@@ -5,12 +5,24 @@
 //! - Generates a 128-bit cryptographic random directory name (`shanjie-setup-<32-hex>`) via dynamically loaded `bcrypt.dll!BCryptGenRandom`.
 //! - Creates the directory atomically with a protected DACL (`D:P`):
 //!   - Elevated: `<SystemWindowsDirectory>\Temp` with `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`.
-//!   - Non-elevated: user temp dir with `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})S:(ML;;NW;;;ME)`.
-//!   - Fails closed on `ERROR_ALREADY_EXISTS` (never reuses an existing directory).
+//!   - Non-elevated: `<LocalAppData>\Temp`, else `<LocalAppData>`, else `<ProgramData>`, with the owner set to the user and
+//!     `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})S:(ML;;NW;;;ME)`. The folders come from
+//!     `SHGetKnownFolderPath`; `TMP` and `TEMP` are not read.
+//!   - Never reuses an existing directory.
+//! - The parent is resolved to its final `X:\...` path first, and everything after uses that path: a junction above the
+//!   directory can be pointed elsewhere later without changing what Windows Installer opens. A parent that is on the network,
+//!   on a volume without a drive letter or on one without ACLs is not used.
 //! - Pins the created directory with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` and NO `FILE_SHARE_DELETE`,
 //!   verifies `!FILE_ATTRIBUTE_REPARSE_POINT` and directory owner.
 //! - Writes `bopomola-<ver>-<arch>.msi` (`x64` or `arm64`, by the build target) with `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` while streaming SHA-256; aborts and deletes on mismatch
 //!   against compile-time `EMBEDDED_MSI_SHA256`.
+//! - The file is created with an ACL that gives the user read access only, and `OWNER RIGHTS` without `WRITE_DAC`: between
+//!   closing the write handle and taking the lock nobody at the user's level can change it.
+//! - `ExtractedMsi` holds the file open with `FILE_SHARE_READ` only until the installation has ended (WIN-F01). With the lock
+//!   held, the file is checked to be the one that was written (volume and file ID, one link, no reparse point, final path) and
+//!   its SHA-256 is computed again from disk. The open handle also keeps every directory above it from being renamed.
+//!   The lock is as strong as this process: a program that may open the process (one of the same user at the same integrity
+//!   level) can write to its memory or close its handles, and is not stopped here.
 //! - RAII `Drop` removes the extracted MSI and directory on every exit path (success, cancel, failure, panic).
 
 #[cfg(windows)]
@@ -67,8 +79,32 @@ pub fn build_temp_dir_sddl(elevated: bool, user_sid: &str) -> Result<String, ()>
         if !is_valid_sid_string(user_sid) {
             return Err(());
         }
-        Ok(format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})S:(ML;;NW;;;ME)"))
+        Ok(format!("O:{user_sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})S:(ML;;NW;;;ME)"))
     }
+}
+
+/// Builds the protected SDDL string for the extracted MSI. The user, who owns the file, may read it and nothing else: the
+/// `OW` entry takes away the right to change the ACL that an owner has otherwise.
+pub fn build_msi_file_sddl(elevated: bool, user_sid: &str) -> Result<String, ()> {
+    if elevated {
+        Ok("D:P(A;;FA;;;SY)(A;;FA;;;BA)".to_owned())
+    } else {
+        if !is_valid_sid_string(user_sid) {
+            return Err(());
+        }
+        Ok(format!("O:{user_sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{user_sid})(A;;RC;;;OW)S:(ML;;NW;;;ME)"))
+    }
+}
+
+/// The `X:\...` form of a path from `GetFinalPathNameByHandleW` (`\\?\X:\...`), without a trailing backslash. Windows Installer
+/// does not take the `\\?\` form. `None` for a network path, a volume without a drive letter and anything else.
+pub fn local_drive_path(final_path: &str) -> Option<String> {
+    let rest = final_path.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || rest.contains('\0') {
+        return None;
+    }
+    Some(rest.trim_end_matches('\\').to_owned())
 }
 
 /// Formats the 128-bit random directory name `shanjie-setup-<32-lowercase-hex>`.
@@ -127,7 +163,7 @@ mod win_impl {
     use crate::sys_win::{self, wide_nul};
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, LocalFree, ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -138,12 +174,14 @@ mod win_impl {
         OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, DeleteFileW, FlushFileBuffers, GetFileInformationByHandle,
-        GetTempPathW, RemoveDirectoryW, WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_NEW,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
-        FILE_LIST_DIRECTORY, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
-        SYNCHRONIZE,
+        CreateDirectoryW, CreateFileW, DeleteFileW, FlushFileBuffers, GetDriveTypeW,
+        GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+        GetVolumeInformationByHandleW, ReadFile, RemoveDirectoryW, WriteFile,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_SEQUENTIAL_SCAN, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::LibraryLoader::{
         FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource,
@@ -151,15 +189,29 @@ mod win_impl {
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
     const DELETE_RIGHT: u32 = 0x0001_0000;
+    // `GetDriveTypeW` results and `FILE_PERSISTENT_ACLS`: windows-sys has them behind features this crate does not turn on.
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_RAMDISK: u32 = 6;
+    const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+    /// How long taking the lock waits for another program that has just opened the new file (a virus scanner): 40 × 50 ms.
+    const LOCK_TRIES: u32 = 40;
+    const LOCK_WAIT_MS: u64 = 50;
+
+    fn is_open(h: HANDLE) -> bool {
+        !h.is_null() && h != INVALID_HANDLE_VALUE
+    }
 
     /// RAII handle to an extracted MSI in a protected temporary directory.
     ///
-    /// Keeps the directory handle open without `FILE_SHARE_DELETE` until drop, preventing
-    /// directory rename/swap races while Windows Installer reads `bopomola-<ver>-<arch>.msi`.
+    /// Until drop it keeps the directory open without `FILE_SHARE_DELETE` and the MSI open with `FILE_SHARE_READ` only, so
+    /// neither can be replaced, renamed or written while Windows Installer reads `bopomola-<ver>-<arch>.msi`.
     pub struct ExtractedMsi {
         dir_wide: Vec<u16>,
         file_wide: Vec<u16>,
         dir_handle: HANDLE,
+        /// The verified MSI, open for reading; others may only read.
+        lock_handle: HANDLE,
         file_created: bool,
     }
 
@@ -176,10 +228,15 @@ mod win_impl {
             // `DeleteFileW` runs ONLY when `file_created` is true, and `ExtractedMsi` is constructed
             // ONLY after `verify_dir_handle_and_owner` has succeeded.
             unsafe {
+                // Before the delete, which the lock would refuse too.
+                if is_open(self.lock_handle) {
+                    CloseHandle(self.lock_handle);
+                    self.lock_handle = INVALID_HANDLE_VALUE;
+                }
                 if self.file_created && !self.file_wide.is_empty() {
                     DeleteFileW(self.file_wide.as_ptr());
                 }
-                if !self.dir_handle.is_null() && self.dir_handle != INVALID_HANDLE_VALUE {
+                if is_open(self.dir_handle) {
                     CloseHandle(self.dir_handle);
                     self.dir_handle = INVALID_HANDLE_VALUE;
                 }
@@ -223,33 +280,223 @@ mod win_impl {
         }
     }
 
-    fn parent_temp_dir(elevated: bool) -> Result<String, u32> {
-        let mut buf = vec![0u16; 512];
+    /// Where the directory may go, in order of preference.
+    pub(super) fn parent_candidates(elevated: bool) -> Vec<String> {
         if elevated {
+            let mut buf = vec![0u16; 512];
             // SAFETY: queries system Windows directory into bounded buffer.
             let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
             if n == 0 || n >= buf.len() {
-                return Err(ERR_EXTRACT_TEMP_FAILED);
+                return Vec::new();
             }
-            let win_dir = String::from_utf16_lossy(&buf[..n]);
-            let trimmed = win_dir.trim_end_matches('\\');
-            Ok(format!("{trimmed}\\Temp"))
+            match String::from_utf16(&buf[..n]) {
+                Ok(win) => vec![format!("{}\\Temp", win.trim_end_matches('\\'))],
+                Err(_) => Vec::new(),
+            }
         } else {
-            // SAFETY: queries user temp directory into bounded buffer.
-            let n = unsafe { GetTempPathW(buf.len() as u32, buf.as_mut_ptr()) } as usize;
-            if n == 0 || n >= buf.len() {
+            match sys_win::local_app_data() {
+                // `Temp` may be missing, or a link to a volume that cannot be used: then the folder above it.
+                Some(l) => vec![format!("{l}\\Temp"), l],
+                None => Vec::new(),
+            }
+            .into_iter()
+            // The whole profile may be on such a volume. Every user may make a folder here.
+            .chain(sys_win::program_data())
+            .collect()
+        }
+    }
+
+    /// The final path of an open file or directory in its `X:\...` form; `None` when it is not on a drive of this computer.
+    fn final_local_path(h: HANDLE) -> Option<String> {
+        let mut buf = vec![0u16; 1024];
+        loop {
+            // SAFETY: a live handle and a bounded buffer; flags 0 are FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+            let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+            if n == 0 || n > 32_768 {
+                return None;
+            }
+            if n < buf.len() {
+                return local_drive_path(&String::from_utf16(&buf[..n]).ok()?);
+            }
+            buf.resize(n + 1, 0);
+        }
+    }
+
+    /// `candidate` with every link resolved, when it is an existing directory on a local volume that keeps ACLs.
+    fn usable_parent(candidate: &str) -> Option<String> {
+        let wide = wide_nul(candidate);
+        // SAFETY: opens an existing directory for its attributes, following links; closed below.
+        let h = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if !is_open(h) {
+            return None;
+        }
+        // SAFETY: queries through the live handle into locals; the name buffers are not asked for.
+        let (is_dir, acls) = unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            let is_dir = GetFileInformationByHandle(h, &mut info) != 0
+                && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            let mut flags = 0u32;
+            let ok = GetVolumeInformationByHandleW(
+                h,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            );
+            (is_dir, ok != 0 && (flags & FILE_PERSISTENT_ACLS) != 0)
+        };
+        let path = final_local_path(h);
+        // SAFETY: the handle opened above.
+        unsafe { CloseHandle(h) };
+        let path = path?;
+        let root = wide_nul(&format!("{}\\", &path[..2]));
+        // SAFETY: a NUL-terminated `X:\` root.
+        let drive = unsafe { GetDriveTypeW(root.as_ptr()) };
+        (is_dir && acls && matches!(drive, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK)).then_some(path)
+    }
+
+    /// A security descriptor made from SDDL, freed on drop.
+    struct OwnedSd(PSECURITY_DESCRIPTOR);
+
+    impl OwnedSd {
+        fn from_sddl(sddl: &str) -> Result<Self, u32> {
+            let wide = wide_nul(sddl);
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            // SAFETY: converts validated SDDL string into a self-relative security descriptor freed via LocalFree.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || sd.is_null() {
                 return Err(ERR_EXTRACT_TEMP_FAILED);
             }
-            let tmp = String::from_utf16_lossy(&buf[..n]);
-            Ok(tmp.trim_end_matches('\\').to_owned())
+            Ok(Self(sd))
         }
+
+        /// Valid while `self` lives.
+        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.0 as *mut c_void,
+                bInheritHandle: 0,
+            }
+        }
+    }
+
+    impl Drop for OwnedSd {
+        fn drop(&mut self) {
+            // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW, freed once.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    /// Volume serial number and file index: the same file, whatever its path says.
+    type FileId = (u32, u32, u32);
+
+    fn file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+        // SAFETY: fills a zeroed local through a live handle.
+        unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            (GetFileInformationByHandle(h, &mut info) != 0).then_some(info)
+        }
+    }
+
+    fn file_id(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
+        (info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow)
+    }
+
+    /// Opens the written MSI for reading and lets others only read it. The caller closes the handle.
+    fn open_locked(file_wide: &[u16]) -> Result<HANDLE, u32> {
+        for attempt in 0..LOCK_TRIES {
+            // SAFETY: opens the file just written, not following a link in its place.
+            let h = unsafe {
+                CreateFileW(
+                    file_wide.as_ptr(),
+                    FILE_GENERIC_READ,
+                    FILE_SHARE_READ,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
+                    std::ptr::null_mut(),
+                )
+            };
+            if is_open(h) {
+                return Ok(h);
+            }
+            // SAFETY: reads this thread's last error.
+            if unsafe { GetLastError() } != ERROR_SHARING_VIOLATION {
+                break;
+            }
+            if attempt + 1 < LOCK_TRIES {
+                std::thread::sleep(std::time::Duration::from_millis(LOCK_WAIT_MS));
+            }
+        }
+        Err(ERR_EXTRACT_TEMP_FAILED)
+    }
+
+    /// Whether the locked file is the one that was written, at the path Windows Installer gets, with the expected bytes on disk.
+    fn verify_locked(h: HANDLE, written: FileId, len: usize, path: &str, expected: &[u8; 32]) -> Result<(), u32> {
+        let info = file_info(h).ok_or(ERR_EXTRACT_TEMP_FAILED)?;
+        let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+        // SAFETY: a live handle.
+        let on_disk = unsafe { GetFileType(h) } == FILE_TYPE_DISK;
+        if !on_disk
+            || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+            || info.nNumberOfLinks != 1
+            || file_id(&info) != written
+            || size != len as u64
+            || final_local_path(h).as_deref() != Some(path)
+        {
+            return Err(ERR_EXTRACT_TEMP_FAILED);
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut total = 0usize;
+        loop {
+            let mut got = 0u32;
+            // SAFETY: reads into a live buffer of the given length.
+            if unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } == 0 {
+                return Err(ERR_EXTRACT_TEMP_FAILED);
+            }
+            if got == 0 {
+                break;
+            }
+            total += got as usize;
+            hasher.update(&buf[..got as usize]);
+        }
+        if total != len || !sha256::ct_eq_32(&hasher.finalize(), expected) {
+            return Err(ERR_EXTRACT_HASH_MISMATCH);
+        }
+        Ok(())
     }
 
     fn verify_dir_handle_and_owner(
         dir_handle: HANDLE,
+        dir_path: &str,
         elevated: bool,
         user_sid_bytes: &[u8],
     ) -> Result<(), u32> {
+        // The parent was resolved before the directory was created: the same path now means that nothing above it was swapped.
+        if final_local_path(dir_handle).as_deref() != Some(dir_path) {
+            return Err(ERR_EXTRACT_TEMP_FAILED);
+        }
         // SAFETY: queries metadata and owner SID of the pinned directory handle.
         unsafe {
             let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
@@ -334,6 +581,21 @@ mod win_impl {
         user_sid_bytes: &[u8],
         user_sid_str: &str,
     ) -> Result<ExtractedMsi, u32> {
+        let token = (elevated, user_sid_bytes, user_sid_str);
+        extract_under(&parent_candidates(elevated), msi_bytes, bundled_version, expected_sha256, token, |_| {})
+    }
+
+    /// `extract_bytes_to_protected_dir` under the first usable directory of `parents`. `unlocked` is called with the MSI's path in
+    /// the one moment when it has no handle open, between writing and locking; the tests put another program's work there.
+    /// `token` is whether the process is elevated, and the user's SID as bytes and as a string.
+    pub(super) fn extract_under(
+        parents: &[String],
+        msi_bytes: &[u8],
+        bundled_version: Version,
+        expected_sha256: &[u8; 32],
+        (elevated, user_sid_bytes, user_sid_str): (bool, &[u8], &str),
+        unlocked: impl FnOnce(&str),
+    ) -> Result<ExtractedMsi, u32> {
         validate_msi_header(msi_bytes)?;
 
         let mut rand_bytes = [0u8; 16];
@@ -341,45 +603,23 @@ mod win_impl {
             return Err(ERR_EXTRACT_TEMP_FAILED);
         }
 
-        let parent = parent_temp_dir(elevated)?;
+        let sddl = build_temp_dir_sddl(elevated, user_sid_str).map_err(|_| ERR_EXTRACT_TEMP_FAILED)?;
+        let dir_sd = OwnedSd::from_sddl(&sddl)?;
+        let sddl = build_msi_file_sddl(elevated, user_sid_str).map_err(|_| ERR_EXTRACT_TEMP_FAILED)?;
+        let file_sd = OwnedSd::from_sddl(&sddl)?;
+
+        // Atomic creation with protected DACL; an existing directory is never used.
         let dir_name = format_temp_dir_name(&rand_bytes);
-        let dir_str = format!("{parent}\\{dir_name}");
-        let file_name = msi_temp_filename(bundled_version, BUILD_MSI_ARCH);
-        let file_str = format!("{dir_str}\\{file_name}");
+        let dir_str = parents
+            .iter()
+            .filter_map(|p| usable_parent(p))
+            .map(|p| format!("{p}\\{dir_name}"))
+            // SAFETY: valid NUL-terminated path and SECURITY_ATTRIBUTES.
+            .find(|d| unsafe { CreateDirectoryW(wide_nul(d).as_ptr(), &dir_sd.attributes()) } != 0)
+            .ok_or(ERR_EXTRACT_TEMP_FAILED)?;
+        let file_str = format!("{dir_str}\\{}", msi_temp_filename(bundled_version, BUILD_MSI_ARCH));
         let dir_wide = wide_nul(&dir_str);
         let file_wide = wide_nul(&file_str);
-
-        let sddl = build_temp_dir_sddl(elevated, user_sid_str).map_err(|_| ERR_EXTRACT_TEMP_FAILED)?;
-        let sddl_wide = wide_nul(&sddl);
-
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: converts validated SDDL string into a self-relative security descriptor freed via LocalFree.
-        let ok_sd = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl_wide.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok_sd == 0 || sd.is_null() {
-            return Err(ERR_EXTRACT_TEMP_FAILED);
-        }
-
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd as *mut c_void,
-            bInheritHandle: 0,
-        };
-
-        // Atomic creation with protected DACL; fails closed on ERROR_ALREADY_EXISTS.
-        // SAFETY: valid NUL-terminated path and SECURITY_ATTRIBUTES.
-        let created = unsafe { CreateDirectoryW(dir_wide.as_ptr(), &sa) };
-        if created == 0 {
-            let _ = unsafe { GetLastError() };
-            unsafe { LocalFree(sd) };
-            return Err(ERR_EXTRACT_TEMP_FAILED);
-        }
 
         // Pin directory handle WITHOUT FILE_SHARE_DELETE and with OPEN_REPARSE_POINT.
         // SAFETY: opens the directory just created; closed by guard on error or ExtractedMsi::drop.
@@ -394,21 +634,15 @@ mod win_impl {
                 std::ptr::null_mut(),
             )
         };
-        if dir_handle.is_null() || dir_handle == INVALID_HANDLE_VALUE {
-            unsafe {
-                LocalFree(sd);
-            }
+        if !is_open(dir_handle) {
             return Err(ERR_EXTRACT_TEMP_FAILED);
         }
 
-        // Verify handle attributes (!REPARSE_POINT) and owner BEFORE constructing ExtractedMsi.
-        // On failure, ONLY CloseHandle + LocalFree — NEVER call DeleteFileW or RemoveDirectoryW
+        // Verify final path, handle attributes (!REPARSE_POINT) and owner BEFORE constructing ExtractedMsi.
+        // On failure, ONLY CloseHandle — NEVER call DeleteFileW or RemoveDirectoryW
         // on an unverified or reparse directory.
-        if let Err(code) = verify_dir_handle_and_owner(dir_handle, elevated, user_sid_bytes) {
-            unsafe {
-                CloseHandle(dir_handle);
-                LocalFree(sd);
-            }
+        if let Err(code) = verify_dir_handle_and_owner(dir_handle, &dir_str, elevated, user_sid_bytes) {
+            unsafe { CloseHandle(dir_handle) };
             return Err(code);
         }
 
@@ -417,6 +651,7 @@ mod win_impl {
             dir_wide,
             file_wide,
             dir_handle,
+            lock_handle: INVALID_HANDLE_VALUE,
             file_created: false,
         };
 
@@ -427,15 +662,14 @@ mod win_impl {
                 extracted.file_wide.as_ptr(),
                 FILE_GENERIC_WRITE | DELETE_RIGHT,
                 FILE_SHARE_READ,
-                &sa,
+                &file_sd.attributes(),
                 CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
                 std::ptr::null_mut(),
             )
         };
-        unsafe { LocalFree(sd) };
 
-        if file_handle.is_null() || file_handle == INVALID_HANDLE_VALUE {
+        if !is_open(file_handle) {
             drop(extracted);
             return Err(ERR_EXTRACT_TEMP_FAILED);
         }
@@ -471,7 +705,9 @@ mod win_impl {
             }
         }
 
-        // SAFETY: flush and close the write handle so Windows Installer can open the file read-only.
+        let written = file_info(file_handle).map(|i| file_id(&i));
+
+        // SAFETY: flush and close the write handle: Windows Installer denies writing when it opens the file, so it would fail.
         unsafe {
             if write_ok {
                 let _ = FlushFileBuffers(file_handle);
@@ -479,10 +715,10 @@ mod win_impl {
             CloseHandle(file_handle);
         }
 
-        if !write_ok {
+        let Some(written) = written.filter(|_| write_ok) else {
             drop(extracted);
             return Err(ERR_EXTRACT_TEMP_FAILED);
-        }
+        };
 
         let computed = hasher.finalize();
         if !sha256::ct_eq_32(&computed, expected_sha256) {
@@ -490,6 +726,9 @@ mod win_impl {
             return Err(ERR_EXTRACT_HASH_MISMATCH);
         }
 
+        unlocked(&file_str);
+        extracted.lock_handle = open_locked(&extracted.file_wide)?;
+        verify_locked(extracted.lock_handle, written, msi_bytes.len(), &file_str, expected_sha256)?;
         Ok(extracted)
     }
 }
@@ -517,7 +756,13 @@ mod tests {
         );
         assert_eq!(
             build_temp_dir_sddl(false, "S-1-5-21-100-200-300-1001").unwrap(),
-            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)S:(ML;;NW;;;ME)"
+            "O:S-1-5-21-100-200-300-1001D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)S:(ML;;NW;;;ME)"
+        );
+        assert_eq!(build_msi_file_sddl(true, "ignored").unwrap(), "D:P(A;;FA;;;SY)(A;;FA;;;BA)");
+        // The user reads the MSI and nothing more, as its owner too.
+        assert_eq!(
+            build_msi_file_sddl(false, "S-1-5-21-100-200-300-1001").unwrap(),
+            "O:S-1-5-21-100-200-300-1001D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;S-1-5-21-100-200-300-1001)(A;;RC;;;OW)S:(ML;;NW;;;ME)"
         );
         for bad_sid in [
             "",
@@ -528,7 +773,28 @@ mod tests {
             "S-1-5-abc",
         ] {
             assert!(build_temp_dir_sddl(false, bad_sid).is_err(), "must reject {bad_sid:?}");
+            assert!(build_msi_file_sddl(false, bad_sid).is_err(), "must reject {bad_sid:?}");
         }
+    }
+
+    #[test]
+    fn only_a_path_on_a_drive_letter_is_local() {
+        assert_eq!(local_drive_path(r"\\?\C:\one\two\Temp").as_deref(), Some(r"C:\one\two\Temp"));
+        assert_eq!(local_drive_path(r"\\?\d:\").as_deref(), Some("d:"));
+        for no in [
+            r"\\?\UNC\server\share\x",
+            r"\\?\Volume{0a1b2c3d-0000-0000-0000-100000000000}\x",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume3\x",
+            r"\\server\share",
+            r"C:\one\two",
+            r"\\?\C:relative",
+            r"\\?\C:",
+            r"\\?\",
+            "",
+        ] {
+            assert_eq!(local_drive_path(no), None, "must reject {no:?}");
+        }
+        assert_eq!(local_drive_path(&format!(r"\\?\C:\a{}b", '\0')), None);
     }
 
     #[test]
@@ -610,5 +876,516 @@ mod tests {
         )
         .err();
         assert_eq!(err, Some(ERR_EXTRACT_HASH_MISMATCH));
+    }
+}
+
+/// WIN-F01: what another program of the same user can do to the MSI between its extraction and the end of the installation.
+#[cfg(all(test, windows))]
+mod lock_tests {
+    use super::win_impl::extract_under;
+    use super::*;
+    use crate::sys_win::{self, TokenFacts};
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    const SHARE_ALL: u32 = 7;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const VER: Version = Version { major: 1, minor: 2, patch: 3 };
+
+    /// A folder of this test, resolved, removed on drop.
+    struct Base(PathBuf);
+
+    impl Base {
+        fn new(tag: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("sj-lock-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            let full = fs::canonicalize(&d).unwrap();
+            Self(PathBuf::from(local_drive_path(full.to_str().unwrap()).expect("the temp folder is on a local drive")))
+        }
+
+        fn dir(&self, sub: &str) -> PathBuf {
+            let d = self.0.join(sub);
+            fs::create_dir_all(&d).unwrap();
+            d
+        }
+    }
+
+    impl Drop for Base {
+        fn drop(&mut self) {
+            // A virus scanner may still have a new MSI open.
+            for _ in 0..20 {
+                if fs::remove_dir_all(&self.0).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
+    fn payload() -> Vec<u8> {
+        let mut p = MSI_OLE2_MAGIC.to_vec();
+        // More than one read of the check from disk.
+        p.extend((0..2_500_000u32).map(|i| (i % 251) as u8));
+        p
+    }
+
+    /// The facts of this process, `elevated` meaning that it has the rights of an administrator in fact: a token can say that it is
+    /// elevated while its Administrators group only denies.
+    fn facts() -> TokenFacts {
+        use windows_sys::Win32::Security::{AllocateAndInitializeSid, CheckTokenMembership, FreeSid, SECURITY_NT_AUTHORITY};
+        let mut f = sys_win::process_token_facts().expect("process token facts");
+        let mut admins = std::ptr::null_mut();
+        let mut member = 0;
+        // SAFETY: the well-known SID S-1-5-32-544, freed after the check of this thread's token.
+        unsafe {
+            assert_ne!(AllocateAndInitializeSid(&SECURITY_NT_AUTHORITY, 2, 32, 544, 0, 0, 0, 0, 0, 0, &mut admins), 0);
+            assert_ne!(CheckTokenMembership(std::ptr::null_mut(), admins, &mut member), 0);
+            FreeSid(admins);
+        }
+        f.elevated = member != 0;
+        f
+    }
+
+    /// The branches this process can run: that of a plain user always (the owner is set by name), that of an administrator only
+    /// when it is one.
+    fn branches(f: &TokenFacts) -> Vec<bool> {
+        if f.elevated {
+            vec![false, true]
+        } else {
+            vec![false]
+        }
+    }
+
+    fn extract(f: &TokenFacts, elevated: bool, parents: &[&Path], unlocked: impl FnOnce(&str)) -> Result<ExtractedMsi, u32> {
+        let parents: Vec<String> = parents.iter().map(|p| p.to_str().unwrap().to_owned()).collect();
+        let data = payload();
+        let hash = sha256::digest(&data);
+        extract_under(&parents, &data, VER, &hash, (elevated, &f.user_sid, &f.user_sid_str), unlocked)
+    }
+
+    fn path_of(e: &ExtractedMsi) -> PathBuf {
+        PathBuf::from(String::from_utf16(e.msi_path_wide().strip_suffix(&[0]).unwrap()).unwrap())
+    }
+
+    fn os_error<T>(r: std::io::Result<T>) -> i32 {
+        r.err().expect("must be refused").raw_os_error().unwrap()
+    }
+
+    fn refused<T>(r: std::io::Result<T>) -> bool {
+        matches!(os_error(r), ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let out = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+        assert!(fs::symlink_metadata(link).unwrap().file_attributes() & 0x400 != 0, "premise: a reparse point");
+    }
+
+    #[test]
+    fn the_msi_cannot_be_written_deleted_or_renamed_until_drop() {
+        let f = facts();
+        for elevated in branches(&f) {
+            let base = Base::new(&format!("held-{elevated}"));
+            let parent = base.dir("a\\b");
+            let e = extract(&f, elevated, &[&parent], |_| {}).expect("extract");
+            let msi = path_of(&e);
+            let dir = msi.parent().unwrap().to_path_buf();
+            assert_eq!(dir.parent().unwrap(), parent);
+
+            // Sharing everything, so that only the lock (or the ACL) can refuse.
+            assert!(refused(OpenOptions::new().write(true).share_mode(SHARE_ALL).open(&msi)), "write");
+            assert!(refused(OpenOptions::new().append(true).share_mode(SHARE_ALL).open(&msi)), "append");
+            assert_eq!(os_error(fs::remove_file(&msi)), ERROR_SHARING_VIOLATION, "delete");
+            assert_eq!(os_error(fs::rename(&msi, dir.join("x.msi"))), ERROR_SHARING_VIOLATION, "rename");
+            let evil = dir.join("evil.msi");
+            fs::write(&evil, b"evil").unwrap();
+            assert!(refused(fs::rename(&evil, &msi)), "replace");
+            fs::remove_file(&evil).unwrap();
+            assert!(refused(fs::rename(&dir, parent.join("moved"))), "rename the directory");
+            assert!(refused(fs::rename(base.0.join("a"), base.0.join("moved"))), "rename a directory above");
+
+            // Windows Installer reads it, denying others to write.
+            let mut same = Vec::new();
+            let mut r = OpenOptions::new().read(true).share_mode(1).open(&msi).expect("a reader that denies writing");
+            std::io::Read::read_to_end(&mut r, &mut same).unwrap();
+            assert!(same == payload(), "the bytes on disk");
+            drop(r);
+
+            drop(e);
+            assert!(!msi.exists() && !dir.exists(), "removed on drop");
+            fs::rename(base.0.join("a"), base.0.join("moved")).expect("nothing is held after drop");
+        }
+    }
+
+    #[test]
+    fn a_file_put_in_its_place_before_the_lock_is_refused() {
+        let f = facts();
+        for elevated in branches(&f) {
+            let base = Base::new(&format!("swap-{elevated}"));
+            let parent = base.dir("p");
+            let mut other = payload();
+            *other.last_mut().unwrap() ^= 1;
+            // The same bytes in another file are refused too: its maker may still be able to write to it.
+            for (what, bytes) in [("other bytes", other), ("the same bytes", payload())] {
+                let mut called = false;
+                let r = extract(&f, elevated, &[&parent], |msi| {
+                    called = true;
+                    fs::remove_file(msi).unwrap();
+                    fs::write(msi, &bytes).unwrap();
+                });
+                assert!(called, "premise: the moment without a handle was reached");
+                assert_eq!(r.err(), Some(ERR_EXTRACT_TEMP_FAILED), "{what}");
+                assert_eq!(fs::read_dir(&parent).unwrap().count(), 0, "{what}: cleaned up");
+            }
+            // A second name of the same file.
+            let link = base.0.join("second.msi");
+            let r = extract(&f, elevated, &[&parent], |msi| {
+                let _ = fs::hard_link(msi, &link);
+            });
+            assert_eq!(r.is_err(), link.exists(), "refused exactly when the link could be made");
+        }
+    }
+
+    /// Owner and DACL of a security descriptor as Windows writes them, the descriptor freed.
+    fn sddl_of(sd: PSECURITY_DESCRIPTOR) -> String {
+        let mut text = std::ptr::null_mut();
+        let mut len = 0u32;
+        // SAFETY: a live LocalAlloc descriptor; the text is copied before both are freed.
+        unsafe {
+            let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            assert_ne!(ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, what, &mut text, &mut len), 0);
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len as usize)).trim_end_matches('\0').to_owned();
+            LocalFree(text.cast());
+            LocalFree(sd);
+            s
+        }
+    }
+
+    /// The ACL is what keeps a plain user out before the lock. Read back, so that a run as administrator (CI) checks it too.
+    #[test]
+    fn the_msi_has_its_own_acl_before_the_lock() {
+        let f = facts();
+        for elevated in branches(&f) {
+            let base = Base::new(&format!("sddl-{elevated}"));
+            let mut on_disk = String::new();
+            let e = extract(&f, elevated, &[&base.dir("p")], |msi| {
+                let mut sd = std::ptr::null_mut();
+                let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+                // SAFETY: a NUL-terminated path; only the descriptor is asked for.
+                let rc = unsafe {
+                    GetNamedSecurityInfoW(
+                        sys_win::wide_nul(msi).as_ptr(),
+                        SE_FILE_OBJECT,
+                        what,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        &mut sd,
+                    )
+                };
+                assert_eq!(rc, 0);
+                on_disk = sddl_of(sd);
+            });
+            assert!(e.is_ok());
+            let want = sys_win::wide_nul(&build_msi_file_sddl(elevated, &f.user_sid_str).unwrap());
+            let mut sd = std::ptr::null_mut();
+            // SAFETY: NUL-terminated SDDL, freed in `sddl_of`.
+            assert_ne!(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(want.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) }, 0);
+            // The administrators' form names no owner.
+            let dacl = |s: &str| s[s.find("D:").expect("a DACL")..].to_owned();
+            let want = sddl_of(sd);
+            assert_eq!(dacl(&on_disk), dacl(&want));
+            if !elevated {
+                assert_eq!(on_disk, want, "the owner too");
+            }
+        }
+    }
+
+    /// The same file with other bytes: only the second hash can tell. An administrator can write to it before the lock.
+    #[test]
+    fn a_change_in_place_before_the_lock_is_found_on_disk() {
+        let f = facts();
+        for elevated in branches(&f) {
+            let base = Base::new(&format!("inplace-{elevated}"));
+            let parent = base.dir("p");
+            let mut wrote = Ok(());
+            let r = extract(&f, elevated, &[&parent], |msi| {
+                wrote = OpenOptions::new().write(true).open(msi).and_then(|mut h| std::io::Write::write_all(&mut h, &[0xD1]));
+            });
+            if f.elevated {
+                wrote.expect("premise: an administrator can write to it");
+                assert_eq!(r.err(), Some(ERR_EXTRACT_HASH_MISMATCH));
+                assert_eq!(fs::read_dir(&parent).unwrap().count(), 0, "cleaned up");
+            } else {
+                assert_eq!(os_error(wrote), ERROR_ACCESS_DENIED);
+                assert!(r.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_user_has_three_places_and_the_last_one_works() {
+        let f = facts();
+        let program_data = sys_win::program_data().expect("ProgramData");
+        assert_eq!(super::win_impl::parent_candidates(false).last(), Some(&program_data));
+        assert_eq!(super::win_impl::parent_candidates(false).len(), 3);
+        let e = extract(&f, false, &[Path::new(&program_data)], |_| {}).expect("extract under ProgramData");
+        let msi = path_of(&e);
+        drop(e);
+        assert!(!msi.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_plain_user_cannot_open_it_for_writing_before_the_lock() {
+        // FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, WRITE_DAC, WRITE_OWNER.
+        const RIGHTS: [u32; 5] = [0x2, 0x4, 0x100, 0x0004_0000, 0x0008_0000];
+        let f = facts();
+        let base = Base::new("acl");
+        let parent = base.dir("p");
+        let mut seen = Vec::new();
+        let e = extract(&f, false, &[&parent], |msi| {
+            for right in RIGHTS {
+                let r = OpenOptions::new().access_mode(right).share_mode(SHARE_ALL).open(msi);
+                seen.push((right, r.err().and_then(|e| e.raw_os_error())));
+            }
+        });
+        assert!(e.is_ok());
+        assert_eq!(seen.len(), RIGHTS.len(), "premise: the moment without a handle was reached");
+        if f.elevated {
+            // Administrators have full access by design; the refusal shows only in a process without them.
+            println!("note: an administrator, the refusals were not checked: {seen:?}");
+        } else {
+            assert!(seen.iter().all(|(_, e)| *e == Some(ERROR_ACCESS_DENIED)), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_junction_above_it_is_resolved_and_can_be_moved_without_effect() {
+        let f = facts();
+        for elevated in branches(&f) {
+            let base = Base::new(&format!("junction-{elevated}"));
+            let (real, evil, link) = (base.dir("real"), base.dir("evil"), base.0.join("link"));
+            junction(&link, &real);
+            // With redirection guard on (an SSH session has it), Windows follows only junctions that an administrator made.
+            const ERROR_UNTRUSTED_MOUNT_POINT: i32 = 448;
+            if fs::read_dir(&link).err().and_then(|e| e.raw_os_error()) == Some(ERROR_UNTRUSTED_MOUNT_POINT) {
+                println!("note: this process may not follow the junction, only the refusal was checked");
+                assert_eq!(extract(&f, elevated, &[&link], |_| {}).err(), Some(ERR_EXTRACT_TEMP_FAILED));
+                fs::remove_dir(&link).unwrap();
+                continue;
+            }
+            let e = extract(&f, elevated, &[&link], |_| {}).expect("extract through a junction");
+            let msi = path_of(&e);
+            assert_eq!(msi.parent().unwrap().parent().unwrap(), real, "the path has no link in it");
+
+            let name = msi.strip_prefix(&real).unwrap().to_path_buf();
+            fs::create_dir_all(evil.join(name.parent().unwrap())).unwrap();
+            fs::write(evil.join(&name), b"evil").unwrap();
+            fs::remove_dir(&link).unwrap();
+            junction(&link, &evil);
+            assert_eq!(fs::read(link.join(&name)).unwrap(), b"evil", "premise: the junction now leads elsewhere");
+            assert!(fs::read(&msi).unwrap() == payload());
+            drop(e);
+            assert!(evil.join(&name).exists(), "drop removes only its own file");
+            assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+            fs::remove_dir(&link).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_used_gives_way_to_the_next() {
+        let f = facts();
+        let base = Base::new("parents");
+        let good = base.dir("good");
+        let file = base.0.join("file");
+        fs::write(&file, b"x").unwrap();
+        let missing = base.0.join("missing");
+        let e = extract(&f, false, &[&missing, &file, &good], |_| {}).expect("the third is usable");
+        assert_eq!(path_of(&e).parent().unwrap().parent().unwrap(), good);
+        drop(e);
+        assert_eq!(extract(&f, false, &[&missing, &file], |_| {}).err(), Some(ERR_EXTRACT_TEMP_FAILED));
+        assert_eq!(extract(&f, false, &[], |_| {}).err(), Some(ERR_EXTRACT_TEMP_FAILED));
+    }
+
+    #[test]
+    fn tmp_and_temp_are_not_read() {
+        let base = Base::new("tmpvar");
+        // In a child process: the variables of this one are shared by all tests.
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "extract::lock_tests::child_shows_where_it_extracts", "--ignored", "--nocapture"]);
+        for name in ["TMP", "TEMP", "LOCALAPPDATA"] {
+            child.env(name, &base.0);
+        }
+        let text = String::from_utf8_lossy(&child.output().unwrap().stdout).into_owned();
+        let at = text.lines().find_map(|l| l.split_once("extracted to ").map(|(_, p)| p.to_owned())).expect("the child extracted");
+        assert!(!Path::new(&at).starts_with(&base.0), "{at}");
+    }
+
+    #[test]
+    #[ignore = "run by tmp_and_temp_are_not_read"]
+    fn child_shows_where_it_extracts() {
+        let f = facts();
+        let data = payload();
+        let e = extract_bytes_to_protected_dir(&data, VER, &sha256::digest(&data), f.elevated, &f.user_sid, &f.user_sid_str).unwrap();
+        println!("extracted to {}", path_of(&e).display());
+    }
+
+    /// The Windows Installer calls of these tests, from `System32\msi.dll`.
+    mod msi_dll {
+        use crate::sys_win::{load_system32_dll, wide_nul};
+        use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+
+        macro_rules! call {
+            ($name:literal, ($($t:ty),*), $($a:expr),*) => {{
+                // SAFETY: the documented signature of the function named, with live arguments.
+                unsafe {
+                    let p = GetProcAddress(load_system32_dll("msi.dll"), concat!($name, "\0").as_ptr()).expect($name);
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn($($t),*) -> u32>(p)($($a),*)
+                }
+            }};
+        }
+
+        pub fn open(path: &[u16], persist: usize) -> Result<u32, u32> {
+            let mut h = 0u32;
+            match call!("MsiOpenDatabaseW", (*const u16, usize, *mut u32), path.as_ptr(), persist, &mut h) {
+                0 => Ok(h),
+                e => Err(e),
+            }
+        }
+        pub fn close(h: u32) {
+            call!("MsiCloseHandle", (u32), h);
+        }
+        pub fn commit(h: u32) {
+            assert_eq!(call!("MsiDatabaseCommit", (u32), h), 0);
+        }
+        pub fn sql(db: u32, q: &str) {
+            let (mut v, q_w) = (0u32, wide_nul(q));
+            assert_eq!(call!("MsiDatabaseOpenViewW", (u32, *const u16, *mut u32), db, q_w.as_ptr(), &mut v), 0, "{q}");
+            assert_eq!(call!("MsiViewExecute", (u32, u32), v, 0), 0, "{q}");
+            close(v);
+        }
+        pub fn summary(db: u32, texts: &[(u32, &str)], numbers: &[(u32, i32)]) {
+            let mut s = 0u32;
+            assert_eq!(call!("MsiGetSummaryInformationW", (u32, *const u16, u32, *mut u32), db, std::ptr::null(), 20, &mut s), 0);
+            let set = |id: u32, ty: u32, n: i32, t: *const u16| {
+                call!("MsiSummaryInfoSetPropertyW", (u32, u32, u32, i32, *const u8, *const u16), s, id, ty, n, std::ptr::null(), t)
+            };
+            for (id, t) in texts {
+                let t = wide_nul(t);
+                assert_eq!(set(*id, 30, 0, t.as_ptr()), 0, "summary {id}");
+            }
+            for (id, n) in numbers {
+                assert_eq!(set(*id, 3, *n, std::ptr::null()), 0, "summary {id}");
+            }
+            assert_eq!(call!("MsiSummaryInfoPersist", (u32), s), 0);
+            close(s);
+        }
+        pub fn verify_package(path: &[u16]) -> u32 {
+            call!("MsiVerifyPackageW", (*const u16), path.as_ptr())
+        }
+        pub fn install_silently(path: &[u16], props: &str) -> u32 {
+            let props = wide_nul(props);
+            call!("MsiSetInternalUI", (u32, *mut usize), 2, std::ptr::null_mut());
+            call!("MsiInstallProductW", (*const u16, *const u16), path.as_ptr(), props.as_ptr())
+        }
+        pub fn product_state(code: &str) -> i32 {
+            let code = wide_nul(code);
+            call!("MsiQueryProductStateW", (*const u16), code.as_ptr()) as i32
+        }
+    }
+
+    const NOTHING_PRODUCT: &str = "{6F1B1D0C-2E53-4B0E-9C55-0B6B7D3A9F01}";
+
+    /// A package that installs nothing: no files, no components, and no action that registers a product.
+    fn nothing_package(base: &Base) -> Vec<u8> {
+        let p = base.0.join("nothing.msi");
+        // 3 is MSIDBOPEN_CREATE.
+        let db = msi_dll::open(&sys_win::wide_nul(p.to_str().unwrap()), 3).expect("create a database");
+        msi_dll::sql(db, "CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL LOCALIZABLE PRIMARY KEY `Property`)");
+        for (k, v) in [
+            ("ProductCode", NOTHING_PRODUCT),
+            ("ProductName", "sj lock test"),
+            ("ProductVersion", "1.0.0"),
+            ("ProductLanguage", "1033"),
+            ("Manufacturer", "test"),
+            ("MSIFASTINSTALL", "7"),
+        ] {
+            msi_dll::sql(db, &format!("INSERT INTO `Property` (`Property`, `Value`) VALUES ('{k}', '{v}')"));
+        }
+        msi_dll::sql(
+            db,
+            "CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
+        );
+        for (a, n) in [("InstallInitialize", 1500), ("InstallFinalize", 6600)] {
+            msi_dll::sql(db, &format!("INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('{a}', {n})"));
+        }
+        let platform = if BUILD_MSI_ARCH == MsiArch::Arm64 { "Arm64;1033" } else { "x64;1033" };
+        // Title, subject, author, template (platform) and package code; page count (schema) and word count (source type).
+        msi_dll::summary(
+            db,
+            &[
+                (2, "Installation Database"),
+                (3, "sj lock test"),
+                (4, "test"),
+                (7, platform),
+                (9, "{6F1B1D0C-2E53-4B0E-9C55-0B6B7D3A9F02}"),
+            ],
+            &[(14, 500), (15, 2)],
+        );
+        msi_dll::commit(db);
+        msi_dll::close(db);
+        fs::read(&p).unwrap()
+    }
+
+    fn extract_package(base: &Base, f: &TokenFacts) -> ExtractedMsi {
+        let bytes = nothing_package(base);
+        let parent = base.dir("p").to_str().unwrap().to_owned();
+        let hash = sha256::digest(&bytes);
+        extract_under(&[parent], &bytes, VER, &hash, (f.elevated, &f.user_sid, &f.user_sid_str), |_| {}).expect("extract")
+    }
+
+    #[test]
+    fn windows_installer_opens_the_locked_package() {
+        let f = facts();
+        let base = Base::new("msi");
+        let e = extract_package(&base, &f);
+        // 0 is MSIDBOPEN_READONLY, 1 is MSIDBOPEN_TRANSACT.
+        let db = msi_dll::open(e.msi_path_wide(), 0).expect("open read-only");
+        msi_dll::close(db);
+        assert_eq!(msi_dll::verify_package(e.msi_path_wide()), 0);
+        assert!(msi_dll::open(e.msi_path_wide(), 1).is_err(), "not for writing");
+    }
+
+    /// The whole way through the Windows Installer service, with a package that leaves nothing behind.
+    #[test]
+    #[ignore = "starts the Windows Installer service; CI runs it, by hand only in a test VM"]
+    fn windows_installer_runs_the_locked_package() {
+        let f = facts();
+        let base = Base::new("msirun");
+        let e = extract_package(&base, &f);
+        const ERROR_INSTALL_ALREADY_RUNNING: u32 = 1618;
+        let mut rc = ERROR_INSTALL_ALREADY_RUNNING;
+        for _ in 0..60 {
+            rc = msi_dll::install_silently(e.msi_path_wide(), "REBOOT=ReallySuppress");
+            if rc != ERROR_INSTALL_ALREADY_RUNNING {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert_eq!(rc, 0, "MsiInstallProductW");
+        assert!(path_of(&e).exists());
+        drop(e);
+        assert_eq!(msi_dll::product_state(NOTHING_PRODUCT), -1, "no product was registered");
     }
 }
