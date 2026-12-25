@@ -321,9 +321,9 @@ fn an_engine_of_another_protocol_is_left_alone_until_its_socket_goes() {
     assert!(c.blocked() && !c.connected());
     assert!(old.accept().is_err(), "no key connected to the refusing engine again");
 
-    // The old engine ends when idle: it removes its socket.
+    // The old engine ends when idle: it removes its socket. The listener stays open to the end of the test: on ext4 the next socket would else get
+    // its inode, and within one clock tick its change time too, and the two would be one file to the client. Engines do not follow each other that fast.
     std::fs::remove_file(&sock).unwrap();
-    drop(old);
     assert!(!c.blocked(), "the refusing engine is gone");
     assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "no engine yet: the key passes through");
 
@@ -343,7 +343,7 @@ fn an_engine_of_another_protocol_is_left_alone_until_its_socket_goes() {
     assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY, "typing works again");
     assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
     assert!(c.connected() && !c.blocked() && x.composing());
-    drop(c);
+    drop((c, old));
     server.join().unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
