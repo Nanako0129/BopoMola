@@ -2476,10 +2476,10 @@ fn toneless_beam_tie_order_and_colloq_completion_len() {
     assert_eq!(colloq_lex.max_len, 1);
     let fkb = FirstKeyBodies::build(colloq_lex.toneless(), &ms);
 
-    let with_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, true, 0, &[]);
+    let with_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, true, 0, &[], None);
     assert!(with_colloq.iter().any(|c| c.word == "你好" && c.span_len == 2), "colloq = true must surface 2-syl colloquial completion");
 
-    let without_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, false, 0, &[]);
+    let without_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, false, 0, &[], None);
     assert!(!without_colloq.iter().any(|c| c.word == "你好"), "colloq = false must exclude colloquial completion");
 
     let nihk = segment_with(&ms, "nihk");

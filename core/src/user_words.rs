@@ -8,6 +8,7 @@
 //!
 //! R2: everything here is text of the user, so nothing derives `Debug`.
 
+use crate::flypy::{reading_matches_segs, strip_tone, FirstKeyBodies, FlySeg, TonelessIndex};
 use crate::learn::{is_han, newword_score, Learner, ACTIVE};
 use crate::pattern::toneless;
 use std::collections::hash_map::RandomState;
@@ -43,7 +44,7 @@ pub const MAX_WORDS: usize = 5_000;
 pub const SCORE: f64 = -2.33;
 /// How many words of one reading a decode tries, the newest ones; the candidate window lists them all. Each costs one entry for every path in
 /// the beam at every key, where the lexicon has at most `PER_KEY` (12) for a reading. A word that was picked in the context at hand is tried
-/// whatever its place.
+/// whatever its place. In Double Pinyin it is that many for the same keys, whatever the tones.
 pub const DECODE_PER_READING: usize = 32;
 /// Length of a word, in characters.
 pub const WORD_MIN: usize = 2;
@@ -140,9 +141,92 @@ impl<'a> User<'a> {
                     continue;
                 }
             }
-            // One the engine learned by itself as well is tried in any context, as it would be without its line in the file.
-            let active = past && learner.new_word_weight(reading, word, today).is_some_and(|w| w >= ACTIVE);
-            out.push((word, self.score_of(learner, reading, word, today), past && !active));
+            out.push((word, self.score_of(learner, reading, word, today), past && !active(learner, reading, word, today)));
+        }
+        out
+    }
+}
+
+/// One the engine learned by itself as well is tried in any context, as it would be without its line in the file.
+fn active(learner: &Learner, reading: &[String], word: &str, today: i64) -> bool {
+    learner.new_word_weight(reading, word, today).is_some_and(|w| w >= ACTIVE)
+}
+
+/// A word of the user that fits what was typed without tones.
+pub struct Typed<'a> {
+    /// Its position in the list, the newest at the end.
+    pub at: usize,
+    pub reading: &'a [String],
+    pub word: &'a str,
+    pub score: f64,
+    /// As the flag of `User::tried`.
+    pub past: bool,
+}
+
+/// The words of the user for Double Pinyin, which has no tones: found by the keys, for the decoder, the candidate window and its completions.
+#[derive(Clone, Copy)]
+pub struct Toneless<'a> {
+    pub user: User<'a>,
+    pub learner: &'a Learner,
+    pub today: i64,
+}
+
+impl<'a> Toneless<'a> {
+    /// The words for exactly `segs` that a decode tries, the newest first.
+    pub fn tried(&self, segs: &[FlySeg]) -> Vec<Typed<'a>> {
+        self.of(segs, DECODE_PER_READING, |r| reading_matches_segs(r, segs))
+    }
+
+    /// All of the words for exactly `segs`.
+    pub fn listed(&self, segs: &[FlySeg]) -> Vec<Typed<'a>> {
+        self.of(segs, usize::MAX, |r| reading_matches_segs(r, segs))
+    }
+
+    /// The words for `segs` and one more syllable, of which only the first key is typed.
+    pub fn with_tail(&self, segs: &[FlySeg], tail_key: char, tl: &TonelessIndex, fkb: &FirstKeyBodies) -> Vec<Typed<'a>> {
+        self.of(segs, DECODE_PER_READING, |r| tl.reading_matches_segs_and_tail(r, segs, tail_key, fkb))
+    }
+
+    /// The words that go on after `segs` and the syllable of `tail_key`.
+    pub fn longer(&self, segs: &[FlySeg], tail_key: Option<char>, tl: &TonelessIndex, fkb: &FirstKeyBodies) -> Vec<Typed<'a>> {
+        self.of(segs, DECODE_PER_READING, |r| tl.reading_has_prefix_segs(r, segs, tail_key, fkb))
+    }
+
+    /// The best score of the words that sound like `reading` without tones.
+    pub fn best(&self, reading: &[String]) -> Option<f64> {
+        let first = strip_tone(reading.first()?);
+        let same = |r: &[String]| r.len() == reading.len() && r.iter().zip(reading).all(|(a, b)| strip_tone(a) == strip_tone(b));
+        self.pick_out(self.user.words.first(first).filter(|r| same(r)).collect(), DECODE_PER_READING).iter().map(|t| t.score).reduce(f64::max)
+    }
+
+    pub fn score_of(&self, reading: &[String], word: &str) -> f64 {
+        self.user.score_of(self.learner, reading, word, self.today)
+    }
+
+    fn of(&self, segs: &[FlySeg], limit: usize, fits: impl Fn(&[String]) -> bool) -> Vec<Typed<'a>> {
+        let bodies = segs.first().map_or(&[][..], FlySeg::bodies);
+        self.pick_out(bodies.iter().flat_map(|b| self.user.words.first(b)).filter(|r| fits(r)).collect(), limit)
+    }
+
+    fn pick_out(&self, readings: Vec<&'a [String]>, limit: usize) -> Vec<Typed<'a>> {
+        let words = self.user.words;
+        let mut at: Vec<usize> = readings.iter().flat_map(|r| words.used(r).take(limit)).collect();
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        at.truncate(limit);
+        let full = at.len() == limit;
+        let entry = |i: usize| (words.list[i].0.as_slice(), words.list[i].1.as_str());
+        let typed = |i: usize, past: bool| {
+            let (reading, word) = entry(i);
+            Typed { at: i, reading, word, score: self.score_of(reading, word), past: past && !active(self.learner, reading, word, self.today) }
+        };
+        let mut out: Vec<Typed<'a>> = at.iter().map(|&i| typed(i, false)).collect();
+        if full {
+            for r in readings {
+                let learned = self.learner.words_of(r);
+                if !learned.is_empty() {
+                    out.extend(words.used(r).filter(|i| !at.contains(i) && learned.binary_search(&entry(*i).1).is_ok()).map(|i| typed(i, true)));
+                }
+            }
         }
         out
     }
@@ -168,6 +252,9 @@ pub struct UserWords {
     list: Vec<(Vec<String>, String)>,
     /// Positions in `list` of each reading, oldest first.
     at: HashMap<Vec<String>, Vec<usize>>,
+    /// One position in `list` for each reading, by its first syllable without the tone, for keys that say no tone. Going through all words at every
+    /// place of a text would cost more than the decode.
+    first: HashMap<String, Vec<usize>>,
     /// The lines that are not used (not allowed, or past `MAX_WORDS`), each with its newline. One block: a file of short lines has half a
     /// million of them.
     kept: Vec<u8>,
@@ -180,7 +267,7 @@ pub struct UserWords {
 
 impl Default for UserWords {
     fn default() -> Self {
-        UserWords { list: Vec::new(), at: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, suspended: HashSet::new(), gen: next_gen() }
+        UserWords { list: Vec::new(), at: HashMap::new(), first: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, suspended: HashSet::new(), gen: next_gen() }
     }
 }
 
@@ -226,7 +313,11 @@ impl UserWords {
 
     fn push(&mut self, (reading, word): (Vec<String>, String)) {
         self.max_len = self.max_len.max(reading.len());
-        self.at.entry(reading.clone()).or_default().push(self.list.len());
+        let at = self.at.entry(reading.clone()).or_default();
+        if at.is_empty() {
+            self.first.entry(strip_tone(&reading[0]).to_string()).or_default().push(self.list.len());
+        }
+        at.push(self.list.len());
         self.list.push((reading, word));
     }
 
@@ -269,7 +360,22 @@ impl UserWords {
 
     /// The words of one reading that are in use, the one added last first.
     pub fn words(&self, reading: &[String]) -> impl Iterator<Item = &str> {
-        self.at.get(reading).into_iter().flatten().rev().map(|&i| &self.list[i]).filter(|e| !self.suspended.contains(*e)).map(|e| e.1.as_str())
+        self.used(reading).map(|i| self.list[i].1.as_str())
+    }
+
+    /// The word at a position of the list (`Typed::at`).
+    pub fn word_at(&self, at: usize) -> Option<&str> {
+        self.list.get(at).map(|e| e.1.as_str())
+    }
+
+    /// Their positions in `list`.
+    fn used(&self, reading: &[String]) -> impl Iterator<Item = usize> + '_ {
+        self.at.get(reading).into_iter().flatten().rev().copied().filter(|&i| !self.suspended.contains(&self.list[i]))
+    }
+
+    /// The readings that start with the syllable `body`, which has no tone.
+    fn first(&self, body: &str) -> impl Iterator<Item = &[String]> {
+        self.first.get(body).into_iter().flatten().map(|&i| self.list[i].0.as_slice())
     }
 
     fn entry(&self, reading: &[String], word: &str) -> Option<&(Vec<String>, String)> {

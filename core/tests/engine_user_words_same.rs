@@ -38,8 +38,17 @@ enum Way {
     NoModel,
     Flypy,
     Pinyin,
+    // The same in Double Pinyin, with other detours (`heavy_detour`).
+    FlypyFuzzy,
+    FlypyWindows,
+    FlypyFormal,
+    FlypyShort,
+    FlypyReadingOff,
+    FlypyNoModel,
+    /// A scheme of the user's, with key pairs that stand for two syllables.
+    FlypyCustom,
 }
-const WAYS: [(&str, Way); 10] = [
+const WAYS: [(&str, Way); 17] = [
     ("standard", Way::Standard),
     ("fuzzy", Way::Fuzzy),
     ("windows", Way::Windows),
@@ -50,6 +59,13 @@ const WAYS: [(&str, Way); 10] = [
     ("no-model", Way::NoModel),
     ("flypy", Way::Flypy),
     ("pinyin", Way::Pinyin),
+    ("flypy-fuzzy", Way::FlypyFuzzy),
+    ("flypy-windows", Way::FlypyWindows),
+    ("flypy-formal", Way::FlypyFormal),
+    ("flypy-short", Way::FlypyShort),
+    ("flypy-reading-off", Way::FlypyReadingOff),
+    ("flypy-no-model", Way::FlypyNoModel),
+    ("flypy-custom", Way::FlypyCustom),
 ];
 
 struct Rng(u64);
@@ -65,10 +81,32 @@ impl Rng {
 fn layout_of(way: Way) -> Layout {
     match way {
         Way::Eten => Layout::Eten,
-        Way::Flypy => Layout::Flypy,
         Way::Pinyin => Layout::Pinyin,
+        Way::Flypy | Way::FlypyFuzzy | Way::FlypyWindows | Way::FlypyFormal | Way::FlypyShort | Way::FlypyReadingOff | Way::FlypyNoModel | Way::FlypyCustom => Layout::Flypy,
         _ => Layout::Standard,
     }
+}
+
+/// Microsoft's scheme with the first keys moved on by three, and `ㄣ` and `ㄥ` under one pair.
+fn custom_scheme() -> String {
+    let ms = ShuangpinScheme::builtin_microsoft();
+    let moved = |c: char| char::from(b'a' + (c as u8 - b'a' + 3) % 26);
+    let known: Vec<&str> = CANONICAL_SYLLABLES.iter().flat_map(|s| s.bodies.iter().copied()).collect();
+    let mut pairs: Vec<String> = ms
+        .iter_pairs()
+        .map(|((a, b), bodies)| {
+            let mut bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            let other = bodies[0].replace('ㄣ', "ㄥ");
+            if bodies.len() == 1 && other != bodies[0] && known.contains(&other.as_str()) {
+                bodies.push(other);
+            }
+            format!("\"{}{b}\":[{}]", moved(a), bodies.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(","))
+        })
+        .collect();
+    pairs.sort();
+    let initials: Vec<String> = ('a'..='z').filter_map(|c| Some(format!("\"{}\":\"{}\"", moved(c), ms.initial_bopo(c)?))).collect();
+    let zero: Vec<String> = ('a'..='z').filter(|&c| ms.is_zero_start(c)).map(|c| format!("\"{}\"", moved(c))).collect();
+    format!("{{\"format\":\"shanjie.shuangpin.v1\",\"initials\":{{{}}},\"zero_starts\":[{}],\"pairs\":{{{}}}}}", initials.join(","), zero.join(","), pairs.join(","))
 }
 
 /// Set up as the App does, with everything on that the keys can reach.
@@ -76,10 +114,10 @@ fn engine(way: Way, dir: &Path, file: File) -> Engine {
     let r = root();
     let packs = r.join("data/packs");
     let mut e = Engine::new_with_packs(&r.join("data/lexicon"), layout_of(way), Some((&packs, PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY))).unwrap();
-    if way == Way::Formal {
+    if matches!(way, Way::Formal | Way::FlypyFormal) {
         e.set_profile(Profile::Formal).unwrap();
     }
-    if way != Way::NoModel {
+    if !matches!(way, Way::NoModel | Way::FlypyNoModel) {
         e.load_lm(&r.join("data/lm/bigram.sjlm")).unwrap();
         e.load_tinylm(&r.join("data/lm/tinylm.sjtl")).unwrap();
         e.load_colloquial(&r.join("data/lm/colloquial.sjlm")).unwrap();
@@ -87,11 +125,11 @@ fn engine(way: Way, dir: &Path, file: File) -> Engine {
     e.set_english(true).unwrap();
     e.set_learning(true);
     match way {
-        Way::Fuzzy => {
+        Way::Fuzzy | Way::FlypyFuzzy => {
             e.set_fuzzy(63).unwrap();
             e.set_abbreviation(true).unwrap();
         }
-        Way::Windows => {
+        Way::Windows | Way::FlypyWindows => {
             e.set_key_scheme(1).unwrap();
             e.set_candidate_vertical(true).unwrap();
         }
@@ -99,7 +137,9 @@ fn engine(way: Way, dir: &Path, file: File) -> Engine {
             e.set_pred_async(true);
             e.set_pred_model(true);
         }
-        Way::ReadingOff => e.set_learning_read(false),
+        Way::ReadingOff | Way::FlypyReadingOff => e.set_learning_read(false),
+        Way::FlypyShort => drop(e.set_candidate_length_cap(true).unwrap()),
+        Way::FlypyCustom => drop(e.set_shuangpin_custom(custom_scheme().as_bytes()).unwrap()),
         _ => {}
     }
     let _ = fs::remove_dir_all(dir);
@@ -134,7 +174,8 @@ impl Typist {
                 }
             }
         } else {
-            let mut pairs: Vec<_> = ShuangpinScheme::builtin_microsoft().iter_pairs().map(|(k, v)| (k, v.to_vec())).collect();
+            let scheme = if way == Way::FlypyCustom { ShuangpinScheme::from_bytes(custom_scheme().as_bytes()).unwrap().into() } else { ShuangpinScheme::builtin_microsoft() };
+            let mut pairs: Vec<_> = scheme.iter_pairs().map(|(k, v)| (k, v.to_vec())).collect();
             pairs.sort();
             for ((a, b), bodies) in pairs {
                 for body in bodies {
@@ -187,7 +228,7 @@ impl Typist {
     }
 
     fn syllable(&mut self, syl: &str) {
-        if matches!(self.way, Way::Flypy | Way::Pinyin) {
+        if matches!(layout_of(self.way), Layout::Flypy | Layout::Pinyin) {
             let Some(l) = self.letters.get(strip_tone(syl)).cloned() else { return };
             l.chars().for_each(|c| self.key(Key::ch(c, 0)));
             return;
@@ -205,6 +246,56 @@ impl Typist {
         }
     }
 
+    fn pick(&mut self, i: usize) {
+        if let Some(o) = self.e.pick(i).unwrap() {
+            self.note("pick", o);
+            self.settle();
+        }
+    }
+
+    /// For Double Pinyin: completions (after a whole syllable and after half of one), picks, forgetting, and the switch of the colloquial rows.
+    fn heavy_detour(&mut self) {
+        let shown = |t: &Self| t.last.as_ref().map_or(Vec::new(), |o| o.candidates.clone());
+        match self.rng.below(10) {
+            0 => {
+                let on = self.rng.below(2) == 0;
+                let o = self.e.set_tone3(on).unwrap();
+                self.note("colloquial", o);
+                self.settle();
+            }
+            1 => (0..=self.rng.below(4)).for_each(|_| self.kind(KeyKind::Backspace)),
+            2..=4 => {
+                if self.rng.below(2) == 0 {
+                    let c = char::from(b'a' + self.rng.below(26) as u8);
+                    self.key(Key::ch(c, 0));
+                }
+                // The longest is a completion, or everything that was typed.
+                let list = shown(self);
+                let longest = list.iter().map(|w| w.chars().count()).max().unwrap_or(0);
+                let long: Vec<usize> = (0..list.len()).filter(|&i| list[i].chars().count() == longest).collect();
+                if !long.is_empty() {
+                    let i = long[self.rng.below(long.len())];
+                    self.pick(i);
+                }
+            }
+            5 | 6 => {
+                self.kind(KeyKind::Down);
+                for _ in 0..self.rng.below(6) {
+                    self.kind(KeyKind::Right);
+                }
+                self.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND });
+            }
+            7 | 8 => {
+                let n = shown(self).len();
+                if n > 0 {
+                    let i = self.rng.below(n);
+                    self.pick(i);
+                }
+            }
+            _ => self.detour(),
+        }
+    }
+
     /// Something else than typing on. Most of it ends in a pick, so that the learning file fills.
     fn detour(&mut self) {
         let shown = self.last.as_ref().map_or(0, |o| o.candidates.len());
@@ -215,13 +306,10 @@ impl Typist {
             3 => self.kind(KeyKind::Tab),
             4 if shown > 0 => {
                 let i = self.rng.below(shown);
-                if let Some(o) = self.e.pick(i).unwrap() {
-                    self.note("pick", o);
-                    self.settle();
-                }
+                self.pick(i);
             }
             n => {
-                self.kind(if self.way == Way::Flypy || n % 2 == 0 { KeyKind::Down } else { KeyKind::Space });
+                self.kind(if layout_of(self.way) == Layout::Flypy || n % 2 == 0 { KeyKind::Down } else { KeyKind::Space });
                 for _ in 0..self.rng.below(12) {
                     self.kind(KeyKind::Right);
                 }
@@ -237,14 +325,15 @@ impl Typist {
     fn row(&mut self, n: usize, ctx: &str, reading: &[String]) {
         self.e.set_today(Some(20_000 + n as i64 / 40));
         self.e.set_left_context(ctx);
+        let heavy = layout_of(self.way) == Layout::Flypy && self.way != Way::Flypy;
         for syl in reading {
             self.syllable(syl);
-            if self.rng.below(6) == 0 {
-                self.detour();
+            if self.rng.below(if heavy { 3 } else { 6 }) == 0 {
+                if heavy { self.heavy_detour() } else { self.detour() }
             }
         }
         for _ in 0..self.rng.below(4) {
-            self.detour();
+            if heavy { self.heavy_detour() } else { self.detour() }
         }
         self.kind(KeyKind::End);
         self.kind(KeyKind::Enter);
@@ -336,6 +425,7 @@ fn dump_outputs() {
         for (name, way) in WAYS.into_iter().filter(|_| !only_chain) {
             let to = &to;
             s.spawn(move || {
+                let times = if name.starts_with("flypy-") { 2 * times } else { times };
                 let (out, keys) = typed(name, way, file, rows, times);
                 fs::write(to.join(format!("{name}.txt")), &out).unwrap();
                 println!("{name}: {keys} keys, {} lines", out.lines().count());
@@ -507,7 +597,7 @@ fn measure_trials() {
 }
 
 /// Time of a key without a word of the user, on the rows typed straight on: run this on two commits in turns (they build the same file). One line for each
-/// round: engine, keys, median, p95, mean in microseconds.
+/// round: `PERF` (standard) or `PERF-flypy`, keys, median, p95, mean in microseconds.
 #[test]
 #[ignore = "latency: run on an idle machine, --release --nocapture"]
 fn perf_no_word_per_key() {
@@ -516,26 +606,35 @@ fn perf_no_word_per_key() {
     let rows: Vec<_> = rows().into_iter().take(limit).collect();
     let l = Layout::Standard;
     let d = dir("perf");
-    let mut e = engine(Way::Standard, &d, file);
-    for round in 0..4 {
-        let mut t = Vec::new();
-        for (ctx, reading) in &rows {
-            e.set_left_context(ctx);
-            for c in reading.iter().flat_map(|s| s.chars().chain((!s.chars().any(|c| l.key_of_tone(c).is_some())).then_some(' '))) {
-                let Some(k) = l.key_of_tone(c).or_else(|| l.key_of_symbol(c)).or((c == ' ').then_some(' ')) else { continue };
-                let key = if k == ' ' { Key::new(KeyKind::Space) } else { Key::ch(k, 0) };
-                let t0 = std::time::Instant::now();
-                e.key(key).unwrap();
-                t.push(t0.elapsed().as_secs_f64() * 1e6);
+    for (name, way) in [("PERF", Way::Standard), ("PERF-flypy", Way::Flypy)] {
+        let Typist { mut e, letters, .. } = Typist::new(way, &d, file);
+        let keys = |syl: &String| -> Vec<Key> {
+            if way == Way::Flypy {
+                return letters.get(strip_tone(syl)).into_iter().flat_map(|k| k.chars()).map(|c| Key::ch(c, 0)).collect();
             }
-            e.reset(ResetMode::Discard);
-        }
-        t.sort_by(f64::total_cmp);
-        // The first round fills what is built once.
-        if round > 0 {
-            println!("PERF {} {:.1} {:.1} {:.1}", t.len(), t[t.len() / 2], t[t.len() * 95 / 100], t.iter().sum::<f64>() / t.len() as f64);
+            let mut v: Vec<Key> = syl.chars().filter_map(|c| l.key_of_tone(c).or_else(|| l.key_of_symbol(c))).map(|k| Key::ch(k, 0)).collect();
+            if !syl.chars().any(|c| l.key_of_tone(c).is_some()) {
+                v.push(Key::new(KeyKind::Space));
+            }
+            v
+        };
+        for round in 0..4 {
+            let mut t = Vec::new();
+            for (ctx, reading) in &rows {
+                e.set_left_context(ctx);
+                for key in reading.iter().flat_map(keys) {
+                    let t0 = std::time::Instant::now();
+                    e.key(key).unwrap();
+                    t.push(t0.elapsed().as_secs_f64() * 1e6);
+                }
+                e.reset(ResetMode::Discard);
+            }
+            t.sort_by(f64::total_cmp);
+            // The first round fills what is built once.
+            if round > 0 {
+                println!("{name} {} {:.1} {:.1} {:.1}", t.len(), t[t.len() / 2], t[t.len() * 95 / 100], t.iter().sum::<f64>() / t.len() as f64);
+            }
         }
     }
-    drop(e);
     fs::remove_dir_all(&d).unwrap();
 }

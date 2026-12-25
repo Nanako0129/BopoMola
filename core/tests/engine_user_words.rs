@@ -20,6 +20,8 @@ const PREV: &str = core::learn_store::PREV;
 /// No word of two characters for `R`, so spelling one out of single characters makes a new word.
 const TINY: &str = "ㄩㄝˋ 月 -1.0\nㄩㄝˋ 閱 -4.0\nㄒㄧㄣ 心 -1.0\nㄒㄧㄣ 新 -4.0\nㄓㄨㄥ 中 -1.0\nㄒㄧㄣ-ㄓㄨㄥ 心中 -2.0\nㄒㄧㄣ-ㄓㄨㄥ 新中 -5.0\nㄨˋ 兀 -1.0\n";
 const FLYPY: &str = "ㄅㄢˇ 板 -2.0\nㄅㄢˋ 半 -1.0\nㄎㄨㄥ 空 -1.4\nㄎㄨㄥˇ 孔 -2.0\nㄋㄧˇ 你 -1.5\nㄏㄠˇ 好 -1.4\nㄋㄧˇ-ㄏㄠˇ 你好 -1.8\n";
+/// 板 and 空 are stronger alone than as a word of the user, so that they stand there one by one and can become a part of a new word.
+const SINGLES: &str = "ㄅㄢˇ 板 -1.0\nㄎㄨㄥ 空 -1.0\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n";
 const FLYPY_R: &str = "ㄅㄢˇ ㄎㄨㄥ";
 const FLYPY_W: &str = "板空";
 
@@ -581,7 +583,7 @@ fn removing_in_a_composition_teaches_no_longer_word() {
         for how in ["kept", "removed", "cleared", "removed and added again"] {
             let d = dir();
             let (r, w) = if layout == Layout::Standard { (R, "月心") } else { (FLYPY_R, FLYPY_W) };
-            let mut e = opened(&d, if layout == Layout::Standard { &text } else { "ㄅㄢˇ 板 -2.0\nㄎㄨㄥ 空 -1.4\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n" }, layout);
+            let mut e = opened(&d, if layout == Layout::Standard { &text } else { SINGLES }, layout);
             e.user_word_add(r, w).unwrap();
             let (one, longer) = if layout == Layout::Standard {
                 assert_eq!(type_syls(&mut e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ").preedit, "中月心");
@@ -666,11 +668,11 @@ fn every_removed_word_stays_out_for_itself() {
     for order in [[(R, "月心"), (LEFT, "鐘月")], [(LEFT, "鐘月"), (R, "月心")]] {
         for back in [&order[..0], &order[..1], &order[1..], &order[..]] {
             let mut e = opened(&dir(), &text, Layout::Standard);
-            order.iter().for_each(|(r, w)| drop(e.user_word_add(r, w).unwrap()));
+            order.iter().for_each(|(r, w)| assert!(e.user_word_add(r, w).is_ok()));
             type_syls(&mut e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ");
             assert_eq!(pick(&mut e, 3, 1, "鐘").preedit, "鐘月心");
             order.iter().for_each(|(r, w)| e.user_word_remove(r, w).unwrap());
-            back.iter().for_each(|(r, w)| drop(e.user_word_add(r, w).unwrap()));
+            back.iter().for_each(|(r, w)| assert!(e.user_word_add(r, w).is_ok()));
             e.key(k(KeyKind::Enter)).unwrap();
             // It holds both.
             assert_eq!(has_new_word(&e, "鐘月心"), back.len() == 2, "{order:?} {back:?}");
@@ -735,7 +737,7 @@ fn removing_keeps_the_pick_of_another_word_there() {
 fn removing_reaches_a_picked_sentence() {
     for remove in [false, true] {
         let d = dir();
-        let mut e = opened(&d, "ㄅㄢˇ 板 -2.0\nㄎㄨㄥ 空 -1.4\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n", Layout::Flypy);
+        let mut e = opened(&d, SINGLES, Layout::Flypy);
         e.user_word_add(FLYPY_R, FLYPY_W).unwrap();
         let o = typ(&mut e, "nibjksb");
         let o = e.pick(o.candidates.iter().position(|c| c == "妳").unwrap()).unwrap().unwrap();

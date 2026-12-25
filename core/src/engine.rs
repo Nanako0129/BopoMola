@@ -5,6 +5,7 @@ use crate::colloquial::{self, Colloquial, ColloquialTable};
 use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
 use crate::user_store::UserStore;
+use crate::user_words::Toneless;
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
     unit_of_syllable, DigitWords, Mode, Unit,
@@ -9824,6 +9825,7 @@ impl Engine {
         // while exact_cands retains decaying entries on full readings so Cmd+Backspace can still forget them.
         let active_new_words: Vec<(&[String], &str, f64)> = new_words.iter().copied().filter(|&(_, _, wt)| wt >= crate::learn::ACTIVE).collect();
         let before_confirmed = format!("{}{}", self.left, self.flypy.confirmed_text());
+        let user = self.read_user().map(|user| Toneless { user, learner: &self.learner, today });
 
         let mut list: Vec<(String, usize)> = Vec::new();
         let mut meta: Vec<FlypyCandMeta> = Vec::new();
@@ -9879,9 +9881,10 @@ impl Engine {
                 crate::fuzzy::DELTA_SOUND,
                 colloq,
                 &new_words,
+                user,
             )
         } else {
-            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words)
+            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words, user)
         };
 
         let mut best_trailing_comp_score: Option<f64> = None;
@@ -9899,11 +9902,12 @@ impl Engine {
                     self.demote,
                     colloq,
                     &active_new_words,
+                    user,
                     pred_active,
                 )
             } else {
                 self.lex
-                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words)
+                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words, user)
             };
 
             let has_lex_exact = completions.iter().any(|c| c.exact_trailing && c.is_lexicon_word);
@@ -9997,6 +10001,7 @@ impl Engine {
                     self.demote,
                     colloq,
                     &active_new_words,
+                    user,
                     true,
                 );
                 completions.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
@@ -10313,6 +10318,7 @@ impl Engine {
         let mixed_en = self.flypy_mixed_english();
         let mut decoded_text = String::new();
         let mut consumed_segs = 0usize;
+        let user = user_words_of(&self.user, self.learning_read, self.user_score);
 
         if n == 0 {
             self.flypy_cache.clear();
@@ -10323,14 +10329,14 @@ impl Engine {
                 let cfg = st.lm.scoring(self.profile);
                 let ctx_k = context_key(&before_confirmed);
                 let prev = if ctx_k == crate::learn::SENTINEL { "<s>" } else { history(&ctx_k, &st.lm) };
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
+                let learn = ((self.learning_read && !self.learner.is_empty()) || user.is_some()).then(|| Learn {
                     learner: &self.learner,
                     before: &before_confirmed,
                     after: None,
                     today,
                     eps_global: self.eps_global,
                     sinit: Sinit::Off,
-                    user: None,
+                    user,
                 });
                 let mut decoded_n = decode_n;
                 let mut best_opt = None;
@@ -10418,7 +10424,7 @@ impl Engine {
                                 && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
                                     !*mixed
                                         && !r_span.iter().any(|s| !self.lex.has_syllable(s))
-                                        && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
+                                        && (st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b) || self.is_user_word(r_span, w))
                                 });
                             self.guard_skips += usize::from(guarded);
                             if let Some(mut pool) = pool.filter(|_| !guarded) {
@@ -10620,9 +10626,10 @@ impl Engine {
                     crate::fuzzy::DELTA_SOUND,
                     colloq,
                     &[],
+                    None,
                 )
             } else {
-                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[])
+                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[], None)
             };
             for c in cands {
                 list.push((c.word, c.span_len));
@@ -10711,7 +10718,7 @@ impl Engine {
             } else if is_completion {
                 let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
                 (index != first_zh_idx).then(String::new)
-            } else if self.in_lexicon(&reading, &word) {
+            } else if self.in_lexicon(&reading, &word) || self.is_user_word(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
                 (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
             } else {
@@ -10728,6 +10735,7 @@ impl Engine {
                         && !d.reading.is_empty()
                         && self.learner.new_word_day(&d.reading, &d.word).is_some()
                         && !self.in_lexicon(&d.reading, &d.word)
+                        && !self.in_user_list(&d.reading, &d.word)
                     {
                         let entry = (d.reading.clone(), d.word.clone());
                         if !displaced_new.contains(&entry) {
@@ -10848,7 +10856,7 @@ impl Engine {
         }
         flush(&mut run);
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -10865,6 +10873,7 @@ impl Engine {
                 && !r.iter().any(|s| s.starts_with(PUNCT_PREFIX))
                 && self.learner.new_word_day(r, w).is_some_and(|d| d != today)
                 && !self.in_lexicon(r, w)
+                && !self.in_user_list(r, w)
                 && seen.insert((r.to_vec(), w.to_string()))
             {
                 out.push((r.to_vec(), w.to_string()));

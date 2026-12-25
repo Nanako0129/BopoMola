@@ -1251,7 +1251,7 @@ fn measure_score() {
             })
         };
         let sum = |a: [usize; 5], b: [usize; 5]| std::array::from_fn(|i| a[i] + b[i]);
-        added.iter().for_each(|(rd, w)| drop(e.user_word_add(rd, w).unwrap()));
+        added.iter().for_each(|(rd, w)| assert!(e.user_word_add(rd, w).is_ok()));
         let hits = added.iter().fold([0; 5], |n, x| sum(n, framed(&mut e, x)));
         let (mut put, mut hit, mut whole) = (0, 0, 0);
         for (i, (rd, w)) in added.iter().enumerate() {
@@ -1270,7 +1270,7 @@ fn measure_score() {
         let broken = right.iter().filter(|(c, s, rd)| text(&mut e, c, &rd.join(" ")) != *s).count();
         e.reset(ResetMode::Discard);
         e.user_words_clear().unwrap();
-        second.iter().for_each(|(rd, w)| drop(e.user_word_add(rd, w).unwrap()));
+        second.iter().for_each(|(rd, w)| assert!(e.user_word_add(rd, w).is_ok()));
         let lifted = second.iter().fold([0; 5], |n, x| sum(n, framed(&mut e, x)));
         let broken_by_second = right.iter().filter(|(c, s, rd)| text(&mut e, c, &rd.join(" ")) != *s).count();
         e.reset(ResetMode::Discard);
@@ -1311,8 +1311,8 @@ fn p95(mut v: Vec<std::time::Duration>) -> std::time::Duration {
     v[v.len() * 95 / 100]
 }
 
-/// Per-key time with 0 and with 5,000 words of the user, on the same keys in turns. The limits (2026-12-25): 0 words nothing, 5,000 words at
-/// most 1 ms more at p95.
+/// Per-key time with 0 and with 5,000 words of the user, on the same keys in turns, in the standard layout and in Double Pinyin. The limits
+/// (2026-12-25): 0 words nothing, 5,000 words at most 1 ms more at p95.
 #[test]
 #[ignore = "latency: run on an idle machine, --release --nocapture"]
 fn perf_five_thousand_user_words_per_key() {
@@ -1325,6 +1325,15 @@ fn perf_five_thousand_user_words_per_key() {
         .take(row_limit())
         .collect();
     let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+    let mut pairs: std::collections::HashMap<&str, [char; 2]> = std::collections::HashMap::new();
+    let scheme = core::flypy::ShuangpinScheme::builtin_microsoft();
+    scheme.iter_pairs().for_each(|((a, b), bodies)| pairs.extend(bodies.iter().map(|&body| (body, [a, b]))));
+    let typed = |layout: Layout, syl: &str| -> Vec<Key> {
+        if layout == L {
+            return keys_of(syl);
+        }
+        pairs.get(core::flypy::strip_tone(syl)).into_iter().flatten().map(|&c| Key::ch(c, 0)).collect()
+    };
     // Readings the rows type: pieces of 2 (or 8) syllables, each with as many made-up words as it takes.
     let pieces = |n: usize| -> Vec<String> {
         let mut v: Vec<String> = rows.iter().flat_map(|(_, s)| s.windows(n).map(|w| w.join(" ")).collect::<Vec<_>>()).filter(|p| !p.contains('_')).collect();
@@ -1336,11 +1345,26 @@ fn perf_five_thousand_user_words_per_key() {
         let lines: String = (0..MAX_WORDS).map(|i| format!("{}\t{}{}{}\n", readings[i % readings.len()], han(i / 1000), han(i % 1000), "中".repeat(n - 2))).collect();
         format!("{HEADER}\n{lines}")
     };
-    let cases = [("spread over the readings", file(&pieces(2), 2)), ("one reading", file(&["ㄨㄛˇ ㄇㄣ˙".to_string()], 2)), ("eight syllables", file(&pieces(8), 8)), ("no word, file not opened", String::new()), ("no word, file empty", format!("{HEADER}\n"))];
-    for (name, text) in cases {
+    // The same readings, spelled with characters that are read like that, the more common ones first: what somebody would add.
+    let spelled = |readings: &[String]| -> String {
+        let chars = |s: &str| -> Vec<String> { r.lex.entries(&[s.to_string()]).iter().map(|e| e.0.to_string()).filter(|w| w.chars().count() == 1).take(6).collect() };
+        let words: Vec<Vec<String>> = readings.iter().map(|p| {
+            let (a, b) = p.split_once(' ').unwrap();
+            let (a, b) = (chars(a), chars(b));
+            let mut v: Vec<(usize, String)> = (0..a.len() * b.len()).map(|i| (i / b.len() + i % b.len(), format!("{}{}", a[i / b.len()], b[i % b.len()]))).collect();
+            v.retain(|w| !r.lex.has(&syls(p), &w.1));
+            v.sort();
+            v.into_iter().map(|w| w.1).collect()
+        }).collect();
+        let lines: Vec<String> = (0..36).flat_map(|i| readings.iter().zip(&words).filter_map(move |(p, w)| Some(format!("{p}\t{}\n", w.get(i)?)))).take(MAX_WORDS).collect();
+        format!("{HEADER}\n{}", lines.concat())
+    };
+    // The prediction row reads the character before the cursor, and has more to go through after a rare one, whoever put it there.
+    let cases = [("common characters", spelled(&pieces(2))), ("rare characters", file(&pieces(2), 2)), ("one reading", file(&["ㄨㄛˇ ㄇㄣ˙".to_string()], 2)), ("eight syllables", file(&pieces(8), 8)), ("no word, file not opened", String::new()), ("no word, file empty", format!("{HEADER}\n"))];
+    for (layout, (name, text)) in [L, Layout::Flypy].into_iter().flat_map(|l| cases.clone().map(|c| (l, c))) {
         let d = dir();
         let mut e = [(); 2].map(|()| {
-            let mut e = Engine::with_lexicon(r.lex.clone(), L);
+            let mut e = Engine::with_lexicon(r.lex.clone(), layout);
             e.set_lm(r.lm.clone(), r.capped.clone());
             e.set_today(Some(DAY));
             e.set_learning(true);
@@ -1356,7 +1380,7 @@ fn perf_five_thousand_user_words_per_key() {
             for (ctx, s) in rows.iter().chain(std::iter::once(&(String::new(), syls("ㄨㄛˇ ㄇㄣ˙ ㄨㄛˇ ㄇㄣ˙ ㄨㄛˇ ㄇㄣ˙")))) {
                 for i in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
                     e[i].set_left_context(ctx);
-                    for key in s.iter().flat_map(|x| keys_of(x)) {
+                    for key in s.iter().flat_map(|x| typed(layout, x)) {
                         let t0 = std::time::Instant::now();
                         e[i].key(key).unwrap();
                         t[i].push(t0.elapsed());
@@ -1366,6 +1390,41 @@ fn perf_five_thousand_user_words_per_key() {
             }
         }
         let [a, b] = t;
-        println!("{name}: {words} words, p95 {:?} against {:?} without, {} keys each", p95(b), p95(a.clone()), a.len());
+        let mean = |t: &[std::time::Duration]| t.iter().sum::<std::time::Duration>() / t.len() as u32;
+        println!(
+            "{}, {name}: {words} words, p95 {:?} against {:?} without, mean {:?} against {:?}, {} keys each",
+            if layout == L { "standard" } else { "double pinyin" }, p95(b.clone()), p95(a.clone()), mean(&b), mean(&a), a.len()
+        );
+    }
+}
+
+/// What `rare characters` above is to be compared with: no word of the user, and the rarest character of the lexicon picked for every syllable.
+#[test]
+#[ignore = "latency: run on an idle machine, --release --nocapture"]
+fn perf_rare_characters_of_the_lexicon_per_key() {
+    let r = real();
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let rows: Vec<(String, Vec<String>)> = rows.into_iter().filter_map(|x| Some((x.ctx, x.reading?))).filter(|x| x.1.iter().all(|s| !s.contains('_'))).take(row_limit()).collect();
+    let mut e = Engine::with_lexicon(r.lex.clone(), L);
+    e.set_lm(r.lm.clone(), r.capped.clone());
+    e.set_today(Some(DAY));
+    for rare in [false, true] {
+        let mut t = Vec::new();
+        for (ctx, s) in &rows {
+            e.set_left_context(ctx);
+            for syl in s {
+                for key in keys_of(syl) {
+                    let t0 = std::time::Instant::now();
+                    e.key(key).unwrap();
+                    t.push(t0.elapsed());
+                }
+                let chars = r.lex.entries(std::slice::from_ref(syl));
+                if let Some(c) = chars.iter().rev().find(|c| c.0.chars().count() == 1).filter(|_| rare) {
+                    pick(&mut e, &c.0);
+                }
+            }
+            e.reset(ResetMode::Discard);
+        }
+        println!("standard, {}: p95 {:?}, mean {:?}, {} keys", if rare { "rarest characters picked" } else { "as typed" }, p95(t.clone()), t.iter().sum::<std::time::Duration>() / t.len() as u32, t.len());
     }
 }

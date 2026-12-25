@@ -3822,6 +3822,16 @@ pub fn decode_beam_toneless(
 }
 
 impl Lexicon {
+    /// The words of the user among `items`: raised there, or added. One the engine learned by itself as well is picked as a word of the user.
+    fn add_toneless_user_words(mine: Vec<user_words::Typed<'_>>, items: &mut Vec<flypy::TonelessCand>) {
+        for t in mine {
+            match items.iter_mut().find(|c| c.word == t.word && c.reading == t.reading) {
+                Some(c) => (c.score, c.learned_new) = (c.score.max(t.score), false),
+                None => items.push(flypy::TonelessCand { word: t.word.to_string(), span_len: t.reading.len(), reading: t.reading.to_vec(), score: t.score, learned_new: false }),
+            }
+        }
+    }
+
     fn collect_toneless_bucket(&self, tl: &flypy::TonelessIndex, key: &[u32], span_len: usize, colloq: bool, cap: Option<usize>, items: &mut Vec<flypy::TonelessCand>) {
         for &sid in tl.find_exact(key) {
             if sid.is_colloq() && !colloq {
@@ -3853,6 +3863,7 @@ impl Lexicon {
         exact_cands: &[flypy::TonelessCand],
         colloq: bool,
         new_words: &[(&[String], &str, f64)],
+        user: Option<user_words::Toneless<'_>>,
     ) -> Vec<flypy::FlypyCompletion> {
         let mut out_comp: Vec<flypy::FlypyCompletion> = exact_cands
             .iter()
@@ -3879,7 +3890,7 @@ impl Lexicon {
         }
         let tail_prefix_text: String = decoded[..k - 1].iter().map(|d| d.word).collect();
         let tail_prefix_reading: Vec<String> = decoded[..k - 1].iter().flat_map(|d| d.reading.iter().cloned()).collect();
-        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), fkb, colloq, 0, new_words);
+        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), fkb, colloq, 0, new_words, user);
         let target_tail_len = (n - tail_start) + 1;
         for c in tail_cands.into_iter().filter(|c| c.span_len == target_tail_len).take(4) {
             let full_word = format!("{tail_prefix_text}{}", c.word);
@@ -3911,6 +3922,7 @@ impl Lexicon {
         colloq: bool,
         fuzzy: u32,
         new_words: &[(&[String], &str, f64)],
+        user: Option<user_words::Toneless<'_>>,
     ) -> Vec<flypy::TonelessCand> {
         let tl = self.toneless();
         let sound_mask = fuzzy & fuzzy::FUZZY_SOUND;
@@ -3941,6 +3953,9 @@ impl Lexicon {
                         });
                     }
                 }
+                if let Some(u) = user {
+                    Self::add_toneless_user_words(u.with_tail(segs, key, tl, fkb), &mut trailing_items);
+                }
             }
             trailing_items.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
             for c in trailing_items {
@@ -3954,7 +3969,7 @@ impl Lexicon {
         }
 
         let n = segs.len();
-        let max_l = tl.max_len(colloq).max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
+        let max_l = tl.max_len(colloq).max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0)).max(user.map_or(0, |u| u.user.words.max_len()));
         for l in (1..=n.min(max_l)).rev() {
             let span_segs = &segs[..l];
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
@@ -3971,6 +3986,9 @@ impl Lexicon {
                         learned_new: true,
                     });
                 }
+            }
+            if let Some(u) = user {
+                Self::add_toneless_user_words(u.listed(span_segs), &mut span_items);
             }
             if sound_mask != 0 {
                 let exact_words: HashSet<&str> = span_items.iter().map(|c| c.word.as_str()).collect();
