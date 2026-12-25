@@ -5,6 +5,7 @@
 use core::engine::*;
 use core::learn::{Record, NEWWORD};
 use core::lm::{decode_segment_fuzzy, history, CappedLexicon, End, Learn, Lm, Profile, Sinit, LEARN_EPS_GLOBAL};
+use core::tinylm::TOPK;
 use core::user_store::{Refused, UserStore, FILE, TMP};
 use core::user_words::{User, UserWords, DECODE_PER_READING, HEADER, SCORE};
 use core::{Lexicon, OverlayLayer, VariantOrder, BEAM_S1};
@@ -116,6 +117,10 @@ const FORGET: Key = Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COM
 fn keys_of(reading: &str) -> Vec<Key> {
     let mut v = Vec::new();
     for syl in reading.split(' ') {
+        if syl == "，" {
+            v.push(Key::ch(',', MOD_SHIFT));
+            continue;
+        }
         let mut toned = false;
         for c in syl.chars() {
             let key = L.key_of_tone(c).inspect(|_| toned = true).or_else(|| L.key_of_symbol(c)).unwrap();
@@ -958,48 +963,123 @@ fn stands(text: &str, at: usize, word: &str) -> bool {
 }
 
 const OTHER: (&str, &str) = ("ㄇㄥˋ ㄧ", "夢依");
+const COMPANY: (&str, &str) = ("ㄍㄨㄥ ㄙ", "公司");
+
+/// What `typed` shows and what the small model may make of it, here and on another thread. `own`, words of the user by their places in the text,
+/// stay where they are shown: in every candidate of the stretch they are in, and in the text that is corrected.
+struct Corrected {
+    /// Of `own`, those that are shown in a stretch that has candidates.
+    words: usize,
+    /// The candidates of every stretch.
+    candidates: Vec<usize>,
+    changed: bool,
+}
+fn corrected(e: &mut Engine, own: &[(usize, &str)], typed: impl Fn(&mut Engine) -> String) -> Corrected {
+    let n_gram = typed(e);
+    let own: Vec<_> = own.iter().filter(|&&(i, w)| stands(&n_gram, i, w)).collect();
+    let mut done = Corrected { words: 0, candidates: Vec::new(), changed: false };
+    let Some(job) = e.take_rerank_job() else { return done };
+    let candidates = job.candidates();
+    let mut from = 0;
+    for stretch in &candidates {
+        while !stands(&n_gram, from, &stretch[0]) {
+            from += 1;
+        }
+        let to = from + stretch[0].chars().count();
+        for &&(i, w) in own.iter().filter(|o| (from..to).contains(&o.0)) {
+            assert!(stretch.iter().all(|text| stands(text, i - from, w)), "{w} in {n_gram}: {stretch:?}");
+            done.words += 1;
+        }
+        from = to;
+        done.candidates.push(stretch.len());
+    }
+    let after = e.apply_rerank(job.run()).unwrap().map(|o| o.preedit);
+    if let Some(text) = &after {
+        done.changed = true;
+        assert!(*text != n_gram && own.iter().all(|&&(i, w)| stands(text, i, w)), "{n_gram} became {text}");
+    }
+    // The same when the row and the correction are computed on another thread.
+    e.set_pred_async(true);
+    typed(e);
+    let there = e.take_rerank_job().unwrap();
+    assert!(there.candidates() == candidates, "{n_gram}");
+    let result = std::thread::spawn(move || there.run()).join().unwrap();
+    assert!(e.apply_rerank(result).unwrap().map(|o| o.preedit) == after, "{n_gram}");
+    e.set_pred_async(false);
+    done
+}
+
+/// `texts` of every row (its number of syllables, its reading), with `added` in the list: the candidates of every stretch, the texts that were
+/// changed, and the words that were at stake.
+type Texts<'a> = &'a dyn Fn(usize, &str) -> Vec<(String, Vec<(usize, &'static str)>)>;
+fn corrected_rows(profile: Profile, added: &[(&str, &str)], rows: usize, texts: Texts) -> (Vec<usize>, usize, usize) {
+    let mut e = correcting(&dir());
+    e.set_profile(profile).unwrap();
+    for (reading, word) in added {
+        e.user_word_add(reading, word).unwrap();
+    }
+    let (mut candidates, mut changed, mut words) = (Vec::new(), 0, 0);
+    for (before, row) in some_rows(rows) {
+        for (text, own) in texts(syls(&row).len(), &row) {
+            let c = corrected(&mut e, &own, |e| shown(e, &before, &text));
+            candidates.extend(c.candidates);
+            changed += usize::from(c.changed);
+            words += c.words;
+        }
+    }
+    (candidates, changed, words)
+}
+
 /// Text beside the words of the user is corrected and the words are not: none of the candidates is without one of them at its place.
 #[test]
 fn the_correction_keeps_the_words_of_the_user() {
-    let mut e = correcting(&dir());
-    // One the lexicon lacks, another one, and one it has below the score, two of them together in some of the texts.
-    for (reading, word) in [(R, W), OTHER, ("ㄍㄨㄥ ㄙ", "公司")] {
-        e.user_word_add(reading, word).unwrap();
+    for (profile, rows, at_least) in [(Profile::Chat, 40, (50, 5, 80)), (Profile::Formal, 12, (15, 1, 20))] {
+        // One the lexicon lacks, another one, and one it has below the score, two of them together in some of the texts.
+        let (candidates, changed, words) = corrected_rows(profile, &[(R, W), OTHER, COMPANY], rows, &|n, row| {
+            vec![
+                (format!("{R} {row}"), vec![(0, W)]),
+                (format!("{row} {}", OTHER.0), vec![(n, OTHER.1)]),
+                (format!("{} {row} {R}", COMPANY.0), vec![(0, COMPANY.1), (n + 2, W)]),
+            ]
+        });
+        assert!(candidates.len() > at_least.0 && changed > at_least.1 && words > at_least.2, "premise: {}, {changed}, {words}", candidates.len());
+        // The words cost no candidates.
+        assert!(candidates.iter().filter(|&&n| n == TOPK).count() > at_least.0, "{candidates:?}");
     }
-    let company = ("ㄍㄨㄥ ㄙ", "公司");
-    let (mut jobs, mut changed, mut words) = (0, 0, 0);
-    for (before, row) in some_rows(40) {
-        let n = syls(&row).len();
-        for (text, own) in [
-            (format!("{R} {row}"), vec![(0, W)]),
-            (format!("{row} {}", OTHER.0), vec![(n, OTHER.1)]),
-            (format!("{} {row} {R}", company.0), vec![(0, company.1), (n + 2, W)]),
-        ] {
-            let n_gram = shown(&mut e, &before, &text);
-            let own: Vec<_> = own.into_iter().filter(|&(i, w)| stands(&n_gram, i, w)).collect();
-            words += own.len();
-            let Some(job) = e.take_rerank_job() else { continue };
-            jobs += 1;
-            let candidates = job.candidates();
-            for text in candidates.iter().flatten() {
-                assert!(own.iter().all(|&(i, w)| stands(text, i, w)), "{text}");
-            }
-            let corrected = e.apply_rerank(job.run()).unwrap().map(|o| o.preedit);
-            if let Some(text) = &corrected {
-                changed += 1;
-                assert!(*text != n_gram && own.iter().all(|&(i, w)| stands(text, i, w)), "{n_gram} became {text}");
-            }
-            // The same when the row and the correction are computed on another thread.
-            e.set_pred_async(true);
-            shown(&mut e, &before, &text);
-            let there = e.take_rerank_job().unwrap();
-            assert!(there.candidates() == candidates, "{text}");
-            let result = std::thread::spawn(move || there.run()).join().unwrap();
-            assert!(e.apply_rerank(result).unwrap().map(|o| o.preedit) == corrected, "{text}");
-            e.set_pred_async(false);
+}
+
+/// The lexicon has the same sounds in words that are much used, and the texts are so short that there are few other ways to write the rest: without
+/// care some of the candidates lack the word.
+#[test]
+fn the_correction_keeps_long_words_of_the_user() {
+    let mut e = correcting(&dir());
+    for (reading, word) in [("ㄨㄛˇ ㄇㄣ˙ ㄉㄜ˙", "我門的"), ("ㄊㄞˊ ㄅㄟˇ ㄕˋ ㄓㄤˇ", "台北市掌")] {
+        e.user_word_add(reading, word).unwrap();
+        for (text, at) in [(format!("{reading} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"), 0), (format!("ㄊㄚ ㄏㄣˇ ㄏㄠˇ {reading}"), 3)] {
+            let c = corrected(&mut e, &[(at, word)], |e| shown(e, "", &text));
+            assert_eq!((c.words, c.candidates), (1, vec![TOPK]), "{text}");
         }
     }
-    assert!(jobs > 50 && changed > 5 && words > 150, "premise: {jobs}, {changed}, {words}");
+}
+
+/// A mark ends a stretch, and so does a character that was picked by hand. The word behind it is in another stretch than the first, one that does
+/// not start where the text does.
+#[test]
+fn the_correction_keeps_the_words_of_the_user_in_every_stretch() {
+    let (candidates, _, words) = corrected_rows(Profile::Chat, &[(R, W)], 8, &|n, row| vec![(format!("{row} ， {R} {row}"), vec![(n + 1, W)])]);
+    assert!(words > 4, "premise: {candidates:?}, {words}");
+    let mut e = correcting(&dir());
+    e.user_word_add(R, W).unwrap();
+    let mut words = 0;
+    for (before, row) in some_rows(8) {
+        let c = corrected(&mut e, &[(1, W)], |e| {
+            assert_ne!(shown(e, &before, "ㄊㄚ"), "她");
+            assert_eq!(pick(e, "她").preedit, "她");
+            type_syls(e, &format!("{R} {row}")).preedit
+        });
+        words += c.words;
+    }
+    assert!(words > 4, "premise: {words}");
 }
 
 /// The same characters at another place are not the word that was there. With one candidate left there is nothing to correct.
@@ -1032,6 +1112,22 @@ fn a_taught_word_of_the_user_keeps_the_correction_out() {
         assert_eq!((e.guard_skips(), e.take_rerank_job().is_none()), (1, true), "{word}");
         assert!(shown(&mut e, "我們", &sentence).starts_with(W));
         assert_eq!(e.guard_skips(), 0, "{word}");
+        // Wherever it stands in the stretch.
+        assert_eq!(shown(&mut e, "", &format!("ㄐㄧㄣ ㄊㄧㄢ {sentence}")), format!("今天{word}很好"));
+        assert_eq!((e.guard_skips(), e.take_rerank_job().is_none()), (1, true), "{word}");
+    }
+}
+
+/// What the engine learned by itself is no pick: the text beside the word is corrected as ever, also when the record lifts the word.
+#[test]
+fn a_word_of_the_user_that_was_learned_too_is_corrected_around() {
+    for weight in [0.4, 2.0, 9.0] {
+        let d = dir();
+        fs::write(d.join(core::learn_store::FILE), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t{weight}\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+        let mut e = correcting(&d);
+        e.user_word_add(R, W).unwrap();
+        assert!(shown(&mut e, "今天", &format!("{R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ")).starts_with(W));
+        assert_eq!((e.guard_skips(), e.take_rerank_job().is_some()), (0, true), "{weight}");
     }
 }
 

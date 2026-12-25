@@ -5,6 +5,7 @@ use core::engine::*;
 use core::flypy::{segment, strip_tone, FirstKeyBodies, FlypyDecodedSlice, ShuangpinScheme};
 use core::learn::{Learner, Record, NEWWORD};
 use core::lm::{decode_segment_fuzzy, decode_segment_toneless, CappedLexicon, End, Learn, Lm, Profile, Sinit, LEARN_EPS_GLOBAL};
+use core::tinylm::TOPK;
 use core::user_store::{Refused, FILE, TMP};
 use core::user_words::{Toneless, User, UserWords, DECODE_PER_READING, HEADER, SCORE};
 use core::Lexicon;
@@ -806,48 +807,116 @@ fn stands(text: &str, at: usize, word: &str) -> bool {
     text.chars().skip(at).take(word.chars().count()).eq(word.chars())
 }
 
+/// (before, reading) of public development rows.
+fn some_rows(n: usize) -> Vec<(String, String)> {
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    rows.into_iter().filter_map(|r| Some((r.ctx, r.reading?))).filter(|r| r.1.iter().all(|s| !s.starts_with('_'))).map(|r| (r.0, r.1.join(" "))).take(n).collect()
+}
+/// What `typed` shows and what the small model may make of it, here and on another thread; the text starts with `picked` characters that were
+/// picked and are not in the job. `own`, words of the user by their places, stay where they are shown: in every candidate, and in the text that is
+/// corrected. How many of them are shown, how many candidates there are, and whether the text was changed.
+fn corrected(e: &mut Engine, picked: usize, own: &[(usize, &str)], typed: impl Fn(&mut Engine) -> String) -> (usize, usize, bool) {
+    let n_gram = typed(e);
+    let own: Vec<_> = own.iter().filter(|&&(i, w)| stands(&n_gram, i, w)).collect();
+    let Some(job) = e.take_rerank_job() else { return (own.len(), 0, false) };
+    let candidates = job.candidates();
+    for &&(i, w) in &own {
+        assert!(candidates.iter().flatten().all(|text| stands(text, i - picked, w)), "{w} in {n_gram}: {candidates:?}");
+    }
+    let after = e.apply_rerank(job.run()).unwrap().map(|o| o.preedit);
+    if let Some(text) = &after {
+        assert!(*text != n_gram && own.iter().all(|&&(i, w)| stands(text, i, w)), "{n_gram} became {text}");
+    }
+    // The same when the row and the correction are computed on another thread.
+    e.set_pred_async(true);
+    typed(e);
+    let there = e.take_rerank_job().unwrap();
+    assert!(there.candidates() == candidates, "{n_gram}");
+    let result = std::thread::spawn(move || there.run()).join().unwrap();
+    assert!(e.apply_rerank(result).unwrap().map(|o| o.preedit) == after, "{n_gram}");
+    e.set_pred_async(false);
+    (own.len(), candidates.concat().len(), after.is_some())
+}
+
 #[test]
 fn the_correction_keeps_the_words_of_the_user() {
-    let mut e = correcting(&dir());
-    // One the lexicon lacks, another one, and one it has below the score.
-    let (dream, company) = (("ㄇㄥˋ ㄧ", "夢依"), ("ㄍㄨㄥ ㄙ", "公司"));
-    for (reading, word) in [(R, W), dream, company] {
-        e.user_word_add(reading, word).unwrap();
+    for (profile, rows, at_least) in [(Profile::Chat, 40, (50, 5, 150)), (Profile::Formal, 12, (15, 1, 40))] {
+        let mut e = correcting(&dir());
+        e.set_profile(profile).unwrap();
+        // One the lexicon lacks, another one, and one it has below the score.
+        let (dream, company) = (("ㄇㄥˋ ㄧ", "夢依"), ("ㄍㄨㄥ ㄙ", "公司"));
+        for (reading, word) in [(R, W), dream, company] {
+            e.user_word_add(reading, word).unwrap();
+        }
+        let (mut words, mut candidates, mut changed) = (0, Vec::new(), 0);
+        for (before, row) in some_rows(rows) {
+            let n = syls(&row).len();
+            for (text, own) in [
+                (format!("{R} {row}"), vec![(0, W)]),
+                (format!("{row} {}", dream.0), vec![(n, dream.1)]),
+                (format!("{} {row} {R}", company.0), vec![(0, company.1), (n + 2, W)]),
+            ] {
+                let (w, c, a) = corrected(&mut e, 0, &own, |e| shown(e, &before, &text).preedit);
+                words += w;
+                candidates.extend((c > 0).then_some(c));
+                changed += usize::from(a);
+            }
+        }
+        assert!(candidates.len() > at_least.0 && changed > at_least.1 && words > at_least.2, "premise: {}, {changed}, {words}", candidates.len());
+        // The words cost no candidates.
+        assert!(candidates.iter().filter(|&&n| n == TOPK).count() > at_least.0, "{candidates:?}");
     }
-    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
-    let (mut jobs, mut changed, mut words) = (0, 0, 0);
-    for (before, row) in rows.into_iter().filter_map(|r| Some((r.ctx, r.reading?))).filter(|r| r.1.iter().all(|s| !s.starts_with('_'))).take(40) {
-        let (n, row) = (row.len(), row.join(" "));
-        for (text, own) in [
-            (format!("{R} {row}"), vec![(0, W)]),
-            (format!("{row} {}", dream.0), vec![(n, dream.1)]),
-            (format!("{} {row} {R}", company.0), vec![(0, company.1), (n + 2, W)]),
-        ] {
-            let n_gram = shown(&mut e, &before, &text).preedit;
-            let own: Vec<_> = own.into_iter().filter(|&(i, w)| stands(&n_gram, i, w)).collect();
-            words += own.len();
-            let Some(job) = e.take_rerank_job() else { continue };
-            jobs += 1;
-            let candidates = job.candidates();
-            for text in candidates.iter().flatten() {
-                assert!(own.iter().all(|&(i, w)| stands(text, i, w)), "{text}");
-            }
-            let corrected = e.apply_rerank(job.run()).unwrap().map(|o| o.preedit);
-            if let Some(text) = &corrected {
-                changed += 1;
-                assert!(*text != n_gram && own.iter().all(|&(i, w)| stands(text, i, w)), "{n_gram} became {text}");
-            }
-            // The same when the row and the correction are computed on another thread.
-            e.set_pred_async(true);
-            shown(&mut e, &before, &text);
-            let there = e.take_rerank_job().unwrap();
-            assert!(there.candidates() == candidates, "{text}");
-            let result = std::thread::spawn(move || there.run()).join().unwrap();
-            assert!(e.apply_rerank(result).unwrap().map(|o| o.preedit) == corrected, "{text}");
-            e.set_pred_async(false);
+}
+
+/// The lexicon has the same sounds in words that are much used, and the texts are so short that there are few other ways to write the rest: without
+/// care some of the candidates lack the word.
+#[test]
+fn the_correction_keeps_long_words_of_the_user() {
+    let mut e = correcting(&dir());
+    for (reading, word) in [("ㄨㄛˇ ㄇㄣ˙ ㄉㄜ˙", "我門的"), ("ㄊㄞˊ ㄅㄟˇ ㄕˋ ㄓㄤˇ", "台北市掌")] {
+        e.user_word_add(reading, word).unwrap();
+        for (text, at) in [(format!("{reading} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"), 0), (format!("ㄊㄚ ㄏㄣˇ ㄏㄠˇ {reading}"), 3)] {
+            let (words, candidates, _) = corrected(&mut e, 0, &[(at, word)], |e| shown(e, "", &text).preedit);
+            assert_eq!((words, candidates), (1, TOPK), "{text}");
         }
     }
-    assert!(jobs > 50 && changed > 5 && words > 150, "premise: {jobs}, {changed}, {words}");
+}
+
+/// The first words were picked, which takes them out of what is decoded; the rest is typed behind them.
+#[test]
+fn the_correction_keeps_the_words_of_the_user_behind_a_pick() {
+    let mut e = correcting(&dir());
+    e.user_word_add(R, W).unwrap();
+    for rest in ["ㄏㄣˇ ㄏㄠˇ", "ㄗㄞˋ ㄓㄜˋ ㄌㄧˇ"] {
+        let (words, candidates, _) = corrected(&mut e, 2, &[(2, W)], |e| {
+            let o = on(e, "", &format!("ㄊㄚ ㄇㄣ˙ {R}"), "她們", k(KeyKind::Space));
+            assert_eq!((o.commit.as_str(), o.preedit.as_str()), ("", "她們閱心"));
+            typ(e, &keys(rest)).preedit
+        });
+        assert_eq!((words, candidates), (1, TOPK), "{rest}");
+    }
+}
+
+/// The words and the readings the engine goes on with are those of the text it shows, not of the one it decoded first.
+#[test]
+fn what_was_corrected_is_what_is_sent_and_learned() {
+    let mut e = correcting(&dir());
+    let fix = |e: &mut Engine| e.take_rerank_job().and_then(|j| e.apply_rerank(j.run()).unwrap()).map(|o| o.preedit);
+    let mut sent = 0;
+    for (before, row) in some_rows(40) {
+        shown(&mut e, &before, &row);
+        if let Some(text) = fix(&mut e) {
+            assert_eq!(e.reset(ResetMode::CommitFinished).commit, text);
+            sent += 1;
+        }
+    }
+    assert!(sent > 0, "premise");
+    // At the start of a sentence a pick is learned with the reading of the syllable behind it: here one that only the corrected text has.
+    let o = on(&mut e, "", "ㄊㄚ ㄇㄣ˙ ㄇㄢˋ ㄇㄢˋ ㄉㄜ˙ ㄗㄡˇ ㄍㄨㄛˋ ㄌㄞˊ", "她們", k(KeyKind::Space));
+    assert_eq!((o.preedit.as_str(), fix(&mut e).as_deref()), ("她們滿滿的走過來", Some("她們慢慢地走過來")), "premise");
+    assert_eq!(e.key(k(KeyKind::Space)).unwrap().commit, "她們慢慢地走過來");
+    let learned: Vec<_> = e.learner().records().iter().filter(|r| r.word == "她們").map(|r| r.context.as_str()).collect();
+    assert_eq!(learned, ["^>ㄇㄢˋ"]);
 }
 
 #[test]
@@ -878,6 +947,22 @@ fn a_taught_word_of_the_user_keeps_the_correction_out() {
         assert_eq!((e.guard_skips(), e.take_rerank_job().is_none()), (1, true), "{word}");
         assert!(shown(&mut e, "我們", &sentence).preedit.starts_with(W));
         assert_eq!(e.guard_skips(), 0, "{word}");
+        // Wherever it stands in the text.
+        assert_eq!(shown(&mut e, "", &format!("ㄐㄧㄣ ㄊㄧㄢ {sentence}")).preedit, format!("今天{word}很好"));
+        assert_eq!((e.guard_skips(), e.take_rerank_job().is_none()), (1, true), "{word}");
+    }
+}
+
+/// What the engine learned by itself is no pick: the text beside the word is corrected as ever, also when the record lifts the word.
+#[test]
+fn a_word_of_the_user_that_was_learned_too_is_corrected_around() {
+    for weight in [0.4, 2.0, 9.0] {
+        let d = dir();
+        fs::write(d.join(LEARNING), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t{weight}\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+        let mut e = correcting(&d);
+        e.user_word_add(R, W).unwrap();
+        assert!(shown(&mut e, "今天", &format!("{R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ")).preedit.starts_with(W));
+        assert_eq!((e.guard_skips(), e.take_rerank_job().is_some()), (0, true), "{weight}");
     }
 }
 
