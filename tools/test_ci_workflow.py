@@ -739,9 +739,9 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(self.catalog["other_workflows"], {".github/workflows/ci.yml": ["linux-fcitx5-old", "linux-settings-old"]})
         text = CI_YML.read_text(encoding="utf-8")
         script = (CI_YML.parents[2] / "linux/ci/old-distro.sh").read_text(encoding="utf-8")
-        self.assertIn("\nset -euo pipefail\n", script)
+        self.assertIn('\nset -euo pipefail\nbash /src/packaging/linux/build.sh check-os-release "${2:-}"\n', script)
         self.assertIn('echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c -\n', script)
-        images = {d["distro"] for d in self.distros if d.get("image")}
+        images = {d["distro"]: d["image"] for d in self.distros if d.get("image")}
         pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
         pattern = self.catalog["trust_boundary_predicate"]["single_leg_runs_on_pattern"]
         labels = [j["label_slug"] for j in self.catalog["jobs"]]
@@ -753,13 +753,14 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
             self.assertNotIn("container:", block)
             args = {"linux-fcitx5-old": (" ", "fcitx5"), "linux-settings-old": (" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 ", "settings")}[jid]
             self.assertIn(f"""image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"\n""", block)
-            self.assertIn(f"""docker run --rm -v "$PWD:/src:ro"{args[0]}"$image" bash /src/linux/ci/old-distro.sh {args[1]}\n""", block)
+            self.assertIn(f"""docker run --rm -v "$PWD:/src:ro"{args[0]}"$image" bash /src/linux/ci/old-distro.sh {args[1]} "$DISTRO"\n""", block)
+            self.assertIn("          DISTRO: ${{ matrix.distro }}\n", block)
             legs = [j for j in self.catalog["jobs"] if j["github_job_id"] == jid]
             found = re.findall(r"^        distro: \[(.*)\]$", block, re.M)
             self.assertEqual(found, [", ".join(j["matrix_shard"] for j in legs)], jid)
             for leg in legs:
                 distro = leg["matrix_shard"]
-                self.assertIn(distro, images)
+                self.assertRegex(images[distro], "^" + re.escape(distro.replace("-", ":")) + "@sha256:[0-9a-f]{64}$")
                 self.assertEqual((leg["job_name"], leg["label_slug"], leg["distro_template"]), (f"{jid} ({distro})", f"{jid}-{distro}", distro))
                 self.assertGreaterEqual(leg["timeout_s"], extract_job_timeout_minutes(text, jid) * 60 + self.catalog["pickup_seconds"])
 

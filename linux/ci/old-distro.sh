@@ -1,9 +1,11 @@
 #!/bin/bash
 # The oldest supported distributions, inside their container (.github/workflows/ci.yml, linux-fcitx5-old and linux-settings-old):
-#   docker run --rm -v "$PWD:/src:ro" IMAGE bash /src/linux/ci/old-distro.sh fcitx5|settings
+#   docker run --rm -v "$PWD:/src:ro" IMAGE bash /src/linux/ci/old-distro.sh fcitx5|settings DISTRO
 # The container is root on a throwaway system. It works on a copy: the checkout is mounted read-only and stays the runner's.
+# DISTRO is a name from packaging/linux/distros.json; another system than that one is an error.
 # `settings` needs RUST_VERSION, RUSTUP_VERSION and RUSTUP_SHA256 (packaging/linux/build.sh host-env).
 set -euo pipefail
+bash /src/packaging/linux/build.sh check-os-release "${2:-}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 case "${1:-}" in
@@ -26,7 +28,7 @@ case "${1:-}" in
     "$HOME/.cargo/bin/cargo" build --locked --manifest-path linux/settings/Cargo.toml
     ;;
   *)
-    echo "usage: old-distro.sh fcitx5|settings" >&2
+    echo "usage: old-distro.sh fcitx5|settings DISTRO" >&2
     exit 2
     ;;
 esac

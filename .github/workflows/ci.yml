@@ -472,7 +472,7 @@ jobs:
           DISTRO: ${{ matrix.distro }}
         run: |
           image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"
-          docker run --rm -v "$PWD:/src:ro" "$image" bash /src/linux/ci/old-distro.sh fcitx5
+          docker run --rm -v "$PWD:/src:ro" "$image" bash /src/linux/ci/old-distro.sh fcitx5 "$DISTRO"
 
   # docs/spec/linux.md §10 (LINUX-C7 §2.1 item 2): the settings program builds against the oldest supported GTK 4 and
   # libadwaita (Ubuntu 22.04: GTK 4.6, libadwaita 1.1; Debian 12: libadwaita 1.2.2). Build only: the tests run in
@@ -501,7 +501,7 @@ jobs:
           DISTRO: ${{ matrix.distro }}
         run: |
           image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"
-          docker run --rm -v "$PWD:/src:ro" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$image" bash /src/linux/ci/old-distro.sh settings
+          docker run --rm -v "$PWD:/src:ro" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$image" bash /src/linux/ci/old-distro.sh settings "$DISTRO"
 
   # docs/spec/release-and-ci.md §3.2: the core package's test files in debug, on two runners beside `debug` (scripts/ci-shards.tsv says which
   # file runs where; an unlisted file runs in shard 2). On PRs, runs when core=true (scripts/ci-changes.sh).
