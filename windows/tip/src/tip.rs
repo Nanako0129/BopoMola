@@ -12762,6 +12762,41 @@ mod tests {
             }
         }
 
+        /// Three keys in flight and only the first is answered: whoever takes that answer leaves the wait as it is, and no poll goes out, although the answer
+        /// says that a rerank is pending. (The timer: `the_wait_ends_with_the_last_key_in_flight_and_not_before`.)
+        #[test]
+        fn an_answer_that_is_not_the_last_does_not_end_the_wait() {
+            type Taker = fn(&ComObject<TextService>, &ITfContext);
+            // The key waits its 500 ms and is eaten; so does a letter here, because a test process is no DLL of an app (`client::me` is `None`), and such
+            // a process is not learned from. A letter that goes behind the others leaves by the same exit (`still_pending`).
+            let takers: [(&str, Taker); 3] = [
+                ("a key", |s, c| {
+                    assert_eq!(s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x41), LPARAM(0)).unwrap(), TRUE);
+                }),
+                ("the candidate window", |s, _| s.handle_cand_action(cand::CandAction::Pick(0))),
+                ("the keypad", |s, _| s.handle_keypad_during_pending()),
+            ];
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (by, take) in takers {
+                let _timeouts = client::test_timeouts();
+                let (svc, ctx_obj, ctx, host) = waiting_service(3);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let preedit: Vec<u16> = "ㄗ".encode_utf16().collect();
+                let out = Out { ran: true, handled: true, pending: true, cursor_utf16: 1, preedit: preedit.clone(), ..empty_out() };
+                let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                take(&svc, &ctx);
+                // Printed too: the panic hook of `guard` keeps the messages of failed assertions back.
+                println!("{by}: {:?}, learned from {}", waits(&svc), client::allow_learning_process());
+                assert_eq!(svc.last_preedit.borrow().0, preedit, "{by}: the answer was applied");
+                assert_eq!(waits(&svc), (2, true, true), "{by}");
+                let next = svc.poller.borrow_mut().tick(client::now_ms(), Some(1), false).map(|r| r.kind);
+                assert_eq!(next, Some(poll::TickKind::PendingKeyReap), "{by}: the timer asks for the other answers, not for the rerank");
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
+        }
+
         /// Every way of giving the keys in flight up leaves nothing of them behind.
         #[test]
         fn keys_given_up_leave_no_wait_behind() {

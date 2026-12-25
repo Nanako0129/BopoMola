@@ -4416,6 +4416,12 @@ mod pending_key_tests {
         let before = freed::seen();
         assert!(core.answer_counted(&mut p, 66, by).is_err());
         assert_eq!(freed::seen(), before);
+        // Well-formed, and of a kind that is no answer to a key.
+        let polled = |seq| proto::encode_server(seq, &ServerMsg::Polled(proto::Polled { config_gen: 0, pending: true, pred_pending: false, what: PollResult::Snapshot { snap: 1, out: out_pre(MARK, true) } })).unwrap();
+        p.reads.push_back(MockRead::Frame(polled(core.seq + 1)));
+        let before = freed::seen();
+        assert!(matches!(core.call_msg(&mut p, ClientMsg::Pick { ctx: 7, index: 0, allow_learning: false }), Err(Step::Answer(_))));
+        assert_eq!(freed::seen(), before);
         // What is handed on is the caller's, and the watch does see text.
         p.reads.push_back(MockRead::Frame(answer(67, 0, MARK)));
         drop(std::hint::black_box(core.answer_counted(&mut p, 67, by)));
