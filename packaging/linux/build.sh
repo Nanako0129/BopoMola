@@ -1021,7 +1021,8 @@ check() {
   mkdir "$tmp/x"
   case "$fmt" in
     deb) dpkg-deb -x "$pkg" "$tmp/x" ;;
-    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | cpio -idm --quiet) ;;
+    # cpio stops at the end of the archive; rpm2cpio may still have padding to write and then dies of SIGPIPE (141 under pipefail).
+    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | { cpio -idm --quiet && cat > /dev/null; }) ;;
     pkg) bsdtar -xf "$pkg" -C "$tmp/x" ;;
   esac
   local e
