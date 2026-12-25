@@ -17,14 +17,10 @@
 
 use crate::candlayout::{self, Rect, MAX_FRAME_DIM};
 use crate::keys::KeypadNavKey;
-use shanjie_win_proto::symbols::KeypadCategory;
+use shanjie_win_proto::symbols::{KeypadCategory, KeypadPage, KEYPAD_ROWS, KEYPAD_SLOTS};
 
 // ---- Named visual & layout constants (all DIPs at 96 DPI, scaled by clamped DPI 96..=480) ----
 
-/// 10-column 2D symbol grid matching §1.1 & §2.4 (32 common symbols fit cleanly in 4 rows).
-pub const GRID_COLS: usize = 10;
-/// 5 visible symbol rows per page so compact punctuation categories avoid scrollbars while Emoji scrolls cleanly.
-pub const VISIBLE_ROWS: usize = 5;
 /// Minimum clamped DPI (100% scale, protects against forged 0/tiny `WM_DPICHANGED`).
 pub const MIN_DPI: u32 = 96;
 /// Maximum clamped DPI (500% scale, bounds DIB allocation well below `MAX_FRAME_DIM = 8192`).
@@ -39,12 +35,8 @@ const PAD_DIP: i32 = 8;
 const TITLE_H_DIP: i32 = 30;
 /// Close button (`×`) square hit size in DIPs.
 const CLOSE_BTN_DIP: i32 = 24;
-/// Category tab strip height in DIPs (prev arrow + visible category pills + next arrow).
+/// Category tab strip height in DIPs; every tab is in it.
 const TAB_BAR_H_DIP: i32 = 28;
-/// Width of the `<` / `>` tab strip scroll arrows in DIPs.
-const TAB_ARROW_W_DIP: i32 = 22;
-/// Fixed width of each visible category tab pill in DIPs (4 tabs fit cleanly across the 10-column width).
-const VISIBLE_TABS: usize = 4;
 /// Gap between adjacent category tabs in DIPs.
 const TAB_GAP_DIP: i32 = 4;
 /// Vertical gap between title/tab bar and the 2D grid in DIPs.
@@ -55,9 +47,15 @@ const CELL_SIZE_DIP: i32 = 34;
 const CELL_GAP_DIP: i32 = 2;
 /// Corner radius for highlighted/hovered cells and active category pills in DIPs.
 const CELL_RADIUS_DIP: i32 = 4;
-/// Right-edge vertical scrollbar track width in DIPs (plus 4 DIP gap from grid).
-const SCROLLBAR_GAP_DIP: i32 = 4;
-const SCROLLBAR_W_DIP: i32 = 5;
+/// Left edge of each key row in quarters of a key: the stagger of a keyboard.
+const ROW_OFFSET_QUARTERS: [i32; 4] = [0, 2, 3, 5];
+/// Height of the line below the keys (page number and the keys that change what is shown) in DIPs.
+const HINT_H_DIP: i32 = 20;
+/// Key cap and hint line font size in DIPs.
+const CAP_FONT_DIP: i32 = 9;
+const HINT_FONT_DIP: i32 = 11;
+/// How far the symbol is moved down and right in its cell to leave the corner to the key cap, in DIPs.
+const SYMBOL_INSET_DIP: i32 = 6;
 /// Title label font size in DIPs.
 const TITLE_FONT_DIP: i32 = 12;
 /// Category tab label font size in DIPs.
@@ -118,192 +116,122 @@ impl Drop for SymbolUnits {
     }
 }
 
-/// Pure 2D grid & category navigation state (no `Debug`, no symbol strings stored here).
+/// What the keypad shows (no `Debug`, no symbol strings stored here). A page is one board; a slot is one key of it.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeypadNavState {
     pub cat_idx: usize,
+    pub page_idx: usize,
+    /// The highlighted slot, the one Enter types.
     pub sel_idx: usize,
-    pub scroll_row: usize,
-    pub tab_scroll: usize,
+    /// The pin: a symbol typed with a key leaves the keypad open, as a click always does.
+    pub pinned: bool,
+}
+
+/// The slots of each key row: its first slot and its length.
+fn row_span(row: usize) -> (usize, usize) {
+    let len = |r: usize| KEYPAD_ROWS[r].len(); // ASCII
+    ((0..row).map(len).sum(), len(row))
+}
+
+/// The row of a slot and the left edge of its key, in quarters of a key (the unit of the stagger).
+fn slot_place(slot: usize) -> (usize, i32) {
+    for row in 0..KEYPAD_ROWS.len() {
+        let (first, len) = row_span(row);
+        if slot < first + len {
+            return (row, ROW_OFFSET_QUARTERS[row] + 4 * slot.saturating_sub(first) as i32);
+        }
+    }
+    (KEYPAD_ROWS.len() - 1, 0)
+}
+
+fn filled(page: &KeypadPage, slot: usize) -> bool {
+    page.slots.get(slot).is_some_and(Option::is_some)
 }
 
 impl KeypadNavState {
-    /// Clamps indices and scroll offsets to valid ranges WITHOUT snapping the viewport back to the selection
-    /// (so mouse-wheel scrolling and tab-strip arrow clicks stay where the user scrolled them).
-    pub fn clamp_bounds(&mut self, cat_count: usize, item_count: usize) {
-        if cat_count == 0 {
-            *self = Self::default();
-            return;
+    pub fn page<'a>(&self, cats: &'a [KeypadCategory]) -> Option<&'a KeypadPage> {
+        cats.get(self.cat_idx)?.pages.get(self.page_idx)
+    }
+
+    /// Brings every index into range; the highlight goes to the first symbol of the page when its own key has none.
+    pub fn clamp_to(&mut self, cats: &[KeypadCategory]) {
+        if self.cat_idx >= cats.len() {
+            (self.cat_idx, self.page_idx) = (0, 0);
         }
-        if self.cat_idx >= cat_count {
-            self.cat_idx = 0;
+        if self.page_idx >= cats.get(self.cat_idx).map_or(0, |c| c.pages.len()) {
+            self.page_idx = 0;
         }
-        if item_count == 0 {
-            self.sel_idx = 0;
-            self.scroll_row = 0;
-        } else {
-            if self.sel_idx >= item_count {
-                self.sel_idx = item_count - 1;
-            }
-            let max_scroll = total_rows(item_count).saturating_sub(VISIBLE_ROWS);
-            if self.scroll_row > max_scroll {
-                self.scroll_row = max_scroll;
-            }
-        }
-        let max_tab = cat_count.saturating_sub(VISIBLE_TABS);
-        if self.tab_scroll > max_tab {
-            self.tab_scroll = max_tab;
+        self.sel_idx = match self.page(cats) {
+            Some(p) if !filled(p, self.sel_idx) => (0..KEYPAD_SLOTS).find(|&i| filled(p, i)).unwrap_or(0),
+            Some(_) => self.sel_idx,
+            None => 0,
+        };
+    }
+
+    fn turn_to(&mut self, cat: usize, page: usize, cats: &[KeypadCategory]) {
+        (self.cat_idx, self.page_idx, self.sel_idx) = (cat, page, 0);
+        self.clamp_to(cats);
+    }
+
+    pub fn select_category(&mut self, idx: usize, cats: &[KeypadCategory]) {
+        if !cats.is_empty() {
+            self.turn_to(idx.min(cats.len() - 1), 0, cats);
         }
     }
 
-    pub fn clamp_to(&mut self, cat_count: usize, item_count: usize) {
-        self.clamp_bounds(cat_count, item_count);
-        if cat_count == 0 {
-            return;
-        }
-        if item_count > 0 {
-            self.ensure_sel_visible(item_count);
-        }
-        self.ensure_tab_visible(cat_count);
-    }
-
-    pub fn ensure_sel_visible(&mut self, item_count: usize) {
-        if item_count == 0 {
-            self.scroll_row = 0;
-            return;
-        }
-        let sel_row = self.sel_idx / GRID_COLS;
-        if sel_row < self.scroll_row {
-            self.scroll_row = sel_row;
-        } else if sel_row >= self.scroll_row + VISIBLE_ROWS {
-            self.scroll_row = sel_row + 1 - VISIBLE_ROWS;
-        }
-        let max_scroll = total_rows(item_count).saturating_sub(VISIBLE_ROWS);
-        if self.scroll_row > max_scroll {
-            self.scroll_row = max_scroll;
-        }
-    }
-
-    pub fn ensure_tab_visible(&mut self, cat_count: usize) {
-        if cat_count <= VISIBLE_TABS {
-            self.tab_scroll = 0;
-            return;
-        }
-        if self.cat_idx < self.tab_scroll {
-            self.tab_scroll = self.cat_idx;
-        } else if self.cat_idx >= self.tab_scroll + VISIBLE_TABS {
-            self.tab_scroll = self.cat_idx + 1 - VISIBLE_TABS;
-        }
-        let max_tab = cat_count.saturating_sub(VISIBLE_TABS);
-        if self.tab_scroll > max_tab {
-            self.tab_scroll = max_tab;
-        }
-    }
-
-    pub fn select_category(&mut self, idx: usize, cat_count: usize) {
-        if cat_count == 0 {
-            return;
-        }
-        self.cat_idx = idx.min(cat_count - 1);
-        self.sel_idx = 0;
-        self.scroll_row = 0;
-        self.ensure_tab_visible(cat_count);
-    }
-
-    pub fn step_tab_strip(&mut self, delta: i32, cat_count: usize) {
-        if cat_count <= VISIBLE_TABS {
-            self.tab_scroll = 0;
-            return;
-        }
-        let max_tab = cat_count - VISIBLE_TABS;
-        if delta < 0 {
-            self.tab_scroll = self.tab_scroll.saturating_sub(1);
-        } else if delta > 0 {
-            self.tab_scroll = (self.tab_scroll + 1).min(max_tab);
-        }
-    }
-
-    /// Applies one keyboard navigation step (returns `true` if visual state changed).
+    /// Applies one key that only changes what is shown (returns `true` if it did). `Enter`, `Escape` and the character keys are the
+    /// caller's.
     pub fn apply_nav(&mut self, nav: KeypadNavKey, cats: &[KeypadCategory]) -> bool {
-        let cat_count = cats.len();
-        if cat_count == 0 {
-            return false;
-        }
         let before = *self;
-        let item_count = cats.get(self.cat_idx).map_or(0, |c| c.items_utf16.len());
+        let Some(page) = self.page(cats) else { return false };
+        let pages = cats[self.cat_idx].pages.len();
         match nav {
-            KeypadNavKey::Left => {
-                if item_count > 0 {
-                    self.sel_idx = if self.sel_idx == 0 { item_count - 1 } else { self.sel_idx - 1 };
-                    self.ensure_sel_visible(item_count);
-                }
+            KeypadNavKey::Left | KeypadNavKey::Right => {
+                let step = if matches!(nav, KeypadNavKey::Left) { KEYPAD_SLOTS - 1 } else { 1 };
+                let next = (1..KEYPAD_SLOTS).map(|n| (self.sel_idx + n * step) % KEYPAD_SLOTS).find(|&i| filled(page, i));
+                self.sel_idx = next.unwrap_or(self.sel_idx);
             }
-            KeypadNavKey::Right => {
-                if item_count > 0 {
-                    self.sel_idx = if self.sel_idx + 1 >= item_count { 0 } else { self.sel_idx + 1 };
-                    self.ensure_sel_visible(item_count);
-                }
+            KeypadNavKey::Up | KeypadNavKey::Down => {
+                let (row, x) = slot_place(self.sel_idx);
+                // The nearest symbol of the next row that has one; of two as near, the left one.
+                let nearest = |r: usize| {
+                    let (first, len) = row_span(r);
+                    (first..first + len).filter(|&i| filled(page, i)).min_by_key(|&i| (slot_place(i).1 - x).abs())
+                };
+                let next = if matches!(nav, KeypadNavKey::Up) {
+                    (0..row).rev().find_map(nearest)
+                } else {
+                    (row + 1..KEYPAD_ROWS.len()).find_map(nearest)
+                };
+                self.sel_idx = next.unwrap_or(self.sel_idx);
             }
-            KeypadNavKey::Up => {
-                if item_count > 0 && self.sel_idx >= GRID_COLS {
-                    self.sel_idx -= GRID_COLS;
-                    self.ensure_sel_visible(item_count);
-                }
-            }
-            KeypadNavKey::Down => {
-                if item_count > 0 {
-                    let next = self.sel_idx + GRID_COLS;
-                    if next < item_count {
-                        self.sel_idx = next;
-                    } else if self.sel_idx / GRID_COLS + 1 < total_rows(item_count) {
-                        self.sel_idx = item_count - 1;
-                    }
-                    self.ensure_sel_visible(item_count);
-                }
-            }
-            KeypadNavKey::NextCategory => {
-                let next = (self.cat_idx + 1) % cat_count;
-                self.select_category(next, cat_count);
-            }
-            KeypadNavKey::PrevCategory => {
-                let prev = if self.cat_idx == 0 { cat_count - 1 } else { self.cat_idx - 1 };
-                self.select_category(prev, cat_count);
-            }
-            KeypadNavKey::Enter | KeypadNavKey::Escape => {}
+            KeypadNavKey::NextCategory => self.turn_to((self.cat_idx + 1) % cats.len(), 0, cats),
+            KeypadNavKey::PrevCategory => self.turn_to((self.cat_idx + cats.len() - 1) % cats.len(), 0, cats),
+            KeypadNavKey::NextPage if pages > 1 => self.turn_to(self.cat_idx, (self.page_idx + 1) % pages, cats),
+            KeypadNavKey::PrevPage if pages > 1 => self.turn_to(self.cat_idx, (self.page_idx + pages - 1) % pages, cats),
+            KeypadNavKey::Pin => self.pinned = !self.pinned,
+            _ => {}
         }
         *self != before
     }
 
-    /// Applies one `WM_MOUSEWHEEL` raw `i16` delta with saturating accumulation, stepping AT MOST
-    /// 1 grid row per message (even on forged `i16::MAX` / `i16::MIN` deltas, `[F7]`).
-    /// Returns `(next_accum, changed)`.
-    pub fn apply_wheel(&mut self, accum: i32, delta_raw: i16, item_count: usize) -> (i32, bool) {
-        let max_scroll = total_rows(item_count).saturating_sub(VISIBLE_ROWS);
-        if max_scroll == 0 {
+    /// Applies one `WM_MOUSEWHEEL` raw `i16` delta with saturating accumulation, turning AT MOST one page per message (even on
+    /// forged `i16::MAX` / `i16::MIN` deltas, `[F7]`) and stopping at the first and the last page. Returns `(next_accum, changed)`.
+    pub fn apply_wheel(&mut self, accum: i32, delta_raw: i16, cats: &[KeypadCategory]) -> (i32, bool) {
+        let pages = cats.get(self.cat_idx).map_or(0, |c| c.pages.len());
+        let next = accum.saturating_add(i32::from(delta_raw));
+        if pages <= 1 {
             return (0, false);
         }
-        let next = accum.saturating_add(i32::from(delta_raw));
-        if next >= WHEEL_DELTA {
-            // Wheel up -> scroll up by at most 1 row; discard excess to prevent forged-delta storms.
-            let old = self.scroll_row;
-            self.scroll_row = self.scroll_row.saturating_sub(1);
-            (0, self.scroll_row != old)
-        } else if next <= -WHEEL_DELTA {
-            // Wheel down -> scroll down by at most 1 row; discard excess.
-            let old = self.scroll_row;
-            self.scroll_row = (self.scroll_row + 1).min(max_scroll);
-            (0, self.scroll_row != old)
-        } else {
-            (next, false)
+        if next.abs() < WHEEL_DELTA {
+            return (next, false);
         }
-    }
-}
-
-pub const fn total_rows(item_count: usize) -> usize {
-    if item_count == 0 {
-        0
-    } else {
-        (item_count + GRID_COLS - 1) / GRID_COLS
+        let to = if next > 0 { self.page_idx.saturating_sub(1) } else { (self.page_idx + 1).min(pages - 1) };
+        let changed = to != self.page_idx;
+        if changed {
+            self.turn_to(self.cat_idx, to, cats);
+        }
+        (0, changed)
     }
 }
 
@@ -311,14 +239,14 @@ pub const fn total_rows(item_count: usize) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KeypadHit {
     TitleBar,
+    Pin,
     Close,
-    TabPrev,
-    TabNext,
     Tab(usize),
+    /// A key of the board, by slot; it may have no symbol on this page.
     Cell(usize),
 }
 
-/// Pixel geometry computed for one DPI and current `(nav, cats)` snapshot.
+/// Pixel geometry computed for one DPI and number of tabs.
 #[derive(Clone)]
 pub struct KeypadLayout {
     pub w: i32,
@@ -330,21 +258,21 @@ pub struct KeypadLayout {
     pub title_font_px: i32,
     pub tab_font_px: i32,
     pub cell_font_px: i32,
+    pub cap_font_px: i32,
+    pub hint_font_px: i32,
+    pub symbol_inset: i32,
     pub title_bar: Rect,
     pub title_text: Rect,
+    pub pin_btn: Rect,
     pub close_btn: Rect,
     pub divider_y: i32,
-    pub tab_prev: Rect,
-    pub tab_next: Rect,
     pub tabs: Vec<(usize, Rect)>,
     pub cells: Vec<(usize, Rect)>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub scrollbar_track: Option<Rect>,
-    pub scrollbar_thumb: Option<Rect>,
+    pub hint: Rect,
 }
 
 impl KeypadLayout {
-    pub fn compute(dpi: u32, nav: &KeypadNavState, cat_count: usize, item_count: usize) -> Self {
+    pub fn compute(dpi: u32, cat_count: usize) -> Self {
         let dpi = clamp_dpi(dpi);
         let s = |dip: i32| scale_dip(dip, dpi);
         let border = s(BORDER_DIP).max(1);
@@ -352,19 +280,19 @@ impl KeypadLayout {
         let title_h = s(TITLE_H_DIP);
         let close_sz = s(CLOSE_BTN_DIP);
         let tab_h = s(TAB_BAR_H_DIP);
-        let arrow_w = s(TAB_ARROW_W_DIP);
         let tab_gap = s(TAB_GAP_DIP);
         let sec_gap = s(SECTION_GAP_DIP);
         let cell = s(CELL_SIZE_DIP);
         let gap = s(CELL_GAP_DIP);
-        let sb_gap = s(SCROLLBAR_GAP_DIP);
-        let sb_w = s(SCROLLBAR_W_DIP);
+        let hint_h = s(HINT_H_DIP);
 
-        let grid_w = GRID_COLS as i32 * cell + (GRID_COLS as i32 - 1) * gap;
-        let grid_h = VISIBLE_ROWS as i32 * cell + (VISIBLE_ROWS as i32 - 1) * gap;
-        let content_w = grid_w + sb_gap + sb_w;
-        let w = (border * 2 + pad * 2 + content_w).min(MAX_FRAME_DIM);
-        let h = (border * 2 + title_h + 1 + sec_gap + tab_h + sec_gap + grid_h + pad).min(MAX_FRAME_DIM);
+        let rows = KEYPAD_ROWS.len();
+        let row_left = |r: usize| s(ROW_OFFSET_QUARTERS[r] * (CELL_SIZE_DIP + CELL_GAP_DIP) / 4);
+        let row_w = |r: usize| row_left(r) + KEYPAD_ROWS[r].len() as i32 * (cell + gap) - gap;
+        let grid_w = (0..rows).map(row_w).max().unwrap_or(0);
+        let grid_h = rows as i32 * (cell + gap) - gap;
+        let w = (border * 2 + pad * 2 + grid_w).min(MAX_FRAME_DIM);
+        let h = (border * 2 + title_h + 1 + sec_gap + tab_h + sec_gap + grid_h + hint_h + pad / 2).min(MAX_FRAME_DIM);
 
         let inner_left = border + pad;
         let inner_right = w - border - pad;
@@ -375,104 +303,48 @@ impl KeypadLayout {
             right: inner_right,
             bottom: border + (title_h - close_sz) / 2 + close_sz,
         };
+        let pin_btn = Rect {
+            left: close_btn.left - pad / 2 - close_sz,
+            right: close_btn.left - pad / 2,
+            ..close_btn
+        };
         let title_bar = Rect {
             left: border,
             top: border,
-            right: close_btn.left,
+            right: pin_btn.left,
             bottom: border + title_h,
         };
         let title_text = Rect {
             left: inner_left,
             top: border,
-            right: close_btn.left - pad / 2,
+            right: pin_btn.left - pad / 2,
             bottom: border + title_h,
         };
         let divider_y = border + title_h;
 
         let tab_top = divider_y + 1 + sec_gap;
-        let tab_prev = Rect {
-            left: inner_left,
-            top: tab_top,
-            right: inner_left + arrow_w,
-            bottom: tab_top + tab_h,
-        };
-        let tab_next = Rect {
-            left: inner_right - arrow_w,
-            top: tab_top,
-            right: inner_right,
-            bottom: tab_top + tab_h,
-        };
-        let visible_tab_count = cat_count.min(VISIBLE_TABS);
-        let mut tabs = Vec::with_capacity(visible_tab_count);
-        if visible_tab_count > 0 {
-            let strip_left = tab_prev.right + tab_gap;
-            let strip_right = tab_next.left - tab_gap;
-            let strip_w = (strip_right - strip_left).max(1);
-            let total_gaps = tab_gap * (VISIBLE_TABS as i32 - 1);
-            let tab_w = ((strip_w - total_gaps) / VISIBLE_TABS as i32).max(1);
-            for slot in 0..visible_tab_count {
-                let ci = nav.tab_scroll + slot;
-                if ci >= cat_count {
-                    break;
-                }
-                let x = strip_left + slot as i32 * (tab_w + tab_gap);
-                tabs.push((
-                    ci,
-                    Rect {
-                        left: x,
-                        top: tab_top,
-                        right: (x + tab_w).min(strip_right),
-                        bottom: tab_top + tab_h,
-                    },
-                ));
-            }
-        }
+        // Every tab is shown; the edges are cut from the whole width so that rounding leaves no gap at the right.
+        let n = cat_count as i32;
+        let span = inner_right - inner_left + tab_gap;
+        let tabs = (0..n)
+            .map(|i| {
+                let left = inner_left + span * i / n;
+                let right = (inner_left + span * (i + 1) / n - tab_gap).max(left + 1);
+                (i as usize, Rect { left, top: tab_top, right, bottom: tab_top + tab_h })
+            })
+            .collect();
 
         let grid_top = tab_top + tab_h + sec_gap;
-        let mut cells = Vec::with_capacity(GRID_COLS * VISIBLE_ROWS);
-        let first_idx = nav.scroll_row.saturating_mul(GRID_COLS);
-        for row in 0..VISIBLE_ROWS {
-            for col in 0..GRID_COLS {
-                let idx = first_idx + row * GRID_COLS + col;
-                if idx >= item_count {
-                    break;
-                }
-                let x = inner_left + col as i32 * (cell + gap);
-                let y = grid_top + row as i32 * (cell + gap);
-                cells.push((
-                    idx,
-                    Rect {
-                        left: x,
-                        top: y,
-                        right: x + cell,
-                        bottom: y + cell,
-                    },
-                ));
+        let mut cells = Vec::with_capacity(KEYPAD_SLOTS);
+        for row in 0..rows {
+            let (first, len) = row_span(row);
+            for col in 0..len {
+                let left = inner_left + row_left(row) + col as i32 * (cell + gap);
+                let top = grid_top + row as i32 * (cell + gap);
+                cells.push((first + col, Rect { left, top, right: left + cell, bottom: top + cell }));
             }
         }
-
-        let rows_total = total_rows(item_count);
-        let (scrollbar_track, scrollbar_thumb) = if rows_total > VISIBLE_ROWS {
-            let track = Rect {
-                left: inner_left + grid_w + sb_gap,
-                top: grid_top,
-                right: inner_left + grid_w + sb_gap + sb_w,
-                bottom: grid_top + grid_h,
-            };
-            let thumb_h = ((grid_h as usize * VISIBLE_ROWS) / rows_total).max(s(20).max(8) as usize) as i32;
-            let max_scroll = rows_total - VISIBLE_ROWS;
-            let avail = (grid_h - thumb_h).max(0);
-            let thumb_y = grid_top + if max_scroll > 0 { (avail as usize * nav.scroll_row) / max_scroll } else { 0 } as i32;
-            let thumb = Rect {
-                left: track.left,
-                top: thumb_y,
-                right: track.right,
-                bottom: (thumb_y + thumb_h).min(track.bottom),
-            };
-            (Some(track), Some(thumb))
-        } else {
-            (None, None)
-        };
+        let hint = Rect { left: inner_left, top: grid_top + grid_h, right: inner_right, bottom: grid_top + grid_h + hint_h };
 
         Self {
             w,
@@ -484,16 +356,17 @@ impl KeypadLayout {
             title_font_px: s(TITLE_FONT_DIP).max(1),
             tab_font_px: s(TAB_FONT_DIP).max(1),
             cell_font_px: s(CELL_FONT_DIP).max(1),
+            cap_font_px: s(CAP_FONT_DIP).max(1),
+            hint_font_px: s(HINT_FONT_DIP).max(1),
+            symbol_inset: s(SYMBOL_INSET_DIP),
             title_bar,
             title_text,
+            pin_btn,
             close_btn,
             divider_y,
-            tab_prev,
-            tab_next,
             tabs,
             cells,
-            scrollbar_track,
-            scrollbar_thumb,
+            hint,
         }
     }
 
@@ -501,14 +374,11 @@ impl KeypadLayout {
         if contains(self.close_btn, x, y) {
             return Some(KeypadHit::Close);
         }
+        if contains(self.pin_btn, x, y) {
+            return Some(KeypadHit::Pin);
+        }
         if contains(self.title_bar, x, y) {
             return Some(KeypadHit::TitleBar);
-        }
-        if contains(self.tab_prev, x, y) {
-            return Some(KeypadHit::TabPrev);
-        }
-        if contains(self.tab_next, x, y) {
-            return Some(KeypadHit::TabNext);
         }
         for &(ci, r) in &self.tabs {
             if contains(r, x, y) {
@@ -619,8 +489,10 @@ mod win_impl {
 
     /// Window header title rendered on canvas (NOT Win32 window text — `GetWindowTextLengthW == 0`, R2): `"標點符號小鍵盤"`.
     const HEADER_TITLE: [u16; 7] = [0x6A19, 0x9EDE, 0x7B26, 0x865F, 0x5C0F, 0x9375, 0x76E4];
-    const PREV_ARROW: [u16; 1] = [0x2039]; // ‹
-    const NEXT_ARROW: [u16; 1] = [0x203A]; // ›
+    /// The icon font of Windows 10 and 11, and its Pin and Unpin glyphs.
+    const ICON_FONT: PCWSTR = w!("Segoe MDL2 Assets");
+    const ICON_PIN: [u16; 1] = [0xE718];
+    const ICON_UNPIN: [u16; 1] = [0xE77A];
 
     pub type ActionCb = Rc<dyn Fn(KeypadAction)>;
 
@@ -797,9 +669,10 @@ mod win_impl {
         accent: u32,
         text: u32,
         muted: u32,
+        /// The cap of a key without a symbol: readable, but behind the others.
+        cap_empty: u32,
         tab_active_bg: u32,
         tab_active_fg: u32,
-        scroll_thumb: u32,
     }
 
     const LIGHT: Theme = Theme {
@@ -811,9 +684,9 @@ mod win_impl {
         accent: 0x0067C0,
         text: 0x1A1A1A,
         muted: 0x5F5F5F,
+        cap_empty: 0x949494,
         tab_active_bg: 0x0067C0,
         tab_active_fg: 0xFFFFFF,
-        scroll_thumb: 0xC2C2C2,
     };
 
     const DARK: Theme = Theme {
@@ -825,9 +698,9 @@ mod win_impl {
         accent: 0x4CC2FF,
         text: 0xFFFFFF,
         muted: 0xCFCFCF,
+        cap_empty: 0x828282,
         tab_active_bg: 0x4CC2FF,
         tab_active_fg: 0x111111,
-        scroll_thumb: 0x6A6A6A,
     };
 
     static LIGHT_THEME: AtomicI8 = AtomicI8::new(-1);
@@ -980,12 +853,12 @@ mod win_impl {
         }
     }
 
-    fn make_text_format(dw: &IDWriteFactory, px: i32, centered: bool, bold: bool) -> Option<IDWriteTextFormat> {
+    fn make_text_format(dw: &IDWriteFactory, font: PCWSTR, px: i32, centered: bool, bold: bool) -> Option<IDWriteTextFormat> {
         let weight = if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
         // SAFETY: plain DirectWrite calls with live arguments.
         unsafe {
             let f = dw
-                .CreateTextFormat(FONT, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1) as f32, LOCALE)
+                .CreateTextFormat(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1) as f32, LOCALE)
                 .ok()?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
             f.SetTextAlignment(if centered { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING }).ok()?;
@@ -1007,9 +880,12 @@ mod win_impl {
     ) -> Option<Frame> {
         let theme = if light { &LIGHT } else { &DARK };
         let frame = Frame::new(layout.w, layout.h)?;
-        let title_fmt = make_text_format(dw, layout.title_font_px, false, true)?;
-        let tab_fmt = make_text_format(dw, layout.tab_font_px, true, false)?;
-        let cell_fmt = make_text_format(dw, layout.cell_font_px, true, false)?;
+        let title_fmt = make_text_format(dw, FONT, layout.title_font_px, false, true)?;
+        let tab_fmt = make_text_format(dw, FONT, layout.tab_font_px, true, false)?;
+        let cell_fmt = make_text_format(dw, FONT, layout.cell_font_px, true, false)?;
+        let cap_fmt = make_text_format(dw, FONT, layout.cap_font_px, false, false)?;
+        let hint_fmt = make_text_format(dw, FONT, layout.hint_font_px, true, false)?;
+        let icon_fmt = make_text_format(dw, ICON_FONT, layout.title_font_px, true, false)?;
 
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -1050,6 +926,15 @@ mod win_impl {
             brush.SetColor(&color(theme.text));
             rt.DrawText(&HEADER_TITLE, &title_fmt, &rect_f(layout.title_text), &brush, opts, Default::default());
 
+            // Pin button: filled while pinned.
+            if nav.pinned || hover == Some(KeypadHit::Pin) {
+                brush.SetColor(&color(if nav.pinned { theme.tab_active_bg } else { theme.hover }));
+                rt.FillRoundedRectangle(&rounded(layout.pin_btn, layout.cell_radius), &brush);
+            }
+            brush.SetColor(&color(if nav.pinned { theme.tab_active_fg } else { theme.muted }));
+            let icon = if nav.pinned { &ICON_UNPIN } else { &ICON_PIN };
+            rt.DrawText(icon, &icon_fmt, &rect_f(layout.pin_btn), &brush, opts, Default::default());
+
             // Close button (`×`).
             if hover == Some(KeypadHit::Close) {
                 brush.SetColor(&color(theme.hover));
@@ -1074,19 +959,6 @@ mod win_impl {
                 None::<&ID2D1StrokeStyle>,
             );
 
-            // Category tab arrows.
-            for (hit, r, glyph) in [
-                (KeypadHit::TabPrev, layout.tab_prev, &PREV_ARROW[..]),
-                (KeypadHit::TabNext, layout.tab_next, &NEXT_ARROW[..]),
-            ] {
-                if hover == Some(hit) {
-                    brush.SetColor(&color(theme.hover));
-                    rt.FillRoundedRectangle(&rounded(r, layout.cell_radius), &brush);
-                }
-                brush.SetColor(&color(theme.muted));
-                rt.DrawText(glyph, &tab_fmt, &rect_f(r), &brush, opts, Default::default());
-            }
-
             // Category tab pills.
             for &(ci, r) in &layout.tabs {
                 let active = ci == nav.cat_idx;
@@ -1106,32 +978,45 @@ mod win_impl {
                 }
             }
 
-            // 10-column x 5-row symbol cells.
-            if let Some(cat) = cats.get(nav.cat_idx) {
-                for &(idx, r) in &layout.cells {
-                    let is_sel = idx == nav.sel_idx;
-                    let is_hov = hover == Some(KeypadHit::Cell(idx));
-                    if is_sel {
+            // The board: every key with its cap in the corner; a key without a symbol has only the cap.
+            if let Some(page) = nav.page(cats) {
+                for (&(idx, r), cap) in layout.cells.iter().zip(KEYPAD_ROWS.iter().flat_map(|row| row.encode_utf16())) {
+                    let sym = page.slots.get(idx).and_then(Option::as_ref);
+                    if sym.is_some() && idx == nav.sel_idx {
                         brush.SetColor(&color(theme.selected));
                         rt.FillRoundedRectangle(&rounded(r, layout.cell_radius), &brush);
                         brush.SetColor(&color(theme.accent));
                         rt.DrawRoundedRectangle(&rounded(r, layout.cell_radius), &brush, 1.25, None::<&ID2D1StrokeStyle>);
-                    } else if is_hov {
-                        brush.SetColor(&color(theme.hover));
-                        rt.FillRoundedRectangle(&rounded(r, layout.cell_radius), &brush);
+                    } else {
+                        if sym.is_some() && hover == Some(KeypadHit::Cell(idx)) {
+                            brush.SetColor(&color(theme.hover));
+                            rt.FillRoundedRectangle(&rounded(r, layout.cell_radius), &brush);
+                        }
+                        brush.SetColor(&color(theme.divider));
+                        rt.DrawRoundedRectangle(&rounded(r, layout.cell_radius), &brush, 1.0, None::<&ID2D1StrokeStyle>);
                     }
-                    if let Some(sym) = cat.items_utf16.get(idx) {
+                    let corner = Rect { left: r.left + layout.symbol_inset / 2, bottom: r.top + layout.cap_font_px * 3 / 2, ..r };
+                    brush.SetColor(&color(if sym.is_some() { theme.accent } else { theme.cap_empty }));
+                    rt.DrawText(&[cap], &cap_fmt, &rect_f(corner), &brush, opts, Default::default());
+                    if let Some(sym) = sym {
+                        let body = Rect { left: r.left + layout.symbol_inset, top: r.top + layout.symbol_inset, ..r };
                         brush.SetColor(&color(theme.text));
-                        rt.DrawText(sym, &cell_fmt, &rect_f(r), &brush, opts, Default::default());
+                        rt.DrawText(sym, &cell_fmt, &rect_f(body), &brush, opts, Default::default());
                     }
                 }
             }
 
-            // Optional vertical scrollbar thumb.
-            if let Some(thumb) = layout.scrollbar_thumb {
-                brush.SetColor(&color(theme.scroll_thumb));
-                rt.FillRoundedRectangle(&rounded(thumb, (thumb.right - thumb.left) / 2), &brush);
-            }
+            // Where in the tab this is, and the keys that change what is shown.
+            let pages = cats.get(nav.cat_idx).map_or(0, |c| c.pages.len());
+            let pin = if nav.pinned { "取消釘住" } else { "釘住" };
+            let hint = if pages > 1 {
+                format!("第 {}／{pages} 頁　空白鍵：下一頁　Tab：換分類　`：{pin}", nav.page_idx + 1)
+            } else {
+                format!("Tab：換分類　`：{pin}　Esc：關閉")
+            };
+            let hint: Vec<u16> = hint.encode_utf16().collect();
+            brush.SetColor(&color(theme.muted));
+            rt.DrawText(&hint, &hint_fmt, &rect_f(layout.hint), &brush, opts, Default::default());
 
             rt.EndDraw(None, None).ok()?;
         }
@@ -1386,10 +1271,8 @@ mod win_impl {
         };
         let light = light_theme();
         let built = with_categories(|cats| {
-            let item_count = cats.get(nav.cat_idx).map_or(0, |c| c.items_utf16.len());
-            nav.clamp_bounds(cats.len(), item_count);
-            let item_count = cats.get(nav.cat_idx).map_or(0, |c| c.items_utf16.len());
-            let layout = KeypadLayout::compute(dpi, &nav, cats.len(), item_count);
+            nav.clamp_to(cats);
+            let layout = KeypadLayout::compute(dpi, cats.len());
             let frame = draw_keypad(&d2d, &dw, &layout, &nav, hover, cats, light)?;
             Some((layout, frame, nav))
         })
@@ -1445,7 +1328,7 @@ mod win_impl {
     /// - `WM_MOUSEACTIVATE => MA_NOACTIVATE`
     /// - Manual `SetCapture`/`ReleaseCapture` drag on title bar (NEVER `HTCAPTION`)
     /// - Paired `WM_LBUTTONDOWN` -> `WM_LBUTTONUP` on identical hit target
-    /// - `WM_MOUSEWHEEL` saturating `i16 -> i32`, stepping AT MOST 1 row per message
+    /// - `WM_MOUSEWHEEL` saturating `i16 -> i32`, turning AT MOST 1 page per message
     /// - `WM_DPICHANGED` clamped to `96..=480`, never dereferencing `lparam`, zero `RefCell` borrow across Win32 calls
     /// - `WM_CANCELMODE` / `WM_CAPTURECHANGED` / `WM_NCDESTROY` / panic paths clear state & release capture.
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1608,32 +1491,22 @@ mod win_impl {
                                 Some(cb) => ClickOutcome::Dispatch(cb, KeypadAction::Close),
                                 None => ClickOutcome::None,
                             },
-                            KeypadHit::TabPrev => {
-                                let cat_count = with_categories(|c| c.len()).unwrap_or(0);
-                                st.nav.step_tab_strip(-1, cat_count);
-                                ClickOutcome::LocalRedraw
-                            }
-                            KeypadHit::TabNext => {
-                                let cat_count = with_categories(|c| c.len()).unwrap_or(0);
-                                st.nav.step_tab_strip(1, cat_count);
+                            KeypadHit::Pin => {
+                                st.nav.pinned = !st.nav.pinned;
                                 ClickOutcome::LocalRedraw
                             }
                             KeypadHit::Tab(ci) => {
-                                let cat_count = with_categories(|c| c.len()).unwrap_or(0);
-                                st.nav.select_category(ci, cat_count);
+                                let _ = with_categories(|cats| st.nav.select_category(ci, cats));
                                 ClickOutcome::LocalRedraw
                             }
                             KeypadHit::Cell(idx) => {
+                                let Some(units) = with_categories(|cats| symbol_at(&st.nav, idx, cats)).flatten() else {
+                                    return ClickOutcome::None; // a key without a symbol
+                                };
                                 st.nav.sel_idx = idx;
-                                let units = with_categories(|cats| {
-                                    cats.get(st.nav.cat_idx)
-                                        .and_then(|c| c.items_utf16.get(idx))
-                                        .cloned()
-                                })
-                                .flatten();
-                                match (st.on_action.clone(), units) {
-                                    (Some(cb), Some(u)) => ClickOutcome::Dispatch(cb, KeypadAction::Insert(SymbolUnits::new(u))),
-                                    _ => ClickOutcome::LocalRedraw,
+                                match st.on_action.clone() {
+                                    Some(cb) => ClickOutcome::Dispatch(cb, KeypadAction::Insert(units)),
+                                    None => ClickOutcome::LocalRedraw,
                                 }
                             }
                             KeypadHit::TitleBar => ClickOutcome::None,
@@ -1663,11 +1536,8 @@ mod win_impl {
                         if st.hwnd != hwnd || !st.shown {
                             return false;
                         }
-                        let item_count = with_categories(|cats| {
-                            cats.get(st.nav.cat_idx).map_or(0, |c| c.items_utf16.len())
-                        })
-                        .unwrap_or(0);
-                        let (next_accum, moved) = st.nav.apply_wheel(st.wheel_accum, delta_raw, item_count);
+                        let (next_accum, moved) =
+                            with_categories(|cats| st.nav.apply_wheel(st.wheel_accum, delta_raw, cats)).unwrap_or((0, false));
                         st.wheel_accum = next_accum;
                         moved
                     });
@@ -1689,9 +1559,9 @@ mod win_impl {
                             return None;
                         }
                         st.dpi = new_dpi;
-                        Some((st.x, st.y, st.shown, st.nav))
+                        Some((st.x, st.y, st.shown))
                     });
-                    if let Some((mut x, mut y, shown, nav)) = cur_pos {
+                    if let Some((mut x, mut y, shown)) = cur_pos {
                         if shown {
                             let mut wr = RECT::default();
                             // SAFETY: live window handle, outside `STATE` borrow.
@@ -1699,11 +1569,7 @@ mod win_impl {
                                 x = wr.left;
                                 y = wr.top;
                             }
-                            let (cat_count, item_count) = with_categories(|cats| {
-                                (cats.len(), cats.get(nav.cat_idx).map_or(0, |c| c.items_utf16.len()))
-                            })
-                            .unwrap_or((0, 0));
-                            let new_layout = KeypadLayout::compute(new_dpi, &nav, cat_count, item_count);
+                            let new_layout = KeypadLayout::compute(new_dpi, with_categories(<[_]>::len).unwrap_or(0));
                             if let Some(work) = monitor_work_for_hwnd(hwnd) {
                                 (x, y) = clamp_to_work(x, y, new_layout.w, new_layout.h, work);
                             }
@@ -1785,10 +1651,6 @@ mod win_impl {
         let remembered = STATE.with(|s| {
             s.try_borrow().ok().and_then(|g| g.as_ref().and_then(|st| st.remembered_pos))
         });
-        let prev_nav = STATE.with(|s| {
-            s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.nav))
-        })
-        .unwrap_or_default();
         if let Some((h, o)) = existing {
             if mine(h) && o == owner {
                 return Some(h);
@@ -1817,7 +1679,7 @@ mod win_impl {
             )
         }
         .ok()?;
-        let dummy_layout = KeypadLayout::compute(MIN_DPI, &prev_nav, 0, 0);
+        let dummy_layout = KeypadLayout::compute(MIN_DPI, 0);
         STATE.with(|s| {
             if let Ok(mut g) = s.try_borrow_mut() {
                 *g = Some(State {
@@ -1827,7 +1689,7 @@ mod win_impl {
                     x,
                     y,
                     dpi: MIN_DPI,
-                    nav: prev_nav,
+                    nav: KeypadNavState::default(),
                     layout: dummy_layout,
                     hover: None,
                     pressed: None,
@@ -1932,15 +1794,12 @@ mod win_impl {
         }
         // SAFETY: live window handle.
         let dpi = clamp_dpi(unsafe { GetDpiForWindow(hwnd) });
-        let mut nav = STATE
-            .with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.nav)))
-            .unwrap_or_default();
+        // Always the first tab, not pinned: the keys mean the same every time it opens.
+        let mut nav = KeypadNavState::default();
         let light = light_theme();
         let built = with_categories(|cats| {
-            let item_count = cats.get(nav.cat_idx).map_or(0, |c| c.items_utf16.len());
-            nav.clamp_to(cats.len(), item_count);
-            let item_count = cats.get(nav.cat_idx).map_or(0, |c| c.items_utf16.len());
-            let layout = KeypadLayout::compute(dpi, &nav, cats.len(), item_count);
+            nav.clamp_to(cats);
+            let layout = KeypadLayout::compute(dpi, cats.len());
             let frame = draw_keypad(&d2d, &dw, &layout, &nav, None, cats, light)?;
             Some((layout, frame, nav))
         })
@@ -2016,7 +1875,7 @@ mod win_impl {
         guard::run((), destroy_window_keep_none, || {});
     }
 
-    /// Applies one local keyboard navigation step (`Left`/`Right`/`Up`/`Down`/`Tab`/`Shift+Tab`/`PageUp`/`PageDown`)
+    /// Applies one key that only changes what is shown (arrows, `Tab`, `Shift+Tab`, `Space`, `PageUp`, `PageDown`, `` ` ``)
     /// and redraws (zero IPC). Returns `false` if redraw failed and the keypad was closed fail-closed.
     pub fn handle_nav(nav_key: KeypadNavKey) -> bool {
         let changed = STATE.with(|s| {
@@ -2034,20 +1893,24 @@ mod win_impl {
         }
     }
 
-    /// Returns a fresh `SymbolUnits` copy of the currently highlighted symbol (or `None` when closed).
-    pub fn selected_symbol() -> Option<SymbolUnits> {
+    fn symbol_at(nav: &KeypadNavState, slot: usize, cats: &[KeypadCategory]) -> Option<SymbolUnits> {
+        nav.page(cats)?.slots.get(slot)?.clone().map(SymbolUnits::new)
+    }
+
+    /// A fresh `SymbolUnits` copy of what a key types on the shown page, or of the highlighted symbol without a `slot`;
+    /// `None` when closed or when the key has no symbol.
+    pub fn symbol(slot: Option<usize>) -> Option<SymbolUnits> {
         let nav = STATE.with(|s| {
             let Ok(g) = s.try_borrow() else { return None };
             let st = g.as_ref()?;
             st.shown.then_some(st.nav)
         })?;
-        with_categories(|cats| {
-            cats.get(nav.cat_idx)
-                .and_then(|c| c.items_utf16.get(nav.sel_idx))
-                .cloned()
-                .map(SymbolUnits::new)
-        })
-        .flatten()
+        with_categories(|cats| symbol_at(&nav, slot.unwrap_or(nav.sel_idx), cats)).flatten()
+    }
+
+    /// True iff the keypad is open and pinned: a symbol typed with a key does not close it.
+    pub fn is_pinned() -> bool {
+        STATE.with(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.nav.pinned)))
     }
 
     #[cfg(test)]
@@ -2058,7 +1921,7 @@ mod win_impl {
 
 #[cfg(windows)]
 #[allow(unused_imports)]
-pub use win_impl::{attempted, destroy, handle_nav, hide, is_open, selected_symbol, show, symbols_loaded, ActionCb};
+pub use win_impl::{attempted, destroy, handle_nav, hide, is_open, is_pinned, show, symbol, symbols_loaded, ActionCb};
 #[cfg(all(windows, test))]
 #[allow(unused_imports)]
 pub(crate) use win_impl::{clear_test_categories, load_categories_from_dir, set_test_categories, window_for_test};
@@ -2074,57 +1937,88 @@ mod tests {
         SymbolMenu::parse(&bytes).unwrap().to_keypad_categories()
     }
 
+    /// The slot of a key cap.
+    fn key(cap: char) -> usize {
+        KEYPAD_ROWS.concat().chars().position(|c| c == cap).unwrap()
+    }
+
     #[test]
-    fn nav_2d_grid_category_switching_and_wheel_single_step_cap() {
+    fn arrows_follow_the_key_rows_and_skip_empty_keys() {
         let cats = sample_cats();
-        assert_eq!(cats.len(), 20);
-        assert_eq!(cats[0].items_utf16.len(), 32);
-
         let mut nav = KeypadNavState::default();
-        assert!(nav.apply_nav(KeypadNavKey::Right, &cats));
-        assert_eq!(nav.sel_idx, 1);
-        assert!(nav.apply_nav(KeypadNavKey::Down, &cats));
-        assert_eq!(nav.sel_idx, 11);
-        assert!(nav.apply_nav(KeypadNavKey::Up, &cats));
-        assert_eq!(nav.sel_idx, 1);
-        assert!(nav.apply_nav(KeypadNavKey::Left, &cats));
-        assert_eq!(nav.sel_idx, 0);
-        assert!(nav.apply_nav(KeypadNavKey::Left, &cats));
-        assert_eq!(nav.sel_idx, 31, "Left wraps from 0 to last item in category");
+        let go = |nav: &mut KeypadNavState, k, to: char| {
+            nav.apply_nav(k, &cats);
+            assert!(nav.sel_idx == key(to), "expected {to}, got slot {}", nav.sel_idx);
+        };
+        go(&mut nav, KeypadNavKey::Right, '2');
+        // `2` sits between Q and W, half a key from both: the left one; `Q` is a quarter key from A.
+        go(&mut nav, KeypadNavKey::Down, 'Q');
+        go(&mut nav, KeypadNavKey::Down, 'A');
+        go(&mut nav, KeypadNavKey::Down, 'Z');
+        assert!(!nav.apply_nav(KeypadNavKey::Down, &cats), "the last row");
+        go(&mut nav, KeypadNavKey::Left, '\'');
+        go(&mut nav, KeypadNavKey::Up, '[');
+        go(&mut nav, KeypadNavKey::Up, '-');
+        nav.sel_idx = 0;
+        go(&mut nav, KeypadNavKey::Left, '/');
+        go(&mut nav, KeypadNavKey::Right, '1');
 
-        // Tab / Shift+Tab cycle through categories and reset sel_idx & scroll_row.
+        // Brackets: the last row has four symbols (Z to V), so Down from the right end goes to V, and Right from V wraps to `1`.
+        nav.select_category(1, &cats);
+        nav.sel_idx = key(';');
+        go(&mut nav, KeypadNavKey::Down, 'V');
+        go(&mut nav, KeypadNavKey::Right, '1');
+        // Greek: the number row is empty, so the first symbol is E (ε) and Up stays.
+        nav.select_category(2, &cats);
+        nav.apply_nav(KeypadNavKey::NextPage, &cats);
+        assert!((nav.page_idx, nav.sel_idx) == (1, key('E')));
+        assert!(!nav.apply_nav(KeypadNavKey::Up, &cats));
+    }
+
+    #[test]
+    fn tabs_and_pages_turn_and_the_pin_stays() {
+        let cats = sample_cats();
+        assert_eq!(cats.len(), 12);
+        let mut nav = KeypadNavState::default();
+        let at = |n: &KeypadNavState| (n.cat_idx, n.page_idx, n.sel_idx);
+        assert!(!nav.apply_nav(KeypadNavKey::NextPage, &cats), "one page: nothing to turn");
+        nav.sel_idx = 5;
+        assert!(nav.apply_nav(KeypadNavKey::PrevCategory, &cats));
+        assert_eq!(at(&nav), (11, 0, 0));
+        assert!(nav.apply_nav(KeypadNavKey::PrevPage, &cats));
+        assert_eq!(at(&nav), (11, 2, 0));
+        assert!(nav.apply_nav(KeypadNavKey::Pin, &cats) && nav.pinned);
+        assert!(nav.apply_nav(KeypadNavKey::NextPage, &cats));
+        assert_eq!(at(&nav), (11, 0, 0));
         assert!(nav.apply_nav(KeypadNavKey::NextCategory, &cats));
-        assert_eq!((nav.cat_idx, nav.sel_idx, nav.scroll_row), (1, 0, 0));
-        assert!(nav.apply_nav(KeypadNavKey::PrevCategory, &cats));
-        assert_eq!((nav.cat_idx, nav.sel_idx, nav.scroll_row), (0, 0, 0));
-        assert!(nav.apply_nav(KeypadNavKey::PrevCategory, &cats));
-        assert_eq!(nav.cat_idx, 19);
+        assert!(at(&nav) == (0, 0, 0) && nav.pinned, "a new tab keeps the pin");
+        assert!(nav.apply_nav(KeypadNavKey::Pin, &cats) && !nav.pinned);
+        for k in [KeypadNavKey::Enter, KeypadNavKey::Escape, KeypadNavKey::Slot(3)] {
+            assert!(!nav.apply_nav(k, &cats), "the caller's keys change nothing here");
+        }
+        // Nothing to show: no key does anything, and nothing panics.
+        nav = KeypadNavState { cat_idx: 9, page_idx: 9, sel_idx: 9, pinned: false };
+        nav.clamp_to(&[]);
+        assert!(at(&nav) == (0, 0, 0) && !nav.apply_nav(KeypadNavKey::NextCategory, &[]));
+        nav.select_category(3, &[]);
+        assert_eq!(nav.apply_wheel(0, -120, &[]), (0, false));
+    }
 
-        // Find Emoji category (> 50 items) and verify forged extreme wheel deltas move AT MOST 1 row per message!
-        let emoji_cat = cats.iter().position(|c| c.items_utf16.len() > GRID_COLS * VISIBLE_ROWS).expect("emoji category");
-        nav.select_category(emoji_cat, cats.len());
-        let n = cats[emoji_cat].items_utf16.len();
-        let (acc, moved) = nav.apply_wheel(0, -32760, n);
-        assert!(moved && acc == 0 && nav.scroll_row == 1, "forged -32760 wheel steps AT MOST 1 row");
-        let (acc, moved) = nav.apply_wheel(0, i16::MIN, n);
-        assert!(moved && acc == 0 && nav.scroll_row == 2, "forged i16::MIN wheel steps AT MOST 1 row");
-        let (acc, moved) = nav.apply_wheel(0, 32760, n);
-        assert!(moved && acc == 0 && nav.scroll_row == 1, "forged +32760 wheel steps AT MOST 1 row back");
-
-        // Redraw clamping (`clamp_bounds`) must NOT snap wheel `scroll_row` or tab-strip `tab_scroll` back to `sel_idx`/`cat_idx`.
-        nav.select_category(emoji_cat, cats.len());
-        assert_eq!((nav.sel_idx, nav.scroll_row), (0, 0));
-        let (_, moved) = nav.apply_wheel(0, -120, n);
-        assert!(moved && nav.scroll_row == 1);
-        nav.clamp_bounds(cats.len(), n);
-        assert_eq!(nav.scroll_row, 1, "clamp_bounds must preserve mouse-wheel scroll_row while sel_idx == 0");
-
-        nav.select_category(0, cats.len());
-        assert_eq!((nav.cat_idx, nav.tab_scroll), (0, 0));
-        nav.step_tab_strip(1, cats.len());
-        assert_eq!(nav.tab_scroll, 1);
-        nav.clamp_bounds(cats.len(), cats[0].items_utf16.len());
-        assert_eq!(nav.tab_scroll, 1, "clamp_bounds must preserve tab-arrow tab_scroll while cat_idx == 0");
+    #[test]
+    fn the_wheel_turns_one_page_a_message_and_stops_at_the_ends() {
+        let cats = sample_cats();
+        let mut nav = KeypadNavState::default();
+        assert_eq!(nav.apply_wheel(0, -120, &cats), (0, false), "one page");
+        nav.select_category(5, &cats);
+        assert_eq!(cats[5].pages.len(), 4);
+        for (delta, page) in [(-32760, 1), (i16::MIN, 2), (32760, 1), (120, 0)] {
+            assert!(nav.apply_wheel(0, delta, &cats) == (0, true) && nav.page_idx == page, "{delta}: at most one page");
+        }
+        assert_eq!(nav.apply_wheel(0, i16::MAX, &cats), (0, false), "the first page");
+        let (acc, moved) = nav.apply_wheel(0, -70, &cats);
+        assert!(!moved && nav.apply_wheel(acc, -70, &cats) == (0, true), "small deltas add up");
+        nav.turn_to(5, 3, &cats);
+        assert_eq!(nav.apply_wheel(0, -120, &cats), (0, false), "the last page");
     }
 
     #[test]
@@ -2136,17 +2030,25 @@ mod tests {
         assert_eq!(clamp_dpi(480), 480);
         assert_eq!(clamp_dpi(u32::MAX), MAX_DPI);
 
-        let nav = KeypadNavState::default();
-        for dpi in [0u32, 96, 144, 192, 480, 9999] {
-            let l = KeypadLayout::compute(dpi, &nav, 20, 120);
-            assert!(l.w > 0 && l.w <= MAX_FRAME_DIM);
-            assert!(l.h > 0 && l.h <= MAX_FRAME_DIM);
-            assert_eq!(l.cells.len(), GRID_COLS * VISIBLE_ROWS);
-            assert!(l.scrollbar_track.is_some() && l.scrollbar_thumb.is_some());
-            assert!(l.hit_test(l.close_btn.left + 1, l.close_btn.top + 1) == Some(KeypadHit::Close));
-            assert!(l.hit_test(l.title_bar.left + 2, l.title_bar.top + 2) == Some(KeypadHit::TitleBar));
-            assert!(l.hit_test(l.cells[0].1.left + 1, l.cells[0].1.top + 1) == Some(KeypadHit::Cell(0)));
+        for dpi in [0u32, 96, 120, 144, 192, 480, 9999] {
+            let l = KeypadLayout::compute(dpi, 12);
+            assert!(l.w > 0 && l.w <= MAX_FRAME_DIM && l.h > 0 && l.h <= MAX_FRAME_DIM);
+            assert!(l.tabs.len() == 12 && l.cells.len() == KEYPAD_SLOTS);
+            // Every target is inside the window, answers for itself at its corners, and overlaps no other.
+            let mut all = vec![(KeypadHit::TitleBar, l.title_bar), (KeypadHit::Pin, l.pin_btn), (KeypadHit::Close, l.close_btn)];
+            all.extend(l.tabs.iter().map(|&(i, r)| (KeypadHit::Tab(i), r)));
+            all.extend(l.cells.iter().map(|&(i, r)| (KeypadHit::Cell(i), r)));
+            for &(hit, r) in &all {
+                assert!(r.left >= l.border && r.top >= l.border && r.right <= l.w - l.border && r.bottom <= l.h - l.border);
+                assert!(l.hit_test(r.left, r.top) == Some(hit) && l.hit_test(r.right - 1, r.bottom - 1) == Some(hit));
+            }
+            assert!(l.hint.top >= l.cells[KEYPAD_SLOTS - 1].1.bottom && l.hint.bottom <= l.h - l.border);
+            // Two Chinese characters fit a tab.
+            assert!(l.tabs.iter().all(|&(_, r)| r.right - r.left >= 2 * l.tab_font_px));
         }
+        // More tabs than the shipped file gives, and none.
+        assert!(KeypadLayout::compute(96, 76).tabs.iter().all(|(_, r)| r.right > r.left));
+        assert!(KeypadLayout::compute(96, 0).tabs.is_empty());
 
         let work = Rect { left: 0, top: 0, right: 1920, bottom: 1040 };
         let (cx, cy) = clamp_to_work(-500, 9999, 400, 300, work);
@@ -2170,12 +2072,11 @@ mod tests {
         std::fs::write(lex.join("chewing-symbols.dat"), vec![b'a'; 65537]).unwrap();
         assert!(load_categories_from_dir(&base).is_none());
 
-        // Valid real chewing-symbols.dat -> loads 20 categories / 1297 symbols.
+        // Valid real chewing-symbols.dat -> loads the 12 tabs.
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
         std::fs::copy(&src, lex.join("chewing-symbols.dat")).unwrap();
         let cats = load_categories_from_dir(&base).expect("valid chewing-symbols.dat loads");
-        assert_eq!(cats.len(), 20);
-        assert_eq!(cats[0].items_utf16.len(), 32);
+        assert_eq!(cats.len(), 12);
 
         // Junction directory (`mklink /J`) must be rejected (`[F6]`).
         let jbase = std::env::temp_dir().join(format!("shanjie-keypad-junc-{}", std::process::id()));
@@ -2268,6 +2169,34 @@ mod tests {
             assert_ne!(GetCapture(), hwnd, "WM_CANCELMODE must release capture");
             let _ = SendMessageW(hwnd, WM_CAPTURECHANGED, Some(WPARAM(0)), Some(LPARAM(0)));
             assert_ne!(GetCapture(), hwnd);
+
+            // A click on the pin pins; one on a key with a symbol calls back once and leaves the keypad open; a key without a
+            // symbol does nothing. The next opening starts on the first tab, not pinned.
+            let click = |r: Rect| {
+                let at = LPARAM((((r.top + r.bottom) / 2) as isize) << 16 | ((r.left + r.right) / 2) as isize);
+                let _ = SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(at));
+                let _ = SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+            };
+            let l = KeypadLayout::compute(windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd), sample_cats().len());
+            assert!(!is_pinned());
+            click(l.pin_btn);
+            assert!(is_pinned() && hits.load(Ordering::Relaxed) == 0);
+            click(l.cells[key('A')].1);
+            assert!(hits.load(Ordering::Relaxed) == 1 && is_open());
+            assert!(symbol(None).is_some_and(|u| u.as_slice() == [0x300A]), "the clicked key is the highlighted one");
+            click(l.tabs[1].1);
+            assert!(symbol(Some(key('1'))).is_some_and(|u| u.as_slice() == [0xFF08]) && symbol(Some(key('/'))).is_none());
+            click(l.cells[key('/')].1);
+            assert_eq!(hits.load(Ordering::Relaxed), 1, "a key without a symbol");
+            hide();
+            assert!(!is_pinned() && symbol(None).is_none(), "closed");
+            let aborts3 = aborts.clone();
+            assert!(show(None, windows::Win32::Foundation::HWND::default(), Some(std::rc::Rc::new(move |act| {
+                if matches!(act, KeypadAction::Aborted) {
+                    aborts3.fetch_add(1, Ordering::Relaxed);
+                }
+            }))));
+            assert!(!is_pinned() && symbol(None).is_some_and(|u| u.as_slice() == [0xFF01]), "the first tab again");
 
             // Forged extreme WM_MOUSEWHEEL (32760 / i16::MIN) and extreme WM_DPICHANGED (0 / 0xFFFF, LPARAM(0)) must not panic or crash.
             let _ = SendMessageW(hwnd, WM_MOUSEWHEEL, Some(WPARAM(((32760i16 as u16) as usize) << 16)), Some(LPARAM(0)));

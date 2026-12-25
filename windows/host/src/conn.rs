@@ -8,7 +8,7 @@
 //! R2: whatever holds typed text here is zeroed on every way out, a panic included (`wipe::Zeroed`).
 
 use crate::diag;
-use crate::engine::{self, Answer, LearnAuth, Owner};
+use crate::engine::{self, Answer, LearnAuth, Owner, OwnerDll};
 use crate::guard;
 use crate::profile::{self, AppIdentity, ClientPolicy};
 use crate::startup;
@@ -405,7 +405,9 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
         Accept::VersionMismatch(seq) => return last_word(port, ver, seq, &ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
         Accept::Drop => return,
     };
-    let ClientMsg::Hello { app_id, .. } = &*hello else { return };
+    let ClientMsg::Hello { app_id, build_hash, .. } = &*hello else { return };
+    // The DLL draws less when the builds differ, whatever the protocol: `engine::core_settings` keeps the core to that.
+    let dll = OwnerDll { ver, same_build: *build_hash == proto::BUILD_HASH };
     // F8: hash `Hello.app_id` immediately using per-boot random key and discard plaintext before storing connection state.
     let identity = AppIdentity::from_hello_app_id(app_id);
     drop(hello);
@@ -457,7 +459,7 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
                 }
                 let fw_ok = full_width_allowed();
                 let fw_in = fw_ok && full_width.contains(&ctx);
-                let (ans, fw_out) = engine::key_from_version(ver, Owner { conn, ctx }, sanitized, policy, left_context, auth, fw_in);
+                let (ans, fw_out) = engine::key_from_dll(dll, Owner { conn, ctx }, sanitized, policy, left_context, auth, fw_in);
                 let mut m = reply(ans);
                 if let ServerMsg::Out(o) = &mut *m {
                     let eff = apply_post_key_full_width(

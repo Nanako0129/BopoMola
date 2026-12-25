@@ -324,6 +324,10 @@ fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)>
             e.pick(10_000).unwrap();
         }, |e| e.syls.len() == 68),
         ("an English run", Layout::Standard, |e| drop(press(e, &[Key::ch('H', MOD_SHIFT), Key::ch('i', 0)])), |e| !e.run.is_empty()),
+        ("an English run shown in lower case", Layout::Standard, |e| {
+            e.set_english_lower_first(true).unwrap();
+            press(e, &[Key::ch('H', MOD_SHIFT), Key::ch('i', 0)]);
+        }, |e| e.run_lower.is_some()),
         ("a short English word", Layout::Standard, |e| after(e, "ai "), |e| e.last_short.is_some()),
         ("an automatic English word", Layout::Standard, |e| after(e, "on "), |e| e.last_auto.is_some()),
         ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.d_reuse.max_kept > 0 && e.drun.is_some()),

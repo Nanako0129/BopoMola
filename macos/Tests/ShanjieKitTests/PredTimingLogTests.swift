@@ -97,6 +97,20 @@ final class PredTimingLogTests: XCTestCase {
         l.catchUps(l.key(), 6)
         l.catchUps(l.key(), 2)
         XCTAssertEqual(l.lines.filter { $0.hasPrefix("catchups") }, ["catchups\t1\t1", "catchups\t2\t2"])
+        // The next engine is at 3 already after its first key, more than the last one had: only `configure` tells them apart.
+        secure = true
+        l.catchUps(l.key(), 3)
+        secure = false
+        l.configure(enabled: true, file: nil)
+        l.catchUps(l.key(), 3)
+        XCTAssertEqual(l.lines.last, "catchups\t3\t3")
+        // The same with its first key hidden: all 4 of that key are left out, not only what is above the last engine's 3.
+        l.configure(enabled: true, file: nil)
+        secure = true
+        l.catchUps(l.key(), 4)
+        secure = false
+        l.catchUps(l.key(), 5)
+        XCTAssertEqual(l.lines.last, "catchups\t4\t1")
     }
 
     func testOffWritesNothing() {
@@ -145,6 +159,16 @@ final class PredTimingLogTests: XCTestCase {
             XCTAssertEqual(l.lines, ["mode\tsync", "mode\toff"], p)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: path("made")), "no file made through a link")
+
+        // Refused is for this engine only: the next one looks again.
+        let l = log(file: symlink)
+        l.mode("sync")
+        try FileManager.default.removeItem(atPath: symlink)
+        l.mode("off")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: symlink), "not tried again for every line")
+        l.configure(enabled: true, file: symlink)
+        l.mode("off")
+        XCTAssertEqual(try text(symlink), "mode\toff\n")
 
         let hard = path("hard")
         try FileManager.default.linkItem(atPath: target, toPath: hard)

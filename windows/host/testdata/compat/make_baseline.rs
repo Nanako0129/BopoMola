@@ -6,8 +6,9 @@
 //          #[cfg(test)] mod compat_matrix;
 //          #[cfg(test)] mod frozen;
 //          #[cfg(test)] mod make_baseline;
+//      From v1.3.2 on the first two modules are there: copy over `windows/host/src/compat_matrix.rs` and `windows/proto/src/frozen/`, and add the third;
 //   3. run `BASELINE_TAG=<tag> BASELINE_COMMIT=<commit> BASELINE_OUT=<file> cargo test --release -p shanjie-host make_baseline -- --nocapture`.
-//      For v1.3.1, which has the full-width state, add `--cfg baseline_full_width` to RUSTFLAGS. For v1.2.1 and v1.2.2, add `--cfg baseline_v12`.
+//      For v1.3.1 and later, which have the full-width state, add `--cfg baseline_full_width` to RUSTFLAGS. For v1.2.1 and v1.2.2, add `--cfg baseline_v12`.
 use crate::compat_matrix::{fnv1a, matrices, write_rows, Case, Host, RELEASES};
 use crate::testkit::{Direct, Need, Snap};
 use shanjie_win_proto::settings::Settings;

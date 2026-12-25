@@ -24,6 +24,21 @@ public enum SpaceBehavior: String, Codable, CaseIterable, Sendable {
     public init(stored: String?) { self = stored.flatMap(SpaceBehavior.init(rawValue:)) ?? .original }
 }
 
+/// ` 鍵 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5): what the plain backtick does in the Zhuyin layouts. Stored by raw value.
+public enum BacktickKey: String, Codable, CaseIterable, Sendable {
+    /// The mark `·` (the default).
+    case dot
+    /// The leader: the next digit or symbol key types its full-width form.
+    case leader
+    /// The two-level symbol menu.
+    case symbols
+
+    /// The stored preference; absent or unknown, it comes from the on/off preference of the versions before it (`symbolMenu`).
+    public init(stored: String?, symbolMenu: Bool?) {
+        self = stored.flatMap(BacktickKey.init(rawValue:)) ?? (symbolMenu == true ? .symbols : .dot)
+    }
+}
+
 /// 標點排列 (docs/spec/keys-and-composition.md §8.1): stored by raw value.
 public enum PunctLayout: String, Codable, CaseIterable, Sendable {
     /// Apple Zhuyin's punctuation keys (the default).

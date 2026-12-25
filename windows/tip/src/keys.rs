@@ -106,13 +106,41 @@ pub enum KeypadNavKey {
     Down,
     PrevCategory,
     NextCategory,
+    PrevPage,
+    NextPage,
+    /// `` ` ``: keep the keypad open after a symbol typed with a key, or stop doing so.
+    Pin,
+    /// A character key: the slot of the page it types (`shanjie_win_proto::symbols::KEYPAD_ROWS`).
+    Slot(usize),
     Enter,
     Escape,
 }
 
-/// Matches keyboard navigation keys while the floating punctuation keypad is open (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`):
+/// The virtual keys of `shanjie_win_proto::symbols::KEYPAD_ROWS`, in its order (US key caps, the ones the shipped layouts name).
+const KEYPAD_SLOT_VKS: [u32; shanjie_win_proto::symbols::KEYPAD_SLOTS] = [
+    0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0xBD, 0xBB, // 1-0 - =
+    0x51, 0x57, 0x45, 0x52, 0x54, 0x59, 0x55, 0x49, 0x4F, 0x50, 0xDB, 0xDD, 0xDC, // Q-P [ ] \
+    0x41, 0x53, 0x44, 0x46, 0x47, 0x48, 0x4A, 0x4B, 0x4C, 0xBA, 0xDE, // A-L ; '
+    0x5A, 0x58, 0x43, 0x56, 0x42, 0x4E, 0x4D, VK_OEM_COMMA, 0xBE, 0xBF, // Z-M , . /
+];
+/// `VK_OEM_3`: the `` ` `` key.
+const VK_BACKQUOTE: u32 = 0xC0;
+
+const fn keypad_slot(vk: u32) -> Option<usize> {
+    let mut i = 0;
+    while i < KEYPAD_SLOT_VKS.len() {
+        if KEYPAD_SLOT_VKS[i] == vk {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Matches the keys the open floating punctuation keypad takes (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`):
 /// strictly requires `!mods.ctrl && !mods.alt && !mods.win`, and allows `mods.shift` ONLY on `Tab`
-/// (`Shift+Tab` = previous category). Never matches `Alt+Tab`, `Ctrl+Tab`, `Ctrl+Enter`, `Win+Left`, `Shift+Enter`, etc.
+/// (`Shift+Tab` = previous category) and on the character keys, which type the same symbol with and without it.
+/// `Shift+Space` is the full-width shortcut and is not the keypad's. Never matches `Alt+Tab`, `Ctrl+Tab`, `Ctrl+Enter`, `Win+Left`, `Shift+Enter`, etc.
 pub const fn keypad_nav_key(vk: u32, mods: Mods) -> Option<KeypadNavKey> {
     if mods.ctrl || mods.alt || mods.win {
         return None;
@@ -125,9 +153,13 @@ pub const fn keypad_nav_key(vk: u32, mods: Mods) -> Option<KeypadNavKey> {
         0x27 if !mods.shift => Some(KeypadNavKey::Right),
         0x26 if !mods.shift => Some(KeypadNavKey::Up),
         0x28 if !mods.shift => Some(KeypadNavKey::Down),
-        0x21 if !mods.shift => Some(KeypadNavKey::PrevCategory),
-        0x22 if !mods.shift => Some(KeypadNavKey::NextCategory),
-        _ => None,
+        0x21 if !mods.shift => Some(KeypadNavKey::PrevPage),
+        0x22 | 0x20 if !mods.shift => Some(KeypadNavKey::NextPage),
+        VK_BACKQUOTE => Some(KeypadNavKey::Pin),
+        _ => match keypad_slot(vk) {
+            Some(i) => Some(KeypadNavKey::Slot(i)),
+            None => None,
+        },
     }
 }
 
@@ -234,10 +266,12 @@ pub fn may_eat_in_mode(cfg: &ClientConfig, composing: bool, window: bool, full_w
 ///     (in `full_width`, Rule 2m commits them as full-width; ETen `'5'` and `'6'` ALWAYS pass through even in `full_width`);
 /// - `MOD_SHIFT`:
 ///   - `Shift+A..Z` when `shift_en_run_on` (`cfg.english && cfg.ascii_on()`) or (`cfg.key_scheme == 1 && cfg.layout <= 1 && full_width`);
-///   - `key_scheme == 1`: all 21 `HALF_PUNCT_SHIFT` keys are eaten iff `cfg.layout <= 1 && full_width` (otherwise pass through);
+///   - `key_scheme == 1`: all 21 `HALF_PUNCT_SHIFT` keys are eaten iff `cfg.layout <= 1 && full_width` (otherwise pass through); with
+///     `cfg.shift_punct == 1` on the Zhuyin layouts and `!full_width` the keys with a mark in the `key_scheme == 0` row below are (docs/spec/keys-and-composition.md §4.1.5);
 ///   - `key_scheme == 0`: `half_punct_mask`, `SHIFT_PUNCT`, McBopomofo `'2'..='8'`, or Flypy/Pinyin `punct_layout == 3`;
-/// - `MOD_CONTROL`: `\` in scheme 0 (plus 6 `MS_CTRL_PUNCT` when `cfg.ctrl_punct`); 6 `MS_CTRL_PUNCT` in scheme 1;
-/// - `MOD_CONTROL | MOD_SHIFT`: 5 `MS_CTRL_SHIFT_PUNCT` in scheme 1 (or scheme 0 with `cfg.ctrl_punct`).
+/// - `MOD_CONTROL`: `\` in scheme 0, and 6 `MS_CTRL_PUNCT` when the Ctrl marks are on: `cfg.ctrl_punct_mode` 1, or 0 in scheme 1 (`cfg.ctrl_punct`
+///   is for older DLLs only);
+/// - `MOD_CONTROL | MOD_SHIFT`: 5 `MS_CTRL_SHIFT_PUNCT` when they are on.
 pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bool, k: Key) -> bool {
     let ms_zhuyin = cfg.key_scheme == 1 && cfg.layout <= 1;
     if k.modifiers & MOD_CAPS != 0 {
@@ -270,6 +304,7 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
     let eten = cfg.layout == 1;
     let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
     let shift_en_run_on = cfg.english && cfg.ascii_on();
+    let ctrl_marks = cfg.ctrl_punct_mode == 1 || (ms && cfg.ctrl_punct_mode == 0);
     match k.modifiers {
         0 => {
             if flypy_or_pinyin {
@@ -289,12 +324,13 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
             if shift_en_run_on && ch.is_ascii_lowercase() {
                 return true;
             }
-            if ms {
+            if ms && (full_width || !ms_zhuyin || cfg.shift_punct == 0) {
                 return ms_zhuyin
                     && full_width
                     && (ch.is_ascii_lowercase() || HALF_PUNCT_SHIFT.iter().any(|(c, _)| *c == ch));
             }
-            if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch) {
+            // Under key scheme 1 the half-width set only changes the width of a mark the layout has: a key without one stays that scheme's own, not taken here.
+            if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch && !ms) {
                 if (cfg.half_punct_mask >> u32::from(bit)) & 1 == 1
                     || (flypy_or_pinyin && cfg.punct_layout == 3)
                 {
@@ -304,13 +340,9 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
             SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch))
         }
         MOD_CONTROL => {
-            if ms {
-                MS_CTRL_PUNCT.contains(&ch)
-            } else {
-                ch == '\\' || (cfg.ctrl_punct && MS_CTRL_PUNCT.contains(&ch))
-            }
+            (!ms && ch == '\\') || (ctrl_marks && MS_CTRL_PUNCT.contains(&ch))
         }
-        m if m == (MOD_CONTROL | MOD_SHIFT) => (ms || cfg.ctrl_punct) && MS_CTRL_SHIFT_PUNCT.contains(&ch),
+        m if m == (MOD_CONTROL | MOD_SHIFT) => ctrl_marks && MS_CTRL_SHIFT_PUNCT.contains(&ch),
         _ => false,
     }
 }
@@ -343,11 +375,13 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
         ctrl_punct: true,
         space_behavior: 0,
         simplified_output: false,
+        shift_punct: 1,
+        ctrl_punct_mode: 1,
     }
 }
 
 /// `may_eat` with an empty composition and `full_width == false` for a thread that has no connection yet, so no `Welcome` and no config:
-/// only a key that NO valid half-width `(key_scheme, layout, punct_layout, half_punct_mask, english, abbreviation, ctrl_punct)` eats is
+/// only a key that NO valid half-width `(key_scheme, layout, punct_layout, half_punct_mask, english, abbreviation, shift_punct, ctrl_punct_mode)` eats is
 /// refused without connecting (admits `Shift+Space` and `Shift+A..Z`, refuses plain `Space`).
 pub fn may_eat_either(k: Key) -> bool {
     const MAX_0: ClientConfig = max_eat_cfg(0);
@@ -1114,19 +1148,19 @@ mod tests {
         for layout in [0u8, 1, 2, 3] {
             let ms_cfg = ClientConfig { key_scheme: 1, layout, ..ClientConfig::default() };
             let mac_cfg = ClientConfig { key_scheme: 0, layout, ..ClientConfig::default() };
-            let mac_cp_cfg = ClientConfig { key_scheme: 0, layout, ctrl_punct: true, ..ClientConfig::default() };
+            let mac_cp_cfg = ClientConfig { key_scheme: 0, layout, ctrl_punct_mode: 1, ..ClientConfig::default() };
             for vk in active_vks {
                 let k = map_key(vk, cs, false).expect("active Ctrl+Shift key maps");
                 assert!(may_eat(&ms_cfg, false, false, false, k), "scheme 1 layout {layout} vk {vk:#x}");
                 assert!(!may_eat(&mac_cfg, false, false, false, k), "scheme 0 layout {layout} vk {vk:#x}");
-                assert!(may_eat(&mac_cp_cfg, false, false, false, k), "scheme 0 ctrl_punct=true layout {layout} vk {vk:#x}");
+                assert!(may_eat(&mac_cp_cfg, false, false, false, k), "scheme 0 ctrl_punct_mode=1 layout {layout} vk {vk:#x}");
                 assert!(may_eat_either(k), "may_eat_either vk {vk:#x}");
             }
             for vk in inactive_vks {
                 let k = map_key(vk, cs, false).expect("inactive Ctrl+Shift key maps");
                 assert!(!may_eat(&ms_cfg, false, false, false, k), "scheme 1 layout {layout} inactive vk {vk:#x}");
                 assert!(!may_eat(&mac_cfg, false, false, false, k), "scheme 0 layout {layout} inactive vk {vk:#x}");
-                assert!(!may_eat(&mac_cp_cfg, false, false, false, k), "scheme 0 ctrl_punct=true layout {layout} inactive vk {vk:#x}");
+                assert!(!may_eat(&mac_cp_cfg, false, false, false, k), "scheme 0 ctrl_punct_mode=1 layout {layout} inactive vk {vk:#x}");
                 assert!(!may_eat_either(k), "may_eat_either inactive vk {vk:#x}");
             }
         }
@@ -1146,9 +1180,9 @@ mod tests {
         let backslash_vk = 0xDCu32; // '\\' -> 、 (scheme 0 rule 2)
         let inactive_vks = [0x31u32, 0x41, 0xBF, 0xBD, 0xBB, 0xC0];
         for layout in [0u8, 1, 2, 3] {
-            let ms_cfg = ClientConfig { key_scheme: 1, layout, ctrl_punct: false, ..ClientConfig::default() };
-            let mac_off = ClientConfig { key_scheme: 0, layout, ctrl_punct: false, ..ClientConfig::default() };
-            let mac_on = ClientConfig { key_scheme: 0, layout, ctrl_punct: true, ..ClientConfig::default() };
+            let ms_cfg = ClientConfig { key_scheme: 1, layout, ..ClientConfig::default() };
+            let mac_off = ClientConfig { key_scheme: 0, layout, ..ClientConfig::default() };
+            let mac_on = ClientConfig { key_scheme: 0, layout, ctrl_punct_mode: 1, ..ClientConfig::default() };
             for vk in ctrl_punct_vks {
                 let k = map_key(vk, ctrl, false).expect("Ctrl+punct key maps");
                 assert!(may_eat(&ms_cfg, false, false, false, k), "scheme 1 layout {layout} vk {vk:#x}");
@@ -1394,8 +1428,26 @@ mod tests {
         assert!(matches!(keypad_nav_key(0x28, p), Some(KeypadNavKey::Down)));
         assert!(matches!(keypad_nav_key(0x09, p), Some(KeypadNavKey::NextCategory)));
         assert!(matches!(keypad_nav_key(0x09, Mods { shift: true, ..p }), Some(KeypadNavKey::PrevCategory)));
-        assert!(matches!(keypad_nav_key(0x21, p), Some(KeypadNavKey::PrevCategory)));
-        assert!(matches!(keypad_nav_key(0x22, p), Some(KeypadNavKey::NextCategory)));
+        assert!(matches!(keypad_nav_key(0x21, p), Some(KeypadNavKey::PrevPage)));
+        assert!(matches!(keypad_nav_key(0x22, p), Some(KeypadNavKey::NextPage)));
+        assert!(matches!(keypad_nav_key(0x20, p), Some(KeypadNavKey::NextPage)));
+        assert!(keypad_nav_key(0x20, Mods { shift: true, ..p }).is_none(), "Shift+Space is the full-width shortcut");
+        assert!(matches!(keypad_nav_key(0xC0, p), Some(KeypadNavKey::Pin)));
+        // Every character key has a slot of its own, the one `map_key` names the same character for; Shift and Caps Lock change nothing.
+        for (i, cap) in shanjie_win_proto::symbols::KEYPAD_ROWS.concat().chars().enumerate() {
+            let vk = (0u32..256)
+                .find(|&v| map_key(v, p, false).is_some_and(|k| k.kind == KIND_CHAR && k.ch == cap.to_ascii_lowercase() as u32))
+                .expect("a key types it");
+            for m in [p, Mods { shift: true, ..p }, Mods { caps: true, ..p }] {
+                assert!(matches!(keypad_nav_key(vk, m), Some(KeypadNavKey::Slot(s)) if s == i), "{cap}");
+            }
+            for m in [Mods { ctrl: true, ..p }, Mods { alt: true, ..p }, Mods { win: true, ..p }] {
+                assert!(keypad_nav_key(vk, m).is_none(), "a shortcut with {cap} is the app's");
+            }
+        }
+        for vk in [0x08, 0x2E, 0x24, 0x23, 0x60, 0x6E, 0x70] {
+            assert!(keypad_nav_key(vk, p).is_none(), "Backspace, Delete, Home, End, the numeric keypad and F1 are not the keypad's: {vk:#x}");
+        }
         assert!(matches!(keypad_nav_key(0x0D, p), Some(KeypadNavKey::Enter)));
         assert!(matches!(keypad_nav_key(0x1B, p), Some(KeypadNavKey::Escape)));
         // CapsLock does not block keypad navigation.

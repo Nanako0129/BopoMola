@@ -593,7 +593,7 @@ t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-cx-3-950k -R Nan
 shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
 ```
 
-- 所有隨附模型、索引與伴生檔（`bigram.sjlm`、`bigram.sjli`、`classes.sjc`、`kn.sjkn`、`trigram.sjt3`、`trigram-chat.sjt3`、`colloquial.sjlm`、`tinylm.sjtl`）更新時皆須在目標目錄 `data/lm/` 內建暫存目錄（確保與目標位於同一個檔案系統，使 `mv` 為原子 rename）先下載再移入，不要用 `--clobber` 原地覆蓋：正在執行的程序在載入期暫時映射（`TempMapped`）期間原地改寫會觸發 SIGBUS，轉為 `BlockFile` 後遭原地截斷或改寫則會 fail closed（panic 轉 `SHANJIE_ERR_INTERNAL`）或讀到不一致資料，同檔案系統原子 rename 則不會。以上是 macOS 與 Linux 的做法；Windows 上正在使用的模型檔不能被 rename 覆蓋（程序以 `FILE_SHARE_READ` 開著它），要等使用它的程序（常駐程序、還沒釋放的重排或預測工作）都結束再換，安裝程式升級前會先停常駐程序（`docs/spec/windows-tip.md`）。
+- 所有隨附模型、索引與伴生檔（`bigram.sjlm`、`bigram.sjli`、`classes.sjc`、`kn.sjkn`、`trigram.sjt3`、`trigram-chat.sjt3`、`colloquial.sjlm`、`tinylm.sjtl`）更新時皆須在目標目錄 `data/lm/` 內建暫存目錄（確保與目標位於同一個檔案系統，使 `mv` 為原子 rename）先下載再移入，不要用 `--clobber` 原地覆蓋：正在執行的程序在暫時映射（`TempMapped`；載入期，以及之後換詞包時）期間原地截斷會觸發 SIGBUS，轉為 `BlockFile` 後遭原地截斷或改寫則會 fail closed（panic 轉 `SHANJIE_ERR_INTERNAL`）或讀到不一致資料，同檔案系統原子 rename 則不會。以上是 macOS 與 Linux 的做法；Windows 上正在使用的模型檔不能被 rename 覆蓋（程序以 `FILE_SHARE_READ` 開著它），要等使用它的程序（常駐程序、還沒釋放的重排或預測工作）都結束再換，安裝程式升級前會先停常駐程序（`docs/spec/windows-tip.md`）。
 - 沒有登入 `gh` 時，改用 `https://github.com/Nanako0129/BopoMola/releases/download/<Release>/<檔名>` 下載。
 - CI 的下載是 `scripts/fetch-models.sh`（`docs/spec/release-and-ci.md` §2.2）。
 
