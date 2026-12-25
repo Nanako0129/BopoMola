@@ -176,6 +176,7 @@
   5. 詞包與詞庫建置腳本的測試（動漫與遊戲詞包、資訊與 AI 詞包、迷因與實況用語詞包、美妝詞包、人名詞庫、變調建置、`pack-oov` golden 的 Python 一半）；
   6. 模型建置腳本（`tools/test_build_lm.py`、`tools/test_extra_lexicon.py`）、承接檔（`tools/test_kn_cont.py`）、基準測試工具（`tools/test_bench.py`）、讀音解碼豁免表、KPI 表工具、英文詞表建置、覆蓋詞與讀音、常談署名表、保留集守衛、三元表（`tools/test_build_trigram.py`，需要 numpy venv）、唯音辭典產生工具（`tools/test_vanguard_textmap.py`，需要 numpy venv）、安裝介面宋體子集產生工具（`tools/test_build_setup_font.py`）、Windows 簽章發版管線靜態安全測試（`tools/test_sign_windows_workflow.py`）、Windows 更新清單與 `release.yml` 一致性檢查（`windows/settings/check-feed-body.sh .github/workflows/release.yml` 與 `cargo test --locked -p shanjie-settings --lib updater::`）、PowerShell 7 AST 語法檢查（`pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly`）、Linux 發版套件庫安全測試（`sqv`＋`tools/test_linux_release_workflow.py`）與動漫迷因詞包建置測試（`tools/test_build_acgmeme_pack.py`）。
 - 如果出現只在 macOS 才成立的 golden，把那一步移回 macOS 的 job。
+- workflow 參數長度檢查（`tools/test_check_workflow_argv.py`）也在這個 job，內容見 §6。
 
 ### 3.5 `swift`（macOS）
 
@@ -314,6 +315,9 @@
   - 可以留著舊版號或目前版號、不必跟著更新的：歷史寫法（「v1.3.2 起」）、評測頁量的版本（`MEASURED`）、錄影與示範標的版本（`RECORDED`，逐句列出）；安裝檔、下載與紀錄檔的大小不算記憶體數字。
   - 測試跑在固定的樣本 `tools/test_check_doc_facts.txt`（工具會看的那些句子，不跟著文件更新）：只改文件的 PR 不跑 `python` job，測試若靠現行文件，會在合併之後才紅。改工具的樣式時，樣本裡的句子一起改。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
+- 檔案內容不上命令列：Linux 的單一參數（與單一環境變數）上限是 128 KiB，`gh api -f content="$(base64 < 檔案)"` 會在檔案超過 96 KiB 的那次發版以 `Argument list too long` 失敗。`tools/test_check_workflow_argv.py`（CI 的 `python` job 與 `make test-python` 都跑）分兩半：
+  - `tools/check_workflow_argv.py` 解析 `.github/workflows/` 每一個 `run:` 區塊（也可以單獨執行），從讀檔的地方（`cat`、`base64`、`$(< 檔案)`、`git show`、`curl`、行內 Python 的 `read()` 等）經變數、陣列、管線與函式追到外部程式的參數、環境變數與 `$GITHUB_ENV`，追得到就失敗，解析不了的區塊也算失敗。內容要走 stdin 或檔名：`--input -`、`--input 檔案`、`-F key=@檔案`、`--data @檔案`、`--rawfile`。雜湊、`wc`、`cut`、`sed -n 2p`、`jq -r .欄位` 這類短輸出不算。確定長不大的實例列進 `ALLOWED`（workflow、job、步驟名稱與理由），步驟改好後還留著那一列也會失敗。不追的（步驟呼叫的腳本、`${{ }}`、`$GITHUB_OUTPUT`、`eval` 等）列在檔頭；反過來，`$(cat VERSION)` 這種短檔也會報，改用 `head -n 1` 讀一行。
+  - 抽出 `release.yml` 的「Publish the appcast to main」「Publish windows-update.txt to main」「Create the GitHub release」（新建與重跑兩條路），用超過 128 KiB 的檔案對假 `gh` 實際執行，核對送出的內容逐位元組相同。步驟用到的每個外部程式前面都有一層檢查參數長度的替身，所以在沒有單一參數上限的 macOS 上結果相同。
 - `feed_body` 片段：`windows/settings/check-feed-body.sh .github/workflows/release.yml` 可在本機跑（`verify-windows-feed` 每次發版與乾跑都跑）。
 - 改動 `ci.yml` 的 job 分工時：每一步都還在某個 job 裡、結束碼 0；每個跑 cargo 的 job 的 log 印出 `rustc 1.99.1`；`grep -rn 'core-debug'` 沒有結果；§2 的 job 表與 `ci.yml` 一致；`scripts/test-ci-shard.sh` 通過。
 - 拆分或合併 job 前後，每個平台執行的測試集合必須相同（每個測試恰好一次、狀態相同）：用 `scripts/ci-testset.py` 比。
@@ -332,7 +336,7 @@
 |---|---|
 | `make test` | `test-rust`、`test-python`、`test-swift` 三個目標依序跑；`make test-golden` 只跑 golden 比對。改動跑哪一塊：改 Rust 跑 `test-rust`，改任何 Python（含 `reference/proto/`、`tools/`）跑 `test-python`，改 Swift 跑 `test-swift`，跨語言就都跑 |
 | `make test-rust` | `cargo test --release --locked` |
-| `make test-python` | Python 單元測試（工具與評測，清單在 `Makefile`，逐檔列出、不自動搜尋，新增的測試檔要加進這份清單才會跑；需要 python3、numpy、YAML 解析器（PyYAML 或系統內建的 `ruby`，供 `tools/test_sign_windows_workflow.py` 檢查 workflow）、`gpg`／`gpgv`（Linux 另需 `sqv`，供 `tools/test_linux_release_workflow.py` 檢查 OpenPGP 簽章與金鑰策略）、真的模型與 cargo 建出來的評測 CLI）；詞包建置工具的兩個真 CLI 測試（`test_build_acg_pack`、`test_build_quote_pack`）需要環境變數 `SHANJIE_MOEDICT`（教育部辭典 JSON）與 `SHANJIE_HETERO`（破音字表），沒設時印 `NOTE: SHANJIE_MOEDICT and SHANJIE_HETERO are not both set …` 並跳過那兩個測試，所以「跳過」不等於「通過」 |
+| `make test-python` | Python 單元測試（工具與評測，清單在 `Makefile`，逐檔列出、不自動搜尋，新增的測試檔要加進這份清單才會跑；需要 python3、numpy、YAML 解析器（PyYAML 或系統內建的 `ruby`，供 `tools/test_sign_windows_workflow.py`、`tools/test_check_workflow_argv.py` 檢查 workflow）、`gpg`／`gpgv`（Linux 另需 `sqv`，供 `tools/test_linux_release_workflow.py` 檢查 OpenPGP 簽章與金鑰策略）、真的模型與 cargo 建出來的評測 CLI）；詞包建置工具的兩個真 CLI 測試（`test_build_acg_pack`、`test_build_quote_pack`）需要環境變數 `SHANJIE_MOEDICT`（教育部辭典 JSON）與 `SHANJIE_HETERO`（破音字表），沒設時印 `NOTE: SHANJIE_MOEDICT and SHANJIE_HETERO are not both set …` 並跳過那兩個測試，所以「跳過」不等於「通過」 |
 | `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx`、`predidx-core.sjpi` 與 `bigram.sjli`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
 | `make test-swift-timing` | 同一套 Swift 測試加上 `-Xswiftc -DSHANJIE_TIMING`（計時建置，`docs/spec/semantic-rerank.md` §8.6；`TimingTests` 只在這個旗標下編譯） |
 | `make selftest-bundled` | 用 release 設定、拋棄式 ID 組出 `build/selftest/善解（開發版）.app`（沙盒、沒有移轉清單），從 bundle 自己的 `Resources/` 跑 `--selftest`（含用 `Resources/packs` 打一個詞包詞） |
