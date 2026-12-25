@@ -180,7 +180,15 @@ fn silent_connections_of_one_process_leave_instances_free() {
     let name = format!(r"\\.\pipe\shanjie-test-door-{}", std::process::id());
     check(server::start(&name, 32, token::process_facts().need("own token")), "the second test server starts");
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let before = server::live();
+    // The connections of the tests before this one are of the same process, so they count too until the host has seen them closed.
+    let drained = || {
+        let until = Instant::now() + Duration::from_secs(20);
+        while server::live() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server::live() == 0
+    };
+    check(drained(), "premise: no connection is left of other tests");
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let mut held = Vec::new();
     let (start, mut opened, mut most) = (Instant::now(), 0u32, 0u32);
@@ -191,17 +199,13 @@ fn silent_connections_of_one_process_leave_instances_free() {
             held.push(Pipe::new(h).need("event"));
             opened += 1;
         }
-        most = most.max(server::live().saturating_sub(before));
+        most = most.max(server::live());
         std::thread::sleep(Duration::from_millis(1));
     }
     check(most == 8, "one process holds eight instances and no more");
     check(opened > 32, "premise: more connections than instances were made");
     drop(held);
-    let until = Instant::now() + Duration::from_secs(5);
-    while server::live() > before && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    check(server::live() <= before, "the instances are given back");
+    check(drained(), "the instances are given back");
 }
 
 // ---- the semantic rerank over the pipe (docs/spec/windows-tip.md §5.3, §5.5 item 8; the engine's side is `rerank_tests`) ----
