@@ -25,12 +25,13 @@ use crate::leftctx;
 #[cfg(windows)]
 use crate::pipeio::{self, Pipe, ERR_BAD_DATA, ERR_TIMEOUT};
 use crate::poll::Asked;
-use crate::poll::{Late, Seq, PENDING_KEY_WINDOW_MS, POLL_MS};
+use crate::poll::{Late, Seq, LATE_MAX, PENDING_KEY_WINDOW_MS, POLL_MS};
 use crate::timing::{self, pending_key_ev};
 #[cfg(windows)]
 use crate::timing::pass;
 #[cfg(windows)]
 use crate::token::{self, Facts};
+use shanjie_win_proto::wipe::{Wipe, Zeroed};
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Key, Out, ServerMsg};
 use shanjie_win_proto::PollResult;
 use std::cell::Cell;
@@ -236,11 +237,228 @@ const HOST_EXE: &str = "shanjie-host.exe";
 #[cfg(windows)]
 const HOST_FLAG: &str = "--resident";
 
+/// The most keys that may wait for their answers on one connection (docs/spec/windows-tip.md §5.4). A `Key` without left context is 41 bytes, so a
+/// full queue (2,624 bytes) fits in the 4,096-byte pipe buffer even while the host reads nothing.
+pub const INFLIGHT_MAX: usize = 64;
+/// A full queue can always move into `Late` behind as many answers again that are already owed there.
+const _: () = assert!(LATE_MAX as usize == 2 * INFLIGHT_MAX);
+
+/// What applying a late answer needs to know about its key. Never the text, never kept once the answer is applied (R2): zeroed on drop, and
+/// neither `Debug` nor `Clone`, so it is not printed or copied by accident.
+#[derive(PartialEq, Eq)]
+pub(crate) struct PendingKeyMeta {
+    /// The virtual key on Windows, the keysym on Linux.
+    pub vk: u32,
+    pub mods: u32,
+    pub composing_before: bool,
+    /// Linux: the key was `Shift+Space`, which may flip the full-width state.
+    pub is_shift_space: bool,
+    pub t_start_us: u64,
+}
+
+impl Drop for PendingKeyMeta {
+    fn drop(&mut self) {
+        // SAFETY: aligned mutable references to own fields; volatile writes + SeqCst compiler fence prevent dead-store elimination (R2).
+        unsafe {
+            std::ptr::write_volatile(&mut self.vk, 0);
+            std::ptr::write_volatile(&mut self.mods, 0);
+            std::ptr::write_volatile(&mut self.composing_before, false);
+            std::ptr::write_volatile(&mut self.is_shift_space, false);
+            std::ptr::write_volatile(&mut self.t_start_us, 0);
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+const FLAG_COMPOSING_BEFORE: u8 = 1;
+const FLAG_SHIFT_SPACE: u8 = 2;
+
+/// One key that was sent and whose answer is still to come: its seq, its deadline and what applying the answer needs, in one place.
+#[repr(C)]
+pub(crate) struct InflightKey {
+    pub(crate) seq: u64,
+    pub(crate) deadline_ms: u64,
+    pub(crate) started_us: u64,
+    pub(crate) ctx: u64,
+    t_start_us: u64,
+    key_code: u32,
+    mods: u32,
+    flags: u8,
+    /// Named, so that zeroing the fields zeroes every byte.
+    _pad: [u8; 7],
+}
+
+const _: () = assert!(std::mem::size_of::<InflightKey>() == 56);
+
+impl InflightKey {
+    const EMPTY: Self = Self { seq: 0, deadline_ms: 0, started_us: 0, ctx: 0, t_start_us: 0, key_code: 0, mods: 0, flags: 0, _pad: [0; 7] };
+
+    pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, meta: &PendingKeyMeta) -> Self {
+        let flags = if meta.composing_before { FLAG_COMPOSING_BEFORE } else { 0 } | if meta.is_shift_space { FLAG_SHIFT_SPACE } else { 0 };
+        Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
+    }
+
+    pub(crate) fn is_shift_space(&self) -> bool {
+        self.flags & FLAG_SHIFT_SPACE != 0
+    }
+
+    fn meta(&self) -> PendingKeyMeta {
+        PendingKeyMeta {
+            vk: self.key_code,
+            mods: self.mods,
+            composing_before: self.flags & FLAG_COMPOSING_BEFORE != 0,
+            is_shift_space: self.is_shift_space(),
+            t_start_us: self.t_start_us,
+        }
+    }
+
+    fn wipe(&mut self) {
+        // SAFETY: aligned mutable references to own fields; the volatile writes and the fence keep the compiler from dropping them (R2).
+        unsafe {
+            std::ptr::write_volatile(&mut self.seq, 0);
+            std::ptr::write_volatile(&mut self.deadline_ms, 0);
+            std::ptr::write_volatile(&mut self.started_us, 0);
+            std::ptr::write_volatile(&mut self.ctx, 0);
+            std::ptr::write_volatile(&mut self.t_start_us, 0);
+            std::ptr::write_volatile(&mut self.key_code, 0);
+            std::ptr::write_volatile(&mut self.mods, 0);
+            std::ptr::write_volatile(&mut self.flags, 0);
+            std::ptr::write_volatile(&mut self._pad, [0; 7]);
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The keys in flight on one connection, in the order they were sent. Only the front is ever answered. A ring in place: nothing is reallocated, and
+/// an entry is zeroed where it lies when it leaves (`pop_front`, `clear`, `Drop`).
+pub(crate) struct Inflight {
+    keys: [InflightKey; INFLIGHT_MAX],
+    head: usize,
+    len: usize,
+}
+
+impl Inflight {
+    const fn new() -> Self {
+        Self { keys: [InflightKey::EMPTY; INFLIGHT_MAX], head: 0, len: 0 }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.len == INFLIGHT_MAX
+    }
+
+    pub(crate) fn front(&self) -> Option<&InflightKey> {
+        (self.len > 0).then(|| &self.keys[self.head])
+    }
+
+    fn last_seq(&self) -> Option<u64> {
+        (self.len > 0).then(|| self.keys[(self.head + self.len - 1) % INFLIGHT_MAX].seq)
+    }
+
+    /// `false`, and nothing kept, when the queue is full.
+    pub(crate) fn push(&mut self, mut key: InflightKey) -> bool {
+        let room = !self.is_full();
+        if room {
+            // Copied field by field into its place, so that the argument can be zeroed too.
+            let at = &mut self.keys[(self.head + self.len) % INFLIGHT_MAX];
+            let InflightKey { seq, deadline_ms, started_us, ctx, t_start_us, key_code, mods, flags, _pad } = key;
+            *at = InflightKey { seq, deadline_ms, started_us, ctx, t_start_us, key_code, mods, flags, _pad };
+            self.len += 1;
+        }
+        key.wipe();
+        room
+    }
+
+    fn pop_front(&mut self) -> Option<PendingKeyMeta> {
+        if self.len == 0 {
+            return None;
+        }
+        let front = &mut self.keys[self.head];
+        let meta = front.meta();
+        front.wipe();
+        self.head = (self.head + 1) % INFLIGHT_MAX;
+        self.len -= 1;
+        Some(meta)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        while self.len > 0 {
+            self.keys[self.head].wipe();
+            self.head = (self.head + 1) % INFLIGHT_MAX;
+            self.len -= 1;
+        }
+    }
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Zeroes the text of a value that is dropped before `take` hands it on (`proto::wipe::Zeroed` can only be opened for a type with a `Default`).
+struct WipeOnDrop<T: Wipe>(Option<T>);
+
+impl<T: Wipe> WipeOnDrop<T> {
+    fn take(mut self) -> Option<T> {
+        self.0.take()
+    }
+}
+
+impl<T: Wipe> Drop for WipeOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(v) = &mut self.0 {
+            v.wipe();
+        }
+    }
+}
+
+/// What a key is, for `may_pipeline`; each platform maps its own key codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingKey {
-    pub seq: u64,
-    pub deadline_ms: u64,
-    pub started_us: u64,
+pub(crate) enum PipeKey {
+    Letter,
+    /// A digit or a punctuation key of the main block.
+    Symbol,
+    Space,
+    Backspace,
+    /// Enter, the arrows, Tab, the numeric keypad and everything else: the user has to see the answer first.
+    Other,
+}
+
+/// The state a key would be sent in while earlier keys still wait for their answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PipeState {
+    /// Ctrl, Alt, Win or Caps Lock.
+    pub chord: bool,
+    pub shift: bool,
+    /// English mode is in effect.
+    pub ascii_mode: bool,
+    /// The candidate window on the screen is open.
+    pub window: bool,
+    /// A password field, or an app that is not learned from.
+    pub private: bool,
+}
+
+/// Whether a key may be sent while earlier keys still wait for their answers (docs/spec/windows-tip.md §5.4): only when what it does cannot depend on
+/// something the user has not seen yet. One table for both platforms.
+pub(crate) fn may_pipeline(k: PipeKey, s: PipeState) -> bool {
+    if s.chord || s.ascii_mode || s.private {
+        return false;
+    }
+    match k {
+        PipeKey::Letter => true,
+        PipeKey::Symbol | PipeKey::Backspace => !s.window,
+        // Shift+Space may switch the width.
+        PipeKey::Space => !s.window && !s.shift,
+        PipeKey::Other => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,11 +470,12 @@ pub enum PeekPending {
     Broken,
 }
 
-#[derive(Clone, PartialEq)]
-pub enum ReapResult {
+#[derive(PartialEq)]
+pub(crate) enum ReapResult {
     NoPending,
     StillPending,
-    Out(Out),
+    /// The answer to the front key, and what applying it needs.
+    Out(Out, PendingKeyMeta),
     Failed {
         #[cfg_attr(not(test), allow(dead_code))]
         timed_out_5s: bool,
@@ -461,9 +680,10 @@ pub(crate) struct ConnState {
     pub(crate) late: Late,
     /// True when `Welcome.build_hash != proto::BUILD_HASH` (old DLL talking to upgraded host, or vice versa).
     pub(crate) version_mismatch: bool,
-    /// In-flight key awaiting late `Out(seq)` after a 0-byte `ERR_TIMEOUT`.
-    pub(crate) pending_key: Option<PendingKey>,
-    /// Deferred `SetFullWidth { ctx, on: false }` clears queued while `pending_key` is active or when
+    /// The keys that were sent and wait for their answers: the first after a 0-byte `ERR_TIMEOUT`, the others sent behind it (`key_pipeline_conn`).
+    /// While it is not empty nothing else that wants an answer is sent.
+    pub(crate) inflight: Inflight,
+    /// Deferred `SetFullWidth { ctx, on: false }` clears queued while keys are in flight or when
     /// `FullWidthTracker` evicts an oldest context inside `DoEditSession`; flushed strictly when no
     /// `PendingKey` is in flight so background cleanup never breaks foreground recovery.
     pub(crate) pending_fw_clears: Vec<u64>,
@@ -477,7 +697,7 @@ impl ConnState {
             config: ClientConfig::default(),
             late: Late::default(),
             version_mismatch: false,
-            pending_key: None,
+            inflight: Inflight::new(),
             pending_fw_clears: Vec::new(),
         }
     }
@@ -504,7 +724,7 @@ impl ConnState {
     /// once no `PendingKey` is in flight and no owed `Late` answers remain on the pipe.
     /// Returns `true` if the connection stays usable, or `false` if the caller should drop `LINK`.
     pub(crate) fn flush_fw_clears(&mut self, port: &mut impl ClientPort) -> bool {
-        if self.pending_key.is_some() || !self.late.is_empty() || self.pending_fw_clears.is_empty() {
+        if !self.inflight.is_empty() || !self.late.is_empty() || self.pending_fw_clears.is_empty() {
             return true;
         }
         let clears = std::mem::take(&mut self.pending_fw_clears);
@@ -519,7 +739,18 @@ impl ConnState {
 
     /// True iff no composition is open AND no `PendingKey` is in flight, so the 60 s idle timer may close the pipe.
     pub(crate) fn may_idle_close(&self) -> bool {
-        !self.composing && self.pending_key.is_none()
+        !self.composing && self.inflight.is_empty()
+    }
+
+    #[cfg(test)]
+    fn inflight_seqs(&self) -> std::collections::VecDeque<u64> {
+        (0..self.inflight.len).map(|i| self.inflight.keys[(self.inflight.head + i) % INFLIGHT_MAX].seq).collect()
+    }
+
+    /// The context whose keys are in flight (the Linux client; the Windows text service keeps the context itself).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn inflight_owner_ctx(&self) -> Option<u64> {
+        self.inflight.front().map(|k| k.ctx)
     }
 }
 
@@ -637,7 +868,8 @@ impl ClientPort for WinPort<'_> {
 
 #[cfg(windows)]
 thread_local! {
-    static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    // Boxed: the DLL is loaded into every app, and what a `thread_local` holds is allocated for each of its threads.
+    static LINK: RefCell<Option<Box<Link>>> = const { RefCell::new(None) };
     static LAST_CONFIG: RefCell<Option<ClientConfig>> = const { RefCell::new(None) };
 }
 
@@ -666,27 +898,29 @@ impl ConnState {
     /// stopped in had been read: 0 means the stream still stands at a message boundary.
     pub(crate) fn answer_counted(&mut self, port: &mut impl ClientPort, seq: u64, deadline_ms: u64) -> Result<ServerMsg, (u32, usize)> {
         loop {
-            let f = port.read_frame_counted(deadline_ms)?;
+            // Both are zeroed unless the message is handed on: an answer that comes late or is malformed holds typed text too (R2).
+            let f = Zeroed::new(port.read_frame_counted(deadline_ms)?);
             let bad = (ERR_BAD_DATA_CODE, f.len());
             let (s, m) = proto::decode_server(&f).ok_or(bad)?;
+            let m = WipeOnDrop(Some(m));
             match self.late.judge(s, seq) {
                 Seq::Mine => {}
                 Seq::Late => continue,
                 Seq::Bad => return Err(bad),
             }
-            if let ServerMsg::Out(o) = &m {
+            if let Some(ServerMsg::Out(o)) = &m.0 {
                 if !o.ran || !proto::out_ok(o) {
                     return Err(bad);
                 }
             }
-            return Ok(m);
+            return m.take().ok_or(bad);
         }
     }
 
     fn get_config_on(&mut self, port: &mut impl ClientPort) -> bool {
-        // The pending key's answer would come first and read as malformed. The settings are asked for again at the next chance; the answer to
-        // the key carries `config_gen` too.
-        if self.pending_key.is_some() {
+        // The answers to the keys in flight would come first and read as malformed. The settings are asked for again at the next chance; every
+        // answer to a key carries `config_gen` too, so the last one asks.
+        if !self.inflight.is_empty() {
             return true;
         }
         let deadline_ms = port.now_ms().saturating_add(POLL_MS);
@@ -744,6 +978,7 @@ impl ConnState {
     }
 
     fn call_msg_with(&mut self, port: &mut impl ClientPort, m: ClientMsg, update_composing: bool) -> Result<(Out, bool), Step> {
+        debug_assert!(self.inflight.is_empty(), "nothing that wants an answer is asked behind a key in flight");
         let m = ZeroClientMsg(m);
         let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
         let t0 = port.now_us();
@@ -781,12 +1016,12 @@ pub(crate) fn set_full_width_conn(core: &mut ConnState, port: &mut impl ClientPo
 }
 
 /// Sends `T_SET_FULL_WIDTH` on an already-open connection, deferring `on == false` clears while
-/// `core.pending_key` is in flight or `core.late` has owed answers so background document teardown
+/// keys are in flight or `core.late` has owed answers so background document teardown
 /// never disrupts foreground recovery or blocks behind a late response (`WIN-S1-FW-CAPSHIFT-1`).
 /// Returns `true` iff the connection stays alive.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn set_full_width_if_connected_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, on: bool) -> bool {
-    if !on && (core.pending_key.is_some() || !core.late.is_empty()) {
+    if !on && (!core.inflight.is_empty() || !core.late.is_empty()) {
         return core.queue_fw_clear(ctx);
     }
     if on {
@@ -847,7 +1082,7 @@ fn menu_action_with_prev_on(link: &mut Link, action: proto::MenuAction) -> (Opti
 }
 
 pub(crate) fn menu_action_conn(core: &mut ConnState, port: &mut impl ClientPort, action: proto::MenuAction) -> (Option<ClientConfig>, bool) {
-    if core.pending_key.is_some() {
+    if !core.inflight.is_empty() {
         return (None, true);
     }
     if core.version_mismatch && action == proto::MenuAction::ToggleSimplifiedOutput {
@@ -908,7 +1143,7 @@ pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(Option<bool>,
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         let link = slot.as_mut()?;
-        if link.core.pending_key.is_some() {
+        if !link.core.inflight.is_empty() {
             return None;
         }
         let (res, keep) = menu_action_with_prev_on(link, action);
@@ -989,14 +1224,14 @@ impl Drop for ZeroClientMsg {
 }
 
 pub(crate) fn peek_pending_key_conn(core: &ConnState, port: &mut impl ClientPort) -> PeekPending {
-    let Some(pk) = core.pending_key else {
+    let Some(front) = core.inflight.front() else {
         return PeekPending::None;
     };
     match port.peek_pipe() {
         Err(_) | Ok(PeekFrameStatus::Broken) => PeekPending::Broken,
         Ok(PeekFrameStatus::Ready(_)) => PeekPending::Ready,
         Ok(PeekFrameStatus::Waiting) => {
-            if port.now_ms() >= pk.deadline_ms {
+            if port.now_ms() >= front.deadline_ms {
                 PeekPending::Expired
             } else {
                 PeekPending::Waiting
@@ -1005,136 +1240,136 @@ pub(crate) fn peek_pending_key_conn(core: &ConnState, port: &mut impl ClientPort
     }
 }
 
-pub(crate) fn reap_pending_key_conn(core: &mut ConnState, port: &mut impl ClientPort, wait_up_to_ms: Option<u64>) -> (ReapResult, bool) {
-    let Some(pk) = core.pending_key else {
+/// The front key failed: every key in flight goes, and the connection with them (the keys behind it cannot be told apart from it any more).
+fn inflight_failed(core: &mut ConnState, port: &mut impl ClientPort, code: u32) -> (ReapResult, bool) {
+    core.inflight.clear();
+    port.on_failed(code);
+    port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(code));
+    (ReapResult::Failed { timed_out_5s: false }, true)
+}
+
+/// The front key ran out of its time. Counted once, however many keys are behind it.
+fn inflight_expired(core: &mut ConnState, port: &mut impl ClientPort, started_us: u64) -> (ReapResult, bool) {
+    core.inflight.clear();
+    port.on_failed(ERR_TIMEOUT_CODE);
+    let elapsed_ms = port.now_us().saturating_sub(started_us) / 1000;
+    port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::TIMEOUT_5S, elapsed_ms);
+    (ReapResult::Failed { timed_out_5s: true }, true)
+}
+
+/// Nothing to take yet. `waited`: for a key that cannot be sent behind the others and is eaten now.
+fn still_pending(port: &mut impl ClientPort, started_us: u64, waited: bool) -> (ReapResult, bool) {
+    if waited {
+        let elapsed_ms = port.now_us().saturating_sub(started_us) / 1000;
+        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::STILL_PENDING_EAT, elapsed_ms);
+    }
+    (ReapResult::StillPending, false)
+}
+
+/// Takes the answer to the front key. `wait_until_ms`: `None` only takes what has arrived (timer, click, before a key is sent); `Some` waits until then
+/// at the latest (this clock's milliseconds, so that a loop over several keys shares one deadline). The key leaves the queue before its answer is
+/// looked at (`finish_out`), so whatever that asks for sees the keys still in flight. After `Failed` the queue is empty and the connection must
+/// close (the second value); an empty queue alone does not mean that everything was answered.
+pub(crate) fn reap_pending_key_conn(core: &mut ConnState, port: &mut impl ClientPort, wait_until_ms: Option<u64>) -> (ReapResult, bool) {
+    let Some(front) = core.inflight.front() else {
         return (ReapResult::NoPending, false);
     };
+    let (seq, deadline_ms, started_us) = (front.seq, front.deadline_ms, front.started_us);
     let now_ms = port.now_ms();
-    let elapsed_ms = port.now_us().saturating_sub(pk.started_us) / 1000;
-
-    let Some(max_wait_ms) = wait_up_to_ms else {
-        // Non-blocking timer / click reap: inspect with 4-byte PeekNamedPipe first.
-        match port.peek_pipe() {
-            Err(code) => {
-                core.pending_key = None;
-                port.on_failed(code);
-                port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(code));
-                return (ReapResult::Failed { timed_out_5s: false }, true);
-            }
-            Ok(PeekFrameStatus::Broken) => {
-                core.pending_key = None;
-                port.on_failed(ERR_BAD_DATA_CODE);
-                port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(ERR_BAD_DATA_CODE));
-                return (ReapResult::Failed { timed_out_5s: false }, true);
-            }
-            Ok(PeekFrameStatus::Waiting) => {
-                if now_ms >= pk.deadline_ms {
-                    core.pending_key = None;
-                    port.on_failed(ERR_TIMEOUT_CODE);
-                    port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::TIMEOUT_5S, elapsed_ms);
-                    return (ReapResult::Failed { timed_out_5s: true }, true);
-                }
-                return (ReapResult::StillPending, false);
-            }
-            Ok(PeekFrameStatus::Ready(_)) => {
-                // Full frame ready (could be a prior `Seq::Late` ahead of `Out(N)`).
-                let read_deadline = now_ms.saturating_add(50);
-                return match core.answer_counted(port, pk.seq, read_deadline) {
-                    Ok(ServerMsg::Out(o)) => {
-                        core.pending_key = None;
-                        let (out, keep) = core.finish_out(port, o, pk.started_us, Some(pending_key_ev::REAP_TIMER));
-                        (ReapResult::Out(out), !keep)
-                    }
-                    Err((ERR_TIMEOUT_CODE, 0)) => {
-                        let now2 = port.now_ms();
-                        let elapsed2 = port.now_us().saturating_sub(pk.started_us) / 1000;
-                        if now2 < pk.deadline_ms {
-                            (ReapResult::StillPending, false)
-                        } else {
-                            core.pending_key = None;
-                            port.on_failed(ERR_TIMEOUT_CODE);
-                            port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::TIMEOUT_5S, elapsed2);
-                            (ReapResult::Failed { timed_out_5s: true }, true)
-                        }
-                    }
-                    Ok(other) => {
-                        core.pending_key = None;
-                        port.on_refused(&other);
-                        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(ERR_BAD_DATA_CODE));
-                        (ReapResult::Failed { timed_out_5s: false }, true)
-                    }
-                    Err((code, _read)) => {
-                        core.pending_key = None;
-                        port.on_failed(code);
-                        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(code));
-                        (ReapResult::Failed { timed_out_5s: false }, true)
-                    }
-                };
-            }
-        }
+    let read_by_ms = match wait_until_ms.filter(|t| *t > now_ms) {
+        Some(_) if now_ms >= deadline_ms => return inflight_expired(core, port, started_us),
+        Some(until) => until.min(deadline_ms),
+        // Never blocks: a 4-byte peek first.
+        None => match port.peek_pipe() {
+            Err(code) => return inflight_failed(core, port, code),
+            Ok(PeekFrameStatus::Broken) => return inflight_failed(core, port, ERR_BAD_DATA_CODE),
+            Ok(PeekFrameStatus::Waiting) if now_ms >= deadline_ms => return inflight_expired(core, port, started_us),
+            Ok(PeekFrameStatus::Waiting) => return still_pending(port, started_us, wait_until_ms.is_some()),
+            // A whole frame (it may be an answer owed from before, in front of this key's).
+            Ok(PeekFrameStatus::Ready(_)) => now_ms.saturating_add(50),
+        },
     };
-
-    // Blocking next-key K+1 reap (bounded by `min(max_wait_ms, remaining_until_5s)`).
-    if now_ms >= pk.deadline_ms {
-        core.pending_key = None;
-        port.on_failed(ERR_TIMEOUT_CODE);
-        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::TIMEOUT_5S, elapsed_ms);
-        return (ReapResult::Failed { timed_out_5s: true }, true);
-    }
-    let remaining_ms = pk.deadline_ms.saturating_sub(now_ms);
-    let budget_ms = max_wait_ms.min(remaining_ms);
-    match core.answer_counted(port, pk.seq, now_ms.saturating_add(budget_ms)) {
+    match core.answer_counted(port, seq, read_by_ms) {
         Ok(ServerMsg::Out(o)) => {
-            core.pending_key = None;
-            let (out, keep) = core.finish_out(port, o, pk.started_us, Some(pending_key_ev::REAP_NEXT_KEY));
-            (ReapResult::Out(out), !keep)
+            let Some(meta) = core.inflight.pop_front() else { return (ReapResult::NoPending, false) };
+            let ev = if wait_until_ms.is_some() { pending_key_ev::REAP_NEXT_KEY } else { pending_key_ev::REAP_TIMER };
+            let (out, keep) = core.finish_out(port, o, started_us, Some(ev));
+            (ReapResult::Out(out, meta), !keep)
         }
-        Err((ERR_TIMEOUT_CODE, 0)) => {
-            let now2 = port.now_ms();
-            let elapsed2 = port.now_us().saturating_sub(pk.started_us) / 1000;
-            if now2 >= pk.deadline_ms {
-                core.pending_key = None;
-                port.on_failed(ERR_TIMEOUT_CODE);
-                port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::TIMEOUT_5S, elapsed2);
-                (ReapResult::Failed { timed_out_5s: true }, true)
-            } else {
-                port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::STILL_PENDING_EAT, elapsed2);
-                (ReapResult::StillPending, false)
-            }
-        }
-        Ok(other) => {
-            core.pending_key = None;
+        Err((ERR_TIMEOUT_CODE, 0)) if port.now_ms() >= deadline_ms => inflight_expired(core, port, started_us),
+        Err((ERR_TIMEOUT_CODE, 0)) => still_pending(port, started_us, wait_until_ms.is_some()),
+        // `Busy` too: the host may have taken the keys behind this one already, and a second try would come after them.
+        Ok(mut other) => {
+            core.inflight.clear();
             port.on_refused(&other);
+            other.wipe();
             port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(ERR_BAD_DATA_CODE));
             (ReapResult::Failed { timed_out_5s: false }, true)
         }
-        Err((code, _read)) => {
-            core.pending_key = None;
-            port.on_failed(code);
-            port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::BROKEN_OR_BAD, u64::from(code));
-            (ReapResult::Failed { timed_out_5s: false }, true)
-        }
+        Err((code, _read)) => inflight_failed(core, port, code),
     }
 }
 
+/// `Esc`: every key in flight is given up, with no I/O. True: there were some, the connection must close.
 pub(crate) fn escape_pending_key_conn(core: &mut ConnState, port: &mut impl ClientPort) -> bool {
-    if let Some(pk) = core.pending_key.take() {
-        let elapsed_ms = port.now_us().saturating_sub(pk.started_us) / 1000;
-        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::ESC_ESCAPE, elapsed_ms);
-        true
-    } else {
-        false
-    }
+    let Some(started_us) = core.inflight.front().map(|k| k.started_us) else { return false };
+    core.inflight.clear();
+    let elapsed_ms = port.now_us().saturating_sub(started_us) / 1000;
+    port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::ESC_ESCAPE, elapsed_ms);
+    true
 }
 
+/// The keys in flight are given up but the connection stays: their answers are dropped when they come (`Late`). True: too many are owed already, and
+/// the connection must close.
 pub(crate) fn transfer_pending_to_late_conn(core: &mut ConnState, port: &mut impl ClientPort) -> bool {
-    if let Some(pk) = core.pending_key.take() {
-        let ok = core.late.timed_out(pk.seq, 0);
-        let elapsed_ms = port.now_us().saturating_sub(pk.started_us) / 1000;
-        port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::FOCUS_LATE, elapsed_ms);
-        !ok
-    } else {
-        false
+    let (Some(started_us), Some(last)) = (core.inflight.front().map(|k| k.started_us), core.inflight.last_seq()) else { return false };
+    let ok = core.late.owe(last, core.inflight.len() as u32);
+    core.inflight.clear();
+    let elapsed_ms = port.now_us().saturating_sub(started_us) / 1000;
+    port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::FOCUS_LATE, elapsed_ms);
+    !ok
+}
+
+/// How `key_pipeline_conn` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pipelined {
+    /// Sent; its answer comes after those of the keys in front of it.
+    Queued,
+    /// Not sent: no key is in flight, the queue is full, its front has run out of time or belongs to another context.
+    Refused,
+    /// The write failed. Every key in flight is given up and the connection must close; the key is not sent again.
+    Failed,
+}
+
+/// Sends a key behind the ones that still wait for their answers, and does not wait for its own. `may_pipeline` has said that it may be sent.
+/// It carries no left context: the text before the caret is not known until the answers in front are applied.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn key_pipeline_conn(
+    core: &mut ConnState,
+    port: &mut impl ClientPort,
+    ctx: u64,
+    k: Key,
+    meta: &PendingKeyMeta,
+    allow_learning: bool,
+    allow_learning_process: bool,
+) -> (Pipelined, bool) {
+    let now_ms = port.now_ms();
+    let sendable = core.inflight.front().is_some_and(|f| f.ctx == ctx && now_ms < f.deadline_ms) && !core.inflight.is_full();
+    if !sendable {
+        return (Pipelined::Refused, false);
+    }
+    let started_us = port.now_us();
+    let msg = ClientMsg::Key { ctx, key: k, allow_learning: allow_learning_process && allow_learning, left_context: Vec::new() };
+    match core.send(port, &msg, now_ms.saturating_add(POLL_MS)) {
+        Ok(seq) => {
+            core.inflight.push(InflightKey::new(seq, now_ms.saturating_add(REPLY_MS + PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
+            port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::PIPELINED, core.inflight.len() as u64);
+            (Pipelined::Queued, false)
+        }
+        Err(code) => {
+            inflight_failed(core, port, code);
+            (Pipelined::Failed, true)
+        }
     }
 }
 
@@ -1152,6 +1387,7 @@ pub(crate) fn key_attempt_conn(
     composing: bool,
     allow_learning: bool,
     left_context: &[u16],
+    meta: &PendingKeyMeta,
     again: bool,
 ) -> (KeyAttempt, bool) {
     let msg = ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() };
@@ -1165,11 +1401,7 @@ pub(crate) fn key_attempt_conn(
         Err(Step::Read { code, read, seq, started_us }) => {
             if code == ERR_TIMEOUT_CODE && read == 0 {
                 core.composing = composing;
-                core.pending_key = Some(PendingKey {
-                    seq,
-                    deadline_ms: port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS),
-                    started_us,
-                });
+                core.inflight.push(InflightKey::new(seq, port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
                 port.diag_value(timing::EV_IO_FAILED, u64::from(ERR_TIMEOUT_CODE));
                 port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::ENTER, if composing { 0 } else { 1 });
                 (KeyAttempt::Done(Reply::Pending), false)
@@ -1323,9 +1555,9 @@ pub fn page(ctx: u64, delta: i8) -> Reply {
 /// One key for `ctx` (this thread's context; its meaning stays inside this connection). `composing`: this instance has a composition
 /// open; then a failed write is not sent again, because the host's state for that composition is gone (§5.6, first row).
 /// `allow_learning`: per-key InputScope verdict, further narrowed by the cached password-manager process gate (`me.allow_learning_process`).
-/// `left_context` is never cached and is zeroed on return.
+/// `left_context` is never cached and is zeroed on return. `meta`: what applying the answer needs if it comes late (`Reply::Pending`).
 #[cfg(windows)]
-pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
+pub(crate) fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
     let left_context = ZeroU16(left_context);
     if blocked() {
         return Reply::Pass;
@@ -1341,7 +1573,7 @@ pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context
             let Some(link) = slot.as_mut() else { return Reply::Pass };
             let (attempt, close) = {
                 let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
-                key_attempt_conn(&mut link.core, &mut port, ctx, k, composing, effective_allow, &left_context.0, again)
+                key_attempt_conn(&mut link.core, &mut port, ctx, k, composing, effective_allow, &left_context.0, meta, again)
             };
             if close {
                 *slot = None;
@@ -1356,7 +1588,28 @@ pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context
     .unwrap_or(Reply::Pass)
 }
 
-/// Non-blocking check of an in-flight `PendingKey` via 4-byte `PeekNamedPipe`.
+/// Sends a key behind the ones in flight (`key_pipeline_conn`). Never connects, never sends again.
+#[cfg(windows)]
+pub(crate) fn key_pipeline(ctx: u64, k: Key, meta: &PendingKeyMeta, allow_learning: bool) -> Pipelined {
+    LINK.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else { return Pipelined::Refused };
+        let Some(link) = slot.as_mut() else { return Pipelined::Refused };
+        let (res, close) = match me() {
+            Some(me) => {
+                let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+                key_pipeline_conn(&mut link.core, &mut port, ctx, k, meta, allow_learning, me.allow_learning_process)
+            }
+            None => (Pipelined::Failed, true),
+        };
+        if close {
+            *slot = None;
+        }
+        res
+    })
+    .unwrap_or(Pipelined::Refused)
+}
+
+/// Non-blocking check of the front key in flight via 4-byte `PeekNamedPipe`.
 #[cfg(windows)]
 pub fn peek_pending_key() -> PeekPending {
     LINK.try_with(|cell| {
@@ -1369,17 +1622,15 @@ pub fn peek_pending_key() -> PeekPending {
     .unwrap_or(PeekPending::None)
 }
 
-/// Reaps an in-flight `PendingKey`: `wait_up_to = None` for non-blocking timer/click reap,
-/// `Some(REPLY)` for synchronous next-key `K+1` reap.
+/// Takes the answer to the front key in flight: `None` only what has arrived, `Some` waits until then (`now_ms`) at the latest.
 #[cfg(windows)]
-pub fn reap_pending_key(wait_up_to: Option<Duration>) -> ReapResult {
-    let wait_ms = wait_up_to.map(|d| d.as_millis() as u64);
+pub(crate) fn reap_pending_key(wait_until_ms: Option<u64>) -> ReapResult {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return ReapResult::NoPending };
         let Some(link) = slot.as_mut() else { return ReapResult::NoPending };
         let (res, close) = {
             let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
-            reap_pending_key_conn(&mut link.core, &mut port, wait_ms)
+            reap_pending_key_conn(&mut link.core, &mut port, wait_until_ms)
         };
         if close {
             *slot = None;
@@ -1389,7 +1640,7 @@ pub fn reap_pending_key(wait_up_to: Option<Duration>) -> ReapResult {
     .unwrap_or(ReapResult::NoPending)
 }
 
-/// Zero-I/O local `Esc` escape while `PendingKey` is active: drops the pipe immediately without incrementing `TIMEOUTS`.
+/// Zero-I/O local `Esc` escape while keys are in flight: drops them and the pipe immediately without incrementing `TIMEOUTS`.
 #[cfg(windows)]
 pub fn escape_pending_key() {
     let _ = LINK.try_with(|cell| {
@@ -1405,16 +1656,16 @@ pub fn escape_pending_key() {
     });
 }
 
-/// True iff this thread's live connection currently holds an active `PendingKey`.
+/// True iff keys are in flight on this thread's connection.
 #[cfg(windows)]
 pub fn has_pending_key() -> bool {
     LINK.try_with(|cell| {
-        cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.pending_key.is_some()))
+        cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| !l.core.inflight.is_empty()))
     })
     .unwrap_or(false)
 }
 
-/// Transfers any active `PendingKey` sequence into `link.late` on focus change or release so `GetConfig` skips late `Out(N)`.
+/// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
 #[cfg(windows)]
 pub fn transfer_pending_to_late() {
     let _ = LINK.try_with(|cell| {
@@ -1559,7 +1810,7 @@ pub fn has_pending_fw_clears() -> bool {
     LINK.try_with(|cell| {
         cell.try_borrow().ok().is_some_and(|slot| {
             slot.as_ref().is_some_and(|l| {
-                !l.core.pending_fw_clears.is_empty() && l.core.pending_key.is_none() && l.core.late.is_empty()
+                !l.core.pending_fw_clears.is_empty() && l.core.inflight.is_empty() && l.core.late.is_empty()
             })
         })
     })
@@ -1608,7 +1859,7 @@ pub(crate) fn config_for_shift_tap_conn(
         return None;
     }
     if let Some(core) = slot.as_mut() {
-        if core.pending_key.is_some() {
+        if !core.inflight.is_empty() {
             return Some(core.config);
         }
         if !port.peek_alive(core) || !port.get_config(core) {
@@ -1650,7 +1901,7 @@ pub fn config_for_shift_tap() -> Option<ClientConfig> {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         if let Some(link) = slot.as_mut() {
-            if link.core.pending_key.is_some() {
+            if !link.core.inflight.is_empty() {
                 return Some(link.core.config);
             }
             // SAFETY: a pipe handle this connection owns; no buffers.
@@ -1807,6 +2058,26 @@ pub fn version_mismatch() -> bool {
     .unwrap_or(false)
 }
 
+/// For the tests of the text service: this thread's connection, with `n` keys (`A`, seqs 1 to `n`) of `ctx` in flight. Returns the host's end.
+#[cfg(all(windows, test))]
+pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let (server, client) = tests::pair(&format!("keys{}", COUNT.fetch_add(1, Ordering::Relaxed)));
+    let mut link = tests::link(client);
+    link.core.seq = n;
+    for seq in 1..=n {
+        let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
+        assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, &meta)));
+    }
+    LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link)));
+    server
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn test_keys_in_flight() -> usize {
+    LINK.with(|cell| cell.borrow().as_ref().map_or(0, |l| l.core.inflight.len()))
+}
+
 #[cfg(all(windows, test))]
 pub(crate) fn set_test_last_config(cfg: Option<ClientConfig>) {
     let _ = LAST_CONFIG.try_with(|c| {
@@ -1928,17 +2199,17 @@ fn handshake(link: &mut Link, pid: u32, tid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn connect(me: &Me) -> Option<Link> {
+fn connect(me: &Me) -> Option<Box<Link>> {
     connect_inner(me, true)
 }
 
 #[cfg(windows)]
-fn connect_existing(me: &Me) -> Option<Link> {
+fn connect_existing(me: &Me) -> Option<Box<Link>> {
     connect_inner(me, false)
 }
 
 #[cfg(windows)]
-fn connect_inner(me: &Me, allow_launch: bool) -> Option<Link> {
+fn connect_inner(me: &Me, allow_launch: bool) -> Option<Box<Link>> {
     if !me.may_connect {
         passed(pass::NO_CONNECT);
         return None;
@@ -1965,7 +2236,7 @@ fn connect_inner(me: &Me, allow_launch: bool) -> Option<Link> {
         passed(pass::SERVER_CHECK);
         return None;
     }
-    let mut link = Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0 };
+    let mut link = Box::new(Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0 });
     // SAFETY: plain queries.
     let (pid, tid) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
     if !handshake(&mut link, pid, tid) {
@@ -2246,7 +2517,7 @@ mod tests {
     }
 
     /// A one-instance test pipe and the server's end of it, connected to a client opened with the production `open`.
-    fn pair(tag: &str) -> (Pipe, Pipe) {
+    pub(super) fn pair(tag: &str) -> (Pipe, Pipe) {
         let name: Vec<u16> = format!(r"\\.\pipe\shanjie-test-{tag}-{}", std::process::id()).encode_utf16().chain([0]).collect();
         // SAFETY: plain calls; the handles are owned by `Pipe`; `ov` stays alive until the connect has completed.
         unsafe {
@@ -2311,7 +2582,7 @@ mod tests {
         }
     }
 
-    fn link(pipe: Pipe) -> super::Link {
+    pub(super) fn link(pipe: Pipe) -> super::Link {
         let mut core = super::ConnState::new();
         core.composing = true;
         super::Link { pipe, core, last: Instant::now(), timer: 0 }
@@ -2355,7 +2626,7 @@ mod tests {
             let f = proto::encode_server(1, &ServerMsg::Polled(proto::Polled { config_gen: 0, pending: true, pred_pending: false, what: PollResult::Running })).unwrap();
             assert!(f.len() == 27);
             server.write_all(&f[..cut], soon()).expect("part of an answer written");
-            LINK.with(|cell| *cell.borrow_mut() = Some(link(client)));
+            LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link(client))));
             assert!(matches!(super::poll(7, 0), Asked::Failed), "{cut} bytes read, then the deadline: a failure");
             assert!(LINK.with(|cell| cell.borrow().is_none()), "the connection is closed");
             assert!(matches!(super::poll(7, 0), Asked::Idle { pending: false, pred_pending: false }), "with no connection a poll asks nothing");
@@ -2555,7 +2826,7 @@ mod tests {
 
         let (server, client) = pair("pick");
         let l = link(client);
-        super::LINK.with(|cell| *cell.borrow_mut() = Some(l));
+        super::LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(l)));
 
         let reply_out = composition("你", false);
         server.write_all(&proto::encode_server(1, &ServerMsg::Out(reply_out)).unwrap(), soon()).expect("out written");
@@ -2707,6 +2978,7 @@ mod tests {
             true,
             true,
             &[],
+            &super::PendingKeyMeta { vk: ch as u32, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 },
             false,
         );
         assert!(!close, "composing 0-byte timeout must keep pipe open");
@@ -2769,7 +3041,7 @@ mod tests {
         let reply = enter_pending_key_on_link(&mut l, 7, 'a');
         assert!(matches!(reply, Reply::Pending));
         assert_eq!(super::TIMEOUTS.load(std::sync::atomic::Ordering::Acquire), 0, "PendingKey entry does not touch TIMEOUTS");
-        LINK.with(|cell| *cell.borrow_mut() = Some(l));
+        LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(l)));
         assert!(super::has_pending_key());
         assert_eq!(super::peek_pending_key(), PeekPending::Waiting);
         assert!(matches!(super::reap_pending_key(None), ReapResult::StillPending));
@@ -2781,7 +3053,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
         assert_eq!(super::peek_pending_key(), PeekPending::Ready);
         match super::reap_pending_key(None) {
-            ReapResult::Out(o) => assert_eq!(o.preedit, "他ㄗ".encode_utf16().collect::<Vec<u16>>()),
+            ReapResult::Out(o, _) => assert_eq!(o.preedit, "他ㄗ".encode_utf16().collect::<Vec<u16>>()),
             _ => panic!("expected ReapResult::Out"),
         }
         assert!(!super::has_pending_key());
@@ -2798,7 +3070,7 @@ mod tests {
         let (_server, client) = pair("win-esc");
         let mut l = link(client);
         assert!(matches!(enter_pending_key_on_link(&mut l, 7, 'a'), Reply::Pending));
-        LINK.with(|cell| *cell.borrow_mut() = Some(l));
+        LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(l)));
         super::TIMEOUTS.store(1, std::sync::atomic::Ordering::Release);
         super::escape_pending_key();
         assert!(!super::has_pending_key());
@@ -2816,8 +3088,8 @@ mod tests {
         let mut l = link(client);
         assert!(matches!(enter_pending_key_on_link(&mut l, 7, 'a'), Reply::Pending));
         // Force deadline expired right now so the real pipe test runs in ~500ms without sleeping 5s.
-        l.core.pending_key.as_mut().unwrap().deadline_ms = super::now_ms();
-        LINK.with(|cell| *cell.borrow_mut() = Some(l));
+        l.core.inflight.keys[l.core.inflight.head].deadline_ms = super::now_ms();
+        LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(l)));
         assert_eq!(super::peek_pending_key(), PeekPending::Expired);
         assert!(matches!(super::reap_pending_key(None), ReapResult::Failed { timed_out_5s: true }));
         assert!(LINK.with(|cell| cell.borrow().is_none()), "5s expiry closes pipe");
@@ -2833,7 +3105,7 @@ mod tests {
         let (server, client) = pair("win-late-xfer");
         let mut l = link(client);
         assert!(matches!(enter_pending_key_on_link(&mut l, 7, 'a'), Reply::Pending));
-        LINK.with(|cell| *cell.borrow_mut() = Some(l));
+        LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(l)));
         super::transfer_pending_to_late();
         assert!(!super::has_pending_key());
         assert!(LINK.with(|cell| cell.borrow().is_some()), "pipe stays open after transfer");
@@ -3178,6 +3450,10 @@ mod pending_key_tests {
         }
     }
 
+    fn meta(vk: u32) -> PendingKeyMeta {
+        PendingKeyMeta { vk, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 }
+    }
+
     enum MockRead {
         Frame(Vec<u8>),
         Err(u32, usize, u64),
@@ -3234,7 +3510,7 @@ mod pending_key_tests {
                     self.connect_preserve_timeouts(slot);
                 }
                 let Some(core) = slot.as_mut() else { return Reply::Pass };
-                let (attempt, close) = key_attempt_conn(core, self, ctx, k, composing, true, &[], again);
+                let (attempt, close) = key_attempt_conn(core, self, ctx, k, composing, true, &[], &meta(k.ch), again);
                 if close {
                     *slot = None;
                 }
@@ -3253,7 +3529,7 @@ mod pending_key_tests {
 
         fn reap(&mut self, slot: &mut Option<ConnState>, wait_up_to_ms: Option<u64>) -> ReapResult {
             let Some(core) = slot.as_mut() else { return ReapResult::NoPending };
-            let (res, close) = reap_pending_key_conn(core, self, wait_up_to_ms);
+            let (res, close) = reap_pending_key_conn(core, self, wait_up_to_ms.map(|w| self.now_ms + w));
             if close {
                 *slot = None;
             }
@@ -3287,7 +3563,7 @@ mod pending_key_tests {
 
         fn menu_action(&mut self, slot: &mut Option<ConnState>, action: MenuAction) -> Option<ClientConfig> {
             let core = slot.as_mut()?;
-            if core.pending_key.is_some() {
+            if !core.inflight.is_empty() {
                 return None;
             }
             let (cfg, keep) = menu_action_conn(core, self, action);
@@ -3407,7 +3683,7 @@ mod pending_key_tests {
         let r = p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true);
         assert!(matches!(r, Reply::Pending));
         assert!(slot.as_ref().unwrap().composing);
-        let pk = slot.as_ref().unwrap().pending_key.expect("pending_key set");
+        let pk = slot.as_ref().unwrap().inflight.front().expect("a key in flight");
         assert_eq!(pk.seq, 2);
         assert_eq!(pk.deadline_ms, 6_500);
         assert_eq!(p.timeouts, 0);
@@ -3432,7 +3708,7 @@ mod pending_key_tests {
         p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 50));
         assert_eq!(p.peek(&slot), PeekPending::Ready);
         assert!(matches!(p.reap(&mut slot, None), ReapResult::StillPending));
-        assert!(slot.as_ref().unwrap().pending_key.is_some(), "PendingKey kept when Late frame preceded Out(N)");
+        assert!(!slot.as_ref().unwrap().inflight.is_empty(), "PendingKey kept when Late frame preceded Out(N)");
 
         // At +796ms total (1000 -> 1796ms), Out(seq 2) with config_gen=2 arrives -> reaped via timer + config refreshed!
         p.now_ms = 1_796;
@@ -3444,10 +3720,10 @@ mod pending_key_tests {
         p.timeouts = 1; // verify ServerMsg::Out reap resets timeouts to 0
         assert_eq!(p.peek(&slot), PeekPending::Ready);
         match p.reap(&mut slot, None) {
-            ReapResult::Out(o) => assert_eq!(o.preedit, w("他ㄗ")),
+            ReapResult::Out(o, _) => assert_eq!(o.preedit, w("他ㄗ")),
             _ => panic!("expected Out(N) from timer reap"),
         }
-        assert!(slot.as_ref().unwrap().pending_key.is_none());
+        assert!(slot.as_ref().unwrap().inflight.is_empty());
         assert_eq!(p.timeouts, 0);
         assert_eq!(slot.as_ref().unwrap().config.config_gen, 2);
         assert!(p.timings.contains(&(timing::EV_WAIT, 1_000_000, 1_796_000)));
@@ -3503,7 +3779,7 @@ mod pending_key_tests {
         let core = slot.as_ref().unwrap();
         assert!(!core.composing, "idle first key must NOT force core.composing = true");
         assert!(!core.may_idle_close(), "idle_tick must keep pipe open while PendingKey is active");
-        let pk = core.pending_key.expect("pending_key set");
+        let pk = core.inflight.front().expect("a key in flight");
         assert_eq!(pk.seq, 1);
         assert_eq!(pk.deadline_ms, 6_500);
         assert_eq!(p.timeouts, 0);
@@ -3516,11 +3792,11 @@ mod pending_key_tests {
         p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("ㄊ", false))).unwrap()));
         assert_eq!(p.peek(&slot), PeekPending::Ready);
         match p.reap(&mut slot, None) {
-            ReapResult::Out(o) => assert_eq!(o.preedit, w("ㄊ")),
+            ReapResult::Out(o, _) => assert_eq!(o.preedit, w("ㄊ")),
             _ => panic!("expected ReapResult::Out"),
         }
         let core = slot.as_ref().unwrap();
-        assert!(core.pending_key.is_none());
+        assert!(core.inflight.is_empty());
         assert!(core.composing, "finish_out updates core.composing from !out.preedit.is_empty()");
         assert!(!core.may_idle_close());
         assert_eq!(p.timeouts, 0);
@@ -3632,18 +3908,18 @@ mod pending_key_tests {
         assert!(matches!(p.reap(&mut slot, Some(REPLY_MS)), ReapResult::StillPending));
         assert_eq!(p.now_ms, 2_050);
         assert_eq!(p.timeouts, 0, "StillPending on K+1 must NEVER increment TIMEOUTS");
-        assert!(slot.is_some() && slot.as_ref().unwrap().pending_key.is_some());
+        assert!(slot.is_some() && !slot.as_ref().unwrap().inflight.is_empty());
         assert!(p.timings.contains(&(timing::EV_PENDING_KEY, timing::pending_key_ev::STILL_PENDING_EAT, 1_050)));
 
         // K+2 arrives at 2100ms; remaining 200ms arrives inside budget -> ReapResult::Out!
         p.now_ms = 2_100;
         match p.reap(&mut slot, Some(REPLY_MS)) {
-            ReapResult::Out(o) => assert_eq!(o.preedit, w("他ㄗ")),
+            ReapResult::Out(o, _) => assert_eq!(o.preedit, w("他ㄗ")),
             _ => panic!("expected ReapResult::Out on K+2"),
         }
         assert_eq!(p.now_ms, 2_300);
         assert_eq!(p.timeouts, 0);
-        assert!(slot.as_ref().unwrap().pending_key.is_none());
+        assert!(slot.as_ref().unwrap().inflight.is_empty());
         assert!(p.timings.contains(&(timing::EV_PENDING_KEY, timing::pending_key_ev::REAP_NEXT_KEY, 1_300)));
     }
 
@@ -3726,7 +4002,7 @@ mod pending_key_tests {
         p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("他", true))).unwrap()));
         assert!(p.get_config(&mut slot));
         assert_eq!(p.written.len(), sent, "nothing sent");
-        assert_eq!((p.reads.len(), slot.as_ref().unwrap().pending_key.unwrap().seq), (1, 1), "the answer is left for the key");
+        assert_eq!((p.reads.len(), slot.as_ref().unwrap().inflight.front().unwrap().seq), (1, 1), "the answer is left for the key");
     }
 
     #[test]
@@ -3736,11 +4012,11 @@ mod pending_key_tests {
         slot.as_mut().unwrap().composing = true;
         p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
         assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
-        assert_eq!(slot.as_ref().unwrap().pending_key.unwrap().seq, 1);
+        assert_eq!(slot.as_ref().unwrap().inflight.front().unwrap().seq, 1);
 
         p.now_ms = 1_700;
         p.transfer_to_late(&mut slot);
-        assert!(slot.is_some() && slot.as_ref().unwrap().pending_key.is_none());
+        assert!(slot.is_some() && slot.as_ref().unwrap().inflight.is_empty());
         assert!(p.timings.contains(&(timing::EV_PENDING_KEY, timing::pending_key_ev::FOCUS_LATE, 700)));
 
         // Late Out(seq 1) arrives before Config(seq 2) for GetConfig -> skipped cleanly!
@@ -3776,6 +4052,320 @@ mod pending_key_tests {
         p2.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("ㄊ", true))).unwrap()));
         assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false), Reply::Out(_)));
         assert_eq!(p2.timeouts, 0, "ServerMsg::Out resets TIMEOUTS to 0");
+    }
+
+    // ---- several keys in flight ----
+
+    fn key_of(i: u32) -> Key {
+        Key { kind: 1, ch: 0x4E00 + i, modifiers: 0 }
+    }
+
+    fn answer(seq: u64, config_gen: u64, text: &str) -> Vec<u8> {
+        proto::encode_server(seq, &ServerMsg::Out(Out { config_gen, ..out_pre(text, false) })).unwrap()
+    }
+
+    fn config_frame(seq: u64, config_gen: u64) -> Vec<u8> {
+        proto::encode_server(seq, &ServerMsg::Config(ClientConfig { config_gen, ..ClientConfig::default() })).unwrap()
+    }
+
+    impl MockPipe {
+        fn pipeline(&mut self, slot: &mut Option<ConnState>, i: u32) -> Pipelined {
+            let core = slot.as_mut().unwrap();
+            let (r, close) = key_pipeline_conn(core, self, 7, key_of(i), &meta(i), true, true);
+            assert_eq!(close, r == Pipelined::Failed);
+            if close {
+                *slot = None;
+            }
+            r
+        }
+
+        /// A connection with `n` keys in flight: the first timed out, the others were sent behind it, 10 ms apart. Seqs 1 to `n`.
+        fn in_flight(n: u32) -> (Self, Option<ConnState>) {
+            let mut p = Self::new(10_000);
+            let mut slot = Some(ConnState::new());
+            let reply = p.send_key(&mut slot, 7, key_of(1), true);
+            assert!(reply == Reply::Pending);
+            for i in 2..=n {
+                p.now_ms += 10;
+                assert_eq!(p.pipeline(&mut slot, i), Pipelined::Queued);
+            }
+            assert_eq!(slot.as_ref().unwrap().inflight.len(), n as usize);
+            (p, slot)
+        }
+    }
+
+    fn seq_of(frame: &[u8]) -> (u64, ClientMsg) {
+        proto::decode_client(frame).unwrap()
+    }
+
+    #[test]
+    fn keys_typed_in_a_pause_are_all_answered_in_order() {
+        for n in [1u32, 2, 8, 63, 64] {
+            let (mut p, mut slot) = MockPipe::in_flight(n);
+            // Every key went out once, in order, before anything was answered.
+            let sent: Vec<(u64, u32)> = p.written.iter().map(|f| match seq_of(f) {
+                (seq, ClientMsg::Key { ctx: 7, key, left_context, .. }) if left_context.is_empty() => (seq, key.ch - 0x4E00),
+                _ => panic!("only keys of this context, without left context"),
+            }).collect();
+            assert_eq!(sent, (1..=n).map(|i| (u64::from(i), i)).collect::<Vec<_>>());
+            // The host goes on 750 ms after the first timeout: the pause was 1.25 s.
+            p.reads.push_back(MockRead::DelayThenFrame { wait_ms: 200, frame: answer(1, 0, "1") });
+            p.reads.extend((2..=n).map(|i| MockRead::Frame(answer(u64::from(i), 0, &i.to_string()))));
+            for i in 1..=n {
+                match p.reap(&mut slot, Some(REPLY_MS)) {
+                    ReapResult::Out(o, m) => assert!(o.preedit == w(&i.to_string()) && m.vk == if i == 1 { 0x4E01 } else { i }, "{i} of {n}"),
+                    _ => panic!("{i} of {n}"),
+                }
+            }
+            assert!(slot.as_ref().unwrap().inflight.is_empty() && p.reap(&mut slot, None) == ReapResult::NoPending);
+            assert_eq!((p.timeouts, p.written.len()), (0, n as usize));
+        }
+    }
+
+    #[test]
+    fn the_65th_key_is_not_sent_and_the_connection_stays() {
+        let (mut p, mut slot) = MockPipe::in_flight(64);
+        assert_eq!(p.pipeline(&mut slot, 65), Pipelined::Refused);
+        assert_eq!((p.written.len(), slot.as_ref().unwrap().inflight.len()), (64, 64));
+        assert_eq!(p.written.iter().map(Vec::len).sum::<usize>(), 64 * 41, "a full queue fits in the 4,096 bytes of the pipe");
+        // One answer makes room for one key.
+        p.reads.push_back(MockRead::Frame(answer(1, 0, "1")));
+        assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
+        assert_eq!(p.pipeline(&mut slot, 65), Pipelined::Queued);
+        assert_eq!(p.pipeline(&mut slot, 66), Pipelined::Refused);
+        assert!(p.timings.contains(&(timing::EV_PENDING_KEY, timing::pending_key_ev::PIPELINED, 64)));
+    }
+
+    #[test]
+    fn a_key_is_not_sent_behind_keys_of_another_context_or_out_of_time() {
+        let (mut p, mut slot) = MockPipe::in_flight(2);
+        let core = slot.as_mut().unwrap();
+        assert_eq!(core.inflight_owner_ctx(), Some(7));
+        assert!(key_pipeline_conn(core, &mut p, 8, key_of(3), &meta(3), true, true) == (Pipelined::Refused, false));
+        p.now_ms = 10_000 + REPLY_MS + PENDING_KEY_TIMEOUT_MS;
+        assert_eq!(p.pipeline(&mut slot, 3), Pipelined::Refused);
+        let mut idle = Some(ConnState::new());
+        assert_eq!(p.pipeline(&mut idle, 3), Pipelined::Refused, "with nothing in flight a key goes the ordinary way");
+        assert_eq!(p.written.len(), 2);
+    }
+
+    #[test]
+    fn changed_settings_are_asked_for_once_after_the_last_answer() {
+        let (mut p, mut slot) = MockPipe::in_flight(4);
+        p.reads.extend((1..=4).map(|i| MockRead::Frame(answer(i, 9, "a"))));
+        p.reads.push_back(MockRead::Frame(config_frame(5, 9)));
+        for i in 1..=4 {
+            assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)), "answer {i}");
+            let asked = p.written.iter().filter(|f| matches!(seq_of(f).1, ClientMsg::GetConfig)).count();
+            assert_eq!(asked, usize::from(i == 4), "after answer {i}");
+        }
+        assert_eq!(slot.unwrap().config.config_gen, 9);
+    }
+
+    #[test]
+    fn one_failure_gives_up_every_key_in_flight() {
+        let mut half = answer(2, 0, "b");
+        half.truncate(10);
+        for at in [1u64, 2] {
+            let bad: Vec<(&str, MockRead)> = vec![
+                ("busy", MockRead::Frame(proto::encode_server(at, &ServerMsg::Busy).unwrap())),
+                ("not ready", MockRead::Frame(proto::encode_server(at, &ServerMsg::NotReady).unwrap())),
+                ("the answer to a later key", MockRead::Frame(answer(at + 1, 0, "x"))),
+                ("half a frame", MockRead::Err(ERR_TIMEOUT_CODE, 10, 0)),
+                ("a broken pipe", MockRead::Err(ERR_BROKEN_PIPE_CODE, 0, 0)),
+            ];
+            for (what, read) in bad {
+                let (mut p, mut slot) = MockPipe::in_flight(4);
+                let before = p.written.len();
+                if at == 2 {
+                    p.reads.push_back(MockRead::Frame(answer(1, 0, "a")));
+                    assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
+                }
+                p.reads.push_back(read);
+                p.reads.extend((at + 1..=4).map(|i| MockRead::Frame(answer(i, 0, "z"))));
+                assert!(p.reap(&mut slot, Some(REPLY_MS)) == ReapResult::Failed { timed_out_5s: false }, "{what} at {at}");
+                assert!(slot.is_none(), "{what} at {at}: the connection closes");
+                assert!(p.timeouts <= 1 && p.written.len() == before, "{what} at {at}: nothing is sent again");
+            }
+        }
+        // Out of time: counted once, not once for each key.
+        let (mut p, mut slot) = MockPipe::in_flight(8);
+        p.now_ms = 10_000 + REPLY_MS + PENDING_KEY_TIMEOUT_MS;
+        assert!(p.reap(&mut slot, None) == ReapResult::Failed { timed_out_5s: true });
+        assert!(slot.is_none() && p.timeouts == 1 && !p.blocked());
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_written_gives_up_the_ones_in_front() {
+        let (mut p, mut slot) = MockPipe::in_flight(3);
+        p.write_err = Some(ERR_TIMEOUT_CODE);
+        assert_eq!(p.pipeline(&mut slot, 4), Pipelined::Failed);
+        assert!(slot.is_none() && p.timeouts == 1 && p.written.len() == 3);
+    }
+
+    #[test]
+    fn nothing_else_is_asked_while_keys_are_in_flight() {
+        let (mut p, mut slot) = MockPipe::in_flight(5);
+        assert!(p.get_config(&mut slot));
+        let core = slot.as_mut().unwrap();
+        assert!(menu_action_conn(core, &mut p, MenuAction::ToggleRerank) == (None, true));
+        assert!(set_full_width_if_connected_conn(core, &mut p, 9, false) && core.pending_fw_clears == [9]);
+        assert!(core.flush_fw_clears(&mut p) && !core.may_idle_close());
+        core.composing = false;
+        assert!(!core.may_idle_close());
+        let mut tap = MockShiftTapConfigPort::new(true, ClientConfig::default());
+        assert!(config_for_shift_tap_conn(&mut slot, &mut tap).is_some());
+        assert_eq!((p.written.len(), slot.unwrap().inflight.len()), (5, 5));
+    }
+
+    #[test]
+    fn keys_left_behind_by_the_focus_are_answered_into_nothing() {
+        let (mut p, mut slot) = MockPipe::in_flight(8);
+        p.transfer_to_late(&mut slot);
+        let core = slot.as_mut().unwrap();
+        assert!(core.inflight.is_empty() && core.late.owed() == 8);
+        let by = p.now_ms + POLL_MS;
+        assert!(core.send(&mut p, &ClientMsg::Release { ctx: 7 }, by).is_ok());
+        p.reads.extend((1..=8).map(|i| MockRead::Frame(answer(i, 0, "舊"))));
+        p.reads.push_back(MockRead::Frame(answer(10, 0, "新")));
+        assert!(p.send_key(&mut slot, 8, key_of(1), false) == Reply::Out(out_pre("新", false)));
+        assert!(slot.unwrap().late.is_empty());
+    }
+
+    #[test]
+    fn a_connection_owes_at_most_two_full_queues() {
+        for (owed, keep) in [(64u32, true), (65, false)] {
+            let (mut p, mut slot) = MockPipe::in_flight(64);
+            let core = slot.as_mut().unwrap();
+            assert!(core.late.owe(0, owed));
+            p.transfer_to_late(&mut slot);
+            assert_eq!(slot.is_some(), keep, "{owed} owed before");
+            if let Some(core) = &slot {
+                assert_eq!(core.late.owed(), 128);
+            }
+        }
+        let mut late = Late::default();
+        assert!(late.owe(5, 128) && !late.owe(9, 1) && !late.timed_out(9, 0));
+        assert_eq!(late.owed(), 128, "refused whole, nothing changed");
+        assert!(matches!(late.judge(9, 10), Seq::Bad), "and the refused seq is not one that is owed");
+    }
+
+    #[test]
+    fn esc_gives_up_every_key_without_io() {
+        let (mut p, mut slot) = MockPipe::in_flight(6);
+        p.escape(&mut slot);
+        assert!(slot.is_none() && p.written.len() == 6 && p.timeouts == 0);
+    }
+
+    /// The queue's memory, to see that nothing is left of a key that is gone.
+    fn raw(q: &Inflight) -> Vec<u8> {
+        let p = q.keys.as_ptr().cast::<u8>();
+        // SAFETY: `InflightKey` has no padding (its size is the sum of its fields), so every byte of the array is initialized; read-only.
+        (0..std::mem::size_of_val(&q.keys)).map(|i| unsafe { p.add(i).read_volatile() }).collect()
+    }
+
+    #[test]
+    fn a_key_that_leaves_the_queue_is_zeroed_where_it_lay() {
+        let entry = |i: u64| {
+            let m = PendingKeyMeta { vk: 0x41, mods: 0x1F, composing_before: true, is_shift_space: true, t_start_us: u64::MAX };
+            InflightKey { _pad: [0xFF; 7], ..InflightKey::new(i, u64::MAX, u64::MAX, u64::MAX, &m) }
+        };
+        let mut q = Inflight::new();
+        // Round the end of the ring twice.
+        for round in 0..3 {
+            for i in 1..=40 {
+                assert!(q.push(entry(i)));
+            }
+            assert!(raw(&q).iter().any(|b| *b != 0));
+            for i in 1..=40 {
+                assert_eq!(q.front().unwrap().seq, i);
+                assert!(q.pop_front().unwrap() == PendingKeyMeta { vk: 0x41, mods: 0x1F, composing_before: true, is_shift_space: true, t_start_us: u64::MAX });
+            }
+            assert!(q.pop_front().is_none() && raw(&q).iter().all(|b| *b == 0), "round {round}");
+        }
+        for i in 0..64 {
+            assert!(q.push(entry(i)));
+        }
+        assert!(!q.push(entry(64)) && q.is_full() && q.last_seq() == Some(63));
+        q.clear();
+        assert!(q.is_empty() && raw(&q).iter().all(|b| *b == 0));
+        // And when the connection goes.
+        let mut q = std::mem::ManuallyDrop::new(q);
+        assert!(q.push(entry(1)));
+        // SAFETY: dropped once; its memory stays in place and `raw` reads bytes that were written.
+        unsafe { std::mem::ManuallyDrop::drop(&mut q) };
+        assert!(raw(&q).iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn learning_is_allowed_only_by_both() {
+        for (field, process) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut p, mut slot) = MockPipe::in_flight(1);
+            let r = key_pipeline_conn(slot.as_mut().unwrap(), &mut p, 7, key_of(2), &meta(2), field, process);
+            assert!(r == (Pipelined::Queued, false));
+            assert!(matches!(seq_of(p.written.last().unwrap()).1, ClientMsg::Key { allow_learning, .. } if allow_learning == (field && process)));
+        }
+    }
+
+    #[test]
+    fn waiting_for_several_keys_shares_one_deadline() {
+        let (mut p, mut slot) = MockPipe::in_flight(64);
+        p.reads.extend((1..=64).map(|i| MockRead::DelayThenFrame { wait_ms: 400, frame: answer(i, 0, "a") }));
+        let (t0, until) = (p.now_ms, p.now_ms + REPLY_MS);
+        let mut taken = 0;
+        while let (ReapResult::Out(..), false) = reap_pending_key_conn(slot.as_mut().unwrap(), &mut p, Some(until)) {
+            taken += 1;
+        }
+        assert_eq!((taken, p.now_ms - t0), (1, REPLY_MS));
+        assert_eq!(slot.unwrap().inflight.len(), 63);
+    }
+
+    #[test]
+    fn answers_that_are_dropped_leave_no_text_in_freed_memory() {
+        use crate::freed::{self, Watch};
+        const MARK: &str = "善解";
+        let (mut p, mut slot) = MockPipe::in_flight(64);
+        p.transfer_to_late(&mut slot);
+        let core = slot.as_mut().unwrap();
+        for i in 1..=64 {
+            p.reads.push_back(MockRead::Frame(answer(i, 0, MARK)));
+        }
+        // Then one that is malformed: a seq nobody waits for.
+        p.reads.push_back(MockRead::Frame(answer(99, 0, MARK)));
+        let _w = Watch::new(&[MARK]);
+        let by = p.now_ms + REPLY_MS;
+        assert!(core.answer_counted(&mut p, 65, by).is_err());
+        assert_eq!(freed::seen(), 0, "64 late answers and a malformed one");
+        // Well-formed on the wire, refused by the client's own checks.
+        let bad = Out { ran: false, ..out_pre(MARK, false) };
+        p.reads.push_back(MockRead::Frame(proto::encode_server(66, &ServerMsg::Out(bad)).unwrap()));
+        let before = freed::seen();
+        assert!(core.answer_counted(&mut p, 66, by).is_err());
+        assert_eq!(freed::seen(), before);
+        // What is handed on is the caller's, and the watch does see text.
+        p.reads.push_back(MockRead::Frame(answer(67, 0, MARK)));
+        drop(std::hint::black_box(core.answer_counted(&mut p, 67, by)));
+        assert!(freed::seen() > before);
+    }
+
+    #[test]
+    fn may_pipeline_only_what_does_not_hang_on_the_screen() {
+        use PipeKey::*;
+        let plain = PipeState::default();
+        for (k, plain_ok, window_ok, shift_ok) in [
+            (Letter, true, true, true),
+            (Symbol, true, false, true),
+            (Space, true, false, false),
+            (Backspace, true, false, true),
+            (Other, false, false, false),
+        ] {
+            assert_eq!(may_pipeline(k, plain), plain_ok, "{k:?}");
+            assert_eq!(may_pipeline(k, PipeState { window: true, ..plain }), window_ok, "{k:?} with the window open");
+            assert_eq!(may_pipeline(k, PipeState { shift: true, ..plain }), shift_ok, "{k:?} with Shift");
+            for never in [PipeState { chord: true, ..plain }, PipeState { ascii_mode: true, ..plain }, PipeState { private: true, ..plain }] {
+                assert!(!may_pipeline(k, never), "{k:?} {never:?}");
+            }
+        }
     }
 
     struct MockShiftTapConfigPort {
@@ -4012,7 +4602,7 @@ mod pending_key_tests {
             let mut p = MockPipe::new(5_000);
             let mut core = ConnState::new();
             core.seq = 1;
-            core.pending_key = Some(PendingKey { seq: 1, deadline_ms: 10_000, started_us: 5_000_000 });
+            core.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
 
             // Background context teardown during active PendingKey(1) must NOT write to pipe.
             assert!(set_full_width_if_connected_conn(&mut core, &mut p, 77, false));
@@ -4023,7 +4613,7 @@ mod pending_key_tests {
             p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("你", false))).unwrap()));
             let (reap, close) = reap_pending_key_conn(&mut core, &mut p, wait);
             assert!(!close, "reap must keep connection alive");
-            assert!(matches!(reap, ReapResult::Out(o) if !o.preedit.is_empty()));
+            assert!(matches!(reap, ReapResult::Out(o, _) if !o.preedit.is_empty()));
             assert!(p.written.is_empty(), "reap must not perform blocking SetFullWidth pipe I/O");
             assert_eq!(core.pending_fw_clears, vec![77], "clear stays queued for post-DoEditSession flush");
 
@@ -4043,7 +4633,7 @@ mod pending_key_tests {
         let mut p2 = MockPipe::new(5_000);
         let mut core2 = ConnState::new();
         core2.seq = 1;
-        core2.pending_key = Some(PendingKey { seq: 1, deadline_ms: 10_000, started_us: 5_000_000 });
+        core2.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
         assert!(set_full_width_if_connected_conn(&mut core2, &mut p2, 77, false));
         let close2 = transfer_pending_to_late_conn(&mut core2, &mut p2);
         assert!(!close2, "transfer_pending_to_late_conn must be 0-I/O and keep connection alive");

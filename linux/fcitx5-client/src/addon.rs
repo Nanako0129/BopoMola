@@ -9,7 +9,7 @@
 //! the call except what the engine's answer needs on screen, and nothing reaches a log.
 
 use crate::cjk_spacing::{self, LastCharKind};
-use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, ReapResult, Reply, Step};
+use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, ReapResult, Reply, Step};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
 use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
@@ -318,8 +318,6 @@ struct Conn {
     core: ConnState,
     /// The last `SetApp` sent on this connection.
     last_app: Option<(u64, Vec<u16>)>,
-    /// Owner `ctx.id` and `is_shift_space` for an in-flight `PendingKey` so cross-context reap and `Shift+Space` release stay isolated.
-    pending_key_ctx: Option<(u64, bool)>,
     /// Mirror of `serve.rs`'s per-connection `full_width` set so hitting `FULL_WIDTH_MAX` clears both sides in lockstep.
     fw_ctxs: HashSet<u64>,
 }
@@ -1211,7 +1209,7 @@ impl Client {
         self.ended_older = false;
         // The first one, if it is a socket; the others are closed here.
         let bell = fds.into_iter().next().filter(sys::is_socket);
-        self.conn = Some(Conn { fd, bell, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
+        self.conn = Some(Conn { fd, bell, core, last_app: None, fw_ctxs: HashSet::new() });
         true
     }
 
@@ -1305,8 +1303,13 @@ impl Client {
         })
     }
 
+    /// A key's answer is still owed on this connection, whichever context it is for.
+    fn key_in_flight(&self) -> bool {
+        self.conn.as_ref().is_some_and(|c| !c.core.inflight.is_empty())
+    }
+
     fn release_inner(&mut self, ctx: &mut Ctx) {
-        if self.conn.as_ref().is_some_and(|c| c.pending_key_ctx.is_some_and(|(_, is_ss)| is_ss)) {
+        if self.conn.as_ref().is_some_and(|c| c.core.inflight.front().is_some_and(|k| k.is_shift_space())) {
             ctx.end();
             self.disconnect();
             return;
@@ -1388,7 +1391,7 @@ impl Client {
             || ctx.composing
             || ctx.window_open
             || ctx.poller.in_pending_key()
-            || self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some())
+            || self.key_in_flight()
         {
             return flags;
         }
@@ -1487,7 +1490,7 @@ impl Client {
             // SEC-2 & SEC-4: gate synthetic injection on `!self.blocked() && !pending_key`, and
             // unconditionally reset `last_char_kind = Unknown` whenever disabled/blocked/excluded/pending.
             let pending = ctx.poller.in_pending_key()
-                || self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some());
+                || self.key_in_flight();
             if self.blocked()
                 || pending
                 || !self.config.cjk_spacing
@@ -1529,10 +1532,10 @@ impl Client {
         let now = self.now();
         let hard = now + KEY_MS;
         let mut owed: Option<Out> = None;
-        if self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some()) {
+        if self.key_in_flight() {
             // A key still owed from a timeout: take its answer if it is in, else eat this key (it would land on a composition the
             // engine has not shown yet).
-            match self.reap_owed(ctx, None) {
+            match self.reap_owed(ctx) {
                 (f, Some(o)) => {
                     flags |= f;
                     owed = Some(o);
@@ -1575,6 +1578,7 @@ impl Client {
         let is_shift_space = k.kind == KIND_SPACE && k.modifiers == keys::MOD_SHIFT;
         let (allow_learning, _) = ctx.gate.sample();
         let composing = ctx.composing;
+        let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: composing, is_shift_space, t_start_us: 0 };
         let mut reply = Reply::Pass;
         for again in [false, true] {
             if !self.ensure(hard, &mut flags) {
@@ -1589,7 +1593,7 @@ impl Client {
                 }
                 continue;
             };
-            let (attempt, close) = client::key_attempt_conn(&mut conn.core, &mut port, ctx.id, k, composing, allow_learning, &[], again);
+            let (attempt, close) = client::key_attempt_conn(&mut conn.core, &mut port, ctx.id, k, composing, allow_learning, &[], &meta, again);
             if close {
                 self.disconnect();
             }
@@ -1649,9 +1653,6 @@ impl Client {
                 (flags, Some(o))
             }
             Reply::Pending => {
-                if let Some(conn) = self.conn.as_mut() {
-                    conn.pending_key_ctx = Some((ctx.id, is_shift_space));
-                }
                 ctx.poller.enter_pending_key(self.now());
                 finish(flags | EAT | POLL, owed)
             }
@@ -1684,7 +1685,7 @@ impl Client {
             }
             return (flags, None);
         }
-        if self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some()) {
+        if self.key_in_flight() {
             return (flags, None);
         }
         // The gate, updated above from this call's capability flags, sampled with the click (§2.2 item 5): a composition that
@@ -1739,10 +1740,10 @@ impl Client {
             return (if ctx.poller.armed() { POLL } else { PASS }, None);
         };
         if req.kind != TickKind::Poll {
-            if !ctx.poller.begin_pending_key_session(&req, comp) {
+            if !ctx.poller.begin_pending_key_session(&req) {
                 return (if ctx.poller.armed() { POLL } else { PASS }, None);
             }
-            return self.reap_owed(ctx, None);
+            return self.reap_owed(ctx);
         }
         let hard = now + SHORT_MS;
         let base = self.base;
@@ -1775,32 +1776,26 @@ impl Client {
         (flags, out)
     }
 
-    /// The answer of the key that timed out with nothing read (`PendingKey`), without waiting (`wait_ms` `None`).
-    fn reap_owed(&mut self, ctx: &mut Ctx, wait_ms: Option<u64>) -> (u32, Option<Out>) {
-        let hard = self.now() + wait_ms.unwrap_or(0).min(KEY_MS) + 50;
+    /// The answer of the key that timed out with nothing read, if it is in; never waits.
+    fn reap_owed(&mut self, ctx: &mut Ctx) -> (u32, Option<Out>) {
+        let hard = self.now() + 50;
         let Some((conn, mut port)) = self.port(hard) else {
             ctx.poller.clear_pending_key();
             return (PASS, None);
         };
-        let (res, close) = client::reap_pending_key_conn(&mut conn.core, &mut port, wait_ms);
-        // Consume `pending_key_ctx` strictly BEFORE `disconnect()` so cross-context mismatch is never bypassed by `close == true`.
-        let pending_ctx = if !matches!(res, ReapResult::StillPending) {
-            self.conn.as_mut().and_then(|c| c.pending_key_ctx.take())
-        } else {
-            None
-        };
+        // Read before the answer is taken and the connection may go, so that a mismatch is never bypassed by `close == true`.
+        let owner_ctx = conn.core.inflight_owner_ctx();
+        let (res, close) = client::reap_pending_key_conn(&mut conn.core, &mut port, None);
         if close {
             self.disconnect();
         }
         match res {
-            ReapResult::Out(mut o) => {
-                if let Some((owner_ctx, _)) = pending_ctx {
-                    if owner_ctx != ctx.id {
-                        self.disconnect();
-                        let was = ctx.composing;
-                        ctx.end();
-                        return (if was { END } else { PASS }, None);
-                    }
+            ReapResult::Out(mut o, _meta) => {
+                if owner_ctx != Some(ctx.id) {
+                    self.disconnect();
+                    let was = ctx.composing;
+                    ctx.end();
+                    return (if was { END } else { PASS }, None);
                 }
                 let config_synced = if self.connected() {
                     self.sync_conn_config();
@@ -1871,7 +1866,7 @@ impl Client {
         }
         // As `pick` and the full-width toggle (and the Shift of the Windows DLL): nothing is asked while a key's answer is still owed. That
         // answer would come first, read as malformed, and close the connection with the key and the composition.
-        if self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some()) {
+        if self.key_in_flight() {
             return (PASS, None);
         }
         ctx.ascii = !ctx.ascii;
@@ -2639,6 +2634,11 @@ mod tests {
         std::fs::remove_dir_all(&xdg).unwrap();
     }
 
+    /// The context of the key in flight and whether it is `Shift+Space`.
+    fn in_flight(c: &Client) -> Option<(u64, bool)> {
+        c.conn.as_ref().unwrap().core.inflight.front().map(|k| (k.ctx, k.is_shift_space()))
+    }
+
     #[test]
     fn pending_key_shift_space_survives_still_pending_tick_then_flips_on_reap() {
         use std::os::unix::net::UnixListener;
@@ -2664,15 +2664,15 @@ mod tests {
         assert_eq!(f_key & (EAT | POLL | FULL_WIDTH), EAT | POLL);
         assert!(o_key.is_none());
         assert!(!c.full_width(&ctx));
-        assert_eq!(c.conn.as_ref().unwrap().pending_key_ctx, Some((ctx.id, true)));
+        assert_eq!(in_flight(&c), Some((ctx.id, true)));
 
-        // At least one tick while StillPending: must NOT consume pending_key_ctx or flip.
+        // At least one tick while StillPending: must NOT consume the key or flip.
         std::thread::sleep(Duration::from_millis(35));
         let (f_still, o_still) = c.tick(&mut ctx);
         assert_eq!(f_still & (POLL | FULL_WIDTH), POLL);
         assert!(o_still.is_none());
         assert!(!c.full_width(&ctx));
-        assert_eq!(c.conn.as_ref().unwrap().pending_key_ctx, Some((ctx.id, true)), "StillPending must preserve pending_key_ctx");
+        assert_eq!(in_flight(&c), Some((ctx.id, true)), "StillPending must leave the key in flight");
 
         // Now deliver Out(full_width=true) and reap on tick(): must sync full_width and emit APPLY | FULL_WIDTH.
         tx.send(()).unwrap();
@@ -2728,7 +2728,7 @@ mod tests {
         sent_rx.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
 
-        // ctx2 presses a key: reap_owed runs for ctx2 while pending_key_ctx belongs to ctx1 AND GetConfig fails (close == true).
+        // ctx2 presses a key: reap_owed runs for ctx2 while the key in flight belongs to ctx1 AND GetConfig fails (close == true).
         let (f2, o2) = c.key(&mut ctx2, H_SYM, H_CODE, 0, false, 0, b"kate");
         assert!(f2 & EAT != 0);
         assert!(o2.is_none(), "ctx2 must NOT receive ctx1's Out even when close == true");
@@ -2769,7 +2769,7 @@ mod tests {
 
         let (f_pend, _) = c.key(&mut ctx, SPACE_SYM, SPACE_CODE, ks::SHIFT, false, 0, b"kate");
         assert!(f_pend & POLL != 0);
-        assert_eq!(c.conn.as_ref().unwrap().pending_key_ctx, Some((ctx.id, true)));
+        assert_eq!(in_flight(&c), Some((ctx.id, true)));
 
         let f_rel = c.release(&mut ctx);
         assert!(f_rel & FULL_WIDTH != 0, "release disconnecting pending Shift+Space must emit FULL_WIDTH, got {f_rel}");

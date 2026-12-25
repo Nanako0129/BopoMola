@@ -3,7 +3,8 @@
 //! a pending key, and with a pipe that breaks. Fixed seeds; `CLIENT_FUZZ_SEED` and `CLIENT_FUZZ_WALKS` run others or more by hand.
 //!
 //! What holds in every walk:
-//! - nothing that wants an answer is asked while a key's answer is still owed: that answer would come first and read as malformed;
+//! - nothing but a key that is sent behind the others wants an answer while a key's answer is still owed: that answer would come first and read as
+//!   malformed;
 //! - the connection closes only when it broke, or when a pending key ran out of its 5 s;
 //! - no call waits longer than its limit;
 //! - when nothing is on its way, the document holds what the host sent and shows, each key once: none lost, none twice, none in the app as well.
@@ -47,8 +48,10 @@ struct Model {
     /// Every this many frames something breaks (0: never).
     breaks_one_in: u64,
     broken: bool,
-    /// The seq of the key the client still waits for, as the walk saw it after the last call.
-    owed: Option<u64>,
+    /// The seqs of the keys the client still waits for, as the walk saw them after the last call.
+    owed: VecDeque<u64>,
+    /// The key at hand is meant to go behind them.
+    pipelining: bool,
     /// The first message asked behind an owed key.
     asked_behind: Option<String>,
     busy_in_a_row: u32,
@@ -120,6 +123,7 @@ impl ClientPort for Model {
         if self.r.below(40) == 0 {
             self.config_gen += 1;
         }
+        let behind = matches!(m, ClientMsg::Key { .. }) && self.pipelining;
         let answer = match m {
             ClientMsg::Key { ctx, key, .. } => {
                 // `Busy` is said at once, when another thread holds the engine. (Said late, as the answer to a key that already timed out, it closes the
@@ -146,7 +150,7 @@ impl ClientPort for Model {
             _ => panic!("the walk sends no other message"),
         };
         if let Some(a) = answer {
-            if self.owed.is_some() && self.asked_behind.is_none() {
+            if !self.owed.is_empty() && !behind && self.asked_behind.is_none() {
                 self.asked_behind = Some(format!("seq {seq} behind the key {:?}", self.owed));
             }
             self.free_at = self.now.max(self.free_at) + self.delay();
@@ -162,8 +166,8 @@ impl ClientPort for Model {
             Some((at, ..)) if *at <= deadline_ms.max(self.now) => {
                 let (at, seq, f) = self.on_its_way.pop_front().unwrap();
                 self.now = self.now.max(at);
-                if self.owed == Some(seq) {
-                    self.owed = None;
+                if self.owed.front() == Some(&seq) {
+                    self.owed.pop_front();
                 }
                 Ok(f)
             }
@@ -202,6 +206,8 @@ struct App {
     /// Characters the app was given because the client passed the key on.
     passed: Vec<u16>,
     composing: bool,
+    /// The characters of the keys in flight.
+    in_flight: VecDeque<u32>,
     steps: Vec<String>,
 }
 
@@ -216,16 +222,84 @@ impl App {
     /// The composition ends where it is: its text stays in the document. The host's side went with the connection.
     fn end(&mut self) {
         self.composing = false;
+        self.in_flight.clear();
     }
 
     /// The document as it starts anew with an empty connection or after a focus change.
     fn fresh(&mut self) {
         self.doc = Doc::default();
-        self.composing = false;
+        self.end();
     }
 }
 
-fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String> {
+/// One key, as `process_next_key_during_pending` does it: what has arrived is taken; still owed, the key goes behind it (`unseen`) or waits for all of
+/// it, 500 ms at most, and is eaten when that is not enough. Returns whether the connection must close and whether a key ran out of its time.
+fn press(a: &mut App, m: &mut Model, ch: u32, unseen: bool, seen: &mut [u32; 8]) -> (bool, bool) {
+    let core = a.link.as_mut().unwrap();
+    let meta = PendingKeyMeta { vk: ch, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
+    let k = Key { kind: 1, ch, modifiers: 0 };
+    let mut until = None;
+    loop {
+        let (res, close) = reap_pending_key_conn(core, m, until);
+        match res {
+            ReapResult::NoPending => break,
+            ReapResult::Out(o, meta) => {
+                // The answers come in the order of the keys, each with its own.
+                assert_eq!(a.in_flight.pop_front(), Some(meta.vk));
+                a.doc.sent.extend(&o.commit);
+                a.doc.shown = o.preedit.clone();
+                a.composing = !o.preedit.is_empty();
+                if close {
+                    return (true, false);
+                }
+            }
+            ReapResult::Failed { timed_out_5s } => {
+                a.end();
+                return (close, timed_out_5s);
+            }
+            ReapResult::StillPending if until.is_some() => return (false, false),
+            ReapResult::StillPending => {
+                if unseen {
+                    m.pipelining = true;
+                    let (sent, close) = key_pipeline_conn(core, m, a.ctx, k, &meta, false, true);
+                    m.pipelining = false;
+                    match sent {
+                        Pipelined::Queued => {
+                            a.in_flight.push_back(ch);
+                            seen[6] += 1;
+                            return (close, false);
+                        }
+                        Pipelined::Failed => {
+                            a.end();
+                            return (close, false);
+                        }
+                        Pipelined::Refused => {
+                            assert!(core.inflight.is_full());
+                            seen[7] += 1;
+                        }
+                    }
+                }
+                until = Some(m.now + REPLY_MS);
+            }
+        }
+    }
+    let (attempt, close) = key_attempt_conn(core, m, a.ctx, k, a.composing, false, &[], &meta, true);
+    match attempt {
+        KeyAttempt::Done(Reply::Out(o)) => a.take(&o),
+        KeyAttempt::Done(Reply::Pending) => {
+            a.in_flight.push_back(ch);
+            seen[0] += 1;
+        }
+        KeyAttempt::Done(_) => {
+            a.passed.push(ch as u16);
+            a.end();
+        }
+        KeyAttempt::RetryReconnect => unreachable!("asked not to"),
+    }
+    (close, false)
+}
+
+fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 8]) -> Result<(), String> {
     let mut m = Model {
         now: 1_000,
         r: Rng(seed),
@@ -235,11 +309,12 @@ fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String
         config_gen: 1,
         breaks_one_in,
         broken: false,
-        owed: None,
+        owed: VecDeque::new(),
+        pipelining: false,
         asked_behind: None,
         busy_in_a_row: 0,
     };
-    let mut a = App { link: Some(ConnState::new()), ctx: 1, doc: Doc::default(), passed: vec![], composing: false, steps: vec![] };
+    let mut a = App { link: Some(ConnState::new()), ctx: 1, doc: Doc::default(), passed: vec![], composing: false, in_flight: VecDeque::new(), steps: vec![] };
     let mut next_char = 0x4E00u32;
     for step in 0..120 {
         let t0 = m.now;
@@ -248,50 +323,33 @@ fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String
         // A new connection: the host knows nothing of the old one's documents.
         if a.link.is_none() {
             a.link = Some(ConnState::new());
-            (m.broken, m.owed) = (false, None);
+            m.broken = false;
+            m.owed.clear();
             m.on_its_way.clear();
             m.docs.clear();
             a.fresh();
         }
         let core = a.link.as_mut().unwrap();
-        let pending = core.pending_key.is_some();
+        let pending = !core.inflight.is_empty();
         let mut close = false;
         let what = m.r.below(100);
         match what {
-            // A key, as `key_down` does it: the owed answer first (up to 500 ms), then the key; still owed, it is eaten.
+            // A key; now and then a run of them, faster than anyone types, up to more than can be in flight.
             0..=44 => {
-                next_char += 1;
-                a.steps.push(format!("key {next_char:x}"));
-                limit = 2 * REPLY_MS + 2 * POLL_MS + 1;
-                let mut go = true;
-                if pending {
-                    let (res, c) = reap_pending_key_conn(core, &mut m, Some(REPLY_MS));
-                    close = c;
-                    match res {
-                        ReapResult::Out(o) => a.take(&o),
-                        ReapResult::StillPending => go = false,
-                        ReapResult::Failed { timed_out_5s } => {
-                            expired = timed_out_5s;
-                            a.end();
-                            go = false;
-                        }
-                        ReapResult::NoPending => unreachable!(),
+                let run = if what < 3 { 5 + m.r.below(75) } else { 1 };
+                let mut typed = 0;
+                while typed < run && !close && !expired {
+                    if typed > 0 {
+                        m.now += 12;
+                        limit += 12;
                     }
-                }
-                if go && !close {
-                    let core = a.link.as_mut().unwrap();
-                    let k = Key { kind: 1, ch: next_char, modifiers: 0 };
-                    let (attempt, c) = key_attempt_conn(core, &mut m, a.ctx, k, a.composing, false, &[], true);
-                    close = c;
-                    match attempt {
-                        KeyAttempt::Done(Reply::Out(o)) => a.take(&o),
-                        KeyAttempt::Done(Reply::Pending) => seen[0] += 1,
-                        KeyAttempt::Done(_) => {
-                            a.passed.push(next_char as u16);
-                            a.end();
-                        }
-                        KeyAttempt::RetryReconnect => unreachable!("asked not to"),
-                    }
+                    next_char += 1;
+                    limit += 2 * REPLY_MS + 2 * POLL_MS + 1;
+                    let unseen = m.r.below(5) != 0;
+                    a.steps.push(format!("key {next_char:x}{}", if unseen { "" } else { " (to be seen)" }));
+                    (close, expired) = press(&mut a, &mut m, next_char, unseen, seen);
+                    m.owed = a.link.as_ref().unwrap().inflight_seqs();
+                    typed += 1;
                 }
             }
             45..=59 => {
@@ -300,8 +358,9 @@ fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String
                 let (res, c) = reap_pending_key_conn(core, &mut m, None);
                 close = c;
                 match res {
-                    ReapResult::Out(o) => {
+                    ReapResult::Out(o, meta) => {
                         seen[1] += 1;
+                        assert_eq!(a.in_flight.pop_front(), Some(meta.vk));
                         a.take(&o);
                     }
                     ReapResult::Failed { timed_out_5s } => {
@@ -339,8 +398,10 @@ fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String
             81..=84 => {
                 a.steps.push("focus".into());
                 seen[2] += u32::from(pending);
+                // More than `LATE_MAX` answers owed: the connection closes by itself.
+                expired = core.late.owed() as usize + core.inflight.len() > LATE_MAX as usize;
                 close = transfer_pending_to_late_conn(core, &mut m);
-                m.owed = None;
+                m.owed.clear();
                 if !close {
                     let by = m.now + POLL_MS;
                     close = core.send(&mut m, &ClientMsg::Release { ctx: a.ctx }, by).is_err();
@@ -376,13 +437,13 @@ fn walk(seed: u64, breaks_one_in: u64, seen: &mut [u32; 6]) -> Result<(), String
             continue;
         }
         let core = a.link.as_ref().unwrap();
-        m.owed = core.pending_key.map(|k| k.seq);
-        if core.pending_key.is_some() && core.may_idle_close() {
+        m.owed = core.inflight_seqs();
+        if !core.inflight.is_empty() && core.may_idle_close() {
             return fail("the idle timer may close a connection that owes a key");
         }
         if m.on_its_way.is_empty() && !m.broken {
             seen[4] += 1;
-            if core.pending_key.is_some() || !core.late.is_empty() {
+            if !core.inflight.is_empty() || !core.late.is_empty() {
                 return fail("an answer is waited for that will never come");
             }
             if m.docs.get(&a.ctx).cloned().unwrap_or_default() != a.doc {
@@ -403,12 +464,13 @@ fn any_order_of_questions_and_late_answers_keeps_the_connection_and_the_text() {
     let env = |name: &str, default: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     let first = env("CLIENT_FUZZ_SEED", 1);
     let walks = env("CLIENT_FUZZ_WALKS", 3000);
-    // Keys that became pending, answers the timer took, keys left behind by the focus, closes, quiet moments, characters sent.
-    let mut seen = [0u32; 6];
+    // Keys that became pending, answers the timer took, keys left behind by the focus, closes, quiet moments, characters sent, keys sent behind
+    // others, keys that found the queue full.
+    let mut seen = [0u32; 8];
     let failures: Vec<String> = (first..first + walks).filter_map(|seed| walk(seed, [0, 0, 60][(seed % 3) as usize], &mut seen).err()).collect();
     println!("{seen:?}");
     assert!(failures.is_empty(), "{} of {walks} walks, the first:\n{}", failures.len(), failures[..failures.len().min(3)].join("\n"));
     if first == 1 && walks >= 3000 {
-        assert!(seen.iter().all(|n| *n > 500), "the walks saw enough: {seen:?}");
+        assert!(seen[..7].iter().all(|n| *n > 500) && seen[7] > 20, "the walks saw enough: {seen:?}");
     }
 }
