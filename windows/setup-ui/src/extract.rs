@@ -1341,7 +1341,8 @@ mod lock_tests {
 
     const NOTHING_PRODUCT: &str = "{6F1B1D0C-2E53-4B0E-9C55-0B6B7D3A9F01}";
 
-    /// A package that installs nothing: no files, no components, and no action that registers a product.
+    /// A package that installs nothing: no files, no components, and no action that registers a product. Without the empty tables
+    /// the standard actions end in 1603.
     fn nothing_package(base: &Base) -> Vec<u8> {
         let p = base.0.join("nothing.msi");
         // 3 is MSIDBOPEN_CREATE.
@@ -1361,7 +1362,17 @@ mod lock_tests {
             db,
             "CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
         );
-        for (a, n) in [("InstallInitialize", 1500), ("InstallFinalize", 6600)] {
+        for q in [
+            "CREATE TABLE `Directory` (`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Directory`)",
+            "INSERT INTO `Directory` (`Directory`, `DefaultDir`) VALUES ('TARGETDIR', 'SourceDir')",
+            "CREATE TABLE `Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)",
+            "CREATE TABLE `Feature` (`Feature` CHAR(38) NOT NULL, `Feature_Parent` CHAR(38), `Title` CHAR(64) LOCALIZABLE, `Description` CHAR(255) LOCALIZABLE, `Display` SHORT, `Level` SHORT NOT NULL, `Directory_` CHAR(72), `Attributes` SHORT NOT NULL PRIMARY KEY `Feature`)",
+            "CREATE TABLE `FeatureComponents` (`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Feature_`, `Component_`)",
+            "CREATE TABLE `File` (`File` CHAR(72) NOT NULL, `Component_` CHAR(72) NOT NULL, `FileName` CHAR(255) NOT NULL LOCALIZABLE, `FileSize` LONG NOT NULL, `Version` CHAR(72), `Language` CHAR(20), `Attributes` SHORT, `Sequence` SHORT NOT NULL PRIMARY KEY `File`)",
+        ] {
+            msi_dll::sql(db, q);
+        }
+        for (a, n) in [("CostInitialize", 800), ("CostFinalize", 1000), ("InstallValidate", 1400), ("InstallInitialize", 1500), ("InstallFinalize", 6600)] {
             msi_dll::sql(db, &format!("INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('{a}', {n})"));
         }
         let platform = if BUILD_MSI_ARCH == MsiArch::Arm64 { "Arm64;1033" } else { "x64;1033" };
@@ -1407,17 +1418,21 @@ mod lock_tests {
     fn windows_installer_runs_the_locked_package() {
         let f = facts();
         let base = Base::new("msirun");
-        let e = extract_package(&base, &f);
         const ERROR_INSTALL_ALREADY_RUNNING: u32 = 1618;
-        let mut rc = ERROR_INSTALL_ALREADY_RUNNING;
-        for _ in 0..60 {
-            rc = msi_dll::install_silently(e.msi_path_wide(), "REBOOT=ReallySuppress");
-            if rc != ERROR_INSTALL_ALREADY_RUNNING {
-                break;
+        let install = |path: &[u16]| {
+            for _ in 0..60 {
+                match msi_dll::install_silently(path, "REBOOT=ReallySuppress") {
+                    ERROR_INSTALL_ALREADY_RUNNING => std::thread::sleep(std::time::Duration::from_secs(1)),
+                    rc => return rc,
+                }
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        assert_eq!(rc, 0, "MsiInstallProductW");
+            ERROR_INSTALL_ALREADY_RUNNING
+        };
+        let e = extract_package(&base, &f);
+        // `extract_package` leaves the package it made in `base`.
+        let plain = base.0.join("nothing.msi");
+        assert_eq!(install(&sys_win::wide_nul(plain.to_str().unwrap())), 0, "premise: the package works when it is not locked");
+        assert_eq!(install(e.msi_path_wide()), 0, "MsiInstallProductW");
         assert!(path_of(&e).exists());
         drop(e);
         assert_eq!(msi_dll::product_state(NOTHING_PRODUCT), -1, "no product was registered");
