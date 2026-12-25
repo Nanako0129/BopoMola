@@ -2283,7 +2283,7 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     assert_eq!(tl.span_trailing_exact_combos(&segs_ba8, 'n', &fkb).len(), MAX_COMBOS);
     assert_eq!(tl.span_trailing_prefix_combos(&segs_ba8, 'n', &fkb).len(), MAX_COMBOS);
 
-    // End-to-end 64-syllable (128 keys) + FUZZY_SOUND all bits: single 64-syl even decode AND 63-syl + odd trailing completion under the limit below!
+    // End-to-end 64-syllable (128 keys) + FUZZY_SOUND all bits: single 64-syl even decode AND 63-syl + odd trailing completion < 50 ms!
     // The key string has one fuzzy-only syllable (`bz`) in the middle: 31 `ba`, `bz`, 31 `ba` (63 syllables), then `ba` for the 64th.
     let keys63 = format!("{}bz{}", "ba".repeat(31), "ba".repeat(31));
     let segs64 = segment_with(&scheme, &format!("{keys63}ba"));
@@ -2294,19 +2294,10 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     // Each wall-clock guard keeps the best of `RUNS` runs: one scheduler stall on a shared CI runner slows a single run
     // (Windows runners measured 50.3 ms and 65.1 ms on single runs), while a combinatorial blow-up slows every run.
     const RUNS: usize = 5;
-    // Debug builds get 150 ms: an idle machine of the CI runners' type measured 14.7 ms, a busy one 25-31 ms with the test alone and 50.8-92 ms
-    // beside the other tests, so 50 ms failed for the load. Release builds (`core-pr (rest)`) keep 50 ms.
-    let limit_ms: u128 = if cfg!(debug_assertions) { 150 } else { 50 };
+    // The decode < 50 ms, 63-syllable + odd trailing key 'b' completion < 50 ms, then completing the 64th syllable (even 64-syl decode) < 50 ms;
+    // a fresh engine per run so every run times the same two keys. Typing the 63 keys takes seconds, so the runs of each are far apart: five
+    // decodes in a row take 0.1 s, and one busy moment of the machine slowed them all.
     let mut dt_beam = std::time::Duration::MAX;
-    for _ in 0..RUNS {
-        let t_beam = std::time::Instant::now();
-        let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
-        dt_beam = dt_beam.min(t_beam.elapsed());
-    }
-    assert!(dt_beam.as_millis() < limit_ms, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?} (best of {RUNS})");
-
-    // 63-syllable + odd trailing key 'b' completion, then completing the 64th syllable (even 64-syl decode), under the same limit;
-    // a fresh engine per run so every run times the same two keys.
     let mut dt_odd = std::time::Duration::MAX;
     let mut dt_even = std::time::Duration::MAX;
     for _ in 0..RUNS {
@@ -2316,6 +2307,9 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         for c in keys63.chars() {
             let _ = e.key(plain(c)).unwrap();
         }
+        let t_beam = std::time::Instant::now();
+        let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+        dt_beam = dt_beam.min(t_beam.elapsed());
         let t_odd = std::time::Instant::now();
         let odd_out = e.key(plain('b')).unwrap();
         dt_odd = dt_odd.min(t_odd.elapsed());
@@ -2325,8 +2319,9 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         dt_even = dt_even.min(t_even.elapsed());
         assert!(even_out.handled);
     }
-    assert!(dt_odd.as_millis() < limit_ms, "63-syl + odd trailing completion took {dt_odd:?} (best of {RUNS})");
-    assert!(dt_even.as_millis() < limit_ms, "64-syl even decode with FUZZY_SOUND took {dt_even:?} (best of {RUNS})");
+    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?} (best of {RUNS})");
+    assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?} (best of {RUNS})");
+    assert!(dt_even.as_millis() < 50, "64-syl even decode with FUZZY_SOUND took {dt_even:?} (best of {RUNS})");
 
     // The same 63 keys and trailing `b` on the lexicon with the 64-syllable entry: the trailing key completes the whole buffer into 尾×64.
     // Its last reading is a `b`-first body that no key pair in the buffer reads, so the word can only come from trailing-key completion.
