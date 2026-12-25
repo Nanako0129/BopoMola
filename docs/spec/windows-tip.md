@@ -417,7 +417,7 @@ DLL 在 App 自己的程序裡畫候選窗與即時預測列（Win32 layered pop
   - 若為雙拼／漢語拼音常駐候選列（`comp.is_some() && sel_open && layout ∈ {2, 3}`）：透過 `cand::present_ui_with_retain(..., true)` 將最新 `cand::Show` 保留於 `CandSuspendState::Active(show)`，開啟小鍵盤時轉為 `CandSuspendState::Suspended(show)` 暫隱候選窗（非同步 `RerankJob` 快照於 `Suspended` 期間就地補零汰換為最新 `Show` 而不呼 `present_ui`），關閉時經單一咽喉點 `close_keypad_and_maybe_resume_cand(allow_resume, ctx)` 於健康狀態還原，否則連同 `comp` 一併拆解並補零丟棄 `Show`，杜絕 `sel_open == true` 配隱藏候選窗殘留。
 - **插入與導覽優先順序**：
   - 100 ms 失焦競態防護：`handle_keypad_action` 入口重驗 `active && !thread_unfocused && !client::blocked() && !keyboard_elsewhere_now() && keyboard_open()` 與當前聚焦 `ITfContext` 之 `context_usable && !is_ascii_mode`，任一不符立即關窗並零寫入。
-  - S0 閒置插入於 `SYNC_WRITE` 內重驗 `privacy_gate::sample_context`（受阻則於 edit session 外關窗）後呼叫 `doc::insert_committed_text(ec, ctx, units)`（完整支援 UTF-16 代理對 Emoji）並更新 `LastCharKind`；組字中插入於 `SYNC_WRITE` 內驗 `same_com_identity` 與 `privacy_gate` 後以 `client::insert_symbol` 送出 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），用按鍵（字元鍵或 `Enter`）選的，成功後關閉小鍵盤，釘住時維持開啟；用滑鼠點的一律維持開啟以便連點。這和 Windows 11 微軟注音的 `Ctrl+Alt+,` 相同（10.0.26200 實測：按鍵選完關閉，有沒有 `Shift` 都一樣；滑鼠點選不關）。
+  - S0 閒置插入於 `SYNC_WRITE` 內重驗 `privacy_gate::sample_context`（受阻則於 edit session 外關窗）後呼叫 `doc::insert_committed_text(ec, ctx, units)`（完整支援 UTF-16 代理對 Emoji）並更新 `LastCharKind`；組字中插入於 `SYNC_WRITE` 內驗 `same_com_identity` 與 `privacy_gate` 後以 `client::insert_symbol` 送出 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），用按鍵（字元鍵或 `Enter`）選的，成功後關閉小鍵盤，釘住時維持開啟；寫入文件途中失敗時文字可能已經進去，也照成功處理，免得沒看文件就重打一次；用滑鼠點的一律維持開啟以便連點。這和 Windows 11 微軟注音的 `Ctrl+Alt+,` 相同（10.0.26200 實測：按鍵選完關閉，有沒有 `Shift` 都一樣；滑鼠點選不關）。
   - `test_key_down`／`key_down` 於降級閘門前即檢查開著的小鍵盤（順序 0：降級時立即關閉並以單發旗標吃掉配對 `Esc`／`Ctrl+Alt+,` 防鎖死）；健康開窗時的按鍵見下表；其餘被吃按鍵於 `key_down` 先還原 `Suspended` 候選窗再分派核心。焦點切換（`OnSetFocus(NULL)` 立即關閉、`OnKillThreadFocus`）、語言切換、`OPENCLOSE=0`（即使 `comp.is_some()`）、切英文、`Deactivate` 與所有 `OnChange`／`sync_observed_openclose` 皆同步關閉小鍵盤。
   - 小鍵盤開著時的按鍵（帶 `Ctrl`、`Alt` 或 `Win` 的組合都不攔，`Ctrl+Alt+,` 除外；`Shift` 加空白鍵、`Enter`、`Esc`、方向鍵或 `PageUp`／`PageDown` 也不攔）：
 
@@ -432,7 +432,7 @@ DLL 在 App 自己的程序裡畫候選窗與即時預測列（Win32 layered pop
     | `Esc`、`Ctrl+Alt+,` | 關閉，視需要還原候選窗 |
 
   - 每次開啟都是第一個頁籤、沒有釘住。`has_pending_key()` 時字元鍵與 `Enter` 走 `classify_cand_action_pending`，不送出；小鍵盤留著，除非那則回覆帶來候選窗。
-  - 送出符號的那個鍵還按著時，它的自動重複一律吃掉（`keypad_pick_down`），小鍵盤關閉後也一樣，否則會接著打出注音或換行；放開、按別的鍵（`Shift` 除外）、鍵盤離開這個執行緒或 `Deactivate` 就解除（同一執行緒內換焦點不解除：Excel 在空儲存格收到第一個符號時會把焦點移到儲存格編輯器，那時鍵還按著；換焦點時若 `GetKeyState` 說鍵已放開就解除，因為在沒有 TSF 文件的地方放開時收不到放開事件）；記事本會不照順序多呼叫一次沒有重複旗標的 `OnTestKeyDown`，所以同一個鍵只有 `OnKeyDown` 能當成新的一次按下。焦點切換一律關閉小鍵盤，釘住也一樣，所以在 Excel 空儲存格要送出第一個符號、進入編輯之後再釘住。釘住時按住也只送一次，按住 `` ` `` 只切換一次。
+  - 送出符號的那個鍵還按著時，它的自動重複一律吃掉（`keypad_pick_down`），小鍵盤關閉後也一樣，否則會接著打出注音或換行；放開、按別的鍵（`Shift` 除外）、鍵盤離開這個執行緒或 `Deactivate` 就解除（同一執行緒內換焦點不解除：Excel 在空儲存格收到第一個符號時會把焦點移到儲存格編輯器，那時鍵還按著；換焦點時若 `GetKeyState` 說鍵已放開就解除，因為在沒有 TSF 文件的地方放開時收不到放開事件；在那裡放開又重新按住同一個鍵、再帶著它回到文件，分不出來，那次按住的重複鍵會擋到放開為止）；記事本會不照順序多呼叫一次沒有重複旗標的 `OnTestKeyDown`，所以同一個鍵只有 `OnKeyDown` 能當成新的一次按下。焦點切換一律關閉小鍵盤，釘住也一樣，所以在 Excel 空儲存格要送出第一個符號、進入編輯之後再釘住。釘住時按住也只送一次，按住 `` ` `` 只切換一次。
 
 ## 4. 微軟注音參考（量測）
 

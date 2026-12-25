@@ -2581,7 +2581,7 @@ enum PopupShow {
 struct Outcome {
     /// The host answered with an `Out`.
     ran: bool,
-    /// A keypad symbol went into the document or the composition.
+    /// A keypad symbol went into the document or the composition, or may have: an edit that fails can leave its text behind.
     inserted: bool,
     eaten: bool,
     /// `out.candidate_vertical == 1 && out.candidate_selected >= 0`.
@@ -5356,8 +5356,9 @@ impl TextService_Impl {
     }
 
     /// Inserts a symbol chosen in the floating keypad with a character key, `Enter` or the mouse (`WIN-PUNCT-KEYPAD-1` §2.3).
-    /// Returns whether it was inserted; the key path then closes the keypad unless it is pinned. If privacy blocks the field, this
-    /// closes the keypad & zeroes `cand_suspend` strictly outside `SYNC_WRITE` (`[F1]`).
+    /// Returns whether it was, or may have been, inserted; the key path then closes the keypad unless it is pinned, so that nobody
+    /// types it again without seeing the document. If privacy blocks the field, this closes the keypad & zeroes `cand_suspend`
+    /// strictly outside `SYNC_WRITE` (`[F1]`).
     fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) -> bool {
         if !shanjie_win_proto::symbol_utf16_ok(units) {
             return false;
@@ -5534,7 +5535,7 @@ impl TextService_Impl {
                     o2.set(Outcome { ran: true, keep_ui: true, pending, pred_pending, t_out, ..Default::default() });
                 }
                 InsertSymbolReplyOutcome::ApplyFailed => {
-                    o2.set(Outcome { ran: true, clear_suspend: true, ..Default::default() });
+                    o2.set(Outcome { ran: true, inserted: true, clear_suspend: true, ..Default::default() });
                 }
             }
             Ok(())
