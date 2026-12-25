@@ -2,7 +2,7 @@
 //! R2: no input text in errors or panics; types holding input text do not derive Debug.
 
 use crate::colloquial::{self, Colloquial, ColloquialTable};
-use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
@@ -1662,6 +1662,9 @@ struct Fixed {
     whole: Option<(String, String)>,
     /// Partial half-width punctuation (`set_half_punct`): unit inserted via `half_punct_of`, so `open_candidates` expands it to its full-width alternatives.
     from_half_punct: bool,
+    /// docs/spec/prediction.md §3.4: one character of a learned word that had to be fixed character by character: which one, and of how many. While
+    /// all of them are there it is no part of a new word (docs/spec/learning.md §8.2).
+    piece: Option<(usize, usize)>,
 }
 
 /// docs/spec/english-mixed.md §5.7: the mixed word behind one English token.
@@ -1677,7 +1680,7 @@ struct MixedMark {
 impl Fixed {
     /// A word the engine fixed on its own (docs/spec/keys-and-composition.md §6.3): not learned, not a user choice.
     fn frozen(start: usize, end: usize, word: String) -> Self {
-        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false }
+        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None }
     }
 }
 
@@ -2259,6 +2262,14 @@ pub struct Engine {
     /// before every full rewrite; cleared only when a full rewrite's rename (or a clear) succeeds, so
     /// a failure or a panic part way leaves it set.
     must_rewrite: bool,
+    /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
+    faded: usize,
+    /// So many of them went at once that the file is to be kept as `learning.tsv.prev` before it is replaced; stays until that is done.
+    keep_owed: bool,
+    /// (reading, word) forgotten since the last full rewrite: never to be copied out of the file, and still to be taken out of the copy.
+    forgotten: Vec<(Vec<String>, String)>,
+    /// A clear could not delete every file: the next write deletes the copies, and makes none.
+    clear_owed: bool,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -3690,6 +3701,10 @@ impl Engine {
             store: None,
             write_failed: false,
             must_rewrite: false,
+            faded: 0,
+            keep_owed: false,
+            forgotten: Vec::new(),
+            clear_owed: false,
             last_full: None,
             appended: 0,
             today: None,
@@ -4330,7 +4345,13 @@ impl Engine {
         self.invalidate();
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
-        self.learner.prune(self.today());
+        self.faded = self.learner.prune(self.today());
+        self.keep_owed = self.much_faded(); // before anything new is learned
+        if self.store.as_ref().is_some_and(|old| old.dir() != store.dir()) {
+            // What a failed forget or clear owes is owed in the other folder.
+            self.forgotten.clear();
+            self.clear_owed = false;
+        }
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4346,7 +4367,9 @@ impl Engine {
         self.invalidate();
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.clear_owed = true;
         }
+        (self.faded, self.keep_owed) = (0, false);
         self.learner.clear();
         self.drop_pending_learns();
         self.flypy.confirmed.iter_mut().for_each(|c| {
@@ -4359,6 +4382,8 @@ impl Engine {
         self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
+        self.clear_owed = false;
+        self.forgotten.clear();
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
         self.appended = 0;
@@ -4437,15 +4462,43 @@ impl Engine {
         self.rewrite(false);
     }
 
+    /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
+    fn much_faded(&self) -> bool {
+        self.faded >= PREV_MIN && self.faded >= self.learner.records().len()
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
-    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store.
+    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
+    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget. What a failed
+    /// forget or clear still owes is done here whatever the write is for: the copy before the file, so that a word that is
+    /// left anywhere is left in the file, which is read again.
     fn rewrite(&mut self, forgetting: bool) {
         let today = self.today();
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
-        self.learner.prune(today);
-        let r = if forgetting { store.save_forgetting(self.learner.records()) } else { store.save(self.learner.records()) };
+        self.faded += self.learner.prune(today);
+        let gone = |r: &Record| self.forgotten.iter().any(|(reading, word)| r.word == *word && r.reading == *reading);
+        self.keep_owed |= self.much_faded();
+        let r = if self.clear_owed {
+            let copies = store.clear_copies();
+            store.save_forgetting(self.learner.records()).and(copies)
+        } else {
+            let kept = if self.keep_owed { store.keep_previous(gone) } else { Ok(()) };
+            if forgetting || !self.forgotten.is_empty() {
+                // The older copy may hold the word as well, whether or not a new one was just made.
+                let copy = store.forget_in_previous(gone);
+                let saved = store.save_forgetting(self.learner.records());
+                if saved.is_ok() {
+                    (self.faded, self.keep_owed) = (0, false); // the file is new, whatever the copy still owes
+                }
+                saved.and(copy)
+            } else {
+                kept.and_then(|()| store.save(self.learner.records()))
+            }
+        };
         if r.is_ok() {
+            (self.faded, self.keep_owed, self.clear_owed) = (0, false, false);
+            self.forgotten.clear();
             self.must_rewrite = false;
             self.write_failed = false;
             self.last_full = Some(today);
@@ -4579,8 +4632,8 @@ impl Engine {
         self.lex.entries_with(reading, self.colloq_on()).iter().all(|&(_, score)| score <= NEWWORD_SHADOW)
     }
 
-    /// docs/spec/learning.md §8.2: the runs of single Han characters on the path at commit (split at punctuation, non-Han and
-    /// `NEWWORD_BREAK`) that hold a character re-picked in the candidate window, are NEWWORD_MIN..=NEWWORD_MAX long,
+    /// docs/spec/learning.md §8.2: the runs of single Han characters on the path at commit (split at punctuation, non-Han,
+    /// `NEWWORD_BREAK` and a learned word fixed character by character) that hold a character re-picked in the candidate window, are NEWWORD_MIN..=NEWWORD_MAX long,
     /// are not all `NEWWORD_DIGITS`, are not in the lexicon under their reading and whose reading has no lexicon word above
     /// `NEWWORD_SHADOW`: (reading, word) each, plus variant B's sub-spans (docs/spec/learning.md §8.2 item 5).
     fn new_word_spans(&self) -> Vec<(Vec<String>, String)> {
@@ -4599,6 +4652,11 @@ impl Engine {
         }
         // docs/spec/learning.md §4.5: a syllable only bit 5 accepted breaks the run, so it is no part of a new word's reading.
         let unk = self.bit5_unknown();
+        // So does a learned word that was fixed character by character, as the same word fixed whole does: the user picked the word, not its
+        // characters. Not when one of them was re-picked, inserted or deleted since: what is left is then like any other characters.
+        let at: HashMap<usize, (usize, usize)> = self.fixed.iter().filter_map(|f| Some((f.start, f.piece?))).collect();
+        let pieces: HashSet<usize> =
+            at.iter().filter(|&(&s, &(i, n))| s >= i && (0..n).all(|j| at.get(&(s - i + j)) == Some(&(j, n)))).map(|(&s, _)| s).collect();
         let mut run: Vec<(usize, char)> = Vec::new();
         let mut flush = |run: &mut Vec<(usize, char)>| {
             let take = std::mem::take(run);
@@ -4631,7 +4689,7 @@ impl Engine {
         for (p, s) in self.path.iter().zip(self.path_starts()) {
             let mut cs = p.word.chars();
             match (cs.next(), cs.next()) {
-                (Some(c), None) if !p.is_punct && is_han(c) && !NEWWORD_BREAK.contains(c) && !unk.get(s).copied().unwrap_or(false) => run.push((s, c)),
+                (Some(c), None) if !p.is_punct && is_han(c) && !NEWWORD_BREAK.contains(c) && !unk.get(s).copied().unwrap_or(false) && !pieces.contains(&s) => run.push((s, c)),
                 _ => flush(&mut run),
             }
         }
@@ -6091,6 +6149,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                piece: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6140,6 +6199,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                piece: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -7132,11 +7192,12 @@ impl Engine {
     }
 
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
-    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`.
+    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`. A word that a pick
+    /// cannot type (`fixes_whole`, `fixes_by_character`) is left out: another one would show in its place.
     fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
         let rk = record_key(key.to_string(), None);
         let mut seen_pairs: HashSet<(&[String], &str)> = HashSet::new();
-        let mut best_by_word: HashMap<&str, (&[String], f64)> = HashMap::new();
+        let mut found: Vec<(&[String], &str, f64)> = Vec::new();
         for r in self.learner.context_records(&rk) {
             if r.word.is_empty() || !r.word.chars().all(is_han) || r.reading.is_empty() {
                 continue;
@@ -7146,26 +7207,33 @@ impl Engine {
             }
             let w = self.learned_weight(key, None, &r.reading, &r.word, today);
             if w > 0.0 {
-                match best_by_word.entry(r.word.as_str()) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert((r.reading.as_slice(), w));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        let cur = e.get_mut();
-                        if w > cur.1 || (w == cur.1 && r.reading.as_slice() < cur.0) {
-                            *cur = (r.reading.as_slice(), w);
-                        }
-                    }
-                }
+                found.push((r.reading.as_slice(), r.word.as_str(), w));
             }
         }
-        let mut out: Vec<(Vec<String>, String, f64)> = best_by_word
-            .into_iter()
-            .map(|(word, (rd, w))| (rd.to_vec(), word.to_string(), w))
-            .collect();
-        out.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-        out.truncate(PREDICT_MAX);
+        found.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(b.1)).then_with(|| a.0.cmp(b.0)));
+        // Best first, so the lexicon is asked only until the row is full.
+        let mut out: Vec<(Vec<String>, String, f64)> = Vec::new();
+        for (rd, word, w) in found {
+            if out.len() == PREDICT_MAX {
+                break;
+            }
+            if out.iter().all(|o| o.1 != word) && (self.fixes_whole(rd, word) || self.fixes_by_character(rd, word)) {
+                out.push((rd.to_vec(), word.to_string(), w));
+            }
+        }
         out
+    }
+
+    /// Whether `word` stays when it is fixed over `reading`: the lexicon has it (packs and colloquial readings included), or it is a new word
+    /// with its record. `refresh_lm` unfixes any other.
+    fn fixes_whole(&self, reading: &[String], word: &str) -> bool {
+        self.read_learner().is_some_and(|l| l.new_word_day(reading, word).is_some()) || self.lex.has_with(reading, word, self.tone3)
+    }
+
+    /// Whether the lexicon has every character of `word` under its own syllable. A learned word whose pack is off can still be typed so.
+    fn fixes_by_character(&self, reading: &[String], word: &str) -> bool {
+        word.chars().count() == reading.len()
+            && word.chars().zip(reading).all(|(c, r)| self.lex.has_with(std::slice::from_ref(r), c.encode_utf8(&mut [0; 4]), self.tone3))
     }
 
     /// docs/spec/prediction.md §12.1, the plan: everything `recompute_pred` does on the main thread, up to the `predict_*_capped` calls. Clears the row
@@ -7577,8 +7645,14 @@ impl Engine {
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
         self.syls.splice(start..end, reading);
-        let key = pre.is_some().then_some(key);
-        self.fixed.push(Fixed { start, end: start + m, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false });
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None };
+        if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
+            // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
+            self.fixed.extend(word.chars().enumerate().map(|(i, c)| Fixed { piece: Some((i, m)), ..fix(start + i, start + i + 1, c.to_string(), None, None) }));
+        } else {
+            let key = pre.is_some().then_some(key);
+            self.fixed.push(fix(start, start + m, word, pre, key));
+        }
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;
@@ -12312,7 +12386,7 @@ impl Engine {
         let excluded: Vec<usize> = pieces.iter().map(|&s| if s >= c { s + 1 } else { s }).collect();
         self.syls.insert(c, reading);
         if let Some(word) = fixed_word {
-            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct });
+            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, piece: None });
             self.fixed.sort_by_key(|f| f.start);
         }
         self.cursor += 1;
@@ -13143,6 +13217,7 @@ impl Engine {
     fn forget_entry(&mut self, reading: &[String], word: &str) {
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.forgotten.push((reading.to_vec(), word.to_string()));
         }
         // A pending learn of the same word would teach it again at the next commit and append it
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.
@@ -13349,7 +13424,7 @@ impl Engine {
         for f in self.fixed.iter_mut().filter(|f| f.start >= end) {
             f.key = None;
         }
-        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct });
+        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, piece: None });
         self.fixed.sort_by_key(|f| f.start);
         self.refresh()?;
         if c.anchor_start.is_some() {

@@ -96,6 +96,7 @@ public final class PredTimingLog {
         }
         self.file = file
         fileClosed = false
+        (lastCatchUps, hiddenCatchUps) = (0, 0)  // a new engine counts from 0
         #endif
     }
 
@@ -136,7 +137,8 @@ public final class PredTimingLog {
     /// scripts/build-app.sh looks for this text in the executable, to know whether the log is in it.
     static let fileRefused: StaticString = "the prediction timing log file was refused"
 
-    /// The log file, opened to append, and its size: a plain file of this user under this one name, readable by nobody else. A symbolic link as the last
+    /// The log file, opened to append, and its size: a plain file of this user under this one name, with mode 0600 (an access list that its folder hands down
+    /// can still give more). A symbolic link as the last
     /// component, a pipe or a device, another user's file and a hard link are refused.
     private static func open(_ path: String) -> (fd: Int32, size: Int)? {
         let fd = Darwin.open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)

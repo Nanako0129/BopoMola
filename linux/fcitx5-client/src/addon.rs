@@ -297,6 +297,8 @@ struct Breaker {
     cooldown_until: u64,
     /// The socket file as it was just before the last connect.
     sock: Option<sys::SockId>,
+    /// The protocol version of the last frame read: `Refuse` is the one answer that may carry another than this client's.
+    peer_proto: Option<u16>,
     /// `Refuse { 1 }`: an engine of another protocol version.
     refused: Option<ProtoRefusal>,
 }
@@ -393,6 +395,7 @@ impl ClientPort for Port<'_> {
         let mut f = vec![0u8; n];
         f[..4].copy_from_slice(&head);
         self.read_exact(&mut f[4..], by, 4)?;
+        self.br.peer_proto = proto::header(&f).map(|h| h.proto);
         Ok(f)
     }
     fn peek_pipe(&mut self) -> Result<PeekFrameStatus, u32> {
@@ -667,7 +670,8 @@ fn writer_loop(
                 write_failed = true;
                 #[cfg(not(test))]
                 if xdg_override.is_none() {
-                    eprintln!("bopomola: failed to save settings");
+                    // Not `eprintln!`: it panics where stderr is a closed terminal.
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), b"bopomola: failed to save settings\n");
                 }
             }
 
@@ -699,6 +703,8 @@ pub struct Client {
     conn: Option<Conn>,
     br: Breaker,
     last_spawn_ms: Option<u64>,
+    /// [`Client::end_older_engine`] has taken a socket away, and no engine has welcomed this addon since.
+    ended_older: bool,
     child: Option<(libc::pid_t, u64)>,
     next_ctx: u64,
     shift: ShiftTap,
@@ -719,6 +725,8 @@ pub struct Client {
     simplified_output: bool,
     /// Bounded deadline (`now() + SETTINGS_SETTLE_MS`) while a `SimplifiedOutput` toggle settles across the engine's hot-reload window.
     simplified_settle_until_ms: Option<u64>,
+    /// The quick settings of the last settings file that was not refused.
+    quick: QuickSettings,
     /// Background settings writer; joined in `Drop` before `dlclose`.
     writer: SettingsWriter,
 }
@@ -748,6 +756,7 @@ impl Client {
             conn: None,
             br: Breaker::default(),
             last_spawn_ms: None,
+            ended_older: false,
             child: None,
             next_ctx: 1,
             shift: ShiftTap::default(),
@@ -761,9 +770,11 @@ impl Client {
             fw_gen: 1,
             simplified_output: false,
             simplified_settle_until_ms: None,
+            quick: QuickSettings::from_settings(&sf::parse("")),
             writer,
         };
         let (disk, _) = c.read_disk_settings();
+        c.quick = QuickSettings::from_settings(&disk);
         c.key_scheme = disk.key_scheme;
         c.layout = disk.layout;
         c.config.cjk_spacing = disk.cjk_spacing;
@@ -842,12 +853,10 @@ impl Client {
             if self.connected() && self.last_config_gen > 0 {
                 self.config.simplified_output
             } else {
-                self.writer
-                    .settings_path()
-                    .and_then(|p| sf::read_hardened(&p).ok())
-                    .map(|(text, _)| sf::parse(&text))
-                    .unwrap_or_else(|| sf::parse(""))
-                    .simplified_output
+                // A refused file says nothing: back to the last value known from the file or an engine.
+                sf::file_state(self.writer.settings_path().as_deref())
+                    .settings()
+                    .map_or(self.config.simplified_output, |(s, _)| s.simplified_output)
             }
         };
         self.simplified_settle_until_ms = None;
@@ -951,16 +960,15 @@ impl Client {
     /// Reads the four quick settings from `settings.conf` while holding the worker `Mutex` across `read_hardened`, `parse`,
     /// and overlaying `in_flight` then `pending`. The worker never holds this `Mutex` during `write`/`fsync`, so this call
     /// never blocks on `fsync`, while mathematically preventing the stale-read TOCTOU race against `in_flight` clearing.
+    /// While the file is refused these are the last ones read, which stay in use (the defaults when there were none): the configuration window shows
+    /// them, and a change made there is written like any other.
     pub fn settings_read(&mut self) -> QuickSettings {
         let (lock, _cv) = &*self.writer.shared;
         let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let parsed = self
-            .writer
-            .settings_path()
-            .and_then(|p| sf::read_hardened(&p).ok())
-            .map(|(text, _)| sf::parse(&text))
-            .unwrap_or_else(|| sf::parse(""));
-        let mut out = QuickSettings::from_settings(&parsed);
+        if let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() {
+            self.quick = QuickSettings::from_settings(&parsed);
+        }
+        let mut out = self.quick;
         #[cfg(test)]
         WriterTestHooks::run(&self.writer.hooks.on_after_read_before_overlay);
         out.overlay(&g.in_flight);
@@ -1069,6 +1077,22 @@ impl Client {
         now < r.until && r.sock.is_some() && self.path.as_deref().and_then(sys::sock_id) == r.sock
     }
 
+    /// Right after `Refuse { 1 }`: an engine of an older protocol is one an upgrade left running, and it ends within its `STALE_CHECK`
+    /// (30 s) once its socket file is gone, instead of after 10 idle minutes; every released engine does. Only the socket goes, never the bind
+    /// lock beside it: the old engine holds that until it ends, so an engine started before then ends at once and two never serve. An engine of
+    /// the same or a newer protocol is left alone (this addon is then the old one), or two versions could go on ending each other's engine.
+    /// Once until an engine has welcomed this addon: when the next one is older too, the installed engine is (a downgrade without a restart of
+    /// fcitx5), and ending it again and again would only load the models for nothing. When the file stays,
+    /// [`Client::refused_by_this_engine`] waits for that engine as before.
+    fn end_older_engine(&mut self, path: &std::path::Path) {
+        if self.ended_older || self.br.peer_proto.is_none_or(|p| p >= proto::PROTO) {
+            return;
+        }
+        if let Some(id) = self.br.refused.as_ref().and_then(|r| r.sock) {
+            self.ended_older = sys::remove_socket(path, id);
+        }
+    }
+
     pub fn connected(&self) -> bool {
         self.conn.is_some()
     }
@@ -1142,6 +1166,9 @@ impl Client {
         let fd = match sys::connect(&path, || base.elapsed().as_millis() as u64, hard_ms) {
             sys::Connect::Ok(fd) => fd,
             sys::Connect::Absent => {
+                // The engine that refused is gone, so the next one is asked whatever its socket file looks like: on Linux a file made right
+                // after another was removed can have the same inode number and change time.
+                self.br.refused = None;
                 if self.spawn_engine() {
                     *flags |= REAP;
                 }
@@ -1169,6 +1196,9 @@ impl Client {
             }
             Ok(m) => {
                 port.on_refused(&m);
+                if matches!(m, ServerMsg::Refuse { reason: proto::REFUSE_PROTO }) {
+                    self.end_older_engine(&path);
+                }
                 return false;
             }
             Err((code, _)) => {
@@ -1178,6 +1208,7 @@ impl Client {
         };
         self.sync_engine_config(welcome_cfg);
         self.br.refused = None;
+        self.ended_older = false;
         // The first one, if it is a socket; the others are closed here.
         let bell = fds.into_iter().next().filter(sys::is_socket);
         self.conn = Some(Conn { fd, bell, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
@@ -1200,6 +1231,51 @@ impl Client {
         }
     }
 
+    /// Takes over external `settings.conf` edits. No file: the defaults. A refused file (docs/spec/linux.md §4.1) changes nothing,
+    /// as in the engine, which keeps its settings too: the connection and the status area stay as they are.
+    fn sync_settings_file(&mut self, now: u64) {
+        let was_enabled = self.full_width_enabled();
+        let simplified_settling = self.simplified_settle_until_ms.is_some_and(|until| now < until);
+        let (disk, key_scheme_clean, simplified_sync) = {
+            let (lock, _cv) = &*self.writer.shared;
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() else { return };
+            self.quick = QuickSettings::from_settings(&parsed);
+            let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
+            let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
+            let sync_simp = slot4_idle && !simplified_settling;
+            if sync_simp {
+                g.failed_slots[SLOT_SIMPLIFIED] = false;
+            }
+            (parsed, key_scheme_clean, sync_simp)
+        };
+        if key_scheme_clean {
+            let was_fw_scheme = matches!(self.key_scheme, 1 | 2);
+            let next_fw_scheme = matches!(disk.key_scheme, 1 | 2);
+            if next_fw_scheme != was_fw_scheme {
+                self.key_scheme = disk.key_scheme;
+                // Drop the socket immediately so `serve.rs` clears per-connection `full_width` when
+                // external settings cross `0 <-> 1/2`.
+                self.disconnect();
+            } else if !self.connected() {
+                self.key_scheme = disk.key_scheme;
+            }
+        }
+        // SEC-05: sync external `SimplifiedOutput` edits regardless of `self.connected()` when slot 4 is idle and not settling.
+        if simplified_sync {
+            self.simplified_output = disk.simplified_output;
+            self.simplified_settle_until_ms = None;
+        }
+        if !self.connected() {
+            self.layout = disk.layout;
+            self.config.cjk_spacing = disk.cjk_spacing;
+            self.config.simplified_output = disk.simplified_output;
+        }
+        if was_enabled && !self.full_width_enabled() {
+            self.bump_fw_gen();
+        }
+    }
+
     /// The context took the focus: its app is named to the engine when connected (never connects by itself), and external
     /// `settings.conf` edits (from `bopomola-settings`) are re-read at most once per second.
     pub fn focus_in(&mut self, ctx: &mut Ctx, program: &[u8]) {
@@ -1211,50 +1287,7 @@ impl Client {
         let now = self.now();
         if now.saturating_sub(self.last_scheme_check_ms) >= SCHEME_CHECK_GAP_MS {
             self.last_scheme_check_ms = now;
-            let was_enabled = self.full_width_enabled();
-            let simplified_settling = self.simplified_settle_until_ms.is_some_and(|until| now < until);
-            let (disk, key_scheme_clean, simplified_sync) = {
-                let (lock, _cv) = &*self.writer.shared;
-                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let parsed = self
-                    .writer
-                    .settings_path()
-                    .and_then(|p| sf::read_hardened(&p).ok())
-                    .map(|(text, _)| sf::parse(&text))
-                    .unwrap_or_else(|| sf::parse(""));
-                let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
-                let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
-                let sync_simp = slot4_idle && !simplified_settling;
-                if sync_simp {
-                    g.failed_slots[SLOT_SIMPLIFIED] = false;
-                }
-                (parsed, key_scheme_clean, sync_simp)
-            };
-            if key_scheme_clean {
-                let was_fw_scheme = matches!(self.key_scheme, 1 | 2);
-                let next_fw_scheme = matches!(disk.key_scheme, 1 | 2);
-                if next_fw_scheme != was_fw_scheme {
-                    self.key_scheme = disk.key_scheme;
-                    // Drop the socket immediately so `serve.rs` clears per-connection `full_width` when
-                    // external settings cross `0 <-> 1/2`.
-                    self.disconnect();
-                } else if !self.connected() {
-                    self.key_scheme = disk.key_scheme;
-                }
-            }
-            // SEC-05: sync external `SimplifiedOutput` edits regardless of `self.connected()` when slot 4 is idle and not settling.
-            if simplified_sync {
-                self.simplified_output = disk.simplified_output;
-                self.simplified_settle_until_ms = None;
-            }
-            if !self.connected() {
-                self.layout = disk.layout;
-                self.config.cjk_spacing = disk.cjk_spacing;
-                self.config.simplified_output = disk.simplified_output;
-            }
-            if was_enabled && !self.full_width_enabled() {
-                self.bump_fw_gen();
-            }
+            self.sync_settings_file(now);
         }
         self.reconcile_simplified_writer();
         let hard = self.now() + SHORT_MS;
@@ -1836,6 +1869,11 @@ impl Client {
         if tapped != Some(ShiftSide::Right) || !cfg.shift_toggle || !shift_tap::side_allowed(cfg.shift_side, ShiftSide::Right) {
             return (PASS, None);
         }
+        // As `pick` and the full-width toggle (and the Shift of the Windows DLL): nothing is asked while a key's answer is still owed. That
+        // answer would come first, read as malformed, and close the connection with the key and the composition.
+        if self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some()) {
+            return (PASS, None);
+        }
         ctx.ascii = !ctx.ascii;
         if self.blocked() {
             ctx.last_char_kind = LastCharKind::Unknown;
@@ -1869,7 +1907,11 @@ impl Client {
                 let f = ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
                 (MODE | f, Some(o))
             }
-            Err(_) => {
+            Err(step) => {
+                match step {
+                    Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
+                    Step::Answer(m) => port.on_refused(&m),
+                }
                 self.disconnect();
                 ctx.end();
                 (MODE | END, None)
@@ -1957,6 +1999,52 @@ mod tests {
             assert_eq!(gate_bits(0, program), (0, privacy::HINT_PRIVATE), "{program:?}");
             assert_eq!(gate_bits(CAP_PASSWORD, program), (privacy::PURPOSE_PASSWORD, 0), "{program:?}");
         }
+    }
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn random_program_names_never_panic_and_clean_names_stay_clean() {
+        const SEED: u64 = 0xA991D;
+        const PARTS: [&[u8]; 10] =
+            [b"firefox", b".desktop", b".DESKTOP", b"/", "字".as_bytes(), "😀".as_bytes(), b"\xFF", b"\n", "\u{2029}".as_bytes(), b"keepassxc"];
+        let mut rng = Rng(SEED);
+        let (mut browsers, mut managers, mut unknown, mut cut) = (0, 0, 0, 0);
+        for round in 0..50_000 {
+            let mut raw: Vec<u8> = (0..rng.below(4)).flat_map(|_| PARTS[rng.below(PARTS.len())].to_vec()).collect();
+            if rng.below(4) == 0 {
+                raw.extend((0..rng.below(12)).map(|_| rng.next() as u8));
+            }
+            if rng.below(50) == 0 {
+                raw = raw.repeat(100);
+            }
+            let at = || format!("seed {SEED:#x} round {round} name {raw:02x?}");
+            let app = sanitize_app_id(&raw);
+            assert!(proto::line_text_ok(&app) && app.len() <= proto::APP_ID_MAX_UTF16, "{}", at());
+            assert!(sanitize_app_id(String::from_utf16(&app).unwrap().as_bytes()) == app, "{}", at());
+            cut += usize::from(app.len() + 1 >= proto::APP_ID_MAX_UTF16);
+            let bits = gate_bits(0, &raw);
+            // The two gates read a name the same way: whatever this one holds back gets no space added either.
+            assert!(bits == (0, 0) || cjk_spacing::is_excluded_commit_program(&raw), "{}", at());
+            browsers += usize::from(is_browser_program(&raw));
+            managers += usize::from(bits == (privacy::PURPOSE_PASSWORD, 0));
+            unknown += usize::from(bits == (0, privacy::HINT_PRIVATE));
+        }
+        assert!(browsers > 1_000 && managers > 1_000 && unknown > 5_000 && cut > 100, "{browsers} {managers} {unknown} {cut}");
     }
 
     #[test]
@@ -3429,6 +3517,13 @@ mod tests {
         assert!(sys::sock_id(&path) != sock && !c.blocked(), "another file");
         c.br.refused = Some(ProtoRefusal { sock: None, until: PROTO_RETRY_MS });
         assert!(!c.blocked(), "no file was seen before the connect");
+
+        // A key that finds no engine ends the refusal, so that a new file that looks the same (one inode number, one clock tick) is tried.
+        std::fs::remove_file(&path).unwrap();
+        c.br.refused = Some(ProtoRefusal { sock, until: PROTO_RETRY_MS });
+        let mut ctx = c.new_ctx();
+        c.key(&mut ctx, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(c.br.refused.is_none(), "the engine that refused is gone");
         drop((old, c));
         std::fs::remove_dir_all(&xdg).unwrap();
     }
@@ -3766,6 +3861,7 @@ mod tests {
 
         // (3) settings_apply_async(prev, prev) must NOT wake the writer on failed_slots[4] (`failed_slots[..4]`).
         let qs = c.settings_read();
+        assert_eq!(qs, QuickSettings::from_settings(&sf::parse("")), "the symlink is refused, and nothing was read before it");
         assert!(c.settings_apply_async(qs, qs));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(cleared_count.load(std::sync::atomic::Ordering::Acquire), 1, "failed_slots[4] must not spin quick settings");
@@ -3904,6 +4000,132 @@ mod tests {
         drop(c2);
         drop(c);
         server.join().unwrap();
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    /// A client connected to an engine that has `KeyScheme=0` and `SimplifiedOutput=1`, as the settings file does.
+    fn connected_to_scheme_0(tag: &str) -> (PathBuf, PathBuf, Client, Ctx, std::thread::JoinHandle<()>) {
+        let xdg = temp_xdg(tag);
+        write_conf_xdg(&xdg, &[(ws::VAL_KEY_SCHEME, 0), (ws::VAL_SIMPLIFIED_OUTPUT, 1)]);
+        let sock = xdg.join("engine.sock");
+        let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            send_welcome_cfg(&mut s, proto::BUILD_HASH, ClientConfig { simplified_output: true, ..cfg_for(1, 0, 0) });
+            while let Some(f) = read_sock_frame(&mut s) {
+                let (seq, m) = proto::decode_client(&f).unwrap();
+                if let ClientMsg::Key { .. } = m {
+                    send_sock_msg(&mut s, seq, &ServerMsg::Out(out_for(1, "測")));
+                }
+            }
+        });
+        let mut c = client_with_sock_and_xdg(&sock, PathBuf::from("/nonexistent"), false, &xdg);
+        let mut ctx = c.new_ctx();
+        c.key(&mut ctx, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(c.connected() && c.key_scheme == 0 && c.simplified_output());
+        let conf = xdg.join("bopomola/settings.conf");
+        (xdg, conf, c, ctx, server)
+    }
+
+    /// Lets the next `focus_in` look at the file again.
+    fn file_check_due(c: &mut Client) {
+        c.base = Instant::now() - Duration::from_secs(2);
+        c.last_scheme_check_ms = 0;
+    }
+
+    #[test]
+    fn a_refused_settings_file_changes_nothing_on_focus_in() {
+        for how in ["hard link", "NUL", "deleted"] {
+            let (xdg, conf, mut c, mut ctx, server) = connected_to_scheme_0("refused");
+            match how {
+                "hard link" => std::fs::hard_link(&conf, xdg.join("hard")).unwrap(),
+                "NUL" => std::fs::write(&conf, b"KeyScheme=1\n\0").unwrap(),
+                _ => std::fs::remove_file(&conf).unwrap(),
+            }
+            file_check_due(&mut c);
+            c.focus_in(&mut ctx, b"kate");
+            let got = (c.connected(), c.key_scheme, c.simplified_output());
+            if how == "deleted" {
+                assert_eq!(got, (false, 2, false), "no file: the defaults, as the engine");
+            } else {
+                assert_eq!(got, (true, 0, true), "{how}: what was in use stays");
+            }
+            // Without a connection as well.
+            c.disconnect();
+            file_check_due(&mut c);
+            c.focus_in(&mut ctx, b"kate");
+            assert_eq!((c.key_scheme, c.simplified_output(), c.config.simplified_output), (got.1, got.2, got.2), "{how}");
+            drop(c);
+            server.join().unwrap();
+            std::fs::remove_dir_all(&xdg).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_toggle_over_a_refused_file_goes_back_to_what_was_in_use() {
+        let xdg = temp_xdg("refused-toggle");
+        write_conf_xdg(&xdg, &[(ws::VAL_SIMPLIFIED_OUTPUT, 1)]);
+        let mut c = client_with_xdg(&xdg);
+        let mut ctx = c.new_ctx();
+        std::fs::hard_link(xdg.join("bopomola/settings.conf"), xdg.join("hard")).unwrap();
+        assert!(c.toggle_simplified_output(&mut ctx, 0, b"kate") & SIMPLIFIED != 0, "premise: it was toggled");
+        let by = Instant::now() + Duration::from_secs(5);
+        while !c.simplified_output() && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+            c.update(&mut ctx, 0, b"kate");
+        }
+        assert!(c.simplified_output(), "the write was refused, and the file's refusal is no reason for the default");
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[test]
+    fn the_quick_settings_of_a_refused_file_are_not_the_defaults() {
+        let xdg = temp_xdg("refused-quick");
+        write_conf_xdg(&xdg, &[(ws::VAL_KEY_SCHEME, 0), (ws::VAL_PREDICTION, 0)]);
+        let mut c = client_with_xdg(&xdg);
+        let conf = xdg.join("bopomola/settings.conf");
+        let read = c.settings_read();
+        assert_eq!((read.key_scheme, read.prediction), (0, 0));
+        let hard = xdg.join("hard");
+        std::fs::hard_link(&conf, &hard).unwrap();
+        assert_eq!(c.settings_read(), read);
+        std::fs::remove_file(&hard).unwrap();
+
+        // A change made in the configuration window meanwhile is written: over a file with broken content a new one with that change.
+        std::fs::write(&conf, b"KeyScheme=1\n\0").unwrap();
+        assert_eq!(c.settings_read(), read);
+        assert!(c.settings_apply_async(read, QuickSettings { rerank: 0, ..read }));
+        let by = Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&conf).unwrap_or_default() != b"Rerank=0\n" {
+            assert!(Instant::now() < by, "not written: {:?}", std::fs::read(&conf));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[test]
+    fn settings_apply_writes_nothing_out_of_range_or_through_a_symlink() {
+        let xdg = temp_xdg("apply-hostile");
+        let mut c = client_with_xdg(&xdg);
+        let prev = c.settings_read();
+        let max = QuickSettings { key_scheme: u32::MAX, prediction: u32::MAX, rerank: u32::MAX, candidate_vertical: u32::MAX };
+        assert!(!c.settings_apply_async(prev, max));
+        assert!(!xdg.join("bopomola").exists());
+
+        std::fs::create_dir(xdg.join("bopomola")).unwrap();
+        let target = xdg.join("target");
+        std::fs::write(&target, b"KeyScheme=2\n").unwrap();
+        std::os::unix::fs::symlink(&target, xdg.join("bopomola/settings.conf")).unwrap();
+        assert!(c.settings_apply_async(prev, QuickSettings { key_scheme: 0, ..prev }));
+        let by = Instant::now() + Duration::from_secs(5);
+        while !c.writer.shared.0.lock().unwrap().failed_slots[0] {
+            assert!(Instant::now() < by, "the refused write was not recorded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"KeyScheme=2\n");
+        drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }
 

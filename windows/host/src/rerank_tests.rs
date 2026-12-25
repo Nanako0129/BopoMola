@@ -188,6 +188,20 @@ fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
     check(!engine::chewing_lists(&clamped_pinyin_3), "out-of-range layout clamps to 3 (Pinyin) and never uses Chewing lists");
 }
 
+/// A snapshot has no `commit`: while text a settings call sent waits for an answer that can carry it, none is given.
+#[test]
+fn no_snapshot_is_given_while_text_is_held() {
+    let s = session();
+    let a = owner(7);
+    type_sentence(a);
+    finished(a);
+    probe::hold_text("前");
+    check(engine::poll(a, 0) == not_yours(), "the finished job is not shown yet");
+    let o = type_keys(a, "s");
+    check(o.commit == "前".encode_utf16().collect::<Vec<_>>(), "the next key carries the text");
+    s.end(&[a]);
+}
+
 #[test]
 fn a_snapshot_not_yet_confirmed_goes_when_the_owner_types_on() {
     let s = session();

@@ -50,8 +50,8 @@ engine_fields! {
         lex asset_mode data_dir predidx_error lmidx_error lm profile demote punct punct_custom predict_on cand_vertical candidate_forward ctrl_punct
         space_behavior key_scheme vertical_expand punct_layout sym_menu symbol_menu_override full_width half_punct_mask abbr cand_len_cap scan_gate
         pred_async pred_model pred_catch_ups recur_on pool_recur_on learning learning_read newword subspans eps_global eps_sinit learner store
-        write_failed must_rewrite last_full appended today learn_panic forget_panic tinylm colloquial reading_decode word_boost word_boost_file
-        word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english english_raw_preedit english_overwrite
+        write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial
+        reading_decode word_boost word_boost_file word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english english_raw_preedit english_overwrite
         english_key_order english_reversal_guard ascii auto_on auto_table auto_params fuzzy tone3 digit_table mixed mixed_bonus en_index en_complete
         digit_cache digit_reuse en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
         table_thread full_width_keys;

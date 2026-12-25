@@ -306,7 +306,8 @@ extension SettingsEvent {
         var text: String?
     }
 
-    public func encoded() -> Data {
+    /// The line the input method sends, without the `\n`; `nil` when JSON cannot carry a value of it (a number that is not finite).
+    public func encoded() -> Data? {
         var w = Wire(t: "")
         switch self {
         case .hello(let v, let b): w.t = "hello"; w.proto = v; w.build = b
@@ -320,7 +321,7 @@ extension SettingsEvent {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .secondsSince1970
-        return (try? e.encode(w)) ?? Data()
+        return try? e.encode(w)
     }
 
     /// The settings program's side: the input method of the same build sent it (the handshake checked the build), so a line that

@@ -452,4 +452,52 @@ mod tests {
         let _ = std::fs::remove_dir(&junc);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    fn dacl_of(path: &Path) -> String {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT};
+        use windows::Win32::Security::PSECURITY_DESCRIPTOR;
+        let f = std::fs::File::open(path).expect("open for reading");
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let mut text = windows::core::PWSTR::null();
+        // SAFETY: a live handle opened for reading (READ_CONTROL included); the descriptor and the string are freed below.
+        unsafe {
+            assert!(GetSecurityInfo(HANDLE(f.as_raw_handle()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, Some(&mut sd)).is_ok());
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None).expect("to SDDL");
+            let s = text.to_string().expect("SDDL is ASCII");
+            let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+            s
+        }
+    }
+
+    /// A `host.lock` with a second name or that is a directory, a timing folder that is a file, and names that are no folder name: no lock is
+    /// taken, and the file behind the other name keeps its content and its DACL.
+    #[test]
+    fn acquire_refuses_a_lock_or_folder_that_is_not_plain() {
+        let base = std::env::temp_dir().join(format!("shanjie-host-lock-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for dir in ["Linked", "IsDir"] {
+            std::fs::create_dir_all(base.join(dir)).expect("create timing dir");
+        }
+        let failed = |name: &str| matches!(acquire_in_base(&base, name), LockOutcome::Failed);
+
+        let other = base.join("other-file");
+        std::fs::write(&other, b"precious").expect("write the other file");
+        std::fs::hard_link(&other, base.join("Linked").join(LOCK_FILE_NAME)).expect("hard link");
+        let before = dacl_of(&other);
+        assert!(failed("Linked"), "a hard link");
+        assert_eq!(std::fs::read(&other).unwrap(), b"precious");
+        assert_eq!(dacl_of(&other), before, "the DACL of the other file is as it was");
+
+        std::fs::create_dir(base.join("IsDir").join(LOCK_FILE_NAME)).expect("a directory by the name of the lock");
+        assert!(failed("IsDir"), "a directory");
+        std::fs::write(base.join("IsFile"), b"x").expect("a file by the name of the folder");
+        assert!(failed("IsFile"), "the folder is a file");
+        for name in ["", ".", "..", "a:b", r"a\b", "a/b"] {
+            assert!(failed(name), "{name:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

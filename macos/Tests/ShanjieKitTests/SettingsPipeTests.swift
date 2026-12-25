@@ -17,13 +17,13 @@ final class SettingsPipeTests: XCTestCase {
         opened = []
     }
 
-    private func make(stall: TimeInterval, hello: Bool = true, handshake: TimeInterval = SettingsPipe.handshakeLimit) throws -> Ends {
+    private func make(stall: TimeInterval, hello: Bool = true, handshake: TimeInterval = SettingsPipe.handshakeLimit, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> Ends {
         var a: [Int32] = [-1, -1], b: [Int32] = [-1, -1]
         XCTAssertEqual(Darwin.pipe(&a), 0)
         XCTAssertEqual(Darwin.pipe(&b), 0)
         opened += [a[0], b[1]]
         // getpid() is never signalled: reaped = true below.
-        let p = SettingsPipe(pid: getpid(), toChild: a[1], fromChild: b[0], stallLimit: stall, handshakeLimit: handshake)
+        let p = SettingsPipe(pid: getpid(), toChild: a[1], fromChild: b[0], stallLimit: stall, handshakeLimit: handshake, now: now)
         p.reaped = true
         p.onHello = { v, build in v == SettingsWire.protocolVersion && build == "test" }
         let e = Ends(pipe: p, childIn: a[0], childOut: b[1])
@@ -43,7 +43,8 @@ final class SettingsPipeTests: XCTestCase {
         _ = line.withUnsafeBytes { Darwin.write(e.childOut, $0.baseAddress, $0.count) }
     }
 
-    private func await_(_ x: XCTestExpectation, _ timeout: TimeInterval = 3) {
+    /// Long, because only a failure waits this long; a busy machine must not be one.
+    private func await_(_ x: XCTestExpectation, _ timeout: TimeInterval = 30) {
         wait(for: [x], timeout: timeout)
     }
 
@@ -76,29 +77,36 @@ final class SettingsPipeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(t0), 0.3)
     }
 
+    /// The pipe's clock is the test's: 1 KiB is taken every 0.2 s of it, twelve times, and only the clock counts, not how long a busy machine takes.
     func testAReaderThatKeepsTakingSomethingIsNotGivenUp() throws {
-        let e = try make(stall: 0.3)
-        var closedAt: Date?
-        e.pipe.onClosed = { closedAt = Date() }
+        var time: TimeInterval = 100
+        let e = try make(stall: 0.3, now: { time })
+        var closed = false
+        let gone = expectation(description: "closed after the reader stops")
+        e.pipe.onClosed = { closed = true; gone.fulfill() }
         fill(e.pipe)
-        // Read 1 KiB every 0.1 s for 1.2 s: each read lets a write go out, which restarts the clock.
-        let fd = e.childIn
-        let reading = expectation(description: "reading")
-        DispatchQueue.global().async {
-            var buf = [UInt8](repeating: 0, count: 1024)
-            for _ in 0..<12 {
-                usleep(100_000)
-                _ = read(fd, &buf, buf.count)
-            }
-            reading.fulfill()
+        func waiting() -> Int64 { var st = stat(); _ = fstat(e.childIn, &st); return Int64(st.st_size) }  // the bytes in the pipe
+        func turn(_ s: TimeInterval) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)) }
+        _ = fcntl(e.childIn, F_SETFL, fcntl(e.childIn, F_GETFL) | O_NONBLOCK)  // an empty pipe is a failure here, not a wait
+        var buf = [UInt8](repeating: 0, count: 1024)
+        for step in 1...12 {
+            time += 0.2
+            guard read(e.childIn, &buf, buf.count) == 1024 else { return XCTFail("step \(step): premise: the pipe is full") }
+            let left = waiting()
+            let end = Date(timeIntervalSinceNow: 30)
+            while waiting() <= left, !closed, Date() < end { turn(0.01) }  // the room is written to, which restarts the clock
+            XCTAssertGreaterThan(waiting(), left, "step \(step): nothing was written")
+            turn(0.1)  // two ticks of the stall timer
+            XCTAssertFalse(closed, "step \(step): given up while the reader was still taking bytes")
         }
-        await_(reading)
-        XCTAssertNil(closedAt, "given up while the reader was still taking bytes")
         XCTAssertTrue(e.pipe.isOpen)
-        // Then it stops reading: given up.
-        let closed = expectation(description: "closed after the reader stops")
-        e.pipe.onClosed = { closed.fulfill() }
-        await_(closed)
+        // Then it stops reading: open just below the limit, given up at it.
+        time += 0.29
+        turn(0.1)
+        XCTAssertFalse(closed, "below the limit")
+        time += 0.02
+        await_(gone)
+        XCTAssertFalse(e.pipe.isOpen)
     }
 
     func testNothingButAMatchingHelloComesFirst() throws {
@@ -209,12 +217,12 @@ final class SettingsPipeTests: XCTestCase {
 
     /// The diagnostics preview always fits the settings program's line cap (security review F5): the header and the newest
     /// entries stay.
-    func testTheDiagnosticsPreviewFitsTheLineCap() {
+    func testTheDiagnosticsPreviewFitsTheLineCap() throws {
         let header = "shanjie 1.3.0 macOS 26.0.0 exported 2026-12-17T00:00:00Z"
         let entries = (0..<1000).map { "-\($0).000 deactivate " + String(repeating: "a", count: 255) + " notowner en" }
         let text = ([header] + entries).joined(separator: "\n") + "\n"
         let fitted = SettingsHost.fitted(text, id: 1 << 53)
-        XCTAssertLessThanOrEqual(SettingsEvent.diagPreview(id: 1 << 53, text: fitted).encoded().count + 1, SettingsWire.maxLineToSettings)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(SettingsEvent.diagPreview(id: 1 << 53, text: fitted).encoded()).count + 1, SettingsWire.maxLineToSettings)
         XCTAssertTrue(fitted.hasPrefix(header + "\n"))
         XCTAssertTrue(fitted.hasSuffix(entries.last! + "\n"))
         XCTAssertGreaterThan(fitted.utf8.count, SettingsWire.maxLineToSettings / 2, "far more was dropped than needed")
@@ -231,5 +239,146 @@ final class SettingsPipeTests: XCTestCase {
             .set(.glassTint(19.0 / 20)), .checkNow, .set(.bool(.english, false)),
             .set(.fuzzy(bit: 1, on: true)), .set(.fuzzy(bit: 2, on: true)), .checkNow,
         ] as [SettingsCommand]).map { $0.encoded() })
+    }
+
+    private func write(_ e: Ends, bytes: Data) {
+        _ = bytes.withUnsafeBytes { Darwin.write(e.childOut, $0.baseAddress, $0.count) }
+    }
+
+    /// Closes one of the test's ends now (not again in `tearDown`).
+    private func hangUp(_ fd: Int32) {
+        opened.removeAll { $0 == fd }
+        Darwin.close(fd)
+    }
+
+    /// The lines waiting on the child's end, read without blocking until `last` arrived.
+    private func received(_ e: Ends, until last: SettingsEvent) throws -> [Data] {
+        _ = fcntl(e.childIn, F_SETFL, O_NONBLOCK)
+        let tail = try XCTUnwrap(last.encoded()) + Data([0x0A])
+        var got = Data(), buf = [UInt8](repeating: 0, count: 64 * 1024)
+        XCTAssertTrue(spin(timeout: 5) {
+            while case let n = read(e.childIn, &buf, buf.count), n > 0 { got += buf[0..<n] }
+            return got.suffix(tail.count) == tail
+        }, "the last event never arrived")
+        return got.split(separator: 0x0A, omittingEmptySubsequences: false).dropLast().map { Data($0) }
+    }
+
+    private func counters(_ p: SettingsPipe) -> () -> (commands: Int, closed: Int) {
+        var commands = 0, closed = 0
+        p.onCommands = { commands += $0.count }
+        p.onClosed = { closed += 1 }
+        return { (commands, closed) }
+    }
+
+    func testABadLineDropsTheGoodOnesOfTheSameRead() throws {
+        let e = try make(stall: 5)
+        let count = counters(e.pipe)
+        write(e, bytes: Data("{\"t\":\"checkNow\"}\n{\"t\":\"sudo\"}\n{\"t\":\"refreshExternal\"}\n".utf8))
+        XCTAssertTrue(spin(timeout: 3) { !e.pipe.isOpen })
+        _ = spin(timeout: 0.05)
+        XCTAssertEqual(count().commands, 0)
+        XCTAssertEqual(count().closed, 1)
+        XCTAssertTrue(e.pipe.rejected)
+    }
+
+    func testASecondHelloClosesTheConnection() throws {
+        let e = try make(stall: 5)
+        let count = counters(e.pipe)
+        let lines: [SettingsCommand] = [.checkNow, .hello(protocolVersion: SettingsWire.protocolVersion, build: "test"), .checkNow]
+        write(e, bytes: lines.reduce(into: Data()) { $0 += $1.encoded() + Data([0x0A]) })
+        XCTAssertTrue(spin(timeout: 3) { !e.pipe.isOpen })
+        XCTAssertEqual(count().commands, 0)
+        XCTAssertFalse(e.pipe.rejected, "it decoded")
+    }
+
+    func testAnOverlongLineIsRefusedBeforeItsNewline() throws {
+        let e = try make(stall: 5)
+        write(e, bytes: Data(repeating: 0x61, count: SettingsWire.maxLineToInputMethod))
+        _ = spin(timeout: 0.1)
+        XCTAssertTrue(e.pipe.isOpen, "a line at the cap may still end")
+        write(e, bytes: Data([0x61]))
+        XCTAssertTrue(spin(timeout: 3) { !e.pipe.isOpen })
+        XCTAssertTrue(e.pipe.rejected)
+    }
+
+    func testACommandInSingleBytesAppliesOnceAndHalfOfOneNever() throws {
+        let line = SettingsCommand.checkNow.encoded() + Data([0x0A])
+        let whole = try make(stall: 5)
+        let wholeCount = counters(whole.pipe)
+        for b in line {
+            write(whole, bytes: Data([b]))
+            _ = spin(timeout: 0.005)
+        }
+        XCTAssertTrue(spin(timeout: 3) { wholeCount().commands > 0 })
+        XCTAssertEqual(wholeCount().commands, 1)
+        XCTAssertTrue(whole.pipe.isOpen)
+
+        let half = try make(stall: 5)
+        let halfCount = counters(half.pipe)
+        write(half, bytes: line.prefix(line.count - 1))  // everything but the newline
+        hangUp(half.childOut)
+        XCTAssertTrue(spin(timeout: 3) { !half.pipe.isOpen })
+        XCTAssertEqual(halfCount().commands, 0)
+        XCTAssertFalse(half.pipe.rejected)
+    }
+
+    /// A write to a child that is gone gives EPIPE, not a signal that would end the input method (here the test process).
+    func testSendingToAGoneChildClosesOnce() throws {
+        let e = try make(stall: 5)
+        let count = counters(e.pipe)
+        hangUp(e.childIn)
+        e.pipe.send(.close)
+        XCTAssertFalse(e.pipe.isOpen)
+        e.pipe.send(.snapshot(SettingsSnapshot()))
+        e.pipe.send(.close)
+        _ = spin(timeout: 0.05)
+        XCTAssertEqual(count().closed, 1)
+    }
+
+    /// Nobody reads and the pipe is full: the queue's length closes the connection at once, long before the stall limit; snapshots replace
+    /// each other and never count.
+    func testAFullQueueClosesAtOnceButSnapshotsNeverDo() throws {
+        let e = try make(stall: 60)
+        let text = String(repeating: "x", count: 100_000)
+        e.pipe.send(.diagPreview(id: 1, text: text))  // more than the pipe holds: its rest waits outside the queue
+        for _ in 0..<SettingsPipe.maxQueued { e.pipe.send(.status(SettingsStatus())) }
+        XCTAssertTrue(e.pipe.isOpen, "a full queue is not over it")
+        e.pipe.send(.status(SettingsStatus()))
+        XCTAssertFalse(e.pipe.isOpen)
+
+        let s = try make(stall: 60)
+        s.pipe.send(.diagPreview(id: 1, text: text))
+        for _ in 0..<1_000 { s.pipe.send(.snapshot(SettingsSnapshot())) }
+        XCTAssertTrue(s.pipe.isOpen)
+        s.pipe.close()
+    }
+
+    /// The settings program ends on a line that is empty or over the cap: such an event is left out and the connection stays.
+    func testAnEventThatDoesNotFitTheLineIsLeftOut() throws {
+        let e = try make(stall: 5)
+        var long = SettingsSnapshot()
+        long.appProfiles = (0..<5_000).map { AppProfileRow(bundle: String(format: "com.example.app%05d", $0), chat: true) }
+        var longUpdate = UpdatesState()
+        longUpdate.available = String(repeating: "9", count: 200_000)
+        var noNumber = UpdatesState()
+        noNumber.lastCheck = Date(timeIntervalSinceReferenceDate: .nan)
+        let good = SettingsEvent.status(SettingsStatus())
+        for event in [.snapshot(long), .updates(longUpdate), .updates(noNumber), good, .close] as [SettingsEvent] {
+            e.pipe.send(event)
+        }
+        let lines = try received(e, until: .close)
+        XCTAssertTrue(lines.allSatisfy { !$0.isEmpty && $0.count <= SettingsWire.maxLineToSettings }, "line lengths \(lines.map(\.count))")
+        XCTAssertEqual(lines.compactMap { try? SettingsEvent.decode($0) }, [good, .close])
+        XCTAssertTrue(e.pipe.isOpen)
+    }
+
+    /// A line of exactly the cap still goes out.
+    func testAnEventOfExactlyTheCapIsSent() throws {
+        let e = try make(stall: 5)
+        let room = SettingsWire.maxLineToSettings - (try XCTUnwrap(SettingsEvent.diagPreview(id: 1, text: "").encoded())).count
+        for extra in [0, 1] { e.pipe.send(.diagPreview(id: 1, text: String(repeating: "x", count: room + extra))) }
+        e.pipe.send(.close)
+        XCTAssertEqual(try received(e, until: .close).map(\.count).first, SettingsWire.maxLineToSettings)
+        XCTAssertTrue(e.pipe.isOpen)
     }
 }
