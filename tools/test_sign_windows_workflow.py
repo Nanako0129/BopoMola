@@ -356,6 +356,70 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             {"group": "sign-windows-release", "cancel-in-progress": False, "queue": "max"},
         )
 
+    def assert_pinned_microsoft_jdk_step(self, step: dict, context: str) -> None:
+        self.assertTrue(
+            step_is_active_gate(step),
+            f"{context}: setup-java step must be an unconditional active gate",
+        )
+        self.assertEqual(
+            step.get("uses"),
+            PINNED_SETUP_JAVA,
+            f"{context}: setup-java must pin {PINNED_SETUP_JAVA}",
+        )
+        with_cfg = step.get("with")
+        self.assertIsInstance(
+            with_cfg,
+            dict,
+            f"{context}: setup-java step must define a 'with' mapping",
+        )
+        self.assertEqual(
+            with_cfg.get("distribution"),
+            "microsoft",
+            f"{context}: distribution must be 'microsoft'",
+        )
+        self.assertEqual(
+            str(with_cfg.get("java-version")),
+            "21.0.7",
+            f"{context}: java-version must be '21.0.7'",
+        )
+        self.assertIs(
+            with_cfg.get("verify-signature"),
+            True,
+            f"{context}: verify-signature must be YAML boolean True",
+        )
+        lower_keys = {str(k).lower() for k in with_cfg}
+        self.assertNotIn(
+            "verify-signature-public-key",
+            with_cfg,
+            f"{context}: verify-signature-public-key override is forbidden",
+        )
+        self.assertNotIn(
+            "verify-signature-public-key",
+            lower_keys,
+            f"{context}: verify-signature-public-key override is forbidden (case-insensitive)",
+        )
+        self.assertNotIn(
+            "jdkFile",
+            with_cfg,
+            f"{context}: jdkFile override is forbidden",
+        )
+        self.assertNotIn(
+            "jdkfile",
+            lower_keys,
+            f"{context}: jdkFile override is forbidden (case-insensitive)",
+        )
+        cache_jdk = with_cfg.get("cache-jdk")
+        self.assertTrue(
+            cache_jdk is None or cache_jdk is False,
+            f"{context}: cache-jdk must be None or False, got {cache_jdk!r}",
+        )
+        for key, val in with_cfg.items():
+            if str(key).lower() == "cache-jdk":
+                self.assertTrue(
+                    val is None or val is False,
+                    f"{context}: {key} must be None or False, got {val!r}",
+                )
+
     # ---- SEC-08: Isolated build-jsign, pinned actions, concrete SHA-256 parity ----
     def test_sec08_build_jsign_pinning_and_sha256_parity(self) -> None:
         bj = self.release["jobs"]["build-jsign"]
@@ -388,10 +452,13 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIs(checkout_step["with"]["submodules"], False)
         self.assertIs(checkout_step["with"]["persist-credentials"], False)
 
+        bj_java = [
+            s for s in bj["steps"] if str(s.get("uses", "")).startswith("actions/setup-java")
+        ]
+        self.assertEqual(len(bj_java), 1)
         java_step = bj["steps"][1]
-        self.assertEqual(java_step["uses"], PINNED_SETUP_JAVA)
-        self.assertEqual(java_step["with"]["distribution"], "temurin")
-        self.assertEqual(str(java_step["with"]["java-version"]), "21.0.7")
+        self.assertIs(java_step, bj_java[0])
+        self.assert_pinned_microsoft_jdk_step(java_step, "release.yml build-jsign")
 
         build_step = bj["steps"][2]
         self.assertEqual(build_step["env"]["JSIGN_EXPECTED_COMMIT"], EXPECTED_JSIGN_COMMIT)
@@ -405,12 +472,13 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertEqual(upload_step["uses"], PINNED_UPLOAD)
         self.assertEqual(upload_step["with"]["name"], "jsign-jar")
 
-        # Verify sign-windows pins identical JDK 21.0.7 and identical hardcoded JSIGN_EXPECTED_SHA256.
+        # Verify sign-windows pins identical Microsoft JDK 21.0.7 and identical hardcoded JSIGN_EXPECTED_SHA256.
         sw_steps = self.release["jobs"]["sign-windows"]["steps"]
-        sw_java = [s for s in sw_steps if s.get("uses") == PINNED_SETUP_JAVA]
+        sw_java = [
+            s for s in sw_steps if str(s.get("uses", "")).startswith("actions/setup-java")
+        ]
         self.assertEqual(len(sw_java), 1)
-        self.assertEqual(sw_java[0]["with"]["distribution"], "temurin")
-        self.assertEqual(str(sw_java[0]["with"]["java-version"]), "21.0.7")
+        self.assert_pinned_microsoft_jdk_step(sw_java[0], "release.yml sign-windows")
 
         sw_verify_jar = [
             s for s in sw_steps if "JSIGN_EXPECTED_SHA256" in (s.get("env") or {})
@@ -421,6 +489,164 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             EXPECTED_JSIGN_SHA256,
         )
         self.assertRegex(EXPECTED_JSIGN_SHA256, r"^[0-9a-f]{64}$")
+
+    def test_sec08_setup_java_validator_rejects_unsafe_configs(self) -> None:
+        base_with = {
+            "distribution": "microsoft",
+            "java-version": "21.0.7",
+            "verify-signature": True,
+        }
+        valid_cases = (
+            ("minimal-valid", {"uses": PINNED_SETUP_JAVA, "with": dict(base_with)}),
+            (
+                "cache-jdk-false",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": False}},
+            ),
+            (
+                "cache-jdk-none",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": None}},
+            ),
+        )
+        for label, step in valid_cases:
+            with self.subTest(valid=label):
+                self.assert_pinned_microsoft_jdk_step(step, label)
+
+        invalid_cases = (
+            (
+                "unpinned-action",
+                {"uses": "actions/setup-java@v6", "with": dict(base_with)},
+            ),
+            (
+                "wrong-distribution",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "distribution": "zulu"},
+                },
+            ),
+            (
+                "wrong-java-version",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "java-version": "21"},
+                },
+            ),
+            (
+                "missing-java-version",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {"distribution": "microsoft", "verify-signature": True},
+                },
+            ),
+            (
+                "missing-verify-signature",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {"distribution": "microsoft", "java-version": "21.0.7"},
+                },
+            ),
+            (
+                "verify-signature-false",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "verify-signature": False},
+                },
+            ),
+            (
+                "verify-signature-string-true",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "verify-signature": "true"},
+                },
+            ),
+            (
+                "injected-verify-signature-public-key",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {
+                        **base_with,
+                        "verify-signature-public-key": "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+                    },
+                },
+            ),
+            (
+                "injected-verify-signature-public-key-case",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "Verify-Signature-Public-Key": "custom-key"},
+                },
+            ),
+            (
+                "injected-jdkFile",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "jdkFile": "/tmp/jdk.tar.gz"},
+                },
+            ),
+            (
+                "injected-jdkfile-case",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "jdkfile": "/tmp/jdk.tar.gz"},
+                },
+            ),
+            (
+                "cache-jdk-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": True}},
+            ),
+            (
+                "cache-jdk-string-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": "true"}},
+            ),
+            (
+                "cache-jdk-string-false",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": "false"}},
+            ),
+            (
+                "cache-jdk-case-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "Cache-Jdk": True}},
+            ),
+            (
+                "step-if-false",
+                {"uses": PINNED_SETUP_JAVA, "if": False, "with": dict(base_with)},
+            ),
+            (
+                "step-if-expr-false",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "if": "${{ false }}",
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-if-conditional",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "if": "runner.os == 'Windows'",
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-continue-on-error-true",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "continue-on-error": True,
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-continue-on-error-expr",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "continue-on-error": "${{ true }}",
+                    "with": dict(base_with),
+                },
+            ),
+            ("missing-with", {"uses": PINNED_SETUP_JAVA}),
+        )
+        for label, step in invalid_cases:
+            with self.subTest(invalid=label):
+                with self.assertRaises(AssertionError, msg=f"{label} must be rejected"):
+                    self.assert_pinned_microsoft_jdk_step(step, label)
 
     # ---- SEC-09: Option A1 parameterization & strict validation ----
     def test_sec09_option_a1_parameterization(self) -> None:
@@ -795,26 +1021,29 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIn("$finalSignVerify.ToArray()", verify_lines[1])
         self.assertIn("-ProgramName $env:SHANJIE_PRODUCT_NAME", verify_lines[1])
 
-        # ci.yml windows job must install pinned Temurin JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
+        # ci.yml windows job must install pinned Microsoft JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
         win_steps = self.ci["jobs"]["windows"]["steps"]
         java_indices = [
             idx
             for idx, s in enumerate(win_steps)
-            if s.get("uses") == PINNED_SETUP_JAVA
-            and (s.get("with") or {}).get("distribution") == "temurin"
-            and str((s.get("with") or {}).get("java-version")) == "21.0.7"
+            if str(s.get("uses", "")).startswith("actions/setup-java")
         ]
         test_indices = [
             idx
             for idx, s in enumerate(win_steps)
             if "scripts/windows/test-sign-windows.ps1" in str(s.get("run", ""))
         ]
-        self.assertEqual(len(java_indices), 1, "ci.yml windows job must pin Temurin JDK 21.0.7 once")
+        self.assertEqual(len(java_indices), 1, "ci.yml windows job must pin Microsoft JDK 21.0.7 once")
+        self.assert_pinned_microsoft_jdk_step(win_steps[java_indices[0]], "ci.yml windows")
         self.assertEqual(len(test_indices), 1, "ci.yml windows job must run test-sign-windows.ps1 once")
+        self.assertTrue(
+            step_is_active_gate(win_steps[test_indices[0]]),
+            "ci.yml windows job test-sign-windows.ps1 step must be an unconditional active gate",
+        )
         self.assertLess(
             java_indices[0],
             test_indices[0],
-            "ci.yml windows job must setup Temurin JDK 21.0.7 before running test-sign-windows.ps1",
+            "ci.yml windows job must setup Microsoft JDK 21.0.7 before running test-sign-windows.ps1",
         )
 
         # Static security invariants in scripts/windows/sign-windows.ps1.
