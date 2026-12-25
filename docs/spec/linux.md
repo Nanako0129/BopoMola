@@ -244,7 +244,7 @@
 
 - 學習檔的基底在 `~/.local/share` 底下時，`~/.local` 或 `~/.local/share` 是符號連結（例如 dotfile 工具建的）就不寫學習檔：路徑逐層以 `O_NOFOLLOW` 開，遇到連結判為不安全，學習只留在記憶體，stderr 印一行固定的英文說明。設 `XDG_DATA_HOME` 指到實際資料夾可避開。
 - fcitx5 入口的單按 Shift 只認右 Shift。
-- 游標旁的印章提示、Tab 展開的候選網格、候選窗內的設定鈕在 IBus 原生面板沒有對應：中英提示用頂列的 `InputMode`，預測列的第一格用 `⇥` label，展開網格是一長串清單，標籤在選取所在的那 9 格。
+- 游標旁的印章提示、Tab 展開的候選網格、候選窗內的設定鈕在 IBus 原生面板沒有對應：中英提示用頂列的 `InputMode`，預測列的第一格用 `⇥` label，展開網格是一長串清單，標籤在選取所在的那 9 格。KDE Plasma 自己的 IBus 面板一律畫 1–9、0，不看送去的標籤（讀它的原始碼，沒有實測），所以那裡看不到選字鍵的字母，按了仍然有效。
 - fcitx5 入口：同一帳號的各工作階段共用 `XDG_RUNTIME_DIR`（logind 每個帳號一個），所以共用一支 `--socket` 引擎與一把學習鎖。沙盒 App 預設看不到這個 socket（pathname socket 不在它的沙盒裡）；使用者自己給了 `--filesystem=xdg-run/bopomola` 或更寬的權限時，連線仍會被 §7.3 的沙盒檢查關掉。同一帳號、已能在沙盒外執行程式的程式不在防護範圍內。`program()` 是 App 自報的，只用來選語體與多擋密碼管理器。`PendingKey` 期間回覆還沒到時的下一鍵會被吃掉（不像 Windows 先等最多 500 ms），所以引擎卡住時可能少幾個鍵。前文一律不送。GNOME＋fcitx5 不支援。
 - 沒有程式名閘門：隱私只靠 App 送來的 purpose 與 hints，看不出 App 是不是密碼管理器。GNOME Wayland 與 Qt App 本來就沒有程式名；GNOME on Xorg 的 GTK App 有，閘門在 LINUX-C2S2。同樣地，`CjkSpacing` 在 Linux 不讀前文（純記憶體 `LastCharKind`，滑鼠移游標後不感知先前文字）；IBus 入口只能依 `ContentType` 排除終端機（`PURPOSE_TERMINAL`）與隱私欄位，無法辨識程式碼編輯器；fcitx5 入口的編輯器／終端機排除依賴 App 自報的 `program()`。
 - 各 App 送的 `ContentType`（探針 P3，GNOME 46 Wayland）：GTK4 `GtkPasswordEntry`、Firefox 與 Chromium 的密碼欄送 `PASSWORD`＋`PRIVATE`（直通）；`ContentType` 都在第一個按鍵之前到。Firefox 的一般文字區取得焦點時會短暫送 `PASSWORD`＋`PRIVATE` → `PASSWORD` → 一般，那時沒有組字，不影響。偵測不到的：GTK3 的隱藏輸入欄（`visibility=FALSE`）沒設 input purpose 時不送 `ContentType`，按鍵照樣進引擎、學習可能寫入；Firefox 無痕視窗不帶 `PRIVATE`，照一般欄位學習。Qt 的密碼欄不送 `ContentType`，但 Qt 本身不把它的按鍵交給輸入法。X11（GNOME on Xorg）：GTK3 的隱藏輸入欄與 Chromium 的密碼欄完全不把按鍵交給輸入法；X11 從不送 `PRIVATE`。

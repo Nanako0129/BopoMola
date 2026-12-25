@@ -235,10 +235,13 @@ fn every_answer_is_one_the_client_takes() {
     let host = session();
     let first = env("STATE_FUZZ_SEED", 1);
     let (mut windows, mut commits, mut english, mut snaps, mut long) = (0, 0, 0, 0, 0);
+    let (mut letters, mut old_client, mut other_layout) = (0u32, 0u32, 0u32);
     for seed in first..first + env("STATE_FUZZ_EPISODES", 16) {
         let mut r = Rng(seed);
         let ver = r.of(&[WireVer::V20, WireVer::V20, WireVer::V20, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
-        let mut t = Trail { seed, settings: any_settings(&mut r), steps: Vec::new() };
+        // On at the start, or the few episodes would hardly meet it with every kind of layout and client. `change` turns it off now and then.
+        let settings = Settings { selection_keys: 1, ..any_settings(&mut r) };
+        let mut t = Trail { seed, settings, steps: Vec::new() };
         host.use_settings(&t.settings);
         let (me, other) = (owner(2 * seed), owner(2 * seed + 1));
         let (mut acked, mut wide) = (0, false);
@@ -312,6 +315,10 @@ fn every_answer_is_one_the_client_takes() {
                 t.need(!o.core_error, "the core does not fail", Some(&o));
                 t.takes(ver, &o);
                 windows += u32::from(o.candidate_selected >= 0);
+                let on = t.settings.selection_keys == 1 && o.candidate_selected >= 0;
+                letters += u32::from(o.candidate_keys == 1);
+                old_client += u32::from(on && ver.is_old() && t.settings.layout < 2);
+                other_layout += u32::from(on && !ver.is_old() && t.settings.layout >= 2);
                 commits += u32::from(!o.commit.is_empty());
                 english += u32::from(o.english_run_utf16_len > 0);
             }
@@ -321,9 +328,11 @@ fn every_answer_is_one_the_client_takes() {
         }
         engine::release(me);
     }
+    eprintln!("windows picked by letters {letters}; by digits with the setting on: old client {old_client}, other layout {other_layout}");
     eprintln!("windows {windows} commits {commits} english {english} snapshots {snaps} long sentences {long}");
     if first == 1 {
         check(windows > 500 && commits > 50 && english > 100 && snaps >= 3 && long >= 8, "the walk saw windows, sent text, English runs, snapshots and long sentences");
+        check(letters > 10 && old_client > 3 && other_layout > 100, "the walk saw windows the letters pick in, and those where they do not with the setting on");
     }
 }
 
