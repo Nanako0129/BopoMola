@@ -2,6 +2,12 @@
   "schema_version": 1,
   "repository": "Nanako0129/BopoMola",
   "workflow": ".github/workflows/linux-packages.yml",
+  "other_workflows": {
+    ".github/workflows/ci.yml": [
+      "linux-fcitx5-old",
+      "linux-settings-old"
+    ]
+  },
   "runner_var": "LINUX_DOCKER_TRUSTED_RUNNER",
   "fallback_runs_on": "ubuntu-24.04",
   "allowed_events": [
@@ -255,6 +261,50 @@
       "memory_mb": 6144,
       "work_quota_mb": 16384,
       "timeout_s": 3000
+    },
+    {
+      "job_name": "linux-fcitx5-old (ubuntu-22.04)",
+      "github_job_id": "linux-fcitx5-old",
+      "label_slug": "linux-fcitx5-old-ubuntu-22.04",
+      "matrix_shard": "ubuntu-22.04",
+      "distro_template": "ubuntu-22.04",
+      "cpus": 4,
+      "memory_mb": 4096,
+      "work_quota_mb": 16384,
+      "timeout_s": 1380
+    },
+    {
+      "job_name": "linux-fcitx5-old (debian-12)",
+      "github_job_id": "linux-fcitx5-old",
+      "label_slug": "linux-fcitx5-old-debian-12",
+      "matrix_shard": "debian-12",
+      "distro_template": "debian-12",
+      "cpus": 4,
+      "memory_mb": 4096,
+      "work_quota_mb": 16384,
+      "timeout_s": 1380
+    },
+    {
+      "job_name": "linux-settings-old (ubuntu-22.04)",
+      "github_job_id": "linux-settings-old",
+      "label_slug": "linux-settings-old-ubuntu-22.04",
+      "matrix_shard": "ubuntu-22.04",
+      "distro_template": "ubuntu-22.04",
+      "cpus": 4,
+      "memory_mb": 4096,
+      "work_quota_mb": 16384,
+      "timeout_s": 1980
+    },
+    {
+      "job_name": "linux-settings-old (debian-12)",
+      "github_job_id": "linux-settings-old",
+      "label_slug": "linux-settings-old-debian-12",
+      "matrix_shard": "debian-12",
+      "distro_template": "debian-12",
+      "cpus": 4,
+      "memory_mb": 4096,
+      "work_quota_mb": 16384,
+      "timeout_s": 1980
     }
   ]
 }
