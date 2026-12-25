@@ -1,0 +1,1078 @@
+//! Marking a part of the composition with Shift and adding it to the words of the user (docs/spec/keys-and-composition.md §4.1.7,
+//! core/src/engine/marking.rs). Invented words. The tests with the real data need data/lm.
+
+use core::engine::*;
+use core::lm::{CappedLexicon, Lm};
+use core::user_store::{FILE, TMP};
+use core::user_words::{HEADER, MAX_WORDS};
+use core::Lexicon;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+const DAY: i64 = 20_000;
+const LEARNING: &str = core::learn_store::FILE;
+/// Each character is one a syllable; 喜歡 and 月薪 are words.
+const LEX: &str = "ㄊㄚ 他 -2.0\nㄏㄣˇ 很 -2.0\nㄒㄧˇ 喜 -3.0\nㄒㄧˇ 洗 -3.1\nㄏㄨㄢ 歡 -3.0\nㄒㄧˇ-ㄏㄨㄢ 喜歡 -2.5\nㄋㄧˇ 你 -2.0\nㄩㄝˋ 月 -4.0\nㄩㄝˋ 閱 -4.5\nㄒㄧㄣ 心 -4.0\nㄒㄧㄣ 薪 -4.5\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.28\n";
+const TEXT: &str = "ㄊㄚ ㄏㄣˇ ㄒㄧˇ ㄏㄨㄢ";
+const SHOWN: &str = "他很喜歡";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+fn dir() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("shanjie-user-marking-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+/// A model that knows no word: the lexicon's scores decide.
+fn no_model() -> Arc<Lm> {
+    static M: OnceLock<Arc<Lm>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        Arc::new(Lm::parse(&b).unwrap())
+    })
+    .clone()
+}
+fn open(e: &mut Engine, d: &Path) {
+    e.set_today(Some(DAY));
+    e.set_learning(true);
+    e.learning_open(d).unwrap();
+    assert_eq!(e.user_words_open(d), None);
+}
+fn tiny_in(layout: Layout, d: &Path) -> Engine {
+    let lex = Arc::new(Lexicon::parse(LEX).unwrap());
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, layout);
+    e.set_lm(no_model(), capped);
+    e.set_prediction(false).unwrap();
+    open(&mut e, d);
+    e
+}
+/// The small lexicon, marking on.
+fn tiny(d: &Path) -> Engine {
+    let mut e = tiny_in(Layout::Standard, d);
+    assert!(!e.set_user_word_marking(true).user_word_marking);
+    e
+}
+/// As in the App, with the correction; `d` for what is learned and added.
+fn real(layout: Layout, d: &Path) -> Engine {
+    let data = root().join("data");
+    let mut e = Engine::new(&data.join("lexicon"), layout).unwrap();
+    e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
+    e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+    e.set_rerank(true).unwrap();
+    open(&mut e, d);
+    e
+}
+
+fn k(kind: KeyKind) -> Key {
+    Key::new(kind)
+}
+fn shift(kind: KeyKind) -> Key {
+    Key { kind, ch: '\0', modifiers: MOD_SHIFT }
+}
+use KeyKind::{Backspace, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Space, Tab, Up};
+fn keys_of(layout: Layout, reading: &str) -> Vec<Key> {
+    let mut v = Vec::new();
+    for syl in reading.split(' ').filter(|s| !s.is_empty()) {
+        let mut toned = false;
+        for c in syl.chars() {
+            v.push(Key::ch(layout.key_of_tone(c).inspect(|_| toned = true).or_else(|| layout.key_of_symbol(c)).unwrap(), 0));
+        }
+        if !toned {
+            v.push(k(Space));
+        }
+    }
+    v
+}
+fn press(e: &mut Engine, keys: &[Key]) -> Output {
+    keys.iter().map(|&key| e.key(key).unwrap()).last().unwrap()
+}
+fn typed(e: &mut Engine, before: &str, reading: &str) -> Output {
+    e.reset(ResetMode::Discard);
+    e.set_left_context(before);
+    press(e, &keys_of(Layout::Standard, reading))
+}
+/// `n` characters marked, back from the cursor.
+fn mark(e: &mut Engine, n: usize) -> Output {
+    press(e, &vec![shift(Left); n])
+}
+/// What is marked, None when nothing is.
+fn marked(o: &Output) -> Option<String> {
+    let (s, n) = (o.active_span_utf16_start as usize, o.active_span_utf16_len as usize);
+    o.user_word_marking.then(|| String::from_utf16(&o.preedit.encode_utf16().skip(s).take(n).collect::<Vec<_>>()).unwrap())
+}
+fn list(e: &Engine) -> Vec<(String, String)> {
+    e.user_words_page(0, 256).items.into_iter().map(|w| (w.reading.clone(), w.word.clone())).collect()
+}
+fn pair(reading: &str, word: &str) -> (String, String) {
+    (reading.to_string(), word.to_string())
+}
+/// `word` picked in the window for the span that ends at the cursor, which goes back to the end.
+fn pick(e: &mut Engine, word: &str) -> Option<Output> {
+    let mut o = e.key(k(Space)).unwrap();
+    for _ in 0..o.total {
+        if o.candidates[o.selected.unwrap()] == word {
+            e.key(k(Enter)).unwrap();
+            return Some(e.key(k(End)).unwrap());
+        }
+        o = e.key(k(Right)).unwrap();
+    }
+    e.key(k(Esc)).unwrap();
+    None
+}
+
+// ---- the mark ----
+
+/// One character at a time, past where it began, to the ends; the text and the cursor are what they are without marking.
+#[test]
+fn shift_and_the_arrows_move_the_mark() {
+    for layout in [Layout::Standard, Layout::Eten] {
+        for scheme in 0..3 {
+            let (mut e, mut off) = (tiny_in(layout, &dir()), tiny_in(layout, &dir()));
+            e.set_user_word_marking(true);
+            for e in [&mut e, &mut off] {
+                e.set_key_scheme(scheme).unwrap();
+                press(e, &keys_of(layout, TEXT));
+            }
+            for (key, want, cursor) in [
+                (shift(Right), None, 4),
+                (shift(Left), Some("歡"), 3),
+                (shift(Left), Some("喜歡"), 2),
+                (shift(Left), Some("很喜歡"), 1),
+                (shift(Left), Some(SHOWN), 0),
+                (shift(Left), Some(SHOWN), 0),
+                (shift(Right), Some("很喜歡"), 1),
+                (shift(End), None, 4),
+                (shift(Home), Some(SHOWN), 0),
+                (shift(End), None, 4),
+                (k(Left), None, 3),
+                (k(Left), None, 2),
+                (shift(Left), Some("很"), 1),
+                (shift(Right), None, 2),
+                (shift(Right), Some("喜"), 3),
+                (shift(End), Some("喜歡"), 4),
+                (shift(Home), Some("他很"), 0),
+                (k(Right), None, 1),
+                (shift(End), Some("很喜歡"), 4),
+                (k(Left), None, 3),
+                (shift(Left), Some("喜"), 2),
+                (k(End), None, 4),
+                (k(Home), None, 0),
+                (shift(Left), None, 0),
+                (shift(Home), None, 0),
+            ] {
+                let (mut o, plain) = (e.key(key).unwrap(), off.key(key).unwrap());
+                assert_eq!((marked(&o).as_deref(), o.cursor_utf16, o.preedit.as_str()), (want, cursor, SHOWN), "scheme {scheme}");
+                if want.is_some() {
+                    (o.user_word_marking, o.active_span_utf16_start, o.active_span_utf16_len) = (false, plain.active_span_utf16_start, plain.active_span_utf16_len);
+                }
+                assert!(o == plain, "scheme {scheme}: only the mark differs");
+            }
+        }
+    }
+}
+
+/// With something open or unfinished the arrows do what they did, and afterwards nothing is marked.
+#[test]
+fn nothing_is_marked_while_something_is_open() {
+    let syl = |e: &mut Engine, r: &str| press(e, &keys_of(Layout::Standard, r));
+    type Setup<'a> = (&'a str, u32, &'a dyn Fn(&mut Engine));
+    let setups: [Setup; 10] = [
+        ("nothing", 0, &|_| {}),
+        ("an unfinished syllable", 0, &|e| drop(press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[Key::ch('s', 0)]].concat()))),
+        ("the same, Microsoft's keys", 1, &|e| drop(press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[Key::ch('s', 0)]].concat()))),
+        ("the same, and it may be English", 0, &|e| {
+            e.set_english(true).unwrap();
+            press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[Key::ch('s', 0), Key::ch('u', 0)]].concat());
+        }),
+        ("the window", 0, &|e| drop(press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[k(Space)]].concat()))),
+        ("the window, Microsoft's keys", 1, &|e| drop(press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[k(Down)]].concat()))),
+        ("the symbol leader", 1, &|e| drop(press(e, &[&keys_of(Layout::Standard, TEXT)[..], &[Key::ch('`', 0)]].concat()))),
+        ("the English state", 0, &|e| {
+            syl(e, TEXT);
+            e.set_ascii(true).unwrap();
+        }),
+        ("an English run", 0, &|e| {
+            e.set_english(true).unwrap();
+            syl(e, TEXT);
+            e.key(Key::ch('a', MOD_SHIFT)).unwrap();
+        }),
+        ("the entered row", 0, &|e| {
+            e.set_prediction(true).unwrap();
+            let o = syl(e, "ㄒㄧˇ");
+            assert!(!o.candidates.is_empty(), "premise: a row");
+            assert_eq!(e.key(k(Tab)).unwrap().selected, Some(0), "premise: entered");
+        }),
+    ];
+    for (what, scheme, setup) in setups {
+        for key in [shift(Left), shift(Right), shift(Home), shift(End)] {
+            let run = |on: bool| {
+                let mut e = tiny_in(Layout::Standard, &dir());
+                e.set_user_word_marking(on);
+                e.set_key_scheme(scheme).unwrap();
+                setup(&mut e);
+                let mut all = vec![e.key(key).unwrap()];
+                assert!(!all[0].user_word_marking, "{what}");
+                all.push(e.key(k(Esc)).unwrap());
+                all.push(e.key(k(Enter)).unwrap());
+                all
+            };
+            assert!(run(true) == run(false), "{what}");
+        }
+    }
+}
+
+/// The same for a run of digits, which needs the real data: 1 is also ㄅ.
+#[test]
+fn nothing_is_marked_in_a_run_of_digits() {
+    let run = |on: bool| {
+        let mut e = real(Layout::Standard, &dir());
+        e.set_english(true).unwrap();
+        e.set_user_word_marking(on);
+        let mut all = Vec::new();
+        for key in [shift(Left), shift(Home), shift(Right), shift(End)] {
+            e.reset(ResetMode::Discard);
+            press(&mut e, &keys_of(Layout::Standard, TEXT));
+            let o = press(&mut e, &[Key::ch('1', 0), Key::ch('0', 0), Key::ch('0', 0)]);
+            assert_eq!(o.preedit.chars().count(), 7, "premise: the digits are still open: {}", o.preedit);
+            all.extend([key, k(Enter), k(Enter)].map(|key| e.key(key).unwrap()));
+            assert!(all.iter().all(|o| !o.user_word_marking && o.user_word_result.is_none()));
+        }
+        all
+    };
+    assert!(run(true) == run(false));
+}
+
+/// Every other key first gives the mark up and then does what it always does, at the cursor and without replacing anything.
+#[test]
+fn other_keys_do_what_they_did() {
+    let keys = [
+        k(Left),
+        k(Right),
+        k(Home),
+        k(End),
+        k(Up),
+        k(Down),
+        k(Space),
+        shift(Space),
+        k(Tab),
+        shift(Tab),
+        shift(Up),
+        Key::ch('s', 0),
+        Key::ch('3', 0),
+        Key::ch(',', MOD_SHIFT),
+        Key::ch(',', MOD_CONTROL),
+        Key::ch('a', MOD_SHIFT),
+        Key::ch('=', 0),
+        Key::ch('q', MOD_OPTION),
+        Key { kind: Backspace, ch: '\0', modifiers: MOD_OPTION },
+        Key::keypad('5', 0),
+        Key::keypad('5', MOD_SHIFT),
+    ];
+    let mut tested = 0;
+    for scheme in 0..3 {
+        for english in [false, true] {
+            for key in keys {
+                let run = |on: bool| {
+                    let mut e = tiny_in(Layout::Standard, &dir());
+                    e.set_user_word_marking(on);
+                    e.set_key_scheme(scheme).unwrap();
+                    e.set_english(english).unwrap();
+                    press(&mut e, &keys_of(Layout::Standard, TEXT));
+                    assert_eq!(mark(&mut e, 2).user_word_marking, on);
+                    let mut all = vec![e.key(key).unwrap()];
+                    all.extend(keys_of(Layout::Standard, "ㄋㄧˇ").into_iter().map(|key| e.key(key).unwrap()));
+                    all.extend([k(Enter), k(Enter)].map(|key| e.key(key).unwrap()));
+                    all
+                };
+                let (on, off) = (run(true), run(false));
+                if !off[0].handled && off[0].commit.is_empty() {
+                    continue; // passed on: the next test
+                }
+                tested += 1;
+                assert!(on == off, "key scheme {scheme}, English {english}: {:?} {:?}", on[0].preedit, off[0].preedit);
+            }
+        }
+    }
+    assert!(tested > 100, "premise: {tested}");
+    // Typed at the end that moved: in front of what was marked from the right, behind what was marked from the left.
+    let mut e = tiny(&dir());
+    typed(&mut e, "", TEXT);
+    mark(&mut e, 2);
+    assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ")).preedit, "他很你喜歡");
+    typed(&mut e, "", TEXT);
+    press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+    assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ")).preedit, "他很你喜歡");
+}
+
+/// Keys that the engine passes on leave the mark: a shortcut of the App, or the Shift key itself on its way.
+#[test]
+fn keys_that_are_passed_on_leave_the_mark() {
+    for scheme in 0..3 {
+        let mut e = tiny(&dir());
+        e.set_key_scheme(scheme).unwrap();
+        typed(&mut e, "", TEXT);
+        mark(&mut e, 2);
+        for key in [
+            Key::ch('c', MOD_COMMAND),
+            Key::ch('c', MOD_CONTROL),
+            k(PageUp),
+            k(PageDown),
+            Key { kind: Enter, ch: '\0', modifiers: MOD_COMMAND },
+            Key { kind: Esc, ch: '\0', modifiers: MOD_CONTROL },
+            Key { kind: Backspace, ch: '\0', modifiers: MOD_COMMAND },
+            Key { kind: Left, ch: '\0', modifiers: MOD_OPTION | MOD_SHIFT },
+            Key { kind: Enter, ch: '\0', modifiers: MOD_CAPSLOCK },
+        ] {
+            let o = e.key(key).unwrap();
+            assert_eq!((o.handled, o.commit.as_str(), marked(&o).as_deref(), o.user_word_result), (false, "", Some("喜歡"), None), "key scheme {scheme}");
+        }
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added), "key scheme {scheme}");
+    }
+}
+
+#[test]
+fn esc_gives_up_the_mark_and_nothing_else() {
+    let mut e = tiny(&dir());
+    typed(&mut e, "", TEXT);
+    for key in [k(Esc), shift(Esc)] {
+        mark(&mut e, 2);
+        let o = e.key(key).unwrap();
+        assert_eq!((o.handled, o.preedit.as_str(), o.cursor_utf16, marked(&o)), (true, SHOWN, 2, None));
+        e.key(k(End)).unwrap();
+    }
+    assert_eq!(e.key(k(Esc)).unwrap().preedit, "", "and the next one goes on as ever");
+    assert!(list(&e).is_empty());
+}
+
+#[test]
+fn backspace_and_delete_take_all_that_is_marked() {
+    for key in [k(Backspace), k(Delete), shift(Backspace), shift(Delete)] {
+        let mut e = tiny(&dir());
+        typed(&mut e, "", TEXT);
+        mark(&mut e, 3);
+        press(&mut e, &[shift(Right)]);
+        let o = e.key(key).unwrap();
+        assert_eq!((o.handled, o.preedit.as_str(), o.cursor_utf16, marked(&o)), (true, "他很", 2, None));
+        // From the left, with something behind it.
+        typed(&mut e, "", TEXT);
+        press(&mut e, &[k(Home), k(Right), shift(Right), shift(Right)]);
+        let o = e.key(key).unwrap();
+        assert_eq!((o.preedit.as_str(), o.cursor_utf16), ("他歡", 1));
+        assert_eq!(e.key(k(Backspace)).unwrap().preedit, "歡", "one again");
+        // Everything.
+        typed(&mut e, "", TEXT);
+        press(&mut e, &[shift(Home)]);
+        let o = e.key(key).unwrap();
+        assert_eq!((o.handled, o.preedit.as_str(), o.commit.as_str()), (true, "", ""));
+        assert!(!e.key(k(Enter)).unwrap().handled, "nothing is composed");
+        assert!(list(&e).is_empty());
+    }
+}
+
+/// Settings, a click, a symbol put in, a reset: whatever comes from outside gives the mark up, and nothing is added.
+#[test]
+fn what_comes_from_outside_gives_up_the_mark() {
+    type Act<'a> = (&'a str, &'a dyn Fn(&mut Engine) -> Option<Output>);
+    let acts: [Act; 7] = [
+        ("the English state", &|e| Some(e.set_ascii(true).unwrap())),
+        ("a setting of the keys", &|e| e.set_key_scheme(1).unwrap()),
+        ("a setting that decodes again", &|e| Some(e.set_tone3(true).unwrap())),
+        ("marking off", &|e| Some(e.set_user_word_marking(false))),
+        ("a symbol", &|e| e.insert_symbol("★").unwrap()),
+        ("a commit", &|e| Some(e.reset(ResetMode::CommitFinished))),
+        ("a reset", &|e| Some(e.reset(ResetMode::Discard))),
+    ];
+    for (what, act) in acts {
+        let d = dir();
+        let mut e = tiny(&d);
+        typed(&mut e, "", TEXT);
+        assert!(mark(&mut e, 2).user_word_marking);
+        let o = act(&mut e).unwrap();
+        assert!(!o.user_word_marking, "{what}");
+        let o = e.key(k(Enter)).unwrap();
+        assert!(o.user_word_result.is_none() && o.preedit.is_empty(), "{what}: sent, or nothing left to send");
+        assert!(list(&e).is_empty() && !d.join(FILE).exists(), "{what}");
+    }
+    // What decodes nothing leaves it: the text under it is the same. Learning off is found out when the word is added.
+    let d = dir();
+    let mut e = tiny(&d);
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "", TEXT);
+    mark(&mut e, 2);
+    e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    e.set_learning(true);
+    e.set_left_context("");
+    assert_eq!(e.pick(0).unwrap().map(|o| o.preedit), None, "nothing to click on");
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), SHOWN));
+}
+
+// ---- adding ----
+
+/// The composition stays as it is, the cursor at the end that moved; the next Enter sends it.
+#[test]
+fn enter_adds_the_marked_word_and_sends_nothing() {
+    for scheme in 0..3 {
+        for key in [k(Enter), shift(Enter)] {
+            for (from_left, cursor) in [(false, 2), (true, 4)] {
+                let d = dir();
+                let mut e = tiny(&d);
+                e.set_key_scheme(scheme).unwrap();
+                typed(&mut e, "", TEXT);
+                if from_left {
+                    press(&mut e, &[k(Left), k(Left), shift(Right), shift(Right)]);
+                } else {
+                    mark(&mut e, 2);
+                }
+                let o = e.key(key).unwrap();
+                assert_eq!((o.handled, o.commit.as_str(), o.preedit.as_str(), o.cursor_utf16, marked(&o), o.user_word_result), (true, "", SHOWN, cursor, None, Some(MarkedWord::Added)));
+                assert_eq!(list(&e), [pair("ㄒㄧˇ ㄏㄨㄢ", "喜歡")]);
+                assert_eq!(fs::read_to_string(d.join(FILE)).unwrap(), format!("{HEADER}\nㄒㄧˇ ㄏㄨㄢ\t喜歡\n"));
+                // Again: it is there.
+                press(&mut e, &[k(End), shift(Left), shift(Left)]);
+                let o = e.key(key).unwrap();
+                assert_eq!((o.preedit.as_str(), o.user_word_result), (SHOWN, Some(MarkedWord::Already)));
+                let o = e.key(k(Enter)).unwrap();
+                assert_eq!((o.commit.as_str(), o.user_word_result, list(&e).len()), (SHOWN, None, 1));
+            }
+        }
+    }
+}
+
+/// Whatever goes wrong, the text, the cursor and both files are as before, and the next Enter sends the text.
+#[test]
+fn a_word_that_is_not_added_changes_nothing() {
+    let text = "ㄊㄚ ㄏㄣˇ ㄒㄧˇ ㄏㄨㄢ ㄊㄚ ㄏㄣˇ ㄒㄧˇ ㄏㄨㄢ ㄋㄧˇ";
+    let full = || (0..MAX_WORDS).map(|i| format!("ㄩㄝˋ ㄒㄧㄣ\t{}{}\n", char::from_u32(0x4E00 + i as u32 / 100).unwrap(), char::from_u32(0x5000 + i as u32 % 100).unwrap())).collect::<String>();
+    type Case<'a> = (&'a str, MarkedWord, &'a dyn Fn(&Path) -> Engine, &'a dyn Fn(&mut Engine, &Path), Vec<Key>);
+    let plain = |d: &Path| tiny(d);
+    let nothing = |_: &mut Engine, _: &Path| {};
+    let two = || vec![shift(Left); 2];
+    let cases: [Case; 9] = [
+        ("one character", MarkedWord::Invalid, &plain, &nothing, vec![shift(Left)]),
+        ("nine", MarkedWord::Invalid, &plain, &nothing, vec![shift(Home)]),
+        ("a mark in it", MarkedWord::Invalid, &plain, &|e, _| drop(press(e, &[k(Left), Key::ch(',', MOD_SHIFT), k(End)])), vec![shift(Left); 3]),
+        (
+            "English in it",
+            MarkedWord::Invalid,
+            &plain,
+            &|e, _| {
+                e.set_english(true).unwrap();
+                press(e, &[Key::ch('a', MOD_SHIFT), k(Space)]);
+            },
+            vec![shift(Left); 3],
+        ),
+        ("learning off", MarkedWord::NotHere, &plain, &|e, _| e.set_learning(false), two()),
+        ("a key was typed with learning off", MarkedWord::NotHere, &plain, &|e, _| {
+            e.set_learning(false);
+            press(e, &keys_of(Layout::Standard, "ㄊㄚ"));
+            e.set_learning(true);
+        }, two()),
+        ("it cannot be written", MarkedWord::Failed, &plain, &|_, d| fs::create_dir(d.join(TMP)).unwrap(), two()),
+        (
+            "the list is full",
+            MarkedWord::Full,
+            &|d| {
+                fs::write(d.join(FILE), format!("{HEADER}\n{}", full())).unwrap();
+                tiny(d)
+            },
+            &nothing,
+            two(),
+        ),
+        ("the file broke", MarkedWord::Unavailable, &plain, &|_, d| fs::write(d.join(FILE), "broken").unwrap(), two()),
+    ];
+    for (what, want, engine, setup, keys) in cases {
+        let d = dir();
+        let mut e = engine(&d);
+        // Something is learned, so that there is a file of that as well.
+        typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
+        pick(&mut e, "閱").or_else(|| pick(&mut e, "薪")).unwrap();
+        e.key(k(Enter)).unwrap();
+        typed(&mut e, "", text);
+        setup(&mut e, &d);
+        let files = || [FILE, LEARNING].map(|f| fs::read(d.join(f)).ok());
+        let before = files();
+        let was = press(&mut e, &keys);
+        assert!(was.user_word_marking, "{what}");
+        let o = e.key(k(Enter)).unwrap();
+        assert_eq!((o.handled, o.commit.as_str(), o.user_word_result, o.user_word_marking), (true, "", Some(want), false), "{what}");
+        assert_eq!((&o.preedit, o.cursor_utf16), (&was.preedit, was.cursor_utf16), "{what}");
+        assert!(files() == before, "{what}: no file changed");
+        assert_eq!(e.key(k(Enter)).unwrap().commit, was.preedit, "{what}");
+    }
+}
+
+/// A word that stood still beside a pick is held by the user from then on: it is not let go of again when something is typed next to it.
+#[test]
+fn a_word_beside_a_pick_is_held_when_it_is_added() {
+    let mut e = tiny(&dir());
+    typed(&mut e, "", "ㄒㄧˇ ㄏㄨㄢ ㄩㄝˋ ㄒㄧㄣ");
+    assert_eq!(pick(&mut e, "心").unwrap().preedit, "喜歡月心");
+    assert!(e.frozen_words().contains(&(0, 2, "喜歡".to_string())), "premise");
+    press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), "喜歡月心"));
+    assert_eq!(e.frozen_words(), [(2, 3, "月".to_string())]);
+}
+
+/// Without a model the words are only listed, but what is marked is added and held all the same.
+#[test]
+fn a_word_is_added_without_a_model() {
+    let mut e = Engine::with_lexicon(Arc::new(Lexicon::parse(LEX).unwrap()), Layout::Standard);
+    open(&mut e, &dir());
+    e.set_user_word_marking(true);
+    typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "心").unwrap();
+    e.key(k(Left)).unwrap();
+    assert_eq!(pick(&mut e, "閱").unwrap().preedit, "閱心");
+    mark(&mut e, 2);
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), "閱心"));
+    e.key(k(End)).unwrap();
+    assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ")).preedit, "閱心你");
+}
+
+/// A word of the lexicon with fewer characters than syllables: which characters stand over the marked syllables is not known, and nothing is added.
+#[test]
+fn nothing_is_added_where_characters_and_syllables_differ() {
+    let lex = Arc::new(Lexicon::parse_with(&format!("{LEX}ㄐㄧㄣ 金 -4.0\nㄊㄧㄢ 天 -4.0\n"), Some("ㄐㄧㄣ-ㄊㄧㄢ\t今\t-0.1\twikt\n")).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Standard);
+    open(&mut e, &dir());
+    e.set_user_word_marking(true);
+    assert_eq!(typed(&mut e, "", "ㄐㄧㄣ ㄊㄧㄢ ㄒㄧˇ ㄏㄨㄢ ㄋㄧˇ").preedit, "今喜歡你", "premise");
+    press(&mut e, &[k(Left), shift(Left), shift(Left)]);
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Invalid), "今喜歡你"));
+    assert!(list(&e).is_empty());
+}
+
+/// The text beside the word is what it was, right away and when more is typed.
+#[test]
+fn the_text_beside_the_word_stays() {
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let rows: Vec<(String, Vec<String>)> = rows.into_iter().filter_map(|r| Some((r.ctx, r.reading?))).filter(|r| r.1.len() > 6 && r.1.iter().all(|s| !s.starts_with('_'))).collect();
+    let mut e = real(Layout::Standard, &dir());
+    e.set_user_word_marking(true);
+    let (mut added, mut cut, mut same) = (0, 0, 0);
+    for (i, (before, reading)) in rows.iter().enumerate().take(60) {
+        e.set_demote(i % 2 == 0).unwrap();
+        typed(&mut e, before, &reading.join(" "));
+        if let Some(job) = e.take_rerank_job() {
+            e.apply_rerank(job.run()).unwrap();
+        }
+        // Away from the end, two to four characters.
+        let (back, n) = (1 + i % 3, 2 + i % 3);
+        press(&mut e, &vec![k(Left); back]);
+        let o = mark(&mut e, n);
+        let words: Vec<usize> = e.path_starts();
+        cut += usize::from(!words.contains(&(reading.len() - back - n)) || !words.contains(&(reading.len() - back)));
+        let o2 = e.key(k(Enter)).unwrap();
+        if o2.user_word_result != Some(MarkedWord::Added) && o2.user_word_result != Some(MarkedWord::Already) {
+            continue;
+        }
+        added += 1;
+        assert_eq!((&o2.preedit, o2.cursor_utf16), (&o.preedit, o.cursor_utf16), "{i}");
+        assert!(e.take_rerank_job().is_none(), "{i}: nothing is corrected behind the user's back");
+        assert!(e.path_starts().contains(&(reading.len() - back - n)) && !(1..n).any(|j| e.path_starts().contains(&(reading.len() - back - j))), "{i}: one word");
+        // What was put together without a decode is what one gives.
+        let state = |e: &Engine| (e.path_starts(), e.total_score().map(f64::to_bits), e.frozen_words());
+        let (put, o3) = (state(&e), e.set_demote(i % 2 == 0).unwrap());
+        assert_eq!(o3.preedit, o.preedit, "{i}");
+        same += usize::from(put == state(&e));
+        e.key(k(End)).unwrap();
+        let more = press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ ㄏㄠˇ"));
+        assert!(more.preedit.starts_with(&o.preedit), "{i}: {} became {}", o.preedit, more.preedit);
+    }
+    assert!(added > 50 && cut > 15, "premise: {added}, {cut}");
+    assert_eq!(same, added);
+}
+
+/// A long text is kept short for the decoder by fixing its head, but not on a key typed at its start: that is left to the next one that decodes. A
+/// mark and an added word are none.
+#[test]
+fn a_long_text_is_not_decoded_by_a_mark() {
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let long: Vec<String> = rows.into_iter().filter_map(|r| r.reading).filter(|r| r.iter().all(|s| !s.starts_with('_'))).flatten().take(60).collect();
+    let mut e = real(Layout::Standard, &dir());
+    e.set_user_word_marking(true);
+    typed(&mut e, "", &long.join(" "));
+    assert!(e.frozen_words().is_empty(), "premise: just short enough");
+    e.key(k(Home)).unwrap();
+    let was = press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ ㄏㄠˇ ㄇㄚ˙"));
+    assert!(e.frozen_words().is_empty() && was.preedit.chars().count() == 63, "premise: too long, and nothing is fixed");
+    press(&mut e, &[k(Right), k(Right)]);
+    let o = mark(&mut e, 2);
+    assert_eq!((o.user_word_marking, &o.preedit, e.frozen_words().len()), (true, &was.preedit, 0));
+    let o = e.key(k(Enter)).unwrap();
+    assert!(matches!(o.user_word_result, Some(MarkedWord::Added | MarkedWord::Already)));
+    assert_eq!((&o.preedit, o.cursor_utf16), (&was.preedit, 3));
+}
+
+/// The correction of the text before the mark comes too late: what is added is what is shown.
+#[test]
+fn a_correction_does_not_change_the_text_under_the_mark() {
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let mut e = real(Layout::Standard, &dir());
+    e.set_user_word_marking(true);
+    let mut late = 0;
+    for r in rows.into_iter().take(80) {
+        let Some(reading) = r.reading.filter(|r| r.iter().all(|s| !s.starts_with('_'))) else { continue };
+        let shown = typed(&mut e, &r.ctx, &reading.join(" ")).preedit;
+        let Some(job) = e.take_rerank_job() else { continue };
+        let again = job.run();
+        mark(&mut e, 2);
+        let o = e.apply_rerank(again).unwrap();
+        assert!(o.is_none() && e.take_rerank_job().is_none());
+        late += 1;
+        let o = e.key(k(Enter)).unwrap();
+        assert_eq!(o.preedit, shown);
+        assert_eq!(list(&e)[0].1, shown.chars().skip(shown.chars().count() - 2).collect::<String>());
+        e.user_words_clear().unwrap();
+    }
+    assert!(late > 40, "premise: {late}");
+}
+
+/// A word the engine does not read now cannot be held in the composition: the text stays all the same.
+#[test]
+fn a_word_added_while_they_are_hidden_leaves_the_text() {
+    let mut e = tiny(&dir());
+    typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "心").unwrap();
+    press(&mut e, &[k(Left)]);
+    let o = pick(&mut e, "閱").unwrap();
+    assert_eq!(o.preedit, "閱心");
+    e.set_learning_read(false);
+    mark(&mut e, 2);
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), "閱心"));
+    e.key(k(End)).unwrap();
+    assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ")).preedit, "閱心你");
+}
+
+/// An English token before the word keeps the writing it shows, though the mixed word it had it from is taken apart.
+#[test]
+fn an_english_token_before_the_word_keeps_its_writing() {
+    for (keys, writing, reading, more) in [("cp", "CP", "ㄓˊ", "ㄉㄜ˙"), ("ban", "ban", "ㄉㄧㄠˋ", "ㄏㄣˇ")] {
+        let mut e = real(Layout::Standard, &dir());
+        e.set_english(true).unwrap();
+        e.set_user_word_marking(true);
+        for (i, c) in keys.char_indices() {
+            e.key(Key::ch(c, if i == 0 { MOD_SHIFT } else { 0 })).unwrap();
+        }
+        let o = e.key(k(Space)).unwrap();
+        assert!(!o.preedit.starts_with(writing), "premise: {} before the word", o.preedit);
+        let shown = press(&mut e, &keys_of(Layout::Standard, &format!("{reading} {more}"))).preedit;
+        assert!(shown.starts_with(writing), "premise: {shown}");
+        mark(&mut e, 2);
+        let o = e.key(k(Enter)).unwrap();
+        assert_eq!((o.user_word_result, &o.preedit), (Some(MarkedWord::Added), &shown));
+        e.key(k(End)).unwrap();
+        assert!(press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ")).preedit.starts_with(&shown), "{shown}");
+    }
+}
+
+// ---- what is learned ----
+
+/// (context, word, weight) of what is known about `R`.
+fn known(e: &Engine) -> Vec<(String, String, f64)> {
+    let mut v: Vec<_> = e.learner().records().iter().filter(|r| r.reading.join(" ") == "ㄩㄝˋ ㄒㄧㄣ").map(|r| (r.context.clone(), r.word.clone(), r.weight)).collect();
+    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    v
+}
+fn spelled(e: &mut Engine, before: &str) -> Output {
+    typed(e, before, "ㄩㄝˋ ㄒㄧㄣ");
+    pick(e, "心").unwrap();
+    e.key(k(Left)).unwrap();
+    pick(e, "閱").unwrap()
+}
+/// A word that is added counts as picked over what would come up there without the user's hand, now that it is in the list.
+#[test]
+fn adding_a_word_counts_as_a_pick_of_it() {
+    // 月薪 was picked here before.
+    let start = |d: &Path| {
+        let mut e = tiny(d);
+        e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "月心").unwrap();
+        typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ");
+        pick(&mut e, "月薪").unwrap();
+        assert_eq!(e.key(k(Enter)).unwrap().commit, "月薪");
+        e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "月心").unwrap();
+        assert_eq!(known(&e), [("我們".to_string(), "月薪".to_string(), 1.0)]);
+        e
+    };
+    let mut e = start(&dir());
+    assert_eq!(spelled(&mut e, "我們").preedit, "閱心");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+    assert_eq!(known(&e).len(), 1, "nothing before it is sent");
+    assert_eq!(e.key(k(Enter)).unwrap().commit, "閱心");
+    assert_eq!(known(&e), [("我們".to_string(), "月薪".to_string(), 0.5), ("我們".to_string(), "閱心".to_string(), 1.0)]);
+    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ").preedit, "閱心");
+
+    // The same when it is in the list already.
+    let mut e = start(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ").preedit, "月薪", "premise");
+    spelled(&mut e, "我們");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+    e.key(k(Enter)).unwrap();
+    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ").preedit, "閱心");
+
+    // Nothing is learned when it comes up by itself, when the text is thrown away, and with learning off when it is sent.
+    for what in ["by itself", "thrown away", "learning off"] {
+        let mut e = if what == "by itself" { tiny(&dir()) } else { start(&dir()) };
+        let was = known(&e);
+        spelled(&mut e, "我們");
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+        match what {
+            "thrown away" => assert_eq!(e.key(k(Esc)).unwrap().preedit, ""),
+            "learning off" => {
+                e.set_learning(false);
+                e.key(k(Enter)).unwrap();
+            }
+            _ => assert_eq!(e.key(k(Enter)).unwrap().commit, "閱心"),
+        }
+        assert_eq!(known(&e), was, "{what}");
+        assert_eq!(list(&e), [pair("ㄩㄝˋ ㄒㄧㄣ", "閱心")], "{what}: the word is in the list");
+    }
+    // The word itself was picked over the same characters: that pick stays as it was made.
+    let mut e = tiny(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "月薪").unwrap();
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+    e.key(k(Enter)).unwrap();
+    assert_eq!(known(&e), [("我們".to_string(), "月薪".to_string(), 1.0)]);
+}
+
+/// What is learned from it is what a pick of the word in the window teaches, also at the start of a sentence, where a pick is learned under more keys.
+#[test]
+fn an_added_word_teaches_what_a_pick_does() {
+    for before in ["", "我們"] {
+        // Another word is there from the start, or is typed after the pick.
+        for (behind, later) in [("", ""), (" ㄊㄚ", ""), ("", "ㄊㄚ")] {
+            let text = format!("ㄩㄝˋ ㄒㄧㄣ{behind}");
+            let all = |mark_it: bool| {
+                let mut e = tiny(&dir());
+                e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+                let at = |e: &mut Engine, n: usize| drop(press(e, &[&[k(Home)][..], &vec![k(Right); n]].concat()));
+                typed(&mut e, before, &text);
+                at(&mut e, 2);
+                pick(&mut e, "月薪").unwrap();
+                e.key(k(Enter)).unwrap();
+                assert!(typed(&mut e, before, &text).preedit.starts_with("月薪"), "premise");
+                if mark_it {
+                    at(&mut e, 2);
+                    pick(&mut e, "心").unwrap();
+                    at(&mut e, 1);
+                    pick(&mut e, "閱").unwrap();
+                    press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+                    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+                } else {
+                    at(&mut e, 2);
+                    pick(&mut e, "閱心").unwrap();
+                }
+                e.key(k(End)).unwrap();
+                keys_of(Layout::Standard, later).into_iter().for_each(|key| drop(e.key(key).unwrap()));
+                assert!(e.key(k(Enter)).unwrap().commit.starts_with("閱心"));
+                known(&e)
+            };
+            let (marked, picked) = (all(true), all(false));
+            assert_eq!(marked, picked, "{before:?} {behind:?} {later:?}");
+            assert!(marked.iter().any(|r| r.1 == "閱心") && marked.iter().any(|r| r.1 == "月薪" && r.2 < 1.0), "premise: {marked:?}");
+        }
+    }
+}
+
+/// The same word twice in one text: a pick of the one is none of the other.
+#[test]
+fn the_same_word_elsewhere_is_another() {
+    let mut e = tiny(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "他", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "月薪").unwrap();
+    e.key(k(Enter)).unwrap();
+    let text = "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ ㄩㄝˋ ㄒㄧㄣ";
+    assert_eq!(typed(&mut e, "", text).preedit, "閱心他月薪", "premise");
+    press(&mut e, &[k(Left), k(Left), k(Left)]);
+    pick(&mut e, "閱心").unwrap();
+    pick(&mut e, "心").unwrap();
+    e.key(k(Left)).unwrap();
+    assert_eq!(pick(&mut e, "閱").unwrap().preedit, "閱心他閱心");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+    e.key(k(Enter)).unwrap();
+    assert_eq!(known(&e), [("他".to_string(), "月薪".to_string(), 1.0), ("心他".to_string(), "閱心".to_string(), 1.0)]);
+}
+
+/// A word that was learned from the text and picked away before the other word was added is halved, as after a pick in the window; one that is
+/// marked itself is not.
+#[test]
+fn a_learned_word_that_the_added_one_replaces_is_halved() {
+    let weight = |e: &Engine| e.learner().records().iter().find(|r| r.context == "#" && r.word == "薪月").map(|r| r.weight);
+    for back in [false, true] {
+        let mut e = tiny(&dir());
+        typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ");
+        e.key(k(Left)).unwrap();
+        pick(&mut e, "薪").unwrap();
+        assert_eq!(e.key(k(Enter)).unwrap().commit, "薪月");
+        assert_eq!(weight(&e), Some(1.0), "premise: learned");
+        assert_eq!(typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ").preedit, "薪月", "premise: and it comes up");
+        pick(&mut e, "閱").unwrap();
+        if back {
+            pick(&mut e, "月").unwrap();
+        }
+        let o = mark(&mut e, 2);
+        assert_eq!(marked(&o).as_deref(), Some(if back { "薪月" } else { "薪閱" }));
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+        e.key(k(Enter)).unwrap();
+        assert!(if back { weight(&e) >= Some(1.0) } else { weight(&e) == Some(0.5) }, "{back}: {:?}", weight(&e));
+    }
+}
+
+/// The real words and the real model. A word the lexicon lacks is put together character by character, added where it stands and sent. Typed again in
+/// the same place it comes up, however often another word of that reading was picked there before. In the middle of a sentence the words behind it
+/// can outweigh one pick; there it comes up wherever it does after it was picked in the window.
+#[test]
+fn an_added_word_comes_up_where_it_was_added() {
+    let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
+    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for l in fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt")).unwrap().lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() >= 2 && f[0].matches('-').count() == 1 && f[1].chars().count() == 2 && f[0].starts_with(|c| ('ㄅ'..='ㄩ').contains(&c)) {
+            by.entry(f[0].replace('-', " ")).or_default().push(f[1].to_string());
+        }
+    }
+    let all: Vec<(String, Vec<String>)> = by.into_iter().filter(|(_, w)| w.len() >= 2).collect();
+    let rounds: usize = std::env::var("MARK_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mut seed = 7u64;
+    let mut rnd = |m: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % m
+    };
+    let mut e = real(Layout::Standard, &dir());
+    e.set_rerank(false).unwrap();
+    e.set_prediction(false).unwrap();
+    e.set_user_word_marking(true);
+    let (mut n, mut lost, mut nor_picked) = (0, Vec::new(), 0);
+    for _ in 0..rounds {
+        let (reading, words) = &all[rnd(all.len())];
+        let s: Vec<String> = reading.split(' ').map(String::from).collect();
+        let one = |i: usize| lex.words_of(&s[i..i + 1]).into_iter().map(|(w, _)| w.to_string()).filter(|w| w.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))).take(6).collect::<Vec<_>>();
+        let (a, b) = (one(0), one(1));
+        let word = format!("{}{}", a[rnd(a.len())], b[rnd(b.len())]);
+        if word.chars().count() != 2 || lex.words_of(&s).iter().any(|(w, _)| w.to_string() == word) {
+            continue;
+        }
+        // (how often another word was picked there before, the context, more on both sides)
+        for (before_it, before, beside) in [(0, "", false), (0, "我的", false), (1, "", false), (1, "我的", false), (3, "我的", false), (1, "我的", true), (1, "", true)] {
+            let d = dir();
+            e.reset(ResetMode::Discard);
+            e.learning_open(&d).unwrap();
+            assert_eq!(e.user_words_open(&d), None);
+            let text = if beside { format!("ㄨㄛˇ ㄐㄩㄝˊ ㄉㄜ˙ {reading} ㄏㄣˇ ㄏㄠˇ") } else { reading.clone() };
+            let (at, len) = (if beside { 3 } else { 0 }, if beside { 7 } else { 2 });
+            let end = len - at - 2;
+            let place = |t: &str| t.chars().skip(at).take(2).collect::<String>();
+            let first = place(&typed(&mut e, before, &text).preedit);
+            let Some(other) = words.iter().find(|w| **w != first) else { continue };
+            // `word` picked in the window where it stands, and sent.
+            let picked = |e: &mut Engine, word: &str| {
+                typed(e, before, &text);
+                press(e, &[&[k(End)][..], &vec![k(Left); end]].concat());
+                if pick(e, word).is_some() {
+                    e.key(k(Enter)).unwrap();
+                }
+            };
+            for _ in 0..before_it {
+                picked(&mut e, other);
+            }
+            typed(&mut e, before, &text);
+            let w: Vec<char> = word.chars().collect();
+            press(&mut e, &[&[k(End)][..], &vec![k(Left); end]].concat());
+            if pick(&mut e, &w[1].to_string()).is_none() {
+                continue;
+            }
+            press(&mut e, &vec![k(Left); end + 1]);
+            if pick(&mut e, &w[0].to_string()).is_none_or(|o| place(&o.preedit) != word) {
+                continue;
+            }
+            press(&mut e, &[&vec![k(Left); end][..], &[shift(Left), shift(Left)]].concat());
+            let o = e.key(k(Enter)).unwrap();
+            assert_eq!((o.user_word_result, place(&o.preedit)), (Some(MarkedWord::Added), word.clone()));
+            let sent = e.key(k(Enter)).unwrap().commit;
+            assert_eq!(place(&sent), word);
+            n += 1;
+            let again = typed(&mut e, before, &text).preedit;
+            if place(&again) != word && beside {
+                let d = dir();
+                e.learning_open(&d).unwrap();
+                assert_eq!(e.user_words_open(&d), None);
+                for _ in 0..before_it {
+                    picked(&mut e, other);
+                }
+                e.user_word_add(reading, &word).unwrap();
+                picked(&mut e, &word);
+                if place(&typed(&mut e, before, &text).preedit) != word {
+                    nor_picked += 1;
+                    continue;
+                }
+            }
+            if place(&again) != word {
+                lost.push(format!("{before_it} {before} {beside} {reading} {word}: {again}, other {other}"));
+            }
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+    println!("{n} words, {} did not come up again, and {nor_picked} that do not either when picked in the window", lost.len());
+    assert!(lost.is_empty() && nor_picked * 100 <= n && n > rounds * 3, "{n}: {lost:#?}");
+}
+
+// ---- nothing else changes ----
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+/// Two engines get the same keys, one with marking on. Where nothing is marked every output is the same, and under a mark all but the mark. The
+/// keys that act on a mark go to that engine alone: Esc, and Enter where nothing can be added, leave what was there without marking.
+#[test]
+fn marking_changes_nothing_but_the_marked() {
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let rows: Vec<String> = rows.into_iter().filter_map(|r| r.reading).filter(|r| r.iter().all(|s| !s.starts_with('_'))).map(|r| r.join(" ")).collect();
+    let steps: usize = std::env::var("MARK_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(1_200);
+    let run = |seed: u64| {
+        let layout = [Layout::Standard, Layout::Eten][seed as usize % 2];
+        let mut g = Rng(seed);
+        // No list is open, so nothing can be added (`Unavailable`), and what a pick teaches is the same on both sides.
+        let engine = |on: bool| {
+            let mut e = real(layout, &dir());
+            assert_eq!(e.user_words_open(Path::new("/dev/null/no")).is_some(), true);
+            e.set_user_word_marking(on);
+            e.set_english(seed % 3 != 0).unwrap();
+            e
+        };
+        let (mut on, mut off) = (engine(true), engine(false));
+        let mut last = off.reset(ResetMode::Discard);
+        let (mut under, mut acted, mut long) = (0, 0, 0);
+        let mut queue: Vec<Key> = Vec::new();
+        for step in 0..steps {
+            if step % 400 == 0 {
+                let scheme = g.below(3) as u32;
+                for e in [&mut on, &mut off] {
+                    e.set_key_scheme(scheme).unwrap();
+                }
+                last = off.reset(ResetMode::Discard);
+                on.reset(ResetMode::Discard);
+            }
+            if queue.is_empty() {
+                queue = match g.below(20) {
+                    0..=4 => keys_of(layout, &rows[g.below(rows.len())]),
+                    5..=11 => {
+                        let mut v = vec![shift([Left, Left, Left, Right, Home, End][g.below(6)]); 1 + g.below(3)];
+                        v.extend([k(Esc), k(Enter), shift(Enter), k(Backspace)].into_iter().nth(g.below(8)));
+                        v
+                    }
+                    12 => vec![k([Left, Right, Home, End][g.below(4)]); 1 + g.below(2)],
+                    13 => vec![k([Up, Down, Tab, Space][g.below(4)])],
+                    14 => vec![[k(Esc), k(Enter), shift(Enter)][g.below(3)]],
+                    15 => vec![k([Backspace, Delete][g.below(2)]); 1 + g.below(2)],
+                    16 => vec![Key::ch([',', '.', '/', '1'][g.below(4)], MOD_SHIFT)],
+                    17 => vec![Key::ch(['a', 'k', 'p'][g.below(3)], MOD_SHIFT), Key::ch('o', 0), k(Space)],
+                    18 => vec![Key::ch(['c', '\\', ','][g.below(3)], [MOD_COMMAND, MOD_CONTROL, MOD_OPTION][g.below(3)])],
+                    _ => keys_of(layout, "ㄋㄧˇ"),
+                };
+                queue.reverse();
+            }
+            let key = queue.pop().unwrap();
+            let is_marked = on.key(Key::ch('z', MOD_COMMAND)).unwrap().user_word_marking;
+            off.key(Key::ch('z', MOD_COMMAND)).unwrap();
+            long = long.max(last.preedit.chars().count());
+            if is_marked && key.modifiers & !MOD_SHIFT == 0 && matches!(key.kind, Esc | Enter | Backspace | Delete) {
+                let key = if matches!(key.kind, Backspace | Delete) { k(Esc) } else { key };
+                let mut o = on.key(key).unwrap();
+                assert_eq!(o.user_word_result, (key.kind == Enter).then_some(MarkedWord::Unavailable), "seed {seed} step {step}");
+                (o.user_word_result, o.handled) = (None, last.handled);
+                assert!(o == last, "seed {seed} step {step}: {} became {}", last.preedit, o.preedit);
+                acted += 1;
+                continue;
+            }
+            let (mut a, b) = (on.key(key).unwrap(), off.key(key).unwrap());
+            last = Output { commit: String::new(), ..b.clone() };
+            if a.user_word_marking {
+                under += 1;
+                assert!((is_marked || key.modifiers == MOD_SHIFT) && a.active_span_utf16_len > 0 && a.candidates.is_empty(), "seed {seed} step {step}");
+                (a.user_word_marking, a.active_span_utf16_start, a.active_span_utf16_len) = (false, b.active_span_utf16_start, b.active_span_utf16_len);
+            }
+            assert!(a == b, "seed {seed} step {step}: {:?} {:?}", a.preedit, b.preedit);
+            // The correction comes before the next arrow, so that none is on its way when a mark begins.
+            if queue.last().is_some_and(|key| key.modifiers != MOD_SHIFT) {
+                continue;
+            }
+            let (x, y) = (on.take_rerank_job(), off.take_rerank_job());
+            assert_eq!(x.is_some(), y.is_some(), "seed {seed} step {step}");
+            if let (Some(x), Some(y)) = (x, y) {
+                let (x, y) = (on.apply_rerank(x.run()).unwrap(), off.apply_rerank(y.run()).unwrap());
+                assert!(x == y, "seed {seed} step {step}: corrected");
+                last = y.unwrap_or(last);
+            }
+        }
+        let learned = |e: &Engine| e.learner().records().iter().map(|r| (r.context.clone(), r.reading.clone(), r.word.clone(), r.weight.to_bits())).collect::<Vec<_>>();
+        assert!(learned(&on) == learned(&off), "seed {seed}: what was learned");
+        (under, acted, long)
+    };
+    let done: Vec<_> = std::thread::scope(|s| [1, 2, 3, 4].map(|seed| s.spawn(move || run(seed))).into_iter().map(|t| t.join().unwrap()).collect());
+    let (under, acted, long) = done.iter().fold((0, 0, 0), |a, d| (a.0 + d.0, a.1 + d.1, a.2.max(d.2)));
+    assert!(under > steps / 6 && acted > steps / 25 && long > 61, "premise: {done:?}");
+}
+
+/// Double Pinyin has no cursor in its composition and Hanyu Pinyin takes no words of the user: nothing is marked there.
+#[test]
+fn the_other_layouts_have_no_mark() {
+    for layout in [Layout::Flypy, Layout::Pinyin] {
+        let mut g = Rng(5);
+        let engine = |on: bool| {
+            let mut e = real(layout, &dir());
+            e.set_user_word_marking(on);
+            e
+        };
+        let (mut on, mut off) = (engine(true), engine(false));
+        for step in 0..700 {
+            let key = match g.below(10) {
+                0..=4 => Key::ch(b"nihkmajuzwoyxds"[g.below(15)] as char, 0),
+                5..=7 => shift([Left, Right, Home, End][g.below(4)]),
+                8 => k([Enter, Esc, Backspace, Space, Delete, Down][g.below(6)]),
+                _ => shift([Enter, Esc, Backspace, Delete][g.below(4)]),
+            };
+            let (a, b) = (on.key(key).unwrap(), off.key(key).unwrap());
+            assert!(a == b && !a.user_word_marking && a.user_word_result.is_none(), "step {step}: {} {}", a.preedit, b.preedit);
+        }
+        assert!(list(&on).is_empty());
+    }
+}

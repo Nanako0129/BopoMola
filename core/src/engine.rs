@@ -21,11 +21,13 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+mod marking;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
 use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons};
+pub use marking::MarkedWord;
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -1567,6 +1569,10 @@ pub struct Output {
     /// docs/spec/windows-tip.md §3.10, §4.4: the active word/span in `preedit`, start and length in UTF-16 code units; both 0 when composition is empty.
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    /// docs/spec/keys-and-composition.md §4.1.7: a part of the composition is marked, and the active span is that part.
+    pub user_word_marking: bool,
+    /// What Enter did with the marked word, in the output of that key alone.
+    pub user_word_result: Option<MarkedWord>,
 }
 
 /// What `Engine::en_cache` builds: the best entry of every word of the English table, for one (lexicon, model, table).
@@ -2182,6 +2188,9 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §4.1.1 rule 16u: the run of Up presses in a composition under key scheme 1, set by each swap. Every key past rule 1 and
     /// 5q that is not Up clears it, and so does the third press (it opens the window); a call that is not a key is caught by `UpRun`'s check.
     up_run: Option<UpRun>,
+    marking_on: bool,
+    /// Where the marked part of the composition began (`marking`); never the cursor.
+    mark: Option<usize>,
     /// Whether a non-advancing symbol opens a new unfinished unit (default off; `set_abbreviation`, docs/spec/prediction.md §6).
     abbr: bool,
     /// Whether each prediction query skips candidates longer than its queried unit count (default off; `set_candidate_length_cap`, docs/spec/prediction.md §3.3).
@@ -3657,6 +3666,8 @@ impl Engine {
             full_width: false,
             half_punct_mask: 0,
             up_run: None,
+            marking_on: false,
+            mark: None,
             abbr: false,
             cand_len_cap: false,
             scan_gate: true,
@@ -3802,6 +3813,7 @@ impl Engine {
     /// (they run when the engine is built, before the first key, and do not recompute the composition). Not `invalidate()` itself:
     /// `refresh()` calls that inside a key.
     fn setting_changed(&mut self) {
+        self.mark = None;
         self.last_short = None;
         self.last_auto = None;
     }
@@ -7655,28 +7667,36 @@ impl Engine {
         if self.key_scheme == 1 && self.cursor + reading.len() > MS_MAX_SYLLABLES {
             return false;
         }
+        self.trial(|e| {
+            e.cap_snapshot();
+            let done = e.place_pred(e.cursor, reading.to_vec(), word.to_string(), None, None).and_then(|()| e.cap_freeze());
+            done.is_ok() && e.display.ends_with(word)
+        })
+    }
+
+    /// What `f` finds out by changing the composition and decoding it, which is put back.
+    fn trial<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let (syls, cursor, fixed) = (self.syls.clone(), self.cursor, self.fixed.clone());
         let (display, path, free) = (self.display.clone(), self.path.clone(), self.free.clone());
         let (caches, spans) = (std::mem::take(&mut self.zhuyin_caches), self.unigram_spans.clone());
         let (generation, job) = (self.generation, self.rerank_job.take());
         let counts = (self.guard_skips, self.fuzzy_skips, self.sinit);
         let (cap, forgot) = (self.cap.take(), std::mem::take(&mut self.forgot));
-        self.cap_snapshot();
-        let done = self.place_pred(cursor, reading.to_vec(), word.to_string(), None, None).and_then(|()| self.cap_freeze());
-        let gives = done.is_ok() && self.display.ends_with(word);
+        let found = f(self);
         (self.syls, self.cursor, self.fixed) = (syls, cursor, fixed);
         (self.display, self.path, self.free) = (display, path, free);
         (self.zhuyin_caches, self.unigram_spans) = (caches, spans);
         (self.generation, self.rerank_job) = (generation, job);
         (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
         (self.cap, self.forgot) = (cap, forgot);
-        gives
+        found
     }
 
     /// Also renews the generation (docs/spec/semantic-rerank.md §6.2): a commit or a reset inside one call (the `MAX_SYLLABLES` auto-commit, a commit from
     /// the prediction row) voids the job the refresh before it made.
     fn clear_all(&mut self) {
         self.invalidate();
+        self.mark = None;
         self.clear_left();
         self.syls.clear();
         self.cursor = 0;
@@ -7847,7 +7867,9 @@ impl Engine {
             let len = utf16_of(&chars[off_s..off_e]);
             (start, len)
         };
-        let res = if let Some(c) = &self.cands {
+        let res = if let Some((s, e)) = self.marked() {
+            span_utf16(s, e)
+        } else if let Some(c) = &self.cands {
             // 2a. Prediction row item
             if c.sel < c.rows.len() {
                 let p = &c.rows[c.sel];
@@ -7964,7 +7986,7 @@ impl Engine {
                 }
             },
         };
-        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len }
+        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len, user_word_marking: self.mark.is_some(), user_word_result: None }
     }
 
     /// docs/spec/english-mixed.md §4.7: where the open English run sits among the units (the cursor), if one is open. The decode treats
@@ -7983,6 +8005,7 @@ impl Engine {
             return Ok(());
         }
         self.decodes += 1;
+        self.mark = None;
         // docs/spec/semantic-rerank.md §6.2: every decode is a new generation; its job (if any) is made at the end of `refresh_lm`.
         self.invalidate();
         if let Some(st) = self.lm.clone() {
@@ -8024,6 +8047,23 @@ impl Engine {
         Ok(())
     }
 
+    /// The score of a word fixed over `[start, end)` and what the demotion table takes from it.
+    fn fixed_score(&self, st: &LmState, start: usize, end: usize, word: &str, today: i64) -> Option<(f64, f64)> {
+        // Punctuation has no reading in the lexicon; 0.0 only keeps `path` aligned (docs/spec/keys-and-composition.md §8.2).
+        let r = &self.syls[start..end];
+        if self.is_punct(start) {
+            Some((0.0, 0.0))
+        } else if let Some((lp, delta)) = st.capped.best_lp_delta_with(r, word, self.tone3) {
+            Some((lp, if self.demote { delta } else { 0.0 }))
+        } else if let Some(lp) = self.user_lp(r, word, today) {
+            Some((lp, 0.0))
+        } else {
+            // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
+            let w = self.read_learner()?.new_word_weight(r, word, today)?;
+            Some((newword_score(w), 0.0))
+        }
+    }
+
     /// S2c: each blank stretch is decoded with the bigram model. Its left context is the fixed word on
     /// its left (`<s>` if none); it closes with the transition into the fixed word on its right, or with
     /// the sentence end when there is none. Fixed words score with `lp_F`, the capped score under their reading.
@@ -8051,21 +8091,9 @@ impl Engine {
         let mut lp_fixed = Vec::with_capacity(self.fixed.len());
         let mut delta_fixed = Vec::with_capacity(self.fixed.len());
         for f in &self.fixed {
-            // Punctuation has no reading in the lexicon; 0.0 only keeps `path` aligned (docs/spec/keys-and-composition.md §8.2).
-            let r = &self.syls[f.start..f.end];
-            let (lp, delta) = if self.is_punct(f.start) {
-                (0.0, 0.0)
-            } else if let Some(x) = st.capped.best_lp_delta_with(r, &f.word, self.tone3) {
-                x
-            } else if let Some(lp) = self.user_lp(r, &f.word, today) {
-                (lp, 0.0)
-            } else {
-                // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
-                let w = self.read_learner().and_then(|l| l.new_word_weight(r, &f.word, today)).ok_or(EngineError::Internal)?;
-                (newword_score(w), 0.0)
-            };
+            let (lp, delta) = self.fixed_score(st, f.start, f.end, &f.word, today).ok_or(EngineError::Internal)?;
             lp_fixed.push(lp);
-            delta_fixed.push(if self.demote { delta } else { 0.0 });
+            delta_fixed.push(delta);
         }
         let (mut out, mut path) = (String::new(), Vec::new());
         // docs/spec/semantic-rerank.md §6.1: alpha and tau hold only for the scores with the demotion table on.
@@ -8485,6 +8513,8 @@ impl Engine {
         let r = match self.layout {
             Layout::Flypy => self.dispatch_flypy(k),
             Layout::Pinyin => self.dispatch_pinyin(k),
+            // One level down the key is the rest of another change.
+            _ if self.marking_on && self.depth == 1 => self.dispatch_marking(k),
             _ => self.dispatch_key(k),
         };
         self.depth -= 1;

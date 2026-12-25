@@ -285,6 +285,8 @@ impl Engine {
             english_run_utf16_len: 0,
             active_span_utf16_start,
             active_span_utf16_len,
+            user_word_marking: false,
+            user_word_result: None,
         }
     }
 

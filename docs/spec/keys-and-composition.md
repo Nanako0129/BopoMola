@@ -242,7 +242,7 @@
 - 規則 3–8 的「其他鍵」是它們沒列到的所有鍵（含 Delete、Home、End、Tab、字元鍵；Enter 屬規則 6）。
 - 規則 13 把方向鍵也忽略：有未完成音節時游標不能移動。
 - 規則 16 的聲調鍵以外，空白鍵在有字時是規則 15。
-- Shift＋←→ 等帶 Shift 的方向鍵與不帶時相同（規則 1 不擋 Shift）。
+- Shift＋←→ 等帶 Shift 的方向鍵、Home、End 與不帶時相同（規則 1 不擋 Shift）；開著圈選加詞時另見 §4.1.7。
 - 驗證：`core/tests/engine.rs` 的 `row1_passthrough_keys_leave_no_trace`、`row2_*`、`rows3_to_8_candidate_keys`、`grid_*`、`rows9_to_14_pending_syllable`、`rows16_to_20_composition_editing`、`row21_other_key_commits_then_passes_through`、`row22_empty_composition_passes_through`、`row22a_*`；直排在 `core/tests/engine_vertical.rs`（`page_down_never_moves_the_selection_backwards`、`page_keys_do_nothing_without_a_vertical_window` 等）。
 
 ### 4.1.2 按鍵習慣 2（新酷音，`key_scheme == 2`）
@@ -330,6 +330,42 @@
 - 行為參考唯音的 `kSpaceKeyBehaviorAgainstICB`（0 送出並加空格、-1 組字內空格）；唯音在中英混打時把 -1 當 0，這裡的 2 在混打時仍是插入空格。只參考行為，沒有用到唯音的程式碼。
 - 驗證：`core/tests/engine_space_behavior.rs`（預設與無效值、三種按鍵習慣的尾端送出、插入與句中句首、未完成音節與開著的窗、空組字區、修飾鍵、習慣 1 的 2 與 15m 逐輸出相同、英文段一下完成、未完成音節轉成英文時一下完成（含到上限）、16a、倚天排列、ASCII 狀態、習慣 2 全形空白、符號選單、雙拼與漢語拼音不受影響、切換不送字、128 單位上限），`core/tests/engine_rerank.rs` 的 `space_in_commit_mode_sends_the_applied_rerank_as_enter_does`，`core/tests/engine_space_behavior_real.rs`（真實詞庫與模型：預測列已進入（含英文段開著時）、數字串開著與習慣 2 全形狀態都和原有規則逐輸出相同、自動英文一下接空白與 Esc 一起還原（含 1 在句中）），`core/src/ffi.rs` 與 C smoke test 885–889（設定回傳碼），`macos/Tests/ShanjieKitTests/SpaceBehaviorShellTests.swift`（含前文只在 1 下去掉結尾空白，雙拼與漢語拼音存著 1 也不去掉），`macos/Tests/ShanjieKitTests/RerankTests.swift` 的 `testSpaceInCommitModeWaitsAsEnterDoes`。
 
+### 4.1.7 圈選加詞（`set_user_word_marking`，三種按鍵習慣共用）
+
+`Engine::set_user_word_marking`，預設關。C ABI 還沒有這個設定，目前沒有殼會打開它。關著時每個鍵的輸出都和沒有這個功能時相同。只對標準與倚天排列生效；雙拼與漢語拼音的組字區沒有游標，設定開著也沒有作用。程式在 `core/src/engine/marking.rs`，加進去的詞見 `docs/spec/user-words.md`。
+
+**圈選**是組字區裡從起點到游標的一段，單位和游標移動的單位相同（一個字、一個標點、一個英文 token 各算一個）。下表是有字、沒有未完成音節時的規則，不分按鍵習慣；「照原規則」指和這個設定關著時相同。
+
+| 狀態 | 按鍵 | 動作 |
+|---|---|---|
+| 沒有圈選 | Shift＋←／→、Shift＋Home／End，而且游標會動 | 游標照原規則移動，移動前的位置是起點 |
+| 圈選中 | 同上 | 游標照原規則移動，圈選跟著擴大或縮小；可以越過起點，回到起點就沒有圈選，到了句首或句尾就不變 |
+| 圈選中 | Enter、Shift＋Enter | 把圈選的詞加進自訂詞，不送出。圈選結束，組字與游標不動，下一次 Enter 才送出 |
+| 圈選中 | Esc | 只取消圈選，組字與游標不動 |
+| 圈選中 | Backspace、Delete，Shift 按著也一樣 | 刪掉整段圈選，游標停在原處 |
+| 圈選中 | 規則 1 與 5q 直通的鍵 | 照原規則直通，圈選留著 |
+| 圈選中 | 其他鍵 | 先取消圈選，再照原規則處理。字、標點、空白、英文插在游標處，不取代圈選的字；←／→ 從游標再走一格 |
+
+- **不能開始圈選**：組字區是空的，或有未完成音節、`` ` `` 前導、開著的候選窗或符號選單、已進入的預測列、英文段、數字串，或在 ASCII 狀態。這時帶 Shift 的方向鍵、Home、End 照原規則。
+- **語意校正**：開始圈選時，還沒套用的校正工作作廢，所以圈選中的字不會變，加入的就是畫面上的字。取消圈選後，那一段到下次編輯才會再有校正。
+- **加入成功**（或本來就有）時，圈選的那一段固定成這個詞，其他字照 §6.3 凍結。這一步不重新解碼，所以圈選以外的字不會變，緊接在前面的英文 token 也保留目前的寫法。加入算一次改選，見 `docs/spec/learning.md` §4.2。沒有加入時組字完全不變。
+- **取消**：任何重新解碼、改設定（含把這個設定關掉）、切到 ASCII 狀態、插入符號、`reset` 都取消圈選，不寫檔。`set_learning` 不影響圈選，能不能加在按 Enter 時才判斷。
+- **輸出**：圈選中 `user_word_marking` 是真，`active_span_utf16_*` 就是圈選的範圍。按 Enter 的那一次輸出帶 `user_word_result`，其他輸出都沒有：
+
+| 值 | 名稱 | 意思 |
+|---|---|---|
+| 1 | `Added` | 已加入 |
+| 2 | `Already` | 本來就在清單裡 |
+| 3 | `Invalid` | 不是 2 到 8 個字，或含標點、英文、數字；組字裡有字數和音節數不同的詞時也是 |
+| 4 | `NotHere` | 選字記憶關著，或這段組字期間關過 |
+| 5 | `Failed` | 寫檔失敗 |
+| 6 | `Full` | 清單滿了 |
+| 7 | `Unavailable` | 自訂詞的檔現在不能用 |
+
+- **按住 Enter**：`Key` 不帶「重複」的資訊，核心分不出按住與再按一次。殼收到帶 `user_word_result` 的輸出後，要吃掉同一次按住的重複 Enter，直到放開，否則按住會接著送出組字。
+- **Enter 前的等待**（§7.3）：圈選中的 Enter 不送出，殼不用等校正。
+- 驗證：`core/tests/engine_user_words_marking.rs`。表中每一列都有測試；`marking_changes_nothing_but_the_marked` 用隨機按鍵比對開與關，只差圈選本身。
+
 ### 4.2 規則表之外的狀態
 
 - **英文段與數字串**（Shift＋字母、回退、單按 Shift 的英數狀態、數字列的鍵）：開著時先看按鍵，規則 2 以下的順序不適用；規則見 `docs/spec/english-mixed.md`。其中兩條和中英混合詞表有關：Shift 開的英文段是「大寫字母＋注音鍵」時，空白或聲調鍵在表裡有那個字母接那個音節的列時切成英文 token 加音節（Shift+K `g j ␣` 是「K書」，`docs/spec/english-mixed.md` §4.3）；非英數狀態、全是字母的英文段（Shift 開的或直接中英混打回退開的）有預測列：非回退開的純大寫字母時先列表裡那些字母的詞，其餘與回退開的全字母段列以目前字母開頭的英文字，Tab 進入後 Enter 或數字鍵選（`docs/spec/prediction.md` §3.5）。被切開的英文字留在 ↓ 清單（`docs/spec/english-mixed.md` §4.3）。
@@ -346,7 +382,7 @@
 - 方向由 `shanjie_engine_set_candidate_vertical` 設定（預設橫排），**在開窗時固定**：設定只影響下一次開窗，開著的窗（含網格與三欄展開）照開啟時的方向與展開開關。預測列沒有開窗的時間點，每個輸出都照引擎當下的設定。
 - 輸出欄位 `candidate_vertical`：0 橫排或沒有候選；1 直排候選窗；2 直排預測列（進入或未進入）。
 - 選字、滑鼠點選都走同一個 `choose`；滑鼠點選的 `index` 是這次輸出 `candidates` 裡的位置，核心選 `candidate_first + index`（候選窗關閉但有預測列時，選預測列的第 index 項）。
-- 目前作用詞段（`active_span_utf16_start`、`active_span_utf16_len`）：由 `Engine::view()` 統一計算，依序對應空組字、開著的候選窗（預測帶入項、數字替代項、一般候選項）、英文段、未完成音節、數字串 `drun`、以及已解碼詞段（LM 用 `path`、無 LM 用 `unigram_spans`），以 UTF-16 code unit 計量（SMP 字元計 2 單位）。
+- 目前作用詞段（`active_span_utf16_start`、`active_span_utf16_len`）：由 `Engine::view()` 統一計算，依序對應空組字、圈選（§4.1.7）、開著的候選窗（預測帶入項、數字替代項、一般候選項）、英文段、未完成音節、數字串 `drun`、以及已解碼詞段（LM 用 `path`、無 LM 用 `unigram_spans`），以 UTF-16 code unit 計量（SMP 字元計 2 單位）。
 - 驗證：`core/tests/engine_vertical.rs`（`opens_vertical_with_the_first_rows_and_zero_selected`、`down_right_space_select_next_and_scroll_one_row_at_the_bottom`、`switching_while_a_horizontal_window_is_open_changes_nothing_until_it_reopens` 等）；`core/tests/engine.rs` 的 `grid_expanded_keys`、`grid_scrolls_to_keep_the_selected_row_visible`、`pick_follows_candidate_first`；`core/tests/engine_w8_core.rs`（`active_span_*`、`vertical_expand_*`、`page_*`）。
 
 ### 4.4 其他細則

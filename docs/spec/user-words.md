@@ -2,7 +2,7 @@
 
 使用者手動加的詞。它們存在自己的檔案 `userwords.tsv`，和選字記憶（`learning.tsv`，`docs/spec/learning.md`）放在同一個資料夾，兩個檔互不影響。
 
-**加詞、看清單、刪詞的介面還沒有**：目前沒有殼會呼叫加入與刪除，一般使用者的資料夾裡不會出現這個檔。
+**加詞、看清單、刪詞的介面還沒有**：核心已經可以在組字區圈選加詞（§3.4），但預設關，也沒有殼會打開它或呼叫加入與刪除，一般使用者的資料夾裡不會出現這個檔。
 
 程式：`core/src/user_words.rs`（清單、格式、查詢）、`core/src/user_store.rs`（檔案）、`core/src/engine/user_word_ops.rs`（引擎的操作）、`core/src/lm.rs`（解碼與候選）。C ABI 在 `docs/spec/c-abi.md` §4.2 與 `core/include/shanjie.h`。
 
@@ -82,6 +82,14 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - **清除選字記憶**（`learning_clear` 與離線清除）**不動自訂詞**。
 - **丟棄無法讀取的內容**：不合格的行與 `.corrupt` 分開選。呼叫端要帶使用者看到的那份清單的版本；檔案在那之後變過就回碼 8，不刪。
 
+### 3.4 圈選加入
+
+標準與倚天排列可以在組字時按住 Shift 用方向鍵圈選，再按 Enter 加入；按鍵規則與結果碼在 `docs/spec/keys-and-composition.md` §4.1.7。
+
+- 走同一個加入（§3.1），檢查與失敗的處理都相同。
+- 存的是畫面上的字與打的音節。
+- 加入後組字留著，還沒送出。那次加入也算一次改選，所以就算在同一個前文選過別的同音詞，送出後再打同樣的音，出來的是剛加的詞。沒有送出（按 Esc 清掉組字）就沒有這筆紀錄，但詞已經在清單裡。
+
 ## 4. 解碼與候選
 
 ### 4.1 分數
@@ -118,6 +126,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - `core/src/user_words.rs`、`core/src/user_store.rs` 的單元測試與 `core/tests/user_store.rs`、`core/tests/user_store_win.rs`：格式、上限、每一種開檔狀態、外部修改、每一個寫檔步驟失敗或中斷後主檔不是舊的就是新的。
 - `core/tests/engine_user_words.rs`：加入、刪除、清除、閘門，以及刪除後學不回來。
 - `core/tests/engine_user_words_decode.rs`、`core/tests/engine_user_words_flypy.rs`：解碼、候選、改選、補全、校正；快取和重新解碼的結果相同。
+- `core/tests/engine_user_words_marking.rs`：圈選的每一條規則、每一個結果碼、加入後再打同樣的音，以及圈選關著與沒有圈選時輸出不變。
 - `core/tests/engine_user_words_same.rs`：沒開檔、沒有檔、空檔的輸出逐位元相同，17 種設定，含校正。`dump_outputs`（預設不跑）把長時間的輸出寫成檔，用來比兩個版本。
 - `windows/host/src/engine.rs` 的 `swap_reopens_both_files`、`a_bad_user_file_does_not_disable_learning`、`a_bad_learning_file_does_not_disable_user_words`（Windows 與 Linux 共用的程式）；`windows/installer-ca/src/ca.rs` 的 `uninstall_deletes_user_words`。
 - `core/src/ffi.rs` 的 `user_words_through_the_c_abi` 與 `core/tests/c/abi_smoke.c`：每個回傳碼、分頁、釋放時清零。
@@ -128,4 +137,6 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - 刪除只保證「詞」那一欄：選字記憶的前文欄是改選位置前面最多兩個字，可能還留著那個詞或它的最後兩個字。「清除選字記憶」會全部清掉。
 - 選字記憶沒有開成時，刪除自訂詞不會清它。
 - 換一個模糊音打，找不到自訂詞。
+- 雙拼的組字區沒有游標，不能圈選加詞，要在設定頁加。在標準或倚天排列圈選加的詞，雙拼打得出來。漢語拼音不能圈選，也不讀自訂詞。
+- 詞已經在清單裡，但不從候選窗選它，而是逐字選出來再送出：若在同一個前文選過別的同音詞，下次打還是那個詞。詞庫的詞也是這樣。從候選窗選一次，或圈選再按一次 Enter，就會記住。
 - 解除安裝用的是當時那一版的安裝程式；比這個功能舊的版本不認得這三個檔，會留下它們。
