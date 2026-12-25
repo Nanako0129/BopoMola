@@ -8,7 +8,8 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
   - Password: every key passes through; Password mid-composition clears it without committing;
   - Sensitive: types and picks without touching learning.tsv;
   - the engine killed before a key: the key passes through, fcitx5 lives, typing comes back;
-  - the median time from a key to its candidate row is under 80 ms (the poll timer fires at 30 ms, not up to 250 ms later);
+  - LINUX-WAKE-1: the median time from a key to its candidate row is under 20 ms, also after a reconnection (the poll timer alone
+    needs at least 30); with the engine gone fcitx5 does not spin on the dead doorbell; reconnections leave no descriptor open;
   - the engine stopped (SIGSTOP): every key returns within 500 ms (+ bus slack) and fcitx5 keeps answering; after SIGCONT
     typing comes back.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs this test reads from
@@ -963,7 +964,7 @@ def browser_first_syllable_checks(c):
         deadline = time.time() + wait_s
         while time.time() < deadline and not client.cands:
             pump(0.05)
-        # The row can come before the rerank that may still change the text: let that finish.
+        # The row comes a few ms after the key, before the rerank that may still change the text (LINUX-WAKE-1): let that finish.
         pump(0.4)
         pre = client.preedit
         cands = list(client.cands)
@@ -1295,6 +1296,27 @@ def row_median(c):
     return median, took
 
 
+def cpu_seconds(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        fields = f.read().rpartition(")")[2].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def fd_count(pid):
+    return len(os.listdir(f"/proc/{pid}/fd"))
+
+
+def kill_engines():
+    """Ends the running engines and waits until they are gone; their pids."""
+    pids = engines()
+    for p in pids:
+        os.kill(p, signal.SIGTERM)
+    deadline = time.time() + 5
+    while engines() and time.time() < deadline:
+        pump(0.1)
+    return pids
+
+
 def main():
     if not wait_for_fcitx():
         print("FAIL fcitx5 never took its bus name")
@@ -1384,23 +1406,33 @@ def main():
     shift_enter_commit_only_checks(c)
     symbol_menu_checks(c)
 
-    # The 30 ms poll timer fires at about 30 ms, not up to 250 ms later (the event loop's default accuracy).
+    # LINUX-WAKE-1: the row comes when its job is done (the doorbell), not at the poll timer (30 ms or later).
     median, took = row_median(c)
-    check("the candidate row comes at the poll timer's 30 ms, not up to 250 ms later", median < 80, repr([round(t, 1) for t in took]))
+    check("the candidate row comes when its job is done, not at the poll timer", median < 20, repr([round(t, 1) for t in took]))
 
     # The engine killed: the next key passes through and fcitx5 lives; then typing comes back.
-    pids = engines()
+    pids = kill_engines()
     # Without an engine found, the kill and stop steps below would pass without touching anything.
     check("engine killed: an engine was found to kill", bool(pids), repr(pids))
-    for p in pids:
-        os.kill(p, signal.SIGTERM)
-    deadline = time.time() + 5
-    while engines() and time.time() < deadline:
-        pump(0.1)
+    # The doorbell of the dead connection is at its end, which is readable for good: fcitx5 must stop watching it.
+    before = cpu_seconds(FCITX_PID)
+    pump(2.0)
+    spent = cpu_seconds(FCITX_PID) - before
+    check("engine killed: fcitx5 does not spin on the dead doorbell", spent < 0.2, f"{spent:.2f}s of CPU in 2 s")
     handled, took = c.press("h")
     check("engine killed: the next key passes through within 500 ms", not handled and took < 0.6, f"{handled} {took:.3f}s")
     check("engine killed: fcitx5 is alive", alive() and os.path.exists(f"/proc/{FCITX_PID}"))
     check("engine killed: typing comes back", c.wait_ready(30))
+    median, took = row_median(c)
+    check("the doorbell of the new connection works too", median < 20, repr([round(t, 1) for t in took]))
+    # Four more engines (the addon starts one at most every 10 s): no descriptor is left behind by a reconnection.
+    fds = [fd_count(FCITX_PID)]
+    back = []
+    for _ in range(4):
+        back.append(bool(kill_engines()) and c.wait_ready(30))
+        pump(0.5)
+        fds.append(fd_count(FCITX_PID))
+    check("reconnecting leaves no descriptor open in fcitx5", all(back) and len(set(fds)) == 1, repr((back, fds)))
 
     # The engine stopped: keys cost at most 500 ms each, fcitx5 keeps answering.
     pids = engines()

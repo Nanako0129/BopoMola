@@ -2323,6 +2323,14 @@ impl<'a> LexStartupView<'a> {
     pub(crate) fn best_word_score(&self, word: &str) -> Option<f64> {
         self.winner(word).map(|p| self.ent(p).score)
     }
+    /// `Lexicon::has` for the rows a load checks (rerank-protect.tsv, demote.tsv).
+    pub(crate) fn has(&self, key: &[String], word: &str) -> bool {
+        self.find(&self.lex.ids(key)).is_some_and(|r| self.range(r).any(|p| self.word(p) == word))
+    }
+    /// `Lexicon::has_word`, for the same rows.
+    pub(crate) fn has_word(&self, word: &str) -> bool {
+        self.winner(word).is_some()
+    }
     pub(crate) fn single_readings(&self) -> Vec<(u32, std::ops::Range<usize>)> {
         let c = &self.lex.core;
         let mut out = Vec::new();
@@ -2781,6 +2789,7 @@ impl Lexicon {
     /// not three fields, not all Han characters, not one character per syllable, or whose (reading, word) is in no layer of this lexicon is
     /// an error naming the line: a mistyped protect word must not quietly protect nothing.
     pub fn with_protected(mut self, text: &str) -> Result<Lexicon, String> {
+        let lv = self.startup_view();
         let mut rows = Vec::new();
         for (i, l) in text.lines().enumerate() {
             if l.trim().is_empty() || l.starts_with('#') {
@@ -2796,11 +2805,12 @@ impl Lexicon {
             if w.chars().count() != syls.len() {
                 return Err(format!("line {n}: the word's length differs from its syllable count"));
             }
-            if !self.has(&syls, w) {
+            if !lv.has(&syls, w) {
                 return Err(format!("line {n}: the lexicon has no entry for this word under this reading"));
             }
             rows.push((w.to_string(), syls.join("-")));
         }
+        drop(lv);
         let manual = Arc::make_mut(&mut self.manual);
         rows.iter().for_each(|(w, r)| manual.push(w, r));
         Ok(self)

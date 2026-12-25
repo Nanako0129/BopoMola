@@ -142,6 +142,9 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         for ch in "ji32/3u v84y94eji4fm4".chars() {
             let _ = eng.key(Key::ch(ch, 0)).expect("Engine::key");
         }
+        // Before the job runs: what the keys took. Most of it is the block cache, which a load leaves almost empty and the first keys fill.
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_typed, fp_typed) = mem_bytes();
         let job = eng.take_rerank_job().expect("expected RerankJob after typing sentence");
         let rr = job.run();
         let _ = eng.apply_rerank(rr).expect("Engine::apply_rerank");
@@ -159,24 +162,26 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
             let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
             let (resident, private) = if cfg!(windows) { ("e2e_working_set_mib", "e2e_private_usage_mib") } else { ("e2e_rss_mib", "e2e_phys_footprint_mib") };
             eprintln!(
-                "{resident}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{resident}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_typing={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(rss0),
                 mib(rss_lex),
                 mib(rss_lm),
                 mib(rss_tl),
                 mib(rss_colloq),
                 mib(rss_formal),
+                mib(rss_typed),
                 mib(rss_rerank),
                 mib(rss_trim),
             );
             eprintln!(
-                "{private}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{private}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_typing={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(fp0),
                 mib(fp_lex),
                 mib(fp_lm),
                 mib(fp_tl),
                 mib(fp_colloq),
                 mib(fp_formal),
+                mib(fp_typed),
                 mib(fp_rerank),
                 mib(fp_trim),
             );
@@ -206,14 +211,15 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_formal),
             );
             // Mode A streaming TinyLM rerank: bounded WeightScratch + Scratch (never +130 MiB VMA + slabs). The bound is below the
-            // 29.5 MiB file, so a rerank that touched the whole file again fails it (measured on M6: +8.7 MiB).
+            // 29.5 MiB file, so a rerank that touched the whole file again fails it. The growth has the block
+            // cache in it, which a load leaves empty and these keys fill.
             assert!(
                 rss_rerank.saturating_sub(rss_formal) < (20 << 20),
                 "TinyLM rerank leaked excessive RSS: before={:.2} MiB after={:.2} MiB",
                 mib(rss_formal),
                 mib(rss_rerank),
             );
-            // `trim_memory()` gives the rerank's working memory back (measured on M6: -11.4 MiB phys_footprint).
+            // `trim_memory()` gives the rerank's working memory back.
             assert!(
                 fp_rerank.saturating_sub(fp_trim) >= (4 << 20),
                 "trim_memory() freed too little: phys_footprint before={:.2} MiB after={:.2} MiB",
@@ -223,14 +229,20 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         }
         // The private commit, not the working set: a buffer committed whole and not yet touched shows only there. Each limit is the largest growth
         // of 20 runs (ten on a desktop PC, ten on the CI runner) plus 2 MiB or a quarter, whichever is more, rounded up to half a MiB, and less
-        // than half of what it has to catch. Two stages have no limit, as none would tell a fault from the noise: `colloquial.sjlm` (4.5 MiB on
-        // disk) and `trim_memory()`, which also gives back about 9 MiB that is not the rerank's.
+        // than half of what it has to catch. Three are not such a figure: `Engine::new` and the keys, whose growth changed by the part of the block cache
+        // that the first keys commit and no longer the load, and the total, which has 2 MiB on top of its largest growth so that nothing grows
+        // in one stage unseen because another shrank. `colloquial.sjlm` (4.5 MiB on disk) and `trim_memory()`, which also gives back about 9 MiB
+        // that is not the rerank's, have no limit of their own, as none would tell a fault from the noise. The total covers the first while it stays
+        // above 28 MiB; with a total below that the whole file would fit under its limit, which then has to come down with it.
         #[cfg(windows)]
         for (what, before, after, limit_mib) in [
+            ("Engine::new (lexicon-core.sjlx is 28.1 MiB on disk)", fp0, fp_lex, 10.0), // without the block cache
             ("load_lm (bigram.sjlm is 84.4 MiB on disk)", fp_lex, fp_lm, 15.0), // measured: at most 11.7
             ("load_tinylm (tinylm.sjtl is 29.5 MiB on disk)", fp_lm, fp_tl, 2.5), // at most 0.2
             ("the deferred trigram.sjt3 (49.4 MiB on disk)", fp_colloq, fp_formal, 3.0), // at most 0.5
-            ("the first rerank (its scratch memory committed whole: at least 40.7 MiB)", fp_formal, fp_rerank, 8.0), // at most 5.7
+            ("the first keys (the block cache is 8 MiB)", fp_formal, fp_typed, 12.0), // the cache and half as much again
+            ("the first rerank (its scratch memory committed whole: at least 40.7 MiB)", fp_typed, fp_rerank, 8.0), // at most 5.7 with the keys
+            ("everything up to the first rerank", fp0, fp_rerank, 32.5),
         ] {
             let grown = (after as f64 - before as f64) / (1024.0 * 1024.0);
             assert!(grown < limit_mib, "PrivateUsage grew {grown:.2} MiB in {what}, limit {limit_mib} MiB");
