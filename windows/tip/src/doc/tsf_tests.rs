@@ -1,9 +1,10 @@
 //! `apply` against the TSF of the running Windows (`msctf.dll`), not a stand-in: which document writes reach the app as
 //! `ITfContextOwnerCompositionSink::OnUpdateComposition` is decided there and Microsoft's documentation does not say (issue #552).
 //! The context has the default text store and no window, so nothing is shown and no text service is involved. A session without a desktop
-//! (a service, SSH) has no TSF: the test says so and ends there; `tip::tests` has the same check on stand-ins for those machines.
+//! (SSH) has no TSF: the test says so and ends there; `tip::tests` has the same check on stand-ins for those machines.
 use super::*;
 use crate::cjk_spacing::LastCharKind;
+use std::io::Write;
 use std::rc::Rc;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
@@ -100,6 +101,13 @@ fn out(highlight: (u32, u32)) -> Out {
     }
 }
 
+/// A line in the log of a run without `--nocapture` too, which holds back only what the print macros write: a test that was skipped is `ok` like one
+/// that passed.
+fn say(line: &str) {
+    // In one write, or the lines of other tests get in between where stdout and stderr go to one file.
+    let _ = std::io::stderr().write_all(format!("doc::tsf_tests: {line}\n").as_bytes());
+}
+
 struct Rig {
     ctx: ITfContext,
     tid: u32,
@@ -166,7 +174,7 @@ fn a_highlight_change_alone_reaches_the_app_with_the_new_attributes() {
             let mgr: ITfThreadMgr = match CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) {
                 Ok(mgr) => mgr,
                 Err(e) if e.code() == E_FAIL => {
-                    println!("skipped: no TSF in this session");
+                    say("skipped, no TSF in this session");
                     CoUninitialize();
                     return;
                 }
@@ -202,12 +210,12 @@ fn a_highlight_change_alone_reaches_the_app_with_the_new_attributes() {
                 let slot = slot.borrow();
                 slot.as_ref().expect("composition").composition.GetRange()?.SetText(ec, 0, &out((0, 1)).preedit)
             });
-            println!("OnUpdateComposition: attributes only {bare:?}; same text rewritten {rewritten:?}");
+            say(&format!("OnUpdateComposition: attributes only {bare:?}; same text rewritten {rewritten:?}"));
             rig.apply((2, 1), DocEditPlan::ALL);
 
             // `↓`: the window opens on the word right of the caret, text and caret unchanged.
             let opened = rig.apply((3, 1), ATTRS);
-            println!("OnUpdateComposition: `apply` with a new highlight {opened:?}");
+            say(&format!("OnUpdateComposition: `apply` with a new highlight {opened:?}"));
             assert_eq!(rig.document(), ("我會說這".into(), vec![c, c, c, a]), "text or attributes wrong after the update");
             let idle = rig.apply((3, 1), NONE);
 
