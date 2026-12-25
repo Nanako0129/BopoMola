@@ -4,15 +4,17 @@ Offline PowerShell 7 AST + behavioral security regression suite for scripts/wind
 and .github/workflows/release.yml pwsh steps (WIN-CODESIGN-1).
 #>
 [CmdletBinding()]
-param()
+param(
+    [switch]$AstOnly
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..' '..')).Path
 $SignScript = Join-Path $PSScriptRoot 'sign-windows.ps1'
 $TestScript = $PSCommandPath
-$ReleaseYml = Join-Path $Repo '.github\workflows\release.yml'
+$ReleaseYml = Join-Path $Repo '.github' 'workflows' 'release.yml'
 
 $script:passed = 0
 $script:failed = 0
@@ -173,6 +175,14 @@ foreach ($blk in $pwshBlocks) {
     $null = [System.Management.Automation.Language.Parser]::ParseInput($blk.Code, [ref]$tokens, [ref]$parseErrors)
     $errList = @($parseErrors | Where-Object { $null -ne $_ })
     Assert-True ($errList.Count -eq 0) "AST parse release.yml [$($blk.Job) / $($blk.Step)] has 0 errors (got $($errList.Count): $($errList -join '; '))"
+}
+
+if ($AstOnly) {
+    Write-Host "test-sign-windows (AST-only): $($script:passed) passed, $($script:failed) failed"
+    if ($script:failed -ne 0) {
+        exit 1
+    }
+    exit 0
 }
 
 # ---- 2. Dot-source sign-windows.ps1 and test validation & masking ----
