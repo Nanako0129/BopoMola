@@ -6,7 +6,7 @@ import XCTest
 
 /// Cross-platform two-level symbol menu (SYMBOL-MENU-1 §2.4, §4(3), SEC-SM-05):
 /// preference default/persistence, S0 `caretRect()` anchoring, all S0 lifecycle teardowns,
-/// live `applySymbolMenu(false)` close, zero left-context reads in S0 menu, `isSecureInput()` click block,
+/// live `applyBacktickKey(.dot)` close, zero left-context reads in S0 menu, `isSecureInput()` click block,
 /// and no spurious mode hint while S0 menu is open.
 @MainActor
 final class SymbolMenuShellTests: XCTestCase {
@@ -64,10 +64,10 @@ final class SymbolMenuShellTests: XCTestCase {
         let c = Controller(shell)
         c.session.activate()
 
-        XCTAssertFalse(model.symbolMenu)
-        XCTAssertTrue(model.symbolMenuEnabled)
+        XCTAssertEqual(model.backtickKey, .dot)
+        XCTAssertTrue(model.backtickKeyEnabled)
         XCTAssertNil(store.symbolMenu, "untouched setting writes nothing")
-        XCTAssertEqual(SettingsModel.symbolMenuTitle, "按 ` 開啟特殊符號表")
+        XCTAssertNil(store.backtickKey, "untouched setting writes nothing")
 
         // Default off: plain backtick inserts · and does not open symbol menu.
         XCTAssertTrue(c.press(Keys.code(for: "`")))
@@ -76,9 +76,9 @@ final class SymbolMenuShellTests: XCTestCase {
         c.press(Keys.esc)
 
         // Enable: plain backtick opens S0 symbol menu; Ctrl+0 and Ctrl+1 pass through.
-        model.setSymbolMenu(true)
+        model.setBacktickKey(.symbols)
         XCTAssertEqual(store.symbolMenu, true)
-        XCTAssertTrue(model.symbolMenu)
+        XCTAssertEqual(model.backtickKey, .symbols)
         XCTAssertFalse(c.press(Keys.code(for: "0"), flags: .control), "macOS never claims Ctrl+0")
         XCTAssertFalse(c.press(Keys.code(for: "1"), flags: .control), "macOS never claims Ctrl+1")
 
@@ -88,13 +88,13 @@ final class SymbolMenuShellTests: XCTestCase {
         XCTAssertEqual(c.client.marked, "")
 
         // Turning off while open closes the symbol menu immediately.
-        model.setSymbolMenu(false)
+        model.setBacktickKey(.dot)
         XCTAssertEqual(store.symbolMenu, false)
         XCTAssertFalse(panel.visible, "disabling symbolMenu while open closes panel immediately")
         XCTAssertEqual(shell.candidateSelected, -1)
 
         // Saved true survives a layout change and fresh Shell creation.
-        model.setSymbolMenu(true)
+        model.setBacktickKey(.symbols)
         model.selectLayout(.eten)
         model.selectLayout(.standard)
         XCTAssertTrue(c.press(Keys.code(for: "`")))
@@ -103,7 +103,7 @@ final class SymbolMenuShellTests: XCTestCase {
 
         // Flypy/Pinyin disable the toggle in SettingsModel and keep PunctPopup::Leader.
         model.selectLayout(.flypy)
-        XCTAssertFalse(model.symbolMenuEnabled)
+        XCTAssertFalse(model.backtickKeyEnabled)
         XCTAssertTrue(c.press(Keys.code(for: "`")))
         XCTAssertEqual(c.client.marked, "`")
         XCTAssertFalse(panel.visible)

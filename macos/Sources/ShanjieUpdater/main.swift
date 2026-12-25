@@ -125,11 +125,7 @@ guard !home.isEmpty, let me = UpdateHost.untranslocated(Bundle.main.bundleURL, o
       let hostURL = UpdateHost.host(helper: me, roots: UpdateHost.roots(home: home))
 else { exitQuietly("not inside an installed input method") }
 if !DeveloperID.releaseBinary { Helper.log.notice("\(String(describing: DeveloperID.developmentMark), privacy: .public)") }
-let admit = {
-    UpdateHost.admit(releaseBinary: DeveloperID.releaseBinary,
-                     signedInfo: { DeveloperID.signedInfo(hostURL, requirement: DeveloperID.requirement(identifier: DeveloperID.hostIdentifier)) },
-                     infoOnDisk: { UpdateHost.infoOnDisk(hostURL) })
-}
+let admit = { UpdateHost.admit(hostURL) }
 let admitted: UpdateHost.Admitted
 switch admit() {
 case .success(let a): admitted = a

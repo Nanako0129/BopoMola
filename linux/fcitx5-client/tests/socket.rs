@@ -293,10 +293,23 @@ fn not_ready_passes_the_key_and_keeps_no_connection() {
 
 /// Answers one Hello with `Refuse { reason }` and closes, as an engine that does not speak this client's protocol does.
 fn refuse_one(l: &UnixListener, reason: u32) {
+    refuse_one_as(l, reason, proto::PROTO, || ());
+}
+
+/// `refuse_one` by an engine of protocol `version`; `first` runs between the connect and the answer.
+fn refuse_one_as(l: &UnixListener, reason: u32, version: u16, first: impl FnOnce()) {
     let (mut s, _) = l.accept().unwrap();
     let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
     assert!(matches!(m, ClientMsg::Hello { .. }));
-    send(&mut s, seq, &ServerMsg::Refuse { reason });
+    first();
+    let mut f = proto::encode_server(seq, &ServerMsg::Refuse { reason }).unwrap();
+    f[4..6].copy_from_slice(&version.to_le_bytes());
+    s.write_all(&f).unwrap();
+}
+
+fn chmod(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// An upgrade leaves the engine of the old package running, and fcitx5 is restarted onto it. An engine restarts its idle clock at
@@ -370,6 +383,155 @@ fn a_replaced_socket_is_tried_at_once_and_may_refuse_again() {
         assert!(c.blocked(), "round {round}: refused");
         kept.push(server.join().unwrap());
     }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// An engine of an older protocol is told to end by taking its socket file away (it looks every 30 s); its lock stays, and the next key starts
+/// the installed engine. One of the same or a newer protocol keeps its socket.
+#[test]
+fn only_an_older_engine_loses_its_socket_and_never_its_lock() {
+    for (version, goes) in [(12, true), (proto::PROTO - 1, true), (proto::PROTO, false), (proto::PROTO + 1, false)] {
+        let d = tmp(&format!("older-{version}"));
+        chmod(&d, 0o700);
+        let (sock, lock, fake) = (d.join("engine.sock"), d.join("engine.sock.lock"), d.join("fake-engine"));
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        chmod(&fake, 0o755);
+        let l = UnixListener::bind(&sock).unwrap();
+        let mut c = Client::new(Some(sock.clone()), fake, true);
+        let mut x = c.new_ctx();
+        let server = std::thread::spawn(move || {
+            refuse_one_as(&l, proto::REFUSE_PROTO, version, || ());
+            l
+        });
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "the refused key passes through");
+        let _still_listening = server.join().unwrap();
+        assert_eq!(!sock.exists(), goes, "protocol {version}");
+        assert_eq!(!c.blocked(), goes, "protocol {version}");
+        assert!(lock.exists());
+        let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert_eq!(flags & addon::REAP != 0, goes, "protocol {version}: the next key starts the installed engine");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while c.reap() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// An installed engine older than the addon (a downgrade, fcitx5 not restarted) comes back older every time: its socket goes once, then the
+/// client waits. After a welcome an older engine may lose its socket again.
+#[test]
+fn an_installed_engine_that_is_older_is_ended_once() {
+    let d = tmp("older-installed");
+    chmod(&d, 0o700);
+    let (sock, fake) = (d.join("engine.sock"), d.join("fake-engine"));
+    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    chmod(&fake, 0o755);
+    let mut c = Client::new(Some(sock.clone()), fake, true);
+    let mut x = c.new_ctx();
+    let mut kept = Vec::new(); // every listener stays open, so no socket gets the inode of one before it
+    let mut older = |c: &mut Client, x: &mut _| {
+        let _ = std::fs::remove_file(&sock);
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            refuse_one_as(&l, proto::REFUSE_PROTO, proto::PROTO - 1, || ());
+            l
+        });
+        c.key(x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        kept.push(server.join().unwrap());
+        sock.exists()
+    };
+    assert!(!older(&mut c, &mut x), "the first is ended");
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate"); // finds no engine and starts one, which is as old
+    assert!(older(&mut c, &mut x) && c.blocked(), "the second is waited for");
+    // An engine of this protocol welcomes the client and goes; then an older one is ended again.
+    std::fs::remove_file(&sock).unwrap();
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).expect("Hello");
+        l
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let _welcomed = server.join().unwrap();
+    assert!(!older(&mut c, &mut x), "ended again after a welcome");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// When the older engine's socket cannot be taken away for certain, the client waits for that engine without connecting, as for any other
+/// protocol: here the folder is open to others.
+#[test]
+fn an_older_engine_in_a_folder_open_to_others_is_waited_for() {
+    let d = tmp("older-open-folder");
+    chmod(&d, 0o755);
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let server = std::thread::spawn(move || {
+        refuse_one_as(&l, proto::REFUSE_PROTO, proto::PROTO - 1, || ());
+        l
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let l = server.join().unwrap();
+    l.set_nonblocking(true).unwrap();
+    assert!(sock.exists() && c.blocked());
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0, addon::PASS);
+    assert!(l.accept().is_err(), "not connected to again");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The old engine ends and another binds while the refusal is on its way: the new engine's socket is not the one that was refused.
+#[test]
+fn a_socket_bound_during_the_refusal_is_not_removed() {
+    let d = tmp("older-replaced");
+    chmod(&d, 0o700);
+    let sock = d.join("engine.sock");
+    let old = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let path = sock.clone();
+    let server = std::thread::spawn(move || {
+        let mut new = None;
+        refuse_one_as(&old, proto::REFUSE_PROTO, proto::PROTO - 1, || {
+            std::fs::remove_file(&path).unwrap();
+            new = Some(UnixListener::bind(&path).unwrap());
+        });
+        (old, new)
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let _listeners = server.join().unwrap();
+    assert!(sock.exists() && !c.blocked(), "the new engine is there and tried at the next key");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// `remove_socket` takes one named socket and nothing else.
+#[test]
+fn remove_socket_leaves_everything_it_cannot_be_sure_of() {
+    use bopomola_fcitx5_client::sys;
+    let d = tmp("remove-socket");
+    chmod(&d, 0o700);
+    let (sock, other, file, link) = (d.join("engine.sock"), d.join("other.sock"), d.join("file"), d.join("link"));
+    let _l = UnixListener::bind(&sock).unwrap();
+    let _o = UnixListener::bind(&other).unwrap();
+    std::fs::write(&file, "x").unwrap();
+    std::os::unix::fs::symlink(&sock, &link).unwrap();
+    let id = sys::sock_id(&sock).unwrap();
+    assert!(!sys::remove_socket(&other, id), "another socket");
+    assert!(!sys::remove_socket(&file, sys::sock_id(&file).unwrap()), "not a socket");
+    assert!(!sys::remove_socket(&link, id) && !sys::remove_socket(&link, sys::sock_id(&link).unwrap()), "a symbolic link");
+    assert!(!sys::remove_socket(&d.join("none"), id), "no file");
+    let by_link = d.with_extension("link");
+    let _ = std::fs::remove_file(&by_link);
+    std::os::unix::fs::symlink(&d, &by_link).unwrap();
+    assert!(!sys::remove_socket(&by_link.join("engine.sock"), id), "the folder is a symbolic link");
+    std::fs::remove_file(&by_link).unwrap();
+    chmod(&d, 0o710);
+    assert!(!sys::remove_socket(&sock, id), "a folder open to the group");
+    chmod(&d, 0o700);
+    assert!(sock.exists() && other.exists() && file.exists());
+    assert!(sys::remove_socket(&sock, id) && !sock.exists() && other.exists());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -755,6 +917,142 @@ fn a_pick_and_a_toggle_carry_the_gate_sampled_with_them() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A right Shift tap while a key is still owed: nothing is sent after the owed key (its answer would come first and read as malformed), the state
+/// does not flip, and the answer still arrives. The tap after it toggles as usual.
+#[test]
+fn a_shift_tap_while_a_key_is_owed_does_nothing() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("owedshift");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { .. } => {
+                    seen.push("key".to_string());
+                    if seen.len() == 2 {
+                        rx.recv().unwrap();
+                    }
+                    send(&mut s, seq, &ServerMsg::Out(out_with(if seen.len() == 1 { "ㄘ" } else { "ㄘㄜ" })));
+                }
+                ClientMsg::SetAscii { on, .. } => {
+                    seen.push(format!("ascii {on}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘㄜ")));
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let tap = |c: &mut Client, x: &mut addon::Ctx| {
+        let _ = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+        c.key(x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate")
+    };
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::POLL != 0 && o.is_none(), "the second key is owed");
+    let t0 = Instant::now();
+    let (flags, o) = tap(&mut c, &mut x);
+    assert_eq!(flags & (addon::MODE | addon::END), 0, "no toggle, and the composition goes on");
+    assert!(o.is_none() && c.connected() && x.composing() && t0.elapsed() < Duration::from_millis(100));
+    tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut got = None;
+    while Instant::now() < deadline && got.is_none() {
+        std::thread::sleep(Duration::from_millis(30));
+        got = c.tick(&mut x).1;
+    }
+    assert_eq!(String::from_utf16(&got.expect("the owed answer").preedit).unwrap(), "ㄘㄜ");
+    let (flags, o) = tap(&mut c, &mut x);
+    assert!(flags & addon::MODE != 0 && o.is_some(), "the next tap toggles");
+    drop(c);
+    assert_eq!(server.join().unwrap(), ["key", "key", "ascii true"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// What the engine answers to a toggle counts like its answer to a key: after a refusal the client leaves it alone for a while.
+#[test]
+fn a_toggle_the_engine_refuses_starts_the_cooldown() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("toggle-refused");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { .. } => send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ"))),
+                ClientMsg::SetAscii { .. } => {
+                    send(&mut s, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT });
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("no toggle came");
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing() && !c.blocked(), "premise");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let (flags, _) = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    assert!(flags & addon::MODE != 0 && flags & addon::END != 0 && !c.connected());
+    assert!(c.blocked(), "no new connection for a while");
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A toggle without an answer is one of the two timeouts in a row that open the breaker.
+#[test]
+fn a_toggle_with_no_answer_counts_toward_the_breaker() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("toggle-timeout");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            if matches!(m, ClientMsg::Key { .. }) {
+                send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+            }
+        }
+        // Still listening, and answering nothing: the next connection lands in the backlog.
+        l
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing() && !c.blocked(), "premise");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let (flags, _) = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    assert!(flags & addon::MODE != 0 && flags & addon::END != 0 && !c.connected() && !c.blocked(), "one timeout");
+    let _l = server.join().unwrap();
+    // Back to Zhuyin, so that the next key asks the engine again.
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    let _ = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(c.blocked(), "the second one in a row");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn cjk_spacing_disabled_leaves_commits_and_english_keys_verbatim() {
     const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
@@ -1001,7 +1299,7 @@ fn ctrl_punct_and_space_behavior_forwarding() {
         let (mut s, _) = l.accept().unwrap();
         let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
         assert!(matches!(m, ClientMsg::Hello { .. }));
-        let cfg = ClientConfig { ctrl_punct: true, space_behavior: 1, ..ClientConfig::default() };
+        let cfg = ClientConfig { ctrl_punct: true, ctrl_punct_mode: 1, space_behavior: 1, ..ClientConfig::default() };
         send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: cfg });
         let mut seen: Vec<(u32, u32, u32)> = Vec::new();
         while let Some(f) = read_frame(&mut s) {
@@ -1471,6 +1769,108 @@ fn browser_first_syllable_filters_passive_row_across_browsers_and_preserves_othe
 
     drop(c);
     server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_program_that_cannot_be_told_is_named_cleanly_and_never_learns() {
+    let d = tmp("unknown-app");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { app_id, .. } => seen.push(String::from_utf16(&app_id).unwrap()),
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(format!("learn {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate\n");
+    assert!(flags & addon::EAT != 0, "it still composes");
+    drop(c);
+    assert_eq!(server.join().unwrap(), ["kate", "learn false"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// One key against an engine that answers every key with `answer` and closes. Returns the flags, whether the client is still
+/// connected, and the time the key took.
+fn key_against(sock: &Path, l: &UnixListener, answer: &[u8]) -> (u32, bool, Duration) {
+    let done = &std::sync::atomic::AtomicBool::new(false);
+    l.set_nonblocking(true).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut s, _)) = l.accept() else {
+                    std::thread::sleep(Duration::from_micros(200));
+                    continue;
+                };
+                s.set_nonblocking(false).unwrap();
+                if welcome(&mut s).is_none() {
+                    continue;
+                }
+                while let Some(f) = read_frame(&mut s) {
+                    if matches!(proto::decode_client(&f), Some((_, ClientMsg::Key { .. }))) {
+                        let _ = s.write_all(answer);
+                        break;
+                    }
+                }
+            }
+        });
+        let mut c = client(sock);
+        let mut x = c.new_ctx();
+        let t0 = Instant::now();
+        let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        let took = t0.elapsed();
+        let connected = c.connected();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        (flags, connected, took)
+    })
+}
+
+#[test]
+fn a_hostile_engine_costs_at_most_the_key_limit() {
+    // The key's own limit is 500 ms; the rest is for a loaded machine.
+    const LIMIT: Duration = Duration::from_secs(3);
+    let d = tmp("hostile");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    // Hello is 1, SetApp 2, the key 3.
+    let good = proto::encode_server(3, &ServerMsg::Out(out_with("ㄘ"))).unwrap();
+    let (flags, _, _) = key_against(&sock, &l, &good);
+    assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY, "the undamaged answer is taken");
+
+    let mut unknown_type = good.clone();
+    unknown_type[6] = 0x7F;
+    for (what, bytes) in [
+        ("length 0", 0u32.to_le_bytes().to_vec()),
+        ("length 15", 15u32.to_le_bytes().to_vec()),
+        ("length 65537", 65_537u32.to_le_bytes().to_vec()),
+        ("length max", u32::MAX.to_le_bytes().to_vec()),
+        ("half a frame", good[..good.len() / 2].to_vec()),
+        ("unknown type", unknown_type),
+    ] {
+        let (flags, connected, took) = key_against(&sock, &l, &bytes);
+        assert_eq!((flags & (addon::EAT | addon::APPLY), connected), (0, false), "{what}");
+        assert!(took < LIMIT, "{what}: {took:?}");
+    }
+
+    for bit in 0..good.len() * 8 {
+        let mut f = good.clone();
+        f[bit / 8] ^= 1 << (bit % 8);
+        let (_, _, took) = key_against(&sock, &l, &f);
+        assert!(took < LIMIT, "bit {bit}: {took:?}");
+    }
     std::fs::remove_dir_all(&d).unwrap();
 }
 

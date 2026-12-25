@@ -2070,11 +2070,13 @@ jobs:
           python3 -c 'import sys, xml.etree.ElementTree as E; print("swift tests: %d testcases" % sum(1 for _ in E.parse(sys.argv[1]).iter("testcase")))' "$RUNNER_TEMP/swift-tests.xml"
 
       # docs/spec/semantic-rerank.md §8.6: the same tests with the timing build's blocks compiled in (never shipped). Its own tests exist only
-      # under the flag, so this run must have more test cases than the step above.
+      # under the flag, so this run must have more test cases than the step above. SHANJIE_RELEASE_BUILD goes into the same run: of what the tests link only
+      # the updater's signature rule reads it (docs/spec/install-and-update.md §4.3), so the rule that ships is tested without a build of its own.
+      # scripts/build-app.sh still refuses the two together.
       - name: Swift tests with the timing build
         run: |
           set -euo pipefail
-          swift test --package-path macos --force-resolved-versions --parallel -Xswiftc -DSHANJIE_TIMING --xunit-output "$RUNNER_TEMP/swift-tests-timing.xml"
+          swift test --package-path macos --force-resolved-versions --parallel -Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD --xunit-output "$RUNNER_TEMP/swift-tests-timing.xml"
           python3 -c 'import sys, xml.etree.ElementTree as E; a, b = (sum(1 for _ in E.parse(p).iter("testcase")) for p in sys.argv[1:3]); print("swift tests with the timing build: %d testcases (without: %d)" % (b, a)); sys.exit(0 if b > a else 1)' "$RUNNER_TEMP/swift-tests.xml" "$RUNNER_TEMP/swift-tests-timing.xml"
 
   # The Swift input method (docs/spec/release-and-ci.md, docs/spec/install-and-update.md
@@ -2245,7 +2247,7 @@ jobs:
       - name: "Step 7: acceptance checks 2, 3 and 6"
         run: EXPECTED_BUNDLE_ID=com.nyanako.inputmethod.shanjie scripts/check-app.sh "build/善解輸入法.app"
 
-      # Step 8: ten changed copies of the shipping build against
+      # Step 8: changed copies of the shipping build against
       # check-entitlements.sh and check-app.sh; none is
       # launched.
       - name: "Step 8: entitlement and Sparkle mutations"

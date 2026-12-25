@@ -1,10 +1,11 @@
 //! WIN-PROTO-COMPAT §6.1: the codecs of old DLLs against the bytes and the decoders of the released versions (`frozen`, `testdata/golden-*.txt`).
 use crate::compat::{decode_client_as, to_wire, OldWire, WireVer, OLD_WIRES};
-use crate::frozen::{v12, v17, v18};
+use crate::frozen::{v12, v17, v18, v19};
+use crate::tests::Round;
 use crate::*;
 
-const OLD: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
-const ALL: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
+const OLD: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
+const ALL: [WireVer; 5] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20];
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -12,9 +13,10 @@ fn w(s: &str) -> Vec<u16> {
 
 // ---- the golden messages ----
 //
-// `testdata/golden-v<PROTO>.txt` holds what the encoders of each released version wrote for the messages between the two marks below; `golden-v19.txt` what
-// the encoders of `lib.rs` wrote at 295a0e43, before this module existed. To make one again: check the commit of its first line out in a worktree, paste
-// the block between the marks into `mod tests` of `windows/proto/src/lib.rs` without the lines marked for a later protocol (`//17`, `//18`, `//19`), add
+// `testdata/golden-v<PROTO>.txt` holds what the encoders of each released version wrote for the messages between the two marks below. `golden-v19.txt` is
+// from 295a0e43, before 1.3.2 was released; the encoders of 1.3.2 (168b645e) write the same. `golden-v20.txt` is from the commit that raised `PROTO` to 20.
+// To make one again: check the commit of its first line out in a worktree, paste the block between the marks into `mod tests` of
+// `windows/proto/src/lib.rs` without the lines marked for a later protocol (`//17`, `//18`, `//19`, `//20`), add
 //     #[test]
 //     fn dump() {
 //         let hex = |f: Vec<u8>| f.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -53,6 +55,8 @@ fn golden_config() -> ClientConfig {
         ctrl_punct: true, //17
         space_behavior: 2, //17
         simplified_output: false, //17
+        shift_punct: 1, //20
+        ctrl_punct_mode: 2, //20
     }
 }
 
@@ -172,6 +176,7 @@ fn golden(ver: WireVer) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         WireVer::V17 => include_str!("../testdata/golden-v17.txt"),
         WireVer::V18 => include_str!("../testdata/golden-v18.txt"),
         WireVer::V19 => include_str!("../testdata/golden-v19.txt"),
+        WireVer::V20 => include_str!("../testdata/golden-v20.txt"),
     };
     let text = text.replace('\r', "");
     let (head, body) = text.split_once('\n').expect("a header line");
@@ -269,6 +274,8 @@ macro_rules! read_as {
                     ctrl_punct,
                     space_behavior,
                     simplified_output,
+                    shift_punct: 0,
+                    ctrl_punct_mode: 0,
                 }
             }
             fn out(o: $v::Out) -> Out {
@@ -334,13 +341,15 @@ macro_rules! read_as {
 read_as!(read_v12, v12, |_: &v12::ClientConfig| (false, 0, false), |_: &v12::Out| false);
 read_as!(read_v17, v17, |c: &v17::ClientConfig| (c.ctrl_punct, c.space_behavior, c.simplified_output), |_: &v17::Out| false);
 read_as!(read_v18, v18, |c: &v18::ClientConfig| (c.ctrl_punct, c.space_behavior, c.simplified_output), |o: &v18::Out| o.full_width);
+read_as!(read_v19, v19, |c: &v19::ClientConfig| (c.ctrl_punct, c.space_behavior, c.simplified_output), |o: &v19::Out| o.full_width);
 
 fn read_old(ver: WireVer, frame: &[u8]) -> Read {
     match ver {
         WireVer::V12 => read_v12(frame),
         WireVer::V17 => read_v17(frame),
         WireVer::V18 => read_v18(frame),
-        WireVer::V19 => unreachable!("not an old version"),
+        WireVer::V19 => read_v19(frame),
+        WireVer::V20 => unreachable!("not an old version"),
     }
 }
 
@@ -353,11 +362,13 @@ fn seen_by(ver: WireVer, msg: &ServerMsg) -> ServerMsg {
             ctrl_punct: false,
             space_behavior: 0,
             simplified_output: false,
+            shift_punct: 0,
+            ctrl_punct_mode: 0,
             ..*c
         },
-        _ => *c,
+        _ => ClientConfig { shift_punct: 0, ctrl_punct_mode: 0, ..*c },
     };
-    let out = |o: &Out| Out { full_width: o.full_width && ver == WireVer::V18, ..o.clone() };
+    let out = |o: &Out| Out { full_width: o.full_width && matches!(ver, WireVer::V18 | WireVer::V19), ..o.clone() };
     match msg {
         ServerMsg::Welcome { build_hash, config } => ServerMsg::Welcome { build_hash: *build_hash, config: cfg(config) },
         ServerMsg::Config(c) => ServerMsg::Config(cfg(c)),
@@ -456,6 +467,8 @@ impl Rng {
             ctrl_punct: self.flag(),
             space_behavior: self.below(u64::from(settings::SPACE_BEHAVIOR_MAX) + 1) as u8,
             simplified_output: self.flag(),
+            shift_punct: self.below(u64::from(settings::SHIFT_PUNCT_MAX) + 1) as u8,
+            ctrl_punct_mode: self.below(u64::from(settings::CTRL_PUNCT_MODE_MAX) + 1) as u8,
         }
     }
     /// An `Out` today's rules accept: no window, a passive prediction row, or an open window (with or without a composition: the symbol menu).
@@ -534,7 +547,7 @@ impl Rng {
 }
 
 /// Any answer today's rules allow either reaches the released decoder of an old DLL and passes its checks, field for field, or is not sent at all; and the
-/// only ones not sent are those with a candidate window over an empty composition, which §4.3.1 keeps the core from making.
+/// only ones not sent are those with a candidate window over an empty composition, which 1.3.1 and older refuse and §4.3.1 keeps the core from making.
 #[test]
 fn the_released_decoders_accept_every_answer_that_is_sent() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
@@ -545,7 +558,7 @@ fn the_released_decoders_accept_every_answer_that_is_sent() {
             let (valid, no_comp) = match &m {
                 ServerMsg::Out(o) => {
                     assert!(out_ok(o), "the generator makes valid answers");
-                    (true, o.candidate_selected >= 0 && o.preedit.is_empty())
+                    (true, ver != WireVer::V19 && o.candidate_selected >= 0 && o.preedit.is_empty())
                 }
                 ServerMsg::Polled(Polled { what: PollResult::Snapshot { out, .. }, .. }) => (snapshot_ok(out), false),
                 _ => (true, false),
@@ -643,11 +656,11 @@ fn hello(p: u16) -> Vec<u8> {
 fn the_first_hello_pins_the_version_of_the_connection() {
     for ver in ALL {
         let mut s = HostSession::accepting(&OLD_WIRES);
-        assert_eq!(s.version(), WireVer::V19, "before the Hello: this build's own");
+        assert_eq!(s.version(), WireVer::V20, "before the Hello: this build's own");
         assert!(matches!(s.accept(&hello(ver.proto())), Accept::Msg(9, ClientMsg::Hello { .. })), "{ver:?}");
         assert_eq!(s.version(), ver);
         assert!(matches!(s.accept(&client_frame(ver.proto(), &ClientMsg::GetConfig)), Accept::Msg(9, ClientMsg::GetConfig)));
-        for other in (0u16..=21).filter(|p| *p != ver.proto()) {
+        for other in (0u16..=22).filter(|p| *p != ver.proto()) {
             let mut s = HostSession::accepting(&OLD_WIRES);
             assert!(matches!(s.accept(&hello(ver.proto())), Accept::Msg(..)));
             assert!(matches!(s.accept(&client_frame(other, &ClientMsg::GetConfig)), Accept::Drop), "{ver:?}: a message of PROTO {other} ends the connection");
@@ -656,10 +669,10 @@ fn the_first_hello_pins_the_version_of_the_connection() {
         }
         assert!(matches!(s.accept(&hello(ver.proto())), Accept::Drop), "{ver:?}: a second Hello ends the connection");
     }
-    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19].contains(p)) {
+    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19, 20].contains(p)) {
         let mut s = HostSession::accepting(&OLD_WIRES);
         assert!(matches!(s.accept(&hello(p)), Accept::VersionMismatch(9)), "PROTO {p} is refused");
-        assert_eq!(s.version(), WireVer::V19);
+        assert_eq!(s.version(), WireVer::V20);
     }
     // A row taken out of the list is a version refused.
     let mut s = HostSession::accepting(&OLD_WIRES[1..]);
@@ -703,7 +716,11 @@ fn old_bodies_are_exact_and_in_range() {
             assert!(decode_client_as(ver, &g).is_none(), "{ver:?}: a byte left over");
         }
         // The types an old DLL may not send, and those that do not exist, with every body length that any message has.
-        let allowed: &[u16] = if ver == WireVer::V18 { &[1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14] } else { &[1, 2, 3, 4, 5, 6, 7, 8, 11, 12] };
+        let allowed: &[u16] = match ver {
+            WireVer::V19 => &[1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15],
+            WireVer::V18 => &[1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14],
+            _ => &[1, 2, 3, 4, 5, 6, 7, 8, 11, 12],
+        };
         for ty in (0u16..=40).chain(0x80..=0x90).chain([u16::MAX]) {
             let mut taken = false;
             for m in golden_client() {
@@ -741,8 +758,11 @@ fn old_bodies_are_exact_and_in_range() {
             (ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: false }, HEADER_LEN + 8),
             (ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: false }, HEADER_LEN + 9),
         ];
-        if ver == WireVer::V18 {
+        if matches!(ver, WireVer::V18 | WireVer::V19) {
             flags.push((ClientMsg::SetFullWidth { ctx: 1, on: false }, HEADER_LEN + 8));
+        }
+        if ver == WireVer::V19 {
+            flags.push((ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: false }, HEADER_LEN + 14));
         }
         for (m, at) in flags {
             let mut f = client_frame(p, &m);
@@ -754,12 +774,52 @@ fn old_bodies_are_exact_and_in_range() {
     }
 }
 
+/// S3: the symbol of a 1.3.2 DLL is taken exactly when the released check takes it, and today's rule takes no symbol that one refused.
+#[test]
+fn the_symbols_of_1_3_2_are_the_released_ones() {
+    let taken = |s: &[u16]| decode_client_as(WireVer::V19, &client_frame(19, &ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: s.to_vec(), allow_learning: true })).is_some();
+    let table: [(Vec<u16>, bool); 18] = [
+        (w("，"), true),
+        (w("😀"), true),
+        (w("😀😀😀😀😀😀😀😀"), true),
+        (w("12345678"), true),
+        (w("，，，，，，，，"), true),
+        (vec![], false),
+        (w("123456789"), false),
+        (w("😀😀😀😀😀😀😀😀a"), false),
+        (vec![0xD800], false),
+        (vec![0xD83D, 0x41], false),
+        (w("a\nb"), false),
+        (vec![0], false),
+        (vec![0x7F], false),
+        (vec![0x85], false),
+        (vec![0x2028], false),
+        (vec![0x2029], false),
+        (vec![0x202E], false),
+        (vec![0x2066], false),
+    ];
+    for (i, (s, ok)) in table.iter().enumerate() {
+        assert_eq!((v19::symbol_utf16_ok(s), symbol_utf16_ok(s), taken(s)), (*ok, *ok, *ok), "symbol {i}");
+    }
+    let mut r = Rng(0xA24B_AED4_963E_E407);
+    let mut ok = 0;
+    for _ in 0..60_000 {
+        // Few enough units, from the edges of what the rule tells apart, that both answers are common.
+        let s: Vec<u16> = (0..r.below(18)).map(|_| [0x20, 0x41, 0x4E00, 0xFF0C, 0xD83D, 0xDE00, 0x9F, 0x2028, 0x202A, 0x2069][if r.below(4) == 0 { r.below(10) } else { r.below(4) } as usize]).collect();
+        let released = v19::symbol_utf16_ok(&s);
+        assert!(!symbol_utf16_ok(&s) || released, "today's rule is no wider");
+        assert_eq!(taken(&s), released && symbol_utf16_ok(&s));
+        ok += u32::from(released);
+    }
+    assert!((5_000..55_000).contains(&ok), "both answers: {ok}");
+}
+
 /// S2, S3: whatever arrives, a session never panics, never takes a message whose header is not its version's or whose type that version may not send, and
 /// what it takes is exactly one released encoding of that message.
 #[test]
 fn random_frames_never_mix_versions() {
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
-    let protos = [12u16, 17, 18, 19, 13, 0, 20];
+    let protos = [12u16, 17, 18, 19, 20, 13, 0, 21];
     let clients = golden_client();
     let (mut taken, mut opened) = (0u32, 0u32);
     for _ in 0..60_000 {
@@ -792,7 +852,8 @@ fn random_frames_never_mix_versions() {
                         None => assert!(matches!(m, ClientMsg::Hello { .. }), "the first message is a Hello"),
                         Some(v) => assert!(v == ver && !matches!(m, ClientMsg::Hello { .. }), "one Hello, one version"),
                     }
-                    assert!(!ver.is_old() || !matches!(m, ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::SetApp { .. } | ClientMsg::InsertSymbol { .. }));
+                    assert!(!ver.is_old() || !matches!(m, ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::SetApp { .. }));
+                    assert!(matches!(ver, WireVer::V19 | WireVer::V20) || !matches!(m, ClientMsg::InsertSymbol { .. }));
                     assert!(!matches!(ver, WireVer::V12 | WireVer::V17) || !matches!(m, ClientMsg::SetFullWidth { .. }));
                     let mut back = encode_client(seq, &m).unwrap();
                     set_proto(&mut back, ver.proto());
@@ -817,8 +878,8 @@ fn random_frames_never_mix_versions() {
 /// Raising `PROTO` without deciding about the version before it fails here: freeze it as a named `WireVer` with its own codec, then add or drop rows.
 #[test]
 fn the_table_of_old_versions_follows_proto() {
-    assert_eq!(WireVer::V19.proto(), PROTO, "PROTO moved: `V19` needs a frozen codec in compat.rs, the new version a name, and OLD_WIRES a decision");
-    assert!(!WireVer::V19.is_old());
+    assert_eq!(WireVer::V20.proto(), PROTO, "PROTO moved: `V20` needs a frozen codec in compat.rs, the new version a name, and OLD_WIRES a decision");
+    assert!(!WireVer::V20.is_old());
     let mut last = 0;
     for r in &OLD_WIRES {
         assert_eq!(r.proto, r.ver.proto());
@@ -829,7 +890,7 @@ fn the_table_of_old_versions_follows_proto() {
 }
 
 /// Every place where a rule could be relaxed without a new `PROTO`, one value past the released limit. The columns are what today's rules, and the released
-/// 1.3.1, 1.3.0 and 1.2.x, say of it. When a rule changes, the first column changes and this fails: the values it lets in now are ones an old DLL refuses,
+/// 1.3.2, 1.3.1, 1.3.0 and 1.2.x, say of it. When a rule changes, the first column changes and this fails: the values it lets in now are ones an old DLL refuses,
 /// so the core must not make them while an old connection owns it (§4.3.1), or `to_wire` must clamp them. Then write the new column down.
 /// The switch of a row only narrows: this build's version never needs one, an old one has what its row says, and nothing without a row.
 #[test]
@@ -837,8 +898,8 @@ fn the_learning_switch_of_a_row_reaches_only_its_version() {
     const fn row(ver: WireVer, learn_write: bool) -> OldWire {
         OldWire { ver, proto: ver.proto(), releases: "", learn_write, retire_when: "" }
     }
-    static ONE_OFF: [OldWire; 3] = [row(WireVer::V12, true), row(WireVer::V17, false), row(WireVer::V18, true)];
-    for (list, want) in [(&OLD_WIRES, [true, true, true, true]), (&ONE_OFF, [true, false, true, true])] {
+    static ONE_OFF: [OldWire; 4] = [row(WireVer::V12, true), row(WireVer::V17, false), row(WireVer::V18, true), row(WireVer::V19, false)];
+    for (list, want) in [(&OLD_WIRES, [true, true, true, true, true]), (&ONE_OFF, [true, false, true, false, true])] {
         for (ver, want) in ALL.iter().zip(want) {
             let mut s = HostSession::accepting(list);
             assert!(matches!(s.accept(&hello(ver.proto())), Accept::Msg(..)));
@@ -870,57 +931,59 @@ fn todays_rules_are_no_wider_than_the_table_says() {
         o
     };
     let past = base.preedit.len() as u32 + 1;
-    // (what, the answer, today, every release: all three have the same rule)
-    let outs: Vec<(&str, Out, bool, bool)> = vec![
-        ("an open window", base.clone(), true, true),
-        ("no window", closed.clone(), true, true),
-        ("a passive row of 9", Out { candidate_columns: 0, ..row(9) }, true, true),
-        // Known, G4: today's symbol menu opens over an empty composition. An old connection's core has it off.
-        ("a window over an empty composition", menu, true, false),
-        ("a row over an empty composition", Out { preedit: vec![], cursor_utf16: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidate_columns: 0, ..row(3) }, false, false),
-        ("a passive row of 10", Out { candidate_columns: 0, ..row(10) }, false, false),
-        ("a passive row that is not the whole", Out { candidate_columns: 0, candidate_total: 9, ..row(3) }, false, false),
-        ("a passive row off its first", Out { candidate_columns: 0, candidate_first: 1, ..row(3) }, false, false),
-        ("a passive row with columns", Out { candidate_columns: 3, ..row(3) }, false, false),
-        ("a passive vertical row", Out { candidate_columns: 0, candidate_vertical: 1, ..row(3) }, false, false),
-        ("45 candidates", one(&|o| o.candidates = cands(45)), true, true),
-        ("46 candidates", one(&|o| o.candidates = cands(46)), false, false),
-        ("a selection past the page", one(&|o| o.candidate_selected = 3), false, false),
-        ("a selection of -2", one(&|o| o.candidate_selected = -2), false, false),
-        ("a page past the total", one(&|o| o.candidate_total = 11), false, false),
-        ("no window but a total", Out { candidate_total: 1, ..closed.clone() }, false, false),
-        ("no window but a first", Out { candidate_first: 1, ..closed.clone() }, false, false),
-        ("no window but columns", Out { candidate_columns: 3, ..closed.clone() }, false, false),
-        ("no window but a selection", Out { candidate_selected: 0, ..closed.clone() }, false, false),
-        ("3 columns", one(&|o| o.candidate_columns = 3), true, true),
-        ("9 columns", one(&|o| o.candidate_columns = 9), true, true),
-        ("1 column", one(&|o| o.candidate_columns = 1), false, false),
-        ("5 columns", one(&|o| o.candidate_columns = 5), false, false),
-        ("10 columns", one(&|o| o.candidate_columns = 10), false, false),
-        ("orientation 3", one(&|o| o.candidate_vertical = 3), false, false),
-        ("a caret past the composition", one(&|o| o.cursor_utf16 = past), false, false),
-        ("an English run past the composition", one(&|o| o.english_run_utf16_len = past), false, false),
-        ("an active span past the composition", one(&|o| o.active_span_utf16_len = past), false, false),
-        ("an unfinished span past the composition", one(&|o| o.unfinished_span_utf16_len = past), false, false),
-        ("an empty unfinished span off 0", one(&|o| o.unfinished_span_utf16_len = 0), false, false),
-        ("a line break in the commit", one(&|o| o.commit = w("a\nb")), false, false),
-        ("a tab in the commit", one(&|o| o.commit = w("\t")), false, false),
-        ("a C1 control in the composition", one(&|o| o.preedit[0] = 0x85), false, false),
-        ("a lone surrogate in the composition", one(&|o| o.preedit[0] = 0xD800), false, false),
-        ("an empty candidate", one(&|o| o.candidates[0] = vec![]), false, false),
-        ("a candidate of 64", one(&|o| o.candidates[0] = vec![0x4e00; 64]), true, true),
-        ("a candidate of 65", one(&|o| o.candidates[0] = vec![0x4e00; 65]), false, false),
-        ("a line separator in a candidate", one(&|o| o.candidates[0] = w("\u{2028}")), false, false),
-        ("a direction override in a candidate", one(&|o| o.candidates[0] = w("\u{202E}")), false, false),
-        ("a direction isolate in a candidate", one(&|o| o.candidates[0] = w("\u{2066}")), false, false),
+    // (what, the answer, today, 1.3.2, the releases before it: all of those have the same rule)
+    let outs: Vec<(&str, Out, bool, bool, bool)> = vec![
+        ("an open window", base.clone(), true, true, true),
+        ("no window", closed.clone(), true, true, true),
+        ("a passive row of 9", Out { candidate_columns: 0, ..row(9) }, true, true, true),
+        // Known, G4: the symbol menu of 1.3.2 and later opens over an empty composition. An old connection's core has it off, that of 1.3.2 too: its DLL
+        // takes the answer and then drops the window, because the host is of another build.
+        ("a window over an empty composition", menu, true, true, false),
+        ("a row over an empty composition", Out { preedit: vec![], cursor_utf16: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidate_columns: 0, ..row(3) }, false, false, false),
+        ("a passive row of 10", Out { candidate_columns: 0, ..row(10) }, false, false, false),
+        ("a passive row that is not the whole", Out { candidate_columns: 0, candidate_total: 9, ..row(3) }, false, false, false),
+        ("a passive row off its first", Out { candidate_columns: 0, candidate_first: 1, ..row(3) }, false, false, false),
+        ("a passive row with columns", Out { candidate_columns: 3, ..row(3) }, false, false, false),
+        ("a passive vertical row", Out { candidate_columns: 0, candidate_vertical: 1, ..row(3) }, false, false, false),
+        ("45 candidates", one(&|o| o.candidates = cands(45)), true, true, true),
+        ("46 candidates", one(&|o| o.candidates = cands(46)), false, false, false),
+        ("a selection past the page", one(&|o| o.candidate_selected = 3), false, false, false),
+        ("a selection of -2", one(&|o| o.candidate_selected = -2), false, false, false),
+        ("a page past the total", one(&|o| o.candidate_total = 11), false, false, false),
+        ("no window but a total", Out { candidate_total: 1, ..closed.clone() }, false, false, false),
+        ("no window but a first", Out { candidate_first: 1, ..closed.clone() }, false, false, false),
+        ("no window but columns", Out { candidate_columns: 3, ..closed.clone() }, false, false, false),
+        ("no window but a selection", Out { candidate_selected: 0, ..closed.clone() }, false, false, false),
+        ("3 columns", one(&|o| o.candidate_columns = 3), true, true, true),
+        ("9 columns", one(&|o| o.candidate_columns = 9), true, true, true),
+        ("1 column", one(&|o| o.candidate_columns = 1), false, false, false),
+        ("5 columns", one(&|o| o.candidate_columns = 5), false, false, false),
+        ("10 columns", one(&|o| o.candidate_columns = 10), false, false, false),
+        ("orientation 3", one(&|o| o.candidate_vertical = 3), false, false, false),
+        ("a caret past the composition", one(&|o| o.cursor_utf16 = past), false, false, false),
+        ("an English run past the composition", one(&|o| o.english_run_utf16_len = past), false, false, false),
+        ("an active span past the composition", one(&|o| o.active_span_utf16_len = past), false, false, false),
+        ("an unfinished span past the composition", one(&|o| o.unfinished_span_utf16_len = past), false, false, false),
+        ("an empty unfinished span off 0", one(&|o| o.unfinished_span_utf16_len = 0), false, false, false),
+        ("a line break in the commit", one(&|o| o.commit = w("a\nb")), false, false, false),
+        ("a tab in the commit", one(&|o| o.commit = w("\t")), false, false, false),
+        ("a C1 control in the composition", one(&|o| o.preedit[0] = 0x85), false, false, false),
+        ("a lone surrogate in the composition", one(&|o| o.preedit[0] = 0xD800), false, false, false),
+        ("an empty candidate", one(&|o| o.candidates[0] = vec![]), false, false, false),
+        ("a candidate of 64", one(&|o| o.candidates[0] = vec![0x4e00; 64]), true, true, true),
+        ("a candidate of 65", one(&|o| o.candidates[0] = vec![0x4e00; 65]), false, false, false),
+        ("a line separator in a candidate", one(&|o| o.candidates[0] = w("\u{2028}")), false, false, false),
+        ("a direction override in a candidate", one(&|o| o.candidates[0] = w("\u{202E}")), false, false, false),
+        ("a direction isolate in a candidate", one(&|o| o.candidates[0] = w("\u{2066}")), false, false, false),
     ];
-    for (what, o, today, released) in &outs {
+    for (what, o, today, v1_3_2, before) in &outs {
         assert_eq!(out_ok(o), *today, "today's out_ok on {what}");
         for ver in OLD {
             // The released decoder on the bytes as they would be, without the last check.
             let ok = released_out_ok(ver, o);
-            assert_eq!(ok, *released, "{ver:?}: the released out_ok on {what}");
-            assert_eq!(to_wire(ver, 1, &ServerMsg::Out(o.clone())).is_some(), *released, "{ver:?}: to_wire on {what}");
+            let released = if ver == WireVer::V19 { *v1_3_2 } else { *before };
+            assert_eq!(ok, released, "{ver:?}: the released out_ok on {what}");
+            assert_eq!(to_wire(ver, 1, &ServerMsg::Out(o.clone())).is_some(), released, "{ver:?}: to_wire on {what}");
         }
     }
 
@@ -969,7 +1032,7 @@ fn todays_rules_are_no_wider_than_the_table_says() {
         set(&mut c);
         let f = encode_server(1, &ServerMsg::Config(c)).unwrap();
         assert_eq!(decode_server(&f).is_some(), today, "today's range of {what}");
-        for (ver, ok) in [(WireVer::V18, v1_3), (WireVer::V17, v1_3), (WireVer::V12, v1_2)] {
+        for (ver, ok) in [(WireVer::V19, v1_3), (WireVer::V18, v1_3), (WireVer::V17, v1_3), (WireVer::V12, v1_2)] {
             assert_eq!(released_config_ok(ver, &c), ok, "{ver:?}: the released range of {what}");
             // Clamped where §4.3 says so, else held back.
             let clamped = ver == WireVer::V12 && (c.punct_layout == 3 || c.loaded_packs_mask > 0x7F);
@@ -980,8 +1043,17 @@ fn todays_rules_are_no_wider_than_the_table_says() {
     c.space_behavior = 3;
     let f = encode_server(1, &ServerMsg::Config(c)).unwrap();
     assert!(decode_server(&f).is_none(), "today's range of space_behavior");
-    for ver in [WireVer::V17, WireVer::V18] {
+    for ver in [WireVer::V17, WireVer::V18, WireVer::V19] {
         assert!(!released_config_ok(ver, &c) && to_wire(ver, 1, &ServerMsg::Config(c)).is_none());
+    }
+    // The two fields no release has: out of range they are refused today, and whatever they are, an old DLL gets the same bytes.
+    for (shift_punct, ctrl_punct_mode, today) in [(1, 0, true), (0, 1, true), (1, 2, true), (2, 0, false), (0, 3, false), (0xFF, 0xFF, false)] {
+        let (without, c) = (ClientConfig { shift_punct: 0, ctrl_punct_mode: 0, ..golden_config() }, ClientConfig { shift_punct, ctrl_punct_mode, ..golden_config() });
+        assert_eq!(decode_server(&encode_server(1, &ServerMsg::Config(c)).unwrap()).is_some(), today, "today's range of {shift_punct}, {ctrl_punct_mode}");
+        for ver in OLD {
+            let wire = |c| to_wire(ver, 1, &ServerMsg::Config(c));
+            assert!(wire(c).is_some() && wire(c) == wire(without), "{ver:?}: a field it does not have");
+        }
     }
 
     assert_eq!(MenuAction::MAX, 13, "a new menu action is not one an old menu can send: `menu_action_max` in compat.rs stays");
@@ -1024,7 +1096,8 @@ fn released_out_ok(ver: WireVer, o: &Out) -> bool {
         WireVer::V12 => v12::out_ok(&released_out!(v12, o)),
         WireVer::V17 => v17::out_ok(&released_out!(v17, o)),
         WireVer::V18 => v18::out_ok(&released_out!(v18, o, full_width)),
-        WireVer::V19 => unreachable!("not an old version"),
+        WireVer::V19 => v19::out_ok(&released_out!(v19, o, full_width)),
+        WireVer::V20 => unreachable!("not an old version"),
     }
 }
 
@@ -1033,7 +1106,8 @@ fn released_snapshot_ok(ver: WireVer, o: &Out) -> bool {
         WireVer::V12 => v12::snapshot_ok(&released_out!(v12, o)),
         WireVer::V17 => v17::snapshot_ok(&released_out!(v17, o)),
         WireVer::V18 => v18::snapshot_ok(&released_out!(v18, o, full_width)),
-        WireVer::V19 => unreachable!("not an old version"),
+        WireVer::V19 => v19::snapshot_ok(&released_out!(v19, o, full_width)),
+        WireVer::V20 => unreachable!("not an old version"),
     }
 }
 
@@ -1074,6 +1148,250 @@ fn released_config_ok(ver: WireVer, c: &ClientConfig) -> bool {
         WireVer::V12 => u8::try_from(c.loaded_packs_mask).is_ok_and(|mask| ok!(v12, mask)),
         WireVer::V17 => ok!(v17, c.loaded_packs_mask, ctrl_punct, space_behavior, simplified_output),
         WireVer::V18 => ok!(v18, c.loaded_packs_mask, ctrl_punct, space_behavior, simplified_output),
-        WireVer::V19 => unreachable!("not an old version"),
+        WireVer::V19 => ok!(v19, c.loaded_packs_mask, ctrl_punct, space_behavior, simplified_output),
+        WireVer::V20 => unreachable!("not an old version"),
+    }
+}
+
+// ---- random input (fixed seeds) ----
+
+const WILD: [u32; 14] = [0, 1, 2, 3, 4, 9, 10, 45, 46, 0x0800_0000, 0x7FFF_FFFF, 0x8000_0000, u32::MAX - 1, u32::MAX];
+
+impl Rng {
+    /// A value at or past some limit, or any at all.
+    fn wild(&mut self) -> u32 {
+        match self.below(4) {
+            0 => self.next() as u32,
+            _ => WILD[self.below(WILD.len() as u64) as usize],
+        }
+    }
+    fn wild_text(&mut self, v: &mut Vec<u16>) {
+        const BAD: [u16; 9] = [0, 0x0A, 0x7F, 0x85, 0x2028, 0x202E, 0x2066, 0xD800, 0xDC00];
+        match self.below(3) {
+            0 => v.clear(),
+            1 => v.push(BAD[self.below(BAD.len() as u64) as usize]),
+            _ => v.resize(self.below(70) as usize, 0x4E00),
+        }
+    }
+    /// An `Out` of today's rules with up to four fields changed to anything.
+    fn wild_out(&mut self) -> Out {
+        let mut o = self.out();
+        if self.flag() {
+            // Within reach of `snapshot_ok`.
+            o = Out { ran: true, core_error: false, took_over: false, commit: vec![], candidate_first: 0, candidate_columns: 0, ..o };
+            o.candidate_selected = o.candidate_selected.min(0);
+        }
+        for _ in 0..self.below(5) {
+            let n = self.wild();
+            match self.below(18) {
+                0 => o.cursor_utf16 = n,
+                1 => o.candidate_selected = n as i32,
+                2 => o.candidate_first = n,
+                3 => o.candidate_total = n,
+                4 => o.candidate_vertical = n as u8,
+                5 => o.candidate_columns = n as u8,
+                6 => o.english_run_utf16_start = n,
+                7 => o.english_run_utf16_len = n,
+                8 => o.active_span_utf16_start = n,
+                9 => o.active_span_utf16_len = n,
+                10 => o.unfinished_span_utf16_start = n,
+                11 => o.unfinished_span_utf16_len = n,
+                12 => o.candidates.resize(n as usize % 50, w("候")),
+                13 => {
+                    let mut c = w("候");
+                    self.wild_text(&mut c);
+                    o.candidates.push(c);
+                }
+                14 => self.wild_text(&mut o.commit),
+                15 => self.wild_text(&mut o.preedit),
+                16 => (o.ran, o.core_error, o.took_over) = (self.flag(), self.flag(), self.flag()),
+                _ => (o.pending, o.pred_pending, o.full_width) = (self.flag(), self.flag(), self.flag()),
+            }
+        }
+        o
+    }
+    fn wild_config(&mut self) -> ClientConfig {
+        let mut c = self.config();
+        for _ in 0..self.below(4) {
+            let n = self.wild();
+            match self.below(14) {
+                0 => c.key_scheme = n as u8,
+                1 => c.layout = n as u8,
+                2 => c.punct_layout = n as u8,
+                3 => c.half_punct_mask = n,
+                4 => c.shift_side = n as u8,
+                5 => c.profile_mode = n as u8,
+                6 => c.rerank_levels_mask = n as u8,
+                7 => c.learning_status_flags = n as u8,
+                8 => c.loaded_packs_mask = n,
+                9 => c.app_chat_state = n as u8,
+                10 => c.candidate_size = n as u8,
+                11 => c.space_behavior = n as u8,
+                12 => c.shift_punct = n as u8,
+                _ => c.ctrl_punct_mode = n as u8,
+            }
+        }
+        c
+    }
+    /// Random bytes behind a plausible header, or `f` with one to four bits flipped, or `f` shorter or longer with its length put right.
+    fn hostile(&mut self, f: &[u8], types: &[u16]) -> Vec<u8> {
+        let mut g = f.to_vec();
+        match self.below(4) {
+            0 => {
+                g = (0..HEADER_LEN as u64 + self.below(80)).map(|_| self.next() as u8).collect();
+                set_proto(&mut g, PROTO);
+                let ty = types[self.below(types.len() as u64) as usize];
+                g[6..8].copy_from_slice(&ty.to_le_bytes());
+                set_len(&mut g);
+            }
+            1 | 2 => {
+                for _ in 0..1 + self.below(4) {
+                    let bit = self.below(g.len() as u64 * 8) as usize;
+                    g[bit / 8] ^= 1 << (bit % 8);
+                }
+            }
+            _ => {
+                g.resize(HEADER_LEN + self.below(g.len() as u64) as usize, self.next() as u8);
+                set_len(&mut g);
+            }
+        }
+        g
+    }
+}
+
+/// A valid answer comes back the same, and any other bytes are refused or are exactly the one encoding of what is read out of them.
+#[test]
+fn random_answers_have_one_encoding() {
+    const SEED: u64 = 0x243F_6A88_85A3_08D3;
+    const TYPES: [u16; 11] = [T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_PUSHED, T_POLLED, T_CONFIG, T_DIAG, T_CLEARED, 0x8B];
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut taken, mut refused) = (0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let m = match r.below(10) {
+            0 => ServerMsg::Diag { clear_gen: r.next(), empty: false, text: w("t=1 event=ascii tag=ascii_on\n") },
+            1 => ServerMsg::Diag { clear_gen: r.next(), empty: true, text: vec![] },
+            2 => ServerMsg::Cleared { ok: r.flag() },
+            _ => r.server(),
+        };
+        let seq = r.next();
+        let f = encode_server(seq, &m).expect("a valid answer fits");
+        assert!(decode_server(&f).is_some_and(|(s, got)| s == seq && got == m), "a valid answer comes back the same");
+        let g = r.hostile(&f, &TYPES);
+        match decode_server(&g) {
+            Some((s, got)) => {
+                let mut back = encode_server(s, &got).expect("what was read fits");
+                if matches!(got, ServerMsg::Refuse { .. }) {
+                    set_proto(&mut back, header(&g).unwrap().proto);
+                }
+                assert!(back == g, "one encoding per message");
+                taken += 1;
+            }
+            None => refused += 1,
+        }
+    }
+    assert!(taken > 5_000 && refused > 5_000, "{taken} taken, {refused} refused");
+}
+
+/// The same for what a client of this version sends, with the two messages that carry text of their own weighted up; a session says what `decode_client` says.
+#[test]
+fn random_client_messages_have_one_encoding() {
+    const SEED: u64 = 0x1319_8A2E_0370_7344;
+    let types: Vec<u16> = (T_HELLO..=T_INSERT_SYMBOL + 1).collect();
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let clients = golden_client();
+    let (mut taken, mut refused, mut symbols, mut apps) = (0u32, 0u32, 0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let golden = &clients[r.below(clients.len() as u64) as usize];
+        let f = match r.below(3) {
+            0 => encode_client(9, &ClientMsg::InsertSymbol { ctx: r.next(), symbol_utf16: r.text(10), allow_learning: r.flag() }),
+            1 => encode_client(9, &ClientMsg::SetApp { ctx: r.next(), app_id: r.text(20) }),
+            _ => encode_client(9, golden),
+        }
+        .unwrap();
+        let g = r.hostile(&f, &types);
+        let mut s = HostSession::accepting(&OLD_WIRES);
+        assert!(matches!(s.accept(&hello(PROTO)), Accept::Msg(..)));
+        let by_session = match s.accept(&g) {
+            Accept::Msg(seq, m) => Some((seq, m)),
+            Accept::Drop => None,
+            Accept::VersionMismatch(_) => panic!("only a first Hello is answered so"),
+        };
+        match decode_client(&g) {
+            Some((seq, m)) => {
+                assert!(encode_client(seq, &m).unwrap() == g, "one encoding per message");
+                symbols += u32::from(matches!(m, ClientMsg::InsertSymbol { .. }));
+                apps += u32::from(matches!(m, ClientMsg::SetApp { .. }));
+                assert!(if matches!(m, ClientMsg::Hello { .. }) { by_session.is_none() } else { by_session == Some((seq, m)) });
+                taken += 1;
+            }
+            None => {
+                assert!(by_session.is_none());
+                refused += 1;
+            }
+        }
+    }
+    assert!(taken > 5_000 && refused > 5_000 && symbols > 1_000 && apps > 1_000, "{taken} taken ({symbols} symbols, {apps} apps), {refused} refused");
+}
+
+/// Answers with several fields out of range at once: what `to_wire` lets through is still taken, and read the same, by the released DLL it is for.
+#[test]
+fn answers_with_any_fields_out_of_range_are_held_back_or_taken() {
+    const SEED: u64 = 0x4528_21E6_38D0_1377;
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut sent, mut held) = (0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let m = match r.below(6) {
+            0 => ServerMsg::Welcome { build_hash: r.next(), config: r.wild_config() },
+            1 => ServerMsg::Config(r.wild_config()),
+            2 | 3 => {
+                let out = r.wild_out();
+                ServerMsg::Polled(Polled { config_gen: 1, pending: r.flag(), pred_pending: r.flag(), what: PollResult::Snapshot { snap: r.next(), out } })
+            }
+            _ => ServerMsg::Out(r.wild_out()),
+        };
+        for ver in OLD {
+            match to_wire(ver, 3, &m) {
+                Some(f) => {
+                    read_ok(ver, &f, 3, &m, "with fields out of range");
+                    sent += 1;
+                }
+                None => held += 1,
+            }
+        }
+    }
+    assert!(sent > 20_000 && held > 20_000, "{sent} sent, {held} held back");
+}
+
+/// The client's checks never panic or overflow, and a snapshot is never held to less than any other answer.
+#[test]
+fn the_checks_of_an_out_hold_for_any_fields() {
+    const SEED: u64 = 0xBE54_66CF_34E9_0C6C;
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut outs, mut snapshots, mut refused) = (0u32, 0u32, 0u32);
+    for i in 0..100_000u32 {
+        at.1 = i;
+        let o = r.wild_out();
+        let (out, snapshot) = (out_ok(&o), snapshot_ok(&o));
+        assert!(out || !snapshot, "a snapshot passes what every answer passes");
+        outs += u32::from(out);
+        snapshots += u32::from(snapshot);
+        refused += u32::from(!out);
+    }
+    assert!(outs > 20_000 && snapshots > 5_000 && refused > 20_000, "{outs} pass, {snapshots} as a snapshot, {refused} do not");
+}
+
+/// The answers to messages an old DLL may not send, and one longer than a message may be, are never written.
+#[test]
+fn to_wire_never_writes_what_an_old_dll_did_not_ask_for() {
+    let long = ServerMsg::Out(Out { commit: vec![0x4E00; 33 * 1024], ..golden_out() });
+    for ver in OLD {
+        assert!(to_wire(ver, 1, &ServerMsg::Diag { clear_gen: 1, empty: true, text: vec![] }).is_none(), "{ver:?}: Diag");
+        for ok in [false, true] {
+            assert!(to_wire(ver, 1, &ServerMsg::Cleared { ok }).is_none(), "{ver:?}: Cleared");
+        }
+        assert!(to_wire(ver, 1, &long).is_none(), "{ver:?}: too long");
     }
 }

@@ -1,7 +1,7 @@
 //! Released DLLs in front of a real core, for the tests of WIN-PROTO-COMPAT §6.1: what one makes of an answer, which keys it takes, and the matrix of every key
 //! in every state under every setting. Built into the test binary, and by `testdata/compat/make_baseline.rs` into the released versions themselves, so
 //! it uses only what all of them have.
-use crate::frozen::{dll_1_2_1, dll_1_2_2, dll_1_3_0, dll_1_3_1, v12, v17, v18};
+use crate::frozen::{dll_1_2_1, dll_1_2_2, dll_1_3_0, dll_1_3_1, dll_1_3_2, v12, v17, v18, v19};
 use crate::testkit::{check, chr, kind, Direct, Need, Snap};
 use shanjie_win_proto::Key;
 use std::collections::{BTreeMap, HashMap};
@@ -167,7 +167,8 @@ macro_rules! dll {
 }
 
 // `decide_test_key_down` of each version's `tip.rs`, in Chinese mode with a live connection. Up to 1.3.0 a key while composing is judged by the default
-// config. 1.3.1 settles a composition itself on Ctrl+A, before any of this; it does so with any host, so the matrix leaves it out.
+// config. 1.3.1 and later settle a composition themselves on Ctrl+A, before any of this; they do so with any host, so the matrix leaves it out. 1.3.2 routes its
+// keys as 1.3.1 does; its keypad takes keys only while it is open, or on Ctrl+Alt+`,`, which is not in the matrix.
 dll!(Dll121, dll_1_2_1, v12, false, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
     dll_1_2_1::may_eat(&v12_default(), true, st.open, k)
 } else {
@@ -184,6 +185,14 @@ dll!(Dll130, dll_1_3_0, v17, true, |vk, m, cfg, idle| dll_1_3_0::route_caps(vk, 
     dll_1_3_0::may_eat(c, false, false, k)
 });
 dll!(Dll131, dll_1_3_1, v18, true, |vk, m, cfg, idle| dll_1_3_1::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, fw, k| dll_1_3_1::may_eat_in_mode(
+    c,
+    st.composing || st.open,
+    st.open,
+    fw,
+    false,
+    k
+));
+dll!(Dll132, dll_1_3_2, v19, true, |vk, m, cfg, idle| dll_1_3_2::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, fw, k| dll_1_3_2::may_eat_in_mode(
     c,
     st.composing || st.open,
     st.open,
@@ -260,11 +269,12 @@ pub struct Release {
     pub open: fn(config: &[u8], degraded: bool) -> Box<dyn Dll>,
 }
 
-pub const RELEASES: [Release; 4] = [
+pub const RELEASES: [Release; 5] = [
     Release { tag: "v1.2.1", proto: 12, open: Dll121::open },
     Release { tag: "v1.2.2", proto: 12, open: Dll122::open },
     Release { tag: "v1.3.0", proto: 17, open: Dll130::open },
     Release { tag: "v1.3.1", proto: 18, open: Dll131::open },
+    Release { tag: "v1.3.2", proto: 19, open: Dll132::open },
 ];
 
 // ---- the matrix ----
@@ -280,6 +290,11 @@ pub struct Case {
     pub english: bool,
     pub abbreviation: bool,
     pub ctrl_punct: bool,
+}
+
+/// The DLLs of 1.3.1 and later know the full-width state (`compat::WireVer::knows_full_width`, which the released versions do not have).
+pub const fn shows_full_width(proto: u16) -> bool {
+    proto >= 18
 }
 
 pub fn cases(proto: u16) -> Vec<Case> {
@@ -308,7 +323,7 @@ pub fn cases(proto: u16) -> Vec<Case> {
 
 /// The part of the matrix Windows runs, where the host's tests take several times as long: a case, with the full-width state on or off. All states and
 /// all keys of it run. Every key scheme and layout with a setting that all versions have, the Ctrl marks on two layouts (one where a mark joins the
-/// composition, one where it is sent at once), and the full-width state (1.3.1 only) under both key schemes.
+/// composition, one where it is sent at once), and the full-width state (1.3.1 and later) under both key schemes.
 pub fn sampled(c: Case, full_width: bool) -> bool {
     let base = Case { scheme: c.scheme, layout: c.layout, punct_layout: 0, half_punct: 0, english: true, abbreviation: false, ctrl_punct: false };
     let common = match (c.scheme, c.layout) {
@@ -405,8 +420,8 @@ pub fn matrices_where(host: &Host, releases: &[usize], threads: usize, pick: fn(
             scope.spawn(|| loop {
                 let Some(case) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).copied() else { return };
                 // The full-width state is all the core treats two old protocols differently for.
-                for shows_full_width in [false, true] {
-                    let alike: Vec<(usize, usize)> = releases.iter().copied().enumerate().filter(|(_, r)| (RELEASES[*r].proto >= 18) == shows_full_width).collect();
+                for shows in [false, true] {
+                    let alike: Vec<(usize, usize)> = releases.iter().copied().enumerate().filter(|(_, r)| shows_full_width(RELEASES[*r].proto) == shows).collect();
                     let rows = case_rows(host, &alike, case, &presses, pick);
                     let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     for (r, name, cells) in rows {
@@ -466,7 +481,7 @@ fn case_rows(host: &Host, releases: &[(usize, usize)], case: Case, presses: &[Pr
             // One answer per key the core is asked: the DLLs differ in which keys they ask, not in what the core says.
             let mut answers: HashMap<(u32, u32, u32), Snap> = HashMap::new();
             for (i, proto, dll) in &dlls {
-                if full_width && *proto != 18 {
+                if full_width && !shows_full_width(*proto) {
                     continue;
                 }
                 let before = ready.as_ref().map_or_else(State::default, |s| dll.state(&(host.out)(s, *proto)));

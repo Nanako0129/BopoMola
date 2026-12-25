@@ -4,7 +4,7 @@ use crate::conn::{self, Client, Door, Port, Who};
 use crate::core_watch::{self, Call};
 use crate::engine::{self, probe, Owner};
 use crate::freed::{self, Watch};
-use crate::frozen::{v12, v17, v18};
+use crate::frozen::{v12, v17, v18, v19};
 use crate::profile::AppIdentity;
 use crate::startup::MEDIUM_RID;
 use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, w, Need, DOWN, ENTER, ESC, ONE_AT_A_TIME};
@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const OLD: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
-pub const ALL: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
+pub const OLD: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
+pub const ALL: [WireVer; 5] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20];
 
 // ---- the world around a connection ----
 
@@ -225,7 +225,8 @@ macro_rules! reader {
 reader!(read_v12, v12, |_o| None);
 reader!(read_v17, v17, |_o| None);
 reader!(read_v18, v18, |o| Some(o.full_width));
-reader!(read_v19, shanjie_win_proto, |o| Some(o.full_width));
+reader!(read_v19, v19, |o| Some(o.full_width));
+reader!(read_v20, shanjie_win_proto, |o| Some(o.full_width));
 
 pub fn proto_of(frame: &[u8]) -> u16 {
     proto::header(frame).need("a whole message").proto
@@ -296,8 +297,10 @@ impl App {
         self.hello_from("notepad.exe")
     }
 
+    /// A released DLL is of another build; the one of this protocol is of the host's own.
     pub fn hello_from(&mut self, app: &str) -> Option<Got> {
-        self.call(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w(app) })
+        let build_hash = if self.ver.is_old() { 7 } else { proto::BUILD_HASH };
+        self.call(&ClientMsg::Hello { build_hash, pid: 1, tid: 2, app_id: w(app) })
     }
 
     /// The next answer as it came; `None`: the host ended the connection.
@@ -316,6 +319,7 @@ impl App {
             WireVer::V17 => read_v17,
             WireVer::V18 => read_v18,
             WireVer::V19 => read_v19,
+            WireVer::V20 => read_v20,
         };
         let (seq, got) = read(f).need("an answer the DLL can read");
         check(seq == self.seq, "the answer carries the number of the question");
@@ -382,7 +386,8 @@ pub fn session(s: &Settings) -> Session {
     installed();
     quiet();
     settle();
-    diag::set_enabled(true);
+    // Empty: the tests count lines in the export, and older ones drop out of a full log.
+    diag::init(true);
     engine::apply_settings_in_place(s);
     core_watch::learning();
     Session(one)
@@ -500,8 +505,8 @@ fn every_answer_carries_the_protocol_of_the_connection() {
 #[test]
 fn an_unknown_protocol_is_refused_as_before() {
     let _s = session(&plain());
-    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19].contains(p)) {
-        let mut a = App::dial(WireVer::V19, Plan::default());
+    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19, 20].contains(p)) {
+        let mut a = App::dial(WireVer::V20, Plan::default());
         let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("notepad.exe") });
         f[4..6].copy_from_slice(&p.to_le_bytes());
         a.raw(f);
@@ -523,7 +528,7 @@ fn an_unknown_protocol_is_refused_as_before() {
 fn a_connection_that_changes_its_protocol_is_ended() {
     let _s = session(&plain());
     for ver in ALL {
-        for other in (0u16..=21).filter(|p| *p != ver.proto()) {
+        for other in (0u16..=22).filter(|p| *p != ver.proto()) {
             let mut a = App::new(ver);
             check(a.keys("s u 3").preedit == w("你"), "a composition");
             core_watch::learning();
@@ -626,7 +631,7 @@ fn rights(ver: WireVer, token: Token) -> Rights {
 fn an_old_protocol_gives_no_right_the_current_one_does_not() {
     let _s = session(&plain());
     for token in TOKENS {
-        let current = rights(WireVer::V19, token);
+        let current = rights(WireVer::V20, token);
         let calls = |write, read| ["key", "page", "pick", "ascii"].map(|what| Call { what, write, read }).to_vec();
         let (app_container, restricted, elevated, integrity) = (token.app_container, token.restricted, token.elevated, token.integrity);
         let write = startup::may_learn_write(app_container, restricted, elevated, integrity);
@@ -667,12 +672,16 @@ fn message(ver: WireVer, ty: u16, body: &[u8]) -> Vec<u8> {
 #[test]
 fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
     let _s = session(&plain());
-    let mut new = App::new(WireVer::V19);
+    let mut new = App::new(WireVer::V20);
     check(new.keys("s u 3").preedit == w("你"), "somebody else's composition");
     core_watch::learning();
     let ctx = 1u64.to_le_bytes();
     for ver in OLD {
-        let takes: &[u16] = if ver == WireVer::V18 { &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14] } else { &[2, 3, 4, 5, 6, 7, 8, 11, 12] };
+        let takes: &[u16] = match ver {
+            WireVer::V19 => &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15],
+            WireVer::V18 => &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14],
+            _ => &[2, 3, 4, 5, 6, 7, 8, 11, 12],
+        };
         let mut refused: Vec<(String, Vec<u8>)> = Vec::new();
         let real = [
             ClientMsg::GetDiag,
@@ -681,10 +690,13 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
             ClientMsg::SetFullWidth { ctx: 1, on: true },
             ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: true },
         ];
-        for m in real.iter().filter(|m| !(ver == WireVer::V18 && matches!(m, ClientMsg::SetFullWidth { .. }))) {
+        for m in &real {
             let mut f = proto::encode_client(77, m).need("a message");
             f[4..6].copy_from_slice(&ver.proto().to_le_bytes());
-            refused.push((format!("type {}", u16::from_le_bytes([f[6], f[7]])), f));
+            let ty = u16::from_le_bytes([f[6], f[7]]);
+            if !takes.contains(&ty) {
+                refused.push((format!("type {ty}"), f));
+            }
         }
         for ty in (0u16..=0x90).chain([0x100, 0x7FFF, 0xFFFF]).filter(|t| !takes.contains(t)) {
             for body in [&[][..], &ctx[..], &[&ctx[..], &[1]].concat()[..], &[&ctx[..], &[1, 0, 0, 0, 0]].concat()[..]] {
@@ -702,8 +714,17 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
         for flag in 2..=u8::MAX {
             refused.push((format!("ascii {flag}"), message(ver, 8, &[&ctx[..], &[flag, 1]].concat())));
             refused.push((format!("ascii learning {flag}"), message(ver, 8, &[&ctx[..], &[1, flag]].concat())));
-            if ver == WireVer::V18 {
+            if takes.contains(&14) {
                 refused.push((format!("full width {flag}"), message(ver, 14, &[&ctx[..], &[flag]].concat())));
+            }
+            if takes.contains(&15) {
+                refused.push((format!("symbol learning {flag}"), message(ver, 15, &[&ctx[..], &[1, 0, 0, 0, 0x0C, 0xFF, flag]].concat())));
+            }
+        }
+        if takes.contains(&15) {
+            for (what, symbol) in [("no symbol", vec![]), ("9 characters", w("123456789")), ("a line break", w("a\nb")), ("a direction override", vec![0x202E])] {
+                let units: Vec<u8> = symbol.iter().flat_map(|u| u.to_le_bytes()).collect();
+                refused.push((what.to_owned(), message(ver, 15, &[&ctx[..], &(symbol.len() as u32).to_le_bytes(), &units, &[1]].concat())));
             }
         }
         for (what, f) in refused {
@@ -719,10 +740,11 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
 
 // ---- S5 ----
 
-static NO_WRITE: [OldWire; 3] = [
+static NO_WRITE: [OldWire; 4] = [
     OldWire { learn_write: false, ..OLD_WIRES[0] },
     OldWire { learn_write: false, ..OLD_WIRES[1] },
     OldWire { learn_write: false, ..OLD_WIRES[2] },
+    OldWire { learn_write: false, ..OLD_WIRES[3] },
 ];
 
 /// With its switch off, no message of an old connection writes a learned choice; reading, and the current version, are as before.
@@ -734,9 +756,15 @@ fn the_learning_switch_of_a_version_stops_every_message_that_writes() {
             let mut a = App::open(ver, Plan { old, ..Plan::default() });
             let want = ["key", "page", "pick", "ascii"].map(|what| Call { what, write, read: true });
             check(learning_calls(&mut a, true, "") == want, &format!("{ver:?}, learning {write}"));
+            let mut doors = vec!["key", "page", "pick", "set_ascii"];
+            if matches!(ver, WireVer::V19 | WireVer::V20) {
+                a.keys("esc esc esc s u 3");
+                check(a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: true }).preedit == w("你，"), "a symbol of the keypad");
+                doors.push("insert_symbol");
+            }
             // Each message by itself, whatever the key that began the composition was allowed.
             let asked = probe::asked_by(a.conn);
-            for what in ["key", "page", "pick", "set_ascii"] {
+            for what in doors {
                 check(asked.iter().any(|a| a.0 == what), what);
             }
             check(asked.iter().all(|a| a.1 == write), &format!("{ver:?}, learning {write}: {asked:?}"));
@@ -808,14 +836,14 @@ fn say_everything(a: &mut App) {
     a.out(&ClientMsg::Page { ctx: 1, delta: 1 });
     a.out(&ClientMsg::Page { ctx: 1, delta: -1 });
     a.out(&ClientMsg::Pick { ctx: 1, index: 0, allow_learning: false });
-    if a.ver == WireVer::V19 {
+    if matches!(a.ver, WireVer::V19 | WireVer::V20) {
         a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
         // Letters take fewer bytes than an estimate of the length from UTF-8 allows for: a buffer that is not sized first grows with the text in it.
         let m = ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("abcdefgh"), allow_learning: false };
         check(a.out(&m).preedit == w("測試——abcdefgh"), "a composition with letters");
         a.keys("bksp bksp");
     }
-    if matches!(a.ver, WireVer::V18 | WireVer::V19) {
+    if matches!(a.ver, WireVer::V18 | WireVer::V19 | WireVer::V20) {
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: true });
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: false });
     }
@@ -844,7 +872,7 @@ fn a_connection_that_succeeds_leaves_no_text_behind() {
         check(seen == 0, &format!("{ver:?}: {seen} freed blocks with text"));
     }
     // The watch does see what is thrown away as it is.
-    let mut a = App::dial(WireVer::V19, Plan { leaks: true, ..watched() });
+    let mut a = App::dial(WireVer::V20, Plan { leaks: true, ..watched() });
     say_everything(&mut a);
     check(a.close() > 0, "the watch works");
 }
@@ -881,7 +909,7 @@ fn a_message_that_does_not_decode_leaves_no_text_behind() {
     let _s = texts_session();
     for ver in ALL {
         let mut cases = vec![ClientMsg::Key { ctx: 1, key: chr('h'), allow_learning: false, left_context: w("前文甲乙") }];
-        if ver == WireVer::V19 {
+        if matches!(ver, WireVer::V19 | WireVer::V20) {
             cases.push(ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
         }
         for m in cases {
@@ -1102,7 +1130,7 @@ fn the_full_width_state_is_kept_only_for_a_dll_that_shows_it() {
     let _s = session(&plain());
     let shift_space = Key { modifiers: 1, ..kind(2) };
     for ver in ALL {
-        let shows = matches!(ver, WireVer::V18 | WireVer::V19);
+        let shows = matches!(ver, WireVer::V18 | WireVer::V19 | WireVer::V20);
         let mut a = App::new(ver);
         let on = a.press(shift_space);
         let next = a.press(kind(2));
@@ -1152,11 +1180,32 @@ fn an_answer_an_old_dll_cannot_take_ends_its_connection() {
     }
 }
 
+/// `Hello.build_hash` decides, for the whole connection, whether the core opens a menu over an empty composition: a DLL of another build would not show it.
+#[test]
+fn the_build_in_the_hello_decides_whether_the_symbol_menu_opens() {
+    let _s = session(&Settings { symbol_menu: true, ..plain() });
+    for (build_hash, menu) in [(proto::BUILD_HASH, true), (proto::BUILD_HASH ^ 1, false), (proto::BUILD_HASH, true)] {
+        let mut a = App::dial(WireVer::V20, Plan::default());
+        let welcome = a.call(&ClientMsg::Hello { build_hash, pid: 1, tid: 2, app_id: w("notepad.exe") });
+        check(matches!(welcome, Some(Got::Welcome(h)) if h == proto::BUILD_HASH), "another build is welcome");
+        for _ in 0..2 {
+            let t = a.press(chr('`'));
+            check((t.selected >= 0 && t.preedit.is_empty() && !t.candidates.is_empty()) == menu, "the menu opens for the DLL that shows it");
+            check(menu || (t.selected < 0 && t.candidates.is_empty()), "and there is no window without it");
+            a.press(kind(ESC));
+            check(a.keys(YOU_GOOD).preedit == w("你好"), "the letters after it are typed");
+            for _ in 0..3 {
+                a.press(kind(ESC));
+            }
+        }
+    }
+}
+
 /// The end of one connection is nothing to another: its ownership and its composition stay.
 #[test]
 fn the_end_of_an_old_connection_leaves_the_others_alone() {
     let _s = session(&plain());
-    let mut new = App::new(WireVer::V19);
+    let mut new = App::new(WireVer::V20);
     check(new.keys("s u 3").preedit == w("你"), "a composition");
     // No old `Welcome` can name a fifth layout.
     probe::set_test_layout_abbr(4, false);
@@ -1178,7 +1227,7 @@ fn a_config_an_old_dll_cannot_take_ends_its_connection() {
     let _s = session(&plain());
     for ver in OLD {
         let mut a = App::new(ver);
-        let mut new = App::new(WireVer::V19);
+        let mut new = App::new(WireVer::V20);
         check(new.keys("s u 3").preedit == w("你"), "a composition");
         probe::set_test_layout_abbr(4, false);
         check(a.call(&ClientMsg::GetConfig).is_none(), "ended");
@@ -1200,5 +1249,21 @@ fn settings_that_do_not_apply_are_a_core_error_and_the_next_key_works() {
         check(probe::owner().is_none(), "nobody owns the engine");
         check(a.keys(YOU_GOOD).preedit == w("你好"), "the next key takes over and applies them");
         check(!a.press(kind(ESC)).core_error, "and it stays so");
+    }
+}
+
+/// A client that connects and says nothing, or stops in the middle of its `Hello`, is let go after a second, without an answer.
+#[test]
+fn a_client_that_does_not_say_hello_is_let_go() {
+    for sent in [0usize, 3] {
+        let mut a = App::dial(WireVer::V19, Plan::default());
+        let start = Instant::now();
+        let hello = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("notepad.exe") });
+        if sent > 0 {
+            a.raw(hello[..sent].to_vec());
+        }
+        check(a.is_over(), "no answer");
+        let took = start.elapsed();
+        check(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "about a second");
     }
 }

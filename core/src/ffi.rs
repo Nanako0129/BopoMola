@@ -210,7 +210,7 @@ fn layout_of(code: u32) -> Option<Layout> {
     [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin].get(code as usize).copied()
 }
 
-/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard). A panic inside the reset itself is swallowed.
+/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard), except as §4.3 says. A panic inside the reset itself is swallowed.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle from `shanjie_engine_new`.
@@ -1029,15 +1029,16 @@ pub unsafe extern "C" fn shanjie_engine_set_layout(engine: *mut ShanjieEngine, l
     rc
 }
 
-/// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width mark in
-/// (default 0). Nothing shown changes; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
+/// docs/spec/keys-and-composition.md §4.1.1, §4.1.5: rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys. 0 (default): key scheme 1 alone puts
+/// their full-width mark in; 1: every key scheme does; 2: none does, the keys pass on. Nothing shown changes; the snapshot equals the output before the
+/// call. Any other value changes nothing and returns 2.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
 #[no_mangle]
 pub unsafe extern "C" fn shanjie_engine_set_ctrl_punct(
     engine: *mut ShanjieEngine,
-    enabled: u32,
+    mode: u32,
     out: *mut *mut ShanjieOutput,
 ) -> i32 {
     let rc = guard(|| {
@@ -1045,14 +1046,108 @@ pub unsafe extern "C" fn shanjie_engine_set_ctrl_punct(
         if !unsafe { clear_out(out) } || engine.is_null() {
             return SHANJIE_ERR_NULL;
         }
-        if enabled > 1 {
-            return SHANJIE_ERR_INVALID;
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_ctrl_punct_mode(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: Shift+symbol under key scheme 1 in the Zhuyin layouts. 0 (default): half-width; 1: full-width, as under key
+/// scheme 0. Codes and snapshot as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shift_punct(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
         }
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
         let e = unsafe { &mut (*engine).0 };
-        match e.set_ctrl_punct(enabled == 1) {
+        match e.set_shift_punct(mode) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: the plain backtick in the Zhuyin layouts. 0 (default): the key scheme's; 1: `·`; 2: the backtick leader. The
+/// symbol menu, when on, comes first. An open leader closes in the returned snapshot when the new value has none. Codes as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_backtick_key(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_backtick_key(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: Shift+letter in a composition of the Zhuyin layouts. 0 (default): the key scheme's; 1: a half-width letter
+/// unit; 2: an English run, where English mixing can open one. Codes and snapshot as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shift_letter(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_shift_letter(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1550,6 +1645,40 @@ pub unsafe extern "C" fn shanjie_engine_set_english_raw_preedit(
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_raw_preedit(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case. Default 0.
+/// Returns the snapshot; a run already open keeps the setting it opened with. Invalid values leave state unchanged.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_lower_first(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_lower_first(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
             Ok(o) => unsafe { emit(o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -3306,14 +3435,29 @@ mod tests {
         // set_ctrl_punct has the same codes; its effect is core/tests/engine_ctrl_punct.rs's. Back to 0 before the checks below.
         assert!(unsafe { shanjie_engine_set_ctrl_punct(e, 1, ptr::null_mut()) } == 1, "ctrl punct: out NULL");
         assert!(unsafe { shanjie_engine_set_ctrl_punct(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "ctrl punct: engine NULL");
-        for v in [2, u32::MAX] {
+        for v in [3, u32::MAX] {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_ctrl_punct(e, v, &mut o) } == 2 && o.is_null(), "ctrl punct: out of range");
         }
-        for v in [1, 0] {
+        for v in [1, 2, 0] {
             assert!(unsafe { shanjie_engine_set_ctrl_punct(e, v, &mut o) } == 0 && !o.is_null(), "ctrl punct: set");
             assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
             unsafe { shanjie_output_free(o) };
+        }
+        // The key-habit details have the same codes; their effect is core/tests/engine_key_habit.rs's. Back to 0 before the checks below.
+        type Set = unsafe extern "C" fn(*mut ShanjieEngine, u32, *mut *mut ShanjieOutput) -> i32;
+        for (set, max) in [(shanjie_engine_set_shift_punct as Set, 1), (shanjie_engine_set_backtick_key, 2), (shanjie_engine_set_shift_letter, 2)] {
+            assert!(unsafe { set(e, 1, ptr::null_mut()) } == 1, "habit: out NULL");
+            assert!(unsafe { set(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "habit: engine NULL");
+            for v in [max + 1, 256, u32::MAX] {
+                o = sentinel();
+                assert!(unsafe { set(e, v, &mut o) } == 2 && o.is_null(), "habit: out of range");
+            }
+            for v in (0..=max).rev() {
+                assert!(unsafe { set(e, v, &mut o) } == 0 && !o.is_null(), "habit: set");
+                assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+                unsafe { shanjie_output_free(o) };
+            }
         }
         // set_symbol_menu: 0 or 1, the same codes; its effect is core/tests/engine_symbol_menu.rs's. Back to 0 before the checks below.
         assert!(unsafe { shanjie_engine_set_symbol_menu(e, 1, ptr::null_mut()) } == 1, "symbol menu: out NULL");
@@ -3935,6 +4079,25 @@ mod tests {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, v, &mut o) } == 2 && o.is_null());
         }
+        // set_english_lower_first: the same codes; an invalid value changes nothing (what the letters do is core/tests/engine_english_lower_first.rs's).
+        assert!(unsafe { shanjie_engine_set_english_lower_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null());
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 1, ptr::null_mut()) } == 1);
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 1, &mut o) } == 0 && !o.is_null());
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == b"v", "the snapshot is the output before the call");
+        unsafe { shanjie_output_free(o) };
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_english_lower_first(e, v, &mut o) } == 2 && o.is_null());
+        }
+        let shifted = ShanjieKey { kind: 1, ch: 'b' as u32, modifiers: 1 };
+        assert!(unsafe { shanjie_engine_key(e, shifted, &mut o) } == 0);
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == b"vb", "still on after the invalid values");
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 0, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_reset(e, 1, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        assert!(type_out(e, "v").2 == "v");
         assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 0, &mut o) } == 0);
         assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == "ㄒ".as_bytes(), "invalid settings did not change the syllable");
         unsafe { shanjie_output_free(o) };
@@ -4600,24 +4763,31 @@ mod tests {
             }
             let path = |f: &str| CString::new(dir.join(f).to_str().unwrap()).unwrap();
             let (lm, learn) = (path("bigram.sjlm"), path("learn"));
+            let taught = usize::from(name != "left");
+            if taught == 1 {
+                let (store, ..) = crate::learn_store::LearnStore::open(&dir.join("learn")).unwrap();
+                let reading = vec!["ㄒㄧㄣ".to_string(), "ㄖㄢˊ".to_string()];
+                store.save(&[crate::learn::Record { context: String::new(), reading, word: "欣然".into(), weight: 1.0, day: crate::learn::local_day() }]).unwrap();
+            }
             let e = new_engine(&root().join("data/lexicon"), 0);
             assert!(unsafe { shanjie_engine_load_lm(e, lm.as_ptr()) } == 0, "load_lm");
             assert!(unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) } == 0, "learning_open");
             assert!(set_pred_async(e, 1) == 0, "on");
-            // SAFETY: test-only read of a live handle.
+            // SAFETY: test-only reads of a live handle.
             let left = || unsafe { &(*e).0 }.left_full_chars();
+            let learned = || unsafe { &(*e).0 }.learner().records().len();
+            assert!(learned() == taught, "premise: a record that `open` and `clear` drop");
             assert!(set_left(e, "前文 Joe") == 0 && left() == 3, "premise: a left text to be replaced");
             let mut typed = String::new();
             for k in pred_keys() {
                 typed = send(e, k).1;
             }
             assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
-            // What the two learning calls do shows on the disk: `clear` deletes the file, `open` makes the folder. `left` empties the left text.
+            // What the calls do: `clear` drops the record and deletes the file, `open` makes the folder anew and so has no record, `left` empties
+            // the left text.
             let (folder, file) = (dir.join("learn"), dir.join("learn/learning.tsv"));
-            match name {
-                "clear" => std::fs::write(&file, "x").unwrap(),
-                "open" => std::fs::remove_dir_all(&folder).unwrap(),
-                _ => {}
+            if name == "open" {
+                std::fs::remove_dir_all(&folder).unwrap();
             }
             // The model file is cut short under the engine, and nothing of it is left in the cache.
             std::fs::OpenOptions::new().write(true).open(dir.join("bigram.sjlm")).unwrap().set_len(0).unwrap();
@@ -4630,23 +4800,27 @@ mod tests {
             assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
             assert!(pred_pending(e) == 0, "{name}: the row is given up");
             assert!(folder.exists() != (name == "open") && file.exists() == (name == "clear"), "{name}: the first call did nothing");
-            assert!(left() == 3, "{name}: nor to the left text");
+            assert!(left() == 3 && learned() == taught, "{name}: nor to the left text or the records");
             assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
             assert!(folder.exists() && !file.exists(), "{name}: the second call did it");
+            assert!(learned() == 0, "{name}: no record is left");
             assert!(left() == if name == "left" { 0 } else { 3 }, "{name}: the left text");
             let (rc, _, commit) = send(e, key(ENTER, '\0'));
             assert!(rc == 0 && commit == typed, "{name}: Enter still sends what was typed");
             unsafe { shanjie_engine_free(e) };
             std::fs::remove_dir_all(dir).unwrap();
         }
+        println!("child-ok");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
         let (ok, out, err) = run_child("child_failed_catch_up", false);
-        assert!(ok, "failed catch-up child: {err}");
-        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(
+            ok && out.contains("child-ok"),
+            "child failed; to see its panic run `child_failed_catch_up` with --nocapture and both SHANJIE_FFI_CHILD=child_failed_catch_up and SHANJIE_FFI_DEFAULT_HOOK=1: {out}{err}"
+        );
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
 

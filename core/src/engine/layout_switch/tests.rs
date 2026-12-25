@@ -141,7 +141,10 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("prediction", 1, &[0], |e, v| drop(e.set_prediction(v == 1).unwrap())),
     ("candidate_vertical", 0, &[1], |e, v| drop(e.set_candidate_vertical(v == 1).unwrap())),
     ("candidate_forward", 0, &[1], |e, v| drop(e.set_candidate_forward(v == 1).unwrap())),
-    ("ctrl_punct", 0, &[1], |e, v| drop(e.set_ctrl_punct(v == 1).unwrap())),
+    ("ctrl_punct", 0, &[1, 2], |e, v| drop(e.set_ctrl_punct_mode(v).unwrap().unwrap())),
+    ("shift_punct", 0, &[1], |e, v| drop(e.set_shift_punct(v).unwrap().unwrap())),
+    ("backtick_key", 0, &[1, 2], |e, v| drop(e.set_backtick_key(v).unwrap().unwrap())),
+    ("shift_letter", 0, &[1, 2], |e, v| drop(e.set_shift_letter(v).unwrap().unwrap())),
     ("symbol_menu", 0, &[1], |e, v| drop(e.set_symbol_menu_enabled(v == 1).unwrap())),
     ("key_scheme", 0, &[1, 2], |e, v| drop(e.set_key_scheme(v).unwrap().unwrap())),
     ("vertical_expand", 0, &[1], |e, v| drop(e.set_vertical_expand(v == 1).unwrap())),
@@ -157,6 +160,7 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("english_overwrite", 0, &[1], |e, v| drop(e.set_english_overwrite(v == 1).unwrap())),
     ("english_key_order", 1, &[0], |e, v| drop(e.set_english_key_order(v == 1).unwrap())),
     ("english_reversal_guard", 1, &[0], |e, v| drop(e.set_english_reversal_guard(v == 1).unwrap())),
+    ("english_lower_first", 0, &[1], |e, v| drop(e.set_english_lower_first(v == 1).unwrap())),
     ("digit_reorder_zhuyin_first", 0, &[1], |e, v| drop(e.set_digit_reorder_zhuyin_first(v == 1).unwrap())),
     ("fuzzy", 0, &[0x0f, 0x10, 0x20, 0x3f], |e, v| drop(e.set_fuzzy(v).unwrap())),
     ("tone3", 1, &[0], |e, v| drop(e.set_tone3(v == 1).unwrap())),
@@ -701,9 +705,10 @@ fn set_fields(e: &Engine) -> Vec<(&'static str, String)> {
         ($($f:ident)*) => { vec![$((stringify!($f), format!("{:?}", e.$f))),*] };
     }
     let mut all = fields! {
-        profile demote rerank_on rerank_level predict_on cand_vertical candidate_forward ctrl_punct symbol_menu_override key_scheme vertical_expand full_width_keys
+        profile demote rerank_on rerank_level predict_on cand_vertical candidate_forward ctrl_punct shift_punct backtick_key shift_letter
+        symbol_menu_override key_scheme vertical_expand full_width_keys
         punct_layout full_width half_punct_mask abbr cand_len_cap english auto_on english_raw_preedit english_overwrite english_key_order
-        english_reversal_guard digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
+        english_reversal_guard english_lower_first digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
     };
     all.push(("shuangpin_scheme", format!("{:p}", Arc::as_ptr(&e.shuangpin_scheme))));
     all.push(("punct", format!("{:?}", e.punct)));
@@ -980,6 +985,7 @@ const MADE: &[Made] = &[
     /* 28 a taught first character */ made(BACK, &[], "", "5l4ru04u4", ""),
     /* 29 English typed in the ASCII state */ made(BACK, &[("ascii", 1)], "", "ab", "ⓐGithub "),
     /* 30 a run a revert opened, then a word that can be split */ made(BACK, &[], "", "cup3", "Kek "),
+    /* 31 a run shown in lower case, then another */ made(BACK, &[("english_lower_first", 1)], "", "Git", "Git "),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1140,6 +1146,7 @@ const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("pend_plain", |e| e.pend_plain),
     ("last_auto", |e| e.last_auto.is_some()),
     ("run", |e| !e.run.is_empty()),
+    ("run_lower", |e| e.run_lower.is_some()),
     ("run_ascii", |e| e.run_ascii),
     ("run_rev", |e| e.run_rev),
     ("drun", |e| e.drun.is_some()),
@@ -1225,6 +1232,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("pend_plain", Expect::Noticed(10015)),
     ("last_auto", Expect::Same(&[10012], "names a unit of a composition that is gone, and the next key takes it")),
     ("run", Expect::Noticed(10014)),
+    ("run_lower", Expect::Same(&[10031], "a mark in the run, and whatever opens a run sets it again")),
     ("run_ascii", Expect::Noticed(10029)),
     ("run_rev", Expect::Noticed(10030)),
     ("drun", Expect::Noticed(24)),
@@ -1340,7 +1348,7 @@ fn search_lives() {
 }
 
 /// Times of what a switch leaves to the thread, and of the call itself. In an idle machine:
-/// `cargo test --release --locked -p core --lib layout_switch::tests::times -- --ignored --nocapture --exact`.
+/// `cargo test --release --locked -p core --lib engine::layout_switch::tests::times -- --ignored --nocapture --exact`.
 #[test]
 #[ignore = "a measurement: prints, asserts nothing"]
 fn times() {

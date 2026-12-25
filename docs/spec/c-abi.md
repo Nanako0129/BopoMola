@@ -101,7 +101,7 @@
 
 ### 4.3 碼 4 之後
 
-- 解碼、載入、設定、重排工作與按鍵這一類呼叫回 4 時，引擎自動 `reset`（丟棄模式）：組字區、固定詞與前文清空，語言模型、設定與 ASCII 狀態保留，之後的輸出和新建、載入相同模型、使用相同設定的引擎相同。`set_profile` 回 4 時新的設定保留，只丟棄組字（設定是殼的意圖，組字才可能只改一半）。
+- 解碼、載入、設定、重排工作與按鍵這一類呼叫回 4 時，引擎自動 `reset`（丟棄模式）：組字區、固定詞與前文清空，語言模型、設定與 ASCII 狀態保留，之後的輸出和新建、載入相同模型、使用相同設定的引擎相同。`set_profile` 回 4 時新的設定保留，只丟棄組字（設定是殼的意圖，組字才可能只改一半）。`set_layout` 回 4 也丟棄組字，但之後是哪一種排列不保證，要重建引擎（§4.2）。
 - 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`share`、`full_width`、`unfinished_span`、`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`shanjie_engine_trim_memory`（只釋放可重建快取與推論暫存，絕不清除組字或呼叫 `discard`）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear`（沒有組字狀態在半路上）。其中 `set_left_context`、`learning_open`、`learning_clear` 會先補算欠著的預測列（`docs/spec/prediction.md` §12.4），補算讀檔失敗就回 4：這一次沒有做事（前文、學習記憶與檔案都是舊的），組字不變，欠著的那一列已經放棄，所以再呼叫一次就會做（`a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated`）。
 - panic 一律變成碼 4，不會穿過 C 邊界。
 
@@ -185,7 +185,7 @@
 - `load_lm` 在啟動時載一次，此時組字區是空的；它不重算目前的顯示，下一次組字改變才用新模型解碼。成功的 `load_lm` 會丟掉小模型與依賴舊模型的快取，所以 `load_tinylm` 要在它之後呼叫。
 - `load_colloquial`（常談表）與 `load_lm`、`load_tinylm` 的先後無關；它會讓進行中的重排工作作廢。
 - 語意校正強度（`set_rerank_level`）在沒有小模型時也記下；`load_lm`、`load_tinylm` 保留它。殼在每次建引擎、`load_tinylm` 之後送一次存起來的強度。
-- 設定函式在每次建立引擎之後都要呼叫一遍（重建的引擎一律從核心預設值開始）；`set_left_context` 在可能開始組字的鍵之前呼叫（沒有修飾鍵或只有 Shift 的字元鍵而且不在組字中；不是每個鍵），核心在送出、重設、碼 4、規則 22 直通之後自己清掉前文；沒有先呼叫就在空組字區開始組字時（例如 Ctrl+\、Backspace 刪到空之後），核心在這個鍵進來時把前文清掉，舊前文不會用在新的組字上；`set_learning` 由殼在每個按鍵之前取樣隱私閘門後呼叫。
+- 設定函式在每次建立引擎之後都要呼叫一遍（重建的引擎一律從核心預設值開始）；`set_left_context` 在可能開始組字的鍵之前呼叫（沒有修飾鍵或只有 Shift 的字元鍵而且不在組字中；不是每個鍵），核心在送出、重設、會重設引擎的碼 4（§4.3）、規則 22 直通之後自己清掉前文；沒有先呼叫就在空組字區開始組字時（例如 Ctrl+\、Backspace 刪到空之後），核心在這個鍵進來時把前文清掉，舊前文不會用在新的組字上；`set_learning` 由殼在每個按鍵之前取樣隱私閘門後呼叫。
 - 換排列用 `set_layout`（§4.2），不必建另一個引擎；也可以照舊用新的排列另建一個，兩種做法之後的輸出相同。換詞包（建立時的參數）要建另一個引擎：詞包的詞在建立時疊在常開的詞庫上（`docs/spec/lexicon-and-packs.md` §1.5），開關在引擎生命期內固定。換詞包時可以先在引擎的執行緒 `share`，在另一條執行緒 `new_shared`（§5.4），新引擎建好後再釋放舊的；`new_shared` 回 0 的引擎已經載入了模型、小模型與常談表（handle 裡有的），不必再呼叫 `load_*`，設定照樣要重送。
 - `set_profile` 在載入語言模型之前設定也會被記住，載入後生效。
 
@@ -198,7 +198,8 @@
 | `set_prediction` | 1 |
 | `set_candidate_vertical` | 0（橫排） |
 | `set_candidate_forward` | 0（空白鍵與 ↓ 列游標左邊的詞；1 是規則 `15d` 的範圍，`docs/spec/keys-and-composition.md` §6.1） |
-| `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1） |
+| `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1；2 是任何按鍵習慣都直通，§4.1.5） |
+| `set_shift_punct`、`set_backtick_key`、`set_shift_letter` | 0（跟隨按鍵習慣；其他值見 `docs/spec/keys-and-composition.md` §4.1.5） |
 | `set_space_behavior` | 0（空白鍵照原有規則；1 句尾送出並加空格，2 插入空格，三種按鍵習慣都適用，`docs/spec/keys-and-composition.md` §4.1.4） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |
@@ -209,6 +210,7 @@
 | `set_candidate_length_cap` | 0 |
 | `set_english` | 0 |
 | `set_english_raw_preedit` | 0（未完成音節顯示原始按鍵；不改判定） |
+| `set_english_lower_first` | 0（1 是 Shift＋字母開英文段的那個字母用小寫，`docs/spec/english-mixed.md` §4.8） |
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |

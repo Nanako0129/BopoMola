@@ -107,7 +107,7 @@ fn main() {
         #[cfg(any(target_os = "linux", all(unix, feature = "dev")))]
         ["--socket"] => serve::run(),
         _ => {
-            eprintln!("usage: bopomola-engine --ibus | --socket");
+            bopomola_engine::say!("usage: bopomola-engine --ibus | --socket");
             EXIT_USAGE
         }
     };
