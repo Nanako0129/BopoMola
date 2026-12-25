@@ -7,10 +7,11 @@
 //! - A broken file is set aside, but only when it is opened and nothing was set aside before. One that breaks while it is in use is left
 //!   where it is, and the words in memory stay: starting over empty there would let the next change write them out of existence.
 //! - Every change is a whole new file. It goes in place only when it is known to be complete, and it is made from the file as it is now, so
-//!   an edit made meanwhile stays.
+//!   an edit from outside stays, up to the moment of the rename (`Dir::replace`).
 //!
 //! The caller holds the lock that keeps a second process out, as for the learning file. No path and no word leaves this module except as data.
 
+use crate::learn_store::StoreError;
 use crate::user_words::{check, Unreadable, UserWords, MAX_WORDS};
 use std::path::Path;
 
@@ -59,6 +60,31 @@ pub enum Refused {
     Stale,
     /// The change is not on disk. What was there before still is, except for what `clear` could delete.
     Failed,
+}
+
+/// Why the file was not replaced.
+enum Stop {
+    Refused(Refused),
+    /// Another file stands there than the one the change was made from.
+    Raced,
+}
+
+impl From<Refused> for Stop {
+    fn from(r: Refused) -> Stop {
+        Stop::Refused(r)
+    }
+}
+
+impl From<StoreError> for Stop {
+    fn from(_: StoreError) -> Stop {
+        Stop::Refused(Refused::Failed)
+    }
+}
+
+impl From<std::io::Error> for Stop {
+    fn from(_: std::io::Error) -> Stop {
+        Stop::Refused(Refused::Failed)
+    }
 }
 
 /// What to do with something found at the file's name that is not to be read, `None` for a plain file of ours.
@@ -116,6 +142,8 @@ impl UserStore {
     /// overwritten with what this process remembers. No file means the user took it away. Anything else that is not a file to read leaves
     /// `words` and the disk as they are, whatever `load` would do with it.
     fn refresh(&mut self) -> Result<(), Refused> {
+        #[cfg(test)]
+        fault::at(fault::Step::Refresh);
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         if self.why.is_none() && dir.look() == Ok(self.seen) {
             return Ok(());
@@ -157,21 +185,23 @@ impl UserStore {
 
     /// Adds `word` read as `reading` (its syllables separated by one space); `known` says whether the lexicon has a syllable.
     pub fn add(&mut self, reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Result<Added, Refused> {
-        self.refresh()?;
-        let (reading, word) = check(reading, word, known).ok_or(Refused::Invalid)?;
-        if self.words.is_suspended(&reading, &word) {
-            // The user wants it after all. Its line is still there.
-            self.words.suspend(&reading, &word, false);
-            return Ok(Added::New);
-        }
-        if self.words.has(&reading, &word) {
-            return Ok(Added::Already);
-        }
-        if self.words.len() >= MAX_WORDS {
-            return Err(Refused::Full);
-        }
-        self.write(self.words.with(&reading, &word), false)?;
-        Ok(Added::New)
+        self.change(|s| {
+            s.refresh()?;
+            let (reading, word) = check(reading, word, &known).ok_or(Refused::Invalid)?;
+            if s.words.is_suspended(&reading, &word) {
+                // The user wants it after all. Its line is still there.
+                s.words.suspend(&reading, &word, false);
+                return Ok(Added::New);
+            }
+            if s.words.has(&reading, &word) {
+                return Ok(Added::Already);
+            }
+            if s.words.len() >= MAX_WORDS {
+                return Err(Refused::Full.into());
+            }
+            s.write(s.words.with(&reading, &word), false)?;
+            Ok(Added::New)
+        })
     }
 
     /// The first half of a removal: the word is out of use from here on, and stays in the list and in the file until `remove`. Returns its
@@ -185,40 +215,44 @@ impl UserStore {
 
     /// Whether the word was there.
     pub fn remove(&mut self, reading: &[String], word: &str) -> Result<bool, Refused> {
-        self.refresh()?;
-        if !self.words.has(reading, word) {
-            return Ok(false);
-        }
-        self.write(self.words.without(reading, word), true)?;
-        Ok(true)
+        self.change(|s| {
+            s.refresh()?;
+            if !s.words.has(reading, word) {
+                return Ok(false);
+            }
+            s.write(s.words.without(reading, word), true)?;
+            Ok(true)
+        })
     }
 
     /// Removes for good what cannot be read: with `kept` the lines that are not used, with `corrupt` the broken file that was set aside.
     /// `version` is the `UserWords::gen` the caller was shown. It is compared after the file was read again, so lines that came in since
     /// are never removed unseen.
     pub fn discard(&mut self, version: u64, kept: bool, corrupt: bool) -> Result<(), Refused> {
-        let ready = self.refresh();
-        // Two broken files: the older one can go, there are no lines to talk about.
-        let two_broken = self.why == Some(Why::CorruptKept) && !kept;
-        if !two_broken {
-            ready?;
-        }
-        if version != self.words.gen() {
-            return Err(Refused::Stale);
-        }
-        if kept && self.words.kept_lines() > 0 {
-            self.write(self.words.without_kept(), true)?;
-        }
-        if corrupt {
-            let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
-            dir.delete(CORRUPT).map_err(|_| Refused::Failed)?;
-            dir.sync();
-            if two_broken {
-                // Nothing in memory to lose, and the place for the other one is free now.
-                self.load();
+        self.change(|s| {
+            let ready = s.refresh();
+            // Two broken files: the older one can go, there are no lines to talk about.
+            let two_broken = s.why == Some(Why::CorruptKept) && !kept;
+            if !two_broken {
+                ready?;
             }
-        }
-        Ok(())
+            if version != s.words.gen() {
+                return Err(Refused::Stale.into());
+            }
+            if kept && s.words.kept_lines() > 0 {
+                s.write(s.words.without_kept(), true)?;
+            }
+            if corrupt {
+                let dir = s.dir.as_ref().ok_or(Refused::Unavailable)?;
+                dir.delete(CORRUPT).map_err(|_| Refused::Failed)?;
+                dir.sync();
+                if two_broken {
+                    // Nothing in memory to lose, and the place for the other one is free now.
+                    s.load();
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Deletes everything, a file that is `unavailable` included: that is what was asked for. Of a link only the link goes; what is no file
@@ -236,13 +270,25 @@ impl UserStore {
         if gone.contains(&false) { Err(Refused::Failed) } else { Ok(()) }
     }
 
-    /// Puts `bytes` in place of the file. `removing`: see `Dir::replace`.
-    fn write(&mut self, bytes: Vec<u8>, removing: bool) -> Result<(), Refused> {
+    /// Makes `change`, which begins with `refresh`, and once more when the file became another one meanwhile: then from that one.
+    fn change<T>(&mut self, change: impl Fn(&mut UserStore) -> Result<T, Stop>) -> Result<T, Refused> {
+        let done = match change(self) {
+            Err(Stop::Raced) => change(self),
+            done => done,
+        };
+        done.map_err(|stop| match stop {
+            Stop::Refused(r) => r,
+            Stop::Raced => Refused::Failed,
+        })
+    }
+
+    /// Puts `bytes`, made from `words`, in place of the file. `removing`: see `Dir::replace`.
+    fn write(&mut self, bytes: Vec<u8>, removing: bool) -> Result<(), Stop> {
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         // Memory is what the next `open` would read. The header is ours, so the only thing that can be wrong is the size.
         let mut words = UserWords::parse(&bytes).map_err(|_| Refused::Full)?;
         words.keep_suspended(&self.words);
-        self.seen = dir.replace(&bytes, removing).map_err(|_| Refused::Failed)?;
+        self.seen = dir.replace(&bytes, removing, self.seen)?;
         self.words = words;
         Ok(())
     }
@@ -250,11 +296,11 @@ impl UserStore {
 
 #[cfg(unix)]
 mod unix {
-    use super::{refusal, Why, CORRUPT, FILE, TMP};
+    use super::{refusal, Stop, Why, CORRUPT, FILE, TMP};
     use crate::learn_store::{geteuid, open_dir, remove, StoreError, ELOOP, O_NOFOLLOW, O_NONBLOCK};
     use crate::user_words::MAX_BYTES;
     use std::fs::{self, File, Metadata, OpenOptions, Permissions};
-    use std::io::{Error, ErrorKind, Read, Seek, SeekFrom, Write};
+    use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
@@ -367,20 +413,23 @@ mod unix {
         ///
         /// When the drive does not confirm the data, an added word is not worth the words that are there, so nothing is replaced. For a word
         /// being removed (`removing`) the other choice is that it stays on disk, so it is enough that the new file reads back whole.
-        pub fn replace(&self, bytes: &[u8], removing: bool) -> Result<Option<FileId>, StoreError> {
+        ///
+        /// `seen` is the file the bytes were made from. Writing takes long enough for another program to save the file, so it is looked at again
+        /// right before the rename. What comes in after that look is lost: there is no rename that depends on what it replaces.
+        pub fn replace(&self, bytes: &[u8], removing: bool, seen: Option<FileId>) -> Result<Option<FileId>, Stop> {
             let tmp = self.0.join(TMP);
             remove(&tmp)?;
             let written = (|| {
                 #[cfg(test)]
                 if super::fault::at(super::fault::Step::Create) {
-                    return Err(Error::other("test"));
+                    return Err(StoreError::Io.into());
                 }
                 let mut f = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).custom_flags(O_NOFOLLOW).open(&tmp)?;
                 #[cfg(test)]
                 if super::fault::armed(super::fault::Step::Write) {
                     f.write_all(&bytes[..bytes.len() / 2])?;
                     super::fault::at(super::fault::Step::Write);
-                    return Err(Error::other("test"));
+                    return Err(StoreError::Io.into());
                 }
                 f.write_all(bytes)?;
                 // `sync_all` is F_FULLFSYNC on macOS: slow, and only for changes the user asks for one at a time.
@@ -391,20 +440,22 @@ mod unix {
                     #[cfg(test)]
                     let removing = removing && !super::fault::at(super::fault::Step::ReadBack);
                     if !(removing && reads_back(&mut f, bytes)) {
-                        return Err(Error::other("sync"));
+                        return Err(StoreError::Io.into());
                     }
                 }
                 #[cfg(test)]
                 if super::fault::at(super::fault::Step::Rename) {
-                    return Err(Error::other("test"));
+                    return Err(StoreError::Io.into());
+                }
+                if self.look() != Ok(seen) {
+                    return Err(Stop::Raced);
                 }
                 fs::rename(&tmp, self.0.join(FILE))?;
                 Ok(f)
             })();
-            let Ok(f) = written else {
+            let f = written.inspect_err(|_| {
                 let _ = fs::remove_file(&tmp);
-                return Err(StoreError::Io);
-            };
+            })?;
             #[cfg(test)]
             super::fault::at(super::fault::Step::Renamed);
             self.sync();
@@ -415,7 +466,7 @@ mod unix {
 
 #[cfg(windows)]
 mod win {
-    use super::{refusal, Why, CORRUPT, FILE, TMP};
+    use super::{refusal, Stop, Why, CORRUPT, FILE, TMP};
     use crate::learn_store::win::{
         create_private, delete_file_safe, discard, file_info, is_handle_owned_by_us, open_dir, open_handle_raw, read_capped, rename_by_handle,
         set_aside, write_all_handle, OwnedHandle, TokenIdentity,
@@ -557,12 +608,12 @@ mod win {
         }
 
         /// As the Unix one: an error means the old file is still there, and only for a word being removed is it enough that a file the drive
-        /// did not confirm reads back whole.
-        pub fn replace(&self, bytes: &[u8], removing: bool) -> Result<Option<FileId>, StoreError> {
+        /// did not confirm reads back whole. `seen` and what it cannot see are the same too.
+        pub fn replace(&self, bytes: &[u8], removing: bool, seen: Option<FileId>) -> Result<Option<FileId>, Stop> {
             let tmp = self.path.join(TMP);
             #[cfg(test)]
             if super::fault::at(super::fault::Step::Create) {
-                return Err(StoreError::Io);
+                return Err(StoreError::Io.into());
             }
             let h = create_private(&tmp, FILE_READ_DATA, &TokenIdentity::current()?)?;
             let written = (|| {
@@ -570,7 +621,7 @@ mod win {
                 if super::fault::armed(super::fault::Step::Write) {
                     write_all_handle(h.raw(), &bytes[..bytes.len() / 2])?;
                     super::fault::at(super::fault::Step::Write);
-                    return Err(StoreError::Io);
+                    return Err(StoreError::Io.into());
                 }
                 write_all_handle(h.raw(), bytes)?;
                 // SAFETY: `h` is a valid open handle with write access.
@@ -581,18 +632,21 @@ mod win {
                     #[cfg(test)]
                     let removing = removing && !super::fault::at(super::fault::Step::ReadBack);
                     if !(removing && reads_back(&h, bytes)) {
-                        return Err(StoreError::Io);
+                        return Err(StoreError::Io.into());
                     }
                 }
                 #[cfg(test)]
                 if super::fault::at(super::fault::Step::Rename) {
-                    return Err(StoreError::Io);
+                    return Err(StoreError::Io.into());
                 }
-                rename_by_handle(h.raw(), &self.path.join(FILE), true)
+                if self.look() != Ok(seen) {
+                    return Err(Stop::Raced);
+                }
+                Ok(rename_by_handle(h.raw(), &self.path.join(FILE), true)?)
             })();
-            if written.is_err() {
+            if let Err(stop) = written {
                 discard(h, &tmp);
-                return Err(StoreError::Io);
+                return Err(stop);
             }
             #[cfg(test)]
             super::fault::at(super::fault::Step::Renamed);
@@ -605,13 +659,16 @@ mod win {
     }
 }
 
-/// Makes a step of `Dir::replace` fail, or end the process there as far as the files can tell.
+/// Makes a step of `Dir::replace` fail, or end the process there as far as the files can tell; or does something else at a step, as another
+/// program would.
 #[cfg(test)]
-mod fault {
+pub(crate) mod fault {
     use std::cell::{Cell, RefCell};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Step {
+        /// The look at the file every change begins with.
+        Refresh,
         Create,
         /// After half of the bytes: a full disk.
         Write,
@@ -625,6 +682,12 @@ mod fault {
     thread_local! {
         static STEPS: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
         static END: Cell<bool> = const { Cell::new(false) };
+        static MEANWHILE: RefCell<Vec<(Step, Box<dyn FnOnce()>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `what` happens the next time the step is reached; of several for one step one happens each time.
+    pub fn meanwhile(step: Step, what: impl FnOnce() + 'static) {
+        MEANWHILE.with_borrow_mut(|m| m.push((step, Box::new(what))));
     }
 
     pub fn arm(steps: &[Step], end: bool) {
@@ -643,6 +706,10 @@ mod fault {
 
     /// Whether the step fails. Does not return when the process is to end there: no clean-up of `replace` runs.
     pub fn at(step: Step) -> bool {
+        let next = MEANWHILE.with_borrow_mut(|m| m.iter().position(|x| x.0 == step).map(|i| m.remove(i).1));
+        if let Some(what) = next {
+            what();
+        }
         if armed(step) && END.get() {
             std::panic::resume_unwind(Box::new(()));
         }
@@ -652,7 +719,7 @@ mod fault {
 
 #[cfg(test)]
 mod tests {
-    use super::fault::{arm, disarm, Step};
+    use super::fault::{arm, disarm, meanwhile, Step};
     use super::*;
     use std::fs;
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -763,6 +830,97 @@ mod tests {
         assert_eq!(r, Err(Refused::Failed));
         assert!(fs::read_to_string(dir.join(FILE)).unwrap() == START);
         assert!(s.words().has(&reading(), "閱心"), "still there, so it can be removed again");
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What another program saves while the new file is written, `n` telling one save from another.
+    fn saved(n: usize) -> String {
+        format!("{START}ㄩㄝˋ ㄒㄧㄣ\t越新\n").replace("unused", &"unused ".repeat(n))
+    }
+
+    /// The change is made again, from what is there now. Lines to be deleted for good are not the ones that were shown any more.
+    #[test]
+    fn an_edit_during_a_change_is_not_lost() {
+        for (name, _, op, _) in ops() {
+            let dir = holding(START);
+            let mut s = UserStore::open(&dir);
+            let file = dir.join(FILE);
+            meanwhile(Step::Rename, move || fs::write(file, saved(1)).unwrap());
+            let r = op(&mut s);
+            let disk = fs::read_to_string(dir.join(FILE)).unwrap();
+            let (result, want) = match name {
+                "add" => (Ok(()), saved(1) + "ㄩㄝˋ ㄒㄧㄣ\t月心\n"),
+                "remove" => (Ok(()), saved(1).replace("ㄩㄝˋ ㄒㄧㄣ\t閱心\n", "")),
+                _ => (Err(Refused::Stale), saved(1)),
+            };
+            assert_eq!(r, result, "{name}");
+            let words = |text: &str| UserWords::parse(text.as_bytes()).ok().unwrap();
+            assert!(same(&words(&disk), &words(&want)), "{name}: {disk}");
+            assert!(same(s.words(), &words(&disk)), "{name}: memory is not what the disk has");
+            assert!(!dir.join(TMP).exists(), "{name}");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Not tried for ever. What the others wrote stays, and the change can be made later.
+    #[test]
+    fn a_file_that_keeps_changing_wins() {
+        for (name, _, op, _) in ops().into_iter().filter(|o| o.0 != "discard") {
+            let dir = holding(START);
+            let mut s = UserStore::open(&dir);
+            for n in 1..=2 {
+                let file = dir.join(FILE);
+                meanwhile(Step::Rename, move || fs::write(file, saved(n)).unwrap());
+            }
+            assert_eq!(op(&mut s), Err(Refused::Failed), "{name}");
+            assert!(fs::read_to_string(dir.join(FILE)).unwrap() == saved(2), "{name}");
+            assert!(!dir.join(TMP).exists(), "{name}");
+            assert_eq!(op(&mut s), Ok(()), "{name}: later");
+            assert!(fs::read_to_string(dir.join(FILE)).unwrap().contains("越新"), "{name}");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A later version that wrote its file in between, one that broke, a link, or a file that was taken away.
+    #[test]
+    fn what_came_in_during_a_change_is_never_replaced() {
+        for (what, text) in [("newer", "#shanjie-userwords v2\nㄩㄝˋ ㄒㄧㄣ\t閱心\n"), ("broken", "no header\n")] {
+            for (name, _, op, _) in ops() {
+                let dir = holding(START);
+                let mut s = UserStore::open(&dir);
+                let file = dir.join(FILE);
+                meanwhile(Step::Rename, move || fs::write(file, text).unwrap());
+                assert_eq!(op(&mut s), Err(Refused::Unavailable), "{name}, {what}");
+                assert!(fs::read_to_string(dir.join(FILE)).unwrap() == text, "{name}, {what}");
+                assert!(!dir.join(TMP).exists() && !dir.join(CORRUPT).exists(), "{name}, {what}");
+                assert!(s.words().has(&reading(), "閱心"), "{name}, {what}: the list stays");
+                drop(s);
+                fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+        for (name, _, op, _) in ops() {
+            let dir = holding(START);
+            let mut s = UserStore::open(&dir);
+            let file = dir.join(FILE);
+            meanwhile(Step::Rename, move || fs::remove_file(file).unwrap());
+            let r = op(&mut s);
+            assert_eq!(r, if name == "discard" { Err(Refused::Stale) } else { Ok(()) }, "{name}");
+            let left = fs::read_to_string(dir.join(FILE)).unwrap_or_default();
+            assert!(!left.contains("閱心") && left.contains("月心") == (name == "add"), "{name}: the old words do not come back");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        // The first word of all, when another program made the file.
+        let dir = holding(START);
+        fs::remove_file(dir.join(FILE)).unwrap();
+        let mut s = UserStore::open(&dir);
+        let file = dir.join(FILE);
+        meanwhile(Step::Rename, move || fs::write(file, START).unwrap());
+        assert_eq!(s.add("ㄩㄝˋ ㄒㄧㄣ", "月心", |_| true), Ok(Added::New));
+        assert_eq!(s.words().len(), 3);
         drop(s);
         fs::remove_dir_all(&dir).unwrap();
     }

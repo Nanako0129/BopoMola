@@ -800,7 +800,7 @@ void shanjie_user_words_free(ShanjieUserWords *words);
 // user_word_add: 0 also when the word is there already (the file is not touched); 5 while learning is off, or was off for a part of the
 //   open composition (before anything else is looked at, so the answer gives nothing away); 7 not available; 2 not 2 to 8 Han
 //   characters, or not one syllable with its tone for each of them; 6 there are 5,000 words, or the file would pass 1 MiB; 3 it could not be
-//   written, and nothing has changed.
+//   written, or another program kept changing the file: the word is not added.
 int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading, const char *word);
 // user_word_remove: also forgets what was learned about the word, in learning.tsv and learning.tsv.prev, first; so 3 leaves it in the list
 //   with flags bit0, to be tried again. A longer learned word that has it inside goes as well, unless the lexicon or the list has that one. What is
