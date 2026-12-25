@@ -300,8 +300,9 @@ pub struct Shared {
     /// The number of the last snapshot: counts up for the life of the process.
     snaps: u64,
     /// Text a settings call sent for the owner's composition (`apply_changed_setters_raw`): no answer was waiting to carry it, so it goes out in
-    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner: its client then keeps the
-    /// composition it shows, which still has this text.
+    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner, or with an
+    /// engine replaced before that answer: the Windows client then keeps the composition it shows, which still has this text; others may
+    /// draw the next one over it.
     held_commit: Option<Zeroed<String>>,
     /// Current validated HKCU settings (with plaintext `app_profiles` stripped after hashing; F8;
     /// reflects desired non-rebuild settings even while `pending_eng` is parked).

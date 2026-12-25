@@ -488,6 +488,24 @@ fn a_page_turn_that_did_something_carries_held_text_once() {
     engine::release(me);
 }
 
+/// So does a pick, in front of what it picks.
+#[test]
+fn a_pick_carries_held_text_once() {
+    let host = session();
+    host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
+    let me = owner((1 << 21) + 2);
+    key(WireVer::V19, me, chr('g'), &mut false);
+    key(WireVer::V19, me, chr('4'), &mut false);
+    let o = key(WireVer::V19, me, kind(DOWN), &mut false);
+    check(o.candidate_selected >= 0, "a window");
+    engine::probe::hold_text("前");
+    let o = answer(|| engine::pick_with_auth(me, 0, NO_LEARNING));
+    check(o.commit.starts_with(&w("前")), "the pick carries it");
+    let o = key(WireVer::V19, me, chr('g'), &mut false);
+    check(!o.commit.starts_with(&w("前")), "sent once");
+    engine::release(me);
+}
+
 /// Double Pinyin takes 128 syllables under key schemes 0 and 2, and the whole sentence is the first candidate: past 64 UTF-16 units every client
 /// refused the answer and closed the connection. The text a pick or Space sends is still the whole sentence.
 #[test]

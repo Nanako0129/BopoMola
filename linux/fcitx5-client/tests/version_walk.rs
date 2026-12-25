@@ -149,7 +149,9 @@ fn walk(seed: u64) -> [u32; 5] {
         let keys = 1 + below(5) as usize;
         trail.push(format!("{kind:?} {keys}"));
         seen[kind as usize] += 1;
-        let _ = std::fs::remove_file(&sock);
+        // Moved aside, not deleted: ext4 gives the inode of a deleted file to the next one, and within one tick of its clock the same ctime,
+        // so the next engine's socket would be the one that has just refused (a runtime directory is a tmpfs, which does not do that).
+        let _ = std::fs::rename(&sock, d.join(format!("was-{}", trail.len())));
         let engine = match kind {
             Kind::Gone => None,
             Kind::Dead => {

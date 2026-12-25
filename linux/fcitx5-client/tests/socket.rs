@@ -774,6 +774,43 @@ fn a_shift_tap_while_a_key_is_owed_does_nothing() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// What the engine answers to a toggle counts like its answer to a key: after a refusal the client leaves it alone for a while.
+#[test]
+fn a_toggle_the_engine_refuses_starts_the_cooldown() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("toggle-refused");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { .. } => send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ"))),
+                ClientMsg::SetAscii { .. } => {
+                    send(&mut s, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT });
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("no toggle came");
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing() && !c.blocked(), "premise");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let (flags, _) = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    assert!(flags & addon::MODE != 0 && flags & addon::END != 0 && !c.connected());
+    assert!(c.blocked(), "no new connection for a while");
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn cjk_spacing_disabled_leaves_commits_and_english_keys_verbatim() {
     const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
