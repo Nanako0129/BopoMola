@@ -19,7 +19,7 @@ use shanjie_win_proto::settings as ws;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -535,7 +535,10 @@ impl QuickSettings {
 struct WriterState {
     pending: [Option<u32>; WRITER_SLOTS],
     in_flight: [Option<u32>; WRITER_SLOTS],
-    /// Tracks per-slot keys whose background `sf::write` failed so a subsequent apply retries them (0..4)
+    /// The text of the last settings file that was not refused (empty: there was none). These settings stay in use while the file is refused, so a
+    /// file with broken content is replaced by this one plus the change.
+    in_use: String,
+    /// Tracks per-slot keys whose background write failed so a subsequent apply retries them (0..4)
     /// or `reconcile_simplified_writer` rolls back slot 4 (`SEC-02`).
     failed_slots: [bool; WRITER_SLOTS],
     shutdown: bool,
@@ -581,10 +584,7 @@ impl SettingsWriter {
     }
 
     fn settings_path(&self) -> Option<PathBuf> {
-        if let Some(ref xdg) = self.xdg_override {
-            return Some(xdg.join(sf::DIR_NAME).join(sf::FILE_NAME));
-        }
-        sf::path()
+        settings_path(self.xdg_override.as_deref())
     }
 
     fn ensure_started(&mut self) -> bool {
@@ -626,6 +626,10 @@ impl Drop for SettingsWriter {
     }
 }
 
+fn settings_path(xdg_override: Option<&Path>) -> Option<PathBuf> {
+    xdg_override.map_or_else(sf::path, |xdg| Some(xdg.join(sf::DIR_NAME).join(sf::FILE_NAME)))
+}
+
 fn writer_loop(
     shared: Arc<(Mutex<WriterState>, Condvar)>,
     xdg_override: Option<PathBuf>,
@@ -633,7 +637,7 @@ fn writer_loop(
 ) {
     let (lock, cv) = &*shared;
     loop {
-        let batch = {
+        let (batch, in_use) = {
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             while g.pending.iter().all(Option::is_none) && !g.shutdown {
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -644,7 +648,7 @@ fn writer_loop(
             let taken = g.pending;
             g.pending = [None; WRITER_SLOTS];
             g.in_flight = taken;
-            taken
+            (taken, g.in_use.clone())
         };
 
         let mut changes: Vec<(&str, u32)> = Vec::with_capacity(WRITER_SLOTS);
@@ -659,9 +663,9 @@ fn writer_loop(
             WriterTestHooks::run(&hooks.on_before_write);
 
             let res = if let Some(ref xdg) = xdg_override {
-                sf::write_with(Some(xdg.as_os_str()), None, sys::euid(), &changes)
+                sf::write_keeping_with(Some(xdg.as_os_str()), None, sys::euid(), &changes, &in_use)
             } else {
-                sf::write(&changes)
+                sf::write_keeping(&changes, &in_use)
             };
 
             if let Err(_e) = res {
@@ -680,6 +684,12 @@ fn writer_loop(
         {
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             g.in_flight = [None; WRITER_SLOTS];
+            if !write_failed {
+                // What was just written is in use as well.
+                if let Some(text) = sf::file_text(settings_path(xdg_override.as_deref()).as_deref()) {
+                    g.in_use = text;
+                }
+            }
             for (i, val) in batch.iter().enumerate() {
                 if val.is_some() {
                     g.failed_slots[i] = write_failed;
@@ -723,8 +733,6 @@ pub struct Client {
     simplified_output: bool,
     /// Bounded deadline (`now() + SETTINGS_SETTLE_MS`) while a `SimplifiedOutput` toggle settles across the engine's hot-reload window.
     simplified_settle_until_ms: Option<u64>,
-    /// The quick settings of the last settings file that was not refused.
-    quick: QuickSettings,
     /// Background settings writer; joined in `Drop` before `dlclose`.
     writer: SettingsWriter,
 }
@@ -768,11 +776,9 @@ impl Client {
             fw_gen: 1,
             simplified_output: false,
             simplified_settle_until_ms: None,
-            quick: QuickSettings::from_settings(&sf::parse("")),
             writer,
         };
         let (disk, _) = c.read_disk_settings();
-        c.quick = QuickSettings::from_settings(&disk);
         c.key_scheme = disk.key_scheme;
         c.layout = disk.layout;
         c.config.cjk_spacing = disk.cjk_spacing;
@@ -786,13 +792,12 @@ impl Client {
     /// `(parsed_settings, key_scheme_clean)` where `key_scheme_clean` is true iff slot 0 has no pending/in-flight/failed write.
     fn read_disk_settings(&self) -> (ws::Settings, bool) {
         let (lock, _cv) = &*self.writer.shared;
-        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let parsed = self
-            .writer
-            .settings_path()
-            .and_then(|p| sf::read_hardened(&p).ok())
-            .map(|(text, _)| sf::parse(&text))
-            .unwrap_or_else(|| sf::parse(""));
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let text = sf::file_text(self.writer.settings_path().as_deref());
+        let parsed = sf::parse(text.as_deref().unwrap_or(""));
+        if let Some(text) = text {
+            g.in_use = text;
+        }
         let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
         (parsed, key_scheme_clean)
     }
@@ -958,15 +963,15 @@ impl Client {
     /// Reads the four quick settings from `settings.conf` while holding the worker `Mutex` across `read_hardened`, `parse`,
     /// and overlaying `in_flight` then `pending`. The worker never holds this `Mutex` during `write`/`fsync`, so this call
     /// never blocks on `fsync`, while mathematically preventing the stale-read TOCTOU race against `in_flight` clearing.
-    /// While the file is refused these are the last ones read, which stay in use (the defaults when there were none): the configuration window shows
-    /// them, and a change made there is written like any other.
+    /// While the file is refused these are the last ones read, which stay in use (the defaults when there were none). A change made in the
+    /// configuration window meanwhile is written when only the content is refused, and not when the file is not the user's own plain one.
     pub fn settings_read(&mut self) -> QuickSettings {
         let (lock, _cv) = &*self.writer.shared;
-        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() {
-            self.quick = QuickSettings::from_settings(&parsed);
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(text) = sf::file_text(self.writer.settings_path().as_deref()) {
+            g.in_use = text;
         }
-        let mut out = self.quick;
+        let mut out = QuickSettings::from_settings(&sf::parse(&g.in_use));
         #[cfg(test)]
         WriterTestHooks::run(&self.writer.hooks.on_after_read_before_overlay);
         out.overlay(&g.in_flight);
@@ -1237,8 +1242,9 @@ impl Client {
         let (disk, key_scheme_clean, simplified_sync) = {
             let (lock, _cv) = &*self.writer.shared;
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() else { return };
-            self.quick = QuickSettings::from_settings(&parsed);
+            let Some(text) = sf::file_text(self.writer.settings_path().as_deref()) else { return };
+            let parsed = sf::parse(&text);
+            g.in_use = text;
             let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
             let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
             let sync_simp = slot4_idle && !simplified_settling;
@@ -3716,7 +3722,7 @@ mod tests {
         let l = UnixListener::bind(&sock).unwrap();
         let server = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let cfg = ClientConfig { ctrl_punct: true, shift_toggle: false, ..ClientConfig::default() };
+            let cfg = ClientConfig { ctrl_punct: true, ctrl_punct_mode: 1, shift_toggle: false, ..ClientConfig::default() };
             send_welcome_cfg(&mut s, proto::BUILD_HASH, cfg);
             let mut seen: Vec<(u32, u32, u32)> = Vec::new();
             while let Some(f) = read_sock_frame(&mut s) {
@@ -4092,15 +4098,55 @@ mod tests {
         assert_eq!(c.settings_read(), read);
         std::fs::remove_file(&hard).unwrap();
 
-        // A change made in the configuration window meanwhile is written: over a file with broken content a new one with that change.
+        // A change made in the configuration window meanwhile is written, and what the window showed stays.
         std::fs::write(&conf, b"KeyScheme=1\n\0").unwrap();
         assert_eq!(c.settings_read(), read);
-        assert!(c.settings_apply_async(read, QuickSettings { rerank: 0, ..read }));
+        let next = QuickSettings { rerank: 0, ..read };
+        assert!(c.settings_apply_async(read, next));
+        written(&c, &conf, "KeyScheme=0\nPrediction=0\nRerank=0\n");
+        assert_eq!(c.settings_read(), next);
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    /// Waits for `want` in the file, and until the writer has read it back: it must not meet what the test does to the file next.
+    fn written(c: &Client, conf: &std::path::Path, want: &str) {
+        let busy = || {
+            let g = c.writer.shared.0.lock().unwrap();
+            g.pending.iter().chain(&g.in_flight).any(Option::is_some)
+        };
         let by = Instant::now() + Duration::from_secs(5);
-        while std::fs::read(&conf).unwrap_or_default() != b"Rerank=0\n" {
-            assert!(Instant::now() < by, "not written: {:?}", std::fs::read(&conf));
+        while busy() || std::fs::read(conf).unwrap_or_default() != want.as_bytes() {
+            assert!(Instant::now() < by, "{want:?} not written: {:?}", std::fs::read(conf));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_change_over_a_file_with_broken_content_keeps_every_setting_in_use() {
+        let xdg = temp_xdg("refused-keep");
+        let conf = xdg.join("bopomola/settings.conf");
+        std::fs::create_dir(xdg.join("bopomola")).unwrap();
+        std::fs::write(&conf, "Layout=2\n").unwrap();
+        // Read at the start only.
+        let mut c = client_with_xdg(&xdg);
+        let mut ctx = c.new_ctx();
+        std::fs::write(&conf, b"\xFF").unwrap();
+        assert!(c.toggle_simplified_output(&mut ctx, 0, b"kate") & SIMPLIFIED != 0);
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\n");
+        // What the client wrote itself counts as well.
+        std::fs::write(&conf, b"\xFF").unwrap();
+        let q = QuickSettings::from_settings(&sf::parse(""));
+        assert!(c.settings_apply_async(q, QuickSettings { rerank: 0, ..q }));
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\nRerank=0\n");
+
+        // Changed since, and seen when a context took the focus.
+        std::fs::write(&conf, "Layout=2\nSimplifiedOutput=1\nPackIt=1\n").unwrap();
+        file_check_due(&mut c);
+        c.focus_in(&mut ctx, b"kate");
+        std::fs::write(&conf, b"\xFF").unwrap();
+        assert!(c.settings_apply_async(q, QuickSettings { prediction: 0, ..q }));
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\nPackIt=1\nPrediction=0\n");
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }

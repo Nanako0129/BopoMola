@@ -98,6 +98,11 @@ pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig 
     cfg.candidate_size = 0;
     // PROTO 15 fields degraded safely on build_hash mismatch (WIN-PARITY-1).
     cfg.ctrl_punct = false;
+    // PROTO 20: the Ctrl marks turned on go back to the key scheme's, like `ctrl_punct`. Turned off they stay off, and `shift_punct` stays as it is: a
+    // host that speaks this protocol runs its core with both, and this DLL must not take a key that core passes on, nor pass on one it takes.
+    if cfg.ctrl_punct_mode == 1 {
+        cfg.ctrl_punct_mode = 0;
+    }
     cfg.space_behavior = 0;
     // PROTO 16 field degraded safely on build_hash mismatch (WIN-PARITY-2).
     cfg.simplified_output = false;
@@ -3407,6 +3412,8 @@ mod guard_tests {
             ctrl_punct: true,
             space_behavior: 1,
             simplified_output: true,
+            shift_punct: 1,
+            ctrl_punct_mode: 1,
             ..ClientConfig::default()
         };
         let sanitized = sanitize_mismatched_config(cfg);
@@ -3423,6 +3430,8 @@ mod guard_tests {
         assert_eq!(sanitized.update_avail, (0, 0, 0));
         assert_eq!(sanitized.candidate_size, 0);
         assert!(!sanitized.ctrl_punct);
+        assert_eq!((sanitized.ctrl_punct_mode, sanitized.shift_punct), (0, 1), "the Ctrl marks go back to the key scheme's; what the core takes with Shift does not change");
+        assert_eq!(sanitize_mismatched_config(ClientConfig { ctrl_punct_mode: 2, ..cfg }).ctrl_punct_mode, 2, "off stays off: the core passes those keys on");
         assert_eq!(sanitized.space_behavior, 0);
         assert!(!sanitized.simplified_output);
         assert_eq!(sanitized.key_scheme, 0);

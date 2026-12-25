@@ -20,8 +20,10 @@ const H: (u32, u32) = (b'h' as u32, 35 + 8);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
-    /// Another protocol version, older or newer: `Refuse { 1 }` in its own.
-    Other,
+    /// The next protocol version: `Refuse { 1 }` in its own.
+    Newer,
+    /// The one before: the same, and the client takes its socket away, once until an engine has welcomed it.
+    Older,
     Right,
     /// The right version, its models not loaded yet.
     Loading,
@@ -103,7 +105,7 @@ impl Engine {
                     };
                     let (seq, m) = proto::decode_client(&f).unwrap();
                     let a = match (kind, m) {
-                        (Kind::Other, _) => Some(ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
+                        (Kind::Newer | Kind::Older, _) => Some(ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
                         (Kind::Loading, _) => Some(ServerMsg::NotReady),
                         (_, ClientMsg::Hello { .. }) => Some(ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: ClientConfig::default() }),
                         (_, ClientMsg::Key { .. }) => Some(ServerMsg::Out(out())),
@@ -111,7 +113,14 @@ impl Engine {
                     };
                     if let Some(a) = a {
                         let last = matches!(a, ServerMsg::Refuse { .. } | ServerMsg::NotReady);
-                        s.write_all(&proto::encode_server(seq, &a).unwrap()).unwrap();
+                        let mut f = proto::encode_server(seq, &a).unwrap();
+                        let version = match kind {
+                            Kind::Newer => proto::PROTO + 1,
+                            Kind::Older => proto::PROTO - 1,
+                            _ => proto::PROTO,
+                        };
+                        f[4..6].copy_from_slice(&version.to_le_bytes());
+                        s.write_all(&f).unwrap();
                         if last {
                             break;
                         }
@@ -128,7 +137,7 @@ impl Engine {
     }
 }
 
-fn walk(seed: u64) -> [u32; 5] {
+fn walk(seed: u64) -> [u32; 6] {
     let mut state = seed;
     let mut below = |n: u64| {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -140,12 +149,14 @@ fn walk(seed: u64) -> [u32; 5] {
     let d = std::env::temp_dir().join(format!("bpm-ver-{seed}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir(&d).unwrap();
+    // As the engine makes it: in a folder open to others no socket is taken away.
+    std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let sock = d.join("engine.sock");
     let mut c = Client::new_with_xdg(Some(sock.clone()), PathBuf::from("/nonexistent/bopomola-engine"), false, d.clone());
     let mut x = c.new_ctx();
-    let (mut seen, mut trail) = ([0; 5], Vec::new());
+    let (mut seen, mut trail, mut ended) = ([0; 6], Vec::new(), false);
     for _ in 0..40 {
-        let kind = [Kind::Other, Kind::Other, Kind::Right, Kind::Loading, Kind::Dead, Kind::Gone][below(6) as usize];
+        let kind = [Kind::Newer, Kind::Older, Kind::Right, Kind::Loading, Kind::Dead, Kind::Gone][below(6) as usize];
         let keys = 1 + below(5) as usize;
         trail.push(format!("{kind:?} {keys}"));
         seen[kind as usize] += 1;
@@ -168,6 +179,15 @@ fn walk(seed: u64) -> [u32; 5] {
             let (flags, _) = c.key(&mut x, H.0, H.1, 0, false, 0, b"kate");
             assert_eq!(flags & addon::EAT != 0, kind == Kind::Right, "seed {seed}, key {n} of the last of: {}", trail.join(", "));
         }
+        ended &= kind != Kind::Right;
+        if kind == Kind::Older {
+            assert_eq!(sock.exists(), ended, "seed {seed}: ended once until a welcome, the last of: {}", trail.join(", "));
+            if !ended {
+                // The next engine is started by a key that finds none; see above for what a socket bound without one can look like.
+                c.key(&mut x, H.0, H.1, 0, false, 0, b"kate");
+            }
+            ended = true;
+        }
         if let Some(e) = engine {
             let n = e.connections.load(Ordering::SeqCst);
             assert!(kind == Kind::Loading || n <= 1, "seed {seed}: {n} connections to the last of: {}", trail.join(", "));
@@ -182,10 +202,10 @@ fn walk(seed: u64) -> [u32; 5] {
 #[test]
 fn the_right_engine_types_whatever_versions_came_before_it() {
     let walks: Vec<_> = (1..=24).map(|seed| std::thread::spawn(move || walk(seed))).collect();
-    let mut seen = [0; 5];
+    let mut seen = [0; 6];
     for w in walks {
         let s = w.join().unwrap_or_else(|e| panic!("{}", e.downcast_ref::<String>().cloned().unwrap_or_default()));
-        (0..5).for_each(|i| seen[i] += s[i]);
+        (0..6).for_each(|i| seen[i] += s[i]);
     }
     assert!(seen.iter().all(|n| *n > 60), "every kind of engine came: {seen:?}");
 }

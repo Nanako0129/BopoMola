@@ -97,6 +97,9 @@ private:
     winrt::fire_and_forget RunClearLearningFlow();
     winrt::fire_and_forget RunDiagPreviewFlow();
     winrt::fire_and_forget ShowShuangpinError(winrt::hstring title, winrt::hstring message);
+    void SetCtrlPunctMode(uint8_t choice);
+    void SetBacktickKey(uint8_t choice);
+    void KeepMarksReachable();
     void StartUpdateCheck();
 
     HINSTANCE m_hInstance = nullptr;
@@ -132,10 +135,15 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::ComboBox punctLayoutCombo{nullptr};
         int punctLayoutComboMode = -1;
         winrt::Microsoft::UI::Xaml::Controls::TextBlock punctSubtitle{nullptr};
-        ToggleBinding ctrlPunctToggle{};
+        // The key-habit details (docs/spec/keys-and-composition.md 4.1.5).
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox shiftPunctCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock shiftPunctSubtitle{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox ctrlPunctCombo{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock ctrlPunctSubtitle{nullptr};
-        ToggleBinding symbolMenuToggle{};
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock symbolMenuSubtitle{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox backtickCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock backtickSubtitle{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox shiftLetterCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock shiftLetterSubtitle{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::ComboBox spaceBehaviorCombo{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock spaceBehaviorSubtitle{nullptr};
         ToggleBinding shiftEnterCommitOnlyToggle{};
@@ -162,6 +170,8 @@ private:
         ToggleBinding englishToggle{};
         ToggleBinding engRawPreeditToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock engRawPreeditSubtitle{nullptr};
+        ToggleBinding engLowerFirstToggle{};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock engLowerFirstSubtitle{nullptr};
         ToggleBinding engRevGuardToggle{};
         ToggleBinding engKeyOrderToggle{};
         ToggleBinding engOverwriteToggle{};

@@ -63,6 +63,10 @@ public final class SettingsModel: ObservableObject {
     public var englishRawPreeditEnabled: Bool { snapshot.englishRawPreeditEnabled }
     public static let englishRawPreeditTitle = "未完成音節顯示原始按鍵"
     public static let englishRawPreeditNote = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。"
+    public var englishLowerFirst: Bool { snapshot.bool(.englishLowerFirst) }
+    public var englishLowerFirstEnabled: Bool { snapshot.englishLowerFirstEnabled }
+    public static let englishLowerFirstTitle = "Shift＋字母開始的英文，首字母用小寫"
+    public static let englishLowerFirstNote = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。"
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the
     /// one-symbol typos, as `shanjie_engine_set_fuzzy`.
     public var fuzzyFlags: UInt32 { snapshot.fuzzyFlags }
@@ -119,10 +123,17 @@ public final class SettingsModel: ObservableObject {
     public var ctrlPunct: Bool { snapshot.bool(.ctrlPunct) }
     public static let ctrlPunctTitle = "用 Ctrl 打全形標點"
     public static let ctrlPunctNote = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同 Windows 版微軟注音按鍵習慣）。開啟後，中文狀態下這些組合鍵不再交給 App，例如終端機的 Ctrl+[ 不再當 Esc。"
-    public var symbolMenu: Bool { snapshot.bool(.symbolMenu) }
-    public var symbolMenuEnabled: Bool { layout == .standard || layout == .eten }
-    public static let symbolMenuTitle = "按 ` 開啟特殊符號表"
-    public static let symbolMenuNote = "中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；關閉時維持按 ` 輸入間隔號「·」。僅適用於注音鍵盤排列（雙拼與漢語拼音維持原有 ` 標點前導鍵）。"
+    public var backtickKey: BacktickKey { snapshot.backtickKey }
+    public var backtickKeyEnabled: Bool { layout == .standard || layout == .eten }
+    public static let backtickKeyTitle = "按 ` 時"
+    public static func backtickKeyLabel(_ k: BacktickKey) -> String {
+        switch k {
+        case .dot: "輸入間隔號「·」"
+        case .leader: "下一個鍵打全形"
+        case .symbols: "開啟特殊符號表"
+        }
+    }
+    public static let backtickKeyNote = "只在中文狀態有作用。「輸入間隔號」：「部分符號使用半形」開著並勾了 ` 時，打出的是半形 `。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」（同 Windows 版微軟注音按鍵習慣）。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉。雙拼與漢語拼音的 ` 不受這個設定影響。"
     public var spaceBehavior: SpaceBehavior { snapshot.spaceBehavior }
     public var spaceBehaviorEnabled: Bool { snapshot.spaceBehaviorEnabled }
     public static let spaceBehaviorTitle = "空白鍵"
@@ -182,6 +193,7 @@ public final class SettingsModel: ObservableObject {
     public func setBrowserFirstSyllable(_ on: Bool) { set(.bool(.browserFirstSyllable, on)) }
     public func setEnglish(_ on: Bool) { set(.bool(.english, on)) }
     public func setEnglishRawPreedit(_ on: Bool) { set(.bool(.englishRawPreedit, on)) }
+    public func setEnglishLowerFirst(_ on: Bool) { set(.bool(.englishLowerFirst, on)) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         guard SettingChange.fuzzyBits.contains(bit) else { return }
@@ -222,7 +234,7 @@ public final class SettingsModel: ObservableObject {
     }
     public func resetHalfPunctMask() { backend.send(.resetHalfPunctMask) }
     public func setCtrlPunct(_ on: Bool) { set(.bool(.ctrlPunct, on)) }
-    public func setSymbolMenu(_ on: Bool) { set(.bool(.symbolMenu, on)) }
+    public func setBacktickKey(_ k: BacktickKey) { set(.backtickKey(k)) }
     public func setSpaceBehavior(_ b: SpaceBehavior) { set(.spaceBehavior(b)) }
     /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy and Pinyin, `=` (bit 22) pages candidates. Those
     /// checkboxes stay greyed while keeping their bits.

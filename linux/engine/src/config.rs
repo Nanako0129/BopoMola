@@ -75,6 +75,9 @@ mod tests {
         assert!(!parse("CandidateForward=0\n").candidate_forward);
         assert!(!parse("CandidateForward=2\n").candidate_forward);
         assert!(!parse("CandidateForward=7\n").candidate_forward);
+        // EnglishLowerFirst defaults to false; 1 enables, out-of-range clamps to false.
+        assert!(!parse("").english_lower_first && !parse("EnglishLowerFirst=0\n").english_lower_first);
+        assert!(parse("EnglishLowerFirst=1\n").english_lower_first && !parse("EnglishLowerFirst=2\n").english_lower_first);
         // CtrlPunct defaults to false; 1 enables, 0 and out-of-range (2, 7) clamp to false.
         assert!(!parse("").ctrl_punct);
         assert!(!parse("CtrlPunct=0\n").ctrl_punct);

@@ -65,8 +65,13 @@ impl Poller {
     }
 }
 
-/// One poll's work: `Some((settings, extras))` to apply. The stamp check around the read lives here so it is tested with the poller.
+/// One poll's work: `Some((settings, extras))` to apply.
 pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<(Settings, config::LinuxExtras)> {
+    poll_text(path, poller).map(|text| config::parse_all(&text))
+}
+
+/// The text of the settings to apply (empty: the defaults). The stamp check around the read lives here so it is tested with the poller.
+fn poll_text(path: &Path, poller: &mut Poller) -> Option<String> {
     let Ok(now) = Stamp::at(path) else {
         poller.unknown();
         return None;
@@ -75,14 +80,14 @@ pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<(Settings, config::
         Step::Nothing => None,
         Step::Defaults => {
             poller.done(None);
-            Some(config::parse_all(""))
+            Some(String::new())
         }
         Step::Read(s) => match config::read_hardened(path) {
             // The descriptor's stamp differs from the two polls: the file changed in between; read again next poll.
             Ok((_, read)) if read != s => None,
             Ok((text, _)) => {
                 poller.done(Some(s));
-                Some(config::parse_all(&text))
+                Some(text)
             }
             // Nothing wrong with the file itself (being saved, no free descriptor, an I/O error): not dealt with, read again next poll.
             Err(config::Refused::Changed | config::Refused::Temporary) => None,
@@ -187,12 +192,13 @@ impl<V, M> Default for WriteChannel<V, M> {
 /// Wakeable settings watcher (`SEC-01`, `SEC-03`): sleeps until monotonic `next_poll` or an enqueued write request.
 /// Write wakeups run `write_fn` -> `config::read_hardened` -> `config::parse_all` -> `poller.done(Some(read_stamp))` -> `apply`,
 /// never advancing `poller` on write/read errors and never accelerating or starving the [`POLL`] cadence for external edits.
+/// `write_fn` also gets the text of the settings in use, for a file whose content is refused by then (`write_keeping`).
 /// `notify` always runs after handling a write request so callers converge to the actual persisted state.
 pub fn watch_with_writes<V: Copy, M, E>(
     path: &Path,
     initial: Option<Stamp>,
     channel: WriteChannel<V, M>,
-    mut write_fn: impl FnMut(V) -> Result<(), E>,
+    mut write_fn: impl FnMut(V, &str) -> Result<(), E>,
     mut apply: impl FnMut(Settings, config::LinuxExtras),
     mut notify: impl FnMut(M),
 ) -> ! {
@@ -205,11 +211,16 @@ fn watch_with_writes_inner<V: Copy, M, E>(
     initial: Option<Stamp>,
     poll_interval: Duration,
     channel: &WriteChannel<V, M>,
-    write_fn: &mut impl FnMut(V) -> Result<(), E>,
+    write_fn: &mut impl FnMut(V, &str) -> Result<(), E>,
     apply: &mut impl FnMut(Settings, config::LinuxExtras),
     notify: &mut impl FnMut(M),
 ) {
     let mut poller = Poller::new(initial);
+    // Another file than the one the settings came from is not in use yet: a poll reads it.
+    let mut in_use = match config::read_hardened(path) {
+        Ok((text, stamp)) if Some(stamp) == initial => text,
+        _ => String::new(),
+    };
     let mut next_poll = Instant::now() + poll_interval;
     let (lock, cv) = &*channel.inner;
     loop {
@@ -234,10 +245,11 @@ fn watch_with_writes_inner<V: Copy, M, E>(
         };
 
         if let Some((desired, meta)) = req {
-            if write_fn(desired).is_ok() {
+            if write_fn(desired, &in_use).is_ok() {
                 if let Ok((text, read_stamp)) = config::read_hardened(path) {
                     let (parsed, extras) = config::parse_all(&text);
                     poller.done(Some(read_stamp));
+                    in_use = text;
                     apply(parsed, extras);
                 }
             }
@@ -249,7 +261,9 @@ fn watch_with_writes_inner<V: Copy, M, E>(
         }
 
         if Instant::now() >= next_poll {
-            if let Some((s, extras)) = poll_once(path, &mut poller) {
+            if let Some(text) = poll_text(path, &mut poller) {
+                let (s, extras) = config::parse_all(&text);
+                in_use = text;
                 apply(s, extras);
             }
             next_poll = Instant::now() + poll_interval;
@@ -405,7 +419,7 @@ mod tests {
                 None,
                 Duration::from_secs(60),
                 &ch_w,
-                &mut |val: bool| -> Result<(), ()> {
+                &mut |val: bool, _: &str| -> Result<(), ()> {
                     written_w.lock().unwrap().push(val);
                     if first {
                         first = false;
@@ -447,6 +461,93 @@ mod tests {
     }
 
     #[test]
+    fn a_write_over_a_refused_file_gets_the_settings_in_use() {
+        use std::sync::mpsc;
+
+        let d = tmp_dir("in-use");
+        let f = d.join("settings.conf");
+        std::fs::write(&f, "KeyScheme=0\n").unwrap();
+        for (loaded, polled) in [(true, false), (false, false), (true, true)] {
+            std::fs::write(&f, "KeyScheme=0\n").unwrap();
+            let initial = if loaded { Stamp::at(&f).unwrap() } else { None };
+            let ch: WriteChannel<bool, ()> = WriteChannel::new();
+            let (ch_w, f_w) = (ch.clone(), f.clone());
+            let (given_tx, given_rx) = mpsc::channel();
+            let (applied_tx, applied_rx) = mpsc::channel();
+            let poll = if polled { Duration::from_millis(20) } else { Duration::from_secs(60) };
+            let h = std::thread::spawn(move || {
+                watch_with_writes_inner(
+                    &f_w,
+                    initial,
+                    poll,
+                    &ch_w,
+                    &mut |_: bool, in_use: &str| -> Result<(), ()> {
+                        given_tx.send(in_use.to_owned()).unwrap();
+                        Err(())
+                    },
+                    &mut |s, _| {
+                        let _ = applied_tx.send(s.key_scheme);
+                    },
+                    &mut |()| {},
+                );
+            });
+            let ask = |v| {
+                ch.enqueue((v, ()));
+                given_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            };
+            let mut want = if loaded { "KeyScheme=0\n" } else { "" };
+            assert_eq!(ask(true), want, "loaded {loaded}: what the engine started with");
+            if polled {
+                want = "KeyScheme=1\nRerank=0\n";
+                std::fs::write(d.join("next"), want).unwrap();
+                std::fs::rename(d.join("next"), &f).unwrap();
+                assert_eq!(applied_rx.recv_timeout(Duration::from_secs(5)), Ok(1));
+            }
+            std::fs::write(&f, b"KeyScheme=2\n\0").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(ask(false), want, "loaded {loaded} polled {polled}: the refused file changes nothing");
+            ch.close();
+            h.join().unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_a_write_leaves_is_in_use_for_the_next() {
+        use std::sync::mpsc;
+
+        let d = tmp_dir("own-write");
+        let f = d.join("settings.conf");
+        let ch: WriteChannel<bool, ()> = WriteChannel::new();
+        let (ch_w, f_w) = (ch.clone(), f.clone());
+        let (given_tx, given_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            watch_with_writes_inner(
+                &f_w,
+                None,
+                Duration::from_secs(60),
+                &ch_w,
+                &mut |_: bool, in_use: &str| {
+                    given_tx.send(in_use.to_owned()).unwrap();
+                    std::fs::write(&f_w, "SimplifiedOutput=1\n")
+                },
+                &mut |_, _| {},
+                &mut |()| done_tx.send(()).unwrap(),
+            );
+        });
+        for want in ["", "SimplifiedOutput=1\n"] {
+            ch.enqueue((true, ()));
+            assert_eq!(given_rx.recv_timeout(Duration::from_secs(5)).unwrap(), want);
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::fs::write(&f, b"\xFF").unwrap();
+        }
+        ch.close();
+        h.join().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn write_readback_detects_concurrent_external_edit_via_two_poll_debounce() {
         use std::sync::mpsc;
 
@@ -466,7 +567,7 @@ mod tests {
                 None,
                 Duration::from_millis(40),
                 &ch_w,
-                &mut |val: bool| -> Result<(), ()> {
+                &mut |val: bool, _: &str| -> Result<(), ()> {
                     let tmp = f_w.with_extension("tmp");
                     std::fs::write(&tmp, format!("SimplifiedOutput={}\n", u32::from(val))).map_err(|_| ())?;
                     std::fs::rename(&tmp, &f_w).map_err(|_| ())
@@ -524,7 +625,7 @@ mod tests {
                 None,
                 Duration::from_secs(60),
                 &ch_w,
-                &mut |_val: bool| -> Result<(), ()> { Err(()) },
+                &mut |_val: bool, _: &str| -> Result<(), ()> { Err(()) },
                 &mut |s, _| applied_w.lock().unwrap().push(s.key_scheme),
                 &mut |meta| {
                     let _ = notified_tx.send(meta);
@@ -566,7 +667,7 @@ mod tests {
                 initial,
                 Duration::from_millis(40),
                 &ch_w,
-                &mut |_val: bool| -> Result<(), ()> { Err(()) },
+                &mut |_val: bool, _: &str| -> Result<(), ()> { Err(()) },
                 &mut |s, _| {
                     applied_w.lock().unwrap().push(s.simplified_output);
                     if s.simplified_output {
@@ -622,7 +723,7 @@ mod tests {
                 None,
                 Duration::from_secs(60),
                 &ch_w,
-                &mut |val: bool| -> Result<(), ()> {
+                &mut |val: bool, _: &str| -> Result<(), ()> {
                     written_w.lock().unwrap().push(val);
                     if first {
                         first = false;
@@ -684,7 +785,7 @@ mod tests {
                 None,
                 Duration::from_secs(60),
                 &ch_w,
-                &mut |val: bool| -> Result<(), ()> {
+                &mut |val: bool, _: &str| -> Result<(), ()> {
                     attempt += 1;
                     written_w.lock().unwrap().push(val);
                     if attempt == 1 {
