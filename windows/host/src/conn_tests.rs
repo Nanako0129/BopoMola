@@ -386,7 +386,8 @@ pub fn session(s: &Settings) -> Session {
     installed();
     quiet();
     settle();
-    diag::set_enabled(true);
+    // Empty: the export stops at `DIAG_MAX_UTF16`, so a long log of earlier tests would hide the line a test looks for.
+    diag::init(true);
     engine::apply_settings_in_place(s);
     core_watch::learning();
     Session(one)
