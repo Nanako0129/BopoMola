@@ -1,6 +1,7 @@
-//! A released DLL in front of the host, down to the text in the app: what `client.rs` and `tip.rs` of 1.2.1, 1.2.2, 1.3.0 and 1.3.1 make of each answer, and of
-//! none (WIN-PROTO-COMPAT §4.3, §6.1). The functions named below are the same in those four (1.2.0 has the source of 1.2.1); the key rules, the
-//! decoders and the degraded mode are the frozen ones of each version. Runs on every platform.
+//! A released DLL in front of the host, down to the text in the app: what `client.rs` and `tip.rs` of 1.2.1, 1.2.2, 1.3.0, 1.3.1 and 1.3.2 make of each answer,
+//! and of none (WIN-PROTO-COMPAT §4.3, §6.1). The functions named below are the same in those five (1.2.0 has the source of 1.2.1); the key rules, the
+//! decoders and the degraded mode are the frozen ones of each version. What 1.3.2 adds to them is for a candidate window without a composition, its symbol
+//! menu, which a DLL in front of a host of another build never has (`the_dll_of_1_3_2_drops_a_menu_it_was_sent`). Runs on every platform.
 use crate::compat_matrix::{Dll, Press, Release, State, RELEASES};
 use crate::compat_tests::{old_owned, ver_of};
 use crate::conn_tests::{plain, session, App, Got, Plan, Text, OLD};
@@ -331,7 +332,7 @@ fn another_app_in_between_costs_no_text() {
         let mut app = OldApp::new(r, Plan::default());
         app.keys(&YOU);
         check(app.comp == Some(w("你")), "a composition");
-        let mut new = App::new(WireVer::V19);
+        let mut new = App::new(WireVer::V20);
         check(new.keys("s u 3").preedit == w("你"), "a new app types");
         app.keys(&GOOD);
         check((app.text.clone(), app.comp.clone()) == (w("你"), Some(w("好"))), "both syllables are there");

@@ -3722,7 +3722,7 @@ mod tests {
         let l = UnixListener::bind(&sock).unwrap();
         let server = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let cfg = ClientConfig { ctrl_punct: true, shift_toggle: false, ..ClientConfig::default() };
+            let cfg = ClientConfig { ctrl_punct: true, ctrl_punct_mode: 1, shift_toggle: false, ..ClientConfig::default() };
             send_welcome_cfg(&mut s, proto::BUILD_HASH, cfg);
             let mut seen: Vec<(u32, u32, u32)> = Vec::new();
             while let Some(f) = read_sock_frame(&mut s) {

@@ -277,11 +277,11 @@ fn a_proto_5_hello_is_refused_with_reason_1() {
     }
 }
 
-/// The apps that kept the DLL of 1.2.x, 1.3.0 or 1.3.1 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
+/// The apps that kept the DLL of 1.2.x, 1.3.0, 1.3.1 or 1.3.2 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
 /// protocol; what they may not send closes the connection (WIN-PROTO-COMPAT). The rest of it is in `conn_tests`, on every platform.
 #[test]
 fn an_old_dll_types_over_the_pipe() {
-    use crate::frozen::{v12, v17, v18};
+    use crate::frozen::{v12, v17, v18, v19};
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     installed();
     quiet();
@@ -307,6 +307,7 @@ fn an_old_dll_types_over_the_pipe() {
     types!(v12, 12);
     types!(v17, 17);
     types!(v18, 18);
+    types!(v19, 19);
     quiet();
 }
 
@@ -645,6 +646,7 @@ fn window_keys_match_the_core() {
 /// docs/spec/windows-tip.md §3.6, WIN-W3, WIN-W7 §1.2 / §3.1: `may_eat(&cfg, composing, window, key)` against the real core across:
 /// 1) the W7 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (punct_layout ∈ {0, 1, 3}) × (half_punct_mask ∈ {0, 0x006099FF, 0x07FFFFFF})`, and
 /// 2) the W3 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (english ∈ {false, true}) × (abbreviation ∈ {false, true})`.
+/// The key-habit details have their own, on every platform: `engine::tests::the_key_habit_details_decide_what_a_dll_takes`.
 /// With an empty composition both ways: 0 misses and 0 false eats (explicitly verifying ETen S0 `5`/`6` -> `false`).
 /// With an unfinished syllable, a composition or a window open: 0 misses.
 #[test]
@@ -703,7 +705,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                     let core = Direct::with_settings(s);
                     let mut setter_out: *mut ShanjieOutput = ptr::null_mut();
                     // SAFETY: `core.0` is exclusively owned by this test loop; `setter_out` is freed at once.
-                    let setter_rc = unsafe { core_ffi::shanjie_engine_set_ctrl_punct(core.0, u32::from(s.ctrl_punct), &mut setter_out) };
+                    let setter_rc = unsafe { core_ffi::shanjie_engine_set_ctrl_punct(core.0, u32::from(s.ctrl_punct_choice()), &mut setter_out) };
                     if !setter_out.is_null() {
                         // SAFETY: output returned by `shanjie_engine_set_ctrl_punct`.
                         unsafe { core_ffi::shanjie_output_free(setter_out) };
@@ -711,7 +713,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                     check(setter_rc == 0, "shanjie_engine_set_ctrl_punct succeeds");
                     let mut sym_out: *mut ShanjieOutput = ptr::null_mut();
                     // SAFETY: `core.0` is exclusively owned by this test loop; `sym_out` is freed at once.
-                    let sym_rc = unsafe { core_ffi::shanjie_engine_set_symbol_menu(core.0, u32::from(s.symbol_menu), &mut sym_out) };
+                    let sym_rc = unsafe { core_ffi::shanjie_engine_set_symbol_menu(core.0, u32::from(s.symbol_menu_on()), &mut sym_out) };
                     if !sym_out.is_null() {
                         // SAFETY: output returned by `shanjie_engine_set_symbol_menu`.
                         unsafe { core_ffi::shanjie_output_free(sym_out) };
@@ -749,7 +751,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                             ("window", open_window_pinyin, true, true),
                         ],
                     };
-                    if s.symbol_menu && s.layout <= 1 {
+                    if s.symbol_menu_on() && s.layout <= 1 {
                         states.push(("symbol_menu", open_s0_symbol_menu, false, true));
                     }
                     let (mut combos, mut eaten, mut taken) = (0u32, 0u32, 0u32);
