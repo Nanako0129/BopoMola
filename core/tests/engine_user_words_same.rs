@@ -121,6 +121,7 @@ fn engine(way: Way, dir: &Path, file: File) -> Engine {
         e.load_lm(&r.join("data/lm/bigram.sjlm")).unwrap();
         e.load_tinylm(&r.join("data/lm/tinylm.sjtl")).unwrap();
         e.load_colloquial(&r.join("data/lm/colloquial.sjlm")).unwrap();
+        e.set_rerank(true).unwrap();
     }
     e.set_english(true).unwrap();
     e.set_learning(true);
@@ -208,6 +209,7 @@ impl Typist {
             }
         }
         if let Some(job) = self.e.take_rerank_job() {
+            writeln!(self.out, "job {:?}", job.candidates()).unwrap();
             if self.rng.below(4) != 0 {
                 if let Some(o) = self.e.apply_rerank(job.run()).unwrap() {
                     self.note("rerank", o);
@@ -377,7 +379,14 @@ fn typed(name: &str, way: Way, file: File, rows: &[(String, Vec<String>)], times
     for (n, (ctx, reading)) in rows.iter().cycle().take(rows.len() * times).enumerate() {
         t.row(n, ctx, reading);
     }
-    let r = t.finish(name);
+    let mut r = t.finish(name);
+    let file = fs::read_to_string(d.join(core::learn_store::FILE)).unwrap_or_default();
+    let mut lines: Vec<&str> = file.lines().collect();
+    lines.sort_unstable();
+    for l in lines {
+        writeln!(r.0, "file {l}").unwrap();
+    }
+    assert_eq!(r.0.contains("\njob "), !matches!(way, Way::NoModel | Way::FlypyNoModel), "{name}: whether anything is corrected");
     fs::remove_dir_all(&d).unwrap();
     r
 }
@@ -394,14 +403,21 @@ fn same(name: &str, a: &str, b: &str) {
 #[test]
 fn an_empty_file_changes_nothing() {
     let rows = rows();
-    for (name, way) in WAYS {
-        // The model's own rows are slow without optimization; the long run is `dump_outputs`.
-        let rows = &rows[..if cfg!(debug_assertions) { 3 } else { 20 }];
-        let (want, keys) = typed(name, way, File::NotOpened, rows, 1);
-        assert!(keys > 30, "{name}");
-        for file in [File::Missing, File::Empty] {
-            same(name, &want, &typed(name, way, file, rows, 1).0);
-        }
+    // The small model is slow, even more without optimization; the long run is `dump_outputs`.
+    let rows = &rows[..if cfg!(debug_assertions) { 3 } else { 8 }];
+    // Every engine has models of its own, so not all at once.
+    for some in WAYS.chunks(4) {
+        std::thread::scope(|s| {
+            for &(name, way) in some {
+                s.spawn(move || {
+                    let (want, keys) = typed(name, way, File::NotOpened, rows, 1);
+                    assert!(keys > 30, "{name}");
+                    for file in [File::Missing, File::Empty] {
+                        same(name, &want, &typed(name, way, file, rows, 1).0);
+                    }
+                });
+            }
+        });
     }
 }
 

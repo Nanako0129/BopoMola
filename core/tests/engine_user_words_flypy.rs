@@ -576,28 +576,113 @@ fn cached_decode_equals_a_fresh_one() {
     assert!(with_a_word > 80, "{with_a_word}");
 }
 
+// As in engine_user_words_decode.rs, where also a list that changes meanwhile is tested.
+
+fn correcting(d: &Path) -> Engine {
+    let mut e = real(d);
+    e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+    e.set_rerank(true).unwrap();
+    assert_eq!(e.user_words_open(d), None);
+    e
+}
+/// Whether `text` has `word` from its character `at` on.
+fn stands(text: &str, at: usize, word: &str) -> bool {
+    text.chars().skip(at).take(word.chars().count()).eq(word.chars())
+}
+
 #[test]
-fn the_reranker_leaves_a_text_with_a_user_word_alone() {
-    let engine = |d: &Path| {
-        let mut e = real(d);
-        e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
-        e.set_rerank(true).unwrap();
-        assert_eq!(e.user_words_open(d), None);
-        e
-    };
-    // One the lexicon lacks, one that is raised, and one the lexicon scores above them.
-    for (reading, word, score) in [(R, W, SCORE), (R, "月薪", SCORE), ("ㄐㄧㄣ ㄊㄧㄢ", "今天", -9.0)] {
-        let mut e = engine(&dir());
-        e.set_user_score(score);
-        let sentence = format!("{reading} ㄏㄣˇ ㄏㄠˇ");
-        shown(&mut e, "", &sentence);
-        assert_eq!(e.guard_skips(), 0, "premise: not kept out without the user's word");
+fn the_correction_keeps_the_words_of_the_user() {
+    let mut e = correcting(&dir());
+    // One the lexicon lacks, another one, and one it has below the score.
+    let (dream, company) = (("ㄇㄥˋ ㄧ", "夢依"), ("ㄍㄨㄥ ㄙ", "公司"));
+    for (reading, word) in [(R, W), dream, company] {
         e.user_word_add(reading, word).unwrap();
-        let o = shown(&mut e, "", &sentence);
-        assert!(o.preedit.contains(word), "{}", o.preedit);
-        assert!(e.guard_skips() > 0, "{word}");
-        assert!(e.take_rerank_job().is_none());
     }
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let (mut jobs, mut changed, mut words) = (0, 0, 0);
+    for (before, row) in rows.into_iter().filter_map(|r| Some((r.ctx, r.reading?))).filter(|r| r.1.iter().all(|s| !s.starts_with('_'))).take(40) {
+        let (n, row) = (row.len(), row.join(" "));
+        for (text, own) in [
+            (format!("{R} {row}"), vec![(0, W)]),
+            (format!("{row} {}", dream.0), vec![(n, dream.1)]),
+            (format!("{} {row} {R}", company.0), vec![(0, company.1), (n + 2, W)]),
+        ] {
+            let n_gram = shown(&mut e, &before, &text).preedit;
+            let own: Vec<_> = own.into_iter().filter(|&(i, w)| stands(&n_gram, i, w)).collect();
+            words += own.len();
+            let Some(job) = e.take_rerank_job() else { continue };
+            jobs += 1;
+            let candidates = job.candidates();
+            for text in candidates.iter().flatten() {
+                assert!(own.iter().all(|&(i, w)| stands(text, i, w)), "{text}");
+            }
+            let corrected = e.apply_rerank(job.run()).unwrap().map(|o| o.preedit);
+            if let Some(text) = &corrected {
+                changed += 1;
+                assert!(*text != n_gram && own.iter().all(|&(i, w)| stands(text, i, w)), "{n_gram} became {text}");
+            }
+            // The same when the row and the correction are computed on another thread.
+            e.set_pred_async(true);
+            shown(&mut e, &before, &text);
+            let there = e.take_rerank_job().unwrap();
+            assert!(there.candidates() == candidates, "{text}");
+            let result = std::thread::spawn(move || there.run()).join().unwrap();
+            assert!(e.apply_rerank(result).unwrap().map(|o| o.preedit) == corrected, "{text}");
+            e.set_pred_async(false);
+        }
+    }
+    assert!(jobs > 50 && changed > 5 && words > 150, "premise: {jobs}, {changed}, {words}");
+}
+
+#[test]
+fn the_correction_keeps_a_word_of_the_user_where_it_is() {
+    let mut e = correcting(&dir());
+    let (syl, word) = ("ㄒㄧㄣ", "欣新");
+    e.user_word_add(&format!("{syl} {syl}"), word).unwrap();
+    let text = shown(&mut e, "", &[syl; 3].join(" ")).preedit;
+    let at = if text.starts_with(word) { 0 } else { 1 };
+    assert!(text.contains(word), "{text}");
+    let texts = e.take_rerank_job().expect("a job").candidates().concat();
+    assert!(texts.len() > 1 && texts.iter().all(|t| stands(t, at, word)), "{texts:?}");
+    shown(&mut e, "", &[syl; 2].join(" "));
+    assert!(e.take_rerank_job().is_none());
+    assert_eq!((e.guard_skips(), e.fuzzy_skips()), (0, 0), "one candidate is left, it was not kept out");
+}
+
+#[test]
+fn a_taught_word_of_the_user_keeps_the_correction_out() {
+    for (word, other) in [(W, "月薪"), ("月薪", W)] {
+        let mut e = correcting(&dir());
+        e.user_word_add(R, "月薪").unwrap();
+        e.user_word_add(R, W).unwrap();
+        teach(&mut e, "今天", R, other);
+        teach(&mut e, "今天", R, word);
+        let sentence = format!("{R} ㄏㄣˇ ㄏㄠˇ");
+        assert!(shown(&mut e, "今天", &sentence).preedit.starts_with(word));
+        assert_eq!((e.guard_skips(), e.take_rerank_job().is_none()), (1, true), "{word}");
+        assert!(shown(&mut e, "我們", &sentence).preedit.starts_with(W));
+        assert_eq!(e.guard_skips(), 0, "{word}");
+    }
+}
+
+#[test]
+fn a_learned_first_character_does_not_take_a_word_of_the_user_apart() {
+    let d = dir();
+    fs::write(d.join(LEARNING), format!("{}\n^>ㄒㄧㄣ\tㄩㄝˋ\t粵\t9\t{DAY}\n^>ㄩㄝˋ\tㄨㄛˋ\t沃\t9\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    let mut e = correcting(&d);
+    let candidates = |e: &mut Engine, text: &str| {
+        shown(e, "", text);
+        e.take_rerank_job().expect("a job").candidates().concat()
+    };
+    let (inside, before) = (format!("{R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"), format!("ㄨㄛˇ {R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"));
+    let starts = |texts: &[String], c: char| texts.iter().any(|t| t.starts_with(c));
+    assert!(starts(&candidates(&mut e, &inside), '粵') && starts(&candidates(&mut e, &before), '沃'), "premise");
+    e.user_word_add(R, W).unwrap();
+    let texts = candidates(&mut e, &inside);
+    assert!(texts.iter().all(|t| stands(t, 0, W)), "{texts:?}");
+    assert_eq!((e.sinit_stats().stretches, e.sinit_stats().missing), (1, 1));
+    let texts = candidates(&mut e, &before);
+    assert!(texts.iter().all(|t| stands(t, 1, W)) && starts(&texts, '沃'), "{texts:?}");
 }
 
 // ---- hidden, removed, cleared ----

@@ -11,7 +11,7 @@ use crate::predict::{
     unit_of_syllable, DigitWords, Mode, Unit,
 };
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM, FUZZY_SOUND};
-use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
+use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool_among, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
@@ -25,7 +25,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{user_words_of, Forgotten, Known, Lessons};
+use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Forgotten, Known, Lessons};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -80,7 +80,7 @@ fn text_of(path: &[DecodedWord]) -> String {
     path.iter().map(|w| w.0.as_str()).collect()
 }
 
-/// docs/spec/learning.md §7.3: makes sure the pool (`rerank_pool`'s indices into the unlifted n-best `best`, two paths at least) holds the best path that
+/// docs/spec/learning.md §7.3: makes sure the pool (`rerank_pool_among`'s indices into the unlifted n-best `best`, two paths at least) holds the best path that
 /// starts with a learned sentence-start character and has no fuzzy word, found in `lifted`, the n-best of the decode that lifts the learned
 /// characters (the lift only finds it; the path comes into `best` unlifted, with the score and the lps of the unlifted decode, `sinit_unlift`).
 /// A path outside the pool takes the place of the pool's last path, never of the first: the pool has two paths at least, so its last one is not
@@ -8149,12 +8149,13 @@ impl Engine {
                     .map_err(|_| EngineError::Internal)?
                 };
                 let eligible = jobs && best.len() >= 2;
+                let own = if eligible && user.is_some() { self.own_words(placed_of(&best[0].1), &self.syls[start..stop]) } else { Vec::new() };
                 // docs/spec/decoder.md §6.5: the pool is the first TOPK paths with no fuzzy word; none when the n-gram first has one.
-                let pool = if eligible { rerank_pool(&best, TOPK) } else { None };
+                let pool = if eligible { rerank_pool_among(&best, TOPK, |i| keeps(&own, || placed_of(&best[i].1))) } else { None };
                 self.fuzzy_skips += usize::from(eligible && pool.is_none());
                 // A pool of fewer than 2 paths has nothing to choose among: no job, and not the guard's doing, so it is not counted.
                 let pool = pool.filter(|p| p.len() >= 2);
-                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3);
+                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3, today);
                 self.guard_skips += usize::from(guarded);
                 let pool = pool.filter(|_| !guarded);
                 // docs/spec/learning.md §7.3 and §7.4: the learned sentence-start characters of the stretch, and the pool with a learned path in it.
@@ -8163,11 +8164,12 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode_segment_fuzzy(
+                    let mut lifted = decode_segment_fuzzy(
                         &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
                         crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
                     )
                     .map_err(|_| EngineError::Internal)?;
+                    lifted.retain(|p| keeps(&own, || placed_of(&p.1)));
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
@@ -8308,7 +8310,9 @@ impl Engine {
     /// from the lifted decode and the learning term in the fused score. The records of the other rules boost as ever and keep the guard.
     /// A word read through the sandhi source (docs/spec/decoder.md §6.6; `t3` is the composition's position table) is compared under the lexicon reading it was
     /// found under, so it is boosted only when learning lifted it there.
-    fn boosted(&self, st: &LmState, from: usize, words: &[DecodedWord], t3: &[crate::tone3::Pos]) -> bool {
+    /// A word of the user scores above that row anyway. It is boosted when a pick in this context lifted it above that as well; otherwise the
+    /// stretch is reranked, among the paths that keep the word (`keeps`).
+    fn boosted(&self, st: &LmState, from: usize, words: &[DecodedWord], t3: &[crate::tone3::Pos], today: i64) -> bool {
         if (!self.learning_read || self.learner.is_empty()) && self.read_user().is_none() {
             return false;
         }
@@ -8332,13 +8336,10 @@ impl Engine {
             // `rerank_pool`.)
             // A word the capped lexicon lacks under its reading is a learned new word (docs/spec/learning.md §8.4): taught, so boosted.
             let sandhi = |s: &[String]| self.lex.tone3_reading(s, t3.get(at - n..at).unwrap_or(&[]), w.as_str());
-            // A word of the user as well, also one the lexicon scores high enough by itself.
-            span.is_none_or(|s| {
-                if self.is_user_word(s, w.as_str()) {
-                    return true;
-                }
-                let s = sandhi(s).unwrap_or_else(|| s.to_vec());
-                !s.iter().any(|x| !self.lex.has_syllable(x)) && st.capped.best_lp_with(&s, w.as_str(), self.tone3).is_none_or(|best| lp > best)
+            span.is_none_or(|typed| {
+                let s = sandhi(typed).unwrap_or_else(|| typed.to_vec());
+                !s.iter().any(|x| !self.lex.has_syllable(x))
+                    && self.untaught_lp(typed, w.as_str(), st.capped.best_lp_with(&s, w.as_str(), self.tone3), today).is_none_or(|best| lp > best)
             })
         })
     }
@@ -10416,7 +10417,8 @@ impl Engine {
                     if self.jobs_on() && decoded_n >= 2 && best.len() >= 2 {
                         if let Some(model) = &self.tinylm {
                             let scored = toneless_to_scored(&best);
-                            let pool = rerank_pool(&scored, TOPK);
+                            let own = if user.is_some() { self.own_words(placed_of_toneless(&best[0].1), &[]) } else { Vec::new() };
+                            let pool = rerank_pool_among(&scored, TOPK, |i| keeps(&own, || placed_of_toneless(&best[i].1)));
                             self.fuzzy_skips += usize::from(pool.is_none());
                             let pool = pool.filter(|p| p.len() >= 2);
                             let guarded = pool.is_some()
@@ -10424,7 +10426,7 @@ impl Engine {
                                 && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
                                     !*mixed
                                         && !r_span.iter().any(|s| !self.lex.has_syllable(s))
-                                        && (st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b) || self.is_user_word(r_span, w))
+                                        && self.untaught_lp(r_span, w, st.capped.best_lp_with(r_span, w, colloq), today).is_none_or(|b| *lp > b)
                                 });
                             self.guard_skips += usize::from(guarded);
                             if let Some(mut pool) = pool.filter(|_| !guarded) {
@@ -10433,7 +10435,7 @@ impl Engine {
                                     self.sinit.stretches += 1;
                                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
                                     let lifted_mixed = (!winning_mixed.is_empty()).then_some((winning_mixed.as_slice(), self.mixed_bonus));
-                                    let lifted = decode_segment_toneless(
+                                    let mut lifted = decode_segment_toneless(
                                         &st.capped,
                                         &segs[..decoded_n],
                                         &st.lm,
@@ -10450,6 +10452,7 @@ impl Engine {
                                         lifted_mixed,
                                     )
                                     .map_err(|_| EngineError::Internal)?;
+                                    lifted.retain(|p| keeps(&own, || placed_of_toneless(&p.1)));
                                     match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
                                         Swap::Missing => self.sinit.missing += 1,
                                         Swap::In => self.sinit.swaps += 1,

@@ -87,6 +87,37 @@ pub(super) fn user_words_of(user: &Option<UserStore>, read: bool, score: f64) ->
     user.as_ref().map(UserStore::words).filter(|w| read && !w.is_empty()).map(|words| User { words, score })
 }
 
+/// A word on a path and where it stands: its first syllable, the word, and its reading where the keys leave that open (Double Pinyin; else none).
+pub(super) type Placed<'a> = (usize, &'a str, &'a [String]);
+
+fn placed<'a>(words: impl Iterator<Item = (&'a str, usize, &'a [String])>) -> Vec<Placed<'a>> {
+    let mut next = 0;
+    words
+        .map(|(word, syllables, reading)| {
+            let from = next;
+            next += syllables;
+            (from, word, reading)
+        })
+        .collect()
+}
+
+pub(super) fn placed_of<'a>(path: &'a [DecodedWord]) -> Vec<Placed<'a>> {
+    placed(path.iter().map(|w| (w.0.as_str(), w.3, &[][..])))
+}
+
+pub(super) fn placed_of_toneless<'a>(path: &'a [crate::lm::DecodedTonelessWord<'_>]) -> Vec<Placed<'a>> {
+    placed(path.iter().map(|(w, reading)| (w.0.as_str(), w.3, &reading[..])))
+}
+
+/// docs/spec/semantic-rerank.md §3.1: whether a path has every one of `own`, the words of the user on the first path, at the same place. The
+/// correction chooses only among such paths, so it changes what stands beside a word of the user and never the word.
+pub(super) fn keeps<'a>(own: &[Placed<'a>], path: impl FnOnce() -> Vec<Placed<'a>>) -> bool {
+    own.is_empty() || {
+        let path = path();
+        own.iter().all(|w| path.contains(w))
+    }
+}
+
 /// What one composition teaches. The learner is changed here and nowhere else when a composition ends (`learn_commit`, `learn_flypy_commit`,
 /// `pinyin_learn_commit`), so that what waits to be learned, in whatever form, cannot bring back a word that was removed meanwhile.
 pub(super) struct Lessons<'a> {
@@ -168,6 +199,20 @@ impl Engine {
     /// What a word of the user scores as (`User::score_of`).
     pub(super) fn user_lp(&self, reading: &[String], word: &str, today: i64) -> Option<f64> {
         self.read_user().filter(|u| u.words.is_used(reading, word)).map(|u| u.score_of(&self.learner, reading, word, today))
+    }
+
+    /// Those of `path` that are words of the user. `typed`: the syllables of the path, for one that has no readings.
+    pub(super) fn own_words<'a>(&self, mut path: Vec<Placed<'a>>, typed: &[String]) -> Vec<Placed<'a>> {
+        path.retain(|&(from, word, reading)| {
+            let typed = typed.get(from..from + word.chars().count());
+            Some(reading).filter(|r| !r.is_empty()).or(typed).is_some_and(|r| self.is_user_word(r, word))
+        });
+        path
+    }
+
+    /// What a word scores where nothing was taught: `row`, its score in the lexicon, or as a word of the user when that is more.
+    pub(super) fn untaught_lp(&self, reading: &[String], word: &str, row: Option<f64>, today: i64) -> Option<f64> {
+        self.user_lp(reading, word, today).into_iter().chain(row).reduce(f64::max)
     }
 
     /// Evaluation hook: another `user_words::SCORE`.
@@ -302,6 +347,26 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_keeps_a_word_only_where_and_as_it_is_read() {
+        let (a, b) = (["ㄩㄝˋ".to_string(), "ㄒㄧㄣ".to_string()], ["ㄩㄝˋ".to_string(), "ㄒㄧㄣˋ".to_string()]);
+        let path = |ws: &[(&'static str, usize, &'static str)]| -> Vec<Placed<'_>> {
+            placed(ws.iter().map(|&(w, n, r)| (w, n, match r { "a" => &a[..], "b" => &b[..], _ => &[][..] })))
+        };
+        let own = [(0, "閱心", &a[..]), (3, "閱心", &a[..])];
+        assert!(keeps(&own, || path(&[("閱心", 2, "a"), ("我", 1, ""), ("閱心", 2, "a")])));
+        for other in [
+            &[("閱心", 2, "a"), ("我", 1, ""), ("月薪", 2, "a")][..],
+            &[("月薪", 2, "a"), ("我", 1, ""), ("閱心", 2, "a")],
+            &[("我", 1, ""), ("閱心", 2, "a"), ("閱心", 2, "a")],
+            &[("閱心", 2, "a"), ("我", 1, ""), ("閱心", 2, "b")],
+            &[("閱", 1, ""), ("心", 1, ""), ("我", 1, ""), ("閱心", 2, "a")],
+        ] {
+            assert!(!keeps(&own, || path(other)), "{other:?}");
+        }
+        assert!(keeps(&[], || panic!("nothing to look for")));
+    }
 
     /// Every way to learn, for the word, a longer one with it, and one of the lexicon and of the user's list that hold it.
     #[test]
