@@ -28,7 +28,8 @@
 #                    a release or an update test build (Info.plist ShanjieUpdateBuild: release, test, or local for
 #                    every other build), so a copy built here and installed never reads the production feed. Requires
 #                    the shipping BUNDLE_ID.
-#   SHANJIE_TIMING   1: the timing build (docs/spec/semantic-rerank.md §8.6), compiled with -DSHANJIE_TIMING. A measuring build only:
+#   SHANJIE_TIMING   1: the timing build (docs/spec/semantic-rerank.md §8.6), compiled with -DSHANJIE_TIMING; the only app build with the
+#                    prediction row's timing log (docs/spec/macos-shell.md §14.4). A measuring build only:
 #                    refused together with SHANJIE_RELEASE_BUILD. Unset, the swift build command is the same as without it.
 #
 # The folder name is the user-facing name; the executable (Contents/MacOS/shanjie), the bundle ID and
@@ -173,11 +174,30 @@ BIN_DIR="$(swift build -c release --package-path macos --force-resolved-versions
 BIN="$BIN_DIR/Shanjie"
 [ -x "$BIN" ] || fail "the Swift build produced no executable"
 [ -d "$BIN_DIR/Sparkle.framework" ] || fail "the Swift build left no Sparkle.framework beside the executable"
+# Whether an unsigned host may update is compiled into 善解更新 (docs/spec/install-and-update.md §4.3, DeveloperID.developmentMark). Look at
+# the executable, not at the flags given above: a release build with the mark would skip the signature check, and a mark missing from any
+# other build means the text changed and this check sees nothing.
+UPDATER_MARK='development build: update signatures are not enforced'
+if grep -qaF "$UPDATER_MARK" "$BIN_DIR/ShanjieUpdater"; then
+  [ "$UPDATE_BUILD" != release ] || fail "the release updater was compiled without SHANJIE_RELEASE_BUILD"
+else
+  [ "$UPDATE_BUILD" = release ] || fail "the updater lacks its development mark; the release check above it would see nothing"
+fi
 
 mkdir -p "$ROOT/$OUT_DIR"
 # Keeps Spotlight and LaunchServices from indexing local bundles, so the system never finds (or
 # launches) a build/ copy of the input method by its bundle ID.
 touch "$ROOT/$OUT_DIR/.metadata_never_index"
+
+# The prediction row's timing log writes when keys were typed (docs/spec/macos-shell.md §14.4): only the measuring build carries it. Look at the
+# executable, not at the flags given above. A measuring build without the text means the text changed and this check sees nothing.
+PRED_LOG_MARK='the prediction timing log file was refused'
+if grep -qaF "$PRED_LOG_MARK" "$BIN"; then
+  [ "${SHANJIE_TIMING:-}" = 1 ] || fail "the executable carries the prediction timing log without SHANJIE_TIMING=1"
+else
+  [ "${SHANJIE_TIMING:-}" != 1 ] || fail "the measuring build lacks the prediction timing log, or its error text changed"
+fi
+
 APP="$ROOT/$OUT_DIR/$NAME_ZH.app"
 # Both folder names, not only this ID's: a bundle left from a build with the other ID would otherwise sit next to this one
 # and be checked, wrapped by `make installer` or run by mistake.
@@ -385,6 +405,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SUFeedURL</key><string>$FEED_URL</string>
   <key>SUPublicEDKey</key><string>$ED_KEY</string>
   <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SUAllowsAutomaticUpdates</key><false/>
   <key>SUAllowsPackageUpdates</key><false/>

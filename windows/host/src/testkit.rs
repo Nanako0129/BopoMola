@@ -268,6 +268,26 @@ impl Direct {
         (rc, snap)
     }
 
+    /// The snapshot of `shanjie_engine_set_english`: its `commit` may hold text.
+    pub fn set_english(&self, on: bool) -> Snap {
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        // SAFETY: a live engine of this struct; `o` is a valid out pointer, freed by `snap_of`.
+        unsafe {
+            check(core_ffi::shanjie_engine_set_english(self.0, u32::from(on), &mut o) == 0, "set_english succeeds");
+            snap_of(o)
+        }
+    }
+
+    /// The snapshot of `shanjie_engine_set_abbreviation`: its `commit` may hold text.
+    pub fn set_abbreviation(&self, on: bool) -> Snap {
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        // SAFETY: as above.
+        unsafe {
+            check(core_ffi::shanjie_engine_set_abbreviation(self.0, u32::from(on), &mut o) == 0, "set_abbreviation succeeds");
+            snap_of(o)
+        }
+    }
+
     #[allow(dead_code)]
     pub fn set_pred_async(&self, on: bool) {
         // SAFETY: a live engine of this struct.

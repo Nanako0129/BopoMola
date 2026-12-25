@@ -454,6 +454,9 @@ jobs:
               C_ENT=$(codesign -d --entitlements - "$code" 2>/dev/null || true)
               [ -z "$C_ENT" ] || fail "$code carries entitlements"
             done
+            # The input method opens the updater only under this signing identifier (docs/spec/install-and-update.md §3.6).
+            grep -qx 'Identifier=com.nyanako.inputmethod.shanjie.updater' <<<"$(codesign -dv --verbose=2 "$H" 2>&1)" \
+              || fail "the updater's signing identifier is not com.nyanako.inputmethod.shanjie.updater: $H"
             grep -qx 'Identifier=com.nyanako.inputmethod.shanjie.enable' <<<"$(codesign -dv --verbose=2 "$E" 2>&1)" \
               || fail "the enable helper's signing identifier is not com.nyanako.inputmethod.shanjie.enable: $E"
             # 善解設定.app: the team, the runtime, its ID and exactly app-sandbox and inherit (scripts/check-entitlements.sh, check-app.sh).
@@ -495,6 +498,7 @@ jobs:
             key SUFeedURL string "$SPARKLE_FEED_URL"
             key SUPublicEDKey string "$SPARKLE_PUBLIC_KEY"
             key SURequireSignedFeed bool true
+            key SURequireFeedBundleIdentifier bool true
             key SUVerifyUpdateBeforeExtraction bool true
             key SUAllowsAutomaticUpdates bool false
             key SUAllowsPackageUpdates bool false
@@ -1563,10 +1567,22 @@ jobs:
           if [ "$MAIN" = "$NEW" ]; then echo "main already has this appcast"; exit 0; fi
           [ -n "$TAGGED" ] && [ "$MAIN" = "$TAGGED" ] \
             || { echo "error: main's appcast.xml changed after $GITHUB_REF_NAME was tagged; regenerate the feed on top of it" >&2; exit 1; }
-          ARGS=(-X PUT "repos/$GITHUB_REPOSITORY/contents/appcast.xml" -f branch=main
-                -f message="chore(release): appcast for $GITHUB_REF_NAME" -f content="$(base64 < "$F" | tr -d '\n')")
-          [ "$MAIN" = absent ] || ARGS+=(-f sha="$MAIN")
-          gh api "${ARGS[@]}" > /dev/null
+          # Pass the JSON body on stdin (`--input -`) rather than `-f content="$(base64 ...)"`:
+          # appcast.xml crossed Linux's 128 KiB MAX_ARG_STRLEN single-argv limit at v1.3.2 (~138 KiB base64).
+          python3 - "$F" "chore(release): appcast for $GITHUB_REF_NAME" "$MAIN" <<'PY' \
+            | gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/appcast.xml" --input - > /dev/null
+          import base64, json, sys
+          path, message, main_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path, "rb") as fh:
+              payload = {
+                  "branch": "main",
+                  "message": message,
+                  "content": base64.b64encode(fh.read()).decode("ascii"),
+              }
+          if main_sha != "absent":
+              payload["sha"] = main_sha
+          json.dump(payload, sys.stdout)
+          PY
           echo "appcast.xml for $GITHUB_REF_NAME is on main"
 
       # After the release and the appcast (WIN-UPDFEED §1.4): windows-update.txt, the only path written, through the
@@ -1614,10 +1630,21 @@ jobs:
               exit 0
             fi
           fi
-          ARGS=(-X PUT "repos/$GITHUB_REPOSITORY/contents/windows-update.txt" -f branch=main
-                -f message="chore(release): windows-update.txt for $GITHUB_REF_NAME" -f content="$(base64 < "$F" | tr -d '\n')")
-          [ "$MAIN" = absent ] || ARGS+=(-f sha="$MAIN")
-          gh api "${ARGS[@]}" > /dev/null
+          # Pass the JSON body on stdin (`--input -`) matching `Publish the appcast to main`.
+          python3 - "$F" "chore(release): windows-update.txt for $GITHUB_REF_NAME" "$MAIN" <<'PY' \
+            | gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/windows-update.txt" --input - > /dev/null
+          import base64, json, sys
+          path, message, main_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path, "rb") as fh:
+              payload = {
+                  "branch": "main",
+                  "message": message,
+                  "content": base64.b64encode(fh.read()).decode("ascii"),
+              }
+          if main_sha != "absent":
+              payload["sha"] = main_sha
+          json.dump(payload, sys.stdout)
+          PY
           echo "windows-update.txt for $GITHUB_REF_NAME is on main"
 
       # No secret in scope while repository scripts run. The hash is the first field of the
@@ -1806,11 +1833,12 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Setup pinned Temurin JDK 21.0.7
+      - name: Setup pinned Microsoft JDK 21.0.7
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       - name: Build and verify jsign.jar
         id: build
@@ -2315,11 +2343,12 @@ jobs:
           }
           "product-name=$wxsProduct" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: "Step P0d: Setup pinned Temurin JDK 21.0.7"
+      - name: "Step P0d: Setup pinned Microsoft JDK 21.0.7"
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       - name: "Step P0e: Setup pinned Rust 1.99.1"
         uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master

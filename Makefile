@@ -104,8 +104,14 @@ test-python:
 	python3 -B scripts/paper_html.py --self-test > /dev/null
 	# WIN-CODESIGN-1: offline security regression checks for the Windows code-signing release pipeline.
 	python3 -m unittest tools/test_sign_windows_workflow.py
+	# docs/spec/release-and-ci.md §6: no workflow step puts the content of a file on a command line; the publish steps run with a large file.
+	python3 -m unittest tools/test_check_workflow_argv.py
+	# docs/spec/release-and-ci.md §6: the version, the memory figures and the platforms are the same wherever the documentation repeats them.
+	python3 -m unittest tools/test_check_doc_facts.py
 	# LINUX-C9b: offline security regression checks for the Linux GPG-signed APT/DNF repo & GitHub Release pipeline.
 	python3 -m unittest tools/test_linux_release_workflow.py
+	# docs/spec/release-and-ci.md: offline regression checks for ci.yml trusted macOS runner routing.
+	python3 -m unittest tools/test_ci_workflow.py
 	# The tw-conv guard (docs/spec/models.md §9.10, §9.8), last so the other suites report first.
 	python3 -W ignore -m unittest tools/test_tw_conv_guard.py
 
@@ -117,12 +123,13 @@ test-swift: rust
 	@$(call rebuild_if_header_stale,Debug)
 	swift test --package-path macos --force-resolved-versions
 
-# The timing build's tests (docs/spec/semantic-rerank.md §8.6): the same suite with the SHANJIE_TIMING blocks compiled in, so it runs more tests.
+# The same suite once more with the SHANJIE_TIMING blocks compiled in (docs/spec/semantic-rerank.md §8.6), so it runs more tests, and with
+# SHANJIE_RELEASE_BUILD, so the updater signature rule that ships is the one tested (docs/spec/install-and-update.md §4.3).
 test-swift-timing: rust
 	cargo build --release --locked -p cli --bin shanjie-eval
 	@$(call relink_if_stale,Debug)
 	@$(call rebuild_if_header_stale,Debug)
-	swift test --package-path macos --force-resolved-versions -Xswiftc -DSHANJIE_TIMING
+	swift test --package-path macos --force-resolved-versions -Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD
 
 # build/$(DEV_APP_NAME) with the development bundle ID by default; build/$(APP_NAME) with
 # `make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` (scripts/build-app.sh reads BUNDLE_ID and OUT_DIR from the

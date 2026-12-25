@@ -188,6 +188,20 @@ fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
     check(!engine::chewing_lists(&clamped_pinyin_3), "out-of-range layout clamps to 3 (Pinyin) and never uses Chewing lists");
 }
 
+/// A snapshot has no `commit`: while text a settings call sent waits for an answer that can carry it, none is given.
+#[test]
+fn no_snapshot_is_given_while_text_is_held() {
+    let s = session();
+    let a = owner(7);
+    type_sentence(a);
+    finished(a);
+    probe::hold_text("前");
+    check(engine::poll(a, 0) == not_yours(), "the finished job is not shown yet");
+    let o = type_keys(a, "s");
+    check(o.commit == "前".encode_utf16().collect::<Vec<_>>(), "the next key carries the text");
+    s.end(&[a]);
+}
+
 #[test]
 fn a_snapshot_not_yet_confirmed_goes_when_the_owner_types_on() {
     let s = session();
@@ -487,6 +501,103 @@ fn a_finished_job_nobody_asked_for_is_freed_once_on_every_way_out() {
         check(s.takes() == s.frees(), "rerank_free count == rerank_take count");
     }
     s.end(&[]);
+}
+
+/// What the finished-job sink was told: the kind, the owner, and whether that owner's result could be found then.
+static TOLD: std::sync::Mutex<Vec<(engine::JobKind, Owner, bool)>> = std::sync::Mutex::new(Vec::new());
+/// The sink stays set for the life of the process; outside its test it does nothing.
+static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn told() -> Vec<(engine::JobKind, Owner, bool)> {
+    TOLD.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// LINUX-WAKE-1: the sink hears of each finished job that is kept, once, with its kind and owner, after the locks are released, and never
+/// of a job replaced while it ran. The sink looks for the result from another thread: were the job's lock still held, that look would not
+/// come back in time and count as "not there", instead of hanging this process.
+#[test]
+fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
+    use engine::JobKind::{Pred, Rerank};
+    struct StopListening;
+    impl Drop for StopListening {
+        fn drop(&mut self) {
+            LISTENING.store(false, Ordering::SeqCst);
+        }
+    }
+    let s = session();
+    let restore = RestoreBaseline;
+    let mut cfg = Settings::default();
+    cfg.key_scheme = 0;
+    cfg.rerank = true;
+    cfg.prediction = true;
+    engine::apply_settings_in_place(&cfg);
+    LISTENING.store(true, Ordering::SeqCst);
+    let listening = StopListening;
+    engine::set_job_done_sink(|kind, me| {
+        if !LISTENING.load(Ordering::SeqCst) {
+            return;
+        }
+        let there = elsewhere(move || match kind {
+            Rerank => probe::has_done(me),
+            Pred => probe::pred_has_done(me),
+        })
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or(false);
+        TOLD.lock().unwrap_or_else(PoisonError::into_inner).push((kind, me, there));
+    });
+    let start = || {
+        idle();
+        pred_idle();
+        TOLD.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    };
+    let is = |got: &[(engine::JobKind, Owner, bool)], kind, me: Owner| got.iter().filter(|(k, o, there)| *k == kind && *o == me && *there).count();
+
+    // A prediction alone.
+    let a = owner(301);
+    start();
+    check(type_keys(a, "s").pred_pending, "one key leaves a prediction job");
+    wait_for("the sink hears of the prediction", || !told().is_empty());
+    pred_idle();
+    check(told().len() == 1 && is(&told(), Pred, a) == 1, "one prediction, its owner, its result there");
+    engine::release(a);
+
+    // The last key of the sentence leaves both jobs; the jobs of the earlier keys are held at the gates and replaced there.
+    let b = owner(302);
+    start();
+    {
+        let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        check(type_sentence(b).pending, "the sentence leaves a rerank job");
+        check(told().is_empty(), "nothing finished while the gates are shut");
+    }
+    wait_for("both results of the sentence", || probe::has_done(b) && probe::pred_has_done(b));
+    idle();
+    pred_idle();
+    wait_for("the sink hears of both", || told().len() >= 2);
+    let got = told();
+    check(got.len() == 2 && is(&got, Rerank, b) == 1 && is(&got, Pred, b) == 1, "each kind once, for its owner; not for the replaced jobs");
+    engine::release(b);
+
+    // Jobs whose owner left while they ran.
+    let c = owner(303);
+    start();
+    {
+        let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        type_sentence(c);
+        wait_for("both jobs are running", || probe::RUNNING.load(Ordering::SeqCst) > 0 && probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+        engine::release(c);
+    }
+    idle();
+    pred_idle();
+    // The next kept job is heard after them, so by then theirs would have been.
+    type_sentence(b);
+    wait_for("the next sentence is heard", || is(&told(), Rerank, b) >= 1);
+    check(told().iter().all(|(_, o, _)| *o == b), "nothing for the owner that left");
+    engine::release(b);
+    // Before `s` lets the next test in.
+    drop((listening, restore));
+    s.end(&[a, b, c]);
 }
 
 /// The warm-up (docs/spec/windows-tip.md §5.2) on an engine with the rerank on: the job its keys leave is taken and freed, never run, and nothing is left behind.
@@ -2842,8 +2953,9 @@ fn key_habit_details_hot_reload_and_rebuild() {
     let gen0 = engine::apply_settings_in_place(&base);
     let eng_gen0 = probe::eng_gen();
     check(all(350) == follow, "key scheme 1 by default");
-    let set = Settings { shift_punct: 1, ctrl_punct_mode: Some(2), backtick_key: Some(1), shift_letter: 2, ..base.clone() };
-    let changed = [seen(true, "，", false), seen(false, "", false), seen(true, "·[", false), seen(true, "·", false), seen(true, "你Au", false)];
+    let set = Settings { shift_punct: 1, backtick_key: Some(1), shift_letter: 2, ..base.clone() };
+    let no_ctrl = Settings { ctrl_punct_mode: Some(2), ..base.clone() };
+    let changed = [seen(true, "，", false), seen(true, "，", false), seen(true, "·[", false), seen(true, "·", false), seen(true, "你Au", false)];
     for (one, what) in [
         (Settings { shift_punct: 1, ..base.clone() }, "ShiftPunct"),
         (Settings { ctrl_punct_mode: Some(2), ..base.clone() }, "CtrlPunctMode"),
@@ -2854,6 +2966,13 @@ fn key_habit_details_hot_reload_and_rebuild() {
     }
     check(engine::apply_settings_in_place(&set) > gen0 && probe::eng_gen() == eng_gen0, "no rebuild");
     check(all(351) == changed, "each detail holds"); // `[` behind `·` is key scheme 1's half-width bracket
+    engine::apply_settings_in_place(&no_ctrl);
+    check(probe_keys(358, "C+,") == seen(false, "", false) && probe::eng_gen() == eng_gen0, "the Ctrl keys off");
+    // Without them the backtick stays the leader whatever is stored, or the marks would have no key.
+    for (id, backtick) in [(359, 1), (360, 3)] {
+        engine::apply_settings_in_place(&Settings { backtick_key: Some(backtick), ..no_ctrl.clone() });
+        check(probe_keys(id, "` [") == seen(true, "［", false), "the leader stays");
+    }
     engine::apply_settings_in_place(&Settings { backtick_key: Some(3), ..set.clone() });
     check(probe_keys(352, "`") == seen(true, "", true), "the symbol menu by BacktickKey 3");
     engine::apply_settings_in_place(&Settings { symbol_menu: true, backtick_key: Some(2), ..set.clone() });
@@ -2866,6 +2985,8 @@ fn key_habit_details_hot_reload_and_rebuild() {
     let shared = unsafe { engine::share(src.0) }.need("shared parts");
     engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &set).need("rebuild"), &set);
     check(all(355) == changed, "a rebuilt engine has them");
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &no_ctrl).need("rebuild"), &no_ctrl);
+    check(probe_keys(361, "C+,") == seen(false, "", false), "and the Ctrl keys off");
     // Parked behind a composition, then changed: the promoted engine has the change.
     let me = owner(356);
     let _ = type_keys(me, "s u 3");

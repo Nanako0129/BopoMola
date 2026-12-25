@@ -119,13 +119,13 @@ pub(super) struct DigitEnv {
     pub profile: Profile,
     /// `Some((rho, rho_sym, rho_run))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
     pub reorder: Option<(f64, f64, f64)>,
-    /// False: the plain-context `lp_z` walks the whole successor row (test hook `Engine::set_digits_reuse`).
+    /// False: the plain-context `lp_z` walks the whole successor row, at the sentence start too (test hook `Engine::set_digits_reuse`).
     pub reuse_on: bool,
 }
 
 impl DigitEnv {
     pub fn scorer(&self) -> Scorer<'_> {
-        Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, cfg: self.st.lm.scoring(self.profile) }
+        Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, starts: self.reuse_on.then(|| self.st.capped.start_totals(&self.st.lm)), cfg: self.st.lm.scoring(self.profile) }
     }
 
     /// `r` as `decide` takes it: emptied when it was built under another model, lexicon or profile than this scoring call's.
@@ -193,16 +193,17 @@ impl Engine {
         self.d_emitted
     }
 
-    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row).
+    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row, at the sentence start too).
     #[doc(hidden)]
     pub fn set_digits_reuse(&mut self, on: bool) {
         self.digit_reuse = on;
     }
 
-    /// Test hook: how many scoring calls of the open run walked the kept list, and the longest list it kept; `None` without a run.
+    /// Test hook: how many scoring calls of the open run walked the kept list, the longest list it kept, how many calls read the sentence start's
+    /// totals, and how many read its sum in the digit context; `None` without a run.
     #[doc(hidden)]
-    pub fn digits_reuse_stats(&self) -> Option<(u32, usize)> {
-        self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept))
+    pub fn digits_reuse_stats(&self) -> Option<(u32, usize, u32, u32)> {
+        self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept, self.d_reuse.starts, self.d_reuse.start_digits))
     }
 
     /// Golden-test hook: record (and take) the scoring calls.
@@ -293,6 +294,8 @@ impl Engine {
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
             return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0 + 1, c.get().1)));
         let idx = st.capped.predict_index(&st.lm);
         crate::lap!("digit_idx");
         let legal = st.capped.legal(&st.lm);
@@ -301,6 +304,8 @@ impl Engine {
         crate::lap!("digit_words");
         let sums = DigitSums::build(&table, idx, &words);
         crate::lap!("digit_sums");
+        st.capped.start_totals(&st.lm);
+        crate::lap!("digit_starts");
         let cache = Arc::new(DigitCache { key, legal, words, sums });
         self.digit_cache = Some(cache.clone());
         Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })

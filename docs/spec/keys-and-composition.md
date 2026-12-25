@@ -347,7 +347,7 @@
 - **`set_backtick_key`**：符號選單（§4.1.2）開著時它優先。2 時的前導和習慣 1 的規則 2b 是同一段程式，後續 42 鍵、Esc、Backspace、Enter 都相同；習慣 0、2 的候選窗開著時按 `` ` `` 吃掉、不動作。1 時習慣 1 的 `` ` `` 照習慣 0 插入 `·`，候選窗開著時仍吃掉。前導開著時改設定或改習慣，新的值沒有前導就關掉它。習慣 0、2 在前導開著時按 `Ctrl+\` 吃掉、不插入「、」，前導留著（習慣 1 本來就直通）。全形狀態不影響這一項。習慣 0 的 `Option+Backspace` 在前導開著時只關前導，不刪前面的字。
 - **`set_shift_letter`**：1 時習慣 0、2 照規則 2n（不管中英混打開或關）；候選窗開著就先關窗再插入。2 時習慣 1 照 `docs/spec/english-mixed.md` §4.1 開英文段；開不了英文段的時候（倚天、中英混打關著、可省略韻母開著）等於 0。`Caps Lock+Shift+字母`、全形狀態的 Shift＋字母，以及組字區空著時的 Shift＋字母都不變。
 - **數字串開著、而且只顯示未完成注音時**（`docs/spec/english-mixed.md` §7.5）：上面的鍵照它實際走的列決定怎麼收尾。走習慣 1 的列（前導、半形符號、插入字母）時照畫面收尾，那個注音是未完成音節；走習慣 0 的列時，那個鍵當數字。
-- **標點打不打得出來**：習慣 1 下，`Ctrl` 那一項與反引號前導至少留一個，19 個常用標點「，。、；：？！「」『』（）【】《》—…」就都打得到（含按 ↓ 換出來的，用 Windows 版的標點表）。兩個都關時，Shift 全形少「、」，Shift 也是半形時全部打不出來。這裡沒有算 Option 標點鍵（規則 1o，只有 macOS 送得進核心）與特殊符號表。核心照收設定，由殼的設定頁擋。
+- **標點打不打得出來**：習慣 1 下，`Ctrl` 那一項與反引號前導至少留一個，19 個常用標點「，。、；：？！「」『』（）【】《》—…」就都打得到（含按 ↓ 換出來的，用 Windows 版的標點表）。兩個都關時，Shift 全形少「、」，Shift 也是半形時全部打不出來。這裡沒有算 Option 標點鍵（規則 1o，只有 macOS 送得進核心）與特殊符號表。核心照收設定，由殼擋：設定頁不收這種選擇；從別處改了排列或按鍵習慣（語言列選單、fcitx5 的設定頁）而變成這樣時，反引號改為跟隨按鍵習慣，存的選擇不動，條件解除後照舊生效（`Settings::backtick_in_force`）。
 - **殼的設定值**（Windows 是 HKCU 的 DWORD，Linux 是 `settings.conf`；0 都是跟隨按鍵習慣）：
 
   | 設定值 | 範圍 | 送給核心 | 沒有這個值時 |
@@ -358,7 +358,7 @@
   | `ShiftLetter` | 0–2 | `set_shift_letter` | 0 |
 
   超出範圍的值當成沒有。`CtrlPunctMode`、`BacktickKey` 存在時只看它們，不看舊的 `CtrlPunct`、`SymbolMenu`；設定頁改這兩項時一起寫舊值，給舊版讀（`CtrlPunct` 是「開」才 1，`SymbolMenu` 是當時特殊符號表有沒有開）。解析在 `windows/proto/src/settings.rs`（`ctrl_punct_choice`、`backtick_choice`、`symbol_menu_on`、`backtick_key_code`），Linux 的差別在 `linux/settings-file/src/lib.rs`。
-- **設定頁**（`docs/spec/windows-tip.md` §7、`docs/spec/linux.md` §10.2）：四個下拉選單，第一項是「跟隨按鍵習慣」，下方說明寫出跟隨時是什麼，開不了英文段的三種情況也寫在 Shift＋字母那一項；另有「全部跟隨按鍵習慣」。習慣 1、標準與倚天排列下，會讓上一條的兩個入口都沒有的選擇不儲存，並說明至少要留一種；換按鍵習慣或排列後才變成這樣時，把 `BacktickKey` 改回 0 並說明。macOS 沒有按鍵習慣的設定（一律習慣 0），只有反引號一項（`docs/spec/macos-shell.md` §9.3）。
+- **設定頁**（`docs/spec/windows-tip.md` §7、`docs/spec/linux.md` §10.2）：四個下拉選單，第一項是「跟隨按鍵習慣」，下方說明寫出跟隨時是什麼，開不了英文段的三種情況也寫在 Shift＋字母那一項；另有「全部跟隨按鍵習慣」。習慣 1、標準與倚天排列下，會讓上一條的兩個入口都沒有的選擇不儲存，並說明至少要留一種；在設定頁換按鍵習慣或排列後是這樣時，把 `BacktickKey` 改回 0 並說明。從別處換的不改存的值，設定頁照樣顯示那個選擇，實際作用是跟隨（上一條）。macOS 沒有按鍵習慣的設定（一律習慣 0），只有反引號一項（`docs/spec/macos-shell.md` §9.3）。
 - 驗證：`core/tests/engine_key_habit.rs`（每一項、每種習慣與排列、六種狀態，期望值是另一種習慣對同一串鍵的輸出）；標點可達性是 `windows/host/src/engine.rs` 的 `everyday_marks_stay_reachable_with_the_ctrl_keys_or_the_leader`。
 
 ### 4.1.6 選字鍵（`set_selection_keys`，三種按鍵習慣共用）
@@ -776,6 +776,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
 - 自己一個視窗（不用候選窗的 `PanelWindow`，候選窗開著時兩個都看得到），外觀用候選窗的玻璃面板，只放一個字；高度、字級（16 pt）與左右留白（10 pt）取候選窗的值。
 - 位置：錨在客戶端游標的矩形，放在這一行的上方、左緣對齊游標（候選窗在下方，不重疊）。組字區有字時用標記文字的矩形，空時用客戶端的插入點矩形。客戶端給不出矩形時不顯示，不退到畫面角落或上一次的位置；狀態照樣切換（`testNoRectangleNoHintButTheStateSwitches`）。
 - 候選窗開著時單按 Shift：提示出現，候選窗照 §9.3 的第 1 步關掉。
+- 提示淡出之後，輸入選單第一行（學習暫停的那一行之後）看得到這個 App 目前是中文或英文（`docs/spec/macos-shell.md` §7）；選單列圖示不隨狀態改變。
 
 ### 9.5 偶爾卡在英文的兩個情況
 

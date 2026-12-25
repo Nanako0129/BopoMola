@@ -1068,4 +1068,302 @@ mod tests {
         assert_eq!(classify_win_shift_hotkey(Some("1"), None, Some("1")), "alt_shift");
         assert_eq!(classify_win_shift_hotkey(Some("2"), None, Some("2")), "ctrl_shift");
     }
+
+    use crate::test_rng::Rng;
+
+    /// The date `parse_acg_data_date_from_json` finds next to a member `pad` with the raw JSON `value`: whether the scanner takes the value.
+    fn takes(value: &str) -> bool {
+        let doc = format!(r#"{{"latest_source_revision":"2026-10-22T12:39:22Z","pad":{value}}}"#);
+        match parse_acg_data_date_from_json(&doc) {
+            Some(d) => {
+                assert_eq!(d, "2026-10-22");
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[test]
+    fn json_nesting_stops_at_32_levels() {
+        let nested = |n: usize, inner: &str| format!("{}{inner}{}", "[".repeat(n), "]".repeat(n));
+        assert!(takes(&nested(32, "")));
+        assert!(!takes(&nested(33, "")));
+        assert!(!takes(&nested(32, "1")), "a value in the 32nd array is on level 33");
+        // Never recurses with the input: no stack overflow on tens of thousands of levels.
+        assert!(!takes(&"[".repeat(60_000)));
+        assert!(!takes(&r#"{"a":"#.repeat(12_000)));
+    }
+
+    #[test]
+    fn json_strings_take_only_whole_escapes_and_surrogate_pairs() {
+        assert!(takes(r#""\uD83D\uDE00""#));
+        for bad in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#, r#""\uD800x""#, r#""\u12""#, "\"\u{1}\"", r#""\x""#, r#""\"#, r#""open"#] {
+            assert!(!takes(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn json_numbers_follow_the_grammar() {
+        for good in ["-0", "1e999", "0.5", "-12.5E+3"] {
+            assert!(takes(good), "{good}");
+        }
+        for bad in ["01", "-", "1.", "1e", "+1", "NaN", "Infinity", ".5", "1e+", "0x1", "tru", "True"] {
+            assert!(!takes(bad), "{bad}");
+        }
+    }
+
+    /// A character of several bytes anywhere in a timestamp of the right length is refused, never cut in half.
+    #[test]
+    fn a_timestamp_with_a_wide_character_is_refused() {
+        const GOOD: &str = "2026-10-22T12:39:22Z";
+        assert!(parse_iso8601_utc_date(GOOD).is_some());
+        for (c, len) in [("é", 2), ("中", 3), ("\u{1F600}", 4)] {
+            for at in 0..=GOOD.len() - len {
+                let s = format!("{}{c}{}", &GOOD[..at], &GOOD[at + len..]);
+                assert_eq!(s.len(), GOOD.len());
+                assert_eq!(parse_iso8601_utc_date(&s), None, "{len} bytes at {at}");
+            }
+        }
+    }
+
+    fn read_back(json: &str) -> Option<String> {
+        let mut scan = JsonScan::new(json);
+        let s = scan.parse_string_opt(true)?;
+        (scan.i == json.len()).then_some(s)
+    }
+
+    #[test]
+    fn escaped_strings_read_back_the_same() {
+        let c0: String = (0u8..0x20).map(char::from).collect();
+        for s in ["", "\u{7F}", "\"", "\\", "\u{2028}\u{2029}", "\u{10FFFF}", "\0\0", "a\u{1}\u{2}b", "\\u0041", &c0] {
+            let mut json = String::new();
+            crate::json::push_escaped_str(&mut json, s);
+            assert!(!json.bytes().any(|b| b < 0x20), "no raw control character");
+            assert_eq!(read_back(&json).as_deref(), Some(s));
+        }
+    }
+
+    #[test]
+    fn random_strings_read_back_the_same() {
+        let mut r = Rng::new(0xA458_FEA3_F493_3D7E);
+        const PIECES: [&str; 14] = ["a", "\"", "\\", "\0", "\n", "\r", "\t", "\u{8}", "\u{1F}", "é", "中", "\u{1F600}", "u0041", "\u{2028}"];
+        let mut chars = 0;
+        for i in 0..30_000 {
+            r.round = i;
+            let s: String = (0..r.below(30)).map(|_| *r.pick(&PIECES)).collect();
+            let mut json = String::new();
+            crate::json::push_escaped_str(&mut json, &s);
+            assert_eq!(read_back(&json), Some(s));
+            chars += json.len();
+        }
+        assert!(chars > 300_000, "{chars} bytes of JSON");
+    }
+
+    /// Whatever the file holds, what comes out is a date or nothing.
+    #[test]
+    fn a_random_manifest_gives_a_date_or_nothing() {
+        let mut r = Rng::new(0x0D95_748F_728E_B658);
+        const PIECES: [&str; 18] = ["{", "}", "[", "]", ",", ":", "\"", "\\", "\\u00", "\"a\"", "\"a\":", "1", "-0", "1e9", "null", "true", " ", "中"];
+        let good = br#"{"a":[1,{"b":"\u00e9 text that nobody reads and that may change without any harm to the rest"}],"latest_source_revision":"2026-10-22T12:39:22Z","z":null}"#;
+        let (mut dates, mut none) = (0, 0);
+        for i in 0..60_000 {
+            r.round = i;
+            let mut b = good.to_vec();
+            match r.below(4) {
+                0 => b = (0..r.below(80)).flat_map(|_| r.pick(&PIECES).bytes()).collect(),
+                1 => {
+                    let at = r.below(b.len());
+                    let piece = *r.pick(&PIECES);
+                    b.splice(at..at, piece.bytes());
+                }
+                2 => b.truncate(r.below(b.len() + 1)),
+                _ => {
+                    for _ in 0..1 + r.below(3) {
+                        let at = r.below(b.len());
+                        b[at] ^= 1 << r.below(8);
+                    }
+                }
+            }
+            match parse_acg_data_date_from_json(&String::from_utf8_lossy(&b)) {
+                Some(d) => {
+                    assert!(d.len() == 10 && d.is_ascii());
+                    dates += 1;
+                }
+                None => none += 1,
+            }
+        }
+        assert!(dates > 5_000 && none > 5_000, "{dates} dates, {none} without");
+    }
+
+    #[test]
+    fn normalized_line_ends_stay_as_they_are() {
+        let mut r = Rng::new(0x7182_1539_0B5A_CD42);
+        let mut changed = 0;
+        for i in 0..50_000 {
+            r.round = i;
+            let s: String = (0..r.below(20)).map(|_| *r.pick(&["\r", "\n", "\r\n", "a", "中"])).collect();
+            let once = normalize_crlf(&s);
+            assert_eq!(normalize_crlf(&once), once);
+            assert!(!once.replace("\r\n", "").contains('\n'), "no line feed on its own");
+            assert_eq!(once.replace('\r', ""), s.replace('\r', ""), "only carriage returns are added");
+            changed += u32::from(once != s);
+        }
+        assert!(changed > 20_000, "{changed} changed");
+    }
+
+    /// What the settings program may store, the host loads as it was stored.
+    #[test]
+    fn every_storable_value_loads_as_it_was_stored() {
+        type Get = fn(&settings::Settings) -> u32;
+        let fields: [(&str, Get); 42] = [
+            (VAL_KEY_SCHEME, |s| s.key_scheme.into()),
+            (VAL_LAYOUT, |s| s.layout.into()),
+            (VAL_PUNCT_LAYOUT, |s| s.punct_layout.into()),
+            (VAL_CTRL_PUNCT, |s| s.ctrl_punct.into()),
+            (VAL_SYMBOL_MENU, |s| s.symbol_menu.into()),
+            (VAL_SPACE_BEHAVIOR, |s| s.space_behavior.into()),
+            (VAL_SHIFT_ENTER_COMMIT_ONLY, |s| s.shift_enter_commit_only.into()),
+            (VAL_HALF_PUNCT, |s| s.half_punct.into()),
+            (VAL_HALF_PUNCT_MASK, |s| s.half_punct_mask),
+            (VAL_PROFILE_MODE, |s| s.profile_mode.into()),
+            (VAL_CANDIDATE_FORWARD, |s| s.candidate_forward.into()),
+            (VAL_PREDICTION, |s| s.prediction.into()),
+            (VAL_BROWSER_FIRST_SYLLABLE, |s| s.browser_first_syllable.into()),
+            (VAL_ABBREVIATION, |s| s.abbreviation.into()),
+            (VAL_ENGLISH, |s| s.english.into()),
+            (VAL_ENGLISH_REVERSAL_GUARD, |s| s.english_reversal_guard.into()),
+            (VAL_ENGLISH_KEY_ORDER, |s| s.english_key_order.into()),
+            (VAL_ENGLISH_OVERWRITE, |s| s.english_overwrite.into()),
+            (VAL_ENGLISH_RAW_PREEDIT, |s| s.english_raw_preedit.into()),
+            (VAL_SHIFT_TOGGLE, |s| s.shift_toggle.into()),
+            (VAL_SHIFT_SIDE, |s| s.shift_side.into()),
+            (VAL_CJK_SPACING, |s| s.cjk_spacing.into()),
+            (VAL_SIMPLIFIED_OUTPUT, |s| s.simplified_output.into()),
+            (VAL_DEMOTE_SENSITIVE, |s| s.demote_sensitive.into()),
+            (VAL_RERANK, |s| s.rerank.into()),
+            (VAL_RERANK_LEVEL, |s| s.rerank_level.into()),
+            (VAL_PACK_ACG, |s| s.pack_acg.into()),
+            (VAL_PACK_QUOTES, |s| s.pack_quotes.into()),
+            (VAL_PACK_IT, |s| s.pack_it.into()),
+            (VAL_PACK_MEME, |s| s.pack_meme.into()),
+            (VAL_PACK_BEAUTY, |s| s.pack_beauty.into()),
+            (VAL_PACK_MEDICAL, |s| s.pack_medical.into()),
+            (VAL_PACK_LEGAL, |s| s.pack_legal.into()),
+            (VAL_PACK_ASTRO, |s| s.pack_astro.into()),
+            (VAL_PACK_ACGMEME, |s| s.pack_acgmeme.into()),
+            (VAL_FUZZY_FLAGS, |s| s.fuzzy_flags),
+            (VAL_TONE3_SANDHI, |s| s.tone3_sandhi.into()),
+            (VAL_CANDIDATE_VERTICAL, |s| s.candidate_vertical.into()),
+            (VAL_CANDIDATE_SIZE, |s| s.candidate_size.into()),
+            (VAL_DIAG_LOG, |s| s.diag_log.into()),
+            (VAL_SHUANGPIN_SCHEME, |s| s.shuangpin_scheme.into()),
+            (VAL_ASSET_MODE, |s| s.asset_mode.into()),
+        ];
+        for (key, get) in fields {
+            let mut seen = std::collections::BTreeSet::new();
+            for raw in [0, 1, 2, 3, 4, 63, 64, 0x07FF_FFFF, 0x0800_0000, u32::MAX] {
+                let v = validate_settings_dword(key, raw).expect("a known key");
+                let s = settings::Settings::from_lookup(|k| (k == key).then_some(v), std::iter::empty());
+                assert_eq!(get(&s), v, "{key} = {raw:#x}, stored as {v:#x}");
+                seen.insert(v);
+            }
+            assert!(seen.len() >= 2, "{key} is looked at");
+        }
+    }
+
+    /// The JSON the window gets is one whole value, whatever the names and texts in it hold.
+    #[test]
+    fn the_state_json_is_whole_with_hostile_names() {
+        let mut s = settings::Settings::default();
+        for i in 0..APP_PROFILES_MAX {
+            s.app_profiles.insert(format!("app{i:03}.exe"), (i % 2) as u8);
+        }
+        let nasty = "\"\\\u{1}\n\u{2028}\u{1F600}".to_owned();
+        let model = crate::models::ModelRow { file: nasty.clone(), sha256: "ab".to_owned(), role: nasty.clone(), code: nasty.clone() };
+        let json = crate::ffi::build_state_json(&s, Some(Some(&nasty)), &UpdateState::default(), None, true, Some(&nasty), &[model], &[nasty.clone(), String::new()], "none");
+        let mut scan = JsonScan::new(&json);
+        assert_eq!(scan.skip_value(1), Some(()));
+        assert_eq!(scan.i, json.len(), "nothing after the value");
+    }
+
+    /// The two parsers of the symbol file, the core's and the one the text service links, read the same menu out of any bytes.
+    #[test]
+    fn the_symbol_menu_is_the_cores() {
+        use shanjie_core::symbols::SymbolMenu as Core;
+        use shanjie_win_proto::symbols::SymbolMenu as Tip;
+        let same = |b: &[u8]| match (Core::parse(b), Tip::parse(b)) {
+            (None, None) => 0,
+            (Some(c), Some(t)) => {
+                assert_eq!(c.entries.len(), t.entries.len());
+                assert!(c.entries.iter().zip(&t.entries).all(|(c, t)| c.name == t.name && c.items == t.items), "the same entries in the same order");
+                c.entries.len()
+            }
+            _ => panic!("one parser refuses what the other takes"),
+        };
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+        assert_eq!(same(&std::fs::read(shipped).expect("the shipped file")), 22);
+
+        let mut r = Rng::new(0x7B54_A41D_C25A_59B5);
+        let mut entries = 0;
+        for i in 0..8_000 {
+            r.round = i;
+            let mut b: Vec<u8> = Vec::new();
+            for _ in 0..r.below(200) {
+                match r.below(8) {
+                    0 => b.push(b'='),
+                    1 | 2 => b.push(b'\n'),
+                    3 => {
+                        // Any character, the invisible ones around U+2000 and U+FE00 more often.
+                        let c = [r.below(0x11_0000), 0x2000 + r.below(0x70), 0xFE00 + r.below(0x200), 0x0600 + r.below(0x40)][r.below(4)];
+                        let c = char::from_u32(c as u32).unwrap_or('\u{FFFD}');
+                        b.extend(c.encode_utf8(&mut [0; 4]).bytes());
+                    }
+                    _ => b.extend("★".bytes()),
+                }
+            }
+            if !b.is_empty() && r.below(8) == 0 {
+                let at = r.below(b.len());
+                b[at] ^= 1 << r.below(8);
+            }
+            entries += same(&b);
+        }
+        assert!(entries > 20_000, "{entries} entries");
+    }
+
+    /// The symbols the text service sends are the ones the core inserts.
+    #[test]
+    fn the_symbol_rule_is_the_cores() {
+        use shanjie_core::engine::Engine;
+        use shanjie_win_proto::symbol_utf16_ok;
+        let mut r = Rng::new(0x9C30_D539_2AF2_6013);
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            let mut b = [0u16; 2];
+            assert_eq!(symbol_utf16_ok(c.encode_utf16(&mut b)), Engine::is_valid_insert_symbol(c.encode_utf8(&mut [0; 4])), "U+{:04X}", c as u32);
+        }
+        let (mut taken, mut refused, mut broken) = (0, 0, 0);
+        for i in 0..100_000 {
+            r.round = i;
+            let mut u: Vec<u16> = Vec::new();
+            for _ in 0..r.below(18) {
+                match r.below(24) {
+                    0 => u.push(r.next() as u16),
+                    1 => u.push(0x2060 + r.below(16) as u16),
+                    2..=8 => u.extend([0xD83D, 0xDE00]),
+                    9..=14 => u.push(0x41),
+                    _ => u.push(0x4E00),
+                }
+            }
+            match String::from_utf16(&u) {
+                Ok(s) => {
+                    assert_eq!(symbol_utf16_ok(&u), Engine::is_valid_insert_symbol(&s));
+                    *if symbol_utf16_ok(&u) { &mut taken } else { &mut refused } += 1;
+                }
+                Err(_) => {
+                    assert!(!symbol_utf16_ok(&u), "not UTF-16");
+                    broken += 1;
+                }
+            }
+        }
+        assert!(taken > 10_000 && refused > 10_000 && broken > 500, "{taken} taken, {refused} refused, {broken} not UTF-16");
+    }
 }

@@ -4,7 +4,7 @@
 //! ACL / junction / symlink / hardlink / integrity-level tests live in `core/tests/learn_store_win.rs`.
 
 use core::learn::{Learner, Record};
-use core::learn_store::{LearnStore, Opened, StoreError, CORRUPT, FILE, HEADER, MAX_BYTES, TMP};
+use core::learn_store::{LearnStore, Opened, StoreError, CORRUPT, PREV, FILE, HEADER, MAX_BYTES, TMP};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -457,8 +457,10 @@ fn clear_removes_the_files_and_keeps_the_directory() {
     store.save(&sample()).unwrap();
     fs::write(dir.join(TMP), b"t").unwrap();
     fs::write(dir.join(CORRUPT), b"c").unwrap();
+    store.keep_previous(|_| false).unwrap();
+    assert!(dir.join(PREV).exists());
     store.clear().unwrap();
-    for name in [FILE, TMP, CORRUPT] {
+    for name in [FILE, TMP, CORRUPT, PREV] {
         assert!(!dir.join(name).exists());
     }
     assert!(dir.is_dir());
@@ -479,6 +481,38 @@ fn clear_reports_a_failure_but_still_removes_the_rest() {
     assert_eq!(store.clear(), Err(StoreError::Io));
     assert!(!dir.join(TMP).exists());
     assert!(!dir.join(CORRUPT).exists());
+}
+
+/// docs/spec/learning.md §10.3: the copy is the file as it was without what is picked out, one generation, private; a word is taken out of an existing
+/// copy, and a copy that cannot be read goes as a whole.
+#[test]
+fn the_previous_generation_is_kept_and_forgets_with_the_file() {
+    let (_p, dir) = temp();
+    let (store, _, _) = LearnStore::open(&dir).unwrap();
+    let prev = || fs::read_to_string(dir.join(PREV)).unwrap();
+    store.keep_previous(|_| false).unwrap();
+    assert!(!dir.join(PREV).exists(), "no file yet: nothing to keep");
+    store.forget_in_previous(|_| true).unwrap();
+    let (a, b, c) = (rec("中文", "ㄅㄚˇ", "把", 1.0, 20_000), rec("中文", "ㄅㄚˇ", "吧", 1.0, 20_000), rec("中文", "ㄇㄚˇ", "馬", 1.0, 20_000));
+    store.save(&[a.clone(), b, c]).unwrap();
+    store.keep_previous(|r| r.word == "吧").unwrap();
+    assert!(prev().starts_with(HEADER) && prev().contains('把') && prev().contains('馬') && !prev().contains('吧'));
+    #[cfg(unix)]
+    assert_eq!(mode(&dir.join(PREV)), 0o600);
+    // The file itself and what the engine loads are untouched by it.
+    let (_, records, opened) = LearnStore::open(&dir).unwrap();
+    assert_eq!((records.len(), opened), (3, Opened::Loaded { skipped: 0 }));
+    store.forget_in_previous(|r| r.word == "馬").unwrap();
+    assert!(prev().contains('把') && !prev().contains('馬'));
+    // One generation: the next one replaces it.
+    store.save(&[a]).unwrap();
+    store.keep_previous(|_| false).unwrap();
+    assert_eq!(prev().lines().count(), 2);
+    store.forget_in_previous(|r| r.word == "把").unwrap();
+    assert!(!dir.join(PREV).exists(), "nothing left in it");
+    fs::write(dir.join(PREV), "no header\n把\n").unwrap();
+    store.forget_in_previous(|r| r.word == "把").unwrap();
+    assert!(!dir.join(PREV).exists() && !dir.join(CORRUPT).exists(), "unreadable: gone, and not set aside");
 }
 
 /// docs/spec/learning.md §13.1 "100 days old records are pruned on load and save": the pruning is Learner::prune
@@ -613,4 +647,43 @@ fn new_words_have_their_own_cap_and_decay() {
     assert!(new.iter().all(|r| r.weight > 0.1 + 5.0 / 1000.0), "the five lightest went");
     assert!(l.records().iter().any(|r| r.word == "把"), "S4 records are not counted against NEWWORD_CAP");
     assert!(!l.records().iter().any(|r| r.word == "版控"), "decayed below {PRUNE_FLOOR}: pruned");
+}
+
+/// docs/spec/learning.md §10.5: an append cut anywhere (a full disk, a power cut) loses at most itself. A line without its end can still have
+/// five good fields, with a day cut from 20005 to 200: it does not replace the whole line of the same record before it.
+#[test]
+fn a_file_cut_at_any_byte_keeps_every_whole_line() {
+    let (_p, dir) = temp();
+    let (store, ..) = LearnStore::open(&dir).unwrap();
+    store.save(&sample()).unwrap();
+    // The same record again, stronger and newer, as an append writes it; then another one.
+    store.append(&[rec("管把", "ㄅㄚˇ", "把", 1.75, 20_005)]).unwrap();
+    store.append(&[rec("^>$", "ㄐㄧㄣ-ㄊㄧㄢ", "今天", 1.5, 20_005)]).unwrap();
+    let whole = fs::read(dir.join(FILE)).unwrap();
+    let mut torn_but_readable = 0;
+    for n in HEADER.len() + 1..=whole.len() {
+        fs::write(dir.join(FILE), &whole[..n]).unwrap();
+        let (_, records, opened) = LearnStore::open(&dir).unwrap();
+        // What the lines that ended before the cut say, the last one of each record.
+        let end = whole[..n].iter().rposition(|&b| b == b'\n').unwrap() + 1;
+        fs::write(dir.join(FILE), &whole[..end]).unwrap();
+        let (_, want, _) = LearnStore::open(&dir).unwrap();
+        for w in &want {
+            assert!(records.contains(w), "cut at {n}: a whole line was lost or changed");
+        }
+        torn_but_readable += usize::from(end < n && records.len() == want.len() && opened == Opened::Loaded { skipped: 1 } && whole[..n].ends_with(b"200"));
+    }
+    assert!(torn_but_readable > 0, "a cut inside a day was tried");
+}
+
+/// The last line of a file edited by hand may lack its line end: a record that has no other line is read all the same.
+#[test]
+fn a_last_line_without_its_end_counts_when_it_is_the_only_one_of_its_record() {
+    let (_p, dir) = temp();
+    let (store, ..) = LearnStore::open(&dir).unwrap();
+    store.save(&sample()).unwrap();
+    let whole = fs::read(dir.join(FILE)).unwrap();
+    fs::write(dir.join(FILE), &whole[..whole.len() - 1]).unwrap();
+    let (_, records, opened) = LearnStore::open(&dir).unwrap();
+    assert!(records == sample() && opened == Opened::Loaded { skipped: 0 });
 }

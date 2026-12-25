@@ -9,6 +9,8 @@
 
 use crate::addon::{self, Client, Ctx, PASS};
 use shanjie_win_proto::Out;
+use std::ffi::c_int;
+use std::os::fd::IntoRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -272,6 +274,12 @@ pub extern "C" fn bopomola_toggle_simplified_output(
     with(c, PASS, |c| ctx(x).map_or(PASS, |x| c.toggle_simplified_output(x, caps, bytes(program, program_len))))
 }
 
+/// The engine's doorbell, once per connection; the caller owns (and closes) the descriptor. -1: none.
+#[no_mangle]
+pub extern "C" fn bopomola_take_bell(c: *mut Client) -> c_int {
+    with(c, -1, |c| c.take_bell().map_or(-1, IntoRawFd::into_raw_fd))
+}
+
 #[no_mangle]
 pub extern "C" fn bopomola_reap(c: *mut Client) -> bool {
     with(c, false, Client::reap)
@@ -467,6 +475,7 @@ mod tests {
         assert!(!bopomola_simplified_output(std::ptr::null()));
         assert_eq!(bopomola_toggle_simplified_output(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null(), 0), PASS);
         assert_eq!(bopomola_release(std::ptr::null_mut(), std::ptr::null_mut()), PASS);
+        assert_eq!(bopomola_take_bell(std::ptr::null_mut()), -1);
     }
 
     /// The label of cell `i`, as the C++ side reads it.
@@ -517,6 +526,7 @@ mod tests {
             bopomola_ctx_new(cp as *mut Client).is_null()
                 && bopomola_update(cp as *mut Client, xp as *mut Ctx, 0, std::ptr::null(), 0) == PASS
                 && bopomola_release(cp as *mut Client, xp as *mut Ctx) == PASS
+                && bopomola_take_bell(cp as *mut Client) == -1
                 && !bopomola_settings_read(cp as *mut Client, &mut qs)
                 && !bopomola_settings_apply_async(cp as *mut Client, &qs, &qs)
                 && !bopomola_full_width_enabled(cp as *const Client)

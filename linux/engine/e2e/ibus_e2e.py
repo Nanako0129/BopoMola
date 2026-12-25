@@ -23,6 +23,7 @@ Checks, in order:
   mid-composition: the composition stays and Shift+h, Shift+1 add `H!`); Shift+letter and the left Shift do not; a switch
   with a passive row showing hides it and later keys stay with the app; at PASSWORD neither a tap nor PropertyActivate switches;
   a daemon older than 1.5.33 gets underline attributes only.
+  LINUX-WAKE-1: with the rerank off, the median time from a key to its prediction row is under 12 ms (without the wake-up most rows wait for the timer's 15).
 With --installed (run by e2e-installed.sh on the installed packages, LINUX-C9a §2.4 item 4): one private daemon, a release
 build, no second daemon and no DAEMON_PID; only hk4g4 + Enter commits 測試, then the learning base the engine opened at load sits in
 this account's XDG_DATA_HOME (bopomola/ 0700 and engine.lock 0600, owned by this account). Nothing is picked, so nothing is learned.
@@ -539,10 +540,12 @@ def c2_steps(c, version):
     check("the composition is kept", bool(before) and c.preedit == before, repr((before, c.preedit)))
     handled = [c.press("h", shift=True), c.press("1", shift=True)]
     check("Shift+h and Shift+1 are the engine's in English", handled == [True, True], repr(handled))
-    check("the preedit ends with H!", c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), repr(c.preedit))
+    # The first answer to a key may show another character until the rerank of it is in.
+    ok = wait_for(lambda: c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), 3)
+    check("the preedit ends with H!", ok, repr((before, c.preedit)))
     c.commits.clear()
     c.press("Return")
-    check("Enter commits it as one composition", len(c.commits) == 1 and c.commits[0].endswith("H!"), repr(c.commits))
+    check("Enter commits it as one composition", c.commits == [before[:1] + "H!"], repr((before, c.commits)))
     c.shift_tap("R")
     check("back to Chinese", mode_is("中"), repr(c.last_mode()))
     settle()
@@ -584,6 +587,112 @@ def c2_steps(c, version):
         check("attributes: underline and hint on IBus %d.%d.%d" % version, {1, 4} <= c.attr_types, repr(c.attr_types))
     else:
         check("attributes: the underline only on IBus %d.%d.%d" % version, c.attr_types == {1}, repr(c.attr_types))
+
+
+def stale_click_steps(address):
+    """A click on a passive prediction row that is only kept until its replacement comes picks nothing (docs/spec/prediction.md §12.6).
+    On an engine object of its own, called directly: a click has no path through IBus.InputContext. A key counts when a passive row was on
+    screen before it and nothing was shown or hidden from then until the click was answered."""
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    conn = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+    name, iface = "org.freedesktop.IBus.Bopomola", "org.freedesktop.IBus.Engine"
+    log = []
+
+    def call(path, i, method, args=None, reply=None):
+        return conn.call_sync(name, path, i, method, args, reply, Gio.DBusCallFlags.NONE, 2000, None)
+
+    path = call("/org/freedesktop/IBus/Factory", "org.freedesktop.IBus.Factory", "CreateEngine",
+                GLib.Variant("(s)", ("bopomola",)), GLib.VariantType("(o)")).unpack()[0]
+    conn.signal_subscribe(None, iface, None, path, None, Gio.DBusSignalFlags.NONE,
+                          lambda _c, _s, _p, _i, member, params, *_: log.append((member, params)))
+    call(path, iface, "FocusIn")
+    call(path, iface, "Enable")
+
+    def passive_on_screen():
+        last = next(((m, p) for m, p in reversed(log) if m in ("UpdateLookupTable", "HideLookupTable")), None)
+        return last is not None and last[0] == "UpdateLookupTable" and TAB_GLYPH in str(last[1])
+
+    def press(key):
+        code, sym = SPECIAL[key] if key in SPECIAL else KEYS[key][:2]
+        for state in (0, RELEASE):
+            call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, state)), GLib.VariantType("(b)"))
+
+    def click():
+        call(path, iface, "CandidateClicked", GLib.Variant("(uuu)", (0, 1, 0)))
+
+    held, wrong, fresh = 0, [], False
+    for _ in range(4):
+        for key in list(HK4G4) * 2:
+            before = passive_on_screen()
+            n0 = len(log)
+            press(key)
+            pump(0.001)
+            n1 = len(log)
+            click()
+            pump(0.001)
+            seen = [m for m, _p in log[n0:]]
+            if before and not any("LookupTable" in m for m in seen):
+                held += 1
+                if any(m in ("CommitText", "UpdatePreeditText") for m, _p in log[n1:]):
+                    wrong.append((key, seen))
+            pump(0.3)
+        # A row that is not being replaced still takes the click.
+        if passive_on_screen():
+            n0 = len(log)
+            click()
+            pump(0.1)
+            fresh = fresh or any(m == "UpdatePreeditText" for m, _p in log[n0:])
+        press("Escape")
+        press("Escape")
+        pump(0.1)
+    check("a click on a row being replaced picks nothing", held > 0 and not wrong, repr((held, wrong)))
+    check("a click on a row that stays is taken", fresh)
+    call(path, "org.freedesktop.IBus.Service", "Destroy")
+    conn.close_sync(None)
+
+
+def row_wake_steps(c):
+    """LINUX-WAKE-1: the prediction row comes when its job is done, not at the timer's next 15 ms (docs/spec/linux.md §2.2). The rerank is
+    off, so nothing but the finished prediction can wake the timer. Without the wake-up a prediction that is not done when the timer
+    first asks, right after the key, waits for the next ask 15 ms later; with it the median is a few ms. Times are taken in the signal's callback while the main loop sleeps in poll(2)."""
+    # Off once the sentence the rerank changes keeps the n-gram's text (the settings file is hot-reloaded).
+    write_settings("KeyScheme=2\nRerank=0\n")
+    deadline, off = time.time() + 15, False
+    while time.time() < deadline and not off:
+        c.type(RERANK_KEYS)
+        pump(0.6)
+        off = c.preedit == RERANK_NGRAM
+        c.press("Escape")
+        c.press("Escape")
+        pump(0.2)
+    check("Rerank=0 from the hot-reloaded settings file", off, repr(c.preedit))
+
+    shown = []
+    handler = c.ic.connect("update-lookup-table", lambda _ic, _t, visible: shown.append(time.perf_counter()) if visible else None)
+    ctx = GLib.MainContext.default()
+    took = []
+    for k in "r u p space w u 0 space w u 0 space f u 4 c p 3 c l".split():
+        code, sym = SPECIAL[k] if k in SPECIAL else KEYS[k][:2]
+        shown.clear()
+        t0 = time.perf_counter()
+        c.ic.process_key_event(sym, code, 0)
+        c.ic.process_key_event(sym, code, RELEASE)
+        late = []
+        timer = GLib.timeout_add(1000, lambda: (late.append(1), GLib.SOURCE_CONTINUE)[1])
+        while not shown and not late:
+            ctx.iteration(True)
+        GLib.source_remove(timer)
+        took.append((shown[0] - t0) * 1000 if shown else 1000.0)
+        pump(0.08)
+    c.ic.disconnect(handler)
+    median = sorted(took)[len(took) // 2]
+    print(f"key to prediction row: median {median:.1f} ms of {len(took)} keys, slowest {max(took):.1f} ms", flush=True)
+    check("the prediction row comes when its job is done, not at the next 15 ms", median < 12, repr([round(t, 1) for t in took]))
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    write_settings("KeyScheme=2\nRerank=1\n")
+    pump(0.3)
 
 
 def cjk_spacing_steps(c):
@@ -2581,6 +2690,7 @@ def main():
           period[:3] == ["。", "．", "〉"] and "…" in period, repr(period))
 
     c2_steps(c, version)
+    stale_click_steps(IBus.get_address())
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
     expanded_labels_steps(c)
@@ -2588,6 +2698,7 @@ def main():
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)
+    row_wake_steps(c)
     ibus_ctrl_socket_steps(c)
     notready_buf_steps()
 

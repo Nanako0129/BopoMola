@@ -13,6 +13,7 @@
 - 殼不需要任何權限，會讀兩個系統層級的數值：距離上一次滑鼠按下的時間（判斷 Shift 是不是單按，`Shell.mouseAgo`），以及修飾鍵事件的累計數（診斷紀錄 §11，只在記憶體裡和輸入法收到的數量比成「全部、部分、沒有」三個值）。兩者都不含按了哪個鍵、打了什麼字。
 - 診斷紀錄（§11）存在輸入法程序的記憶體裡；預覽開著時，全文另有一份在設定程式的記憶體裡供顯示。只有使用者按「複製診斷紀錄…」、看過全文、按「複製」時，輸入法才把它寫進剪貼簿。
 - 組字、候選、前文、送出的文字、路徑、bundle ID 不進任何日誌、錯誤訊息、當機報告（§3、§4）。診斷紀錄（§11）不是日誌：它在記憶體裡記 bundle ID，只經使用者的複製離開程序。
+- 出貨的 App 沒有逐鍵的計時紀錄：量測預測列用的那一份只編進計時建置與測試，那裡也預設關、安全輸入期間一行都不寫（`docs/spec/macos-shell.md` §14.4）。
 - 寫到磁碟的使用者內容只有學習檔（§6）、使用者匯入的雙拼方案檔（§6.1）與偏好設定（§7）；都只在使用者本機，不上傳。
 - 輸入法在 App 沙盒裡執行，entitlements 只有四個鍵（§2）。對外不說「輸入內容無法外流」，因為沙盒擋不住把輸入內容送出去；對外的說法是：輸入法在 App 沙盒裡執行；更新由另一個不在沙盒裡、只會更新已安裝那一份善解的小程式完成。
 
@@ -57,7 +58,7 @@
   - 前景 App 在學習拒絕清單內（密碼管理器：`com.1password.1password`、`com.agilebits.onepassword7`、`com.bitwarden.desktop`、`org.keepassxc.keepassxc`、`com.apple.Passwords`、`com.apple.keychainaccess`）；
   - 讀不到 bundle ID（空值也算）。判斷不了就擋。
 - 拒絕清單只在殼裡查表，不傳給核心、不記日誌、不存檔；使用者的「這個 App 用聊天設定」選擇不影響它。清單裡的 bundle ID 是依公開資料整理，沒有逐一在本機核對。
-- 閘門在每次可能學習的核心呼叫之前取樣，並且每次都傳給核心（重建後的引擎預設是停用）。選單在閘門生效時顯示一列不可點的「學習已暫停（安全輸入）」或「學習已暫停（此 App）」，固定字串，不含 App 名稱。
+- 閘門在每次可能學習的核心呼叫之前取樣，並且每次都傳給核心（重建後的引擎預設是停用）。安全輸入每次都現查；按鍵用的 bundle ID 是這次啟用或換擁有者時讀到的，讀不到就不記住、每個按鍵再讀。例外：同一次啟用裡已經讀到過之後，client 才答不出來或改報別的 App，按鍵仍照讀到過的那個 App 判斷，直到開選單、點選候選等現讀的時機發現不同（`docs/spec/macos-shell.md` §2.2）。選單在閘門生效時顯示一列不可點的「學習已暫停（安全輸入）」或「學習已暫停（此 App）」，固定字串，不含 App 名稱。
 - 英數直通（Command、Control、Caps Lock 組合鍵與英文輸入）不暫存也不學，所以密碼與 `sudo` 不進任何狀態。帶 Option 的組合鍵也直通，例外是中文模式下 Option 或 Option+Shift 加主鍵區的鍵（`docs/spec/keys-and-composition.md` 規則 1o）：那個鍵的全形字元像標點一樣進組字區，Enter 才送出；它是標點單位，不學。英數模式下這些鍵出的是不帶 Option 的字元，組字區空時由殼直接送給 App，不經核心、不暫存。
 - 終端機類 App 的學習照常開（使用者常在終端機打中文）；學習只收「注音模式下在候選窗改選、或從預測列選取的中文詞」與逐字改選處附近的連續漢字。
 
@@ -69,7 +70,7 @@
 - 終端機類 App（`com.apple.Terminal`、`com.googlecode.iterm2`、`dev.warp.Warp-Stable`、`net.kovidgoyal.kitty`、`com.github.wez.wezterm`、`org.alacritty`、`co.zeit.hyper`、`com.mitchellh.ghostty`、`com.stablyai.orca`）只傳結尾 ≤ 2 個漢字，因為終端機的一行裡有指令與輸出。內建終端機面板的編輯器與編輯區是同一個 bundle ID，不在清單內（已知限制）。核對過 Info.plist 的 `CFBundleIdentifier` 的有 `com.apple.Terminal`、`com.googlecode.iterm2` 與 `com.stablyai.orca`，其餘依公開資料整理。
 - 核心只留用得到的長度：`self.left` 是結尾 ≤ 2 個漢字；`left_full` 是載入的會意模型宣告的前文長度 L 個字元，或（模型沒宣告 L 時）結尾 2–32 個 ASCII 字母的英文詞加一個空白，否則空。`left_full` 不經 C ABI 回傳、不寫學習檔、不跨程序、不給任何網路功能；會意工作只帶最後 L 個字元。
 - 前文重現項（`docs/spec/decoder.md` §4.6）另外多保存一個集合：前文最後 64 個字元裡兩個都是漢字的相鄰字元對（至多 63 個）。它不是原文，但從它可以拼回前文裡大部分的漢字片段，所以照原文的等級對待；英數與標點的字元對不收，密碼、網址、指令這類內容不進集合。它是引擎自己的欄位，只在記憶體；每次設前文都從新的前文重建；不經 C ABI 回傳（沒有讀出內容的函式，只有個數給測試用）、不進 `ShanjieOutput`、不寫學習檔、不寫 log、不跨程序、不給任何網路功能，也不在引擎之間共用的結構裡。字對集合本身不進重排工作；工作帶每條候選的加分與重排索引（`docs/spec/semantic-rerank.md` §3.1.1），是建工作時從它算出來的數字。和集合一起多記一個數：前文截到 64 之後的純量值個數（0–64，決定候選池的加重要不要生效），和集合同時重建、同時清除，同樣沒有讀出它的函式。學習照舊：使用者接受的字可能被學習記下，鍵仍只有 ≤ 2 個漢字。
-- 送出、Esc、重置、回傳碼 4、自動送出、規則 22 的直通都清掉前文（`left`、`left_full` 與漢字對集合一起清）；換會意模型只清 `left_full`。不重讀前文的組字開始（Ctrl+\ 等在空組字區開始組字的鍵）：`key()` 進來時組字區是空的、而且上一個鍵之後沒有設過前文，核心先清掉前文，所以 Backspace 刪到空、只有未完成符號時按 Esc 之後，舊前文不會用在下一次組字上。接受的殘留：已排進佇列的重排工作複本活到那次執行結束；Rust `String`、`HashSet` 與 Swift 字串釋放時不清零；工作複本裡的加分與重排索引釋放時也不清零；預測列工作（`PredJob`）裡各起點的前文 `before` 與學習權重複本 `weights`（`docs/spec/prediction.md` §3.3 第 8 步）活到工作釋放，釋放時不清零；會意模型 `TinyLm` 內部的兩份可重用推論緩衝區（重排用的 `scratch` 與預測列用的 `pred_scratch`，各是一個 `ScratchSlot`，都由 `trim_memory()` 回收；`docs/spec/semantic-rerank.md` §2.4）存放由先前前文與候選在隨附模型權重下算出的中間 `f32` 激發值、K／V 與 logits（雖非原文與 token ID，但在數學上由其推導；`pred_scratch` 另外保留預測列上一次呼叫的前綴快取：最多 `ctx`（64）個前綴 token ID（即起點前文 `key_for_pred` 的字，`f32::from_bits` 存放）與它的 K／V、殘差（`PredCache`，只配給 `pred_scratch`），供下一鍵比對重用，照原文等級對待，與其他緩衝區同樣在 `AnonBuf` 裡，由 `trim_memory()` 回收或隨 `TinyLm` 釋放時 `munmap`；引擎清前文時（送出、Esc、重置、回傳碼 4、自動送出、規則 22 的直通，`clear_left`）與前文被設為空時（`set_left_context("")`，例如密碼欄）一併忘掉（`TinyLm::forget_pred_prefix`：世代 `pred_epoch` 加一，不再重用，每個寫過的 token 格填 0；K／V 與殘差列和其他緩衝區一樣留到被覆寫或回收；預測列工作正占著時由它的借用在歸還前忘掉、解鎖後再檢查一次，panic 展開時也一樣；規劃在舊世代的預測列工作不打分、不把舊前文寫回快取）；引擎釋放時（`Engine` 的 `Drop`）也一樣忘掉，所以留在別的引擎或 `ShanjieShared` 手上的同一個模型不帶著它的前文；快取釋放前（`PredCache` 的 `Drop`：`trim_memory()`、歸還時回收、模型釋放、panic 展開）先把每個寫過的 token 格填 0；不經 C ABI、日誌或檔案外流；含敏感情境無左文中文組字重排，與基準版未歸零的 32.5 MiB `Malloc Large (empty)` 屬同一本機行程記憶體邊界），各緩衝區保留至歷史高水位長度，後續呼叫只覆寫當次 `[0..need]`（走 `ll_batch` 時不觸碰 `kv`），超過 `need` 的尾段與未再覆寫的 `kv` 保留先前值直到被等長或更長的呼叫覆寫或隨 `TinyLm` 釋放，且不經 C ABI、日誌或檔案外流，每次使用前必完整覆寫（前綴快取例外：只在 token 逐一相同的開頭列重用，其值與重算逐位元相同），絕不影響後續輸出。行程內共用的 4 KiB `BlockCache`（`core/src/block_cache.rs`，`pub(crate)` 模組私有）與會意權重串流槽 `WeightScratchSlot`（`core/src/tinylm.rs`，由 `trim_memory()` 回收）僅存放靜態唯讀隨附模型與索引檔案位元組（`BlockCache` 硬上限 ≤ 8.00 MiB 桌面／≤ 4.00 MiB iOS；Route A logits 的 `c_chunk` 是函式自己持有的 `Vec<f32>`（元素在堆積上），於 `mul_logits` 返回前釋放（釋放不清零），絕不留存於 `WeightScratchSlot`），絕不存放任何使用者輸入文字、前文、激發值、logits、選字記憶或自訂方案。
+- 送出、Esc、重置、會重設引擎的回傳碼 4（例外見 `docs/spec/c-abi.md` §4.3）、自動送出、規則 22 的直通都清掉前文（`left`、`left_full` 與漢字對集合一起清）；換會意模型只清 `left_full`。不重讀前文的組字開始（Ctrl+\ 等在空組字區開始組字的鍵）：`key()` 進來時組字區是空的、而且上一個鍵之後沒有設過前文，核心先清掉前文，所以 Backspace 刪到空、只有未完成符號時按 Esc 之後，舊前文不會用在下一次組字上。接受的殘留：已排進佇列的重排工作複本活到那次執行結束；Rust `String`、`HashSet` 與 Swift 字串釋放時不清零；工作複本裡的加分與重排索引釋放時也不清零；預測列工作（`PredJob`）裡各起點的前文 `before` 與學習權重複本 `weights`（`docs/spec/prediction.md` §3.3 第 8 步）活到工作釋放，釋放時不清零；會意模型 `TinyLm` 內部的兩份可重用推論緩衝區（重排用的 `scratch` 與預測列用的 `pred_scratch`，各是一個 `ScratchSlot`，都由 `trim_memory()` 回收；`docs/spec/semantic-rerank.md` §2.4）存放由先前前文與候選在隨附模型權重下算出的中間 `f32` 激發值、K／V 與 logits（雖非原文與 token ID，但在數學上由其推導；`pred_scratch` 另外保留預測列上一次呼叫的前綴快取：最多 `ctx`（64）個前綴 token ID（即起點前文 `key_for_pred` 的字，`f32::from_bits` 存放）與它的 K／V、殘差（`PredCache`，只配給 `pred_scratch`），供下一鍵比對重用，照原文等級對待，與其他緩衝區同樣在 `AnonBuf` 裡，由 `trim_memory()` 回收或隨 `TinyLm` 釋放時 `munmap`；引擎清前文時（送出、Esc、重置、會重設引擎的回傳碼 4、自動送出、規則 22 的直通，`clear_left`）與前文被設為空時（`set_left_context("")`，例如密碼欄）一併忘掉（`TinyLm::forget_pred_prefix`：世代 `pred_epoch` 加一，不再重用，每個寫過的 token 格填 0；K／V 與殘差列和其他緩衝區一樣留到被覆寫或回收；預測列工作正占著時由它的借用在歸還前忘掉、解鎖後再檢查一次，panic 展開時也一樣；規劃在舊世代的預測列工作不打分、不把舊前文寫回快取）；引擎釋放時（`Engine` 的 `Drop`）也一樣忘掉，所以留在別的引擎或 `ShanjieShared` 手上的同一個模型不帶著它的前文；快取釋放前（`PredCache` 的 `Drop`：`trim_memory()`、歸還時回收、模型釋放、panic 展開）先把每個寫過的 token 格填 0；不經 C ABI、日誌或檔案外流；含敏感情境無左文中文組字重排，與基準版未歸零的 32.5 MiB `Malloc Large (empty)` 屬同一本機行程記憶體邊界），各緩衝區保留至歷史高水位長度，後續呼叫只覆寫當次 `[0..need]`（走 `ll_batch` 時不觸碰 `kv`），超過 `need` 的尾段與未再覆寫的 `kv` 保留先前值直到被等長或更長的呼叫覆寫或隨 `TinyLm` 釋放，且不經 C ABI、日誌或檔案外流，每次使用前必完整覆寫（前綴快取例外：只在 token 逐一相同的開頭列重用，其值與重算逐位元相同），絕不影響後續輸出。行程內共用的 4 KiB `BlockCache`（`core/src/block_cache.rs`，`pub(crate)` 模組私有）與會意權重串流槽 `WeightScratchSlot`（`core/src/tinylm.rs`，由 `trim_memory()` 回收）僅存放靜態唯讀隨附模型與索引檔案位元組（`BlockCache` 硬上限 ≤ 8.00 MiB 桌面／≤ 4.00 MiB iOS；Route A logits 的 `c_chunk` 是函式自己持有的 `Vec<f32>`（元素在堆積上），於 `mul_logits` 返回前釋放（釋放不清零），絕不留存於 `WeightScratchSlot`），絕不存放任何使用者輸入文字、前文、激發值、logits、選字記憶或自訂方案。
 
 ## 6. 學習檔
 
@@ -81,7 +82,8 @@
   - 只有在候選窗改選、或從預測列選取，才學；沒有改選的送出不新增任何字，只更新既有新詞的權重與日期。
   - 逐字改選學到的新詞，是送出文字裡含改選字的一段 2–4 個連續漢字（遇標點、非漢字、功能字切開，其中最多 3 字沒被改選），所以每次逐字改選，檔案裡最多出現改選處附近連續 6 個漢字（改選的那一段 ≤ 4 字，加前面 ≤ 2 字的前文鍵）。
   - 學習檔不含沒被改選、也沒從預測列選過的內容；不含前文的原文（`left_full` 與漢字對集合不落地）。
-- **清除**：選單「清除選字記憶…」先跳 `NSAlert`（不在選單裡二次確認，也不阻塞輸入法）。確認後刪除記憶、尚未寫入的學習，以及 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt` 三個檔；資料夾與不備份旗標保留。刪除失敗時顯示「清除選字記憶失敗」，不假裝成功。提示窗文字說明：清除只刪本機檔案，已進 Time Machine 備份或本機快照的副本不受影響。沒有成功開過學習檔（沒有 store）時清除回報失敗。
+- **清除**：選單「清除選字記憶…」先跳 `NSAlert`（不在選單裡二次確認，也不阻塞輸入法）。確認後刪除記憶、尚未寫入的學習，以及 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev` 四個檔；資料夾與不備份旗標保留。刪除失敗時顯示「清除選字記憶失敗」，不假裝成功。提示窗文字說明：清除只刪本機檔案，已進 Time Machine 備份或本機快照的副本不受影響。沒有成功開過學習檔（沒有 store）時清除回報失敗。
+- **上一代**：一次有很多紀錄衰減到該丟時（很久沒用，或系統日期往前跳），丟掉前的學習檔留成 `learning.tsv.prev`（`docs/spec/learning.md` §10.3），內容和學習檔同類，權限相同，只留一份。所以選過的詞可能在衰減之後還留在這份檔裡，到清除、或被下一代換掉為止；忘記一個詞時也從這份拿掉。輸入法不拿它來選字。
 - **備份**：預設會被 Time Machine 備份；選單「不要備份選字記憶」在資料夾上設 `isExcludedFromBackup`（設在資料夾，不設在檔案，因為清除會刪檔）；失敗時旗標與勾選不變。
 - 學習檔無法開啟或核心回報寫入失敗時，選單多一列不可點的「選字記憶無法存檔」。
 - 加密：靠 FileVault，不另加密。
@@ -92,7 +94,7 @@
 - 位置 `~/Library/Application Support/shanjie-schemes/shuangpin-custom.scheme`（路徑由 `FileManager` 算出）。和學習資料夾是兄弟資料夾，所以「不要備份選字記憶」的旗標與「清除選字記憶…」都不碰它。
 - 寫入：資料夾不在時建 0700（只建最末一層，不改 `Application Support`）；每次操作先以 `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` 開資料夾、確認是本人擁有的資料夾，之後全部用 `*at` 系列在這個 descriptor 上做（資料夾被換成連結也不受影響）；權限有 group/other 位元時改正為 0700；先 unlink 固定名稱的暫存檔 `shuangpin-custom.scheme.tmp`，以 `O_CREAT|O_EXCL|O_NOFOLLOW`、0600 建立，寫完 `F_BARRIERFSYNC`（失敗改 `F_FULLFSYNC`）再 rename；任何一步失敗都刪暫存檔。
 - 載入：`O_NOFOLLOW|O_NONBLOCK`，`fstat` 必須是本人擁有的一般檔、1–65,536 位元組；不符、讀不到或核心拒收都 fail closed：改用微軟雙拼（只改記憶體裡的選擇，並明確送給核心），設定視窗不再列「自訂」。
-- 內容：使用者選的檔的原始位元組，不加任何東西。偏好設定只多兩個字串鍵：`shuangpinScheme`（`microsoft`／`gb`／`custom`）與 `shuangpinCustomName`（清理過的檔名，只取最後一段；去掉控制字元、雙向控制字元、行段分隔與零寬字元，前後空白修掉，最多 64 個 Unicode 純量值；從不存路徑）。兩個鍵都只以字串讀，其他型別當作沒有。
+- 內容：使用者選的檔的原始位元組，不加任何東西。偏好設定只多兩個字串鍵：`shuangpinScheme`（`microsoft`／`gb`／`custom`）與 `shuangpinCustomName`（清理過的檔名，只取最後一段；去掉控制字元、雙向控制字元、行段分隔、零寬字元與其他不顯示的格式字元，前後空白修掉，最多 64 個 Unicode 純量值；從不存路徑）。兩個鍵都只以字串讀，其他型別當作沒有。
 - 切回內建方案時檔案與檔名保留；「恢復預設」刪掉檔案與暫存檔、清掉兩個鍵。
 - 日誌與錯誤訊息只有固定字串與 C ABI 回傳碼（§3）；設定視窗的錯誤訊息是固定的中文句子，不含檔名、路徑、大小或系統錯誤。
 

@@ -119,6 +119,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 - `Session.claim()`（`handle`、`activate`、選單切換前呼叫）：已是擁有者就什麼都不做；組字區有字且擁有者不是自己時，擁有者還在就 `finish(mode: 0)` 把組字送回**它自己的** client，否則丟棄（`discardOrphan`）；之後擁有者改成自己。**擁有者一改變就依新擁有者的 client 重新 `set_profile`**（§5）。
 - `activate()` 的順序固定：`claim()`、讀 bundle ID 並套用聊天／書面、同步 ASCII 狀態（`docs/spec/english-mixed.md`）。
+- **每個按鍵不重讀 bundle ID**（同步 IPC，#295）：`activate` 與換擁有者時讀一次，讀到非空的 ID 就由這個 `Session` 記住，之後的按鍵（`send`、英數狀態的自動加空格）直接用，到 `deactivate` 為止；`deactivate` 之後第一個要用到它的地方（按鍵、套用聊天／書面）再讀一次。讀到 nil 或空字串不記住，下一個按鍵再讀，在那之前學習照樣暫停（`docs/spec/learning.md` §3.1）；讀到過之後，同一次啟用裡 client 又答不出來時，按鍵沿用讀到過的那個 ID，直到本段後面說的現讀使它作廢。依據是 `IMKServer.h`：一個 controller 只收得到同一個輸入 session 的訊息；「所以它的 App 不會中途換掉」是由此推論，沒有量過。安全輸入不在此列，仍是每個按鍵都查。`finish()`（失焦等外部要求的送出與重設，以及組字中按到不由核心處理的鍵，例如 F5；Enter 送出不經過它）、點選候選、單按 Shift、開選單、`toggleAppChat` 與設定視窗重套聊天／書面照舊各讀一次；前四種現讀到的和按鍵用的不同時（包括讀到 nil），記住的 ID 就作廢，下一個用得到它的按鍵再讀，所以選單說的「學習已暫停」就是下一個按鍵的狀態。驗證：`BrowserFirstSyllableTests.testNoBundleReadPerKeyAfterActivate`、`ShiftToggleSessionTests` 的 `testEnglishKeysDoNotReadTheBundleID` 與 `testATapThatReadsAnotherAppMakesTheNextKeyAsk`、`LearningTests` 的 `testTheFirstKeyReadsTheBundleIDOnceAndTheNextNotAtAll`、`testAnUnknownAppIsAskedAgainOnEveryKeyUntilItAnswers`、`testTheBundleIDIsReadAgainAfterActivateAndDeactivate`、`testANilReadWithinOneActivationKeepsTheKnownApp`、`testAnOwnerChangeUsesTheNewClientsApp`、`testRegainingOwnershipReadsTheBundleIDAgain`、`testTheMenuAndTheNextKeyAgreeOnThePause`、`testAPickAndACommitReadTheBundleIDThemselves`。
 - `deactivate()`／`commitComposition()`：**只有呼叫者就是擁有者**才動作；不是擁有者時不碰組字，也不碰共用的候選窗。擁有者的 `deactivate` 把組字用 `reset(0)` 送回 client；安全輸入（`IsSecureEventInputEnabled()`，以閉包注入 `Shell`，測試用假閉包）生效時改 `reset(1)` 丟棄，免得把組字送進剛取得焦點的密碼欄；最後隱藏候選窗。安全輸入只在 `deactivate` 檢查；它是全系統旗標，任何 App 開著時其他的送出都檢查，會讓打到一半的字悄悄消失。
 - `isolated deinit`：此時弱參照已讀成 nil，若 `shell.owner == nil` 且 `composing`，就 `discardOrphan()`（`reset(1)`、隱藏候選窗）。
 - 回傳碼非 0：記碼（只記碼）、`reset(1)` 讓核心也丟棄（核心只在碼 4 時自己丟棄）、清掉 client 的組字、隱藏候選窗、`composing = false`、回傳 `false`。
@@ -184,7 +185,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 - `ProfileModeStore.profileMode: String?`，UserDefaults 鍵 `profileMode`，值 `auto`／`chat`／`formal`；沒設過或不是這三個值都當 `auto`。
 - `AppProfileStore`：讀出**原始值**（`object(forKey: "appProfiles")`），寫入收 `[String: String]`（空的就刪鍵）。鍵 `appProfiles`，值是 bundle ID → `chat`／`formal`；整份是一個頂層鍵，不用 key path（bundle ID 有點）。
-- `AppProfiles.parse(_:)` **逐項**過濾：根不是 dictionary → 空；只留鍵是非空字串、值是字串 `chat` 或 `formal` 的項目，其他略過且不影響有效的項目（不能整份 `as? [String: String]`：一個壞值會讓整份變 nil，下一次寫入把有效設定也蓋掉）。略過的項目在下一次寫入時消失。這條路徑沒有 `as!` 或強制解包。
+- `AppProfiles.parse(_:)` **逐項**過濾：根不是 dictionary → 空；只留鍵是 1–255 位元組（UTF-8）的字串、值是字串 `chat` 或 `formal` 的項目（長度上限和 §9.4 `removeAppProfile` 是同一個常數：更長的項目列得出來卻移不掉），其他略過且不影響有效的項目（不能整份 `as? [String: String]`：一個壞值會讓整份變 nil，下一次寫入把有效設定也蓋掉）。筆數不設上限：讀的時候少收一個，下一次寫入就永久消失（設定視窗列幾個見 §9.4）。略過的項目在下一次寫入時消失。這條路徑沒有 `as!` 或強制解包。
 - `Shell.init` 兩個 store 都必填、沒有預設值；值在 init 時讀進快取，之後只經過 `Shell` 的 setter。輸入法執行中用 `defaults` 手動改的值不會被讀到，下一次切換會蓋掉。
 - `appProfiles` 只存和內建判斷不同的 App：`Shell.setAppProfile` 在新值等於內建判斷時移除該項，所以同一個 App 按兩次回到沒有個別設定。
 
@@ -252,6 +253,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 項目 | 動作 | 說明 |
 |---|---|---|
 | 學習已暫停（安全輸入）或（此 App） | 無 | 學習被暫停時才有，見 `docs/spec/learning.md` |
+| 目前：中文 或 目前：英文 | 無 | 單按 Shift 切換中英開著時才有；這個 client 的下一個按鍵會遇到的中英狀態（`Session.englishState`）：它是組字擁有者時就是 `engineAscii`，不是時取它的 App 的狀態（讀不到 bundle ID 時用 `knownBundle`，`docs/spec/keys-and-composition.md` §9.2）。只看單按 Shift 的狀態，不反映 Caps Lock。只顯示、不能點；驗證是 `ShiftToggleSessionTests` 的 `testTheMenuShowsTheStateOfThisApp`、`testTheMenuFollowsTheEngineAfterAnActivationWithoutABundleID` |
 | 標準鍵盤、倚天鍵盤、雙拼、漢語拼音 | `layout` | 互斥打勾；`selectLayout` 先走 `switchMode`（§2.1），再存偏好（`"standard"`／`"eten"`／`"flypy"`／`"pinyin"`）；選目前的排列不重建，仍寫一次偏好 |
 | 簡體中文輸出 | `toggleSimplifiedOutput` | 預設關，鍵 `simplifiedOutput`；選單、善解設定「選字」頁與 ⌃⌘G 共用同一偏好，各排列都可切換 |
 | 避免把敏感字詞排在前面 | `toggleDemote` | 預設開，鍵 `demoteSensitive` |
@@ -479,19 +481,19 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ### 9.4 輸入法與設定程式之間的協定
 
-- **傳輸**：兩條匿名 pipe，設定程式的 fd 0 是輸入法送來的事件、fd 1 是它送出的指令。每行一個 JSON 物件（UTF-8，以 `\n` 結尾）。行長上限：設定程式→輸入法 4 KiB（指令只有幾十位元組），輸入法→設定程式 128 KiB（診斷預覽最多 1000 行）；超過就當協定錯誤（`LineSplitter`）。
+- **傳輸**：兩條匿名 pipe，設定程式的 fd 0 是輸入法送來的事件、fd 1 是它送出的指令。每行一個 JSON 物件（UTF-8，以 `\n` 結尾）。行長上限：設定程式→輸入法 4 KiB（指令只有幾十位元組），輸入法→設定程式 128 KiB（診斷預覽最多 1000 行）；超過就當協定錯誤（`LineSplitter`）。輸入法送出前先檢查：編不成 JSON（數字不是有限值）或超過行長上限的事件不送、連線不斷、記一行固定文字（`SettingsPipe.send`）。快照不會因為個別 App 設定太多而送不出去：超過上限時只帶放得下的前幾列（`SettingsHost.fitted`，一般約 3,000 列），視窗照常開；沒列出的設定照常生效，移除一列後會補上下一列。
 - **握手**：兩邊一開始各送一次 `hello`，帶協定版本 `SettingsWire.protocolVersion` 與組建 ID。組建 ID 是 `scripts/build-app.sh` 每次組建產生的一個 UUID，同時寫進輸入法與設定程式的 Info.plist（鍵 `ShanjieBuildID`）；輸入法讀自己啟動時那份 bundle 的值，設定程式讀磁碟上的自己，所以更新後還在跑的舊輸入法開到新版的設定程式會被擋下（沒有這個鍵的組建，例如 `swift run` 與測試，兩邊都是 `dev`）。握手前只收 `hello`；輸入法在雙方核對成功之前不送任何快照或事件。對不上時設定程式停止讀取、顯示一行「請重新開啟輸入法」，按下後結束；輸入法關閉 pipe、不送 SIGTERM（讓那一行留得住），不採用它的任何指令，程序結束後回收。輸入法開始讀取後 10 秒內（`SettingsPipe.handshakeLimit`）沒收到 `hello`，就放棄這個設定程式（關閉兩條 pipe、送 SIGTERM，照下面的生命週期收尾）。**握手不是認證**：唯一的認證是持有這兩個 fd（只有輸入法 spawn 出來的那個子程序拿得到）；組建 ID 只防版本錯配，不可拿來當安全機制。
 - **不阻塞**（`SettingsPipe`）：輸入法的寫端是 `O_NONBLOCK`；快照只留最新一份，其他事件照順序排隊（最多 64 個，再多就當對方卡住）；遇到 `EAGAIN` 就把沒寫完的那一段留著、等 write-ready 的 dispatch source。主佇列上的計時器在 `PIPE_STALL_LIMIT`（暫定 2 秒）內沒有任何位元組寫出去時放棄連線，由計時器而不是下一個訊息決定（只來快照、或什麼都沒來時照樣會放棄）。放棄＝關閉兩條 pipe，對還沒回收的子程序送 SIGTERM。讀端也有上限：每次可讀事件只 `read` 一次、最多 `SettingsPipe.readChunk`（16 KiB），處理完就回到主佇列，還有資料時 dispatch source 會再觸發；讀到 EOF 前已解出的指令照樣套用。輸入法的主執行緒從不在 pipe 上等待。fd 在 dispatch source 的取消處理裡才關閉：寫端等它上面每一個 write source 都跑完取消處理才關（`WriteEndCloser`）。寫端的 `F_SETNOSIGPIPE`、兩端的 `O_NONBLOCK` 與 `FD_CLOEXEC` 任一設定失敗，連線一開始就關閉。
 - **SIGPIPE**：兩邊的寫端都 `fcntl(fd, F_SETNOSIGPIPE, 1)`，不設全程序的 `SIG_IGN`。`EPIPE` 一律當成對方已離開：輸入法關閉並回收，設定程式自行結束。設定程式那邊的寫入是阻塞的（輸入法一定在讀）。
 - **失敗一律關閉**：握手後收到過長的行、格式錯的 JSON、不認得的訊息種類、不認得或缺少的 key、型別錯或超出範圍的值、第二個 `hello`，輸入法就關閉連線並回收，不走「半信任繼續」；設定程式收到格式錯的事件就結束。
-- **輸入法→設定程式**：`hello`；`snapshot`（`SettingsModel` 讀的全部設定值，加上 `importBusy`、`models.tsv` 的模型列表、位置列舉（使用者安裝／系統安裝，不送路徑）與顯示名稱）；`status`（備份排除、安全輸入、學習不可用、診斷紀錄開關與是否為空）；`updates`（關於頁的更新狀態）；`show(page)`；`close`；`diagPreview(id, text)`（只回應明確的請求）。圖示不經 pipe：設定程式唯讀讀宿主 bundle（往上三層）的 `AppIcon.icns`。
+- **輸入法→設定程式**：`hello`；`snapshot`（`SettingsModel` 讀的全部設定值，加上 `importBusy`、`models.tsv` 的模型列表、位置列舉（使用者安裝／系統安裝，不送路徑）與顯示名稱）；`status`（備份排除、安全輸入、學習不可用、診斷紀錄開關與是否為空）；`updates`（關於頁的更新狀態；啟動時讀回的上次檢查時間不是有限值、或較新的版本不是 1–32 個以數字開頭的英數字與 `.`、`-`、`+` 時，當作沒有）；`show(page)`；`close`；`diagPreview(id, text)`（只回應明確的請求）。圖示不經 pipe：設定程式唯讀讀宿主 bundle（往上三層）的 `AppIcon.icns`。
 - **設定程式→輸入法**：`hello`；`set(key, value)`，key 是封閉列舉（各 `Bool` 開關、鍵盤排列、強度、Shift 側、標點排列、雙拼方案、空白鍵、聊天／書面、模糊音位元 0..<6、半形符號位元 0..<27、玻璃深淺 0…1 的有限值）；動作 `clearLearning`（只開輸入法現有的確認框）、`setBackupExcluded`、`removeAppProfile(bundle)`（只接受現有的 key、長度有上限）、`setDiagLog`、`diagPreview`、`copyDiag(id)`、`closeDiagPreview`、`checkNow`、`setAutoCheck`、`setNotify`、`install`（只在有可用更新時接受）、`openNotificationSettings`、`importShuangpin`、`cancelShuangpinImport`、`resetShuangpinScheme`、`resetHalfPunctMask`、`refreshExternal`。每個都不帶網址、路徑或自由文字；外部連結（網站、GitHub、贊助）由設定程式自己以 `NSWorkspace` 開編譯期常數。
 - **驗證**：每行在輸入法端先解碼成封閉的 Swift 型別（`SettingsCommand.decode`），轉不了就關閉連線；線上值永遠不會走到 `precondition`。雙拼方案選「自訂」而沒有可載入的方案檔時，`Shell.applyShuangpinScheme` 自己退回微軟雙拼（快照的 `hasCustomShuangpin` 可能比檔案舊）。同一次讀取裡同一個設定只留最新的值（`SettingsPipe.coalesced`，拖滑桿一次送幾十個）；鍵盤排列會在主執行緒同步重建引擎約一秒，所以最多 2 秒套用一次、最新的勝出（間隔跨連線計算；排著等的選擇在視窗關掉後仍照時套用，新一次的立即套用會讓舊的計時作廢；排進去之後若從輸入選單換過排列，選單的較新，排著的那個作廢）；`refreshExternal` 與 `checkNow` 間隔不到 1 秒的丟掉；會在主執行緒做同步工作的指令（雙拼方案、匯入、恢復預設、診斷預覽、安裝更新、開通知設定、清除選字記憶）同一種間隔不到 0.5 秒的丟掉（`SettingsLauncher.heavyInterval`）。連線一關閉，同一次讀取裡剩下的指令不再套用。診斷預覽的 id 是隨機數（1…2⁵³），下一個連線猜不到上一個的 id；預覽超過 128 KiB 的行長上限時，從最舊的紀錄丟起（第一行標頭保留），預覽與複製的是同一份文字。
 - **生命週期**：`close`（`Updates.closeSettings`，開「善解更新」與通知設定之前）送出後以主佇列計時器等，不阻塞：設定程式結束並回收後，或 1 秒到了還沒結束（此時送 SIGTERM），才接著開「善解更新」或通知設定（`SettingsLauncher.close(then:)`）。連線關閉後還沒結束的設定程式在 2 秒後收到 SIGKILL，送出後立刻再走一次回收；握手對不上而留著「請重新開啟輸入法」的那一個給 60 秒（暫定值，`SettingsLauncher.closeGrace`、`killGrace`、`mismatchGrace`）。握手完成前就要關時（視窗還沒出現，`close` 送不出去），直接關閉連線、送 SIGTERM，不讓晚到的 `hello` 再把視窗開出來。回收用程序的 dispatch source 加 `waitpid(WNOHANG)`，還不能回收時每 50 ms 再試，最多 40 次，不在主執行緒阻塞。回收後先把設定程式結束前寫進 pipe、還沒讀的指令讀完並套用（最多 8 次讀取，不再回送任何事件），再關閉連線：程序的結束事件可能比讀取事件先到，關窗前最後一個改動不會遺失。連線關閉時輸入法丟掉診斷預覽與上一次的匯入錯誤、取消匯入並關掉自己開的匯入面板；開匯入面板時送出的快照若發現設定程式已離開，就不開面板，面板關掉時連線已關閉也不讀檔；節流與停滯的計時都用單調時鐘（`systemUptime`），調系統時間不影響；匯入面板開時把輸入法叫到前面，面板關掉後把原本在前面的 App 叫回來。
 - **spawn**：兩條 pipe 一建立就設 close-on-exec；子程序的訊號遮罩清空，SIGTERM、SIGPIPE、SIGHUP、SIGINT 回到預設處理（`POSIX_SPAWN_SETSIGMASK`、`POSIX_SPAWN_SETSIGDEF`）。正式版 spawn 前的簽章核對用 `kSecCSStrictValidate`、`kSecCSCheckAllArchitectures`、`kSecCSCheckNestedCode`。
-- 兩個程序都照 §6.1 的日誌規則。設定程式不記任何東西；輸入法這一層只記兩行固定文字：設定程式異常結束（不是結束碼 0，也不是輸入法送的 SIGTERM／SIGKILL），以及設定程式送來解不開的內容而關閉連線。
+- 兩個程序都照 §6.1 的日誌規則。設定程式不記任何東西；輸入法這一層只記三種固定文字：設定程式異常結束（不是結束碼 0，也不是輸入法送的 SIGTERM／SIGKILL）、設定程式送來解不開的內容而關閉連線，以及有事件送不出去（編不成 JSON 或超過行長上限）。
 
-驗證：`SettingsProtocolTests`（每個指令與事件的編解碼往返；每個 key 的超範圍、型別錯、NaN、未知值、過長的行、未知 key、多出的 key 都拋錯不 trap）、`SettingsPipeTests`（設定程式結束前寫進的指令在回收時讀完並套用、讀端完全不讀時在上限後放棄、持續讀一點就不放棄、放棄時兩端都關閉且測試自己啟動的子程序收到 SIGTERM、大量指令分多次讀取且一則不少、診斷預覽不超過行長上限且保留標頭與最新紀錄、握手前只收相符的 `hello`、握手前除了 `hello` 不送任何事件、期限內沒有 `hello` 就關閉、同一次讀取的合併）、`LogTests`（帶標記的指令、診斷預覽與格式錯的行走過真的 pipe，日誌裡沒有任何標記）、`SelectionKeysShellTests`（選字鍵：未存值與不認得的值、字母與數字選到同一格、編號那一組送到面板、第一個引擎與換排列及背景重建後的引擎、未進入與進入的預測列、開著的窗換編號、雙拼與漢語拼音反灰且值保留）。
+驗證：`SettingsProtocolTests`（每個指令與事件的編解碼往返；每個 key 的超範圍、型別錯、NaN、未知值、過長的行、未知 key、多出的 key 都拋錯不 trap；隨機改壞的指令不是被拒就是在範圍內；編不成 JSON 的事件回報失敗）、`SettingsPipeTests`（設定程式結束前寫進的指令在回收時讀完並套用、讀端完全不讀時在上限後放棄、持續讀一點就不放棄、放棄時兩端都關閉且測試自己啟動的子程序收到 SIGTERM、大量指令分多次讀取且一則不少、診斷預覽不超過行長上限且保留標頭與最新紀錄、握手前只收相符的 `hello`、握手前除了 `hello` 不送任何事件、期限內沒有 `hello` 就關閉、同一次讀取的合併、送不出去的事件略過而連線不斷）、`LogTests`（帶標記的指令、送不出去的事件、診斷預覽與格式錯的行走過真的 pipe，日誌裡沒有任何標記）、`SelectionKeysShellTests`（選字鍵：未存值與不認得的值、字母與數字選到同一格、編號那一組送到面板、第一個引擎與換排列及背景重建後的引擎、未進入與進入的預測列、開著的窗換編號、雙拼與漢語拼音反灰且值保留）。
 
 ## 10. 關於頁的模型列表
 
@@ -590,7 +592,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 13.4 驗證
 
 `DiagLogTests`：
-- `testRecordingAddsNoClientRead`：`activate`、`deactivate`、`commitComposition`、Shift 切換、`toggleAppChat` 與按鍵各一步，在 Shift 切換開與關兩種設定下，bundle ID、文字讀取（`selectedRange`、`markedRange`、`attributedSubstring`）、游標位置與行位置的讀取次數等於加紀錄之前量到的常數。
+- `testRecordingAddsNoClientRead`：`activate`、`deactivate`、`commitComposition`、Shift 切換、`toggleAppChat` 與按鍵各一步，在 Shift 切換開與關兩種設定下，bundle ID、文字讀取（`selectedRange`、`markedRange`、`attributedSubstring`）、游標位置與行位置的讀取次數等於加紀錄之前量到的常數（之後的改動都記在測試的註解裡，其中 #295：送按鍵的步驟各少一次 bundle ID 讀取，§2.2）。
 - 緩衝上限、每種事件的格式、幾個原因同時成立時取第一個、預覽之後的事件不在複製的內容裡、開關（含重建 Shell 仍是關、只改 store 關掉時算空的、經設定或 `storeChanged()` 再打開仍是空的、預覽之後被清空就不複製）、兩個 Shift 交疊或 Shift 早已按著時打字不記 `shift`、另一側位元殘留時乾淨的單按之後照記、一次單按記 `shift` 與 `toggle`（提示畫不出來記 `nohint`）、每一個不算的原因各一個序列、安全輸入時不記 `shift` 但 `toggle` 照記、被按鍵打斷的不記、bundle 清理、剪貼簿的呼叫、預覽與複製逐位元組相同與空緩衝反灰。
 - 打字不進紀錄：標記字串在中文組字送出、英文狀態的 `asciiKey` 路徑、`commitComposition` 三條路徑各打一次，匯出不含標記的任何 4 個以上字母的片段、不含注音符號，每一行都符合 §13.2 的文法，打字不新增事件。
 - `flags`（系統計數、`isSecureInput` 與開關都經注入或設定控制）：系統 +6 時收到 6、0、2 各記 `all`、`none`、`some`；系統 +0 不記；收到比系統多記 `all`；計數繞回（起點 `UInt32.max - 1`、終點 4）算成 6；`flags` 緊接在 `deactivate` 之後、同一個時刻；B 的 `activate` 先於 A 的 `deactivate` 時 A、B 各一行、增量是整個程序的；連續兩次 `activate` 用第一次的起點；沒有 `activate` 的 `deactivate` 與重複的 `deactivate` 不記；殼剛建好的第一段照記；區間開頭、結尾、中途的 `handle`、中途另一個 session 的 `activate` 是安全輸入時不記；診斷開關關著、中途關掉再打開（經設定與經 `storeChanged()`）、「單按 Shift 切換中英」關著時不記；引擎沒建好與 Shift 切換關著時收到的 `flagsChanged` 照算進 `flagsSeen`；每一行都符合 §13.2 的文法。
@@ -633,8 +635,12 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ### 14.4 計時紀錄的設定
 
-- 診斷偏好鍵 `predictionTimingLog`（Bool，沒有算關，出貨預設關）打開紀錄；`predictionTimingLogFile`（字串）是附加寫入的檔案路徑，沒有就只存在記憶體（`Shell.predLog.lines`，測試讀它）。兩個鍵都不在設定視窗，只用 `defaults write`；每次建引擎時重讀。
-- 只在開著時記時間；計數 `timeoutHides` 與 `flickers` 不論開關都累計（只有記憶體裡的數字）。
+- **出貨的 App 沒有這份紀錄**：寫紀錄、開檔與讀兩個偏好鍵的程式只在 `DEBUG`（測試）或 `SHANJIE_TIMING`（計時建置，`docs/spec/semantic-rerank.md` §8.6）時編進去（`PredTimingLog.compiledIn`）。`scripts/build-app.sh` 拒絕 `SHANJIE_TIMING` 與 `SHANJIE_RELEASE_BUILD` 並用，編完後再直接看執行檔：沒設 `SHANJIE_TIMING=1` 卻帶著紀錄的錯誤文字，或設了卻沒有，都停止打包。一般的本機組建也沒有，要量測就用 `SHANJIE_TIMING=1` 建。計時建置另外帶著語意校正的計時，它一啟動就記、安全輸入期間也不停，所以計時建置只裝在量測用的機器上，不在那裡打密碼。
+- 有紀錄的組建裡，診斷偏好鍵 `predictionTimingLog`（Bool，沒有算關）打開紀錄；`predictionTimingLogFile`（字串）是附加寫入的檔案路徑，沒有就只存在記憶體（`Shell.predLog.lines`，測試讀它）。兩個鍵都不在設定視窗，只用 `defaults write`；每次建引擎時重讀。只讀輸入法自己的網域，不看 `NSGlobalDomain`：任何程式都能在那裡寫一個所有 App 都讀得到的值。
+- **安全輸入期間一行都不寫**（`isSecureInput()` 在每一行寫入之前問）：按鍵的時刻就足以透露密碼的長短與節奏。之後的紀錄也看不出中間打了幾鍵：編號只算有記下的鍵，那段期間的鍵之後才到的事件不寫，補算次數扣掉那些鍵的部分。仍看得出有沒有打過鍵（少一行 `delivered`）。
+- 檔案以 `O_NOFOLLOW`、`O_APPEND` 開啟，新檔的權限是 0600，舊檔寬於 0600 就先收緊。最後一層是符號連結、不是一般檔案、不屬於這個使用者或有第二個硬連結，都不寫，記一行靜態錯誤，紀錄只留在記憶體，下次建引擎再試。
+- 上限：記憶體 20,000 行，滿了丟掉較舊的一半，`Shell.trimMemory()` 時全部清掉；檔案 16 MiB，到了就不再寫。
+- 計數 `timeoutHides` 與 `flickers` 不論開關、在任何組建都累計（只有記憶體裡的兩個數字）。
 
 ### 14.5 計時紀錄的格式與事件
 
@@ -643,13 +649,13 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 行 | 意義 |
 |---|---|
 | `mode background\|sync\|off` | 每建一個引擎記一行：背景、同步、預測列關 |
-| `key <n> <t>` | 第 n 個送進核心的鍵到達核心 |
+| `key <n> <t>` | 紀錄裡的第 n 個鍵到達核心（不算安全輸入期間與紀錄關著時的鍵） |
 | `marked <n> <t>` | 組字區畫上（鍵的輸出，或工作套用後的輸出） |
 | `row <n> <t> drawn\|hidden` | 第 n 鍵的預測列畫上，或收起 |
 | `delivered <n> <0\|1>` | 下一鍵到達時寫：第 n 鍵有沒有在它之前畫上自己的列 |
 | `timeout <n> <t>` | 逾時收起 |
 | `flicker <n> <t>` | 閃 |
-| `catchups <n> <c>` | 第 n 鍵處理完之後，核心累計的同步補算次數（`shanjie_engine_pred_catch_ups`） |
+| `catchups <n> <c>` | 第 n 鍵處理完之後，核心累計的同步補算次數（`shanjie_engine_pred_catch_ups`），扣掉沒記下的鍵的部分 |
 
 事件定義（對應 `docs/spec/prediction.md` §12 背景計算與本節 §14.3–§14.5）：
 - **逾時收起**：等待中 100 ms 到了，殼收起列。之後同一份工作套用回 0、列又畫上，也算在這一類，不算閃。
@@ -664,6 +670,9 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `testAnEatenKeyWhileWaitingDoesNotHideTheRow`：等待中核心吃掉的鍵、之後工作套用 → 面板沒有收起過、零逾時收起、零閃。
 - `testTheWaitEndsByARowByTheJobAndNotByACodeFive`、`testAnOutputWithNothingOwedEndsTheWaitAndHidesTheRow`、`testAStaleTimerDoesNothing`：結束等待的方式與過期的計時器。
 - `testTheTimingLogRecordsKeysRowsAndCatchUps`：紀錄的行、封閉的文法、補算次數、預設關。
+- `testTheTimingLogStopsForSecureInput`：安全輸入期間鍵照樣到核心、紀錄不變，`trimMemory()` 清掉紀錄。
+
+`PredTimingLogTests`：安全輸入期間與之後都看不出有幾鍵、安全輸入在寫一個鍵的途中打開也不跳號、關著不寫、檔案 0600 與附加、連結／管線／目錄不寫也不改、兩個上限、不看 `NSGlobalDomain`、打包檢查找的文字與程式裡的相同。
 
 實機（VM）：三種設定（背景、同步、預測列關）交錯的延遲與零閃驗收，讀 §14.5 的紀錄。
 

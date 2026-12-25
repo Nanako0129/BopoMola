@@ -4,7 +4,7 @@
 
 use crate::digits::DigitTable;
 use crate::english_next::Followers;
-use crate::lm::{CappedLexicon, Lm, Scoring};
+use crate::lm::{CappedLexicon, Ctx, Lm, Scoring};
 use crate::predidx::Image;
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::borrow::Borrow;
@@ -465,6 +465,28 @@ impl Ents {
     pub(crate) fn is_mapped(&self) -> bool {
         matches!(self, Ents::Mapped { .. })
     }
+    /// One-shot view for a load-time sweep, like `U32s::startup_view`: a cached file is mapped until the view drops, so the sweep fills no `BlockCache` slot.
+    pub(crate) fn startup_view(&self) -> EntsStartupView<'_> {
+        let tmp = match self {
+            Ents::Mapped { image, .. } => image.temp_map(),
+            Ents::Built(_) => None,
+        };
+        EntsStartupView { src: self, tmp }
+    }
+}
+
+pub(crate) struct EntsStartupView<'a> {
+    src: &'a Ents,
+    tmp: Option<crate::mmap::TempMapped>,
+}
+
+impl EntsStartupView<'_> {
+    pub(crate) fn view(&self) -> EntsView<'_> {
+        match (self.src, &self.tmp) {
+            (Ents::Mapped { off, n, .. }, Some(t)) => EntsView::Le(t[*off..*off + n * ENT_BYTES].as_chunks::<ENT_BYTES>().0),
+            (src, _) => src.view(),
+        }
+    }
 }
 
 /// The entries of an `Ents`: native values, little-endian bytes, or a `BlockFile` range.
@@ -844,8 +866,8 @@ pub struct IndexCore {
 }
 
 impl IndexCore {
-    /// The part of the core of `base` (a lexicon without a layer); `list(base, r)` gives reading `r`'s entries as main caps them (`CappedLexicon::main_list`).
-    pub(crate) fn new(base: Arc<Lexicon>, list: impl Fn(&crate::LexStartupView<'_>, usize) -> Vec<crate::Ent>, lm: &Lm) -> IndexCore {
+    /// The part of the core of `base` (a lexicon without a layer); `list(base, lm, r)` gives reading `r`'s entries as main caps them (`CappedLexicon::main_list`).
+    pub(crate) fn new(base: Arc<Lexicon>, list: impl Fn(&crate::LexStartupView<'_>, &crate::lm::LmStartupView<'_>, usize) -> Vec<crate::Ent>, lm: &Lm) -> IndexCore {
         let t = SylTables::new(&base);
         let lv = base.startup_view();
         let sv = lm.startup_view();
@@ -861,7 +883,7 @@ impl IndexCore {
             if rd == u32::MAX {
                 continue;
             }
-            for e in list(&lv, r) {
+            for e in list(&lv, &sv, r) {
                 let word = lv.str_at(e.off, e.len);
                 let wix = lv.find_wix(&word).expect("every word of a main reading is in by_word");
                 ents.push(Ent { lp: e.score, wid: sv.word_id(&word).unwrap_or(u32::MAX), wix, rd, wlen: word.chars().count() as u32 });
@@ -899,6 +921,7 @@ impl IndexCore {
     }
 
     /// Clears cached `CompactDigitWords` entries and frees the backing `Vec` allocation (`CORE-HEAP-SLIM-1` §1.2).
+    #[cfg(test)]
     pub(crate) fn clear_words_cache(&self) {
         let mut g = match self.words.lock() {
             Ok(g) => g,
@@ -933,6 +956,7 @@ impl IndexCore {
         (&self.ents, &self.rd_to_lex, &self.by_prefix)
     }
 
+    #[cfg(test)]
     fn word(&self, e: &Ent) -> WordBuf<'_> {
         self.base.word_by_wix(e.wix)
     }
@@ -1081,7 +1105,7 @@ impl IndexLayer {
             }
             ins.push(lo as u32);
             rd_to_lex.push(r as u32);
-            for e in capped.main_list_with_view(&lv, r, lm) {
+            for e in capped.main_list_with_view(&lv, r, &sv) {
                 let word = lv.str_at(e.off, e.len);
                 ents.push(Ent { lp: e.score, wid: sv.word_id(&word).unwrap_or(u32::MAX), wix: lv.find_wix(&word).expect("an entry's word"), rd: rank as u32, wlen: word.chars().count() as u32 });
             }
@@ -1111,9 +1135,42 @@ impl IndexLayer {
         }
         let mut toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
         toneless.shrink_to_fit();
-        let lpz = LayerLpz::build(core, &lv, &ents, &syls, &rd_to_lex, &dead_ents, lm);
+        // `LayerLpz::build` opens its own view: this one's pages (every word of the layer) would add to what it maps.
         drop(lv);
+        let lpz = LayerLpz::build(core, lex, &ents, &syls, &rd_to_lex, &dead_ents, lm);
         IndexLayer { ents, syls, rd_to_lex, ins, dead, dead_ents, by_prefix_keys, by_prefix_pos, toneless, lpz }
+    }
+
+    /// Whether `o` is this part field by field (scores and sums bit for bit; the buckets by prefix, their places in `by_prefix_pos` following a
+    /// map's order): the first field that differs.
+    #[cfg(test)]
+    fn same_as(&self, o: &IndexLayer) -> Result<(), String> {
+        fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
+            if a == b { Ok(()) } else { Err(format!("layer {name}")) }
+        }
+        let ents = |l: &IndexLayer| l.ents.iter().map(|e| (e.lp.to_bits(), e.wid, e.wix, e.rd, e.wlen)).collect::<Vec<_>>();
+        eq("ents", ents(self), ents(o))?;
+        eq("syls", &self.syls, &o.syls)?;
+        eq("rd_to_lex", &self.rd_to_lex, &o.rd_to_lex)?;
+        eq("ins", &self.ins, &o.ins)?;
+        eq("dead", &self.dead, &o.dead)?;
+        eq("dead_ents", &self.dead_ents, &o.dead_ents)?;
+        eq("by_prefix", self.by_prefix_keys.len(), o.by_prefix_keys.len())?;
+        for k in self.by_prefix_keys.keys() {
+            eq("by_prefix", self.bucket_slice(k), o.bucket_slice(k))?;
+        }
+        eq("toneless", &self.toneless, &o.toneless)?;
+        let (a, b) = (&self.lpz, &o.lpz);
+        eq("lpz.by_wix", &a.by_wix, &b.by_wix)?;
+        eq("lpz.by_wid", &a.by_wid, &b.by_wid)?;
+        eq("lpz.wid_bits", &a.wid_bits, &b.wid_bits)?;
+        eq("lpz.extra", &a.extra, &b.extra)?;
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        let tab = |t: &PrefixTabHead| (t.n, bits(&t.all), bits(&t.nocls), bits(&t.cls));
+        eq("lpz.delta", a.delta.iter().map(tab).collect::<Vec<_>>(), b.delta.iter().map(tab).collect::<Vec<_>>())?;
+        eq("lpz.delta_off", &a.delta_off, &b.delta_off)?;
+        eq("lpz.ecw", &a.ecw, &b.ecw)?;
+        eq("lpz.ev", bits(&a.ev), bits(&b.ev))
     }
 }
 
@@ -1150,6 +1207,14 @@ impl FirstBodyLeafMask {
         let i = leaf as usize;
         self.words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0)
     }
+}
+
+/// What a one-shot sweep at load reads an entry's word and reading through (`Index::startup_view`): the lexicon and the core's `rd_to_lex`. Each is
+/// mapped until the view drops when its file is read through the block cache (docs/spec/decoder.md §3.5), so the sweep fills no slot of it; a table
+/// already in memory is borrowed, and a file that cannot be mapped is read through the cache. The function that opens it drops it before it returns.
+pub(crate) struct IndexStartupView<'a> {
+    lex: crate::LexStartupView<'a>,
+    rd_to_lex: U32StartupView<'a>,
 }
 
 /// Where an entry is: its position in its part's entries and whether the part is the layer's. 8 bytes where a `Hit` is 32: what a scan
@@ -1524,6 +1589,17 @@ impl<'i> Merge<'i> {
 }
 
 impl Index {
+    /// Whether both parts of `o` are this index's (`IndexCore::same_as`, `IndexLayer::same_as`): the first field that differs.
+    #[cfg(test)]
+    pub(crate) fn same_parts(&self, o: &Index) -> Result<(), String> {
+        self.core.same_as(&o.core)?;
+        match (&self.layer, &o.layer) {
+            (None, None) => Ok(()),
+            (Some(a), Some(b)) => a.same_as(b),
+            _ => Err("layer".into()),
+        }
+    }
+
     /// The index of `lex`, built whole (its own core part; `CappedLexicon::predict_index` is the one that shares the core part).
     pub fn new(lex: &CappedLexicon, lm: &Lm) -> Index {
         Index::over(Arc::new(lex.index_core(lm)), lex, lm)
@@ -1550,14 +1626,36 @@ impl Index {
         self.lex.word_by_wix(h.0.wix)
     }
 
+    /// The lexicon's reading of the entry; `core_rd` reads the core's `rd_to_lex`.
+    #[inline]
+    fn lex_reading(&self, h: Hit, core_rd: impl FnOnce(usize) -> u32) -> usize {
+        let r = match (&self.layer, h.1) {
+            (Some(l), true) => l.rd_to_lex[h.0.rd as usize],
+            _ => core_rd(h.0.rd as usize),
+        };
+        r as usize
+    }
+
     /// The syllable ids of the entry's reading.
     #[inline]
     fn hsyl_ids(&self, h: Hit) -> KeyIds<'_> {
-        let r = match (&self.layer, h.1) {
-            (Some(l), true) => l.rd_to_lex[h.0.rd as usize],
-            _ => self.core.rd_to_lex.get(h.0.rd as usize),
-        };
-        self.lex.reading_syl_ids(r as usize)
+        self.lex.reading_syl_ids(self.lex_reading(h, |i| self.core.rd_to_lex.get(i)))
+    }
+
+    /// `hsyl_ids` for a sweep at load, read through its views.
+    #[inline]
+    fn hsyl_ids_view<'v>(&self, v: &'v IndexStartupView<'_>, h: Hit) -> KeyIds<'v> {
+        v.lex.reading_syl_ids(self.lex_reading(h, |i| v.rd_to_lex.get(i)))
+    }
+
+    /// The load-time views of the words and readings this index reads from files (`IndexStartupView`).
+    pub(crate) fn startup_view(&self) -> IndexStartupView<'_> {
+        IndexStartupView { lex: self.lex.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view() }
+    }
+
+    /// The same of the core's entries, for a sweep that looks them up by position (`word_pids`); a walk over all of them reads past the cache as it is.
+    pub(crate) fn ents_startup_view(&self) -> EntsStartupView<'_> {
+        self.core.ents.startup_view()
     }
 
     /// The entry's reading as a sort key over both parts: the place among the core's readings first, a layer reading before the core reading
@@ -1581,7 +1679,11 @@ impl Index {
     }
 
     pub(crate) fn reading_names(&self, h: Hit) -> Vec<String> {
-        self.hsyl_ids(h).iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
+        self.names_of(self.hsyl_ids(h))
+    }
+
+    fn names_of(&self, ids: KeyIds<'_>) -> Vec<String> {
+        ids.iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
     }
 
     /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
@@ -2077,12 +2179,13 @@ impl LayerLpz {
         self.by_wid[lo..].iter().take_while(move |x| x.0 == wid).map(|x| x.1)
     }
 
-    fn build(core: &IndexCore, lex: &crate::LexStartupView<'_>, ents: &[Ent], syls: &[Option<Syl>], rd_to_lex: &[u32], dead_ents: &[u64], lm: &Lm) -> LayerLpz {
+    fn build(core: &IndexCore, lex: &Lexicon, ents: &[Ent], syls: &[Option<Syl>], rd_to_lex: &[u32], dead_ents: &[u64], lm: &Lm) -> LayerLpz {
         let c = &core.lpz;
         if !c.fast {
             return LayerLpz::default();
         }
         let n0 = c.tabs.len() as u32;
+        let lex = lex.startup_view();
         let syl = |s: u32| syl_in(&core.syls, syls, s);
         let chars_of = |e: &Ent| -> &[char] { &lex.key_of(rd_to_lex[e.rd as usize] as usize).first().and_then(syl).expect("a listed reading has only zhuyin syllables").chars[..] };
         let mut by_wix: Vec<(u32, u32)> = ents.iter().enumerate().map(|(i, e)| (e.wix, i as u32)).collect();
@@ -2095,12 +2198,14 @@ impl LayerLpz {
         for &(w, _) in &by_wid {
             wid_bits[w as usize / 64] |= 1 << (w % 64);
         }
+        let core_ents = core.ents.startup_view();
+        let core_ents = core_ents.view();
         // The words whose contribution changes: the layer's words and the words of the core entries the layer replaces.
         let mut affected: Vec<u32> = ents.iter().map(|e| e.wix).collect();
         for (k, &word) in dead_ents.iter().enumerate() {
             let mut bits = word;
             while bits != 0 {
-                affected.push(core.ents.get(k * 64 + bits.trailing_zeros() as usize).wix);
+                affected.push(core_ents.get(k * 64 + bits.trailing_zeros() as usize).wix);
                 bits &= bits - 1;
             }
         }
@@ -2132,7 +2237,7 @@ impl LayerLpz {
             if let Some(&f) = c.first_by_wix.get(w as usize).filter(|&&f| f != NO_ENT) {
                 let mut pos = f;
                 loop {
-                    let e = &core.ents.get(pos as usize);
+                    let e = &core_ents.get(pos as usize);
                     wid = wid.or((e.wid != u32::MAX).then_some(e.wid));
                     let dead = dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1;
                     let chars = &lex.reading_syl_ids(core_rd_get(e.rd as usize)).first().and_then(|s| core.syls[s as usize].as_ref()).expect("a listed reading has only zhuyin syllables").chars;
@@ -2253,7 +2358,101 @@ impl PSums<'_> {
     }
 }
 
+/// Per prefix number, the sum over the sentence start's seen successors compatible with the prefix that `digits::Scorer::split_total` otherwise adds
+/// up key by key, for the profile slots of `Index::prefix_sums` (docs/spec/english-mixed.md §7.3). The sentence start is the one context whose row
+/// is walked again and again (192,638 successors), so its walk is done once, by `Index::start_totals`.
+pub(crate) struct StartTotals {
+    /// The context the totals are of: `Lm::context_of("<s>")`.
+    cx: Ctx,
+    tot: Box<[[f64; 2]]>,
+}
+
+impl StartTotals {
+    #[cfg(test)]
+    pub(crate) fn same_as(&self, o: &StartTotals) -> bool {
+        self.cx == o.cx && self.tot.iter().flatten().map(|x| x.to_bits()).eq(o.tot.iter().flatten().map(|x| x.to_bits()))
+    }
+
+    /// The total of the prefix numbered `pid` in profile slot `prof`, when `cx` is the sentence start.
+    #[inline]
+    pub(crate) fn get(&self, cx: Ctx, pid: u32, prof: usize) -> Option<f64> {
+        if cx != self.cx {
+            return None;
+        }
+        self.tot.get(pid as usize).map(|t| t[prof])
+    }
+}
+
 impl Index {
+    /// The sentence start's seen totals, bit for bit what the walk gives: one walk over the row in ascending model id adds every word to each of its
+    /// prefixes once, with the score `seen_lp` has for the pair. The sweep reads the model, the entries and the lexicon through load-time views, not
+    /// through the block cache the keys use. Empty when the prefixes have no numbers (`lpz_fast`).
+    pub(crate) fn start_totals(&self, lm: &Lm) -> StartTotals {
+        let cx = lm.context_of("<s>");
+        if !self.lpz_fast() {
+            return StartTotals { cx, tot: Box::default() };
+        }
+        let mut tot = vec![[0.0f64; 2]; self.n_pids()].into_boxed_slice();
+        let ctx = lm.plain_ctx(cx);
+        let pcs = ctx.pc_row();
+        let sv = lm.startup_view();
+        let ents = self.core.ents.startup_view();
+        let ents = ents.view();
+        let layer = self.layer.as_ref().map(|l| (l, self.lex.startup_view()));
+        let c = &self.core.lpz;
+        let dead = |pos: u32| self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+        // `(prefix, best score)` of the word at hand. The core's entries come best first, so the first one of a prefix is its best; the layer's only raise it.
+        let mut best: Vec<(u32, f64)> = Vec::new();
+        for (wid, k) in sv.seen(&ctx) {
+            best.clear();
+            if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+                let (mut pos, mut leaf) = (c.pos_by_wid[wid as usize], u32::from(v & !LEAF_MULTI));
+                loop {
+                    if !dead(pos) {
+                        let lp = ents.get(pos as usize).lp;
+                        let mut x = leaf;
+                        while x != NO_ENT {
+                            if best.iter().all(|b| b.0 != x) {
+                                best.push((x, lp));
+                            }
+                            x = c.parent[x as usize];
+                        }
+                    }
+                    if v & LEAF_MULTI == 0 {
+                        break;
+                    }
+                    match c.next_leaf(pos) {
+                        Some(n) => (pos, leaf) = n,
+                        None => break,
+                    }
+                }
+            }
+            if let Some((l, lv)) = layer.as_ref().filter(|(l, _)| l.lpz.has_wid(wid)) {
+                for i in l.lpz.of_wid(wid) {
+                    let e = &l.ents[i as usize];
+                    let Some(y) = lv.reading_syl_ids(l.rd_to_lex[e.rd as usize] as usize).first().and_then(|s| self.syl(s)) else { continue };
+                    for pid in (1..=y.chars.len()).filter_map(|j| self.pid(&y.chars[..j])) {
+                        match best.iter_mut().find(|b| b.0 == pid) {
+                            Some(b) => b.1 = b.1.max(e.lp),
+                            None => best.push((pid, e.lp)),
+                        }
+                    }
+                }
+            }
+            if best.is_empty() {
+                continue;
+            }
+            let class = pcs.as_ref().and_then(|row| sv.class_emit(Some(wid)).map(|(cw, emit)| (row[cw], emit)));
+            for &(pid, lp) in &best {
+                let pbs = sv.unigram_back_both(Some(wid), lp);
+                for (t, pb) in tot[pid as usize].iter_mut().zip(pbs) {
+                    *t += ctx.seen_term(k, pb, class.map_or(pb, |(pc, emit)| ctx.mixed(pb, pc, emit)));
+                }
+            }
+        }
+        StartTotals { cx, tot }
+    }
+
     /// Whether the `lp_z` tables could be built (see `LpzCore::fast`).
     pub(crate) fn lpz_fast(&self) -> bool {
         self.core.lpz.fast
@@ -2412,9 +2611,10 @@ impl Index {
     }
 
     /// The numbers of the prefixes the live entries of the word `wix` have (every prefix of the first syllable's characters), each once, pushed to `out`.
-    pub(crate) fn word_pids(&self, wix: u32, out: &mut Vec<u32>) {
+    /// For a sweep over many words at load: `v` and `ents` are the caller's views of this index (`startup_view`, `ents_startup_view`).
+    pub(crate) fn word_pids(&self, v: &IndexStartupView<'_>, ents: EntsView<'_>, wix: u32, out: &mut Vec<u32>) {
         let mut push = |this: &Index, h: Hit| {
-            if let Some(y) = this.hsyl_ids(h).first().and_then(|s| this.syl(s)) {
+            if let Some(y) = this.hsyl_ids_view(v, h).first().and_then(|s| this.syl(s)) {
                 for j in 1..=y.chars.len() {
                     if let Some(pid) = this.pid(&y.chars[..j]) {
                         if !out.contains(&pid) {
@@ -2429,7 +2629,7 @@ impl Index {
             loop {
                 let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
                 if !dead {
-                    push(self, Hit(self.core.ents.get(pos as usize), false));
+                    push(self, Hit(ents.get(pos as usize), false));
                 }
                 match self.core.lpz.next(pos) {
                     Some(n) => pos = n,
@@ -3183,6 +3383,19 @@ impl DigitWords {
         self.core.clone()
     }
 
+    /// Every field of every word (`rows` leaves out the reading's sort key and the word's number), the core's answers and the layer's apart.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn full_rows(&self) -> [Vec<(String, u64, u64, u32, Option<u32>, u32, Vec<String>)>; 2] {
+        let row = |w: &str, d: DigitWordRef<'_>| (w.to_string(), d.lp().to_bits(), d.rk(), d.wlen(), d.wid(), d.wix(), d.reading());
+        let c = &*self.core;
+        let mut core: Vec<_> = c.entries.iter().map(|r| row(c.word_of(r), DigitWordRef::Core(c, r))).collect();
+        core.extend(c.overflow.iter().map(|(w, d)| row(w, DigitWordRef::Layer(d))));
+        let mut layer: Vec<_> = self.layer.iter().map(|(w, d)| row(w, DigitWordRef::Layer(d))).collect();
+        layer.sort();
+        [core, layer]
+    }
+
     /// Every word with its best entry (score bits, word length, model id, reading), sorted by word: what a check compares two builds by.
     #[doc(hidden)]
     pub fn rows(&self) -> Vec<(String, u64, u32, Option<u32>, Vec<String>)> {
@@ -3213,8 +3426,9 @@ impl DigitWords {
 }
 
 impl Index {
-    fn digit_word(&self, h: Hit) -> DigitWord {
-        DigitWord { lp: h.0.lp, rk: self.rk(h), wlen: h.0.wlen, wid: (h.0.wid != u32::MAX).then_some(h.0.wid), reading: self.reading_names(h), wix: h.0.wix }
+    fn digit_word(&self, v: &IndexStartupView<'_>, h: Hit) -> DigitWord {
+        let reading = self.names_of(self.hsyl_ids_view(v, h));
+        DigitWord { lp: h.0.lp, rk: self.rk(h), wlen: h.0.wlen, wid: (h.0.wid != u32::MAX).then_some(h.0.wid), reading, wix: h.0.wix }
     }
 
     /// The first entry in the index order (highest score, then word length, reading, word) of every word in `words` that has one.
@@ -3311,6 +3525,7 @@ impl Index {
         });
         let key = (len, mix.0, mix.1);
         let cpart = &self.core;
+        let v = self.startup_view();
         let lock_words = || match self.core.words.lock() {
             Ok(g) => g,
             Err(p) => {
@@ -3334,17 +3549,15 @@ impl Index {
                     let mut syl_pool: Vec<u32> = Vec::new();
                     let mut entries: Vec<CompactDigitRow> = Vec::new();
                     let mut overflow: Vec<(Box<str>, DigitWord)> = Vec::new();
-                    let clv = cpart.base.startup_view();
-                    let rd_view = cpart.rd_to_lex.startup_view();
                     let names = cpart.base.syl_names();
                     for e in cpart.ents.iter() {
                         if seen_wix.contains(&e.wix) {
                             continue;
                         }
-                        let w = clv.word_by_wix(e.wix);
+                        let w = v.lex.word_by_wix(e.wix);
                         if contains(&w) {
                             seen_wix.insert(e.wix);
-                            let syl_ids = clv.reading_syl_ids(rd_view.get(e.rd as usize) as usize);
+                            let syl_ids = v.lex.reading_syl_ids(v.rd_to_lex.get(e.rd as usize) as usize);
                             let syl_cnt = syl_ids.len();
                             let rk = (e.rd as u64) << 32 | u32::MAX as u64;
                             if let (Ok(word_off), Ok(word_len), Ok(syl_off), Ok(syl_len)) = (
@@ -3382,8 +3595,6 @@ impl Index {
                             }
                         }
                     }
-                    drop(rd_view);
-                    drop(clv);
                     entries.sort_unstable_by(|a, b| {
                         let wa = &word_arena[a.word_off as usize..a.word_off as usize + a.word_len as usize];
                         let wb = &word_arena[b.word_off as usize..b.word_off as usize + b.word_len as usize];
@@ -3419,11 +3630,11 @@ impl Index {
             // A word whose core answer sits in a replaced reading: the core's next entry of it has to be looked for.
             let mut again: HashMap<WordBuf<'_>, DigitWord> = HashMap::new();
             for &e in &l.ents {
-                let (h, w) = (Hit(e, true), self.hword(Hit(e, true)));
+                let (h, w) = (Hit(e, true), v.lex.word_by_wix(e.wix));
                 if !contains(&w) || layer.contains_key(w.as_str()) || again.contains_key(w.as_str()) {
                     continue;
                 }
-                let mine = self.digit_word(h);
+                let mine = self.digit_word(&v, h);
                 match core.get_ref(&w) {
                     Some(c) if dead(c.rk()) => {
                         again.insert(w, mine);
@@ -3443,14 +3654,14 @@ impl Index {
                 wanted.sort_unstable();
                 let wanted = |e: &Ent| {
                     let hit = wanted.binary_search(&e.wix).is_ok();
-                    debug_assert!(hit || !again.contains_key(cpart.word(e).as_str()), "a wanted word is found by its number");
+                    debug_assert!(hit || !again.contains_key(v.lex.word_by_wix(e.wix).as_str()), "a wanted word is found by its number");
                     hit
                 };
                 for e in cpart.ents.iter().filter(|e| wanted(e) && l.dead[e.rd as usize / 64] >> (e.rd % 64) & 1 == 0) {
-                    let w = cpart.word(&e);
+                    let w = v.lex.word_by_wix(e.wix);
                     if let (Some(mine), false) = (again.get(w.as_str()), found.contains(w.as_str())) {
                         found.insert(w.clone());
-                        let c = self.digit_word(Hit(e, false));
+                        let c = self.digit_word(&v, Hit(e, false));
                         layer.insert(w.to_string(), if better(&c, mine) { c } else { mine.clone() });
                     }
                 }
@@ -3744,6 +3955,158 @@ mod tests {
         assert_eq!(ia.probe_first_bucket_len(&u), n, "one text");
         assert_eq!(ib.probe_first_bucket_len(&u), n, "layered: the core's replaced entries out, the layer's in");
         assert!(compat_words(ib, &u).len() <= ib.probe_first_bucket_len(&u));
+    }
+
+    /// `Index::start_totals` against the walk it replaces: `PlainCtx::seen` with `seen_lp` for every prefix, added in the walk's order. Bits of the
+    /// totals, not of `lp_z`: its log10 would hide a last-bit difference.
+    fn check_start_totals(idx: &Index, lm: &Lm, what: &str) -> Vec<[f64; 2]> {
+        use crate::lm::Profile;
+        let t = idx.start_totals(lm);
+        let cx = lm.context_of("<s>");
+        let ctx = lm.plain_ctx(cx);
+        let row: Vec<(u32, u32)> = ctx.seen().collect();
+        assert!(!row.is_empty(), "premise: the sentence start has successors");
+        let prefixes = idx.prefixes();
+        assert_eq!(prefixes.len(), idx.n_pids(), "premise: every number has a bucket");
+        let mut all = vec![[0.0; 2]; idx.n_pids()];
+        for p in &prefixes {
+            let pid = idx.pid(p).unwrap();
+            let seen: Vec<(u32, u32, f64)> = row.iter().filter_map(|&(w, k)| idx.seen_lp(w, p, pid).map(|lp| (w, k, lp))).collect();
+            for (prof, profile) in [(0, Profile::Chat), (1, Profile::Formal)] {
+                let mut want = 0.0;
+                for &(w, k, lp) in &seen {
+                    let pb = lm.unigram_back(lm.scoring(profile), Some(w), lp);
+                    want += ctx.kept(k) + ctx.back * (pb - ctx.base(Some(w), pb));
+                }
+                let got = t.get(cx, pid, prof).expect("a total for every number");
+                assert_eq!(got.to_bits(), want.to_bits(), "{what} {p:?} {profile:?}: {got} vs {want} over {} seen words", seen.len());
+                all[pid as usize][prof] = got;
+            }
+        }
+        for c in ["", "的", "\u{1}no-such-word"] {
+            assert!(t.get(lm.context_of(c), 0, 0).is_none(), "{what}: {c:?} is not the sentence start");
+        }
+        all
+    }
+
+    /// Contract sent-start-memo §5.1 on a small lexicon with the shipped model, so that every word has a class and a place in the sentence start's row: a
+    /// word whose replaced (dead) entry scores above its live one, a word the layer scores above the core and one the other way round, a word with
+    /// several entries under one prefix, a prefix only the layer has, and a prefix whose core entries are all dead.
+    #[test]
+    fn start_totals_take_the_best_live_entry_of_each_word_once() {
+        let lm = lm();
+        let base = "ㄨㄛˇ 我 -1\nㄨㄛˋ 我 -4\nㄋㄧˇ 你 -3\nㄋㄧˊ 你 -2\nㄊㄚ 他 -2\nㄓㄜˋ 這 -2\nㄓㄟˋ 這 -3\nㄅㄨˋ 不 -2\n";
+        let pack = "ㄨㄛˊ\t窩\t-3\tacg\nㄊㄚˊ\t他\t-1\tacg\nㄊㄚˇ\t他\t-6\tacg\nㄆㄧㄚ\t你\t-2.5\tacg\nㄓㄜˊ\t這\t-6\tacg\n";
+        let core = Arc::new(Lexicon::parse(base).unwrap());
+        let layered = Arc::new(core.with_layer(pack).unwrap());
+        let capped = CappedLexicon::with_packs(layered, pack, "", &lm, None).unwrap();
+        let mut idx = Index::over(Arc::new(capped.index_core(&lm)), &capped, &lm);
+        for w in ["我", "你", "他", "這", "不"] {
+            let (cw, _) = lm.class_emit(lm.word_id(w)).expect("premise: the word has a class");
+            assert!(lm.plain_ctx(lm.context_of("<s>")).pc(cw).is_some(), "premise: so has the sentence start");
+        }
+        // By hand: here the layer took over every reading of 他 and 這 at the core's score. Their core entries live again, and 他 scores higher in the
+        // layer than in the core, 這 lower.
+        let (ta, zhe) = (lm.word_id("他").unwrap(), lm.word_id("這").unwrap());
+        for pos in (0..idx.core.ents.len()).filter(|&i| [ta, zhe].contains(&idx.core.ents.get(i).wid)) {
+            idx.layer.as_mut().unwrap().dead_ents[pos / 64] &= !(1 << (pos % 64));
+        }
+        for e in idx.layer.as_mut().unwrap().ents.iter_mut() {
+            e.lp += if e.wid == ta { 1.0 } else if e.wid == zhe { -1.0 } else { 0.0 };
+        }
+        for (w, c, above) in [(ta, 'ㄊ', true), (zhe, 'ㄓ', false)] {
+            let pid = idx.pid(&[c]).unwrap();
+            let core = idx.core.ents.iter().filter(|e| e.wid == w).map(|e| e.lp).fold(f64::MIN, f64::max);
+            let layer = idx.layer.as_ref().unwrap().ents.iter().filter(|e| e.wid == w).map(|e| e.lp).fold(f64::MIN, f64::max);
+            assert!(if above { layer > core } else { layer < core }, "premise: {c}: layer {layer}, core {core}");
+            assert_eq!(idx.seen_lp(w, &[c], pid), Some(layer.max(core)));
+        }
+        check_start_totals(&idx, &lm, "live");
+        // Kill entries by hand (a pack replaces whole readings and brings the words back, capped or not; the bits are what every reader goes by).
+        let at = |idx: &Index, w: &str, rd: &str| {
+            let pos = idx.core.ents.iter().position(|e| idx.core.word(&e) == w && idx.reading_names(Hit(e, false)).join("-") == rd);
+            pos.unwrap_or_else(|| panic!("premise: {w} {rd} in the core"))
+        };
+        let (wo, bu) = (at(&idx, "我", "ㄨㄛˇ"), at(&idx, "不", "ㄅㄨˋ"));
+        let p: Vec<char> = "ㄨㄛ".chars().collect();
+        let (wid, pid) = (lm.word_id("我").unwrap(), idx.pid(&p).unwrap());
+        let before = idx.seen_lp(wid, &p, pid).unwrap();
+        for pos in [wo, bu] {
+            idx.layer.as_mut().unwrap().dead_ents[pos / 64] |= 1 << (pos % 64);
+        }
+        assert!(idx.seen_lp(wid, &p, pid).unwrap() < before, "premise: the dead entry scored above the live ones");
+        let tot = check_start_totals(&idx, &lm, "dead");
+        let b = idx.pid(&['ㄅ']).unwrap() as usize;
+        assert_eq!(tot[b], [0.0; 2], "every entry under ㄅ is dead");
+    }
+
+    /// The same on the shipped bigram model alone, with no class table and no Kneser-Ney file: the terms then have no class part.
+    #[test]
+    fn start_totals_without_the_side_files() {
+        let plain = Lm::parse(&std::fs::read(data_root().join("data/lm/bigram.sjlm")).unwrap()).unwrap();
+        assert!(plain.class_slots() == 0 && plain.plain_ctx(plain.context_of("<s>")).pc_row().is_none(), "premise: no classes");
+        let core = Arc::new(Lexicon::parse("ㄨㄛˇ 我 -1\nㄋㄧˇ 你 -3\nㄊㄚ 他 -2\nㄊㄚ 她 -2.5\n").unwrap());
+        let capped = CappedLexicon::new(Arc::new(core.with_layer("ㄊㄚˊ\t他\t-1\tacg\n").unwrap()), "", &plain, None).unwrap();
+        let tot = check_start_totals(capped.predict_index(&plain), &plain, "no side files");
+        assert!(tot.iter().any(|t| t[0] != 0.0));
+    }
+
+    /// Contract sent-start-memo §5.1, §5.6 on the shipped data: with no pack, with each pack, with the default packs and with all of them, every total is
+    /// the walk's bit for bit, and the table is small.
+    #[test]
+    fn start_totals_are_the_walk_bit_for_bit_on_the_shipped_data() {
+        use crate::engine::{capping_overlay, load_lexicon_packs, read_packs_detailed, PACK_ALL, PACK_OOV};
+        let (lm, dir, packs) = (lm(), data_root().join("data/lexicon"), data_root().join("data/packs"));
+        let masks: Vec<u32> = [0, 29, PACK_ALL].into_iter().chain((0..32).map(|i| 1 << i).filter(|b| PACK_ALL & b != 0)).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some(&mask) = masks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+                        let oov = read_packs_detailed(&packs, mask & PACK_OOV).unwrap();
+                        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &oov, &lm, None).unwrap();
+                        let idx = capped.predict_index(&lm);
+                        let tot = check_start_totals(idx, &lm, &format!("mask {mask}"));
+                        assert!(tot.iter().any(|t| t[0].to_bits() != t[1].to_bits()), "premise: the two profiles differ");
+                        assert!(std::mem::size_of_val(&idx.start_totals(&lm).tot[..]) <= 64 << 10, "mask {mask}");
+                    }
+                });
+            }
+        });
+    }
+
+    /// Contract sent-start-memo §5.6: with the prebuilt files read through the block cache, building the totals leaves the cache alone, with no pack and
+    /// with the default ones (the layer's entries also need their readings).
+    #[test]
+    fn start_totals_do_not_go_through_the_block_cache() {
+        use crate::engine::{load_lexicon_packs, AssetMode, LEXICON_BIN_FILE, PREDIDX_BIN_FILE};
+        let (root, lm_path) = (data_root(), data_root().join("data/lm/bigram.sjlm"));
+        if !in_child("predict::tests::start_totals_do_not_go_through_the_block_cache") {
+            return;
+        }
+        let dir = temp_predscan_dir("starttotals");
+        for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap().map(Result::unwrap).filter(|e| e.file_type().unwrap().is_file()) {
+            std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+        }
+        crate::lexbin::write_atomic(&dir.join(LEXICON_BIN_FILE), &crate::lexbin::build_image(&dir).unwrap()).unwrap();
+        crate::lexbin::write_atomic(&dir.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&dir, &lm_path).unwrap()).unwrap();
+        let lm = Lm::load(&lm_path).unwrap();
+        let (_, pack) = load_lexicon_packs(&root.join("data/lexicon"), Some((root.join("data/packs").as_path(), 29))).unwrap();
+        for (name, pack) in [("no pack", None), ("default packs", Some(pack.as_str()))] {
+            let capped = open_synthetic_capped(&dir, &lm, pack, AssetMode::MemoryFirst);
+            let idx = capped.predict_index(&lm);
+            assert!(idx.test_core_cached() && idx.layer.is_some() == pack.is_some(), "premise: the index is read through the cache");
+            crate::block_cache::purge_all();
+            let ((_, m0), d0) = (crate::block_cache::stats(), crate::block_cache::direct_reads());
+            let t = idx.start_totals(&lm);
+            let ((_, m1), d1) = (crate::block_cache::stats(), crate::block_cache::direct_reads());
+            println!("start_totals, {name}: {} block-cache misses, {} direct reads", m1 - m0, d1 - d0);
+            assert!(t.tot.iter().any(|t| t[0] != 0.0));
+            assert!(m1 - m0 <= 16, "{name}: {} misses", m1 - m0);
+            check_start_totals(idx, &lm, name); // the totals read through the mappings are the walk's
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

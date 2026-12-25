@@ -58,6 +58,42 @@ pub extern "C" fn SjMarkUpdateTest() -> u32 {
     3
 }
 
+/// Tests only: a fixed-seed xorshift64* for the random tests. A test that fails, also by a panic in the code under test, names its seed and round.
+#[cfg(test)]
+mod test_rng {
+    pub(crate) struct Rng {
+        state: u64,
+        seed: u64,
+        pub(crate) round: u32,
+    }
+
+    impl Rng {
+        pub(crate) fn new(seed: u64) -> Self {
+            Self { state: seed, seed, round: 0 }
+        }
+        pub(crate) fn next(&mut self) -> u64 {
+            self.state ^= self.state >> 12;
+            self.state ^= self.state << 25;
+            self.state ^= self.state >> 27;
+            self.state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        pub(crate) fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        pub(crate) fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+            &of[self.below(of.len())]
+        }
+    }
+
+    impl Drop for Rng {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("seed {:#x}, round {}", self.seed, self.round);
+            }
+        }
+    }
+}
+
 #[cfg(all(windows, test))]
 mod r2_tests {
     //! R2 child-process tests for `shanjie-settings` (WIN-W1 §3.1): panic payloads never reach stdout, stderr or debugger output.

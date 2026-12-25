@@ -208,7 +208,7 @@ unsafe fn emit(o: Output, out: *mut *mut ShanjieOutput) -> i32 {
     }
 }
 
-/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard). A panic inside the reset itself is swallowed.
+/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard), except as §4.3 says. A panic inside the reset itself is swallowed.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle from `shanjie_engine_new`.
@@ -4766,6 +4766,83 @@ mod tests {
         unsafe { shanjie_engine_free(e) };
         assert!(unsafe { shanjie_pred_run(j) } == 0, "run after engine_free");
         unsafe { shanjie_pred_free(j) };
+    }
+
+    /// docs/spec/c-abi.md §4.3: these three compute an owed prediction row first. When that cannot read the model they return 4 and, unlike a key,
+    /// do not reset the engine: the composition is still there, and the same call then does its work.
+    #[cfg(unix)]
+    #[test]
+    fn child_failed_catch_up() {
+        if !is_child("child_failed_catch_up") {
+            return;
+        }
+        for name in ["left", "open", "clear"] {
+            let dir = std::env::temp_dir().join(format!("shanjie-ffi-{}-catch-up-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["bigram.sjlm", "classes.sjc"] {
+                std::fs::copy(root().join("data/lm").join(f), dir.join(f)).unwrap();
+            }
+            let path = |f: &str| CString::new(dir.join(f).to_str().unwrap()).unwrap();
+            let (lm, learn) = (path("bigram.sjlm"), path("learn"));
+            let taught = usize::from(name != "left");
+            if taught == 1 {
+                let (store, ..) = crate::learn_store::LearnStore::open(&dir.join("learn")).unwrap();
+                let reading = vec!["ㄒㄧㄣ".to_string(), "ㄖㄢˊ".to_string()];
+                store.save(&[crate::learn::Record { context: String::new(), reading, word: "欣然".into(), weight: 1.0, day: crate::learn::local_day() }]).unwrap();
+            }
+            let e = new_engine(&root().join("data/lexicon"), 0);
+            assert!(unsafe { shanjie_engine_load_lm(e, lm.as_ptr()) } == 0, "load_lm");
+            assert!(unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) } == 0, "learning_open");
+            assert!(set_pred_async(e, 1) == 0, "on");
+            // SAFETY: test-only reads of a live handle.
+            let left = || unsafe { &(*e).0 }.left_full_chars();
+            let learned = || unsafe { &(*e).0 }.learner().records().len();
+            assert!(learned() == taught, "premise: a record that `open` and `clear` drop");
+            assert!(set_left(e, "前文 Joe") == 0 && left() == 3, "premise: a left text to be replaced");
+            let mut typed = String::new();
+            for k in pred_keys() {
+                typed = send(e, k).1;
+            }
+            assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
+            // What the calls do: `clear` drops the record and deletes the file, `open` makes the folder anew and so has no record, `left` empties
+            // the left text.
+            let (folder, file) = (dir.join("learn"), dir.join("learn/learning.tsv"));
+            if name == "open" {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            // The model file is cut short under the engine, and nothing of it is left in the cache.
+            std::fs::OpenOptions::new().write(true).open(dir.join("bigram.sjlm")).unwrap().set_len(0).unwrap();
+            crate::block_cache::purge_all();
+            let call = || match name {
+                "left" => unsafe { shanjie_engine_set_left_context(e, ptr::null()) },
+                "open" => unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) },
+                _ => unsafe { shanjie_engine_learning_clear(e) },
+            };
+            assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
+            assert!(pred_pending(e) == 0, "{name}: the row is given up");
+            assert!(folder.exists() != (name == "open") && file.exists() == (name == "clear"), "{name}: the first call did nothing");
+            assert!(left() == 3 && learned() == taught, "{name}: nor to the left text or the records");
+            assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
+            assert!(folder.exists() && !file.exists(), "{name}: the second call did it");
+            assert!(learned() == 0, "{name}: no record is left");
+            assert!(left() == if name == "left" { 0 } else { 3 }, "{name}: the left text");
+            let (rc, _, commit) = send(e, key(ENTER, '\0'));
+            assert!(rc == 0 && commit == typed, "{name}: Enter still sends what was typed");
+            unsafe { shanjie_engine_free(e) };
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        println!("child-ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
+        let (ok, out, err) = run_child("child_failed_catch_up", false);
+        assert!(
+            ok && out.contains("child-ok"),
+            "child failed; to see its panic run `child_failed_catch_up` with --nocapture and both SHANJIE_FFI_CHILD=child_failed_catch_up and SHANJIE_FFI_DEFAULT_HOOK=1: {out}{err}"
+        );
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
 
     #[test]
