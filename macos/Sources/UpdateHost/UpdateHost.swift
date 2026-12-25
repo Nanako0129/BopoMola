@@ -1,8 +1,8 @@
 import Foundation
 
 /// The decisions of 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5): which input method bundle it may
-/// update, and when that bundle's Info.plist is believed (`admit`). Foundation only, so the helper links nothing it does not need and the
-/// tests reach the decisions without Sparkle.
+/// update, and when that bundle's Info.plist is believed (`admit`). The signature check itself is
+/// `DeveloperID`. No Sparkle, so the tests reach the decisions without it.
 public enum UpdateHost {
     /// The folder names scripts/build-app.sh gives the shipping and the development ID.
     public static let appNames = ["善解輸入法.app", "善解（開發版）.app"]

@@ -173,6 +173,15 @@ BIN_DIR="$(swift build -c release --package-path macos --force-resolved-versions
 BIN="$BIN_DIR/Shanjie"
 [ -x "$BIN" ] || fail "the Swift build produced no executable"
 [ -d "$BIN_DIR/Sparkle.framework" ] || fail "the Swift build left no Sparkle.framework beside the executable"
+# Whether an unsigned host may update is compiled into 善解更新 (docs/spec/install-and-update.md §4.3, DeveloperID.developmentMark). Look at
+# the executable, not at the flags given above: a release build with the mark would skip the signature check, and a mark missing from any
+# other build means the text changed and this check sees nothing.
+UPDATER_MARK='development build: update signatures are not enforced'
+if grep -qaF "$UPDATER_MARK" "$BIN_DIR/ShanjieUpdater"; then
+  [ "$UPDATE_BUILD" != release ] || fail "the release updater was compiled without SHANJIE_RELEASE_BUILD"
+else
+  [ "$UPDATE_BUILD" = release ] || fail "the updater lacks its development mark; the release check above it would see nothing"
+fi
 
 mkdir -p "$ROOT/$OUT_DIR"
 # Keeps Spotlight and LaunchServices from indexing local bundles, so the system never finds (or

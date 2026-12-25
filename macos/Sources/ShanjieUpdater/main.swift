@@ -1,6 +1,5 @@
 import AppKit
 import os
-import Security
 import Sparkle
 import UpdateHost
 
@@ -12,12 +11,6 @@ import UpdateHost
 /// static strings only.
 final class Helper: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     static let log = Logger(subsystem: "com.nyanako.inputmethod.shanjie", category: "updater")
-    /// Only release builds ship, so the requirement names the shipping ID and Team 2LJ882GPY8.
-    /// The two certificate fields make it a Developer ID signature: the Developer ID intermediate
-    /// (1.2.840.113635.100.6.2.6) and the Developer ID Application leaf (1.2.840.113635.100.6.1.13), as Apple's own
-    /// Developer ID requirement names them, not only any Apple-anchored certificate with that Team.
-    static let requirementText =
-        #"anchor apple generic and identifier "com.nyanako.inputmethod.shanjie" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2LJ882GPY8""#
 
     private let host: Bundle
     /// What the host's Info.plist said when it was admitted. Its `SUFeedURL` is pinned through `feedURLString(for:)`
@@ -127,33 +120,15 @@ private func translocationOriginal(_ url: URL) -> URL? {
     return original(url as CFURL, nil)?.takeRetainedValue() as URL?
 }
 
-/// The host's Info.plist when the host satisfies the Developer ID requirement, its resources and nested programs included; `nil`
-/// otherwise. The dictionary is the one the signature was checked against, held by the code object: the file is not opened again,
-/// so it cannot be swapped between the check and the reading. A new `SecStaticCode` each time: nothing is kept from an earlier look.
-private func signedInfo(_ host: URL) -> [String: Any]? {
-    var code: SecStaticCode?
-    var req: SecRequirement?
-    guard SecStaticCodeCreateWithPath(host as CFURL, [], &code) == errSecSuccess, let code,
-          SecRequirementCreateWithString(Helper.requirementText as CFString, [], &req) == errSecSuccess, let req
-    else { return nil }
-    let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
-    guard SecStaticCodeCheckValidity(code, flags, req) == errSecSuccess else { return nil }
-    var info: CFDictionary?
-    guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess else { return nil }
-    return (info as? [String: Any])?[kSecCodeInfoPList as String] as? [String: Any]
-}
-
 let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? ""
 guard !home.isEmpty, let me = UpdateHost.untranslocated(Bundle.main.bundleURL, original: translocationOriginal),
       let hostURL = UpdateHost.host(helper: me, roots: UpdateHost.roots(home: home))
 else { exitQuietly("not inside an installed input method") }
-#if SHANJIE_RELEASE_BUILD
-let releaseBinary = true
-#else
-let releaseBinary = false
-#endif
+if !DeveloperID.releaseBinary { Helper.log.notice("\(String(describing: DeveloperID.developmentMark), privacy: .public)") }
 let admit = {
-    UpdateHost.admit(releaseBinary: releaseBinary, signedInfo: { signedInfo(hostURL) }, infoOnDisk: { UpdateHost.infoOnDisk(hostURL) })
+    UpdateHost.admit(releaseBinary: DeveloperID.releaseBinary,
+                     signedInfo: { DeveloperID.signedInfo(hostURL, requirement: DeveloperID.requirement(identifier: DeveloperID.hostIdentifier)) },
+                     infoOnDisk: { UpdateHost.infoOnDisk(hostURL) })
 }
 let admitted: UpdateHost.Admitted
 switch admit() {

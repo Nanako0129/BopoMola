@@ -255,4 +255,112 @@ final class UpdateHostTests: XCTestCase {
         XCTAssertEqual(look(), first)
         XCTAssertNil(UpdateHost.infoOnDisk(tmp.appendingPathComponent("none.app"))?["SUFeedURL"])
     }
+
+    // MARK: the signature checks (DeveloperID)
+
+    private func sign(_ path: String, _ args: String...) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        p.arguments = ["--force", "--sign", "-"] + args + [path]
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0, path)
+    }
+
+    private static let id = "org.example.host"
+    /// What an ad-hoc signature can satisfy, in place of the Developer ID requirement.
+    private static let local = #"identifier "org.example.host""#
+
+    /// An ad-hoc signed bundle with a resource and a nested bundle (its executables are scripts that are never run).
+    private func signedApp(_ name: String) throws -> URL {
+        func make(_ app: URL, _ id: String) throws {
+            for d in ["MacOS", "Resources"] {
+                try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/" + d), withIntermediateDirectories: true)
+            }
+            var p = plist("release", id: id)
+            p["CFBundleExecutable"] = "x"
+            p["CFBundlePackageType"] = "APPL"
+            try PropertyListSerialization.data(fromPropertyList: p, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+            try "#!/bin/sh\nexit 1\n".write(to: app.appendingPathComponent("Contents/MacOS/x"), atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: app.appendingPathComponent("Contents/MacOS/x").path)
+            try "a".write(to: app.appendingPathComponent("Contents/Resources/r"), atomically: true, encoding: .utf8)
+        }
+        let app = tmp.appendingPathComponent(name + ".app"), nested = app.appendingPathComponent("Contents/Helpers/n.app")
+        try make(app, Self.id)
+        try make(nested, "org.example.nested")
+        try sign(nested.path)
+        try sign(app.path)
+        return app
+    }
+
+    func testTheSignedInfoIsThatOfAnUntouchedBundle() throws {
+        let app = try signedApp("ok")
+        let info = try XCTUnwrap(DeveloperID.signedInfo(app, requirement: Self.local))
+        XCTAssertEqual(info["SUPublicEDKey"] as? String, "K")
+        XCTAssertEqual(info["ShanjieUpdateBuild"] as? String, "release")
+        XCTAssertNil(DeveloperID.signedInfo(app, requirement: #"identifier "org.example.other""#), "another program")
+        XCTAssertNil(DeveloperID.signedInfo(app, requirement: "not a requirement"))
+        XCTAssertNil(DeveloperID.signedInfo(tmp.appendingPathComponent("none.app"), requirement: Self.local))
+    }
+
+    /// The Info.plist is replaced right after the check: the answer is still the one that was checked. A second read of the file would take the new one.
+    func testTheInfoIsTheOneThatWasChecked() throws {
+        let app = try signedApp("swapped")
+        let url = app.appendingPathComponent("Contents/Info.plist")
+        let other = try PropertyListSerialization.data(fromPropertyList: plist("test", feed: "https://example.org/x", key: "OTHER", id: Self.id),
+                                                       format: .xml, options: 0)
+        let info = DeveloperID.signedInfo(app, requirement: Self.local, checked: {
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: other))
+        })
+        XCTAssertEqual(UpdateHost.infoOnDisk(app)?["SUPublicEDKey"] as? String, "OTHER", "premise: the file did change")
+        XCTAssertEqual(info?["SUPublicEDKey"] as? String, "K")
+        XCTAssertEqual(info?["SUFeedURL"] as? String, "https://example.com/appcast.xml")
+        XCTAssertEqual(info?["ShanjieUpdateBuild"] as? String, "release")
+        XCTAssertNil(DeveloperID.signedInfo(app, requirement: Self.local), "and the next look refuses it")
+    }
+
+    /// Each change after signing, the Info.plist first: `ShanjieUpdateBuild` = `test` was the way around the check.
+    func testAnyChangeAfterSigningIsRefused() throws {
+        for (i, file) in ["Info.plist", "Resources/r", "MacOS/x", "Helpers/n.app/Contents/MacOS/x", "Helpers/n.app/Contents/Resources/r"].enumerated() {
+            let app = try signedApp("changed\(i)")
+            XCTAssertNotNil(DeveloperID.signedInfo(app, requirement: Self.local), "premise")
+            let url = app.appendingPathComponent("Contents/" + file)
+            let old = try String(contentsOf: url, encoding: .utf8)
+            let new = file == "Info.plist" ? old.replacingOccurrences(of: "<string>release</string>", with: "<string>test</string>") : old + "\n"
+            XCTAssertNotEqual(old, new, "premise")
+            try Data(new.utf8).write(to: url)
+            XCTAssertNil(DeveloperID.signedInfo(app, requirement: Self.local), file)
+        }
+    }
+
+    /// The requirement itself: an ad-hoc signature under the right identifier is not the developer's.
+    func testAnAdHocSignatureIsNotDeveloperID() throws {
+        let app = try signedApp("adhoc")
+        for id in [Self.id, DeveloperID.hostIdentifier, DeveloperID.updaterIdentifier] {
+            try sign(app.path, "--identifier", id)
+            XCTAssertNotNil(DeveloperID.signedInfo(app, requirement: #"identifier "\#(id)""#), "premise: signed as \(id)")
+            XCTAssertNil(DeveloperID.signedInfo(app, requirement: DeveloperID.requirement(identifier: id)), id)
+        }
+    }
+
+    /// Written out again: no signature the tests can make gets as far as the certificate fields, so a part that went missing would not show.
+    func testTheRequirementText() {
+        XCTAssertEqual(DeveloperID.requirement(identifier: DeveloperID.hostIdentifier),
+                       #"anchor apple generic and identifier "com.nyanako.inputmethod.shanjie" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2LJ882GPY8""#)
+        XCTAssertEqual(DeveloperID.updaterIdentifier, "com.nyanako.inputmethod.shanjie.updater", "as scripts/build-app.sh names it")
+    }
+
+    func testAReleaseInputMethodOpensOnlyASignedUpdater() throws {
+        let app = try signedApp("updater")
+        XCTAssertFalse(DeveloperID.mayOpenUpdater(app, releaseBinary: true), "ad-hoc")
+        var asked: [String] = []
+        let check: (URL, String) -> [String: Any]? = { asked.append($1); return DeveloperID.signedInfo($0, requirement: Self.local) }
+        XCTAssertTrue(DeveloperID.mayOpenUpdater(app, releaseBinary: true, check: check))
+        XCTAssertEqual(asked, [DeveloperID.requirement(identifier: "com.nyanako.inputmethod.shanjie.updater")], "the updater's ID, not the input method's")
+        try "b".write(to: app.appendingPathComponent("Contents/Resources/r"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(DeveloperID.mayOpenUpdater(app, releaseBinary: true, check: check), "changed after signing")
+        XCTAssertFalse(DeveloperID.mayOpenUpdater(tmp.appendingPathComponent("none.app"), releaseBinary: true, check: check))
+        XCTAssertTrue(DeveloperID.mayOpenUpdater(app, releaseBinary: false), "an ad-hoc update test build has no Team to check")
+    }
 }
