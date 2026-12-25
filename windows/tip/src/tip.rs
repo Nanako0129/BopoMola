@@ -10888,6 +10888,7 @@ mod tests {
             async_read_requests: Cell<u32>,
             queued_reads: RefCell<Vec<ITfEditSession>>,
             selection_range: RefCell<Option<ITfRange>>,
+            takes_selection: Cell<bool>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
             attr_prop: RefCell<Option<ITfProperty>>,
@@ -10908,6 +10909,7 @@ mod tests {
                     async_read_requests: Cell::new(0),
                     queued_reads: RefCell::new(Vec::new()),
                     selection_range: RefCell::new(None),
+                    takes_selection: Cell::new(false),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
                     attr_prop: RefCell::new(None),
@@ -11028,7 +11030,7 @@ mod tests {
                 Ok(())
             }
             fn SetSelection(&self, _ec: u32, _ulcount: u32, _pselection: *const TF_SELECTION) -> Result<()> {
-                Err(Error::from(E_NOTIMPL))
+                if self.takes_selection.get() { Ok(()) } else { Err(Error::from(E_NOTIMPL)) }
             }
             fn GetStart(&self, _ec: u32) -> Result<ITfRange> {
                 Err(Error::from(E_NOTIMPL))
@@ -11918,6 +11920,7 @@ mod tests {
             let sink: ITfCompositionSink = svc.to_interface();
             let atoms = doc::Atoms { composing: 1, active: 2 };
             let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
+            ctx_obj.takes_selection.set(true);
             let key = |out: &Out| {
                 log.borrow_mut().clear();
                 let applied = svc.apply_doc(1, &ctx, &sink, atoms, out, false, &mut LastCharKind::Unknown).expect("apply");
@@ -11928,6 +11931,9 @@ mod tests {
             assert_eq!(key(&span(1)), ["attr", "attr", "end"], "`↓` in mid-composition");
             assert_eq!(key(&span(1)), [""; 0], "nothing changed");
             assert_eq!(key(&span(0)), ["attr", "attr", "end"], "Esc");
+            // The app is told of these by the writes themselves.
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(1) }), ["attr", "attr"], "the caret moves as well");
+            assert_eq!(key(&Out { preedit: "我者".encode_utf16().collect(), ..span(0) }), ["attr", "attr"], "the text changes as well");
         }
 
         #[implement(ITfContextView)]
