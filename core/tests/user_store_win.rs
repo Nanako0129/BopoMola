@@ -6,20 +6,25 @@ use core::user_store::{Added, Refused, UserStore, Why, CORRUPT, FILE, TMP};
 use core::user_words::HEADER;
 use std::ffi::c_void;
 use std::fs;
+use std::mem::size_of_val;
 use std::os::windows::fs::{symlink_file, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT,
 };
-use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const READING: &str = "ㄩㄝˋ ㄒㄧㄣ";
 
@@ -70,10 +75,62 @@ fn security(p: &Path) -> String {
     out
 }
 
+fn sid_text(sid: PSID) -> String {
+    let mut text = ptr::null_mut::<u16>();
+    // SAFETY: `sid` is a valid SID; `text` is allocated by the call, ends with a NUL and is freed here.
+    unsafe {
+        assert!(ConvertSidToStringSidW(sid, &mut text) != 0);
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let out = String::from_utf16(std::slice::from_raw_parts(text, len)).unwrap();
+        LocalFree(text.cast::<c_void>());
+        out
+    }
+}
+
+/// The account this runs as.
+fn this_account() -> String {
+    let mut token = ptr::null_mut();
+    // One SID, at most 68 bytes, behind the pointer to it and its attributes; aligned for that pointer.
+    let mut buf = [0u64; 16];
+    // SAFETY: the pseudo handle of this process is always valid, `buf` is as long as said, and the token is closed once it was read.
+    unsafe {
+        assert!(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0);
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, &mut 0);
+        CloseHandle(token);
+        assert!(ok != 0);
+        sid_text((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+/// An account as a security descriptor names it, in full: the well-known ones have short names there, `SY`, or `LA` for the built-in administrator.
+fn in_full(account: &str) -> String {
+    let wide: Vec<u16> = account.encode_utf16().chain([0]).collect();
+    let mut sid: PSID = ptr::null_mut();
+    // SAFETY: `wide` ends with a NUL; `sid` is allocated by the call and freed here.
+    unsafe {
+        assert!(ConvertStringSidToSidW(wide.as_ptr(), &mut sid) != 0, "{account}");
+        let out = sid_text(sid);
+        LocalFree(sid);
+        out
+    }
+}
+
 /// Protected, this account and SYSTEM only, out of reach of lower integrity levels, not indexed.
 fn is_private(p: &Path) {
     let s = security(p);
-    assert!(s.starts_with("D:P") && s.matches("(A;").count() == 2 && s.contains(";;;SY)") && s.contains("(ML;;NRNW;;;ME)"), "{s}");
+    let (dacl, label) = s.split_once("S:").expect("a label");
+    // type;flags;rights;object;inherited object;account
+    let entries = |part: &str| -> Vec<Vec<String>> { part.split(['(', ')']).filter(|e| e.contains(';')).map(|e| e.split(';').map(String::from).collect()).collect() };
+    let allowed = entries(dacl);
+    assert!(dacl.starts_with("D:P") && allowed.iter().all(|e| e[..3] == ["A", "", "FA"]), "{s}");
+    let mut who: Vec<String> = allowed.iter().map(|e| in_full(&e[5])).collect();
+    let mut want = vec![this_account(), "S-1-5-18".to_string()];
+    who.sort();
+    want.sort();
+    assert_eq!(who, want, "{s}");
+    // Windows writes the rights of the label in an order of its own.
+    let [label] = &entries(label)[..] else { panic!("{s}") };
+    assert!(label[0] == "ML" && label[2].contains("NR") && label[2].contains("NW") && label[5] == "ME", "{s}");
     assert!(fs::metadata(p).unwrap().file_attributes() & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED != 0);
 }
 
