@@ -2109,6 +2109,17 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     server
 }
 
+/// For a test that lets keys run out of their time: the count of timeouts and the breaker are the whole process's, so no other test that counts them
+/// runs meanwhile, and both are back at zero when the value goes. Two timeouts under one guard would open the breaker for every test beside it.
+#[cfg(all(windows, test))]
+pub(crate) fn test_timeouts() -> impl Drop {
+    struct Both(#[allow(dead_code)] tests::ResetBreakerGuard, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl Drop for Both {
+        fn drop(&mut self) {}
+    }
+    Both(tests::ResetBreakerGuard, tests::TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// The keys in flight on this thread's connection are out of time.
 #[cfg(all(windows, test))]
 pub(crate) fn test_expire_keys() {
@@ -2609,9 +2620,9 @@ mod tests {
         }
     }
 
-    static TIMEOUTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static TIMEOUTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct ResetBreakerGuard;
+    pub(super) struct ResetBreakerGuard;
     impl Drop for ResetBreakerGuard {
         fn drop(&mut self) {
             super::TIMEOUTS.store(0, std::sync::atomic::Ordering::Release);

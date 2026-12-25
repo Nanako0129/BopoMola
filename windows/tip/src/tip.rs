@@ -12722,6 +12722,7 @@ mod tests {
         fn the_timer_gives_up_keys_that_failed_at_once() {
             for broken in [true, false] {
                 for granted in [true, false] {
+                    let _timeouts = client::test_timeouts();
                     let (svc, ctx_obj, _ctx, host) = waiting_service(5);
                     ctx_obj.sync_write_invoke.set(granted.then_some(1));
                     svc.poll_tick();
@@ -12734,6 +12735,7 @@ mod tests {
                     svc.poll_tick();
                     assert_eq!(waits(&svc), (0, false, false), "broken {broken}, granted {granted}");
                     assert!(svc.comp.borrow().is_none(), "broken {broken}, granted {granted}");
+                    assert!(!client::blocked(), "one timeout, however many keys, does not open the breaker");
                     svc.deactivate().unwrap();
                 }
             }
