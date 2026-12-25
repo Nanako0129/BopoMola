@@ -4560,7 +4560,10 @@ mod tests {
     /// do not reset the engine: the composition is still there, and the same call then does its work.
     #[cfg(unix)]
     #[test]
-    fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
+    fn child_failed_catch_up() {
+        if !is_child("child_failed_catch_up") {
+            return;
+        }
         for name in ["left", "open", "clear"] {
             let dir = std::env::temp_dir().join(format!("shanjie-ffi-{}-catch-up-{name}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
@@ -4603,6 +4606,15 @@ mod tests {
             unsafe { shanjie_engine_free(e) };
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
+        let (ok, out, err) = run_child("child_failed_catch_up", false);
+        assert!(ok, "failed catch-up child: {err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
 
     #[test]
