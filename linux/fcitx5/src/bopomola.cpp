@@ -116,6 +116,9 @@ BopomolaQuickSettings quickFromConfig(const fcitx::BopomolaConfig &cfg) {
 // poll.rs TICK_MS and the reap timer of LINUX-C5 §2.2 item 4.
 constexpr uint64_t kPollUs = 30 * 1000;
 constexpr uint64_t kReapUs = 50 * 1000;
+// How late a timer may fire. Not 0: sd-event, fcitx5's event loop, reads that as its default of 250 ms, and the 30 ms poll then came
+// 30 to 280 ms after the key.
+constexpr uint64_t kTimerAccuracyUs = 1000;
 
 struct OutDeleter {
     void operator()(BopomolaOut *o) const { bopomola_out_free(o); }
@@ -558,7 +561,7 @@ private:
     void armPoll(fcitx::InputContext *ic, BopomolaState *st) {
         if (!st->timer) {
             // The timer lives in the context's property, so it never outlives `ic`.
-            st->timer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUs, 0,
+            st->timer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUs, kTimerAccuracyUs,
                                                             [this, ic](fcitx::EventSourceTime *, uint64_t) {
                                                                 auto *s = ic->propertyFor(&factory_);
                                                                 BopomolaOut *raw = nullptr;
@@ -575,7 +578,7 @@ private:
 
     void armReap() {
         if (!reapTimer_) {
-            reapTimer_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kReapUs, 0,
+            reapTimer_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kReapUs, kTimerAccuracyUs,
                                                              [this](fcitx::EventSourceTime *source, uint64_t) {
                                                                  if (bopomola_reap(client_.get())) {
                                                                      source->setNextInterval(kReapUs);

@@ -19,12 +19,17 @@
     "runs_on_expression_pattern": "${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{label_format}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt{extra_args})) || 'ubuntu-24.04' }}"
   },
   "excluded_ubuntu_jobs": [
-    "changes",
     "linux-engine",
     "linux-fcitx5-old",
     "linux-settings-old"
   ],
   "jobs": [
+    {
+      "job_name": "changes",
+      "github_job_id": "changes",
+      "label_slug": "changes",
+      "matrix_shard": null
+    },
     {
       "job_name": "core-pr (cli)",
       "github_job_id": "core-pr",

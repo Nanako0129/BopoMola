@@ -216,10 +216,10 @@ extension Session {
     /// engine starts disabled). Returns whether learning is paused.
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine) -> Bool {
-        applyLearningGate(engine, bundle: client.bundleIdentifier)
+        applyLearningGate(engine, bundle: liveBundle())
     }
 
-    /// The gate for `bundle`, this client's bundle ID as the caller read it (a synchronous IPC, read once per key by `send`).
+    /// The gate for `bundle`, this client's bundle ID as the caller has it (`send` passes `keyBundle()`).
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine, bundle: String?) -> Bool {
         let paused = shell.learningPause(bundle: bundle) != nil
@@ -253,12 +253,15 @@ extension Session {
     public var menu: [MenuEntry] {
         typealias T = MenuEntry.Text
         var items: [MenuEntry] = []
-        let bundle = client.bundleIdentifier  // a synchronous IPC: read once per menu
+        let bundle = liveBundle()  // a synchronous IPC: read once per menu
         switch shell.learningPause(bundle: bundle) {
         case .secureInput?: items.append(MenuEntry(title: T.pausedSecure))
         case .app?: items.append(MenuEntry(title: T.pausedApp))
         case nil: break
         }
+        // docs/spec/keys-and-composition.md §9.2: the state is per app and the hint is gone after a second, so this line is where it can be
+        // looked up. A status line, not a switch; absent while the Shift toggle is off.
+        if let english = englishState(bundle: bundle) { items.append(MenuEntry(title: english ? T.modeEnglish : T.modeChinese)) }
         items.append(MenuEntry(title: "標準鍵盤", action: .layout(.standard), checked: layout == .standard))
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
         items.append(MenuEntry(title: T.layoutShuangpin, action: .layout(.flypy), checked: layout == .flypy))
