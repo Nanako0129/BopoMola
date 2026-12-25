@@ -247,8 +247,8 @@ fn the_last_pick_in_a_context_wins() {
     }
 }
 
-/// How a word is come by: as all that is typed, with more behind it, as a completion, and as one with a character before it.
-const WAYS: [&str; 4] = ["whole", "partial", "completion", "with a character before"];
+/// How a word is come by: as all that is typed, with more behind it, as a completion, and as one with a character or two before it.
+const WAYS: [&str; 5] = ["whole", "partial", "completion", "with a character before", "with two characters before"];
 
 /// `word` picked in one of `WAYS`, and the text sent.
 fn pick_in(e: &mut Engine, way: &str, before: &str, word: &str) {
@@ -264,7 +264,8 @@ fn typed_in(way: &str, word: &str) -> (String, String) {
         "whole" => (keys(R), word.to_string()),
         "partial" => (keys(&format!("{R} ㄓㄨㄥ")), word.to_string()),
         "completion" => (keys(R)[..3].to_string(), word.to_string()),
-        _ => (keys(&format!("ㄨㄛˇ {R}"))[..5].to_string(), format!("我{word}")),
+        "with a character before" => (keys(&format!("ㄨㄛˇ {R}"))[..5].to_string(), format!("我{word}")),
+        _ => (keys(&format!("ㄨㄛˇ ㄨㄛˇ {R}"))[..7].to_string(), format!("我我{word}")),
     }
 }
 /// Whether the word stands first.
@@ -280,11 +281,12 @@ fn first_in(e: &mut Engine, way: &str, before: &str, word: &str) -> bool {
 fn a_pick_goes_above_a_word_with_other_tones() {
     // After two picks of the same strength the one the model knows as the end of a sentence is ahead.
     let lm = model_of(&[("約信", "</s>"), ("月薪", "</s>"), ("約心", "</s>")]);
-    for (other, reading) in [("約信", None), ("月薪", None), ("約心", Some(OTHER)), ("悅心", Some(R))] {
+    // The user may add a word that the lexicon has as well.
+    for (own, other, reading) in [(W, "約信", None), (W, "月薪", None), (W, "約心", Some(OTHER)), (W, "悅心", Some(R)), ("月薪", "約信", None), ("月薪", "約心", Some(OTHER))] {
         for way in WAYS {
             let fresh = || {
                 let mut e = tiny_with(LEX, lm.clone(), &dir());
-                e.user_word_add(R, W).unwrap();
+                e.user_word_add(R, own).unwrap();
                 if let Some(r) = reading {
                     e.user_word_add(r, other).unwrap();
                 }
@@ -293,12 +295,12 @@ fn a_pick_goes_above_a_word_with_other_tones() {
             let mut e = fresh();
             // The other one first; then each takes the place of the other.
             pick_in(&mut e, way, "我們", other);
-            for (n, word) in [W, other, W, other, W].into_iter().enumerate() {
+            for (n, word) in [own, other, own, other, own].into_iter().enumerate() {
                 pick_in(&mut e, way, "我們", word);
-                assert!(first_in(&mut e, way, "我們", word), "{way}: {word} after {other}, pick {n}");
+                assert!(first_in(&mut e, way, "我們", word), "{way}: {word} of {own} and {other}, pick {n}");
             }
             // What was picked after a text counts after another one with the same last character, but not where the user picked something else.
-            for (here, there) in [(W, other), (other, W)] {
+            for (here, there) in [(own, other), (other, own)] {
                 let mut e = fresh();
                 // Picked twice, so that it is the stronger one.
                 for word in [there, here, there, here] {
