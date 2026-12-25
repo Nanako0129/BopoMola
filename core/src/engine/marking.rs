@@ -95,7 +95,8 @@ impl Engine {
     /// Adds the marked word. The composition stays as it is shown, and so does the cursor, whatever comes of it.
     fn add_marked(&mut self, start: usize, end: usize) -> Output {
         // Where a word shows fewer characters than it has syllables, it is not known which characters are marked: no word, and refused as one.
-        let known = self.display.chars().count() == (0..self.syls.len()).map(|i| self.token_width(i)).sum::<usize>();
+        let known = self.display.chars().count() == (0..self.syls.len()).map(|i| self.token_width(i)).sum::<usize>()
+            && self.path.iter().all(|w| w.is_punct || w.word.chars().count() == w.syllables);
         let (reading, word) = (self.syls[start..end].join(" "), if known { self.span_text(start, end) } else { String::new() });
         let result = MarkedWord::from(self.user_word_add(&reading, &word));
         self.cap = None; // as in `dispatch_marking`: a new generation, and nothing was decoded
@@ -107,77 +108,109 @@ impl Engine {
         o
     }
 
-    /// Fixes the word over `[start, end)` as a pick in the window does, the words around it with it, but without a decode: what is shown stays,
-    /// also where a word around it cannot be fixed.
+    /// Fixes the word over `[start, end)` as a pick in the window does, and everything around it, so that what is shown stays.
     fn hold_marked(&mut self, start: usize, end: usize, word: String) {
-        let frozen = self.freeze_outside(start, end);
         let reading = self.syls[start..end].to_vec();
         if !self.is_user_word(&reading, &word) && !self.in_lexicon(&reading, &word) {
             return; // the words of the user are hidden (`set_learning_read`), and a decode would let go of it
         }
+        let held = self.hold_outside(start, end);
         let teaches = |f: &Fixed| f.start == start && f.end == end && f.word == word && f.pre.as_ref().is_some_and(|p| *p != word);
         if !self.fixed.iter().any(teaches) {
-            // docs/spec/learning.md §4.2: it counts as a pick, or a word that was picked here before would go on coming up. It takes the place of what
-            // comes up without the user's picks in it, now that it is in the list. The words held beside those picks are let go of too: a word
-            // over the edge (`唯一的` over `維依`) comes up again when the text is typed again. So may one that only the user's other picks keep away,
-            // which do not all come back by themselves: nothing is learned only when the word comes up with them and without.
-            let without = [true, false].into_iter().find_map(|picks| {
-                let comes_up = self.trial(|e| {
-                    let token = |f: &Fixed| e.syls[f.start].starts_with(PUNCT_PREFIX);
-                    e.fixed.retain(|f| token(f) || (picks && !f.frozen && !(f.start < end && start < f.end)));
-                    e.refresh().ok().map(|()| (e.span_text(start, end), e.path_new_words()))
-                });
-                comes_up.filter(|(text, _)| *text != word)
-            });
-            let (pre, path_new) = without.unzip();
-            // docs/spec/learning.md §8.5: the words learned from the text that it takes the place of, now and in the picks that put it together.
+            let (pre, path_new) = self.replaces(start, end, &word).unzip();
+            // docs/spec/learning.md §8.5: the words learned from the text that it takes the place of, now and in the picks that put it together. One
+            // that another pick in the text displaced is halved for that one already.
+            let (over, beside): (Vec<Fixed>, Vec<Fixed>) = std::mem::take(&mut self.fixed).into_iter().partition(|f| f.start < end && start < f.end);
             let now = path_new.into_iter().flatten().filter(|&(s, e, ..)| s < end && start < e).map(|(_, _, r, w)| (r, w));
-            let before = self.fixed.iter().filter(|f| f.start < end && start < f.end).flat_map(|f| f.displaced_new.iter().cloned());
+            let now = now.filter(|x| !beside.iter().any(|f| f.displaced_new.contains(x)));
             let mut displaced_new: Vec<(Vec<String>, String)> = Vec::new();
-            for x in before.chain(now) {
+            for x in over.into_iter().flat_map(|f| f.displaced_new).chain(now) {
                 if !(x.0 == reading && x.1 == word) && !displaced_new.contains(&x) {
                     displaced_new.push(x);
                 }
             }
+            self.fixed = beside;
             let pick_keys = self.pick_keys(start, end, false);
-            self.fixed.retain(|f| !(f.start < end && start < f.end));
-            self.fixed.push(Fixed { pre, pick_keys, displaced_new, frozen: false, ..Fixed::frozen(start, end, word.clone()) });
+            self.fixed.push(Fixed { pre, pick_keys, displaced_new, frozen: false, ..Fixed::frozen(start, end, word) });
         }
-        self.fixed.extend(frozen);
+        self.fixed.extend(held);
         self.fixed.sort_by_key(|f| f.start);
-        self.put_on_path(start, end, word);
+        self.show_held();
     }
 
-    /// `word` over `[start, end)` of the path, and the characters of the words it cuts by themselves: the path a decode with the fixed words gives.
-    fn put_on_path(&mut self, start: usize, end: usize, word: String) {
-        let Some(st) = self.lm.clone() else { return };
-        let today = self.today();
-        let held = |e: &Engine, a: usize, b: usize, word: String, was: f64| {
-            let (lp, delta) = e.fixed_score(&st, a, b, &word, today).unwrap_or((was, 0.0));
-            PathWord { word, lp, sinit: false, is_punct: false, delta, syllables: b - a, mixed: false }
-        };
-        let (mut out, mut p, mut put) = (Vec::with_capacity(self.path.len() + 2), 0, false);
-        for w in std::mem::take(&mut self.path) {
-            let q = p + w.syllables;
-            if q <= start || p >= end {
-                // One that is held now no longer has what an earlier pick gave it.
-                let stands = !w.is_punct && self.fixed.iter().any(|f| f.start == p && f.end == q);
-                out.push(if stands { held(self, p, q, w.word, w.lp) } else { w });
-            } else {
-                // docs/spec/english-mixed.md §4.4: an English token before it keeps the writing it shows, whatever stands behind it now.
-                if let Some(token) = self.fixed.iter_mut().find(|f| f.end == p) {
-                    token.own = None;
+    /// docs/spec/learning.md §4.2: what comes up over `[start, end)` without the user's picks in it, now that `word` is in the list, and the new words of
+    /// that path; `None` when `word` does. It counts as a pick, or a word that was picked here before would go on coming up. The words held beside
+    /// the picks are let go of too: a word over the edge (`唯一的` over `維依`) comes up again when the text is typed again. So may one that only the
+    /// user's other picks keep away, which do not all come back by themselves, nor do the readings they wrote over what was typed: nothing is
+    /// learned only when the word comes up with them and without.
+    #[allow(clippy::type_complexity)]
+    fn replaces(&mut self, start: usize, end: usize, word: &str) -> Option<(String, Vec<(usize, usize, Vec<String>, String)>)> {
+        let comes_up = |e: &mut Engine| e.refresh().ok().map(|()| (e.span_text(start, end), e.path_new_words())).filter(|(text, _)| text != word);
+        let beside = |f: &Fixed| !f.frozen && (f.end <= start || end <= f.start);
+        // One trial, so that the second decode goes on from the first where the text before is the same.
+        self.trial(|e| {
+            let token = |syls: &[String], f: &Fixed| syls[f.start].starts_with(PUNCT_PREFIX);
+            // Without another pick or another sound there is only the one to ask.
+            if !e.as_typed.is_empty() || e.fixed.iter().any(|f| beside(f) && !token(&e.syls, f)) {
+                let syls = &e.syls;
+                e.fixed.retain(|f| beside(f) || token(syls, f));
+                if let Some(other) = comes_up(e) {
+                    return Some(other);
                 }
-                for (i, ch) in (p..q).zip(w.word.chars()) {
-                    if !(start..end).contains(&i) {
-                        out.push(held(self, i, i + 1, ch.to_string(), w.lp));
-                    } else if !std::mem::replace(&mut put, true) {
-                        out.push(held(self, start, end, word.clone(), w.lp));
-                    }
+            }
+            for (i, typed) in std::mem::take(&mut e.as_typed) {
+                if let Some(english) = english_of(&typed) {
+                    e.fixed.retain(|f| !(f.start <= i && i < f.end));
+                    e.fixed.push(Fixed::frozen(i, i + 1, english.to_string()));
+                }
+                e.syls[i] = typed;
+            }
+            let syls = &e.syls;
+            e.fixed.retain(|f| token(syls, f));
+            e.fixed.sort_by_key(|f| f.start);
+            comes_up(e)
+        })
+    }
+
+    /// `freeze_outside` with nothing left to the decoder: what the typed syllables do not have keeps the score it is shown with.
+    fn hold_outside(&self, start: usize, end: usize) -> Vec<Fixed> {
+        let mut out = self.freeze_outside(start, end);
+        let mut p = 0;
+        for w in &self.path {
+            let q = p + w.syllables;
+            let parts: Vec<(usize, usize, String)> = if q <= start || end <= p {
+                vec![(p, q, w.word.clone())]
+            } else {
+                (p..q).zip(w.word.chars()).filter(|(i, _)| !(start..end).contains(i)).map(|(i, ch)| (i, i + 1, ch.to_string())).collect()
+            };
+            for (a, b, text) in parts {
+                if !self.fixed.iter().chain(&out).any(|f| f.start == a && f.end == b) {
+                    out.push(Fixed { shown_lp: Some((w.lp, w.delta)), ..Fixed::frozen(a, b, text) });
                 }
             }
             p = q;
         }
-        self.path = out;
+        out
+    }
+
+    /// The path of the fixed words, which are all there is: `refresh` has nothing to decode. Without a model the words around are not held, and what
+    /// is shown is left as it is.
+    fn show_held(&mut self) {
+        if self.fixed.iter().map(|f| f.end - f.start).sum::<usize>() != self.syls.len() {
+            return;
+        }
+        let tokens: Vec<Fixed> = self.fixed.iter().filter(|f| self.is_punct(f.start)).cloned().collect();
+        let _ = self.refresh(); // an error leaves the path as it was
+        // docs/spec/english-mixed.md §4.4: an English token keeps the writing it shows, though the mixed word behind it is taken apart, or put together by
+        // the characters that are held now.
+        let changed: Vec<Fixed> = tokens.into_iter().filter(|t| self.fixed.iter().any(|f| f.start == t.start && f.word != t.word)).collect();
+        if !changed.is_empty() {
+            for t in changed {
+                self.fixed.retain(|f| f.start != t.start);
+                self.fixed.push(Fixed { own: None, mixed: MixedMark { dead: true, ..t.mixed }, ..t });
+            }
+            self.fixed.sort_by_key(|f| f.start);
+            let _ = self.refresh();
+        }
     }
 }
