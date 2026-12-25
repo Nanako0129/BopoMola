@@ -4322,7 +4322,12 @@ impl Engine {
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
         self.faded = self.learner.prune(self.today());
-        self.keep_owed = false;
+        self.keep_owed = self.much_faded(); // before anything new is learned
+        if self.store.as_ref().is_some_and(|old| old.dir() != store.dir()) {
+            // What a failed forget or clear owes is owed in the other folder.
+            self.forgotten.clear();
+            self.clear_owed = false;
+        }
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4433,6 +4438,11 @@ impl Engine {
         self.rewrite(false);
     }
 
+    /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
+    fn much_faded(&self) -> bool {
+        self.faded >= PREV_MIN && self.faded >= self.learner.records().len()
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
     /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
     /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget. What a failed
@@ -4444,7 +4454,7 @@ impl Engine {
         self.must_rewrite = true;
         self.faded += self.learner.prune(today);
         let gone = |r: &Record| self.forgotten.iter().any(|(reading, word)| r.word == *word && r.reading == *reading);
-        self.keep_owed |= self.faded >= PREV_MIN && self.faded >= self.learner.records().len();
+        self.keep_owed |= self.much_faded();
         let r = if self.clear_owed {
             let copies = store.clear_copies();
             store.save_forgetting(self.learner.records()).and(copies)

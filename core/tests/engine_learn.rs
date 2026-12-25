@@ -3260,3 +3260,52 @@ fn store_the_file_waits_for_its_copy_however_much_is_learned() {
     assert_eq!((prev_lines(&dir), e.learning_status()), (Some(12), 0), "kept once it can be");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Whether much has faded is judged when the file is opened, before anything new is learned: one commit that teaches more than the file had does
+/// not make its records go without a copy.
+#[test]
+fn store_a_commit_that_teaches_more_than_the_file_has_keeps_the_copy() {
+    let dir = tmp_dir("prev-one-commit");
+    learned_words(&dir, core::learn::PREV_MIN as u32);
+    let mut e = engine();
+    e.set_today(Some(DAY + 90));
+    e.learning_open(&dir).unwrap();
+    let rows = dev302();
+    let s = rows.iter().filter(|r| r.len() >= 24).max_by_key(|r| r.len()).unwrap();
+    type_syls(&mut e, &s.join(" "));
+    for end in (2..=s.len()).rev().step_by(2) {
+        for _ in 0..s.len() - end {
+            e.key(k(KeyKind::Left)).unwrap();
+        }
+        if e.key(k(KeyKind::Space)).unwrap().candidates.len() > 1 {
+            e.key(k(KeyKind::Right)).unwrap();
+        }
+        e.key(k(KeyKind::Enter)).unwrap();
+        e.key(k(KeyKind::End)).unwrap();
+    }
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(n_records(&e) > core::learn::PREV_MIN, "premise: {} records from one commit", n_records(&e));
+    assert_eq!((prev_lines(&dir), e.learning_status()), (Some(core::learn::PREV_MIN), 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a failed clear owes stays with its folder: another one opened in the same engine keeps its files.
+#[cfg(unix)]
+#[test]
+fn store_a_clear_owed_in_one_folder_touches_no_other() {
+    let (a, b) = (tmp_dir("owed-a"), tmp_dir("owed-b"));
+    learned_words(&a, 3);
+    learned_words(&b, 3);
+    std::fs::copy(file_of(&b), b.join(core::learn_store::PREV)).unwrap();
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&a).unwrap();
+    writable(&a, false);
+    assert!(e.learning_clear().is_err(), "premise");
+    writable(&a, true);
+    e.learning_open(&b).unwrap();
+    repick(&mut e, "ㄒㄧㄣ");
+    assert_eq!((prev_lines(&b), data_lines(&b) > 3, e.learning_status()), (Some(3), true, 0));
+    for d in [a, b] {
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
