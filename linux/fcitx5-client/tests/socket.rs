@@ -82,7 +82,18 @@ fn client(sock: &Path) -> Client {
 
 #[test]
 fn a_normal_key_names_the_app_then_types_and_release_follows() {
-    let d = tmp("normal");
+    types_and_releases("normal", b"kate", true);
+}
+
+#[test]
+fn an_app_with_a_malformed_name_types_but_never_learns() {
+    types_and_releases("malformed", b"kate\n", false);
+}
+
+/// Two keys, the second in a `Sensitive` field of `kate`, and a release; `learns`: whether the first one may. The app is named
+/// once: `program` is `kate` too once cleaned.
+fn types_and_releases(tag: &str, program: &[u8], learns: bool) {
+    let d = tmp(tag);
     let sock = d.join("engine.sock");
     let l = UnixListener::bind(&sock).unwrap();
     let server = std::thread::spawn(move || {
@@ -109,7 +120,7 @@ fn a_normal_key_names_the_app_then_types_and_release_follows() {
     });
     let mut c = client(&sock);
     let mut x = c.new_ctx();
-    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate\n");
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, program);
     assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY);
     assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
     assert!(x.composing());
@@ -118,7 +129,7 @@ fn a_normal_key_names_the_app_then_types_and_release_follows() {
     assert!(flags & addon::EAT != 0);
     c.release(&mut x);
     let seen = server.join().unwrap();
-    assert_eq!(seen, vec![format!("app {} kate", x.id), format!("key {} h true 0", x.id), format!("key {} h false 0", x.id), format!("release {}", x.id)]);
+    assert_eq!(seen, vec![format!("app {} kate", x.id), format!("key {} h {learns} 0", x.id), format!("key {} h false 0", x.id), format!("release {}", x.id)]);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -395,6 +406,27 @@ fn a_password_field_never_reaches_the_engine() {
     assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, addon::CAP_PASSWORD, b"kate").0, addon::PASS);
     assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"KeePassXC").0, addon::PASS);
     assert!(c.child().is_none() && !c.connected() && t0.elapsed() < Duration::from_millis(50));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn no_spelling_of_a_password_manager_reaches_the_engine() {
+    let d = tmp("managers");
+    let sock = d.join("engine.sock");
+    // A listener that is there but never answers: a key the gate lets through shows up as a connection.
+    let l = UnixListener::bind(&sock).unwrap();
+    l.set_nonblocking(true).unwrap();
+    let asked = || l.accept().is_ok();
+    for manager in ["KeePassXC", "org.keepassxc.KeePassXC.desktop", "1password.desktop", "com.bitwarden.desktop.desktop", "/usr/bin/keepassxc", "/usr/share/applications/1PASSWORD.DESKTOP"] {
+        let mut c = client(&sock);
+        let mut x = c.new_ctx();
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, manager.as_bytes()).0, addon::PASS, "{manager}");
+        assert!(!asked(), "{manager}");
+    }
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(asked(), "an ordinary app's key does ask the engine");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
