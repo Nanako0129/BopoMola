@@ -519,6 +519,9 @@ fn assert_switched(e: &Engine, before: (u64, u64), what: &str) {
     assert!(!e.pred_pending(), "{what}: no row is owed");
     assert!(e.layout == Layout::Flypy || (e.lex.toneless_cell().get().is_none() && e.shuangpin_fkb.is_none()), "{what}: the Double Pinyin tables are given up");
     assert!(e.layout == Layout::Pinyin || e.pattern_index.is_none(), "{what}: the Hanyu Pinyin table is given up");
+    // Nothing of what was typed is left, also where no later key would show it. Not a leftover: the new layout's tables, and a count that only grows.
+    let left: Vec<&str> = HOLDS.iter().filter(|(f, held)| !["shuangpin_fkb", "pattern_index", "recur_gen"].contains(f) && held(e)).map(|h| h.0).collect();
+    assert!(left.is_empty(), "{what}: still held after the switch: {left:?}");
 }
 
 // ---- the comparison ----
@@ -685,6 +688,42 @@ fn a_shared_build_equals_the_files_in_every_layout() {
                 panic!("{}, act {n} ({}): {d}", name(layout), a.label());
             }
         }
+    }
+}
+
+/// The fields `SETTINGS` sets, by name and value.
+fn set_fields(e: &Engine) -> Vec<(&'static str, String)> {
+    macro_rules! fields {
+        ($($f:ident)*) => { vec![$((stringify!($f), format!("{:?}", e.$f))),*] };
+    }
+    let mut all = fields! {
+        profile demote rerank_on rerank_level predict_on cand_vertical candidate_forward ctrl_punct symbol_menu_override key_scheme vertical_expand full_width_keys
+        punct_layout full_width half_punct_mask abbr cand_len_cap english auto_on english_raw_preedit english_overwrite english_key_order
+        english_reversal_guard digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
+    };
+    all.push(("shuangpin_scheme", format!("{:p}", Arc::as_ptr(&e.shuangpin_scheme))));
+    all.push(("punct", format!("{:?}", e.punct)));
+    all
+}
+
+/// Each setting at each value it can have stays through a switch, whether or not the typing of the tests above would show it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
+fn every_setting_stays_through_a_switch() {
+    let mut e = Parts::default().usual(Layout::Standard);
+    let mut layouts = LAYOUTS.iter().cycle().skip(1);
+    for &(which, usual, others, send) in SETTINGS {
+        send(&mut e, usual);
+        let plain = set_fields(&e);
+        for &v in others {
+            send(&mut e, v);
+            let set = set_fields(&e);
+            assert!(set != plain, "premise: {which} = {v} shows in one of the fields");
+            let to = *layouts.next().unwrap();
+            e.set_layout(to);
+            assert_eq!(set_fields(&e), set, "{which} = {v}, after a switch to {}", name(to));
+        }
+        send(&mut e, usual);
     }
 }
 
