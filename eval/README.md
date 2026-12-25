@@ -15,8 +15,8 @@
 | `dev/medical/tfda-drugs.txt` | 300 | 讀音照建置 | 醫學與藥品詞包收進的食藥署藥品許可證中文品名（`docs/spec/lexicon-and-packs.md` §10.2 第 6 點的 `--cand-source`）的檢查集：從這一批新收的候選詞（不在詞庫、其他詞包、變調層或名單層，基底詞包沒有的）用固定種子 20261209 抽 300 個，格式 `\|詞\|讀音`、沒有前文，讀音是詞包列的讀音；這批品名只當候選、不搶第一名，開著詞包時聊天與書面各自「在候選裡」（評測 CLI 的 `oracle@64`）要 ≥ 95%，第一名的比例照報。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/medical/drug-names.txt` | 9 | 讀音照辭典 | 醫學與藥品詞包（`docs/spec/lexicon-and-packs.md` §10）的檢查集：九個常打的藥名（益斯得、安得卡、贊安諾、迪維舒、蘇拉通、利福全、苯二氮平、樂比克、達衛眠），格式 `\|詞\|讀音`、沒有前文；開著詞包時聊天與書面都要 9/9。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/meme/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/meme-readings.tsv` 的確認讀音） | 迷因與實況用語詞包（`docs/spec/lexicon-and-packs.md` §9.4）的檢查集：就是建置輸出的 `words.txt`（固定種子 20261025，不到 60 個就全收），一列一詞、沒有前文。CC BY-SA 4.0，同 `meme-add.tsv`。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
-| `dev/meme/words-all.txt` | 139 | 同 `words.txt` | 迷因詞包（`docs/spec/lexicon-and-packs.md` §9.4）全部的詞（讀音標 `CHECK` 的除外，132 列），之後接 `meme-extra-readings.tsv` 的另外的讀音各一列（7 列），建置輸出的同名檔，一列一個詞與讀音、沒有前文；開著詞包時第一名要對，不開時對的列開了不能變錯；也是預測列測試的輸入。CC BY-SA 4.0，同 `meme-add.tsv`。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
-| `dev/meme/embedded.txt` | 834 | 同 `words-all.txt`（讀音寫在 `tools/gen_meme_embedded.py`） | 把 `words-all.txt` 的每個詞接在三個固定開頭（他說、真的是、我覺得）之後、兩個固定結尾（了、吧）之前的句子（139 × 6）：確認詞包詞放進句子裡不會變錯。工具造的句子，只確認方向，不當出貨標準的證據。CC BY-SA 4.0。`--dev N` 不會讀到 |
+| `dev/meme/words-all.txt` | 123 | 同 `words.txt` | 迷因詞包（`docs/spec/lexicon-and-packs.md` §9.4）全部的詞（讀音標 `CHECK` 的除外，117 列），之後接 `meme-extra-readings.tsv` 的另外的讀音各一列（6 列），建置輸出的同名檔，一列一個詞與讀音、沒有前文；開著詞包時第一名要對，不開時對的列開了不能變錯；也是預測列測試的輸入。CC BY-SA 4.0，同 `meme-add.tsv`。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
+| `dev/meme/embedded.txt` | 738 | 同 `words-all.txt`（讀音寫在 `tools/gen_meme_embedded.py`） | 把 `words-all.txt` 的每個詞接在三個固定開頭（他說、真的是、我覺得）之後、兩個固定結尾（了、吧）之前的句子（123 × 6）：確認詞包詞放進句子裡不會變錯。工具造的句子，只確認方向，不當出貨標準的證據。CC BY-SA 4.0。`--dev N` 不會讀到 |
 | `dev/beauty/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/beauty-readings.tsv`） | 美妝與保養詞包（`docs/spec/lexicon-and-packs.md` §8.4）的檢查集：從 `data/packs/beauty-add.tsv` 抽 60 個詞（固定種子 20261108），一列一詞、沒有前文。CC0，同 `beauty-add.tsv`。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/medical/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/medical-readings.tsv`） | 醫學與藥品詞包（`docs/spec/lexicon-and-packs.md` §10.3）的檢查集：詞包列的詞與加分表的（詞, 讀音）依四類比例抽 60 個（固定種子 20261207），一列一詞、沒有前文。授權同 `medical-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/medical/words-all.txt` | 1352 | 同 `words.txt` | 醫學詞包全部的列的詞（1,220），再接加分表的（詞, 讀音）（132 列），建置輸出的同名檔；會意關時（只看 n-gram 第一名），開著詞包聊天與書面第一名正確各至少 95%（書面不算加分表的詞），不開時對的列開了不能變錯 |
@@ -31,9 +31,9 @@
 | `dev/acgmeme/words.txt` | 110 | 讀音照 `data/packs/acgmeme-add.tsv` 主讀音（`tools/readings.py`＋`acgmeme-manual.tsv` 確認讀音） | 動畫迷因台詞詞包（`docs/spec/lexicon-and-packs.md` §13）全部 110 條分句／短詞之檢查集，一列一詞、沒有前文。CC0（台詞原文權利歸原作者）。開 `acgmeme` 時聊天與書面及會意標準檔 `oracle@64` 均為 100%（110/110），top-1 為 104/110（其餘 6 條同音短詞留作候選窗項目，原已正確列 0 退步）。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/acgmeme/examples.txt` | 6 | 同 `words.txt` | 動畫迷因台詞詞包六個代表例子（從前有個醜八怪小貝貝、我不會再演奏春日影了、流著人類的血嗎、我根本就沒彈過吉他啊、小睦是個可愛的孩子、大莫老師）：關 `acgmeme` 時於聊天與會意三檔均 0/6，開 `acgmeme` 時於聊天、書面與會意三檔皆 6/6（100%）命中。CC0 |
 | `dev/issue194/words.txt` | 107 | 讀音照 `data/lexicon/overlay-manual.tsv`、`slang-add.tsv`、`names-stores.tsv` 檔裡寫的 | 使用者投稿（issue #194）詞彙的檢查集：第 1 片收進來的每一對（詞, 讀音）一列，沒有前文；聊天、會意開時第一名正確率要 ≥ 85%。CC0 |
-| `dev/net-slang/words.txt` | 每個讀音一列 | 讀音同 `data/lexicon/slang-add.tsv` | 網路用語（`docs/spec/lexicon-and-packs.md` §2.10）的檢查集：每個讀音上排第一的收錄詞一列（同讀音排後面的寫法只當候選、不收），加 4 個已經打得對的對照（幹你娘、靠北、三小、北七）；一列一詞、沒有前文。授權同 `slang-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；放在子資料夾，`--dev N` 不會讀到 |
-| `dev/net-slang/round2.txt` | 906 | 讀音同 `data/lexicon/slang-add.tsv` | 網路用語第二輪（`docs/spec/lexicon-and-packs.md` §2.10）的檢查集：每個讀音上排第一的第二輪新詞一列，沒有前文。授權同 `slang-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；門檻不算會意重排 |
-| `dev/net-slang/y2026.txt` | 111 | 讀音同 `data/lexicon/slang-add.tsv`、`overlay-manual.tsv`、`names-creators.tsv`、`names-stores.tsv`、`data/packs/meme-allow.tsv` 的指定詞 | 2026 熱詞（網路用語、手動詞、創作者、店家與軟體名稱、迷因詞包的指定詞）的檢查集：每個收錄詞的每個讀音一列，沒有前文。授權同各來源檔。只用來回報，**不用來調任何參數**；聊天與書面各報收錄前後的第一名，會意開、關各一次 |
+| `dev/net-slang/words.txt` | 每個讀音一列 | 讀音同 `data/lexicon/slang-add.tsv` | 網路用語（`docs/spec/lexicon-and-packs.md` §2.10）的檢查集：每個讀音上排第一的收錄詞一列（同讀音排後面的寫法只當候選、不收），加 3 個已經打得對的對照（靠北、三小、北七）；一列一詞、沒有前文。授權同 `slang-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；放在子資料夾，`--dev N` 不會讀到 |
+| `dev/net-slang/round2.txt` | 904 | 讀音同 `data/lexicon/slang-add.tsv` | 網路用語第二輪（`docs/spec/lexicon-and-packs.md` §2.10）的檢查集：每個讀音上排第一的第二輪新詞一列，沒有前文。授權同 `slang-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；門檻不算會意重排 |
+| `dev/net-slang/y2026.txt` | 110 | 讀音同 `data/lexicon/slang-add.tsv`、`overlay-manual.tsv`、`names-creators.tsv`、`names-stores.tsv` | 2026 熱詞（網路用語、手動詞、創作者、店家與軟體名稱）的檢查集：每個收錄詞的每個讀音一列，沒有前文。授權同各來源檔。只用來回報，**不用來調任何參數**；聊天與書面各報收錄前後的第一名，會意開、關各一次 |
 | `rerank/s7e-function-words.txt` | 186 | `tools/readings.py` 產生；標 CHECK 的 10 列與工具沒標的 2 列逐列人工確認 | 功能字測試句（專案自寫，CC0）：在／再、是／事／試／式／市、的／得／地、做／作 等同音功能字，第二批 64 列專挑功能字和後面的字能組成常見詞的搭配（再這樣、是出）。S7e 用來檢查語意重排有沒有把功能字改壞，不用來調參；第 80、85 列的「地」讀音是 ㄉㄧˋ（不是副詞的 ㄉㄜ˙），測不到的／得／地的混淆，之後在最後面補改正的列。不放在 `probe/`：CLI 的 `--set probe` 會讀那個資料夾的每個檔案（S2r 探針集的 golden）；句子凍結後不改，要加就加在最後面 |
 | `holdout/talk.txt` | 150 | `tools/readings.py` 產生（CHECK 列由抽樣的 agent 決定，定不了的丟掉）；抽查 40 列錯 1 列（2.5%） | **保留集（現役，2026-12-12 起）**：第三份（shard-3，`docs/spec/evaluation.md` §5），原本放在 `next/shard-3/`。公開語料的口語書寫，逐列出處在 `holdout/next/sources.tsv`（第 3 份）。**新聞的列已退役**（2026-10-29）：`holdout/news.txt` 與 `next/shard-{2,3}/news.txt` 已刪，`sources.tsv` 裡新聞那幾列留著當退役紀錄；新聞半邊改用私人檔（見下）。只在推 `v*` tag 前由 fresh verifier 跑（2026-10-18 起；之前是每片結束時） |
 | `dev/holdout-2026-10-03/holdout.txt`、`oov_words.list` | 227（最後 25 列是 OOV） | 寫作者確認 | 2026-10-03 到 10-16 的保留集，回填之後退役，改當**可讀的挑戰集**（同音組取偶數行）；在 `dev/` 的子資料夾，`--dev N` 不會讀到，開發集前 302 列不變 |
@@ -97,8 +97,8 @@
 |---|---|---|---|
 | `newstune.txt` | 2,000 | 開發層，書面判讀集之一（可調參、選臂，只報數字） | `c69f8f0b5a4fefb9f07393964b1ecbac291ff0e2d9b22f567f168e5bf1c77d0a` |
 | `holdout-news-1.txt` | 150 | 保留集新聞半邊（退役） | `637c9bf96b27b83d498e1b3550ce93fc08e8f0ea061dcaefb9c5b2d434b05a38` |
-| `holdout-news-2.txt` | 150 | 保留集新聞半邊（現役） | `d0c0b82ea936349128117d69b2d89c54ffa527279d94787ee6d2e5ee1bf194d5` |
-| `holdout-news-3.txt` | 150 | 保留集新聞半邊（之後） | `344432589b80d168e297b6009e522b954b3e9b54615f023c9d128c065086a203` |
+| `holdout-news-2.txt` | 150 | 保留集新聞半邊（退役） | `d0c0b82ea936349128117d69b2d89c54ffa527279d94787ee6d2e5ee1bf194d5` |
+| `holdout-news-3.txt` | 150 | 保留集新聞半邊（現役） | `344432589b80d168e297b6009e522b954b3e9b54615f023c9d128c065086a203` |
 
 使用次數：三份保留集新聞半邊都從 0 開始（口語半邊接著舊的累計）；換份與換新規則同下。行政院 294 句新聞稿驗證集已退役，從 2026-10-29 起是訓練語料。
 ## 保留集的換新規則與使用紀錄（`docs/spec/evaluation.md` §5.2）
@@ -150,6 +150,9 @@
 | 2026-12-19 | `holdout-news-2` | 新聞半邊（書面） | v1.3.0 發版（v1.2.2 對 v1.3.0，fresh verifier；131 → 131（0／0，p 1.0）；`rows_sha256` `d0c0b82e…`） | 7 |
 | 2026-12-21 | shard-3 | 口語半邊（`talk.txt`，聊天） | v1.3.1 發版（v1.3.0 對 v1.3.1，fresh verifier；131 → 131（0／0，p 1.0）；`rows_sha256` `743d3687…`） | 4 |
 | 2026-12-21 | `holdout-news-2` | 新聞半邊（書面） | v1.3.1 發版（v1.3.0 對 v1.3.1，fresh verifier；131 → 131（0／0，p 1.0）；`rows_sha256` `d0c0b82e…`）；用滿 8 次，下一次換成新份 | 8 |
+| 2026-12-23 | `holdout-news-3` | 新聞半邊 | 換份：`holdout-news-2.txt` 用滿 8 次，改以 `holdout-news-3.txt`（`rows_sha256` `34443258…`）為現役，從 0 起算 | 0 |
+| 2026-12-23 | shard-3 | 口語半邊（`talk.txt`，聊天） | v1.3.2 發版（v1.3.1 對 v1.3.2，fresh verifier；131 → 131（0／0，p 1.0）；`rows_sha256` `743d3687…`） | 5 |
+| 2026-12-23 | `holdout-news-3` | 新聞半邊（書面） | v1.3.2 發版（v1.3.1 對 v1.3.2，fresh verifier；138 → 138（0／0，p 1.0）；`rows_sha256` `34443258…`） | 1 |
 
 2026-10-29 換手：兩個半邊從此各算各的使用次數，上表原有的第 1–4 次是舊新聞半邊加口語半邊合併的 shard-1 用量，列保持原樣。**口語半邊**（shard-1 的 `talk.txt`）接著上表的 4 次往下數，滿 8 次或有決定因它而做就換成 `next/shard-2/talk.txt`；**新聞半邊**（`holdout-news-1.txt`）從 0 起算，同一條規則，滿了換成 `holdout-news-2.txt`。每個半邊各自適用上面的「換下一份」規則，不互相牽動。換份前後的數字不跨份比。之後每次使用在上表為兩個半邊各記一列（「半邊」欄寫口語或新聞）。2026-11-11 口語半邊用滿 8 次，換成 shard-2，從 0 起算；新聞半邊照舊是 `holdout-news-1.txt`（4 次）。shard-2 換上前有一列內容進過一個審查 agent 的 session（見下一段，沒有數字回來、不計使用），照規則照常換上。2026-12-01 新聞半邊 `holdout-news-1.txt` 在 v0.9.1 用滿 8 次後換成 `holdout-news-2.txt`，從 0 起算；口語半邊照舊是 shard-2。
 

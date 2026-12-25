@@ -48,7 +48,7 @@ impl<J> Slots<J> {
         Dropped(self.queued.take(), self.done.take())
     }
 
-    #[cfg(test)]
+    /// Whose the jobs here are; `None` when nothing is wanted.
     pub fn owner(&self) -> Option<Owner> {
         self.owner
     }

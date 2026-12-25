@@ -9,6 +9,10 @@ crate-type = ["rlib", "staticlib"]
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_Security", "Win32_Security_Authorization"] }
 
+# The process memory figures of core/tests/mmap_rss.rs only: a build of the shipped binaries does not turn this feature on (workspace resolver 2).
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus"] }
+
 [features]
 tinylm-force-route-a = []
 # Measurement only: per-phase wall time of Engine::key (core/src/phase.rs). Never in a shipping build.
