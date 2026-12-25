@@ -1080,6 +1080,34 @@ mod tests {
         }
     }
 
+    /// Few readings and words in lists that start small, so that rows with the same reading or the same word share a slot's run: each is found by both.
+    #[test]
+    fn multi_rows_tell_rows_apart_by_reading_and_word() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        for round in 0..500 {
+            let (mut text, mut expected) = (String::new(), Vec::<(String, String, f64)>::new());
+            for _ in 0..1 + below(60) {
+                let reading = format!("{}-{}", ["a", "b", "ab"][below(3) as usize], ["a", "b", "ba"][below(3) as usize]);
+                let word: String = (0..2).map(|_| ['甲', '乙', '丙'][below(3) as usize]).collect();
+                let score = -(below(8) as f64) / 2.0;
+                text.push_str(&format!("{reading} {word} {score}\n"));
+                match expected.iter_mut().find(|e| e.0 == reading && e.1 == word) {
+                    Some(e) => e.2 = e.2.max(score),
+                    None => expected.push((reading, word, score)),
+                }
+            }
+            let got = MultiRows::read(text.as_bytes(), |_| true, 1 << (round % 4)).unwrap();
+            let got: Vec<(String, String, f64)> = got.iter().map(|(r, w, s)| (r.into(), w.into(), s)).collect();
+            assert_eq!(got, expected, "round {round}");
+        }
+    }
+
     /// Everything two tables hold, the values as bits.
     fn parts(rd: &ReadingDecode) -> (Vec<((u32, char), u64)>, Vec<((u32, char), u64)>, Vec<(u32, u64)>, Option<u64>, String) {
         let pairs = |m: &HashMap<(u32, char), f64>| {

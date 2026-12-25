@@ -102,6 +102,17 @@ fn a_load_and_a_pack_switch_leave_the_block_cache_alone() {
     eprintln!("pack switch: {misses} misses, {slots} slots over {}", typed.slots.len());
     assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "a pack switch: {misses} misses, {slots} slots");
     assert_eq!(gone, 0, "the live engine's blocks stay");
+    // The same in the other layouts, two of which build a table of their own for the new lexicon.
+    for layout in [Layout::Eten, Layout::Flypy, Layout::Pinyin] {
+        let start = Mark::now();
+        let other = Engine::new_shared(&e.share().unwrap(), layout, Some((&packs, PACK_ALL))).unwrap();
+        let builds = other.lex.table_builds.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(builds, usize::from(matches!(layout, Layout::Flypy | Layout::Pinyin)), "premise: whether layout {} builds a table", layout as u32);
+        let (misses, slots, gone) = start.since();
+        eprintln!("pack switch in layout {}: {misses} misses, {slots} slots, {gone} blocks gone", layout as u32);
+        assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS && gone == 0, "a pack switch in layout {}: {misses} misses, {slots} slots, {gone} gone", layout as u32);
+    }
+    assert_eq!(typed.since().2, 0, "the live engine's blocks stay through all of them");
     drop((e, e2));
     std::fs::remove_dir_all(dir).unwrap();
 }

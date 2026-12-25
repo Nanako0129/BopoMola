@@ -166,7 +166,7 @@
 
 ## 6. 使用期間的檔案
 
-使用期間檔案不能被原地改寫或截斷（與 `predidx-core.sjpi`、`bigram.sjlm` 等 `BlockFile` 資產相同）：載入完成後 `Core` 持有同一個已開啟檔案的 fd（`BlockFile`），因此在支援活躍檔案改名取代的平台（macOS／Linux）以原子改名換檔時，舊引擎仍讀到原本 inode 的完整位元組；Windows 則因 `FILE_SHARE_READ` 須先釋放持有控制代碼的物件再換檔（見 `docs/spec/windows-tip.md` §2.2）。若遭外部截斷、拔除外接碟或出現越界／非法 UTF-8 等可偵測錯誤，讀取端會以固定訊息 `block_cache::IO_PANIC_MSG` fail-closed（在 C ABI 邊界攔截為碼 4，不會 SIGBUS，也不洩漏路徑或輸入）。這是記憶體優先的姿態；速度優先（`docs/spec/c-abi.md` §5.6）時這個檔與 `predidx-core.sjpi`、`bigram.sjlm` 等其他大型隨附檔都常駐映射，截斷之後讀到新檔尾之後的頁可能 SIGBUS（`docs/spec/models.md` §2.2）；「不得原地改寫或截斷」兩種模式都適用。因雜湊只在載入時驗證，未違反邊界與 UTF-8 規則的其他載入後原地改寫（例如同長合法 UTF-8 位元組置換）仍由「不得原地改寫」契約禁止，不保證一律回傳碼 4。App 更新是整個 bundle 以改名換掉；Windows 安裝程式先停常駐程序再換檔；`lexbin build` 一律先寫同資料夾的暫存檔再改名換上，從不開目標檔來寫。
+使用期間檔案不能被原地改寫或截斷（與 `predidx-core.sjpi`、`bigram.sjlm` 等 `BlockFile` 資產相同）：載入完成後 `Core` 持有同一個已開啟檔案的 fd（`BlockFile`），因此在支援活躍檔案改名取代的平台（macOS／Linux）以原子改名換檔時，舊引擎仍讀到原本 inode 的完整位元組；Windows 則因 `FILE_SHARE_READ` 須先釋放持有控制代碼的物件再換檔（見 `docs/spec/windows-tip.md` §2.2）。若遭外部截斷、拔除外接碟或出現越界／非法 UTF-8 等可偵測錯誤，讀取端會以固定訊息 `block_cache::IO_PANIC_MSG` fail-closed（在 C ABI 邊界攔截為碼 4，不會 SIGBUS，也不洩漏路徑或輸入）；例外是換詞包與換排列：建表時會把檔再短暫映射一次（`docs/spec/decoder.md` §3.5），讀到已被截掉的頁時程序會因 SIGBUS 結束。這是記憶體優先的姿態；速度優先（`docs/spec/c-abi.md` §5.6）時這個檔與 `predidx-core.sjpi`、`bigram.sjlm` 等其他大型隨附檔都常駐映射，截斷之後讀到新檔尾之後的頁可能 SIGBUS（`docs/spec/models.md` §2.2）；「不得原地改寫或截斷」兩種模式都適用。因雜湊只在載入時驗證，未違反邊界與 UTF-8 規則的其他載入後原地改寫（例如同長合法 UTF-8 位元組置換）仍由「不得原地改寫」契約禁止，不保證一律回傳碼 4。App 更新是整個 bundle 以改名換掉；Windows 安裝程式先停常駐程序再換檔；`lexbin build` 一律先寫同資料夾的暫存檔再改名換上，從不開目標檔來寫。
 
 ## 7. 建檔與打包
 
