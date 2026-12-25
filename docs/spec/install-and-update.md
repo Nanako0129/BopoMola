@@ -702,7 +702,7 @@ EOF
 2. 拋棄式 ID（`…ci-nomanifest`、`OUT_DIR=build/nomanifest`）：只建置。
 2a. 本機防呆：`CI= EXPECTED_BUNDLE_ID=<正式 ID> scripts/check-app.sh` 必須非 0 並印 `check 6 refused`，正式 container 仍不存在；`SKIP_RUN=1` 的同一個指令必須 0。
 3. `scripts/test-sandbox-migration.sh <正式組建> <無清單組建>`（`timeout-minutes: 10`；讀 container 若在 CI 上跳 App Data 的詢問會卡住）：這個 job 第一次啟動沙盒組建。
-4. 同一個腳本的拒絕測試：`CI=` 空與 `CI=true HOME=<暫存目錄>` 都必須非 0、暫存目錄沒有新檔案，log 分別有 `refused: CI is not true` 與「is not this account's home directory」。
+4. 同一個腳本的拒絕測試：`CI=` 空與 `CI=true HOME=<暫存目錄>` 都必須非 0、暫存目錄沒有新檔案，log 分別有 `refused: CI is not true` 與「is not this account's home directory」。self-hosted 的拒絕也在這裡測：沒有 `SHANJIE_EPHEMERAL_RUNNER=1`；有這個變數但假的 `sysctl` 對 `kern.hv_vmm_present` 回答 `0` 或不回答。這三種都必須剛好印一個拒絕理由就停；回答 `1` 時要走到家目錄那一項才被拒絕。
 5. `scripts/test-install-ime.sh`、`scripts/test-check-ci-gate.sh`、`scripts/test-ci-shard.sh`、`scripts/test-check-models.sh`。
 6. `make selftest-bundled SELFTEST_BUNDLE_ID=…selftest-$GITHUB_RUN_ID`：前後各檢查一次 `~/Library/Containers/<該 ID>`，之前不存在、之後存在（證明沙盒有套上）。
 7. `EXPECTED_BUNDLE_ID=<正式 ID> scripts/check-app.sh`（check 2、3、6）。
@@ -710,7 +710,7 @@ EOF
 9. `make installer` 與 `scripts/check-installer.sh`。
 10. cask：`scripts/test-render-cask.sh`，再對渲染出的 `0.0.0` cask 跑 `brew style`。
 
-- `scripts/test-sandbox-migration.sh` 只在拋棄式的 GitHub-hosted runner（或明確設定 `SHANJIE_EPHEMERAL_RUNNER=1` 的一次性 self-hosted VM runner）上跑，依序拒絕：`CI` 不是 `true`；`GITHUB_ACTIONS` 不是 `true` 或 `RUNNER_ENVIRONMENT` 既不是 `github-hosted`、也不是帶 `SHANJIE_EPHEMERAL_RUNNER=1` 的 `self-hosted`；`HOME` 不是這個帳號真正的家目錄（`dscl` 的 `NFSHomeDirectory`，因為移轉看的是帳號的家目錄）；該家目錄下學習資料夾、正式偏好設定檔、正式 container、無清單組建的 container、已安裝的 `善解輸入法.app` 任一已存在。拒絕時結束碼非 0、什麼都不寫、不啟動任何東西。通過後印 `sw_vers`（「沒有清單不搬」量到的是哪一版 macOS 要看得到），放好來源（合成的 `learning.tsv`（含前文鍵 `#` 的新詞記錄）與 `.corrupt`、資料夾不備份旗標、`defaults write <ID> layout eten`），然後斷言：(a) 無清單組建執行 `--selftest` 後，它的 container 之前沒有、之後有，來源逐位元相同、偏好設定在原位、container 裡沒有學習資料；(b) 正式組建執行後來源消失、container 裡逐位元組相同且 0700／0600、不備份旗標保留、container 的偏好設定 `layout=eten`、原偏好設定檔消失；(c) 再放一份新來源後第二次執行不再搬；(d) 結束時偏好設定檔不存在（不受 cfprefsd 延遲寫入影響）。
+- `scripts/test-sandbox-migration.sh` 只在拋棄式的 GitHub-hosted runner（或明確設定 `SHANJIE_EPHEMERAL_RUNNER=1` 的一次性 self-hosted VM runner）上跑，依序拒絕：`CI` 不是 `true`；`GITHUB_ACTIONS` 不是 `true` 或 `RUNNER_ENVIRONMENT` 既不是 `github-hosted`、也不是帶 `SHANJIE_EPHEMERAL_RUNNER=1` 的 `self-hosted`；是 `self-hosted` 而 `sysctl -n kern.hv_vmm_present` 的回答不是 `1`（環境變數可能在實機上被誤設，這個值由核心回答；沒有回答也算不是虛擬機）；`HOME` 不是這個帳號真正的家目錄（`dscl` 的 `NFSHomeDirectory`，因為移轉看的是帳號的家目錄）；該家目錄下學習資料夾、正式偏好設定檔、正式 container、無清單組建的 container、已安裝的 `善解輸入法.app` 任一已存在。拒絕時結束碼非 0、什麼都不寫、不啟動任何東西。通過後印 `sw_vers`（「沒有清單不搬」量到的是哪一版 macOS 要看得到），放好來源（合成的 `learning.tsv`（含前文鍵 `#` 的新詞記錄）與 `.corrupt`、資料夾不備份旗標、`defaults write <ID> layout eten`），然後斷言：(a) 無清單組建執行 `--selftest` 後，它的 container 之前沒有、之後有，來源逐位元相同、偏好設定在原位、container 裡沒有學習資料；(b) 正式組建執行後來源消失、container 裡逐位元組相同且 0700／0600、不備份旗標保留、container 的偏好設定 `layout=eten`、原偏好設定檔消失；(c) 再放一份新來源後第二次執行不再搬；(d) 結束時偏好設定檔不存在（不受 cfprefsd 延遲寫入影響）。
 - `scripts/check-app.sh`：check 2（Info.plist、Resources、名稱、移轉清單、模型清單、詞包、授權、Sparkle 鍵）、check 3（簽章、entitlements、版面、權限，§2.4）、check 6（`--selftest` 與八個必須被拒絕的參數，前後的 `Input Methods` 資料夾、偏好設定檔雜湊與輸入來源清單快照必須相同）。
 - `scripts/test-install-ime.sh`：在暫存 `HOME` 用假 app 與 files-only 測 `install-ime.sh`：複製失敗不留東西、全新安裝不留上一版、覆蓋保留上一版、從已安裝的那份重裝、複製失敗停在 `ditto`、只裝了舊名 `shanjie.app` 的升級、兩個名稱都裝過、搬走舊名失敗、files-only 與 skip-register 並用（stdout 必須是 `files only:` 那行）、開發版與正式版並存互不影響、其他 ID 被拒、非 files-only 時正式 ID 的 ad-hoc／未簽章 bundle 被簽章檢查拒絕且什麼都沒建立、`/Library` 有一份時正式 ID 不裝進帳號層並印移除指令、使用者階段的不複製模式。
 
