@@ -4537,6 +4537,31 @@ fn a_learned_word_of_a_pack_that_is_off_is_typed_by_its_characters() {
     }
 }
 
+/// docs/spec/learning.md §8.2: the characters of such a word are no part of a new word when one beside them is re-picked.
+#[test]
+fn a_word_typed_by_its_characters_joins_no_new_word() {
+    let reading = vec!["ㄏㄠˇ".to_string(), "ㄧㄝˊ".to_string()];
+    let (mut e, o) = after_ba("chain-newword", &[rec("肯把", &reading, "郝爺")]);
+    let i = row(&o).iter().position(|w| w == "郝爺").expect("郝爺 is offered");
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, "把郝爺");
+    e.key(kind(KeyKind::Left)).unwrap();
+    e.key(kind(KeyKind::Left)).unwrap();
+    let mut o = e.key(kind(KeyKind::Space)).unwrap();
+    for _ in 0..500 {
+        let c = &o.candidates[o.selected.unwrap()];
+        if c.chars().count() == 1 && c != "把" {
+            break;
+        }
+        o = e.key(kind(KeyKind::Right)).unwrap();
+    }
+    let shown = e.key(kind(KeyKind::Enter)).unwrap().preedit;
+    assert!(shown.ends_with("郝爺") && !shown.starts_with('把'), "premise: the character beside it was re-picked: {shown}");
+    e.key(kind(KeyKind::End)).unwrap();
+    assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, shown);
+    let new: Vec<_> = e.learner().records().iter().filter(|r| r.context == core::learn::NEWWORD).map(|r| r.word.clone()).collect();
+    assert!(new.is_empty(), "learned as new words: {new:?}");
+}
+
 /// A new word counts only while the learned records are read, in the row and in the pick alike.
 #[test]
 fn a_new_word_is_typed_by_its_characters_once_learning_is_not_read() {
