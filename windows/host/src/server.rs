@@ -62,6 +62,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::TextServices::{CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfiles};
 
 pub const INSTANCES: u32 = 64;
+// At least 16 instances are out of reach of sandboxed processes.
+const _: () = assert!(conn::SANDBOXED + 16 <= INSTANCES);
 const WRITE: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 const BUFFER: u32 = 4096;
@@ -596,6 +598,7 @@ pub fn start_with_settings_exe(name: &str, n: u32, me: Facts, settings_exe: Vec<
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 static LIVE: AtomicU32 = AtomicU32::new(0);
 static PEAK: AtomicU32 = AtomicU32::new(0);
+static DOOR: conn::Door = conn::Door::new();
 
 #[cfg(test)]
 pub fn live() -> u32 {
@@ -604,7 +607,15 @@ pub fn live() -> u32 {
 
 fn instance(p: Pipe, ctx: &'static ServerCtx) {
     loop {
-        if accept(&p) {
+        let mut entered = None;
+        if !accept(&p) {
+            std::thread::sleep(Duration::from_millis(10));
+        } else {
+            let pid = client_pid(&p);
+            entered = DOOR.enter(pid, || is_sandboxed(pid));
+        }
+        // Over a limit: closed without a word, there is no `seq` to answer yet. The client lets the key through.
+        if entered.is_some() {
             let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
             let live = LIVE.fetch_add(1, Ordering::AcqRel) + 1;
             if live > PEAK.fetch_max(live, Ordering::AcqRel) {
@@ -612,14 +623,42 @@ fn instance(p: Pipe, ctx: &'static ServerCtx) {
             }
             conn::run(&mut PipePort { p: &p, ctx }, conn);
             LIVE.fetch_sub(1, Ordering::AcqRel);
-        } else {
-            std::thread::sleep(Duration::from_millis(10));
         }
         // SAFETY: the instance's own handle.
         unsafe {
             let _ = DisconnectNamedPipe(p.handle());
         }
+        drop(entered);
     }
+}
+
+/// The PID of the process that opened the other end; known before anything is read. `None` on failure or 0.
+fn client_pid(p: &Pipe) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: valid out pointer.
+    unsafe { GetNamedPipeClientProcessId(p.handle(), &mut pid) }.ok().and_then(|()| (pid != 0).then_some(pid))
+}
+
+/// Whether `pid` runs with less than the rights of a desktop app (AppContainer, restricted, below Medium integrity). Yes when its token cannot be
+/// read: a process can keep others from reading its own. This decides only whose connections count together; the checks that grant anything use the
+/// token of the connection itself (`check_client`).
+fn is_sandboxed(pid: Option<u32>) -> bool {
+    let facts = pid.and_then(|pid| {
+        let mut t = HANDLE::default();
+        // SAFETY: query-only handles, closed here.
+        unsafe {
+            let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let opened = OpenProcessToken(proc_h, TOKEN_QUERY, &mut t).is_ok();
+            let _ = CloseHandle(proc_h);
+            if !opened {
+                return None;
+            }
+            let f = token::facts(t);
+            let _ = CloseHandle(t);
+            f
+        }
+    });
+    !facts.is_some_and(|f| f.app_container.is_none() && !f.restricted && f.integrity >= token::MEDIUM_RID)
 }
 
 fn accept(p: &Pipe) -> bool {
@@ -711,9 +750,7 @@ fn check_client(p: &Pipe, me: &Facts) -> Option<Client> {
     if facts.user != me.user || facts.session != me.session {
         return None;
     }
-    let mut raw_pid = 0u32;
-    // SAFETY: valid out pointer; failure or 0 yields `None`.
-    let pid = unsafe { GetNamedPipeClientProcessId(p.handle(), &mut raw_pid) }.ok().and_then(|()| (raw_pid != 0).then_some(raw_pid));
+    let pid = client_pid(p);
     let who = match &facts.app_container {
         Some(sid) => Who::AppContainer(sid.clone()),
         None => Who::Pid(pid.unwrap_or(0)),

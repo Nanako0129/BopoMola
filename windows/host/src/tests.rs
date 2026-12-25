@@ -149,6 +149,37 @@ fn a_rate_limited_client_gets_a_usable_connection_next() {
     check(o.preedit == w("ㄋ"), "the next connection types");
 }
 
+/// Connections that never say `Hello` hold an instance for a second each: one process must not hold all of them.
+#[test]
+fn silent_connections_of_one_process_leave_instances_free() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = format!(r"\\.\pipe\shanjie-test-door-{}", std::process::id());
+    check(server::start(&name, 32, token::process_facts().need("own token")), "the second test server starts");
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let before = server::live();
+    let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
+    let mut held = Vec::new();
+    let until = Instant::now() + Duration::from_millis(600);
+    let (mut opened, mut most) = (0u32, 0u32);
+    while Instant::now() < until {
+        // SAFETY: NUL-terminated name; the handles are closed with the process of the test.
+        if let Ok(h) = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) } {
+            held.push(Pipe::new(h).need("event"));
+            opened += 1;
+        }
+        most = most.max(server::live().saturating_sub(before));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    check(most == 8, "one process holds eight instances and no more");
+    check(opened > 32, "premise: more connections than instances were made");
+    drop(held);
+    let until = Instant::now() + Duration::from_secs(5);
+    while server::live() > before && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    check(server::live() <= before, "the instances are given back");
+}
+
 // ---- the semantic rerank over the pipe (docs/spec/windows-tip.md §5.3, §5.5 item 8; the engine's side is `rerank_tests`) ----
 
 /// ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ, the sentence of `rerank_tests`.
