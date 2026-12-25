@@ -1131,4 +1131,18 @@ mod tests {
         assert_eq!(recheck_diag_gen(0, false), Some(0));
         assert_eq!(recheck_diag_gen(7, false), Some(7));
     }
+
+    /// Text that is not UTF-8 is refused like a missing one, before anything is stored or copied.
+    #[test]
+    fn ffi_refuses_text_that_is_not_utf8() {
+        let bad = c"\xFF\xFE".as_ptr();
+        assert_eq!(sj_settings_write_dword(bad, 1), 0);
+        assert_eq!(sj_settings_delete_app_profile(bad), 0);
+        assert_eq!(sj_settings_copy_diag_checked(0, 0, bad), -1);
+        let mut name = 1usize as *mut c_char;
+        let mut err: *mut c_char = ptr::null_mut();
+        assert_eq!(sj_settings_upsert_app_profile(bad, 0, &mut name, &mut err), 0);
+        assert!(name.is_null() && !err.is_null());
+        sj_settings_free_str(err);
+    }
 }

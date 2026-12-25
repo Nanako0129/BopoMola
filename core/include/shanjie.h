@@ -23,7 +23,11 @@
  * (including an unreadable or malformed LM file, and since S2k a missing or mismatching classes.sjc beside
  * it), 4 internal error (caught panic or decode/encode
  * error; the engine has already been reset in discard mode; exception: shanjie_rerank_run and shanjie_pred_run have no engine and
- * reset nothing, and neither do the read-only shanjie_engine_pred_pending and shanjie_engine_pred_catch_ups), 5 SHANJIE_NO_CHANGE
+ * reset nothing, and neither do the calls that only read (shanjie_engine_share, shanjie_engine_full_width, shanjie_engine_unfinished_span,
+ * shanjie_engine_pred_pending, shanjie_engine_pred_catch_ups, shanjie_engine_rerank_levels, shanjie_engine_rerank_threads,
+ * shanjie_engine_learning_status), shanjie_engine_set_rerank_threads, shanjie_engine_trim_memory, or the calls that leave the composition
+ * whole when they fail: shanjie_engine_set_punctuation, shanjie_engine_set_left_context, shanjie_engine_set_learning,
+ * shanjie_engine_set_learning_read, shanjie_engine_learning_open and shanjie_engine_learning_clear, which may be called again), 5 SHANJIE_NO_CHANGE
  * (shanjie_engine_rerank_apply and shanjie_engine_pred_apply only). shanjie_engine_load_lm failing leaves the
  * LM state as it was (no LM, or the previously loaded one).
  *
@@ -624,7 +628,7 @@ int32_t shanjie_engine_set_punctuation(ShanjieEngine *engine, const char *table)
 //   the set; the text itself is not kept); and, for the small model and
 //   the English table, only the declared left-context length of the small model (SJTL0005 and SJTL0006), or else the
 //   trailing English word. None of it is returned or written. NULL or "" means none. Not UTF-8: returns 2
-//   and clears. Cleared by the core after every commit, reset, code 4 and rule 22 pass-through, and when a
+//   and clears. Cleared by the core after every commit, reset, code 4 that resets the engine and rule 22 pass-through, and when a
 //   key arrives on an empty composition without a set_left_context since the previous key (a composition
 //   that starts without a fresh text has none).
 //   S2h: also the condition of the first word in the bigram model (its last 2 characters, else the last
@@ -663,6 +667,8 @@ int32_t shanjie_engine_learning_open(ShanjieEngine *engine, const char *dir);
 //   After a successful learning_open a forget ALWAYS rewrites the whole learning file, even when
 //   memory held no record of the word (a record pruned on load can still be in the file); before any
 //   successful learning_open it changes memory only. A failed rewrite sets status bit0.
+//   A rewrite that drops much of what was learned at once, because it faded (docs/spec/learning.md §10.3), first keeps the file
+//   as learning.tsv.prev, one copy; a forgotten word is taken out of that copy too, and learning_clear deletes it with the rest.
 // learning_clear: drops memory, pending learns and the files (a missing file is success); 3 on failure.
 //   Also 3 when no learning_open has succeeded on this engine (no file it could have deleted); memory
 //   and pending learns are dropped anyway.
@@ -968,7 +974,9 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 
 // engine_trim_memory (docs/spec/c-abi.md §4.3, §5.4): releases cached working memory and rebuildable caches under memory pressure
 //   or idle timeout (purges the process-wide 4 KiB BlockCache, drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot
-//   buffers, resets decode caches and drops rebuildable lazy caches, and shrinks idle composition buffers when no composition is open).
+//   buffers, resets decode caches and drops the other rebuildable lazy caches, and shrinks idle composition buffers when no
+//   composition is open). The tables of the digit row and the words of the English follower table (when there is one) stay: rebuilding them
+//   walks the whole prediction index, which the next key would have to wait for. Memory pressure and the idle timeout get the same.
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
 //   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row, learner, pending

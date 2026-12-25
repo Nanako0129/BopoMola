@@ -88,6 +88,8 @@ mod r2_tests;
 #[cfg(test)]
 mod rerank_tests;
 #[cfg(test)]
+mod state_fuzz_tests;
+#[cfg(test)]
 mod testkit;
 #[cfg(all(windows, test))]
 mod tests;

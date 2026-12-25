@@ -123,12 +123,13 @@ test-swift: rust
 	@$(call rebuild_if_header_stale,Debug)
 	swift test --package-path macos --force-resolved-versions
 
-# The timing build's tests (docs/spec/semantic-rerank.md §8.6): the same suite with the SHANJIE_TIMING blocks compiled in, so it runs more tests.
+# The same suite once more with the SHANJIE_TIMING blocks compiled in (docs/spec/semantic-rerank.md §8.6), so it runs more tests, and with
+# SHANJIE_RELEASE_BUILD, so the updater signature rule that ships is the one tested (docs/spec/install-and-update.md §4.3).
 test-swift-timing: rust
 	cargo build --release --locked -p cli --bin shanjie-eval
 	@$(call relink_if_stale,Debug)
 	@$(call rebuild_if_header_stale,Debug)
-	swift test --package-path macos --force-resolved-versions -Xswiftc -DSHANJIE_TIMING
+	swift test --package-path macos --force-resolved-versions -Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD
 
 # build/$(DEV_APP_NAME) with the development bundle ID by default; build/$(APP_NAME) with
 # `make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` (scripts/build-app.sh reads BUNDLE_ID and OUT_DIR from the

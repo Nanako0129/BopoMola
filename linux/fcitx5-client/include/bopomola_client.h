@@ -74,6 +74,7 @@ bool bopomola_reap(BopomolaClient *client);
  * it once, -1 otherwise (also from an engine that has none). The caller owns the descriptor and closes it; the client never
  * touches it again. End of file: that connection is gone. Never write to it. */
 int bopomola_take_bell(BopomolaClient *client);
+/* The quick settings in use: those of settings.conf, or the last ones read while it is refused. false: nothing in *out (no client). */
 bool bopomola_settings_read(BopomolaClient *client, BopomolaQuickSettings *out);
 bool bopomola_settings_apply_async(BopomolaClient *client, const BopomolaQuickSettings *prev,
                                    const BopomolaQuickSettings *next);

@@ -331,3 +331,66 @@ mod tests {
         assert!(!gs.blocks_cjk_spacing());
     }
 }
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn random_field_changes_never_let_a_private_composition_learn() {
+        const SEED: u64 = 0x6A7E;
+        let mut rng = Rng(SEED);
+        let mut g = Gate::default();
+        // The caller's side: the field now, whether a composition is open, and whether it was ever private.
+        let (mut level, mut composing, mut was_private) = (Level::Normal, false, false);
+        let (mut learned, mut held_back, mut dropped) = (0, 0, 0);
+        for round in 0..50_000 {
+            match rng.below(5) {
+                0 | 1 => {
+                    let purpose = [0, 0, 0, PURPOSE_PASSWORD, PURPOSE_PIN, 10, rng.next() as u32][rng.below(7)];
+                    let hints = [0, 0, HINT_PRIVATE, HINT_HIDDEN_TEXT, rng.next() as u32][rng.below(5)];
+                    let entered = g.set_content_type(purpose, hints, composing);
+                    let before = std::mem::replace(&mut level, classify(purpose, hints));
+                    assert_eq!(entered, before != Level::PasswordOrPin && level == Level::PasswordOrPin, "seed {SEED:#x} round {round}");
+                    if entered {
+                        dropped += usize::from(composing);
+                        (composing, was_private) = (false, false);
+                    } else if composing && level != Level::Normal {
+                        was_private = true;
+                    }
+                }
+                2 | 3 if !g.passthrough() => {
+                    let (write, read) = g.sample();
+                    composing = true;
+                    was_private |= level != Level::Normal;
+                    assert_eq!((write, read), (!was_private, true), "seed {SEED:#x} round {round}");
+                    learned += usize::from(write);
+                    held_back += usize::from(!write && level == Level::Normal);
+                }
+                // The callers send no key to the core here, so nothing is sampled; if one did, it would learn nothing.
+                2 | 3 => assert_eq!({ g }.sample(), (false, false), "seed {SEED:#x} round {round}"),
+                _ => {
+                    g.composition_ended();
+                    (composing, was_private) = (false, false);
+                }
+            }
+        }
+        assert!(learned > 2_000 && held_back > 200 && dropped > 500, "{learned} {held_back} {dropped}");
+    }
+}
