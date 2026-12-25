@@ -2,7 +2,7 @@
 
 Starts development builds of the engine (`--features dev`) on runtime folders of its own and speaks the windows/proto wire
 format to them directly. Checks: a normal key path (hk4g4 Enter commits 測試); every malformed frame and forbidden message is
-dropped without an answer and the engine stays up; a frame begun and not finished within 1 s is dropped; the 17th connection
+dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or 18 is refused; a frame begun and not finished within 1 s is dropped; the 17th connection
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
@@ -375,6 +375,21 @@ def malformed(e):
         check(f"malformed: {name} is dropped without an answer", ok)
 
 
+def old_protocols(e):
+    """The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end."""
+    for old in (12, 17, 18):
+        s = e.connect()
+        s.settimeout(5)
+        s.sendall(frame(T_HELLO, 3, struct.pack("<QII", 0, os.getpid(), 0) + text(""), proto=old))
+        try:
+            head = struct.unpack("<IHHQ", recv_exact(s, 16))
+            got = (head, struct.unpack("<I", recv_exact(s, 4))[0], closed_without_answer(s))
+        except (EOFError, OSError) as why:
+            got = repr(why)
+        s.close()
+        check(f"protocol {old} is refused", got == ((20, PROTO, T_REFUSE, 3), 1, True), repr(got))
+
+
 def main():
     global TMP
     TMP = tempfile.mkdtemp(prefix="bpm-sock-e2e-")
@@ -400,6 +415,7 @@ def main():
         t.s.close()
 
         malformed(e)
+        old_protocols(e)
 
         # Frame begun, not finished.
         s = e.session()

@@ -67,13 +67,13 @@ public enum UpdateHost {
         return s
     }
 
-    /// The keys Sparkle stores "skip this version" under in the host's defaults domain (SUConstants.m in 2.10.0: the
+    /// The keys Sparkle stores "skip this version" under in the host's defaults domain (SUConstants.m in 2.11.1: the
     /// constant SUSkippedMinorVersionKey stores `SUSkippedVersion`). Both apps remove them before every check
     /// (docs/spec/install-and-update.md §4.1–§4.5): the helper writes another domain than the sandboxed input method reads, and a
     /// skipped version written by anyone would hide every update.
     public static let skippedVersionKeys = ["SUSkippedVersion", "SUSkippedMajorVersion", "SUSkippedMajorSubreleaseVersion"]
     /// Sparkle's scheduler settings, which it also reads from the host's defaults before Info.plist (SPUUpdaterSettings.m in
-    /// 2.10.0): a value there would start background checks the Info.plist turns off (SUEnableAutomaticChecks false), and in
+    /// 2.11.1): a value there would start background checks the Info.plist turns off (SUEnableAutomaticChecks false), and in
     /// the helper a running background session made the user's check return without a window.
     public static let schedulerKeys = ["SUEnableAutomaticChecks", "SUScheduledCheckInterval", "SUAutomaticallyUpdate"]
 

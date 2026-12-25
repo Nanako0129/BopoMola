@@ -340,6 +340,11 @@ int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, Sh
 //   value again clears nothing (the short-word mark stays). full_width writes 0 or 1 to *on, changes nothing (a 4 resets nothing); 1 when engine or on is NULL.
 int32_t shanjie_engine_set_full_width(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 int32_t shanjie_engine_full_width(ShanjieEngine *engine, uint32_t *on); // reads the state
+// full-width-keys (docs/spec/keys-and-composition.md §4.1.1): set_full_width_keys 0 or 1 (default; 2 otherwise, state unchanged; 1 when engine or out
+//   is NULL). 0 is for a shell that cannot show the full-width state: under key_scheme 1 Shift+Space is a Space that never commits the composition,
+//   and every CapsLock key passes through, CapsLock+Shift+letter in a composition included. It does not change the full-width state; with that state
+//   set on by the shell all the same, the idle ASCII state still sends full-width characters, CapsLock or not.
+int32_t shanjie_engine_set_full_width_keys(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // vertical-expand (docs/spec/keys-and-composition.md §4.1.1, §4.3): set_vertical_expand 0 (default) or 1 (2 otherwise, state
 //   unchanged; 1 when engine or out is NULL). Latched on window open: when 1 and the window opened under key_scheme 1 and
 //   candidate_vertical 1 with candidate_total > 9, Tab, Shift+Tab or Right expands into 3x9 columns (candidate_columns = 3,
