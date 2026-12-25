@@ -183,7 +183,7 @@
 
 - 衰減後權重 < `PRUNE_FLOOR`（0.05，約 60 天沒再用到）的紀錄，在載入與每次完整重寫時刪掉。
 - 一般紀錄最多 `CAPACITY` ＝ 50,000 筆，超過先刪權重最低的（同權重刪後面的紀錄）；新詞另算，最多 `NEWWORD_CAP` ＝ 2,000 筆（8.3）。
-- 刪除用 `swap_remove` 並修補索引，不重建；紀錄順序不保留。
+- 刪除用 `swap_remove` 並逐筆修補索引。修補每一筆都要看過它所在的索引桶，久未使用的檔可能一次刪掉幾乎全部紀錄，所以看過的量（桶裡的位置，加上要雜湊的兩筆讀音的長度，損壞的檔可能有幾萬個音節的讀音）超過預算（`PATCH_BUDGET`，照紀錄總數算）就停止修補，剩下的直接移除，最後重建一次索引。兩種做法留下的紀錄與順序相同；紀錄順序不保留。索引桶裡的順序不保證，權重相同的候選可能因此換位，重新開檔時也一樣。
 
 ## 6. 解碼時怎麼用
 
@@ -430,7 +430,7 @@
 
 指令（需要 `data/lm/bigram.sjlm`，與其他引擎測試相同）：`make test-rust`（等於 `cargo test --release --locked`）；單跑：`cargo test --release --locked -p core --test engine_learn`、`--test learn_store`、`--test engine_newword`、`--lib learn`。
 
-- `core/src/learn.rs` 的單元測試：中鍵、細鍵的建構與格式（`the_mid_key_is_two_syllables_and_nothing_else`、`the_fine_key_is_three_syllables_or_two_and_the_end`）、單字教中鍵與細鍵（`teach_takes_the_mid_and_fine_keys_for_a_single_character`）、`context_key_is_the_han_tail`、新詞不被前文查詢比對（`new_words_never_answer_a_context_lookup`）、新詞不算全域化的前文（`globalization_does_not_count_the_new_word_record`）、新詞權重與上限。
+- `core/src/learn.rs` 的單元測試：中鍵、細鍵的建構與格式（`the_mid_key_is_two_syllables_and_nothing_else`、`the_fine_key_is_three_syllables_or_two_and_the_end`）、單字教中鍵與細鍵（`teach_takes_the_mid_and_fine_keys_for_a_single_character`）、`context_key_is_the_han_tail`、新詞不被前文查詢比對（`new_words_never_answer_a_context_lookup`）、新詞不算全域化的前文（`globalization_does_not_count_the_new_word_record`）、新詞權重與上限、一次刪很多筆和逐筆刪留下相同的紀錄、順序與索引（`removing_many_records_leaves_what_removing_them_one_by_one_leaves`）、10 萬筆共用一個鍵、與有一筆 4 萬音節的讀音時的修剪時間（`pruning_a_large_store_that_shares_one_key_is_quick`）、什麼時候修補、什麼時候重建（`a_day_of_a_large_store_is_patched_and_records_that_move_a_large_bucket_are_not`）。
 - `core/tests/engine_learn.rs`：
   - 學習率：`a2_candidate_pick_learning_on_cases_tsv`（`eval/learn/cases.tsv` 的 14 組，正式路徑按鍵重播）與 `a2_mirror_teach_the_other_word`（在教學句的同一位置改選配對的另一個詞），同前文學會率 ≥ 80%；常用詞句在不碰撞的列 0 退步。
   - 前文一致：`context_key_learned_equals_context_key_queried`（前一個詞是單字、接在固定詞後、標點後、句首，學習寫入的鍵等於解碼查的鍵）。

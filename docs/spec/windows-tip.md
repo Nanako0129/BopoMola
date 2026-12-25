@@ -11,7 +11,7 @@
 - `core`：同一份核心程式碼，Windows 上加少量 `cfg`，行為與 macOS、Linux 相同（§2）。
 - `windows/host`：常駐程序 `shanjie-host.exe`，每個使用者的每個登入工作階段一支，只有它載入模型、監視 HKCU 設定熱重載並保存記憶體內診斷緩衝（§5）。
 - `windows/proto`：DLL、設定程式與常駐程序之間的線上格式（`PROTO = 20`）、`chewing-symbols.dat` 共享有界符號表解析器（`symbols.rs`）、HKCU 設定綱要與驗證（`settings.rs`），以及兩種身分（開發版、正式版）的名稱表 `ids.rs`，純 Rust、不分平台（§5.3、§6.1）。
-- `windows/tip`：TSF 文字服務 DLL，常駐程序的薄客戶端，不相依核心，自己用 Direct2D 與 DirectWrite 畫候選窗（§3.15）、`Ctrl+Alt+,` 浮動標點符號小鍵盤（`keypad.rs`，§3.16）與工作列模式圖示（`langbar.rs`，§3.14），並透過 `ITfFnConfigure::Show` 啟動同資料夾的設定程式（§3.5）。`crate-type = ["cdylib", "rlib"]`（rlib 給單元測試），除了純函式模組與輔助函式（`appinfo`、`candlayout`、`cjk_spacing`、`keys`、`keypad` 2D 網格／分類導覽與 DPI／工作區夾限、`langbar` 純規則與選單規格、`leftctx`、`poll`、`privacy_gate`、`timing` 行格式與事件碼、`tip` 設定啟動旗標、`cand` 數字標籤／可見列夾限與密碼範圍判斷、`client` 版本不符降級與選單權杖判定輔助，各平台都編、都測）之外都在 `cfg(windows)` 裡，在 macOS 與 Linux 上其餘是空的，不影響既有的建置與測試。
+- `windows/tip`：TSF 文字服務 DLL，常駐程序的薄客戶端，不相依核心，自己用 Direct2D 與 DirectWrite 畫候選窗（§3.15）、`Ctrl+Alt+,` 浮動標點符號小鍵盤（`keypad.rs`，§3.16）與工作列模式圖示（`langbar.rs`，§3.14），並透過 `ITfFnConfigure::Show` 啟動同資料夾的設定程式（§3.5）。`crate-type = ["cdylib", "rlib"]`（rlib 給單元測試），除了純函式模組與輔助函式（`appinfo`、`candlayout`、`cjk_spacing`、`keys`、`keypad` 鍵盤形版面、分類與換頁導覽、DPI／工作區夾限、`langbar` 純規則與選單規格、`leftctx`、`poll`、`privacy_gate`、`timing` 行格式與事件碼、`tip` 設定啟動旗標、`cand` 數字標籤／可見列夾限與密碼範圍判斷、`client` 版本不符降級與選單權杖判定輔助，各平台都編、都測）之外都在 `cfg(windows)` 裡，在 macOS 與 Linux 上其餘是空的，不影響既有的建置與測試。
 - `windows/settings`、`windows/settings-ui`：獨立 C++/WinRT + Windows App SDK（WinUI 3 模組化自包含）設定程式 `shanjie-settings.exe`，靜態連結 Rust 後端函式庫 `shanjie_settings.lib`（`staticlib` + `rlib`），分六頁（一般、選字、外觀、選字記憶、診斷、關於），以防 symlink 方式讀寫 HKCU，並經 named pipe 向常駐程序取診斷文字與清除記憶（§7），另支援封閉 CLI 參數 `--check-update`、`--clear-learning`、`--open-update`（§3.14）。
 - `windows/installer`、`windows/installer-ca`、`windows/setup-ui`、`windows/maintain`、`windows/setup`、`scripts/windows`：Windows 安裝程式（MSI、自訂動作 DLL、自製原生 Win32 安裝程式 `bopomola-<版本>-x64-setup.exe`、`bopomola-<版本>-arm64-setup.exe` 與維護程式 `shanjie-maintain.exe`）與建置、核對腳本（§6、§8）。
 - CI 的 `windows`、`windows-crates` 與 `windows-tests` job，以及 `windows` 與 Linux `debug` job 的 rowstats 比對（`rowstats` job，§2.9）；`windows-release-ids` 並行跑正式版身分與 `installer-ca` 測試，`windows-msi` job 建並核對 MSI 與兩個架構的 `bopomola-<版本>-<架構>-setup.exe`（§6.9、§8）。
@@ -29,7 +29,7 @@
 - 有安裝程式：一份每台機器安裝的 MSI，裝正式版身分（含 `shanjie-settings.exe`、`shanjie-maintain.exe` 與唯一一份每機開始功能表捷徑），搭配內嵌已簽章 MSI 的自製原生 Win32 安裝程式（x64 與 ARM64 各一個：`bopomola-<版本>-x64-setup.exe`、`bopomola-<版本>-arm64-setup.exe`）與維護程式 `shanjie-maintain.exe`，和開發版身分可以並存（§6、§8）。真的 MSI 在測試 VM 驗收過大部分的路（§6 寫「真的 MSI」「測試 VM」的那些）；標「推論」與「待驗收」的還沒在真的 MSI 上量過。
 - 有選字記憶（學習檔，§2.5、§3.5、§5、§6.7–§6.8、§7）：常駐程序以跨工作階段獨占鎖 `host.lock` 保護 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並在熱切換後自動續接、依權杖權威分級讀寫並白名單過濾修飾鍵（`T_PICK`／`T_PAGE` 亦依組字當下的 `ctx_allow_learning` 嚴格防呆）；TSF DLL 每鍵以 `ITfContext::GetAppProperty(&GUID_PROP_INPUTSCOPE)` 取樣 10 個敏感 `InputScope` 碼（5 個密碼／PIN、5 個帳號／私密），加上唯讀 Win32 Edit/RichEdit `ES_PASSWORD` 樣式檢查與 10 個密碼管理器名單；設定程式「選字記憶」頁提供線上與加鎖離線清除；MSI 解除安裝提供「保留設定」與「保留選字記憶」雙勾及零提權 `DeleteMemory` 自訂動作。
 - 有工作列輸入指示器模式圖示、單按 Shift 切換中英、`Ctrl+Alt+G` 簡繁切換與原生右鍵選單（`windows/tip/src/langbar.rs`、`shift_tap.rs`、`modehint.rs`、`PROTO = 20`、`T_MENU_ACTION = 0x0C`，§3.14）：以 `GUID_LBI_INPUTMODE` 在工作列顯示「解」（繁體中文）／「簡」（簡體中文輸出）／「英」（英文，優先於簡體狀態）圓角方框圖示（隨 `SystemUsesLightTheme` 與 `WM_SETTINGCHANGE` 切換淺／深對比，並於冷啟動、重連或外部設定變更時透過零系統呼叫差異核對同步），左鍵 `OnClick(TF_LBI_CLK_LEFT)` 與單按 Shift（`ShiftToggle`，預設開；`ShiftSide` 可選兩側／右／左）共用 `toggle_doc_english_mode` 依目前文件切換中英（涵蓋 Win32／MSIX／提升權限／AppContainer），並透過 `ITfCompartmentEventSink` 雙向調和 `Ctrl+Space`（`GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`）使交替操作無須連按兩次，同時於游標旁顯示善解朱紅印章風格「中／英」模式提示；按 `Ctrl+Alt+G` 可於中／英文模式、組字中／閒置與全鍵盤排列／按鍵習慣即時切換簡體中文輸出（不中斷組字與 `CjkSpacing`，於游標旁顯示 1.0 秒實心朱紅印章「簡／繁」，並受權杖／`version_mismatch`／fail-closed `privacy_gate` 保護）；右鍵由 `OnClick(TF_LBI_CLK_RIGHT)`（工作列 `InputIndicator`）與 `InitMenu`／`OnMenuSelect`（傳統浮動語言列）共用 `build_menu_spec`／`dispatch_menu_cmd` 展開 17 項原生選單；所有 HKCU 寫入、視窗啟動與更新頁開啟一律委由常駐程序與 `shanjie-settings.exe` 執行，DLL 零 HKCU 寫入與零 `ShellExecuteW`（Win11 25H2 工作列圖示、深淺主題、左鍵與右鍵原生選單，以及 Win10 22H2 深色工作列圖示與右鍵原生選單皆已於實機 VM 驗收；「簡」字圖示、`Ctrl+Alt+G` 與「簡體中文輸出」項實機 VM 待驗收）。
-- 有非搶焦 2D 浮動標點符號小鍵盤（`Ctrl+Alt+,`，`windows/tip/src/keypad.rs`、`windows/proto/src/symbols.rs`、`PROTO = 20`、`T_INSERT_SYMBOL = 0x0F`，§3.16）：中文模式下於全鍵盤排列（標準／倚天／雙拼／漢語拼音）與全按鍵習慣皆可隨時按 `Ctrl+Alt+,` 開關；含 20 個分類頁籤與 10×5 符號格（自同資料夾 `data\lexicon\chewing-symbols.dat` 經逐層反重解析點與 64 KiB 上限唯讀載入，支援代理對 Emoji），支援滑鼠連點、鍵盤方向鍵／`Tab`／`Shift+Tab`／`PageUp`／`PageDown`／`Enter` 導覽插入與手動非搶焦標題列拖曳（全程不搶前景視窗焦點），空組字區直寫 `doc::insert_committed_text`、組字中走 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），並受完整 `privacy_gate`（密碼／PIN、`ES_PASSWORD`、`FAIL_CLOSED`）與候選窗互斥／暫隱還原狀態機保護（實機 VM 待驗收）。
+- 有非搶焦 2D 浮動標點符號小鍵盤（`Ctrl+Alt+,`，`windows/tip/src/keypad.rs`、`windows/proto/src/symbols.rs`、`PROTO = 20`、`T_INSERT_SYMBOL = 0x0F`，§3.16）：中文模式下於全鍵盤排列（標準／倚天／雙拼／漢語拼音）與全按鍵習慣皆可隨時按 `Ctrl+Alt+,` 開關；含 12 個分類頁籤，每頁是照實體鍵盤排的 46 鍵，按對應鍵直接送出（自同資料夾 `data\lexicon\chewing-symbols.dat` 經逐層反重解析點與 64 KiB 上限唯讀載入，支援代理對 Emoji），用按鍵選完自動關閉，圖釘可釘住；另支援滑鼠連點（不關閉）、方向鍵加 `Enter`、`Tab`／`Shift+Tab` 換分類、空白鍵／`PageUp`／`PageDown` 換頁與手動非搶焦標題列拖曳（全程不搶前景視窗焦點），空組字區直寫 `doc::insert_committed_text`、組字中走 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），並受完整 `privacy_gate`（密碼／PIN、`ES_PASSWORD`、`FAIL_CLOSED`）與候選窗互斥／暫隱還原狀態機保護（Windows 11 x64 虛擬機驗過記事本、Edge、Word、Excel、Notepad++；ARM64、32 位元與 Windows 10 沒有實機驗）。
 - 正式發佈的安裝檔、MSI 與程式檔有 Authenticode 簽章（v1.3.0 起，`docs/spec/release-and-ci.md` §5.1）；自己建置的沒有（§3.14）。自動更新見 §7。
 
 ## 2. 核心在 Windows
@@ -294,7 +294,7 @@ Linux `debug` job 在既有步驟之後加三步（PR 僅在 `core=true && win=t
 CI（`windows` 與並行的 `windows-crates` job，§5.10）：
 
 - `windows`：`shanjie-tip` 與 `shanjie-host` 各建帶與不帶 `timing` 兩種，核對匯入與匯出；
-- `windows-crates`：`cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup`：DLL 的單元測試只測純函式（鍵碼對應表、`OnTestKeyDown` 判斷、計時行格式、問重排的規則 `poll`）、模擬等級，與對測試 pipe 的「問」（逾時、讀到一半、遲到的回應）；常駐程序的測試對真的伺服器與引擎（§5.11 第 10、12 點）；COM 與 TSF 不在 CI 裡起，靠 VM 實測。
+- `windows-crates`：`cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup`：DLL 的單元測試只測純函式（鍵碼對應表、`OnTestKeyDown` 判斷、計時行格式、問重排的規則 `poll`）、模擬等級，與對測試 pipe 的「問」（逾時、讀到一半、遲到的回應）；常駐程序的測試對真的伺服器與引擎（§5.11 第 10、12 點）；COM 與 TSF 不在 CI 裡起，靠 VM 實測。另跑一次平常略過的 `windows_installer_runs_the_locked_package`：真的 Windows Installer 服務在安裝程式握著鎖時跑完一個什麼都不裝的 MSI（§8）。
 - R2 行為測試（`r2_tests`，DLL 與常駐程序各一份，子程序的寫法同 `core/src/ffi.rs` 的子程序測試）：
   - `r2_panic_marker_never_reaches_stdout_or_stderr`：子程序什麼都不先裝，直接呼叫正式的包裝（`guard::com`），在裡面 panic（訊息帶標記字串）。斷言包裝回 `E_FAIL`（panic 沒穿出去）、`GetErrorInfo` 回 `S_FALSE`（沒有掛上錯誤物件）、子程序的 stdout 與 stderr 都找不到標記；正向對照：另一個子程序用預設 hook、不經包裝 panic，標記必須出現在 stderr。
   - `r2_panic_marker_never_reaches_the_debug_output`：父程序以 `DEBUG_ONLY_THIS_PROCESS` 開子程序，收 `OUTPUT_DEBUG_STRING_EVENT`，斷言沒有標記；子程序先送一個 `R2CHILDRAN` 證明真的跑了；正向對照的子程序自己 `OutputDebugStringW(標記)`，父程序必須收到（UTF-8 與 UTF-16LE 兩種都找）。
@@ -387,9 +387,29 @@ DLL 在 App 自己的程序裡畫候選窗與即時預測列（Win32 layered pop
   - 禁止在密碼／PIN 欄、`ES_PASSWORD`、`FAIL_CLOSED`、`has_pending_key()`、`client::blocked()`、`client::version_mismatch()` 或符號表載入失敗時開啟；`PRIVATE_ONLY` 欄位允許開啟與插入但停學並將 `LastCharKind` 歸 `Unknown`。
 - **符號表載入（`windows/proto/src/symbols.rs` ＋ `keypad.rs`）**：
   - 由 `dll::module_path()?.parent()` 定位安裝資料夾旁的 `data\lexicon\chewing-symbols.dat`，採逐層反重解析點（`FILE_FLAG_OPEN_REPARSE_POINT`、`FILE_TYPE_DISK`、`GetFileInformationByHandle`、`FILE_SHARE_READ | FILE_SHARE_DELETE`）、單檔 `1..=65536` 位元組上限與 `65537` 讀長封頂，讀畢即刻關閉控制代碼並快取於 `OnceLock`（缺失、junction／symlink 或超限皆失敗關閉、靜默不開啟）。
-  - 頂層單字葉節點（`⋯`、`※`）併入首個分類（`常用符號`）尾端，共 20 個分類頁籤、1,297 個符號（含 950 個 UTF-16 代理對 Emoji），並於解析期以 `[SEC-SM-07]` 統一規則過濾控制字元、行段落分隔與 BiDi／零寬字元。
+  - 解析期以 `[SEC-SM-07]` 統一規則過濾控制字元、行段落分隔與 BiDi／零寬字元。
+- **頁籤與鍵位（`symbols.rs` 的 `TABS`、`KEYPAD_ROWS`）**：
+  - 資料檔與核心的符號選單共用，不為小鍵盤改；檔案的 20 個分類在讀進來之後併成 12 個頁籤，一排全部顯示：
+
+    | 頁籤 | 檔案的分類 | 每頁符號數 |
+    |---|---|---|
+    | 常用 | `常用符號`、頂層的 `⋯` 與 `※`；另放常用括號、`—`、`×` | 46 |
+    | 括號 | `左右括號`、`上下括號` | 38 |
+    | 數學 | `數學符號`；`希臘字母` 小寫、大寫各一頁 | 31、24、24 |
+    | 圖形 | `特殊圖形`、`Unicode` | 46 |
+    | 框線 | `單線框` 與 `雙線框`、`線段`、`填色方塊` | 45、27、21 |
+    | 表情 | `表情與情緒` | 46、46、46、4 |
+    | 人物 | `人物與身體` | 46、46、38 |
+    | 自然 | `動物、大自然`、`天象與天氣` | 46、46、46、22 |
+    | 飲食 | `飲食` | 46、46、35 |
+    | 活動 | `節慶與活動`、`時間` | 46、46、6 |
+    | 物品 | `物品` | 46、46、46、46、25 |
+    | 標誌 | `符號與標示` | 46、46、46 |
+
+  - 一頁是 46 個字元鍵：`1`–`=`、`Q`–`\`、`A`–`'`、`Z`–`/` 四排，照實體鍵盤錯開；每格左上角標鍵名，這一頁沒有符號的鍵只有鍵名。常用、括號與希臘字母的鍵位是寫定的（常用照鍵帽上的符號：`1` 是 ！、`,` 是 ，、`[` 是「；括號的直式在橫式的下一排；希臘字母照讀音或字形：`A` 是 α），其他頁照檔案順序從 `1` 往後排。
+  - 檔案裡的符號一個都不少（1,292 個不重複的符號）：寫定的頁缺的符號補在該頁籤最後，`TABS` 不認得的分類在最後自成一個頁籤（頁籤平分寬度，總數超過 17 個時放不下兩個字，隨附的檔是 12 個）。檔案沒有的符號不顯示。
 - **視窗與安全加固（R2）**：
-  - `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED`；類別名區分 `ShanjiePunctKeypad`（`release-ids`）與 `ShanjieDevPunctKeypad`（dev）；`cbWndExtra = 0`、零 `GWLP_USERDATA`／`SetPropW`／`ChangeWindowMessageFilter(Ex)`／`WM_USER`／`WM_APP`、空白標題（`PCWSTR::null()`）、結構禁 `Debug`；`WM_MOUSEACTIVATE => MA_NOACTIVATE`；DPI 夾限 `96..=480`；`WM_MOUSEWHEEL` 單則訊息至多捲動 1 步；每次顯示與拖曳皆以目標螢幕 `rcWork` 夾限；首次嘗試註冊／建窗即立起 `keypad::attempted()` 並納入 `DllCanUnloadNow()` 回 `S_FALSE`。
+  - `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED`；類別名區分 `ShanjiePunctKeypad`（`release-ids`）與 `ShanjieDevPunctKeypad`（dev）；`cbWndExtra = 0`、零 `GWLP_USERDATA`／`SetPropW`／`ChangeWindowMessageFilter(Ex)`／`WM_USER`／`WM_APP`、空白標題（`PCWSTR::null()`）、結構禁 `Debug`；`WM_MOUSEACTIVATE => MA_NOACTIVATE`；DPI 夾限 `96..=480`；`WM_MOUSEWHEEL` 單則訊息至多換 1 頁；每次顯示與拖曳皆以目標螢幕 `rcWork` 夾限；首次嘗試註冊／建窗即立起 `keypad::attempted()` 並納入 `DllCanUnloadNow()` 回 `S_FALSE`。
   - **手動非搶焦拖曳**：嚴禁 `HTCAPTION`／`WM_NCLBUTTONDOWN`，改於標題列以 `WM_LBUTTONDOWN` → `SetCapture` → `WM_MOUSEMOVE`（`SetWindowPos(..., SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER)` 夾限 `rcWork`）→ `WM_LBUTTONUP`（`ReleaseCapture`）實現；`WM_CANCELMODE`／`WM_CAPTURECHANGED`／`hide`／`destroy`／`WM_NCDESTROY`／panic 全路徑於 `GetCapture() == hwnd` 時必釋放捕獲，所有 Win32 呼出前釋放 `STATE` 借用並以 `DISPATCHING` 防重入。
 - **與候選窗互斥與三情境處理（`CandSuspendState`）**：
   - 開啟時若為 S0 片 B1 符號表（`comp.is_none() && sel_open`）：零 `SYNC_WRITE` 直接釋放 `sel_ctx`、清 `sel_open` 與隱藏候選窗後開小鍵盤。
@@ -397,8 +417,22 @@ DLL 在 App 自己的程序裡畫候選窗與即時預測列（Win32 layered pop
   - 若為雙拼／漢語拼音常駐候選列（`comp.is_some() && sel_open && layout ∈ {2, 3}`）：透過 `cand::present_ui_with_retain(..., true)` 將最新 `cand::Show` 保留於 `CandSuspendState::Active(show)`，開啟小鍵盤時轉為 `CandSuspendState::Suspended(show)` 暫隱候選窗（非同步 `RerankJob` 快照於 `Suspended` 期間就地補零汰換為最新 `Show` 而不呼 `present_ui`），關閉時經單一咽喉點 `close_keypad_and_maybe_resume_cand(allow_resume, ctx)` 於健康狀態還原，否則連同 `comp` 一併拆解並補零丟棄 `Show`，杜絕 `sel_open == true` 配隱藏候選窗殘留。
 - **插入與導覽優先順序**：
   - 100 ms 失焦競態防護：`handle_keypad_action` 入口重驗 `active && !thread_unfocused && !client::blocked() && !keyboard_elsewhere_now() && keyboard_open()` 與當前聚焦 `ITfContext` 之 `context_usable && !is_ascii_mode`，任一不符立即關窗並零寫入。
-  - S0 閒置插入於 `SYNC_WRITE` 內重驗 `privacy_gate::sample_context`（受阻則於 edit session 外關窗）後呼叫 `doc::insert_committed_text(ec, ctx, units)`（完整支援 UTF-16 代理對 Emoji）並更新 `LastCharKind`；組字中插入於 `SYNC_WRITE` 內驗 `same_com_identity` 與 `privacy_gate` 後以 `client::insert_symbol` 送出 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），成功後維持小鍵盤開啟以便連點輸入。
-  - `test_key_down`／`key_down` 於降級閘門前即檢查開著的小鍵盤（順序 0：降級時立即關閉並以單發旗標吃掉配對 `Esc`／`Ctrl+Alt+,` 防鎖死）；健康開窗時攔截純無修飾 `Esc`（關閉並視需要還原候選窗）、`Enter`（插入目前格符號，`has_pending_key()` 時走 `classify_cand_action_pending`）、方向鍵／`Tab`／`Shift+Tab`／`PageUp`／`PageDown`（純本地格狀導覽，絕不吃 `Alt+Tab`/`Ctrl+Tab`/`Ctrl+Enter`/`Win+Left`）；其餘被吃按鍵於 `key_down` 先還原 `Suspended` 候選窗再分派核心。焦點切換（`OnSetFocus(NULL)` 立即關閉、`OnKillThreadFocus`）、語言切換、`OPENCLOSE=0`（即使 `comp.is_some()`）、切英文、`Deactivate` 與所有 `OnChange`／`sync_observed_openclose` 皆同步關閉小鍵盤。
+  - S0 閒置插入於 `SYNC_WRITE` 內重驗 `privacy_gate::sample_context`（受阻則於 edit session 外關窗）後呼叫 `doc::insert_committed_text(ec, ctx, units)`（完整支援 UTF-16 代理對 Emoji）並更新 `LastCharKind`；組字中插入於 `SYNC_WRITE` 內驗 `same_com_identity` 與 `privacy_gate` 後以 `client::insert_symbol` 送出 `T_INSERT_SYMBOL`（符號本身不學習；原組字提交仍受學習授權控制），用按鍵（字元鍵或 `Enter`）選的，成功後關閉小鍵盤，釘住時維持開啟；寫入文件途中失敗時文字可能已經進去，也照成功處理，免得沒看文件就重打一次；用滑鼠點的一律維持開啟以便連點。這和 Windows 11 微軟注音的 `Ctrl+Alt+,` 相同（10.0.26200 實測：按鍵選完關閉，有沒有 `Shift` 都一樣；滑鼠點選不關）。
+  - `test_key_down`／`key_down` 於降級閘門前即檢查開著的小鍵盤（順序 0：降級時立即關閉並以單發旗標吃掉配對 `Esc`／`Ctrl+Alt+,` 防鎖死）；健康開窗時的按鍵見下表；其餘被吃按鍵於 `key_down` 先還原 `Suspended` 候選窗再分派核心。焦點切換（`OnSetFocus(NULL)` 立即關閉、`OnKillThreadFocus`）、語言切換、`OPENCLOSE=0`（即使 `comp.is_some()`）、切英文、`Deactivate` 與所有 `OnChange`／`sync_observed_openclose` 皆同步關閉小鍵盤。
+  - 小鍵盤開著時的按鍵（帶 `Ctrl`、`Alt` 或 `Win` 的組合都不攔，`Ctrl+Alt+,` 除外；`Shift` 加空白鍵、`Enter`、`Esc`、方向鍵或 `PageUp`／`PageDown` 也不攔）：
+
+    | 按鍵 | 作用 |
+    |---|---|
+    | 46 個字元鍵（有沒有 `Shift`、`Caps Lock` 都一樣） | 送出該鍵的符號；這一頁沒有符號的鍵吃掉、不動作 |
+    | 方向鍵 | 移動反白，跳過沒有符號的鍵 |
+    | `Enter` | 送出反白的符號 |
+    | `Tab`／`Shift+Tab` | 下一個／上一個頁籤，從第一頁開始 |
+    | 空白鍵、`PageDown`／`PageUp` | 同一頁籤的下一頁／上一頁，頭尾相接 |
+    | `` ` ``（有沒有 `Shift` 都一樣） | 釘住或取消釘住（同標題列的圖釘），不送出符號 |
+    | `Esc`、`Ctrl+Alt+,` | 關閉，視需要還原候選窗 |
+
+  - 每次開啟都是第一個頁籤、沒有釘住。`has_pending_key()` 時字元鍵與 `Enter` 走 `classify_cand_action_pending`，不送出；小鍵盤留著，除非那則回覆帶來候選窗。
+  - 送出符號的那個鍵還按著時，它的自動重複一律吃掉（`keypad_pick_down`），小鍵盤關閉後也一樣，否則會接著打出注音或換行；放開、按別的鍵（`Shift` 除外）、鍵盤離開這個執行緒或 `Deactivate` 就解除（同一執行緒內換焦點不解除：Excel 在空儲存格收到第一個符號時會把焦點移到儲存格編輯器，那時鍵還按著；換焦點時若 `GetKeyState` 說鍵已放開就解除，因為在沒有 TSF 文件的地方放開時收不到放開事件；在那裡放開又重新按住同一個鍵、再帶著它回到文件，分不出來，那次按住的重複鍵會擋到放開為止）；記事本會不照順序多呼叫一次沒有重複旗標的 `OnTestKeyDown`，所以同一個鍵只有 `OnKeyDown` 能當成新的一次按下。焦點切換一律關閉小鍵盤，釘住也一樣，所以在 Excel 空儲存格要送出第一個符號、進入編輯之後再釘住。釘住時按住也只送一次，按住 `` ` `` 只切換一次。
 
 ## 4. 微軟注音參考（量測）
 
@@ -1216,7 +1250,12 @@ C++/WinRT + Windows App SDK（WinUI 3 模組化自包含）視窗子系統執行
 - **修復分流**：`bopomola-setup.exe` 同版修復經強化提取器解出內嵌 MSI 並以 `MsiInstallProductW(..., "REINSTALL=ALL REINSTALLMODE=vomus")` 從內嵌 CAB 還原缺失檔案；`shanjie-maintain.exe` 呼叫 `MsiConfigureProductExW(product_code, 0, INSTALLSTATE_DEFAULT, "REINSTALL=ALL REINSTALLMODE=omus")`，遇本機快取來源缺失（`1612`）顯示引導重跑安裝程式。
 - **架構**：解出的暫存 MSI 檔名是 `bopomola-<版本>-<arch>.msi`（`x64` 或 `arm64`），由純函式 `msi_temp_filename(版本, 架構)` 組出，架構在建置時由 `cfg(target_arch)` 決定（Windows 上其他 `target_arch` 一律 `compile_error!`），不在執行期猜；檔名照舊只含數字與常數。x64 的安裝程式有一道架構防呆，ARM64 的不編入：`windows/setup-ui` 的 `run_common` 在 S1 強化、S5 命令列解析與 `--uninstall --quiet` 分支之後、S10 單一實例互斥鎖之前，對安裝程式（不含 `shanjie-maintain.exe`，所以使用者在 ARM64 上直接裝了 x64 的 MSI 時，「設定 → 應用程式」的解除安裝與修改照舊可用）動態取得 `IsWow64Process2`（`GetModuleHandleW("kernel32.dll")` 加 `GetProcAddress`，DLL 層級的匯入不變，MessageBoxW 本來就在匯入表），只看 `pNativeMachine == 0xAA64`（`should_block`，取不到函式或呼叫失敗當 `None`、照常繼續；不用 `GetNativeSystemInfo`、`IsWow64Process` 或環境變數當備援，模擬執行時它們回報 AMD64、環境變數可被上層程序改）。被擋下時顯示一個無擁有者視窗的訊息框（`MB_OK | MB_ICONINFORMATION`，文字只由常數與編譯期版本組成，點名 `bopomola-<版本>-arm64-setup.exe`），按確定後以 `1633`（`ERROR_INSTALL_PLATFORM_UNSUPPORTED`）結束，不解出、不安裝。無效的命令列照舊回 `87`、不開視窗。`check-setup.ps1 -Arch x64|arm64` 要求對應的 PE 機器碼（`8664`／`AA64`）與內嵌 MSI 的平台相符。
 - **安全強化與閘門（`check-setup.ps1`、`check-msi.ps1`）**：
-  - 靜態 CRT、`/DYNAMICBASE`、`/HIGHENTROPYVA`、`/NXCOMPAT`、GUI 子系統、嚴格靜態匯入白名單（僅限 `kernel32`、`user32`、`gdi32`、`advapi32`、`ntdll`、`comctl32` 與非 CRT／非網路 `api-ms-win-core-*`；`check-setup.ps1` 與 `check-msi.ps1` 並於 `gdi32.dll` 匯入區段核對 `AddFontMemResourceEx` 與 `RemoveFontMemResourceEx`）；啟動開頭即安裝靜默 panic hook（R2）、`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 與 `SetCurrentDirectoryW(<System32>)`，之後才以 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 動態載入 `imm32.dll`（`ImmDisableIME(u32::MAX)`）、`msi.dll`、`dwmapi.dll`、`uxtheme.dll`、`bcrypt.dll`（及僅限 Medium 非提升狀態開啟硬編碼 `ms-settings:regionlanguage` 之 `shell32.dll`）；內嵌宋體字型僅於互動視窗 `ui::run` 啟動時載入，`--uninstall --quiet` 與架構攔截路徑絕不呼叫 `AddFontMemResourceEx`。
+  - 靜態 CRT、`/DYNAMICBASE`、`/HIGHENTROPYVA`、`/NXCOMPAT`、GUI 子系統、嚴格靜態匯入白名單（僅限 `kernel32`、`user32`、`gdi32`、`advapi32`、`ntdll`、`comctl32` 與非 CRT／非網路 `api-ms-win-core-*`；`check-setup.ps1` 與 `check-msi.ps1` 並於 `gdi32.dll` 匯入區段核對 `AddFontMemResourceEx` 與 `RemoveFontMemResourceEx`）；啟動開頭即安裝靜默 panic hook（R2）、`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 與 `SetCurrentDirectoryW(<System32>)`，之後才以 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 動態載入 `imm32.dll`（`ImmDisableIME(u32::MAX)`）、`msi.dll`、`dwmapi.dll`、`uxtheme.dll`、`bcrypt.dll`（及僅限非提升狀態載入的 `shell32.dll`、`ole32.dll`：以 `SHGetKnownFolderPath` 取 `LocalAppData` 與 `ProgramData`，Medium 時另開啟硬編碼的 `ms-settings:regionlanguage`）；內嵌宋體字型僅於互動視窗 `ui::run` 啟動時載入，`--uninstall --quiet` 與架構攔截路徑絕不呼叫 `AddFontMemResourceEx`。
   - 內嵌 MSI（`RT_RCDATA` ID 101）以 `BCryptGenRandom` 128-bit 目錄名、原子受保護 DACL、無 `FILE_SHARE_DELETE` 釘住目錄 handle，先完成 `!REPARSE_POINT` 與擁有者驗證後才建構 `ExtractedMsi`（驗證失敗僅關閉 handle，絕不對未驗證目錄呼叫 `DeleteFileW`/`RemoveDirectoryW`），再以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 邊寫邊算 SHA-256 比對編譯期 `EMBEDDED_MSI_SHA256`，並以 RAII `Drop` 全路徑清除（僅在檔案實際建立後才呼叫 `DeleteFileW`）。
+  - 解出的 MSI 從驗證到安裝結束由安裝程式鎖住，其他程式以一般做法寫入、刪除、改名都會被拒，上層 junction 改指別處也沒有作用；界線見本項最後（WIN-F01；`extract.rs` 的 `lock_tests`）：
+    - **位置**：提升時是 `<SystemWindowsDirectory>\Temp`；非提升時依序試 `<LocalAppData>\Temp`、`<LocalAppData>`、`<ProgramData>`（`SHGetKnownFolderPath`，不讀 `TMP`、`TEMP`；最後一個給整個使用者設定檔都在用不了的磁碟區上的情形）。候選資料夾先開啟並以 `GetFinalPathNameByHandleW` 解成沒有連結的 `X:\…` 路徑，之後建立、開啟、交給 Windows Installer 的都是這個路徑，所以上層的 junction 事後改指別處也沒有作用；網路路徑、沒有磁碟機代號或不支援 ACL 的磁碟區不用，全部不能用就以 `0xE002` 結束。目錄建立後再核對一次最終路徑。
+    - **檔案 ACL**：非提升時擁有者是使用者，使用者只有讀取權，並以 `OWNER RIGHTS` 拿掉擁有者改 ACL 的權利。寫入 handle 關閉到上鎖之間，以使用者的權限開檔寫入因此會被拒；管理員權限的程式改得了，由上鎖後重算的雜湊擋下。
+    - **鎖**：寫完後以讀取權、只有 `FILE_SHARE_READ` 重新開啟，由 `ExtractedMsi` 拿到安裝結束；其他程式剛好開著檔案時最多等 2 秒。上鎖後核對磁碟區序號與檔案 ID 和寫入時相同、只有一個連結、不是 reparse point、最終路徑相同，再從磁碟讀回重算 SHA-256。檔案開著時，上層資料夾也不能改名。
+    - **界線**：這不是對同一使用者的惡意程式的安全邊界。沒有提升的安裝程式所握的鎖與所做的檢查，同一使用者、存心繞過的程式都有辦法解除，最直接的是改寫安裝程式的記憶體；這時剩下的防線是 UAC 視窗顯示的發行者。要成為邊界，得先提升、再把 MSI 解到該使用者寫不到的資料夾。
   - 已安裝產品偵測以有界列舉（上限 64 筆）呼叫 `MsiEnumRelatedProductsW(UPGRADE_CODE, ...)`，每筆皆以動態載入的 `MsiGetProductInfoExW(..., NULL, MSIINSTALLCONTEXT_MACHINE, "VersionString", ...)` 嚴格過濾為每機（per-machine）安裝並略過 per-user 產品；呼叫 `MsiConfigureProductExW`（含互動修復／解除安裝與 `--uninstall --quiet`）前再次以 `MsiGetProductInfoExW(..., MSIINSTALLCONTEXT_MACHINE, ...)` 複檢，不符則 fail-closed 回傳 `1605`（`ERROR_UNKNOWN_PRODUCT`）。封閉 CLI 白名單僅收 `[]`、`["--uninstall"]`、`["--modify"]`、`["--repair"]`、`["--uninstall", "--quiet"]`；`--uninstall --quiet` 嚴格無頭且固定 `KEEPSETTINGS=1 KEEPMEMORY=1`；所有 MSI 屬性皆編譯期字面；`MsiSetExternalUIRecord`（以 `Box::into_raw` 裸指標保存上下文並於 `Drop` 先反註冊再回收）與 `WndProc` 全包 `catch_unwind`，`INSTALLMESSAGE_FILESINUSE` 先過濾自身程序與善解自家程式（`OWN_PROCESS_NAMES`：`shanjie-settings.exe`、`shanjie-host.exe`、`shanjie-maintain.exe`；以 ToolHelp 快照列舉自家 PID 比對，並相容內建 FilesInUse 可能給出的無 `.exe` process stem）後再提示（`MessageBoxW` 以 `MB_DEFBUTTON3` 將預設焦點設為「繼續」，對齊 §6.5 的 `.msi` 行為；若 `CreateToolhelp32Snapshot` 失敗，`own_process_pids` 回傳空清單，僅含 `(PID, 視窗標題)` 且無執行檔名的自家紀錄仍可能退回顯示在提示中），且單次操作內使用者明確按過一次「繼續」（`IDIGNORE`）即由 `FilesInUseLatch` 鎖存，後續 `RemoveExistingProducts` 的第二次 `INSTALLMESSAGE_FILESINUSE` 自動回 `IDIGNORE`（`setup.exe` 升級收斂為最多 1 次提示，單元測試已覆蓋鎖存狀態機、實機流程待測試 VM 驗收；自身過濾、`quiet`、`IDRETRY`、`IDCANCEL` 不鎖存）；MSI 以 `3010`（`ERROR_SUCCESS_REBOOT_REQUIRED`）結束時，完成頁依操作顯示對應的重啟文案，且四種操作皆明確提示點選「重新啟動」（而非「關機」後再開機，避免 Windows 快速啟動跳過 `PendingFileRenameOperations`）：`Install`（「安裝已經完成…」＋「請點選『重新啟動』（而非『關機』後再開機）」＋「新增鍵盤」引導，不含「更新」字眼）、`Upgrade`（「更新已經完成…」＋「請點選『重新啟動』（而非『關機』後再開機）」＋「新增鍵盤」引導）、`Repair`（「請點選『重新啟動』（而非『關機』後再開機）」）與 `Uninstall`（「請點選『重新啟動』，而非『關機』後再開機」）；以 `0` 結束時維持原完成頁文案（實機量測鎖檔搬至 `C:\Config.Msi` 時 3010 與 0 的差異待補）。UI 錯誤框僅出固定中文與數字代碼（零路徑／使用者名稱）。
   - `shanjie-setup` 的 opt-in 測試特性 `test-fail` 匯出 `SjMarkTestFail` 並附加 `WIXFAILWHENDEFERRED=1`，僅供 VM Variant-T 回滾驗證，`check-setup.ps1`、`check-msi.ps1` 與 `release.yml` 一律致命拒絕。

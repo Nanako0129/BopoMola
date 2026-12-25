@@ -106,13 +106,41 @@ pub enum KeypadNavKey {
     Down,
     PrevCategory,
     NextCategory,
+    PrevPage,
+    NextPage,
+    /// `` ` ``: keep the keypad open after a symbol typed with a key, or stop doing so.
+    Pin,
+    /// A character key: the slot of the page it types (`shanjie_win_proto::symbols::KEYPAD_ROWS`).
+    Slot(usize),
     Enter,
     Escape,
 }
 
-/// Matches keyboard navigation keys while the floating punctuation keypad is open (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`):
+/// The virtual keys of `shanjie_win_proto::symbols::KEYPAD_ROWS`, in its order (US key caps, the ones the shipped layouts name).
+const KEYPAD_SLOT_VKS: [u32; shanjie_win_proto::symbols::KEYPAD_SLOTS] = [
+    0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0xBD, 0xBB, // 1-0 - =
+    0x51, 0x57, 0x45, 0x52, 0x54, 0x59, 0x55, 0x49, 0x4F, 0x50, 0xDB, 0xDD, 0xDC, // Q-P [ ] \
+    0x41, 0x53, 0x44, 0x46, 0x47, 0x48, 0x4A, 0x4B, 0x4C, 0xBA, 0xDE, // A-L ; '
+    0x5A, 0x58, 0x43, 0x56, 0x42, 0x4E, 0x4D, VK_OEM_COMMA, 0xBE, 0xBF, // Z-M , . /
+];
+/// `VK_OEM_3`: the `` ` `` key.
+const VK_BACKQUOTE: u32 = 0xC0;
+
+const fn keypad_slot(vk: u32) -> Option<usize> {
+    let mut i = 0;
+    while i < KEYPAD_SLOT_VKS.len() {
+        if KEYPAD_SLOT_VKS[i] == vk {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Matches the keys the open floating punctuation keypad takes (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`):
 /// strictly requires `!mods.ctrl && !mods.alt && !mods.win`, and allows `mods.shift` ONLY on `Tab`
-/// (`Shift+Tab` = previous category). Never matches `Alt+Tab`, `Ctrl+Tab`, `Ctrl+Enter`, `Win+Left`, `Shift+Enter`, etc.
+/// (`Shift+Tab` = previous category) and on the character keys, which type the same symbol with and without it.
+/// `Shift+Space` is the full-width shortcut and is not the keypad's. Never matches `Alt+Tab`, `Ctrl+Tab`, `Ctrl+Enter`, `Win+Left`, `Shift+Enter`, etc.
 pub const fn keypad_nav_key(vk: u32, mods: Mods) -> Option<KeypadNavKey> {
     if mods.ctrl || mods.alt || mods.win {
         return None;
@@ -125,9 +153,13 @@ pub const fn keypad_nav_key(vk: u32, mods: Mods) -> Option<KeypadNavKey> {
         0x27 if !mods.shift => Some(KeypadNavKey::Right),
         0x26 if !mods.shift => Some(KeypadNavKey::Up),
         0x28 if !mods.shift => Some(KeypadNavKey::Down),
-        0x21 if !mods.shift => Some(KeypadNavKey::PrevCategory),
-        0x22 if !mods.shift => Some(KeypadNavKey::NextCategory),
-        _ => None,
+        0x21 if !mods.shift => Some(KeypadNavKey::PrevPage),
+        0x22 | 0x20 if !mods.shift => Some(KeypadNavKey::NextPage),
+        VK_BACKQUOTE => Some(KeypadNavKey::Pin),
+        _ => match keypad_slot(vk) {
+            Some(i) => Some(KeypadNavKey::Slot(i)),
+            None => None,
+        },
     }
 }
 
@@ -1396,8 +1428,26 @@ mod tests {
         assert!(matches!(keypad_nav_key(0x28, p), Some(KeypadNavKey::Down)));
         assert!(matches!(keypad_nav_key(0x09, p), Some(KeypadNavKey::NextCategory)));
         assert!(matches!(keypad_nav_key(0x09, Mods { shift: true, ..p }), Some(KeypadNavKey::PrevCategory)));
-        assert!(matches!(keypad_nav_key(0x21, p), Some(KeypadNavKey::PrevCategory)));
-        assert!(matches!(keypad_nav_key(0x22, p), Some(KeypadNavKey::NextCategory)));
+        assert!(matches!(keypad_nav_key(0x21, p), Some(KeypadNavKey::PrevPage)));
+        assert!(matches!(keypad_nav_key(0x22, p), Some(KeypadNavKey::NextPage)));
+        assert!(matches!(keypad_nav_key(0x20, p), Some(KeypadNavKey::NextPage)));
+        assert!(keypad_nav_key(0x20, Mods { shift: true, ..p }).is_none(), "Shift+Space is the full-width shortcut");
+        assert!(matches!(keypad_nav_key(0xC0, p), Some(KeypadNavKey::Pin)));
+        // Every character key has a slot of its own, the one `map_key` names the same character for; Shift and Caps Lock change nothing.
+        for (i, cap) in shanjie_win_proto::symbols::KEYPAD_ROWS.concat().chars().enumerate() {
+            let vk = (0u32..256)
+                .find(|&v| map_key(v, p, false).is_some_and(|k| k.kind == KIND_CHAR && k.ch == cap.to_ascii_lowercase() as u32))
+                .expect("a key types it");
+            for m in [p, Mods { shift: true, ..p }, Mods { caps: true, ..p }] {
+                assert!(matches!(keypad_nav_key(vk, m), Some(KeypadNavKey::Slot(s)) if s == i), "{cap}");
+            }
+            for m in [Mods { ctrl: true, ..p }, Mods { alt: true, ..p }, Mods { win: true, ..p }] {
+                assert!(keypad_nav_key(vk, m).is_none(), "a shortcut with {cap} is the app's");
+            }
+        }
+        for vk in [0x08, 0x2E, 0x24, 0x23, 0x60, 0x6E, 0x70] {
+            assert!(keypad_nav_key(vk, p).is_none(), "Backspace, Delete, Home, End, the numeric keypad and F1 are not the keypad's: {vk:#x}");
+        }
         assert!(matches!(keypad_nav_key(0x0D, p), Some(KeypadNavKey::Enter)));
         assert!(matches!(keypad_nav_key(0x1B, p), Some(KeypadNavKey::Escape)));
         // CapsLock does not block keypad navigation.
