@@ -22,6 +22,12 @@ pub struct DocEditPlan {
 impl DocEditPlan {
     /// Forces full composition write (`SetText` + `apply_attrs` + `caret_at`), e.g. on new composition.
     pub const ALL: Self = Self { set_text: true, set_attrs: true, set_caret: true };
+
+    /// The highlight moves while the text and the caret stay, e.g. `↓` opening the candidate window to the right of the caret.
+    /// Neither a text nor a selection change reaches the app then, so `doc::apply` has to announce the new attributes itself (issue #552).
+    pub const fn attrs_only(self) -> bool {
+        self.set_attrs && !self.set_text && !self.set_caret
+    }
 }
 
 /// Computes the minimal TSF document writes needed to transition from `prev` (`(preedit, cursor_utf16, highlight_span)`)
@@ -229,6 +235,17 @@ mod tests {
             plan_preedit_edit(true, true, false, (&p_abc, 3, Some((0, 1))), (&p_abc, 3, Some((0, 1)))),
             DocEditPlan { set_text: false, set_attrs: false, set_caret: false }
         );
+
+        // Only a highlight change on its own is announced separately; text and caret writes reach the app by themselves.
+        for (plan, want) in [
+            (DocEditPlan { set_text: false, set_attrs: true, set_caret: false }, true),
+            (DocEditPlan { set_text: false, set_attrs: true, set_caret: true }, false),
+            (DocEditPlan { set_text: false, set_attrs: false, set_caret: true }, false),
+            (DocEditPlan { set_text: false, set_attrs: false, set_caret: false }, false),
+            (DocEditPlan::ALL, false),
+        ] {
+            assert_eq!(plan.attrs_only(), want, "{plan:?}");
+        }
 
         // 7. Stale-composition recreation forces DocEditPlan::ALL even when caller passed a partial plan.
         let caret_only = DocEditPlan { set_text: false, set_attrs: false, set_caret: true };
