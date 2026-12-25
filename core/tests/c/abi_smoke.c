@@ -472,6 +472,58 @@ static int run_learn(const char *dir, const char *learn_dir) {
   return 0;
 }
 
+/* docs/spec/user-words.md: the words of the user. `store` (optional) as `learn_dir` above; the learning file may be in it. */
+static int run_user_words(const char *dir, const char *lm, const char *store) {
+  static ShanjieUserWords dummy;
+  static const char reading[] = "\xe3\x84\xa9\xe3\x84\x9d\xcb\x8b \xe3\x84\x92\xe3\x84\xa7\xe3\x84\xa3";
+  static const char word[] = "\xe9\x96\xb1\xe5\xbf\x83";
+  ShanjieEngine *e = 0;
+  ShanjieUserWords *w = &dummy;
+  uint64_t version;
+  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1802, SHANJIE_FULL == 6 && SHANJIE_UNAVAILABLE == 7 && SHANJIE_STALE == 8);
+  CHECK(1803, shanjie_engine_user_words_open(0, "x") == 1 && shanjie_engine_user_words_open(e, 0) == 1);
+  CHECK(1804, shanjie_engine_user_words_open(e, "\xff") == 2);
+  CHECK(1805, shanjie_engine_user_words_list(0, 0u, 1u, &w) == 1 && w == 0);
+  CHECK(1806, shanjie_engine_user_words_list(e, 0u, 1u, 0) == 1);
+  w = &dummy;
+  CHECK(1807, shanjie_engine_user_words_list(e, 0u, 0u, &w) == 2 && w == 0);
+  CHECK(1808, shanjie_engine_user_words_list(e, 0u, 257u, &w) == 2 && w == 0);
+  CHECK(1809, shanjie_engine_user_word_add(0, reading, word) == 1 && shanjie_engine_user_word_add(e, 0, word) == 1);
+  CHECK(1810, shanjie_engine_user_word_remove(0, reading, word) == 1 && shanjie_engine_user_word_remove(e, reading, 0) == 1);
+  CHECK(1811, shanjie_engine_user_words_discard(0, 0u, 1u) == 1 && shanjie_engine_user_words_clear(0) == 1);
+  /* not open: the list says so, and learning is off */
+  CHECK(1812, shanjie_engine_user_words_list(e, 0u, 1u, &w) == 0 && w != 0);
+  CHECK(1813, w->state == 0u && w->reason == 0u && w->version == 0u && w->total == 0u && w->count == 0u && w->items == 0);
+  shanjie_user_words_free(w);
+  shanjie_user_words_free(0);
+  CHECK(1814, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_NO_CHANGE);
+  CHECK(1815, shanjie_engine_set_learning(e, 1u) == 0);
+  CHECK(1816, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_UNAVAILABLE);
+  CHECK(1817, shanjie_engine_user_words_discard(e, 0u, 1u) == SHANJIE_UNAVAILABLE && shanjie_engine_user_words_clear(e) == SHANJIE_UNAVAILABLE);
+  if (store != 0) {
+    CHECK(1818, shanjie_engine_user_words_open(e, store) == 0);
+    CHECK(1819, shanjie_engine_user_word_add(e, reading, word) == 0 && shanjie_engine_user_word_add(e, reading, word) == 0);
+    CHECK(1820, shanjie_engine_user_word_add(e, reading, "x") == 2);
+    w = 0;
+    CHECK(1821, shanjie_engine_user_words_list(e, 0u, 256u, &w) == 0 && w != 0);
+    CHECK(1822, w->state == 1u && w->total == 1u && w->count == 1u && w->unreadable == 0u && w->has_corrupt == 0u && w->version != 0u);
+    CHECK(1823, str_eq(w->items[0].reading, reading) && str_eq(w->items[0].word, word) && w->items[0].flags == 0u);
+    version = w->version;
+    shanjie_user_words_free(w);
+    CHECK(1824, shanjie_engine_user_words_discard(e, version, 0u) == 2 && shanjie_engine_user_words_discard(e, version, 4u) == 2);
+    CHECK(1825, shanjie_engine_user_words_discard(e, version + 1u, 3u) == SHANJIE_STALE);
+    CHECK(1826, shanjie_engine_user_words_discard(e, version, 3u) == 0);
+    /* it is decoded, before the homophones of the lexicon */
+    CHECK(1827, shanjie_engine_load_lm(e, lm) == 0 && type(e, "m,4vup "));
+    CHECK(1828, enter_commits(e, word));
+    CHECK(1829, shanjie_engine_user_word_remove(e, reading, word) == 0 && shanjie_engine_user_word_remove(e, reading, word) == 0);
+    CHECK(1830, shanjie_engine_user_words_clear(e) == 0);
+  }
+  shanjie_engine_free(e);
+  return 0;
+}
+
 /* zhen-mixed (docs/spec/english-mixed.md §12): the codes of set_english, set_english_overwrite and set_english_key_order
  * through the header, and a revert through the C ABI (docs/spec/english-mixed.md §13.1). The behaviour itself is covered by
  * core/tests/engine_english.rs and the child-process test in ffi.rs. */
@@ -1203,6 +1255,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_keypad(argv[1]);
   if (rc == 0) rc = run_trim_memory(argv[1], argv[2]);
   if (rc == 0) rc = run_insert_symbol(argv[1]);
+  if (rc == 0) rc = run_user_words(argv[1], argv[2], argc == 4 ? argv[3] : 0);
   shanjie_engine_free(0);
   shanjie_output_free(0);
   if (rc != 0) {
