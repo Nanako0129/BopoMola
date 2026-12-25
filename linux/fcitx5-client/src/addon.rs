@@ -660,7 +660,8 @@ fn writer_loop(
                 write_failed = true;
                 #[cfg(not(test))]
                 if xdg_override.is_none() {
-                    eprintln!("bopomola: failed to save settings");
+                    // Not `eprintln!`: it panics where stderr is a closed terminal.
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), b"bopomola: failed to save settings\n");
                 }
             }
 
@@ -692,6 +693,8 @@ pub struct Client {
     conn: Option<Conn>,
     br: Breaker,
     last_spawn_ms: Option<u64>,
+    /// [`Client::end_older_engine`] has taken a socket away, and no engine has welcomed this addon since.
+    ended_older: bool,
     child: Option<(libc::pid_t, u64)>,
     next_ctx: u64,
     shift: ShiftTap,
@@ -741,6 +744,7 @@ impl Client {
             conn: None,
             br: Breaker::default(),
             last_spawn_ms: None,
+            ended_older: false,
             child: None,
             next_ctx: 1,
             shift: ShiftTap::default(),
@@ -1066,12 +1070,15 @@ impl Client {
     /// (30 s) once its socket file is gone, instead of after 10 idle minutes; every released engine does. Only the socket goes, never the bind
     /// lock beside it: the old engine holds that until it ends, so an engine started before then ends at once and two never serve. An engine of
     /// the same or a newer protocol is left alone (this addon is then the old one), or two versions could go on ending each other's engine.
-    /// Tried once a refusal; when the file stays, [`Client::refused_by_this_engine`] waits for that engine as before.
-    fn end_older_engine(&self, path: &std::path::Path) {
-        if self.br.peer_proto.is_some_and(|p| p < proto::PROTO) {
-            if let Some(id) = self.br.refused.as_ref().and_then(|r| r.sock) {
-                sys::remove_socket(path, id);
-            }
+    /// Once until an engine has welcomed this addon: when the next one is older too, the installed engine is (a downgrade without a restart of
+    /// fcitx5), and ending it again and again would only load the models for nothing. When the file stays,
+    /// [`Client::refused_by_this_engine`] waits for that engine as before.
+    fn end_older_engine(&mut self, path: &std::path::Path) {
+        if self.ended_older || self.br.peer_proto.is_none_or(|p| p >= proto::PROTO) {
+            return;
+        }
+        if let Some(id) = self.br.refused.as_ref().and_then(|r| r.sock) {
+            self.ended_older = sys::remove_socket(path, id);
         }
     }
 
@@ -1178,6 +1185,7 @@ impl Client {
         };
         self.sync_engine_config(welcome_cfg);
         self.br.refused = None;
+        self.ended_older = false;
         self.conn = Some(Conn { fd, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
         true
     }

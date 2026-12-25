@@ -418,6 +418,34 @@ fn only_an_older_engine_loses_its_socket_and_never_its_lock() {
     }
 }
 
+/// An installed engine older than the addon (a downgrade, fcitx5 not restarted) comes back older every time: its socket goes once, then the
+/// client waits. After a welcome an older engine may lose its socket again.
+#[test]
+fn an_installed_engine_that_is_older_is_ended_once() {
+    let d = tmp("older-installed");
+    chmod(&d, 0o700);
+    let (sock, fake) = (d.join("engine.sock"), d.join("fake-engine"));
+    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    chmod(&fake, 0o755);
+    let mut c = Client::new(Some(sock.clone()), fake, true);
+    let mut x = c.new_ctx();
+    let mut kept = Vec::new(); // every listener stays open, so no socket gets the inode of one before it
+    let mut older = |c: &mut Client, x: &mut _| {
+        let _ = std::fs::remove_file(&sock);
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            refuse_one_as(&l, proto::REFUSE_PROTO, proto::PROTO - 1, || ());
+            l
+        });
+        c.key(x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        kept.push(server.join().unwrap());
+        sock.exists()
+    };
+    assert!(!older(&mut c, &mut x), "the first is ended");
+    assert!(older(&mut c, &mut x) && c.blocked(), "the second is waited for");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// When the older engine's socket cannot be taken away for certain, the client waits for that engine without connecting, as for any other
 /// protocol: here the folder is open to others.
 #[test]

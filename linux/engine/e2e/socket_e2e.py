@@ -14,6 +14,7 @@ Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go onl
 this test's own connections.
 """
 import os
+import pty
 import pwd
 import re
 import shutil
@@ -147,7 +148,7 @@ ACGMEME_QUOTE_READING = "ㄌㄧㄡˊ ㄓㄜ˙ ㄖㄣˊ ㄌㄟˋ ㄉㄜ˙ ㄒㄧ�
 class Engine:
     """One engine on a runtime folder of its own."""
 
-    def __init__(self, name, data_home, extra_env=None, sock_dir=None, settings=None):
+    def __init__(self, name, data_home, extra_env=None, sock_dir=None, settings=None, hung_up=False):
         self.run = tempfile.mkdtemp(prefix="bpm-run-", dir="/tmp")
         os.chmod(self.run, 0o700)
         self.sock = os.path.join(sock_dir, "engine.sock") if sock_dir else os.path.join(self.run, "bopomola", "engine.sock")
@@ -166,9 +167,13 @@ class Engine:
         env = {"HOME": TMP, "XDG_RUNTIME_DIR": self.run, "XDG_DATA_HOME": data_home, "XDG_CONFIG_HOME": config,
                "BOPOMOLA_DATA": ROOT, "LANG": "C.UTF-8"}
         env.update(extra_env or {})
-        with open(self.err, "ab") as err:
+        # With `hung_up` stderr is a terminal that is closed right after the start, as after `fcitx5 -rd`: every write to it fails.
+        master, err = pty.openpty() if hung_up else (None, None)
+        with os.fdopen(err, "wb", buffering=0) if hung_up else open(self.err, "ab") as err:
             # The engine forks once and its parent exits at once: this returns right away.
             subprocess.run([ENGINE, "--socket"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, check=False, timeout=10)
+        if hung_up:
+            os.close(master)
         deadline = time.time() + 10
         while not os.path.exists(self.sock) and time.time() < deadline:
             time.sleep(0.02)
@@ -478,6 +483,10 @@ def main():
 
         other_uid(data)
         sandbox(e)
+
+        hung = os.path.join(TMP, "data-hung-up")
+        os.makedirs(hung)
+        hung_up_terminal(hung)
 
         # NotReady while loading (an engine of its own, held back by the development hook).
         d2 = os.path.join(TMP, "data2")
@@ -1192,6 +1201,30 @@ def run_probe(prefix, e):
 # Runs a command as uid:gid ($1) in a tmpfs root that holds the folders of the real one: a strict snap runs in the root of its base.
 OTHER_ROOT = ('set -e; u=$1; shift; mount -t tmpfs none /mnt; for p in /*; do n=/mnt$p; [ "$p" = /mnt ] || if [ -L "$p" ]; then cp -P "$p" "$n"; '
               'elif [ -d "$p" ]; then mkdir "$n"; mount --rbind "$p" "$n"; fi; done; exec chroot --userspec="$u" /mnt "$@"')
+
+
+def hung_up_terminal(data):
+    """The engine lives on when nobody can read its stderr: it loads, and refusing a program costs that program alone. The refused one is a
+    peer that has ended before the engine looks at it."""
+    if not LINUX:
+        return skip("engine without a terminal", "Linux only")
+    e = Engine("hung-up", data, hung_up=True)
+    try:
+        s = e.wait_ready(60)
+        check("an engine whose terminal is closed loads", s is not None)
+        if not s:
+            return
+        s.close()
+        os.kill(e.pid, signal.SIGSTOP)
+        subprocess.run([sys.executable, "-c", "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])", e.sock], check=True, timeout=10)
+        os.kill(e.pid, signal.SIGCONT)
+        time.sleep(0.5)
+        s = e.wait_ready(10)
+        check("it serves the next program after it refused one", s is not None)
+        if s:
+            s.close()
+    finally:
+        e.stop()
 
 
 def sandbox(e):

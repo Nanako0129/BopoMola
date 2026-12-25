@@ -297,16 +297,16 @@ pub(crate) fn load_and_install(
     );
     let (e, threads) = match prepared {
         Prepared::LoadFailed => {
-            eprintln!("bopomola-engine: model load failed");
+            bopomola_engine::say!("bopomola-engine: model load failed");
             std::process::exit(5);
         }
         Prepared::WarmFailed => {
-            eprintln!("bopomola-engine: warm-up failed");
+            bopomola_engine::say!("bopomola-engine: warm-up failed");
             std::process::exit(5);
         }
         Prepared::Ready { engine, threads } => (engine, threads),
     };
-    eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
+    bopomola_engine::say!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // MEM-MODE-SWITCH-1: the load mode the engine took, as one line to stderr and the journal (docs/spec/linux.md §2).
     engine::set_asset_mode_sink(asset_mode_sink);
     // LINUX-WAKE-1: the timers of the engine objects ask as soon as a background job finished.
@@ -428,7 +428,7 @@ fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::C
         // SAFETY: `e` is warmed and not yet exposed to any client thread.
         Ok(dir) => unsafe { engine::open_learning_raw(e, &dir) },
         Err(f) => {
-            eprintln!("{}", learnlock::message(&f));
+            bopomola_engine::say!("{}", learnlock::message(&f));
             None
         }
     }
@@ -482,7 +482,7 @@ fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
 /// Every journal line (the reselect rounds and the restart diagnostics) to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
 /// socket or a failed send is skipped.
 fn record(line: String) {
-    eprintln!("{line}");
+    bopomola_engine::say!("{line}");
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
         if s.set_nonblocking(true).is_ok() {
@@ -629,7 +629,7 @@ pub fn run(restarted: bool) -> i32 {
     // SAFETY: umask has no preconditions and cannot fail.
     unsafe { libc::umask(0o077) };
     let Some(addr) = ibus_address() else {
-        eprintln!("bopomola-engine: no IBUS_ADDRESS");
+        bopomola_engine::say!("bopomola-engine: no IBUS_ADDRESS");
         return 3;
     };
     watchdog::spawn();
@@ -658,18 +658,18 @@ pub fn run(restarted: bool) -> i32 {
                 Ok(_) => Some(UnlinkGuard(bound)),
                 Err(_) => {
                     bound.unlink_if_ours();
-                    eprintln!("bopomola-engine: cannot use the socket");
+                    bopomola_engine::say!("bopomola-engine: cannot use the socket");
                     None
                 }
             },
             Err(_) => {
                 bound.unlink_if_ours();
-                eprintln!("bopomola-engine: cannot use the socket");
+                bopomola_engine::say!("bopomola-engine: cannot use the socket");
                 None
             }
         },
         Err(f) => {
-            eprintln!("{}", f.message());
+            bopomola_engine::say!("{}", f.message());
             None
         }
     };
@@ -689,7 +689,7 @@ pub fn run(restarted: bool) -> i32 {
     let conn = match conn {
         Ok(c) => c,
         Err(_) => {
-            eprintln!("bopomola-engine: cannot join the IBus bus");
+            bopomola_engine::say!("bopomola-engine: cannot join the IBus bus");
             return 4;
         }
     };
