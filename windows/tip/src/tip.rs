@@ -9276,9 +9276,12 @@ mod tests {
         }
         // Pinyin: the window opens with the first letter, seen or not, so only letters go.
         for (vk, goes) in [(0x46, true), (0x32, false), (0xBC, false), (0x20, false), (0x08, false)] {
-            let mut port = letters_in_flight(1);
-            port.pinyin = true;
-            assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "pinyin, {vk:#x}");
+            for shown in [true, false] {
+                let mut port = letters_in_flight(1);
+                port.pinyin = true;
+                port.has_comp = shown;
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "pinyin, {vk:#x}, composition shown: {shown}");
+            }
         }
         // Enter, Backspace: the text is sent, so the Backspace is the app's. With a key typed in between it is the composition's again.
         for (front, n, goes) in [(0x0D, 1, false), (0x1B, 1, false), (0x0D, 2, true), (0x1B, 2, true), (0x41, 1, true)] {
@@ -12650,6 +12653,25 @@ mod tests {
 
         fn waits(svc: &ComObject<TextService>) -> (usize, bool, bool) {
             (client::keys_in_flight(), svc.pending_ctx.borrow().is_some(), svc.poller.borrow().in_pending_key())
+        }
+
+        #[test]
+        fn the_layout_of_the_last_settings_says_whether_only_letters_go() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            let svc = ComObject::new(TextService::new());
+            let sink: ITfCompositionSink = svc.to_interface();
+            let was = client::last_config();
+            let asked: Vec<bool> = [None, Some(0), Some(1), Some(2), Some(3)]
+                .into_iter()
+                .map(|layout| {
+                    client::set_test_last_config(layout.map(|layout| ClientConfig { layout, ..ClientConfig::default() }));
+                    RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).window_while_composing()
+                })
+                .collect();
+            client::set_test_last_config(was);
+            println!("{asked:?}");
+            assert_eq!(asked, [false, false, false, true, true]);
         }
 
         #[test]

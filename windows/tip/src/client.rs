@@ -309,7 +309,6 @@ impl InflightKey {
         Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
     }
 
-
     /// The virtual key (Linux: the keysym).
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     pub(crate) fn key_code(&self) -> u32 {
