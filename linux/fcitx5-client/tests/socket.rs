@@ -443,6 +443,7 @@ fn an_installed_engine_that_is_older_is_ended_once() {
         sock.exists()
     };
     assert!(!older(&mut c, &mut x), "the first is ended");
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate"); // finds no engine and starts one, which is as old
     assert!(older(&mut c, &mut x) && c.blocked(), "the second is waited for");
     // An engine of this protocol welcomes the client and goes; then an older one is ended again.
     std::fs::remove_file(&sock).unwrap();
