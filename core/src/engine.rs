@@ -17,6 +17,7 @@ use crate::mixed::MixedTable;
 use crate::symbols::SymbolMenu;
 mod auto_english;
 pub use auto_english::AutoEvent;
+use auto_english::Live;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
 mod pinyin_mode;
@@ -2349,6 +2350,8 @@ pub struct Engine {
     pend_dup: u32,
     pend_rev: bool,
     pend_plain: bool,
+    /// docs/spec/english-mixed.md §18: whether the unfinished syllable is shown as English. Goes with the shadow.
+    live: Live,
     /// The token the comparison made at Space, for the Esc right after it: (position, the keys typed, the syllable they are today). Lives as `last_short` does.
     last_auto: Option<(usize, String, String)>,
     la_now: Option<(usize, String, String)>,
@@ -3710,6 +3713,7 @@ impl Engine {
             auto_params: AutoParams::default(),
             pend_dup: 0,
             pend_rev: false,
+            live: Live::default(),
             pend_plain: false,
             last_auto: None,
             la_now: None,
@@ -5476,6 +5480,7 @@ impl Engine {
         self.shadow_key = [None; 3];
         self.typed.clear();
         (self.pend_dup, self.pend_rev, self.pend_plain) = (0, false, false);
+        self.live = Live::default();
     }
 
     /// Where the reverts become possible with a syllable half typed (the switch turned on, the abbreviation composer off), the shadow
@@ -5487,6 +5492,7 @@ impl Engine {
             }
             self.typed = self.shadow_text(); // docs/spec/english-mixed.md §3.1: the record is what the shadow knows
             (self.pend_dup, self.pend_rev) = (0, false);
+            self.live = Live::default();
         }
     }
 
@@ -6787,6 +6793,12 @@ impl Engine {
         if self.layout == Layout::Pinyin {
             return self.pinyin_reset(mode);
         }
+        if mode != ResetMode::Discard && self.live_shown() {
+            // docs/spec/english-mixed.md §18: what is shown as English goes out as an open run does, below.
+            let keys = std::mem::take(&mut self.typed);
+            self.clear_pend();
+            self.run = keys;
+        }
         let mode = if mode == ResetMode::CommitFinished {
             self.clear_pend();
             ResetMode::Commit
@@ -7180,7 +7192,7 @@ impl Engine {
             return None;
         }
         let n = self.syls.len();
-        let (Some(st), true) = (self.lm.clone(), self.predict_on && self.cursor == n && self.cands.is_none() && self.run.is_empty() && self.pend_tone.is_none() && !self.backtick_leader) else {
+        let (Some(st), true) = (self.lm.clone(), self.predict_on && self.cursor == n && self.cands.is_none() && self.run.is_empty() && self.pend_tone.is_none() && !self.backtick_leader && !self.live_shown()) else {
             self.pred_chain = false;
             return None;
         };
@@ -7654,7 +7666,7 @@ impl Engine {
     /// docs/spec/english-mixed.md §17: the unfinished syllable is shown as its raw keys. A full record may have dropped later keys, so it
     /// shows (and commits) the Zhuyin instead of that truncated string.
     fn raw_preedit_shown(&self) -> bool {
-        self.english_raw_preedit && self.shadow_on() && !self.pend_plain && !self.typed.is_empty() && self.typed.len() < ENGLISH_RECORD_MAX
+        (self.english_raw_preedit || self.live_shown()) && self.shadow_on() && !self.pend_plain && !self.typed.is_empty() && self.typed.len() < ENGLISH_RECORD_MAX
     }
 
     /// What sits at the cursor in `shown`: the open English run, the raw keys of the unfinished syllable (raw preedit), or its
@@ -11195,6 +11207,9 @@ impl Engine {
             self.clear_left();
             return Ok(self.view(true, p.to_string()));
         }
+        if self.live_shown() && self.live_closes(&k, m) {
+            self.live_settle()?; // docs/spec/english-mixed.md §18: from here on the key meets an open English run
+        }
         if is_keypad && !self.run.is_empty() {
             if matches!(k.ch, '0'..='9' | '.' | '/' | '-') && !self.fw() {
                 let full = self.run.len() == ENGLISH_RUN_MAX;
@@ -11412,6 +11427,7 @@ impl Engine {
                 }
                 self.shadow_push(k.ch, col);
                 self.pend[col] = Some(sym);
+                self.live_update();
                 self.pred_dirty = true;
             } else if let Some(t) = tone {
                 if self.pend_prev.is_empty() {
@@ -11436,6 +11452,7 @@ impl Engine {
                         if self.pend.iter().all(Option::is_none) {
                             self.clear_shadow(); // the syllable is gone
                         }
+                        self.live_update();
                         self.pred_dirty = true;
                         return self.handled();
                     }
@@ -11447,6 +11464,7 @@ impl Engine {
                     self.shadow_key[col] = None; // docs/spec/english-mixed.md §3.1: the column's key goes with its symbol
                     self.typed = self.shadow_text(); // and the record forgets the replaced keys: Backspace is mending Zhuyin
                     (self.pend_dup, self.pend_rev) = (0, false); // docs/spec/english-mixed.md §16.1: and the counts with them
+                    self.live = Live::default();
                 }
                 if self.pend.iter().all(Option::is_none) {
                     self.pend_prev.pop().into_iter().for_each(|u| self.pend = u); // an emptied unit goes
@@ -11454,6 +11472,9 @@ impl Engine {
                         self.clear_shadow(); // the syllable is gone
                     }
                 }
+                self.pred_dirty = true;
+            } else if k.kind == KeyKind::Esc && self.live_shown() && !self.english_raw_preedit {
+                self.pend_plain = true; // docs/spec/english-mixed.md §18: the Zhuyin comes back, as from a run a revert opened (§4.5)
                 self.pred_dirty = true;
             } else if k.kind == KeyKind::Esc {
                 self.clear_pend();
@@ -12040,6 +12061,9 @@ impl Engine {
         self.last_auto = None;
         self.late = None;
         self.reread = None;
+        if self.live_shown() && self.live_settle().is_err() {
+            self.clear_pend();
+        }
         let sent = if self.drun.is_some() {
             let (sent, _) = self.digit_end(true)?;
             self.pred_dirty = false;
@@ -12167,7 +12191,9 @@ impl Engine {
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
         let sandhi = if missing { self.tone3_accepts(&syl) } else { None };
         let known = !missing || sandhi.is_some();
-        if !known && !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone) {
+        // docs/spec/english-mixed.md §18: Space makes of what is shown as English the token it looks like.
+        let live = tone == 0 && auto && self.live_shown();
+        if !known && (live || !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone)) {
             // docs/spec/english-mixed.md §3.4: the adjacent-key rule above had its turn; what it did not take reverts (c).
             if let Some(o) = self.revert_missing(tone)? {
                 return Ok(o);
@@ -12188,6 +12214,10 @@ impl Engine {
                 if let Some(o) = self.auto_english(tone, &syl, &score, n)? {
                     return Ok(o);
                 }
+            }
+            if live {
+                let keys = self.typed.clone();
+                return self.auto_token(keys, &syl);
             }
         }
         // docs/spec/english-mixed.md §6: the keys of a short word (in the lexicon, so no revert), or of a syllable some key of which

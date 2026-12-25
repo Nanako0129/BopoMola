@@ -123,9 +123,12 @@ fn what_is_no_decision_point() {
     // Typed in column order, nothing replaced.
     run(&mut e, "a i _");
     assert!(e.english_auto_point().is_none() && e.syllables() == ["ㄇㄛ"]);
-    // Backspace mends Zhuyin: the record and the counts forget the replaced keys.
-    run(&mut e, "Esc s p e e c h BS p _");
+    // Backspace where the Zhuyin is shown mends Zhuyin: the record and the counts forget the replaced keys.
+    run(&mut e, "Esc y h p BS p _");
     assert!(e.english_auto_point().is_none() && e.syllables() == ["ㄘㄣ"], "{:?}", e.syllables());
+    // Where the keys are shown as English (§18) it takes the last of them, and the rest is still English.
+    assert!(run(&mut e, "Esc s p e e c h BS").preedit == "speec" && run(&mut e, "h _").preedit == "speech");
+    run(&mut e, "Esc"); // the token's own Esc
     // So does the key out of column order: `k d` (ㄎ before ㄜ), Backspace takes the ㄜ, `l` puts ㄠ behind the ㄎ in order.
     run(&mut e, "Esc k d BS l _");
     assert!(e.english_auto_point().is_none() && e.syllables() == ["ㄎㄠ"], "{:?} {:?}", e.syllables(), e.english_auto_point());
@@ -286,7 +289,7 @@ fn the_switch_off_and_no_table_are_the_engine_before() {
         // And the forced engine does differ on the scripts with a decision point it can score (the premise of this test).
         let mut on = forced();
         let got = trace(&mut on, script);
-        assert!((got != want) == ["s p e", "t e s", "k d l", "l s _", "j 3 s", "i k 6", "o k _"].iter().any(|p| script.starts_with(p)), "{script}");
+        assert!((got != want) == ["s p e", "t e s", "k d l", "l s _", "j 3 s", "i k 6", "o k _", "d e k"].iter().any(|p| script.starts_with(p)), "{script}");
     }
 }
 

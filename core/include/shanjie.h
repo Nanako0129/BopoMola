@@ -580,7 +580,11 @@ int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uin
 //   opens the run with the tone digit on it. Esc right after such a Space token (no key that changes the state in between) takes
 //   the token back and puts the syllable those keys are without this rule in its place, with the two English items at the end of its
 //   list; after any other key, Esc clears the composition as after any token. With 0 every key is the key of the engine without the
-//   comparison. A quality switch for measurements; the shell keeps the default. Under Flypy (layout = 2) with set_english(1), a loaded
+//   comparison. Not a decision point: a syllable only out of column order whose keys hold a digit, unless the table counts them 3,000 times.
+//   With 1 the unfinished syllable is also shown as its keys while they are plainly English (docs/spec/english-mixed.md §18): `s t o p` shows
+//   `stop`. Zhuyin and tone keys go on in Zhuyin, Esc shows the Zhuyin again, and ENTER, punctuation, arrows and shanjie_engine_reset with
+//   mode 0 or 2 treat it as the open English run of these keys, under every key scheme.
+//   A quality switch for measurements; the shell keeps the default. Under Flypy (layout = 2) with set_english(1), a loaded
 //   model and english.tsv (`AutoTable`), 1 also enables LM-scored promotion of valid-pair English words (comparing `auto_table.lp_e`
 //   against the Chinese LM path when no single lexicon word covers the entire buffer, subject to the high-frequency Chinese floor).
 int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot

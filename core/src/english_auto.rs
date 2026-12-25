@@ -24,6 +24,12 @@ pub const KAPPA: f64 = 2.0;
 pub const KAPPA_DUP: f64 = 3.0;
 /// Not in the grid: a key the reversal guard took out of column order.
 pub const KAPPA_REV: f64 = 2.0;
+/// docs/spec/english-mixed.md §16.1: a syllable typed out of column order, with no key replaced, whose keys hold a digit (a tone key or `1 2 5 8 9 0`)
+/// is compared only when the table counts its keys as a word at least this often: `ps4` (4,758). The margin of the comparison cannot
+/// tell it from `j1`, `l26` or `i17` (at most 546), which are ㄅㄨ, ㄉㄠˊ and ㄅㄛ˙ typed fast.
+pub const REV_DIGIT_MIN: u64 = 3_000;
+/// docs/spec/english-mixed.md §18: the shortest record that is shown as English while it is typed.
+pub const LIVE_MIN: usize = 3;
 /// beta of P(E | C).
 const BETA: f64 = 1.0;
 /// An English string is at most this long, and a word the table lacks needs at least `UNSEEN_MIN` letters to be scored by its letters.
@@ -991,6 +997,15 @@ impl HeapAutoTable {
         self.find(&self.e, |r| r.span(), e).is_some()
     }
 
+    fn count(&self, e: &str) -> Option<u64> {
+        self.find(&self.e, |r| r.span(), e).map(|r| r.count)
+    }
+
+    fn has_prefix(&self, p: &str) -> bool {
+        let i = self.e.partition_point(|r| self.s(r.span()) < p);
+        self.e.get(i).is_some_and(|r| self.s(r.span()).starts_with(p))
+    }
+
     fn for_each_word(&self, mut f: impl FnMut(&str, u64)) {
         for r in self.e.iter() {
             f(self.s(r.span()), r.count);
@@ -1258,6 +1273,36 @@ impl FileAutoTable {
         self.find_e(e).is_some()
     }
 
+    /// The first word not below `p` is the one that starts with it, if any does. Searches the whole of `SEG_E`: the first word of a prefix can
+    /// sit in the block after the one its `heads` entry names.
+    fn has_prefix(&self, p: &str) -> bool {
+        let (e_off, _) = self.hdr.segs[SEG_E];
+        let mut buf = [0u8; MAX_LEN];
+        let mut word = |i: usize| -> usize {
+            let rec = self.bf.read_array::<16>(e_off + i * 16);
+            let (abs, len) = self.checked_arena_abs(le_u32(&rec, 8), le_u16(&rec, 12));
+            if len > MAX_LEN {
+                Self::fail_io();
+            }
+            self.bf.read_exact_at(abs, &mut buf[..len]);
+            match buf[..len].cmp(p.as_bytes()) {
+                Ordering::Less => 0,
+                _ if buf[..len].starts_with(p.as_bytes()) => 1,
+                _ => 2,
+            }
+        };
+        let (mut lo, mut hi) = (0usize, self.e_count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match word(mid) {
+                0 => lo = mid + 1,
+                1 => return true,
+                _ => hi = mid,
+            }
+        }
+        false
+    }
+
     /// Streams `SEG_E` and `SEG_ARENA` sequentially in 32 KiB chunks with zero per-word heap allocation
     /// (bypassing `BlockCache` in `MemoryFirst`, or slicing directly in `SpeedFirst`).
     fn sweep_e(&self, only_nopredict: bool, mut f: impl FnMut(&str, u64)) {
@@ -1429,6 +1474,22 @@ impl AutoTable {
         match &self.inner {
             Inner::Heap(h) => h.has(e),
             Inner::File(f) => f.has(e),
+        }
+    }
+
+    /// The count of the `E` row of `e`.
+    pub fn count(&self, e: &str) -> Option<u64> {
+        match &self.inner {
+            Inner::Heap(h) => h.count(e),
+            Inner::File(f) => f.find_e(e),
+        }
+    }
+
+    /// Whether some `E` row starts with `p` (`p` itself included).
+    pub fn has_prefix(&self, p: &str) -> bool {
+        match &self.inner {
+            Inner::Heap(h) => h.has_prefix(p),
+            Inner::File(f) => f.has_prefix(p),
         }
     }
 
@@ -2094,7 +2155,15 @@ mod tests {
             for r in hh.e.iter() {
                 let w = hh.s(r.span());
                 assert_eq!(tbl.has(w), true, "{label} has {w}");
+                assert!(tbl.count(w).is_some() && tbl.count(w) == heap.count(w), "{label} count {w}");
                 assert_eq!(tbl.lp_word(w).to_bits(), heap.lp_word(w).to_bits(), "{label} e {w}");
+            }
+            // Prefixes against the sorted words: every start of a word, and that start with a digit behind it (most start no word).
+            for (w, _) in hw.iter().step_by(97) {
+                for p in (1..=w.len()).flat_map(|n| [w[..n].to_string(), format!("{}7", &w[..n])]) {
+                    let want = hw.get(hw.partition_point(|x| x.0 < p)).is_some_and(|x| x.0.starts_with(&p));
+                    assert!(tbl.has_prefix(&p) == want && heap.has_prefix(&p) == want, "{label} prefix {p}");
+                }
             }
             for &(g, _) in hh.g3.iter() {
                 let mf = match &tbl.inner { Inner::File(f) => f, _ => unreachable!() };
@@ -2107,6 +2176,8 @@ mod tests {
             }
             for miss in ["", "a", "zzzzz", "unseenword", "gta6", "notindict", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
                 assert_eq!(tbl.has(miss), heap.has(miss), "{label} miss has {miss}");
+                assert_eq!(tbl.count(miss), heap.count(miss), "{label} miss count {miss}");
+                assert_eq!(tbl.has_prefix(miss), heap.has_prefix(miss), "{label} miss prefix {miss}");
                 assert_eq!(tbl.lp_word(miss).to_bits(), heap.lp_word(miss).to_bits(), "{label} miss lp_word {miss}");
                 assert_eq!(tbl.p_e_given(miss).to_bits(), heap.p_e_given(miss).to_bits(), "{label} miss d {miss}");
             }
