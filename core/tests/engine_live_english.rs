@@ -73,6 +73,28 @@ fn a_word_the_table_lacks_stays_english() {
     }
 }
 
+/// A letter struck too often in a word: the Zhuyin may come back for a key, the word is English at the end.
+#[test]
+fn a_word_with_a_letter_too_many_ends_as_english() {
+    let mut e = app(0);
+    for word in ["helllo", "stoppp", "gooogle"] {
+        e.reset(ResetMode::Discard);
+        assert_eq!(shown(&mut e, word).pop().unwrap(), word);
+        assert_eq!(run(&mut e, "Enter").commit, word);
+    }
+}
+
+/// A key held down replaces itself: no English, however long.
+#[test]
+fn a_held_key_is_no_english() {
+    let mut e = app(1);
+    for (keys, syl) in [("u u u u _", "ㄧ"), ("g g g g g g g g _", "ㄕ"), ("t j j j j _", "ㄔㄨ"), ("s s s s s u 3", "ㄋㄧˇ")] {
+        e.reset(ResetMode::Discard);
+        run(&mut e, keys);
+        assert_eq!(e.syllables(), [syl], "{keys}");
+    }
+}
+
 /// What is shown as English is what every closing key sends or keeps, under the three key schemes.
 #[test]
 fn every_closing_key_makes_the_english_that_is_shown() {

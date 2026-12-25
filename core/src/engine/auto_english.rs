@@ -182,12 +182,15 @@ impl Engine {
         }
     }
 
-    /// `LIVE_REPLACED` keys were replaced; or one was, and the columns are part of no syllable or English beats the syllables of all five tones together, by the
+    /// `LIVE_REPLACED` keys were replaced, two of them by another key; or one was replaced, and the columns are part of no syllable or English beats the syllables of all five tones together, by the
     /// scores, the penalties and the theta of docs/spec/english-mixed.md §16.
     fn live_plain(&self, table: &AutoTable, st: &LmState) -> bool {
         let n_ow = (self.typed.chars().count() - self.shadow_key.iter().flatten().count()) as u32;
-        if n_ow == 0 || n_ow >= LIVE_REPLACED {
-            return n_ow > 0;
+        if n_ow == 0 {
+            return false;
+        }
+        if n_ow >= LIVE_REPLACED && n_ow.saturating_sub(self.pend_dup) >= 2 {
+            return true; // two of them by another key: a key held down replaces itself again and again
         }
         let base: String = self.pend.iter().flatten().collect();
         let ctx = self.run_ctx(st);
