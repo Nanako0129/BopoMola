@@ -31,10 +31,10 @@ final class PredictionAsyncTests: XCTestCase {
         var timers: HeldTimers
     }
 
-    /// `async`: the stored preference (`nil`: absent, which is on); `log`: the timing log's switch.
-    private func rig(async: Bool? = true, log: Bool = true) -> Rig {
+    /// `async`: the stored preference (`nil`: absent, which is on); `log`: the timing log's switch; `secure`: secure input.
+    private func rig(async: Bool? = true, log: Bool = true, secure: @escaping () -> Bool = { false }) -> Rig {
         let runner = HeldPredRunner(), timers = HeldTimers()
-        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: secure, layoutStore: MemoryLayoutStore(),
                           learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(),
                           abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(),
                           quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(),
@@ -205,6 +205,27 @@ final class PredictionAsyncTests: XCTestCase {
         }
         XCTAssertTrue(rig(log: false).shell.predLog.lines.isEmpty, "off unless the preference says so")
         XCTAssertEqual(rig(async: false).shell.predLog.lines.first, "mode\tsync")
+    }
+
+    /// Keys still reach the core while some program holds secure input: they and their rows leave no line, and trimming memory drops the lines there are.
+    func testTheTimingLogStopsForSecureInput() {
+        var secure = false
+        let r = rig(secure: { secure })
+        withRow(r)
+        let before = r.shell.predLog.lines
+        let keys = r.shell.predLog.seq
+        XCTAssertTrue(before.contains { $0.hasPrefix("key\t\(keys)\t") }, "premise: \(before)")
+        secure = true
+        r.c.type("cl3")
+        r.runner.drain()
+        XCTAssertEqual(r.c.client.marked, "你好", "premise: the keys reached the core")
+        XCTAssertEqual(r.shell.predLog.seq, keys + 3, "premise")
+        XCTAssertEqual(r.shell.predLog.lines, before)
+        secure = false
+        r.c.type("s")
+        XCTAssertTrue(r.shell.predLog.lines.dropFirst(before.count).contains { $0.hasPrefix("key\t\(keys + 1)\t") }, "the next number: \(r.shell.predLog.lines)")
+        r.shell.trimMemory()
+        XCTAssertTrue(r.shell.predLog.lines.isEmpty)
     }
 
     // MARK: held back while a rerank job runs (docs/spec/macos-shell.md §14.2, PROP-3AB-RERANK-PRED)

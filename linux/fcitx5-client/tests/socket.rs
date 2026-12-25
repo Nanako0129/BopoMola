@@ -474,12 +474,15 @@ fn a_missing_engine_is_started_reaped_and_given_only_the_allowed_environment() {
 
 /// P1-2 of the security review: an engine whose listen backlog is full must not hold fcitx5 in `connect`. The backlog is
 /// filled with non-blocking connects until the kernel refuses one; the client's connect then fails at once and the key passes.
+/// The backlog is made short first: `UnixListener` asks for the system's limit, which can be beyond the limit on open files.
 #[test]
 fn a_full_backlog_passes_the_key_at_once() {
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let d = tmp("backlog");
     let sock = d.join("engine.sock");
-    let _l = UnixListener::bind(&sock).unwrap();
+    let l = UnixListener::bind(&sock).unwrap();
+    // SAFETY: a listening socket this test owns; listening again only changes the backlog.
+    assert_eq!(unsafe { libc::listen(l.as_raw_fd(), 4) }, 0);
     // SAFETY: an all-zero sockaddr_un is valid; the path fits (checked below).
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = sock.as_os_str().to_str().unwrap().as_bytes();
@@ -490,32 +493,39 @@ fn a_full_backlog_passes_the_key_at_once() {
     }
     let mut held: Vec<OwnedFd> = Vec::new();
     let mut full = false;
-    for _ in 0..4096 {
+    for _ in 0..64 {
         // SAFETY: plain socket/fcntl/connect on descriptors this test owns.
         unsafe {
             let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-            assert!(fd >= 0);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
             let owned = OwnedFd::from_raw_fd(fd);
             libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
             let rc = libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t);
             if rc != 0 {
+                let e = std::io::Error::last_os_error();
+                // Linux and macOS.
+                assert!(matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ECONNREFUSED)), "{e}");
                 full = true;
                 break;
             }
             held.push(owned);
         }
     }
-    if !full {
-        eprintln!("SKIP a_full_backlog_passes_the_key_at_once: the backlog never filled");
-        return;
-    }
+    assert!(full, "the backlog never filled: {} connections", held.len());
+    // A `connect` that waits after all ends with the listener, so the test fails and does not hang.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let listener = std::thread::spawn(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+        drop(l);
+    });
     let mut c = client(&sock);
     let mut x = c.new_ctx();
     let t0 = Instant::now();
     let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
     assert_eq!(flags & addon::EAT, 0);
     assert!(t0.elapsed() < Duration::from_millis(100), "{:?}", t0.elapsed());
-    drop(held);
+    drop((done, held));
+    listener.join().unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
 

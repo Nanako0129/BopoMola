@@ -2294,16 +2294,10 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     // Each wall-clock guard keeps the best of `RUNS` runs: one scheduler stall on a shared CI runner slows a single run
     // (Windows runners measured 50.3 ms and 65.1 ms on single runs), while a combinatorial blow-up slows every run.
     const RUNS: usize = 5;
+    // The decode < 50 ms, 63-syllable + odd trailing key 'b' completion < 50 ms, then completing the 64th syllable (even 64-syl decode) < 50 ms;
+    // a fresh engine per run so every run times the same two keys. Typing the 63 keys takes seconds, so the runs of each are far apart: five
+    // decodes in a row take 0.1 s, and one busy moment of the machine slowed them all.
     let mut dt_beam = std::time::Duration::MAX;
-    for _ in 0..RUNS {
-        let t_beam = std::time::Instant::now();
-        let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
-        dt_beam = dt_beam.min(t_beam.elapsed());
-    }
-    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?} (best of {RUNS})");
-
-    // 63-syllable + odd trailing key 'b' completion < 50 ms, then completing the 64th syllable (even 64-syl decode) < 50 ms;
-    // a fresh engine per run so every run times the same two keys.
     let mut dt_odd = std::time::Duration::MAX;
     let mut dt_even = std::time::Duration::MAX;
     for _ in 0..RUNS {
@@ -2313,6 +2307,9 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         for c in keys63.chars() {
             let _ = e.key(plain(c)).unwrap();
         }
+        let t_beam = std::time::Instant::now();
+        let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+        dt_beam = dt_beam.min(t_beam.elapsed());
         let t_odd = std::time::Instant::now();
         let odd_out = e.key(plain('b')).unwrap();
         dt_odd = dt_odd.min(t_odd.elapsed());
@@ -2322,6 +2319,7 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         dt_even = dt_even.min(t_even.elapsed());
         assert!(even_out.handled);
     }
+    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?} (best of {RUNS})");
     assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?} (best of {RUNS})");
     assert!(dt_even.as_millis() < 50, "64-syl even decode with FUZZY_SOUND took {dt_even:?} (best of {RUNS})");
 
