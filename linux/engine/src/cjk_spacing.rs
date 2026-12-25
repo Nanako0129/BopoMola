@@ -8,6 +8,7 @@
 //!   all fail closed (`true` = excluded); empty `""` allows commit spacing and excludes ASCII passthrough.
 
 use crate::keys;
+use crate::privacy::Program;
 
 /// `IBUS_INPUT_PURPOSE_TERMINAL` (`src/ibustypes.h`).
 pub const PURPOSE_TERMINAL: u32 = 10;
@@ -339,30 +340,11 @@ fn matches_excluded_name(name: &str) -> bool {
 }
 
 fn is_excluded_program_inner(program: &[u8], exclude_empty: bool) -> bool {
-    let Ok(s) = std::str::from_utf8(program) else {
-        return true; // Fail-closed on invalid UTF-8.
-    };
-    if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
-        return true; // Fail-closed on control chars or line/paragraph separators.
+    match Program::parse(program) {
+        Program::Empty => exclude_empty,
+        Program::Malformed => true, // Fail-closed.
+        named => named.any(matches_excluded_name),
     }
-    if s.is_empty() {
-        return exclude_empty;
-    }
-    let leaf = s.rsplit(['/', '\\']).next().unwrap_or("");
-    if leaf.is_empty() {
-        return true; // Fail-closed on trailing slash.
-    }
-    // Check suffix on raw bytes first so slicing at `leaf.len() - 8` is guaranteed on a UTF-8 boundary.
-    // Match both `leaf` (for reverse-DNS IDs ending in `.desktop`, e.g. `com.bitwarden.desktop`)
-    // and the `.desktop`-stripped `stem` (for desktop entry names like `org.kde.konsole.desktop`).
-    if leaf.len() >= 8 && leaf.as_bytes()[leaf.len() - 8..].eq_ignore_ascii_case(b".desktop") {
-        let stem = &leaf[..leaf.len() - 8];
-        if stem.is_empty() {
-            return true; // Fail-closed on bare ".desktop".
-        }
-        return matches_excluded_name(leaf) || matches_excluded_name(stem);
-    }
-    matches_excluded_name(leaf)
 }
 
 /// Returns `true` if commit-level `CjkSpacing` must be suppressed for fcitx5 `program`.
