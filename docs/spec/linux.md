@@ -185,7 +185,7 @@
 - 放開事件只給單按 Shift 判定用；組字區與候選窗皆空時，單按 `Ctrl+;`（含 `CapsLock + Ctrl+;`，即 `(k.modifiers & !MOD_CAPS) == MOD_CONTROL`）於客戶端直接放行（不連線、不啟動引擎、不呼叫 `filterAndAccept`），保留給 fcitx5 剪貼簿；`Ctrl+Shift+;`（`：`）以及組字中或候選窗開啟時的 `Ctrl+;` 則正常送進核心（用 Ctrl 打全形標點開著時依規則 1m 處理，`docs/spec/keys-and-composition.md` §4.1.5）。
 - 重排與預測：回覆帶 `pending`／`pred_pending` 時，**引擎的門鈴響了就立刻拉一次**，另以 fcitx5 的計時事件每 30 ms 拉一次當後備（`poll::Poller`、`poll_conn`），單次期限 40 ms（寫入加讀取），從最後一個帶 pending 的回覆起最多 600 ms；遲到的回覆依 seq 丟棄（`Late`）；拿到快照就更新畫面，不再 pending 就停。計時器每個情境一個，只在自己的回呼裡重新排程、不在回呼裡銷毀。計時器的容許誤差明定為 1 ms：傳 0 時事件迴圈會採用它預設的 250 ms，30 ms 的計時器會落在 30–280 ms 才響。
 - 門鈴（§7.3）：`Client` 讀 `Welcome` 的標頭時用 `recvmsg` 收引擎附上的描述元（收到就是 close-on-exec；只留第一個而且必須是 socket，其餘當場關掉；Hello 沒成功時全部關掉），其他讀取不收。C++ 在每次 `apply()` 結尾以 `bopomola_take_bell` 取走，每條連線一次，之後描述元歸 C++（`fcitx::UnixFD::own`），Rust 斷線不會關到事件迴圈還在看的描述元。響了就以不等待的 `recv` 讀掉，對最後一個排了 Poll 計時器、而且計時器還在等的情境做和計時器相同的事。讀到結尾或壞掉就停用這個事件來源（它是位準觸發，不停用會一直醒），到下一條連線才換新的；換的時候先銷毀事件來源再關描述元，門鈴自己的回呼裡不換。沒有門鈴（舊引擎）或事件迴圈不收（`addIOEvent` 丟例外，當場接住）時，只靠後備的計時器。
-- 滑鼠點候選（`CandidateWord::select`）→ `Pick`（帶同一次呼叫裡取樣的 `allow_learning`，§7.5）；`deactivate`、`reset`、focus out → `Release{ctx}`（期限 40 ms，失敗不重送）並清畫面；情境取得焦點時，連線在就送 `SetApp`。
+- 滑鼠點候選（`CandidateWord::select`）→ `Pick`（帶同一次呼叫裡取樣的 `allow_learning`，§7.5）；`deactivate`、`reset`、focus out → `Release{ctx}`（期限 40 ms，失敗不重送）並清畫面；情境取得焦點時，連線在就送 `SetApp`。別的情境有鍵在途時，`Release` 與 `SetApp` 都不送（§7.4）。
 
 ### 7.3 socket 與授權
 
@@ -206,12 +206,13 @@
 - 連線、Hello、Welcome、Key 共用同一個 500 ms 期限；每次讀寫都以 `poll(2)` 依剩餘時間等，不論共用狀態機自己的期限多長，socket 那一層都不等過這一次呼叫的上限（按鍵與點選 500 ms；Poll、`Release`、`SetApp` 40 ms）。連續 2 次逾時開斷路器 10 秒；0 位元組逾時進入 Windows 的 `PendingKey`（保留連線 5 秒，計時器以不等待的方式收遲到的回覆並套用；這期間打的鍵照下一段處理，不等；先套用的回覆之後那一鍵讓組字結束時，回覆的組字接在它的 `commit` 後面送出、它畫的組字與候選窗都清掉，不送出回覆之前畫面上的組字）；`Refuse{1}`（對方是別的協定版本的引擎：升級後還活著的舊引擎，或 fcitx5 還沒重啟時的新引擎）之後，只要 socket 檔還是連線前看到的那一個（裝置、inode、ctime 相同），每一鍵都直通、不再連線（只看檔案，因為引擎每接受一條連線就重新計算閒置時間，一直重試會讓舊引擎永遠不結束），檔案不見或換了一個時下一鍵就重新連線或啟動引擎，不用重啟 fcitx5；同一個檔案 660 秒後再試一次（大於引擎的閒置結束 600 秒加一輪 30 秒的檢查；給被強制結束、留下 socket 檔的引擎）。拒絕訊息的協定版本比 addon 舊（升級後還活著的舊引擎）時，addon 另外把那個 socket 檔刪掉一次，舊引擎在自己 30 秒一輪的檢查發現後就結束，之後的按鍵啟動新引擎（最久約 40 秒加上載入時間，不必等 10 分鐘閒置）：只在資料夾不是符號連結、屬主是自己、沒有群組與其他人的位元，而且檔案是自己的 socket、仍是連線前看到的那一個時才刪；刪過一次後，要等有引擎回過 `Welcome` 才會再刪，免得裝著的引擎本身就較舊（套件降版而 fcitx5 沒重啟）時不停重啟它；不碰 `engine.sock.lock`（舊引擎結束前一直握著，所以不會有兩支同時服務）；版本相同或較新一律不刪；沒刪成就照上面的規則等。舊引擎結束時不管還有沒有連線，同一個帳號另一個還沒重啟的舊 fcitx5 會中斷組字，之後要重啟才能用，所以升級後要重啟所有 fcitx5；`Refuse{3}` 冷卻 60 秒；`NotReady`、`Busy` 這一鍵直通（`Busy` 先在 500 ms 內退避重試）；組字中寫入失敗不重送，組字結束（`END`）。
 - **停頓中打的鍵**（和 Windows 共用 `client.rs` 的在途佇列，`docs/spec/windows-tip.md` §5.4）：第一鍵 0 位元組逾時之後，再來的鍵先收完已到的回覆，然後：
   - 沒有鍵在途了：照平常的方式同步送出，鍵的意思依最後一筆回覆之後的狀態重算（候選窗、英數模式）。
-  - 還有鍵在途，而且這一鍵可以排隊（`may_pipeline`，和 Windows 同一張表：字母、主鍵區的數字與標點、空白鍵、`Backspace`；帶 `Ctrl`、`Alt`、`Super`、Caps Lock，`Shift+空白`、英數模式不行；候選窗開著時只有字母；雙拼與漢語拼音一律只有字母）：立刻送出、吃掉，不等。
+  - 還有鍵在途，而且這一鍵可以排隊（`may_pipeline`，和 Windows 同一張表：字母、主鍵區的數字與標點、空白鍵、`Backspace`；帶 `Ctrl` 或 Caps Lock、`Shift+空白`、英數模式不行；候選窗開著時只有字母；雙拼與漢語拼音一律只有字母）：立刻送出、吃掉，不等。
+  - 本來就不歸引擎的鍵（帶 `Alt`、`Super` 等、功能鍵、沒開窗時的 Page Up／Page Down、沒在組字時的 `Ctrl+;`、英數模式沒在組字時）照舊直通，不管有沒有鍵在途。
   - 其他的鍵、已有 64 筆在途，或引擎可能還沒讀的位元組快滿 4,096 時：吃掉。和 Windows 不同，這裡不先等 500 ms。
   - 一次呼叫收到的多筆回覆合成一個 `Out` 交給 C++：`commit` 依序相接，其餘取最後一筆；中途引擎重新開始（`took_over`、`core_error`）時，前一筆還沒畫出來的組字併進 `commit`。遲到的回覆說沒處理那一鍵時，可視 ASCII 字元補在該筆的位置。
   - 一次呼叫最多收 40 ms（已開始讀的那一筆可以再多 50 ms），其餘留給下一次，引擎慢慢送也不會卡住 fcitx5。
   - 任何一筆失敗（壞資料、斷線、`Busy`、逾 5.5 秒）：關線、其餘作廢、組字結束，先前收到的文字照樣送出；手上那一鍵吃掉，不重連、不重送。
-  - **R2**：最多 64 筆、每筆從送出起最長 5.5 秒，只為套用已送出的鍵的回覆（序號、期限、情境編號、keysym 與修飾鍵、開始時刻）；最前面一筆的回覆已經到了、還沒有事件來收時，整個佇列留到收取或作廢為止。收到、取消或逾期立即清零；不落地、不記錄、不重播。合併掉或丟棄的回覆與收到一半的訊息也清零。
+  - **R2**：最多 64 筆、每筆從送出起最長 5.5 秒，只為套用已送出的鍵的回覆（序號、期限、情境編號、keysym 與修飾鍵、開始時刻、送出前是否在組字、是不是 `Shift+空白`）；最前面一筆的回覆已經到了、還沒有事件來收時，整個佇列留到收取或作廢為止。收到、取消或逾期立即清零；不落地、不記錄、不重播。合併掉或丟棄的回覆與收到一半的訊息也清零。
   - **敏感欄位**：在途期間組字的隱私記號不清，全部收完、沒有組字也沒有候選窗才清；只收到一部分時進密碼欄，其餘照樣作廢（`CLEAR`）。
   - **多個情境**：在途的鍵只屬於一個情境。別的情境按鍵時斷線重連（那一鍵不吃掉），原來的情境在下一次事件送出 `END`；別的情境的計時器、焦點與釋放不動這些鍵，也不在它們後面送 `Poll`、`SetApp` 或 `Release`；取得焦點時重讀設定檔（按鍵習慣改了會斷線）也延到沒有鍵在途的下一次焦點。每次連線與斷線都換編號，所以重連之後仍認得出畫面上的組字屬於已經不在的連線。
 - 協定相同、`Hello.build_hash` 不同時照常連線，addon 與 Windows 的 DLL 一樣降級；這條連線是擁有者時，引擎關掉特殊符號表與候選窗展開、候選固定直排（`docs/spec/windows-tip.md` §5.3），按 `` ` `` 照 `SymbolMenu` 關著時的規則。發佈的套件不會走到這裡：打包沒有設 `SHANJIE_BUILD_ID` 與 `SHANJIE_VERSION`，每一版的雜湊都相同，升級後 fcitx5 還沒重啟時兩邊都不降級、符號表照常顯示。只有兩邊建置時這兩個變數不同才會不同。
@@ -220,14 +221,14 @@
 
 ### 7.5 隱私
 
-- 每鍵取樣 `capabilityFlags()`，不快取：`Password`（`1 << 3`）或 `program()` 在 §5.1 的密碼管理器名單上（`privacy::PASSWORD_MANAGERS`；名單只用來多擋）→ 整個情境直通、按鍵不送進引擎（同 `PasswordOrPin`；已連線時取得焦點仍會送 `SetApp`，見 §7.6）；`Sensitive`（`1ULL << 36`，5.0.14 的標頭沒有，Rust 端用原始位元），或 `program()` 格式不對 → 照常組字、`allow_learning = false`（同 `PrivateOnly`）。分級與黏著共用 `privacy::Gate`（fcitx5 的旗標換成同義的 IBus 位元）：組字曾在隱私等級下（含引擎還沒回答的鍵、只有 `InputContextCapabilityChanged` 事件而沒有按鍵的時候），到組字結束前都不學。
+- 每鍵取樣 `capabilityFlags()`，不快取：`Password`（`1 << 3`）或 `program()` 在 §5.1 的密碼管理器名單上（`privacy::PASSWORD_MANAGERS`；名單只用來多擋）→ 整個情境直通、按鍵不送進引擎（同 `PasswordOrPin`；已連線、沒有鍵在途時，取得焦點仍會送 `SetApp`，見 §7.6）；`Sensitive`（`1ULL << 36`，5.0.14 的標頭沒有，Rust 端用原始位元），或 `program()` 格式不對 → 照常組字、`allow_learning = false`（同 `PrivateOnly`）。分級與黏著共用 `privacy::Gate`（fcitx5 的旗標換成同義的 IBus 位元）：組字曾在隱私等級下（含引擎還沒回答的鍵、只有 `InputContextCapabilityChanged` 事件而沒有按鍵的時候），到組字結束前都不學。
 - **程式名先正規化再比對**（`privacy::Program`，密碼管理器、`CjkSpacing` 排除名單、瀏覽器名單共用一份）：取最後一個 `/` 或 `\` 之後的部分，結尾有 `.desktop` 時連同去掉它的名字一起比，兩個有一個在名單上就算，不分大小寫。所以 `/usr/bin/keepassxc`、`org.keepassxc.KeePassXC.desktop`、`com.bitwarden.desktop`（App ID 本身以 `.desktop` 結尾）都擋得到。格式不對（不是 UTF-8、有控制字元或 U+2028／U+2029、只有路徑或只有 `.desktop`）時認不出是哪個 App，照隱私欄位處理：能打字、不學習。空的 `program()` 照一般 App，很多 App 本來就不報。
 - 點候選（`Pick`）與右 Shift 切換（`SetAscii`）也一樣：在同一次呼叫裡先用當下的 `capabilityFlags()` 更新閘門再取樣，結果放進訊息的 `allow_learning`；伺服器照用（§7.3）。所以組字中欄位轉成 `Sensitive`、沒有按鍵就點選或切換，也不學。
 - **轉入 `Password` 時正在組字**（下一鍵，或 fcitx5 的 `InputContextCapabilityChanged` 事件當下）：送 `Release{ctx}`、清掉組字與候選、不送出、停掉 Poll。
 
 ### 7.6 App 身分與聊天 App 名單
 
-- `windows/proto` 的 `PROTO = 10` 在 `Pick`、`SetAscii` 尾端各加一個 `allow_learning` 位元組（§7.3），並新增客戶端訊息 `SetApp { ctx, app_id }`（`T_SET_APP = 0x0D`，沒有回覆，同 `Release`；`app_id` 單行、最多 256 個 UTF-16 單位；空字串＝忘掉這個 `ctx`）。addon 在情境取得焦點、以及每一鍵之前，`program()` 與這條連線上次送的（`ctx`, App）不同時送一次；新的連線一律先收到 `SetApp` 才收到按鍵，同一鍵裡因為舊連線已斷而重連時也在重送那一鍵之前送（`SetApp` 寫入失敗照按鍵寫入失敗處理：組字中不重送）。`program()` 在 Rust 端清理：lossy UTF-8、去掉控制字元與 U+2028／U+2029、在字元邊界截到 256 個 UTF-16 單位。
+- `windows/proto` 的 `PROTO = 10` 在 `Pick`、`SetAscii` 尾端各加一個 `allow_learning` 位元組（§7.3），並新增客戶端訊息 `SetApp { ctx, app_id }`（`T_SET_APP = 0x0D`，沒有回覆，同 `Release`；`app_id` 單行、最多 256 個 UTF-16 單位；空字串＝忘掉這個 `ctx`）。addon 在情境取得焦點、以及每一鍵之前（有鍵在途時都除外，§7.4：排隊的鍵和最前面那一鍵同一個情境，已經送過），`program()` 與這條連線上次送的（`ctx`, App）不同時送一次；新的連線一律先收到 `SetApp` 才收到按鍵，同一鍵裡因為舊連線已斷而重連時也在重送那一鍵之前送（`SetApp` 寫入失敗照按鍵寫入失敗處理：組字中不重送）。`program()` 在 Rust 端清理：lossy UTF-8、去掉控制字元與 U+2028／U+2029、在字元邊界截到 256 個 UTF-16 單位。
 - 伺服器收到就以每次開機隨機鍵雜湊、丟掉明文，存進「每條連線、每個 `ctx`」的表（每條連線最多 4096 個，滿了整張表重來），這個 `ctx` 之後的按鍵用它組 `ClientPolicy.identity`。只用來選語體，不用在任何授權。
 - **Linux 聊天 App 名單**（`linux/engine/src/chat_apps.rs`；程式名或 Wayland／Flatpak App ID，比對不分大小寫）：`discord`、`com.discordapp.Discord`、`org.telegram.desktop`、`telegram-desktop`、`signal-desktop`、`org.signal.Signal`、`slack`、`com.slack.Slack`、`element`、`im.riot.Riot`、`line`。語體自動時，名單上的 App 用聊天、其他用書面；設定的 per-App 覆寫優先（共用 `profile::resolve_profile_opt`）。Windows 的名單（`.exe`）不變。
 

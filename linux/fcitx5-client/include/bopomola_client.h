@@ -29,7 +29,7 @@ typedef struct BopomolaQuickSettings {
 /* Flags returned by key, pick, tick and update (addon.rs). */
 #define BOPOMOLA_EAT 1u   /* the key is the engine's: filterAndAccept */
 #define BOPOMOLA_APPLY 2u /* *out is set: commit it, then show its preedit and candidates */
-#define BOPOMOLA_CLEAR 4u /* drop the shown composition without committing */
+#define BOPOMOLA_CLEAR 4u /* drop the shown composition without committing (before *out, if there is one) */
 #define BOPOMOLA_END 8u   /* the composition ends: commit the text it showed, then clear (before any new-connection *out; never with an owed *out) */
 #define BOPOMOLA_POLL 16u /* keep (or start) the 30 ms poll timer and call bopomola_tick (also when the doorbell rings, bopomola_take_bell) */
 #define BOPOMOLA_MODE 32u /* 中/英 changed: refresh the status area */

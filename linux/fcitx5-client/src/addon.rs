@@ -318,6 +318,11 @@ fn left_to_the_app(o: &Out, sym: u32, states: u32) -> Option<char> {
     char::from_u32(sym).filter(|c| matches!(c, ' '..='~'))
 }
 
+/// Plain `Ctrl+;` (including with CapsLock) with nothing composing is fcitx5's clipboard; `Ctrl+Shift+;` (`：`) reaches the core.
+fn clipboard_key(ctx: &Ctx, k: &keys::Key) -> bool {
+    k.kind == keys::KIND_CHAR && k.ch == u32::from(';') && (k.modifiers & !keys::MOD_CAPS) == keys::MOD_CONTROL && !ctx.composing && !ctx.window_open
+}
+
 /// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not.
 fn may_pipeline(ctx: &Ctx, layout: u8, sym: u32, states: u32, k: &keys::Key) -> bool {
     let key = match (sym, k.kind) {
@@ -1650,14 +1655,7 @@ impl Client {
             ctx.last_char_kind = LastCharKind::Unknown;
             return (flags, None);
         };
-        // Plain Ctrl+; (including with CapsLock) with nothing composing is fcitx5's clipboard;
-        // Ctrl+Shift+; (`：`) reaches the core.
-        if k.kind == keys::KIND_CHAR
-            && k.ch == u32::from(';')
-            && (k.modifiers & !keys::MOD_CAPS) == keys::MOD_CONTROL
-            && !ctx.composing
-            && !ctx.window_open
-        {
+        if clipboard_key(ctx, &k) {
             ctx.last_char_kind = LastCharKind::Unknown;
             return (flags, None);
         }
@@ -1700,7 +1698,7 @@ impl Client {
                 }
                 // What the key means may hang on what the answers left.
                 let mapped = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open);
-                let Some(now_means) = mapped.filter(|_| !ctx.ascii || ctx.composing) else {
+                let Some(now_means) = mapped.filter(|k| (!ctx.ascii || ctx.composing) && !clipboard_key(ctx, k)) else {
                     ctx.last_char_kind = LastCharKind::Unknown;
                     return finish(flags, owed);
                 };
@@ -1776,6 +1774,9 @@ impl Client {
                     self.config_gen_matches(o.config_gen)
                 };
                 let spacing_on = self.config.cjk_spacing;
+                if o.took_over && owed.is_some() {
+                    ctx.last_char_kind = LastCharKind::Unknown;
+                }
                 let blocked_before_end = apply_cjk_commit(ctx, spacing_on, config_synced, &mut o);
                 apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, &mut o);
                 flags |= self.take_out(ctx, &o);
@@ -2014,6 +2015,10 @@ impl Client {
     /// One late answer, before it is shown: the settings it was made under, the spaces between Han and ASCII, the character the core left to the app.
     /// `last`: none is behind it.
     fn take_late(&mut self, ctx: &mut Ctx, o: &mut Out, meta: &PendingKeyMeta, last: bool) {
+        if o.took_over {
+            // What the engine composed before goes in front of this answer (`then`), so the character before it is not the one that was sent last.
+            ctx.last_char_kind = LastCharKind::Unknown;
+        }
         let config_synced = if !self.connected() {
             self.config_gen_matches(o.config_gen)
         } else {
@@ -2980,6 +2985,43 @@ mod tests {
         assert_eq!(freed::seen(), 0);
         drop(std::hint::black_box("善解".encode_utf16().collect::<Vec<u16>>()));
         assert_eq!(freed::seen(), 1, "the watch sees such text");
+    }
+
+    /// The key that finds the others out of time, when that is the timeout which opens the breaker: eaten, and nothing is sent or connected for it.
+    #[test]
+    fn a_failure_that_opens_the_breaker_eats_the_key_at_hand() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let xdg = temp_xdg("pipe-breaker");
+        let sock = xdg.join("engine.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let (conns, keys) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (n, k) = (conns.clone(), keys.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                n.fetch_add(1, Ordering::SeqCst);
+                send_welcome_cfg(&mut s, proto::BUILD_HASH, cfg_for(1, 0, 0));
+                while let Some((_, m)) = read_sock_frame(&mut s).and_then(|f| proto::decode_client(&f)) {
+                    k.fetch_add(u32::from(matches!(m, ClientMsg::Key { .. })), Ordering::SeqCst);
+                }
+            }
+        });
+        let mut c = client_with_sock_and_xdg(&sock, PathBuf::from("/nonexistent"), false, &xdg);
+        let mut x = c.new_ctx();
+        let press = |c: &mut Client, x: &mut Ctx| c.key(x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        for _ in 0..3 {
+            assert!(press(&mut c, &mut x).0 & EAT != 0);
+        }
+        c.br.timeouts = 1;
+        std::thread::sleep(Duration::from_millis(5_550));
+        let (f, o) = press(&mut c, &mut x);
+        assert!(f == EAT | CLEAR && o.is_none() && c.blocked() && !c.connected(), "{f}");
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!((conns.load(Ordering::SeqCst), keys.load(Ordering::SeqCst)), (1, 3));
+        assert_eq!(press(&mut c, &mut x).0, PASS, "the next one is the app's");
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
     }
 
     #[test]

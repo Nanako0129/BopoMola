@@ -2079,6 +2079,8 @@ struct Engine {
     log: Arc<Mutex<Vec<(usize, u64, ClientMsg)>>>,
     conns: Arc<Mutex<Vec<UnixStream>>>,
     paused: Arc<AtomicBool>,
+    /// What it answers to `GetConfig`.
+    config: Arc<Mutex<ClientConfig>>,
     dir: PathBuf,
 }
 
@@ -2094,19 +2096,24 @@ impl Engine {
         let dir = tmp(tag);
         let sock = dir.join("engine.sock");
         let l = UnixListener::bind(&sock).unwrap();
-        let e = Self { log: Arc::default(), conns: Arc::default(), paused: Arc::default(), dir };
-        let (log, conns, paused) = (e.log.clone(), e.conns.clone(), e.paused.clone());
+        let e = Self { log: Arc::default(), conns: Arc::default(), paused: Arc::default(), config: Arc::new(Mutex::new(config)), dir };
+        let (log, conns, paused, now) = (e.log.clone(), e.conns.clone(), e.paused.clone(), e.config.clone());
         std::thread::spawn(move || {
             for (n, s) in l.incoming().enumerate() {
                 let Ok(mut s) = s else { return };
-                let (log, conns, paused) = (log.clone(), conns.clone(), paused.clone());
+                let (log, conns, paused, now) = (log.clone(), conns.clone(), paused.clone(), now.clone());
                 std::thread::spawn(move || {
                     let Some((seq, ClientMsg::Hello { .. })) = read_frame(&mut s).and_then(|f| proto::decode_client(&f)) else { return };
                     conns.lock().unwrap().push(s.try_clone().unwrap());
                     send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
                     while let Some((seq, m)) = read_frame(&mut s).and_then(|f| proto::decode_client(&f)) {
                         let answer = matches!(m, ClientMsg::Key { .. }) && !paused.load(Ordering::SeqCst);
+                        let asked = matches!(m, ClientMsg::GetConfig);
                         log.lock().unwrap().push((n, seq, m));
+                        if asked {
+                            let config = *now.lock().unwrap();
+                            send(&mut s, seq, &ServerMsg::Config(config));
+                        }
                         if answer {
                             send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
                         }
@@ -2147,6 +2154,7 @@ impl Engine {
             ClientMsg::SetApp { ctx, .. } => format!("app {ctx}"),
             ClientMsg::Release { ctx } => format!("release {ctx}"),
             ClientMsg::Poll { ctx, .. } => format!("poll {ctx}"),
+            ClientMsg::GetConfig => "config".into(),
             _ => "other".into(),
         };
         log.iter().filter(|(_, _, m)| !matches!(m, ClientMsg::Key { .. })).map(|(_, _, m)| name(m)).collect()
@@ -2504,4 +2512,91 @@ fn an_engine_that_sends_its_answers_drop_by_drop_does_not_hold_the_timer_up() {
     engine.join().unwrap();
     assert_eq!(got, "新".repeat(20));
     assert!(longest < Duration::from_millis(150), "one tick took {longest:?}");
+}
+
+#[test]
+fn new_settings_are_asked_for_after_the_last_answer_only() {
+    let old = ClientConfig { config_gen: 1, ..ClientConfig::default() };
+    let (e, mut c) = Engine::start("settings", old);
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 4);
+    *e.config.lock().unwrap() = ClientConfig { config_gen: 2, ..old };
+    let asked = || e.others().iter().filter(|m| *m == "config").count();
+    let made_under_the_new = |commit: &str| Out { config_gen: 2, ..sends(commit, "") };
+    e.answer(0, seqs[0], Out { config_gen: 1, ..sends("一", "") });
+    e.answer(0, seqs[1], made_under_the_new("二"));
+    let mut got = text(&tick_until(&mut c, &mut x).1.unwrap()).0;
+    assert!(c.connected() && asked() == 0, "keys are still in flight");
+    e.answer(0, seqs[2], made_under_the_new("三"));
+    e.answer(0, seqs[3], made_under_the_new("四"));
+    while got.chars().count() < 4 {
+        got += &text(&tick_until(&mut c, &mut x).1.expect("every answer comes")).0;
+    }
+    assert_eq!((got.as_str(), e.conns(), asked()), ("一二三四", 1, 1));
+    assert!(c.connected());
+}
+
+#[test]
+fn an_engine_that_begins_anew_in_the_middle_gets_no_space_put_in() {
+    let (e, mut c) = Engine::start("anew", ClientConfig { cjk_spacing: true, ..ClientConfig::default() });
+    let mut x = c.new_ctx();
+    c.focus_in(&mut x, b"kate");
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 4);
+    // Without it: a space between Han and ASCII, also in front of the character that is left to the app.
+    e.answer(0, seqs[0], sends("他", ""));
+    e.answer(0, seqs[1], Out { handled: false, ..out_with("") });
+    // With it: what was composed (`ab`) goes in between, so nothing is known about the character before.
+    e.answer(0, seqs[2], sends("他", "ab"));
+    e.answer(0, seqs[3], Out { took_over: true, handled: false, ..out_with("") });
+    let mut got = String::new();
+    while !got.ends_with("abh") {
+        got += &text(&tick_until(&mut c, &mut x).1.expect("every answer comes")).0;
+    }
+    assert_eq!(got, "他 h 他abh");
+}
+
+/// A composition whose connection is gone ends at the next event of its context, whatever that is, although another context has connected again.
+#[test]
+fn every_event_of_a_context_notices_that_its_connection_is_gone() {
+    type Event = fn(&mut Client, &mut Ctx) -> (u32, Option<Out>);
+    let right_shift = |c: &mut Client, x: &mut Ctx, release: bool| c.key(x, 0xffe2, 62, 0, release, 0, b"kate");
+    let events: [(&str, u32, Event); 2] = [
+        ("its poll timer", addon::END, |c, x| c.tick(x)),
+        ("a click", addon::END, |c, x| c.pick(x, 0, 0, b"kate")),
+    ];
+    for i in 0..3 {
+        let (e, mut c) = Engine::start(&format!("gone-{i}"), ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() });
+        let (mut a, mut b) = (c.new_ctx(), c.new_ctx());
+        e.pause(true);
+        type_key(&mut c, &mut a, H);
+        // Something is still being worked out, so the timer of `a` goes on.
+        e.answer(0, e.wait_keys(1)[0].1, Out { pending: true, ..out_with("ㄗ") });
+        assert!(tick_until(&mut c, &mut a).0 & addon::POLL != 0);
+        e.pause(false);
+        c.disconnect();
+        type_key(&mut c, &mut b, H);
+        assert!(c.connected() && a.composing());
+        if let Some((what, flags, event)) = events.get(i) {
+            assert_eq!(alone(event(&mut c, &mut a)), *flags, "{what}");
+        } else {
+            assert_eq!(alone(right_shift(&mut c, &mut a, false)), addon::PASS);
+            assert_eq!(alone(right_shift(&mut c, &mut a, true)), addon::MODE | addon::END, "the Shift that switches");
+        }
+        assert!(!a.composing());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(e.others(), [format!("app {}", a.id), format!("app {}", b.id)], "nothing was asked for it");
+    }
+}
+
+#[test]
+fn what_a_key_means_is_worked_out_after_the_answers() {
+    let (e, mut c) = Engine::start("meaning", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, true, 1);
+    // Nothing is composed any more, so Ctrl+; is the clipboard of fcitx5 again.
+    e.answer(0, seqs[0], out_with(""));
+    std::thread::sleep(Duration::from_millis(20));
+    let (f, o) = c.key(&mut x, 0x3b, 47, 1 << 2, false, 0, b"kate");
+    assert_eq!((f, text(&o.unwrap())), (addon::APPLY, (String::new(), String::new())), "not eaten");
+    e.wait_keys(2);
 }
