@@ -17,12 +17,13 @@
 //! - Writes `bopomola-<ver>-<arch>.msi` (`x64` or `arm64`, by the build target) with `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` while streaming SHA-256; aborts and deletes on mismatch
 //!   against compile-time `EMBEDDED_MSI_SHA256`.
 //! - The file is created with an ACL that gives the user read access only, and `OWNER RIGHTS` without `WRITE_DAC`: between
-//!   closing the write handle and taking the lock nobody at the user's level can change it.
+//!   closing the write handle and taking the lock an ordinary write with the user's rights is refused.
 //! - `ExtractedMsi` holds the file open with `FILE_SHARE_READ` only until the installation has ended (WIN-F01). With the lock
 //!   held, the file is checked to be the one that was written (volume and file ID, one link, no reparse point, final path) and
 //!   its SHA-256 is computed again from disk. The open handle also keeps every directory above it from being renamed.
-//!   The lock is as strong as this process: a program that may open the process (one of the same user at the same integrity
-//!   level) can write to its memory or close its handles, and is not stopped here.
+//! - This is no boundary against a program of the same user that sets out to get past it: whatever a process without elevation
+//!   holds or checks, another one of the same user can undo, in the end by writing to its memory. Only unpacking the MSI after
+//!   elevation, where that user cannot write, would be one.
 //! - RAII `Drop` removes the extracted MSI and directory on every exit path (success, cancel, failure, panic).
 
 #[cfg(windows)]
@@ -204,8 +205,9 @@ mod win_impl {
 
     /// RAII handle to an extracted MSI in a protected temporary directory.
     ///
-    /// Until drop it keeps the directory open without `FILE_SHARE_DELETE` and the MSI open with `FILE_SHARE_READ` only, so
-    /// neither can be replaced, renamed or written while Windows Installer reads `bopomola-<ver>-<arch>.msi`.
+    /// Until drop it keeps the directory open without `FILE_SHARE_DELETE` and the MSI open with `FILE_SHARE_READ` only: an
+    /// ordinary write, delete or rename of either is refused while Windows Installer reads `bopomola-<ver>-<arch>.msi`. What that
+    /// does not cover is at the top of this file.
     pub struct ExtractedMsi {
         dir_wide: Vec<u16>,
         file_wide: Vec<u16>,
@@ -889,12 +891,17 @@ mod lock_tests {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
-    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    use windows_sys::Win32::Security::{
+        AllocateAndInitializeSid, CheckTokenMembership, CreateRestrictedToken, FreeSid, ImpersonateLoggedOnUser, RevertToSelf,
+        DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const SHARE_ALL: u32 = 7;
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -939,31 +946,66 @@ mod lock_tests {
         p
     }
 
-    /// The facts of this process, `elevated` meaning that it has the rights of an administrator in fact: a token can say that it is
-    /// elevated while its Administrators group only denies.
-    fn facts() -> TokenFacts {
-        use windows_sys::Win32::Security::{AllocateAndInitializeSid, CheckTokenMembership, FreeSid, SECURITY_NT_AUTHORITY};
-        let mut f = sys_win::process_token_facts().expect("process token facts");
+    /// Calls `body` with the SID of the Administrators group.
+    fn with_admins<T>(body: impl FnOnce(PSID) -> T) -> T {
         let mut admins = std::ptr::null_mut();
-        let mut member = 0;
-        // SAFETY: the well-known SID S-1-5-32-544, freed after the check of this thread's token.
+        // SAFETY: the well-known SID S-1-5-32-544, freed after use.
         unsafe {
             assert_ne!(AllocateAndInitializeSid(&SECURITY_NT_AUTHORITY, 2, 32, 544, 0, 0, 0, 0, 0, 0, &mut admins), 0);
-            assert_ne!(CheckTokenMembership(std::ptr::null_mut(), admins, &mut member), 0);
+            let r = body(admins);
             FreeSid(admins);
+            r
         }
+    }
+
+    /// The facts of this process, `elevated` meaning that this thread has the rights of an administrator in fact.
+    fn facts() -> TokenFacts {
+        let mut f = sys_win::process_token_facts().expect("process token facts");
+        let mut member = 0;
+        // SAFETY: checks the token of this thread, or of the process.
+        with_admins(|sid| assert_ne!(unsafe { CheckTokenMembership(std::ptr::null_mut(), sid, &mut member) }, 0));
         f.elevated = member != 0;
         f
     }
 
-    /// The branches this process can run: that of a plain user always (the owner is set by name), that of an administrator only
-    /// when it is one.
-    fn branches(f: &TokenFacts) -> Vec<bool> {
-        if f.elevated {
-            vec![false, true]
-        } else {
-            vec![false]
+    /// Runs `body` without the rights of an administrator: as it is in a process that has none, else with a token of this thread
+    /// whose Administrators group only denies and which has no privileges. So a run as administrator (CI) sees the refusals too.
+    fn as_plain_user(body: impl FnOnce(&TokenFacts)) {
+        struct Revert(HANDLE);
+        impl Drop for Revert {
+            fn drop(&mut self) {
+                // SAFETY: ends the impersonation of this thread and closes its token.
+                unsafe {
+                    RevertToSelf();
+                    CloseHandle(self.0);
+                }
+            }
         }
+        let _revert = facts().elevated.then(|| {
+            // SAFETY: live handles and SID; the token of the process is closed here, the restricted one by `Revert`.
+            with_admins(|sid| unsafe {
+                let (mut own, mut plain): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+                assert_ne!(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own), 0);
+                let off = SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 };
+                let made = CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 1, &off, 0, std::ptr::null(), 0, std::ptr::null(), &mut plain);
+                CloseHandle(own);
+                assert_ne!(made, 0);
+                assert_ne!(ImpersonateLoggedOnUser(plain), 0);
+                Revert(plain)
+            })
+        });
+        let f = facts();
+        assert!(!f.elevated, "premise: not an administrator");
+        body(&f);
+    }
+
+    /// Runs `body` for each way to extract: that of an administrator when this process is one, and that of a plain user.
+    fn each(body: impl Fn(bool, &TokenFacts)) {
+        let f = facts();
+        if f.elevated {
+            body(true, &f);
+        }
+        as_plain_user(|f| body(false, f));
     }
 
     fn extract(f: &TokenFacts, elevated: bool, parents: &[&Path], unlocked: impl FnOnce(&str)) -> Result<ExtractedMsi, u32> {
@@ -986,18 +1028,19 @@ mod lock_tests {
     }
 
     fn junction(link: &Path, target: &Path) {
-        let out = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
-        assert!(out.status.success(), "mklink /J failed");
+        let (l, t) = (link.to_owned(), target.to_owned());
+        // On another thread, which has the token of the process: this one may be a plain user's, that cannot start a process.
+        let out = std::thread::spawn(move || Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(l).arg(t).output().unwrap());
+        assert!(out.join().unwrap().status.success(), "mklink /J failed");
         assert!(fs::symlink_metadata(link).unwrap().file_attributes() & 0x400 != 0, "premise: a reparse point");
     }
 
     #[test]
     fn the_msi_cannot_be_written_deleted_or_renamed_until_drop() {
-        let f = facts();
-        for elevated in branches(&f) {
+        each(|elevated, f| {
             let base = Base::new(&format!("held-{elevated}"));
             let parent = base.dir("a\\b");
-            let e = extract(&f, elevated, &[&parent], |_| {}).expect("extract");
+            let e = extract(f, elevated, &[&parent], |_| {}).expect("extract");
             let msi = path_of(&e);
             let dir = msi.parent().unwrap().to_path_buf();
             assert_eq!(dir.parent().unwrap(), parent);
@@ -1024,13 +1067,12 @@ mod lock_tests {
             drop(e);
             assert!(!msi.exists() && !dir.exists(), "removed on drop");
             fs::rename(base.0.join("a"), base.0.join("moved")).expect("nothing is held after drop");
-        }
+        });
     }
 
     #[test]
     fn a_file_put_in_its_place_before_the_lock_is_refused() {
-        let f = facts();
-        for elevated in branches(&f) {
+        each(|elevated, f| {
             let base = Base::new(&format!("swap-{elevated}"));
             let parent = base.dir("p");
             let mut other = payload();
@@ -1038,7 +1080,7 @@ mod lock_tests {
             // The same bytes in another file are refused too: its maker may still be able to write to it.
             for (what, bytes) in [("other bytes", other), ("the same bytes", payload())] {
                 let mut called = false;
-                let r = extract(&f, elevated, &[&parent], |msi| {
+                let r = extract(f, elevated, &[&parent], |msi| {
                     called = true;
                     fs::remove_file(msi).unwrap();
                     fs::write(msi, &bytes).unwrap();
@@ -1049,11 +1091,11 @@ mod lock_tests {
             }
             // A second name of the same file.
             let link = base.0.join("second.msi");
-            let r = extract(&f, elevated, &[&parent], |msi| {
+            let r = extract(f, elevated, &[&parent], |msi| {
                 let _ = fs::hard_link(msi, &link);
             });
             assert_eq!(r.is_err(), link.exists(), "refused exactly when the link could be made");
-        }
+        });
     }
 
     /// Owner and DACL of a security descriptor as Windows writes them, the descriptor freed.
@@ -1074,11 +1116,10 @@ mod lock_tests {
     /// The ACL is what keeps a plain user out before the lock. Read back, so that a run as administrator (CI) checks it too.
     #[test]
     fn the_msi_has_its_own_acl_before_the_lock() {
-        let f = facts();
-        for elevated in branches(&f) {
+        each(|elevated, f| {
             let base = Base::new(&format!("sddl-{elevated}"));
             let mut on_disk = String::new();
-            let e = extract(&f, elevated, &[&base.dir("p")], |msi| {
+            let e = extract(f, elevated, &[&base.dir("p")], |msi| {
                 let mut sd = std::ptr::null_mut();
                 let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
                 // SAFETY: a NUL-terminated path; only the descriptor is asked for.
@@ -1109,21 +1150,20 @@ mod lock_tests {
             if !elevated {
                 assert_eq!(on_disk, want, "the owner too");
             }
-        }
+        });
     }
 
     /// The same file with other bytes: only the second hash can tell. An administrator can write to it before the lock.
     #[test]
     fn a_change_in_place_before_the_lock_is_found_on_disk() {
-        let f = facts();
-        for elevated in branches(&f) {
+        each(|elevated, f| {
             let base = Base::new(&format!("inplace-{elevated}"));
             let parent = base.dir("p");
             let mut wrote = Ok(());
-            let r = extract(&f, elevated, &[&parent], |msi| {
+            let r = extract(f, elevated, &[&parent], |msi| {
                 wrote = OpenOptions::new().write(true).open(msi).and_then(|mut h| std::io::Write::write_all(&mut h, &[0xD1]));
             });
-            if f.elevated {
+            if elevated {
                 wrote.expect("premise: an administrator can write to it");
                 assert_eq!(r.err(), Some(ERR_EXTRACT_HASH_MISMATCH));
                 assert_eq!(fs::read_dir(&parent).unwrap().count(), 0, "cleaned up");
@@ -1131,49 +1171,43 @@ mod lock_tests {
                 assert_eq!(os_error(wrote), ERROR_ACCESS_DENIED);
                 assert!(r.is_ok());
             }
-        }
+        });
     }
 
     #[test]
     fn a_plain_user_has_three_places_and_the_last_one_works() {
-        let f = facts();
-        let program_data = sys_win::program_data().expect("ProgramData");
-        assert_eq!(super::win_impl::parent_candidates(false).last(), Some(&program_data));
-        assert_eq!(super::win_impl::parent_candidates(false).len(), 3);
-        let e = extract(&f, false, &[Path::new(&program_data)], |_| {}).expect("extract under ProgramData");
-        let msi = path_of(&e);
-        drop(e);
-        assert!(!msi.parent().unwrap().exists());
+        let (local, program_data) = (sys_win::local_app_data().unwrap(), sys_win::program_data().unwrap());
+        assert_eq!(super::win_impl::parent_candidates(false), [format!("{local}\\Temp"), local, program_data.clone()]);
+        as_plain_user(|f| {
+            let e = extract(f, false, &[Path::new(&program_data)], |_| {}).expect("extract under ProgramData");
+            let msi = path_of(&e);
+            drop(e);
+            assert!(!msi.parent().unwrap().exists());
+        });
     }
 
     #[test]
     fn a_plain_user_cannot_open_it_for_writing_before_the_lock() {
         // FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, WRITE_DAC, WRITE_OWNER.
         const RIGHTS: [u32; 5] = [0x2, 0x4, 0x100, 0x0004_0000, 0x0008_0000];
-        let f = facts();
-        let base = Base::new("acl");
-        let parent = base.dir("p");
-        let mut seen = Vec::new();
-        let e = extract(&f, false, &[&parent], |msi| {
-            for right in RIGHTS {
-                let r = OpenOptions::new().access_mode(right).share_mode(SHARE_ALL).open(msi);
-                seen.push((right, r.err().and_then(|e| e.raw_os_error())));
-            }
-        });
-        assert!(e.is_ok());
-        assert_eq!(seen.len(), RIGHTS.len(), "premise: the moment without a handle was reached");
-        if f.elevated {
-            // Administrators have full access by design; the refusal shows only in a process without them.
-            println!("note: an administrator, the refusals were not checked: {seen:?}");
-        } else {
+        as_plain_user(|f| {
+            let base = Base::new("acl");
+            let mut seen = Vec::new();
+            let e = extract(f, false, &[&base.dir("p")], |msi| {
+                for right in RIGHTS {
+                    let r = OpenOptions::new().access_mode(right).share_mode(SHARE_ALL).open(msi);
+                    seen.push((right, r.err().and_then(|e| e.raw_os_error())));
+                }
+            });
+            assert!(e.is_ok());
+            assert_eq!(seen.len(), RIGHTS.len(), "premise: the moment without a handle was reached");
             assert!(seen.iter().all(|(_, e)| *e == Some(ERROR_ACCESS_DENIED)), "{seen:?}");
-        }
+        });
     }
 
     #[test]
     fn a_junction_above_it_is_resolved_and_can_be_moved_without_effect() {
-        let f = facts();
-        for elevated in branches(&f) {
+        each(|elevated, f| {
             let base = Base::new(&format!("junction-{elevated}"));
             let (real, evil, link) = (base.dir("real"), base.dir("evil"), base.0.join("link"));
             junction(&link, &real);
@@ -1181,11 +1215,11 @@ mod lock_tests {
             const ERROR_UNTRUSTED_MOUNT_POINT: i32 = 448;
             if fs::read_dir(&link).err().and_then(|e| e.raw_os_error()) == Some(ERROR_UNTRUSTED_MOUNT_POINT) {
                 println!("note: this process may not follow the junction, only the refusal was checked");
-                assert_eq!(extract(&f, elevated, &[&link], |_| {}).err(), Some(ERR_EXTRACT_TEMP_FAILED));
+                assert_eq!(extract(f, elevated, &[&link], |_| {}).err(), Some(ERR_EXTRACT_TEMP_FAILED));
                 fs::remove_dir(&link).unwrap();
-                continue;
+                return;
             }
-            let e = extract(&f, elevated, &[&link], |_| {}).expect("extract through a junction");
+            let e = extract(f, elevated, &[&link], |_| {}).expect("extract through a junction");
             let msi = path_of(&e);
             assert_eq!(msi.parent().unwrap().parent().unwrap(), real, "the path has no link in it");
 
@@ -1200,7 +1234,7 @@ mod lock_tests {
             assert!(evil.join(&name).exists(), "drop removes only its own file");
             assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
             fs::remove_dir(&link).unwrap();
-        }
+        });
     }
 
     #[test]
