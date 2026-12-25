@@ -23,6 +23,7 @@ Checks, in order:
   mid-composition: the composition stays and Shift+h, Shift+1 add `H!`); Shift+letter and the left Shift do not; a switch
   with a passive row showing hides it and later keys stay with the app; at PASSWORD neither a tap nor PropertyActivate switches;
   a daemon older than 1.5.33 gets underline attributes only.
+  LINUX-WAKE-1: with the rerank off, the median time from a key to its prediction row is under 12 ms (without the wake-up most rows wait for the timer's 15).
 With --installed (run by e2e-installed.sh on the installed packages, LINUX-C9a §2.4 item 4): one private daemon, a release
 build, no second daemon and no DAEMON_PID; only hk4g4 + Enter commits 測試, then the learning base the engine opened at load sits in
 this account's XDG_DATA_HOME (bopomola/ 0700 and engine.lock 0600, owned by this account). Nothing is picked, so nothing is learned.
@@ -584,6 +585,50 @@ def c2_steps(c, version):
         check("attributes: underline and hint on IBus %d.%d.%d" % version, {1, 4} <= c.attr_types, repr(c.attr_types))
     else:
         check("attributes: the underline only on IBus %d.%d.%d" % version, c.attr_types == {1}, repr(c.attr_types))
+
+
+def row_wake_steps(c):
+    """LINUX-WAKE-1: the prediction row comes when its job is done, not at the timer's next 15 ms (docs/spec/linux.md §2.2). The rerank is
+    off, so nothing but the finished prediction can wake the timer. Without the wake-up a prediction that is not done when the timer
+    first asks, right after the key, waits for the next ask 15 ms later; with it the median is a few ms. Times are taken in the signal's callback while the main loop sleeps in poll(2)."""
+    # Off once the sentence the rerank changes keeps the n-gram's text (the settings file is hot-reloaded).
+    write_settings("KeyScheme=2\nRerank=0\n")
+    deadline, off = time.time() + 15, False
+    while time.time() < deadline and not off:
+        c.type(RERANK_KEYS)
+        pump(0.6)
+        off = c.preedit == RERANK_NGRAM
+        c.press("Escape")
+        c.press("Escape")
+        pump(0.2)
+    check("Rerank=0 from the hot-reloaded settings file", off, repr(c.preedit))
+
+    shown = []
+    handler = c.ic.connect("update-lookup-table", lambda _ic, _t, visible: shown.append(time.perf_counter()) if visible else None)
+    ctx = GLib.MainContext.default()
+    took = []
+    for k in "r u p space w u 0 space w u 0 space f u 4 c p 3 c l".split():
+        code, sym = SPECIAL[k] if k in SPECIAL else KEYS[k][:2]
+        shown.clear()
+        t0 = time.perf_counter()
+        c.ic.process_key_event(sym, code, 0)
+        c.ic.process_key_event(sym, code, RELEASE)
+        late = []
+        timer = GLib.timeout_add(1000, lambda: (late.append(1), GLib.SOURCE_CONTINUE)[1])
+        while not shown and not late:
+            ctx.iteration(True)
+        GLib.source_remove(timer)
+        took.append((shown[0] - t0) * 1000 if shown else 1000.0)
+        pump(0.08)
+    c.ic.disconnect(handler)
+    median = sorted(took)[len(took) // 2]
+    print(f"key to prediction row: median {median:.1f} ms of {len(took)} keys, slowest {max(took):.1f} ms", flush=True)
+    check("the prediction row comes when its job is done, not at the next 15 ms", median < 12, repr([round(t, 1) for t in took]))
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    write_settings("KeyScheme=2\nRerank=1\n")
+    pump(0.3)
 
 
 def cjk_spacing_steps(c):
@@ -2512,6 +2557,7 @@ def main():
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)
+    row_wake_steps(c)
     ibus_ctrl_socket_steps(c)
     notready_buf_steps()
 
