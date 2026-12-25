@@ -418,7 +418,7 @@ fn a_word_also_learned_takes_the_higher_score() {
         let learner = core::learn::Learner::from_records(vec![Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight, day: DAY }]);
         user.tried(&learner, &syls(R), DAY)[0].1
     };
-    assert_eq!(at(0.6), SCORE, "a weak one does not take it down");
+    assert_eq!(at(0.4), SCORE, "a weak one does not take it down");
     assert!((at(9.0) - -1.2).abs() < 1e-12);
     // In the engine it is one entry, listed once, and it is not learned by itself any more.
     let d = dir();
@@ -1115,9 +1115,36 @@ const FRAMES: [(&str, &str, &str, &str); 5] = [
     ("先問一下", "ㄒㄧㄢ ㄨㄣˋ ㄧ ㄒㄧㄚˋ", "再說", "ㄗㄞˋ ㄕㄨㄛ"),
 ];
 
-/// What `user_words::SCORE` costs and brings, on the public development rows, for three values. Numbers only.
-/// - shown: how often an added word is what comes up, alone and in a frame.
-/// - broken: rows that were right and are wrong with all of `ADDED` in the list (nobody typed one of them there).
+/// Words of the lexicon that another one with the same reading beats, for the user to add: every so many readings of two syllables, the second
+/// word of it.
+fn second_homophones(lex: &Lexicon, n: usize) -> Vec<(String, String)> {
+    let mut readings: Vec<String> = fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| Some(l.split(' ').next()?.to_string()))
+        .filter(|r| r.matches('-').count() == 1 && r.chars().all(|c| c == '-' || ('\u{3100}'..='\u{312F}').contains(&c) || "ˇˋˊ˙".contains(c)))
+        .collect();
+    readings.sort();
+    readings.dedup();
+    let all: Vec<(String, String)> = readings
+        .iter()
+        .filter_map(|r| {
+            let list = lex.entries(&r.split('-').map(String::from).collect::<Vec<_>>());
+            let (first, second) = (list.first()?, list.get(1)?);
+            // Both in use, neither far behind.
+            (first.1 > -5.5 && second.1 > -6.5 && second.0.chars().count() == 2).then(|| (r.replace('-', " "), second.0.to_string()))
+        })
+        .collect();
+    let step = (all.len() / n).max(1);
+    all.into_iter().step_by(step).take(n).collect()
+}
+
+/// What `user_words::SCORE` costs and brings, on the public development rows. Numbers only.
+/// - shown: how often an added word is what comes up, alone and in each frame; the same for words of the lexicon that lose to a homophone.
+/// - in sentences: added words put between two words of the rows: how often the word is what comes up there, and how often all of the
+///   sentence is right.
+/// - broken: rows that were right and are wrong with all of `ADDED` in the list (nobody typed one of them there); the same with all of the
+///   second homophones, where a row may well mean the first one.
 /// - intruding: for every two syllables of a row that lie across two words, a word added under just that reading, one at a time: how often it
 ///   takes the place of the row's text. The rows hold no such word, so each of these is a mistake.
 #[test]
@@ -1132,8 +1159,9 @@ fn measure_score() {
         .take(row_limit())
         .collect();
     let added: Vec<(String, String)> = ADDED.split(' ').filter_map(|w| Some((r.lex.to_syllables(w)?.join(" "), w.to_string()))).filter(|(rd, w)| !r.lex.has(&syls(rd), w)).collect();
-    println!("{} rows, {} added words the lexicon lacks", rows.len(), added.len());
-    for profile in [Profile::Chat, Profile::Formal] {
+    let second = second_homophones(&r.lex, 200);
+    println!("{} rows, {} added words the lexicon lacks, {} it has", rows.len(), added.len(), second.len());
+    let run = |profile: Profile, score: f64| -> String {
         let data = root().join("data");
         let d = dir();
         let mut e = Engine::new(&data.join("lexicon"), L).unwrap();
@@ -1152,46 +1180,71 @@ fn measure_score() {
                 None => o,
             }
         };
-        let plain: Vec<String> = rows.iter().map(|(c, _, rd)| text(&mut e, c, &rd.join(" "))).collect();
-        let right = rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p).count();
-        for score in [-2.33, -2.0, -1.5] {
-            e.set_user_score(score);
-            for (rd, w) in &added {
-                e.user_word_add(rd, w).unwrap();
-            }
-            let mut hits = [0; FRAMES.len()];
-            for (rd, w) in &added {
-                for (hit, (a, ra, b, rb)) in hits.iter_mut().zip(FRAMES) {
-                    let reading = [ra, rd, rb].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                    *hit += usize::from(text(&mut e, "", &reading) == format!("{a}{w}{b}"));
-                }
-            }
-            let broken = rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p).filter(|((c, s, rd), _)| text(&mut e, c, &rd.join(" ")) != *s).count();
-            e.reset(ResetMode::Discard);
-            e.user_words_clear().unwrap();
-            let (mut tried, mut taken) = (0, 0);
-            for ((c, s, rd), _) in rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p) {
-                let Some(words) = r.lex.segment_words(s) else { continue };
+        let right: Vec<&(String, String, Vec<String>)> = rows.iter().filter(|(c, s, rd)| text(&mut e, c, &rd.join(" ")) == *s).collect();
+        // The boundaries between the words of a row, in characters.
+        let cuts = |s: &str| -> Vec<usize> {
+            let words = r.lex.segment_words(s).unwrap_or_default();
+            words.iter().scan(0, |at, (w, _)| { *at += w.chars().count(); Some(*at) }).take(words.len().saturating_sub(1)).collect()
+        };
+        e.set_user_score(score);
+        let framed = |e: &mut Engine, (rd, w): &(String, String)| {
+            FRAMES.map(|(a, ra, b, rb)| {
+                let reading = [ra, rd, rb].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
+                usize::from(text(e, "", &reading) == format!("{a}{w}{b}"))
+            })
+        };
+        let sum = |a: [usize; 5], b: [usize; 5]| std::array::from_fn(|i| a[i] + b[i]);
+        added.iter().for_each(|(rd, w)| drop(e.user_word_add(rd, w).unwrap()));
+        let hits = added.iter().fold([0; 5], |n, x| sum(n, framed(&mut e, x)));
+        let (mut put, mut hit, mut whole) = (0, 0, 0);
+        for (i, (rd, w)) in added.iter().enumerate() {
+            for (ctx, s, reading) in right.iter().skip(i % 7).step_by(7) {
+                let cuts = cuts(s);
+                let Some(&at) = cuts.get(cuts.len() / 2) else { continue };
                 let chars: Vec<char> = s.chars().collect();
-                let mut at = 0;
-                for (w, _) in &words[..words.len().saturating_sub(1)] {
-                    at += w.chars().count();
-                    // The most common other characters of the two syllables.
-                    let other = |i: usize| r.lex.entries(&rd[i..=i]).iter().map(|x| x.0.to_string()).find(|x| x.chars().next() != Some(chars[i]) && x.chars().count() == 1);
-                    let (Some(x), Some(y)) = (other(at - 1), other(at)) else { continue };
-                    let word = format!("{x}{y}");
-                    if e.user_word_add(&rd[at - 1..=at].join(" "), &word).is_err() {
-                        continue;
-                    }
-                    tried += 1;
-                    taken += usize::from(text(&mut e, c, &rd.join(" ")).contains(&word));
-                    e.reset(ResetMode::Discard);
-                    e.user_words_clear().unwrap();
-                }
+                let want: String = chars[..at].iter().chain(w.chars().collect::<Vec<_>>().iter()).chain(&chars[at..]).collect();
+                let typed = [reading[..at].join(" "), rd.clone(), reading[at..].join(" ")].join(" ");
+                let got = text(&mut e, ctx, &typed);
+                put += 1;
+                hit += usize::from(got.chars().skip(at).take(w.chars().count()).eq(w.chars()));
+                whole += usize::from(got == want);
             }
-            println!("{} {score}: shown {hits:?} of {}, broken {broken} of {right}, intruding {taken} of {tried}", if profile == Profile::Chat { "chat" } else { "formal" }, added.len());
         }
-    }
+        let broken = right.iter().filter(|(c, s, rd)| text(&mut e, c, &rd.join(" ")) != *s).count();
+        e.reset(ResetMode::Discard);
+        e.user_words_clear().unwrap();
+        second.iter().for_each(|(rd, w)| drop(e.user_word_add(rd, w).unwrap()));
+        let lifted = second.iter().fold([0; 5], |n, x| sum(n, framed(&mut e, x)));
+        let broken_by_second = right.iter().filter(|(c, s, rd)| text(&mut e, c, &rd.join(" ")) != *s).count();
+        e.reset(ResetMode::Discard);
+        e.user_words_clear().unwrap();
+        let (mut tried, mut taken) = (0, 0);
+        for (c, s, rd) in &right {
+            let chars: Vec<char> = s.chars().collect();
+            for at in cuts(s) {
+                // The most common other characters of the two syllables.
+                let other = |i: usize| r.lex.entries(&rd[i..=i]).iter().map(|x| x.0.to_string()).find(|x| x.chars().next() != Some(chars[i]) && x.chars().count() == 1);
+                let (Some(x), Some(y)) = (other(at - 1), other(at)) else { continue };
+                let word = format!("{x}{y}");
+                if e.user_word_add(&rd[at - 1..=at].join(" "), &word).is_err() {
+                    continue;
+                }
+                tried += 1;
+                taken += usize::from(text(&mut e, c, &rd.join(" ")).contains(&word));
+                e.reset(ResetMode::Discard);
+                e.user_words_clear().unwrap();
+            }
+        }
+        let name = if profile == Profile::Chat { "chat" } else { "formal" };
+        format!(
+            "{name} {score}: shown {hits:?} of {}, second homophones {lifted:?} of {}, in sentences {hit} (all right {whole}) of {put}, broken {broken} (by the second homophones {broken_by_second}) of {}, intruding {taken} of {tried}",
+            added.len(), second.len(), right.len()
+        )
+    };
+    std::thread::scope(|s| {
+        let runs: Vec<_> = [Profile::Chat, Profile::Formal].into_iter().flat_map(|p| [-3.0, -2.33, -2.0, -1.5, -1.0].map(|score| (p, score))).map(|(p, score)| s.spawn(move || run(p, score))).collect();
+        runs.into_iter().for_each(|h| println!("{}", h.join().unwrap()));
+    });
 }
 
 // ---- latency, run by hand ----

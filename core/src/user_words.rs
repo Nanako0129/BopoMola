@@ -22,10 +22,25 @@ const HEADER_PREFIX: &str = "#shanjie-userwords v";
 /// Every change writes the whole file while the caller may hold a lock that typing waits for, so the file stays small.
 pub const MAX_BYTES: u64 = 1 << 20;
 pub const MAX_WORDS: usize = 5_000;
-/// The score (log10, as in the lexicon) of a word wherever the decoder meets it, one of the lexicon that is below it included. It is what a
-/// word the engine learned by itself scores after its first use (`learn::newword_score`). Learning in a context still goes above it: it
-/// starts from the best score of the reading, the words of the user included. A first value; the evaluation decides.
-pub const SCORE: f64 = -2.0;
+/// The score (log10, as in the lexicon) of a word wherever the decoder meets it, one of the lexicon that is below it included; no word of the
+/// lexicon with two syllables or more is above it (the best is at -2.39). Learning in a context still goes above it: it starts from the best
+/// score of the reading, the words of the user included.
+///
+/// Chosen with `measure_score` (core/tests/engine_user_words_decode.rs) on the 562 public development rows, chat / formal:
+///
+/// | score | a second homophone comes up | text it takes the place of | rows broken, of 406 / 418 |
+/// |---|---|---|---|
+/// | -3.0 | 94.6 / 87.2 % | 22.7 / 16.1 % | 6 / 4 |
+/// | -2.33 | 98.5 / 95.3 % | 31.9 / 23.6 % | 10 / 8 |
+/// | -2.0 | 99.4 / 97.7 % | 38.7 / 28.1 % | 13 / 11 |
+/// | -1.5 | 99.5 / 98.9 % | 48.8 / 34.0 % | 15 / 14 |
+/// | -1.0 | 99.6 / 99.2 % | 58.1 / 43.2 % | 15 / 17 |
+///
+/// The first and the last column add 200 words of the lexicon that lose to a homophone. The middle one is an upper bound and not how often it
+/// happens: for every place where two words of a row meet, a word was made up that sounds just like it. Words the lexicon lacks come up at
+/// every value and break no row, so they do not decide. Above -2.33 the cost grows faster than the gain, and the two do not weigh the same: a
+/// word that does not come up is picked once and then comes first in that context, while text that changes by itself was right before.
+pub const SCORE: f64 = -2.33;
 /// How many words of one reading a decode tries, the newest ones; the candidate window lists them all. Each costs one entry for every path in
 /// the beam at every key, where the lexicon has at most `PER_KEY` (12) for a reading. A word that was picked in the context at hand is tried
 /// whatever its place.
