@@ -412,6 +412,24 @@ final class TrimMemoryTests: XCTestCase {
         XCTAssertEqual(c.client.text, "你")
     }
 
+    /// The core's trim failed with nothing open: the idle trim tries again a minute later, and one for memory pressure leaves it to the idle trim.
+    func testAFailedTrimWithNothingOpenIsTriedAgain() {
+        let shell = makeShell()
+        let idle = HeldTimers()
+        shell.openIdleSchedule = { _, _ in }
+        shell.idleTrimSchedule = { ms, fire in idle.schedule(ms, fire) }
+        shell.idleClock = { 1_000 }
+        var codes: [Int32] = [4, 4, 0]
+        shell.openIdleTrim = { _ in codes.removeFirst() }
+        shell.armIdleTrim()
+        idle.fireLast()
+        XCTAssertEqual(idle.pending.map(\.ms), [60_000], "after a failed idle trim")
+        shell.memoryPressureTrim()
+        XCTAssertEqual(codes, [0], "the pressure trim ran and failed")
+        idle.fireLast()
+        XCTAssertTrue(codes.isEmpty, "after a failed pressure trim")
+    }
+
     /// (c2) A timer that background work blocked arms the next one, so the trim runs once the work is over, with no new
     /// composition end or deactivate (`SEC-3B-08`).
     func testIdleTrimRearmsWhileBackgroundWorkBlocks() {

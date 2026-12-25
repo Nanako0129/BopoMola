@@ -1148,7 +1148,8 @@ public final class Shell {
             // Background work that blocks the trim ends with no arming of its own (a pack build's install, a rerank or prediction apply):
             // wait another delay instead of dropping this trim.
             guard !self.hasActiveBackgroundWork else { return self.armIdleTrim() }
-            self.trimMemory()
+            // Failed: the next minute, as `armOpenIdle` does.
+            if !self.trimMemory() { self.armIdleTrim() }
         }
     }
 
@@ -1163,7 +1164,7 @@ public final class Shell {
     }
 
     /// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes this long after the core's last output (ms).
-    /// The idle trim above never runs while a composition is open. Its injectable timer, and the core's call (the tests replace both).
+    /// The idle trim above never runs while a composition is open. Its injectable timer, and the core's call, which `trimMemory` shares (the tests replace both).
     var openIdleMS = 60_000
     var openIdleSchedule: (Int, @escaping @MainActor @Sendable () -> Void) -> Void = { ms, fire in
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated { fire() } }
@@ -1242,7 +1243,8 @@ public final class Shell {
         #if SHANJIE_TIMING
         Timing.trimCause = 1
         #endif
-        trimMemory()
+        // Failed: the idle trim, which this one cancelled, comes in its place.
+        if !trimMemory() { ensureIdleTrimArmed() }
     }
     /// The waiting state: set when an output took a new job, ended by a row (or window, or hint) in an output, by an output that took none while nothing is owed
     /// any more, by the timer, and by anything that draws or hides the panel. While it is set the row on screen is the previous one and clicks on it send nothing.
@@ -1799,17 +1801,21 @@ public final class Shell {
     /// Reclaim cached working memory and rebuildable caches under OS memory pressure or idle trim
     /// (`docs/spec/c-abi.md` §4.3, §5.4, `SEC-3A-07`, `SEC-3B-08`). Non-destructive: preserves active
     /// composition, user context, candidate/prediction windows, learner, and pending jobs.
-    public func trimMemory() {
+    /// False when the core's call failed.
+    @discardableResult
+    public func trimMemory() -> Bool {
         #if SHANJIE_TIMING
         let trimStart = Timing.now()
         defer { Timing.trimmed(since: trimStart) }
         #endif
         cancelIdleTrim()
         pressureTrimOwed = false
+        var trimmed = true
         if let engine {
-            let code = engine.trimMemory()
+            let code = openIdleTrim(engine)
             if code != 0 {
                 Log.shell.error("shanjie_engine_trim_memory failed, code \(code)")
+                trimmed = false
             }
         }
         if !composing {
@@ -1822,6 +1828,7 @@ public final class Shell {
         }
         predLog.trim()
         onTrimMemory?()
+        return trimmed
     }
 
     /// The clear with its confirmation window (docs/spec/learning.md §10), for the menu and the settings window.

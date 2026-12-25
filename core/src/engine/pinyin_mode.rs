@@ -163,18 +163,27 @@ impl PinyinState {
     pub(super) fn clear_cache(&mut self) {
         self.decode_cache.clear();
         self.prefix_cache = None;
+        self.forget_pieces();
     }
 
-    /// Entries of the decode and prefix caches.
+    /// The front end stays, without the pieces of the letters it has read.
+    fn forget_pieces(&mut self) {
+        if let Some((_, f)) = &mut self.front {
+            f.forget_pieces();
+        }
+    }
+
+    /// Entries of the decode and prefix caches, and the pieces of letters the front end remembers.
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
-        self.decode_cache.held() + usize::from(self.prefix_cache.is_some())
+        self.decode_cache.held() + usize::from(self.prefix_cache.is_some()) + self.front.as_ref().map_or(0, |(_, f)| f.pieces())
     }
 
     #[cfg(test)]
     pub(super) fn swap_caches(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.decode_cache, &mut other.decode_cache);
         std::mem::swap(&mut self.prefix_cache, &mut other.prefix_cache);
+        std::mem::swap(&mut self.front, &mut other.front);
     }
 
     /// Release decode/prefix caches (freeing backing allocations) and optionally drop the
@@ -182,6 +191,7 @@ impl PinyinState {
     pub(super) fn trim_caches(&mut self, drop_front: bool) {
         self.decode_cache = PatternDecodeCache::default();
         self.prefix_cache = None;
+        self.forget_pieces();
         if drop_front {
             self.front = None;
         }

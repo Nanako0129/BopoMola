@@ -4251,6 +4251,9 @@ impl Engine {
     /// (`left_fresh`: a setting may be sent in between), nor one a candidate window opened on an empty composition still reads.
     pub(crate) fn close_call(&mut self, sent: bool) {
         let empty = self.composition_empty();
+        if empty {
+            self.drop_leftovers();
+        }
         if empty && !self.left_fresh && self.cands.is_none() {
             self.clear_left();
         } else if sent || empty {
@@ -4304,6 +4307,7 @@ impl Engine {
             self.zhuyin_caches = Vec::new();
             self.lift_caches = Vec::new();
             self.flypy_cache = TonelessDecodeCache::default();
+            self.drop_leftovers();
         }
         if !open || self.layout != Layout::Pinyin {
             self.pinyin.trim_caches(self.layout != Layout::Pinyin);
@@ -4332,6 +4336,7 @@ impl Engine {
             self.run.shrink_to_fit();
             self.forgot.shrink_to_fit();
             self.free.shrink_to_fit();
+            self.typed.shrink_to_fit();
         }
     }
 
@@ -7736,6 +7741,22 @@ impl Engine {
         self.clear_decode_caches();
         self.clear_pred();
         self.paused = false;
+        self.drop_leftovers();
+    }
+
+    /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
+    /// short word, automatic word and digits, the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
+    fn drop_leftovers(&mut self) {
+        self.up_run = None;
+        self.ls_now = None;
+        self.la_now = None;
+        self.ld_now = None;
+        self.auto_event = None;
+        self.cap = None;
+        self.forgot.clear();
+        self.free.clear();
+        self.d_reuse.new_run();
     }
 
     fn pending(&self) -> String {

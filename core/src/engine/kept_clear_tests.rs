@@ -245,6 +245,72 @@ fn every_exit_takes_the_kept_rows_and_turns_a_waiting_job_away() {
     assert_eq!(families, [true; 3], "premise: an exit after a trim that left caches, in each layout");
 }
 
+/// However a composition ends, no field of the engine that can hold something of it still does, before any other key and without a trim. The fields are those a
+/// layout switch has to reset (`layout_switch`), a list the compiler keeps complete.
+#[test]
+fn nothing_typed_is_left_when_a_composition_ends() {
+    let _one = alone();
+    fn chars(e: &mut Engine, s: &str) {
+        for c in s.chars() {
+            e.key(if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
+        }
+    }
+    fn up(e: &mut Engine) {
+        e.set_key_scheme(1).unwrap();
+        typed(e, &["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ"]);
+        e.key(k(KeyKind::Up)).unwrap();
+    }
+    fn long(e: &mut Engine) {
+        for s in long_text().iter().cycle().take(68) {
+            press(e, &keys_of(s));
+        }
+        e.pick(10_000).unwrap();
+    }
+    fn after(e: &mut Engine, keys: &str) {
+        typed(e, &["ㄨㄛˇ"]);
+        chars(e, keys);
+    }
+    type Holds = fn(&Engine) -> bool;
+    // What is typed, and what of it the engine must hold then: a premise.
+    let typing: [(&str, Layout, fn(&mut Engine), Holds); 9] = [
+        ("an Up press", Layout::Standard, up, |e| e.up_run.is_some()),
+        ("a pick that is not there, after 68 units", Layout::Standard, long, |e| e.syls.len() == 68),
+        ("a short English word", Layout::Standard, |e| after(e, "ai "), |e| e.last_short.is_some()),
+        ("an automatic English word", Layout::Standard, |e| after(e, "on "), |e| e.last_auto.is_some()),
+        ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.d_reuse.max_kept > 0),
+        ("digits that could be a syllable", Layout::Standard, |e| after(e, "503"), |e| !e.composition_empty()),
+        ("Double Pinyin", Layout::Flypy, |e| compose(e, 1), |e| e.decode_caches()[1] > 0),
+        ("Hanyu Pinyin", Layout::Pinyin, |e| compose(e, 2), |e| e.decode_caches()[2] > 0),
+        ("Hanyu Pinyin that is no word", Layout::Pinyin, |e| chars(e, "xqzwkv"), |e| e.decode_caches()[2] > 0),
+    ];
+    let ends: [(&str, fn(&mut Engine)); 6] = [
+        ("Enter", |e| while !e.composition_empty() { e.key(k(KeyKind::Enter)).unwrap(); }),
+        ("Esc", |e| while !e.composition_empty() { e.key(k(KeyKind::Esc)).unwrap(); }),
+        ("Backspace", |e| while !e.composition_empty() { e.key(k(KeyKind::Backspace)).unwrap(); }),
+        ("reset, commit", |e| drop(e.reset(ResetMode::Commit))),
+        ("reset, commit what is finished", |e| drop(e.reset(ResetMode::CommitFinished))),
+        ("reset, discard", |e| drop(e.reset(ResetMode::Discard))),
+    ];
+    // Not typed text: the tables of the layout, counts that only grow or that a tool reads after the key, and marks without content.
+    let other = ["shuangpin_fkb", "pattern_index", "recur_gen", "guard_skips", "fuzzy_skips", "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "pred_dirty"];
+    let mut found = Vec::new();
+    for (what, layout, setup, premise) in typing {
+        for (end, finish) in ends {
+            let mut e = app_in(layout);
+            e.set_left_context("昨天看到的反映");
+            setup(&mut e);
+            assert!(premise(&e), "premise: {what}");
+            finish(&mut e);
+            assert!(e.composition_empty(), "premise: {what}, {end}: closed");
+            let left: Vec<&str> = layout_switch::tests::HOLDS.iter().filter(|(f, held)| !other.contains(f) && held(&e)).map(|h| h.0).collect();
+            if !left.is_empty() || e.decode_caches() != [0; 3] {
+                found.push(format!("{what}, {end}: {left:?}, decode caches {:?}", e.decode_caches()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "still held:\n{}", found.join("\n"));
+}
+
 /// The three cache families: name and layout, a composition, and what is typed on after a trim.
 const FAMILIES: [(&str, Layout, &str, &str); 3] = [
     ("Zhuyin", Layout::Standard, "ru0 wu0 wu0 fu4cp3", "cl3ru0 wu0 "),
@@ -726,6 +792,7 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_full_width(1),
         shanjie_engine_set_full_width_keys(0),
         shanjie_engine_set_half_punct(1),
+        shanjie_engine_set_abbreviation(0),
         shanjie_engine_set_abbreviation(1),
         shanjie_engine_set_candidate_length_cap(1),
         shanjie_engine_set_english(0),
@@ -776,11 +843,28 @@ fn every_c_function_closes_its_call() {
             let _ = unsafe { call_key(e, key) };
         }
     }
-    let states: [(&str, Setup); 5] = [
+    unsafe fn set(e: *mut ShanjieEngine, f: unsafe extern "C" fn(*mut ShanjieEngine, u32, *mut *mut ShanjieOutput) -> i32, value: u32) {
+        let mut o = std::ptr::null_mut();
+        // SAFETY: a live handle; the output is freed once.
+        unsafe {
+            assert_eq!(f(e, value, &mut o), SHANJIE_OK);
+            shanjie_output_free(o);
+        }
+    }
+    let states: [(&str, Setup); 7] = [
         // SAFETY (all): a live handle.
         ("unfinished symbols", |e| unsafe { all(e, &[symbol('ㄇ'), symbol('ㄧ')]) }),
         ("one unit", |e| unsafe { all(e, &keys_of("ㄇㄧㄥˊ")) }),
         ("an English run", |e| unsafe { all(e, &[Key::ch('a', MOD_SHIFT)]) }),
+        // Two states a setting ends: an abbreviation goes with the setting that reads it, a waiting backtick with the key scheme or the ASCII state.
+        ("two initials, abbreviations on", |e| unsafe {
+            set(e, shanjie_engine_set_abbreviation, 1);
+            all(e, &[symbol('ㄇ'), symbol('ㄊ')]);
+        }),
+        ("a waiting backtick", |e| unsafe {
+            set(e, shanjie_engine_set_key_scheme, 1);
+            all(e, &[Key::ch('`', 0)]);
+        }),
         ("a digit run", |e| unsafe { all(e, &[Key::ch('1', 0), Key::ch('2', 0)]) }),
         ("31 units, Microsoft Bopomofo keys", |e| unsafe {
             let mut o = std::ptr::null_mut();
@@ -843,7 +927,8 @@ fn every_c_function_closes_its_call() {
             }
         }
     }
-    for name in ["shanjie_engine_key", "shanjie_engine_insert_symbol", "shanjie_engine_reset"] {
+    let settings = ["shanjie_engine_set_abbreviation", "shanjie_engine_set_prediction", "shanjie_engine_set_key_scheme", "shanjie_engine_set_ascii"];
+    for name in ["shanjie_engine_key", "shanjie_engine_insert_symbol", "shanjie_engine_reset"].into_iter().chain(settings) {
         assert!(closed.contains(name), "premise: {name} closed a composition");
     }
     for name in ["shanjie_engine_key", "shanjie_engine_pred_apply"] {
