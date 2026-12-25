@@ -669,7 +669,7 @@ mod hostile_tests {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    /// `data/bopomola/learning` with the three files; returns the `bopomola` folder.
+    /// `data/bopomola/learning` with all the learning files; returns the `bopomola` folder.
     fn tree(data: &Path) -> PathBuf {
         let base = data.join(DATA_DIR_NAME);
         std::fs::create_dir_all(base.join(LEARNING_DIR_NAME)).unwrap();
@@ -696,7 +696,7 @@ mod hostile_tests {
         std::fs::rename(&base, d.join("real")).unwrap();
         std::os::unix::fs::symlink(d.join("real"), &base).unwrap();
         assert_eq!(clear_learning_with(None, Some(d.as_os_str()), None, euid()), Err(ClearError::Unsafe));
-        assert_eq!(learned(&d.join("real")), 3);
+        assert_eq!(learned(&d.join("real")), LEARNING_FILES.len());
         assert!(!d.join("real").join(LOCK_FILE_NAME).exists());
         // XDG_DATA_HOME is a regular file.
         std::fs::write(d.join("plain"), b"").unwrap();
@@ -708,7 +708,7 @@ mod hostile_tests {
         std::fs::create_dir(h.join(".local")).unwrap();
         std::os::unix::fs::symlink(h.join("elsewhere"), h.join(".local/share")).unwrap();
         assert_eq!(clear_learning_with(None, None, Some(h.as_os_str()), euid()), Err(ClearError::Unsafe));
-        assert!(learned(&base) == 3 && !base.join(LOCK_FILE_NAME).exists());
+        assert!(learned(&base) == LEARNING_FILES.len() && !base.join(LOCK_FILE_NAME).exists());
         std::fs::remove_dir_all(&h).unwrap();
         // An empty XDG_DATA_HOME is unset: HOME is used.
         let h = scratch("cl-home");
@@ -732,7 +732,7 @@ mod hostile_tests {
                 _ => std::fs::hard_link(&target, &lock).unwrap(),
             }
             assert_eq!(clear_learning_with(None, Some(d.as_os_str()), None, euid()), Err(ClearError::Unsafe), "{how}");
-            assert_eq!((learned(&base), std::fs::read(&target).unwrap().as_slice()), (3, b"keep".as_slice()), "{how}");
+            assert_eq!((learned(&base), std::fs::read(&target).unwrap().as_slice()), (LEARNING_FILES.len(), b"keep".as_slice()), "{how}");
             std::fs::remove_dir_all(&d).unwrap();
         }
     }
@@ -743,7 +743,7 @@ mod hostile_tests {
         let base = tree(&d.join("data"));
         let check = |rt: &OsStr, what: &str| {
             let got = clear_learning_with(Some(rt), Some(d.join("data").as_os_str()), None, euid());
-            assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), 3), "{what}");
+            assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), LEARNING_FILES.len()), "{what}");
         };
         check(OsStr::new(""), "empty");
         check(OsStr::new("run"), "relative");
@@ -821,7 +821,7 @@ mod hostile_tests {
             });
             assert_eq!(clear_learning_with(Some(d.as_os_str()), Some(d.join("data").as_os_str()), None, euid()), Err(ClearError::OnlineFailed), "{what}");
             h.join().unwrap();
-            assert_eq!(learned(&base), 3, "{what}");
+            assert_eq!(learned(&base), LEARNING_FILES.len(), "{what}");
             std::fs::remove_dir_all(&d).unwrap();
         }
     }
@@ -845,7 +845,7 @@ mod hostile_tests {
         let t0 = Instant::now();
         let got = clear_learning_inner(Some(d.as_os_str()), Some(d.join("data").as_os_str()), None, euid(), false, DEADLINE);
         let took = t0.elapsed();
-        assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), 3));
+        assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), LEARNING_FILES.len()));
         // poll counts whole milliseconds, so it may end just before the deadline.
         assert!(took >= DEADLINE - Duration::from_millis(1) && took < Duration::from_millis(2_500), "{took:?}: the whole answer takes longer");
         h.join().unwrap();
@@ -871,7 +871,7 @@ mod hostile_tests {
         for h in hs {
             h.join().unwrap();
         }
-        assert_eq!(learned(&base), 3);
+        assert_eq!(learned(&base), LEARNING_FILES.len());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
