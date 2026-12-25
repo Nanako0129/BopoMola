@@ -4844,6 +4844,9 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
+        // Told apart by the address of the capped lexicon, which a freed one can hand to the next (`load_lm` and `install_lm` drop them too).
+        self.digit_cache = None;
+        self.en_words = None;
         self.clear_decode_caches();
         self.set_tinylm(None);
     }
