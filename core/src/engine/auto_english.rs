@@ -159,8 +159,8 @@ impl Engine {
         self.live.len > 0 && self.live.len == self.typed.len() && self.shadow_on() && !self.pend_plain
     }
 
-    /// docs/spec/english-mixed.md §18: after a key changed the unfinished syllable. The result depends on the keys of the record alone, not on
-    /// how they came to be it: once some start of the record was plainly English, the record is shown so while a word starts with it.
+    /// docs/spec/english-mixed.md §18: after a key changed the unfinished syllable. Reads the record with its counts (§16.1) and the
+    /// left text, not how the display was before: once some start of the record was plainly English, the record is shown so while a word starts with it.
     pub(super) fn live_update(&mut self) {
         let len = self.typed.len();
         self.live.len = 0;
@@ -237,7 +237,7 @@ impl Engine {
 
     /// What is shown as English becomes an open run, as a revert opens one.
     pub(super) fn live_settle(&mut self) -> Result<(), EngineError> {
-        let keys = self.typed.clone();
+        let keys = self.unfinished(); // all of what is shown, a held tone key included
         self.revert_to(Revert::Auto, keys, None).map(drop)
     }
 

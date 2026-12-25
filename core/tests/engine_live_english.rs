@@ -1,7 +1,7 @@
 //! docs/spec/english-mixed.md §18: the unfinished syllable is shown as its keys while they are plainly English, and the key that ends it makes
 //! English of it; §16.1: keys out of column order alone do not make a rare word of letters and digits. On the shipping lexicon, model and table.
 
-use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_SHIFT};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_CONTROL, MOD_SHIFT};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -91,6 +91,60 @@ fn every_closing_key_makes_the_english_that_is_shown() {
         shown(&mut e, "stop");
         let o = run(&mut e, "Enter");
         assert!(o.commit.ends_with("stop") && o.commit.chars().count() == 6, "scheme {scheme}: {:?}", o.commit);
+    }
+}
+
+/// The `Ctrl` marks of rule 1m sit in front of the run's rules: the word stays, the mark goes behind it.
+#[test]
+fn a_ctrl_mark_goes_behind_the_word() {
+    for (scheme, ctrl_punct) in [(0, true), (1, false), (2, true)] {
+        let mut e = app(scheme);
+        e.set_ctrl_punct(ctrl_punct).unwrap();
+        for (ch, m) in [(',', 0), ('.', 0), (';', 0), ('\'', 0), ('[', 0), (']', 0), ('1', MOD_SHIFT), ('/', MOD_SHIFT), (';', MOD_SHIFT), ('[', MOD_SHIFT), (']', MOD_SHIFT)] {
+            e.reset(ResetMode::Discard);
+            shown(&mut e, "github");
+            let o = e.key(Key::ch(ch, m | MOD_CONTROL)).unwrap();
+            let all = format!("{}{}", o.commit, o.preedit);
+            assert!(all.starts_with("GitHub") && all.chars().count() == 7 && !all.is_ascii(), "scheme {scheme} Ctrl {ch} {m}: {all:?}");
+        }
+    }
+}
+
+/// Digits in front of the word stay digits at every closing key.
+#[test]
+fn digits_in_front_of_the_word_stay() {
+    for scheme in 0..3 {
+        let mut e = app(scheme);
+        for (left, keys) in [("有", "10days"), ("才", "50xddd"), ("看", "10nba"), ("", "20gold")] {
+            for end in ["_", "Enter"] {
+                e.reset(ResetMode::Discard);
+                e.set_left_context(left);
+                let s = shown(&mut e, keys).pop().unwrap();
+                if !s.is_ascii() {
+                    continue;
+                }
+                let o = run(&mut e, end);
+                assert_eq!(format!("{}{}", o.commit, o.preedit).to_lowercase(), keys, "scheme {scheme} {keys} {end}");
+            }
+        }
+    }
+}
+
+/// Key scheme 1 keeps a tone key that completes nothing on the screen (rule 10m; only with the key-order switch off): it goes out with the word.
+#[test]
+fn a_held_tone_key_goes_out_with_the_word() {
+    let mut e = app(1);
+    e.set_english_key_order(false).unwrap();
+    for end in ["Enter", "ShiftEnter", "_", "!", "commit", "finished"] {
+        e.reset(ResetMode::Discard);
+        assert_eq!(shown(&mut e, "grace6").pop().unwrap(), "grace6", "premise");
+        let o = match end {
+            "commit" => e.reset(ResetMode::Commit),
+            "finished" => e.reset(ResetMode::CommitFinished),
+            end => run(&mut e, end),
+        };
+        let all = format!("{}{}", o.commit, o.preedit);
+        assert!(all.starts_with("grace6"), "{end}: {all:?}");
     }
 }
 

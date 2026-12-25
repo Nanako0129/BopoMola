@@ -216,7 +216,7 @@ int32_t shanjie_engine_pick(ShanjieEngine *engine, uint32_t index, ShanjieOutput
 //   or len > 32 (checked before reading utf8) or invalid UTF-8 / disallowed code point (state unchanged);
 //   4 internal error (engine reset in discard mode).
 int32_t shanjie_engine_insert_symbol(ShanjieEngine *engine, const uint8_t *utf8, size_t len, ShanjieOutput **out);
-int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12) and then as mode 0 ("" when there was nothing else); any other value returns 2
+int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12; keys shown as English go out as with mode 0, docs/spec/english-mixed.md §18) and then as mode 0 ("" when there was nothing else); any other value returns 2
 void    shanjie_output_free(ShanjieOutput *output);
 // S2c / TRIGRAM-SLIM-2A (docs/spec/c-abi.md, docs/spec/models.md §2.2, §3.4):
 //   load_lm validates the active profile's optional trigram table beside bigram.sjlm (chat: trigram-chat.sjt3,

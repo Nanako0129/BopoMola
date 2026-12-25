@@ -5653,7 +5653,8 @@ impl Engine {
         if !self.shadow_on() || (tone > 0 && !self.english_key_order) {
             return Ok(None);
         }
-        let mut text = self.typed.clone();
+        // docs/spec/english-mixed.md §18: at Space all of what is shown, a held tone key included.
+        let mut text = if tone == 0 && self.live_shown() { self.unfinished() } else { self.typed.clone() };
         let point = (self.pend, self.shadow_key, text.clone());
         if tone == 0 {
             self.clear_pend();
@@ -6795,7 +6796,7 @@ impl Engine {
         }
         if mode != ResetMode::Discard && self.live_shown() {
             // docs/spec/english-mixed.md §18: what is shown as English goes out as an open run does, below.
-            let keys = std::mem::take(&mut self.typed);
+            let keys = self.unfinished();
             self.clear_pend();
             self.run = keys;
         }
@@ -10954,6 +10955,14 @@ impl Engine {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 self.drun = None;
                 self.clear_pred();
+                if self.live_shown() {
+                    // docs/spec/english-mixed.md §18: the word on the screen stays, the mark goes behind it.
+                    self.live_settle()?;
+                    let sent = self.end_run()?;
+                    let mut o = self.insert_punct(p)?;
+                    o.commit.insert_str(0, &sent);
+                    return Ok(o);
+                }
                 return self.insert_punct(p);
             }
         }
@@ -12180,7 +12189,9 @@ impl Engine {
     /// `auto`: the key is rule 10's own closing key (not the digit layer's tail, not the tone moved up), so it may be a decision point of
     /// docs/spec/english-mixed.md §16.
     fn finish_syllable(&mut self, tone: usize, old: Vec<Pred>, mut auto: bool) -> Result<Output, EngineError> {
-        if let Some(l) = self.late_in.take() {
+        // docs/spec/english-mixed.md §18: Space makes of what is shown as English the token it looks like; digits in front of it stay digits.
+        let live = tone == 0 && auto && self.live_shown();
+        if let Some(l) = self.late_in.take().filter(|_| !live) {
             auto &= !self.late_merge(l, tone)?; // docs/spec/english-mixed.md §7.4; a syllable that took late keys back is the digit layer's
         }
         let mut syl: String = self.pend.iter().flatten().collect();
@@ -12191,8 +12202,6 @@ impl Engine {
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
         let sandhi = if missing { self.tone3_accepts(&syl) } else { None };
         let known = !missing || sandhi.is_some();
-        // docs/spec/english-mixed.md §18: Space makes of what is shown as English the token it looks like.
-        let live = tone == 0 && auto && self.live_shown();
         if !known && (live || !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone)) {
             // docs/spec/english-mixed.md §3.4: the adjacent-key rule above had its turn; what it did not take reverts (c).
             if let Some(o) = self.revert_missing(tone)? {
@@ -12210,14 +12219,16 @@ impl Engine {
         let score = sandhi.unwrap_or_else(|| syl.clone());
         if auto && known {
             self.auto_point = self.auto_point_of(&score);
+            if live && self.pend_tone.is_some() {
+                return self.auto_token(self.unfinished(), &syl); // the comparison knows nothing of the held tone key
+            }
             if let Some(n) = self.auto_point {
                 if let Some(o) = self.auto_english(tone, &syl, &score, n)? {
                     return Ok(o);
                 }
             }
             if live {
-                let keys = self.typed.clone();
-                return self.auto_token(keys, &syl);
+                return self.auto_token(self.unfinished(), &syl);
             }
         }
         // docs/spec/english-mixed.md §6: the keys of a short word (in the lexicon, so no revert), or of a syllable some key of which
