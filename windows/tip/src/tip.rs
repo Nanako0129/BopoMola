@@ -2543,9 +2543,22 @@ fn keyboard_elsewhere_now() -> bool {
     TEST_KEYBOARD_ELSEWHERE.with(Cell::get)
 }
 
+/// Whether `vk` is down as far as this thread's messages say.
+#[cfg(all(windows, not(test)))]
+fn key_still_down(vk: u32) -> bool {
+    down(vk as i32)
+}
+
+/// No key is pressed in the test process: the tests say what is.
+#[cfg(all(windows, test))]
+fn key_still_down(vk: u32) -> bool {
+    TEST_KEY_DOWN.with(Cell::get) == Some(vk)
+}
+
 #[cfg(all(windows, test))]
 thread_local! {
     static TEST_KEYBOARD_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+    static TEST_KEY_DOWN: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// A compartment holding a non-zero number.
@@ -7820,6 +7833,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            // Released where no document had the focus: its key-up did not come here.
+            if self.keypad_pick_down.get().is_some_and(|vk| !key_still_down(vk)) {
+                self.keypad_pick_down.set(None);
+            }
             if let Ok(d) = pdimfocus.ok() {
                 self.close_keypad_and_maybe_resume_cand(false, None);
                 let _ = self.cancel_null_focus_timer();
@@ -12803,19 +12820,28 @@ mod tests {
             };
             let text = || String::from_utf16(ctx_obj.inserted.borrow().as_ref().unwrap()).unwrap();
             let open = || assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            let focus_away_and_back = || {
+                let other: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                rig.set_focus(Some(&other), Some(&dim));
+                rig.set_focus(Some(&dim), Some(&other));
+            };
 
             for (vk, want) in [(keys::VK_OEM_COMMA, "，"), (0x0D, "，！")] {
                 open();
                 down(vk, 0);
                 assert!(text() == want && !keypad::is_open(), "{vk:#x} types and closes");
                 down(vk, REPEAT);
-                let other: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
-                rig.set_focus(Some(&other), Some(&dim));
-                rig.set_focus(Some(&dim), Some(&other));
+                TEST_KEY_DOWN.with(|k| k.set(Some(vk)));
+                focus_away_and_back();
                 down(vk, REPEAT);
                 assert_eq!(text(), want, "held down, {vk:#x} types nothing more");
                 up(vk);
                 assert!(rig.svc.keypad_pick_down.get().is_none(), "released");
+                // Released while the focus was elsewhere: no key-up comes, and the next long press must repeat in the document.
+                rig.svc.keypad_pick_down.set(Some(vk));
+                TEST_KEY_DOWN.with(|k| k.set(None));
+                focus_away_and_back();
+                assert!(rig.svc.keypad_pick_down.get().is_none(), "released elsewhere");
             }
 
             open();
