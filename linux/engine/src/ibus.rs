@@ -19,6 +19,7 @@
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
+use bopomola_engine::bell;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
 use bopomola_engine::done::{self, Done};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
@@ -300,10 +301,12 @@ pub(crate) fn load_and_install(
     eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // MEM-MODE-SWITCH-1: the load mode the engine took, as one line to stderr and the journal (docs/spec/linux.md §2).
     engine::set_asset_mode_sink(asset_mode_sink);
-    // LINUX-WAKE-1: the timers of the engine objects ask as soon as a background job finished.
-    if restarted.is_some() {
-        engine::set_job_done_sink(|_, _| JOBS_DONE.bump());
-    }
+    // LINUX-WAKE-1: ask as soon as a background job finished: the timers of the engine objects here, the owner's client there.
+    engine::set_job_done_sink(if restarted.is_some() {
+        |_, _| JOBS_DONE.bump()
+    } else {
+        |_, owner| bell::BELLS.ring(owner.conn)
+    });
     // SAFETY: `e` is live and used by this thread only, not installed yet.
     unsafe { engine::report_asset_mode(e, &s, "startup") };
     // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.

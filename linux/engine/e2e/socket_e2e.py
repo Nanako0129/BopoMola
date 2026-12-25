@@ -14,6 +14,7 @@ Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go onl
 this test's own connections.
 """
 import os
+import select
 import re
 import shutil
 import signal
@@ -340,6 +341,64 @@ class Typist:
         return o[4][0], o[4][i], o2[1] if o2 else None
 
 
+def bell_session(e, app="kate"):
+    """A greeted connection that asked for what comes with the Welcome's first bytes: (socket, [descriptors as sockets])."""
+    s = e.connect()
+    s.settimeout(5)
+    s.sendall(hello())
+    head, fds, _, _ = socket.recv_fds(s, 16, 8)
+    head += recv_exact(s, 16 - len(head))
+    n, _, ty, _ = struct.unpack("<IHHQ", head)
+    recv_exact(s, n - 16)
+    s.sendall(frame(T_SET_APP, 2, struct.pack("<Q", 1) + text(app)))
+    return s, ty, [socket.socket(fileno=fd) for fd in fds]
+
+
+def rings(bell, within):
+    """The bytes a bell has within `within` seconds: None when none came, b"" when its other end is closed."""
+    ready, _, _ = select.select([bell], [], [], within)
+    return bell.recv(4096) if ready else None
+
+
+def bell_checks():
+    """LINUX-WAKE-1 (docs/spec/linux.md §7.3): the doorbell rings for each kind of finished job, on its own connection only."""
+    if not LINUX:
+        return skip("doorbell", "macOS may discard a socket in flight whose sender closed its copy")
+    for name, settings, readings in (("prediction", "Rerank=0\n", "ㄋㄧˇ"), ("rerank", "Prediction=0\n", "ㄋㄧˇ ㄗㄞˋ ㄒㄧㄢˇ ㄕˋ ㄧ ㄘˋ")):
+        d = os.path.join(TMP, f"data-bell-{name}")
+        os.makedirs(d)
+        e = Engine(f"bell-{name}", d, settings=settings)
+        try:
+            ready = e.wait_ready()
+            if not ready:
+                check(f"doorbell ({name}): the engine loads", False)
+                continue
+            ready.close()
+            s, ty, bells = bell_session(e)
+            other, _, other_bells = bell_session(e)
+            check(f"doorbell ({name}): one socket comes with the Welcome", ty == T_WELCOME and len(bells) == 1 and len(other_bells) == 1,
+                  repr((hex(ty), len(bells), len(other_bells))))
+            if len(bells) != 1 or len(other_bells) != 1:
+                continue
+            check(f"doorbell ({name}): silent before any key", rings(bells[0], 0.2) is None)
+            t = Typist(s)
+            t.type(keys_of(readings))
+            got = rings(bells[0], 5)
+            check(f"doorbell ({name}): rings when the job is done, with zeros only", bool(got) and set(got) == {0}, repr(got))
+            check(f"doorbell ({name}): another connection's stays silent", rings(other_bells[0], 0.5) is None)
+            s.close()
+            end = b"x"
+            deadline = time.time() + 3
+            while end and time.time() < deadline:
+                end = rings(bells[0], 1)
+            check(f"doorbell ({name}): ends with its connection", end == b"", repr(end))
+            check(f"doorbell ({name}): the other connection's lives on", rings(other_bells[0], 0.2) is None)
+            for x in (other, *bells, *other_bells):
+                x.close()
+        finally:
+            e.stop()
+
+
 def malformed(e):
     def fresh():
         s = e.connect()
@@ -484,6 +543,7 @@ def main():
         candidate_forward_checks()
         shift_enter_commit_only_checks()
         diag_checks()
+        bell_checks()
 
         other_uid(data)
         sandbox(e)

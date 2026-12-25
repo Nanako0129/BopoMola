@@ -28,6 +28,11 @@ static MENU_WRITE_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 const PER_CLIENT: u32 = 4;
 const HELLO: Duration = Duration::from_secs(1);
+/// Connections of one process at a time from the moment they are made: without a `Hello`, welcomed, and waiting for the client to close after a refusal.
+/// Above `PER_CLIENT`, so that a client over that limit is still told so.
+const PER_PROCESS: u32 = 2 * PER_CLIENT;
+/// Connections of all sandboxed processes together; what is left of the pipe's instances is for the desktop apps.
+pub const SANDBOXED: u32 = 48;
 
 /// What a connection needs from the system around it.
 pub trait Port {
@@ -118,6 +123,65 @@ impl Drop for Slot {
             *n -= 1;
             if *n == 0 {
                 m.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Counts the connections there are, before a word is read from them (docs/spec/windows-tip.md §5.4).
+pub struct Door(Mutex<Inside>);
+
+#[derive(Default)]
+struct Inside {
+    per_process: BTreeMap<u32, u32>,
+    sandboxed: u32,
+}
+
+/// A connection counted by a `Door`, until dropped.
+pub struct Entered<'a> {
+    door: &'a Door,
+    pid: u32,
+    sandboxed: bool,
+}
+
+impl Door {
+    pub const fn new() -> Door {
+        Door(Mutex::new(Inside { per_process: BTreeMap::new(), sandboxed: 0 }))
+    }
+
+    fn inside(&self) -> std::sync::MutexGuard<'_, Inside> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None`: too many already. `sandboxed` is asked only for a process that is below its own limit; a process that could not be told apart
+    /// (`pid` `None`, all of them counted as one) should answer yes.
+    pub fn enter(&self, pid: Option<u32>, sandboxed: impl FnOnce() -> bool) -> Option<Entered<'_>> {
+        let pid = pid.unwrap_or(0);
+        if self.inside().per_process.get(&pid).is_some_and(|&n| n >= PER_PROCESS) {
+            return None;
+        }
+        // Not under the lock: it asks the system.
+        let sandboxed = sandboxed();
+        let mut m = self.inside();
+        let n = m.per_process.get(&pid).copied().unwrap_or(0);
+        if n >= PER_PROCESS || (sandboxed && m.sandboxed >= SANDBOXED) {
+            return None;
+        }
+        m.per_process.insert(pid, n + 1);
+        m.sandboxed += u32::from(sandboxed);
+        drop(m);
+        Some(Entered { door: self, pid, sandboxed })
+    }
+}
+
+impl Drop for Entered<'_> {
+    fn drop(&mut self) {
+        let mut m = self.door.inside();
+        m.sandboxed -= u32::from(self.sandboxed);
+        if let Some(n) = m.per_process.get_mut(&self.pid) {
+            *n -= 1;
+            if *n == 0 {
+                m.per_process.remove(&self.pid);
             }
         }
     }

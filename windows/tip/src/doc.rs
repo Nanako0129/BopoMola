@@ -216,8 +216,9 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
 /// Tells the app that the attributes of `composition` changed although its text and the caret did not (issue #552).
 /// Firefox and Chromium draw new attributes only after `ITfContextOwnerCompositionSink::OnUpdateComposition` or when the selection
 /// moves; setting `GUID_PROP_ATTRIBUTE` alone sends neither. Shifting the end of the composition to where it already is sends the first
-/// (`tsf_tests` checks this against the system's own TSF) and leaves the document as it is, so the layout the candidate window is
-/// placed by stays valid. Call it after the attributes are written: Firefox reads them during the call.
+/// (`tsf_tests` checks this against the system's own TSF) and leaves the document as it is. Writing the text again would send it too, but
+/// an app that lays text out later has no layout until then, and the candidate window is placed by it (WIN-CAND-NOLAYOUT). Call it after
+/// the attributes are written: Firefox reads them during the call.
 /// A failure only means that the app repaints later, so it is not reported.
 fn announce_attrs(ec: u32, composition: &ITfComposition, range: &ITfRange) {
     // SAFETY: live interfaces inside the running write edit session `ec`.
