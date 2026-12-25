@@ -478,15 +478,15 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(cat["fallback_runs_on"], "ubuntu-24.04")
         self.assertEqual(
             cat["excluded_ubuntu_jobs"],
-            ["changes", "linux-engine", "linux-fcitx5-old", "linux-settings-old"],
+            ["linux-engine", "linux-fcitx5-old", "linux-settings-old"],
         )
 
         jobs = cat["jobs"]
-        self.assertEqual(len(jobs), 10)
+        self.assertEqual(len(jobs), 11)
         job_names = [j["job_name"] for j in jobs]
         slugs = [j["label_slug"] for j in jobs]
-        self.assertEqual(len(set(job_names)), 10, "duplicate job_name in catalog")
-        self.assertEqual(len(set(slugs)), 10, "duplicate label_slug in catalog")
+        self.assertEqual(len(set(job_names)), 11, "duplicate job_name in catalog")
+        self.assertEqual(len(set(slugs)), 11, "duplicate label_slug in catalog")
         self.assertEqual(set(slugs) & RESERVED_GITHUB_LABELS, set())
 
         allow_job_ids = {j["github_job_id"] for j in jobs}
@@ -510,7 +510,7 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
             else:
                 self.assertEqual(cat_shards, ci_shards, jid)
 
-    def test_all_10_allowlisted_legs_route_uniquely_on_push_and_same_repo_pr(self) -> None:
+    def test_all_11_allowlisted_legs_route_uniquely_on_push_and_same_repo_pr(self) -> None:
         push_labels: list[str] = []
         pr_labels: list[str] = []
         for entry in self.catalog["jobs"]:
@@ -530,10 +530,10 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
             self.assertEqual(got_pr, want, entry["job_name"])
             push_labels.append(str(got_push))
             pr_labels.append(str(got_pr))
-        self.assertEqual(len(set(push_labels)), 10)
-        self.assertEqual(len(set(pr_labels)), 10)
+        self.assertEqual(len(set(push_labels)), 11)
+        self.assertEqual(len(set(pr_labels)), 11)
 
-    def test_all_10_allowlisted_legs_fail_closed_to_ubuntu2404_on_untrusted_and_deleted_fork(self) -> None:
+    def test_all_11_allowlisted_legs_fail_closed_to_ubuntu2404_on_untrusted_and_deleted_fork(self) -> None:
         for entry in self.catalog["jobs"]:
             ro = extract_job_runs_on(self.text, entry["github_job_id"])
             shard = entry["matrix_shard"]
@@ -568,7 +568,6 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
 
     def test_excluded_ubuntu_jobs_stay_unconditionally_on_github_hosted(self) -> None:
         expected_excluded = {
-            "changes": "ubuntu-latest",
             "linux-engine": "ubuntu-24.04",
             "linux-fcitx5-old": "ubuntu-24.04",
             "linux-settings-old": "ubuntu-24.04",
