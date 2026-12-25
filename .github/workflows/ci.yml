@@ -460,30 +460,24 @@ jobs:
   linux-fcitx5-old:
     needs: changes
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.linux_fcitx5_old == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-linux-fcitx5-old-{3}', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.distro)) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:22.04", "debian:12"]
-    container: ${{ matrix.image }}
+        distro: [ubuntu-22.04, debian-12]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      - name: fcitx5 headers and a C++ compiler
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          apt-get update -q
-          apt-get install -yq --no-install-recommends cmake g++ make libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev
-          dpkg-query -W libfcitx5core-dev
-
+      # The image, by digest, is the one the packages are built in.
       - name: Compile the addon (objects only)
+        env:
+          DISTRO: ${{ matrix.distro }}
         run: |
-          cmake -S linux/fcitx5 -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target bopomola_obj
+          image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"
+          docker run --rm -v "$PWD:/src:ro" "$image" bash /src/linux/ci/old-distro.sh fcitx5 "$DISTRO"
 
   # docs/spec/linux.md §10 (LINUX-C7 §2.1 item 2): the settings program builds against the oldest supported GTK 4 and
   # libadwaita (Ubuntu 22.04: GTK 4.6, libadwaita 1.1; Debian 12: libadwaita 1.2.2). Build only: the tests run in
@@ -491,32 +485,28 @@ jobs:
   linux-settings-old:
     needs: changes
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.linux == 'true'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-linux-settings-old-{3}', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.distro)) || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:22.04", "debian:12"]
-    runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
-    timeout-minutes: 30
+        distro: [ubuntu-22.04, debian-12]
     steps:
-      - name: Build tools, GTK 4 and libadwaita
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          apt-get update -q
-          apt-get install -yq --no-install-recommends ca-certificates curl git build-essential pkg-config libgtk-4-dev libadwaita-1-dev
-          pkg-config --modversion gtk4 libadwaita-1
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
-        with:
-          toolchain: 1.99.1
+      # RUST_VERSION is the `toolchain:` of this file; rustup-init has a pinned hash.
+      - name: Rust version
+        run: bash packaging/linux/build.sh host-env | grep -E '^RUST(UP)?_' >> "$GITHUB_ENV"
 
+      # The image, by digest, is the one the packages are built in.
       - name: Build the settings program (linux/settings)
-        run: cargo build --locked --manifest-path linux/settings/Cargo.toml
+        env:
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"
+          docker run --rm -v "$PWD:/src:ro" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$image" bash /src/linux/ci/old-distro.sh settings "$DISTRO"
 
   # docs/spec/release-and-ci.md §3.2: the core package's test files in debug, on two runners beside `debug` (scripts/ci-shards.tsv says which
   # file runs where; an unlisted file runs in shard 2). On PRs, runs when core=true (scripts/ci-changes.sh).
@@ -1960,6 +1950,11 @@ jobs:
       # LINUX-C9b: offline static/YAML security regression checks, build.sh host-env guards, GPG key policy, and R2 mock-S3 self-test.
       - name: Linux release repository security checks (Python)
         run: python3 -m unittest tools/test_linux_release_workflow.py
+
+      # docs/spec/release-and-ci.md §6: no step of any workflow puts the content of a file on a command line (Linux takes 128 KiB
+      # per argument), and the release steps that publish a file run with one over that size against a fake gh.
+      - name: Workflow argument size checks (Python)
+        run: python3 -m unittest tools/test_check_workflow_argv.py
 
       # docs/spec/release-and-ci.md §6: a number changed in any one of the places that repeat it is found.
       - name: Facts repeated in the documentation, the check itself (Python)
