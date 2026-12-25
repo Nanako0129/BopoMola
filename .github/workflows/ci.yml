@@ -226,7 +226,7 @@ jobs:
       matrix:
         # The names scripts/ci-shard.sh knows for `pr`; the first step fails when the two differ.
         shard: [cli, share, pack, extra, rest]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-core-pr-{3}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.shard)) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       SHANJIE_KEY_BUDGET_MS: "25"
@@ -288,7 +288,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.win == 'true')
     # The image the Linux results were measured on, not ubuntu-latest: the goldens and libm-dependent tests are image facts.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-debug', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     # A hung child process should not hold the runner for the 6-hour default. With the core test files still in this job, the last 25 runs
     # that finished took 14-16 min and two were cut off at the old 20-min limit (2026-11-21).
     timeout-minutes: 30
@@ -523,7 +523,7 @@ jobs:
         # The names scripts/ci-shard.sh knows for `debug`; the first step fails when the two differ.
         shard: [1, 2]
     # The measured image, as in `debug`.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-debug-tests-{3}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.shard)) || 'ubuntu-24.04' }}
     # A hung child process should not hold the runner for the 6-hour default (the measured times: docs/spec/release-and-ci.md §4).
     timeout-minutes: 45  # shard 2 takes 15-18 min, once 21, since engine_mixed grew on 2026-11-23 (498 s on a good runner); twice it hit 25 min with engine_mixed past 19 min while the other files ran 1.16-1.56x slow: a slow runner by inference, a hang not ruled out
     steps:
@@ -627,13 +627,14 @@ jobs:
             exit 1
           fi
 
-      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Temurin JDK 21.0.7 matching release.yml so the
+      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Microsoft JDK 21.0.7 matching release.yml so the
       # live JsignNameLauncher.java UTF-8/CP1252 probe always executes on Windows CI.
-      - name: Setup pinned Temurin JDK 21.0.7
+      - name: Setup pinned Microsoft JDK 21.0.7
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       # WIN-CODESIGN-1 / WIN-SIGN-NAME-1: PowerShell 7 AST parse (sign-windows.ps1, test-sign-windows.ps1, release.yml pwsh steps)
       # and offline behavioral security tests (validation, masking, JDK @argfile, JsignNameLauncher live probe, ASN.1 DER opus check, owner ACL, junction wipe, signtool parsing).
@@ -1705,7 +1706,7 @@ jobs:
   rowstats:
     needs: [changes, debug, windows]
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-rowstats', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1738,7 +1739,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.python == 'true'
     # The measured image, as in `debug`.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-python', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     # docs/spec/models.md §9.8: the tw-clean table is not in the repo; the Python tests use their own tables or none.
     env:
@@ -1943,8 +1944,10 @@ jobs:
 
       - name: Install sqv (Sequoia OpenPGP verifier)
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends sqv
+          if ! command -v sqv >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -yq --no-install-recommends sqv
+          fi
           command -v sqv
 
       # LINUX-C9b: offline static/YAML security regression checks, build.sh host-env guards, GPG key policy, and R2 mock-S3 self-test.
@@ -1961,7 +1964,7 @@ jobs:
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
 
-      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS runner routing keeps fork PRs on macos-26.
+      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners.
       - name: CI workflow trusted runner routing checks (Python)
         run: python3 -m unittest tools/test_ci_workflow.py
 
