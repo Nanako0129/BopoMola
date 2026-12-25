@@ -37,6 +37,11 @@ pub const ACTIVE: f64 = 0.5;
 pub const PRUNE_FLOOR: f64 = 0.05;
 /// At most this many records; the lowest weights go first (docs/spec/learning.md §5.6). New words (`NEWWORD`) are counted apart.
 pub const CAPACITY: usize = 50_000;
+/// What `Learner::remove_at` may spend on patching the index, for each record of the store, before it rebuilds the index instead; the unit is one
+/// position of a bucket looked at. Spent in full it takes about as long as a rebuild of a store with the readings of the lexicon.
+const PATCH_BUDGET: u64 = 1_600;
+/// What patching one record out costs besides the positions looked at, in the same unit.
+const PATCH_BASE: u64 = 3_000;
 
 // ---- New-word B (docs/spec/learning.md §8) ----
 
@@ -727,39 +732,68 @@ impl Learner {
         }
         (Level::Global, Vec::new())
     }
-    /// Removes the records at positions `drop` with swap_remove, patching the index instead of
-    /// rebuilding it: every learning Enter on a full store trims one record, and a rebuild of
-    /// CAPACITY entries took about 5 ms of the 16 ms key budget. Record order is not kept.
-    fn remove_at(&mut self, mut drop: Vec<usize>) {
+    /// Removes the records at positions `drop` with swap_remove, patching the index instead of rebuilding it: every learning Enter on a full
+    /// store trims one record and the first write of a day some hundreds, and a rebuild takes a good part of the 16 ms key budget or more. A
+    /// patch looks through the buckets of the record, so once `PATCH_BUDGET` is spent the rest goes without and the index is rebuilt once:
+    /// a store away for months can lose all its records in one prune. Record order is not kept; it is the same however the index is mended.
+    /// Returns whether the index was rebuilt.
+    fn remove_at(&mut self, mut drop: Vec<usize>) -> bool {
         if drop.is_empty() {
-            return;
+            return false;
         }
         self.gen = self.gen.wrapping_add(1);
         // Highest first: whatever sits last is never a later victim.
         drop.sort_unstable_by(|a, b| b.cmp(a));
-        for i in drop {
-            let last = self.records.len() - 1;
-            self.new_count -= (self.records[i].context == NEWWORD) as usize;
-            let key = self.records[i].reading.clone();
-            let bucket = self.index.get_mut(key.as_slice()).expect("indexed");
-            bucket.retain(|&j| j != i);
-            if bucket.is_empty() {
-                self.index.remove(key.as_slice());
-                if let Some(firsts) = reading_firsts(&key) {
-                    if let Some(rkeys) = self.by_first.get_mut(&firsts) {
-                        rkeys.retain(|rk| rk != &key);
-                        if rkeys.is_empty() {
-                            self.by_first.remove(&firsts);
-                        }
+        let budget = PATCH_BUDGET * self.records.len() as u64;
+        let mut spent = 0;
+        for (n, &i) in drop.iter().enumerate() {
+            if spent > budget {
+                for &i in &drop[n..] {
+                    self.records.swap_remove(i);
+                }
+                self.reindex();
+                return true;
+            }
+            spent += self.patch_out(i);
+        }
+        false
+    }
+    /// Takes the record at `i` out with swap_remove and its index entries with it; returns the cost (`PATCH_BUDGET`).
+    fn patch_out(&mut self, i: usize) -> u64 {
+        let last = self.records.len() - 1;
+        let mut cost = PATCH_BASE + self.ctx_bucket_len(i) + if i == last { 0 } else { self.ctx_bucket_len(last) };
+        self.new_count -= (self.records[i].context == NEWWORD) as usize;
+        let key = self.records[i].reading.clone();
+        let bucket = self.index.get_mut(key.as_slice()).expect("indexed");
+        cost += bucket.len() as u64;
+        bucket.retain(|&j| j != i);
+        if bucket.is_empty() {
+            self.index.remove(key.as_slice());
+            if let Some(firsts) = reading_firsts(&key) {
+                if let Some(rkeys) = self.by_first.get_mut(&firsts) {
+                    cost += 16 * rkeys.len() as u64; // readings are compared, not positions
+                    rkeys.retain(|rk| rk != &key);
+                    if rkeys.is_empty() {
+                        self.by_first.remove(&firsts);
                     }
                 }
             }
-            if i != last {
-                let moved = self.index.get_mut(self.records[last].reading.as_slice()).expect("indexed");
-                *moved.iter_mut().find(|j| **j == last).expect("indexed") = i;
-            }
-            self.remove_ctx_index(i, last);
-            self.records.swap_remove(i);
+        }
+        if i != last {
+            let moved = self.index.get_mut(self.records[last].reading.as_slice()).expect("indexed");
+            cost += moved.len() as u64;
+            *moved.iter_mut().find(|j| **j == last).expect("indexed") = i;
+        }
+        self.remove_ctx_index(i, last);
+        self.records.swap_remove(i);
+        cost
+    }
+    /// How many positions the context bucket of the record at `i` holds.
+    fn ctx_bucket_len(&self, i: usize) -> u64 {
+        match ctx_bucket(&self.records[i].context) {
+            Some(None) => self.sentence_end.len() as u64,
+            Some(Some(ch)) => self.by_last_han.get(&ch).map_or(0, Vec::len) as u64,
+            None => 0,
         }
     }
     /// docs/spec/learning.md §9.1: removes every record of (reading, word) under every key, including SENTINEL and GLOBAL.
@@ -1113,5 +1147,97 @@ mod tests {
         check(&l);
         assert_eq!(l.context_records("^>$").count(), 0);
         assert_eq!(l.context_records("那個").count(), 0);
+    }
+
+    /// The learner's index as one comparable value: every bucket of the four maps, its positions in order.
+    type Buckets = (Vec<(Vec<String>, Vec<usize>)>, Vec<(Vec<char>, Vec<Vec<String>>)>, Vec<(char, Vec<usize>)>, Vec<usize>, usize);
+    fn buckets(l: &Learner) -> Buckets {
+        fn sorted<T: Ord + Clone>(v: &[T]) -> Vec<T> {
+            let mut v = v.to_vec();
+            v.sort();
+            v
+        }
+        let mut by_reading: Vec<_> = l.index.iter().map(|(k, v)| (k.clone(), sorted(v))).collect();
+        let mut by_first: Vec<_> = l.by_first.iter().map(|(k, v)| (k.clone(), sorted(v))).collect();
+        let mut by_han: Vec<_> = l.by_last_han.iter().map(|(k, v)| (*k, sorted(v))).collect();
+        by_reading.sort();
+        by_first.sort();
+        by_han.sort();
+        (by_reading, by_first, by_han, sorted(&l.sentence_end), l.new_count)
+    }
+
+    /// `n` records over a few contexts and readings, so the buckets are shared; the word makes each one distinct.
+    fn mixed_records(n: usize, seed: u64) -> Vec<Record> {
+        let mut x = seed | 1;
+        let mut next = move |m: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % m as u64) as usize
+        };
+        let readings = ["ㄐㄧㄣ ㄊㄧㄢ", "ㄇㄧㄥˊ ㄊㄧㄢ", "ㄏㄠˇ ㄔ", "ㄏㄠˇ ㄏㄜ", "ㄅㄢˇ ㄎㄨㄥ"];
+        let contexts = ["^>$", "那個", "一個", "我是", GLOBAL, NEWWORD, "^>ㄏㄠˇ", "^en:k"];
+        (0..n)
+            .map(|i| Record {
+                context: contexts[next(contexts.len())].into(),
+                reading: rd(readings[next(readings.len())]),
+                word: format!("詞{i}"),
+                weight: 1.0,
+                day: next(300) as i64,
+            })
+            .collect()
+    }
+
+    /// docs/spec/learning.md §5.6: whether the index is patched to the end or rebuilt on the way, the records left, their order and the index are
+    /// those of taking the records out one by one.
+    #[test]
+    fn removing_many_records_leaves_what_removing_them_one_by_one_leaves() {
+        let mut rebuilt = 0;
+        for (seed, n, gone) in [(1, 3_000, 1), (2, 3_000, 200), (3, 3_000, 1_000), (4, 3_000, 1_400), (5, 600, 599), (6, 600, 600)] {
+            let records = mixed_records(n, seed);
+            // Positions spread over the store, the last one included.
+            let drop: Vec<usize> = (0..n).rev().step_by(n / gone).take(gone).collect();
+            assert_eq!(drop.len(), gone, "premise");
+            let mut one_by_one = Learner::from_records(records.clone());
+            let cost: u64 = drop.iter().map(|&i| one_by_one.patch_out(i)).sum();
+            rebuilt += usize::from(cost > PATCH_BUDGET * n as u64);
+            let mut l = Learner::from_records(records);
+            let gen = l.gen();
+            l.remove_at(drop.into_iter().rev().collect());
+            assert_ne!(l.gen(), gen, "{gone} of {n}: caches must notice");
+            assert!(l.records() == one_by_one.records(), "{gone} of {n}: the same records in the same order");
+            assert!(buckets(&l) == buckets(&one_by_one), "{gone} of {n}: the same index");
+            assert!(buckets(&l) == buckets(&Learner::from_records(l.records().to_vec())), "{gone} of {n}: the index fits the records");
+        }
+        assert!((1..6).contains(&rebuilt), "premise: some go past the budget and some do not ({rebuilt})");
+    }
+
+    /// What decides between the two: the hundreds of records a full store loses in a day are patched out, as a rebuild would cost the first
+    /// Enter of the day many times as much; records in small buckets are not, when each moves one of a large bucket into its place.
+    #[test]
+    fn a_day_of_a_large_store_is_patched_and_records_that_move_a_large_bucket_are_not() {
+        let own_key = |i: usize| Record { context: GLOBAL.into(), reading: [i / 1_369, i / 37 % 37, i % 37].iter().map(|&k| char::from_u32(0x3105 + k as u32).unwrap().to_string()).collect(), word: format!("詞{i}"), weight: 1.0, day: 0 };
+        let mut l = Learner::from_records((0..CAPACITY).map(|i| Record { context: char::from_u32(0x4e00 + (i % 2_000) as u32).unwrap().into(), ..own_key(i % 30_000) }).collect());
+        assert!(!l.remove_at((0..850).map(|i| i * 50).collect()));
+        let shared = |i: usize| Record { context: "^>$".into(), reading: rd("ㄐㄧㄣ ㄊㄧㄢ"), ..own_key(i) };
+        let mut l = Learner::from_records((0..20_000).map(|i| if i < 5_000 { own_key(i) } else { shared(i) }).collect());
+        assert!(l.remove_at((0..5_000).collect()));
+    }
+
+    /// The cost of a prune does not grow with records gone times records in one bucket: a store away for months loses
+    /// most of its records at once, and all of these share the sentence start.
+    #[test]
+    fn pruning_a_large_store_that_shares_one_key_is_quick() {
+        for (n, day, left) in [(100_000, 0, 0), (100_000, 200, CAPACITY)] {
+            let records: Vec<Record> = (0..n)
+                .map(|i| Record { context: "^>$".into(), reading: rd("ㄐㄧㄣ ㄊㄧㄢ"), word: format!("詞{i}"), weight: 1.0, day })
+                .collect();
+            let mut l = Learner::from_records(records);
+            let t = std::time::Instant::now();
+            l.prune(200);
+            let took = t.elapsed();
+            assert_eq!(l.records().len(), left);
+            assert!(took.as_secs_f64() < 0.5, "{n} records, {left} left: {took:?}");
+        }
     }
 }
