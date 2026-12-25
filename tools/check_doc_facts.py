@@ -28,6 +28,7 @@ VERSION = r"v\d+\.\d+\.\d+"
 NUMBER = r"(v?\d+(?:\.\d+)*)"
 PLATFORM_FILES = {"README.md": 2, "README.en.md": 1, "site/index.html": 0, "site/install.html": 1, "site/try.html": 0}  # lines with all of Linux
 HISTORY = ("updates.html", "roadmap.html", "paper.html", "project-key.html")  # say what was true of older versions
+MEASURED = ("site/benchmark.html", "site/engine-data.js")  # name the version that was measured, which stays when a new one is out
 FAMILIES = {"ubuntu": "Ubuntu", "debian": "Debian", "fedora": "Fedora", "archlinux": "Arch"}
 MEMORY = "site/how.html"
 INDEX = "site/index.html"
@@ -100,7 +101,7 @@ class Facts:
         text = self.read(rel)
         found = list(re.finditer(NUMBER.join(map(re.escape, template.split("{}"))), text))
         if len(found) != times:
-            self.errors.append(f"{rel}: {template!r} is there {len(found)} times, expected {times}")
+            self.errors.append(f"{rel}: {template!r} is there {len(found)} times, expected {times} (the sentences are listed in tools/check_doc_facts.py)")
         for m in found:
             self.covered.setdefault(rel, []).append(m.span())
             self.values.setdefault(rel, []).extend(m.span(i + 1) for i in range(len(want)))
@@ -146,7 +147,10 @@ class Facts:
             text = self.read(rel)
             for m in self.uncovered(rel, rf"(?<![\w.#])v?{re.escape(self.version[1:])}(?!\w|\.\d)"):
                 before, after = text[max(0, m.start() - 80) : m.start()], text[m.end() : m.end() + 12]
-                history = re.match(r"\s*(?:起|→|開始|以後|已|新增|修正)", after) or re.search(r"(?:→|[在從自於]|\b(?:from|since|in|until))\s*$", before, re.I)
+                history = re.match(r"\s*(?:起|→|開始|以[前後]|之[前後]|已|新增|加入|修正)", after) or re.search(
+                    r"(?:→|[在從自於]|\b(?:from|since|in|until|before|after|as of)|/releases/tag/)\s*$", before, re.I
+                )
+                history = history or rel in MEASURED or re.search(r"(?:錄製|錄影|recorded)[^。；|<\n]{0,40}$", before, re.I)
                 if re.search(r"(?:最新|目前|現在|安裝|下載|latest|current)[^。；，]{0,12}$", before, re.I) and not re.match(r"\s*(?:起|→)", after):
                     history = None
                 if not history and not re.search(r'<th class="num">$|<a class="recent-ver"[^>]*>$', before):
@@ -154,7 +158,7 @@ class Facts:
                         rel,
                         m.start(),
                         f"{m[0]} is written here, and nothing keeps it current: list the place in tools/check_doc_facts.py, "
-                        f"or write it as history ({self.version} 起)",
+                        f"or write it as history ({f'since {self.version}' if rel == 'README.en.md' else f'{self.version} 起'})",
                     )
 
     # ---- Memory ----
@@ -332,7 +336,7 @@ class Facts:
             text = self.read(rel)
             for m in self.uncovered(rel, r"(?<![\w.])\d+(?:\.\d+)?[`*]*(?:</\w+>)?\s?(?:MiB|MB)\b"):
                 line, after = text[text.rfind("\n", 0, m.start()) + 1 : m.start()], text[m.end() : m.end() + 12]
-                size = re.search(r"(?:安裝檔|下載|檔案|download|installer)[^。；|<]{0,16}$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
+                size = re.search(r"(?:安裝檔|紀錄檔|下載|檔案|download|installer|log file)[^。；|<]{0,16}$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
                 if "recent-summary" in line or (size and not re.search(r"記憶體|打字|RSS|memory", line[-16:] + after)):
                     continue  # what an older version changed; the size of a file
                 self.error(rel, m.start(), f"{m[0]!r} is written here, and nothing compares it with {MEMORY}: list the place in tools/check_doc_facts.py")
@@ -395,7 +399,8 @@ class Facts:
                     want = distros.get(m[1], [])
                     if listed == want:
                         complete.add(m[1])
-                    elif len(listed) > 1 or listed[0] not in want:  # a single one may be about that version only
+                    # A single one may be about that version only, but not in the heading of the instructions.
+                    elif len(listed) > 1 or listed[0] not in want or re.match(r"（(?:官方|DNF|APT)", line[m.end() :]):
                         self.errors.append(f"{where}: {m[0]}, but packages are built for {m[1]} {'／'.join(want) or '(none)'}")
                 whole += complete == set(numbered) and not left_out
                 # What is needed, not a remark about some version: it says so, or goes on with Apple silicon or Windows 11.
@@ -445,8 +450,11 @@ class Facts:
 
     def check(self) -> list[str]:
         self.check_version()
-        self.check_app_memory()
-        self.check_breakdown()
+        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown")):
+            try:
+                tables()
+            except (ValueError, IndexError) as exc:
+                self.errors.append(f"{MEMORY}: {what} has other columns or cells than tools/check_doc_facts.py reads ({exc})")
         if self.version:
             self.check_unlisted_versions()
         self.check_wasm()

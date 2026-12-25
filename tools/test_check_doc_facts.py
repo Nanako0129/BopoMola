@@ -139,6 +139,15 @@ class DocFactsTests(unittest.TestCase):
             ("site/faq.html", f"<p>安裝善解 {version} 之後就能試打</p>", True),
             (README, "下載後打字中約 `123 MiB` 記憶體", True),
             ("site/wasm/shanjie-wasm-adapter.js", "// 約 123 MiB", True),
+            ("site/benchmark.html", f"<th>善解 {version}</th><title>善解 {version}（無語意校正）：1／2</title>", False),
+            ("site/benchmark.html", f"<p>目前最新版是 {version}</p>", True),
+            (README, f"無剪輯錄影（錄製版本：善解 {version}），", False),
+            (ENGLISH, f"Each clip was recorded unedited (BopoMola {version}) here.", False),
+            (ENGLISH, f"Before {version} it was off. As of {version} it is on.", False),
+            (ENGLISH, f"The latest version is {version}.", True),
+            (README, f"{version} 加入這個設定；{version} 之前沒有。[說明](https://github.com/x/y/releases/tag/{version})", False),
+            ("site/privacy.html", "<p>紀錄檔最多 5 MB。</p>", False),
+            ("site/privacy.html", "<p>紀錄檔很小，記憶體約 5 MB。</p>", True),
         ):
             with self.subTest(f"{rel}: {line}"):
                 errors = self.check({rel: self.texts[rel] + line + "\n"})
@@ -204,6 +213,15 @@ class DocFactsTests(unittest.TestCase):
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
 
+    def test_tables_of_another_shape(self) -> None:
+        how = self.texts[HOW]
+        start = how.index("，Windows）</h3>")
+        row = how.index("</tr>", how.index("<tbody>", start))
+        breakdown = how.index("<tbody>", how.index('<h3 id="memory">'))
+        cell = re.compile(r"<td[^>]*>(\d+\.\d)</td>").search(how, breakdown)
+        for text in (how[:row] + "<td>1.0</td>" + how[row:], how[: cell.start(1)] + "約 " + how[cell.start(1) :]):
+            self.refused(self.check({HOW: text}), "has other columns or cells than tools/check_doc_facts.py reads")
+
     def test_platforms_measured_on_different_versions(self) -> None:
         heading = re.search(r"<h3>記憶體（(v[\d.]+)，[\d-]+，Windows）</h3>.*?</table>", self.texts[HOW], re.S)
         errors = self.check({HOW: self.texts[HOW].replace(heading[0], heading[0].replace(heading[1], "v99.8.7"))})
@@ -256,6 +274,10 @@ class DocFactsTests(unittest.TestCase):
                     self.assertNotEqual(self.check({rel: self.texts[rel][:start] + short + self.texts[rel][start + len(full) :]}), [])
                     none = re.sub(r" [\d.／]+", "", full)
                     self.assertNotEqual(self.check({rel: self.texts[rel][:start] + none + self.texts[rel][start + len(full) :]}), [])
+        for line, wrong in (("<h3>Fedora 99（官方 DNF 套件庫）</h3>", True), ("<a>Fedora 99（DNF）</a>", True), ("<p>Fedora 99 的使用者</p>", False)):
+            versions = [v for v in re.findall(r"Fedora ([\d／]+)", full)[0].split("／")]
+            errors = self.check({"site/try.html": self.texts["site/try.html"] + line.replace("99", versions[0])})
+            self.assertEqual(bool(errors), wrong and len(versions) > 1, (line, errors))
         for line in ("<p>Fedora 98／99</p>", "<p>Ubuntu 99.04</p>"):
             self.refused(self.check({"site/try.html": self.texts["site/try.html"] + line}), "but packages are built for")
         for line in ("<p>Ubuntu／Debian、Fedora</p>", "<p>Ubuntu / Debian / Fedora</p>"):
