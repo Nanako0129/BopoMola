@@ -639,10 +639,14 @@ fn client_pid(p: &Pipe) -> Option<u32> {
     unsafe { GetNamedPipeClientProcessId(p.handle(), &mut pid) }.ok().and_then(|()| (pid != 0).then_some(pid))
 }
 
-/// Whether `pid` runs with less than the rights of a desktop app (AppContainer, restricted, below Medium integrity). Yes when its token cannot be
-/// read: a process can keep others from reading its own. This decides only whose connections count together; the checks that grant anything use the
-/// token of the connection itself (`check_client`).
-fn is_sandboxed(pid: Option<u32>) -> bool {
+/// Whether a token has less than the rights of a desktop app: AppContainer, restricted, or below Medium integrity.
+pub(crate) fn below_desktop(f: &Facts) -> bool {
+    f.app_container.is_some() || f.restricted || f.integrity < token::MEDIUM_RID
+}
+
+/// Whether `pid` runs `below_desktop`. Yes when its token cannot be read: a process can keep others from reading its own. This decides only whose
+/// connections count together; the checks that grant anything use the token of the connection itself (`check_client`).
+pub(crate) fn is_sandboxed(pid: Option<u32>) -> bool {
     let facts = pid.and_then(|pid| {
         let mut t = HANDLE::default();
         // SAFETY: query-only handles, closed here.
@@ -658,7 +662,7 @@ fn is_sandboxed(pid: Option<u32>) -> bool {
             f
         }
     });
-    !facts.is_some_and(|f| f.app_container.is_none() && !f.restricted && f.integrity >= token::MEDIUM_RID)
+    !facts.is_some_and(|f| !below_desktop(&f))
 }
 
 fn accept(p: &Pipe) -> bool {

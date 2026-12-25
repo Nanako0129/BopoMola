@@ -149,6 +149,30 @@ fn a_rate_limited_client_gets_a_usable_connection_next() {
     check(o.preedit == w("ㄋ"), "the next connection types");
 }
 
+/// Which processes share the places of the sandboxed ones.
+#[test]
+fn a_process_below_a_desktop_app_or_unreadable_counts_as_sandboxed() {
+    let own = token::process_facts().need("own token");
+    let desktop = || token::Facts {
+        user: own.user.clone(),
+        session: own.session,
+        integrity: token::MEDIUM_RID,
+        app_container: None,
+        restricted: false,
+        elevated: false,
+    };
+    check(!server::below_desktop(&desktop()), "a desktop app");
+    check(!server::below_desktop(&token::Facts { integrity: 0x3000, elevated: true, ..desktop() }), "an elevated one");
+    check(server::below_desktop(&token::Facts { integrity: 0x1000, ..desktop() }), "Low integrity");
+    check(server::below_desktop(&token::Facts { restricted: true, ..desktop() }), "a restricted token");
+    check(server::below_desktop(&token::Facts { app_container: Some(vec![1]), ..desktop() }), "an AppContainer");
+
+    check(server::is_sandboxed(Some(std::process::id())) == server::below_desktop(&own), "the token read is that of the process");
+    check(server::is_sandboxed(None), "no PID");
+    // PIDs are multiples of four: there is no such process.
+    check(server::is_sandboxed(Some(u32::MAX)), "a process that cannot be opened");
+}
+
 /// Connections that never say `Hello` hold an instance for a second each: one process must not hold all of them.
 #[test]
 fn silent_connections_of_one_process_leave_instances_free() {
@@ -159,9 +183,9 @@ fn silent_connections_of_one_process_leave_instances_free() {
     let before = server::live();
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let mut held = Vec::new();
-    let until = Instant::now() + Duration::from_millis(600);
-    let (mut opened, mut most) = (0u32, 0u32);
-    while Instant::now() < until {
+    let (start, mut opened, mut most) = (Instant::now(), 0u32, 0u32);
+    // Longer than a second only where the machine is busy.
+    while start.elapsed() < Duration::from_millis(600) || (opened <= 32 && start.elapsed() < Duration::from_secs(20)) {
         // SAFETY: NUL-terminated name; the handles are closed with the process of the test.
         if let Ok(h) = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) } {
             held.push(Pipe::new(h).need("event"));
