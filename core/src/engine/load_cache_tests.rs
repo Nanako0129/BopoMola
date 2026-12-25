@@ -125,6 +125,14 @@ fn switch(e: &mut Engine, to: Layout) {
     }
 }
 
+/// The mappings a build reads through are gone when it is done: nothing of the lexicon file is mapped (read from `/proc`, so on Linux only).
+fn assert_no_view(what: &str) {
+    if cfg!(target_os = "linux") {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        assert!(!maps.contains(LEXICON_BIN_FILE), "{what}: the lexicon file is still mapped");
+    }
+}
+
 /// Double Pinyin and Hanyu Pinyin look keys up in a table made from every reading of the lexicon. Neither a load in such a layout nor a switch to it
 /// reads them through the cache, so a switch leaves the blocks that typing has put there.
 #[test]
@@ -133,13 +141,13 @@ fn the_layout_tables_leave_the_block_cache_alone() {
         return;
     }
     let Some((dir, lex, models)) = files() else { return };
-    let pinyins = [("Double Pinyin", Layout::Flypy), ("Hanyu Pinyin", Layout::Pinyin)];
-    for (what, layout) in pinyins {
+    for (what, layout, tables) in [("Eten", Layout::Eten, 0), ("Double Pinyin", Layout::Flypy, 1), ("Hanyu Pinyin", Layout::Pinyin, 1)] {
         block_cache::purge_all();
         let start = Mark::now();
         let e = load_in(&lex, &models, DEFAULT_PACKS, layout);
         assert_eq!(e.lexicon_source(), "mmap", "premise: the built lexicon is read");
-        assert_eq!(e.lex.table_builds.load(std::sync::atomic::Ordering::Relaxed), 1, "premise: {what}: the load builds the table");
+        assert_eq!(e.lex.table_builds.load(std::sync::atomic::Ordering::Relaxed), tables, "premise: {what}: whether the load builds a table");
+        assert_no_view(&format!("a load, {what}"));
         let (misses, slots, _) = start.since();
         eprintln!("load, {what}: {misses} misses, {slots} slots");
         assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "a load, {what}: {misses} misses, {slots} slots");
@@ -164,6 +172,7 @@ fn the_layout_tables_leave_the_block_cache_alone() {
             eprintln!("{what}: {misses} misses, {slots} slots, {gone} blocks gone");
             assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "{what}: {misses} misses, {slots} slots");
             assert_eq!(gone, 0, "{what}: the blocks of the keys typed before stay");
+            assert_no_view(&what);
         }
     }
     assert_eq!(typed.since().2, 0, "after all twelve switches too");
@@ -336,6 +345,10 @@ fn a_trim_keeps_the_word_tables_and_a_new_lexicon_or_model_builds_them() {
     trimmed.load_lm(&models.join("bigram.sjlm")).unwrap();
     assert_eq!(built(), (1, 1), "a new model");
     assert!(!Arc::ptr_eq(&old.0, trimmed.digit_cache.as_ref().unwrap()) && !Arc::ptr_eq(&old.1, trimmed.en_words.as_ref().unwrap()));
+    // The test hook that puts a model in by hand drops them: they are told apart by an address that the next model may get.
+    let (lm, capped) = trimmed.lm.as_ref().map(|s| (s.lm.clone(), s.capped.clone())).unwrap();
+    trimmed.set_lm(lm, capped);
+    assert!(trimmed.digit_cache.is_none() && trimmed.en_words.is_none(), "a model put in by hand");
     // `old` too: its tables hold the lexicon file open, and Windows does not remove a folder with an open file.
     drop((plain, trimmed, emptied, other, old));
     std::fs::remove_dir_all(dir).unwrap();
