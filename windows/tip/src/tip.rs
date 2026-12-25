@@ -10890,6 +10890,7 @@ mod tests {
             selection_range: RefCell<Option<ITfRange>>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            attr_prop: RefCell<Option<ITfProperty>>,
         }
 
         impl MockContext {
@@ -10909,6 +10910,7 @@ mod tests {
                     selection_range: RefCell::new(None),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    attr_prop: RefCell::new(None),
                 }
             }
 
@@ -11044,7 +11046,7 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetProperty(&self, _guidprop: *const GUID) -> Result<ITfProperty> {
-                Err(Error::from(E_NOTIMPL))
+                self.attr_prop.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
             }
             fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
                 // SAFETY: caller passes valid GUID pointer in test.
@@ -11840,6 +11842,92 @@ mod tests {
             fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
                 Ok(())
             }
+        }
+
+        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`).
+        #[implement(ITfProperty)]
+        struct LogProperty(Rc<RefCell<Vec<&'static str>>>);
+
+        impl windows::Win32::UI::TextServices::ITfReadOnlyProperty_Impl for LogProperty_Impl {
+            fn GetType(&self) -> Result<GUID> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumRanges(&self, _ec: u32, _ppenum: OutRef<'_, windows::Win32::UI::TextServices::IEnumTfRanges>, _target: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<VARIANT> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetContext(&self) -> Result<ITfContext> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfProperty_Impl for LogProperty_Impl {
+            fn FindRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _pprange: OutRef<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValueStore(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _store: Ref<'_, windows::Win32::UI::TextServices::ITfPropertyStore>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _value: *const VARIANT) -> Result<()> {
+                self.0.borrow_mut().push("attr");
+                Ok(())
+            }
+            fn Clear(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        #[implement(ITfComposition)]
+        struct LogComposition {
+            range: ITfRange,
+            log: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfComposition_Impl for LogComposition_Impl {
+            fn GetRange(&self) -> Result<ITfRange> {
+                Ok(self.range.clone())
+            }
+            fn ShiftStart(&self, _ecwrite: u32, _pnewstart: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ShiftEnd(&self, _ecwrite: u32, _pnewend: Ref<'_, ITfRange>) -> Result<()> {
+                self.log.borrow_mut().push("end");
+                // `apply` ignores the failure: the attributes are in the document.
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Issue #552: a highlight that moves alone is announced to the app, after its attributes are written. What the call does in the
+        /// system's TSF is `doc::tsf_tests`'s; this one also runs where there is no desktop.
+        #[test]
+        fn a_highlight_change_alone_is_announced_after_its_attributes() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let log = Rc::new(RefCell::new(Vec::new()));
+            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(log.clone()).into());
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let composition: ITfComposition = LogComposition { range, log: log.clone() }.into();
+            let svc = ComObject::new(TextService::new());
+            *svc.comp.borrow_mut() = Some(doc::Comp { composition, ctx: ctx.clone() });
+            let sink: ITfCompositionSink = svc.to_interface();
+            let atoms = doc::Atoms { composing: 1, active: 2 };
+            let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
+            let key = |out: &Out| {
+                log.borrow_mut().clear();
+                let applied = svc.apply_doc(1, &ctx, &sink, atoms, out, false, &mut LastCharKind::Unknown).expect("apply");
+                svc.record_last_preedit(out, applied);
+                log.borrow().clone()
+            };
+            svc.record_last_preedit(&span(0), true);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "`↓` in mid-composition");
+            assert_eq!(key(&span(1)), [""; 0], "nothing changed");
+            assert_eq!(key(&span(0)), ["attr", "attr", "end"], "Esc");
         }
 
         #[implement(ITfContextView)]
