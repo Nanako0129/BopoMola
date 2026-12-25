@@ -2068,10 +2068,11 @@ impl FlypyState {
     /// Whether any field holds something of a composition, also one `is_empty` does not look at.
     #[cfg(test)]
     fn holds_text(&self) -> bool {
-        let FlypyState { raw_buf, confirmed, decoded, promoted_mixed, trailing_raw, preedit_unconfirmed, cand_meta, rerank_readings, en_run, en_run_ascii: _ } = self;
+        let FlypyState { raw_buf, confirmed, decoded, promoted_mixed, trailing_raw, preedit_unconfirmed, cand_meta, rerank_readings, en_run, en_run_ascii: _, en_run_lower } = self;
         !(raw_buf.is_empty() && confirmed.is_empty() && decoded.is_empty() && trailing_raw.is_empty() && preedit_unconfirmed.is_empty())
             || !(cand_meta.is_empty() && rerank_readings.is_empty() && en_run.is_empty())
             || promoted_mixed.is_some()
+            || en_run_lower.is_some()
     }
     fn clear(&mut self) {
         self.raw_buf.clear();

@@ -338,6 +338,10 @@ fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)>
             chars(e, "0912345678e");
         }, |e| e.late.is_some() && e.syls.len() < 10),
         ("Double Pinyin", Layout::Flypy, |e| compose(e, 1), |e| e.flypy.holds_text() && e.decode_caches()[1] > 0),
+        ("Double Pinyin, an English run shown in lower case", Layout::Flypy, |e| {
+            e.set_english_lower_first(true).unwrap();
+            press(e, &[Key::ch('H', MOD_SHIFT), Key::ch('i', 0)]);
+        }, |e| e.flypy.en_run_lower.is_some()),
         ("Hanyu Pinyin", Layout::Pinyin, |e| compose(e, 2), |e| e.decode_caches()[2] > 0),
         ("Hanyu Pinyin that is no word", Layout::Pinyin, |e| chars(e, "xqzwkv"), |e| e.decode_caches()[2] > 0),
     ]
