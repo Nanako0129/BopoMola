@@ -205,7 +205,7 @@ unsafe fn emit(o: Output, out: *mut *mut ShanjieOutput) -> i32 {
     }
 }
 
-/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard). A panic inside the reset itself is swallowed.
+/// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard), except as §4.3 says. A panic inside the reset itself is swallowed.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle from `shanjie_engine_new`.
@@ -4572,7 +4572,8 @@ mod tests {
             }
             let path = |f: &str| CString::new(dir.join(f).to_str().unwrap()).unwrap();
             let (lm, learn) = (path("bigram.sjlm"), path("learn"));
-            if name == "clear" {
+            let taught = usize::from(name != "left");
+            if taught == 1 {
                 let (store, ..) = crate::learn_store::LearnStore::open(&dir.join("learn")).unwrap();
                 let reading = vec!["ㄒㄧㄣ".to_string(), "ㄖㄢˊ".to_string()];
                 store.save(&[crate::learn::Record { context: String::new(), reading, word: "欣然".into(), weight: 1.0, day: crate::learn::local_day() }]).unwrap();
@@ -4584,14 +4585,15 @@ mod tests {
             // SAFETY: test-only reads of a live handle.
             let left = || unsafe { &(*e).0 }.left_full_chars();
             let learned = || unsafe { &(*e).0 }.learner().records().len();
-            assert!(learned() == usize::from(name == "clear"), "premise: a record to be cleared");
+            assert!(learned() == taught, "premise: a record that `open` and `clear` drop");
             assert!(set_left(e, "前文 Joe") == 0 && left() == 3, "premise: a left text to be replaced");
             let mut typed = String::new();
             for k in pred_keys() {
                 typed = send(e, k).1;
             }
             assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
-            // What the calls do: `clear` drops the record and deletes the file, `open` makes the folder, `left` empties the left text.
+            // What the calls do: `clear` drops the record and deletes the file, `open` makes the folder anew and so has no record, `left` empties
+            // the left text.
             let (folder, file) = (dir.join("learn"), dir.join("learn/learning.tsv"));
             if name == "open" {
                 std::fs::remove_dir_all(&folder).unwrap();
@@ -4607,7 +4609,7 @@ mod tests {
             assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
             assert!(pred_pending(e) == 0, "{name}: the row is given up");
             assert!(folder.exists() != (name == "open") && file.exists() == (name == "clear"), "{name}: the first call did nothing");
-            assert!(left() == 3 && learned() == usize::from(name == "clear"), "{name}: nor to the left text or the records");
+            assert!(left() == 3 && learned() == taught, "{name}: nor to the left text or the records");
             assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
             assert!(folder.exists() && !file.exists(), "{name}: the second call did it");
             assert!(learned() == 0, "{name}: no record is left");
@@ -4624,7 +4626,10 @@ mod tests {
     #[test]
     fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
         let (ok, out, err) = run_child("child_failed_catch_up", false);
-        assert!(ok && out.contains("child-ok"), "child failed (its panics are silent; run it with SHANJIE_FFI_DEFAULT_HOOK=1): {out}{err}");
+        assert!(
+            ok && out.contains("child-ok"),
+            "child failed; to see its panic run `child_failed_catch_up` with --nocapture and both SHANJIE_FFI_CHILD=child_failed_catch_up and SHANJIE_FFI_DEFAULT_HOOK=1: {out}{err}"
+        );
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
 
