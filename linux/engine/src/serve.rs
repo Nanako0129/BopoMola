@@ -8,7 +8,7 @@
 use crate::engine::{self, Answer, LearnAuth, OwnerDll};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
-use bopomola_engine::{chat_apps, config, keys, socket};
+use bopomola_engine::{bell, chat_apps, config, keys, socket};
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, PollResult, ServerMsg};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -155,9 +155,10 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
         return;
     }
     let welcome_cfg = engine::client_config();
-    if !send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: welcome_cfg }) {
-        return;
-    }
+    let Some(welcome) = proto::encode_server(seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: welcome_cfg }) else { return };
+    let Ok(rung) = bell::send_with_bell(&mut s, &welcome) else { return };
+    // Before this connection's first key can start a job, until its thread ends.
+    let _bell = rung.map(|end| bell::BELLS.hang(conn, end));
     // The same uid is the whole authority (§2.1 item 7): learning may be read. Writing is the flag of the message itself: Key,
     // Pick and SetAscii each carry the client's gate sampled with that action (`allow_learning`), and `engine.rs` ANDs it with
     // the composition's own `ctx_allow_learning`, so it only narrows. Page never writes learning and carries no flag.

@@ -19,6 +19,8 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+#[cfg(test)]
+mod load_cache_tests;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
@@ -1573,6 +1575,12 @@ pub struct Output {
 struct EnWords {
     key: (usize, (u64, usize, usize)),
     words: DigitWords,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often this thread has built the digit row's tables (`digit_env`) and the English table's words (`en_cache`).
+    static WORD_TABLES_BUILT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// One word of the displayed best path.
@@ -4233,13 +4241,9 @@ impl Engine {
         self.zhuyin_caches = Vec::new();
         self.flypy_cache = TonelessDecodeCache::default();
         self.pinyin.trim_caches(self.layout != Layout::Pinyin);
-        // Drop rebuildable lazy caches.
+        // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
+        // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
         self.en_index = None;
-        self.digit_cache = None;
-        self.en_words = None;
-        if let Some(st) = &self.lm {
-            st.capped.core().clear_words_cache();
-        }
         if self.drun.is_none() {
             self.d_reuse = Default::default();
         }
@@ -7233,6 +7237,8 @@ impl Engine {
         if let Some(c) = self.en_words.clone().filter(|c| c.key == key) {
             return Some(c);
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let c = Arc::new(EnWords { key, words: st.capped.predict_index(&st.lm).digit_words_shared(&table.all_words()) });
         self.en_words = Some(c.clone());
         Some(c)
@@ -15242,6 +15248,25 @@ mod map_reads_tests {
         assert_ne!(tl.pred_epoch(), planned, "and its row jobs still out do not score");
     }
 
+    /// Contract sent-start-memo §3.1: loading a model builds the sentence start's totals, so no key does: in an engine built from the files, with and
+    /// without packs, and in one built from another engine's parts.
+    #[test]
+    fn loading_builds_the_sentence_start_totals() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let built = |e: &Engine| e.lm.as_ref().unwrap().capped.has_start_totals();
+        let packs = root.join("data/packs");
+        let load = |packs: Option<(&Path, u32)>| {
+            let mut e = Engine::new_with_packs(&root.join("data/lexicon"), Layout::Standard, packs).unwrap();
+            e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+            e
+        };
+        let e = load(None);
+        assert!(built(&e), "load_lm");
+        assert!(built(&load(Some((&packs, 29)))), "load_lm with the default packs");
+        let shared = e.share().unwrap();
+        assert!(built(&Engine::new_shared(&shared, Layout::Standard, Some((&packs, 29))).unwrap()), "new_shared");
+    }
+
     #[test]
     fn words_cache_fifo_limit_and_trim_memory_releases_arc_safely() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -15274,36 +15299,41 @@ mod map_reads_tests {
         assert_eq!(keys.len(), crate::predict::MAX_DIGIT_WORDS_CACHE);
         assert_eq!(keys, [(3, 3, 3), (4, 4, 4), (5, 5, 5), (6, 6, 6)]);
 
-        // 3) `trim_memory()` drops `digit_cache` + `en_words` + `IndexCore.words` so `Weak::strong_count() == 0`.
+        // 3) `trim_memory()` keeps `digit_cache`, `en_words` and `IndexCore.words`; a new model drops all three, so `Weak::strong_count() == 0`.
         drop(base_words);
+        e1.set_english_next(Some(Arc::new(EnglishTable::parse("E\tapp\t1\nW\tapp\t一\t1\n").unwrap())));
         e1.digit_cache = None;
         let _ = e1.digit_env();
         let weak_words = Arc::downgrade(&e1.digit_cache.as_ref().unwrap().words.core_arc());
         assert!(weak_words.strong_count() >= 1);
+        let (digits, english, keys) = (e1.digit_cache.clone().unwrap(), e1.en_words.clone().unwrap(), idx_core.words_cache_keys());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
-        assert!(e1.en_words.is_none());
-        assert!(idx_core.words_cache_keys().is_empty());
-        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop on trim_memory");
+        assert!(e1.digit_cache.as_ref().is_some_and(|c| Arc::ptr_eq(c, &digits)));
+        assert!(e1.en_words.as_ref().is_some_and(|c| Arc::ptr_eq(c, &english)));
+        assert_eq!(idx_core.words_cache_keys(), keys);
+        drop((digits, english, idx_core));
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
+        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop with the model it was built for");
 
-        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` keeps it valid without panicking.
-        let _ = e1.digit_env();
+        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` and across a new model keeps it valid without panicking.
         let held = e1.digit_cache.clone().unwrap();
         let weak_held = Arc::downgrade(&held.words.core_arc());
         e1.trim_memory();
+        assert!(held.words.wix("一").is_some());
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
         assert_eq!(weak_held.strong_count(), 1);
         assert!(held.words.wix("一").is_some());
         drop(held);
         assert_eq!(weak_held.strong_count(), 0);
 
-        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`.
+        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`, and so does engine 1's.
         let shared = e1.share().unwrap();
         let mut e2 = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
         let _ = e1.digit_env();
         let _ = e2.digit_env();
         let weak_e2 = Arc::downgrade(&e2.digit_cache.as_ref().unwrap().words.core_arc());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
+        assert!(e1.digit_cache.is_some());
         assert!(e2.digit_cache.is_some());
         assert!(weak_e2.strong_count() >= 1);
         assert!(e2.digit_cache.as_ref().unwrap().words.wix("一").is_some());

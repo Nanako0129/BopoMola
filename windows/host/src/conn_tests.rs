@@ -1,6 +1,6 @@
 //! One connection of the host (`conn::run`), of every protocol version, with a client at the other end of a pair of channels instead of the pipe.
 //! WIN-PROTO-COMPAT §5 (S1, S2, S4, S5, S6) and §6.1. Runs on every platform; the token of the client is what the test says it is.
-use crate::conn::{self, Client, Port, Who};
+use crate::conn::{self, Client, Door, Port, Who};
 use crate::core_watch::{self, Call};
 use crate::engine::{self, probe, Owner};
 use crate::freed::{self, Watch};
@@ -415,6 +415,43 @@ pub fn settle() {
 
 pub fn plain() -> Settings {
     Settings { rerank: false, prediction: false, ..Settings::default() }
+}
+
+#[test]
+fn the_door_counts_connections_before_they_say_anything() {
+    let door = Door::new();
+    let desktop = |pid: u32| door.enter(Some(pid), || false);
+    let boxed = |pid: u32| door.enter(Some(pid), || true);
+
+    // One process, whatever its connections do, and no other is affected.
+    let mut one: Vec<_> = (0..8).map(|_| desktop(1).expect("below the limit of a process")).collect();
+    assert!(desktop(1).is_none(), "the ninth connection of one process");
+    let two = desktop(2).expect("another process");
+    one.pop();
+    one.push(desktop(1).expect("a closed connection gives its place back"));
+    assert!(desktop(1).is_none());
+    drop((one, two));
+
+    // Many sandboxed processes together leave 16 of the 64 instances alone.
+    let many: Vec<_> = (100..200).flat_map(|pid| (0..8).map_while(|_| boxed(pid)).collect::<Vec<_>>()).collect();
+    assert_eq!(many.len(), 48);
+    assert!(boxed(300).is_none());
+    let apps: Vec<_> = (400..416).map(|pid| desktop(pid).expect("a desktop app gets in")).collect();
+    drop(many);
+    assert!(boxed(300).is_some(), "the places are given back");
+    drop(apps);
+
+    // Processes that could not be told apart count as one.
+    let unknown: Vec<_> = (0..20).map_while(|_| door.enter(None, || true)).collect();
+    assert_eq!(unknown.len(), 8);
+    drop(unknown);
+
+    // The system is not asked about a process that is over its limit anyway.
+    let full: Vec<_> = (0..8).map(|_| desktop(1).unwrap()).collect();
+    assert!(door.enter(Some(1), || panic!("asked")).is_none());
+    drop(full);
+    let again: Vec<_> = (100..200).filter_map(|pid| boxed(pid)).collect();
+    assert_eq!(again.len(), 48, "nothing is left counted");
 }
 
 /// The rate limit of the menu's writes, over.
