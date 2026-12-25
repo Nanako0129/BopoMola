@@ -63,21 +63,29 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # What is compared. A PR: GitHub's merge of it (GITHUB_SHA) against that merge's first parent, the main it was merged into; what differs is
+          # the PR's own. The event's base.sha can be an older main: against that, everything merged to main in between counted as the PR's
+          # (2026-12-26, a PR of two files under linux/ had every surface switched on). Only if GITHUB_SHA is not that merge, the merge base with base.sha (three
+          # dots). A push compares the two trees directly (two dots), so commits a force push dropped from main still count.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$PR_HEAD" && "$(git rev-parse -q --verify "$GITHUB_SHA^2" || true)" == "$PR_HEAD" ]]; then
+            BASE=$(git rev-parse "$GITHUB_SHA^1")
+            range="$BASE..$GITHUB_SHA"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$BASE...$GITHUB_SHA"
+          else
+            range="$BASE..$GITHUB_SHA"
+          fi
           # A new branch (all-zero before) or a base outside the history (force
           # push) cannot be diffed, so everything runs.
           if [[ "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             run=true core=true mac_app=true win=true win_msi=true linux=true linux_fcitx5_old=true python=true
           else
-            # A PR compares against the merge base (three dots); a push compares
-            # the two trees directly (two dots), so commits a force push dropped
-            # from main still count. --no-renames: rename detection would fetch
-            # file contents; listing both the old and the new path is also the
-            # conservative answer.
-            range="$BASE..$GITHUB_SHA"
-            [[ "$GITHUB_EVENT_NAME" == pull_request ]] && range="$BASE...$GITHUB_SHA"
+            echo "compared: $range"
+            # --no-renames: rename detection would fetch file contents; listing both the old and the new path is also the conservative answer.
             out=$(git diff --no-renames --name-only "$range" | scripts/ci-changes.sh)
             run=$(sed -n 's/^run=//p' <<< "$out")
             core=$(sed -n 's/^core=//p' <<< "$out")
@@ -1979,7 +1987,8 @@ jobs:
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
 
-      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners.
+      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners, and what the
+      # `changes` job compares (§1.2).
       - name: CI workflow trusted runner routing checks (Python)
         run: python3 -m unittest tools/test_ci_workflow.py
 
