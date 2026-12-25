@@ -151,16 +151,19 @@
   8. 執行 `pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1`（對 `scripts/windows/sign-windows.ps1`、`scripts/windows/test-sign-windows.ps1` 與 `.github/workflows/release.yml` 全部 `pwsh` 步驟做 PowerShell 7 AST 語法檢查，並跑正反行為測試：換行／NUL 拒收、遮罩、TSA URL 白名單、junction-safe 快取清理、JDK `@argfile` 與假 `signtool` 輸出解析）。
 - 比對在另一個 job `rowstats`（ubuntu-24.04，逾時 5 分，不 checkout）：`needs: [changes, debug, windows]`，下載兩邊的 artifact，逐檔 `cmp`，兩邊都必須剛好 6 份。拆成自己的 job，是為了讓 `windows` 不必等 `debug` 跑完才開始（以前最長的一條是 `debug` 加 `windows`）。於 `core=true && win=true` 時跑（兩邊才都上傳 rowstats，§1.2）；`debug` 與 `windows` 都成功時它一定會跑；其中一個失敗時它被略過，但整個 run 照樣是 failure。
 - `core/tests/*.rs` 在另一組 job `windows-tests (1)`、`windows-tests (2)`（windows-2025，各逾時 45 分（12-02 第 2 片跑完的 13 次介於 14.6–25.1 分，半數超過 22 分，同一天兩次 main push 跑滿 25 分被取消；第 2 片最久的是 `pack_layer.rs`（約 5 分）與 `engine_mixed.rs`（約 3–4 分），整片測試合計約 22 分、另加編譯約 2 分，是整片接近上限，不是哪一支卡住），`needs: changes`，於 `core=true && win=true` 時跑（§1.2），所有步驟用 Git Bash）用 release 跑，與 `windows` 並行：下載並核對模型，`cargo test -p core --release --locked` 帶 `scripts/ci-shard.sh windows <片名>` 印出的 `--test` 清單（§3.1 的「分片」）；每一片都略過七個逐鍵 p95 斷言的測試（4 vCPU 的 runner 量不準；它們的選字斷言在 Linux 與 macOS 的 job 照跑）。Windows 沒有 Accelerate，小模型的重排走可攜路徑；`core/tests/engine_cap.rs` 每個測試打 70–128 個音節、每一鍵都重排，是 Windows 核心測試裡最久的一個檔，runner 的快慢差也主要出在它。它沒有逐鍵 p95 的測試。
-- **行程記憶體的上限**（第 2 片的 `core/tests/mmap_rss.rs`）：另開一個乾淨的子行程依序載入出貨的各個檔並重排一次，用 `GetProcessMemoryInfo` 讀私人提交（`PrivateUsage`）與工作集，兩行數字一律印在 log 裡（`e2e_private_usage_mib`、`e2e_working_set_mib`），測試通過時也有。斷言只看私人提交在各階段的增加量：整塊提交但還沒碰過的記憶體只有它看得到。
+- **行程記憶體的上限**（第 2 片的 `core/tests/mmap_rss.rs`）：另開一個乾淨的子行程依序載入出貨的各個檔、打一句、重排一次，用 `GetProcessMemoryInfo` 讀私人提交（`PrivateUsage`）與工作集，兩行數字一律印在 log 裡（`e2e_private_usage_mib`、`e2e_working_set_mib`），測試通過時也有。斷言只看私人提交在各階段的增加量：整塊提交但還沒碰過的記憶體只有它看得到。
 
   | 階段 | 上限（MiB） | 實測最大 | 要抓的退步 |
   |---|---|---|---|
+  | `Engine::new` | 10 | 見下 | `lexicon-core.sjlx`（28.1）整份進 heap；載入時填滿區塊快取 |
   | `load_lm` | 15 | 11.7 | `bigram.sjlm`（84.4）整份進 heap |
   | `load_tinylm` | 2.5 | 0.2 | `tinylm.sjtl`（29.5）整份進 heap |
   | 延後載入的 `trigram.sjt3` | 3 | 0.5 | 整份（49.4）進 heap |
-  | 第一次重排 | 8 | 5.7 | 工作記憶體一次整塊提交（至少 40.7） |
+  | 打第一句 | 12 | 見下 | `lexicon-core.sjlx`（28.1）這種大檔整份進 heap |
+  | 第一次重排 | 8 | 5.7，含打第一句 | 工作記憶體一次整塊提交（至少 40.7） |
+  | 從頭到第一次重排的總和 | 32.5 | 見下 | 一個階段省下的被另一個階段用掉 |
 
-  上限＝兩台機器（一般桌上型電腦與 CI runner）各 10 次的最大值，加上 2 MiB 或四分之一（取大者），進位到 0.5，而且要小於要抓的退步的一半。`colloquial.sjlm`（4.5）與 `trim_memory()` 沒有上限：前者的上限會超過檔案大小的一半；後者同時放掉約 9 MiB 別的東西，重排的工作記憶體沒還時看不出來。
+  上限＝兩台機器（一般桌上型電腦與 CI runner）各 10 次的最大值，加上 2 MiB 或四分之一（取大者），進位到 0.5，而且要小於要抓的退步的一半。三個例外：那 20 次量的時候，區塊快取（8）大部分在 `Engine::new` 就提交了，現在載入不經快取，改由打第一句時提交；所以 `Engine::new` 的上限照扣掉那部分的值算，「打第一句」的上限是快取的 8 加 4；總和是最大值加 2，一個階段變多不能靠另一個階段變少遮住。`colloquial.sjlm`（4.5）與 `trim_memory()` 沒有自己的上限（前者算在總和裡；總和若降到 28 以下，整份常談進 heap 也超不過 32.5，那時上限要跟著降）：前者的上限會超過檔案大小的一半；後者同時放掉約 9 MiB 別的東西，重排的工作記憶體沒還時看不出來。
 - Windows 版本身的規格見 `docs/spec/windows-tip.md`。
 
 ### 3.4 `python`（Linux）
