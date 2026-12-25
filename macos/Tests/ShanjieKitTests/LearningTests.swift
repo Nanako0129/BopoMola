@@ -460,6 +460,54 @@ final class LearningTests: XCTestCase {
         XCTAssertEqual(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
+    // MARK: the words the user added (docs/spec/user-words.md §5)
+
+    /// What the keys of a word only the user has give.
+    private func typedUserWord(_ c: Controller, _ keys: String = "m,4vup ") -> String? {
+        c.session.activate()
+        c.type(keys)
+        let shown = c.client.marked
+        c.press(Keys.esc)
+        return shown
+    }
+
+    /// Both files are opened, on the first engine and on the next. A clear of what was learned leaves the words.
+    func testUserWordsAreOpenedBesideLearning() throws {
+        let dir = TestLearning.directory()
+        let file = dir.appendingPathComponent("userwords.tsv")
+        try Data("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n".utf8).write(to: file)
+        let c = Controller(makeShell(learning: dir))
+        XCTAssertEqual(typedUserWord(c), "閱心")
+        c.session.selectLayout(.eten)    // another engine
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+        c.session.perform(.clear)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+    }
+
+    /// Learning that cannot be opened (a broken file that cannot be set aside) does not keep the words from being used.
+    func testUserWordsAreUsedWithoutLearning() throws {
+        let dir = TestLearning.directory()
+        try Data("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n".utf8).write(to: dir.appendingPathComponent("userwords.tsv"))
+        try Data("broken\n".utf8).write(to: dir.appendingPathComponent("learning.tsv"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("learning.tsv.corrupt"), withIntermediateDirectories: false)
+        let c = Controller(makeShell(learning: dir))
+        XCTAssertTrue(c.session.menu.contains(MenuEntry(title: "選字記憶無法存檔")), "premise")
+        XCTAssertEqual(typedUserWord(c), "閱心")
+    }
+
+    /// And the other way round.
+    func testLearningIsUsedWithoutUserWords() throws {
+        let dir = TestLearning.directory()
+        try Data("#shanjie-userwords v99\n".utf8).write(to: dir.appendingPathComponent("userwords.tsv"))
+        let c = Controller(makeShell(learning: dir))
+        XCTAssertFalse(c.session.menu.contains(MenuEntry(title: "選字記憶無法存檔")))
+        c.session.activate()
+        try repick(c)
+        c.press(Keys.enter)
+        XCTAssertFalse(TestLearning.records(in: dir).isEmpty)
+    }
+
     /// Code 3 from the core (a file that cannot be deleted) opens the failure window.
     func testCoreClearFailureIsShown() throws {
         let dir = TestLearning.directory()
