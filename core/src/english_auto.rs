@@ -30,6 +30,9 @@ pub const KAPPA_REV: f64 = 2.0;
 pub const REV_DIGIT_MIN: u64 = 3_000;
 /// docs/spec/english-mixed.md §18: the shortest record that is shown as English while it is typed.
 pub const LIVE_MIN: usize = 3;
+/// §18: this many replaced keys are plainly English whatever the table knows (`claudecode`): a syllable has at most three keys, and who mends one
+/// even twice replaces two.
+pub const LIVE_REPLACED: u32 = 3;
 /// beta of P(E | C).
 const BETA: f64 = 1.0;
 /// An English string is at most this long, and a word the table lacks needs at least `UNSEEN_MIN` letters to be scored by its letters.

@@ -57,6 +57,22 @@ fn a_word_turns_to_english_while_it_is_typed_and_stays() {
     }
 }
 
+/// Words the table does not have, and a key too many in one it has: three replaced keys are enough, so the Zhuyin does not come back.
+#[test]
+fn a_word_the_table_lacks_stays_english() {
+    for scheme in 0..2 {
+        let mut e = app(scheme);
+        for word in ["claudecode", "tokenbar", "bopomola", "githubb", "shanjie", "xqzkwv"] {
+            e.reset(ResetMode::Discard);
+            let s = shown(&mut e, word);
+            let from = s.iter().position(|p| p.is_ascii()).unwrap_or(s.len());
+            assert!(from <= 5 && s[from..].iter().all(|p| p.is_ascii()), "scheme {scheme} {word}: {s:?}");
+            let o = run(&mut e, "Enter");
+            assert!(o.commit == word && o.preedit.is_empty(), "scheme {scheme} {word}: {:?}", o.commit);
+        }
+    }
+}
+
 /// What is shown as English is what every closing key sends or keeps, under the three key schemes.
 #[test]
 fn every_closing_key_makes_the_english_that_is_shown() {
@@ -135,16 +151,18 @@ fn digits_in_front_of_the_word_stay() {
 fn a_held_tone_key_goes_out_with_the_word() {
     let mut e = app(1);
     e.set_english_key_order(false).unwrap();
-    for end in ["Enter", "ShiftEnter", "_", "!", "commit", "finished"] {
+    for end in ["Enter", "ShiftEnter", "_", "!", "commit", "finished", "ascii"] {
         e.reset(ResetMode::Discard);
         assert_eq!(shown(&mut e, "grace6").pop().unwrap(), "grace6", "premise");
         let o = match end {
             "commit" => e.reset(ResetMode::Commit),
             "finished" => e.reset(ResetMode::CommitFinished),
+            "ascii" => e.set_ascii(true).unwrap(),
             end => run(&mut e, end),
         };
         let all = format!("{}{}", o.commit, o.preedit);
         assert!(all.starts_with("grace6"), "{end}: {all:?}");
+        e.set_ascii(false).unwrap();
     }
 }
 
@@ -188,29 +206,38 @@ fn the_zhuyin_is_one_key_away() {
     }
 }
 
-/// The time of the key that makes the comparison (run by hand: `--ignored --nocapture`).
+/// The time of a key while a word is typed, with the prediction row and without it (run by hand, alone: `--ignored --nocapture`).
 #[test]
 #[ignore]
 fn time_of_a_key() {
     let mut e = app(1);
-    let (mut on, mut off) = (Vec::new(), Vec::new());
-    for auto in [true, false] {
-        e.set_english_auto(auto).unwrap();
-        for _ in 0..20 {
-            for word in ["stop", "github", "hello", "facebook", "windows", "test", "google", "meeting", "speech", "wifi"] {
-                e.reset(ResetMode::Discard);
-                e.set_left_context("我的");
-                for c in word.chars() {
-                    let t = std::time::Instant::now();
-                    e.key(Key::ch(c, 0)).unwrap();
-                    if auto { &mut on } else { &mut off }.push(t.elapsed());
+    for row in [true, false] {
+        e.set_prediction(row).unwrap();
+        for auto in [true, false] {
+            e.set_english_auto(auto).unwrap();
+            let mut v = Vec::new();
+            let mut third = Vec::new();
+            for _ in 0..20 {
+                for left in ["我的", "用", ""] {
+                    for word in ["stop", "github", "hello", "facebook", "windows", "test", "google", "meeting", "speech", "wifi", "claudecode", "set", "she", "she's"] {
+                        e.reset(ResetMode::Discard);
+                        e.set_left_context(left);
+                        for (i, c) in word.chars().filter(char::is_ascii_lowercase).enumerate() {
+                            let t = std::time::Instant::now();
+                            e.key(Key::ch(c, 0)).unwrap();
+                            v.push(t.elapsed());
+                            if i == 2 {
+                                third.push(t.elapsed());
+                            }
+                        }
+                    }
                 }
             }
+            v.sort();
+            third.sort();
+            let at = |v: &[std::time::Duration], p: usize| v[(v.len() - 1) * p / 1000];
+            eprintln!("TIME row {row} comparison {auto}: p50 {:?} p95 {:?} p99 {:?} max {:?}; third key p50 {:?} p99 {:?}", at(&v, 500), at(&v, 950), at(&v, 990), at(&v, 1000), at(&third, 500), at(&third, 990));
         }
-    }
-    for (name, v) in [("comparison on", &mut on), ("off", &mut off)] {
-        v.sort();
-        eprintln!("TIME {name}: p50 {:?} p95 {:?} max {:?}", v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
     }
 }
 

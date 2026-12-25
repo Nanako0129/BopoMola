@@ -5407,7 +5407,7 @@ impl Engine {
         if self.pend.iter().any(Option::is_some) {
             // English mixing off: there is no key record, and the unfinished syllable is dropped (docs/spec/keys-and-composition.md §9.3 step 3).
             let mixing = self.shadow_on();
-            let keep = std::mem::take(&mut self.typed);
+            let keep = if self.live_shown() { self.unfinished() } else { std::mem::take(&mut self.typed) }; // §18: all of what is shown
             self.clear_pend();
             if mixing {
                 self.run = keep;

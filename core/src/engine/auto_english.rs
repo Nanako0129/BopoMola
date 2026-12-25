@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::digits::{is_alphabet, lp_z_words};
-use crate::english_auto::{lp_z, takes_english, valid, LIVE_MIN, REV_DIGIT_MIN};
+use crate::english_auto::{lp_z, takes_english, valid, LIVE_MIN, LIVE_REPLACED, REV_DIGIT_MIN};
 use crate::predict::units_of;
 
 /// docs/spec/english-mixed.md §18, of the unfinished syllable: the length of the key record at which it was first plain that the keys are
@@ -174,20 +174,20 @@ impl Engine {
             return;
         }
         let (Some(table), Some(st)) = (self.auto_table.clone(), self.lm.clone()) else { return };
-        if self.live.from == 0 && self.live_plain(&table, &st) {
-            self.live.from = len;
-        }
-        if self.live.from == len || (self.live.from > 0 && table.has_prefix(&self.typed)) {
+        if (self.live.from > 0 && table.has_prefix(&self.typed)) || self.live_plain(&table, &st) {
             self.live.len = len;
+            if self.live.from == 0 {
+                self.live.from = len;
+            }
         }
     }
 
-    /// A key was replaced, and the columns are part of no syllable or English beats the syllables of all five tones together, by the
+    /// `LIVE_REPLACED` keys were replaced; or one was, and the columns are part of no syllable or English beats the syllables of all five tones together, by the
     /// scores, the penalties and the theta of docs/spec/english-mixed.md §16.
     fn live_plain(&self, table: &AutoTable, st: &LmState) -> bool {
         let n_ow = (self.typed.chars().count() - self.shadow_key.iter().flatten().count()) as u32;
-        if n_ow == 0 {
-            return false;
+        if n_ow == 0 || n_ow >= LIVE_REPLACED {
+            return n_ow > 0;
         }
         let base: String = self.pend.iter().flatten().collect();
         let ctx = self.run_ctx(st);
