@@ -62,10 +62,12 @@ check "true false false false false true false false" linux/packaging/build.sh
 # Linux fcitx5 addon and C header: linux-engine and linux-fcitx5-old.
 check "true false false false false true true false" linux/fcitx5/src/bopomola.cpp
 check "true false false false false true true false" linux/fcitx5-client/include/bopomola_client.h
+check "true false false false false true true true" linux/ci/old-distro.sh
 # Linux fcitx5-client Rust source (not C header): linux-engine only.
 check "true false false false false true false false" linux/fcitx5-client/src/lib.rs
 # Linux packaging (deb/rpm/repo scripts & keyring): linux-engine + linux-settings-old + python (test_linux_release_workflow.py); skips Windows/macOS/core.
 check "true false false false false true false true" packaging/linux/install-test.sh
+check "true false false false false true true true" packaging/linux/distros.json
 check "true false false false false true false true" packaging/linux/bopomola-archive-keyring.asc
 # Windows crates shared with linux/engine & linux/fcitx5-client via path dep / #[path]: windows + windows-msi + linux-engine.
 check "true false false true true true false false" windows/proto/src/lib.rs
