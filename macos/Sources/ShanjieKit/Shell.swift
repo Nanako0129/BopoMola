@@ -2856,11 +2856,15 @@ public final class Session {
     /// cleared by a pass-through key, a deactivation and an owner change. In the English state with nothing composed (`asciiSpacing`) a
     /// printable key sets it to its character and any other key clears it. Never logged.
     private var spacingPrev: Character?
-    /// docs/spec/prediction.md §9.4: this client's bundle ID as last read by `send` or passed to `applyProfile`; never read
+    /// docs/spec/prediction.md §9.4: this client's bundle ID as last read by `keyBundle` or passed to `applyProfile`; never read
     /// for this rule alone.
     private var bundle: String?
+    /// docs/spec/macos-shell.md §2.2: whether a key may use `bundle` without asking the client (a synchronous IPC) again. True only while
+    /// `bundle` is a non-empty ID read since this session was last activated or became the owner.
+    private var bundleIsCurrent = false
     /// docs/spec/keys-and-composition.md §9.2: the last non-empty bundle ID `activate`, an owner change in `handle` or `toggleAscii` read. Only the key of
-    /// the English state falls back to it when a read gives nil; nothing else (profile, learning, menu) uses it.
+    /// the English state (`asciiApp`, and the menu's line `englishState`) falls back to it when a read gives nil; nothing else (profile,
+    /// learning) uses it.
     private var knownBundle: String?
 
     public init(shell: Shell, client: TextClient) {
@@ -2984,7 +2988,7 @@ public final class Session {
     private func asciiSpacing(_ event: NSEvent) -> Bool {
         guard shell.spacingOn else { return false }
         guard let key = Self.asciiKey(event), let scalar = UnicodeScalar(key.ch) else { spacingPrev = nil; return false }
-        guard let bundle = client.bundleIdentifier, !bundle.isEmpty, !CJKSpacing.asciiExcluded(bundle) else { spacingPrev = nil; return false }
+        guard let bundle = keyBundle(), !bundle.isEmpty, !CJKSpacing.asciiExcluded(bundle) else { spacingPrev = nil; return false }
         let c = Character(scalar)
         var p = spacingPrev
         if p.map(CJKSpacing.isHan) ?? true {
@@ -3024,7 +3028,7 @@ public final class Session {
     /// the abbreviation composer) the composition is sent first, without its unfinished syllable (reset mode 2). The hint shows which one
     /// (docs/spec/keys-and-composition.md §9.4).
     private func toggleAscii() {
-        let bundle = client.bundleIdentifier  // a synchronous IPC: read once
+        let bundle = liveBundle()  // a synchronous IPC: read once
         if claim() {
             shell.diag.record(.owner(bundle: DiagLog.clean(bundle)))
             applyProfile(bundle: bundle)
@@ -3118,6 +3122,7 @@ public final class Session {
     /// Only the owner acts; a late call from any other controller does nothing at all.
     public func deactivate() {
         spacingPrev = nil
+        bundleIsCurrent = false  // the next one that needs the ID asks the client again
         shell.hideEnglishNotice()  // docs/spec/english-mixed.md §10.3: any deactivate, owner or not, only hides the window
         // docs/spec/macos-shell.md §13.1: no bundle read here; the one this session last read.
         let left = DiagLog.Event.deactivate(bundle: DiagLog.clean(bundle), owner: shell.owner === self, english: shell.engineAscii)
@@ -3442,12 +3447,46 @@ public final class Session {
     /// The profile for this client's app, `bundle` being its bundle ID as the caller read it. No owner check: callers claim
     /// first (`activate`, `handle`, `toggleAppChat`) or are the owner (`Shell.reapplyProfileToOwner`).
     fileprivate func applyProfile(bundle: String?) {
-        self.bundle = bundle
+        noteBundle(bundle)
         switch shell.setProfile(profile(for: bundle)) {
         case .ok(let o)?: apply(o)
         case .failed(let c)?: _ = fail(c)
         case nil: break
         }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: this client's bundle ID for a key. IMK gives a controller one input session for its whole life
+    /// (IMKServer.h: "A given controller will only receive communication from a single session"); that the app behind it stays the same is
+    /// inferred from that, not measured. So a non-empty ID read by `activate` or an owner change holds until `deactivate`, or until `liveBundle`
+    /// reads another. A nil or empty read is never kept: the next key asks again, and the learning gate stays closed until the client answers
+    /// (docs/spec/learning.md §3.1).
+    private func keyBundle() -> String? {
+        if !bundleIsCurrent { noteBundle(client.bundleIdentifier) }
+        return bundle
+    }
+
+    /// docs/spec/macos-shell.md §2.2: this client's bundle ID read now, for the menu, `finish`, a pick and the Shift toggle. If it is not the one
+    /// the keys use, the next key asks again: otherwise the menu could say 學習已暫停 for a client that stopped answering while its keys go on
+    /// learning.
+    func liveBundle() -> String? {
+        let read = client.bundleIdentifier
+        if read != bundle { bundleIsCurrent = false }
+        return read
+    }
+
+    private func noteBundle(_ read: String?) {
+        bundle = read
+        bundleIsCurrent = !(read ?? "").isEmpty
+    }
+
+    /// docs/spec/macos-shell.md §7: whether this client's next key meets the English state; `nil` while the Shift toggle is off, where there is
+    /// no such state. The owner's next key uses `engineAscii` as it is (after an activation that read no bundle ID it can differ from the
+    /// app's entry); any other session's next key claims first and takes the entry of its app, `bundle` being its ID as the caller read it.
+    func englishState(bundle: String?) -> Bool? {
+        guard shell.shiftToggleOn else { return nil }
+        if shell.owner === self { return shell.engineAscii }
+        let app = bundle.flatMap { $0.isEmpty ? nil : $0 } ?? knownBundle ?? ""
+        return shell.asciiApps.contains(app)
     }
 
     /// docs/spec/keys-and-composition.md §4.1.4: whether this key is the Space that commits under 空白鍵's commit mode: unmodified, the cursor at the
@@ -3467,8 +3506,7 @@ public final class Session {
         guard let engine = shell.engine else { return false }
         let predSeq = shell.predLog.key()  // docs/spec/macos-shell.md §14.5: the key's number and the moment it reached the core
         shell.flickerArmed = false
-        let bundle = client.bundleIdentifier  // a synchronous IPC: read once, for the gate and the left context's terminal check
-        self.bundle = bundle
+        let bundle = keyBundle()  // for the gate and the left context's terminal check
         let paused = applyLearningGate(engine, bundle: bundle)
         // docs/spec/keys-and-composition.md §9.2: once per composition, before the key that may start it and so before its
         // first setMarkedText. Only a character key without Control, Option, Command or Caps Lock reads the client here, so

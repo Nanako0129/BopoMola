@@ -340,10 +340,10 @@ fn matches_excluded_name(name: &str) -> bool {
 }
 
 fn is_excluded_program_inner(program: &[u8], exclude_empty: bool) -> bool {
-    match Program::of(program) {
+    match Program::parse(program) {
         Program::Empty => exclude_empty,
-        // Fail-closed on a name that cannot be read.
-        p => p.named(matches_excluded_name).unwrap_or(true),
+        Program::Malformed => true, // Fail-closed.
+        named => named.any(matches_excluded_name),
     }
 }
 
