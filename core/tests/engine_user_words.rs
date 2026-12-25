@@ -409,6 +409,31 @@ fn removing_forgets_the_word_in_its_other_spelling() {
     assert!(files_with(&d, shown).is_empty() && files_with(&d, "\u{5140}心").is_empty() && e.learner().is_empty());
 }
 
+/// The two look the same in the list, so nobody could tell that one is left, whatever the lexicon has. A longer word is only looked at when the
+/// lexicon does not have this one.
+#[test]
+fn removing_a_lexicon_word_forgets_its_other_spelling() {
+    let (plain, other) = ("\u{5140}心", "\u{FA0C}心");
+    for rows in ["ㄨˋ-ㄒㄧㄣ 兀心 -5.0\n", "ㄨˋ-ㄒㄧㄣ 兀心 -5.0\nㄨˋ \u{FA0C} -2.0\nㄨˋ-ㄒㄧㄣ \u{FA0C}心 -5.5\n"] {
+        let d = dir();
+        fs::create_dir(&d).unwrap();
+        let line = |before: &str, r: &str, w: &str| format!("{before}\t{r}\t{w}\t2\t{DAY}\n");
+        let text = [line("今天", "ㄨˋ-ㄒㄧㄣ", other), line("我們", "ㄨˋ-ㄒㄧㄣ", other), line("今天", "ㄨˋ-ㄒㄧㄣ", plain), line("今天", "ㄨˋ-ㄒㄧㄣ-ㄓㄨㄥ", &format!("{other}中"))].concat();
+        for f in [LEARNING, PREV] {
+            fs::write(d.join(f), format!("{}\n{text}", core::learn_store::HEADER)).unwrap();
+        }
+        let mut e = opened(&d, &format!("{TINY}{rows}"), Layout::Standard);
+        assert_eq!(e.learner().records().len(), 4);
+        e.user_word_add("ㄨˋ ㄒㄧㄣ", plain).unwrap();
+        assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", plain), Ok(()));
+        let left: Vec<&str> = e.learner().records().iter().map(|r| r.word.as_str()).collect();
+        assert_eq!(left, [format!("{other}中")]);
+        for f in [LEARNING, PREV] {
+            assert_eq!(fs::read_to_string(d.join(f)).unwrap().lines().count(), 2, "{f}");
+        }
+    }
+}
+
 #[test]
 fn a_failed_forget_keeps_the_row_and_can_be_retried() {
     let d = dir();

@@ -27,7 +27,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons};
+use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons, Reach};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -13448,7 +13448,7 @@ impl Engine {
     fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
-            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), inside: false });
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record });
         }
         self.learner.forget(reading, word);
         if std::mem::take(&mut self.forget_panic) {

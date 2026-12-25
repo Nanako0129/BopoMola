@@ -37,8 +37,17 @@ pub struct UserWordsPage {
 pub(super) struct Forgotten {
     pub reading: Vec<String>,
     pub word: String,
-    /// Also as a part of a longer word that is not `Known` by itself.
-    pub inside: bool,
+    pub reach: Reach,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// The one record that is highlighted.
+    Record,
+    /// The word also in the spelling that only looks the same (`stored_form`): the list has one entry for both.
+    Word,
+    /// `Word`, and as a part of a longer word that is not `Known` by itself.
+    Inside,
 }
 
 /// The words that stand by themselves, so that they stay when one inside them goes: those of the lexicon (`台積電` stays when `台積` goes) and
@@ -64,11 +73,10 @@ impl<'a> Known<'a> {
 impl Forgotten {
     /// Whether (reading, word) goes with it.
     pub fn covers(&self, reading: &[String], word: &str, known: &Known) -> bool {
-        self.is(reading, word) || (self.inside && self.is_in(reading, word) && !known.has(reading, word))
-    }
-
-    fn is(&self, reading: &[String], word: &str) -> bool {
-        reading == self.reading && word == self.word
+        if self.reach == Reach::Record {
+            return reading == self.reading && word == self.word;
+        }
+        self.is_in(reading, word) && (word.chars().count() == self.reading.len() || (self.reach == Reach::Inside && !known.has(reading, word)))
     }
 
     fn is_in(&self, reading: &[String], word: &str) -> bool {
@@ -324,29 +332,28 @@ impl Engine {
         if !self.composition_empty() {
             self.barred.push(what.clone());
         }
-        if what.inside {
-            // A completion that was chosen is learned as one word with the characters before it.
-            let known = self.known();
-            let goes = |r: &&Record| what.covers(&r.reading, &r.word, &known);
-            let longer: Vec<Record> = self.learner.records().iter().filter(goes).cloned().collect();
-            if self.store.is_some() {
-                self.must_rewrite = true;
-                self.forgotten.push(what);
-            }
-            for r in &longer {
-                self.learner.forget(&r.reading, &r.word);
-            }
+        // Longer words too: a completion that was chosen is learned as one word with the characters before it.
+        let known = self.known();
+        let goes = |r: &&Record| what.covers(&r.reading, &r.word, &known);
+        let gone: Vec<Record> = self.learner.records().iter().filter(goes).cloned().collect();
+        if self.store.is_some() {
+            self.must_rewrite = true;
+            self.forgotten.push(what);
+        }
+        for r in &gone {
+            self.learner.forget(&r.reading, &r.word);
         }
         if !self.forget_learned(&reading, &word) {
             return Err(Refused::Failed);
         }
-        self.user.as_mut().ok_or(Refused::Unavailable)?.remove(&reading, &word).map(|_| ())
+        // From here on it is a removal that got half way, whatever stops it: `Unavailable` is the answer for when nothing was touched.
+        self.user.as_mut().ok_or(Refused::Failed)?.remove(&reading, &word).map(|_| ()).map_err(|_| Refused::Failed)
     }
 
     /// ⌘⌫ on a word of the candidate window or the prediction row.
     pub(super) fn forget_entry(&mut self, reading: &[String], word: &str) {
         let user_word = self.user.as_ref().is_some_and(|u| u.words().has(reading, word));
-        // With a file that cannot be written the word stays, but what was learned is forgotten as ever.
+        // With a file that cannot be written nothing was touched: the word stays, but what was learned is forgotten as ever.
         if !user_word || self.remove_user_word(&reading.join(" "), word) == Err(Refused::Unavailable) {
             self.drop_learns_of(reading, word);
             self.forget_learned(reading, word);
@@ -355,8 +362,8 @@ impl Engine {
 
     /// Where a word may have left something: a word of the lexicon is also a part of others that have nothing to do with the user's.
     fn trace_of(&self, reading: Vec<String>, word: String) -> Forgotten {
-        let inside = !self.in_lexicon(&reading, &word);
-        Forgotten { reading, word, inside }
+        let reach = if self.in_lexicon(&reading, &word) { Reach::Word } else { Reach::Inside };
+        Forgotten { reading, word, reach }
     }
 
     /// Removes for good what cannot be read (`UserStore::discard`); `version` is that of the page the user saw.
@@ -377,7 +384,7 @@ impl Engine {
         let done = user.clear();
         // Nothing is forgotten, but nothing new is written after a clear either. A word that the lexicon has as well is still there to learn, and
         // so are all of them when the file could not be deleted.
-        gone.retain(|f| f.inside && !user.words().has(&f.reading, &f.word));
+        gone.retain(|f| f.reach == Reach::Inside && !user.words().has(&f.reading, &f.word));
         self.barred.append(&mut gone);
         done
     }
@@ -438,7 +445,7 @@ mod tests {
     fn nothing_that_was_removed_is_learned() {
         let lex = Lexicon::parse("ㄊㄞˊ 台 -1.0\nㄐㄧ 積 -1.0\nㄉㄧㄢˋ 電 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -3.0\n").unwrap();
         let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
-        let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), inside: true }];
+        let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), reach: Reach::Inside }];
         let mut list = crate::user_words::UserWords::parse("#shanjie-userwords v1\nㄓㄨㄥ ㄊㄞˊ ㄐㄧ\t中台積\nㄒㄧㄣ ㄊㄞˊ ㄐㄧ\t新台積\n".as_bytes()).ok().unwrap();
         // The removal of this one is not finished.
         list.suspend(&syls("ㄒㄧㄣ ㄊㄞˊ ㄐㄧ"), "新台積", true);
@@ -481,6 +488,44 @@ mod tests {
         let mut l = Lessons::new(&mut learner, &barred, known(), 1);
         l.halve_new(&barred[0].reading, "台積");
         assert_eq!(l.touched.len(), 1);
+    }
+
+    /// What was learned is gone by the time the list is written, so what happens to the file then is a removal that got half way (`Failed`), not
+    /// one that touched nothing (`Unavailable`).
+    #[test]
+    fn a_file_that_goes_bad_during_a_removal_is_a_failure() {
+        use crate::user_store::fault::{meanwhile, Step};
+        let (r, w) = ("ㄅㄢˇ ㄎㄨㄥ", "板空");
+        let lex = Arc::new(Lexicon::parse("ㄅㄢˇ 板 -1.0\nㄎㄨㄥ 空 -1.0\n").unwrap());
+        let d = std::env::temp_dir().join(format!("shanjie-user-half-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let learned = d.join(crate::learn_store::FILE);
+        let own = d.join(crate::user_store::FILE);
+        std::fs::write(&learned, format!("{}\n#\tㄅㄢˇ-ㄎㄨㄥ\t{w}\t9\t1\n", crate::learn_store::HEADER)).unwrap();
+        let mut e = Engine::with_lexicon(lex, Layout::Standard);
+        e.set_today(Some(1));
+        e.set_learning(true);
+        e.learning_open(&d).unwrap();
+        assert!(e.user_words_open(&d).is_none());
+        e.user_word_add(r, w).unwrap();
+        let good = std::fs::read(&own).unwrap();
+        // Bad from the start: nothing is touched.
+        std::fs::write(&own, "no header\n").unwrap();
+        assert!(e.user_word_remove(r, w) == Err(Refused::Unavailable) && e.learner().records().len() == 1);
+        std::fs::write(&own, &good).unwrap();
+        // Bad after the first look.
+        let file = own.clone();
+        meanwhile(Step::Refresh, move || meanwhile(Step::Refresh, move || std::fs::write(file, "no header\n").unwrap()));
+        assert!(e.user_word_remove(r, w) == Err(Refused::Failed));
+        assert!(e.learner().records().is_empty() && !std::fs::read_to_string(&learned).unwrap().contains(w));
+        assert!(std::fs::read_to_string(&own).unwrap() == "no header\n", "and it is not replaced");
+        let page = e.user_words_page(0, 9);
+        assert!(page.why.is_some() && page.items.len() == 1 && page.items[0].unfinished);
+        std::fs::write(&own, &good).unwrap();
+        assert!(e.user_word_remove(r, w) == Ok(()) && e.user_words_page(0, 9).total == 0);
+        drop(e);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What was removed is text of the user: it is kept as long as the composition is open, not until the next key.

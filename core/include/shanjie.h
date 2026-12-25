@@ -805,8 +805,9 @@ int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading,
 // user_word_remove: also forgets what was learned about the word, in learning.tsv and learning.tsv.prev, first; so 3 leaves it in the list
 //   with flags bit0, to be tried again. A longer learned word that has it inside goes as well, unless the lexicon or the list has that one. What is
 //   still in the open composition is sent as shown, but not learned again. Works with learning off. 0 also when the word is not in the
-//   list; 7 not available (and nothing is forgotten); 2 not 2 to 8 Han characters, or not the shape of one syllable with its tone for each of
-//   them. A syllable no word of the lexicon has is 2 for user_word_add and not here: a word can be removed after its pack is gone.
+//   list; 7 not available, and nothing is forgotten (3 when that shows only at the end, as what was learned is gone by then); 2 not 2 to 8
+//   Han characters, or not the shape of one syllable with its tone for each of them. A syllable no word of the lexicon has is 2 for
+//   user_word_add and not here: a word can be removed after its pack is gone.
 int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *reading, const char *word);
 // user_words_discard: deletes for good what cannot be read: bit0 of what the unreadable lines, bit1 userwords.tsv.corrupt (2 for 0 or
 //   another bit). version is the one of the page the user was shown: 8 when the list or the file has changed since. 7 not available, except
