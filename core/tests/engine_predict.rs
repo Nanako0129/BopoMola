@@ -4584,6 +4584,48 @@ fn a_word_typed_by_its_characters_is_new_only_when_corrected() {
     }
 }
 
+/// docs/spec/learning.md §8.2 item 1, for such a word at the very start of the composition, and for what is left of one beside a whole one.
+#[test]
+fn a_word_typed_by_its_characters_is_whole_or_not_at_the_commit() {
+    let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let pick = |e: &mut Engine, o: &Output, word: &str| {
+        let i = row(o).iter().position(|w| w == word).unwrap_or_else(|| panic!("{word} is not offered: {:?}", row(o)));
+        e.pick(i).unwrap().unwrap()
+    };
+    let new = |mut e: Engine, shown: &str| {
+        e.key(kind(KeyKind::End)).unwrap();
+        assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, shown);
+        let mut w: Vec<_> = e.learner().records().iter().filter(|r| r.context == core::learn::NEWWORD).map(|r| r.word.clone()).collect();
+        w.sort();
+        w
+    };
+    // Deletes the character that has `right` syllables after it.
+    let delete = |e: &mut Engine, right: usize| {
+        e.key(kind(KeyKind::End)).unwrap();
+        for _ in 0..right {
+            e.key(kind(KeyKind::Left)).unwrap();
+        }
+        e.key(kind(KeyKind::Backspace)).unwrap();
+    };
+
+    let agu = syl(&["ㄧㄚˇ", "ㄍㄨˇ", "ㄕㄡˋ"]);
+    let (mut e, o) = after_ba("chain-front", &[rec("肯把", &agu, "亞古獸")]);
+    pick(&mut e, &o, "亞古獸");
+    typ(&mut e, &["ㄇㄚˇ"], "");
+    delete(&mut e, 4);
+    repick(&mut e, 0, "螞");
+    assert!(new(e, "亞古獸螞").is_empty(), "the word is whole at the start");
+
+    // `克` deleted: `齊` is a character like any other, and `波麗` beside it is still whole.
+    let (qi, bo) = (syl(&["ㄑㄧˊ", "ㄎㄜˋ"]), syl(&["ㄆㄛ", "ㄌㄧˋ"]));
+    let (mut e, o) = after_ba("chain-two", &[rec("肯把", &qi, "齊克"), rec("齊克", &bo, "波麗")]);
+    let o = pick(&mut e, &o, "齊克");
+    pick(&mut e, &o, "波麗");
+    delete(&mut e, 2);
+    repick(&mut e, 3, "靶");
+    assert_eq!(new(e, "靶齊波麗"), ["靶齊"]);
+}
+
 /// A new word counts only while the learned records are read, in the row and in the pick alike.
 #[test]
 fn a_new_word_is_typed_by_its_characters_once_learning_is_not_read() {
