@@ -24,7 +24,7 @@ fn words(units: &str, text: &str) -> (Vec<String>, Vec<(String, usize)>) {
         (w.to_string(), n)
     });
     let path: Vec<_> = path.collect();
-    assert_eq!(at, units.len(), "premise: {text:?} covers {units:?}");
+    assert_eq!(at, units.len(), "premise: the text covers the units");
     (units, path)
 }
 
@@ -81,9 +81,9 @@ fn what_was_shown_goes_back() {
         e.display = c.now.1.replace(' ', "");
         e.restore_shown();
         let got: Vec<&str> = e.path.iter().map(|w| w.word.as_str()).collect();
-        assert_eq!(got.join(" "), c.want, "{}", c.what);
+        assert!(got.join(" ") == c.want, "{}", c.what);
         assert_eq!(e.path.iter().map(|w| w.syllables).sum::<usize>(), e.syls.len(), "{}: every unit once", c.what);
-        assert_eq!(e.display, c.want.replace(' ', ""), "{}", c.what);
+        assert!(e.display == c.want.replace(' ', ""), "{}", c.what);
         e.clear_all();
     }
 }
