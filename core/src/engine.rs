@@ -8068,6 +8068,16 @@ impl Engine {
     /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
     /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
     /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
+    ///
+    /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
+    /// allocations back. `core/tests/ended_composition.rs` searches every live heap block under 1 MiB afterwards (larger ones are tables of the shipped
+    /// files), `a_reset_takes_every_field` looks at each field. What stays:
+    /// - what was learned, the words the user added, and words that were forgotten but are not out of the file yet;
+    /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
+    /// - memory given back to the allocator is not zeroed, nor are the working buffers of the small model (docs/spec/semantic-rerank.md §2.4);
+    /// - when a value moves into a field, the bytes it does not use (an empty `Option`, padding) can come along from the stack, with what was there
+    ///   before. Seen in `cands`, `reread`, `reread_in`, `flypy_cache` and `d_reuse`: a key or two or a word of the lexicon, never a sentence or a
+    ///   whole syllable.
     fn drop_leftovers(&mut self) {
         self.up_run = None;
         self.ls_now = None;
