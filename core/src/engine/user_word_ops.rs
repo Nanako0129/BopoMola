@@ -570,6 +570,8 @@ mod tests {
             assert_eq!(remove(&mut e), 0, "nothing is open");
             keys.chars().for_each(|c| drop(e.key(Key::ch(c, 0)).unwrap()));
             assert_eq!(remove(&mut e), 1);
+            e.trim_memory();
+            assert_eq!(e.barred.len(), 1, "a trim with the composition open leaves it");
             while !e.key(Key::new(end)).unwrap().preedit.is_empty() {}
             assert_eq!(e.barred.len(), 0, "{} {}", layout as u8, end as u8);
         }

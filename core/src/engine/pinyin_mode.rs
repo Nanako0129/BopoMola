@@ -153,6 +153,30 @@ impl PinyinState {
         self.picked.is_empty() && self.letters.is_empty()
     }
 
+    /// Whether any field holds something of a composition or its left text, also one `is_empty` does not look at.
+    #[cfg(test)]
+    pub(super) fn holds_text(&self) -> bool {
+        let PinyinState {
+            picked, picked_word_starts, letters, rerank_pool, prefix_words, cands, base, base_full, pending, front, decode_cache, prefix_cache,
+            sel: _, cand_vertical: _, cand_ms: _,
+        } = self;
+        !(picked.is_empty() && picked_word_starts.is_empty() && letters.is_empty() && rerank_pool.is_empty() && prefix_words.is_empty() && cands.is_empty())
+            || !(base.is_empty() && base_full.is_empty() && pending.is_empty())
+            || front.as_ref().is_some_and(|(_, f)| f.pieces() > 0)
+            || decode_cache.held() > 0
+            || prefix_cache.is_some()
+    }
+
+    /// What a word picked other than the first leaves for the commit.
+    #[cfg(test)]
+    pub(super) fn put_pick(&mut self, starts: bool) {
+        if starts {
+            self.picked_word_starts.push(0);
+        } else {
+            self.pending.push(PendingStep { picked_end: 1, teaches: vec![("我".into(), vec!["ㄓㄢˋ".into()], "站".into())], halves: Vec::new() });
+        }
+    }
+
     pub(super) fn has_cands(&self) -> bool {
         !self.cands.is_empty()
     }
@@ -164,6 +188,27 @@ impl PinyinState {
     pub(super) fn clear_cache(&mut self) {
         self.decode_cache.clear();
         self.prefix_cache = None;
+        self.forget_pieces();
+    }
+
+    /// The front end stays, without the pieces of the letters it has read.
+    fn forget_pieces(&mut self) {
+        if let Some((_, f)) = &mut self.front {
+            f.forget_pieces();
+        }
+    }
+
+    /// Entries of the decode and prefix caches, and the pieces of letters the front end remembers.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> usize {
+        self.decode_cache.held() + usize::from(self.prefix_cache.is_some()) + self.front.as_ref().map_or(0, |(_, f)| f.pieces())
+    }
+
+    #[cfg(test)]
+    pub(super) fn swap_caches(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.decode_cache, &mut other.decode_cache);
+        std::mem::swap(&mut self.prefix_cache, &mut other.prefix_cache);
+        std::mem::swap(&mut self.front, &mut other.front);
     }
 
     /// Release decode/prefix caches (freeing backing allocations) and optionally drop the
@@ -171,6 +216,7 @@ impl PinyinState {
     pub(super) fn trim_caches(&mut self, drop_front: bool) {
         self.decode_cache = PatternDecodeCache::default();
         self.prefix_cache = None;
+        self.forget_pieces();
         if drop_front {
             self.front = None;
         }
@@ -205,18 +251,56 @@ impl PinyinState {
     /// Clears the composition (keeps the front end).
     pub(super) fn clear(&mut self) {
         self.picked.clear();
-        self.picked_word_starts.clear();
         self.letters.clear();
+        self.picked_word_starts.clear();
         self.rerank_pool.clear();
         self.prefix_words.clear();
         self.cands.clear();
         self.sel = 0;
         self.cand_vertical = false;
         self.cand_ms = false;
-        self.base.clear();
-        self.base_full.clear();
+        self.wipe_base();
         self.pending.clear();
         self.clear_cache();
+        // Here and not only in `Engine::drop_leftovers`: a reset ends the composition while the state is out of the engine (`with_pinyin`).
+        self.wipe();
+    }
+
+    /// Bytes of this composition's copies of the left text.
+    #[cfg(test)]
+    pub(super) fn left_bytes(&self) -> usize {
+        self.base.len() + self.base_full.len()
+    }
+
+    /// The texts and lists of an ended composition with their allocations (`super::wipe`, `super::release`), and the decode cache.
+    pub(super) fn wipe(&mut self) {
+        super::wipe(&mut self.picked);
+        super::wipe(&mut self.letters);
+        super::release(&mut self.picked_word_starts);
+        super::release(&mut self.rerank_pool);
+        super::release(&mut self.prefix_words);
+        super::release(&mut self.cands);
+        super::release(&mut self.pending);
+        self.decode_cache = PatternDecodeCache::default();
+    }
+
+    /// The buffers `wipe` overwrites.
+    #[cfg(test)]
+    pub(super) fn texts(&mut self) -> [(&'static str, &mut String); 2] {
+        [("pinyin.picked", &mut self.picked), ("pinyin.letters", &mut self.letters)]
+    }
+
+    /// docs/spec/privacy.md §5.2: this composition's own copies of the left text, overwritten like `Engine::left` and `left_full`.
+    fn wipe_base(&mut self) {
+        super::wipe(&mut self.base);
+        super::wipe(&mut self.base_full);
+    }
+}
+
+/// With the engine, and when a key that had taken the state out of it (`with_pinyin`) panics.
+impl Drop for PinyinState {
+    fn drop(&mut self) {
+        self.wipe_base();
     }
 }
 

@@ -231,21 +231,12 @@ pub(crate) fn spawn_idle_trim_thread() {
         return;
     }
     let spawned = std::thread::Builder::new().spawn(|| {
-        let mut last_trimmed_activity: Option<u64> = None;
+        let mut marks = engine::IdleMarks::default();
         loop {
             crate::guard::run((), || {
                 std::thread::sleep(std::time::Duration::from_secs(30));
-                // Recorded by sequence number (read before the stamp), not seconds: an activity in the same second as a
-                // trim stays untrimmed (`SEC-3B-06`).
-                let seq = engine::activity_seq();
-                let last = engine::last_activity_secs();
-                if engine::now_secs().saturating_sub(last) >= 60
-                    && last_trimmed_activity != Some(seq)
-                    && engine::trim_memory(false)
-                {
-                    trim_allocator();
-                    last_trimmed_activity = Some(seq);
-                }
+                let now = engine::now_secs();
+                engine::memory_round(&mut marks, now, |marks| engine::idle_trim(marks, now, trim_allocator));
             });
         }
     });

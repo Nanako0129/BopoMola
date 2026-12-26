@@ -323,6 +323,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
 
+      # docs/spec/release-and-ci.md §3.2: the feature the hosts' tests read the kept text's numbers with is in no shipping build (scripts/check-kept-probe.sh).
+      - name: No shipping build can read the kept text
+        run: scripts/check-kept-probe.sh
+
       # core/examples/pack_switch_bench.rs is built and never run, here in the dev profile (why its own build: the `core` job's comment).
       - name: Example builds (debug)
         if: needs.changes.outputs.core == 'true'
@@ -405,6 +409,10 @@ jobs:
             fcitx5 fcitx5-modules libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev cmake g++ make bubblewrap \
             pkg-config libgtk-4-dev libadwaita-1-dev
           dpkg-query -W fcitx5 libfcitx5core-dev
+
+      # docs/spec/release-and-ci.md §3.2: the feature the hosts' tests read the kept text's numbers with is in no shipping build (scripts/check-kept-probe.sh).
+      - name: No shipping build can read the kept text
+        run: scripts/check-kept-probe.sh
 
       - name: Tests (debug, bopomola-engine)
         run: cargo test --locked -p bopomola-engine

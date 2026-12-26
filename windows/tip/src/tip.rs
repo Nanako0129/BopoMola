@@ -12725,6 +12725,7 @@ mod tests {
 
         #[test]
         fn the_last_answer_says_whether_letters_pick() {
+            let _count = client::test_timeouts();
             let (svc, _ctx_obj, ctx, host) = waiting_service(3);
             let sink: ITfCompositionSink = svc.to_interface();
             let letters_pick = || RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).live_letters_pick();
@@ -12743,6 +12744,7 @@ mod tests {
 
         #[test]
         fn the_wait_ends_with_the_last_key_in_flight_and_not_before() {
+            let _count = client::test_timeouts();
             let (svc, _ctx_obj, ctx, host) = waiting_service(3);
             let answer = |seq: u64, text: &str| {
                 let preedit: Vec<u16> = text.encode_utf16().collect();
@@ -12815,6 +12817,7 @@ mod tests {
             const LATE: &str = "ㄗㄨㄛ";
             for field in [Field::Usable, Field::Unreadable, Field::ServiceOff, Field::Disabled, Field::PasswordEdit, Field::PasswordScope] {
                 for (by, take) in takers {
+                    let _timeouts = client::test_timeouts();
                     let (svc, ctx_obj, ctx, host) = waiting_service(5);
                     ctx_obj.sync_write_invoke.set(Some(1));
                     let preedit: Vec<u16> = LATE.encode_utf16().collect();

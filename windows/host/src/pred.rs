@@ -128,8 +128,14 @@ fn pred_thread() -> ! {
         #[cfg(test)]
         let _running = crate::engine::probe::PredRunning::enter();
         let t0 = timing::now_us();
-        // SAFETY: a live `PredJob` that only this thread holds while running.
-        let _ = unsafe { core_ffi::shanjie_pred_run(job.0) };
+        #[cfg(test)]
+        let run = !crate::engine::probe::FAIL_NEXT_PRED_RUN.swap(false, Ordering::SeqCst);
+        #[cfg(not(test))]
+        let run = true;
+        if run {
+            // SAFETY: a live `PredJob` that only this thread holds while running.
+            let _ = unsafe { core_ffi::shanjie_pred_run(job.0) };
+        }
         timing::record(timing::EV_PRED_RUN, t0, timing::now_us());
         #[cfg(test)]
         drop(_running);
