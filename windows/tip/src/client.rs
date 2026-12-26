@@ -150,7 +150,7 @@ pub(crate) fn bump_conn_gen() -> u64 {
 /// vertical rows (`candidate_vertical = 1`, `candidate_columns = 0`), clamps
 /// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
 /// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
-/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`),
+/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`, `user_word_*`),
 /// while intentionally preserving `out.full_width` (`SEC-05`) and, with an open window, `candidate_keys`:
 /// the core has the user's `SelectionKeys` for this connection, so the labels must say which keys pick.
 pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
@@ -161,6 +161,8 @@ pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
     out.active_span_utf16_len = 0;
     out.unfinished_span_utf16_start = 0;
     out.unfinished_span_utf16_len = 0;
+    out.user_word_marking = false;
+    out.user_word_result = 0;
     if out.candidate_selected < 0 || out.candidates.is_empty() || out.preedit.is_empty() {
         out.candidates.clear();
         out.candidate_selected = -1;
@@ -470,6 +472,8 @@ pub(crate) struct PipeState {
     pub window: bool,
     /// The candidate window on the screen is open and names letters, not digits (`ConnState::letters_pick`).
     pub letters_pick: bool,
+    /// Part of the composition on the screen is marked (`ConnState::marked`).
+    pub marked: bool,
     /// A password field, or an app that is not learned from.
     pub private: bool,
 }
@@ -484,7 +488,9 @@ pub(crate) fn may_pipeline(k: PipeKey, s: PipeState) -> bool {
         PipeKey::Letter => true,
         // With Shift it is typed.
         PipeKey::PickLetter => s.shift || !s.letters_pick,
-        PipeKey::Symbol | PipeKey::Backspace => !s.window,
+        PipeKey::Symbol => !s.window,
+        // It deletes all that is marked, and a key in flight may have ended the mark.
+        PipeKey::Backspace => !s.window && !s.marked,
         // Shift+Space may switch the width.
         PipeKey::Space => !s.window && !s.shift,
         PipeKey::Other => false,
@@ -709,6 +715,8 @@ pub(crate) struct ConnState {
     /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1). It says nothing about whether that window is still on
     /// the screen: a release closes it without an answer.
     pub(crate) letters_pick: bool,
+    /// The last answer had part of the composition marked (`Out.user_word_marking`); as `letters_pick`, it outlives a release.
+    pub(crate) marked: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
     pub(crate) config: ClientConfig,
     /// The polls, config refreshes, and focus-abandoned `PendingKey` answers of this connection whose answers are still to come; gone with the connection.
@@ -731,6 +739,7 @@ impl ConnState {
             unread: 0,
             composing: false,
             letters_pick: false,
+            marked: false,
             config: ClientConfig::default(),
             late: Late::default(),
             version_mismatch: false,
@@ -1008,6 +1017,7 @@ impl ConnState {
         if update_composing {
             self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
             self.letters_pick = o.candidate_selected >= 0 && o.candidate_keys == 1;
+            self.marked = o.user_word_marking;
         }
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
@@ -1752,6 +1762,12 @@ pub(crate) fn keys_in_flight() -> usize {
 #[cfg(windows)]
 pub(crate) fn letters_pick() -> bool {
     LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
+}
+
+/// `ConnState::marked` of this thread's connection.
+#[cfg(windows)]
+pub(crate) fn marked() -> bool {
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.marked))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -2671,6 +2687,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -3283,6 +3301,8 @@ mod guard_tests {
             unfinished_span_utf16_start: 1,
             unfinished_span_utf16_len: 1,
             candidate_keys: 1,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: (0..27).map(|i| vec![0x4E00 + i as u16]).collect(),
         }
     }
@@ -3296,6 +3316,7 @@ mod guard_tests {
                 out.candidate_vertical = vertical;
                 out.candidate_columns = columns;
                 out.candidate_selected = sel;
+                (out.user_word_marking, out.user_word_result) = (true, 1);
                 sanitize_mismatched_out(&mut out);
                 assert!(proto::out_ok(&out));
                 assert_eq!(out.candidate_vertical, 1);
@@ -3310,6 +3331,7 @@ mod guard_tests {
                 assert_eq!(out.active_span_utf16_len, 0);
                 assert_eq!(out.unfinished_span_utf16_start, 0);
                 assert_eq!(out.unfinished_span_utf16_len, 0);
+                assert_eq!((out.user_word_marking, out.user_word_result), (false, 0));
             }
         }
 
@@ -3558,6 +3580,8 @@ mod pending_key_tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -3948,6 +3972,13 @@ mod pending_key_tests {
         assert!(!slot.as_ref().unwrap().composing, "closing S0 symbol menu clears ConnState.composing");
         assert!(!slot.as_ref().unwrap().letters_pick, "no window, no letters");
         assert!(slot.as_ref().unwrap().may_idle_close());
+
+        for (seq, marked) in [(3, true), (4, false)] {
+            let o = Out { user_word_marking: marked, active_span_utf16_len: 1, ..out_pre("他", false) };
+            p.reads.push_back(MockRead::Frame(proto::encode_server(seq, &ServerMsg::Out(o)).unwrap()));
+            p.send_key(&mut slot, 7, Key { kind: 9, ch: 0, modifiers: 1 }, true);
+            assert_eq!(slot.as_ref().unwrap().marked, marked, "answer {seq}");
+        }
     }
 
     #[test]
@@ -4574,6 +4605,8 @@ mod pending_key_tests {
             let named = PipeState { window: true, letters_pick: true, ..plain };
             assert_eq!(may_pipeline(k, named), window_ok && k != PickLetter, "{k:?} with letters named");
             assert_eq!(may_pipeline(k, PipeState { shift: true, ..named }), may_pipeline(k, PipeState { shift: true, window: true, ..plain }), "{k:?} with letters named, and Shift");
+            // What is marked holds Backspace, and it only.
+            assert_eq!(may_pipeline(k, PipeState { marked: true, ..plain }), plain_ok && k != Backspace, "{k:?} with a mark");
             for never in [PipeState { chord: true, ..plain }, PipeState { ascii_mode: true, ..plain }, PipeState { private: true, ..plain }] {
                 assert!(!may_pipeline(k, never), "{k:?} {never:?}");
             }

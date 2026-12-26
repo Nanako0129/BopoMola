@@ -99,7 +99,8 @@ use wipe::{Wipe, Zeroed};
 /// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 20 (#322): appends `shift_punct: u8` (`0..=1`, offset 44) and `ctrl_punct_mode: u8` (`0..=2`, offset 45) to the tail of `ClientConfig`
 /// (28 fields / 46 body bytes; every earlier offset stays), and `candidate_keys: u8` (`0..=1`, #477) to the end of the fixed header of `Out`,
-/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes). It also has the messages about the words the user added (#496): `T_LIST_USER_WORDS`,
+/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes), and `user_word_marking: bool` (strict `0 | 1`, offset 58) and `user_word_result: u8`
+/// (`0..=7`, offset 59) after that (#496; 58 -> 60 bytes). It also has the messages about the words the user added (#496): `T_LIST_USER_WORDS`,
 /// `T_REMOVE_USER_WORD`, `T_DISCARD_UNREADABLE` and `T_CLEAR_USER_WORDS`, answered by `T_USER_WORDS` or `T_USER_WORDS_DONE`. The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
 /// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
 pub const PROTO: u16 = 20;
@@ -410,6 +411,10 @@ pub struct Out {
     pub unfinished_span_utf16_len: u32,
     /// Which keys pick the numbered cells, so which labels they get (docs/spec/keys-and-composition.md §4.1.6): 0 the digits, 1 `asdfghjkl`.
     pub candidate_keys: u8,
+    /// A part of the composition is marked, to be added to the user's words, and `active_span_utf16_*` is that part (docs/spec/keys-and-composition.md §4.1.7).
+    pub user_word_marking: bool,
+    /// What Enter did with the marked word, in the answer to that key alone: 0 nothing, else one of `user_words::RESULT_*`.
+    pub user_word_result: u8,
     pub candidates: Vec<Vec<u16>>,
 }
 
@@ -462,7 +467,7 @@ const fn text_room(s: &[u16]) -> usize {
 
 /// The bytes of an `Out` on the wire, in the newest layout.
 fn out_room(o: &Out) -> usize {
-    58 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
+    60 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
 }
 
 /// The bytes of a `Polled` on the wire.
@@ -674,6 +679,8 @@ fn enc_out(e: &mut Enc, o: &Out) {
     e.u32(o.unfinished_span_utf16_start);
     e.u32(o.unfinished_span_utf16_len);
     e.u8(o.candidate_keys);
+    e.flag(o.user_word_marking);
+    e.u8(o.user_word_result);
     e.text(&o.commit);
     e.text(&o.preedit);
     e.u32(o.candidates.len() as u32);
@@ -891,6 +898,8 @@ impl<'a> Dec<'a> {
             unfinished_span_utf16_start: self.u32()?,
             unfinished_span_utf16_len: self.u32()?,
             candidate_keys: self.u8().filter(|k| *k <= settings::SELECTION_KEYS_MAX)?,
+            user_word_marking: self.flag()?,
+            user_word_result: self.u8().filter(|r| *r <= user_words::RESULT_MAX)?,
             commit: self.text()?,
             preedit: self.text()?,
             candidates: self.texts(CAND_MAX)?,
@@ -1154,6 +1163,8 @@ impl HostSession {
 /// - caret within `preedit`, no control characters in `commit` or `preedit`;
 /// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidate_keys <= 1` (its range only: the shells do not read it where no
 ///   cell is numbered), `candidates.len() <= CAND_MAX`;
+/// - `user_word_result <= 7`, and 0 while `user_word_marking`, which needs an `active_span_utf16_len` that is not 0 and no open window (the clients draw
+///   the active span as the marked part, and tell the user what Enter does then);
 /// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
 ///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
 /// - empty candidates: `candidate_selected == -1 && candidate_first == 0 && candidate_total == 0 && candidate_columns == 0`;
@@ -1168,6 +1179,9 @@ pub fn out_ok(o: &Out) -> bool {
         return false;
     }
     if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) || o.candidate_keys > settings::SELECTION_KEYS_MAX {
+        return false;
+    }
+    if o.user_word_result > user_words::RESULT_MAX || (o.user_word_marking && (o.user_word_result != 0 || o.active_span_utf16_len == 0 || o.candidate_selected != -1)) {
         return false;
     }
     let pre_len = o.preedit.len() as u64;
@@ -1205,7 +1219,7 @@ pub fn out_ok(o: &Out) -> bool {
 }
 
 /// The client's checks of the `Out` inside a `Polled` snapshot, beyond `out_ok` (WIN-W1 §1.2):
-/// ran, no core error, no takeover, empty commit, non-empty preedit, and either `candidate_selected == -1`
+/// ran, no core error, no takeover, empty commit, non-empty preedit, no `user_word_result` (it answers a key), and either `candidate_selected == -1`
 /// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy/Pinyin).
 pub fn snapshot_ok(o: &Out) -> bool {
     out_ok(o)
@@ -1214,6 +1228,7 @@ pub fn snapshot_ok(o: &Out) -> bool {
         && !o.took_over
         && o.commit.is_empty()
         && !o.preedit.is_empty()
+        && o.user_word_result == 0
         && (o.candidate_selected == -1 || (o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0))
 }
 
@@ -1337,6 +1352,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -1639,10 +1656,46 @@ mod tests {
         }
     }
 
-    /// #477: `Out.candidate_keys` is one byte at body offset 57, the last of the fixed header, in an `Out` and in a snapshot; 0 and 1 round-trip and
+    /// #496: `Out.user_word_marking` and `Out.user_word_result` are the last two bytes of the fixed header, at body offsets 58 and 59. A value out of range
+    /// is refused when it is read; what cannot go together is refused by `out_ok`, and a snapshot has no result.
+    #[test]
+    fn out_carries_the_mark_and_its_result_at_the_end_of_its_fixed_header() {
+        let marked = Out { user_word_marking: true, active_span_utf16_len: 1, took_over: false, commit: vec![], ..out() };
+        let said = |result| Out { user_word_result: result, ..out() };
+        let snapshot = |out| ServerMsg::Polled(Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out } });
+        for (m, at) in [(ServerMsg::Out(marked.clone()), 58), (snapshot(marked.clone()), 19 + 58)] {
+            let f = encode_server(12, &m).unwrap();
+            assert_eq!(f[HEADER_LEN + at..][..2], [1, 0], "at body offset {at}");
+            assert!(decode_server(&f) == Some((12, m)));
+            for v in 0..=u8::MAX {
+                for (offset, max) in [(at, 1), (at + 1, 7)] {
+                    let mut g = f.clone();
+                    g[HEADER_LEN + offset] = v;
+                    assert_eq!(decode_server(&g).is_some(), v <= max, "{v} at {offset}");
+                }
+            }
+        }
+        for result in 0..=u8::MAX {
+            let o = said(result);
+            assert_eq!(out_ok(&o), result <= 7, "result {result}");
+            assert_eq!(snapshot_ok(&Out { took_over: false, commit: vec![], ..o.clone() }), result == 0, "result {result} in a snapshot");
+            if result <= 7 {
+                let f = encode_server(12, &ServerMsg::Out(o.clone())).unwrap();
+                assert!(f[HEADER_LEN + 59] == result && decode_server(&f) == Some((12, ServerMsg::Out(o))));
+            }
+            assert_eq!(out_ok(&Out { user_word_result: result, ..marked.clone() }), result == 0, "marked, with result {result}");
+        }
+        assert!(out_ok(&marked) && snapshot_ok(&marked));
+        let row = Out { candidates: vec![w("他")], candidate_total: 1, ..marked.clone() };
+        assert!(out_ok(&row) && snapshot_ok(&row), "a prediction row may be there beside the mark");
+        assert!(!out_ok(&Out { active_span_utf16_len: 0, ..marked.clone() }), "nothing is marked");
+        assert!(!out_ok(&Out { user_word_marking: true, active_span_utf16_len: 1, ..open_out(9, 0, 9) }), "a mark and a window");
+    }
+
+    /// #477: `Out.candidate_keys` is one byte at body offset 57 of the fixed header, in an `Out` and in a snapshot; 0 and 1 round-trip and
     /// anything else is refused when it is read and by `out_ok`.
     #[test]
-    fn out_carries_candidate_keys_at_the_end_of_its_fixed_header() {
+    fn out_carries_candidate_keys_in_its_fixed_header() {
         for keys in 0u8..=settings::SELECTION_KEYS_MAX {
             let mut o = open_out(9, 0, 9);
             o.candidate_keys = keys;
@@ -2195,9 +2248,9 @@ mod tests {
             ..out()
         };
         let f = encode_server(1, &ServerMsg::Out(empty)).unwrap();
-        assert_eq!(f.len(), HEADER_LEN + 70);
+        assert_eq!(f.len(), HEADER_LEN + 72);
         assert!(decode_server(&f).is_some());
-        for at in [58usize, 62, 66] {
+        for at in [60usize, 64, 68] {
             for n in [1u32, 0x8000_0000, 0x8000_0001, u32::MAX] {
                 let mut g = f.clone();
                 g[HEADER_LEN + at..HEADER_LEN + at + 4].copy_from_slice(&n.to_le_bytes());
@@ -2207,7 +2260,7 @@ mod tests {
         // One candidate more than the list may hold, all of them there (empty strings, four bytes each).
         for (n, ok) in [(CAND_MAX, true), (CAND_MAX + 1, false)] {
             let mut g = f.clone();
-            g[HEADER_LEN + 66..HEADER_LEN + 70].copy_from_slice(&(n as u32).to_le_bytes());
+            g[HEADER_LEN + 68..HEADER_LEN + 72].copy_from_slice(&(n as u32).to_le_bytes());
             g.resize(g.len() + 4 * n, 0);
             let len = g.len() as u32;
             g[..4].copy_from_slice(&len.to_le_bytes());

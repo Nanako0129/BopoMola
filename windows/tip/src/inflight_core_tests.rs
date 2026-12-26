@@ -86,6 +86,8 @@ impl Host {
             preedit: w(&o.preedit),
             cursor_utf16: o.cursor_utf16,
             candidate_keys: o.candidate_keys as u8,
+            user_word_marking: o.user_word_marking,
+            user_word_result: o.user_word_result.map_or(0, |r| r as u8),
             candidate_selected: o.selected.map_or(-1, |s| s as i32),
             candidate_first: o.first,
             candidate_total: o.total,
@@ -269,6 +271,9 @@ impl PendingKeySessionPort<()> for App {
     }
     fn live_letters_pick(&self) -> bool {
         self.link.letters_pick
+    }
+    fn live_marked(&self) -> bool {
+        self.link.marked
     }
     fn reset_last_char_kind(&mut self) {}
     fn end_stale_comp(&mut self) {

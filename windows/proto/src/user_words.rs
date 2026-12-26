@@ -1,5 +1,6 @@
-//! The words the user added (docs/spec/user-words.md §6): what the messages about them carry, and what the settings page says about them. The settings
-//! apps of Windows and Linux share the second part; the texts are those of the tables in the spec, which the tests read.
+//! The words the user added (docs/spec/user-words.md §6): what the messages about them carry, what the settings page says about them, and what is said
+//! while a word is marked and added (docs/spec/keys-and-composition.md §4.1.7). Windows and Linux share the texts; they are those of the tables in the
+//! spec, which the tests read.
 //!
 //! R2: the list and its size are text of the user, so nothing here derives `Debug`.
 
@@ -107,7 +108,51 @@ pub(crate) fn word_ok(s: &[u16]) -> bool {
     plain_chars(s).is_some_and(|n| (WORD_MIN..=WORD_MAX).contains(&n))
 }
 
+// ---- marking a word in the composition (docs/spec/keys-and-composition.md §4.1.7) ----
+
+/// `Out::user_word_result`, the numbers of the core (`SHANJIE_WORD_*` of core/include/shanjie.h).
+pub const RESULT_ADDED: u8 = 1;
+pub const RESULT_ALREADY: u8 = 2;
+/// Not 2 to 8 Han characters.
+pub const RESULT_INVALID: u8 = 3;
+/// Nothing may be learned from this text.
+pub const RESULT_NOT_HERE: u8 = 4;
+pub const RESULT_FAILED: u8 = 5;
+pub const RESULT_FULL: u8 = 6;
+pub const RESULT_UNAVAILABLE: u8 = 7;
+pub const RESULT_MAX: u8 = RESULT_UNAVAILABLE;
+
+/// What is said beside the composition while a part of it is marked: the highlight alone does not tell, since the word the cursor is in has one too.
+pub const MARKING_HINT: &str = "Enter：加入自訂詞";
+
+/// What is said once Enter was pressed on it. Never with the word itself.
+pub const fn result_hint(result: u8) -> Option<&'static str> {
+    Some(match result {
+        RESULT_ADDED => "已加入自訂詞",
+        RESULT_ALREADY => "已經是自訂詞",
+        RESULT_INVALID => "只能加入 2 到 8 個中文字",
+        RESULT_NOT_HERE => "這裡不能加入自訂詞",
+        RESULT_FAILED => "沒有存好，請再試一次",
+        RESULT_FULL => "自訂詞已滿，請先移除幾個",
+        RESULT_UNAVAILABLE => "自訂詞現在無法使用",
+        _ => return None,
+    })
+}
+
 // ---- what the settings page says (docs/spec/user-words.md §6.3) ----
+
+/// In place of the list when it has no words and nothing is wrong. The settings page says `no_words_yet` there, which begins with it.
+pub const NO_WORDS: &str = "還沒有自訂詞。";
+
+/// `NO_WORDS`, and how to add one with the settings as they are.
+pub fn no_words_yet(s: &crate::settings::Settings) -> &'static str {
+    match s.layout {
+        0 | 1 if s.user_word_marking_on() => "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。",
+        0 | 1 => "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。",
+        // Their composition has no cursor.
+        _ => "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。",
+    }
+}
 
 /// What the settings app knows about the list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,7 +260,7 @@ impl View {
         }
         View {
             summary,
-            empty: Some(if notices.is_empty() { "還沒有自訂詞。" } else { "清單是空的。" }),
+            empty: Some(if notices.is_empty() { NO_WORDS } else { "清單是空的。" }),
             notices,
             can_remove: ready,
             // A file of another account is never deleted.
@@ -424,6 +469,39 @@ mod tests {
         let (_, rest) = SPEC.split_once(&format!("<!-- view:{name} -->")).expect("the table is in the spec");
         let rows = rest.lines().skip(1).take_while(|l| l.starts_with('|')).skip(2);
         rows.map(|l| l.trim_end().trim_start_matches('|').strip_suffix('|').unwrap().split('|').map(|c| c.trim().trim_matches('`')).collect()).collect()
+    }
+
+    /// What stands in place of a list that has no words yet, for every layout and key habit, chosen or followed.
+    #[test]
+    fn the_empty_list_says_how_to_add_a_word() {
+        use crate::settings::Settings;
+        let rows = table("empty");
+        let text = |layout: &str, marking: &str| rows.iter().find(|r| r[0] == layout && r[1] == marking).unwrap()[2];
+        assert_eq!(rows.len(), 3);
+        for layout in 0..=3 {
+            for key_scheme in 0..=2 {
+                for (user_word_marking, on) in [(0, key_scheme == 1), (1, true), (2, false)] {
+                    let got = no_words_yet(&Settings { layout, key_scheme, user_word_marking, ..Settings::default() });
+                    let want = if layout > 1 { text("雙拼、漢語拼音", "都一樣") } else { text("標準、倚天", if on { "開" } else { "關" }) };
+                    assert_eq!(got, want, "layout {layout}, key scheme {key_scheme}, marking {user_word_marking}");
+                    assert!(got.starts_with(NO_WORDS));
+                }
+            }
+        }
+    }
+
+    /// The hints are those of docs/spec/keys-and-composition.md §4.1.7, one for every result of the core and none else.
+    #[test]
+    fn the_hints_are_those_of_the_spec() {
+        let keys = include_str!("../../../docs/spec/keys-and-composition.md");
+        let section = keys.split_once("### 4.1.7 ").unwrap().1.split_once("### 4.2 ").unwrap().0;
+        for result in 0..=u8::MAX {
+            let row = section.lines().find(|l| l.starts_with(&format!("| {result} | `")));
+            let want = row.map(|l| l.trim_end_matches(['|', ' ']).rsplit_once("| ").unwrap().1);
+            assert_eq!(result_hint(result), want, "result {result}");
+            assert_eq!(want.is_some(), (1..=RESULT_MAX).contains(&result));
+        }
+        assert!(section.contains(&format!("「{MARKING_HINT}」")));
     }
 
     /// What the tables say of one case.

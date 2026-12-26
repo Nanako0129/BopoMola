@@ -655,6 +655,8 @@ mod tests {
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
                 candidate_keys,
+                user_word_marking: false,
+                user_word_result: 0,
                 candidates: ["後", "候", "厚"].iter().map(|s| s.encode_utf16().collect()).collect(),
             };
             let f = fields(&table_of(&o)).to_vec();

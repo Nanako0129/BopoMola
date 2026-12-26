@@ -117,6 +117,8 @@ pub fn parse_all(text: &str) -> (Settings, LinuxExtras) {
     }));
     // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
     s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
+    // Marking a word to add it does not follow the key scheme on Linux (docs/spec/linux.md §4.1): off, and nothing turns it on yet.
+    s.user_word_marking = 2;
     // MEM-MODE-SWITCH-1: Linux has no load-mode switch and always loads memory first (docs/spec/linux.md §4.1); an `AssetMode`
     // left in the file reads as 0.
     s.asset_mode = 0;
@@ -594,6 +596,12 @@ mod tests {
         let s = parse("CtrlPunct=0\nShiftPunct=1\nCtrlPunctMode=2\nShiftLetter=2\n");
         assert_eq!((s.ctrl_punct_choice(), s.shift_punct, s.shift_letter), (2, 1, 2));
         assert_eq!((parse("CtrlPunct=0\n").ctrl_punct_choice(), parse("CtrlPunct=1\n").ctrl_punct_choice()), (0, 1));
+    }
+
+    /// Off under every key habit: the one that has it on in Windows is no reason here.
+    #[test]
+    fn marking_a_word_does_not_follow_the_key_scheme() {
+        assert!(["", "KeyScheme=0\n", "KeyScheme=1\n", "KeyScheme=2\n"].iter().all(|t| !parse(t).user_word_marking_on()));
     }
 
     #[test]

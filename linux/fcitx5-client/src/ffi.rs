@@ -451,6 +451,8 @@ mod tests {
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
                 candidate_keys: keys,
+                user_word_marking: false,
+                user_word_result: 0,
                 candidates: vec![vec![0x5B57], vec![0x81EA]],
             });
             assert_eq!((bopomola_out_selected(&o), label(&o, 1).as_str()), (0, second));

@@ -188,6 +188,8 @@ pub(crate) fn empty_out() -> Out {
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
         candidate_keys: 0,
+        user_word_marking: false,
+        user_word_result: 0,
         candidates: Vec::new(),
     }
 }
@@ -217,6 +219,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn live_sel_open(&self) -> bool;
     /// Whether the last answer taken had a window that is picked from with letters.
     fn live_letters_pick(&self) -> bool;
+    /// Whether the last answer taken had part of the composition marked.
+    fn live_marked(&self) -> bool;
     fn reset_last_char_kind(&mut self);
     fn end_stale_comp(&mut self);
     fn end_comp_on_apply_err(&mut self);
@@ -505,7 +509,8 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
         let letters_pick = on_screen && port.live_letters_pick();
-        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, private });
+        let marked = port.has_comp() && port.live_marked();
+        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, marked, private });
         if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| !app_backspace && may(*k, false)) {
             let (private, allow_learning) = port.sample_pipeline();
             if may(k, private) {
@@ -2875,6 +2880,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn live_letters_pick(&self) -> bool {
         client::letters_pick()
+    }
+    fn live_marked(&self) -> bool {
+        client::marked()
     }
     fn reset_last_char_kind(&mut self) {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
@@ -8626,6 +8634,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: Vec::new(),
         }
     }
@@ -8741,6 +8751,7 @@ mod tests {
         live_page_keys_open: bool,
         live_sel_open: bool,
         live_letters_pick: bool,
+        live_marked: bool,
         preedit: Vec<u16>,
         inserted_ascii: Vec<char>,
         end_stale_calls: u32,
@@ -8788,6 +8799,7 @@ mod tests {
                 live_page_keys_open: false,
                 live_sel_open: false,
                 live_letters_pick: false,
+                live_marked: false,
                 preedit: "他".encode_utf16().collect(),
                 inserted_ascii: Vec::new(),
                 end_stale_calls: 0,
@@ -8849,6 +8861,9 @@ mod tests {
         }
         fn live_letters_pick(&self) -> bool {
             self.live_letters_pick
+        }
+        fn live_marked(&self) -> bool {
+            self.live_marked
         }
         fn reset_last_char_kind(&mut self) {
             self.kind_reset_calls += 1;
@@ -8936,6 +8951,7 @@ mod tests {
             let (at, out) = self.answers.pop_front().unwrap();
             self.now_ms = self.now_ms.max(at);
             self.live_letters_pick = out.candidate_selected >= 0 && out.candidate_keys == 1;
+            self.live_marked = out.user_word_marking;
             ReapResult::Out(out, self.in_flight.pop_front().unwrap())
         }
         fn escape_pending_key(&mut self) {
@@ -9027,6 +9043,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates,
         }
     }
@@ -9324,6 +9342,24 @@ mod tests {
         port.answer(naming);
         port.answer(out_with("他", "", -1, 0, vec![]));
         assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::Pipelined(Some(_))));
+        // A mark on the screen holds Backspace, and nothing else that goes without one. Not a mark that went with its composition.
+        for (marked, comp) in [(true, true), (false, true), (true, false)] {
+            for vk in [0x08, 0x46, 0x33, 0xBC, 0x20] {
+                let mut port = letters_in_flight(1);
+                (port.live_marked, port.has_comp) = (marked, comp);
+                let held = marked && comp && vk == 0x08;
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), !held, "{vk:#x}, marked {marked}, composing {comp}");
+            }
+        }
+        // As the answers on the way left it.
+        let marking = Out { user_word_marking: true, active_span_utf16_len: 1, ..out_with("他們", "", -1, 0, vec![]) };
+        for (first, second, held) in [(true, true, true), (true, false, false), (false, true, true)] {
+            let mut port = letters_in_flight(3);
+            for m in [first, second] {
+                port.answer(if m { marking.clone() } else { out_with("他們", "", -1, 0, vec![]) });
+            }
+            assert_eq!(matches!(next_key(&mut port, 0x08), NextKeyOutcome::Pipelined(Some(_))), !held, "marked {first}, then {second}");
+        }
         // The app lost the focus with such a window open, which closes it without an answer, and came back on a layout whose window is always open
         // (double or Hanyu Pinyin): the letters are typed there.
         for vk in 0x41..=0x5Au32 {
@@ -11499,6 +11535,8 @@ mod tests {
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
                 candidate_keys: 0,
+                user_word_marking: false,
+                user_word_result: 0,
                 candidates: Vec::new(),
             }
         }
@@ -12724,19 +12762,22 @@ mod tests {
         }
 
         #[test]
-        fn the_last_answer_says_whether_letters_pick() {
+        fn the_last_answer_says_whether_letters_pick_and_text_is_marked() {
             let (svc, _ctx_obj, ctx, host) = waiting_service(3);
             let sink: ITfCompositionSink = svc.to_interface();
-            let letters_pick = || RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).live_letters_pick();
-            assert!(!letters_pick());
+            let live = || {
+                let port = RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false);
+                (port.live_letters_pick(), port.live_marked())
+            };
+            assert_eq!(live(), (false, false));
             let word = |c: char| vec![c as u16];
             for (seq, keys, selected) in [(1, 0, 0), (2, 1, 0), (3, 0, -1)] {
                 let open = Out { candidates: vec![word('他'), word('她')], candidate_total: 2, candidate_vertical: 1, ..empty_out() };
-                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, ..if selected < 0 { empty_out() } else { open } };
+                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, user_word_marking: selected < 0, active_span_utf16_len: u32::from(selected < 0), ..if selected < 0 { empty_out() } else { open } };
                 let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
                 host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
                 assert!(matches!(client::reap_pending_key(Some(client::now_ms() + 1_000)), ReapResult::Out(..)), "answer {seq}");
-                assert_eq!(letters_pick(), keys == 1, "answer {seq}");
+                assert_eq!(live(), (keys == 1, selected < 0), "answer {seq}");
             }
             svc.deactivate().unwrap();
         }
