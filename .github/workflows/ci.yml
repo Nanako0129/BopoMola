@@ -2098,9 +2098,11 @@ jobs:
     # Runs when mac_app=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.mac_app == 'true'
     # Steps 3, 6, and 7 launch App-Sandboxed `shanjie --selftest`, which requires an Aqua GUI user session
-    # for `libsystem_secinit`/`secinitd` (headless LaunchDaemon self-hosted runners trap with SIGTRAP / 133).
-    # `swift` and `release.yml` `build` never launch sandboxed apps and keep using `vars.MACOS_TRUSTED_RUNNER`.
-    runs-on: macos-26
+    # for `libsystem_secinit`/`secinitd` (without one they trap with SIGTRAP / 133). The self-hosted runner's VM has to log in
+    # graphically by itself. It has a switch of its own, `vars.MACOS_SHELL_TRUSTED_RUNNER`, unset by default: GitHub's `macos-26`.
+    # Set it (to the same value as `vars.MACOS_TRUSTED_RUNNER`) while GitHub is short of machines, delete it when the own runner is
+    # the longer queue. A job that is queued already keeps the machine it asked for: cancel its run and re-run it to move it.
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_SHELL_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_SHELL_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

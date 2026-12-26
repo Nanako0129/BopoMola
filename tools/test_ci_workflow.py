@@ -354,13 +354,14 @@ class CiWorkflowTrustedRunnerTest(unittest.TestCase):
         head_repo: dict | None = None,
         include_pr_head_null: bool = False,
         trusted_runner: str | None = "bopomola-m6",
+        variable: str = "MACOS_TRUSTED_RUNNER",
     ) -> dict:
         event: dict = {}
         if head_repo is not None:
             event["pull_request"] = {"head": {"repo": head_repo}}
         elif include_pr_head_null:
             event["pull_request"] = {"head": {"repo": None}}
-        vars_ctx = {} if trusted_runner is None else {"MACOS_TRUSTED_RUNNER": trusted_runner}
+        vars_ctx = {} if trusted_runner is None else {variable: trusted_runner}
         return {
             "github": {
                 "event_name": event_name,
@@ -413,27 +414,45 @@ class CiWorkflowTrustedRunnerTest(unittest.TestCase):
         )
         self.assertEqual(got, "bopomola-m6-51699999999-1")
 
-    def test_untrusted_and_unset_cases_fall_back_to_macos26(self) -> None:
-        cases = [
-            ("PR fork=true", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True})),
-            ("PR foreign head repo", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "attacker/BopoMola", "fork": False})),
-            ("PR deleted fork head.repo null", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", include_pr_head_null=True)),
-            ("PR empty event object", self._ctx(event_name="pull_request", ref="refs/pull/565/merge")),
-            ("pull_request_target", self._ctx(event_name="pull_request_target", ref="refs/heads/main", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
-            ("PR fork base repository", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", repository="someone/BopoMola", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
-            ("PR empty MACOS_TRUSTED_RUNNER", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner="")),
-            ("PR absent MACOS_TRUSTED_RUNNER", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner=None)),
-            ("non-main push", self._ctx(event_name="push", ref="refs/heads/feat/test")),
-            ("push on fork repository", self._ctx(event_name="push", ref="refs/heads/main", repository="someone/BopoMola")),
-            ("push empty MACOS_TRUSTED_RUNNER", self._ctx(event_name="push", ref="refs/heads/main", trusted_runner="")),
-            ("push absent MACOS_TRUSTED_RUNNER", self._ctx(event_name="push", ref="refs/heads/main", trusted_runner=None)),
-        ]
-        for label, ctx in cases:
-            with self.subTest(label):
-                self.assertEqual(eval_gha_expr(self.swift_runs_on, ctx), "macos-26")
+    def _fall_back_cases(self, variable: str) -> list:
+        def ctx(**kw) -> dict:
+            return self._ctx(variable=variable, **kw)
 
-    def test_shell_stays_on_macos26_in_slice1(self) -> None:
-        self.assertEqual(self.shell_runs_on, "macos-26")
+        return [
+            ("PR fork=true", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True})),
+            ("PR foreign head repo", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "attacker/BopoMola", "fork": False})),
+            ("PR deleted fork head.repo null", ctx(event_name="pull_request", ref="refs/pull/565/merge", include_pr_head_null=True)),
+            ("PR empty event object", ctx(event_name="pull_request", ref="refs/pull/565/merge")),
+            ("pull_request_target", ctx(event_name="pull_request_target", ref="refs/heads/main", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
+            ("PR fork base repository", ctx(event_name="pull_request", ref="refs/pull/565/merge", repository="someone/BopoMola", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
+            ("PR empty variable", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner="")),
+            ("PR absent variable", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner=None)),
+            ("non-main push", ctx(event_name="push", ref="refs/heads/feat/test")),
+            ("push on fork repository", ctx(event_name="push", ref="refs/heads/main", repository="someone/BopoMola")),
+            ("push empty variable", ctx(event_name="push", ref="refs/heads/main", trusted_runner="")),
+            ("push absent variable", ctx(event_name="push", ref="refs/heads/main", trusted_runner=None)),
+            ("workflow_dispatch", ctx(event_name="workflow_dispatch", ref="refs/heads/main")),
+        ]
+
+    def test_untrusted_and_unset_cases_fall_back_to_macos26(self) -> None:
+        for job, variable, runs_on in (
+            ("swift", "MACOS_TRUSTED_RUNNER", self.swift_runs_on),
+            ("shell", "MACOS_SHELL_TRUSTED_RUNNER", self.shell_runs_on),
+        ):
+            for label, ctx in self._fall_back_cases(variable):
+                with self.subTest(f"{job}: {label}"):
+                    self.assertEqual(eval_gha_expr(runs_on, ctx), "macos-26")
+
+    def test_shell_and_swift_each_have_their_own_switch(self) -> None:
+        pr = {"event_name": "pull_request", "ref": "refs/pull/565/merge", "head_repo": {"full_name": "Nanako0129/BopoMola", "fork": False}}
+        for event in ({"event_name": "push"}, pr):
+            only_swift = self._ctx(**event)
+            only_shell = self._ctx(**event, variable="MACOS_SHELL_TRUSTED_RUNNER")
+            with self.subTest(event["event_name"]):
+                self.assertEqual(eval_gha_expr(self.shell_runs_on, only_swift), "macos-26")
+                self.assertEqual(eval_gha_expr(self.swift_runs_on, only_shell), "macos-26")
+                # one label for both: either of the run's two runners may take either job
+                self.assertEqual(eval_gha_expr(self.shell_runs_on, only_shell), "bopomola-m6-51699999999-1")
 
 
 class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
