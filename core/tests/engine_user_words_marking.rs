@@ -1893,12 +1893,12 @@ fn a_word_with_a_syllable_that_the_lexicon_lacks_can_be_added() {
 }
 
 /// Which reading such a syllable gets, once no setting reads it and the word that held it is gone: the third tone for the second, as when the setting is
-/// turned off over free syllables, else the tone with the best character, else what a slip makes of it.
+/// turned off over free syllables, else the tone with the best character, also where a slip makes a better one of it, else what a slip makes of it.
 #[test]
 fn a_syllable_that_nothing_reads_any_more_gets_a_reading() {
     for (flags, typed_, now, text) in [(0, "ㄨㄛˊ", "ㄨㄛˇ", "我心"), (0, "ㄕㄥ˙", "ㄕㄥˋ", "聖心"), (FUZZY_ONE_SYM, "ㄍㄜ", "ㄎㄜ", "科心")] {
         for gone in ["removed", "taken apart"] {
-            let mut e = tiny_with("ㄨㄛˇ 我 -2.0\nㄨㄛˋ 握 -1.0\nㄕㄥ 生 -4.0\nㄕㄥˋ 聖 -3.0\nㄎㄜ 科 -3.0\n");
+            let mut e = tiny_with("ㄨㄛˇ 我 -2.0\nㄨㄛˋ 握 -1.0\nㄕㄥ 生 -4.0\nㄕㄥˋ 聖 -3.0\nㄔㄥ˙ 稱 -1.0\nㄎㄜ 科 -3.0\n");
             e.set_fuzzy(flags).unwrap();
             // A light tone is taken behind another syllable only.
             assert_eq!(typed(&mut e, "", &format!("ㄊㄚ {typed_} ㄒㄧㄣ")).preedit, format!("他{text}"), "premise");
@@ -2013,6 +2013,35 @@ fn a_word_with_such_a_syllable_is_learned_like_any_other() {
         assert_eq!(e.key(k(Enter)).unwrap().commit, "洗歡");
         assert_eq!(typed(&mut e, "我們", sound).preedit, "洗歡", "marked: {marked_}");
         assert_eq!(all_known(&e).iter().filter(|r| r.1.contains("ㄏㄨㄤ")).map(|r| r.2.as_str()).collect::<Vec<_>>(), ["洗歡"], "and no other");
+    }
+}
+
+/// The word is no longer in the list, or the list is not read any more, when the text is sent: nothing of that syllable is learned, as in any other text.
+#[test]
+fn a_word_that_is_not_read_teaches_no_such_syllable() {
+    for gone in ["not read", "another folder", "neither"] {
+        let mut e = tiny(&dir());
+        e.set_fuzzy(FUZZY_ONE_SYM).unwrap();
+        let sound = "ㄒㄧˇ ㄏㄨㄤ";
+        typed(&mut e, "我們", sound);
+        press(&mut e, &[k(Home), k(Right)]);
+        pick(&mut e, "洗").unwrap();
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+        e.reset(ResetMode::Discard);
+        typed(&mut e, "我們", sound);
+        pick(&mut e, "喜歡").unwrap();
+        e.key(k(Enter)).unwrap();
+        typed(&mut e, "我們", sound);
+        pick(&mut e, "洗歡").unwrap();
+        match gone {
+            "not read" => e.set_learning_read(false),
+            "another folder" => assert!(e.user_words_open(&dir()).is_none()),
+            _ => {}
+        }
+        assert_eq!(e.key(k(Enter)).unwrap().commit, "洗歡");
+        let words: Vec<_> = e.learner().records().iter().map(|r| r.word.clone()).collect();
+        assert_eq!(words.contains(&"洗歡".to_string()), gone == "neither", "{gone}: {words:?}");
     }
 }
 
