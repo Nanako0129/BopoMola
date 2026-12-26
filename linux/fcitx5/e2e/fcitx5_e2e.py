@@ -12,7 +12,9 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
     needs at least 30); with the engine gone fcitx5 does not spin on the dead doorbell; reconnections leave no descriptor open;
   - without a doorbell the median is that of the 30 ms poll timer, under 80 ms (its accuracy is 1 ms, not the event loop's 250);
   - the engine stopped (SIGSTOP): every key returns within 500 ms (+ bus slack) and fcitx5 keeps answering; after SIGCONT
-    typing comes back.
+    typing comes back;
+  - #402: what is typed while the engine is stopped for 1.25 s or 4 s comes out as if it had not been (only the first key waits);
+    a context left meanwhile, or one that became a password field, gets none of it, nor does the one that is typed into next.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs this test reads from
 /proc (processes whose executable is the engine this run built), never by name.
 """
@@ -1417,6 +1419,107 @@ def kill_engines():
     return pids
 
 
+def stop(pids):
+    """Stops the processes, and waits until every thread of them is: on a busy machine one still answers a key for a moment after the signal."""
+    for p in pids:
+        os.kill(p, signal.SIGSTOP)
+
+    def runs(p):
+        for t in os.listdir(f"/proc/{p}/task"):
+            with open(f"/proc/{p}/task/{t}/stat") as f:
+                if f.read().rpartition(")")[2].split()[0] != "T":
+                    return True
+        return False
+
+    by = time.time() + 5
+    while any(runs(p) for p in pids):
+        if time.time() > by:
+            raise SystemExit("an engine did not stop in 5 s")
+        time.sleep(0.001)
+
+
+def stopped(pids, seconds, act):
+    """Runs `act` with the engines stopped, for `seconds` in all; what it returned."""
+    try:
+        stop(pids)
+        t0 = time.time()
+        got = act()
+        while time.time() - t0 < seconds:
+            pump(0.02)
+    finally:
+        for p in pids:
+            os.kill(p, signal.SIGCONT)
+    pump(1.0)
+    return got
+
+
+def typed_while_stopped_checks(c):
+    pids = engines()
+    check("keys in a pause: an engine was found to stop", bool(pids), repr(pids))
+    for seconds in (1.25, 4.0):
+        for round_ in range(3):
+            c.press("Escape")
+            c.commits.clear()
+            keys = stopped(pids, seconds, lambda: [c.press(k) for k in "hk4g4"])
+            c.press("Return")
+            got = "".join(c.commits)
+            check(f"stopped for {seconds} s, round {round_}: what was typed comes out", got == "測試", repr(got))
+            check(
+                f"stopped for {seconds} s, round {round_}: only the first key waits",
+                all(h for h, _ in keys) and keys[0][1] < 0.6 and all(t < 0.2 for _, t in keys[1:]),
+                repr([(h, round(t, 3)) for h, t in keys]),
+            )
+
+    # The focus goes to another context meanwhile, and that one is typed into.
+    other = Client("kate")
+    c.focus_in()
+    c.commits.clear()
+
+    def leave():
+        c.type("hk")
+        c.focus_out()
+        other.focus_in()
+
+    stopped(pids, 1.25, leave)
+    check("left in a pause: the next context gets none of it", other.commits == [] and other.preedit == "", repr((other.commits, other.preedit)))
+    typed = other.type("hk4g4")
+    other.press("Return")
+    check("left in a pause: the next context types", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
+    check("left in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
+
+    # Typed into while the engine is still stopped: the focus left the first context, which gave its keys up, so those of the next one go behind them.
+    other.focus_out()
+    c.focus_in()
+    c.commits.clear()
+    other.commits.clear()
+
+    def leave_and_type():
+        c.type("hk")
+        c.focus_out()
+        other.focus_in()
+        return other.type("hk4g4")
+
+    typed = stopped(pids, 2.0, leave_and_type)
+    other.press("Return")
+    check("typed into the next context in a pause: it comes out", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
+    check("typed into the next context in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
+    other.focus_out()
+    c.focus_in()
+
+    # The field becomes a password field meanwhile.
+    c.commits.clear()
+
+    def secret():
+        c.type("hk4")
+        c.caps(CAP_PASSWORD)
+
+    stopped(pids, 1.25, secret)
+    check("a password field in a pause: nothing composed, nothing sent", c.commits == [] and c.preedit == "", repr((c.commits, c.preedit)))
+    check("a password field in a pause: its keys are the app's", not c.press("g")[0] and c.commits == [], repr(c.commits))
+    c.caps(0)
+    check("typing comes back after the pauses", c.wait_ready(30))
+
+
 def main():
     if not wait_for_fcitx():
         print("FAIL fcitx5 never took its bus name")
@@ -1540,9 +1643,8 @@ def main():
     # The engine stopped: keys cost at most 500 ms each, fcitx5 keeps answering.
     pids = engines()
     check("engine stopped: an engine was found to stop", bool(pids), repr(pids))
-    for p in pids:
-        os.kill(p, signal.SIGSTOP)
     try:
+        stop(pids)
         times = [c.press(k)[1] for k in "hk4"]
         check("engine stopped: every key returns within 500 ms", all(t < 0.6 for t in times), repr([round(t, 3) for t in times]))
         check("engine stopped: fcitx5 keeps answering", alive())
@@ -1551,6 +1653,7 @@ def main():
             os.kill(p, signal.SIGCONT)
     c.press("Escape")
     check("engine resumed: typing comes back (after the 10 s breaker)", c.wait_ready(30))
+    typed_while_stopped_checks(c)
 
     # An engine that gives no doorbell (an older one, or one that could not attach it): the row comes at the poll timer. Under 20 ms there would
     # have been a doorbell; at sd-event's default accuracy of 250 ms the median is above 100.
