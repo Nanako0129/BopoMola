@@ -1326,6 +1326,34 @@ fn a_typed_sound_is_stored_while_it_can_be_typed() {
     }
 }
 
+/// Two words side by side, both picked, each on a sound that no setting reads any more: when one of them goes, its sound becomes one of the lexicon, and
+/// the other word keeps its own.
+#[test]
+fn a_lost_sound_under_another_picked_word_stays() {
+    let words = [("ㄊㄚ ㄕㄥ˙", "他生"), ("ㄨㄛˇ ㄇㄠ˙", "我貓")];
+    for first in [true, false] {
+        let mut e = tiny_with("ㄨㄛˇ 我 -2.0\nㄕㄥ 生 -4.0\nㄇㄠ 貓 -2.0\n");
+        for (reading, _) in words {
+            typed(&mut e, "", reading);
+            mark(&mut e, 2);
+            assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added), "premise");
+        }
+        typed(&mut e, "", "ㄊㄚ ㄕㄥ˙ ㄨㄛˇ ㄇㄠ˙");
+        for (after, (_, word)) in [2, 4].into_iter().zip(words) {
+            e.key(k(Home)).unwrap();
+            press(&mut e, &vec![k(Right); after]);
+            pick(&mut e, word).unwrap();
+        }
+        e.set_tone3(false).unwrap();
+        assert_eq!(e.syllables().join(" "), "ㄊㄚ ㄕㄥ˙ ㄨㄛˇ ㄇㄠ˙", "premise: both are held");
+        let (reading, word) = words[usize::from(!first)];
+        e.user_word_remove(reading, word).unwrap();
+        e.key(k(End)).unwrap(); // the next decode lets go of the word
+        assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄊㄚ")).preedit, "他生我貓他");
+        assert_eq!(e.syllables().join(" "), if first { "ㄊㄚ ㄕㄥ ㄨㄛˇ ㄇㄠ˙ ㄊㄚ" } else { "ㄊㄚ ㄕㄥ˙ ㄨㄛˇ ㄇㄠ ㄊㄚ" });
+    }
+}
+
 /// A character that was picked for an English token has the sound of the character: a token is none, and the word is one to add.
 #[test]
 fn a_character_picked_for_a_token_has_its_own_sound() {

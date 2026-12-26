@@ -8180,6 +8180,7 @@ impl Engine {
         }
         wipe_list(&mut self.pend_prev, [None; 3]);
         release(&mut self.syls);
+        release(&mut self.as_typed);
         release(&mut self.fixed);
         release(&mut self.path);
         release(&mut self.unigram_spans);
