@@ -46,3 +46,9 @@ pub mod addon;
 pub mod ffi;
 #[cfg(unix)]
 pub mod sys;
+
+/// Tests only: what is left in freed memory (`windows/proto`), for the tests of the shared `client`.
+#[cfg(all(unix, test))]
+#[allow(dead_code)]
+#[path = "../../../windows/proto/src/freed.rs"]
+mod freed;

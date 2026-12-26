@@ -623,6 +623,7 @@ dependencies = [
 name = "shanjie-tip"
 version = "0.0.0"
 dependencies = [
+ "core",
  "libc",
  "shanjie-win-proto",
  "windows",
