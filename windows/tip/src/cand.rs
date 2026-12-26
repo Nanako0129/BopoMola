@@ -31,6 +31,7 @@ use crate::poll;
 use crate::timing;
 #[cfg(windows)]
 use crate::uielem;
+use shanjie_win_proto::user_words;
 #[cfg(windows)]
 use shanjie_win_proto::ClientConfig;
 use shanjie_win_proto::Out;
@@ -550,10 +551,32 @@ pub fn capture(
     }
 }
 
-/// Compact English-run break hint (`"空白：英文斷開"`, WIN-W3 §1.3). Built inside an edit session and
+/// What the compact bar below the composition says (docs/spec/windows-tip.md §3.15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// An English run is open: Space breaks it off.
+    EnglishBreak,
+    /// Part of the composition is marked: Enter adds it to the user's words and does not send the text.
+    Marking,
+    /// What became of the marked word: `Out::user_word_result`, not 0.
+    WordResult(u8),
+}
+
+impl Hint {
+    pub fn text(self) -> &'static str {
+        match self {
+            Hint::EnglishBreak => "空白：英文斷開",
+            Hint::Marking => user_words::MARKING_HINT,
+            Hint::WordResult(code) => user_words::result_hint(code).unwrap_or_default(),
+        }
+    }
+}
+
+/// The compact hint bar. Built inside an edit session and
 /// drawn after it while keeping `page_keys_open == false` / `sel_open == false` in `TextService`.
 #[cfg(windows)]
 pub struct HintShow {
+    pub hint: Hint,
     pub rect: RECT,
     pub owner: HWND,
     pub t_out: u64,
@@ -561,12 +584,12 @@ pub struct HintShow {
     pub candidate_size: u8,
 }
 
-/// Captures the composition's screen rectangle for `"空白：英文斷開"`, suppressing `GetTextExt` in password/PIN
+/// Captures the composition's screen rectangle for the hint bar, suppressing `GetTextExt` in password/PIN
 /// fields, Win32 Edit/RichEdit `ES_PASSWORD` controls, and fail-closed `InputScope` errors via `privacy_gate`
 /// (preserving initial `E_FAIL` allowance via `HwndEditKind::allows_initial_e_fail()` for `RichEditNonPassword`
 /// and `WordDocCanvas` so Notepad and Word still show the hint).
 #[cfg(windows)]
-pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
+pub fn capture_hint(hint: Hint, ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
     if suppress_cand {
         return None;
     }
@@ -586,7 +609,7 @@ pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_o
         let mut clipped = BOOL(0);
         view.GetTextExt(ec, &range, &mut rect, &mut clipped).ok()?;
         let owner = view.GetWnd().unwrap_or_default();
-        Some(HintShow { rect, owner, t_out, candidate_size })
+        Some(HintShow { hint, rect, owner, t_out, candidate_size })
     }
 }
 
@@ -1775,15 +1798,14 @@ fn draw_mode(d2d: &ID2D1Factory, dw: &IDWriteFactory, snap: &HoverSnap, hover: O
     }
 }
 
-/// Draws the compact `"空白：英文斷開"` hint bar for an open English run.
+/// Draws the compact hint bar.
 #[cfg(windows)]
-fn draw_hint(d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, light: bool, work_w: i32) -> Option<Frame> {
-    // 空白：英文斷開
-    const HINT_TEXT: [u16; 7] = [0x7A7A, 0x767D, 0xFF1A, 0x82F1, 0x6587, 0x65B7, 0x958B];
+fn draw_hint(hint: Hint, d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, light: bool, work_w: i32) -> Option<Frame> {
+    let text: Vec<u16> = hint.text().encode_utf16().collect();
     let theme = if light { &LIGHT } else { &DARK };
     let (_, number_format) = formats(dw, m)?;
     let cap = (work_w / 2).max(1);
-    let hint_layout = layout(dw, &HINT_TEXT, &number_format, cap, m.block_h)?;
+    let hint_layout = layout(dw, &text, &number_format, cap, m.block_h)?;
     let mut tm = DWRITE_TEXT_METRICS::default();
     // SAFETY: live layout and valid out pointer.
     unsafe { hint_layout.GetMetrics(&mut tm) }.ok()?;
@@ -2057,7 +2079,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     true
 }
 
-/// Draws the `"空白：英文斷開"` hint bar and shows the D2D popup without opening a candidate list or UIElement.
+/// Draws the hint bar and shows the D2D popup without opening a candidate list or UIElement.
 /// Cancels pending `hide_later`, ends any active `uielem`, and clears `HoverSnap`/interactive `STATE` so
 /// `wnd_proc` mouse/hover/wheel handlers ignore events on the hint bar (WIN-W3 §1.3, W8-02, W8-04).
 #[cfg(windows)]
@@ -2097,7 +2119,7 @@ fn show_hint_inner(v: HintShow) -> bool {
     let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
     let work_w = work.right.saturating_sub(work.left);
     let m = Metrics::for_size(dpi, v.candidate_size);
-    let Some(frame) = draw_hint(&d2d, &dw, &m, light_theme(), work_w) else { return false };
+    let Some(frame) = draw_hint(v.hint, &d2d, &dw, &m, light_theme(), work_w) else { return false };
     let comp = Rect { left: v.rect.left, top: v.rect.top, right: v.rect.right, bottom: v.rect.bottom };
     let (x, y) = candlayout::place(comp, frame.w, frame.h, work);
     if !present(hwnd, &frame, x, y) {
@@ -2307,6 +2329,27 @@ mod tests {
             t_out: 0,
             needs_layout_retry: false,
             anchor_span: None,
+        }
+    }
+
+    /// Each of them fits its bar, at every size, and looks like no other.
+    #[cfg(windows)]
+    #[test]
+    fn every_hint_is_drawn() {
+        let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let (d2d, dw) = factories().unwrap();
+        let hints: Vec<Hint> = [Hint::EnglishBreak, Hint::Marking].into_iter().chain((1..=user_words::RESULT_MAX).map(Hint::WordResult)).collect();
+        for (dpi, size) in [(96, 0), (96, 2), (240, 0), (240, 2)] {
+            let m = Metrics::for_size(dpi, size);
+            let cap = m.hint_size(1920 / 2, 1920).0;
+            let drawn: Vec<(i32, Vec<u8>)> = hints
+                .iter()
+                .map(|&h| draw_hint(h, &d2d, &dw, &m, true, 1920).map(|f| (f.w, pixels(&f))).unwrap_or_else(|| panic!("{h:?} at {dpi} dpi, size {size}")))
+                .collect();
+            for (i, (w, p)) in drawn.iter().enumerate() {
+                assert!(*w < cap, "{:?} is cut off at {dpi} dpi, size {size}", hints[i]);
+                assert!(!drawn[..i].iter().any(|(_, q)| q == p), "{:?} at {dpi} dpi, size {size}", hints[i]);
+            }
         }
     }
 

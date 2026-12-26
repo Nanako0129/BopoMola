@@ -524,7 +524,16 @@ struct SettingsPageForm: View {
                     Toggle(MenuText.excludeBackup, isOn: Binding(get: { model.backupExcluded }, set: { model.setBackupExcluded($0) }))
                     Button(MenuText.clear) { model.clear() }
                 }
-                Section { UserWordsRow(model: model, words: model.userWords) }
+                Section {
+                    UserWordsRow(model: model, words: model.userWords)
+                    // docs/spec/keys-and-composition.md §4.1.7: one row as 速度優先 is; the ⓘ works while the toggle is greyed.
+                    HStack {
+                        NotedToggle(UserWordsText.marking, note: model.userWordMarkingEnabled ? nil : UserWordsText.markingGreyed,
+                                    isOn: Binding(get: { model.userWordMarking }, set: { model.setUserWordMarking($0) }))
+                            .disabled(!model.userWordMarkingEnabled)
+                        InfoButton(text: UserWordsText.markingNote)
+                    }
+                }
             case .diagnostics:
                 Section("診斷") {
                     NotedToggle("記錄偶發問題的診斷資料", note: "只存在這台 Mac 的記憶體裡，不會自動送出。會記下放開 Shift 時算不算單按（按著 Shift 打字時不記）、切換中英、換 App 的時間與 App 的識別碼（例如 com.apple.TextEdit），以及每段期間 Shift 等修飾鍵是否都送到了輸入法（和系統的總次數比對，只記全部、部分或沒有，不記次數與哪個鍵），不記你打的字。紀錄留到輸入法結束，可能涵蓋好幾天；安全輸入時不記 Shift；輸入法察覺到安全輸入的那一段，這一項也不記；切換中英照記。",

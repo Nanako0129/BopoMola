@@ -217,6 +217,11 @@ final class DefaultsHalfPunctStore: HalfPunctStore {
         get { UserDefaults.standard.string(forKey: "spaceBehavior") }
         set { UserDefaults.standard.set(newValue, forKey: "spaceBehavior") }
     }
+    /// 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7), key `userWordMarking` (Bool); absent means off.
+    var userWordMarking: Bool? {
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "userWordMarking")) }
+        set { UserDefaults.standard.set(newValue, forKey: "userWordMarking") }
+    }
     var halfPunct: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "halfPunct")) }
         set { UserDefaults.standard.set(newValue, forKey: "halfPunct") }
@@ -541,7 +546,8 @@ func runServer() -> Never {
     let notifier = UpdateNotifier(updates: updates)
     let settings = SettingsLauncher(shell: App.shell)
     App.shell?.onOpenSettings = { settings.show() }
-    App.shell?.onOpenCandidateSettings = { settings.show(page: .candidates) }  // docs/spec/english-mixed.md §10.3
+    App.shell?.onOpenUserWords = { settings.show(.showUserWords) }
+    App.shell?.onOpenCandidateSettings = { settings.show(.show(.candidates)) }  // docs/spec/english-mixed.md §10.3
     updates.closeSettings = { then in settings.close(then: then) }
     // SEC-3A-07: reclaim cached working memory and rebuildable caches on macOS memory pressure
     // warnings/critical events (only in the long-lived IMK server, never in install/--selftest).

@@ -35,6 +35,10 @@ pub const VAL_SPACE_BEHAVIOR: &str = "SpaceBehavior";
 /// Highest valid `SpaceBehavior` (`0` open candidates / `1` commit at end + space / `2` insert space unit).
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
 pub const VAL_SHIFT_ENTER_COMMIT_ONLY: &str = "ShiftEnterCommitOnly";
+/// Marking a word in the composition to add it (docs/spec/keys-and-composition.md §4.1.7).
+pub const VAL_USER_WORD_MARKING: &str = "UserWordMarking";
+/// 0 follow `KeyScheme` / 1 on / 2 off.
+pub const USER_WORD_MARKING_MAX: u8 = 2;
 pub const VAL_HALF_PUNCT: &str = "HalfPunct";
 pub const VAL_HALF_PUNCT_MASK: &str = "HalfPunctMask";
 pub const VAL_PROFILE_MODE: &str = "ProfileMode";
@@ -197,6 +201,9 @@ pub struct Settings {
     pub space_behavior: u8,
     /// Whether `Shift+Enter` commits active composition without forwarding the key to the app (default false). Not in `ClientConfig`.
     pub shift_enter_commit_only: bool,
+    /// Marking a word in the composition to add it: 0 follow / 1 on / 2 off (default 0; Linux 2). Read `user_word_marking_on`. Not in `ClientConfig`: the
+    /// clients go by `Out.user_word_marking`.
+    pub user_word_marking: u8,
     /// Half-width punctuation toggle (default false; W1 stored-only in engine).
     pub half_punct: bool,
     /// 27-bit half-width punctuation mask (default `HALF_PUNCT_DEFAULT_MASK`).
@@ -278,6 +285,7 @@ impl Default for Settings {
             symbol_menu: false,
             space_behavior: 0,
             shift_enter_commit_only: false,
+            user_word_marking: 0,
             half_punct: false,
             half_punct_mask: HALF_PUNCT_DEFAULT_MASK,
             profile_mode: 0,
@@ -492,6 +500,16 @@ impl Settings {
         }
     }
 
+    /// Whether Shift with the arrows marks a word (`shanjie_engine_set_user_word_marking`): chosen, or followed, which is on under key scheme 1, whose
+    /// input method has it. The Zhuyin layouts only; the core ignores it in the others.
+    pub fn user_word_marking_on(&self) -> bool {
+        match self.user_word_marking {
+            1 => true,
+            2 => false,
+            _ => self.key_scheme == 1,
+        }
+    }
+
     /// The values to store for a `CtrlPunctMode` choice: `CtrlPunct` too, for a version from before it.
     pub fn ctrl_punct_writes(choice: u8) -> [(&'static str, u32); 2] {
         [(VAL_CTRL_PUNCT_MODE, u32::from(choice)), (VAL_CTRL_PUNCT, u32::from(choice == 1))]
@@ -544,6 +562,7 @@ impl Settings {
             symbol_menu: clamp_bool(get(VAL_SYMBOL_MENU), def.symbol_menu),
             space_behavior: clamp_enum(get(VAL_SPACE_BEHAVIOR), SPACE_BEHAVIOR_MAX, def.space_behavior),
             shift_enter_commit_only: clamp_bool(get(VAL_SHIFT_ENTER_COMMIT_ONLY), def.shift_enter_commit_only),
+            user_word_marking: clamp_enum(get(VAL_USER_WORD_MARKING), USER_WORD_MARKING_MAX, def.user_word_marking),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
             profile_mode: clamp_enum(get(VAL_PROFILE_MODE), 2, def.profile_mode),
@@ -708,6 +727,7 @@ mod tests {
         assert!(s.app_profiles.is_empty());
         assert!(!s.candidate_forward);
         assert_eq!(s.selection_keys, 0);
+        assert!(s.user_word_marking == 0 && s.user_word_marking_on(), "it follows, and the default key habit has it");
         assert!(s.prediction);
         assert!(!s.browser_first_syllable);
         assert!(!s.abbreviation);
@@ -952,6 +972,20 @@ mod tests {
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.candidate_forward, want, "raw={raw}");
             assert!(!s.affects_client_config(&def));
+        }
+    }
+
+    #[test]
+    fn user_word_marking_follows_the_key_scheme_unless_it_is_chosen() {
+        for (raw, want) in [(None, 0u8), (Some(0u32), 0), (Some(1), 1), (Some(2), 2), (Some(3), 0), (Some(256), 0), (Some(u32::MAX), 0)] {
+            for key_scheme in 0..=2 {
+                let mut s = Settings::from_lookup(|k| raw.filter(|_| k == VAL_USER_WORD_MARKING), std::iter::empty());
+                s.key_scheme = key_scheme;
+                assert_eq!(s.user_word_marking, want, "raw={raw:?}");
+                assert_eq!(s.user_word_marking_on(), want == 1 || (want == 0 && key_scheme == 1), "raw={raw:?} key_scheme={key_scheme}");
+                let def = Settings { key_scheme, ..Settings::default() };
+                assert!(!s.affects_client_config(&def) && !s.affects_w1_engine_setter(&def) && !s.affects_w1_packs(&def));
+            }
         }
     }
 

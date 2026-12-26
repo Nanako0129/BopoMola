@@ -10,6 +10,7 @@
 
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply, Step};
+use crate::marking::{Marks, When};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
 use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
@@ -213,6 +214,8 @@ pub struct Ctx {
     is_browser: bool,
     /// Suppresses key-repeat while `Ctrl+Alt+G` stays held (cleared on release, `Shift`, `focus_in`, `end`, `passthrough`; `SEC-05`).
     simplified_hotkey_held: bool,
+    /// The hint while a word is marked and added, and the Enter that is held after it.
+    marks: Marks,
 }
 
 impl Ctx {
@@ -224,8 +227,15 @@ impl Ctx {
         self.composing
     }
 
-    /// What an answer says about the composition, whether or not others are still to come.
+    /// What to show beside the composition now, whatever the last call gave back; empty: nothing.
+    pub fn hint(&self) -> &'static str {
+        self.marks.hint()
+    }
+
+    /// What an answer says about the composition, whether or not others are still to come. Every answer comes by here by itself: two taken together
+    /// (`then`) have the result of the second one only.
     fn note_out(&mut self, o: &Out) {
+        self.marks.answer(o);
         self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
     }
@@ -245,6 +255,7 @@ impl Ctx {
         self.window_open = false;
         self.last_char_kind = LastCharKind::Unknown;
         self.simplified_hotkey_held = false;
+        self.marks.ended();
         self.gate.composition_ended();
         self.poller.ended();
     }
@@ -323,8 +334,8 @@ fn clipboard_key(ctx: &Ctx, k: &keys::Key) -> bool {
     k.kind == keys::KIND_CHAR && k.ch == u32::from(';') && (k.modifiers & !keys::MOD_CAPS) == keys::MOD_CONTROL && !ctx.composing && !ctx.window_open
 }
 
-/// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not. `letters_pick` is the connection's.
-fn may_pipeline(ctx: &Ctx, layout: u8, letters_pick: bool, sym: u32, states: u32, k: &keys::Key) -> bool {
+/// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not. `letters_pick` and `marked` are the connection's.
+fn may_pipeline(ctx: &Ctx, layout: u8, (letters_pick, marked): (bool, bool), sym: u32, states: u32, k: &keys::Key) -> bool {
     let key = match (sym, k.kind) {
         (0xff80..=0xffbe, _) => PipeKey::Other,
         (0x20, KIND_SPACE) => PipeKey::Space,
@@ -343,6 +354,7 @@ fn may_pipeline(ctx: &Ctx, layout: u8, letters_pick: bool, sym: u32, states: u32
         window: ctx.window_open || matches!(layout, 2 | 3),
         // Only a window that is drawn: with none to look at, a letter is typed.
         letters_pick: ctx.window_open && letters_pick,
+        marked: ctx.composing && marked,
         // `key_inner` let every key of such a field through.
         private: ctx.gate.passthrough(),
     };
@@ -386,6 +398,8 @@ fn synthetic_commit_out(config_gen: u64, commit: Vec<u16>) -> Out {
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
         candidate_keys: 0,
+        user_word_marking: false,
+        user_word_result: 0,
         candidates: Vec::new(),
     }
 }
@@ -1168,6 +1182,7 @@ impl Client {
             excluded_ascii: true,
             is_browser: false,
             simplified_hotkey_held: false,
+            marks: Marks::default(),
         }
     }
 
@@ -1449,6 +1464,7 @@ impl Client {
     }
 
     fn release_inner(&mut self, ctx: &mut Ctx) {
+        ctx.marks.left();
         // The keys in flight of another context have taken the engine from this one already; they and their answers are not this one's to give up.
         if self.inflight_owner().is_some_and(|c| c != ctx.id) {
             ctx.end();
@@ -1588,13 +1604,20 @@ impl Client {
     /// One fcitx5 key event (`sym` keysym, `code` X keycode = evdev + 8, `states` fcitx5 `KeyStates`).
     #[allow(clippy::too_many_arguments)]
     pub fn key(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
-        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, caps, program))
+        self.key_at(ctx, sym, code, states, release, 0, caps, program)
+    }
+
+    /// `key`, with what fcitx5 says about when it happened (milliseconds; 0: the frontend does not say).
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_at(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, time, caps, program))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let at = When { told: time, seen: self.now() };
         // The gate is sampled on every key, never cached.
-        let mut flags = self.update(ctx, caps, program);
+        let flags = self.update(ctx, caps, program);
         if ctx.gate.passthrough() {
             ctx.simplified_hotkey_held = false;
             self.shift.interrupt();
@@ -1608,15 +1631,29 @@ impl Client {
             return (flags | f, o);
         }
         if release {
+            ctx.marks.release(sym, at);
             if keys::is_simplified_hotkey_release_key(sym) {
                 ctx.simplified_hotkey_held = false;
             }
             return (flags, None);
         }
         self.shift.interrupt();
+        if ctx.marks.press(sym, ibus_state(states, false), states & ks::REPEAT != 0, at) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text.
+            return (flags | EAT, None);
+        }
+        let (flags, out) = self.key_press(ctx, sym, code, states, flags, caps, program);
+        // The screen says that this Enter adds the word. When the engine is gone the text is sent all the same (`END`), but the Enter is not the app's.
+        (if ctx.marks.dealt(sym) { flags | EAT } else { flags }, out)
+    }
+
+    /// A key that went down, past the gate, the Shifts and the Enter that is held on a mark.
+    #[allow(clippy::too_many_arguments)]
+    fn key_press(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, mut flags: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let repeats = states & ks::REPEAT != 0;
         let ibus_st = ibus_state(states, false);
         if keys::is_simplified_hotkey(sym, ibus_st) {
-            if !ctx.simplified_hotkey_held && (states & ks::REPEAT) == 0 {
+            if !ctx.simplified_hotkey_held && !repeats {
                 ctx.simplified_hotkey_held = true;
                 flags |= self.toggle_simplified_output_inner(ctx, caps, program);
             }
@@ -1744,6 +1781,7 @@ impl Client {
         let (allow_learning, _) = ctx.gate.sample();
         let composing = ctx.composing;
         let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: composing, is_shift_space, t_start_us: 0 };
+        ctx.marks.sent();
         let mut reply = Reply::Pass;
         for again in [false, true] {
             if !self.ensure(hard, &mut flags) {
@@ -1838,7 +1876,7 @@ impl Client {
         let (allow_learning, _) = ctx.gate.sample();
         let Some((conn, mut port)) = self.port(now + SHORT_MS) else { return Pipelined::Refused };
         let Some(k) = keys::map_key(sym, code.saturating_sub(8), ibus_state(states, false), ctx.window_open) else { return Pipelined::Refused };
-        if !may_pipeline(ctx, conn.core.config.layout, conn.core.letters_pick, sym, states, &k) {
+        if !may_pipeline(ctx, conn.core.config.layout, (conn.core.letters_pick, conn.core.marked), sym, states, &k) {
             return Pipelined::Refused;
         }
         let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: true, is_shift_space: false, t_start_us: 0 };
@@ -2572,6 +2610,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -3102,19 +3142,28 @@ mod tests {
             let k = key(sym, code, 0, false).expect("the core's");
             for layout in 0..=3 {
                 x.window_open = false;
-                assert_eq!(may_pipeline(&x, layout, false, sym, 0, &k), if layout < 2 { plain } else { window }, "{sym:#x}, layout {layout}");
+                assert_eq!(may_pipeline(&x, layout, (false, false), sym, 0, &k), if layout < 2 { plain } else { window }, "{sym:#x}, layout {layout}");
                 x.window_open = true;
-                assert_eq!(may_pipeline(&x, layout, false, sym, 0, &k), window, "{sym:#x}, layout {layout}, window open");
+                assert_eq!(may_pipeline(&x, layout, (false, false), sym, 0, &k), window, "{sym:#x}, layout {layout}, window open");
             }
             x.window_open = false;
             for chord in [ks::CTRL, ks::CAPS, ks::ALT, ks::SUPER] {
-                assert!(!may_pipeline(&x, 0, false, sym, chord, &k), "{sym:#x} with {chord:#x}");
+                assert!(!may_pipeline(&x, 0, (false, false), sym, chord, &k), "{sym:#x} with {chord:#x}");
             }
-            assert_eq!(may_pipeline(&x, 0, false, sym, ks::SHIFT, &k), plain && sym != 0x20, "Shift, {sym:#x}");
+            assert_eq!(may_pipeline(&x, 0, (false, false), sym, ks::SHIFT, &k), plain && sym != 0x20, "Shift, {sym:#x}");
             x.ascii = true;
-            assert!(!may_pipeline(&x, 0, false, sym, 0, &k), "{sym:#x} in English mode");
+            assert!(!may_pipeline(&x, 0, (false, false), sym, 0, &k), "{sym:#x} in English mode");
             x.ascii = false;
         }
+        // A mark in what is composed holds Backspace, and it only.
+        for (sym, code) in [(0xff08, 22), (0x68, 43), (0x31, 10), (0x2c, 59), (0x20, 65)] {
+            let k = key(sym, code, 0, false).expect("the core's");
+            for (composing, marked) in [(true, true), (true, false), (false, true)] {
+                (x.composing, x.window_open) = (composing, false);
+                assert_eq!(may_pipeline(&x, 0, (false, marked), sym, 0, &k), !(composing && marked && sym == 0xff08), "{sym:#x}, composing {composing}, marked {marked}");
+            }
+        }
+        x.composing = false;
         // The letters that pick wait while a window that names them is drawn, the others and those with Shift do not.
         for (sym, code) in [0x61, 0x73, 0x64, 0x66, 0x67, 0x68, 0x6a, 0x6b, 0x6c].into_iter().zip([38, 39, 40, 41, 42, 43, 44, 45, 46]).chain([(0x71, 24), (0x3b, 47)]) {
             let k = key(sym, code, 0, false).expect("the core's");
@@ -3123,9 +3172,9 @@ mod tests {
                 for (window, letters) in [(false, false), (false, true), (true, false), (true, true)] {
                     x.window_open = window;
                     let held = if sym == 0x3b { window || layout >= 2 } else { sym != 0x71 && window && letters };
-                    assert_eq!(may_pipeline(&x, layout, letters, sym, 0, &k), !held, "{sym:#x}, layout {layout}, window {window}, letters {letters}");
+                    assert_eq!(may_pipeline(&x, layout, (letters, false), sym, 0, &k), !held, "{sym:#x}, layout {layout}, window {window}, letters {letters}");
                     if sym != 0x3b {
-                        assert!(may_pipeline(&x, layout, letters, sym, ks::SHIFT, &shifted), "Shift, {sym:#x}, layout {layout}, window {window}, letters {letters}");
+                        assert!(may_pipeline(&x, layout, (letters, false), sym, ks::SHIFT, &shifted), "Shift, {sym:#x}, layout {layout}, window {window}, letters {letters}");
                     }
                 }
             }

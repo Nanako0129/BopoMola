@@ -12,6 +12,14 @@ final class FakeShiftHint: ShiftHintPanel {
     func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
         shown.append((text, lineRect))
         levels.append(level)
+        onScreen = text
+    }
+    /// The text until `hide`: the fade is the app's.
+    private(set) var onScreen: String?
+    private(set) var hides = 0
+    func hide() {
+        hides += 1
+        onScreen = nil
     }
 }
 

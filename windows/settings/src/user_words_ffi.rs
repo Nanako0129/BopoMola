@@ -4,6 +4,7 @@
 //! it is taken, and its reply go to another thread. The words are never put into JSON or a C string: those buffers grow and leave copies behind.
 use crate::guard;
 use crate::user_words::{Edit, Focus, Job, Model, Reply};
+use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::Button;
 use shanjie_win_proto::wipe::{utf16_of, Zeroed};
 use std::borrow::Cow;
@@ -16,6 +17,14 @@ static MAY_LIST: AtomicBool = AtomicBool::new(false);
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn set_may_list(yes: bool) {
     MAY_LIST.store(yes, Ordering::Release);
+}
+
+/// As they are stored now.
+fn settings() -> Settings {
+    #[cfg(windows)]
+    return crate::reg::read_settings();
+    #[cfg(not(windows))]
+    Settings::default()
 }
 
 pub struct SjUserWords {
@@ -289,7 +298,7 @@ pub unsafe extern "C" fn sj_user_words_text(h: *mut SjUserWords, which: u32, of:
             let notice = || m.view().and_then(|mut v| usize::try_from(of).ok().filter(|i| *i < v.notices.len()).map(|i| v.notices.swap_remove(i)));
             let text: Option<Cow<'static, str>> = match which {
                 TEXT_SUMMARY => Some(m.summary()),
-                TEXT_PLACEHOLDER => m.placeholder().map(Cow::from),
+                TEXT_PLACEHOLDER => m.placeholder(settings).map(Cow::from),
                 TEXT_MESSAGE => m.message().map(Cow::from),
                 TEXT_NOTICE => notice().map(|n| n.text),
                 TEXT_NOTICE_BUTTON => notice().and_then(|n| n.button).map(|b| b.label().into()),

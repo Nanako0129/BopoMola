@@ -33,6 +33,7 @@ struct SettingsData {
     uint8_t shift_letter = 0;
     uint8_t space_behavior = 0;
     bool shift_enter_commit_only = false;
+    uint8_t user_word_marking = 0;
     bool half_punct = false;
     uint32_t half_punct_mask = 0x006099FFu;
     uint32_t half_punct_default_mask = 0x006099FFu;
@@ -226,6 +227,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("shift_letter")) dst.shift_letter = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("space_behavior")) dst.space_behavior = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("shift_enter_commit_only")) dst.shift_enter_commit_only = p->AsBool(false);
+        if (auto* p = s->Get("user_word_marking")) dst.user_word_marking = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("half_punct")) dst.half_punct = p->AsBool(false);
         if (auto* p = s->Get("half_punct_mask")) dst.half_punct_mask = p->AsUInt32(0x006099FFu);
         if (auto* p = s->Get("half_punct_default_mask")) dst.half_punct_default_mask = p->AsUInt32(0x006099FFu);

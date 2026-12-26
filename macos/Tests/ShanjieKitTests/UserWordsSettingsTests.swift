@@ -201,7 +201,11 @@ final class UserWordsSettingsTests: XCTestCase {
         words.clear()
         words.accept(words.confirmation!)
         XCTAssertEqual(words.message, "已清除自訂詞。")
-        XCTAssertEqual(words.placeholder, "還沒有自訂詞。")
+        XCTAssertEqual(words.placeholder, "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。")
+        held.setUserWordMarking(true)
+        XCTAssertEqual(words.placeholder, "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。")
+        held.selectLayout(.pinyin)
+        XCTAssertEqual(words.placeholder, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。")
         XCTAssertEqual(held.userWordsSummary, "0 個")
     }
 

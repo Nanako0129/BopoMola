@@ -104,6 +104,10 @@ class Client:
         self.preedit = ""
         self.cands = []
         self.cand_labels = []
+        # The preedit piece by piece, (text, format), in the app or in the panel, and the line under it.
+        self.pieces = []
+        self.panel_pieces = []
+        self.aux = ""
         BUS.signal_subscribe(None, IC_IFACE, None, self.path, None, Gio.DBusSignalFlags.NONE, self._signal)
         self.caps(0)
         call(self.path, IC_IFACE, "FocusIn")
@@ -115,11 +119,15 @@ class Client:
             self.commits.append(v[0])
         elif member == "UpdateFormattedPreedit":
             self.preedit = "".join(s for s, _ in v[0])
+            self.pieces = list(v[0])
         elif member == "UpdateClientSideUI":
             # The candidates are the one a(ss) argument (label, text).
             lists = [x for x in v if isinstance(x, list) and x and isinstance(x[0], tuple) and isinstance(x[0][1], str)]
             self.cands = [t for _, t in lists[0]] if lists else []
             self.cand_labels = [lbl for lbl, _ in lists[0]] if lists else []
+            # preedit, cursor, auxUp, auxDown, candidates, ...
+            self.panel_pieces = list(v[0])
+            self.aux = "".join(s for s, _ in v[3])
 
     def focus_in(self):
         call(self.path, IC_IFACE, "FocusIn")
@@ -148,8 +156,9 @@ class Client:
         pump()
         return handled, took
 
-    def raw_key(self, sym, code, state, release):
-        handled = call(self.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, state, release, 0)), "(b)").unpack()[0]
+    def raw_key(self, sym, code, state, release, when=0):
+        """`when`: the time of the event in ms, on the clock of the app; 0: it does not say."""
+        handled = call(self.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, state, release, when)), "(b)").unpack()[0]
         pump()
         return handled
 
@@ -1242,6 +1251,135 @@ def shift_enter_commit_only_checks(c):
     c.commits.clear()
 
 
+def marking_checks(c):
+    """docs/spec/linux.md §3.1, §7.7: a marked word stands out in the preedit, the line under it says what Enter does and what came of it, an Enter that is held
+    after adding does nothing more; with the setting off (the default) none of it is there."""
+    conf = "KeyScheme=2\nPrediction=0\nRerank=0\n"
+    words = os.path.join(DATA, "learning", "userwords.tsv")
+    hint = "Enter：加入自訂詞"
+    left, enter = (0xFF51, 105), (0xFF0D, 28)
+    line, high = 1 << 3, 1 << 4
+    old = snapshot(SETTINGS_CONF)[0].decode()
+
+    def clean():
+        for _ in range(3):
+            c.press("Escape")
+        c.commits.clear()
+
+    def mark(n):
+        clean()
+        c.type("su3cl3")
+        for _ in range(n):
+            c.raw_key(*left, SHIFT, False)
+            c.raw_key(*left, SHIFT, True)
+
+    write_settings_conf(conf)
+    pump(4.0)
+    mark(2)
+    check("marking off: the preedit is one underlined piece and nothing is under it", c.pieces == [("你好", line)] and c.aux == "", repr((c.pieces, c.aux)))
+    c.press("Return")
+    check("marking off: Enter sends the text", c.commits == ["你好"] and not os.path.exists(words), repr(c.commits))
+
+    write_settings_conf(conf + "UserWordMarking=1\n")
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        mark(1)
+        if c.aux:
+            break
+        pump(0.3)
+    check("marking on: what is marked stands out, and the line under it says what Enter does",
+          c.pieces == [("你", line), ("好", line | high)] and c.aux == hint, repr((c.pieces, c.aux)))
+    c.press("Return")
+    check("one character is not added", c.commits == [] and c.preedit == "你好" and c.aux == "只能加入 2 到 8 個中文字", repr((c.commits, c.pieces, c.aux)))
+    clean()
+    c.type("su3cl3")
+    c.raw_key(0xFF50, 102, 0, False)
+    c.raw_key(0xFF53, 106, SHIFT, False)
+    check("the first character alone can be marked", c.pieces == [("你", line | high), ("好", line)], repr(c.pieces))
+    mark(2)
+    check("the whole preedit can be marked", c.pieces == [("你好", line | high)] and c.aux == hint, repr((c.pieces, c.aux)))
+    c.press("Escape")
+    check("Escape takes the mark back and leaves the text", c.pieces == [("你好", line)] and c.aux == "" and c.commits == [], repr((c.pieces, c.aux, c.commits)))
+
+    mark(2)
+    handled = [c.raw_key(*enter, s, False) for s in (0, 0, REPEAT, 0)]
+    # X11: it repeats as going up and down. The two are kept further apart here than a hold is allowed, so it is the time in the event that tells.
+    for when in range(5000, 5260, 33):
+        c.raw_key(*enter, 0, True, when)
+        pump(0.15)
+        handled.append(c.raw_key(*enter, 0, False, when))
+    check("a held Enter adds the word and does nothing more", handled == [True] * 12 and c.commits == [] and c.pieces == [("你好", line)] and c.aux == "已加入自訂詞",
+          repr((handled, c.commits, c.pieces, c.aux)))
+    c.raw_key(*enter, 0, True)
+    with open(words, encoding="utf-8") as f:
+        check("the word is in the file", "你好" in f.read())
+    pump(0.1)
+    c.press("Return")
+    check("the next Enter sends the text and takes the line away", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
+
+    # Nobody hears that a change of the settings took the mark back in the core. This one leaves a mark alone, but it ends full width, of which the core hears
+    # with the Enter.
+    clean()
+    c.press("Space", shift=True)
+    c.press("Space")
+    check("full width is on", c.commits == ["\u3000"], repr(c.commits))
+    mark(2)
+    write_settings_conf(conf + "UserWordMarking=1\nCjkSpacing=1\n")
+    pump(4.0)
+    c.press("Return")
+    check("a setting that changed took the mark back: its Enter sends nothing and says that the word was not saved",
+          c.commits == [] and c.pieces == [("你好", line)] and c.aux == "沒有存好，請再試一次", repr((c.commits, c.pieces, c.aux)))
+    c.press("Return")
+    check("and the next one sends the text", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
+    clean()
+    check("full width is off after it", not c.press("Space")[0] and c.commits == [], repr(c.commits))
+
+    # The engine goes. The text is sent, as at any time; the Enter that was to add the word is not the app's, and neither are its repeats.
+    mark(2)
+    kill_engines()
+    handled = [c.raw_key(*enter, 0, False) for _ in range(3)]
+    check("the engine is gone: Enter on a mark sends the text and nothing goes to the app", handled == [True] * 3 and c.commits == ["你好"] and c.aux == "", repr((handled, c.commits, c.aux)))
+    c.raw_key(*enter, 0, True)
+    pump(0.12)
+    check("the next Enter is the app's", c.raw_key(*enter, 0, False) is False and c.wait_ready())
+    c.raw_key(*enter, 0, True)
+
+    # Marked from the left: the cursor is at the end, where a prediction row could come.
+    write_settings_conf("KeyScheme=2\nPrediction=1\nRerank=1\nUserWordMarking=1\n")
+    pump(4.0)
+    clean()
+    c.type("su3cl3")
+    c.raw_key(0xFF50, 102, 0, False)
+    c.raw_key(0xFF57, 107, SHIFT, False)
+    c.press("Return")
+    pump(0.6)
+    check("the result stays: nothing comes after it by itself", c.aux == "已經是自訂詞", repr((c.cands[:3], c.aux)))
+    write_settings_conf(conf + "UserWordMarking=1\n")
+    pump(4.0)
+
+    c.caps(CAP_SENSITIVE)
+    before = snapshot(words)
+    mark(2)
+    c.press("Return")
+    check("nothing is added from a Sensitive field", c.aux == "這裡不能加入自訂詞" and c.preedit == "你好" and snapshot(words) == before, repr((c.aux, c.preedit)))
+    c.caps(0)
+    mark(2)
+    c.caps(CAP_PASSWORD)
+    check("into a password field: the preedit and the line go", c.preedit == "" and c.aux == "" and c.commits == [], repr((c.preedit, c.aux, c.commits)))
+    c.caps(0)
+
+    # An app that does not show the preedit itself: it is in the panel, and the hint in a line of its own.
+    call(c.path, IC_IFACE, "SetCapability", GLib.Variant("(t)", (BASE_CAPS & ~CAP_PREEDIT,)))
+    pump(0.1)
+    mark(1)
+    check("the preedit in the panel: the hint is not part of it", c.panel_pieces == [("你", line), ("好", line | high)] and c.aux == hint, repr((c.panel_pieces, c.aux)))
+    clean()
+    c.caps(0)
+    write_settings_conf(old)
+    pump(4.0)
+    clean()
+
+
 def symbol_menu_checks(c):
     """SYMBOL-MENU-1 §4(4): verify default KeyScheme=2 S0 symbol menu over socket (` + 3 + 1 + Return, Esc, Ctrl+0),
     SymbolMenu=0 regression (`, Ctrl+0, Ctrl+1), KeyScheme=0 + SymbolMenu=1/0 hot-reload, and clean restore."""
@@ -1635,6 +1773,7 @@ def main():
     browser_first_syllable_checks(c)
     shift_enter_commit_only_checks(c)
     symbol_menu_checks(c)
+    marking_checks(c)
 
     # LINUX-WAKE-1: the row comes when its job is done (the doorbell), not at the poll timer (30 ms or later).
     median, took = row_median(c)

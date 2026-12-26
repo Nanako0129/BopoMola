@@ -168,6 +168,7 @@ pub enum ApplyEffect<S> {
 pub struct Presentation<S> {
     gen: u64,
     pending: Option<(u64, RowAction<S>)>,
+    /// When the row that was kept, or a hint that passes (`hide_at`), goes away.
     inertia_until_ms: Option<u64>,
 }
 
@@ -201,6 +202,11 @@ impl<S> Presentation<S> {
 
     pub fn clear_inertia(&mut self) {
         self.inertia_until_ms = None;
+    }
+
+    /// What is shown now goes away at `until_ms`, unless something is shown or hidden before that.
+    pub fn hide_at(&mut self, until_ms: u64) {
+        self.inertia_until_ms = Some(until_ms);
     }
 
     pub fn inertia_armed(&self) -> bool {
@@ -616,6 +622,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }

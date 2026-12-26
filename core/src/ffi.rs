@@ -63,6 +63,10 @@ pub struct ShanjieOutput {
     pub active_span_utf16_len: u32,
     /// Appended last (docs/spec/keys-and-composition.md §4.1.6): the labels of the numbered cells, 0 the digits 1-9, 1 `asdfghjkl`.
     pub candidate_keys: u32,
+    /// Appended last (docs/spec/keys-and-composition.md §4.1.7): 1 while a part of the composition is marked; the active span is that part.
+    pub user_word_marking: u32,
+    /// Appended last: what Enter did with the marked word, `MarkedWord` (1 to 7), in the output of that key alone; 0 in every other.
+    pub user_word_result: u32,
 }
 
 /// Opaque to C.
@@ -199,6 +203,8 @@ fn to_c(o: Output) -> Option<*mut ShanjieOutput> {
         active_span_utf16_start: o.active_span_utf16_start,
         active_span_utf16_len: o.active_span_utf16_len,
         candidate_keys: o.candidate_keys,
+        user_word_marking: u32::from(o.user_word_marking),
+        user_word_result: o.user_word_result.map_or(0, |r| r as u32),
     };
     Some(Box::into_raw(Box::new(OwnedOutput { out, _strings: strings, _ptrs: ptrs })).cast())
 }
@@ -1210,6 +1216,39 @@ pub unsafe extern "C" fn shanjie_engine_set_selection_keys(
             Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.7: 1: Shift with the arrows, Home and End marks a part of the composition, and Enter adds it to the words of
+/// the user; 0 (default): nothing marks. Zhuyin layouts only. The snapshot equals the output before the call; what was marked is not marked any more. Any
+/// other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_user_word_marking(
+    engine: *mut ShanjieEngine,
+    on: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if on > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        let o = e.set_user_word_marking(on == 1);
+        // SAFETY: `out` checked non-NULL above.
+        unsafe { emit(e, o, out) }
     });
     if rc == SHANJIE_ERR_INTERNAL {
         // SAFETY: forwarded caller contract.
@@ -3782,6 +3821,18 @@ mod tests {
         for v in [1, 0] {
             assert!(unsafe { shanjie_engine_set_selection_keys(e, v, &mut o) } == 0 && !o.is_null(), "selection keys: set");
             assert!(unsafe { (*o).handled == 1 && (*o).candidate_keys == 0 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+            unsafe { shanjie_output_free(o) };
+        }
+        // set_user_word_marking has the same codes; what the keys do then is core/tests/engine_user_words_marking.rs's. Back to 0 before the checks below.
+        assert!(unsafe { shanjie_engine_set_user_word_marking(e, 1, ptr::null_mut()) } == 1, "marking: out NULL");
+        assert!(unsafe { shanjie_engine_set_user_word_marking(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "marking: engine NULL");
+        for v in [2, 256, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_user_word_marking(e, v, &mut o) } == 2 && o.is_null(), "marking: out of range");
+        }
+        for v in [1, 0] {
+            assert!(unsafe { shanjie_engine_set_user_word_marking(e, v, &mut o) } == 0 && !o.is_null(), "marking: set");
+            assert!(unsafe { (*o).handled == 1 && (*o).user_word_marking == 0 && (*o).user_word_result == 0 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
             unsafe { shanjie_output_free(o) };
         }
         // set_symbol_menu: 0 or 1, the same codes; its effect is core/tests/engine_symbol_menu.rs's. Back to 0 before the checks below.

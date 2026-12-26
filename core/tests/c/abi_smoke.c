@@ -505,13 +505,32 @@ static int run_learn(const char *dir, const char *learn_dir) {
   return 0;
 }
 
+/* Type 你好, mark both characters with SHIFT+HOME and press ENTER; 1 when the mark is there, ENTER says `result` and leaves the composition alone, and
+ * the ENTER after it commits (docs/spec/keys-and-composition.md §4.1.7). */
+static int mark_says(ShanjieEngine *e, uint32_t result) {
+  static const char nihao[] = "\xe4\xbd\xa0\xe5\xa5\xbd";
+  ShanjieKey home = {11u, 0u, 1u};
+  ShanjieOutput *o = 0;
+  int ok;
+  if (!type(e, "su3cl3") || shanjie_engine_key(e, home, &o) != 0 || o == 0) return 0;
+  ok = o->user_word_marking == 1u && o->user_word_result == 0u && o->active_span_utf16_start == 0u && o->active_span_utf16_len == 2u && o->cursor_utf16 == 0u;
+  shanjie_output_free(o);
+  o = 0;
+  if (!ok || shanjie_engine_key(e, kind_key(3u), &o) != 0 || o == 0) return 0;
+  ok = o->user_word_marking == 0u && o->user_word_result == result && o->handled == 1 && str_eq(o->commit, "") && str_eq(o->preedit, nihao) && o->cursor_utf16 == 0u;
+  shanjie_output_free(o);
+  return ok && enter_commits(e, nihao);
+}
+
 /* docs/spec/user-words.md: the words of the user. `store` (optional) as `learn_dir` above; the learning file may be in it. */
 static int run_user_words(const char *dir, const char *lm, const char *store) {
   static ShanjieUserWords dummy;
   static const char reading[] = "\xe3\x84\xa9\xe3\x84\x9d\xcb\x8b \xe3\x84\x92\xe3\x84\xa7\xe3\x84\xa3";
   static const char word[] = "\xe9\x96\xb1\xe5\xbf\x83";
   ShanjieEngine *e = 0;
+  static ShanjieOutput no_out;
   ShanjieUserWords *w = &dummy;
+  ShanjieOutput *o = 0;
   uint64_t version;
   CHECK(1901, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
   CHECK(1902, SHANJIE_FULL == 6 && SHANJIE_UNAVAILABLE == 7 && SHANJIE_STALE == 8);
@@ -534,6 +553,15 @@ static int run_user_words(const char *dir, const char *lm, const char *store) {
   CHECK(1915, shanjie_engine_set_learning(e, 1u) == 0);
   CHECK(1916, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_UNAVAILABLE);
   CHECK(1917, shanjie_engine_user_words_discard(e, 0u, 1u) == SHANJIE_UNAVAILABLE && shanjie_engine_user_words_clear(e) == SHANJIE_UNAVAILABLE);
+  /* set_user_word_marking: codes like set_ctrl_punct; what the keys do is core/tests/engine_user_words_marking.rs's */
+  CHECK(1940, shanjie_engine_set_user_word_marking(0, 1, &o) == 1 && o == 0);
+  CHECK(1941, shanjie_engine_set_user_word_marking(e, 1, 0) == 1);
+  o = &no_out;
+  CHECK(1942, shanjie_engine_set_user_word_marking(e, 2, &o) == 2 && o == 0);
+  CHECK(1943, shanjie_engine_set_user_word_marking(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0 && o->user_word_marking == 0u && o->user_word_result == 0u);
+  shanjie_output_free(o);
+  CHECK(1944, mark_says(e, SHANJIE_WORD_UNAVAILABLE));
+  CHECK(1945, shanjie_engine_set_learning(e, 0u) == 0 && mark_says(e, SHANJIE_WORD_NOT_HERE) && shanjie_engine_set_learning(e, 1u) == 0);
   if (store != 0) {
     CHECK(1918, shanjie_engine_user_words_open(e, store) == 0);
     CHECK(1919, shanjie_engine_user_word_add(e, reading, word) == 0 && shanjie_engine_user_word_add(e, reading, word) == 0);
@@ -552,6 +580,8 @@ static int run_user_words(const char *dir, const char *lm, const char *store) {
     CHECK(1928, enter_commits(e, word));
     CHECK(1929, shanjie_engine_user_word_remove(e, reading, word) == 0 && shanjie_engine_user_word_remove(e, reading, word) == 0);
     CHECK(1930, shanjie_engine_user_words_clear(e) == 0);
+    CHECK(1946, mark_says(e, SHANJIE_WORD_ADDED) && mark_says(e, SHANJIE_WORD_ALREADY));
+    CHECK(1947, shanjie_engine_user_words_clear(e) == 0);
   }
   shanjie_engine_free(e);
   return 0;

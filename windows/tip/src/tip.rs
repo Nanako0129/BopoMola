@@ -9,6 +9,7 @@
 use crate::appinfo;
 #[cfg(windows)]
 use crate::cand;
+use crate::cand::Hint;
 use crate::cjk_spacing;
 use crate::cjk_spacing::LastCharKind;
 use crate::client::{self, may_pipeline, PeekPending, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply};
@@ -188,6 +189,8 @@ pub(crate) fn empty_out() -> Out {
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
         candidate_keys: 0,
+        user_word_marking: false,
+        user_word_result: 0,
         candidates: Vec::new(),
     }
 }
@@ -217,6 +220,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn live_sel_open(&self) -> bool;
     /// Whether the last answer taken had a window that is picked from with letters.
     fn live_letters_pick(&self) -> bool;
+    /// Whether the last answer taken had part of the composition marked.
+    fn live_marked(&self) -> bool;
     fn reset_last_char_kind(&mut self);
     fn end_stale_comp(&mut self);
     fn end_comp_on_apply_err(&mut self);
@@ -234,6 +239,10 @@ pub(crate) trait PendingKeySessionPort<S> {
     /// The clock of `reap_pending_key`.
     fn now_ms(&self) -> u64;
     fn record_timing(&mut self, event: u32, a: u64, b: u64);
+    /// The answer to `vk` said what became of a mark: if that key is still down, its auto-repeat is eaten from now on.
+    fn eat_repeats_of(&mut self, vk: u32);
+    /// Whether the key at hand is such a repeat.
+    fn eats_repeat(&mut self, vk: u32) -> bool;
     /// `None`: only what has arrived; `Some`: wait until then at the latest.
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
@@ -295,6 +304,9 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
             released_host: false,
             t_out,
         });
+    }
+    if out.user_word_result != 0 {
+        port.eat_repeats_of(meta.vk);
     }
     if let Err(e) = port.doc_apply(out) {
         port.record_timing(timing::EV_DOC_APPLY_FAILED, apply_site, u64::from(e.hr));
@@ -505,7 +517,8 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
         let letters_pick = on_screen && port.live_letters_pick();
-        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, private });
+        let marked = port.has_comp() && port.live_marked();
+        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, marked, private });
         if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| !app_backspace && may(*k, false)) {
             let (private, allow_learning) = port.sample_pipeline();
             if may(k, private) {
@@ -527,7 +540,14 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         last = waited.or(last);
     }
     match state {
-        ReapState::Drained => send_after_answers(port, vk, raw_mods, ascii_mode, t0_us, last),
+        ReapState::Drained => match last {
+            // The Enter in front of it added a word and is still held down: this one must not send the text.
+            Some(mut a) if port.eats_repeat(vk) => {
+                a.eaten = true;
+                NextKeyOutcome::Applied { applied: a, emit_ev_key: false }
+            }
+            last => send_after_answers(port, vk, raw_mods, ascii_mode, t0_us, last),
+        },
         ReapState::StillPending => NextKeyOutcome::KeepStillPending(last),
         // K+1 is not sent: the host let go of this context while the user was typing at what is gone now.
         ReapState::Released => match last {
@@ -840,6 +860,17 @@ pub(crate) fn should_show_break_hint(out: &Out, ascii_mode: bool) -> bool {
     !ascii_mode && out.candidates.is_empty() && out.english_run_utf16_len > 0
 }
 
+/// The hint bar for an answer. The mark and what became of it come before a prediction row that is only shown: nothing else says what Enter does.
+pub(crate) fn hint_for(out: &Out, ascii_mode: bool) -> Option<Hint> {
+    if out.user_word_marking {
+        Some(Hint::Marking)
+    } else if out.user_word_result != 0 {
+        Some(Hint::WordResult(out.user_word_result))
+    } else {
+        should_show_break_hint(out, ascii_mode).then_some(Hint::EnglishBreak)
+    }
+}
+
 #[cfg(windows)]
 /// `key_scheme` of the live or last-seen config; `None` before any `Welcome` (treated as not scheme 1).
 fn last_key_scheme() -> Option<u8> {
@@ -1138,10 +1169,10 @@ pub(crate) const fn clears_keypad_hotkey_held_on_down(vk: u32, mods: Mods, is_re
     }
 }
 
-/// What a key-down means for the key that chose a keypad symbol and may still be down: whether to eat it (its auto-repeat), and
+/// What a key-down means for the key whose auto-repeat is eaten (`TextService::eat_repeats_of`): whether to eat it (its auto-repeat), and
 /// the key to go on watching. `test`: from `OnTestKeyDown`, which Windows 11 Notepad also calls out of order and without the repeat
 /// flag for one press (see `shift_tap.rs`), so there the same key without the flag is not taken for a new press.
-pub(crate) fn keypad_pick_repeat(down: Option<u32>, vk: u32, is_repeat: bool, test: bool) -> (bool, Option<u32>) {
+pub(crate) fn eat_repeat(down: Option<u32>, vk: u32, is_repeat: bool, test: bool) -> (bool, Option<u32>) {
     let same = down == Some(vk);
     (same && is_repeat, down.filter(|_| same && (is_repeat || test)))
 }
@@ -1364,6 +1395,13 @@ pub(crate) fn decide_keypad_test_key_down(
     } else {
         KeypadTestKeyDecision::ContinueNormal
     }
+}
+
+/// What a key is to the open keypad; `None`: it goes on to the core (docs/spec/windows-tip.md §3.16). `marked`: on the screen there is marked text, whose
+/// hint says that Enter adds it. `in_flight`: answers are still to come, and one of them may end that mark; the Enter would then send the text. So the
+/// keypad keeps it, and types nothing before the answers are in.
+pub(crate) fn keypad_key(vk: u32, mods: Mods, marked: bool, in_flight: bool) -> Option<KeypadNavKey> {
+    keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !marked || in_flight)
 }
 
 /// Pure reply classifier for Scenario 2 (`comp.is_some() && sel_open && layout <= 1`) `Esc` dismissal before opening keypad (`WIN-PUNCT-KEYPAD-1` §2.2).
@@ -1863,10 +1901,10 @@ pub struct TextService {
     keypad_hotkey_held: Cell<Option<u64>>,
     /// Single-shot VK latched by Priority 0 degraded close in `test_key_down` so paired `key_down` eats without leaking.
     keypad_eat_close_vk: Cell<Option<u32>>,
-    /// The key (a character key or Enter) that chose from the keypad and is still down: once the keypad has closed, its auto-repeat
-    /// must not type Zhuyin or a new line. A focus change inside the thread keeps it: Excel moves the focus to the cell editor on the
-    /// very symbol, with the key still down.
-    keypad_pick_down: Cell<Option<u32>>,
+    /// The key that chose from the keypad (a character key or Enter), or the Enter that dealt with a mark, while it is still down: its
+    /// auto-repeat must not type Zhuyin or a new line once the keypad has closed, nor send the text that the word was added from. A focus
+    /// change inside the thread keeps it: Excel moves the focus to the cell editor on the very symbol, with the key still down.
+    eat_repeats_of: Cell<Option<u32>>,
     mgr_cookie: Cell<Option<u32>>,
     focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -2249,7 +2287,7 @@ impl TextService {
             keypad_key_up_preserved: Cell::new(false),
             keypad_hotkey_held: Cell::new(None),
             keypad_eat_close_vk: Cell::new(None),
-            keypad_pick_down: Cell::new(None),
+            eat_repeats_of: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -2495,6 +2533,23 @@ impl TextService {
         self.ascii_dims.borrow().iter().any(|x| same_com_identity(x, dim))
     }
 
+    /// Something is marked on the screen, and the hint below it says that Enter adds it.
+    fn text_is_marked(&self) -> bool {
+        self.comp.borrow().is_some() && client::marked()
+    }
+
+    /// With keys in flight, Esc gives them up and the composition with them, unless it may be there to take a mark back (docs/spec/windows-tip.md §5.4).
+    fn esc_gives_up(&self) -> bool {
+        client::has_pending_key() && !client::may_be_marked(self.comp.borrow().is_some())
+    }
+
+    /// The auto-repeat of the key that is watched (`eat_repeats_of`); any other key but Shift, which returns before this, ends the watch.
+    fn eats_repeat(&self, vk: u32, is_repeat: bool, test: bool) -> bool {
+        let (eat, down) = eat_repeat(self.eat_repeats_of.get(), vk, is_repeat, test);
+        self.eat_repeats_of.set(down);
+        eat
+    }
+
     /// Per-document English mode toggled via the taskbar button.
     fn is_ascii_mode(&self, ctx: &ITfContext) -> bool {
         let Some(dim) = self.doc_mgr_for(ctx) else {
@@ -2706,7 +2761,7 @@ fn flag(mgr: &ITfCompartmentMgr, guid: &GUID) -> Option<bool> {
 }
 
 /// Popup content presented by `Presentation<PopupShow>`: either a candidate/prediction window or the compact
-/// English-run break hint (`"空白：英文斷開"`, WIN-W3 §1.3).
+/// hint bar (`cand::Hint`).
 #[cfg(windows)]
 enum PopupShow {
     Cand(cand::Show),
@@ -2815,6 +2870,8 @@ struct RealPendingKeyPort<'a> {
     suppress_cand: Cell<bool>,
     privacy_sampled: Cell<bool>,
     last_hl_applied: Cell<bool>,
+    /// The key at hand is the auto-repeat of one that is held down.
+    is_repeat: bool,
 }
 
 #[cfg(windows)]
@@ -2832,6 +2889,7 @@ impl<'a> RealPendingKeyPort<'a> {
             suppress_cand: Cell::new(false),
             privacy_sampled: Cell::new(false),
             last_hl_applied: Cell::new(true),
+            is_repeat: false,
         }
     }
 
@@ -2875,6 +2933,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn live_letters_pick(&self) -> bool {
         client::letters_pick()
+    }
+    fn live_marked(&self) -> bool {
+        client::marked()
     }
     fn reset_last_char_kind(&mut self) {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
@@ -2984,6 +3045,14 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn now_ms(&self) -> u64 {
         client::now_ms()
     }
+    fn eat_repeats_of(&mut self, vk: u32) {
+        if key_still_down(vk) {
+            self.svc.eat_repeats_of.set(Some(vk));
+        }
+    }
+    fn eats_repeat(&mut self, vk: u32) -> bool {
+        self.svc.eats_repeat(vk, self.is_repeat, false)
+    }
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult {
         client::reap_pending_key(wait_until_ms)
     }
@@ -3047,6 +3116,14 @@ fn capture_action(
         return RowAction::Hide;
     }
     let cfg = client::config().unwrap_or_default();
+    if let Some(hint) = hint_for(out, ascii_mode) {
+        let comp = comp_slot.borrow().clone();
+        let shown = comp.as_ref().and_then(|c| cand::capture_hint(hint, ec, ctx, &c.composition, t_out, false, cfg.candidate_size));
+        return match shown {
+            Some(h) => RowAction::Replace(Some(PopupShow::Hint(h))),
+            None => poll::row_action_for(out, None),
+        };
+    }
     if !out.candidates.is_empty() {
         let comp = comp_slot.borrow().clone();
         let show = if let Some(c) = comp.as_ref() {
@@ -3064,15 +3141,6 @@ fn capture_action(
         }
         .map(PopupShow::Cand);
         return poll::row_action_for(out, show);
-    }
-    if should_show_break_hint(out, ascii_mode) {
-        let comp = comp_slot.borrow().clone();
-        let hint = comp
-            .as_ref()
-            .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false, cfg.candidate_size));
-        if let Some(h) = hint {
-            return RowAction::Replace(Some(PopupShow::Hint(h)));
-        }
     }
     poll::row_action_for(out, None)
 }
@@ -3298,7 +3366,7 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
         let comp = self.svc.comp.borrow().clone()?;
         let candidate_size = client::config().unwrap_or_default().candidate_size;
-        cand::capture_hint(self.ec, self.ctx, &comp.composition, t_out, false, candidate_size)
+        cand::capture_hint(Hint::EnglishBreak, self.ec, self.ctx, &comp.composition, t_out, false, candidate_size)
     }
     fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
         let comp = self.svc.comp.borrow().clone();
@@ -3395,7 +3463,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
-            self.keypad_pick_down.set(None);
+            self.eat_repeats_of.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -3427,7 +3495,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
-            self.keypad_pick_down.set(None);
+            self.eat_repeats_of.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -4071,9 +4139,16 @@ impl TextService_Impl {
                     self.cand_closed();
                 }
             }
-            ApplyEffect::Show(PopupShow::Hint(hint)) => {
+            ApplyEffect::Show(PopupShow::Hint(shown)) => {
                 self.kill_inertia_timer();
-                cand::show_hint(hint);
+                let passes = matches!(shown.hint, Hint::WordResult(_));
+                cand::show_hint(shown);
+                if passes {
+                    if let Ok(mut pr) = self.presentation.try_borrow_mut() {
+                        pr.hide_at(client::now_ms() + u64::from(modehint::AUTO_HIDE_MS));
+                    }
+                    self.arm_inertia_timer(modehint::AUTO_HIDE_MS);
+                }
             }
             ApplyEffect::RetainInert => {
                 cand::set_waiting(true);
@@ -6405,7 +6480,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
-            self.keypad_pick_down.set(None);
+            self.eat_repeats_of.set(None);
             keypad::destroy();
             cand::destroy();
             self.kill_present_timer();
@@ -6448,13 +6523,6 @@ impl TextService_Impl {
         true
     }
 
-    /// The auto-repeat of the key that typed a keypad symbol; any other key but Shift, which returns before this, ends the watch.
-    fn eats_keypad_pick_repeat(&self, vk: u32, lparam: LPARAM, test: bool) -> bool {
-        let (eat, down) = keypad_pick_repeat(self.keypad_pick_down.get(), vk, shift_tap::is_repeat_lparam(lparam.0), test);
-        self.keypad_pick_down.set(down);
-        eat
-    }
-
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         self.keypad_eat_close_vk.set(None);
@@ -6464,7 +6532,7 @@ impl TextService_Impl {
             return Ok(false);
         }
 
-        if self.eats_keypad_pick_repeat(vk, lparam, true) {
+        if self.eats_repeat(vk, shift_tap::is_repeat_lparam(lparam.0), true) {
             return Ok(true);
         }
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): inspect open keypad BEFORE `!active`, `blocked()`, `pic.ok()`, or `!context_usable`.
@@ -6760,8 +6828,8 @@ impl TextService_Impl {
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
         }
-        if self.keypad_pick_down.get() == Some(vk) {
-            self.keypad_pick_down.set(None);
+        if self.eat_repeats_of.get() == Some(vk) {
+            self.eat_repeats_of.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
@@ -6775,8 +6843,8 @@ impl TextService_Impl {
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
         }
-        if self.keypad_pick_down.get() == Some(vk) {
-            self.keypad_pick_down.set(None);
+        if self.eat_repeats_of.get() == Some(vk) {
+            self.eat_repeats_of.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
@@ -6793,7 +6861,7 @@ impl TextService_Impl {
             self.keypad_hotkey_held.set(None);
             return Ok(false);
         }
-        if self.eats_keypad_pick_repeat(vk, lparam, false) {
+        if self.eats_repeat(vk, shift_tap::is_repeat_lparam(lparam.0), false) {
             return Ok(true);
         }
         let t0 = timing::now_us();
@@ -6858,11 +6926,11 @@ impl TextService_Impl {
                 }
             } else if keys::is_keypad_hotkey(vk, mods) {
                 return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
-            } else if let Some(nav) = keys::keypad_nav_key(vk, mods) {
+            } else if let Some(nav) = keypad_key(vk, mods, self.text_is_marked(), client::has_pending_key()) {
                 match nav {
                     KeypadNavKey::Escape => {
                         self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
-                        if client::has_pending_key() {
+                        if self.esc_gives_up() {
                             let me = ctx_id(&ctx);
                             let tid = self.tid.get();
                             let atoms = self.atoms();
@@ -6896,7 +6964,7 @@ impl TextService_Impl {
                         if shift_tap::is_repeat_lparam(lparam.0) {
                             return Ok(true);
                         }
-                        self.keypad_pick_down.set(Some(vk));
+                        self.eat_repeats_of.set(Some(vk));
                         if let Some(units) = keypad::symbol(slot) {
                             if self.insert_keypad_symbol(&ctx, units.as_slice()) && !keypad::is_pinned() {
                                 self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
@@ -6984,7 +7052,7 @@ impl TextService_Impl {
             let _ = client::ready();
         }
         let mods = keys::route_caps(vk, raw_mods, last_key_scheme(), ascii_mode, idle);
-        if client::has_pending_key() && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl {
+        if vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl && self.esc_gives_up() {
             let me = ctx_id(&ctx);
             let tid = self.tid.get();
             let atoms = self.atoms();
@@ -7035,17 +7103,21 @@ impl TextService_Impl {
             if keys::is_typing_key(vk, mods) {
                 let _ = self.idle_hint.borrow_mut().on_typing_key(shift_toggle_on, true, client::now_ms());
             }
+            // As below. When the answers come, they say what the Enter does; its repeats stay here whatever becomes of it.
+            let on_mark = map_key(vk, mods, false).is_some_and(client::adds_marked) && self.text_is_marked();
             let me = ctx_id(&ctx);
             let tid = self.tid.get();
             let atoms = self.atoms();
             let sink: ITfCompositionSink = self.to_interface();
             let svc = self.to_object();
             let spacing_on = self.cjk_spacing_active();
+            let is_repeat = shift_tap::is_repeat_lparam(lparam.0);
             let outcome = Rc::new(Cell::new(Outcome::default()));
             let (o2, ctx2) = (outcome.clone(), ctx.clone());
             let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
                 let svc = svc.get();
                 let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+                port.is_repeat = is_repeat;
                 let res = process_next_key_during_pending(&mut port, vk, raw_mods, ascii_mode, t0);
                 let out = match res {
                     NextKeyOutcome::Applied { applied, emit_ev_key } => Outcome {
@@ -7088,13 +7160,16 @@ impl TextService_Impl {
                 o2.set(out);
                 Ok(())
             });
+            if on_mark {
+                self.eat_repeats_of.set(Some(vk));
+            }
             if let Err(e) = &granted {
                 timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
                 // The key goes to the app: the answers still to come must not be written after it.
                 self.end_own_composition();
                 self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
-                return Ok(false);
+                return Ok(on_mark);
             }
             let o = outcome.take();
             if o.still_pending {
@@ -7123,7 +7198,7 @@ impl TextService_Impl {
                 self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
-                return Ok(o.eaten);
+                return Ok(o.eaten || on_mark);
             }
             if o.ran || o.eaten {
                 if o.eaten {
@@ -7227,6 +7302,12 @@ impl TextService_Impl {
         } else {
             raw_k
         };
+        // An Enter on marked text adds a word or does nothing: neither it nor its repeats are the app's, also when the host has gone and the text with it
+        // (docs/spec/windows-tip.md §5.6). Nothing is in flight here, so the mark on the screen is the one there is.
+        let on_mark = client::adds_marked(k) && self.text_is_marked();
+        if on_mark {
+            self.eat_repeats_of.set(Some(vk));
+        }
         let me = ctx_id(&ctx);
         let tid = self.tid.get();
         let atoms = self.atoms();
@@ -7445,7 +7526,7 @@ impl TextService_Impl {
             self.poll_ended();
             self.sync_layout_sink_for_comp();
             self.sync_langbar_if_simplified_mismatched();
-            return Ok(false);
+            return Ok(on_mark);
         }
         // The candidate window / prediction bar follows the answer, outside the edit session.
         if o.ran || o.eaten {
@@ -7498,7 +7579,7 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
         }
         self.sync_langbar_if_simplified_mismatched();
-        Ok(o.eaten && granted.is_ok())
+        Ok(on_mark || (o.eaten && granted.is_ok()))
     }
 
     /// Shows the last answer that was applied while a key at hand was eaten or went into flight (none: `keep_ui`).
@@ -8061,8 +8142,8 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
             // Released where no document had the focus: its key-up did not come here.
-            if self.keypad_pick_down.get().is_some_and(|vk| !key_still_down(vk)) {
-                self.keypad_pick_down.set(None);
+            if self.eat_repeats_of.get().is_some_and(|vk| !key_still_down(vk)) {
+                self.eat_repeats_of.set(None);
             }
             if let Ok(d) = pdimfocus.ok() {
                 self.close_keypad_and_maybe_resume_cand(false, None);
@@ -8190,7 +8271,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
-            self.keypad_pick_down.set(None);
+            self.eat_repeats_of.set(None);
             let cur_dim = self
                 .thread_mgr
                 .borrow()
@@ -8225,7 +8306,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
-            self.keypad_pick_down.set(None);
+            self.eat_repeats_of.set(None);
             self.close_keypad_and_maybe_resume_cand(false, None);
             modehint::hide();
             self.end_own_composition();
@@ -8626,6 +8707,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: Vec::new(),
         }
     }
@@ -8741,6 +8824,10 @@ mod tests {
         live_page_keys_open: bool,
         live_sel_open: bool,
         live_letters_pick: bool,
+        live_marked: bool,
+        /// The key held down whose repeats are eaten, and whether the key at hand repeats.
+        eat_repeats_of: Option<u32>,
+        is_repeat: bool,
         preedit: Vec<u16>,
         inserted_ascii: Vec<char>,
         end_stale_calls: u32,
@@ -8788,6 +8875,9 @@ mod tests {
                 live_page_keys_open: false,
                 live_sel_open: false,
                 live_letters_pick: false,
+                live_marked: false,
+                eat_repeats_of: None,
+                is_repeat: false,
                 preedit: "他".encode_utf16().collect(),
                 inserted_ascii: Vec::new(),
                 end_stale_calls: 0,
@@ -8849,6 +8939,17 @@ mod tests {
         }
         fn live_letters_pick(&self) -> bool {
             self.live_letters_pick
+        }
+        fn live_marked(&self) -> bool {
+            self.live_marked
+        }
+        fn eat_repeats_of(&mut self, vk: u32) {
+            self.eat_repeats_of = Some(vk);
+        }
+        fn eats_repeat(&mut self, vk: u32) -> bool {
+            let (eat, down) = eat_repeat(self.eat_repeats_of, vk, self.is_repeat, false);
+            self.eat_repeats_of = down;
+            eat
         }
         fn reset_last_char_kind(&mut self) {
             self.kind_reset_calls += 1;
@@ -8936,6 +9037,7 @@ mod tests {
             let (at, out) = self.answers.pop_front().unwrap();
             self.now_ms = self.now_ms.max(at);
             self.live_letters_pick = out.candidate_selected >= 0 && out.candidate_keys == 1;
+            self.live_marked = out.user_word_marking;
             ReapResult::Out(out, self.in_flight.pop_front().unwrap())
         }
         fn escape_pending_key(&mut self) {
@@ -9027,6 +9129,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates,
         }
     }
@@ -9324,6 +9428,24 @@ mod tests {
         port.answer(naming);
         port.answer(out_with("他", "", -1, 0, vec![]));
         assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::Pipelined(Some(_))));
+        // A mark on the screen holds Backspace, and nothing else that goes without one. Not a mark that went with its composition.
+        for (marked, comp) in [(true, true), (false, true), (true, false)] {
+            for vk in [0x08, 0x46, 0x33, 0xBC, 0x20] {
+                let mut port = letters_in_flight(1);
+                (port.live_marked, port.has_comp) = (marked, comp);
+                let held = marked && comp && vk == 0x08;
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), !held, "{vk:#x}, marked {marked}, composing {comp}");
+            }
+        }
+        // As the answers on the way left it.
+        let marking = Out { user_word_marking: true, active_span_utf16_len: 1, ..out_with("他們", "", -1, 0, vec![]) };
+        for (first, second, held) in [(true, true, true), (true, false, false), (false, true, true)] {
+            let mut port = letters_in_flight(3);
+            for m in [first, second] {
+                port.answer(if m { marking.clone() } else { out_with("他們", "", -1, 0, vec![]) });
+            }
+            assert_eq!(matches!(next_key(&mut port, 0x08), NextKeyOutcome::Pipelined(Some(_))), !held, "marked {first}, then {second}");
+        }
         // The app lost the focus with such a window open, which closes it without an answer, and came back on a layout whose window is always open
         // (double or Hanyu Pinyin): the letters are typed there.
         for vk in 0x41..=0x5Au32 {
@@ -10709,6 +10831,75 @@ mod tests {
     }
 
     #[test]
+    fn each_answer_has_its_hint() {
+        let texts = |o: &Out| [false, true].map(|ascii| hint_for(o, ascii).map(Hint::text));
+        let mut o = out_with("你好", "", -1, 0, vec![]);
+        assert_eq!(texts(&o), [None, None]);
+        o.english_run_utf16_len = 1;
+        assert_eq!(texts(&o), [Some("空白：英文斷開"), None]);
+        // A prediction row that is only shown gives way: it does not say what Enter does.
+        for row in [vec![], vec!["嗎"]] {
+            let mut o = out_with("你好", "", -1, if row.is_empty() { 0 } else { 2 }, row);
+            (o.user_word_marking, o.active_span_utf16_len) = (true, 1);
+            assert_eq!(texts(&o), [Some("Enter：加入自訂詞"); 2]);
+            o.user_word_marking = false;
+            let said: Vec<&str> = (1..=shanjie_win_proto::user_words::RESULT_MAX)
+                .map(|code| {
+                    o.user_word_result = code;
+                    assert_eq!(hint_for(&o, false), Some(Hint::WordResult(code)));
+                    let text = texts(&o)[0].unwrap();
+                    assert!(!text.is_empty() && !text.contains('你'), "result {code}");
+                    text
+                })
+                .collect();
+            assert!(said.iter().enumerate().all(|(i, t)| !said[..i].contains(t)), "each result has a text of its own");
+        }
+        // An open window is what the keys go to.
+        assert_eq!(hint_for(&out_with("你好", "", 0, 1, vec!["你好"]), false), None);
+    }
+
+    /// The Enter that added a word is still held down when its answer comes late: what it repeats is eaten, and a new press sends the text.
+    #[test]
+    fn a_held_enter_adds_once_and_sends_nothing() {
+        let enter = || PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
+        let press = |port: &mut MockTipPort, is_repeat: bool| {
+            port.is_repeat = is_repeat;
+            process_next_key_during_pending(port, 0x0D, Mods::default(), false, 9_000)
+        };
+        for result in 0..=7u8 {
+            for is_repeat in [true, false] {
+                let mut port = MockTipPort::new(enter());
+                port.answer(Out { user_word_result: result, ..out_with("你好", "", -1, 0, vec![]) });
+                let r = press(&mut port, is_repeat);
+                let eaten = result != 0 && is_repeat;
+                assert_eq!(port.sent_keys.is_empty(), eaten, "result {result}, repeat {is_repeat}");
+                assert!(!eaten || matches!(r, NextKeyOutcome::Applied { applied: KeyApplied { eaten: true, .. }, .. }), "result {result}");
+                assert_eq!(port.eat_repeats_of, eaten.then_some(0x0D), "it is watched until it is let go");
+            }
+        }
+        // The answer to another key is nothing to hold Enter back for.
+        let mut port = MockTipPort::new(enter());
+        port.answer(Out { user_word_result: 1, ..out_with("你好", "", -1, 0, vec![]) });
+        port.is_repeat = true;
+        next_key(&mut port, 0x25);
+        assert_eq!((port.sent_keys.len(), port.eat_repeats_of), (1, None));
+    }
+
+    /// The app gets none of the keys that make a mark or act on one.
+    #[test]
+    fn the_keys_of_a_mark_are_claimed() {
+        for vk in [0x25, 0x27, 0x24, 0x23, 0x0D, 0x1B, 0x08, 0x2E] {
+            for shift in [false, true] {
+                for (key_scheme, layout) in [(0, 0), (1, 0), (1, 1), (2, 0)] {
+                    let cfg = ClientConfig { key_scheme, layout, ..ClientConfig::default() };
+                    let d = decide_test_key_down(vk, Mods { shift, ..Mods::default() }, true, false, false, false, false, false, false, Some(cfg), Some(key_scheme));
+                    assert!(matches!(d, TestKeyDecision::Eat), "{vk:#x}, Shift {shift}, key scheme {key_scheme}, layout {layout}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn break_hint_gate_matches_mode_and_run_state() {
         let mut out = empty_out();
         assert!(!should_show_break_hint(&out, false), "no open run: no break hint");
@@ -11124,14 +11315,14 @@ mod tests {
         assert_eq!(decide_keypad_test_key_down(true, false, 0x08, plain, false), KeypadTestKeyDecision::ContinueNormal);
         // The key that typed the symbol: its repeats are eaten until another key or a new press of it.
         for test in [true, false] {
-            assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, true, test), (true, Some(0x41)));
-            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, true, test), (false, None));
-            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, false, test), (false, None));
-            assert_eq!(keypad_pick_repeat(None, 0x41, true, test), (false, None));
+            assert_eq!(eat_repeat(Some(0x41), 0x41, true, test), (true, Some(0x41)));
+            assert_eq!(eat_repeat(Some(0x41), 0x42, true, test), (false, None));
+            assert_eq!(eat_repeat(Some(0x41), 0x42, false, test), (false, None));
+            assert_eq!(eat_repeat(None, 0x41, true, test), (false, None));
         }
         // The same key without the repeat flag: a new press for OnKeyDown, maybe a stray call for OnTestKeyDown.
-        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, false), (false, None));
-        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, true), (false, Some(0x41)));
+        assert_eq!(eat_repeat(Some(0x41), 0x41, false, false), (false, None));
+        assert_eq!(eat_repeat(Some(0x41), 0x41, false, true), (false, Some(0x41)));
         assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { alt: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x25, Mods { win: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
@@ -11429,7 +11620,7 @@ mod tests {
                 None
             }
             fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
-                Some(cand::HintShow { rect: RECT::default(), owner: HWND::default(), t_out, candidate_size: 0 })
+                Some(cand::HintShow { hint: Hint::EnglishBreak, rect: RECT::default(), owner: HWND::default(), t_out, candidate_size: 0 })
             }
             fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
                 Some(modehint::HintTarget { rect: RECT::default(), owner: HWND::default() })
@@ -11499,6 +11690,8 @@ mod tests {
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
                 candidate_keys: 0,
+                user_word_marking: false,
+                user_word_result: 0,
                 candidates: Vec::new(),
             }
         }
@@ -12724,20 +12917,338 @@ mod tests {
         }
 
         #[test]
-        fn the_last_answer_says_whether_letters_pick() {
+        fn the_last_answer_says_whether_letters_pick_and_text_is_marked() {
             let _count = client::test_timeouts();
             let (svc, _ctx_obj, ctx, host) = waiting_service(3);
             let sink: ITfCompositionSink = svc.to_interface();
-            let letters_pick = || RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).live_letters_pick();
-            assert!(!letters_pick());
+            let live = || {
+                let port = RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false);
+                (port.live_letters_pick(), port.live_marked())
+            };
+            assert_eq!(live(), (false, false));
             let word = |c: char| vec![c as u16];
             for (seq, keys, selected) in [(1, 0, 0), (2, 1, 0), (3, 0, -1)] {
                 let open = Out { candidates: vec![word('他'), word('她')], candidate_total: 2, candidate_vertical: 1, ..empty_out() };
-                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, ..if selected < 0 { empty_out() } else { open } };
+                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, user_word_marking: selected < 0, active_span_utf16_len: u32::from(selected < 0), ..if selected < 0 { empty_out() } else { open } };
                 let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
                 host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
                 assert!(matches!(client::reap_pending_key(Some(client::now_ms() + 1_000)), ReapResult::Out(..)), "answer {seq}");
-                assert_eq!(letters_pick(), keys == 1, "answer {seq}");
+                assert_eq!(live(), (keys == 1, selected < 0), "answer {seq}");
+            }
+            svc.deactivate().unwrap();
+        }
+
+        fn answers(host: &crate::pipeio::Pipe, seq: u64, o: Out) {
+            let preedit: Vec<u16> = "你好".encode_utf16().collect();
+            let out = Out { ran: true, handled: true, cursor_utf16: 2, preedit, ..o };
+            let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+            host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+        }
+
+        /// The kind of the next key the host is asked about; `None`: 200 ms brought none.
+        fn asked(host: &crate::pipeio::Pipe) -> Option<u32> {
+            let f = match host.read_frame(Some(Instant::now() + Duration::from_millis(200))) {
+                Ok(f) => f,
+                Err(client::ERR_TIMEOUT_CODE) => return None,
+                Err(code) => panic!("the text service has left the connection: {code}"),
+            };
+            match shanjie_win_proto::decode_client(&f) {
+                Some((_, shanjie_win_proto::ClientMsg::Key { key, .. })) => Some(key.kind),
+                _ => panic!("only keys are sent here"),
+            }
+        }
+
+        const REPEAT: isize = 1 << 30;
+        /// `Key.kind`.
+        const ENTER: u32 = 3;
+        const ESC: u32 = 6;
+
+        /// `waiting_service` with its one key answered: nothing is in flight, and the text is marked or not. The next key is the second.
+        fn answered_service(marked: bool) -> (ComObject<TextService>, ComObject<MockContext>, ITfContext, crate::pipeio::Pipe) {
+            let (svc, ctx_obj, ctx, host) = waiting_service(1);
+            ctx_obj.sync_write_invoke.set(Some(1));
+            answers(&host, 1, Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() });
+            let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+            svc.pending_key_session(1, req, &ctx);
+            assert_eq!((client::keys_in_flight(), svc.text_is_marked()), (0, marked));
+            (svc, ctx_obj, ctx, host)
+        }
+
+        /// docs/spec/windows-tip.md §5.6: Enter on a mark, held down, and the host has gone, or no longer knows the text, or the app gives no edit session.
+        /// Without a mark the first two end the text just the same, and the repeats are the app's.
+        #[test]
+        fn an_enter_on_a_mark_never_reaches_the_app() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for case in ["the host is gone", "the host lost the text", "no edit session"] {
+                    let (svc, ctx_obj, ctx, host) = answered_service(marked);
+                    let host = match case {
+                        "the host is gone" => {
+                            drop(host);
+                            None
+                        }
+                        "the host lost the text" => {
+                            let lost = Out { ran: true, took_over: true, handled: false, ..empty_out() };
+                            let f = shanjie_win_proto::encode_server(2, &shanjie_win_proto::ServerMsg::Out(lost)).unwrap();
+                            host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                            Some(host)
+                        }
+                        _ => {
+                            ctx_obj.sync_write_invoke.set(None);
+                            Some(host)
+                        }
+                    };
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || case == "the host is gone", "{case}, marked {marked}: the press");
+                    assert_eq!(svc.comp.borrow().is_some(), case == "no edit session", "{case}, marked {marked}: the text");
+                    if marked {
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{case}: a repeat");
+                        }
+                    }
+                    svc.deactivate().unwrap();
+                    drop(host);
+                }
+            }
+            cand::destroy();
+        }
+
+        /// The same when something asked for a connection before the Enter, as Ctrl+Alt+G and the menu of the taskbar do: the dead one is dropped, and there is
+        /// none, or a new one to a host that does not know the text. Once the text is gone, or no mark was on it, Enter is the app's.
+        #[test]
+        fn an_enter_on_a_mark_stays_here_after_the_connection_was_replaced() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for new_host in [false, true] {
+                    let what = format!("marked {marked}, new host {new_host}");
+                    let (svc, _ctx_obj, ctx, host) = answered_service(marked);
+                    drop(host);
+                    assert!(!client::ready(), "there is no host to connect to");
+                    let host = new_host.then(client::test_new_host);
+                    assert!(svc.comp.borrow().is_some() && svc.text_is_marked() == marked, "{what}: the screen is as it was");
+                    if let Some(host) = &host {
+                        let lost = Out { ran: true, took_over: true, handled: false, ..empty_out() };
+                        let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(lost)).unwrap();
+                        host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                    }
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || !new_host, "{what}: the press");
+                    if marked {
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{what}: a repeat");
+                        }
+                    }
+                    assert!(!svc.text_is_marked(), "{what}: the text is gone");
+                    let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
+                    drop(host); // it would not answer, and the key would wait
+                    assert!(!enter(0), "{what}: the next Enter is the app's");
+                    svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
+        /// The same with a key still in flight: the app refuses, or the host has gone, or it says nothing and its time is over while Enter is held. Without a
+        /// mark nothing is held back.
+        #[test]
+        fn an_enter_on_a_mark_stays_here_in_a_pause() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for case in ["refused", "gone", "silent"] {
+                    let what = format!("{case}, marked {marked}");
+                    let (svc, ctx_obj, ctx, host) = waiting_service(2);
+                    ctx_obj.sync_write_invoke.set(Some(1));
+                    answers(&host, 1, Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() });
+                    let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                    svc.pending_key_session(1, req, &ctx);
+                    assert_eq!((client::keys_in_flight(), svc.text_is_marked()), (1, marked), "{what}");
+                    if case == "refused" {
+                        ctx_obj.sync_write_invoke.set(None);
+                    }
+                    let host = (case != "gone").then_some(host);
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || case != "refused", "{what}: the press");
+                    assert_eq!(svc.comp.borrow().is_some(), case == "silent", "{what}: the text");
+                    assert_eq!(svc.eat_repeats_of.get(), marked.then_some(0x0D), "{what}");
+                    if marked {
+                        if case == "silent" {
+                            client::test_expire_keys();
+                        }
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{what}: a repeat");
+                        }
+                        let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
+                        assert_eq!(svc.eat_repeats_of.get(), None, "{what}: let go of");
+                    }
+                    svc.deactivate().unwrap();
+                    drop(host);
+                }
+            }
+            cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §3.15: Enter on a mark, held down. The host is asked once, the result stands below the text for a second, and the
+        /// repeats stay here until the key is let go of.
+        #[test]
+        fn a_held_enter_on_a_mark_asks_the_host_once() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
+            let (svc, ctx_obj, ctx, host) = answered_service(true);
+            let edit = create_test_edit_hwnd(false);
+            let rect = RECT { left: 100, top: 200, right: 160, bottom: 220 };
+            *ctx_obj.view.borrow_mut() = Some(ComObject::new(MockContextView::new(edit.0, Some(rect))).to_interface());
+            let some = Some(ctx);
+            let enter = |flags: isize| {
+                let (w, l) = (WPARAM(0x0D), LPARAM(flags));
+                (svc.OnTestKeyDown(Ref::from(&some), w, l).unwrap(), svc.OnKeyDown(Ref::from(&some), w, l).unwrap())
+            };
+            let shown = || cand::window_for_test().is_some_and(|(_, shown)| shown);
+
+            answers(&host, 2, Out { user_word_result: 1, ..empty_out() });
+            assert_eq!(enter(0), (TRUE, TRUE));
+            assert_eq!(asked(&host), Some(ENTER));
+            assert!(shown() && svc.inertia_timer_armed.get(), "the result is on the screen and will go");
+            for _ in 0..8 {
+                assert_eq!(enter(REPEAT), (TRUE, TRUE));
+            }
+            assert_eq!(asked(&host), None, "the repeats stay here");
+            assert!(shown(), "and leave the result there");
+            svc.presentation.borrow_mut().hide_at(client::now_ms());
+            svc.check_inertia();
+            assert!(!shown(), "its time is over");
+
+            let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
+            answers(&host, 3, empty_out());
+            assert_eq!(enter(0), (TRUE, TRUE));
+            assert_eq!(asked(&host), Some(ENTER), "a new press is asked about");
+            assert_eq!(svc.eat_repeats_of.get(), None);
+            svc.deactivate().unwrap();
+            cand::destroy();
+        }
+
+        /// The same when the answer comes late, as long as the key is still down then. (The keys of `waiting_service` are `A`.)
+        #[test]
+        fn a_late_result_holds_back_the_repeats_of_a_key_that_is_still_down() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
+            for held in [true, false] {
+                let (svc, ctx_obj, ctx, host) = waiting_service(1);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                TEST_KEY_DOWN.with(|k| k.set(held.then_some(0x41)));
+                answers(&host, 1, Out { user_word_result: 1, ..empty_out() });
+                answers(&host, 2, empty_out());
+                assert_eq!(svc.OnKeyDown(Ref::from(&Some(ctx)), WPARAM(0x41), LPARAM(REPEAT)).unwrap(), TRUE);
+                TEST_KEY_DOWN.with(|k| k.set(None));
+                assert_eq!(asked(&host), (!held).then_some(keys::KIND_CHAR), "still down: {held}");
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §5.4: with a key in flight Esc gives the text up, but where something is marked it is the host's to take that back.
+        #[test]
+        fn esc_in_a_pause_does_not_give_up_marked_text() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                let (svc, ctx_obj, ctx, host) = waiting_service(2);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let mark = || Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() };
+                answers(&host, 1, mark());
+                let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                svc.pending_key_session(1, req, &ctx);
+                assert_eq!((client::keys_in_flight(), client::marked()), (1, marked));
+                answers(&host, 2, mark());
+                answers(&host, 3, empty_out());
+                assert_eq!(svc.OnKeyDown(Ref::from(&Some(ctx)), WPARAM(0x1B), LPARAM(0)).unwrap(), TRUE);
+                assert_eq!(svc.comp.borrow().is_some(), marked, "marked {marked}: the text is still there");
+                if marked {
+                    assert_eq!(asked(&host), Some(ESC));
+                }
+                assert_eq!(client::keys_in_flight(), 0);
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter in a pause does
+        /// nothing, for the answers may end the mark; with all of them in, it does what the hint says, and types no symbol.
+        #[test]
+        fn a_mark_comes_before_the_keypad() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+            let bytes = std::fs::read(&path).expect("read chewing-symbols.dat");
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&bytes).unwrap().to_keypad_categories()));
+            let open = || assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None), "the keypad opens");
+            for marked in [true, false] {
+                let (svc, ctx_obj, ctx, host) = waiting_service(2);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let mark = || Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() };
+                answers(&host, 1, mark());
+                let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                svc.pending_key_session(1, req, &ctx);
+                let some = Some(ctx);
+                let down = |vk: usize| assert_eq!(svc.OnKeyDown(Ref::from(&some), WPARAM(vk), LPARAM(0)).unwrap(), TRUE, "{vk:#x}, marked {marked}");
+                open();
+                down(0x1B);
+                assert!(!keypad::is_open(), "marked {marked}: Esc closes the keypad");
+                assert_eq!((svc.comp.borrow().is_some(), client::keys_in_flight()), (marked, usize::from(marked)), "marked {marked}: the text and the key in flight");
+                if marked {
+                    open();
+                    for answered in [false, true] {
+                        if answered {
+                            answers(&host, 2, mark());
+                        }
+                        down(0x0D);
+                        assert_eq!((asked(&host), client::keys_in_flight()), (None, usize::from(!answered)), "the answer is there: {answered}");
+                        assert!(svc.comp.borrow().is_some() && svc.text_is_marked() && keypad::is_open(), "the answer is there: {answered}");
+                    }
+                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
+                    down(0x0D);
+                    assert_eq!(asked(&host), Some(ENTER));
+                    assert!(keypad::is_open() && !svc.text_is_marked(), "the next Enter is the keypad's");
+                }
+                svc.deactivate().unwrap();
+            }
+            keypad::clear_test_categories();
+            cand::destroy();
+        }
+
+        /// Everywhere but where nothing may be shown, a mark and its result are named, also over a prediction row that is only shown.
+        #[test]
+        fn a_mark_is_named_but_not_in_a_password_field() {
+            use windows::Win32::UI::TextServices::{ITfInputScope, IS_PASSWORD};
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (svc, ctx_obj, ctx, _host) = waiting_service(0);
+            let (plain, password) = (create_test_edit_hwnd(false), create_test_edit_hwnd(true));
+            let rect = RECT { left: 100, top: 200, right: 160, bottom: 220 };
+            let view = ComObject::new(MockContextView::new(plain.0, Some(rect)));
+            *ctx_obj.view.borrow_mut() = Some(view.to_interface());
+            let scope: IUnknown = ComObject::new(MockInputScope { code: IS_PASSWORD }).to_interface::<ITfInputScope>().cast().unwrap();
+            let scope: ITfReadOnlyProperty = ComObject::new(MockReadOnlyProp { ctx: ctx.clone(), scope }).to_interface();
+            let row = Out { candidates: vec![vec!['嗎' as u16]], candidate_total: 1, candidate_vertical: 2, preedit: "你好".encode_utf16().collect(), ..empty_out() };
+            let (marking, added) = (Out { user_word_marking: true, active_span_utf16_len: 1, ..row.clone() }, Out { user_word_result: 1, ..row });
+            for (field, hwnd, scoped, named) in [("plain", plain.0, false, true), ("password control", password.0, false, false), ("password scope", plain.0, true, false)] {
+                view.wnd.set(hwnd);
+                *ctx_obj.input_scope_prop.borrow_mut() = scoped.then(|| scope.clone());
+                for (o, hint) in [(&marking, Hint::Marking), (&added, Hint::WordResult(1))] {
+                    let shown = match capture_action(1, &ctx, &svc.comp, &svc.last_anchor, o, 0, false, false) {
+                        RowAction::Replace(Some(PopupShow::Hint(h))) => Some(h.hint),
+                        RowAction::Replace(Some(PopupShow::Cand(_))) => panic!("{field}: a row covers the hint"),
+                        _ => None,
+                    };
+                    assert_eq!(shown, named.then_some(hint), "{field}");
+                }
             }
             svc.deactivate().unwrap();
         }
@@ -13904,12 +14415,12 @@ mod tests {
                 down(vk, REPEAT);
                 assert_eq!(text(), want, "held down, {vk:#x} types nothing more");
                 up(vk);
-                assert!(rig.svc.keypad_pick_down.get().is_none(), "released");
+                assert!(rig.svc.eat_repeats_of.get().is_none(), "released");
                 // Released while the focus was elsewhere: no key-up comes, and the next long press must repeat in the document.
-                rig.svc.keypad_pick_down.set(Some(vk));
+                rig.svc.eat_repeats_of.set(Some(vk));
                 TEST_KEY_DOWN.with(|k| k.set(None));
                 focus_away_and_back();
-                assert!(rig.svc.keypad_pick_down.get().is_none(), "released elsewhere");
+                assert!(rig.svc.eat_repeats_of.get().is_none(), "released elsewhere");
             }
 
             open();

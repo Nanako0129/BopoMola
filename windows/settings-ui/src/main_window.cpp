@@ -701,6 +701,13 @@ void MainWindow::UpdateDynamicControls() {
                 L"關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。");
         }
     }
+    setDetail(
+        m_ctrls.userWordMarkingCombo,
+        m_ctrls.userWordMarkingSubtitle,
+        s.user_word_marking,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+                     : L"組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Enter 加進自訂詞。適用標準與倚天排列。");
     if (m_ctrls.halfPunctResetBtn) {
         m_ctrls.halfPunctResetBtn.IsEnabled(s.half_punct);
     }
@@ -1397,6 +1404,18 @@ mux::UIElement MainWindow::BuildPage0General() {
             L"",
             rightPanel,
             &m_ctrls.shiftEnterCommitOnlySubtitle));
+    }
+    {
+        auto combo = MakeCombo(352, L"圈選加詞", {L"跟隨按鍵習慣（微軟注音是開）", L"開", L"關"}, s.user_word_marking, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (sj_settings_write_dword("UserWordMarking", choice)) {
+                m_state.settings.user_word_marking = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.userWordMarkingCombo = combo;
+        root.Children().Append(MakeSettingCard(L"圈選加詞", L"", combo, &m_ctrls.userWordMarkingSubtitle));
     }
 
     // Section: 半形符號

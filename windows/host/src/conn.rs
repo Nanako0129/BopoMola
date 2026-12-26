@@ -531,7 +531,7 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
             }
             &ClientMsg::SetFullWidth { ctx, on } => {
                 // SEC-03: per-context volatile input state; zero learning/disk/diag writes; allowed for all authenticated clients.
-                let mut m = reply(engine::set_full_width(Owner { conn, ctx }, on));
+                let mut m = reply(engine::set_full_width(Owner { conn, ctx }, on, false));
                 if let ServerMsg::Out(o) = &mut *m {
                     let allowed = sync_full_width_gen(&mut full_width, &mut fw_cfg_gen, o.config_gen);
                     let eff = allowed && !o.core_error && o.full_width;

@@ -164,6 +164,8 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::TextBlock spaceBehaviorSubtitle{nullptr};
         ToggleBinding shiftEnterCommitOnlyToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock shiftEnterCommitOnlySubtitle{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox userWordMarkingCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock userWordMarkingSubtitle{nullptr};
         ToggleBinding halfPunctToggle{};
         winrt::Microsoft::UI::Xaml::Controls::Button halfPunctResetBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock etenNote{nullptr};

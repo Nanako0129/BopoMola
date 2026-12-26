@@ -306,6 +306,7 @@ final class FakeClient: TextClient {
     }
 
     func setMarkedText(_ text: NSAttributedString, selectionRange: NSRange) {
+        XCTAssertEqual(selectionRange.length, 0, "a caret, never a selection")
         let underline = text.length == 0
             ? false
             : (text.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int) == NSUnderlineStyle.single.rawValue
@@ -438,14 +439,14 @@ enum Keys {
     }
 
     static func event(_ code: UInt16, flags: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown, time: TimeInterval = 0,
-                      characters: String = "", ignoring: String? = nil) -> NSEvent {
+                      characters: String = "", ignoring: String? = nil, repeated: Bool = false) -> NSEvent {
         if type == .flagsChanged {
             return NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: time, windowNumber: 0,
                                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
                                     keyCode: code) ?? event(code, flags: flags)
         }
         return NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: time, windowNumber: 0,
-                                context: nil, characters: characters, charactersIgnoringModifiers: ignoring ?? characters, isARepeat: false,
+                                context: nil, characters: characters, charactersIgnoringModifiers: ignoring ?? characters, isARepeat: repeated,
                                 keyCode: code)!
     }
 }

@@ -121,7 +121,7 @@ def parse_out(b):
     """(handled, commit, preedit, selected, candidates) of an Out body."""
     handled = b[11]
     (selected,) = struct.unpack_from("<i", b, 19)
-    i = 8 + 7 + 4 * 4 + 2 + 6 * 4 + 1  # the last byte is candidate_keys
+    i = 8 + 7 + 4 * 4 + 2 + 6 * 4 + 3  # the last bytes are candidate_keys, user_word_marking and user_word_result
     commit, i = utext(b, i)
     preedit, i = utext(b, i)
     (n,) = struct.unpack_from("<I", b, i)
@@ -257,7 +257,7 @@ class Typist:
             return None
         # `Out.cursor_utf16` is u32 at byte offset 15 (PROTO 18: after `Out.full_width` at offset 14).
         (self.last_cursor,) = struct.unpack_from("<I", body, 15)
-        # `Out.candidate_keys` is the byte before the commit's length.
+        # `Out.candidate_keys` is the third byte before the commit's length.
         self.last_keys = body[57]
         return parse_out(body)
 

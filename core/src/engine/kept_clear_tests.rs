@@ -971,6 +971,7 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_candidate_vertical(1),
         shanjie_engine_set_candidate_forward(1),
         shanjie_engine_set_selection_keys(1),
+        shanjie_engine_set_user_word_marking(1),
         shanjie_engine_set_shuangpin_scheme(1),
         shanjie_engine_set_shuangpin_custom(SCHEME.as_ptr(), SCHEME.len()),
         shanjie_engine_set_layout(1),

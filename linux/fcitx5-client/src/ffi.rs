@@ -27,6 +27,8 @@ pub struct BopomolaOut {
     preedit: String,
     /// The caret as a byte offset into `preedit`.
     cursor: usize,
+    /// What the user marked, as byte offsets into `preedit`.
+    mark: Option<(usize, usize)>,
     candidates: Vec<String>,
     selected: i32,
     vertical: bool,
@@ -48,8 +50,11 @@ fn byte_cursor(s: &str, utf16: usize) -> usize {
 impl BopomolaOut {
     fn from(o: &Out) -> Self {
         let preedit = String::from_utf16_lossy(&o.preedit);
+        let from = o.active_span_utf16_start as usize;
+        let mark = (byte_cursor(&preedit, from), byte_cursor(&preedit, from.saturating_add(o.active_span_utf16_len as usize)));
         BopomolaOut {
             commit: String::from_utf16_lossy(&o.commit),
+            mark: Some(mark).filter(|(from, to)| o.user_word_marking && from < to),
             cursor: byte_cursor(&preedit, o.cursor_utf16 as usize),
             preedit,
             candidates: o.candidates.iter().map(|c| String::from_utf16_lossy(c)).collect(),
@@ -173,6 +178,7 @@ pub extern "C" fn bopomola_key(
     code: u32,
     states: u32,
     release: bool,
+    time: u32,
     caps: u64,
     program: *const u8,
     program_len: usize,
@@ -181,7 +187,7 @@ pub extern "C" fn bopomola_key(
     clear(out);
     with(c, PASS, |c| {
         let Some(x) = ctx(x) else { return PASS };
-        let (flags, o) = c.key(x, sym, code, states, release, caps, bytes(program, program_len));
+        let (flags, o) = c.key_at(x, sym, code, states, release, time, caps, bytes(program, program_len));
         give(out, o);
         flags
     })
@@ -232,6 +238,14 @@ pub extern "C" fn bopomola_release(c: *mut Client, x: *mut Ctx) -> u32 {
 pub extern "C" fn bopomola_ascii(x: *const Ctx) -> bool {
     // SAFETY: a pointer from bopomola_ctx_new, or NULL.
     catch_unwind(AssertUnwindSafe(|| unsafe { x.as_ref() }.is_some_and(Ctx::ascii))).unwrap_or(false)
+}
+
+/// What to show beside the composition: one of a few fixed texts, which stay valid. It can change with any call that takes `x`.
+#[no_mangle]
+pub extern "C" fn bopomola_hint(x: *const Ctx, ptr: *mut *const u8, len: *mut usize) {
+    // SAFETY: a pointer from bopomola_ctx_new, or NULL.
+    let hint = catch_unwind(AssertUnwindSafe(|| unsafe { x.as_ref() }.map_or("", Ctx::hint))).unwrap_or("");
+    lend(hint, ptr, len);
 }
 
 #[no_mangle]
@@ -355,6 +369,18 @@ pub extern "C" fn bopomola_out_cursor(o: *const BopomolaOut) -> usize {
     out(o).map_or(0, |o| o.cursor)
 }
 
+/// What the user marked: `*from` to `*to` of the preedit. False: nothing, and neither is written.
+#[no_mangle]
+pub extern "C" fn bopomola_out_mark(o: *const BopomolaOut, from: *mut usize, to: *mut usize) -> bool {
+    let Some(mark) = out(o).and_then(|o| o.mark) else { return false };
+    if from.is_null() || to.is_null() {
+        return false;
+    }
+    // SAFETY: valid out pointers from the caller.
+    unsafe { (*from, *to) = mark };
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn bopomola_out_candidate_count(o: *const BopomolaOut) -> usize {
     out(o).map_or(0, |o| o.candidates.len())
@@ -427,40 +453,35 @@ mod tests {
     #[test]
     fn the_answer_says_which_keys_pick() {
         for (keys, second) in [(0u8, "2"), (1, "S")] {
-            let o = BopomolaOut::from(&Out {
-                config_gen: 1,
-                ran: true,
-                core_error: false,
-                took_over: false,
-                handled: true,
-                pending: false,
-                pred_pending: false,
-                full_width: false,
-                commit: vec![],
-                preedit: vec![0x5B57],
-                cursor_utf16: 1,
-                candidate_selected: 0,
-                candidate_first: 0,
-                candidate_total: 2,
-                candidate_vertical: 1,
-                candidate_columns: 0,
-                english_run_utf16_start: 0,
-                english_run_utf16_len: 0,
-                active_span_utf16_start: 0,
-                active_span_utf16_len: 1,
-                unfinished_span_utf16_start: 0,
-                unfinished_span_utf16_len: 0,
-                candidate_keys: keys,
-                candidates: vec![vec![0x5B57], vec![0x81EA]],
-            });
+            let o = BopomolaOut::from(&Out { candidate_selected: 0, candidate_total: 2, candidate_keys: keys, candidates: vec![vec![0x5B57], vec![0x81EA]], ..answer("字") });
             assert_eq!((bopomola_out_selected(&o), label(&o, 1).as_str()), (0, second));
         }
     }
 
     #[test]
+    fn what_is_marked_is_given_in_bytes() {
+        let mark = |o: &Out| {
+            let o = BopomolaOut::from(o);
+            let (mut from, mut to) = (99, 99);
+            let there = bopomola_out_mark(&o, &mut from, &mut to);
+            assert!(there || (from, to) == (99, 99));
+            there.then(|| o.preedit[from..to].to_string())
+        };
+        // One character of two units and four bytes in front.
+        let o = answer("\u{20BB7}在測試字");
+        for (start, len, want) in [(3, 2, "測試"), (0, 3, "\u{20BB7}在"), (0, 6, "\u{20BB7}在測試字"), (5, 9, "字"), (2, u32::MAX, "在測試字")] {
+            let marked = Out { user_word_marking: true, active_span_utf16_start: start, active_span_utf16_len: len, ..o.clone() };
+            assert_eq!(mark(&marked).as_deref(), Some(want), "{start} {len}");
+            // The word that is worked on is none of the C++ side's business.
+            assert_eq!(mark(&Out { user_word_marking: false, ..marked }), None);
+        }
+        assert_eq!(mark(&Out { user_word_marking: true, active_span_utf16_start: 9, active_span_utf16_len: 1, ..o }), None, "past the end");
+    }
+
+    #[test]
     fn null_handles_are_harmless() {
         let mut o: *mut BopomolaOut = std::ptr::dangling_mut();
-        assert_eq!(bopomola_key(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, false, 0, std::ptr::null(), 0, &mut o), PASS);
+        assert_eq!(bopomola_key(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, false, 0, 0, std::ptr::null(), 0, &mut o), PASS);
         assert!(o.is_null());
         bopomola_out_free(std::ptr::null_mut());
         bopomola_ctx_free(std::ptr::null_mut());
@@ -469,6 +490,11 @@ mod tests {
         let (mut p, mut n) = (std::ptr::null(), 7usize);
         bopomola_out_commit(std::ptr::null(), &mut p, &mut n);
         assert_eq!(n, 0);
+        n = 7;
+        bopomola_hint(std::ptr::null(), &mut p, &mut n);
+        assert_eq!(n, 0);
+        let (mut from, mut to) = (7usize, 7usize);
+        assert!(!bopomola_out_mark(std::ptr::null(), &mut from, &mut to) && (from, to) == (7, 7));
         assert!(!bopomola_full_width_enabled(std::ptr::null()));
         assert!(!bopomola_full_width(std::ptr::null(), std::ptr::null()));
         assert_eq!(bopomola_toggle_full_width(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null(), 0), PASS);
@@ -476,6 +502,39 @@ mod tests {
         assert_eq!(bopomola_toggle_simplified_output(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null(), 0), PASS);
         assert_eq!(bopomola_release(std::ptr::null_mut(), std::ptr::null_mut()), PASS);
         assert_eq!(bopomola_take_bell(std::ptr::null_mut()), -1);
+    }
+
+    /// An answer with this composition and the cursor at its end.
+    fn answer(preedit: &str) -> Out {
+        let preedit: Vec<u16> = preedit.encode_utf16().collect();
+        Out {
+            config_gen: 1,
+            ran: true,
+            core_error: false,
+            took_over: false,
+            handled: true,
+            pending: false,
+            pred_pending: false,
+            full_width: false,
+            commit: vec![],
+            cursor_utf16: preedit.len() as u32,
+            preedit,
+            candidate_selected: -1,
+            candidate_first: 0,
+            candidate_total: 0,
+            candidate_vertical: 1,
+            candidate_columns: 0,
+            english_run_utf16_start: 0,
+            english_run_utf16_len: 0,
+            active_span_utf16_start: 0,
+            active_span_utf16_len: 1,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
+            candidates: vec![],
+        }
     }
 
     /// The label of cell `i`, as the C++ side reads it.
@@ -488,7 +547,7 @@ mod tests {
 
     /// The labels of `n` candidates with `selected` selected and `candidate_keys` picking.
     fn labels(n: usize, selected: i32, candidate_keys: u8) -> Vec<String> {
-        let o = BopomolaOut { commit: String::new(), preedit: "字".into(), cursor: 0, candidates: vec!["字".into(); n], selected, vertical: false, candidate_keys };
+        let o = BopomolaOut { commit: String::new(), preedit: "字".into(), cursor: 0, mark: None, candidates: vec!["字".into(); n], selected, vertical: false, candidate_keys };
         assert_eq!(label(&o, n), "", "no cell, no label");
         (0..n).map(|i| label(&o, i)).collect()
     }
