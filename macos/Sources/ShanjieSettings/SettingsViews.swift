@@ -614,7 +614,7 @@ private struct UserWordsSheet: View {
                     Text(verbatim: row.word.reading).foregroundStyle(.secondary)
                     if row.word.unfinished { Text(UserWordsText.unfinished).font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Button { if !isRepeatedPress(NSApp.currentEvent) { words.remove(row) } } label: { Image(systemName: "minus.circle") }
+                    Button { if !isRepeatedPress(NSApp.currentEvent, answered: words.answered) { words.remove(row) } } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(Text(verbatim: UserWordsText.remove(row.word.word)))
                         .focused($keyboard, equals: .row(row.id))
@@ -648,8 +648,8 @@ private struct UserWordsSheet: View {
         // After the rows are redrawn: the button the focus goes to may be new, or disabled until then.
         .onReceive(words.focus) { target in
             DispatchQueue.main.async {
-                keyboard = target
-                voiceOver = target
+                if !words.holds(keyboard) { keyboard = target }
+                if !words.holds(voiceOver) { voiceOver = target }
             }
         }
         .onAppear { announce(words.placeholder) }

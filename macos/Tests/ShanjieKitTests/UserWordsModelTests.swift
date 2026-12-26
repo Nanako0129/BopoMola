@@ -647,6 +647,17 @@ final class UserWordsModelTests: XCTestCase {
         }
     }
 
+    func testTheFocusStaysWhereTheUserHasGone() {
+        let far = opened(list(abc))
+        far.words.remove(far.words.rows[0])
+        XCTAssertFalse(far.words.holds(on(abc[0])), "its button is off")
+        far.done(.done)
+        far.answer(list([abc[1], abc[2]], version: 2))
+        XCTAssertFalse(far.words.holds(on(abc[0])), "gone")
+        XCTAssertFalse(far.words.holds(nil))
+        XCTAssertTrue(far.words.holds(on(abc[1])) && far.words.holds(on(abc[2])) && far.words.holds(.search))
+    }
+
     /// The file cannot be used any more: the words that waited are not sent, and that is said.
     func testRemovalsStopWhenTheFileCannotBeUsed() {
         let far = opened(list(abc))
@@ -728,6 +739,26 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertFalse(isRepeatedPress(try click(.mouseMoved, 0), now: 100.01))
         XCTAssertFalse(isRepeatedPress(try click(.leftMouseUp, 2), now: 103))
         XCTAssertFalse(isRepeatedPress(try key(.keyDown, again: true), now: 103))
+        // A confirmation lay over the list: the second click lands on a row, and its count may start anew in the other window.
+        let double = NSEvent.doubleClickInterval
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            XCTAssertTrue(isRepeatedPress(try click(type, 1), answered: 100 - double * 0.9, now: 100.01))
+            XCTAssertFalse(isRepeatedPress(try click(type, 1), answered: 100 - double * 1.1, now: 100.01))
+        }
+        XCTAssertFalse(isRepeatedPress(try key(.keyDown, again: false), answered: 99.99, now: 100.01))
+        for yes in [true, false] {
+            let far = opened(list(abc, lines: 2))
+            XCTAssertNil(far.words.answered)
+            far.words.clear()
+            let asked = try XCTUnwrap(far.words.confirmation)
+            let before = ProcessInfo.processInfo.systemUptime
+            if yes { far.words.accept(asked) }
+            far.words.cancelConfirmation()
+            let at = try XCTUnwrap(far.words.answered)
+            XCTAssertTrue(at >= before && at <= ProcessInfo.processInfo.systemUptime)
+            far.words.cancelConfirmation()
+            XCTAssertEqual(far.words.answered, at, "answered once")
+        }
         // The clock is the one of the events.
         XCTAssertTrue(isRepeatedPress(try click(.leftMouseUp, 2, at: ProcessInfo.processInfo.systemUptime)))
     }

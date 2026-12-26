@@ -236,6 +236,9 @@ private:
         // The rows that have a container now.
         std::map<uint64_t, UserWordsRow> uwRows;
         winrt::Microsoft::UI::Xaml::Controls::TextBlock uwPlaceholder{nullptr};
+        // The row whose 移除 was pressed last. The keyboard is on it, unless the user has gone on to something else.
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::SelectorItem uwPressed{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ProgressBar uwLeaving{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock uwMessage{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button uwClearBtn{nullptr};
     } m_ctrls;

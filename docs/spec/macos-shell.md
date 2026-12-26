@@ -488,7 +488,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
   - **「完成」等手上的事做完才關**：還沒送的移除，以及還沒有結果的移除、清除、刪除。做成的不擋，直接關；沒做成的（含清單讀不到）留著給人看，再按一次才關。sheet 關掉之後，還在畫面上的按鈕都不做事。
   - **比對用位元組**：Swift 的 `==` 把同一個字的兩種編碼當成相同，所以找詞用 `utf8`、搜尋用 `.literal`。列的識別（`Row.id`）是讀音與詞的位元組，不是位置：按住「移除」時清單換掉，那顆按鈕仍屬於按下時的那個詞。
   - **連點與按住不放只算一次**（`isRepeatedPress`）：移除一列之後，下一列會補到同一個位置，所以連點的第二下（`clickCount` 大於 1）與按住空白鍵的重複（`isARepeat`）不算另一次移除。`NSApp.currentEvent` 是最後一個事件，VoiceOver 觸發時可能是很久以前的，所以超過 1 秒的事件不看。
-  - **sheet 關掉就丟掉清單**，還在路上的回應不收。鍵盤與 VoiceOver 的焦點在移除後移到下一列（沒有就上一列，再沒有就搜尋框）；「讀取中…」與結果用系統的 announcement 報讀。
+  - **sheet 關掉就丟掉清單**，還在路上的回應不收。鍵盤與 VoiceOver 的焦點在移除後移到下一列（沒有就上一列，再沒有就搜尋框），等回應時使用者已經走到別列的「移除」或搜尋框就不動；「讀取中…」與結果用系統的 announcement 報讀。
 - 狀態列只有「學習已暫停（安全輸入）」與「選字記憶無法存檔」；「學習已暫停（此 App）」取自某一個輸入 session 的 client，設定視窗不屬於任何 session，所以只留在選單。
 
 **view model 與同步**：`SettingsModel`（`ShanjieSettingsKit/SettingsModel.swift`，`ObservableObject`）是 view model，SwiftUI 畫面只綁定它；它依賴協定 `SettingsBackend`，自己不碰 `Shell`。它顯示的值全部來自最後一份快照，每個 setter 送一個指令。兩個實作：設定程式的 `RemoteBackend` 走 §9.4 的 pipe；`LocalSettingsBackend`（`ShanjieKit/Settings.swift`）在同一個程序裡直接呼叫 `SettingsHost`，只給 `ShanjieKitTests` 經由真正的 C 核心測。輸入法端的 `SettingsHost` 把每個指令交給和選單相同的 `Shell` setter；`Shell` 在任何設定改變時發程序內通知 `didChangeSettings`，`SettingsHost` 收到就送一份新快照（每次通知都送，拖滑桿也是，所以快照不讀外部狀態）。外部狀態（安全輸入、備份旗標、核心的寫入狀態、更新的通知權限）沒有通知，只在設定程式送 `refreshExternal`（視窗成為 key window 時；sheet 是另一個視窗，成為 key 時也送）與連線剛建立時讀，結果放在 `status`；視窗改備份旗標、診斷紀錄開關、清除或改了自訂詞之後也立刻重送 `status`。自訂詞的 sheet 開著時，`status` 裡的 `userWords` 和手上清單的任何一項不同（不只版本：檔案不能用的原因可以在版本不變時換掉），就整份重取；有動作還沒收到回應時不取，反正回應之後會取。

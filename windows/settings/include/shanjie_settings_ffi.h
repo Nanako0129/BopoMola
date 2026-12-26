@@ -179,6 +179,8 @@ void sj_user_words_search(SjUserWords* h, const uint16_t* text, uint32_t len);
 // went down on the button of a row (`repeat`: it is held down). They tell a click of its own from the second half of a double click, or of a key that is held.
 void sj_user_words_pointer_down(SjUserWords* h, uint64_t at_us, double x, double y);
 void sj_user_words_key_down(SjUserWords* h, uint64_t row, int32_t repeat);
+// A pointer or a key went up anywhere in the window, after the button under it has had it. A click that comes much later is of no press: a screen reader's.
+void sj_user_words_press_ended(SjUserWords* h);
 // The button of a row was clicked. 1: its word is going to be removed.
 int32_t sj_user_words_remove(SjUserWords* h, uint64_t row);
 // The button of a notice was clicked (sj_user_words_notice_button). What it does may have to be confirmed first: SJ_USER_WORDS_TEXT_CONFIRM_TITLE.
@@ -203,6 +205,7 @@ void sj_user_words_reply_free(SjUserWordsReply* reply);
 #define SJ_USER_WORDS_LIST 2u        // it has a list and a search, or will have them
 #define SJ_USER_WORDS_CAN_CHANGE 4u  // the buttons of the notices can be clicked
 #define SJ_USER_WORDS_CAN_CLEAR 8u   // 清除自訂詞… can be clicked
+#define SJ_USER_WORDS_LEAVING 16u    // sj_user_words_leave gave 0, and what it waits for is not over
 uint32_t sj_user_words_state(SjUserWords* h);
 
 #define SJ_USER_WORDS_TEXT_SUMMARY 0u        // beside the name on the page 選字記憶
