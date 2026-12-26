@@ -674,7 +674,7 @@ impl Model {
         if let Page::List(l) = &old {
             known.extend(l.items.iter().zip(&self.rows).map(|(w, r)| ((w.unfinished, &w.reading, &w.word), *r)));
         }
-        let old_rows = std::mem::take(&mut self.rows);
+        self.rows.clear();
         if let Page::List(l) = &self.page {
             // A row that says something else is another row.
             self.rows.extend(l.items.iter().map(|w| {
@@ -683,7 +683,11 @@ impl Model {
                     self.last_row
                 })
             }));
-            self.last_at = old_rows.iter().skip(self.last_at).find_map(|r| self.rows.iter().position(|x| x == r)).unwrap_or(self.rows.len());
+            // By the word, not by the row: one whose removal failed is marked now, and has another row.
+            if let Page::List(old) = &old {
+                let mut from = old.items.iter().skip(self.last_at);
+                self.last_at = from.find_map(|w| l.items.iter().position(|i| i.reading == w.reading && i.word == w.word)).unwrap_or(l.items.len());
+            }
             let given_up = std::mem::take(&mut self.given_up);
             let still = given_up.iter().any(|w| w.place(l).is_some());
             // Only a file that can be used tells by its list that a word is gone.

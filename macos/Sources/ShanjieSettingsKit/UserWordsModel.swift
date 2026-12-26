@@ -357,9 +357,9 @@ public final class UserWordsModel: ObservableObject {
         list.info.state != .usable || list.words.contains(where: word.isSame)
     }
 
-    private func remove(_ word: UserWord, at i: Int, of list: UserWordsPage, again: Bool) {
+    private func remove(_ word: UserWord, at i: Int, of old: UserWordsPage, again: Bool) {
         typealias T = UserWordsText
-        change { .removeUserWord(id: $0, version: list.info.version, index: UInt32(i)) } then: { [self] code, list in
+        change { .removeUserWord(id: $0, version: old.info.version, index: UInt32(i)) } then: { [self] code, list in
             let still = list?.words.firstIndex(where: word.isSame)
             if code == .changed, !again, let list, let still, display?.canRemove == true { return remove(word, at: still, of: list, again: true) }
             removing.removeFirst()
@@ -372,8 +372,10 @@ public final class UserWordsModel: ObservableObject {
                 guard let list else { givenUp.append(word); break }
                 if mayBeIn(list, word) { say(display?.canRemove != true ? T.removeUnavailable : code == nil ? T.removeFailed : T.removeChanged) }
             }
-            if removing.isEmpty, list != nil {
-                let next = rows.first { still == nil ? $0.index >= i : $0.index == still } ?? rows.last
+            if removing.isEmpty, let list {
+                // The word itself when it is still there, or else the first one after it that is, wherever the list has them now.
+                let at = old.words[i...].lazy.compactMap { list.words.firstIndex(where: $0.isSame) }.first
+                let next = rows.first { $0.index >= at ?? list.words.count } ?? rows.last
                 focus.send(next.map { .row($0.id) } ?? .search)
             }
         }
