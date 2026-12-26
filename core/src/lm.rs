@@ -7021,6 +7021,10 @@ impl TonelessDecodeCache {
         self.cols.clear();
         self.lookahead.clear();
     }
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cols.is_empty()
+    }
 }
 
 /// Sentence / segment LM beam decoder for toneless Double Pinyin (`segs` must be complete `Full` segments).
@@ -7922,7 +7926,7 @@ impl CappedLexicon {
 struct FlypyCompEnv<'a> {
     capped: &'a CappedLexicon,
     base: &'a crate::Lexicon,
-    tl: &'a crate::flypy::TonelessIndex,
+    tl: crate::TonelessRef,
     fkb: &'a crate::flypy::FirstKeyBodies,
     idx: &'a crate::predict::Index,
     lm: &'a Lm,
@@ -8131,7 +8135,7 @@ impl<'a> FlypyCompEnv<'a> {
     /// The longer words of the user that start with what was typed; those the lexicon has as well may be far down there.
     fn collect_user_words(&self, segs: &[crate::flypy::FlySeg], tail_key: Option<char>, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
         let Some(user) = self.user else { return };
-        for t in user.longer(segs, tail_key, self.tl, self.fkb) {
+        for t in user.longer(segs, tail_key, &self.tl, self.fkb) {
             let row = self.lexicon_row(t.reading, t.word);
             let ts = match row {
                 Some((p, range)) => self.score_lex_entry(p, t.reading.to_vec(), range).0,
@@ -8246,7 +8250,7 @@ impl<'a> FlypyCompEnv<'a> {
             n + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, self.tl, self.fkb)),
+            &self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, &self.tl, self.fkb)),
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
@@ -8296,7 +8300,7 @@ impl<'a> FlypyCompEnv<'a> {
             tail_segs.len() + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(tail_segs, tail_key, self.tl, self.fkb)),
+            &self.user.map_or_else(Vec::new, |u| u.with_tail(tail_segs, tail_key, &self.tl, self.fkb)),
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
@@ -10059,7 +10063,7 @@ pub(crate) mod tests {
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
 
         let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, "nihk");
         let paths = decode_segment_toneless(
             &capped,
@@ -10922,7 +10926,7 @@ pub(crate) mod tests {
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
         let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, &"ni".repeat(5));
         let cands = |colloq: bool| {
             capped.toneless_candidates(&segs, None, &fkb, &lm, Profile::Chat, "", None, false, 0, crate::fuzzy::DELTA_SOUND, colloq, &[], None)
@@ -10955,7 +10959,7 @@ pub(crate) mod tests {
         let lex = Arc::new(crate::Lexicon::parse(&lines).unwrap());
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, &"lr".repeat(9));
         let prefix_reading: Vec<String> = std::iter::once("ㄌㄩㄢ".to_string())
             .chain(std::iter::repeat_n("ㄌㄨㄢ".to_string(), 8))

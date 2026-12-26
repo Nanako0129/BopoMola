@@ -112,7 +112,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 
 ## 5. 殼
 
-- 開檔的資料夾與選字記憶相同，順序是先選字記憶、再自訂詞，**各自看結果**：一個開不成，另一個照開。換引擎（換排列、換詞包）時兩個都重新開。Windows 與 Linux 只有拿到單一執行個體鎖的那個行程會開（`docs/spec/windows-tip.md`、`docs/spec/linux.md`）；macOS 見 `docs/spec/macos-shell.md`。
+- 開檔的資料夾與選字記憶相同，順序是先選字記憶、再自訂詞，**各自看結果**：一個開不成，另一個照開。換引擎（換詞包，或殼用重建引擎的方式換排列）時兩個都重新開；`shanjie_engine_set_layout` 原地換排列時不重讀，清單、版本與還沒做完的刪除（§2.4 的停用標記）都留著。Windows 與 Linux 只有拿到單一執行個體鎖的那個行程會開（`docs/spec/windows-tip.md`、`docs/spec/linux.md`）；macOS 見 `docs/spec/macos-shell.md`。
 - Windows 的解除安裝不保留選字記憶時，一併刪掉自訂詞的三個檔（`docs/spec/windows-tip.md`）。macOS 用 Homebrew 的 `zap` 移走整個資料夾（`docs/spec/install-and-update.md`）。
 - 詞、讀音、清單與筆數是使用者的文字，不寫進任何紀錄（`docs/spec/privacy.md`）。
 

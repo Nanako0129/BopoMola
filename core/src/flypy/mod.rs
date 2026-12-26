@@ -18,7 +18,7 @@ pub use scheme::{
     SCHEME_MAX_BYTES, SCHEME_MAX_LINES, SCHEME_MAX_LINE_BYTES,
 };
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::{fuzzy, Lexicon};
 
@@ -204,12 +204,19 @@ impl TonelessSourceId {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Bucket {
     key_off: u32,
     key_len: u32,
     reading_off: u32,
     reading_len: u32,
+}
+
+/// One reading while the index is built: where its body ids are.
+struct Row {
+    off: u32,
+    len: u32,
+    sid: TonelessSourceId,
 }
 
 /// Lazy, scheme-independent CSR index mapping toneless Bopomofo body sequences to every matching
@@ -244,6 +251,105 @@ impl TonelessIndex {
 
     /// Builds the scheme-independent toneless index from `lex`. Called once lazily on first lookup.
     pub fn build(lex: &Lexicon) -> Self {
+        #[cfg(test)]
+        lex.table_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut body_names: Vec<String> = Vec::new();
+        let mut body_map: HashMap<String, u32> = HashMap::new();
+        let mut intern_body = |b: &str| -> u32 {
+            if let Some(&id) = body_map.get(b) {
+                return id;
+            }
+            let id = u32::try_from(body_names.len()).expect("toneless body count fits u32");
+            body_names.push(b.to_string());
+            body_map.insert(b.to_string(), id);
+            id
+        };
+
+        let syl_names = lex.syl_names();
+        let mut syl_to_body = Vec::with_capacity(syl_names.len());
+        for s in syl_names {
+            syl_to_body.push(intern_body(strip_tone(s)));
+        }
+        // Every reading's body ids in one list, and a row for where each reading's are; the rows are then sorted by them. A map with two vectors per key
+        // would do the same with a million small objects, whose pages the allocator keeps resident after they are freed: tens of MiB for as long as the
+        // process lives, from the first time an engine switches to Double Pinyin.
+        let (n_readings, n_colloq) = (lex.n_readings(), lex.n_colloq());
+        // Room for four syllables a colloquial reading: few are longer.
+        let mut ids: Vec<u32> = Vec::with_capacity((0..n_readings).map(|r| lex.key_of(r).len()).sum::<usize>() + 4 * n_colloq);
+        let mut rows: Vec<Row> = Vec::with_capacity(n_readings + n_colloq);
+        let row = |ids: &[u32], from: usize, sid: TonelessSourceId| Row {
+            off: u32::try_from(from).expect("toneless key pool fits u32"),
+            len: u32::try_from(ids.len() - from).expect("reading length fits u32"),
+            sid,
+        };
+        for r in 0..n_readings {
+            let from = ids.len();
+            ids.extend(lex.key_of(r).iter().map(|sid| syl_to_body[sid as usize]));
+            rows.push(row(&ids, from, TonelessSourceId::new(r, false)));
+        }
+        let mut max_colloq_len = 0usize;
+        for c in 0..n_colloq {
+            let (syls, _) = lex.colloq_entry(c);
+            max_colloq_len = max_colloq_len.max(syls.len());
+            let from = ids.len();
+            ids.extend(syls.iter().map(|s| intern_body(strip_tone(s))));
+            rows.push(row(&ids, from, TonelessSourceId::new(c, true)));
+        }
+        let max_std_len = lex.max_len;
+        let max_any_len = max_std_len.max(max_colloq_len);
+        let key = |r: &Row| &ids[r.off as usize..][..r.len as usize];
+        // The readings of one key by their numbers, the colloquial ones (the high bit) last.
+        rows.sort_unstable_by(|a, b| key(a).cmp(key(b)).then_with(|| a.sid.0.cmp(&b.sid.0)));
+
+        // Counted first, so that nothing below grows.
+        let starts = |i: usize| i == 0 || key(&rows[i - 1]) != key(&rows[i]);
+        let (n_keys, n_ids) = (0..rows.len()).filter(|&i| starts(i)).fold((0, 0), |(n, ids), i| (n + 1, ids + rows[i].len as usize));
+        let mut key_pool: Vec<u32> = Vec::with_capacity(n_ids);
+        let mut buckets: Vec<Bucket> = Vec::with_capacity(n_keys);
+        let mut readings: Vec<TonelessSourceId> = Vec::with_capacity(rows.len());
+        for (i, r) in rows.iter().enumerate() {
+            if starts(i) {
+                buckets.push(Bucket { key_off: key_pool.len() as u32, key_len: r.len, reading_off: i as u32, reading_len: 0 });
+                key_pool.extend_from_slice(key(r));
+            }
+            buckets.last_mut().expect("the first row starts a key").reading_len += 1;
+            readings.push(r.sid);
+        }
+
+        let mut fuzzy_alts: [HashMap<u32, Vec<u32>>; 16] = std::array::from_fn(|_| HashMap::new());
+        for (mask_idx, table) in fuzzy_alts.iter_mut().enumerate().skip(1) {
+            let mask = mask_idx as u32;
+            let mut classes: HashMap<String, Vec<u32>> = HashMap::new();
+            for (id, name) in body_names.iter().enumerate() {
+                classes.entry(fuzzy_canonical(name, mask)).or_default().push(id as u32);
+            }
+            for members in classes.into_values() {
+                if members.len() < 2 {
+                    continue;
+                }
+                for &id in &members {
+                    let alts: Vec<u32> = members.iter().copied().filter(|&m| m != id).collect();
+                    table.insert(id, alts);
+                }
+            }
+        }
+
+        TonelessIndex {
+            body_names,
+            body_map,
+            syl_to_body,
+            key_pool,
+            buckets,
+            readings,
+            max_std_len,
+            max_any_len,
+            fuzzy_alts,
+        }
+    }
+
+    /// The build before the flat list, a map from key to readings: what `build` must equal, field by field (`tests`).
+    #[cfg(test)]
+    fn build_grouped(lex: &Lexicon) -> Self {
         let mut body_names: Vec<String> = Vec::new();
         let mut body_map: HashMap<String, u32> = HashMap::new();
         let mut intern_body = |b: &str| -> u32 {
@@ -277,7 +383,7 @@ impl TonelessIndex {
         let max_any_len = max_std_len.max(max_colloq_len);
 
         let n_readings = lex.n_readings();
-        let mut grouped: BTreeMap<Vec<u32>, Vec<TonelessSourceId>> = BTreeMap::new();
+        let mut grouped: std::collections::BTreeMap<Vec<u32>, Vec<TonelessSourceId>> = std::collections::BTreeMap::new();
         for r in 0..n_readings {
             let mut body_ids = Vec::with_capacity(lex.key_of(r).len());
             for sid in lex.key_of(r).iter() {
@@ -741,6 +847,38 @@ mod tests {
             return None;
         }
         Some(crate::engine::load_lexicon(&dir).expect("data/lexicon should load when mcbpmf-data.txt exists"))
+    }
+
+    /// `build` against the build with a map, field by field.
+    fn assert_as_grouped(lex: &Lexicon, what: &str) {
+        let (new, old) = (TonelessIndex::build(lex), TonelessIndex::build_grouped(lex));
+        let TonelessIndex { body_names, body_map, syl_to_body, key_pool, buckets, readings, max_std_len, max_any_len, fuzzy_alts } = &new;
+        assert!(*body_names == old.body_names && *body_map == old.body_map && *syl_to_body == old.syl_to_body, "{what}: the bodies");
+        assert!(*key_pool == old.key_pool && *buckets == old.buckets, "{what}: the keys");
+        assert!(*readings == old.readings, "{what}: the readings of each key");
+        assert!((*max_std_len, *max_any_len) == (old.max_std_len, old.max_any_len) && *fuzzy_alts == old.fuzzy_alts, "{what}: the lengths and the fuzzy bodies");
+        assert!(buckets.iter().map(|b| b.reading_len as usize).sum::<usize>() == lex.n_readings() + lex.n_colloq(), "{what}: every reading once");
+    }
+
+    #[test]
+    fn the_flat_build_equals_the_grouped_one() {
+        for (text, what) in [
+            ("ㄋㄧˇ 你 -1.0\n", "one reading"),
+            ("ㄋㄧˇ 你 -1.0\nㄋㄧˊ 尼 -2.0\nㄋㄧˇ-ㄏㄠˇ 你好 -1.0\nㄋㄧˋ 逆 -3.0\nㄏㄠˇ 好 -1.0\nㄋㄧ 妮 -4.0\n", "one body under several tones, and a key that starts another"),
+            ("ㄕ 詩 -1.0\nㄙ 思 -1.0\nㄕㄣ 身 -1.0\nㄕㄥ 生 -1.0\nㄙㄣ 森 -1.0\nㄙㄥ 僧 -1.0\n", "fuzzy bodies"),
+        ] {
+            assert_as_grouped(&Lexicon::parse(text).unwrap(), what);
+        }
+        let Some(core) = repo_lexicon() else { return };
+        assert!(core.n_colloq() > 0, "the colloquial readings are part of the comparison");
+        assert_as_grouped(&core, "the shipped lexicon alone");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data");
+        // The packs that are on by default, all of them, and three masks drawn once.
+        for mask in [29, crate::engine::PACK_ALL, 0b1_0100_0110, 0b0_1010_1001, 0b0_0010_0010] {
+            let (lex, _) = crate::engine::load_lexicon_packs(&dir.join("lexicon"), Some((&dir.join("packs"), mask))).unwrap();
+            assert!(lex.n_readings() > core.n_readings(), "the packs of mask {mask} add readings");
+            assert_as_grouped(&lex, &format!("packs {mask}"));
+        }
     }
 
     #[test]

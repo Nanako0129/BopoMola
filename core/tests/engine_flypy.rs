@@ -2261,7 +2261,7 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     }
     let lex = Arc::new(Lexicon::parse(&lex_text).unwrap());
     let tl = lex.toneless();
-    let fkb = FirstKeyBodies::build(tl, &scheme);
+    let fkb = FirstKeyBodies::build(&tl, &scheme);
 
     // Below-limit controls verify normal expansion is untruncated.
     let segs_ba4 = segment_with(&scheme, "babababa");
@@ -2649,7 +2649,7 @@ fn toneless_beam_tie_order_and_colloq_completion_len() {
     )
     .unwrap();
     assert_eq!(colloq_lex.max_len, 1);
-    let fkb = FirstKeyBodies::build(colloq_lex.toneless(), &ms);
+    let fkb = FirstKeyBodies::build(&colloq_lex.toneless(), &ms);
 
     let with_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, true, 0, &[], None);
     assert!(with_colloq.iter().any(|c| c.word == "你好" && c.span_len == 2), "colloq = true must surface 2-syl colloquial completion");

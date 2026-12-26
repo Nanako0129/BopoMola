@@ -17,7 +17,7 @@
 
 - 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑五個 release `core-pr` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows`、`windows-crates` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-release-ids` 與 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；不論 PR 還是推到 `main`，`core-pr` 五片皆跑在 `ubuntu-24.04`，全套最多只佔 `swift` 與 `shell` 兩個 `macos-26` runner（並在 `swift` 補跑全部 macOS 專屬核心／CLI 測試）；推到 `main` 時，若只有純文件／網站（`run=false`）或純 `python`／`release.yml` 測試改動（`run=true`、`python=true` 且其餘六個分面旗標皆為 `false`），且前一個 `main` commit 的 `ci.yml` push run 為 `success`，則僅略過或只跑 `changes`＋`python`；其餘推到 `main` 一律將七個分面旗標強制設為 `true` 全跑（發版關卡只看 `main` 的 push run，§5.3）。
 - `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入）與 `scripts/test-sparkle-notes.sh`（抽出 `release.yml` 內的 Sparkle 發版說明過濾器，逐一驗證所有 `docs/releases/v[0-9]*.md` 與邊界案例，使只改發版說明的 PR 也能在 `changes` 這一個 job 裡即時把關而不啟動平台建置），再跑 `tools/check_doc_facts.py`（README、網站與文件重複寫的版本、記憶體數字與平台，§6；只改文件的 PR 不跑別的 job，所以放在這裡），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
-- 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
+- 比較範圍：PR 拿 GitHub 做的合併結果（`GITHUB_SHA`）和它的第一個 parent 比，也就是當時實際併進去的 `main`，差異只會是 PR 自己的。不用事件裡的 `base.sha` 當基準：它可能是較舊的 `main`，中間合併的別的改動會被算成這支 PR 的，讓不相關的 job 也跑。只有 `GITHUB_SHA` 的第二個 parent 不是 PR 的 head 時，才退回跟 `base.sha` 的 merge base 比（三個點）。推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
 - `scripts/ci-changes.sh` 的規則（多個檔案變動時各旗標取聯集）：
   - `LICENSES/*` 一律八個全開（`set_all`）：會打包進 macOS App（`scripts/build-app.sh`）與 Windows 安裝程式（`scripts/windows/build-msi.ps1`）；規則排在 `*.md` 前面，所以 `LICENSES/data.md` 也會全跑。
@@ -52,7 +52,7 @@
 - 只改一個 `.md` 的 PR 同樣。
 - 只改 `site/data/*.json`、`eval/bench/kpi/*` 或 `docs/spec/*` 的 PR 同樣；同一個 PR 再加 `core/src/lib.rs` 之類的程式路徑就 `run=true`。
 - 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/`、`linux/settings/` 或 `linux/settings-file/` 的 PR 只跑 `linux-engine` 與 `linux-settings-old`；只改 `packaging/linux/` 的 PR 只跑 `linux-engine`、`linux-settings-old` 與 `python`（改到 `distros.json` 時另加 `linux-fcitx5-old`）；只改 `windows/settings/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-crates`、`windows-release-ids`、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；改到與 Linux 共用的 `windows/{proto,host,tip}/` 時另加 `linux-engine` 與 `linux-settings-old`；只改 `core/` 的 PR 略過 `windows-release-ids`、`windows-msi` 與 `linux-fcitx5-old`。
-- 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
+- 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；比較範圍的測試在 `tools/test_ci_workflow.py`（`python` job），直接執行 `ci.yml` 裡那一步。手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
 
 ## 2. job 一覽
 

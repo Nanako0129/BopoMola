@@ -340,8 +340,8 @@ final class PackSwitchTests: XCTestCase {
         XCTAssertFalse(r.shell.predictionOn)
     }
 
-    // i. a layout change is built here and now; the build that was running is for the old layout.
-    func testLayoutChangeMakesTheRunningBuildStale() throws {
+    // i. a layout change switches the current engine; the build that was running stays wanted (`LayoutSwitchTests` for what it then types).
+    func testLayoutChangeKeepsTheRunningBuild() throws {
         let r = try rig()
         let log = OrderLog()
         let real = PackBuildOps().newShared
@@ -355,16 +355,16 @@ final class PackSwitchTests: XCTestCase {
         let base = r.shell.engineBuilds
         r.shell.setAcgPack(false)
         r.shell.selectLayout(.eten)
-        XCTAssertTrue(r.shell.engine !== before, "the layout is built at once")
+        XCTAssertTrue(r.shell.engine === before, "nothing is built for the layout")
         XCTAssertEqual(r.shell.packMask, 28)
-        XCTAssertEqual(r.shell.loadedPackMask & CoreEngine.packACG, 0, "with the mask of now")
+        XCTAssertNotEqual(r.shell.loadedPackMask & CoreEngine.packACG, 0, "the pack is still in the engine")
         XCTAssertEqual(log.all, [], "the running build's shared parts are not freed by the layout change")
-        let current = r.shell.engine
         r.builder.runWork()
         XCTAssertEqual(log.all, ["newShared", "sharedFree"])
         r.builder.deliver()
-        XCTAssertTrue(r.shell.engine === current, "the stale result was freed, not swapped in")
-        XCTAssertEqual(r.shell.engineBuilds - base, 2, "the layout's build and the stale one")
+        XCTAssertTrue(r.shell.engine !== before, "the result was swapped in")
+        XCTAssertEqual(r.shell.loadedPackMask & CoreEngine.packACG, 0, "with the mask of now")
+        XCTAssertEqual(r.shell.engineBuilds - base, 1)
         XCTAssertEqual(r.builder.received, 1)
         r.builder.flushDisposed()
         XCTAssertEqual(r.shell.engineCounter.live, 1)

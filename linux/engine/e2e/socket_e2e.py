@@ -1282,6 +1282,10 @@ LEADERLESS = ("import ctypes,os,platform,sys,threading,time\ncode=sys.argv.pop(1
               "threading.Thread(target=rest).start()\nctypes.CDLL(None).syscall(60 if platform.machine()=='x86_64' else 93, 0)\n")
 
 
+# PROBE after its root folder, which it owns, has been closed to everyone: looking into it fails with something else than "not found".
+CLOSED_ROOT = "import os,socket,sys\nd,sys.argv[1]=os.path.split(sys.argv[1])\nos.chdir(d)\nos.chmod('/',0)\n" + PROBE
+
+
 def run_probe(prefix, e, code=(PROBE,)):
     try:
         r = subprocess.run(prefix + [sys.executable, "-c", *code, e.sock, hello().hex()], capture_output=True, text=True, timeout=30)
@@ -1344,14 +1348,15 @@ def sandbox(e):
     else:
         skip("sandbox (a) bwrap /.flatpak-info", "bwrap is not installed")
     # The same without bwrap, which many machines do not let make a user namespace.
-    for tag, script, want in [("a root of its own without /.flatpak-info", OTHER_ROOT, "served"),
+    for tag, script, want, *code in [("a root of its own without /.flatpak-info", OTHER_ROOT, "served"),
                               ("(a) a root of its own with /.flatpak-info", OTHER_ROOT.replace("exec chroot", ": > /mnt/.flatpak-info; exec chroot"), "closed"),
-                              ("(a) a root of its own whose /.flatpak-info is a link to nothing", OTHER_ROOT.replace("exec chroot", "ln -s /none /mnt/.flatpak-info; exec chroot"), "closed")]:
+                              ("(a) a root of its own whose /.flatpak-info is a link to nothing", OTHER_ROOT.replace("exec chroot", "ln -s /none /mnt/.flatpak-info; exec chroot"), "closed"),
+                              ("a root of its own that cannot be searched for /.flatpak-info", OTHER_ROOT.replace("exec chroot", 'chown "$u" /mnt; exec chroot'), "closed", CLOSED_ROOT)]:
         prefix = ["sudo", "-n", "unshare", "--mount", "sh", "-c", script, "sh", f"{os.getuid()}:{os.getgid()}"]
         if not shutil.which("sudo") or subprocess.run(prefix + ["true"], capture_output=True).returncode != 0:
             skip(f"sandbox {tag}", "no passwordless sudo to make a root folder")
             continue
-        got, why = run_probe(prefix, e)
+        got, why = run_probe(prefix, e, code or (PROBE,))
         check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))
     user_systemd = shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1) \
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0

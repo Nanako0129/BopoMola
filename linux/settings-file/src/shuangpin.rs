@@ -423,6 +423,39 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_settings_file_is_told_and_a_repaired_one_is_kept() {
+        let x = scratch();
+        std::fs::create_dir(x.join("bopomola")).unwrap();
+        let conf = x.join("bopomola").join(crate::FILE_NAME);
+        let store = || store_custom_scheme_inner(Some(x.as_os_str()), None, euid(), SAMPLE_SCHEME, None, false);
+        let reset = || reset_custom_scheme_inner(Some(x.as_os_str()), None, euid(), false);
+        let read = || std::fs::read_to_string(&conf).unwrap();
+
+        assert_eq!(store(), Ok(false), "a new file replaces nothing");
+        std::fs::write(&conf, b"KeyScheme=0\n\0").unwrap();
+        assert_eq!(store(), Ok(true));
+        std::fs::write(&conf, b"KeyScheme=0\n\0").unwrap();
+        assert_eq!(reset(), Ok((ResetOutcome::Clean, true)));
+        assert_eq!(read(), "ShuangpinScheme=0\n");
+
+        // Repaired while the new file is written: the plan is made again from what is there now.
+        for by_store in [true, false] {
+            std::fs::write(&conf, b"KeyScheme=0\n\0").unwrap();
+            let repaired = conf.clone();
+            crate::write::BEFORE_SWAP
+                .with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(repaired, "KeyScheme=1\nShuangpinScheme=1\nShuangpinCustomGen=7\n").unwrap())));
+            if by_store {
+                assert_eq!(store(), Ok(false));
+                assert_eq!(read(), "KeyScheme=1\nShuangpinScheme=2\nShuangpinCustomGen=8\n");
+            } else {
+                assert_eq!(reset(), Ok((ResetOutcome::Clean, false)));
+                assert_eq!(read(), "KeyScheme=1\nShuangpinScheme=0\nShuangpinCustomGen=7\n");
+            }
+        }
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
     fn read_custom_scheme_and_name_enforce_hardening() {
         let x = scratch();
         // Missing dir -> Ok(None) / None without creating anything.
