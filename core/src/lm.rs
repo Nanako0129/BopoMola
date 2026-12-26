@@ -8094,7 +8094,7 @@ impl<'a> FlypyCompEnv<'a> {
             raised: raised.is_some(),
             word: crate::WordBuf::Borrowed(&w),
             lp0: raised.unwrap_or(e.score),
-            best: self.user.and_then(|u| u.best(&r_span)).map_or(r_best, |u| u.max(r_best)),
+            best: self.base_of_a_pick(&r_span, r_best),
             r_span,
             range,
         });
@@ -8113,16 +8113,26 @@ impl<'a> FlypyCompEnv<'a> {
             raised: false,
             word: crate::WordBuf::Borrowed(word),
             lp0,
-            best: user.best(reading).into_iter().chain(self.lexicon_best(reading)).fold(lp0, f64::max),
+            best: self.base_of_a_pick(reading, lp0).max(lp0),
             r_span: reading.to_vec(),
             range: 0..0,
         })
     }
 
-    /// The best score of the lexicon for the tones of `reading` left out.
+    /// What a pick of a word starts from (docs/spec/learning.md §6.2). With a word of the user that sounds the same it is the base of the decoder
+    /// (`best` in `toneless_span_items`), or the pick would score less as a completion than typed in full; without one it is `alone`.
+    fn base_of_a_pick(&self, reading: &[String], alone: f64) -> f64 {
+        self.user.and_then(|u| u.best(reading)).map_or(alone, |u| self.lexicon_best(reading).unwrap_or(alone).max(u))
+    }
+
+    /// The best score of the lexicon for the tones of `reading` left out; that of the colloquial rows only when there are no others.
     fn lexicon_best(&self, reading: &[String]) -> Option<f64> {
         let sids = self.tl.find_exact(&self.tl.reading_bodies(reading)?);
-        sids.iter().filter(|s| !s.is_colloq()).map(|s| self.base.range(s.id())).filter(|r| !r.is_empty()).map(|r| self.capped.cent(r.start).score).reduce(f64::max)
+        let best = |colloq: bool| {
+            let ranges = sids.iter().filter(|s| s.is_colloq() == colloq).map(|s| if colloq { self.base.colloq_entry(s.id()).1 } else { self.base.range(s.id()) });
+            ranges.filter(|r| !r.is_empty()).map(|r| self.capped.cent(r.start).score).reduce(f64::max)
+        };
+        best(false).or_else(|| best(true).filter(|_| self.colloq))
     }
 
     /// The longer words of the user that start with what was typed; those the lexicon has as well may be far down there.
@@ -10227,6 +10237,48 @@ pub(crate) mod tests {
             None,
         );
         assert!(icands.iter().any(|c| c.word == "你" && c.span_len == 1));
+    }
+
+    /// What a pick starts from is the same in the completions as in the decoder when a word of the user sounds like it, for the words of the lexicon
+    /// under the same keys and for that word; without one a completion starts from its own reading, as before there were such words.
+    #[test]
+    fn a_completion_and_the_decoder_start_a_pick_from_the_same_score() {
+        // 約信 is above a word of the user, and only another tone has it. 月中 is below one. ㄓㄨㄥ ㄒㄧㄣ has nothing but colloquial rows.
+        let base = "ㄩㄝˋ 月 -4.0\nㄩㄝ 約 -4.2\nㄒㄧㄣ 心 -4.0\nㄒㄧㄣˋ 信 -4.2\nㄓㄨㄥ 中 -3.0\nㄓㄨㄥˋ 重 -3.5\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.6\nㄩㄝˋ-ㄒㄧㄣ 悅心 -6.0\nㄩㄝ-ㄒㄧㄣˋ 約信 -1.0\nㄩㄝˋ-ㄓㄨㄥ 月中 -5.0\n";
+        let colloquial = "ㄩㄝ-ㄒㄧㄣ\t曰心\t-0.5\tcolloq\nㄓㄨㄥ-ㄒㄧㄣ\t中心\t-1.5\tcolloq\nㄓㄨㄥˋ-ㄒㄧㄣ\t重心\t-1.2\tcolloq\n";
+        let lex = Arc::new(Lexicon::parse_layers(base, &[(colloquial, crate::OverlayLayer::Overlay)], None).unwrap());
+        assert_eq!(lex.colloq_rows().len(), 3);
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap();
+        let scheme = crate::flypy::ShuangpinScheme::builtin_microsoft();
+        let tl = lex.toneless();
+        let fkb = crate::flypy::FirstKeyBodies::build(&tl, &scheme);
+        let keys = |r: &[String]| -> String { r.iter().map(|s| scheme.iter_pairs().filter(|(_, b)| b.contains(&crate::flypy::strip_tone(s))).map(|((a, b), _)| format!("{a}{b}")).min().unwrap()).collect() };
+        let learner = Learner::default();
+        let mut seen: Vec<(bool, String, f64)> = Vec::new();
+        for (reading, word) in [("ㄩㄝˋ ㄒㄧㄣ", "閱心"), ("ㄩㄝˋ ㄒㄧㄣ", "悅心"), ("ㄩㄝˋ ㄓㄨㄥ", "閱中"), ("ㄓㄨㄥ ㄒㄧㄣ", "鐘心")] {
+            let segs = crate::flypy::segment(&keys(&reading.split(' ').map(String::from).collect::<Vec<_>>()));
+            let list = crate::user_words::UserWords::parse(format!("{}\n{reading}\t{word}\n", crate::user_words::HEADER).as_bytes()).ok().unwrap();
+            for (colloq, added) in [(false, false), (false, true), (true, false), (true, true)] {
+                let user = added.then_some(Toneless { user: crate::user_words::User { words: &list, score: crate::user_words::SCORE }, learner: &learner, today: 0 });
+                let mine = user.map_or_else(Vec::new, |u| u.listed(&segs));
+                let items = toneless_span_items(&capped, tl.span_body_combos(&segs), &segs, 2, None, &[], &mine, 0, crate::fuzzy::DELTA_SOUND, colloq, None);
+                let scfg = TonelessScoreCfg { boost: None, reading: None, learner: None, hist_key: "", learn_ctx: "", demote: false, allow_sstart_multi: true, user, colloq };
+                let env = FlypyCompEnv::new(&capped, &fkb, &lm, Profile::Chat, "", "", scfg, &[], String::new(), colloq, &[], user);
+                for it in items {
+                    let alone = if it.pos.is_some() { capped.cent(it.range.start).score } else { it.lp0 };
+                    let got = env.base_of_a_pick(&it.r_span, alone);
+                    assert_eq!(got, if added { it.best } else { alone }, "{} for {word}, {colloq} {added}", it.word);
+                    if added {
+                        seen.push((colloq, it.word.to_string(), got));
+                    }
+                }
+            }
+        }
+        // Not all of them the score of the word of the user, or nothing would be compared.
+        for (colloq, word, base) in [(false, "月薪", -1.0), (false, "閱心", -1.0), (true, "曰心", -1.0), (false, "月中", crate::user_words::SCORE), (false, "鐘心", crate::user_words::SCORE), (true, "鐘心", -1.2), (true, "中心", -1.2)] {
+            assert!(seen.iter().any(|x| x.0 == colloq && x.1 == word && x.2 == base), "{word} {colloq}: {seen:?}");
+        }
     }
 
     #[test]
