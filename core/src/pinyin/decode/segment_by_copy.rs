@@ -191,7 +191,7 @@ mod tests {
     /// Both versions of `segmentations_tail`; how many cuts there are in all.
     fn compare(input: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool, limit: usize) -> usize {
         let (a, b) = both(|| segment::segmentations_tail(input, is_syl, is_tail, limit), || segmentations_tail(input, is_syl, is_tail, limit));
-        assert!(a == b, "the first {limit} cuts of {input:?}: {} and {}", a.len(), b.len());
+        assert!(a == b, "the first {limit} cuts of {} bytes: {} and {}", input.len(), a.len(), b.len());
         FOUND.with(Cell::get)
     }
 
@@ -270,7 +270,7 @@ mod tests {
                     let norm = normalize(&line[..typed]);
                     let (x, y) = both(|| a.ranked_norm(index, &norm), || b.ranked_norm_by_copy(index, &norm));
                     let (x, y) = (keys(x), keys(y));
-                    assert!(x == y, "{norm:?}, fuzzy {}, partial {}: {} and {} segmentations", a.fuzzy, a.partial, x.len(), y.len());
+                    assert!(x == y, "{} bytes, fuzzy {}, partial {}: {} and {} segmentations", norm.len(), a.fuzzy, a.partial, x.len(), y.len());
                     lines += 1;
                     two += usize::from(y.len() > 1);
                     one_piece_more += usize::from(y.iter().any(|(p, _)| p.len() > y[0].0.len()));
@@ -296,13 +296,13 @@ mod tests {
         let (a, b) = (Frontend::new(&index, 16, false), Frontend::new(&index, 16, false));
         let (x, y) = both(|| a.ranked_norm(&index, "fanga"), || b.ranked_norm_by_copy(&index, "fanga"));
         let pieces = |r: &[(Vec<String>, Vec<Unit>)]| r.iter().map(|(p, _)| p.join(" ")).collect::<Vec<_>>();
-        assert_eq!(pieces(&y)[..2], ["fan ga", "fang a"]);
+        assert!(pieces(&y)[..2] == ["fan ga", "fang a"], "the first two of {}", y.len());
         assert!(keys(x) == keys(y));
         let (index, _) = crate::pinyin::decode::tests::index();
         let (a, b) = (Frontend::new(index, 16, false), Frontend::new(index, 16, false));
         let (x, y) = both(|| a.ranked_norm(index, "nanano"), || b.ranked_norm_by_copy(index, "nanano"));
-        let at = |c: &str| pieces(&y).iter().position(|p| p == c).unwrap_or_else(|| panic!("{c} in {:?}", pieces(&y)));
-        assert!(at("na nan o") < at("nan a no"), "{:?}", pieces(&y));
+        let at = |c: &str| pieces(&y).iter().position(|p| p == c).unwrap_or_else(|| panic!("a cut is missing from {}", y.len()));
+        assert!(at("na nan o") < at("nan a no"), "the order of two cuts");
         assert!(keys(x) == keys(y));
     }
 
