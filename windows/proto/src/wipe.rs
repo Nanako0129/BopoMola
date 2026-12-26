@@ -3,6 +3,7 @@
 //! `Zeroed<T>` overwrites its value on every way out of a scope: the end of it, an early return, a panic that unwinds. The messages themselves
 //! (`Out`, `ClientMsg`) have no `Drop`, because the clients move fields out of them; the host wraps them instead.
 
+use crate::user_words::UserWords;
 use crate::{ClientMsg, Out, PollResult, Polled, ServerMsg};
 use std::ops::{Deref, DerefMut};
 
@@ -60,13 +61,30 @@ impl Wipe for Polled {
     }
 }
 
+impl Wipe for UserWords {
+    fn wipe(&mut self) {
+        for w in &mut self.items {
+            w.reading.wipe();
+            w.word.wipe();
+        }
+    }
+}
+
 impl Wipe for ServerMsg {
     fn wipe(&mut self) {
         match self {
             Self::Out(o) => o.wipe(),
             Self::Polled(p) => p.wipe(),
+            Self::UserWords(u) => u.wipe(),
             // The diagnostic export holds no typed text (R2).
-            Self::Welcome { .. } | Self::Refuse { .. } | Self::NotReady | Self::Busy | Self::Config(_) | Self::Diag { .. } | Self::Cleared { .. } => {}
+            Self::Welcome { .. }
+            | Self::Refuse { .. }
+            | Self::NotReady
+            | Self::Busy
+            | Self::Config(_)
+            | Self::Diag { .. }
+            | Self::Cleared { .. }
+            | Self::UserWordsDone { .. } => {}
         }
     }
 }
@@ -87,7 +105,11 @@ impl Wipe for ClientMsg {
             | Self::ClearLearning
             | Self::Page { .. }
             | Self::MenuAction { .. }
-            | Self::SetFullWidth { .. } => {}
+            | Self::SetFullWidth { .. }
+            | Self::ListUserWords { .. }
+            | Self::RemoveUserWord { .. }
+            | Self::DiscardUnreadable { .. }
+            | Self::ClearUserWords => {}
         }
     }
 }
@@ -232,6 +254,11 @@ mod tests {
         }
     }
 
+    fn words() -> ServerMsg {
+        let one = || crate::user_words::UserWord { unfinished: false, reading: mark(), word: mark() };
+        ServerMsg::UserWords(UserWords { items: (0..9).map(|_| one()).collect(), ..UserWords::default() })
+    }
+
     fn polled(out: Out) -> ServerMsg {
         ServerMsg::Polled(Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out } })
     }
@@ -241,6 +268,7 @@ mod tests {
         let _w = Watch::new(&[MARK]);
         drop(Zeroed::new(ServerMsg::Out(Out { commit: mark(), ..out() })));
         drop(Zeroed::new(polled(out())));
+        drop(Zeroed::new(words()));
         drop(Zeroed::new(ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }));
         drop(Zeroed::new(ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 0, modifiers: 0 }, allow_learning: true, left_context: mark() }));
         drop(Zeroed::new(ClientMsg::SetApp { ctx: 1, app_id: mark() }));
@@ -266,6 +294,11 @@ mod tests {
             assert!(to_wire(ver, 1, &long).is_none());
             assert_eq!(freed::seen(), before, "{ver:?}: too long");
         }
+        // No old version has it.
+        let m = Zeroed::new(words());
+        drop(Zeroed::new(to_wire(WireVer::V20, 1, &m).unwrap()));
+        drop(m);
+        assert_eq!(freed::seen(), 0, "the words of the user");
         let key = Zeroed::new(ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 0, modifiers: 0 }, allow_learning: true, left_context: MARK.encode_utf16().cycle().take(200).collect() });
         let before = freed::seen();
         drop(Zeroed::new(encode_client(1, &key).unwrap()));

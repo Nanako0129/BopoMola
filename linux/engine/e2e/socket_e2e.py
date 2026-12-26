@@ -8,7 +8,8 @@ output; learning is written with allow_learning and not without, and a Pick or S
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
 a peer whose first thread has ended is closed;
 sandboxed peers are closed (/.flatpak-info through bwrap and through sudo with a root of its own, systemd-run scopes app-flatpak-*, and snap.* with a root of its own, else SKIP
-with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the engine's stderr holds no typed text.
+with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the words the user added are listed, removed, discarded and
+cleared, but not for a peer whose mount namespace is another one or cannot be read, which types as before; the engine's stderr holds no typed text.
 
 usage: socket_e2e.py <bopomola-engine built with --features dev> [repo root holding data/]
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs read from SO_PEERCRED of
@@ -37,7 +38,9 @@ with open(os.path.join(ROOT, "windows", "proto", "src", "lib.rs"), encoding="utf
 
 T_HELLO, T_KEY, T_RELEASE, T_POLL, T_GET_CONFIG, T_PICK, T_SET_ASCII = 1, 2, 3, 5, 6, 7, 8
 T_GET_DIAG, T_CLEAR_LEARNING, T_PAGE, T_MENU_ACTION, T_SET_APP, T_SET_FULL_WIDTH = 9, 10, 11, 12, 13, 14
+T_LIST_USER_WORDS, T_REMOVE_USER_WORD, T_DISCARD_UNREADABLE, T_CLEAR_USER_WORDS = 16, 17, 18, 19
 T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_CONFIG, T_DIAG, T_CLEARED = 0x81, 0x82, 0x83, 0x84, 0x85, 0x88, 0x89, 0x8A
+T_USER_WORDS, T_USER_WORDS_DONE = 0x8B, 0x8C
 
 # Standard layout keycaps of the zhuyin symbols; first tone is the space key (kind 2).
 ZHUYIN = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
@@ -562,6 +565,7 @@ def main():
 
         revision3_flags(e, data)
         clear_learning_checks(e, data)
+        user_words_checks()
         full_width_isolation(e)
         parity_w2_checks()
         candidate_forward_checks()
@@ -592,7 +596,7 @@ def main():
         for e in engines:
             e.stop()
         err = b"".join(open(os.path.join(TMP, n), "rb").read() for n in os.listdir(TMP) if n.endswith(".err"))
-        typed = [w for w in ["測", "試", "你", "好", "電", "誓", "散熱", "大雨", "病歷", "罪刑", "kate", "telegram", "shuangpin-custom"] if w.encode() in err]
+        typed = [w for w in ["測", "試", "閱", "ㄩㄝ", "你", "好", "電", "誓", "散熱", "大雨", "病歷", "罪刑", "kate", "telegram", "shuangpin-custom"] if w.encode() in err]
         check("engine stderr holds no typed text or app name", not typed, repr(typed))
         shutil.rmtree(TMP, ignore_errors=True)
     return 1 if failures else 0
@@ -715,6 +719,137 @@ def clear_learning_checks(e, data):
             finally:
                 sm.close()
         finally:
+            mem.stop()
+
+
+def list_words(seq, offset=0, limit=256):
+    return frame(T_LIST_USER_WORDS, seq, struct.pack("<IH", offset, limit))
+
+
+def parse_words(b):
+    """(version, (state, reason, total, unreadable, has_corrupt), [(unfinished, reading, word)]) of a UserWords body."""
+    version, state, reason, total, unreadable, corrupt, n = struct.unpack_from("<QBBIIBH", b, 0)
+    items, i = [], 21
+    for _ in range(n):
+        unfinished = b[i]
+        reading, i = utext(b, i + 1)
+        word, i = utext(b, i)
+        items.append((unfinished, reading, word))
+    return version, (state, reason, total, unreadable, corrupt), items
+
+
+# For each message a connection of its own that says Hello, types one key and sends the message: what came back for the key and for the message. With
+# "hide" its /proc entries are closed to everyone after the Hello, when the engine has let it in already.
+WORDS_PROBE = ("import ctypes,socket,struct,sys\n"
+               "def read(s):\n"
+               " b=b''\n"
+               " try:\n"
+               "  while len(b)<16 or len(b)<struct.unpack_from('<I',b)[0]:\n"
+               "   p=s.recv(65536)\n"
+               "   if not p: return 'closed'\n"
+               "   b+=p\n"
+               " except ConnectionResetError: return 'closed'\n"
+               " except socket.timeout: return 'silent'\n"
+               " return hex(b[6])\n"
+               "sock,hide,hello,key,*rest=sys.argv[1:]\n"
+               "for m in rest:\n"
+               " s=socket.socket(socket.AF_UNIX)\n s.settimeout(3)\n s.connect(sock)\n"
+               " s.sendall(bytes.fromhex(hello))\n a=read(s)\n"
+               " if hide=='hide': ctypes.CDLL(None).prctl(4,0,0,0,0)\n"
+               " s.sendall(bytes.fromhex(key))\n b=read(s)\n s.sendall(bytes.fromhex(m))\n print(a,b,read(s))\n"
+               " if hide=='hide': ctypes.CDLL(None).prctl(4,1,0,0,0)\n")
+
+
+def words_probe(prefix, hide, sock, messages):
+    """The lines of WORDS_PROBE, run behind `prefix`."""
+    argv = prefix + [sys.executable, "-c", WORDS_PROBE, sock, "hide" if hide else "-", hello().hex(), key(2, 1, KIND_ESC).hex()] + [m.hex() for m in messages]
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    return r.stdout.split("\n")[:-1], r.stderr.strip()[-300:]
+
+
+def user_words_checks():
+    """docs/spec/user-words.md §6: the four messages on an engine with a file of words, and who may send them."""
+    if not LINUX:
+        return skip("the words the user added", "the learning folder opens on Linux only")
+    home = os.path.join(TMP, "data-words")
+    folder = os.path.join(home, "bopomola", "learning")
+    for d in (home, os.path.join(home, "bopomola"), folder):
+        os.mkdir(d, 0o700)
+    path, head = os.path.join(folder, "userwords.tsv"), "#shanjie-userwords v1\n"
+    one, two, junk = "ㄩㄝˋ ㄒㄧㄣ\t閱心\n", "ㄩㄝˋ ㄒㄧㄣ\t閱薪\n", "not a word\n"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(head + one + two + junk)
+    e = Engine("words", home)
+    mem = None
+    try:
+        s = e.wait_ready()
+        if not s:
+            return check("the engine with a file of words becomes ready within 90 s", False)
+
+        def ask(m, conn=None):
+            (conn or s).sendall(m)
+            return read_msg(conn or s)
+
+        def on_disk():
+            return {n: file_bytes(os.path.join(folder, n)) for n in sorted(os.listdir(folder))}
+
+        def change(ty, body):
+            got = ask(frame(ty, 9, body))
+            return got[2][0] if got[0] == T_USER_WORDS_DONE and got[1] == 9 and len(got[2]) == 1 else repr(got)
+
+        ty, seq, body = ask(list_words(2))
+        version, state, items = parse_words(body) if ty == T_USER_WORDS else (0, ty, [])
+        check("ListUserWords gives the words, the one added last first, and what else is in the file",
+              seq == 2 and state == (1, 0, 2, 1, 0) and items == [(0, "ㄩㄝˋ ㄒㄧㄣ", "閱薪"), (0, "ㄩㄝˋ ㄒㄧㄣ", "閱心")], repr((seq, state, len(items))))
+        for what, m in [("limit 0", list_words(3, limit=0)), ("an offset past the end", list_words(3, offset=0xFFFFFFFF))]:
+            ty, seq, body = ask(m)
+            check(f"ListUserWords with {what} gives the state and no word", ty == T_USER_WORDS and parse_words(body) == (version, state, []), hex(ty))
+
+        four = [list_words(3), frame(T_REMOVE_USER_WORD, 3, struct.pack("<QI", version, 0)),
+                frame(T_DISCARD_UNREADABLE, 3, struct.pack("<QB", version, 1)), frame(T_CLEAR_USER_WORDS, 3)]
+        before = on_disk()
+        got, why = words_probe([], False, e.sock, four[:1])
+        check("control: another program of this account gets the list", got == ["0x81 0x85 0x8b"], repr((got, why)))
+        other = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", pwd.getpwuid(os.getuid()).pw_name]
+        if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
+            skip("a peer with mounts of its own", "no passwordless sudo to make a mount namespace")
+        else:
+            got, why = words_probe(other, False, e.sock, four)
+            check("a peer with mounts of its own types, and is closed at each of the four messages", got == ["0x81 0x85 closed"] * 4, repr((got, why)))
+        got, why = words_probe([], True, e.sock, four)
+        check("so is a peer whose mount namespace cannot be read", got == ["0x81 0x85 closed"] * 4, repr((got, why)))
+        ty, _, body = ask(list_words(4))
+        check("neither changes the list or a file", ty == T_USER_WORDS and parse_words(body) == (version, state, items) and on_disk() == before)
+        s2 = e.session()
+        s2.sendall(frame(T_LIST_USER_WORDS, 2, struct.pack("<IH", 0, 257)))
+        check("ListUserWords with a limit of 257 is dropped", closed_without_answer(s2))
+        s2.close()
+
+        # An engine without the lock of the folder has not opened the file.
+        mem = Engine("mem-words", home)
+        sm = mem.wait_ready()
+        if sm:
+            got = [ask(m, sm) for m in four]
+            check("an engine that does not hold the files has no list, and says so to every change",
+                  parse_words(got[0][2]) == (0, (0, 0, 0, 0, 0), []) and [(g[0], g[2]) for g in got[1:]] == [(T_USER_WORDS_DONE, b"\x07")] * 3 and on_disk() == before,
+                  repr([(hex(g[0]), g[1]) for g in got]))
+            sm.close()
+        else:
+            check("memory-only engine becomes ready within 90 s", False)
+
+        check("RemoveUserWord takes the word at that place", change(T_REMOVE_USER_WORD, struct.pack("<QI", version, 1)) == 0
+              and file_bytes(path).decode() == head + two + junk)
+        check("the list that was shown before is refused with 8", change(T_REMOVE_USER_WORD, struct.pack("<QI", version, 0)) == 8
+              and change(T_DISCARD_UNREADABLE, struct.pack("<QB", version, 1)) == 8 and file_bytes(path).decode() == head + two + junk)
+        version = parse_words(ask(list_words(5))[2])[0]
+        check("DiscardUnreadable deletes the line that is not a word", change(T_DISCARD_UNREADABLE, struct.pack("<QB", version, 1)) == 0
+              and file_bytes(path).decode() == head + two)
+        check("ClearUserWords deletes the file", change(T_CLEAR_USER_WORDS, b"") == 0 and not os.path.exists(path)
+              and parse_words(ask(list_words(6))[2])[1] == (1, 0, 0, 0, 0))
+        s.close()
+    finally:
+        e.stop()
+        if mem:
             mem.stop()
 
 

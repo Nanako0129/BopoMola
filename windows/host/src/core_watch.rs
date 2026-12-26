@@ -37,6 +37,11 @@ watched! {
     shanjie_engine_pred_apply(e: *mut ShanjieEngine, j: *mut ShanjiePredJob, o: *mut *mut ShanjieOutput) -> i32;
     shanjie_pred_free(j: *mut ShanjiePredJob);
     shanjie_output_free(o: *mut ShanjieOutput);
+    shanjie_engine_user_words_list(e: *mut ShanjieEngine, offset: u32, limit: u32, o: *mut *mut ShanjieUserWords) -> i32;
+    shanjie_user_words_free(p: *mut ShanjieUserWords);
+    shanjie_engine_user_word_remove(e: *mut ShanjieEngine, reading: *const c_char, word: *const c_char) -> i32;
+    shanjie_engine_user_words_discard(e: *mut ShanjieEngine, version: u64, what: u32) -> i32;
+    shanjie_engine_user_words_clear(e: *mut ShanjieEngine) -> i32;
 }
 
 /// One call that can write a learned choice, with the rights its engine had.

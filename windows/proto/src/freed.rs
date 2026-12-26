@@ -20,6 +20,11 @@ thread_local! {
     static MARKS: Cell<Marks> = const { Cell::new(&[]) };
     static PAUSED: Cell<u32> = const { Cell::new(0) };
     static SEEN: Cell<usize> = const { Cell::new(0) };
+    static LARGEST: Cell<usize> = const { Cell::new(0) };
+}
+
+fn note(size: usize) {
+    let _ = LARGEST.try_with(|l| l.set(l.get().max(size)));
 }
 
 /// # Safety
@@ -44,11 +49,13 @@ unsafe fn search(p: *const u8, len: usize) {
 // SAFETY: every block comes from and goes back to `System`; `search` only reads a block that is still live.
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        note(l.size());
         // SAFETY: caller contract.
         unsafe { System.alloc_zeroed(l) }
     }
 
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        note(l.size());
         // SAFETY: caller contract.
         unsafe { System.alloc_zeroed(l) }
     }
@@ -65,6 +72,7 @@ unsafe impl GlobalAlloc for Watching {
         // SAFETY: caller contract.
         unsafe {
             search(p, l.size());
+            note(n);
             let q = System.realloc(p, l, n);
             if !q.is_null() && n > l.size() {
                 q.add(l.size()).write_bytes(0, n - l.size());
@@ -91,6 +99,7 @@ impl Watch {
         SEEN.set(0);
         // Kept for the life of the test process, so the marks are never freed under watch.
         MARKS.set(Box::leak(marks.into_boxed_slice()));
+        LARGEST.set(0);
         Watch(())
     }
 }
@@ -104,6 +113,12 @@ impl Drop for Watch {
 /// How many blocks this thread freed with a mark in them since its `Watch` began.
 pub fn seen() -> usize {
     SEEN.get()
+}
+
+/// The size of the largest block this thread asked for since its last `Watch` began.
+#[allow(dead_code)] // proto's own tests
+pub fn largest() -> usize {
+    LARGEST.get()
 }
 
 /// What this thread frees while it lives is not searched.

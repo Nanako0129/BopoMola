@@ -2,6 +2,7 @@
 use crate::compat::{decode_client_as, to_wire, OldWire, WireVer, OLD_WIRES};
 use crate::frozen::{v12, v17, v18, v19};
 use crate::tests::Round;
+use crate::user_words::{Status, UserWord, UserWords};
 use crate::*;
 
 const OLD: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
@@ -15,7 +16,7 @@ fn w(s: &str) -> Vec<u16> {
 //
 // `testdata/golden-v<PROTO>.txt` holds what the encoders of each released version wrote for the messages between the two marks below. `golden-v19.txt` is
 // from 295a0e43, before 1.3.2 was released; the encoders of 1.3.2 (168b645e) write the same. `golden-v20.txt` is from the commit that added
-// `Out.candidate_keys`, the last change to the bytes of PROTO 20 before its first release.
+// the messages about the words the user added, the last change to the bytes of PROTO 20 before its first release.
 // To make one again: check the commit of its first line out in a worktree, paste the block between the marks into `mod tests` of
 // `windows/proto/src/lib.rs` without the lines marked for a later protocol (`//17`, `//18`, `//19`, `//20`), add
 //     #[test]
@@ -114,8 +115,19 @@ fn golden_server() -> Vec<ServerMsg> {
         ServerMsg::Polled(Polled { config_gen: 4, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out: row } }),
         ServerMsg::Diag { clear_gen: 7, empty: false, text: "a\nb".encode_utf16().collect() },
         ServerMsg::Cleared { ok: true },
+        ServerMsg::UserWords(golden_words()), //20
+        ServerMsg::UserWordsDone { code: 8 }, //20
     ]
 }
+
+#[rustfmt::skip] //20
+fn golden_words() -> UserWords { //20
+    let word = |unfinished: bool, reading: &str, word: &str| UserWord { unfinished, reading: reading.encode_utf16().collect(), word: word.encode_utf16().collect() }; //20
+    UserWords { //20
+        status: Status { version: 0xA1A2_A3A4_A5A6_A7A8, state: 2, reason: 6, total: 0x0304_0506, unreadable: 0x0708_090A, has_corrupt: true }, //20
+        items: vec![word(false, "ㄩㄝˋ ㄒㄧㄣ", "閱心"), word(true, "ㄐㄧˊ ㄍㄜ˙", "𠮷個")], //20
+    } //20
+} //20
 
 #[rustfmt::skip]
 fn golden_client() -> Vec<ClientMsg> {
@@ -139,6 +151,10 @@ fn golden_client() -> Vec<ClientMsg> {
         ClientMsg::InsertSymbol { ctx: 15, symbol_utf16: "，".encode_utf16().collect(), allow_learning: true }, //19
     ];
     v.extend((0..=12).map(|action| ClientMsg::MenuAction { action }));
+    v.push(ClientMsg::ListUserWords { offset: 0x0102_0304, limit: 256 }); //20
+    v.push(ClientMsg::RemoveUserWord { version: 0xB1B2_B3B4_B5B6_B7B8, index: 0x0506_0708 }); //20
+    v.push(ClientMsg::DiscardUnreadable { version: 0xC1C2_C3C4_C5C6_C7C8, what: 2 }); //20
+    v.push(ClientMsg::ClearUserWords); //20
     v
 }
 // GOLDEN-END
@@ -152,6 +168,8 @@ fn golden_server_of(ver: WireVer) -> Vec<ServerMsg> {
             v.remove(at);
         }
     };
+    drop_if(p < 20, 18);
+    drop_if(p < 20, 17);
     drop_if(p < 18, 9);
     drop_if(p < 17, 2);
     v
@@ -164,7 +182,7 @@ fn golden_client_of(ver: WireVer) -> Vec<ClientMsg> {
             ClientMsg::MenuAction { action: 13 } => ver.proto() >= 17,
             ClientMsg::SetFullWidth { .. } => ver.proto() >= 18,
             ClientMsg::InsertSymbol { .. } => ver.proto() >= 19,
-            _ => true,
+            m => !is_about_words(m) || ver.proto() >= 20,
         })
         .collect()
 }
@@ -194,6 +212,10 @@ fn golden(ver: WireVer) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         list.push(bytes);
     }
     (s, c)
+}
+
+fn is_about_words(m: &ClientMsg) -> bool {
+    matches!(m, ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords)
 }
 
 fn is_settings_answer(m: &ServerMsg) -> bool {
@@ -389,7 +411,7 @@ fn seen_by(ver: WireVer, msg: &ServerMsg) -> ServerMsg {
         ServerMsg::Refuse { reason } => ServerMsg::Refuse { reason: *reason },
         ServerMsg::NotReady => ServerMsg::NotReady,
         ServerMsg::Busy => ServerMsg::Busy,
-        ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } => unreachable!("never sent to an old DLL"),
+        ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } | ServerMsg::UserWords(_) | ServerMsg::UserWordsDone { .. } => unreachable!("never sent to an old DLL"),
     }
 }
 
@@ -778,6 +800,25 @@ fn old_bodies_are_exact_and_in_range() {
     }
 }
 
+/// The words the user added are asked about, and changed, by the settings app alone, which is always of the host's own version.
+#[test]
+fn an_old_connection_cannot_ask_about_the_words_of_the_user() {
+    let about: Vec<ClientMsg> = golden_client().into_iter().filter(is_about_words).collect();
+    assert_eq!(about.len(), 4);
+    for m in about {
+        for ver in OLD {
+            let f = client_frame(ver.proto(), &m);
+            assert!(decode_client_as(ver, &f).is_none(), "{ver:?}");
+            let mut s = HostSession::accepting(&OLD_WIRES);
+            assert!(matches!(s.accept(&hello(ver.proto())), Accept::Msg(..)));
+            assert!(matches!(s.accept(&f), Accept::Drop), "{ver:?}: the connection ends");
+        }
+        let mut s = HostSession::accepting(&OLD_WIRES);
+        assert!(matches!(s.accept(&hello(PROTO)), Accept::Msg(..)));
+        assert!(matches!(s.accept(&client_frame(PROTO, &m)), Accept::Msg(9, got) if got == m), "this version may");
+    }
+}
+
 /// S3: the symbol of a 1.3.2 DLL is taken exactly when the released check takes it, and today's rule takes no symbol that one refused.
 #[test]
 fn the_symbols_of_1_3_2_are_the_released_ones() {
@@ -856,7 +897,7 @@ fn random_frames_never_mix_versions() {
                         None => assert!(matches!(m, ClientMsg::Hello { .. }), "the first message is a Hello"),
                         Some(v) => assert!(v == ver && !matches!(m, ClientMsg::Hello { .. }), "one Hello, one version"),
                     }
-                    assert!(!ver.is_old() || !matches!(m, ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::SetApp { .. }));
+                    assert!(!ver.is_old() || !(is_about_words(&m) || matches!(m, ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::SetApp { .. })));
                     assert!(matches!(ver, WireVer::V19 | WireVer::V20) || !matches!(m, ClientMsg::InsertSymbol { .. }));
                     assert!(!matches!(ver, WireVer::V12 | WireVer::V17) || !matches!(m, ClientMsg::SetFullWidth { .. }));
                     let mut back = encode_client(seq, &m).unwrap();
@@ -1237,6 +1278,24 @@ impl Rng {
         }
         c
     }
+    /// A page the core could give.
+    fn user_words(&mut self) -> UserWords {
+        let state = self.below(3) as u8;
+        let status = Status {
+            version: self.next(),
+            state,
+            reason: if state == 2 { 1 + self.below(6) as u8 } else { 0 },
+            total: self.below(5_001) as u32,
+            unreadable: self.below(9) as u32,
+            has_corrupt: self.flag(),
+        };
+        let mut items = Vec::new();
+        for _ in 0..self.below(6) {
+            let n = 2 + self.below(7) as usize;
+            items.push(UserWord { unfinished: self.flag(), reading: w(&vec!["ㄓㄨㄤˋ"; n].join(" ")), word: vec![0x4E00 + self.below(0x5000) as u16; n] });
+        }
+        UserWords { status, items }
+    }
     /// Random bytes behind a plausible header, or `f` with one to four bits flipped, or `f` shorter or longer with its length put right.
     fn hostile(&mut self, f: &[u8], types: &[u16]) -> Vec<u8> {
         let mut g = f.to_vec();
@@ -1267,15 +1326,18 @@ impl Rng {
 #[test]
 fn random_answers_have_one_encoding() {
     const SEED: u64 = 0x243F_6A88_85A3_08D3;
-    const TYPES: [u16; 11] = [T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_PUSHED, T_POLLED, T_CONFIG, T_DIAG, T_CLEARED, 0x8B];
+    const TYPES: [u16; 13] =
+        [T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_PUSHED, T_POLLED, T_CONFIG, T_DIAG, T_CLEARED, T_USER_WORDS, T_USER_WORDS_DONE, 0x8D];
     let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
-    let (mut taken, mut refused) = (0u32, 0u32);
+    let (mut taken, mut refused, mut words) = (0u32, 0u32, 0u32);
     for i in 0..60_000u32 {
         at.1 = i;
-        let m = match r.below(10) {
+        let m = match r.below(12) {
             0 => ServerMsg::Diag { clear_gen: r.next(), empty: false, text: w("t=1 event=ascii tag=ascii_on\n") },
             1 => ServerMsg::Diag { clear_gen: r.next(), empty: true, text: vec![] },
             2 => ServerMsg::Cleared { ok: r.flag() },
+            3 => ServerMsg::UserWordsDone { code: [0, 3, 7, 8][r.below(4) as usize] },
+            4 | 5 => ServerMsg::UserWords(r.user_words()),
             _ => r.server(),
         };
         let seq = r.next();
@@ -1290,18 +1352,19 @@ fn random_answers_have_one_encoding() {
                 }
                 assert!(back == g, "one encoding per message");
                 taken += 1;
+                words += u32::from(matches!(got, ServerMsg::UserWords(_)));
             }
             None => refused += 1,
         }
     }
-    assert!(taken > 5_000 && refused > 5_000, "{taken} taken, {refused} refused");
+    assert!(taken > 5_000 && refused > 5_000 && words > 500, "{taken} taken ({words} with words), {refused} refused");
 }
 
 /// The same for what a client of this version sends, with the two messages that carry text of their own weighted up; a session says what `decode_client` says.
 #[test]
 fn random_client_messages_have_one_encoding() {
     const SEED: u64 = 0x1319_8A2E_0370_7344;
-    let types: Vec<u16> = (T_HELLO..=T_INSERT_SYMBOL + 1).collect();
+    let types: Vec<u16> = (T_HELLO..=T_CLEAR_USER_WORDS + 1).collect();
     let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
     let clients = golden_client();
     let (mut taken, mut refused, mut symbols, mut apps) = (0u32, 0u32, 0u32, 0u32);
@@ -1396,6 +1459,8 @@ fn to_wire_never_writes_what_an_old_dll_did_not_ask_for() {
         for ok in [false, true] {
             assert!(to_wire(ver, 1, &ServerMsg::Cleared { ok }).is_none(), "{ver:?}: Cleared");
         }
+        assert!(to_wire(ver, 1, &ServerMsg::UserWords(golden_words())).is_none(), "{ver:?}: UserWords");
+        assert!(to_wire(ver, 1, &ServerMsg::UserWordsDone { code: 0 }).is_none(), "{ver:?}: UserWordsDone");
         assert!(to_wire(ver, 1, &long).is_none(), "{ver:?}: too long");
     }
 }

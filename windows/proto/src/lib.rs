@@ -23,6 +23,7 @@ mod frozen;
 pub mod ids;
 pub mod settings;
 pub mod symbols;
+pub mod user_words;
 pub mod winres;
 pub mod wipe;
 
@@ -44,7 +45,8 @@ impl AppVersion {
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 use compat::{decode_client_as, OldWire, WireVer};
-use wipe::Zeroed;
+use user_words::{Status, UserWord, UserWords};
+use wipe::{Wipe, Zeroed};
 
 /// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
 /// 3: `Welcome` carries `key_scheme`.
@@ -97,7 +99,8 @@ use wipe::Zeroed;
 /// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 20 (#322): appends `shift_punct: u8` (`0..=1`, offset 44) and `ctrl_punct_mode: u8` (`0..=2`, offset 45) to the tail of `ClientConfig`
 /// (28 fields / 46 body bytes; every earlier offset stays), and `candidate_keys: u8` (`0..=1`, #477) to the end of the fixed header of `Out`,
-/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes). The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
+/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes). It also has the messages about the words the user added (#496): `T_LIST_USER_WORDS`,
+/// `T_REMOVE_USER_WORD`, `T_DISCARD_UNREADABLE` and `T_CLEAR_USER_WORDS`, answered by `T_USER_WORDS` or `T_USER_WORDS_DONE`. The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
 /// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
 pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
@@ -147,6 +150,13 @@ pub const T_SET_FULL_WIDTH: u16 = 14;
 /// Inserts a floating-keypad punctuation/symbol string into the active composition (`ctx: u64`, `symbol_utf16: [u16]`,
 /// `allow_learning: bool`; Windows-only, explicitly rejected by `linux/engine/src/serve.rs`; answered by `ServerMsg::Out`).
 pub const T_INSERT_SYMBOL: u16 = 15;
+/// The four messages about the words the user added (docs/spec/user-words.md §6; for the settings app, as `T_GET_DIAG` is). A page of the list, or with
+/// `limit` 0 only what holds for all of it; answered by `T_USER_WORDS`.
+pub const T_LIST_USER_WORDS: u16 = 16;
+/// The next three are answered by `T_USER_WORDS_DONE`.
+pub const T_REMOVE_USER_WORD: u16 = 17;
+pub const T_DISCARD_UNREADABLE: u16 = 18;
+pub const T_CLEAR_USER_WORDS: u16 = 19;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -160,6 +170,8 @@ pub const T_POLLED: u16 = 0x87;
 pub const T_CONFIG: u16 = 0x88;
 pub const T_DIAG: u16 = 0x89;
 pub const T_CLEARED: u16 = 0x8A;
+pub const T_USER_WORDS: u16 = 0x8B;
+pub const T_USER_WORDS_DONE: u16 = 0x8C;
 
 /// `Refuse` reasons; a later code is only another number.
 pub const REFUSE_PROTO: u32 = 1;
@@ -360,6 +372,15 @@ pub enum ClientMsg {
     /// Inserts a validated punctuation/symbol string into `ctx`'s active composition (`WIN-PUNCT-KEYPAD-1`, PROTO 19).
     /// `allow_learning` narrows learning write authority for any composition-cap overflow commit; Windows-only (Linux rejects it).
     InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool },
+    /// Up to `limit` (`0..=user_words::PAGE_MAX`) words from position `offset` on, the one added last first; 0: none, only `UserWords::status`.
+    ListUserWords { offset: u32, limit: u16 },
+    /// Removes the word at position `index` of the whole list whose `Status::version` is `version`. The word itself is not sent back.
+    RemoveUserWord { version: u64, index: u32 },
+    /// Deletes for good what the list of that version cannot use: `what` is `user_words::DISCARD_LINES` or `DISCARD_CORRUPT`. No list has version 0:
+    /// with it the file is only read again.
+    DiscardUnreadable { version: u64, what: u8 },
+    /// Deletes all words the user added and their files.
+    ClearUserWords,
 }
 
 /// The answer to a `Key` (or `Pick` / `SetAscii` / `Page` / `SetFullWidth`).
@@ -404,6 +425,9 @@ pub enum ServerMsg {
     Config(ClientConfig),
     Diag { clear_gen: u64, empty: bool, text: Vec<u16> },
     Cleared { ok: bool },
+    UserWords(UserWords),
+    /// What became of a removal, a discard or a clear: `user_words::DONE`, `FAILED`, `UNAVAILABLE` or `STALE`.
+    UserWordsDone { code: u8 },
 }
 
 /// The answer to a `Poll`. `Idle` with `pending` false and `pred_pending` false is also the fixed answer to anyone who does not own the engine.
@@ -447,6 +471,11 @@ fn polled_room(p: &Polled) -> usize {
         PollResult::Snapshot { out, .. } => 8 + out_room(out),
         PollResult::Idle | PollResult::Running => 0,
     }
+}
+
+/// The bytes of a `UserWords` on the wire.
+fn user_words_room(u: &UserWords) -> usize {
+    21 + u.items.iter().map(|w| 1 + text_room(&w.reading) + text_room(&w.word)).sum::<usize>()
 }
 
 /// Enough for every body without text.
@@ -543,6 +572,10 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::SetApp { .. } => T_SET_APP,
         ClientMsg::SetFullWidth { .. } => T_SET_FULL_WIDTH,
         ClientMsg::InsertSymbol { .. } => T_INSERT_SYMBOL,
+        ClientMsg::ListUserWords { .. } => T_LIST_USER_WORDS,
+        ClientMsg::RemoveUserWord { .. } => T_REMOVE_USER_WORD,
+        ClientMsg::DiscardUnreadable { .. } => T_DISCARD_UNREADABLE,
+        ClientMsg::ClearUserWords => T_CLEAR_USER_WORDS,
     };
     let room = match m {
         ClientMsg::Hello { app_id: text, .. }
@@ -572,7 +605,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*ctx);
             e.u64(*snap);
         }
-        ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning => {}
+        ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::ClearUserWords => {}
         ClientMsg::Pick { ctx, index, allow_learning } => {
             e.u64(*ctx);
             e.u32(*index);
@@ -602,6 +635,18 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*ctx);
             e.text(symbol_utf16);
             e.flag(*allow_learning);
+        }
+        ClientMsg::ListUserWords { offset, limit } => {
+            e.u32(*offset);
+            e.u16(*limit);
+        }
+        ClientMsg::RemoveUserWord { version, index } => {
+            e.u64(*version);
+            e.u32(*index);
+        }
+        ClientMsg::DiscardUnreadable { version, what } => {
+            e.u64(*version);
+            e.u8(*what);
         }
     }
     e.finish()
@@ -648,11 +693,14 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         ServerMsg::Config(_) => T_CONFIG,
         ServerMsg::Diag { .. } => T_DIAG,
         ServerMsg::Cleared { .. } => T_CLEARED,
+        ServerMsg::UserWords(_) => T_USER_WORDS,
+        ServerMsg::UserWordsDone { .. } => T_USER_WORDS_DONE,
     };
     let room = match m {
         ServerMsg::Out(o) => out_room(o),
         ServerMsg::Polled(p) => polled_room(p),
         ServerMsg::Diag { text, .. } => NO_TEXT + text_room(text),
+        ServerMsg::UserWords(u) => user_words_room(u),
         _ => NO_TEXT,
     };
     let mut e = Enc::new(PROTO, ty, seq, room);
@@ -685,6 +733,22 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
             e.text(text);
         }
         ServerMsg::Cleared { ok } => e.flag(*ok),
+        ServerMsg::UserWords(UserWords { status, items }) => {
+            e.u64(status.version);
+            e.u8(status.state);
+            e.u8(status.reason);
+            e.u32(status.total);
+            e.u32(status.unreadable);
+            e.flag(status.has_corrupt);
+            // Words whose number does not fit take more than MAX_LEN, which `finish` refuses.
+            e.u16(items.len() as u16);
+            for w in items {
+                e.flag(w.unfinished);
+                e.text(&w.reading);
+                e.text(&w.word);
+            }
+        }
+        ServerMsg::UserWordsDone { code } => e.u8(*code),
     }
     e.finish()
 }
@@ -832,19 +896,38 @@ impl<'a> Dec<'a> {
             candidates: self.texts(CAND_MAX)?,
         })
     }
-    /// No bytes may be left over.
-    fn end<T>(&self, v: T) -> Option<T> {
-        self.0.is_empty().then_some(v)
+    fn user_words(&mut self) -> Option<UserWords> {
+        let status = Status {
+            version: self.u64()?,
+            state: self.u8()?,
+            reason: self.u8()?,
+            total: self.u32()?,
+            unreadable: self.u32()?,
+            has_corrupt: self.flag()?,
+        };
+        let n = usize::from(self.u16()?);
+        // Before anything is allocated for them.
+        if !status.known() || n > usize::from(user_words::PAGE_MAX) || n > self.0.len() / user_words::WORD_ROOM_MIN {
+            return None;
+        }
+        let mut u = Zeroed::new(UserWords { status, items: Vec::with_capacity(n) });
+        for _ in 0..n {
+            let unfinished = self.flag()?;
+            let reading = self.checked_text(user_words::READING_MAX_UTF16, user_words::reading_ok)?;
+            let word = self.checked_text(user_words::WORD_MAX_UTF16, user_words::word_ok)?;
+            u.items.push(UserWord { unfinished, reading: reading.into_inner(), word: word.into_inner() });
+        }
+        Some(u.into_inner())
     }
-    /// `end` for a message to the host: one that is not taken is zeroed.
-    fn end_client(&self, seq: u64, m: ClientMsg) -> Option<(u64, ClientMsg)> {
+    /// No bytes may be left over; a message that is not taken for them is zeroed.
+    fn end<M: Wipe>(&self, seq: u64, m: M) -> Option<(u64, M)> {
         if self.0.is_empty() {
             return Some((seq, m));
         }
         drop(Zeroed::new(m));
         None
     }
-    /// A text the host takes only when `ok` says so; one it does not take is zeroed.
+    /// A text that is taken only when `ok` says so; one that is not is zeroed.
     fn checked_text(&mut self, max_utf16: usize, ok: impl FnOnce(&[u16]) -> bool) -> Option<Zeroed<Vec<u16>>> {
         let text = Zeroed::new(self.text_bounded(max_utf16)?);
         ok(&text).then_some(text)
@@ -945,9 +1028,17 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             let allow_learning = d.flag()?;
             ClientMsg::InsertSymbol { ctx, symbol_utf16: symbol_utf16.into_inner(), allow_learning }
         }
+        T_LIST_USER_WORDS => ClientMsg::ListUserWords { offset: d.u32()?, limit: d.u16().filter(|&n| n <= user_words::PAGE_MAX)? },
+        T_REMOVE_USER_WORD => ClientMsg::RemoveUserWord { version: d.u64()?, index: d.u32()? },
+        T_DISCARD_UNREADABLE => {
+            let version = d.u64()?;
+            let what = d.u8().filter(|&w| matches!(w, user_words::DISCARD_LINES | user_words::DISCARD_CORRUPT))?;
+            ClientMsg::DiscardUnreadable { version, what }
+        }
+        T_CLEAR_USER_WORDS => ClientMsg::ClearUserWords,
         _ => return None,
     };
-    d.end_client(h.seq, m)
+    d.end(h.seq, m)
 }
 
 /// A message to the client: only the host types. `Refuse` is read at any protocol version (its layout is frozen); every other type
@@ -988,9 +1079,14 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             ServerMsg::Diag { clear_gen, empty, text }
         }
         T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
+        T_USER_WORDS => ServerMsg::UserWords(d.user_words()?),
+        T_USER_WORDS_DONE => {
+            use user_words::{DONE, FAILED, STALE, UNAVAILABLE};
+            ServerMsg::UserWordsDone { code: d.u8().filter(|&c| matches!(c, DONE | FAILED | UNAVAILABLE | STALE))? }
+        }
         _ => return None,
     };
-    d.end((h.seq, m))
+    d.end(h.seq, m)
 }
 
 /// What the host does with one message of a connection.
@@ -1283,6 +1379,12 @@ mod tests {
             ClientMsg::SetFullWidth { ctx: 9, on: false },
             ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("，"), allow_learning: true },
             ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("😀"), allow_learning: false },
+            ClientMsg::ListUserWords { offset: 256, limit: 256 },
+            ClientMsg::ListUserWords { offset: 0, limit: 0 },
+            ClientMsg::RemoveUserWord { version: u64::MAX, index: 3 },
+            ClientMsg::DiscardUnreadable { version: 7, what: user_words::DISCARD_LINES },
+            ClientMsg::DiscardUnreadable { version: 0, what: user_words::DISCARD_CORRUPT },
+            ClientMsg::ClearUserWords,
         ]
     }
 
@@ -1314,6 +1416,16 @@ mod tests {
             ServerMsg::Diag { clear_gen: 4, empty: false, text: w("line1\nline2\n") },
             ServerMsg::Cleared { ok: false },
             ServerMsg::Cleared { ok: true },
+            ServerMsg::UserWords(UserWords::default()),
+            ServerMsg::UserWords(UserWords {
+                status: Status { version: u64::MAX, state: 1, reason: 0, total: 2, unreadable: 1, has_corrupt: true },
+                items: vec![
+                    UserWord { unfinished: false, reading: w("ㄩㄝˋ ㄒㄧㄣ"), word: w("閱心") },
+                    UserWord { unfinished: true, reading: w("ㄐㄧˊ ㄍㄜ˙"), word: w("𠮷個") },
+                ],
+            }),
+            ServerMsg::UserWordsDone { code: user_words::DONE },
+            ServerMsg::UserWordsDone { code: user_words::STALE },
         ]
     }
 

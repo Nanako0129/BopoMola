@@ -11,6 +11,7 @@ use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_
 use crate::{diag, startup};
 use shanjie_win_proto::compat::{OldWire, WireVer, OLD_WIRES};
 use shanjie_win_proto::settings::{self, Settings};
+use shanjie_win_proto::user_words::UserWords;
 use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, ClientMsg, Key, MenuAction, PROTO};
 use std::collections::BTreeMap;
@@ -182,10 +183,12 @@ pub enum Got {
     Refuse(u32),
     Diag,
     Cleared(bool),
+    UserWords(UserWords),
+    UserWordsDone(u8),
 }
 
 macro_rules! reader {
-    ($name:ident, $($v:ident)::+, |$o:ident| $fw:expr) => {
+    ($name:ident, $($v:ident)::+, |$o:ident| $fw:expr $(, $more:pat => $got:expr)*) => {
         fn $name(frame: &[u8]) -> Option<(u64, Got)> {
             use $($v)::+ as v;
             let text = |$o: v::Out| {
@@ -216,6 +219,7 @@ macro_rules! reader {
                 v::ServerMsg::Config(c) => Got::Config { prediction: c.prediction, english: c.english, abbreviation: c.abbreviation },
                 v::ServerMsg::Diag { .. } => Got::Diag,
                 v::ServerMsg::Cleared { ok } => Got::Cleared(ok),
+                $($more => $got,)*
             };
             Some((seq, got))
         }
@@ -226,7 +230,13 @@ reader!(read_v12, v12, |_o| None);
 reader!(read_v17, v17, |_o| None);
 reader!(read_v18, v18, |o| Some(o.full_width));
 reader!(read_v19, v19, |o| Some(o.full_width));
-reader!(read_v20, shanjie_win_proto, |o| Some(o.full_width));
+reader!(
+    read_v20,
+    shanjie_win_proto,
+    |o| Some(o.full_width),
+    proto::ServerMsg::UserWords(u) => Got::UserWords(u),
+    proto::ServerMsg::UserWordsDone { code } => Got::UserWordsDone(code)
+);
 
 pub fn proto_of(frame: &[u8]) -> u16 {
     proto::header(frame).need("a whole message").proto
@@ -577,7 +587,17 @@ struct Rights {
     /// Only the current version may ask.
     diag: bool,
     clear: bool,
+    /// Which of the four messages about the words the user added are answered.
+    words: Vec<bool>,
 }
+
+/// One of each message about the words the user added; none of them does anything without a list.
+pub const ABOUT_WORDS: [ClientMsg; 4] = [
+    ClientMsg::ListUserWords { offset: 0, limit: 256 },
+    ClientMsg::RemoveUserWord { version: 0, index: 0 },
+    ClientMsg::DiscardUnreadable { version: 0, what: 1 },
+    ClientMsg::ClearUserWords,
+];
 
 fn learning_calls(a: &mut App, allow_learning: bool, left_context: &str) -> Vec<Call> {
     core_watch::learning();
@@ -613,6 +633,7 @@ fn rights(ver: WireVer, token: Token) -> Rights {
     let app_profile = a.did().profiles == 1;
     let diag = App::open(ver, plan.clone()).call(&ClientMsg::GetDiag) == Some(Got::Diag);
     let clear = matches!(App::open(ver, plan.clone()).call(&ClientMsg::ClearLearning), Some(Got::Cleared(_)));
+    let words = ABOUT_WORDS.iter().map(|m| App::open(ver, plan.clone()).call(m).is_some()).collect();
     let one = Plan { pid: Some(77), ..plan };
     let mut held = Vec::new();
     loop {
@@ -623,7 +644,7 @@ fn rights(ver: WireVer, token: Token) -> Rights {
             _ => fail("welcomed or over the limit"),
         }
     }
-    Rights { consenting, refusing, left_context, menu, app_profile, connections: held.len() as u32, diag, clear }
+    Rights { consenting, refusing, left_context, menu, app_profile, connections: held.len() as u32, diag, clear, words }
 }
 
 /// Choosing an old protocol gives a client nothing its token does not: cell by cell what a current connection gets, less what an old DLL never asks for.
@@ -642,11 +663,12 @@ fn an_old_protocol_gives_no_right_the_current_one_does_not() {
         check(current.menu.is_some() == startup::may_menu_action(app_container, restricted, integrity), &format!("{token:?}: the menu"));
         check(current.app_profile == startup::may_toggle_app_chat(app_container, restricted, elevated, integrity), &format!("{token:?}: the app's profile"));
         check(current.diag == (token == DESKTOP) && current.clear == startup::may_clear_learning(app_container, restricted, integrity), &format!("{token:?}: diag, clear"));
+        check(current.words == [token == DESKTOP; 4], &format!("{token:?}: the words the user added: {:?}", current.words));
         check(current.connections == 4, &format!("{token:?}: the limit"));
         for ver in OLD {
             let old = rights(ver, token);
-            check(!old.diag && !old.clear, &format!("{ver:?} {token:?}: never the diagnostics nor the clearing"));
-            let same = Rights { diag: current.diag, clear: current.clear, ..old };
+            check(!old.diag && !old.clear && old.words == [false; 4], &format!("{ver:?} {token:?}: never the diagnostics, the clearing nor the words"));
+            let same = Rights { diag: current.diag, clear: current.clear, words: current.words.clone(), ..old };
             check(same == current, &format!("{ver:?} {token:?}: {same:?}, now {current:?}"));
         }
     }
@@ -690,7 +712,7 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
             ClientMsg::SetFullWidth { ctx: 1, on: true },
             ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: true },
         ];
-        for m in &real {
+        for m in real.iter().chain(&ABOUT_WORDS) {
             let mut f = proto::encode_client(77, m).need("a message");
             f[4..6].copy_from_slice(&ver.proto().to_le_bytes());
             let ty = u16::from_le_bytes([f[6], f[7]]);
