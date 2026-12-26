@@ -30,7 +30,7 @@ public enum BoolSetting: String, CaseIterable, Sendable {
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
     case acgPack, quotePack, itPack, beautyPack, memePack, medicalPack, legalPack, astroPack, acgmemePack
-    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, spacing, candidateVertical, candidateForward
+    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, spacing, candidateVertical, candidateForward, userWordMarking
 }
 
 /// One setting change, already in range.
@@ -383,6 +383,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var spaceBehaviorEnabled = true
     public var selectionKeys = SelectionKeys.digits
     public var selectionKeysEnabled = true
+    public var userWordMarkingEnabled = true
     public var glassTint = 0.0
     public var profileMode = ProfileMode.auto
     public var appProfiles: [AppProfileRow] = []
@@ -431,6 +432,8 @@ public enum SettingsEvent: Equatable, Sendable {
     /// `nil`: this build has no updater (tests, development runs).
     case updates(UpdatesState?)
     case show(SettingsPage?)
+    /// Like `show`, with the list of the user's words open.
+    case showUserWords
     case close
     case diagPreview(id: Int, text: String)
     /// The answer to `listUserWords`: the words from `offset` on.
@@ -464,6 +467,7 @@ extension SettingsEvent {
         case .status(let s): w.t = "status"; w.status = s
         case .updates(let u): w.t = "updates"; w.updates = u
         case .show(let p): w.t = "show"; w.page = p
+        case .showUserWords: w.t = "showUserWords"
         case .close: w.t = "close"
         case .diagPreview(let id, let text): w.t = "diagPreview"; w.id = id; w.text = text
         case .userWords(let id, let offset, let page): w.t = "userWords"; w.id = id; w.offset = offset; w.userWords = page
@@ -494,6 +498,7 @@ extension SettingsEvent {
             return .status(s)
         case "updates": return .updates(w.updates)
         case "show": return .show(w.page)
+        case "showUserWords": return .showUserWords
         case "close": return .close
         case "diagPreview":
             guard let id = w.id, let text = w.text else { throw SettingsWireError.badField }

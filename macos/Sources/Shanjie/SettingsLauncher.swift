@@ -37,7 +37,8 @@ final class SettingsLauncher {
     /// The running child, until reaped; a child left showing the handshake's 請重新開啟輸入法 has no pipe but is still here.
     private var child: pid_t = 0
     private var exitSource: DispatchSourceProcess?
-    private var pendingPage: SettingsPage?
+    /// What a window that is not up yet shows first.
+    private var pending = SettingsEvent.show(nil)
     private var importPanel: NSOpenPanel?
     /// Throttle times are `systemUptime` (monotonic): setting the clock back must not stall commands.
     private var last: [String: TimeInterval] = [:]
@@ -58,13 +59,14 @@ final class SettingsLauncher {
         host.onImportRequest = { [weak self] in self?.openImportPanel() }
     }
 
-    func show(page: SettingsPage? = nil) {
+    /// `what`: one of the events that bring the window forward.
+    func show(_ what: SettingsEvent = .show(nil)) {
         if let pipe, pipe.isOpen {
-            if pipe.handshakeDone { pipe.send(.show(page)) } else if let page { pendingPage = page }
+            if pipe.handshakeDone { pipe.send(what) } else if what != .show(nil) { pending = what }
             return
         }
         guard child == 0 else { return }  // a child still ending, or showing the handshake's line
-        pendingPage = page
+        pending = what
         spawn()
     }
 
@@ -159,8 +161,8 @@ final class SettingsLauncher {
         p.onHandshake = { [weak self] in
             guard let self else { return }
             self.host.sendAll()
-            self.pipe?.send(.show(self.pendingPage))
-            self.pendingPage = nil
+            self.pipe?.send(self.pending)
+            self.pending = .show(nil)
         }
         p.onCommands = { [weak self] cs in self?.take(cs) }
         p.onClosed = { [weak self] in self?.disconnected() }

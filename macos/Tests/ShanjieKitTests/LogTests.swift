@@ -142,6 +142,18 @@ final class LogTests: XCTestCase {
         c.session.deactivate()                          // commits 你好
         XCTAssertTrue(c.client.text.hasSuffix("你好"), "deactivate did not commit the composition")
         c.session.activate()
+        // docs/spec/keys-and-composition.md §4.1.7: a word marked and added, and one that is not (Return at once again sends the text).
+        SettingsModel(shell: shell).setUserWordMarking(true)
+        for left in [2, 1] {
+            c.type("su3cl3")
+            for _ in 0..<left { c.press(123, flags: .shift) }
+            XCTAssertEqual(c.panel.hint, Shell.markingHint, "nothing was marked")
+            c.press(Keys.enter)
+            c.press(Keys.enter)
+        }
+        let added = try? String(contentsOf: learning.appendingPathComponent("userwords.tsv"), encoding: .utf8)
+        XCTAssertEqual(added?.contains("\t你好\n"), true, "the word was not added")
+        XCTAssertTrue(c.client.text.hasSuffix("你好你好你好"), "Return after a marked word did not send the text")
         c.type("su3")
         runner.drain()
         c.session.selectLayout(.eten) // commits and switches the engine

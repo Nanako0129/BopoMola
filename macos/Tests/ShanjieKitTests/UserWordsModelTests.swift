@@ -116,10 +116,13 @@ final class UserWordsModelTests: XCTestCase {
 
     func testTheFixedTexts() {
         typealias T = UserWordsText
-        XCTAssertEqual([T.title, T.manage, T.loading, T.search, T.remove("閱心"), T.unfinished, T.none, T.empty, T.noMatch, T.pinyinNote, T.clear, T.close],
-                       ["自訂詞", "管理…", "讀取中…", "搜尋詞或注音", "移除 閱心", "還沒移除完，請再按一次移除", "還沒有自訂詞。", "清單是空的。", "找不到符合的詞。",
+        XCTAssertEqual([T.title, T.manage, T.loading, T.search, T.remove("閱心"), T.unfinished, T.empty, T.noMatch, T.pinyinNote, T.clear, T.close],
+                       ["自訂詞", "管理…", "讀取中…", "搜尋詞或注音", "移除 閱心", "還沒移除完，請再按一次移除", "清單是空的。", "找不到符合的詞。",
                         "漢語拼音排列還不能使用自訂詞。", "清除自訂詞…", "完成"])
         XCTAssertEqual(T.removeInfo, "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。")
+        XCTAssertEqual([T.marking, T.markingNote, T.markingGreyed],
+                       ["圈選加詞", "組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Return 加進自訂詞。適用標準與倚天排列。", "雙拼與漢語拼音不使用此設定。"])
+        XCTAssertEqual(MenuText.userWords, "自訂詞…")
         // The menu and the settings window show this one constant.
         XCTAssertEqual(MenuText.excludeBackup, "不要備份選字記憶與自訂詞")
     }
@@ -214,7 +217,7 @@ final class UserWordsModelTests: XCTestCase {
         far.words.open()
         XCTAssertEqual(far.words.placeholder, "讀取中…")
         far.answer(list([]))
-        XCTAssertEqual(far.words.placeholder, "還沒有自訂詞。")
+        XCTAssertEqual(far.words.placeholder, Self.howToAdd[.off])
         XCTAssertEqual(opened(list([], corrupt: true)).words.placeholder, "清單是空的。")
         XCTAssertEqual(opened(list([], state: .closed)).words.placeholder, "清單是空的。")
         let some = opened(list(abc))
@@ -223,6 +226,57 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertEqual(some.words.placeholder, "找不到符合的詞。")
         some.words.close()
         XCTAssertNil(some.words.placeholder, "not loading while the sheet goes away")
+    }
+
+    /// docs/spec/user-words.md §6.3, the table of the empty list, with Return for Enter.
+    private static let howToAdd: [UserWordsModel.Marking: String] = [
+        .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。",
+        .off: "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。",
+        .notInThisLayout: "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。",
+    ]
+
+    /// An empty list says how to add a word, as the settings are now; one with something to do about it does not.
+    func testAnEmptyListSaysHowToAddAWord() throws {
+        let spec = try String(contentsOf: TestData.repo.appendingPathComponent("docs/spec/user-words.md"), encoding: .utf8)
+        for text in Self.howToAdd.values {
+            XCTAssertTrue(spec.contains("| \(text.replacingOccurrences(of: "Return", with: "Enter")) |"), text)
+        }
+        let far = opened(list([])), broken = opened(list([], corrupt: true))
+        for (layout, enabled) in [(InputMode.standard, true), (.flypy, false), (.eten, true), (.pinyin, false)] {
+            for on in [false, true] {
+                var s = SettingsSnapshot()
+                s.layout = layout
+                s.userWordMarkingEnabled = enabled
+                s.setBool(.userWordMarking, on)
+                far.model.apply(.snapshot(s))
+                XCTAssertEqual(far.words.placeholder, Self.howToAdd[!enabled ? .notInThisLayout : on ? .on : .off], "\(layout) \(on)")
+                broken.model.apply(.snapshot(s))
+                XCTAssertEqual(broken.words.placeholder, "清單是空的。")
+            }
+        }
+        XCTAssertEqual(far.new(), [], "nothing is asked for again")
+    }
+
+    /// 自訂詞… of the menu: the page with the list open, also in a window that is open with the list or without.
+    func testTheMenuOpensTheList() {
+        let far = Far()
+        far.model.apply(.showUserWords)
+        XCTAssertEqual(far.model.requestedPage, .memory)
+        XCTAssertTrue(far.words.isOpen)
+        XCTAssertEqual(far.new(), [.listUserWords(id: far.lastID, offset: 0)])
+        far.answer(list(abc))
+        far.words.search = "甲"
+        far.model.requestedPage = .about
+        far.model.apply(.showUserWords)
+        XCTAssertEqual(far.model.requestedPage, .memory)
+        XCTAssertEqual(texts(far), ["甲甲"], "an open list stays as it is")
+        XCTAssertEqual(far.new(), [])
+        far.model.apply(.show(.memory))
+        far.words.close()
+        far.model.apply(.show(.memory))
+        XCTAssertFalse(far.words.isOpen, "善解設定… does not open it")
+        far.model.apply(.showUserWords)
+        XCTAssertTrue(far.words.isOpen)
     }
 
     /// The page asks for no words, and never says 0 before the input method said so.

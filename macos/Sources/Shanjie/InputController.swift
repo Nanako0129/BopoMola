@@ -89,6 +89,7 @@ final class ShanjieInputController: IMKInputController {
         case .toggleItPack: #selector(toggleItPack(_:))
         case .toggleAppChat: #selector(toggleAppChat(_:))
         case .openSettings: #selector(openSettings(_:))
+        case .openUserWords: #selector(openUserWords(_:))
         case .installUpdate: #selector(installUpdate(_:))
         }
     }
@@ -113,6 +114,7 @@ final class ShanjieInputController: IMKInputController {
     @objc func toggleItPack(_ sender: Any?) { perform(.toggleItPack) }
     @objc func toggleAppChat(_ sender: Any?) { perform(.toggleAppChat) }
     @objc func openSettings(_ sender: Any?) { perform(.openSettings) }
+    @objc func openUserWords(_ sender: Any?) { perform(.openUserWords) }
     @objc func installUpdate(_ sender: Any?) { perform(.installUpdate) }
 }
 
@@ -206,8 +208,9 @@ final class PanelWindow: NSPanel {
 /// Collapsed frame for hidden borderless panels so backing buffers shrink without inflating never-shown `0×0` windows.
 private let collapsedPanelFrame = NSRect(origin: .zero, size: NSSize(width: 1, height: 1))
 
-/// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4): a small glass capsule of its own, above the cursor
-/// line, one character, shown `SHIFT_HINT_SECONDS` and then faded with the system's default animation. Display only; it logs nothing.
+/// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4) and what Return did with a marked word (§4.1.7): a small glass
+/// capsule of its own, above the cursor line, one short line, shown `SHIFT_HINT_SECONDS` and then faded with the system's default animation.
+/// Display only; it logs nothing.
 @MainActor
 final class ShiftHintAdapter: ShiftHintPanel {
     /// The three values copy the candidate window's (Metrics.barHeight; CellMetrics.candidateFont is 16 pt; CellMetrics.trailing 7
@@ -277,6 +280,13 @@ final class ShiftHintAdapter: ShiftHintPanel {
         }
         fade = work
         DispatchQueue.main.asyncAfter(deadline: .now() + SHIFT_HINT_SECONDS, execute: work)
+    }
+
+    func hide() {
+        fade?.cancel()
+        shows += 1  // a fade under way finds it is not its show any more
+        window.orderOut(nil)
+        collapseIfHidden()
     }
 
     func trimIfHidden() {

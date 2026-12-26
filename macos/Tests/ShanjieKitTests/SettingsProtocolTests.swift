@@ -53,6 +53,7 @@ final class SettingsProtocolTests: XCTestCase {
         s.location = .system
         s.selectionKeys = .asdf
         s.selectionKeysEnabled = false
+        s.userWordMarkingEnabled = false
         var st = SettingsStatus()
         st.pausedSecure = true
         st.userWords = Self.fullPage.info
@@ -62,7 +63,7 @@ final class SettingsProtocolTests: XCTestCase {
         u.available = "1.3.0"
         let events: [SettingsEvent] = [
             .hello(protocolVersion: 1, build: "x"), .snapshot(s), .status(st), .updates(u), .updates(nil),
-            .show(.candidates), .show(nil), .close, .diagPreview(id: 3, text: "一行\n兩行"),
+            .show(.candidates), .show(nil), .showUserWords, .close, .diagPreview(id: 3, text: "一行\n兩行"),
             .userWords(id: 1, offset: 0, page: UserWordsPage()), .userWords(id: 1 << 53, offset: .max, page: Self.fullPage),
         ] + UserWordsCode.allCases.map { .userWordsDone(id: 7, code: $0) } + SettingsPage.allCases.map { .show($0) }
         for e in events {
@@ -245,6 +246,7 @@ final class SettingsProtocolTests: XCTestCase {
         m.setHalfPunct(true); m.setHalfPunct(bit: 3, true); m.resetHalfPunctMask(); m.setCtrlPunct(true); m.setBacktickKey(.leader); m.setSpaceBehavior(.commit)
         m.selectShuangpinScheme(.gb); m.importShuangpin(); m.cancelShuangpinImport(); m.resetShuangpinScheme(); m.setBackupExcluded(true)
         m.setGlassTint(0.3); m.setCandidateVertical(true); m.setCandidateForward(true); m.setSelectionKeys(.asdf); m.setProfileMode(.chat)
+        m.setUserWordMarking(true)
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
         m.apply(.diagPreview(id: 9, text: "x")); m.copyDiagPreview(); m.openDiagPreview(); m.apply(.diagPreview(id: 10, text: "y"))
         m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()

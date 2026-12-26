@@ -111,6 +111,7 @@ public struct MenuEntry: Equatable, Sendable {
         case toggleItPack
         case toggleAppChat
         case openSettings
+        case openUserWords
         /// docs/spec/install-and-update.md §3.4–§3.6: a silent check, then 善解更新 (docs/spec/install-and-update.md §4) if it confirms one.
         case installUpdate
     }
@@ -330,6 +331,7 @@ extension Session {
             items.append(MenuEntry(title: UpdateText.menu(v), action: .installUpdate, enabled: !u.checking))
         }
         items.append(MenuEntry(title: T.settings, action: .openSettings))
+        items.append(MenuEntry(title: T.userWords, action: .openUserWords))
         items.append(MenuEntry(title: T.clear, action: .clear))
         items.append(MenuEntry(title: T.excludeBackup, action: .toggleBackup, checked: shell.backupExcluded))
         if shell.learningUnavailable { items.append(MenuEntry(title: T.unavailable)) }
@@ -366,6 +368,8 @@ extension Session {
             toggleAppChat()
         case .openSettings:
             shell.openSettings()
+        case .openUserWords:
+            shell.openUserWords()
         case .installUpdate:
             shell.updates?.install()
         }
