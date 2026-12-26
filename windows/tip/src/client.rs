@@ -292,6 +292,13 @@ impl Drop for PendingKeyMeta {
 
 const FLAG_COMPOSING_BEFORE: u8 = 1;
 const FLAG_SHIFT_SPACE: u8 = 2;
+const FLAG_BEGINS_MARK: u8 = 4;
+
+/// Whether the core can begin a mark on this key: Shift alone with the left and right arrows, Home and End (docs/spec/keys-and-composition.md §4.1.7).
+/// Asked of the key as it is sent, not of what is held down: under key scheme 1 Caps Lock is on without going along (`keys::route_caps`).
+pub(crate) fn begins_mark(k: Key) -> bool {
+    k.modifiers == 1 && matches!(k.kind, 7 /* LEFT */ | 8 /* RIGHT */ | 11 /* HOME */ | 12 /* END */)
+}
 
 /// One key that was sent and whose answer is still to come: its seq, its deadline and what applying the answer needs, in one place.
 #[repr(C)]
@@ -313,8 +320,10 @@ const _: () = assert!(std::mem::size_of::<InflightKey>() == 56);
 impl InflightKey {
     const EMPTY: Self = Self { seq: 0, deadline_ms: 0, started_us: 0, ctx: 0, t_start_us: 0, key_code: 0, mods: 0, flags: 0, _pad: [0; 7] };
 
-    pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, meta: &PendingKeyMeta) -> Self {
-        let flags = if meta.composing_before { FLAG_COMPOSING_BEFORE } else { 0 } | if meta.is_shift_space { FLAG_SHIFT_SPACE } else { 0 };
+    /// `k`: the key as it was sent; `meta` has the one that was pressed.
+    pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, k: Key, meta: &PendingKeyMeta) -> Self {
+        let flag = |on: bool, flag: u8| if on { flag } else { 0 };
+        let flags = flag(meta.composing_before, FLAG_COMPOSING_BEFORE) | flag(meta.is_shift_space, FLAG_SHIFT_SPACE) | flag(begins_mark(k), FLAG_BEGINS_MARK);
         Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
     }
 
@@ -568,8 +577,35 @@ struct Me {
     allow_learning_process: bool,
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    static TEST_ME: Cell<Option<&'static Me>> = const { Cell::new(None) };
+}
+
+/// A test process is no DLL of an app: it has no `Me`, and `key` sends nothing from it, but answers `Reply::Pass`, on which the composition ends. After
+/// this, and until the value goes, the keys of this thread go out on the connection that `test_link_with_keys` made, from a program that is learned from;
+/// it makes no connection itself.
+#[cfg(all(windows, test))]
+pub(crate) fn test_send_keys() -> impl Drop {
+    struct Sends;
+    impl Drop for Sends {
+        fn drop(&mut self) {
+            TEST_ME.set(None);
+        }
+    }
+    let facts = token::process_facts().expect("the facts of the test process");
+    let nowhere = PathBuf::new();
+    let me = Me { facts, pipe: vec![0], dir: nowhere.clone(), host: nowhere, may_connect: false, may_launch: false, allows_left_context: false, allow_learning_process: true };
+    TEST_ME.set(Some(Box::leak(Box::new(me))));
+    Sends
+}
+
 #[cfg(windows)]
 fn me() -> Option<&'static Me> {
+    #[cfg(test)]
+    if let Some(me) = TEST_ME.get() {
+        return Some(me);
+    }
     static ME: OnceLock<Option<Me>> = OnceLock::new();
     ME.get_or_init(|| {
         let facts = token::process_facts()?;
@@ -794,11 +830,11 @@ impl ConnState {
     }
 
     /// Whether part of the composition is marked, or may be once the keys in flight are answered. Then Esc is there to take the mark back, and must
-    /// not give up the text with it. `begins`: whether a key, as its code and modifiers were kept with it, can begin a mark.
+    /// not give up the text with it.
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-    pub(crate) fn may_be_marked(&self, composing: bool, begins: impl Fn(u32, u32) -> bool) -> bool {
+    pub(crate) fn may_be_marked(&self, composing: bool) -> bool {
         let i = &self.inflight;
-        (composing && self.marked) || (0..i.len).map(|n| &i.keys[(i.head + n) % INFLIGHT_MAX]).any(|k| begins(k.key_code, k.mods))
+        (composing && self.marked) || (0..i.len).any(|n| i.keys[(i.head + n) % INFLIGHT_MAX].flags & FLAG_BEGINS_MARK != 0)
     }
 
     /// The context whose keys are in flight (the Linux client; the Windows text service keeps the context itself).
@@ -1025,7 +1061,10 @@ impl ConnState {
         if update_composing {
             self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
             self.letters_pick = o.candidate_selected >= 0 && o.candidate_keys == 1;
-            self.marked = o.user_word_marking;
+            // Nothing was done, and what is on the screen stays.
+            if !o.core_error {
+                self.marked = o.user_word_marking;
+            }
         }
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
@@ -1435,7 +1474,7 @@ pub(crate) fn key_pipeline_conn(
     let msg = ClientMsg::Key { ctx, key: k, allow_learning: allow_learning_process && allow_learning, left_context: Vec::new() };
     match core.send(port, &msg, now_ms.saturating_add(POLL_MS)) {
         Ok(seq) => {
-            core.inflight.push(InflightKey::new(seq, now_ms.saturating_add(REPLY_MS + PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
+            core.inflight.push(InflightKey::new(seq, now_ms.saturating_add(REPLY_MS + PENDING_KEY_TIMEOUT_MS), started_us, ctx, k, meta));
             port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::PIPELINED, core.inflight.len() as u64);
             (Pipelined::Queued, false)
         }
@@ -1474,7 +1513,7 @@ pub(crate) fn key_attempt_conn(
         Err(Step::Read { code, read, seq, started_us }) => {
             if code == ERR_TIMEOUT_CODE && read == 0 {
                 core.composing = composing;
-                core.inflight.push(InflightKey::new(seq, port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
+                core.inflight.push(InflightKey::new(seq, port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS), started_us, ctx, k, meta));
                 port.diag_value(timing::EV_IO_FAILED, u64::from(ERR_TIMEOUT_CODE));
                 port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::ENTER, if composing { 0 } else { 1 });
                 (KeyAttempt::Done(Reply::Pending), false)
@@ -1781,7 +1820,7 @@ pub(crate) fn marked() -> bool {
 /// `ConnState::may_be_marked` of this thread's connection.
 #[cfg(windows)]
 pub(crate) fn may_be_marked(composing: bool) -> bool {
-    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing, crate::tip::begins_mark)))).unwrap_or(false)
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing)))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -2187,7 +2226,7 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     link.core.seq = n;
     for seq in 1..=n {
         let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
-        assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, &meta)));
+        assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta)));
     }
     LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link)));
     server
@@ -3995,6 +4034,12 @@ mod pending_key_tests {
             p.send_key(&mut slot, 7, Key { kind: 9, ch: 0, modifiers: 1 }, true);
             assert_eq!(slot.as_ref().unwrap().marked, marked, "answer {seq}");
         }
+        // The core refused to do what it was asked: the mark is still on the screen.
+        for (seq, o) in [(5, Out { user_word_marking: true, active_span_utf16_len: 1, ..out_pre("他", false) }), (6, Out { core_error: true, handled: false, ..out_pre("", false) })] {
+            p.reads.push_back(MockRead::Frame(proto::encode_server(seq, &ServerMsg::Out(o)).unwrap()));
+            p.send_key(&mut slot, 7, Key { kind: 9, ch: 0, modifiers: 1 }, true);
+            assert!(slot.as_ref().unwrap().marked, "answer {seq}");
+        }
     }
 
     #[test]
@@ -4516,7 +4561,7 @@ mod pending_key_tests {
     fn a_key_that_leaves_the_queue_is_zeroed_where_it_lay() {
         let entry = |i: u64| {
             let m = PendingKeyMeta { vk: 0x41, mods: 0x1F, composing_before: true, is_shift_space: true, t_start_us: u64::MAX };
-            InflightKey { _pad: [0xFF; 7], ..InflightKey::new(i, u64::MAX, u64::MAX, u64::MAX, &m) }
+            InflightKey { _pad: [0xFF; 7], ..InflightKey::new(i, u64::MAX, u64::MAX, u64::MAX, Key { kind: 7, ch: 0, modifiers: 1 }, &m) }
         };
         let mut q = Inflight::new();
         // Round the end of the ring twice.
@@ -4605,10 +4650,9 @@ mod pending_key_tests {
     #[test]
     fn text_may_be_marked_by_the_last_answer_or_by_a_key_in_flight() {
         let mut core = ConnState::new();
-        let begins = |code: u32, mods: u32| (code, mods) == (0x25, 1);
-        assert!(!core.may_be_marked(true, begins));
+        assert!(!core.may_be_marked(true));
         core.marked = true;
-        assert!(core.may_be_marked(true, begins) && !core.may_be_marked(false, begins), "a mark goes with its composition");
+        assert!(core.may_be_marked(true) && !core.may_be_marked(false), "a mark goes with its composition");
         core.marked = false;
         // Round the end of the queue too.
         for start in 0..INFLIGHT_MAX {
@@ -4616,13 +4660,15 @@ mod pending_key_tests {
                 core.inflight = Inflight::new();
                 core.inflight.head = start;
                 for i in 0..3 {
-                    let meta = PendingKeyMeta { vk: 0x25, mods: u32::from(i == at), composing_before: true, is_shift_space: false, t_start_us: 0 };
-                    assert!(core.inflight.push(InflightKey::new(i + 1, 0, 0, 7, &meta)));
+                    // Pressed with Caps Lock on, which does not say what was sent.
+                    let meta = PendingKeyMeta { vk: 0x25, mods: 0x11, composing_before: true, is_shift_space: false, t_start_us: 0 };
+                    let sent = Key { kind: 7, ch: 0, modifiers: if i == at { 1 } else { 0x11 } };
+                    assert!(core.inflight.push(InflightKey::new(i + 1, 0, 0, 7, sent, &meta)));
                 }
-                assert!(core.may_be_marked(true, begins) && core.may_be_marked(false, begins));
+                assert!(core.may_be_marked(true) && core.may_be_marked(false));
                 for i in 0..3 {
                     core.inflight.pop_front();
-                    assert_eq!(core.may_be_marked(true, begins), i < at, "from {start}, key {at}, {i} answered");
+                    assert_eq!(core.may_be_marked(true), i < at, "from {start}, key {at}, {i} answered");
                 }
             }
         }
@@ -4891,7 +4937,7 @@ mod pending_key_tests {
             let mut p = MockPipe::new(5_000);
             let mut core = ConnState::new();
             core.seq = 1;
-            core.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
+            core.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta(0)));
 
             // Background context teardown during active PendingKey(1) must NOT write to pipe.
             assert!(set_full_width_if_connected_conn(&mut core, &mut p, 77, false));
@@ -4922,7 +4968,7 @@ mod pending_key_tests {
         let mut p2 = MockPipe::new(5_000);
         let mut core2 = ConnState::new();
         core2.seq = 1;
-        core2.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
+        core2.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta(0)));
         assert!(set_full_width_if_connected_conn(&mut core2, &mut p2, 77, false));
         let close2 = transfer_pending_to_late_conn(&mut core2, &mut p2);
         assert!(!close2, "transfer_pending_to_late_conn must be 0-I/O and keep connection alive");

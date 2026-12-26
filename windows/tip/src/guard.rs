@@ -9,6 +9,11 @@ use windows_core::{Error, Result};
 
 /// Same idea as `quiet_panics` in core/src/ffi.rs: the payload of a panic may hold typed text (R2), so nothing is printed.
 fn install_hook() {
+    // A test says why it failed. That nothing is printed is checked in processes of its own (`r2_tests`), which have the hook.
+    #[cfg(test)]
+    if !crate::r2_tests::in_child() {
+        return;
+    }
     static ONCE: Once = Once::new();
     ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
 }

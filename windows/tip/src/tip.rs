@@ -480,12 +480,6 @@ pub(crate) enum NextKeyOutcome<S> {
     Passthrough,
 }
 
-/// Whether a key in flight (its virtual key and modifiers) can begin a mark: Shift with the left and right arrows, Home and End
-/// (docs/spec/keys-and-composition.md §4.1.7).
-pub(crate) fn begins_mark(vk: u32, mods: u32) -> bool {
-    matches!(vk, 0x23..=0x25 | 0x27) && bits_to_mods(mods) == Mods { shift: true, ..Mods::default() }
-}
-
 /// What `may_pipeline` calls a mapped key.
 fn pipe_key(k: Key) -> PipeKey {
     match k.kind {
@@ -2530,6 +2524,16 @@ impl TextService {
 
     fn is_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
         self.ascii_dims.borrow().iter().any(|x| same_com_identity(x, dim))
+    }
+
+    /// Something is marked on the screen, and the hint below it says that Enter adds it.
+    fn text_is_marked(&self) -> bool {
+        self.comp.borrow().is_some() && client::marked()
+    }
+
+    /// With keys in flight, Esc gives them up and the composition with them, unless it may be there to take a mark back (docs/spec/windows-tip.md §5.4).
+    fn esc_gives_up(&self) -> bool {
+        client::has_pending_key() && !client::may_be_marked(self.comp.borrow().is_some())
     }
 
     /// The auto-repeat of the key that is watched (`eat_repeats_of`); any other key but Shift, which returns before this, ends the watch.
@@ -6915,11 +6919,11 @@ impl TextService_Impl {
                 }
             } else if keys::is_keypad_hotkey(vk, mods) {
                 return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
-            } else if let Some(nav) = keys::keypad_nav_key(vk, mods) {
+            } else if let Some(nav) = keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !self.text_is_marked()) {
                 match nav {
                     KeypadNavKey::Escape => {
                         self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
-                        if client::has_pending_key() {
+                        if self.esc_gives_up() {
                             let me = ctx_id(&ctx);
                             let tid = self.tid.get();
                             let atoms = self.atoms();
@@ -7041,7 +7045,7 @@ impl TextService_Impl {
             let _ = client::ready();
         }
         let mods = keys::route_caps(vk, raw_mods, last_key_scheme(), ascii_mode, idle);
-        if client::has_pending_key() && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl && !client::may_be_marked(self.comp.borrow().is_some()) {
+        if vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl && self.esc_gives_up() {
             let me = ctx_id(&ctx);
             let tid = self.tid.get();
             let atoms = self.atoms();
@@ -10881,15 +10885,6 @@ mod tests {
     }
 
     #[test]
-    fn only_shift_with_the_cursor_keys_begins_a_mark() {
-        for vk in 0..=0xFFu32 {
-            for mods in 0..32u32 {
-                assert_eq!(begins_mark(vk, mods), [0x25, 0x27, 0x24, 0x23].contains(&vk) && mods == 1, "{vk:#x} with {mods:#b}");
-            }
-        }
-    }
-
-    #[test]
     fn break_hint_gate_matches_mode_and_run_state() {
         let mut out = empty_out();
         assert!(!should_show_break_hint(&out, false), "no open run: no break hint");
@@ -12935,9 +12930,13 @@ mod tests {
             host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
         }
 
-        /// The kind of the next key the host is asked about, if there is one.
+        /// The kind of the next key the host is asked about; `None`: 200 ms brought none.
         fn asked(host: &crate::pipeio::Pipe) -> Option<u32> {
-            let f = host.read_frame(Some(Instant::now() + Duration::from_millis(200))).ok()?;
+            let f = match host.read_frame(Some(Instant::now() + Duration::from_millis(200))) {
+                Ok(f) => f,
+                Err(client::ERR_TIMEOUT_CODE) => return None,
+                Err(code) => panic!("the text service has left the connection: {code}"),
+            };
             match shanjie_win_proto::decode_client(&f) {
                 Some((_, shanjie_win_proto::ClientMsg::Key { key, .. })) => Some(key.kind),
                 _ => panic!("only keys are sent here"),
@@ -12954,6 +12953,7 @@ mod tests {
         #[test]
         fn a_held_enter_on_a_mark_asks_the_host_once() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
             let (svc, ctx_obj, ctx, host) = waiting_service(0);
             svc.clear_pending_ctx();
             svc.poller.borrow_mut().clear_pending_key();
@@ -12994,6 +12994,7 @@ mod tests {
         #[test]
         fn a_late_result_holds_back_the_repeats_of_a_key_that_is_still_down() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
             for held in [true, false] {
                 let (svc, ctx_obj, ctx, host) = waiting_service(1);
                 ctx_obj.sync_write_invoke.set(Some(1));
@@ -13012,6 +13013,7 @@ mod tests {
         #[test]
         fn esc_in_a_pause_does_not_give_up_marked_text() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
             for marked in [true, false] {
                 let (svc, ctx_obj, ctx, host) = waiting_service(2);
                 ctx_obj.sync_write_invoke.set(Some(1));
@@ -13030,6 +13032,43 @@ mod tests {
                 assert_eq!(client::keys_in_flight(), 0);
                 svc.deactivate().unwrap();
             }
+            cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter does what the hint
+        /// says, and types no symbol.
+        #[test]
+        fn a_mark_comes_before_the_keypad() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sends = client::test_send_keys();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+            let bytes = std::fs::read(&path).expect("read chewing-symbols.dat");
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&bytes).unwrap().to_keypad_categories()));
+            let open = || assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None), "the keypad opens");
+            for marked in [true, false] {
+                let (svc, ctx_obj, ctx, host) = waiting_service(2);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let mark = || Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() };
+                answers(&host, 1, mark());
+                let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                svc.pending_key_session(1, req, &ctx);
+                let some = Some(ctx);
+                let down = |vk: usize| assert_eq!(svc.OnKeyDown(Ref::from(&some), WPARAM(vk), LPARAM(0)).unwrap(), TRUE, "{vk:#x}, marked {marked}");
+                open();
+                down(0x1B);
+                assert!(!keypad::is_open(), "marked {marked}: Esc closes the keypad");
+                assert_eq!((svc.comp.borrow().is_some(), client::keys_in_flight()), (marked, usize::from(marked)), "marked {marked}: the text and the key in flight");
+                if marked {
+                    answers(&host, 2, mark());
+                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
+                    open();
+                    down(0x0D);
+                    assert_eq!(asked(&host), Some(ENTER));
+                    assert!(keypad::is_open() && !svc.text_is_marked(), "the next Enter is the keypad's");
+                }
+                svc.deactivate().unwrap();
+            }
+            keypad::clear_test_categories();
             cand::destroy();
         }
 
