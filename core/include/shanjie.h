@@ -761,9 +761,10 @@ int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 #define SHANJIE_STALE 8
 // user_words_open: dir as for learning_open, with the same permissions when it has to be made; the file is made by the first word that is
 //   added. The two files do not depend on each other: whatever is wrong with one, open the other all the same. 0 words can be added;
-//   7 the file can be neither read nor written (user_words_list says why); nothing is lost then, and what is there stays as it is. A
+//   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
 //   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
-//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again.
+//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
+//   before is not used any more then, also when this one is 7.
 int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
 // One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
 //   part way; it is not used any more, and removing it again finishes the job.
@@ -807,7 +808,8 @@ int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading,
 //   still in the open composition is sent as shown, but not learned again. Works with learning off. 0 also when the word is not in the
 //   list; 7 not available, and nothing is forgotten (3 when that shows only at the end, as what was learned is gone by then); 2 not 2 to 8
 //   Han characters, or not the shape of one syllable with its tone for each of them. A syllable no word of the lexicon has is 2 for
-//   user_word_add and not here: a word can be removed after its pack is gone.
+//   user_word_add and not here: a word can be removed after its pack is gone. Without an open learning file (learning_open not called, or
+//   failed) 0 says that the word is out of the list; what an earlier learning.tsv has about it is still on disk.
 int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *reading, const char *word);
 // user_words_discard: deletes for good what cannot be read: bit0 of what the unreadable lines, bit1 userwords.tsv.corrupt (2 for 0 or
 //   another bit). version is the one of the page the user was shown: 8 when the list or the file has changed since. 7 not available, except

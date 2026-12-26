@@ -1115,6 +1115,8 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
         }
     };
     let bare = made.is_some_and(|m| m.set.iter().any(|s| s.0 == NO_MODEL));
+    // Before the engine, so that it goes after it: Windows deletes no folder that the engine still holds.
+    let own = made.is_some_and(|m| m.set.iter().any(|s| s.0 == OWN_WORD)).then(Dir::new);
     let mut e = if bare { Engine::new(&root().join("data/lexicon"), route[0]).unwrap() } else { parts.usual(route[0]) };
     e.set_today(Some(TODAY));
     settings.send(&mut e);
@@ -1128,7 +1130,6 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
             before.extend(unfinished(&mut rng, route[0], &settings));
         }
     }
-    let own = made.is_some_and(|m| m.set.iter().any(|s| s.0 == OWN_WORD)).then(Dir::new);
     if let Some(dir) = &own {
         assert!(e.user_words_open(&dir.0).is_none());
         e.user_word_add("ㄍㄨㄥ ㄙ", "公私").unwrap();

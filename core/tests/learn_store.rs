@@ -90,7 +90,9 @@ fn existing_directory_of_ours_is_chmodded_to_0700() {
 fn directory_owned_by_another_user_is_refused() {
     // For root itself /usr is a directory of ours, which opening makes private. A new directory belongs to the effective user.
     let (p, _dir) = temp();
-    if fs::metadata(&p).unwrap().uid() == 0 {
+    let root = fs::metadata(&p).unwrap().uid() == 0;
+    fs::remove_dir(&p).unwrap();
+    if root {
         eprintln!("not checked as root: a directory of another account");
         return;
     }

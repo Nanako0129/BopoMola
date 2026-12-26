@@ -577,6 +577,11 @@ fn removing_works_without_a_learning_file() {
     e.user_word_add(R, W).unwrap();
     assert_eq!(e.user_word_remove(R, W), Ok(()));
     assert!(files_with(&d, W).is_empty() && !d.join(LEARNING).exists());
+    // One from an earlier session that is not open is not touched, and the answer is about the list only.
+    fs::write(d.join(LEARNING), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t1\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert_eq!(files_with(&d, W), [LEARNING]);
 }
 
 /// The gate is for adding. Taking words away works wherever the settings are open.
@@ -999,6 +1004,28 @@ fn one_file_that_cannot_be_opened_leaves_the_other() {
     assert!(has_new_word(&e, W) && e.learning_status() == 0);
     let p = e.user_words_page(0, 10);
     assert_eq!((p.open, p.why, p.total), (true, Some(Why::Newer), 0));
+}
+
+/// Opening takes the place of what was open before, also when the new one cannot be used. The file from before stays as it is.
+#[test]
+fn opening_again_drops_the_list_from_before() {
+    let (d, bad) = (dir(), dir());
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    let before = fs::read(d.join(FILE)).unwrap();
+    let offered = |e: &mut Engine| {
+        type_syls(e, R);
+        let o = e.key(k(KeyKind::Space)).unwrap();
+        e.reset(ResetMode::Discard);
+        o.candidates.contains(&W.to_string())
+    };
+    assert!(offered(&mut e));
+    fs::write(&bad, b"no folder").unwrap();
+    assert!(e.user_words_open(&bad).is_some());
+    assert!(list(&e).is_empty());
+    assert!(!offered(&mut e));
+    assert!(fs::read(d.join(FILE)).unwrap() == before);
+    fs::remove_file(&bad).unwrap();
 }
 
 // ---- the list ----
