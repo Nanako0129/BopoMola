@@ -1397,6 +1397,13 @@ pub(crate) fn decide_keypad_test_key_down(
     }
 }
 
+/// What a key is to the open keypad; `None`: it goes on to the core (docs/spec/windows-tip.md §3.16). `marked`: on the screen there is marked text, whose
+/// hint says that Enter adds it. `in_flight`: answers are still to come, and one of them may end that mark; the Enter would then send the text. So the
+/// keypad keeps it, and types nothing before the answers are in.
+pub(crate) fn keypad_key(vk: u32, mods: Mods, marked: bool, in_flight: bool) -> Option<KeypadNavKey> {
+    keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !marked || in_flight)
+}
+
 /// Pure reply classifier for Scenario 2 (`comp.is_some() && sel_open && layout <= 1`) `Esc` dismissal before opening keypad (`WIN-PUNCT-KEYPAD-1` §2.2).
 pub(crate) trait Scenario2EscPort {
     fn record_pending(&mut self, t_out: u64);
@@ -6919,7 +6926,7 @@ impl TextService_Impl {
                 }
             } else if keys::is_keypad_hotkey(vk, mods) {
                 return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
-            } else if let Some(nav) = keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !self.text_is_marked()) {
+            } else if let Some(nav) = keypad_key(vk, mods, self.text_is_marked(), client::has_pending_key()) {
                 match nav {
                     KeypadNavKey::Escape => {
                         self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
@@ -13035,8 +13042,8 @@ mod tests {
             cand::destroy();
         }
 
-        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter does what the hint
-        /// says, and types no symbol.
+        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter in a pause does
+        /// nothing, for the answers may end the mark; with all of them in, it does what the hint says, and types no symbol.
         #[test]
         fn a_mark_comes_before_the_keypad() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -13059,9 +13066,16 @@ mod tests {
                 assert!(!keypad::is_open(), "marked {marked}: Esc closes the keypad");
                 assert_eq!((svc.comp.borrow().is_some(), client::keys_in_flight()), (marked, usize::from(marked)), "marked {marked}: the text and the key in flight");
                 if marked {
-                    answers(&host, 2, mark());
-                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
                     open();
+                    for answered in [false, true] {
+                        if answered {
+                            answers(&host, 2, mark());
+                        }
+                        down(0x0D);
+                        assert_eq!((asked(&host), client::keys_in_flight()), (None, usize::from(!answered)), "the answer is there: {answered}");
+                        assert!(svc.comp.borrow().is_some() && svc.text_is_marked() && keypad::is_open(), "the answer is there: {answered}");
+                    }
+                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
                     down(0x0D);
                     assert_eq!(asked(&host), Some(ENTER));
                     assert!(keypad::is_open() && !svc.text_is_marked(), "the next Enter is the keypad's");
