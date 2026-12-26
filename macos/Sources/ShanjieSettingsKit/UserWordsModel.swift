@@ -337,6 +337,11 @@ public final class UserWordsModel: ObservableObject {
         if list != nil, !mustBeRead { close() }
     }
 
+    /// Only a list that can be used says that a word is gone: one that is not open, or could not be read, has none of them.
+    private func mayBeIn(_ list: UserWordsPage, _ word: UserWord) -> Bool {
+        list.info.state != .usable || list.words.contains(where: word.isSame)
+    }
+
     private func remove(_ word: UserWord, at i: Int, of list: UserWordsPage, again: Bool) {
         typealias T = UserWordsText
         change { .removeUserWord(id: $0, version: list.info.version, index: UInt32(i)) } then: { [self] code, list in
@@ -349,8 +354,8 @@ public final class UserWordsModel: ObservableObject {
             case .failed: say(T.removeFailed)
             case .unavailable: say(T.removeUnavailable)
             case .changed, nil:
-                if list == nil { givenUp.append(word) }
-                if still != nil { say(display?.canRemove != true ? T.removeUnavailable : code == nil ? T.removeFailed : T.removeChanged) }
+                guard let list else { givenUp.append(word); break }
+                if mayBeIn(list, word) { say(display?.canRemove != true ? T.removeUnavailable : code == nil ? T.removeFailed : T.removeChanged) }
             }
             if removing.isEmpty, list != nil {
                 let next = rows.first { still == nil ? $0.index >= i : $0.index == still } ?? rows.last
@@ -413,7 +418,7 @@ public final class UserWordsModel: ObservableObject {
         list = new
         unreachable = new == nil
         if let new {
-            if givenUp.contains(where: { new.words.contains(where: $0.isSame) }) {
+            if givenUp.contains(where: { mayBeIn(new, $0) }) {
                 say(display?.canRemove == true ? UserWordsText.removeFailed : UserWordsText.removeUnavailable)
             }
             givenUp = []

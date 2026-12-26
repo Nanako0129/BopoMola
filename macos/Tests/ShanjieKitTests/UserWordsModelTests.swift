@@ -626,6 +626,27 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertEqual(far.words.message, "沒有移除，自訂詞的檔案現在不能用。")
     }
 
+    /// A list that is not open, or cannot be read, has no words in it whatever the file has: that does not say that the word is gone.
+    func testAnEmptyListThatCannotBeUsedIsNoProofOfARemoval() {
+        for (state, reason) in [(UserWordsState.closed, UserWordsReason.none), (.unavailable, .io)] {
+            for closing in [false, true] {
+                for lateList in [false, true] {
+                    let far = opened(list(abc))
+                    far.words.remove(far.words.rows[0])
+                    if closing { far.words.done() }
+                    far.timePasses()
+                    if lateList {
+                        far.timePasses()
+                        far.words.press(.reload)
+                    }
+                    far.answer(list([], version: 2, state: state, reason: reason))
+                    XCTAssertEqual(far.words.message, "沒有移除，自訂詞的檔案現在不能用。", "\(state) \(closing) \(lateList)")
+                    XCTAssertTrue(far.words.isOpen)
+                }
+            }
+        }
+    }
+
     /// The file cannot be used any more: the words that waited are not sent, and that is said.
     func testRemovalsStopWhenTheFileCannotBeUsed() {
         let far = opened(list(abc))
