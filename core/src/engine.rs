@@ -1867,6 +1867,15 @@ struct LmState {
     capped: Arc<CappedLexicon>,
 }
 
+#[cfg(test)]
+impl Engine {
+    /// The loaded lexicon and model, for tests of the decoder.
+    pub(crate) fn lm_parts(&self) -> (&CappedLexicon, &Lm) {
+        let st = self.lm.as_ref().expect("a model is loaded");
+        (&st.capped, &st.lm)
+    }
+}
+
 /// docs/spec/english-mixed.md §2: a Zhuyin replay (`Engine::replay`): the syllables completed, then the unfinished syllable's columns,
 /// shadow and key record.
 #[derive(Default)]
