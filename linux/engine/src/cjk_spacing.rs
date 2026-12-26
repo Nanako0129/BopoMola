@@ -9,6 +9,7 @@
 
 use crate::keys;
 use crate::privacy::Program;
+use shanjie_win_proto::wipe::Wipe;
 
 /// `IBUS_INPUT_PURPOSE_TERMINAL` (`src/ibustypes.h`).
 pub const PURPOSE_TERMINAL: u32 = 10;
@@ -78,7 +79,7 @@ fn needs_space(a: LastCharKind, b: LastCharKind) -> bool {
 /// Inserts spaces at both the leading boundary against `prev` and every internal `Han <-> Ascii` boundary in `text`,
 /// returning `(spaced_text, trailing_kind)` without modifying empty strings or trailing non-boundary text.
 pub fn apply_str(prev: LastCharKind, text: &str) -> (String, LastCharKind) {
-    let mut out = String::with_capacity(text.len().saturating_add(8));
+    let mut out = String::with_capacity(text.len() * 2 + 1);
     let mut last = prev;
     for c in text.chars() {
         if is_variation_selector(c) {
@@ -95,15 +96,21 @@ pub fn apply_str(prev: LastCharKind, text: &str) -> (String, LastCharKind) {
     (out, last)
 }
 
-/// UTF-16 wrapper of [`apply_str`].
+/// UTF-16 wrapper of [`apply_str`]. The copies made on the way are zeroed (R2).
 pub fn apply_utf16(prev: LastCharKind, commit_utf16: &[u16]) -> (Vec<u16>, LastCharKind) {
-    let text = String::from_utf16_lossy(commit_utf16);
-    let (spaced, next) = apply_str(prev, &text);
+    let mut text = String::with_capacity(commit_utf16.len() * 3);
+    text.extend(char::decode_utf16(commit_utf16.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    let (mut spaced, next) = apply_str(prev, &text);
+    // Never fewer bytes than UTF-16 units, so it does not grow.
+    let mut out = Vec::with_capacity(spaced.len());
     if spaced == text {
-        (commit_utf16.to_vec(), next)
+        out.extend_from_slice(commit_utf16);
     } else {
-        (spaced.encode_utf16().collect(), next)
+        out.extend(spaced.encode_utf16());
     }
+    text.wipe();
+    spaced.wipe();
+    (out, next)
 }
 
 /// Gated commit-spacing helper for UTF-8 commit strings (IBus).

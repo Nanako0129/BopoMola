@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import types
@@ -1865,6 +1866,57 @@ class DataVersionBaseTest(unittest.TestCase):
         self.assertFalse(self.passes(middle, "0" * 40))
         # a release: no pull request, and the commit before it on main is not what it is compared with
         self.assertTrue(self.passes())
+
+
+class LinuxAppIconTest(unittest.TestCase):
+    """docs/spec/linux.md §9: the committed hicolor icons are the generated ones, and every place that names or ships them agrees."""
+
+    SIZES = (16, 22, 24, 32, 48, 64, 128, 256)
+    GEN = REPO_ROOT / "packaging" / "linux" / "gen-icons.py"
+
+    def check(self, *args):
+        return subprocess.run([sys.executable, str(self.GEN), "--check", *args], capture_output=True, text=True, check=False)
+
+    def test_committed_icons_are_the_generated_ones(self):
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_check_sees_a_changed_missing_or_extra_icon(self):
+        src = REPO_ROOT / "packaging" / "linux" / "icons" / "hicolor"
+        path = {n: f"{n}x{n}/apps/bopomola.png" for n in self.SIZES}
+
+        def swap(out, a, b):
+            (out / path[a]).write_bytes((out / path[b]).read_bytes())
+
+        cases = {
+            "pixels differ": lambda out: swap(out, 16, 22),
+            "not a copy of the official PNG": lambda out: swap(out, 64, 128),
+            "missing: 24x24": lambda out: (out / path[24]).unlink(),
+            "not generated: 512x512": lambda out: shutil.copytree(out / "256x256", out / "512x512"),
+        }
+        for want, change in cases.items():
+            with self.subTest(want), tempfile.TemporaryDirectory() as tmp:
+                out = pathlib.Path(tmp) / "hicolor"
+                shutil.copytree(src, out)
+                change(out)
+                r = self.check("--out", str(out))
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(want, r.stderr)
+
+    def test_expected_lists_name_every_size(self):
+        for fmt in ("deb", "rpm", "pkg"):
+            text = (REPO_ROOT / "packaging" / "linux" / "expected" / fmt / "bopomola-engine.txt").read_text(encoding="utf-8")
+            got = re.findall(r"^\.?/usr/share/icons/hicolor/(\d+)x\1/apps/bopomola\.png$", text, re.M)
+            self.assertEqual(sorted(map(int, got)), list(self.SIZES), fmt)
+
+    def test_every_entry_point_names_the_icon(self):
+        linux = REPO_ROOT / "linux"
+        component = (linux / "engine" / "data" / "bopomola.xml.in").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"<icon>(.*?)</icon>", component), ["bopomola"])
+        # With this property IBus's own panel draws the 中/英 text instead of the icon.
+        self.assertNotIn("</icon_prop_key>", component)
+        for f in ("fcitx5/data/bopomola-im.conf", "settings/data/dev.bopomola.Settings.desktop", "settings/data/ibus-setup-bopomola.desktop"):
+            self.assertEqual(re.findall(r"^Icon=(.*)$", (linux / f).read_text(encoding="utf-8"), re.M), ["bopomola"], f)
 
 
 if __name__ == "__main__":

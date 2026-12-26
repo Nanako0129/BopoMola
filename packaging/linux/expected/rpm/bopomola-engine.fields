@@ -1,4 +1,5 @@
 requires: bopomola-data-abi = @DATA_ABI@
+requires: hicolor-icon-theme
 requires: libc.so.6
 requires: libgcc_s.so.1
 requires: libm.so.6

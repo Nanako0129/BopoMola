@@ -278,7 +278,7 @@ _extract_pkg() {{
 package_bopomola-engine-bin() {{
   pkgdesc='BopoMola Zhuyin input method engine for IBus (prebuilt binary)'
   license=('Apache-2.0 AND MIT AND Unicode-3.0')
-  depends=("bopomola-data-abi-${{_data_abi}}" 'glibc' 'gcc-libs')
+  depends=("bopomola-data-abi-${{_data_abi}}" 'glibc' 'gcc-libs' 'hicolor-icon-theme')
   optdepends=(
     'ibus: IBus input method integration'
     'bopomola-settings: graphical settings application'

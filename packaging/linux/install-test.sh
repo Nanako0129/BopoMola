@@ -279,6 +279,20 @@ for df in /usr/share/applications/dev.bopomola.Settings.desktop /usr/share/appli
 done
 pass "bopomola.xml <setup> and both .desktop Exec= point to $SETUP_TARGET"
 
+# Every entry point names an icon that is installed (docs/spec/linux.md §9): a name with no file falls back to a generic picture silently.
+xml_icon="$(sed -n 's|.*<icon>\(.*\)</icon>.*|\1|p' /usr/share/ibus/component/bopomola.xml)"
+[ "$xml_icon" = bopomola ] || fail "bopomola.xml <icon> is '$xml_icon', expected 'bopomola'"
+for f in /usr/share/fcitx5/inputmethod/bopomola.conf /usr/share/applications/dev.bopomola.Settings.desktop /usr/share/applications/ibus-setup-bopomola.desktop; do
+  icon_line="$(grep '^Icon=' "$f" || true)"
+  [ "$icon_line" = "Icon=bopomola" ] || fail "$f has '$icon_line', expected 'Icon=bopomola'"
+done
+for n in 16 22 24 32 48 64 128 256; do
+  png="/usr/share/icons/hicolor/${n}x${n}/apps/bopomola.png"
+  dims="$(python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(24); print(*struct.unpack(">II", d[16:24]) if d[:8] == b"\x89PNG\r\n\x1a\n" else ["not a PNG"])' "$png")"
+  [ "$dims" = "$n $n" ] || fail "$png is '$dims', expected '$n $n'"
+done
+pass "IBus, fcitx5 and both .desktop files name the installed icon bopomola (8 sizes)"
+
 # ---- everything else runs as tester (§2.4 item 2) ----
 as_tester() { runuser -u tester -- env -i HOME=/home/tester USER=tester PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
   BOPOMOLA_LIBEXEC_DIR="$LIBEXEC_DIR" \
