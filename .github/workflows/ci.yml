@@ -2,7 +2,7 @@ name: CI
 
 # Core build and tests on every pull request and every push to main.
 # Modeled on syrtis (Nanako0129/syrtis .github/workflows/ci.yml).
-# The workflow always runs, so every main commit keeps a concluded run for the
+# The workflow always runs, so the newest main commit gets a concluded run for the
 # release gate (scripts/check-ci-gate.sh); the `changes` job skips the test
 # jobs when only documentation or the website changed (scripts/ci-changes.sh),
 # and skipped jobs leave the run's conclusion `success`.
@@ -11,11 +11,12 @@ on:
     branches: [main]
   pull_request:
 
-# A new push to a PR branch makes the previous run moot; pushes to main key on
-# the run id so every main commit keeps its own run.
+# A new push makes the previous run of the same pull request, or of main, moot. No main commit gets away untested by that: the `changes`
+# job narrows a push to main only after a previous run that concluded `success`, and a cancelled one has not. The release gate wants the
+# tagged commit's own run to be green, so tag a commit whose run is finished (docs/spec/release-and-ci.md, sections 1.1 and 5.3).
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -2106,9 +2107,11 @@ jobs:
     # Runs when mac_app=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.mac_app == 'true'
     # Steps 3, 6, and 7 launch App-Sandboxed `shanjie --selftest`, which requires an Aqua GUI user session
-    # for `libsystem_secinit`/`secinitd` (headless LaunchDaemon self-hosted runners trap with SIGTRAP / 133).
-    # `swift` and `release.yml` `build` never launch sandboxed apps and keep using `vars.MACOS_TRUSTED_RUNNER`.
-    runs-on: macos-26
+    # for `libsystem_secinit`/`secinitd` (without one they trap with SIGTRAP / 133). The self-hosted runner's VM has to log in
+    # graphically by itself. It has a switch of its own, `vars.MACOS_SHELL_TRUSTED_RUNNER`, unset by default: GitHub's `macos-26`.
+    # Set it (to the same value as `vars.MACOS_TRUSTED_RUNNER`) while GitHub is short of machines, delete it when the own runner is
+    # the longer queue. A job that is queued already keeps the machine it asked for: cancel its run and re-run it to move it.
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_SHELL_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_SHELL_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

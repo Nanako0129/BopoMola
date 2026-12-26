@@ -42,6 +42,12 @@ const CANDIDATE_FORWARD_NOTE: &str = "按空白鍵或 ↓ 選字時，從游標�
 const CANDIDATE_FORWARD_DISABLED_LAYOUT: &str = "雙拼與漢語拼音不使用此設定";
 /// Subtitle when `CandidateForward` is disabled because `KeyScheme == 1` (Microsoft Zhuyin).
 const CANDIDATE_FORWARD_DISABLED_MS: &str = "微軟注音按鍵習慣的 ↓ 已固定從游標右側選字";
+/// Labels for `SelectionKeys` 0..=1 (index is the stored value).
+const SELECTION_KEYS_LABELS: &[&str] = &["1 2 3 4 5 6 7 8 9", "A S D F G H J K L"];
+/// Note for `SelectionKeys` (docs/spec/keys-and-composition.md §4.1.6; docs/spec/linux.md §10.2).
+const SELECTION_KEYS_NOTE: &str = "候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。雙拼與漢語拼音不使用此設定。";
+/// Subtitle when `SelectionKeys` is disabled because `Layout >= 2` (Shuangpin / Hanyu Pinyin).
+const SELECTION_KEYS_DISABLED_LAYOUT: &str = "雙拼與漢語拼音不使用此設定";
 /// Fixed zh-TW status/error messages (R2: never include paths, file names, byte counts, or OS errno).
 const ERR_IMPORT_READ: &str = "無法讀取這個檔案。";
 const ERR_IMPORT_SIZE: &str = "檔案必須在 64 KB 以內，而且不能是空的。";
@@ -348,6 +354,21 @@ fn space_behavior_state(layout: u8) -> (bool, Option<&'static str>) {
 
 fn apply_space_behavior_state(row: &adw::ComboRow, layout: u8) {
     let (sensitive, subtitle) = space_behavior_state(layout);
+    row.set_sensitive(sensitive);
+    row.set_subtitle(&esc(subtitle.unwrap_or("")));
+}
+
+/// Sensitivity and disabled-reason subtitle for `SelectionKeys` (docs/spec/linux.md §10.2). Every key scheme uses it.
+fn selection_keys_state(layout: u8) -> (bool, Option<&'static str>) {
+    if layout >= 2 {
+        (false, Some(SELECTION_KEYS_DISABLED_LAYOUT))
+    } else {
+        (true, None)
+    }
+}
+
+fn apply_selection_keys_state(row: &adw::ComboRow, layout: u8) {
+    let (sensitive, subtitle) = selection_keys_state(layout);
     row.set_sensitive(sensitive);
     row.set_subtitle(&esc(subtitle.unwrap_or("")));
 }
@@ -1101,6 +1122,24 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    let sel_keys_row = cx.combo(&g, "選字鍵", SELECTION_KEYS_LABELS, ws::VAL_SELECTION_KEYS, |s| s.selection_keys);
+    info(&sel_keys_row, SELECTION_KEYS_NOTE);
+    {
+        let r = sel_keys_row.clone();
+        cx.on_refresh(move |s| apply_selection_keys_state(&r, s.layout));
+    }
+    {
+        let me = cx.clone();
+        let sk_row = sel_keys_row.clone();
+        layout_row.connect_selected_notify(move |r| {
+            if me.syncing.get() {
+                return;
+            }
+            if let Some(ly) = selected_u8(r) {
+                apply_selection_keys_state(&sk_row, ly);
+            }
+        });
+    }
     let (_pred_row, pred_sw) = cx.switch_with_widget(&g, "即時預測", ws::VAL_PREDICTION, |s| s.prediction);
     let browser_first_row = cx.switch(
         &g,
@@ -1516,6 +1555,7 @@ mod tests {
             (ws::VAL_RERANK_LEVEL, 3),
             (ws::VAL_CANDIDATE_VERTICAL, 2),
             (ws::VAL_CANDIDATE_FORWARD, 2),
+            (ws::VAL_SELECTION_KEYS, SELECTION_KEYS_LABELS.len() as u32),
             (ws::VAL_BROWSER_FIRST_SYLLABLE, 2),
             (ws::VAL_ENGLISH_RAW_PREEDIT, 2),
             (ws::VAL_ENGLISH_LOWER_FIRST, 2),
@@ -1623,6 +1663,16 @@ mod tests {
                 };
                 assert_eq!(candidate_forward_state(ks, ly), expected, "ks={ks} ly={ly}");
             }
+        }
+    }
+
+    #[test]
+    fn selection_keys_sensitivity_matrix() {
+        assert!(!SELECTION_KEYS_NOTE.is_empty() && !SELECTION_KEYS_DISABLED_LAYOUT.is_empty());
+        assert_ne!(SELECTION_KEYS_NOTE, SELECTION_KEYS_DISABLED_LAYOUT);
+        for ly in 0u8..=u8::MAX {
+            let expected = if ly >= 2 { (false, Some(SELECTION_KEYS_DISABLED_LAYOUT)) } else { (true, None) };
+            assert_eq!(selection_keys_state(ly), expected, "ly={ly}");
         }
     }
 

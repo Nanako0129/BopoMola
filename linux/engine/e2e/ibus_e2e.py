@@ -15,7 +15,7 @@ Checks, in order:
   hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
   rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
   5th kill within 60 s ends the supervisor.
-  C2: the passive prediction row (first label the Tab glyph, other labels empty, cursor not visible) appears without a further key
+  C2: the passive prediction row (first label the Tab glyph, other labels blank, cursor not visible) appears without a further key
   and is not hidden while it is pending; Tab enters it (labels 1-9, cursor visible) and a pick commits; a background rerank updates
   the preedit without Enter; InputMode (中) and FullWidth (半) are registered together in one PropList under KeyScheme=2 (and
   re-registered without FullWidth under KeyScheme=1) and follow PropertyActivate / Shift+Space; a lone right Shift (ShiftToggle=1,
@@ -420,8 +420,9 @@ def ibus_version():
 
 
 def is_passive(ev):
-    """A lookup-table event that is the passive prediction row: the Tab glyph first, empty labels after, no visible cursor."""
-    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == "" for l in ev[3][1:]) and not ev[4]
+    """A lookup-table event that is the passive prediction row: the Tab glyph first, blank labels after, no visible cursor. Blank is one
+    space: GNOME Shell draws a label of its own for an empty one."""
+    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == " " for l in ev[3][1:]) and not ev[4]
 
 
 def c2_steps(c, version):
@@ -470,7 +471,7 @@ def c2_steps(c, version):
     first = c.events[n0] if len(c.events) > n0 else None
     check("no HideLookupTable while the prediction is pending", first is not None and first[0] == "table" and first[1], repr(c.events[n0:n0 + 2]))
     if row:
-        check("passive row: first label is the Tab glyph, the others empty, cursor not visible", is_passive(row), repr(row[3:]))
+        check("passive row: first label is the Tab glyph, the others blank, cursor not visible", is_passive(row), repr(row[3:]))
         check("passive row: one label per item", len(row[2]) >= 1 and len(row[3]) == len(row[2]), repr(row[2:4]))
     first_item = row[2][0] if row else ""
     c.press("Tab")
@@ -933,6 +934,80 @@ def space_and_ctrl_punct_steps(c):
     c.press("Escape")
     c.press("Escape")
     c.commits.clear()
+
+
+def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §4) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return c.visible_row()
+
+    write_settings("CandidateVertical=0\n" + settings)
+    t0 = time.time()
+    row = expand()
+    while time.time() - t0 < 6 and not (row and len(row[2]) > 9 and row[3][0] == digits[0]):
+        pump(0.25)
+        row = expand()
+    c.press("Down")
+    row = c.visible_row()
+    cands, labels = (row[2], row[3]) if row else ([], [])
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [" "] * 9 + list(digits) + [" "] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings(settings)
+    t0 = time.time()
+    while time.time() - t0 < 6 and c.orientation != 1:
+        pump(0.25)
+        expand()
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
+def selection_keys_steps(c):
+    """SelectionKeys hot-reload (docs/spec/keys-and-composition.md §4.1.6) under the Linux defaults: with 1 an open window is labelled
+    A S D F G H J K L and `s` picks its second candidate, as `2` does; with 0 the labels are digits and `s` types ㄋ."""
+
+    def probe(key):
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("su3")
+        c.press("Down")
+        row = c.visible_row()
+        before = c.preedit
+        c.press(key)
+        got = c.preedit
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        return (row[3] if row else None), before, got
+
+    def reload_until(value, first):
+        write_settings(f"SelectionKeys={value}\n")
+        t0 = time.time()
+        seen = probe("s")
+        while time.time() - t0 < 6 and not (seen[0] and seen[0][0] == first):
+            pump(0.25)
+            seen = probe("s")
+        return seen
+
+    labels, before, got = reload_until(1, "A")
+    _, _, by_digit = probe("2")
+    check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
+          labels == list("ASDFGHJKL")[:len(labels or [])] + [" "] * (len(labels or []) - 9), repr(labels))
+    check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
+    expanded_labels_steps(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
+    labels, before, got = reload_until(0, "1")
+    check("SelectionKeys=0 restored via hot-reload: labels 1-9 and s types ㄋ",
+          labels is not None and labels[:9] == list("123456789")[:len(labels)] and got == before + "ㄋ", repr((labels, before, got)))
 
 
 def simplified_output_steps(c):
@@ -2645,6 +2720,8 @@ def main():
     stale_click_steps(IBus.get_address())
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
+    expanded_labels_steps(c)
+    selection_keys_steps(c)
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)

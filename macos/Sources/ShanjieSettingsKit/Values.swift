@@ -24,6 +24,17 @@ public enum SpaceBehavior: String, Codable, CaseIterable, Sendable {
     public init(stored: String?) { self = stored.flatMap(SpaceBehavior.init(rawValue:)) ?? .original }
 }
 
+/// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6): the keys that pick cells 1-9 in the Zhuyin layouts. Stored by raw value.
+public enum SelectionKeys: String, Codable, CaseIterable, Sendable {
+    /// 1-9 (the default).
+    case digits
+    /// a s d f g h j k l, beside the digits.
+    case asdf
+
+    /// The stored preference: absent or unknown is `digits`.
+    public init(stored: String?) { self = stored.flatMap(SelectionKeys.init(rawValue:)) ?? .digits }
+}
+
 /// ` 鍵 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5): what the plain backtick does in the Zhuyin layouts. Stored by raw value.
 public enum BacktickKey: String, Codable, CaseIterable, Sendable {
     /// The mark `·` (the default).

@@ -278,9 +278,9 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
         self.assertEqual(um_uploads[0]["with"]["name"], "linux-unsigned-sums")
         self.assertEqual(um_uploads[0]["with"]["retention-days"], 7)
 
-        # PR-only smoke job MUST be strictly locked to pull_request and upload ZERO artifacts
+        # The smoke job MUST be locked to pull requests and the daily run (release.yml calls for tags and by hand) and upload ZERO artifacts
         smoke = self.linux_pkgs["jobs"]["repo-smoke"]
-        self.assertEqual(smoke.get("if"), "github.event_name == 'pull_request'")
+        self.assertEqual(smoke.get("if"), "github.event_name == 'pull_request' || github.event_name == 'schedule'")
         self.assertEqual(normalize_needs(smoke), ["unsigned-manifest"])
         self.assertNotIn("environment", smoke)
         self.assertNotIn("secrets.", json.dumps(smoke))

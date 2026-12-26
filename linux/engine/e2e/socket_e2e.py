@@ -42,7 +42,7 @@ T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_CONFIG, T_DIAG, T_CLEARED = 0
 # Standard layout keycaps of the zhuyin symbols; first tone is the space key (kind 2).
 ZHUYIN = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
                   "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-6347"))
-KIND_CHAR, KIND_SPACE, KIND_ENTER, KIND_ESC, KIND_LEFT, KIND_DOWN = 1, 2, 3, 6, 7, 10
+KIND_CHAR, KIND_SPACE, KIND_ENTER, KIND_ESC, KIND_LEFT, KIND_RIGHT, KIND_DOWN, KIND_TAB = 1, 2, 3, 6, 7, 8, 10, 13
 MOD_SHIFT, MOD_CONTROL, MOD_CAPS = 1, 2, 16
 
 failures = 0
@@ -118,7 +118,7 @@ def parse_out(b):
     """(handled, commit, preedit, selected, candidates) of an Out body."""
     handled = b[11]
     (selected,) = struct.unpack_from("<i", b, 19)
-    i = 8 + 7 + 4 * 4 + 2 + 6 * 4
+    i = 8 + 7 + 4 * 4 + 2 + 6 * 4 + 1  # the last byte is candidate_keys
     commit, i = utext(b, i)
     preedit, i = utext(b, i)
     (n,) = struct.unpack_from("<I", b, i)
@@ -246,13 +246,16 @@ class Typist:
     def __init__(self, s, ctx=1, seq=10):
         self.s, self.ctx, self.seq = s, ctx, seq
         self.last_cursor = None
+        self.last_keys = None
 
     def _out(self, ty, body):
         if ty != T_OUT:
-            self.last_cursor = None
+            self.last_cursor = self.last_keys = None
             return None
         # `Out.cursor_utf16` is u32 at byte offset 15 (PROTO 18: after `Out.full_width` at offset 14).
         (self.last_cursor,) = struct.unpack_from("<I", body, 15)
+        # `Out.candidate_keys` is the byte before the commit's length.
+        self.last_keys = body[57]
         return parse_out(body)
 
     def send(self, data):
@@ -572,6 +575,8 @@ def main():
         full_width_isolation(e)
         parity_w2_checks()
         candidate_forward_checks()
+        expanded_labels_checks()
+        selection_keys_checks()
         shift_enter_commit_only_checks()
         diag_checks()
         bell_checks()
@@ -901,6 +906,93 @@ def parity_w2_checks():
         t.s.close()
     finally:
         pk.stop()
+
+
+def label_cell(o, slot):
+    """The cell of the answer `o` where the front ends draw label number `slot` (0 is the first; docs/spec/linux.md §4, §7.7)."""
+    return o[3] // 9 * 9 + slot
+
+
+def expanded_labels_checks():
+    """An expanded list in a real engine, the grid and the three columns: on the second row, `2` sends the candidate its label stands on, and
+    so does `s` with SelectionKeys=1."""
+    for scheme, vertical, expand, onward in ((2, 0, KIND_DOWN, KIND_DOWN), (1, 1, KIND_TAB, KIND_RIGHT)):
+        name = f"KeyScheme={scheme} CandidateVertical={vertical}, expanded"
+        data = os.path.join(TMP, f"data-el{vertical}")
+        os.makedirs(data)
+        el = Engine(f"el{vertical}", data, settings=f"KeyScheme={scheme}\nCandidateVertical={vertical}\nSelectionKeys=1\n")
+        try:
+            s = el.wait_ready()
+            if not s:
+                check(f"{name}: the engine becomes ready within 90 s", False)
+                continue
+            t = Typist(s)
+            for pick in "2s":
+                t.type(keys_of("ㄧˋ"), learn=False)
+                t.key(KIND_DOWN, 0, learn=False)
+                o = t.key(expand, 0, learn=False)
+                for _ in range(12):
+                    if o is None or o[3] >= 9:
+                        break
+                    o = t.key(onward, 0, learn=False)
+                ok = o is not None and 9 <= o[3] < 18 < len(o[4]) and t.last_keys == 1
+                check(f"{name}: the selection is on the second row", ok, repr(o))
+                if not ok:
+                    break
+                want = o[4][label_cell(o, 1)]
+                t.key(KIND_CHAR, ord(pick), learn=False)
+                sent = t.key(KIND_ENTER, 0, learn=False)
+                check(f"{name}: {pick} sends the candidate it labels", sent is not None and sent[1] == want != "", repr((want, sent, o)))
+            t.s.close()
+        finally:
+            el.stop()
+
+
+def selection_keys_checks():
+    """SelectionKeys (docs/spec/keys-and-composition.md §4.1.6) in a real engine, hot-reloaded: with 1 the answer of an open window says
+    the letters pick (`candidate_keys`) and `s` does what `2` does; with 0 it says the digits, and `s` types ㄋ."""
+    d_sk = os.path.join(TMP, "data-sk")
+    os.makedirs(d_sk)
+    sk = Engine("sk", d_sk, settings="")
+    try:
+        s = sk.wait_ready()
+        if not s:
+            check("sk engine becomes ready within 90 s", False)
+            return
+        t = Typist(s)
+        conf_path = os.path.join(sk.config, "bopomola", "settings.conf")
+
+        def probe(ch):
+            """(labels without a window, the window, its labels, the answer to `ch` in it, its labels) over ㄋㄧˇ."""
+            t.type(keys_of("ㄋㄧˇ"), learn=False)
+            closed = t.last_keys
+            win = t.key(KIND_DOWN, 0, learn=False)
+            open_keys = t.last_keys
+            o = t.key(KIND_CHAR, ord(ch), learn=False)
+            after = t.last_keys
+            for _ in range(4):
+                t.key(KIND_ESC, 0, learn=False)
+            return closed, win, open_keys, o, after
+
+        for value in (0, 1, 0):
+            if value or "SelectionKeys" in open(conf_path, encoding="utf-8").read():
+                gen = t.get_config()[0]
+                write_atomic(conf_path, f"SelectionKeys={value}\n")
+                ok, cfg = wait_until(lambda: (lambda c: (c is not None and c[0] > gen, c))(t.get_config()), limit=15.0)
+                check(f"SelectionKeys={value} hot-reloads", ok, repr(cfg))
+            closed, win, open_keys, o, after = probe("s")
+            opened = win is not None and win[3] == 0 and len(win[4]) >= 2
+            check(f"SelectionKeys={value}: an open window says which keys pick, a closed one says 0", opened and (closed, open_keys, after) == (0, value, 0),
+                  repr((win, closed, open_keys, after)))
+            by_digit = probe("2")[3]
+            if value:
+                check("SelectionKeys=1: s picks the second candidate, as 2 does", opened and o == by_digit and o[2] != win[2], repr((win, o, by_digit)))
+            else:
+                check("SelectionKeys=0: s types ㄋ behind the composition", opened and o is not None and o[2] == win[2] + "ㄋ" and by_digit[2] != win[2],
+                      repr((win, o, by_digit)))
+        t.s.close()
+    finally:
+        sk.stop()
 
 
 def candidate_forward_checks():

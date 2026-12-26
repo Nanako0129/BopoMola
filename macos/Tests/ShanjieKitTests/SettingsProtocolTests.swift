@@ -21,6 +21,7 @@ final class SettingsProtocolTests: XCTestCase {
         c += ShuangpinScheme.allCases.map { .set(.shuangpinScheme($0)) }
         c += BacktickKey.allCases.map { .set(.backtickKey($0)) }
         c += SpaceBehavior.allCases.map { .set(.spaceBehavior($0)) }
+        c += SelectionKeys.allCases.map { .set(.selectionKeys($0)) }
         c += ProfileMode.allCases.map { .set(.profileMode($0)) }
         c += SettingChange.fuzzyBits.flatMap { b in [SettingsCommand.set(.fuzzy(bit: b, on: true)), .set(.fuzzy(bit: b, on: false))] }
         c += SettingChange.halfPunctBits.map { .set(.halfPunctBit(bit: $0, on: $0 % 2 == 0)) }
@@ -46,6 +47,8 @@ final class SettingsProtocolTests: XCTestCase {
         s.shuangpinError = .invalid
         s.shuangpinCustomName = "xiaohe.ini"
         s.location = .system
+        s.selectionKeys = .asdf
+        s.selectionKeysEnabled = false
         var st = SettingsStatus()
         st.pausedSecure = true
         var u = UpdatesState()
@@ -79,6 +82,8 @@ final class SettingsProtocolTests: XCTestCase {
         refuse(#"{"t":"set","k":"layout"}"#)                           // missing value
         refuse(#"{"t":"set","k":"layout","v":"flypy","x":1}"#)         // extra key
         refuse(#"{"t":"set","k":"nosuch","v":true}"#)                  // unknown setting
+        refuse(#"{"t":"set","k":"selectionKeys","v":"qwer"}"#)
+        refuse(#"{"t":"set","k":"selectionKeys","v":1}"#)              // the core's number is not the stored value
         refuse(#"{"t":"set","k":"prediction","v":1}"#)                 // a number is not a Bool
         refuse(#"{"t":"set","k":"prediction","v":"true"}"#)
         refuse(#"{"t":"set","k":"fuzzy","bit":6,"v":true}"#)           // out of 0..<6
@@ -125,7 +130,7 @@ final class SettingsProtocolTests: XCTestCase {
         m.setShiftEnterCommitOnly(true); m.setShiftToggle(true); m.setShiftSide(.left); m.setPunctLayout(.mcbopomofo)
         m.setHalfPunct(true); m.setHalfPunct(bit: 3, true); m.resetHalfPunctMask(); m.setCtrlPunct(true); m.setBacktickKey(.leader); m.setSpaceBehavior(.commit)
         m.selectShuangpinScheme(.gb); m.importShuangpin(); m.cancelShuangpinImport(); m.resetShuangpinScheme(); m.setBackupExcluded(true)
-        m.setGlassTint(0.3); m.setCandidateVertical(true); m.setCandidateForward(true); m.setProfileMode(.chat)
+        m.setGlassTint(0.3); m.setCandidateVertical(true); m.setCandidateForward(true); m.setSelectionKeys(.asdf); m.setProfileMode(.chat)
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
         m.apply(.diagPreview(id: 9, text: "x")); m.copyDiagPreview(); m.openDiagPreview(); m.apply(.diagPreview(id: 10, text: "y"))
         m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()
@@ -141,6 +146,7 @@ final class SettingsProtocolTests: XCTestCase {
                 case .shuangpinScheme: return "set.shuangpinScheme"
                 case .backtickKey: return "set.backtickKey"
                 case .spaceBehavior: return "set.spaceBehavior"
+                case .selectionKeys: return "set.selectionKeys"
                 case .profileMode: return "set.profileMode"
                 case .fuzzy: return "set.fuzzy"
                 case .halfPunctBit: return "set.halfPunctBit"

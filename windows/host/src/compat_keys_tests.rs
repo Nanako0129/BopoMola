@@ -298,14 +298,15 @@ fn the_matrix_would_catch_a_missing_prediction_row() {
     }
 }
 
-/// docs/spec/keys-and-composition.md §4.1.5: the key-habit details a released DLL does not know, set by the newer settings program while its app stays open.
+/// docs/spec/keys-and-composition.md §4.1.5, §4.1.6: the key-habit details and the selection keys a released DLL does not know, set by the newer settings program while its app stays open.
 /// Behind every one of them each key does what it did in the release: none is taken by the DLL and then passed on by the core.
-/// What full-width Shift symbols type for it is in `the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner`: the matrix has no texts.
+/// What full-width Shift symbols type for it is in `the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner`, and what the selection letters do in a window
+/// in `the_selection_letters_pick_nothing_for_an_old_owner`: the matrix has no texts.
 #[test]
 fn the_newer_settings_take_no_key_from_an_old_dll() {
     // A layout where a mark joins the composition and one where it is sent at once, as in `sampled`.
     let one = |c: &Case| c.scheme == 1 && matches!(c.layout, 0 | 2) && c.punct_layout == 0 && c.half_punct == 0 && c.english && !c.abbreviation && !c.ctrl_punct;
-    let newer = |c: Case| Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..settings(c) };
+    let newer = |c: Case| Settings { ctrl_punct_mode: Some(2), shift_punct: 1, selection_keys: 1, ..settings(c) };
     let core = |c: Case, proto: u16| old_owned(&newer(c), ver_of(proto));
     let host = Host {
         core: &core,

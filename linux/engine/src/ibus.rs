@@ -942,13 +942,9 @@ impl Engine {
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
         self.window_vertical = o.candidate_vertical != 0;
         if !o.candidates.is_empty() {
-            // A candidate window or the entered prediction row has a cursor; the passive prediction row (`candidate_selected < 0`) has none.
-            let cands: Vec<String> = o.candidates.iter().map(|c| t::utf16(c)).collect();
-            let cursor = if self.window_open { u32::try_from(o.candidate_selected).ok() } else { None };
-            let table = t::lookup_table(&cands, cursor, self.window_vertical);
-            let _ = Engine::update_lookup_table(em, table, true).await;
+            let _ = Engine::update_lookup_table(em, t::table_of(o), true).await;
             self.table_shown = true;
-            self.passive_shown = cursor.is_none();
+            self.passive_shown = !self.window_open;
             self.hold_until = None;
         } else if o.pred_pending && self.passive_shown {
             // The row is being replaced: keep what is shown, but only for `INERTIA`.

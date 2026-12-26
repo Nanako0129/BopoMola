@@ -289,6 +289,7 @@ public final class SettingsPipe {
         case .shuangpinScheme: return "shuangpinScheme"
         case .backtickKey: return "backtickKey"
         case .spaceBehavior: return "spaceBehavior"
+        case .selectionKeys: return "selectionKeys"
         case .profileMode: return "profileMode"
         case .fuzzy(let bit, _): return "fuzzy.\(bit)"
         case .halfPunctBit(let bit, _): return "half.\(bit)"

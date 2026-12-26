@@ -541,10 +541,12 @@ private:
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             list->setPageSize(static_cast<int>(n));
             list->setLayoutHint(bopomola_out_vertical(out) ? fcitx::CandidateLayoutHint::Vertical : fcitx::CandidateLayoutHint::Horizontal);
-            // An open window: 1-9; the passive prediction row: ⇥ on its first item (Tab enters it), nothing on the rest.
             std::vector<std::string> labels(n);
             for (size_t i = 0; i < n; ++i) {
-                labels[i] = selected >= 0 ? (i < 9 ? std::to_string(i + 1) : std::string()) : (i == 0 ? std::string("⇥") : std::string());
+                const uint8_t *p = nullptr;
+                size_t len = 0;
+                bopomola_out_candidate_label(out, i, &p, &len);
+                labels[i] = std::string(reinterpret_cast<const char *>(p), len);
             }
             list->setLabels(labels);
             for (size_t i = 0; i < n; ++i) {

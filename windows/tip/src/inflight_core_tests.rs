@@ -85,6 +85,7 @@ impl Host {
             commit: w(&(held + &o.commit)),
             preedit: w(&o.preedit),
             cursor_utf16: o.cursor_utf16,
+            candidate_keys: o.candidate_keys as u8,
             candidate_selected: o.selected.map_or(-1, |s| s as i32),
             candidate_first: o.first,
             candidate_total: o.total,
@@ -170,22 +171,27 @@ struct App {
     page_keys: bool,
     /// The window was open at some point of the key at hand.
     window_seen: bool,
+    /// And it was picked from with letters.
+    letters_seen: bool,
     /// Answers with the window open.
     windows: u32,
     /// Only letters go behind others.
     pinyin: bool,
+    /// Letters that waited because the window on the screen is picked from with them.
+    held: u32,
 }
 
 impl App {
-    fn new(layout: Layout, switches: Vec<u32>, pauses: Option<Rng>) -> Self {
+    fn new(layout: Layout, letters: bool, switches: Vec<u32>, pauses: Option<Rng>) -> Self {
         let mut engine = Engine::with_lexicon(lexicon(), layout);
         if let (Layout::Pinyin, Some((lm, capped))) = (layout, model()) {
             engine.set_lm(lm.clone(), capped.clone());
         }
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
+        engine.set_letter_select(letters).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin) }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), held: 0 }
     }
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
@@ -196,6 +202,7 @@ impl App {
     fn press(&mut self, vk: u32, mods: Mods, behind: &mut u32) -> bool {
         let t0 = self.host.now * 1000;
         self.window_seen = self.window;
+        self.letters_seen = self.window && self.link.letters_pick;
         match process_next_key_during_pending(self, vk, mods, false, t0) {
             NextKeyOutcome::Applied { applied, .. } => {
                 self.shown(&applied);
@@ -218,7 +225,9 @@ impl App {
                 }
                 // Typed again by the caller, so a key that should have gone behind the others must not hide here.
                 let letter = (0x41..=0x5A).contains(&vk);
-                assert!(self.link.inflight.is_full() || (!letter && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
+                let picks = self.letters_seen && !mods.shift && b"ASDFGHJKL".contains(&(vk as u8));
+                self.held += u32::from(picks);
+                assert!(self.link.inflight.is_full() || vk == 0x28 || ((!letter || picks) && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -258,6 +267,9 @@ impl PendingKeySessionPort<()> for App {
     fn live_sel_open(&self) -> bool {
         self.window
     }
+    fn live_letters_pick(&self) -> bool {
+        self.link.letters_pick
+    }
     fn reset_last_char_kind(&mut self) {}
     fn end_stale_comp(&mut self) {
         panic!("a composition was given up");
@@ -275,6 +287,7 @@ impl PendingKeySessionPort<()> for App {
         self.preedit = out.preedit.clone();
         if out.candidate_selected >= 0 {
             self.window_seen = true;
+            self.letters_seen |= out.candidate_keys == 1;
             self.windows += 1;
         }
         Ok(())
@@ -363,11 +376,13 @@ fn some_key(r: &mut Rng, composing: bool) -> (u32, Mods) {
     }
 }
 
-/// A run of `n` keys on `layout`; how many of them went behind others, and how many answers had the window open.
-fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32) {
+/// A run of `n` keys on `layout`, in every other one with `asdfghjkl` picking and more windows to pick from; how many of them went behind others, how many
+/// answers had the window open, and how many letters waited for it.
+fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32, u32) {
+    let letters = seed % 2 == 1;
     let mut r = Rng(seed);
     let switches: Vec<u32> = (0..2).map(|_| 1 + r.below(u64::from(n)) as u32).collect();
-    let mut plain = App::new(layout, switches.clone(), None);
+    let mut plain = App::new(layout, letters, switches.clone(), None);
     let mut typed = Vec::new();
     let mut syllable = "".bytes();
     for _ in 0..n {
@@ -376,6 +391,8 @@ fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32) {
         }
         let (vk, mods) = match syllable.next() {
             Some(c) => (u32::from(c.to_ascii_uppercase()), Mods::default()),
+            None if letters && !plain.preedit.is_empty() && r.below(6) == 0 => (0x28, Mods::default()),
+            None if letters && plain.window && r.below(2) == 0 => (u32::from(b"ASDFGHJKL"[r.below(9) as usize]), Mods::default()),
             None => some_key(&mut r, !plain.preedit.is_empty()),
         };
         typed.push((vk, mods));
@@ -383,7 +400,7 @@ fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32) {
         assert!(plain.link.inflight.is_empty());
         plain.host.now += 100;
     }
-    let mut paused = App::new(layout, switches, Some(Rng(!seed)));
+    let mut paused = App::new(layout, letters, switches, Some(Rng(!seed)));
     let mut behind = 0;
     for (vk, mods) in &typed {
         while !paused.press(*vk, *mods, &mut behind) {
@@ -397,40 +414,43 @@ fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32) {
     paused.settle();
     let text = |a: &App| (a.sent.iter().map(|t| String::from_utf16(t).unwrap()).collect::<Vec<_>>(), String::from_utf16(&a.preedit).unwrap());
     assert_eq!(text(&paused), text(&plain), "seed {seed}, keys {:x?}", typed.iter().map(|(vk, m)| (vk, m.shift)).collect::<Vec<_>>());
-    (behind, paused.windows)
+    (behind, paused.windows, paused.held)
 }
 
 /// `runs`: how many, unless `INFLIGHT_RUNS` says otherwise. `windows`: at least so many answers a run have the window open, where the layout shows one while composing.
-fn on(layout: Layout, first: u64, runs: u64, windows: u64) {
+/// `holds`: letters can pick on this layout.
+fn on(layout: Layout, first: u64, runs: u64, windows: u64, holds: bool) {
     let runs = std::env::var("INFLIGHT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(runs);
-    let (mut behind, mut open) = (0u64, 0u64);
+    let (mut behind, mut open, mut held) = (0u64, 0u64, 0u64);
     for seed in first..first + runs {
-        let (b, w) = same_text(layout, seed, 60);
+        let (b, w, h) = same_text(layout, seed, 60);
+        held += u64::from(h);
         behind += u64::from(b);
         open += u64::from(w);
     }
-    println!("{runs} runs: {behind} keys went behind others, {open} answers with the window open");
+    println!("{runs} runs: {behind} keys went behind others, {open} answers with the window open, {held} letters waited for it");
+    assert_eq!(held > 0, holds, "{held} letters waited for the window");
     assert!(behind > runs * 5 && open >= runs * windows, "{runs} runs: {behind} keys went behind others, {open} answers with the window open");
 }
 
 #[test]
 fn a_pause_changes_no_text_on_the_standard_layout() {
-    on(Layout::Standard, 1_000, 150, 0);
+    on(Layout::Standard, 1_000, 150, 0, true);
 }
 
 #[test]
 fn a_pause_changes_no_text_on_the_eten_layout() {
-    on(Layout::Eten, 2_000, 150, 0);
+    on(Layout::Eten, 2_000, 150, 0, true);
 }
 
 #[test]
 fn a_pause_changes_no_text_in_double_pinyin() {
-    on(Layout::Flypy, 3_000, 150, 20);
+    on(Layout::Flypy, 3_000, 150, 20, false);
 }
 
 #[test]
 fn a_pause_changes_no_text_in_hanyu_pinyin() {
     // With the model a run takes half a second.
     let (runs, windows) = if model().is_some() { (15, 20) } else { (150, 0) };
-    on(Layout::Pinyin, 4_000, runs, windows);
+    on(Layout::Pinyin, 4_000, runs, windows, false);
 }
