@@ -592,8 +592,9 @@ def c2_steps(c, version):
 
 def stale_click_steps(address):
     """A click on a passive prediction row that is only kept until its replacement comes picks nothing (docs/spec/prediction.md §12.6).
-    On an engine object of its own, called directly: a click has no path through IBus.InputContext. A key counts when a passive row was on
-    screen before it and nothing was shown or hidden from then until the click was answered."""
+    On an engine object of its own, called directly: a click has no path through IBus.InputContext. The click is sent right behind the key, without
+    waiting for the key's answer, so it is there before the new row however fast that comes. A key counts when a passive row was on screen
+    before it and nothing was shown or hidden from then until the click was answered."""
     flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
     conn = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
     name, iface = "org.freedesktop.IBus.Bopomola", "org.freedesktop.IBus.Engine"
@@ -621,21 +622,37 @@ def stale_click_steps(address):
     def click():
         call(path, iface, "CandidateClicked", GLib.Variant("(uuu)", (0, 1, 0)))
 
+    def press_and_click(key):
+        """What came until the key was answered, and from then until the click was. The answers go into the log like the signals, in the
+        order the engine sent them."""
+        code, sym = KEYS[key][:2]
+        n0 = len(log)
+
+        def send(mark, method, args, reply):
+            def answered(c, res):
+                c.call_finish(res)
+                log.append((mark, None))
+            conn.call(name, path, iface, method, GLib.Variant("(uuu)", args), reply, Gio.DBusCallFlags.NONE, 2000, None, answered)
+
+        send("key answered", "ProcessKeyEvent", (sym, code, 0), GLib.VariantType("(b)"))
+        send("click answered", "CandidateClicked", (0, 1, 0), None)
+        deadline = time.time() + 2
+        while not any(m == "click answered" for m, _p in log[n0:]) and time.time() < deadline:
+            pump(0.001)
+        seen = [m for m, _p in log[n0:]]
+        k, c = seen.index("key answered"), seen.index("click answered")
+        call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, RELEASE)), GLib.VariantType("(b)"))
+        return seen[:k], seen[k + 1:c]
+
     held, wrong, fresh = 0, [], False
     for _ in range(4):
         for key in list(HK4G4) * 2:
             before = passive_on_screen()
-            n0 = len(log)
-            press(key)
-            pump(0.001)
-            n1 = len(log)
-            click()
-            pump(0.001)
-            seen = [m for m, _p in log[n0:]]
-            if before and not any("LookupTable" in m for m in seen):
+            by_key, by_click = press_and_click(key)
+            if before and not any("LookupTable" in m for m in by_key + by_click):
                 held += 1
-                if any(m in ("CommitText", "UpdatePreeditText") for m, _p in log[n1:]):
-                    wrong.append((key, seen))
+                if any(m in ("CommitText", "UpdatePreeditText") for m in by_click):
+                    wrong.append((key, by_key, by_click))
             pump(0.3)
         # A row that is not being replaced still takes the click.
         if passive_on_screen():

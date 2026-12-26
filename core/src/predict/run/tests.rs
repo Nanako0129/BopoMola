@@ -38,7 +38,7 @@ fn same(t: &mut Tally, idx: &Index, scan: &Scan<'_>, lm: &Lm, cfg: Scoring, v: &
     t.items += old.len();
     if new != old {
         let at = old.iter().zip(&new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
-        panic!("{v:?} [{}] K {} most {:?}: {} items, {} from the scan; first difference at {at}: {:?}, the scan {:?}", units_str(q.units), q.limit, q.max_chars, new.len(), old.len(), new.get(at), old.get(at));
+        panic!("query {}: {} units, K {} most {:?}: {} items, {} from the scan; first difference at {at}", t.rows, q.units.len(), q.limit, q.max_chars, new.len(), old.len());
     }
 }
 
@@ -319,7 +319,7 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
                 for limit in [1, 2, 5, 27, 40] {
                     let (new, old) = (after.bare_row(&lm, &table, &sums, &words, cfg, v, limit).unwrap(), row_digits_bare_scan(&lm, &table, &words, cfg, v, limit));
                     let bits = |r: &[(String, f64, Vec<String>)]| r.iter().map(|x| (x.0.clone(), x.1.to_bits(), x.2.clone())).collect::<Vec<_>>();
-                    assert_eq!(bits(&new), bits(&old), "round {round}: the bare row after {v} and digits, K {limit}");
+                    assert_eq!(bits(&new), bits(&old), "round {round}: the bare row after digits, K {limit}");
                     found[0] += old.len();
                 }
                 for us in &units {
@@ -328,14 +328,14 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
                         let new = idx.row_digits_run(&lm, &table, &sums, &after, cfg, v, &q, &mut sc).expect("a run");
                         let old = scan.digits(&lm, &table, cfg, v, &q);
                         found[1] += old.len();
-                        assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(us));
+                        assert!(items(idx, new) == items(idx, old), "round {round}: digits and {} units, K {limit} most {max_chars:?}", us.len());
                         for e in ["ok", "none"] {
                             let f = english.get(e).unwrap();
                             let new = idx.row_english_run(&lm, f, &e_words, cfg, v, &q, &mut sc).expect("a run");
                             let old = scan.english(&lm, f, cfg, v, &q);
                             found[2] += old.len();
                             found[3] += old.iter().filter(|x| x.2 == 2).count();
-                            assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and {e} [{}] K {limit} most {max_chars:?}", units_str(us));
+                            assert!(items(idx, new) == items(idx, old), "round {round}: English and {} units, K {limit} most {max_chars:?}", us.len());
                         }
                         rows += 3;
                     }
@@ -461,7 +461,7 @@ fn same_cuts(idx: &Index, scan: &Scan<'_>, lm: &Lm, cfg: Scoring, v: &str, queri
         let old = items(idx, scan.general(lm, cfg, v, q));
         for (how, scratch) in [("planned", &mut planned), ("alone", &mut ScanScratch::default())] {
             let new = items(idx, row_general(idx, lm, cfg, v, q, scratch));
-            assert_eq!(new, old, "{how}: after {v} [{}] mode {} K {} most {:?}", units_str(q.units), q.mode as u8, q.limit, q.max_chars);
+            assert!(new == old, "{how}: {} units, mode {} K {} most {:?}", q.units.len(), q.mode as u8, q.limit, q.max_chars);
         }
         *found += old.len();
     }
@@ -526,8 +526,8 @@ fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
             let (words, f) = (idx.digit_words_shared(&english.all_words()), english.get("ok").unwrap());
             for q in queries.iter().filter(|_| rng.below(8) == 0) {
                 let sc = &mut ScanScratch::default();
-                assert_eq!(items(idx, row_digits(idx, lm, &table, None, cfg, v, q, sc)), items(idx, scan.digits(lm, &table, cfg, v, q)), "after {v} and digits [{}]", units_str(q.units));
-                assert_eq!(items(idx, row_english(idx, lm, f, &words, cfg, v, q, sc)), items(idx, scan.english(lm, f, cfg, v, q)), "after {v} and ok [{}]", units_str(q.units));
+                assert!(items(idx, row_digits(idx, lm, &table, None, cfg, v, q, sc)) == items(idx, scan.digits(lm, &table, cfg, v, q)), "digits and {} units", q.units.len());
+                assert!(items(idx, row_english(idx, lm, f, &words, cfg, v, q, sc)) == items(idx, scan.english(lm, f, cfg, v, q)), "English and {} units", q.units.len());
             }
         }
     }
@@ -616,7 +616,7 @@ fn the_abbreviations_are_the_definitions_on_the_shipped_data() {
             let before = count();
             ScanScratch::default().plan(idx, queries.iter().map(|q| (q.units, q.mode)));
             let n = count() - before;
-            assert!(n <= looked(&cuts), "{symbols:?}: {n} places");
+            assert!(n <= looked(&cuts), "{} symbols: {n} places", symbols.len());
             most = most.max(n);
             let cfg = lm.scoring([Profile::Chat, Profile::Formal][rng.below(2)]);
             same_cuts(idx, &scan, &lm, cfg, &ctxs[rng.below(ctxs.len())], &queries, &mut found);
@@ -807,7 +807,7 @@ fn rows_after_digits_on_the_shipped_data(part: usize) {
                             let old = row_digits_bare_scan(lm, table, words, cfg, v, 40);
                             for limit in [9, 27, 40] {
                                 let new = after.bare_row(lm, table, sums, words, cfg, v, limit).unwrap();
-                                assert!(new.iter().map(|x| (&x.0, x.1.to_bits(), &x.2)).eq(old.iter().take(limit).map(|x| (&x.0, x.1.to_bits(), &x.2))), "mask {mask}: the bare row after {v} and digits, K {limit}");
+                                assert!(new.iter().map(|x| (&x.0, x.1.to_bits(), &x.2)).eq(old.iter().take(limit).map(|x| (&x.0, x.1.to_bits(), &x.2))), "mask {mask}: the bare row after digits, K {limit}");
                             }
                             // Every prefix after the sentence start, a few after the others.
                             let some: Vec<&Unit> = if *v == "<s>" { open.iter().collect() } else { (0..3).map(|_| &open[rng.below(open.len())]).collect() };
@@ -816,7 +816,7 @@ fn rows_after_digits_on_the_shipped_data(part: usize) {
                                     let q = Query { units: std::slice::from_ref(u), mode: Mode::P, limit, max_chars };
                                     let new = idx.row_digits_run(lm, table, sums, after, cfg, v, &q, &mut sc).expect("a run");
                                     let old = scan.digits(lm, table, cfg, v, &q);
-                                    assert_eq!(items(idx, new), items(idx, old), "mask {mask}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(q.units));
+                                    assert!(items(idx, new) == items(idx, old), "mask {mask}: digits and {} units, K {limit} most {max_chars:?}", q.units.len());
                                     tested.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
                             }

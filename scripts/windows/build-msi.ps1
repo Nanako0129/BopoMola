@@ -17,8 +17,8 @@ in this script.
       shanjie-settings.exe, shanjie-maintain.exe, installer-ca.dll.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
-      <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon and data\lm\bigram.sjlm (checked against
-      data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) and, from that model, <dir>\bin\bigram.sjli
+      <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon, data\lm\bigram.sjlm, kn.sjkn and classes.sjc (each checked against
+      its data\*.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) and, from that model, <dir>\bin\bigram.sjli
       (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
 
   build-msi.ps1 arm64x-tip -Out <file.dll> -Arm64Lib <lib> -Arm64EcLib <lib> -Res <res> -Arm64Def <def> -EcDef <def>

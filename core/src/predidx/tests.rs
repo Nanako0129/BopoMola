@@ -786,7 +786,7 @@ fn a_read_that_fails_in_a_query_leaves_nothing_behind() {
         format!("{:?}", predict_capped_with_scratch(idx, &lm, lm.scoring(Profile::Chat), v, units, *mode, 9, None, &mut scratch))
     };
     let want: Vec<String> = queries.iter().map(&mut row).collect();
-    assert!(want.iter().all(|r| r.len() > 100), "premise: every query has a row: {want:?}");
+    assert!(want.iter().all(|r| r.len() > 100), "premise: every query has a row");
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     let (mut failed, mut through) = ([0; NSEG], 0);
     for (i, (at, _)) in container(&image).unwrap().into_iter().enumerate() {
@@ -851,7 +851,7 @@ fn buffers_that_held_another_file_are_not_read() {
                     let idx = capped.predict_index(&t.lm);
                     let row = |s: &mut ScanScratch| format!("{:?}", predict_capped_with_scratch(idx, &t.lm, t.lm.scoring(profile), v, &units, Mode::P, limit, most, s));
                     let want = row(&mut ScanScratch::default());
-                    assert_eq!(row(&mut kept), want, "lexicon {k}: [{keys}] after {v}, K {limit} most {most:?}");
+                    assert!(row(&mut kept) == want, "lexicon {k}: {} keys, K {limit} most {most:?}", keys.len());
                     rows.insert(want);
                 }
             }

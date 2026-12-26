@@ -8066,7 +8066,7 @@ impl Engine {
     }
 
     /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
-    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision and the path before the key. The next key resets
     /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
     ///
     /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
