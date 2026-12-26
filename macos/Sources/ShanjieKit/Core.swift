@@ -25,6 +25,28 @@ struct CoreOutput {
     var englishRunLength: Int = 0
     /// docs/spec/keys-and-composition.md §4.1.6: the labels of the numbered cells: 0 the digits 1-9, 1 the letters a s d f g h j k l.
     var candidateKeys: Int = 0
+    /// docs/spec/keys-and-composition.md §4.1.7: the marked part of `preedit`, UTF-16 start and length; both 0 while none is.
+    var markStart: Int = 0
+    var markLength: Int = 0
+    /// What Return did with the marked word, in the output of that key alone.
+    var markedWord: MarkedWord?
+}
+
+/// docs/spec/keys-and-composition.md §4.1.7: `SHANJIE_WORD_*`, and what the shell says about each. Never the word itself (R2).
+enum MarkedWord: Int, CaseIterable {
+    case added = 1, already, invalid, notHere, failed, full, unavailable
+
+    var hint: String {
+        switch self {
+        case .added: "已加入自訂詞"
+        case .already: "已經是自訂詞"
+        case .invalid: "只能加入 2 到 8 個中文字"
+        case .notHere: "這裡不能加入自訂詞"
+        case .failed: "沒有存好，請再試一次"
+        case .full: "自訂詞已滿，請先移除幾個"
+        case .unavailable: "自訂詞現在無法使用"
+        }
+    }
 }
 
 /// The result of a core call: an output, or the non-zero C ABI return code (carries no input).
@@ -453,6 +475,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_selection_keys(handle, k.code, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.7: whether Shift with the arrows marks a part of the composition (the core's default is off).
+    /// Sent to every engine `Shell.build()` makes and on every change; the call takes a mark away.
+    func setUserWordMarking(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_user_word_marking(handle, on ? 1 : 0, &out), out)
+    }
+
     /// Reclaim cached working memory and rebuildable caches under memory pressure
     /// (`docs/spec/c-abi.md` §4.3, §5.4, `SEC-3A-07`). Non-destructive: never disturbs
     /// an active composition, left context, candidates, prediction row, learner, or pending jobs.
@@ -530,7 +559,11 @@ final class CoreEngine {
             vertical: Int(o.candidate_vertical),
             englishRunStart: Int(o.english_run_utf16_start),
             englishRunLength: Int(o.english_run_utf16_len),
-            candidateKeys: Int(o.candidate_keys)
+            candidateKeys: Int(o.candidate_keys),
+            // The active span is there without a mark too (it follows the cursor): only a marked one is kept.
+            markStart: o.user_word_marking == 0 ? 0 : Int(o.active_span_utf16_start),
+            markLength: o.user_word_marking == 0 ? 0 : Int(o.active_span_utf16_len),
+            markedWord: MarkedWord(rawValue: Int(o.user_word_result))
         ))
     }
 }

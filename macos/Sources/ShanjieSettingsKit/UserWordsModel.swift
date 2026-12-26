@@ -146,6 +146,10 @@ public final class UserWordsModel: ObservableObject {
     /// `row`: the `id` of one.
     public enum Focus: Hashable, Sendable { case row([UInt8]), search }
 
+    /// Whether words can be added by marking them (docs/spec/keys-and-composition.md §4.1.7), as the last snapshot has it.
+    public enum Marking: CaseIterable, Sendable { case on, off, notInThisLayout }
+
+    @Published public internal(set) var marking = Marking.off
     @Published public private(set) var isOpen = false
     /// The whole list; `nil` while the first one is on its way, and when none came.
     @Published public private(set) var list: UserWordsPage?
@@ -205,7 +209,7 @@ public final class UserWordsModel: ObservableObject {
     /// In place of rows, when there are none.
     public var placeholder: String? {
         guard let list, let display else { return unreachable || !isOpen ? nil : UserWordsText.loading }
-        if list.words.isEmpty { return display.notices.isEmpty ? UserWordsText.none : UserWordsText.empty }
+        if list.words.isEmpty { return display.notices.isEmpty ? UserWordsText.none(marking) : UserWordsText.empty }
         return rows.isEmpty ? UserWordsText.noMatch : nil
     }
 
@@ -217,7 +221,9 @@ public final class UserWordsModel: ObservableObject {
 
     // MARK: what the user does
 
+    /// Opens the list, or keeps it: 自訂詞… of the menu can come while 完成 waits for a removal.
     public func open() {
+        closesWhenDone = false
         guard !isOpen else { return }
         isOpen = true
         fetch()

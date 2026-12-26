@@ -4,6 +4,37 @@ import XCTest
 /// SETTINGS-PROC-1 §1.2: every command and event survives its own encoding; the input method's strict decoder refuses every
 /// malformed or out-of-range line (and never traps); the line splitter keeps its cap.
 final class SettingsProtocolTests: XCTestCase {
+    /// Every setting with every value it can have (of the tint three), one kind after the other.
+    static var allChanges: [SettingChange] {
+        var all: [SettingChange] = [], kind = values(after: nil)
+        while let last = kind.last {
+            all += kind
+            kind = values(after: last)
+        }
+        return all
+    }
+
+    /// The values of the kind that follows the kind of `c`. A new case does not compile until it has a place in the chain, and then every test that
+    /// goes through the settings has it.
+    private static func values(after c: SettingChange?) -> [SettingChange] {
+        switch c {
+        case nil: BoolSetting.allCases.flatMap { [.bool($0, true), .bool($0, false)] }
+        case .bool: InputMode.allCases.map { .layout($0) }
+        case .layout: RerankLevel.allCases.map { .rerankLevel($0) }
+        case .rerankLevel: ShiftSide.allCases.map { .shiftSide($0) }
+        case .shiftSide: PunctLayout.allCases.map { .punctLayout($0) }
+        case .punctLayout: ShuangpinScheme.allCases.map { .shuangpinScheme($0) }
+        case .shuangpinScheme: BacktickKey.allCases.map { .backtickKey($0) }
+        case .backtickKey: SpaceBehavior.allCases.map { .spaceBehavior($0) }
+        case .spaceBehavior: SelectionKeys.allCases.map { .selectionKeys($0) }
+        case .selectionKeys: ProfileMode.allCases.map { .profileMode($0) }
+        case .profileMode: SettingChange.fuzzyBits.flatMap { [.fuzzy(bit: $0, on: true), .fuzzy(bit: $0, on: false)] }
+        case .fuzzy: SettingChange.halfPunctBits.map { .halfPunctBit(bit: $0, on: $0 % 2 == 0) }
+        case .halfPunctBit: [0, 0.25, 1].map { .glassTint($0) }
+        case .glassTint: []
+        }
+    }
+
     /// One of every command, every setting key and every enum case.
     static var allCommands: [SettingsCommand] {
         var c: [SettingsCommand] = [
@@ -17,19 +48,7 @@ final class SettingsProtocolTests: XCTestCase {
             .discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines), .discardUnreadable(id: 5, version: UserWordsVersion(1 << 63), what: .oldFile),
             .clearUserWords(id: 6),
         ]
-        for k in BoolSetting.allCases { c += [.set(.bool(k, true)), .set(.bool(k, false))] }
-        c += InputMode.allCases.map { .set(.layout($0)) }
-        c += RerankLevel.allCases.map { .set(.rerankLevel($0)) }
-        c += ShiftSide.allCases.map { .set(.shiftSide($0)) }
-        c += PunctLayout.allCases.map { .set(.punctLayout($0)) }
-        c += ShuangpinScheme.allCases.map { .set(.shuangpinScheme($0)) }
-        c += BacktickKey.allCases.map { .set(.backtickKey($0)) }
-        c += SpaceBehavior.allCases.map { .set(.spaceBehavior($0)) }
-        c += SelectionKeys.allCases.map { .set(.selectionKeys($0)) }
-        c += ProfileMode.allCases.map { .set(.profileMode($0)) }
-        c += SettingChange.fuzzyBits.flatMap { b in [SettingsCommand.set(.fuzzy(bit: b, on: true)), .set(.fuzzy(bit: b, on: false))] }
-        c += SettingChange.halfPunctBits.map { .set(.halfPunctBit(bit: $0, on: $0 % 2 == 0)) }
-        c += [0, 0.25, 1].map { .set(.glassTint($0)) }
+        c += allChanges.map { .set($0) }
         return c
     }
 
@@ -53,6 +72,7 @@ final class SettingsProtocolTests: XCTestCase {
         s.location = .system
         s.selectionKeys = .asdf
         s.selectionKeysEnabled = false
+        s.userWordMarkingEnabled = false
         var st = SettingsStatus()
         st.pausedSecure = true
         st.userWords = Self.fullPage.info
@@ -62,7 +82,7 @@ final class SettingsProtocolTests: XCTestCase {
         u.available = "1.3.0"
         let events: [SettingsEvent] = [
             .hello(protocolVersion: 1, build: "x"), .snapshot(s), .status(st), .updates(u), .updates(nil),
-            .show(.candidates), .show(nil), .close, .diagPreview(id: 3, text: "一行\n兩行"),
+            .show(.candidates), .show(nil), .showUserWords, .close, .diagPreview(id: 3, text: "一行\n兩行"),
             .userWords(id: 1, offset: 0, page: UserWordsPage()), .userWords(id: 1 << 53, offset: .max, page: Self.fullPage),
         ] + UserWordsCode.allCases.map { .userWordsDone(id: 7, code: $0) } + SettingsPage.allCases.map { .show($0) }
         for e in events {
@@ -245,6 +265,7 @@ final class SettingsProtocolTests: XCTestCase {
         m.setHalfPunct(true); m.setHalfPunct(bit: 3, true); m.resetHalfPunctMask(); m.setCtrlPunct(true); m.setBacktickKey(.leader); m.setSpaceBehavior(.commit)
         m.selectShuangpinScheme(.gb); m.importShuangpin(); m.cancelShuangpinImport(); m.resetShuangpinScheme(); m.setBackupExcluded(true)
         m.setGlassTint(0.3); m.setCandidateVertical(true); m.setCandidateForward(true); m.setSelectionKeys(.asdf); m.setProfileMode(.chat)
+        m.setUserWordMarking(true)
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
         m.apply(.diagPreview(id: 9, text: "x")); m.copyDiagPreview(); m.openDiagPreview(); m.apply(.diagPreview(id: 10, text: "y"))
         m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()
