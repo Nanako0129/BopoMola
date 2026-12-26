@@ -2704,3 +2704,25 @@ fn a_key_that_cannot_be_written_behind_the_others_ends_the_composition() {
         assert_eq!(text(&type_key(&mut c, &mut x, H).1.unwrap()).1, "ㄘ", "typing goes on");
     }
 }
+
+/// A window can be open with nothing composed (the symbol menu). What was private before it stays private while it is.
+#[test]
+fn a_window_with_nothing_composed_keeps_the_private_mark() {
+    let (e, mut c) = Engine::start("private-window", ClientConfig::default());
+    let mut x = c.new_ctx();
+    e.pause(true);
+    let key = |c: &mut Client, x: &mut Ctx, caps: u64| c.key(x, H.0, H.1, 0, false, caps, b"kate");
+    key(&mut c, &mut x, 0);
+    key(&mut c, &mut x, addon::CAP_SENSITIVE);
+    let keys = e.wait_keys(2);
+    e.answer(0, keys[0].1, out_with("ㄗ"));
+    e.answer(0, keys[1].1, Out { candidate_selected: 0, candidate_total: 1, candidates: vec![w("，")], ..out_with("") });
+    while tick_until(&mut c, &mut x).0 & addon::POLL != 0 {}
+    key(&mut c, &mut x, 0);
+    let keys = e.wait_keys(3);
+    assert_eq!(keys.iter().map(|k| k.3).collect::<Vec<_>>(), [true, false, false]);
+    e.answer(0, keys[2].1, out_with(""));
+    tick_until(&mut c, &mut x);
+    key(&mut c, &mut x, 0);
+    assert!(e.wait_keys(4)[3].3, "closed, and nothing composed");
+}
