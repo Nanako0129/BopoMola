@@ -151,7 +151,8 @@ pub(crate) fn bump_conn_gen() -> u64 {
 /// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
 /// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
 /// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`),
-/// while intentionally preserving `out.full_width` (`SEC-05`).
+/// while intentionally preserving `out.full_width` (`SEC-05`) and, with an open window, `candidate_keys`:
+/// the core has the user's `SelectionKeys` for this connection, so the labels must say which keys pick.
 pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
     out.pred_pending = false;
     out.english_run_utf16_start = 0;
@@ -167,6 +168,7 @@ pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
         out.candidate_total = 0;
         out.candidate_vertical = 0;
         out.candidate_columns = 0;
+        out.candidate_keys = 0;
     } else {
         out.candidate_vertical = 1;
         out.candidate_columns = 0;
@@ -446,6 +448,8 @@ impl<T: Wipe> Drop for WipeOnDrop<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PipeKey {
     Letter,
+    /// One of `asdfghjkl`, which can pick from the candidate window (docs/spec/keys-and-composition.md §4.1.6).
+    PickLetter,
     /// A digit or a punctuation key of the main block.
     Symbol,
     Space,
@@ -464,6 +468,8 @@ pub(crate) struct PipeState {
     pub ascii_mode: bool,
     /// The candidate window on the screen is open.
     pub window: bool,
+    /// The candidate window on the screen is open and names letters, not digits (`ConnState::letters_pick`).
+    pub letters_pick: bool,
     /// A password field, or an app that is not learned from.
     pub private: bool,
 }
@@ -476,6 +482,8 @@ pub(crate) fn may_pipeline(k: PipeKey, s: PipeState) -> bool {
     }
     match k {
         PipeKey::Letter => true,
+        // With Shift it is typed.
+        PipeKey::PickLetter => s.shift || !s.letters_pick,
         PipeKey::Symbol | PipeKey::Backspace => !s.window,
         // Shift+Space may switch the width.
         PipeKey::Space => !s.window && !s.shift,
@@ -698,6 +706,9 @@ pub(crate) struct ConnState {
     unread: usize,
     /// The last answer had a composition (non-empty preedit); idle close also waits for `PendingKey` to finish.
     pub(crate) composing: bool,
+    /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1). It says nothing about whether that window is still on
+    /// the screen: a release closes it without an answer.
+    pub(crate) letters_pick: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
     pub(crate) config: ClientConfig,
     /// The polls, config refreshes, and focus-abandoned `PendingKey` answers of this connection whose answers are still to come; gone with the connection.
@@ -719,6 +730,7 @@ impl ConnState {
             seq: 0,
             unread: 0,
             composing: false,
+            letters_pick: false,
             config: ClientConfig::default(),
             late: Late::default(),
             version_mismatch: false,
@@ -995,6 +1007,7 @@ impl ConnState {
         }
         if update_composing {
             self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
+            self.letters_pick = o.candidate_selected >= 0 && o.candidate_keys == 1;
         }
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
@@ -1733,6 +1746,12 @@ pub(crate) fn front_key() -> Option<u32> {
 #[cfg(windows)]
 pub(crate) fn keys_in_flight() -> usize {
     LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.inflight.len())).unwrap_or(0)).unwrap_or(0)
+}
+
+/// `ConnState::letters_pick` of this thread's connection.
+#[cfg(windows)]
+pub(crate) fn letters_pick() -> bool {
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -2650,6 +2669,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -3261,6 +3281,7 @@ mod guard_tests {
             active_span_utf16_len: 1,
             unfinished_span_utf16_start: 1,
             unfinished_span_utf16_len: 1,
+            candidate_keys: 1,
             candidates: (0..27).map(|i| vec![0x4E00 + i as u16]).collect(),
         }
     }
@@ -3280,6 +3301,7 @@ mod guard_tests {
                 assert_eq!(out.candidate_columns, 0);
                 assert_eq!(out.candidates.len(), 9);
                 assert_eq!(out.candidate_selected, sel.min(8));
+                assert_eq!(out.candidate_keys, 1, "the letters pick in this window, so its labels say so");
                 assert!(!out.pred_pending);
                 assert_eq!(out.english_run_utf16_start, 0);
                 assert_eq!(out.english_run_utf16_len, 0);
@@ -3307,6 +3329,7 @@ mod guard_tests {
             assert_eq!(empty.candidate_total, 0);
             assert_eq!(empty.candidate_vertical, 0);
             assert_eq!(empty.candidate_columns, 0);
+            assert_eq!(empty.candidate_keys, 0);
             assert!(!empty.pred_pending);
             assert_eq!(empty.english_run_utf16_start, 0);
             assert_eq!(empty.english_run_utf16_len, 0);
@@ -3336,6 +3359,7 @@ mod guard_tests {
         assert_eq!(pred.candidate_total, 0);
         assert_eq!(pred.candidate_vertical, 0);
         assert_eq!(pred.candidate_columns, 0);
+        assert_eq!(pred.candidate_keys, 0);
         assert!(!pred.pred_pending);
         assert_eq!(pred.english_run_utf16_start, 0);
         assert_eq!(pred.english_run_utf16_len, 0);
@@ -3362,7 +3386,7 @@ mod guard_tests {
         neg.candidate_selected = -2;
         sanitize_mismatched_out(&mut neg);
         assert!(proto::out_ok(&neg));
-        assert!(neg.candidates.is_empty() && neg.candidate_selected == -1);
+        assert!(neg.candidates.is_empty() && neg.candidate_selected == -1 && neg.candidate_keys == 0);
 
         let mut short_total = sample_out();
         short_total.candidates = (0..5).map(|i| vec![0x4E00 + i as u16]).collect();
@@ -3388,7 +3412,7 @@ mod guard_tests {
         empty_preedit.cursor_utf16 = 0;
         sanitize_mismatched_out(&mut empty_preedit);
         assert!(proto::out_ok(&empty_preedit));
-        assert!(empty_preedit.candidates.is_empty() && empty_preedit.candidate_selected == -1);
+        assert!(empty_preedit.candidates.is_empty() && empty_preedit.candidate_selected == -1 && empty_preedit.candidate_keys == 0);
     }
 
     #[test]
@@ -3532,6 +3556,7 @@ mod pending_key_tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -3905,6 +3930,7 @@ mod pending_key_tests {
         s0_open.candidate_total = 9;
         s0_open.candidate_vertical = 1;
         s0_open.candidates = vec![vec![0x5E38, 0x7528, 0x7B26, 0x865F]];
+        s0_open.candidate_keys = 1;
         let s0_close = out_pre("", false);
 
         p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(s0_open)).unwrap()));
@@ -3913,11 +3939,13 @@ mod pending_key_tests {
         let r1 = p.send_key(&mut slot, 7, Key { kind: 1, ch: '`' as u32, modifiers: 0 }, false);
         assert!(matches!(r1, Reply::Out(ref o) if o.preedit.is_empty() && o.candidate_selected == 0), "S0 open passes wire out_ok");
         assert!(slot.as_ref().unwrap().composing, "S0 symbol menu keeps ConnState.composing = true");
+        assert!(slot.as_ref().unwrap().letters_pick, "its window names letters");
         assert!(!slot.as_ref().unwrap().may_idle_close());
 
         let r2 = p.send_key(&mut slot, 7, Key { kind: 6, ch: 0, modifiers: 0 }, true);
         assert!(matches!(r2, Reply::Out(ref o) if o.preedit.is_empty() && o.candidate_selected == -1), "S0 close passes wire out_ok");
         assert!(!slot.as_ref().unwrap().composing, "closing S0 symbol menu clears ConnState.composing");
+        assert!(!slot.as_ref().unwrap().letters_pick, "no window, no letters");
         assert!(slot.as_ref().unwrap().may_idle_close());
     }
 
@@ -4532,6 +4560,7 @@ mod pending_key_tests {
         let plain = PipeState::default();
         for (k, plain_ok, window_ok, shift_ok) in [
             (Letter, true, true, true),
+            (PickLetter, true, true, true),
             (Symbol, true, false, true),
             (Space, true, false, false),
             (Backspace, true, false, true),
@@ -4540,6 +4569,10 @@ mod pending_key_tests {
             assert_eq!(may_pipeline(k, plain), plain_ok, "{k:?}");
             assert_eq!(may_pipeline(k, PipeState { window: true, ..plain }), window_ok, "{k:?} with the window open");
             assert_eq!(may_pipeline(k, PipeState { shift: true, ..plain }), shift_ok, "{k:?} with Shift");
+            // A window that names letters holds the letters that pick from it, and them only.
+            let named = PipeState { window: true, letters_pick: true, ..plain };
+            assert_eq!(may_pipeline(k, named), window_ok && k != PickLetter, "{k:?} with letters named");
+            assert_eq!(may_pipeline(k, PipeState { shift: true, ..named }), may_pipeline(k, PipeState { shift: true, window: true, ..plain }), "{k:?} with letters named, and Shift");
             for never in [PipeState { chord: true, ..plain }, PipeState { ascii_mode: true, ..plain }, PipeState { private: true, ..plain }] {
                 assert!(!may_pipeline(k, never), "{k:?} {never:?}");
             }
@@ -4737,6 +4770,7 @@ mod pending_key_tests {
         let mut p = MockPipe::new(3_000);
         let mut core = ConnState::new();
         core.composing = true;
+        core.letters_pick = true;
         core.version_mismatch = true;
 
         // Reply with empty preedit + full_width = true (simulating non-owner or version-mismatched reply):
@@ -4749,6 +4783,7 @@ mod pending_key_tests {
         assert!(keep);
         assert!(o.full_width, "SEC-05: sanitize_mismatched_out preserves out.full_width");
         assert!(core.composing, "SEC-05: set_full_width_conn MUST NOT clear ConnState.composing");
+        assert!(core.letters_pick, "nor what the window of the last key's answer is picked from with");
         assert!(matches!(
             proto::decode_client(&p.written[0]),
             Some((1, ClientMsg::SetFullWidth { ctx: 42, on: true }))

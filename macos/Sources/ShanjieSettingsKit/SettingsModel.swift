@@ -154,6 +154,16 @@ public final class SettingsModel: ObservableObject {
     public var candidateForward: Bool { snapshot.bool(.candidateForward) }
     public static let candidateForwardTitle = "從游標右側選字"
     public static let candidateForwardNote = "按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選（同 Windows 版微軟注音按鍵習慣的 ↓）；游標在句尾時選最後一個字。例如「你｜好」會選「好」。"
+    public var selectionKeys: SelectionKeys { snapshot.selectionKeys }
+    public var selectionKeysEnabled: Bool { snapshot.selectionKeysEnabled }
+    public static let selectionKeysTitle = "選字鍵"
+    public static func selectionKeysLabel(_ k: SelectionKeys) -> String {
+        switch k {
+        case .digits: "1 2 3 4 5 6 7 8 9"
+        case .asdf: "A S D F G H J K L"
+        }
+    }
+    public static let selectionKeysNote = "候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。雙拼與漢語拼音不使用此設定。"
     public var profileMode: ProfileMode { snapshot.profileMode }
     /// The 個別設定的 App list, ordered by bundle ID (names and icons are looked up by the window).
     public var appProfiles: [AppProfileRow] { snapshot.appProfiles }
@@ -262,6 +272,7 @@ public final class SettingsModel: ObservableObject {
     public func setGlassTint(_ v: Double) { set(.glassTint(v.isFinite ? min(max(v, 0), 1) : 0)) }
     public func setCandidateVertical(_ on: Bool) { set(.bool(.candidateVertical, on)) }
     public func setCandidateForward(_ on: Bool) { set(.bool(.candidateForward, on)) }
+    public func setSelectionKeys(_ k: SelectionKeys) { set(.selectionKeys(k)) }
     public func setProfileMode(_ m: ProfileMode) { set(.profileMode(m)) }
     public func removeAppProfile(_ bundle: String) { backend.send(.removeAppProfile(bundle)) }
     /// The same confirmation window as the menu's (the input method shows it).

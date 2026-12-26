@@ -226,6 +226,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             // Over 64 bytes on the wire: a buffer that grows would have left a copy behind.
             candidates: (0..9).map(|_| mark()).collect(),
         }

@@ -354,13 +354,14 @@ class CiWorkflowTrustedRunnerTest(unittest.TestCase):
         head_repo: dict | None = None,
         include_pr_head_null: bool = False,
         trusted_runner: str | None = "bopomola-m6",
+        variable: str = "MACOS_TRUSTED_RUNNER",
     ) -> dict:
         event: dict = {}
         if head_repo is not None:
             event["pull_request"] = {"head": {"repo": head_repo}}
         elif include_pr_head_null:
             event["pull_request"] = {"head": {"repo": None}}
-        vars_ctx = {} if trusted_runner is None else {"MACOS_TRUSTED_RUNNER": trusted_runner}
+        vars_ctx = {} if trusted_runner is None else {variable: trusted_runner}
         return {
             "github": {
                 "event_name": event_name,
@@ -413,27 +414,45 @@ class CiWorkflowTrustedRunnerTest(unittest.TestCase):
         )
         self.assertEqual(got, "bopomola-m6-51699999999-1")
 
-    def test_untrusted_and_unset_cases_fall_back_to_macos26(self) -> None:
-        cases = [
-            ("PR fork=true", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True})),
-            ("PR foreign head repo", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "attacker/BopoMola", "fork": False})),
-            ("PR deleted fork head.repo null", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", include_pr_head_null=True)),
-            ("PR empty event object", self._ctx(event_name="pull_request", ref="refs/pull/565/merge")),
-            ("pull_request_target", self._ctx(event_name="pull_request_target", ref="refs/heads/main", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
-            ("PR fork base repository", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", repository="someone/BopoMola", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
-            ("PR empty MACOS_TRUSTED_RUNNER", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner="")),
-            ("PR absent MACOS_TRUSTED_RUNNER", self._ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner=None)),
-            ("non-main push", self._ctx(event_name="push", ref="refs/heads/feat/test")),
-            ("push on fork repository", self._ctx(event_name="push", ref="refs/heads/main", repository="someone/BopoMola")),
-            ("push empty MACOS_TRUSTED_RUNNER", self._ctx(event_name="push", ref="refs/heads/main", trusted_runner="")),
-            ("push absent MACOS_TRUSTED_RUNNER", self._ctx(event_name="push", ref="refs/heads/main", trusted_runner=None)),
-        ]
-        for label, ctx in cases:
-            with self.subTest(label):
-                self.assertEqual(eval_gha_expr(self.swift_runs_on, ctx), "macos-26")
+    def _fall_back_cases(self, variable: str) -> list:
+        def ctx(**kw) -> dict:
+            return self._ctx(variable=variable, **kw)
 
-    def test_shell_stays_on_macos26_in_slice1(self) -> None:
-        self.assertEqual(self.shell_runs_on, "macos-26")
+        return [
+            ("PR fork=true", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True})),
+            ("PR foreign head repo", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "attacker/BopoMola", "fork": False})),
+            ("PR deleted fork head.repo null", ctx(event_name="pull_request", ref="refs/pull/565/merge", include_pr_head_null=True)),
+            ("PR empty event object", ctx(event_name="pull_request", ref="refs/pull/565/merge")),
+            ("pull_request_target", ctx(event_name="pull_request_target", ref="refs/heads/main", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
+            ("PR fork base repository", ctx(event_name="pull_request", ref="refs/pull/565/merge", repository="someone/BopoMola", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False})),
+            ("PR empty variable", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner="")),
+            ("PR absent variable", ctx(event_name="pull_request", ref="refs/pull/565/merge", head_repo={"full_name": "Nanako0129/BopoMola", "fork": False}, trusted_runner=None)),
+            ("non-main push", ctx(event_name="push", ref="refs/heads/feat/test")),
+            ("push on fork repository", ctx(event_name="push", ref="refs/heads/main", repository="someone/BopoMola")),
+            ("push empty variable", ctx(event_name="push", ref="refs/heads/main", trusted_runner="")),
+            ("push absent variable", ctx(event_name="push", ref="refs/heads/main", trusted_runner=None)),
+            ("workflow_dispatch", ctx(event_name="workflow_dispatch", ref="refs/heads/main")),
+        ]
+
+    def test_untrusted_and_unset_cases_fall_back_to_macos26(self) -> None:
+        for job, variable, runs_on in (
+            ("swift", "MACOS_TRUSTED_RUNNER", self.swift_runs_on),
+            ("shell", "MACOS_SHELL_TRUSTED_RUNNER", self.shell_runs_on),
+        ):
+            for label, ctx in self._fall_back_cases(variable):
+                with self.subTest(f"{job}: {label}"):
+                    self.assertEqual(eval_gha_expr(runs_on, ctx), "macos-26")
+
+    def test_shell_and_swift_each_have_their_own_switch(self) -> None:
+        pr = {"event_name": "pull_request", "ref": "refs/pull/565/merge", "head_repo": {"full_name": "Nanako0129/BopoMola", "fork": False}}
+        for event in ({"event_name": "push"}, pr):
+            only_swift = self._ctx(**event)
+            only_shell = self._ctx(**event, variable="MACOS_SHELL_TRUSTED_RUNNER")
+            with self.subTest(event["event_name"]):
+                self.assertEqual(eval_gha_expr(self.shell_runs_on, only_swift), "macos-26")
+                self.assertEqual(eval_gha_expr(self.swift_runs_on, only_shell), "macos-26")
+                # one label for both: either of the run's two runners may take either job
+                self.assertEqual(eval_gha_expr(self.shell_runs_on, only_shell), "bopomola-m6-51699999999-1")
 
 
 class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
@@ -734,8 +753,9 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         for jid in {j["github_job_id"] for j in self.package_jobs}:
             if jid in ("engine", "install"):
                 want = about["matrix_runs_on_pattern"].replace("<kind>", jid)
-                # The label ends in a fixed x86_64: a third architecture would share it.
-                self.assertEqual(re.findall(r"^        arch: (.*)$", extract_job_block(self.text, jid), re.M), ["[x86_64, aarch64]"], jid)
+                # The label ends in a fixed x86_64: a third architecture would share it. PackageLegsTest looks at what `legs` holds.
+                self.assertEqual(re.findall(r"^      matrix:\n((?:        .*\n)+)", extract_job_block(self.text, jid), re.M),
+                                 ["        include: ${{ fromJSON(needs.matrix.outputs.legs) }}   # cell: an entry of distros.json; arch: x86_64 or aarch64\n"], jid)
             else:
                 want = about["single_leg_runs_on_pattern"].replace("<slug>", jid)
             self.assertEqual(extract_job_runs_on(self.text, jid), want, jid)
@@ -878,6 +898,148 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(eval_gha_expr(broken_expr, null_pr_ctx), "bopomola-gcp-dkr-51699999999-1-engine-ubuntu-24.04-x86_64")
         for jid in ("matrix", "data", "engine", "install"):
             self.assertEqual(eval_gha_expr(extract_job_runs_on(self.text, jid), null_pr_ctx), "ubuntu-24.04")
+
+
+class PackageLegsTest(unittest.TestCase):
+    """The job `matrix` of linux-packages.yml, run as it stands in a small repository: which distributions and architectures a run builds."""
+
+    SOME = ["debian-12", "fedora-45", "archlinux"]
+
+    def setUp(self) -> None:
+        self.repo = ChangedPathsTest("test_no_base_runs_everything")
+        self.repo.setUp()
+        self.addCleanup(self.repo.doCleanups)
+        self.text = LINUX_PACKAGES_YML.read_text(encoding="utf-8")
+        block = extract_job_block(self.text, "matrix")
+        self.assertIn("          fetch-depth: 2 ", block)
+        self.step = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        self.own_pr = re.search(r"^          OWN_PR: (.*)$", block, re.M)[1]
+        self.distros = json.loads(DISTROS_JSON.read_text(encoding="utf-8"))
+
+    def legs(self, sha: str, *, event: str = "pull_request", head_repo: str | None = "Nanako0129/BopoMola", head: str | None = None) -> tuple[bool, list[str]]:
+        pr = {"pull_request": {"head": {"repo": {"full_name": head_repo} if head_repo else None}}} if event == "pull_request" else {}
+        own = eval_gha_expr(self.own_pr, {"github": {"event_name": event, "repository": "Nanako0129/BopoMola", "event": pr}})
+        self.repo.git("checkout", "-q", "--detach", sha)
+        where = Path(self.repo.dir, "packaging/linux")
+        where.mkdir(parents=True, exist_ok=True)
+        shutil.copy(DISTROS_JSON, where)
+        out = Path(self.repo.dir, ".git/output")
+        out.write_text("")
+        place = {"PATH": os.environ["PATH"], "HOME": self.repo.dir, "GITHUB_OUTPUT": str(out), "OWN_PR": str(own).lower(),
+                 "PR_HEAD": (self.repo.head if head is None else head) if pr else ""}
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.step], cwd=self.repo.dir, env=place, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = dict(line.split("=", 1) for line in out.read_text().splitlines())
+        found = json.loads(got["legs"])
+        for leg in found:
+            self.assertIn(leg["cell"], self.distros)
+        names = [f"{leg['cell']['distro']} {leg['arch']}" for leg in found]
+        self.assertEqual(len(set(names)), len(names))
+        self.repo.git("reset", "-q", "--hard")
+        self.repo.git("clean", "-qfd")
+        return {"true": True, "false": False}[got["full"]], sorted(names)
+
+    def everything(self) -> tuple[bool, list[str]]:
+        return True, sorted(f"{d['distro']} {a}" for d in self.distros for a in ("x86_64", "aarch64"))
+
+    def fewer(self) -> tuple[bool, list[str]]:
+        return False, sorted([f"{d['distro']} x86_64" for d in self.distros] + [f"{n} aarch64" for n in self.SOME])
+
+    def test_a_pull_request_of_our_own_builds_one_aarch64_of_each_format(self) -> None:
+        self.assertEqual(sorted(d["fmt"] for d in self.distros if d["distro"] in self.SOME), sorted({d["fmt"] for d in self.distros}))
+        self.assertEqual(self.legs(self.repo.merge(self.repo.new_main)), self.fewer())
+
+    def test_what_changes_the_packaging_builds_everything(self) -> None:
+        for path in ("packaging/linux/repo-build.sh", "packaging/linux/說明 \"1\".md", ".github/workflows/linux-packages.yml"):   # git quotes the second
+            self.repo.git("checkout", "-q", "pr")
+            self.repo.head = self.repo.commit(path)
+            self.assertEqual(self.legs(self.repo.merge(self.repo.new_main)), self.everything(), path)
+            self.repo.git("checkout", "-q", "pr")
+            self.repo.git("reset", "-q", "--hard", "HEAD^")
+
+    def test_everything_else_builds_everything(self) -> None:
+        merge = self.repo.merge(self.repo.new_main)
+        for event in ("schedule", "push", "workflow_dispatch"):   # daily, tags, by hand, called by release.yml
+            self.assertEqual(self.legs(merge, event=event), self.everything())
+        self.assertEqual(self.legs(merge, head_repo="attacker/BopoMola"), self.everything())
+        self.assertEqual(self.legs(merge, head_repo=None), self.everything())
+        self.assertEqual(self.legs(merge, head="1" * 40), self.everything())   # not GitHub's merge of this pull request
+        self.assertEqual(self.legs(self.repo.head), self.everything())
+
+    def test_the_jobs_that_need_every_package(self) -> None:
+        self.assertIn("\n    if: needs.matrix.outputs.full == 'true'\n", extract_job_block(self.text, "unsigned-manifest"))
+        smoke = extract_job_block(self.text, "repo-smoke")
+        self.assertIn("\n    needs: [unsigned-manifest]\n", smoke)   # skipped with it
+        condition = "${{ " + re.search(r"^    if: (.*)$", smoke, re.M)[1] + " }}"
+        for event, ref, want in (("pull_request", "refs/pull/5/merge", True), ("schedule", "refs/heads/main", True), ("push", "refs/tags/v1.4.0", False),
+                                 ("workflow_dispatch", "refs/heads/main", False), ("workflow_dispatch", "refs/tags/v1.4.0", False)):
+            self.assertEqual(bool(eval_gha_expr(condition, {"github": {"event_name": event, "ref": ref}})), want, (event, ref))
+
+    def test_a_file_moved_out_of_the_packaging_builds_everything(self) -> None:
+        self.repo.git("checkout", "-q", "main")
+        self.repo.new_main = self.repo.commit("packaging/linux/old.sh")
+        self.repo.git("checkout", "-q", "-b", "move")
+        self.repo.git("mv", "packaging/linux/old.sh", "scripts/new.sh")
+        self.repo.git("commit", "-q", "-m", "x")
+        self.repo.head = self.repo.git("rev-parse", "HEAD")
+        self.assertEqual(self.legs(self.repo.merge(self.repo.new_main)), self.everything())
+
+    def test_the_wiring(self) -> None:
+        """What only GitHub evaluates. Without `full` a release would stop after its approval; without the trigger the daily run would never come."""
+        block = extract_job_block(self.text, "matrix")
+        self.assertIn("\n    outputs:\n      legs: ${{ steps.read.outputs.legs }}\n      full: ${{ steps.read.outputs.full }}\n", block)
+        self.assertIn("\n      - id: read\n", block)
+        self.assertIn("\n          PR_HEAD: ${{ github.event.pull_request.head.sha }}\n", block)
+        on = re.search(r"^on:\n((?:(?: .*|#.*)?\n)+)", self.text, re.M)[1]
+        self.assertEqual(sorted(re.findall(r"^  ([a-z_]+):", on, re.M)), ["pull_request", "push", "schedule", "workflow_call", "workflow_dispatch"])
+        self.assertEqual(re.search(r"^  push:\n((?:    .*\n)+)", on, re.M)[1], "    tags: ['v*']\n")
+        self.assertEqual(re.findall(r"^    - cron: '(.*)'$", on, re.M), ["23 19 * * *"])
+
+
+class ConcurrencyTest(unittest.TestCase):
+    """Which runs cancel one another (docs/spec/release-and-ci.md, section 1.1)."""
+
+    def group(self, path: Path, *, event: str, ref: str, number: int | None = None, run_id: str = "7") -> tuple[str, bool]:
+        block = re.search(r"^concurrency:\n  group: (.*)\n  cancel-in-progress: (.*)\n", path.read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(block)
+        github = {"event_name": event, "ref": ref, "run_id": run_id, "event": {"pull_request": {"number": number}} if number else {}}
+        prefix, expression = re.fullmatch(r"([a-z-]+)(\$\{\{.*\}\})", block[1]).groups()
+        cancel = block[2] == "true" if block[2] in ("true", "false") else bool(eval_gha_expr(block[2], {"github": github}))
+        return prefix + str(eval_gha_expr(expression, {"github": github})), cancel
+
+    def test_ci_yml(self) -> None:
+        self.assertEqual(self.group(CI_YML, event="push", ref="refs/heads/main", run_id="1"), ("ci-main", True))
+        self.assertEqual(self.group(CI_YML, event="push", ref="refs/heads/main", run_id="2"), ("ci-main", True))
+        self.assertEqual(self.group(CI_YML, event="pull_request", ref="refs/pull/5/merge", number=5), ("ci-5", True))
+        self.assertEqual(self.group(CI_YML, event="pull_request", ref="refs/pull/6/merge", number=6), ("ci-6", True))
+
+    def test_linux_packages(self) -> None:
+        def group(**kw):
+            return self.group(LINUX_PACKAGES_YML, **kw)
+        self.assertEqual(group(event="pull_request", ref="refs/pull/5/merge", number=5), ("linux-packages-5", True))
+        # the daily run, tags, manual runs and the calls of release.yml (which see release.yml's event): each on its own, never cancelled
+        for event, ref in (("schedule", "refs/heads/main"), ("push", "refs/tags/v1.4.0"), ("workflow_dispatch", "refs/heads/main"), ("workflow_dispatch", "refs/tags/v1.4.0")):
+            self.assertEqual(group(event=event, ref=ref), ("linux-packages-7", False))
+
+    def test_the_groups_of_the_workflows_are_apart(self) -> None:
+        # One group name in two workflows: they would cancel one another.
+        names = {}
+        for path in sorted(CI_YML.parent.glob("*.y*ml")):
+            for name in re.findall(r"^\s*group: ([^\s$]+)", path.read_text(encoding="utf-8"), re.M):
+                names.setdefault(name, set()).add(path.name)
+        self.assertIn("ci-", names)
+        self.assertEqual({n: f for n, f in names.items() if len(f) > 1}, {})
+        self.assertFalse([(a, b) for a in names for b in names if a != b and a.endswith("-") and b.startswith(a)])
+
+    def test_a_cancelled_run_before_it_switches_everything_on(self) -> None:
+        case = ChangedPathsTest("test_no_base_runs_everything")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.git("checkout", "-q", "--detach", case.new_main)
+        document = case.commit("docs/x.md")
+        self.assertEqual(case.flags("push", document, case.new_main, previous_run="success")["run"], "false")
+        for previous in ("cancelled", "none", "failure"):   # none: still running, so about to be cancelled by this very run
+            self.assertEqual(case.flags("push", document, case.new_main, previous_run=previous), case.ALL, previous)
 
 
 class ChangedPathsTest(unittest.TestCase):
