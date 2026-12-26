@@ -8329,7 +8329,7 @@ impl<'a> FlypyCompEnv<'a> {
         );
         // Then `own` has only the newest words of all the syllables the key can begin, and the one that sounds like an item can be missing.
         if own.len() >= crate::user_words::DECODE_PER_READING {
-            let mut last: Option<(Vec<String>, f64)> = None; // the items of one sound follow each other
+            let mut last: Option<(Arc<[String]>, f64)> = None; // the items of one sound follow each other
             for it in &mut items {
                 if !last.as_ref().is_some_and(|(r, _)| crate::user_words::same_sound(r, &it.r_span)) {
                     last = Some((it.r_span.clone(), self.base_of_a_pick(&it.r_span, it.best)));
