@@ -463,6 +463,7 @@ pub(crate) struct Tri {
 
 /// A stored context (u, v) with what the score needs from it: entry slice `[lo, hi)`, pre-prune total, and back-off weight.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct TriCtx {
     lo: usize,
     hi: usize,
