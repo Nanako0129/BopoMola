@@ -47,18 +47,20 @@ pub(super) fn alone() -> Alone {
     Alone(g)
 }
 
-/// `in_own_process` for the test it stands in: a name given by hand could be another test's, which would then pass for this one.
+/// `run_alone` for the test it stands in: a name given by hand could be another test's, which would then pass for this one.
 macro_rules! in_own_process {
     () => {{
         fn here() {}
         // core::engine::kept_clear_tests::<test>::here
-        in_own_process(std::any::type_name_of_val(&here).rsplit("::").nth(1).unwrap())
+        let path = std::any::type_name_of_val(&here).strip_suffix("::here").unwrap();
+        $crate::engine::kept_clear_tests::run_alone(path.split_once("::").unwrap().1)
     }};
 }
+pub(in crate::engine) use in_own_process;
 
 /// Whether this is the process of its own that the test `name` runs in; if not, runs it there. The C functions silence the panic messages of the whole
 /// process (docs/spec/c-abi.md §7), also those of the other tests; here the message is what says what went wrong, so it is given back.
-fn in_own_process(name: &str) -> bool {
+pub(in crate::engine) fn run_alone(name: &str) -> bool {
     const OWN: &str = "SHANJIE_KEPT_CLEAR_TEST";
     if std::env::var(OWN).is_ok_and(|v| v == name) {
         // SAFETY: NULL is allowed. Any call silences the messages, and only the first one.
@@ -66,8 +68,7 @@ fn in_own_process(name: &str) -> bool {
         drop(std::panic::take_hook());
         return true;
     }
-    let test = format!("engine::kept_clear_tests::{name}");
-    let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(OWN, name).output().unwrap();
+    let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(OWN, name).output().unwrap();
     let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(o.status.success() && out.contains("1 passed"), "{name} in a process of its own:\n{out}\n{err}");
     false

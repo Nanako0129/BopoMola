@@ -1,7 +1,7 @@
 //! docs/spec/semantic-rerank.md §6.3 and docs/spec/privacy.md §5.2, with the shipped lexicon and models: a run that uses kept scores gives, to the bit,
 //! what a run that scores everything gives (`RerankJob::run_before`); what is kept after a call belongs to the composition as it is then; and every way
 //! a composition ends, and every clear, empties the tray of the engine and of the jobs that are out.
-use super::super::kept_clear_tests::{alone, exits, k, keys_of, press, root, symbol};
+use super::super::kept_clear_tests::{alone, exits, in_own_process, k, keys_of, press, root, symbol};
 use super::super::*;
 use super::{ScoreTray, StretchScore, MAX_STRETCHES};
 use crate::ffi::*;
@@ -1195,6 +1195,9 @@ fn an_item_never_moves_and_is_cleared() {
 /// Through the C functions: a punctuation mark, a setting and a key each end their call, so the job of each has what the ones before it scored.
 #[test]
 fn the_c_interface_hands_the_scores_on() {
+    if !in_own_process!() {
+        return;
+    }
     type Out = *mut *mut ShanjieOutput;
     let e = from_engine(engine());
     // SAFETY: handles, jobs and outputs are made, used and freed once, here, on this thread.
