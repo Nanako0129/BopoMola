@@ -408,6 +408,7 @@
 
 - **按住 Enter**：`Key` 不帶「重複」的資訊，核心分不出按住與再按一次。殼收到帶 `user_word_result` 的輸出後，要吃掉同一次按住的重複 Enter，直到放開，否則按住會接著送出組字。
 - **Enter 前的等待**（§7.3）：圈選中的 Enter 不送出，殼不用等校正。
+- **選字鍵**（§4.1.6）：圈選中沒有開著的窗，`a s d f g h j k l` 和平常一樣是注音鍵（上表「其他鍵」：先取消圈選，再打在游標處），`candidate_keys` 是 0。窗或選單開著、預測列已進入時它們才選字，而那時不能圈選，所以同一個字母不會有兩種意思。加入後再開的窗照 §4.1.6 用它們選字。
 - **換排列**（`set_layout`）：這個設定留著；圈選跟著組字一起丟掉。
 - 驗證：`core/tests/engine_user_words_marking.rs`。表中每一列都有測試；`marking_changes_nothing_but_the_marked` 用隨機按鍵比對開與關，只差圈選本身。換排列之前、當下與之後的圈選在 `core/src/engine/layout_switch/tests.rs` 的 `a_switch_with_marking_on_equals_a_new_engine`；寫檔時檔案被別的程式改掉在 `core/src/engine/marking.rs` 的單元測試。
 

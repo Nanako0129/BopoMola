@@ -1792,8 +1792,6 @@ fn a_window_has_the_added_word_once() {
     assert!(seen > 150 && over > 30, "premise: {done:?}");
 }
 
-// ---- nothing else changes ----
-
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: usize) -> usize {
@@ -1801,6 +1799,125 @@ impl Rng {
         (self.0 >> 33) as usize % n
     }
 }
+
+// ---- the letters that pick (docs/spec/keys-and-composition.md §4.1.6) ----
+
+/// Two engines with marking on, one of them with `asdfghjkl` that pick. The other gets the digit of the cell where the letters stand on the cells.
+struct Letters {
+    on: Engine,
+    off: Engine,
+    last: Output,
+    picked: usize,
+}
+impl Letters {
+    fn new(engine: impl Fn() -> Engine, scheme: u32) -> Letters {
+        let [mut on, mut off] = [engine(), engine()];
+        for e in [&mut on, &mut off] {
+            e.set_user_word_marking(true);
+            e.set_key_scheme(scheme).unwrap();
+        }
+        let last = on.set_letter_select(true).unwrap();
+        Letters { on, off, last, picked: 0 }
+    }
+    fn key(&mut self, key: Key) -> Output {
+        let cell = SELECT_LETTERS.find(key.ch).filter(|_| self.last.candidate_keys == 1 && key.kind == KeyKind::Char && key.modifiers == 0);
+        self.picked += usize::from(cell.is_some());
+        let digit = cell.map_or(key, |n| Key::ch((b'1' + n as u8) as char, 0));
+        self.last = self.on.key(key).unwrap();
+        let other = self.off.key(digit).unwrap();
+        assert!(Output { candidate_keys: 0, ..self.last.clone() } == other, "{} {}: {} {}", key.kind as u32, key.ch, self.last.preedit, other.preedit);
+        assert!(self.last.candidate_keys == 0 || !self.last.user_word_marking, "a window and a mark");
+        self.last.clone()
+    }
+    fn keys(&mut self, keys: &[Key]) -> Output {
+        keys.iter().map(|&key| self.key(key)).last().unwrap()
+    }
+}
+
+/// Under a mark no window is open, so the nine letters are the Zhuyin keys they are elsewhere: the mark is given up and the symbol typed at the cursor.
+/// In the window that is opened after a word was added they pick, and there nothing can be marked.
+#[test]
+fn letters_that_pick_type_under_a_mark() {
+    for layout in [Layout::Standard, Layout::Eten] {
+        for scheme in 0..3 {
+            for (n, letter) in SELECT_LETTERS.chars().enumerate() {
+                let mut t = Letters::new(|| tiny_in(layout, &dir()), scheme);
+                let back = t.keys(&[&keys_of(layout, TEXT)[..], &[shift(Left); 2]].concat());
+                assert_eq!((marked(&back).as_deref(), back.candidate_keys), (Some("喜歡"), 0));
+                let (_, symbol) = layout.symbol_of(letter).unwrap();
+                let o = t.key(Key::ch(letter, 0));
+                assert_eq!((o.preedit, o.user_word_marking, o.candidate_keys), (format!("他很{symbol}喜歡"), false, 0), "{} {scheme}", layout as u32);
+                t.keys(&[k(Backspace), k(End)]);
+                // Key scheme 1 opens the window forward from the cursor.
+                let marks = if scheme == 1 { vec![shift(Left); 2] } else { vec![k(Left), k(Left), shift(Right), shift(Right)] };
+                assert_eq!(marked(&t.keys(&marks)).as_deref(), Some("喜歡"));
+                assert_eq!(t.key(k(Enter)).user_word_result, Some(MarkedWord::Added));
+                let o = t.key(k(Down));
+                assert_eq!((o.candidate_keys, o.candidates[0].as_str()), (1, "喜歡"), "{} {scheme}", layout as u32);
+                assert!(!t.key(shift(Right)).user_word_marking, "nothing is marked in the window");
+                t.keys(&[k(Esc), k(Down)]);
+                // What the digit does (`Letters::key`); of the first cell, take the word that is there.
+                let o = t.key(Key::ch(letter, 0));
+                assert!(t.picked == 1 && (n > 0 || (o.preedit == SHOWN && o.candidate_keys == 0)), "{letter}: {}", o.preedit);
+            }
+        }
+    }
+}
+
+/// The same with real words and anything typed: letters and digits come to the same, with marks, words added by them, windows and rows in between.
+#[test]
+fn letters_pick_what_digits_do_with_marking_on() {
+    let run = |n: usize| {
+        let (layout, scheme) = ([Layout::Standard, Layout::Eten][n % 2], n as u32 / 2);
+        let mut g = Rng(n as u64 + 77);
+        let mut t = Letters::new(|| real(layout, &dir()), scheme);
+        for e in [&mut t.on, &mut t.off] {
+            e.set_english(true).unwrap();
+            e.set_symbol_menu_enabled(true).unwrap();
+            e.set_candidate_vertical(n % 4 > 1).unwrap();
+        }
+        let (mut under, mut added) = (0, 0);
+        for _ in 0..500 {
+            let letter = Key::ch(SELECT_LETTERS.as_bytes()[g.below(9)] as char, 0);
+            match g.below(12) {
+                0..=2 => t.keys(&keys_of(layout, ["ㄋㄧˇ ㄏㄠˇ", "ㄊㄧㄢ ㄑㄧˋ", "ㄍㄨㄥ ㄙ", "ㄉㄜ˙"][g.below(4)])),
+                3 | 4 => t.key(letter),
+                5 => t.keys(&[k([Down, Space][g.below(2)]), letter]),
+                6 => t.keys(&[k(Tab), letter]),
+                7..=9 => {
+                    let mut o = t.keys(&vec![shift([Left, Left, Right, Home, End][g.below(5)]); 1 + g.below(3)]);
+                    if o.user_word_marking {
+                        match g.below(3) {
+                            0 => {
+                                o = t.key(k(Enter));
+                                added += usize::from(o.user_word_result == Some(MarkedWord::Added));
+                                o = t.keys(&[k(Down), letter]);
+                            }
+                            1 => {
+                                o = t.key(letter);
+                                assert!(!o.user_word_marking);
+                                under += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    o
+                }
+                10 => t.key(Key::ch(['`', ',', 'g', '3'][g.below(4)], [0, MOD_SHIFT][g.below(2)])),
+                _ => t.key(k([Esc, Enter, Backspace, Left, Right, Up, End][g.below(7)])),
+            };
+        }
+        assert!(list(&t.on) == list(&t.off) && all_known(&t.on) == all_known(&t.off));
+        (t.picked, under, added)
+    };
+    let done: Vec<_> = std::thread::scope(|s| [0, 1, 2, 3, 4, 5].map(|n| s.spawn(move || run(n))).into_iter().map(|t| t.join().unwrap()).collect());
+    let (picked, under, added) = done.iter().fold((0, 0, 0), |a, d| (a.0 + d.0, a.1 + d.1, a.2 + d.2));
+    println!("{picked} letters picked, {under} typed under a mark, {added} words added");
+    assert!(picked > 200 && under > 60 && added > 20, "premise: {done:?}");
+}
+
+// ---- nothing else changes ----
+
 /// Two engines get the same keys, one with marking on. Where nothing is marked every output is the same, and under a mark all but the mark. The
 /// keys that act on a mark go to that engine alone: Esc, and Enter where nothing can be added, leave what was there without marking.
 #[test]
@@ -1833,6 +1950,7 @@ fn marking_changes_nothing_but_the_marked() {
                     e.set_backtick_key(habits[1]).unwrap();
                     e.set_shift_letter(habits[2]).unwrap();
                     e.set_english_lower_first(habits[3] == 1).unwrap();
+                    e.set_letter_select(habits[0] == 1).unwrap();
                 }
                 last = off.reset(ResetMode::Discard);
                 on.reset(ResetMode::Discard);
