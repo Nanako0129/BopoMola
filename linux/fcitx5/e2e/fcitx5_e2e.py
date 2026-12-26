@@ -1390,6 +1390,23 @@ def typed_while_stopped_checks(c):
     other.press("Return")
     check("left in a pause: the next context types", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
     check("left in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
+
+    # Typed into while the engine is still stopped: the focus left the first context, which gave its keys up, so those of the next one go behind them.
+    other.focus_out()
+    c.focus_in()
+    c.commits.clear()
+    other.commits.clear()
+
+    def leave_and_type():
+        c.type("hk")
+        c.focus_out()
+        other.focus_in()
+        return other.type("hk4g4")
+
+    typed = stopped(pids, 2.0, leave_and_type)
+    other.press("Return")
+    check("typed into the next context in a pause: it comes out", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
+    check("typed into the next context in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
     other.focus_out()
     c.focus_in()
 
