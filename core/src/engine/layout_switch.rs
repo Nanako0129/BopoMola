@@ -50,14 +50,14 @@ engine_fields! {
         lex asset_mode data_dir predidx_error lmidx_error lm profile demote punct punct_custom predict_on cand_vertical candidate_forward ctrl_punct
         shift_punct backtick_key shift_letter space_behavior key_scheme vertical_expand punct_layout sym_menu symbol_menu_override letter_select full_width half_punct_mask abbr cand_len_cap scan_gate
         pred_async pred_model pred_catch_ups recur_on pool_recur_on learning learning_read newword subspans eps_global eps_sinit learner store user user_score
-        write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial
+        marking_on write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial
         reading_decode word_boost word_boost_file word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english
         english_raw_preedit english_overwrite english_key_order english_reversal_guard english_lower_first ascii auto_on auto_table auto_params fuzzy tone3 digit_table mixed mixed_bonus en_index en_complete
         digit_cache en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
         table_thread full_width_keys;
     // `clear_all` resets it (`pinyin` but for its `front`).
     cleared:
-        path unigram_spans syls cursor pend pend_tone backtick_leader punct_popup pend_prev fixed display cands pred pred_sel pred_chain pred_gen
+        path unigram_spans syls cursor pend pend_tone backtick_leader punct_popup pend_prev fixed as_typed mark display cands pred pred_sel pred_chain pred_gen
         pred_live pred_owed pred_job left left_full left_cut recur recur_gen paused sinit guard_skips fuzzy_skips generation rerank_job shadow_key
         typed revert_point last_short pend_dup pend_rev pend_plain last_auto run run_lower run_ascii run_rev drun last_digits late late_in reread reread_in
         flypy pinyin zhuyin_caches lift_caches flypy_cache barred;

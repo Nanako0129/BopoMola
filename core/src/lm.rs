@@ -8587,23 +8587,38 @@ impl<'a> FlypyCompEnv<'a> {
         }
     }
 
-    fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
-        let n = segs.len();
-        let exact_combos = self.tl.span_trailing_exact_combos(segs, tail_key, self.fkb);
-        let items = toneless_span_items(
+    /// The words of `segs` and one more syllable, of which only the first key is typed.
+    fn items_with_tail(&self, segs: &[crate::flypy::FlySeg], tail_key: char) -> Vec<TonelessItem<'_>> {
+        let own = self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, &self.tl, self.fkb));
+        let mut items = toneless_span_items(
             self.capped,
-            exact_combos,
+            self.tl.span_trailing_exact_combos(segs, tail_key, self.fkb),
             segs,
-            n + 1,
+            segs.len() + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, &self.tl, self.fkb)),
+            &own,
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
             Some(PER_KEY),
         );
-        for it in &items {
+        // Then `own` has only the newest words of all the syllables the key can begin, and the one that sounds like an item can be missing.
+        if own.len() >= crate::user_words::DECODE_PER_READING {
+            let mut last: Option<(Arc<[String]>, f64)> = None; // the items of one sound follow each other
+            for it in &mut items {
+                if !last.as_ref().is_some_and(|(r, _)| crate::user_words::same_sound(r, &it.r_span)) {
+                    last = Some((it.r_span.clone(), self.base_of_a_pick(&it.r_span, it.best)));
+                }
+                it.best = last.as_ref().map_or(it.best, |x| x.1);
+            }
+        }
+        items
+    }
+
+    fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let n = segs.len();
+        for it in &self.items_with_tail(segs, tail_key) {
             let ts = self.env0.score(it);
             if it.extra && !ts.was_boosted {
                 continue;
@@ -8639,22 +8654,8 @@ impl<'a> FlypyCompEnv<'a> {
         scfg_tail.learn_ctx = &tail_learn_ctx;
         let env_tail = TonelessScoreEnv::from_ctx(self.capped, self.lm, self.scoring, self.tail_ctx, self.tail_tri, scfg_tail);
 
-        let tail_combos = self.tl.span_trailing_exact_combos(tail_segs, tail_key, self.fkb);
-        let tail_items = toneless_span_items(
-            self.capped,
-            tail_combos,
-            tail_segs,
-            tail_segs.len() + 1,
-            self.scfg0.learner.map(|x| x.0),
-            &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(tail_segs, tail_key, &self.tl, self.fkb)),
-            0,
-            crate::fuzzy::DELTA_SOUND,
-            self.colloq,
-            Some(PER_KEY),
-        );
         let mut tail_cands = Vec::new();
-        for it in &tail_items {
+        for it in &self.items_with_tail(tail_segs, tail_key) {
             let ts_tail = env_tail.score(it);
             let mut full_reading = self.tail_prefix_reading.clone();
             full_reading.extend(it.r_span.iter().cloned());
@@ -10606,6 +10607,38 @@ pub(crate) mod tests {
         // Not all of them the score of the word of the user, or nothing would be compared.
         for (colloq, word, base) in [(false, "月薪", -1.0), (false, "閱心", -1.0), (true, "曰心", -1.0), (false, "月中", crate::user_words::SCORE), (false, "鐘心", crate::user_words::SCORE), (true, "鐘心", -1.2), (true, "中心", -1.2)] {
             assert!(seen.iter().any(|x| x.0 == colloq && x.1 == word && x.2 == base), "{word} {colloq}: {seen:?}");
+        }
+    }
+
+    /// Half of the last syllable typed, where newer words of the user under the same keys fill the limit: they push out the one that sounds like the
+    /// picked word, and the pick starts from the same score all the same.
+    #[test]
+    fn a_pick_starts_from_the_same_score_behind_many_newer_words() {
+        let base = "ㄩㄝˋ 月 -4.0\nㄒㄧㄣ 心 -4.0\nㄒㄧㄥ 星 -4.0\nㄒㄧㄚˋ 下 -4.0\nㄒㄩㄝˇ 雪 -4.0\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.6\nㄩㄝˋ-ㄒㄧㄥ 月星 -5.0\nㄩㄝˋ-ㄒㄧㄚˋ 月下 -5.2\nㄩㄝˋ-ㄒㄩㄝˇ 月雪 -5.3\n";
+        let lex = Arc::new(Lexicon::parse(base).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap();
+        let tl = lex.toneless();
+        let fkb = crate::flypy::FirstKeyBodies::build(&tl, &crate::flypy::ShuangpinScheme::builtin_microsoft());
+        let segs = crate::flypy::segment("ytxn");
+        let learner = Learner::default();
+        let most = crate::user_words::DECODE_PER_READING;
+        for newer in [0, most - 1, most, most + 9] {
+            let lines: String = (0..newer).map(|i| format!("ㄩㄝˋ ㄒㄧㄥ\t月{}\n", char::from_u32(0x5000 + i as u32).unwrap())).collect();
+            let list = crate::user_words::UserWords::parse(format!("{}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n{lines}", crate::user_words::HEADER).as_bytes()).ok().unwrap();
+            let user = Toneless { user: crate::user_words::User { words: &list, score: crate::user_words::SCORE }, learner: &learner, today: 0 };
+            let scfg = TonelessScoreCfg { boost: None, reading: None, learner: None, hist_key: "", learn_ctx: "", demote: false, allow_sstart_multi: true, user: Some(user), colloq: false };
+            let env = FlypyCompEnv::new(&capped, &fkb, &lm, Profile::Chat, "", "", scfg, &[], String::new(), false, &[], Some(user));
+            let half = env.items_with_tail(&segs[..1], 'x');
+            assert_eq!(half.iter().any(|it| it.word == "閱心"), newer < most, "premise: {newer}");
+            let full = toneless_span_items(&capped, tl.span_body_combos(&segs), &segs, 2, None, &[], &user.tried(&segs), 0, crate::fuzzy::DELTA_SOUND, false, None);
+            let best = |items: &[TonelessItem<'_>], word: &str| items.iter().find(|it| it.word == word).map(|it| it.best);
+            assert_eq!((best(&half, "月薪"), best(&full, "月薪")), (Some(crate::user_words::SCORE), Some(crate::user_words::SCORE)), "{newer}");
+            // Each sound has its own: nothing of the user sounds like these two, nor like the third as long as there are no newer words.
+            let own = |word: &str| Some(capped.cent(half.iter().find(|it| it.word == word).unwrap().range.start).score);
+            assert_eq!((best(&half, "月下"), best(&half, "月雪")), (own("月下"), own("月雪")), "{newer}");
+            assert!(own("月下") != own("月雪"), "premise");
+            assert_eq!(best(&half, "月星"), if newer == 0 { own("月星") } else { Some(crate::user_words::SCORE) });
         }
     }
 

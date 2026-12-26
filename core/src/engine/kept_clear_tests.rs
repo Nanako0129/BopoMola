@@ -531,7 +531,9 @@ fn put() -> Vec<(&'static str, fn(&mut Engine))> {
         ("la_now", |e| e.la_now = Some((0, "on".into(), "ㄟㄙ".into()))),
         ("ld_now", |e| e.ld_now = Some("503".into())),
         ("forgot", |e| e.forgot = vec![(0, 1)]),
-        ("barred", |e| e.barred = vec![Forgotten { reading: vec!["ㄨㄛˇ".into()], word: "我".into(), reach: Reach::Inside }]),
+        ("barred", |e| e.barred = vec![Forgotten { reading: vec!["ㄨㄛˇ".into()], word: "我".into(), reach: Reach::Inside, spared: Vec::new() }]),
+        ("as_typed", |e| e.as_typed = vec![(0, "ㄨㄛˊ".into())]),
+        ("mark", |e| e.mark = Some(0)),
     ]
 }
 

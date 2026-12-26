@@ -761,9 +761,11 @@ int32_t shanjie_engine_learning_clear(ShanjieEngine *engine);
 //   rewrite; cleared only by a successful full rewrite or a successful learning_clear.
 int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 
-// Words the user added by hand (docs/spec/user-words.md): a file of their own, userwords.tsv, beside the learning file. They decode, are
-//   listed first among the candidates of their length, and take part in learning like words of the lexicon, in the standard and Eten
-//   layouts and in Double Pinyin; Pinyin does not read them. set_learning_read(0) hides them too. None of these calls has an output or
+// Words the user added by hand (docs/spec/user-words.md): a file of their own, userwords.tsv, beside the learning file. They decode and
+//   take part in learning like words of the lexicon, in the standard and Eten layouts and in Double Pinyin; Pinyin does not read them. In
+//   the window of the standard and Eten layouts they come before the other candidates of their length; where it opens with the items of the
+//   prediction row, those that were learned stay in front of them. In Double Pinyin they stand by their score like all others.
+//   set_learning_read(0) hides them too. None of these calls has an output or
 //   changes the current display: a change shows at the next key. A code 4 resets nothing.
 // Logging: the list, its readings, its words and its size are text of the user. Never log them.
 #define SHANJIE_FULL 6
@@ -773,8 +775,9 @@ int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 //   added. The two files do not depend on each other: whatever is wrong with one, open the other all the same. 0 words can be added;
 //   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
 //   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
-//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
-//   before is not used any more then, also when this one is 7.
+//   there, or when another program goes on changing it, it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
+//   before is not used any more then, also when this one is 7. When dir itself could not be used, user_word_add, user_word_remove,
+//   user_words_discard and user_words_clear try it again, as here; keys and user_words_list never do.
 int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
 // One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
 //   part way; it is not used any more, and removing it again finishes the job.
@@ -787,7 +790,7 @@ typedef struct ShanjieUserWord {
 //   version: changes with every change of the list, 0 when it is not open. Two pages with the same version belong together.
 //   state: 0 user_words_open was not called, 1 words can be added, 2 not available. reason, with state 2 (else 0): 1 a link, a file with a
 //     second name, or not a plain file; 2 it belongs to another account; 3 a later version wrote it; 4 it is broken, and an earlier
-//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use.
+//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use, or went on changing while it was opened.
 //   total: words in the list. With state 2 it is not 0 when the file went wrong after it was read, whatever the reason: these are the words that
 //     are still in use, in memory.
 //   unreadable: lines of the file that are not used, because they are not words or come after the 5,000th; they are kept as they are.
@@ -822,11 +825,15 @@ int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading,
 //   failed) 0 says that the word is out of the list; what an earlier learning.tsv has about it is still on disk.
 int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *reading, const char *word);
 // user_words_discard: deletes for good what cannot be read: bit0 of what the unreadable lines, bit1 userwords.tsv.corrupt (2 for 0 or
-//   another bit). version is the one of the page the user was shown: 8 when the list or the file has changed since. 7 not available, except
-//   that bit1 alone also works with reason 4, and sets the broken file aside then. 3 on failure.
+//   another bit). version is the one of the page the user was shown: 8 when the list has changed since, in userwords.tsv or by a call; nothing
+//   is deleted then. It speaks for the list alone: userwords.tsv.corrupt is deleted as it is now, also when another one was put there since.
+//   7 not available, also when userwords.tsv cannot be read any more since the page was shown; except that bit1 alone also works with
+//   reason 4, and sets the broken file aside then. 3 on failure.
+//   To try again what was not available, call it with version 0, which no list has, and what 1: 8 when words can be added again (list them
+//   anew), 7 when not, and user_words_list has the reason of now.
 int32_t shanjie_engine_user_words_discard(ShanjieEngine *engine, uint64_t version, uint32_t what);
 // user_words_clear: deletes all words and the files, also with a file that is not available. What was learned about the words stays (learning_clear is for that).
-//   7 when user_words_open was not called or the directory cannot be used; 3 when a file could not be deleted (every one is tried).
+//   7 when user_words_open was not called or the directory still cannot be used; 3 when a file could not be deleted (every one is tried).
 int32_t shanjie_engine_user_words_clear(ShanjieEngine *engine);
 
 // S7c-2a (docs/spec/semantic-rerank.md §6): the small character model reranks the n-gram's first 8 candidates of each free

@@ -348,6 +348,10 @@
 - **開關**：`Engine::set_tone3`、C ABI `shanjie_engine_set_tone3(engine, on, out)`（0 或 1，其他值回 2、狀態不變；重算組字區並回傳快照，回傳碼同 `set_fuzzy`；預設 1）。一個開關管三聲變調與口語變調：關掉時位置表全空（輕聲音節不收、輕聲來源不查），核心也不讀 `colloq` 列（§8.7；基底與疊加層的都算，`neutral`、`fusion`、`sandhi` 列照舊常開）。關掉時，組字區裡不在固定詞底下的未收音節，以及前一個音節（照組字區存的讀音）是陽平的未收輕聲尾，改存成 Xˇ（照候選窗換讀音的做法）；其他收下的輕聲音節（含前一個音節照存的讀音已經不是陽平的未收輕聲尾）改存成 X、Xˊ、Xˇ、Xˋ 裡單字詞條分數最高的那個（同分取前面的），只有 `colloq` 列才有的固定詞解除固定，所以照樣有解碼路徑、不清空。macOS 設定頁「模糊輸入」那一區的原生勾選框「變調與口語讀音」，存在 UserDefaults 的布林鍵 `tone3Sandhi`（沒有值＝開），每次建引擎與設定改變時送一次。Windows 殼照核心預設（開）。
 - **評測**：`shanjie-eval` 與 `shanjie-replay` 的 `--no-tone3`；摘要行在開著時多一段 `+t3c`（在讀音項標記之後；只有三聲變調的那一代是 `+t3`），`shanjie-eval --tone3-delta D`（只給評測，D ≥ 0）不等於預設時是 `+t3c:dD`，`--neutral-delta D`（只給評測，D ≥ 0；換掉 `DELTA_NEUTRAL`，`colloq` 列的分數在載入時跟著移）不等於預設時再接 `:nD`。Python 參考實作不實作變調、輕聲來源，也不讀 `colloq` 列（`reference/proto/ime.py` 略過這個標籤），和 Python 逐位元組比對的 golden 帶 `--no-tone3`。
 
+### 6.7 沒有東西讀得了的音節
+
+收下的音節在組字區裡一定有解碼路徑，但自訂詞可以在詞庫沒有單字的音節上（`docs/spec/user-words.md` §2.2）。詞還固定著時不用讀它；詞被刪掉、藏起來或拆開，而當初收下那個音節的設定已經關了，那一段就沒有路徑。這時 `Engine::refresh` 把這種音節改存成詞庫的音再解一次（`respell_unread`），組字不清空：未收的陽平存成 Xˇ，其餘存成 X、Xˊ、Xˇ、Xˋ 裡單字詞條分數最高的那個，都沒有時用鄰鍵、再用單一注音的第一個替代讀音。其他固定詞底下的不換。解得出來時不檢查，所以平常的輸出不變；鄰鍵的替代讀音不管設定都會查，所以有些這種音節解得出來，就留著原來的音，顯示的是鄰鍵的字（例：關掉變調後刪掉「傯統」，ㄗㄨㄥˊ 顯示成「重」）。
+
 ## 7. 手動詞保護
 
 - 手動詞＝`overlay-add.tsv` 第 4 欄標籤是 `manual` 的列（由 `tools/build_overlay.py` 從 `overlay-manual.tsv` 接在後面，分數為該字數的 `S_len + MANUAL_BONUS`，`MANUAL_BONUS` = 0.75）。`Lexicon` 讀疊加層時收成 `ManualSet`（詞的字，讀音音節序列）；字數不等於音節數的列不收；其他標籤不收。另外 `data/lexicon/rerank-protect.tsv` 的詞（`docs/spec/lexicon-and-packs.md` §2.12，基底詞也可以）在載入詞庫時併進同一份 `ManualSet`，所以保護集合 = 手動詞加上重排保護詞，再加上每個載入的詞包自己的 `<詞包>-protect.tsv`（`docs/spec/lexicon-and-packs.md` §2.12，只在詞包載入時讀）；它們不改分數也不加詞條。引擎與評測 CLI 共用同一份。
