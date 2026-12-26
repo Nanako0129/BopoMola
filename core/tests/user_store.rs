@@ -317,6 +317,174 @@ fn a_directory_that_is_not_ours_is_refused() {
     let _ = dir;
 }
 
+/// A store directory `base/usr` of ours with a word and an unused line in its file, and something in the way of it: a plain file, a link, a parent
+/// that lets nothing be made, or (`/usr`) the directory of another account.
+struct InTheWay {
+    parent: PathBuf,
+    dir: PathBuf,
+    what: &'static str,
+}
+
+impl InTheWay {
+    fn kinds() -> Vec<&'static str> {
+        #[cfg(unix)]
+        {
+            let (p, _) = temp();
+            // For root nothing is another account's, and opening `/usr` would make it private.
+            if fs::metadata(&p).unwrap().uid() != 0 && fs::metadata("/usr").unwrap().uid() == 0 {
+                return vec!["file", "link", "closed", "owner"];
+            }
+            eprintln!("not checked as root: a closed parent, a directory of another account");
+            vec!["file", "link"]
+        }
+        #[cfg(not(unix))]
+        vec!["file"]
+    }
+
+    fn new(what: &'static str) -> InTheWay {
+        let (parent, _) = temp();
+        let base = parent.join("base");
+        fs::create_dir_all(base.join("usr")).unwrap();
+        fs::write(base.join("usr").join(FILE), format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\nunused\n")).unwrap();
+        let mut w = InTheWay { dir: base.join("usr"), parent, what: "" };
+        w.put(what);
+        w
+    }
+
+    fn why(&self) -> Why {
+        if self.what == "owner" { Why::Owner } else { Why::Io }
+    }
+
+    /// Where the good one is meanwhile.
+    fn good(&self) -> PathBuf {
+        self.parent.join(if self.what == "owner" { "mine/usr" } else { "good" })
+    }
+
+    fn put(&mut self, what: &'static str) {
+        self.what = what;
+        if what == "owner" {
+            fs::rename(self.parent.join("base"), self.parent.join("mine")).unwrap();
+        } else {
+            fs::rename(&self.dir, self.good()).unwrap();
+        }
+        match what {
+            "file" => fs::write(&self.dir, b"x").unwrap(),
+            #[cfg(unix)]
+            "link" => symlink(self.good(), &self.dir).unwrap(),
+            #[cfg(unix)]
+            "closed" => fs::set_permissions(self.parent.join("base"), fs::Permissions::from_mode(0o500)).unwrap(),
+            #[cfg(unix)]
+            "owner" => symlink("/", self.parent.join("base")).unwrap(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn put_right(&mut self) {
+        match self.what {
+            "file" | "link" => fs::remove_file(&self.dir).unwrap(),
+            #[cfg(unix)]
+            "closed" => fs::set_permissions(self.parent.join("base"), fs::Permissions::from_mode(0o700)).unwrap(),
+            #[cfg(unix)]
+            "owner" => {
+                fs::remove_file(self.parent.join("base")).unwrap();
+                fs::rename(self.parent.join("mine"), self.parent.join("base")).unwrap();
+                return;
+            }
+            _ => unreachable!(),
+        }
+        fs::rename(self.good(), &self.dir).unwrap();
+    }
+}
+
+type Try = fn(&mut UserStore) -> Result<(), Refused>;
+/// What the user can do with the list: read the file again (the settings do it with a version that no list has), add, remove, clear.
+const TRIES: [(&str, Try); 4] = [
+    ("again", |s| s.discard(0, true, false)),
+    ("add", |s| add(s, "ㄩㄝˋ ㄒㄧㄣ", "悅心").map(|_| ())),
+    ("remove", |s| s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").and_then(|(r, w)| s.remove(&r, &w)).map(|_| ())),
+    ("clear", UserStore::clear),
+];
+
+/// A directory that could not be used is tried again with each of them, and with nothing else: once it is put right, one is enough.
+#[test]
+fn a_directory_that_was_put_right_is_used() {
+    for what in InTheWay::kinds() {
+        for (name, op) in TRIES {
+            let mut w = InTheWay::new(what);
+            let mut s = UserStore::open(&w.dir);
+            let shown = s.words().gen();
+            let good = look(&w.good());
+            for (other, op) in TRIES {
+                assert_eq!(op(&mut s), Err(Refused::Unavailable), "{what}, {other}");
+                assert_eq!((s.unavailable(), s.words().len(), s.words().gen()), (Some(w.why()), 0, shown), "{what}, {other}: as before");
+                assert!(look(&w.good()) == good && !s.has_corrupt(), "{what}, {other}: something changed on disk");
+            }
+            w.put_right();
+            #[cfg(unix)]
+            fs::set_permissions(&w.dir, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!((s.unavailable(), s.words().len(), s.has_corrupt()), (Some(w.why()), 0, false), "{what}: reading does not try");
+            let done = op(&mut s);
+            assert_eq!(done, if name == "again" { Err(Refused::Stale) } else { Ok(()) }, "{what}, {name}");
+            assert_eq!(s.unavailable(), None, "{what}, {name}");
+            assert_ne!(s.words().gen(), shown, "{what}, {name}: another list");
+            let (words, lines): (&[&str], &str) = match name {
+                "again" => (&["ㄩㄝˋ ㄒㄧㄣ 閱心"], "ㄩㄝˋ ㄒㄧㄣ\t閱心\nunused\n"),
+                "add" => (&["ㄩㄝˋ ㄒㄧㄣ 悅心", "ㄩㄝˋ ㄒㄧㄣ 閱心"], "ㄩㄝˋ ㄒㄧㄣ\t閱心\nㄩㄝˋ ㄒㄧㄣ\t悅心\nunused\n"),
+                "remove" => (&[], "unused\n"),
+                _ => (&[], ""),
+            };
+            assert_eq!(all(&s), words, "{what}, {name}");
+            let file = fs::read_to_string(w.dir.join(FILE)).ok();
+            assert_eq!(file, (name != "clear").then(|| format!("{HEADER}\n{lines}")), "{what}, {name}");
+            #[cfg(unix)]
+            assert_eq!(fs::metadata(&w.dir).unwrap().mode() & 0o777, 0o700, "{what}, {name}: private, as after the first opening");
+            // And it goes on from there.
+            assert_eq!(add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱新"), Ok(Added::New), "{what}, {name}");
+            assert!(all(&UserStore::open(&w.dir)) == all(&s), "{what}, {name}");
+        }
+    }
+}
+
+/// The reason is the one of now, also when it is another one than before; and what is in the directory is looked at as at the first opening.
+#[test]
+fn a_directory_that_is_tried_again_says_what_is_wrong_now() {
+    for (name, op) in TRIES {
+        let kinds = InTheWay::kinds();
+        let mut w = InTheWay::new(kinds[0]);
+        let mut s = UserStore::open(&w.dir);
+        let shown = s.words().gen();
+        for &what in kinds.iter().skip(1).chain([&kinds[0]]) {
+            w.put_right();
+            w.put(what);
+            assert_eq!((op(&mut s), s.unavailable(), s.words().gen()), (Err(Refused::Unavailable), Some(w.why()), shown), "{name}, {what}");
+        }
+        // Usable, with a file in it that is not: of a later version, broken, broken with an older broken one, left half written.
+        for (file, corrupt, why) in [("#shanjie-userwords v2\n", false, Some(Why::Newer)), ("no header\n", false, None), ("no header\n", true, Some(Why::CorruptKept))] {
+            let mut w = InTheWay::new(kinds[0]);
+            let mut s = UserStore::open(&w.dir);
+            let shown = s.words().gen();
+            w.put_right();
+            fs::write(w.dir.join(FILE), file).unwrap();
+            fs::write(w.dir.join(TMP), b"t").unwrap();
+            if corrupt {
+                fs::write(w.dir.join(CORRUPT), b"older").unwrap();
+            }
+            let done = op(&mut s);
+            assert_ne!(s.words().gen(), shown, "{name}, {file:?}");
+            if name == "clear" {
+                assert_eq!((done, s.unavailable(), look(&w.dir)), (Ok(()), None, vec![None, None, None]), "{file:?}");
+                continue;
+            }
+            assert_eq!(s.unavailable(), why, "{name}, {file:?}, {corrupt}");
+            assert_eq!(done == Err(Refused::Unavailable), why.is_some(), "{name}, {file:?}, {corrupt}");
+            assert_eq!(w.dir.join(TMP).exists(), why.is_some(), "{name}, {file:?}, {corrupt}");
+            let set_aside = fs::read_to_string(w.dir.join(CORRUPT)).ok();
+            assert_eq!(set_aside.as_deref(), if corrupt { Some("older") } else { why.is_none().then_some(file) }, "{name}, {file:?}");
+            assert_eq!(all(&s).len(), usize::from(name == "add" && why.is_none()), "{name}, {file:?}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn links_fifo_and_foreign_files_are_never_written() {

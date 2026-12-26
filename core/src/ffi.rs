@@ -4361,8 +4361,19 @@ mod tests {
         assert_eq!(open_user_words(e, &store), SHANJIE_UNAVAILABLE);
         assert_eq!(page(e, 0, 1).1, [2, 1, 0, 0, 1]);
         // The directory cannot be one.
-        assert_eq!(open_user_words(e, &store.join("second")), SHANJIE_UNAVAILABLE);
+        let second = store.join("second");
+        assert_eq!(open_user_words(e, &second), SHANJIE_UNAVAILABLE);
         assert_eq!(page(e, 0, 1).1, [2, 5, 0, 0, 0]);
+        // Trying again tells what is there now, and once the directory is one it is used.
+        let (shown, again) = (page(e, 0, 1).0, |v| unsafe { shanjie_engine_user_words_discard(e, v, 1) });
+        assert_eq!((again(shown), page(e, 0, 1).0), (SHANJIE_UNAVAILABLE, shown));
+        std::fs::remove_file(&second).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        std::fs::write(second.join(crate::user_store::FILE), format!("{HEADER}\n{lines}")).unwrap();
+        assert_eq!(page(e, 0, 1).1, [2, 5, 0, 0, 0]);
+        assert_eq!(again(shown), SHANJIE_STALE);
+        assert_eq!(page(e, 0, 1).1, [1, 0, total, 0, 0]);
+        assert_ne!(page(e, 0, 1).0, shown);
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
     }

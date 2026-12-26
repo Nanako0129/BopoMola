@@ -2286,6 +2286,23 @@ fn the_same_keys_bring_an_added_word_up() {
 
 // ---- the list and its file ----
 
+/// The directory of the list could not be used. Once it is put right, the word is added by marking it again.
+#[test]
+fn a_word_is_added_once_the_directory_is_put_right() {
+    let d = dir().join("store");
+    let mut e = tiny(&dir());
+    fs::write(&d, b"no folder").unwrap();
+    assert!(e.user_words_open(&d).is_some());
+    typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Unavailable));
+    fs::remove_file(&d).unwrap();
+    e.key(k(End)).unwrap();
+    mark(&mut e, 2);
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.user_word_result, o.preedit.as_str(), list(&e).len()), (Some(MarkedWord::Added), "月薪", 1));
+}
+
 /// 兀 is in the lexicon a second time, as U+FA0C, which looks the same. The list has the ordinary one, and the composition goes on with that: it is
 /// held, sent and learned, so that it comes up again where another word was picked before. Beside the mark the other one stays.
 #[test]

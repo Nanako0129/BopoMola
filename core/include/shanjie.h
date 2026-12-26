@@ -774,7 +774,8 @@ int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 //   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
 //   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
 //   there, or when another program goes on changing it, it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
-//   before is not used any more then, also when this one is 7.
+//   before is not used any more then, also when this one is 7. When dir itself could not be used, user_word_add, user_word_remove,
+//   user_words_discard and user_words_clear try it again, as here; keys and user_words_list never do.
 int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
 // One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
 //   part way; it is not used any more, and removing it again finishes the job.
@@ -826,9 +827,11 @@ int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *readi
 //   is deleted then. It speaks for the list alone: userwords.tsv.corrupt is deleted as it is now, also when another one was put there since.
 //   7 not available, also when userwords.tsv cannot be read any more since the page was shown; except that bit1 alone also works with
 //   reason 4, and sets the broken file aside then. 3 on failure.
+//   To try again what was not available, call it with version 0, which no list has, and what 1: 8 when words can be added again (list them
+//   anew), 7 when not, and user_words_list has the reason of now.
 int32_t shanjie_engine_user_words_discard(ShanjieEngine *engine, uint64_t version, uint32_t what);
 // user_words_clear: deletes all words and the files, also with a file that is not available. What was learned about the words stays (learning_clear is for that).
-//   7 when user_words_open was not called or the directory cannot be used; 3 when a file could not be deleted (every one is tried).
+//   7 when user_words_open was not called or the directory still cannot be used; 3 when a file could not be deleted (every one is tried).
 int32_t shanjie_engine_user_words_clear(ShanjieEngine *engine);
 
 // S7c-2a (docs/spec/semantic-rerank.md §6): the small character model reranks the n-gram's first 8 candidates of each free

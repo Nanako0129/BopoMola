@@ -13,7 +13,7 @@
 
 use crate::learn_store::StoreError;
 use crate::user_words::{check, Unreadable, UserWords, MAX_WORDS};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use unix::{Dir, FileId};
@@ -99,7 +99,8 @@ fn refusal(plain: bool, names: u64, ours: bool) -> Option<Why> {
 }
 
 pub struct UserStore {
-    /// `None` when the directory cannot be used.
+    path: PathBuf,
+    /// `None` when the directory could not be used, the last time it was tried.
     dir: Option<Dir>,
     /// Not empty while `why` is set when the file went bad after it was read.
     words: UserWords,
@@ -111,17 +112,23 @@ pub struct UserStore {
 impl UserStore {
     /// Creates the directory if needed. The file itself is made by the first word.
     pub fn open(dir: &Path) -> UserStore {
-        let (dir, why) = match Dir::open(dir) {
-            Ok(d) => (Some(d), None),
-            Err(w) => (None, Some(w)),
-        };
-        let mut s = UserStore { dir, words: UserWords::default(), seen: None, why };
-        s.load();
-        if let (Some(dir), None) = (&s.dir, s.why) {
+        let mut s = UserStore { path: dir.to_path_buf(), dir: None, words: UserWords::default(), seen: None, why: None };
+        s.open_dir();
+        s
+    }
+
+    /// For `open`, and again for whatever the user does with the list as long as the directory could not be used: once it is put right, trying again
+    /// is enough. Not for reading the words, which every key does.
+    fn open_dir(&mut self) {
+        match Dir::open(&self.path) {
+            Ok(dir) => self.dir = Some(dir),
+            Err(why) => self.why = Some(why),
+        }
+        self.load();
+        if let (Some(dir), None) = (&self.dir, self.why) {
             // Left by a process that ended in the middle of a write. It can hold a word that was removed since, and the next write may be far off.
             let _ = dir.remove_temporary();
         }
-        s
     }
 
     fn load(&mut self) {
@@ -158,6 +165,10 @@ impl UserStore {
     fn refresh(&mut self) -> Result<(), Refused> {
         #[cfg(test)]
         fault::at(fault::Step::Refresh);
+        if self.dir.is_none() {
+            self.open_dir();
+            return if self.why.is_none() { Ok(()) } else { Err(Refused::Unavailable) };
+        }
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         if self.why.is_none() && dir.look() == Ok(self.seen) {
             return Ok(());
@@ -273,6 +284,9 @@ impl UserStore {
     /// or belongs to another account stays and makes this fail. When the file itself stays, so does the list: the user must see that the words
     /// are still there.
     pub fn clear(&mut self) -> Result<(), Refused> {
+        if self.dir.is_none() {
+            self.open_dir();
+        }
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         // Every name is tried even after a failure.
         let gone = [FILE, TMP, CORRUPT].map(|n| dir.delete(n).is_ok());

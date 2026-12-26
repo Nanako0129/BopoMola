@@ -1160,6 +1160,53 @@ fn one_file_that_cannot_be_opened_leaves_the_other() {
     assert_eq!((p.open, p.why, p.total), (true, Some(Why::Newer), 0));
 }
 
+/// The directory could not be used and is put right. Typing, the window, ⌘⌫ and the list do not try it again, which the permissions show that opening
+/// takes away; what changes the list does, and then its words are there.
+#[test]
+fn only_a_change_of_the_list_tries_the_directory_again() {
+    let (d, bad) = (dir(), dir());
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join(FILE), format!("{HEADER}\n{R}\t{W}\n")).unwrap();
+    fs::write(&bad, b"no folder").unwrap();
+    let mut e = engine_of(TINY, Layout::Standard);
+    assert_eq!(e.user_words_open(&bad), Some(Why::Io));
+    let shown = version(&e);
+    assert_eq!(e.user_words_discard(shown, true, false), Err(Refused::Unavailable));
+    fs::remove_file(&bad).unwrap();
+    fs::rename(&d, &bad).unwrap();
+    #[cfg(unix)]
+    let mode = |mode: Option<u32>| {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(m) = mode {
+            fs::set_permissions(&bad, fs::Permissions::from_mode(m)).unwrap();
+        }
+        fs::metadata(&bad).unwrap().permissions().mode() & 0o777
+    };
+    #[cfg(unix)]
+    mode(Some(0o755));
+    let offered = |e: &mut Engine| {
+        type_syls(e, R);
+        let o = e.key(k(KeyKind::Space)).unwrap();
+        o.candidates.contains(&W.to_string())
+    };
+    assert!(!offered(&mut e));
+    e.key(Key { modifiers: MOD_COMMAND, ..k(KeyKind::Backspace) }).unwrap();
+    e.key(k(KeyKind::Esc)).unwrap();
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.reset(ResetMode::Discard);
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.why, p.version, p.total), (Some(Why::Io), shown, 0));
+    #[cfg(unix)]
+    assert_eq!(mode(None), 0o755, "not opened");
+    assert_eq!(e.user_words_discard(shown, true, false), Err(Refused::Stale));
+    #[cfg(unix)]
+    assert_eq!(mode(None), 0o700, "opened");
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.why, p.total), (None, 1));
+    assert_ne!(p.version, shown);
+    assert!(offered(&mut e));
+}
+
 /// Opening takes the place of what was open before, also when the new one cannot be used. The file from before stays as it is.
 #[test]
 fn opening_again_drops_the_list_from_before() {
