@@ -258,16 +258,14 @@ impl Act {
 fn sentences() -> &'static [(String, Vec<String>)] {
     static S: OnceLock<Vec<(String, Vec<String>)>> = OnceLock::new();
     S.get_or_init(|| {
-        let mut all = Vec::new();
-        for f in ["user-typing.txt", "user-reported.txt"] {
-            for l in std::fs::read_to_string(root().join("eval/dev").join(f)).unwrap().lines() {
-                let p: Vec<&str> = l.split('|').collect();
-                if p.len() == 3 {
-                    all.push((p[0].to_string(), p[2].split_whitespace().map(String::from).collect()));
-                }
-            }
+        let mut all: Vec<(String, Vec<String>)> = Vec::new();
+        // Of each file the rows it had when the seeds were chosen: a typo reported later adds a row, which would give every seed another life.
+        for (f, rows) in [("user-typing.txt", 76), ("user-reported.txt", 212)] {
+            let text = std::fs::read_to_string(root().join("eval/dev").join(f)).unwrap();
+            let before = all.len();
+            all.extend(text.lines().map(|l| l.split('|').collect::<Vec<_>>()).filter(|p| p.len() == 3).take(rows).map(|p| (p[0].to_string(), p[2].split_whitespace().map(String::from).collect())));
+            assert_eq!(all.len() - before, rows, "the rows of {f} are there");
         }
-        assert!(all.len() > 200, "the dev sentences are there");
         // Words only a pack has, so that a table made from the wrong lexicon shows.
         for (_, f) in PACK_FILES {
             let rows = std::fs::read_to_string(root().join("data/packs").join(f)).unwrap();
