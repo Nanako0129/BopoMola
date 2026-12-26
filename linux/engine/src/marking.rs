@@ -69,10 +69,10 @@ impl Marks {
         self.enter.is_some() && self.done == Some(self.presses)
     }
 
-    /// `repeats`: the caller was told that the key is still held (X11 can repeat it as going up and down).
-    pub fn release(&mut self, sym: u32, repeats: bool) {
+    /// X11 can repeat a held key as going up and down; the press that follows may tell (`repeats`).
+    pub fn release(&mut self, sym: u32) {
         self.ups = true;
-        if self.enter == Some(sym) && !repeats {
+        if self.enter == Some(sym) {
             self.down = false;
         }
     }
@@ -169,8 +169,8 @@ mod tests {
     fn marked() -> Marks {
         let mut m = Marks::default();
         assert!(!m.press(SHIFT, false) && !key(&mut m, LEFT, &out(true, 0)));
-        m.release(LEFT, false);
-        m.release(SHIFT, false);
+        m.release(LEFT);
+        m.release(SHIFT);
         assert_eq!(m.hint(), "Enter：加入自訂詞");
         m
     }
@@ -187,7 +187,7 @@ mod tests {
                     assert!(key(&mut m, enter, &out(false, 0)), "held");
                     assert!(!m.press(SHIFT, false) && m.hint() == said, "neither it nor Shift takes the hint away");
                 }
-                m.release(enter, false);
+                m.release(enter);
                 assert_eq!(m.hint(), said, "nor does letting go");
                 // This one sends the text, and goes on in the app while it is held.
                 assert!(!key(&mut m, enter, &out(false, 0)) && m.hint().is_empty());
@@ -230,19 +230,17 @@ mod tests {
     /// X11 can repeat a key as going up and down. Told that it repeats, it is the same press; not told, it is a new one (docs/spec/linux.md §8).
     #[test]
     fn a_key_that_repeats_as_going_up_and_down_needs_to_be_told() {
-        for (up, down) in [(true, true), (false, true)] {
-            let mut m = marked();
-            assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
-            for _ in 0..3 {
-                m.release(XK_RETURN, up);
-                assert!(m.press(XK_RETURN, down));
-            }
-            m.release(XK_RETURN, false);
-            assert!(!m.press(XK_RETURN, false));
-        }
         let mut m = marked();
         assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
-        m.release(XK_RETURN, false);
+        for _ in 0..3 {
+            m.release(XK_RETURN);
+            assert!(m.press(XK_RETURN, true));
+        }
+        m.release(XK_RETURN);
+        assert!(!m.press(XK_RETURN, false));
+        let mut m = marked();
+        assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
+        m.release(XK_RETURN);
         assert!(!m.press(XK_RETURN, false));
         // Another key was pressed: what repeats now is not the Enter of the mark.
         let mut m = marked();
@@ -264,7 +262,7 @@ mod tests {
         let mut m = marked();
         assert!(!m.press(XK_RETURN, false));
         m.sent();
-        m.release(XK_RETURN, false);
+        m.release(XK_RETURN);
         assert!(!m.press(XK_RETURN, false));
         m.answer(&out(false, 1));
         assert!(!m.is_held() && !m.press(XK_RETURN, false));
@@ -279,7 +277,7 @@ mod tests {
         let mut m = marked();
         assert!(!m.press(XK_RETURN, false));
         m.sent();
-        m.release(XK_RETURN, false);
+        m.release(XK_RETURN);
         m.answer(&out(false, 1));
         assert!(!m.press(XK_RETURN, false));
     }
@@ -301,7 +299,7 @@ mod tests {
         assert!(!m.press(0x61, false) && m.hint() == MARKING_HINT);
         assert!(!key(&mut m, XK_RETURN, &out(false, 3)));
         assert_eq!(m.hint(), "只能加入 2 到 8 個中文字");
-        m.release(XK_RETURN, false);
+        m.release(XK_RETURN);
         assert!(!m.press(0x61, false) && m.hint().is_empty());
     }
 
@@ -313,7 +311,7 @@ mod tests {
             m.sent();
             m.answer(&out(false, 0));
             assert!(m.hint().is_empty() && !m.press(sym, true));
-            m.release(sym, true);
+            m.release(sym);
         }
     }
 }

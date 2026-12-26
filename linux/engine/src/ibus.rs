@@ -1411,7 +1411,7 @@ impl Engine {
             return false;
         }
         if state & keys::IBUS_RELEASE_MASK != 0 {
-            self.marks.release(keyval, false);
+            self.marks.release(keyval);
         } else if self.marks.press(keyval, false) {
             // Enter has added a word and is still down: its repeats are not to send the text. It still ends a Shift tap.
             self.shift.on_event(keyval, state, now_ms());

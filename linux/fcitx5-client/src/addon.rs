@@ -1623,15 +1623,15 @@ impl Client {
             let (f, o) = self.shift_key(ctx, sym == XK_SHIFT_R, states, release);
             return (flags | f, o);
         }
-        let repeats = states & ks::REPEAT != 0;
         if release {
-            ctx.marks.release(sym, repeats);
+            ctx.marks.release(sym);
             if keys::is_simplified_hotkey_release_key(sym) {
                 ctx.simplified_hotkey_held = false;
             }
             return (flags, None);
         }
         self.shift.interrupt();
+        let repeats = states & ks::REPEAT != 0;
         if ctx.marks.press(sym, repeats) {
             // Enter has added a word and is still down: its repeats are not to send the text.
             return (flags | EAT, None);

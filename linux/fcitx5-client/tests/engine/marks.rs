@@ -345,11 +345,9 @@ fn a_word_is_marked_and_added() {
             assert!(a.down(RETURN, repeat) & addon::EAT != 0);
             assert_eq!((a.text.as_str(), a.preedit.as_str(), a.marked.as_str(), a.x.hint()), ("", "你好", "", "已加入自訂詞"));
         }
-        // X11: it repeats as going up and down, and the frontend says so, of both or of the second one.
-        for up in [REPEAT, 0] {
-            a.up(RETURN, up);
-            assert!(a.down(RETURN, REPEAT) & addon::EAT != 0 && a.text.is_empty());
-        }
+        // X11: it repeats as going up and down, and the frontend says so.
+        a.up(RETURN, REPEAT);
+        assert!(a.down(RETURN, REPEAT) & addon::EAT != 0 && a.text.is_empty());
         a.up(RETURN, 0);
         assert_eq!(a.x.hint(), "已加入自訂詞");
         assert!(e.words().unwrap().contains("你好"));
