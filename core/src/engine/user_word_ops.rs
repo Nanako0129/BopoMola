@@ -356,9 +356,10 @@ impl Engine {
         self.user.as_mut().ok_or(Refused::Failed)?.remove(&reading, &word).map(|_| ()).map_err(|_| Refused::Failed)
     }
 
-    /// ⌘⌫ on a word of the candidate window or the prediction row.
+    /// ⌘⌫ on a word of the candidate window or the prediction row. It leaves the list only where the list is read. While that is hidden
+    /// (`set_learning_read`) the item is one of the lexicon, and nothing on the screen says that the user added the same word.
     pub(super) fn forget_entry(&mut self, reading: &[String], word: &str) {
-        let user_word = self.user.as_ref().is_some_and(|u| u.words().has(reading, word));
+        let user_word = self.read_user().is_some_and(|u| u.words.has(reading, word));
         // With a file that cannot be written nothing was touched: the word stays, but what was learned is forgotten as ever.
         if !user_word || self.remove_user_word(&reading.join(" "), word) == Err(Refused::Unavailable) {
             self.drop_learns_of(reading, word);

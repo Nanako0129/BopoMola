@@ -944,6 +944,81 @@ fn command_backspace_takes_a_user_word_out_of_the_file() {
     assert!(list(&e).is_empty() && files_with(&d, "你好").is_empty());
 }
 
+/// The words of the user are hidden, and the lexicon has the same one: what was learned about it goes, as without a list. The word stays in the list and
+/// in its file, and once it is seen again the key takes it out. The same with learning on and off.
+#[test]
+fn command_backspace_leaves_a_hidden_word_in_the_list() {
+    for layout in [Layout::Standard, Layout::Flypy] {
+        for (learning, row) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (reading, word, keys) = if layout == Layout::Standard { ("ㄒㄧㄣ ㄓㄨㄥ", "新中", "") } else { ("ㄋㄧˇ ㄏㄠˇ", "你好", "nihk") };
+            let what = format!("{word}, learning {learning}, in the row {row}");
+            let d = dir();
+            fs::create_dir(&d).unwrap();
+            let record = |w: &str| format!("我們\t{}\t{w}\t2\t{DAY}\n", reading.replace(' ', "-"));
+            fs::write(d.join(LEARNING), format!("{}\n{}{}", core::learn_store::HEADER, record(word), record("別的"))).unwrap();
+            let mut e = opened(&d, if layout == Layout::Standard { TINY } else { FLYPY }, layout);
+            e.user_word_add(reading, word).unwrap();
+            let file = fs::read(d.join(FILE)).unwrap();
+            // The key on the word, in the window or in the row of what is half typed.
+            let forget = |e: &mut Engine| {
+                e.reset(ResetMode::Discard);
+                e.set_left_context("今天");
+                if row {
+                    let mut o = if keys.is_empty() { type_syls(e, "ㄒㄧㄣ") } else { typ(e, &keys[..3]) };
+                    if keys.is_empty() {
+                        o = e.key(k(KeyKind::Tab)).unwrap();
+                    }
+                    for _ in 0..o.total.max(9) {
+                        if o.selected.is_some_and(|i| o.candidates[i] == word) {
+                            break;
+                        }
+                        o = e.key(k(KeyKind::Right)).unwrap();
+                    }
+                    assert!(o.selected.is_some_and(|i| o.candidates[i] == word), "premise, {what}: {:?}", o.candidates);
+                } else if keys.is_empty() {
+                    type_syls(e, reading);
+                    highlight(e, 2, 2, word);
+                } else {
+                    let o = typ(e, keys);
+                    assert_eq!(o.candidates[o.selected.unwrap()], word, "premise, {what}");
+                }
+                assert!(e.key(FORGET).unwrap().handled);
+            };
+            e.set_learning(learning);
+            e.set_learning_read(false);
+            forget(&mut e);
+            assert_eq!(list(&e), [format!("{reading} {word}")], "{what}");
+            assert!(fs::read(d.join(FILE)).unwrap() == file, "{what}");
+            assert_eq!(files_with(&d, word), [FILE], "{what}: what was learned went");
+            assert_eq!(e.learner().records().len(), 1, "{what}: and nothing else");
+            e.set_learning_read(true);
+            forget(&mut e);
+            assert!(list(&e).is_empty() && files_with(&d, word).is_empty(), "{what}: seen again");
+        }
+    }
+}
+
+/// Where nothing is learned (a password field, say) a word that is seen can be taken out all the same. That writes no text: the word is gone from the
+/// files, and what is sent after it teaches nothing.
+#[test]
+fn command_backspace_where_nothing_is_learned_only_takes_away() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱新").unwrap();
+    e.set_learning(false);
+    e.reset(ResetMode::Discard);
+    type_syls(&mut e, R);
+    highlight(&mut e, 2, 2, W);
+    assert!(e.key(FORGET).unwrap().handled);
+    assert_eq!(list(&e), [format!("{R} 閱新")]);
+    assert!(files_with(&d, W).is_empty());
+    e.key(k(KeyKind::Esc)).unwrap();
+    assert!(!e.key(k(KeyKind::Enter)).unwrap().commit.is_empty());
+    assert!(e.learner().is_empty() && fs::read_to_string(d.join(LEARNING)).unwrap_or_default().lines().count() < 2);
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Gate), "nor can it be added there");
+}
+
 /// It has always forgotten what was learned, whatever is wrong with the other file.
 #[test]
 fn command_backspace_still_forgets_when_the_user_file_is_broken() {
