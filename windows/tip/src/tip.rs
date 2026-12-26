@@ -1397,6 +1397,13 @@ pub(crate) fn decide_keypad_test_key_down(
     }
 }
 
+/// What a key is to the open keypad; `None`: it goes on to the core (docs/spec/windows-tip.md §3.16). `marked`: on the screen there is marked text, whose
+/// hint says that Enter adds it. `in_flight`: answers are still to come, and one of them may end that mark; the Enter would then send the text. So the
+/// keypad keeps it, and types nothing before the answers are in.
+pub(crate) fn keypad_key(vk: u32, mods: Mods, marked: bool, in_flight: bool) -> Option<KeypadNavKey> {
+    keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !marked || in_flight)
+}
+
 /// Pure reply classifier for Scenario 2 (`comp.is_some() && sel_open && layout <= 1`) `Esc` dismissal before opening keypad (`WIN-PUNCT-KEYPAD-1` §2.2).
 pub(crate) trait Scenario2EscPort {
     fn record_pending(&mut self, t_out: u64);
@@ -6919,7 +6926,7 @@ impl TextService_Impl {
                 }
             } else if keys::is_keypad_hotkey(vk, mods) {
                 return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
-            } else if let Some(nav) = keys::keypad_nav_key(vk, mods).filter(|nav| !matches!(nav, KeypadNavKey::Enter) || !self.text_is_marked()) {
+            } else if let Some(nav) = keypad_key(vk, mods, self.text_is_marked(), client::has_pending_key()) {
                 match nav {
                     KeypadNavKey::Escape => {
                         self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
@@ -7290,6 +7297,12 @@ impl TextService_Impl {
         } else {
             raw_k
         };
+        // An Enter on marked text adds a word or does nothing: neither it nor its repeats are the app's, also when the host has gone and the text with it
+        // (docs/spec/windows-tip.md §5.6). Nothing is in flight here, so the mark on the screen is the one there is.
+        let on_mark = client::adds_marked(k) && self.text_is_marked();
+        if on_mark {
+            self.eat_repeats_of.set(Some(vk));
+        }
         let me = ctx_id(&ctx);
         let tid = self.tid.get();
         let atoms = self.atoms();
@@ -7386,9 +7399,6 @@ impl TextService_Impl {
                 }
             };
             o2.set(Outcome { ran: true, ..Default::default() });
-            if out.user_word_result != 0 {
-                svc.eat_repeats_of.set(Some(vk));
-            }
             // A composition this instance left open while another owner took the engine is stale: end it before anything else.
             if out.took_over {
                 svc.last_char_kind.set(LastCharKind::Unknown);
@@ -7511,7 +7521,7 @@ impl TextService_Impl {
             self.poll_ended();
             self.sync_layout_sink_for_comp();
             self.sync_langbar_if_simplified_mismatched();
-            return Ok(false);
+            return Ok(on_mark);
         }
         // The candidate window / prediction bar follows the answer, outside the edit session.
         if o.ran || o.eaten {
@@ -7564,7 +7574,7 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
         }
         self.sync_langbar_if_simplified_mismatched();
-        Ok(o.eaten && granted.is_ok())
+        Ok(on_mark || (o.eaten && granted.is_ok()))
     }
 
     /// Shows the last answer that was applied while a key at hand was eaten or went into flight (none: `keep_ui`).
@@ -12948,16 +12958,66 @@ mod tests {
         const ENTER: u32 = 3;
         const ESC: u32 = 6;
 
+        /// `waiting_service` with its one key answered: nothing is in flight, and the text is marked or not. The next key is the second.
+        fn answered_service(marked: bool) -> (ComObject<TextService>, ComObject<MockContext>, ITfContext, crate::pipeio::Pipe) {
+            let (svc, ctx_obj, ctx, host) = waiting_service(1);
+            ctx_obj.sync_write_invoke.set(Some(1));
+            answers(&host, 1, Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() });
+            let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+            svc.pending_key_session(1, req, &ctx);
+            assert_eq!((client::keys_in_flight(), svc.text_is_marked()), (0, marked));
+            (svc, ctx_obj, ctx, host)
+        }
+
+        /// docs/spec/windows-tip.md §5.6: Enter on a mark, held down, and the host has gone, or no longer knows the text, or the app gives no edit session.
+        /// Without a mark the first two end the text just the same, and the repeats are the app's.
+        #[test]
+        fn an_enter_on_a_mark_never_reaches_the_app() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for case in ["the host is gone", "the host lost the text", "no edit session"] {
+                    let (svc, ctx_obj, ctx, host) = answered_service(marked);
+                    let host = match case {
+                        "the host is gone" => {
+                            drop(host);
+                            None
+                        }
+                        "the host lost the text" => {
+                            let lost = Out { ran: true, took_over: true, handled: false, ..empty_out() };
+                            let f = shanjie_win_proto::encode_server(2, &shanjie_win_proto::ServerMsg::Out(lost)).unwrap();
+                            host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                            Some(host)
+                        }
+                        _ => {
+                            ctx_obj.sync_write_invoke.set(None);
+                            Some(host)
+                        }
+                    };
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || case == "the host is gone", "{case}, marked {marked}: the press");
+                    assert_eq!(svc.comp.borrow().is_some(), case == "no edit session", "{case}, marked {marked}: the text");
+                    if marked {
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{case}: a repeat");
+                        }
+                    }
+                    svc.deactivate().unwrap();
+                    drop(host);
+                }
+            }
+            cand::destroy();
+        }
+
         /// docs/spec/windows-tip.md §3.15: Enter on a mark, held down. The host is asked once, the result stands below the text for a second, and the
         /// repeats stay here until the key is let go of.
         #[test]
         fn a_held_enter_on_a_mark_asks_the_host_once() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let _sends = client::test_send_keys();
-            let (svc, ctx_obj, ctx, host) = waiting_service(0);
-            svc.clear_pending_ctx();
-            svc.poller.borrow_mut().clear_pending_key();
-            ctx_obj.sync_write_invoke.set(Some(1));
+            let (svc, ctx_obj, ctx, host) = answered_service(true);
             let edit = create_test_edit_hwnd(false);
             let rect = RECT { left: 100, top: 200, right: 160, bottom: 220 };
             *ctx_obj.view.borrow_mut() = Some(ComObject::new(MockContextView::new(edit.0, Some(rect))).to_interface());
@@ -12968,7 +13028,7 @@ mod tests {
             };
             let shown = || cand::window_for_test().is_some_and(|(_, shown)| shown);
 
-            answers(&host, 1, Out { user_word_result: 1, ..empty_out() });
+            answers(&host, 2, Out { user_word_result: 1, ..empty_out() });
             assert_eq!(enter(0), (TRUE, TRUE));
             assert_eq!(asked(&host), Some(ENTER));
             assert!(shown() && svc.inertia_timer_armed.get(), "the result is on the screen and will go");
@@ -12982,7 +13042,7 @@ mod tests {
             assert!(!shown(), "its time is over");
 
             let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
-            answers(&host, 2, empty_out());
+            answers(&host, 3, empty_out());
             assert_eq!(enter(0), (TRUE, TRUE));
             assert_eq!(asked(&host), Some(ENTER), "a new press is asked about");
             assert_eq!(svc.eat_repeats_of.get(), None);
@@ -13035,8 +13095,8 @@ mod tests {
             cand::destroy();
         }
 
-        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter does what the hint
-        /// says, and types no symbol.
+        /// docs/spec/windows-tip.md §3.16: the keypad is open over marked text. Esc in a pause closes the keypad and leaves the text; Enter in a pause does
+        /// nothing, for the answers may end the mark; with all of them in, it does what the hint says, and types no symbol.
         #[test]
         fn a_mark_comes_before_the_keypad() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -13059,9 +13119,16 @@ mod tests {
                 assert!(!keypad::is_open(), "marked {marked}: Esc closes the keypad");
                 assert_eq!((svc.comp.borrow().is_some(), client::keys_in_flight()), (marked, usize::from(marked)), "marked {marked}: the text and the key in flight");
                 if marked {
-                    answers(&host, 2, mark());
-                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
                     open();
+                    for answered in [false, true] {
+                        if answered {
+                            answers(&host, 2, mark());
+                        }
+                        down(0x0D);
+                        assert_eq!((asked(&host), client::keys_in_flight()), (None, usize::from(!answered)), "the answer is there: {answered}");
+                        assert!(svc.comp.borrow().is_some() && svc.text_is_marked() && keypad::is_open(), "the answer is there: {answered}");
+                    }
+                    answers(&host, 3, Out { user_word_result: 1, ..empty_out() });
                     down(0x0D);
                     assert_eq!(asked(&host), Some(ENTER));
                     assert!(keypad::is_open() && !svc.text_is_marked(), "the next Enter is the keypad's");

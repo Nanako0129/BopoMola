@@ -8,9 +8,9 @@
 //!
 //! In its own file and only in this crate: the Linux client shares `client.rs` and must not need the core.
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
-use crate::keys::{self, Key, Mods};
+use crate::keys::{self, Key, KeypadNavKey, Mods};
 use crate::poll::RowAction;
-use crate::tip::{eat_repeat, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
+use crate::tip::{eat_repeat, keypad_key, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout};
 use shanjie_core::lm::{CappedLexicon, Lm};
 use shanjie_core::Lexicon;
@@ -75,6 +75,10 @@ impl Host {
         }
         let key = CoreKey { kind: KeyKind::from_code(k.kind).unwrap(), ch: char::from_u32(k.ch).unwrap(), modifiers: k.modifiers };
         let o = self.engine.key(key).unwrap();
+        Self::out(held, o)
+    }
+
+    fn out(held: String, o: shanjie_core::engine::Output) -> Out {
         let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         Out {
             config_gen: 0,
@@ -192,6 +196,8 @@ struct App {
     down: u32,
     is_repeat: bool,
     eat_repeats_of: Option<u32>,
+    /// The symbol keypad is open.
+    keypad: bool,
     seen: Seen,
 }
 
@@ -212,6 +218,9 @@ struct Seen {
     escs: u32,
     /// Of those, with Caps Lock on.
     caps_escs: u32,
+    /// Enters on a mark with the keypad open, and those with keys in flight, which are eaten.
+    keypad_enters: u32,
+    keypad_eaten: u32,
 }
 
 impl std::ops::AddAssign for Seen {
@@ -223,6 +232,8 @@ impl std::ops::AddAssign for Seen {
         self.backspaces += o.backspaces;
         self.escs += o.escs;
         self.caps_escs += o.caps_escs;
+        self.keypad_enters += o.keypad_enters;
+        self.keypad_eaten += o.keypad_eaten;
     }
 }
 
@@ -246,7 +257,7 @@ impl App {
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, seen: Seen::default() }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, seen: Seen::default() }
     }
 
     /// With marking on, and the user's words in `dir`.
@@ -265,6 +276,38 @@ impl App {
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
         (self.window, self.page_keys) = (a.sel_open, a.page_keys_open);
+        // The window takes its place.
+        self.keypad &= !self.window;
+    }
+
+    /// A key that the open keypad takes. A symbol closes it; `false`: with keys in flight nothing is typed.
+    fn keypad_press(&mut self, nav: KeypadNavKey, vk: u32, is_repeat: bool) -> bool {
+        match nav {
+            KeypadNavKey::Escape => {
+                if !self.link.may_be_marked(self.has_comp()) {
+                    self.settle();
+                }
+                self.keypad = false;
+            }
+            KeypadNavKey::Enter | KeypadNavKey::Slot(_) if !is_repeat => {
+                self.eat_repeats_of = Some(vk);
+                if !self.link.inflight.is_empty() {
+                    self.timer();
+                    return false;
+                }
+                if self.preedit.is_empty() {
+                    self.sent.push("、".encode_utf16().collect());
+                } else {
+                    let out = Host::out(String::new(), self.host.engine.insert_symbol("、").unwrap().unwrap());
+                    self.link.marked = out.user_word_marking;
+                    self.doc_apply(&out).unwrap();
+                    (self.window, self.page_keys) = (out.candidate_selected >= 0, keys::page_keys_open(&out));
+                }
+                self.keypad = false;
+            }
+            _ => {}
+        }
+        true
     }
 
     /// One key; false: it was eaten without being sent. `behind`: how many keys went behind others.
@@ -281,7 +324,21 @@ impl App {
             self.seen.repeats += 1;
             return true;
         }
-        if vk == ESC && !self.link.inflight.is_empty() {
+        let in_flight = !self.link.inflight.is_empty();
+        if keys::is_keypad_hotkey(vk, mods) {
+            // With keys in flight it does not open.
+            self.keypad = !self.keypad && !in_flight;
+            return self.keypad || !in_flight;
+        }
+        if self.keypad {
+            let marked = self.has_comp() && self.link.marked;
+            self.seen.keypad_enters += u32::from(vk == ENTER && marked && !is_repeat);
+            self.seen.keypad_eaten += u32::from(vk == ENTER && marked && !is_repeat && in_flight);
+            if let Some(nav) = keypad_key(vk, mods, marked, in_flight) {
+                return self.keypad_press(nav, vk, is_repeat);
+            }
+        }
+        if vk == ESC && in_flight {
             if self.link.may_be_marked(self.has_comp()) {
                 self.seen.escs += 1;
                 self.seen.caps_escs += u32::from(mods.caps);
@@ -590,6 +647,9 @@ impl Drop for Folders {
     }
 }
 
+/// Ctrl+Alt+comma: the symbol keypad opens or closes.
+const KEYPAD: (u32, Mods, bool) = (0xBC, Mods { shift: false, ctrl: true, alt: true, win: false, caps: false }, false);
+
 /// One syllable each, as it is typed. Letters at random make too few to mark.
 fn syllables(layout: Layout) -> &'static [&'static str] {
     match layout {
@@ -599,7 +659,7 @@ fn syllables(layout: Layout) -> &'static [&'static str] {
 }
 
 /// A run of about `n` keys with a word marked again and again, and Enter, Esc, Backspace and Delete pressed on it; Enter is held down now and then. The
-/// text, the composition and the user's words end up the same. All three key habits, one after the other; under the Microsoft one Caps Lock is on now and
+/// text, the composition and the user's words end up the same. Now and then the symbol keypad is open over it. All three key habits, one after the other; under the Microsoft one Caps Lock is on now and
 /// then, where it changes nothing but Shift with a letter. Under the others a key with it is the app's.
 fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
     let folders = Folders::new(&format!("{seed}"));
@@ -626,6 +686,11 @@ fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
                 })
                 .map(|vk| (vk, none, false))
                 .collect(),
+            // A mark under the keypad, a key that may end it, and Enter.
+            10 if comp && !plain.keypad && !plain.window && r.below(2) == 0 => {
+                let (vk, mods) = [(ENTER, none), (0x27, shift), (0x25, shift), (BACKSPACE, none)][r.below(4) as usize];
+                vec![KEYPAD, (0x25, shift, false), (vk, mods, false), (ENTER, none, false)]
+            }
             10..=12 if comp => (0..1 + r.below(4)).map(|_| ([0x25, 0x25, 0x25, 0x27, 0x24, 0x23][r.below(6) as usize], shift, false)).collect(),
             // With Shift and no mark it sends the text and starts a new line in the app, which a late answer cannot do any more.
             13 | 14 if comp => vec![(ENTER, if plain.link.marked && r.below(3) == 0 { shift } else { none }, false)],
@@ -638,7 +703,7 @@ fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
                 vec![(vk, mods, false)]
             }
         };
-        for (vk, mods, _) in &mut next {
+        for (vk, mods, _) in next.iter_mut().filter(|(vk, mods, _)| !keys::is_keypad_hotkey(*vk, *mods)) {
             mods.caps = caps && !(mods.shift && (0x41..=0x5A).contains(vk));
         }
         // Held down: only an Enter on a mark repeats here, for the repeats of one that sent the text are the app's.
@@ -685,11 +750,11 @@ fn a_pause_changes_nothing_about_a_mark() {
     for (layout, first) in [(Layout::Standard, 5_000), (Layout::Eten, 6_000)] {
         let mut seen = Seen::default();
         for seed in first..first + runs {
-            seen += same_marks(layout, seed, 80);
+            seen += same_marks(layout, seed, 120);
         }
         println!("{runs} runs: {seen:?}");
-        let Seen { marks, enters, added, repeats, backspaces, escs, caps_escs } = seen;
-        let enough = [(marks, 1), (enters, 3), (added, 10), (repeats, 1), (backspaces, 40), (escs, 20), (caps_escs, 200)].iter().all(|&(n, of)| u64::from(n) > runs / of);
+        let Seen { marks, enters, added, repeats, backspaces, escs, caps_escs, keypad_enters, keypad_eaten } = seen;
+        let enough = [(marks, 1), (enters, 3), (added, 10), (repeats, 1), (backspaces, 40), (escs, 20), (caps_escs, 200), (keypad_enters, 5), (keypad_eaten, 20)].iter().all(|&(n, of)| u64::from(n) > runs / of);
         assert!(enough, "{runs} runs: {seen:?}");
     }
 }
@@ -702,11 +767,11 @@ fn between(a: &mut App) {
 }
 
 /// Every key there is, with everything that can be held down, under each key habit: what the text service sends for it begins a mark in the core, or
-/// `begins_mark` says that it cannot.
+/// `begins_mark` says that it cannot; and on a mark it adds the word, or `adds_marked` says that it does not.
 #[test]
-fn a_key_that_begins_a_mark_is_known_to() {
+fn a_key_that_begins_a_mark_or_adds_it_is_known_to() {
     let folders = Folders::new("known");
-    let (mut begun, mut with_caps) = (0, 0);
+    let (mut begun, mut with_caps, mut added) = (0, 0, 0);
     for key_scheme in 0..=2u8 {
         for held in 0..32u32 {
             let raw = Mods { shift: held & 1 != 0, ctrl: held & 2 != 0, alt: held & 4 != 0, win: held & 8 != 0, caps: held & 16 != 0 };
@@ -718,10 +783,18 @@ fn a_key_that_begins_a_mark_is_known_to() {
                 assert_eq!(client::begins_mark(k), marks, "key scheme {key_scheme}, vk {vk:#x}, held down {held:#b}");
                 begun += u32::from(marks);
                 with_caps += u32::from(marks && raw.caps);
+
+                let mut a = App::marking(Layout::Standard, key_scheme, &folders.0.join("plain"), None);
+                between(&mut a);
+                assert!(a.press(0x24, Mods { shift: true, ..Mods::default() }, &mut 0) && a.link.marked);
+                let adds = a.host.key(k).user_word_result != 0;
+                assert_eq!(client::adds_marked(k), adds, "key scheme {key_scheme}, vk {vk:#x}, held down {held:#b}, on a mark");
+                added += u32::from(adds);
             }
         }
     }
     assert_eq!((begun, with_caps), (16, 4), "four keys under each habit, and with Caps Lock under the Microsoft one");
+    assert_eq!(added, 8, "Enter, alone and with Shift");
 }
 
 /// Shift and a cursor key, a pause, and Esc: the mark goes and the text stays, with Caps Lock on too.
@@ -740,6 +813,36 @@ fn esc_in_a_pause_takes_back_a_mark_nobody_has_seen() {
             }
             a.settle();
             assert_eq!((String::from_utf16(&a.preedit).unwrap().as_str(), a.link.marked, a.seen.marks, a.seen.escs), ("你好", false, 1, 1), "vk {vk:#x}, Caps Lock {caps}");
+        }
+    }
+}
+
+/// Over marked text with the keypad open, a pause, and Enter behind a key that may end the mark. Answered at once, that Enter types a symbol; in the pause
+/// it may be eaten, but the text is never sent.
+#[test]
+fn an_enter_under_the_keypad_does_not_send_the_text_in_a_pause() {
+    let (none, shift) = (Mods::default(), Mods { shift: true, ..Mods::default() });
+    for (before, plain, paused) in [
+        ((ENTER, none), "你、好", "你好"),
+        ((0x27, shift), "你好、", "你好"),
+        ((BACKSPACE, none), "你、", "你"),
+        ((0x25, shift), "你好", "你好"),
+    ] {
+        for (pause, expected) in [(0, plain), (700, paused)] {
+            let folders = Folders::new("keypad");
+            let mut a = App::marking(Layout::Standard, 1, &folders.0.join("plain"), None);
+            for vk in [0x53, 0x55, 0x33, 0x43, 0x4C, 0x33] {
+                assert!(a.press(vk, none, &mut 0));
+            }
+            assert!(a.press(KEYPAD.0, KEYPAD.1, &mut 0) && a.press(0x25, shift, &mut 0));
+            assert!(a.link.marked && a.keypad);
+            a.host.free_at = a.host.now + pause;
+            assert!(a.press(before.0, before.1, &mut 0));
+            assert_eq!(a.link.inflight.len(), usize::from(pause > 0));
+            a.host.now += 90;
+            assert_eq!(a.press(ENTER, none, &mut 0), pause == 0, "after {before:x?}", before = before.0);
+            a.settle();
+            assert_eq!((a.sent.len(), String::from_utf16(&a.preedit).unwrap().as_str()), (0, expected), "vk {:#x}, a pause of {pause} ms", before.0);
         }
     }
 }

@@ -300,6 +300,12 @@ pub(crate) fn begins_mark(k: Key) -> bool {
     k.modifiers == 1 && matches!(k.kind, 7 /* LEFT */ | 8 /* RIGHT */ | 11 /* HOME */ | 12 /* END */)
 }
 
+/// Whether this key, pressed on a mark, adds the marked word: Enter, also with Shift. With Ctrl it is the app's, and the mark stays.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn adds_marked(k: Key) -> bool {
+    k.kind == 3 /* ENTER */ && k.modifiers & !1 == 0
+}
+
 /// One key that was sent and whose answer is still to come: its seq, its deadline and what applying the answer needs, in one place.
 #[repr(C)]
 pub(crate) struct InflightKey {

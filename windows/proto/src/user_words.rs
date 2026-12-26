@@ -117,6 +117,7 @@ pub const RESULT_ALREADY: u8 = 2;
 pub const RESULT_INVALID: u8 = 3;
 /// Nothing may be learned from this text.
 pub const RESULT_NOT_HERE: u8 = 4;
+/// The file could not be written. The host says it too, to an Enter on a mark that the core no longer had.
 pub const RESULT_FAILED: u8 = 5;
 pub const RESULT_FULL: u8 = 6;
 pub const RESULT_UNAVAILABLE: u8 = 7;
