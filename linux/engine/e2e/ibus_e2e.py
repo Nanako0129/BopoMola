@@ -110,17 +110,22 @@ class Client:
         self.mode_updates = []
         self.mode_registers = []
         self.attr_types = set()
+        # The attributes of the last visible preedit, (type, value, start, end), and every change of the auxiliary text ("": hidden).
+        self.attrs = []
+        self.aux = []
         self.bus = IBus.Bus()
         if not self.bus.is_connected():
             raise SystemExit("FAIL no IBus bus")
         self.ic = self.bus.create_input_context(name)
-        caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE
+        caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE | IBus.Capabilite.AUXILIARY_TEXT
         self.ic.set_capabilities(caps)
         self.ic.connect("commit-text", lambda _ic, t: self.commits.append(t.get_text()))
         self.ic.connect("update-lookup-table", self._on_table)
         self.ic.connect("hide-lookup-table", self._on_hide)
         self.ic.connect("update-preedit-text", self._on_preedit)
         self.ic.connect("hide-preedit-text", lambda _ic: self._set_preedit(""))
+        self.ic.connect("update-auxiliary-text", lambda _ic, t, visible: self.aux.append(t.get_text() if visible else ""))
+        self.ic.connect("hide-auxiliary-text", lambda _ic: self.aux.append(""))
         # ibus-daemon does not hand an engine's property signals to the input context (only to a panel, and there is none here), so
         # listen on the bus itself, before the engine is selected: the daemon routes a signal to the match rules clients added.
         conn = self.bus.get_connection()
@@ -158,8 +163,11 @@ class Client:
         self.preedits.append(self.preedit)
         attrs = t.get_attributes()
         i = 0
+        self.attrs = []
         while visible and attrs is not None and attrs.get(i) is not None:
-            self.attr_types.add(int(attrs.get(i).get_attr_type()))
+            a = attrs.get(i)
+            self.attr_types.add(int(a.get_attr_type()))
+            self.attrs.append((int(a.get_attr_type()), a.get_value(), a.get_start_index(), a.get_end_index()))
             i += 1
 
     def press(self, key, shift=False, ctrl=False, alt=False):
@@ -178,6 +186,15 @@ class Client:
         handled = self.ic.process_key_event(sym, code, state)
         pump()
         return handled
+
+    def up_and_down(self, sym, code):
+        """X11: a held key repeats as going up and down. One right behind the other, as they come from there; whether the second one was eaten."""
+        handled = []
+        for state in (RELEASE, 0):
+            self.ic.process_key_event_async(sym, code, state, -1, None, lambda ic, res: handled.append(ic.process_key_event_async_finish(res)))
+        wait_for(lambda: len(handled) == 2, 5)
+        pump()
+        return handled[1]
 
     def type(self, keys):
         return [self.press(k) for k in keys]
@@ -1424,6 +1441,135 @@ def shift_enter_commit_only_steps(c):
     c.press("Escape")
     c.press("Escape")
     c.commits.clear()
+
+
+def marking_steps(c):
+    """docs/spec/linux.md §3.1: a marked word stands out in the preedit, the auxiliary text says what Enter does and what came of it, an Enter that is held
+    after adding does nothing more; with the setting off (the default) none of it is there."""
+    conf = "KeyScheme=2\nPrediction=0\nRerank=0\n"
+    words = os.path.join(LEARN_DIR, "userwords.tsv")
+    hint = "Enter：加入自訂詞"
+    left, enter = (0xFF51, 105), (0xFF0D, 28)
+    highlights = ibus_version() >= (1, 5, 33)
+    old = snapshot(SETTINGS)
+
+    def attrs(start, end):
+        """Of 你好 with `start` to `end` marked."""
+        if highlights:
+            # The underline, and hints: 1 the preedit, 2 the selection.
+            return [(1, 1, 0, 2)] + [(4, v, a, b) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
+        return [(1, v, a, b) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
+
+    def clean():
+        for _ in range(3):
+            c.press("Escape")
+        c.commits.clear()
+        c.aux.clear()
+
+    def mark(n):
+        clean()
+        c.type(NIHAO)
+        for _ in range(n):
+            c.raw_key(*left, SHIFT)
+            c.raw_key(*left, SHIFT | RELEASE)
+
+    write_settings(conf)
+    pump(4.0)
+    mark(2)
+    check("marking off: the preedit is as it was and there is no auxiliary text",
+          c.preedit == "你好" and c.aux == [] and all(a[:2] != (1, 2) for a in c.attrs) and (highlights or c.attrs == [(1, 1, 0, 2)]), repr((c.attrs, c.aux)))
+    handled = [c.raw_key(*enter, 0) for _ in range(3)]
+    c.raw_key(*enter, RELEASE)
+    check("marking off: Enter sends the text, and is the app's while it is held",
+          handled == [True, False, False] and c.commits == ["你好"] and c.aux == [] and not os.path.exists(words), repr((handled, c.commits, c.aux)))
+
+    write_settings(conf + "UserWordMarking=1\n")
+    on = wait_for(lambda: mark(1) or c.aux, 10)
+    check("marking on: what is marked stands out, and the auxiliary text says what Enter does", on == [hint] and c.attrs == attrs(1, 2), repr((c.attrs, c.aux)))
+    c.press("Return")
+    check("one character is not added", c.commits == [] and c.preedit == "你好" and c.aux == [hint, "只能加入 2 到 8 個中文字"], repr((c.commits, c.preedit, c.aux)))
+    # With Alt it is the app's: the core never sees it, and the result goes all the same.
+    c.press("a", alt=True)
+    check("any key takes the result away", c.aux[-1] == "" and c.preedit == "你好", repr((c.aux, c.preedit)))
+    clean()
+    c.type(NIHAO)
+    c.raw_key(0xFF50, 102, 0)
+    c.raw_key(0xFF53, 106, SHIFT)
+    check("the first character alone can be marked", c.attrs == attrs(0, 1), repr(c.attrs))
+    mark(2)
+    check("the whole preedit can be marked", c.attrs == attrs(0, 2) and c.aux == [hint], repr((c.attrs, c.aux)))
+    c.press("Escape")
+    check("Escape takes the mark back and leaves the text",
+          c.preedit == "你好" and c.commits == [] and c.aux == [hint, ""] and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.commits, c.attrs, c.aux)))
+
+    # The panel's full width is a setting of the core, and a change of those takes a mark back.
+    for state in (IBus.PropState.CHECKED, IBus.PropState.UNCHECKED):
+        mark(2)
+        c.ic.property_activate("FullWidth", state)
+        pump(0.2)
+        check("full width in the panel takes the mark back at once", c.aux == [hint, ""] and c.preedit == "你好" and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.attrs, c.aux)))
+        c.press("Return")
+        check("and Enter sends the text", c.commits == ["你好"] and not os.path.exists(words), repr(c.commits))
+    # Nobody hears that a change of the settings took it back in the core.
+    mark(2)
+    write_settings(conf + "UserWordMarking=1\nFuzzyFlags=1\n")
+    pump(4.0)
+    c.press("Return")
+    check("a setting that changed took the mark back: its Enter sends nothing and says that the word was not saved",
+          c.commits == [] and c.preedit == "你好" and c.aux == [hint, "沒有存好，請再試一次"] and all(a[:2] != (1, 2) for a in c.attrs) and not os.path.exists(words),
+          repr((c.commits, c.preedit, c.attrs, c.aux)))
+    pump(0.1)
+    c.press("Return")
+    check("and the next one sends the text", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
+
+    mark(2)
+    handled = [c.raw_key(*enter, 0) for _ in range(4)]
+    c.shift_tap("L")
+    handled += [c.up_and_down(*enter) for _ in range(20)]
+    check("a held Enter adds the word and does nothing more",
+          handled == [True] * 24 and c.commits == [] and c.preedit == "你好" and c.aux == [hint, "已加入自訂詞"], repr((handled, c.commits, c.preedit, c.aux)))
+    c.raw_key(*enter, RELEASE)
+    check("the word is in the file, and the result stays until the next key", "你好" in snapshot(words)[0].decode() and c.aux[-1] == "已加入自訂詞", repr(c.aux))
+    pump(0.1)
+    c.press("Return")
+    check("the next Enter sends the text and takes the result away", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
+
+    # Marked from the left: the cursor is at the end, where a prediction row could come.
+    write_settings("KeyScheme=2\nPrediction=1\nRerank=1\nUserWordMarking=1\n")
+    pump(4.0)
+    clean()
+    c.type(NIHAO)
+    c.raw_key(0xFF50, 102, 0)
+    c.raw_key(0xFF57, 107, SHIFT)
+    c.press("Return")
+    pump(0.6)
+    check("the result stays: nothing comes after it by itself", c.aux == [hint, "已經是自訂詞"], repr((c.visible_row(), c.aux)))
+    write_settings(conf + "UserWordMarking=1\n")
+    pump(4.0)
+
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.PRIVATE)
+    before = snapshot(words)
+    mark(2)
+    c.press("Return")
+    check("nothing is added from a PRIVATE field", c.aux == [hint, "這裡不能加入自訂詞"] and c.preedit == "你好" and snapshot(words) == before, repr((c.aux, c.preedit)))
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.NONE)
+    mark(2)
+    c.content(IBus.InputPurpose.PASSWORD, IBus.InputHints.NONE)
+    check("into a password field: the preedit and the auxiliary text go", c.preedit == "" and c.aux[-1] == "" and c.commits == [], repr((c.preedit, c.aux, c.commits)))
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.NONE)
+    mark(2)
+    c.ic.focus_out()
+    pump(0.2)
+    check("the focus goes: the auxiliary text goes too", c.aux[-1] == "", repr(c.aux))
+    c.ic.focus_in()
+    pump(0.2)
+    clean()
+    if old:
+        write_settings(old[0].decode())
+    else:
+        os.remove(SETTINGS)
+    pump(4.0)
+    clean()
 
 
 def symbol_menu_steps(c):
@@ -2766,6 +2912,7 @@ def main():
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)
+    marking_steps(c)
     row_wake_steps(c)
     ibus_ctrl_socket_steps(c)
     notready_buf_steps()

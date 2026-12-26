@@ -42,9 +42,10 @@ void bopomola_client_free(BopomolaClient *client);
 BopomolaCtx *bopomola_ctx_new(BopomolaClient *client);
 void bopomola_ctx_free(BopomolaCtx *ctx);
 
-/* sym: keysym; code: X keycode (evdev + 8); states: fcitx5 KeyStates; caps: fcitx5 CapabilityFlags; program: InputContext::program(). */
+/* sym: keysym; code: X keycode (evdev + 8); states: fcitx5 KeyStates; time: KeyEvent::time(), 0 when the frontend does not say; caps: fcitx5
+ * CapabilityFlags; program: InputContext::program(). */
 uint32_t bopomola_key(BopomolaClient *client, BopomolaCtx *ctx, uint32_t sym, uint32_t code, uint32_t states, bool release,
-                      uint64_t caps, const uint8_t *program, size_t program_len, BopomolaOut **out);
+                      uint32_t time, uint64_t caps, const uint8_t *program, size_t program_len, BopomolaOut **out);
 uint32_t bopomola_pick(BopomolaClient *client, BopomolaCtx *ctx, uint32_t index, uint64_t caps, const uint8_t *program,
                        size_t program_len, BopomolaOut **out);
 uint32_t bopomola_tick(BopomolaClient *client, BopomolaCtx *ctx, BopomolaOut **out);
@@ -53,6 +54,8 @@ void bopomola_focus_in(BopomolaClient *client, BopomolaCtx *ctx, const uint8_t *
 /* Drops this context's active composition. Returns flags (BOPOMOLA_FULL_WIDTH / BOPOMOLA_SIMPLIFIED if state changed). */
 uint32_t bopomola_release(BopomolaClient *client, BopomolaCtx *ctx);
 bool bopomola_ascii(const BopomolaCtx *ctx);
+/* What to show beside the composition while a word is marked and added, or nothing. Ask after every call above that takes `ctx`. A fixed text: it stays valid. */
+void bopomola_hint(const BopomolaCtx *ctx, const uint8_t **ptr, size_t *len);
 /* True iff KeyScheme == 2 (Chewing) and Layout <= 1 (Standard/ETen): only then is FullWidth shown. */
 bool bopomola_full_width_enabled(const BopomolaClient *client);
 /* Current full-width state of this input context (always false when disconnected or FullWidth disabled). */
@@ -83,6 +86,8 @@ void bopomola_out_free(BopomolaOut *out);
 void bopomola_out_commit(const BopomolaOut *out, const uint8_t **ptr, size_t *len);
 void bopomola_out_preedit(const BopomolaOut *out, const uint8_t **ptr, size_t *len);
 size_t bopomola_out_cursor(const BopomolaOut *out); /* byte offset into the preedit */
+/* What the user marked to add it: bytes `*from` to `*to` of the preedit. false: nothing is marked, and neither is written. */
+bool bopomola_out_mark(const BopomolaOut *out, size_t *from, size_t *to);
 size_t bopomola_out_candidate_count(const BopomolaOut *out);
 bool bopomola_out_candidate(const BopomolaOut *out, size_t index, const uint8_t **ptr, size_t *len);
 /* What to draw in front of candidate `index`: the key that picks it, the Tab glyph on the passive prediction row, or nothing. */

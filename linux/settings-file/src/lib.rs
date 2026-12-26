@@ -117,8 +117,8 @@ pub fn parse_all(text: &str) -> (Settings, LinuxExtras) {
     }));
     // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
     s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
-    // Marking a word to add it does not follow the key scheme on Linux (docs/spec/linux.md §4.1): off, and nothing turns it on yet.
-    s.user_word_marking = 2;
+    // Marking a word to add it does not follow the key scheme on Linux (docs/spec/linux.md §4.1): off unless it is turned on.
+    s.user_word_marking = if vals.get(ws::VAL_USER_WORD_MARKING) == Some(&1) { 1 } else { 2 };
     // MEM-MODE-SWITCH-1: Linux has no load-mode switch and always loads memory first (docs/spec/linux.md §4.1); an `AssetMode`
     // left in the file reads as 0.
     s.asset_mode = 0;
@@ -150,6 +150,7 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_SHIFT_LETTER, ws::SHIFT_LETTER_MAX as u32),
     (ws::VAL_SPACE_BEHAVIOR, ws::SPACE_BEHAVIOR_MAX as u32),
     (VAL_SHIFT_ENTER_COMMIT_ONLY, 1),
+    (ws::VAL_USER_WORD_MARKING, ws::USER_WORD_MARKING_MAX as u32),
     (ws::VAL_HALF_PUNCT, 1),
     (ws::VAL_HALF_PUNCT_MASK, ws::HALF_PUNCT_ALL_MASK),
     (ws::VAL_PROFILE_MODE, 2),
@@ -598,10 +599,19 @@ mod tests {
         assert_eq!((parse("CtrlPunct=0\n").ctrl_punct_choice(), parse("CtrlPunct=1\n").ctrl_punct_choice()), (0, 1));
     }
 
-    /// Off under every key habit: the one that has it on in Windows is no reason here.
+    /// Off under every key habit until it is turned on: the one that has it on in Windows is no reason here.
     #[test]
     fn marking_a_word_does_not_follow_the_key_scheme() {
-        assert!(["", "KeyScheme=0\n", "KeyScheme=1\n", "KeyScheme=2\n"].iter().all(|t| !parse(t).user_word_marking_on()));
+        for habit in ["", "KeyScheme=0\n", "KeyScheme=1\n", "KeyScheme=2\n"] {
+            for (line, want) in [("", 2), ("UserWordMarking=0\n", 2), ("UserWordMarking=1\n", 1), ("UserWordMarking=2\n", 2), ("UserWordMarking=3\n", 2)] {
+                let s = parse(&format!("{habit}{line}"));
+                assert!(s.user_word_marking == want && s.user_word_marking_on() == (want == 1), "{habit:?} {line:?}");
+            }
+        }
+        assert!((0..=2).all(|v| valid(ws::VAL_USER_WORD_MARKING, v)) && !valid(ws::VAL_USER_WORD_MARKING, 3));
+        let on = apply("KeyScheme=1\n", &[(ws::VAL_USER_WORD_MARKING, 1)]);
+        assert!(on == "KeyScheme=1\nUserWordMarking=1\n" && parse(&on).user_word_marking_on());
+        assert!(!parse(&apply(&on, &[(ws::VAL_USER_WORD_MARKING, 2)])).user_word_marking_on());
     }
 
     #[test]

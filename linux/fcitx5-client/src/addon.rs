@@ -10,6 +10,7 @@
 
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply, Step};
+use crate::marking::{Marks, When};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
 use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
@@ -213,6 +214,8 @@ pub struct Ctx {
     is_browser: bool,
     /// Suppresses key-repeat while `Ctrl+Alt+G` stays held (cleared on release, `Shift`, `focus_in`, `end`, `passthrough`; `SEC-05`).
     simplified_hotkey_held: bool,
+    /// The hint while a word is marked and added, and the Enter that is held after it.
+    marks: Marks,
 }
 
 impl Ctx {
@@ -224,8 +227,15 @@ impl Ctx {
         self.composing
     }
 
-    /// What an answer says about the composition, whether or not others are still to come.
+    /// What to show beside the composition now, whatever the last call gave back; empty: nothing.
+    pub fn hint(&self) -> &'static str {
+        self.marks.hint()
+    }
+
+    /// What an answer says about the composition, whether or not others are still to come. Every answer comes by here by itself: two taken together
+    /// (`then`) have the result of the second one only.
     fn note_out(&mut self, o: &Out) {
+        self.marks.answer(o);
         self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
     }
@@ -245,6 +255,7 @@ impl Ctx {
         self.window_open = false;
         self.last_char_kind = LastCharKind::Unknown;
         self.simplified_hotkey_held = false;
+        self.marks.ended();
         self.gate.composition_ended();
         self.poller.ended();
     }
@@ -1171,6 +1182,7 @@ impl Client {
             excluded_ascii: true,
             is_browser: false,
             simplified_hotkey_held: false,
+            marks: Marks::default(),
         }
     }
 
@@ -1452,6 +1464,7 @@ impl Client {
     }
 
     fn release_inner(&mut self, ctx: &mut Ctx) {
+        ctx.marks.left();
         // The keys in flight of another context have taken the engine from this one already; they and their answers are not this one's to give up.
         if self.inflight_owner().is_some_and(|c| c != ctx.id) {
             ctx.end();
@@ -1591,13 +1604,20 @@ impl Client {
     /// One fcitx5 key event (`sym` keysym, `code` X keycode = evdev + 8, `states` fcitx5 `KeyStates`).
     #[allow(clippy::too_many_arguments)]
     pub fn key(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
-        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, caps, program))
+        self.key_at(ctx, sym, code, states, release, 0, caps, program)
+    }
+
+    /// `key`, with what fcitx5 says about when it happened (milliseconds; 0: the frontend does not say).
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_at(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, time, caps, program))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let at = When { told: time, seen: self.now() };
         // The gate is sampled on every key, never cached.
-        let mut flags = self.update(ctx, caps, program);
+        let flags = self.update(ctx, caps, program);
         if ctx.gate.passthrough() {
             ctx.simplified_hotkey_held = false;
             self.shift.interrupt();
@@ -1611,15 +1631,29 @@ impl Client {
             return (flags | f, o);
         }
         if release {
+            ctx.marks.release(sym, at);
             if keys::is_simplified_hotkey_release_key(sym) {
                 ctx.simplified_hotkey_held = false;
             }
             return (flags, None);
         }
         self.shift.interrupt();
+        if ctx.marks.press(sym, ibus_state(states, false), states & ks::REPEAT != 0, at) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text.
+            return (flags | EAT, None);
+        }
+        let (flags, out) = self.key_press(ctx, sym, code, states, flags, caps, program);
+        // The screen says that this Enter adds the word. When the engine is gone the text is sent all the same (`END`), but the Enter is not the app's.
+        (if ctx.marks.dealt(sym) { flags | EAT } else { flags }, out)
+    }
+
+    /// A key that went down, past the gate, the Shifts and the Enter that is held on a mark.
+    #[allow(clippy::too_many_arguments)]
+    fn key_press(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, mut flags: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let repeats = states & ks::REPEAT != 0;
         let ibus_st = ibus_state(states, false);
         if keys::is_simplified_hotkey(sym, ibus_st) {
-            if !ctx.simplified_hotkey_held && (states & ks::REPEAT) == 0 {
+            if !ctx.simplified_hotkey_held && !repeats {
                 ctx.simplified_hotkey_held = true;
                 flags |= self.toggle_simplified_output_inner(ctx, caps, program);
             }
@@ -1747,6 +1781,7 @@ impl Client {
         let (allow_learning, _) = ctx.gate.sample();
         let composing = ctx.composing;
         let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: composing, is_shift_space, t_start_us: 0 };
+        ctx.marks.sent();
         let mut reply = Reply::Pass;
         for again in [false, true] {
             if !self.ensure(hard, &mut flags) {

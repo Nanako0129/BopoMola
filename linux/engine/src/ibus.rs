@@ -22,6 +22,7 @@ use crate::rerank::Owner;
 use bopomola_engine::bell;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
 use bopomola_engine::done::{self, Done};
+use bopomola_engine::marking::{Marks, When};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
@@ -747,6 +748,8 @@ impl Factory {
             shift: ShiftKeys::default(),
             last_char_kind: LastCharKind::Unknown,
             last_preedit: None,
+            marks: Marks::default(),
+            hint_shown: "",
             table_shown: false,
             passive_shown: false,
             hold_until: None,
@@ -826,8 +829,12 @@ struct Engine {
     shift: ShiftKeys,
     /// Memory-only previous-character category for `CjkSpacing` (R2: zero characters stored).
     last_char_kind: LastCharKind,
-    /// The last preedit sent (text, cursor, active span): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
-    last_preedit: Option<(Vec<u16>, u32, u32, u32)>,
+    /// The last preedit sent (text, cursor, active span, whether that is marked): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
+    last_preedit: Option<(Vec<u16>, u32, u32, u32, bool)>,
+    /// The hint while a word is marked and added, and the Enter that is held after it.
+    marks: Marks,
+    /// The hint that is on screen as the auxiliary text; empty: none.
+    hint_shown: &'static str,
     /// A lookup table is on screen; only then is a `HideLookupTable` sent after a key.
     table_shown: bool,
     /// What is on screen is the passive prediction row (a candidate-less `Out` with `pred_pending` keeps it, up to `INERTIA`).
@@ -919,6 +926,7 @@ impl Engine {
     }
 
     async fn apply(&mut self, em: &SignalEmitter<'_>, o: &Out) -> (bool, bool) {
+        self.marks.answer(o);
         let (spacing_on, blocked_before_end) = self.cjk_spacing_state();
         if o.core_error || !spacing_on || blocked_before_end {
             self.last_char_kind = LastCharKind::Unknown;
@@ -931,13 +939,13 @@ impl Engine {
         }
         // Else (`o.commit.is_empty() && spacing_on && !blocked_before_end && !o.core_error`):
         // preserve `self.last_char_kind` so `tick()` snapshots and empty `toggle()` do not wipe `Han`.
-        let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len);
+        let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len, o.user_word_marking);
         if !o.commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
             if o.preedit.is_empty() {
                 let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
             } else {
                 let cursor = t::cursor_chars(&o.preedit, o.cursor_utf16);
-                let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint());
+                let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint(), o.user_word_marking);
                 let _ = Engine::update_preedit_text(em, text, cursor, true, t::PREEDIT_COMMIT).await;
             }
             self.last_preedit = Some(shown);
@@ -961,7 +969,18 @@ impl Engine {
         } else {
             self.hide_table(em).await;
         }
+        self.show_hint(em).await;
         (spacing_on, blocked_before_end)
+    }
+
+    /// Sends the hint of `marks` when it is not the one on screen.
+    async fn show_hint(&mut self, em: &SignalEmitter<'_>) {
+        let hint = self.marks.hint();
+        if hint == self.hint_shown {
+            return;
+        }
+        self.hint_shown = hint;
+        let _ = if hint.is_empty() { Engine::hide_auxiliary_text(em).await } else { Engine::update_auxiliary_text(em, t::text(hint, false), true).await };
     }
 
     /// Hide the table if one is shown and forget the passive row.
@@ -996,6 +1015,8 @@ impl Engine {
         self.table_shown = false;
         // Unconditional: the daemon may hold a table this object lost track of.
         let _ = Engine::hide_lookup_table(em).await;
+        self.marks.left();
+        self.show_hint(em).await;
     }
 
     /// Drops the composition without committing it (into `PasswordOrPin`, or `Reset`): releases the core's state, hides the
@@ -1188,28 +1209,13 @@ impl Engine {
             self.timer_on = false;
         }
     }
-}
 
-#[interface(name = "org.freedesktop.IBus.Engine")]
-impl Engine {
-    async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
-        let _busy = Busy::enter();
-        if self.destroyed {
-            self.clear_notready();
-            self.timer_on = false;
-            return false;
-        }
-        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor NotReadyBuf, nor the Shift tracker,
-        // nor the switch, nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
-        if self.gate.passthrough() {
-            self.clear_notready();
-            self.simplified_hotkey_held = false;
-            return false;
-        }
-        self.sync_engine_properties(&em).await;
+    /// A key past the gate and the Enter that is held on a mark. Whether it is the input method's.
+    async fn key_event(&mut self, keyval: u32, keycode: u32, state: u32, em: &SignalEmitter<'_>) -> bool {
+        self.sync_engine_properties(em).await;
         if engine::ready() {
             if !self.notready_buf.is_empty() {
-                self.replay_notready(&em, replay_now()).await;
+                self.replay_notready(em, replay_now()).await;
             } else if self.notready_buf.is_abandoned() {
                 self.notready_buf.reset_ready();
             }
@@ -1245,7 +1251,7 @@ impl Engine {
                 match self.shift.on_event(keyval, state, now_ms()) {
                     Seen::Tap(side) => {
                         if side_allowed(cfg.shift_side, side) {
-                            self.toggle(&em).await;
+                            self.toggle(em).await;
                         }
                         return false;
                     }
@@ -1289,7 +1295,7 @@ impl Engine {
                 PushOutcome::Buffered => match replay_register(self.server.clone(), self.path.clone()) {
                     RegisterOutcome::Registered => return true,
                     RegisterOutcome::AlreadyReady => {
-                        self.replay_notready(&em, replay_now()).await;
+                        self.replay_notready(em, replay_now()).await;
                         return true;
                     }
                     RegisterOutcome::Full => {
@@ -1306,15 +1312,15 @@ impl Engine {
                 self.last_char_kind = LastCharKind::Unknown;
                 return false;
             };
-            let handled = self.answer(&em, a).await;
+            let handled = self.answer(em, a).await;
             if toggled {
-                self.update_full_width(&em).await;
+                self.update_full_width(em).await;
             }
             return handled;
         }
         // Close the race where `engine::ready()` became true after the top check above: replay FIFO before the new key.
         if !self.notready_buf.is_empty() {
-            self.replay_notready(&em, replay_now()).await;
+            self.replay_notready(em, replay_now()).await;
         } else if self.notready_buf.is_abandoned() {
             self.notready_buf.reset_ready();
         }
@@ -1330,7 +1336,7 @@ impl Engine {
             if self.last_char_kind == LastCharKind::Han {
                 if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
                     let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                    let _ = Engine::commit_text(&em, t::text(&text, false)).await;
+                    let _ = Engine::commit_text(em, t::text(&text, false)).await;
                     return true;
                 }
             }
@@ -1349,7 +1355,7 @@ impl Engine {
         };
         let handled = match a {
             Answer::Out(o) => {
-                let (spacing_on, blocked_before_end) = self.apply(&em, &o).await;
+                let (spacing_on, blocked_before_end) = self.apply(em, &o).await;
                 self.ensure_timer();
                 if o.handled {
                     true
@@ -1364,7 +1370,7 @@ impl Engine {
                 } else if self.last_char_kind == LastCharKind::Han {
                     if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
                         let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                        let _ = Engine::commit_text(&em, t::text(&text, false)).await;
+                        let _ = Engine::commit_text(em, t::text(&text, false)).await;
                         true
                     } else {
                         self.last_char_kind = cjk_spacing::passthrough_next_kind(keyval, state);
@@ -1381,8 +1387,43 @@ impl Engine {
             }
         };
         if toggled {
-            self.update_full_width(&em).await;
+            self.update_full_width(em).await;
         }
+        handled
+    }
+}
+
+#[interface(name = "org.freedesktop.IBus.Engine")]
+impl Engine {
+    async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
+        let _busy = Busy::enter();
+        if self.destroyed {
+            self.clear_notready();
+            self.timer_on = false;
+            return false;
+        }
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor NotReadyBuf, nor the Shift tracker,
+        // nor the switch, nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
+        if self.gate.passthrough() {
+            self.clear_notready();
+            self.simplified_hotkey_held = false;
+            return false;
+        }
+        // IBus does not say when a key went up or down.
+        let at = || When { told: 0, seen: now_ms() };
+        let up = state & keys::IBUS_RELEASE_MASK != 0;
+        if !up && self.marks.press(keyval, state, false, at()) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text. It still ends a Shift tap.
+            self.shift.on_event(keyval, state, now_ms());
+            return true;
+        }
+        let handled = self.key_event(keyval, keycode, state, &em).await;
+        if up {
+            // An app that waits for the answer sends nothing before it: what this took is not time the key was up.
+            self.marks.release(keyval, at());
+        }
+        // The core was not asked, or had nothing new: a result goes with the next key all the same.
+        self.show_hint(&em).await;
         handled
     }
 
@@ -1505,6 +1546,15 @@ impl Engine {
             Some(t::PropertyActivate::InputMode) => self.toggle(&em).await,
             Some(t::PropertyActivate::FullWidth(fw)) => {
                 self.full_width = fw;
+                if self.marks.marking() {
+                    // The core hears of it with the next key, before that key does anything, and it ends the mark: an Enter would not add the word that the screen
+                    // says it adds. It is told now, and what it shows then has no mark.
+                    let owner = self.owner;
+                    let (a, ()) = bopomola_engine::keys::retry_busy(KEY_BUSY_BUDGET, KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
+                        (engine::set_full_width(owner, fw, true), ())
+                    });
+                    let _ = self.answer(&em, a).await;
+                }
                 self.update_full_width(&em).await;
             }
             Some(t::PropertyActivate::SimplifiedOutput(next)) => {
@@ -1561,6 +1611,10 @@ impl Engine {
     async fn update_lookup_table(em: &SignalEmitter<'_>, table: Value<'_>, visible: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn hide_lookup_table(em: &SignalEmitter<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn update_auxiliary_text(em: &SignalEmitter<'_>, text: Value<'_>, visible: bool) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn hide_auxiliary_text(em: &SignalEmitter<'_>) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn register_properties(em: &SignalEmitter<'_>, props: Value<'_>) -> zbus::Result<()>;
     #[zbus(signal)]

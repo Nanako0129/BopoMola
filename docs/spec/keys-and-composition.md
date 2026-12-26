@@ -407,7 +407,7 @@
 | 7 | `Unavailable` | 自訂詞的檔現在不能用 | 自訂詞現在無法使用 |
 
 - **圈選中的提示**：「Enter：加入自訂詞」（macOS 寫 Return）。平常組字時目前的詞段也有反白，只看反白分不出現在按 Enter 會加詞還是送出，所以殼一定要顯示這一行。
-- 殼的設定值 `UserWordMarking`（Windows）：0 跟隨按鍵習慣（預設；微軟注音是開，其他是關）、1 開、2 關。macOS 與 Linux 是開關，預設關。
+- 殼的設定值 `UserWordMarking`（Windows）：0 跟隨按鍵習慣（預設；微軟注音是開，其他是關）、1 開、2 關。macOS 與 Linux 是開關，預設關；Linux 用同一個名稱與值，0 也是關。
 - **按住 Enter**：`Key` 不帶「重複」的資訊，核心分不出按住與再按一次。殼收到帶 `user_word_result` 的輸出後，要吃掉同一次按住的重複 Enter，直到放開，否則按住會接著送出組字。macOS 看事件的 `isARepeat`（`docs/spec/macos-shell.md` §4）。
 - **Enter 前的等待**（§7.3）：圈選中的 Enter 不送出，殼不用等校正。
 - **核心取消了圈選、畫面還沒更新**：取消圈選的呼叫如果不是按鍵（改設定、語氣檔、全形狀態），殼要不就馬上把回來的快照畫出來（macOS），要不就保證畫面還寫著「Enter：加入自訂詞」時，Enter 不會送出文字。Windows 與 Linux 是後者：這些快照到不了客戶端，所以常駐程序記得上一次給客戶端看的有沒有圈選（`Shared.marking`；切換全形的回應只有呼叫者會畫出來時才算，`engine::set_full_width` 的 `drawn`），之後收到作用在圈選上的鍵（Enter、Shift＋Enter、Esc、Backspace、Delete）就先問核心（`send_to_mark`）。圈選還在就照常處理；不在了就吃掉這個鍵，什麼都不做，回目前的組字，畫面跟著更新，Enter 另外帶結果 5。下一次按才照沒有圈選處理。
