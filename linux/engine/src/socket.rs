@@ -520,44 +520,63 @@ pub fn sandbox(_fd: RawFd, _pid: i32) -> Sandbox {
     Sandbox::No
 }
 
-/// Reads exactly `buf` by `deadline` (`None`: no limit).
-fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>) -> io::Result<()> {
+/// Reads exactly `buf` by `deadline` (`None`: no limit). `there`: past it, what has already arrived is still taken, without waiting. When this process
+/// itself was held up in the middle of a frame (stopped, or paged out), the clock went on but the client had sent everything in time.
+fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>, there: bool) -> io::Result<()> {
     let mut got = 0;
     while got < buf.len() {
-        let wait = match deadline {
-            None => None,
-            Some(d) => {
-                let left = d.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                // std refuses a zero timeout.
-                Some(left.max(Duration::from_millis(1)))
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        let read = if left.is_some_and(|l| l.is_zero()) {
+            if !there {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            read_now(s, &mut buf[got..])
+        } else {
+            // std refuses a zero timeout.
+            s.set_read_timeout(left.map(|l| l.max(Duration::from_millis(1))))?;
+            match s.read(&mut buf[got..]) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+                r => r,
             }
         };
-        s.set_read_timeout(wait)?;
-        match s.read(&mut buf[got..]) {
+        match read {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => got += n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
             Err(e) => return Err(e),
         }
     }
     Ok(())
 }
 
+/// What is there now; `WouldBlock` when nothing is. The socket itself stays blocking, or its writes would lose their time limit.
+fn read_now(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: a live socket and a live buffer of that length.
+    let n = unsafe { libc::recv(s.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n as usize)
+}
+
 /// One frame of a connection (§2.1 item 5): its first byte by `first_by` (`None`: a connection may idle forever), then the whole
-/// frame within [`FRAME`] of that byte and by `all_by`. The length is checked (`frame_len`) before anything is allocated.
+/// frame within [`FRAME`] of that byte and by `all_by`. `all_by` is the limit of a peer that is not let in yet and holds whatever has arrived; [`FRAME`]
+/// alone is about a peer that stops in the middle, so a frame that is there is read however late this process gets to it. The length is checked (`frame_len`) before anything is allocated.
 pub fn read_frame(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Vec<u8>> {
+    read_frame_within(s, first_by, all_by, FRAME)
+}
+
+fn read_frame_within(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>, frame: Duration) -> io::Result<Vec<u8>> {
     let mut head = [0u8; 4];
-    read_exact_by(s, &mut head[..1], first_by)?;
-    let by = Instant::now() + FRAME;
-    let by = all_by.map_or(by, |a| a.min(by));
-    read_exact_by(s, &mut head[1..], Some(by))?;
+    read_exact_by(s, &mut head[..1], first_by, false)?;
+    let by = Instant::now() + frame;
+    let (by, there) = all_by.map_or((by, true), |a| (a.min(by), false));
+    read_exact_by(s, &mut head[1..], Some(by), there)?;
     let n = shanjie_win_proto::frame_len(head).ok_or(io::ErrorKind::InvalidData)?;
     let mut f = vec![0u8; n];
     f[..4].copy_from_slice(&head);
-    read_exact_by(s, &mut f[4..], Some(by))?;
+    read_exact_by(s, &mut f[4..], Some(by), there)?;
     Ok(f)
 }
 
@@ -680,6 +699,63 @@ mod tests {
         assert!(!b.still_ours());
         drop(b);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A pause of this process in the middle of a frame: the deadline has gone by, and the rest of the frame is there.
+    #[test]
+    fn what_arrived_in_time_is_read_after_the_deadline() {
+        let gone = Some(Instant::now() - Duration::from_secs(1));
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(b"abcd").unwrap();
+        let mut buf = [0u8; 4];
+        read_exact_by(&mut b, &mut buf, gone, true).unwrap();
+        assert_eq!(&buf, b"abcd");
+        // Not where the limit is a peer's that is not let in yet.
+        a.write_all(b"abcd").unwrap();
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, false).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        read_exact_by(&mut b, &mut buf, gone, true).unwrap();
+        // Only part of it is there: a timeout, and no further wait. The bound is far more than a busy machine takes and less than another `FRAME`.
+        a.write_all(b"ab").unwrap();
+        let t0 = Instant::now();
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < FRAME / 2, "{:?}", t0.elapsed());
+        // A client that is gone is no timeout.
+        drop(a);
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, true).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// The same for a whole frame: no time at all for the rest of it is what a pause longer than `FRAME` after the first byte comes to.
+    #[test]
+    fn a_frame_that_is_there_outlives_a_pause_of_this_process() {
+        let mut f = vec![7u8; 41];
+        f[..4].copy_from_slice(&41u32.to_le_bytes());
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&f).unwrap();
+        a.write_all(&f).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f);
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f, "and the next one starts where it ended");
+        a.write_all(&f[..40]).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A client that sends byte by byte is cut off at the deadline as before.
+    #[test]
+    fn a_slow_frame_is_not_read_beyond_its_deadline() {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        let slow = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if a.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let t0 = Instant::now();
+        let mut buf = [0u8; 200];
+        assert_eq!(read_exact_by(&mut b, &mut buf, Some(t0 + Duration::from_millis(100)), true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < Duration::from_millis(300), "{:?}", t0.elapsed());
+        drop(b);
+        slow.join().unwrap();
     }
 
     #[test]

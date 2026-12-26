@@ -569,7 +569,7 @@ package_bopomola-engine() {
   umask 022
   pkgdesc='BopoMola Zhuyin input method engine for IBus'
   license=('Apache-2.0 AND MIT AND Unicode-3.0')
-  depends=("bopomola-data-abi-${_data_abi}" 'glibc' 'gcc-libs')
+  depends=("bopomola-data-abi-${_data_abi}" 'glibc' 'gcc-libs' 'hicolor-icon-theme')
   optdepends=(
     'ibus: IBus input method integration'
     'bopomola-settings: graphical settings application'
@@ -577,6 +577,10 @@ package_bopomola-engine() {
   cd "$srcdir/bopomola"
   install -Dm0755 target/release/bopomola-engine "$pkgdir/usr/lib/bopomola/bopomola-engine"
   install -Dm0644 bopomola.xml "$pkgdir/usr/share/ibus/component/bopomola.xml"
+  local n
+  for n in 16 22 24 32 48 64 128 256; do
+    install -Dm0644 "packaging/linux/icons/hicolor/${n}x${n}/apps/bopomola.png" "$pkgdir/usr/share/icons/hicolor/${n}x${n}/apps/bopomola.png"
+  done
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/bopomola-engine/LICENSE"
   install -Dm0644 vendored-crates-engine.txt "$pkgdir/usr/share/licenses/bopomola-engine/vendored-crates.txt"
   find "$pkgdir" -type d -exec chmod 0755 {} +

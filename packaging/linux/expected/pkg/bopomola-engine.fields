@@ -1,5 +1,6 @@
 depend: bopomola-data-abi-@DATA_ABI@
 depend: gcc-libs
 depend: glibc
+depend: hicolor-icon-theme
 optdepend: bopomola-settings: graphical settings application
 optdepend: ibus: IBus input method integration
