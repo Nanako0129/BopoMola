@@ -222,6 +222,7 @@ struct Row {
 /// Lazy, scheme-independent CSR index mapping toneless Bopomofo body sequences to every matching
 /// toned `Lexicon` reading (plus fuzzy-sound body equivalents). Shared safely across engines
 /// using different Double Pinyin schemes via `Arc<Lexicon>`.
+#[cfg_attr(test, derive(PartialEq))]
 pub struct TonelessIndex {
     body_names: Vec<String>,
     body_map: HashMap<String, u32>,
@@ -273,9 +274,11 @@ impl TonelessIndex {
         // Every reading's body ids in one list, and a row for where each reading's are; the rows are then sorted by them. A map with two vectors per key
         // would do the same with a million small objects, whose pages the allocator keeps resident after they are freed: tens of MiB for as long as the
         // process lives, from the first time an engine switches to Double Pinyin.
+        // Read through the load view, not the block cache, which a layout switch would otherwise fill with the lexicon's keys (docs/spec/decoder.md §3.5).
+        let lv = lex.startup_view();
         let (n_readings, n_colloq) = (lex.n_readings(), lex.n_colloq());
         // Room for four syllables a colloquial reading: few are longer.
-        let mut ids: Vec<u32> = Vec::with_capacity((0..n_readings).map(|r| lex.key_of(r).len()).sum::<usize>() + 4 * n_colloq);
+        let mut ids: Vec<u32> = Vec::with_capacity((0..n_readings).map(|r| lv.key_of(r).len()).sum::<usize>() + 4 * n_colloq);
         let mut rows: Vec<Row> = Vec::with_capacity(n_readings + n_colloq);
         let row = |ids: &[u32], from: usize, sid: TonelessSourceId| Row {
             off: u32::try_from(from).expect("toneless key pool fits u32"),
@@ -284,9 +287,10 @@ impl TonelessIndex {
         };
         for r in 0..n_readings {
             let from = ids.len();
-            ids.extend(lex.key_of(r).iter().map(|sid| syl_to_body[sid as usize]));
+            ids.extend(lv.key_of(r).iter().map(|sid| syl_to_body[sid as usize]));
             rows.push(row(&ids, from, TonelessSourceId::new(r, false)));
         }
+        drop(lv);
         let mut max_colloq_len = 0usize;
         for c in 0..n_colloq {
             let (syls, _) = lex.colloq_entry(c);
