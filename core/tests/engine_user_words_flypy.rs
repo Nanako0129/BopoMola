@@ -520,7 +520,7 @@ fn a_word_has_one_score() {
     let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n{R}\t月薪\n").as_bytes()).ok().unwrap();
     let learner = Learner::default();
     let (typed, all) = (segment(&keys(R)), syls(R));
-    let fkb = FirstKeyBodies::build(lex.toneless(), &ShuangpinScheme::builtin_microsoft());
+    let fkb = FirstKeyBodies::build(&lex.toneless(), &ShuangpinScheme::builtin_microsoft());
     let cfg = lm.scoring(Profile::Chat);
     for word in ["月薪", W] {
         let mut ends = Vec::new();
