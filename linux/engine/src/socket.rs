@@ -359,17 +359,74 @@ pub enum Sandbox {
     Unknown,
 }
 
-/// A `/proc/<pid>/cgroup` text of a sandboxed app: a Snap scope (`snap.`) or a Flatpak app scope (`app-flatpak-`).
-pub fn cgroup_sandboxed(cgroup: &str) -> bool {
-    cgroup.contains("snap.") || cgroup.contains("app-flatpak-")
+/// Whether a `/proc/<pid>/cgroup` text is a sandboxed app's: one component of a path starts as a Flatpak app scope (`app-flatpak-`) does, or as
+/// a Snap scope or service (`snap.`) does and the snap confines the process (`snap_confines`, asked only then). The same letters inside a name
+/// (`mysnap.service`) say nothing.
+pub fn cgroup_sandboxed(cgroup: &str, confined: impl FnOnce() -> bool) -> bool {
+    let any = |mark: &str| cgroup.split(['/', '\n']).any(|c| c.starts_with(mark));
+    any("app-flatpak-") || (any("snap.") && confined())
+}
+
+/// Whether `pid`, in a Snap scope, is confined by the snap. Whatever is started from the terminal of a classic snap, which is not confined,
+/// inherits its scope, a plain fcitx5 too. Such a process has this one's mounts or, where snapd gives every classic snap a mount namespace of its
+/// own (`parallel-instances`), still the same root and no AppArmor profile that is enforced. A strictly confined snap runs in the root of its base
+/// under an enforced profile; the profile is asked for because the system's root can be reached from in there (`/var/lib/snapd/hostfs`). What
+/// cannot be read counts as confined.
+#[cfg(target_os = "linux")]
+fn snap_confines(pid: i32) -> bool {
+    let label = std::fs::read_to_string(format!("/proc/{pid}/attr/current")).ok();
+    confined_by(same_mounts(pid), same_root(pid), label.as_deref())
+}
+
+/// The rule of `snap_confines`; `label` is `None` when it cannot be read.
+pub fn confined_by(same_mounts: bool, same_root: bool, label: Option<&str>) -> bool {
+    !(same_mounts || same_root && label.is_some_and(apparmor_free))
+}
+
+/// An AppArmor label (`/proc/<pid>/attr/current`) under which nothing is refused. Any other text, another security module's too, is not one.
+pub fn apparmor_free(label: &str) -> bool {
+    let l = label.trim_end_matches(['\0', '\n']);
+    l == "unconfined" || l.ends_with(" (complain)") || l.ends_with(" (unconfined)")
+}
+
+/// The root folder of `pid` is this process's; `false` when either cannot be read.
+#[cfg(target_os = "linux")]
+fn same_root(pid: i32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata("/"), std::fs::metadata(format!("/proc/{pid}/root/"))) {
+        (Ok(own), Ok(peer)) => (own.dev(), own.ino()) == (peer.dev(), peer.ino()),
+        _ => false,
+    }
+}
+
+/// `pid` runs in this process's mount namespace; `false` when either cannot be read.
+#[cfg(target_os = "linux")]
+fn same_mounts(pid: i32) -> bool {
+    match (std::fs::read_link("/proc/self/ns/mnt"), std::fs::read_link(format!("/proc/{pid}/ns/mnt"))) {
+        (Ok(own), Ok(peer)) => own == peer,
+        _ => false,
+    }
+}
+
+/// Whether a connection just accepted may be served: a peer of this uid that is not sandboxed. A refusal for the sandbox is told once per
+/// process, in a fixed line on stderr: the user sees nothing but keys that pass through.
+pub fn admitted(fd: RawFd) -> bool {
+    let Some(p) = peer(fd).filter(|p| p.uid == euid()) else { return false };
+    if sandbox(fd, p.pid) == Sandbox::No {
+        return true;
+    }
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| crate::say!("bopomola-engine: refused a program that runs in a Snap or Flatpak sandbox, or that could not be checked"));
+    false
 }
 
 /// `SO_PEERPIDFD` (Linux 6.5; asm-generic value, the same on x86_64 and aarch64).
 #[cfg(target_os = "linux")]
 const SO_PEERPIDFD: libc::c_int = 77;
 
-/// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected; without it (kernel < 6.5) `pidfd_open(pid)`,
-/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call).
+/// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected. Only on a kernel that does not know it (< 6.5) `pidfd_open(pid)`,
+/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call). Any other error leaves the
+/// peer unknown. It may have ended (6.5 to 6.15 say so with an error), and its pid may be another process by now.
 #[cfg(target_os = "linux")]
 fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
     let mut pfd: libc::c_int = -1;
@@ -377,6 +434,9 @@ fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
     // SAFETY: valid socket descriptor and out pointers.
     if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, (&mut pfd as *mut libc::c_int).cast(), &mut len) } == 0 && pfd >= 0 {
         return owned(pfd).ok();
+    }
+    if io::Error::last_os_error().raw_os_error() != Some(libc::ENOPROTOOPT) {
+        return None;
     }
     // SAFETY: pidfd_open(2) with flags 0.
     owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int).ok()
@@ -390,18 +450,36 @@ fn alive(pidfd: &OwnedFd) -> bool {
     (unsafe { libc::poll(&mut p, 1, 0) }) == 0
 }
 
+/// Whether the root folder of `pid` holds `/.flatpak-info`. The root is opened first and the file looked up in it: a process whose first thread has
+/// ended while others run shows no root any more, and a path through it fails with the same "not found" as a missing file.
+#[cfg(target_os = "linux")]
+fn flatpak_marked(pid: i32) -> io::Result<bool> {
+    let c = CString::new(format!("/proc/{pid}/root"))?;
+    // SAFETY: a valid C string; the descriptor is owned below.
+    let root = owned(unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) })?;
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: a live directory descriptor, a valid C string and room for one `stat`, which is not read.
+    if unsafe { libc::fstatat(root.as_raw_fd(), c".flatpak-info".as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        e if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        e => Err(e),
+    }
+}
+
 /// The sandbox check of §2.1 item 5 on the connected socket `fd` whose peer is `pid`: `/proc/<pid>/root/.flatpak-info` exists,
-/// or `/proc/<pid>/cgroup` names a Snap or Flatpak scope. The pid is used for nothing else and never recorded.
+/// or `/proc/<pid>/cgroup` names a Flatpak scope, or a Snap one of a process that the snap confines (`snap_confines`). The pid is used for nothing else and never recorded.
 #[cfg(target_os = "linux")]
 pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
     if pid <= 0 {
         return Sandbox::Unknown;
     }
     let Some(pidfd) = peer_pidfd(fd, pid) else { return Sandbox::Unknown };
-    let verdict = match std::fs::symlink_metadata(format!("/proc/{pid}/root/.flatpak-info")) {
-        Ok(_) => Sandbox::Yes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-            Ok(t) if cgroup_sandboxed(&t) => Sandbox::Yes,
+    let verdict = match flatpak_marked(pid) {
+        Ok(true) => Sandbox::Yes,
+        Ok(false) => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+            Ok(t) if cgroup_sandboxed(&t, || snap_confines(pid)) => Sandbox::Yes,
             Ok(_) => Sandbox::No,
             Err(_) => Sandbox::Unknown,
         },
@@ -421,44 +499,63 @@ pub fn sandbox(_fd: RawFd, _pid: i32) -> Sandbox {
     Sandbox::No
 }
 
-/// Reads exactly `buf` by `deadline` (`None`: no limit).
-fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>) -> io::Result<()> {
+/// Reads exactly `buf` by `deadline` (`None`: no limit). `there`: past it, what has already arrived is still taken, without waiting. When this process
+/// itself was held up in the middle of a frame (stopped, or paged out), the clock went on but the client had sent everything in time.
+fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>, there: bool) -> io::Result<()> {
     let mut got = 0;
     while got < buf.len() {
-        let wait = match deadline {
-            None => None,
-            Some(d) => {
-                let left = d.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                // std refuses a zero timeout.
-                Some(left.max(Duration::from_millis(1)))
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        let read = if left.is_some_and(|l| l.is_zero()) {
+            if !there {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            read_now(s, &mut buf[got..])
+        } else {
+            // std refuses a zero timeout.
+            s.set_read_timeout(left.map(|l| l.max(Duration::from_millis(1))))?;
+            match s.read(&mut buf[got..]) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+                r => r,
             }
         };
-        s.set_read_timeout(wait)?;
-        match s.read(&mut buf[got..]) {
+        match read {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => got += n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
             Err(e) => return Err(e),
         }
     }
     Ok(())
 }
 
+/// What is there now; `WouldBlock` when nothing is. The socket itself stays blocking, or its writes would lose their time limit.
+fn read_now(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: a live socket and a live buffer of that length.
+    let n = unsafe { libc::recv(s.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n as usize)
+}
+
 /// One frame of a connection (§2.1 item 5): its first byte by `first_by` (`None`: a connection may idle forever), then the whole
-/// frame within [`FRAME`] of that byte and by `all_by`. The length is checked (`frame_len`) before anything is allocated.
+/// frame within [`FRAME`] of that byte and by `all_by`. `all_by` is the limit of a peer that is not let in yet and holds whatever has arrived; [`FRAME`]
+/// alone is about a peer that stops in the middle, so a frame that is there is read however late this process gets to it. The length is checked (`frame_len`) before anything is allocated.
 pub fn read_frame(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Vec<u8>> {
+    read_frame_within(s, first_by, all_by, FRAME)
+}
+
+fn read_frame_within(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>, frame: Duration) -> io::Result<Vec<u8>> {
     let mut head = [0u8; 4];
-    read_exact_by(s, &mut head[..1], first_by)?;
-    let by = Instant::now() + FRAME;
-    let by = all_by.map_or(by, |a| a.min(by));
-    read_exact_by(s, &mut head[1..], Some(by))?;
+    read_exact_by(s, &mut head[..1], first_by, false)?;
+    let by = Instant::now() + frame;
+    let (by, there) = all_by.map_or((by, true), |a| (a.min(by), false));
+    read_exact_by(s, &mut head[1..], Some(by), there)?;
     let n = shanjie_win_proto::frame_len(head).ok_or(io::ErrorKind::InvalidData)?;
     let mut f = vec![0u8; n];
     f[..4].copy_from_slice(&head);
-    read_exact_by(s, &mut f[4..], Some(by))?;
+    read_exact_by(s, &mut f[4..], Some(by), there)?;
     Ok(f)
 }
 
@@ -482,10 +579,47 @@ mod tests {
 
     #[test]
     fn cgroup_marks() {
-        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
-        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
-        assert!(!cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
-        assert!(!cgroup_sandboxed(""));
+        let sandboxed = |t: &str| cgroup_sandboxed(t, || true);
+        assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
+        assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
+        assert!(!sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
+        assert!(!sandboxed(""));
+        // A scope below the marked one, and the older layout with one line per controller.
+        assert!(sandboxed("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope/inner\n"));
+        assert!(sandboxed("12:pids:/user.slice\n1:name=systemd:/user.slice/snap.firefox.firefox.service\n"));
+        // The letters inside a component.
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/mysnap.service\n"));
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/app-org.snap.viewer-1.scope\n"));
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/run-app-flatpak-tool.scope\n"));
+        // Inherited from a snap that is not confined. A Flatpak scope is refused all the same.
+        let shared = |t: &str| cgroup_sandboxed(t, || false);
+        assert!(!shared("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope\n"));
+        assert!(shared("0::/user.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
+        assert!(shared("0::/user.slice/snap.code.code-1.scope/app-flatpak-org.example.App-12.scope\n"));
+        // Asked for a Snap scope only.
+        assert!(!cgroup_sandboxed("0::/user.slice/plain.scope\n", || unreachable!()));
+    }
+
+    #[test]
+    fn who_a_snap_confines() {
+        let (free, enforced) = (Some("snap.nvim.nvim (complain)\n"), Some("snap.firefox.firefox (enforce)\n"));
+        for label in [free, enforced, None] {
+            assert!(!confined_by(true, true, label) && !confined_by(true, false, label), "the engine's own mounts: {label:?}");
+            assert!(confined_by(false, false, label), "another root: {label:?}");
+        }
+        assert!(!confined_by(false, true, free), "a classic snap with mounts of its own");
+        assert!(confined_by(false, true, enforced), "a strict snap that reached the system's root");
+        assert!(confined_by(false, true, None), "no label to be read");
+    }
+
+    #[test]
+    fn apparmor_labels() {
+        for free in ["unconfined", "unconfined\n", "snap.nvim.nvim (complain)", "snap.nvim.nvim (complain)\n", "vscode (unconfined)\0"] {
+            assert!(apparmor_free(free), "{free:?}");
+        }
+        for not in ["", "\n", "snap.firefox.firefox (enforce)\n", "snap.a.a (kill)", "a//&b (mixed)", "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0", "x (complain) (enforce)", "x (unconfined) (enforce)\n", "a (user)", "a (prompt)", "not unconfined"] {
+            assert!(!apparmor_free(not), "{not:?}");
+        }
     }
 
     fn tmp() -> PathBuf {
@@ -505,7 +639,7 @@ mod tests {
         unsafe { libc::umask(0o077) };
         let d = tmp();
         if d.as_os_str().len() + 21 > SUN_PATH_MAX {
-            eprintln!("SKIP bind test: the temp folder path is too long for a socket");
+            crate::say!("SKIP bind test: the temp folder path is too long for a socket");
             return;
         }
         // 0755 runtime dir: refused.
@@ -544,6 +678,63 @@ mod tests {
         assert!(!b.still_ours());
         drop(b);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A pause of this process in the middle of a frame: the deadline has gone by, and the rest of the frame is there.
+    #[test]
+    fn what_arrived_in_time_is_read_after_the_deadline() {
+        let gone = Some(Instant::now() - Duration::from_secs(1));
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(b"abcd").unwrap();
+        let mut buf = [0u8; 4];
+        read_exact_by(&mut b, &mut buf, gone, true).unwrap();
+        assert_eq!(&buf, b"abcd");
+        // Not where the limit is a peer's that is not let in yet.
+        a.write_all(b"abcd").unwrap();
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, false).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        read_exact_by(&mut b, &mut buf, gone, true).unwrap();
+        // Only part of it is there: a timeout, and no further wait. The bound is far more than a busy machine takes and less than another `FRAME`.
+        a.write_all(b"ab").unwrap();
+        let t0 = Instant::now();
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < FRAME / 2, "{:?}", t0.elapsed());
+        // A client that is gone is no timeout.
+        drop(a);
+        assert_eq!(read_exact_by(&mut b, &mut buf, gone, true).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// The same for a whole frame: no time at all for the rest of it is what a pause longer than `FRAME` after the first byte comes to.
+    #[test]
+    fn a_frame_that_is_there_outlives_a_pause_of_this_process() {
+        let mut f = vec![7u8; 41];
+        f[..4].copy_from_slice(&41u32.to_le_bytes());
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&f).unwrap();
+        a.write_all(&f).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f);
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f, "and the next one starts where it ended");
+        a.write_all(&f[..40]).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A client that sends byte by byte is cut off at the deadline as before.
+    #[test]
+    fn a_slow_frame_is_not_read_beyond_its_deadline() {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        let slow = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if a.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let t0 = Instant::now();
+        let mut buf = [0u8; 200];
+        assert_eq!(read_exact_by(&mut b, &mut buf, Some(t0 + Duration::from_millis(100)), true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < Duration::from_millis(300), "{:?}", t0.elapsed());
+        drop(b);
+        slow.join().unwrap();
     }
 
     #[test]
@@ -595,6 +786,38 @@ mod tests {
         assert_eq!(p.pid, std::process::id() as i32);
     }
 
+    /// The peer connected and ended, and its pid names a running process of this uid that would pass: only `SO_PEERPIDFD` can tell.
+    /// From about Linux 6.16 it succeeds for an ended peer too, and `alive` tells: there this test does not notice a fallback to the pid.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_peer_that_has_ended_is_not_the_process_that_has_its_pid_now() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let own = std::process::id() as i32;
+        let mut fd: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: a valid socket descriptor and out pointers.
+        let known = unsafe { libc::getsockopt(a.as_raw_fd(), libc::SOL_SOCKET, SO_PEERPIDFD, (&mut fd as *mut libc::c_int).cast(), &mut len) } == 0;
+        drop((owned(fd), b));
+        if !known {
+            println!("SKIP: no SO_PEERPIDFD (kernel before 6.5)");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("bpm-peer-ended-{own}.sock"));
+        if path.as_os_str().len() > SUN_PATH_MAX {
+            crate::say!("SKIP ended peer test: the temp folder path is too long for a socket");
+            return;
+        }
+        let _ = std::fs::remove_file(&path);
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (mut c, to) = (std::process::Command::new("/bin/true"), path.clone());
+        // SAFETY: the closure only makes a socket and connects it; it stays open until the exec closes it.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, move || UnixStream::connect(&to).map(std::mem::forget)) };
+        assert!(c.status().unwrap().success());
+        let (s, _) = l.accept().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(sandbox(s.as_raw_fd(), own), Sandbox::Unknown);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_peer_that_has_ended_is_unknown() {
@@ -603,9 +826,14 @@ mod tests {
         let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
         let pid = child.id() as i32;
         child.wait().unwrap();
-        // The pair's own peer (this process) would answer No; a dead pid cannot.
-        assert_eq!(sandbox(-1, pid), Sandbox::Unknown);
+        // The pair's own peer (this process) answers No and stays alive; nothing can be read of a dead pid.
+        assert_eq!(sandbox(a.as_raw_fd(), pid), Sandbox::Unknown);
+        assert_eq!(sandbox(-1, std::process::id() as i32), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
+        assert!(admitted(a.as_raw_fd()) && !admitted(-1));
+        let own = std::process::id() as i32;
+        assert!(same_mounts(own) && !same_mounts(pid) && same_root(own) && !same_root(pid), "an ended process shares nothing");
+        assert!(!snap_confines(own) && snap_confines(pid), "what cannot be read counts as confined");
     }
 }

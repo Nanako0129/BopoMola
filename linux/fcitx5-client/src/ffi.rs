@@ -9,6 +9,8 @@
 
 use crate::addon::{self, Client, Ctx, PASS};
 use shanjie_win_proto::Out;
+use std::ffi::c_int;
+use std::os::fd::IntoRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -28,6 +30,7 @@ pub struct BopomolaOut {
     candidates: Vec<String>,
     selected: i32,
     vertical: bool,
+    candidate_keys: u8,
 }
 
 /// A UTF-16 caret as a UTF-8 byte offset (clamped to the end).
@@ -52,6 +55,7 @@ impl BopomolaOut {
             candidates: o.candidates.iter().map(|c| String::from_utf16_lossy(c)).collect(),
             selected: o.candidate_selected,
             vertical: o.candidate_vertical != 0,
+            candidate_keys: o.candidate_keys,
         }
     }
 }
@@ -270,6 +274,12 @@ pub extern "C" fn bopomola_toggle_simplified_output(
     with(c, PASS, |c| ctx(x).map_or(PASS, |x| c.toggle_simplified_output(x, caps, bytes(program, program_len))))
 }
 
+/// The engine's doorbell, once per connection; the caller owns (and closes) the descriptor. -1: none.
+#[no_mangle]
+pub extern "C" fn bopomola_take_bell(c: *mut Client) -> c_int {
+    with(c, -1, |c| c.take_bell().map_or(-1, IntoRawFd::into_raw_fd))
+}
+
 #[no_mangle]
 pub extern "C" fn bopomola_reap(c: *mut Client) -> bool {
     with(c, false, Client::reap)
@@ -375,6 +385,25 @@ pub extern "C" fn bopomola_out_vertical(o: *const BopomolaOut) -> bool {
     out(o).is_some_and(|o| o.vertical)
 }
 
+/// The label of candidate `i`. With a selection: the keys that pick, on the row it is in, nine cells to a row (a column of an expanded vertical window;
+/// docs/spec/keys-and-composition.md §4.1, §4.3): 1-9 or the letters, as `Out.candidate_keys` says (§4.1.6). The passive prediction row: the Tab glyph on
+/// its first cell. Empty for every other cell.
+#[no_mangle]
+pub extern "C" fn bopomola_out_candidate_label(o: *const BopomolaOut, i: usize, ptr: *mut *const u8, len: *mut usize) {
+    let label = match out(o) {
+        Some(o) if i < o.candidates.len() => match usize::try_from(o.selected) {
+            Ok(selected) => {
+                let row = if o.candidate_keys == 1 { "ASDFGHJKL" } else { "123456789" };
+                i.checked_sub(selected / 9 * 9).and_then(|k| row.get(k..=k)).unwrap_or("")
+            }
+            Err(_) if i == 0 => "\u{21e5}",
+            Err(_) => "",
+        },
+        _ => "",
+    };
+    lend(label, ptr, len);
+}
+
 /// The flag values the header names, checked against `addon` so the two never drift.
 const _: () = {
     assert!(addon::PASS == 0 && addon::EAT == 1 && addon::APPLY == 2 && addon::CLEAR == 4 && addon::END == 8);
@@ -392,6 +421,40 @@ mod tests {
         assert_eq!(byte_cursor("測試", 2), 6);
         assert_eq!(byte_cursor("a😀b", 3), 5);
         assert_eq!(byte_cursor("ab", 9), 2);
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the C++ side labels an open window by what the engine's answer says.
+    #[test]
+    fn the_answer_says_which_keys_pick() {
+        for (keys, second) in [(0u8, "2"), (1, "S")] {
+            let o = BopomolaOut::from(&Out {
+                config_gen: 1,
+                ran: true,
+                core_error: false,
+                took_over: false,
+                handled: true,
+                pending: false,
+                pred_pending: false,
+                full_width: false,
+                commit: vec![],
+                preedit: vec![0x5B57],
+                cursor_utf16: 1,
+                candidate_selected: 0,
+                candidate_first: 0,
+                candidate_total: 2,
+                candidate_vertical: 1,
+                candidate_columns: 0,
+                english_run_utf16_start: 0,
+                english_run_utf16_len: 0,
+                active_span_utf16_start: 0,
+                active_span_utf16_len: 1,
+                unfinished_span_utf16_start: 0,
+                unfinished_span_utf16_len: 0,
+                candidate_keys: keys,
+                candidates: vec![vec![0x5B57], vec![0x81EA]],
+            });
+            assert_eq!((bopomola_out_selected(&o), label(&o, 1).as_str()), (0, second));
+        }
     }
 
     #[test]
@@ -412,6 +475,44 @@ mod tests {
         assert!(!bopomola_simplified_output(std::ptr::null()));
         assert_eq!(bopomola_toggle_simplified_output(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null(), 0), PASS);
         assert_eq!(bopomola_release(std::ptr::null_mut(), std::ptr::null_mut()), PASS);
+        assert_eq!(bopomola_take_bell(std::ptr::null_mut()), -1);
+    }
+
+    /// The label of cell `i`, as the C++ side reads it.
+    fn label(o: &BopomolaOut, i: usize) -> String {
+        let (mut p, mut len) = (std::ptr::null(), 7usize);
+        bopomola_out_candidate_label(o, i, &mut p, &mut len);
+        // SAFETY: the function lends `len` bytes of a static string.
+        String::from_utf8(unsafe { std::slice::from_raw_parts(p, len) }.to_vec()).unwrap()
+    }
+
+    /// The labels of `n` candidates with `selected` selected and `candidate_keys` picking.
+    fn labels(n: usize, selected: i32, candidate_keys: u8) -> Vec<String> {
+        let o = BopomolaOut { commit: String::new(), preedit: "字".into(), cursor: 0, candidates: vec!["字".into(); n], selected, vertical: false, candidate_keys };
+        assert_eq!(label(&o, n), "", "no cell, no label");
+        (0..n).map(|i| label(&o, i)).collect()
+    }
+
+    #[test]
+    fn the_labels_stand_on_the_row_the_keys_pick_in() {
+        // The cells, the selected one, the first one of its row.
+        for (n, selected, first) in [
+            (2, 1, 0), (9, 8, 0), (27, 0, 0), (27, 8, 0), (27, 9, 9), (27, 17, 9), (27, 26, 18),
+            (45, 0, 0), (45, 8, 0), (45, 9, 9), (45, 17, 9), (45, 26, 18), (45, 44, 36),
+            (40, 38, 36), (20, 19, 18),
+        ] {
+            for (keys, row) in [(0, "123456789"), (1, "ASDFGHJKL")] {
+                let mut want = vec![String::new(); n];
+                for (cell, key) in want[first..].iter_mut().zip(row.chars()) {
+                    *cell = key.to_string();
+                }
+                assert_eq!(labels(n, selected, keys), want, "{n} cells, {selected} selected");
+            }
+        }
+        assert_eq!(labels(3, -1, 1), ["\u{21e5}", "", ""], "the passive prediction row");
+        let (mut p, mut len) = (std::ptr::null(), 7usize);
+        bopomola_out_candidate_label(std::ptr::null(), 0, &mut p, &mut len);
+        assert_eq!(len, 0);
     }
 
     #[test]
@@ -425,6 +526,7 @@ mod tests {
             bopomola_ctx_new(cp as *mut Client).is_null()
                 && bopomola_update(cp as *mut Client, xp as *mut Ctx, 0, std::ptr::null(), 0) == PASS
                 && bopomola_release(cp as *mut Client, xp as *mut Ctx) == PASS
+                && bopomola_take_bell(cp as *mut Client) == -1
                 && !bopomola_settings_read(cp as *mut Client, &mut qs)
                 && !bopomola_settings_apply_async(cp as *mut Client, &qs, &qs)
                 && !bopomola_full_width_enabled(cp as *const Client)

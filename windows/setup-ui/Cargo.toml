@@ -6,7 +6,7 @@ publish = false
 
 # WIN-W11: shared pure-Win32 installer & maintenance UI library (zero embedded MSI, zero new crates).
 # Static imports strictly bounded to {kernel32, user32, gdi32, advapi32, comctl32, ntdll, api-ms-win-core-*}.
-# All non-KnownDLL / optional DLLs (imm32, msi, dwmapi, uxtheme, bcrypt, shell32) are dynamically loaded
+# All non-KnownDLL / optional DLLs (imm32, msi, dwmapi, uxtheme, bcrypt, shell32, ole32) are dynamically loaded
 # via LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32) after SetDefaultDllDirectories.
 
 [features]

@@ -155,6 +155,7 @@ pub struct Snap {
     pub total: u32,
     pub vertical: u8,
     pub columns: u8,
+    pub keys: u8,
     pub english_run_utf16_start: u32,
     pub english_run_utf16_len: u32,
     pub active_span_start: u32,
@@ -180,6 +181,7 @@ unsafe fn snap_of(o: *mut ShanjieOutput) -> Snap {
             total: r.candidate_total,
             vertical: r.candidate_vertical.clamp(0, 2) as u8,
             columns: r.candidate_columns.min(9) as u8,
+            keys: r.candidate_keys.min(9) as u8,
             english_run_utf16_start: r.english_run_utf16_start,
             english_run_utf16_len: r.english_run_utf16_len,
             active_span_start: r.active_span_utf16_start,
@@ -264,6 +266,26 @@ impl Direct {
         // SAFETY: `o` is either null or a live output returned by `shanjie_engine_pick`.
         let snap = if o.is_null() { None } else { Some(unsafe { snap_of(o) }) };
         (rc, snap)
+    }
+
+    /// The snapshot of `shanjie_engine_set_english`: its `commit` may hold text.
+    pub fn set_english(&self, on: bool) -> Snap {
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        // SAFETY: a live engine of this struct; `o` is a valid out pointer, freed by `snap_of`.
+        unsafe {
+            check(core_ffi::shanjie_engine_set_english(self.0, u32::from(on), &mut o) == 0, "set_english succeeds");
+            snap_of(o)
+        }
+    }
+
+    /// The snapshot of `shanjie_engine_set_abbreviation`: its `commit` may hold text.
+    pub fn set_abbreviation(&self, on: bool) -> Snap {
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        // SAFETY: as above.
+        unsafe {
+            check(core_ffi::shanjie_engine_set_abbreviation(self.0, u32::from(on), &mut o) == 0, "set_abbreviation succeeds");
+            snap_of(o)
+        }
     }
 
     #[allow(dead_code)]

@@ -11,8 +11,8 @@
  *    whole handle is given to the thread that uses it; the first thread does not touch it afterwards. shanjie_engine_free may be called
  *    on any thread when no other call is using the handle. The calls that take no engine may run on any thread: shanjie_rerank_run
  *    and shanjie_rerank_free (S7c-2a, below), shanjie_pred_run and shanjie_pred_free (the prediction row's job, below), and
- *    shanjie_engine_new_shared and shanjie_shared_free (parts shared between engines, below), and shanjie_set_asset_mode and
- *    shanjie_asset_mode (the load mode, below).
+ *    shanjie_engine_new_shared and shanjie_shared_free (parts shared between engines, below), shanjie_user_words_free, and
+ *    shanjie_set_asset_mode and shanjie_asset_mode (the load mode, below).
  *  - Any non-zero return of shanjie_engine_key / shanjie_engine_pick: treat the key as not handled (pass it
  *    through) and do not record it. The non-zero codes of shanjie_engine_rerank_take, shanjie_rerank_run,
  *    shanjie_engine_rerank_apply and the prediction row's shanjie_engine_pred_take, shanjie_pred_run, shanjie_engine_pred_apply do NOT
@@ -23,13 +23,18 @@
  * (including an unreadable or malformed LM file, and since S2k a missing or mismatching classes.sjc beside
  * it), 4 internal error (caught panic or decode/encode
  * error; the engine has already been reset in discard mode; exception: shanjie_rerank_run and shanjie_pred_run have no engine and
- * reset nothing, and neither do the read-only shanjie_engine_pred_pending and shanjie_engine_pred_catch_ups), 5 SHANJIE_NO_CHANGE
- * (shanjie_engine_rerank_apply and shanjie_engine_pred_apply only). shanjie_engine_load_lm failing leaves the
+ * reset nothing, and neither do the calls that only read (shanjie_engine_share, shanjie_engine_full_width, shanjie_engine_unfinished_span,
+ * shanjie_engine_pred_pending, shanjie_engine_pred_catch_ups, shanjie_engine_rerank_levels, shanjie_engine_rerank_threads,
+ * shanjie_engine_learning_status), shanjie_engine_set_rerank_threads, shanjie_engine_trim_memory, or the calls that leave the composition
+ * whole when they fail: shanjie_engine_set_punctuation, shanjie_engine_set_left_context, shanjie_engine_set_learning,
+ * shanjie_engine_set_learning_read, shanjie_engine_learning_open, shanjie_engine_learning_clear and the shanjie_engine_user_word* calls, which
+ * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply and shanjie_engine_user_word_add only),
+ * 6 SHANJIE_FULL, 7 SHANJIE_UNAVAILABLE and 8 SHANJIE_STALE (the shanjie_engine_user_word* calls only). shanjie_engine_load_lm failing leaves the
  * LM state as it was (no LM, or the previously loaded one).
  *
  * Memory and lifetime:
  *  - On a non-zero return, *out is set to NULL (when out itself is non-NULL) and nothing is allocated.
- *  - shanjie_engine_free(NULL) and shanjie_output_free(NULL) do nothing. Freeing twice, or freeing a
+ *  - shanjie_engine_free(NULL), shanjie_output_free(NULL) and shanjie_user_words_free(NULL) do nothing. Freeing twice, or freeing a
  *    pointer this library did not return, is undefined behaviour.
  *  - A ShanjieOutput owns copies of all its strings and of the candidates array; they stay valid
  *    until shanjie_output_free, regardless of later engine_key / engine_reset / engine_set_profile /
@@ -142,6 +147,7 @@ typedef struct {
   uint32_t english_run_utf16_len;   // UTF-16 length of the open English run in preedit; 0 when no run is open. Appended last.
   uint32_t active_span_utf16_start; // UTF-16 offset in preedit of the active word/span (docs/spec/windows-tip.md §3.10, §4.4); 0 when preedit is empty. Appended last.
   uint32_t active_span_utf16_len;   // UTF-16 length of the active word/span in preedit; 0 when preedit is empty. Appended last.
+  uint32_t candidate_keys;          // labels of the numbered cells (docs/spec/keys-and-composition.md §4.1.6): 0 the digits 1-9, also when no cell is numbered; 1 a s d f g h j k l. Appended last.
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
@@ -160,8 +166,8 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 //   in that order (ACG, quotes, IT, meme, beauty, medical, legal, astro, acgmeme), the bits combine; a pack's optional <pack>-protect.tsv is read with it, only when that pack's -add.tsv is there, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
 //   the rows are a layer over the always-on lexicon (docs/spec/lexicon-and-packs.md §1.5), made when the engine is created, so the set
 //   is fixed for the engine's life: the shell turns a pack on or off by creating another engine (shanjie_engine_new_shared below builds
-//   one from the first one's loaded parts and its always-on lexicon: only the layer is built), like a layout
-//   change. packs 0 ignores packs_dir (may be NULL)
+//   one from the first one's loaded parts and its always-on lexicon: only the layer is built). A layout change needs no other engine
+//   (shanjie_engine_set_layout below). packs 0 ignores packs_dir (may be NULL)
 //   and is exactly shanjie_engine_new; a missing pack file contributes nothing (same engine as without it).
 //   A pack may also have a word-boost table, packs_dir/<pack>-boost.tsv (docs/spec/decoder.md §4.8, docs/spec/lexicon-and-packs.md §4.4): read
 //   at engine creation only when the pack is loaded (its bit in the mask and its -add.tsv present), merged with data_dir/word-boost.tsv; a missing table contributes nothing, a table
@@ -259,12 +265,31 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
 //   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
 int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
-// ctrl-punct (docs/spec/keys-and-composition.md §4.1.1): set_ctrl_punct 0 or 1 (2 otherwise, state unchanged), default 0, like
+// ctrl-punct (docs/spec/keys-and-composition.md §4.1.1, §4.1.5): set_ctrl_punct 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
 //   rule 1m's 11 keys (Ctrl+, . ; ' [ ] and Ctrl+Shift+1 / ; [ ]) put their full-width mark in as under key_scheme 1, in every layout, with
 //   the same conditions (none with an English run, a digit-showing run or the ASCII state); Ctrl+\ stays key_scheme 0's rule 2.
-//   key_scheme 1 ignores it. Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
-int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+//   key_scheme 1 has them with 0 and 1 alike. With 2 no key_scheme takes the 11 keys: they pass on to the app (rule 1). Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
+int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
+// The key-habit details (docs/spec/keys-and-composition.md §4.1.5): one key of a key_scheme set apart from it. Default 0, which follows key_scheme; codes
+//   and snapshot like set_ctrl_punct (2 for a value not listed, state unchanged). Zhuyin layouts only: Flypy and Pinyin ignore all three. Not in the
+//   ASCII state. Call them after every engine creation.
+//   - set_shift_punct: Shift+symbol under key_scheme 1. 1: full-width as under key_scheme 0 (set_punct_layout and set_half_punct included; a key without a
+//     mark there, a window open and the full-width state are as with 0). key_scheme 0 and 2 ignore it.
+//   - set_backtick_key: the plain backtick. 1: `·` as under key_scheme 0; 2: the backtick leader of key_scheme 1 (its 42 keys). set_symbol_menu(1) comes
+//     first. When the new value has no leader, an open one closes in the returned snapshot.
+//   - set_shift_letter: SHIFT+letter in a composition. 1: a half-width upper-case letter unit as under key_scheme 1; 2: an English run as under
+//     key_scheme 0 with set_english(1) (where no run can open, as with 0). CapsLock+SHIFT+letter and the full-width state stay as they are.
+int32_t shanjie_engine_set_shift_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);   // 0 or 1; returns a snapshot
+int32_t shanjie_engine_set_backtick_key(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
+int32_t shanjie_engine_set_shift_letter(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
+// selection-keys (docs/spec/keys-and-composition.md §4.1.6): set_selection_keys 0 or 1 (2 otherwise, state unchanged), default 0, like
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 on the Zhuyin layouts
+//   (Standard / ETen) outside the ASCII state, while a candidate window or symbol menu is open or the prediction row is entered, an unmodified
+//   CHAR of a s d f g h j k l is taken as 1-9. The digits and the KEYPAD keep picking. Shuangpin and Pinyin ignore it: there the letters go on typing
+//   while the list is shown. The shell labels the cells by the output's candidate_keys, never by the setting. The snapshot equals the output
+//   before the call apart from handled 1, commit "" and candidate_keys. Survives reset; call it after every engine creation.
+int32_t shanjie_engine_set_selection_keys(ShanjieEngine *engine, uint32_t keys, ShanjieOutput **out); // 0 digits, 1 also asdfghjkl; returns a snapshot
 // symbol-menu (docs/spec/keys-and-composition.md §4.1.2): set_symbol_menu 0 or 1 (2 otherwise, state unchanged), like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. When never called,
 //   the default is `key_scheme == 2` (off on schemes 0 and 1, on on scheme 2). With 1 on Zhuyin layouts (Standard / ETen) outside
@@ -322,7 +347,7 @@ int32_t shanjie_engine_set_space_behavior(ShanjieEngine *engine, uint32_t behavi
 //   current setting. So a window that is already open keeps its scheme for every key, also for the keys it closes under and lets go on (Ctrl+, Ctrl+.
 //   Shift+letter, Tab, Space ...); a setting changed with a window open reaches the next key after the window closed. Call it after every engine
 //   creation, like set_candidate_vertical.
-//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the scheme 1 backtick_leader and pend_tone, any key_scheme change drops an active Flypy/Pinyin PunctPopup::Leader (and closes an open symbol menu when symbol_menu_enabled() becomes false), and any open PunctPopup::Window remains latched to its opening scheme. Everything under
+//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the pend_tone of scheme 1 and an open backtick leader (kept with set_backtick_key(2)), any key_scheme change drops an active Flypy/Pinyin PunctPopup::Leader (and closes an open symbol menu when symbol_menu_enabled() becomes false), and any open PunctPopup::Window remains latched to its opening scheme. Everything under
 //   scheme 2 that differs from 0: (a) with no unfinished syllable and no window open and the symbol menu enabled (default on under scheme 2; configurable across schemes via `shanjie_engine_set_symbol_menu`), the plain backtick (`` ` ``), Control+0 and Control+1 (outside the ASCII state) open the symbol menu, a
 //   window of candidates of its own: the first level is the entries of the file `chewing-symbols.dat` in the data folder (libchewing-data's symbols.dat: 22 entries, each a symbol or a category), choosing a
 //   category (digit, Enter, mouse pick) opens its symbols as the second level, choosing a symbol inserts it at the cursor as a punctuation unit (reading starts with the punctuation prefix, so it is
@@ -340,6 +365,11 @@ int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, Sh
 //   value again clears nothing (the short-word mark stays). full_width writes 0 or 1 to *on, changes nothing (a 4 resets nothing); 1 when engine or on is NULL.
 int32_t shanjie_engine_set_full_width(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 int32_t shanjie_engine_full_width(ShanjieEngine *engine, uint32_t *on); // reads the state
+// full-width-keys (docs/spec/keys-and-composition.md §4.1.1): set_full_width_keys 0 or 1 (default; 2 otherwise, state unchanged; 1 when engine or out
+//   is NULL). 0 is for a shell that cannot show the full-width state: under key_scheme 1 Shift+Space is a Space that never commits the composition,
+//   and every CapsLock key passes through, CapsLock+Shift+letter in a composition included. It does not change the full-width state; with that state
+//   set on by the shell all the same, the idle ASCII state still sends full-width characters, CapsLock or not.
+int32_t shanjie_engine_set_full_width_keys(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // vertical-expand (docs/spec/keys-and-composition.md §4.1.1, §4.3): set_vertical_expand 0 (default) or 1 (2 otherwise, state
 //   unchanged; 1 when engine or out is NULL). Latched on window open: when 1 and the window opened under key_scheme 1 and
 //   candidate_vertical 1 with candidate_total > 9, Tab, Shift+Tab or Right expands into 3x9 columns (candidate_columns = 3,
@@ -497,6 +527,12 @@ int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t ena
 // (rule 11) (docs/spec/english-mixed.md §17).
 // Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
 int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// set_english_lower_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, codes as set_english_overwrite. With 1 (and set_english(1))
+//   the letter of the SHIFT+letter that opens an English run is lower case, in preedit and in what is sent: SHIFT+B u g is `bug`. A run with another
+//   upper-case letter keeps it (`API`), and the official writings (`GitHub`), the mixed words (`K` + reading), the ASCII state, CapsLock and every key that
+//   opens no run are as with 0 (docs/spec/english-mixed.md §4.8). Returns a snapshot, the output before the call: a run already open keeps the
+//   setting it opened with. Call it after every engine creation, like set_english.
+int32_t shanjie_engine_set_english_lower_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
 // Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
 // raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
 // first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).
@@ -619,9 +655,11 @@ int32_t shanjie_engine_set_punctuation(ShanjieEngine *engine, const char *table)
 //   the set; the text itself is not kept); and, for the small model and
 //   the English table, only the declared left-context length of the small model (SJTL0005 and SJTL0006), or else the
 //   trailing English word. None of it is returned or written. NULL or "" means none. Not UTF-8: returns 2
-//   and clears. Cleared by the core after every commit, reset, code 4 and rule 22 pass-through, and when a
-//   key arrives on an empty composition without a set_left_context since the previous key (a composition
-//   that starts without a fresh text has none).
+//   and clears. Cleared by the core after every commit, reset, code 4 that resets the engine and rule 22 pass-through; at the
+//   end of any call with an output that leaves the composition empty (Backspace of everything, Esc on a pending
+//   symbol), except a text set since the previous key and one a candidate window open on an empty composition
+//   still reads; and when a key arrives on an empty composition without a set_left_context since the previous
+//   key (a composition that starts without a fresh text has none).
 //   S2h: also the condition of the first word in the bigram model (its last 2 characters, else the last
 //   one, whichever has bigram history; none: the sentence start).
 int32_t shanjie_engine_set_left_context(ShanjieEngine *engine, const char *utf8);
@@ -658,6 +696,8 @@ int32_t shanjie_engine_learning_open(ShanjieEngine *engine, const char *dir);
 //   After a successful learning_open a forget ALWAYS rewrites the whole learning file, even when
 //   memory held no record of the word (a record pruned on load can still be in the file); before any
 //   successful learning_open it changes memory only. A failed rewrite sets status bit0.
+//   A rewrite that drops much of what was learned at once, because it faded (docs/spec/learning.md §10.3), first keeps the file
+//   as learning.tsv.prev, one copy; a forgotten word is taken out of that copy too, and learning_clear deletes it with the rest.
 // learning_clear: drops memory, pending learns and the files (a missing file is success); 3 on failure.
 //   Also 3 when no learning_open has succeeded on this engine (no file it could have deleted); memory
 //   and pending learns are dropped anyway.
@@ -720,6 +760,74 @@ int32_t shanjie_engine_learning_clear(ShanjieEngine *engine);
 //   fails falls back to a full rewrite, so it counts only through that rewrite). Set by a failed full
 //   rewrite; cleared only by a successful full rewrite or a successful learning_clear.
 int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
+
+// Words the user added by hand (docs/spec/user-words.md): a file of their own, userwords.tsv, beside the learning file. They decode, are
+//   listed first among the candidates of their length, and take part in learning like words of the lexicon, in the standard and Eten
+//   layouts and in Double Pinyin; Pinyin does not read them. set_learning_read(0) hides them too. None of these calls has an output or
+//   changes the current display: a change shows at the next key. A code 4 resets nothing.
+// Logging: the list, its readings, its words and its size are text of the user. Never log them.
+#define SHANJIE_FULL 6
+#define SHANJIE_UNAVAILABLE 7
+#define SHANJIE_STALE 8
+// user_words_open: dir as for learning_open, with the same permissions when it has to be made; the file is made by the first word that is
+//   added. The two files do not depend on each other: whatever is wrong with one, open the other all the same. 0 words can be added;
+//   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
+//   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
+//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
+//   before is not used any more then, also when this one is 7.
+int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
+// One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
+//   part way; it is not used any more, and removing it again finishes the job.
+typedef struct ShanjieUserWord {
+  const char *reading;
+  const char *word;
+  uint32_t flags;
+} ShanjieUserWord;
+// A part of the list, and what holds for all of it.
+//   version: changes with every change of the list, 0 when it is not open. Two pages with the same version belong together.
+//   state: 0 user_words_open was not called, 1 words can be added, 2 not available. reason, with state 2 (else 0): 1 a link, a file with a
+//     second name, or not a plain file; 2 it belongs to another account; 3 a later version wrote it; 4 it is broken, and an earlier
+//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use.
+//   total: words in the list. With state 2 it is not 0 when the file went wrong after it was read, whatever the reason: these are the words that
+//     are still in use, in memory.
+//   unreadable: lines of the file that are not used, because they are not words or come after the 5,000th; they are kept as they are.
+//   has_corrupt: 1 when userwords.tsv.corrupt is there.
+typedef struct ShanjieUserWords {
+  uint64_t version;
+  uint32_t state;
+  uint32_t reason;
+  uint32_t total;
+  uint32_t unreadable;
+  uint32_t has_corrupt;
+  uint32_t count;               // of items
+  const ShanjieUserWord *items; // NULL when count is 0
+} ShanjieUserWords;
+// user_words_list: limit (1 to 256, else 2) words from position offset on, the one added last first; none past the end. The words come from
+//   memory; the disk is only asked whether userwords.tsv.corrupt is there. Answers 0 whatever the state is. *out is owned by the caller, stays
+//   valid until user_words_free, and is freed exactly once. NULL on a code other than 0.
+int32_t shanjie_engine_user_words_list(ShanjieEngine *engine, uint32_t offset, uint32_t limit, ShanjieUserWords **out);
+// user_words_free: any thread. Zeroes the strings first. NULL does nothing.
+void shanjie_user_words_free(ShanjieUserWords *words);
+// user_word_add: 0 also when the word is there already (the file is not touched); 5 while learning is off, or was off for a part of the
+//   open composition (before anything else is looked at, so the answer gives nothing away); 7 not available; 2 not 2 to 8 Han
+//   characters, or not one syllable with its tone for each of them; 6 there are 5,000 words, or the file would pass 1 MiB; 3 it could not be
+//   written, or another program kept changing the file: the word is not added.
+int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading, const char *word);
+// user_word_remove: also forgets what was learned about the word, in learning.tsv and learning.tsv.prev, first; so 3 leaves it in the list
+//   with flags bit0, to be tried again. A longer learned word that has it inside goes as well, unless the lexicon or the list has that one. What is
+//   still in the open composition is sent as shown, but not learned again. Works with learning off. 0 also when the word is not in the
+//   list; 7 not available, and nothing is forgotten (3 when that shows only at the end, as what was learned is gone by then); 2 not 2 to 8
+//   Han characters, or not the shape of one syllable with its tone for each of them. A syllable no word of the lexicon has is 2 for
+//   user_word_add and not here: a word can be removed after its pack is gone. Without an open learning file (learning_open not called, or
+//   failed) 0 says that the word is out of the list; what an earlier learning.tsv has about it is still on disk.
+int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *reading, const char *word);
+// user_words_discard: deletes for good what cannot be read: bit0 of what the unreadable lines, bit1 userwords.tsv.corrupt (2 for 0 or
+//   another bit). version is the one of the page the user was shown: 8 when the list or the file has changed since. 7 not available, except
+//   that bit1 alone also works with reason 4, and sets the broken file aside then. 3 on failure.
+int32_t shanjie_engine_user_words_discard(ShanjieEngine *engine, uint64_t version, uint32_t what);
+// user_words_clear: deletes all words and the files, also with a file that is not available. What was learned about the words stays (learning_clear is for that).
+//   7 when user_words_open was not called or the directory cannot be used; 3 when a file could not be deleted (every one is tried).
+int32_t shanjie_engine_user_words_clear(ShanjieEngine *engine);
 
 // S7c-2a (docs/spec/semantic-rerank.md §6): the small character model reranks the n-gram's first 8 candidates of each free
 //   stretch of the composition, off the key path. Every change of the composition may leave a rerank job; the shell takes it,
@@ -961,13 +1069,31 @@ int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t sche
 //   4 internal error (engine reset in discard mode, *out NULL).
 int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
 
+// engine_set_layout (docs/spec/c-abi.md §4.2): switches the keyboard layout (0..=3, the codes of engine_new) of an engine in place; no other engine
+//   is built and no file is read. The layout the engine has already: 0, nothing changes, and *out is the current snapshot, composition included.
+//   Another one: 0, the composition is dropped, not committed (call engine_reset first to send it), candidates and prediction row close, pending
+//   RerankJob/PredJob are void (their apply returns 5), and *out is the empty snapshot (handled 1, commit ""). Settings, ASCII and full-width state,
+//   the Double Pinyin scheme, models, packs, what was learned and the words of the user stay: nothing has to be sent again except the left context.
+//   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
+//   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
+//   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the
+//   build ends, which can be after shanjie_engine_free has returned.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 layout > 3 (state unchanged, *out NULL); 4 internal error (engine reset
+//   in discard mode, *out NULL, the layout unspecified: build another engine).
+int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out);
+
 // engine_trim_memory (docs/spec/c-abi.md §4.3, §5.4): releases cached working memory and rebuildable caches under memory pressure
-//   or idle timeout (purges the process-wide 4 KiB BlockCache, drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot
-//   buffers, resets decode caches and drops rebuildable lazy caches, and shrinks idle composition buffers when no composition is open).
+//   or idle timeout (drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot buffers, drops the other rebuildable lazy
+//   caches, and, when no composition is open, purges the process-wide 4 KiB BlockCache, drops the decode caches and shrinks the idle
+//   composition buffers; with a composition open its decode caches stay until it ends, and the BlockCache until the first call after
+//   that). The tables of the digit row and the words of the English follower table (when there is one) stay: rebuilding them walks the
+//   whole prediction index, which the next key would have to wait for. Memory pressure and the idle timeout get the same.
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
-//   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row, learner, pending
-//   async jobs, or generation counters.
+//   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row or learner. Rerank and
+//   prediction row jobs planned before the call still run and apply, with one difference: a row job for which the small
+//   model still has words to begin on no longer runs it, so its row has the same items in the order they have without one
+//   (docs/spec/prediction.md 3.3 step 8). One already past that applies in the order of the model; nothing of it is kept.
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
 

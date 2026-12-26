@@ -3,6 +3,6 @@ Type=Application
 Name=BopoMola Settings
 Name[zh_TW]=善解設定
 Exec=/usr/libexec/bopomola/bopomola-settings
-Icon=preferences-desktop-keyboard
+Icon=bopomola
 Terminal=false
 NoDisplay=true

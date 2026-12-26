@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import types
@@ -278,9 +279,9 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
         self.assertEqual(um_uploads[0]["with"]["name"], "linux-unsigned-sums")
         self.assertEqual(um_uploads[0]["with"]["retention-days"], 7)
 
-        # PR-only smoke job MUST be strictly locked to pull_request and upload ZERO artifacts
+        # The smoke job MUST be locked to pull requests and the daily run (release.yml calls for tags and by hand) and upload ZERO artifacts
         smoke = self.linux_pkgs["jobs"]["repo-smoke"]
-        self.assertEqual(smoke.get("if"), "github.event_name == 'pull_request'")
+        self.assertEqual(smoke.get("if"), "github.event_name == 'pull_request' || github.event_name == 'schedule'")
         self.assertEqual(normalize_needs(smoke), ["unsigned-manifest"])
         self.assertNotIn("environment", smoke)
         self.assertNotIn("secrets.", json.dumps(smoke))
@@ -523,7 +524,10 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
         )
         self.assertIn("repo-publish-r2.sh", str(r2_step.get("run", "")))
 
-        # Verify AUR push step hardening (F-AUR-03)
+        # Verify AUR deploy-key preflight and push step hardening (F-AUR-03)
+        aur_preflight = next(s for s in pub["steps"] if s.get("name") == "Check AUR deploy key")
+        self.assertEqual(aur_preflight.get("env") or {}, {"AUR_SSH_KEY": "${{ secrets.AUR_SSH_KEY }}"})
+        self.assertIn("::notice::", str(aur_preflight.get("run", "")))
         aur_step = next(s for s in pub["steps"] if s.get("name") == "Push AUR bopomola-bin")
         self.assertEqual(aur_step.get("env") or {}, {"AUR_SSH_KEY": "${{ secrets.AUR_SSH_KEY }}"})
         aur_run = str(aur_step.get("run", ""))
@@ -538,6 +542,7 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             "ssh://aur@aur.archlinux.org/bopomola-bin.git",
             '"$VERSION" != "0.0.0"',
             '"${AUR_SSH_KEY:-}"',
+            "skipping AUR bopomola-bin push",
         ):
             self.assertIn(req, aur_run, f"Push AUR step missing {req!r}")
         self.assertNotIn("--force", aur_run)
@@ -1764,6 +1769,154 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             raw = path.read_bytes()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"{path.name} must not have UTF-8 BOM")
             self.assertNotIn(b"\r", raw, f"{path.name} must be LF-only")
+
+
+class DataVersionBaseTest(unittest.TestCase):
+    """The step of linux-packages.yml that wants a new data-version for new data, run as it stands in a small repository: with which commit it compares."""
+
+    LIST, VERSION = "packaging/linux/data-tree.sha256", "packaging/linux/data-version"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name)
+        steps = [s for s in load_yaml(LINUX_PKGS_YML_PATH)["jobs"]["data"]["steps"] if "PR_BASE" in (s.get("env") or {})]
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["env"], {"PR_BASE": "${{ github.event.pull_request.base.sha }}", "PR_HEAD": "${{ github.event.pull_request.head.sha }}"})
+        self.step = steps[0]["run"]
+        self.repo = self.dir / "repo"
+        (self.repo / "packaging/linux").mkdir(parents=True)
+        shutil.copy(REPO_ROOT / "packaging/linux/data-tree.sh", self.repo / "packaging/linux/")
+        self.git("init", "-q", "-b", "main")
+        self.old_main = self.commit("one", "2026.12.01")
+        self.git("update-ref", "refs/remotes/origin/main", self.old_main)
+
+    def git(self, *args):
+        identity = {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        place = {"PATH": os.environ["PATH"], "HOME": str(self.dir), "GIT_CONFIG_NOSYSTEM": "1", **identity}
+        return subprocess.run(["git", *args], cwd=self.repo, env=place, check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, data, version, note):
+        """The data tree as built, with one file of this content, and in the repository its list and its version."""
+        tree = self.dir / "w/stage/data"
+        tree.mkdir(parents=True, exist_ok=True)
+        (tree / "a.txt").write_text(data)
+        listed = subprocess.run(["bash", "packaging/linux/data-tree.sh", "manifest", str(tree)], cwd=self.repo, check=True, capture_output=True, text=True).stdout
+        (self.repo / self.LIST).write_text(listed)
+        (self.repo / self.VERSION).write_text(version + "\n")
+        (self.repo / note).write_text(note)
+        self.git("add", "-A")
+
+    def commit(self, data, version, note="x"):
+        self.write(data, version, note)
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def merged(self, into, head, data, version):
+        """GitHub's merge of `head` into `into`: main is the first parent. This is the data and the version that it results in."""
+        self.git("checkout", "-q", "--detach", into)
+        self.write(data, version, "merge")
+        merge = self.git("commit-tree", self.git("write-tree"), "-p", into, "-p", head, "-m", "x")
+        self.git("reset", "-q", "--hard", merge)
+
+    def passes(self, base="", head=""):
+        place = {"PATH": os.environ["PATH"], "HOME": str(self.dir), "W": str(self.dir / "w"), "PR_BASE": base, "PR_HEAD": head}
+        r = subprocess.run(["bash", "-e", "-c", self.step], cwd=self.repo, env=place, capture_output=True, text=True)
+        if r.returncode:
+            self.assertRegex(r.stderr, "changed since .* did not|went back since", "it is to fail for one of these reasons and no other")
+        return r.returncode == 0
+
+    def test_a_version_that_somebody_else_raised_is_not_the_pull_requests(self):
+        self.git("checkout", "-q", "-b", "pr")
+        head = self.commit("two", "2026.12.01")   # new data, no new version
+        self.git("checkout", "-q", "main")
+        new_main = self.commit("three", "2026.12.20")   # meanwhile
+        self.merged(new_main, head, "two and three", "2026.12.20")
+        self.assertFalse(self.passes(self.old_main, head))
+        for earlier in ("2026.12.01", "2026.12.10"):   # a conflict resolved the wrong way
+            self.merged(new_main, head, "two and three", earlier)
+            self.assertFalse(self.passes(self.old_main, head))
+
+    def test_new_data_with_a_new_version_passes_and_old_data_needs_none(self):
+        self.git("checkout", "-q", "-b", "pr")
+        head = self.commit("two", "2026.12.21")
+        self.git("checkout", "-q", "main")
+        new_main = self.commit("three", "2026.12.20")
+        self.merged(new_main, head, "two and three", "2026.12.21")
+        self.assertTrue(self.passes(self.old_main, head))
+        self.git("checkout", "-q", "-f", "-B", "pr", self.old_main)
+        head = self.commit("one", "2026.12.01", "code")   # no data in this one; main has new data and a new version meanwhile
+        self.merged(new_main, head, "three", "2026.12.20")
+        self.assertTrue(self.passes(self.old_main, head))
+
+    def test_without_githubs_merge_the_merge_base_counts(self):
+        head = self.commit("two", "2026.12.01")
+        self.assertFalse(self.passes(self.old_main, head))
+        self.assertFalse(self.passes(), "a release: compared with main")
+        head = self.commit("two", "2026.12.02")
+        self.assertTrue(self.passes(self.old_main, head))
+        self.assertTrue(self.passes())
+        # a head that is a merge commit itself is not GitHub's merge: its first parent is not main
+        self.merged(self.commit("four", "2026.12.01"), self.old_main, "four", "2026.12.01")
+        self.assertFalse(self.passes(self.old_main, self.git("rev-parse", "HEAD")))
+
+    def test_the_events_base_counts_before_main_and_a_release_compares_with_main(self):
+        middle = self.commit("two", "2026.12.02")
+        self.commit("three", "2026.12.02")   # new data, no new version since `middle`; since the main of the test there is one
+        self.assertFalse(self.passes(middle, "0" * 40))
+        # a release: no pull request, and the commit before it on main is not what it is compared with
+        self.assertTrue(self.passes())
+
+
+class LinuxAppIconTest(unittest.TestCase):
+    """docs/spec/linux.md §9: the committed hicolor icons are the generated ones, and every place that names or ships them agrees."""
+
+    SIZES = (16, 22, 24, 32, 48, 64, 128, 256)
+    GEN = REPO_ROOT / "packaging" / "linux" / "gen-icons.py"
+
+    def check(self, *args):
+        return subprocess.run([sys.executable, str(self.GEN), "--check", *args], capture_output=True, text=True, check=False)
+
+    def test_committed_icons_are_the_generated_ones(self):
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_check_sees_a_changed_missing_or_extra_icon(self):
+        src = REPO_ROOT / "packaging" / "linux" / "icons" / "hicolor"
+        path = {n: f"{n}x{n}/apps/bopomola.png" for n in self.SIZES}
+
+        def swap(out, a, b):
+            (out / path[a]).write_bytes((out / path[b]).read_bytes())
+
+        cases = {
+            "pixels differ": lambda out: swap(out, 16, 22),
+            "not a copy of the official PNG": lambda out: swap(out, 64, 128),
+            "missing: 24x24": lambda out: (out / path[24]).unlink(),
+            "not generated: 512x512": lambda out: shutil.copytree(out / "256x256", out / "512x512"),
+        }
+        for want, change in cases.items():
+            with self.subTest(want), tempfile.TemporaryDirectory() as tmp:
+                out = pathlib.Path(tmp) / "hicolor"
+                shutil.copytree(src, out)
+                change(out)
+                r = self.check("--out", str(out))
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(want, r.stderr)
+
+    def test_expected_lists_name_every_size(self):
+        for fmt in ("deb", "rpm", "pkg"):
+            text = (REPO_ROOT / "packaging" / "linux" / "expected" / fmt / "bopomola-engine.txt").read_text(encoding="utf-8")
+            got = re.findall(r"^\.?/usr/share/icons/hicolor/(\d+)x\1/apps/bopomola\.png$", text, re.M)
+            self.assertEqual(sorted(map(int, got)), list(self.SIZES), fmt)
+
+    def test_every_entry_point_names_the_icon(self):
+        linux = REPO_ROOT / "linux"
+        component = (linux / "engine" / "data" / "bopomola.xml.in").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"<icon>(.*?)</icon>", component), ["bopomola"])
+        # With this property IBus's own panel draws the 中/英 text instead of the icon.
+        self.assertNotIn("</icon_prop_key>", component)
+        for f in ("fcitx5/data/bopomola-im.conf", "settings/data/dev.bopomola.Settings.desktop", "settings/data/ibus-setup-bopomola.desktop"):
+            self.assertEqual(re.findall(r"^Icon=(.*)$", (linux / f).read_text(encoding="utf-8"), re.M), ["bopomola"], f)
 
 
 if __name__ == "__main__":

@@ -296,6 +296,8 @@ pub enum TickKind {
 /// A tick's request for an edit session: what was true when it was made.
 pub struct Req {
     generation: u64,
+    /// `Poller::pending_epoch` then.
+    pending_epoch: u64,
     comp: Option<usize>,
     id: u64,
     pub kind: TickKind,
@@ -308,6 +310,8 @@ pub struct Poller {
     until_ms: u64,
     /// Dedicated `PendingKey` recovery deadline (ms); suppresses `ClientMsg::Poll` and ignores `sel_open`.
     pending_key_until_ms: Option<u64>,
+    /// Counts the waits for late answers: a session asked for in one never takes the answers of another. A key that joins the wait does not count.
+    pending_epoch: u64,
     /// Counts every key, every end of a composition and every change of focus.
     generation: u64,
     /// The number of the last snapshot written into the document; the next poll hands it back.
@@ -333,20 +337,29 @@ impl Poller {
     /// Enters `PendingKey` recovery mode for `PENDING_KEY_WINDOW_MS`, suppressing `ClientMsg::Poll`.
     pub fn enter_pending_key(&mut self, now_ms: u64) {
         self.generation += 1;
+        self.pending_epoch += 1;
         self.pending_key_until_ms = Some(now_ms.saturating_add(PENDING_KEY_WINDOW_MS));
         self.armed = false;
         self.asked = None;
         self.flagged_us = None;
     }
 
+    /// Another key was sent behind the ones in flight: the wait goes on, longer.
+    pub fn extend_pending_key(&mut self, now_ms: u64) {
+        if let Some(until) = &mut self.pending_key_until_ms {
+            *until = (*until).max(now_ms.saturating_add(PENDING_KEY_WINDOW_MS));
+        }
+    }
+
     /// Clears `PendingKey` recovery mode and any in-flight session tracking.
     pub fn clear_pending_key(&mut self) {
+        self.pending_epoch += 1;
         self.pending_key_until_ms = None;
         self.asked = None;
     }
 
     /// A key reached this text service (whatever becomes of it): sessions asked for before it must not ask or write.
-    /// Preserves `PendingKey` mode when active so a `K+1` eaten while waiting keeps recovery alive.
+    /// Preserves `PendingKey` mode.
     pub fn key(&mut self) {
         self.generation += 1;
         self.asked = None;
@@ -379,6 +392,12 @@ impl Poller {
         self.asked = None;
     }
 
+    /// A key's own edit session has run with keys still in flight: the next tick may ask again. A session asked for before stays valid; but an app may
+    /// have taken that request and never run it, and then nothing else would fetch the answers after the last key.
+    pub fn ask_again(&mut self) {
+        self.asked = None;
+    }
+
     /// The app refused the edit session a tick asked for: it will not run, so the next tick may ask again.
     pub fn refused(&mut self) {
         self.asked = None;
@@ -387,12 +406,13 @@ impl Poller {
     /// The composition ended or the focus left.
     pub fn ended(&mut self) {
         self.generation += 1;
+        self.pending_epoch += 1;
         self.stop();
     }
 
-    /// Dedicated `PendingKey` tick: ignores candidate-window `sel_open`, supports `comp == None` (idle first key),
-    /// and emits `PendingKeyReap` or `PendingKeyExpired` without ever emitting `TickKind::Poll`.
-    pub fn tick_pending_key(&mut self, now_ms: u64, comp: Option<usize>) -> Option<Req> {
+    /// Dedicated `PendingKey` tick: does not look at the candidate window or the composition (the answers may open or end one), and
+    /// emits `PendingKeyReap` or `PendingKeyExpired` without ever emitting `TickKind::Poll`.
+    pub fn tick_pending_key(&mut self, now_ms: u64) -> Option<Req> {
         let deadline = self.pending_key_until_ms?;
         if self.asked.is_some() {
             return None;
@@ -400,23 +420,23 @@ impl Poller {
         self.requests += 1;
         self.asked = Some(self.requests);
         let kind = if now_ms >= deadline { TickKind::PendingKeyExpired } else { TickKind::PendingKeyReap };
-        Some(Req { generation: self.generation, comp, id: self.requests, kind })
+        Some(Req { generation: self.generation, pending_epoch: self.pending_epoch, comp: None, id: self.requests, kind })
     }
 
-    /// Validates an asynchronous `PendingKey` edit session against current `Poller` generation and composition identity
-    /// (`None == None` for an idle first-key `PendingKey` that has not opened a composition yet).
-    pub fn begin_pending_key_session(&mut self, req: &Req, comp: Option<usize>) -> bool {
+    /// Validates an asynchronous `PendingKey` edit session: the wait it was asked in must still be on. Keys that joined it meanwhile, and what the
+    /// answers did to the composition, change nothing; that it is still the same context, with keys in flight, is the caller's to check.
+    pub fn begin_pending_key_session(&mut self, req: &Req) -> bool {
         if self.asked == Some(req.id) {
             self.asked = None;
         }
-        self.pending_key_until_ms.is_some() && self.generation == req.generation && comp == req.comp
+        self.pending_key_until_ms.is_some() && self.pending_epoch == req.pending_epoch
     }
 
     /// The timer fired. `comp`: the open composition; `window`: the candidate window is open (the core applies no rerank then, so nothing is asked).
     /// While `in_pending_key()`, `window` is ignored and only `PendingKeyReap`/`PendingKeyExpired` is emitted.
     pub fn tick(&mut self, now_ms: u64, comp: Option<usize>, window: bool) -> Option<Req> {
         if self.in_pending_key() {
-            return self.tick_pending_key(now_ms, comp);
+            return self.tick_pending_key(now_ms);
         }
         if !self.armed {
             return None;
@@ -430,7 +450,7 @@ impl Poller {
         }
         self.requests += 1;
         self.asked = Some(self.requests);
-        Some(Req { generation: self.generation, comp: Some(comp), id: self.requests, kind: TickKind::Poll })
+        Some(Req { generation: self.generation, pending_epoch: self.pending_epoch, comp: Some(comp), id: self.requests, kind: TickKind::Poll })
     }
 
     /// The edit session a tick asked for is running. Nothing is sent, written or opened unless there still is a composition, it is the same object, and no
@@ -494,6 +514,9 @@ impl Poller {
     }
 }
 
+/// The most answers a connection may owe: a full queue of keys behind as many again (`client::INFLIGHT_MAX`).
+pub const LATE_MAX: u32 = 128;
+
 /// The polls of one connection that timed out before any byte of their answer arrived. Their answers are still on their way: each is dropped when it is
 /// read, in front of the answer that is waited for. Lives in the connection object and goes with it.
 #[derive(Default)]
@@ -514,19 +537,29 @@ pub enum Seq {
 }
 
 impl Late {
+    /// How many answers are still to come.
+    pub fn owed(&self) -> u32 {
+        self.owed
+    }
+
     /// True iff no timed-out poll / transferred `PendingKey` answers are still owed on the pipe.
     pub fn is_empty(&self) -> bool {
         self.owed == 0
     }
 
     /// The poll `seq` timed out with `read` bytes of its answer taken off the pipe. True: none, the connection stays and the answer is owed. False: the
-    /// stream is cut inside a message, the connection must close.
+    /// stream is cut inside a message or too many are owed, the connection must close.
     pub fn timed_out(&mut self, seq: u64, read: usize) -> bool {
-        if read != 0 {
+        read == 0 && self.owe(seq, 1)
+    }
+
+    /// The answers to the last `n` messages up to `last` are owed from now on. False, and nothing changed: more than `LATE_MAX` would be.
+    pub fn owe(&mut self, last: u64, n: u32) -> bool {
+        if n > LATE_MAX - self.owed {
             return false;
         }
-        self.upto = seq;
-        self.owed += 1;
+        self.upto = last;
+        self.owed += n;
         true
     }
 
@@ -582,6 +615,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -1245,34 +1279,41 @@ mod tests {
         let req1 = p.tick(1_530, Some(10), true).expect("ticks even when sel_open == true");
         assert_eq!(req1.kind, TickKind::PendingKeyReap);
         assert!(p.tick(1_560, Some(10), true).is_none(), "single in-flight session guard via asked");
-        assert!(p.begin_pending_key_session(&req1, Some(10)));
+        assert!(p.begin_pending_key_session(&req1));
 
         // Still before 5000ms deadline (6500ms) -> PendingKeyReap.
-        let req2 = p.tick_pending_key(6_499, Some(10)).expect("before 5000ms deadline");
+        let req2 = p.tick_pending_key(6_499).expect("before 5000ms deadline");
         assert_eq!(req2.kind, TickKind::PendingKeyReap);
-        assert!(p.begin_pending_key_session(&req2, Some(10)));
+        assert!(p.begin_pending_key_session(&req2));
 
         // At/after 5000ms deadline -> PendingKeyExpired.
-        let req3 = p.tick_pending_key(6_500, Some(10)).expect("at 5000ms deadline");
+        let req3 = p.tick_pending_key(6_500).expect("at 5000ms deadline");
         assert_eq!(req3.kind, TickKind::PendingKeyExpired);
-        assert!(p.begin_pending_key_session(&req3, Some(10)));
+        assert!(p.begin_pending_key_session(&req3));
 
-        // Different comp object rejects session.
-        let req4 = p.tick_pending_key(6_530, Some(10)).expect("expired tick");
-        assert!(!p.begin_pending_key_session(&req4, Some(99)));
+        // A session of an earlier wait does nothing in a later one.
+        let req4 = p.tick_pending_key(6_530).expect("expired tick");
+        p.clear_pending_key();
+        assert!(!p.begin_pending_key_session(&req4));
+        p.enter_pending_key(6_540);
+        assert!(!p.begin_pending_key_session(&req4));
     }
 
     #[test]
-    fn pending_key_clears_on_key_answered_ended_clear_and_bumps_gen_on_key() {
-        // 1. key() bumps generation without clearing PendingKey mode, invalidating prior async tick session.
+    fn pending_key_clears_on_key_answered_ended_clear_and_outlives_the_keys_that_join() {
+        // 1. A key that is sent behind the others, or eaten, leaves the session asked for before it valid: it takes that key's answer too.
         let mut p = Poller::default();
         p.enter_pending_key(100);
-        let req_before_key = p.tick_pending_key(130, Some(7)).unwrap();
+        let asked = p.tick_pending_key(130).unwrap();
+        p.extend_pending_key(140);
+        assert!(p.tick_pending_key(160).is_none(), "one session at a time");
+        p.ask_again();
+        let again = p.tick_pending_key(170).expect("the app may have dropped the first request");
+        assert!(p.begin_pending_key_session(&again), "both are of the same wait");
         p.key();
-        assert!(p.in_pending_key() && p.armed(), "key() preserves PendingKey mode when K+1 is eaten");
-        assert!(!p.begin_pending_key_session(&req_before_key, Some(7)), "stale req invalidated by key()");
-        let req_after_key = p.tick_pending_key(160, Some(7)).expect("new tick allowed after key()");
-        assert!(p.begin_pending_key_session(&req_after_key, Some(7)));
+        assert!(p.in_pending_key() && p.armed());
+        assert!(p.begin_pending_key_session(&asked));
+        assert_eq!(p.tick_pending_key(5_139).unwrap().kind, TickKind::PendingKeyReap, "the wait is as long as the last key's");
 
         // 2. key_answered clears PendingKey and arms normal Poll when pending/pred_pending set (or stops when false).
         let mut rec = Vec::new();
@@ -1314,14 +1355,12 @@ mod tests {
         assert!(p.in_pending_key() && p.armed());
         // Single in-flight session guard holds while asked.
         assert!(p.tick(1_060, None, false).is_none());
-        // Session validates only when comp is still None.
-        assert!(!p.begin_pending_key_session(&req1, Some(42)));
-        assert!(p.begin_pending_key_session(&req1, None));
+        assert!(p.begin_pending_key_session(&req1));
 
-        // After 5 s deadline with comp == None, emits PendingKeyExpired and validates with comp == None.
-        let req_exp = p.tick_pending_key(6_000, None).expect("expired tick with comp == None");
+        // After 5 s deadline with comp == None, emits PendingKeyExpired.
+        let req_exp = p.tick_pending_key(6_000).expect("expired tick with comp == None");
         assert_eq!(req_exp.kind, TickKind::PendingKeyExpired);
-        assert!(p.begin_pending_key_session(&req_exp, None));
+        assert!(p.begin_pending_key_session(&req_exp));
 
         // Simulate reap opening a new composition (comp = Some(42)) with pending rerank -> switches to normal Poll.
         let mut rec = Vec::new();

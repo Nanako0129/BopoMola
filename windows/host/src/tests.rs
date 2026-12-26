@@ -149,6 +149,65 @@ fn a_rate_limited_client_gets_a_usable_connection_next() {
     check(o.preedit == w("ㄋ"), "the next connection types");
 }
 
+/// Which processes share the places of the sandboxed ones.
+#[test]
+fn a_process_below_a_desktop_app_or_unreadable_counts_as_sandboxed() {
+    let own = token::process_facts().need("own token");
+    let desktop = || token::Facts {
+        user: own.user.clone(),
+        session: own.session,
+        integrity: token::MEDIUM_RID,
+        app_container: None,
+        restricted: false,
+        elevated: false,
+    };
+    check(!server::below_desktop(&desktop()), "a desktop app");
+    check(!server::below_desktop(&token::Facts { integrity: 0x3000, elevated: true, ..desktop() }), "an elevated one");
+    check(server::below_desktop(&token::Facts { integrity: 0x1000, ..desktop() }), "Low integrity");
+    check(server::below_desktop(&token::Facts { restricted: true, ..desktop() }), "a restricted token");
+    check(server::below_desktop(&token::Facts { app_container: Some(vec![1]), ..desktop() }), "an AppContainer");
+
+    check(server::is_sandboxed(Some(std::process::id())) == server::below_desktop(&own), "the token read is that of the process");
+    check(server::is_sandboxed(None), "no PID");
+    // `OpenProcess` takes it as 0xFFFFFFFC, which no process has.
+    check(server::is_sandboxed(Some(u32::MAX)), "a process that cannot be opened");
+}
+
+/// Connections that never say `Hello` hold an instance for a second each: one process must not hold all of them.
+#[test]
+fn silent_connections_of_one_process_leave_instances_free() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = format!(r"\\.\pipe\shanjie-test-door-{}", std::process::id());
+    check(server::start(&name, 32, token::process_facts().need("own token")), "the second test server starts");
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // The connections of the tests before this one are of the same process, so they count too until the host has seen them closed.
+    let drained = || {
+        let until = Instant::now() + Duration::from_secs(20);
+        while server::live() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server::live() == 0
+    };
+    check(drained(), "premise: no connection is left of other tests");
+    let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
+    let mut held = Vec::new();
+    let (start, mut opened, mut most) = (Instant::now(), 0u32, 0u32);
+    // Longer than a second only where the machine is busy.
+    while start.elapsed() < Duration::from_millis(600) || ((opened <= 32 || most < 8) && start.elapsed() < Duration::from_secs(20)) {
+        // SAFETY: NUL-terminated name; the handles are closed with the process of the test.
+        if let Ok(h) = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) } {
+            held.push(Pipe::new(h).need("event"));
+            opened += 1;
+        }
+        most = most.max(server::live());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    check(most == 8, "one process holds eight instances and no more");
+    check(opened > 32, "premise: more connections than instances were made");
+    drop(held);
+    check(drained(), "the instances are given back");
+}
+
 // ---- the semantic rerank over the pipe (docs/spec/windows-tip.md §5.3, §5.5 item 8; the engine's side is `rerank_tests`) ----
 
 /// ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ, the sentence of `rerank_tests`.
@@ -187,23 +246,69 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     check(sent.commit == w("我等一下再過去") && !sent.pending, "Enter sends the reranked text");
 }
 
-/// A client of an older protocol (PROTO 4..=15) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE, WIN-RAW-PREEDIT, PACK-ASTRO, #338, WIN-PARITY-1, WIN-PARITY-2).
-#[test]
-fn a_proto_5_hello_is_refused_with_reason_1() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+/// The first answer to a `Hello` of protocol `p`, and the pipe it came on.
+fn hello_of(p: u16) -> (Pipe, Vec<u8>) {
     let name = server_name();
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let flags = FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
-    for old_proto in 4u16..=15u16 {
-        // SAFETY: NUL-terminated name.
-        let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
-        let pipe = Pipe::new(h).need("event");
-        let mut hello = proto::encode_client(5, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid: std::process::id(), tid: 0, app_id: vec![] }).need("encode");
-        hello[4..6].copy_from_slice(&old_proto.to_le_bytes());
-        pipe.write_all(&hello, deadline()).need("write");
-        let f = pipe.read_frame(deadline()).need("an answer");
+    // SAFETY: NUL-terminated name.
+    let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
+    let pipe = Pipe::new(h).need("event");
+    let f = ask_as(&pipe, p, 5, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid: std::process::id(), tid: 0, app_id: vec![] }).need("an answer");
+    (pipe, f)
+}
+
+/// `m` in protocol `p`, and the answer or the error of the read.
+fn ask_as(pipe: &Pipe, p: u16, seq: u64, m: &ClientMsg) -> Result<Vec<u8>, u32> {
+    let mut f = proto::encode_client(seq, m).need("encode");
+    f[4..6].copy_from_slice(&p.to_le_bytes());
+    pipe.write_all(&f, deadline()).need("write");
+    pipe.read_frame(deadline())
+}
+
+/// A client of a protocol that is neither this one nor in `OLD_WIRES` is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE,
+/// WIN-RAW-PREEDIT, PACK-ASTRO, #338, WIN-PARITY-1, WIN-PARITY-2, WIN-PROTO-COMPAT).
+#[test]
+fn a_proto_5_hello_is_refused_with_reason_1() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    for old_proto in (4u16..=16).filter(|p| *p != 12).chain([proto::PROTO + 1]) {
+        let (_pipe, f) = hello_of(old_proto);
         check(proto::decode_server(&f) == Some((5, ServerMsg::Refuse { reason: proto::REFUSE_PROTO })), "Refuse { 1 } with the seq of the Hello");
     }
+}
+
+/// The apps that kept the DLL of 1.2.x, 1.3.0, 1.3.1 or 1.3.2 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
+/// protocol; what they may not send closes the connection (WIN-PROTO-COMPAT). The rest of it is in `conn_tests`, on every platform.
+#[test]
+fn an_old_dll_types_over_the_pipe() {
+    use crate::frozen::{v12, v17, v18, v19};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    macro_rules! types {
+        ($v:ident, $p:literal) => {{
+            let (pipe, f) = hello_of($p);
+            check(proto::header(&f).is_some_and(|h| h.proto == $p), "answered in its own protocol");
+            check(matches!($v::decode_server(&f), Some((5, $v::ServerMsg::Welcome { build_hash: proto::BUILD_HASH, .. }))), "welcomed");
+            let mut last = None;
+            for (seq, key) in (6..).zip(parse_keys("s u 3 enter")) {
+                let f = ask_as(&pipe, $p, seq, &ClientMsg::Key { ctx: 1, key, allow_learning: false, left_context: vec![] }).need("an answer");
+                let Some((n, $v::ServerMsg::Out(o))) = $v::decode_server(&f) else { fail("an Out the DLL reads") };
+                check(n == seq && $v::out_ok(&o), "one the DLL takes");
+                last = Some(o.commit);
+            }
+            check(last == Some(w("你")), "the text is sent");
+            let closed = ask_as(&pipe, $p, 20, &ClientMsg::ClearLearning);
+            // What the read of a pipe the host has disconnected may come back with. A timeout is neither.
+            let over = [windows::Win32::Foundation::ERROR_BROKEN_PIPE.0, windows::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED.0];
+            check(closed.as_ref().is_err_and(|e| over.contains(e)), &format!("ClearLearning closes the connection: {:?}", closed.map(|f| f.len())));
+        }};
+    }
+    types!(v12, 12);
+    types!(v17, 17);
+    types!(v18, 18);
+    types!(v19, 19);
+    quiet();
 }
 
 // ---- the candidate window (docs/spec/windows-tip.md §3.15) ----
@@ -541,6 +646,7 @@ fn window_keys_match_the_core() {
 /// docs/spec/windows-tip.md §3.6, WIN-W3, WIN-W7 §1.2 / §3.1: `may_eat(&cfg, composing, window, key)` against the real core across:
 /// 1) the W7 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (punct_layout ∈ {0, 1, 3}) × (half_punct_mask ∈ {0, 0x006099FF, 0x07FFFFFF})`, and
 /// 2) the W3 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (english ∈ {false, true}) × (abbreviation ∈ {false, true})`.
+/// The key-habit details have their own, on every platform: `engine::tests::the_key_habit_details_decide_what_a_dll_takes`.
 /// With an empty composition both ways: 0 misses and 0 false eats (explicitly verifying ETen S0 `5`/`6` -> `false`).
 /// With an unfinished syllable, a composition or a window open: 0 misses.
 #[test]
@@ -599,7 +705,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                     let core = Direct::with_settings(s);
                     let mut setter_out: *mut ShanjieOutput = ptr::null_mut();
                     // SAFETY: `core.0` is exclusively owned by this test loop; `setter_out` is freed at once.
-                    let setter_rc = unsafe { core_ffi::shanjie_engine_set_ctrl_punct(core.0, u32::from(s.ctrl_punct), &mut setter_out) };
+                    let setter_rc = unsafe { core_ffi::shanjie_engine_set_ctrl_punct(core.0, u32::from(s.ctrl_punct_choice()), &mut setter_out) };
                     if !setter_out.is_null() {
                         // SAFETY: output returned by `shanjie_engine_set_ctrl_punct`.
                         unsafe { core_ffi::shanjie_output_free(setter_out) };
@@ -607,7 +713,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                     check(setter_rc == 0, "shanjie_engine_set_ctrl_punct succeeds");
                     let mut sym_out: *mut ShanjieOutput = ptr::null_mut();
                     // SAFETY: `core.0` is exclusively owned by this test loop; `sym_out` is freed at once.
-                    let sym_rc = unsafe { core_ffi::shanjie_engine_set_symbol_menu(core.0, u32::from(s.symbol_menu), &mut sym_out) };
+                    let sym_rc = unsafe { core_ffi::shanjie_engine_set_symbol_menu(core.0, u32::from(s.symbol_menu_on()), &mut sym_out) };
                     if !sym_out.is_null() {
                         // SAFETY: output returned by `shanjie_engine_set_symbol_menu`.
                         unsafe { core_ffi::shanjie_output_free(sym_out) };
@@ -645,7 +751,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
                             ("window", open_window_pinyin, true, true),
                         ],
                     };
-                    if s.symbol_menu && s.layout <= 1 {
+                    if s.symbol_menu_on() && s.layout <= 1 {
                         states.push(("symbol_menu", open_s0_symbol_menu, false, true));
                     }
                     let (mut combos, mut eaten, mut taken) = (0u32, 0u32, 0u32);
@@ -989,6 +1095,7 @@ fn out_of(s: &Snap) -> Out {
         active_span_utf16_len: s.active_span_len,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: if open { s.keys } else { 0 },
         candidates: if open { s.candidates.clone() } else { Vec::new() },
     }
 }
@@ -2118,7 +2225,7 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
     // 5. `T_PICK` while `RR` is in flight (`GATE` held): returns immediately without `catch_up` (`ENTER_WAITS` unchanged).
     {
         let _rr_gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, full_width: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidates: Vec::new() };
+        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, full_width: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidate_keys: 0, candidates: Vec::new() };
         for k in parse_keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4") {
             last = a.keyk(ctx, k);
         }
@@ -2639,8 +2746,8 @@ fn install_test_engine_with_learning(learning_dir: &std::path::Path) -> engine::
     // SAFETY: `e` is live and not yet shared.
     let shared = unsafe { engine::share(e) }.need("share engine");
     // SAFETY: `e` is unexposed.
-    let cdir = unsafe { engine::open_learning_raw(e, learning_dir) }.need("open learning dir");
-    engine::install_with_learning(e, &s, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, learning_dir) }.need("open learning dir");
+    engine::install_with_learning(e, &s, Some(user_dir));
     shared
 }
 
@@ -3414,6 +3521,44 @@ fn candidate_forward_pipe_hot_reload_roundtrip() {
     c.send(&ClientMsg::Release { ctx: 1 });
 }
 
+/// docs/spec/keys-and-composition.md §4.1.6 over the named pipe: `SelectionKeys` 0 -> 1 -> 0 under an open connection. With 1 the window says so
+/// (`candidate_keys`) and `s` picks its second cell; with 0 neither.
+#[test]
+fn selection_keys_pipe_hot_reload_roundtrip() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    server_name();
+    quiet();
+    crate::testkit::restore_test_baseline();
+
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::testkit::restore_test_baseline();
+        }
+    }
+    let _restore = Restore;
+
+    let mut s = shanjie_win_proto::settings::Settings { rerank: false, prediction: false, ..Default::default() };
+    let mut c = Client::welcomed();
+    for selection_keys in [0u8, 1, 0] {
+        s.selection_keys = selection_keys;
+        engine::apply_settings_in_place(&s);
+        let mut open = None;
+        for k in parse_keys("u 4 down") {
+            open = Some(c.keyk(1, k));
+        }
+        let open = open.need("a key");
+        check(open.candidate_selected == 0 && open.candidates.len() == 9 && open.candidate_keys == selection_keys, "the window says which keys pick");
+        let o = c.keyk(1, chr('s'));
+        let picked = o.candidate_selected < 0 && o.preedit == open.candidates[1];
+        check(picked == (selection_keys == 1), "`s` picks exactly when it says so");
+        for _ in 0..3 {
+            let _ = c.keyk(1, kind(ESC));
+        }
+    }
+    c.send(&ClientMsg::Release { ctx: 1 });
+}
+
 /// WIN-S1-FW-CAPSHIFT-1 (SEC-03, SEC-05, SEC-06): named-pipe end-to-end verification of PROTO 18 `SetFullWidth`
 /// and authoritative `Out.full_width` stamping across all 6 `Out`-bearing paths, non-owner lockless isolation
 /// (`activity_seq()` unchanged), `Release` preservation, `Reset` / `config_gen` clearing, scheme 0 refusal,
@@ -3500,7 +3645,7 @@ fn proto_18_full_width_pipe_lifecycle_and_sec03_isolation() {
     let _ = a.call(&ClientMsg::SetAscii { ctx: 10, on: false, allow_learning: false });
 
     // `T_INSERT_SYMBOL` (`WIN-PUNCT-KEYPAD-1` §2.3 & §4): owner dispatch over the real named pipe
-    // exercises `server.rs` (`ZeroU16Buf`, `insert_symbol_with_auth`, `stamp_out_full_width`) and
+    // exercises `conn.rs` (`Zeroed`, `insert_symbol_with_auth`, `stamp_out_full_width`) and
     // preserves authoritative `full_width = true` while inserting a surrogate-pair Emoji into preedit.
     let ins_owner = match a.call(&ClientMsg::InsertSymbol { ctx: 10, symbol_utf16: w("😀"), allow_learning: false }) {
         ServerMsg::Out(o) => o,

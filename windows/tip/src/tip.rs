@@ -11,7 +11,7 @@ use crate::appinfo;
 use crate::cand;
 use crate::cjk_spacing;
 use crate::cjk_spacing::LastCharKind;
-use crate::client::{self, PeekPending, ReapResult, Reply};
+use crate::client::{self, may_pipeline, PeekPending, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply};
 #[cfg(windows)]
 use crate::display::{DisplayEnum, DisplayInfo};
 #[cfg(windows)]
@@ -41,6 +41,7 @@ use crate::timing;
 use crate::token;
 #[cfg(windows)]
 use crate::uielem;
+use shanjie_win_proto::wipe::Wipe;
 use shanjie_win_proto::ClientConfig;
 use shanjie_win_proto::Out;
 #[cfg(any(windows, test))]
@@ -143,28 +144,6 @@ pub(crate) fn passthrough_commit_char(composing_before: bool, out: &Out, vk: u32
     }
 }
 
-/// Single in-flight key metadata held while `PendingKey` recovery waits for `Out(N)` (R2: zeroed on drop; never copied or stored as history).
-#[derive(PartialEq, Eq)]
-pub(crate) struct PendingKeyMeta {
-    pub vk: u32,
-    pub mods: u32,
-    pub composing_before: bool,
-    pub t_start_us: u64,
-}
-
-impl Drop for PendingKeyMeta {
-    fn drop(&mut self) {
-        // SAFETY: aligned mutable references to own fields; volatile writes + SeqCst compiler fence prevent dead-store elimination (R2).
-        unsafe {
-            std::ptr::write_volatile(&mut self.vk, 0);
-            std::ptr::write_volatile(&mut self.mods, 0);
-            std::ptr::write_volatile(&mut self.composing_before, false);
-            std::ptr::write_volatile(&mut self.t_start_us, 0);
-        }
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 pub(crate) fn mods_to_bits(m: Mods) -> u32 {
     u32::from(m.shift)
         | (u32::from(m.ctrl) << 1)
@@ -208,6 +187,7 @@ pub(crate) fn empty_out() -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: Vec::new(),
     }
 }
@@ -220,20 +200,28 @@ pub(crate) struct KeyApplied<S> {
     pub action: RowAction<S>,
     pub pending: bool,
     pub pred_pending: bool,
+    /// The host was told to let go of this context while the answer was applied: nothing more may be sent for it from here.
+    pub released_host: bool,
     pub t_out: u64,
 }
 
 pub(crate) trait PendingKeySessionPort<S> {
-    fn take_pending_meta(&mut self) -> Option<PendingKeyMeta>;
-    fn set_pending_meta(&mut self, meta: PendingKeyMeta);
+    /// Keys are in flight for this session's context from now on.
+    fn set_pending_ctx(&mut self);
+    fn clear_pending_ctx(&mut self);
+    /// Whether the field takes no text of ours any more: disabled, or a password field. Asked again before every late answer is written, because
+    /// the field may have changed since its key was pressed. A field whose type cannot be read is not one (it is only not learned from).
+    fn field_refuses_text(&mut self) -> bool;
     fn has_comp(&self) -> bool;
     fn live_page_keys_open(&self) -> bool;
     fn live_sel_open(&self) -> bool;
+    /// Whether the last answer taken had a window that is picked from with letters.
+    fn live_letters_pick(&self) -> bool;
     fn reset_last_char_kind(&mut self);
     fn end_stale_comp(&mut self);
     fn end_comp_on_apply_err(&mut self);
     fn release_host(&mut self);
-    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32>;
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError>;
     fn doc_apply_empty_escape(&mut self) -> bool;
     fn insert_passthrough_ascii(&mut self, ch: char, vk: u32, mods: Mods) -> bool;
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods);
@@ -243,16 +231,45 @@ pub(crate) trait PendingKeySessionPort<S> {
         matches!(action, RowAction::Replace(Some(_)))
     }
     fn now_us(&self) -> u64;
+    /// The clock of `reap_pending_key`.
+    fn now_ms(&self) -> u64;
     fn record_timing(&mut self, event: u32, a: u64, b: u64);
-    fn reap_pending_key(&mut self, wait_ms: Option<u64>) -> ReapResult;
+    /// `None`: only what has arrived; `Some`: wait until then at the latest.
+    fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
+    fn keys_in_flight(&self) -> usize;
+    /// The virtual key of the front key in flight.
+    fn front_key(&self) -> Option<u32>;
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
+    /// Double or Hanyu Pinyin: the candidate window is open all the while something is composed.
+    fn window_while_composing(&self) -> bool;
     fn allows_left_context_for(&self, k: Key) -> bool;
     fn sample_allow_learning(&mut self) -> bool;
     fn read_left_context(&mut self) -> Vec<u16>;
-    fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply;
+    fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply;
+    /// Samples the field afresh: (a password field or an app that is not learned from, learning allowed).
+    fn sample_pipeline(&mut self) -> (bool, bool);
+    /// Sends a key behind the ones in flight without waiting for its answer.
+    fn pipeline_key(&mut self, k: Key, allow_learning: bool, meta: &PendingKeyMeta) -> Pipelined;
+}
+
+/// `doc::apply` failed (docs/spec/windows-tip.md §3.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ApplyError {
+    /// The `HRESULT` as its bits.
+    pub(crate) hr: u32,
+    /// The document's text had changed before the failure.
+    pub(crate) wrote: bool,
+}
+
+impl ApplyError {
+    /// Whether the key that `out` answers is still kept from the app: its text is in the document, so the app would type it a second time. Not when
+    /// the core left the key to the app (`handled` 0, e.g. Shift+Enter that first sends the composition): what went in is the text before the key.
+    pub(crate) fn eats_key(self, out: &Out) -> bool {
+        self.wrote && out.handled
+    }
 }
 
 pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
@@ -261,7 +278,7 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
     out: &Out,
     t_out: u64,
     apply_site: u64,
-) -> std::result::Result<KeyApplied<S>, ()> {
+) -> std::result::Result<KeyApplied<S>, ApplyError> {
     if out.took_over {
         port.reset_last_char_kind();
         port.end_stale_comp();
@@ -275,15 +292,16 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
             action: RowAction::Hide,
             pending: false,
             pred_pending: false,
+            released_host: false,
             t_out,
         });
     }
-    if let Err(hr) = port.doc_apply(out) {
-        port.record_timing(timing::EV_DOC_APPLY_FAILED, apply_site, u64::from(hr));
+    if let Err(e) = port.doc_apply(out) {
+        port.record_timing(timing::EV_DOC_APPLY_FAILED, apply_site, u64::from(e.hr));
         port.reset_last_char_kind();
         port.end_comp_on_apply_err();
         port.release_host();
-        return Err(());
+        return Err(e);
     }
     let mods = bits_to_mods(meta.mods);
     let eaten = if let Some(ch) = passthrough_commit_char(meta.composing_before, out, meta.vk, mods) {
@@ -299,7 +317,8 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
     let mut sel_open = out.candidate_selected >= 0;
     let mut action = port.capture_ui_action(out, t_out);
     // SEC-SM-01 / §2.3: never leave an invisible S0 symbol menu modal open when candidate capture was suppressed or failed.
-    if !port.has_comp() && sel_open && !port.action_has_cand(&action) {
+    let released_host = !port.has_comp() && sel_open && !port.action_has_cand(&action);
+    if released_host {
         port.release_host();
         sel_open = false;
         page_keys_open = false;
@@ -313,11 +332,105 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
         action,
         pending: out.pending,
         pred_pending: out.pred_pending,
+        released_host,
         t_out,
     })
 }
 
+/// Why `reap_inflight` stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReapState {
+    /// Every key in flight was answered.
+    Drained,
+    /// The front key's answer has not come.
+    StillPending,
+    /// The connection failed: every key in flight is given up, the composition ended (`end_after_failure`).
+    Failed,
+    /// The document refused an answer: as `Failed`, and the host was told to let go.
+    ApplyFailed,
+    /// The host was told to let go while an answer was applied; the keys behind it are given up.
+    Released,
+    /// The field takes no text any more: nothing was written, the composition is cleared. Or the app took the focus away or ended the composition
+    /// while an answer was written: the rest was given up there and then.
+    Voided,
+}
+
+/// Gives up the keys in flight because their field takes no text any more: their answers are dropped, the host lets go, and what is composed is
+/// cleared, not left behind as text.
+pub(crate) fn void_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P) {
+    port.release_host();
+    if port.has_comp() {
+        let _ = port.doc_apply_empty_escape();
+    }
+    port.reset_last_char_kind();
+    port.clear_pending_ctx();
+}
+
+/// Ends the composition of keys in flight that are lost: with its text left in place, or cleared where the field takes no text any more.
+pub(crate) fn end_after_failure<S, P: PendingKeySessionPort<S>>(port: &mut P) {
+    if port.field_refuses_text() {
+        return void_inflight(port);
+    }
+    port.release_host();
+    port.end_stale_comp();
+    port.reset_last_char_kind();
+    port.clear_pending_ctx();
+}
+
+/// Takes the answers of the keys in flight in the order they were sent and applies each before the next (docs/spec/windows-tip.md §5.4), until the
+/// queue is empty, an answer has not come by `wait_until_ms` (`None`: does not wait), or something fails. Returns the last one applied: the screen
+/// shows that one, whatever came after it.
+pub(crate) fn reap_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P, wait_until_ms: Option<u64>) -> (ReapState, Option<KeyApplied<S>>) {
+    let mut last = None;
+    // One more than can be in flight: the last round finds the queue empty.
+    for _ in 0..=client::INFLIGHT_MAX {
+        let (mut out, meta) = match port.reap_pending_key(wait_until_ms) {
+            ReapResult::NoPending => {
+                port.clear_pending_ctx();
+                break;
+            }
+            ReapResult::StillPending => return (ReapState::StillPending, last),
+            ReapResult::Failed { .. } => {
+                end_after_failure(port);
+                return (ReapState::Failed, last);
+            }
+            ReapResult::Out(out, meta) => (out, meta),
+        };
+        if port.field_refuses_text() {
+            out.wipe();
+            void_inflight(port);
+            return (ReapState::Voided, None);
+        }
+        let behind = port.keys_in_flight();
+        let t_out = port.now_us();
+        let t_start_us = meta.t_start_us;
+        match apply_key_out_port(port, meta, &out, t_out, timing::doc_apply_site::PENDING_REAP) {
+            Ok(applied) => {
+                port.record_timing(timing::EV_KEY, t_start_us, port.now_us());
+                // An empty queue is not the same as every key answered: giving up always takes all of them. (Fewer, but some, is an answer that the
+                // timer took meanwhile, in an app that runs its message loop while it is written to.)
+                if !applied.released_host && behind > 0 && port.keys_in_flight() == 0 {
+                    port.clear_pending_ctx();
+                    return (ReapState::Voided, None);
+                }
+                let released = applied.released_host;
+                last = Some(applied);
+                if released {
+                    port.clear_pending_ctx();
+                    return (ReapState::Released, last);
+                }
+            }
+            Err(_) => {
+                port.clear_pending_ctx();
+                return (ReapState::ApplyFailed, last);
+            }
+        }
+    }
+    (ReapState::Drained, last)
+}
+
 pub(crate) enum TimerReapOutcome<S> {
+    /// At least one answer was applied; keys may still be in flight.
     Applied(KeyApplied<S>),
     StillPending,
     Failed,
@@ -326,41 +439,18 @@ pub(crate) enum TimerReapOutcome<S> {
 }
 
 pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P) -> TimerReapOutcome<S> {
-    match port.reap_pending_key(None) {
-        ReapResult::NoPending => {
-            let _ = port.take_pending_meta();
-            TimerReapOutcome::NoPending
-        }
-        ReapResult::StillPending => TimerReapOutcome::StillPending,
-        ReapResult::Failed { .. } => {
-            let _ = port.take_pending_meta();
-            port.reset_last_char_kind();
-            port.end_stale_comp();
-            TimerReapOutcome::Failed
-        }
-        ReapResult::Out(out_n) => {
-            let t_out = port.now_us();
-            let meta = port.take_pending_meta().unwrap_or(PendingKeyMeta {
-                vk: 0,
-                mods: 0,
-                composing_before: true,
-                t_start_us: t_out,
-            });
-            let t_start_us = meta.t_start_us;
-            match apply_key_out_port(port, meta, &out_n, t_out, timing::doc_apply_site::PENDING_REAP) {
-                Ok(applied) => {
-                    port.record_timing(timing::EV_KEY, t_start_us, port.now_us());
-                    TimerReapOutcome::Applied(applied)
-                }
-                Err(()) => TimerReapOutcome::ApplyFailed,
-            }
-        }
+    match reap_inflight(port, None) {
+        (ReapState::Failed | ReapState::Voided, _) => TimerReapOutcome::Failed,
+        (ReapState::ApplyFailed, _) => TimerReapOutcome::ApplyFailed,
+        (_, Some(applied)) => TimerReapOutcome::Applied(applied),
+        (ReapState::StillPending, None) => TimerReapOutcome::StillPending,
+        (ReapState::Drained | ReapState::Released, None) => TimerReapOutcome::NoPending,
     }
 }
 
 pub(crate) fn process_pending_escape<S, P: PendingKeySessionPort<S>>(port: &mut P) -> bool {
     port.escape_pending_key();
-    let _ = port.take_pending_meta();
+    port.clear_pending_ctx();
     let ok = port.doc_apply_empty_escape();
     port.reset_last_char_kind();
     ok
@@ -370,11 +460,31 @@ pub(crate) enum NextKeyOutcome<S> {
     Applied { applied: KeyApplied<S>, emit_ev_key: bool },
     EnteredPendingWithUi(KeyApplied<S>),
     EnteredPendingKeepUi,
-    KeepStillPending,
+    /// K+1 was sent behind the keys in flight and eaten. With the last answer applied on the way, if any.
+    Pipelined(Option<KeyApplied<S>>),
+    /// K+1 cannot be sent before the answers in front of it are seen, and they did not come in time: it was eaten.
+    KeepStillPending(Option<KeyApplied<S>>),
     Aborted { eaten: bool },
     Passthrough,
 }
 
+/// What `may_pipeline` calls a mapped key.
+fn pipe_key(k: Key) -> PipeKey {
+    match k.kind {
+        keys::KIND_CHAR if char::from_u32(k.ch).is_some_and(|c| "asdfghjkl".contains(c)) => PipeKey::PickLetter,
+        keys::KIND_CHAR if char::from_u32(k.ch).is_some_and(|c| c.is_ascii_lowercase()) => PipeKey::Letter,
+        keys::KIND_CHAR => PipeKey::Symbol,
+        keys::KIND_SPACE => PipeKey::Space,
+        keys::KIND_BACKSPACE => PipeKey::Backspace,
+        _ => PipeKey::Other,
+    }
+}
+
+/// K+1 arrives while keys are in flight (docs/spec/windows-tip.md §5.4):
+/// 1. what has arrived is taken and applied, without waiting;
+/// 2. with nothing left in flight K+1 goes the ordinary way (`send_after_answers`);
+/// 3. a key that may be sent unseen (`may_pipeline`) is sent behind the others and eaten, without waiting;
+/// 4. any other waits for the answers in front of it, `REPLY_MS` for all of them together, and is eaten when they do not come.
 pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     port: &mut P,
     vk: u32,
@@ -382,36 +492,64 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     ascii_mode: bool,
     t0_us: u64,
 ) -> NextKeyOutcome<S> {
-    let outcome_n = match port.reap_pending_key(Some(client::REPLY_MS)) {
-        ReapResult::Failed { .. } => {
-            let _ = port.take_pending_meta();
-            port.reset_last_char_kind();
-            port.end_stale_comp();
-            return NextKeyOutcome::Aborted { eaten: true };
-        }
-        ReapResult::StillPending => return NextKeyOutcome::KeepStillPending,
-        ReapResult::NoPending => {
-            let _ = port.take_pending_meta();
-            None
-        }
-        ReapResult::Out(out_n) => {
-            let t_out_n = port.now_us();
-            let meta_n = port.take_pending_meta().unwrap_or(PendingKeyMeta {
-                vk: 0,
-                mods: 0,
-                composing_before: true,
-                t_start_us: t_out_n,
-            });
-            let t_start_us = meta_n.t_start_us;
-            match apply_key_out_port(port, meta_n, &out_n, t_out_n, timing::doc_apply_site::PENDING_REAP) {
-                Ok(applied_n) => {
-                    port.record_timing(timing::EV_KEY, t_start_us, t_out_n);
-                    Some(applied_n)
+    let (mut state, mut last) = reap_inflight(port, None);
+    if state == ReapState::StillPending {
+        // The window on the screen, not one that a key in flight (Space, the backtick, Down) may have opened meanwhile: a digit behind such a key does what
+        // it does when typed as fast without a pause, and on the Zhuyin layouts the digits are symbols and tones that must not be lost.
+        // `asdfghjkl` are held the same way by a window that is picked from with letters.
+        // In double and Hanyu Pinyin the first letter opens the window, and its answer may still be on the way: only letters go behind others there.
+        let on_screen = last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        let window = port.window_while_composing() || on_screen;
+        // Enter and Esc leave nothing composed, and then a Backspace right behind them is the app's: it has to see the answer to delete there.
+        let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && matches!(port.front_key(), Some(0x0D | 0x1B));
+        // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
+        let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
+        let letters_pick = on_screen && port.live_letters_pick();
+        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, private });
+        if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| !app_backspace && may(*k, false)) {
+            let (private, allow_learning) = port.sample_pipeline();
+            if may(k, private) {
+                // Eaten here, so its answer is applied as a claimed key's (Rule 21).
+                let meta = PendingKeyMeta { vk, mods: mods_to_bits(raw_mods), composing_before: true, is_shift_space: false, t_start_us: t0_us };
+                match port.pipeline_key(k, allow_learning, &meta) {
+                    Pipelined::Queued => return NextKeyOutcome::Pipelined(last),
+                    Pipelined::Failed => {
+                        end_after_failure(port);
+                        return NextKeyOutcome::Aborted { eaten: true };
+                    }
+                    Pipelined::Refused => {}
                 }
-                Err(()) => return NextKeyOutcome::Aborted { eaten: true },
             }
         }
-    };
+        let until_ms = port.now_ms().saturating_add(client::REPLY_MS);
+        let (waited_state, waited) = reap_inflight(port, Some(until_ms));
+        state = waited_state;
+        last = waited.or(last);
+    }
+    match state {
+        ReapState::Drained => send_after_answers(port, vk, raw_mods, ascii_mode, t0_us, last),
+        ReapState::StillPending => NextKeyOutcome::KeepStillPending(last),
+        // K+1 is not sent: the host let go of this context while the user was typing at what is gone now.
+        ReapState::Released => match last {
+            Some(mut a) => {
+                a.eaten = true;
+                NextKeyOutcome::Applied { applied: a, emit_ev_key: false }
+            }
+            None => NextKeyOutcome::Aborted { eaten: true },
+        },
+        ReapState::Failed | ReapState::ApplyFailed | ReapState::Voided => NextKeyOutcome::Aborted { eaten: true },
+    }
+}
+
+/// K+1 with nothing in flight any more: everything about it is worked out again from what the answers left. `outcome_n`: the last answer applied.
+fn send_after_answers<S, P: PendingKeySessionPort<S>>(
+    port: &mut P,
+    vk: u32,
+    raw_mods: Mods,
+    ascii_mode: bool,
+    t0_us: u64,
+    outcome_n: Option<KeyApplied<S>>,
+) -> NextKeyOutcome<S> {
     // WIN-CAPS-SHIFT-1 §2.2: route Caps after reaping so a `config_gen` refresh on `Out(N)` takes effect for K+1.
     let mods = keys::route_caps(vk, raw_mods, port.key_scheme(), ascii_mode, false);
 
@@ -465,29 +603,26 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     // instead of letting IMM32/CUAS swallow VK_PROCESSKEY.
     let k1_claimed_composing = composing_or_sel_after || outcome_n.is_some();
 
-    match port.send_key(k2, composing_or_sel_after, allow_learning, left_context) {
+    // If the answer comes late, OnKeyDown has returned Ok(true) (pfEaten = TRUE): the deferred answer must treat the key as claimed
+    // when checking Rule 21 printable-ASCII passthrough.
+    let meta_late = PendingKeyMeta { vk, mods: mods_to_bits(raw_mods), composing_before: true, is_shift_space: false, t_start_us: t0_us };
+    match port.send_key(k2, composing_or_sel_after, allow_learning, left_context, &meta_late) {
         Reply::Out(out_k1) => {
             let t_out_k1 = port.now_us();
             let meta_k1 = PendingKeyMeta {
                 vk,
                 mods: mods_to_bits(raw_mods),
                 composing_before: k1_claimed_composing,
+                is_shift_space: false,
                 t_start_us: t0_us,
             };
             match apply_key_out_port(port, meta_k1, &out_k1, t_out_k1, timing::doc_apply_site::KEY_DOWN) {
                 Ok(applied_k1) => NextKeyOutcome::Applied { applied: applied_k1, emit_ev_key: true },
-                Err(()) => NextKeyOutcome::Aborted { eaten: false },
+                Err(e) => NextKeyOutcome::Aborted { eaten: e.eats_key(&out_k1) },
             }
         }
         Reply::Pending => {
-            port.set_pending_meta(PendingKeyMeta {
-                vk,
-                mods: mods_to_bits(raw_mods),
-                // Entering PendingKey returns Ok(true) (pfEaten = TRUE) from OnKeyDown, so deferred reap
-                // must treat the key as claimed when checking Rule 21 printable-ASCII passthrough.
-                composing_before: true,
-                t_start_us: t0_us,
-            });
+            port.set_pending_ctx();
             match outcome_n {
                 Some(a) => NextKeyOutcome::EnteredPendingWithUi(a),
                 None => NextKeyOutcome::EnteredPendingKeepUi,
@@ -1003,6 +1138,14 @@ pub(crate) const fn clears_keypad_hotkey_held_on_down(vk: u32, mods: Mods, is_re
     }
 }
 
+/// What a key-down means for the key that chose a keypad symbol and may still be down: whether to eat it (its auto-repeat), and
+/// the key to go on watching. `test`: from `OnTestKeyDown`, which Windows 11 Notepad also calls out of order and without the repeat
+/// flag for one press (see `shift_tap.rs`), so there the same key without the flag is not taken for a new press.
+pub(crate) fn keypad_pick_repeat(down: Option<u32>, vk: u32, is_repeat: bool, test: bool) -> (bool, Option<u32>) {
+    let same = down == Some(vk);
+    (same && is_repeat, down.filter(|_| same && (is_repeat || test)))
+}
+
 /// True iff a key-up `vk` releases part of the `Ctrl+Alt+,` chord.
 pub(crate) const fn clears_keypad_hotkey_held_on_up(vk: u32) -> bool {
     vk == keys::VK_OEM_COMMA || keys::is_ctrl_or_alt_vk(vk)
@@ -1070,7 +1213,7 @@ pub(crate) trait PendingCtxGuardPort {
     /// `None` if `pending_ctx` is empty; `Some(true)` if identical COM identity; `Some(false)` if mismatched.
     fn pending_ctx_matches_current(&self) -> Option<bool>;
     fn escape_pending_key(&mut self);
-    fn clear_pending_key_meta(&mut self);
+    fn clear_pending_ctx(&mut self);
     fn end_own_composition(&mut self);
     fn sync_openclose_if_idle_ascii(&mut self);
 }
@@ -1080,7 +1223,7 @@ pub(crate) trait PendingCtxGuardPort {
 pub(crate) fn guard_mismatched_pending_ctx(port: &mut impl PendingCtxGuardPort) -> bool {
     if port.has_pending_key() && port.pending_ctx_matches_current() == Some(false) {
         port.escape_pending_key();
-        port.clear_pending_key_meta();
+        port.clear_pending_ctx();
         port.end_own_composition();
         port.sync_openclose_if_idle_ascii();
         true
@@ -1180,7 +1323,7 @@ pub(crate) enum KeypadTestKeyDecision {
     DegradedCloseAndEat,
     /// Keypad open & degraded, any other key: close without resume and continue degraded fallthrough.
     DegradedCloseAndFallthrough,
-    /// Keypad open & healthy, key is `Ctrl+Alt+,` or allowed nav/Enter/Esc: eat (`Ok(true)`) without touching `cand::present_ui`.
+    /// Keypad open & healthy, key is `Ctrl+Alt+,` or one of the keypad's own (`keys::keypad_nav_key`): eat (`Ok(true)`) without touching `cand::present_ui`.
     OpenEat,
     /// Keypad closed & `Ctrl+Alt+,` eligible: eat (`Ok(true)`).
     ClosedHotkeyEligibleEat,
@@ -1545,13 +1688,13 @@ pub(crate) const fn idle_fw_pre_gate_fail_needs_half_fallback(
 }
 
 pub(crate) trait FocusTransferPort {
-    fn clear_pending_meta(&mut self);
+    fn clear_pending_ctx(&mut self);
     fn transfer_pending_to_late(&mut self);
     fn release_host(&mut self, ctx: u64);
 }
 
 pub(crate) fn process_focus_transfer<P: FocusTransferPort>(port: &mut P, release_ctx: Option<u64>) {
-    port.clear_pending_meta();
+    port.clear_pending_ctx();
     port.transfer_pending_to_late();
     if let Some(ctx) = release_ctx {
         port.release_host(ctx);
@@ -1594,7 +1737,7 @@ pub(crate) fn process_ctrl_a_session<P: CtrlASessionPort>(port: &mut P, has_pend
 
 pub(crate) trait CtrlAOuterPort {
     fn escape_pending_key(&mut self);
-    fn clear_pending_key_meta(&mut self);
+    fn clear_pending_ctx(&mut self);
     fn end_own_composition(&mut self);
     fn reset_last_char_kind(&mut self);
     fn sync_openclose_if_idle_ascii(&mut self);
@@ -1616,7 +1759,7 @@ pub(crate) fn finish_ctrl_a<P: CtrlAOuterPort>(
     if let Some(hr) = refused_hresult {
         if has_pending {
             port.escape_pending_key();
-            port.clear_pending_key_meta();
+            port.clear_pending_ctx();
         }
         port.end_own_composition();
         port.reset_last_char_kind();
@@ -1720,6 +1863,10 @@ pub struct TextService {
     keypad_hotkey_held: Cell<Option<u64>>,
     /// Single-shot VK latched by Priority 0 degraded close in `test_key_down` so paired `key_down` eats without leaking.
     keypad_eat_close_vk: Cell<Option<u32>>,
+    /// The key (a character key or Enter) that chose from the keypad and is still down: once the keypad has closed, its auto-repeat
+    /// must not type Zhuyin or a new line. A focus change inside the thread keeps it: Excel moves the focus to the cell editor on the
+    /// very symbol, with the key still down.
+    keypad_pick_down: Cell<Option<u32>>,
     mgr_cookie: Cell<Option<u32>>,
     focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -1787,9 +1934,8 @@ pub struct TextService {
     poller: RefCell<Poller>,
     /// Generation-guarded UI presentation queue + 100 ms inertia state (WIN-W2 §1.3, WIN-W3 §1.3).
     presentation: RefCell<Presentation<PopupShow>>,
-    /// Single in-flight key metadata while `PendingKey` waits for late `Out(N)` (zeroed on drop; never stores keystroke history).
-    pending_key_meta: RefCell<Option<PendingKeyMeta>>,
-    /// Context associated with an in-flight `PendingKey`, enabling async reap, new-comp creation, and focus `Release` when `comp` is `None`.
+    /// The context of the keys in flight (the keys themselves are the connection's, `client::Inflight`), enabling async reap, new-comp creation, and
+    /// focus `Release` when `comp` is `None`. Set with the first key, cleared once none is in flight (`settle_inflight`).
     pending_ctx: RefCell<Option<ITfContext>>,
     /// Last usable anchor rectangle for the open composition (zero text, zero COM references).
     last_anchor: RefCell<CompAnchorCache>,
@@ -2103,6 +2249,7 @@ impl TextService {
             keypad_key_up_preserved: Cell::new(false),
             keypad_hotkey_held: Cell::new(None),
             keypad_eat_close_vk: Cell::new(None),
+            keypad_pick_down: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -2132,7 +2279,6 @@ impl TextService {
             last_char_kind: Cell::new(LastCharKind::Unknown),
             poller: RefCell::new(Poller::default()),
             presentation: RefCell::new(Presentation::default()),
-            pending_key_meta: RefCell::new(None),
             pending_ctx: RefCell::new(None),
             last_anchor: RefCell::new(CompAnchorCache::default()),
             layout_source: RefCell::new(None),
@@ -2155,8 +2301,11 @@ impl TextService {
         }
     }
 
-    fn clear_pending_key_meta(&self) {
-        let _old_meta = self.pending_key_meta.try_borrow_mut().ok().and_then(|mut s| s.take());
+    fn set_pending_ctx(&self, ctx: &ITfContext) {
+        let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.replace(ctx.clone()));
+    }
+
+    fn clear_pending_ctx(&self) {
         let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.take());
     }
 
@@ -2325,7 +2474,7 @@ impl TextService {
         out: &Out,
         spacing_on: bool,
         last_kind: &mut LastCharKind,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, ApplyError> {
         if !out.commit.is_empty() || out.preedit.is_empty() {
             self.clear_anchor_cache();
         }
@@ -2530,9 +2679,22 @@ fn keyboard_elsewhere_now() -> bool {
     TEST_KEYBOARD_ELSEWHERE.with(Cell::get)
 }
 
+/// Whether `vk` is down as far as this thread's messages say.
+#[cfg(all(windows, not(test)))]
+fn key_still_down(vk: u32) -> bool {
+    down(vk as i32)
+}
+
+/// No key is pressed in the test process: the tests say what is.
+#[cfg(all(windows, test))]
+fn key_still_down(vk: u32) -> bool {
+    TEST_KEY_DOWN.with(Cell::get) == Some(vk)
+}
+
 #[cfg(all(windows, test))]
 thread_local! {
     static TEST_KEYBOARD_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+    static TEST_KEY_DOWN: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// A compartment holding a non-zero number.
@@ -2555,6 +2717,8 @@ enum PopupShow {
 struct Outcome {
     /// The host answered with an `Out`.
     ran: bool,
+    /// A keypad symbol went into the document or the composition, or may have: an edit that fails can leave its text behind.
+    inserted: bool,
     eaten: bool,
     /// `out.candidate_vertical == 1 && out.candidate_selected >= 0`.
     page_keys_open: bool,
@@ -2578,8 +2742,10 @@ struct Outcome {
     keep_ui: bool,
     /// Entered `PendingKey` recovery mode on 0-byte `ERR_TIMEOUT` (composing or idle first key).
     entered_pending: bool,
-    /// `K+1` arrived during `PendingKey` and was eaten while `Out(N)` is still in flight (< 5s).
+    /// `K+1` arrived while keys were in flight and was eaten; some of them still are. `keep_ui`: no answer was applied on the way.
     still_pending: bool,
+    /// With `still_pending`: `K+1` was sent behind them.
+    pipelined: bool,
     /// Emit `EV_KEY` for this key's own host exchange after UI update.
     emit_ev_key: bool,
     /// True when `privacy.blocks_hint()` aborted a keypad insertion inside `SYNC_WRITE` (post-session close & teardown).
@@ -2589,11 +2755,22 @@ struct Outcome {
     t_out: u64,
 }
 
+/// `K+1` was eaten with keys still in flight. `applied`: the last answer applied on the way.
+#[cfg(windows)]
+fn still_pending_outcome(applied: Option<KeyApplied<PopupShow>>, pipelined: bool) -> Outcome {
+    let base = Outcome { eaten: true, still_pending: true, pipelined, ..Default::default() };
+    match applied {
+        Some(a) => Outcome { page_keys_open: a.page_keys_open, sel_open: a.sel_open, action: a.action, ..base },
+        None => Outcome { keep_ui: true, ..base },
+    }
+}
+
 #[cfg(windows)]
 impl Default for Outcome {
     fn default() -> Self {
         Self {
             ran: false,
+            inserted: false,
             eaten: false,
             page_keys_open: false,
             sel_open: false,
@@ -2607,11 +2784,21 @@ impl Default for Outcome {
             keep_ui: false,
             entered_pending: false,
             still_pending: false,
+            pipelined: false,
             emit_ev_key: false,
             privacy_blocked: false,
             clear_suspend: false,
             t_out: 0,
         }
+    }
+}
+
+/// Whether the context takes input (not disabled, not an empty context).
+#[cfg(windows)]
+fn context_usable(ctx: &ITfContext) -> bool {
+    match ctx.cast::<ITfCompartmentMgr>() {
+        Ok(cm) => flag(&cm, &GUID_COMPARTMENT_KEYBOARD_DISABLED) != Some(true) && flag(&cm, &GUID_COMPARTMENT_EMPTYCONTEXT) != Some(true),
+        Err(_) => true,
     }
 }
 
@@ -2668,13 +2855,14 @@ impl<'a> RealPendingKeyPort<'a> {
 
 #[cfg(windows)]
 impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
-    fn take_pending_meta(&mut self) -> Option<PendingKeyMeta> {
-        let _old_ctx = self.svc.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.take());
-        self.svc.pending_key_meta.try_borrow_mut().ok().and_then(|mut s| s.take())
+    fn set_pending_ctx(&mut self) {
+        self.svc.set_pending_ctx(self.ctx);
     }
-    fn set_pending_meta(&mut self, meta: PendingKeyMeta) {
-        let _old_meta = self.svc.pending_key_meta.try_borrow_mut().ok().and_then(|mut s| s.replace(meta));
-        let _old_ctx = self.svc.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.replace(self.ctx.clone()));
+    fn clear_pending_ctx(&mut self) {
+        self.svc.clear_pending_ctx();
+    }
+    fn field_refuses_text(&mut self) -> bool {
+        !self.svc.active.get() || !context_usable(self.ctx) || self.sample_privacy_once().suppress_cand
     }
     fn has_comp(&self) -> bool {
         self.svc.comp.borrow().is_some()
@@ -2684,6 +2872,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn live_sel_open(&self) -> bool {
         self.svc.sel_open.get()
+    }
+    fn live_letters_pick(&self) -> bool {
+        client::letters_pick()
     }
     fn reset_last_char_kind(&mut self) {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
@@ -2710,7 +2901,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn release_host(&mut self) {
         client::release(self.me);
     }
-    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError> {
         if !out.core_error {
             let fw_before = self.svc.is_full_width_ctx(self.ctx);
             let fw_changed = self.svc.set_full_width_ctx(self.ctx, out.full_width, Some(out.config_gen));
@@ -2737,7 +2928,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
                 self.last_hl_applied.set(hl_applied);
                 Ok(())
             }
-            Err(e) => Err(e.code().0 as u32),
+            Err(e) => Err(e),
         }
     }
     fn doc_apply_empty_escape(&mut self) -> bool {
@@ -2790,17 +2981,29 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn record_timing(&mut self, event: u32, a: u64, b: u64) {
         timing::record(event, a, b);
     }
-    fn reap_pending_key(&mut self, wait_ms: Option<u64>) -> ReapResult {
-        client::reap_pending_key(wait_ms.map(Duration::from_millis))
+    fn now_ms(&self) -> u64 {
+        client::now_ms()
+    }
+    fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult {
+        client::reap_pending_key(wait_until_ms)
     }
     fn escape_pending_key(&mut self) {
         client::escape_pending_key();
+    }
+    fn keys_in_flight(&self) -> usize {
+        client::keys_in_flight()
+    }
+    fn front_key(&self) -> Option<u32> {
+        client::front_key()
     }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
     }
     fn key_scheme(&self) -> Option<u8> {
         last_key_scheme()
+    }
+    fn window_while_composing(&self) -> bool {
+        client::last_config().is_some_and(|c| matches!(c.layout, 2 | 3))
     }
     fn allows_left_context_for(&self, k: Key) -> bool {
         self.svc.active.get() && leftctx::should_read_for_key(k) && client::allows_left_context()
@@ -2816,8 +3019,15 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
             _ => Vec::new(),
         }
     }
-    fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
-        client::key(self.me, k, composing, allow_learning, left_context)
+    fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
+        client::key(self.me, k, composing, allow_learning, left_context, meta)
+    }
+    fn sample_pipeline(&mut self) -> (bool, bool) {
+        let privacy = self.sample_privacy_once();
+        (privacy.suppress_cand || !client::allow_learning_process(), self.svc.active.get() && privacy.allow_learning)
+    }
+    fn pipeline_key(&mut self, k: Key, allow_learning: bool, meta: &PendingKeyMeta) -> Pipelined {
+        client::key_pipeline(self.me, k, meta, allow_learning)
     }
 }
 
@@ -2872,8 +3082,8 @@ struct WinFocusPort<'a>(&'a TextService);
 
 #[cfg(windows)]
 impl FocusTransferPort for WinFocusPort<'_> {
-    fn clear_pending_meta(&mut self) {
-        self.0.clear_pending_key_meta();
+    fn clear_pending_ctx(&mut self) {
+        self.0.clear_pending_ctx();
     }
     fn transfer_pending_to_late(&mut self) {
         client::transfer_pending_to_late();
@@ -2913,7 +3123,7 @@ impl CtrlASessionPort for RealCtrlATeardownPort<'_> {
         self.svc.clear_anchor_cache();
         self.svc.clear_layout_retry();
         self.svc.last_char_kind.set(LastCharKind::Unknown);
-        self.svc.clear_pending_key_meta();
+        self.svc.clear_pending_ctx();
         let has_open = open.is_some();
         self.open = open;
         (has_open, release_ctx)
@@ -2939,8 +3149,8 @@ impl CtrlAOuterPort for RealCtrlAOuterPort<'_> {
     fn escape_pending_key(&mut self) {
         client::escape_pending_key();
     }
-    fn clear_pending_key_meta(&mut self) {
-        self.0.clear_pending_key_meta();
+    fn clear_pending_ctx(&mut self) {
+        self.0.clear_pending_ctx();
     }
     fn end_own_composition(&mut self) {
         self.0.end_own_composition();
@@ -3062,7 +3272,7 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
                 true
             }
             Err(e) => {
-                timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::SET_ASCII, e.code().0 as u32 as u64);
+                timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::SET_ASCII, u64::from(e.hr));
                 self.svc.last_char_kind.set(LastCharKind::Unknown);
                 false
             }
@@ -3173,7 +3383,7 @@ impl TextService_Impl {
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         guard::com_with(f, || {
             self.clear_null_focus_defer();
-            self.clear_pending_key_meta();
+            self.clear_pending_ctx();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
             self.clear_anchor_cache();
@@ -3185,6 +3395,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -3203,7 +3414,7 @@ impl TextService_Impl {
     fn guarded_key(&self, f: impl FnOnce() -> Result<bool>) -> Result<BOOL> {
         let eaten = guard::run(false, || f().unwrap_or(false), || {
             self.clear_null_focus_defer();
-            self.clear_pending_key_meta();
+            self.clear_pending_ctx();
             client::reset_after_panic();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
@@ -3216,6 +3427,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -3879,7 +4091,76 @@ impl TextService_Impl {
         if let Ok(mut p) = self.poller.try_borrow_mut() {
             p.ended();
         }
+        if !client::has_pending_key() {
+            self.clear_pending_ctx();
+        }
         self.poll_sync();
+    }
+
+    /// The one place that decides whether this thread goes on waiting for late answers: as long as a key is in flight (docs/spec/windows-tip.md §5.4).
+    /// `answered`: the pending flags and the time (µs) of the last answer that was applied, when one was.
+    fn settle_inflight(&self, answered: Option<(bool, bool, u64)>) {
+        if !client::has_pending_key() {
+            self.clear_pending_ctx();
+            if let Ok(mut p) = self.poller.try_borrow_mut() {
+                match answered {
+                    Some((pending, pred_pending, t_out)) => p.key_answered(pending, pred_pending, client::now_ms(), t_out, timing::record),
+                    None if p.in_pending_key() => p.clear_pending_key(),
+                    None => {}
+                }
+            }
+        } else if let Ok(mut p) = self.poller.try_borrow_mut() {
+            p.ask_again();
+        }
+        self.poll_sync();
+    }
+
+    /// Gives the keys in flight up in an edit session of their context, `how` saying what becomes of the composition. An app that refuses the session
+    /// keeps the text that is on the screen.
+    fn give_up_inflight(&self, ctx: &ITfContext, how: fn(&mut RealPendingKeyPort<'_>)) {
+        let tid = self.tid.get();
+        let me = ctx_id(ctx);
+        let atoms = self.atoms();
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let ctx2 = ctx.clone();
+        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let svc = svc.get();
+            how(&mut RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, false));
+            Ok(())
+        });
+        if granted.is_err() {
+            self.end_own_composition();
+        } else {
+            self.cand_closed();
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+        }
+        self.last_char_kind.set(LastCharKind::Unknown);
+        self.sync_openclose_if_idle_ascii();
+    }
+
+    /// Both key entries, before anything lets a key through: `OnTestKeyDown` too, because most apps do not call `OnKeyDown` for a key it lets go.
+    fn check_inflight_field(&self, ctx: &ITfContext, usable: bool, password: bool) {
+        if !client::has_pending_key() {
+            return;
+        }
+        self.guard_pending_ctx_for_key(ctx);
+        if (!usable || password) && client::has_pending_key() {
+            self.give_up_inflight(ctx, |p| void_inflight(p));
+        }
+    }
+
+    /// The service is off or every key passes through (`client::blocked`): text of the keys in flight must not come after the key that is let go now.
+    fn drop_inflight_for_passthrough(&self, ctx: Option<&ITfContext>) {
+        if !client::has_pending_key() {
+            return;
+        }
+        let own = self.pending_ctx.borrow().clone();
+        match ctx.filter(|c| own.as_ref().is_some_and(|o| same_com_identity(o, c))) {
+            Some(ctx) => self.give_up_inflight(ctx, |p| end_after_failure(p)),
+            None => self.end_own_composition(),
+        }
     }
 
     /// Starts or stops this thread's poll timer to match the poller. Not from inside an edit session's poll (the poller is borrowed there): the next tick does it.
@@ -3921,35 +4202,41 @@ impl TextService_Impl {
 
     fn poll_tick_inner(&self) {
         if self.poller.borrow().in_pending_key() {
-            match client::peek_pending_key() {
+            let peek = client::peek_pending_key();
+            match peek {
                 PeekPending::None => {
-                    self.clear_pending_key_meta();
-                    if let Ok(mut p) = self.poller.try_borrow_mut() {
-                        p.clear_pending_key();
+                    self.settle_inflight(None);
+                    if self.comp.borrow().is_none() {
+                        self.clear_anchor_cache();
+                        self.clear_layout_retry();
+                        self.schedule_layout_unadvise();
                     }
-                    self.poll_sync();
-                    return;
                 }
-                PeekPending::Waiting => return,
-                PeekPending::Ready | PeekPending::Expired | PeekPending::Broken => {
-                    let comp = self.comp.borrow().clone();
-                    let ctx = comp.as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone());
+                PeekPending::Waiting => {}
+                // Nothing to write: given up now, not when the app grants a session, so that no key stays in memory past its time.
+                PeekPending::Expired | PeekPending::Broken => {
+                    client::fail_pending_key(peek);
+                    let ctx = self.pending_ctx.borrow().clone();
+                    match ctx {
+                        Some(ctx) => self.give_up_inflight(&ctx, |p| end_after_failure(p)),
+                        None => self.end_own_composition(),
+                    }
+                }
+                PeekPending::Ready => {
+                    let ctx = self.pending_ctx.borrow().clone();
                     let Some(ctx) = ctx else {
-                        self.clear_pending_key_meta();
-                        client::transfer_pending_to_late();
-                        self.poll_ended();
+                        self.end_own_composition();
                         return;
                     };
-                    let comp_id = comp.as_ref().map(|c| c.composition.as_raw() as usize);
                     let req = match self.poller.try_borrow_mut() {
-                        Ok(mut p) => p.tick_pending_key(client::now_ms(), comp_id),
+                        Ok(mut p) => p.tick_pending_key(client::now_ms()),
                         Err(_) => None,
                     };
                     if let Some(req) = req {
-                        let expected_ui_gen = self.presentation.borrow().generation();
                         let svc = self.to_object();
+                        let ctx2 = ctx.clone();
                         let asked = doc::request(&ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
-                            svc.pending_key_session(ec, req, expected_ui_gen);
+                            svc.pending_key_session(ec, req, &ctx2);
                             Ok(())
                         });
                         if asked.is_err() {
@@ -3959,9 +4246,9 @@ impl TextService_Impl {
                         }
                     }
                     self.poll_sync();
-                    return;
                 }
             }
+            return;
         }
         let comp = self.comp.borrow().clone();
         let req = match self.poller.try_borrow_mut() {
@@ -3989,39 +4276,31 @@ impl TextService_Impl {
         self.poll_sync();
     }
 
-    fn pending_key_session(&self, ec: u32, req: poll::Req, expected_ui_gen: u64) {
-        let comp = self.comp.borrow().clone();
-        let comp_id = comp.as_ref().map(|c| c.composition.as_raw() as usize);
-        let ok = self.poller.try_borrow_mut().is_ok_and(|mut p| p.begin_pending_key_session(&req, comp_id));
-        if !ok {
+    /// The edit session `poll_tick` asked for, on the context of the keys in flight then. It may run late: keys sent behind them since then change
+    /// nothing, but the wait it was asked in must still be on, and in this context.
+    fn pending_key_session(&self, ec: u32, req: poll::Req, ctx: &ITfContext) {
+        let same_ctx = self.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, ctx));
+        let ok = self.poller.try_borrow_mut().is_ok_and(|mut p| p.begin_pending_key_session(&req));
+        if !ok || !same_ctx || !client::has_pending_key() {
             return;
         }
-        let Some(ctx) = comp.as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone()) else {
-            self.clear_pending_key_meta();
-            self.clear_anchor_cache();
-            self.clear_layout_retry();
-            client::transfer_pending_to_late();
-            self.poll_ended();
-            self.schedule_layout_unadvise();
-            return;
-        };
         let sink: ITfCompositionSink = self.to_interface();
         let mut port = RealPendingKeyPort::new(
             self,
             ec,
-            &ctx,
+            ctx,
             self.tid.get(),
-            ctx_id(&ctx),
+            ctx_id(ctx),
             self.atoms(),
             &sink,
             self.cjk_spacing_active(),
         );
         let outcome = process_pending_timer_reap(&mut port);
-        self.finish_pending_key_reap(expected_ui_gen, outcome, Some(&ctx));
+        self.finish_pending_key_reap(outcome, Some(ctx));
         self.note_langbar_sync_if_mismatched();
     }
 
-    fn finish_pending_key_reap(&self, expected_ui_gen: u64, outcome: TimerReapOutcome<PopupShow>, ctx: Option<&ITfContext>) {
+    fn finish_pending_key_reap(&self, outcome: TimerReapOutcome<PopupShow>, ctx: Option<&ITfContext>) {
         match outcome {
             TimerReapOutcome::Applied(applied) => {
                 self.page_keys_open.set(applied.page_keys_open);
@@ -4048,12 +4327,13 @@ impl TextService_Impl {
                     }
                     cand::hide_later();
                 } else {
-                    self.schedule_poll_action(expected_ui_gen, applied.action);
+                    // What was queued for the screen before this answer is out of date. The generation is taken now: keys sent since the session was
+                    // asked for do not stop this answer from being shown.
+                    self.invalidate_presentation();
+                    let ui_gen = self.presentation.borrow().generation();
+                    self.schedule_poll_action(ui_gen, applied.action);
                 }
-                if let Ok(mut p) = self.poller.try_borrow_mut() {
-                    p.key_answered(applied.pending && comp_open, applied.pred_pending && comp_open, client::now_ms(), applied.t_out, timing::record);
-                }
-                self.poll_sync();
+                self.settle_inflight(Some((applied.pending && comp_open, applied.pred_pending && comp_open, applied.t_out)));
                 if !comp_open {
                     self.clear_anchor_cache();
                     self.clear_layout_retry();
@@ -4080,10 +4360,7 @@ impl TextService_Impl {
                 self.sync_openclose_if_idle_ascii();
             }
             TimerReapOutcome::NoPending => {
-                if let Ok(mut p) = self.poller.try_borrow_mut() {
-                    p.clear_pending_key();
-                }
-                self.poll_sync();
+                self.settle_inflight(None);
                 if self.comp.borrow().is_none() {
                     self.schedule_layout_unadvise();
                 }
@@ -4469,7 +4746,7 @@ impl TextService_Impl {
         let Ok(ctx) = (unsafe { dim.GetTop() }) else {
             return;
         };
-        if !Self::context_usable(&ctx) {
+        if !context_usable(&ctx) {
             return;
         }
         if !self.idle_english_fw_pre_gate(&ctx) {
@@ -4753,7 +5030,7 @@ impl TextService_Impl {
                             .borrow()
                             .as_ref()
                             .is_some_and(|comp| same_com_identity(&comp.ctx, c))
-                            && TextService_Impl::context_usable(c)
+                            && context_usable(c)
                             && !self.svc.is_ascii_mode(c)
                             // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
                             && unsafe { crate::privacy_gate::classify_context_edit(c) }
@@ -4832,8 +5109,8 @@ impl TextService_Impl {
             fn escape_pending_key(&mut self) {
                 client::escape_pending_key();
             }
-            fn clear_pending_key_meta(&mut self) {
-                self.svc.clear_pending_key_meta();
+            fn clear_pending_ctx(&mut self) {
+                self.svc.clear_pending_ctx();
             }
             fn end_own_composition(&mut self) {
                 self.svc.end_own_composition();
@@ -4878,7 +5155,7 @@ impl TextService_Impl {
                 || client::blocked()
                 || !self.keyboard_open()
                 || self.is_ascii_mode(ctx)
-                || !Self::context_usable(ctx)
+                || !context_usable(ctx)
                 // SAFETY: live `ITfContext`; read-only style/class query.
                 || unsafe { crate::privacy_gate::classify_context_edit(ctx) } == crate::privacy_gate::HwndEditKind::Password;
             if degraded {
@@ -5023,7 +5300,8 @@ impl TextService_Impl {
                 return Ok(());
             }
             let allow_learning = svc.active.get() && privacy.allow_learning;
-            let reply = client::key(me, Key { kind: 6 /* ESC */, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new());
+            let meta = PendingKeyMeta { vk: 0x1B, mods: 0, composing_before: true, is_shift_space: false, t_start_us: timing::now_us() };
+            let reply = client::key(me, Key { kind: 6 /* ESC */, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new(), &meta);
             let t_out = timing::now_us();
 
             struct RealScenario2Port<'a> {
@@ -5040,14 +5318,8 @@ impl TextService_Impl {
                 last_hl_applied: bool,
             }
             impl Scenario2EscPort for RealScenario2Port<'_> {
-                fn record_pending(&mut self, t_out: u64) {
-                    let _old_meta = self.svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
-                        vk: 0x1B,
-                        mods: 0,
-                        composing_before: true,
-                        t_start_us: t_out,
-                    });
-                    let _old_ctx = self.svc.pending_ctx.borrow_mut().replace(self.ctx.clone());
+                fn record_pending(&mut self, _t_out: u64) {
+                    self.svc.set_pending_ctx(self.ctx);
                     self.o2.set(Outcome {
                         eaten: true,
                         keep_ui: true,
@@ -5078,7 +5350,7 @@ impl TextService_Impl {
                             self.last_hl_applied = hl_applied;
                             Ok(())
                         }
-                        Err(e) => Err(e.code().0 as u32),
+                        Err(e) => Err(e.hr),
                     }
                 }
                 fn end_comp_and_release_on_apply_err(&mut self) {
@@ -5134,7 +5406,7 @@ impl TextService_Impl {
         let o = outcome.take();
         if granted.is_err() {
             if o.entered_pending {
-                self.clear_pending_key_meta();
+                self.clear_pending_ctx();
                 self.clear_anchor_cache();
                 client::transfer_pending_to_late();
                 self.cand_closed();
@@ -5211,23 +5483,16 @@ impl TextService_Impl {
                     self.close_keypad_and_maybe_resume_cand(false, None);
                     return;
                 };
-                if !Self::context_usable(&ctx) || self.is_ascii_mode(&ctx) {
+                if !context_usable(&ctx) || self.is_ascii_mode(&ctx) {
                     self.close_keypad_and_maybe_resume_cand(false, None);
                     return;
                 }
                 match action {
                     keypad::KeypadAction::Close => {
-                        let allow_resume = !self.last_field_blocks_cand.get()
-                            // SAFETY: live `ITfContext`; read-only style/class query.
-                            && unsafe { crate::privacy_gate::classify_context_edit(&ctx) }
-                                != crate::privacy_gate::HwndEditKind::Password;
-                        if allow_resume {
-                            self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
-                        } else {
-                            self.close_keypad_and_maybe_resume_cand(false, None);
-                        }
+                        self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
                     }
                     keypad::KeypadAction::Insert(units) => {
+                        // As Microsoft Bopomofo does: a click leaves the keypad open for the next one, a key closes it.
                         self.insert_keypad_symbol(&ctx, units.as_slice());
                     }
                     keypad::KeypadAction::Aborted => {
@@ -5249,11 +5514,9 @@ impl TextService_Impl {
                 timing::record(timing::EV_PENDING_KEY, timing::pending_key_ev::PICK_DISCARD, 0);
             }
             CandPendingAction::NeedReapSession => {
-                self.poller.borrow_mut().key();
-                self.invalidate_presentation();
-                let ctx = self.comp.borrow().as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone());
+                let ctx = self.pending_ctx.borrow().clone();
                 let Some(ctx) = ctx else {
-                    self.clear_pending_key_meta();
+                    self.clear_pending_ctx();
                     client::transfer_pending_to_late();
                     self.cand_closed();
                     self.poll_ended();
@@ -5294,8 +5557,9 @@ impl TextService_Impl {
                 if granted.is_ok() {
                     let o = outcome.take();
                     if o.still_pending {
-                        self.poll_sync();
+                        self.settle_inflight(None);
                     } else if o.ran {
+                        self.invalidate_presentation();
                         self.page_keys_open.set(o.page_keys_open);
                         self.set_sel_state(o.sel_open, Some(&ctx));
                         let comp_open = self.comp.borrow().is_some();
@@ -5304,10 +5568,7 @@ impl TextService_Impl {
                         } else {
                             self.apply_row_action(o.action);
                         }
-                        self.poller
-                            .borrow_mut()
-                            .key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
-                        self.poll_sync();
+                        self.settle_inflight(Some((o.pending && comp_open, o.pred_pending && comp_open, o.t_out)));
                         self.sync_layout_sink_for_comp();
                         if !comp_open {
                             self.sync_openclose_if_idle_ascii();
@@ -5318,10 +5579,7 @@ impl TextService_Impl {
                         self.sync_layout_sink_for_comp();
                         self.sync_openclose_if_idle_ascii();
                     } else {
-                        if let Ok(mut p) = self.poller.try_borrow_mut() {
-                            p.clear_pending_key();
-                        }
-                        self.poll_sync();
+                        self.settle_inflight(None);
                         self.sync_layout_sink_for_comp();
                     }
                 }
@@ -5331,21 +5589,22 @@ impl TextService_Impl {
         }
     }
 
-    /// Inserts a symbol selected via mouse click or `Enter` in the floating keypad (`WIN-PUNCT-KEYPAD-1` §2.3).
-    /// Keeps the keypad open on success; closes keypad & zeroes `cand_suspend` strictly outside `SYNC_WRITE`
-    /// if privacy blocks the field (`[F1]`).
-    fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) {
+    /// Inserts a symbol chosen in the floating keypad with a character key, `Enter` or the mouse (`WIN-PUNCT-KEYPAD-1` §2.3).
+    /// Returns whether it was, or may have been, inserted; the key path then closes the keypad unless it is pinned, so that nobody
+    /// types it again without seeing the document. If privacy blocks the field, this closes the keypad & zeroes `cand_suspend`
+    /// strictly outside `SYNC_WRITE` (`[F1]`).
+    fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) -> bool {
         if !shanjie_win_proto::symbol_utf16_ok(units) {
-            return;
+            return false;
         }
         if client::has_pending_key() {
             self.handle_keypad_during_pending();
-            return;
+            return false;
         }
         // Defensive guard: if an S0 symbol menu were unexpectedly open, abort and tear down.
         if self.comp.borrow().is_none() && self.sel_open.get() {
             self.release_s0_sel_if_open(Some(ctx));
-            return;
+            return false;
         }
         if self.comp.borrow().is_none() {
             // S0 idle direct insertion (`doc::insert_committed_text` supporting surrogate-pair Emoji).
@@ -5373,8 +5632,9 @@ impl TextService_Impl {
             if granted.is_err() || privacy_blocked.get() {
                 self.last_char_kind.set(LastCharKind::Unknown);
                 self.close_keypad_and_maybe_resume_cand(false, None);
+                return false;
             }
-            return;
+            return true;
         }
 
         // Composing (`comp.is_some()`): send `T_INSERT_SYMBOL` inside `SYNC_WRITE` (`[F2]`).
@@ -5448,7 +5708,7 @@ impl TextService_Impl {
                             self.last_hl_applied = hl_applied;
                             Ok(())
                         }
-                        Err(e) => Err(e.code().0 as u32),
+                        Err(e) => Err(e.hr),
                     }
                 }
                 fn end_comp_and_release_on_apply_err(&mut self) {
@@ -5471,6 +5731,7 @@ impl TextService_Impl {
                     let action = capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand, ascii_mode);
                     self.o2.set(Outcome {
                         ran: true,
+                        inserted: true,
                         eaten: out.handled,
                         page_keys_open,
                         sel_open,
@@ -5508,7 +5769,7 @@ impl TextService_Impl {
                     o2.set(Outcome { ran: true, keep_ui: true, pending, pred_pending, t_out, ..Default::default() });
                 }
                 InsertSymbolReplyOutcome::ApplyFailed => {
-                    o2.set(Outcome { ran: true, clear_suspend: true, ..Default::default() });
+                    o2.set(Outcome { ran: true, inserted: true, clear_suspend: true, ..Default::default() });
                 }
             }
             Ok(())
@@ -5517,7 +5778,7 @@ impl TextService_Impl {
         let o = outcome.take();
         if o.privacy_blocked {
             self.close_keypad_and_maybe_resume_cand(false, None);
-            return;
+            return false;
         }
         if granted.is_err() {
             if o.ran {
@@ -5532,7 +5793,7 @@ impl TextService_Impl {
                 self.poll_ended();
                 self.sync_layout_sink_for_comp();
             }
-            return;
+            return false;
         }
         if o.pass {
             self.clear_cand_suspend();
@@ -5541,7 +5802,7 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
             self.sync_openclose_if_idle_ascii();
             self.sync_langbar_if_simplified_mismatched();
-            return;
+            return false;
         }
         if o.clear_suspend {
             self.clear_cand_suspend();
@@ -5563,6 +5824,7 @@ impl TextService_Impl {
             }
         }
         self.sync_langbar_if_simplified_mismatched();
+        o.inserted
     }
 
     /// Handles `ITfKeyEventSink::OnPreservedKey` for `Ctrl+Alt+G` (required on native TSF hosts such as
@@ -5613,7 +5875,7 @@ impl TextService_Impl {
             let ctx = ctx.clone();
             self.on_key_focus_reconcile(&ctx);
             let _ = self.sync_observed_openclose();
-            if !Self::context_usable(&ctx) {
+            if !context_usable(&ctx) {
                 self.keypad_hotkey_held.set(None);
                 self.last_char_kind.set(LastCharKind::Unknown);
                 return Ok(false);
@@ -5644,7 +5906,7 @@ impl TextService_Impl {
         let ctx = ctx.clone();
         self.on_key_focus_reconcile(&ctx);
         let _ = self.sync_observed_openclose();
-        if !Self::context_usable(&ctx) {
+        if !context_usable(&ctx) {
             self.simplified_hotkey_held.set(None);
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
@@ -5759,7 +6021,7 @@ impl TextService_Impl {
         if let Some(dim) = self.focused_dim() {
             // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
             let top_ctx = unsafe { dim.GetTop() }.ok();
-            let hint_ctx = top_ctx.as_ref().filter(|ctx| Self::context_usable(ctx));
+            let hint_ctx = top_ctx.as_ref().filter(|ctx| context_usable(ctx));
             self.toggle_doc_english_mode(&dim, hint_ctx);
         } else if self.comp.borrow().is_none() {
             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -6143,6 +6405,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             keypad::destroy();
             cand::destroy();
             self.kill_present_timer();
@@ -6161,14 +6424,6 @@ impl TextService_Impl {
             self.active.set(false);
             Ok(())
         })
-    }
-
-    /// Whether the context takes input (not disabled, not an empty context).
-    fn context_usable(ctx: &ITfContext) -> bool {
-        match ctx.cast::<ITfCompartmentMgr>() {
-            Ok(cm) => flag(&cm, &GUID_COMPARTMENT_KEYBOARD_DISABLED) != Some(true) && flag(&cm, &GUID_COMPARTMENT_EMPTYCONTEXT) != Some(true),
-            Err(_) => true,
-        }
     }
 
     /// Observes a Shift key-down (from either `OnTestKeyDown` or `OnKeyDown`) or interrupts any
@@ -6193,6 +6448,13 @@ impl TextService_Impl {
         true
     }
 
+    /// The auto-repeat of the key that typed a keypad symbol; any other key but Shift, which returns before this, ends the watch.
+    fn eats_keypad_pick_repeat(&self, vk: u32, lparam: LPARAM, test: bool) -> bool {
+        let (eat, down) = keypad_pick_repeat(self.keypad_pick_down.get(), vk, shift_tap::is_repeat_lparam(lparam.0), test);
+        self.keypad_pick_down.set(down);
+        eat
+    }
+
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         self.keypad_eat_close_vk.set(None);
@@ -6202,6 +6464,9 @@ impl TextService_Impl {
             return Ok(false);
         }
 
+        if self.eats_keypad_pick_repeat(vk, lparam, true) {
+            return Ok(true);
+        }
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): inspect open keypad BEFORE `!active`, `blocked()`, `pic.ok()`, or `!context_usable`.
         let raw_mods_early = read_mods();
         if clears_keypad_hotkey_held_on_down(vk, raw_mods_early, shift_tap::is_repeat_lparam(lparam.0)) {
@@ -6210,6 +6475,9 @@ impl TextService_Impl {
         let keypad_open_entry = keypad::is_open();
         let active_now = self.active.get();
         let blocked_now = client::blocked();
+        if !active_now || blocked_now {
+            self.drop_inflight_for_passthrough(pic.ok().ok());
+        }
         if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
             self.close_keypad_and_maybe_resume_cand(false, None);
             if matches!(
@@ -6238,11 +6506,12 @@ impl TextService_Impl {
         let open = self.sync_observed_openclose();
         self.idle_fw_claimed.set(None);
         let mods = raw_mods_early;
-        let ctx_usable = Self::context_usable(ctx);
+        let ctx_usable = context_usable(ctx);
         let ctx_ascii = self.is_ascii_mode(ctx);
         // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
         let ctx_password = unsafe { crate::privacy_gate::classify_context_edit(ctx) }
             == crate::privacy_gate::HwndEditKind::Password;
+        self.check_inflight_field(ctx, ctx_usable, ctx_password);
         if keypad_open_entry {
             let degraded = !open || !ctx_usable || ctx_ascii || ctx_password || !keypad::is_open();
             match decide_keypad_test_key_down(true, degraded, vk, mods, false) {
@@ -6465,7 +6734,7 @@ impl TextService_Impl {
             return Ok(false);
         };
         let ctx = ctx.clone();
-        if !Self::context_usable(&ctx) {
+        if !context_usable(&ctx) {
             return Ok(false);
         }
         let Some(cfg) = client::config_for_shift_tap() else {
@@ -6491,6 +6760,9 @@ impl TextService_Impl {
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
         }
+        if self.keypad_pick_down.get() == Some(vk) {
+            self.keypad_pick_down.set(None);
+        }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
@@ -6502,6 +6774,9 @@ impl TextService_Impl {
         }
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
+        }
+        if self.keypad_pick_down.get() == Some(vk) {
+            self.keypad_pick_down.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
@@ -6518,6 +6793,9 @@ impl TextService_Impl {
             self.keypad_hotkey_held.set(None);
             return Ok(false);
         }
+        if self.eats_keypad_pick_repeat(vk, lparam, false) {
+            return Ok(true);
+        }
         let t0 = timing::now_us();
         // SAFETY: no preconditions.
         timing::diag_value(timing::EV_KEYDOWN_THREAD, unsafe { GetCurrentThreadId() } as u64);
@@ -6528,6 +6806,9 @@ impl TextService_Impl {
         let keypad_open_entry = keypad::is_open();
         let active_now = self.active.get();
         let blocked_now = client::blocked();
+        if !active_now || blocked_now {
+            self.drop_inflight_for_passthrough(pic.ok().ok());
+        }
         if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
             self.close_keypad_and_maybe_resume_cand(false, None);
             if matches!(
@@ -6559,11 +6840,12 @@ impl TextService_Impl {
         if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
             self.simplified_hotkey_held.set(None);
         }
-        let ctx_usable = Self::context_usable(&ctx);
+        let ctx_usable = context_usable(&ctx);
         let ctx_ascii = self.is_ascii_mode(&ctx);
         // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
         let ctx_password = unsafe { crate::privacy_gate::classify_context_edit(&ctx) }
             == crate::privacy_gate::HwndEditKind::Password;
+        self.check_inflight_field(&ctx, ctx_usable, ctx_password);
         if keypad_open_entry {
             let degraded = !open || !ctx_usable || ctx_ascii || ctx_password || !keypad::is_open();
             if degraded {
@@ -6581,44 +6863,49 @@ impl TextService_Impl {
                     KeypadNavKey::Escape => {
                         self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
                         if client::has_pending_key() {
-                            self.guard_pending_ctx_for_key(&ctx);
-                            if client::has_pending_key() {
-                                let me = ctx_id(&ctx);
-                                let tid = self.tid.get();
-                                let atoms = self.atoms();
-                                let sink: ITfCompositionSink = self.to_interface();
-                                let svc = self.to_object();
-                                let spacing_on = self.cjk_spacing_active();
-                                let ctx2 = ctx.clone();
-                                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
-                                    let svc = svc.get();
-                                    let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
-                                    let _ = process_pending_escape(&mut port);
-                                    Ok(())
-                                });
-                                if granted.is_err() {
-                                    client::escape_pending_key();
-                                    self.clear_pending_key_meta();
-                                    self.end_own_composition();
-                                    self.sync_openclose_if_idle_ascii();
-                                } else {
-                                    self.cand_closed();
-                                    self.poll_ended();
-                                    self.sync_layout_sink_for_comp();
-                                    self.sync_openclose_if_idle_ascii();
-                                }
+                            let me = ctx_id(&ctx);
+                            let tid = self.tid.get();
+                            let atoms = self.atoms();
+                            let sink: ITfCompositionSink = self.to_interface();
+                            let svc = self.to_object();
+                            let spacing_on = self.cjk_spacing_active();
+                            let ctx2 = ctx.clone();
+                            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                                let svc = svc.get();
+                                let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+                                let _ = process_pending_escape(&mut port);
+                                Ok(())
+                            });
+                            if granted.is_err() {
+                                client::escape_pending_key();
+                                self.clear_pending_ctx();
+                                self.end_own_composition();
+                                self.sync_openclose_if_idle_ascii();
+                            } else {
+                                self.cand_closed();
+                                self.poll_ended();
+                                self.sync_layout_sink_for_comp();
+                                self.sync_openclose_if_idle_ascii();
                             }
                         }
                         return Ok(true);
                     }
-                    KeypadNavKey::Enter => {
-                        if client::has_pending_key() {
-                            self.handle_keypad_during_pending();
-                        } else if let Some(units) = keypad::selected_symbol() {
-                            self.insert_keypad_symbol(&ctx, units.as_slice());
+                    KeypadNavKey::Enter | KeypadNavKey::Slot(_) => {
+                        let slot = if let KeypadNavKey::Slot(i) = nav { Some(i) } else { None };
+                        // One press, one symbol, also while pinned.
+                        if shift_tap::is_repeat_lparam(lparam.0) {
+                            return Ok(true);
+                        }
+                        self.keypad_pick_down.set(Some(vk));
+                        if let Some(units) = keypad::symbol(slot) {
+                            if self.insert_keypad_symbol(&ctx, units.as_slice()) && !keypad::is_pinned() {
+                                self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+                            }
                         }
                         return Ok(true);
                     }
+                    // Held down, it would flip the pin back and forth.
+                    KeypadNavKey::Pin if shift_tap::is_repeat_lparam(lparam.0) => return Ok(true),
                     other => {
                         if !keypad::handle_nav(other) {
                             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -6647,12 +6934,13 @@ impl TextService_Impl {
         if !client::has_pending_key() && keys::is_simplified_hotkey(vk, mods) {
             return self.handle_simplified_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
         }
-        // PR #531 deferred cross-context `pending_ctx` identity guard before pending-key / Escape / next-key handling.
-        self.guard_pending_ctx_for_key(&ctx);
         // Every normal key: an edit session the poll timer asked for before it must not ask or write after it,
-        // and any deferred poll presentation is invalidated.
-        self.poller.borrow_mut().key();
-        self.invalidate_presentation();
+        // and any deferred poll presentation is invalidated. Not while keys are in flight: the session asked for takes their answers, and what
+        // it queued for the screen stands until a newer answer is applied (`apply_inflight_ui`).
+        if !client::has_pending_key() {
+            self.poller.borrow_mut().key();
+            self.invalidate_presentation();
+        }
         if !open {
             let has_comp = self.comp.borrow().is_some();
             let sel_open = self.sel_open.get();
@@ -6712,7 +7000,7 @@ impl TextService_Impl {
             });
             if granted.is_err() {
                 client::escape_pending_key();
-                self.clear_pending_key_meta();
+                self.clear_pending_ctx();
                 self.end_own_composition();
                 self.sync_openclose_if_idle_ascii();
                 if let Err(e) = &granted {
@@ -6788,12 +7076,8 @@ impl TextService_Impl {
                         entered_pending: true,
                         ..Default::default()
                     },
-                    NextKeyOutcome::KeepStillPending => Outcome {
-                        eaten: true,
-                        keep_ui: true,
-                        still_pending: true,
-                        ..Default::default()
-                    },
+                    NextKeyOutcome::Pipelined(applied) => still_pending_outcome(applied, true),
+                    NextKeyOutcome::KeepStillPending(applied) => still_pending_outcome(applied, false),
                     NextKeyOutcome::Aborted { eaten } => Outcome {
                         eaten,
                         pass: true,
@@ -6806,25 +7090,27 @@ impl TextService_Impl {
             });
             if let Err(e) = &granted {
                 timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
+                // The key goes to the app: the answers still to come must not be written after it.
+                self.end_own_composition();
+                self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(false);
             }
             let o = outcome.take();
             if o.still_pending {
                 cand::prewarm();
-                self.poll_sync();
+                let pipelined = o.pipelined;
+                self.apply_inflight_ui(o, &ctx);
+                if pipelined {
+                    self.poller.borrow_mut().extend_pending_key(client::now_ms());
+                }
+                self.settle_inflight(None);
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(true);
             }
             if o.entered_pending {
                 cand::prewarm();
-                if !o.keep_ui {
-                    self.page_keys_open.set(o.page_keys_open);
-                    self.set_sel_state(o.sel_open, Some(&ctx));
-                    self.apply_row_action(o.action);
-                }
+                self.apply_inflight_ui(o, &ctx);
                 self.poller.borrow_mut().enter_pending_key(client::now_ms());
                 self.poll_sync();
                 self.sync_layout_sink_for_comp();
@@ -6843,6 +7129,7 @@ impl TextService_Impl {
                 if o.eaten {
                     cand::prewarm();
                 }
+                self.invalidate_presentation();
                 self.page_keys_open.set(o.page_keys_open);
                 self.set_sel_state(o.sel_open, Some(&ctx));
                 self.apply_row_action(o.action);
@@ -6852,8 +7139,7 @@ impl TextService_Impl {
                     timing::record(timing::EV_KEY, t0, timing::now_us());
                 }
                 let comp_open = self.comp.borrow().is_some();
-                self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
-                self.poll_sync();
+                self.settle_inflight(Some((o.pending && comp_open, o.pred_pending && comp_open, o.t_out)));
                 self.sync_layout_sink_for_comp();
                 if !comp_open {
                     self.sync_openclose_if_idle_ascii();
@@ -6862,6 +7148,8 @@ impl TextService_Impl {
                 self.poll_ended();
                 self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
+            } else {
+                self.settle_inflight(None);
             }
             self.sync_langbar_if_simplified_mismatched();
             return Ok(o.eaten);
@@ -6997,21 +7285,16 @@ impl TextService_Impl {
                 Vec::new()
             };
             let fw_before = svc.is_full_width_ctx(&ctx2);
-            let reply = client::key(me, k, composing_before, allow_learning, left_context);
+            // If the answer comes late, OnKeyDown has returned Ok(true) (pfEaten = TRUE): the deferred answer must treat the key as claimed when
+            // checking Rule 21 printable-ASCII passthrough.
+            let meta = PendingKeyMeta { vk, mods: mods_to_bits(raw_mods), composing_before: true, is_shift_space: false, t_start_us: t0 };
+            let reply = client::key(me, k, composing_before, allow_learning, left_context, &meta);
             // Event 66 starts when the answer is in hand.
             let t_out = timing::now_us();
             let out = match reply {
                 Reply::Out(o) => o,
                 Reply::Pending => {
-                    let _old_meta = svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
-                        vk,
-                        mods: mods_to_bits(raw_mods),
-                        // Entering PendingKey returns Ok(true) (pfEaten = TRUE) from OnKeyDown, so deferred reap
-                        // must treat the key as claimed when checking Rule 21 printable-ASCII passthrough.
-                        composing_before: true,
-                        t_start_us: t0,
-                    });
-                    let _old_ctx = svc.pending_ctx.borrow_mut().replace(ctx2.clone());
+                    svc.set_pending_ctx(&ctx2);
                     o2.set(Outcome {
                         eaten: true,
                         keep_ui: true,
@@ -7127,7 +7410,8 @@ impl TextService_Impl {
                 }
                 Err(e) => {
                     // The document and the engine disagree now: drop both sides.
-                    timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, e.code().0 as u32 as u64);
+                    timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, u64::from(e.hr));
+                    o2.set(Outcome { ran: true, eaten: e.eats_key(&out), ..Default::default() });
                     svc.last_char_kind.set(LastCharKind::Unknown);
                     svc.clear_anchor_cache();
                     svc.clear_layout_retry();
@@ -7154,7 +7438,7 @@ impl TextService_Impl {
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(true);
             }
-            self.clear_pending_key_meta();
+            self.clear_pending_ctx();
             self.clear_anchor_cache();
             client::transfer_pending_to_late();
             self.cand_closed();
@@ -7217,6 +7501,18 @@ impl TextService_Impl {
         Ok(o.eaten && granted.is_ok())
     }
 
+    /// Shows the last answer that was applied while a key at hand was eaten or went into flight (none: `keep_ui`).
+    fn apply_inflight_ui(&self, o: Outcome, ctx: &ITfContext) {
+        if o.keep_ui {
+            return;
+        }
+        self.invalidate_presentation();
+        self.page_keys_open.set(o.page_keys_open);
+        self.set_sel_state(o.sel_open, Some(ctx));
+        self.apply_row_action(o.action);
+        self.sync_layout_sink_for_comp();
+    }
+
     /// Mouse click / wheel / footer button action from `cand.rs` (WIN-W2 §1.3, WIN-W8 §1.2, §1.3, W8-01, W8-02).
     fn handle_cand_action(&self, action: cand::CandAction) {
         guard::run(
@@ -7240,11 +7536,9 @@ impl TextService_Impl {
                             return;
                         }
                         CandPendingAction::NeedReapSession => {
-                            self.poller.borrow_mut().key();
-                            self.invalidate_presentation();
-                            let ctx = self.comp.borrow().as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone());
+                            let ctx = self.pending_ctx.borrow().clone();
                             let Some(ctx) = ctx else {
-                                self.clear_pending_key_meta();
+                                self.clear_pending_ctx();
                                 client::transfer_pending_to_late();
                                 self.cand_closed();
                                 self.poll_ended();
@@ -7292,8 +7586,9 @@ impl TextService_Impl {
                             if granted.is_ok() {
                                 let o = outcome.take();
                                 if o.still_pending {
-                                    self.poll_sync();
+                                    self.settle_inflight(None);
                                 } else if o.ran {
+                                    self.invalidate_presentation();
                                     self.page_keys_open.set(o.page_keys_open);
                                     self.set_sel_state(o.sel_open, Some(&ctx));
                                     let comp_open = self.comp.borrow().is_some();
@@ -7305,8 +7600,7 @@ impl TextService_Impl {
                                     } else {
                                         self.apply_row_action(o.action);
                                     }
-                                    self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
-                                    self.poll_sync();
+                                    self.settle_inflight(Some((o.pending && comp_open, o.pred_pending && comp_open, o.t_out)));
                                     self.sync_layout_sink_for_comp();
                                     if !comp_open {
                                         self.sync_openclose_if_idle_ascii();
@@ -7317,10 +7611,7 @@ impl TextService_Impl {
                                     self.sync_layout_sink_for_comp();
                                     self.sync_openclose_if_idle_ascii();
                                 } else {
-                                    if let Ok(mut p) = self.poller.try_borrow_mut() {
-                                        p.clear_pending_key();
-                                    }
-                                    self.poll_sync();
+                                    self.settle_inflight(None);
                                     self.sync_layout_sink_for_comp();
                                 }
                             }
@@ -7400,7 +7691,9 @@ impl TextService_Impl {
                         cand::CandAction::Expand { vertical } => {
                             let kind = if vertical { 13 /* TAB */ } else { 10 /* DOWN */ };
                             let allow_learning = svc.active.get() && privacy.allow_learning;
-                            client::key(me, Key { kind, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new())
+                            let vk = if vertical { 0x09 } else { 0x28 };
+                            let meta = PendingKeyMeta { vk, mods: 0, composing_before: true, is_shift_space: false, t_start_us: timing::now_us() };
+                            client::key(me, Key { kind, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new(), &meta)
                         }
                         cand::CandAction::Settings => return Ok(()),
                     };
@@ -7408,18 +7701,7 @@ impl TextService_Impl {
                     let out = match reply {
                         Reply::Out(o) => o,
                         Reply::Pending => {
-                            let vk = match action {
-                                cand::CandAction::Expand { vertical: true } => 0x09,
-                                cand::CandAction::Expand { vertical: false } => 0x28,
-                                _ => 0,
-                            };
-                            let _old_meta = svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
-                                vk,
-                                mods: 0,
-                                composing_before: true,
-                                t_start_us: t_out,
-                            });
-                            let _old_ctx = svc.pending_ctx.borrow_mut().replace(ctx2.clone());
+                            svc.set_pending_ctx(&ctx2);
                             o2.set(Outcome {
                                 eaten: true,
                                 keep_ui: true,
@@ -7506,7 +7788,7 @@ impl TextService_Impl {
                             });
                         }
                         Err(e) => {
-                            timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::CAND_ACTION, e.code().0 as u32 as u64);
+                            timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::CAND_ACTION, u64::from(e.hr));
                             svc.last_char_kind.set(LastCharKind::Unknown);
                             svc.clear_anchor_cache();
                             svc.clear_layout_retry();
@@ -7529,7 +7811,7 @@ impl TextService_Impl {
                         self.sync_langbar_if_simplified_mismatched();
                         return;
                     }
-                    self.clear_pending_key_meta();
+                    self.clear_pending_ctx();
                     self.clear_anchor_cache();
                     client::transfer_pending_to_late();
                     self.cand_closed();
@@ -7576,7 +7858,7 @@ impl TextService_Impl {
             },
             || {
                 self.clear_null_focus_defer();
-                self.clear_pending_key_meta();
+                self.clear_pending_ctx();
                 client::reset_after_panic();
                 drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
                 let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
@@ -7778,6 +8060,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            // Released where no document had the focus: its key-up did not come here.
+            if self.keypad_pick_down.get().is_some_and(|vk| !key_still_down(vk)) {
+                self.keypad_pick_down.set(None);
+            }
             if let Ok(d) = pdimfocus.ok() {
                 self.close_keypad_and_maybe_resume_cand(false, None);
                 let _ = self.cancel_null_focus_timer();
@@ -7904,6 +8190,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             let cur_dim = self
                 .thread_mgr
                 .borrow()
@@ -7938,6 +8225,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.close_keypad_and_maybe_resume_cand(false, None);
             modehint::hide();
             self.end_own_composition();
@@ -7987,7 +8275,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
                         let _ = self.remove_ascii_dim(&d);
                         // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
                         if let Ok(ctx) = unsafe { d.GetTop() } {
-                            if Self::context_usable(&ctx) {
+                            if context_usable(&ctx) {
                                 self.show_idle_mode_hint(&ctx, false);
                             }
                         }
@@ -7999,7 +8287,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
                     if let Some(d) = self.take_external_close(thread_unfocused) {
                         // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
                         if let Ok(ctx) = unsafe { d.GetTop() } {
-                            if Self::context_usable(&ctx) {
+                            if context_usable(&ctx) {
                                 self.show_idle_mode_hint(&ctx, true);
                             }
                         }
@@ -8279,6 +8567,7 @@ impl ITfFnConfigure_Impl for TextService_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     #[test]
     fn primary_flags_include_breakaway_and_unicode_env() {
         let unpackaged = settings_launch_flags(false);
@@ -8336,6 +8625,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: Vec::new(),
         }
     }
@@ -8405,6 +8695,7 @@ mod tests {
             vk: 0x41,
             mods: 0b1011,
             composing_before: true,
+            is_shift_space: true,
             t_start_us: 0xDEAD_BEEF_CAFE_1234,
         });
         let p = slot.as_mut_ptr();
@@ -8414,6 +8705,7 @@ mod tests {
             assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).vk)), 0);
             assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).mods)), 0);
             assert!(!std::ptr::read_volatile(std::ptr::addr_of!((*p).composing_before)));
+            assert!(!std::ptr::read_volatile(std::ptr::addr_of!((*p).is_shift_space)));
             assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).t_start_us)), 0);
         }
     }
@@ -8424,10 +8716,31 @@ mod tests {
     }
 
     struct MockTipPort {
-        meta: Option<PendingKeyMeta>,
+        /// The keys in flight and, in the same order, their answers and when they arrive (ms).
+        in_flight: VecDeque<PendingKeyMeta>,
+        answers: VecDeque<(u64, Out)>,
+        connection_fails: bool,
+        has_pending_ctx: bool,
+        refuses_text: bool,
+        /// The field stops taking text once this many answers were applied.
+        refuses_after: Option<usize>,
+        private: bool,
+        learns: bool,
+        /// How many answers had been applied each time the field was sampled for a key to go behind.
+        sampled_after: Vec<usize>,
+        /// What `pipeline_key` was given: the key and whether it may be learned from.
+        pipelined: Vec<(Key, bool)>,
+        pipeline_fails: bool,
+        /// The app takes the focus away while the first answer is written.
+        focus_leaves: bool,
+        /// The timer takes one more answer while the first is written.
+        timer_meanwhile: bool,
+        now_ms: u64,
+        applied: Vec<Vec<u16>>,
         has_comp: bool,
         live_page_keys_open: bool,
         live_sel_open: bool,
+        live_letters_pick: bool,
         preedit: Vec<u16>,
         inserted_ascii: Vec<char>,
         end_stale_calls: u32,
@@ -8436,13 +8749,13 @@ mod tests {
         released_ctxs: Vec<u64>,
         escape_calls: u32,
         transfer_late_calls: u32,
-        doc_apply_err: Option<u32>,
-        reap_result: ReapResult,
+        doc_apply_err: Option<ApplyError>,
         send_reply: Reply,
         sent_keys: Vec<(Key, bool, bool, Vec<u16>)>,
         read_left_calls: u32,
         left_context_value: Vec<u16>,
         ascii_on_cfg: bool,
+        pinyin: bool,
         key_scheme: Option<u8>,
         key_scheme_after_reap: Option<Option<u8>>,
         now_us: u64,
@@ -8456,10 +8769,25 @@ mod tests {
     impl MockTipPort {
         fn new(meta: PendingKeyMeta) -> Self {
             Self {
-                meta: Some(meta),
+                in_flight: VecDeque::from([meta]),
+                answers: VecDeque::new(),
+                connection_fails: false,
+                has_pending_ctx: true,
+                refuses_text: false,
+                refuses_after: None,
+                private: false,
+                learns: true,
+                sampled_after: Vec::new(),
+                pipelined: Vec::new(),
+                pipeline_fails: false,
+                focus_leaves: false,
+                timer_meanwhile: false,
+                now_ms: 1_800,
+                applied: Vec::new(),
                 has_comp: true,
                 live_page_keys_open: false,
                 live_sel_open: false,
+                live_letters_pick: false,
                 preedit: "他".encode_utf16().collect(),
                 inserted_ascii: Vec::new(),
                 end_stale_calls: 0,
@@ -8469,12 +8797,12 @@ mod tests {
                 escape_calls: 0,
                 transfer_late_calls: 0,
                 doc_apply_err: None,
-                reap_result: ReapResult::NoPending,
                 send_reply: Reply::Pass,
                 sent_keys: Vec::new(),
                 read_left_calls: 0,
                 left_context_value: "前文".encode_utf16().collect(),
                 ascii_on_cfg: true,
+                pinyin: false,
                 key_scheme: None,
                 key_scheme_after_reap: None,
                 now_us: 1_800_000,
@@ -8484,6 +8812,11 @@ mod tests {
                 empty_escape_applied: false,
                 suppress_capture: false,
             }
+        }
+
+        /// The next key in flight that has no answer yet is answered with `out`, at once.
+        fn answer(&mut self, out: Out) {
+            self.answers.push_back((0, out));
         }
 
         fn idle(meta: PendingKeyMeta) -> Self {
@@ -8496,11 +8829,14 @@ mod tests {
     }
 
     impl PendingKeySessionPort<TestShow> for MockTipPort {
-        fn take_pending_meta(&mut self) -> Option<PendingKeyMeta> {
-            self.meta.take()
+        fn set_pending_ctx(&mut self) {
+            self.has_pending_ctx = true;
         }
-        fn set_pending_meta(&mut self, meta: PendingKeyMeta) {
-            self.meta = Some(meta);
+        fn clear_pending_ctx(&mut self) {
+            self.has_pending_ctx = false;
+        }
+        fn field_refuses_text(&mut self) -> bool {
+            self.refuses_text || self.refuses_after.is_some_and(|n| self.applied.len() >= n)
         }
         fn has_comp(&self) -> bool {
             self.has_comp
@@ -8510,6 +8846,9 @@ mod tests {
         }
         fn live_sel_open(&self) -> bool {
             self.live_sel_open
+        }
+        fn live_letters_pick(&self) -> bool {
+            self.live_letters_pick
         }
         fn reset_last_char_kind(&mut self) {
             self.kind_reset_calls += 1;
@@ -8526,13 +8865,26 @@ mod tests {
         }
         fn release_host(&mut self) {
             self.release_calls += 1;
+            // `client::release` moves every key in flight into `Late` first.
+            self.in_flight.clear();
+            self.answers.clear();
         }
-        fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
-            if let Some(hr) = self.doc_apply_err {
-                return Err(hr);
+        fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError> {
+            if let Some(e) = self.doc_apply_err {
+                return Err(e);
             }
             self.has_comp = !out.preedit.is_empty();
             self.preedit = out.preedit.clone();
+            self.applied.push(out.preedit.clone());
+            if std::mem::take(&mut self.timer_meanwhile) {
+                self.in_flight.pop_front();
+                let (_, out) = self.answers.pop_front().unwrap();
+                self.applied.push(out.preedit);
+            }
+            if self.focus_leaves {
+                PendingKeySessionPort::<TestShow>::release_host(self);
+                self.has_comp = false;
+            }
             Ok(())
         }
         fn doc_apply_empty_escape(&mut self) -> bool {
@@ -8562,20 +8914,49 @@ mod tests {
         fn record_timing(&mut self, event: u32, a: u64, b: u64) {
             self.timings.push((event, a, b));
         }
-        fn reap_pending_key(&mut self, _wait_ms: Option<u64>) -> ReapResult {
+        fn now_ms(&self) -> u64 {
+            self.now_ms
+        }
+        fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult {
+            if self.in_flight.is_empty() {
+                return ReapResult::NoPending;
+            }
+            if self.connection_fails {
+                self.in_flight.clear();
+                return ReapResult::Failed { timed_out_5s: true };
+            }
+            let until = wait_until_ms.unwrap_or(self.now_ms).max(self.now_ms);
+            if self.answers.front().is_none_or(|(at, _)| *at > until) {
+                self.now_ms = until;
+                return ReapResult::StillPending;
+            }
             if let Some(next) = self.key_scheme_after_reap {
                 self.key_scheme = next;
             }
-            self.reap_result.clone()
+            let (at, out) = self.answers.pop_front().unwrap();
+            self.now_ms = self.now_ms.max(at);
+            self.live_letters_pick = out.candidate_selected >= 0 && out.candidate_keys == 1;
+            ReapResult::Out(out, self.in_flight.pop_front().unwrap())
         }
         fn escape_pending_key(&mut self) {
             self.escape_calls += 1;
+            self.in_flight.clear();
+            self.answers.clear();
+        }
+        fn keys_in_flight(&self) -> usize {
+            self.in_flight.len()
+        }
+        fn front_key(&self) -> Option<u32> {
+            self.in_flight.front().map(|m| m.vk)
         }
         fn ascii_on_cfg(&self) -> bool {
             self.ascii_on_cfg
         }
         fn key_scheme(&self) -> Option<u8> {
             self.key_scheme
+        }
+        fn window_while_composing(&self) -> bool {
+            self.pinyin
         }
         fn allows_left_context_for(&self, k: Key) -> bool {
             crate::leftctx::should_read_for_key(k)
@@ -8587,10 +8968,34 @@ mod tests {
             self.read_left_calls += 1;
             self.left_context_value.clone()
         }
-        fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
+        fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
+            assert!(self.in_flight.is_empty(), "nothing goes the ordinary way with keys in flight");
             self.sent_keys.push((k, composing, allow_learning, left_context));
+            if self.send_reply == Reply::Pending {
+                self.in_flight.push_back(copy_of(meta));
+            }
             self.send_reply.clone()
         }
+        fn sample_pipeline(&mut self) -> (bool, bool) {
+            self.sampled_after.push(self.applied.len());
+            (self.private, self.learns)
+        }
+        fn pipeline_key(&mut self, k: Key, allow_learning: bool, meta: &PendingKeyMeta) -> Pipelined {
+            if self.in_flight.len() == client::INFLIGHT_MAX {
+                return Pipelined::Refused;
+            }
+            self.pipelined.push((k, allow_learning));
+            if self.pipeline_fails {
+                self.in_flight.clear();
+                return Pipelined::Failed;
+            }
+            self.in_flight.push_back(copy_of(meta));
+            Pipelined::Queued
+        }
+    }
+
+    fn copy_of(m: &PendingKeyMeta) -> PendingKeyMeta {
+        PendingKeyMeta { vk: m.vk, mods: m.mods, composing_before: m.composing_before, is_shift_space: m.is_shift_space, t_start_us: m.t_start_us }
     }
 
     fn out_with(pre: &str, commit: &str, cand_sel: i32, cand_vert: u8, cands: Vec<&str>) -> Out {
@@ -8621,6 +9026,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates,
         }
     }
@@ -8631,11 +9037,12 @@ mod tests {
             vk: 0x28, // VK_DOWN
             mods: 0,
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000_000,
         });
         port.live_page_keys_open = false;
         // Out(N) opens vertical candidate window (page_keys_open == true).
-        port.reap_result = ReapResult::Out(out_with("他", "", 0, 1, vec!["他", "她"]));
+        port.answer(out_with("他", "", 0, 1, vec!["他", "她"]));
         let k1_out = out_with("他", "", 1, 1, vec!["它", "塔"]);
         port.send_reply = Reply::Out(k1_out);
 
@@ -8650,8 +9057,8 @@ mod tests {
     #[test]
     fn pending_key_row3_out_n_ends_comp_with_ascii_mode_true_and_false_rule21_and_left_ctx() {
         // 1. ascii_mode = true and Out(N) ends composition -> local ASCII insert, zero ClientMsg::Key!
-        let mut p_ascii = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, t_start_us: 500_000 });
-        p_ascii.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+        let mut p_ascii = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 500_000 });
+        p_ascii.answer(out_with("", "他", -1, 0, vec![]));
         let res = process_next_key_during_pending(&mut p_ascii, 0x41, Mods::default(), true, 1_000_000);
         assert!(matches!(res, NextKeyOutcome::Applied { ref applied, emit_ev_key: false } if applied.eaten));
         assert!(p_ascii.sent_keys.is_empty(), "ascii_mode && !composing_after must NOT send ClientMsg::Key");
@@ -8663,11 +9070,12 @@ mod tests {
             vk: 0x32,
             mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 500_000,
         });
         let mut out_n_rule21 = out_with("", "他", -1, 0, vec![]);
         out_n_rule21.handled = false;
-        p_zh.reap_result = ReapResult::Out(out_n_rule21);
+        p_zh.answer(out_n_rule21);
         p_zh.send_reply = Reply::Out(out_with("ㄊ", "", -1, 0, vec![]));
 
         let res2 = process_next_key_during_pending(&mut p_zh, 0x57 /* 'w' */, Mods::default(), false, 1_000_000);
@@ -8684,8 +9092,8 @@ mod tests {
         // Out(N) commits/ends composition (composing_after == false); K+1 is '[' (0xDB), which OnTestKeyDown
         // already claimed while composing. Core returns handled=false in S0 -> Rule 21 must insert '[' and eat it
         // so IMM32/CUAS never swallows VK_PROCESSKEY.
-        let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, t_start_us: 500_000 });
-        p.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+        let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 500_000 });
+        p.answer(out_with("", "他", -1, 0, vec![]));
         let mut s0_unhandled = out_with("", "", -1, 0, vec![]);
         s0_unhandled.handled = false;
         p.send_reply = Reply::Out(s0_unhandled);
@@ -8699,8 +9107,8 @@ mod tests {
     fn pending_key_row3_ascii_mode_non_printable_passes_through_and_resets_last_char_kind() {
         // ascii_mode == true, Out(N) ends composition, and K+1 is VK_RETURN (0x0D) -> must NOT swallow Enter
         // and must notify unhandled passthrough so last_char_kind resets for CjkSpacing.
-        let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, t_start_us: 500_000 });
-        p.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+        let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 500_000 });
+        p.answer(out_with("", "他", -1, 0, vec![]));
         let res = process_next_key_during_pending(&mut p, 0x0D /* Enter */, Mods::default(), true, 1_000_000);
         assert!(matches!(res, NextKeyOutcome::Applied { ref applied, emit_ev_key: false } if applied.ran && !applied.eaten));
         assert!(p.sent_keys.is_empty());
@@ -8711,18 +9119,18 @@ mod tests {
     #[test]
     fn pending_key_row3_out_n_failure_aborts_k1_without_sending() {
         // Case A: reap_pending_key fails (5s timeout or broken pipe).
-        let mut p1 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
-        p1.reap_result = ReapResult::Failed { timed_out_5s: true };
+        let mut p1 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
+        p1.connection_fails = true;
         let res1 = process_next_key_during_pending(&mut p1, 0x42, Mods::default(), false, 200);
         assert!(matches!(res1, NextKeyOutcome::Aborted { eaten: true }));
         assert!(p1.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) fails");
         assert_eq!(p1.end_stale_calls, 1);
-        assert!(p1.meta.is_none());
+        assert!(p1.in_flight.is_empty());
 
         // Case B: Out(N) arrives, doc::apply fails -> abort without sending K+1.
-        let mut p2 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
-        p2.reap_result = ReapResult::Out(out_with("他", "", -1, 0, vec![]));
-        p2.doc_apply_err = Some(0x8000_4005);
+        let mut p2 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
+        p2.answer(out_with("他", "", -1, 0, vec![]));
+        p2.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote: false });
         let res2 = process_next_key_during_pending(&mut p2, 0x42, Mods::default(), false, 200);
         assert!(matches!(res2, NextKeyOutcome::Aborted { eaten: true }));
         assert!(p2.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) doc::apply fails");
@@ -8731,10 +9139,26 @@ mod tests {
         assert!(p2.timings.contains(&(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::PENDING_REAP, 0x8000_4005)));
     }
 
+    /// K+1's own answer fails in the document. With its text in already the key is eaten (the app would type it a second time); with nothing
+    /// written, or a key the core left to the app, it goes to the app. Either way both sides are dropped.
+    #[test]
+    fn a_key_whose_text_went_in_before_the_failure_is_eaten() {
+        for (wrote, handled) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
+            p.in_flight.clear();
+            p.send_reply = Reply::Out(Out { handled, ..out_with(if handled { "ㄗ" } else { "" }, "他", -1, 0, vec![]) });
+            p.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote });
+            let res = process_next_key_during_pending(&mut p, 0x42, Mods::default(), false, 200);
+            assert!(matches!(res, NextKeyOutcome::Aborted { eaten } if eaten == (wrote && handled)), "wrote {wrote}, handled {handled}");
+            assert_eq!((p.sent_keys.len(), p.end_apply_err_calls, p.release_calls), (1, 1, 1));
+            assert!(p.timings.contains(&(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, 0x8000_4005)));
+        }
+    }
+
     #[test]
     fn pending_key_row3_out_n_succeeds_while_k1_times_out_still_publishes_out_n_ui() {
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x28, mods: 0, composing_before: true, t_start_us: 1_000 });
-        port.reap_result = ReapResult::Out(out_with("他", "", 0, 1, vec!["他", "她"]));
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x28, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
+        port.answer(out_with("他", "", 0, 1, vec!["他", "她"]));
         port.send_reply = Reply::Pending;
 
         let res = process_next_key_during_pending(&mut port, 0x32, Mods::default(), false, 2_000);
@@ -8745,7 +9169,303 @@ mod tests {
             }
             _ => panic!("expected EnteredPendingWithUi with Out(N)'s UI"),
         }
-        assert!(port.meta.as_ref().is_some_and(|m| m.vk == 0x32 && m.composing_before), "new PendingKeyMeta stored for K+1");
+        assert!(port.in_flight.back().is_some_and(|m| m.vk == 0x32 && m.composing_before), "new PendingKeyMeta stored for K+1");
+    }
+
+    // ---- several keys in flight ----
+
+    fn meta_of(vk: u32) -> PendingKeyMeta {
+        PendingKeyMeta { vk, mods: 0, composing_before: true, is_shift_space: false, t_start_us: u64::from(vk) }
+    }
+
+    /// `n` letters in flight, A first; none is answered yet.
+    fn letters_in_flight(n: u32) -> MockTipPort {
+        let mut port = MockTipPort::new(meta_of(0x41));
+        port.in_flight.extend((1..n).map(|i| meta_of(0x41 + i)));
+        port
+    }
+
+    fn next_key(port: &mut MockTipPort, vk: u32) -> NextKeyOutcome<TestShow> {
+        process_next_key_during_pending(port, vk, Mods::default(), false, 9_000)
+    }
+
+    #[test]
+    fn a_key_typed_during_a_pause_goes_behind_the_others_and_waits_for_nothing() {
+        let mut port = letters_in_flight(1);
+        let t0 = port.now_ms;
+        for vk in [0x34 /* 4 */, 0x47 /* G */, 0x20 /* Space */, 0x08 /* Backspace */, 0xBC /* , */] {
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "vk {vk:#x}");
+        }
+        assert_eq!(port.now_ms, t0, "the app is not held up");
+        assert_eq!(port.pipelined.iter().map(|(k, learn)| (k.kind, k.ch, *learn)).collect::<Vec<_>>(), [(1, 0x34, true), (1, 0x67, true), (2, 0, true), (4, 0, true), (1, 0x2C, true)]);
+        assert!(port.sent_keys.is_empty() && port.has_pending_ctx);
+        // What the keys behind need is with them: all count as claimed (Rule 21).
+        assert!(port.in_flight.iter().all(|m| m.composing_before));
+        // The answers come together: the timer takes them all, in order, and shows the last.
+        for text in ["ㄇ", "ㄇˋ", "ㄇˋㄕ", "目是", "目", "目，"] {
+            port.answer(out_with(text, "", -1, 0, vec![]));
+        }
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+        let texts: Vec<String> = port.applied.iter().map(|t| String::from_utf16(t).unwrap()).collect();
+        assert_eq!(texts, ["ㄇ", "ㄇˋ", "ㄇˋㄕ", "目是", "目", "目，"]);
+        assert!(port.in_flight.is_empty());
+    }
+
+    #[test]
+    fn only_the_answers_that_came_are_applied_and_the_rest_is_waited_for() {
+        let mut port = letters_in_flight(3);
+        port.answer(out_with("他", "", 0, 1, vec!["他", "她"]));
+        // The timer.
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(ref a) if a.sel_open));
+        assert!(port.in_flight.len() == 2 && port.has_pending_ctx, "still waiting, in the same context");
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::StillPending));
+        // The next key: sent, and what came on the way is shown.
+        port.answer(out_with("他們", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Pipelined(Some(ref a)) if !a.sel_open));
+        assert_eq!(port.in_flight.len(), 2);
+        // Enter has to see them all: it waits 500 ms for both together, then it is eaten.
+        let t0 = port.now_ms;
+        port.answers.push_back((t0 + 400, out_with("他們ㄗ", "", -1, 0, vec![])));
+        port.answers.push_back((t0 + 800, out_with("他們ㄗㄨ", "", -1, 0, vec![])));
+        assert!(matches!(next_key(&mut port, 0x0D), NextKeyOutcome::KeepStillPending(Some(_))));
+        assert_eq!((port.now_ms - t0, port.in_flight.len(), port.sent_keys.len()), (client::REPLY_MS, 1, 0));
+        // Once they are all in it goes the ordinary way.
+        port.send_reply = Reply::Out(out_with("", "他們ㄗㄨ", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x0D), NextKeyOutcome::Applied { emit_ev_key: true, .. }));
+        assert_eq!(port.sent_keys.len(), 1);
+    }
+
+    #[test]
+    fn a_key_that_goes_behind_others_is_learned_from_as_its_field_says_now() {
+        for learns in [true, false] {
+            let mut port = letters_in_flight(3);
+            port.learns = learns;
+            port.answer(out_with("他", "", -1, 0, vec![]));
+            port.answer(out_with("他們", "", -1, 0, vec![]));
+            assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Pipelined(Some(_))));
+            assert_eq!(port.pipelined[0].1, learns);
+            assert_eq!(port.sampled_after, [2], "sampled after the answers that came were applied");
+        }
+    }
+
+    #[test]
+    fn a_full_queue_makes_the_next_key_wait_and_never_closes_anything() {
+        let mut port = letters_in_flight(client::INFLIGHT_MAX as u32);
+        let t0 = port.now_ms;
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::KeepStillPending(None)));
+        assert_eq!((port.now_ms - t0, port.in_flight.len(), port.end_stale_calls), (client::REPLY_MS, client::INFLIGHT_MAX, 0));
+    }
+
+    #[test]
+    fn which_keys_go_unseen() {
+        let shift = Mods { shift: true, ..Mods::default() };
+        let sent = |vk: u32, mods: Mods, ascii: bool, window: bool, private: bool| {
+            let mut port = letters_in_flight(1);
+            port.live_sel_open = window;
+            port.private = private;
+            let r = process_next_key_during_pending(&mut port, vk, mods, ascii, 9_000);
+            assert_eq!(matches!(r, NextKeyOutcome::Pipelined(_)), port.pipelined.len() == 1);
+            assert!(port.sent_keys.is_empty());
+            port.pipelined.len() == 1
+        };
+        let letter = |vk: u32| (0x41..=0x5A).contains(&vk);
+        let symbols: Vec<u32> = (0x30..=0x39).chain([0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE]).collect();
+        for vk in 0x01..=0xFEu32 {
+            let symbol = symbols.contains(&vk);
+            let typing = letter(vk) || symbol || vk == 0x20 || vk == 0x08;
+            assert_eq!(sent(vk, Mods::default(), false, false, false), typing, "vk {vk:#x}");
+            assert_eq!(sent(vk, shift, false, false, false), typing && vk != 0x20, "Shift, vk {vk:#x}");
+            assert_eq!(sent(vk, Mods::default(), false, true, false), letter(vk), "window open, vk {vk:#x}");
+            assert!(!sent(vk, Mods::default(), true, false, false), "English mode, vk {vk:#x}");
+            assert!(!sent(vk, Mods::default(), false, false, true), "private, vk {vk:#x}");
+            for m in [Mods { ctrl: true, ..Mods::default() }, Mods { alt: true, ..Mods::default() }, Mods { win: true, ..Mods::default() }, Mods { caps: true, ..Mods::default() }] {
+                assert!(!sent(vk, m, false, false, false), "a chord, vk {vk:#x}");
+            }
+        }
+        // A key in flight may open a window that nobody has seen: what follows goes on, as it does when typed as fast without a pause.
+        for at in 0..3 {
+            for front in [0x28, 0x26, 0x09, 0xC0, 0x20, 0x0D, 0x41] {
+                for vk in [0x33, 0x35, 0xBC, 0x20, 0x46] {
+                    let mut port = letters_in_flight(3);
+                    port.in_flight[at].vk = front;
+                    assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "{vk:#x} behind {front:#x} at {at}");
+                }
+            }
+        }
+        // Pinyin: the window opens with the first letter, seen or not, so only letters go.
+        for (vk, goes) in [(0x46, true), (0x32, false), (0xBC, false), (0x20, false), (0x08, false)] {
+            for shown in [true, false] {
+                let mut port = letters_in_flight(1);
+                port.pinyin = true;
+                port.has_comp = shown;
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "pinyin, {vk:#x}, composition shown: {shown}");
+            }
+        }
+        // A window on the screen that names letters: the nine that pick wait, the others go. Without the window all of them go.
+        for (window, letters) in [(true, true), (true, false), (false, true), (false, false)] {
+            for vk in 0x41..=0x5Au32 {
+                for mods in [Mods::default(), shift] {
+                    let mut port = letters_in_flight(1);
+                    (port.live_sel_open, port.live_letters_pick) = (window, letters);
+                    let r = process_next_key_during_pending(&mut port, vk, mods, false, 9_000);
+                    let picks = window && letters && !mods.shift && b"ASDFGHJKL".contains(&(vk as u8));
+                    assert_eq!(matches!(r, NextKeyOutcome::Pipelined(_)), !picks, "{vk:#x}, window {window}, letters {letters}, Shift {}", mods.shift);
+                    assert_eq!((port.pipelined.len(), port.sent_keys.len()), (usize::from(!picks), 0));
+                }
+            }
+        }
+        // As the answers on the way left it: one that opens such a window holds the letter, one that closes it lets the letter go.
+        let naming = Out { candidate_keys: 1, ..out_with("他", "", 0, 1, vec!["他", "她"]) };
+        let mut port = letters_in_flight(2);
+        port.answer(naming.clone());
+        assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::KeepStillPending(Some(_))) && port.pipelined.is_empty());
+        let mut port = letters_in_flight(3);
+        (port.live_sel_open, port.live_letters_pick) = (true, true);
+        port.answer(naming);
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::Pipelined(Some(_))));
+        // The app lost the focus with such a window open, which closes it without an answer, and came back on a layout whose window is always open
+        // (double or Hanyu Pinyin): the letters are typed there.
+        for vk in 0x41..=0x5Au32 {
+            let mut port = letters_in_flight(1);
+            (port.pinyin, port.live_sel_open, port.live_letters_pick) = (true, false, true);
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "{vk:#x} after a release");
+        }
+        // Enter, Backspace: the text is sent, so the Backspace is the app's. With a key typed in between it is the composition's again.
+        for (front, n, goes) in [(0x0D, 1, false), (0x1B, 1, false), (0x0D, 2, true), (0x1B, 2, true), (0x41, 1, true)] {
+            let mut port = letters_in_flight(n);
+            port.in_flight[0].vk = front;
+            assert_eq!(matches!(next_key(&mut port, 0x08), NextKeyOutcome::Pipelined(_)), goes, "Backspace, {n} in flight from {front:#x}");
+            for vk in [0x46, 0x33, 0xBC, 0x20] {
+                let mut port = letters_in_flight(n);
+                port.in_flight[0].vk = front;
+                assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), "{vk:#x}, {n} in flight from {front:#x}");
+            }
+        }
+        // The window as the answers on the way left it, not as it was.
+        let mut port = letters_in_flight(2);
+        port.live_sel_open = true;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x31), NextKeyOutcome::Pipelined(Some(_))));
+        let mut port = letters_in_flight(2);
+        port.answer(out_with("他", "", 0, 1, vec!["他"]));
+        assert!(matches!(next_key(&mut port, 0x31), NextKeyOutcome::KeepStillPending(Some(_))));
+        assert!(port.pipelined.is_empty());
+    }
+
+    #[test]
+    fn each_answer_is_applied_whole_before_the_next() {
+        let mut port = letters_in_flight(4);
+        port.in_flight[1] = PendingKeyMeta { mods: mods_to_bits(Mods { shift: true, ..Mods::default() }), ..meta_of(0x32) };
+        port.answer(out_with("", "他", -1, 0, vec![]));
+        // Rule 21: Shift+2 comes after the text sent before it and before the next composition.
+        port.answer(Out { handled: false, ..out_with("", "", -1, 0, vec![]) });
+        port.answer(Out { took_over: true, ..out_with("ㄗ", "", -1, 0, vec![]) });
+        port.answer(out_with("ㄗㄨ", "", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(ref a) if a.eaten));
+        assert_eq!((port.applied.len(), port.inserted_ascii.clone(), port.end_stale_calls), (4, vec!['@'], 1));
+        let starts: Vec<u64> = port.timings.iter().filter(|(e, ..)| *e == timing::EV_KEY).map(|(_, a, _)| *a).collect();
+        assert_eq!(starts, [0x41, 0x32, 0x43, 0x44], "each with its own key");
+    }
+
+    #[test]
+    fn a_failure_part_way_keeps_what_was_applied_and_sends_nothing() {
+        // The connection.
+        let mut port = letters_in_flight(3);
+        port.pipeline_fails = true;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Aborted { eaten: true }));
+        assert_eq!((port.applied.len(), port.end_stale_calls, port.sent_keys.len()), (1, 1, 0));
+        assert!(port.in_flight.is_empty() && !port.has_pending_ctx);
+        // The document: the host lets go too, and the keys behind are given up with it.
+        let mut port = letters_in_flight(3);
+        for _ in 0..3 {
+            port.answer(out_with("他", "", -1, 0, vec![]));
+        }
+        port.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote: false });
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Aborted { eaten: true }));
+        assert_eq!((port.applied.len(), port.release_calls, port.sent_keys.len(), port.pipelined.len()), (0, 1, 0, 0));
+        assert!(port.in_flight.is_empty() && !port.has_pending_ctx);
+    }
+
+    #[test]
+    fn after_the_host_let_go_the_key_at_hand_is_not_sent() {
+        // An answer opens a symbol menu that cannot be shown.
+        for (n, vk) in [(1, 0x46), (3, 0x46), (3, 0x0D)] {
+            let mut port = letters_in_flight(n);
+            port.suppress_capture = true;
+            port.answer(out_with("", "", 0, 1, vec!["，"]));
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Applied { ref applied, emit_ev_key: false } if applied.eaten && !applied.sel_open));
+            assert_eq!((port.release_calls, port.sent_keys.len(), port.pipelined.len()), (1, 0, 0));
+            assert!(port.in_flight.is_empty() && !port.has_pending_ctx);
+        }
+    }
+
+    #[test]
+    fn keys_given_up_while_an_answer_is_written_do_not_count_as_answered() {
+        for vk in [0x46, 0x0D] {
+            let mut port = letters_in_flight(4);
+            port.focus_leaves = true;
+            for _ in 0..4 {
+                port.answer(out_with("他", "", -1, 0, vec![]));
+            }
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Aborted { eaten: true }));
+            assert_eq!((port.applied.len(), port.sent_keys.len(), port.pipelined.len()), (1, 0, 0));
+        }
+        // Only one of them gone: the timer took its answer. The wait goes on for the rest.
+        let mut port = letters_in_flight(4);
+        port.timer_meanwhile = true;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        port.answer(out_with("他們", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Pipelined(Some(_))));
+        assert!(port.in_flight.len() == 3 && port.has_pending_ctx);
+    }
+
+    #[test]
+    fn late_answers_are_not_written_into_a_field_that_refuses_text() {
+        let field = |n: u32| {
+            let mut port = letters_in_flight(n);
+            port.refuses_text = true;
+            port.answer(out_with("密碼", "字", -1, 0, vec![]));
+            port
+        };
+        let check = |port: &MockTipPort, how: &str| {
+            assert!(port.applied.is_empty() && port.inserted_ascii.is_empty(), "{how}: nothing is written");
+            assert!(port.empty_escape_applied && !port.has_comp, "{how}: the composition is cleared");
+            assert_eq!((port.release_calls, port.sent_keys.len(), port.pipelined.len()), (1, 0, 0), "{how}");
+            assert!(port.in_flight.is_empty() && !port.has_pending_ctx, "{how}");
+        };
+        // The timer; the candidate window and the keypad take the answers the same way.
+        let mut port = field(5);
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+        check(&port, "timer");
+        for vk in [0x46, 0x0D] {
+            let mut port = field(5);
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Aborted { eaten: true }));
+            check(&port, "key");
+        }
+        // It is asked before every answer, not once: the field changes after the second.
+        let mut port = letters_in_flight(5);
+        port.refuses_after = Some(2);
+        for _ in 0..5 {
+            port.answer(out_with("密碼", "", -1, 0, vec![]));
+        }
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+        assert!(port.applied.len() == 2 && port.empty_escape_applied && port.in_flight.is_empty());
+        // The two key entries find out by themselves, before any answer.
+        let mut port = field(5);
+        void_inflight(&mut port);
+        check(&port, "key entry");
+        // The connection fails after the field changed: what is composed is cleared too, not left behind.
+        let mut port = field(5);
+        port.connection_fails = true;
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+        check(&port, "failure");
+        let mut port = letters_in_flight(5);
+        port.refuses_text = true;
+        port.pipeline_fails = true;
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Aborted { eaten: true }));
+        assert!(port.empty_escape_applied && port.end_stale_calls == 0);
     }
 
     #[test]
@@ -8757,14 +9477,14 @@ mod tests {
         assert_eq!(classify_cand_action_pending(PeekPending::Broken), CandPendingAction::NeedReapSession);
 
         // Ready-reap-then-discard applies Out(N) and never dispatches Pick/Page/Expand.
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x31, mods: 0, composing_before: true, t_start_us: 1_000 });
-        port.reap_result = ReapResult::Out(out_with("她", "", 0, 1, vec!["她"]));
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x31, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
+        port.answer(out_with("她", "", 0, 1, vec!["她"]));
         match process_pending_timer_reap(&mut port) {
             TimerReapOutcome::Applied(a) => assert!(a.sel_open && a.page_keys_open),
             _ => panic!("expected Applied"),
         }
         assert!(port.sent_keys.is_empty());
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
     }
 
     #[test]
@@ -9124,7 +9844,7 @@ mod tests {
     fn symbol_menu_s0_invisible_modal_and_pending_key_s0_guards() {
         // 1. SEC-SM-01 layer (a): apply_key_out_port releases host and clears sel_open/page_keys_open
         //    when !has_comp && candidate_selected >= 0 && capture returned RowAction::Hide (suppressed or failed).
-        let make_meta = || PendingKeyMeta { vk: 0xC0, mods: 0, composing_before: false, t_start_us: 100 };
+        let make_meta = || PendingKeyMeta { vk: 0xC0, mods: 0, composing_before: false, is_shift_space: false, t_start_us: 100 };
         let mut port = MockTipPort::new(make_meta());
         port.has_comp = false;
         port.preedit.clear();
@@ -9146,7 +9866,7 @@ mod tests {
             let mut p = MockTipPort::new(make_meta());
             p.has_comp = false;
             p.preedit.clear();
-            p.reap_result = ReapResult::Out(sym_out.clone());
+            p.answer(sym_out.clone());
             p.send_reply = Reply::Out(sym_out.clone());
             let outcome = process_next_key_during_pending(&mut p, 0x31 /* '1' */, Mods::default(), ascii_mode, 300);
             assert!(matches!(outcome, NextKeyOutcome::Applied { .. }), "ascii_mode={ascii_mode}: S0 sel_after must send K+1 to host");
@@ -9158,28 +9878,28 @@ mod tests {
 
     #[test]
     fn pending_key_row4_esc_zero_io_local_escape_clears_preedit_and_underline() {
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 1_000 });
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
         assert!(process_pending_escape(&mut port));
         assert_eq!(port.escape_calls, 1);
         assert!(port.empty_escape_applied);
         assert!(!port.has_comp && port.preedit.is_empty());
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
         assert_eq!(port.kind_reset_calls, 1);
     }
 
     #[test]
     fn pending_key_row5_5s_expiry_calls_end_stale() {
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 1_000 });
-        port.reap_result = ReapResult::Failed { timed_out_5s: true };
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
+        port.connection_fails = true;
         assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
         assert_eq!(port.end_stale_calls, 1);
         assert!(!port.has_comp && port.preedit.is_empty());
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
     }
 
     impl FocusTransferPort for MockTipPort {
-        fn clear_pending_meta(&mut self) {
-            self.meta = None;
+        fn clear_pending_ctx(&mut self) {
+            self.in_flight.clear();
         }
         fn transfer_pending_to_late(&mut self) {
             self.transfer_late_calls += 1;
@@ -9192,9 +9912,9 @@ mod tests {
 
     #[test]
     fn pending_key_row9_focus_transfer_moves_seq_to_late_and_clears_meta() {
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 1_000 });
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
         process_focus_transfer(&mut port, Some(7));
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
         assert_eq!(port.transfer_late_calls, 1);
         assert_eq!(port.release_calls, 1);
         assert_eq!(port.released_ctxs, vec![7]);
@@ -9280,8 +10000,8 @@ mod tests {
             self.events.push("escape_pending_key");
             self.escaped += 1;
         }
-        fn clear_pending_key_meta(&mut self) {
-            self.events.push("clear_pending_key_meta");
+        fn clear_pending_ctx(&mut self) {
+            self.events.push("clear_pending_ctx");
             self.cleared_meta += 1;
         }
         fn end_own_composition(&mut self) {
@@ -9482,7 +10202,7 @@ mod tests {
             outer_pending.events,
             vec![
                 "escape_pending_key",
-                "clear_pending_key_meta",
+                "clear_pending_ctx",
                 "end_own_composition",
                 "reset_last_char_kind",
                 "sync_openclose_if_idle_ascii",
@@ -9656,8 +10376,9 @@ mod tests {
     #[test]
     fn caps_on_scheme_1_pending_next_key_sends_and_inserts_like_caps_off() {
         let run = |vk: u32, mods: Mods, handled: bool| {
-            let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 1_000 });
+            let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
             port.key_scheme = Some(1);
+            port.in_flight.clear();
             let mut reply = out_with("ㄇ", "", -1, 0, vec![]);
             if !handled {
                 reply = out_with("", "他", -1, 0, vec![]);
@@ -9685,10 +10406,10 @@ mod tests {
         assert_eq!(on.1, vec!['a']);
 
         // If `reap_pending_key` refreshes `key_scheme` from scheme 1 to scheme 0, K+1 routes under live scheme 0 (keeps MOD_CAPS).
-        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 1_000 });
+        let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
         port.key_scheme = Some(1);
         port.key_scheme_after_reap = Some(Some(0));
-        port.reap_result = ReapResult::Out(out_with("ㄇ", "", -1, 0, vec![]));
+        port.answer(out_with("ㄇ", "", -1, 0, vec![]));
         let mut reply_k1 = out_with("ㄇ", "", -1, 0, vec![]);
         reply_k1.handled = false;
         port.send_reply = Reply::Out(reply_k1);
@@ -9704,9 +10425,10 @@ mod tests {
             vk: 0x53,
             mods: 0,
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000_000,
         });
-        port.reap_result = ReapResult::Out(out_with("ㄋ", "", -1, 0, vec![]));
+        port.answer(out_with("ㄋ", "", -1, 0, vec![]));
         port.send_reply = Reply::Out(out_with("呢", "", -1, 0, vec![]));
 
         let res = process_next_key_during_pending(&mut port, 0x20, Mods::default(), false, 1_800_000);
@@ -9716,16 +10438,17 @@ mod tests {
         assert!(port.sent_keys[0].1, "composing_after == true because Out(N) opened composition");
         assert!(port.has_comp);
         assert_eq!(port.preedit, "呢".encode_utf16().collect::<Vec<u16>>());
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
 
         // Same for Backspace (0x08 -> kind 4) arriving while idle PendingKey is active.
         let mut port2 = MockTipPort::idle(PendingKeyMeta {
             vk: 0x53,
             mods: 0,
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000_000,
         });
-        port2.reap_result = ReapResult::Out(out_with("ㄋ", "", -1, 0, vec![]));
+        port2.answer(out_with("ㄋ", "", -1, 0, vec![]));
         port2.send_reply = Reply::Out(out_with("", "", -1, 0, vec![]));
         let res2 = process_next_key_during_pending(&mut port2, 0x08, Mods::default(), false, 1_800_000);
         assert!(matches!(res2, NextKeyOutcome::Applied { ref applied, emit_ev_key: true } if applied.eaten));
@@ -9742,11 +10465,12 @@ mod tests {
             vk: 0x41,
             mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000_000,
         });
         let mut unhandled_empty = out_with("", "", -1, 0, vec![]);
         unhandled_empty.handled = false;
-        port.reap_result = ReapResult::Out(unhandled_empty.clone());
+        port.answer(unhandled_empty.clone());
 
         match process_pending_timer_reap(&mut port) {
             TimerReapOutcome::Applied(applied) => assert!(applied.eaten, "claimed idle PendingKey inserts passthrough ASCII and reports eaten=true"),
@@ -9754,7 +10478,7 @@ mod tests {
         }
         assert_eq!(port.inserted_ascii, vec!['A']);
         assert!(!port.has_comp);
-        assert!(port.meta.is_none());
+        assert!(port.in_flight.is_empty());
 
         // 2. Next-key reap on idle PendingKey when Out(N) is !handled && empty preedit:
         //    inserts 'A' for Out(N), then K+1 ('w') sees composing_after == false and reads left_context.
@@ -9762,9 +10486,10 @@ mod tests {
             vk: 0x41,
             mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000_000,
         });
-        port2.reap_result = ReapResult::Out(unhandled_empty);
+        port2.answer(unhandled_empty);
         port2.send_reply = Reply::Out(out_with("ㄊ", "", -1, 0, vec![]));
 
         let res2 = process_next_key_during_pending(&mut port2, 0x57, Mods::default(), false, 1_500_000);
@@ -9777,25 +10502,25 @@ mod tests {
     #[test]
     fn idle_pending_key_esc_5s_expiry_and_focus_transfer_with_ctx_id() {
         // 1. Esc zero-I/O local escape during idle PendingKey (has_comp == false).
-        let mut p_esc = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, t_start_us: 1_000 });
+        let mut p_esc = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
         assert!(process_pending_escape(&mut p_esc));
         assert_eq!(p_esc.escape_calls, 1);
         assert!(!p_esc.has_comp && p_esc.preedit.is_empty());
-        assert!(p_esc.meta.is_none());
+        assert!(p_esc.in_flight.is_empty());
         assert_eq!(p_esc.kind_reset_calls, 1);
 
         // 2. 5s expiry during idle PendingKey clears meta without leaving stale comp.
-        let mut p_exp = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, t_start_us: 1_000 });
-        p_exp.reap_result = ReapResult::Failed { timed_out_5s: true };
+        let mut p_exp = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
+        p_exp.connection_fails = true;
         assert!(matches!(process_pending_timer_reap(&mut p_exp), TimerReapOutcome::Failed));
-        assert!(p_exp.meta.is_none());
+        assert!(p_exp.in_flight.is_empty());
         assert!(!p_exp.has_comp);
 
         // 3. Focus transfer during idle PendingKey (comp == None) passes Some(ctx_id) from pending_ctx:
         //    invokes release_host(ctx_id), transfer_pending_to_late(), and clears meta/pending_ctx.
-        let mut p_focus = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, t_start_us: 1_000 });
+        let mut p_focus = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 1_000 });
         process_focus_transfer(&mut p_focus, Some(0xABCD));
-        assert!(p_focus.meta.is_none());
+        assert!(p_focus.in_flight.is_empty());
         assert_eq!(p_focus.transfer_late_calls, 1);
         assert_eq!(p_focus.release_calls, 1);
         assert_eq!(p_focus.released_ctxs, vec![0xABCD]);
@@ -9886,6 +10611,7 @@ mod tests {
             vk: 0x0D,
             mods: shift_bits,
             composing_before: true,
+            is_shift_space: false,
             t_start_us: 1_000,
         };
         let mut port_on = MockTipPort::new(make_meta());
@@ -10247,8 +10973,8 @@ mod tests {
         assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l1, Some(1)) == TestKeyDecision::PassKeepKind);
 
         // 2. P1-4: process_next_key_during_pending & passthrough_commit_char emit lowercase 'a' for Caps+Shift+a.
-        let mut p_k1 = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, t_start_us: 100 });
-        p_k1.reap_result = ReapResult::Out(out_with("你", "", -1, 0, vec![]));
+        let mut p_k1 = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
+        p_k1.answer(out_with("你", "", -1, 0, vec![]));
         let mut unhandled = out_with("", "", -1, 0, vec![]);
         unhandled.handled = false;
         unhandled.took_over = true;
@@ -10259,12 +10985,12 @@ mod tests {
         assert_eq!(passthrough_commit_char(true, &unhandled, 0x41, caps_shift), Some('a'));
 
         // Pending reply also stores raw_mods (with Caps bit set) in PendingKeyMeta.
-        let mut p_pend = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, t_start_us: 100 });
-        p_pend.reap_result = ReapResult::Out(out_with("你", "", -1, 0, vec![]));
+        let mut p_pend = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
+        p_pend.answer(out_with("你", "", -1, 0, vec![]));
         p_pend.send_reply = Reply::Pending;
         let res_p = process_next_key_during_pending(&mut p_pend, 0x41, caps_shift, false, 200);
         assert!(matches!(res_p, NextKeyOutcome::EnteredPendingWithUi(_)));
-        assert_eq!(p_pend.meta.as_ref().map(|m| m.mods), Some(mods_to_bits(caps_shift)), "PendingKeyMeta keeps raw_mods Caps bit");
+        assert_eq!(p_pend.in_flight.back().map(|m| m.mods), Some(mods_to_bits(caps_shift)), "PendingKeyMeta keeps raw_mods Caps bit");
 
         // 3. SEC-01 privacy pre-gate & SYNC_READ Shift+Space gate.
         assert!(idle_english_fw_pre_gate_ok(true, HwndEditKind::Other));
@@ -10389,6 +11115,23 @@ mod tests {
         assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, plain, false), KeypadTestKeyDecision::OpenEat);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x25, plain, false), KeypadTestKeyDecision::OpenEat);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { shift: true, ..plain }, false), KeypadTestKeyDecision::OpenEat);
+        // The character keys, Space and ` are the open keypad's; Backspace and shortcuts are not, and a closed keypad takes nothing.
+        for vk in [0x41, 0x31, 0x20, 0xC0] {
+            assert_eq!(decide_keypad_test_key_down(true, false, vk, plain, false), KeypadTestKeyDecision::OpenEat);
+            assert_eq!(decide_keypad_test_key_down(true, false, vk, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
+            assert_eq!(decide_keypad_test_key_down(false, false, vk, plain, false), KeypadTestKeyDecision::ContinueNormal);
+        }
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x08, plain, false), KeypadTestKeyDecision::ContinueNormal);
+        // The key that typed the symbol: its repeats are eaten until another key or a new press of it.
+        for test in [true, false] {
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, true, test), (true, Some(0x41)));
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, true, test), (false, None));
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, false, test), (false, None));
+            assert_eq!(keypad_pick_repeat(None, 0x41, true, test), (false, None));
+        }
+        // The same key without the repeat flag: a new press for OnKeyDown, maybe a stray call for OnTestKeyDown.
+        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, false), (false, None));
+        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, true), (false, Some(0x41)));
         assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { alt: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x25, Mods { win: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
@@ -10408,7 +11151,7 @@ mod tests {
             fn has_pending_key(&self) -> bool { self.has_pending }
             fn pending_ctx_matches_current(&self) -> Option<bool> { self.matches }
             fn escape_pending_key(&mut self) { self.log.push("escape"); self.has_pending = false; }
-            fn clear_pending_key_meta(&mut self) { self.log.push("clear_meta"); }
+            fn clear_pending_ctx(&mut self) { self.log.push("clear_meta"); }
             fn end_own_composition(&mut self) { self.log.push("end_comp"); }
             fn sync_openclose_if_idle_ascii(&mut self) { self.log.push("sync_oc"); }
         }
@@ -10755,6 +11498,7 @@ mod tests {
                 active_span_utf16_len: 0,
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
                 candidates: Vec::new(),
             }
         }
@@ -10874,8 +11618,15 @@ mod tests {
             Queue,
         }
 
-        #[implement(ITfContext, ITfSource)]
+        use windows::Win32::UI::TextServices::ITfInsertAtSelection;
+        #[implement(ITfContext, ITfSource, ITfInsertAtSelection, ITfCompartmentMgr)]
         struct MockContext {
+            /// `GUID_COMPARTMENT_KEYBOARD_DISABLED` is set.
+            disabled: Cell<bool>,
+            /// The `InputScope` cannot be read (`FAIL_CLOSED`).
+            scope_fails: Cell<bool>,
+            /// `Some`: `InsertTextAtSelection` works, and this is what it was given.
+            inserted: RefCell<Option<Vec<u16>>>,
             dim: ITfDocumentMgr,
             sync_read_requests: Cell<u32>,
             advise_count: Cell<u32>,
@@ -10888,13 +11639,18 @@ mod tests {
             async_read_requests: Cell<u32>,
             queued_reads: RefCell<Vec<ITfEditSession>>,
             selection_range: RefCell<Option<ITfRange>>,
+            takes_selection: Cell<bool>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            attr_prop: RefCell<Option<ITfProperty>>,
         }
 
         impl MockContext {
             fn new(dim: ITfDocumentMgr) -> Self {
                 Self {
+                    disabled: Cell::new(false),
+                    scope_fails: Cell::new(false),
+                    inserted: RefCell::new(None),
                     dim,
                     sync_read_requests: Cell::new(0),
                     advise_count: Cell::new(0),
@@ -10907,8 +11663,10 @@ mod tests {
                     async_read_requests: Cell::new(0),
                     queued_reads: RefCell::new(Vec::new()),
                     selection_range: RefCell::new(None),
+                    takes_selection: Cell::new(false),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    attr_prop: RefCell::new(None),
                 }
             }
 
@@ -10971,6 +11729,37 @@ mod tests {
             }
         }
 
+        impl ITfCompartmentMgr_Impl for MockContext_Impl {
+            fn GetCompartment(&self, rguid: *const GUID) -> Result<windows::Win32::UI::TextServices::ITfCompartment> {
+                // SAFETY: caller passes valid GUID pointer in test.
+                if self.disabled.get() && !rguid.is_null() && unsafe { *rguid } == GUID_COMPARTMENT_KEYBOARD_DISABLED {
+                    return Ok(ComObject::new(MockModeCompartment { open: Rc::new(Cell::new(1)), set_fails: Rc::new(Cell::new(false)) }).to_interface());
+                }
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ClearCompartment(&self, _tid: u32, _rguid: *const GUID) -> Result<()> {
+                Ok(())
+            }
+            fn EnumCompartments(&self) -> Result<windows::Win32::System::Com::IEnumGUID> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfInsertAtSelection_Impl for MockContext_Impl {
+            fn InsertTextAtSelection(&self, _ec: u32, _dwflags: windows::Win32::UI::TextServices::INSERT_TEXT_AT_SELECTION_FLAGS, pchtext: &PCWSTR, cch: i32) -> Result<ITfRange> {
+                let mut inserted = self.inserted.borrow_mut();
+                let (Some(text), Some(range)) = (inserted.as_mut(), self.selection_range.borrow().clone()) else {
+                    return Err(Error::from(E_NOTIMPL));
+                };
+                // SAFETY: the caller gives `cch` units at `pchtext`.
+                text.extend_from_slice(unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) });
+                Ok(range)
+            }
+            fn InsertEmbeddedAtSelection(&self, _ec: u32, _dwflags: u32, _pdataobject: Ref<'_, windows::Win32::System::Com::IDataObject>) -> Result<ITfRange> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
         impl ITfContext_Impl for MockContext_Impl {
             fn RequestEditSession(&self, _tid: u32, pes: Ref<'_, ITfEditSession>, dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> {
                 if dwflags == doc::SYNC_WRITE {
@@ -11026,7 +11815,7 @@ mod tests {
                 Ok(())
             }
             fn SetSelection(&self, _ec: u32, _ulcount: u32, _pselection: *const TF_SELECTION) -> Result<()> {
-                Err(Error::from(E_NOTIMPL))
+                if self.takes_selection.get() { Ok(()) } else { Err(Error::from(E_NOTIMPL)) }
             }
             fn GetStart(&self, _ec: u32) -> Result<ITfRange> {
                 Err(Error::from(E_NOTIMPL))
@@ -11044,11 +11833,14 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetProperty(&self, _guidprop: *const GUID) -> Result<ITfProperty> {
-                Err(Error::from(E_NOTIMPL))
+                self.attr_prop.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
             }
             fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
                 // SAFETY: caller passes valid GUID pointer in test.
                 if !guidprop.is_null() && unsafe { *guidprop } == windows::Win32::UI::TextServices::GUID_PROP_INPUTSCOPE {
+                    if self.scope_fails.get() {
+                        return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+                    }
                     if let Some(prop) = self.input_scope_prop.borrow().clone() {
                         return Ok(prop);
                     }
@@ -11732,6 +12524,11 @@ mod tests {
             ctx: ITfContext,
         }
 
+        thread_local! {
+            /// Every text a `MockRange` of this thread was given.
+            static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
         impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
             fn GetText(&self, _ec: u32, _dwflags: u32, _pchtext: windows_core::PWSTR, _cchmax: u32, pcch: *mut u32) -> Result<()> {
                 if !pcch.is_null() {
@@ -11740,7 +12537,12 @@ mod tests {
                 }
                 Ok(())
             }
-            fn SetText(&self, _ec: u32, _dwflags: u32, _pchtext: &PCWSTR, _cch: i32) -> Result<()> {
+            fn SetText(&self, _ec: u32, _dwflags: u32, pchtext: &PCWSTR, cch: i32) -> Result<()> {
+                if cch > 0 {
+                    // SAFETY: the caller gives `cch` units at `pchtext`.
+                    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) });
+                    WRITTEN.with_borrow_mut(|w| w.push(text));
+                }
                 Ok(())
             }
             fn GetFormattedText(&self, _ec: u32) -> Result<windows::Win32::System::Com::IDataObject> {
@@ -11840,6 +12642,457 @@ mod tests {
             fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
                 Ok(())
             }
+        }
+
+        /// `MockContext` takes text and refuses every caret (`SetSelection`), attribute (`GetProperty`) and new composition: once the text is in,
+        /// a refused caret or underline keeps the composition, and a later failure says that the text had gone in.
+        #[test]
+        fn doc_apply_tells_a_refused_caret_from_a_failure_and_whether_text_went_in() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            let svc = ComObject::new(TextService::new());
+            let sink: ITfCompositionSink = svc.to_interface();
+            let out = |commit: &str, preedit: &str| Out {
+                ran: true,
+                handled: true,
+                commit: commit.encode_utf16().collect(),
+                preedit: preedit.encode_utf16().collect(),
+                cursor_utf16: preedit.encode_utf16().count() as u32,
+                ..empty_out()
+            };
+            let open = || {
+                let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+                let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+                *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
+            };
+            let apply = |o: &Out| {
+                let mut kind = LastCharKind::Unknown;
+                svc.apply_doc(1, &ctx, &sink, doc::Atoms::default(), o, false, &mut kind)
+            };
+
+            open();
+            assert_eq!(apply(&out("", "ㄗ")), Ok(false), "the underline was refused, to be tried again");
+            assert!(svc.comp.borrow().is_some(), "the composition goes on");
+            assert_eq!(apply(&out("字", "")), Ok(true), "a commit with the caret refused");
+            assert!(svc.comp.borrow().is_none());
+
+            open();
+            let e = apply(&out("字", "ㄗ")).expect_err("no new composition can start");
+            assert!(e.wrote, "the commit before it is in the document");
+            *svc.comp.borrow_mut() = None;
+            let e = apply(&out("", "ㄗ")).expect_err("no composition can start");
+            assert!(!e.wrote, "nothing written: the key may go to the app");
+        }
+
+        /// A service waiting for `n` keys of its own context, with a composition open there. The last value is the host's end of the pipe.
+        fn waiting_service(n: u64) -> (ComObject<TextService>, ComObject<MockContext>, ITfContext, crate::pipeio::Pipe) {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+            *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
+            let host = client::test_link_with_keys(ctx_id(&ctx), n);
+            svc.set_pending_ctx(&ctx);
+            svc.poller.borrow_mut().enter_pending_key(client::now_ms());
+            (svc, ctx_obj, ctx, host)
+        }
+
+        fn waits(svc: &ComObject<TextService>) -> (usize, bool, bool) {
+            (client::keys_in_flight(), svc.pending_ctx.borrow().is_some(), svc.poller.borrow().in_pending_key())
+        }
+
+        #[test]
+        fn the_layout_of_the_last_settings_says_whether_only_letters_go() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            let svc = ComObject::new(TextService::new());
+            let sink: ITfCompositionSink = svc.to_interface();
+            let was = client::last_config();
+            let asked: Vec<bool> = [None, Some(0), Some(1), Some(2), Some(3)]
+                .into_iter()
+                .map(|layout| {
+                    client::set_test_last_config(layout.map(|layout| ClientConfig { layout, ..ClientConfig::default() }));
+                    RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).window_while_composing()
+                })
+                .collect();
+            client::set_test_last_config(was);
+            println!("{asked:?}");
+            assert_eq!(asked, [false, false, false, true, true]);
+        }
+
+        #[test]
+        fn the_last_answer_says_whether_letters_pick() {
+            let _count = client::test_timeouts();
+            let (svc, _ctx_obj, ctx, host) = waiting_service(3);
+            let sink: ITfCompositionSink = svc.to_interface();
+            let letters_pick = || RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).live_letters_pick();
+            assert!(!letters_pick());
+            let word = |c: char| vec![c as u16];
+            for (seq, keys, selected) in [(1, 0, 0), (2, 1, 0), (3, 0, -1)] {
+                let open = Out { candidates: vec![word('他'), word('她')], candidate_total: 2, candidate_vertical: 1, ..empty_out() };
+                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, ..if selected < 0 { empty_out() } else { open } };
+                let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                assert!(matches!(client::reap_pending_key(Some(client::now_ms() + 1_000)), ReapResult::Out(..)), "answer {seq}");
+                assert_eq!(letters_pick(), keys == 1, "answer {seq}");
+            }
+            svc.deactivate().unwrap();
+        }
+
+        #[test]
+        fn the_wait_ends_with_the_last_key_in_flight_and_not_before() {
+            let _count = client::test_timeouts();
+            let (svc, _ctx_obj, ctx, host) = waiting_service(3);
+            let answer = |seq: u64, text: &str| {
+                let preedit: Vec<u16> = text.encode_utf16().collect();
+                let out = Out { ran: true, handled: true, cursor_utf16: preedit.len() as u32, preedit, ..empty_out() };
+                let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+            };
+            let ask = || svc.poller.borrow_mut().tick_pending_key(client::now_ms()).expect("a session may be asked for");
+            // The session was asked for, then another key joined: it still takes the answers that are in.
+            let req = ask();
+            svc.poller.borrow_mut().extend_pending_key(client::now_ms());
+            answer(1, "ㄗ");
+            answer(2, "ㄗㄨ");
+            let gen = svc.presentation.borrow().generation();
+            svc.pending_key_session(1, req, &ctx);
+            assert_eq!(waits(&svc), (1, true, true));
+            assert_eq!(svc.last_preedit.borrow().0, "ㄗㄨ".encode_utf16().collect::<Vec<u16>>());
+            assert_ne!(svc.presentation.borrow().generation(), gen, "what the screen shows follows the answer");
+            // A session of another context, or of an earlier wait, takes nothing.
+            answer(3, "ㄗㄨㄛ");
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let other: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            svc.pending_key_session(1, ask(), &other);
+            assert_eq!(waits(&svc), (1, true, true));
+            let old = ask();
+            svc.poller.borrow_mut().enter_pending_key(client::now_ms());
+            svc.pending_key_session(1, old, &ctx);
+            assert_eq!(waits(&svc), (1, true, true));
+            svc.pending_key_session(1, ask(), &ctx);
+            assert_eq!(waits(&svc), (0, false, false));
+            svc.deactivate().unwrap();
+        }
+
+        /// The answers are in, and the field stopped taking text after the keys were typed: disabled, a password control, a password `InputScope` (the
+        /// browsers' way), or the service is off. Whoever takes the answers, and both key entries, none of their text is written. A field that is
+        /// usable, or that cannot be read, gets it.
+        #[test]
+        fn late_answers_never_reach_a_field_that_stopped_taking_text() {
+            use windows::Win32::UI::TextServices::{ITfInputScope, IS_PASSWORD};
+            #[derive(Clone, Copy, Debug, PartialEq)]
+            enum Field {
+                Usable,
+                Unreadable,
+                ServiceOff,
+                Disabled,
+                PasswordEdit,
+                PasswordScope,
+            }
+            type Taker = fn(&ComObject<TextService>, &ITfContext);
+            fn timer(s: &ComObject<TextService>, c: &ITfContext) {
+                let req = s.poller.borrow_mut().tick_pending_key(client::now_ms());
+                if let Some(req) = req {
+                    s.pending_key_session(1, req, c);
+                }
+            }
+            // F1: a key that is let through or eaten without a word to the host.
+            let takers: [(&str, Taker); 5] = [
+                ("OnTestKeyDown", |s, c| {
+                    let _ = s.OnTestKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x70), LPARAM(0)).unwrap();
+                }),
+                ("OnKeyDown", |s, c| {
+                    let _ = s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x70), LPARAM(0)).unwrap();
+                }),
+                ("the timer", timer),
+                ("the candidate window", |s, _| s.handle_cand_action(cand::CandAction::Pick(0))),
+                ("the keypad", |s, _| s.handle_keypad_during_pending()),
+            ];
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (plain, password) = (create_test_edit_hwnd(false), create_test_edit_hwnd(true));
+            const LATE: &str = "ㄗㄨㄛ";
+            for field in [Field::Usable, Field::Unreadable, Field::ServiceOff, Field::Disabled, Field::PasswordEdit, Field::PasswordScope] {
+                for (by, take) in takers {
+                    let _timeouts = client::test_timeouts();
+                    let (svc, ctx_obj, ctx, host) = waiting_service(5);
+                    ctx_obj.sync_write_invoke.set(Some(1));
+                    let preedit: Vec<u16> = LATE.encode_utf16().collect();
+                    for seq in 1..=5 {
+                        let out = Out { ran: true, handled: true, cursor_utf16: preedit.len() as u32, preedit: preedit.clone(), ..empty_out() };
+                        let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                        host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                    }
+                    let view = |wnd: HWND| Some(ComObject::new(MockContextView::new(wnd, None)).to_interface());
+                    match field {
+                        Field::Usable => *ctx_obj.view.borrow_mut() = view(plain.0),
+                        Field::Unreadable => ctx_obj.scope_fails.set(true),
+                        Field::ServiceOff => svc.active.set(false),
+                        Field::Disabled => ctx_obj.disabled.set(true),
+                        Field::PasswordEdit => *ctx_obj.view.borrow_mut() = view(password.0),
+                        Field::PasswordScope => {
+                            let scope: IUnknown = ComObject::new(MockInputScope { code: IS_PASSWORD }).to_interface::<ITfInputScope>().cast().unwrap();
+                            *ctx_obj.input_scope_prop.borrow_mut() = Some(ComObject::new(MockReadOnlyProp { ctx: ctx.clone(), scope }).to_interface());
+                        }
+                    }
+                    WRITTEN.with_borrow_mut(Vec::clear);
+                    take(&svc, &ctx);
+                    if matches!(field, Field::ServiceOff | Field::Disabled | Field::PasswordEdit) && by.starts_with("On") {
+                        assert_eq!(client::keys_in_flight(), 0, "{field:?}, {by}: the key entry gives them up itself");
+                    }
+                    if field == Field::Unreadable {
+                        // SAFETY: a mock context; the cookie is not looked at.
+                        assert!(unsafe { crate::privacy_gate::sample_context(1, &ctx, None) } == crate::privacy_gate::ScopeVerdict::FAIL_CLOSED);
+                    }
+                    // What the taker left (a key entry that cannot see an `InputScope`, a window that is off with the service) the timer finds.
+                    if client::keys_in_flight() > 0 {
+                        timer(&svc, &ctx);
+                    }
+                    let written = WRITTEN.with_borrow(|w| w.iter().any(|t| t.contains(LATE)));
+                    assert_eq!(written, matches!(field, Field::Usable | Field::Unreadable), "{field:?}, {by}");
+                    assert_eq!(waits(&svc), (0, false, false), "{field:?}, {by}");
+                    assert_eq!(svc.comp.borrow().is_some(), written, "{field:?}, {by}: the composition goes with the text");
+                    svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
+        /// The timer finds the front key out of its time, or the pipe broken: nothing of the wait is left, whether or not the app grants a session.
+        #[test]
+        fn the_timer_gives_up_keys_that_failed_at_once() {
+            for broken in [true, false] {
+                for granted in [true, false] {
+                    let _timeouts = client::test_timeouts();
+                    let (svc, ctx_obj, _ctx, host) = waiting_service(5);
+                    ctx_obj.sync_write_invoke.set(granted.then_some(1));
+                    svc.poll_tick();
+                    assert_eq!(waits(&svc), (5, true, true), "nothing has come yet");
+                    if broken {
+                        drop(host);
+                    } else {
+                        client::test_expire_keys();
+                    }
+                    svc.poll_tick();
+                    assert_eq!(waits(&svc), (0, false, false), "broken {broken}, granted {granted}");
+                    assert!(svc.comp.borrow().is_none(), "broken {broken}, granted {granted}");
+                    assert!(!client::blocked(), "one timeout, however many keys, does not open the breaker");
+                    svc.deactivate().unwrap();
+                }
+            }
+        }
+
+        /// A key that comes to another context finds the keys in flight of the one before, already in `OnTestKeyDown`.
+        #[test]
+        fn a_key_in_another_context_gives_the_keys_in_flight_up() {
+            for test_only in [true, false] {
+                let (svc, ctx_obj, _ctx, _host) = waiting_service(5);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let other: Option<ITfContext> = Some(ComObject::new(MockContext::new(dim)).to_interface());
+                WRITTEN.with_borrow_mut(Vec::clear);
+                let eaten = if test_only {
+                    svc.OnTestKeyDown(Ref::from(&other), WPARAM(0x70), LPARAM(0)).unwrap()
+                } else {
+                    svc.OnKeyDown(Ref::from(&other), WPARAM(0x70), LPARAM(0)).unwrap()
+                };
+                assert_eq!(eaten, FALSE, "the key is the app's");
+                assert_eq!(waits(&svc), (0, false, false));
+                assert!(svc.comp.borrow().is_none() && WRITTEN.with_borrow(Vec::is_empty));
+                svc.deactivate().unwrap();
+            }
+        }
+
+        /// Three keys in flight and only the first is answered: whoever takes that answer leaves the wait as it is, and no poll goes out, although the answer
+        /// says that a rerank is pending. (The timer: `the_wait_ends_with_the_last_key_in_flight_and_not_before`.)
+        #[test]
+        fn an_answer_that_is_not_the_last_does_not_end_the_wait() {
+            type Taker = fn(&ComObject<TextService>, &ITfContext);
+            // The key waits its 500 ms and is eaten; so does a letter here, because a test process is no DLL of an app (`client::me` is `None`), and such
+            // a process is not learned from. A letter that goes behind the others leaves by the same exit (`still_pending`).
+            let takers: [(&str, Taker); 3] = [
+                ("a key", |s, c| {
+                    assert_eq!(s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x41), LPARAM(0)).unwrap(), TRUE);
+                }),
+                ("the candidate window", |s, _| s.handle_cand_action(cand::CandAction::Pick(0))),
+                ("the keypad", |s, _| s.handle_keypad_during_pending()),
+            ];
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (by, take) in takers {
+                let _timeouts = client::test_timeouts();
+                let (svc, ctx_obj, ctx, host) = waiting_service(3);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let preedit: Vec<u16> = "ㄗ".encode_utf16().collect();
+                let out = Out { ran: true, handled: true, pending: true, cursor_utf16: 1, preedit: preedit.clone(), ..empty_out() };
+                let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                let _dropped_by_the_app = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                take(&svc, &ctx);
+                // Printed too: the panic hook of `guard` keeps the messages of failed assertions back.
+                println!("{by}: {:?}, learned from {}", waits(&svc), client::allow_learning_process());
+                assert_eq!(svc.last_preedit.borrow().0, preedit, "{by}: the answer was applied");
+                assert_eq!(waits(&svc), (2, true, true), "{by}");
+                let next = svc.poller.borrow_mut().tick(client::now_ms(), Some(1), false).map(|r| r.kind);
+                assert_eq!(next, Some(poll::TickKind::PendingKeyReap), "{by}: the timer asks for the other answers, not for the rerank");
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
+        }
+
+        /// Every way of giving the keys in flight up leaves nothing of them behind.
+        #[test]
+        fn keys_given_up_leave_no_wait_behind() {
+            type Way = fn(&ComObject<TextService>, &ITfContext);
+            let ways: [(&str, Way); 10] = [
+                ("the composition ends itself", |s, _| s.end_own_composition()),
+                ("the app ends it", |s, _| {
+                    let c = s.comp.borrow().as_ref().unwrap().composition.clone();
+                    s.composition_terminated(1, Ref::from(&c)).unwrap();
+                }),
+                ("the context is popped", |s, c| s.OnPopContext(Ref::from(c)).unwrap()),
+                ("a key in another context", |s, _| {
+                    let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                    let other: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+                    s.check_inflight_field(&other, true, false);
+                }),
+                ("the field is disabled", |s, c| s.check_inflight_field(c, false, false)),
+                ("the field became a password field", |s, c| s.check_inflight_field(c, true, true)),
+                ("every key passes through", |s, c| s.drop_inflight_for_passthrough(Some(c))),
+                ("every key passes through, with no context", |s, _| s.drop_inflight_for_passthrough(None)),
+                ("the app refuses the key's session", |s, c| {
+                    let eaten = s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x4B), LPARAM(0)).unwrap();
+                    assert_eq!(eaten, FALSE);
+                }),
+                ("the timer finds the connection broken", |s, c| {
+                    client::escape_pending_key();
+                    let req = s.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                    s.pending_key_session(1, req, c);
+                    s.poll_tick();
+                    s.end_own_composition();
+                }),
+            ];
+            for (what, way) in ways {
+                // The app grants the synchronous session, or refuses it.
+                for granted in [true, false] {
+                    let (svc, ctx_obj, ctx, _host) = waiting_service(5);
+                    let refused = !granted || what == "the app refuses the key's session";
+                    ctx_obj.sync_write_invoke.set((!refused).then_some(1));
+                    svc.check_inflight_field(&ctx, true, false);
+                    assert_eq!(waits(&svc), (5, true, true), "a usable field of the same context changes nothing");
+                    way(&svc, &ctx);
+                    assert_eq!(waits(&svc), (0, false, false), "{what}, granted {granted}");
+                    assert!(svc.comp.borrow().is_none(), "{what}, granted {granted}");
+                    svc.deactivate().unwrap();
+                }
+            }
+        }
+
+        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`). It takes as many
+        /// attributes as the counter says and refuses the ones after them.
+        #[implement(ITfProperty)]
+        struct LogProperty(Rc<RefCell<Vec<&'static str>>>, Rc<Cell<usize>>);
+
+        impl windows::Win32::UI::TextServices::ITfReadOnlyProperty_Impl for LogProperty_Impl {
+            fn GetType(&self) -> Result<GUID> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumRanges(&self, _ec: u32, _ppenum: OutRef<'_, windows::Win32::UI::TextServices::IEnumTfRanges>, _target: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<VARIANT> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetContext(&self) -> Result<ITfContext> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfProperty_Impl for LogProperty_Impl {
+            fn FindRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _pprange: OutRef<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValueStore(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _store: Ref<'_, windows::Win32::UI::TextServices::ITfPropertyStore>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _value: *const VARIANT) -> Result<()> {
+                let left = self.1.get().checked_sub(1).ok_or_else(|| Error::from(E_NOTIMPL))?;
+                self.1.set(left);
+                self.0.borrow_mut().push("attr");
+                Ok(())
+            }
+            fn Clear(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        #[implement(ITfComposition)]
+        struct LogComposition {
+            range: ITfRange,
+            log: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfComposition_Impl for LogComposition_Impl {
+            fn GetRange(&self) -> Result<ITfRange> {
+                Ok(self.range.clone())
+            }
+            fn ShiftStart(&self, _ecwrite: u32, _pnewstart: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ShiftEnd(&self, _ecwrite: u32, _pnewend: Ref<'_, ITfRange>) -> Result<()> {
+                self.log.borrow_mut().push("end");
+                // `apply` ignores the failure: the attributes are in the document.
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Issue #552: a highlight that moves alone is announced to the app, after its attributes are written. What the call does in the
+        /// system's TSF is `doc::tsf_tests`'s; this one also runs where there is no desktop.
+        #[test]
+        fn a_highlight_change_alone_is_announced_after_its_attributes() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let takes = Rc::new(Cell::new(usize::MAX));
+            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(log.clone(), takes.clone()).into());
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let composition: ITfComposition = LogComposition { range, log: log.clone() }.into();
+            let svc = ComObject::new(TextService::new());
+            *svc.comp.borrow_mut() = Some(doc::Comp { composition, ctx: ctx.clone() });
+            let sink: ITfCompositionSink = svc.to_interface();
+            let atoms = doc::Atoms { composing: 1, active: 2 };
+            let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
+            ctx_obj.takes_selection.set(true);
+            let key = |out: &Out| {
+                log.borrow_mut().clear();
+                let applied = svc.apply_doc(1, &ctx, &sink, atoms, out, false, &mut LastCharKind::Unknown).expect("apply");
+                svc.record_last_preedit(out, applied);
+                log.borrow().clone()
+            };
+            svc.record_last_preedit(&span(0), true);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "`↓` in mid-composition");
+            assert_eq!(key(&span(1)), [""; 0], "nothing changed");
+            assert_eq!(key(&span(0)), ["attr", "attr", "end"], "Esc");
+            // The app is told of these by the writes themselves.
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(1) }), ["attr", "attr"], "the caret moves as well");
+            assert_eq!(key(&Out { preedit: "我者".encode_utf16().collect(), ..span(0) }), ["attr", "attr"], "the text changes as well");
+            assert_eq!(key(&span(0)), ["attr", "attr"], "and back");
+            // The app takes the underline and refuses the highlight: the old highlight is gone from the document, which the app has to draw.
+            takes.set(1);
+            assert_eq!(key(&span(1)), ["attr", "end"], "the highlight refused");
+            takes.set(0);
+            assert_eq!(key(&span(1)), [""; 0], "all refused: nothing new to draw");
+            takes.set(usize::MAX);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "tried again at the next output");
+            // The caret is to move too and the app refuses it: no selection change tells the app.
+            ctx_obj.takes_selection.set(false);
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(0) }), ["attr", "attr", "end"], "the caret refused");
         }
 
         #[implement(ITfContextView)]
@@ -12177,20 +13430,19 @@ mod tests {
                 // (c) pending_key_session failure (TimerReapOutcome::Failed after end_stale_comp)
                 arm_retry(&svc, &ctx, &comp);
                 drop(svc.comp.borrow_mut().take());
-                svc.finish_pending_key_reap(svc.presentation.borrow().generation(), TimerReapOutcome::Failed, None);
+                svc.finish_pending_key_reap(TimerReapOutcome::Failed, None);
                 assert!(svc.layout_retry.borrow().is_none());
                 pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 3, 1000);
                 assert_eq!(ctx_obj.unadvise_count.get(), 3, "pending_key_session failure must unadvise via timer");
 
-                // (d) pending_key_session missing-context exit (comp == None && pending_ctx == None)
+                // (d) the timer finds that the keys in flight went with their connection (comp == None)
                 arm_retry(&svc, &ctx, &comp);
                 drop(svc.comp.borrow_mut().take());
                 svc.poller.borrow_mut().enter_pending_key(100);
-                let req = svc.poller.borrow_mut().tick_pending_key(10_000, None).unwrap();
-                svc.pending_key_session(1, req, svc.presentation.borrow().generation());
+                svc.poll_tick();
                 assert!(svc.layout_retry.borrow().is_none());
                 pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 4, 1000);
-                assert_eq!(ctx_obj.unadvise_count.get(), 4, "pending_key_session missing-context exit must unadvise via timer");
+                assert_eq!(ctx_obj.unadvise_count.get(), 4, "a wait with nothing in flight must unadvise via timer");
 
                 // (e) TF_LC_DESTROY (matching context unadvises; unrelated context ignored)
                 arm_retry(&svc, &ctx, &comp);
@@ -12517,6 +13769,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,
@@ -12606,6 +13859,73 @@ mod tests {
             rig.svc.deactivate().unwrap();
             svc.deactivate().unwrap();
             cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §3.16 through `OnKeyDown`: a key types its symbol and closes the keypad, the pin keeps it open, and the
+        /// repeats of the key, held down, type nothing more, also after the focus has moved inside the thread.
+        #[test]
+        fn a_keypad_key_types_once_and_closes_unless_pinned() {
+            let _lock = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+            let bytes = std::fs::read(&path).expect("read chewing-symbols.dat");
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&bytes).unwrap().to_keypad_categories()));
+            let rig = ModeRig::new();
+            let dim = rig.focused_doc();
+            let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            *ctx_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx.clone() }).to_interface());
+            *ctx_obj.inserted.borrow_mut() = Some(Vec::new());
+            ctx_obj.sync_write_invoke.set(Some(5));
+            let some = Some(ctx);
+            const REPEAT: isize = 1 << 30;
+            let down = |vk: u32, flags: isize| {
+                let (w, l) = (WPARAM(vk as usize), LPARAM(flags));
+                assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&some), w, l).unwrap(), TRUE, "{vk:#x}: asked");
+                assert_eq!(rig.svc.OnKeyDown(Ref::from(&some), w, l).unwrap(), TRUE, "{vk:#x}: eaten");
+            };
+            let up = |vk: u32| {
+                let _ = rig.svc.OnKeyUp(Ref::from(&some), WPARAM(vk as usize), LPARAM(REPEAT)).unwrap();
+            };
+            let text = || String::from_utf16(ctx_obj.inserted.borrow().as_ref().unwrap()).unwrap();
+            let open = || assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            let focus_away_and_back = || {
+                let other: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                rig.set_focus(Some(&other), Some(&dim));
+                rig.set_focus(Some(&dim), Some(&other));
+            };
+
+            for (vk, want) in [(keys::VK_OEM_COMMA, "，"), (0x0D, "，！")] {
+                open();
+                down(vk, 0);
+                assert!(text() == want && !keypad::is_open(), "{vk:#x} types and closes");
+                down(vk, REPEAT);
+                TEST_KEY_DOWN.with(|k| k.set(Some(vk)));
+                focus_away_and_back();
+                down(vk, REPEAT);
+                assert_eq!(text(), want, "held down, {vk:#x} types nothing more");
+                up(vk);
+                assert!(rig.svc.keypad_pick_down.get().is_none(), "released");
+                // Released while the focus was elsewhere: no key-up comes, and the next long press must repeat in the document.
+                rig.svc.keypad_pick_down.set(Some(vk));
+                TEST_KEY_DOWN.with(|k| k.set(None));
+                focus_away_and_back();
+                assert!(rig.svc.keypad_pick_down.get().is_none(), "released elsewhere");
+            }
+
+            open();
+            down(0xC0, 0);
+            down(0xC0, REPEAT);
+            assert!(keypad::is_pinned(), "held down, the backquote key pins once");
+            down(0x41, 0);
+            down(0x41, REPEAT);
+            up(0x41);
+            down(0x41, 0);
+            assert!(text() == "，！《《" && keypad::is_open(), "pinned: one symbol a press, and it stays");
+            down(0xC0, 0);
+            down(0x53, 0);
+            assert!(text() == "，！《《》" && !keypad::is_open(), "not pinned any more");
+            keypad::destroy();
+            keypad::clear_test_categories();
         }
 
         /// WIN-PUNCT-KEYPAD-1 (§4(1)): Windows-side integration tests for `doc::insert_committed_text`
@@ -12706,6 +14026,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,

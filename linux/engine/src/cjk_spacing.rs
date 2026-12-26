@@ -8,6 +8,8 @@
 //!   all fail closed (`true` = excluded); empty `""` allows commit spacing and excludes ASCII passthrough.
 
 use crate::keys;
+use crate::privacy::Program;
+use shanjie_win_proto::wipe::Wipe;
 
 /// `IBUS_INPUT_PURPOSE_TERMINAL` (`src/ibustypes.h`).
 pub const PURPOSE_TERMINAL: u32 = 10;
@@ -77,7 +79,7 @@ fn needs_space(a: LastCharKind, b: LastCharKind) -> bool {
 /// Inserts spaces at both the leading boundary against `prev` and every internal `Han <-> Ascii` boundary in `text`,
 /// returning `(spaced_text, trailing_kind)` without modifying empty strings or trailing non-boundary text.
 pub fn apply_str(prev: LastCharKind, text: &str) -> (String, LastCharKind) {
-    let mut out = String::with_capacity(text.len().saturating_add(8));
+    let mut out = String::with_capacity(text.len() * 2 + 1);
     let mut last = prev;
     for c in text.chars() {
         if is_variation_selector(c) {
@@ -94,15 +96,21 @@ pub fn apply_str(prev: LastCharKind, text: &str) -> (String, LastCharKind) {
     (out, last)
 }
 
-/// UTF-16 wrapper of [`apply_str`].
+/// UTF-16 wrapper of [`apply_str`]. The copies made on the way are zeroed (R2).
 pub fn apply_utf16(prev: LastCharKind, commit_utf16: &[u16]) -> (Vec<u16>, LastCharKind) {
-    let text = String::from_utf16_lossy(commit_utf16);
-    let (spaced, next) = apply_str(prev, &text);
+    let mut text = String::with_capacity(commit_utf16.len() * 3);
+    text.extend(char::decode_utf16(commit_utf16.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    let (mut spaced, next) = apply_str(prev, &text);
+    // Never fewer bytes than UTF-16 units, so it does not grow.
+    let mut out = Vec::with_capacity(spaced.len());
     if spaced == text {
-        (commit_utf16.to_vec(), next)
+        out.extend_from_slice(commit_utf16);
     } else {
-        (spaced.encode_utf16().collect(), next)
+        out.extend(spaced.encode_utf16());
     }
+    text.wipe();
+    spaced.wipe();
+    (out, next)
 }
 
 /// Gated commit-spacing helper for UTF-8 commit strings (IBus).
@@ -339,30 +347,11 @@ fn matches_excluded_name(name: &str) -> bool {
 }
 
 fn is_excluded_program_inner(program: &[u8], exclude_empty: bool) -> bool {
-    let Ok(s) = std::str::from_utf8(program) else {
-        return true; // Fail-closed on invalid UTF-8.
-    };
-    if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
-        return true; // Fail-closed on control chars or line/paragraph separators.
+    match Program::parse(program) {
+        Program::Empty => exclude_empty,
+        Program::Malformed => true, // Fail-closed.
+        named => named.any(matches_excluded_name),
     }
-    if s.is_empty() {
-        return exclude_empty;
-    }
-    let leaf = s.rsplit(['/', '\\']).next().unwrap_or("");
-    if leaf.is_empty() {
-        return true; // Fail-closed on trailing slash.
-    }
-    // Check suffix on raw bytes first so slicing at `leaf.len() - 8` is guaranteed on a UTF-8 boundary.
-    // Match both `leaf` (for reverse-DNS IDs ending in `.desktop`, e.g. `com.bitwarden.desktop`)
-    // and the `.desktop`-stripped `stem` (for desktop entry names like `org.kde.konsole.desktop`).
-    if leaf.len() >= 8 && leaf.as_bytes()[leaf.len() - 8..].eq_ignore_ascii_case(b".desktop") {
-        let stem = &leaf[..leaf.len() - 8];
-        if stem.is_empty() {
-            return true; // Fail-closed on bare ".desktop".
-        }
-        return matches_excluded_name(leaf) || matches_excluded_name(stem);
-    }
-    matches_excluded_name(leaf)
 }
 
 /// Returns `true` if commit-level `CjkSpacing` must be suppressed for fcitx5 `program`.

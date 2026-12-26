@@ -7,7 +7,8 @@
 //!   this descriptor.
 //! - The current file is read through the same checks as the engine's reader (`read_open`): a symlink, a non-regular file,
 //!   another owner or a second link is refused (never replaced); content the reader refuses (too large, not UTF-8, NUL) is
-//!   renamed to `settings.conf.invalid` (one copy) and a new file is written.
+//!   renamed to `settings.conf.invalid` (one copy) once its replacement is on the disk, and renamed back when the replacement
+//!   cannot be put in its place.
 //! - Only the names changed this time are applied to what was just read (`apply`); a result over 64 KiB or with a line over
 //!   256 bytes is not written. No lock: the last writer wins.
 //! - Temporary file `.settings.conf.<pid>.<random 64 bit>.tmp` with `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, 0600; written,
@@ -23,6 +24,7 @@ use std::os::unix::ffi::OsStrExt;
 
 const INVALID_NAME: &str = "settings.conf.invalid";
 const CONFIG_SUBDIR: &str = ".config";
+const TMP_PREFIX: &str = ".settings.conf";
 
 /// Why nothing was written. Carries no path or content (R2).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -69,16 +71,39 @@ pub fn running_as_root() -> bool {
     refuse_ids(unsafe { libc::geteuid() }, unsafe { libc::getuid() })
 }
 
-/// Applies `changes` to the settings file of this environment (`XDG_CONFIG_HOME`, `HOME`).
-pub fn write(changes: &[(&str, u32)]) -> Result<(), WriteError> {
+/// Applies `changes` to the settings file of this environment (`XDG_CONFIG_HOME`, `HOME`). Tells whether it had to start a new file, with only
+/// `changes` in it, because the reader refuses the content of the old one.
+pub fn write_reporting(changes: &[(&str, u32)]) -> Result<bool, WriteError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
     // SAFETY: geteuid has no preconditions and cannot fail.
-    write_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
+    write_reporting_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
 }
 
-/// [`write`] with the environment and the owner every check expects (`uid`, the effective uid outside tests) given.
+/// [`write_reporting`] for a program that keeps the settings of the last file it could read: `in_use` is that file's text. When the reader refuses the
+/// content of the present file, the new one is `in_use` with `changes`, so that nothing else changes with them.
+pub fn write_keeping(changes: &[(&str, u32)], in_use: &str) -> Result<(), WriteError> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    write_keeping_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes, in_use)
+}
+
+/// [`write_keeping`] with the environment and the owner given, as in [`write_with`].
+pub fn write_keeping_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)], in_use: &str) -> Result<(), WriteError> {
+    write_checked(xdg, home, uid, changes, in_use).map(|_| ())
+}
+
+/// [`write_reporting`] without the answer, with the environment and the owner every check expects (`uid`, the effective uid outside tests) given.
 pub fn write_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
+    write_reporting_with(xdg, home, uid, changes).map(|_| ())
+}
+
+pub(crate) fn write_reporting_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    write_checked(xdg, home, uid, changes, "")
+}
+
+fn write_checked(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)], in_use: &str) -> Result<bool, WriteError> {
     if running_as_root() {
         return Err(WriteError::Root);
     }
@@ -86,7 +111,7 @@ pub fn write_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: 
         return Err(WriteError::Invalid);
     }
     let dir = config_dir(xdg, home, uid)?;
-    write_in_dir(&dir, uid, changes)
+    update(&dir, uid, changes, true, in_use)
 }
 
 /// Opens the verified `bopomola` config directory read-only without calling `mkdirat` (LINUX-W2-PARITY §3.1).
@@ -246,24 +271,28 @@ pub(crate) enum CurrentSettings {
 pub(crate) fn read_current_inspect(dir: &OwnedFd, uid: u32) -> Result<CurrentSettings, WriteError> {
     let name = cstr(FILE_NAME);
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    // SAFETY: open directory descriptor, NUL-terminated name.
-    let fd = match owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) }) {
-        Ok(fd) => fd,
-        Err(e) => {
-            return match e.raw_os_error() {
-                Some(libc::ENOENT) => Ok(CurrentSettings::Missing),
-                // ELOOP: a symlink (O_NOFOLLOW); ENXIO: a socket.
-                Some(libc::ELOOP) | Some(libc::ENXIO) => Err(WriteError::NotOurs),
-                _ => Err(WriteError::Io),
-            };
+    let read = || {
+        // SAFETY: open directory descriptor, NUL-terminated name.
+        let fd = match owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) }) {
+            Ok(fd) => fd,
+            Err(e) => {
+                return match e.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(Ok(CurrentSettings::Missing)),
+                    // ELOOP: a symlink (O_NOFOLLOW); ENXIO: a socket.
+                    Some(libc::ELOOP) | Some(libc::ENXIO) => Ok(Err(WriteError::NotOurs)),
+                    _ => Ok(Err(WriteError::Io)),
+                };
+            }
+        };
+        match read_open(&std::fs::File::from(fd), uid) {
+            Ok((text, _)) => Ok(Ok(CurrentSettings::Valid(text))),
+            Err(Refused::Changed) => Err(Refused::Changed),
+            Err(Refused::NotOurs) => Ok(Err(WriteError::NotOurs)),
+            Err(Refused::TooLarge) | Err(Refused::NotText) => Ok(Ok(CurrentSettings::InvalidContent)),
+            Err(Refused::Unreadable) | Err(Refused::Temporary) => Ok(Err(WriteError::Io)),
         }
     };
-    match read_open(&std::fs::File::from(fd), uid) {
-        Ok((text, _)) => Ok(CurrentSettings::Valid(text)),
-        Err(Refused::NotOurs) => Err(WriteError::NotOurs),
-        Err(Refused::TooLarge) | Err(Refused::NotText) => Ok(CurrentSettings::InvalidContent),
-        Err(Refused::Unreadable) => Err(WriteError::Io),
-    }
+    crate::settled(read).unwrap_or(Err(WriteError::Io))
 }
 
 /// Validated `settings.conf` update ready to commit atomically inside the same `dir_fd`.
@@ -298,58 +327,79 @@ where
     Ok(PreparedSettings { move_invalid, unchanged, next })
 }
 
-/// Commits a preflighted `settings.conf` update inside the same `dir_fd` (moving an invalid file aside first if needed).
-pub(crate) fn commit_settings(dir: &OwnedFd, prep: &PreparedSettings) -> Result<(), WriteError> {
-    if prep.unchanged {
-        return Ok(());
-    }
-    if prep.move_invalid {
-        let name = cstr(FILE_NAME);
-        let to = cstr(INVALID_NAME);
-        // SAFETY: open directory descriptor, NUL-terminated names.
-        if unsafe { libc::renameat(dir.as_raw_fd(), name.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0 {
-            return Err(WriteError::Io);
-        }
-    }
-    replace_file(dir, FILE_NAME, ".settings.conf", prep.next.as_bytes())
+#[cfg(test)]
+thread_local! {
+    /// Run once by the next commit of this thread that replaces an invalid file, between the new content on the disk and the renames.
+    pub(crate) static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`.
-pub(crate) fn write_in_dir(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
-    if changes.iter().any(|&(n, v)| !valid(n, v)) {
-        return Err(WriteError::Invalid);
+/// Commits a preflighted `settings.conf` update inside the same `dir_fd`: whether it replaced a file with invalid content. Such a file is moved
+/// aside only when the new content is on the disk, so a full disk leaves it where it was. Writing takes a while, and the user may have repaired the
+/// file by then: it is read again right before, and `None` (nothing done) is returned when it is not invalid any more.
+pub(crate) fn commit_settings(dir: &OwnedFd, uid: u32, prep: &PreparedSettings) -> Result<Option<bool>, WriteError> {
+    if prep.unchanged {
+        return Ok(Some(false));
     }
-    let state = read_current_inspect(dir, uid)?;
-    let (current, move_invalid) = match state {
-        CurrentSettings::Missing => (String::new(), false),
-        CurrentSettings::Valid(text) => (text, false),
-        CurrentSettings::InvalidContent => (String::new(), true),
-    };
-    let next = apply(&current, changes);
-    if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
-        return Err(WriteError::TooLarge);
+    if !prep.move_invalid {
+        return replace_file(dir, FILE_NAME, TMP_PREFIX, prep.next.as_bytes()).map(|()| Some(false));
     }
-    let prep = PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next };
-    commit_settings(dir, &prep)
+    let tmp = write_temporary(dir, TMP_PREFIX, prep.next.as_bytes())?;
+    #[cfg(test)]
+    BEFORE_SWAP.with(|f| f.take().map(|f| f()));
+    match read_current_inspect(dir, uid) {
+        Ok(CurrentSettings::InvalidContent) => place(dir, &tmp, || swap_invalid(dir, |name| rename_in(dir, &tmp, name))).map(|()| Some(true)),
+        other => {
+            unlink_temporary(dir, &tmp);
+            other.map(|_| None)
+        }
+    }
+}
+
+/// Moves the invalid `settings.conf` to `settings.conf.invalid` and calls `place_new` with the free name; moves it back when
+/// that fails.
+fn swap_invalid(dir: &OwnedFd, place_new: impl FnOnce(&CStr) -> io::Result<()>) -> io::Result<()> {
+    let (name, invalid) = (cstr(FILE_NAME), cstr(INVALID_NAME));
+    rename_in(dir, &name, &invalid)?;
+    place_new(&name).inspect_err(|_| {
+        // Nothing more can be done when this fails too; the content is still there under the other name.
+        let _ = rename_in(dir, &invalid, &name);
+    })
 }
 
 /// Applies `changes` to `settings.conf` inside `dir_fd` ONLY if `settings.conf` already exists (missing file stays missing).
-pub(crate) fn write_in_dir_if_exists(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
+pub(crate) fn write_in_dir_if_exists(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    update(dir, uid, changes, false, "")
+}
+
+/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`; the result is that of [`write_reporting`]. `in_use`: what a file with
+/// invalid content is replaced by, before `changes`. Without `create` a missing file stays missing.
+fn update(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)], create: bool, in_use: &str) -> Result<bool, WriteError> {
     if changes.iter().any(|&(n, v)| !valid(n, v)) {
         return Err(WriteError::Invalid);
     }
-    let state = read_current_inspect(dir, uid)?;
-    let (current, move_invalid) = match state {
-        CurrentSettings::Missing => return Ok(()),
-        CurrentSettings::Valid(text) => (text, false),
-        CurrentSettings::InvalidContent => (String::new(), true),
-    };
-    let next = apply(&current, changes);
-    if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
-        return Err(WriteError::TooLarge);
+    start_over(|| {
+        let (current, move_invalid) = match read_current_inspect(dir, uid)? {
+            CurrentSettings::Missing if !create => return Ok(Some(false)),
+            CurrentSettings::Missing => (String::new(), false),
+            CurrentSettings::Valid(text) => (text, false),
+            CurrentSettings::InvalidContent => (in_use.to_owned(), true),
+        };
+        let next = apply(&current, changes);
+        if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
+            return Err(WriteError::TooLarge);
+        }
+        commit_settings(dir, uid, &PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next })
+    })
+}
+
+/// Runs `attempt` (read, change, [`commit_settings`]) again while it finds the file changed under it.
+pub(crate) fn start_over(mut attempt: impl FnMut() -> Result<Option<bool>, WriteError>) -> Result<bool, WriteError> {
+    for _ in 0..5 {
+        if let Some(replaced) = attempt()? {
+            return Ok(replaced);
+        }
     }
-    let prep = PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next };
-    commit_settings(dir, &prep)
+    Err(WriteError::Io)
 }
 
 fn random64() -> io::Result<u64> {
@@ -361,27 +411,44 @@ fn random64() -> io::Result<u64> {
     Ok(u64::from_ne_bytes(b))
 }
 
+fn rename_in(dir: &OwnedFd, from: &CStr, to: &CStr) -> io::Result<()> {
+    // SAFETY: open directory descriptor, NUL-terminated names.
+    if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Temporary file (`<tmp_prefix>.<pid>.<rand64>.tmp`), `fsync`, `renameat` over `target`, `fsync` of the folder (§2.3 item 3).
 pub(crate) fn replace_file(dir: &OwnedFd, target: &str, tmp_prefix: &str, bytes: &[u8]) -> Result<(), WriteError> {
+    let tmp = write_temporary(dir, tmp_prefix, bytes)?;
+    place(dir, &tmp, || rename_in(dir, &tmp, &cstr(target)))
+}
+
+/// Creates the temporary file with `bytes` in it, synced; returns its name. On failure it is unlinked.
+fn write_temporary(dir: &OwnedFd, tmp_prefix: &str, bytes: &[u8]) -> Result<CString, WriteError> {
     let tmp = cstr(&format!("{tmp_prefix}.{}.{}.tmp", std::process::id(), random64().map_err(|_| WriteError::Io)?));
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: open directory descriptor, NUL-terminated name; the mode is the variadic third argument.
     let fd = owned(unsafe { libc::openat(dir.as_raw_fd(), tmp.as_ptr(), flags, 0o600 as libc::c_uint) }).map_err(|_| WriteError::Io)?;
-    let name = cstr(target);
-    let done = (|| -> io::Result<()> {
-        let mut f = std::fs::File::from(fd);
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        // SAFETY: open directory descriptor, NUL-terminated names.
-        if unsafe { libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), name.as_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    })();
-    if done.is_err() {
-        // SAFETY: open directory descriptor; only the name this call created with O_EXCL.
-        unsafe { libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0) };
+    let mut f = std::fs::File::from(fd);
+    if f.write_all(bytes).and_then(|()| f.sync_all()).is_err() {
+        unlink_temporary(dir, &tmp);
+        return Err(WriteError::Io);
+    }
+    Ok(tmp)
+}
+
+/// `tmp` is a name [`write_temporary`] created with `O_EXCL`.
+fn unlink_temporary(dir: &OwnedFd, tmp: &CStr) {
+    // SAFETY: open directory descriptor, NUL-terminated name.
+    unsafe { libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0) };
+}
+
+/// Runs the renames that put `tmp` in place, then `fsync`s the folder; unlinks `tmp` when they fail.
+fn place(dir: &OwnedFd, tmp: &CStr, renames: impl FnOnce() -> io::Result<()>) -> Result<(), WriteError> {
+    if renames().is_err() {
+        unlink_temporary(dir, tmp);
         return Err(WriteError::Io);
     }
     // SAFETY: open directory descriptor.
@@ -685,4 +752,324 @@ mod tests {
         // The test process itself is neither (CI and the Mac run tests as a normal user).
         assert_eq!(running_as_root(), euid() == 0);
     }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+    use crate::test_support::{euid, hex, mkfifo, random_changes, random_text, scratch, Rng};
+    use crate::{parse, read_hardened};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn put(xdg: &Path, changes: &[(&str, u32)]) -> Result<(), WriteError> {
+        write_with(Some(xdg.as_os_str()), None, euid(), changes)
+    }
+
+    /// A fresh `XDG_CONFIG_HOME` holding `bopomola/settings.conf` with `bytes`; returns both paths.
+    fn with_conf(tag: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let x = scratch(tag);
+        std::fs::create_dir(x.join(DIR_NAME)).unwrap();
+        let f = x.join(DIR_NAME).join(FILE_NAME);
+        std::fs::write(&f, bytes).unwrap();
+        (x, f)
+    }
+
+    fn no_temporary_file(dir: &Path) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            assert!(!e.unwrap().file_name().to_string_lossy().ends_with(".tmp"), "a temporary file was left");
+        }
+    }
+
+    #[test]
+    fn what_sits_at_the_invalid_name_is_replaced_or_the_file_stays() {
+        let bad = b"KeyScheme=0\n\0";
+        // A folder with something in it cannot be replaced: nothing changes.
+        let (x, f) = with_conf("inv-dir", bad);
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        std::fs::create_dir(&inv).unwrap();
+        std::fs::write(inv.join("mine"), b"keep").unwrap();
+        assert_eq!(put(&x, &[("KeyScheme", 1)]), Err(WriteError::Io));
+        assert_eq!(std::fs::read(&f).unwrap(), bad);
+        assert_eq!(std::fs::read(inv.join("mine")).unwrap(), b"keep");
+        no_temporary_file(&x.join(DIR_NAME));
+        std::fs::remove_dir_all(&inv).unwrap();
+        // A symlink and a FIFO are replaced themselves, never followed.
+        let target = x.join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &inv).unwrap();
+        put(&x, &[("KeyScheme", 1)]).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&inv).unwrap(), bad);
+        std::fs::remove_file(&inv).unwrap();
+        mkfifo(&inv);
+        std::fs::write(&f, bad).unwrap();
+        put(&x, &[("KeyScheme", 1)]).unwrap();
+        assert_eq!(std::fs::read(&inv).unwrap(), bad);
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_file_repaired_while_its_replacement_is_written_is_kept() {
+        let (x, f) = with_conf("repaired", b"KeyScheme=0\n\0");
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        let told = |c: &[(&str, u32)]| write_reporting_with(Some(x.as_os_str()), None, euid(), c);
+        let repaired = f.clone();
+        BEFORE_SWAP.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(repaired, b"KeyScheme=1\nRerank=0\n").unwrap())));
+        assert_eq!(told(&[("Prediction", 0)]), Ok(false));
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=0\nPrediction=0\n");
+        assert!(!inv.exists());
+        no_temporary_file(&x.join(DIR_NAME));
+
+        // Left as it is, it is replaced, and that is told.
+        std::fs::write(&f, b"KeyScheme=0\n\0").unwrap();
+        assert_eq!(told(&[("Prediction", 0)]), Ok(true));
+        assert_eq!((std::fs::read(&f).unwrap(), std::fs::read(&inv).unwrap()), (b"Prediction=0\n".to_vec(), b"KeyScheme=0\n\0".to_vec()));
+        assert_eq!(told(&[("Prediction", 1)]), Ok(false));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn the_settings_in_use_replace_invalid_content_only() {
+        let (x, f) = with_conf("in-use", b"KeyScheme=2\n\0");
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        let keep = |c: &[(&str, u32)]| write_keeping_with(Some(x.as_os_str()), None, euid(), c, "# mine\nKeyScheme=0\nLayout=2\n");
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"# mine\nKeyScheme=0\nLayout=2\nRerank=0\n");
+        assert_eq!(std::fs::read(&inv).unwrap(), b"KeyScheme=2\n\0");
+
+        // The user repaired it meanwhile, it is valid, or there is none: only the change.
+        std::fs::write(&f, b"\xFF").unwrap();
+        let repaired = f.clone();
+        BEFORE_SWAP.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(repaired, b"KeyScheme=1\n").unwrap())));
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=0\n");
+        keep(&[("Rerank", 1)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=1\n");
+        std::fs::remove_file(&f).unwrap();
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"Rerank=0\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_file_comes_back_when_its_replacement_cannot_be_placed() {
+        let bad = b"KeyScheme=0\n\0";
+        let (x, f) = with_conf("inv-back", bad);
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        let dir = config_dir(Some(x.as_os_str()), None, euid()).unwrap();
+        let tmp = write_temporary(&dir, TMP_PREFIX, b"KeyScheme=1\n").unwrap();
+        let got = place(&dir, &tmp, || {
+            swap_invalid(&dir, |_| {
+                assert!(!f.exists() && inv.exists(), "moved aside by now");
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            })
+        });
+        assert_eq!(got, Err(WriteError::Io));
+        assert_eq!(std::fs::read(&f).unwrap(), bad);
+        assert!(!inv.exists());
+        no_temporary_file(&x.join(DIR_NAME));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_socket_in_place_of_the_file_is_refused() {
+        let (x, f) = with_conf("sock", b"");
+        std::fs::remove_file(&f).unwrap();
+        let _l = std::os::unix::net::UnixListener::bind(&f).unwrap();
+        let got = put(&x, &[("KeyScheme", 1)]);
+        if cfg!(target_os = "linux") {
+            assert_eq!(got, Err(WriteError::NotOurs));
+        } else {
+            // Opening a socket fails with another error number here.
+            assert!(got.is_err());
+        }
+        use std::os::unix::fs::FileTypeExt;
+        assert!(std::fs::symlink_metadata(&f).unwrap().file_type().is_socket());
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn odd_home_and_dot_config() {
+        let ro = |h: &Path| open_config_dir_ro_with(None, Some(h.as_os_str()), euid());
+        let wr = |h: &Path| write_with(None, Some(h.as_os_str()), euid(), &[("Rerank", 0)]);
+        // `.config` is the user's own symlink: followed.
+        let h = scratch("home-link");
+        std::fs::create_dir(h.join("dotfiles")).unwrap();
+        std::os::unix::fs::symlink(h.join("dotfiles"), h.join(".config")).unwrap();
+        wr(&h).unwrap();
+        assert_eq!(std::fs::read(h.join("dotfiles/bopomola/settings.conf")).unwrap(), b"Rerank=0\n");
+        assert!(ro(&h).unwrap().is_some());
+        // HOME itself through a symlink.
+        let via = h.join("via");
+        std::os::unix::fs::symlink(&h, &via).unwrap();
+        wr(&via).unwrap();
+        std::fs::remove_dir_all(&h).unwrap();
+        // `.config` is a regular file.
+        let h = scratch("home-file");
+        std::fs::write(h.join(".config"), b"mine").unwrap();
+        assert!(wr(&h).is_err() && ro(&h).is_err());
+        assert_eq!(std::fs::read(h.join(".config")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&h).unwrap();
+        // `.config` is a dangling symlink: nothing to read, and its target is not created.
+        let h = scratch("home-dangling");
+        std::os::unix::fs::symlink(h.join("gone"), h.join(".config")).unwrap();
+        assert!(wr(&h).is_err() && matches!(ro(&h), Ok(None)));
+        assert!(!h.join("gone").exists());
+        std::fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn odd_config_home_paths() {
+        let x = scratch("xdg");
+        std::fs::create_dir(x.join("sub")).unwrap();
+        let conf = x.join("bopomola/settings.conf");
+        for (i, p) in [x.join("sub/..").into_os_string(), format!("{}///", x.display()).into()].into_iter().enumerate() {
+            write_with(Some(&p), None, euid(), &[("KeyScheme", i as u32)]).unwrap();
+            assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("KeyScheme={i}\n"));
+        }
+        // Empty is unset: HOME is used.
+        let h = scratch("xdg-home");
+        write_with(Some(OsStr::new("")), Some(h.as_os_str()), euid(), &[("KeyScheme", 1)]).unwrap();
+        assert!(h.join(".config/bopomola/settings.conf").exists());
+        std::fs::remove_dir_all(&h).unwrap();
+        // A NUL in the path, and a regular file in its place: an error, and HOME is not used instead.
+        let h = scratch("xdg-nohome");
+        let nul = [x.as_os_str().as_bytes(), b"\0x"].concat();
+        std::fs::write(x.join("plain"), b"mine").unwrap();
+        for p in [OsStr::from_bytes(&nul), x.join("plain").as_os_str()] {
+            assert!(write_with(Some(p), Some(h.as_os_str()), euid(), &[("KeyScheme", 1)]).is_err());
+        }
+        assert!(std::fs::read_dir(&h).unwrap().next().is_none());
+        assert_eq!(std::fs::read(x.join("plain")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&h).unwrap();
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn folder_modes() {
+        let (x, f) = with_conf("dirmode", b"KeyScheme=0\n");
+        let b = x.join(DIR_NAME);
+        let set = |m: u32| std::fs::set_permissions(&b, std::fs::Permissions::from_mode(m)).unwrap();
+        for (m, v) in [(0o1755, 1), (0o2755, 2)] {
+            set(m);
+            assert_eq!(put(&x, &[("KeyScheme", v)]), Ok(()), "{m:o}");
+        }
+        set(0o722);
+        assert_eq!(put(&x, &[("KeyScheme", 0)]), Err(WriteError::UnsafeFolder));
+        set(0o500);
+        if euid() != 0 {
+            assert_eq!(put(&x, &[("KeyScheme", 0)]), Err(WriteError::Io));
+        }
+        set(0o700);
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=2\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn the_size_limits_are_exact() {
+        // The result is exactly 64 KiB, then one byte more.
+        let added = "KeyScheme=1\n";
+        for (over, want) in [(0, Ok(())), (1, Err(WriteError::TooLarge))] {
+            let mut body = "#".repeat(99);
+            body.push('\n');
+            let mut body = body.repeat(FILE_MAX as usize / 100);
+            while body.len() + added.len() > FILE_MAX as usize + over {
+                body.remove(0);
+            }
+            while body.len() + added.len() < FILE_MAX as usize + over {
+                body.insert(0, '#');
+            }
+            let (x, f) = with_conf("size", body.as_bytes());
+            assert_eq!(put(&x, &[("KeyScheme", 1)]), want, "{over}");
+            let len = std::fs::metadata(&f).unwrap().len();
+            assert_eq!(len, if want.is_ok() { FILE_MAX } else { body.len() as u64 });
+            std::fs::remove_dir_all(&x).unwrap();
+        }
+        // A line that is not changed: 256 bytes pass, 257 do not.
+        for (n, want) in [(LINE_MAX, Ok(())), (LINE_MAX + 1, Err(WriteError::TooLarge))] {
+            let text = format!("{}\n", "#".repeat(n));
+            let (x, f) = with_conf("line", text.as_bytes());
+            assert_eq!(put(&x, &[("KeyScheme", 1)]), want, "{n}");
+            assert!(std::fs::read_to_string(&f).unwrap().starts_with(&text));
+            std::fs::remove_dir_all(&x).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_writers_never_leave_a_broken_file() {
+        const WRITES: u32 = 100;
+        let (x, f) = with_conf("two", b"KeyScheme=0\nRerankLevel=0\n");
+        let written = std::thread::scope(|s| {
+            let writer = |name: &'static str| {
+                let x = &x;
+                // Another writer's rename between the open and the checks is waited for; an attempt that still fails changes nothing.
+                move || (0..WRITES).filter(|i| put(x, &[(name, i % 3)]).is_ok()).count()
+            };
+            let hs = [s.spawn(writer("KeyScheme")), s.spawn(writer("RerankLevel"))];
+            while hs.iter().any(|h| !h.is_finished()) {
+                if let Ok((text, _)) = read_hardened(&f) {
+                    assert_eq!(text.lines().count(), 2, "{text:?}");
+                    assert!(crate::lines(&text).all(|l| crate::entry(l).is_some_and(|(n, v)| valid(n, v))), "{text:?}");
+                }
+            }
+            hs.map(|h| h.join().unwrap())
+        });
+        assert!(written.iter().all(|&n| n > WRITES as usize / 2), "{written:?}");
+        no_temporary_file(&x.join(DIR_NAME));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn no_change_and_a_mixed_change() {
+        let x = scratch("nochange");
+        assert_eq!(put(&x, &[]), Ok(()));
+        assert!(!x.join("bopomola/settings.conf").exists());
+        // Nothing to change in a file the reader refuses: it still makes way for a new, empty one.
+        let f = x.join("bopomola/settings.conf");
+        std::fs::write(&f, b"\xFF").unwrap();
+        assert_eq!(put(&x, &[]), Ok(()));
+        assert_eq!(std::fs::read(&f).unwrap(), b"");
+        assert_eq!(std::fs::read(x.join("bopomola/settings.conf.invalid")).unwrap(), b"\xFF");
+        // One valid and one invalid change: neither is written.
+        std::fs::write(&f, b"KeyScheme=0\n").unwrap();
+        assert_eq!(put(&x, &[("KeyScheme", 1), ("Rerank", 2)]), Err(WriteError::Invalid));
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=0\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn random_files_are_written_whole_or_not_at_all() {
+        const SEED: u64 = 0x3817E;
+        let mut rng = Rng(SEED);
+        let (x, f) = with_conf("random", b"");
+        let (mut ok, mut refused) = (0, 0);
+        for round in 0..ROUNDS {
+            let text = random_text(&mut rng);
+            let changes = random_changes(&mut rng);
+            std::fs::write(&f, &text).unwrap();
+            let read = read_hardened(&f).unwrap().0;
+            let at = || format!("seed {SEED:#x} round {round} changes {changes:?} text {}", hex(text.as_bytes()));
+            match put(&x, &changes) {
+                Ok(()) => {
+                    ok += 1;
+                    let now = read_hardened(&f).unwrap().0;
+                    assert_eq!(now, apply(&read, &changes), "{}", at());
+                    let _ = parse(&now);
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert_eq!(e, WriteError::TooLarge, "{}", at());
+                    assert_eq!(std::fs::read(&f).unwrap(), text.as_bytes(), "{}", at());
+                }
+            }
+            no_temporary_file(&x.join(DIR_NAME));
+        }
+        assert!(ok > ROUNDS / 4 && refused > ROUNDS / 20, "{ok} {refused}");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    /// Every written round syncs the file and its folder, which takes milliseconds on a real disk.
+    const ROUNDS: usize = 200;
 }

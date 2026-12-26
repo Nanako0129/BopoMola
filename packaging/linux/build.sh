@@ -569,7 +569,7 @@ package_bopomola-engine() {
   umask 022
   pkgdesc='BopoMola Zhuyin input method engine for IBus'
   license=('Apache-2.0 AND MIT AND Unicode-3.0')
-  depends=("bopomola-data-abi-${_data_abi}" 'glibc' 'gcc-libs')
+  depends=("bopomola-data-abi-${_data_abi}" 'glibc' 'gcc-libs' 'hicolor-icon-theme')
   optdepends=(
     'ibus: IBus input method integration'
     'bopomola-settings: graphical settings application'
@@ -577,6 +577,10 @@ package_bopomola-engine() {
   cd "$srcdir/bopomola"
   install -Dm0755 target/release/bopomola-engine "$pkgdir/usr/lib/bopomola/bopomola-engine"
   install -Dm0644 bopomola.xml "$pkgdir/usr/share/ibus/component/bopomola.xml"
+  local n
+  for n in 16 22 24 32 48 64 128 256; do
+    install -Dm0644 "packaging/linux/icons/hicolor/${n}x${n}/apps/bopomola.png" "$pkgdir/usr/share/icons/hicolor/${n}x${n}/apps/bopomola.png"
+  done
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/bopomola-engine/LICENSE"
   install -Dm0644 vendored-crates-engine.txt "$pkgdir/usr/share/licenses/bopomola-engine/vendored-crates.txt"
   find "$pkgdir" -type d -exec chmod 0755 {} +
@@ -637,7 +641,7 @@ PKGBUILD_EOF
       case "$fmt" in
         deb) dpkg-deb -f "$f" Package ;;
         rpm) rpm -qp --qf '%{NAME}\n' "$f" ;;
-        pkg) bsdtar -xOf "$f" .PKGINFO | awk -F' = ' '$1 == "pkgname" {print $2; exit}' ;;
+        pkg) bsdtar -xOf "$f" .PKGINFO | awk -F' = ' '$1 == "pkgname" && !n++ {print $2}' ;;
       esac
     done | LC_ALL=C sort
   )"
@@ -985,8 +989,8 @@ check() {
       name="$(rpm -qp --qf '%{NAME}' "$pkg")"
       want_owner="root/root" ;;
     pkg)
-      name="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "pkgname" {print $2; exit}')"
-      pkgarch="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "arch" {print $2; exit}')"
+      name="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "pkgname" && !n++ {print $2}')"
+      pkgarch="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "arch" && !n++ {print $2}')"
       if [ "$name" = bopomola-data ]; then
         [ "$pkgarch" = any ] || fail "$name: .PKGINFO arch is '$pkgarch', expected 'any'"
       else
@@ -1021,7 +1025,8 @@ check() {
   mkdir "$tmp/x"
   case "$fmt" in
     deb) dpkg-deb -x "$pkg" "$tmp/x" ;;
-    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | cpio -idm --quiet) ;;
+    # cpio stops at the end of the archive; rpm2cpio may still have padding to write and then dies of SIGPIPE (141 under pipefail).
+    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | { cpio -idm --quiet && cat > /dev/null; }) ;;
     pkg) bsdtar -xf "$pkg" -C "$tmp/x" ;;
   esac
   local e

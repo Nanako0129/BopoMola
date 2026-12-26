@@ -4,6 +4,7 @@
 //! `(sa{sv}suvsvbbuvv)` (key, type, label, icon, tooltip, sensitive, visible, state, sub-properties, symbol) and `IBusPropList` is `(sa{sv}av)`.
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
+use shanjie_win_proto::Out;
 use std::collections::HashMap;
 use zbus::zvariant::{Structure, StructureBuilder, Value};
 
@@ -28,6 +29,8 @@ pub const PROP_STATE_UNCHECKED: u32 = 0;
 pub const PROP_STATE_CHECKED: u32 = 1;
 /// The label of the first cell of the passive prediction row: the Tab key glyph (docs/spec/prediction.md §8).
 pub const PASSIVE_FIRST_LABEL: &str = "\u{21e5}";
+/// The label of a cell that no key picks. Not an empty text: GNOME Shell draws a label of its own for one (1-9, 0, a-f).
+pub const NO_LABEL: &str = " ";
 /// `IBusOrientation`.
 pub const ORIENTATION_HORIZONTAL: i32 = 0;
 pub const ORIENTATION_VERTICAL: i32 = 1;
@@ -156,16 +159,18 @@ pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value
 }
 
 /// An `IBusLookupTable` variant holding exactly one page of `candidates`. With a `cursor` it is a candidate window (or the entered
-/// prediction row): labels 1..n, the cursor shown on that item. Without one it is the passive prediction row
-/// (docs/spec/prediction.md §8): the first label is the Tab glyph, the others are empty (the digit keys are still zhuyin keys then),
-/// and the cursor is not visible.
-pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) -> Value<'static> {
+/// prediction row): the cursor is shown on that item, and the row it is in has the keys that pick there as its labels, nine cells to a row
+/// (a column of an expanded vertical window; docs/spec/keys-and-composition.md §4.1, §4.3): 1-9 or the letters, as `Out.candidate_keys`
+/// says (§4.1.6). Without one it is the passive prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others
+/// are blank (the digits and the letters are still zhuyin keys then), and the cursor is not visible.
+pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool, keys: u8) -> Value<'static> {
     let cands: Vec<Value<'static>> = candidates.iter().map(|c| text(c, false)).collect();
+    let row = if keys == 1 { "ASDFGHJKL" } else { "123456789" };
     let labels: Vec<Value<'static>> = (0..candidates.len())
         .map(|i| match (cursor, i) {
-            (Some(_), _) => text(&((i + 1) % 10).to_string(), false),
+            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| row.get(k..=k)).unwrap_or(NO_LABEL), false),
             (None, 0) => text(PASSIVE_FIRST_LABEL, false),
-            (None, _) => text("", false),
+            (None, _) => text(NO_LABEL, false),
         })
         .collect();
     let t = StructureBuilder::new()
@@ -181,6 +186,13 @@ pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) 
         .build()
         .expect("IBusLookupTable has fields");
     variant(t)
+}
+
+/// The table of an answer that has candidates.
+pub fn table_of(o: &Out) -> Value<'static> {
+    let cands: Vec<String> = o.candidates.iter().map(|c| utf16(c)).collect();
+    // A candidate window or the entered prediction row has a cursor; the passive prediction row (`candidate_selected < 0`) has none.
+    lookup_table(&cands, u32::try_from(o.candidate_selected).ok(), o.candidate_vertical != 0, o.candidate_keys)
 }
 
 /// The `InputMode` property: symbol and label are the current mode (docs/spec/linux.md §2.4). Without a symbol GNOME's top bar has
@@ -265,7 +277,11 @@ pub enum PropertyActivate {
 pub fn property_activate(name: &str, state: u32, scheme2: bool) -> Option<PropertyActivate> {
     match name {
         PROP_INPUT_MODE => Some(PropertyActivate::InputMode),
-        PROP_FULL_WIDTH if scheme2 => Some(PropertyActivate::FullWidth(state == PROP_STATE_CHECKED)),
+        PROP_FULL_WIDTH if scheme2 => match state {
+            PROP_STATE_CHECKED => Some(PropertyActivate::FullWidth(true)),
+            PROP_STATE_UNCHECKED => Some(PropertyActivate::FullWidth(false)),
+            _ => None,
+        },
         PROP_SIMPLIFIED_OUTPUT => match state {
             PROP_STATE_CHECKED => Some(PropertyActivate::SimplifiedOutput(true)),
             PROP_STATE_UNCHECKED => Some(PropertyActivate::SimplifiedOutput(false)),
@@ -510,9 +526,24 @@ pub fn reselect_rounds(
     );
 }
 
+/// Whether a click on the lookup table may go to the core. Not while a passive row is only kept on screen until its replacement comes
+/// (`hold_until`, docs/spec/prediction.md §12.6): the core would pick from the new row, a word the user does not see at that place. Also
+/// not between the end of the hold and the tick that hides the row, so the time itself is not looked at.
+pub fn takes_clicks(hold_until: Option<std::time::Instant>) -> bool {
+    hold_until.is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_row_takes_no_clicks_even_after_its_time_ran_out() {
+        use std::time::{Duration, Instant};
+        assert!(takes_clicks(None));
+        assert!(!takes_clicks(Some(Instant::now() + Duration::from_secs(1))));
+        assert!(!takes_clicks(Some(Instant::now())), "still on screen until the next tick hides it");
+    }
 
     fn inner_sig(v: &Value<'_>) -> String {
         match v {
@@ -537,7 +568,7 @@ mod tests {
 
     #[test]
     fn lookup_table_has_the_ibus_layout() {
-        let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false);
+        let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false, 0);
         assert_eq!(inner_sig(&t), "(sa{sv}uubbiavav)");
     }
 
@@ -558,20 +589,96 @@ mod tests {
     #[test]
     fn a_window_has_labels_one_to_nine_and_a_visible_cursor() {
         let c: Vec<String> = (0..9).map(|i| format!("字{i}")).collect();
-        let f = fields(&lookup_table(&c, Some(2), true)).to_vec();
+        let f = fields(&lookup_table(&c, Some(2), true, 0)).to_vec();
         assert_eq!(texts(&f[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
         assert_eq!((f[3].downcast_ref::<u32>().ok(), f[4].downcast_ref::<bool>().ok()), (Some(2), Some(true)));
         assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_VERTICAL));
     }
 
+    /// docs/spec/keys-and-composition.md §4.1, §4.3: in an expanded list (rows of nine, or columns of nine in a vertical window) the keys pick in the row
+    /// the selection is in, so that row has the labels and the other cells have none.
     #[test]
-    fn the_passive_row_has_the_tab_glyph_then_empty_labels_and_no_cursor() {
+    fn an_expanded_list_labels_the_row_the_keys_pick_in() {
+        // The cells, the selected one, the first one of its row.
+        for (n, selected, first) in [
+            (27, 0, 0), (27, 8, 0), (27, 9, 9), (27, 17, 9), (27, 26, 18),
+            (45, 0, 0), (45, 8, 0), (45, 9, 9), (45, 17, 9), (45, 26, 18), (45, 44, 36),
+            (40, 38, 36), (20, 19, 18),
+        ] {
+            let c: Vec<String> = (0..n).map(|i| format!("字{i}")).collect();
+            for (vertical, keys, row) in [(false, 0, "123456789"), (true, 0, "123456789"), (false, 1, "ASDFGHJKL"), (true, 1, "ASDFGHJKL")] {
+                let f = fields(&lookup_table(&c, Some(selected), vertical, keys)).to_vec();
+                let mut want = vec![NO_LABEL.to_string(); n];
+                for (cell, key) in want[first..].iter_mut().zip(row.chars()) {
+                    *cell = key.to_string();
+                }
+                assert_eq!(texts(&f[8]), want, "{n} cells, {selected} selected");
+            }
+        }
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: with `candidate_keys` 1 the labels are the letters; nothing else in the table differs.
+    #[test]
+    fn a_window_picked_by_letters_has_the_letters_as_labels() {
+        let c: Vec<String> = (0..11).map(|i| format!("字{i}")).collect();
+        let [digits, letters] = [0, 1].map(|keys| fields(&lookup_table(&c, Some(2), true, keys)).to_vec());
+        assert_eq!(texts(&digits[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9", NO_LABEL, NO_LABEL]);
+        assert_eq!(texts(&letters[8]), ["A", "S", "D", "F", "G", "H", "J", "K", "L", NO_LABEL, NO_LABEL]);
+        assert_eq!(digits[..8], letters[..8]);
+    }
+
+    /// An answer's candidates, cursor, direction and labels are the ones in its table.
+    #[test]
+    fn the_table_of_an_answer_has_the_labels_it_names() {
+        let table = |candidate_selected, candidate_vertical, candidate_keys| {
+            let o = Out {
+                config_gen: 1,
+                ran: true,
+                core_error: false,
+                took_over: false,
+                handled: true,
+                pending: false,
+                pred_pending: false,
+                full_width: false,
+                commit: vec![],
+                preedit: vec![],
+                cursor_utf16: 0,
+                candidate_selected,
+                candidate_first: 0,
+                candidate_total: 3,
+                candidate_vertical,
+                candidate_columns: 0,
+                english_run_utf16_start: 0,
+                english_run_utf16_len: 0,
+                active_span_utf16_start: 0,
+                active_span_utf16_len: 0,
+                unfinished_span_utf16_start: 0,
+                unfinished_span_utf16_len: 0,
+                candidate_keys,
+                candidates: ["後", "候", "厚"].iter().map(|s| s.encode_utf16().collect()).collect(),
+            };
+            let f = fields(&table_of(&o)).to_vec();
+            let cursor = f[4].downcast_ref::<bool>().unwrap().then(|| f[3].downcast_ref::<u32>().unwrap());
+            (texts(&f[7]).concat(), cursor, f[6].downcast_ref::<i32>().unwrap(), texts(&f[8]).concat())
+        };
+        for (keys, labels) in [(0, "123"), (1, "ASD")] {
+            for (vertical, orientation) in [(0, ORIENTATION_HORIZONTAL), (1, ORIENTATION_VERTICAL), (2, ORIENTATION_VERTICAL)] {
+                assert_eq!(table(2, vertical, keys), ("後候厚".into(), Some(2), orientation, labels.into()), "keys {keys} vertical {vertical}");
+                assert_eq!(table(-1, vertical, keys), ("後候厚".into(), None, orientation, "\u{21e5}  ".into()), "keys {keys} vertical {vertical}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_passive_row_has_the_tab_glyph_then_blank_labels_and_no_cursor() {
         let c: Vec<String> = ["後", "候", "厚"].iter().map(|s| s.to_string()).collect();
-        let f = fields(&lookup_table(&c, None, false)).to_vec();
-        assert_eq!(texts(&f[8]), ["\u{21e5}", "", ""]);
-        assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
-        assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
-        assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));
+        for keys in [0, 1] {
+            let f = fields(&lookup_table(&c, None, false, keys)).to_vec();
+            assert_eq!(texts(&f[8]), ["\u{21e5}", " ", " "]);
+            assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
+            assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
+            assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));
+        }
     }
 
     #[test]
@@ -700,6 +807,9 @@ mod tests {
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, true), Some(PropertyActivate::FullWidth(true)));
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_UNCHECKED, true), Some(PropertyActivate::FullWidth(false)));
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, false), None);
+        for bad in [2, 3, u32::MAX] {
+            assert_eq!(property_activate(PROP_FULL_WIDTH, bad, true), None, "{bad}");
+        }
         // SimplifiedOutput is active regardless of scheme2 and rejects PROP_STATE_INCONSISTENT (2) / invalid u32 (SEC-07).
         for s2 in [false, true] {
             assert_eq!(property_activate(PROP_SIMPLIFIED_OUTPUT, PROP_STATE_CHECKED, s2), Some(PropertyActivate::SimplifiedOutput(true)));
@@ -1166,5 +1276,123 @@ mod tests {
         assert_eq!(lines.len(), RESELECT_AT_MS.len());
         assert_eq!(lines[7], "bopomola-engine: reselect round 8 global=ours call=none created=true");
         assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn odd_engine_descriptions_have_no_name() {
+        let desc = |ty: &str, third: Option<Value<'static>>| {
+            let b = StructureBuilder::new().add_field(ty.to_string()).add_field(no_attachments());
+            let b = match third {
+                Some(Value::Str(s)) => b.add_field(s.as_str().to_string()),
+                Some(Value::U32(n)) => b.add_field(n),
+                _ => b,
+            };
+            Value::from(b.build().unwrap())
+        };
+        let good = || desc("IBusEngineDesc", Some(Value::from("bopomola")));
+        let mut deep = good();
+        for _ in 0..60 {
+            deep = Value::new(deep);
+        }
+        assert_eq!(global_engine(Ok(&deep)), GlobalEngine::Named("bopomola".into()));
+        for bad in [
+            desc("IBusEngineDesc", None),
+            desc("IBusEngineDesc", Some(Value::from(7u32))),
+            desc("IBusText", Some(Value::from("bopomola"))),
+            Value::from(vec![1u32, 2]),
+            Value::from(7i32),
+        ] {
+            assert_eq!(engine_desc_name(&bad), None);
+            assert_eq!(global_engine(Ok(&bad)), GlobalEngine::Unknown);
+        }
+    }
+
+    #[test]
+    fn random_version_strings_never_panic() {
+        for bad in ["4294967296.1.1", ".1.2", "１.５.２９"] {
+            assert_eq!(parse_version(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_version("IBus 1.5.29.1"), Some((1, 5, 29)));
+        assert_eq!(parse_version(&"1".repeat(100_000)), None);
+        const SEED: u64 = 0x7E25;
+        const CHARS: [char; 10] = ['1', '5', '2', '9', '.', '.', ' ', '-', '字', '\n'];
+        let mut rng = Rng(SEED);
+        let mut parsed = 0;
+        for _ in 0..20_000 {
+            let s: String = (0..rng.below(16)).map(|_| CHARS[rng.below(CHARS.len())]).collect();
+            parsed += usize::from(parse_version(&s).is_some());
+        }
+        assert!(parsed > 200, "{parsed}");
+    }
+
+    #[test]
+    fn random_text_gives_adjoining_spans_and_a_cursor_inside() {
+        const SEED: u64 = 0x59A5;
+        let mut rng = Rng(SEED);
+        let (mut split, mut surrogates) = (0, 0);
+        for round in 0..50_000 {
+            let units: Vec<u16> = (0..rng.below(12))
+                .map(|_| match rng.below(4) {
+                    0 => 0xD800 + (rng.next() % 0x800) as u16,
+                    1 => rng.next() as u16,
+                    _ => 0x4E00 + (rng.next() % 0x100) as u16,
+                })
+                .collect();
+            surrogates += usize::from(units.iter().any(|u| (0xD800..0xE000).contains(u)));
+            let mut at = || [rng.below(14) as u32, rng.below(14) as u32, u32::MAX][rng.below(3)];
+            let active = (at(), at());
+            let info = || format!("seed {SEED:#x} round {round} {units:04x?} {active:?}");
+            let n = utf16(&units).chars().count() as u32;
+            let spans = hint_spans(&units, active);
+            let mut end = 0;
+            for &(_, a, b) in &spans {
+                assert!(a == end && b > a, "{} {spans:?}", info());
+                end = b;
+            }
+            assert_eq!(end, n, "{} {spans:?}", info());
+            split += usize::from(spans.len() > 1);
+            let cursors: Vec<u32> = (0..=units.len() as u32 + 1).chain([u32::MAX]).map(|c| cursor_chars(&units, c)).collect();
+            assert!(cursors.is_sorted() && cursors.last() == Some(&n), "{} {cursors:?}", info());
+        }
+        assert!(split > 5_000 && surrogates > 10_000, "{split} {surrogates}");
+    }
+
+    #[test]
+    fn random_error_names_stay_on_one_journal_line() {
+        const SEED: u64 = 0x10C;
+        const PARTS: [&str; 9] = ["org.freedesktop", ".DBus", "Error", "\n", "MESSAGE=", "\r", " ", "字", "\0"];
+        let mut rng = Rng(SEED);
+        let (mut named, mut hidden) = (0, 0);
+        for round in 0..20_000 {
+            let name: String = (0..rng.below(5)).map(|_| PARTS[rng.below(if round % 2 == 0 { 3 } else { PARTS.len() })]).collect();
+            let line = reselect_line(3, Some(Seen::Unset), &CallOutcome::Err(name.clone()), false);
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+            assert!(line.contains(&format!(" call={} ", if plain { &name } else { "failed" })), "seed {SEED:#x} round {round} {name:?}");
+            let d = journal_datagram(&line);
+            assert!(!line.contains('\n') && d.ends_with('\n') && d.lines().count() == 3, "seed {SEED:#x} round {round} {name:?}");
+            if plain { named += 1 } else { hidden += 1 }
+        }
+        assert!(named > 5_000 && hidden > 5_000, "{named} {hidden}");
     }
 }

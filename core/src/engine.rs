@@ -2,14 +2,16 @@
 //! R2: no input text in errors or panics; types holding input text do not derive Debug.
 
 use crate::colloquial::{self, Colloquial, ColloquialTable};
-use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
+use crate::user_store::UserStore;
+use crate::user_words::Toneless;
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
     unit_of_syllable, DigitWords, Mode, Unit,
 };
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM, FUZZY_SOUND};
-use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
+use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool_among, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
@@ -19,9 +21,17 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+#[cfg(test)]
+mod kept_clear_tests;
+mod layout_switch;
+#[cfg(test)]
+mod load_cache_tests;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
+mod user_word_ops;
+use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons, Reach};
+pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
 pub mod pred_probe;
@@ -75,7 +85,7 @@ fn text_of(path: &[DecodedWord]) -> String {
     path.iter().map(|w| w.0.as_str()).collect()
 }
 
-/// docs/spec/learning.md §7.3: makes sure the pool (`rerank_pool`'s indices into the unlifted n-best `best`, two paths at least) holds the best path that
+/// docs/spec/learning.md §7.3: makes sure the pool (`rerank_pool_among`'s indices into the unlifted n-best `best`, two paths at least) holds the best path that
 /// starts with a learned sentence-start character and has no fuzzy word, found in `lifted`, the n-best of the decode that lifts the learned
 /// characters (the lift only finds it; the path comes into `best` unlifted, with the score and the lps of the unlifted decode, `sinit_unlift`).
 /// A path outside the pool takes the place of the pool's last path, never of the first: the pool has two paths at least, so its last one is not
@@ -883,7 +893,10 @@ impl PredJob {
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
             let key = tl.key_for_len(&next_q.before, n);
-            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key))?.ok()?;
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
+            // In the epoch the row was planned in, as below: an engine being freed or a trim moves the epoch without planning a newer row.
+            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
             let mut out = HashMap::with_capacity(words.len());
             for (h, v) in unlearned_next.into_iter().zip(ll) {
                 let len = h.word.chars().count().max(1) as f64;
@@ -958,6 +971,8 @@ impl PredJob {
                 return None;
             }
             let key = tl.key_for_pred(before, n);
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
             // On this thread only (no rerank pool) and in the row's own scratch; `None` when another row job holds it, or an engine cleared its left
             // text since the row was planned.
             let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
@@ -1097,6 +1112,15 @@ fn chewing_down_row(mark: char) -> Option<Vec<String>> {
         .iter()
         .find(|r| r.chars().skip(1).any(|c| c == mark))
         .map(|r| r.chars().skip(1).map(String::from).collect())
+}
+
+/// docs/spec/english-mixed.md §4.8: an English run as it is shown and as it ends. `at` is where the Shift+letter that opened it sits (`None` with the setting off,
+/// or for a run nothing or something else opened): that letter in lower case, unless the run holds another upper-case letter (`API` stays).
+fn run_as_shown(run: &str, at: Option<usize>) -> Cow<'_, str> {
+    match at {
+        Some(at) if run.as_bytes().get(at).is_some_and(u8::is_ascii_uppercase) && run.bytes().filter(u8::is_ascii_uppercase).count() == 1 => Cow::Owned(run.to_ascii_lowercase()),
+        _ => Cow::Borrowed(run),
+    }
 }
 
 fn truncate_previous_ascii_word(run: &mut String) {
@@ -1558,12 +1582,24 @@ pub struct Output {
     /// docs/spec/windows-tip.md §3.10, §4.4: the active word/span in `preedit`, start and length in UTF-16 code units; both 0 when composition is empty.
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    /// docs/spec/keys-and-composition.md §4.1.6: what the numbered cells are picked with, for their labels: 0 the digits 1-9 (or nothing to pick), 1 the
+    /// letters of `SELECT_LETTERS`.
+    pub candidate_keys: u32,
 }
+
+/// docs/spec/keys-and-composition.md §4.1.6: the keys of cells 1-9 with `set_selection_keys(1)`.
+pub const SELECT_LETTERS: &str = "asdfghjkl";
 
 /// What `Engine::en_cache` builds: the best entry of every word of the English table, for one (lexicon, model, table).
 struct EnWords {
     key: (usize, (u64, usize, usize)),
     words: DigitWords,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often this thread has built the digit row's tables (`digit_env`) and the English table's words (`en_cache`).
+    static WORD_TABLES_BUILT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// One word of the displayed best path.
@@ -1653,6 +1689,9 @@ struct Fixed {
     whole: Option<(String, String)>,
     /// Partial half-width punctuation (`set_half_punct`): unit inserted via `half_punct_of`, so `open_candidates` expands it to its full-width alternatives.
     from_half_punct: bool,
+    /// docs/spec/prediction.md §3.4: one character of a learned word that had to be fixed character by character: which one, and of how many. While
+    /// all of them are there it is no part of a new word (docs/spec/learning.md §8.2).
+    piece: Option<(usize, usize)>,
 }
 
 /// docs/spec/english-mixed.md §5.7: the mixed word behind one English token.
@@ -1668,7 +1707,7 @@ struct MixedMark {
 impl Fixed {
     /// A word the engine fixed on its own (docs/spec/keys-and-composition.md §6.3): not learned, not a user choice.
     fn frozen(start: usize, end: usize, word: String) -> Self {
-        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false }
+        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None }
     }
 }
 
@@ -1819,6 +1858,15 @@ struct LmState {
     capped: Arc<CappedLexicon>,
 }
 
+#[cfg(test)]
+impl Engine {
+    /// The loaded lexicon and model, for tests of the decoder.
+    pub(crate) fn lm_parts(&self) -> (&CappedLexicon, &Lm) {
+        let st = self.lm.as_ref().expect("a model is loaded");
+        (&st.capped, &st.lm)
+    }
+}
+
 /// docs/spec/english-mixed.md §2: a Zhuyin replay (`Engine::replay`): the syllables completed, then the unfinished syllable's columns,
 /// shadow and key record.
 #[derive(Default)]
@@ -1834,6 +1882,9 @@ struct Replay {
 
 /// A shadow entry: the keycap and its arrival rank (see `Engine::shadow_key`).
 type Shadow = (char, u8);
+
+/// The columns, the shadow and the key record of an unfinished syllable (`Engine::revert_point`).
+type RevertPoint = ([Option<char>; 3], [Option<Shadow>; 3], String);
 
 /// How an engine reads its ten large bundled files (docs/spec/c-abi.md §5.6, MEM-MODE-SWITCH-1, SPEEDFIRST-FULLMAP): `lexicon-core.sjlx`,
 /// `tinylm.sjtl` and the eight read through `BlockFile` (the model, its index, classes, Kneser-Ney side file, both trigram tables, the
@@ -1915,7 +1966,7 @@ struct FlypyConfirmed {
     word: String,
     reading: Vec<String>,
     raw: String,
-    displaced: Option<String>,
+    displaced: Option<Displaced>,
     is_new: bool,
     is_single_key: bool,
     decoded_parts: Vec<FlypyDecodedWord>,
@@ -2029,11 +2080,22 @@ struct FlypyState {
     rerank_readings: Vec<Vec<(String, usize, Vec<String>, bool)>>,
     en_run: String,
     en_run_ascii: bool,
+    /// `Engine::run_lower` of `en_run`.
+    en_run_lower: Option<usize>,
 }
 
 impl FlypyState {
     fn is_empty(&self) -> bool {
         self.raw_buf.is_empty() && self.confirmed.is_empty() && self.en_run.is_empty()
+    }
+    /// Whether any field holds something of a composition, also one `is_empty` does not look at.
+    #[cfg(test)]
+    fn holds_text(&self) -> bool {
+        let FlypyState { raw_buf, confirmed, decoded, promoted_mixed, trailing_raw, preedit_unconfirmed, cand_meta, rerank_readings, en_run, en_run_ascii: _, en_run_lower } = self;
+        !(raw_buf.is_empty() && confirmed.is_empty() && decoded.is_empty() && trailing_raw.is_empty() && preedit_unconfirmed.is_empty())
+            || !(cand_meta.is_empty() && rerank_readings.is_empty() && en_run.is_empty())
+            || promoted_mixed.is_some()
+            || en_run_lower.is_some()
     }
     fn clear(&mut self) {
         self.raw_buf.clear();
@@ -2046,6 +2108,33 @@ impl FlypyState {
         self.rerank_readings.clear();
         self.en_run.clear();
         self.en_run_ascii = false;
+        self.en_run_lower = None;
+    }
+    /// The texts and lists of an ended composition, with their allocations (`super::wipe`, `release`).
+    fn wipe(&mut self) {
+        for s in [&mut self.raw_buf, &mut self.trailing_raw, &mut self.preedit_unconfirmed, &mut self.en_run] {
+            wipe(s);
+        }
+        release(&mut self.confirmed);
+        release(&mut self.decoded);
+        release(&mut self.cand_meta);
+        release(&mut self.rerank_readings);
+    }
+    /// The open English run as shown (`run_as_shown`).
+    fn en_run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.en_run, self.en_run_lower)
+    }
+    /// The run goes; its text as shown.
+    fn take_en_run_shown(&mut self) -> String {
+        let (run, at) = (std::mem::take(&mut self.en_run), self.en_run_lower.take());
+        match run_as_shown(&run, at) {
+            Cow::Owned(shown) => shown,
+            Cow::Borrowed(_) => run,
+        }
+    }
+    /// The run lost letters at its end: the mark goes with its letter.
+    fn trim_en_run_lower(&mut self) {
+        self.en_run_lower = self.en_run_lower.filter(|&at| at < self.en_run.len());
     }
     fn confirmed_text(&self) -> String {
         let mut s = String::new();
@@ -2115,13 +2204,13 @@ pub struct Engine {
     punct: HashMap<char, Vec<String>>,
     /// True once `set_punctuation` replaced `DEFAULT_PUNCT` with a caller-supplied table.
     punct_custom: bool,
-    layout: Layout,
+    pub(crate) layout: Layout,
     syls: Vec<String>,
     cursor: usize,
     pend: [Option<char>; 3],
     /// Key scheme 1 (S1 tone key on an incomplete/lexicon-missing syllable): unconverted tone mark (1..=4) shown on `pend` while highlighting the segment.
     pend_tone: Option<usize>,
-    /// Key scheme 1 rule 2b: plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
+    /// Rule 2b (key scheme 1, or any with `set_backtick_key(2)`): plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
     backtick_leader: bool,
     /// Punctuation leader / candidate window for `Layout::Flypy` and `Layout::Pinyin` (issue #332).
     punct_popup: Option<PunctPopup>,
@@ -2142,8 +2231,17 @@ pub struct Engine {
     /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
     candidate_forward: bool,
     /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
-    /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
-    ctrl_punct: bool,
+    /// mark in as they do under key scheme 1 (`set_ctrl_punct`).
+    /// 0 (the default) follows the scheme, 1 on in every scheme, 2 off in every scheme (docs/spec/keys-and-composition.md §4.1.5).
+    ctrl_punct: u8,
+    /// docs/spec/keys-and-composition.md §4.1.5, the key-habit details; 0 follows the scheme in each. Shift+symbol: 1 full-width.
+    shift_punct: u8,
+    /// The plain backtick: 1 `·`, 2 the backtick leader. The symbol menu, when on, comes first.
+    backtick_key: u8,
+    /// Shift+letter in a composition: 1 a letter unit, 2 an English run.
+    shift_letter: u8,
+    /// docs/spec/keys-and-composition.md §4.1.6: `SELECT_LETTERS` pick like the digits (default off; `set_selection_keys`).
+    letter_select: bool,
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (0 the rules as they are, 1 commit and a space at the end, 2 a space unit);
     /// every key scheme, the Zhuyin layouts (`set_space_behavior`).
     space_behavior: u8,
@@ -2155,6 +2253,8 @@ pub struct Engine {
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
     vertical_expand: bool,
+    /// Whether key scheme 1 has the two keys of the full-width state (`set_full_width_keys`, default true).
+    full_width_keys: bool,
     /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2),
     /// 3 Pinyin/Shuangpin's (used only under `Layout::Flypy` / `Layout::Pinyin` with `key_scheme != 1`; falls back on Zhuyin layouts to 0 under scheme 0 and 2 under scheme 2).
     punct_layout: u8,
@@ -2241,6 +2341,12 @@ pub struct Engine {
     sinit: SinitStats,
     learner: Learner,
     store: Option<LearnStore>,
+    /// The words the user added by hand; `None` until `user_words_open`.
+    user: Option<UserStore>,
+    /// `user_words::SCORE`; an evaluation hook sweeps it (`set_user_score`).
+    user_score: f64,
+    /// Words of the user that went away while the composition was open: it must not teach them again (`Lessons`). They go with the composition.
+    barred: Vec<Forgotten>,
     /// docs/spec/learning.md §10.4 bit0: the last full rewrite failed. Set by a failed full rewrite; cleared only by a
     /// successful full rewrite or clear. While it is set, `must_rewrite` is set too.
     write_failed: bool,
@@ -2248,6 +2354,14 @@ pub struct Engine {
     /// before every full rewrite; cleared only when a full rewrite's rename (or a clear) succeeds, so
     /// a failure or a panic part way leaves it set.
     must_rewrite: bool,
+    /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
+    faded: usize,
+    /// So many of them went at once that the file is to be kept as `learning.tsv.prev` before it is replaced; stays until that is done.
+    keep_owed: bool,
+    /// Forgotten since the last full rewrite: never to be copied out of the file, and still to be taken out of the copy.
+    forgotten: Vec<Forgotten>,
+    /// A clear could not delete every file: the next write deletes the copies, and makes none.
+    clear_owed: bool,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -2305,6 +2419,8 @@ pub struct Engine {
     english: bool,
     /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.
     english_raw_preedit: bool,
+    /// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case.
+    english_lower_first: bool,
     /// docs/spec/english-mixed.md §2, §3.1: the keycap that put the symbol now in each column of the unfinished syllable, with its arrival rank
     /// (zhen-reapply: with the reversal guard on a key can go into a column before a filled one, so every English text reads the keys in
     /// the order typed, not the column order; a key that replaces a column's key is the newest). Recorded only where `shadow_on`, so it
@@ -2332,8 +2448,9 @@ pub struct Engine {
     reverted: Option<Revert>,
     split: bool,
     /// docs/spec/english-mixed.md §3.3, §4.2: what the unfinished syllable was before the revert (c) at a tone key that opened the
-    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run.
-    revert_point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>,
+    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run. Boxed: `None` does not overwrite
+    /// what the field held, so the symbols would stay in the engine's own memory.
+    revert_point: Option<Box<RevertPoint>>,
     /// docs/spec/english-mixed.md §6: the position and text of the syllable that was just made from a short word's keys, and what the
     /// current key saw of it (`ls_now`, like `ld_now`). Taken at the start of every `key()`; a key that changes nothing puts it back.
     last_short: Option<(usize, String)>,
@@ -2375,6 +2492,9 @@ pub struct Engine {
     /// Backspace reopened from a token whose text the table did not write (the user picked it, or typed it in the ASCII state).
     /// False whenever there is no run.
     run_ascii: bool,
+    /// docs/spec/english-mixed.md §4.8: the byte position in `run` of the Shift+letter that opened it, when `english_lower_first` was on then. `run` keeps the
+    /// letter in upper case (the mixed-word split and row read it); `run_shown` is what is shown and what the run ends as. Never past the run's end.
+    run_lower: Option<usize>,
     /// docs/spec/english-mixed.md §3.3, §4.5, §5.3: the run was opened by a revert ((a), (b), (c)), or reopened from a token that has a
     /// Chinese item. Esc replays such a run as Zhuyin and its token carries the Chinese item of its characters. False whenever there
     /// is no run.
@@ -2446,12 +2566,22 @@ pub struct Engine {
     shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
     /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
     shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
-    /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
-    pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
+    /// The cell of the pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity. Filled
+    /// by whoever comes first: the thread `set_layout` starts, or a lookup.
+    pattern_index: Option<(Arc<Lexicon>, layout_switch::PatternCell)>,
+    /// The thread building the table of the layout `set_layout` switched to: one per engine at a time, never waited for by name (a key that needs the
+    /// table waits on its cell).
+    table_thread: Option<std::thread::JoinHandle<()>>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     zhuyin_caches: Vec<ZhuyinDecodeCache>,
+    /// The same for the lifted decode (`Sinit::Lift`) of a stretch with a learned sentence-start character. A second set, because the cache's tag holds
+    /// `Sinit`: one cache for both decodes would be dropped twice per key. Cleared and trimmed with `zhuyin_caches`.
+    lift_caches: Vec<ZhuyinDecodeCache>,
+    /// Test arm: the lifted decode without a cache.
+    #[cfg(test)]
+    lift_uncached: bool,
     /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
@@ -2465,7 +2595,58 @@ impl Drop for Engine {
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
         }
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
     }
+}
+
+/// docs/spec/privacy.md §5.2: empties a text after overwriting its whole allocation, which stays with the string: also what Backspace took off its end.
+fn wipe(s: &mut String) {
+    let mut b = std::mem::take(s).into_bytes();
+    wipe_list(&mut b, 0);
+    *s = String::from_utf8(b).unwrap_or_default();
+}
+
+/// Gives the allocation of an emptied list back. Its elements are gone, but what they were made of is still written there, and an element's empty `Option`
+/// can carry letters of another value along.
+fn release<T>(v: &mut Vec<T>) {
+    if v.is_empty() {
+        *v = Vec::new();
+    }
+}
+
+/// `wipe` for a list of plain values.
+pub(crate) fn wipe_list<T: Copy>(v: &mut Vec<T>, blank: T) {
+    v.clear();
+    v.resize(v.capacity(), blank);
+    std::hint::black_box(&mut *v);
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + std::mem::size_of_val(v.as_slice())));
+    v.clear();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes `wipe` has set to 0 on this thread.
+    static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What is kept of the text across keys, in numbers (docs/spec/privacy.md §5.2), for the tests of the core and the hosts. Never in a shipping build
+/// (feature `kept-probe`, scripts/check-kept-probe.sh).
+#[cfg(any(test, feature = "kept-probe"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptProbe {
+    /// `TinyLm::pred_epoch`; 0 without a small model.
+    pub epoch: u64,
+    /// Tokens of the prediction row's kept prefix.
+    pub tokens: usize,
+    /// Its token slots that are not zero.
+    pub token_slots: usize,
+    /// Numbers of its K, V and residual rows that are not zero.
+    pub values: usize,
+    /// Characters of `left_full`.
+    pub left_chars: usize,
 }
 
 /// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
@@ -3405,7 +3586,7 @@ impl Engine {
 
     /// `new` with word packs: `packs` is the packs directory and the `PACK_*` bits to enable (acg-pack
     /// docs/spec/lexicon-and-packs.md §4.1). The pack rows are a layer over the always-on lexicon (`Lexicon::with_layer_exempt`), made here, so a pack is fixed for the engine's life;
-    /// the shell switches by building a new engine, like a layout change. Mask 0 / `None`: same as `new`.
+    /// the shell switches by building a new engine. Mask 0 / `None`: same as `new`.
     /// An unknown bit is `LoadFailed`.
     pub fn new_with_packs(data_dir: &Path, layout: Layout, packs: Option<(&Path, u32)>) -> Result<Engine, EngineError> {
         Engine::new_with_mode(data_dir, layout, packs, AssetMode::MemoryFirst)
@@ -3623,12 +3804,17 @@ impl Engine {
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,
-            ctrl_punct: false,
+            ctrl_punct: 0,
+            shift_punct: 0,
+            backtick_key: 0,
+            shift_letter: 0,
+            letter_select: false,
             space_behavior: 0,
             space_hold: false,
             space_english: false,
             key_scheme: 0,
             vertical_expand: false,
+            full_width_keys: true,
             punct_layout: 0,
             sym_menu: None,
             symbol_menu_override: None,
@@ -3666,8 +3852,15 @@ impl Engine {
             sinit: SinitStats::default(),
             learner: Learner::default(),
             store: None,
+            user: None,
+            user_score: crate::user_words::SCORE,
+            barred: Vec::new(),
             write_failed: false,
             must_rewrite: false,
+            faded: 0,
+            keep_owed: false,
+            forgotten: Vec::new(),
+            clear_owed: false,
             last_full: None,
             appended: 0,
             today: None,
@@ -3690,6 +3883,7 @@ impl Engine {
             rerank_pool: None,
             english: false,
             english_raw_preedit: false,
+            english_lower_first: false,
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
@@ -3719,6 +3913,7 @@ impl Engine {
             tone3: true,
             run: String::new(),
             run_ascii: false,
+            run_lower: None,
             run_rev: false,
             digit_table: None,
             mixed: None,
@@ -3753,8 +3948,12 @@ impl Engine {
             shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
             shuangpin_fkb: None,
             pattern_index: None,
+            table_thread: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
+            lift_caches: Vec::new(),
+            #[cfg(test)]
+            lift_uncached: false,
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
         }
@@ -3806,10 +4005,13 @@ impl Engine {
 
     /// Every change of the small model: `left_full` was cut for the model loaded at `set_left_context` (its L, or the English word without
     /// one), so it goes with it; the next composition start sets it again (docs/spec/semantic-rerank.md §5.2). `left` and the recurrence set do not
-    /// depend on the model and stay.
+    /// depend on the model and stay. The old model may live on in other engines: the row's kept prefix goes first (docs/spec/privacy.md §5.2).
     fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
+        if let Some(old) = &self.tinylm {
+            old.forget_pred_prefix();
+        }
         self.tinylm = model;
-        self.left_full.clear();
+        wipe(&mut self.left_full);
         self.left_cut = false;
     }
 
@@ -3960,7 +4162,7 @@ impl Engine {
 
     /// The longest word a candidate window can list (the bound `window_list` uses). Read-only; the replay tool stops its scan there.
     pub fn max_window_len(&self) -> usize {
-        self.lex.max_len.max(NEWWORD_MAX)
+        self.lex.max_len.max(NEWWORD_MAX).max(self.read_user().map_or(0, |u| u.words.max_len()))
     }
 
     /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
@@ -4134,6 +4336,8 @@ impl Engine {
             }
         }
         let k = context_key(text);
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         self.left = if k == crate::learn::SENTINEL { String::new() } else { k };
         (self.left_full, self.left_cut) = match self.tinylm.as_ref().and_then(|m| m.left_len()) {
             Some(l) => (last_chars(text, l), text.chars().nth(l).is_some()),
@@ -4152,10 +4356,11 @@ impl Engine {
     }
 
     /// Everything kept from the left text goes at once: `left`, `left_full`, `left_cut` and the recurrence set. The one place they are cleared
-    /// together (`clear_all`, the rule 22 pass-throughs, a key on an empty composition without a fresh left text); `set_tinylm` clears only `left_full`.
+    /// together (`clear_all`, the rule 22 pass-throughs, a call that leaves the composition empty, a key on an empty composition without a fresh left
+    /// text); `set_tinylm` clears only `left_full`.
     fn clear_left(&mut self) {
-        self.left.clear();
-        self.left_full.clear();
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         // docs/spec/privacy.md §5.2: the prediction row's kept prefix (`TinyLm::forget_pred_prefix`) goes with the left text.
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
@@ -4166,32 +4371,79 @@ impl Engine {
         self.clear_decode_caches();
     }
 
+    /// docs/spec/privacy.md §5.2, the end of a call that sent text (`sent`) or left the composition empty: nothing kept across keys belongs to an open
+    /// composition any more. The prediction row's epoch moves on whatever is kept now, because a job that is waiting or running puts its rows back
+    /// later. Runs before `refresh_pred` plans the next row, which then belongs to the new epoch. A call that sent nothing and leaves the composition
+    /// open changes nothing here, so the next key can reuse the rows.
+    ///
+    /// An empty composition takes the left text with it, as the next key would (`key_timed`), but not one the shell has just set for the next key
+    /// (`left_fresh`: a setting may be sent in between), nor one a candidate window opened on an empty composition still reads.
+    pub(crate) fn close_call(&mut self, sent: bool) {
+        let empty = self.composition_empty();
+        if empty {
+            self.drop_leftovers();
+        }
+        if empty && !self.left_fresh && self.cands.is_none() {
+            self.clear_left();
+        } else if sent || empty {
+            if let Some(m) = &self.tinylm {
+                m.forget_pred_prefix();
+            }
+        }
+    }
+
+    /// `KeptProbe` of this engine and the small model it shares.
+    #[cfg(any(test, feature = "kept-probe"))]
+    #[doc(hidden)]
+    pub fn kept_probe(&self) -> KeptProbe {
+        let (tokens, token_slots, values) = self.tinylm.as_ref().map_or((0, 0, 0), |m| m.kept_counts());
+        KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
+    }
+
+    /// What the decode caches of Zhuyin (the lifted decode's with them), Double Pinyin and Hanyu Pinyin hold, in entries.
+    #[cfg(test)]
+    fn decode_caches(&self) -> [usize; 3] {
+        let zhuyin = self.zhuyin_caches.iter().chain(&self.lift_caches);
+        [zhuyin.map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
+    }
+
     fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
+        self.lift_caches.clear();
         self.flypy_cache.clear();
     }
 
     /// Release cached working memory and rebuildable caches without disturbing active
-    /// composition, user context, candidate/prediction windows, learner, pending async jobs,
-    /// or generation counters (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// composition, user context, candidate/prediction windows or learner (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// With a composition open two things stay (§4.2 there), so that its next closing key costs about what it costs without a
+    /// trim: its decode caches, without which that key decodes all of it again, and the block cache, without which it reads its
+    /// part of the tables from the files again. The decode caches go with the composition (`clear_left`), the block cache with
+    /// the first trim after it.
+    /// Pending rerank and row jobs still run and apply, but a row job planned before the call runs the small model for no further
+    /// start (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
-        crate::block_cache::purge_all();
+        let open = !self.composition_empty();
+        if !open {
+            crate::block_cache::purge_all();
+        }
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }
-        // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
-        // actually returned to the allocator (`SEC-3A-03`).
-        self.zhuyin_caches = Vec::new();
-        self.flypy_cache = TonelessDecodeCache::default();
-        self.pinyin.trim_caches(self.layout != Layout::Pinyin);
-        // Drop rebuildable lazy caches.
-        self.en_index = None;
-        self.digit_cache = None;
-        self.en_words = None;
-        if let Some(st) = &self.lm {
-            st.capped.core().clear_words_cache();
+        if !open {
+            // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
+            // actually returned to the allocator (`SEC-3A-03`).
+            self.zhuyin_caches = Vec::new();
+            self.lift_caches = Vec::new();
+            self.flypy_cache = TonelessDecodeCache::default();
+            self.drop_leftovers();
         }
+        if !open || self.layout != Layout::Pinyin {
+            self.pinyin.trim_caches(self.layout != Layout::Pinyin);
+        }
+        // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
+        // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
+        self.en_index = None;
         if self.drun.is_none() {
             self.d_reuse = Default::default();
         }
@@ -4213,6 +4465,7 @@ impl Engine {
             self.run.shrink_to_fit();
             self.forgot.shrink_to_fit();
             self.free.shrink_to_fit();
+            self.typed.shrink_to_fit();
         }
     }
 
@@ -4306,7 +4559,13 @@ impl Engine {
         self.invalidate();
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
-        self.learner.prune(self.today());
+        self.faded = self.learner.prune(self.today());
+        self.keep_owed = self.much_faded(); // before anything new is learned
+        if self.store.as_ref().is_some_and(|old| old.dir() != store.dir()) {
+            // What a failed forget or clear owes is owed in the other folder.
+            self.forgotten.clear();
+            self.clear_owed = false;
+        }
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4322,7 +4581,9 @@ impl Engine {
         self.invalidate();
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.clear_owed = true;
         }
+        (self.faded, self.keep_owed) = (0, false);
         self.learner.clear();
         self.drop_pending_learns();
         self.flypy.confirmed.iter_mut().for_each(|c| {
@@ -4335,6 +4596,8 @@ impl Engine {
         self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
+        self.clear_owed = false;
+        self.forgotten.clear();
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
         self.appended = 0;
@@ -4413,15 +4676,44 @@ impl Engine {
         self.rewrite(false);
     }
 
+    /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
+    fn much_faded(&self) -> bool {
+        self.faded >= PREV_MIN && self.faded >= self.learner.records().len()
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
-    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store.
+    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
+    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget. What a failed
+    /// forget or clear still owes is done here whatever the write is for: the copy before the file, so that a word that is
+    /// left anywhere is left in the file, which is read again.
     fn rewrite(&mut self, forgetting: bool) {
-        let today = self.today();
+        let (today, colloq) = (self.today(), self.colloq_on());
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
-        self.learner.prune(today);
-        let r = if forgetting { store.save_forgetting(self.learner.records()) } else { store.save(self.learner.records()) };
+        self.faded += self.learner.prune(today);
+        let known = Known::of(&self.lex, colloq, &self.user);
+        let gone = |r: &Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, &known));
+        self.keep_owed |= self.much_faded();
+        let r = if self.clear_owed {
+            let copies = store.clear_copies();
+            store.save_forgetting(self.learner.records()).and(copies)
+        } else {
+            let kept = if self.keep_owed { store.keep_previous(gone) } else { Ok(()) };
+            if forgetting || !self.forgotten.is_empty() {
+                // The older copy may hold the word as well, whether or not a new one was just made.
+                let copy = store.forget_in_previous(gone);
+                let saved = store.save_forgetting(self.learner.records());
+                if saved.is_ok() {
+                    (self.faded, self.keep_owed) = (0, false); // the file is new, whatever the copy still owes
+                }
+                saved.and(copy)
+            } else {
+                kept.and_then(|()| store.save(self.learner.records()))
+            }
+        };
         if r.is_ok() {
+            (self.faded, self.keep_owed, self.clear_owed) = (0, false, false);
+            self.forgotten.clear();
             self.must_rewrite = false;
             self.write_failed = false;
             self.last_full = Some(today);
@@ -4447,7 +4739,7 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let today = self.today();
+            let (today, colloq) = (self.today(), self.colloq_on());
             let uses = if new_on { self.new_word_uses(today) } else { Vec::new() };
             // docs/spec/learning.md §4.5: a syllable only bit 5 accepted is never in a record, a key or a reading.
             let unk = self.bit5_unknown();
@@ -4491,13 +4783,6 @@ impl Engine {
                     [(ctx, reading.clone(), f.word.clone(), pre.clone(), at_pick)].into_iter().chain(deeper).collect::<Vec<_>>()
                 })
                 .collect();
-            let mut touched = Vec::new();
-            for (ctx, reading, word, displaced, at_pick) in &plans {
-                touched.extend(self.learner.teach(ctx, reading, word, displaced, today));
-                for k in at_pick {
-                    touched.extend(self.learner.halve(k, reading, displaced, today));
-                }
-            }
             // docs/spec/learning.md §4.3: a pick from the row of an open English run, when the text sent over the token and the row's syllables is the row's
             // writing: weight + 1 under `^en:` + the English part.
             let en: Vec<(String, Vec<String>, String)> = self
@@ -4514,22 +4799,22 @@ impl Engine {
                     (sent == word).then(|| (format!("{EN_PREFIX}{}", english.to_ascii_lowercase()), reading.to_vec(), word.to_string()))
                 })
                 .collect();
-            for (key, reading, word) in &en {
-                touched.push(self.learner.teach_en(key, reading, word, today));
-            }
             // New-word B: learn (docs/spec/learning.md §8.2), halve what re-picks displaced and count the uses (docs/spec/learning.md §8.5, once a day).
             let halves: Vec<(Vec<String>, String)> =
                 if self.newword { self.fixed.iter().flat_map(|f| f.displaced_new.clone()).collect() } else { Vec::new() };
             let learns = if new_on { self.new_word_spans() } else { Vec::new() };
-            for (reading, word) in &learns {
-                touched.push(self.learner.learn_new(reading, word, today));
+            let known = Known::of(&self.lex, colloq, &self.user);
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
+            for (ctx, reading, word, displaced, at_pick) in &plans {
+                if lessons.teach(ctx, reading, word, displaced) {
+                    at_pick.iter().for_each(|k| lessons.halve(k, reading, displaced));
+                }
             }
-            for (reading, word) in &halves {
-                touched.extend(self.learner.halve_new(reading, word, today));
-            }
-            for (reading, word) in &uses {
-                touched.extend(self.learner.use_new(reading, word, today));
-            }
+            en.iter().for_each(|(key, reading, word)| lessons.teach_en(key, reading, word));
+            learns.iter().for_each(|(reading, word)| lessons.learn_new(reading, word));
+            halves.iter().for_each(|(reading, word)| lessons.halve_new(reading, word));
+            uses.iter().for_each(|(reading, word)| lessons.use_new(reading, word));
+            let touched = lessons.touched;
             // Nothing touched (e.g. a single character under a one-character key or at `^>$`, docs/spec/learning.md §5.3, §7.1): no write, unless a full
             // rewrite is pending (a failed forget or rewrite). It is retried only by commits that reach
             // this point: learning on and at least one re-pick or displaced new word, or new-word B learning on
@@ -4555,8 +4840,8 @@ impl Engine {
         self.lex.entries_with(reading, self.colloq_on()).iter().all(|&(_, score)| score <= NEWWORD_SHADOW)
     }
 
-    /// docs/spec/learning.md §8.2: the runs of single Han characters on the path at commit (split at punctuation, non-Han and
-    /// `NEWWORD_BREAK`) that hold a character re-picked in the candidate window, are NEWWORD_MIN..=NEWWORD_MAX long,
+    /// docs/spec/learning.md §8.2: the runs of single Han characters on the path at commit (split at punctuation, non-Han,
+    /// `NEWWORD_BREAK` and a learned word fixed character by character) that hold a character re-picked in the candidate window, are NEWWORD_MIN..=NEWWORD_MAX long,
     /// are not all `NEWWORD_DIGITS`, are not in the lexicon under their reading and whose reading has no lexicon word above
     /// `NEWWORD_SHADOW`: (reading, word) each, plus variant B's sub-spans (docs/spec/learning.md §8.2 item 5).
     fn new_word_spans(&self) -> Vec<(Vec<String>, String)> {
@@ -4575,6 +4860,11 @@ impl Engine {
         }
         // docs/spec/learning.md §4.5: a syllable only bit 5 accepted breaks the run, so it is no part of a new word's reading.
         let unk = self.bit5_unknown();
+        // So does a learned word that was fixed character by character, as the same word fixed whole does: the user picked the word, not its
+        // characters. Not when one of them was re-picked, inserted or deleted since: what is left is then like any other characters.
+        let at: HashMap<usize, (usize, usize)> = self.fixed.iter().filter_map(|f| Some((f.start, f.piece?))).collect();
+        let pieces: HashSet<usize> =
+            at.iter().filter(|&(&s, &(i, n))| s >= i && (0..n).all(|j| at.get(&(s - i + j)) == Some(&(j, n)))).map(|(&s, _)| s).collect();
         let mut run: Vec<(usize, char)> = Vec::new();
         let mut flush = |run: &mut Vec<(usize, char)>| {
             let take = std::mem::take(run);
@@ -4607,14 +4897,14 @@ impl Engine {
         for (p, s) in self.path.iter().zip(self.path_starts()) {
             let mut cs = p.word.chars();
             match (cs.next(), cs.next()) {
-                (Some(c), None) if !p.is_punct && is_han(c) && !NEWWORD_BREAK.contains(c) && !unk.get(s).copied().unwrap_or(false) => run.push((s, c)),
+                (Some(c), None) if !p.is_punct && is_han(c) && !NEWWORD_BREAK.contains(c) && !unk.get(s).copied().unwrap_or(false) && !pieces.contains(&s) => run.push((s, c)),
                 _ => flush(&mut run),
             }
         }
         flush(&mut run);
         // One commit learns a (reading, word) once, however many runs or sub-spans spell it (e.g. 板空板空 → 板空 twice).
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -4643,7 +4933,7 @@ impl Engine {
                 continue;
             }
             let reading = &self.syls[s..s + n];
-            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) {
+            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.in_user_list(reading, w) {
                 out.push((s, s + n, reading.to_vec(), w.clone()));
             }
         }
@@ -4748,12 +5038,11 @@ impl Engine {
         self.en_cache();
         crate::lap!("en_cache");
         self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
-        match self.layout {
-            Layout::Flypy => {
-                let _ = self.lex.toneless();
-            }
-            Layout::Pinyin => self.warm_pinyin(),
-            Layout::Standard | Layout::Eten => {}
+        if let Some(build) = self.layout_table() {
+            build();
+        }
+        if self.layout == Layout::Pinyin {
+            self.warm_pinyin();
         }
         Ok(())
     }
@@ -4821,6 +5110,9 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
+        // Told apart by the address of the capped lexicon, which a freed one can hand to the next (`load_lm` and `install_lm` drop them too).
+        self.digit_cache = None;
+        self.en_words = None;
         self.clear_decode_caches();
         self.set_tinylm(None);
     }
@@ -4889,8 +5181,93 @@ impl Engine {
     /// as under key scheme 1, the same code; `Ctrl+\` stays key scheme 0's (rule 2). Key scheme 1 always takes them. Nothing shown changes.
     pub fn set_ctrl_punct(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
-        self.ctrl_punct = on;
+        self.ctrl_punct = u8::from(on);
         self.handled()
+    }
+
+    /// `set_ctrl_punct` with its third value (docs/spec/keys-and-composition.md §4.1.5): 0 and 1 are its off and on, 2 passes the 11 keys on under every key
+    /// scheme, 1 included. Another value changes nothing and gives `Ok(None)` (the C ABI's 2), here and in the three setters below.
+    pub fn set_ctrl_punct_mode(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.ctrl_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: what Shift+symbol types under key scheme 1 in the Zhuyin layouts. 0: half-width (rule 2m); 1: as under key
+    /// scheme 0 (rule 2). The other schemes and layouts ignore it.
+    pub fn set_shift_punct(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 1 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick in the Zhuyin layouts. 0: the scheme's (the leader under 1, `·` under 0 and 2); 1: `·`;
+    /// 2: the leader. An open symbol menu setting comes first. An open leader closes when the new value has none.
+    pub fn set_backtick_key(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.backtick_key = mode as u8;
+        self.backtick_leader &= self.leader_key_on(self.key_scheme == 1);
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: Shift+letter in a composition of the Zhuyin layouts. 0: the scheme's (a letter unit under 1, an English run or
+    /// rules 13 and 22 under 0 and 2); 1: a letter unit; 2: an English run, where English mixing can open one.
+    pub fn set_shift_letter(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_letter = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// Whether rule 1m takes its 11 Ctrl keys, for a key under key scheme 1 (`ms`) or another.
+    fn ctrl_punct_on(&self, ms: bool) -> bool {
+        self.ctrl_punct == 1 || (ms && self.ctrl_punct == 0)
+    }
+
+    /// Whether the plain backtick opens the leader where the symbol menu does not take it.
+    fn leader_key_on(&self, ms: bool) -> bool {
+        self.backtick_key == 2 || (ms && self.backtick_key == 0)
+    }
+
+    /// Whether Shift+letter in a composition is a letter unit. `false`: it is what key schemes 0 and 2 do. The ASCII and the full-width state keep the scheme's own.
+    fn shift_letter_is_unit(&self, ms: bool) -> bool {
+        match self.shift_letter {
+            _ if self.ascii || self.fw() => ms,
+            1 => true,
+            2 => ms && !self.shadow_on(),
+            _ => ms,
+        }
+    }
+
+    /// Whether Shift+`ch` under key scheme 1 types its rule 2 mark instead of the half-width one: `set_shift_punct(1)`, outside the ASCII and the full-width
+    /// state, for a key the mark tables have (Apple's have none for Shift+2 to 8 and Shift+-, which stay half-width).
+    fn shift_types_full(&self, ch: char, m: u32) -> bool {
+        self.shift_punct == 1 && m == MOD_SHIFT && !self.ascii && !self.fw() && self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch).is_some()
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: whether `asdfghjkl` pick cells 1-9 beside the digits (default off). An open window stays as it is; its labels
+    /// follow the setting (`Output::candidate_keys`).
+    pub fn set_letter_select(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.letter_select = on;
+        self.handled()
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the letters pick right now: the setting is on, the Zhuyin layouts (in the others a letter goes on typing
+    /// while the list is shown), not in the ASCII state, and a window is open or the prediction row entered.
+    fn letters_pick(&self) -> bool {
+        self.letter_select && matches!(self.layout, Layout::Standard | Layout::Eten) && !self.ascii && (self.cands.is_some() || self.pred_sel.is_some())
     }
 
     /// Whether the two-level symbol menu is enabled (`set_symbol_menu_enabled`), defaulting to `self.key_scheme == 2` when unset.
@@ -4911,18 +5288,18 @@ impl Engine {
 
     /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service, 2 the rules of
     /// scheme 0 with libchewing's symbol menu, `Shift+Space` full-width state and (with `set_punct_layout(2)`) punctuation keys (§4.1.2). Any other value changes nothing
-    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and scheme-1 `backtick_leader` / `pend_tone` when switching away from 1),
+    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and `pend_tone` when switching away from 1, and an open `backtick_leader` when the new scheme's backtick opens none),
     /// while any open candidate window (including `PunctPopup::Window`) stays latched to the scheme it opened with.
     pub fn set_key_scheme(&mut self, scheme: u32) -> Result<Option<Output>, EngineError> {
         if scheme > 2 {
             return Ok(None);
         }
         self.setting_changed();
-        // The leader and the tone-key hold exist under scheme 1 only (`dispatch_key` asserts it): both go with any switch away from it.
+        // The tone-key hold exists under scheme 1 only and goes with any switch away from it; the leader goes when the new scheme's backtick opens none.
         if scheme != 1 {
             self.pend_tone = None;
-            self.backtick_leader = false;
         }
+        self.backtick_leader &= self.leader_key_on(scheme == 1);
         if matches!(self.punct_popup, Some(PunctPopup::Leader { .. })) && self.key_scheme != scheme as u8 {
             self.punct_popup = None;
         }
@@ -4938,6 +5315,15 @@ impl Engine {
     pub fn set_vertical_expand(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.vertical_expand = on;
+        self.handled()
+    }
+
+    /// Whether, under `key_scheme == 1`, `Shift+Space` toggles the full-width state and `CapsLock+Shift+letter` types a lower-case letter into an open
+    /// composition (default true). Off, for a shell that cannot show that state: `Shift+Space` is a `Space` that never commits, and every
+    /// `CapsLock` key passes through (docs/spec/keys-and-composition.md §4.1.1). It does not change the state itself, nor what the state does once set.
+    pub fn set_full_width_keys(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.full_width_keys = on;
         self.handled()
     }
 
@@ -5120,6 +5506,38 @@ impl Engine {
     pub fn set_english_raw_preedit(&mut self, on: bool) -> Result<Output, EngineError> {
         self.english_raw_preedit = on;
         self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case (default off). A run already open keeps the setting it
+    /// opened with, so the snapshot equals the output before the call.
+    pub fn set_english_lower_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.english_lower_first = on;
+        self.handled()
+    }
+
+    /// The open English run as shown (`run_as_shown`).
+    fn run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.run, self.run_lower)
+    }
+
+    /// An English run that no Shift+letter opened starts with `text`.
+    fn open_run(&mut self, text: String) {
+        self.run = text;
+        self.run_lower = None;
+    }
+
+    /// The run goes; its text as shown.
+    fn take_run_shown(&mut self) -> String {
+        let (run, at) = (std::mem::take(&mut self.run), self.run_lower.take());
+        match run_as_shown(&run, at) {
+            Cow::Owned(shown) => shown,
+            Cow::Borrowed(_) => run,
+        }
+    }
+
+    /// The run lost letters at its end: the mark goes with its letter.
+    fn trim_run_lower(&mut self) {
+        self.run_lower = self.run_lower.filter(|&at| at < self.run.len());
     }
 
     /// zhen-mixed (docs/spec/english-mixed.md §1.1): the switch, default off. Takes effect only with the standard layout and the
@@ -5345,6 +5763,11 @@ impl Engine {
             return self.handled();
         }
         self.ascii = on;
+        if on {
+            // docs/spec/english-mixed.md §4.8: from here the run takes keys as typed, so what is shown becomes its text.
+            self.run = self.take_run_shown();
+            self.flypy.en_run = self.flypy.take_en_run_shown();
+        }
         if self.layout == Layout::Flypy {
             if on {
                 self.backtick_leader = false;
@@ -5394,7 +5817,7 @@ impl Engine {
             let keep = std::mem::take(&mut self.typed);
             self.clear_pend();
             if mixing {
-                self.run = keep;
+                self.open_run(keep);
                 self.run_ascii = true;
                 if self.cursor < self.syls.len() {
                     self.refresh()?;
@@ -5586,7 +6009,7 @@ impl Engine {
         let by_table = word == english_writing(typed) || self.fixed.iter().any(|f| f.start == at && f.own.is_some());
         let mut letters = if by_table { typed.to_string() } else { word.to_string() };
         letters.pop();
-        self.run = letters;
+        self.open_run(letters);
         self.run_ascii = (self.ascii || !by_table) && !self.run.is_empty();
         // docs/spec/english-mixed.md §5.3: a token with a Chinese item reopens as a run a revert opened.
         self.run_rev = !self.run.is_empty() && self.fixed.iter().any(|f| f.start == at && f.zh.is_some());
@@ -5608,11 +6031,11 @@ impl Engine {
 
     /// The unfinished syllable goes and an English run holding `text` opens at the cursor (the output shows it with the run's
     /// underline). `point`: what the tone moved up brings back (docs/spec/english-mixed.md §4.2), for (c) at a tone key.
-    fn revert_to(&mut self, kind: Revert, text: String, point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>) -> Result<Output, EngineError> {
+    fn revert_to(&mut self, kind: Revert, text: String, point: Option<RevertPoint>) -> Result<Output, EngineError> {
         self.clear_pend();
-        self.run = text;
+        self.open_run(text);
         self.run_rev = true;
-        self.revert_point = point;
+        self.revert_point = point.map(Box::new);
         self.reverted = Some(kind);
         self.pred_dirty = true;
         if self.cursor < self.syls.len() {
@@ -5639,7 +6062,7 @@ impl Engine {
         let point = (self.pend, self.shadow_key, text.clone());
         if tone == 0 {
             self.clear_pend();
-            self.run = text;
+            self.open_run(text);
             self.run_rev = true;
             self.reverted = Some(Revert::Missing);
             let commit = self.end_run()?;
@@ -5670,8 +6093,9 @@ impl Engine {
             let commit = self.run_push(c)?;
             return Ok(self.view(true, commit));
         }
-        let head: String = chars[..chars.len() - tail.len()].iter().collect();
-        self.run.clear();
+        // The tail is found in the keys (an upper-case letter is no Zhuyin key); the head is the text shown before it.
+        let mut head = self.take_run_shown();
+        head.truncate(chars.len() - tail.len()); // a run is ASCII
         // docs/spec/english-mixed.md §4.4, §5.3: the head is a token in its writing, as typed when the run keeps its text (`end_run`).
         let writing = if std::mem::take(&mut self.run_ascii) { head.clone() } else { english_writing(&head) };
         self.run_rev = false;
@@ -5708,7 +6132,7 @@ impl Engine {
     /// then has the table's word behind the token as behind any other (`mixed_edges`).
     fn run_split(&mut self, u: String, syl: String, tone: usize) -> Result<Output, EngineError> {
         // docs/spec/english-mixed.md §4.3: the keys as an English word (a tone key that closed the run is one of them, Space is not).
-        let mut keys = std::mem::take(&mut self.run);
+        let mut keys = self.take_run_shown();
         keys.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
         let lower = keys.to_ascii_lowercase();
         let word = english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
@@ -5855,7 +6279,7 @@ impl Engine {
         if !(letters && self.predict_on && self.english && !self.run_ascii && self.cursor == self.syls.len()) {
             return Vec::new();
         }
-        self.run_row_for(&u, self.cursor)
+        self.run_row_for(&u, &self.run_shown().into_owned(), self.cursor)
     }
 
     /// Matches an open `en_run` shaped `<UPPER><flypy_syllables>` (e.g. `CPvi`, `Kuu`, `Txu`)
@@ -5907,7 +6331,7 @@ impl Engine {
         }
         let start = self.flypy.confirmed.len();
         let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, true);
-        let mut words = self.run_row_for(&u, start);
+        let mut words = self.run_row_for(&u, &self.flypy.en_run_shown().into_owned(), start);
         if up_len == 0 || mixed_matches.is_empty() {
             return words;
         }
@@ -5929,7 +6353,8 @@ impl Engine {
         rows
     }
 
-    fn run_row_for(&mut self, u: &str, start: usize) -> Vec<Pred> {
+    /// `run_row` for the letters `u`, typed at unit `start`; `shown` is the same run as shown, which the completions go on from.
+    fn run_row_for(&mut self, u: &str, shown: &str, start: usize) -> Vec<Pred> {
         let mut rows: Vec<Pred> = Vec::new();
         if let Some(table) = self.mixed.as_ref().filter(|_| !self.run_rev && u.len() <= 16 && u.bytes().all(|b| b.is_ascii_uppercase())) {
             let key = format!("{EN_PREFIX}{}", u.to_ascii_lowercase());
@@ -5961,7 +6386,7 @@ impl Engine {
                     let word = match english_table().get(w) {
                         Some(official) => official.to_string(),
                         None if caps => w.to_ascii_uppercase(),
-                        None => format!("{u}{}", w.get(u.len()..).unwrap_or("")),
+                        None => format!("{shown}{}", w.get(u.len()..).unwrap_or("")),
                     };
                     Pred { word, reading: Vec::new(), start, weight: 0.0, key: EN_WORD_KEY.to_string(), from_next: false }
                 })
@@ -6012,6 +6437,7 @@ impl Engine {
         }
         let u = std::mem::take(&mut self.flypy.en_run);
         self.flypy.en_run_ascii = false;
+        self.flypy.en_run_lower = None;
         self.clear_pred();
         if p.key == EN_WORD_KEY {
             self.flypy.confirmed.push(FlypyConfirmed::english(p.word.clone(), p.word, false));
@@ -6059,6 +6485,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                piece: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6068,7 +6495,7 @@ impl Engine {
             self.refresh()?;
             return self.handled();
         }
-        self.run.clear();
+        self.open_run(String::new());
         self.run_rev = false;
         self.revert_point = None;
         self.clear_pred();
@@ -6108,6 +6535,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                piece: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6116,6 +6544,7 @@ impl Engine {
             String::new()
         } else {
             let u = std::mem::take(&mut self.run);
+            self.run_lower = None;
             self.run_rev = false;
             self.revert_point = None;
             self.clear_pred();
@@ -6141,7 +6570,7 @@ impl Engine {
     /// (docs/spec/english-mixed.md §3.3).
     fn end_run(&mut self) -> Result<String, EngineError> {
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
-        let word = std::mem::take(&mut self.run);
+        let word = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
         let writing = if std::mem::take(&mut self.run_ascii) { word.clone() } else { english_writing(&word) };
         self.revert_point = None;
@@ -6170,8 +6599,9 @@ impl Engine {
         let keep = std::mem::take(&mut self.typed);
         self.cands = None;
         self.clear_pend();
-        self.run = keep;
+        self.open_run(keep);
         let commit = self.run_push(upper)?;
+        self.run_lower = (self.english_lower_first && !self.ascii).then(|| self.run.len() - 1); // the ASCII state: as typed
         self.pred_dirty = true; // docs/spec/prediction.md §3.5: the run's own row
         if self.cursor < self.syls.len() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
@@ -6193,7 +6623,8 @@ impl Engine {
     /// (nothing done) when any of that is not so. Only with the reversal guard on; the caller checks it.
     fn tone_early(&mut self, ch: char) -> Result<Option<Output>, EngineError> {
         let Some((col, sym)) = Layout::Standard.symbol_of(ch) else { return Ok(None) };
-        let Some((pend, shadow, record)) = &self.revert_point else { return Ok(None) };
+        let Some(point) = &self.revert_point else { return Ok(None) };
+        let (pend, shadow, record) = &**point;
         let (pend, shadow) = (*pend, *shadow);
         let Some(tone) = self.run.chars().last().and_then(|c| Layout::Standard.tone_of(c)) else { return Ok(None) };
         if pend[col].is_some() || self.run.chars().count() != record.chars().count() + 1 {
@@ -6206,7 +6637,7 @@ impl Engine {
         if self.lex.entries(std::slice::from_ref(&syl)).is_empty() {
             return Ok(None);
         }
-        self.run.clear();
+        self.open_run(String::new());
         self.run_ascii = false;
         self.run_rev = false;
         self.revert_point = None;
@@ -6265,6 +6696,7 @@ impl Engine {
         match k.kind {
             KeyKind::Backspace => {
                 self.run.pop();
+                self.trim_run_lower();
                 self.run_ascii &= !self.run.is_empty();
                 self.run_rev &= !self.run.is_empty();
                 self.revert_point = None;
@@ -6274,6 +6706,7 @@ impl Engine {
             }
             KeyKind::Esc => {
                 let text = std::mem::take(&mut self.run);
+                self.run_lower = None;
                 self.run_ascii = false;
                 self.revert_point = None;
                 // docs/spec/english-mixed.md §4.5: a run a revert opened becomes the Zhuyin its characters replay to; any other run just goes.
@@ -6439,15 +6872,8 @@ impl Engine {
     /// Pattern input (`crate::pattern`, docs/spec/pinyin.md §2): the `PatternIndex` of the lexicon this engine decodes with. Built on first use
     /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
     pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
-        let base = self.lm.as_ref()?.capped.base();
-        if let Some((cached_lex, idx)) = &self.pattern_index {
-            if Arc::ptr_eq(cached_lex, base) {
-                return Some(idx.clone());
-            }
-        }
-        let idx = Arc::new(crate::pattern::PatternIndex::new(base));
-        self.pattern_index = Some((base.clone(), idx.clone()));
-        Some(idx)
+        let (lex, cell) = self.pattern_cell()?;
+        Some(cell.get_or_init(|| Arc::new(crate::pattern::PatternIndex::new(&lex))).clone())
     }
 
     /// Decodes pattern input in one pass (`lm::decode_segment_pattern_flagged`) with this engine's lexicon, model, profile scoring,
@@ -6489,6 +6915,7 @@ impl Engine {
             today,
             eps_global: self.eps_global,
             sinit: Sinit::Off,
+            user: None,
         });
         let best = match cache {
             Some(c) => crate::lm::decode_segment_pattern_cached(&st.capped, &index, units, &st.lm, cfg, prev, crate::BEAM, learn.as_ref(), self.demote, c),
@@ -6711,6 +7138,7 @@ impl Engine {
         // An optional-pack word is unknown to the model here as in the decoder (docs/spec/decoder.md §2.5); `history()` itself is unchanged.
         let id = |s: &str| st.capped.model_id(&st.lm, s);
         let cut = self.run_cut().filter(|_| st.lm.uses_tri(cfg));
+        let today = if self.read_user().is_some() { self.today() } else { 0 };
         // docs/spec/decoder.md §4.3: the first sentence starts from the history word of the left context; `open` is whether
         // the current sentence has a word (the history word is not one, and its own eos is not scored).
         let mut prev = history(&self.left, &st.lm);
@@ -6745,7 +7173,9 @@ impl Engine {
             // docs/spec/decoder.md §3.3 (the learned-boost exception): a word the learner boosted (lp above its best capped lp under its reading, the test of
             // `boosted`) was scored by the decoder without the Kneser-Ney substitution; score it the same way here.
             // A word that matched a rule 10 record (`sinit`) is not one of those; its lp is its own entry's (docs/spec/learning.md §7.2, the pool is unlifted).
-            let learned = !sinit && self.syls.get(at..at + n).and_then(|s| st.capped.best_lp_with(s, w, self.tone3)).is_some_and(|best| *lp > best);
+            // A word of the user is one when its row in the lexicon was raised, or when it has none and was picked in this context.
+            let own = |s: &[String]| st.capped.best_lp_with(s, w, self.tone3).or_else(|| self.user_lp(s, w, today));
+            let learned = !sinit && self.syls.get(at..at + n).and_then(own).is_some_and(|best| *lp > best);
             // A learned word is scored by P2 alone (no Kneser-Ney substitution, no table), as in the decoder.
             // A fixed word is the right neighbour that closes the stretch before it (`End::Next`), so (b') applies to its term.
             let fixed_here = self.fixed.iter().any(|f| f.start == at);
@@ -6785,7 +7215,7 @@ impl Engine {
         let digits = if mode == ResetMode::Commit { self.digit_flush().unwrap_or_default().0 } else { String::new() };
         if mode == ResetMode::Commit && !self.run.is_empty() && !self.run_ascii {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
-            self.run = english_writing(&self.run);
+            self.run = english_writing(&self.take_run_shown());
         }
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
         self.clear_all();
@@ -6802,10 +7232,16 @@ impl Engine {
         r
     }
 
-    fn key_timed(&mut self, k: Key) -> Result<Output, EngineError> {
+    fn key_timed(&mut self, mut k: Key) -> Result<Output, EngineError> {
+        // docs/spec/keys-and-composition.md §4.1.6: a selection letter is its digit from here on, so every window and row takes it by the digit's own rule.
+        if k.kind == KeyKind::Char && k.modifiers == 0 && self.letters_pick() {
+            if let Some(n) = SELECT_LETTERS.find(k.ch) {
+                k.ch = (b'1' + n as u8) as char;
+            }
+        }
         // The shell reads the left text only before a key that may start a composition (a character key without modifiers or with Shift alone);
-        // other keys start one too (Ctrl+\ on an empty composition), and Backspace to empty or Esc on unfinished symbols alone leaves the text of an
-        // earlier composition, perhaps another app's. A key on an empty composition without a `set_left_context` since the last key forgets it.
+        // other keys start one too (Ctrl+\ on an empty composition). An earlier composition's text, perhaps another app's, went when that one ended
+        // (`close_call`), except under a window open on an empty composition: a key there without a `set_left_context` since the last key forgets it.
         if !std::mem::take(&mut self.left_fresh) && self.composition_empty() {
             self.clear_left();
         }
@@ -6830,6 +7266,7 @@ impl Engine {
         // composition starts a new one (however the last one emptied: commit, Esc, Backspace), so the mark goes first.
         if self.composition_empty() {
             self.paused = false;
+            self.barred.clear();
         }
         if !self.learning {
             self.paused = true;
@@ -6868,6 +7305,9 @@ impl Engine {
             self.pred_chain = chain_before;
         }
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         match &mut r {
             Err(_) => self.clear_all(),
             Ok(o) if std::mem::take(&mut self.pred_dirty) => {
@@ -6981,7 +7421,7 @@ impl Engine {
                 let Some(&(a, b, word)) = old.iter().find(|o| o.0 == next) else { break };
                 let put_back = snap.frozen.contains(&(a, b));
                 let fits = b <= to.min(lcp) && (put_back || b + CAP_EDGE <= lcp) && !self.forgot.iter().any(|&(x, y)| a < y && x < b);
-                if !fits || st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none() {
+                if !fits || (st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none() && !self.is_user_word(&self.syls[a..b], word)) {
                     break;
                 }
                 frozen.push(Fixed::frozen(a, b, word.clone()));
@@ -7061,6 +7501,8 @@ impl Engine {
         if let Some(c) = self.en_words.clone().filter(|c| c.key == key) {
             return Some(c);
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let c = Arc::new(EnWords { key, words: st.capped.predict_index(&st.lm).digit_words_shared(&table.all_words()) });
         self.en_words = Some(c.clone());
         Some(c)
@@ -7105,11 +7547,12 @@ impl Engine {
     }
 
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
-    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`.
+    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`. A word that a pick
+    /// cannot type (`fixes_whole`, `fixes_by_character`) is left out: another one would show in its place.
     fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
         let rk = record_key(key.to_string(), None);
         let mut seen_pairs: HashSet<(&[String], &str)> = HashSet::new();
-        let mut best_by_word: HashMap<&str, (&[String], f64)> = HashMap::new();
+        let mut found: Vec<(&[String], &str, f64)> = Vec::new();
         for r in self.learner.context_records(&rk) {
             if r.word.is_empty() || !r.word.chars().all(is_han) || r.reading.is_empty() {
                 continue;
@@ -7119,26 +7562,38 @@ impl Engine {
             }
             let w = self.learned_weight(key, None, &r.reading, &r.word, today);
             if w > 0.0 {
-                match best_by_word.entry(r.word.as_str()) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert((r.reading.as_slice(), w));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        let cur = e.get_mut();
-                        if w > cur.1 || (w == cur.1 && r.reading.as_slice() < cur.0) {
-                            *cur = (r.reading.as_slice(), w);
-                        }
-                    }
-                }
+                found.push((r.reading.as_slice(), r.word.as_str(), w));
             }
         }
-        let mut out: Vec<(Vec<String>, String, f64)> = best_by_word
-            .into_iter()
-            .map(|(word, (rd, w))| (rd.to_vec(), word.to_string(), w))
-            .collect();
-        out.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-        out.truncate(PREDICT_MAX);
+        found.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(b.1)).then_with(|| a.0.cmp(b.0)));
+        // Best first, so the lexicon is asked only until the row is full.
+        let mut out: Vec<(Vec<String>, String, f64)> = Vec::new();
+        for (rd, word, w) in found {
+            if out.len() == PREDICT_MAX {
+                break;
+            }
+            if out.iter().all(|o| o.1 != word) && (self.fixes_whole(rd, word) || self.fixes_by_character(rd, word)) {
+                out.push((rd.to_vec(), word.to_string(), w));
+            }
+        }
         out
+    }
+
+    /// Whether `word` stays when it is fixed over `reading`: the lexicon has it (packs and colloquial readings included), it is a new word with
+    /// its record, or the user added it. `refresh_lm` unfixes any other.
+    fn fixes_whole(&self, reading: &[String], word: &str) -> bool {
+        self.read_learner().is_some_and(|l| l.new_word_day(reading, word).is_some()) || self.lex.has_with(reading, word, self.tone3) || self.is_user_word(reading, word)
+    }
+
+    /// Whether the lexicon has every character of `word` under its own syllable. A learned word whose pack is off can still be typed so.
+    fn fixes_by_character(&self, reading: &[String], word: &str) -> bool {
+        word.chars().count() == reading.len()
+            && word.chars().zip(reading).all(|(c, r)| self.lex.has_with(std::slice::from_ref(r), c.encode_utf8(&mut [0; 4]), self.tone3))
+    }
+
+    /// The left context the small model orders a row by.
+    fn model_left(&self) -> &str {
+        if self.tinylm.as_ref().is_some_and(|m| m.left_len().is_some()) { &self.left_full } else { &self.left }
     }
 
     /// docs/spec/prediction.md §12.1, the plan: everything `recompute_pred` does on the main thread, up to the `predict_*_capped` calls. Clears the row
@@ -7195,7 +7650,6 @@ impl Engine {
         let learned = self.learning_read && !self.learner.is_empty();
         let today = self.today();
         let need_weights = background && self.pred_async && self.pred_model && self.jobs_on();
-        let model_left = if self.tinylm.as_ref().is_some_and(|m| m.left_len().is_some()) { self.left_full.as_str() } else { self.left.as_str() };
         if self.pred_chain {
             let english_here = etable.as_deref().zip(ecache.as_deref()).filter(|_| dv.is_none()).is_some_and(|(t, _)| {
                 self.english_before(n).is_some_and(|w| t.get(&w).is_some())
@@ -7208,6 +7662,8 @@ impl Engine {
                 && !english_here
                 && self.path.last().is_some_and(|last| !last.is_punct && !last.word.is_empty() && last.word.chars().all(is_han));
             if valid_last {
+                let key = context_key(&format!("{}{}", self.left, self.display));
+                let next_weights_vec = if learned { self.chain_learned_weights(&key, today) } else { Vec::new() };
                 let last = self.path.last().unwrap();
                 let v = last.word.clone();
                 let u = self.path.len().checked_sub(2).and_then(|i| {
@@ -7218,9 +7674,7 @@ impl Engine {
 
                 #[cfg(feature = "pred-probe")]
                 self.pred_probe_query();
-                let key = context_key(&format!("{}{}", self.left, self.display));
-                let next_before = if need_weights { format!("{model_left}{}", self.display) } else { String::new() };
-                let next_weights_vec = if learned { self.chain_learned_weights(&key, today) } else { Vec::new() };
+                let next_before = if need_weights { format!("{}{}", self.model_left(), self.display) } else { String::new() };
                 let next_gate = !next_weights_vec.is_empty();
                 let next_limit = if need_weights { PREDICT_CHAIN_MODEL_K } else { PREDICT_MAX };
                 let mut qs = vec![PQuery {
@@ -7372,7 +7826,7 @@ impl Engine {
                 Some(word) => PCall::English(word, v),
                 None => PCall::General(v),
             };
-            let before = if need_weights { format!("{model_left}{before}") } else { String::new() };
+            let before = if need_weights { format!("{}{before}", self.model_left()) } else { String::new() };
             Some(PQuery { group, start: s, key, shown, before, gate, weights, call, units, mode, limit, max_chars })
         };
         // Path starts are strictly increasing (every token is at least one position wide), so no start repeats.
@@ -7403,7 +7857,7 @@ impl Engine {
                         // An abbreviation's cuts (up to `ABBR_MAX_CUTS`) never copy weights: the job scores their items as offered.
                         let (gate, weights) = self.pred_gate(learned, &key, &units, mode_c, today, false);
                         let limit = if gate { PREDICT_SCAN } else { PREDICT_MAX };
-                        let before = if need_weights { format!("{model_left}{before}") } else { String::new() };
+                        let before = if need_weights { format!("{}{before}", self.model_left()) } else { String::new() };
                         qs.push(PQuery { group: PGroup::Cut, start: n, key: key.clone(), shown: String::new(), before, gate, weights, call: PCall::General(v.clone()), units, mode: mode_c, limit, max_chars });
                     }
                 }
@@ -7550,8 +8004,14 @@ impl Engine {
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
         self.syls.splice(start..end, reading);
-        let key = pre.is_some().then_some(key);
-        self.fixed.push(Fixed { start, end: start + m, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false });
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None };
+        if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
+            // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
+            self.fixed.extend(word.chars().enumerate().map(|(i, c)| Fixed { piece: Some((i, m)), ..fix(start + i, start + i + 1, c.to_string(), None, None) }));
+        } else {
+            let key = pre.is_some().then_some(key);
+            self.fixed.push(fix(start, start + m, word, pre, key));
+        }
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;
@@ -7593,7 +8053,7 @@ impl Engine {
         self.path.clear();
         self.unigram_spans.clear();
         self.cands = None;
-        self.run.clear();
+        self.open_run(String::new());
         self.run_ascii = false;
         self.run_rev = false;
         self.revert_point = None;
@@ -7611,6 +8071,53 @@ impl Engine {
         self.clear_decode_caches();
         self.clear_pred();
         self.paused = false;
+        self.drop_leftovers();
+    }
+
+    /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
+    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
+    ///
+    /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
+    /// allocations back, or are overwritten too where the next key would wait for new ones. `core/tests/ended_composition.rs` searches every live heap block under 1 MiB afterwards (larger ones are tables of the shipped
+    /// files), `a_reset_takes_every_field` looks at each field. What stays:
+    /// - what was learned, the words the user added, and words that were forgotten but are not out of the file yet;
+    /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
+    /// - memory given back to the allocator is not zeroed, nor are the working buffers of the small model (docs/spec/semantic-rerank.md §2.4);
+    /// - when a value moves into a field, the bytes it does not use (an empty `Option`, padding) can come along from the stack, with what was there
+    ///   before. Seen in `cands`, `reread`, `reread_in`, `flypy_cache` and `d_reuse`: a key or two or a word of the lexicon, never a sentence or a
+    ///   whole syllable.
+    fn drop_leftovers(&mut self) {
+        self.up_run = None;
+        self.ls_now = None;
+        self.la_now = None;
+        self.ld_now = None;
+        self.late_in = None;
+        self.auto_event = None;
+        self.cap = None;
+        self.forgot.clear();
+        self.free.clear();
+        self.barred.clear();
+        self.d_reuse.forget();
+        // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
+        // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
+        for s in [&mut self.display, &mut self.typed, &mut self.run] {
+            wipe(s);
+        }
+        wipe_list(&mut self.pend_prev, [None; 3]);
+        release(&mut self.syls);
+        release(&mut self.fixed);
+        release(&mut self.path);
+        release(&mut self.unigram_spans);
+        release(&mut self.pred);
+        release(&mut self.forgot);
+        release(&mut self.free);
+        release(&mut self.barred);
+        release(&mut self.zhuyin_caches);
+        release(&mut self.lift_caches);
+        self.flypy.wipe();
+        self.flypy_cache = TonelessDecodeCache::default();
+        self.pinyin.wipe();
     }
 
     fn pending(&self) -> String {
@@ -7649,7 +8156,7 @@ impl Engine {
     /// Zhuyin. `active_span` measures the unfinished part with this same string.
     fn unfinished(&self) -> String {
         if !self.run.is_empty() {
-            self.run.clone() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
+            self.run_shown().into_owned() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
         } else if self.raw_preedit_shown() {
             let mut raw = self.typed.clone();
             if let Some(tone) = self.pend_tone {
@@ -7677,7 +8184,7 @@ impl Engine {
             let mut text = self.flypy.confirmed_text();
             let run_start = text.encode_utf16().count() as u32;
             let run = if !self.flypy.en_run.is_empty() {
-                text.push_str(&self.flypy.en_run);
+                text.push_str(&self.flypy.en_run_shown());
                 let end_utf16 = text.encode_utf16().count() as u32;
                 (run_start, end_utf16 - run_start)
             } else {
@@ -7870,7 +8377,7 @@ impl Engine {
                 }
             },
         };
-        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len }
+        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len, candidate_keys: self.letters_pick() as u32 }
     }
 
     /// docs/spec/english-mixed.md §4.7: where the open English run sits among the units (the cursor), if one is open. The decode treats
@@ -7941,6 +8448,7 @@ impl Engine {
         let fuzzy = self.effective_fuzzy();
         // The clock (a libc time conversion) is read only when a record could use it.
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
+        let user = user_words_of(&self.user, self.learning_read, self.user_score);
         // docs/spec/learning.md §8.4: a fixed word the lexicon lacks is a new word picked in the window; once its record is
         // gone (forgotten, cleared, or hidden by `set_learning_read(false)`) the span is unfixed and decoded again, never an error.
         if self.fixed.iter().any(|f| f.end - f.start >= NEWWORD_MIN) {
@@ -7950,6 +8458,7 @@ impl Engine {
                 syls[f.start].starts_with(PUNCT_PREFIX)
                     || learner.is_some_and(|l| l.new_word_day(r, &f.word).is_some())
                     || lex.has_with(r, &f.word, colloq)
+                    || user.is_some_and(|u| u.words.is_used(r, &f.word))
             });
         }
         let mut lp_fixed = Vec::with_capacity(self.fixed.len());
@@ -7961,6 +8470,8 @@ impl Engine {
                 (0.0, 0.0)
             } else if let Some(x) = st.capped.best_lp_delta_with(r, &f.word, self.tone3) {
                 x
+            } else if let Some(lp) = self.user_lp(r, &f.word, today) {
+                (lp, 0.0)
             } else {
                 // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
                 let w = self.read_learner().and_then(|l| l.new_word_weight(r, &f.word, today)).ok_or(EngineError::Internal)?;
@@ -8016,14 +8527,14 @@ impl Engine {
                     Some(f) if !self.is_punct(f.start) => End::Next { word: &f.word, lp: lp_fixed[gap], delta: delta_fixed[gap] },
                     _ => End::Eos,
                 };
-                let before = format!("{}{out}{}", self.left, if after_run { self.run.as_str() } else { "" });
-                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run));
+                let before = format!("{}{out}{}", self.left, if after_run { self.run_shown() } else { Cow::Borrowed("") });
+                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run_shown()));
                 let after = run_next.as_deref().or(self.syls.get(stop).map(String::as_str));
                 // docs/spec/learning.md §7.2 and §7.3: with a job the pool, its n-gram scores, the anchor and the display before the rerank are the decode that
                 // ignores rule 10 records (`Sinit::Off`); the lift only finds the learned path below. Without a job a rule 10 record has no effect (docs/spec/learning.md §7.6):
                 // the decode is `Sinit::Off` too.
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
-                    learner: &self.learner, before: &before, after, today, eps_global: self.eps_global, sinit: Sinit::Off,
+                let learn = ((self.learning_read && !self.learner.is_empty()) || user.is_some()).then(|| Learn {
+                    learner: &self.learner, before: &before, after, today, eps_global: self.eps_global, sinit: Sinit::Off, user,
                 });
                 let tone3 = t3_on.map(|_| (&t3[start..stop], crate::tone3::DELTA_TONE3));
                 // docs/spec/decoder.md §4.7: the mixed words that may start this stretch (none behind an open run: it is no token yet).
@@ -8051,12 +8562,13 @@ impl Engine {
                     .map_err(|_| EngineError::Internal)?
                 };
                 let eligible = jobs && best.len() >= 2;
+                let own = if eligible && user.is_some() { self.own_words(placed_of(&best[0].1), &self.syls[start..stop]) } else { Vec::new() };
                 // docs/spec/decoder.md §6.5: the pool is the first TOPK paths with no fuzzy word; none when the n-gram first has one.
-                let pool = if eligible { rerank_pool(&best, TOPK) } else { None };
+                let pool = if eligible { rerank_pool_among(&best, TOPK, |i| keeps(&own, || placed_of(&best[i].1))) } else { None };
                 self.fuzzy_skips += usize::from(eligible && pool.is_none());
                 // A pool of fewer than 2 paths has nothing to choose among: no job, and not the guard's doing, so it is not counted.
                 let pool = pool.filter(|p| p.len() >= 2);
-                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3);
+                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3, today);
                 self.guard_skips += usize::from(guarded);
                 let pool = pool.filter(|_| !guarded);
                 // docs/spec/learning.md §7.3 and §7.4: the learned sentence-start characters of the stretch, and the pool with a learned path in it.
@@ -8065,16 +8577,33 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode_segment_fuzzy(
-                        &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
-                        crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
-                    )
+                    let cached = sidx < 16;
+                    #[cfg(test)]
+                    let cached = cached && !self.lift_uncached;
+                    let mut lifted = if cached {
+                        if self.lift_caches.len() <= sidx {
+                            self.lift_caches.resize_with(sidx + 1, Default::default);
+                        }
+                        decode_segment_fuzzy_cached(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), self.recur_gen, tone3, mixed,
+                            &mut self.lift_caches[sidx],
+                        )
+                    } else {
+                        decode_segment_fuzzy(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
+                        )
+                    }
                     .map_err(|_| EngineError::Internal)?;
+                    lifted.retain(|p| keeps(&own, || placed_of(&p.1)));
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
                         Swap::Kept => {}
                     }
+                } else if let Some(c) = self.lift_caches.get_mut(sidx) {
+                    *c = Default::default(); // not lifted this time: its columns are not kept for a later key
                 }
                 let in_job = pool.is_some();
                 // docs/spec/english-mixed.md §4.4: the token before a path that takes the mixed word shows the table's writing of the English part (the same
@@ -8094,7 +8623,7 @@ impl Engine {
                     let top: Vec<&Scored> = pool.iter().map(|&i| &best[i]).collect();
                     let mut gap_text = out[job_end..].to_string();
                     if let Some(o) = cut_out.filter(|&o| o >= job_end) {
-                        gap_text.insert_str(o - job_end, &self.run); // the model sees the run between the Chinese on its two sides
+                        gap_text.insert_str(o - job_end, &self.run_shown()); // the model sees the run between the Chinese on its two sides
                     }
                     // The decoder's order (the pool after `sinit_swap`): the mask with the decoder's first path as the base, each path's pool weight,
                     // and the order they give (docs/spec/decoder.md §7, docs/spec/semantic-rerank.md §3.1.1).
@@ -8138,6 +8667,7 @@ impl Engine {
             }
         }
         self.zhuyin_caches.truncate(stretch_idx.min(16));
+        self.lift_caches.truncate(stretch_idx.min(16));
         self.display = out;
         self.path = path;
         self.mixed_sync();
@@ -8210,8 +8740,10 @@ impl Engine {
     /// from the lifted decode and the learning term in the fused score. The records of the other rules boost as ever and keep the guard.
     /// A word read through the sandhi source (docs/spec/decoder.md §6.6; `t3` is the composition's position table) is compared under the lexicon reading it was
     /// found under, so it is boosted only when learning lifted it there.
-    fn boosted(&self, st: &LmState, from: usize, words: &[DecodedWord], t3: &[crate::tone3::Pos]) -> bool {
-        if !self.learning_read || self.learner.is_empty() {
+    /// A word of the user scores above that row anyway. It is boosted when a pick in this context lifted it above that as well; otherwise the
+    /// stretch is reranked, among the paths that keep the word (`keeps`).
+    fn boosted(&self, st: &LmState, from: usize, words: &[DecodedWord], t3: &[crate::tone3::Pos], today: i64) -> bool {
+        if (!self.learning_read || self.learner.is_empty()) && self.read_user().is_none() {
             return false;
         }
         let mut at = from;
@@ -8234,9 +8766,10 @@ impl Engine {
             // `rerank_pool`.)
             // A word the capped lexicon lacks under its reading is a learned new word (docs/spec/learning.md §8.4): taught, so boosted.
             let sandhi = |s: &[String]| self.lex.tone3_reading(s, t3.get(at - n..at).unwrap_or(&[]), w.as_str());
-            span.is_none_or(|s| {
-                let s = sandhi(s).unwrap_or_else(|| s.to_vec());
-                !s.iter().any(|x| !self.lex.has_syllable(x)) && st.capped.best_lp_with(&s, w.as_str(), self.tone3).is_none_or(|best| lp > best)
+            span.is_none_or(|typed| {
+                let s = sandhi(typed).unwrap_or_else(|| typed.to_vec());
+                !s.iter().any(|x| !self.lex.has_syllable(x))
+                    && self.untaught_lp(typed, w.as_str(), st.capped.best_lp_with(&s, w.as_str(), self.tone3), today).is_none_or(|best| lp > best)
             })
         })
     }
@@ -8302,6 +8835,7 @@ impl Engine {
             self.learn_leading(k, &prefix);
             let combined_left = format!("{}{}", self.left, prefix);
             let ck = context_key(&combined_left);
+            wipe(&mut self.left);
             self.left = if ck == SENTINEL { String::new() } else { ck };
             if let Some(l) = self.tinylm.as_ref().and_then(|m| m.left_len()) {
                 let base = if self.left_full.is_empty() {
@@ -8310,9 +8844,11 @@ impl Engine {
                     format!("{}{prefix}", self.left_full)
                 };
                 self.left_cut |= base.chars().nth(l).is_some();
+                wipe(&mut self.left_full);
                 self.left_full = last_chars(&base, l);
             } else {
                 let base = format!("{}{prefix}", self.left_full);
+                wipe(&mut self.left_full);
                 self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
                 self.left_cut = false;
             }
@@ -8411,7 +8947,7 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
-            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &scheme))))
         } else {
             None
         };
@@ -8427,7 +8963,7 @@ impl Engine {
                 return Arc::clone(fkb);
             }
         }
-        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &self.shuangpin_scheme));
         self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
         fkb
     }
@@ -8512,7 +9048,7 @@ impl Engine {
             if self.flypy.en_run_ascii {
                 self.flypy.en_run.clone()
             } else {
-                english_writing(&self.flypy.en_run)
+                english_writing(&self.flypy.en_run_shown())
             }
         } else {
             String::new()
@@ -8613,7 +9149,7 @@ impl Engine {
 
     fn flypy_end_run(&mut self) {
         self.clear_pred();
-        let raw = std::mem::take(&mut self.flypy.en_run);
+        let raw = self.flypy.take_en_run_shown();
         let verbatim = std::mem::take(&mut self.flypy.en_run_ascii);
         if raw.is_empty() {
             return;
@@ -8628,6 +9164,12 @@ impl Engine {
         }
         self.flypy.en_run.push(c);
         self.flypy.en_run_ascii |= self.ascii;
+    }
+
+    /// The Shift+letter that opens a run (docs/spec/english-mixed.md §4.8).
+    fn flypy_run_push_first(&mut self, upper: char) {
+        self.flypy_run_push(upper);
+        self.flypy.en_run_lower = (self.english_lower_first && !self.ascii).then(|| self.flypy.en_run.len() - 1); // the ASCII state: as typed
     }
 
     fn flypy_restore_last_en_own(&mut self) {
@@ -8823,6 +9365,7 @@ impl Engine {
         match k.kind {
             KeyKind::Backspace if m == 0 => {
                 self.flypy.en_run.pop();
+                self.flypy.trim_en_run_lower();
                 self.flypy.en_run_ascii &= !self.flypy.en_run.is_empty();
                 if self.flypy.en_run.is_empty() {
                     self.clear_pred();
@@ -8837,6 +9380,7 @@ impl Engine {
             KeyKind::Esc if m == 0 => {
                 self.flypy.en_run.clear();
                 self.flypy.en_run_ascii = false;
+                self.flypy.en_run_lower = None;
                 self.clear_pred();
                 if self.flypy.is_empty() {
                     self.clear_all();
@@ -8857,6 +9401,7 @@ impl Engine {
                                     let tail = &u[up_len..];
                                     self.flypy.en_run.clear();
                                     self.flypy.en_run_ascii = false;
+                                    self.flypy.en_run_lower = None;
                                     self.clear_pred();
                                     self.flypy_push_mixed_split(orig_prefix.to_string(), en_part, han_part, rm.reading, tail.to_string(), None);
                                     return self.handled();
@@ -8914,6 +9459,7 @@ impl Engine {
         self.clear_pred();
         if !self.flypy.en_run.is_empty() {
             truncate_previous_ascii_word(&mut self.flypy.en_run);
+            self.flypy.trim_en_run_lower();
             if !self.flypy.en_run.is_empty() {
                 self.pred_dirty = true;
                 return self.handled();
@@ -9062,7 +9608,7 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m (and scheme 0 with `ctrl_punct`): drop popup and commit composition + mark.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 let mut buf = [0u8; 4];
                 return Ok(self.commit_punct_popup_choice(p.encode_utf8(&mut buf)));
@@ -9227,7 +9773,7 @@ impl Engine {
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if (ms || self.ctrl_punct) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 if self.flypy.is_empty() {
                     self.clear_left();
@@ -9381,7 +9927,7 @@ impl Engine {
                 return self.handled();
             }
             if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.english {
-                self.flypy_run_push(k.ch.to_ascii_uppercase());
+                self.flypy_run_push_first(k.ch.to_ascii_uppercase());
                 self.pred_dirty = true;
                 return self.handled();
             }
@@ -9407,7 +9953,7 @@ impl Engine {
             for ch in trailing.chars() {
                 self.flypy_run_push(ch);
             }
-            self.flypy_run_push(k.ch.to_ascii_uppercase());
+            self.flypy_run_push_first(k.ch.to_ascii_uppercase());
             self.pred_dirty = true;
             return self.handled();
         }
@@ -9511,6 +10057,7 @@ impl Engine {
                             let mut letters = if by_table { last.raw } else { last.word };
                             letters.pop();
                             self.flypy.en_run = letters;
+                            self.flypy.en_run_lower = None;
                             self.flypy.en_run_ascii = (self.ascii || !by_table) && !self.flypy.en_run.is_empty();
                             if !self.flypy.en_run.is_empty() {
                                 self.pred_dirty = true;
@@ -9723,6 +10270,7 @@ impl Engine {
         // while exact_cands retains decaying entries on full readings so Cmd+Backspace can still forget them.
         let active_new_words: Vec<(&[String], &str, f64)> = new_words.iter().copied().filter(|&(_, _, wt)| wt >= crate::learn::ACTIVE).collect();
         let before_confirmed = format!("{}{}", self.left, self.flypy.confirmed_text());
+        let user = self.read_user().map(|user| Toneless { user, learner: &self.learner, today });
 
         let mut list: Vec<(String, usize)> = Vec::new();
         let mut meta: Vec<FlypyCandMeta> = Vec::new();
@@ -9778,9 +10326,10 @@ impl Engine {
                 crate::fuzzy::DELTA_SOUND,
                 colloq,
                 &new_words,
+                user,
             )
         } else {
-            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words)
+            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words, user)
         };
 
         let mut best_trailing_comp_score: Option<f64> = None;
@@ -9798,11 +10347,12 @@ impl Engine {
                     self.demote,
                     colloq,
                     &active_new_words,
+                    user,
                     pred_active,
                 )
             } else {
                 self.lex
-                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words)
+                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words, user)
             };
 
             let has_lex_exact = completions.iter().any(|c| c.exact_trailing && c.is_lexicon_word);
@@ -9896,6 +10446,7 @@ impl Engine {
                     self.demote,
                     colloq,
                     &active_new_words,
+                    user,
                     true,
                 );
                 completions.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
@@ -10212,6 +10763,7 @@ impl Engine {
         let mixed_en = self.flypy_mixed_english();
         let mut decoded_text = String::new();
         let mut consumed_segs = 0usize;
+        let user = user_words_of(&self.user, self.learning_read, self.user_score);
 
         if n == 0 {
             self.flypy_cache.clear();
@@ -10222,13 +10774,14 @@ impl Engine {
                 let cfg = st.lm.scoring(self.profile);
                 let ctx_k = context_key(&before_confirmed);
                 let prev = if ctx_k == crate::learn::SENTINEL { "<s>" } else { history(&ctx_k, &st.lm) };
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
+                let learn = ((self.learning_read && !self.learner.is_empty()) || user.is_some()).then(|| Learn {
                     learner: &self.learner,
                     before: &before_confirmed,
                     after: None,
                     today,
                     eps_global: self.eps_global,
                     sinit: Sinit::Off,
+                    user,
                 });
                 let mut decoded_n = decode_n;
                 let mut best_opt = None;
@@ -10308,7 +10861,8 @@ impl Engine {
                     if self.jobs_on() && decoded_n >= 2 && best.len() >= 2 {
                         if let Some(model) = &self.tinylm {
                             let scored = toneless_to_scored(&best);
-                            let pool = rerank_pool(&scored, TOPK);
+                            let own = if user.is_some() { self.own_words(placed_of_toneless(&best[0].1), &[]) } else { Vec::new() };
+                            let pool = rerank_pool_among(&scored, TOPK, |i| keeps(&own, || placed_of_toneless(&best[i].1)));
                             self.fuzzy_skips += usize::from(pool.is_none());
                             let pool = pool.filter(|p| p.len() >= 2);
                             let guarded = pool.is_some()
@@ -10316,7 +10870,7 @@ impl Engine {
                                 && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
                                     !*mixed
                                         && !r_span.iter().any(|s| !self.lex.has_syllable(s))
-                                        && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
+                                        && self.untaught_lp(r_span, w, st.capped.best_lp_with(r_span, w, colloq), today).is_none_or(|b| *lp > b)
                                 });
                             self.guard_skips += usize::from(guarded);
                             if let Some(mut pool) = pool.filter(|_| !guarded) {
@@ -10325,7 +10879,7 @@ impl Engine {
                                     self.sinit.stretches += 1;
                                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
                                     let lifted_mixed = (!winning_mixed.is_empty()).then_some((winning_mixed.as_slice(), self.mixed_bonus));
-                                    let lifted = decode_segment_toneless(
+                                    let mut lifted = decode_segment_toneless(
                                         &st.capped,
                                         &segs[..decoded_n],
                                         &st.lm,
@@ -10342,6 +10896,7 @@ impl Engine {
                                         lifted_mixed,
                                     )
                                     .map_err(|_| EngineError::Internal)?;
+                                    lifted.retain(|p| keeps(&own, || placed_of_toneless(&p.1)));
                                     match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
                                         Swap::Missing => self.sinit.missing += 1,
                                         Swap::In => self.sinit.swaps += 1,
@@ -10518,9 +11073,10 @@ impl Engine {
                     crate::fuzzy::DELTA_SOUND,
                     colloq,
                     &[],
+                    None,
                 )
             } else {
-                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[])
+                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[], None)
             };
             for c in cands {
                 list.push((c.word, c.span_len));
@@ -10608,10 +11164,10 @@ impl Engine {
                 None
             } else if is_completion {
                 let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
-                (index != first_zh_idx).then(String::new)
-            } else if self.in_lexicon(&reading, &word) {
+                (index != first_zh_idx).then(|| self.flypy_displaced_completion(index, &reading, &word))
+            } else if self.in_lexicon(&reading, &word) || self.is_user_word(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
-                (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
+                (shown_prefix.chars().count() == span_len && shown_prefix != word).then(|| self.flypy_displaced(shown_prefix, &reading, &word))
             } else {
                 None
             };
@@ -10626,6 +11182,7 @@ impl Engine {
                         && !d.reading.is_empty()
                         && self.learner.new_word_day(&d.reading, &d.word).is_some()
                         && !self.in_lexicon(&d.reading, &d.word)
+                        && !self.in_user_list(&d.reading, &d.word)
                     {
                         let entry = (d.reading.clone(), d.word.clone());
                         if !displaced_new.contains(&entry) {
@@ -10696,7 +11253,7 @@ impl Engine {
                     && !c.is_new
                     && c.reading.len() == 1
                     && c.word.chars().count() == 1
-                    && c.displaced.as_ref().is_some_and(|d| !d.is_empty() && d != &c.word);
+                    && c.displaced.as_ref().is_some_and(|d| !d.word.is_empty() && d.word != c.word);
                 flat.push((c.word.as_str(), c.reading.as_slice(), repicked));
             }
         }
@@ -10746,7 +11303,7 @@ impl Engine {
         }
         flush(&mut run);
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -10763,6 +11320,7 @@ impl Engine {
                 && !r.iter().any(|s| s.starts_with(PUNCT_PREFIX))
                 && self.learner.new_word_day(r, w).is_some_and(|d| d != today)
                 && !self.in_lexicon(r, w)
+                && !self.in_user_list(r, w)
                 && seen.insert((r.to_vec(), w.to_string()))
             {
                 out.push((r.to_vec(), w.to_string()));
@@ -10788,7 +11346,7 @@ impl Engine {
             return;
         }
         let new_on = self.newword && !self.paused;
-        let today = self.today();
+        let (today, colloq) = (self.today(), self.colloq_on());
         let learns = if new_on { self.flypy_new_word_spans() } else { Vec::new() };
         let halves: Vec<(Vec<String>, String)> = if self.newword {
             self.flypy.confirmed.iter().flat_map(|c| c.displaced_new.iter().cloned()).collect()
@@ -10809,10 +11367,11 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let mut touched = Vec::new();
+            let known = Known::of(&self.lex, colloq, &self.user);
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
-                if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word) {
+                if let Some(displaced) = c.displaced.as_ref().filter(|d| d.word != c.word) {
                     if !c.reading.is_empty() && !c.is_single_key {
                         let base_ctx = context_key(&before_text);
                         let next_syl = if base_ctx == SENTINEL {
@@ -10826,25 +11385,20 @@ impl Engine {
                             None
                         };
                         let ctx = record_key(base_ctx, next_syl);
-                        touched.extend(self.learner.teach(&ctx, &c.reading, &c.word, displaced, today));
+                        lessons.teach_over(&ctx, &c.reading, &c.word, displaced);
                     }
                 }
                 before_text.push_str(&c.word);
             }
             for c in &self.flypy.confirmed {
                 if let Some((key, reading, word)) = &c.en_mixed_learn {
-                    touched.push(self.learner.teach_en(key, reading, word, today));
+                    lessons.teach_en(key, reading, word);
                 }
             }
-            for (reading, word) in &learns {
-                touched.push(self.learner.learn_new(reading, word, today));
-            }
-            for (reading, word) in &halves {
-                touched.extend(self.learner.halve_new(reading, word, today));
-            }
-            for (reading, word) in &uses {
-                touched.extend(self.learner.use_new(reading, word, today));
-            }
+            learns.iter().for_each(|(reading, word)| lessons.learn_new(reading, word));
+            halves.iter().for_each(|(reading, word)| lessons.halve_new(reading, word));
+            uses.iter().for_each(|(reading, word)| lessons.use_new(reading, word));
+            let touched = lessons.touched;
             if !touched.is_empty() || self.must_rewrite {
                 self.persist(&touched);
             }
@@ -10874,6 +11428,7 @@ impl Engine {
                 ) || ((is_char || is_keypad) && ('1'..='9').contains(&k.ch))))
         {
             let scheme1_caps_shift_letter = self.key_scheme == 1
+                && self.full_width_keys
                 && matches!(self.layout, Layout::Standard | Layout::Eten)
                 && !self.ascii
                 && is_char
@@ -10925,7 +11480,7 @@ impl Engine {
         // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
         // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
-        if (ms || self.ctrl_punct) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 self.drun = None;
                 self.clear_pred();
@@ -10956,6 +11511,7 @@ impl Engine {
         // `CapsLock+Shift+letter` bypasses rule 1 so rule 2n / full-width Shift+letter emits lower-case, `run_key` pushes lower-case,
         // `drun_boundary` settles by screen, and `candidate_key_ms` eats it.
         let ms_caps_shift_letter = ms
+            && self.full_width_keys
             && !self.ascii
             && is_char
             && m == (MOD_SHIFT | MOD_CAPSLOCK)
@@ -10990,7 +11546,7 @@ impl Engine {
         // and no backtick leader, run, row or digit run open it toggles the full-width state, in the ASCII state too; with a window open
         // it is eaten. When a candidate window is open, scheme 1 respects the window's latched `c.ms` (docs/spec/keys-and-composition.md §4.1.1)
         // so a scheme-0 horizontal window still pages on Space even after `set_key_scheme(1)`.
-        if (ms || self.key_scheme == 2)
+        if ((ms && self.full_width_keys) || self.key_scheme == 2)
             && k.kind == KeyKind::Space
             && m == MOD_SHIFT
             && !self.backtick_leader
@@ -11058,7 +11614,8 @@ impl Engine {
             self.clear_pred();
             let opened = self.run.is_empty();
             if opened {
-                self.run = std::mem::take(&mut self.typed);
+                let typed = std::mem::take(&mut self.typed);
+                self.open_run(typed);
                 self.run_ascii = !self.run.is_empty();
                 self.clear_pend();
             }
@@ -11086,7 +11643,8 @@ impl Engine {
                 self.clear_pred();
                 let opened = self.run.is_empty();
                 if opened {
-                    self.run = std::mem::take(&mut self.typed);
+                    let typed = std::mem::take(&mut self.typed);
+                    self.open_run(typed);
                     self.run_ascii = !self.run.is_empty();
                     self.clear_pend();
                 }
@@ -11211,7 +11769,7 @@ impl Engine {
             return r;
         }
         if self.backtick_leader {
-            debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
+            debug_assert!(self.leader_key_on(self.key_scheme == 1) && self.cands.is_none() && !self.ascii);
             match k.kind {
                 KeyKind::Esc | KeyKind::Backspace => {
                     self.backtick_leader = false;
@@ -11236,18 +11794,22 @@ impl Engine {
         if self.symbol_menu_key(&k) {
             return self.open_symbol_menu(old);
         }
-        if ms {
-            // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
-            // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
-            if !self.ascii && is_char && m == 0 && k.ch == '`' {
-                if self.cands.is_some() {
-                    self.mark_noop();
-                    return self.handled();
-                }
+        // Rule 2b (docs/spec/keys-and-composition.md §4.1.1; under every scheme with `set_backtick_key(2)`, §4.1.5): plain backtick (`` ` ``) outside ASCII
+        // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3, under key scheme 1 whatever the key would do).
+        if !self.ascii && is_char && m == 0 && k.ch == '`' && (ms || self.leader_key_on(ms)) {
+            if self.cands.is_some() {
+                self.mark_noop();
+                return self.handled();
+            }
+            if self.leader_key_on(ms) {
                 self.clear_pend();
                 self.backtick_leader = true;
                 return self.handled();
             }
+        }
+        // `set_shift_punct(1)`, `set_backtick_key(1)` (docs/spec/keys-and-composition.md §4.1.5): key scheme 1 with no window open goes by rule 2 for these keys.
+        let rule_2 = !ms || (self.cands.is_none() && is_char && (self.shift_types_full(k.ch, m) || (m == 0 && k.ch == '`' && !self.ascii)));
+        if !rule_2 {
             // Key scheme 1, rule 2m (docs/spec/keys-and-composition.md §4.1.1, step 7): all 21 Shift+<symbol> keys and
             // 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII (or `full_ascii_s1` in the
             // full-width state; half_punct_of and Mac rule 2 do not run). With a window open they are eaten (K24a).
@@ -11311,7 +11873,13 @@ impl Engine {
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter
         // (or Caps+Shift+letter while composing, emitting lower-case). Only an unfinished syllable: it goes and the letter is committed (K3).
         // Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
-        if ms && is_char && (m == MOD_SHIFT || ms_caps_shift_letter) && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
+        // docs/spec/keys-and-composition.md §4.1.5: `set_shift_letter` gives the letter unit to the other schemes too (an open window closes first, as for an
+        // English run), or leaves the key to the English run below. Caps+Shift+letter stays key scheme 1's.
+        let letter_unit = ms_caps_shift_letter || (m == MOD_SHIFT && self.shift_letter_is_unit(ms));
+        if letter_unit && !ms && is_char && k.ch.is_ascii_alphabetic() {
+            self.cands = None;
+        }
+        if letter_unit && is_char && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
             let letter = if m & MOD_CAPSLOCK != 0 { k.ch.to_ascii_lowercase() } else { k.ch.to_ascii_uppercase() };
             if !self.syls.is_empty() {
                 return self.insert_punct(letter);
@@ -12072,12 +12640,18 @@ impl Engine {
                     return Ok(None);
                 }
                 let chosen = cands.list[first + index].0.clone();
-                return Ok(Some(self.commit_punct_popup_choice(&chosen)));
+                let o = self.commit_punct_popup_choice(&chosen);
+                self.close_call(!o.commit.is_empty());
+                return Ok(Some(o));
             }
             None => {}
         }
         if self.layout == Layout::Pinyin {
-            return Ok(self.pinyin_click(index));
+            let o = self.pinyin_click(index);
+            if let Some(o) = &o {
+                self.close_call(!o.commit.is_empty());
+            }
+            return Ok(o);
         }
         self.cap_snapshot();
         let Some(c) = &self.cands else {
@@ -12096,6 +12670,9 @@ impl Engine {
             self.pred_dirty = false;
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
+            if let Ok(o) = &r {
+                self.close_call(!o.commit.is_empty());
+            }
             if r.is_err() {
                 self.clear_all();
             } else if std::mem::take(&mut self.pred_dirty) {
@@ -12116,12 +12693,17 @@ impl Engine {
             return Ok(None);
         }
         if self.layout == Layout::Flypy {
-            return self.flypy_choose(first + index).map(Some);
+            let o = self.flypy_choose(first + index)?;
+            self.close_call(!o.commit.is_empty());
+            return Ok(Some(o));
         }
         self.pred_dirty = false;
         // The frozen head (composition-cap) is part of the pick, before the row is recomputed from the path.
         let mut r = self.choose(first + index).and_then(|()| self.chosen()).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         if r.is_err() {
             self.clear_all();
         } else if std::mem::take(&mut self.pred_dirty) {
@@ -12266,7 +12848,7 @@ impl Engine {
         let excluded: Vec<usize> = pieces.iter().map(|&s| if s >= c { s + 1 } else { s }).collect();
         self.syls.insert(c, reading);
         if let Some(word) = fixed_word {
-            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct });
+            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, piece: None });
             self.fixed.sort_by_key(|f| f.start);
         }
         self.cursor += 1;
@@ -12361,6 +12943,7 @@ impl Engine {
         self.up_run = None;
         if !self.run.is_empty() {
             truncate_previous_ascii_word(&mut self.run);
+            self.trim_run_lower();
             self.run_ascii &= !self.run.is_empty();
             self.run_rev &= !self.run.is_empty();
             self.revert_point = None;
@@ -12621,8 +13204,8 @@ impl Engine {
         }
     }
 
-    /// docs/spec/prediction.md §5: the window's list: the row's items in their order, then (without an unfinished
-    /// syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
+    /// docs/spec/prediction.md §5: the window's list: the row's items in their order (with the user's words put among them), then (without an
+    /// unfinished syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
     /// first, minus the words already listed.
     fn window_list_for(&self, rows: Vec<Pred>, anchor_start: Option<usize>, max_l_cap: Option<usize>) -> (Vec<(String, usize)>, HashMap<usize, Vec<String>>, Vec<Pred>, Option<(String, usize)>) {
         // docs/spec/english-mixed.md §5.7: the mixed word is the first item of the list; the window then carries no row items (they are
@@ -12631,21 +13214,31 @@ impl Engine {
         // docs/spec/english-mixed.md §4.3: the English word a split took apart follows it (or is first), told apart like the mixed word.
         let whole = self.whole_item();
         let mut rows = if mixed.is_some() || whole.is_some() { Vec::new() } else { rows };
+        let unfinished = self.pend.iter().any(Option::is_some);
+        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(self.avail_for(anchor_start));
+        if !unfinished && anchor_start.is_none() {
+            self.user_words_into_row(&mut rows, max_cap);
+        }
         let mut seen: HashSet<String> = rows.iter().map(|p| p.word.clone()).collect();
         let mut list: Vec<(String, usize)> = rows.iter().map(|p| (p.word.clone(), p.reading.len())).collect();
         list.extend(mixed.clone());
         list.extend(whole);
-        if self.pend.iter().any(Option::is_some) {
+        if unfinished {
             self.variant_move_for(&mut list, &mut rows, anchor_start);
             return (list, HashMap::new(), rows, None);
         }
-        let avail = self.avail_for(anchor_start);
-        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(avail);
         let learner = self.read_learner();
         let today = if learner.is_some_and(Learner::has_new_words) { self.today() } else { 0 };
-        for l in (1..=self.lex.max_len.max(NEWWORD_MAX).min(max_cap)).rev() {
+        let user = self.read_user().map(|u| u.words);
+        for l in (1..=self.max_window_len().min(max_cap)).rev() {
             let (from, to) = self.cand_span(anchor_start, l);
             let key = &self.syls[from..to];
+            // The words the user added come first among the same length, the newest one at the top.
+            for w in user.into_iter().flat_map(|u| u.words(key)) {
+                if seen.insert(w.to_string()) {
+                    list.push((w.to_string(), l));
+                }
+            }
             let lexicon = self.lex.entries_with(key, self.colloq_on());
             // docs/spec/learning.md §8.4: new words first among the same length, so ⌘⌫ reaches them (any weight: a record
             // under ACTIVE is still on disk); one the lexicon has is listed where the lexicon puts it.
@@ -12728,7 +13321,7 @@ impl Engine {
             };
             let find = |w: &str, list: &[(String, usize)], rows: &[Pred]| (0..list.len()).find(|&i| list[i].0 == w && reading_at(i, list, rows).is_some_and(|r| r == v.reading));
             let (Some(il), Some(im)) = (find(&v.less, list, rows), find(&v.more, list, rows)) else { continue };
-            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) {
+            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) && !self.is_user_word(&v.reading, &v.less) {
                 if il < rows.len() {
                     if im < rows.len() {
                         let p = rows.remove(il);
@@ -12997,7 +13590,8 @@ impl Engine {
             if is_en_mixed && self.cursor > 0 {
                 if let Some(raw) = english_of(&self.syls[self.cursor - 1]).map(str::to_string) {
                     let touching = self.cursor - 1;
-                    let new_rows = self.run_row_for(&raw, touching);
+                    // Rows of the mixed-word table come only from a run of upper-case letters; its token can show one in lower case (docs/spec/english-mixed.md §4.8).
+                    let new_rows = self.run_row_for(&raw.to_ascii_uppercase(), &raw, touching);
                     if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
                         c.rows = new_rows;
                         c.list = list;
@@ -13051,7 +13645,7 @@ impl Engine {
         let shown_before: String = self.display.chars().take(off).collect();
         let key = context_key(&format!("{}{shown_before}", self.left));
         // Under the sentence-start key the record also holds the syllable after the word, as in the decoder.
-        let in_effect = self.learned_weight(&key, self.syls.get(end).map(String::as_str), &reading, &word, self.today()) > 0.0;
+        let in_effect = self.learned_weight(&key, self.syls.get(end).map(String::as_str), &reading, &word, self.today()) > 0.0 || self.is_user_word(&reading, &word);
         self.forgot.push((start, end));
         self.forget_entry(&reading, &word);
         if in_effect {
@@ -13092,12 +13686,23 @@ impl Engine {
         self.forgot.extend(spots);
     }
 
-    /// Forget (reading, word) everywhere: pending learns of it are dropped and its records go, then the file is
-    /// rewritten. Shared by the candidate window's and the prediction row's ⌘⌫.
-    fn forget_entry(&mut self, reading: &[String], word: &str) {
+    /// The records of (reading, word) go, then the file is rewritten. False when it is still in the file. `forget_entry` is what ⌘⌫ calls;
+    /// it drops the pending learns first (`drop_learns_of`).
+    fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record });
         }
+        self.learner.forget(reading, word);
+        if std::mem::take(&mut self.forget_panic) {
+            panic!("injected forget panic");
+        }
+        self.rewrite(true);
+        self.store.is_none() || !self.write_failed
+    }
+
+    /// The pending learns of (reading, word) in `fixed` go.
+    fn drop_learns_of(&mut self, reading: &[String], word: &str) {
         // A pending learn of the same word would teach it again at the next commit and append it
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.
         // docs/spec/learning.md §8.6: forgetting a new word also drops the pending re-pick of every fixed span overlapping any
@@ -13119,11 +13724,6 @@ impl Engine {
                 f.mixed.picked = 0;
             }
         }
-        self.learner.forget(reading, word);
-        if std::mem::take(&mut self.forget_panic) {
-            panic!("injected forget panic");
-        }
-        self.rewrite(true);
     }
 
     /// docs/spec/keys-and-composition.md §6.3: from the path displayed before a pick over `[start, end)`, the words outside it (whole ones that the typed
@@ -13142,7 +13742,7 @@ impl Engine {
                 // A word the typed reading does not have (one read through a tolerant syllable: fuzzy input, docs/spec/decoder.md §6.2) cannot be
                 // fixed: `refresh_lm` scores a fixed word under the reading it stands over. As `pieces` and `cap_refreeze` do, it is
                 // left to the decoder. (A punctuation token, a learned new word and every lexicon word pass, as ever.)
-                let held = || self.is_punct(p) || st.capped.best_lp_delta_with(&self.syls[p..q], word, self.tone3).is_some() || (self.learning_read && self.learner.new_word_day(&self.syls[p..q], word).is_some());
+                let held = || self.is_punct(p) || st.capped.best_lp_delta_with(&self.syls[p..q], word, self.tone3).is_some() || (self.learning_read && self.learner.new_word_day(&self.syls[p..q], word).is_some()) || self.is_user_word(&self.syls[p..q], word);
                 if !self.fixed.iter().any(|f| f.start == p && f.end == q) && held() {
                     out.push(Fixed::frozen(p, q, word.clone()));
                 }
@@ -13251,7 +13851,8 @@ impl Engine {
         };
         let frozen = self.freeze_outside(start, end);
         // docs/spec/learning.md §8.4: picking a new word is no S4 teach (it is counted as used at the commit, docs/spec/learning.md §8.5).
-        if !self.is_punct(start) && !self.in_lexicon(&self.syls[start..end], &word) {
+        // One of the user is: it has no other way back over a word picked in the same context. Not when it was removed with the window open.
+        if !self.is_punct(start) && !self.in_lexicon(&self.syls[start..end], &word) && !self.is_user_word(&self.syls[start..end], &word) {
             pre = None;
         }
         // docs/spec/learning.md §8.5: new words of the path this pick overlaps are halved at the commit. The earlier picks this one replaces
@@ -13303,7 +13904,7 @@ impl Engine {
         for f in self.fixed.iter_mut().filter(|f| f.start >= end) {
             f.key = None;
         }
-        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct });
+        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, piece: None });
         self.fixed.sort_by_key(|f| f.start);
         self.refresh()?;
         if c.anchor_start.is_some() {
@@ -13478,6 +14079,170 @@ mod sinit_tests {
         assert_eq!(sinit_swap(&mut best, &fuzzy_only, &mut pool, &LEARNED), Swap::Missing, "a learned path with a fuzzy word is not a candidate");
         assert_eq!(pool, (0..8).collect::<Vec<_>>());
         assert_eq!(best.len(), 10);
+    }
+
+    /// The keys of a reading, syllables separated by spaces.
+    fn keys_of(reading: &str) -> Vec<Vec<Key>> {
+        let l = Layout::Standard;
+        let syllable = |s: &str| {
+            let mut v: Vec<Key> = s.chars().map(|c| Key::ch(l.key_of_tone(c).or_else(|| l.key_of_symbol(c)).unwrap(), 0)).collect();
+            if !s.chars().any(|c| l.key_of_tone(c).is_some()) {
+                v.push(Key::new(KeyKind::Space));
+            }
+            v
+        };
+        reading.split(' ').map(syllable).collect()
+    }
+
+    /// Everything the lifted decode can change, scores by their bits.
+    fn seen(e: &Engine) -> String {
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let path: Vec<_> = e.path.iter().map(|w| (&w.word, w.lp.to_bits(), w.delta.to_bits(), w.syllables, w.sinit, w.mixed)).collect();
+        let job: Vec<_> = e.rerank_job.iter().flat_map(|j| &j.stretches).map(|s| {
+            let paths: Vec<Vec<_>> = s.paths.iter().map(|p| p.iter().map(|w| (&w.0, w.1.to_bits(), w.2.to_bits(), w.3, w.4, w.5)).collect()).collect();
+            (s.at, paths, bits(&s.ng), bits(&s.bonus), &s.order, &s.masked, bits(&s.b), s.layer, &s.gap)
+        }).collect();
+        format!("{:?} {path:?} {job:?} {:?}", e.display, e.sinit)
+    }
+
+    /// The lifted decode with its own prefix caches gives what it gives with the caches emptied before every key and what the uncached decode gives,
+    /// through typing, deleting, edits in the middle, re-picks, learning, another learning file, the same model set again and other settings, one stretch and two.
+    #[test]
+    fn the_lifted_decode_with_its_caches_is_the_uncached_one() {
+        const DAY: i64 = 20_000;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let tmp = std::env::temp_dir().join(format!("shanjie-lift-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // Two learning files with another character for the same first syllable; the first has a record in each layer.
+        let file = |name: &str, records: &[(&str, &str)]| {
+            let mut learner = Learner::default();
+            let rows: Vec<_> = records.iter().flat_map(|(key, word)| learner.teach(key, &["ㄓㄠˋ".into()], word, "", DAY)).collect();
+            assert_eq!(rows.len(), records.len(), "premise: every record is taken");
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            LearnStore::open(&dir).unwrap().0.save(&rows).unwrap();
+            dir
+        };
+        let a = [("^>ㄐㄧㄢˋ", "罩"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ", "兆"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ\u{1f}ㄨㄛˇ", "照")];
+        let b = [("^>ㄐㄧㄢˋ", "召")];
+
+        let mut first = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+        first.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        first.load_tinylm(&root.join("data/lm/tinylm.sjtl")).unwrap();
+        let shared = first.share().unwrap();
+        let mut arms: Vec<Engine> = (0..3).map(|_| Engine::new_shared(&shared, Layout::Standard, None).unwrap()).collect();
+        for (i, e) in arms.iter_mut().enumerate() {
+            e.set_rerank(true).unwrap();
+            e.set_prediction(false).unwrap();
+            e.set_today(Some(DAY));
+            e.set_learning(true);
+            e.learning_open(&file(&format!("a{i}"), &a)).unwrap();
+        }
+        arms[2].lift_uncached = true;
+        let (mut stretches, mut reused) = (0, 0);
+        let mut step = |label: &str, act: &mut dyn FnMut(usize, &mut Engine)| {
+            crate::lm::take_lift_cols_reused_for_test();
+            act(0, &mut arms[0]);
+            reused += crate::lm::take_lift_cols_reused_for_test();
+            stretches += arms[0].sinit.stretches;
+            arms[1].lift_caches.clear();
+            act(1, &mut arms[1]);
+            act(2, &mut arms[2]);
+            let want = seen(&arms[2]);
+            assert_eq!(seen(&arms[1]), want, "emptied before each key: {label}");
+            assert_eq!(seen(&arms[0]), want, "cached: {label}");
+            (arms[0].lift_caches.len(), arms[0].free.len())
+        };
+        let kind = |k: KeyKind| move |_: usize, e: &mut Engine| drop(e.key(Key::new(k)).unwrap());
+        const LONG: &str = "ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙ ㄐㄧㄣ ㄊㄧㄢ ㄑㄩˋ";
+        macro_rules! type_in {
+            ($reading:expr) => {
+                for key in keys_of($reading).concat() {
+                    step($reading, &mut |_, e| drop(e.key(key).unwrap()));
+                }
+            };
+        }
+
+        // Another learning file while composing: the learner is replaced in place, so only the clearing keeps the old file's columns out.
+        type_in!(LONG);
+        step("another file", &mut |i, e| drop(e.learning_open(&file(&format!("b{i}"), &b)).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        for _ in 0..5 {
+            step("Backspace", &mut kind(KeyKind::Backspace));
+        }
+        step("back to the first file", &mut |i, e| drop(e.learning_open(&tmp.join(format!("a{i}"))).unwrap()));
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+
+        // The same models set again, then other settings.
+        step("set_lm", &mut |_, e| {
+            let (lm, capped, tiny) = (e.lm.as_ref().unwrap().lm.clone(), e.lm.as_ref().unwrap().capped.clone(), e.tinylm.clone());
+            e.set_lm(lm, capped);
+            e.set_tinylm(tiny);
+            e.set_rerank(true).unwrap();
+        });
+        type_in!("ㄑㄩˋ");
+        step("formal", &mut |_, e| drop(e.set_profile(Profile::Formal).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        step("chat", &mut |_, e| drop(e.set_profile(Profile::Chat).unwrap()));
+
+        // An edit in the middle, then a re-pick taken back, one kept, and learned at the commit.
+        for _ in 0..3 {
+            step("Left", &mut kind(KeyKind::Left));
+        }
+        step("Backspace in the middle", &mut kind(KeyKind::Backspace));
+        type_in!("ㄧㄝˇ");
+        step("End", &mut kind(KeyKind::End));
+        for pick in [false, true] {
+            for _ in 0..2 {
+                step("Left", &mut kind(KeyKind::Left));
+            }
+            step("open", &mut kind(KeyKind::Space));
+            step("Down", &mut kind(KeyKind::Down));
+            step("choose", &mut kind(if pick { KeyKind::Enter } else { KeyKind::Esc }));
+            step("End", &mut kind(KeyKind::End));
+        }
+        type_in!("ㄌㄜ˙");
+        step("commit", &mut kind(KeyKind::Enter));
+
+        // Two stretches, each with a learned first character, then one again.
+        type_in!("ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙");
+        let comma = Key::ch(',', MOD_SHIFT);
+        step("comma", &mut |_, e| drop(e.key(comma).unwrap()));
+        type_in!(LONG);
+        let (caches, free) = step("End", &mut kind(KeyKind::End));
+        assert_eq!((caches, free), (2, 2), "premise: two stretches with a lifted decode each");
+        for _ in 0..9 {
+            let (caches, free) = step("Backspace", &mut kind(KeyKind::Backspace));
+            assert!(caches <= free, "a stretch that went away takes its cache with it: {caches} caches, {free} stretches");
+        }
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+        // docs/spec/c-abi.md §4.2: a trim leaves an open composition these caches too, and gives them back when nothing is open.
+        step("a trim with the composition open", &mut |i, e| if i == 0 {
+            let held = e.lift_caches[0].held();
+            assert!(held > 0, "premise: columns to keep");
+            e.trim_memory();
+            assert_eq!(e.lift_caches[0].held(), held, "they stay for the next key");
+        });
+        type_in!("ㄑㄩˋ");
+        assert!(stretches > 40 && reused > 40, "premise: the lifted decode ran ({stretches}) and reused columns ({reused})");
+
+        let first = &mut arms[0];
+        let kept = std::mem::take(&mut first.lift_caches);
+        first.key(Key::new(KeyKind::Esc)).unwrap();
+        first.lift_caches = kept; // no way out of a composition leaves any behind
+        assert!(first.composition_empty() && first.lift_caches[0].held() > 0, "premise: a cache to give back, nothing open");
+        first.trim_memory();
+        assert_eq!(first.lift_caches.capacity(), 0, "trim_memory gives the caches back");
+        // A stretch that is no longer lifted keeps no columns: here the records are gone.
+        for key in keys_of(LONG).concat() {
+            first.key(key).unwrap();
+        }
+        assert!(!first.lift_caches[0].is_empty(), "premise: the stretch was lifted");
+        first.learner.clear();
+        first.key(Key::new(KeyKind::Backspace)).unwrap();
+        assert!(first.lift_caches.iter().all(|c| c.is_empty()), "not lifted any more: no columns kept");
+        drop(arms); // each engine holds its learning folder open; Windows does not delete an open one
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }
 
@@ -15005,8 +15770,8 @@ mod map_reads_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// SEC-3A-03: `Engine::trim_memory` releases `BlockCache`, `TinyLm::Scratch`, decode caches,
-    /// and rebuildable lazy caches, and shrinks empty idle buffers — while strictly preserving
+    /// SEC-3A-03: `Engine::trim_memory` releases `TinyLm::Scratch` and rebuildable lazy
+    /// caches, and, when nothing is open, `BlockCache` and the decode caches, and shrinks empty idle buffers — while strictly preserving
     /// active composition, `left*`, `recur`, `cands`, `pred`, `learner`, `generation`, `pred_gen`,
     /// pending `rerank_job`/`pred_job`, and active `drun`.
     /// docs/spec/privacy.md §5.2: an emptied left text (`set_left_context("")`) and a cleared one (`clear_left`, as on send, Esc or reset) forget the
@@ -15043,6 +15808,25 @@ mod map_reads_tests {
         assert_ne!(tl.pred_epoch(), planned, "and its row jobs still out do not score");
     }
 
+    /// Contract sent-start-memo §3.1: loading a model builds the sentence start's totals, so no key does: in an engine built from the files, with and
+    /// without packs, and in one built from another engine's parts.
+    #[test]
+    fn loading_builds_the_sentence_start_totals() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let built = |e: &Engine| e.lm.as_ref().unwrap().capped.has_start_totals();
+        let packs = root.join("data/packs");
+        let load = |packs: Option<(&Path, u32)>| {
+            let mut e = Engine::new_with_packs(&root.join("data/lexicon"), Layout::Standard, packs).unwrap();
+            e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+            e
+        };
+        let e = load(None);
+        assert!(built(&e), "load_lm");
+        assert!(built(&load(Some((&packs, 29)))), "load_lm with the default packs");
+        let shared = e.share().unwrap();
+        assert!(built(&Engine::new_shared(&shared, Layout::Standard, Some((&packs, 29))).unwrap()), "new_shared");
+    }
+
     #[test]
     fn words_cache_fifo_limit_and_trim_memory_releases_arc_safely() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -15075,36 +15859,41 @@ mod map_reads_tests {
         assert_eq!(keys.len(), crate::predict::MAX_DIGIT_WORDS_CACHE);
         assert_eq!(keys, [(3, 3, 3), (4, 4, 4), (5, 5, 5), (6, 6, 6)]);
 
-        // 3) `trim_memory()` drops `digit_cache` + `en_words` + `IndexCore.words` so `Weak::strong_count() == 0`.
+        // 3) `trim_memory()` keeps `digit_cache`, `en_words` and `IndexCore.words`; a new model drops all three, so `Weak::strong_count() == 0`.
         drop(base_words);
+        e1.set_english_next(Some(Arc::new(EnglishTable::parse("E\tapp\t1\nW\tapp\t一\t1\n").unwrap())));
         e1.digit_cache = None;
         let _ = e1.digit_env();
         let weak_words = Arc::downgrade(&e1.digit_cache.as_ref().unwrap().words.core_arc());
         assert!(weak_words.strong_count() >= 1);
+        let (digits, english, keys) = (e1.digit_cache.clone().unwrap(), e1.en_words.clone().unwrap(), idx_core.words_cache_keys());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
-        assert!(e1.en_words.is_none());
-        assert!(idx_core.words_cache_keys().is_empty());
-        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop on trim_memory");
+        assert!(e1.digit_cache.as_ref().is_some_and(|c| Arc::ptr_eq(c, &digits)));
+        assert!(e1.en_words.as_ref().is_some_and(|c| Arc::ptr_eq(c, &english)));
+        assert_eq!(idx_core.words_cache_keys(), keys);
+        drop((digits, english, idx_core));
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
+        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop with the model it was built for");
 
-        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` keeps it valid without panicking.
-        let _ = e1.digit_env();
+        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` and across a new model keeps it valid without panicking.
         let held = e1.digit_cache.clone().unwrap();
         let weak_held = Arc::downgrade(&held.words.core_arc());
         e1.trim_memory();
+        assert!(held.words.wix("一").is_some());
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
         assert_eq!(weak_held.strong_count(), 1);
         assert!(held.words.wix("一").is_some());
         drop(held);
         assert_eq!(weak_held.strong_count(), 0);
 
-        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`.
+        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`, and so does engine 1's.
         let shared = e1.share().unwrap();
         let mut e2 = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
         let _ = e1.digit_env();
         let _ = e2.digit_env();
         let weak_e2 = Arc::downgrade(&e2.digit_cache.as_ref().unwrap().words.core_arc());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
+        assert!(e1.digit_cache.is_some());
         assert!(e2.digit_cache.is_some());
         assert!(weak_e2.strong_count() >= 1);
         assert!(e2.digit_cache.as_ref().unwrap().words.wix("一").is_some());
@@ -15158,7 +15947,7 @@ mod map_reads_tests {
         e.trim_memory();
 
         // Caches released:
-        assert!(e.zhuyin_caches.is_empty(), "zhuyin_caches must be cleared");
+        assert!(e.decode_caches()[0] > 0, "the open composition's decode caches stay (kept_clear_tests.rs)");
         assert!(e.pattern_index.is_none(), "inactive Pinyin pattern_index must be dropped");
         assert!(e.shuangpin_fkb.is_none(), "inactive Flypy shuangpin_fkb must be dropped");
         assert!(e.en_index.is_none(), "en_index must be dropped");

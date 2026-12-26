@@ -18,6 +18,8 @@ namespace mut = winrt::Microsoft::UI::Text;
 namespace {
 
 constexpr UINT_PTR kMinSizeSubclassId = 1;
+constexpr std::wstring_view kFollow = L"跟隨按鍵習慣";
+constexpr wchar_t const* kMarksRefused = L"微軟注音按鍵習慣下，「用 Ctrl 打全形標點」和「按 ` 時」的「下一個鍵打全形」至少要留一個，不然有些常用標點會沒有對應的按鍵。";
 constexpr int kDefaultWidthDip = 900;
 constexpr int kDefaultHeightDip = 640;
 constexpr int kMinWidthDip = 720;
@@ -477,8 +479,10 @@ void MainWindow::UpdateDynamicControls() {
     // Page 0
     const bool msScheme = (s.key_scheme == 1);
     const bool pinyinLayout = (s.layout == 2 || s.layout == 3);
+    // Key scheme 1 reads the mark layout for its Shift symbols only, and only when they are full-width (docs/spec/keys-and-composition.md 4.1.5).
+    const bool msPunct = msScheme && (pinyinLayout || s.shift_punct == 0);
     if (m_ctrls.punctLayoutCombo) {
-        const int wantMode = msScheme ? 1 : (pinyinLayout ? 2 : 0);
+        const int wantMode = msPunct ? 1 : (pinyinLayout ? 2 : 0);
         if (m_ctrls.punctLayoutComboMode != wantMode) {
             SyncGuard guard(m_syncing);
             m_ctrls.punctLayoutCombo.Items().Clear();
@@ -497,12 +501,15 @@ void MainWindow::UpdateDynamicControls() {
             }
             m_ctrls.punctLayoutComboMode = wantMode;
         }
-        m_ctrls.punctLayoutCombo.IsEnabled(!msScheme);
+        m_ctrls.punctLayoutCombo.IsEnabled(!msPunct);
     }
     if (m_ctrls.punctSubtitle) {
-        if (msScheme) {
+        if (msScheme && !msPunct) {
+            m_ctrls.punctSubtitle.Text(L"只影響 Shift＋符號（目前設為全形）；其他標點鍵照微軟注音");
+        } else if (msScheme) {
             m_ctrls.punctSubtitle.Text(
-                L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果或小麥（雙拼／拼音可另選拼音／雙拼）");
+                pinyinLayout ? L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果、小麥或拼音／雙拼"
+                             : L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac，或把「Shift＋符號」設為全形，就可選擇蘋果或小麥");
         } else if (!pinyinLayout && s.punct_layout == 3) {
             m_ctrls.punctSubtitle.Text(
                 L"已保留拼音／雙拼標點設定，切回雙拼或漢語拼音時自動恢復");
@@ -510,31 +517,53 @@ void MainWindow::UpdateDynamicControls() {
             m_ctrls.punctSubtitle.Text(L"選擇全形標點符號的按鍵組合");
         }
     }
-    const bool ctrlPunctEnabled = (s.key_scheme == 0);
-    setToggleEnabled(m_ctrls.ctrlPunctToggle, ctrlPunctEnabled);
-    if (m_ctrls.ctrlPunctSubtitle) {
-        if (ctrlPunctEnabled) {
-            m_ctrls.ctrlPunctSubtitle.Text(
-                L"Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同微軟注音習慣）。開啟後中文狀態下這些組合鍵不再交給 App。");
-        } else {
-            m_ctrls.ctrlPunctSubtitle.Text(
-                L"微軟注音按鍵習慣已內建這 11 組 Ctrl 全形標點（切回 Mac 習慣時套用此設定）。");
+    // The key-habit details: the combo shows the stored choice, the subtitle says what following the key habit is now.
+    auto setDetail = [this](muxc::ComboBox const& combo, muxc::TextBlock const& subtitle, uint8_t choice, bool enabled, std::wstring_view text) {
+        if (combo) {
+            if (combo.SelectedIndex() != static_cast<int>(choice)) {
+                SyncGuard guard(m_syncing);
+                combo.SelectedIndex(choice);
+            }
+            combo.IsEnabled(enabled);
         }
-    }
-    const bool symbolMenuEnabled = (s.layout == 0 || s.layout == 1);
-    setToggleEnabled(m_ctrls.symbolMenuToggle, symbolMenuEnabled);
-    if (m_ctrls.symbolMenuSubtitle) {
-        if (!symbolMenuEnabled) {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"僅適用於注音鍵盤排列（雙拼與漢語拼音維持原有 ` 標點前導鍵；已保留設定值）。");
-        } else if (s.key_scheme == 1) {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；開啟後取代原本的 ` 全形符號前導鍵。");
-        } else {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；關閉時維持按 ` 輸入間隔號「·」。");
+        if (subtitle) {
+            subtitle.Text(text);
         }
-    }
+    };
+    setDetail(
+        m_ctrls.shiftPunctCombo,
+        m_ctrls.shiftPunctSubtitle,
+        s.shift_punct,
+        msScheme && !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+            : msScheme ? L"跟隨按鍵習慣時：半形。選「全形」時，例如 Shift+, 是「，」、Shift+/ 是「？」；標點排列裡沒有的鍵仍是半形。"
+                       : L"Mac 按鍵習慣本來就打全形；要半形請用下方「部分符號使用半形」。");
+    setDetail(
+        m_ctrls.ctrlPunctCombo,
+        m_ctrls.ctrlPunctSubtitle,
+        s.ctrl_punct_mode,
+        true,
+        msScheme
+            ? L"跟隨按鍵習慣時：開啟。Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。關閉後，這些組合鍵交給 App。"
+            : L"跟隨按鍵習慣時：關閉。Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。開啟後，中文狀態下這些組合鍵不再交給 App。");
+    setDetail(
+        m_ctrls.backtickCombo,
+        m_ctrls.backtickSubtitle,
+        s.backtick_key,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音維持原有的 ` 標點前導鍵，不使用此設定（已保留設定值）。"
+            : msScheme ? L"跟隨按鍵習慣時：下一個鍵打全形，例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。間隔號「·」在「部分符號使用半形」勾了 ` 時是半形 `。"
+                       : L"跟隨按鍵習慣時：輸入間隔號「·」（「部分符號使用半形」勾了 ` 時是半形 `）。「下一個鍵打全形」例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。");
+    setDetail(
+        m_ctrls.shiftLetterCombo,
+        m_ctrls.shiftLetterSubtitle,
+        s.shift_letter,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+            : s.layout == 1 ? (msScheme ? L"跟隨按鍵習慣時：插入大寫字母。倚天排列不能在組字中開始打英文，選了等於跟隨。"
+                                        : L"跟隨按鍵習慣時：送出組字區的字，字母交給 App。倚天排列不能在組字中開始打英文，選了等於跟隨。")
+            : msScheme ? L"跟隨按鍵習慣時：插入大寫字母。中英混打關著或可省略韻母開著時不能打英文，選「開始打英文」等於跟隨。組字區空白時不受這個設定影響。"
+                       : L"跟隨按鍵習慣時：開始打英文。中英混打關著或可省略韻母開著時不能打英文，改成送出組字區的字，字母交給 App。組字區空白時不受這個設定影響。");
     const bool spaceBehEnabled = (s.layout == 0 || s.layout == 1);
     if (m_ctrls.spaceBehaviorCombo) {
         m_ctrls.spaceBehaviorCombo.IsEnabled(spaceBehEnabled);
@@ -609,6 +638,18 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
+    if (m_ctrls.selectionKeysCombo) {
+        m_ctrls.selectionKeysCombo.IsEnabled(zhuyinLayout);
+    }
+    if (m_ctrls.selectionKeysSubtitle) {
+        if (zhuyinLayout) {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。");
+        } else {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"雙拼與漢語拼音不使用此設定（已保留設定值）。");
+        }
+    }
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
@@ -622,6 +663,17 @@ void MainWindow::UpdateDynamicControls() {
         } else {
             m_ctrls.engRawPreeditSubtitle.Text(
                 L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。");
+        }
+    }
+    // docs/spec/english-mixed.md §4.8: wherever Shift+letter opens an English run.
+    setToggleEnabled(m_ctrls.engLowerFirstToggle, s.english && ((stdLayout && !s.abbreviation) || s.layout == 2));
+    if (m_ctrls.engLowerFirstSubtitle) {
+        if (stdLayout && (s.shift_letter == 1 || (msScheme && s.shift_letter == 0))) {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。組字區有字時按 Shift＋字母，目前是插入一個大寫字母，不受這個設定影響；「一般」頁的「組字中按 Shift＋字母」可以改成開始打英文。");
+        } else {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。");
         }
     }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
@@ -922,6 +974,44 @@ muxc::CheckBox MainWindow::MakeBitCheckBox(
     return chk;
 }
 
+// docs/spec/keys-and-composition.md 4.1.5: stores a choice of a key-habit detail, or says why not. The page follows m_state.settings (UpdateDynamicControls runs
+// after every combo), so a choice that is not stored goes back by itself.
+void MainWindow::SetCtrlPunctMode(uint8_t choice) {
+    auto& s = m_state.settings;
+    if (!sj_settings_marks_reachable(s.key_scheme, s.layout, choice, s.backtick_key)) {
+        ShowShuangpinError(L"無法關閉", kMarksRefused);
+    } else if (sj_settings_write_ctrl_punct_mode(choice)) {
+        s.ctrl_punct_mode = choice;
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
+void MainWindow::SetBacktickKey(uint8_t choice) {
+    auto& s = m_state.settings;
+    if (!sj_settings_marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_mode, choice)) {
+        ShowShuangpinError(L"無法變更設定", kMarksRefused);
+    } else if (sj_settings_write_backtick_key(choice, s.key_scheme)) {
+        s.backtick_key = choice;
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
+// After a new key habit or layout: when it leaves the everyday marks without a key, the backtick goes back to following the habit.
+void MainWindow::KeepMarksReachable() {
+    auto& s = m_state.settings;
+    if (sj_settings_marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_mode, s.backtick_key)) {
+        return;
+    }
+    if (sj_settings_write_backtick_key(0, s.key_scheme)) {
+        s.backtick_key = 0;
+        ShowShuangpinError(L"已調整「按 ` 時」", L"這樣搭配會讓有些常用標點沒有對應的按鍵，已把「按 ` 時」改回跟隨按鍵習慣。");
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
 mux::UIElement MainWindow::BuildPage0General() {
     auto& s = m_state.settings;
 
@@ -938,16 +1028,18 @@ mux::UIElement MainWindow::BuildPage0General() {
     root.Children().Append(MakeSettingCard(
         L"按鍵習慣",
         L"選擇注音與功能鍵的操作方式",
-        MakeCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [&s](int idx) {
+        MakeCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [this, &s](int idx) {
             s.key_scheme = static_cast<uint8_t>(std::clamp(idx, 0, 1));
             sj_settings_write_dword("KeyScheme", s.key_scheme);
+            KeepMarksReachable();
         })));
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
         L"選擇注音、雙拼或拼音對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [&s](int idx) {
+        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [this, &s](int idx) {
             s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 3));
             sj_settings_write_dword("Layout", s.layout);
+            KeepMarksReachable();
         })));
     {
         // SHUANGPIN-SCHEME-2: the Double Pinyin scheme card, shown only while the layout is 雙拼 (UpdateDynamicControls).
@@ -1058,7 +1150,7 @@ mux::UIElement MainWindow::BuildPage0General() {
             ? 2
             : (s.punct_layout == 1 ? 1 : 0);
         auto punctCombo = MakeCombo(203, L"標點排列", initialItems, initialIdx, [&s](int idx) {
-            if (s.key_scheme == 1) {
+            if (s.key_scheme == 1 && (s.shift_punct == 0 || s.layout > 1)) {
                 return;
             }
             const bool isPinyin = (s.layout == 2 || s.layout == 3);
@@ -1079,66 +1171,72 @@ mux::UIElement MainWindow::BuildPage0General() {
             punctCombo,
             &m_ctrls.punctSubtitle));
     }
+    // docs/spec/keys-and-composition.md 4.1.5: the key-habit details. The item index is the stored value; the subtitles are UpdateDynamicControls's.
     {
-        auto ctrlPunctBinding = MakeToggle(
-            247,
-            L"用 Ctrl 打全形標點",
-            s.ctrl_punct,
-            [this](bool on) {
-                if (m_syncing || m_state.settings.key_scheme == 1) {
-                    return;
-                }
-                m_state.settings.ctrl_punct = on;
-                sj_settings_write_dword("CtrlPunct", on ? 1u : 0u);
-            });
-        m_ctrls.ctrlPunctToggle = ctrlPunctBinding;
-
-        muxc::StackPanel rightPanel;
-        rightPanel.Orientation(muxc::Orientation::Horizontal);
-        rightPanel.Spacing(12.0);
-        rightPanel.Children().Append(ctrlPunctBinding.stateLabel);
-        rightPanel.Children().Append(ctrlPunctBinding.toggle);
-
-        root.Children().Append(MakeSettingCard(
-            L"用 Ctrl 打全形標點",
-            L"",
-            rightPanel,
-            &m_ctrls.ctrlPunctSubtitle));
+        auto combo = MakeCombo(252, L"Shift＋符號", {kFollow, L"全形"}, s.shift_punct, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (sj_settings_write_dword("ShiftPunct", choice)) {
+                m_state.settings.shift_punct = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.shiftPunctCombo = combo;
+        root.Children().Append(MakeSettingCard(L"Shift＋符號", L"", combo, &m_ctrls.shiftPunctSubtitle));
     }
     {
-        auto symbolMenuBinding = MakeToggle(
-            251,
-            L"按 ` 開啟特殊符號表",
-            s.symbol_menu,
-            [this](bool on) {
-                if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
-                    return;
-                }
-                if (!sj_settings_write_dword("SymbolMenu", on ? 1u : 0u)) {
-                    const bool keep = m_state.settings.symbol_menu;
-                    {
-                        SyncGuard guard(m_syncing);
-                        m_ctrls.symbolMenuToggle.toggle.IsOn(keep);
-                        m_ctrls.symbolMenuToggle.stateLabel.Text(keep ? L"開啟" : L"關閉");
-                    }
-                    ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
-                    return;
-                }
-                m_state.settings.symbol_menu = on;
-            });
-        m_ctrls.symbolMenuToggle = symbolMenuBinding;
-
-        muxc::StackPanel rightPanel;
-        rightPanel.Orientation(muxc::Orientation::Horizontal);
-        rightPanel.Spacing(12.0);
-        rightPanel.Children().Append(symbolMenuBinding.stateLabel);
-        rightPanel.Children().Append(symbolMenuBinding.toggle);
-
-        root.Children().Append(MakeSettingCard(
-            L"按 ` 開啟特殊符號表",
-            L"",
-            rightPanel,
-            &m_ctrls.symbolMenuSubtitle));
+        auto combo = MakeCombo(247, L"用 Ctrl 打全形標點", {kFollow, L"開啟", L"關閉"}, s.ctrl_punct_mode, [this](int idx) {
+            SetCtrlPunctMode(static_cast<uint8_t>(std::clamp(idx, 0, 2)));
+        });
+        m_ctrls.ctrlPunctCombo = combo;
+        root.Children().Append(MakeSettingCard(L"用 Ctrl 打全形標點", L"", combo, &m_ctrls.ctrlPunctSubtitle));
+    }
+    {
+        auto combo = MakeCombo(251, L"按 ` 時", {kFollow, L"輸入間隔號「·」", L"下一個鍵打全形", L"開啟特殊符號表"}, s.backtick_key, [this](int idx) {
+            SetBacktickKey(static_cast<uint8_t>(std::clamp(idx, 0, 3)));
+        });
+        m_ctrls.backtickCombo = combo;
+        root.Children().Append(MakeSettingCard(L"按 ` 時", L"", combo, &m_ctrls.backtickSubtitle));
+    }
+    {
+        auto combo = MakeCombo(253, L"組字中按 Shift＋字母", {kFollow, L"插入大寫字母", L"開始打英文"}, s.shift_letter, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (sj_settings_write_dword("ShiftLetter", choice)) {
+                m_state.settings.shift_letter = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.shiftLetterCombo = combo;
+        root.Children().Append(MakeSettingCard(L"組字中按 Shift＋字母", L"", combo, &m_ctrls.shiftLetterSubtitle));
+    }
+    {
+        muxc::Button followBtn;
+        muxa::AutomationProperties::SetAutomationId(followBtn, L"254");
+        followBtn.Content(winrt::box_value(L"全部跟隨按鍵習慣"));
+        followBtn.FontFamily(FontText());
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        followBtn.Click([weak](auto&&, auto&&) {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
+            // Each value that was written shows, whether or not the others were.
+            auto& st = self->m_state.settings;
+            const bool a = sj_settings_write_dword("ShiftPunct", 0) != 0;
+            const bool b = sj_settings_write_ctrl_punct_mode(0) != 0;
+            const bool c = sj_settings_write_backtick_key(0, st.key_scheme) != 0;
+            const bool d = sj_settings_write_dword("ShiftLetter", 0) != 0;
+            if (a) st.shift_punct = 0;
+            if (b) st.ctrl_punct_mode = 0;
+            if (c) st.backtick_key = 0;
+            if (d) st.shift_letter = 0;
+            self->UpdateDynamicControls();
+            if (!(a && b && c && d)) {
+                self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        root.Children().Append(MakeSettingCard(L"以上四項", L"一次改回跟隨按鍵習慣", followBtn));
     }
     {
         auto spaceBehCombo = MakeCombo(
@@ -1652,6 +1750,30 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             rightPanel,
             &m_ctrls.candidateForwardSubtitle));
     }
+    {
+        auto selKeysCombo = MakeCombo(338, L"選字鍵", {L"1 2 3 4 5 6 7 8 9", L"A S D F G H J K L"}, s.selection_keys, [this](int idx) {
+            if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
+                return;
+            }
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (sj_settings_write_dword("SelectionKeys", choice)) {
+                m_state.settings.selection_keys = choice;
+                return;
+            }
+            {
+                SyncGuard guard(m_syncing);
+                m_ctrls.selectionKeysCombo.SelectedIndex(m_state.settings.selection_keys);
+            }
+            ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+        });
+        m_ctrls.selectionKeysCombo = selKeysCombo;
+
+        root.Children().Append(MakeSettingCard(
+            L"選字鍵",
+            L"",
+            selKeysCombo,
+            &m_ctrls.selectionKeysSubtitle));
+    }
     root.Children().Append(MakeBoolToggleCard(
         L"即時預測",
         L"打字過程中於候選列即時顯示後續詞彙預測",
@@ -1777,6 +1899,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             L"",
             rightPanel,
             &m_ctrls.engRawPreeditSubtitle));
+    }
+    {
+        auto lowerFirstBinding = MakeToggle(
+            337,
+            L"Shift＋字母開始的英文，首字母用小寫",
+            s.english_lower_first,
+            [&s](bool on) {
+                s.english_lower_first = on;
+                sj_settings_write_dword("EnglishLowerFirst", on ? 1u : 0u);
+            });
+        m_ctrls.engLowerFirstToggle = lowerFirstBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(lowerFirstBinding.stateLabel);
+        rightPanel.Children().Append(lowerFirstBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"Shift＋字母開始的英文，首字母用小寫",
+            L"",
+            rightPanel,
+            &m_ctrls.engLowerFirstSubtitle));
     }
     root.Children().Append(MakeBoolToggleCard(
         L"快打時鍵序顛倒不當英文",

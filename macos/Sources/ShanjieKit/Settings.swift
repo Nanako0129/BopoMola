@@ -55,7 +55,7 @@ public final class SettingsHost {
         sendUpdates()
     }
 
-    public func sendSnapshot() { onEvent?(.snapshot(snapshot())) }
+    public func sendSnapshot() { onEvent?(.snapshot(Self.fitted(snapshot()))) }
     public func sendStatus() { onEvent?(.status(status())) }
     public func sendUpdates() { onEvent?(.updates(updatesState())) }
 
@@ -65,19 +65,20 @@ public final class SettingsHost {
         let bools: [(BoolSetting, Bool)] = [
             (.prediction, shell.predictionOn), (.simplifiedOutput, shell.simplifiedOutputOn), (.speedFirst, shell.speedFirstOn),
             (.browserFirstSyllable, shell.browserFirstSyllableOn), (.abbreviation, shell.abbreviationOn),
-            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.tone3, shell.tone3On),
+            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.englishLowerFirst, shell.englishLowerFirstOn), (.tone3, shell.tone3On),
             (.englishOverwrite, shell.englishOverwriteOn), (.englishKeyOrder, shell.englishKeyOrderOn),
             (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
             (.memePack, shell.memePackOn), (.medicalPack, shell.medicalPackOn), (.legalPack, shell.legalPackOn),
             (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
-            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn), (.symbolMenu, shell.symbolMenuOn),
+            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn),
             (.spacing, shell.spacingOn), (.candidateVertical, shell.candidateVertical), (.candidateForward, shell.candidateForward),
         ]
         for (k, v) in bools { s.setBool(k, v) }
         s.browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
         s.englishEnabled = shell.englishEnabled
         s.englishRawPreeditEnabled = shell.englishRawPreeditEnabled
+        s.englishLowerFirstEnabled = shell.englishLowerFirstEnabled
         s.fuzzyFlags = shell.fuzzyFlags
         s.fuzzySoundEnabled = shell.fuzzySoundEnabled
         s.candidateForwardEnabled = shell.candidateForwardEnabled
@@ -98,8 +99,11 @@ public final class SettingsHost {
         s.shuangpinCustomName = shell.shuangpinCustomName
         s.shuangpinImportBusy = importBusy || importPanelOpen
         s.shuangpinError = importError
+        s.backtickKey = shell.backtickKey
         s.spaceBehavior = shell.spaceBehavior
         s.spaceBehaviorEnabled = shell.spaceBehaviorEnabled
+        s.selectionKeys = shell.selectionKeys
+        s.selectionKeysEnabled = shell.selectionKeysEnabled
         s.glassTint = shell.glassTint
         s.profileMode = shell.profileMode
         s.appProfiles = shell.appProfiles.keys.sorted().map { AppProfileRow(bundle: $0, chat: shell.appProfiles[$0] == Shell.chat) }
@@ -200,7 +204,9 @@ public final class SettingsHost {
             importError = nil
             shell.applyShuangpinScheme(s)
             sendSnapshot()
+        case .backtickKey(let k): shell.applyBacktickKey(k)
         case .spaceBehavior(let b): shell.applySpaceBehavior(b)
+        case .selectionKeys(let k): shell.applySelectionKeys(k)
         case .profileMode(let m): shell.setProfileMode(m)
         case .fuzzy(let bit, let on):
             let b = UInt32(1) << UInt32(bit)
@@ -221,6 +227,7 @@ public final class SettingsHost {
         case .abbreviation: shell.applyAbbreviation(on)
         case .english: shell.applyEnglish(on)
         case .englishRawPreedit: shell.applyEnglishRawPreedit(on)
+        case .englishLowerFirst: shell.applyEnglishLowerFirst(on)
         case .tone3: shell.applyTone3(on)
         case .englishOverwrite: shell.applyEnglishOverwrite(on)
         case .englishKeyOrder: shell.applyEnglishKeyOrder(on)
@@ -240,7 +247,6 @@ public final class SettingsHost {
         case .shiftToggle: shell.applyShiftToggle(on)
         case .halfPunct: shell.applyHalfPunct(on)
         case .ctrlPunct: shell.applyCtrlPunct(on)
-        case .symbolMenu: shell.applySymbolMenu(on)
         case .spacing: shell.setSpacing(on)
         case .candidateVertical: shell.applyCandidateVertical(on)
         case .candidateForward: shell.applyCandidateForward(on)
@@ -293,13 +299,33 @@ public final class SettingsHost {
         sendSnapshot()
     }
 
+    /// The snapshot as one line can carry it: when it would be over the cap, only as many rows of the app list as fit, from the top. The
+    /// choices themselves stay and work; removing a row brings up the next one. Without a snapshot the window would open with every setting
+    /// at its default. The cap takes about 3,000 apps.
+    static func fitted(_ s: SettingsSnapshot) -> SettingsSnapshot {
+        func with(_ rows: Int) -> SettingsSnapshot {
+            var short = s
+            short.appProfiles = Array(s.appProfiles.prefix(rows))
+            return short
+        }
+        func fits(_ s: SettingsSnapshot) -> Bool { SettingsEvent.snapshot(s).encoded().map { $0.count <= SettingsWire.maxLineToSettings } ?? false }
+        if fits(s) { return s }
+        var (low, high) = (0, s.appProfiles.count)  // `low` rows fit (or nothing does), `high` do not
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if fits(with(mid)) { low = mid } else { high = mid }
+        }
+        return with(low)
+    }
+
     /// The export as the preview line can carry it: the settings program ends on a line over `SettingsWire.maxLineToSettings`, so
     /// the oldest entries go (the first line, the header, stays) until the encoded event fits. Typical logs fit whole.
     static func fitted(_ text: String, id: Int) -> String {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         while true {
             let t = lines.joined(separator: "\n")
-            let over = SettingsEvent.diagPreview(id: id, text: t).encoded().count + 1 - SettingsWire.maxLineToSettings
+            guard let line = SettingsEvent.diagPreview(id: id, text: t).encoded() else { return t }
+            let over = line.count + 1 - SettingsWire.maxLineToSettings
             guard over > 0, lines.count > 2 else { return t }
             // At least one line; roughly as many as the overflow needs, so a 230 KB log takes a few passes, not hundreds.
             var drop = 0, bytes = 0

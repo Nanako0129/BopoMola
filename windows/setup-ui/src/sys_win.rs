@@ -2,7 +2,7 @@
 //!
 //! Static imports here stay strictly within `{kernel32, user32, advapi32, comctl32, ntdll}`.
 //! Non-KnownDLL / optional libraries (`imm32.dll`, `msi.dll`, `dwmapi.dll`, `uxtheme.dll`,
-//! `bcrypt.dll`, `shell32.dll`) are loaded ONLY via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`
+//! `bcrypt.dll`, `shell32.dll`, `ole32.dll`) are loaded ONLY via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`
 //! AFTER `harden_process_startup()` calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`
 //! and `SetCurrentDirectoryW(<System32>)`.
 
@@ -10,6 +10,7 @@ use crate::guard;
 use crate::theme::{self, ACCENT_FALLBACK};
 use shanjie_win_proto::ids::IDS;
 use std::ffi::c_void;
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HMODULE, HWND,
 };
@@ -204,6 +205,42 @@ pub fn bcrypt_random(buf: &mut [u8]) -> bool {
         };
         let f: BCryptGenRandomFn = std::mem::transmute(p);
         f(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0
+    }
+}
+
+/// The user's `LocalAppData` folder.
+pub fn local_app_data() -> Option<String> {
+    known_folder(GUID::from_u128(0xF1B32785_6FBA_4FCF_9D55_7B8E7F157091))
+}
+
+/// The `ProgramData` folder, on the system volume unless an administrator moved it.
+pub fn program_data() -> Option<String> {
+    known_folder(GUID::from_u128(0x62AB5D82_FDC1_4DC3_A9DD_070D1D495D97))
+}
+
+/// A folder from `System32\shell32.dll!SHGetKnownFolderPath`, never from the environment.
+fn known_folder(id: GUID) -> Option<String> {
+    type GetKnownFolderFn = unsafe extern "system" fn(*const GUID, u32, HANDLE, *mut *mut u16) -> i32;
+    type CoTaskMemFreeFn = unsafe extern "system" fn(*const c_void);
+    const KF_FLAG_NO_PACKAGE_REDIRECTION: u32 = 0x0001_0000;
+    let (shell, ole) = (load_system32_dll("shell32.dll"), load_system32_dll("ole32.dll"));
+    if shell.is_null() || ole.is_null() {
+        return None;
+    }
+    // SAFETY: standard signatures; the returned string is NUL-terminated and freed once with CoTaskMemFree, also on failure.
+    unsafe {
+        let get: GetKnownFolderFn = std::mem::transmute(GetProcAddress(shell, b"SHGetKnownFolderPath\0".as_ptr())?);
+        let free: CoTaskMemFreeFn = std::mem::transmute(GetProcAddress(ole, b"CoTaskMemFree\0".as_ptr())?);
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        let hr = get(&id, KF_FLAG_NO_PACKAGE_REDIRECTION, std::ptr::null_mut(), &mut raw);
+        let path = if hr >= 0 && !raw.is_null() {
+            let n = (0..32_768).find(|&i| *raw.add(i) == 0);
+            n.and_then(|n| String::from_utf16(std::slice::from_raw_parts(raw, n)).ok())
+        } else {
+            None
+        };
+        free(raw as *const c_void);
+        path.map(|p| p.trim_end_matches('\\').to_owned()).filter(|p| !p.is_empty())
     }
 }
 

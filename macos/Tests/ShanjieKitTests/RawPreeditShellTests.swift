@@ -79,4 +79,53 @@ final class RawPreeditShellTests: XCTestCase {
         c.type("3cl3")
         XCTAssertEqual(c.client.marked, "你好", "the original decoder still handles completed syllables")
     }
+
+    /// 首字母用小寫 (docs/spec/english-mixed.md §4.8): off by default and not written, stored when chosen, from the next English run on, and sent to every engine built.
+    func testLowerFirstDefaultOffLiveToggleRestartAndConditions() {
+        let store = MemoryEnglishStore()
+        let shell = makeShell(store)
+        let model = SettingsModel(shell: shell)
+        let c = Controller(shell)
+        c.session.activate()
+        XCTAssertFalse(model.englishLowerFirst)
+        XCTAssertNil(store.englishLowerFirst)
+        c.type("b", flags: .shift)
+        XCTAssertEqual(c.client.marked, "B")
+        model.setEnglishLowerFirst(true)
+        XCTAssertEqual(store.englishLowerFirst, true)
+        c.type("ug")
+        XCTAssertEqual(c.client.marked, "Bug", "the open run keeps the setting it opened with")
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "Bug")
+        c.type("b", flags: .shift)
+        c.type("ug")
+        XCTAssertEqual(c.client.marked, "bug")
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "Bugbug")
+        c.session.perform(.toggleAcgPack)
+        c.type("b", flags: .shift)
+        XCTAssertEqual(c.client.marked, "b", "a replacement pack engine receives the saved setting")
+        c.press(Keys.esc)
+
+        // Enabled wherever Shift+letter opens an English run; the choice is kept where it is not.
+        XCTAssertTrue(model.englishLowerFirstEnabled)
+        model.setAbbreviation(true)
+        XCTAssertFalse(model.englishLowerFirstEnabled)
+        model.selectLayout(.flypy)
+        XCTAssertTrue(model.englishLowerFirstEnabled)
+        model.selectLayout(.eten)
+        XCTAssertFalse(model.englishLowerFirstEnabled)
+        model.selectLayout(.standard)
+        model.setAbbreviation(false)
+        model.setEnglish(false)
+        XCTAssertFalse(model.englishLowerFirstEnabled)
+        XCTAssertTrue(model.englishLowerFirst)
+
+        model.setEnglish(true)
+        let restarted = Controller(makeShell(store))
+        restarted.session.activate()
+        restarted.type("b", flags: .shift)
+        restarted.session.deactivate()
+        XCTAssertEqual(restarted.client.text, "b", "focus loss sends what is shown")
+    }
 }

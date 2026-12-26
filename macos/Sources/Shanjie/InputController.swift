@@ -315,8 +315,6 @@ final class CandidatePanelAdapter: CandidatePanel {
     private var shownColumns = 0
     private var shownFirst = 0
     private var shownTotal = 0
-    private var shownCandidates: [String] = []
-    private var shownNotes: [String?] = []
     private var shownSize = NSSize.zero
     private var shownFrame = NSRect.zero
     private var shownTargets: [NSPoint] = []
@@ -414,9 +412,9 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// scroll indicator in a gutter on the right (candidate window only). The reset (`VerticalLayout.resets`, decided in `show`)
     /// has already cleared the content when this runs; the size and the gutter come from `VerticalLayout.plan`.
     private func showVertical(_ candidates: [String], notes: [String?], selected: Int, first: Int, total: Int,
-                              kind: Int, lineRect: NSRect?, numbered: Bool = true) {
+                              kind: Int, keys: Int, lineRect: NSRect?, numbered: Bool = true) {
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: 0, renumber: true,
-                                    numbered: numbered)
+                                    numbered: numbered, keys: keys)
         let cells = update.cells
         // The size comes from the cells that exist now (reused ones keep their measured width), so nothing is measured twice.
         let plan = VerticalLayout.plan(previous: shownPlan, kind: kind, count: candidates.count, total: total,
@@ -506,8 +504,6 @@ final class CandidatePanelAdapter: CandidatePanel {
         shownColumns = 0
         shownFirst = 0
         shownTotal = 0
-        shownCandidates = []
-        shownNotes = []
         shownSize = .zero
         shownTargets = []
         columnWidths = []
@@ -523,18 +519,18 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// row), with no number (not even its room), no highlight (selected -1) and no expand mark. Whatever was on screen before
     /// (the expanded grid included) is cleared first, so the hint is shown fresh, never as a collapse.
     func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
-        render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, lineRect: lineRect,
+        render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, keys: 0, lineRect: lineRect,
                appearance: appearance, glassTint: glassTint, level: level, hint: true)
     }
 
-    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
+    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
-        render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
+        render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical, keys: keys,
                lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
     }
 
     private func render(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
+                        keys: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
         let hintChanged = hintShown != hint
         hintShown = hint
         // Setting the level re-sorts the window among the others, so only a change is written (the glass glow flickers on a reorder).
@@ -549,17 +545,13 @@ final class CandidatePanelAdapter: CandidatePanel {
             shownPlan = nil
         }
         if vertical != 0 {
-            showVertical(candidates, notes: notes, selected: selected, first: first, total: total, kind: vertical, lineRect: lineRect,
+            showVertical(candidates, notes: notes, selected: selected, first: first, total: total, kind: vertical, keys: keys, lineRect: lineRect,
                          numbered: !hint)
             return
         }
         shownPlan = .horizontal
         let grid = columns > 0
 
-        // Only the selection moved: keep the cells, change which one is selected and which
-        // row shows numbers. The glass's content view is never replaced either way.
-        let inPlace = window.isVisible && columns == shownColumns && first == shownFirst && total == shownTotal
-            && candidates == shownCandidates && notes == shownNotes
         let expanding = grid && shownColumns == 0 && window.isVisible
         // Up on the first row folds the grid back into
         // the bar the way it opened, the window shrinking upward while the cells fly back to the bar.
@@ -568,8 +560,11 @@ final class CandidatePanelAdapter: CandidatePanel {
         let targets: [NSPoint]
         let oldCells = cellSet.cells
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: columns,
-                                    numbered: !hint)
+                                    numbered: !hint, keys: keys)
         let newCells = update.cells
+        // Only the selection moved: keep the cells, change which one is selected and which
+        // row shows numbers. The glass's content view is never replaced either way.
+        let inPlace = window.isVisible && total == shownTotal && update.inPlace
         var gridWidth: CGFloat = 0
         var widened = false
         var oldGridXs: [CGFloat] = []
@@ -661,8 +656,6 @@ final class CandidatePanelAdapter: CandidatePanel {
             shownColumns = columns
             shownFirst = first
             shownTotal = total
-            shownCandidates = candidates
-            shownNotes = notes
             shownSize = size
             shownTargets = targets
         }

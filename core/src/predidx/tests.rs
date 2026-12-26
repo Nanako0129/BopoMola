@@ -182,7 +182,7 @@ fn queries(t: &Toy, capped: CappedCore) {
             let _ = (cl.entries(&syls), cl.best_lp_with(&syls, "八", true), cl.best_lp_delta(&syls, "媽"));
             let _ = crate::lm::decode(&cl, &syls, &t.lm, crate::lm::Profile::Chat, 4);
         }
-        let _ = (cl.readings(&t.lm).count(), cl.legal(&t.lm));
+        let _ = (cl.readings(&t.lm).count(), cl.legal());
         let idx = cl.predict_index(&t.lm);
         for keys in ["ㄅ", "ㄅㄚ", "ㄇ", "ㄇㄚ", "ㄉㄚˇ", "ㄅㄚ ㄇ", "ㄉ", "ㄓ", "ㄆㄧ"] {
             let units = units_of(keys);

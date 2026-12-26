@@ -119,13 +119,13 @@ pub(super) struct DigitEnv {
     pub profile: Profile,
     /// `Some((rho, rho_sym, rho_run))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
     pub reorder: Option<(f64, f64, f64)>,
-    /// False: the plain-context `lp_z` walks the whole successor row (test hook `Engine::set_digits_reuse`).
+    /// False: the plain-context `lp_z` walks the whole successor row, at the sentence start too (test hook `Engine::set_digits_reuse`).
     pub reuse_on: bool,
 }
 
 impl DigitEnv {
     pub fn scorer(&self) -> Scorer<'_> {
-        Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, cfg: self.st.lm.scoring(self.profile) }
+        Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, starts: self.reuse_on.then(|| self.st.capped.start_totals(&self.st.lm)), cfg: self.st.lm.scoring(self.profile) }
     }
 
     /// `r` as `decide` takes it: emptied when it was built under another model, lexicon or profile than this scoring call's.
@@ -193,16 +193,17 @@ impl Engine {
         self.d_emitted
     }
 
-    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row).
+    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row, at the sentence start too).
     #[doc(hidden)]
     pub fn set_digits_reuse(&mut self, on: bool) {
         self.digit_reuse = on;
     }
 
-    /// Test hook: how many scoring calls of the open run walked the kept list, and the longest list it kept; `None` without a run.
+    /// Test hook: how many scoring calls of the open run walked the kept list, the longest list it kept, how many calls read the sentence start's
+    /// totals, and how many read its sum in the digit context; `None` without a run.
     #[doc(hidden)]
-    pub fn digits_reuse_stats(&self) -> Option<(u32, usize)> {
-        self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept))
+    pub fn digits_reuse_stats(&self) -> Option<(u32, usize, u32, u32)> {
+        self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept, self.d_reuse.starts, self.d_reuse.start_digits))
     }
 
     /// Golden-test hook: record (and take) the scoring calls.
@@ -293,14 +294,18 @@ impl Engine {
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
             return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0 + 1, c.get().1)));
         let idx = st.capped.predict_index(&st.lm);
         crate::lap!("digit_idx");
-        let legal = st.capped.legal(&st.lm);
+        let legal = st.capped.legal();
         crate::lap!("digit_legal");
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
         crate::lap!("digit_words");
         let sums = DigitSums::build(&table, idx, &words);
         crate::lap!("digit_sums");
+        st.capped.start_totals(&st.lm);
+        crate::lap!("digit_starts");
         let cache = Arc::new(DigitCache { key, legal, words, sums });
         self.digit_cache = Some(cache.clone());
         Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })
@@ -837,18 +842,26 @@ impl Engine {
         self.handled()
     }
 
+    /// Whether a character key ends a run that is an unfinished syllable as the screen shows it: the key acts by one of key scheme 1's rows for an unfinished
+    /// syllable (docs/spec/keys-and-composition.md §4.1.1, S1), under that scheme or by a key-habit detail (§4.1.5).
+    fn s1_key_by_screen(&self, k: Key) -> bool {
+        let (ms, m) = (self.key_scheme == 1, k.modifiers);
+        if k.ch.is_ascii_alphabetic() && m & MOD_SHIFT != 0 {
+            // In the full-width state the letter goes by that state's row, before the detail is asked.
+            return if m == MOD_SHIFT && !self.fw() { self.shift_letter_is_unit(ms) } else { ms && (m == MOD_SHIFT || m == (MOD_SHIFT | MOD_CAPSLOCK)) };
+        }
+        if m == 0 && k.ch == '`' {
+            return if self.symbol_menu_key(&k) { ms } else { self.leader_key_on(ms) };
+        }
+        ms && self.ms_punct_of(k.ch, m, true).is_some() && !self.shift_types_full(k.ch, m)
+    }
+
     /// Any other key ends the run: the buffer becomes tokens (a tail without a tone is not a word, so its keys are digits), the row is
     /// recomputed for them (a window opened by this key lists it), and the key is handled as it would be. Down, Enter and Shift+Enter
     /// (docs/spec/english-mixed.md §7.5) end it as the screen shows it instead: the tail that shows as Zhuyin stays an unfinished syllable.
     fn drun_boundary(&mut self, k: Key) -> Result<Output, EngineError> {
         let by_screen = matches!(k.kind, KeyKind::Down | KeyKind::Enter)
-            || (self.key_scheme == 1
-                && self.drun_is_s1()
-                && ((k.kind == KeyKind::Char
-                    && (k.modifiers == MOD_SHIFT || k.modifiers == (MOD_SHIFT | MOD_CAPSLOCK))
-                    && k.ch.is_ascii_alphabetic())
-                    || (k.kind == KeyKind::Char && k.modifiers == 0 && k.ch == '`')
-                    || self.ms_punct_of(k.ch, k.modifiers, k.kind == KeyKind::Char).is_some()));
+            || (k.kind == KeyKind::Char && self.drun_is_s1() && self.s1_key_by_screen(k));
         let certain = (!by_screen).then(|| self.drun.as_ref().map(|r| r.buf.clone())).flatten().unwrap_or_default();
         let (commit, _) = self.digit_end(by_screen)?;
         self.reread_restore(&certain)?;

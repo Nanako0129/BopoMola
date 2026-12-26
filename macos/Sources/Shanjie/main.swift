@@ -36,7 +36,7 @@ func install() -> Int32 {
 @MainActor
 final class DefaultsLayoutStore: LayoutStore {
     var shiftEnterCommitOnly: Bool? {
-        get { UserDefaults.standard.object(forKey: "shiftEnterCommitOnly") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "shiftEnterCommitOnly")) }
         set { UserDefaults.standard.set(newValue, forKey: "shiftEnterCommitOnly") }
     }
 
@@ -56,7 +56,7 @@ final class DefaultsLayoutStore: LayoutStore {
 @MainActor
 final class DefaultsDemoteStore: DemoteStore {
     var demote: Bool? {
-        get { UserDefaults.standard.object(forKey: "demoteSensitive") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "demoteSensitive")) }
         set { UserDefaults.standard.set(newValue, forKey: "demoteSensitive") }
     }
 }
@@ -65,12 +65,12 @@ final class DefaultsDemoteStore: DemoteStore {
 @MainActor
 final class DefaultsPredictionStore: PredictionStore {
     var prediction: Bool? {
-        get { UserDefaults.standard.object(forKey: "prediction") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "prediction")) }
         set { UserDefaults.standard.set(newValue, forKey: "prediction") }
     }
     /// docs/spec/prediction.md §9.4, key `browserFirstSyllable`; absent means off.
     var browserFirstSyllable: Bool? {
-        get { UserDefaults.standard.object(forKey: "browserFirstSyllable") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "browserFirstSyllable")) }
         set { UserDefaults.standard.set(newValue, forKey: "browserFirstSyllable") }
     }
 }
@@ -87,30 +87,43 @@ final class DefaultsAssetModeStore: AssetModeStore {
 @MainActor
 final class DefaultsSimplifiedOutputStore: SimplifiedOutputStore {
     var simplifiedOutput: Bool? {
-        get { UserDefaults.standard.object(forKey: "simplifiedOutput") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "simplifiedOutput")) }
         set { UserDefaults.standard.set(newValue, forKey: "simplifiedOutput") }
     }
 }
 
 /// The diagnostic preferences of the prediction row's background mode (docs/spec/macos-shell.md §14.1, §14.4), not in the settings window; `defaults write` only.
 /// `predictionAsync`: absent means on, read when an engine is built. `predictionModel`: absent means off, read when an engine is built.
-/// `predictionTimingLog`: absent means off. `predictionTimingLogFile`: where the log is appended.
+/// `predictionTimingLog`: absent means off. `predictionTimingLogFile`: where the log is appended. Both are read only in a build that has the log
+/// (`PredTimingLog.compiledIn`), and only from this program's own domain.
 @MainActor
 final class DefaultsPredictionAsyncStore: PredictionAsyncStore {
     var predictionAsync: Bool? {
-        get { UserDefaults.standard.object(forKey: "predictionAsync") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "predictionAsync")) }
         set { UserDefaults.standard.set(newValue, forKey: "predictionAsync") }
     }
     var predictionModel: Bool? {
-        get { UserDefaults.standard.object(forKey: "predictionModel") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "predictionModel")) }
         set { UserDefaults.standard.set(newValue, forKey: "predictionModel") }
     }
     var predictionTimingLog: Bool? {
-        get { UserDefaults.standard.object(forKey: "predictionTimingLog") as? Bool }
+        get {
+            #if DEBUG || SHANJIE_TIMING
+            StoredValue.bool(PredTimingLog.ownPreference("predictionTimingLog"))
+            #else
+            nil
+            #endif
+        }
         set { UserDefaults.standard.set(newValue, forKey: "predictionTimingLog") }
     }
     var predictionTimingLogFile: String? {
-        get { UserDefaults.standard.string(forKey: "predictionTimingLogFile") }
+        get {
+            #if DEBUG || SHANJIE_TIMING
+            PredTimingLog.ownPreference("predictionTimingLogFile") as? String
+            #else
+            nil
+            #endif
+        }
         set { UserDefaults.standard.set(newValue, forKey: "predictionTimingLogFile") }
     }
 }
@@ -119,7 +132,7 @@ final class DefaultsPredictionAsyncStore: PredictionAsyncStore {
 @MainActor
 final class DefaultsAbbreviationStore: AbbreviationStore {
     var abbreviation: Bool? {
-        get { UserDefaults.standard.object(forKey: "abbreviation") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "abbreviation")) }
         set { UserDefaults.standard.set(newValue, forKey: "abbreviation") }
     }
 }
@@ -128,7 +141,7 @@ final class DefaultsAbbreviationStore: AbbreviationStore {
 @MainActor
 final class DefaultsSpacingStore: SpacingStore {
     var spacing: Bool? {
-        get { UserDefaults.standard.object(forKey: "cjkSpacing") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "cjkSpacing")) }
         set { UserDefaults.standard.set(newValue, forKey: "cjkSpacing") }
     }
 }
@@ -137,26 +150,30 @@ final class DefaultsSpacingStore: SpacingStore {
 @MainActor
 final class DefaultsEnglishStore: EnglishStore {
     var englishRawPreedit: Bool? {
-        get { UserDefaults.standard.object(forKey: "englishRawPreedit") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishRawPreedit")) }
         set { UserDefaults.standard.set(newValue, forKey: "englishRawPreedit") }
     }
+    var englishLowerFirst: Bool? {
+        get { UserDefaults.standard.object(forKey: "englishLowerFirst") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "englishLowerFirst") }
+    }
     var english: Bool? {
-        get { UserDefaults.standard.object(forKey: "english") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "english")) }
         set { UserDefaults.standard.set(newValue, forKey: "english") }
     }
     /// The 重複打同一個位置算英文 choice (docs/spec/english-mixed.md §11), key `englishOverwrite`; absent means false (docs/spec/english-mixed.md §10.1; true before that).
     var englishOverwrite: Bool? {
-        get { UserDefaults.standard.object(forKey: "englishOverwrite") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishOverwrite")) }
         set { UserDefaults.standard.set(newValue, forKey: "englishOverwrite") }
     }
     /// The 快打時鍵序顛倒不當英文 choice (docs/spec/english-mixed.md §1.1, §3.2), key `englishReversalGuard`; absent means true.
     var englishReversalGuard: Bool? {
-        get { UserDefaults.standard.object(forKey: "englishReversalGuard") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishReversalGuard")) }
         set { UserDefaults.standard.set(newValue, forKey: "englishReversalGuard") }
     }
     /// The 依按鍵順序判斷英文 choice (docs/spec/english-mixed.md §11), key `englishKeyOrder`; absent means true (zhen-revert).
     var englishKeyOrder: Bool? {
-        get { UserDefaults.standard.object(forKey: "englishKeyOrder") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishKeyOrder")) }
         set { UserDefaults.standard.set(newValue, forKey: "englishKeyOrder") }
     }
 }
@@ -165,12 +182,12 @@ final class DefaultsEnglishStore: EnglishStore {
 @MainActor
 final class DefaultsFuzzyStore: FuzzyStore {
     var fuzzyFlags: UInt32? {
-        get { (UserDefaults.standard.object(forKey: "fuzzyFlags") as? Int).flatMap { UInt32(exactly: $0) } }
+        get { StoredValue.uint32(UserDefaults.standard.object(forKey: "fuzzyFlags")) }
         set { UserDefaults.standard.set(newValue.map { Int($0) }, forKey: "fuzzyFlags") }
     }
     /// The 變調與口語讀音 switch (docs/spec/decoder.md §6.6), key `tone3Sandhi`; absent means true.
     var tone3Sandhi: Bool? {
-        get { UserDefaults.standard.object(forKey: "tone3Sandhi") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "tone3Sandhi")) }
         set { UserDefaults.standard.set(newValue, forKey: "tone3Sandhi") }
     }
 }
@@ -181,12 +198,18 @@ final class DefaultsFuzzyStore: FuzzyStore {
 final class DefaultsHalfPunctStore: HalfPunctStore {
     /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1), key `ctrlPunct` (Bool); absent means off.
     var ctrlPunct: Bool? {
-        get { UserDefaults.standard.object(forKey: "ctrlPunct") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "ctrlPunct")) }
         set { UserDefaults.standard.set(newValue, forKey: "ctrlPunct") }
     }
-    /// 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2), key `symbolMenu` (Bool); absent means off.
+    /// ` 鍵 (docs/spec/keys-and-composition.md §4.1.5), key `backtickKey` (String: dot, leader or symbols); absent or unknown, `symbolMenu` decides.
+    var backtickKey: String? {
+        get { UserDefaults.standard.string(forKey: "backtickKey") }
+        set { UserDefaults.standard.set(newValue, forKey: "backtickKey") }
+    }
+
+    /// The on/off preference before `backtickKey`, key `symbolMenu` (Bool): true is its symbol menu. Still written, for an earlier version.
     var symbolMenu: Bool? {
-        get { UserDefaults.standard.object(forKey: "symbolMenu") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "symbolMenu")) }
         set { UserDefaults.standard.set(newValue, forKey: "symbolMenu") }
     }
     /// 空白鍵 (docs/spec/keys-and-composition.md §4.1.4), key `spaceBehavior` (String: original, commit or compose); absent or unknown means original.
@@ -195,11 +218,11 @@ final class DefaultsHalfPunctStore: HalfPunctStore {
         set { UserDefaults.standard.set(newValue, forKey: "spaceBehavior") }
     }
     var halfPunct: Bool? {
-        get { UserDefaults.standard.object(forKey: "halfPunct") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "halfPunct")) }
         set { UserDefaults.standard.set(newValue, forKey: "halfPunct") }
     }
     var halfPunctMask: UInt32? {
-        get { (UserDefaults.standard.object(forKey: "halfPunctMask") as? Int).flatMap(UInt32.init(exactly:)) }
+        get { StoredValue.uint32(UserDefaults.standard.object(forKey: "halfPunctMask")) }
         set {
             if let newValue {
                 UserDefaults.standard.set(Int(newValue), forKey: "halfPunctMask")
@@ -214,7 +237,7 @@ final class DefaultsHalfPunctStore: HalfPunctStore {
 @MainActor
 final class DefaultsAcgPackStore: AcgPackStore {
     var acgPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "acgPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "acgPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "acgPack") }
     }
 }
@@ -223,7 +246,7 @@ final class DefaultsAcgPackStore: AcgPackStore {
 @MainActor
 final class DefaultsQuotePackStore: QuotePackStore {
     var quotePack: Bool? {
-        get { UserDefaults.standard.object(forKey: "quotePack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "quotePack")) }
         set { UserDefaults.standard.set(newValue, forKey: "quotePack") }
     }
 }
@@ -232,7 +255,7 @@ final class DefaultsQuotePackStore: QuotePackStore {
 @MainActor
 final class DefaultsItPackStore: ItPackStore {
     var itPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "itPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "itPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "itPack") }
     }
 }
@@ -241,7 +264,7 @@ final class DefaultsItPackStore: ItPackStore {
 @MainActor
 final class DefaultsBeautyPackStore: BeautyPackStore {
     var beautyPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "beautyPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "beautyPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "beautyPack") }
     }
 }
@@ -250,7 +273,7 @@ final class DefaultsBeautyPackStore: BeautyPackStore {
 @MainActor
 final class DefaultsMemePackStore: MemePackStore {
     var memePack: Bool? {
-        get { UserDefaults.standard.object(forKey: "memePack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "memePack")) }
         set { UserDefaults.standard.set(newValue, forKey: "memePack") }
     }
 }
@@ -259,7 +282,7 @@ final class DefaultsMemePackStore: MemePackStore {
 @MainActor
 final class DefaultsMedicalPackStore: MedicalPackStore {
     var medicalPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "medicalPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "medicalPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "medicalPack") }
     }
 }
@@ -268,7 +291,7 @@ final class DefaultsMedicalPackStore: MedicalPackStore {
 @MainActor
 final class DefaultsLegalPackStore: LegalPackStore {
     var legalPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "legalPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "legalPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "legalPack") }
     }
 }
@@ -277,7 +300,7 @@ final class DefaultsLegalPackStore: LegalPackStore {
 @MainActor
 final class DefaultsAstroPackStore: AstroPackStore {
     var astroPack: Bool? {
-        get { UserDefaults.standard.object(forKey: "astroPack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "astroPack")) }
         set { UserDefaults.standard.set(newValue, forKey: "astroPack") }
     }
 }
@@ -286,7 +309,7 @@ final class DefaultsAstroPackStore: AstroPackStore {
 @MainActor
 final class DefaultsAcgmemePackStore: AcgmemePackStore {
     var acgmemePack: Bool? {
-        get { UserDefaults.standard.object(forKey: "acgmemePack") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "acgmemePack")) }
         set { UserDefaults.standard.set(newValue, forKey: "acgmemePack") }
     }
 }
@@ -295,7 +318,7 @@ final class DefaultsAcgmemePackStore: AcgmemePackStore {
 @MainActor
 final class DefaultsShiftToggleStore: ShiftToggleStore {
     var shiftToggle: Bool? {
-        get { UserDefaults.standard.object(forKey: "shiftToggle") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "shiftToggle")) }
         set { UserDefaults.standard.set(newValue, forKey: "shiftToggle") }
     }
     /// The 用哪一側的 Shift choice (docs/spec/keys-and-composition.md §9.1), key `shiftSide`: `both`, `right` or `left`; absent means `both`.
@@ -310,7 +333,7 @@ final class DefaultsShiftToggleStore: ShiftToggleStore {
 @MainActor
 final class DefaultsDiagLogStore: NSObject, DiagLogStore {
     var diagLog: Bool? {
-        get { UserDefaults.standard.object(forKey: "diagLog") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "diagLog")) }
         set { UserDefaults.standard.set(newValue, forKey: "diagLog") }
     }
 
@@ -356,7 +379,7 @@ func resetEnglishDefaults(bundleID: String) {
 final class DefaultsGlassTintStore: GlassTintStore {
     var glassTint: Double? {
         // A non-finite value (only a hand-written `defaults write`) is treated as absent: the snapshot's JSON cannot carry it.
-        get { (UserDefaults.standard.object(forKey: "glassTint") as? Double).flatMap { $0.isFinite ? $0 : nil } }
+        get { StoredValue.finite(UserDefaults.standard.object(forKey: "glassTint")) }
         set { UserDefaults.standard.set(newValue, forKey: "glassTint") }
     }
 }
@@ -366,13 +389,18 @@ final class DefaultsGlassTintStore: GlassTintStore {
 @MainActor
 final class DefaultsCandidateOrientationStore: CandidateOrientationStore {
     var candidateVertical: Bool? {
-        get { UserDefaults.standard.object(forKey: "candidateVertical") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "candidateVertical")) }
         set { UserDefaults.standard.set(newValue, forKey: "candidateVertical") }
     }
     /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1), key `candidateForward` (Bool); absent means off.
     var candidateForward: Bool? {
-        get { UserDefaults.standard.object(forKey: "candidateForward") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "candidateForward")) }
         set { UserDefaults.standard.set(newValue, forKey: "candidateForward") }
+    }
+    /// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6), key `selectionKeys` (String: digits or asdf); absent or unknown means digits.
+    var selectionKeys: String? {
+        get { UserDefaults.standard.string(forKey: "selectionKeys") }
+        set { UserDefaults.standard.set(newValue, forKey: "selectionKeys") }
     }
 }
 
@@ -381,7 +409,7 @@ final class DefaultsCandidateOrientationStore: CandidateOrientationStore {
 @MainActor
 final class DefaultsRerankStore: RerankStore {
     var rerank: Bool? {
-        get { UserDefaults.standard.object(forKey: "rerank") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "rerank")) }
         set { UserDefaults.standard.set(newValue, forKey: "rerank") }
     }
     /// docs/spec/semantic-rerank.md §8.2: key `rerankLevel` (`conservative`, `standard` or `aggressive`); absent or any
@@ -441,7 +469,7 @@ final class DefaultsShuangpinStore: ShuangpinStore {
 @MainActor
 final class DefaultsUpdateStore: UpdateStore {
     var autoCheck: Bool? {
-        get { UserDefaults.standard.object(forKey: "updateAutoCheck") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "updateAutoCheck")) }
         set { UserDefaults.standard.set(newValue, forKey: "updateAutoCheck") }
     }
     var lastCheck: Date? {
@@ -453,7 +481,7 @@ final class DefaultsUpdateStore: UpdateStore {
         set { UserDefaults.standard.set(newValue, forKey: "updateStatus") }
     }
     var notify: Bool? {
-        get { UserDefaults.standard.object(forKey: "updateNotify") as? Bool }
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "updateNotify")) }
         set { UserDefaults.standard.set(newValue, forKey: "updateNotify") }
     }
 }

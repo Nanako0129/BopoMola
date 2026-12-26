@@ -121,7 +121,16 @@ EOF
         | LC_ALL=C sort -u || true
     )
     pacman -Syu --noconfirm --needed "${deps[@]}" \
-      ibus fcitx5 python python-gobject dbus util-linux shadow findutils diffutils ;;
+      ibus fcitx5 python python-gobject dbus util-linux shadow findutils diffutils
+    # `--needed` skips packages already installed as `--asdeps` without changing their install
+    # reason; if an upstream base upgrade (e.g. `core/base 3-4` dropping `gcc-libs`) orphans a
+    # pre-existing dependency, `pacman -Rns` later would remove files that already existed in
+    # `snap-before`. Mark every package installed before `snap-before` explicit so `-Rns` only
+    # removes the four `bopomola-*` packages (matching `apt-get purge` / `dnf remove`).
+    mapfile -t pre_deps < <(pacman -Qqd || true)
+    if [ "${#pre_deps[@]}" -gt 0 ]; then
+      pacman -D --asexplicit --noconfirm "${pre_deps[@]}" >/dev/null
+    fi ;;
   *) fail "unsupported fmt '$fmt'" ;;
 esac
 id tester >/dev/null 2>&1 || useradd -m tester
@@ -269,6 +278,20 @@ for df in /usr/share/applications/dev.bopomola.Settings.desktop /usr/share/appli
   [ "$exec_line" = "Exec=$SETUP_TARGET" ] || fail "$df has '$exec_line', expected 'Exec=$SETUP_TARGET'"
 done
 pass "bopomola.xml <setup> and both .desktop Exec= point to $SETUP_TARGET"
+
+# Every entry point names an icon that is installed (docs/spec/linux.md §9): a name with no file falls back to a generic picture silently.
+xml_icon="$(sed -n 's|.*<icon>\(.*\)</icon>.*|\1|p' /usr/share/ibus/component/bopomola.xml)"
+[ "$xml_icon" = bopomola ] || fail "bopomola.xml <icon> is '$xml_icon', expected 'bopomola'"
+for f in /usr/share/fcitx5/inputmethod/bopomola.conf /usr/share/applications/dev.bopomola.Settings.desktop /usr/share/applications/ibus-setup-bopomola.desktop; do
+  icon_line="$(grep '^Icon=' "$f" || true)"
+  [ "$icon_line" = "Icon=bopomola" ] || fail "$f has '$icon_line', expected 'Icon=bopomola'"
+done
+for n in 16 22 24 32 48 64 128 256; do
+  png="/usr/share/icons/hicolor/${n}x${n}/apps/bopomola.png"
+  dims="$(python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(24); print(*struct.unpack(">II", d[16:24]) if d[:8] == b"\x89PNG\r\n\x1a\n" else ["not a PNG"])' "$png")"
+  [ "$dims" = "$n $n" ] || fail "$png is '$dims', expected '$n $n'"
+done
+pass "IBus, fcitx5 and both .desktop files name the installed icon bopomola (8 sizes)"
 
 # ---- everything else runs as tester (§2.4 item 2) ----
 as_tester() { runuser -u tester -- env -i HOME=/home/tester USER=tester PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \

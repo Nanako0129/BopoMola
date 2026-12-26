@@ -14,7 +14,7 @@
 //! 4. Acquires `<IDS.timing_dir>\host.lock` (`OPEN_ALWAYS`, `FILE_FLAG_OPEN_REPARSE_POINT`, `share_mode = 0`,
 //!    strict DACL `D:P(A;;FA;;;<TokenUser>)(A;;FA;;;SY)`): `ERROR_SHARING_VIOLATION` fails closed (`Err(())`)
 //!    so another session's host is never raced.
-//! 5. Under lock, deletes ONLY `learning.tsv`, `learning.tsv.tmp`, and `learning.tsv.corrupt` via
+//! 5. Under lock, deletes ONLY `learning.tsv`, `learning.tsv.tmp`, `learning.tsv.corrupt` and `learning.tsv.prev` via
 //!    `FILE_FLAG_OPEN_REPARSE_POINT` + handle verification + `FileDispositionInfoEx`, then cleans up `host.lock`.
 
 use crate::pipeio;
@@ -44,7 +44,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRE
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
-const LEARNING_FILES: [&str; 3] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"];
+const LEARNING_FILES: [&str; 4] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"];
 
 pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
@@ -333,7 +333,7 @@ pub fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Result<boo
         return Err(());
     }
 
-    // Step 4: Under lock, safely delete only the three fixed learning files.
+    // Step 4: Under lock, safely delete only the fixed learning files.
     let mut all_ok = true;
     for name in LEARNING_FILES {
         let p = learning_dir.join(name);
@@ -419,25 +419,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the 3 learning files cleanly and leaves unrelated files untouched.
+    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the learning files cleanly and leaves unrelated files untouched.
     #[test]
-    fn offline_clear_unlocked_deletes_only_three_learning_files() {
+    fn offline_clear_unlocked_deletes_only_the_learning_files() {
         let base = temp_base("unlocked");
         let timing = base.join("ShanjieTest");
         let learning = timing.join(LEARNING_SUBDIR);
         std::fs::create_dir_all(&learning).expect("create learning dir");
 
+        assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
         for name in LEARNING_FILES {
             std::fs::write(learning.join(name), b"#shanjie-learning v1\n").expect("write learning file");
         }
-        let unrelated = learning.join("keep-me.txt");
-        std::fs::write(&unrelated, b"untouched").expect("write unrelated file");
+        // The words the user added are cleared by themselves.
+        let others = ["keep-me.txt", "userwords.tsv", "userwords.tsv.corrupt"];
+        for name in others {
+            std::fs::write(learning.join(name), b"untouched").expect("write unrelated file");
+        }
 
         assert_eq!(clear_in_base(&base, "ShanjieTest"), Ok(true));
         for name in LEARNING_FILES {
             assert!(!learning.join(name).exists(), "{name} must be deleted");
         }
-        assert!(unrelated.exists(), "non-whitelisted file must remain untouched");
+        for name in others {
+            assert!(learning.join(name).exists(), "{name} is not on the list and stays");
+        }
         assert!(!timing.join(LOCK_FILE_NAME).exists(), "empty host.lock cleaned up after unlock");
 
         let _ = std::fs::remove_dir_all(&base);
@@ -520,5 +526,58 @@ mod tests {
         let _ = std::fs::remove_dir(&junc_timing);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Files that are not plain files of ours are left alone and the clearing reports failure; the plain ones are gone.
+    #[test]
+    fn offline_clear_leaves_links_and_directories_and_reports_failure() {
+        let base = temp_base("odd-files");
+        let learning = base.join("ShanjieTest").join(LEARNING_SUBDIR);
+        std::fs::create_dir_all(&learning).expect("create learning dir");
+        let (tsv, tmp) = (learning.join("learning.tsv"), learning.join("learning.tsv.tmp"));
+        for name in LEARNING_FILES.iter().filter(|n| **n != "learning.tsv.tmp") {
+            std::fs::write(learning.join(name), b"words").expect("write learning file");
+        }
+        std::fs::create_dir(&tmp).expect("a directory by the name of a learning file");
+        let other = base.join("other-name.tsv");
+        std::fs::hard_link(&tsv, &other).expect("hard link");
+
+        assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()));
+        assert!(tsv.exists() && std::fs::read(&other).unwrap() == b"words", "both names of the linked file stay");
+        assert!(tmp.is_dir());
+        for name in LEARNING_FILES.iter().filter(|n| !["learning.tsv", "learning.tsv.tmp"].contains(*n)) {
+            assert!(!learning.join(name).exists(), "{name} is deleted");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A `host.lock` that is a hard link, a directory or a symbolic link stops the clearing before anything is deleted.
+    #[test]
+    fn offline_clear_refuses_a_host_lock_that_is_not_a_plain_file() {
+        for kind in ["hard link", "directory", "symbolic link"] {
+            let base = temp_base("odd-lock");
+            let timing = base.join("ShanjieTest");
+            let learning = timing.join(LEARNING_SUBDIR);
+            std::fs::create_dir_all(&learning).expect("create learning dir");
+            for name in LEARNING_FILES {
+                std::fs::write(learning.join(name), b"words").expect("write learning file");
+            }
+            let (lock, other) = (timing.join(LOCK_FILE_NAME), base.join("other-file"));
+            std::fs::write(&other, b"precious").expect("write the other file");
+            let made = match kind {
+                "hard link" => std::fs::hard_link(&other, &lock),
+                "directory" => std::fs::create_dir(&lock),
+                _ => std::os::windows::fs::symlink_file(&other, &lock),
+            };
+            if made.is_err() && kind == "symbolic link" {
+                eprintln!("NOTE: symbolic link case not run (this account cannot create symlinks)");
+            } else {
+                made.expect(kind);
+                assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()), "{kind}");
+                assert!(LEARNING_FILES.iter().all(|n| learning.join(n).exists()), "{kind}: the learning files stay");
+                assert_eq!(std::fs::read(&other).unwrap(), b"precious", "{kind}");
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 }

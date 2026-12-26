@@ -1582,14 +1582,18 @@ fn calls(e: &mut Engine, left: &str, script: &str) -> Vec<Ev> {
 /// the second symbol coming in through `drun_tail_key` (a key outside the alphabet: the call walks the list, the run ends), a backspace to a unit of length 0 and a new run.
 #[test]
 fn the_kept_list_gives_the_scores_of_the_whole_row_key_by_key() {
-    for left in ["", "下午", "我今天", "\u{1}no-such-word"] {
+    // `start`: the context is the sentence start, whose totals are kept for good (`StartTotals`): no list is built, no call walks one.
+    for (left, start) in [("", true), ("下午", false), ("我今天", false), ("\u{1}no-such-word", true)] {
+        let hits = |h: &[u32]| if start { vec![0; h.len()] } else { h.to_vec() };
         // ㄅ ㄚ (key 8, in the alphabet) ⌫ ㄅ ㄢ (key 0).
-        assert_eq!(both_ways("1 8 BS 0", |e| calls(e, left, "1 8 BS 0")), [0, 1, 1, 2], "left {left:?}");
+        assert_eq!(both_ways("1 8 BS 0", |e| calls(e, left, "1 8 BS 0")), hits(&[0, 1, 1, 2]), "left {left:?}");
         // ㄅ ㄧ: `u` is outside the alphabet, so the second symbol comes in through `drun_tail_key`; the run ends there.
-        assert_eq!(both_ways("1 u", |e| calls(e, left, "1 u")), [0, 1], "left {left:?}");
-        assert_eq!(both_ways("5 8 BS 9", |e| calls(e, left, "5 8 BS 9")), [0, 1, 1, 2], "left {left:?}");
-        // Backspace to a unit of length 0 ends the run; the next first key starts a list of its own.
-        assert_eq!(both_ways("1 8 BS BS 2 8", |e| calls(e, left, "1 8 BS BS 2 8")), [0, 1, 1, 0, 1], "left {left:?}");
+        assert_eq!(both_ways("1 u", |e| calls(e, left, "1 u")), hits(&[0, 1]), "left {left:?}");
+        assert_eq!(both_ways("5 8 BS 9", |e| calls(e, left, "5 8 BS 9")), hits(&[0, 1, 1, 2]), "left {left:?}");
+        // Backspace to a unit of length 0 ends the run; the next first key starts a list of its own. The composition is empty then, so the left context
+        // is given again, as a host does before a key: without it the engine drops the old one and the run is at a sentence start.
+        let two_runs = |e: &mut Engine| [calls(e, left, "1 8 BS BS"), calls(e, left, "2 8")].concat();
+        assert_eq!(both_ways("1 8 BS BS 2 8", two_runs), hits(&[0, 1, 1, 0, 1]), "left {left:?}");
         // A tone key closes the syllable (a split with a done unit has no `split_unit`): same bits whatever it walks.
         both_ways("1 8 4", |e| calls(e, left, "1 8 4"));
         both_ways("1 u 4 2 8 _", |e| calls(e, left, "1 u 4 2 8 _"));
@@ -1597,19 +1601,91 @@ fn the_kept_list_gives_the_scores_of_the_whole_row_key_by_key() {
     }
 }
 
+/// A model loaded again (another allocation of the same file) with its capped lexicon, and a capped lexicon with the four default packs over the shared model.
+fn others() -> &'static (Arc<Lm>, Arc<CappedLexicon>, Arc<CappedLexicon>) {
+    static O: OnceLock<(Arc<Lm>, Arc<CappedLexicon>, Arc<CappedLexicon>)> = OnceLock::new();
+    O.get_or_init(|| {
+        let s = shared();
+        let dir = root().join("data/lexicon");
+        let alt_lm = Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap());
+        let alt_capped = Arc::new(CappedLexicon::new(s.lex.clone(), &capping_overlay(&dir, &load_lexicon_packs(&dir, None).unwrap().1).unwrap(), &alt_lm, None).unwrap());
+        let (packs, mask) = (root().join("data/packs"), 29u32);
+        let (lex29, text29) = load_lexicon_packs(&dir, Some((packs.as_path(), mask))).unwrap();
+        let oov = read_packs_detailed(&packs, mask & PACK_OOV).unwrap();
+        let capped29 = Arc::new(CappedLexicon::with_packs(lex29, &capping_overlay(&dir, &text29).unwrap(), &oov, &s.lm, None).unwrap());
+        (alt_lm, alt_capped, capped29)
+    })
+}
+
+/// Contract sent-start-memo §3.3, §5.4: at a sentence start (no text on the left, or text that does not end in a word) both of the first keys of a run read the sentence
+/// start's totals and walk nothing; after a word no key reads them. The totals follow the packs, the model and the profile, and outlive `trim_memory`. The
+/// scores are the switched-off engine's, which walks the row, bit for bit.
+#[test]
+fn the_sentence_start_reads_its_totals_on_both_first_keys() {
+    let s = shared();
+    let (alt_lm, alt_capped, capped29) = others();
+    type Change<'a> = Box<dyn Fn(&mut Engine) + 'a>;
+    let changes: Vec<(&str, Change)> = vec![
+        ("as loaded", Box::new(|_: &mut Engine| ())),
+        ("trim_memory", Box::new(|e: &mut Engine| e.trim_memory())),
+        ("packs switched", Box::new(|e: &mut Engine| e.set_lm(s.lm.clone(), capped29.clone()))),
+        ("profile", Box::new(|e: &mut Engine| {
+            e.set_profile(core::lm::Profile::Formal).unwrap();
+        })),
+        ("model reload", Box::new(|e: &mut Engine| e.set_lm(alt_lm.clone(), alt_capped.clone()))),
+    ];
+    let (mut on, mut off) = (eng(), eng());
+    off.set_digits_reuse(false);
+    for e in [&mut on, &mut off] {
+        e.set_digits_trace(true);
+    }
+    let mut seen: Vec<Vec<Ev>> = Vec::new();
+    for (name, change) in &changes {
+        change(&mut on);
+        change(&mut off);
+        for (left, start) in [("", true), ("下午。", true), ("\u{1}no-such-word", true), ("下午", false), ("我今天", false)] {
+            for script in ["1 8", "5 0", "2 9"] {
+                for e in [&mut on, &mut off] {
+                    e.reset(ResetMode::Discard);
+                    e.set_left_context(left);
+                }
+                let (mut before, mut all) = (0, Vec::new());
+                for (i, key) in script.split_whitespace().enumerate() {
+                    send(&mut on, key);
+                    send(&mut off, key);
+                    let (a, b) = (evs(&mut on), evs(&mut off));
+                    assert!(!a.is_empty(), "{name} {left:?} {script}: key {i} is scored");
+                    let bits = |v: &[Ev]| v.iter().map(|x| (x.0.clone(), x.1)).collect::<Vec<_>>();
+                    assert_eq!(bits(&a), bits(&b), "{name} {left:?} {script}: key {i}: splits (score bits) and pick");
+                    all.extend(a);
+                    let (hits, _, starts, digits) = on.digits_reuse_stats().expect("two alphabet keys leave the run open");
+                    if start {
+                        assert!(starts > before, "{name} {left:?} {script}: key {i} read the totals ({before} -> {starts})");
+                        assert_eq!(hits, 0, "{name} {left:?} {script}: key {i} walked no kept list");
+                        assert_eq!(digits as usize, i, "{name} {left:?} {script}: key {i}: the second key's digit split reads its sum too");
+                    } else {
+                        assert_eq!((starts, digits), (0, 0), "{name} {left:?} {script}: key {i} is not at a sentence start");
+                    }
+                    assert_eq!(off.digits_reuse_stats().map(|x| (x.2, x.3)), Some((0, 0)), "the switched-off engine reads no totals");
+                    before = starts;
+                }
+                if left.is_empty() && script == "1 8" {
+                    seen.push(all);
+                }
+            }
+        }
+    }
+    assert_eq!(seen[0], seen[1], "trim_memory changes nothing");
+    assert_ne!(seen[2], seen[3], "premise: the profile changes the scores");
+    assert_ne!(seen[1], seen[2], "premise: the packs change the scores");
+}
+
 /// §3 item 2, what ends the list, each once: the next call after it walks the whole row (the run's reuse count is 0 at its first scoring call after the change), and the scores are the
 /// switched-off engine's. Where the run survives the change it is the model, lexicon or profile that empties the list (`PlainReuse::bind`; its own test is in `digits::lpz_tests`).
 #[test]
 fn what_ends_the_kept_list_of_a_run() {
     let s = shared();
-    let dir = root().join("data/lexicon");
-    // A model loaded again (another allocation of the same file), and a lexicon with the four default packs (another capped lexicon over another overlay).
-    let alt_lm = Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap());
-    let alt_capped = Arc::new(CappedLexicon::new(s.lex.clone(), &capping_overlay(&dir, &load_lexicon_packs(&dir, None).unwrap().1).unwrap(), &alt_lm, None).unwrap());
-    let (packs, mask) = (root().join("data/packs"), 29u32);
-    let (lex29, text29) = load_lexicon_packs(&dir, Some((packs.as_path(), mask))).unwrap();
-    let oov = read_packs_detailed(&packs, mask & PACK_OOV).unwrap();
-    let capped29 = Arc::new(CappedLexicon::with_packs(lex29, &capping_overlay(&dir, &text29).unwrap(), &oov, &s.lm, None).unwrap());
+    let (alt_lm, alt_capped, capped29) = others();
     let go = |e: &mut Engine, keys: &str| -> Vec<Ev> {
         let mut out = Vec::new();
         for t in keys.split_whitespace() {
@@ -1634,7 +1710,8 @@ fn what_ends_the_kept_list_of_a_run() {
     let hits = both_ways("reset discard", |e| {
         e.set_left_context(left);
         let mut v = go(e, "1 8");
-        e.reset(ResetMode::Discard);
+        e.reset(ResetMode::Discard); // clears the left context too
+        e.set_left_context(left);
         v.extend(go(e, "1 8"));
         v
     });
@@ -2178,6 +2255,25 @@ fn a_turn_back_brings_no_dropped_learn_back() {
         assert_eq!(learned(app_without_run_reorder(), between).1, Vec::<String>::new());
     }
     assert_eq!(learned(app(), &pause), learned(app_without_run_reorder(), &pause));
+    // The settings remove it as a word of the user.
+    let dir = std::env::temp_dir().join(format!("shanjie-digits-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let reading = {
+        let mut e = app();
+        run(&mut e, "s 0 6 e j i 6 v u l 3 Down Right Enter");
+        e.syllables()[2..].join(" ")
+    };
+    for remove in [false, true] {
+        let user_word = |e: &mut Engine| {
+            assert_eq!(e.user_words_open(&dir), None);
+            e.user_word_add(&reading, &words[0]).unwrap();
+            if remove {
+                assert_eq!(e.user_word_remove(&reading, &words[0]), Ok(()));
+            }
+        };
+        assert_eq!(learned(app(), &user_word), (sent.clone(), if remove { Vec::new() } else { words.clone() }));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Near the unit cap (key scheme 1 has the low one) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,

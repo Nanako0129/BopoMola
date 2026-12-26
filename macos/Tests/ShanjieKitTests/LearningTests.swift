@@ -52,6 +52,27 @@ final class LearningTests: XCTestCase {
         XCTAssertTrue(c.client.requested.allSatisfy { $0.length <= LeftContext.maxUTF16 })
     }
 
+    /// An app that adds an offset to an inner `NSNotFound` (an `NSUInteger` sum in Objective-C) reports a location just above `Int.min`:
+    /// no context and no read, and the key still composes.
+    func testAnInsertionPointPastNSNotFoundIsNoContext() {
+        for insertion in [Int.min, Int.min + 4, Int.min + 255, Int.min + 256, -257, -1, 0] {
+            XCTAssertEqual(LeftContext.range(insertion: insertion), NSRange(location: 0, length: 0), "\(insertion)")
+        }
+        XCTAssertEqual(LeftContext.range(insertion: 1), NSRange(location: 0, length: 1))
+        XCTAssertEqual(LeftContext.range(insertion: 256), NSRange(location: 0, length: 256))
+        XCTAssertEqual(LeftContext.range(insertion: 257), NSRange(location: 1, length: 256))
+        XCTAssertEqual(LeftContext.range(insertion: .max), NSRange(location: .max - 256, length: 256))
+
+        let c = Controller(makeShell())
+        c.client.before = "今天"
+        c.client.selectedOverride = NSRange(location: Int(bitPattern: UInt(bitPattern: NSNotFound) + 5), length: 0)
+        XCTAssertEqual(c.client.selectedRange().location, Int.min + 4)
+        c.session.activate()
+        c.type("su3")
+        XCTAssertFalse(c.client.marked.isEmpty, "the key composes")
+        XCTAssertEqual(c.client.requested, [], "nothing read")
+    }
+
     // MARK: docs/spec/semantic-rerank.md §5.1: the raw text of the same line (after the last line break), at most 64 graphemes
 
     /// What the session passes to the core for `before` (TextEdit, not a terminal).
@@ -121,14 +142,136 @@ final class LearningTests: XCTestCase {
         print("context-return: leftContext() on a 1 MB reply took \(took)")
     }
 
-    /// the first key of a composition reads the bundle ID once, for the gate and the terminal check together.
-    func testTheBundleIDIsReadOncePerKey() {
+    /// Without an `activate` the first key reads the bundle ID once, for the gate and the terminal check together, and the next key not at all.
+    func testTheFirstKeyReadsTheBundleIDOnceAndTheNextNotAtAll() {
         let c = Controller(makeShell(), bundle: "com.apple.Terminal")
         c.client.before = "$ ls 我們今天"
         let before = c.client.bundleReads
         XCTAssertTrue(c.session.send(ShanjieKey(kind: KeyMap.char, ch: UInt32(Character("g").asciiValue!), modifiers: 0)))
         XCTAssertEqual(c.client.bundleReads - before, 1)
         XCTAssertEqual(c.client.requested.count, 1, "the left context was read")
+        XCTAssertTrue(c.session.send(ShanjieKey(kind: KeyMap.char, ch: UInt32(Character("j").asciiValue!), modifiers: 0)))
+        XCTAssertEqual(c.client.bundleReads - before, 1)
+    }
+
+    /// docs/spec/macos-shell.md §2.2: a nil or empty read is not kept. Learning stays paused and every key asks again until the client answers;
+    /// then the gate opens and the asking stops.
+    func testAnUnknownAppIsAskedAgainOnEveryKeyUntilItAnswers() {
+        for unknown in [nil, ""] as [String?] {
+            let c = Controller(makeShell(), bundle: unknown)
+            c.client.before = "我們今天"
+            c.session.activate()
+            for k in "su" {
+                let before = c.client.bundleReads
+                c.type(String(k))
+                XCTAssertEqual(c.client.bundleReads - before, 1, "\(unknown ?? "nil") \(k)")
+            }
+            XCTAssertEqual(c.client.requested.count, 0, "paused: the left context was not read")
+            c.press(Keys.esc)
+            c.client.bundle = "com.apple.TextEdit"
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, 1, "the gate opened")
+            let before = c.client.bundleReads
+            c.type("u")
+            XCTAssertEqual(c.client.bundleReads - before, 0)
+        }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: `activate` and the first key after a `deactivate` ask the client again, so an ID is never carried over
+    /// from an earlier activation. The second client answers with a denylisted app: the gate must follow it.
+    func testTheBundleIDIsReadAgainAfterActivateAndDeactivate() {
+        for reactivates in [true, false] {
+            let c = Controller(makeShell())
+            c.client.before = "我們今天"
+            c.session.activate()
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, 1, "the control: learning on, the left context was read")
+            c.press(Keys.esc)
+            if !reactivates { c.session.deactivate() }
+            c.client.bundle = "org.keepassxc.keepassxc"
+            if reactivates { c.session.activate() }
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, 1, "paused for the denylisted app (reactivates: \(reactivates))")
+        }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: within one activation a client that stops answering keeps the app it named, allowed or denylisted; an
+    /// `activate` that reads nil does not.
+    func testANilReadWithinOneActivationKeepsTheKnownApp() {
+        for (bundle, open) in [("com.apple.TextEdit", true), ("org.keepassxc.keepassxc", false)] {
+            let c = Controller(makeShell(), bundle: bundle)
+            c.client.before = "我們今天"
+            c.session.activate()
+            c.client.bundle = nil
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, open ? 1 : 0, bundle)
+            c.press(Keys.esc)
+            c.session.activate()
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, open ? 1 : 0, "\(bundle): activated without an answer, paused")
+        }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: the menu reads the bundle ID itself. When that is not the ID the keys use (the client stopped answering, or
+    /// names another app), the next key asks again, so what the menu says about learning is what the keys do.
+    func testTheMenuAndTheNextKeyAgreeOnThePause() {
+        for (first, then) in [("com.apple.TextEdit", nil), ("com.apple.TextEdit", ""), ("com.apple.TextEdit", "org.keepassxc.keepassxc"),
+                              ("org.keepassxc.keepassxc", "com.apple.TextEdit")] as [(String, String?)] {
+            let c = Controller(makeShell(), bundle: first)
+            c.client.before = "我們今天"
+            c.session.activate()
+            c.client.bundle = then
+            let paused = c.session.menu.contains { $0.title == "學習已暫停（此 App）" }
+            XCTAssertEqual(paused, then != "com.apple.TextEdit", "the menu, \(first) then \(then ?? "nil")")
+            c.type("s")
+            XCTAssertEqual(c.client.requested.isEmpty, paused, "the next key, \(first) then \(then ?? "nil")")
+        }
+    }
+
+    /// docs/spec/learning.md §3.1: a pick and a `commitComposition` read the bundle ID themselves, and the keys after them follow that read.
+    func testAPickAndACommitReadTheBundleIDThemselves() {
+        for picks in [true, false] {
+            let c = Controller(makeShell())
+            c.client.before = "我們今天"
+            c.session.activate()
+            c.type("su3")
+            XCTAssertEqual(c.client.requested.count, 1, "the control: learning on, the left context was read")
+            c.client.bundle = "org.keepassxc.keepassxc"
+            let before = c.client.bundleReads
+            if picks { XCTAssertTrue(c.session.candidateSelected(at: 0)) } else { c.session.commitComposition() }
+            XCTAssertEqual(c.client.bundleReads - before, 1, "picks: \(picks)")
+            c.press(Keys.enter)
+            c.type("s")
+            XCTAssertEqual(c.client.requested.count, 1, "paused for the app just read (picks: \(picks))")
+        }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: a key that takes the composition back from another session asks its client again.
+    func testRegainingOwnershipReadsTheBundleIDAgain() {
+        let shell = makeShell()
+        let a = Controller(shell), b = Controller(shell, bundle: "com.example.B")
+        a.client.before = "我們今天"
+        a.session.activate()
+        b.type("s")
+        b.press(Keys.esc)
+        a.client.bundle = "org.keepassxc.keepassxc"
+        a.type("s")
+        XCTAssertEqual(a.client.requested.count, 0, "paused for the app read at the owner change")
+    }
+
+    /// Two apps typed into in turn, with no `activate`: each key goes through the gate of its own app.
+    func testAnOwnerChangeUsesTheNewClientsApp() {
+        let shell = makeShell()
+        let text = Controller(shell), denied = Controller(shell, bundle: "org.keepassxc.keepassxc")
+        for c in [text, denied] { c.client.before = "我們今天" }
+        for _ in 0..<2 {
+            text.type("s")
+            text.press(Keys.esc)
+            denied.type("s")
+            denied.press(Keys.esc)
+        }
+        XCTAssertEqual(text.client.requested.count, 2)
+        XCTAssertEqual(denied.client.requested.count, 0)
     }
 
     func testTerminalAppsGetOnlyTheHanTail() {
@@ -437,7 +580,7 @@ final class LearningTests: XCTestCase {
         let dir = TestLearning.directory()
         let c = Controller(makeShell(learning: dir))
         c.session.activate()
-        c.session.selectLayout(.eten)    // a rebuilt engine starts with learning off
+        c.session.selectLayout(.eten)    // learning goes on after a layout change
         c.client.before = "他們"         // a single character learns only after two Han characters (docs/spec/learning.md §5.3)
         c.type("ne3 ")                   // ㄋㄧˇ on ETen, then the candidates
         let second = try XCTUnwrap(c.panel.items.dropFirst().first)
@@ -458,6 +601,60 @@ final class LearningTests: XCTestCase {
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         XCTAssertEqual(left, [])
         XCTAssertEqual(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    // MARK: the words the user added (docs/spec/user-words.md §5)
+
+    /// What the keys of a word only the user has give.
+    private func typedUserWord(_ c: Controller, _ keys: String = "m,4vup ") -> String? {
+        c.session.activate()
+        c.type(keys)
+        let shown = c.client.marked
+        c.press(Keys.esc)
+        return shown
+    }
+
+    /// Both files are opened, on the first engine and on the next; a layout switch keeps the words. A clear of what was learned leaves the words.
+    func testUserWordsAreOpenedBesideLearning() throws {
+        let dir = TestLearning.directory()
+        let file = dir.appendingPathComponent("userwords.tsv")
+        try Data("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n".utf8).write(to: file)
+        let shell = makeShell(learning: dir)
+        let c = Controller(shell)
+        XCTAssertEqual(typedUserWord(c), "閱心")
+        weak var before = shell.engine
+        c.session.selectLayout(.eten)
+        XCTAssertTrue(shell.engine === before, "premise: switched in place")
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+        shell.setQuotePack(true)
+        XCTAssertTrue(shell.engine !== before, "premise: another engine")
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+        c.session.perform(.clear)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+    }
+
+    /// Learning that cannot be opened (a broken file that cannot be set aside) does not keep the words from being used.
+    func testUserWordsAreUsedWithoutLearning() throws {
+        let dir = TestLearning.directory()
+        try Data("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n".utf8).write(to: dir.appendingPathComponent("userwords.tsv"))
+        try Data("broken\n".utf8).write(to: dir.appendingPathComponent("learning.tsv"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("learning.tsv.corrupt"), withIntermediateDirectories: false)
+        let c = Controller(makeShell(learning: dir))
+        XCTAssertTrue(c.session.menu.contains(MenuEntry(title: "選字記憶無法存檔")), "premise")
+        XCTAssertEqual(typedUserWord(c), "閱心")
+    }
+
+    /// And the other way round.
+    func testLearningIsUsedWithoutUserWords() throws {
+        let dir = TestLearning.directory()
+        try Data("#shanjie-userwords v99\n".utf8).write(to: dir.appendingPathComponent("userwords.tsv"))
+        let c = Controller(makeShell(learning: dir))
+        XCTAssertFalse(c.session.menu.contains(MenuEntry(title: "選字記憶無法存檔")))
+        c.session.activate()
+        try repick(c)
+        c.press(Keys.enter)
+        XCTAssertFalse(TestLearning.records(in: dir).isEmpty)
     }
 
     /// Code 3 from the core (a file that cannot be deleted) opens the failure window.

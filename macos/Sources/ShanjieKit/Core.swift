@@ -23,6 +23,8 @@ struct CoreOutput {
     /// docs/spec/english-mixed.md §4.6: the open English run in `preedit`, UTF-16 start and length; both 0 when no run is open.
     var englishRunStart: Int = 0
     var englishRunLength: Int = 0
+    /// docs/spec/keys-and-composition.md §4.1.6: the labels of the numbered cells: 0 the digits 1-9, 1 the letters a s d f g h j k l.
+    var candidateKeys: Int = 0
 }
 
 /// The result of a core call: an output, or the non-zero C ABI return code (carries no input).
@@ -307,6 +309,12 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_raw_preedit(handle, on ? 1 : 0, &out), out)
     }
 
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8).
+    func setEnglishLowerFirst(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_lower_first(handle, on ? 1 : 0, &out), out)
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {
@@ -341,6 +349,9 @@ final class CoreEngine {
 
     func learningClear() -> Int32 { shanjie_engine_learning_clear(handle) }
 
+    /// The words the user added (docs/spec/user-words.md), in a file of their own in the learning directory.
+    func userWordsOpen(dir: String) -> Int32 { shanjie_engine_user_words_open(handle, dir) }
+
     /// bit0: a full rewrite of the learning file failed and no full rewrite or clear has succeeded
     /// since (docs/spec/learning.md §10; a failed append that falls back to a successful rewrite does not set it).
     /// `nil` on a non-zero code.
@@ -364,6 +375,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_punct_layout(handle, layout, &out), out)
     }
 
+    /// docs/spec/c-abi.md §4.2: switches the keyboard layout in place (0 standard, 1 Eten, 2 Double Pinyin, 3 Hanyu Pinyin). The composition is
+    /// dropped, so the shell commits it first; the settings, the models and what was learned stay. On any failure the layout is not known.
+    func setLayout(_ layout: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_layout(handle, layout, &out), out)
+    }
+
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit half-width punctuation mask (bits 0..26; 0 = all off, the core's default).
     /// Sent to every engine `Shell.build()` makes and on every change.
     func setHalfPunct(_ mask: UInt32) -> CoreResult {
@@ -385,11 +403,25 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_symbol_menu(handle, on ? 1 : 0, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick where the symbol menu is off: 0 the key scheme's, 1 `·`, 2 the leader.
+    /// Sent to every engine `Shell.build()` makes and on every change; a value without the leader closes an open one in the returned snapshot.
+    func setBacktickKey(_ mode: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_backtick_key(handle, mode, &out), out)
+    }
+
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (the core's default is the rules as they are).
     /// Sent to every engine `Shell.build()` makes and on every change.
     func setSpaceBehavior(_ b: SpaceBehavior) -> CoreResult {
         var out: UnsafeMutablePointer<ShanjieOutput>?
         return Self.take(shanjie_engine_set_space_behavior(handle, b.code, &out), out)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the keys that pick a numbered cell (the core's default is the digits alone).
+    /// Sent to every engine `Shell.build()` makes and on every change; an open window stays, its `candidateKeys` in the returned snapshot follow.
+    func setSelectionKeys(_ k: SelectionKeys) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_selection_keys(handle, k.code, &out), out)
     }
 
     /// Reclaim cached working memory and rebuildable caches under memory pressure
@@ -468,7 +500,8 @@ final class CoreEngine {
             total: Int(o.candidate_total),
             vertical: Int(o.candidate_vertical),
             englishRunStart: Int(o.english_run_utf16_start),
-            englishRunLength: Int(o.english_run_utf16_len)
+            englishRunLength: Int(o.english_run_utf16_len),
+            candidateKeys: Int(o.candidate_keys)
         ))
     }
 }

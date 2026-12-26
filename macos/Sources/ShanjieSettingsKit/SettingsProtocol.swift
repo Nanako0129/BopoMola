@@ -23,12 +23,12 @@ public enum SettingsPage: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// The on/off settings (one `Shell` setter each).
 public enum BoolSetting: String, CaseIterable, Sendable {
-    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, tone3
+    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, englishLowerFirst, tone3
     /// 速度優先 (docs/spec/c-abi.md §5.6): the load mode of the engines built from now on.
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
     case acgPack, quotePack, itPack, beautyPack, memePack, medicalPack, legalPack, astroPack, acgmemePack
-    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, symbolMenu, spacing, candidateVertical, candidateForward
+    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, spacing, candidateVertical, candidateForward
 }
 
 /// One setting change, already in range.
@@ -39,7 +39,9 @@ public enum SettingChange: Equatable, Sendable {
     case shiftSide(ShiftSide)
     case punctLayout(PunctLayout)
     case shuangpinScheme(ShuangpinScheme)
+    case backtickKey(BacktickKey)
     case spaceBehavior(SpaceBehavior)
+    case selectionKeys(SelectionKeys)
     case profileMode(ProfileMode)
     /// One 模糊輸入 checkbox: bit 0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos.
     case fuzzy(bit: Int, on: Bool)
@@ -98,7 +100,9 @@ extension SettingsCommand {
             case .shiftSide(let s): o["k"] = "shiftSide"; o["v"] = s.rawValue
             case .punctLayout(let p): o["k"] = "punctLayout"; o["v"] = p.rawValue
             case .shuangpinScheme(let s): o["k"] = "shuangpinScheme"; o["v"] = s.rawValue
+            case .backtickKey(let b): o["k"] = "backtickKey"; o["v"] = b.rawValue
             case .spaceBehavior(let b): o["k"] = "spaceBehavior"; o["v"] = b.rawValue
+            case .selectionKeys(let k): o["k"] = "selectionKeys"; o["v"] = k.rawValue
             case .profileMode(let m): o["k"] = "profileMode"; o["v"] = m.rawValue
             case .fuzzy(let bit, let on): o["k"] = "fuzzy"; o["bit"] = bit; o["v"] = on
             case .halfPunctBit(let bit, let on): o["k"] = "halfPunctBit"; o["bit"] = bit; o["v"] = on
@@ -165,7 +169,9 @@ extension SettingsCommand {
             case "shiftSide": try keys(["k", "v"]); return .set(.shiftSide(try raw("v", ShiftSide.self)))
             case "punctLayout": try keys(["k", "v"]); return .set(.punctLayout(try raw("v", PunctLayout.self)))
             case "shuangpinScheme": try keys(["k", "v"]); return .set(.shuangpinScheme(try raw("v", ShuangpinScheme.self)))
+            case "backtickKey": try keys(["k", "v"]); return .set(.backtickKey(try raw("v", BacktickKey.self)))
             case "spaceBehavior": try keys(["k", "v"]); return .set(.spaceBehavior(try raw("v", SpaceBehavior.self)))
+            case "selectionKeys": try keys(["k", "v"]); return .set(.selectionKeys(try raw("v", SelectionKeys.self)))
             case "profileMode": try keys(["k", "v"]); return .set(.profileMode(try raw("v", ProfileMode.self)))
             case "fuzzy", "halfPunctBit":
                 try keys(["k", "v", "bit"])
@@ -221,6 +227,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var browserFirstSyllableEnabled = true
     public var englishEnabled = true
     public var englishRawPreeditEnabled = false
+    public var englishLowerFirstEnabled = false
     public var fuzzyFlags: UInt32 = 0
     public var fuzzySoundEnabled = true
     public var candidateForwardEnabled = true
@@ -241,8 +248,11 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var shuangpinCustomName: String?
     public var shuangpinImportBusy = false
     public var shuangpinError: ShuangpinImportFailure?
+    public var backtickKey = BacktickKey.dot
     public var spaceBehavior = SpaceBehavior.original
     public var spaceBehaviorEnabled = true
+    public var selectionKeys = SelectionKeys.digits
+    public var selectionKeysEnabled = true
     public var glassTint = 0.0
     public var profileMode = ProfileMode.auto
     public var appProfiles: [AppProfileRow] = []
@@ -306,7 +316,8 @@ extension SettingsEvent {
         var text: String?
     }
 
-    public func encoded() -> Data {
+    /// The line the input method sends, without the `\n`; `nil` when JSON cannot carry a value of it (a number that is not finite).
+    public func encoded() -> Data? {
         var w = Wire(t: "")
         switch self {
         case .hello(let v, let b): w.t = "hello"; w.proto = v; w.build = b
@@ -320,7 +331,7 @@ extension SettingsEvent {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .secondsSince1970
-        return (try? e.encode(w)) ?? Data()
+        return try? e.encode(w)
     }
 
     /// The settings program's side: the input method of the same build sent it (the handshake checked the build), so a line that

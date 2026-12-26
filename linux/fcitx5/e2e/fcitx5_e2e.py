@@ -8,8 +8,13 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
   - Password: every key passes through; Password mid-composition clears it without committing;
   - Sensitive: types and picks without touching learning.tsv;
   - the engine killed before a key: the key passes through, fcitx5 lives, typing comes back;
+  - LINUX-WAKE-1: the median time from a key to its candidate row is under 20 ms, also after a reconnection (the poll timer alone
+    needs at least 30); with the engine gone fcitx5 does not spin on the dead doorbell; reconnections leave no descriptor open;
+  - without a doorbell the median is that of the 30 ms poll timer, under 80 ms (its accuracy is 1 ms, not the event loop's 250);
   - the engine stopped (SIGSTOP): every key returns within 500 ms (+ bus slack) and fcitx5 keeps answering; after SIGCONT
-    typing comes back.
+    typing comes back;
+  - #402: what is typed while the engine is stopped for 1.25 s or 4 s comes out as if it had not been (only the first key waits);
+    a context left meanwhile, or one that became a password field, gets none of it, nor does the one that is typed into next.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs this test reads from
 /proc (processes whose executable is the engine this run built), never by name.
 """
@@ -25,6 +30,8 @@ FCITX_PID = int(os.environ["FCITX_PID"])
 DATA = os.path.join(os.environ["XDG_DATA_HOME"], "bopomola")
 LEARN_FILE = os.path.join(DATA, "learning", "learning.tsv")
 SETTINGS_CONF = os.path.join(os.environ["XDG_CONFIG_HOME"], "bopomola", "settings.conf")
+# linux/engine/src/bell.rs, development builds: no connection gets a doorbell while this file is there.
+NO_BELL = os.path.join(os.environ["XDG_RUNTIME_DIR"], "bopomola-test-no-bell")
 FCITX_CONF = os.path.join(os.environ["XDG_CONFIG_HOME"], "fcitx5", "conf", "bopomola.conf")
 
 NAME = "org.fcitx.Fcitx5"
@@ -334,6 +341,25 @@ def config_checks():
         check(f"partial SetConfig ({uri}) after external edit still writes KeyScheme=2",
               ok_ext, repr(conf_ext))
 
+    # Broken content: the window shows the settings in use, and changing one keeps the others and what the window does not show.
+    with open(SETTINGS_CONF, "r", encoding="utf-8") as f:
+        saved = f.read()
+    with open(SETTINGS_CONF, "w", encoding="utf-8") as f:
+        f.write("KeyScheme=0\nPrediction=0\nLayout=2\n")
+    get_fcitx_config(uris[0])
+    with open(SETTINGS_CONF, "a", encoding="utf-8") as f:
+        f.write("\0")
+    before, _ = get_fcitx_config(uris[0])
+    set_fcitx_config(uris[0], {"Rerank": "False"})
+    ok_b, conf_b = wait_conf(lambda d: d == {"KeyScheme": "0", "Prediction": "0", "Layout": "2", "Rerank": "0"})
+    after, _ = get_fcitx_config(uris[0])
+    check("SetConfig over a settings.conf with broken content keeps the settings in use",
+          ok_b and after == {**before, "Rerank": "False"} and before.get("KeyScheme") == "Mac" and before.get("Prediction") == "False",
+          repr((conf_b, before, after)))
+    os.remove(SETTINGS_CONF + ".invalid")
+    with open(SETTINGS_CONF, "w", encoding="utf-8") as f:
+        f.write(saved)
+
     # Restore Prediction=True so subsequent typing E2E runs with Linux defaults.
     set_fcitx_config(uris[0], {"Prediction": "True"})
     ok_rest, conf_rest = wait_conf(lambda d: d.get("Prediction") == "1" and d.get("Rerank") == "1" and d.get("KeyScheme") == "2")
@@ -526,8 +552,9 @@ def full_width_checks(panel, c):
     check("FullWidth: SetConfig KeyScheme=0 hides action",
           ok_disk0 and panel.wait_label(None),
           repr((ok_disk0, conf0, panel.props)))
-    # Allow engine's 2-poll x 1s watcher to apply KeyScheme=0.
-    pump(2.5)
+    # The engine applies KeyScheme=0 after up to two 1 s polls and a rebuild. Were it still to come when the next setting is written,
+    # the Shift+Space below would toggle under the old scheme and KeyScheme=0 would clear it again.
+    pump(5.0)
 
     set_fcitx_config(uri, {"KeyScheme": "Microsoft"})
     ok_disk1, conf1 = wait_conf(lambda d: d.get("KeyScheme") == "1")
@@ -807,6 +834,84 @@ def space_and_ctrl_punct_checks(c):
     c.commits.clear()
 
 
+def expanded_labels_checks(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §7.7) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    base_conf = "KeyScheme=2\nPrediction=1\nRerank=1\nCjkSpacing=0\nShiftToggle=0\n" + settings
+
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.cands.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return len(c.cands) > 9
+
+    c.focus_in()
+    write_settings_conf(base_conf + "CandidateVertical=0\n")
+    deadline = time.time() + 10.0
+    while not (expand() and c.cand_labels[0] == digits[0]) and time.time() < deadline:
+        pump(0.25)
+    c.press("Down")
+    cands, labels = list(c.cands), list(c.cand_labels)
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [""] * 9 + list(digits) + [""] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings_conf(base_conf + "CandidateVertical=1\n")
+    deadline = time.time() + 10.0
+    while expand() and time.time() < deadline:
+        pump(0.25)
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
+def selection_keys_checks(c):
+    """SelectionKeys hot-reload (docs/spec/keys-and-composition.md §4.1.6) under KeyScheme=2: with 1 an open window is labelled
+    A S D F G H J K L and `s` picks its second candidate, as `2` does; with 0 the labels are digits and `s` types ㄋ."""
+
+    base_conf = "KeyScheme=2\nPrediction=1\nRerank=1\nCandidateVertical=1\nCjkSpacing=0\nShiftToggle=0\n"
+
+    def probe(key):
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("su3")
+        c.cand_labels.clear()
+        c.press("Down")
+        labels = list(c.cand_labels)
+        before = c.preedit
+        c.press(key)
+        got = c.preedit
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        return labels, before, got
+
+    def reload_until(value, first):
+        write_settings_conf(base_conf + f"SelectionKeys={value}\n")
+        deadline = time.time() + 10.0
+        seen = probe("s")
+        while time.time() < deadline and seen[0][:1] != [first]:
+            pump(0.25)
+            seen = probe("s")
+        return seen
+
+    c.focus_in()
+    labels, before, got = reload_until(1, "A")
+    _, _, by_digit = probe("2")
+    check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
+          labels != [] and labels == list("ASDFGHJKL")[:len(labels)] + [""] * (len(labels) - 9), repr(labels))
+    check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
+    expanded_labels_checks(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
+    labels, before, got = reload_until(0, "1")
+    check("SelectionKeys=0 restored via hot-reload: labels 1-9 and s types ㄋ",
+          labels != [] and labels[:9] == list("123456789")[:len(labels)] and got == before + "ㄋ", repr((labels, before, got)))
+
+
 def simplified_output_checks(c, panel):
     """LINUX-PARITY-4: verify kimpanel /Fcitx/bopomola-simplified registration, TriggerProperty persistence & hot-reload
     commit conversion (with Traditional preedit/candidates and OpenCC TSPhrases), CAP_PASSWORD rejection, and restore."""
@@ -961,6 +1066,8 @@ def browser_first_syllable_checks(c):
         deadline = time.time() + wait_s
         while time.time() < deadline and not client.cands:
             pump(0.05)
+        # The row comes a few ms after the key, before the rerank that may still change the text (LINUX-WAKE-1): let that finish.
+        pump(0.4)
         pre = client.preedit
         cands = list(client.cands)
         client.press("Escape")
@@ -1260,6 +1367,170 @@ def symbol_menu_checks(c):
     c.cands.clear()
 
 
+def row_median(c):
+    """Median ms from a key to the candidate row it brings, of 20 keys. The time is taken in the signal's callback while the main loop
+    sleeps in poll(2)."""
+    shown = []
+    sub = BUS.signal_subscribe(None, IC_IFACE, "UpdateClientSideUI", c.path, None, Gio.DBusSignalFlags.NONE,
+                               lambda *_: shown.append(time.perf_counter()) if c.cands else None)
+    ctx = GLib.MainContext.default()
+    took = []
+    for k in "r u p Space w u 0 Space w u 0 Space f u 4 c p 3 c l".split():
+        code, sym = SPECIAL[k] if k in SPECIAL else KEYS[k][:2]
+        shown.clear()
+        c.cands = []
+        t0 = time.perf_counter()
+        for release in (False, True):
+            call(c.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, 0, release, 0)), "(b)")
+        late = []
+        timer = GLib.timeout_add(1000, lambda: (late.append(1), GLib.SOURCE_CONTINUE)[1])
+        while not shown and not late:
+            ctx.iteration(True)
+        GLib.source_remove(timer)
+        took.append((shown[0] - t0) * 1000 if shown else 1000.0)
+        pump(0.08)
+    BUS.signal_unsubscribe(sub)
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    median = sorted(took)[len(took) // 2]
+    print(f"key to candidate row: median {median:.1f} ms of {len(took)} keys, slowest {max(took):.1f} ms", flush=True)
+    return median, took
+
+
+def cpu_seconds(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        fields = f.read().rpartition(")")[2].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def fd_count(pid):
+    return len(os.listdir(f"/proc/{pid}/fd"))
+
+
+def kill_engines():
+    """Ends the running engines and waits until they are gone; their pids."""
+    pids = engines()
+    for p in pids:
+        os.kill(p, signal.SIGTERM)
+    deadline = time.time() + 5
+    while engines() and time.time() < deadline:
+        pump(0.1)
+    return pids
+
+
+def stop(pids):
+    """Stops the processes, and waits until every thread of them is: on a busy machine one still answers a key for a moment after the signal."""
+    for p in pids:
+        os.kill(p, signal.SIGSTOP)
+
+    def runs(p):
+        for t in os.listdir(f"/proc/{p}/task"):
+            with open(f"/proc/{p}/task/{t}/stat") as f:
+                if f.read().rpartition(")")[2].split()[0] != "T":
+                    return True
+        return False
+
+    by = time.time() + 5
+    while any(runs(p) for p in pids):
+        if time.time() > by:
+            raise SystemExit("an engine did not stop in 5 s")
+        time.sleep(0.001)
+
+
+def stopped(pids, seconds, act):
+    """Runs `act` with the engines stopped, for `seconds` in all; what it returned."""
+    try:
+        stop(pids)
+        t0 = time.time()
+        got = act()
+        while time.time() - t0 < seconds:
+            pump(0.02)
+    finally:
+        for p in pids:
+            os.kill(p, signal.SIGCONT)
+    pump(1.0)
+    return got
+
+
+def composed(c, want, limit=10.0):
+    """Whether `want` is what is composed, within `limit`: a Return before the last answer is not sent on, it is eaten."""
+    by = time.time() + limit
+    while c.preedit != want and time.time() < by:
+        pump(0.02)
+    return c.preedit == want
+
+
+def typed_while_stopped_checks(c):
+    pids = engines()
+    check("keys in a pause: an engine was found to stop", bool(pids), repr(pids))
+    for seconds in (1.25, 4.0):
+        for round_ in range(3):
+            c.press("Escape")
+            c.commits.clear()
+            keys = stopped(pids, seconds, lambda: [c.press(k) for k in "hk4g4"])
+            check(f"stopped for {seconds} s, round {round_}: it is composed when the engine goes on", composed(c, "測試"), repr(c.preedit))
+            c.press("Return")
+            got = "".join(c.commits)
+            check(f"stopped for {seconds} s, round {round_}: what was typed comes out", got == "測試", repr(got))
+            check(
+                f"stopped for {seconds} s, round {round_}: only the first key waits",
+                all(h for h, _ in keys) and keys[0][1] < 0.6 and all(t < 0.2 for _, t in keys[1:]),
+                repr([(h, round(t, 3)) for h, t in keys]),
+            )
+
+    # The focus goes to another context meanwhile, and that one is typed into.
+    other = Client("kate")
+    c.focus_in()
+    c.commits.clear()
+
+    def leave():
+        c.type("hk")
+        c.focus_out()
+        other.focus_in()
+
+    stopped(pids, 1.25, leave)
+    check("left in a pause: the next context gets none of it", other.commits == [] and other.preedit == "", repr((other.commits, other.preedit)))
+    typed = other.type("hk4g4")
+    check("left in a pause: what the next context types is composed", composed(other, "測試"), repr(other.preedit))
+    other.press("Return")
+    check("left in a pause: the next context types", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
+    check("left in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
+
+    # Typed into while the engine is still stopped: the focus left the first context, which gave its keys up, so those of the next one go behind them.
+    other.focus_out()
+    c.focus_in()
+    c.commits.clear()
+    other.commits.clear()
+
+    def leave_and_type():
+        c.type("hk")
+        c.focus_out()
+        other.focus_in()
+        return other.type("hk4g4")
+
+    typed = stopped(pids, 2.0, leave_and_type)
+    check("typed into the next context in a pause: it is composed when the engine goes on", composed(other, "測試"), repr(other.preedit))
+    other.press("Return")
+    check("typed into the next context in a pause: it comes out", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
+    check("typed into the next context in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
+    other.focus_out()
+    c.focus_in()
+
+    # The field becomes a password field meanwhile.
+    c.commits.clear()
+
+    def secret():
+        c.type("hk4")
+        c.caps(CAP_PASSWORD)
+
+    stopped(pids, 1.25, secret)
+    check("a password field in a pause: nothing composed, nothing sent", c.commits == [] and c.preedit == "", repr((c.commits, c.preedit)))
+    check("a password field in a pause: its keys are the app's", not c.press("g")[0] and c.commits == [], repr(c.commits))
+    c.caps(0)
+    check("typing comes back after the pauses", c.wait_ready(30))
+
+
 def main():
     if not wait_for_fcitx():
         print("FAIL fcitx5 never took its bus name")
@@ -1341,34 +1612,64 @@ def main():
     c.press("Escape")
     c.commits.clear()
 
+    # Each event ends the composition in the core (docs/spec/privacy.md §5.2): what is typed next does not follow it.
+    for event in ("FocusOut", "Reset"):
+        c.type("hk4")
+        had = c.preedit != ""
+        call(c.path, IC_IFACE, event)
+        c.focus_in()
+        c.commits.clear()
+        c.type("g4")
+        c.press("Return")
+        got = "".join(c.commits)
+        check(f"{event} mid-composition drops the core's composition", had and len(got) == 1, repr((had, got)))
+    c.press("Escape")
+    c.commits.clear()
+
     full_width_checks(panel, c)
     cjk_spacing_checks(c)
     space_and_ctrl_punct_checks(c)
+    expanded_labels_checks(c)
+    selection_keys_checks(c)
     simplified_output_checks(c, panel)
     browser_first_syllable_checks(c)
     shift_enter_commit_only_checks(c)
     symbol_menu_checks(c)
 
+    # LINUX-WAKE-1: the row comes when its job is done (the doorbell), not at the poll timer (30 ms or later).
+    median, took = row_median(c)
+    check("the candidate row comes when its job is done, not at the poll timer", median < 20, repr([round(t, 1) for t in took]))
+
     # The engine killed: the next key passes through and fcitx5 lives; then typing comes back.
-    pids = engines()
+    fds = [fd_count(FCITX_PID)]
+    pids = kill_engines()
     # Without an engine found, the kill and stop steps below would pass without touching anything.
     check("engine killed: an engine was found to kill", bool(pids), repr(pids))
-    for p in pids:
-        os.kill(p, signal.SIGTERM)
-    deadline = time.time() + 5
-    while engines() and time.time() < deadline:
-        pump(0.1)
+    # The doorbell of the dead connection is at its end, which is readable for good: fcitx5 must stop watching it.
+    before = cpu_seconds(FCITX_PID)
+    pump(2.0)
+    spent = cpu_seconds(FCITX_PID) - before
+    check("engine killed: fcitx5 does not spin on the dead doorbell", spent < 0.2, f"{spent:.2f}s of CPU in 2 s")
     handled, took = c.press("h")
     check("engine killed: the next key passes through within 500 ms", not handled and took < 0.6, f"{handled} {took:.3f}s")
     check("engine killed: fcitx5 is alive", alive() and os.path.exists(f"/proc/{FCITX_PID}"))
     check("engine killed: typing comes back", c.wait_ready(30))
+    median, took = row_median(c)
+    check("the doorbell of the new connection works too", median < 20, repr([round(t, 1) for t in took]))
+    # Four more engines (the addon starts one at most every 10 s): no descriptor is left behind by a reconnection.
+    fds.append(fd_count(FCITX_PID))
+    back = []
+    for _ in range(4):
+        back.append(bool(kill_engines()) and c.wait_ready(30))
+        pump(0.5)
+        fds.append(fd_count(FCITX_PID))
+    check("reconnecting leaves no descriptor open in fcitx5", all(back) and len(set(fds)) == 1, repr((back, fds)))
 
     # The engine stopped: keys cost at most 500 ms each, fcitx5 keeps answering.
     pids = engines()
     check("engine stopped: an engine was found to stop", bool(pids), repr(pids))
-    for p in pids:
-        os.kill(p, signal.SIGSTOP)
     try:
+        stop(pids)
         times = [c.press(k)[1] for k in "hk4"]
         check("engine stopped: every key returns within 500 ms", all(t < 0.6 for t in times), repr([round(t, 3) for t in times]))
         check("engine stopped: fcitx5 keeps answering", alive())
@@ -1377,6 +1678,18 @@ def main():
             os.kill(p, signal.SIGCONT)
     c.press("Escape")
     check("engine resumed: typing comes back (after the 10 s breaker)", c.wait_ready(30))
+    typed_while_stopped_checks(c)
+
+    # An engine that gives no doorbell (an older one, or one that could not attach it): the row comes at the poll timer. Under 20 ms there would
+    # have been a doorbell; at sd-event's default accuracy of 250 ms the median is above 100.
+    with open(NO_BELL, "w"):
+        pass
+    try:
+        check("no doorbell: typing comes back with a new engine", bool(kill_engines()) and c.wait_ready(30))
+        median, took = row_median(c)
+        check("no doorbell: the candidate row comes at the 30 ms poll timer", 20 < median < 80, repr([round(t, 1) for t in took]))
+    finally:
+        os.remove(NO_BELL)
     check("fcitx5 survived everything", os.path.exists(f"/proc/{FCITX_PID}") and alive())
     check("fcitx5/conf/bopomola.conf still does not exist at end of E2E", not os.path.exists(FCITX_CONF), FCITX_CONF)
     for p in engines():

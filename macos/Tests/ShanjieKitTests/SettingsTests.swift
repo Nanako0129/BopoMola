@@ -780,4 +780,151 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(isCloseWindowShortcut(flags: .command, charactersIgnoringModifiers: "e"))
         XCTAssertFalse(isCloseWindowShortcut(flags: .command, charactersIgnoringModifiers: nil))
     }
+
+    // MARK: damaged preferences and the window's commands (docs/spec/macos-shell.md §9.4)
+
+    private func shell(layout: String? = nil, apps: AppProfileStore = MemoryAppProfileStore(), fuzzy: MemoryFuzzyStore = MemoryFuzzyStore(),
+                       half: MemoryHalfPunctStore = MemoryHalfPunctStore(), shuangpin: MemoryShuangpinStore = MemoryShuangpinStore(),
+                       files: ShuangpinFileStore? = nil) -> Shell {
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(layout),
+                          learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(),
+                          abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(),
+                          quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(),
+                          rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: apps,
+                          fuzzyStore: fuzzy, spacingStore: MemorySpacingStore(), halfPunctStore: half, shuangpinStore: shuangpin, shuangpinFileStore: files)
+        XCTAssertNotNil(shell.engine)
+        return shell
+    }
+
+    /// The bytes of one event's line, `nil` when it cannot be encoded.
+    private func size(_ e: SettingsEvent) -> Int? { e.encoded()?.count }
+
+    func testStoredMasksWithUnknownBitsAreCutToTheKnownOnes() {
+        let s = shell(fuzzy: MemoryFuzzyStore(0xFFFF_FFFF), half: MemoryHalfPunctStore(halfPunctMask: 0xFFFF_FFFF))
+        XCTAssertEqual(s.fuzzyFlags, CoreEngine.fuzzyAllMask)
+        XCTAssertEqual(s.halfPunctMask, CoreEngine.halfPunctAllMask)
+    }
+
+    /// The snapshots the host sends for `s`.
+    private func sent(_ s: Shell) -> (SettingsHost, [SettingsSnapshot]) {
+        let host = SettingsHost(shell: s)
+        var sent: [SettingsSnapshot] = []
+        host.onEvent = { if case .snapshot(let s) = $0 { sent.append(s) } }
+        host.sendAll()
+        return (host, sent)
+    }
+
+    /// More apps than a line can carry: the window gets the rows that fit, with every other setting as it is, and no choice is lost.
+    func testTheWindowListsAsManyAppsAsTheLineCarriesAndNoChoiceIsLost() throws {
+        let long = String(repeating: "\u{1}", count: SettingsCommand.maxBundleLength - 5)  // JSON writes six bytes for each
+        for (name, count, atLeast) in [("com.example.app", 5_000, 2_000), (long, 200, 70)] {
+            let stored = Dictionary(uniqueKeysWithValues: (0..<count).map { (name + String(format: "%05d", $0), "chat") })
+            let store = MemoryAppProfileStore(stored)
+            let s = shell(apps: store)
+            s.setGlassTint(0.4)
+            let (host, snapshots) = sent(s)
+            let got = try XCTUnwrap(snapshots.first)
+            var expected = host.snapshot()
+            XCTAssertEqual(expected.appProfiles.count, count)
+            XCTAssertGreaterThan(got.appProfiles.count, atLeast)
+            expected.appProfiles = Array(expected.appProfiles.prefix(got.appProfiles.count))
+            XCTAssertEqual(snapshots, [expected])
+            let e = SettingsEvent.snapshot(got)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(size(e)), SettingsWire.maxLineToSettings)
+            XCTAssertEqual(try SettingsEvent.decode(XCTUnwrap(e.encoded())), e)
+            // One more row would not have fitted.
+            var more = got
+            more.appProfiles = Array(host.snapshot().appProfiles.prefix(got.appProfiles.count + 1))
+            XCTAssertGreaterThan(try XCTUnwrap(size(.snapshot(more))), SettingsWire.maxLineToSettings)
+            // Removing one row writes all the others back.
+            host.apply(.removeAppProfile(got.appProfiles[0].bundle))
+            XCTAssertEqual(AppProfiles.parse(store.appProfiles).count, count - 1)
+        }
+    }
+
+    /// At the very edge: a snapshot of exactly the cap goes out whole, one byte more costs one row, whatever the number of rows.
+    func testTheAppListIsCutByNoMoreThanItMustBe() throws {
+        for rows in 1...9 {
+            var s = SettingsSnapshot()
+            s.appProfiles = (0..<rows).map { AppProfileRow(bundle: "com.example.app\($0)", chat: true) }
+            s.versionText = ""
+            let spare = SettingsWire.maxLineToSettings - (try XCTUnwrap(size(.snapshot(s))))
+            s.versionText = String(repeating: "9", count: spare)
+            XCTAssertEqual(size(.snapshot(s)), SettingsWire.maxLineToSettings)
+            XCTAssertEqual(SettingsHost.fitted(s), s)
+            s.versionText += "9"
+            var expected = s
+            expected.appProfiles.removeLast()
+            XCTAssertEqual(SettingsHost.fitted(s), expected, "\(rows) rows")
+        }
+    }
+
+    func testDamagedUpdateRecordsFitTheLine() throws {
+        let s = shell()
+        for available in [String(repeating: "9", count: 200_000), "1.4.0\n", "1.4.0\u{202E}"] {
+            let store = MemoryUpdateStore()
+            store.status = ["by": "0.4.7", "result": "available", "available": available]
+            store.lastCheck = Date(timeIntervalSinceReferenceDate: .nan)
+            s.updates = Updates(store: store, version: "0.4.7")
+            let state = try XCTUnwrap(SettingsHost(shell: s).updatesState())
+            XCTAssertNil(state.available)
+            XCTAssertNil(state.lastCheck)
+            let e = SettingsEvent.updates(state)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(size(e)), SettingsWire.maxLineToSettings)
+            XCTAssertEqual(try SettingsEvent.decode(XCTUnwrap(e.encoded())), e)
+        }
+    }
+
+    func testRemovingAnAppThatIsNotListedWritesNothing() {
+        final class CountingStore: AppProfileStore {
+            var appProfiles: Any? = ["com.example.a": "chat", "com.example.bad": 7] as [String: Any]
+            var writes = 0
+            func setAppProfiles(_ profiles: [String: String]) { writes += 1; appProfiles = profiles }
+        }
+        let store = CountingStore()
+        let host = SettingsHost(shell: shell(apps: store))
+        host.apply(.removeAppProfile("com.not.there"))
+        host.apply(.removeAppProfile("com.example.bad"))
+        XCTAssertEqual(store.writes, 0)
+        host.apply(.removeAppProfile("com.example.a"))
+        XCTAssertEqual(store.writes, 1, "a listed one is written")
+    }
+
+    func testACopyNamingAnotherPreviewSpendsThePreview() throws {
+        let host = SettingsHost(shell: shell())
+        let pasteboard = FakePasteboard()
+        host.pasteboard = pasteboard
+        var ids: [Int] = []
+        host.onEvent = { if case .diagPreview(let id, _) = $0 { ids.append(id) } }
+        host.apply(.diagPreview)
+        let first = try XCTUnwrap(ids.last)
+        host.apply(.copyDiag(id: first - 1))
+        host.apply(.copyDiag(id: first))
+        XCTAssertEqual(pasteboard.calls, [], "the wrong id spent it, so the right one copies nothing either")
+        host.apply(.diagPreview)
+        host.apply(.copyDiag(id: try XCTUnwrap(ids.last)))
+        XCTAssertFalse(pasteboard.calls.isEmpty, "a fresh preview copies")
+    }
+
+    func testInstallWithoutAnUpdateOnOfferDoesNothing() {
+        let s = shell()
+        let updates = Updates(store: MemoryUpdateStore(), version: "0.4.7")
+        var events: [String] = []
+        updates.probe = { events.append("probe"); return .started }
+        updates.closeSettings = { then in events.append("close"); then() }
+        updates.launchHelper = { events.append("launch") }
+        s.updates = updates
+        SettingsHost(shell: s).apply(.install)
+        XCTAssertEqual(events, [])
+        XCTAssertFalse(updates.checking)
+    }
+
+    func testChoosingTheCustomSchemeWithoutAFileFallsBackAndStoresNothing() {
+        let store = MemoryShuangpinStore()
+        let s = shell(layout: "flypy", shuangpin: store, files: MemoryShuangpinFileStore())
+        SettingsHost(shell: s).apply(.set(.shuangpinScheme(.custom)))
+        XCTAssertEqual(s.shuangpinScheme, .microsoft)
+        XCTAssertFalse(s.hasCustomShuangpin)
+        XCTAssertNil(store.shuangpinScheme)
+    }
 }

@@ -923,6 +923,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,

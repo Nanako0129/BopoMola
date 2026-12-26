@@ -1,16 +1,17 @@
 //! End-to-end RSS hygiene integration tests (`RSS-PAGE-HYGIENE-1`).
 //!
-//! Runs in its own isolated integration test binary so process-wide macOS `proc_pid_rusage(RUSAGE_INFO_V4)` `ri_resident_size`
-//! measurements are free of parallel unit-test noise. On non-macOS targets (including iOS `cargo check --lib --tests`), all
-//! macOS-only FFI is strictly gated with `#[cfg(target_os = "macos")]`.
+//! Runs in its own isolated integration test binary so process-wide measurements are free of parallel unit-test noise: on macOS
+//! `proc_pid_rusage(RUSAGE_INFO_V4)`, on Windows `GetProcessMemoryInfo`. Other targets (iOS `cargo check --lib --tests` included) run the
+//! same stages without figures.
 
 use core::engine::{Engine, Key, KeyKind, Layout, LEXICON_BIN_FILE, PREDIDX_BIN_FILE};
 use core::lm::Profile;
 use core::tinylm::{RerankLevel, TinyLm};
 use std::path::{Path, PathBuf};
 
+/// (resident size, physical footprint) of this process.
 #[cfg(target_os = "macos")]
-fn macos_rusage_bytes() -> (u64, u64) {
+fn mem_bytes() -> (u64, u64) {
     const RUSAGE_INFO_V4: i32 = 4;
     extern "C" {
         fn getpid() -> i32;
@@ -21,6 +22,21 @@ fn macos_rusage_bytes() -> (u64, u64) {
     let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
     assert_eq!(rc, 0, "proc_pid_rusage(RUSAGE_INFO_V4) failed");
     (buf[8], buf[9]) // (ri_resident_size, ri_phys_footprint)
+}
+
+/// (working set, private commit) of this process. The private commit counts memory from the moment it is committed, touched or not, which the
+/// working set does not show.
+#[cfg(windows)]
+fn mem_bytes() -> (u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: a struct of integers, for which all zeros is a value.
+    let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a writable PROCESS_MEMORY_COUNTERS_EX and `cb` its size, which is how the function tells it from the shorter struct.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), std::ptr::addr_of_mut!(c).cast(), cb) };
+    assert_ne!(ok, 0, "GetProcessMemoryInfo failed");
+    (c.WorkingSetSize as u64, c.PrivateUsage as u64)
 }
 
 fn repo_root() -> PathBuf {
@@ -75,7 +91,8 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
     let lm_path = root.join("data/lm/bigram.sjlm");
     let tl_path = root.join("data/lm/tinylm.sjtl");
     let colloq_path = root.join("data/lm/colloquial.sjlm");
-    if !lm_path.exists() || !tl_path.exists() || !colloq_path.exists() {
+    // Without its trigram table a profile loads fine and its stage below would measure nothing.
+    if !lm_path.exists() || !tl_path.exists() || !colloq_path.exists() || !root.join("data/lm/trigram.sjt3").exists() {
         return;
     }
 
@@ -85,34 +102,35 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         let lm_path = lm_dir.join("bigram.sjlm");
         let tl_path = lm_dir.join("tinylm.sjtl");
         let colloq_path = lm_dir.join("colloquial.sjlm");
-        #[cfg(target_os = "macos")]
-        let (rss0, fp0) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss0, fp0) = mem_bytes();
 
         let mut eng = Engine::new(&lex_dir, Layout::Standard).expect("Engine::new");
         assert_eq!(eng.lexicon_source(), "mmap");
         assert_eq!(eng.digits_source(), "mmap");
-        #[cfg(target_os = "macos")]
-        let (rss_lex, fp_lex) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_lex, fp_lex) = mem_bytes();
 
         eng.load_lm(&lm_path).expect("Engine::load_lm");
         assert_eq!(eng.predidx_source(), "mmap");
         assert_eq!(eng.capped_source(), "mmap");
         assert_eq!(eng.lmidx_source(), "mmap");
-        #[cfg(target_os = "macos")]
-        let (rss_lm, fp_lm) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_lm, fp_lm) = mem_bytes();
 
         eng.load_tinylm(&tl_path).expect("Engine::load_tinylm");
-        #[cfg(target_os = "macos")]
-        let (rss_tl, fp_tl) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_tl, fp_tl) = mem_bytes();
 
         eng.load_colloquial(&colloq_path).expect("Engine::load_colloquial");
-        #[cfg(target_os = "macos")]
-        let (rss_colloq, fp_colloq) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_colloq, fp_colloq) = mem_bytes();
 
-        // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (127.1 MiB `trigram.sjt3` on disk).
+        // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (49.4 MiB `trigram.sjt3` on disk).
         eng.set_profile(Profile::Formal).expect("Engine::set_profile(Formal)");
-        #[cfg(target_os = "macos")]
-        let (rss_formal, fp_formal) = macos_rusage_bytes();
+        assert!(eng.tri_loaded(Profile::Formal), "set_profile(Formal) did not load trigram.sjt3");
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_formal, fp_formal) = mem_bytes();
 
         // Actually run TinyLm rerank on an ambiguous sentence (Chat profile, Aggressive level so
         // TinyLm forward pass executes and populates Scratch + WeightScratchSlot).
@@ -124,43 +142,53 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         for ch in "ji32/3u v84y94eji4fm4".chars() {
             let _ = eng.key(Key::ch(ch, 0)).expect("Engine::key");
         }
+        // Before the job runs: what the keys took. Most of it is the block cache, which a load leaves almost empty and the first keys fill.
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_typed, fp_typed) = mem_bytes();
         let job = eng.take_rerank_job().expect("expected RerankJob after typing sentence");
         let rr = job.run();
         let _ = eng.apply_rerank(rr).expect("Engine::apply_rerank");
-        #[cfg(target_os = "macos")]
-        let (rss_rerank, fp_rerank) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_rerank, fp_rerank) = mem_bytes();
 
         // Clear composition and trim_memory() to measure post-trim idle RSS & phys_footprint.
         let _ = eng.key(Key::new(KeyKind::Esc)).expect("Engine::key(Esc)");
         eng.trim_memory();
-        #[cfg(target_os = "macos")]
-        let (rss_trim, fp_trim) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_trim, fp_trim) = mem_bytes();
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            let (resident, private) = if cfg!(windows) { ("e2e_working_set_mib", "e2e_private_usage_mib") } else { ("e2e_rss_mib", "e2e_phys_footprint_mib") };
             eprintln!(
-                "e2e_rss_mib: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{resident}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_typing={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(rss0),
                 mib(rss_lex),
                 mib(rss_lm),
                 mib(rss_tl),
                 mib(rss_colloq),
                 mib(rss_formal),
+                mib(rss_typed),
                 mib(rss_rerank),
                 mib(rss_trim),
             );
             eprintln!(
-                "e2e_phys_footprint_mib: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{private}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_typing={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(fp0),
                 mib(fp_lex),
                 mib(fp_lm),
                 mib(fp_tl),
                 mib(fp_colloq),
                 mib(fp_formal),
+                mib(fp_typed),
                 mib(fp_rerank),
                 mib(fp_trim),
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
             // `tinylm.sjtl` (29.5 MiB on disk): only ~0.8 MiB 1D/scale heap should stay resident, never 29.5 MiB.
             assert!(
                 rss_tl.saturating_sub(rss_lm) < (10 << 20),
@@ -175,7 +203,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_tl),
                 mib(rss_colloq),
             );
-            // Deferred `trigram.sjt3` (127.1 MiB on disk): `ensure_tri` must seal immediately (<< 10 MiB delta).
+            // Deferred `trigram.sjt3` (49.4 MiB on disk): `ensure_tri` must seal immediately (<< 10 MiB delta).
             assert!(
                 rss_formal.saturating_sub(rss_colloq) < (10 << 20),
                 "deferred trigram.sjt3 leaked pages into RSS: before={:.2} MiB after={:.2} MiB",
@@ -183,20 +211,41 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_formal),
             );
             // Mode A streaming TinyLM rerank: bounded WeightScratch + Scratch (never +130 MiB VMA + slabs). The bound is below the
-            // 29.5 MiB file, so a rerank that touched the whole file again fails it (measured on M6: +8.7 MiB).
+            // 29.5 MiB file, so a rerank that touched the whole file again fails it. The growth has the block
+            // cache in it, which a load leaves empty and these keys fill.
             assert!(
                 rss_rerank.saturating_sub(rss_formal) < (20 << 20),
                 "TinyLM rerank leaked excessive RSS: before={:.2} MiB after={:.2} MiB",
                 mib(rss_formal),
                 mib(rss_rerank),
             );
-            // `trim_memory()` gives the rerank's working memory back (measured on M6: -11.4 MiB phys_footprint).
+            // `trim_memory()` gives the rerank's working memory back.
             assert!(
                 fp_rerank.saturating_sub(fp_trim) >= (4 << 20),
                 "trim_memory() freed too little: phys_footprint before={:.2} MiB after={:.2} MiB",
                 mib(fp_rerank),
                 mib(fp_trim),
             );
+        }
+        // The private commit, not the working set: a buffer committed whole and not yet touched shows only there. Each limit is the largest growth
+        // of 20 runs (ten on a desktop PC, ten on the CI runner) plus 2 MiB or a quarter, whichever is more, rounded up to half a MiB, and less
+        // than half of what it has to catch. Three are not such a figure: `Engine::new` and the keys, whose growth changed by the part of the block cache
+        // that the first keys commit and no longer the load, and the total, which has 2 MiB on top of its largest growth so that nothing grows
+        // in one stage unseen because another shrank. `colloquial.sjlm` (4.5 MiB on disk) and `trim_memory()`, which also gives back about 9 MiB
+        // that is not the rerank's, have no limit of their own, as none would tell a fault from the noise. The total covers the first while it stays
+        // above 28 MiB; with a total below that the whole file would fit under its limit, which then has to come down with it.
+        #[cfg(windows)]
+        for (what, before, after, limit_mib) in [
+            ("Engine::new (lexicon-core.sjlx is 28.1 MiB on disk)", fp0, fp_lex, 10.0), // without the block cache
+            ("load_lm (bigram.sjlm is 84.4 MiB on disk)", fp_lex, fp_lm, 15.0), // measured: at most 11.7
+            ("load_tinylm (tinylm.sjtl is 29.5 MiB on disk)", fp_lm, fp_tl, 2.5), // at most 0.2
+            ("the deferred trigram.sjt3 (49.4 MiB on disk)", fp_colloq, fp_formal, 3.0), // at most 0.5
+            ("the first keys (the block cache is 8 MiB)", fp_formal, fp_typed, 12.0), // the cache and half as much again
+            ("the first rerank (its scratch memory committed whole: at least 40.7 MiB)", fp_typed, fp_rerank, 8.0), // at most 5.7 with the keys
+            ("everything up to the first rerank", fp0, fp_rerank, 32.5),
+        ] {
+            let grown = (after as f64 - before as f64) / (1024.0 * 1024.0);
+            assert!(grown < limit_mib, "PrivateUsage grew {grown:.2} MiB in {what}, limit {limit_mib} MiB");
         }
         return;
     }
@@ -210,7 +259,8 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         .output()
         .expect("spawn isolated e2e RSS child");
     let _ = std::fs::remove_dir_all(&base);
-    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    // Past the test harness, which keeps the `eprint!` output of a test that passes: the figures belong in every CI log.
+    std::io::Write::write_all(&mut std::io::stderr(), &out.stderr).unwrap();
     assert!(
         out.status.success(),
         "isolated e2e RSS child failed:\nstdout:\n{}\nstderr:\n{}",

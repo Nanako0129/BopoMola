@@ -36,8 +36,11 @@ enum LeftContext {
         "org.alacritty", "co.zeit.hyper", "com.mitchellh.ghostty", "com.stablyai.orca",
     ]
 
-    /// The range to request: at most `maxUTF16` units ending at `insertion`.
+    /// The range to request: at most `maxUTF16` units ending at `insertion`, empty when there is nothing before it. An app that adds its own
+    /// offset to an inner `NSNotFound` reports a location that arrives here just above `Int.min`, where the subtraction below would overflow
+    /// and end the process for every app.
     static func range(insertion: Int) -> NSRange {
+        guard insertion > 0 else { return NSRange(location: 0, length: 0) }
         let start = max(0, insertion - maxUTF16)
         return NSRange(location: start, length: insertion - start)
     }
@@ -199,7 +202,7 @@ extension Shell {
         changed()
     }
 
-    /// docs/spec/learning.md §10: memory, pending learns and the three files; non-zero opens the failure window.
+    /// docs/spec/learning.md §9.2: memory, pending learns and the four files; non-zero opens the failure window.
     func clearLearning() {
         let code = engine?.learningClear() ?? 4
         guard code != 0 else { return }
@@ -216,10 +219,10 @@ extension Session {
     /// engine starts disabled). Returns whether learning is paused.
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine) -> Bool {
-        applyLearningGate(engine, bundle: client.bundleIdentifier)
+        applyLearningGate(engine, bundle: liveBundle())
     }
 
-    /// The gate for `bundle`, this client's bundle ID as the caller read it (a synchronous IPC, read once per key by `send`).
+    /// The gate for `bundle`, this client's bundle ID as the caller has it (`send` passes `keyBundle()`).
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine, bundle: String?) -> Bool {
         let paused = shell.learningPause(bundle: bundle) != nil
@@ -253,12 +256,15 @@ extension Session {
     public var menu: [MenuEntry] {
         typealias T = MenuEntry.Text
         var items: [MenuEntry] = []
-        let bundle = client.bundleIdentifier  // a synchronous IPC: read once per menu
+        let bundle = liveBundle()  // a synchronous IPC: read once per menu
         switch shell.learningPause(bundle: bundle) {
         case .secureInput?: items.append(MenuEntry(title: T.pausedSecure))
         case .app?: items.append(MenuEntry(title: T.pausedApp))
         case nil: break
         }
+        // docs/spec/keys-and-composition.md §9.2: the state is per app and the hint is gone after a second, so this line is where it can be
+        // looked up. A status line, not a switch; absent while the Shift toggle is off.
+        if let english = englishState(bundle: bundle) { items.append(MenuEntry(title: english ? T.modeEnglish : T.modeChinese)) }
         items.append(MenuEntry(title: "標準鍵盤", action: .layout(.standard), checked: layout == .standard))
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
         items.append(MenuEntry(title: T.layoutShuangpin, action: .layout(.flypy), checked: layout == .flypy))
