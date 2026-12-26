@@ -90,7 +90,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 標準與倚天排列可以在組字時按住 Shift 用方向鍵圈選，再按 Enter 加入；按鍵規則與結果碼在 `docs/spec/keys-and-composition.md` §4.1.7。
 
 - 走同一個加入（§3.1），檢查與失敗的處理都相同。
-- 存的是畫面上的字與打的音節。
+- 存的是畫面上的字與打的音節。相容字形照 §2.2 存成一般字形，組字裡那一段也跟著換。
 - 加入後組字留著，還沒送出。那次加入也算一次改選，所以就算在同一個前文選過別的同音詞，送出後再打同樣的音，出來的是剛加的詞（例外見 §7）。沒有送出（按 Esc 清掉組字）就沒有這筆紀錄，但詞已經在清單裡。
 
 ## 4. 解碼與候選
@@ -129,7 +129,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - `core/src/user_words.rs`、`core/src/user_store.rs` 的單元測試與 `core/tests/user_store.rs`、`core/tests/user_store_win.rs`：格式、上限、每一種開檔狀態、外部修改、每一個寫檔步驟失敗或中斷後主檔不是舊的就是新的，寫到一半主檔被別的程式改掉時不蓋掉它。
 - `core/tests/engine_user_words.rs`：加入、刪除、清除、閘門，以及刪除後學不回來。
 - `core/tests/engine_user_words_decode.rs`、`core/tests/engine_user_words_flypy.rs`：解碼、候選、改選、補全、校正；快取和重新解碼的結果相同。
-- `core/tests/engine_user_words_marking.rs`：圈選的每一條規則、每一個結果碼、加入後再打同樣的音，以及圈選關著與沒有圈選時輸出不變。
+- `core/tests/engine_user_words_marking.rs`：圈選的每一條規則、每一個結果碼、加入後再打同樣的音，加入後開的候選窗、加入前檔案被別的程式改過，以及圈選關著與沒有圈選時輸出不變。
 - `core/tests/engine_user_words_same.rs`：沒開檔、沒有檔、空檔的輸出逐位元相同，17 種設定，含校正。`dump_outputs`（預設不跑）把長時間的輸出寫成檔，用來比兩個版本。
 - `windows/host/src/engine.rs` 的 `swap_reopens_both_files`、`a_bad_user_file_does_not_disable_learning`、`a_bad_learning_file_does_not_disable_user_words`（Windows 與 Linux 共用的程式）；`windows/installer-ca/src/ca.rs` 的 `uninstall_deletes_user_words`。
 - `core/src/ffi.rs` 的 `user_words_through_the_c_abi` 與 `core/tests/c/abi_smoke.c`：每個回傳碼、分頁、釋放時清零。

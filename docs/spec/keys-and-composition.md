@@ -379,8 +379,8 @@
 
 - **不能開始圈選**：組字區是空的，或有未完成音節、`` ` `` 前導、開著的候選窗或符號選單、已進入的預測列、英文段、數字串，或在 ASCII 狀態。這時帶 Shift 的方向鍵、Home、End 照原規則。
 - **語意校正**：開始圈選時，還沒套用的校正工作作廢，所以圈選中的字不會變，加入的就是畫面上的字。取消圈選後，那一段到下次編輯才會再有校正。
-- **加入成功**（或本來就有）時，圈選的那一段固定成這個詞，其他字全部凍結。§6.3 會留給解碼的字在這裡也凍結，並沿用它原本顯示時的分數：打的音在詞庫裡沒有的字（圈到「陳媽媽」的「陳媽」，剩下的「媽」打的是輕聲）、經模糊音或變調讀出來的詞。所以組字裡沒有要解碼的段落，圈選以外的字不會變，英文 token 也保留目前的寫法。之後只照 §6.4 到 §6.6 放開；改設定讓那個字讀不到時也放開。加入算一次改選，見 `docs/spec/learning.md` §4.2。沒有加入時組字完全不變。
-- **取消**：任何重新解碼、改按鍵或解碼的設定（含把這個設定關掉）、切到 ASCII 狀態、插入符號、`reset` 都取消圈選，不寫檔。`set_left_context`、`set_learning`、`set_learning_read`、`set_punctuation`、`set_english_raw_preedit` 與值沒變的 `set_full_width` 不取消；能不能加在按 Enter 時才判斷。
+- **加入成功**（或本來就有）時，圈選的那一段固定成這個詞，其他字全部凍結。§6.3 會留給解碼的字在這裡也凍結，並沿用它原本顯示時的分數：打的音在詞庫裡沒有的字（圈到「陳媽媽」的「陳媽」，剩下的「媽」打的是輕聲）、經模糊音或變調讀出來的詞。所以組字裡沒有要解碼的段落，圈選以外的字不會變，英文 token 也保留目前的寫法。之後只照 §6.4 到 §6.6 放開；改設定讓那個字讀不到時也放開。加入時會重讀自訂詞的檔；別的程式剛好從檔案拿掉組字裡選過的另一個自訂詞時，那個詞也照樣留在組字裡。圈選的字是相容字形（`docs/spec/user-words.md` §2.2）時，那一段換成清單存的一般字形，看起來一樣。加入算一次改選，見 `docs/spec/learning.md` §4.2。沒有加入時組字完全不變。
+- **取消**：任何重新解碼、改按鍵或解碼的設定（含把這個設定關掉）、切到 ASCII 狀態、換成別的排列、插入符號、`reset` 都取消圈選，不寫檔。`set_left_context`、`set_learning`、`set_learning_read`、`set_punctuation`、`set_english_raw_preedit`、`set_english_lower_first`、值沒變的 `set_full_width` 與 `set_layout` 不取消；能不能加在按 Enter 時才判斷。
 - **輸出**：圈選中 `user_word_marking` 是真，`active_span_utf16_*` 就是圈選的範圍。按 Enter 的那一次輸出帶 `user_word_result`，其他輸出都沒有：
 
 | 值 | 名稱 | 意思 |
@@ -389,13 +389,14 @@
 | 2 | `Already` | 本來就在清單裡 |
 | 3 | `Invalid` | 不是 2 到 8 個字，或含標點、英文、數字；組字裡有字數和音節數不同的詞時也是 |
 | 4 | `NotHere` | 選字記憶關著，或這段組字期間關過 |
-| 5 | `Failed` | 寫檔失敗 |
+| 5 | `Failed` | 寫檔失敗，或寫的時候檔案一直被別的程式改 |
 | 6 | `Full` | 清單滿了 |
 | 7 | `Unavailable` | 自訂詞的檔現在不能用 |
 
 - **按住 Enter**：`Key` 不帶「重複」的資訊，核心分不出按住與再按一次。殼收到帶 `user_word_result` 的輸出後，要吃掉同一次按住的重複 Enter，直到放開，否則按住會接著送出組字。
 - **Enter 前的等待**（§7.3）：圈選中的 Enter 不送出，殼不用等校正。
-- 驗證：`core/tests/engine_user_words_marking.rs`。表中每一列都有測試；`marking_changes_nothing_but_the_marked` 用隨機按鍵比對開與關，只差圈選本身。
+- **換排列**（`set_layout`）：這個設定留著；圈選跟著組字一起丟掉。
+- 驗證：`core/tests/engine_user_words_marking.rs`。表中每一列都有測試；`marking_changes_nothing_but_the_marked` 用隨機按鍵比對開與關，只差圈選本身。換排列之前、當下與之後的圈選在 `core/src/engine/layout_switch/tests.rs` 的 `a_switch_with_marking_on_equals_a_new_engine`；寫檔時檔案被別的程式改掉在 `core/src/engine/marking.rs` 的單元測試。
 
 ### 4.2 規則表之外的狀態
 

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused};
+use crate::user_words::as_stored;
 
 /// What became of the marked word. No text of the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,14 +102,14 @@ impl Engine {
         let result = MarkedWord::from(self.user_word_add(&reading, &word));
         self.cap = None; // as in `dispatch_marking`: a new generation, and nothing was decoded
         if matches!(result, MarkedWord::Added | MarkedWord::Already) {
-            self.hold_marked(start, end, word);
+            self.hold_marked(start, end, as_stored(&word));
         }
         let mut o = self.view(true, String::new());
         o.user_word_result = Some(result);
         o
     }
 
-    /// Fixes the word over `[start, end)` as a pick in the window does, and everything around it, so that what is shown stays.
+    /// Fixes the word, as the list has it, over `[start, end)` as a pick in the window does, and everything around it, so that what is shown stays.
     fn hold_marked(&mut self, start: usize, end: usize, word: String) {
         let reading = self.syls[start..end].to_vec();
         if !self.is_user_word(&reading, &word) && !self.in_lexicon(&reading, &word) {
@@ -172,9 +173,12 @@ impl Engine {
         })
     }
 
-    /// `freeze_outside` with nothing left to the decoder: what the typed syllables do not have keeps the score it is shown with.
-    fn hold_outside(&self, start: usize, end: usize) -> Vec<Fixed> {
+    /// `freeze_outside` with nothing left to the decoder: what the typed syllables do not have keeps the score it is shown with. So does a word that
+    /// was fixed before and is in no list any more: adding reads the file of the user's words again, and another program may have taken it out.
+    fn hold_outside(&mut self, start: usize, end: usize) -> Vec<Fixed> {
+        let Some(st) = self.lm.clone() else { return Vec::new() };
         let mut out = self.freeze_outside(start, end);
+        let (today, mut lost) = (self.today(), Vec::new());
         let mut p = 0;
         for w in &self.path {
             let q = p + w.syllables;
@@ -183,12 +187,20 @@ impl Engine {
             } else {
                 (p..q).zip(w.word.chars()).filter(|(i, _)| !(start..end).contains(i)).map(|(i, ch)| (i, i + 1, ch.to_string())).collect()
             };
+            let shown_lp = Some((w.lp, w.delta));
             for (a, b, text) in parts {
-                if !self.fixed.iter().chain(&out).any(|f| f.start == a && f.end == b) {
-                    out.push(Fixed { shown_lp: Some((w.lp, w.delta)), ..Fixed::frozen(a, b, text) });
+                if let Some(i) = self.fixed.iter().position(|f| f.start == a && f.end == b) {
+                    if self.fixed_score(&st, &self.fixed[i], today).is_none() {
+                        lost.push((i, shown_lp));
+                    }
+                } else if !out.iter().any(|f| f.start == a && f.end == b) {
+                    out.push(Fixed { shown_lp, ..Fixed::frozen(a, b, text) });
                 }
             }
             p = q;
+        }
+        for (i, shown_lp) in lost {
+            self.fixed[i].shown_lp = shown_lp;
         }
         out
     }
@@ -211,6 +223,43 @@ impl Engine {
             }
             self.fixed.sort_by_key(|f| f.start);
             let _ = self.refresh();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user_store::fault::{meanwhile, Step};
+
+    /// Another program saves the file while the marked word is being written. Once: the word goes into the file that is there now. Twice: it is not
+    /// added. The text is as it was both times, and what the other program wrote stays.
+    #[test]
+    fn a_file_saved_during_the_write_is_not_lost() {
+        let lex = Arc::new(Lexicon::parse("ㄅㄢˇ 板 -1.0\nㄅㄢˇ 版 -1.1\nㄎㄨㄥ 空 -1.0\n").unwrap());
+        for times in [1, 2] {
+            let d = std::env::temp_dir().join(format!("shanjie-mark-race-{}-{times}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+            e.set_learning(true);
+            assert!(e.user_words_open(&d).is_none());
+            e.set_user_word_marking(true);
+            "103dj/ ".chars().for_each(|c| drop(e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap()));
+            let shift = |kind| Key { modifiers: MOD_SHIFT, ..Key::new(kind) };
+            let was = e.key(shift(KeyKind::Home)).unwrap();
+            assert!(was.user_word_marking && was.preedit == "板空", "premise: {}", was.preedit);
+            let saved = |n: usize| format!("{}\n{}", crate::user_words::HEADER, "ㄅㄢˇ ㄎㄨㄥ\t版空\n".repeat(n));
+            for n in 1..=times {
+                let (file, text) = (d.join(crate::user_store::FILE), saved(n));
+                meanwhile(Step::Rename, move || std::fs::write(file, text).unwrap());
+            }
+            let o = e.key(Key::new(KeyKind::Enter)).unwrap();
+            assert!(o.user_word_result == Some(if times == 1 { MarkedWord::Added } else { MarkedWord::Failed }) && o.preedit == "板空" && o.commit.is_empty());
+            let file = std::fs::read_to_string(d.join(crate::user_store::FILE)).unwrap();
+            assert_eq!(file, if times == 1 { format!("{}ㄅㄢˇ ㄎㄨㄥ\t板空\n", saved(1)) } else { saved(2) });
+            assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "板空");
+            drop(e);
+            let _ = std::fs::remove_dir_all(&d);
         }
     }
 }
