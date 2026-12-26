@@ -47,6 +47,15 @@ fn alone() -> Alone {
     Alone(g)
 }
 
+/// `in_own_process` for the test it stands in: a name given by hand could be another test's, which would then pass for this one.
+macro_rules! in_own_process {
+    () => {{
+        fn here() {}
+        // core::engine::kept_clear_tests::<test>::here
+        in_own_process(std::any::type_name_of_val(&here).rsplit("::").nth(1).unwrap())
+    }};
+}
+
 /// Whether this is the process of its own that the test `name` runs in; if not, runs it there. The C functions silence the panic messages of the whole
 /// process (docs/spec/c-abi.md §7), also those of the other tests; here the message is what says what went wrong, so it is given back.
 fn in_own_process(name: &str) -> bool {
@@ -809,7 +818,7 @@ fn sending_the_front_of_a_long_composition_drops_the_rows_and_orders_the_next_on
             if other.display == e.display {
                 let r = row_job(&mut other).run();
                 assert!(r.model_scored());
-                assert_eq!(other.apply_pred_job(r).unwrap().expect("the row").candidates, row, "send {sent}: the same row as an engine that starts there");
+                assert!(other.apply_pred_job(r).unwrap().expect("the row").candidates == row, "send {sent}: the same row as an engine that starts there");
                 compared += 1;
             }
         }
@@ -920,7 +929,7 @@ fn a_clear_between_the_live_check_and_the_epoch_check_stops_a_chained_row() {
 /// A left text the shell has just set for the next key survives the settings it sends in between, and that key reads it.
 #[test]
 fn settings_between_the_left_text_and_the_first_key_do_not_take_it() {
-    if !in_own_process("settings_between_the_left_text_and_the_first_key_do_not_take_it") {
+    if !in_own_process!() {
         return;
     }
     let _one = alone();
@@ -1100,7 +1109,7 @@ fn taken_row() -> *mut ShanjiePredJob {
 /// moved the epoch; a key, a pick, a page or an applied job that did neither left them for the next key.
 #[test]
 fn every_c_function_closes_its_call() {
-    if !in_own_process("every_c_function_closes_its_call") {
+    if !in_own_process!() {
         return;
     }
     let _one = alone();
@@ -1215,7 +1224,7 @@ fn every_c_function_closes_its_call() {
 /// still scores, with a composition open or not. Another layout takes all of them.
 #[test]
 fn the_same_layout_closes_nothing_and_another_one_everything() {
-    if !in_own_process("the_same_layout_closes_nothing_and_another_one_everything") {
+    if !in_own_process!() {
         return;
     }
     let _one = alone();
