@@ -326,6 +326,155 @@ final class TrimMemoryTests: XCTestCase {
         XCTAssertEqual(onTrimCalls, 1)
     }
 
+    /// docs/spec/privacy.md §5.2: an open composition's text goes from the core's caches a minute after its last key, with the core's trim alone:
+    /// the marked text, the panel, the shell's caches and an owed pressure trim stay, whatever work is running or waiting.
+    func testAnOpenCompositionIsClearedAMinuteAfterItsLastKey() {
+        let rerankRunner = HeldRerankRunner()
+        let packBuilder = HeldPackBuilder()
+        let predRunner = HeldPredRunner()
+        let shell = makeShell(packBuilder: packBuilder, predictionAsyncStore: MemoryPredictionAsyncStore(true), predRunner: predRunner,
+                              rerankRunner: rerankRunner)
+        let open = HeldTimers(), idle = HeldTimers(), pressure = HeldTimers()
+        shell.openIdleSchedule = { ms, fire in open.schedule(ms, fire) }
+        shell.idleTrimSchedule = { ms, fire in idle.schedule(ms, fire) }
+        shell.pressureTrimSchedule = { ms, fire in pressure.schedule(ms, fire) }
+        shell.predSchedule = { _, _ in }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var cleared = 0, trims = 0
+        shell.openIdleTrim = { engine in
+            cleared += 1
+            return engine.trimMemory()
+        }
+        shell.onTrimMemory = { trims += 1 }
+
+        let c = Controller(shell)
+        c.session.activate()
+        XCTAssertTrue(open.pending.isEmpty, "nothing is open")
+        shell.setQuotePack(true)
+        c.type("su3cl3")
+        packBuilder.deliver()
+        shell.memoryPressureTrim()
+        XCTAssertTrue(shell.composing && shell.hasReady && shell.pressureTrimOwed && !rerankRunner.held.isEmpty, "premise: all of it in the way")
+        XCTAssertEqual(open.pending.map(\.ms), [60_000], "one timer, from the first key")
+        shell.lineCache = (preedit: "你好", cursor: 2, rect: .zero)
+
+        clock += 59.5
+        open.fireLast()
+        XCTAssertEqual(cleared, 0)
+        XCTAssertEqual(open.pending.map(\.ms), [500], "waits for the rest of the last key's minute")
+
+        clock += 0.5
+        open.fireLast()
+        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(trims, 0, "not the shell's trim")
+        XCTAssertTrue(open.pending.isEmpty, "once for each key")
+        XCTAssertEqual(c.client.marked, "你好")
+        XCTAssertNotNil(shell.lineCache)
+        XCTAssertTrue(shell.composing && shell.hasReady && shell.pressureTrimOwed && !rerankRunner.held.isEmpty)
+
+        c.type("a")  // ㄇ: the next key starts the next minute
+        XCTAssertEqual(open.pending.map(\.ms), [60_000])
+        c.press(51)  // Backspace
+        XCTAssertEqual(open.pending.count, 1, "still one timer")
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "你好")
+        clock += 60
+        open.fireLast()
+        XCTAssertEqual(cleared, 1, "the composition is closed: the idle trim's turn")
+        XCTAssertTrue(open.pending.isEmpty)
+        rerankRunner.drain()
+        predRunner.drain()
+        XCTAssertTrue(spin { !shell.hasReady })
+        packBuilder.flushDisposed()
+    }
+
+    /// A background result or a setting does not start the minute again, and what one leaves after the minute goes too.
+    func testABackgroundResultDoesNotPutOffTheClear() {
+        let rerankRunner = HeldRerankRunner()
+        let shell = makeShell(rerankRunner: rerankRunner)
+        let open = HeldTimers()
+        shell.openIdleSchedule = { ms, fire in open.schedule(ms, fire) }
+        shell.idleTrimSchedule = { _, _ in }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var cleared = 0, applied = 0
+        shell.openIdleTrim = { _ in
+            cleared += 1
+            return 0
+        }
+        let apply = shell.rerankApply
+        // Shown whether the job changed the text or not: what counts here is that a session applies an output.
+        shell.rerankApply = { job, engine in
+            applied += 1
+            if case .ok(let o) = apply(job, engine) { return .ok(o) }
+            return engine.setCandidateVertical(false)
+        }
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3cl3")
+        XCTAssertFalse(rerankRunner.held.isEmpty, "premise: a job is out")
+        XCTAssertEqual(open.pending.map(\.ms), [60_000])
+
+        clock += 59
+        rerankRunner.drain()
+        XCTAssertTrue(applied > 0 && shell.composing, "premise: its result was shown")
+        clock += 1
+        open.fireLast()
+        XCTAssertEqual(cleared, 1, "a minute after the key")
+        XCTAssertTrue(open.pending.isEmpty)
+
+        guard case .ok(let o)? = shell.engine?.setCandidateVertical(true) else { return XCTFail("premise: a setting") }
+        c.session.applyEngineSwitch(o)
+        XCTAssertEqual(open.pending.map(\.ms), [1_000], "what came later is cleared soon after")
+        clock += 1
+        open.fireLast()
+        XCTAssertEqual(cleared, 2)
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "你好")
+    }
+
+    /// The core's trim failed: tried again a minute later.
+    func testAFailedClearOfAnOpenCompositionIsTriedAgain() {
+        let shell = makeShell()
+        let open = HeldTimers()
+        shell.openIdleSchedule = { ms, fire in open.schedule(ms, fire) }
+        shell.idleTrimSchedule = { _, _ in }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var codes: [Int32] = [4, 0]
+        shell.openIdleTrim = { _ in codes.removeFirst() }
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3")
+        clock += 60
+        open.fireLast()
+        XCTAssertEqual(open.pending.map(\.ms), [60_000])
+        clock += 60
+        open.fireLast()
+        XCTAssertTrue(codes.isEmpty && open.pending.isEmpty)
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "你")
+    }
+
+    /// The core's trim failed with nothing open: the idle trim tries again a minute later, and one for memory pressure leaves it to the idle trim.
+    func testAFailedTrimWithNothingOpenIsTriedAgain() {
+        let shell = makeShell()
+        let idle = HeldTimers()
+        shell.openIdleSchedule = { _, _ in }
+        shell.idleTrimSchedule = { ms, fire in idle.schedule(ms, fire) }
+        shell.idleClock = { 1_000 }
+        var codes: [Int32] = [4, 4, 0]
+        shell.openIdleTrim = { _ in codes.removeFirst() }
+        shell.armIdleTrim()
+        idle.fireLast()
+        XCTAssertEqual(idle.pending.map(\.ms), [60_000], "after a failed idle trim")
+        shell.memoryPressureTrim()
+        XCTAssertEqual(codes, [0], "the pressure trim ran and failed")
+        idle.fireLast()
+        XCTAssertTrue(codes.isEmpty, "after a failed pressure trim")
+    }
+
     /// (c2) A timer that background work blocked arms the next one, so the trim runs once the work is over, with no new
     /// composition end or deactivate (`SEC-3B-08`).
     func testIdleTrimRearmsWhileBackgroundWorkBlocks() {
