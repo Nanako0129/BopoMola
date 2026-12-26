@@ -1093,8 +1093,10 @@ int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, Shanji
 //   or idle timeout (drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot buffers, drops the other rebuildable lazy
 //   caches, and, when no composition is open, purges the process-wide 4 KiB BlockCache, drops the decode caches and shrinks the idle
 //   composition buffers; with a composition open its decode caches stay until it ends, and the BlockCache until the first call after
-//   that). The tables of the digit row and the words of the English follower table (when there is one) stay: rebuilding them walks the
-//   whole prediction index, which the next key would have to wait for. Memory pressure and the idle timeout get the same.
+//   that). The scores the rerank kept of a Zhuyin composition's stretches (docs/spec/semantic-rerank.md 6.3) go in every call, with a
+//   composition open too: the next rerank works them out again. The tables of the digit row and the words of the English follower table
+//   (when there is one) stay: rebuilding them walks the whole prediction index, which the next key would have to wait for. Memory pressure
+//   and the idle timeout get the same.
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
 //   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row or learner. Rerank and

@@ -95,6 +95,12 @@ impl<J> Slots<J> {
         self.in_flight(owner) || self.has_done(owner)
     }
 
+    /// The waiting job and the finished one nobody has fetched.
+    #[cfg(test)]
+    pub fn waiting_and_done(&self) -> [Option<&J>; 2] {
+        [self.queued.as_ref(), self.done.as_ref()]
+    }
+
     #[cfg(test)]
     pub fn has_queued(&self) -> bool {
         self.queued.is_some()

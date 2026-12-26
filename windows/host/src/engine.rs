@@ -256,6 +256,13 @@ impl Drop for Job {
     }
 }
 
+/// The stretches with a kept score in the job's own tray, and the characters they hold (docs/spec/semantic-rerank.md §6.3).
+#[cfg(test)]
+fn job_scores(job: &Job) -> (usize, usize) {
+    // SAFETY: a live job; the core makes only shared references to it.
+    unsafe { core_ffi::kept_job_probe(job.0) }
+}
+
 /// The composition as the last applied rerank or prediction job left it, kept until its owner confirms it wrote it (`poll`) or anything else happens;
 /// zeroed then.
 struct Snapshot {
@@ -2353,12 +2360,17 @@ fn rerank_thread() -> ! {
         };
         #[cfg(test)]
         let _running = probe::Running::enter();
+        #[cfg(test)]
+        let found = job_scores(&job);
         let t0 = timing::now_us();
         // SAFETY: a live job that only this thread holds.
         let _ = unsafe { core_ffi::shanjie_rerank_run(job.0) };
         timing::record(timing::EV_RERANK_RUN, t0, timing::now_us());
         #[cfg(test)]
-        drop(_running);
+        {
+            probe::RUN_SCORES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((found, job_scores(&job)));
+            drop(_running);
+        }
         let mut s = rr();
         let unwanted = s.finish(token, job);
         let kept_for = if unwanted.is_none() { s.owner() } else { None };
@@ -4067,6 +4079,8 @@ pub mod probe {
         lock_wait().held_commit = Some(String::from(text).into());
     }
 
+    /// For each run of a rerank job, the scores in its tray (`job_scores`) right before it and right after it.
+    pub static RUN_SCORES: Mutex<Vec<((usize, usize), (usize, usize))>> = Mutex::new(Vec::new());
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static BEFORE_PARK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -4259,6 +4273,10 @@ pub mod probe {
     }
     pub fn has_done(me: Owner) -> bool {
         rr().has_done(me)
+    }
+    /// The scores in the tray of the waiting job and of the finished one; `None` where there is no such job.
+    pub fn waiting_and_done_scores() -> [Option<(usize, usize)>; 2] {
+        rr().waiting_and_done().map(|j| j.map(super::job_scores))
     }
     pub fn in_flight(me: Owner) -> bool {
         rr().in_flight(me)
