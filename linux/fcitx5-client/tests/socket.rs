@@ -2600,3 +2600,33 @@ fn what_a_key_means_is_worked_out_after_the_answers() {
     assert_eq!((f, text(&o.unwrap())), (addon::APPLY, (String::new(), String::new())), "not eaten");
     e.wait_keys(2);
 }
+
+#[test]
+fn the_first_key_after_a_change_of_owner_keeps_its_space_when_it_is_late() {
+    let (e, mut c) = Engine::start("owner", ClientConfig { cjk_spacing: true, ..ClientConfig::default() });
+    let mut x = c.new_ctx();
+    c.focus_in(&mut x, b"kate");
+    let first = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, first[0], Out { handled: false, ..out_with("") });
+    assert_eq!(text(&tick_until(&mut c, &mut x).1.unwrap()).0, "h");
+    // The engine says `took_over` to the first key of every new owner; nothing was composed before it here.
+    let next = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, next[0], Out { took_over: true, ..sends("測", "") });
+    assert_eq!(text(&tick_until(&mut c, &mut x).1.unwrap()).0, " 測");
+}
+
+#[test]
+fn a_key_answered_at_once_behind_a_late_one_follows_what_that_one_composed() {
+    let (e, mut c) = Engine::start("behind-late", ClientConfig { cjk_spacing: true, ..ClientConfig::default() });
+    let mut x = c.new_ctx();
+    c.focus_in(&mut x, b"kate");
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, seqs[0], sends("他", "ab"));
+    std::thread::sleep(Duration::from_millis(20));
+    let (f, o) = std::thread::scope(|s| {
+        s.spawn(|| e.answer(0, e.wait_keys(2)[1].1, Out { took_over: true, handled: false, ..out_with("") }));
+        type_key(&mut c, &mut x, H)
+    });
+    // `ab` was never drawn, and the letter is the app's: no space for it, since what is before it is no longer the Han character.
+    assert_eq!((f, text(&o.unwrap())), (addon::APPLY, ("他ab".into(), String::new())));
+}

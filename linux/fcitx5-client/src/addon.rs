@@ -1982,7 +1982,7 @@ impl Client {
             }
             match res {
                 ReapResult::Out(mut o, meta) => {
-                    self.take_late(ctx, &mut o, &meta, last);
+                    self.take_late(ctx, &mut o, &meta, taken.is_some(), last);
                     let o = then(taken.take(), o);
                     if last {
                         ctx.poller.clear_pending_key();
@@ -2013,10 +2013,11 @@ impl Client {
     }
 
     /// One late answer, before it is shown: the settings it was made under, the spaces between Han and ASCII, the character the core left to the app.
-    /// `last`: none is behind it.
-    fn take_late(&mut self, ctx: &mut Ctx, o: &mut Out, meta: &PendingKeyMeta, last: bool) {
-        if o.took_over {
-            // What the engine composed before goes in front of this answer (`then`), so the character before it is not the one that was sent last.
+    /// `behind`: it is taken together with one in front of it. `last`: none is behind it.
+    fn take_late(&mut self, ctx: &mut Ctx, o: &mut Out, meta: &PendingKeyMeta, behind: bool, last: bool) {
+        if o.took_over && behind {
+            // What the one in front composed goes in between (`then`), so the character before this answer is not the one that was sent last. (By itself the
+            // answer to the first key after a change of owner says `took_over` too.)
             ctx.last_char_kind = LastCharKind::Unknown;
         }
         let config_synced = if !self.connected() {

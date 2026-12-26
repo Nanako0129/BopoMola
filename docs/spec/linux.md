@@ -185,7 +185,7 @@
 - 放開事件只給單按 Shift 判定用；組字區與候選窗皆空時，單按 `Ctrl+;`（含 `CapsLock + Ctrl+;`，即 `(k.modifiers & !MOD_CAPS) == MOD_CONTROL`）於客戶端直接放行（不連線、不啟動引擎、不呼叫 `filterAndAccept`），保留給 fcitx5 剪貼簿；`Ctrl+Shift+;`（`：`）以及組字中或候選窗開啟時的 `Ctrl+;` 則正常送進核心（用 Ctrl 打全形標點開著時依規則 1m 處理，`docs/spec/keys-and-composition.md` §4.1.5）。
 - 重排與預測：回覆帶 `pending`／`pred_pending` 時，**引擎的門鈴響了就立刻拉一次**，另以 fcitx5 的計時事件每 30 ms 拉一次當後備（`poll::Poller`、`poll_conn`），單次期限 40 ms（寫入加讀取），從最後一個帶 pending 的回覆起最多 600 ms；遲到的回覆依 seq 丟棄（`Late`）；拿到快照就更新畫面，不再 pending 就停。計時器每個情境一個，只在自己的回呼裡重新排程、不在回呼裡銷毀。計時器的容許誤差明定為 1 ms：傳 0 時事件迴圈會採用它預設的 250 ms，30 ms 的計時器會落在 30–280 ms 才響。
 - 門鈴（§7.3）：`Client` 讀 `Welcome` 的標頭時用 `recvmsg` 收引擎附上的描述元（收到就是 close-on-exec；只留第一個而且必須是 socket，其餘當場關掉；Hello 沒成功時全部關掉），其他讀取不收。C++ 在每次 `apply()` 結尾以 `bopomola_take_bell` 取走，每條連線一次，之後描述元歸 C++（`fcitx::UnixFD::own`），Rust 斷線不會關到事件迴圈還在看的描述元。響了就以不等待的 `recv` 讀掉，對最後一個排了 Poll 計時器、而且計時器還在等的情境做和計時器相同的事。讀到結尾或壞掉就停用這個事件來源（它是位準觸發，不停用會一直醒），到下一條連線才換新的；換的時候先銷毀事件來源再關描述元，門鈴自己的回呼裡不換。沒有門鈴（舊引擎）或事件迴圈不收（`addIOEvent` 丟例外，當場接住）時，只靠後備的計時器。
-- 滑鼠點候選（`CandidateWord::select`）→ `Pick`（帶同一次呼叫裡取樣的 `allow_learning`，§7.5）；`deactivate`、`reset`、focus out → `Release{ctx}`（期限 40 ms，失敗不重送）並清畫面；情境取得焦點時，連線在就送 `SetApp`。別的情境有鍵在途時，`Release` 與 `SetApp` 都不送（§7.4）。
+- 滑鼠點候選（`CandidateWord::select`）→ `Pick`（帶同一次呼叫裡取樣的 `allow_learning`，§7.5）；`deactivate`、`reset`、focus out → `Release{ctx}`（期限 40 ms，失敗不重送）並清畫面；情境取得焦點時，連線在就送 `SetApp`。有鍵在途時不送 `SetApp`；在途的是別的情境的鍵時，`Release` 也不送（§7.4）。
 
 ### 7.3 socket 與授權
 
