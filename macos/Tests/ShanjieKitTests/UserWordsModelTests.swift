@@ -657,6 +657,27 @@ final class UserWordsModelTests: XCTestCase {
         }
     }
 
+    /// The words before it can go or come elsewhere meanwhile: the focus goes to the word after it, or to itself, and not to a place.
+    func testTheFocusFollowsTheWordsWhenTheListChangesElsewhere() {
+        var marked = abc[1]
+        marked.unfinished = true
+        let new = Self.word("新新")
+        let cases: [(UserWordsCode, [UserWord], UserWord)] = [
+            (.done, [abc[2], abc[3]], abc[2]), (.done, [new, abc[0], abc[2], abc[3]], abc[2]), (.done, [abc[0], abc[3]], abc[3]), (.done, [abc[0]], abc[0]),
+            (.failed, [marked, abc[2], abc[3]], marked), (.failed, [new, abc[0], marked, abc[2], abc[3]], marked),
+        ]
+        for (code, after, to) in cases {
+            let far = opened(list(abc, version: 1))
+            var focus: [UserWordsModel.Focus] = []
+            let sink = far.words.focus.sink { focus.append($0) }
+            defer { sink.cancel() }
+            far.words.remove(far.words.rows[1])
+            far.done(code)
+            far.answer(list(after, version: 3))
+            XCTAssertEqual(focus, [on(to)], "\(code), \(after.map(\.word))")
+        }
+    }
+
     /// Then no list either: the words that waited are not sent any more, and the next list tells which of them are still there. Nothing is said
     /// before that, because the first one may have been removed.
     func testRemovalsGivenUpWithoutAListAreSaid() {

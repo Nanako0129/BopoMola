@@ -152,7 +152,15 @@ impl Host for Fake {
                 ServerMsg::UserWords(UserWords { status: status_of(self), items })
             }
             _ => match fault {
-                Code(code) => ServerMsg::UserWordsDone { code },
+                Code(code) => {
+                    // The core stops part way and marks the word (`a_removal_that_stops_part_way_is_finished_by_the_next` of the host).
+                    if let (FAILED, ClientMsg::RemoveUserWord { version, index }) = (code, m) {
+                        if *version == self.version {
+                            self.words[*index as usize].unfinished = true;
+                        }
+                    }
+                    ServerMsg::UserWordsDone { code }
+                }
                 _ => ServerMsg::UserWordsDone { code: self.done(m) },
             },
         };
@@ -543,6 +551,12 @@ fn a_list_that_changed_is_read_again_and_the_removal_sent_once_more() {
     let before = sent(&f).len();
     serve(&mut m, &mut f);
     assert!(sent(&f).len() == before && m.take_focus() == Some(Focus::Row(row_of(&m, "六六"))));
+
+    // It could not be removed: back to its own button, though it is marked now.
+    remove(&mut m, "三三");
+    f.faults.push_back(Code(FAILED));
+    serve(&mut m, &mut f);
+    assert!(m.message() == Some(REMOVE_FAILED) && m.take_focus() == Some(Focus::Row(row_of(&m, "三三"))));
 }
 
 /// Whatever goes or comes elsewhere meanwhile: from the last word that was pressed to the first one after it that is still there, or else to the last row.
@@ -577,7 +591,13 @@ fn the_keyboard_goes_to_the_next_row_in_any_order() {
                     order.insert(0, String::from_utf16(&f.words[0].word).unwrap());
                 }
                 5 => m.foreground(),
-                _ => drop(step(&mut m, &mut f)),
+                n => {
+                    if n == 6 {
+                        f.faults.push_back(Code(FAILED));
+                    }
+                    step(&mut m, &mut f);
+                    f.faults.clear();
+                }
             }
             if let Some(to) = m.take_focus() {
                 let rows = on_page(&m);

@@ -75,6 +75,12 @@ impl Core {
             return ServerMsg::UserWords(UserWords { status: self.told(), items: self.items(offset as usize, limit.into()) });
         }
         if let Some(code) = self.codes.pop_front() {
+            // The core stops part way and marks the word (`a_removal_that_stops_part_way_is_finished_by_the_next` of the host).
+            if let (FAILED, ClientMsg::RemoveUserWord { version, index }) = (code, m) {
+                if *version == self.status.version {
+                    self.words[*index as usize].2 = true;
+                }
+            }
             return done(code);
         }
         match *m {
@@ -1158,7 +1164,13 @@ fn the_keyboard_goes_to_the_next_row_in_any_order() {
                     next += 1;
                 }
                 5 => d.activated(),
-                _ => drop(d.step()),
+                n => {
+                    if n == 6 {
+                        d.core.codes.push_back(FAILED);
+                    }
+                    d.step();
+                    d.core.codes.clear();
+                }
             }
             if let Some(to) = d.focus() {
                 let rows = d.rows();
