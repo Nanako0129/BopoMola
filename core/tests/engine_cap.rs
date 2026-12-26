@@ -312,6 +312,253 @@ fn the_128th_unit_sends_and_the_127th_does_not() {
     assert!(e.take_rerank_job().is_none() && frozen(&e).is_empty());
 }
 
+/// docs/spec/keys-and-composition.md §5.4, test 14. The 128th unit sends the 127 as they are shown, with the characters the semantic correction chose: a
+/// syllable, which decodes before it sends, and a punctuation mark, at the end and in the middle.
+#[test]
+fn the_128th_unit_sends_what_is_shown() {
+    for (first, scheme, middle) in [(59, 1, false), (204, 0, true)] {
+        let syls = material(first, MAX_SYLLABLES, first + 1);
+        let typed = |rerank: bool| {
+            let mut e = engine(rerank);
+            e.set_key_scheme(scheme).unwrap();
+            let mut shown = String::new();
+            for (i, s) in syls[..MAX_SYLLABLES - 1].iter().enumerate() {
+                let o = syllable(&mut e, s);
+                assert!(o.commit.is_empty(), "row {first}: unit {} is not sent", i + 1);
+                // Only the last free stretch is still decoded at the end: the jobs before it change nothing of this test but its time.
+                let applied = if i >= MAX_SYLLABLES - 1 - W { settle(&mut e).1 } else { None };
+                shown = applied.map_or(o.preedit, |o| o.preedit);
+            }
+            (e, shown)
+        };
+        let (mut e, shown) = typed(true);
+        let plain = typed(false).1;
+        assert_ne!(shown, plain, "premise, row {first}: the semantic correction changed something");
+        if middle {
+            for _ in 0..40 {
+                e.key(k(KeyKind::Left)).unwrap();
+            }
+            let at = MAX_SYLLABLES - 1 - 40;
+            let o = e.key(Key::ch(',', MOD_SHIFT)).unwrap();
+            let want: String = shown.chars().take(at).chain(['，']).chain(shown.chars().skip(at)).collect();
+            assert!(o.preedit.is_empty() && o.commit == want, "row {first}, a mark in the middle: {:?} for {want:?}", o.commit);
+        } else {
+            let o = syllable(&mut e, &syls[MAX_SYLLABLES - 1]);
+            assert!(o.preedit.is_empty() && o.commit.chars().count() == MAX_SYLLABLES, "row {first}: everything is sent");
+            assert!(o.commit.starts_with(&shown), "row {first}: {:?} for {shown:?}", o.commit);
+        }
+    }
+}
+
+/// Types `syls` with the semantic correction applied near the end; what is shown then, and what it would be without the correction.
+fn corrected(e: &mut Engine, syls: &[String]) -> (String, String) {
+    let (mut shown, mut plain) = (String::new(), String::new());
+    for (i, s) in syls.iter().enumerate() {
+        let o = syllable(e, s);
+        assert!(o.commit.is_empty(), "unit {} is not sent", i + 1);
+        plain = o.preedit;
+        shown = if i + 2 >= syls.len() { settle(e).1.map_or(plain.clone(), |o| o.preedit) } else { plain.clone() };
+    }
+    (shown, plain)
+}
+
+/// docs/spec/keys-and-composition.md §5.2: a key that makes several units (an English run or digits that end, and the key itself) decodes on the way to the
+/// limit; what goes out is still what was shown.
+#[test]
+fn a_key_that_makes_several_units_sends_what_is_shown() {
+    let mut e = engine(true);
+    e.set_english(true).unwrap();
+    for (first, n, run, last) in [(59, MAX_SYLLABLES - 2, "Ab", ','), (59, MAX_SYLLABLES - 5, "2026", ','), (204, MAX_SYLLABLES - 2, "Ab", ',')] {
+        e.reset(ResetMode::Discard);
+        let (mut shown, plain) = corrected(&mut e, &material(first, MAX_SYLLABLES, first + 1)[..n]);
+        assert_ne!(shown, plain, "premise, row {first}: the semantic correction changed something");
+        for c in run.chars() {
+            let o = e.key(Key::ch(c, if c.is_ascii_uppercase() { MOD_SHIFT } else { 0 })).unwrap();
+            assert!(o.commit.is_empty(), "row {first}, {run}: not sent yet");
+            shown = settle(&mut e).1.map_or(o.preedit, |o| o.preedit);
+        }
+        assert!(shown.ends_with(run), "premise, row {first}: {shown:?}");
+        let before = e.syllables().len();
+        let o = e.key(Key::ch(last, MOD_SHIFT)).unwrap();
+        assert!(o.preedit.is_empty() && before + 1 < MAX_SYLLABLES, "row {first}, {run}: {before} units and more than one by the last key");
+        assert_eq!(o.commit, format!("{shown}，"), "row {first}, {run}");
+    }
+}
+
+/// docs/spec/keys-and-composition.md §7.1: at any length, a key or a `reset` that ends an English run or digits and sends within the same call sends what is
+/// shown: the token decodes the composition again, and no job of that decode could bring the semantic correction back before the send.
+#[test]
+fn a_run_that_ends_in_the_send_keeps_the_correction() {
+    let mut e = engine(true);
+    e.set_english(true).unwrap();
+    let mut corrections = 0;
+    for first in [10, 22, 25, 34] {
+        for run in ["Ab", "2026"] {
+            for send in ["Enter", "Shift+Enter", "Space", "reset"] {
+                e.reset(ResetMode::Discard);
+                e.set_space_behavior(u32::from(send == "Space")).unwrap();
+                let (mut shown, plain) = corrected(&mut e, &material(first, 24, first + 1));
+                corrections += usize::from(shown != plain);
+                for c in run.chars() {
+                    let o = e.key(Key::ch(c, if c.is_ascii_uppercase() { MOD_SHIFT } else { 0 })).unwrap();
+                    shown = settle(&mut e).1.map_or(o.preedit, |o| o.preedit);
+                }
+                assert!(shown.ends_with(run), "premise, row {first}: {shown:?}");
+                let o = match send {
+                    "Enter" => e.key(k(KeyKind::Enter)).unwrap(),
+                    "Shift+Enter" => e.key(Key { modifiers: MOD_SHIFT, ..k(KeyKind::Enter) }).unwrap(),
+                    "Space" => e.key(k(KeyKind::Space)).unwrap(),
+                    _ => e.reset(ResetMode::Commit),
+                };
+                if send == "Space" && run == "2026" {
+                    continue; // the digit layer has this Space (docs/spec/keys-and-composition.md §4.1.4): it sends nothing
+                }
+                let want = if send == "Space" { format!("{shown} ") } else { shown };
+                assert_eq!(o.commit, want, "row {first}, {run}, {send}");
+            }
+        }
+    }
+    assert!(corrections >= 24, "premise: the semantic correction changed {corrections} of 32");
+}
+
+/// The mark the backtick opens (key scheme 1) goes in and out with one Enter too.
+#[test]
+fn an_open_backtick_that_ends_in_the_send_keeps_the_correction() {
+    let mut e = engine(true);
+    e.set_key_scheme(1).unwrap();
+    let mut corrections = 0;
+    for first in [10, 22, 25, 34] {
+        for shift in [0, MOD_SHIFT] {
+            e.reset(ResetMode::Discard);
+            let (shown, plain) = corrected(&mut e, &material(first, 24, first + 1));
+            corrections += usize::from(shown != plain);
+            assert_eq!(e.key(Key::ch('`', 0)).unwrap().preedit, format!("{shown}`"), "premise, row {first}");
+            assert_eq!(e.key(Key { modifiers: shift, ..k(KeyKind::Enter) }).unwrap().commit, format!("{shown}`"), "row {first}");
+        }
+    }
+    assert!(corrections >= 6, "premise: the semantic correction changed {corrections} of 8");
+}
+
+/// An English run typed in front of a character that ends in the send has the table's writing only when the table's word is what goes out: CP值 with 值 on the
+/// screen, but `c` stays `c` in front of 行, which the table's C型 would replace.
+#[test]
+fn a_run_in_front_of_a_character_goes_with_what_is_sent() {
+    let mut e = engine(false);
+    e.set_english(true).unwrap();
+    for (syl, shown, run, sent) in [("ㄒㄧㄥˊ", "行", "c", "c行"), ("ㄓˊ", "值", "cp", "CP值")] {
+        for scheme in 0..3 {
+            for shift in [0, MOD_SHIFT] {
+                e.reset(ResetMode::Discard);
+                e.set_ascii(false).unwrap();
+                e.set_key_scheme(scheme).unwrap();
+                assert_eq!(syllable(&mut e, syl).preedit, shown, "premise");
+                e.key(k(KeyKind::Left)).unwrap();
+                e.set_ascii(true).unwrap();
+                let o = run.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
+                assert_eq!(o.preedit, format!("{run}{shown}"), "premise: on the screen");
+                assert_eq!(e.key(Key { modifiers: shift, ..k(KeyKind::Enter) }).unwrap().commit, sent, "scheme {scheme}, {shift}");
+            }
+        }
+    }
+}
+
+/// Digits typed in front of other text go out in one piece, before that text, however many of them there are past the limit.
+#[test]
+fn digits_in_the_middle_stay_whole_at_the_limit() {
+    let mut e = engine(false);
+    e.set_english(true).unwrap();
+    for units in [MAX_SYLLABLES - 4, MAX_SYLLABLES - 3, MAX_SYLLABLES - 2, MAX_SYLLABLES - 1] {
+        for scheme in 0..3 {
+            e.reset(ResetMode::Discard);
+            e.set_key_scheme(scheme).unwrap();
+            for _ in 0..units {
+                assert!(syllable(&mut e, "ㄋㄧˇ").commit.is_empty(), "premise: {units} units are not sent");
+            }
+            for _ in 0..3 {
+                e.key(k(KeyKind::Left)).unwrap();
+            }
+            for c in "2026".chars() {
+                assert!(e.key(Key::ch(c, 0)).unwrap().commit.is_empty(), "premise: the digits are not settled yet");
+            }
+            let o = e.key(k(KeyKind::Enter)).unwrap();
+            let ni = |n: usize| "你".repeat(n);
+            assert_eq!(o.commit, format!("{}2026{}", ni(units - 3), ni(3)), "{units} units, scheme {scheme}");
+            assert!(o.preedit.is_empty());
+        }
+    }
+}
+
+/// The same for the digits a setting flushes: no key, so no key's snapshot.
+#[test]
+fn a_setting_that_makes_several_units_sends_what_is_shown() {
+    let mut e = engine(true);
+    e.set_english(true).unwrap();
+    let (shown, plain) = corrected(&mut e, &material(59, MAX_SYLLABLES, 60)[..MAX_SYLLABLES - 2]);
+    assert_ne!(shown, plain, "premise: the semantic correction changed something");
+    for c in "20".chars() {
+        e.key(Key::ch(c, 0)).unwrap();
+    }
+    assert_eq!(e.syllables().len() + 2, MAX_SYLLABLES, "premise: both keys are still unsettled");
+    let o = e.set_english(false).unwrap();
+    assert!(o.preedit.is_empty(), "everything is sent");
+    assert_eq!(o.commit, format!("{shown}20"));
+}
+
+/// Words that cannot be fixed, because no entry stands under the syllable as typed: one read through a tolerant syllable, and a character of a word the
+/// mark cuts that is read through the third-tone rule.
+#[test]
+fn what_no_reading_accounts_for_is_sent_as_shown_too() {
+    let mut e = engine(true);
+    e.set_fuzzy(48).unwrap();
+    let mut slips = 0;
+    for first in [78, 111, 188, 265, 276] {
+        e.reset(ResetMode::Discard);
+        let mut syls = material(first, MAX_SYLLABLES, first + 1);
+        for s in syls[70..MAX_SYLLABLES - 1].iter_mut().step_by(2) {
+            for (a, b) in [("ㄐㄧ", "ㄍㄧ"), ("ㄑㄧ", "ㄎㄧ"), ("ㄒㄧ", "ㄏㄧ")] {
+                *s = s.replacen(a, b, 1);
+            }
+        }
+        let shown = corrected(&mut e, &syls[..MAX_SYLLABLES - 1]).0;
+        slips += syls.iter().filter(|s| ["ㄍㄧ", "ㄎㄧ", "ㄏㄧ"].iter().any(|b| s.starts_with(b))).count();
+        let o = e.key(Key::ch(',', MOD_SHIFT)).unwrap();
+        assert_eq!(o.commit, format!("{shown}，"), "row {first}");
+    }
+    assert!(slips > 20, "premise: {slips} syllables typed with the key beside");
+
+    let mut e = engine(true);
+    e.set_tone3(true).unwrap();
+    // As said: a third tone before a third tone is a second one, ㄕㄣ ㄕㄡˇ (身手) and the like stay. The mark goes to every place of the last 40 units.
+    let mut syls = material(204, MAX_SYLLABLES, 205);
+    for i in 60..MAX_SYLLABLES - 2 {
+        if syls[i].ends_with('ˇ') && syls[i + 1].ends_with('ˇ') {
+            syls[i] = syls[i].replace('ˇ', "ˊ");
+        }
+    }
+    for left in (0..40).step_by(3) {
+        e.reset(ResetMode::Discard);
+        let shown = corrected(&mut e, &syls[..MAX_SYLLABLES - 1]).0;
+        for _ in 0..left {
+            e.key(k(KeyKind::Left)).unwrap();
+        }
+        let at = MAX_SYLLABLES - 1 - left;
+        let want: String = shown.chars().take(at).chain(['，']).chain(shown.chars().skip(at)).collect();
+        assert_eq!(e.key(Key::ch(',', MOD_SHIFT)).unwrap().commit, want, "a mark {left} from the end");
+    }
+}
+
+/// The 128th unit still makes a longer word with its neighbour: that word is sent, not the character shown before.
+#[test]
+fn the_128th_unit_still_makes_a_word_with_its_neighbour() {
+    let mut e = engine(true);
+    let mut syls = material(59, MAX_SYLLABLES - 2, 60);
+    syls.extend(["ㄕㄣˊ".to_string(), "ㄇㄜ˙".to_string()]);
+    let shown = corrected(&mut e, &syls[..MAX_SYLLABLES - 1]).0;
+    assert!(!shown.ends_with('什'), "premise: {shown:?}");
+    let head: String = shown.chars().take(MAX_SYLLABLES - 2).collect();
+    assert_eq!(syllable(&mut e, &syls[MAX_SYLLABLES - 1]).commit, format!("{head}什麼"));
+}
+
 /// docs/spec/keys-and-composition.md §5.4, test 8. After a job changed the display, ← and ↓ leave the display, the job and the decode count alone; and a key whose
 /// stretch fits decodes once, with rerank on and off alike (the freeze does not depend on the switch).
 #[test]

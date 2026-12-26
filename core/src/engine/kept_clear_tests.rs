@@ -227,15 +227,6 @@ fn exits() -> Vec<Exit> {
             e.as_mut().unwrap().load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
         }) },
         Exit { name: "a trim", stays_open: true, ..one("", two, |e| e.as_mut().unwrap().trim_memory()) },
-        Exit { name: "the front of a long composition is sent by a key", stays_open: true, ..one("", |e| {
-            e.set_key_scheme(1).unwrap();
-            for s in long_text().iter().take(MS_MAX_SYLLABLES) {
-                assert!(press(e, &keys_of(s)).commit.is_empty(), "premise: not sent yet");
-            }
-        }, |e| {
-            let o = press(e.as_mut().unwrap(), &keys_of("ㄇㄧㄥˊ"));
-            assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
-        }) },
         Exit { layout: Layout::Flypy, ..one("Backspace over the last letter, double Pinyin", |e| drop(press(e, &[Key::ch('n', 0)])), |e| key(e, KeyKind::Backspace)) },
         Exit { layout: Layout::Flypy, ..one("Esc, double Pinyin", letters, |e| key(e, KeyKind::Esc)) },
         Exit { layout: Layout::Flypy, ..one("another double Pinyin scheme", letters, |e| drop(e.as_mut().unwrap().set_shuangpin_scheme(1).unwrap())) },
@@ -543,6 +534,7 @@ fn put() -> Vec<(&'static str, fn(&mut Engine))> {
         ("la_now", |e| e.la_now = Some((0, "on".into(), "ㄟㄙ".into()))),
         ("ld_now", |e| e.ld_now = Some("503".into())),
         ("forgot", |e| e.forgot = vec![(0, 1)]),
+        ("cap", Engine::keep_shown),
         ("barred", |e| e.barred = vec![Forgotten { reading: vec!["ㄨㄛˇ".into()], word: "我".into(), reach: Reach::Inside, spared: Vec::new() }]),
         ("as_typed", |e| e.as_typed = vec![(0, "ㄨㄛˊ".into())]),
         ("mark", |e| e.mark = Some(0)),
@@ -756,95 +748,21 @@ fn a_row_job_of_a_composition_that_ended_neither_scores_nor_keeps() {
     }
 }
 
-/// Microsoft Bopomofo keys: three times in a row the front of a long composition is sent while a job waits, and once while one runs. The next row, planned
-/// by the same key, still has the model's order, and it is the row of an engine that was given the sent text as its left text.
-#[test]
-fn sending_the_front_of_a_long_composition_drops_the_rows_and_orders_the_next_one() {
-    let _one = alone();
-    for running in [false, true] {
-        let mut e = app();
-        let m = model(&e);
-        e.set_key_scheme(1).unwrap();
-        e.set_left_context("昨天");
-        let (mut sent, mut compared, mut left) = (0, 0, String::from("昨天"));
-        for syl in long_text() {
-            let keys = keys_of(&syl);
-            let (last, first) = keys.split_last().unwrap();
-            // The kept rows come from the key before; the job of the last key before the send is held.
-            drop(row_job_if_any(&mut e).map(|j| j.run()));
-            press(&mut e, first);
-            let job = row_job_if_any(&mut e);
-            let (o, waiting);
-            if running && job.is_some() {
-                let cell = Rc::new((RefCell::new(None), RefCell::new(Some(e))));
-                let (c, last) = (cell.clone(), *last);
-                row_hook::set(At::PrefixComputed, move || {
-                    let mut g = c.1.borrow_mut();
-                    *c.0.borrow_mut() = Some(g.as_mut().unwrap().key(last).unwrap());
-                });
-                drop(job.unwrap().run());
-                row_hook::clear();
-                e = cell.1.borrow_mut().take().unwrap();
-                let ran = cell.0.borrow_mut().take();
-                o = match ran {
-                    Some(o) => o,
-                    None => e.key(last).unwrap(), // the job did not reach the model
-                };
-                waiting = None;
-            } else {
-                o = e.key(*last).unwrap();
-                waiting = job;
-            }
-            if o.commit.is_empty() {
-                continue;
-            }
-            sent += 1;
-            left.push_str(&o.commit);
-            assert!(!e.composition_empty(), "premise: the rest stays");
-            assert_gone(&m, "the front was sent");
-            let next = row_job(&mut e);
-            if let Some(j) = waiting {
-                assert!(!j.run().model_scored(), "a job planned before the send does not score");
-                assert_gone(&m, "a job planned before the send");
-            }
-            let r = next.run();
-            assert!(r.model_scored(), "send {sent}: the row planned by the sending key is ordered by the model");
-            let row = e.apply_pred_job(r).unwrap().expect("the row").candidates;
-
-            let mut other = app();
-            other.set_key_scheme(1).unwrap();
-            other.set_left_context(&left);
-            for s in e.syls.clone() {
-                press(&mut other, &keys_of(&s));
-            }
-            if other.display == e.display {
-                let r = row_job(&mut other).run();
-                assert!(r.model_scored());
-                assert!(other.apply_pred_job(r).unwrap().expect("the row").candidates == row, "send {sent}: the same row as an engine that starts there");
-                compared += 1;
-            }
-        }
-        assert!(sent >= 3 && compared > 0, "premise: three sends and a comparison, got {sent} and {compared}");
-    }
-}
-
 fn row_job_if_any(e: &mut Engine) -> Option<PredJob> {
     drop(e.take_rerank_job());
     e.take_pred_job()
 }
 
-/// A pick from the prediction row or from the candidate window can send the front too (`apply_pred_at`), and it closes its call before it plans the next
-/// row.
+/// A pick from the prediction row or from the candidate window can reach the limit too (`apply_pred_at`): it sends everything and closes its call.
 #[test]
-fn a_pick_that_sends_the_front_drops_the_rows_and_orders_the_next_one() {
+fn a_pick_that_reaches_the_limit_drops_the_rows() {
     let _one = alone();
     for window in [false, true] {
         let from = if window { "the candidate window" } else { "the row" };
         let mut e = app();
         let m = model(&e);
-        e.set_key_scheme(1).unwrap();
-        for syl in long_text().iter().take(MS_MAX_SYLLABLES) {
-            press(&mut e, &keys_of(syl));
+        for syl in long_text().iter().cycle().take(MAX_SYLLABLES - 1) {
+            assert!(press(&mut e, &keys_of(syl)).commit.is_empty(), "premise: not sent yet");
         }
         press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
         let o = if window {
@@ -860,13 +778,10 @@ fn a_pick_that_sends_the_front_drops_the_rows_and_orders_the_next_one() {
         let word = if window { "明顯" } else { "明天" };
         let i = o.candidates.iter().position(|w| w == word).expect("premise: the word is in the list");
         let o = e.pick(i).unwrap().unwrap();
-        assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
-        assert!(m.pred_epoch() > epoch, "a pick from {from} that sent the front: the epoch moved");
-        assert_gone(&m, &format!("a pick from {from} that sent the front"));
-        match row_job_if_any(&mut e) {
-            Some(job) => assert!(!window && job.run().model_scored(), "the row planned by the pick from the row is ordered by the model"),
-            None => assert!(window, "premise: only the pick from the window, whose word ends the typing, plans no row"),
-        }
+        assert!(o.commit.ends_with(word) && o.preedit.is_empty(), "premise: everything is sent");
+        assert!(m.pred_epoch() > epoch, "a pick from {from} that reached the limit: the epoch moved");
+        assert_gone(&m, &format!("a pick from {from} that reached the limit"));
+        assert!(row_job_if_any(&mut e).is_none(), "nothing is open, so no row is planned");
     }
 }
 
@@ -1136,7 +1051,7 @@ fn every_c_function_closes_its_call() {
             shanjie_output_free(o);
         }
     }
-    let states: [(&str, Setup); 7] = [
+    let states: [(&str, Setup); 6] = [
         // SAFETY (all): a live handle.
         ("unfinished symbols", |e| unsafe { all(e, &[symbol('ㄇ'), symbol('ㄧ')]) }),
         ("one unit", |e| unsafe { all(e, &keys_of("ㄇㄧㄥˊ")) }),
@@ -1152,23 +1067,11 @@ fn every_c_function_closes_its_call() {
             all(e, &[Key::ch('`', 0)]);
         }),
         ("a digit run", |e| unsafe { all(e, &[Key::ch('1', 0), Key::ch('2', 0)]) }),
-        ("31 units, Microsoft Bopomofo keys", |e| unsafe {
-            let mut o = std::ptr::null_mut();
-            assert_eq!(shanjie_engine_set_key_scheme(e, 1, &mut o), SHANJIE_OK);
-            shanjie_output_free(o);
-            for s in long_text().iter().take(MS_MAX_SYLLABLES) {
-                all(e, &keys_of(s));
-            }
-            all(e, &[symbol('ㄇ'), symbol('ㄧ')]);
-        }),
     ];
     let left = std::ffi::CString::new("昨天看到的").unwrap();
     let (mut closed, mut kept_open) = (HashSet::new(), HashSet::new());
     for (state, setup) in states {
         for (name, call) in calls() {
-            if state.starts_with("31 units") && name.contains("_set_") {
-                continue; // typing it takes most of this test's time, and no setting sends the front
-            }
             // SAFETY: handles, jobs and outputs are made, used and freed once, here, on this thread.
             unsafe {
                 let e = open(Layout::Standard);
@@ -1298,28 +1201,4 @@ fn a_pinyin_composition_overwrites_its_copies_of_the_left_text() {
     let (mut e, _, base) = open();
     let st = std::mem::take(&mut e.pinyin);
     assert!(wiped(|| drop(st)) >= base, "a state taken out of its engine");
-}
-
-/// The front of a long composition goes after the left text: the text it replaces is overwritten each time.
-#[test]
-fn sending_the_front_overwrites_the_left_text_it_replaces() {
-    let _g = alone();
-    let mut e = app();
-    e.set_key_scheme(1).unwrap();
-    e.set_left_context("昨天看到的反映");
-    let mut fronts = 0;
-    for syl in long_text() {
-        for key in keys_of(&syl) {
-            let old = e.left.len() + e.left_full.len();
-            let mut sent = false;
-            let n = wiped(|| sent = !press(&mut e, &[key]).commit.is_empty());
-            if sent {
-                fronts += 1;
-                assert!(old > 0 && n >= old, "front {fronts}: {n} bytes overwritten of {old}");
-            } else {
-                assert_eq!(n, 0, "a key that sends nothing overwrites nothing");
-            }
-        }
-    }
-    assert!(fronts > 1 && !e.composition_empty(), "premise: {fronts} fronts sent from an open composition");
 }
