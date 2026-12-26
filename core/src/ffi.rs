@@ -1199,7 +1199,7 @@ pub unsafe extern "C" fn shanjie_engine_set_selection_keys(
         let e = unsafe { &mut (*engine).0 };
         match e.set_letter_select(keys == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
