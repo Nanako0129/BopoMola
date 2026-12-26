@@ -32,7 +32,9 @@ strings), never from the engine. Signals go only to the worker PIDs this test re
 """
 import fcntl
 import os
+import pwd
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -1666,6 +1668,45 @@ def ibus_ctrl_socket_steps(c):
               repr((en_diag, zh_diag, hex(ty_w), hex(ty_d), seq_d, closed_d, diag_text[:200])))
     finally:
         s.close()
+
+    # The words the user added (docs/spec/user-words.md §6): one message on a connection, and only from the mount namespace of the engine.
+    path = os.path.join(os.path.dirname(LEARN_FILE), "userwords.tsv")
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as f:
+        f.write("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n")
+    again, ask, clear = frame(18, 2, struct.pack("<QB", 0, 1)), frame(16, 2, struct.pack("<IH", 0, 256)), frame(19, 2)
+
+    def one_message(m):
+        s = connect_ctrl(ctrl_sock)
+        try:
+            s.sendall(hello())
+            read_msg(s)
+            s.sendall(m)
+            ty, _, body = read_msg(s)
+            return ty, body, closed_without_answer(s, 1.0)
+        except (EOFError, OSError) as why:
+            return repr(why)
+        finally:
+            s.close()
+
+    read = one_message(again)
+    check("ibus.sock reads the file again and closes", read == (0x8C, b"\x08", True), repr(read))
+    got = one_message(ask)
+    word = b"".join(struct.pack("<I", len(t)) + t.encode("utf-16-le") for t in ("ㄩㄝˋ ㄒㄧㄣ", "閱心"))
+    check("ibus.sock ListUserWords returns the words and closes",
+          got[0] == 0x8B and got[1][8:] == struct.pack("<BBIIBH", 1, 0, 1, 0, 0, 1) + b"\0" + word and got[2] is True, repr((got[0], len(got[1]))))
+    probe = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.settimeout(3)\ns.connect(sys.argv[1])\ns.sendall(bytes.fromhex(sys.argv[2]))\n"
+             "a=s.recv(4096)\ns.sendall(bytes.fromhex(sys.argv[3]))\n"
+             "try:\n b=s.recv(16)\nexcept ConnectionResetError:\n b=b''\nprint(hex(a[6]), hex(b[6]) if b else 'closed')\n")
+    other = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", pwd.getpwuid(os.getuid()).pw_name]
+    if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
+        print("SKIP ibus.sock and a peer with mounts of its own (no passwordless sudo to make a mount namespace)", flush=True)
+    else:
+        for prefix, m, want in [([], ask, "0x81 0x8b"), (other, ask, "0x81 closed"), (other, clear, "0x81 closed")]:
+            r = subprocess.run(prefix + [sys.executable, "-c", probe, ctrl_sock, hello().hex(), m.hex()], capture_output=True, text=True, timeout=30)
+            check(f"ibus.sock and a peer {'with mounts of its own' if prefix else 'of the same mounts'}: {want}", r.stdout.strip() == want and os.path.exists(path),
+                  repr((r.stdout.strip(), r.stderr.strip()[-200:])))
+    got = one_message(clear)
+    check("ibus.sock ClearUserWords deletes the file and closes", got == (0x8C, b"\0", True) and not os.path.exists(path), repr(got))
 
     # ClearLearning clears in-memory learning and removes learning.tsv, then immediately closes the connection.
     def top_preedit(keys):

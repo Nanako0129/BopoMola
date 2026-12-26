@@ -33,6 +33,7 @@ use bopomola_engine::{config, ibus_types as t, keys, reload, socket};
 use bopomola_settings_file as sf;
 use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::settings as ws;
+use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, Key, Out, PollResult, ServerMsg};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -534,7 +535,7 @@ fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
 
 /// Live control-socket connections (`ibus.sock`, capped at `socket::MAX_CONNS`).
 static CTRL_LIVE: AtomicU32 = AtomicU32::new(0);
-/// Whole-connection deadline for `ibus.sock` (`Hello` + `ClearLearning`).
+/// Whole-connection deadline for `ibus.sock` (`Hello` and one message).
 const CTRL_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Removes `ibus.sock` on every return path of `ibus::run` (including bus-join `return 4`) while the bind lock is still held.
@@ -547,12 +548,12 @@ impl Drop for UnlinkGuard {
 }
 
 fn ctrl_send(s: &mut UnixStream, seq: u64, m: &ServerMsg) -> bool {
-    proto::encode_server(seq, m).is_some_and(|f| s.write_all(&f).is_ok())
+    proto::encode_server(seq, m).map(Zeroed::new).is_some_and(|f| s.write_all(&f).is_ok())
 }
 
 /// One control connection on `ibus.sock`: fixed `accepted + 2s` deadline, accepts only `Hello` (`Welcome` or `NotReady`)
-/// followed by a single `ClearLearning` (`Cleared { ok }`) or `GetDiag` (`Diag { clear_gen, empty, text }`), then immediately
-/// closes. Everything else drops silently.
+/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`) or message about the words the user
+/// added (docs/spec/user-words.md §6), then immediately closes. Everything else drops silently.
 fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if s.set_write_timeout(Some(socket::WRITE)).is_err() {
         return;
@@ -583,6 +584,14 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
         Accept::Msg(seq, ClientMsg::GetDiag) => {
             let (clear_gen, empty, text) = crate::diag::export();
             let _ = ctrl_send(&mut s, seq, &ServerMsg::Diag { clear_gen, empty, text });
+        }
+        Accept::Msg(
+            seq,
+            m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
+        ) if socket::shares_mounts(s.as_raw_fd()) => {
+            if let Some(a) = engine::user_words(&m) {
+                let _ = ctrl_send(&mut s, seq, &a);
+            }
         }
         _ => {}
     }

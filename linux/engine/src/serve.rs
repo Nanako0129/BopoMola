@@ -9,6 +9,7 @@ use crate::engine::{self, Answer, LearnAuth, OwnerDll};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::{bell, chat_apps, config, keys, socket};
+use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, PollResult, ServerMsg};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -128,7 +129,7 @@ fn reply(a: Answer) -> ServerMsg {
 }
 
 fn send(s: &mut UnixStream, seq: u64, m: &ServerMsg) -> bool {
-    proto::encode_server(seq, m).is_some_and(|f| s.write_all(&f).is_ok())
+    proto::encode_server(seq, m).map(Zeroed::new).is_some_and(|f| s.write_all(&f).is_ok())
 }
 
 /// One connection after the peer checks: one `Hello` within [`socket::HELLO`], then the white-listed messages until the peer
@@ -295,6 +296,20 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 (seq, ServerMsg::Diag { clear_gen, empty, text })
             }
             Accept::Msg(seq, ClientMsg::ClearLearning) => (seq, ServerMsg::Cleared { ok: engine::clear_learning() }),
+            Accept::Msg(
+                seq,
+                m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
+            ) => {
+                // docs/spec/user-words.md §6.2: a program that has the user's files anyway.
+                if !socket::shares_mounts(s.as_raw_fd()) {
+                    return;
+                }
+                let Some(a) = engine::user_words(&m) else { return };
+                if !send(&mut s, seq, &a) {
+                    return;
+                }
+                continue;
+            }
             Accept::Msg(_, ClientMsg::Release { ctx }) => {
                 engine::release(Owner { conn, ctx });
                 if composing_ctx == Some(ctx) {

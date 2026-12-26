@@ -26,11 +26,12 @@ use crate::timing;
 use crate::core_watch as core_ffi;
 #[cfg(not(test))]
 use shanjie_core::ffi as core_ffi;
-use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared};
+use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared, ShanjieUserWord, ShanjieUserWords};
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::{self, Settings};
+use shanjie_win_proto::user_words::{self, UserWord, UserWords};
 use shanjie_win_proto::wipe::{utf16_of, utf8_of, Zeroed};
-use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, CAND_MAX_UTF16, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
+use shanjie_win_proto::{ClientConfig, ClientMsg, Key, Out, PollResult, Polled, ServerMsg, CAND_MAX_UTF16, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 /// Full 9-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL | SHANJIE_PACK_ASTRO | SHANJIE_PACK_ACGMEME`).
 pub const PACK_ALL: u32 = 0x1FF;
 const _: () = assert!(
@@ -1231,6 +1232,117 @@ pub fn clear_learning() -> bool {
     g.client_config.learning_status_flags = compute_learning_status_flags(&g);
     sync_config_cache(&g);
     ok
+}
+
+/// A page of the words the user added as the core gave it; the core zeroes its strings when this goes.
+struct CorePage(*mut ShanjieUserWords);
+
+impl CorePage {
+    /// `None`: the core gave none, which it does whatever the state of the file is, unless it is broken itself.
+    ///
+    /// # Safety
+    /// `e` is a live engine handle under `SHARED`.
+    unsafe fn of(e: *mut ShanjieEngine, offset: u32, limit: u32) -> Option<CorePage> {
+        let mut p = ptr::null_mut();
+        // SAFETY: caller contract; `p` is a valid out pointer.
+        let rc = unsafe { core_ffi::shanjie_engine_user_words_list(e, offset, limit, &mut p) };
+        (rc == 0 && !p.is_null()).then_some(CorePage(p))
+    }
+
+    fn get(&self) -> &ShanjieUserWords {
+        // SAFETY: a page of the core, live until `drop`.
+        unsafe { &*self.0 }
+    }
+
+    fn words(&self) -> &[ShanjieUserWord] {
+        let p = self.get();
+        if p.items.is_null() {
+            return &[];
+        }
+        // SAFETY: `count` words of a live page.
+        unsafe { std::slice::from_raw_parts(p.items, p.count as usize) }
+    }
+
+    fn message(&self) -> UserWords {
+        // SAFETY: NUL-terminated UTF-8 of a live page. The text is borrowed, so the one copy is that of the message.
+        let text = |s: *const std::os::raw::c_char| utf16_of(unsafe { CStr::from_ptr(s) }.to_str().unwrap_or_default());
+        let p = self.get();
+        UserWords {
+            status: user_words::Status {
+                version: p.version,
+                state: p.state as u8,
+                reason: p.reason as u8,
+                total: p.total,
+                unreadable: p.unreadable,
+                has_corrupt: p.has_corrupt != 0,
+            },
+            items: self.words().iter().map(|w| UserWord { unfinished: w.flags & 1 != 0, reading: text(w.reading), word: text(w.word) }).collect(),
+        }
+    }
+}
+
+impl Drop for CorePage {
+    fn drop(&mut self) {
+        // SAFETY: a page of the core, freed once; any thread may do that.
+        unsafe { core_ffi::shanjie_user_words_free(self.0) };
+    }
+}
+
+/// The answer to a message about the words the user added (docs/spec/user-words.md §6.1), for a client the caller has let in. `None` ends the
+/// connection: another message, or no page from the core. `SHARED` is held only for the core; the message is made after it.
+pub fn user_words(m: &ClientMsg) -> Option<Zeroed<ServerMsg>> {
+    let done = |rc: i32| ServerMsg::UserWordsDone {
+        code: match rc {
+            0 => user_words::DONE,
+            core_ffi::SHANJIE_UNAVAILABLE => user_words::UNAVAILABLE,
+            core_ffi::SHANJIE_STALE => user_words::STALE,
+            _ => user_words::FAILED,
+        },
+    };
+    let answer = match *m {
+        ClientMsg::ListUserWords { offset, limit } => {
+            // The core has no page of no words, but there are none that far.
+            let (offset, limit) = if limit == 0 { (u32::MAX, 1) } else { (offset, u32::from(limit)) };
+            let page = {
+                let g = lock_wait();
+                // SAFETY: live engine under `SHARED`.
+                unsafe { CorePage::of(g.eng.as_ref()?.as_ptr(), offset, limit) }
+            }?;
+            ServerMsg::UserWords(page.message())
+        }
+        // SAFETY: `change_user_words` gives them the live engine under `SHARED`.
+        ClientMsg::RemoveUserWord { version, index } => done(change_user_words(|e| unsafe { remove_user_word(e, version, index) })?),
+        // SAFETY: as above.
+        ClientMsg::DiscardUnreadable { version, what } => done(change_user_words(|e| unsafe { core_ffi::shanjie_engine_user_words_discard(e, version, u32::from(what)) })?),
+        // SAFETY: as above.
+        ClientMsg::ClearUserWords => done(change_user_words(|e| unsafe { core_ffi::shanjie_engine_user_words_clear(e) })?),
+        _ => return None,
+    };
+    Some(Zeroed::new(answer))
+}
+
+/// `change` with the live engine under `SHARED`. A removal also writes what was learned.
+fn change_user_words(change: impl FnOnce(*mut ShanjieEngine) -> i32) -> Option<i32> {
+    let mut g = lock_wait();
+    let rc = change(g.eng.as_ref()?.as_ptr());
+    sync_learning_flags_if_changed(&mut g);
+    Some(rc)
+}
+
+/// Removes the word at position `index` of the list with this version: the one the user was shown there. The code of the core.
+///
+/// # Safety
+/// `e` is a live engine handle under `SHARED`.
+unsafe fn remove_user_word(e: *mut ShanjieEngine, version: u64, index: u32) -> i32 {
+    // SAFETY: caller contract.
+    let Some(page) = (unsafe { CorePage::of(e, index, 1) }) else { return core_ffi::SHANJIE_ERR_INTERNAL };
+    let p = page.get();
+    match page.words().first() {
+        _ if p.state == u32::from(user_words::STATE_CLOSED) => core_ffi::SHANJIE_UNAVAILABLE,
+        // SAFETY: caller contract; the strings are those of a live page.
+        Some(w) if p.version == version => unsafe { core_ffi::shanjie_engine_user_word_remove(e, w.reading, w.word) },
+        _ => core_ffi::SHANJIE_STALE,
+    }
 }
 
 /// Lazy one-time spawn of the background rerank thread (called at initial install when `rerank` is on,
@@ -4245,7 +4357,7 @@ pub mod probe {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testkit::{check, chr, kind, parse_keys, repo_root, Need, DOWN, ENTER, ESC};
 
@@ -5297,15 +5409,15 @@ mod tests {
     }
 
     /// An engine in use with the user's files of a new folder, which `files` writes first. The ordinary one is back when this goes.
-    struct WithUserFiles {
-        dir: PathBuf,
+    pub(crate) struct WithUserFiles {
+        pub dir: PathBuf,
         settings: Settings,
         shared: SharedHandle,
         _one: MutexGuard<'static, ()>,
     }
 
     impl WithUserFiles {
-        fn new(name: &str, files: impl FnOnce(&Path)) -> WithUserFiles {
+        pub fn new(name: &str, files: impl FnOnce(&Path)) -> WithUserFiles {
             let one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::testkit::installed();
             crate::testkit::quiet();
@@ -5322,11 +5434,19 @@ mod tests {
         }
 
         /// A changed setting that takes a new engine.
-        fn swap(&mut self) {
+        pub fn swap(&mut self) {
             self.settings.pack_it = !self.settings.pack_it;
             let gen = lock_wait().eng_gen;
             install_rebuilt(rebuild_from_shared(&self.shared, repo_root(), &self.settings).need("rebuild"), &self.settings);
             check(lock_wait().eng_gen == gen + 1, "the new engine is in use");
+        }
+
+        /// Opens the files again as `swap` does, on the engine that is in use: many times faster.
+        pub fn reopen(&self) {
+            let g = lock_wait();
+            let dir = CString::new(self.dir.to_str().unwrap()).unwrap();
+            // SAFETY: the live engine under `SHARED`.
+            unsafe { open_user_files(g.eng.as_ref().need("an engine").as_ptr(), &dir) };
         }
 
         /// Whether learning is open, the state of the words the user added (`ShanjieUserWords::state`), and what the keys of 閱心 give.

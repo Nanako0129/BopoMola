@@ -584,6 +584,17 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
                     return;
                 }
             }
+            ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords => {
+                // docs/spec/user-words.md §6.2: the settings app alone, as `GetDiag`; clearing too, where `ClearLearning` lets more in.
+                let image_ok = port.is_settings_app(&client);
+                if !startup::may_get_diag(client.app_container, client.restricted, client.elevated, client.integrity, image_ok) {
+                    return;
+                }
+                let Some(m) = engine::user_words(&msg) else { return };
+                if !send(port, ver, seq, &m) {
+                    return;
+                }
+            }
             &ClientMsg::MenuAction { action } => {
                 // WIN-W12 S2: unauthorized clients silently disconnect with zero reply and zero side effect.
                 if !startup::may_menu_action(client.app_container, client.restricted, client.integrity) {

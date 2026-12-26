@@ -56,8 +56,8 @@ impl WireVer {
         matches!(self, Self::V18 | Self::V19 | Self::V20)
     }
 
-    /// The message types an old DLL may send. What is not listed is refused: `GetDiag` and `ClearLearning` belong to the settings app, `SetApp` to
-    /// Linux, and later types did not exist.
+    /// The message types an old DLL may send. What is not listed is refused: `GetDiag`, `ClearLearning` and the four about the words the user added belong
+    /// to the settings app, `SetApp` to Linux, and later types did not exist.
     const fn may_send(self, ty: u16) -> bool {
         match ty {
             T_HELLO | T_KEY | T_RELEASE | T_RESET | T_POLL | T_GET_CONFIG | T_PICK | T_SET_ASCII | T_PAGE | T_MENU_ACTION => true,
@@ -383,7 +383,7 @@ pub fn to_wire(ver: WireVer, seq: u64, msg: &ServerMsg) -> Option<Vec<u8>> {
             e
         }
         // Answers to messages an old DLL may not send.
-        ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } => return None,
+        ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } | ServerMsg::UserWords(_) | ServerMsg::UserWordsDone { .. } => return None,
     };
     let f = Zeroed::new(e.finish()?);
     (f.len() <= old::MAX_LEN).then(|| f.into_inner())
@@ -448,5 +448,5 @@ pub fn decode_client_as(ver: WireVer, frame: &[u8]) -> Option<(u64, ClientMsg)> 
         }
         _ => return None,
     };
-    d.end_client(h.seq, m)
+    d.end(h.seq, m)
 }

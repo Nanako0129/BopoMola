@@ -19,6 +19,8 @@ public final class SettingsModel: ObservableObject {
 
     @Published public private(set) var snapshot = SettingsSnapshot()
     @Published public private(set) var status = SettingsStatus()
+    /// Whether `status` came from the input method yet.
+    @Published private var hasStatus = false
     /// `nil`: no updater in this build (the 關於 page shows no update section).
     @Published public private(set) var updates: UpdatesState?
     /// The text the preview sheet shows (docs/spec/macos-shell.md §13.3), as the input method exported it; `nil` while closed.
@@ -26,9 +28,13 @@ public final class SettingsModel: ObservableObject {
     private var diagPreviewID: Int?
     /// The page `show(page)` asked for; the window follows it.
     @Published public var requestedPage: SettingsPage?
+    /// The sheet behind 自訂詞.
+    public let userWords: UserWordsModel
 
-    public init(backend: SettingsBackend) {
+    /// `after` runs its block on the main thread that many seconds later (the tests: when they say so).
+    public init(backend: SettingsBackend, after: @escaping UserWordsModel.After = UserWordsModel.later) {
         self.backend = backend
+        userWords = UserWordsModel(backend: backend, after: after)
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
@@ -37,9 +43,14 @@ public final class SettingsModel: ObservableObject {
     public func apply(_ e: SettingsEvent) {
         switch e {
         case .snapshot(let s): if s != snapshot { snapshot = s }
-        case .status(let s): if s != status { status = s }
+        case .status(let s):
+            hasStatus = true
+            if s != status { status = s }
+            userWords.apply(s.userWords)
         case .updates(let u): if u != updates { updates = u }
         case .diagPreview(let id, let text): diagPreviewID = id; diagPreview = text
+        case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
+        case .userWordsDone(let id, let code): userWords.apply(id: id, code)
         case .show(let page): if let page { requestedPage = page }
         case .hello, .close: break
         }
@@ -171,6 +182,11 @@ public final class SettingsModel: ObservableObject {
     public var backupExcluded: Bool { status.backupExcluded }
     public var pausedSecure: Bool { status.pausedSecure }
     public var unavailable: Bool { status.unavailable }
+    /// What stands beside 自訂詞 on the page (docs/spec/user-words.md); no words are asked for to show it.
+    public var userWordsSummary: String {
+        if userWords.unreachable { return UserWordsText.unreachable }
+        return hasStatus ? UserWordsDisplay(status.userWords).summary : UserWordsText.loading
+    }
     /// 診斷 (docs/spec/macos-shell.md §13.3): the switch, and whether there is anything to copy.
     public var diagLog: Bool { status.diagLog }
     public var diagLogEmpty: Bool { status.diagLogEmpty }

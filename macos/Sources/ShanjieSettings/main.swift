@@ -57,6 +57,13 @@ final class SettingsPanel: NSPanel {
             performClose(nil)
             return true
         }
+        return Self.edit(event, from: self) || super.performKeyEquivalent(with: event)
+    }
+
+    /// The text field's editing keys, which come from a main menu elsewhere.
+    static func edit(_ event: NSEvent, from sender: NSWindow) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
         let action: Selector?
         switch (flags, key) {
         case (.command, "a"): action = #selector(NSText.selectAll(_:))
@@ -67,8 +74,8 @@ final class SettingsPanel: NSPanel {
         case ([.command, .shift], "z"): action = Selector(("redo:"))
         default: action = nil
         }
-        if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
-        return super.performKeyEquivalent(with: event)
+        guard let action else { return false }
+        return NSApp.sendAction(action, to: nil, from: sender)
     }
 }
 
@@ -88,6 +95,17 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) {
             [weak self] _ in MainActor.assumeIsolated { self?.refit() }
         }
+        // A sheet is a window of its own, made by SwiftUI: neither this delegate nor `SettingsPanel` sees it come to the front or its keys.
+        NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let sheet = event.window, sheet.sheetParent != nil else { return event }
+            return SettingsPanel.edit(event, from: sheet) ? nil : event
+        }
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        guard let window, (notification.object as? NSWindow)?.sheetParent === window else { return }
+        model.refreshExternal()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -1,4 +1,4 @@
-//! Hardened Unix domain socket IPC helpers shared by `clear`, `status`, and `diag` (`SEC-03`).
+//! Hardened Unix domain socket IPC helpers shared by `clear`, `status`, `diag` and `user_words` (`SEC-03`).
 //!
 //! Enforces:
 //! - `$XDG_RUNTIME_DIR` absolute, directory, `0700`, owned by `euid`
@@ -7,11 +7,13 @@
 //!   owned by `euid`, `mode & 0o077 == 0`), connected non-blocking within per-socket deadline, and peer
 //!   verified via `SO_PEERCRED` (Linux) / `getpeereid` (macOS) without touching `/proc/<pid>/root`
 //! - Strict fail-closed short-circuiting across both sockets: any safety, peer-uid, connect, protocol,
-//!   bad-`seq`, or timeout error on either socket aborts immediately.
+//!   bad-`seq`, or timeout error on either socket aborts immediately (`user_words` asks one socket at a time, `connect_socket`).
+//! - What was received is zeroed when it goes away: it may be the words the user added.
 //!
 //! R2: nothing here prints, and no error carries a path, file name, pid, or OS errno.
 
 use crate::write::{cstr, fstat, fstatat_nofollow, owned};
+use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, ServerMsg};
 use std::ffi::{CString, OsStr};
 use std::io;
@@ -216,18 +218,15 @@ fn recv_exact_by(fd: RawFd, buf: &mut [u8], deadline: Instant) -> bool {
     true
 }
 
-pub(crate) fn read_frame_by(fd: RawFd, deadline: Instant) -> Option<Vec<u8>> {
+pub(crate) fn read_frame_by(fd: RawFd, deadline: Instant) -> Option<Zeroed<Vec<u8>>> {
     let mut head = [0u8; 4];
     if !recv_exact_by(fd, &mut head, deadline) {
         return None;
     }
     let n = proto::frame_len(head)?;
-    let mut frame = vec![0u8; n];
+    let mut frame = Zeroed::new(vec![0u8; n]);
     frame[..4].copy_from_slice(&head);
-    if !recv_exact_by(fd, &mut frame[4..], deadline) {
-        return None;
-    }
-    Some(frame)
+    recv_exact_by(fd, &mut frame[4..], deadline).then_some(frame)
 }
 
 /// Performs `Hello` (`seq = 1`) and validates `seq == 1` on `Welcome` or `NotReady`.
@@ -245,7 +244,7 @@ pub(crate) fn hello(fd: RawFd, deadline: Instant) -> Result<HelloReply, IpcError
     }
 }
 
-/// Encodes, sends `msg` with `seq`, reads the reply within `deadline`, and verifies the returned `seq`.
+/// Encodes, sends `msg` with `seq`, reads the reply within `deadline`, and verifies the returned `seq`. A reply with words in it is the caller's to zero.
 pub(crate) fn send_and_recv(fd: RawFd, seq: u64, msg: &ClientMsg, deadline: Instant) -> Result<ServerMsg, IpcError> {
     let encoded = proto::encode_client(seq, msg).ok_or(IpcError::Protocol)?;
     if !send_all_by(fd, &encoded, deadline) {
@@ -254,7 +253,10 @@ pub(crate) fn send_and_recv(fd: RawFd, seq: u64, msg: &ClientMsg, deadline: Inst
     let frame = read_frame_by(fd, deadline).ok_or(IpcError::Protocol)?;
     match proto::decode_server(&frame) {
         Some((got_seq, reply)) if got_seq == seq => Ok(reply),
-        _ => Err(IpcError::Protocol),
+        other => {
+            drop(other.map(|(_, reply)| Zeroed::new(reply)));
+            Err(IpcError::Protocol)
+        }
     }
 }
 
@@ -302,6 +304,57 @@ fn open_runtime_dir(xdg_runtime_dir: Option<&OsStr>, uid: u32) -> Result<Runtime
     Ok(RuntimeDir::Ready { dir_fd, base_path: Path::new(rt).join(RUNTIME_DIR_NAME) })
 }
 
+/// A connection to a live engine that passed the checks of this file.
+pub(crate) struct Live {
+    pub fd: OwnedFd,
+    pub ident: SocketIdentity,
+    pub deadline: Instant,
+}
+
+/// Connects to one of `SOCKETS` in the checked folder; `None` when no engine listens there.
+fn connect_in(dir_fd: &OwnedFd, base_path: &Path, idx: usize, uid: u32, socket_deadline: Duration) -> Result<Option<Live>, IpcError> {
+    let st = match fstatat_nofollow(dir_fd, &cstr(SOCKETS[idx])) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+        Err(_) => return Err(IpcError::UnsafeRuntime),
+        Ok(st) => {
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK
+                || st.st_uid != uid
+                || (st.st_mode as u32 & 0o077) != 0
+            {
+                return Err(IpcError::UnsafeRuntime);
+            }
+            st
+        }
+    };
+    let deadline = Instant::now() + socket_deadline;
+    let fd = match connect_nb(&base_path.join(SOCKETS[idx]), deadline) {
+        Connect::Connected(fd) => fd,
+        Connect::Absent => return Ok(None),
+        Connect::Failed => return Err(IpcError::UnsafeRuntime),
+    };
+    let Some((puid, peer_pid)) = peer_cred(fd.as_raw_fd()) else {
+        return Err(IpcError::UnsafeRuntime);
+    };
+    if puid != uid {
+        return Err(IpcError::UnsafeRuntime);
+    }
+    let ident = SocketIdentity { dev: st.st_dev as u64, ino: st.st_ino as u64, peer_pid };
+    Ok(Some(Live { fd, ident, deadline }))
+}
+
+/// Connects to socket `idx` of `SOCKETS` alone; `None` when no engine listens there.
+pub(crate) fn connect_socket(
+    xdg_runtime_dir: Option<&OsStr>,
+    uid: u32,
+    socket_deadline: Duration,
+    idx: usize,
+) -> Result<Option<Live>, IpcError> {
+    match open_runtime_dir(xdg_runtime_dir, uid)? {
+        RuntimeDir::Absent => Ok(None),
+        RuntimeDir::Ready { dir_fd, base_path } => connect_in(&dir_fd, &base_path, idx, uid, socket_deadline),
+    }
+}
+
 /// Visits every live verified socket (`0 = ibus.sock`, `1 = engine.sock`), strictly short-circuiting
 /// fail-closed on any runtime-dir, socket, connect, peer-uid, or callback error (`SEC-03`).
 /// Returns `Ok(())` when `xdg_runtime_dir` is `None`, `bopomola/` is absent, or all present sockets succeeded.
@@ -317,36 +370,10 @@ where
     let RuntimeDir::Ready { dir_fd, base_path } = open_runtime_dir(xdg_runtime_dir, uid)? else {
         return Ok(());
     };
-    for (idx, name) in SOCKETS.iter().enumerate() {
-        let cname = cstr(name);
-        let st = match fstatat_nofollow(&dir_fd, &cname) {
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue,
-            Err(_) => return Err(IpcError::UnsafeRuntime),
-            Ok(st) => {
-                if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK
-                    || st.st_uid != uid
-                    || (st.st_mode as u32 & 0o077) != 0
-                {
-                    return Err(IpcError::UnsafeRuntime);
-                }
-                st
-            }
-        };
-        let deadline = Instant::now() + socket_deadline;
-        let sock_path = base_path.join(name);
-        let fd = match connect_nb(&sock_path, deadline) {
-            Connect::Connected(fd) => fd,
-            Connect::Absent => continue,
-            Connect::Failed => return Err(IpcError::UnsafeRuntime),
-        };
-        let Some((puid, peer_pid)) = peer_cred(fd.as_raw_fd()) else {
-            return Err(IpcError::UnsafeRuntime);
-        };
-        if puid != uid {
-            return Err(IpcError::UnsafeRuntime);
+    for idx in 0..SOCKETS.len() {
+        if let Some(live) = connect_in(&dir_fd, &base_path, idx, uid, socket_deadline)? {
+            visit(idx, live.fd.as_raw_fd(), live.ident, live.deadline)?;
         }
-        let ident = SocketIdentity { dev: st.st_dev as u64, ino: st.st_ino as u64, peer_pid };
-        visit(idx, fd.as_raw_fd(), ident, deadline)?;
     }
     Ok(())
 }
@@ -387,7 +414,7 @@ mod tests {
             });
             let by = Instant::now() + Duration::from_secs(20);
             for (i, f) in frames.iter().enumerate() {
-                assert!(read_frame_by(b.as_raw_fd(), by).as_ref() == Some(f), "seed {SEED:#x} frame {i}");
+                assert!(read_frame_by(b.as_raw_fd(), by).as_deref() == Some(f), "seed {SEED:#x} frame {i}");
             }
         });
     }
@@ -416,7 +443,7 @@ mod tests {
             assert!(Instant::now() < by, "waited: {}", at());
             let announced = f.first_chunk::<4>().and_then(|h| proto::frame_len(*h));
             let want = announced.and_then(|n| f.get(..n));
-            assert!(got.as_deref() == want, "{}", at());
+            assert!(got.as_deref().map(Vec::as_slice) == want, "{}", at());
             match (f.len() >= 4, announced, want) {
                 (true, None, _) => bad_length += 1,
                 (_, _, None) => short += 1,

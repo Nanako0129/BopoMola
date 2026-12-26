@@ -115,6 +115,9 @@ int32_t sj_settings_delete_app_profile(const char* name_utf8);
 // Returns 1 on success, 0 on failure.
 int32_t sj_settings_clear_learning(void);
 
+// What the confirmation of 清除選字記憶 says (static UTF-8, do NOT free); the taskbar menu's own confirmation says the same.
+const char* sj_settings_clear_learning_question(void);
+
 // Fetches diagnostic snapshot from host pipe for preview modal.
 // Returns JSON: {"ok": bool, "empty": bool, "clear_gen": u64, "text": "..."} (CRLF normalized).
 // Caller frees with sj_settings_free_str.
@@ -147,6 +150,99 @@ int32_t sj_settings_import_shuangpin_file(const uint16_t* path_utf16, char** out
 #define SJ_SHUANGPIN_RESET_REGISTRY 1
 #define SJ_SHUANGPIN_RESET_FILES 2
 int32_t sj_settings_reset_shuangpin_scheme(void);
+
+// ---- 自訂詞 (docs/spec/user-words.md §6): the count on the page 選字記憶 and the page with the list ----
+//
+// SjUserWords holds everything there is to know about them; the window draws it. It belongs to the UI thread and never waits. After every call that may
+// have changed something: take the job, if there is one, and run it on another thread; then draw the state again. All functions take NULL.
+typedef struct SjUserWords SjUserWords;
+typedef struct SjUserWordsJob SjUserWordsJob;
+typedef struct SjUserWordsReply SjUserWordsReply;
+
+// Freeing it zeroes every word in it.
+SjUserWords* sj_user_words_new(void);
+void sj_user_words_free(SjUserWords* h);
+
+// The page 選字記憶 is shown, or the window came to the front with it: asks how many words there are.
+void sj_user_words_count(SjUserWords* h);
+// The page with the list is shown.
+void sj_user_words_open(SjUserWords* h);
+// The window came to the front with that page: reads the list again if it is another one now.
+void sj_user_words_foreground(SjUserWords* h);
+// The user wants to leave that page (or to close the window). 1: it is left, and nothing of it is kept. 0: something is still to be done or answered. Then
+// SJ_USER_WORDS_OPEN goes away by itself when all of it has worked; if something has not, the page stays, says so, and the wish is over
+// (SJ_USER_WORDS_CAN_CHANGE is back with SJ_USER_WORDS_OPEN). That takes seconds at most.
+int32_t sj_user_words_leave(SjUserWords* h);
+
+void sj_user_words_search(SjUserWords* h, const uint16_t* text, uint32_t len);
+// A pointer went down anywhere in the window, whatever page it shows (µs and place of the pointer event, always in the same coordinates), and Space or Enter
+// went down on the button of a row (`repeat`: it is held down). They tell a click of its own from the second half of a double click, or of a key that is held.
+void sj_user_words_pointer_down(SjUserWords* h, uint64_t at_us, double x, double y);
+void sj_user_words_key_down(SjUserWords* h, uint64_t row, int32_t repeat);
+// A pointer or a key went up anywhere in the window, after the button under it has had it. A click that comes much later is of no press: a screen reader's.
+void sj_user_words_press_ended(SjUserWords* h);
+// The button of a row was clicked. 1: its word is going to be removed.
+int32_t sj_user_words_remove(SjUserWords* h, uint64_t row);
+// The button of a notice was clicked (sj_user_words_notice_button). What it does may have to be confirmed first: SJ_USER_WORDS_TEXT_CONFIRM_TITLE.
+void sj_user_words_press(SjUserWords* h, uint32_t button);
+// 清除自訂詞… was clicked; it is always confirmed first.
+void sj_user_words_clear(SjUserWords* h);
+// The answer to the confirmation. Nothing happens when there is none, or none any more.
+void sj_user_words_answer(SjUserWords* h, int32_t yes);
+
+// The job to run now, once; NULL when there is none.
+SjUserWordsJob* sj_user_words_take_job(SjUserWords* h);
+// Runs a job, which takes seconds at most, and frees it. Any thread.
+SjUserWordsReply* sj_user_words_run(SjUserWordsJob* job);
+// The reply of a job that could not be run, and frees the job.
+SjUserWordsReply* sj_user_words_give_up(SjUserWordsJob* job);
+// Takes the reply (one that came too late is dropped) and frees it, also when `h` is NULL.
+void sj_user_words_take(SjUserWords* h, SjUserWordsReply* reply);
+// Zeroes and frees a reply that nobody can take. Any thread.
+void sj_user_words_reply_free(SjUserWordsReply* reply);
+
+#define SJ_USER_WORDS_OPEN 1u        // the page with the list is shown
+#define SJ_USER_WORDS_LIST 2u        // it has a list and a search, or will have them
+#define SJ_USER_WORDS_CAN_CHANGE 4u  // the buttons of the notices can be clicked
+#define SJ_USER_WORDS_CAN_CLEAR 8u   // 清除自訂詞… can be clicked
+#define SJ_USER_WORDS_LEAVING 16u    // sj_user_words_leave gave 0, and what it waits for is not over
+uint32_t sj_user_words_state(SjUserWords* h);
+
+#define SJ_USER_WORDS_TEXT_SUMMARY 0u        // beside the name on the page 選字記憶
+#define SJ_USER_WORDS_TEXT_PLACEHOLDER 1u    // in place of the rows; NULL when there are rows
+#define SJ_USER_WORDS_TEXT_MESSAGE 2u        // what came of the last change
+#define SJ_USER_WORDS_TEXT_NOTICE 3u         // `of`: its index, from the top; NULL after the last one
+#define SJ_USER_WORDS_TEXT_NOTICE_BUTTON 4u  // `of`: the same index; NULL without a button
+#define SJ_USER_WORDS_TEXT_WORD 5u           // `of`: the row
+#define SJ_USER_WORDS_TEXT_READING 6u        // `of`: the row
+#define SJ_USER_WORDS_TEXT_CONFIRM_TITLE 7u  // NULL when nothing is to be confirmed
+#define SJ_USER_WORDS_TEXT_CONFIRM_BODY 8u
+#define SJ_USER_WORDS_TEXT_CONFIRM_BUTTON 9u
+// UTF-16, `*len` units and no NUL; NULL when there is no such text. Valid until the next call with `h`: copy it at once, and only into what is shown.
+const uint16_t* sj_user_words_text(SjUserWords* h, uint32_t which, uint64_t of, uint32_t* len);
+
+// For sj_user_words_press; 0 when that notice has no button.
+uint32_t sj_user_words_notice_button(SjUserWords* h, uint32_t index);
+
+#define SJ_USER_WORDS_ROW_CAN_REMOVE 1u
+#define SJ_USER_WORDS_ROW_UNFINISHED 2u  // an earlier removal was not finished
+uint32_t sj_user_words_row(SjUserWords* h, uint64_t row);
+
+// The steps from the rows as the last call left them to the rows as they are now, to be made in this order. A row is the number of a word: it stays the
+// same from list to list, and no other word ever gets it.
+#define SJ_USER_WORDS_EDIT_CLEAR 0u   // all rows go
+#define SJ_USER_WORDS_EDIT_REMOVE 1u  // the one at `at` goes
+#define SJ_USER_WORDS_EDIT_INSERT 2u  // `row` comes at `at`
+typedef struct SjUserWordsEdit {
+    uint32_t what;
+    uint32_t at;
+    uint64_t row;
+} SjUserWordsEdit;
+// Valid until the next call of this function.
+const SjUserWordsEdit* sj_user_words_edits(SjUserWords* h, uint32_t* count);
+
+// Where the keyboard should go now that a removal took the button it was on, once: 0 nowhere, 1 to the button of `*row`, 2 to the search.
+uint32_t sj_user_words_take_focus(SjUserWords* h, uint64_t* row);
 
 #ifdef __cplusplus
 }
