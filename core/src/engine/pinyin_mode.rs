@@ -370,6 +370,8 @@ impl Engine {
             active_span_utf16_start,
             active_span_utf16_len,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: None,
         }
     }
 

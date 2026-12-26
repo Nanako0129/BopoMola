@@ -685,6 +685,7 @@ impl Engine {
         }
         let behind: Vec<char> = self.syls[r.at + 1..end].iter().filter_map(|u| digit_of(u)).collect();
         self.syls.drain(r.at..end);
+        self.cut_as_typed(r.at, end);
         self.fixed = std::mem::take(&mut r.fixed);
         self.cursor = r.at;
         self.d_emitted += r.keys.len(); // `behind` was counted when it became tokens

@@ -430,11 +430,56 @@ pub fn now_secs() -> u64 {
 
 /// Count of authorized activities: tells "this activity was already trimmed" apart across activities in the same
 /// `now_secs()` second, which the seconds stamp alone cannot (`SEC-3B-06`).
-static ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY: ActivityGate = ActivityGate::new();
+/// Wakes the parked trim loop (Windows sets an event); never set where the loop polls.
+static TRIM_WAKER: OnceLock<fn()> = OnceLock::new();
+
+/// The activity count, and whether the trim loop sleeps until it or `INPUT_SEQ` changes. A side that counts and the side that parks each write their
+/// own field and then read the other one, all `SeqCst`, so at least one of them sees the other: nothing leaves the loop asleep.
+struct ActivityGate {
+    seq: AtomicU64,
+    parked: AtomicBool,
+}
+
+impl ActivityGate {
+    const fn new() -> Self {
+        Self { seq: AtomicU64::new(0), parked: AtomicBool::new(false) }
+    }
+
+    /// After something was counted. `true`: the loop was parked and the caller must wake it (once per park, so typing costs a load).
+    fn unpark(&self) -> bool {
+        self.parked.load(Ordering::SeqCst) && self.parked.swap(false, Ordering::SeqCst)
+    }
+
+    /// Announces that the loop sleeps until something is counted. `false`: something was since `unchanged` was worked out, do not sleep.
+    fn park(&self, unchanged: impl FnOnce() -> bool) -> bool {
+        self.parked.store(true, Ordering::SeqCst);
+        if unchanged() {
+            return true;
+        }
+        self.parked.store(false, Ordering::SeqCst);
+        false
+    }
+}
+
+fn wake_trim_loop() {
+    if ACTIVITY.unpark() {
+        if let Some(wake) = TRIM_WAKER.get() {
+            wake();
+        }
+    }
+}
 
 fn touch_activity() {
     LAST_ACTIVITY_SECS.store(now_secs(), Ordering::Release);
-    ACTIVITY_SEQ.fetch_add(1, Ordering::AcqRel);
+    ACTIVITY.seq.fetch_add(1, Ordering::SeqCst);
+    wake_trim_loop();
+}
+
+/// Registers what wakes the parked trim loop. `f` runs under `SHARED` on the key path: it must not block or take a lock.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn set_trim_waker(f: fn()) {
+    let _ = TRIM_WAKER.set(f);
 }
 
 /// Monotonic seconds of the last key, pick or inserted symbol. Polls are not in it, unlike `LAST_ACTIVITY_SECS`: a client polls for as long as a job is
@@ -448,13 +493,19 @@ static INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
 fn touch_input() {
     touch_activity();
     LAST_INPUT_SECS.store(now_secs(), Ordering::Release);
-    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
+    count_input();
+}
+
+/// Moves `INPUT_SEQ` on, and wakes a trim loop that thought it was done: a changed setting and a job handed out are no activity.
+fn count_input() {
+    INPUT_SEQ.fetch_add(1, Ordering::SeqCst);
+    wake_trim_loop();
 }
 
 /// Sequence number of the last authorized activity; the trim loops record it as "trimmed" (`SEC-3B-06`).
 #[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
 pub fn activity_seq() -> u64 {
-    ACTIVITY_SEQ.load(Ordering::Acquire)
+    ACTIVITY.seq.load(Ordering::Acquire)
 }
 
 /// Monotonic timestamp (in `now_secs()` units) of the last authorized activity (`SEC-3B-06`).
@@ -731,6 +782,11 @@ pub fn trim_memory(force: bool) -> bool {
 
 /// How long a memory loop leaves the last activity (full trim) or the last key or pick (`clear_open`) alone.
 const IDLE_AFTER_SECS: u64 = 60;
+/// How long a loop waits before it tries again what was due and refused (a composition left open, a job in flight, `SHARED` in use) or after a wait that
+/// failed, and at most at a time while something is to come: a timed wait does not count the time the computer sleeps, and a changed setting does not
+/// end it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub const ROUND_RETRY: Duration = Duration::from_secs(30);
 /// `clear_open`: tries for `SHARED`, and the wait between two.
 const CLEAR_OPEN_TRIES: u32 = 10;
 const CLEAR_OPEN_RETRY: Duration = Duration::from_millis(100);
@@ -738,7 +794,7 @@ const CLEAR_OPEN_RETRY: Duration = Duration::from_millis(100);
 /// What a shell's memory loop has already done, by sequence number.
 #[derive(Default)]
 pub struct IdleMarks {
-    /// `ACTIVITY_SEQ` of the last full trim.
+    /// `ACTIVITY.seq` of the last full trim.
     trimmed: Option<u64>,
     /// `INPUT_SEQ` of the last time the prediction row's prefix of an open composition was cleared (a full trim clears it too).
     cleared: Option<u64>,
@@ -776,6 +832,31 @@ pub fn memory_round(marks: &mut IdleMarks, now: u64, full: impl FnOnce(&mut Idle
     } else {
         Round::Nothing
     }
+}
+
+/// How long a loop may sleep before its next `memory_round`: until the last activity (full trim) or the last key or pick (`clear_open`) is
+/// `IDLE_AFTER_SECS` old, whichever comes first, and no longer than `ROUND_RETRY`. Not by the activity alone: a client that polls on after a failed job is one every time, and would put
+/// off the clear of the composition it left open. `None`: both are done, and what comes next wakes the loop (`set_trim_waker`); without a waker it
+/// looks again after `ROUND_RETRY`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn next_round_in(marks: &IdleMarks, now: u64) -> Option<Duration> {
+    // Before the stamps, as in `idle_trim`.
+    let (activity, input) = (ACTIVITY.seq.load(Ordering::SeqCst), INPUT_SEQ.load(Ordering::SeqCst));
+    let due = |done: Option<u64>, seq: u64, last: u64| {
+        (done != Some(seq)).then(|| match IDLE_AFTER_SECS.saturating_sub(now.saturating_sub(last)) {
+            0 => ROUND_RETRY,
+            left => Duration::from_secs(left).min(ROUND_RETRY),
+        })
+    };
+    let trim = due(marks.trimmed, activity, last_activity_secs());
+    let clear = due(marks.cleared, input, LAST_INPUT_SECS.load(Ordering::Acquire));
+    if let Some(wait) = trim.into_iter().chain(clear).min() {
+        return Some(wait);
+    }
+    #[cfg(test)]
+    probe::run_before_park();
+    let unchanged = || ACTIVITY.seq.load(Ordering::SeqCst) == activity && INPUT_SEQ.load(Ordering::SeqCst) == input;
+    (TRIM_WAKER.get().is_none() || !ACTIVITY.park(unchanged)).then_some(ROUND_RETRY)
 }
 
 /// `memory_round`'s full trim of an idle round: once per activity, `IDLE_AFTER_SECS` after it, and only if `trim_memory(false)` agrees; `after` then gives
@@ -1842,7 +1923,7 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
     }
     // A setter can end the composition in the core (abbreviations off with only initials open) while `Shared::composing` stays true, which refuses the full
     // trim. If the open composition was cleared before, `clear_open` runs once more: with nothing open the core gives everything back.
-    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
+    count_input();
     sent
 }
 
@@ -2815,7 +2896,7 @@ unsafe fn take_pred_only(g: &mut Shared, e: *mut ShanjieEngine, me: Owner, ended
     if !pj.is_null() {
         #[cfg(test)]
         probe::PRED_TAKES.fetch_add(1, Ordering::SeqCst);
-        INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
+        count_input();
         pred::put(me, pj);
         (true, None)
     } else if rc != 0 {
@@ -2848,7 +2929,7 @@ unsafe fn take_jobs_after_engine_call(g: &mut Shared, e: *mut ShanjieEngine, me:
     if !j.is_null() {
         #[cfg(test)]
         probe::TAKES.fetch_add(1, Ordering::SeqCst);
-        INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
+        count_input();
         drop(rr().put(me, Job(j)));
         RR_CHANGED.notify_all();
     } else if rc != 0 {
@@ -3987,6 +4068,7 @@ pub mod probe {
     }
 
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    static BEFORE_PARK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     /// OPENCC-PIN-1: delay injected into every OpenCC table read (`SimplifiedLoader::ensure_loaded`), in milliseconds.
@@ -4036,6 +4118,16 @@ pub mod probe {
         TABLE_LOADS_HERE.with(std::cell::Cell::get)
     }
 
+    /// What happens between the moment the trim loop finds nothing left to do and the moment it announces its sleep.
+    pub fn set_before_park(hook: impl FnOnce() + Send + 'static) {
+        *BEFORE_PARK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+    pub fn run_before_park() {
+        let hook = BEFORE_PARK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(f) = hook {
+            f();
+        }
+    }
     pub fn set_before_update_in_place_lock(hook: impl FnOnce() + Send + 'static) {
         *BEFORE_UPDATE_IN_PLACE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
     }

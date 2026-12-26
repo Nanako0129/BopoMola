@@ -3595,6 +3595,9 @@ pub struct CappedLexicon {
     /// The reading term (docs/spec/decoder.md §5, `with_reading`): while `reading_active` the decoder adds it to the path score of every
     /// single-character word that learning did not lift. `None` for a lexicon built without it (unit tests, `CappedLexicon::new`), whose arithmetic is then untouched.
     reading: Option<Arc<crate::reading::ReadingDecode>>,
+    /// The reading term and the model id of every entry of the one-syllable readings (docs/spec/decoder.md §5, `with_one_syllable`): of this lexicon, its
+    /// packs and its model, so it is not shared. `None` for a lexicon built without it (the evaluation CLI, unit tests), which works both out at each use.
+    one_syllable: Option<crate::one_syllable::OneSyllable>,
     /// Evaluation switch (`set_reading_active`, `Engine::set_reading_decode`, the CLIs' `--no-reading-decode`): off, the decoder ignores `reading`.
     /// Atomic because the capped lexicon is shared (`Arc`) and the switch is flipped on a loaded model.
     reading_active: std::sync::atomic::AtomicBool,
@@ -4253,6 +4256,47 @@ impl CappedLexicon {
         self
     }
 
+    /// Works out the reading term and the model id of every entry of the one-syllable readings, for `with_reading`'s table and `lm`, the model this
+    /// lexicon was capped with; nothing without a reading table. The files are read through load-time mappings (docs/spec/decoder.md §3.5).
+    pub(crate) fn with_one_syllable(mut self, lm: &Lm) -> CappedLexicon {
+        debug_assert!(self.built_for == lm.identity(), "the lexicon was capped with another model");
+        self.one_syllable = self.reading.as_ref().and_then(|rd| {
+            let (lv, mv, capped) = (self.base.startup_view(), lm.startup_view(), self.core.ents.temp_map());
+            let word_at = |p: usize| {
+                let e = self.cent_with_map(p, capped.as_ref());
+                lv.str_at(e.off, e.len)
+            };
+            crate::one_syllable::OneSyllable::build(&lv, &mv, rd, word_at, |w| self.is_pack(w))
+        });
+        self
+    }
+
+    /// `rd.term` of the entry at `p`, which is `word` under the one-syllable reading `syl`.
+    fn term_at(&self, rd: &crate::reading::ReadingDecode, p: usize, syl: &str, word: &str) -> f64 {
+        let Some(term) = self.one_syllable.as_ref().and_then(|o| o.term(p)) else { return rd.term(&self.base, syl, word) };
+        #[cfg(test)]
+        crate::one_syllable::check_use(term.to_bits() == rd.term(&self.base, syl, word).to_bits(), "reading term");
+        term
+    }
+
+    /// `model_id` of `word`, the entry at `p` when it is one of the lexicon's.
+    fn model_id_at(&self, lm: &Lm, p: Option<usize>, word: &str) -> Option<u32> {
+        let Some(id) = p.and_then(|p| self.one_syllable.as_ref()?.id(p)) else { return self.model_id(lm, word) };
+        #[cfg(test)]
+        crate::one_syllable::check_use(id == self.model_id(lm, word), "model id");
+        id
+    }
+
+    pub(crate) fn one_syllable(&self) -> Option<&crate::one_syllable::OneSyllable> {
+        self.one_syllable.as_ref()
+    }
+
+    /// Tests: every term and id is worked out at its use again.
+    #[cfg(test)]
+    pub(crate) fn forget_one_syllable(&mut self) {
+        self.one_syllable = None;
+    }
+
     /// The reading table this lexicon decodes with, for an engine that shares it.
     pub fn reading_table(&self) -> Option<&Arc<crate::reading::ReadingDecode>> {
         self.reading.as_ref()
@@ -4457,7 +4501,7 @@ impl CappedLexicon {
         if !core.all_found() {
             return None;
         }
-        Some(CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
+        Some(CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
     }
 
     /// The capped lexicon of `base` over a capped core that is already built (`core`: of the same lexicon core and the same model, capped with
@@ -4497,7 +4541,7 @@ impl CappedLexicon {
     }
 
     fn over(base: Arc<Lexicon>, core: Arc<CappedCore>, layer: CappedLayer, packs: Vec<(u32, u32)>, lm: &Lm) -> CappedLexicon {
-        CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
+        CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
     }
 
     /// The layer's readings capped (`class` as `cap_part` takes it; `has_pack`: whether any word can be exempt or forced), its demotions
@@ -5139,7 +5183,7 @@ impl CappedLexicon {
                     }
                 }
                 if let (Some(rd), Some(syl)) = (reading, first_syl) {
-                    offset += rd.term(base, syl, &w);
+                    offset += self.term_at(rd, p, syl, &w);
                 }
                 let eff = lp0 + offset;
                 match kept.get_mut(w.as_str()) {
@@ -5739,7 +5783,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                             .chain(src.extra_picked.iter().map(|&p| (p, true)))
                         {
                             let (word, lp0) = lex.cent_entry(p);
-                            let wid = lex.model_id(lm, &word);
+                            let wid = lex.model_id_at(lm, Some(p), &word);
                             let pb0 = pow10(lp0);
                             let mut delta = dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1) + src.pen;
                             if let Some((pos, v)) = boost {
@@ -5748,7 +5792,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 }
                             }
                             let rd_term = match (reading, l) {
-                                (Some(rd), 1) if !span_names.is_empty() => rd.term(base, &span_names[0], &word),
+                                (Some(rd), 1) if !span_names.is_empty() => lex.term_at(rd, p, &span_names[0], &word),
                                 _ => 0.0,
                             };
                             entries.push(CachedPatternEntry { pos: p, extra, lp0, wid, pb0, delta, rd_term });
@@ -6319,7 +6363,7 @@ fn decode_segment_impl<'a>(
                     let lift = if lifted.is_empty() || p.is_none() { None } else { lifted.iter().find(|x| word == x.0) };
                     let raised = lift.is_some_and(|x| x.2);
                     let lp0 = lift.filter(|x| x.2).map_or(lp0, |x| x.1);
-                    let (wid, pb0) = (lex.model_id(lm, &word), pow10(lp0));
+                    let (wid, pb0) = (lex.model_id_at(lm, p, &word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
                     // The tolerance penalty rides in the delta (subtracted from the word's term, kept in the path), so that
@@ -6337,7 +6381,7 @@ fn decode_segment_impl<'a>(
                     // The reading is the one the entry is under (`span`: the typed syllable, or a tolerant source's lexicon reading). A word learning
                     // lifted (`was_boosted`) does not take it: the term costs up to LAMBDA * CAP = 8, the lift gives at most 6, and a reading the user taught must stand.
                     let rd_term = match (reading, p, l) {
-                        (Some(rd), Some(_), 1) => rd.term(base, &span[0], &word),
+                        (Some(rd), Some(p), 1) => lex.term_at(rd, p, &span[0], &word),
                         _ => 0.0,
                     };
                     for (hi, h) in hyps[i - l].iter().enumerate() {
@@ -7383,7 +7427,7 @@ fn decode_segment_toneless_impl<'a>(
             for item in items {
                 let p = item.pos;
                 let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
-                let (wid, pb0) = (lex.model_id(lm, &item.word), pow10(item.lp0));
+                let (wid, pb0) = (lex.model_id_at(lm, p, &item.word), pow10(item.lp0));
                 let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&item.word), item.word.chars().next()));
                 let delta = item.demoted(dl) + item.pen;
                 let delta = match (boost, p) {
@@ -7391,7 +7435,7 @@ fn decode_segment_toneless_impl<'a>(
                     _ => delta,
                 };
                 let rd_term = match (reading, p, l) {
-                    (Some(rd), Some(_), 1) => rd.term(base, &item.r_span[0], &item.word),
+                    (Some(rd), Some(p), 1) => lex.term_at(rd, p, &item.r_span[0], &item.word),
                     _ => 0.0,
                 };
                 let from = p.map_or_else(|| item.user.map_or(WordFrom::Elsewhere, WordFrom::User), WordFrom::Lexicon);
@@ -7714,14 +7758,14 @@ impl<'a> TonelessScoreEnv<'a> {
             }
         }
         let pb = pow10(lp);
-        let wid = self.capped.model_id(self.lm, &item.word);
+        let wid = self.capped.model_id_at(self.lm, p, &item.word);
         let prob = if was_boosted {
             self.lm.prob_learned(self.ctx, wid, pb)
         } else {
             self.lm.prob_tri(self.scoring, self.tri, self.ctx, wid, pb)
         };
         let rd_term = match (self.scfg.reading, p, item.r_span.len()) {
-            (Some(rd), Some(_), 1) if !was_boosted => rd.term(&self.capped.base, &item.r_span[0], &item.word),
+            (Some(rd), Some(p), 1) if !was_boosted => self.capped.term_at(rd, p, &item.r_span[0], &item.word),
             _ => 0.0,
         };
         TonelessScore {
@@ -8311,23 +8355,38 @@ impl<'a> FlypyCompEnv<'a> {
         }
     }
 
-    fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
-        let n = segs.len();
-        let exact_combos = self.tl.span_trailing_exact_combos(segs, tail_key, self.fkb);
-        let items = toneless_span_items(
+    /// The words of `segs` and one more syllable, of which only the first key is typed.
+    fn items_with_tail(&self, segs: &[crate::flypy::FlySeg], tail_key: char) -> Vec<TonelessItem<'_>> {
+        let own = self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, &self.tl, self.fkb));
+        let mut items = toneless_span_items(
             self.capped,
-            exact_combos,
+            self.tl.span_trailing_exact_combos(segs, tail_key, self.fkb),
             segs,
-            n + 1,
+            segs.len() + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, &self.tl, self.fkb)),
+            &own,
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
             Some(PER_KEY),
         );
-        for it in &items {
+        // Then `own` has only the newest words of all the syllables the key can begin, and the one that sounds like an item can be missing.
+        if own.len() >= crate::user_words::DECODE_PER_READING {
+            let mut last: Option<(Arc<[String]>, f64)> = None; // the items of one sound follow each other
+            for it in &mut items {
+                if !last.as_ref().is_some_and(|(r, _)| crate::user_words::same_sound(r, &it.r_span)) {
+                    last = Some((it.r_span.clone(), self.base_of_a_pick(&it.r_span, it.best)));
+                }
+                it.best = last.as_ref().map_or(it.best, |x| x.1);
+            }
+        }
+        items
+    }
+
+    fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let n = segs.len();
+        for it in &self.items_with_tail(segs, tail_key) {
             let ts = self.env0.score(it);
             if it.extra && !ts.was_boosted {
                 continue;
@@ -8363,22 +8422,8 @@ impl<'a> FlypyCompEnv<'a> {
         scfg_tail.learn_ctx = &tail_learn_ctx;
         let env_tail = TonelessScoreEnv::from_ctx(self.capped, self.lm, self.scoring, self.tail_ctx, self.tail_tri, scfg_tail);
 
-        let tail_combos = self.tl.span_trailing_exact_combos(tail_segs, tail_key, self.fkb);
-        let tail_items = toneless_span_items(
-            self.capped,
-            tail_combos,
-            tail_segs,
-            tail_segs.len() + 1,
-            self.scfg0.learner.map(|x| x.0),
-            &[],
-            &self.user.map_or_else(Vec::new, |u| u.with_tail(tail_segs, tail_key, &self.tl, self.fkb)),
-            0,
-            crate::fuzzy::DELTA_SOUND,
-            self.colloq,
-            Some(PER_KEY),
-        );
         let mut tail_cands = Vec::new();
-        for it in &tail_items {
+        for it in &self.items_with_tail(tail_segs, tail_key) {
             let ts_tail = env_tail.score(it);
             let mut full_reading = self.tail_prefix_reading.clone();
             full_reading.extend(it.r_span.iter().cloned());
@@ -10349,6 +10394,38 @@ pub(crate) mod tests {
         // Not all of them the score of the word of the user, or nothing would be compared.
         for (colloq, word, base) in [(false, "月薪", -1.0), (false, "閱心", -1.0), (true, "曰心", -1.0), (false, "月中", crate::user_words::SCORE), (false, "鐘心", crate::user_words::SCORE), (true, "鐘心", -1.2), (true, "中心", -1.2)] {
             assert!(seen.iter().any(|x| x.0 == colloq && x.1 == word && x.2 == base), "{word} {colloq}: {seen:?}");
+        }
+    }
+
+    /// Half of the last syllable typed, where newer words of the user under the same keys fill the limit: they push out the one that sounds like the
+    /// picked word, and the pick starts from the same score all the same.
+    #[test]
+    fn a_pick_starts_from_the_same_score_behind_many_newer_words() {
+        let base = "ㄩㄝˋ 月 -4.0\nㄒㄧㄣ 心 -4.0\nㄒㄧㄥ 星 -4.0\nㄒㄧㄚˋ 下 -4.0\nㄒㄩㄝˇ 雪 -4.0\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.6\nㄩㄝˋ-ㄒㄧㄥ 月星 -5.0\nㄩㄝˋ-ㄒㄧㄚˋ 月下 -5.2\nㄩㄝˋ-ㄒㄩㄝˇ 月雪 -5.3\n";
+        let lex = Arc::new(Lexicon::parse(base).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap();
+        let tl = lex.toneless();
+        let fkb = crate::flypy::FirstKeyBodies::build(&tl, &crate::flypy::ShuangpinScheme::builtin_microsoft());
+        let segs = crate::flypy::segment("ytxn");
+        let learner = Learner::default();
+        let most = crate::user_words::DECODE_PER_READING;
+        for newer in [0, most - 1, most, most + 9] {
+            let lines: String = (0..newer).map(|i| format!("ㄩㄝˋ ㄒㄧㄥ\t月{}\n", char::from_u32(0x5000 + i as u32).unwrap())).collect();
+            let list = crate::user_words::UserWords::parse(format!("{}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n{lines}", crate::user_words::HEADER).as_bytes()).ok().unwrap();
+            let user = Toneless { user: crate::user_words::User { words: &list, score: crate::user_words::SCORE }, learner: &learner, today: 0 };
+            let scfg = TonelessScoreCfg { boost: None, reading: None, learner: None, hist_key: "", learn_ctx: "", demote: false, allow_sstart_multi: true, user: Some(user), colloq: false };
+            let env = FlypyCompEnv::new(&capped, &fkb, &lm, Profile::Chat, "", "", scfg, &[], String::new(), false, &[], Some(user));
+            let half = env.items_with_tail(&segs[..1], 'x');
+            assert_eq!(half.iter().any(|it| it.word == "閱心"), newer < most, "premise: {newer}");
+            let full = toneless_span_items(&capped, tl.span_body_combos(&segs), &segs, 2, None, &[], &user.tried(&segs), 0, crate::fuzzy::DELTA_SOUND, false, None);
+            let best = |items: &[TonelessItem<'_>], word: &str| items.iter().find(|it| it.word == word).map(|it| it.best);
+            assert_eq!((best(&half, "月薪"), best(&full, "月薪")), (Some(crate::user_words::SCORE), Some(crate::user_words::SCORE)), "{newer}");
+            // Each sound has its own: nothing of the user sounds like these two, nor like the third as long as there are no newer words.
+            let own = |word: &str| Some(capped.cent(half.iter().find(|it| it.word == word).unwrap().range.start).score);
+            assert_eq!((best(&half, "月下"), best(&half, "月雪")), (own("月下"), own("月雪")), "{newer}");
+            assert!(own("月下") != own("月雪"), "premise");
+            assert_eq!(best(&half, "月星"), if newer == 0 { own("月星") } else { Some(crate::user_words::SCORE) });
         }
     }
 
