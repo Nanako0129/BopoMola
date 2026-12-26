@@ -76,7 +76,8 @@ final class SelectionKeysShellTests: XCTestCase {
         XCTAssertFalse(picks(c, "s", slot: 1))
     }
 
-    /// Removing the call from `Shell.setUp` fails here: at the start, after a layout switch, and after a pack build in the background.
+    /// Removing the call from `Shell.setUp` fails here: at the start and after a pack build in the background. A layout
+    /// switch keeps the engine and the setting with it.
     func testEveryEngineBuildReceivesIt() {
         let store = MemoryCandidateOrientationStore(selectionKeys: "asdf")
         let builder = HeldPackBuilder()
@@ -89,8 +90,8 @@ final class SelectionKeysShellTests: XCTestCase {
 
         weak var before = shell.engine
         model.selectLayout(.eten)
-        XCTAssertTrue(shell.engine !== before, "no rebuild")
-        XCTAssertTrue(picks(c, opening: "ne3 ", "s", slot: 1), "the ETen engine")
+        XCTAssertTrue(shell.engine === before, "switched in place")
+        XCTAssertTrue(picks(c, opening: "ne3 ", "s", slot: 1), "in the ETen layout")
         model.selectLayout(.pinyin)
         model.selectLayout(.standard)
         XCTAssertTrue(picks(c, "s", slot: 1), "back in the standard layout, through one that does not use it")

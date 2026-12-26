@@ -372,6 +372,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_punct_layout(handle, layout, &out), out)
     }
 
+    /// docs/spec/c-abi.md §4.2: switches the keyboard layout in place (0 standard, 1 Eten, 2 Double Pinyin, 3 Hanyu Pinyin). The composition is
+    /// dropped, so the shell commits it first; the settings, the models and what was learned stay. On any failure the layout is not known.
+    func setLayout(_ layout: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_layout(handle, layout, &out), out)
+    }
+
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit half-width punctuation mask (bits 0..26; 0 = all off, the core's default).
     /// Sent to every engine `Shell.build()` makes and on every change.
     func setHalfPunct(_ mask: UInt32) -> CoreResult {

@@ -4,7 +4,7 @@ import XCTest
 @testable import ShanjieSettingsKit
 
 /// ` 鍵 (docs/spec/keys-and-composition.md §4.1.5, docs/spec/macos-shell.md §9.3): the three choices, the preference and how it reads the older on/off one,
-/// a change with the leader or the symbol menu open, and a rebuilt engine. The leader's keys are the core's (core/tests/engine_key_habit.rs), the
+/// a change with the leader or the symbol menu open, a layout change and a rebuilt engine. The leader's keys are the core's (core/tests/engine_key_habit.rs), the
 /// symbol menu's shell behavior is in SymbolMenuShellTests.
 @MainActor
 final class BacktickKeyShellTests: XCTestCase {
@@ -42,7 +42,7 @@ final class BacktickKeyShellTests: XCTestCase {
         }
     }
 
-    func testEachChoiceTypesItsOwnAndSurvivesARebuild() {
+    func testEachChoiceTypesItsOwnAndSurvivesALayoutChangeAndARebuild() {
         let store = MemoryHalfPunctStore()
         let panel = FakePanel()
         let shell = makeShell(store, panel: panel)
@@ -50,14 +50,22 @@ final class BacktickKeyShellTests: XCTestCase {
         let c = Controller(shell)
         c.session.activate()
 
-        for rebuild in [false, true] {
+        for change in ["none", "layout", "rebuild"] {
             for k in [BacktickKey.leader, .symbols, .dot] {
                 model.setBacktickKey(k)
                 XCTAssertEqual(store.backtickKey, k.rawValue)
                 XCTAssertEqual(store.symbolMenu, k == .symbols, "for an earlier version")
-                if rebuild {
+                let before = shell.engine
+                switch change {
+                case "layout":
                     model.selectLayout(.eten)
                     model.selectLayout(.standard)
+                    XCTAssertTrue(shell.engine === before, "premise: a layout change keeps the engine")
+                case "rebuild":
+                    shell.setAcgPack(!shell.acgPackOn)
+                    XCTAssertTrue(shell.engine !== before, "premise: a change of packs makes a new engine")
+                default:
+                    break
                 }
                 XCTAssertTrue(c.press(backtick))
                 switch k {

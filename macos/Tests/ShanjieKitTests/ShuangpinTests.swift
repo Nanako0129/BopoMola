@@ -509,7 +509,7 @@ final class ShuangpinTests: XCTestCase {
         c.session.activate()
         XCTAssertEqual(shell.shuangpinScheme, .gb)
         XCTAssertEqual(typed(c, "nihc"), "你好", "a new engine got the stored scheme")
-        // A layout round trip rebuilds synchronously.
+        // A layout round trip switches the engine in place.
         c.session.perform(.layout(.standard))
         c.session.perform(.layout(.flypy))
         XCTAssertEqual(typed(c, "nihc"), "你好")

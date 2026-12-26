@@ -580,7 +580,7 @@ final class LearningTests: XCTestCase {
         let dir = TestLearning.directory()
         let c = Controller(makeShell(learning: dir))
         c.session.activate()
-        c.session.selectLayout(.eten)    // a rebuilt engine starts with learning off
+        c.session.selectLayout(.eten)    // learning goes on after a layout change
         c.client.before = "他們"         // a single character learns only after two Han characters (docs/spec/learning.md §5.3)
         c.type("ne3 ")                   // ㄋㄧˇ on ETen, then the candidates
         let second = try XCTUnwrap(c.panel.items.dropFirst().first)

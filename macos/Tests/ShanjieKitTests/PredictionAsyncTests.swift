@@ -353,7 +353,7 @@ final class PredictionAsyncTests: XCTestCase {
         balanced(r)
     }
 
-    /// SEC-F2, SEC-F3, SEC-F5: a rerank error flushes the held-back job; switching rerank off, Esc, a rebuilt engine and a session that is gone drop it unrun; a failed
+    /// SEC-F2, SEC-F3, SEC-F5: a rerank error flushes the held-back job; switching rerank off, Esc, a layout change and a session that is gone drop it unrun; a failed
     /// row take after a taken rerank job leaves every rerank job freed once; with the background mode off the model does not order the row and nothing is held back.
     func testDeferredPredJobLifecycleOnErrorToggleOrphanAndReset() {
         // (a) the rerank fails (code 4): the job goes to the runner all the same.
@@ -385,7 +385,7 @@ final class PredictionAsyncTests: XCTestCase {
         XCTAssertFalse(r.shell.hasDeferredPred)
         balanced(r)
 
-        // (d) a rebuilt engine drops it.
+        // (d) a layout change drops it.
         r = rerankRig()
         r.controller.type(NoChangeRow.standardKeys)
         r.controller.session.selectLayout(.eten)
