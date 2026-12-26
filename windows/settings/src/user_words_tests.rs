@@ -503,6 +503,16 @@ fn a_list_that_changed_is_read_again_and_the_removal_sent_once_more() {
     serve(&mut m, &mut f);
     assert_eq!(sent(&f), [(100, 1), (101, 0), (102, 0)]);
     assert!(m.message().is_none() && m.can_change() && f.words.is_empty());
+
+    // The last one was: the keyboard goes on all the same.
+    let mut f = Fake::new(&["一一", "二二", "三三", "四四"]);
+    let mut m = opened(&mut f);
+    remove(&mut m, "二二");
+    remove(&mut m, "三三");
+    f.words.remove(2);
+    f.version += 1;
+    serve(&mut m, &mut f);
+    assert!(f.has_only(&["一一", "四四"]) && m.take_focus() == Some(Focus::Row(row_of(&m, "四四"))));
 }
 
 #[test]

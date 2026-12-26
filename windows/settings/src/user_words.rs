@@ -340,6 +340,8 @@ pub(crate) struct Model {
     /// The window came to the front while something was out: the list may have changed after it was read.
     recheck: bool,
     focus: Option<Focus>,
+    /// Where the last removal was in the list.
+    was_at: usize,
 
     /// The job whose reply is awaited.
     out: Option<Out>,
@@ -371,6 +373,7 @@ impl Model {
             leaving: false,
             recheck: false,
             focus: None,
+            was_at: 0,
             out: None,
             last_number: 0,
             job: None,
@@ -751,10 +754,16 @@ impl Model {
             Some(_) => self.say(REMOVE_CHANGED),
             None => self.say(REMOVE_FAILED),
         }
+        self.was_at = still.unwrap_or(at);
         if self.queue.is_empty() && here {
-            let next = self.shown.iter().find(|i| still.map_or(**i >= at, |s| **i == s)).or(self.shown.last());
-            self.focus = Some(next.map_or(Focus::Search, |i| Focus::Row(self.rows[*i])));
+            self.hand_on();
         }
+    }
+
+    /// The last of `queue` is done: the keyboard goes to the row that is there now.
+    fn hand_on(&mut self) {
+        let next = self.shown.iter().find(|i| **i >= self.was_at).or(self.shown.last());
+        self.focus = Some(next.map_or(Focus::Search, |i| Focus::Row(self.rows[*i])));
     }
 
     fn place(&self, w: &Word) -> Option<usize> {
@@ -785,6 +794,9 @@ impl Model {
                 self.send_first(false);
                 if self.out.is_none() {
                     self.queue.pop_front(); // it is gone already
+                    if self.queue.is_empty() {
+                        self.hand_on();
+                    }
                 }
             }
         }

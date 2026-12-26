@@ -57,9 +57,11 @@ pub mod text {
     pub(super) const STILL_UNAVAILABLE: &str = "還是不能用。";
 }
 
-/// Keeps the words out of a core file (docs/spec/linux.md §10.1). Not `PR_SET_DUMPABLE`: the engines would no longer see that this program is not in a sandbox.
+/// Keeps the words out of a core file and away from a program that collects crashes (docs/spec/linux.md §10.1). One byte is too little for a file, and to
+/// the kernel it means that no collector is started; with 0 one still is. Not `PR_SET_DUMPABLE`: the engines would no longer see that this program is not
+/// in a sandbox.
 pub fn no_core_file() -> bool {
-    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let none = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
     // SAFETY: a valid rlimit.
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) == 0 }
 }
@@ -535,6 +537,8 @@ pub struct Model {
     left: Option<Exit>,
     /// After the removal of this word.
     focus: Option<(Word, Focus)>,
+    /// Where the last removal was in the list.
+    was_at: usize,
 }
 
 impl Model {
@@ -880,12 +884,17 @@ impl Model {
             Some(STALE) => self.fail(text::REMOVE_STALE),
             _ => self.fail(text::REMOVE_FAILED),
         }
+        self.was_at = still.unwrap_or(at);
         if self.removing.is_empty() && list {
-            let from = still.unwrap_or(at);
-            let next = self.places().find(|(i, _)| *i >= from).or_else(|| self.places().next_back());
-            self.focus = Some((w, next.map_or(Focus::Search, |(_, w)| Focus::Row(w.clone()))));
+            self.hand_on(w);
         }
         None
+    }
+
+    /// `of` was the last word to go: from its row the keyboard goes to the one that is there now.
+    fn hand_on(&mut self, of: Word) {
+        let next = self.places().find(|(i, _)| *i >= self.was_at).or_else(|| self.places().next_back());
+        self.focus = Some((of, next.map_or(Focus::Search, |(_, w)| Focus::Row(w.clone()))));
     }
 
     fn give_up(&mut self, words: impl IntoIterator<Item = Word>) {
@@ -906,10 +915,13 @@ impl Model {
                 break;
             }
             // Its place in the list as it is now, not as it was when it was pressed.
-            match self.place(w) {
-                Some(at) => return self.send_removal(at, false),
-                None => self.removing.pop_front(), // it is gone already
-            };
+            if let Some(at) = self.place(w) {
+                return self.send_removal(at, false);
+            }
+            // It is gone already.
+            if let (Some(w), true) = (self.removing.pop_front(), self.removing.is_empty()) {
+                self.hand_on(w);
+            }
         }
         let waiting = std::mem::take(&mut self.removing);
         self.give_up(waiting);
