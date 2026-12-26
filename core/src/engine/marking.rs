@@ -255,7 +255,7 @@ mod tests {
             "103dj/ ".chars().for_each(|c| drop(e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap()));
             let shift = |kind| Key { modifiers: MOD_SHIFT, ..Key::new(kind) };
             let was = e.key(shift(KeyKind::Home)).unwrap();
-            assert!(was.user_word_marking && was.preedit == "板空", "premise: {}", was.preedit);
+            assert!(was.user_word_marking && was.preedit == "板空", "premise: it is marked");
             let saved = |n: usize| format!("{}\n{}", crate::user_words::HEADER, "ㄅㄢˇ ㄎㄨㄥ\t版空\n".repeat(n));
             for n in 1..=times {
                 let (file, text) = (d.join(crate::user_store::FILE), saved(n));
@@ -264,8 +264,8 @@ mod tests {
             let o = e.key(Key::new(KeyKind::Enter)).unwrap();
             assert!(o.user_word_result == Some(if times == 1 { MarkedWord::Added } else { MarkedWord::Failed }) && o.preedit == "板空" && o.commit.is_empty());
             let file = std::fs::read_to_string(d.join(crate::user_store::FILE)).unwrap();
-            assert_eq!(file, if times == 1 { format!("{}ㄅㄢˇ ㄎㄨㄥ\t板空\n", saved(1)) } else { saved(2) });
-            assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "板空");
+            assert!(file == if times == 1 { format!("{}ㄅㄢˇ ㄎㄨㄥ\t板空\n", saved(1)) } else { saved(2) }, "the file, saved {times} times meanwhile");
+            assert!(e.key(Key::new(KeyKind::Enter)).unwrap().commit == "板空", "the text is sent as it was");
             drop(e);
             let _ = std::fs::remove_dir_all(&d);
         }
