@@ -469,7 +469,7 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
         ("a key", true, |me| engine::key_from_dll(engine::OwnerDll::CURRENT, me, kind(7), ClientPolicy::chat_desktop(), &[], NO_LEARNING, false).0),
         ("a symbol", true, |me| engine::insert_symbol_with_auth(me, &w("，"), NO_LEARNING)),
         ("the mode", true, |me| engine::set_ascii_with_auth(me, true, NO_LEARNING)),
-        ("the width", false, |me| engine::set_full_width(me, true)),
+        ("the width", false, |me| engine::set_full_width(me, true, false)),
         ("a page with no window open", false, |me| engine::page_with_auth(me, 1, NO_LEARNING)),
     ];
     for (what, written, ask) in asks {

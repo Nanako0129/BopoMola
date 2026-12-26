@@ -73,6 +73,7 @@ public final class SettingsHost {
             (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
             (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn),
             (.spacing, shell.spacingOn), (.candidateVertical, shell.candidateVertical), (.candidateForward, shell.candidateForward),
+            (.userWordMarking, shell.userWordMarkingOn),
         ]
         for (k, v) in bools { s.setBool(k, v) }
         s.browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
@@ -104,6 +105,7 @@ public final class SettingsHost {
         s.spaceBehaviorEnabled = shell.spaceBehaviorEnabled
         s.selectionKeys = shell.selectionKeys
         s.selectionKeysEnabled = shell.selectionKeysEnabled
+        s.userWordMarkingEnabled = shell.userWordMarkingEnabled
         s.glassTint = shell.glassTint
         s.profileMode = shell.profileMode
         s.appProfiles = shell.appProfiles.keys.sorted().map { AppProfileRow(bundle: $0, chat: shell.appProfiles[$0] == Shell.chat) }
@@ -261,6 +263,7 @@ public final class SettingsHost {
         case .spacing: shell.setSpacing(on)
         case .candidateVertical: shell.applyCandidateVertical(on)
         case .candidateForward: shell.applyCandidateForward(on)
+        case .userWordMarking: shell.applyUserWordMarking(on)
         }
     }
 

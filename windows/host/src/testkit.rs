@@ -160,6 +160,8 @@ pub struct Snap {
     pub english_run_utf16_len: u32,
     pub active_span_start: u32,
     pub active_span_len: u32,
+    pub marking: bool,
+    pub result: u8,
     pub candidates: Vec<Vec<u16>>,
 }
 
@@ -186,6 +188,8 @@ unsafe fn snap_of(o: *mut ShanjieOutput) -> Snap {
             english_run_utf16_len: r.english_run_utf16_len,
             active_span_start: r.active_span_utf16_start,
             active_span_len: r.active_span_utf16_len,
+            marking: r.user_word_marking != 0,
+            result: r.user_word_result.min(255) as u8,
             candidates,
         };
         core_ffi::shanjie_output_free(o);

@@ -103,6 +103,7 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings, shuangpin_custom: 
     o.kv_u8("shift_letter", s.shift_letter);
     o.kv_u8("space_behavior", s.space_behavior);
     o.kv_bool("shift_enter_commit_only", s.shift_enter_commit_only);
+    o.kv_u8("user_word_marking", s.user_word_marking);
     o.kv_bool("half_punct", s.half_punct);
     o.kv_u32("half_punct_mask", s.half_punct_mask);
     o.kv_u32("half_punct_default_mask", HALF_PUNCT_DEFAULT_MASK);
@@ -905,7 +906,7 @@ mod tests {
         VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_LOWER_FIRST, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME,
         VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_ACGMEME, VAL_PACK_ASTRO, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE,
         VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SELECTION_KEYS, VAL_SHIFT_ENTER_COMMIT_ONLY, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME, VAL_SIMPLIFIED_OUTPUT,
-        VAL_SPACE_BEHAVIOR, VAL_SYMBOL_MENU, VAL_TONE3_SANDHI, VAL_ASSET_MODE,
+        VAL_SPACE_BEHAVIOR, VAL_SYMBOL_MENU, VAL_TONE3_SANDHI, VAL_USER_WORD_MARKING, VAL_ASSET_MODE,
     };
 
     #[test]
@@ -939,7 +940,7 @@ mod tests {
         let running = vec!["notepad.exe".to_owned(), "wt.exe".to_owned()];
 
         let json = build_state_json(&s, None, &upd, host_cfg, false, Some("2026-10-22"), &models, &running, "alt_shift");
-        assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0,"shift_punct":0,"ctrl_punct_mode":0,"backtick_key":0,"shift_letter":0,"space_behavior":0,"shift_enter_commit_only":false"#));
+        assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0,"shift_punct":0,"ctrl_punct_mode":0,"backtick_key":0,"shift_letter":0,"space_behavior":0,"shift_enter_commit_only":false,"user_word_marking":0"#));
         assert!(json.contains(r#""half_punct_default_mask":6330879"#));
         assert!(json.contains(r#""app_profiles":[{"name":"code.exe","mode":1},{"name":"notepad.exe","mode":0}]"#));
         assert!(json.contains(r#""candidate_forward":false,"selection_keys":0,"prediction":true"#));
@@ -985,11 +986,12 @@ mod tests {
         s_fwd.shift_letter = 2;
         s_fwd.space_behavior = 1;
         s_fwd.shift_enter_commit_only = true;
+        s_fwd.user_word_marking = 2;
         s_fwd.candidate_forward = true;
         s_fwd.selection_keys = 1;
         s_fwd.candidate_size = 2;
         let json_fwd = build_state_json(&s_fwd, None, &upd, host_cfg, false, None, &models, &running, "none");
-        assert!(json_fwd.contains(r#""shift_punct":1,"ctrl_punct_mode":1,"backtick_key":3,"shift_letter":2,"space_behavior":1,"shift_enter_commit_only":true"#));
+        assert!(json_fwd.contains(r#""shift_punct":1,"ctrl_punct_mode":1,"backtick_key":3,"shift_letter":2,"space_behavior":1,"shift_enter_commit_only":true,"user_word_marking":2"#));
         assert!(json_fwd.contains(r#""candidate_forward":true,"selection_keys":1,"prediction":true"#));
         assert!(json_fwd.contains(r#""candidate_vertical":true,"candidate_size":2,"diag_log":true"#));
         assert!(json_fwd.contains(r#""shift_toggle":true,"shift_side":0"#));
@@ -1020,8 +1022,8 @@ mod tests {
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_48_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_48 = [
+    fn dword_allowlist_accepts_all_49_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_49 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
@@ -1070,12 +1072,13 @@ mod tests {
             VAL_DIAG_LOG,
             VAL_SHUANGPIN_SCHEME,
             VAL_ASSET_MODE,
+            VAL_USER_WORD_MARKING,
         ];
-        assert_eq!(all_48.len(), 48);
-        for key in all_48 {
+        assert_eq!(all_49.len(), 49);
+        for key in all_49 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
         }
-        for (key, max) in [(VAL_SHIFT_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2), (VAL_BACKTICK_KEY, 3), (VAL_SHIFT_LETTER, 2), (VAL_SELECTION_KEYS, 1)] {
+        for (key, max) in [(VAL_SHIFT_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2), (VAL_BACKTICK_KEY, 3), (VAL_SHIFT_LETTER, 2), (VAL_SELECTION_KEYS, 1), (VAL_USER_WORD_MARKING, 2)] {
             for v in 0..=max {
                 assert_eq!(helpers::validate_settings_dword(key, v), Some(v), "{key}");
             }

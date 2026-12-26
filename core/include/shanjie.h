@@ -148,7 +148,16 @@ typedef struct {
   uint32_t active_span_utf16_start; // UTF-16 offset in preedit of the active word/span (docs/spec/windows-tip.md §3.10, §4.4); 0 when preedit is empty. Appended last.
   uint32_t active_span_utf16_len;   // UTF-16 length of the active word/span in preedit; 0 when preedit is empty. Appended last.
   uint32_t candidate_keys;          // labels of the numbered cells (docs/spec/keys-and-composition.md §4.1.6): 0 the digits 1-9, also when no cell is numbered; 1 a s d f g h j k l. Appended last.
+  uint32_t user_word_marking;       // 1 while a part of the composition is marked (docs/spec/keys-and-composition.md §4.1.7); active_span_utf16_* is that part then, and no window is open. Appended last.
+  uint32_t user_word_result;        // SHANJIE_WORD_*: what Enter did with the marked word, in the output of that key alone; 0 in every other. Appended last.
 } ShanjieOutput;
+#define SHANJIE_WORD_ADDED 1u       // it is in the list now; the composition stays, as with every result
+#define SHANJIE_WORD_ALREADY 2u     // it was in the list before
+#define SHANJIE_WORD_INVALID 3u     // not 2 to 8 Han characters
+#define SHANJIE_WORD_NOT_HERE 4u    // learning is off, or was off for a part of this composition
+#define SHANJIE_WORD_FAILED 5u      // the file could not be written
+#define SHANJIE_WORD_FULL 6u        // the list is full
+#define SHANJIE_WORD_UNAVAILABLE 7u // the file cannot be used now, or shanjie_engine_user_words_open was not called
 typedef struct ShanjieEngine ShanjieEngine;
 
 int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Shuangpin (Double Pinyin, default Microsoft Double Pinyin), 3 Pinyin (toneless continuous Hanyu Pinyin)
@@ -290,6 +299,15 @@ int32_t shanjie_engine_set_shift_letter(ShanjieEngine *engine, uint32_t mode, Sh
 //   while the list is shown. The shell labels the cells by the output's candidate_keys, never by the setting. The snapshot equals the output
 //   before the call apart from handled 1, commit "" and candidate_keys. Survives reset; call it after every engine creation.
 int32_t shanjie_engine_set_selection_keys(ShanjieEngine *engine, uint32_t keys, ShanjieOutput **out); // 0 digits, 1 also asdfghjkl; returns a snapshot
+// marking (docs/spec/keys-and-composition.md §4.1.7): set_user_word_marking 0 or 1 (2 otherwise, state unchanged), default 0, like
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 on the Zhuyin layouts
+//   (Standard / ETen) SHIFT with LEFT, RIGHT, HOME and END marks from where the cursor was to where it goes; the output has user_word_marking 1.
+//   Then ENTER (SHIFT or not) adds the marked word to the user's words and commits nothing: the output has user_word_result. ESC takes the mark away,
+//   BACKSPACE and DELETE delete what is marked, and any other key that is not passed on takes the mark away first. While user_word_marking is 1 the shell
+//   sends ENTER without waiting for a rerank job. The key says nothing about being held down: after an output with a user_word_result the shell
+//   must swallow the repeats of that ENTER until it is released, or they commit. The call itself takes a mark away. Shuangpin and Pinyin
+//   ignore it. Survives reset; call it after every engine creation.
+int32_t shanjie_engine_set_user_word_marking(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // symbol-menu (docs/spec/keys-and-composition.md §4.1.2): set_symbol_menu 0 or 1 (2 otherwise, state unchanged), like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. When never called,
 //   the default is `key_scheme == 2` (off on schemes 0 and 1, on on scheme 2). With 1 on Zhuyin layouts (Standard / ETen) outside

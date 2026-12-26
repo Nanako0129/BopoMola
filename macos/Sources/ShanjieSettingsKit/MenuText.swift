@@ -97,6 +97,7 @@ public enum MenuText {
     /// No app name in the title (docs/spec/macos-shell.md §5.3).
     public static let appChat = "這個 App 用聊天設定"
     public static let settings = "善解設定…"
+    public static let userWords = "自訂詞…"
     public static let clear = "清除選字記憶…"
     /// The flag is on the folder, and both files are in it.
     public static let excludeBackup = "不要備份選字記憶與自訂詞"
@@ -108,6 +109,10 @@ public enum MenuText {
 public enum UserWordsText {
     public static let title = "自訂詞"
     public static let manage = "管理…"
+    /// The toggle under it (docs/spec/keys-and-composition.md §4.1.7), what its ⓘ says, and what stands under it while it is greyed.
+    public static let marking = "圈選加詞"
+    public static let markingNote = "組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Return 加進自訂詞。適用標準與倚天排列。"
+    public static let markingGreyed = "雙拼與漢語拼音不使用此設定。"
     public static let loading = "讀取中…"
 
     // What stands beside the name.
@@ -121,7 +126,14 @@ public enum UserWordsText {
     public static let search = "搜尋詞或注音"
     public static func remove(_ word: String) -> String { "移除 \(word)" }
     public static let unfinished = "還沒移除完，請再按一次移除"
-    public static let none = "還沒有自訂詞。"
+    /// With how to add one after it.
+    public static func none(_ marking: UserWordsModel.Marking) -> String {
+        switch marking {
+        case .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。"
+        case .off: "還沒有自訂詞。要用圈選加入，請先打開「\(self.marking)」。"
+        case .notInThisLayout: "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"
+        }
+    }
     public static let empty = "清單是空的。"
     public static let noMatch = "找不到符合的詞。"
     public static let pinyinNote = "漢語拼音排列還不能使用自訂詞。"

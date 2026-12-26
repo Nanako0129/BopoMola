@@ -18,6 +18,7 @@ pub mod cjk_spacing;
 pub mod config;
 pub mod done;
 pub mod keys;
+pub mod marking;
 pub mod notready_buf;
 pub mod privacy;
 pub mod reload_plan;

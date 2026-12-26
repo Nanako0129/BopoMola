@@ -25,6 +25,11 @@ pub(crate) enum Fault {
 }
 use Fault::*;
 
+/// In place of the rows, with the settings nobody has touched.
+fn said(m: &Model) -> Option<&'static str> {
+    m.placeholder(Settings::default)
+}
+
 pub(crate) struct Fake {
     words: Vec<UserWord>,
     pub(crate) version: u64,
@@ -367,7 +372,7 @@ fn a_new_list_keeps_the_rows_of_its_words_and_the_search() {
     m.search(&utf16_of("ㄧ ㄒ"));
     assert_eq!(on_page(&m), ["一心"], "by the reading");
     m.search(&utf16_of("不在"));
-    assert_eq!((on_page(&m).len(), m.placeholder()), (0, Some(NO_MATCH)));
+    assert_eq!((on_page(&m).len(), said(&m)), (0, Some(NO_MATCH)));
 }
 
 /// Makes the steps of `edits` as the window does.
@@ -445,7 +450,11 @@ fn removals_are_sent_one_at_a_time_and_each_removes_its_word() {
     assert!(m.take_focus() == Some(Focus::Row(row_of(&m, "二二"))), "the one before, when there is none after");
     remove(&mut m, "二二");
     serve(&mut m, &mut f);
-    assert!(m.take_focus() == Some(Focus::Search) && m.placeholder() == Some("還沒有自訂詞。"));
+    assert!(m.take_focus() == Some(Focus::Search) && said(&m) == Some("還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"));
+    // It says how to add a word with the settings of the moment.
+    let with = |layout, user_word_marking| m.placeholder(|| Settings { layout, user_word_marking, ..Settings::default() });
+    assert_eq!(with(0, 2), Some("還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"));
+    assert_eq!(with(2, 1), Some("還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"));
 }
 
 #[test]
@@ -692,7 +701,7 @@ fn removals_given_up_without_a_list_are_told_when_it_is_back() {
             assert!(sent(&f).len() == 1 && f.has_only(left), "nothing is sent later");
             if back == 0 && m.view().unwrap().notices[0].button.is_some() {
                 m.press(Button::ListAgain);
-                assert!(m.placeholder() == Some(LOADING) && m.view().is_none());
+                assert!(said(&m) == Some(LOADING) && m.view().is_none());
             } else {
                 m.foreground();
             }
@@ -915,7 +924,7 @@ fn the_files_are_deleted_here_only_without_the_host() {
         f.offline.0 = ok;
         f.faults = [NotRunning].into();
         let mut m = opened(&mut f);
-        assert!(m.can_clear() && m.view().unwrap().notices[0].text == "請先切換到善解輸入法，再回到這裡。" && m.placeholder().is_none());
+        assert!(m.can_clear() && m.view().unwrap().notices[0].text == "請先切換到善解輸入法，再回到這裡。" && said(&m).is_none());
         f.faults = [first, second].into();
         m.clear();
         assert_eq!(m.confirm().unwrap().body(), "會刪除這個帳號的全部自訂詞，無法復原。選字記憶會留著。");
@@ -1066,7 +1075,7 @@ fn not_left_out_of_the_crash_reports_no_list_is_asked_for() {
     assert!(!m.has_list());
     serve(&mut m, &mut f);
     let v = m.view().unwrap();
-    assert!(v.notices.len() == 1 && v.notices[0].text.starts_with("Windows 無法把這個程式排除") && m.placeholder().is_none() && !m.has_list() && m.rows.is_empty());
+    assert!(v.notices.len() == 1 && v.notices[0].text.starts_with("Windows 無法把這個程式排除") && said(&m).is_none() && !m.has_list() && m.rows.is_empty());
     f.version += 1;
     m.foreground();
     serve(&mut m, &mut f);
@@ -1238,7 +1247,7 @@ fn a_page_that_was_left_takes_nothing_and_keeps_nothing() {
     let late = m.take_job().unwrap().run(&mut f);
     let empty = |m: &Model| {
         !m.is_open() && m.view().is_none() && m.rows.is_empty() && m.shown.is_empty() && m.search.is_empty() && matches!(m.page, Page::Loading) && m.confirm().is_none()
-            && m.message().is_none() && !m.has_list() && m.placeholder().is_none() && !m.can_change() && !m.can_clear() && m.job.is_none() && m.out.is_none() && !m.recheck
+            && m.message().is_none() && !m.has_list() && said(&m).is_none() && !m.can_change() && !m.can_clear() && m.job.is_none() && m.out.is_none() && !m.recheck
     };
     assert!(m.leave() && empty(&m));
     m.take(late);
@@ -1257,7 +1266,7 @@ fn a_page_that_was_left_takes_nothing_and_keeps_nothing() {
     assert!(m.seen == Some(Seen::Status(status_of(&f))) && m.view().is_none(), "the count is of the first level");
     // Open again: from the beginning.
     m.open();
-    assert!(m.placeholder() == Some(LOADING));
+    assert!(said(&m) == Some(LOADING));
     serve(&mut m, &mut f);
     assert!(on_page(&m) == ["一一", "二二"] && row_of(&m, "一一") != r && m.edits().len() == 2);
 }

@@ -38,11 +38,14 @@ public final class SettingsModel: ObservableObject {
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
-    /// One event from the input method. `hello`, `show` and `close` are the window's business (the program handles them);
-    /// the model keeps the values.
+    /// One event from the input method. `hello`, `show` and `close` are the window's business (the program handles them, and what
+    /// `showUserWords` does to the window); the model keeps the values.
     public func apply(_ e: SettingsEvent) {
         switch e {
-        case .snapshot(let s): if s != snapshot { snapshot = s }
+        case .snapshot(let s):
+            if s != snapshot { snapshot = s }
+            let marking: UserWordsModel.Marking = !userWordMarkingEnabled ? .notInThisLayout : userWordMarking ? .on : .off
+            if marking != userWords.marking { userWords.marking = marking }
         case .status(let s):
             hasStatus = true
             if s != status { status = s }
@@ -52,6 +55,9 @@ public final class SettingsModel: ObservableObject {
         case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
         case .userWordsDone(let id, let code): userWords.apply(id: id, code)
         case .show(let page): if let page { requestedPage = page }
+        case .showUserWords:
+            requestedPage = .memory
+            userWords.open()
         case .hello, .close: break
         }
     }
@@ -175,6 +181,9 @@ public final class SettingsModel: ObservableObject {
         }
     }
     public static let selectionKeysNote = "候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。雙拼與漢語拼音不使用此設定。"
+    /// 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7).
+    public var userWordMarking: Bool { snapshot.bool(.userWordMarking) }
+    public var userWordMarkingEnabled: Bool { snapshot.userWordMarkingEnabled }
     public var profileMode: ProfileMode { snapshot.profileMode }
     /// The 個別設定的 App list, ordered by bundle ID (names and icons are looked up by the window).
     public var appProfiles: [AppProfileRow] { snapshot.appProfiles }
@@ -289,6 +298,7 @@ public final class SettingsModel: ObservableObject {
     public func setCandidateVertical(_ on: Bool) { set(.bool(.candidateVertical, on)) }
     public func setCandidateForward(_ on: Bool) { set(.bool(.candidateForward, on)) }
     public func setSelectionKeys(_ k: SelectionKeys) { set(.selectionKeys(k)) }
+    public func setUserWordMarking(_ on: Bool) { set(.bool(.userWordMarking, on)) }
     public func setProfileMode(_ m: ProfileMode) { set(.profileMode(m)) }
     public func removeAppProfile(_ bundle: String) { backend.send(.removeAppProfile(bundle)) }
     /// The same confirmation window as the menu's (the input method shows it).

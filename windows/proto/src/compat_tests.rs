@@ -16,7 +16,7 @@ fn w(s: &str) -> Vec<u16> {
 //
 // `testdata/golden-v<PROTO>.txt` holds what the encoders of each released version wrote for the messages between the two marks below. `golden-v19.txt` is
 // from 295a0e43, before 1.3.2 was released; the encoders of 1.3.2 (168b645e) write the same. `golden-v20.txt` is from the commit that added
-// the messages about the words the user added, the last change to the bytes of PROTO 20 before its first release.
+// `Out.user_word_marking` and `Out.user_word_result`, the last change to the bytes of PROTO 20 before its first release.
 // To make one again: check the commit of its first line out in a worktree, paste the block between the marks into `mod tests` of
 // `windows/proto/src/lib.rs` without the lines marked for a later protocol (`//17`, `//18`, `//19`, `//20`), add
 //     #[test]
@@ -88,6 +88,8 @@ fn golden_out() -> Out {
         unfinished_span_utf16_start: 4,
         unfinished_span_utf16_len: 2,
         candidate_keys: 1, //20
+        user_word_marking: false, //20
+        user_word_result: 6, //20
         candidates: ["你", "尼泊爾", "妳"].iter().map(|c| c.encode_utf16().collect()).collect(),
     }
 }
@@ -95,6 +97,7 @@ fn golden_out() -> Out {
 #[rustfmt::skip]
 fn golden_server() -> Vec<ServerMsg> {
     let closed = Out { candidates: vec![], candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, ..golden_out() };
+    let closed = Out { user_word_marking: true, user_word_result: 0, ..closed }; //20
     let snapshot = Out { took_over: false, commit: vec![], ..closed.clone() };
     let row = Out { candidates: vec!["明天".encode_utf16().collect()], candidate_total: 1, candidate_vertical: 2, ..snapshot.clone() };
     vec![
@@ -327,6 +330,8 @@ macro_rules! read_as {
                     unfinished_span_utf16_start: o.unfinished_span_utf16_start,
                     unfinished_span_utf16_len: o.unfinished_span_utf16_len,
                     candidate_keys: 0,
+                    user_word_marking: false,
+                    user_word_result: 0,
                     candidates: o.candidates,
                 }
             }
@@ -393,7 +398,7 @@ fn seen_by(ver: WireVer, msg: &ServerMsg) -> ServerMsg {
         },
         _ => ClientConfig { shift_punct: 0, ctrl_punct_mode: 0, ..*c },
     };
-    let out = |o: &Out| Out { full_width: o.full_width && matches!(ver, WireVer::V18 | WireVer::V19), candidate_keys: 0, ..o.clone() };
+    let out = |o: &Out| Out { full_width: o.full_width && matches!(ver, WireVer::V18 | WireVer::V19), candidate_keys: 0, user_word_marking: false, user_word_result: 0, ..o.clone() };
     match msg {
         ServerMsg::Welcome { build_hash, config } => ServerMsg::Welcome { build_hash: *build_hash, config: cfg(config) },
         ServerMsg::Config(c) => ServerMsg::Config(cfg(c)),
@@ -526,6 +531,8 @@ impl Rng {
             unfinished_span_utf16_start,
             unfinished_span_utf16_len,
             candidate_keys: self.below(u64::from(settings::SELECTION_KEYS_MAX) + 1) as u8,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
             preedit,
         };
@@ -542,6 +549,11 @@ impl Rng {
             o.candidate_total = o.candidate_first + len + self.below(100) as u32;
             o.candidate_columns = [0, 3, 9][self.below(3) as usize];
         }
+        match self.below(4) {
+            0 => o.user_word_marking = o.candidate_selected < 0 && o.active_span_utf16_len > 0,
+            1 => o.user_word_result = self.below(u64::from(user_words::RESULT_MAX) + 1) as u8,
+            _ => {}
+        }
         o
     }
     fn server(&mut self) -> ServerMsg {
@@ -554,7 +566,7 @@ impl Rng {
                 let mut out = self.out();
                 if self.below(4) != 0 {
                     // What `snapshot_ok` asks for on top of `out_ok`.
-                    out = Out { ran: true, core_error: false, took_over: false, commit: vec![], candidate_columns: 0, ..out };
+                    out = Out { ran: true, core_error: false, took_over: false, commit: vec![], candidate_columns: 0, user_word_result: 0, ..out };
                     if out.candidate_selected >= 0 {
                         out.candidate_selected = 0;
                         out.candidate_first = 0;
@@ -586,7 +598,7 @@ fn the_released_decoders_accept_every_answer_that_is_sent() {
                     assert!(out_ok(o), "the generator makes valid answers");
                     (true, ver != WireVer::V19 && o.candidate_selected >= 0 && o.preedit.is_empty())
                 }
-                ServerMsg::Polled(Polled { what: PollResult::Snapshot { out, .. }, .. }) => (snapshot_ok(out), false),
+                ServerMsg::Polled(Polled { what: PollResult::Snapshot { out, .. }, .. }) => (snapshot_ok(&Out { user_word_result: 0, ..out.clone() }), false), // which no old version reads
                 _ => (true, false),
             };
             match to_wire(ver, i, &m) {
@@ -955,6 +967,8 @@ fn the_learning_switch_of_a_row_reaches_only_its_version() {
 
 #[test]
 fn todays_rules_are_no_wider_than_the_table_says() {
+    // A snapshot has no result, and the old versions know nothing of one.
+    let golden_out = || Out { user_word_result: 0, ..golden_out() };
     let base = Out { candidate_columns: 0, ..golden_out() };
     let cands = |n: usize| vec![w("候"); n];
     let row = |n: usize| Out { candidates: cands(n), candidate_selected: -1, candidate_first: 0, candidate_total: n as u32, candidate_vertical: 2, ..golden_out() };

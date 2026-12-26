@@ -114,6 +114,9 @@ const SHIFT_ENTER_COMMIT_ONLY_NOTE_DEFAULT: &str = "關閉時，確認組字後�
 /// Note for `ShiftEnterCommitOnly` on Hanyu Pinyin layout (macos/Sources/Shanjie/SettingsWindow.swift:488).
 const SHIFT_ENTER_COMMIT_ONLY_NOTE_PINYIN: &str = "關閉時，按下會保留組字。開啟後，會把已選字和還沒轉換的拼音字母輸入到 App。組字區空白時，按鍵照常交給 App。";
 
+/// Note for `UserWordMarking` (docs/spec/keys-and-composition.md §4.1.7; docs/spec/linux.md §10.2).
+const USER_WORD_MARKING_NOTE: &str = "組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Enter 加進自訂詞。適用標準與倚天排列。IBus 認不出 App，在密碼管理器裡也能加入。";
+
 fn shift_enter_commit_only_note(layout: u8) -> &'static str {
     if layout == 3 {
         SHIFT_ENTER_COMMIT_ONLY_NOTE_PINYIN
@@ -220,6 +223,14 @@ fn all_follow_writes(key_scheme: u8) -> Vec<(&'static str, u32)> {
     v.extend(Settings::ctrl_punct_writes(0));
     v.extend(Settings::backtick_writes(0, key_scheme));
     v
+}
+
+/// What a switch stores. `UserWordMarking` has a value of its own for off: 0 follows the key habit, on Windows.
+fn switch_value(name: &str, on: bool) -> u32 {
+    match on {
+        false if name == ws::VAL_USER_WORD_MARKING => 2,
+        _ => u32::from(on),
+    }
 }
 
 fn with_bit(mask: u32, bit: u32, on: bool) -> u32 {
@@ -367,6 +378,15 @@ fn apply_space_behavior_state(row: &adw::ComboRow, layout: u8) {
 fn selection_keys_state(layout: u8) -> (bool, Option<&'static str>) {
     if layout >= 2 {
         (false, Some(SELECTION_KEYS_DISABLED_LAYOUT))
+    } else {
+        (true, None)
+    }
+}
+
+/// The same for `UserWordMarking`: Double Pinyin and Hanyu Pinyin have no cursor in the composition.
+fn user_word_marking_state(layout: u8) -> (bool, Option<&'static str>) {
+    if layout >= 2 {
+        (false, Some(DETAIL_DISABLED_LAYOUT))
     } else {
         (true, None)
     }
@@ -631,7 +651,7 @@ impl Ctx {
         row.add_suffix(&sw);
         row.set_activatable_widget(Some(&sw));
         let me = self.clone();
-        sw.connect_active_notify(move |sw| me.save(name, u32::from(sw.is_active())));
+        sw.connect_active_notify(move |sw| me.save(name, switch_value(name, sw.is_active())));
         let sw_r = sw.clone();
         self.on_refresh(move |s| sw_r.set_active(get(s)));
         group.add(&row);
@@ -1091,6 +1111,13 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    let marking_row = cx.switch(&g, "圈選加詞", ws::VAL_USER_WORD_MARKING, |s| s.user_word_marking_on());
+    info(&marking_row, USER_WORD_MARKING_NOTE);
+    cx.on_refresh(move |s| {
+        let (sensitive, subtitle) = user_word_marking_state(s.layout);
+        marking_row.set_sensitive(sensitive);
+        marking_row.set_subtitle(&esc(subtitle.unwrap_or("")));
+    });
     let r = cx.switch(&g, "部分符號使用半形", ws::VAL_HALF_PUNCT, |s| s.half_punct);
     info(&r, "開啟後，下方勾選的符號鍵一律直接送出半形（中英混打關著也有效）；原本的全形仍可按 ↓ 選取。");
     let exp = adw::ExpanderRow::new();
@@ -1323,7 +1350,7 @@ fn build(app: &adw::Application) {
     }
     g.add(&r);
     // 自訂詞: how many there are, and the list behind the button (docs/spec/user-words.md §6).
-    g.add(&user_words::row(&win));
+    g.add(&user_words::row(&cx));
 
     // 診斷: toggle + modal diagnostic preview and `clear_gen`-verified clipboard copy (`SEC-02`, `SEC-03`).
     let p = page(&win, "診斷", "utilities-system-monitor-symbolic");
@@ -1565,6 +1592,7 @@ mod tests {
             (ws::VAL_SHIFT_LETTER, SHIFT_LETTER_LABELS.len() as u32),
             (ws::VAL_SPACE_BEHAVIOR, u32::from(ws::SPACE_BEHAVIOR_MAX) + 1),
             (sf::VAL_SHIFT_ENTER_COMMIT_ONLY, 2),
+            (ws::VAL_USER_WORD_MARKING, 3),
             (ws::VAL_PROFILE_MODE, 3),
             (ws::VAL_SHIFT_SIDE, 3),
             (ws::VAL_RERANK_LEVEL, 3),
@@ -1689,6 +1717,19 @@ mod tests {
             let expected = if ly >= 2 { (false, Some(SELECTION_KEYS_DISABLED_LAYOUT)) } else { (true, None) };
             assert_eq!(selection_keys_state(ly), expected, "ly={ly}");
         }
+    }
+
+    #[test]
+    fn marking_a_word_is_a_switch_that_never_stores_the_value_for_following() {
+        let read = |v: u32| sf::parse(&format!("KeyScheme=1\n{}={v}\n", ws::VAL_USER_WORD_MARKING)).user_word_marking_on();
+        assert!(read(switch_value(ws::VAL_USER_WORD_MARKING, true)) && !read(switch_value(ws::VAL_USER_WORD_MARKING, false)));
+        assert_eq!([false, true].map(|on| switch_value(ws::VAL_USER_WORD_MARKING, on)), [2, 1]);
+        assert_eq!([false, true].map(|on| switch_value(ws::VAL_HALF_PUNCT, on)), [0, 1]);
+        for layout in 0..=u8::MAX {
+            let want = if layout <= 1 { (true, None) } else { (false, Some("雙拼與漢語拼音不使用此設定")) };
+            assert_eq!(user_word_marking_state(layout), want, "layout {layout}");
+        }
+        assert!(USER_WORD_MARKING_NOTE.ends_with("IBus 認不出 App，在密碼管理器裡也能加入。"));
     }
 
     #[test]

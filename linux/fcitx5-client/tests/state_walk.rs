@@ -91,6 +91,8 @@ fn out(d: &Doc, commit: Vec<u16>, pending: bool) -> Out {
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
         candidate_keys: 0,
+        user_word_marking: false,
+        user_word_result: 0,
         candidates: vec![],
     }
 }

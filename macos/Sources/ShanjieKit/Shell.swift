@@ -63,6 +63,8 @@ public protocol ShiftHintPanel: AnyObject {
     /// Shows `text` above `lineRect` (screen coordinates), left edges aligned, for `SHIFT_HINT_SECONDS`, then fades it away.
     /// `level`: the window level to draw at (`PanelLevel.above(client:)`).
     func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int)
+    /// Takes it away at once, before its time.
+    func hide()
 }
 
 /// Where the 單按 Shift 切換中英 switch is kept (docs/spec/keys-and-composition.md §9.1): `nil` means never chosen, which is off
@@ -332,6 +334,7 @@ public final class MemoryFuzzyStore: FuzzyStore {
 /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): `ctrlPunct` `nil` means never chosen (off). And 空白鍵 (§4.1.4):
 /// `spaceBehavior` is a `SpaceBehavior` raw value, `nil` or unknown means the rules as they are. And the ` key (§4.1.5): `backtickKey` is a
 /// `BacktickKey` raw value; `nil` or unknown, `symbolMenu` decides, the on/off preference of earlier versions, which is still written for them.
+/// And 圈選加詞 (§4.1.7): `userWordMarking` `nil` means never chosen (off).
 @MainActor
 public protocol HalfPunctStore: AnyObject {
     var halfPunct: Bool? { get set }
@@ -340,6 +343,7 @@ public protocol HalfPunctStore: AnyObject {
     var symbolMenu: Bool? { get set }
     var backtickKey: String? { get set }
     var spaceBehavior: String? { get set }
+    var userWordMarking: Bool? { get set }
 }
 
 /// The in-memory HalfPunctStore.
@@ -351,14 +355,16 @@ public final class MemoryHalfPunctStore: HalfPunctStore {
     public var symbolMenu: Bool?
     public var backtickKey: String?
     public var spaceBehavior: String?
+    public var userWordMarking: Bool?
     public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil, ctrlPunct: Bool? = nil, symbolMenu: Bool? = nil, backtickKey: String? = nil,
-                spaceBehavior: String? = nil) {
+                spaceBehavior: String? = nil, userWordMarking: Bool? = nil) {
         self.halfPunct = halfPunct
         self.halfPunctMask = halfPunctMask
         self.ctrlPunct = ctrlPunct
         self.symbolMenu = symbolMenu
         self.backtickKey = backtickKey
         self.spaceBehavior = spaceBehavior
+        self.userWordMarking = userWordMarking
     }
 }
 
@@ -981,6 +987,8 @@ public final class Shell {
     public private(set) var halfPunctOn = false
     /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1, default off): sent to every engine `build()` makes and on every change.
     public private(set) var ctrlPunctOn = false
+    /// 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7, default off): sent to every engine `build()` makes and on every change.
+    public private(set) var userWordMarkingOn = false
     /// 按 ` 時 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5, default `·`): sent to every engine `build()` makes and on every change.
     public private(set) var backtickKey = BacktickKey.dot
     /// 空白鍵 (docs/spec/keys-and-composition.md §4.1.4, default the rules as they are): sent to every engine `build()` makes and on every change.
@@ -1010,6 +1018,12 @@ public final class Shell {
     /// (`CGEventSource.counterForEventType`, no permission needed), passed by the app. The default 0 never moves, so a shell built
     /// without it (every test but the `flags` ones) records no `flags` line.
     let flagsCounter: () -> UInt32
+    /// docs/spec/keys-and-composition.md §4.1.7: whether a part of the composition is marked, in the last snapshot applied.
+    var marking = false
+    /// The Return that was pressed on a marked word may still be down: its repeats would send the composition. Until any other key.
+    var returnTaken = false
+    /// Whether the hint above the cursor line is what came of that Return: it goes with the next key.
+    var wordHintShown = false
     /// How many `flagsChanged` events any session's `handle` was given, wrapping. Only ever compared with `flagsCounter` into the
     /// three values of a `flags` line; never logged, printed or exported.
     private(set) var flagsSeen: UInt32 = 0
@@ -1382,6 +1396,9 @@ public final class Shell {
     /// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6): Double Pinyin and Hanyu Pinyin show their row while the letters are still typed, so the
     /// core ignores the setting there and the picker is greyed (the value is kept).
     var selectionKeysEnabled: Bool { mode != .flypy && mode != .pinyin }
+    /// 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7): Double Pinyin and Hanyu Pinyin have no cursor in the composition, so the core ignores
+    /// the setting there and the toggle is greyed (the value is kept).
+    var userWordMarkingEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
     /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
@@ -1468,6 +1485,7 @@ public final class Shell {
     /// and arms the idle memory trim timer (`SEC-3B-08`).
     var composing = false {
         didSet {
+            if !composing { marking = false }
             if !composing && oldValue {
                 scheduleInstall()
                 armIdleTrim()
@@ -1610,6 +1628,7 @@ public final class Shell {
         self.halfPunctStore = halfPunctStore
         halfPunctOn = halfPunctStore.halfPunct ?? false
         ctrlPunctOn = halfPunctStore.ctrlPunct ?? false
+        userWordMarkingOn = halfPunctStore.userWordMarking ?? false
         backtickKey = BacktickKey(stored: halfPunctStore.backtickKey, symbolMenu: halfPunctStore.symbolMenu)
         spaceBehavior = SpaceBehavior(stored: halfPunctStore.spaceBehavior)
         halfPunctMask = (halfPunctStore.halfPunctMask ?? CoreEngine.halfPunctDefaultMask) & CoreEngine.halfPunctAllMask
@@ -1740,10 +1759,13 @@ public final class Shell {
 
     /// Set by the app to show the settings window; the menu's 善解設定… calls it.
     public var onOpenSettings: (() -> Void)?
+    /// The same with the list of the user's words open in it; the menu's 自訂詞… calls it.
+    public var onOpenUserWords: (() -> Void)?
     /// Set by the app (docs/spec/install-and-update.md): the update state the menu and the 關於 page read; `nil` in the tests
     /// that do not set it.
     public var updates: Updates?
     func openSettings() { onOpenSettings?() }
+    func openUserWords() { onOpenUserWords?() }
 
     /// docs/spec/english-mixed.md §10.3: any session's activation, or a keyDown that changes the owner with no activation (right
     /// after the process starts), arms the window while it is still owed. A Shift tap or menu item that changes the owner does not.
@@ -1824,6 +1846,10 @@ public final class Shell {
 
     func applyHalfPunctMask(_ mask: UInt32) {
         if let o = owner { o.applyHalfPunctMask(mask) } else { dropOnFailure(setHalfPunctMask(mask)) }
+    }
+
+    func applyUserWordMarking(_ on: Bool) {
+        if let o = owner { o.applyUserWordMarking(on) } else { dropOnFailure(setUserWordMarking(on)) }
     }
 
     func applyCtrlPunct(_ on: Bool) {
@@ -2112,7 +2138,7 @@ public final class Shell {
         return engine?.setCandidateVertical(on)
     }
 
-    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): nothing shown changes, an open window keeps its range.
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): an open window keeps its range (what is shown changes only with a mark, `Session.settle`).
     func setCandidateForward(_ on: Bool) -> CoreResult? {
         candidateForward = on
         candidateOrientationStore.candidateForward = on
@@ -2129,8 +2155,8 @@ public final class Shell {
         return engine?.setSelectionKeys(k)
     }
 
-    /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it. Nothing shown
-    /// changes, so the snapshot is not applied.
+    /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setPunctLayout(_ layout: PunctLayout) -> CoreResult? {
         punctLayout = layout
         layoutStore.punctLayout = layout.rawValue
@@ -2139,7 +2165,7 @@ public final class Shell {
     }
 
     /// The settings window's 部分符號使用半形 switch (docs/spec/keys-and-composition.md §8.1): stored (keeping `halfPunctMask` untouched),
-    /// and sent to the engine (`0` when off), whose next key reads it. Nothing shown changes, so the snapshot is not applied.
+    /// and sent to the engine (`0` when off), whose next key reads it. What is shown changes only with a mark (`Session.settle`).
     func setHalfPunct(_ on: Bool) -> CoreResult? {
         halfPunctOn = on
         halfPunctStore.halfPunct = on
@@ -2148,7 +2174,7 @@ public final class Shell {
     }
 
     /// The settings window's 自訂半形符號 mask (docs/spec/keys-and-composition.md §8.1): unknown bits stripped, stored, and sent to the engine
-    /// while `halfPunctOn` is true (`0` when off). Nothing shown changes, so the snapshot is not applied.
+    /// while `halfPunctOn` is true (`0` when off). What is shown changes only with a mark (`Session.settle`).
     func setHalfPunctMask(_ mask: UInt32) -> CoreResult? {
         let clean = mask & CoreEngine.halfPunctAllMask
         halfPunctMask = clean
@@ -2158,12 +2184,20 @@ public final class Shell {
     }
 
     /// The settings window's 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): stored, and sent to the engine, whose next key reads it.
-    /// Nothing shown changes, so the snapshot is not applied.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setCtrlPunct(_ on: Bool) -> CoreResult? {
         ctrlPunctOn = on
         halfPunctStore.ctrlPunct = on
         defer { changed() }
         return engine?.setCtrlPunct(on)
+    }
+
+    /// The settings window's 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7): stored, and sent to the engine, which takes a mark away.
+    func setUserWordMarking(_ on: Bool) -> CoreResult? {
+        userWordMarkingOn = on
+        halfPunctStore.userWordMarking = on
+        defer { changed() }
+        return engine?.setUserWordMarking(on)
     }
 
     /// The settings window's ` 鍵 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5): stored and sent to the engine; an open symbol menu
@@ -2183,7 +2217,7 @@ public final class Shell {
     }
 
     /// The settings window's 空白鍵 (docs/spec/keys-and-composition.md §4.1.4): stored, and sent to the engine, whose next Space reads it.
-    /// Nothing shown changes, so the snapshot is not applied.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setSpaceBehavior(_ b: SpaceBehavior) -> CoreResult? {
         spaceBehavior = b
         halfPunctStore.spaceBehavior = b.rawValue
@@ -2272,11 +2306,12 @@ public final class Shell {
     /// Enter's bounded wait (docs/spec/keys-and-composition.md §7.3): while a job of `session` for the current engine runs or waits, block
     /// the main thread on the runner until it is done and apply it (`rerankFinished`, the same path as the async completion), all
     /// within one deadline of `enterRerankWaitMS` taken now. No nested run loop and no unbounded wait: after the deadline the jobs
-    /// are left as they are and Enter commits what is shown. Not when the core would not apply (a selection is open).
+    /// are left as they are and Enter commits what is shown. Not when the core would not apply (a selection is open, or a part is
+    /// marked: §4.1.7, where Enter adds what is shown).
     func waitForRerank(session: Session) {
         func mine(_ s: Session?, _ e: CoreEngine?) -> Bool { s === session && e != nil && e === engine }
         func relevant() -> Bool {
-            rerankOn && composing && ((mode == .flypy || mode == .pinyin) ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
+            rerankOn && composing && !marking && ((mode == .flypy || mode == .pinyin) ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
                 && (rerankRunning.map { mine($0.session, $0.engine) } ?? false || rerankPending.map { mine($0.session, $0.engine) } ?? false)
         }
 #if SHANJIE_TIMING
@@ -2678,6 +2713,10 @@ public final class Shell {
         if case .failed(let c) = e.setCtrlPunct(ctrlPunctOn) {
             Log.shell.error("shanjie_engine_set_ctrl_punct failed, code \(c)")
         }
+        // And 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7), every time: the core's default is off.
+        if case .failed(let c) = e.setUserWordMarking(userWordMarkingOn) {
+            Log.shell.error("shanjie_engine_set_user_word_marking failed, code \(c)")
+        }
         // And the ` key (docs/spec/keys-and-composition.md §4.1.2, §4.1.5), every time: `·` by default on macOS.
         if case .failed(let c) = Self.send(backtickKey, to: e) {
             Log.shell.error("shanjie_engine_set_symbol_menu or set_backtick_key failed, code \(c)")
@@ -2986,10 +3025,13 @@ public final class Shell {
 
     /// The hint shown while an English run is open (docs/spec/english-mixed.md §4.6).
     static let englishRunHint = "空白：英文斷開"
+    /// The hint while a part of the composition is marked (docs/spec/keys-and-composition.md §4.1.7): nothing else tells that Return adds the word
+    /// then and does not send the text. Not the word itself (R2).
+    static let markingHint = "Return：加入自訂詞"
 
     /// The hint in the candidate window's place, in the prediction row's orientation. It is not a candidate list, so Page Up /
     /// Down see no vertical window (`verticalOpen` is false for the prediction row).
-    func showHint(lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
+    func showHint(_ text: String, lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
         shownVertical = candidateVertical ? VerticalLayout.predictions : 0
         shownKeys = 0
         candidateSelected = -1
@@ -2998,7 +3040,7 @@ public final class Shell {
         hintShown = true
         rowShown = false
         endPredWait()
-        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
+        panel.showHint(text, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
                         level: level)
     }
 
@@ -3081,6 +3123,15 @@ public final class Session {
         // docs/spec/english-mixed.md §10.3: the key is handled as usual first; the window (when armed) shows after it.
         defer { shell.showEnglishNoticeIfArmed(caret: currentLineRect()) }
         shell.shiftTap.keyDown(shiftHeld: event?.modifierFlags.contains(.shift) ?? false)  // docs/spec/keys-and-composition.md §9.1: a key between Shift's press and release spoils the tap
+        // docs/spec/keys-and-composition.md §4.1.7: the word was added and the composition is still there, so the repeats of that Return would send it.
+        if shell.returnTaken {
+            if let event, event.isARepeat, KeyMap.specials[event.keyCode] == KeyMap.enter { return true }
+            shell.returnTaken = false
+        }
+        if shell.wordHintShown {
+            shell.wordHintShown = false
+            shell.shiftHint?.hide()
+        }
         if claim() {
             let bundle = client.bundleIdentifier  // a synchronous IPC: read once for both
             shell.diag.record(.owner(bundle: DiagLog.clean(bundle)))
@@ -3274,6 +3325,7 @@ public final class Session {
         guard let rect = shell.owner === self ? currentLineRect() : client.caretRect() else { return false }
         panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint,
                    level: PanelLevel.above(client: client.windowLevel))
+        shell.wordHintShown = false  // the panel shows this one now
         return true
     }
 
@@ -3486,48 +3538,49 @@ public final class Session {
         }
     }
 
-    /// The orientation setting: the snapshot is shown, if this session owns the composition, but only when its `vertical` value
-    /// differs from what the panel shows, i.e. a prediction row that turns (docs/spec/macos-shell.md §8.6.4). An open
-    /// candidate window keeps its orientation and nothing is on screen otherwise, so those outputs are not applied again: a
-    /// horizontal composition sees no client or panel call at all. The row case is reachable only through the API and the
+    /// The answer to a setting for the keys to come. By itself it changes nothing on screen (or only what `changes` finds in the snapshot), and then the
+    /// client and the panel get no call. But the core takes a mark away with every such setting (docs/spec/keys-and-composition.md §4.1.7), and what
+    /// still looks marked would be sent by the next Return: with a mark on screen the snapshot is shown.
+    private func settle(_ r: CoreResult?, changes: (CoreOutput) -> Bool = { _ in false }) {
+        switch r {
+        case .ok(let o)? where shell.owner === self && (shell.marking || changes(o)): apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    /// The orientation setting: the snapshot is shown when its `vertical` value differs from what the panel shows, i.e. a prediction
+    /// row that turns (docs/spec/macos-shell.md §8.6.4). An open candidate window keeps its orientation and nothing is on screen
+    /// otherwise, so a horizontal composition with no mark sees no client or panel call at all. The row case is reachable only through the API and the
     /// tests: the setting is only in the settings window, where a click is inferred (not measured) to commit the composition
     /// and hide the panel first.
     func applyCandidateVertical(_ on: Bool) {
-        switch shell.setCandidateVertical(on) {
-        case .ok(let o)? where shell.owner === self && o.vertical != shell.shownVertical: apply(o)
-        case .failed(let c)?: _ = fail(c)
-        default: break
-        }
+        settle(shell.setCandidateVertical(on)) { $0.vertical != shell.shownVertical }
     }
 
-    /// 從游標右側選字: nothing shown changes (an open window keeps its range), so only a failure is handled.
-    func applyCandidateForward(_ on: Bool) {
-        if case .failed(let c)? = shell.setCandidateForward(on) { _ = fail(c) }
-    }
+    /// 從游標右側選字: an open window keeps its range.
+    func applyCandidateForward(_ on: Bool) { settle(shell.setCandidateForward(on)) }
 
     /// 選字鍵: the letters pick from the next key on, so an open window is drawn again when its labels changed.
     func applySelectionKeys(_ k: SelectionKeys) {
-        switch shell.setSelectionKeys(k) {
-        case .ok(let o)? where shell.owner === self && o.candidateKeys != shell.shownKeys: apply(o)
+        settle(shell.setSelectionKeys(k)) { $0.candidateKeys != shell.shownKeys }
+    }
+
+    /// 圈選加詞: a mark goes at once, and its underline and hint with it.
+    func applyUserWordMarking(_ on: Bool) {
+        switch shell.setUserWordMarking(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break
         }
     }
 
-    /// 標點排列: nothing shown changes, so only a failure is handled.
-    func applyPunctLayout(_ layout: PunctLayout) {
-        if case .failed(let c)? = shell.setPunctLayout(layout) { _ = fail(c) }
-    }
-
-    /// 部分符號使用半形: nothing shown changes, so only a failure is handled.
-    func applyHalfPunct(_ on: Bool) {
-        if case .failed(let c)? = shell.setHalfPunct(on) { _ = fail(c) }
-    }
-
-    /// 用 Ctrl 打全形標點: nothing shown changes, so only a failure is handled.
-    func applyCtrlPunct(_ on: Bool) {
-        if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
-    }
+    /// 標點排列, 部分符號使用半形, 自訂半形符號, 用 Ctrl 打全形標點, 空白鍵.
+    func applyPunctLayout(_ layout: PunctLayout) { settle(shell.setPunctLayout(layout)) }
+    func applyHalfPunct(_ on: Bool) { settle(shell.setHalfPunct(on)) }
+    func applyHalfPunctMask(_ mask: UInt32) { settle(shell.setHalfPunctMask(mask)) }
+    func applyCtrlPunct(_ on: Bool) { settle(shell.setCtrlPunct(on)) }
+    func applySpaceBehavior(_ b: SpaceBehavior) { settle(shell.setSpaceBehavior(b)) }
 
     /// ` 鍵: an open symbol menu or leader that the choice no longer has closes at once.
     func applyBacktickKey(_ k: BacktickKey) {
@@ -3536,15 +3589,6 @@ public final class Session {
         case .failed(let c)?: _ = fail(c)
         default: break
         }
-    }
-
-    /// 空白鍵: nothing shown changes, so only a failure is handled.
-    func applySpaceBehavior(_ b: SpaceBehavior) {
-        if case .failed(let c)? = shell.setSpaceBehavior(b) { _ = fail(c) }
-    }
-
-    func applyHalfPunctMask(_ mask: UInt32) {
-        if case .failed(let c)? = shell.setHalfPunctMask(mask) { _ = fail(c) }
     }
 
     /// The menu's 語意校正 switch: the snapshot is shown, if this session owns the composition.
@@ -3741,6 +3785,7 @@ public final class Session {
             // core's state is unchanged, so the client is not touched either. The app inserts or moves
             // the cursor by itself then, so p is unknown (docs/spec/english-mixed.md §9).
             if o.handled || !o.commit.isEmpty { apply(o, seq: predSeq, input: true) }
+            if let word = o.markedWord { tookReturn(word) }
             if shell.predLog.enabled, let n = engine.predCatchUps() { shell.predLog.catchUps(predSeq, n) }
             // Preserve candidate selection and suppress pass-through only when text was committed.
             let handled = o.handled || (commitOnly && !o.commit.isEmpty)
@@ -3749,6 +3794,13 @@ public final class Session {
         case .failed(let c):
             return fail(c)
         }
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.7: Return was pressed on a marked word. What came of it is said above the line, in a password field
+    /// not at all (docs/spec/privacy.md §5.1).
+    private func tookReturn(_ word: MarkedWord) {
+        shell.returnTaken = true
+        if !shell.isSecureInput(), showCaretHint(word.hint) { shell.wordHintShown = true }
     }
 
     /// reset mode 0 commits to this session's client, 1 discards, 2 commits without the unfinished syllable; either way the client's marked
@@ -3769,8 +3821,8 @@ public final class Session {
         client.insertText(output, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
-    /// docs/spec/macos-shell.md §4: commit first, then the preedit (single underline with a thick one over the open English run, caret at
-    /// cursor_utf16), then the candidates.
+    /// docs/spec/macos-shell.md §4: commit first, then the preedit (single underline with a thick one over the open English run or the marked
+    /// part, caret at cursor_utf16), then the candidates.
     private func apply(_ o: CoreOutput, seq: Int? = nil, input: Bool = false) {
 #if SHANJIE_TIMING
         Timing.applyHit(0)
@@ -3778,13 +3830,15 @@ public final class Session {
         let seq = seq ?? shell.predLog.seq
         shell.composingCursor = Int(o.cursorUTF16)
         shell.composingLength = o.preedit.utf16.count
+        shell.marking = o.markLength > 0
         if !o.commit.isEmpty {
             insertCommit(o.commit, addSpacing: shell.spacingOn)
         }
         if !o.preedit.isEmpty {
             // docs/spec/macos-shell.md §4: an unchanged composition (Tab into the prediction row) is not sent again. Chromium hands the key
             // to the page before the composition, so a page that moves focus on the key would get the text a second time.
-            let marked = Marked(text: o.preedit, cursor: o.cursorUTF16, runStart: o.englishRunStart, runLength: o.englishRunLength)
+            let marked = Marked(text: o.preedit, cursor: o.cursorUTF16, runStart: o.englishRunStart, runLength: o.englishRunLength,
+                                markStart: o.markStart, markLength: o.markLength)
             if marked != sentMarked || !o.commit.isEmpty {
                 client.setMarkedText(Self.marked(o), selectionRange: NSRange(location: o.cursorUTF16, length: 0))
 #if SHANJIE_TIMING
@@ -3814,11 +3868,14 @@ public final class Session {
         // Nothing owed any more (a clearing key, a window, a hint, a synchronous row): a held-back job is stale.
         if took == .none && shell.engine?.predPending() != true { shell.clearDeferredPred() }
         // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
-        let hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii
+        var hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii ? (text: Shell.englishRunHint, start: o.englishRunStart) : nil
+        // docs/spec/keys-and-composition.md §4.1.7: with a mark there is no run and no window, and its hint takes the place. In a password field
+        // there is none (docs/spec/privacy.md §5.1).
+        if shell.marking, !shell.isSecureInput() { hint = (Shell.markingHint, o.markStart) }
         // docs/spec/macos-shell.md §14.3: waiting for a row, an output without one leaves the previous row drawn (inert) when it took a new job, and when it took none
         // but the core still owes the row (a key it ate, a setting that changes the look): the job in hand applies later and draws the row. Anything else decides
         // the panel as ever (an output with a row, a window or a hint; nothing owed any more).
-        let rowless = o.candidates.isEmpty && !hint
+        let rowless = o.candidates.isEmpty && hint == nil
         let keeps = rowless && (took == .took ? shell.rowShown : shell.predWaiting && shell.engine?.predPending() == true)
         if keeps {
             // the row on screen stays
@@ -3831,9 +3888,8 @@ public final class Session {
             }
         } else {
             let cursor = Int(o.cursorUTF16)
-            if hint {
-                // Anchored at the run's start, asked once per run (the cursor moves a letter per key; the start does not).
-                let start = o.englishRunStart
+            if let (text, start) = hint {
+                // Anchored at the start of the run or of the marked part, asked once per start (the cursor moves a letter per key; the start does not).
                 let rect: NSRect?
                 if let a = shell.hintAnchor, a.start == start {
                     rect = a.rect
@@ -3841,7 +3897,7 @@ public final class Session {
                     rect = client.lineRect(cursor: start)
                     shell.hintAnchor = (start, rect)
                 }
-                shell.showHint(lineRect: rect, appearance: client.appearance, level: panelLevel())
+                shell.showHint(text, lineRect: rect, appearance: client.appearance, level: panelLevel())
             } else {
                 shell.hintAnchor = nil
                 let rect: NSRect?
@@ -3879,15 +3935,16 @@ public final class Session {
         return Shell.singleSyllable(o.preedit, unfinished: unfinished)
     }
 
-    /// docs/spec/macos-shell.md §4 and docs/spec/english-mixed.md §4.6: the preedit with a single underline, and a thick one over the open English run
-    /// (clamped to the text, so a wrong range from the core can never throw).
+    /// docs/spec/macos-shell.md §4, docs/spec/english-mixed.md §4.6 and docs/spec/keys-and-composition.md §4.1.7: the preedit with a single
+    /// underline, and a thick one over the open English run or the marked part (clamped to the text, so a wrong range from the core can never throw).
     static func marked(_ o: CoreOutput) -> NSAttributedString {
         let text = NSMutableAttributedString(
             string: o.preedit, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
-        let run = NSRange(location: o.englishRunStart, length: o.englishRunLength)
-        let range = NSIntersectionRange(run, NSRange(location: 0, length: text.length))
-        if range.length > 0 {
-            text.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: range)
+        for (start, length) in [(o.englishRunStart, o.englishRunLength), (o.markStart, o.markLength)] {
+            let range = NSIntersectionRange(NSRange(location: start, length: length), NSRange(location: 0, length: text.length))
+            if range.length > 0 {
+                text.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: range)
+            }
         }
         return text
     }
@@ -3919,7 +3976,7 @@ public final class Session {
     }
 
     /// docs/spec/macos-shell.md §4: the marked text this session last sent to its client (nil after clearing it).
-    private struct Marked: Equatable { let text: String; let cursor: Int; let runStart: Int; let runLength: Int }
+    private struct Marked: Equatable { let text: String; let cursor: Int; let runStart: Int; let runLength: Int; let markStart: Int; let markLength: Int }
     private var sentMarked: Marked?
 }
 

@@ -150,7 +150,7 @@ pub(crate) fn bump_conn_gen() -> u64 {
 /// vertical rows (`candidate_vertical = 1`, `candidate_columns = 0`), clamps
 /// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
 /// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
-/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`),
+/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`, `user_word_*`),
 /// while intentionally preserving `out.full_width` (`SEC-05`) and, with an open window, `candidate_keys`:
 /// the core has the user's `SelectionKeys` for this connection, so the labels must say which keys pick.
 pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
@@ -161,6 +161,8 @@ pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
     out.active_span_utf16_len = 0;
     out.unfinished_span_utf16_start = 0;
     out.unfinished_span_utf16_len = 0;
+    out.user_word_marking = false;
+    out.user_word_result = 0;
     if out.candidate_selected < 0 || out.candidates.is_empty() || out.preedit.is_empty() {
         out.candidates.clear();
         out.candidate_selected = -1;
@@ -290,6 +292,19 @@ impl Drop for PendingKeyMeta {
 
 const FLAG_COMPOSING_BEFORE: u8 = 1;
 const FLAG_SHIFT_SPACE: u8 = 2;
+const FLAG_BEGINS_MARK: u8 = 4;
+
+/// Whether the core can begin a mark on this key: Shift alone with the left and right arrows, Home and End (docs/spec/keys-and-composition.md §4.1.7).
+/// Asked of the key as it is sent, not of what is held down: under key scheme 1 Caps Lock is on without going along (`keys::route_caps`).
+pub(crate) fn begins_mark(k: Key) -> bool {
+    k.modifiers == 1 && matches!(k.kind, 7 /* LEFT */ | 8 /* RIGHT */ | 11 /* HOME */ | 12 /* END */)
+}
+
+/// Whether this key, pressed on a mark, adds the marked word: Enter, also with Shift. With Ctrl it is the app's, and the mark stays.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn adds_marked(k: Key) -> bool {
+    k.kind == 3 /* ENTER */ && k.modifiers & !1 == 0
+}
 
 /// One key that was sent and whose answer is still to come: its seq, its deadline and what applying the answer needs, in one place.
 #[repr(C)]
@@ -311,8 +326,10 @@ const _: () = assert!(std::mem::size_of::<InflightKey>() == 56);
 impl InflightKey {
     const EMPTY: Self = Self { seq: 0, deadline_ms: 0, started_us: 0, ctx: 0, t_start_us: 0, key_code: 0, mods: 0, flags: 0, _pad: [0; 7] };
 
-    pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, meta: &PendingKeyMeta) -> Self {
-        let flags = if meta.composing_before { FLAG_COMPOSING_BEFORE } else { 0 } | if meta.is_shift_space { FLAG_SHIFT_SPACE } else { 0 };
+    /// `k`: the key as it was sent; `meta` has the one that was pressed.
+    pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, k: Key, meta: &PendingKeyMeta) -> Self {
+        let flag = |on: bool, flag: u8| if on { flag } else { 0 };
+        let flags = flag(meta.composing_before, FLAG_COMPOSING_BEFORE) | flag(meta.is_shift_space, FLAG_SHIFT_SPACE) | flag(begins_mark(k), FLAG_BEGINS_MARK);
         Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
     }
 
@@ -470,6 +487,8 @@ pub(crate) struct PipeState {
     pub window: bool,
     /// The candidate window on the screen is open and names letters, not digits (`ConnState::letters_pick`).
     pub letters_pick: bool,
+    /// Part of the composition on the screen is marked (`ConnState::marked`).
+    pub marked: bool,
     /// A password field, or an app that is not learned from.
     pub private: bool,
 }
@@ -484,7 +503,9 @@ pub(crate) fn may_pipeline(k: PipeKey, s: PipeState) -> bool {
         PipeKey::Letter => true,
         // With Shift it is typed.
         PipeKey::PickLetter => s.shift || !s.letters_pick,
-        PipeKey::Symbol | PipeKey::Backspace => !s.window,
+        PipeKey::Symbol => !s.window,
+        // It deletes all that is marked, and a key in flight may have ended the mark.
+        PipeKey::Backspace => !s.window && !s.marked,
         // Shift+Space may switch the width.
         PipeKey::Space => !s.window && !s.shift,
         PipeKey::Other => false,
@@ -562,8 +583,35 @@ struct Me {
     allow_learning_process: bool,
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    static TEST_ME: Cell<Option<&'static Me>> = const { Cell::new(None) };
+}
+
+/// A test process is no DLL of an app: it has no `Me`, and `key` sends nothing from it, but answers `Reply::Pass`, on which the composition ends. After
+/// this, and until the value goes, the keys of this thread go out on the connection that `test_link_with_keys` made, from a program that is learned from;
+/// it makes no connection itself.
+#[cfg(all(windows, test))]
+pub(crate) fn test_send_keys() -> impl Drop {
+    struct Sends;
+    impl Drop for Sends {
+        fn drop(&mut self) {
+            TEST_ME.set(None);
+        }
+    }
+    let facts = token::process_facts().expect("the facts of the test process");
+    let nowhere = PathBuf::new();
+    let me = Me { facts, pipe: vec![0], dir: nowhere.clone(), host: nowhere, may_connect: false, may_launch: false, allows_left_context: false, allow_learning_process: true };
+    TEST_ME.set(Some(Box::leak(Box::new(me))));
+    Sends
+}
+
 #[cfg(windows)]
 fn me() -> Option<&'static Me> {
+    #[cfg(test)]
+    if let Some(me) = TEST_ME.get() {
+        return Some(me);
+    }
     static ME: OnceLock<Option<Me>> = OnceLock::new();
     ME.get_or_init(|| {
         let facts = token::process_facts()?;
@@ -709,6 +757,9 @@ pub(crate) struct ConnState {
     /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1). It says nothing about whether that window is still on
     /// the screen: a release closes it without an answer.
     pub(crate) letters_pick: bool,
+    /// The last answer had part of the composition marked (`Out.user_word_marking`); as `letters_pick`, it outlives a release, and the next connection
+    /// takes it over (`MARKED_BEFORE`).
+    pub(crate) marked: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
     pub(crate) config: ClientConfig,
     /// The polls, config refreshes, and focus-abandoned `PendingKey` answers of this connection whose answers are still to come; gone with the connection.
@@ -731,6 +782,7 @@ impl ConnState {
             unread: 0,
             composing: false,
             letters_pick: false,
+            marked: false,
             config: ClientConfig::default(),
             late: Late::default(),
             version_mismatch: false,
@@ -784,6 +836,14 @@ impl ConnState {
         (0..self.inflight.len).map(|i| self.inflight.keys[(self.inflight.head + i) % INFLIGHT_MAX].seq).collect()
     }
 
+    /// Whether part of the composition is marked, or may be once the keys in flight are answered. Then Esc is there to take the mark back, and must
+    /// not give up the text with it.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub(crate) fn may_be_marked(&self, composing: bool) -> bool {
+        let i = &self.inflight;
+        (composing && self.marked) || (0..i.len).any(|n| i.keys[(i.head + n) % INFLIGHT_MAX].flags & FLAG_BEGINS_MARK != 0)
+    }
+
     /// The context whose keys are in flight (the Linux client; the Windows text service keeps the context itself).
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn inflight_owner_ctx(&self) -> Option<u64> {
@@ -817,11 +877,21 @@ struct Link {
 }
 
 #[cfg(windows)]
+impl Link {
+    /// A new connection of this thread, with what is on the screen still that of the one before.
+    fn after_the_last(pipe: Pipe) -> Link {
+        let core = ConnState { marked: MARKED_BEFORE.try_with(Cell::get).unwrap_or(false), ..ConnState::new() };
+        Link { pipe, core, last: Instant::now(), timer: 0 }
+    }
+}
+
+#[cfg(windows)]
 impl Drop for Link {
     fn drop(&mut self) {
         // SEC-05: advance connection generation on every disconnect (including 60 s idle close)
         // so `tip.rs` immediately clears per-context full-width state without waiting for reconnect.
         bump_conn_gen();
+        let _ = MARKED_BEFORE.try_with(|m| m.set(self.core.marked));
         if self.timer != 0 {
             // SAFETY: a timer this thread set; failure is ignored.
             unsafe {
@@ -908,6 +978,9 @@ thread_local! {
     // Boxed: the DLL is loaded into every app, and what a `thread_local` holds is allocated for each of its threads.
     static LINK: RefCell<Option<Box<Link>>> = const { RefCell::new(None) };
     static LAST_CONFIG: RefCell<Option<ClientConfig>> = const { RefCell::new(None) };
+    /// `ConnState::marked` of the connection before. The composition and the mark on the screen stay when a dead connection is dropped or replaced other
+    /// than by a key (Ctrl+Alt+G, the menu of the taskbar), and an Enter on them is still not the app's.
+    static MARKED_BEFORE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(windows)]
@@ -1008,6 +1081,10 @@ impl ConnState {
         if update_composing {
             self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
             self.letters_pick = o.candidate_selected >= 0 && o.candidate_keys == 1;
+            // Nothing was done, and what is on the screen stays.
+            if !o.core_error {
+                self.marked = o.user_word_marking;
+            }
         }
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
@@ -1417,7 +1494,7 @@ pub(crate) fn key_pipeline_conn(
     let msg = ClientMsg::Key { ctx, key: k, allow_learning: allow_learning_process && allow_learning, left_context: Vec::new() };
     match core.send(port, &msg, now_ms.saturating_add(POLL_MS)) {
         Ok(seq) => {
-            core.inflight.push(InflightKey::new(seq, now_ms.saturating_add(REPLY_MS + PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
+            core.inflight.push(InflightKey::new(seq, now_ms.saturating_add(REPLY_MS + PENDING_KEY_TIMEOUT_MS), started_us, ctx, k, meta));
             port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::PIPELINED, core.inflight.len() as u64);
             (Pipelined::Queued, false)
         }
@@ -1456,7 +1533,7 @@ pub(crate) fn key_attempt_conn(
         Err(Step::Read { code, read, seq, started_us }) => {
             if code == ERR_TIMEOUT_CODE && read == 0 {
                 core.composing = composing;
-                core.inflight.push(InflightKey::new(seq, port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS), started_us, ctx, meta));
+                core.inflight.push(InflightKey::new(seq, port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS), started_us, ctx, k, meta));
                 port.diag_value(timing::EV_IO_FAILED, u64::from(ERR_TIMEOUT_CODE));
                 port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::ENTER, if composing { 0 } else { 1 });
                 (KeyAttempt::Done(Reply::Pending), false)
@@ -1752,6 +1829,19 @@ pub(crate) fn keys_in_flight() -> usize {
 #[cfg(windows)]
 pub(crate) fn letters_pick() -> bool {
     LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
+}
+
+/// `ConnState::marked` of this thread's connection, or of the last one when there is none now.
+#[cfg(windows)]
+pub(crate) fn marked() -> bool {
+    let before = || MARKED_BEFORE.try_with(Cell::get).unwrap_or(false);
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().map_or_else(before, |l| l.core.marked))).unwrap_or(false)
+}
+
+/// `ConnState::may_be_marked` of this thread's connection.
+#[cfg(windows)]
+pub(crate) fn may_be_marked(composing: bool) -> bool {
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing)))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -2157,9 +2247,18 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     link.core.seq = n;
     for seq in 1..=n {
         let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
-        assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, &meta)));
+        assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta)));
     }
     LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link)));
+    server
+}
+
+/// For the tests of the text service: a new connection of this thread, as `connect` makes it, to a host that knows nothing yet. Returns the host's end.
+#[cfg(all(windows, test))]
+pub(crate) fn test_new_host() -> Pipe {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let (server, client) = tests::pair(&format!("new{}", COUNT.fetch_add(1, Ordering::Relaxed)));
+    LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(Link::after_the_last(client))));
     server
 }
 
@@ -2338,7 +2437,7 @@ fn connect_inner(me: &Me, allow_launch: bool) -> Option<Box<Link>> {
         passed(pass::SERVER_CHECK);
         return None;
     }
-    let mut link = Box::new(Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0 });
+    let mut link = Box::new(Link::after_the_last(pipe));
     // SAFETY: plain queries.
     let (pid, tid) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
     if !handshake(&mut link, pid, tid) {
@@ -2671,6 +2770,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -3285,6 +3386,8 @@ mod guard_tests {
             unfinished_span_utf16_start: 1,
             unfinished_span_utf16_len: 1,
             candidate_keys: 1,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: (0..27).map(|i| vec![0x4E00 + i as u16]).collect(),
         }
     }
@@ -3298,6 +3401,7 @@ mod guard_tests {
                 out.candidate_vertical = vertical;
                 out.candidate_columns = columns;
                 out.candidate_selected = sel;
+                (out.user_word_marking, out.user_word_result) = (true, 1);
                 sanitize_mismatched_out(&mut out);
                 assert!(proto::out_ok(&out));
                 assert_eq!(out.candidate_vertical, 1);
@@ -3312,6 +3416,7 @@ mod guard_tests {
                 assert_eq!(out.active_span_utf16_len, 0);
                 assert_eq!(out.unfinished_span_utf16_start, 0);
                 assert_eq!(out.unfinished_span_utf16_len, 0);
+                assert_eq!((out.user_word_marking, out.user_word_result), (false, 0));
             }
         }
 
@@ -3560,6 +3665,8 @@ mod pending_key_tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -3950,6 +4057,19 @@ mod pending_key_tests {
         assert!(!slot.as_ref().unwrap().composing, "closing S0 symbol menu clears ConnState.composing");
         assert!(!slot.as_ref().unwrap().letters_pick, "no window, no letters");
         assert!(slot.as_ref().unwrap().may_idle_close());
+
+        for (seq, marked) in [(3, true), (4, false)] {
+            let o = Out { user_word_marking: marked, active_span_utf16_len: 1, ..out_pre("他", false) };
+            p.reads.push_back(MockRead::Frame(proto::encode_server(seq, &ServerMsg::Out(o)).unwrap()));
+            p.send_key(&mut slot, 7, Key { kind: 9, ch: 0, modifiers: 1 }, true);
+            assert_eq!(slot.as_ref().unwrap().marked, marked, "answer {seq}");
+        }
+        // The core refused to do what it was asked: the mark is still on the screen.
+        for (seq, o) in [(5, Out { user_word_marking: true, active_span_utf16_len: 1, ..out_pre("他", false) }), (6, Out { core_error: true, handled: false, ..out_pre("", false) })] {
+            p.reads.push_back(MockRead::Frame(proto::encode_server(seq, &ServerMsg::Out(o)).unwrap()));
+            p.send_key(&mut slot, 7, Key { kind: 9, ch: 0, modifiers: 1 }, true);
+            assert!(slot.as_ref().unwrap().marked, "answer {seq}");
+        }
     }
 
     #[test]
@@ -4471,7 +4591,7 @@ mod pending_key_tests {
     fn a_key_that_leaves_the_queue_is_zeroed_where_it_lay() {
         let entry = |i: u64| {
             let m = PendingKeyMeta { vk: 0x41, mods: 0x1F, composing_before: true, is_shift_space: true, t_start_us: u64::MAX };
-            InflightKey { _pad: [0xFF; 7], ..InflightKey::new(i, u64::MAX, u64::MAX, u64::MAX, &m) }
+            InflightKey { _pad: [0xFF; 7], ..InflightKey::new(i, u64::MAX, u64::MAX, u64::MAX, Key { kind: 7, ch: 0, modifiers: 1 }, &m) }
         };
         let mut q = Inflight::new();
         // Round the end of the ring twice.
@@ -4558,6 +4678,33 @@ mod pending_key_tests {
     }
 
     #[test]
+    fn text_may_be_marked_by_the_last_answer_or_by_a_key_in_flight() {
+        let mut core = ConnState::new();
+        assert!(!core.may_be_marked(true));
+        core.marked = true;
+        assert!(core.may_be_marked(true) && !core.may_be_marked(false), "a mark goes with its composition");
+        core.marked = false;
+        // Round the end of the queue too.
+        for start in 0..INFLIGHT_MAX {
+            for at in 0..3u64 {
+                core.inflight = Inflight::new();
+                core.inflight.head = start;
+                for i in 0..3 {
+                    // Pressed with Caps Lock on, which does not say what was sent.
+                    let meta = PendingKeyMeta { vk: 0x25, mods: 0x11, composing_before: true, is_shift_space: false, t_start_us: 0 };
+                    let sent = Key { kind: 7, ch: 0, modifiers: if i == at { 1 } else { 0x11 } };
+                    assert!(core.inflight.push(InflightKey::new(i + 1, 0, 0, 7, sent, &meta)));
+                }
+                assert!(core.may_be_marked(true) && core.may_be_marked(false));
+                for i in 0..3 {
+                    core.inflight.pop_front();
+                    assert_eq!(core.may_be_marked(true), i < at, "from {start}, key {at}, {i} answered");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn may_pipeline_only_what_does_not_hang_on_the_screen() {
         use PipeKey::*;
         let plain = PipeState::default();
@@ -4576,6 +4723,8 @@ mod pending_key_tests {
             let named = PipeState { window: true, letters_pick: true, ..plain };
             assert_eq!(may_pipeline(k, named), window_ok && k != PickLetter, "{k:?} with letters named");
             assert_eq!(may_pipeline(k, PipeState { shift: true, ..named }), may_pipeline(k, PipeState { shift: true, window: true, ..plain }), "{k:?} with letters named, and Shift");
+            // What is marked holds Backspace, and it only.
+            assert_eq!(may_pipeline(k, PipeState { marked: true, ..plain }), plain_ok && k != Backspace, "{k:?} with a mark");
             for never in [PipeState { chord: true, ..plain }, PipeState { ascii_mode: true, ..plain }, PipeState { private: true, ..plain }] {
                 assert!(!may_pipeline(k, never), "{k:?} {never:?}");
             }
@@ -4818,7 +4967,7 @@ mod pending_key_tests {
             let mut p = MockPipe::new(5_000);
             let mut core = ConnState::new();
             core.seq = 1;
-            core.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
+            core.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta(0)));
 
             // Background context teardown during active PendingKey(1) must NOT write to pipe.
             assert!(set_full_width_if_connected_conn(&mut core, &mut p, 77, false));
@@ -4849,7 +4998,7 @@ mod pending_key_tests {
         let mut p2 = MockPipe::new(5_000);
         let mut core2 = ConnState::new();
         core2.seq = 1;
-        core2.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, &meta(0)));
+        core2.inflight.push(InflightKey::new(1, 10_000, 5_000_000, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta(0)));
         assert!(set_full_width_if_connected_conn(&mut core2, &mut p2, 77, false));
         let close2 = transfer_pending_to_late_conn(&mut core2, &mut p2);
         assert!(!close2, "transfer_pending_to_late_conn must be 0-I/O and keep connection alive");
