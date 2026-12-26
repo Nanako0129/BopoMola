@@ -13575,7 +13575,7 @@ impl Engine {
     fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
-            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record });
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record, spared: Vec::new() });
         }
         self.learner.forget(reading, word);
         if std::mem::take(&mut self.forget_panic) {

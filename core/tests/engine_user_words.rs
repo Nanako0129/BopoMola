@@ -394,6 +394,52 @@ fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
     }
 }
 
+/// The learning file could not be written, and the list is cleared before it can: the clear forgets nothing, so a longer word that the removal was not
+/// to take along is still in both files after the write that makes up for it. So is one that came into the list only after the removal. (Where only the
+/// new file cannot be made, the older copy is deleted at once, and there is nothing to keep.)
+#[cfg(unix)]
+#[test]
+fn a_longer_word_is_kept_by_a_removal_that_is_written_after_a_clear() {
+    use std::os::unix::fs::PermissionsExt;
+    const LONG: &str = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
+    for later in ["cleared", "removed too", "added after it"] {
+        let d = dir();
+        fs::create_dir(&d).unwrap();
+        let row = |r: &str, w: &str| format!("我們\t{}\t{w}\t2\t{DAY}\n", r.replace(' ', "-"));
+        let rows = format!("{}\n{}{}{}", core::learn_store::HEADER, row(LONG, "鐘閱心"), row(R, W), row("ㄒㄧㄣ ㄩㄝˋ ㄒㄧㄣ", "心閱心"));
+        for f in [LEARNING, PREV] {
+            fs::write(d.join(f), &rows).unwrap();
+        }
+        let mut e = standard(&d);
+        e.user_word_add(R, W).unwrap();
+        if later != "added after it" {
+            e.user_word_add(LONG, "鐘閱心").unwrap();
+        }
+        let mode = |m: u32| fs::set_permissions(&d, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+        if later == "removed too" {
+            assert_eq!(e.user_word_remove(LONG, "鐘閱心"), Err(Refused::Failed));
+        }
+        mode(0o700);
+        assert!([LEARNING, PREV].iter().all(|f| fs::read_to_string(d.join(f)).unwrap() == rows), "premise: nothing was written");
+        match later {
+            "cleared" => e.user_words_clear().unwrap(),
+            "added after it" => assert_eq!(e.user_word_add(LONG, "鐘閱心"), Ok(Added::New)),
+            _ => {}
+        }
+        e.set_left_context("今天");
+        type_syls(&mut e, "ㄒㄧㄣ");
+        pick(&mut e, 1, 1, "新");
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert_eq!(e.learning_status(), 0, "{later}: written");
+        let words = |f: &str| -> Vec<String> { fs::read_to_string(d.join(f)).unwrap_or_default().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).filter(|w: &String| w != "新").collect() };
+        // The one that was not in the list at the removal was forgotten in memory right then; the copy is looked at when it is written.
+        assert_eq!(words(LEARNING), if later == "cleared" { vec!["鐘閱心"] } else { vec![] }, "{later}");
+        assert_eq!(words(PREV), if later == "removed too" { vec![] } else { vec!["鐘閱心"] }, "{later}");
+    }
+}
+
 /// The list stores an ordinary character for the one that looks the same; what was learned from the screen can have the other.
 #[test]
 fn removing_forgets_the_word_in_its_other_spelling() {
