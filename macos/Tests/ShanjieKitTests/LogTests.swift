@@ -166,7 +166,12 @@ final class LogTests: XCTestCase {
                   punctuationTable: broken.appendingPathComponent("punct.plist"), spacingStore: MemorySpacingStore())
         // docs/spec/macos-shell.md §13.4: the diagnostic log with a marked bundle ID: activate, a Shift tap, a copy through a fake
         // pasteboard (never the real one).
-        let diagShell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(),
+        // The words the user added, for the settings window's commands below (docs/spec/user-words.md §5).
+        let userWord = "驫鱻靐龘", userReading = "ㄅㄧㄠ ㄒㄧㄢ ㄅㄧㄥˋ ㄉㄚˊ"
+        let wordsDir = learning.appendingPathComponent("words", isDirectory: true)
+        try? FileManager.default.createDirectory(at: wordsDir, withIntermediateDirectories: true)
+        try? Data("#shanjie-userwords v1\n\(userReading)\t\(userWord)\n".utf8).write(to: wordsDir.appendingPathComponent("userwords.tsv"))
+        let diagShell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: wordsDir, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(),
                               shiftToggleStore: MemoryShiftToggleStore(true))
         diagShell.mouseAgo = { 1000 }
         var diagUptime: TimeInterval = 0
@@ -217,8 +222,8 @@ final class LogTests: XCTestCase {
         schemeModel.resetShuangpinScheme()
         XCTAssertFalse(FileManager.default.fileExists(atPath: schemeDir.appendingPathComponent(DiskShuangpinFileStore.fileName).path))
         // SETTINGS-PROC-1 §1.2, docs/spec/macos-shell.md §9.4: the pipe to the settings program, with marked lines both ways: a
-        // command naming the marked app, a diagnostics preview carrying the marked bundle out, then a malformed line carrying a
-        // marker, which closes the connection. Nothing of it is logged.
+        // command naming the marked app, a diagnostics preview carrying the marked bundle out, the user's words listed, removed and cleared,
+        // then a malformed line carrying a marker, which closes the connection. Nothing of it is logged.
         let pipeMarker = "pipemarker\(nonce)"
         var toChild: [Int32] = [-1, -1], fromChild: [Int32] = [-1, -1]
         XCTAssertEqual(Darwin.pipe(&toChild), 0)
@@ -228,7 +233,12 @@ final class LogTests: XCTestCase {
         pipeEnd.reaped = true  // getpid() is never signalled
         pipeEnd.onHello = { v, b in v == SettingsWire.protocolVersion && b == "dev" }
         pipeEnd.onCommands = { $0.forEach(host.apply) }
-        host.onEvent = { pipeEnd.send($0) }
+        var wordsOut: [UserWordsPage] = []
+        host.onEvent = {
+            if case .userWords(_, _, let page) = $0 { wordsOut.append(page) }
+            pipeEnd.send($0)
+        }
+        let wordsVersion = diagShell.userWordsInfo.version
         var pipeClosed = false
         pipeEnd.onClosed = { pipeClosed = true }
         let childIn = toChild[0]
@@ -247,6 +257,9 @@ final class LogTests: XCTestCase {
         }
         for line in [SettingsCommand.hello(protocolVersion: SettingsWire.protocolVersion, build: "dev").encoded(),
                      SettingsCommand.removeAppProfile(bundleMarker).encoded(), SettingsCommand.diagPreview.encoded(),
+                     SettingsCommand.listUserWords(id: 1, offset: 0).encoded(), SettingsCommand.removeUserWord(id: 2, version: wordsVersion, index: 0).encoded(),
+                     SettingsCommand.listUserWords(id: 3, offset: 0).encoded(), SettingsCommand.discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines).encoded(),
+                     SettingsCommand.clearUserWords(id: 5).encoded(),
                      Data("{\"t\":\"\(pipeMarker)\"}".utf8)] {
             var l = line
             l.append(0x0A)
@@ -254,6 +267,7 @@ final class LogTests: XCTestCase {
             _ = spin(timeout: 0.2)
         }
         XCTAssertTrue(spin(timeout: 5) { pipeClosed }, "the malformed line did not close the pipe")
+        XCTAssertEqual(wordsOut.map { $0.words.map(\.word) }, [[userWord], []], "the user's word did not go out, or was not removed")
         Darwin.close(fromChild[1])
         XCTAssertEqual(drained.wait(timeout: .now() + 5), .success, "the input method's end was not closed")
         Darwin.close(childIn)
@@ -270,7 +284,7 @@ final class LogTests: XCTestCase {
             recurAscii, Self.pairMarker, recurLeft,
             RerankRow.ngram, RerankRow.reranked, RerankRow.zhuyin, RerankRow.standardKeys, "回復你", "回覆你",
             schemeMarker, goodScheme, badScheme, missingScheme, "Xiaohe Double Pinyin", "小鹤双拼", DiskShuangpinFileStore.fileName,
-            pipeMarker,
+            pipeMarker, userWord, "驫鱻", userReading, "ㄒㄧㄢ ㄅㄧㄥˋ",
         ]
         for marker in negatives {
             XCTAssertFalse(stdText.contains(marker), "a negative marker reached stdout or stderr")

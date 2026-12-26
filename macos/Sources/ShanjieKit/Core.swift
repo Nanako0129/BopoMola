@@ -352,6 +352,35 @@ final class CoreEngine {
     /// The words the user added (docs/spec/user-words.md), in a file of their own in the learning directory.
     func userWordsOpen(dir: String) -> Int32 { shanjie_engine_user_words_open(handle, dir) }
 
+    /// The words from `offset` on, at most `limit` (1 to 256), the one added last first; past the end none, and still what holds for the
+    /// whole list. Copied and freed at once, like `CoreOutput`, and as little for a log (R2). `nil` on a non-zero code.
+    func userWords(offset: UInt32, limit: UInt32) -> UserWordsPage? {
+        var out: UnsafeMutablePointer<ShanjieUserWords>?
+        guard shanjie_engine_user_words_list(handle, offset, limit, &out) == 0, let out else { return nil }
+        defer { shanjie_user_words_free(out) }
+        let o = out.pointee
+        guard let state = UserWordsState(rawValue: Int(o.state)), let reason = UserWordsReason(rawValue: Int(o.reason)) else { return nil }
+        var page = UserWordsPage()
+        page.info.version = UserWordsVersion(o.version)
+        page.info.state = state
+        page.info.reason = reason
+        page.info.total = o.total
+        page.info.unreadable = o.unreadable
+        page.info.hasCorrupt = o.has_corrupt != 0
+        page.words = UnsafeBufferPointer(start: o.items, count: Int(o.count)).map {
+            UserWord(reading: String(cString: $0.reading), word: String(cString: $0.word), unfinished: $0.flags & 1 != 0)
+        }
+        return page
+    }
+
+    /// The word is out of the list, and what was learned about it is forgotten.
+    func userWordRemove(reading: String, word: String) -> Int32 { shanjie_engine_user_word_remove(handle, reading, word) }
+
+    /// `what`: bit0 the lines that are not used, bit1 the broken file that was set aside.
+    func userWordsDiscard(version: UInt64, what: UInt32) -> Int32 { shanjie_engine_user_words_discard(handle, version, what) }
+
+    func userWordsClear() -> Int32 { shanjie_engine_user_words_clear(handle) }
+
     /// bit0: a full rewrite of the learning file failed and no full rewrite or clear has succeeded
     /// since (docs/spec/learning.md §10; a failed append that falls back to a successful rewrite does not set it).
     /// `nil` on a non-zero code.

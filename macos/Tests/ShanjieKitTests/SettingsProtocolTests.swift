@@ -12,6 +12,10 @@ final class SettingsProtocolTests: XCTestCase {
             .setDiagLog(true), .diagPreview, .copyDiag(id: 7), .closeDiagPreview, .checkNow, .setAutoCheck(false), .setNotify(true),
             .install, .openNotificationSettings, .importShuangpin, .cancelShuangpinImport, .resetShuangpinScheme, .resetHalfPunctMask,
             .refreshExternal,
+            .listUserWords(id: 1, offset: 0), .listUserWords(id: 1 << 53, offset: .max),
+            .removeUserWord(id: 2, version: UserWordsVersion(.max), index: 0), .removeUserWord(id: 3, version: UserWordsVersion(0xAB), index: .max),
+            .discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines), .discardUnreadable(id: 5, version: UserWordsVersion(1 << 63), what: .oldFile),
+            .clearUserWords(id: 6),
         ]
         for k in BoolSetting.allCases { c += [.set(.bool(k, true)), .set(.bool(k, false))] }
         c += InputMode.allCases.map { .set(.layout($0)) }
@@ -51,6 +55,7 @@ final class SettingsProtocolTests: XCTestCase {
         s.selectionKeysEnabled = false
         var st = SettingsStatus()
         st.pausedSecure = true
+        st.userWords = Self.fullPage.info
         var u = UpdatesState()
         u.lastCheck = Date(timeIntervalSince1970: 1_797_000_000)
         u.result = .available
@@ -58,12 +63,121 @@ final class SettingsProtocolTests: XCTestCase {
         let events: [SettingsEvent] = [
             .hello(protocolVersion: 1, build: "x"), .snapshot(s), .status(st), .updates(u), .updates(nil),
             .show(.candidates), .show(nil), .close, .diagPreview(id: 3, text: "一行\n兩行"),
-        ] + SettingsPage.allCases.map { .show($0) }
+            .userWords(id: 1, offset: 0, page: UserWordsPage()), .userWords(id: 1 << 53, offset: .max, page: Self.fullPage),
+        ] + UserWordsCode.allCases.map { .userWordsDone(id: 7, code: $0) } + SettingsPage.allCases.map { .show($0) }
         for e in events {
             let line = try XCTUnwrap(e.encoded())
             XCTAssertFalse(line.contains(0x0A), "a newline inside \(e)")
             XCTAssertEqual(try SettingsEvent.decode(line), e)
         }
+    }
+
+    /// The most one event of the user's words can hold: 256 words of eight characters outside the BMP, with the longest readings.
+    static var fullPage: UserWordsPage {
+        var p = UserWordsPage()
+        p.info.version = UserWordsVersion(0x0123_4567_89AB_CDEF)
+        p.info.state = .unavailable
+        p.info.reason = .brokeInUse
+        p.info.total = 5_000
+        p.info.unreadable = .max
+        p.info.hasCorrupt = true
+        let word = String(repeating: "\u{20BB7}", count: 8), reading = Array(repeating: "ㄓㄨㄤˋ", count: 8).joined(separator: " ")
+        p.words = Array(repeating: UserWord(reading: reading, word: word, unfinished: true), count: SettingsWire.userWordsPage)
+        return p
+    }
+
+    func testAFullPageOfWordsFitsTheLine() throws {
+        let line = try XCTUnwrap(SettingsEvent.userWords(id: 1 << 53, offset: .max, page: Self.fullPage).encoded())
+        XCTAssertGreaterThan(line.count, 256 * (8 * 4 + 8 * 12 + 7), "premise: the text of the words is all there")
+        XCTAssertLessThan(line.count, 45_000)
+        XCTAssertLessThan(line.count, SettingsWire.maxLineToSettings)
+    }
+
+    /// Two spellings of one character are equal as strings and are not the same word.
+    func testWordsAreComparedByBytes() throws {
+        let plain = UserWord(reading: "ㄕㄣˊ ㄇㄧㄥˊ", word: "\u{795E}明"), other = UserWord(reading: "ㄕㄣˊ ㄇㄧㄥˊ", word: "\u{FA19}明")
+        XCTAssertEqual(plain.word, other.word, "premise")
+        XCTAssertFalse(plain.isSame(as: other))
+        XCTAssertNotEqual(plain, other)
+        XCTAssertTrue(plain.isSame(as: UserWord(reading: plain.reading, word: plain.word, unfinished: true)))
+        var p = UserWordsPage()
+        p.words = [plain, other]
+        let line = try XCTUnwrap(SettingsEvent.userWords(id: 1, offset: 0, page: p).encoded())
+        guard case .userWords(_, _, let back) = try SettingsEvent.decode(line) else { return XCTFail() }
+        XCTAssertEqual(back.words.map { Array($0.word.unicodeScalars) }, p.words.map { Array($0.word.unicodeScalars) })
+    }
+
+    /// docs/spec/macos-shell.md §9.4: 16 lower-case hexadecimal digits, as a string.
+    func testTheVersionOfAListHasOneSpelling() {
+        XCTAssertEqual(UserWordsVersion(0).text, "0000000000000000")
+        XCTAssertEqual(UserWordsVersion(.max).text, "ffffffffffffffff")
+        XCTAssertEqual(UserWordsVersion(text: "8000000000000001"), UserWordsVersion(1 << 63 | 1))
+        for bad in ["", "0", "000000000000000", "00000000000000000", "000000000000000A", "+000000000000001", "-000000000000001", "0x00000000000001",
+                    "000000000000000g", " 000000000000001", "０００００００００００００００１"] {
+            XCTAssertNil(UserWordsVersion(text: bad), bad)
+        }
+    }
+
+    func testTheDecoderRefusesOtherCommandsAboutTheWords() {
+        let good = [
+            #"{"t":"listUserWords","id":1,"offset":0}"#, #"{"t":"removeUserWord","id":1,"version":"00000000000000ab","index":0}"#,
+            #"{"t":"discardUnreadable","id":1,"version":"0000000000000000","what":1}"#, #"{"t":"clearUserWords","id":1}"#,
+        ]
+        for g in good { XCTAssertNoThrow(try SettingsCommand.decode(Data(g.utf8)), g) }
+        func refuse(_ json: String, line: UInt = #line) { XCTAssertThrowsError(try SettingsCommand.decode(Data(json.utf8)), json, line: line) }
+        for g in good {
+            refuse(g.replacingOccurrences(of: #""id":1"#, with: #""id":1,"x":1"#))
+            for id in ["0", "-1", "1.5", "true", "\"1\"", "null", "9007199254740993", "18446744073709551617"] {
+                refuse(g.replacingOccurrences(of: #""id":1"#, with: "\"id\":\(id)"))
+            }
+            // Each key left out, but the kind.
+            let o = try! JSONSerialization.jsonObject(with: Data(g.utf8)) as! [String: Any]
+            for k in o.keys where k != "t" {
+                refuse(String(decoding: try! JSONSerialization.data(withJSONObject: o.filter { $0.key != k }), as: UTF8.self))
+            }
+        }
+        for bad in ["-1", "4294967296", "18446744073709551616", "0.5", "false", "\"0\""] {
+            refuse(good[0].replacingOccurrences(of: #""offset":0"#, with: "\"offset\":\(bad)"))
+            refuse(good[1].replacingOccurrences(of: #""index":0"#, with: "\"index\":\(bad)"))
+        }
+        for bad in ["\"ab\"", "\"00000000000000AB\"", "\"00000000000000abc\"", "171", "null"] {
+            refuse(good[1].replacingOccurrences(of: #""00000000000000ab""#, with: bad))
+            refuse(good[2].replacingOccurrences(of: #""0000000000000000""#, with: bad))
+        }
+        for bad in ["0", "3", "255", "-1", "true", "\"1\""] { refuse(good[2].replacingOccurrences(of: #""what":1"#, with: "\"what\":\(bad)")) }
+    }
+
+    /// The settings program ends on these.
+    func testTheEventsAboutTheWordsAreTakenOnlyAsThisBuildWritesThem() throws {
+        var p = UserWordsPage()
+        p.info.state = .usable
+        p.info.total = 1
+        p.words = [UserWord(reading: "ㄩㄝˋ ㄒㄧㄣ", word: "閱心")]
+        let page = String(decoding: try XCTUnwrap(SettingsEvent.userWords(id: 1, offset: 0, page: p).encoded()), as: UTF8.self)
+        let done = String(decoding: try XCTUnwrap(SettingsEvent.userWordsDone(id: 1, code: .done).encoded()), as: UTF8.self)
+        func refuse(_ json: String, _ a: String, _ b: String, line: UInt = #line) {
+            let changed = json.replacingOccurrences(of: a, with: b)
+            XCTAssertNotEqual(changed, json, "premise: \(a)", line: line)
+            XCTAssertThrowsError(try SettingsEvent.decode(Data(changed.utf8)), changed, line: line)
+        }
+        XCTAssertNoThrow(try SettingsEvent.decode(Data(page.utf8)))
+        XCTAssertNoThrow(try SettingsEvent.decode(Data(done.utf8)))
+        refuse(page, #""offset":0,"#, "")
+        refuse(page, #""offset":0"#, #""offset":-1"#)
+        refuse(page, #""state":1"#, #""state":3"#)
+        refuse(page, #""reason":0"#, #""reason":7"#)
+        refuse(page, #""total":1"#, #""total":4294967296"#)
+        refuse(page, #""hasCorrupt":false,"#, "")
+        refuse(page, #""version":"0000000000000000""#, #""version":0"#)
+        refuse(page, #""unfinished":false"#, #""unfinished":false,"x":1"#)
+        refuse(page, #""unfinished":false,"#, "")
+        refuse(page, #""t":"#, #""a":1,"t":"#)
+        refuse(done, #""code":0"#, #""code":5"#)
+        refuse(done, #","id":1"#, "")
+        refuse(done, #""id":1"#, #""id":1,"offset":0"#)
+        var many = Self.fullPage
+        many.words.append(many.words[0])
+        XCTAssertThrowsError(try SettingsEvent.decode(XCTUnwrap(SettingsEvent.userWords(id: 1, offset: 0, page: many).encoded())), "257 words")
     }
 
     /// §1.2 P1-3: per key, out of range, wrong type, NaN, huge, unknown value; overlong line, not JSON, unknown key, unknown kind.
@@ -134,6 +248,15 @@ final class SettingsProtocolTests: XCTestCase {
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
         m.apply(.diagPreview(id: 9, text: "x")); m.copyDiagPreview(); m.openDiagPreview(); m.apply(.diagPreview(id: 10, text: "y"))
         m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()
+        var page = UserWordsPage()
+        page.info.state = .unavailable
+        m.userWords.open(); m.apply(.userWords(id: 1, offset: 0, page: page)); m.userWords.press(.retry)
+        page.info.state = .usable
+        page.info.total = 1
+        page.words = [UserWord(reading: "ㄩㄝˋ ㄒㄧㄣ", word: "閱心")]
+        m.apply(.userWordsDone(id: 2, code: .changed)); m.apply(.userWords(id: 3, offset: 0, page: page)); m.userWords.remove(m.userWords.rows[0])
+        m.apply(.userWordsDone(id: 4, code: .done)); m.apply(.userWords(id: 5, offset: 0, page: page)); m.userWords.clear()
+        m.userWords.accept(m.userWords.confirmation!)
 
         func kind(_ c: SettingsCommand) -> String {
             if case .set(let s) = c {

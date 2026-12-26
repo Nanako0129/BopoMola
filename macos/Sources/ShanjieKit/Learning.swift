@@ -148,8 +148,8 @@ public protocol LearningDialogs: AnyObject {
 /// Fixed strings of those windows (R2: no app name, path or count).
 public enum DialogText {
     public static let clearTitle = "要清除選字記憶嗎？"
-    /// Names the new words too (new-word B, docs/spec/learning.md §11.2).
-    public static let clearMessage = "會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。"
+    /// Names the new words too (new-word B, docs/spec/learning.md §11.2), and says that the words the user added stay.
+    public static let clearMessage = "會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。自訂詞會留著。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。"
     public static let clearButton = "清除"
     public static let cancel = "取消"
     public static let failedTitle = "清除選字記憶失敗"
@@ -208,6 +208,33 @@ extension Shell {
         guard code != 0 else { return }
         Log.shell.error("shanjie_engine_learning_clear failed, code \(code)")
         dialogs.clearFailed()
+    }
+
+    // MARK: the words the user added, for the settings window (docs/spec/macos-shell.md §9.3). Without an engine the list is not open.
+
+    /// The words from `offset` on, at most `SettingsWire.userWordsPage`.
+    func userWords(from offset: UInt32) -> UserWordsPage {
+        engine?.userWords(offset: offset, limit: UInt32(SettingsWire.userWordsPage)) ?? UserWordsPage()
+    }
+
+    /// What holds for the whole list. The core gives no page of no words, so this asks for one past the end.
+    var userWordsInfo: UserWordsInfo { engine?.userWords(offset: .max, limit: 1)?.info ?? UserWordsInfo() }
+
+    /// Removes the word at `index` of the list of `version`: the one the user was shown, or none.
+    func removeUserWord(_ version: UserWordsVersion, at index: UInt32) -> UserWordsCode {
+        guard let engine, let page = engine.userWords(offset: index, limit: 1), page.info.state != .closed else { return .unavailable }
+        guard page.info.version == version, let w = page.words.first else { return .changed }
+        return UserWordsCode(core: engine.userWordRemove(reading: w.reading, word: w.word))
+    }
+
+    func discardUnreadable(_ version: UserWordsVersion, _ what: UserWordsUnreadable) -> UserWordsCode {
+        guard let engine else { return .unavailable }
+        return UserWordsCode(core: engine.userWordsDiscard(version: version.value, what: UInt32(what.rawValue)))
+    }
+
+    func clearUserWords() -> UserWordsCode {
+        guard let engine else { return .unavailable }
+        return UserWordsCode(core: engine.userWordsClear())
     }
 }
 

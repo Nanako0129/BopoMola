@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import ShanjieSettingsKit
 import SwiftUI
@@ -186,6 +187,26 @@ private struct NotedToggle: View {
     }
 }
 
+/// An ⓘ that says more in a popover.
+private struct InfoButton: View {
+    /// About 24 CJK characters of body text a line; not measured against any reference.
+    private static let width: CGFloat = 300
+    let text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown = true } label: { Image(systemName: "info.circle") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("說明")
+            .popover(isPresented: $shown, arrowEdge: .trailing) {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: Self.width, alignment: .leading)
+                    .padding()
+            }
+    }
+}
+
 /// One page's controls, system controls only; each control writes through `SettingsModel`. The sections are the single
 /// form's (docs/spec/macos-shell.md §9.3), grouped by page.
 struct SettingsPageForm: View {
@@ -199,8 +220,6 @@ struct SettingsPageForm: View {
     /// added to the popover per machine once measured; until then it says what the switch does, not that it is faster or smaller.
     static let speedFirstTitle = "速度優先"
     static let speedFirstInfo = "開啟後，詞庫與模型檔在輸入法執行期間留在記憶體裡；關閉時用到才讀取。切換後輸入法會重新載入。"
-    /// The ⓘ popover's text width: about 24 CJK characters of body text a line; not measured against any reference.
-    private static let infoPopoverWidth: CGFloat = 300
     /// The four pair checkboxes, in the order of the bits of `shanjie_engine_set_fuzzy` (docs/spec/decoder.md §6.2).
     private static let fuzzyPairs = ["ㄣ／ㄥ", "ㄓ／ㄗ", "ㄔ／ㄘ", "ㄕ／ㄙ"]
     /// Chosen by eye to arrange the 27 symbol checkboxes in two columns inside `formWidth`; not measured against any reference.
@@ -219,8 +238,6 @@ struct SettingsPageForm: View {
     /// Opens the 匯入自訂方案… sheet (`SettingsWindowController.importShuangpin`).
     /// The 可省略韻母 try field's text; not saved.
     @State private var tryText = ""
-    /// Whether the 速度優先 row's ⓘ popover is open.
-    @State private var assetModeInfo = false
 
     var body: some View {
         Form {
@@ -366,15 +383,7 @@ struct SettingsPageForm: View {
                 Section {
                     HStack {
                         Toggle(Self.speedFirstTitle, isOn: Binding(get: { model.speedFirst }, set: { model.setSpeedFirst($0) }))
-                        Button { assetModeInfo = true } label: { Image(systemName: "info.circle") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("說明")
-                            .popover(isPresented: $assetModeInfo, arrowEdge: .trailing) {
-                                Text(Self.speedFirstInfo)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(width: Self.infoPopoverWidth, alignment: .leading)
-                                    .padding()
-                            }
+                        InfoButton(text: Self.speedFirstInfo)
                     }
                 }
             case .candidates:
@@ -515,6 +524,7 @@ struct SettingsPageForm: View {
                     Toggle(MenuText.excludeBackup, isOn: Binding(get: { model.backupExcluded }, set: { model.setBackupExcluded($0) }))
                     Button(MenuText.clear) { model.clear() }
                 }
+                Section { UserWordsRow(model: model, words: model.userWords) }
             case .diagnostics:
                 Section("診斷") {
                     NotedToggle("記錄偶發問題的診斷資料", note: "只存在這台 Mac 的記憶體裡，不會自動送出。會記下放開 Shift 時算不算單按（按著 Shift 打字時不記）、切換中英、換 App 的時間與 App 的識別碼（例如 com.apple.TextEdit），以及每段期間 Shift 等修飾鍵是否都送到了輸入法（和系統的總次數比對，只記全部、部分或沒有，不記次數與哪個鍵），不記你打的字。紀錄留到輸入法結束，可能涵蓋好幾天；安全輸入時不記 Shift；輸入法察覺到安全輸入的那一段，這一項也不記；切換中英照記。",
@@ -556,6 +566,100 @@ struct SettingsPageForm: View {
     }
     /// The preview's text area: wide enough for a line of the log in the caption monospaced font; not measured against a reference.
     private static let diagPreviewSize = CGSize(width: 460, height: 320)
+}
+
+/// 自訂詞 on the 選字記憶 page (docs/spec/macos-shell.md §9.3): how many there are; the list is behind the button.
+private struct UserWordsRow: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var words: UserWordsModel
+
+    var body: some View {
+        LabeledContent(UserWordsText.title) {
+            HStack {
+                Text(verbatim: model.userWordsSummary)
+                Button(UserWordsText.manage) { words.open() }
+            }
+        }
+        .sheet(isPresented: Binding(get: { words.isOpen }, set: { if !$0 { words.close() } })) { UserWordsSheet(words: words) }
+    }
+}
+
+/// The list of the user's words. What each part shows, when a button works and what it does is `UserWordsModel`'s.
+private struct UserWordsSheet: View {
+    /// The list's area, that of the diagnostics preview; not measured against a reference.
+    private static let listSize = CGSize(width: 460, height: 320)
+    @ObservedObject var words: UserWordsModel
+    @FocusState private var keyboard: UserWordsModel.Focus?
+    @AccessibilityFocusState private var voiceOver: UserWordsModel.Focus?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(UserWordsText.title).font(.headline)
+            ForEach(Array((words.display?.notices ?? []).enumerated()), id: \.offset) { _, notice in
+                HStack {
+                    Text(verbatim: notice.text).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if let button = notice.button {
+                        Button(button.title) { words.press(button) }.disabled(!words.canChange)
+                    }
+                }
+            }
+            TextField(UserWordsText.search, text: $words.search)
+                .textFieldStyle(.roundedBorder)
+                .focused($keyboard, equals: .search)
+                .accessibilityFocused($voiceOver, equals: .search)
+            List(words.rows) { row in
+                HStack {
+                    Text(verbatim: row.word.word)
+                    Text(verbatim: row.word.reading).foregroundStyle(.secondary)
+                    if row.word.unfinished { Text(UserWordsText.unfinished).font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button { if !isRepeatedPress(NSApp.currentEvent) { words.remove(row) } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(verbatim: UserWordsText.remove(row.word.word)))
+                        .focused($keyboard, equals: .row(row.id))
+                        .accessibilityFocused($voiceOver, equals: .row(row.id))
+                        .disabled(!words.canRemove(row))
+                }
+            }
+            .overlay { if let text = words.placeholder { Text(text).foregroundStyle(.secondary) } }
+            .frame(height: Self.listSize.height)
+            HStack {
+                Text(UserWordsText.pinyinNote).font(.caption).foregroundStyle(.secondary)
+                InfoButton(text: UserWordsText.removeInfo)
+            }
+            if let message = words.message { Text(message).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button(UserWordsText.clear) { words.clear() }.disabled(!words.canClear)
+                Spacer()
+                Button(UserWordsText.close) { words.done() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .frame(width: Self.listSize.width)
+        .padding()
+        .alert(words.confirmation?.title ?? "", isPresented: Binding(get: { words.confirmation != nil }, set: { if !$0 { words.cancelConfirmation() } }),
+               presenting: words.confirmation) { asked in
+            Button(asked.button, role: .destructive) { words.accept(asked) }
+            // The default button, as in the confirmation of 清除選字記憶…: Return must not delete.
+            Button(UserWordsText.cancel, role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { asked in
+            Text(asked.message)
+        }
+        // After the rows are redrawn: the button the focus goes to may be new, or disabled until then.
+        .onReceive(words.focus) { target in
+            DispatchQueue.main.async {
+                keyboard = target
+                voiceOver = target
+            }
+        }
+        .onAppear { announce(words.placeholder) }
+        .onChange(of: words.placeholder) { _, text in announce(text) }
+        .onChange(of: words.message) { _, text in announce(text) }
+    }
+
+    private func announce(_ text: String?) {
+        if let text { AccessibilityNotification.Announcement(text).post() }
+    }
 }
 
 /// The 關於 page (docs/spec/install-and-update.md §3.4–§3.6): version, the update controls, the site and the licence line. The
