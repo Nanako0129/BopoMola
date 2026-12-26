@@ -822,8 +822,7 @@ impl Model {
         let list = matches!(page, Page::List(_));
         let old = self.page.replace(page);
         if let (Some(Page::List(old)), Some(new)) = (old, self.list()) {
-            let next = || old.words.iter().skip(self.last_at).find_map(|w| new.place(w));
-            self.last_at = self.removing.back().and_then(|w| new.place(w)).or_else(next).unwrap_or(new.words.len());
+            self.last_at = old.words.iter().skip(self.last_at).find_map(|w| new.place(w)).unwrap_or(new.words.len());
         }
         if list {
             let given_up = std::mem::take(&mut self.given_up);

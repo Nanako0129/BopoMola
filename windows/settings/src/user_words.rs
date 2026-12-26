@@ -683,8 +683,7 @@ impl Model {
                     self.last_row
                 })
             }));
-            let next = || old_rows.iter().skip(self.last_at).find_map(|r| self.rows.iter().position(|x| x == r));
-            self.last_at = self.queue.back().and_then(|w| w.place(l)).or_else(next).unwrap_or(l.items.len());
+            self.last_at = old_rows.iter().skip(self.last_at).find_map(|r| self.rows.iter().position(|x| x == r)).unwrap_or(self.rows.len());
             let given_up = std::mem::take(&mut self.given_up);
             let still = given_up.iter().any(|w| w.place(l).is_some());
             // Only a file that can be used tells by its list that a word is gone.
