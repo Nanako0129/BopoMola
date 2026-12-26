@@ -424,8 +424,9 @@ pub fn admitted(fd: RawFd) -> bool {
 #[cfg(target_os = "linux")]
 const SO_PEERPIDFD: libc::c_int = 77;
 
-/// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected; without it (kernel < 6.5) `pidfd_open(pid)`,
-/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call).
+/// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected. Only on a kernel that does not know it (< 6.5) `pidfd_open(pid)`,
+/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call). Any other error leaves the
+/// peer unknown. It may have ended (6.5 to 6.15 say so with an error), and its pid may be another process by now.
 #[cfg(target_os = "linux")]
 fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
     let mut pfd: libc::c_int = -1;
@@ -433,6 +434,9 @@ fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
     // SAFETY: valid socket descriptor and out pointers.
     if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, (&mut pfd as *mut libc::c_int).cast(), &mut len) } == 0 && pfd >= 0 {
         return owned(pfd).ok();
+    }
+    if io::Error::last_os_error().raw_os_error() != Some(libc::ENOPROTOOPT) {
+        return None;
     }
     // SAFETY: pidfd_open(2) with flags 0.
     owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int).ok()
@@ -782,6 +786,38 @@ mod tests {
         assert_eq!(p.pid, std::process::id() as i32);
     }
 
+    /// The peer connected and ended, and its pid names a running process of this uid that would pass: only `SO_PEERPIDFD` can tell.
+    /// From about Linux 6.16 it succeeds for an ended peer too, and `alive` tells: there this test does not notice a fallback to the pid.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_peer_that_has_ended_is_not_the_process_that_has_its_pid_now() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let own = std::process::id() as i32;
+        let mut fd: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: a valid socket descriptor and out pointers.
+        let known = unsafe { libc::getsockopt(a.as_raw_fd(), libc::SOL_SOCKET, SO_PEERPIDFD, (&mut fd as *mut libc::c_int).cast(), &mut len) } == 0;
+        drop((owned(fd), b));
+        if !known {
+            println!("SKIP: no SO_PEERPIDFD (kernel before 6.5)");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("bpm-peer-ended-{own}.sock"));
+        if path.as_os_str().len() > SUN_PATH_MAX {
+            crate::say!("SKIP ended peer test: the temp folder path is too long for a socket");
+            return;
+        }
+        let _ = std::fs::remove_file(&path);
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (mut c, to) = (std::process::Command::new("/bin/true"), path.clone());
+        // SAFETY: the closure only makes a socket and connects it; it stays open until the exec closes it.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, move || UnixStream::connect(&to).map(std::mem::forget)) };
+        assert!(c.status().unwrap().success());
+        let (s, _) = l.accept().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(sandbox(s.as_raw_fd(), own), Sandbox::Unknown);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_peer_that_has_ended_is_unknown() {
@@ -790,8 +826,9 @@ mod tests {
         let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
         let pid = child.id() as i32;
         child.wait().unwrap();
-        // The pair's own peer (this process) would answer No; a dead pid cannot.
-        assert_eq!(sandbox(-1, pid), Sandbox::Unknown);
+        // The pair's own peer (this process) answers No and stays alive; nothing can be read of a dead pid.
+        assert_eq!(sandbox(a.as_raw_fd(), pid), Sandbox::Unknown);
+        assert_eq!(sandbox(-1, std::process::id() as i32), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
         assert!(admitted(a.as_raw_fd()) && !admitted(-1));

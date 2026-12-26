@@ -3231,6 +3231,93 @@ fn store_a_clear_that_failed_is_finished_by_the_next_write_without_a_copy() {
     }
 }
 
+/// What a failed write still owes (docs/spec/learning.md §10.3) outlives a layout switch in place, which reads no file again: the next write does it.
+#[cfg(unix)]
+#[test]
+fn store_a_layout_switch_keeps_what_a_failed_write_owes() {
+    use core::learn_store::{CORRUPT, PREV};
+    let there_and_back = |e: &mut Engine| {
+        let status = e.learning_status();
+        for l in [core::engine::Layout::Eten, core::engine::Layout::Standard] {
+            e.set_layout(l);
+            assert_eq!(e.learning_status(), status, "a switch writes nothing, so the status stays");
+        }
+    };
+    // A forgotten word is taken out of the previous generation.
+    let dir = tmp_dir("switch-forget");
+    learned_words(&dir, 30);
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    assert_eq!(repick(&mut e, "ㄒㄧㄣ"), "欣");
+    e.set_today(Some(DAY + 90));
+    repick(&mut e, "ㄅㄣ");
+    writable(&dir, false);
+    forget(&mut e, "ㄒㄧㄣ", "欣");
+    writable(&dir, true);
+    assert!(e.learning_status() == 1 && std::fs::read_to_string(dir.join(PREV)).unwrap().contains('欣'), "premise: the forget failed, the copy still has the word");
+    there_and_back(&mut e);
+    repick(&mut e, "ㄅㄣ");
+    assert!(e.learning_status() == 0 && !on_disk(&dir, "欣"), "forget: nowhere after the next write");
+    let _ = std::fs::remove_dir_all(&dir);
+    // A clear deletes the copies.
+    let dir = tmp_dir("switch-clear");
+    learned_words(&dir, 30);
+    let word = raw(&dir).lines().nth(1).unwrap().split('\t').nth(2).unwrap().to_string();
+    for copy in [PREV, CORRUPT] {
+        std::fs::copy(file_of(&dir), dir.join(copy)).unwrap();
+    }
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    writable(&dir, false);
+    assert!(e.learning_clear().is_err() && on_disk(&dir, &word), "premise: the clear failed");
+    writable(&dir, true);
+    there_and_back(&mut e);
+    repick(&mut e, "ㄒㄧㄣ");
+    assert!(e.learning_status() == 0 && !on_disk(&dir, &word), "clear: nowhere after the next write");
+    let _ = std::fs::remove_dir_all(&dir);
+    // The file is not replaced before its copy is made, also when more has been learned since than had faded.
+    let dir = tmp_dir("switch-keep");
+    learned_words(&dir, 12);
+    let before = raw(&dir);
+    let obstacle = dir.join(PREV);
+    std::fs::create_dir(&obstacle).unwrap();
+    std::fs::write(obstacle.join("x"), "x").unwrap();
+    let mut e = engine();
+    e.set_today(Some(DAY + 90));
+    e.learning_open(&dir).unwrap();
+    let teach = |e: &mut Engine, s: &Syls| {
+        type_syls(e, &s.join(" "));
+        for kind in [KeyKind::Space, KeyKind::Right, KeyKind::Enter, KeyKind::Enter] {
+            e.key(k(kind)).unwrap();
+        }
+    };
+    let rows = dev302();
+    rows.iter().take(30).for_each(|s| teach(&mut e, s));
+    assert!(n_records(&e) > 12, "premise: more was learned than had faded");
+    there_and_back(&mut e);
+    teach(&mut e, &rows[30]);
+    assert_eq!(raw(&dir), before, "keep: the file waits for its copy");
+    std::fs::remove_dir_all(&obstacle).unwrap();
+    teach(&mut e, &rows[31]);
+    assert_eq!((prev_lines(&dir), e.learning_status()), (Some(12), 0), "keep: copied once it can be");
+    let _ = std::fs::remove_dir_all(&dir);
+    // Records that faded before the switch count with those that fade after it: six and six make a copy, six alone do not.
+    let dir = tmp_dir("switch-faded");
+    learned_words(&dir, 12);
+    let later = |(i, l): (usize, &str)| if i > 6 { l.replace(&format!("\t1\t{DAY}"), &format!("\t1\t{}", DAY + 90)) } else { l.to_string() } + "\n";
+    let text = raw(&dir).lines().enumerate().map(later).collect::<String>();
+    std::fs::write(file_of(&dir), text).unwrap();
+    let mut e = tiny(TINY, TINY);
+    e.set_today(Some(DAY + 90));
+    e.learning_open(&dir).unwrap();
+    assert_eq!(n_records(&e), 6, "premise: half has faded when the file is opened");
+    there_and_back(&mut e);
+    e.set_today(Some(DAY + 180));
+    repick(&mut e, "ㄒㄧㄣ");
+    assert_eq!(prev_lines(&dir), Some(12), "faded: both halves count");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// While the previous generation cannot be kept the file stays, however much is learned meanwhile.
 #[test]
 fn store_the_file_waits_for_its_copy_however_much_is_learned() {
