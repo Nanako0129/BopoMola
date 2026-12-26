@@ -8070,7 +8070,7 @@ impl Engine {
     /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
     ///
     /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
-    /// allocations back. `core/tests/ended_composition.rs` searches every live heap block under 1 MiB afterwards (larger ones are tables of the shipped
+    /// allocations back, or are overwritten too where the next key would wait for new ones. `core/tests/ended_composition.rs` searches every live heap block under 1 MiB afterwards (larger ones are tables of the shipped
     /// files), `a_reset_takes_every_field` looks at each field. What stays:
     /// - what was learned, the words the user added, and words that were forgotten but are not out of the file yet;
     /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
