@@ -293,7 +293,7 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 
 ## 給唯音輸入法使用者
 
-唯音輸入法（vChewing）可以用一份從善解的詞庫與模型轉出來的辭典：[`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2)，依唯音 5.1.0 的第三方建置規範建出（繁體欄照善解詞庫本身的用字，沒有依唯音的 `ChtOrthographySpec.md` 再整理，見 Release 說明），繁體、簡體模式都能用，給唯音 5.1.2 到 5.1.4 用，建議 5.1.3（5.1.1 只建議 Apple Silicon 的 Mac，見 Release 說明；第一版 `vchewing-dict-1` 只有繁體欄，已撤下）。比 5.1.4 新的版本，建議升到 5.2.3，用它的內建辭典：在五份評測集裡，`vchewing-dict-2` 在 5.1.4 上都比內建辭典準，到了 5.2.3 有四份是內建辭典比較準（數字見[基準測試](https://bopomola.dev/benchmark#ime-acc)）。兩個專案合作的經過與唯音那邊的載入方式見 [issue #143](https://github.com/Nanako0129/BopoMola/issues/143)。
+唯音輸入法（vChewing）可以用一份從善解的詞庫與模型轉出來的辭典：[`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2)，依唯音 5.1.0 的第三方建置規範建出（繁體欄照善解詞庫本身的用字，沒有依唯音的 `ChtOrthographySpec.md` 再整理，見 Release 說明），繁體、簡體模式都能用，給唯音 5.1.2 到 5.1.4 用，建議 5.1.3（5.1.1 只建議 Apple Silicon 的 Mac，見 Release 說明；第一版 `vchewing-dict-1` 只有繁體欄，已撤下）。比 5.1.4 新的版本，建議用 5.2.3 以上，搭配它的內建辭典：在五份評測集裡，`vchewing-dict-2` 在 5.1.4 上都比內建辭典準，到了 5.2.3 有四份是內建辭典比較準（數字見[基準測試](https://bopomola.dev/benchmark#ime-acc)）。兩個專案合作的經過與唯音那邊的載入方式見 [issue #143](https://github.com/Nanako0129/BopoMola/issues/143)。
 
 ---
 
