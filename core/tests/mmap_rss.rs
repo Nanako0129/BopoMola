@@ -338,7 +338,9 @@ fn tinylm_file_backed_and_external_truncation_returns_ffi_code_4() {
         // Truncate the backing file externally while the engine holds its BlockFile descriptor.
         std::fs::OpenOptions::new().write(true).open(&copy_tl).unwrap().set_len(128).unwrap();
 
-        // Re-running the job (or running a fresh job) must hit positioned-I/O EOF -> IO_PANIC_MSG -> FFI code 4.
+        // The job may have the scores of its first run, and then reads nothing of the file (docs/spec/semantic-rerank.md §6.3). A trim takes them:
+        // re-running the job (or running a fresh job) must hit positioned-I/O EOF -> IO_PANIC_MSG -> FFI code 4.
+        assert_eq!(unsafe { shanjie_engine_trim_memory(e) }, 0);
         let rc = unsafe { shanjie_rerank_run(job) };
         assert_eq!(rc, 4, "externally truncated tinylm.sjtl must fail closed with FFI code 4 (got {rc})");
 

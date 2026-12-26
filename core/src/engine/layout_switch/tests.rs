@@ -571,6 +571,7 @@ fn assert_switched(e: &Engine, before: (u64, u64), what: &str) {
     assert!(e.generation != before.0 && e.pred_gen != before.1, "{what}: the jobs in flight are void");
     assert_eq!(e.pred_live.load(Ordering::Relaxed), e.pred_gen, "{what}: a row job still out sees that it is stale");
     assert!(!e.pred_pending(), "{what}: no row is owed");
+    assert!(e.tray.is_none(), "{what}: the scores of the old composition's stretches are gone");
     assert!(e.layout == Layout::Flypy || (e.lex.toneless_cell().get().is_none() && e.shuangpin_fkb.is_none()), "{what}: the Double Pinyin tables are given up");
     assert!(e.layout == Layout::Pinyin || e.pattern_index.is_none(), "{what}: the Hanyu Pinyin table is given up");
 }
@@ -1337,8 +1338,10 @@ pub(in crate::engine) const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("cap", |e| e.cap.is_some()),
     ("free", |e| !e.free.is_empty()),
     ("d_reuse", |e| e.d_reuse.max_kept > 0),
+    ("scores_stale", |e| e.scores_stale),
     ("flypy_cache", |e| !e.flypy_cache.is_empty()),
     ("barred", |e| !e.barred.is_empty()),
+    ("tray", |e| e.tray.is_some()),
     ("pred_dirty", |e| e.pred_dirty),
     ("space_hold", |e| e.space_hold),
     ("space_english", |e| e.space_english),
@@ -1416,6 +1419,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("lift_caches", Expect::Same(&[10028], "tagged like `zhuyin_caches`")),
     ("flypy_cache", Expect::Same(&[15, 27], "tagged like `zhuyin_caches`")),
     ("barred", Expect::Same(&[10032], "the first key of the next composition empties it before anything reads it")),
+    ("tray", Expect::Noticed(10018)),
     ("layout", Expect::Noticed(10000)),
     ("shuangpin_fkb", Expect::Noticed(10003)),
     ("pattern_index", Expect::Noticed(41)),
@@ -1429,6 +1433,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("cap", Expect::Empty("the key or pick that takes the snapshot uses it up")),
     ("free", Expect::Same(&[10007, 10018], "read only with a composition, and the first decode of one writes it again")),
     ("d_reuse", Expect::Same(&[10018, 10027], "the first key of a digit run empties it")),
+    ("scores_stale", Expect::Same(&[10024], "only has the end of the next call look at the tray, which is gone, and every decode sets it again")),
     ("pred_dirty", Expect::Empty("the key or pick that sets it uses it up")),
     ("space_hold", Expect::Empty("set only around the inner handling of one Space")),
     ("space_english", Expect::Same(&[10012, 10021], "reset before the one place that reads it")),

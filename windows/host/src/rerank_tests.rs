@@ -4422,6 +4422,15 @@ fn settle(me: Owner) -> Option<Out> {
 fn nothing_kept(what: &str) {
     let p = probe::kept();
     check((p.tokens, p.token_slots, p.values) == (0, 0, 0), &format!("{what}: nothing kept ({p:?})"));
+    no_score(what);
+}
+
+/// Neither the engine nor a rerank job that is out holds a score (docs/spec/semantic-rerank.md §6.3).
+fn no_score(what: &str) {
+    let p = probe::kept();
+    check((p.scores, p.score_chars) == (0, 0), &format!("{what}: no score kept ({p:?})"));
+    let jobs = probe::waiting_and_done_scores();
+    check(jobs.iter().flatten().all(|j| *j == (0, 0)), &format!("{what}: nor in a job that is out ({jobs:?})"));
 }
 
 /// `me` has an open composition, and the small model kept rows of its text.
@@ -4493,6 +4502,115 @@ fn every_exit_leaves_nothing_kept() {
     }
     drop(own);
     s.end(&[a, b]);
+}
+
+/// What every run of a rerank job since the last call found in its tray, and what it left there.
+fn runs() -> Vec<((usize, usize), (usize, usize))> {
+    std::mem::take(&mut *probe::RUN_SCORES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// docs/spec/privacy.md §5.2, docs/spec/semantic-rerank.md §6.3: when a client's composition ends from outside while a rerank job waits, runs, or has run and
+/// nobody fetched it, neither the engine nor the job holds a score of it; the job that ran on puts none back; and the first job of the next client finds none.
+#[test]
+fn an_exit_with_a_job_out_leaves_no_score() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let (a, b) = (owner(702), owner(703));
+    let exits: [(&str, &dyn Fn()); 3] = [
+        ("Release", &|| engine::release(a)),
+        ("the connection closed", &|| engine::drop_connection(a.conn)),
+        ("another client's key", &|| drop(key(b, parse_keys(SENTENCE)[0]))),
+    ];
+    for (exit_name, exit) in exits {
+        for state in ["waiting", "running", "finished, nobody fetched it"] {
+            let what = format!("{exit_name}, a job {state}");
+            type_sentence(a);
+            settle(a);
+            idle();
+            check(probe::kept().scores == 1, "premise: the sentence is one stretch, and its scores are kept");
+            runs();
+            let gate = (state != "finished, nobody fetched it").then(|| probe::GATE.lock().unwrap_or_else(PoisonError::into_inner));
+            // A mark: the sentence is the first stretch as before, so the job of the next syllables starts with its scores.
+            match engine::insert_symbol_with_auth(a, &w("，"), engine::LearnAuth { write: false, read: true }) {
+                Answer::Out(o) => check(o.handled && !o.core_error, "premise: a mark"),
+                _ => fail("the mark was not taken"),
+            }
+            let jobs = probe::waiting_and_done_scores();
+            if gate.is_some() {
+                wait_for("the thread takes the job", || probe::RUNNING.load(Ordering::SeqCst) == 1);
+            } else {
+                finished(a);
+            }
+            if state == "waiting" {
+                type_keys(a, "j i 3");
+                check(matches!(probe::waiting_and_done_scores(), [Some((1, _)), None]), &format!("{what}: premise: a job waits with the scores of the first stretch ({jobs:?})"));
+            }
+            if gate.is_none() {
+                check(matches!(probe::waiting_and_done_scores(), [None, Some((1, _))]), &format!("{what}: premise: a finished job with scores"));
+            }
+            check(probe::kept().scores == 1, &format!("{what}: premise: kept"));
+            exit();
+            no_score(&what);
+            drop(gate);
+            idle();
+            pred_idle();
+            no_score(&what);
+            let ran = runs();
+            match state {
+                "finished, nobody fetched it" => check(matches!(ran[..], [((1, _), (1, _))]), &format!("{what}: premise: it ran before the exit ({ran:?})")),
+                _ => check(matches!(ran[..], [((0, 0), (0, 0))]), &format!("{what}: the job that was taken ran with nothing and left nothing ({ran:?})")),
+            }
+            // The next client: its first job starts with nothing.
+            engine::release(b);
+            type_sentence(b);
+            settle(b);
+            idle();
+            let ran = runs();
+            check(ran.first().is_some_and(|r| r.0 == (0, 0)), &format!("{what}: the first job of the next client finds nothing ({ran:?})"));
+            engine::release(a);
+            engine::release(b);
+            idle();
+            pred_idle();
+        }
+    }
+    drop(own);
+    s.end(&[a, b]);
+}
+
+/// A minute after the last key a finished job nobody fetched holds no score, nor does the engine; when its client comes for it after all, it is applied as
+/// ever and brings none back; and the next keys show what they show without the clear.
+#[test]
+fn a_finished_job_nobody_fetched_holds_no_score_after_a_minute() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let a = owner(704);
+    let mut shown = Vec::new();
+    for clear in [false, true] {
+        type_sentence(a);
+        finished(a);
+        pred_idle();
+        check(probe::kept().scores == 1 && matches!(probe::waiting_and_done_scores(), [None, Some((1, _))]), "premise: kept, in the engine and in the finished job");
+        if clear {
+            let mut marks = engine::IdleMarks::default();
+            check(idle_round(&mut marks, probe::last_input_secs() + 60) == engine::Round::Cleared, "cleared after a minute");
+            nothing_kept("a finished job, after a minute");
+            check(probe::waiting_and_done_scores()[1].is_some(), "premise: the job is still there");
+        }
+        let late = settle(a).need("the client comes for it").preedit;
+        check(probe::kept().scores == usize::from(!clear), "the result brings no score back");
+        let next = type_keys(a, "j i 3");
+        let next = settle(a).unwrap_or(next).preedit;
+        let sent = key(a, kind(ENTER)).commit;
+        shown.push((late, next, sent));
+        engine::release(a);
+        idle();
+        pred_idle();
+    }
+    check(shown[0] == shown[1], "the same with the clear and without it");
+    drop(own);
+    s.end(&[a]);
 }
 
 const ESC_KIND: u32 = 6;

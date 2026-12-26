@@ -1918,7 +1918,6 @@ mod purgeable {
         }
 
         #[cfg(test)]
-        #[allow(dead_code)] // the Mach-failure injection tests went with the memory-first rewrite; kept for the speed-first slabs
         pub(super) fn inject(&self, f: impl FnOnce(&mut Inject)) {
             f(&mut self.lock().inject)
         }
@@ -3532,7 +3531,7 @@ impl TinyLm {
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, None)
     }
 
     /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3540,14 +3539,14 @@ impl TinyLm {
     pub fn rerank_with_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, None)
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
     pub fn rerank_with_ll(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, None)
     }
 
     /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3555,12 +3554,22 @@ impl TinyLm {
     pub fn rerank_with_ll_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None)
+    }
+
+    /// `rerank_with_broken` for a rerank job (docs/spec/semantic-rerank.md §6.3): `known`, the LLs an earlier job got for the same candidates under the
+    /// same key, takes the place of the forward pass. Everything after the LLs is worked out as always.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rerank_known(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, known)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
+        known: Option<&[f64]>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -3577,9 +3586,17 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
+    }
+
+    /// `known` when it has one LL for each candidate, else `rerank_ll`.
+    fn known_or_rerank_ll(&self, known: Option<&[f64]>, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+        match known.filter(|ll| ll.len() == cands.len()) {
+            Some(ll) => Ok(Some(ll.to_vec())),
+            None => self.rerank_ll(cands, key),
+        }
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
@@ -3589,6 +3606,8 @@ impl TinyLm {
         if cands.len() < 2 {
             return Ok(None);
         }
+        #[cfg(test)]
+        ask_counter::ASKS.with(|c| c.set(c.get() + 1));
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
         self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
     }
@@ -3719,6 +3738,8 @@ impl TinyLm {
     /// The row's epoch moves on too (`forget_pred_prefix`), so a row job planned before the trim does not fill the cache again after it: that row keeps
     /// docs/spec/prediction.md §3.3 step 7's order.
     pub fn trim_memory(&self) {
+        #[cfg(test)]
+        assert!(!ask_counter::TRIM_PANICS.with(std::cell::Cell::take), "injected trim panic");
         self.forget_pred_prefix();
         self.scratch.drop_or_arm();
         self.pred_scratch.drop_or_arm();
@@ -3727,6 +3748,18 @@ impl TinyLm {
         for slab in self.slab_iter() {
             slab.empty_if_unpinned();
         }
+    }
+
+    /// Every SME product (`sme`) and every slab pin (`slabs`) of this model fails until the next call says otherwise.
+    #[cfg(test)]
+    pub(crate) fn fail_products(&self, sme: bool, slabs: bool) {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        self.inject_sme_error.store(u8::from(sme), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_vendor = "apple")]
+        for slab in self.slab_iter() {
+            slab.inject(|i| (i.fail_alloc, i.fail_control) = (slabs, slabs));
+        }
+        let _ = (sme, slabs);
     }
 
     #[cfg(test)]
@@ -3894,6 +3927,8 @@ impl TinyLm {
             (vec![0; groups.len()], pre_spans.iter().map(|&(off, _)| off).collect(), r_pre)
         };
 
+        #[cfg(test)]
+        ask_counter::ROWS.with(|c| c.set(c.get() + r_kv + r_suf));
         // --- Pass 1 (§3.2): Prefix forward pass + single-call prefix K/V into `scratch.kv` ---
         let rd_pre = mul_checked(r_pre, d);
         let big_need_pre = mul_checked(12, rd_pre);
@@ -4277,7 +4312,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4286,7 +4321,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -4295,7 +4330,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4304,13 +4339,22 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None)
+    }
+
+    /// `rerank_colloquial_with_broken` for a rerank job; `known` as in [`TinyLm::rerank_known`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rerank_colloquial_known(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, known)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -4326,7 +4370,7 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= eff_tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
@@ -4438,6 +4482,8 @@ impl TinyLm {
         }
         assert_eq!(off, rows_need, "tinylm rows cursor mismatch");
         assert_eq!(targets.len(), total_rows, "tinylm targets count mismatch");
+        #[cfg(test)]
+        ask_counter::ROWS.with(|c| c.set(c.get() + ids.len()));
         let v = self.v;
         let logits_need = mul_checked(total_rows, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
@@ -4635,6 +4681,7 @@ impl TinyLm {
                     // copy per product, so speed first keeps the whole product.
                     return gemm(be, a, &pin, c, dims, trans_b);
                 }
+                fell_back();
             }
         }
         #[cfg(not(target_vendor = "apple"))]
@@ -4698,6 +4745,7 @@ impl TinyLm {
                             // §3.6 / §3.7 F8b: SME returned failure code; the pin is dropped: restore the embedding into a temporary heap
                             // buffer and run Route A.
                             self.logits_sme_fallback.fetch_add(1, Relaxed);
+                            fell_back();
                             c.fill(0.0);
                             let mut tmp = vec![0f32; n_elems];
                             restore_rows(q, scales, w.cols, &mut tmp);
@@ -4711,6 +4759,7 @@ impl TinyLm {
                                 return;
                             }
                             self.logits_sme_fallback.fetch_add(1, Relaxed);
+                            fell_back();
                             c.fill(0.0);
                             gemm(Backend::Accelerate, a, b, c, dims, true);
                             return;
@@ -4857,6 +4906,7 @@ impl TinyLm {
                             // §3.6 / §3.7 F8b / SEC-3B-01: SME returned failure code (TPIDR2_EL0 != 0 or SVL != 64);
                             // loan is already dropped, reset `c` and fall back to bounded-memory streaming Route A.
                             self.logits_sme_fallback.fetch_add(1, Relaxed);
+                            fell_back();
                             c.fill(0.0);
                             self.mul_logits_route_a_stream(a, c, dims);
                             return;
@@ -4872,6 +4922,7 @@ impl TinyLm {
                                 return;
                             }
                             self.logits_sme_fallback.fetch_add(1, Relaxed);
+                            fell_back();
                             c.fill(0.0);
                             // The same Route A chunks as an int8 `emb` (see `col_block`).
                             self.mul_logits_route_a_stream(a, c, dims);
@@ -5039,6 +5090,36 @@ pub(crate) const APPLE_PREFIX_KV_MIN_D: usize = 512;
 ///   leaves headroom).
 /// - `Backend::Plain` is row-count-invariant so applying this gate changes zero score bits.
 const MIN_SAVED_PREFIX_ROWS: usize = 32;
+
+std::thread_local! {
+    /// A product on this thread left its usual path since the last `take_fell_back`.
+    static FELL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A product goes another way than it does on every other call: a slab the system would not pin, or an SME product that failed at run time. Its last
+/// bits may differ, so the LLs made with it answer this one question only (docs/spec/semantic-rerank.md §6.3).
+#[cfg(target_vendor = "apple")]
+fn fell_back() {
+    FELL_BACK.with(|f| f.set(true));
+}
+
+/// Whether a product on this thread fell back since the last call. The counters of `purgeable_stats` cannot say it: they count every thread's.
+pub(crate) fn take_fell_back() -> bool {
+    FELL_BACK.with(|f| f.replace(false))
+}
+
+/// Test-only, per thread: how often a rerank asked the model (`TinyLm::rerank_ll`), and the rows the model computed, one for each token.
+#[cfg(test)]
+pub(crate) mod ask_counter {
+    use std::cell::Cell;
+
+    std::thread_local! {
+        pub(crate) static ASKS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static ROWS: Cell<usize> = const { Cell::new(0) };
+        /// The next `TinyLm::trim_memory` panics.
+        pub(crate) static TRIM_PANICS: Cell<bool> = const { Cell::new(false) };
+    }
+}
 
 /// Test-only (ITEM-E §5 #3 rev 6.4): thread-local counter of invocations that actually enter
 /// the §3.2/§3.3 shared prefix-KV + shared first-token logits path (not `pub`, not in `PurgeableStats`).
