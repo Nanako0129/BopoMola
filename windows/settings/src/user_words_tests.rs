@@ -987,7 +987,60 @@ fn not_left_out_of_the_crash_reports_no_list_is_asked_for() {
     assert!(lists(&f) == 0 && f.asked.len() > 5);
 }
 
+/// A press that no click came of (a double click somewhere else, Space let go on another control) is not that of a screen reader later on.
+#[test]
+fn a_press_that_is_long_over_does_not_swallow_a_click_without_one() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let presses = || Presses { double_us: 500_000, last: None, now: None, ended: None };
+    let twice = || {
+        let mut p = presses();
+        p.pointer(1_000_000, 5.0, 5.0);
+        p.end(at(0));
+        p.pointer(1_100_000, 5.0, 5.0);
+        p
+    };
+    for (after, counts) in [(0, false), (999, false), (1_000, true), (60_000, true)] {
+        let mut p = twice();
+        p.end(at(100));
+        p.end(at(5_000)); // a key that comes up later does not make the press younger
+        assert_eq!(p.click(7, at(100 + after)), counts, "{after}");
+        let mut p = presses();
+        p.key(3, false);
+        p.end(at(100));
+        assert_eq!(p.click(7, at(100 + after)), counts, "Space went down on another row, {after}");
+    }
+    // Held down for long: it is not over, and the click that ends it is still the second one.
+    let mut p = twice();
+    assert!(!p.click(7, at(60_000)));
+    // A new press after one that is over is judged by itself.
+    let mut p = twice();
+    p.end(at(100));
+    p.key(7, true);
+    assert!(!p.click(7, at(60_000)));
+    // The model tells its presses when they end.
+    let mut m = opened(&mut Fake::new(&["一一"]));
+    m.pointer_down(1_000_000, 5.0, 5.0);
+    assert!(m.presses.ended.is_none());
+    m.press_ended();
+    assert!(m.presses.ended.is_some());
+    m.pointer_down(1_100_000, 5.0, 5.0);
+    assert!(m.presses.ended.is_none());
+}
+
 // ---- leaving ----
+
+/// No answer will come: only a panic leaves the page like this, and the window must still close.
+#[test]
+fn the_page_is_left_when_nothing_is_out() {
+    let mut f = Fake::new(&["一一", "二二"]);
+    let mut m = opened(&mut f);
+    remove(&mut m, "一一");
+    remove(&mut m, "二二");
+    assert!(!m.leave() && m.is_leaving());
+    m.out = None;
+    assert!(m.leave() && !m.is_open() && !m.is_leaving());
+}
 
 /// d. What was asked for is finished first; the page is left when all of it worked.
 #[test]

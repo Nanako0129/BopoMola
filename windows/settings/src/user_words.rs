@@ -14,6 +14,7 @@ use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{ClientMsg, ServerMsg};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 // ---- what the window says besides `View` (docs/spec/user-words.md §6.4) ----
 
@@ -257,7 +258,12 @@ struct Presses {
     last: Option<(u64, f64, f64)>,
     /// The press that no click has come of yet.
     now: Option<Press>,
+    /// When it ended. Its click comes with the end of it.
+    ended: Option<Instant>,
 }
+
+/// A click this long after the end of the last press is not of that press: a screen reader made it. Far more than a click takes to arrive; not measured.
+const CLICK_COMES_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 enum Press {
@@ -274,7 +280,7 @@ impl Presses {
     fn pointer(&mut self, at_us: u64, x: f64, y: f64) {
         let again = self.last.is_some_and(|(t, x0, y0)| at_us.saturating_sub(t) <= self.double_us && (x - x0).abs() <= SAME_PLACE && (y - y0).abs() <= SAME_PLACE);
         self.last = Some((at_us, x, y));
-        self.now = Some(Press::Pointer { again });
+        (self.now, self.ended) = (Some(Press::Pointer { again }), None);
     }
 
     fn key(&mut self, row: u64, repeat: bool) {
@@ -282,11 +288,17 @@ impl Presses {
         if !(repeat && matches!(self.now, Some(Press::Key { row: r, .. }) if r == row)) {
             self.now = Some(Press::Key { row, again: repeat });
         }
+        self.ended = None;
     }
 
-    /// Whether the click that has just come on `row` counts. One without a press comes from a screen reader, and does.
-    fn click(&mut self, row: u64) -> bool {
-        match self.now.take() {
+    fn end(&mut self, at: Instant) {
+        self.ended.get_or_insert(at);
+    }
+
+    /// Whether the click that has come on `row` at `at` counts. One without a press comes from a screen reader, and does.
+    fn click(&mut self, row: u64, at: Instant) -> bool {
+        let over = self.ended.take().is_some_and(|e| at.saturating_duration_since(e) >= CLICK_COMES_WITHIN);
+        match self.now.take().filter(|_| !over) {
             None => true,
             Some(Press::Pointer { again }) => !again,
             Some(Press::Key { row: r, again }) => r == row && !again,
@@ -349,7 +361,7 @@ impl Model {
             drawn: Vec::new(),
             queue: VecDeque::new(),
             given_up: Vec::new(),
-            presses: Presses { double_us: u64::from(double_click) * 1000, last: None, now: None },
+            presses: Presses { double_us: u64::from(double_click) * 1000, last: None, now: None, ended: None },
             confirm: None,
             message: None,
             unread: false,
@@ -500,7 +512,8 @@ impl Model {
     /// The user wants to leave the page: whether it is left now. If not, what was asked for is finished first: a removal that waits would never be sent, and
     /// nobody would read that a clearing failed. `is_open` then says when it is left; it is not if something did not work.
     pub(crate) fn leave(&mut self) -> bool {
-        if self.can_change() {
+        // With nothing out no answer will come, whatever still waits: only after a panic, and then the window must still close.
+        if self.can_change() || self.out.is_none() {
             self.close();
         } else {
             self.leaving = self.open;
@@ -509,7 +522,7 @@ impl Model {
     }
 
     fn close(&mut self) {
-        let presses = Presses { now: None, ..self.presses };
+        let presses = Presses { now: None, ended: None, ..self.presses };
         *self = Model { seen: self.seen, last_row: self.last_row, last_number: self.last_number, presses, ..Model::new(self.may_list, 0) };
     }
 
@@ -530,9 +543,19 @@ impl Model {
         self.presses.key(row, repeat);
     }
 
+    /// A pointer or a key went up somewhere in the window.
+    pub(crate) fn press_ended(&mut self) {
+        self.presses.end(Instant::now());
+    }
+
+    /// Whether the page waits for something to be over before it is left.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving
+    }
+
     /// The button of a row was clicked: whether its word is going to be removed.
     pub(crate) fn remove(&mut self, row: u64) -> bool {
-        if !self.presses.click(row) || !self.can_remove(row) {
+        if !self.presses.click(row, Instant::now()) || !self.can_remove(row) {
             return false;
         }
         let Some((reading, word, _)) = self.row(row) else { return false };
