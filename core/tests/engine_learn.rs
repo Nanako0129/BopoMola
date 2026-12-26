@@ -3231,26 +3231,6 @@ fn store_a_clear_that_failed_is_finished_by_the_next_write_without_a_copy() {
     }
 }
 
-/// The same engine opens the folder again before that write: the file still has everything, and none of it is back in memory to be written again.
-#[cfg(unix)]
-#[test]
-fn store_a_clear_that_failed_is_not_undone_by_opening_the_folder_again() {
-    let dir = tmp_dir("clear-reopen");
-    learned_words(&dir, 30);
-    let word = raw(&dir).lines().nth(1).unwrap().split('\t').nth(2).unwrap().to_string();
-    let mut e = tiny(TINY, TINY);
-    e.learning_open(&dir).unwrap();
-    assert_eq!(n_records(&e), 30, "premise");
-    writable(&dir, false);
-    assert!(e.learning_clear().is_err() && on_disk(&dir, &word), "premise: the clear failed");
-    writable(&dir, true);
-    e.learning_open(&dir).unwrap();
-    assert_eq!(n_records(&e), 0);
-    repick(&mut e, "ㄒㄧㄣ");
-    assert!(e.learning_status() == 0 && !on_disk(&dir, &word) && raw(&dir).contains('欣'), "only what was learned since");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// What a failed write still owes (docs/spec/learning.md §10.3) outlives a layout switch in place, which reads no file again: the next write does it.
 #[cfg(unix)]
 #[test]

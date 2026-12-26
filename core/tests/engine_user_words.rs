@@ -596,52 +596,6 @@ fn standard_at(d: &Path) -> Engine {
     e
 }
 
-/// The learning file could not be written, and the same engine opens it again: the file still has what was to be forgotten. It is not back in memory, so
-/// that the next write, whatever it is for, takes it out for good.
-#[test]
-fn what_a_failed_forget_owes_stays_owed_when_the_file_is_opened_again() {
-    let (longer, r3) = ("中閱心", "ㄓㄨㄥ-ㄩㄝˋ-ㄒㄧㄣ");
-    for how in ["removed", "forgotten"] {
-        let d = dir();
-        fs::create_dir(&d).unwrap();
-        let r = R.replace(' ', "-");
-        let text = format!("{}\n#\t{r}\t{W}\t2\t{DAY}\n我們\t{r}\t{W}\t2\t{DAY}\n我們\t{r3}\t{longer}\t2\t{DAY}\n我們\t{r}\t月新\t2\t{DAY}\n", core::learn_store::HEADER);
-        fs::write(d.join(LEARNING), text).unwrap();
-        let mut e = standard(&d);
-        assert_eq!(e.learner().records().len(), 4, "premise");
-        let blocked = block(&d, core::learn_store::TMP);
-        if how == "removed" {
-            e.user_word_add(R, W).unwrap();
-            assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
-        } else {
-            type_syls(&mut e, R);
-            highlight(&mut e, 2, 2, W);
-            e.key(FORGET).unwrap();
-            e.reset(ResetMode::Discard);
-        }
-        drop(blocked);
-        assert!(files_with(&d, W).contains(&LEARNING.to_string()), "premise, {how}: it failed");
-        e.learning_open(&d).unwrap();
-        // The longer word goes with a word that is removed, not with a record that is forgotten.
-        let left = if how == "removed" { vec!["月新"] } else { vec![longer, "月新"] };
-        let words = |e: &Engine| {
-            let mut v: Vec<String> = e.learner().records().iter().map(|r| r.word.clone()).collect();
-            v.sort();
-            v
-        };
-        assert_eq!(words(&e), left, "{how}");
-        // Something else is learned.
-        e.set_left_context("今天");
-        type_syls(&mut e, "ㄒㄧㄣ");
-        pick(&mut e, 1, 1, "新");
-        e.key(k(KeyKind::Enter)).unwrap();
-        assert_eq!(e.learning_status(), 0, "{how}: written");
-        let on_disk = standard(&d);
-        assert_eq!(words(&on_disk), words(&e), "{how}");
-        assert_eq!(words(&on_disk).iter().filter(|w| *w != "新").count(), left.len(), "{how}: nothing came back");
-    }
-}
-
 #[test]
 fn a_failed_rewrite_keeps_the_row_and_can_be_retried() {
     let d = dir();

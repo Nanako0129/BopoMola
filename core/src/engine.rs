@@ -4438,9 +4438,6 @@ impl Engine {
             // What a failed forget or clear owes is owed in the other folder.
             self.forgotten.clear();
             self.clear_owed = false;
-        } else {
-            // The file that was just read still has it. It is not to be written back by the next write, which goes from memory.
-            self.drop_owed();
         }
         self.clear_decode_caches();
         self.store = Some(store);
@@ -4550,19 +4547,6 @@ impl Engine {
             return;
         }
         self.rewrite(false);
-    }
-
-    /// What was forgotten or cleared, and is still in the file because the write failed, goes from memory (again).
-    fn drop_owed(&mut self) {
-        if self.clear_owed {
-            self.learner.clear();
-        }
-        let known = Known::of(&self.lex, self.colloq_on(), &self.user);
-        let owed = |r: &&Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, &known));
-        let owed: Vec<Record> = self.learner.records().iter().filter(owed).cloned().collect();
-        for r in &owed {
-            self.learner.forget(&r.reading, &r.word);
-        }
     }
 
     /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
