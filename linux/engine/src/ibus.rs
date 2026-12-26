@@ -1547,11 +1547,11 @@ impl Engine {
             Some(t::PropertyActivate::FullWidth(fw)) => {
                 self.full_width = fw;
                 if self.marks.marking() {
-                    // The core hears of it with the next key, before that key does anything, and it ends the mark: an Enter would send the text. It is told now, and
-                    // what it shows then has no mark.
+                    // The core hears of it with the next key, before that key does anything, and it ends the mark: an Enter would not add the word that the screen
+                    // says it adds. It is told now, and what it shows then has no mark.
                     let owner = self.owner;
                     let (a, ()) = bopomola_engine::keys::retry_busy(KEY_BUSY_BUDGET, KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
-                        (engine::set_full_width(owner, fw), ())
+                        (engine::set_full_width(owner, fw, true), ())
                     });
                     let _ = self.answer(&em, a).await;
                 }

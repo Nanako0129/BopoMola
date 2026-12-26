@@ -1317,7 +1317,8 @@ def marking_checks(c):
     c.press("Return")
     check("the next Enter sends the text and takes the line away", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
 
-    # A change of the settings ends full width, and the core hears of that with the Enter.
+    # Nobody hears that a change of the settings took the mark back in the core. This one leaves a mark alone, but it ends full width, of which the core hears
+    # with the Enter.
     clean()
     c.press("Space", shift=True)
     c.press("Space")
@@ -1326,8 +1327,10 @@ def marking_checks(c):
     write_settings_conf(conf + "UserWordMarking=1\nCjkSpacing=1\n")
     pump(4.0)
     c.press("Return")
-    check("with full width on, a change of a setting that leaves the mark alone leaves its Enter alone", c.commits == [] and c.preedit == "你好" and c.aux == "已經是自訂詞",
-          repr((c.commits, c.preedit, c.aux)))
+    check("a setting that changed took the mark back: its Enter sends nothing and says that the word was not saved",
+          c.commits == [] and c.pieces == [("你好", line)] and c.aux == "沒有存好，請再試一次", repr((c.commits, c.pieces, c.aux)))
+    c.press("Return")
+    check("and the next one sends the text", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
     clean()
     check("full width is off after it", not c.press("Space")[0] and c.commits == [], repr(c.commits))
 

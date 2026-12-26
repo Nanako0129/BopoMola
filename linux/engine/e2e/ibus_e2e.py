@@ -1510,6 +1510,17 @@ def marking_steps(c):
         check("full width in the panel takes the mark back at once", c.aux == [hint, ""] and c.preedit == "你好" and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.attrs, c.aux)))
         c.press("Return")
         check("and Enter sends the text", c.commits == ["你好"] and not os.path.exists(words), repr(c.commits))
+    # Nobody hears that a change of the settings took it back in the core.
+    mark(2)
+    write_settings(conf + "UserWordMarking=1\nFuzzyFlags=1\n")
+    pump(4.0)
+    c.press("Return")
+    check("a setting that changed took the mark back: its Enter sends nothing and says that the word was not saved",
+          c.commits == [] and c.preedit == "你好" and c.aux == [hint, "沒有存好，請再試一次"] and all(a[:2] != (1, 2) for a in c.attrs) and not os.path.exists(words),
+          repr((c.commits, c.preedit, c.attrs, c.aux)))
+    pump(0.1)
+    c.press("Return")
+    check("and the next one sends the text", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
 
     mark(2)
     handled = [c.raw_key(*enter, 0) for _ in range(4)]
