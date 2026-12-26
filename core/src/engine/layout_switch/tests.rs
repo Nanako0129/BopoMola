@@ -147,6 +147,7 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("shift_letter", 0, &[1, 2], |e, v| drop(e.set_shift_letter(v).unwrap().unwrap())),
     ("symbol_menu", 0, &[1], |e, v| drop(e.set_symbol_menu_enabled(v == 1).unwrap())),
     ("key_scheme", 0, &[1, 2], |e, v| drop(e.set_key_scheme(v).unwrap().unwrap())),
+    ("selection_keys", 0, &[1], |e, v| drop(e.set_letter_select(v == 1).unwrap())),
     ("vertical_expand", 0, &[1], |e, v| drop(e.set_vertical_expand(v == 1).unwrap())),
     ("full_width_keys", 1, &[0], |e, v| drop(e.set_full_width_keys(v == 1).unwrap())),
     ("punct_layout", 0, &[1, 2, 3], |e, v| drop(e.set_punct_layout(v).unwrap().unwrap())),
@@ -706,7 +707,7 @@ fn set_fields(e: &Engine) -> Vec<(&'static str, String)> {
     }
     let mut all = fields! {
         profile demote rerank_on rerank_level predict_on cand_vertical candidate_forward ctrl_punct shift_punct backtick_key shift_letter
-        symbol_menu_override key_scheme vertical_expand full_width_keys
+        symbol_menu_override letter_select key_scheme vertical_expand full_width_keys
         punct_layout full_width half_punct_mask abbr cand_len_cap english auto_on english_raw_preedit english_overwrite english_key_order
         english_reversal_guard english_lower_first digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
     };

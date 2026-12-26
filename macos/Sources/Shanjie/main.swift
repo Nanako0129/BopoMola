@@ -397,6 +397,11 @@ final class DefaultsCandidateOrientationStore: CandidateOrientationStore {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "candidateForward")) }
         set { UserDefaults.standard.set(newValue, forKey: "candidateForward") }
     }
+    /// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6), key `selectionKeys` (String: digits or asdf); absent or unknown means digits.
+    var selectionKeys: String? {
+        get { UserDefaults.standard.string(forKey: "selectionKeys") }
+        set { UserDefaults.standard.set(newValue, forKey: "selectionKeys") }
+    }
 }
 
 /// The "語意校正" switch (docs/spec/semantic-rerank.md §8.2), key `rerank` in the same domain; absent means on

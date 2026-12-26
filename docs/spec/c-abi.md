@@ -62,6 +62,7 @@
 - `candidate_vertical`：0 橫排或沒有候選；1 直排候選窗；2 直排預測列。
 - `english_run_utf16_start`、`english_run_utf16_len`：英文段開著時，段在 `preedit` 裡的起點與長度（UTF-16 單位）；沒有英文段時兩個都是 0。
 - `active_span_utf16_start`、`active_span_utf16_len`：組字區目前作用詞段在 `preedit` 裡的起點與長度（UTF-16 單位）；組字區為空時兩個都是 0。
+- `candidate_keys`：有編號的格子用哪一組鍵選，給殼畫編號用：0 是數字 1–9（沒有編號的格子時也是 0），1 是 `a s d f g h j k l`（`docs/spec/keys-and-composition.md` §4.1.6）。
 - 輸出是快照：不論這次呼叫是按鍵、選取、重設或設定函式，欄位意義相同。
 
 ## 4. 回傳碼
@@ -200,6 +201,7 @@
 | `set_candidate_forward` | 0（空白鍵與 ↓ 列游標左邊的詞；1 是規則 `15d` 的範圍，`docs/spec/keys-and-composition.md` §6.1） |
 | `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1；2 是任何按鍵習慣都直通，§4.1.5） |
 | `set_shift_punct`、`set_backtick_key`、`set_shift_letter` | 0（跟隨按鍵習慣；其他值見 `docs/spec/keys-and-composition.md` §4.1.5） |
+| `set_selection_keys` | 0（候選窗的編號鍵是 1–9；1 是再加上 `a s d f g h j k l`，`docs/spec/keys-and-composition.md` §4.1.6） |
 | `set_space_behavior` | 0（空白鍵照原有規則；1 句尾送出並加空格，2 插入空格，三種按鍵習慣都適用，`docs/spec/keys-and-composition.md` §4.1.4） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |

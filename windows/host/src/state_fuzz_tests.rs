@@ -161,7 +161,7 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
     let mut s = s.clone();
     for _ in 0..r.below(n + 1) {
         let on = r.coin();
-        match r.below(23) {
+        match r.below(24) {
             0 => s.key_scheme = r.below(3) as u8,
             1 => s.punct_layout = r.below(4) as u8,
             2 => s.ctrl_punct = on,
@@ -185,6 +185,7 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
             19 => s.shift_punct = r.below(2) as u8,
             20 => s.shift_letter = r.below(3) as u8,
             21 => s.english_lower_first = on,
+            22 => s.selection_keys = on as u8,
             _ => s.shift_enter_commit_only = on,
         }
     }
@@ -221,6 +222,8 @@ impl Trail {
     fn takes(&self, ver: WireVer, o: &Out) {
         self.need(proto::out_ok(o), "the answer passes the client's checks", Some(o));
         self.need(to_wire(ver, 1, &ServerMsg::Out(o.clone())).is_some(), "the answer can be sent", Some(o));
+        let letters = o.candidate_selected >= 0 && self.settings.selection_keys == 1 && self.settings.layout < 2 && !ver.is_old();
+        self.need(o.candidate_keys == 0 || letters, "the letters are named only where they pick", Some(o));
         let between = |at: u32| o.preedit.get(at as usize).is_none_or(|u| !(0xDC00..0xE000).contains(u));
         let ends = [(o.cursor_utf16, 0), (o.english_run_utf16_start, o.english_run_utf16_len), (o.active_span_utf16_start, o.active_span_utf16_len), (o.unfinished_span_utf16_start, o.unfinished_span_utf16_len)];
         self.need(ends.iter().all(|(s, l)| between(*s) && between(s + l)), "no offset cuts a character", Some(o));
@@ -232,10 +235,13 @@ fn every_answer_is_one_the_client_takes() {
     let host = session();
     let first = env("STATE_FUZZ_SEED", 1);
     let (mut windows, mut commits, mut english, mut snaps, mut long) = (0, 0, 0, 0, 0);
+    let (mut letters, mut old_client, mut other_layout) = (0u32, 0u32, 0u32);
     for seed in first..first + env("STATE_FUZZ_EPISODES", 16) {
         let mut r = Rng(seed);
         let ver = r.of(&[WireVer::V20, WireVer::V20, WireVer::V20, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
-        let mut t = Trail { seed, settings: any_settings(&mut r), steps: Vec::new() };
+        // On at the start, or the few episodes would hardly meet it with every kind of layout and client. `change` turns it off now and then.
+        let settings = Settings { selection_keys: 1, ..any_settings(&mut r) };
+        let mut t = Trail { seed, settings, steps: Vec::new() };
         host.use_settings(&t.settings);
         let (me, other) = (owner(2 * seed), owner(2 * seed + 1));
         let (mut acked, mut wide) = (0, false);
@@ -309,6 +315,10 @@ fn every_answer_is_one_the_client_takes() {
                 t.need(!o.core_error, "the core does not fail", Some(&o));
                 t.takes(ver, &o);
                 windows += u32::from(o.candidate_selected >= 0);
+                let on = t.settings.selection_keys == 1 && o.candidate_selected >= 0;
+                letters += u32::from(o.candidate_keys == 1);
+                old_client += u32::from(on && ver.is_old() && t.settings.layout < 2);
+                other_layout += u32::from(on && !ver.is_old() && t.settings.layout >= 2);
                 commits += u32::from(!o.commit.is_empty());
                 english += u32::from(o.english_run_utf16_len > 0);
             }
@@ -318,9 +328,11 @@ fn every_answer_is_one_the_client_takes() {
         }
         engine::release(me);
     }
+    eprintln!("windows picked by letters {letters}; by digits with the setting on: old client {old_client}, other layout {other_layout}");
     eprintln!("windows {windows} commits {commits} english {english} snapshots {snaps} long sentences {long}");
     if first == 1 {
         check(windows > 500 && commits > 50 && english > 100 && snaps >= 3 && long >= 8, "the walk saw windows, sent text, English runs, snapshots and long sentences");
+        check(letters > 10 && old_client > 3 && other_layout > 100, "the walk saw windows the letters pick in, and those where they do not with the setting on");
     }
 }
 

@@ -323,12 +323,13 @@ fn clipboard_key(ctx: &Ctx, k: &keys::Key) -> bool {
     k.kind == keys::KIND_CHAR && k.ch == u32::from(';') && (k.modifiers & !keys::MOD_CAPS) == keys::MOD_CONTROL && !ctx.composing && !ctx.window_open
 }
 
-/// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not.
-fn may_pipeline(ctx: &Ctx, layout: u8, sym: u32, states: u32, k: &keys::Key) -> bool {
+/// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not. `letters_pick` is the connection's.
+fn may_pipeline(ctx: &Ctx, layout: u8, letters_pick: bool, sym: u32, states: u32, k: &keys::Key) -> bool {
     let key = match (sym, k.kind) {
         (0xff80..=0xffbe, _) => PipeKey::Other,
         (0x20, KIND_SPACE) => PipeKey::Space,
         (0xff08, _) => PipeKey::Backspace,
+        (_, keys::KIND_CHAR) if char::from_u32(k.ch).is_some_and(|c| "asdfghjkl".contains(c)) => PipeKey::PickLetter,
         (_, keys::KIND_CHAR) if char::from_u32(k.ch).is_some_and(|c| c.is_ascii_alphabetic()) => PipeKey::Letter,
         (_, keys::KIND_CHAR) => PipeKey::Symbol,
         _ => PipeKey::Other,
@@ -340,6 +341,8 @@ fn may_pipeline(ctx: &Ctx, layout: u8, sym: u32, states: u32, k: &keys::Key) -> 
         ascii_mode: ctx.ascii,
         // In double and Hanyu Pinyin the window is open all the while something is composed, drawn yet or not.
         window: ctx.window_open || matches!(layout, 2 | 3),
+        // Only a window that is drawn: with none to look at, a letter is typed.
+        letters_pick: ctx.window_open && letters_pick,
         // `key_inner` let every key of such a field through.
         private: ctx.gate.passthrough(),
     };
@@ -382,6 +385,7 @@ fn synthetic_commit_out(config_gen: u64, commit: Vec<u16>) -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: Vec::new(),
     }
 }
@@ -1834,7 +1838,7 @@ impl Client {
         let (allow_learning, _) = ctx.gate.sample();
         let Some((conn, mut port)) = self.port(now + SHORT_MS) else { return Pipelined::Refused };
         let Some(k) = keys::map_key(sym, code.saturating_sub(8), ibus_state(states, false), ctx.window_open) else { return Pipelined::Refused };
-        if !may_pipeline(ctx, conn.core.config.layout, sym, states, &k) {
+        if !may_pipeline(ctx, conn.core.config.layout, conn.core.letters_pick, sym, states, &k) {
             return Pipelined::Refused;
         }
         let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: true, is_shift_space: false, t_start_us: 0 };
@@ -2567,6 +2571,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -3097,18 +3102,33 @@ mod tests {
             let k = key(sym, code, 0, false).expect("the core's");
             for layout in 0..=3 {
                 x.window_open = false;
-                assert_eq!(may_pipeline(&x, layout, sym, 0, &k), if layout < 2 { plain } else { window }, "{sym:#x}, layout {layout}");
+                assert_eq!(may_pipeline(&x, layout, false, sym, 0, &k), if layout < 2 { plain } else { window }, "{sym:#x}, layout {layout}");
                 x.window_open = true;
-                assert_eq!(may_pipeline(&x, layout, sym, 0, &k), window, "{sym:#x}, layout {layout}, window open");
+                assert_eq!(may_pipeline(&x, layout, false, sym, 0, &k), window, "{sym:#x}, layout {layout}, window open");
             }
             x.window_open = false;
             for chord in [ks::CTRL, ks::CAPS, ks::ALT, ks::SUPER] {
-                assert!(!may_pipeline(&x, 0, sym, chord, &k), "{sym:#x} with {chord:#x}");
+                assert!(!may_pipeline(&x, 0, false, sym, chord, &k), "{sym:#x} with {chord:#x}");
             }
-            assert_eq!(may_pipeline(&x, 0, sym, ks::SHIFT, &k), plain && sym != 0x20, "Shift, {sym:#x}");
+            assert_eq!(may_pipeline(&x, 0, false, sym, ks::SHIFT, &k), plain && sym != 0x20, "Shift, {sym:#x}");
             x.ascii = true;
-            assert!(!may_pipeline(&x, 0, sym, 0, &k), "{sym:#x} in English mode");
+            assert!(!may_pipeline(&x, 0, false, sym, 0, &k), "{sym:#x} in English mode");
             x.ascii = false;
+        }
+        // The letters that pick wait while a window that names them is drawn, the others and those with Shift do not.
+        for (sym, code) in [0x61, 0x73, 0x64, 0x66, 0x67, 0x68, 0x6a, 0x6b, 0x6c].into_iter().zip([38, 39, 40, 41, 42, 43, 44, 45, 46]).chain([(0x71, 24), (0x3b, 47)]) {
+            let k = key(sym, code, 0, false).expect("the core's");
+            let shifted = key(sym, code, ks::SHIFT, false).expect("the core's");
+            for layout in 0..=3 {
+                for (window, letters) in [(false, false), (false, true), (true, false), (true, true)] {
+                    x.window_open = window;
+                    let held = if sym == 0x3b { window || layout >= 2 } else { sym != 0x71 && window && letters };
+                    assert_eq!(may_pipeline(&x, layout, letters, sym, 0, &k), !held, "{sym:#x}, layout {layout}, window {window}, letters {letters}");
+                    if sym != 0x3b {
+                        assert!(may_pipeline(&x, layout, letters, sym, ks::SHIFT, &shifted), "Shift, {sym:#x}, layout {layout}, window {window}, letters {letters}");
+                    }
+                }
+            }
         }
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();

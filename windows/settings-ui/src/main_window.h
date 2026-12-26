@@ -165,6 +165,8 @@ private:
         // Page 1
         ToggleBinding candidateForwardToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock candidateForwardSubtitle{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox selectionKeysCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock selectionKeysSubtitle{nullptr};
         ToggleBinding browserFirstToggle{};
         ToggleBinding abbrevToggle{};
         ToggleBinding englishToggle{};

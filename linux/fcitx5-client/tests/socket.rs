@@ -75,6 +75,7 @@ fn out_with(preedit: &str) -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: vec![],
     }
 }
@@ -2294,6 +2295,21 @@ fn with_the_window_open_only_letters_go_behind_others() {
     type_key(&mut c, &mut x, ONE);
     e.wait_keys(2);
     type_key(&mut c, &mut x, H);
+    e.wait_keys(3);
+}
+
+#[test]
+fn with_letters_in_the_window_only_the_others_go_behind_others() {
+    let (e, mut c) = Engine::start("letters", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 2);
+    e.answer(0, seqs[0], Out { candidate_selected: 0, candidate_total: 1, candidates: vec![w("他")], candidate_keys: 1, ..out_with("他") });
+    std::thread::sleep(Duration::from_millis(20));
+    // It would pick from the window.
+    let (f, _) = type_key(&mut c, &mut x, H);
+    assert!(f & addon::EAT != 0, "not the app's either");
+    e.wait_keys(2);
+    type_key(&mut c, &mut x, (0x71, 24));
     e.wait_keys(3);
 }
 

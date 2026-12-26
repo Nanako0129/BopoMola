@@ -834,6 +834,84 @@ def space_and_ctrl_punct_checks(c):
     c.commits.clear()
 
 
+def expanded_labels_checks(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §7.7) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    base_conf = "KeyScheme=2\nPrediction=1\nRerank=1\nCjkSpacing=0\nShiftToggle=0\n" + settings
+
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.cands.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return len(c.cands) > 9
+
+    c.focus_in()
+    write_settings_conf(base_conf + "CandidateVertical=0\n")
+    deadline = time.time() + 10.0
+    while not (expand() and c.cand_labels[0] == digits[0]) and time.time() < deadline:
+        pump(0.25)
+    c.press("Down")
+    cands, labels = list(c.cands), list(c.cand_labels)
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [""] * 9 + list(digits) + [""] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings_conf(base_conf + "CandidateVertical=1\n")
+    deadline = time.time() + 10.0
+    while expand() and time.time() < deadline:
+        pump(0.25)
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
+def selection_keys_checks(c):
+    """SelectionKeys hot-reload (docs/spec/keys-and-composition.md §4.1.6) under KeyScheme=2: with 1 an open window is labelled
+    A S D F G H J K L and `s` picks its second candidate, as `2` does; with 0 the labels are digits and `s` types ㄋ."""
+
+    base_conf = "KeyScheme=2\nPrediction=1\nRerank=1\nCandidateVertical=1\nCjkSpacing=0\nShiftToggle=0\n"
+
+    def probe(key):
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("su3")
+        c.cand_labels.clear()
+        c.press("Down")
+        labels = list(c.cand_labels)
+        before = c.preedit
+        c.press(key)
+        got = c.preedit
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        return labels, before, got
+
+    def reload_until(value, first):
+        write_settings_conf(base_conf + f"SelectionKeys={value}\n")
+        deadline = time.time() + 10.0
+        seen = probe("s")
+        while time.time() < deadline and seen[0][:1] != [first]:
+            pump(0.25)
+            seen = probe("s")
+        return seen
+
+    c.focus_in()
+    labels, before, got = reload_until(1, "A")
+    _, _, by_digit = probe("2")
+    check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
+          labels != [] and labels == list("ASDFGHJKL")[:len(labels)] + [""] * (len(labels) - 9), repr(labels))
+    check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
+    expanded_labels_checks(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
+    labels, before, got = reload_until(0, "1")
+    check("SelectionKeys=0 restored via hot-reload: labels 1-9 and s types ㄋ",
+          labels != [] and labels[:9] == list("123456789")[:len(labels)] and got == before + "ㄋ", repr((labels, before, got)))
+
+
 def simplified_output_checks(c, panel):
     """LINUX-PARITY-4: verify kimpanel /Fcitx/bopomola-simplified registration, TriggerProperty persistence & hot-reload
     commit conversion (with Traditional preedit/candidates and OpenCC TSPhrases), CAP_PASSWORD rejection, and restore."""
@@ -1508,6 +1586,8 @@ def main():
     full_width_checks(panel, c)
     cjk_spacing_checks(c)
     space_and_ctrl_punct_checks(c)
+    expanded_labels_checks(c)
+    selection_keys_checks(c)
     simplified_output_checks(c, panel)
     browser_first_syllable_checks(c)
     shift_enter_commit_only_checks(c)

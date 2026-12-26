@@ -126,6 +126,7 @@ struct TonelessKey {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 struct FirstEntry {
     r: u32,
     score: f64,
@@ -133,6 +134,7 @@ struct FirstEntry {
 }
 
 /// The lexicon's readings indexed for pattern lookup. Built once per lexicon; immutable afterwards.
+#[cfg_attr(test, derive(PartialEq))]
 pub struct PatternIndex {
     /// Identity of the `Lexicon` this index was built from; rejects lookups passed a different lexicon.
     lex_id: u64,
@@ -179,13 +181,14 @@ impl PatternIndex {
         let n_readings = lex.n_readings();
         let mut first_rows: Vec<(u64, FirstEntry)> = Vec::with_capacity(n_readings);
         let mut toneless_rows: Vec<(TonelessKey, u32, f64)> = Vec::with_capacity(n_readings);
-        let keys = lex.keys();
+        // Read through the load view, not the block cache, which a layout switch would otherwise fill with the lexicon's rows (docs/spec/decoder.md §3.5).
+        let lv = lex.startup_view();
         for r in 0..n_readings {
-            let range = lex.range(r);
+            let range = lv.range(r);
             if range.is_empty() {
                 continue;
             }
-            let key_ids = keys.key_of(r);
+            let key_ids = lv.key_of(r);
             let len = key_ids.len();
             if len == 0 || len > MAX_PATTERN_LEN {
                 continue;
@@ -208,11 +211,12 @@ impl PatternIndex {
             if !ok {
                 continue;
             }
-            let score = lex.ent(range.start).score;
+            let score = lv.ent(range.start).score;
             let r32 = r as u32;
             first_rows.push((pack_firsts(&syms[..len]), FirstEntry { r: r32, score, tids }));
             toneless_rows.push((TonelessKey { len: len as u8, ids: tids }, r32, score));
         }
+        drop(lv);
 
         // Sort by (key asc, score desc, r asc) to preserve exact reading-index order on score ties.
         first_rows.sort_by(|a, b| {
