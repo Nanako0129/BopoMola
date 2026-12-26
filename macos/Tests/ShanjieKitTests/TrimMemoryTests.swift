@@ -434,6 +434,34 @@ final class TrimMemoryTests: XCTestCase {
         XCTAssertEqual(c.client.text, "你好")
     }
 
+    /// Clicking a candidate is input like a key.
+    func testAPickStartsTheMinuteAgain() {
+        let shell = makeShell()
+        let open = HeldTimers()
+        shell.openIdleSchedule = { ms, fire in open.schedule(ms, fire) }
+        shell.idleTrimSchedule = { _, _ in }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var cleared = 0
+        shell.openIdleTrim = { _ in
+            cleared += 1
+            return 0
+        }
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3cl3")
+        c.press(125)  // Down
+        XCTAssertFalse(c.panel.items.isEmpty, "premise: a window")
+        clock += 59
+        XCTAssertTrue(c.session.candidateSelected(at: 0), "premise: a pick")
+        XCTAssertTrue(shell.composing, "premise: still open")
+        clock += 1
+        open.fireLast()
+        XCTAssertEqual(cleared, 0)
+        XCTAssertEqual(open.pending.map(\.ms), [59_000], "waits for the rest of the pick's minute")
+        c.press(Keys.enter)
+    }
+
     /// The core's trim failed: tried again a minute later.
     func testAFailedClearOfAnOpenCompositionIsTriedAgain() {
         let shell = makeShell()

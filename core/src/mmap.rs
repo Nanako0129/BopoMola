@@ -727,7 +727,7 @@ pub(crate) mod test_util {
         f()
     }
 
-    /// Shared macOS `proc_pid_rusage(RUSAGE_INFO_V4)` helper (`docs/spec/privacy.md` §4).
+    /// Shared macOS `proc_pid_rusage(RUSAGE_INFO_V4)` helper (`docs/spec/unsafe.md`).
     /// Strictly `target_os = "macos"` (not `target_vendor = "apple"`) so iOS `cargo check --lib --tests` stays clean.
     #[cfg(target_os = "macos")]
     fn macos_rusage_info_v4() -> [u64; 64] {
