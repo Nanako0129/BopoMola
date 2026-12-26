@@ -15,7 +15,7 @@ function both(r){return r.join("／")}
 var MISSING="現在讀不到各版數字，完整紀錄在基準測試頁。";
 /* 沒量或量失敗的格是 null。每版最後一次量測：[版本, 聊天 RSS, 開發集聊天, 開發集書面, 回報聊天, 回報書面, 書面 RSS]，答對句數 */
 var BENCH=fetch("/data/bench.json").then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){var last={};d.suite_v2.forEach(function(r){last[r.version]=r});if(!d.suite_v2.length)throw new Error("empty");
-  return Object.keys(last).map(function(v){var r=last[v],t=function(k){var a=r.accuracy&&r.accuracy[k];return a&&typeof a.top1==="number"?a.top1:null},c=r.speed||{},mb=function(x){return x&&x.rss_mb!=null?Math.round(x.rss_mb*10)/10:null};return[v,mb(c),t("dev302/chat"),t("dev302/formal"),t("user-reported/chat"),t("user-reported/formal"),mb(c.formal)]})});
+  return Object.keys(last).sort(function(a,b){return a.localeCompare(b,"en",{numeric:true})}).map(function(v){var r=last[v],t=function(k){var a=r.accuracy&&r.accuracy[k];return a&&typeof a.top1==="number"?a.top1:null},c=r.speed||{},mb=function(x){return x&&x.rss_mb!=null?Math.round(x.rss_mb*10)/10:null};return[v,mb(c),t("dev302/chat"),t("dev302/formal"),t("user-reported/chat"),t("user-reported/formal"),mb(c.formal)]})});
 
 (function(){
 var want="system",still=window.matchMedia&&window.matchMedia("(prefers-reduced-motion:reduce)").matches;

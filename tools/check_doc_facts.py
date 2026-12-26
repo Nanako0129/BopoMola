@@ -289,11 +289,12 @@ class Facts:
             suite = json.loads(self.read("site/data/bench.json"))["suite_v2"]
             newest = json.loads(self.read("site/data/kpi.json"))["versions"][0]
             reported = {r["version"]: r.get("accuracy", {}).get("user-reported/chat") for r in suite}
-            first, last = next(iter(reported)), list(reported)[-1]
+            order = sorted(reported, key=lambda v: [int(n) for n in v[1:].split(".")])  # the data follows the names of its files, the page the versions
+            first, last = order[0], order[-1]
             wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, last)}  # the page names these two; a failed cell of another version is no matter
             picks = f"{newest['replay']['dev302']['off']['picks_per100']:.2f}"
             talk = newest["holdout_talk_chat"]
-        except (ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
             self.errors.append(f"site/data: not the data this check knows ({type(exc).__name__}: {exc})")
             return
         for rel, version in (("site/data/bench.json", last), ("site/data/kpi.json", newest["version"])):

@@ -290,6 +290,14 @@ class DocFactsTests(unittest.TestCase):
         suite = [*data["suite_v2"][:-1], {"version": data["suite_v2"][-1]["version"], "failed": True}]
         self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), "site/data: ")
 
+    def test_the_order_of_the_versions_in_the_data(self) -> None:
+        """An old version measured again under a later file name, or v1.10.0 filed before v1.2.0, changes neither the first nor the newest."""
+        data = json.loads(self.texts[BENCH])
+        self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": data["suite_v2"][::-1]}, ensure_ascii=False)}), [])
+        old = self.clean.accuracy
+        ten = {rel: self.texts[rel].replace(f'"{old}"', '"v1.10.0"') for rel in (BENCH, KPI)}
+        self.refused(self.check(ten), "site/data/bench.json: the newest version is v1.10.0")
+
     def test_the_results_on_the_homepage(self) -> None:
         for rel, old, new in (
             (BENCH, '"top1": 73', '"top1": 74'),
