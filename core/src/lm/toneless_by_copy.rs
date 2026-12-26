@@ -927,7 +927,8 @@ mod tests {
 
     /// Words for the user to have added: some that the lexicon has too, others made of its characters, and now and then more of one reading than a decode
     /// tries (`DECODE_PER_READING`).
-    fn add(rng: &mut Rng, rows: &[(Vec<String>, String)], han: &[String]) -> UserWords {
+    /// `crowd`: words of one or two readings that sound the same, more than any limit lets through, of which many are added.
+    fn add(rng: &mut Rng, rows: &[(Vec<String>, String)], han: &[String], crowd: &[(Vec<String>, String)]) -> UserWords {
         let mut file = format!("{}\n", crate::user_words::HEADER);
         let (few, many) = (rng.next(30), if rng.one_in(8) { 60 } else { 0 });
         let one = rng.of(rows).0.clone();
@@ -944,12 +945,21 @@ mod tests {
             };
             file += &format!("{}\t{word}\n", reading.join(" "));
         }
+        for _ in 0..if crowd.is_empty() { 0 } else { 60 } {
+            let (reading, word) = rng.of(crowd);
+            file += &format!("{}\t{word}\n", reading.join(" "));
+        }
         // Those that are no word (one character, too long, not Han) are left out here.
         UserWords::parse(file.as_bytes()).ok().unwrap()
     }
 
-    fn teach(rng: &mut Rng, rows: &[(Vec<String>, String)], han: &[String]) -> Learner {
+    fn teach(rng: &mut Rng, rows: &[(Vec<String>, String)], han: &[String], crowd: &[(Vec<String>, String)]) -> Learner {
         let mut l = Learner::default();
+        // Picked after one another, as they are typed.
+        for _ in 0..if crowd.is_empty() { 0 } else { 60 } {
+            let (reading, word) = rng.of(crowd);
+            l.teach(&context_key(&rng.of(crowd).1), reading, word, "", 20_000 - rng.next(3) as i64);
+        }
         for _ in 0..rng.next(12) {
             let (reading, word) = rng.of(rows).clone();
             let other = rng.of(rows).1.clone();
@@ -1019,6 +1029,29 @@ mod tests {
                 }
                 rows.push((reading, word));
             }
+            // Every fourth lexicon has a crowd: more words of one reading than `PER_KEY`, in the lexicon as well as in the colloquial rows, some with another
+            // tone, and some also read with the sound that is taken for the first one (ㄓ and ㄗ, ㄕ and ㄙ). Its keys are typed most of the time.
+            let (mut crowd, mut codes) = (Vec::new(), codes.clone());
+            if seed % 4 < 1 {
+                let (a, b) = (3 + rng.next(4), rng.next(bodies.len()));
+                let like_a = [4, 3, 6, 5][a - 3];
+                let chars = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
+                for word in chars.iter().flat_map(|x| chars.iter().map(move |y| format!("{x}{y}"))) {
+                    let reading = vec![format!("{}{}", bodies[a], rng.of(&["ˊ", "ˊ", "ˊ", "ˇ"])), bodies[b].to_string()];
+                    let score = -1.0 - 0.5 * rng.next(kinds + 3) as f64;
+                    match rng.next(3) {
+                        _ if rows.contains(&(reading.clone(), word.clone())) => {}
+                        0 => base += &format!("{} {word} {score}\n", reading.join("-")),
+                        1 => talk += &format!("{}\t{word}\t{score}\tcolloq\n", reading.join("-")),
+                        _ => {}
+                    }
+                    if rng.one_in(3) {
+                        base += &format!("{}{}-{} {word} {score}\n", bodies[like_a], rng.of(&["ˊ", "ˋ"]), bodies[b]);
+                    }
+                    crowd.push((reading, word));
+                }
+                codes.extend((0..codes.len()).flat_map(|_| [codes[a].clone(), codes[b].clone()]).collect::<Vec<_>>());
+            }
             let dem = Demote::parse(&demoted).unwrap();
             // Every third lexicon comes with the table of how common a character's readings are.
             let mut capped = if seed % 3 == 0 {
@@ -1034,18 +1067,19 @@ mod tests {
                 capped.set_word_boost(true, 0.5);
             }
             for n in 0..4 {
-                let learner = teach(rng, &rows, han);
-                let own = add(rng, &rows, han);
+                let learner = teach(rng, &rows, han, &crowd);
+                let own = add(rng, &rows, han, &crowd);
                 walk(rng, &capped, lm, &codes, han, &rows, (&learner, &own), &mut compared, &format!("lexicon {seed}, walk {n}"));
             }
         }
         println!("{compared}");
-        // A lexicon gives about 75 cut columns, 30 of them between equal scores, 37 items and 350 cached paths, with 200 lexicons as with 3,000: half of that must be there.
+        // A lexicon gives about 90 cut columns, 36 of them between equal scores, 88 items, and 520 cached paths with 49 words of the user, with 200 lexicons as with
+        // 3,000: half of that must be there.
         let n = LEXICONS as usize;
-        assert!(CUT.get() > 37 * n && TIED.get() > 15 * n, "the beam cuts, also between equal scores");
-        assert!(compared.cached > 175 * n && compared.own > 10 * n, "the caches held paths, and words of the user on them");
+        assert!(CUT.get() > 45 * n && TIED.get() > 18 * n, "the beam cuts, also between equal scores");
+        assert!(compared.cached > 260 * n && compared.own > 24 * n, "the caches held paths, and words of the user on them");
         assert!(compared.with_tri > 5 * n, "the trigram table was in use, so the word before the last one is part of a path's key");
-        assert!(compared.with_reading > 5 * n && compared.items > 18 * n, "a reading table was in use, and spans had items");
+        assert!(compared.with_reading > 5 * n && compared.items > 44 * n, "a reading table was in use, and spans had items");
     }
 
     /// Scores that are no numbers are sorted without a panic: a positive NaN, as here, comes first (which sign a sum gives is up to the processor), then the
@@ -1114,8 +1148,8 @@ mod tests {
                 codes.extend((0..4).map(|_| rng.of(&all).clone()));
             }
             let han: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
-            let learner = teach(rng, &rows, &han);
-            let own = add(rng, &rows, &han);
+            let learner = teach(rng, &rows, &han, &[]);
+            let own = add(rng, &rows, &han, &[]);
             walk(rng, capped, lm, &codes, &han, &rows, (&learner, &own), &mut compared, &format!("walk {seed}"));
         }
         println!("{compared}");
