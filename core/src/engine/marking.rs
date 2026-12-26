@@ -124,7 +124,6 @@ impl Engine {
         }
         let held = self.hold_outside(start, end);
         self.syls[start..end].clone_from_slice(&reading);
-        self.as_typed.retain(|t| !(start..end).contains(&t.0) || t.1.starts_with(PUNCT_PREFIX));
         let teaches = |f: &Fixed| f.start == start && f.end == end && f.word == word && f.pre.as_ref().is_some_and(|p| *p != word);
         if !self.fixed.iter().any(teaches) {
             let (pre, path_new) = self.replaces(start, end, &word).unzip();

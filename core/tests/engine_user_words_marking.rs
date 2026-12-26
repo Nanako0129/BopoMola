@@ -1292,6 +1292,58 @@ fn a_word_with_its_typed_sounds_is_a_word_like_any_other() {
     assert!(o.preedit.ends_with("在家") && !o.preedit.starts_with("老李"), "{}", o.preedit);
 }
 
+/// A sound that a pick wrote over is stored as long as it can still be typed. A setting that was turned off since can have taken it away, and then the word
+/// has the sound of the pick, which can.
+#[test]
+fn a_typed_sound_is_stored_while_it_can_be_typed() {
+    let cases: [(&str, u32, &str, &str, bool, u32, bool); 8] = [
+        // (what, setting, typed, picked, the sandhi rule then, the setting then, whether the typed one is stored)
+        ("raised, nothing turned off", 0, "ㄨㄛˊ", "我", true, FUZZY_SOUND, true),
+        ("raised, the rule off", 0, "ㄨㄛˊ", "我", false, 0, false),
+        ("light, nothing turned off", 0, "ㄕㄥ˙", "生", true, FUZZY_SOUND, true),
+        ("light, the rule off", 0, "ㄕㄥ˙", "生", false, 0, false),
+        ("a slip, still read", FUZZY_ONE_SYM, "ㄍㄜ", "科", true, FUZZY_ONE_SYM | FUZZY_SOUND, true),
+        ("a slip, not read any more", FUZZY_ONE_SYM, "ㄍㄜ", "科", true, 0, false),
+        ("a sound of the lexicon", FUZZY_SOUND, "ㄙ", "師", true, 0, true),
+        ("a sound of the lexicon, both off", FUZZY_SOUND, "ㄙ", "師", false, 0, true),
+    ];
+    for (what, flags, typed_, picked, tone3, then, kept) in cases {
+        let mut e = tiny_with("ㄨㄛˇ 我 -2.0\nㄕㄥ 生 -4.0\nㄎㄜ 科 -3.0\nㄙ 思 -3.0\nㄕ 師 -3.0\n");
+        e.set_fuzzy(flags).unwrap();
+        typed(&mut e, "", &format!("ㄊㄚ {typed_}"));
+        assert_eq!(e.syllables()[1], typed_, "premise: {what}");
+        assert_eq!(pick(&mut e, picked).unwrap().preedit, format!("他{picked}"), "premise: {what}");
+        let own = e.syllables()[1].clone();
+        assert_ne!(own, typed_, "premise: {what}");
+        e.set_tone3(tone3).unwrap();
+        e.set_fuzzy(then).unwrap();
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added), "{what}");
+        assert_eq!(list(&e), [pair(&format!("ㄊㄚ {}", if kept { typed_ } else { &own }), &format!("他{picked}"))], "{what}");
+        e.key(k(Enter)).unwrap();
+        let stored = list(&e)[0].0.clone();
+        assert_eq!(typed(&mut e, "", &stored).preedit, format!("他{picked}"), "{what}");
+    }
+}
+
+/// A character that was picked for an English token has the sound of the character: a token is none, and the word is one to add.
+#[test]
+fn a_character_picked_for_a_token_has_its_own_sound() {
+    let mut e = tiny_with("ㄇㄠ 貓 -2.0\n");
+    e.set_english(true).unwrap();
+    e.set_english_reversal_guard(false).unwrap();
+    typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
+    press(&mut e, &[Key::ch('l', 0), Key::ch('a', 0)]);
+    assert_eq!(e.key(k(Space)).unwrap().preedit, "月薪la", "premise");
+    let n = e.key(k(Down)).unwrap().total;
+    press(&mut e, &vec![k(Right); n as usize - 1]);
+    assert_eq!(e.key(k(Enter)).unwrap().preedit, "月薪貓", "premise");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+    assert_eq!((list(&e), e.syllables()[2].as_str()), (vec![pair("ㄒㄧㄣ ㄇㄠ", "薪貓")], "ㄇㄠ"));
+    assert_eq!(e.key(k(Enter)).unwrap().commit, "月薪貓");
+}
+
 /// An English word picked for a syllable is that syllable when the text is typed again, and a syllable picked for an English token is that token.
 #[test]
 fn a_token_and_a_syllable_are_typed_again_as_they_were() {
@@ -1315,6 +1367,15 @@ fn a_token_and_a_syllable_are_typed_again_as_they_were() {
         assert_eq!(last(&mut e).preedit, "月薪AI", "premise");
         assert_eq!(taught(&mut e), want, "{over:?}");
     }
+    // Whatever is set meanwhile, a token is typed again as one.
+    let off = |e: &mut Engine| {
+        typed(e, "", "ㄩㄝˋ ㄒㄧㄣ");
+        assert_eq!(keys(e, "la ").preedit, "月薪la", "premise");
+        assert_eq!(last(e).preedit, "月薪貓", "premise");
+        e.set_tone3(false).unwrap();
+        assert!(!taught(e), "nor with a setting turned off");
+    };
+    off(&mut eng("ㄇㄠ 貓 -2.0\nㄒㄧㄣ-ㄇㄠ 薪貓 -0.1\n"));
     let mut e = eng("ㄇㄠ 貓 -2.0\nㄒㄧㄣ-ㄇㄠ 薪貓 -0.1\n");
     typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
     assert_eq!(keys(&mut e, "la ").preedit, "月薪la", "premise");
@@ -1831,6 +1892,33 @@ fn a_word_with_a_syllable_that_the_lexicon_lacks_can_be_added() {
     }
 }
 
+/// Which reading such a syllable gets, once no setting reads it and the word that held it is gone: the third tone for the second, as when the setting is
+/// turned off over free syllables, else the tone with the best character, else what a slip makes of it.
+#[test]
+fn a_syllable_that_nothing_reads_any_more_gets_a_reading() {
+    for (flags, typed_, now, text) in [(0, "ㄨㄛˊ", "ㄨㄛˇ", "我心"), (0, "ㄕㄥ˙", "ㄕㄥˋ", "聖心"), (FUZZY_ONE_SYM, "ㄍㄜ", "ㄎㄜ", "科心")] {
+        for gone in ["removed", "taken apart"] {
+            let mut e = tiny_with("ㄨㄛˇ 我 -2.0\nㄨㄛˋ 握 -1.0\nㄕㄥ 生 -4.0\nㄕㄥˋ 聖 -3.0\nㄎㄜ 科 -3.0\n");
+            e.set_fuzzy(flags).unwrap();
+            // A light tone is taken behind another syllable only.
+            assert_eq!(typed(&mut e, "", &format!("ㄊㄚ {typed_} ㄒㄧㄣ")).preedit, format!("他{text}"), "premise");
+            assert_eq!(e.syllables()[1], typed_, "premise");
+            assert_eq!(marked(&mark(&mut e, 2)).as_deref(), Some(text));
+            assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+            e.set_tone3(false).unwrap();
+            assert_eq!((e.set_fuzzy(0).unwrap().preedit, e.syllables()[1].as_str()), (format!("他{text}"), typed_), "the word holds it");
+            if gone == "removed" {
+                e.user_word_remove(&format!("{typed_} ㄒㄧㄣ"), text).unwrap();
+                e.key(k(End)).unwrap();
+            } else {
+                press(&mut e, &[k(End), k(Backspace)]);
+            }
+            let o = press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ"));
+            assert_eq!((e.syllables()[1].as_str(), o.preedit.chars().nth(1)), (now, text.chars().next()), "{typed_}, {gone}");
+        }
+    }
+}
+
 /// The lexicon has one number for every syllable that it lacks. The words of the user are told apart by the syllables themselves: in the text (with what
 /// the decoder keeps from the key before), in the window, in what is learned and forgotten, in both files and in Double Pinyin, also where no syllable of
 /// that sound is in the lexicon in any tone.
@@ -1869,10 +1957,13 @@ fn two_syllables_that_the_lexicon_lacks_are_not_one() {
             e.set_layout(Layout::Flypy);
             let shown = [(keys.0, a), (keys.1, b)].map(|(keys, w)| {
                 e.reset(ResetMode::Discard);
-                let o = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
                 let other = if w == a { b } else { a };
-                assert!(!o.candidates.iter().any(|c| *c == other.1), "{:?}", o.candidates);
-                o.candidates.iter().any(|c| *c == w.1)
+                // With half of the last syllable a word is listed when the lexicon has that sound in some tone; typed in full it always is.
+                let lists: Vec<_> = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap().candidates).skip(2).collect();
+                assert!(lists.iter().all(|l| !l.contains(&other.1.to_string())), "{lists:?}");
+                let has = lists.iter().map(|l| l.contains(&w.1.to_string())).collect::<Vec<_>>();
+                assert_eq!(has[0], has[1] && flags == 0, "{keys}");
+                has[1]
             });
             e.reset(ResetMode::Discard);
             e.set_layout(Layout::Standard);
