@@ -58,7 +58,7 @@ pub mod text {
 }
 
 /// Keeps the words out of a core file and away from a program that collects crashes (docs/spec/linux.md §10.1). One byte is too little for a file, and to
-/// the kernel it means that no collector is started; with 0 one still is. Not `PR_SET_DUMPABLE`: the engines would no longer see that this program is not
+/// the kernel it means that no collector is started; with 0 one still is, and where the hard limit is 0 already this fails and one is. Not `PR_SET_DUMPABLE`: the engines would no longer see that this program is not
 /// in a sandbox.
 pub fn no_core_file() -> bool {
     let none = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
@@ -501,8 +501,8 @@ pub enum Exit {
 /// The change under way.
 #[derive(Clone, Copy)]
 enum Step {
-    /// Of the first word that waits, which was at `at`. `again`: sent a second time.
-    Remove { at: usize, again: bool },
+    /// Of the first word that waits. `again`: sent a second time.
+    Remove { again: bool },
     Discard { older: bool },
     ReadAgain,
     Clear,
@@ -537,8 +537,8 @@ pub struct Model {
     left: Option<Exit>,
     /// After the removal of this word.
     focus: Option<(Word, Focus)>,
-    /// Where the last removal was in the list.
-    was_at: usize,
+    /// Where the last of `removing` is in the list, or once it is gone, the word that came after it.
+    last_at: usize,
 }
 
 impl Model {
@@ -696,6 +696,8 @@ impl Model {
         if !self.can_remove(w) {
             return None;
         }
+        // Not in the list: the button of a list that is no longer there.
+        self.last_at = self.place(w)?;
         self.unsay();
         self.removing.push_back(w.clone());
         self.advance()
@@ -818,7 +820,11 @@ impl Model {
             return;
         }
         let list = matches!(page, Page::List(_));
-        self.page = Some(page);
+        let old = self.page.replace(page);
+        if let (Some(Page::List(old)), Some(new)) = (old, self.list()) {
+            let next = || old.words.iter().skip(self.last_at).find_map(|w| new.place(w));
+            self.last_at = self.removing.back().and_then(|w| new.place(w)).or_else(next).unwrap_or(new.words.len());
+        }
         if list {
             let given_up = std::mem::take(&mut self.given_up);
             if !given_up.is_empty() && !self.usable() {
@@ -838,7 +844,7 @@ impl Model {
         let list = self.list().is_some();
         let ready = self.list().is_some_and(|l| l.status.state == STATE_READY);
         match step {
-            Step::Remove { at, again } => return self.removed(at, again, code),
+            Step::Remove { again } => return self.removed(again, code),
             Step::Clear => match code {
                 Some(DONE) => self.say(text::CLEARED),
                 // An empty list alone does not say that the files are gone.
@@ -865,7 +871,7 @@ impl Model {
         None
     }
 
-    fn removed(&mut self, at: usize, again: bool, code: Option<u8>) -> Option<Job> {
+    fn removed(&mut self, again: bool, code: Option<u8>) -> Option<Job> {
         let w = self.removing.front()?.clone();
         let still = self.place(&w);
         if let (Some(STALE), false, Some(now), true) = (code, again, still, self.usable()) {
@@ -884,16 +890,15 @@ impl Model {
             Some(STALE) => self.fail(text::REMOVE_STALE),
             _ => self.fail(text::REMOVE_FAILED),
         }
-        self.was_at = still.unwrap_or(at);
         if self.removing.is_empty() && list {
             self.hand_on(w);
         }
         None
     }
 
-    /// `of` was the last word to go: from its row the keyboard goes to the one that is there now.
+    /// `of` was the last word to go: from its row the keyboard goes to the one after it.
     fn hand_on(&mut self, of: Word) {
-        let next = self.places().find(|(i, _)| *i >= self.was_at).or_else(|| self.places().next_back());
+        let next = self.places().find(|(i, _)| *i >= self.last_at).or_else(|| self.places().next_back());
         self.focus = Some((of, next.map_or(Focus::Search, |(_, w)| Focus::Row(w.clone()))));
     }
 
@@ -934,7 +939,7 @@ impl Model {
     fn send_removal(&mut self, at: usize, again: bool) -> Option<Job> {
         let l = self.list()?;
         let c = Change::Remove { engine: l.engine?, version: l.status.version, index: at as u32 };
-        self.change(c, Step::Remove { at, again })
+        self.change(c, Step::Remove { again })
     }
 }
 

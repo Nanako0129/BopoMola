@@ -171,8 +171,8 @@ enum Then {
     /// Whether the list is still the one that is shown.
     Check,
     List,
-    /// The first of `queue`; `at` is where it stood, `again` that this is the second time.
-    Remove { at: usize, again: bool },
+    /// The first of `queue`; `again` that this is the second time.
+    Remove { again: bool },
     Delete(Asked),
     ReadFileAgain,
     Clear,
@@ -340,8 +340,8 @@ pub(crate) struct Model {
     /// The window came to the front while something was out: the list may have changed after it was read.
     recheck: bool,
     focus: Option<Focus>,
-    /// Where the last removal was in the list.
-    was_at: usize,
+    /// Where the last of `queue` is in the list, or once it is gone, the word that came after it.
+    last_at: usize,
 
     /// The job whose reply is awaited.
     out: Option<Out>,
@@ -373,7 +373,7 @@ impl Model {
             leaving: false,
             recheck: false,
             focus: None,
-            was_at: 0,
+            last_at: 0,
             out: None,
             last_number: 0,
             job: None,
@@ -574,6 +574,7 @@ impl Model {
         if !self.leaving {
             self.unsay(); // or the page could go before the user has read what did not work
         }
+        self.last_at = self.place(&word).unwrap_or(0);
         self.queue.push_back(word);
         self.advance();
         true
@@ -673,7 +674,7 @@ impl Model {
         if let Page::List(l) = &old {
             known.extend(l.items.iter().zip(&self.rows).map(|(w, r)| ((w.unfinished, &w.reading, &w.word), *r)));
         }
-        self.rows.clear();
+        let old_rows = std::mem::take(&mut self.rows);
         if let Page::List(l) = &self.page {
             // A row that says something else is another row.
             self.rows.extend(l.items.iter().map(|w| {
@@ -682,6 +683,8 @@ impl Model {
                     self.last_row
                 })
             }));
+            let next = || old_rows.iter().skip(self.last_at).find_map(|r| self.rows.iter().position(|x| x == r));
+            self.last_at = self.queue.back().and_then(|w| w.place(l)).or_else(next).unwrap_or(l.items.len());
             let given_up = std::mem::take(&mut self.given_up);
             let still = given_up.iter().any(|w| w.place(l).is_some());
             // Only a file that can be used tells by its list that a word is gone.
@@ -708,7 +711,7 @@ impl Model {
         let ready = status.is_some_and(|s| s.state == STATE_READY);
         match what {
             Then::Count | Then::Check | Then::List => {}
-            Then::Remove { at, again } => self.removed(at, again, code),
+            Then::Remove { again } => self.removed(again, code),
             Then::Delete(asked) => match code {
                 // The later broken file took the name of the older one: said, or it looks as if nothing was deleted. Only if the words can be used now.
                 Some(DONE) => self.tell(if asked == Asked::Older && ready { DELETED_OLDER } else { DELETED }),
@@ -735,7 +738,7 @@ impl Model {
     }
 
     /// The removal of the first of `queue` is over.
-    fn removed(&mut self, at: usize, again: bool, code: Option<u8>) {
+    fn removed(&mut self, again: bool, code: Option<u8>) {
         let Some(word) = self.queue.pop_front() else { return };
         let (here, ready) = (self.status().is_some(), self.file_is_ready());
         let still = self.place(&word);
@@ -754,15 +757,14 @@ impl Model {
             Some(_) => self.say(REMOVE_CHANGED),
             None => self.say(REMOVE_FAILED),
         }
-        self.was_at = still.unwrap_or(at);
         if self.queue.is_empty() && here {
             self.hand_on();
         }
     }
 
-    /// The last of `queue` is done: the keyboard goes to the row that is there now.
+    /// The last of `queue` is done: the keyboard goes to the row after it.
     fn hand_on(&mut self) {
-        let next = self.shown.iter().find(|i| **i >= self.was_at).or(self.shown.last());
+        let next = self.shown.iter().find(|i| **i >= self.last_at).or(self.shown.last());
         self.focus = Some(next.map_or(Focus::Search, |i| Focus::Row(self.rows[*i])));
     }
 
@@ -777,7 +779,7 @@ impl Model {
     fn send_first(&mut self, again: bool) {
         let at = self.queue.front().and_then(|w| self.place(w));
         if let (Some(at), Some(s)) = (at, self.status()) {
-            self.start(Ask::Remove { version: s.version, index: at as u32 }, Then::Remove { at, again });
+            self.start(Ask::Remove { version: s.version, index: at as u32 }, Then::Remove { again });
         }
     }
 

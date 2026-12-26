@@ -1108,6 +1108,69 @@ fn the_keyboard_goes_to_the_next_row() {
     (d.core.status.version, d.core.status.total) = (101, 3);
     d.settle();
     assert_eq!((d.rows(), d.focus_from(&now).as_deref()), (vec!["甲甲".to_owned(), "丁丁".to_owned()], Some("丁丁")));
+    // Also when it was far from the one before it, and when no removal was sent at all.
+    let mut d = Desk::opened(Core::many(8));
+    d.remove(&nth(1));
+    d.remove(&nth(6));
+    let now = Keyboard::Row(d.word(&nth(6)));
+    d.core.drop_word(&nth(6));
+    d.settle();
+    assert_eq!(d.focus_from(&now), Some(nth(7)));
+    for (x, next) in [(5, 7), (0, 2)] {
+        d.activated();
+        d.remove(&nth(x));
+        d.core.drop_word(&nth(x));
+        d.sent();
+        d.settle();
+        assert!(d.sent().is_empty());
+        assert_eq!(d.focus(), Some(nth(next)));
+    }
+}
+
+/// Whatever goes or comes elsewhere meanwhile: from the last word that was pressed to the first one after it that is still there, or else to the last row.
+#[test]
+fn the_keyboard_goes_to_the_next_row_in_any_order() {
+    let (mut went, mut unsent) = (0, 0);
+    for round in 0..20_000u64 {
+        let mut rng = Rng(0xF0C5 + round);
+        let mut next = 8;
+        let mut d = Desk::opened(Core::many(next));
+        // Every word there ever was, as the list has them.
+        let mut order = d.rows();
+        let (mut last, mut gone_elsewhere) = (String::new(), HashSet::new());
+        for _ in 0..30 {
+            match rng.below(8) {
+                0..=2 if !d.rows().is_empty() => {
+                    let b = rng.pick(&d.m.rows()).clone();
+                    if d.m.can_remove(&b) {
+                        last = b.word().to_string();
+                        d.remove_word(&b);
+                    }
+                }
+                3 if !d.core.words.is_empty() => {
+                    let x = rng.pick(&d.core.names()).clone();
+                    d.core.drop_word(&x);
+                    gone_elsewhere.insert(x);
+                }
+                4 => {
+                    d.core.add(&nth(next));
+                    order.insert(0, nth(next));
+                    next += 1;
+                }
+                5 => d.activated(),
+                _ => drop(d.step()),
+            }
+            if let Some(to) = d.focus() {
+                let rows = d.rows();
+                let at = order.iter().position(|x| *x == last).unwrap();
+                let want = order[at..].iter().find(|x| rows.contains(x)).or(rows.last()).map_or("search", |x| x.as_str());
+                assert_eq!(to, want, "round {round}: after {last}, in {rows:?}");
+                went += 1;
+                unsent += u32::from(gone_elsewhere.contains(&last));
+            }
+        }
+    }
+    assert!(went > 10_000 && unsent > 2_000, "{went} {unsent}");
 }
 
 #[test]
