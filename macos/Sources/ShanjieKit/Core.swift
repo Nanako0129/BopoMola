@@ -349,6 +349,9 @@ final class CoreEngine {
 
     func learningClear() -> Int32 { shanjie_engine_learning_clear(handle) }
 
+    /// The words the user added (docs/spec/user-words.md), in a file of their own in the learning directory.
+    func userWordsOpen(dir: String) -> Int32 { shanjie_engine_user_words_open(handle, dir) }
+
     /// bit0: a full rewrite of the learning file failed and no full rewrite or clear has succeeded
     /// since (docs/spec/learning.md §10; a failed append that falls back to a successful rewrite does not set it).
     /// `nil` on a non-zero code.

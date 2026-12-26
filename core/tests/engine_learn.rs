@@ -2615,7 +2615,7 @@ fn decode_with(e: &Engine, lexicon: &str, reading: &str, sinit: lm::Sinit, readi
     let s = shared();
     let capped = capped_over(lexicon);
     capped.set_reading_active(reading_term);
-    let learn = lm::Learn { learner: e.learner(), before: "", after: None, today: DAY, eps_global: lm::LEARN_EPS_GLOBAL, sinit };
+    let learn = lm::Learn { learner: e.learner(), before: "", after: None, today: DAY, eps_global: lm::LEARN_EPS_GLOBAL, sinit, user: None };
     lm::decode_segment_fuzzy(&capped, &syls(reading), &s.lm, s.lm.scoring(lm::Profile::Chat), "<s>", lm::End::Eos, core::BEAM_S1, Some(&learn), true, 0, core::fuzzy::DELTA_SOUND, None, None, None)
         .unwrap()
         .into_iter()

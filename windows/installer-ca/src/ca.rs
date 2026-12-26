@@ -9,7 +9,7 @@
 //! host process); `InstallTipLayout` dynamically loads System32 `input.dll` via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 use crate::{
     answer, build_ask_keep_template, expand_profile_image_path, is_host_path, memory_timing_dir, parse_pid, release_tip_layout_string, same_path, settings_layers, token, Answer, CANCEL_BUTTON,
-    ID_KEEP_MEMORY, ID_KEEP_SETTINGS, UNINSTALL_BUTTON,
+    ID_KEEP_MEMORY, ID_KEEP_SETTINGS, MEMORY_FILES, UNINSTALL_BUTTON,
 };
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -986,6 +986,15 @@ fn open_user_shanjie_dir(user_sid: &[u8]) -> Result<OwnedHandle, &'static str> {
     Ok(shanjie_h)
 }
 
+/// Deletes the files in `learning`, and `learning` itself when that leaves it empty.
+fn delete_memory_files(learning_h: OwnedHandle, user_sid: &[u8], count: &mut impl FnMut(FileDel)) {
+    for name in MEMORY_FILES {
+        count(delete_file_rel(learning_h.0, name, user_sid));
+    }
+    // Through its pinned handle (succeeds only if empty).
+    let _ = mark_delete(learning_h.0);
+}
+
 fn delete_memory(h: MSIHANDLE) -> u32 {
     let Some(user_sid) = effective_user_sid() else {
         log(h, "DeleteMemory: bad-token");
@@ -1020,12 +1029,7 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
                 log(h, "DeleteMemory: rejected-learning");
                 return ERROR_SUCCESS.0;
             }
-            for name in ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"] {
-                count(delete_file_rel(learning_h.0, name, &user_sid));
-            }
-            // Try removing `learning` via its pinned handle (succeeds only if empty).
-            let _ = mark_delete(learning_h.0);
-            drop(learning_h);
+            delete_memory_files(learning_h, &user_sid, &mut count);
         }
         Err(st) if st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND => {}
         Err(_) => {
@@ -1033,7 +1037,7 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
         }
     }
 
-    // Whitelisted file 5: `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
+    // Then `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
     count(delete_file_rel(shanjie_h.0, "host.lock", &user_sid));
 
     // Try removing empty `Shanjie` via its pinned handle (only if `learning` did not fail unexpectedly).
@@ -1167,6 +1171,37 @@ mod tests {
     fn format_guid_braced_matches_windows_guid_debug() {
         assert_eq!(format_guid_braced(RELEASE.clsid), format!("{{{:?}}}", GUID::from_u128(RELEASE.clsid)));
         assert_eq!(format_guid_braced(RELEASE.profile), format!("{{{:?}}}", GUID::from_u128(RELEASE.profile)));
+    }
+
+    /// `learning` with everything the core can leave there, and a file that is not ours.
+    #[test]
+    fn uninstall_deletes_user_words() {
+        let dir = std::env::temp_dir().join(format!("shanjie-uninstall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let ours = [
+            "learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev", "userwords.tsv", "userwords.tsv.tmp", "userwords.tsv.corrupt",
+        ];
+        for name in ours.into_iter().chain(["notes.txt"]) {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let path: Vec<u16> = format!(r"\??\{}", dir.display()).encode_utf16().collect();
+        let delete = || {
+            let access = (FILE_DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE).0;
+            let options = (FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).0;
+            let h = nt_open_rel(HANDLE::default(), &path, access, (FILE_SHARE_READ | FILE_SHARE_WRITE).0, options).ok().unwrap();
+            // Of an elevated account the owner can be the group of administrators.
+            let owner = handle_owner_sid(h.0).unwrap();
+            let mut deleted = 0;
+            delete_memory_files(h, &owner, &mut |r: FileDel| deleted += usize::from(matches!(r, FileDel::Deleted)));
+            deleted
+        };
+        assert_eq!(delete(), ours.len());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, ["notes.txt"]);
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        assert_eq!(delete(), 0);
+        assert!(!dir.exists(), "an empty folder goes too");
     }
 
     #[test]

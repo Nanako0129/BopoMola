@@ -59,11 +59,11 @@ pub const JOURNAL_MAX: usize = 1024;
 // core cross-compiles and its tests run in the iOS simulator; the iOS SDK's sys/fcntl.h and sys/errno.h have the same
 // values. The symlink and FIFO tests in core/tests/learn_store.rs fail if a value is wrong.
 #[cfg(target_vendor = "apple")]
-const O_NOFOLLOW: i32 = 0x0100;
+pub(crate) const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(target_vendor = "apple")]
-const O_NONBLOCK: i32 = 0x0004;
+pub(crate) const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_vendor = "apple")]
-const ELOOP: i32 = 62;
+pub(crate) const ELOOP: i32 = 62;
 #[cfg(target_vendor = "apple")]
 const F_FULLFSYNC: i32 = 51;
 #[cfg(target_vendor = "apple")]
@@ -73,19 +73,19 @@ const F_BARRIERFSYNC: i32 = 85;
 // the generic <asm-generic/fcntl.h> value, arm64 overrides it in <asm/fcntl.h> (O_DIRECTORY 040000, O_NOFOLLOW 0100000);
 // O_NONBLOCK and ELOOP are the generic values on both.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const O_NOFOLLOW: i32 = 0o400000;
+pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0o100000;
+pub(crate) const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-const O_NONBLOCK: i32 = 0o4000;
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-const ELOOP: i32 = 40;
+pub(crate) const ELOOP: i32 = 40;
 #[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 compile_error!("learn_store.rs has <fcntl.h> values only for macOS, x86_64 Linux and aarch64 Linux (O_NOFOLLOW differs by architecture)");
 
 #[cfg(unix)]
 extern "C" {
-    fn geteuid() -> u32;
+    pub(crate) fn geteuid() -> u32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
@@ -149,7 +149,7 @@ fn io<T>(r: std::io::Result<T>) -> Result<T, StoreError> {
 
 /// Removes `p`; a missing file is success.
 #[cfg(unix)]
-fn remove(p: &Path) -> Result<(), StoreError> {
+pub(crate) fn remove(p: &Path) -> Result<(), StoreError> {
     match fs::remove_file(p) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(StoreError::Io),
         _ => Ok(()),
@@ -226,26 +226,33 @@ fn parse(line: &str) -> Option<Record> {
     valid(&r).then_some(r)
 }
 
+/// Creates `dir` (0700) if needed and checks its owner.
+#[cfg(unix)]
+pub(crate) fn open_dir(dir: &Path) -> Result<(), StoreError> {
+    match DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(StoreError::Io),
+        _ => {}
+    }
+    // lstat: a symlink in place of the directory is refused rather than followed.
+    let md = io(fs::symlink_metadata(dir))?;
+    if !md.is_dir() {
+        return Err(StoreError::Io);
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if md.uid() != unsafe { geteuid() } {
+        return Err(StoreError::Ownership);
+    }
+    if md.mode() & 0o777 != 0o700 {
+        io(fs::set_permissions(dir, Permissions::from_mode(0o700)))?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 impl LearnStore {
-    /// Creates `dir` (0700) if needed, checks its owner, loads `FILE`.
+    /// Opens the directory (`open_dir`), loads `FILE`.
     pub fn open(dir: &Path) -> Result<(LearnStore, Vec<Record>, Opened), StoreError> {
-        match DirBuilder::new().recursive(true).mode(0o700).create(dir) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(StoreError::Io),
-            _ => {}
-        }
-        // lstat: a symlink in place of the directory is refused rather than followed.
-        let md = io(fs::symlink_metadata(dir))?;
-        if !md.is_dir() {
-            return Err(StoreError::Io);
-        }
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        if md.uid() != unsafe { geteuid() } {
-            return Err(StoreError::Ownership);
-        }
-        if md.mode() & 0o777 != 0o700 {
-            io(fs::set_permissions(dir, Permissions::from_mode(0o700)))?;
-        }
+        open_dir(dir)?;
         let store = LearnStore { dir: dir.to_path_buf() };
         let (records, opened) = store.load(FILE)?;
         Ok((store, records, opened))
@@ -446,7 +453,7 @@ impl LearnStore {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::{lines, parse, LearnStore, Opened, Record, StoreError, CORRUPT, PREV, FILE, HEADER, MAX_BYTES, TMP};
     use std::ffi::c_void;
     use std::mem::{offset_of, size_of, zeroed};
@@ -486,7 +493,7 @@ mod win {
         FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
     };
 
-    pub(super) struct OwnedHandle(HANDLE);
+    pub(crate) struct OwnedHandle(HANDLE);
 
     // SAFETY: A Win32 file/directory/token HANDLE is process-wide kernel state, not thread-affine;
     // transferring exclusive ownership to another thread is sound (`CloseHandle` may run on any thread).
@@ -501,7 +508,7 @@ mod win {
             }
         }
 
-        fn raw(&self) -> HANDLE {
+        pub(crate) fn raw(&self) -> HANDLE {
             self.0
         }
     }
@@ -565,14 +572,14 @@ mod win {
         }
     }
 
-    struct TokenIdentity {
+    pub(crate) struct TokenIdentity {
         // `Vec<u64>` guarantees 8-byte alignment for `TOKEN_USER` / `TOKEN_OWNER` on both 32-bit and 64-bit targets.
         user_buf: Vec<u64>,
         owner_buf: Vec<u64>,
     }
 
     impl TokenIdentity {
-        fn current() -> Result<Self, StoreError> {
+        pub(crate) fn current() -> Result<Self, StoreError> {
             let mut raw_tok: HANDLE = ptr::null_mut();
             // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for `OpenProcessToken`.
             let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_tok) };
@@ -721,7 +728,7 @@ mod win {
         }
     }
 
-    fn file_info(h: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, StoreError> {
+    pub(crate) fn file_info(h: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, StoreError> {
         // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 C struct.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
         // SAFETY: `h` is a valid open file/directory handle.
@@ -760,7 +767,7 @@ mod win {
         Ok(())
     }
 
-    fn is_handle_owned_by_us(h: HANDLE, tok: &TokenIdentity) -> Result<bool, StoreError> {
+    pub(crate) fn is_handle_owned_by_us(h: HANDLE, tok: &TokenIdentity) -> Result<bool, StoreError> {
         let mut owner_sid: PSID = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: `h` has `READ_CONTROL`; `sd` is freed via `LocalMem` on return.
@@ -851,7 +858,7 @@ mod win {
         Ok(())
     }
 
-    fn open_handle_raw(
+    pub(crate) fn open_handle_raw(
         path: &Path,
         access: u32,
         share: u32,
@@ -979,7 +986,7 @@ mod win {
 
     /// Deletes a non-directory entry (deleting a file symlink itself without following it).
     /// Missing file is success; directories and directory junctions fail with `StoreError::Io`.
-    fn delete_file_safe(path: &Path) -> Result<(), StoreError> {
+    pub(crate) fn delete_file_safe(path: &Path) -> Result<(), StoreError> {
         let h = match open_handle_raw(
             path,
             DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -999,7 +1006,8 @@ mod win {
         mark_delete_handle(h.raw())
     }
 
-    fn rename_by_handle(h: HANDLE, dst_abs: &Path) -> Result<(), StoreError> {
+    /// `replace`: whether an entry already at `dst_abs` is replaced or makes this fail.
+    pub(crate) fn rename_by_handle(h: HANDLE, dst_abs: &Path, replace: bool) -> Result<(), StoreError> {
         let wide = path_to_wide(dst_abs)?;
         // `FileNameLength` is in bytes and excludes the trailing NUL.
         let name_bytes = u32::try_from((wide.len() - 1).checked_mul(2).ok_or(StoreError::Io)?).map_err(|_| StoreError::Io)?;
@@ -1011,7 +1019,7 @@ mod win {
         // SAFETY: `buf` is zero-initialized, 8-byte aligned, and at least `total_len` bytes long.
         unsafe {
             let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
-            (*info).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            (*info).Anonymous.Flags = if replace { FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS } else { 0 };
             (*info).RootDirectory = ptr::null_mut();
             (*info).FileNameLength = name_bytes;
             let dst = (buf.as_mut_ptr() as *mut u8).add(header_len) as *mut u16;
@@ -1030,7 +1038,7 @@ mod win {
         unsafe {
             let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
             (*info).Anonymous.Flags = 0;
-            (*info).Anonymous.ReplaceIfExists = 1;
+            (*info).Anonymous.ReplaceIfExists = replace.into();
         }
         // SAFETY: `h` has `DELETE`; `buf` contains a valid `FILE_RENAME_INFO` of `total_u32` bytes.
         if unsafe { SetFileInformationByHandle(h, FileRenameInfo, buf.as_ptr().cast(), total_u32) } == 0 {
@@ -1039,7 +1047,7 @@ mod win {
         Ok(())
     }
 
-    fn read_capped(h: HANDLE, cap: u64) -> Result<Vec<u8>, StoreError> {
+    pub(crate) fn read_capped(h: HANDLE, cap: u64) -> Result<Vec<u8>, StoreError> {
         let cap_usize = usize::try_from(cap).map_err(|_| StoreError::Io)?;
         let mut out = Vec::new();
         let mut chunk = [0u8; 64 * 1024];
@@ -1058,7 +1066,7 @@ mod win {
         Ok(out)
     }
 
-    fn write_all_handle(h: HANDLE, mut data: &[u8]) -> Result<(), StoreError> {
+    pub(crate) fn write_all_handle(h: HANDLE, mut data: &[u8]) -> Result<(), StoreError> {
         while !data.is_empty() {
             let want = data.len().min(1 << 20) as u32;
             let mut wrote: u32 = 0;
@@ -1071,72 +1079,148 @@ mod win {
         Ok(())
     }
 
+    /// Creates `dir` without traversing reparse points, pins it against rename/delete,
+    /// checks ownership (`TokenUser || TokenOwner`), tightens DACL + Mandatory Label +
+    /// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` via NTFS File-ID-verified `CreateFileW`. Returns its absolute path and the pin.
+    pub(crate) fn open_dir(dir: &Path, tok: &TokenIdentity) -> Result<(PathBuf, OwnedHandle), StoreError> {
+        let abs_dir = absolute_path(dir)?;
+        // Use DACL-only SECURITY_ATTRIBUTES at CreateDirectoryW time (no SACL so SeSecurityPrivilege is
+        // never required), then apply DACL + Mandatory Label (`S:(ML;;NRNW;;;ME)`) via SetKernelObjectSecurity below.
+        let dir_create_sd = SecurityDesc::from_sddl(&tok.dir_dacl_sddl()?)?;
+        let dir_sd = SecurityDesc::from_sddl(&tok.dir_sddl()?)?;
+        ensure_dir_no_reparse(&abs_dir, &dir_create_sd)?;
+
+        // Step 1: read-only open without `FILE_SHARE_DELETE` pins the directory against rename/delete
+        // while still allowing concurrent `LearnStore::open` calls on the same directory.
+        let dir_handle = open_handle_raw(
+            &abs_dir,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map_err(|_| StoreError::Io)?;
+
+        // SAFETY: `dir_handle` is a valid open handle.
+        if unsafe { GetFileType(dir_handle.raw()) } != FILE_TYPE_DISK {
+            return Err(StoreError::Io);
+        }
+        let info = file_info(dir_handle.raw())?;
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Err(StoreError::Io);
+        }
+        if !is_handle_owned_by_us(dir_handle.raw(), tok)? {
+            return Err(StoreError::Ownership);
+        }
+
+        // Step 2: while `dir_handle` remains open and pinned without `FILE_SHARE_DELETE`, open a
+        // write handle via `CreateFileW` and verify identical NTFS File ID, type, attributes and owner (zero TOCTOU).
+        let write_handle = open_handle_raw(
+            &abs_dir,
+            WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map_err(|_| StoreError::Io)?;
+        // SAFETY: `write_handle` is a valid open handle.
+        if unsafe { GetFileType(write_handle.raw()) } != FILE_TYPE_DISK {
+            return Err(StoreError::Io);
+        }
+        let write_info = file_info(write_handle.raw())?;
+        if !same_file_id(&info, &write_info)
+            || (write_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || (write_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !is_handle_owned_by_us(write_handle.raw(), tok)?
+        {
+            return Err(StoreError::Io);
+        }
+        dir_sd.apply_to_handle(write_handle.raw())?;
+        set_not_content_indexed(write_handle.raw())?;
+        drop(write_handle);
+        Ok((abs_dir, dir_handle))
+    }
+
+    /// Creates the file `path`, in place of a file or link at that name, for this account and SYSTEM only. Its handle can write, delete and
+    /// rename it, and do what `access` adds; nothing else can open the file until the handle is closed.
+    pub(crate) fn create_private(path: &Path, access: u32, tok: &TokenIdentity) -> Result<OwnedHandle, StoreError> {
+        // CreateFileW takes DACL-only SECURITY_ATTRIBUTES (protected DACL from creation without needing
+        // SeSecurityPrivilege); `apply_to_handle` immediately sets `S:(ML;;NRNW;;;ME)` before any bytes are written.
+        let file_create_sd = SecurityDesc::from_sddl(&tok.file_dacl_sddl()?)?;
+        let file_sd = SecurityDesc::from_sddl(&tok.file_sddl()?)?;
+        delete_file_safe(path)?;
+
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: file_create_sd.raw(),
+            bInheritHandle: 0,
+        };
+        let h = open_handle_raw(
+            path,
+            access | DELETE | GENERIC_WRITE | READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+            0,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_FLAG_OPEN_REPARSE_POINT,
+            Some(&sa),
+        )
+        .map_err(|_| StoreError::Io)?;
+        if file_sd.apply_to_handle(h.raw()).and_then(|()| set_not_content_indexed(h.raw())).is_err() {
+            discard(h, path);
+            return Err(StoreError::Io);
+        }
+        Ok(h)
+    }
+
+    /// Deletes the file `h` that stands at `path`.
+    pub(crate) fn discard(h: OwnedHandle, path: &Path) {
+        let _ = mark_delete_handle(h.raw());
+        drop(h);
+        let _ = delete_file_safe(path);
+    }
+
+    /// Moves the file at `from`, which is open as `h`, to `to` (`replace`: over an entry that is there). While `h` remains open, opens a
+    /// write/delete handle via `CreateFileW` and verifies identical NTFS File ID, type, attributes, link count and owner (zero TOCTOU),
+    /// tightens its DACL, Mandatory Label and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`, closes `h`,
+    /// and atomically renames the file via `FileRenameInfoEx`.
+    pub(crate) fn set_aside(from: &Path, to: &Path, h: OwnedHandle, h_info: &BY_HANDLE_FILE_INFORMATION, tok: &TokenIdentity, replace: bool) -> Result<(), StoreError> {
+        let qh = open_handle_raw(
+            from,
+            DELETE | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .map_err(|_| StoreError::Io)?;
+        // SAFETY: `qh` is a valid open handle.
+        if unsafe { GetFileType(qh.raw()) } != FILE_TYPE_DISK {
+            return Err(StoreError::Io);
+        }
+        let q_info = file_info(qh.raw())?;
+        if !same_file_id(h_info, &q_info)
+            || (q_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+            || (q_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || q_info.nNumberOfLinks != 1
+            || !is_handle_owned_by_us(qh.raw(), tok)?
+        {
+            return Err(StoreError::Io);
+        }
+        let file_sd = SecurityDesc::from_sddl(&tok.file_sddl()?)?;
+        file_sd.apply_to_handle(qh.raw())?;
+        set_not_content_indexed(qh.raw())?;
+        drop(h);
+        rename_by_handle(qh.raw(), to, replace)
+    }
+
     impl LearnStore {
-        /// Creates `dir` without traversing reparse points, pins it against rename/delete,
-        /// checks ownership (`TokenUser || TokenOwner`), tightens DACL + Mandatory Label +
-        /// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` via NTFS File-ID-verified `CreateFileW`, then loads `FILE`.
+        /// Opens the directory (`open_dir`), then loads `FILE`.
         pub fn open(dir: &Path) -> Result<(LearnStore, Vec<Record>, Opened), StoreError> {
-            let abs_dir = absolute_path(dir)?;
             let tok = TokenIdentity::current()?;
-            // Use DACL-only SECURITY_ATTRIBUTES at CreateDirectoryW time (no SACL so SeSecurityPrivilege is
-            // never required), then apply DACL + Mandatory Label (`S:(ML;;NRNW;;;ME)`) via SetKernelObjectSecurity below.
-            let dir_create_sd = SecurityDesc::from_sddl(&tok.dir_dacl_sddl()?)?;
-            let dir_sd = SecurityDesc::from_sddl(&tok.dir_sddl()?)?;
-            ensure_dir_no_reparse(&abs_dir, &dir_create_sd)?;
-
-            // Step 1: read-only open without `FILE_SHARE_DELETE` pins the directory against rename/delete
-            // while still allowing concurrent `LearnStore::open` calls on the same directory.
-            let dir_handle = open_handle_raw(
-                &abs_dir,
-                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-            )
-            .map_err(|_| StoreError::Io)?;
-
-            // SAFETY: `dir_handle` is a valid open handle.
-            if unsafe { GetFileType(dir_handle.raw()) } != FILE_TYPE_DISK {
-                return Err(StoreError::Io);
-            }
-            let info = file_info(dir_handle.raw())?;
-            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-                || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            {
-                return Err(StoreError::Io);
-            }
-            if !is_handle_owned_by_us(dir_handle.raw(), &tok)? {
-                return Err(StoreError::Ownership);
-            }
-
-            // Step 2: while `dir_handle` remains open and pinned without `FILE_SHARE_DELETE`, open a
-            // write handle via `CreateFileW` and verify identical NTFS File ID, type, attributes and owner (zero TOCTOU).
-            let write_handle = open_handle_raw(
-                &abs_dir,
-                WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-            )
-            .map_err(|_| StoreError::Io)?;
-            // SAFETY: `write_handle` is a valid open handle.
-            if unsafe { GetFileType(write_handle.raw()) } != FILE_TYPE_DISK {
-                return Err(StoreError::Io);
-            }
-            let write_info = file_info(write_handle.raw())?;
-            if !same_file_id(&info, &write_info)
-                || (write_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-                || (write_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                || !is_handle_owned_by_us(write_handle.raw(), &tok)?
-            {
-                return Err(StoreError::Io);
-            }
-            dir_sd.apply_to_handle(write_handle.raw())?;
-            set_not_content_indexed(write_handle.raw())?;
-            drop(write_handle);
-
+            let (abs_dir, dir_handle) = open_dir(dir, &tok)?;
             let store = LearnStore { dir: dir.to_path_buf(), abs_dir, _dir_handle: dir_handle };
             let (records, opened) = store.load_with(FILE, &tok)?;
             Ok((store, records, opened))
@@ -1213,38 +1297,9 @@ mod win {
             Ok((records, Opened::Loaded { skipped }))
         }
 
-        /// Step 2 of load: while `h` remains open, opens a write/delete handle via `CreateFileW`
-        /// and verifies identical NTFS File ID, type, attributes, link count and owner (zero TOCTOU),
-        /// tightens its DACL, Mandatory Label and `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`, closes `h`,
-        /// and atomically renames the file to `CORRUPT` via `FileRenameInfoEx`.
+        /// Step 2 of load: renames the file to `CORRUPT` (`set_aside`), replacing an older copy.
         fn quarantine(&self, h: OwnedHandle, h_info: &BY_HANDLE_FILE_INFORMATION, tok: &TokenIdentity) -> Result<(), StoreError> {
-            let qh = open_handle_raw(
-                &self.abs_dir.join(FILE),
-                DELETE | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-            .map_err(|_| StoreError::Io)?;
-            // SAFETY: `qh` is a valid open handle.
-            if unsafe { GetFileType(qh.raw()) } != FILE_TYPE_DISK {
-                return Err(StoreError::Io);
-            }
-            let q_info = file_info(qh.raw())?;
-            if !same_file_id(h_info, &q_info)
-                || (q_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
-                || (q_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                || q_info.nNumberOfLinks != 1
-                || !is_handle_owned_by_us(qh.raw(), tok)?
-            {
-                return Err(StoreError::Io);
-            }
-            let file_sd = SecurityDesc::from_sddl(&tok.file_sddl()?)?;
-            file_sd.apply_to_handle(qh.raw())?;
-            set_not_content_indexed(qh.raw())?;
-            drop(h);
-            rename_by_handle(qh.raw(), &self.abs_dir.join(CORRUPT))
+            set_aside(&self.abs_dir.join(FILE), &self.abs_dir.join(CORRUPT), h, h_info, tok, true)
         }
 
         pub fn save(&self, records: &[Record]) -> Result<(), StoreError> {
@@ -1261,44 +1316,20 @@ mod win {
             buf.push('\n');
             lines(records, &mut buf);
 
-            let tok = TokenIdentity::current()?;
-            // CreateFileW takes DACL-only SECURITY_ATTRIBUTES (protected DACL from creation without needing
-            // SeSecurityPrivilege); `apply_to_handle` immediately sets `S:(ML;;NRNW;;;ME)` before any bytes are written.
-            let file_create_sd = SecurityDesc::from_sddl(&tok.file_dacl_sddl()?)?;
-            let file_sd = SecurityDesc::from_sddl(&tok.file_sddl()?)?;
             let tmp = self.abs_dir.join(TMP);
-            delete_file_safe(&tmp)?;
-
-            let sa = SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: file_create_sd.raw(),
-                bInheritHandle: 0,
-            };
-            let h = open_handle_raw(
-                &tmp,
-                DELETE | GENERIC_WRITE | READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
-                0,
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_FLAG_OPEN_REPARSE_POINT,
-                Some(&sa),
-            )
-            .map_err(|_| StoreError::Io)?;
+            let h = create_private(&tmp, 0, &TokenIdentity::current()?)?;
 
             let res = (|| -> Result<(), StoreError> {
-                file_sd.apply_to_handle(h.raw())?;
-                set_not_content_indexed(h.raw())?;
                 write_all_handle(h.raw(), buf.as_bytes())?;
                 // SAFETY: `h` is a valid open handle with write access.
                 if unsafe { FlushFileBuffers(h.raw()) } == 0 && !rename_unsynced {
                     return Err(StoreError::Io);
                 }
-                rename_by_handle(h.raw(), &self.abs_dir.join(name))
+                rename_by_handle(h.raw(), &self.abs_dir.join(name), true)
             })();
 
             if res.is_err() {
-                let _ = mark_delete_handle(h.raw());
-                drop(h);
-                let _ = delete_file_safe(&tmp);
+                discard(h, &tmp);
                 return Err(StoreError::Io);
             }
             Ok(())

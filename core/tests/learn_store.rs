@@ -7,7 +7,7 @@ use core::learn::{Learner, Record};
 use core::learn_store::{LearnStore, Opened, StoreError, CORRUPT, PREV, FILE, HEADER, MAX_BYTES, TMP};
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
@@ -88,6 +88,14 @@ fn existing_directory_of_ours_is_chmodded_to_0700() {
 #[cfg(unix)]
 #[test]
 fn directory_owned_by_another_user_is_refused() {
+    // For root itself /usr is a directory of ours, which opening makes private. A new directory belongs to the effective user.
+    let (p, _dir) = temp();
+    let root = fs::metadata(&p).unwrap().uid() == 0;
+    fs::remove_dir(&p).unwrap();
+    if root {
+        eprintln!("not checked as root: a directory of another account");
+        return;
+    }
     // /usr is root-owned on macOS; the check must refuse it before any write or chmod.
     assert_eq!(LearnStore::open(Path::new("/usr")).err(), Some(StoreError::Ownership));
 }

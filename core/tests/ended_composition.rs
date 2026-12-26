@@ -150,6 +150,63 @@ const BACKSPACE: u32 = 4;
 const ESC: u32 = 6;
 const ENDS: [&str; 5] = ["Enter", "Esc", "Backspace", "reset, commit", "reset, discard"];
 
+/// Ends the open composition in one of the `ENDS`; whether it is gone.
+unsafe fn end_with(e: *mut ShanjieEngine, end: &str) -> bool {
+    // SAFETY: a live handle.
+    unsafe {
+        let one = |kind| (0..200).any(|_| key(e, kind, '\0', 0).is_empty());
+        match end {
+            "Enter" => one(ENTER),
+            "Esc" => one(ESC),
+            "Backspace" => one(BACKSPACE),
+            _ => {
+                let mut o = std::ptr::null_mut();
+                assert_eq!(shanjie_engine_reset(e, u32::from(end.ends_with("discard")), &mut o), 0);
+                text_of(o).is_empty()
+            }
+        }
+    }
+}
+
+/// docs/spec/user-words.md: a word the user added stays, in the list and nowhere else. One that is removed while a composition shows it goes with that
+/// composition, although the engine has to know it until then so as not to learn it again (`Engine::barred`).
+fn words_of_the_user(path: impl Fn(&str) -> CString) {
+    let dir = std::env::temp_dir().join(format!("shanjie-ended-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cdir = CString::new(dir.to_str().unwrap()).unwrap();
+    let (reading, word) = (CString::new("ㄩㄝˋ ㄒㄧㄣ").unwrap(), CString::new("閱心").unwrap());
+    let mark = Mark::text("閱心");
+    for (layout, keys) in [(0, "m,4vup "), (2, "ytxn")] {
+        // SAFETY: the handle and the outputs are made, used and freed once, here, on this thread.
+        unsafe {
+            let mut e = std::ptr::null_mut();
+            assert_eq!(shanjie_engine_new(path("data/lexicon").as_ptr(), layout, &mut e), 0);
+            assert_eq!(shanjie_engine_load_lm(e, path("data/lm/bigram.sjlm").as_ptr()), 0);
+            assert_eq!(shanjie_engine_set_learning(e, 1), 0);
+            assert_eq!(shanjie_engine_user_words_open(e, cdir.as_ptr()), 0);
+            let none = mark.find().len();
+            for end in ENDS {
+                for remove in [false, true] {
+                    assert_eq!(shanjie_engine_user_word_add(e, reading.as_ptr(), word.as_ptr()), 0);
+                    let listed = mark.find().len();
+                    let shown = keys.chars().map(|c| if c == ' ' { key(e, SPACE, '\0', 0) } else { key(e, CHAR, c, 0) }).last().unwrap();
+                    check(shown == "閱心" && listed > none && mark.find().len() > listed, || format!("premise: layout {layout}: it is listed and shown"));
+                    drop(shown);
+                    if remove {
+                        assert_eq!(shanjie_engine_user_word_remove(e, reading.as_ptr(), word.as_ptr()), 0);
+                        check(mark.find().len() > none, || format!("premise: layout {layout}: the open composition still has it"));
+                    }
+                    check(end_with(e, end), || format!("premise: layout {layout}, {end}: ended"));
+                    let (found, may) = (mark.find(), if remove { none } else { listed });
+                    check(found.len() <= may, || format!("layout {layout}, {end}, removed: {remove}: {found:?} (block size, offset), {may} may stay"));
+                }
+            }
+            shanjie_engine_free(e);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "searches the whole heap many times: release build only")]
 fn nothing_of_an_ended_composition_is_on_the_heap() {
@@ -198,17 +255,7 @@ fn nothing_of_an_ended_composition_is_on_the_heap() {
                     for (m, (seen, &before)) in marks.iter().zip(seen.iter_mut().zip(&before)) {
                         *seen |= m.find().len() > before;
                     }
-                    let one = |kind| (0..200).any(|_| key(e, kind, '\0', 0).is_empty());
-                    let ended = match end {
-                        "Enter" => one(ENTER),
-                        "Esc" => one(ESC),
-                        "Backspace" => one(BACKSPACE),
-                        _ => {
-                            assert_eq!(shanjie_engine_reset(e, u32::from(end.ends_with("discard")), &mut o), 0);
-                            text_of(o).is_empty()
-                        }
-                    };
-                    check(ended, || format!("premise: {keys:?}, {end}: ended"));
+                    check(end_with(e, end), || format!("premise: {keys:?}, {end}: ended"));
                     for (i, (m, &before)) in marks.iter().zip(&before).enumerate() {
                         let found = m.find();
                         if found.len() > before {
@@ -230,4 +277,6 @@ fn nothing_of_an_ended_composition_is_on_the_heap() {
         left.iter().map(line).collect::<Vec<_>>().join("\n")
     });
     check(unseen.is_empty(), || format!("premise: no piece is found while these are open: {:?}", unseen.iter().map(|&n| cases[n].1).collect::<Vec<_>>()));
+    // In this test and not in one of its own: two at once would find each other's blocks.
+    words_of_the_user(path);
 }

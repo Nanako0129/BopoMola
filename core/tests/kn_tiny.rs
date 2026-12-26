@@ -247,7 +247,7 @@ fn learned_entry_skips_kneser_ney_and_its_neighbour_does_not() {
     let (before, today) = ("我們", 20_000);
     let mut learner = Learner::from_records(Vec::new());
     assert!(!learner.teach(&context_key(before), &reading, "佔", "占", today).is_empty(), "premise: a context record for 佔");
-    let learn = Learn { learner: &learner, before, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: core::lm::Sinit::Off };
+    let learn = Learn { learner: &learner, before, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: core::lm::Sinit::Off, user: None };
     let lam = Profile::Chat.lambda();
     let nb = decode_segment_learned(&capped, &reading, &on, lam, "<s>", End::Eos, 64, Some(&learn), true).unwrap();
     let path = |w: &str| nb.iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == w).map(|(s, ws)| (*s, ws[0].1)).unwrap();
@@ -291,11 +291,72 @@ fn total_score_equals_the_top_decode_with_a_learned_word_and_kn_on() {
     e.key(Key::new(KeyKind::Enter)).unwrap();
     assert!(e.learner().records().iter().any(|r| r.word == "佔"), "premise: 佔 was learned");
     assert_eq!(type_zhan(&mut e).preedit, "佔", "premise: the learned word is on the best path");
-    let learn = Learn { learner: e.learner(), before: left, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: core::lm::Sinit::Off };
+    let learn = Learn { learner: e.learner(), before: left, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: core::lm::Sinit::Off, user: None };
     let lam = Profile::Chat.lambda();
     let reading = vec!["ㄓㄢˋ".to_string()];
     let nb = decode_segment_learned(&capped, &reading, &on, lam, history(left, &on), End::Eos, 64, Some(&learn), true).unwrap();
     assert_eq!(nb[0].1[0].0, "佔");
     assert!(nb[0].1[0].1 > -3.5, "premise: boosted");
     close(e.total_score().unwrap(), nb[0].0);
+}
+
+/// The same for a word the user added, which the model knows: one the lexicon lacks is scored with the substitution until it is picked in the
+/// context, one the lexicon has below the user's score is raised and so scored without it.
+#[test]
+fn total_score_equals_the_top_decode_with_a_word_of_the_user_and_kn_on() {
+    use core::engine::{Engine, Key, KeyKind, Layout, ResetMode};
+    use core::lm::{decode_segment_learned, history, End, Learn, LEARN_EPS_GLOBAL};
+    use core::user_store::UserStore;
+    use core::user_words::{User, SCORE};
+    let on = Arc::new(lm_with(Some(&bytes("kn.sjkn")), true).unwrap());
+    let (l, today, r) = (Layout::Standard, 20_000, "ㄑㄧˇ ㄔㄨㄤˊ");
+    let reading: Vec<String> = r.split(' ').map(String::from).collect();
+    for (case, row, skips) in [("lacks it", "", false), ("has it below", "ㄑㄧˇ-ㄔㄨㄤˊ 起床 -5.0\n", true), ("has it above", "ㄑㄧˇ-ㄔㄨㄤˊ 起床 -1.0\n", false)] {
+        for picked in [false, true] {
+            let dir = std::env::temp_dir().join(format!("shanjie-kn-user-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let lex = Arc::new(Lexicon::parse_with(&format!("ㄑㄧˇ 起 -4.0\nㄔㄨㄤˊ 床 -4.0\nㄑㄧˇ-ㄔㄨㄤˊ 起牀 -3.0\n{row}"), None).unwrap());
+            let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &on, None).unwrap());
+            let mut e = Engine::with_lexicon(lex, l);
+            e.set_lm(on.clone(), capped.clone());
+            e.set_learning(true);
+            e.set_today(Some(today));
+            e.set_prediction(false).unwrap();
+            e.user_words_open(&dir);
+            e.user_word_add(r, "起床").unwrap();
+            let left = "我們";
+            let mut typed = |e: &mut Engine, word: Option<&str>| {
+                e.reset(ResetMode::Discard);
+                e.set_left_context(left);
+                for c in r.chars().filter(|c| *c != ' ') {
+                    e.key(Key::ch(l.key_of_tone(c).or_else(|| l.key_of_symbol(c)).unwrap(), 0)).unwrap();
+                }
+                if let Some(w) = word {
+                    let o = e.key(Key::new(KeyKind::Down)).unwrap();
+                    e.pick(o.candidates.iter().position(|c| c == w).unwrap()).unwrap();
+                    e.key(Key::new(KeyKind::Enter)).unwrap();
+                }
+            };
+            if picked {
+                typed(&mut e, Some("起牀"));
+                typed(&mut e, Some("起床"));
+            }
+            typed(&mut e, None);
+            let store = UserStore::open(&dir);
+            let user = Some(User { words: store.words(), score: SCORE });
+            let learn = Learn { learner: e.learner(), before: left, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: core::lm::Sinit::Off, user };
+            let lam = Profile::Chat.lambda();
+            let nb = decode_segment_learned(&capped, &reading, &on, lam, history(left, &on), End::Eos, 64, Some(&learn), true).unwrap();
+            let (score, own) = (nb[0].0, &nb[0].1[0]);
+            assert_eq!(own.0, "起床", "{case}, {picked}");
+            let lp = own.1;
+            assert_eq!(lp > SCORE + 1.5, picked, "premise: {case}, {picked}: {lp}");
+            let start = history(left, &on);
+            let (with, without) = (on.word(lam, start, "起床", lp), on.word_learned(lam, start, "起床", lp));
+            assert!((with - without).abs() > 1e-3, "premise: the substitution changes the term");
+            close(score, if picked || skips { without } else { with } + on.eos(lam, "起床"));
+            close(e.total_score().unwrap(), score);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

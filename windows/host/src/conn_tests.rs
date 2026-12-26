@@ -781,8 +781,8 @@ fn the_learning_switch_keeps_the_file_as_it_was() {
     std::fs::create_dir_all(&dir).need("a folder of its own");
     let e = engine::load_with_settings(repo_root(), &plain()).need("an engine");
     // SAFETY: nobody else has `e` yet.
-    let cdir = unsafe { engine::open_learning_raw(e, &dir) }.need("a learning store");
-    engine::install_with_learning(e, &plain(), Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, &dir) }.need("a learning store");
+    engine::install_with_learning(e, &plain(), Some(user_dir));
     let learned = || std::fs::read_to_string(dir.join("learning.tsv")).unwrap_or_default().lines().filter(|l| l.starts_with("#\t")).count();
     let teach = |a: &mut App| {
         a.keys("q / 6 c j i 3 u 4 down");

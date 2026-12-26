@@ -11,8 +11,8 @@
  *    whole handle is given to the thread that uses it; the first thread does not touch it afterwards. shanjie_engine_free may be called
  *    on any thread when no other call is using the handle. The calls that take no engine may run on any thread: shanjie_rerank_run
  *    and shanjie_rerank_free (S7c-2a, below), shanjie_pred_run and shanjie_pred_free (the prediction row's job, below), and
- *    shanjie_engine_new_shared and shanjie_shared_free (parts shared between engines, below), and shanjie_set_asset_mode and
- *    shanjie_asset_mode (the load mode, below).
+ *    shanjie_engine_new_shared and shanjie_shared_free (parts shared between engines, below), shanjie_user_words_free, and
+ *    shanjie_set_asset_mode and shanjie_asset_mode (the load mode, below).
  *  - Any non-zero return of shanjie_engine_key / shanjie_engine_pick: treat the key as not handled (pass it
  *    through) and do not record it. The non-zero codes of shanjie_engine_rerank_take, shanjie_rerank_run,
  *    shanjie_engine_rerank_apply and the prediction row's shanjie_engine_pred_take, shanjie_pred_run, shanjie_engine_pred_apply do NOT
@@ -27,13 +27,14 @@
  * shanjie_engine_pred_pending, shanjie_engine_pred_catch_ups, shanjie_engine_rerank_levels, shanjie_engine_rerank_threads,
  * shanjie_engine_learning_status), shanjie_engine_set_rerank_threads, shanjie_engine_trim_memory, or the calls that leave the composition
  * whole when they fail: shanjie_engine_set_punctuation, shanjie_engine_set_left_context, shanjie_engine_set_learning,
- * shanjie_engine_set_learning_read, shanjie_engine_learning_open and shanjie_engine_learning_clear, which may be called again), 5 SHANJIE_NO_CHANGE
- * (shanjie_engine_rerank_apply and shanjie_engine_pred_apply only). shanjie_engine_load_lm failing leaves the
+ * shanjie_engine_set_learning_read, shanjie_engine_learning_open, shanjie_engine_learning_clear and the shanjie_engine_user_word* calls, which
+ * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply and shanjie_engine_user_word_add only),
+ * 6 SHANJIE_FULL, 7 SHANJIE_UNAVAILABLE and 8 SHANJIE_STALE (the shanjie_engine_user_word* calls only). shanjie_engine_load_lm failing leaves the
  * LM state as it was (no LM, or the previously loaded one).
  *
  * Memory and lifetime:
  *  - On a non-zero return, *out is set to NULL (when out itself is non-NULL) and nothing is allocated.
- *  - shanjie_engine_free(NULL) and shanjie_output_free(NULL) do nothing. Freeing twice, or freeing a
+ *  - shanjie_engine_free(NULL), shanjie_output_free(NULL) and shanjie_user_words_free(NULL) do nothing. Freeing twice, or freeing a
  *    pointer this library did not return, is undefined behaviour.
  *  - A ShanjieOutput owns copies of all its strings and of the candidates array; they stay valid
  *    until shanjie_output_free, regardless of later engine_key / engine_reset / engine_set_profile /
@@ -760,6 +761,74 @@ int32_t shanjie_engine_learning_clear(ShanjieEngine *engine);
 //   rewrite; cleared only by a successful full rewrite or a successful learning_clear.
 int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 
+// Words the user added by hand (docs/spec/user-words.md): a file of their own, userwords.tsv, beside the learning file. They decode, are
+//   listed first among the candidates of their length, and take part in learning like words of the lexicon, in the standard and Eten
+//   layouts and in Double Pinyin; Pinyin does not read them. set_learning_read(0) hides them too. None of these calls has an output or
+//   changes the current display: a change shows at the next key. A code 4 resets nothing.
+// Logging: the list, its readings, its words and its size are text of the user. Never log them.
+#define SHANJIE_FULL 6
+#define SHANJIE_UNAVAILABLE 7
+#define SHANJIE_STALE 8
+// user_words_open: dir as for learning_open, with the same permissions when it has to be made; the file is made by the first word that is
+//   added. The two files do not depend on each other: whatever is wrong with one, open the other all the same. 0 words can be added;
+//   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
+//   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
+//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
+//   before is not used any more then, also when this one is 7.
+int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
+// One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
+//   part way; it is not used any more, and removing it again finishes the job.
+typedef struct ShanjieUserWord {
+  const char *reading;
+  const char *word;
+  uint32_t flags;
+} ShanjieUserWord;
+// A part of the list, and what holds for all of it.
+//   version: changes with every change of the list, 0 when it is not open. Two pages with the same version belong together.
+//   state: 0 user_words_open was not called, 1 words can be added, 2 not available. reason, with state 2 (else 0): 1 a link, a file with a
+//     second name, or not a plain file; 2 it belongs to another account; 3 a later version wrote it; 4 it is broken, and an earlier
+//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use.
+//   total: words in the list. With state 2 it is not 0 when the file went wrong after it was read, whatever the reason: these are the words that
+//     are still in use, in memory.
+//   unreadable: lines of the file that are not used, because they are not words or come after the 5,000th; they are kept as they are.
+//   has_corrupt: 1 when userwords.tsv.corrupt is there.
+typedef struct ShanjieUserWords {
+  uint64_t version;
+  uint32_t state;
+  uint32_t reason;
+  uint32_t total;
+  uint32_t unreadable;
+  uint32_t has_corrupt;
+  uint32_t count;               // of items
+  const ShanjieUserWord *items; // NULL when count is 0
+} ShanjieUserWords;
+// user_words_list: limit (1 to 256, else 2) words from position offset on, the one added last first; none past the end. The words come from
+//   memory; the disk is only asked whether userwords.tsv.corrupt is there. Answers 0 whatever the state is. *out is owned by the caller, stays
+//   valid until user_words_free, and is freed exactly once. NULL on a code other than 0.
+int32_t shanjie_engine_user_words_list(ShanjieEngine *engine, uint32_t offset, uint32_t limit, ShanjieUserWords **out);
+// user_words_free: any thread. Zeroes the strings first. NULL does nothing.
+void shanjie_user_words_free(ShanjieUserWords *words);
+// user_word_add: 0 also when the word is there already (the file is not touched); 5 while learning is off, or was off for a part of the
+//   open composition (before anything else is looked at, so the answer gives nothing away); 7 not available; 2 not 2 to 8 Han
+//   characters, or not one syllable with its tone for each of them; 6 there are 5,000 words, or the file would pass 1 MiB; 3 it could not be
+//   written, or another program kept changing the file: the word is not added.
+int32_t shanjie_engine_user_word_add(ShanjieEngine *engine, const char *reading, const char *word);
+// user_word_remove: also forgets what was learned about the word, in learning.tsv and learning.tsv.prev, first; so 3 leaves it in the list
+//   with flags bit0, to be tried again. A longer learned word that has it inside goes as well, unless the lexicon or the list has that one. What is
+//   still in the open composition is sent as shown, but not learned again. Works with learning off. 0 also when the word is not in the
+//   list; 7 not available, and nothing is forgotten (3 when that shows only at the end, as what was learned is gone by then); 2 not 2 to 8
+//   Han characters, or not the shape of one syllable with its tone for each of them. A syllable no word of the lexicon has is 2 for
+//   user_word_add and not here: a word can be removed after its pack is gone. Without an open learning file (learning_open not called, or
+//   failed) 0 says that the word is out of the list; what an earlier learning.tsv has about it is still on disk.
+int32_t shanjie_engine_user_word_remove(ShanjieEngine *engine, const char *reading, const char *word);
+// user_words_discard: deletes for good what cannot be read: bit0 of what the unreadable lines, bit1 userwords.tsv.corrupt (2 for 0 or
+//   another bit). version is the one of the page the user was shown: 8 when the list or the file has changed since. 7 not available, except
+//   that bit1 alone also works with reason 4, and sets the broken file aside then. 3 on failure.
+int32_t shanjie_engine_user_words_discard(ShanjieEngine *engine, uint64_t version, uint32_t what);
+// user_words_clear: deletes all words and the files, also with a file that is not available. What was learned about the words stays (learning_clear is for that).
+//   7 when user_words_open was not called or the directory cannot be used; 3 when a file could not be deleted (every one is tried).
+int32_t shanjie_engine_user_words_clear(ShanjieEngine *engine);
+
 // S7c-2a (docs/spec/semantic-rerank.md §6): the small character model reranks the n-gram's first 8 candidates of each free
 //   stretch of the composition, off the key path. Every change of the composition may leave a rerank job; the shell takes it,
 //   runs it on another thread, and applies it back on the engine's thread. The composition shows the n-gram result first and may
@@ -1004,7 +1073,7 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 //   is built and no file is read. The layout the engine has already: 0, nothing changes, and *out is the current snapshot, composition included.
 //   Another one: 0, the composition is dropped, not committed (call engine_reset first to send it), candidates and prediction row close, pending
 //   RerankJob/PredJob are void (their apply returns 5), and *out is the empty snapshot (handled 1, commit ""). Settings, ASCII and full-width state,
-//   the Double Pinyin scheme, models, packs and what was learned stay: nothing has to be sent again except the left context.
+//   the Double Pinyin scheme, models, packs, what was learned and the words of the user stay: nothing has to be sent again except the left context.
 //   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
 //   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
 //   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the

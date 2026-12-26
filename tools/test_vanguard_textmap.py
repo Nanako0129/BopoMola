@@ -12,9 +12,11 @@ import hashlib
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -748,6 +750,624 @@ class GitInputs(unittest.TestCase):
             run_tool(*args, "--out-txtmap", os.path.join(out, "d.txtMap"))
             inputs = json.load(open(os.path.join(out, "d.txtMap.build_stats.json"), encoding="utf-8"))["inputs"]
             self.assertEqual((inputs["git_commit"], inputs["git_dirty"]), (head, True))
+
+
+# ---------------------------------------------------------------------------
+# Helpers for SJLM0001 / SJLM0002 / SJKN0002 / SJT30002 synthesis & tests
+# ---------------------------------------------------------------------------
+
+def _pack_sjlm_v1(vocab, uni, N, eos_total, D, ctxs):
+    """ctxs: sorted list of (ctx_id, tot_u64, [(next_id, cnt_u32), ...])."""
+    parts = [b"SJLM0001", struct.pack("<IQQd", len(vocab), N, eos_total, D)]
+    for w in vocab:
+        wb = w.encode("utf-8")
+        parts.append(struct.pack("<H", len(wb)) + wb)
+    parts.append(struct.pack(f"<{len(vocab)}Q", *uni))
+    C = len(ctxs)
+    parts.append(struct.pack("<I", C))
+    if C:
+        parts.append(struct.pack(f"<{C}I", *(c[0] for c in ctxs)))
+        parts.append(struct.pack(f"<{C}Q", *(c[1] for c in ctxs)))
+    off = [0]
+    nxt, cnt = [], []
+    for _, _, es in ctxs:
+        for wid, k in es:
+            nxt.append(wid)
+            cnt.append(k)
+        off.append(len(nxt))
+    parts.append(struct.pack(f"<{C + 1}I", *off))
+    parts.append(struct.pack("<I", len(nxt)))
+    if nxt:
+        parts.append(struct.pack(f"<{len(nxt)}I", *nxt))
+        parts.append(struct.pack(f"<{len(cnt)}I", *cnt))
+    return b"".join(parts)
+
+
+def _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs, *, return_offsets=False):
+    """Serialize dense SJLM0002 matching docs/spec/models.md §3.1."""
+    V = len(vocab)
+    by_ctx = {cid: (tot, es) for cid, tot, es in ctxs if es}
+    voff = [0]
+    vdata = bytearray()
+    for w in vocab:
+        vdata.extend(w.encode("utf-8"))
+        voff.append(len(vdata))
+    uni_low = bytearray(V)
+    uni_ov_idx, uni_ov_val = [], []
+    for i, c in enumerate(uni):
+        if c >= 255:
+            uni_low[i] = 255
+            uni_ov_idx.append(i)
+            uni_ov_val.append(c)
+        else:
+            uni_low[i] = c
+    dense_off = []
+    tot_low = bytearray(V)
+    tot_ov_idx, tot_ov_val = [], []
+    edges = []
+    cnt_ov_idx, cnt_ov_val = [], []
+    hi_idx, hi_back = [], []
+    for vid in range(V):
+        dense_off.append(len(edges))
+        if vid not in by_ctx:
+            continue
+        tot, es = by_ctx[vid]
+        if tot >= 255:
+            tot_low[vid] = 255
+            tot_ov_idx.append(vid)
+            tot_ov_val.append(tot)
+        else:
+            tot_low[vid] = tot
+        kept = 0.0
+        for wid, k in es:
+            c_low = 255 if k >= 255 else k
+            e_idx = len(edges)
+            edges.append((wid & 0x00FFFFFF) | (c_low << 24))
+            if k >= 255:
+                cnt_ov_idx.append(e_idx)
+                cnt_ov_val.append(k)
+            kept = float(kept + (float(int(k)) - D))
+        if len(es) >= 16:
+            hi_idx.append(vid)
+            hi_back.append(float(1.0 - (kept / float(int(tot)))))
+    dense_off.append(len(edges))
+
+    header = struct.pack(
+        "<8sIIIIQQdIIIII28s",
+        b"SJLM0002", V, len(by_ctx), len(edges), 0,
+        N, eos_total, D, len(vdata),
+        len(uni_ov_idx), len(tot_ov_idx), len(cnt_ov_idx), len(hi_idx),
+        b"\x00" * 28,
+    )
+    sections = [
+        ("header", header),
+        ("voff", struct.pack(f"<{V + 1}I", *voff)),
+        ("vocab", bytes(vdata)),
+        ("uni_low", bytes(uni_low)),
+        ("uni_ov_idx", struct.pack(f"<{len(uni_ov_idx)}I", *uni_ov_idx)),
+        ("uni_ov_val", struct.pack(f"<{len(uni_ov_val)}Q", *uni_ov_val)),
+        ("dense_off", struct.pack(f"<{V + 1}I", *dense_off)),
+        ("tot_low", bytes(tot_low)),
+        ("tot_ov_idx", struct.pack(f"<{len(tot_ov_idx)}I", *tot_ov_idx)),
+        ("tot_ov_val", struct.pack(f"<{len(tot_ov_val)}Q", *tot_ov_val)),
+        ("edges", struct.pack(f"<{len(edges)}I", *edges)),
+        ("cnt_ov_idx", struct.pack(f"<{len(cnt_ov_idx)}I", *cnt_ov_idx)),
+        ("cnt_ov_val", struct.pack(f"<{len(cnt_ov_val)}I", *cnt_ov_val)),
+        ("hi_idx", struct.pack(f"<{len(hi_idx)}I", *hi_idx)),
+        ("hi_back", struct.pack(f"<{len(hi_back)}d", *hi_back)),
+    ]
+    blob = b"".join(data for _, data in sections)
+    if not return_offsets:
+        return blob
+    offsets, pos = {}, 0
+    for name, data in sections:
+        offsets[name] = (pos, len(data))
+        pos += len(data)
+    return blob, offsets
+
+
+def _pack_sjkn_v2(V, model_sha, n_arr, beta=0.75, theta=1):
+    total = sum(n + 1 for n in n_arr[2:])
+    return (
+        struct.pack("<8sI32sIdQ", b"SJKN0002", V, model_sha, theta, beta, total)
+        + struct.pack(f"<{V}I", *n_arr)
+    )
+
+
+def _literal_left_to_right_back(ctxs, D):
+    out = {}
+    for cid, tot, es in ctxs:
+        if not es:
+            continue
+        acc = 0.0
+        for _, k in es:
+            acc = float(acc + (float(int(k)) - D))
+        out[cid] = float(1.0 - (acc / float(int(tot))))
+    return out
+
+
+def _build_rich_fixture_data():
+    """Vocab with 70 sorted words (deg=0, deg<16, deg>=16, deg>64), u64 uni/tot overflows > 2^32, u32 edge sum > 2^32."""
+    words = sorted(["他", "她", "好", "線", "世界線"] + [f"詞{i:02d}" for i in range(65)], key=lambda w: w.encode("utf-8"))
+    vocab = ["<s>", "</s>"] + words
+    V = len(vocab)
+    uni = [0, 0] + [100 + i for i in range(V - 2)]
+    uni[2] = 5_000_000_000  # > 2^32 unigram overflow
+    uni[3] = 255            # exact overflow boundary
+    uni[4] = 254            # just below boundary
+    N = sum(uni[2:])
+    eos_total = 123
+    D = 0.75
+    # Context 0 ("<s>"): deg == 67 (> 64, hits both vectorized loop and Python tail + hi_back)
+    es_bos = [(i, 10 + (i % 7)) for i in range(2, 69)]
+    # Mix in non-integer/overflow counts that stay below total and test strict left-to-right IEEE-754 addition
+    es_bos[0] = (2, 300)
+    es_bos[1] = (3, 255)
+    tot_bos = sum(k for _, k in es_bos) + 50
+    # Context 2 (first real word): two large u32 edges whose sum > 2^32 (5_000_000_000), tot > 2^32
+    es_big = [(3, 2_500_000_000), (4, 2_500_000_000), (5, 7)]
+    tot_big = 9_000_000_000
+    # Context 4: deg == 16 (exact hi_back threshold)
+    es_16 = [(i, 20 + i) for i in range(2, 18)]
+    tot_16 = sum(k for _, k in es_16) + 10
+    # Context 5: deg == 1 (1 <= deg < 16)
+    es_1 = [(2, 5)]
+    tot_1 = 8
+    # Context 6: deg == 15 (just below hi_back threshold)
+    es_15 = [(i, 12 + i) for i in range(2, 17)]
+    tot_15 = sum(k for _, k in es_15) + 3
+    ctxs = [(0, tot_bos, es_bos), (2, tot_big, es_big), (4, tot_16, es_16), (5, tot_1, es_1), (6, tot_15, es_15)]
+    return vocab, uni, N, eos_total, D, ctxs
+
+
+def _make_rich_repo(base, lm_bytes, *, use_tri_v2=True):
+    proto_dir = os.path.join(ROOT, "reference", "proto")
+    if proto_dir not in sys.path:
+        sys.path.insert(0, proto_dir)
+    import trigram
+    import numpy as np
+
+    vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+    V = len(vocab)
+    root = os.path.realpath(os.path.join(base, "repo"))
+    lex_dir = os.path.join(root, "data", "lexicon")
+    lm_dir = os.path.join(root, "data", "lm")
+    pk_dir = os.path.join(root, "data", "packs")
+    os.makedirs(lex_dir)
+    os.makedirs(lm_dir)
+    os.makedirs(pk_dir)
+
+    bopomofo = ["ㄊㄚ", "ㄊㄚ", "ㄏㄠˇ", "ㄒㄧㄢˋ", "ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ"]
+    real_words = ["他", "她", "好", "線", "世界線"]
+    with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+        for r, w, sc in zip(bopomofo, real_words, (-2.0, -2.5, -2.2, -3.0, -4.0)):
+            f.write(f"{r} {w} {sc}\n")
+        for i in range(65):
+            f.write(f"ㄘ-{i} 詞{i:02d} -5.0\n")
+    for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):
+        open(os.path.join(lex_dir, n), "w").close()
+    open(os.path.join(pk_dir, "acg-add.tsv"), "w", encoding="utf-8").write("ㄘ-ㄅ\t詞包\t-3.5\tacg-oov\n")
+
+    lm_path = os.path.join(lm_dir, "bigram.sjlm")
+    open(lm_path, "wb").write(lm_bytes)
+    lm_sha = hashlib.sha256(lm_bytes).digest()
+
+    kn_arr = [0, 0] + [1 + (i % 5) for i in range(V - 2)]
+    kn_path = os.path.join(lm_dir, "kn.sjkn")
+    open(kn_path, "wb").write(_pack_sjkn_v2(V, lm_sha, kn_arr))
+
+    tri_path = os.path.join(lm_dir, "trigram.sjt3")
+    if use_tri_v2:
+        wid = {w: i for i, w in enumerate(vocab)}
+        key = np.array([wid["他"] * V + wid["她"]], dtype="<u8")
+        tot = np.array([20], dtype="<u8")
+        off = np.array([0, 1], dtype="<u4")
+        nxt = np.array([wid["好"]], dtype="<u4")
+        cnt = np.array([15], dtype="<u4")
+        tri_bytes = trigram.write_tri({"V": V, "D": 0.75, "model_sha": lm_sha, "key": key, "tot": tot, "off": off, "nxt": nxt, "cnt": cnt}, version=2)
+        open(tri_path, "wb").write(tri_bytes)
+    return root, lm_path, kn_path, tri_path
+
+
+class SJLM0002Tests(unittest.TestCase):
+    def test_v1_v2_parity_and_byte_identical_txtmap(self):
+        vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+        b1 = _pack_sjlm_v1(vocab, uni, N, eos_total, D, ctxs)
+        b2 = _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs)
+
+        proto_dir = os.path.join(ROOT, "reference", "proto")
+        if proto_dir not in sys.path:
+            sys.path.insert(0, proto_dir)
+        import lm as ref_lm
+
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.realpath(d)
+            root1, lm1_p, kn1_p, tri1_p = _make_rich_repo(os.path.join(base, "r1"), b1)
+            root2, lm2_p, kn2_p, tri2_p = _make_rich_repo(os.path.join(base, "r2"), b2)
+            folder, shas = make_opencc(base)
+
+            m1 = vt.SJLMModel.load(lm1_p)
+            m2 = vt.SJLMModel.load(lm2_p)
+            ref = ref_lm.BigramLM(lm1_p, classes=False)
+
+            self.assertEqual(m1.vocab, m2.vocab)
+            self.assertEqual(m1.uni.tolist(), m2.uni.tolist())
+            self.assertEqual(m1.ctx.tolist(), m2.ctx.tolist())
+            self.assertEqual(m1.tot.tolist(), m2.tot.tolist())
+            self.assertEqual(m1.off.tolist(), m2.off.tolist())
+            self.assertEqual(m1.nxt.tolist(), m2.nxt.tolist())
+            self.assertEqual(m1.cnt.tolist(), m2.cnt.tolist())
+            self.assertEqual(m1.sha256, hashlib.sha256(b1).digest())
+            self.assertEqual(m2.sha256, hashlib.sha256(b2).digest())
+
+            # Strict bit-exact match of backoff weights against literal left-to-right Python loop
+            lit_back = _literal_left_to_right_back(ctxs, D)
+            for idx, cid in enumerate(m2.ctx.tolist()):
+                got_bits = struct.unpack("<Q", struct.pack("<d", float(m2.back[idx])))[0]
+                exp_bits = struct.unpack("<Q", struct.pack("<d", lit_back[cid]))[0]
+                self.assertEqual(got_bits, exp_bits, f"backoff bit mismatch for ctx {cid}")
+
+            # Cross-check unigram and bigram log10 probabilities against reference/proto/lm.py
+            for i in range(2, len(vocab)):
+                self.assertEqual(m1.uni[i], ref.uni[i])
+                self.assertEqual(m2.uni[i], ref.uni[i])
+                self.assertEqual(math.log10(m2.uni[i] / m2.N), math.log10(ref.uni[i] / ref.N))
+            pb = 1e-3
+            for vi in (0, 2, 4, 5, 6, 10):
+                v_tok = vocab[vi]
+                for wi in (2, 3, 4, 5, 10, 68):
+                    w_tok = vocab[wi]
+                    p_ref = ref.prob(v_tok, w_tok, pb)
+                    p_m1, _ = m1.cond_prob_ids(vi, wi, pb)
+                    p_m2, _ = m2.cond_prob_ids(vi, wi, pb)
+                    self.assertAlmostEqual(math.log10(p_m1), math.log10(p_ref), places=12)
+                    self.assertAlmostEqual(math.log10(p_m2), math.log10(p_ref), places=12)
+
+            # Byte-identical .txtMap across SJLM0001 and SJLM0002 with SJKN0002 + SJT30002 + --simplified + --vendor
+            out1 = os.path.join(base, "v1.txtMap")
+            out2 = os.path.join(base, "v2.txtMap")
+            extra_flags = ["--packs", "acg", "--kn-beta", "0.75", "--uni-lam", "0.7", "--bi-mode", "lift",
+                           "--bi-min-count", "1", "--bi-min-ctx", "1", "--tri-min-count", "1", "--tri-min-ctx", "1",
+                           "--simplified", "--vendor", VENDOR, "--opencc-dir", folder, "--validate"]
+            with mock.patch.dict(vt.OPENCC_SHA256, shas):
+                vt.build_textmap(vt.make_parser().parse_args(["--shanjie-root", root1, "--out-txtmap", out1, "--trigram-path", tri1_p, *extra_flags]))
+                vt.build_textmap(vt.make_parser().parse_args(["--shanjie-root", root2, "--out-txtmap", out2, "--trigram-path", tri2_p, *extra_flags]))
+            self.assertEqual(open(out1, "rb").read(), open(out2, "rb").read())
+
+    def test_v2_corruption_and_bit_exact_rejections(self):
+        vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+        good, offsets = _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs, return_offsets=True)
+
+        def check_bad(name, raw):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "bad.sjlm")
+                open(p, "wb").write(raw)
+                with self.assertRaises(ValueError, msg=name):
+                    vt.SJLMModel.load(p)
+
+        # Short files and bad magic
+        for sz in (0, 4, 7, 8, 95):
+            check_bad(f"short_{sz}B", good[:sz])
+        check_bad("bad_magic", b"SJLM0003" + good[8:])
+        check_bad("len_plus_1", good + b"\x00")
+        check_bad("len_minus_1", good[:-1])
+
+        # Header invariants
+        def patch(off, data, src=good):
+            ba = bytearray(src)
+            ba[off : off + len(data)] = data
+            return bytes(ba)
+
+        check_bad("nonzero_flags", patch(20, struct.pack("<I", 1)))
+        check_bad("nonzero_reserved", patch(95, b"\x01"))
+        check_bad("V_lt_2", patch(8, struct.pack("<I", 1)))
+        check_bad("C_gt_V", patch(12, struct.pack("<I", len(vocab) + 1)))
+        check_bad("N_zero", patch(24, struct.pack("<Q", 0)))
+        check_bad("D_nan", patch(40, struct.pack("<d", float("nan"))))
+        check_bad("D_zero", patch(40, struct.pack("<d", 0.0)))
+        check_bad("D_neg", patch(40, struct.pack("<d", -0.75)))
+
+        # Vocab invariants
+        check_bad("voff_nonzero_start", patch(offsets["voff"][0], struct.pack("<I", 1)))
+        check_bad("voff_bad_end", patch(offsets["voff"][0] + 4 * len(vocab), struct.pack("<I", offsets["vocab"][1] - 1)))
+        check_bad("voff_non_mono", patch(offsets["voff"][0] + 8, struct.pack("<II", 10, 8)))
+        check_bad("bad_bos_sentinel", patch(offsets["vocab"][0], b"<X>"))
+        check_bad("bad_eos_sentinel", patch(offsets["vocab"][0] + 3, b"</X>"))
+        bad_dup_vocab = ["<s>", "</s>", "<s>"] + [f"w{i:02d}" for i in range(18)]
+        check_bad("dup_sentinel_in_vocab", _pack_sjlm_v2(bad_dup_vocab, [0] * 21, 10, 0, 0.75, []))
+        unsorted_vocab = ["<s>", "</s>", "b", "a"]
+        check_bad("vocab_unsorted", _pack_sjlm_v2(unsorted_vocab, [0, 0, 1, 1], 2, 0, 0.75, []))
+        # Invalid UTF-8 in vocab[2]
+        bad_utf8 = bytearray(good)
+        w2_start = offsets["vocab"][0] + 7
+        bad_utf8[w2_start] = 0xFF
+        check_bad("invalid_utf8", bytes(bad_utf8))
+
+        # Unigram invariants
+        check_bad("uni_low_0_nonzero", patch(offsets["uni_low"][0], b"\x01"))
+        check_bad("uni_ov_idx_mismatch", patch(offsets["uni_ov_idx"][0], struct.pack("<I", 99)))
+        check_bad("uni_ov_val_lt_255", patch(offsets["uni_ov_val"][0], struct.pack("<Q", 254)))
+
+        # Dense context invariants (</s> outgoing edge, tot_low, tot_ov)
+        d_off = offsets["dense_off"][0]
+        check_bad("eos_has_edge", patch(d_off + 8, struct.pack("<I", struct.unpack_from("<I", good, d_off + 4)[0] + 1)))
+        check_bad("tot_low_nonzero_on_empty", patch(offsets["tot_low"][0] + 1, b"\x01"))
+        check_bad("tot_low_zero_on_nonempty", patch(offsets["tot_low"][0], b"\x00"))
+        check_bad("tot_ov_idx_mismatch", patch(offsets["tot_ov_idx"][0], struct.pack("<I", 1)))
+        check_bad("tot_ov_val_lt_255", patch(offsets["tot_ov_val"][0], struct.pack("<Q", 254)))
+
+        # Edge invariants
+        e_off = offsets["edges"][0]
+        e0 = struct.unpack_from("<I", good, e_off)[0]
+        check_bad("edge_next_ge_V", patch(e_off, struct.pack("<I", (e0 & 0xFF000000) | len(vocab))))
+        check_bad("edge_cnt_low_zero", patch(e_off, struct.pack("<I", e0 & 0x00FFFFFF)))
+        e1 = struct.unpack_from("<I", good, e_off + 4)[0]
+        check_bad("edge_next_not_strictly_asc", patch(e_off + 4, struct.pack("<I", (e1 & 0xFF000000) | (e0 & 0x00FFFFFF))))
+        check_bad("cnt_ov_idx_mismatch", patch(offsets["cnt_ov_idx"][0], struct.pack("<I", 99)))
+        check_bad("cnt_ov_val_lt_255", patch(offsets["cnt_ov_val"][0], struct.pack("<I", 254)))
+        # Independent cnt_ov_val < 255 check on deg < 16 (no hi_back present)
+        lo_raw, lo_off = _pack_sjlm_v2(
+            ["<s>", "</s>", "a", "b"], [0, 0, 10, 10], 20, 0, 0.75, [(2, 500, [(3, 300)])], return_offsets=True
+        )
+        check_bad("cnt_ov_val_lt_255_low_deg", patch(lo_off["cnt_ov_val"][0], struct.pack("<I", 254), src=lo_raw))
+
+        # 64-bit edge sum overflow: 2_500_000_000 + 2_500_000_000 wraps to 705_032_704 in u32,
+        # which is < ctx_total (1_000_000_000), so only a true 64-bit check catches it!
+        ov_vocab = ["<s>", "</s>", "a", "b", "c"]
+        ov_ctxs = [(2, 1_000_000_000, [(3, 2_500_000_000), (4, 2_500_000_000)])]
+        ov_raw = _pack_sjlm_v2(ov_vocab, [0, 0, 10, 10, 10], 30, 0, 0.75, ov_ctxs)
+        check_bad("u64_edge_sum_exceeds_total", ov_raw)
+
+        # hi_idx / hi_back invariants (including NaN, Inf, and 1-ULP bit flip)
+        hi_idx_off = offsets["hi_idx"][0]
+        hi_back_off = offsets["hi_back"][0]
+        check_bad("hi_idx_mismatch", patch(hi_idx_off, struct.pack("<I", 1)))
+        check_bad("hi_back_nan", patch(hi_back_off, struct.pack("<d", float("nan"))))
+        check_bad("hi_back_inf", patch(hi_back_off, struct.pack("<d", float("inf"))))
+        check_bad("hi_back_neginf", patch(hi_back_off, struct.pack("<d", float("-inf"))))
+        orig_u64 = struct.unpack_from("<Q", good, hi_back_off)[0]
+        check_bad("hi_back_1ulp_flip", patch(hi_back_off, struct.pack("<Q", orig_u64 ^ 1)))
+
+
+class OverrideAndProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = os.path.realpath(self.tmp.name)
+        self.folder, self.shas = make_opencc(self.base)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_override_flags_and_zero_absolute_paths(self):
+        vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+        b2 = _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs)
+        cand_root, lm_p, kn_p, tri_p = _make_rich_repo(os.path.join(self.base, "cand"), b2)
+        empty_root = os.path.realpath(os.path.join(self.base, "empty_repo"))
+        os.makedirs(os.path.join(empty_root, "data", "lexicon"))
+        os.makedirs(os.path.join(empty_root, "data", "lm"))
+        out = os.path.join(self.base, "cand.txtMap")
+
+        r = run_tool(
+            "--shanjie-root", empty_root,
+            "--lexicon-dir", os.path.join(cand_root, "data", "lexicon"),
+            "--packs-dir", os.path.join(cand_root, "data", "packs"),
+            "--lm-path", lm_p,
+            "--kn-path", kn_p,
+            "--kn-beta", "0.75",
+            "--trigram-path", tri_p,
+            "--packs", "acg",
+            "--uni-lam", "0.7",
+            "--bi-min-count", "1",
+            "--bi-min-ctx", "1",
+            "--tri-min-count", "1",
+            "--tri-min-ctx", "1",
+            "--out-txtmap", out,
+            "--validate",
+        )
+        stats = json.loads(r.stdout)
+        self.assertTrue(stats["validated"])
+        sidecar = json.load(open(out + ".build_stats.json", encoding="utf-8"))
+        for s in strings(sidecar):
+            self.assertFalse(os.path.isabs(s), f"absolute path leaked in build_stats: {s}")
+        self.assertEqual(sidecar["flags"]["lexicon_dir"], "lexicon")
+        self.assertEqual(sidecar["flags"]["packs_dir"], "packs")
+        self.assertEqual(sidecar["flags"]["lm_path"], "bigram.sjlm")
+
+    def test_lm_path_companion_mismatch_exits_2(self):
+        vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+        b2 = _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs)
+        cand_root, lm_p, kn_p, _ = _make_rich_repo(os.path.join(self.base, "cand"), b2)
+        out = os.path.join(self.base, "m.txtMap")
+        common = ["--shanjie-root", cand_root, "--lm-path", lm_p, "--out-txtmap", out, "--packs", "none"]
+        for extra in (["--kn-beta", "0.75"], ["--colloq-uni-w", "0.2"], ["--colloq-bi-w", "0.2"]):
+            r = run_tool(*common, *extra, ok=False)
+            self.assertEqual(r.returncode, 2, msg=extra)
+            self.assertFalse(os.path.exists(out))
+
+    def _setup_provenance_repo(self):
+        vocab, uni, N, eos_total, D, ctxs = _build_rich_fixture_data()
+        b2 = _pack_sjlm_v2(vocab, uni, N, eos_total, D, ctxs)
+        proto_dir = os.path.join(ROOT, "reference", "proto")
+        if proto_dir not in sys.path:
+            sys.path.insert(0, proto_dir)
+        import trigram
+        import numpy as np
+
+        V = len(vocab)
+        root = os.path.realpath(os.path.join(self.base, "prov_repo"))
+        lex_dir = os.path.join(root, "data", "lexicon")
+        lm_dir = os.path.join(root, "data", "lm")
+        vc_dir = os.path.join(root, "data", "vchewing")
+        ext_dir = os.path.realpath(os.path.join(self.base, "ext_cache"))
+        os.makedirs(lex_dir)
+        os.makedirs(lm_dir)
+        os.makedirs(vc_dir)
+        os.makedirs(ext_dir)
+
+        with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+            for r, w, sc in (("ㄊㄚ", "他", -2.0), ("ㄊㄚ", "她", -2.5), ("ㄏㄠˇ", "好", -2.2), ("ㄒㄧㄢˋ", "線", -3.0), ("ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ", "世界線", -4.0)):
+                f.write(f"{r} {w} {sc}\n")
+        for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):
+            open(os.path.join(lex_dir, n), "w").close()
+
+        # External model files with DIFFERENT versioned filenames
+        ext_bi = os.path.join(ext_dir, "ext-bigram-v140.bin")
+        open(ext_bi, "wb").write(b2)
+        bi_sha = hashlib.sha256(b2).hexdigest()
+
+        lm_sha = hashlib.sha256(b2).digest()
+        wid = {w: i for i, w in enumerate(vocab)}
+        tri_bytes = trigram.write_tri(
+            {
+                "V": V, "D": 0.75, "model_sha": lm_sha,
+                "key": np.array([wid["他"] * V + wid["她"]], dtype="<u8"),
+                "tot": np.array([20], dtype="<u8"),
+                "off": np.array([0, 1], dtype="<u4"),
+                "nxt": np.array([wid["好"]], dtype="<u4"),
+                "cnt": np.array([15], dtype="<u4"),
+            },
+            version=2,
+        )
+        ext_tri = os.path.join(ext_dir, "ext-tri-v140.bin")
+        open(ext_tri, "wb").write(tri_bytes)
+        tri_sha = hashlib.sha256(tri_bytes).hexdigest()
+
+        os.symlink(ext_bi, os.path.join(lm_dir, "bigram.sjlm"))
+        os.symlink(ext_tri, os.path.join(lm_dir, "trigram.sjt3"))
+
+        open(os.path.join(root, "data", "bigram.sjlm.sha256"), "w", encoding="utf-8").write(f"{bi_sha}  bigram.sjlm\n")
+        open(os.path.join(root, "data", "trigram.sjt3.sha256"), "w", encoding="utf-8").write(f"{tri_sha}  trigram.sjt3\n")
+        extra_tsv = os.path.join(vc_dir, "extra-ngrams.tsv")
+        open(extra_tsv, "w", encoding="utf-8").write("reading\tvalue\tcontext\tprob\tsource\nㄐㄧˋ\t記\t他\t-1.0\ttest\n")
+
+        git, _, _ = git_repo(root)
+        return root, git, ext_dir, ext_bi, ext_tri, extra_tsv, tri_sha
+
+    def test_build_meta_positive_branch1_and_branch2_external_symlinks(self):
+        root, git, _, _, _, extra_tsv, _ = self._setup_provenance_repo()
+        tri_link = os.path.join(root, "data", "lm", "trigram.sjt3")
+        fac = write_lines(os.path.join(self.base, "fac.txtMap"), FACTORY_OK)
+        out = os.path.join(self.base, "ok.txtMap")
+        args = vt.make_parser().parse_args([
+            "--shanjie-root", root,
+            "--out-txtmap", out,
+            "--packs", "none",
+            "--bi-min-count", "1", "--bi-min-ctx", "1",
+            "--tri-min-count", "1", "--tri-min-ctx", "1",
+            "--trigram-path", tri_link,
+            "--extra-ngrams", extra_tsv,
+            "--simplified", "--vendor", VENDOR,
+            "--build-meta", "--validate",
+            "--opencc-dir", self.folder,
+            "--compare-factory", fac,
+        ])
+        with mock.patch.dict(vt.OPENCC_SHA256, self.shas):
+            stats = vt.build_textmap(args)
+        self.assertTrue(stats["validated"])
+        _, missing = vt.compare_factory(fac, out)
+        self.assertEqual(missing, [])
+        m = read_map(out)
+        self.assertIn("_BUILD_TIMESTAMP", m)
+        self.assertIn("_COMMIT_HASH", m)
+        sidecar = json.load(open(out + ".build_stats.json", encoding="utf-8"))
+        for s in strings(sidecar):
+            self.assertFalse(os.path.isabs(s), f"absolute path leaked: {s}")
+
+        # Also verify data/lm itself being a symlink to an external folder passes Branch 2 via CLI with --compare-factory exit 0
+        lm_dir = os.path.join(root, "data", "lm")
+        ext_lm_dir = os.path.join(self.base, "ext_lm_dir")
+        shutil.move(lm_dir, ext_lm_dir)
+        os.symlink(ext_lm_dir, lm_dir)
+        subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "--no-verify", "-m", "symlink data/lm"], check=True, capture_output=True)
+        fac_plain_meta = write_lines(
+            os.path.join(self.base, "fac_meta.txtMap"),
+            HEADER[:5] + ["KEY_COUNT\t2", "#PRAGMA:VANGUARD_HOMA_LEXICON_VALUES", "@-5\t\x07\tB", ">7\tA", "A\t-4\t6\tX",
+                          "_BUILD_TIMESTAMP\t1\t2", "#PRAGMA:VANGUARD_HOMA_LEXICON_KEY_LINE_MAP", "ㄅ\t0\t3", "_BUILD_TIMESTAMP\t3\t1", ""],
+        )
+        out2 = os.path.join(self.base, "ok2.txtMap")
+        r = run_tool(
+            "--shanjie-root", root,
+            "--out-txtmap", out2,
+            "--packs", "none",
+            "--bi-min-count", "1", "--bi-min-ctx", "1",
+            "--tri-min-count", "1", "--tri-min-ctx", "1",
+            "--trigram-path", tri_link,
+            "--extra-ngrams", extra_tsv,
+            "--build-meta", "--validate",
+            "--compare-factory", fac_plain_meta,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("_BUILD_TIMESTAMP", read_map(out2))
+
+    def test_build_meta_negative_provenance_cases_exit_2(self):
+        root, git, ext_dir, ext_bi, ext_tri, extra_tsv, tri_sha = self._setup_provenance_repo()
+        tri_link = os.path.join(root, "data", "lm", "trigram.sjt3")
+
+        def assert_refused(name, *extra_args, target_root=root):
+            out = os.path.join(self.base, f"neg-{name}.txtMap")
+            r = run_tool(
+                "--shanjie-root", target_root,
+                "--out-txtmap", out,
+                "--packs", "none",
+                "--bi-min-count", "1", "--bi-min-ctx", "1",
+                "--build-meta",
+                *extra_args,
+                ok=False,
+            )
+            self.assertEqual(r.returncode, 2, msg=f"{name}: rc={r.returncode} stderr={r.stderr}")
+            self.assertFalse(os.path.exists(out), msg=name)
+
+        # (a) Base override flags forbidden with --build-meta
+        assert_refused("lex_override", "--lexicon-dir", os.path.join(root, "data", "lexicon"))
+        assert_refused("packs_override", "--packs-dir", os.path.join(root, "data", "packs"))
+        assert_refused("lm_override", "--lm-path", ext_bi)
+
+        # (b) --extra-ngrams: external, untracked inside repo, symlink inside repo pointing outside
+        ext_extra = os.path.join(ext_dir, "extra.tsv")
+        open(ext_extra, "w", encoding="utf-8").write("reading\tvalue\tcontext\tprob\nㄏㄠˇ\t好\t他\t-1.0\n")
+        assert_refused("extra_external", "--extra-ngrams", ext_extra)
+
+        untracked_extra = os.path.join(root, "data", "vchewing", "untracked.tsv")
+        open(untracked_extra, "w", encoding="utf-8").write("reading\tvalue\tcontext\tprob\nㄏㄠˇ\t好\t他\t-1.0\n")
+        assert_refused("extra_untracked", "--extra-ngrams", untracked_extra)
+
+        sym_extra = os.path.join(root, "data", "vchewing", "sym.tsv")
+        os.symlink(ext_extra, sym_extra)
+        assert_refused("extra_symlink_escape", "--extra-ngrams", sym_extra)
+
+        # (c) --trigram-path outside <root>/data/lm/ even when data/trigram.sjt3.sha256 exists and matches
+        outside_tri = os.path.join(ext_dir, "trigram.sjt3")
+        shutil.copy2(ext_tri, outside_tri)
+        assert_refused("tri_outside_data_lm", "--trigram-path", outside_tri)
+        decoy_lm = os.path.join(ext_dir, "data", "lm")
+        os.makedirs(decoy_lm)
+        decoy_tri = os.path.join(decoy_lm, "trigram.sjt3")
+        shutil.copy2(ext_tri, decoy_tri)
+        assert_refused("tri_outside_decoy_data_lm", "--trigram-path", decoy_tri)
+
+        # (d) SHA-256 mismatch on data/lm/trigram.sjt3
+        sha_file = os.path.join(root, "data", "trigram.sjt3.sha256")
+        open(sha_file, "w", encoding="utf-8").write(("0" * 64) + "  trigram.sjt3\n")
+        subprocess.run([*git, "add", "data/trigram.sjt3.sha256"], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "--no-verify", "-m", "bad sha"], check=True, capture_output=True)
+        assert_refused("tri_sha_mismatch", "--trigram-path", tri_link)
+
+        # Missing data/trigram.sjt3.sha256
+        subprocess.run([*git, "rm", "-q", "data/trigram.sjt3.sha256"], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "--no-verify", "-m", "drop sha"], check=True, capture_output=True)
+        assert_refused("tri_sha_missing", "--trigram-path", tri_link)
+
+        # Untracked data/trigram.sjt3.sha256 (clean tracked check fails)
+        open(sha_file, "w", encoding="utf-8").write(f"{tri_sha}  trigram.sjt3\n")
+        assert_refused("tri_sha_untracked", "--trigram-path", tri_link)
+
+        # Symlinked data/trigram.sjt3.sha256
+        os.unlink(sha_file)
+        ext_sha = os.path.join(ext_dir, "trigram.sjt3.sha256")
+        open(ext_sha, "w", encoding="utf-8").write(f"{tri_sha}  trigram.sjt3\n")
+        os.symlink(ext_sha, sha_file)
+        assert_refused("tri_sha_symlink", "--trigram-path", tri_link)
 
 
 if __name__ == "__main__":
