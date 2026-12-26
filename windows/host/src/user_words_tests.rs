@@ -453,11 +453,13 @@ fn clearing_one_leaves_the_other() {
 /// The page of the core, the message and its bytes.
 #[test]
 fn a_connection_about_the_words_leaves_no_text_behind() {
-    let _e = WithUserFiles::new("words-wiped", |d| fs::write(d.join(FILE), file(&TWO)).unwrap());
+    // The long reading has more units than an estimate from its bytes allows for: a buffer that is not sized first would leave its beginning behind.
+    let long = "ㄩㄝˋ ㄒㄧㄣ ㄧˋ ㄧˋ ㄧˋ ㄧˋ ㄧˋ ㄧˋ\t閱心一一一一一一";
+    let _e = WithUserFiles::new("words-wiped", |d| fs::write(d.join(FILE), file(&[long, TWO[0], TWO[1]])).unwrap());
     let run = |plan: Plan| {
         let mut a = Asker(App::open(WireVer::V20, Plan { marks: &["閱心", "閱薪", "ㄩㄝˋ ㄒㄧㄣ"], ..plan }));
         let u = a.list();
-        check(u.items.len() == 2 && u.items[1].word == w("閱心"), "the words");
+        check(u.items.len() == 3 && u.items[1].word == w("閱心"), "the words");
         check(a.remove(u.status.version, 0) == DONE, "a removal");
         check(a.done(ClientMsg::RemoveUserWord { version: u.status.version, index: 0 }) == STALE, "one that is late");
         a.0.close()

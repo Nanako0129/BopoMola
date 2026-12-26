@@ -838,12 +838,12 @@ def user_words_checks():
             check("memory-only engine becomes ready within 90 s", False)
 
         check("RemoveUserWord takes the word at that place", change(T_REMOVE_USER_WORD, struct.pack("<QI", version, 1)) == 0
-              and file_bytes(path).decode() == head + two + junk)
+              and file_bytes(path) == (head + two + junk).encode())
         check("the list that was shown before is refused with 8", change(T_REMOVE_USER_WORD, struct.pack("<QI", version, 0)) == 8
-              and change(T_DISCARD_UNREADABLE, struct.pack("<QB", version, 1)) == 8 and file_bytes(path).decode() == head + two + junk)
+              and change(T_DISCARD_UNREADABLE, struct.pack("<QB", version, 1)) == 8 and file_bytes(path) == (head + two + junk).encode())
         version = parse_words(ask(list_words(5))[2])[0]
         check("DiscardUnreadable deletes the line that is not a word", change(T_DISCARD_UNREADABLE, struct.pack("<QB", version, 1)) == 0
-              and file_bytes(path).decode() == head + two)
+              and file_bytes(path) == (head + two).encode())
         check("ClearUserWords deletes the file", change(T_CLEAR_USER_WORDS, b"") == 0 and not os.path.exists(path)
               and parse_words(ask(list_words(6))[2])[1] == (1, 0, 0, 0, 0))
         s.close()
