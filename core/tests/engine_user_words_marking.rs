@@ -2633,7 +2633,9 @@ fn marking_changes_nothing_but_the_marked() {
         // No list is open, so nothing can be added (`Unavailable`), and what a pick teaches is the same on both sides.
         let engine = |on: bool| {
             let mut e = real(layout, &dir());
-            assert_eq!(e.user_words_open(Path::new("/dev/null/no")).is_some(), true);
+            let file = dir().join("file");
+            fs::write(&file, "").unwrap();
+            assert!(e.user_words_open(&file.join("no")).is_some(), "premise: there is no directory under a file");
             e.set_user_word_marking(on);
             e.set_english(seed % 3 != 0).unwrap();
             e

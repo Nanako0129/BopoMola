@@ -4448,6 +4448,7 @@ mod tests {
         assert_eq!(open_user_words(e, &second), SHANJIE_UNAVAILABLE);
         assert_eq!(page(e, 0, 1).1, [2, 5, 0, 0, 0]);
         // Trying again tells what is there now, and once the directory is one it is used.
+        // SAFETY: `e` is a live handle, used by this thread alone, and `again` is not called once it is freed.
         let (shown, again) = (page(e, 0, 1).0, |v| unsafe { shanjie_engine_user_words_discard(e, v, 1) });
         assert_eq!((again(shown), page(e, 0, 1).0), (SHANJIE_UNAVAILABLE, shown));
         std::fs::remove_file(&second).unwrap();
