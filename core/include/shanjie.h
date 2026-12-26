@@ -1061,7 +1061,7 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 //   is built and no file is read. The layout the engine has already: 0, nothing changes, and *out is the current snapshot, composition included.
 //   Another one: 0, the composition is dropped, not committed (call engine_reset first to send it), candidates and prediction row close, pending
 //   RerankJob/PredJob are void (their apply returns 5), and *out is the empty snapshot (handled 1, commit ""). Settings, ASCII and full-width state,
-//   the Double Pinyin scheme, models, packs and what was learned stay: nothing has to be sent again except the left context.
+//   the Double Pinyin scheme, models, packs, what was learned and the words of the user stay: nothing has to be sent again except the left context.
 //   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
 //   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
 //   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the

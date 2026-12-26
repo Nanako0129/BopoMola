@@ -73,7 +73,7 @@
 | 0 | `SHANJIE_OK` | 成功 |
 | 1 | `SHANJIE_ERR_NULL` | 必要的指標是 NULL（引擎、輸出指標、路徑、工作等） |
 | 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar 或不在 `KEYPAD` 允許集合（`'0'`–`'9'`、`.`、`+`、`'-'`、`'*'`、`'/'`、`'='`）、`kind`（`1..=16`）／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`insert_symbol` 符號超出長度（`1..=8` 純量值、`1..=16` UTF-16、`1..=32` UTF-8）或含控制字元／行段落分隔／雙向控制字元、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
-| 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有；自訂詞的檔寫不進去，或寫的時候一直被別的程式改（`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`）；`user_word_remove` 做到一半的任何失敗，包括最後才發現檔案不能用 |
+| 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有；自訂詞的檔寫不進去或刪不掉（`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`）；加詞或刪詞寫檔時一直被別的程式改；`user_word_remove` 做到一半的任何失敗，包括最後才發現檔案不能用 |
 | 4 | `SHANJIE_ERR_INTERNAL` | 內部錯誤：攔下的 panic、解碼錯誤，或輸出字串含 NUL |
 | 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply` 與 `shanjie_engine_user_word_add`（現在不能學，所以沒有加）會回 |
 | 6 | `SHANJIE_FULL` | 自訂詞已滿：5,000 個，或檔案會超過 1 MiB。只有 `user_word_add` 會回 |
@@ -96,7 +96,7 @@
   - `shanjie_engine_set_shuangpin_custom(engine, data, len, out)`：先 `clear_out(out)` 再檢 NULL（回 1）與 `len == 0 || len > 65536`（早於 `slice::from_raw_parts` 回 2）；驗證通過後同上原子切換、清空狀態與依同條件立即或延後重建 `FirstKeyBodies`；驗證失敗回 2 且原方案與組字不變、`*out = NULL`；回 4 時必呼叫 `discard(engine)`。核心絕不接受檔案路徑，也不保留任何外部中繼／標題字串（R2）。
 - **原地換排列**（`shanjie_engine_set_layout(engine, layout, out)`）：排列的值同 `new`。先 `clear_out(out)` 再檢 NULL（回 1）；`layout > 3` 回 2，狀態不變、`*out = NULL`。
   - 和現在的排列相同：回 0，什麼都不變（組字也留著），`*out` 是現在的快照。
-  - 不同：回 0，組字**丟棄**而不送出（要送出就先 `reset`），候選窗與預測列關掉，前文清空，已經取走的重排與預測工作作廢（之後 `apply` 回 5），`*out` 是空的快照（`handled` 1、`commit` 空）。設定（含雙拼方案、英數與全形狀態）、模型、詞包、選字記憶與學習開關都留著，殼只要重送前文。之後的輸出和「用新排列建立、載入相同模型、送相同設定、開同一份選字記憶檔」的引擎逐鍵相同（§9）；例外是跌破修剪下限的選字記憶：重建的引擎載入時就刪掉，換排列的引擎留到下一次完整重寫，所以淡掉的新詞還會列在候選窗裡（`docs/spec/learning.md` §5.6）。
+  - 不同：回 0，組字**丟棄**而不送出（要送出就先 `reset`），候選窗與預測列關掉，前文清空，已經取走的重排與預測工作作廢（之後 `apply` 回 5），`*out` 是空的快照（`handled` 1、`commit` 空）。設定（含雙拼方案、英數與全形狀態）、模型、詞包、選字記憶、學習開關與自訂詞都留著，殼只要重送前文。之後的輸出和「用新排列建立、載入相同模型、送相同設定、開同樣的選字記憶檔與自訂詞檔」的引擎逐鍵相同（§9）。例外有兩個：還沒寫進檔案的自訂詞刪除（`docs/spec/user-words.md` §3.2），換排列的引擎照舊停用那個詞，重建的引擎會再讀到它；跌破修剪下限的選字記憶，重建的引擎載入時就刪掉，換排列的引擎留到下一次完整重寫，所以淡掉的新詞還會列在候選窗裡（`docs/spec/learning.md` §5.6）。
   - 不讀檔，也不等新排列的查詢表（§5.2）。
   - 回 4 時照其他設定函式 `discard(engine)`，但這時是哪一種排列不保證：殼要重建引擎。
 - **回傳快照的設定函式**：碼 1、2、4（`set_profile` 另可回 3，表惰性載入目標設定連文表失敗，此時 `*out` 為 NULL、原設定與組字保留且不重設引擎），成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
