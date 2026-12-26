@@ -1,7 +1,7 @@
 //! A pinyin line in, candidates out, through an engine's own lexicon and models (`Engine::decode_pattern`, `pattern_words`,
 //! `rerank_pattern`). Adapted from `alstonhsiao/BopoMola-pinyin` by Alston Hsiao (Apache-2.0).
 use super::abbr::abbr_symbols;
-use super::segment::{segmentations_tail, MAX_SYLLABLE};
+use super::segment::{cuts_tail, pieces_of, runs_of, MAX_SYLLABLE};
 use super::tolerant::{completions, typo_variants};
 use super::zhuyin::{syllables, to_zhuyin};
 use crate::engine::Engine;
@@ -160,16 +160,21 @@ impl Frontend {
     }
 
     fn read_unit(&self, index: &PatternIndex, p: &str, tail: bool) -> Option<(Unit, Kind)> {
+        self.with_unit(index, p, tail, Option::clone)
+    }
+
+    /// `f` of the unit of one piece (`unit_of`), from `unit_cache` or put there.
+    fn with_unit<T>(&self, index: &PatternIndex, p: &str, tail: bool, f: impl FnOnce(&Option<(Unit, Kind)>) -> T) -> T {
         const UNIT_CACHE_CAP: usize = 4096;
         let bytes = p.as_bytes();
         if bytes.len() > MAX_SYLLABLE {
-            return None;
+            return f(&None);
         }
         let mut buf = [0u8; MAX_SYLLABLE];
         buf[..bytes.len()].copy_from_slice(bytes);
         let key = (bytes.len() as u8, buf, self.fuzzy, tail);
         if let Some(hit) = self.unit_cache.borrow().get(&key) {
-            return hit.clone();
+            return f(hit);
         }
         let got = unit_of(index, &self.inventory, p, self.fuzzy, tail);
         let mut cache = self.unit_cache.borrow_mut();
@@ -179,8 +184,7 @@ impl Frontend {
                 cache.clear();
             }
         }
-        cache.insert(key, got.clone());
-        got
+        f(cache.entry(key).insert_entry(got).get())
     }
 
     /// True when `piece` is accepted as a complete syllable or abbreviation (`tail == false`), not an unfinished tail only.
@@ -193,39 +197,56 @@ impl Frontend {
         self.partial && self.read_unit(index, piece, true).is_some()
     }
 
+    /// What `read_unit` reads `p` as, without a copy of the unit.
+    fn kind(&self, index: &PatternIndex, p: &str, tail: bool) -> Option<Kind> {
+        self.with_unit(index, p, tail, |got| got.as_ref().map(|(_, kind)| *kind))
+    }
+
     /// The segmentations of an already-normalized `norm` line, as (pieces, units), best first, at most `SEGMENTATIONS`.
     pub(crate) fn ranked_norm(&self, index: &PatternIndex, norm: &str) -> Vec<(Vec<String>, Vec<Unit>)> {
         let partial = self.partial;
-        let is_piece = |p: &str| self.read_unit(index, p, false).is_some();
-        let is_tail = |p: &str| partial && self.read_unit(index, p, true).is_some();
-        let mut ranked: Vec<((usize, usize, usize), Vec<String>, Vec<Unit>)> =
-            segmentations_tail(norm, &is_piece, &is_tail, SEGMENTATIONS_RANKED)
-                .into_iter()
-                .map(|seg| {
-                    let n = seg.len();
-                    let read_all: Vec<(Unit, Kind)> = seg
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| self.read_unit(index, p, partial && i + 1 == n).expect("the segmenter accepted this piece"))
-                        .collect();
-                    let abbrs = read_all.iter().filter(|(_, k)| *k == Kind::Abbr).count();
-                    let partials = read_all.iter().filter(|(_, k)| *k == Kind::Partial).count();
-                    let units = read_all.into_iter().map(|(u, _)| u).collect();
-                    ((n, abbrs, partials), seg, units)
-                })
-                .collect();
-        ranked.sort_by_key(|(rank, _, _)| *rank);
+        let is_piece = |p: &str| self.kind(index, p, false).is_some();
+        let is_tail = |p: &str| partial && self.kind(index, p, true).is_some();
+        let runs = runs_of(norm);
+        let cuts = cuts_tail(&runs, &is_piece, &is_tail);
+        // The cuts share most of their pieces: each (start, length) is read once. The piece that ends the line is the only one read as a tail.
+        let end: usize = runs.iter().map(|run| run.len()).sum();
+        let mut kinds: Vec<[Option<Kind>; MAX_SYLLABLE + 1]> = vec![[None; MAX_SYLLABLE + 1]; end];
+        let mut ranked: Vec<((usize, usize, usize), usize)> = cuts
+            .fewest_first(SEGMENTATIONS_RANKED)
+            .into_iter()
+            .map(|q| {
+                let (mut at, mut abbrs, mut partials) = (0usize, 0usize, 0usize);
+                for p in pieces_of(&runs, cuts.get(q)) {
+                    let next = at + p.len();
+                    let kind = *kinds[at][p.len()].get_or_insert_with(|| self.kind(index, p, partial && next == end).expect("the segmenter accepted this piece"));
+                    abbrs += usize::from(kind == Kind::Abbr);
+                    partials += usize::from(kind == Kind::Partial);
+                    at = next;
+                }
+                ((cuts.get(q).len(), abbrs, partials), q)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
         // Never pad the beam budget with extra-abbreviation splits (`abbrs > best_abbrs`) or
         // long-sentence combinatorial vowel splits (`ji+a`, `mi+an`, `ha+o`). Same-length
         // ambiguities (`fangan` -> `fang'an` vs `fan'gan`) always have `n == best_n`; short inputs
         // (`best_n <= 4`) also keep `n == best_n + 1` (e.g. `xian` vs `xi'an`).
-        if let Some(&((best_n, best_abbrs, _), _, _)) = ranked.first() {
+        if let Some(&((best_n, best_abbrs, _), _)) = ranked.first() {
             let max_n = if best_n > 4 { best_n } else { best_n + 1 };
-            ranked.retain(|&((n, abbrs, _), _, _)| abbrs <= best_abbrs && n <= max_n);
+            ranked.retain(|&((n, abbrs, _), _)| abbrs <= best_abbrs && n <= max_n);
         }
-        let seg_cap = if ranked.first().is_some_and(|&((n, _, _), _, _)| n >= 7) { 2 } else { SEGMENTATIONS };
+        let seg_cap = if ranked.first().is_some_and(|&((n, _, _), _)| n >= 7) { 2 } else { SEGMENTATIONS };
         ranked.truncate(seg_cap);
-        ranked.into_iter().map(|(_, pieces, units)| (pieces, units)).collect()
+        ranked
+            .into_iter()
+            .map(|((n, _, _), q)| {
+                pieces_of(&runs, cuts.get(q))
+                    .enumerate()
+                    .map(|(i, p)| (p.to_string(), self.read_unit(index, p, partial && i + 1 == n).expect("the segmenter accepted this piece").0))
+                    .unzip()
+            })
+            .collect()
     }
 
     /// The candidates for a whole line, best first: for each of `self.ranked_norm(line)` call `e.decode_pattern_paths(&units, self.k)`
@@ -364,13 +385,16 @@ impl Frontend {
 }
 
 #[cfg(test)]
+mod segment_by_copy;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::pinyin::tolerant::{DELTA_EXTEND, DELTA_NG, DELTA_PARTIAL};
     use std::path::Path;
     use std::sync::OnceLock;
 
-    fn index() -> &'static (PatternIndex, Vec<String>) {
+    pub(super) fn index() -> &'static (PatternIndex, Vec<String>) {
         static I: OnceLock<(PatternIndex, Vec<String>)> = OnceLock::new();
         I.get_or_init(|| {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/lexicon");

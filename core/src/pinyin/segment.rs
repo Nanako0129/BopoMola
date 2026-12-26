@@ -24,53 +24,99 @@ pub fn segmentations(input: &str, is_syl: &dyn Fn(&str) -> bool, limit: usize) -
 /// `segmentations`, where the last piece of the whole input may also be a run that `is_tail` accepts (an unfinished syllable while
 /// typing, docs/spec/pinyin.md §2); every other piece must satisfy `is_syl`. Same order and limits as `segmentations`.
 pub fn segmentations_tail(input: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool, limit: usize) -> Vec<Vec<String>> {
-    let runs: Vec<&str> = input.split(|c: char| c == '\'' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
-    if runs.is_empty() {
-        return vec![];
+    let runs = runs_of(input);
+    let cuts = cuts_tail(&runs, is_syl, is_tail);
+    cuts.fewest_first(limit).into_iter().map(|q| pieces_of(&runs, cuts.get(q)).map(str::to_string).collect()).collect()
+}
+
+/// The separator-free runs of `input`, in order; none of them is empty.
+pub(super) fn runs_of(input: &str) -> Vec<&str> {
+    input.split(|c: char| c == '\'' || c.is_whitespace()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The pieces of one cut of `runs`; `lens` are their lengths in bytes (`Cuts::get`).
+pub(super) fn pieces_of<'s>(runs: &'s [&'s str], lens: &'s [u8]) -> impl Iterator<Item = &'s str> + 's {
+    let (mut run, mut at) = (0usize, 0usize);
+    lens.iter().map(move |&l| {
+        if at == runs[run].len() {
+            (run, at) = (run + 1, 0);
+        }
+        at += usize::from(l);
+        &runs[run][at - usize::from(l)..at]
+    })
+}
+
+/// Cuts of a line, each as the lengths in bytes of its pieces, all in one buffer: a line has up to `MAX_GENERATED` of them and only a few become text.
+/// Holds the shape of the input: no `Debug`.
+#[derive(Default)]
+pub(super) struct Cuts {
+    lens: Vec<u8>,
+    /// Where each cut ends in `lens`.
+    ends: Vec<usize>,
+}
+
+// A piece's length is kept in one byte, and no piece is longer than `MAX_SYLLABLE`.
+const _: () = assert!(MAX_SYLLABLE <= u8::MAX as usize);
+
+impl Cuts {
+    fn len(&self) -> usize {
+        self.ends.len()
     }
+
+    /// The lengths of cut `q`'s pieces.
+    pub(super) fn get(&self, q: usize) -> &[u8] {
+        let from = q.checked_sub(1).map_or(0, |p| self.ends[p]);
+        &self.lens[from..self.ends[q]]
+    }
+
+    /// The cut whose pieces were just added to `lens` is complete.
+    fn close(&mut self) {
+        self.ends.push(self.lens.len());
+    }
+
+    /// At most `limit` cuts, fewer pieces first, those of the same count in the order they were found.
+    pub(super) fn fewest_first(&self, limit: usize) -> Vec<usize> {
+        let mut order: Vec<(usize, usize)> = (0..self.len()).map(|q| (self.get(q).len(), q)).collect();
+        order.sort_unstable(); // no two are equal
+        order.truncate(limit);
+        order.into_iter().map(|(_, q)| q).collect()
+    }
+}
+
+/// The cuts of a line's `runs`, at most `MAX_GENERATED`: a cut of every run, the last run's changing fastest. None when a run cannot be cut.
+pub(super) fn cuts_tail(runs: &[&str], is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Cuts {
     let never = |_: &str| false;
-    let mut per_run: Vec<Vec<Vec<String>>> = Vec::with_capacity(runs.len());
+    let mut per_run: Vec<Cuts> = Vec::with_capacity(runs.len());
     for (k, run) in runs.iter().enumerate() {
         let tail: &dyn Fn(&str) -> bool = if k + 1 == runs.len() { is_tail } else { &never };
         let cuts = cut_run(run, is_syl, tail);
-        if cuts.is_empty() {
-            return vec![];
+        if cuts.len() == 0 {
+            return cuts;
         }
         per_run.push(cuts);
     }
-    let mut out: Vec<Vec<String>> = vec![vec![]];
-    for cuts in per_run {
-        if cuts.len() == 1 {
-            let only = &cuts[0];
-            for a in &mut out {
-                a.extend(only.iter().cloned());
-            }
-            continue;
-        }
-        let mut next: Vec<Vec<String>> = Vec::new();
-        for a in &out {
-            for b in &cuts {
-                if next.len() >= MAX_GENERATED {
-                    break;
-                }
-                let mut v = a.clone();
-                v.extend(b.iter().cloned());
-                next.push(v);
-            }
-            if next.len() >= MAX_GENERATED {
-                break;
-            }
-        }
-        out = next;
+    if per_run.len() < 2 {
+        return per_run.pop().unwrap_or_default();
     }
-    out.sort_by_key(|v| v.len());
-    out.truncate(limit);
+    let mut out = Cuts::default();
+    let mut pick = vec![0usize; per_run.len()];
+    while out.len() < MAX_GENERATED {
+        for (cuts, &q) in per_run.iter().zip(&pick) {
+            out.lens.extend_from_slice(cuts.get(q));
+        }
+        out.close();
+        let Some(k) = (0..per_run.len()).rev().find(|&k| pick[k] + 1 < per_run[k].len()) else { break };
+        pick[k] += 1;
+        pick[k + 1..].fill(0);
+    }
     out
 }
 
 /// Every way to cut one separator-free run into syllables that `is_syl` accepts (the run's last piece: `is_syl` or `is_tail`),
 /// longest-first DFS order, at most `MAX_GENERATED`.
-fn cut_run(run: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Vec<Vec<String>> {
+fn cut_run(run: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Cuts {
+    #[cfg(test)]
+    WALKS.with(|w| w.set(w.get() + 1));
     let n = run.len();
     // Precompute ok_tab[i][l] once so `reach` and `dfs` never re-evaluate `is_syl` / `is_tail`.
     let mut ok_tab = vec![[false; MAX_SYLLABLE + 1]; n];
@@ -95,33 +141,37 @@ fn cut_run(run: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> b
         let max_l = MAX_SYLLABLE.min(n - i);
         reach[i] = (1..=max_l).any(|l| reach[i + l] && ok_tab[i][l]);
     }
+    let mut out = Cuts::default();
     if !reach[0] {
-        return vec![];
+        return out;
     }
 
-    fn dfs(i: usize, run: &str, reach: &[bool], ok_tab: &[[bool; MAX_SYLLABLE + 1]], cur: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    fn dfs(i: usize, reach: &[bool], ok_tab: &[[bool; MAX_SYLLABLE + 1]], cur: &mut Vec<u8>, out: &mut Cuts) {
         if out.len() >= MAX_GENERATED {
             return;
         }
-        let n = run.len();
+        let n = ok_tab.len();
         if i == n {
-            out.push(cur.clone());
+            out.lens.extend_from_slice(cur);
+            out.close();
             return;
         }
         for l in (1..=MAX_SYLLABLE.min(n - i)).rev() {
             if reach[i + l] && ok_tab[i][l] {
-                cur.push(run[i..i + l].to_string());
-                dfs(i + l, run, reach, ok_tab, cur, out);
+                cur.push(l as u8);
+                dfs(i + l, reach, ok_tab, cur, out);
                 cur.pop();
             }
         }
     }
 
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    dfs(0, run, &reach, &ok_tab, &mut cur, &mut out);
+    dfs(0, &reach, &ok_tab, &mut Vec::new(), &mut out);
     out
 }
+
+// Tests: how many runs `cut_run` has walked on this thread.
+#[cfg(test)]
+thread_local! { pub(super) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 mod tests {
@@ -166,6 +216,25 @@ mod tests {
         }
         assert_eq!(all[0], vec!["jin", "tian"]);
         assert_eq!(seg("jintian", 1).len(), 1);
+    }
+
+    /// The walk tries pieces of at most `MAX_SYLLABLE` letters and keeps a length in one byte: a syllable or an abbreviation longer than that would
+    /// never be found, and nothing else would say so.
+    #[test]
+    fn every_syllable_and_abbreviation_fits_a_piece() {
+        use crate::pinyin::{abbr::abbr_symbols, zhuyin::syllables};
+        let all = syllables();
+        assert!(all.len() > 400, "the syllable table is there ({})", all.len());
+        let longest = all.iter().map(String::len).max().unwrap();
+        assert!(longest <= MAX_SYLLABLE, "a syllable of {longest} letters");
+        // The abbreviations, found by asking for every string of up to four letters: they are one or two letters long.
+        let mut words = vec![String::new()];
+        let mut of_length = [0usize; 5];
+        for n in of_length.iter_mut().skip(1) {
+            words = words.iter().flat_map(|w| ('a'..='z').map(move |c| format!("{w}{c}"))).collect();
+            *n = words.iter().filter(|w| abbr_symbols(w).is_some()).count();
+        }
+        assert_eq!(of_length, [0, 20, 3, 0, 0], "abbreviations by length");
     }
 
     #[test]
