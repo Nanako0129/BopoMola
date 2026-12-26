@@ -2106,6 +2106,41 @@ fn heard(syl: &str, how: usize, next: Option<&str>, g: &mut Rng) -> String {
     }
 }
 
+/// At the start of a text a word is learned with the syllable behind it, as that stands when the text is sent. A pick of the character behind may have
+/// written another sound there, and then the same keys do not bring the word up: one that was added no more than one that was picked in the window.
+#[test]
+fn the_next_sound_at_the_start_is_learned_as_it_was_picked() {
+    for by_window in [false, true] {
+        for rewritten in [false, true] {
+            let mut e = tiny_with("ㄩㄝˋ-ㄒㄧㄣ 月新 -0.1\nㄨㄛˇ 我 -2.0\n");
+            let own = "ㄩㄝˋ ㄒㄧㄣ";
+            if by_window {
+                e.user_word_add(own, "閱心").unwrap();
+            }
+            assert_eq!(typed(&mut e, "", &format!("{own} ㄨㄛˊ")).preedit, "月新我", "premise");
+            press(&mut e, &[k(Home), k(Right)]);
+            if by_window {
+                e.key(k(Right)).unwrap();
+                assert_eq!(pick(&mut e, "閱心").unwrap().preedit, "閱心我", "premise");
+            } else {
+                pick(&mut e, "閱").unwrap();
+                press(&mut e, &[k(Home), k(Right), k(Right)]);
+                assert_eq!(pick(&mut e, "心").unwrap().preedit, "閱心我", "premise");
+                press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+                assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+                e.key(k(End)).unwrap();
+            }
+            if rewritten {
+                pick(&mut e, "我").unwrap();
+            }
+            assert_eq!(e.syllables().join(" "), format!("{own} {}", if rewritten { "ㄨㄛˇ" } else { "ㄨㄛˊ" }), "premise");
+            assert_eq!(e.key(k(Enter)).unwrap().commit, "閱心我");
+            let again = typed(&mut e, "", &format!("{own} ㄨㄛˊ")).preedit;
+            assert_eq!(again, if rewritten { "月新我" } else { "閱心我" }, "in the window: {by_window}");
+        }
+    }
+}
+
 /// Words of the real lexicon one after another, typed as the lexicon has them or as they are heard; characters picked in the window, wherever that writes
 /// another sound; a part of it marked and added, and sent. The list has the typed sounds, and the same keys bring the word up, wherever one pick of it in
 /// the window does.
@@ -2128,7 +2163,7 @@ fn the_same_keys_bring_an_added_word_up() {
     let to = |e: &mut Engine, at: usize| drop(press(e, &[&[k(Home)][..], &vec![k(Right); at]].concat()));
     let part = |t: &str, at: usize, n: usize| t.chars().skip(at).take(n).collect::<String>();
     // (added, stored under another sound than the composition had, lost) for each way of typing
-    let (mut added, mut other, mut unknown, mut lost, mut nor_picked, mut elsewhere, mut pulled) = ([0; 5], [0; 5], [0; 5], Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut added, mut other, mut unknown, mut lost, mut nor_picked, mut elsewhere, mut pulled, mut start) = ([0; 5], [0; 5], [0; 5], Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in 0..n {
         let how = i % 5;
         let flags = [0, FUZZY_SOUND, 0, 0, if g.below(2) == 0 { FUZZY_ONE_SYM } else { FUZZY_ADJACENT }][how];
@@ -2208,12 +2243,13 @@ fn the_same_keys_bring_an_added_word_up() {
             elsewhere.push(format!("{what}: {} then {again}", was.preedit));
             continue;
         }
-        // The word in the list beforehand, and picked in the window after the same picks; without those in it when they wrote another sound there.
+        // The word in the list beforehand, and picked in the window after the same picks; without those in it when they wrote another sound there, and
+        // without any when one over its edge did.
         let d = fresh(&mut e, &format!("{own}\t{word}\n"));
         assert_eq!(list(&e), [pair(&own, &core::user_words::as_stored(&word))], "{what}");
-        for inside in [true, false] {
+        for kept in 0..3 {
             typed(&mut e, before, &text);
-            for &(at, down) in picks.iter().filter(|p| inside || p.0 <= from || p.0 > from + len) {
+            for &(at, down) in picks.iter().filter(|p| kept == 0 || kept == 1 && (p.0 <= from || p.0 > from + len)) {
                 picked(&mut e, at, down);
             }
             if e.syllables().len() == sounds.len() && e.syllables()[from..from + len] == sounds[from..from + len] {
@@ -2221,16 +2257,18 @@ fn the_same_keys_bring_an_added_word_up() {
             }
         }
         to(&mut e, from + len);
-        let there = pick(&mut e, &word).is_some();
+        assert!(pick(&mut e, &word).is_some(), "{what}: {again}");
         e.key(k(Enter)).unwrap();
         let by_pick = typed(&mut e, before, &text).preedit;
         let _ = fs::remove_dir_all(&d);
-        let what = format!("{what}: {again}; picked in the window ({there}): {by_pick}");
+        let what = format!("{what}: {again}; picked in the window: {by_pick}");
         if part(&by_pick, from, len) != word {
             nor_picked.push(what);
         } else if beside && !learned.is_empty() && !learned.iter().any(|r| r.1 == own) {
             // The word came up by itself, so nothing was to be learned; a pick beside it was, behind the text of before, and pulls that back.
             pulled.push(format!("{what}, {learned:?}"));
+        } else if from == 0 && before.is_empty() && learned.iter().any(|r| r.1 == own && sounds.get(len).is_some_and(|s| r.0.starts_with("^>") && r.0 != format!("^>{s}"))) {
+            start.push(format!("{what}, {learned:?}")); // `the_next_sound_at_the_start_is_learned_as_it_was_picked`
         } else {
             lost.push(format!("{what}, {learned:?}"));
         }
@@ -2239,9 +2277,10 @@ fn the_same_keys_bring_an_added_word_up() {
     println!("{} that do not come up when picked in the window either: {nor_picked:#?}", nor_picked.len());
     println!("{} behind another text than was sent: {elsewhere:#?}", elsewhere.len());
     println!("{} pulled back by a pick beside them: {pulled:#?}", pulled.len());
+    println!("{} at the start, in front of a sound that a pick wrote over: {start:#?}", start.len());
     assert!(lost.is_empty(), "{} of {added:?}: {lost:#?}", lost.len());
     let few = |v: &[String]| v.len() * 50 <= added.iter().sum::<usize>();
-    assert!(few(&nor_picked) && few(&elsewhere) && few(&pulled), "{} {} {}", nor_picked.len(), elsewhere.len(), pulled.len());
+    assert!(few(&nor_picked) && few(&elsewhere) && few(&pulled) && few(&start), "{} {} {} {}", nor_picked.len(), elsewhere.len(), pulled.len(), start.len());
     assert!(added.iter().all(|&a| a * 12 > n) && other[1] > 0 && other[2] + other[3] > 0 && unknown[3] > 0 && unknown[4] > 0, "{added:?} {other:?} {unknown:?}");
 }
 
