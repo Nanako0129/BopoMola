@@ -12817,6 +12817,7 @@ mod tests {
             const LATE: &str = "ㄗㄨㄛ";
             for field in [Field::Usable, Field::Unreadable, Field::ServiceOff, Field::Disabled, Field::PasswordEdit, Field::PasswordScope] {
                 for (by, take) in takers {
+                    let _timeouts = client::test_timeouts();
                     let (svc, ctx_obj, ctx, host) = waiting_service(5);
                     ctx_obj.sync_write_invoke.set(Some(1));
                     let preedit: Vec<u16> = LATE.encode_utf16().collect();
