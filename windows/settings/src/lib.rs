@@ -34,8 +34,16 @@ mod reg;
 mod shuangpin_store;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod updater;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod user_words;
+mod user_words_ffi;
+
+#[cfg(test)]
+#[path = "../../proto/src/freed.rs"]
+mod freed;
 
 pub use ffi::*;
+pub use user_words_ffi::*;
 pub use helpers::{clear_learning_mutex_name, mutex_name, open_update_mutex_name, parse_cli_mode, self_check_ok, updater_mutex_name, CliMode, MEDIUM_RID};
 
 /// CI marker exports (the C++ `.vcxproj` passes `/EXPORT:*` when the corresponding feature is enabled).

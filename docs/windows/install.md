@@ -51,7 +51,7 @@ Windows 版內附預編譯主詞庫與它的預測索引（`lexicon-core.sjlx`�
 
 ### 隱私
 
-Windows 版不會將你打的字傳送到網路。本機選字學習僅寫入本機 `%LOCALAPPDATA%\Shanjie\learning\learning.tsv`（密碼／PIN／隱私輸入欄位、常見密碼管理器、AppContainer 與提升權限程序都不學習），可隨時於「善解輸入法設定」清除。自訂詞只寫入同一個資料夾的 `userwords.tsv`。
+Windows 版不會將你打的字傳送到網路。本機選字學習僅寫入本機 `%LOCALAPPDATA%\Shanjie\learning\learning.tsv`（密碼／PIN／隱私輸入欄位、常見密碼管理器、AppContainer 與提升權限程序都不學習），可隨時於「善解輸入法設定」清除。自訂詞只寫入同一個資料夾的 `userwords.tsv`，可在「善解輸入法設定 → 選字記憶 → 自訂詞」逐一移除或全部清除。
 
 ## 升級與修復
 

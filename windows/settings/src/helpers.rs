@@ -88,6 +88,9 @@ pub(crate) const fn window_title_str() -> &'static str {
     }
 }
 
+/// What both confirmations of 清除選字記憶 say, the page's and the taskbar menu's (`--clear-learning`).
+pub(crate) const CLEAR_LEARNING_BODY: &std::ffi::CStr = c"確定要清除所有已學習的選字記憶嗎？自訂詞會留著。此操作無法復原。";
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn memory_status_text(host_cfg: Option<ClientConfig>) -> &'static str {
     match host_cfg {
@@ -580,6 +583,7 @@ mod win {
     use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE};
     use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
     use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -604,6 +608,15 @@ mod win {
             token::is_service_account(&f.user),
             token::has_package(),
         )
+    }
+
+    /// Has Windows leave this program out of its crash reports, which hold what is in its memory (docs/spec/privacy.md §6.2). Whether that worked.
+    pub(crate) fn leave_out_of_crash_reports() -> bool {
+        let Some(name) = exe_path().and_then(|p| Some(p.file_name()?.encode_wide().chain([0]).collect::<Vec<u16>>())) else {
+            return false;
+        };
+        // SAFETY: NUL-terminated name.
+        unsafe { WerAddExcludedApplication(PCWSTR(name.as_ptr()), false) }.is_ok()
     }
 
     pub(crate) fn window_title() -> PCWSTR {
@@ -727,27 +740,28 @@ mod win {
             TASKDIALOG_BUTTON { nButtonID: IDYES.0, pszButtonText: w!("清除") },
             TASKDIALOG_BUTTON { nButtonID: IDCANCEL.0, pszButtonText: w!("取消") },
         ];
+        let body: Vec<u16> = CLEAR_LEARNING_BODY.to_string_lossy().encode_utf16().chain([0]).collect();
         let cfg = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: owner.unwrap_or_default(),
             dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
             pszWindowTitle: window_title(),
             pszMainInstruction: w!("清除選字記憶？"),
-            pszContent: w!("確定要清除所有已學習的選字記憶嗎？此操作無法復原。"),
+            pszContent: PCWSTR(body.as_ptr()),
             cButtons: buttons.len() as u32,
             pButtons: buttons.as_ptr(),
             nDefaultButton: IDCANCEL.0,
             ..Default::default()
         };
         let mut button = 0i32;
-        // SAFETY: ComCtl v6 `TaskDialogIndirect` with static NUL-terminated strings and live `buttons`.
+        // SAFETY: ComCtl v6 `TaskDialogIndirect` with NUL-terminated strings and `buttons` that outlive the call.
         let ok = unsafe { TaskDialogIndirect(&cfg, Some(&mut button), None, None).is_ok() };
         if !(ok && button == IDYES.0) {
             return false;
         }
         let cleared = match pipe::clear_learning_status(me) {
             ClearPipeResult::HostAnswered(v) => v,
-            ClearPipeResult::HostNotRunning => clear_offline::clear().unwrap_or(false),
+            ClearPipeResult::HostNotRunning => clear_offline::clear(&clear_offline::LEARNING_FILES).unwrap_or(false),
             ClearPipeResult::Failed => false,
         };
         let (heading, body) = if cleared {
@@ -855,7 +869,7 @@ mod win {
 
 #[cfg(windows)]
 pub(crate) use win::{
-    activate_existing_gui_window, enumerate_same_user_running_apps, load_shared_app_icon, open_website, read_acg_data_date, run_clear_learning_dialog, self_check, set_immersive_dark_mode,
+    activate_existing_gui_window, enumerate_same_user_running_apps, leave_out_of_crash_reports, load_shared_app_icon, open_website, read_acg_data_date, run_clear_learning_dialog, self_check, set_immersive_dark_mode,
 };
 
 #[cfg(test)]

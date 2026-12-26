@@ -39,6 +39,7 @@ private:
     winrt::Microsoft::UI::Xaml::UIElement BuildPage3Memory();
     winrt::Microsoft::UI::Xaml::UIElement BuildPage4Diagnostics();
     winrt::Microsoft::UI::Xaml::UIElement BuildPage5About();
+    winrt::Microsoft::UI::Xaml::UIElement BuildPage6UserWords();
 
     // UI helpers
     winrt::Microsoft::UI::Xaml::Controls::TextBlock MakePageTitle(std::wstring_view text);
@@ -93,6 +94,18 @@ private:
     void RepopulateShuangpinCombo();
     void ImportShuangpinFile();
 
+    // 自訂詞: the count on page 3 and page 6. What they show and do is decided behind m_userWords (windows/settings/src/user_words.rs).
+    void RefreshUserWords();
+    void UpdateUserWords();
+    void UpdateUserWordsNotices();
+    void UpdateUserWordsRows();
+    void FillUserWordsRow(winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs const& args);
+    void RemoveUserWord(uint64_t row);
+    void FocusUserWordsRow(uint64_t row);
+    void StartUserWordsJob();
+    bool LeaveUserWords(int destination);
+    winrt::fire_and_forget ConfirmUserWords();
+
     // Async dialogs & background tasks
     winrt::fire_and_forget RunClearLearningFlow();
     winrt::fire_and_forget RunDiagPreviewFlow();
@@ -113,6 +126,9 @@ private:
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 
     AppState m_state;
+    UserWordsPtr m_userWords;
+    // Where the user wants to go from page 6 while it still waits for something: a page, or kCloseWindow.
+    std::optional<int> m_leaveUserWordsTo;
     int m_activePage = -1;
     bool m_syncing = false;
     bool m_checkingUpdate = false;
@@ -189,6 +205,7 @@ private:
 
         // Page 3
         winrt::Microsoft::UI::Xaml::Controls::TextBlock memoryStatus{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock userWordsSummary{nullptr};
 
         // Page 4
         ToggleBinding diagLogToggle{};
@@ -201,6 +218,26 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::TextBlock updateStatus{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button checkNowBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button downloadBtn{nullptr};
+
+        // Page 6
+        winrt::Microsoft::UI::Xaml::Controls::StackPanel uwNotices{nullptr};
+        // What uwNotices shows: the text of each notice and its button (0: none), and those buttons.
+        std::vector<std::pair<winrt::hstring, uint32_t>> uwNoticesShown;
+        std::vector<winrt::Microsoft::UI::Xaml::Controls::Button> uwNoticeButtons;
+        winrt::Microsoft::UI::Xaml::Controls::TextBox uwSearch{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Border uwListCard{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ListView uwList{nullptr};
+        // The items of uwList: the numbers of the rows, boxed.
+        winrt::Windows::Foundation::Collections::IObservableVector<winrt::Windows::Foundation::IInspectable> uwItems{nullptr};
+        struct UserWordsRow {
+            winrt::Microsoft::UI::Xaml::Controls::Primitives::SelectorItem container{nullptr};
+            winrt::Microsoft::UI::Xaml::Controls::Button remove{nullptr};
+        };
+        // The rows that have a container now.
+        std::map<uint64_t, UserWordsRow> uwRows;
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock uwPlaceholder{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock uwMessage{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Button uwClearBtn{nullptr};
     } m_ctrls;
 };
 

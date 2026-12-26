@@ -383,6 +383,8 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
                     }
                     // Keep the GUI single-instance mutex open until process exit.
                     GUI_MUTEX_HANDLE.store(mutex.0 as isize, std::sync::atomic::Ordering::Release);
+                    // Before there is a window, so before any word of the user can be asked for.
+                    crate::user_words_ffi::set_may_list(helpers::leave_out_of_crash_reports());
                     SJ_SETTINGS_LAUNCH_GUI
                 }
             }
@@ -675,6 +677,11 @@ pub extern "C" fn sj_settings_delete_app_profile(name_utf8: *const c_char) -> i3
 }
 
 #[no_mangle]
+pub extern "C" fn sj_settings_clear_learning_question() -> *const c_char {
+    helpers::CLEAR_LEARNING_BODY.as_ptr()
+}
+
+#[no_mangle]
 pub extern "C" fn sj_settings_clear_learning() -> i32 {
     guard::run(0, || {
         #[cfg(windows)]
@@ -685,7 +692,7 @@ pub extern "C" fn sj_settings_clear_learning() -> i32 {
             };
             let cleared = match pipe::clear_learning_status(&me) {
                 ClearPipeResult::HostAnswered(v) => v,
-                ClearPipeResult::HostNotRunning => crate::clear_offline::clear().unwrap_or(false),
+                ClearPipeResult::HostNotRunning => crate::clear_offline::clear(&crate::clear_offline::LEARNING_FILES).unwrap_or(false),
                 ClearPipeResult::Failed => false,
             };
             i32::from(cleared)
@@ -1002,6 +1009,14 @@ mod tests {
         assert!(json_sp.contains(r#""shuangpin_scheme":2,"shuangpin_custom_installed":true,"shuangpin_custom_name":"a\"b.json""#));
         let json_noname = build_state_json(&s_sp, Some(None), &upd, host_cfg, false, None, &models, &running, "none");
         assert!(json_noname.contains(r#""shuangpin_custom_installed":true,"shuangpin_custom_name":null"#));
+    }
+
+    /// Both confirmations of 清除選字記憶 are this text; the words the user added are not part of it (docs/spec/user-words.md §6.4).
+    #[test]
+    fn clearing_the_learned_choices_says_that_the_words_stay() {
+        // SAFETY: a static NUL-terminated string.
+        let q = unsafe { CStr::from_ptr(sj_settings_clear_learning_question()) }.to_str().unwrap();
+        assert!(q.contains("選字記憶") && q.ends_with("自訂詞會留著。此操作無法復原。"));
     }
 
     #[test]

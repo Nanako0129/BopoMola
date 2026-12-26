@@ -8,6 +8,7 @@ namespace sj {
 
 namespace mux = winrt::Microsoft::UI::Xaml;
 namespace muxa = winrt::Microsoft::UI::Xaml::Automation;
+namespace muxap = winrt::Microsoft::UI::Xaml::Automation::Peers;
 namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
 namespace muxm = winrt::Microsoft::UI::Xaml::Media;
 namespace muxmi = winrt::Microsoft::UI::Xaml::Media::Imaging;
@@ -24,6 +25,28 @@ constexpr int kDefaultWidthDip = 900;
 constexpr int kDefaultHeightDip = 640;
 constexpr int kMinWidthDip = 720;
 constexpr int kMinHeightDip = 520;
+
+constexpr int kMemoryPage = 3;
+// The page behind 管理… on kMemoryPage: not in the menu, which stays on 選字記憶.
+constexpr int kUserWordsPage = 6;
+constexpr int kCloseWindow = -1;
+// Eight rows. Without a height of its own the list would be as high as all its rows, because the page scrolls, and build every one of them (up to 5,000).
+constexpr double kUserWordsListHeight = 320.0;
+// The children are the word, its reading, and the place of the button (FillUserWordsRow). The first column has room for the eight characters of a word.
+constexpr wchar_t const* kUserWordsRowTemplate =
+    LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Grid ColumnSpacing="16">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" MinWidth="116"/>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="14" FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI"/>
+    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI"
+               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    <Border Grid.Column="2" VerticalAlignment="Center" Margin="0,4,0,4"/>
+  </Grid>
+</DataTemplate>)";
 
 struct SyncGuard {
     bool& flag;
@@ -59,6 +82,20 @@ void TryApplyAccentButtonStyle(muxc::Button const& btn) {
     if (auto obj = res.TryLookup(winrt::box_value(L"AccentButtonStyle"))) {
         if (auto st = obj.try_as<mux::Style>()) {
             btn.Style(st);
+        }
+    }
+}
+
+// Shows a text that comes and goes by itself, and has a screen reader say it. Nothing when it is the one that is there.
+void SayText(muxc::TextBlock const& tb, winrt::hstring const& text) {
+    if (tb.Text() == text) {
+        return;
+    }
+    tb.Text(text);
+    tb.Visibility(text.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    if (!text.empty()) {
+        if (auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(tb)) {
+            peer.RaiseAutomationEvent(muxap::AutomationEvents::LiveRegionChanged);
         }
     }
 }
@@ -145,7 +182,8 @@ std::shared_ptr<MainWindow> MainWindow::Create(HINSTANCE hInstance) {
 MainWindow::MainWindow(HINSTANCE hInstance)
     : m_hInstance(hInstance),
       m_dispatcher(muxd::DispatcherQueue::GetForCurrentThread()),
-      m_state(LoadInitialState()) {}
+      m_state(LoadInitialState()),
+      m_userWords(sj_user_words_new()) {}
 
 MainWindow::~MainWindow() {
     if (m_hwnd && m_subclassed) {
@@ -275,7 +313,8 @@ void MainWindow::Initialize() {
     m_navView.Language(L"zh-TW");
     m_navView.OpenPaneLength(220.0);
     m_navView.IsSettingsVisible(false);
-    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed);
+    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed); // SelectPage shows it on kUserWordsPage
+    m_navView.IsBackEnabled(true);
     m_navView.IsPaneToggleButtonVisible(false);
     m_navView.PaneDisplayMode(muxc::NavigationViewPaneDisplayMode::Left);
     m_navView.IsPaneOpen(true);
@@ -337,8 +376,37 @@ void MainWindow::Initialize() {
         }
         if (auto item = args.SelectedItem().try_as<muxc::NavigationViewItem>()) {
             if (auto tag = item.Tag()) {
-                self->SelectPage(winrt::unbox_value<int32_t>(tag));
+                const int32_t page = winrt::unbox_value<int32_t>(tag);
+                if (self->m_activePage != kUserWordsPage || self->LeaveUserWords(page)) {
+                    self->SelectPage(page);
+                    return;
+                }
+                // Not left yet, so the menu goes back to where the window is. Not from here: the selection is still being changed.
+                self->m_dispatcher.TryEnqueue([weak]() {
+                    if (auto s = weak.lock(); s && s->m_activePage == kUserWordsPage) {
+                        SyncGuard guard(s->m_syncing);
+                        s->m_navView.SelectedItem(s->m_navItems[kMemoryPage]);
+                    }
+                });
             }
+        }
+    });
+
+    // Back from kUserWordsPage: the back button, and 選字記憶 in the menu, which is selected already and so changes no selection.
+    m_navView.BackRequested([weak](auto&&, auto&&) {
+        auto self = weak.lock();
+        if (self && self->m_activePage == kUserWordsPage && self->LeaveUserWords(kMemoryPage)) {
+            self->SelectPage(kMemoryPage);
+        }
+    });
+    m_navView.ItemInvoked([weak](auto&&, muxc::NavigationViewItemInvokedEventArgs const& args) {
+        auto self = weak.lock();
+        if (!self || self->m_activePage != kUserWordsPage) {
+            return;
+        }
+        auto item = args.InvokedItemContainer();
+        if (item && item == self->m_navItems[kMemoryPage] && self->LeaveUserWords(kMemoryPage)) {
+            self->SelectPage(kMemoryPage);
         }
     });
 
@@ -349,14 +417,23 @@ void MainWindow::Initialize() {
         }
         if (args.WindowActivationState() != mux::WindowActivationState::Deactivated) {
             self->RefreshExternal();
+            self->RefreshUserWords();
         }
     });
 
-    m_window.Closed([weak](auto&&, auto&&) {
-        if (auto self = weak.lock()) {
-            self->m_hwnd = nullptr;
-            self->m_subclassed = false;
+    m_window.Closed([weak](auto&&, mux::WindowEventArgs const& args) {
+        auto self = weak.lock();
+        if (!self) {
+            return;
         }
+        if (self->m_activePage == kUserWordsPage && !self->LeaveUserWords(kCloseWindow)) {
+            // A removal or a clearing is not over. The window closes by itself when it has worked, and stays to say so when it has not.
+            args.Handled(true);
+            return;
+        }
+        self->m_userWords.reset();
+        self->m_hwnd = nullptr;
+        self->m_subclassed = false;
     });
 
     m_rootGrid.ActualThemeChanged([weak](auto&&, auto&&) {
@@ -364,6 +441,18 @@ void MainWindow::Initialize() {
             self->ApplyThemeBrushes();
         }
     });
+
+    // Every press in the window, also those that a button has taken: sj_user_words_pointer_down.
+    m_rootGrid.AddHandler(
+        mux::UIElement::PointerPressedEvent(),
+        winrt::box_value(mux::Input::PointerEventHandler([weak](auto&&, mux::Input::PointerRoutedEventArgs const& args) {
+            if (auto self = weak.lock()) {
+                auto point = args.GetCurrentPoint(self->m_rootGrid);
+                const auto at = point.Position();
+                sj_user_words_pointer_down(self->m_userWords.get(), point.Timestamp(), at.X, at.Y);
+            }
+        })),
+        true);
 
     {
         SyncGuard guard(m_syncing);
@@ -403,18 +492,26 @@ void MainWindow::ApplyThemeBrushes() {
 }
 
 void MainWindow::SelectPage(int pageIndex) {
-    if (pageIndex < 0 || pageIndex >= 6) {
+    if (pageIndex < 0 || pageIndex > kUserWordsPage) {
         return;
     }
     const bool pageChanged = (m_activePage != pageIndex);
     m_activePage = pageIndex;
     if (pageChanged) {
+        m_navView.IsBackButtonVisible(
+            pageIndex == kUserWordsPage ? muxc::NavigationViewBackButtonVisible::Visible : muxc::NavigationViewBackButtonVisible::Collapsed);
         BuildActivePage();
     }
     if (pageIndex == 1 || pageIndex == 3 || pageIndex == 4 || pageIndex == 5) {
         RefreshExternal();
     } else {
         UpdateDynamicControls();
+    }
+    if (pageIndex == kMemoryPage) {
+        RefreshUserWords();
+    } else if (pageIndex == kUserWordsPage) {
+        sj_user_words_open(m_userWords.get());
+        UpdateUserWords();
     }
 }
 
@@ -432,6 +529,7 @@ void MainWindow::BuildActivePage() {
     case 3: page = BuildPage3Memory(); break;
     case 4: page = BuildPage4Diagnostics(); break;
     case 5: page = BuildPage5About(); break;
+    case kUserWordsPage: page = BuildPage6UserWords(); break;
     default: break;
     }
     m_pageScroller.Content(page);
@@ -2200,6 +2298,23 @@ mux::UIElement MainWindow::BuildPage3Memory() {
         root.Children().Append(MakeCard(cardStack));
     }
 
+    // Card: 自訂詞. RefreshUserWords puts the number of words here.
+    {
+        muxc::Button manageBtn;
+        muxa::AutomationProperties::SetAutomationId(manageBtn, L"340");
+        manageBtn.Content(winrt::box_value(L"管理…"));
+        manageBtn.FontFamily(FontText());
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        manageBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->SelectPage(kUserWordsPage);
+            }
+        });
+
+        root.Children().Append(MakeSettingCard(L"自訂詞", L"", manageBtn, &m_ctrls.userWordsSummary));
+        muxa::AutomationProperties::SetAutomationId(m_ctrls.userWordsSummary, L"341");
+    }
+
     // Card: 清除選字記憶
     {
         muxc::Button clearBtn;
@@ -2372,7 +2487,7 @@ winrt::fire_and_forget MainWindow::RunClearLearningFlow() {
     confirm.Title(winrt::box_value(L"清除選字記憶？"));
     {
         muxc::TextBlock body;
-        body.Text(L"確定要清除所有已學習的選字記憶嗎？此操作無法復原。");
+        body.Text(json::Utf8ToHstring(sj_settings_clear_learning_question()));
         body.FontFamily(FontText());
         body.TextWrapping(mux::TextWrapping::Wrap);
         confirm.Content(body);
@@ -2730,6 +2845,473 @@ mux::UIElement MainWindow::BuildPage5About() {
         nullptr));
 
     return root;
+}
+
+// docs/spec/user-words.md §6.
+mux::UIElement MainWindow::BuildPage6UserWords() {
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+
+    muxc::StackPanel root;
+    root.Padding({32.0, 20.0, 32.0, 32.0});
+    root.Spacing(6.0);
+    root.MaxWidth(820.0);
+    root.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+
+    root.Children().Append(MakePageTitle(L"自訂詞"));
+
+    // What the user should know or do: UpdateUserWordsNotices.
+    muxc::StackPanel notices;
+    notices.Spacing(6.0);
+    notices.Visibility(mux::Visibility::Collapsed);
+    m_ctrls.uwNotices = notices;
+    root.Children().Append(notices);
+
+    muxc::TextBox search;
+    muxa::AutomationProperties::SetAutomationId(search, L"342");
+    muxa::AutomationProperties::SetName(search, L"搜尋詞或注音");
+    search.PlaceholderText(L"搜尋詞或注音");
+    search.FontFamily(FontText());
+    search.TextChanged([weak](winrt::Windows::Foundation::IInspectable const& sender, auto&&) {
+        auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        const winrt::hstring text = sender.as<muxc::TextBox>().Text();
+        sj_user_words_search(self->m_userWords.get(), reinterpret_cast<uint16_t const*>(text.c_str()), text.size());
+        self->UpdateUserWords();
+    });
+    m_ctrls.uwSearch = search;
+    root.Children().Append(search);
+
+    {
+        muxc::ListView list;
+        muxa::AutomationProperties::SetAutomationId(list, L"343");
+        muxa::AutomationProperties::SetName(list, L"自訂詞");
+        list.SelectionMode(muxc::ListViewSelectionMode::None);
+        list.ItemTemplate(mux::Markup::XamlReader::Load(kUserWordsRowTemplate).as<mux::DataTemplate>());
+        list.ContainerContentChanging([weak](auto&&, muxc::ContainerContentChangingEventArgs const& args) {
+            if (auto self = weak.lock()) {
+                self->FillUserWordsRow(args);
+            }
+        });
+        m_ctrls.uwItems = winrt::single_threaded_observable_vector<winrt::Windows::Foundation::IInspectable>();
+        list.ItemsSource(m_ctrls.uwItems);
+        m_ctrls.uwList = list;
+
+        muxc::TextBlock placeholder;
+        muxa::AutomationProperties::SetAutomationId(placeholder, L"344");
+        muxa::AutomationProperties::SetLiveSetting(placeholder, muxap::AutomationLiveSetting::Polite);
+        placeholder.FontFamily(FontText());
+        placeholder.FontSize(14.0);
+        placeholder.HorizontalAlignment(mux::HorizontalAlignment::Center);
+        placeholder.VerticalAlignment(mux::VerticalAlignment::Center);
+        placeholder.Visibility(mux::Visibility::Collapsed);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { placeholder.Foreground(br); }
+        m_themedSubtitles.push_back(placeholder);
+        m_ctrls.uwPlaceholder = placeholder;
+
+        muxc::Grid panel;
+        panel.Height(kUserWordsListHeight);
+        panel.Children().Append(list);
+        panel.Children().Append(placeholder);
+        m_ctrls.uwListCard = MakeCard(panel, {0.0, 0.0, 0.0, 0.0});
+        root.Children().Append(m_ctrls.uwListCard);
+    }
+
+    // What came of the last change.
+    {
+        muxc::TextBlock message;
+        muxa::AutomationProperties::SetAutomationId(message, L"345");
+        muxa::AutomationProperties::SetLiveSetting(message, muxap::AutomationLiveSetting::Polite);
+        message.FontFamily(FontText());
+        message.FontSize(14.0);
+        message.TextWrapping(mux::TextWrapping::Wrap);
+        message.Margin({4.0, 4.0, 4.0, 0.0});
+        message.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.uwMessage = message;
+        root.Children().Append(message);
+    }
+
+    {
+        muxc::TextBlock note;
+        note.Text(L"漢語拼音排列還不能使用自訂詞。");
+        note.FontFamily(FontText());
+        note.FontSize(12.0);
+        note.VerticalAlignment(mux::VerticalAlignment::Center);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { note.Foreground(br); }
+        m_themedSubtitles.push_back(note);
+
+        muxc::TextBlock more;
+        more.Text(L"移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。");
+        more.FontFamily(FontText());
+        more.TextWrapping(mux::TextWrapping::Wrap);
+        more.MaxWidth(320.0);
+        muxc::Flyout flyout;
+        flyout.Content(more);
+
+        muxc::FontIcon icon;
+        icon.Glyph(L"\uE946");
+        icon.FontSize(14.0);
+        muxc::Button infoBtn;
+        muxa::AutomationProperties::SetAutomationId(infoBtn, L"346");
+        muxa::AutomationProperties::SetName(infoBtn, L"說明");
+        infoBtn.Content(icon);
+        infoBtn.Flyout(flyout);
+
+        muxc::StackPanel line;
+        line.Orientation(muxc::Orientation::Horizontal);
+        line.Spacing(8.0);
+        line.Margin({4.0, 4.0, 4.0, 0.0});
+        line.Children().Append(note);
+        line.Children().Append(infoBtn);
+        root.Children().Append(line);
+    }
+
+    {
+        muxc::Button clearBtn;
+        muxa::AutomationProperties::SetAutomationId(clearBtn, L"347");
+        clearBtn.Content(winrt::box_value(L"清除自訂詞…"));
+        clearBtn.FontFamily(FontText());
+        clearBtn.IsEnabled(false);
+        clearBtn.Margin({0.0, 8.0, 0.0, 0.0});
+        clearBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_clear(self->m_userWords.get());
+                self->ConfirmUserWords();
+            }
+        });
+        m_ctrls.uwClearBtn = clearBtn;
+        root.Children().Append(clearBtn);
+    }
+
+    return root;
+}
+
+// The page 選字記憶 or 自訂詞 is there, or came to the front again.
+void MainWindow::RefreshUserWords() {
+    if (m_activePage == kMemoryPage) {
+        sj_user_words_count(m_userWords.get());
+    } else if (m_activePage == kUserWordsPage) {
+        sj_user_words_foreground(m_userWords.get());
+    } else {
+        return;
+    }
+    UpdateUserWords();
+}
+
+// After every call that may have changed m_userWords: starts what is to be asked for, and makes the controls show what there is.
+void MainWindow::UpdateUserWords() {
+    SjUserWords* words = m_userWords.get();
+    if (!words) {
+        return;
+    }
+    StartUserWordsJob();
+    if (m_activePage == kMemoryPage) {
+        if (m_ctrls.userWordsSummary) {
+            m_ctrls.userWordsSummary.Text(UserWordsText(words, SJ_USER_WORDS_TEXT_SUMMARY).value_or(winrt::hstring{}));
+        }
+        return;
+    }
+    if (m_activePage != kUserWordsPage || !m_ctrls.uwList) {
+        return;
+    }
+
+    const uint32_t state = sj_user_words_state(words);
+    if (!(state & SJ_USER_WORDS_OPEN)) {
+        // What the user waited for has worked, and the page is left.
+        const int to = m_leaveUserWordsTo.value_or(kMemoryPage);
+        m_leaveUserWordsTo.reset();
+        if (to == kCloseWindow) {
+            m_window.Close();
+            return;
+        }
+        {
+            SyncGuard guard(m_syncing);
+            m_navView.SelectedItem(m_navItems[static_cast<size_t>(to)]);
+        }
+        SelectPage(to);
+        return;
+    }
+    if (state & SJ_USER_WORDS_CAN_CHANGE) {
+        m_leaveUserWordsTo.reset(); // nothing is waited for any more, so something did not work: the page says what
+    }
+
+    UpdateUserWordsNotices();
+    const auto shown = (state & SJ_USER_WORDS_LIST) ? mux::Visibility::Visible : mux::Visibility::Collapsed;
+    m_ctrls.uwSearch.Visibility(shown);
+    m_ctrls.uwListCard.Visibility(shown);
+    SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
+    SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
+    for (auto const& button : m_ctrls.uwNoticeButtons) {
+        button.IsEnabled((state & SJ_USER_WORDS_CAN_CHANGE) != 0);
+    }
+    m_ctrls.uwClearBtn.IsEnabled((state & SJ_USER_WORDS_CAN_CLEAR) != 0);
+    UpdateUserWordsRows();
+}
+
+void MainWindow::UpdateUserWordsNotices() {
+    SjUserWords* words = m_userWords.get();
+    std::vector<std::pair<winrt::hstring, uint32_t>> notices;
+    for (uint32_t i = 0;; ++i) {
+        auto text = UserWordsText(words, SJ_USER_WORDS_TEXT_NOTICE, i);
+        if (!text) {
+            break;
+        }
+        notices.emplace_back(*text, sj_user_words_notice_button(words, i));
+    }
+    if (notices == m_ctrls.uwNoticesShown) {
+        return;
+    }
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    auto panel = m_ctrls.uwNotices.Children();
+    panel.Clear();
+    m_ctrls.uwNoticeButtons.clear();
+    for (uint32_t i = 0; i < notices.size(); ++i) {
+        const uint32_t press = notices[i].second;
+        muxc::InfoBar bar;
+        bar.Severity(muxc::InfoBarSeverity::Warning);
+        bar.IsClosable(false);
+        bar.FontFamily(FontText());
+        bar.Message(notices[i].first);
+        if (press != 0) {
+            muxc::Button button;
+            muxa::AutomationProperties::SetAutomationId(button, winrt::to_hstring(348u + i));
+            button.Content(winrt::box_value(UserWordsText(words, SJ_USER_WORDS_TEXT_NOTICE_BUTTON, i).value_or(winrt::hstring{})));
+            button.FontFamily(FontText());
+            button.Click([weak, press](auto&&, auto&&) {
+                if (auto self = weak.lock()) {
+                    sj_user_words_press(self->m_userWords.get(), press);
+                    self->UpdateUserWords();
+                    self->ConfirmUserWords();
+                }
+            });
+            bar.ActionButton(button);
+            m_ctrls.uwNoticeButtons.push_back(button);
+        }
+        bar.IsOpen(true);
+        panel.Append(bar);
+    }
+    m_ctrls.uwNotices.Visibility(notices.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    m_ctrls.uwNoticesShown = std::move(notices);
+}
+
+void MainWindow::UpdateUserWordsRows() {
+    using winrt::Windows::Foundation::IInspectable;
+    SjUserWords* words = m_userWords.get();
+    uint32_t count = 0;
+    const SjUserWordsEdit* edits = sj_user_words_edits(words, &count);
+    if (count != 0 && edits[0].what == SJ_USER_WORDS_EDIT_CLEAR) {
+        std::vector<IInspectable> items;
+        items.reserve(count - 1);
+        for (uint32_t i = 1; i < count; ++i) {
+            items.push_back(winrt::box_value(edits[i].row));
+        }
+        m_ctrls.uwItems = winrt::single_threaded_observable_vector<IInspectable>(std::move(items));
+        m_ctrls.uwList.ItemsSource(m_ctrls.uwItems);
+    } else {
+        // The rows that stay are not touched: the list keeps its place, and a button that is held down goes on belonging to its word.
+        for (uint32_t i = 0; i < count; ++i) {
+            if (edits[i].what == SJ_USER_WORDS_EDIT_REMOVE) {
+                m_ctrls.uwItems.RemoveAt(edits[i].at);
+            } else {
+                m_ctrls.uwItems.InsertAt(edits[i].at, winrt::box_value(edits[i].row));
+            }
+        }
+    }
+    for (auto const& [number, shown] : m_ctrls.uwRows) {
+        shown.remove.IsEnabled((sj_user_words_row(words, number) & SJ_USER_WORDS_ROW_CAN_REMOVE) != 0);
+    }
+
+    uint64_t row = 0;
+    const uint32_t focus = sj_user_words_take_focus(words, &row);
+    if (focus == 0 || m_ctrls.uwSearch.FocusState() != mux::FocusState::Unfocused) {
+        return; // the user may be typing in the search already
+    }
+    if (focus == 1) {
+        FocusUserWordsRow(row);
+    } else {
+        m_ctrls.uwSearch.Focus(mux::FocusState::Programmatic);
+    }
+}
+
+// The list gives a container to a row, or takes it back for another one. Every row gets a button of its own that never belongs to another word: a press that
+// began before the list changed ends on that button or nowhere.
+void MainWindow::FillUserWordsRow(muxc::ContainerContentChangingEventArgs const& args) {
+    auto container = args.ItemContainer();
+    auto grid = container.ContentTemplateRoot().try_as<muxc::Grid>();
+    if (!grid) {
+        return;
+    }
+    args.Handled(true);
+    auto word = grid.Children().GetAt(0).as<muxc::TextBlock>();
+    auto reading = grid.Children().GetAt(1).as<muxc::TextBlock>();
+    auto place = grid.Children().GetAt(2).as<muxc::Border>();
+
+    if (auto old = grid.Tag()) {
+        auto it = m_ctrls.uwRows.find(winrt::unbox_value<uint64_t>(old));
+        if (it != m_ctrls.uwRows.end() && it->second.container == container) {
+            m_ctrls.uwRows.erase(it);
+        }
+    }
+    grid.Tag(nullptr);
+    place.Child(nullptr);
+    word.Text(L"");
+    reading.Text(L"");
+    muxa::AutomationProperties::SetName(container, L"");
+    if (args.InRecycleQueue() || !args.Item()) {
+        return;
+    }
+
+    SjUserWords* words = m_userWords.get();
+    const uint64_t row = winrt::unbox_value<uint64_t>(args.Item());
+    const auto wordText = UserWordsText(words, SJ_USER_WORDS_TEXT_WORD, row);
+    const auto readingText = UserWordsText(words, SJ_USER_WORDS_TEXT_READING, row);
+    if (!wordText || !readingText) {
+        return;
+    }
+    const uint32_t state = sj_user_words_row(words, row);
+    word.Text(*wordText);
+    reading.Text((state & SJ_USER_WORDS_ROW_UNFINISHED) ? *readingText + L"  ·  還沒移除完，請再按一次移除" : *readingText);
+    muxa::AutomationProperties::SetName(container, *wordText + L" " + reading.Text());
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    muxc::FontIcon icon;
+    icon.Glyph(L"\uE74D");
+    icon.FontSize(14.0);
+    muxc::Button remove;
+    muxa::AutomationProperties::SetName(remove, L"移除 " + *wordText);
+    muxc::ToolTipService::SetToolTip(remove, winrt::box_value(L"移除"));
+    remove.Content(icon);
+    remove.IsEnabled((state & SJ_USER_WORDS_ROW_CAN_REMOVE) != 0);
+    remove.PreviewKeyDown([weak, row](auto&&, mux::Input::KeyRoutedEventArgs const& e) {
+        const auto key = e.Key();
+        auto self = weak.lock();
+        if (self && (key == winrt::Windows::System::VirtualKey::Space || key == winrt::Windows::System::VirtualKey::Enter)) {
+            sj_user_words_key_down(self->m_userWords.get(), row, e.KeyStatus().WasKeyDown ? 1 : 0);
+        }
+    });
+    remove.Click([weak, row](auto&&, auto&&) {
+        if (auto self = weak.lock()) {
+            self->RemoveUserWord(row);
+        }
+    });
+    place.Child(remove);
+    grid.Tag(winrt::box_value(row));
+    m_ctrls.uwRows.insert_or_assign(row, PageControls::UserWordsRow{container, remove});
+}
+
+void MainWindow::RemoveUserWord(uint64_t row) {
+    if (!sj_user_words_remove(m_userWords.get(), row)) {
+        return;
+    }
+    // Its button is about to be switched off. The keyboard waits on the row: from a button that is switched off it would go on to whatever comes next.
+    if (auto it = m_ctrls.uwRows.find(row); it != m_ctrls.uwRows.end() && it->second.remove.FocusState() != mux::FocusState::Unfocused) {
+        it->second.container.Focus(mux::FocusState::Programmatic);
+    }
+    UpdateUserWords();
+}
+
+void MainWindow::FocusUserWordsRow(uint64_t row) {
+    auto find = [this, row]() {
+        auto it = m_ctrls.uwRows.find(row);
+        return it == m_ctrls.uwRows.end() ? muxc::Button{nullptr} : it->second.remove;
+    };
+    m_ctrls.uwList.UpdateLayout(); // the row that came up after a removal may have no container yet
+    auto button = find();
+    if (!button) {
+        for (auto const& item : m_ctrls.uwItems) {
+            if (winrt::unbox_value<uint64_t>(item) == row) {
+                m_ctrls.uwList.ScrollIntoView(item);
+                m_ctrls.uwList.UpdateLayout();
+                button = find();
+                break;
+            }
+        }
+    }
+    if (button) {
+        button.Focus(mux::FocusState::Programmatic);
+    }
+}
+
+// The input method is asked on a thread of its own: it may take seconds to answer.
+void MainWindow::StartUserWordsJob() {
+    while (SjUserWordsJob* job = sj_user_words_take_job(m_userWords.get())) {
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        auto dispatcher = m_dispatcher;
+        try {
+            std::thread([weak, dispatcher, job]() {
+                auto reply = std::make_shared<UserWordsReply>(sj_user_words_run(job));
+                dispatcher.TryEnqueue([weak, reply]() {
+                    auto self = weak.lock();
+                    if (self && self->m_userWords) {
+                        sj_user_words_take(self->m_userWords.get(), reply->Release());
+                        self->UpdateUserWords();
+                    }
+                });
+            }).detach();
+            return;
+        } catch (std::system_error const&) {
+            // There is no thread for it: the same as no answer.
+            sj_user_words_take(m_userWords.get(), sj_user_words_give_up(job));
+        }
+    }
+}
+
+// The user wants to leave the page 自訂詞 for `destination`. True: it is left, and the caller goes there. False: it still waits for a removal or a clearing,
+// and UpdateUserWords goes there when that has worked.
+bool MainWindow::LeaveUserWords(int destination) {
+    const bool left = sj_user_words_leave(m_userWords.get()) != 0;
+    if (left) {
+        m_leaveUserWordsTo.reset();
+    } else {
+        m_leaveUserWordsTo = destination;
+    }
+    return left;
+}
+
+// Asks what has to be asked before the last button does what it says, if anything.
+winrt::fire_and_forget MainWindow::ConfirmUserWords() {
+    const auto title = UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_TITLE);
+    if (!title) {
+        co_return;
+    }
+    if (m_dialogOpen || !m_rootGrid.XamlRoot()) {
+        sj_user_words_answer(m_userWords.get(), 0);
+        co_return;
+    }
+    m_dialogOpen = true;
+    auto weak = weak_from_this();
+
+    muxc::ContentDialog dlg;
+    dlg.XamlRoot(m_rootGrid.XamlRoot());
+    dlg.Language(L"zh-TW");
+    dlg.FontFamily(FontText());
+    dlg.Title(winrt::box_value(*title));
+    {
+        muxc::TextBlock body;
+        body.Text(UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_BODY).value_or(winrt::hstring{}));
+        body.FontFamily(FontText());
+        body.TextWrapping(mux::TextWrapping::Wrap);
+        dlg.Content(body);
+    }
+    dlg.PrimaryButtonText(UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_BUTTON).value_or(winrt::hstring{}));
+    dlg.CloseButtonText(L"取消");
+    dlg.DefaultButton(muxc::ContentDialogButton::Close);
+
+    auto res = muxc::ContentDialogResult::None;
+    try {
+        res = co_await dlg.ShowAsync();
+    } catch (...) {
+        // Not shown, or closed with the window: not a yes.
+    }
+    auto self = weak.lock();
+    if (!self) {
+        co_return;
+    }
+    self->m_dialogOpen = false;
+    sj_user_words_answer(self->m_userWords.get(), res == muxc::ContentDialogResult::Primary ? 1 : 0);
+    self->UpdateUserWords();
 }
 
 void MainWindow::StartUpdateCheck() {

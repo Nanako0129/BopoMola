@@ -122,7 +122,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>$(ShanjieRustLibDir)\shanjie_settings.lib;winhttp.lib;advapi32.lib;shell32.lib;user32.lib;ole32.lib;comctl32.lib;bcrypt.lib;userenv.lib;ntdll.lib;oleaut32.lib;propsys.lib;uxtheme.lib;dwmapi.lib;shlwapi.lib;gdi32.lib;runtimeobject.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(ShanjieRustLibDir)\shanjie_settings.lib;winhttp.lib;wer.lib;advapi32.lib;shell32.lib;user32.lib;ole32.lib;comctl32.lib;bcrypt.lib;userenv.lib;ntdll.lib;oleaut32.lib;propsys.lib;uxtheme.lib;dwmapi.lib;shlwapi.lib;gdi32.lib;runtimeobject.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalOptions>/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT %(AdditionalOptions)</AdditionalOptions>
       <AdditionalOptions Condition="'$(ShanjieReleaseIds)'=='1'">%(AdditionalOptions) /EXPORT:SjMarkReleaseIds</AdditionalOptions>
       <AdditionalOptions Condition="'$(ShanjieTiming)'=='1'">%(AdditionalOptions) /EXPORT:SjMarkTiming</AdditionalOptions>

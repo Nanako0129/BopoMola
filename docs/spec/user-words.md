@@ -2,7 +2,7 @@
 
 使用者手動加的詞。它們存在自己的檔案 `userwords.tsv`，和選字記憶（`learning.tsv`，`docs/spec/learning.md`）放在同一個資料夾，兩個檔互不影響。
 
-**還不能加詞**：目前沒有殼會呼叫加入，一般使用者的資料夾裡不會出現這個檔。macOS 的設定頁可以看清單、移除與清除（§6）；Windows 與 Linux 的輸入法已經會回答設定程式的詢問，設定程式還沒有畫面。
+**還不能加詞**：目前沒有殼會呼叫加入，一般使用者的資料夾裡不會出現這個檔。macOS 與 Windows 的設定頁可以看清單、移除與清除（§6）；Linux 的輸入法已經會回答設定程式的詢問，設定程式還沒有畫面。
 
 程式：`core/src/user_words.rs`（清單、格式、查詢）、`core/src/user_store.rs`（檔案）、`core/src/engine/user_word_ops.rs`（引擎的操作）、`core/src/lm.rs`（解碼與候選）。C ABI 在 `docs/spec/c-abi.md` §4.2 與 `core/include/shanjie.h`。
 
@@ -118,7 +118,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 
 ## 6. 設定頁
 
-設定程式不自己讀這個檔，清單向輸入法要，移除與刪除也由輸入法做。下面是兩邊之間的訊息（§6.1）、誰能用（§6.2）、照狀態要顯示什麼與能按什麼（§6.3），以及其他文字（§6.4）。文字以這裡為準。macOS 的畫面在 `docs/spec/macos-shell.md` §9；Windows 與 Linux 還沒有畫面。
+設定程式不自己讀這個檔，清單向輸入法要，移除與刪除也由輸入法做。下面是兩邊之間的訊息（§6.1）、誰能用（§6.2）、照狀態要顯示什麼與能按什麼（§6.3）、其他文字（§6.4），以及請求的順序與離開頁面（§6.5）。文字以這裡為準。macOS 的畫面在 `docs/spec/macos-shell.md` §9，Windows 的在 `docs/spec/windows-tip.md` §7；Linux 還沒有畫面。
 
 Windows 與 Linux 的程式：`windows/proto/src/lib.rs`（訊息）、`windows/proto/src/user_words.rs`（訊息的界限，§6.3 的文字與按鈕，兩個設定程式共用）、`windows/host/src/engine.rs` 的 `user_words`（回答，兩個平台共用）。
 
@@ -259,7 +259,7 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 |---|---|
 | 移除成功 | 不另外提示，那一列消失 |
 | 移除失敗（碼 3），或沒收到回應而詞還在 | 沒有移除，請再試一次。 |
-| 移除時檔案不能用（碼 7）；排隊中的移除遇到檔案變成不能用，剩下的不送 | 沒有移除，自訂詞的檔案現在不能用。 |
+| 移除時檔案不能用（碼 7）；沒收到回應、再要到的清單不是 state 1；排隊中的移除遇到檔案變成不能用，剩下的不送 | 沒有移除，自訂詞的檔案現在不能用。 |
 | 移除時清單變過（碼 8）：同一個詞與讀音還在就自動再送一次，又是 8 | 清單剛剛變了，已重新讀取，請再按一次。 |
 | 清除成功 | 已清除自訂詞。 |
 | 清除失敗（碼 3、7） | 有檔案沒有刪掉，請再試一次。 |
@@ -273,9 +273,24 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 | 刪除行、刪除舊檔案沒收到回應 | 不確定有沒有刪掉，已重新讀取清單。 |
 | 重試之後檔案仍不能用 | 還是不能用。 |
 
+- **移除沒收到回應時，只有 state 1 的清單能證明詞已經不在**。state 0 或 2 的清單裡沒有那個詞，可能只是檔案讀不到。
 - **清除沒收到回應時不能只看清單空了沒有**：檔案可能還在。再要到的清單同時是 state 1、詞 0、沒使用的行 0、沒有舊檔案，才算「已清除自訂詞。」。
 - 刪除行或舊檔案的那兩句「已重新讀取」，清單真的重新讀到了才顯示；讀不到時只有「讀不到自訂詞。」。
 - 刪除更早的那份之後 `has_corrupt` 仍是 1（§6.3），不說明的話使用者會以為沒有刪掉，所以有自己的一句；後來壞的那份沒能改名時核心照樣回 0，那時只寫「已刪除。」，原因由上面的提示說明。
+
+### 6.5 請求的順序與離開頁面
+
+Windows 的程式在 `windows/settings/src/user_words.rs`（清單、排隊、訊息與狀態，任何平台都能測）；`main_window.cpp` 只畫出來。macOS 是 `UserWordsModel`。
+
+- **取清單**：一頁 256 筆，最多 20 頁，每頁的版本都要和第一頁相同；不同就從頭再取，連續 3 次都變就是「讀不到自訂詞。」。
+- **移除一次只送一個**。排隊時記的是讀音與詞（逐單位比），不是位置；前一個有結果、清單重新取回之後，才用那份清單的版本與位置送下一個，已經不在的跳過。那一列的按鈕從按下起停用。清除與刪除要等隊伍空了才能按。
+- **放棄的移除要說**：移除或接著的清單沒有回應時，不知道結果的與還沒送的都不再送。清單恢復後還有詞在，就顯示「沒有移除，請再試一次。」；恢復的清單不是 state 1，就顯示「沒有移除，自訂詞的檔案現在不能用。」。
+- **移除的是按下去的那個詞**。按鈕屬於讀音與詞，不屬於第幾列：按住時清單換掉，放開後不會移除別的詞。連點兩下的第二下、按住不放的空白鍵或 Enter，都不移除遞補上來的下一個。Windows 上，同一個地方在系統的連點時間內又按下算第二下，整個視窗都看，所以連點兩下「管理…」也不會移除到清單裡的詞；沒有滑鼠或按鍵的按下（報讀軟體）一律算數。
+- **回到前景**：先只問狀態（`limit` 0），六個欄位（版本、state、原因、詞數、沒使用的行、舊檔案）都和手上的相同就不重取。有請求還沒回來時，等它回來再問一次。
+- **離開頁面**（macOS 的「完成」；Windows 的返回鈕、左欄的任何一項、關視窗）：移除、清除或刪除還沒有結果時先等，都成功才離開；有失敗或不知道結果的就留著，把話說出來，再按一次就離開。只是在讀取時不等。Windows 上每個動作連同之後的清單最長約 14 秒（一次請求最多 4 秒，全部的請求在 10 秒內開始）。
+- **離開後什麼都不留**：清單、搜尋的字、排隊、確認與訊息都清掉，晚到的回應與按鈕都沒有作用。只有第一層的數量留著。
+- **輸入法沒在執行時的清除**：Windows 的具名管道不存在時，設定程式自己拿 `host.lock` 刪掉 `userwords.tsv`、`userwords.tsv.tmp`、`userwords.tsv.corrupt`，不動 `learning.tsv`（`clear_offline.rs`，和清除選字記憶同一套上鎖與檢查，`docs/spec/windows-tip.md` §7）。拿不到鎖就是失敗，不等。管道存在但連不上、沒有回應時不刪檔，一律當作沒收到回應。
+- 焦點在移除之後到下一列的移除鈕，沒有下一列就上一列，都沒有就到搜尋框。
 
 ## 7. 驗證
 
@@ -284,7 +299,7 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 - `core/tests/engine_user_words_decode.rs`、`core/tests/engine_user_words_flypy.rs`：解碼、候選、改選、補全、校正；快取和重新解碼的結果相同。
 - `core/tests/engine_user_words_same.rs`：沒開檔、沒有檔、空檔的輸出逐位元相同，17 種設定，含校正。`dump_outputs`（預設不跑）把長時間的輸出寫成檔，用來比兩個版本。
 - `windows/host/src/engine.rs` 的 `swap_reopens_both_files`、`a_bad_user_file_does_not_disable_learning`、`a_bad_learning_file_does_not_disable_user_words`（Windows 與 Linux 共用的程式）；`windows/installer-ca/src/ca.rs` 的 `uninstall_deletes_user_words`。
-- 設定頁（§6）：`windows/proto/src/user_words.rs` 的測試（界限、不收的內容、§6.3 的表）、`compat_tests.rs`（`golden-v20.txt`、舊版連線）、`wipe.rs`（釋放後是零）；`windows/host/src/user_words_tests.rs` 對真核心跑分頁、移除、§6.3 的每一列與按鈕，並驗每一種不合的權杖都斷線、檔案不變；`linux/engine/e2e/socket_e2e.py` 與 `ibus_e2e.py` 對真引擎跑四個訊息，掛載命名空間不同或讀不到時斷線。macOS 是 `macos/Tests/ShanjieKitTests` 的 `UserWordsModelTests`（文字、狀態表、請求的順序、晚到與沒來的回應）與 `UserWordsSettingsTests`（真的核心）。
+- 設定頁（§6）：`windows/proto/src/user_words.rs` 的測試（界限、不收的內容、§6.3 的表）、`compat_tests.rs`（`golden-v20.txt`、舊版連線）、`wipe.rs`（釋放後是零）；`windows/host/src/user_words_tests.rs` 對真核心跑分頁、移除、§6.3 的每一列與按鈕，並驗每一種不合的權杖都斷線、檔案不變；`linux/engine/e2e/socket_e2e.py` 與 `ibus_e2e.py` 對真引擎跑四個訊息，掛載命名空間不同或讀不到時斷線。Windows 的設定程式是 `windows/settings/src/user_words_tests.rs`（取清單、移除、清除、離線、離開，§6.4 的文字，20,000 個隨機順序）與 `user_words_ffi.rs`（一次完整的進出，釋放後是零）；離線刪檔的測試在 `clear_offline.rs`，只在 Windows 跑。macOS 是 `macos/Tests/ShanjieKitTests` 的 `UserWordsModelTests`（文字、狀態表、請求的順序、晚到與沒來的回應）與 `UserWordsSettingsTests`（真的核心）。
 - `core/src/ffi.rs` 的 `user_words_through_the_c_abi` 與 `core/tests/c/abi_smoke.c`：每個回傳碼、分頁、釋放時清零。
 
 ## 8. 已知限制
@@ -297,4 +312,5 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 - 較新版本存的檔，清除前的那句提醒只在知道原因時才有：輸入法沒在執行，或檔案剛剛才被換成較新版本的，確認視窗不會先說。
 - Linux：從有自己掛載命名空間的地方開的設定程式（例如開了 `parallel-instances` 的 snapd 給傳統 snap 的終端機），或引擎由有自己命名空間的服務啟動時，讀不到清單。
 - 換一個模糊音打，找不到自訂詞。
+- 設定程式釋放的清單會補零，但畫面元件自己留的字串不會（WinUI、SwiftUI）。
 - 解除安裝用的是當時那一版的安裝程式；比這個功能舊的版本不認得這三個檔，會留下它們。
