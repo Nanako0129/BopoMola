@@ -127,6 +127,11 @@ fn word(layout: u8, r: &mut Rng) -> Vec<Key> {
     s.chars().map(|c| if c == ' ' { kind(2) } else { chr(c) }).collect()
 }
 
+/// `n` units, mostly marks: a long run of syllables is decoded anew at every key.
+fn filled(n: u32) -> Vec<Key> {
+    (0..n).flat_map(|i| if i % 8 == 0 { "su3".chars().map(chr).collect() } else { vec![Key { modifiers: 1, ..chr(',') }] }).collect()
+}
+
 fn any_key(r: &mut Rng) -> Key {
     let modifiers = match r.below(20) {
         0..=2 => 1,
@@ -336,7 +341,7 @@ fn every_answer_is_one_the_client_takes() {
     }
 }
 
-/// The two settings whose setters may send text (shanjie.h: an open run ends as a token, and the leading part of a full composition goes out).
+/// The two settings whose setters may send text (shanjie.h: an open run ends as a token, and a composition that is full then goes out).
 fn on_the_core(core: &Direct, old: &Settings, new: &Settings) -> Vec<u16> {
     let mut sent = Vec::new();
     if old.abbreviation != new.abbreviation {
@@ -377,9 +382,7 @@ fn no_text_is_lost_whatever_changes_in_between() {
                 // Full to about the cap with a number or an English run open: where a setting has text to send. Then a few more keys, or none, and Enter.
                 35..=39 => {
                     steps.extend([Step::Key(kind(ENTER)), Step::Set { english: true, abbreviation: false }]);
-                    for _ in 0..30 + r.below(2) {
-                        steps.extend("su3".chars().map(|c| Step::Key(chr(c))));
-                    }
+                    steps.extend(filled(126 + r.below(2)).into_iter().map(Step::Key));
                     steps.extend(r.of(&["12", "100", "aji3"]).chars().map(|c| Step::Key(chr(c))));
                     steps.push(if r.coin() { Step::Set { english: false, abbreviation: false } } else { Step::Set { english: true, abbreviation: true } });
                     if r.coin() {
@@ -454,8 +457,8 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
     let full = || {
         host.use_settings(&on);
         let mut o = engine::empty_out(false);
-        for c in "su3".repeat(31).chars().chain("100".chars()) {
-            o = key(WireVer::V20, me, chr(c), &mut false);
+        for k in filled(127).into_iter().chain("100".chars().map(chr)) {
+            o = key(WireVer::V20, me, k, &mut false);
         }
         engine::apply_settings_in_place(&off);
         o.preedit
