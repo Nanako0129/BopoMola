@@ -532,12 +532,12 @@ fn a_pick_carries_held_text_once() {
     engine::release(me);
 }
 
-/// Double Pinyin takes 128 syllables under key schemes 0 and 2, and the whole sentence is the first candidate: past 64 UTF-16 units every client
+/// Double Pinyin takes 128 syllables under every key scheme, and the whole sentence is the first candidate: past 64 UTF-16 units every client
 /// refused the answer and closed the connection. The text a pick or Space sends is still the whole sentence.
 #[test]
 fn a_long_double_pinyin_sentence_is_one_the_client_takes() {
     let host = session();
-    for (key_scheme, ver) in [(0, WireVer::V20), (2, WireVer::V20), (0, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
+    for (key_scheme, ver) in [(0, WireVer::V20), (1, WireVer::V20), (2, WireVer::V20), (0, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
         let s = Settings { key_scheme, layout: 2, rerank: false, prediction: false, ..Settings::default() };
         host.use_settings(&s);
         let me = owner((1 << 20) + u64::from(key_scheme));
