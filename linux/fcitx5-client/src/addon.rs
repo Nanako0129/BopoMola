@@ -1666,6 +1666,8 @@ impl Client {
         let now = self.now();
         let hard = now + KEY_MS;
         let mut owed: Option<Out> = None;
+        // The composition or the window is not as it was when `k` was worked out.
+        let mut changed = false;
         match self.inflight_owner() {
             None => {}
             Some(owner) if owner != ctx.id => {
@@ -1696,13 +1698,7 @@ impl Client {
                     }
                     ReapState::Failed => return (flags | EAT, owed),
                 }
-                // What the key means may hang on what the answers left.
-                let mapped = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open);
-                let Some(now_means) = mapped.filter(|k| (!ctx.ascii || ctx.composing) && !clipboard_key(ctx, k)) else {
-                    ctx.last_char_kind = LastCharKind::Unknown;
-                    return finish(flags, owed);
-                };
-                k = now_means;
+                changed = true;
             }
         }
         // Sync connection config first (e.g. expired settle window + external 2 -> 1 may disconnect here)
@@ -1720,6 +1716,16 @@ impl Client {
             } else {
                 flags |= END;
             }
+            changed = true;
+        }
+        if changed {
+            let mapped = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open);
+            let Some(now_means) = mapped.filter(|k| (!ctx.ascii || ctx.composing) && !clipboard_key(ctx, k)) else {
+                // The app's: it comes after what was typed before it, for nothing is in flight any more.
+                ctx.last_char_kind = LastCharKind::Unknown;
+                return finish(flags, owed);
+            };
+            k = now_means;
         }
         if !self.ensure(hard, &mut flags) {
             if ctx.composing {
@@ -1957,8 +1963,8 @@ impl Client {
         (flags, out)
     }
 
-    /// Takes every answer that has arrived for the keys in flight of this context, in order and as one `Out`; never waits for one that has not begun to
-    /// arrive. After [`SHORT_MS`] it leaves the rest to the next call, so that an engine that sends them drop by drop cannot hold fcitx5 up.
+    /// Takes every answer that has arrived for the keys in flight of this context, in order and as one `Out`. With none there it does not wait;
+    /// behind one that is there (it may be owed from before) it waits 50 ms at most. After [`SHORT_MS`] it leaves the rest to the next call, so that an engine that sends them drop by drop cannot hold fcitx5 up.
     fn reap_owed(&mut self, ctx: &mut Ctx) -> (ReapState, u32, Option<Out>) {
         let mut taken: Option<Out> = None;
         let until = self.now() + SHORT_MS;

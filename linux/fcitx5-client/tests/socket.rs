@@ -2630,3 +2630,77 @@ fn a_key_answered_at_once_behind_a_late_one_follows_what_that_one_composed() {
     // `ab` was never drawn, and the letter is the app's: no space for it, since what is before it is no longer the Han character.
     assert_eq!((f, text(&o.unwrap())), (addon::APPLY, ("他ab".into(), String::new())));
 }
+
+/// Right Shift, down and up: English mode with a composition, which this engine answers for.
+fn to_english(e: &Engine, c: &mut Client, x: &mut Ctx) {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let by = Instant::now() + Duration::from_secs(1);
+            loop {
+                let asked = e.log.lock().unwrap().iter().find(|(_, _, m)| matches!(m, ClientMsg::SetAscii { .. })).map(|(n, seq, _)| (*n, *seq));
+                if let Some((n, seq)) = asked {
+                    return e.answer(n, seq, out_with("ㄘ"));
+                }
+                assert!(Instant::now() < by, "asked for English mode");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        c.key(x, 0xffe2, 62, 0, false, 0, b"kate");
+        c.key(x, 0xffe2, 62, 0, true, 0, b"kate");
+    });
+    assert!(x.ascii() && x.composing());
+}
+
+#[test]
+fn a_letter_after_the_composition_went_with_its_connection_is_the_apps_in_english_mode() {
+    let (e, mut c) = Engine::start("english-gone", ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() });
+    let mut x = c.new_ctx();
+    type_key(&mut c, &mut x, H);
+    to_english(&e, &mut c, &mut x);
+    c.disconnect();
+    // Sent to the engine it could come back after the next one, which goes straight to the app.
+    assert_eq!(alone(type_key(&mut c, &mut x, H)), addon::END);
+    assert_eq!(alone(type_key(&mut c, &mut x, ONE)), addon::PASS);
+    e.wait_keys(1);
+}
+
+#[test]
+fn a_page_key_behind_the_answer_that_closed_the_window_is_the_apps() {
+    let (e, mut c) = Engine::start("page", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let window = || Out { candidate_selected: 0, candidate_total: 1, candidates: vec![w("他")], ..out_with("他") };
+    let first = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, first[0], window());
+    tick_until(&mut c, &mut x);
+    let next = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, next[0], sends("他", ""));
+    std::thread::sleep(Duration::from_millis(20));
+    let (f, o) = type_key(&mut c, &mut x, (0xff56, 117));
+    assert_eq!((f, text(&o.unwrap()).0), (addon::APPLY, "他".into()), "not eaten");
+    e.wait_keys(2);
+}
+
+#[test]
+fn a_character_left_to_the_app_comes_after_the_text_of_the_same_answer() {
+    let (e, mut c) = Engine::start("same-answer", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 1);
+    e.answer(0, seqs[0], Out { handled: false, ..sends("他", "") });
+    assert_eq!(text(&tick_until(&mut c, &mut x).1.unwrap()).0, "他h");
+}
+
+#[test]
+fn a_key_that_cannot_be_written_behind_the_others_ends_the_composition() {
+    for composing in [false, true] {
+        let (e, mut c) = Engine::start(&format!("write-{composing}"), ClientConfig::default());
+        let mut x = c.new_ctx();
+        typed_in_a_pause(&e, &mut c, &mut x, composing, 2);
+        // The engine takes no more, but its end is not closed: there is nothing to read, and a write fails.
+        e.conns.lock().unwrap()[0].shutdown(std::net::Shutdown::Read).unwrap();
+        let f = alone(type_key(&mut c, &mut x, H));
+        assert_eq!(f, addon::EAT | if composing { addon::END } else { addon::CLEAR });
+        assert!(!c.connected() && !x.composing() && e.conns() == 1);
+        e.pause(false);
+        assert_eq!(text(&type_key(&mut c, &mut x, H).1.unwrap()).1, "ㄘ", "typing goes on");
+    }
+}
