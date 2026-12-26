@@ -196,6 +196,15 @@ fn a_directory_behind_a_junction_is_refused() {
     assert_eq!(UserStore::open(&p.join("link")).unavailable(), Some(Why::Io));
     assert_eq!(UserStore::open(&p.join("link").join("child")).unavailable(), Some(Why::Io));
     assert!(!dir.join("child").exists());
+    // Once the directory is one, the next change opens it.
+    let link = p.join("link");
+    let mut s = UserStore::open(&link);
+    assert_eq!((add(&mut s, "閱心"), s.unavailable()), (Err(Refused::Unavailable), Some(Why::Io)));
+    fs::remove_dir(&link).unwrap();
+    fs::create_dir(&link).unwrap();
+    assert_eq!((add(&mut s, "閱心"), s.unavailable(), count(&s)), (Ok(Added::New), None, 1));
+    is_private(&link.join(FILE));
+    assert!(!dir.join(FILE).exists(), "nothing went through the junction");
 }
 
 #[test]

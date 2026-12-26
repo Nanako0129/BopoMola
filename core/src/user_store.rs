@@ -7,13 +7,13 @@
 //! - A broken file is set aside, but only when it is opened and nothing was set aside before. One that breaks while it is in use is left
 //!   where it is, and the words in memory stay: starting over empty there would let the next change write them out of existence.
 //! - Every change is a whole new file. It goes in place only when it is known to be complete, and it is made from the file as it is now, so
-//!   an edit from outside stays, up to the moment of the rename (`Dir::replace`).
+//!   an edit from outside stays, up to the moment of the rename (`Dir::replace`, and `UserStore::load` for a broken one).
 //!
 //! The caller holds the lock that keeps a second process out, as for the learning file. No path and no word leaves this module except as data.
 
 use crate::learn_store::StoreError;
 use crate::user_words::{check, Unreadable, UserWords, MAX_WORDS};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use unix::{Dir, FileId};
@@ -35,7 +35,7 @@ pub enum Why {
     Newer,
     /// Broken when it was opened, and an earlier broken file is still there.
     CorruptKept,
-    /// Broken since it was opened.
+    /// Broken since it was opened, or broken and still changing when it was.
     Broken,
     Io,
 }
@@ -99,7 +99,8 @@ fn refusal(plain: bool, names: u64, ours: bool) -> Option<Why> {
 }
 
 pub struct UserStore {
-    /// `None` when the directory cannot be used.
+    path: PathBuf,
+    /// `None` when the directory could not be used, the last time it was tried.
     dir: Option<Dir>,
     /// Not empty while `why` is set when the file went bad after it was read.
     words: UserWords,
@@ -111,30 +112,50 @@ pub struct UserStore {
 impl UserStore {
     /// Creates the directory if needed. The file itself is made by the first word.
     pub fn open(dir: &Path) -> UserStore {
-        let (dir, why) = match Dir::open(dir) {
-            Ok(d) => (Some(d), None),
-            Err(w) => (None, Some(w)),
-        };
-        let mut s = UserStore { dir, words: UserWords::default(), seen: None, why };
-        s.load();
-        if let (Some(dir), None) = (&s.dir, s.why) {
+        let mut s = UserStore { path: dir.to_path_buf(), dir: None, words: UserWords::default(), seen: None, why: None };
+        s.open_dir();
+        s
+    }
+
+    /// For `open`, and again for whatever the user does with the list as long as the directory could not be used: once it is put right, trying again
+    /// is enough. Not for reading the words, which every key does.
+    fn open_dir(&mut self) {
+        match Dir::open(&self.path) {
+            Ok(dir) => self.dir = Some(dir),
+            Err(why) => self.why = Some(why),
+        }
+        self.load();
+        if let (Some(dir), None) = (&self.dir, self.why) {
             // Left by a process that ended in the middle of a write. It can hold a word that was removed since, and the next write may be far off.
             let _ = dir.remove_temporary();
         }
-        s
     }
 
     fn load(&mut self) {
         let Some(dir) = &self.dir else { return };
-        (self.words, self.seen, self.why) = (UserWords::default(), None, None);
-        match dir.read() {
-            Ok(None) => {}
-            Ok(Some(found)) => match UserWords::parse(&found.bytes) {
-                Ok(words) => (self.words, self.seen) = (words, Some(found.id)),
-                Err(Unreadable::Newer) => self.why = Some(Why::Newer),
-                Err(Unreadable::Bad) => self.why = dir.set_aside(found).err(),
-            },
-            Err(why) => self.why = Some(why),
+        for again in [true, false] {
+            (self.words, self.seen, self.why) = (UserWords::default(), None, None);
+            match dir.read() {
+                Ok(None) => {}
+                Ok(Some(found)) => match UserWords::parse(&found.bytes) {
+                    Ok(words) => (self.words, self.seen) = (words, Some(found.id)),
+                    Err(Unreadable::Newer) => self.why = Some(Why::Newer),
+                    Err(Unreadable::Bad) => {
+                        #[cfg(test)]
+                        fault::at(fault::Step::SetAside);
+                        // As in `Dir::replace`: another program can have saved a good one since, which is not to go with the broken one.
+                        if dir.look() == Ok(Some(found.id)) {
+                            self.why = dir.set_aside(found).err();
+                        } else if again {
+                            continue;
+                        } else {
+                            self.why = Some(Why::Broken); // it stays, and every change reads it again
+                        }
+                    }
+                },
+                Err(why) => self.why = Some(why),
+            }
+            return;
         }
     }
 
@@ -144,6 +165,10 @@ impl UserStore {
     fn refresh(&mut self) -> Result<(), Refused> {
         #[cfg(test)]
         fault::at(fault::Step::Refresh);
+        if self.dir.is_none() {
+            self.open_dir();
+            return if self.why.is_none() { Ok(()) } else { Err(Refused::Unavailable) };
+        }
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         if self.why.is_none() && dir.look() == Ok(self.seen) {
             return Ok(());
@@ -259,6 +284,9 @@ impl UserStore {
     /// or belongs to another account stays and makes this fail. When the file itself stays, so does the list: the user must see that the words
     /// are still there.
     pub fn clear(&mut self) -> Result<(), Refused> {
+        if self.dir.is_none() {
+            self.open_dir();
+        }
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         // Every name is tried even after a failure.
         let gone = [FILE, TMP, CORRUPT].map(|n| dir.delete(n).is_ok());
@@ -669,6 +697,8 @@ pub(crate) mod fault {
     pub enum Step {
         /// The look at the file every change begins with.
         Refresh,
+        /// Between reading a broken file and moving it.
+        SetAside,
         Create,
         /// After half of the bytes: a full disk.
         Write,
@@ -923,6 +953,59 @@ mod tests {
         assert_eq!(s.words().len(), 3);
         drop(s);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another program saves the file after it was found broken and before it is moved away: what it saved is read, and not moved unread. One that
+    /// goes on changing stays where it is, out of use until the next change reads it again.
+    #[test]
+    fn a_file_saved_before_the_broken_one_is_moved_stays() {
+        let at_move = |dir: &Path, text: &'static str| {
+            let file = dir.join(FILE);
+            meanwhile(Step::SetAside, move || fs::write(file, text).unwrap());
+        };
+        let on_disk = |dir: &Path, name: &str| fs::read_to_string(dir.join(name)).ok();
+        // A good one, a link to one, none at all, another broken one.
+        for what in ["good", "replaced", "none", "broken"] {
+            let dir = holding("no header\n");
+            match what {
+                "good" => at_move(&dir, START),
+                "broken" => at_move(&dir, "nor here\n"),
+                _ => {
+                    let (file, other) = (dir.join(FILE), dir.join("other"));
+                    let saved = what == "replaced";
+                    meanwhile(Step::SetAside, move || {
+                        fs::remove_file(&file).unwrap();
+                        if saved {
+                            fs::write(&other, START).unwrap();
+                            fs::rename(&other, &file).unwrap();
+                        }
+                    });
+                }
+            }
+            let mut s = UserStore::open(&dir);
+            let good = ["good", "replaced"].contains(&what);
+            assert_eq!((s.unavailable(), s.words().len()), (None, if good { 2 } else { 0 }), "{what}");
+            assert_eq!(on_disk(&dir, FILE).as_deref(), good.then_some(START), "{what}");
+            assert_eq!(on_disk(&dir, CORRUPT).as_deref(), (what == "broken").then_some("nor here\n"), "{what}");
+            assert_eq!(s.add("ㄩㄝˋ ㄒㄧㄣ", "月心", |_| true), Ok(Added::New), "{what}");
+            assert!(on_disk(&dir, FILE).unwrap().contains("閱心") == good, "{what}");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        // It changes again after that.
+        for (last, usable) in [("still no header\n", false), (START, true)] {
+            let dir = holding("no header\n");
+            at_move(&dir, "nor here\n");
+            at_move(&dir, last);
+            let mut s = UserStore::open(&dir);
+            assert_eq!((s.unavailable(), s.words().len()), (Some(Why::Broken), 0));
+            assert!(on_disk(&dir, FILE).as_deref() == Some(last) && on_disk(&dir, CORRUPT).is_none(), "nothing is moved");
+            let added = s.add("ㄩㄝˋ ㄒㄧㄣ", "月心", |_| true);
+            assert_eq!(added, if usable { Ok(Added::New) } else { Err(Refused::Unavailable) });
+            assert_eq!((s.unavailable().is_none(), s.words().len()), (usable, if usable { 3 } else { 0 }));
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// Only a file of this account can be made here, so the owner check is tested where it is decided.

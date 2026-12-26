@@ -38,6 +38,9 @@ pub(super) struct Forgotten {
     pub reading: Vec<String>,
     pub word: String,
     pub reach: Reach,
+    /// With `Inside`: the longer words of the list that it was not to take along when it was removed. The file can be written much later, when they are
+    /// no longer in the list for another reason (a clear, which forgets nothing).
+    pub spared: Vec<(Vec<String>, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,8 +54,8 @@ pub(super) enum Reach {
 }
 
 /// The words that stand by themselves, so that they stay when one inside them goes: those of the lexicon (`台積電` stays when `台積` goes) and
-/// those that are still in the user's list and not on their way out, also while the switch hides them (`read_user`). As they are now, which
-/// can be others than at the removal when the file is written late.
+/// those that are still in the user's list and not on their way out, also while the switch hides them (`read_user`). As they are now; those that
+/// were in the list at a removal are kept with it (`Forgotten::spared`).
 pub(super) struct Known<'a> {
     pub lex: &'a Lexicon,
     /// Whether the colloquial rows of the lexicon count.
@@ -77,7 +80,11 @@ impl Forgotten {
         if self.reach == Reach::Record {
             return reading == self.reading && word == self.word;
         }
-        self.is_in(reading, word) && (word.chars().count() == self.reading.len() || (self.reach == Reach::Inside && !known.has(reading, word)))
+        self.is_in(reading, word) && (word.chars().count() == self.reading.len() || (self.reach == Reach::Inside && !known.has(reading, word) && !self.spares(reading, word)))
+    }
+
+    fn spares(&self, reading: &[String], word: &str) -> bool {
+        !self.spared.is_empty() && self.spared.iter().any(|(r, w)| r == reading && *w == as_stored(word))
     }
 
     fn is_in(&self, reading: &[String], word: &str) -> bool {
@@ -264,15 +271,10 @@ impl Engine {
         }
     }
 
-    /// Whether the word is in the list, read or not.
-    pub(super) fn in_user_list(&self, reading: &[String], word: &str) -> bool {
-        self.user.as_ref().is_some_and(|u| u.words().has(reading, word))
-    }
-
-    /// Whether the engine leaves it alone instead of learning a new word: the list has it, in this spelling or in the one that looks the same. That
-    /// record would outlive a clear of the list.
+    /// Whether the engine leaves it alone instead of learning a new word or counting a use of one: the list has it, read or not, in this spelling or in
+    /// the one that looks the same. That record would outlive a clear of the list.
     pub(super) fn not_new(&self, reading: &[String], word: &str) -> bool {
-        self.in_user_list(reading, &as_stored(word))
+        self.user.as_ref().is_some_and(|u| u.words().has(reading, &as_stored(word)))
     }
 
     /// What a word of the user scores as (`User::score_of`).
@@ -308,8 +310,14 @@ impl Engine {
         self.user.insert(UserStore::open(dir)).unavailable()
     }
 
-    /// Adds `word` read as `reading`, its syllables separated by one space.
+    /// Adds `word` read as `reading`, its syllables separated by one space. They must be syllables of the lexicon: it cannot be asked what was meant.
     pub fn user_word_add(&mut self, reading: &str, word: &str) -> Result<Added, Refused> {
+        self.add_user_word(reading, word, false)
+    }
+
+    /// `typed`: the reading is what the engine took from the keys, so also with a syllable that only a tolerance reads and the lexicon does not have
+    /// (docs/spec/user-words.md §2.2).
+    pub(super) fn add_user_word(&mut self, reading: &str, word: &str, typed: bool) -> Result<Added, Refused> {
         // First, and with one answer: whether a word is there, is allowed or fits must not be found out where nothing may be learned.
         // `paused` is only cleared by the next key, so on an empty composition it can be left from the one before.
         if !self.learning || (self.paused && !self.composition_empty()) {
@@ -317,7 +325,7 @@ impl Engine {
         }
         self.user_words_change();
         let lex = &self.lex;
-        let added = self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| lex.has_syllable(s))?;
+        let added = self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| typed || lex.has_syllable(s))?;
         let (reading, word) = check(reading, word, |_| true).ok_or(Refused::Invalid)?;
         self.barred.retain(|f| !(f.reading == reading && f.word == word));
         Ok(added)
@@ -334,7 +342,12 @@ impl Engine {
     /// out first, before anything is forgotten.
     fn remove_user_word(&mut self, reading: &str, word: &str) -> Result<(), Refused> {
         let (reading, word) = self.user.as_mut().ok_or(Refused::Unavailable)?.suspend(reading, word)?;
-        let what = self.trace_of(reading.clone(), word.clone());
+        let mut what = self.trace_of(reading.clone(), word.clone());
+        if let (Reach::Inside, Some(user)) = (what.reach, &self.user) {
+            let words = user.words();
+            let longer = words.iter().filter(|(r, w)| r.len() > reading.len() && words.is_used(r, w) && what.is_in(r, w));
+            what.spared = longer.map(|(r, w)| (r.to_vec(), w.to_string())).collect();
+        }
         if !self.composition_empty() {
             self.barred.push(what.clone());
         }
@@ -356,9 +369,10 @@ impl Engine {
         self.user.as_mut().ok_or(Refused::Failed)?.remove(&reading, &word).map(|_| ()).map_err(|_| Refused::Failed)
     }
 
-    /// ⌘⌫ on a word of the candidate window or the prediction row.
+    /// ⌘⌫ on a word of the candidate window or the prediction row. It leaves the list only where the list is read. While that is hidden
+    /// (`set_learning_read`) the item is one of the lexicon, and nothing on the screen says that the user added the same word.
     pub(super) fn forget_entry(&mut self, reading: &[String], word: &str) {
-        let user_word = self.user.as_ref().is_some_and(|u| u.words().has(reading, word));
+        let user_word = self.read_user().is_some_and(|u| u.words.has(reading, word));
         // With a file that cannot be written nothing was touched: the word stays, but what was learned is forgotten as ever.
         if !user_word || self.remove_user_word(&reading.join(" "), word) == Err(Refused::Unavailable) {
             self.drop_learns_of(reading, word);
@@ -369,7 +383,7 @@ impl Engine {
     /// Where a word may have left something: a word of the lexicon is also a part of others that have nothing to do with the user's.
     fn trace_of(&self, reading: Vec<String>, word: String) -> Forgotten {
         let reach = if self.in_lexicon(&reading, &word) { Reach::Word } else { Reach::Inside };
-        Forgotten { reading, word, reach }
+        Forgotten { reading, word, reach, spared: Vec::new() }
     }
 
     /// Removes for good what cannot be read (`UserStore::discard`); `version` is that of the page the user saw.
@@ -451,7 +465,7 @@ mod tests {
     fn nothing_that_was_removed_is_learned() {
         let lex = Lexicon::parse("ㄊㄞˊ 台 -1.0\nㄐㄧ 積 -1.0\nㄉㄧㄢˋ 電 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -3.0\n").unwrap();
         let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
-        let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), reach: Reach::Inside }];
+        let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), reach: Reach::Inside, spared: Vec::new() }];
         let mut list = crate::user_words::UserWords::parse("#shanjie-userwords v1\nㄓㄨㄥ ㄊㄞˊ ㄐㄧ\t中台積\nㄒㄧㄣ ㄊㄞˊ ㄐㄧ\t新台積\n".as_bytes()).ok().unwrap();
         // The removal of this one is not finished.
         list.suspend(&syls("ㄒㄧㄣ ㄊㄞˊ ㄐㄧ"), "新台積", true);

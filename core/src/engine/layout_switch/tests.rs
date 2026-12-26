@@ -177,6 +177,7 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("pred_async", 1, &[0], |e, v| e.set_pred_async(v == 1)),
     ("pred_model", 0, &[1], |e, v| e.set_pred_model(v == 1)),
     ("ascii", 0, &[1], |e, v| drop(e.set_ascii(v == 1).unwrap())),
+    ("user_word_marking", 0, &[1], |e, v| drop(e.set_user_word_marking(v == 1))),
 ];
 
 #[derive(Clone)]
@@ -321,6 +322,48 @@ fn noise(rng: &mut Rng) -> Key {
     }
 }
 
+fn shift(kind: KeyKind) -> Key {
+    Key { modifiers: MOD_SHIFT, ..Key::new(kind) }
+}
+
+/// The keys that mark a part of what stands before the cursor, or of all of it.
+fn marks(own: &mut Rng) -> Vec<Key> {
+    use KeyKind::*;
+    let n = 2 + own.below(3);
+    match own.below(5) {
+        0..=2 => vec![shift(Left); n],
+        // Back at the end, where the window lists the marked word.
+        3 => [vec![Key::new(Left); n], vec![shift(Right); n]].concat(),
+        _ => vec![shift(Home)],
+    }
+}
+
+/// Whether the keys of `marks` mark something.
+fn can_mark(layout: Layout, now: &Settings) -> bool {
+    now.get("user_word_marking") == 1 && matches!(layout, Layout::Standard | Layout::Eten)
+}
+
+/// Marks something and mostly adds it, gives it up or deletes it. The numbers come from a generator beside `rng`, which does not move: with marking off
+/// the acts are what they were without this.
+fn marking(rng: &Rng, layout: Layout, now: &Settings) -> Vec<Key> {
+    use KeyKind::*;
+    let mut own = Rng::named(rng.0, "marking");
+    if !can_mark(layout, now) || own.chance(20) {
+        return Vec::new();
+    }
+    let mut keys = marks(&mut own);
+    if own.chance(30) {
+        keys.push(shift(*own.pick(&[Left, Right, Home, End])));
+    }
+    match own.below(10) {
+        0..=6 => keys.push(Key::new(Enter)),
+        7 => keys.push(Key::new(Esc)),
+        8 => keys.push(Key::new(*own.pick(&[Backspace, Delete]))),
+        _ => {} // the next act meets the mark
+    }
+    keys
+}
+
 /// `n` or a few more acts of somebody typing in `layout`: about half the keys spell sentences, the rest are anything. `now` follows the settings.
 fn typing(rng: &mut Rng, layout: Layout, now: &mut Settings, n: usize) -> Vec<Act> {
     fn key(acts: &mut Vec<Act>, rng: &mut Rng, k: Key) {
@@ -352,6 +395,9 @@ fn typing(rng: &mut Rng, layout: Layout, now: &mut Settings, n: usize) -> Vec<Ac
                     for k in keys {
                         key(&mut acts, rng, k);
                     }
+                }
+                for k in marking(rng, layout, now) {
+                    key(&mut acts, rng, k);
                 }
                 // How it ends: sent, corrected from the window or the row (which teaches), or left as it is.
                 match rng.below(5) {
@@ -399,12 +445,13 @@ fn typing(rng: &mut Rng, layout: Layout, now: &mut Settings, n: usize) -> Vec<Ac
     acts
 }
 
-/// A composition left open, with the jobs of its last key not taken: some syllables, then nothing, a window, half a syllable, digits, English or any
-/// other keys.
+/// A composition left open, with the jobs of its last key not taken: some syllables, then nothing, a window, half a syllable, digits, English, any
+/// other keys or a mark.
 fn unfinished(rng: &mut Rng, layout: Layout, now: &Settings) -> Vec<Act> {
     let (left, syls) = rng.pick(sentences());
     let take = 1 + rng.below(syls.len().min(5));
     let mut keys: Vec<Key> = syls[..take].iter().flat_map(|s| spell(layout, now.get("shuangpin"), s)).collect();
+    let (typed, mut own) = (keys.len(), Rng::named(rng.0, "marking"));
     match rng.below(7) {
         0 => {}
         1 => keys.push(Key::new(*rng.pick(&[KeyKind::Down, KeyKind::Tab, KeyKind::Up]))),
@@ -412,6 +459,10 @@ fn unfinished(rng: &mut Rng, layout: Layout, now: &Settings) -> Vec<Act> {
         4 => keys.extend("20".chars().map(|c| Key::ch(c, 0))),
         5 => keys.extend([Key::ch('m', MOD_SHIFT), Key::ch('a', 0)]),
         _ => keys.extend((0..2).map(|_| noise(rng))),
+    }
+    if can_mark(layout, now) && own.chance(60) {
+        keys.truncate(typed);
+        keys.extend(marks(&mut own));
     }
     [Act::Reset(ResetMode::Discard), Act::Left(left.clone())].into_iter().chain(keys.into_iter().map(Act::Key)).collect()
 }
@@ -604,6 +655,9 @@ struct Met {
     learned: usize,
     /// Snapshots after a switch that show a word the user added.
     own: usize,
+    /// Switches with something marked, and words added by a mark after one.
+    marked: usize,
+    added: usize,
 }
 
 /// Switches `used` to `fresh`'s layout and types the same into both.
@@ -611,6 +665,7 @@ fn switch_and_compare(rng: &mut Rng, used: &mut Used, fresh: &mut Used, n: usize
     met.switches += 1;
     met.composing += usize::from(!used.e.composition_empty());
     met.learned += usize::from(!used.e.learner().is_empty());
+    met.marked += usize::from(used.e.mark.is_some());
     // The jobs out at the switch run to the end first (the small model plans no row while an older rerank runs) and are handed in after it.
     let rerank = used.e.take_rerank_job().map(|j| j.run());
     let row = used.e.take_pred_job().map(|j| j.run());
@@ -632,6 +687,7 @@ fn switch_and_compare(rng: &mut Rng, used: &mut Used, fresh: &mut Used, n: usize
         if let Some(d) = seen.differs(&act(&mut fresh.e, a)) {
             panic!("{what}: act {i} ({}): {d}", a.label());
         }
+        met.added += usize::from(seen.out.as_ref().is_some_and(|o| o.user_word_result == Some(MarkedWord::Added)));
         met.own += usize::from(own_words().1.iter().any(|w| seen.view.preedit.contains(w.as_str()) || seen.view.candidates.contains(w)));
     }
     assert_eq!(std::fs::read(used.dir.0.join(crate::user_store::FILE)).unwrap(), std::fs::read(fresh.dir.0.join(crate::user_store::FILE)).unwrap(), "{what}");
@@ -650,7 +706,8 @@ fn random_pairs(from: Layout, seeds: std::ops::Range<u64>) {
             let mut rng = Rng(seed * 16 + from as u64 * 4 + to as u64);
             let mode = if rng.chance(50) { AssetMode::MemoryFirst } else { AssetMode::SpeedFirst };
             let mask = *rng.pick(&MASKS);
-            let settings = Settings::draw(&mut rng);
+            let mut settings = Settings::draw(&mut rng);
+            settings.0[setting("user_word_marking")] = 0; // these lives are to be typed as they were; marking has a test of its own below
             let mut used = Used::new(old.build(from, mask, mode), settings, Dir::new());
             let n = 40 + rng.below(120);
             used.work(&mut rng, n);
@@ -658,7 +715,7 @@ fn random_pairs(from: Layout, seeds: std::ops::Range<u64>) {
             switch_and_compare(&mut rng, &mut used, &mut fresh, 150, &mut met, &what);
         }
     }
-    let Met { switches, composing, reranks, rows, learned, own } = met;
+    let Met { switches, composing, reranks, rows, learned, own, .. } = met;
     println!("from {}: {switches} switches, {composing} while composing, {reranks} with a rerank out, {rows} with a row out, {learned} with something learned, {own} snapshots with a word of the user", name(from));
     if cfg!(windows) {
         return; // too few to ask for
@@ -695,13 +752,41 @@ fn a_switch_from_pinyin_equals_a_new_engine() {
     random_pairs(Layout::Pinyin, SEEDS);
 }
 
+/// The same with marking on, for the pairs with a layout that has it: before the switch, at it, and after it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
+fn a_switch_with_marking_on_equals_a_new_engine() {
+    let (old, new) = (Parts::default(), Parts::default());
+    let mut met = Met::default();
+    for seed in 0..if cfg!(windows) { 1 } else { 3 } {
+        for (from, to) in LAYOUTS.into_iter().flat_map(|from| LAYOUTS.map(|to| (from, to))) {
+            if from == to || ![from, to].iter().any(|l| matches!(l, Layout::Standard | Layout::Eten)) {
+                continue;
+            }
+            let mut rng = Rng(0x3a4c_0000 + seed * 16 + from as u64 * 4 + to as u64);
+            let mut settings = Settings::draw(&mut rng);
+            for (which, v) in [("user_word_marking", 1), ("learning", 1), ("ascii", 0)] {
+                settings.0[setting(which)] = v;
+            }
+            let mut used = Used::new(old.usual(from), settings, Dir::new());
+            used.work(&mut rng, 60);
+            let mut fresh = used.twin(new.usual(to));
+            switch_and_compare(&mut rng, &mut used, &mut fresh, 150, &mut met, &format!("{} to {}, seed {seed}", name(from), name(to)));
+        }
+    }
+    let Met { switches, marked, added, learned, .. } = met;
+    println!("{switches} switches, {marked} with a mark, {learned} with something learned; {added} words added by a mark after one");
+    assert!(cfg!(windows) || (marked > 5 && added > 5 && learned > 5), "the scenarios reach the marks");
+}
+
 /// One engine through all twelve ordered pairs, against an engine built from the files at each stop: what a switch leaves behind would add up.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
 fn one_engine_through_every_pair_equals_engines_built_from_the_files() {
     use Layout::*;
     let mut rng = Rng(0x12_9a175);
-    let settings = Settings::draw(&mut rng);
+    let mut settings = Settings::draw(&mut rng);
+    settings.0[setting("user_word_marking")] = 1;
     let mut used = Used::new(from_files(Standard, 29, AssetMode::MemoryFirst), settings, Dir::new());
     let mut met = Met::default();
     for (i, to) in [Eten, Standard, Flypy, Standard, Pinyin, Eten, Flypy, Eten, Pinyin, Flypy, Pinyin, Standard].into_iter().enumerate() {
@@ -776,6 +861,7 @@ fn set_fields(e: &Engine) -> Vec<(&'static str, String)> {
         symbol_menu_override letter_select key_scheme vertical_expand full_width_keys
         punct_layout full_width half_punct_mask abbr cand_len_cap english auto_on english_raw_preedit english_overwrite english_key_order
         english_reversal_guard english_lower_first digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
+        marking_on
     };
     all.push(("shuangpin_scheme", format!("{:p}", Arc::as_ptr(&e.shuangpin_scheme))));
     all.push(("punct", format!("{:?}", e.punct)));
@@ -811,6 +897,7 @@ fn the_same_layout_changes_nothing() {
     for (i, layout) in LAYOUTS.into_iter().enumerate() {
         let mut rng = Rng(0x5a3e + i as u64);
         let mut settings = Settings::draw(&mut rng);
+        settings.0[setting("user_word_marking")] = 1;
         let mut a = Used::new(asked.usual(layout), settings.clone(), Dir::new());
         let mut b = Used::new(left_alone.usual(layout), settings.clone(), Dir::new());
         for (n, one) in typing(&mut rng, layout, &mut settings, 200).iter().enumerate() {
@@ -1054,6 +1141,8 @@ const MADE: &[Made] = &[
     /* 30 a run a revert opened, then a word that can be split */ made(BACK, &[], "", "cup3", "Kek "),
     /* 31 a run shown in lower case, then another */ made(BACK, &[("english_lower_first", 1)], "", "Git", "Git "),
     /* 32 a word of the user removed, then chosen where the lexicon has it */ made(BACK, &[(OWN_WORD, 1), ("prediction", 0)], "", "ej/ n ↓⊠", "ej/ n ↓2\n"),
+    /* 33 something marked */ made(BACK, &[("user_word_marking", 1)], "", "su3cl3⇤", ""),
+    /* 34 a pick that read a sound otherwise, then a word added by a mark */ made(BACK, &[(OWN_WORD, 1), ("user_word_marking", 1), ("fuzzy", 15), ("prediction", 0)], "", "vm,6n/ ↓4", "su3cl3⇤⇤\n\n"),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1086,6 +1175,7 @@ fn script(keys: &str) -> Vec<Act> {
         '↑' => Key::new(KeyKind::Up),
         '↓' => Key::new(KeyKind::Down),
         '⊠' => Key { modifiers: MOD_COMMAND, ..Key::new(KeyKind::Backspace) },
+        '⇤' => shift(KeyKind::Left),
         c if c.is_ascii_uppercase() => Key::ch(c.to_ascii_lowercase(), MOD_SHIFT),
         c => Key::ch(c, 0),
     };
@@ -1202,6 +1292,8 @@ const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("backtick_leader", |e| e.backtick_leader),
     ("punct_popup", |e| e.punct_popup.is_some()),
     ("pend_prev", |e| !e.pend_prev.is_empty()),
+    ("as_typed", |e| !e.as_typed.is_empty()),
+    ("mark", |e| e.mark.is_some()),
     ("cands", |e| e.cands.is_some()),
     ("pred_sel", |e| e.pred_sel.is_some()),
     ("pred_chain", |e| e.pred_chain),
@@ -1280,6 +1372,8 @@ const EXPECT: &[(&str, Expect)] = &[
     ("punct_popup", Expect::Noticed(10003)),
     ("pend_prev", Expect::Noticed(10002)),
     ("fixed", Expect::Noticed(10005)),
+    ("as_typed", Expect::Noticed(10034)),
+    ("mark", Expect::Noticed(10033)),
     ("display", Expect::Noticed(10005)),
     ("cands", Expect::Noticed(10023)),
     ("pred", Expect::Noticed(10004)),
