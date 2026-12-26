@@ -911,11 +911,11 @@ mod tests {
             let old = super::decode_segment_toneless_impl(lex, &segs, lm, scoring, &start, end(), beam, learn.as_ref(), demote, fuzzy, 1.0, recur.as_ref(), colloq, mixed, None);
             let new = super::super::decode_segment_toneless_impl(lex, &segs, lm, scoring, &start, end(), beam, learn.as_ref(), demote, fuzzy, 1.0, recur.as_ref(), colloq, mixed, None);
             let old = bits(&old);
-            assert_eq!(bits(&new), old, "{what}, step {step}, beam {beam}: no cache");
+            assert!(bits(&new) == old, "{what}, step {step}, beam {beam}: no cache");
             let old_c = super::decode_segment_toneless_impl(lex, &segs, lm, scoring, &start, end(), beam, learn.as_ref(), demote, fuzzy, 1.0, recur.as_ref(), colloq, mixed, Some((&mut old_cache, 1, 1)));
             let new_c = super::super::decode_segment_toneless_impl(lex, &segs, lm, scoring, &start, end(), beam, learn.as_ref(), demote, fuzzy, 1.0, recur.as_ref(), colloq, mixed, Some((&mut new_cache, 1, 1)));
-            assert_eq!(bits(&old_c), old, "{what}, step {step}, beam {beam}: the old one's cache");
-            assert_eq!(bits(&new_c), old, "{what}, step {step}, beam {beam}: with a cache");
+            assert!(bits(&old_c) == old, "{what}, step {step}, beam {beam}: the old one's cache");
+            assert!(bits(&new_c) == old, "{what}, step {step}, beam {beam}: with a cache");
             compared.own += new_cache.cols.iter().flatten().flat_map(|h| &h.words).filter(|w| matches!(w.0, WordFrom::User(_))).count();
             compared.cached += assert_same_cache(&new_cache, &old_cache, &format!("{what}, step {step}, beam {beam}"));
             compared.decodes += 1;
