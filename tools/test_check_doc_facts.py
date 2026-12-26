@@ -173,9 +173,12 @@ class DocFactsTests(unittest.TestCase):
         old, new = self.clean.version, "v99.8.7"
         changed = self.with_values({old: new, old[1:]: new[1:]})
         changed[HOW] = re.sub(rf'(<th class="num">){re.escape(old)}(</th></tr></thead>)', rf"\g<1>{old}</th>\g<1>{new}\2", changed[HOW])
+        without = changed[HOW]
+        changed[HOW] = re.sub(r"(<tr><td>新聞（.*)(<td class=\"num\">[\d.]+%（\d+）</td>)(</tr>)", r"\1\2\2\3", without)
         changed |= {rel: self.texts[rel].replace(f'"{old}"', f'"{new}"') for rel in (BENCH, KPI)}  # the results of the new version
         self.assertEqual(self.check(changed), [])
         self.assertGreater(len(changed), 8)
+        self.refused(self.check({**changed, HOW: without}), "the news half of the held-out table has no result of v99.8.7")
         for rel in changed:
             self.assertNotEqual(self.check({k: v for k, v in changed.items() if k != rel}), [], rel)
 
@@ -263,12 +266,29 @@ class DocFactsTests(unittest.TestCase):
         for rel, old, new in (
             (SCRIPT, "[285,74,161,185,201]", "[295,74,161,185,201]"),
             (SCRIPT, '["打字測驗",76]', '["打字測驗",77]'),
+            (SCRIPT, '["開發集",302],["打字測驗",76]', '["打字測驗",302],["開發集",76]'),
+            ("site/benchmark.html", "分類難題集 hard-1 書面（345 列）", "分類難題集 hard-1 書面（346 列）"),
             (SCRIPT, '["蘋果注音",', '["蘋果的注音",'),
             ("site/benchmark.html", "<title>蘋果注音：256／302", "<title>蘋果注音：257／302"),
         ):
             with self.subTest(new):
                 self.refused(self.replaced(rel, old, new), "site/proof.js: ")
         self.refused(self.replaced(SCRIPT, "var IME=", "var ALL="), "SETS and IME are not the lists")
+
+    def test_the_order_of_the_platforms(self) -> None:
+        lines = self.texts[SCRIPT].split("\n")
+        i = next(n for n, line in enumerate(lines) if line.startswith('{"n":"macOS"'))
+        lines[i], lines[i + 1] = lines[i + 1], lines[i]
+        self.refused(self.check({SCRIPT: "\n".join(lines)}), "the platforms of MEMORY are ['Windows', 'macOS', 'Linux']")
+
+    def test_a_failed_cell_of_a_version_the_homepage_does_not_name(self) -> None:
+        data = json.loads(self.texts[BENCH])
+        for row in ({"accuracy": {"user-reported/chat": {"failed": True}}}, {"failed": True}):
+            with self.subTest(row):
+                suite = [data["suite_v2"][0], {"version": "v0.4.5", **row}, *data["suite_v2"][1:]]
+                self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), [])
+        suite = [*data["suite_v2"][:-1], {"version": data["suite_v2"][-1]["version"], "failed": True}]
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), "site/data: ")
 
     def test_the_results_on_the_homepage(self) -> None:
         for rel, old, new in (

@@ -243,6 +243,9 @@ class Facts:
 
     def check_homepage_script(self) -> None:
         """MEMORY of the homepage's script, from which it computes every other figure: the rows of how.html, both settings, every run."""
+        order = re.findall(r'^ ?\[?\{"n":"(\w+)"', self.read(SCRIPT), re.M)
+        if order != ["macOS", "Windows", "Linux"]:  # the script takes the platforms by place
+            self.errors.append(f"{SCRIPT}: the platforms of MEMORY are {order}, not macOS, Windows and Linux")
         for platform, title, units in (("macOS", "macOS 真 App", ("RSS", "phys_footprint")), ("Windows", "Windows", ("工作集", "私有")), ("Linux", "Linux", ("RSS", None))):
             heading = re.search(rf"<h3>記憶體（({VERSION})，(\d{{4}}-\d\d-\d\d)，{title}）</h3>", self.read(MEMORY))
             rows = [r for r in self.table(heading) if re.match(re.escape(heading[1]) + r"\D", r[0])]
@@ -263,6 +266,8 @@ class Facts:
 
     def check_homepage_ranking(self) -> None:
         """What the homepage says of the other input methods: the labels of the charts of /benchmark, for every one of them in all five sets."""
+        names = {"dev302": "開發集", "打字測驗": "打字測驗", "錯字回報": "錯字回報", "分類難題集 hard-1 聊天": "難題集・聊天", "分類難題集 hard-1 書面": "難題集・書面"}
+        labels = [[names.get(name, name), int(size)] for name, size in re.findall(r'<text class="lab"[^>]*>([^<（]+)（(\d+) 列）', self.read("site/benchmark.html"))]
         charts: dict[str, list[list[int]]] = {}
         for name, right, size in re.findall(r"<title>([^<：]+)：(\d+)／(\d+)（", self.read("site/benchmark.html")):
             charts.setdefault(name, []).append([int(right), int(size)])
@@ -272,6 +277,8 @@ class Facts:
         except (ValueError, TypeError) as exc:
             self.errors.append(f"{SCRIPT}: SETS and IME are not the lists this check knows ({type(exc).__name__}: {exc})")
             return
+        if sets != labels:
+            self.errors.append(f"{SCRIPT}: SETS is {sets}, the charts of site/benchmark.html are {labels}")
         for name in sorted(charts.keys() | shown.keys()):
             if charts.get(name) != shown.get(name):
                 self.errors.append(f"{SCRIPT}: {name} has {shown.get(name)}, the charts of site/benchmark.html have {charts.get(name)}")
@@ -281,25 +288,35 @@ class Facts:
         try:
             suite = json.loads(self.read("site/data/bench.json"))["suite_v2"]
             newest = json.loads(self.read("site/data/kpi.json"))["versions"][0]
-            reported = {r["version"]: r["accuracy"]["user-reported/chat"] for r in suite}
-            wrong = {v: str(r["n"] - r["top1"]) for v, r in reported.items()}
+            reported = {r["version"]: r.get("accuracy", {}).get("user-reported/chat") for r in suite}
+            first, last = next(iter(reported)), list(reported)[-1]
+            wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, last)}  # the page names these two; a failed cell of another version is no matter
             picks = f"{newest['replay']['dev302']['off']['picks_per100']:.2f}"
             talk = newest["holdout_talk_chat"]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
             self.errors.append(f"site/data: not the data this check knows ({type(exc).__name__}: {exc})")
             return
-        first, last = next(iter(wrong)), list(wrong)[-1]
         for rel, version in (("site/data/bench.json", last), ("site/data/kpi.json", newest["version"])):
             if version != self.accuracy:
                 self.errors.append(f"{rel}: the newest version is {version}, the accuracy tables of {MEMORY} are about {self.accuracy}")
         self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，一路修到 {} 只剩 {} 句。", str(reported[last]["n"]), first, wrong[first], last, wrong[last])
         self.place(INDEX, "<b>{} 次</b>", picks)
         self.place(INDEX, "保留集口語 {}%（{}／{} 句）", f"{talk['top1'] / talk['n'] * 100:.1f}", str(talk["top1"]), str(talk["n"]))
-        news = re.findall(r'<tr><td>新聞（.*?）</td><td class="num">(\d+)</td>.*<td class="num">([\d.]+)%（(\d+)）</td></tr>', self.read(MEMORY))
-        if news:
-            self.place(INDEX, "保留集新聞 {}%（{}／{} 句）", news[-1][1], news[-1][2], news[-1][0])
+        table = re.search(r"<thead><tr><th>半邊</th>.*?(?=</tbody>|<h3)", self.read(MEMORY), re.S)
+        rows = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", r) for r in re.findall(r"<tr>.*?</tr>", table[0])] if table else []
+        news = [r for r in rows if r[0].startswith("新聞（")]
+        if not news or self.accuracy not in rows[0]:
+            self.errors.append(f"{MEMORY}: cannot find the news half and {self.accuracy} in the held-out table")
+            return
+        results = [re.fullmatch(r"([\d.]+)%（(\d+)）", c) for c in news[-1]]
+        column = rows[0].index(self.accuracy)
+        result = results[column] if column < len(results) else None
+        if not result and f'var NEXT="{self.accuracy}";' in self.read(SCRIPT):  # not in yet: the page still has the last one
+            result = next(filter(None, reversed(results)), None)
+        if result:
+            self.place(INDEX, "保留集新聞 {}%（{}／{} 句）", result[1], result[2], news[-1][1])
         else:
-            self.errors.append(f"{MEMORY}: cannot find the news half in the held-out table")
+            self.errors.append(f"{MEMORY}: the news half of the held-out table has no result of {self.accuracy}")
 
     def check_breakdown(self) -> None:
         heading = self.first(MEMORY, rf'<h3 id="memory">記憶體組成（({VERSION})）</h3>', "the memory breakdown")

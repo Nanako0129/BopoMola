@@ -13,9 +13,9 @@ var MEMORY=[
 var NEXT="v1.4.0";
 function both(r){return r.join("／")}
 var MISSING="現在讀不到各版數字，完整紀錄在基準測試頁。";
-/* 每版最後一次量測：[版本, 聊天 RSS, 開發集聊天, 開發集書面, 回報聊天, 回報書面, 書面 RSS]，答對句數 */
-var BENCH=fetch("/data/bench.json").then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){var last={};d.suite_v2.forEach(function(r){last[r.version]=r});
-  return Object.keys(last).map(function(v){var r=last[v],t=function(k){return r.accuracy[k].top1},c=r.speed||{},mb=function(x){return x&&x.rss_mb!=null?Math.round(x.rss_mb*10)/10:null};return[v,mb(c),t("dev302/chat"),t("dev302/formal"),t("user-reported/chat"),t("user-reported/formal"),mb(c.formal)]})});
+/* 沒量或量失敗的格是 null。每版最後一次量測：[版本, 聊天 RSS, 開發集聊天, 開發集書面, 回報聊天, 回報書面, 書面 RSS]，答對句數 */
+var BENCH=fetch("/data/bench.json").then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){var last={};d.suite_v2.forEach(function(r){last[r.version]=r});if(!d.suite_v2.length)throw new Error("empty");
+  return Object.keys(last).map(function(v){var r=last[v],t=function(k){var a=r.accuracy&&r.accuracy[k];return a&&typeof a.top1==="number"?a.top1:null},c=r.speed||{},mb=function(x){return x&&x.rss_mb!=null?Math.round(x.rss_mb*10)/10:null};return[v,mb(c),t("dev302/chat"),t("dev302/formal"),t("user-reported/chat"),t("user-reported/formal"),mb(c.formal)]})});
 
 (function(){
 var want="system",still=window.matchMedia&&window.matchMedia("(prefers-reduced-motion:reduce)").matches;
@@ -34,7 +34,7 @@ tb.forEach(function(b){b.addEventListener("click",function(){want=b.getAttribute
 var tabs=Array.from(document.querySelectorAll("[role=tab]"));
 function tab(i,f){tabs.forEach(function(t,k){var on=k===i;t.setAttribute("aria-selected",String(on));t.tabIndex=on?0:-1;$(t.getAttribute("aria-controls")).hidden=!on});if(f)tabs[i].focus()}
 tabs.forEach(function(t,i){t.addEventListener("click",function(){tab(i)});t.addEventListener("keydown",function(e){if(e.key==="ArrowRight")tab((i+1)%3,true);if(e.key==="ArrowLeft")tab((i+2)%3,true)})});
-var ua=navigator.userAgent||"",os=/Windows/.test(ua)?1:/Linux|X11/.test(ua)&&!/Android/.test(ua)?2:0;tab(os);
+var ua=navigator.userAgent||"",os=/Windows/.test(ua)?1:/Linux|X11/.test(ua)&&!/Android/.test(ua)?2:0;tab(os);document.documentElement.classList.add("ready");
 $("copy").addEventListener("click",function(){var b=$("copy"),done=function(t){b.textContent=t;setTimeout(function(){b.textContent="複製"},1600)};
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText($("brew").textContent).then(function(){done("已複製")},function(){done("請手動複製")});else done("請手動複製")});
 
@@ -128,18 +128,19 @@ ms.forEach(function(r){r.addEventListener("change",shelf)});shelf();
     [3,4].forEach(function(j){var d=el("td");d.setAttribute("data-l",H[j]);d.appendChild(el("span","slotx",NEXT+" 填入"));q.appendChild(d)});bd.appendChild(q)})});t.appendChild(bd)})();
 /* 勘誤表：回報錯字那一份還錯幾句。[版本, 聊天, 書面] */
 var E=[],em=1,PW=0;
+function left(e,m){return e[m]==null?"沒有量":"錯 "+e[m]+" 句"}
 function plot(first){var h=$("plot"),W2=Math.max(300,h.clientWidth||640),H=300,L=34,B=34,T=26,n=E.length,g=(W2-L)/n,bw=Math.min(24,g*.62),Y=function(v){return T+(1-v/80)*(H-T-B)};PW=h.clientWidth;clear(h);
   var s=sv("svg",{viewBox:"0 0 "+W2+" "+H,width:W2,height:H,role:"group","aria-label":"長條圖：80 句裡打錯的句數"});
   [0,20,40,60,80].forEach(function(v){s.appendChild(sv("line",{x1:L,x2:W2,y1:Y(v),y2:Y(v),stroke:"var(--rule)"}));s.appendChild(sv("text",{x:L-8,y:Y(v)+4,"text-anchor":"end"},v))});
   E.forEach(function(e,i){var x=L+g*i+(g-bw)/2,last=i===n-1,c=sv("g",{tabindex:"0",role:"img"});c.appendChild(sv("rect",{x:L+g*i,y:T,width:g,height:H-T-B,fill:"transparent"}));var b=sv("rect",{"class":"b",x:x,width:bw,rx:2,fill:last?"var(--red)":"var(--ink)",opacity:last?1:.8});c.appendChild(b);c._b=b;
-    var show=function(){var t=$("tip"),v=e[em];t.textContent=e[0]+"，錯 "+v+" 句，對 "+(80-v)+" 句";t.style.transform="translate("+Math.max(0,Math.min(W2-230,x-90))+"px,"+(h.offsetTop+Y(v)-48)+"px)";t.classList.add("on")},hide=function(){$("tip").classList.remove("on")};
+    var show=function(){var t=$("tip"),v=e[em];t.textContent=e[0]+"，"+left(e,em)+(v==null?"":"，對 "+(80-v)+" 句");t.style.transform="translate("+Math.max(0,Math.min(W2-230,x-90))+"px,"+(h.offsetTop+Y(v)-48)+"px)";t.classList.add("on")},hide=function(){$("tip").classList.remove("on")};
     c.addEventListener("pointerenter",show);c.addEventListener("pointerleave",hide);c.addEventListener("focus",show);c.addEventListener("blur",hide);s.appendChild(c);
     if(!i||last){c._t=sv("text",{"class":"v",x:x+bw/2,"text-anchor":"middle"});s.appendChild(c._t);s.appendChild(sv("text",{x:last?W2:L,y:H-8,"text-anchor":last?"end":"start"},e[0]))}
-    c._u=function(){var v=e[em];b.setAttribute("y",Y(v));b.setAttribute("height",Y(0)-Y(v));b.style.y=Y(v)+"px";b.style.height=Y(0)-Y(v)+"px";c.setAttribute("aria-label",e[0]+"，錯 "+v+" 句");if(c._t){c._t.setAttribute("y",Y(v)-8);c._t.textContent=v}};c._u()});h.appendChild(s);upd()}
-function upd(){$("plot").querySelectorAll("g").forEach(function(c){c._u()});press($("mode2"),function(b){return +b.getAttribute("data-m")===em});if(E.length)$("et").textContent=(em===1?"聊天":"書面")+"設定："+E[0][0]+" 錯 "+E[0][em]+" 句，到 "+E[E.length-1][0]+" 剩 "+E[E.length-1][em]+" 句。"}
+    c._u=function(){var v=e[em]||0;b.setAttribute("y",Y(v));b.setAttribute("height",Y(0)-Y(v));b.style.y=Y(v)+"px";b.style.height=Y(0)-Y(v)+"px";c.setAttribute("aria-label",e[0]+"，"+left(e,em));if(c._t){c._t.setAttribute("y",Y(v)-8);c._t.textContent=e[em]==null?"—":v}};c._u()});h.appendChild(s);upd()}
+function upd(){$("plot").querySelectorAll("g").forEach(function(c){c._u()});press($("mode2"),function(b){return +b.getAttribute("data-m")===em});var k=E.filter(function(e){return e[em]!=null}),z=k[k.length-1];if(E.length)$("et").textContent=(em===1?"聊天":"書面")+"設定："+(z?k[0][0]+" 錯 "+k[0][em]+" 句，到 "+z[0]+" 剩 "+z[em]+" 句。":"沒有量")}
 $("mode2").querySelectorAll("button").forEach(function(b){b.addEventListener("click",function(){em=+b.getAttribute("data-m");upd()})});
-upd();BENCH.then(function(v){E=v.map(function(r){return[r[0],80-r[4],80-r[5]]});plot();window.addEventListener("resize",function(){if($("plot").clientWidth===PW)return;var g=Array.from($("plot").querySelectorAll("g")).indexOf(document.activeElement);plot();if(g>=0)$("plot").querySelectorAll("g")[g].focus({preventScroll:true})});
-  var t=$("vt"),r=el("tr");["版本","聊天仍錯句數","書面仍錯句數"].forEach(function(x){r.appendChild(el("th","",x))});t.appendChild(r);E.slice().reverse().forEach(function(e){var q=el("tr");[e[0],e[1]+"／80 句",e[2]+"／80 句"].forEach(function(x){q.appendChild(el("td","",x))});t.appendChild(q)})},function(){$("et").textContent=MISSING;$("vt").closest("details").hidden=true});
+upd();BENCH.then(function(v){E=v.map(function(r){return[r[0]].concat([r[4],r[5]].map(function(x){return x==null?null:80-x}))});plot();window.addEventListener("resize",function(){if($("plot").clientWidth===PW)return;var g=Array.from($("plot").querySelectorAll("g")).indexOf(document.activeElement);plot();if(g>=0)$("plot").querySelectorAll("g")[g].focus({preventScroll:true})});
+  var t=$("vt"),r=el("tr");["版本","聊天仍錯句數","書面仍錯句數"].forEach(function(x){r.appendChild(el("th","",x))});t.appendChild(r);E.slice().reverse().forEach(function(e){var q=el("tr");[e[0]].concat([e[1],e[2]].map(function(x){return x==null?"沒有量":x+"／80 句"})).forEach(function(x){q.appendChild(el("td","",x))});t.appendChild(q)})},function(){$("et").textContent=MISSING;$("vt").closest("details").hidden=true});
 })();
 
 /* 互動評測。數字來源：各版＝site/data/bench.json 套件 v2（每版最後一次量測）；跨輸入法＝site/benchmark.html；記憶體模式＝site/how.html */
@@ -176,7 +177,7 @@ function scat(){
   if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","各家輸入法效率前沿（"+NEXT+" 後 Project Key 5,700 句預留位）"),E("p","",NEXT+" 發版後，將以 Project Key 5,700 句評測方式重跑各家輸入法，量測記憶體與整句正確率並繪製跨輸入法 Pareto 效率前沿。"));
     var p=E("p");add(p,document.createTextNode("正式實測欄位預留："),E("span","slot","Project Key <branch>@<sha>"));add(w,p);area.appendChild(w);read.textContent="量測基準：各輸入法都量 RSS 與 phys_footprint；包含多程序之輸入法將各程序峰值加總。";return}
   if(!ALL.length){read.textContent=failed?MISSING:"正在讀取各版數字。";return}
-  var y=YS[yi];V=ALL.filter(function(v){return v[y.m]!=null});lock=V.length-1;V.forEach(function(v,i){if(v[0]===pinned)lock=i});hov=null;
+  var y=YS[yi];V=ALL.filter(function(v){return v[y.m]!=null&&v[y.k]!=null});if(!V.length){read.textContent="這個設定沒有量。";return}lock=V.length-1;V.forEach(function(v,i){if(v[0]===pinned)lock=i});hov=null;
   var W=Math.max(300,plot.clientWidth||900),small=W<600,H=small?380:470,L=50,R=small?18:34,T=22,B=54;
   var vals=V.map(function(v){return v[y.k]/y.n*100}),lo=Math.floor((Math.min.apply(0,vals)-2)/(y.n===80?20:5))*(y.n===80?20:5),hi=100,step=y.n===80?20:5;lo=Math.max(0,lo);
   var x0=log?160:100,x1=log?560:550,X=function(m){var f=log?Math.log(m/x0)/Math.log(x1/x0):(m-x0)/(x1-x0);return L+f*(W-L-R)},Y=function(p){return T+(hi-p)/(hi-lo)*(H-T-B)};
@@ -209,7 +210,7 @@ function scat(){
 scat();BENCH.then(function(v){ALL=v;pinned=v[v.length-1][0];scat();table()},function(){failed=true;scat()});var ow=0;window.addEventListener("resize",function(){var w=plot.clientWidth;if(w!==ow){ow=w;var had=area.contains(document.activeElement);scat();if(had&&area.firstChild)area.firstChild.focus({preventScroll:true})}});
 function mib(x){return x==null?"沒有量":x.toFixed(1)}
 function table(){var d=E("details"),t=E("table"),r=E("tr");add(d,E("summary","","展開全部 "+ALL.length+" 個版本的記憶體與正確率對照表"));["版本","聊天 RSS（MiB）","書面 RSS（MiB）"].concat(YS.map(function(y){return y.t})).forEach(function(x){r.appendChild(E("th","",x))});t.appendChild(r);
-  ALL.slice().reverse().forEach(function(v){var q=E("tr");add(q,E("td","",v[0]),E("td","",mib(v[1])),E("td","",mib(v[6])));YS.forEach(function(y){q.appendChild(E("td","",v[y.k]+"／"+y.n))});t.appendChild(q)});
+  ALL.slice().reverse().forEach(function(v){var q=E("tr");add(q,E("td","",v[0]),E("td","",mib(v[1])),E("td","",mib(v[6])));YS.forEach(function(y){q.appendChild(E("td","",v[y.k]==null?"沒有量":v[y.k]+"／"+y.n))});t.appendChild(q)});
   var w=E("div","scroll");w.appendChild(t);t.className="mini";add(d,w);P1.appendChild(d)}
 
 /* ── 排行榜 ── 五份公開集合答對句數；tag：o 開源、n 離線語意模型、s 純統計 */
@@ -267,7 +268,7 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
   M.g.forEach(function(g,gi){var B=E("tbody"),gh=E("tr","mx-gr"),gc=E("th","",g[0]);gc.scope="rowgroup";add(gh,gc);M.c.forEach(function(_,i){var z=E("td",i?"":"mx-h");z.setAttribute("aria-hidden","true");gh.appendChild(z)});B.appendChild(gh);
     g[1].forEach(function(R,ri){var tr=E("tr"),it=E("th","mx-i");it.scope="row";add(it,E("span","",R.t),E("small","",R.s));
       if(!ri){var gg=E("th","mx-g",g[0]);gg.scope="rowgroup";gg.rowSpan=g[1].length;tr.appendChild(gg)}tr.appendChild(it);
-      var txt=R.v&&R.v.map(function(x){return x==null?null:Array.isArray(x)?pct(x[0],x[1]):x.toFixed(1)+(R.low?"":"%")}),val=txt&&txt.map(function(x){return x==null?null:parseFloat(x)}),best=val&&(R.low?Math.min:Math.max).apply(0,val.filter(function(x){return x!=null}));if(val&&val.some(function(x){return x!=null}))n++;
+      var txt=R.v&&R.v.map(function(x){return x==null?null:Array.isArray(x)?pct(x[0],x[1]):x.toFixed(1)+(R.low?"":"%")}),val=txt&&R.v.map(function(x){return Array.isArray(x)?x[0]/x[1]:x}),best=val&&(R.low?Math.min:Math.max).apply(0,val.filter(function(x){return x!=null}));if(val&&val.some(function(x){return x!=null}))n++;
       M.c.forEach(function(_,i){var v=val?val[i]:null,w=v!=null&&v===best,c=E("td",(i?"":"mx-h")+(w?(i?" mx-o":" mx-w1"):""),v==null?"—":txt[i]);if(w){wins[i]++;c.appendChild(E("span","mx-sr","，這一列勝出"))}if(v==null)c.appendChild(E("span","mx-sr","待填"));tr.appendChild(c)});B.appendChild(tr)});t.appendChild(B)});mw.appendChild(t);mw.scrollLeft=0;hint();
   mn.textContent=n?"共 "+n+" 列，"+M.c.map(function(x,i){return wins[i]?sp(x)+"在 "+wins[i]+" 列勝出":""}).filter(Boolean).join("，")+"。":"25 列都等 "+NEXT+" 發版後實測填入。想先看有數字的樣子，按「現行五份公開集」。";
   wipe(mf);if(mk==="pk"){add(mf,document.createTextNode("Project Key 評測方式：19 類各 300 句，用實際安裝的輸入法逐鍵輸入，不手動選字。真實 4 類取自公開文字，生成 15 類由語言模型撰寫，兩邊的平均分開看。受測版本是 Project Key 正式 release "),E("span","slot","版本號待填"),document.createTextNode("，評測程式分支 "),E("span","slot","待填"),document.createTextNode("、版本 "),E("span","slot","待填"),document.createTextNode("、commit SHA "),E("span","slot","待填"),document.createTextNode("。記憶體兩列量 macOS：RSS 含映射進來的檔案，footprint 不含。善解目前的公開數字，打字中："+TRI))}

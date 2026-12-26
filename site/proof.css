@@ -260,7 +260,10 @@ footer .end{grid-column:1/-1;border-top:1px solid var(--rule);padding-top:1rem}
 /* 程式還沒排好字之前先藏住靜態短文；程式沒載入時三秒後照樣看得到 */
 .has-js .story:not(.one,.two,.clean)>p{animation:late 0s 3s both}
 html:not(.has-js) :is(.desk,.themes,.tabs,.two2,.own,.galley span+span,.plot,#copy){display:none}
-html:not(.has-js) .panel[hidden]{display:grid;margin-top:1.6rem}
+/* proof.js 沒跑起來：三個平台的步驟本來就攤開，3 秒後收起按了沒反應的控制（提早收會閃一下） */
+.panel:not([hidden])~.panel:not([hidden]){margin-top:1.6rem}
+.has-js:not(.ready) :is(.desk,.themes,.tabs,.two2,.own,.galley span+span,.plot,#copy){animation:gone 0s 3s both}
+@keyframes gone{to{visibility:hidden}}
 @keyframes late{from{visibility:hidden}to{visibility:visible}}
 @media (max-width:980px){
   .spread{grid-template-columns:minmax(0,1fr)}

@@ -79,6 +79,11 @@ Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇�
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 === site/benchmark.html
+<text class="lab" x="188.7" y="308" text-anchor="middle">dev302（302 列）</text>
+<text class="lab" x="486.0" y="308" text-anchor="middle">打字測驗（76 列）</text>
+<text class="lab" x="783.3" y="308" text-anchor="middle">錯字回報（194 列）</text>
+<text class="lab" x="263.0" y="308" text-anchor="middle">分類難題集 hard-1 聊天（293 列）</text>
+<text class="lab" x="709.0" y="308" text-anchor="middle">分類難題集 hard-1 書面（345 列）</text>
 <title>善解 v1.3.2：285／302（94.4%）</title>
 <title>善解 v1.3.2（無語意校正）：251／302（83.1%）</title>
 <title>蘋果注音：256／302（84.8%）</title>
