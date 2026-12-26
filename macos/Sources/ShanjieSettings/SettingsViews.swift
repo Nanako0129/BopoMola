@@ -382,6 +382,15 @@ struct SettingsPageForm: View {
                     // docs/spec/keys-and-composition.md §6.1: the range of Space and Down; an open window keeps its own. Greyed in pinyin mode.
                     NotedToggle(SettingsModel.candidateForwardTitle, note: SettingsModel.candidateForwardNote, isOn: Binding(get: { model.candidateForward }, set: { model.setCandidateForward($0) }))
                         .disabled(!model.candidateForwardEnabled)
+                    // docs/spec/keys-and-composition.md §4.1.6: the keys that pick a cell; greyed in Double Pinyin and Hanyu Pinyin.
+                    Group {
+                        Picker(SettingsModel.selectionKeysTitle, selection: Binding(get: { model.selectionKeys }, set: { model.setSelectionKeys($0) })) {
+                            ForEach(SelectionKeys.allCases, id: \.self) { Text(SettingsModel.selectionKeysLabel($0)).tag($0) }
+                        }
+                        Text(SettingsModel.selectionKeysNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .disabled(!model.selectionKeysEnabled)
                     Toggle(MenuText.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
                     // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off or in Flypy/Pinyin; not in the menu.
                     NotedToggle(MenuText.browserFirstSyllable, note: MenuText.browserFirstSyllableNote,

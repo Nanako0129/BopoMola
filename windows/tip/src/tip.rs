@@ -187,6 +187,7 @@ pub(crate) fn empty_out() -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: Vec::new(),
     }
 }
@@ -214,6 +215,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn has_comp(&self) -> bool;
     fn live_page_keys_open(&self) -> bool;
     fn live_sel_open(&self) -> bool;
+    /// Whether the last answer taken had a window that is picked from with letters.
+    fn live_letters_pick(&self) -> bool;
     fn reset_last_char_kind(&mut self);
     fn end_stale_comp(&mut self);
     fn end_comp_on_apply_err(&mut self);
@@ -468,6 +471,7 @@ pub(crate) enum NextKeyOutcome<S> {
 /// What `may_pipeline` calls a mapped key.
 fn pipe_key(k: Key) -> PipeKey {
     match k.kind {
+        keys::KIND_CHAR if char::from_u32(k.ch).is_some_and(|c| "asdfghjkl".contains(c)) => PipeKey::PickLetter,
         keys::KIND_CHAR if char::from_u32(k.ch).is_some_and(|c| c.is_ascii_lowercase()) => PipeKey::Letter,
         keys::KIND_CHAR => PipeKey::Symbol,
         keys::KIND_SPACE => PipeKey::Space,
@@ -492,13 +496,16 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     if state == ReapState::StillPending {
         // The window on the screen, not one that a key in flight (Space, the backtick, Down) may have opened meanwhile: a digit behind such a key does what
         // it does when typed as fast without a pause, and on the Zhuyin layouts the digits are symbols and tones that must not be lost.
+        // `asdfghjkl` are held the same way by a window that is picked from with letters.
         // In double and Hanyu Pinyin the first letter opens the window, and its answer may still be on the way: only letters go behind others there.
-        let window = port.window_while_composing() || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        let on_screen = last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        let window = port.window_while_composing() || on_screen;
         // Enter and Esc leave nothing composed, and then a Backspace right behind them is the app's: it has to see the answer to delete there.
         let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && matches!(port.front_key(), Some(0x0D | 0x1B));
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
-        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, private });
+        let letters_pick = on_screen && port.live_letters_pick();
+        let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, letters_pick, private });
         if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| !app_backspace && may(*k, false)) {
             let (private, allow_learning) = port.sample_pipeline();
             if may(k, private) {
@@ -2865,6 +2872,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn live_sel_open(&self) -> bool {
         self.svc.sel_open.get()
+    }
+    fn live_letters_pick(&self) -> bool {
+        client::letters_pick()
     }
     fn reset_last_char_kind(&mut self) {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
@@ -8615,6 +8625,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: Vec::new(),
         }
     }
@@ -8729,6 +8740,7 @@ mod tests {
         has_comp: bool,
         live_page_keys_open: bool,
         live_sel_open: bool,
+        live_letters_pick: bool,
         preedit: Vec<u16>,
         inserted_ascii: Vec<char>,
         end_stale_calls: u32,
@@ -8775,6 +8787,7 @@ mod tests {
                 has_comp: true,
                 live_page_keys_open: false,
                 live_sel_open: false,
+                live_letters_pick: false,
                 preedit: "他".encode_utf16().collect(),
                 inserted_ascii: Vec::new(),
                 end_stale_calls: 0,
@@ -8833,6 +8846,9 @@ mod tests {
         }
         fn live_sel_open(&self) -> bool {
             self.live_sel_open
+        }
+        fn live_letters_pick(&self) -> bool {
+            self.live_letters_pick
         }
         fn reset_last_char_kind(&mut self) {
             self.kind_reset_calls += 1;
@@ -8919,6 +8935,7 @@ mod tests {
             }
             let (at, out) = self.answers.pop_front().unwrap();
             self.now_ms = self.now_ms.max(at);
+            self.live_letters_pick = out.candidate_selected >= 0 && out.candidate_keys == 1;
             ReapResult::Out(out, self.in_flight.pop_front().unwrap())
         }
         fn escape_pending_key(&mut self) {
@@ -9009,6 +9026,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates,
         }
     }
@@ -9282,6 +9300,36 @@ mod tests {
                 port.has_comp = shown;
                 assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "pinyin, {vk:#x}, composition shown: {shown}");
             }
+        }
+        // A window on the screen that names letters: the nine that pick wait, the others go. Without the window all of them go.
+        for (window, letters) in [(true, true), (true, false), (false, true), (false, false)] {
+            for vk in 0x41..=0x5Au32 {
+                for mods in [Mods::default(), shift] {
+                    let mut port = letters_in_flight(1);
+                    (port.live_sel_open, port.live_letters_pick) = (window, letters);
+                    let r = process_next_key_during_pending(&mut port, vk, mods, false, 9_000);
+                    let picks = window && letters && !mods.shift && b"ASDFGHJKL".contains(&(vk as u8));
+                    assert_eq!(matches!(r, NextKeyOutcome::Pipelined(_)), !picks, "{vk:#x}, window {window}, letters {letters}, Shift {}", mods.shift);
+                    assert_eq!((port.pipelined.len(), port.sent_keys.len()), (usize::from(!picks), 0));
+                }
+            }
+        }
+        // As the answers on the way left it: one that opens such a window holds the letter, one that closes it lets the letter go.
+        let naming = Out { candidate_keys: 1, ..out_with("他", "", 0, 1, vec!["他", "她"]) };
+        let mut port = letters_in_flight(2);
+        port.answer(naming.clone());
+        assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::KeepStillPending(Some(_))) && port.pipelined.is_empty());
+        let mut port = letters_in_flight(3);
+        (port.live_sel_open, port.live_letters_pick) = (true, true);
+        port.answer(naming);
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x53), NextKeyOutcome::Pipelined(Some(_))));
+        // The app lost the focus with such a window open, which closes it without an answer, and came back on a layout whose window is always open
+        // (double or Hanyu Pinyin): the letters are typed there.
+        for vk in 0x41..=0x5Au32 {
+            let mut port = letters_in_flight(1);
+            (port.pinyin, port.live_sel_open, port.live_letters_pick) = (true, false, true);
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "{vk:#x} after a release");
         }
         // Enter, Backspace: the text is sent, so the Backspace is the app's. With a key typed in between it is the composition's again.
         for (front, n, goes) in [(0x0D, 1, false), (0x1B, 1, false), (0x0D, 2, true), (0x1B, 2, true), (0x41, 1, true)] {
@@ -11450,6 +11498,7 @@ mod tests {
                 active_span_utf16_len: 0,
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
                 candidates: Vec::new(),
             }
         }
@@ -12675,6 +12724,24 @@ mod tests {
         }
 
         #[test]
+        fn the_last_answer_says_whether_letters_pick() {
+            let (svc, _ctx_obj, ctx, host) = waiting_service(3);
+            let sink: ITfCompositionSink = svc.to_interface();
+            let letters_pick = || RealPendingKeyPort::new(&svc, 1, &ctx, 1, ctx_id(&ctx), svc.atoms(), &sink, false).live_letters_pick();
+            assert!(!letters_pick());
+            let word = |c: char| vec![c as u16];
+            for (seq, keys, selected) in [(1, 0, 0), (2, 1, 0), (3, 0, -1)] {
+                let open = Out { candidates: vec![word('他'), word('她')], candidate_total: 2, candidate_vertical: 1, ..empty_out() };
+                let out = Out { ran: true, handled: true, preedit: word('他'), cursor_utf16: 1, candidate_selected: selected, candidate_keys: keys, ..if selected < 0 { empty_out() } else { open } };
+                let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                assert!(matches!(client::reap_pending_key(Some(client::now_ms() + 1_000)), ReapResult::Out(..)), "answer {seq}");
+                assert_eq!(letters_pick(), keys == 1, "answer {seq}");
+            }
+            svc.deactivate().unwrap();
+        }
+
+        #[test]
         fn the_wait_ends_with_the_last_key_in_flight_and_not_before() {
             let (svc, _ctx_obj, ctx, host) = waiting_service(3);
             let answer = |seq: u64, text: &str| {
@@ -13699,6 +13766,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,
@@ -13955,6 +14023,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,

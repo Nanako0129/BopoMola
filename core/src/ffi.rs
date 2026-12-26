@@ -61,6 +61,8 @@ pub struct ShanjieOutput {
     /// Appended last (docs/spec/windows-tip.md §3.10, §4.4): the active word/span in `preedit`, UTF-16 start and length; both 0 when empty.
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    /// Appended last (docs/spec/keys-and-composition.md §4.1.6): the labels of the numbered cells, 0 the digits 1-9, 1 `asdfghjkl`.
+    pub candidate_keys: u32,
 }
 
 /// Opaque to C.
@@ -196,6 +198,7 @@ fn to_c(o: Output) -> Option<*mut ShanjieOutput> {
         english_run_utf16_len: o.english_run_utf16_len,
         active_span_utf16_start: o.active_span_utf16_start,
         active_span_utf16_len: o.active_span_utf16_len,
+        candidate_keys: o.candidate_keys,
     };
     Some(Box::into_raw(Box::new(OwnedOutput { out, _strings: strings, _ptrs: ptrs })).cast())
 }
@@ -1156,6 +1159,40 @@ pub unsafe extern "C" fn shanjie_engine_set_shift_letter(
             // SAFETY: `out` checked non-NULL above.
             Ok(Some(o)) => unsafe { emit(o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.6: which keys pick the numbered cells of a window or an entered prediction row: 0 the digits (default), 1 also
+/// `asdfghjkl`. Nothing shown changes but `candidate_keys`. Any other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_selection_keys(
+    engine: *mut ShanjieEngine,
+    keys: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if keys > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_letter_select(keys == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -3702,6 +3739,18 @@ mod tests {
                 assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
                 unsafe { shanjie_output_free(o) };
             }
+        }
+        // set_selection_keys has the same codes; its effect is core/tests/engine_selection_keys.rs's. Back to 0 before the checks below.
+        assert!(unsafe { shanjie_engine_set_selection_keys(e, 1, ptr::null_mut()) } == 1, "selection keys: out NULL");
+        assert!(unsafe { shanjie_engine_set_selection_keys(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "selection keys: engine NULL");
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_selection_keys(e, v, &mut o) } == 2 && o.is_null(), "selection keys: out of range");
+        }
+        for v in [1, 0] {
+            assert!(unsafe { shanjie_engine_set_selection_keys(e, v, &mut o) } == 0 && !o.is_null(), "selection keys: set");
+            assert!(unsafe { (*o).handled == 1 && (*o).candidate_keys == 0 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+            unsafe { shanjie_output_free(o) };
         }
         // set_symbol_menu: 0 or 1, the same codes; its effect is core/tests/engine_symbol_menu.rs's. Back to 0 before the checks below.
         assert!(unsafe { shanjie_engine_set_symbol_menu(e, 1, ptr::null_mut()) } == 1, "symbol menu: out NULL");

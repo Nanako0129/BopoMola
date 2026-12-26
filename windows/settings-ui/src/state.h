@@ -40,6 +40,7 @@ struct SettingsData {
     std::vector<AppProfileEntry> app_profiles;
 
     bool candidate_forward = false;
+    uint8_t selection_keys = 0;
     bool prediction = true;
     bool browser_first_syllable = false;
     bool abbreviation = false;
@@ -211,6 +212,7 @@ inline AppState LoadInitialState() {
             }
         }
         if (auto* p = s->Get("candidate_forward")) dst.candidate_forward = p->AsBool(false);
+        if (auto* p = s->Get("selection_keys")) dst.selection_keys = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
         if (auto* p = s->Get("prediction")) dst.prediction = p->AsBool(true);
         if (auto* p = s->Get("browser_first_syllable")) dst.browser_first_syllable = p->AsBool(false);
         if (auto* p = s->Get("abbreviation")) dst.abbreviation = p->AsBool(false);

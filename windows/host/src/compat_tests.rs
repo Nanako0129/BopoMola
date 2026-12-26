@@ -40,6 +40,7 @@ fn out_of(s: &Snap) -> Out {
         active_span_utf16_len: s.active_span_len,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: s.keys,
         candidates: s.candidates.clone(),
     }
 }
@@ -347,7 +348,7 @@ fn the_dll_of_1_3_2_drops_a_menu_it_was_sent() {
     check(!st.open && !st.composing && shown.candidates.is_empty() && shown.selected == -1, "dropped with a host of another build");
 }
 
-// ---- the four settings follow the owner (§4.3.1) ----
+// ---- the settings that follow the owner (§4.3.1) ----
 
 struct Session(#[allow(dead_code)] MutexGuard<'static, ()>);
 
@@ -419,7 +420,7 @@ impl Conn {
     }
 
     /// What the core does for this owner now: (the symbol menu opens, the orientation of a window, its columns after the key that expands it, `Shift+Space`
-    /// is the full-width key).
+    /// is the full-width key, the selection letters pick).
     fn features(self) -> Features {
         self.clear();
         let full_width = self.raw(Key { modifiers: 1, ..kind(SPACE) }).handled;
@@ -429,28 +430,34 @@ impl Conn {
         let w = self.keys("u 4 down");
         check(w.candidate_selected >= 0 && w.candidate_total > 27, "the window opens");
         let e = self.keys(if w.candidate_vertical == 1 { "tab" } else { "down" });
-        let f = (menu, w.candidate_vertical, e.candidate_columns, full_width);
+        self.clear();
+        self.keys("u 4 down");
+        let p = self.keys("s");
+        let letters = p.candidate_selected < 0 && p.preedit == w.candidates[1];
+        check(w.candidate_keys == u8::from(letters) && e.candidate_keys == w.candidate_keys && p.candidate_keys == 0, "the labels are the keys that pick");
+        let f = (menu, w.candidate_vertical, e.candidate_columns, full_width, letters);
         self.clear();
         f
     }
 }
 
 const OLD_VERS: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
-type Features = (bool, u8, u8, bool);
-/// The four settings as an old DLL needs them, whatever the user's are.
+type Features = (bool, u8, u8, bool, bool);
+/// These settings as an old DLL needs them, whatever the user's are.
 fn for_old(ver: WireVer) -> Features {
-    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19))
+    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19), false)
 }
 /// As the user set them: `user(menu, vertical)`.
-const MENU_HORIZONTAL: Features = (true, 0, 9, true);
-const VERTICAL: Features = (false, 1, 3, true);
+const MENU_HORIZONTAL: Features = (true, 0, 9, true, true);
+const VERTICAL: Features = (false, 1, 3, true, false);
 
+/// The selection letters come with the symbol menu, so that every switch between the two sets below turns them on or off too.
 fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
-    Settings { symbol_menu, candidate_vertical, rerank: false, prediction: false, ..Settings::default() }
+    Settings { symbol_menu, candidate_vertical, selection_keys: u8::from(symbol_menu), rerank: false, prediction: false, ..Settings::default() }
 }
 
 #[test]
-fn the_four_settings_follow_the_owner() {
+fn the_five_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
     let new = Conn::new(WireVer::V20);
@@ -520,10 +527,11 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
 }
 
 /// The protocol stays and the build changes: the DLL still drops the window of a menu and draws nine rows in one column (`sanitize_mismatched_out`), so
-/// the core opens no more than that for it. What the DLL knows from the protocol stays the user's: the full-width state, the Ctrl and Shift marks.
+/// the core opens no more than that for it. What the DLL knows from the protocol stays the user's: the full-width state, the Ctrl and Shift marks, the keys
+/// that pick (`features` checks that the answer names them, and the DLL keeps what it names).
 #[test]
 fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
-    const DRAWS: Features = (false, 1, 0, true);
+    const DRAWS: Features = (false, 1, 0, true, true);
     let _s = session();
     let details = Settings { shift_punct: 1, ..user(true, false) };
     engine::apply_settings_in_place(&details);
@@ -560,16 +568,125 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
                 engine::update_in_place_field(|s| {
                     s.symbol_menu = menu;
                     s.candidate_vertical = vertical;
+                    s.selection_keys = u8::from(menu);
                 });
             } else {
-                engine::apply_settings_in_place(&Settings { symbol_menu: menu, candidate_vertical: vertical, ..details.clone() });
+                engine::apply_settings_in_place(&Settings { symbol_menu: menu, candidate_vertical: vertical, selection_keys: u8::from(menu), ..details.clone() });
             }
-            check(other.features() == DRAWS, "a change does not reach it");
+            let (m, v, columns, full_width, _) = DRAWS;
+            check(other.features() == (m, v, columns, full_width, menu), "only the keys that pick reach it");
             check(new.features() == want, "and reaches the DLL of this build");
         }
     }
     engine::release(other.me);
     engine::release(new.me);
+}
+
+/// docs/spec/keys-and-composition.md §4.1.6: an old DLL numbers its cells 1-9 whatever the core says, so `SelectionKeys` 1 changes nothing for it: each letter
+/// does in an open window what it did, and no answer differs. The digits pick for both.
+#[test]
+fn the_selection_letters_pick_nothing_for_an_old_owner() {
+    let _s = session();
+    let set = |key_scheme: u8, vertical: bool, selection_keys: u8| {
+        engine::apply_settings_in_place(&Settings { key_scheme, selection_keys, ..user(false, vertical) });
+    };
+    // A window, and the answer to `k` in it (but for `config_gen`, which counts the changes of the settings).
+    let run = |c: &Conn, k: char| {
+        c.clear();
+        let [open, o] = [c.keys("u 4 down"), c.raw(chr(k))].map(|o| Out { config_gen: 0, ..o });
+        check(open.candidate_selected == 0 && open.candidates.len() == 9, "a full window opens");
+        c.clear();
+        (open, o)
+    };
+    // The window's first cell is what the composition shows already: picked is the window gone, too.
+    let picked = |(open, o): &(Out, Out), n: usize| o.candidate_selected < 0 && o.preedit == open.candidates[n];
+    for key_scheme in [0, 1] {
+        for vertical in [true, false] {
+            let new = Conn::new(WireVer::V20);
+            for (n, letter) in "asdfghjkl".chars().enumerate() {
+                let digit = char::from(b'1' + n as u8);
+                set(key_scheme, vertical, 1);
+                let (by_letter, by_digit) = (run(&new, letter), run(&new, digit));
+                check(by_letter == by_digit && by_letter.0.candidate_keys == 1, "the letter is the digit for a current owner");
+                check(picked(&by_letter, n), "which picks its cell");
+                for ver in OLD_VERS {
+                    let old = Conn::new(ver);
+                    set(key_scheme, vertical, 1);
+                    let (on, digit_on) = (run(&old, letter), run(&old, digit));
+                    set(key_scheme, vertical, 0);
+                    let off = run(&old, letter);
+                    check(on == off, "the letter does what it did for an old owner");
+                    check(on.0.candidate_keys == 0 && on.1.candidate_keys == 0 && !picked(&on, n), "and picks nothing");
+                    check(picked(&digit_on, n), "the digit picks");
+                    // Turned on in the middle of its composition, with the window open, by both ways a setting is applied in place.
+                    for by_field in [false, true] {
+                        old.keys("u 4 down");
+                        if by_field {
+                            engine::update_in_place_field(|s| s.selection_keys = 1);
+                        } else {
+                            set(key_scheme, vertical, 1);
+                        }
+                        let o = old.raw(chr(letter));
+                        check(Out { config_gen: 0, ..o } == off.1, "nor in the window that was open when it was turned on");
+                        old.clear();
+                        set(key_scheme, vertical, 0);
+                    }
+                    engine::release(old.me);
+                }
+            }
+            engine::release(new.me);
+        }
+    }
+}
+
+/// A DLL of another build clears a window over an empty composition and one without a selection (`sanitize_mismatched_out`), and `asdfghjkl` and the digits pick
+/// wherever the core has a selection. So the core has none that this DLL does not show, whatever is typed: a prediction row is there over a composition only,
+/// and entering it with Tab shows it.
+#[test]
+fn a_dll_of_another_build_shows_every_window_the_keys_pick_from() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let keys: Vec<Key> = ["a s d f g h j k l u i o c 8 3 4 6 1 2 5 `", "S+a S+s S+, C+, tab tab tab S+tab down down up left right home end pgup pgdn space S+space enter esc bksp del"]
+        .iter()
+        .flat_map(|line| parse_keys(line))
+        .collect();
+    let (mut windows, mut rows, mut bits) = (0u32, 0u32, 0x2545_F491_4F6C_DD1Du64);
+    for (key_scheme, layout, candidate_vertical) in [(0, 0, true), (0, 1, false), (1, 0, true), (1, 1, false), (2, 0, true), (2, 0, false)] {
+        let s = Settings { key_scheme, layout, candidate_vertical, symbol_menu: true, selection_keys: 1, ..Settings::default() };
+        let core = Direct::with_settings(&s);
+        // SAFETY: a live engine of this thread.
+        check(unsafe { probe::owned_by(core.0, &s, OwnerDll { ver: WireVer::V20, same_build: false }) }, "the settings of a DLL of another build apply");
+        for _ in 0..1_500 {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            let o = core.key(keys[(bits % keys.len() as u64) as usize]);
+            if o.selected >= 0 {
+                check(!o.preedit.is_empty() && (1..=9).contains(&o.candidates.len()), "a window that is open is shown");
+                check(o.keys == 1, "and labelled with the letters");
+                windows += 1;
+            }
+        }
+        // The row it does not show before Tab: a letter is typed. After Tab it is shown, and the letter picks what the digit does.
+        core.set_pred_async(false);
+        let first = if layout == 0 { 's' } else { 'n' };
+        let after = |keys: &[Key]| {
+            core.reset();
+            keys.iter().map(|k| core.key(*k)).last().need("a key")
+        };
+        let tab = kind(13);
+        let passive = after(&[chr(first)]);
+        check(passive.selected < 0 && !passive.candidates.is_empty() && passive.keys == 0, "a row that is not entered");
+        let row = after(&[chr(first), tab]);
+        check(row.selected == 0 && !row.preedit.is_empty() && row.keys == 1, "Tab shows it");
+        for (n, letter) in "asdfghjkl".chars().enumerate().take(row.candidates.len()) {
+            let digit = chr(char::from(b'1' + n as u8));
+            check(after(&[chr(first), tab, chr(letter)]) == after(&[chr(first), tab, digit]), "the letter is the digit in the entered row");
+            check(after(&[chr(first), chr(letter)]) != after(&[chr(first), tab, digit]), "and typed before");
+            rows += 1;
+        }
+    }
+    eprintln!("{windows} screens with a selection, {rows} rows picked");
+    check(windows > 200 && rows >= 40, "the keys reach open windows");
 }
 
 #[test]
@@ -585,6 +702,7 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
                     engine::update_in_place_field(|s| {
                         s.symbol_menu = menu;
                         s.candidate_vertical = vertical;
+                        s.selection_keys = u8::from(menu);
                     });
                 } else {
                     engine::apply_settings_in_place(&user(menu, vertical));
@@ -677,7 +795,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     for ver in OLD_VERS {
         let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
-            // The four settings themselves.
+            // The settings of the owner themselves.
             from.keys("s u 3");
             probe::FAIL_OWNER_SETTINGS.store(true, Ordering::SeqCst);
             let o = to.raw(chr('s'));

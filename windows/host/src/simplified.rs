@@ -406,6 +406,7 @@ mod tests {
                 active_span_utf16_len: 0,
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
                 candidates: vec![],
             };
             assert!(proto::out_ok(&out), "phrase entry passes out_ok as commit");
@@ -438,6 +439,7 @@ mod tests {
                 active_span_utf16_len: 0,
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
                 candidates: vec![],
             };
             assert!(proto::out_ok(&out), "character entry passes out_ok as commit");

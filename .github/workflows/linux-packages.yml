@@ -29,6 +29,10 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+  schedule:
+    # What a pull request leaves out (the job `matrix`) runs here, once a day on main (03:23 in Taipei). Not at every merge: that would
+    # put nearly as many jobs on GitHub's aarch64 machines as the pull requests save.
+    - cron: '23 19 * * *'
   pull_request:
     # Not a required check, so the filter is plain `paths` (a required check would take ci.yml's `changes` job instead).
     paths:
@@ -66,13 +70,32 @@ jobs:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-matrix', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
-      cells: ${{ steps.read.outputs.cells }}
+      legs: ${{ steps.read.outputs.legs }}
+      full: ${{ steps.read.outputs.full }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 2   # GitHub's merge of the pull request and its two parents
           persist-credentials: false
+      # Every distribution on both architectures, except for a pull request of this repository's own that leaves the packaging alone: there
+      # aarch64 is built and installed for one distribution of each package format only, because GitHub's aarch64 machines are the longest queue.
+      # The list of all packages and the repository test (unsigned-manifest, repo-smoke) need every package, so they wait for the daily run.
       - id: read
-        run: echo "cells=$(jq -c '.' packaging/linux/distros.json)" >> "$GITHUB_OUTPUT"
+        env:
+          OWN_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          full=true
+          if [[ "$OWN_PR" == true && -n "$PR_HEAD" && "$(git rev-parse -q --verify HEAD^2 || true)" == "$PR_HEAD" ]]; then
+            # 0: nothing there has changed; 1: something has; anything else: git could not tell
+            if git diff --no-renames --quiet HEAD^1 HEAD -- packaging/linux .github/workflows/linux-packages.yml; then full=false; fi
+          fi
+          legs=$(jq -ce --argjson full "$full" --argjson some '["debian-12", "fedora-45", "archlinux"]' \
+            '[.[] as $cell | ("x86_64", "aarch64") as $arch | select($full or $arch == "x86_64" or ($cell.distro | IN($some[]))) | {cell: $cell, arch: $arch}]' \
+            packaging/linux/distros.json)
+          { echo "full=$full"; echo "legs=$legs"; } >> "$GITHUB_OUTPUT"
+          echo "full=$full, $(jq length <<< "$legs") of $(( $(jq length packaging/linux/distros.json) * 2 )) combinations"
 
   # The data tree is built once (x86_64, Debian 12): different images could build different .sjlx/.sjpi bytes. The same job builds the data
   # .deb; the data .rpm is built from the same tree below.
@@ -274,8 +297,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
-        arch: [x86_64, aarch64]
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}   # cell: an entry of distros.json; arch: x86_64 or aarch64
     name: engine (${{ matrix.cell.distro }}, ${{ matrix.arch }})
     runs-on: ${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-engine-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) || 'ubuntu-24.04') }}
     timeout-minutes: 75
@@ -377,8 +399,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
-        arch: [x86_64, aarch64]
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}   # cell: an entry of distros.json; arch: x86_64 or aarch64
     name: install (${{ matrix.cell.distro }}, ${{ matrix.arch }})
     runs-on: ${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-install-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) || 'ubuntu-24.04') }}
     # A cell normally takes 2-4 minutes. On 2026-12-18 aarch64 Fedora cells were cancelled at the old 30-minute limit four times
@@ -433,6 +454,7 @@ jobs:
   # SHA-256 commitment + version + data-version to release.yml's sign-linux before environment: release approval.
   unsigned-manifest:
     needs: [matrix, data, data-rpm, data-pkg, engine, install]
+    if: needs.matrix.outputs.full == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-unsigned-manifest', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
@@ -554,12 +576,12 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # PR-only throwaway Ed25519 [C]+[S] (sec#) repo build, 8-distro + 12-tamper + AUR 4-split verification smoke job (LINUX-C9b / ARCH-PKG-1).
-  # Strictly locked to github.event_name == 'pull_request' so release.yml's push/workflow_dispatch workflow_call
-  # can NEVER trigger it; uploads zero artifacts.
+  # Throwaway Ed25519 [C]+[S] (sec#) repo build, 8-distro + 12-tamper + AUR 4-split verification smoke job (LINUX-C9b / ARCH-PKG-1).
+  # For a pull request with every package (see `matrix`) and for the daily run. release.yml calls this workflow for v* tags and by hand only,
+  # so it can NEVER trigger this job; uploads zero artifacts.
   repo-smoke:
     needs: [unsigned-manifest]
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

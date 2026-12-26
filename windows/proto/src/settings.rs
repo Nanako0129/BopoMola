@@ -51,6 +51,9 @@ pub const SHUANGPIN_SCHEME_MAX: u8 = 2;
 
 // Candidates page
 pub const VAL_CANDIDATE_FORWARD: &str = "CandidateForward";
+pub const VAL_SELECTION_KEYS: &str = "SelectionKeys";
+/// 0 the digits / 1 also `asdfghjkl` (`shanjie_engine_set_selection_keys`); also the range of `Out.candidate_keys`.
+pub const SELECTION_KEYS_MAX: u8 = 1;
 pub const VAL_PREDICTION: &str = "Prediction";
 pub const VAL_BROWSER_FIRST_SYLLABLE: &str = "BrowserFirstSyllable";
 pub const VAL_ABBREVIATION: &str = "Abbreviation";
@@ -209,6 +212,8 @@ pub struct Settings {
 
     // Candidates
     pub candidate_forward: bool,
+    /// The keys that pick a numbered candidate: 0 the digits / 1 also `asdfghjkl` (default 0). Not in `ClientConfig`: the labels follow `Out.candidate_keys`.
+    pub selection_keys: u8,
     pub prediction: bool,
     pub browser_first_syllable: bool,
     pub abbreviation: bool,
@@ -280,6 +285,7 @@ impl Default for Settings {
             shuangpin_scheme: 0,
             shuangpin_custom_gen: 0,
             candidate_forward: false,
+            selection_keys: 0,
             prediction: true,
             browser_first_syllable: false,
             abbreviation: false,
@@ -545,6 +551,7 @@ impl Settings {
             shuangpin_scheme: clamp_enum(get(VAL_SHUANGPIN_SCHEME), SHUANGPIN_SCHEME_MAX, def.shuangpin_scheme),
             shuangpin_custom_gen: get(VAL_SHUANGPIN_CUSTOM_GEN).unwrap_or(def.shuangpin_custom_gen),
             candidate_forward: clamp_bool(get(VAL_CANDIDATE_FORWARD), def.candidate_forward),
+            selection_keys: clamp_enum(get(VAL_SELECTION_KEYS), SELECTION_KEYS_MAX, def.selection_keys),
             prediction: clamp_bool(get(VAL_PREDICTION), def.prediction),
             browser_first_syllable: clamp_bool(get(VAL_BROWSER_FIRST_SYLLABLE), def.browser_first_syllable),
             abbreviation: clamp_bool(get(VAL_ABBREVIATION), def.abbreviation),
@@ -700,6 +707,7 @@ mod tests {
         assert_eq!(s.profile_mode, 0);
         assert!(s.app_profiles.is_empty());
         assert!(!s.candidate_forward);
+        assert_eq!(s.selection_keys, 0);
         assert!(s.prediction);
         assert!(!s.browser_first_syllable);
         assert!(!s.abbreviation);
@@ -944,6 +952,17 @@ mod tests {
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.candidate_forward, want, "raw={raw}");
             assert!(!s.affects_client_config(&def));
+        }
+    }
+
+    #[test]
+    fn selection_keys_parses_clamps_and_does_not_affect_client_config() {
+        let def = Settings::default();
+        assert_eq!(Settings::from_lookup(|_| None, std::iter::empty()).selection_keys, 0);
+        for (raw, want) in [(0u32, 0u8), (1, 1), (2, 0), (256, 0), (257, 0), (u32::MAX, 0)] {
+            let s = Settings::from_lookup(|k| (k == VAL_SELECTION_KEYS).then_some(raw), std::iter::empty());
+            assert_eq!(s.selection_keys, want, "raw={raw}");
+            assert!(!s.affects_client_config(&def) && !s.affects_w1_engine_setter(&def) && !s.affects_w1_packs(&def));
         }
     }
 
