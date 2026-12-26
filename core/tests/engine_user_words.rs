@@ -434,6 +434,63 @@ fn removing_a_lexicon_word_forgets_its_other_spelling() {
     }
 }
 
+/// A longer word that is still in the list is known in both spellings as well.
+#[test]
+fn removing_keeps_a_longer_word_of_the_list_in_its_other_spelling() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let longer = "中\u{FA0C}心";
+    let text = format!("{}\n今天\tㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ\t{longer}\t2\t{DAY}\n今天\tㄨˋ-ㄒㄧㄣ\t\u{FA0C}心\t2\t{DAY}\n", core::learn_store::HEADER);
+    for f in [LEARNING, PREV] {
+        fs::write(d.join(f), &text).unwrap();
+    }
+    let mut e = standard(&d);
+    e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+    e.user_word_add("ㄓㄨㄥ ㄨˋ ㄒㄧㄣ", "中\u{5140}心").unwrap();
+    assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", "\u{5140}心"), Ok(()));
+    let words = |f: &str| -> Vec<String> { fs::read_to_string(d.join(f)).unwrap().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).collect() };
+    assert_eq!(e.learner().records().iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), [longer]);
+    assert_eq!((words(LEARNING), words(PREV)), (vec![longer.to_string()], vec![longer.to_string()]));
+    // It goes with its own word.
+    assert_eq!(e.user_word_remove("ㄓㄨㄥ ㄨˋ ㄒㄧㄣ", "中\u{5140}心"), Ok(()));
+    assert!(e.learner().is_empty() && files_with(&d, longer).is_empty());
+    // To the lexicon the two characters are different ones: its own word stays, the other spelling is not one of its words.
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join(LEARNING), text.replace("今天\tㄨˋ-ㄒㄧㄣ\t\u{FA0C}心", "今天\tㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ\t中\u{5140}心")).unwrap();
+    let mut e = opened(&d, &format!("{TINY}ㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ 中\u{5140}心 -5.0\n"), Layout::Standard);
+    assert_eq!(e.learner().records().len(), 2);
+    e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+    assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", "\u{5140}心"), Ok(()));
+    assert_eq!(e.learner().records().iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), ["中\u{5140}心"]);
+}
+
+/// A word of the list is not learned as a new one by the engine, in the spelling that looks the same neither: that record would outlive the list.
+#[test]
+fn the_other_spelling_of_a_word_of_the_user_is_not_a_new_word() {
+    let other = "\u{FA0C}心";
+    for (layout, add) in [(Layout::Standard, false), (Layout::Standard, true), (Layout::Flypy, false), (Layout::Flypy, true)] {
+        let mut e = opened(&dir(), &format!("{TINY}ㄨˋ \u{FA0C} -4.0\n"), layout);
+        if add {
+            e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+        }
+        let shown = if layout == Layout::Standard {
+            type_syls(&mut e, "ㄨˋ ㄒㄧㄣ");
+            let o = pick(&mut e, 2, 1, "\u{FA0C}");
+            e.key(k(KeyKind::Enter)).unwrap();
+            o.preedit
+        } else {
+            let o = typ(&mut e, "wuxn");
+            let i = o.candidates.iter().position(|w| w == "\u{FA0C}").unwrap();
+            let o = e.pick(i).unwrap().unwrap();
+            e.key(k(KeyKind::Space)).unwrap();
+            o.preedit
+        };
+        assert_eq!(shown, other, "premise");
+        assert_eq!(has_new_word(&e, other), !add, "{} {add}", layout as u8);
+    }
+}
+
 #[test]
 fn a_failed_forget_keeps_the_row_and_can_be_retried() {
     let d = dir();

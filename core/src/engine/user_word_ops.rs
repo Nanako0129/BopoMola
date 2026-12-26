@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{check, same_sound, stored_form, User, UserWords, WORD_MIN};
+use crate::user_words::{as_stored, check, same_sound, User, UserWords, WORD_MIN};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -44,7 +44,7 @@ pub(super) struct Forgotten {
 pub(super) enum Reach {
     /// The one record that is highlighted.
     Record,
-    /// The word also in the spelling that only looks the same (`stored_form`): the list has one entry for both.
+    /// The word also in the spelling that only looks the same (`as_stored`): the list has one entry for both.
     Word,
     /// `Word`, and as a part of a longer word that is not `Known` by itself.
     Inside,
@@ -65,8 +65,9 @@ impl<'a> Known<'a> {
         Known { lex, colloq, user: user.as_ref().map(UserStore::words) }
     }
 
+    /// The list has one entry for a word and its spelling that only looks the same; the lexicon has the two characters for themselves.
     fn has(&self, reading: &[String], word: &str) -> bool {
-        self.lex.has_with(reading, word, self.colloq) || self.user.is_some_and(|w| w.is_used(reading, word))
+        self.lex.has_with(reading, word, self.colloq) || self.user.is_some_and(|w| w.is_used(reading, &as_stored(word)))
     }
 }
 
@@ -82,8 +83,8 @@ impl Forgotten {
     fn is_in(&self, reading: &[String], word: &str) -> bool {
         // The word of a mixed record starts with English, which has no syllable.
         let Some(skip) = word.chars().count().checked_sub(reading.len()) else { return false };
-        // As `user_words` stores it: the text on the screen, and so a record, can have the character that only looks the same.
-        let chars: Vec<char> = word.chars().skip(skip).map(|c| stored_form(c).unwrap_or(c)).collect();
+        // The text on the screen, and so a record, can have the character that only looks the same.
+        let chars: Vec<char> = as_stored(word).chars().skip(skip).collect();
         let mut parts = reading.windows(self.reading.len()).zip(chars.windows(self.reading.len()));
         parts.any(|(r, w)| r == self.reading && w.iter().copied().eq(self.word.chars()))
     }
@@ -263,10 +264,15 @@ impl Engine {
         }
     }
 
-    /// Whether the word is in the list, read or not. The engine does not learn such a word by itself: that record would outlive a clear of the
-    /// list.
+    /// Whether the word is in the list, read or not.
     pub(super) fn in_user_list(&self, reading: &[String], word: &str) -> bool {
         self.user.as_ref().is_some_and(|u| u.words().has(reading, word))
+    }
+
+    /// Whether the engine leaves it alone instead of learning a new word: the list has it, in this spelling or in the one that looks the same. That
+    /// record would outlive a clear of the list.
+    pub(super) fn not_new(&self, reading: &[String], word: &str) -> bool {
+        self.in_user_list(reading, &as_stored(word))
     }
 
     /// What a word of the user scores as (`User::score_of`).

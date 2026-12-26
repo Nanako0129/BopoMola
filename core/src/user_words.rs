@@ -97,6 +97,11 @@ pub fn stored_form(c: char) -> Option<char> {
     }
 }
 
+/// Text from the screen or a record as the list would store it, to ask the list about. What is not allowed in a word stays as it is.
+pub fn as_stored(word: &str) -> String {
+    word.chars().map(|c| stored_form(c).unwrap_or(c)).collect()
+}
+
 /// The entry for `word` read as `reading` (as in the file), if it is allowed: `WORD_MIN` to `WORD_MAX` Han characters and one syllable for
 /// each. `known` says whether a syllable is one of the lexicon's; only adding asks (see `is_syllable`).
 pub fn check(reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Option<(Vec<String>, String)> {

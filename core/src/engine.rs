@@ -4749,7 +4749,7 @@ impl Engine {
         flush(&mut run);
         // One commit learns a (reading, word) once, however many runs or sub-spans spell it (e.g. 板空板空 → 板空 twice).
         let mut seen = HashSet::new();
-        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -11075,7 +11075,7 @@ impl Engine {
         }
         flush(&mut run);
         let mut seen = HashSet::new();
-        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
