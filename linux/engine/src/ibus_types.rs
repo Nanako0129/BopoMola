@@ -147,18 +147,19 @@ pub fn hint_spans(units: &[u16], active: (u32, u32)) -> Vec<(u32, u32, u32)> {
 }
 
 /// The composition as an `IBusText`: underlined whole, plus (`type_hint`, daemon 1.5.33 or later) the hint attributes of `hint_spans`. An older daemon shows
-/// nothing of the active word; while `active` is what the user marked (`marking`), that part gets a double underline there.
+/// nothing of the active word, and nor does GNOME Shell before 51 with a newer one, which nobody here can tell. So while `active` is what the user marked
+/// (`marking`), that part gets a double underline, whatever the daemon.
 pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool, marking: bool) -> Value<'static> {
     let s = utf16(units);
     if s.is_empty() {
         return text("", false);
     }
     let underline = |value, start, end| attribute(ATTR_TYPE_UNDERLINE, value, start, end);
-    if marking && !type_hint {
-        let lines = hint_spans(units, active).into_iter().map(|(v, a, b)| underline(if v == ATTR_PREEDIT_SELECTION { ATTR_UNDERLINE_DOUBLE } else { ATTR_UNDERLINE_SINGLE }, a, b));
-        return variant(text_struct(&s, lines.collect()));
-    }
-    let mut attrs = vec![underline(ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)];
+    let mut attrs = if marking {
+        hint_spans(units, active).into_iter().map(|(v, a, b)| underline(if v == ATTR_PREEDIT_SELECTION { ATTR_UNDERLINE_DOUBLE } else { ATTR_UNDERLINE_SINGLE }, a, b)).collect()
+    } else {
+        vec![underline(ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)]
+    };
     if type_hint {
         attrs.extend(hint_spans(units, active).into_iter().map(|(v, a, b)| attribute(ATTR_TYPE_HINT, v, a, b)));
     }
@@ -750,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_marked_has_a_double_underline_on_a_daemon_that_does_not_highlight() {
+    fn what_is_marked_has_a_double_underline() {
         let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let u = units("\u{20BB7}在測試字");
         const LINE: u32 = ATTR_TYPE_UNDERLINE;
@@ -761,10 +762,10 @@ mod tests {
         assert_eq!(all_attrs(&preedit_text(&u, (0, 6), false, true)), [(LINE, two, 0, 5)]);
         // Not marked: one line under all of it, wherever the active word is.
         assert_eq!(all_attrs(&preedit_text(&u, (3, 2), false, false)), [(LINE, one, 0, 5)]);
-        // A daemon that highlights shows the mark as it shows the active word.
-        let marked = all_attrs(&preedit_text(&u, (3, 2), true, true));
-        assert_eq!(marked, all_attrs(&preedit_text(&u, (3, 2), true, false)));
-        assert!(marked.contains(&(ATTR_TYPE_HINT, ATTR_PREEDIT_SELECTION, 2, 4)), "{marked:?}");
+        // To a daemon that knows the hints they go as well: a desktop that does not pass them on shows the lines.
+        let hints = |marking| all_attrs(&preedit_text(&u, (3, 2), true, marking)).into_iter().filter(|a| a.0 == ATTR_TYPE_HINT).collect::<Vec<_>>();
+        assert!(hints(true) == hints(false) && hints(true).contains(&(ATTR_TYPE_HINT, ATTR_PREEDIT_SELECTION, 2, 4)));
+        assert_eq!(all_attrs(&preedit_text(&u, (3, 2), true, true))[..3], [(LINE, one, 0, 2), (LINE, two, 2, 4), (LINE, one, 4, 5)]);
     }
 
     #[test]

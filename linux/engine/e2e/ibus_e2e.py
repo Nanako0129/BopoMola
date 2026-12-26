@@ -1455,10 +1455,8 @@ def marking_steps(c):
 
     def attrs(start, end):
         """Of 你好 with `start` to `end` marked."""
-        if highlights:
-            # The underline, and hints: 1 the preedit, 2 the selection.
-            return [(1, 1, 0, 2)] + [(4, v, a, b) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
-        return [(1, v, a, b) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
+        # The underlines, 1 single and 2 double, and to a daemon that highlights the hints too: 1 the preedit, 2 the selection.
+        return [(kind, v, a, b) for kind in ([1, 4] if highlights else [1]) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
 
     def clean():
         for _ in range(3):

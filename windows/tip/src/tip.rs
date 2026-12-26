@@ -7103,6 +7103,8 @@ impl TextService_Impl {
             if keys::is_typing_key(vk, mods) {
                 let _ = self.idle_hint.borrow_mut().on_typing_key(shift_toggle_on, true, client::now_ms());
             }
+            // As below, for an Enter that ends the text because the app refuses or the host has gone. When the answers come, they say what it does.
+            let on_mark = map_key(vk, mods, false).is_some_and(client::adds_marked) && self.text_is_marked();
             let me = ctx_id(&ctx);
             let tid = self.tid.get();
             let atoms = self.atoms();
@@ -7164,7 +7166,10 @@ impl TextService_Impl {
                 self.end_own_composition();
                 self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
-                return Ok(false);
+                if on_mark {
+                    self.eat_repeats_of.set(Some(vk));
+                }
+                return Ok(on_mark);
             }
             let o = outcome.take();
             if o.still_pending {
@@ -7193,7 +7198,10 @@ impl TextService_Impl {
                 self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
-                return Ok(o.eaten);
+                if on_mark {
+                    self.eat_repeats_of.set(Some(vk));
+                }
+                return Ok(o.eaten || on_mark);
             }
             if o.ran || o.eaten {
                 if o.eaten {
@@ -13044,6 +13052,44 @@ mod tests {
                     drop(host); // it would not answer, and the key would wait
                     assert!(!enter(0), "{what}: the next Enter is the app's");
                     svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
+        /// The same with a key still in flight: the app refuses, or the host has gone. Without a mark nothing is held back.
+        #[test]
+        fn an_enter_on_a_mark_stays_here_in_a_pause() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for refused in [true, false] {
+                    let what = format!("marked {marked}, refused {refused}");
+                    let (svc, ctx_obj, ctx, host) = waiting_service(2);
+                    ctx_obj.sync_write_invoke.set(Some(1));
+                    answers(&host, 1, Out { user_word_marking: marked, active_span_utf16_len: 1, ..empty_out() });
+                    let req = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
+                    svc.pending_key_session(1, req, &ctx);
+                    assert_eq!((client::keys_in_flight(), svc.text_is_marked()), (1, marked), "{what}");
+                    if refused {
+                        ctx_obj.sync_write_invoke.set(None);
+                    }
+                    let host = refused.then_some(host);
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || !refused, "{what}: the press");
+                    assert!(svc.comp.borrow().is_none(), "{what}: the text is ended");
+                    assert_eq!(svc.eat_repeats_of.get(), marked.then_some(0x0D), "{what}");
+                    if marked {
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{what}: a repeat");
+                        }
+                        let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
+                        assert_eq!(svc.eat_repeats_of.get(), None, "{what}: let go of");
+                    }
+                    svc.deactivate().unwrap();
+                    drop(host);
                 }
             }
             cand::destroy();
