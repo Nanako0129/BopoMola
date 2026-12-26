@@ -3346,11 +3346,15 @@ impl Scores<'_> {
     }
 }
 
-/// An upper bound of `log10(x)` for a positive normal `x`: the logarithm of the mantissa lies at most 0.08607133 above the chord.
+/// An upper bound of `log10(x)` for a positive normal or infinite `x`: the logarithm of the mantissa lies at most 0.08607133 above the chord. A model
+/// file whose weights overflow gives an infinite probability, and no finite number is a bound of its logarithm.
 #[inline]
 fn log10_most(x: f64) -> f64 {
     let b = x.to_bits();
     let e = ((b >> 52) & 0x7ff) as i64 - 1023;
+    if e == 1024 {
+        return x;
+    }
     let m = f64::from_bits((b & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
     (e as f64 + (m - 1.0) + 0.086_071_332_1) * std::f64::consts::LOG10_2 + 1e-9
 }
@@ -12879,5 +12883,20 @@ pub(crate) mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Never below the logarithm, over all exponents, and close to it; an infinite probability has no finite bound.
+    #[test]
+    fn log10_most_is_a_bound() {
+        let mut x = f64::MIN_POSITIVE;
+        while x.is_finite() {
+            for y in [x, x * 1.2, x * std::f64::consts::LOG2_E, x * 1.99] {
+                let (most, exact) = (log10_most(y), y.log10());
+                assert!(!y.is_finite() || (most >= exact && most - exact < 0.0261), "{y:e}: {most} for {exact}");
+            }
+            x *= 2.0;
+        }
+        assert_eq!(log10_most(f64::INFINITY), f64::INFINITY);
+        assert!(log10_most(f64::MAX) >= f64::MAX.log10());
     }
 }

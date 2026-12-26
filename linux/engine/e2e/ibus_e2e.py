@@ -623,8 +623,8 @@ def stale_click_steps(address):
         call(path, iface, "CandidateClicked", GLib.Variant("(uuu)", (0, 1, 0)))
 
     def press_and_click(key):
-        """What came until the key was answered, and from then until the click was. The answers go into the log like the signals, in the
-        order the engine sent them."""
+        """What came until the key was answered, and from then until the click was; None when the click was answered first (the engine need not
+        take two calls in turn). The answers go into the log like the signals, in the order the engine sent them."""
         code, sym = KEYS[key][:2]
         n0 = len(log)
 
@@ -637,22 +637,26 @@ def stale_click_steps(address):
         send("key answered", "ProcessKeyEvent", (sym, code, 0), GLib.VariantType("(b)"))
         send("click answered", "CandidateClicked", (0, 1, 0), None)
         deadline = time.time() + 2
-        while not any(m == "click answered" for m, _p in log[n0:]) and time.time() < deadline:
+        marks = ("key answered", "click answered")
+        while len([m for m, _p in log[n0:] if m in marks]) < 2 and time.time() < deadline:
             pump(0.001)
         seen = [m for m, _p in log[n0:]]
-        k, c = seen.index("key answered"), seen.index("click answered")
+        missing = [m for m in marks if m not in seen]
+        if missing:
+            raise RuntimeError("no answer within 2 s: not " + " and not ".join(missing))
+        k, c = (seen.index(m) for m in marks)
         call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, RELEASE)), GLib.VariantType("(b)"))
-        return seen[:k], seen[k + 1:c]
+        return (seen[:k], seen[k + 1:c]) if k < c else None
 
     held, wrong, fresh = 0, [], False
     for _ in range(4):
         for key in list(HK4G4) * 2:
             before = passive_on_screen()
-            by_key, by_click = press_and_click(key)
-            if before and not any("LookupTable" in m for m in by_key + by_click):
+            answers = press_and_click(key)
+            if before and answers and not any("LookupTable" in m for m in answers[0] + answers[1]):
                 held += 1
-                if any(m in ("CommitText", "UpdatePreeditText") for m in by_click):
-                    wrong.append((key, by_key, by_click))
+                if any(m in ("CommitText", "UpdatePreeditText") for m in answers[1]):
+                    wrong.append((key, *answers))
             pump(0.3)
         # A row that is not being replaced still takes the click.
         if passive_on_screen():

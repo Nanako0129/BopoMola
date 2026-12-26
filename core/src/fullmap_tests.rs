@@ -249,13 +249,13 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
 }
 
 /// Runs `name` alone in a single-threaded child (the cache and its counters are the process's: other tests running in parallel move
-/// them), as `cache_hard_cap_holds_above_32mib_scan` does; `true` in the child itself.
+/// them), as `cache_hard_cap_holds_above_32mib_scan` does; `true` in the child itself. A test that is ignored here and was asked for runs in the child too.
 pub(crate) fn in_child(name: &str) -> bool {
     if std::env::var_os("SHANJIE_FULLMAP_CHILD").is_some() {
         return true;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .args(["--exact", name, "--include-ignored", "--test-threads=1", "--nocapture"])
         .env("SHANJIE_FULLMAP_CHILD", "1")
         .output()
         .expect("spawn the isolated child");
