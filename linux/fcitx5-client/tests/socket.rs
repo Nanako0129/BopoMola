@@ -2311,6 +2311,11 @@ fn with_letters_in_the_window_only_the_others_go_behind_others() {
     e.wait_keys(2);
     type_key(&mut c, &mut x, (0x71, 24));
     e.wait_keys(3);
+    // The next window names digits: the letter is typed again.
+    e.answer(0, seqs[1], Out { candidate_selected: 0, candidate_total: 1, candidates: vec![w("他")], ..out_with("他") });
+    std::thread::sleep(Duration::from_millis(20));
+    type_key(&mut c, &mut x, H);
+    e.wait_keys(4);
 }
 
 #[test]

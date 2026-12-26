@@ -1419,12 +1419,30 @@ def kill_engines():
     return pids
 
 
-def stopped(pids, seconds, act):
-    """Runs `act` with the engines stopped, for `seconds` in all; what it returned."""
-    t0 = time.time()
+def stop(pids):
+    """Stops the processes, and waits until every thread of them is: on a busy machine one still answers a key for a moment after the signal."""
     for p in pids:
         os.kill(p, signal.SIGSTOP)
+
+    def runs(p):
+        for t in os.listdir(f"/proc/{p}/task"):
+            with open(f"/proc/{p}/task/{t}/stat") as f:
+                if f.read().rpartition(")")[2].split()[0] != "T":
+                    return True
+        return False
+
+    by = time.time() + 5
+    while any(runs(p) for p in pids):
+        if time.time() > by:
+            raise SystemExit("an engine did not stop in 5 s")
+        time.sleep(0.001)
+
+
+def stopped(pids, seconds, act):
+    """Runs `act` with the engines stopped, for `seconds` in all; what it returned."""
     try:
+        stop(pids)
+        t0 = time.time()
         got = act()
         while time.time() - t0 < seconds:
             pump(0.02)
@@ -1625,9 +1643,8 @@ def main():
     # The engine stopped: keys cost at most 500 ms each, fcitx5 keeps answering.
     pids = engines()
     check("engine stopped: an engine was found to stop", bool(pids), repr(pids))
-    for p in pids:
-        os.kill(p, signal.SIGSTOP)
     try:
+        stop(pids)
         times = [c.press(k)[1] for k in "hk4"]
         check("engine stopped: every key returns within 500 ms", all(t < 0.6 for t in times), repr([round(t, 3) for t in times]))
         check("engine stopped: fcitx5 keeps answering", alive())
