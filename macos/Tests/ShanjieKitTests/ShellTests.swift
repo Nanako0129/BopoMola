@@ -759,7 +759,7 @@ final class ShellTests: XCTestCase {
 
     /// sw (docs/spec/decoder.md §2.4): the menu item is checked by default, flips the
     /// core's setting (the frozen probe's row ㄍㄠˇ ㄨㄢˊ ㄌㄜ˙; the user report ㄍㄠˇ ㄨㄢˊ ㄓㄜˋ ㄅㄛ is right on the 通語 SJ-LM-7-9.7M files with or without the table), is stored, and a new shell reads the stored
-    /// choice (a stored off survives a restart and a layout switch rebuild).
+    /// choice (a stored off survives a restart and a layout change).
     func testDemoteMenuItemTogglesStoresAndSurvivesRestart() {
         let report = Layouts.keys("ㄍㄠˇ ㄨㄢˊ ㄌㄜ˙", eten: false)
         let store = MemoryDemoteStore()
@@ -784,7 +784,7 @@ final class ShellTests: XCTestCase {
         c.type(report)
         XCTAssertEqual(c.client.marked, "睪丸了")
         c.press(Keys.esc)
-        c.session.selectLayout(.eten)      // the rebuilt engine gets the stored setting too
+        c.session.selectLayout(.eten)      // the engine keeps the setting
         c.session.selectLayout(.standard)
         c.type(report)
         XCTAssertEqual(c.client.marked, "睪丸了")
@@ -940,7 +940,7 @@ final class ShellTests: XCTestCase {
     }
 
     /// docs/spec/prediction.md §6: "可省略韻母" sits right after "即時預測", is unchecked by default, is stored, makes ㄋ then ㄔ two units
-    /// (preedit "ㄋㄔ"; off, ㄔ replaces ㄋ), is sent again to the engine a rebuild makes (the word pack switch and a layout switch rebuild it),
+    /// (preedit "ㄋㄔ"; off, ㄔ replaces ㄋ), is sent again to the engine a rebuild makes (the word pack switch), stays through a layout change,
     /// is greyed while the prediction row is off, and a new shell reads the stored on.
     func testAbbreviationMenuItemTogglesStoresRebuildsAndSurvivesRestart() {
         let store = MemoryAbbreviationStore()
@@ -968,9 +968,9 @@ final class ShellTests: XCTestCase {
         c.type("st")
         XCTAssertEqual(c.client.marked, "ㄋㄔ", "the rebuilt engine got the setting")
         c.press(Keys.esc)
-        c.session.perform(.layout(.eten))  // a layout switch rebuilds it too; Eten: n = ㄋ, b = ㄅ
+        c.session.perform(.layout(.eten))  // Eten: n = ㄋ, b = ㄅ
         c.type("nb")
-        XCTAssertEqual(c.client.marked, "ㄋㄅ", "the engine rebuilt by a layout switch got the setting")
+        XCTAssertEqual(c.client.marked, "ㄋㄅ", "the engine keeps the setting through a layout change")
         c.press(Keys.esc)
         c.session.perform(.layout(.standard))
         c.session.perform(.togglePrediction)
@@ -984,8 +984,8 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(again.client.marked, "ㄋㄔ", "a new shell reads the stored on")
     }
 
-    /// 標點排列 (docs/spec/keys-and-composition.md §8.1): a new shell reads the stored choice and sends it to its engine, a rebuilt engine (a layout switch,
-    /// a word pack switch) gets it again, and a change from the settings window reaches the engine of an owner session at the next key.
+    /// 標點排列 (docs/spec/keys-and-composition.md §8.1): a new shell reads the stored choice and sends it to its engine, a rebuilt engine (a word
+    /// pack switch) gets it again, a layout change keeps it, and a change from the settings window reaches the engine of an owner session at the next key.
     func testPunctLayoutStoresRebuildsAndSurvivesRestart() {
         let store = MemoryLayoutStore(punctLayout: "mcbopomofo")
         let make = {
@@ -1003,11 +1003,11 @@ final class ShellTests: XCTestCase {
         let c = Controller(shell)
         c.session.activate()
         XCTAssertEqual(sent(c, "'"), "、", "a new shell reads the stored choice")
-        c.session.perform(.layout(.eten))  // a layout switch rebuilds the engine; in Eten ' is a Zhuyin key, \ is not
-        XCTAssertEqual(sent(c, "\\"), "＼", "the engine rebuilt by a layout switch got the setting")
+        c.session.perform(.layout(.eten))  // in Eten ' is a Zhuyin key, \ is not
+        XCTAssertEqual(sent(c, "\\"), "＼", "the engine keeps the setting through a layout change")
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(sent(c, "'"), "、", "and the one rebuilt by the switch back")
-        c.session.perform(.toggleAcgPack)  // a word pack switch rebuilds it too
+        XCTAssertEqual(sent(c, "'"), "、", "and on the way back")
+        c.session.perform(.toggleAcgPack)  // a word pack switch rebuilds the engine
         XCTAssertEqual(sent(c, "'"), "、", "the engine rebuilt by a word pack switch got the setting")
         // With an owner session and a composition open, from the settings window.
         let model = SettingsModel(shell: shell)
@@ -1200,7 +1200,7 @@ final class ShellTests: XCTestCase {
 
     /// docs/spec/english-mixed.md §1.1, §11 / 5.3: "中英混打（實驗）" sits after "即時預測" and before "語意校正", is unchecked by default, is stored,
     /// makes `rust` and Space one English token (zhen-revert), is sent again to every engine a
-    /// rebuild makes (the word pack switch and a layout switch rebuild it), and a new shell reads the stored on.
+    /// rebuild makes (the word pack switch), stays through a layout change, and a new shell reads the stored on.
     func testEnglishMenuItemTogglesStoresRebuildsAndSurvivesRestart() {
         let store = MemoryEnglishStore(false)  // saved off; the default is on since docs/spec/english-mixed.md §1.1, §11
         // `rust` as one token needs 重複打同一個位置算英文, absent-means-off since docs/spec/english-mixed.md §10.1: stored on here.
@@ -1235,9 +1235,9 @@ final class ShellTests: XCTestCase {
         c.session.perform(.toggleAcgPack)
         XCTAssertEqual(token(c), "rust", "the rebuilt engine got the setting")
         c.press(Keys.esc)
-        c.session.perform(.layout(.eten))  // a layout switch rebuilds it too
+        c.session.perform(.layout(.eten))
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(token(c), "rust", "the engine rebuilt by a layout switch got the setting")
+        XCTAssertEqual(token(c), "rust", "the engine keeps the setting through a layout change")
         c.press(Keys.esc)
         c.session.perform(.toggleEnglish)  // off: nothing reverts
         XCTAssertEqual(token(c), "ㄔㄧ")
@@ -1276,7 +1276,7 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(ok(c), "ok", "the rebuilt engine got the choice")
         c.session.perform(.layout(.eten))
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(ok(c), "ok", "and the one rebuilt by a layout switch")
+        XCTAssertEqual(ok(c), "ok", "and the engine keeps it through a layout change")
         // A new shell reads the stored choice.
         let again = Controller(make())
         again.session.activate()
@@ -1311,7 +1311,7 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(ls(c), "ㄋㄠ", "the rebuilt engine got the choice")
         c.session.perform(.layout(.eten))
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(ls(c), "ㄋㄠ", "and the one rebuilt by a layout switch")
+        XCTAssertEqual(ls(c), "ㄋㄠ", "and the engine keeps it through a layout change")
         // A new shell reads the stored choice: the stored false stays false, the stored true is true.
         let again = Controller(make())
         again.session.activate()
@@ -1347,7 +1347,7 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(ls(c), "ls", "the rebuilt engine got the choice")
         c.session.perform(.layout(.eten))
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(ls(c), "ls", "and the one rebuilt by a layout switch")
+        XCTAssertEqual(ls(c), "ls", "and the engine keeps it through a layout change")
         let again = Controller(make())
         again.session.activate()
         XCTAssertEqual(ls(again), "ls", "a new shell reads the stored false")
@@ -1920,7 +1920,7 @@ final class ShellTests: XCTestCase {
         c.type("su3cl3")
         c.press(Keys.enter)
         XCTAssertEqual(c.client.text, "你你好你好")
-        // The rebuilt engine keeps the profile (TextEdit: formal).
+        // The engine keeps the profile (TextEdit: formal).
         c.type(Row131.standardKeys)
         c.press(Keys.enter)
         XCTAssertTrue(c.client.text.hasSuffix(Row131.formal))

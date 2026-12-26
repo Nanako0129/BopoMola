@@ -160,14 +160,14 @@ final class TimingTests: XCTestCase {
         runner.drain()
         c.press(Keys.esc)
 
-        // 4 the engine is rebuilt: the waiting job at once, the running one when it completes; then another session owns the composition
+        // 4 the layout changes: the waiting job at once; the running one is stale when it completes (1), as the engine stays. Then another session owns the composition: 4 again
         c.type(RerankRow.standardKeys)
         e += Timing.shared.drain()
         c.session.selectLayout(.eten)
         runner.complete()
-        let rebuilt = Timing.shared.drain()
-        XCTAssertEqual(reasons(rebuilt), [4, 4])
-        e += rebuilt
+        let switched = Timing.shared.drain()
+        XCTAssertEqual(reasons(switched), [4, 1])
+        e += switched
         runner.drain()
         // Without the sentence the switch committed as left context: repeated, every stretch is a confident no-op and no job is made
         // (docs/spec/semantic-rerank.md §6.1).

@@ -155,6 +155,8 @@ impl PatternIndex {
     /// reading `r` in `0..lex.n_readings()` with a non-empty `lex.range(r)` (best score `lex.ent(lex.range(r).start).score`) and its
     /// syllable ids `lex.key_of(r)`; skip readings longer than `MAX_PATTERN_LEN` or with a syllable whose `syl` entry is `None`.
     pub fn new(lex: &Lexicon) -> PatternIndex {
+        #[cfg(test)]
+        lex.table_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let names = lex.syl_names();
         let mut syl: Vec<Option<(u8, u16)>> = Vec::with_capacity(names.len());
         let mut toneless_ids: HashMap<String, (u8, u16)> = HashMap::new();
