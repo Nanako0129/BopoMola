@@ -9,9 +9,10 @@
 ### 1.1 觸發與並行
 
 - `ci.yml` 在每個 pull request 與每次推到 `main` 時跑；不在 tag 上跑。
-- 並行群組：PR 以 PR 編號為鍵，新的推送取消舊的 run；推到 `main` 以 run id 為鍵，每個 main commit 各留一個完整的 run（發版關卡要用，見 §5.3）。
+- 並行群組：PR 以 PR 編號為鍵，推到 `main` 全部共用一個鍵；兩者都是新的推送取消還沒跑完的舊 run，所以連續合併時只有最新的 `main` commit 會跑完。被取消的 commit 不會漏測：下一個 commit 的 `changes` 只有在前一個 run 的結論是 `success` 時才會略過或縮減（§1.2），前一個被取消就全部重跑。
+  - 重跑舊的 `main` run 會進同一個群組。GitHub 的文件沒有說重跑會不會取消較新的 run，當作會：有較新的 run 在跑時不要重跑舊的。
 - 預設權限 `contents: read`；只有 `changes` 多一個 `actions: read`（推到 main 時要查前一個 main run 的結論）。
-- workflow 永遠會跑：test 類 job 被略過時整個 run 的結論仍是 `success`，所以每個 main commit 都有一個已結束的 run。
+- workflow 永遠會跑：test 類 job 被略過時整個 run 的結論仍是 `success`，所以最新的 main commit 會有一個已結束的 run；較舊的可能是 `cancelled`。GitHub 不保證同一群組裡的先後順序，萬一兩次推送幾乎同時、最新的那個反而被取消，結論也是 `cancelled`（不會是綠的），重跑它即可。
 
 ### 1.2 `changes` job：要不要跑測試
 
@@ -270,6 +271,7 @@
 ### 5.3 關卡：CI 必須是綠的
 
 - CI 不在 tag 上跑，所以 `gate` 執行 `scripts/check-ci-gate.sh "$GITHUB_SHA"`：被 tag 的那個 commit 在 `main` 上最新一次 `ci.yml` 的 push run 必須已結束且結論是 `success`。它防的是失誤，不是安全邊界（tag 的 commit 自己帶著這支腳本）。
+- **等 CI 綠了再推 tag，等的時候不要再合併進 `main`**：之後的合併會取消還沒跑完的 run（§1.1），關卡看到 `cancelled` 就拒絕。已經跑完的 run 不受影響。真的被取消時，先等較新的 run 跑完，再重跑被 tag 的那個 commit 的 run，綠了之後重跑 Release run。
 - 只看整個 run 的結論，不看個別 job 名稱，所以 job 怎麼拆都不影響關卡。
 - 參數：`CI_GATE_INTERVAL`（輪詢間隔，預設 30 秒）、`CI_GATE_TIMEOUT`（run 還在跑時最多等 6600 秒）、`CI_GATE_GRACE`（run 還不存在時最多等 300 秒：tag 可能比 CI 先到）；`CI_GATE_GH` 可替換 `gh`（給測試用）。
 - 等待上限 6600 秒（110 分）覆蓋 `ci.yml` 最長的路徑（changes 5 分接 windows-msi 90 分，共 95 分；swift 接 changes 也是 95 分；windows 接 rowstats 是 70 分；`core` 各片都是 changes 之後 45 分，§2）並保留 15 分給 runner 排隊緩衝；寬限與等待都從關卡開始時起算，最長等的是兩者較大的那個。`release.yml` 的 gate job 上限 120 分，蓋住等待加輪詢、API 重試與 checkout。CI 在各 job 上限內跑完、排隊不超過 15 分時，合併後馬上推 tag 不會讓關卡先逾時；超過時關卡逾時失敗，照失敗訊息在 CI 綠了之後重跑 Release run。CI 失敗照樣拒絕。

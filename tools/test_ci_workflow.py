@@ -899,6 +899,44 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
             self.assertEqual(eval_gha_expr(extract_job_runs_on(self.text, jid), null_pr_ctx), "ubuntu-24.04")
 
 
+class ConcurrencyTest(unittest.TestCase):
+    """Which runs cancel one another (docs/spec/release-and-ci.md, section 1.1)."""
+
+    def group(self, path: Path, *, event: str, ref: str, number: int | None = None, run_id: str = "7") -> tuple[str, bool]:
+        block = re.search(r"^concurrency:\n  group: (.*)\n  cancel-in-progress: (.*)\n", path.read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(block)
+        github = {"event_name": event, "ref": ref, "run_id": run_id, "event": {"pull_request": {"number": number}} if number else {}}
+        prefix, expression = re.fullmatch(r"([a-z-]+)(\$\{\{.*\}\})", block[1]).groups()
+        cancel = block[2] == "true" if block[2] in ("true", "false") else bool(eval_gha_expr(block[2], {"github": github}))
+        return prefix + str(eval_gha_expr(expression, {"github": github})), cancel
+
+    def test_ci_yml(self) -> None:
+        self.assertEqual(self.group(CI_YML, event="push", ref="refs/heads/main", run_id="1"), ("ci-main", True))
+        self.assertEqual(self.group(CI_YML, event="push", ref="refs/heads/main", run_id="2"), ("ci-main", True))
+        self.assertEqual(self.group(CI_YML, event="pull_request", ref="refs/pull/5/merge", number=5), ("ci-5", True))
+        self.assertEqual(self.group(CI_YML, event="pull_request", ref="refs/pull/6/merge", number=6), ("ci-6", True))
+
+    def test_the_groups_of_the_workflows_are_apart(self) -> None:
+        # One group name in two workflows: they would cancel one another.
+        names = {}
+        for path in sorted(CI_YML.parent.glob("*.y*ml")):
+            for name in re.findall(r"^\s*group: ([^\s$]+)", path.read_text(encoding="utf-8"), re.M):
+                names.setdefault(name, set()).add(path.name)
+        self.assertIn("ci-", names)
+        self.assertEqual({n: f for n, f in names.items() if len(f) > 1}, {})
+        self.assertFalse([(a, b) for a in names for b in names if a != b and a.endswith("-") and b.startswith(a)])
+
+    def test_a_cancelled_run_before_it_switches_everything_on(self) -> None:
+        case = ChangedPathsTest("test_no_base_runs_everything")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.git("checkout", "-q", "--detach", case.new_main)
+        document = case.commit("docs/x.md")
+        self.assertEqual(case.flags("push", document, case.new_main, previous_run="success")["run"], "false")
+        for previous in ("cancelled", "none", "failure"):   # none: still running, so about to be cancelled by this very run
+            self.assertEqual(case.flags("push", document, case.new_main, previous_run=previous), case.ALL, previous)
+
+
 class ChangedPathsTest(unittest.TestCase):
     """The step `diff` of ci.yml's `changes` job, run as it stands in a small repository: which commits it compares (docs/spec/release-and-ci.md §1.2)."""
 
