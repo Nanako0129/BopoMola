@@ -128,7 +128,9 @@ public protocol CandidatePanel: AnyObject {
     /// `vertical`: the core's `candidate_vertical` of this output (docs/spec/macos-shell.md §8.6.2, §8.6.4): 0
     /// horizontal, 1 the vertical candidate window (a single column of up to nine rows), 2 the vertical prediction row;
     /// `columns` is 0 for both. The panel draws what it is told and reads no setting.
-    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
+    /// `keys`: the core's `candidate_keys` of this output (docs/spec/keys-and-composition.md §4.1.6): the numbered cells are labelled
+    /// 1-9 (0) or with the letters that pick them (1).
+    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int)
     /// docs/spec/english-mixed.md §4.6: a one-line hint in the candidate window's place, drawn like the prediction row (`vertical` 2 when
     /// the vertical orientation is chosen, else 0) but without a number's room, an expand mark or a highlight. It is not a
@@ -382,6 +384,16 @@ extension SpaceBehavior {
     }
 }
 
+/// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6): `code` is `set_selection_keys`'s value.
+extension SelectionKeys {
+    var code: UInt32 {
+        switch self {
+        case .digits: 0
+        case .asdf: 1
+        }
+    }
+}
+
 /// Where the "動漫與遊戲詞" switch is kept (docs/spec/lexicon-and-packs.md §4.1, §4.2): `nil` means never chosen, which is on. Same arrangement as `PredictionStore`.
 @MainActor
 public protocol AcgPackStore: AnyObject {
@@ -516,11 +528,13 @@ public final class MemoryGlassTintStore: GlassTintStore {
 
 /// Where the "候選窗方向" choice is kept (docs/spec/macos-shell.md §8.6.1): `true` is the vertical window, `nil`
 /// means never set, which is horizontal. Same arrangement as `GlassTintStore`. It also keeps 從游標右側選字
-/// (docs/spec/keys-and-composition.md §6.1): `nil` means never set, which is off.
+/// (docs/spec/keys-and-composition.md §6.1): `nil` means never set, which is off. And 選字鍵 (§4.1.6): `selectionKeys` is a
+/// `SelectionKeys` raw value, `nil` or unknown means the digits.
 @MainActor
 public protocol CandidateOrientationStore: AnyObject {
     var candidateVertical: Bool? { get set }
     var candidateForward: Bool? { get set }
+    var selectionKeys: String? { get set }
 }
 
 /// The in-memory CandidateOrientationStore.
@@ -528,9 +542,11 @@ public protocol CandidateOrientationStore: AnyObject {
 public final class MemoryCandidateOrientationStore: CandidateOrientationStore {
     public var candidateVertical: Bool?
     public var candidateForward: Bool?
-    public init(_ candidateVertical: Bool? = nil, candidateForward: Bool? = nil) {
+    public var selectionKeys: String?
+    public init(_ candidateVertical: Bool? = nil, candidateForward: Bool? = nil, selectionKeys: String? = nil) {
         self.candidateVertical = candidateVertical
         self.candidateForward = candidateForward
+        self.selectionKeys = selectionKeys
     }
 }
 
@@ -1077,6 +1093,8 @@ public final class Shell {
     /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1, default off): sent to every engine `build()` makes and on every change.
     /// A candidate window already open keeps the range it opened with, so a change reaches the next window.
     public private(set) var candidateForward = false
+    /// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6, default the digits): sent to every engine `build()` makes and on every change.
+    public private(set) var selectionKeys = SelectionKeys.digits
     private let rerankStore: RerankStore
     /// docs/spec/semantic-rerank.md §8.2: whether the core makes rerank jobs (default on since S7h: on, with a
     /// break rate <= 0.5%); sent to every engine `build()` makes and on every change.
@@ -1309,6 +1327,9 @@ public final class Shell {
     var candidateForwardEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// 空白鍵 (docs/spec/keys-and-composition.md §4.1.4): Double Pinyin and Hanyu Pinyin keep Space as their choosing key, so the picker is greyed there (the value is kept).
     var spaceBehaviorEnabled: Bool { mode != .flypy && mode != .pinyin }
+    /// 選字鍵 (docs/spec/keys-and-composition.md §4.1.6): Double Pinyin and Hanyu Pinyin show their row while the letters are still typed, so the
+    /// core ignores the setting there and the picker is greyed (the value is kept).
+    var selectionKeysEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
     /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
@@ -1357,6 +1378,8 @@ public final class Shell {
     /// The `vertical` value (0, 1 or 2) of what the panel shows now; 0 once it hid. Page Up / Down go to the core only while
     /// it is 1, the vertical candidate window (docs/spec/macos-shell.md §8.6.2); the vertical prediction row, 2, does not count.
     private(set) var shownVertical = 0
+    /// The `keys` value (0 or 1) of what the panel shows now; 0 once it hid.
+    private(set) var shownKeys = 0
     /// The `selected` of what the panel shows now (-1: no candidate window and no entered prediction row, also after it hid).
     /// Enter does not wait for a rerank while it is >= 0: the core applies none then (docs/spec/keys-and-composition.md §7.3).
     /// The index of the selected candidate (`-1` when no candidate window or entered prediction row is open).
@@ -1583,6 +1606,7 @@ public final class Shell {
         self.candidateOrientationStore = candidateOrientationStore
         candidateVertical = candidateOrientationStore.candidateVertical ?? false
         candidateForward = candidateOrientationStore.candidateForward ?? false
+        selectionKeys = SelectionKeys(stored: candidateOrientationStore.selectionKeys)
         self.rerankStore = rerankStore
         rerankOn = rerankStore.rerank ?? true
         rerankLevel = rerankStore.rerankLevel.flatMap(RerankLevel.init(rawValue:)) ?? .standard
@@ -1730,6 +1754,10 @@ public final class Shell {
 
     func applyCandidateForward(_ on: Bool) {
         if let o = owner { o.applyCandidateForward(on) } else { dropOnFailure(setCandidateForward(on)) }
+    }
+
+    func applySelectionKeys(_ k: SelectionKeys) {
+        if let o = owner { o.applySelectionKeys(k) } else { dropOnFailure(setSelectionKeys(k)) }
     }
 
     func applyPunctLayout(_ layout: PunctLayout) {
@@ -2031,6 +2059,15 @@ public final class Shell {
         candidateOrientationStore.candidateForward = on
         defer { changed() }
         return engine?.setCandidateForward(on)
+    }
+
+    /// The settings window's 選字鍵 (docs/spec/keys-and-composition.md §4.1.6): stored, and sent to the engine, whose next key reads it. An open
+    /// window stays; its labels change in the returned snapshot.
+    func setSelectionKeys(_ k: SelectionKeys) -> CoreResult? {
+        selectionKeys = k
+        candidateOrientationStore.selectionKeys = k.rawValue
+        defer { changed() }
+        return engine?.setSelectionKeys(k)
     }
 
     /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it. Nothing shown
@@ -2564,6 +2601,10 @@ public final class Shell {
         if case .failed(let c) = e.setCandidateForward(candidateForward) {
             Log.shell.error("shanjie_engine_set_candidate_forward failed, code \(c)")
         }
+        // And the keys that pick a candidate (docs/spec/keys-and-composition.md §4.1.6), every time: the core's default is the digits alone.
+        if case .failed(let c) = e.setSelectionKeys(selectionKeys) {
+            Log.shell.error("shanjie_engine_set_selection_keys failed, code \(c)")
+        }
         // And the punctuation layout (docs/spec/keys-and-composition.md §8.1), every time: the core's default is Apple Zhuyin's.
         if case .failed(let c) = e.setPunctLayout(punctLayout.code) {
             Log.shell.error("shanjie_engine_set_punct_layout failed, code \(c)")
@@ -2865,18 +2906,19 @@ public final class Shell {
         return engine?.setProfile(p)
     }
 
-    func showCandidates(_ list: [String], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, lineRect: NSRect?,
+    func showCandidates(_ list: [String], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int, lineRect: NSRect?,
                         appearance: NSAppearance?, level: Int) {
         // Only an exact punctuation mark has a name: a word candidate is never a key of the table.
         let notes = list.map { names[$0] }
         shownVertical = vertical
+        shownKeys = keys
         candidateSelected = selected
         candidateFirst = first
         candidateColumns = columns
         hintShown = false
         rowShown = selected < 0 && !list.isEmpty
         endPredWait()
-        panel.show(list, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
+        panel.show(list, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical, keys: keys,
                    lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level)
     }
 
@@ -2887,6 +2929,7 @@ public final class Shell {
     /// Down see no vertical window (`verticalOpen` is false for the prediction row).
     func showHint(lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
         shownVertical = candidateVertical ? VerticalLayout.predictions : 0
+        shownKeys = 0
         candidateSelected = -1
         candidateFirst = 0
         candidateColumns = 0
@@ -2903,6 +2946,7 @@ public final class Shell {
         hintAnchor = nil
         hintShown = false
         shownVertical = 0
+        shownKeys = 0
         candidateSelected = -1
         candidateFirst = 0
         candidateColumns = 0
@@ -3399,6 +3443,15 @@ public final class Session {
         if case .failed(let c)? = shell.setCandidateForward(on) { _ = fail(c) }
     }
 
+    /// 選字鍵: the letters pick from the next key on, so an open window is drawn again when its labels changed.
+    func applySelectionKeys(_ k: SelectionKeys) {
+        switch shell.setSelectionKeys(k) {
+        case .ok(let o)? where shell.owner === self && o.candidateKeys != shell.shownKeys: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
     /// 標點排列: nothing shown changes, so only a failure is handled.
     func applyPunctLayout(_ layout: PunctLayout) {
         if case .failed(let c)? = shell.setPunctLayout(layout) { _ = fail(c) }
@@ -3741,7 +3794,8 @@ public final class Session {
                     shell.lineCache = (o.preedit, cursor, rect)
                 }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
-                                     vertical: o.vertical, lineRect: rect, appearance: client.appearance, level: panelLevel())
+                                     vertical: o.vertical, keys: o.candidateKeys, lineRect: rect, appearance: client.appearance,
+                                     level: panelLevel())
                 if shell.rowShown { shell.predLog.row(seq, drawn: true) }
             }
         }

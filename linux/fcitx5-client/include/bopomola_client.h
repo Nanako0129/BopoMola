@@ -85,6 +85,8 @@ void bopomola_out_preedit(const BopomolaOut *out, const uint8_t **ptr, size_t *l
 size_t bopomola_out_cursor(const BopomolaOut *out); /* byte offset into the preedit */
 size_t bopomola_out_candidate_count(const BopomolaOut *out);
 bool bopomola_out_candidate(const BopomolaOut *out, size_t index, const uint8_t **ptr, size_t *len);
+/* What to draw in front of candidate `index`: the key that picks it, the Tab glyph on the passive prediction row, or nothing. */
+void bopomola_out_candidate_label(const BopomolaOut *out, size_t index, const uint8_t **ptr, size_t *len);
 int32_t bopomola_out_selected(const BopomolaOut *out); /* -1: the passive prediction row (or no list) */
 bool bopomola_out_vertical(const BopomolaOut *out);
 

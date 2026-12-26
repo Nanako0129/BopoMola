@@ -346,6 +346,8 @@ final class FakePanel: CandidatePanel {
     private(set) var total = 0
     /// The `vertical` of the last show: 0 horizontal, 1 vertical candidate window, 2 vertical prediction row.
     private(set) var vertical = 0
+    /// The `keys` of the last show: 0 the cells are labelled 1-9, 1 with the letters.
+    private(set) var keys = 0
     /// The glassTint of every show, in order.
     private(set) var glassTints: [Double] = []
     var onSelect: ((Int) -> Void)?
@@ -354,7 +356,7 @@ final class FakePanel: CandidatePanel {
 
     func setGlassTint(_ glassTint: Double) { retints.append(glassTint) }
 
-    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
+    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         hint = nil
         self.level = level
@@ -365,6 +367,7 @@ final class FakePanel: CandidatePanel {
         self.first = first
         self.total = total
         self.vertical = vertical
+        self.keys = keys
         visible = true
         items = candidates
         self.notes = notes
@@ -375,7 +378,7 @@ final class FakePanel: CandidatePanel {
     func click(_ i: Int) { onSelect?(i) }
 
     func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
-        show([], notes: [], selected: -1, columns: 0, first: 0, total: 0, vertical: vertical, lineRect: lineRect, appearance: appearance,
+        show([], notes: [], selected: -1, columns: 0, first: 0, total: 0, vertical: vertical, keys: 0, lineRect: lineRect, appearance: appearance,
              glassTint: glassTint, level: level)
         hint = text
     }

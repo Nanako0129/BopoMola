@@ -1095,6 +1095,7 @@ fn out_of(s: &Snap) -> Out {
         active_span_utf16_len: s.active_span_len,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: if open { s.keys } else { 0 },
         candidates: if open { s.candidates.clone() } else { Vec::new() },
     }
 }
@@ -2224,7 +2225,7 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
     // 5. `T_PICK` while `RR` is in flight (`GATE` held): returns immediately without `catch_up` (`ENTER_WAITS` unchanged).
     {
         let _rr_gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, full_width: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidates: Vec::new() };
+        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, full_width: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidate_keys: 0, candidates: Vec::new() };
         for k in parse_keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4") {
             last = a.keyk(ctx, k);
         }
@@ -3517,6 +3518,44 @@ fn candidate_forward_pipe_hot_reload_roundtrip() {
             && sp_back.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
         "pipe candidate_forward=false restores left char 你",
     );
+    c.send(&ClientMsg::Release { ctx: 1 });
+}
+
+/// docs/spec/keys-and-composition.md §4.1.6 over the named pipe: `SelectionKeys` 0 -> 1 -> 0 under an open connection. With 1 the window says so
+/// (`candidate_keys`) and `s` picks its second cell; with 0 neither.
+#[test]
+fn selection_keys_pipe_hot_reload_roundtrip() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    server_name();
+    quiet();
+    crate::testkit::restore_test_baseline();
+
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::testkit::restore_test_baseline();
+        }
+    }
+    let _restore = Restore;
+
+    let mut s = shanjie_win_proto::settings::Settings { rerank: false, prediction: false, ..Default::default() };
+    let mut c = Client::welcomed();
+    for selection_keys in [0u8, 1, 0] {
+        s.selection_keys = selection_keys;
+        engine::apply_settings_in_place(&s);
+        let mut open = None;
+        for k in parse_keys("u 4 down") {
+            open = Some(c.keyk(1, k));
+        }
+        let open = open.need("a key");
+        check(open.candidate_selected == 0 && open.candidates.len() == 9 && open.candidate_keys == selection_keys, "the window says which keys pick");
+        let o = c.keyk(1, chr('s'));
+        let picked = o.candidate_selected < 0 && o.preedit == open.candidates[1];
+        check(picked == (selection_keys == 1), "`s` picks exactly when it says so");
+        for _ in 0..3 {
+            let _ = c.keyk(1, kind(ESC));
+        }
+    }
     c.send(&ClientMsg::Release { ctx: 1 });
 }
 
