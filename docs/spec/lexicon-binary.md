@@ -96,7 +96,7 @@
 | 19 | `base_pool` ≤ 池長 | `BasePool` |
 | 20 | `by_word` 每個元素 < `main_ents` | `ByWordRange` |
 | 21 | `by_word` 的詞照位元組序嚴格遞增 | `ByWordOrder` |
-| 22 | 完整：每個主詞條的詞都在 `by_word` 裡（每筆一次二分搜尋） | `ByWordMissing` |
+| 22 | 完整：每個主詞條的詞都在 `by_word` 裡。`by_word` 指到的詞條就是自己，不必再找（第 20、21 條先成立）；其餘每筆一次二分搜尋 | `ByWordMissing` |
 | 23 | 勝出規則：`by_word` 指到的是那個詞分數最高、同分取 `off` 最小（檔案裡最前面）的詞條；和第 22 條同一趟查 | `ByWordWinner` |
 | 24 | `overlay_bits` 剛好 W/64 + 1 個字，第 W 位以上全是零 | `OverlayBits` |
 | 25 | `overlay_extra`：非空、合法 UTF-8、嚴格遞增、都不在 `by_word`、≤ 4,096 個 | `OverlayExtra` |
@@ -180,10 +180,11 @@
 - `core/src/lexbin/tests.rs`：
   - 每條檢查各至少一個壞檔案例（`container_cases`、`syllable_cases`、`key_and_reading_cases`、`entry_cases`、`by_word_cases`、`bit_extra_variant_and_manual_cases`）；`main_ents` 段 16 位元組（後面的段跟著移、版面其餘都對）回 `Layout`。解碼時就數的上限（音節名個數剛好 8,192 可以、多一個不行；1 MiB 的 `-` 讀音、65 個音節、65 個字、超過長度的詞）另外只跑 `decode`，斷言解碼本身就拒絕。
   - 文字超過上限（4,200 列手動詞、4,200 列異體、4,200 個 `overlay_extra` 詞、8,193 個音節名）回 `Error::LexiconCap`，不 panic（`text_past_a_cap_is_an_error`）。除了「內容雜湊不符」那一例，每個案例改完內容後重算雜湊（或從改過的表重新編碼），讓檔案通過雜湊、碰到後面的結構檢查，並斷言回的是上表指定的錯誤種類。第 7 條要四十億個音節名才能違反，只在程式裡以 u64 比較。
+  - 第 22、23 條只搜尋 `by_word` 沒有指到的詞條。每個詞條都搜尋的舊做法留在 `core/src/lexbin/by_word_search.rs`（只給測試）：上面每個跑完整檢查的壞檔案例與下面每一次突變，都用兩種做法跑整個 `parse`，答案必須相同。另有：兩個錯誤同時在時先報詞條編號小的那個、同分與同位移（`by_word_names_most_entries_and_the_first_bad_one_is_reported`）；沒有重複的詞時搜尋 0 次、詞條數 63／64／65／128 時最後一筆是壞的（`by_word_is_checked_to_the_last_entry`）；重複詞很多的小詞庫 2,000 次、每次兩處，改 `by_word`、詞、分數、主詞條與常談的分界，兩種錯誤各至少 50 次（`entry_and_by_word_mutations_get_the_answer_of_the_search`）。
   - 往返與文字主詞庫的驗證（`an_image_round_trips_and_the_text_core_passes_the_same_checks`）、位元組序對數值序（`keys_are_ordered_by_number_not_by_bytes`）。
   - 模糊測試：固定種子，2,000 次隨機改 1–3 個位元（`random_byte_mutations_are_refused_or_safe`）與 600 次照結構改計數、位移、讀音起點、鍵長、`by_word`、詞條分數的低 32 位元（`structured_mutations_are_refused_or_safe`；每次都改到位元組，和原值相同就重抽），每次重算雜湊；被接受的檔都要往返成立，並跑完整個查詢面（每個讀音的詞條開關常談各一次、每個詞的 `by_word` 查詢、`colloq_range`、音節；結構突變另建封頂主詞庫、預測索引、疊一個詞包的層）不 panic。
   - 過期與設定、壞掉的符號連結（`a_stale_file_or_other_settings_are_refused`）、原子改名（`the_build_replaces_the_file_by_rename`：目標的 inode 改變，舊的映射照讀舊位元組；暫存名已有別的檔時寫入失敗、那個檔留著）。
-  - 出貨資料（release）：從文字建的主詞庫與映射的主詞庫逐欄位相同（分數按位元）、表的位元組相同、建兩次相同、往返成立、文字主詞庫過 `validate`（`the_shipped_core_mapped_equals_the_core_built_from_the_text`）。
+  - 出貨資料（release）：從文字建的主詞庫與映射的主詞庫逐欄位相同（分數按位元）、表的位元組相同、建兩次相同、往返成立、文字主詞庫過 `validate`（`the_shipped_core_mapped_equals_the_core_built_from_the_text`）；第 22、23 條的搜尋次數等於主詞條數減詞數，舊做法等於主詞條數（`the_shipped_entries_by_word_names_are_not_searched_for`）；從重複詞的詞條改 200 次，兩種做法答案相同，兩種錯誤各至少 20 次（`shipped_entry_mutations_get_the_answer_of_the_search`）。
   - 數字表（第 2 版）：
     - `digit_table_cases`：§4.4 每條檢查至少一個壞檔，斷言指定的錯誤種類：鍵越界（含 u32 溢位）、切在字元中間（兩端各一）、鍵長 65,536、鍵的長度總和超過 arena、arena 不是 UTF-8；`d`／`w`／`q` 亂序、重複鍵、`p_outer` 重複鍵；run 重疊、留空洞、第一個不從 0 開始、空 run、`start + len` 超過 u32、`p_inner` 有列不在任何 run、`p_outer` 空而 `p_inner` 不空；run 內亂序；`C` 存代理區的值、超過 0x10FFFF、亂序；`t` 或 `nd` 是 0、`l[0]` 非零、沒有 `C` 列、`C` 次數全 0；`W`、`L`、`C`、`P` 次數總和各自溢位（`Q` 的大次數照樣接受）；`SRC_PRESENT` 用了別的位元、記「不在」但大小或雜湊非零、記「不在」但有表；`digit_meta` 是 5 個或 14 個元素、`digit_meta` 空而其他段不空；鍵或 `C` 字元含 `\t`、`\n`。
     - 往返與逐元素相同（`a_digit_table_round_trips_through_the_image`）；選用來源（`the_digit_table_is_an_optional_source`：缺檔建、缺檔載入時詞庫照常而數字功能關；建時缺載入時有、建時有載入時缺、大小不同都是 `Stale`；同大小不同內容只有強制路的 `SourceHash` 看得到；解析失敗或不是 UTF-8 的 `digits.tsv` 建出沒有表的檔、詞庫照常）。

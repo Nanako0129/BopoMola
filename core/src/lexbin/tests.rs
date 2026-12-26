@@ -14,6 +14,14 @@ fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64, verify_ha
     super::open(path, data_dir, names, neutral_delta, verify_hashes, crate::engine::AssetMode::MemoryFirst)
 }
 
+/// `super::check_image` with the search of every entry (`by_word_search`) as the reference: the whole answer of both. The search runs
+/// where the check does, so where the step stands among the checks is for `by_word_cases`.
+fn check_image(b: &[u8]) -> R<()> {
+    let new = super::check_image(b);
+    assert_eq!(by_word_search::on_search(|| super::check_image(b)), new, "the search of every entry (left) and the check (right)");
+    new
+}
+
 const BASE: &str = "ㄅㄚ 八 -3\nㄅㄚ 巴 -3.5\nㄅㄚ 吧 -4\nㄇㄚ 媽 -3\nㄇㄚ 馬 -3.2\nㄅㄚ-ㄇㄚ 巴媽 -5\nㄅㄚ-ㄅㄚ 爸爸 -4\nㄆㄚ 怕 -3.3\nㄉㄚ 大 -2.9\nㄉㄚ 打 -3.1\nㄇㄚ˙ 嗎 -3\n";
 const OVERLAY: &str = "ㄅㄚ\t叭\t-4.5\tmanual\nㄇㄚ\t八\t-6\twikt\nㄋㄧˇ-ㄏㄠˇ\t你好\t-4\tmanual\nㄋㄧˇ\t你\t-3\t0\nㄏㄠˇ\t好\t-3\t0\nㄗㄚ˙\t咋\t-5\tcolloq\nㄇㄚ\t嘛\t-5\tcolloq\nㄇㄚ\t麼\t-5.5\tcolloq\n";
 /// Two rows, the second's reading before the first's: the rows stay in the table's order.
@@ -306,23 +314,230 @@ fn entry_cases() {
 fn by_word_cases() {
     use LexbinError as E;
     assert_eq!(parts_case(|p| p.by_word[0] = p.main_ents as u32), Err(E::ByWordRange), "a colloquial entry");
+    assert_eq!(parts_case(|p| p.by_word[3] = u32::MAX), Err(E::ByWordRange), "far past the entries");
     assert_eq!(parts_case(|p| p.by_word.swap(0, 1)), Err(E::ByWordOrder));
     assert_eq!(parts_case(|p| { let w = p.by_word[0]; p.by_word[1] = w; }), Err(E::ByWordOrder), "a repeated word");
-    assert_eq!(
-        parts_case(|p| {
-            p.by_word.remove(3);
-            let w = p.by_word.len();
-            p.overlay_bits.truncate(w / 64 + 1);
-            p.overlay_bits[w / 64] &= (1u64 << (w % 64)) - 1;
-        }),
-        Err(E::ByWordMissing)
-    );
+    let missing = |p: &mut CoreParts| {
+        p.by_word.remove(3);
+        let w = p.by_word.len();
+        p.overlay_bits.truncate(w / 64 + 1);
+        p.overlay_bits[w / 64] &= (1u64 << (w % 64)) - 1;
+    };
+    assert_eq!(parts_case(missing), Err(E::ByWordMissing));
+    // Where the step stands among the checks: the same file with an error of the step before it (21) or behind it (24) too. The reference search
+    // runs at the same place as the check, so only the kind reported here tells.
+    assert_eq!(parts_case(|p| { missing(p); p.by_word.swap(0, 1); }), Err(E::ByWordOrder), "behind the order");
+    assert_eq!(parts_case(|p| { missing(p); p.overlay_bits[0] |= 1 << 40; }), Err(E::ByWordMissing), "before the bits past the words");
     let p = small().core.to_parts();
     let word = |q: u32| &p.words[p.ents[q as usize].off as usize..(p.ents[q as usize].off + p.ents[q as usize].len) as usize];
     let i = p.by_word.iter().position(|&q| word(q) == "八").unwrap();
     let low = (0..p.main_ents as u32).find(|&q| word(q) == "八" && q != p.by_word[i]).unwrap();
     assert!(p.ents[low as usize].score < p.ents[p.by_word[i] as usize].score, "premise: the other 八 scores lower");
     assert_eq!(parts_case(|p| p.by_word[i] = low), Err(E::ByWordWinner), "a by_word entry that is not the word's best");
+}
+
+/// 208 main entries of 18 words, so `by_word` names few of them (in `small()` it names all but one of 16, and little is searched for). Scores tie
+/// across the readings. The colloquial words are in no main entry.
+fn repeated() -> Lexicon {
+    let one = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "百", "千", "萬", "億"];
+    let two = ["一二", "三四", "五六", "七八"];
+    let mut base = String::new();
+    for i in 0..48 {
+        for j in 0..4 {
+            base += &format!("s{i} {} {}\n", one[(i * 5 + j * 3) % 14], -3.0 - j as f64 * 0.5 - (i % 3) as f64 * 0.25);
+        }
+    }
+    for i in 0..16 {
+        base += &format!("s{i}-s{} {} {}\n", i + 1, two[i % 4], -4.0 - (i % 3) as f64 * 0.25);
+    }
+    let overlay = "s0\t咋\t-9\tcolloq\ns0\t嘛\t-9.5\tcolloq\ns1\t麼\t-9.2\tcolloq\n";
+    Lexicon::parse_layers(&base, &[(overlay, OverlayLayer::Overlay)], None).unwrap()
+}
+
+/// What a mutation of the entries and of `by_word` needs of a good image.
+struct Spots {
+    ents: usize,
+    by_word: usize,
+    main_ents: usize,
+    /// The main entries `by_word` does not name, each with the place of its word in `by_word`.
+    others: Vec<(u32, u32)>,
+    /// Per main entry: whether the next one is of the same reading.
+    joined: Vec<bool>,
+    /// Per length in characters: spans (offset, bytes) of the pool that are words of main entries, and that are no word of `by_word`.
+    known: std::collections::HashMap<usize, Vec<(u32, u32)>>,
+    strange: std::collections::HashMap<usize, Vec<(u32, u32)>>,
+}
+
+impl Spots {
+    fn of(b: &[u8]) -> Spots {
+        let core = parse(CoreBytes::Owned(b.to_vec().into_boxed_slice().into())).unwrap();
+        let v = CoreView { core: &core, b };
+        let place: std::collections::HashMap<&str, u32> = (0..core.by_word.n).map(|i| (v.word(v.by_word_at(i) as usize), i as u32)).collect();
+        let others = (0..core.main_ents).map(|p| (p as u32, place[v.word(p)])).filter(|&(p, i)| v.by_word_at(i as usize) != p).collect();
+        let mut joined = vec![true; core.main_ents];
+        (0..core.readings.n).for_each(|r| joined[v.range(r).end - 1] = false);
+        let (mut known, mut strange) = (std::collections::HashMap::<_, Vec<_>>::new(), std::collections::HashMap::<_, Vec<_>>::new());
+        let pool = v.pool_str(0, core.words.n as u32);
+        for p in 0..core.ents.n {
+            let e = v.ent(p);
+            let k = v.word(p).chars().count();
+            // The word itself, and as many characters from its second one on: a span of the pool on character boundaries that is mostly no word.
+            let next = e.off as usize + v.word(p).chars().next().unwrap().len_utf8();
+            let shifted = pool[next..].char_indices().map(|(i, c)| i + c.len_utf8()).nth(k - 1).map(|len| (next as u32, len as u32));
+            for (off, len) in std::iter::once((e.off, e.len)).chain(shifted) {
+                let to = if place.contains_key(v.pool_str(off, len)) { &mut known } else { &mut strange };
+                to.entry(k).or_default().push((off, len));
+            }
+        }
+        Spots { ents: core.ents.off, by_word: core.by_word.off, main_ents: core.main_ents, others, joined, known, strange }
+    }
+
+    /// `by_word` names another entry of the word it named.
+    fn rename(&self, b: &mut [u8], rng: &mut Rng) {
+        let (p, i) = self.others[rng.below(self.others.len())];
+        put32(b, self.by_word + i as usize * 4, p);
+    }
+
+    /// An entry `by_word` does not name reads another word as long, half the time one that is no word of `by_word`.
+    fn reword(&self, b: &mut [u8], rng: &mut Rng) {
+        let at = self.ents + self.others[rng.below(self.others.len())].0 as usize * 16;
+        let k = std::str::from_utf8(self.word(b, at)).unwrap().chars().count();
+        let from = self.strange.get(&k).filter(|_| rng.below(2) == 0).unwrap_or(&self.known[&k]);
+        let (off, len) = from[rng.below(from.len())];
+        put32(b, at, off);
+        put32(b, at + 4, len);
+    }
+
+    /// An entry `by_word` does not name takes the score of the one before or after it in its reading.
+    fn rescore(&self, b: &mut [u8], rng: &mut Rng) {
+        let p = self.others[rng.below(self.others.len())].0 as usize;
+        let from = if rng.below(2) == 0 && p > 0 && self.joined[p - 1] { p - 1 } else if self.joined[p] { p + 1 } else { p };
+        let score = le64(b, self.ents + from * 16 + 8);
+        put64(b, self.ents + p * 16 + 8, score);
+    }
+
+    /// The bytes of the word of the entry at byte `at`.
+    fn word<'b>(&self, b: &'b [u8], at: usize) -> &'b [u8] {
+        let words = seg(b, SEG_WORDS).0;
+        &b[words + le32(b, at) as usize..][..le32(b, at + 4) as usize]
+    }
+}
+
+/// The kinds of answer a run of mutants got, printed; fails when the two kinds the entries' check gives came up under `least` times each.
+#[derive(Default)]
+struct Answers(std::collections::BTreeMap<String, usize>);
+impl Answers {
+    fn add(&mut self, r: R<()>) {
+        *self.0.entry(r.map_or_else(|e| format!("{e:?}"), |()| "accepted".into())).or_default() += 1;
+    }
+    fn enough(&self, what: &str, least: usize) {
+        println!("lexbin {what}: {:?}", self.0);
+        for kind in ["ByWordMissing", "ByWordWinner"] {
+            assert!(self.0.get(kind).copied().unwrap_or(0) >= least, "{what}: {kind} under {least} times: {:?}", self.0);
+        }
+    }
+}
+
+/// The entries that are not searched for are the ones `by_word` names, and which of two bad entries is reported does not change.
+#[test]
+fn by_word_names_most_entries_and_the_first_bad_one_is_reported() {
+    use LexbinError as E;
+    let good = image_of(&repeated());
+    let t = Spots::of(&good);
+    let words = seg(&good, SEG_BY_WORD).1 / 4;
+    assert!(t.main_ents > 128 && t.others.len() * 2 > t.main_ents, "premise: {} of {} entries are not named", t.others.len(), t.main_ents);
+    let (r, searches) = by_word_search::counted(|| super::check_image(&good));
+    assert_eq!((r, searches), (Ok(()), t.main_ents - words));
+    let case = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = good.clone();
+        f(&mut b);
+        rehash(&mut b);
+        check_image(&b)
+    };
+    // An entry with a word `by_word` lacks, and a word whose `by_word` entry is not its best: the lower entry decides.
+    let missing = |b: &mut Vec<u8>, p: usize| {
+        let (off, len) = t.strange[&std::str::from_utf8(t.word(b, t.ents + p * 16)).unwrap().chars().count()][0];
+        put32(b, t.ents + p * 16, off);
+        put32(b, t.ents + p * 16 + 4, len);
+    };
+    let (score, off) = (|p: u32| f64::from_bits(le64(&good, t.ents + p as usize * 16 + 8)), |p: u32| le32(&good, t.ents + p as usize * 16));
+    let best = |i: u32| le32(&good, t.by_word + i as usize * 4);
+    let worse = |p: u32, i: u32| score(p) < score(best(i));
+    // The entries of the word at place `i` that beat `p`: the first is where the winner's rule is broken once `by_word` names `p`.
+    let broken_at = |p: u32, i: u32| t.others.iter().filter(|o| o.1 == i).map(|o| o.0).chain([best(i)]).filter(|&q| score(q) > score(p) || (score(q) == score(p) && off(q) < off(p))).min().unwrap();
+    let mid = t.main_ents as u32 / 2;
+    let &(p, i) = t.others.iter().find(|&&(p, i)| worse(p, i) && (8..mid).contains(&broken_at(p, i))).unwrap();
+    let (at, spare) = (broken_at(p, i), |r: std::ops::Range<u32>| t.others.iter().find(|o| r.contains(&o.0) && o.1 != i).unwrap().0 as usize);
+    let (before, after) = (spare(0..at), spare(at + 1..t.main_ents as u32));
+    let rename = |b: &mut Vec<u8>| put32(b, t.by_word + i as usize * 4, p);
+    assert_eq!(case(&|b| missing(b, before)), Err(E::ByWordMissing));
+    assert_eq!(case(&rename), Err(E::ByWordWinner));
+    assert_eq!(case(&|b| { rename(b); missing(b, before); }), Err(E::ByWordMissing), "the missing word is first");
+    assert_eq!(case(&|b| { rename(b); missing(b, after); }), Err(E::ByWordWinner), "the wrong winner is first");
+    // A tie goes to the smaller offset; two entries with one offset and one score are each the winner.
+    let &(p, i) = t.others.iter().find(|&&(p, i)| score(p) == score(best(i))).expect("premise: a word with two best scores");
+    assert!(off(best(i)) < off(p), "premise: the winner is the first in the file");
+    assert_eq!(case(&|b| put32(b, t.by_word + i as usize * 4, p)), Err(E::ByWordWinner), "a tie that goes to the later row");
+    case(&|b| { put32(b, t.by_word + i as usize * 4, p); let first = off(best(i)); for q in t.others.iter().filter(|o| o.1 == i && score(o.0) == score(p)) { put32(b, t.ents + q.0 as usize * 16, first); } }).unwrap();
+}
+
+/// Every word once: nothing is searched for. Then an entry count on each side of the bit table's word, the last entry the bad one.
+#[test]
+fn by_word_is_checked_to_the_last_entry() {
+    use LexbinError as E;
+    let once: String = (0..70).map(|i| format!("s{i} {} -3\n", char::from_u32(0x4e00 + i).unwrap())).collect();
+    let b = image_of(&Lexicon::parse(&once).unwrap());
+    assert_eq!(by_word_search::counted(|| super::check_image(&b)), (Ok(()), 0));
+    check_image(&b).unwrap();
+    for n in [63u32, 64, 65, 128] {
+        // The last reading holds a word of its own and then, as the last entry, the first reading's word again with a lower score.
+        let text: String = (0..n - 1).map(|i| format!("s{i} {} -3\n", char::from_u32(0x4e00 + i).unwrap())).chain([format!("s{} 一 -9\n", n - 2)]).collect();
+        let l = Lexicon::parse(&text).unwrap();
+        let (good, last) = (image_of(&l), n as usize - 1);
+        let p = l.core.to_parts();
+        assert_eq!((p.main_ents, p.ents.len(), p.by_word.len()), (n as usize, n as usize, last), "premise");
+        assert_eq!(by_word_search::counted(|| super::check_image(&good)), (Ok(()), 1));
+        check_image(&good).unwrap();
+        let bad = |f: &dyn Fn(&mut CoreParts)| {
+            let mut p = l.core.to_parts();
+            f(&mut p);
+            check_image(&encode(p, &l.core.meta))
+        };
+        // A character of the pool that is no word: the pool's bytes after the last word do not matter to any entry but this one.
+        assert_eq!(bad(&|p| { p.ents[last].off = p.words.len() as u32; p.words.push('鬱'); }), Err(E::ByWordMissing), "{n} entries, the last word missing");
+        let one = (0..last).find(|&q| p.ents[q].off == 0).unwrap();
+        assert_eq!(bad(&|p| p.ents[one].score = -9.5), Err(E::ByWordWinner), "{n} entries, the last one the better");
+    }
+}
+
+/// 2,000 images of `repeated()` with two changes each to what the entries' check reads: every answer is that of the search of every entry, and both of
+/// its kinds come up often. Changing bits at random almost never gets that far.
+#[test]
+fn entry_and_by_word_mutations_get_the_answer_of_the_search() {
+    let good = image_of(&repeated());
+    let t = Spots::of(&good);
+    let (main, first_colloq) = (seg(&good, SEG_MAIN_ENTS).0, seg(&good, SEG_COLLOQ).0 + 8);
+    let mut rng = Rng(0x5eed_1e8b_0003);
+    let mut answers = Answers::default();
+    for _ in 0..2000 {
+        let mut b = good.clone();
+        for _ in 0..2 {
+            match rng.below(4) {
+                0 => t.rename(&mut b, &mut rng),
+                1 => t.reword(&mut b, &mut rng),
+                2 => t.rescore(&mut b, &mut rng),
+                _ => {
+                    // The last main entry becomes the first colloquial one, or the other way round.
+                    let n = if rng.below(2) == 0 { le64(&b, main) + 1 } else { le64(&b, main) - 1 };
+                    put64(&mut b, main, n);
+                    put32(&mut b, first_colloq, n as u32);
+                }
+            }
+        }
+        rehash(&mut b);
+        answers.add(check_image(&b));
+    }
+    answers.enough("entry mutations", 50);
 }
 
 // ---- F: bits, extra words, variant rows, manual rows (24-27) ----
@@ -452,6 +667,7 @@ fn random_byte_mutations_are_refused_or_safe() {
             b[i] ^= 1 << rng.below(8);
         }
         rehash(&mut b);
+        let _ = check_image(&b);
         if let Ok(core) = parse(CoreBytes::Owned(b.clone().into_boxed_slice().into())) {
             accepted += 1;
             changed += (b != base) as usize;
@@ -486,6 +702,7 @@ fn structured_mutations_are_refused_or_safe() {
         }
         put32(&mut b, at, v);
         rehash(&mut b);
+        let _ = check_image(&b);
         if let Ok(core) = parse(CoreBytes::Owned(b.clone().into_boxed_slice().into())) {
             accepted += 1;
             changed += (b != base) as usize;
@@ -649,6 +866,46 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
     crate::digits::DigitTable::of_core(kept.clone()).unwrap().same_as(&from_file).unwrap();
     drop((from_file, mapped, kept));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The image of the shipped data, built once for the tests that change or count over it.
+fn shipped_image() -> &'static [u8] {
+    static IMAGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    IMAGE.get_or_init(|| build_image(&shipped()).unwrap())
+}
+
+/// Over the shipped data only the entries `by_word` does not name are searched for; the reference searches for every one.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "builds the shipped lexicon: the release core job and make test-rust run it")]
+fn the_shipped_entries_by_word_names_are_not_searched_for() {
+    let b = shipped_image();
+    let (main, words) = (le64(b, seg(b, SEG_MAIN_ENTS).0) as usize, seg(b, SEG_BY_WORD).1 / 4);
+    let new = by_word_search::counted(|| super::check_image(b));
+    let old = by_word_search::counted(|| by_word_search::on_search(|| super::check_image(b)));
+    println!("lexbin: {main} main entries, {words} words, {} searched for", new.1);
+    assert_eq!(new, (Ok(()), main - words));
+    assert_eq!(old, (Ok(()), main));
+}
+
+/// 200 changes to the shipped data's entries of words with more than one: the answers of the search of every entry.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "checks the shipped lexicon 400 times: the release core job and make test-rust run it")]
+fn shipped_entry_mutations_get_the_answer_of_the_search() {
+    let mut b = shipped_image().to_vec();
+    let t = Spots::of(&b);
+    let mut rng = Rng(0x5eed_1e8b_0004);
+    let mut answers = Answers::default();
+    for i in 0..200 {
+        match i % 5 {
+            0 => t.rename(&mut b, &mut rng),
+            1 => t.rescore(&mut b, &mut rng),
+            _ => t.reword(&mut b, &mut rng),
+        }
+        rehash(&mut b);
+        answers.add(check_image(&b));
+        b.copy_from_slice(shipped_image());
+    }
+    answers.enough("shipped entry mutations", 20);
 }
 
 // ---- G: the digit table (28-38) and the optional source ----
@@ -849,6 +1106,7 @@ fn digit_mutations_are_refused_or_safe_within_the_time_limit() {
                 b[spots[rng.below(spots.len())]] ^= 1 << rng.below(8);
             }
             rehash(&mut b);
+            let _ = check_image(&b);
             let changed = b != base;
             let accepted = match parse(CoreBytes::Owned(b.clone().into_boxed_slice().into())) {
                 Ok(core) => {

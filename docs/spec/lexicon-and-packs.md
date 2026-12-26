@@ -91,7 +91,7 @@
 
 ### 1.5 詞包層
 
-詞包的列不併進主詞庫。主詞庫（§1.1）唯讀、共用；啟用的詞包是疊在上面的一層，查詢時才看。切換詞包只重建這一層。
+詞包的列不併進主詞庫。主詞庫（§1.1）唯讀、共用；啟用的詞包是疊在上面的一層，查詢時才看。切換詞包只重建這一層，以及涵蓋兩者的單音節詞條表（`docs/spec/decoder.md` §5）。
 
 - **一套編號**：讀音編號與詞條位置，小於主詞庫數量的是主詞庫的，從那裡起是層的。音節編號：主詞庫的不動，詞包帶進來的新音節接在後面。第三聲常談列（§1.2）自己的音節編號是另一個編號空間（只有 `colloq_range` 用）：詞包用到主詞庫只有常談列才有的音節時，那個音節在層裡是新音節、另編號，常談列的編號不動；所以和整份文字建的詞庫比較時，音節一律以文字對應，不以編號比對。
 - **被動到的讀音整段放在層裡**：一個讀音的詞條清單只要和主詞庫不同，整份清單（主詞庫那個讀音的詞條複本，加詞包列）就放在層裡、照 §1.3 排好。「不同」有兩種：詞包列落在這個讀音上；主詞庫這個讀音下有詞的字串等於某個詞包詞（封頂依字串套用到所有讀音，§1.4）。查詢只問「這個讀音在不在層裡」（每個主詞庫讀音一個位元），不在查詢當下歸併兩份清單。只有層才有的讀音另外排成一張表，查之前先過一個讀音鍵的位元過濾器。
@@ -398,7 +398,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 | 動畫迷因台詞 | 256（`SHANJIE_PACK_ACGMEME`／`PACK_ACGMEME`） | `acgmeme-add.tsv` | `acgmeme` |
 
 - `shanjie_engine_new_packs(data_dir, layout, packs_dir, packs, out)`：`packs` 是位元遮罩，遮罩 0 忽略 `packs_dir`（可為 NULL），等於 `shanjie_engine_new`。回傳碼：1 = `packs_dir` 是 NULL 而遮罩非 0（或其他空指標）、2 = 遮罩有未知的位元或路徑不是 UTF-8、3 = 詞包檔存在卻讀不了或解析失敗（也包括基底、疊加層、名單層、變調層載入失敗）。
-- 詞包列是疊在共用主詞庫上的一層（§1.5），在引擎建立時決定，所以一個引擎的詞包組合是固定的；殼在背景建另一個引擎（現行引擎繼續處理按鍵；新引擎沿用它已載入的模型、表與主詞庫，只建新的一層，`docs/spec/macos-shell.md` §2.1、`docs/spec/c-abi.md` §5.4），建好、組字區空了才換掉舊的。遮罩內缺檔的詞包什麼都不貢獻。
+- 詞包列是疊在共用主詞庫上的一層（§1.5），在引擎建立時決定，所以一個引擎的詞包組合是固定的；殼在背景建另一個引擎（現行引擎繼續處理按鍵；新引擎沿用它已載入的模型、表與主詞庫，只建新的一層與單音節詞條表（`docs/spec/decoder.md` §5），`docs/spec/macos-shell.md` §2.1、`docs/spec/c-abi.md` §5.4），建好、組字區空了才換掉舊的。遮罩內缺檔的詞包什麼都不貢獻。
 - 關掉的詞包不讀檔（含它的加分表 `<詞包>-boost.tsv`）：選字結果、候選清單與預測和沒有那個詞包檔的引擎逐位元組相同。
 - 遮罩有 512 以上的位元回 2；遮罩 0–255 的行為與沒有動畫迷因台詞位元之前相同。醫學、法律、命理占星與動畫迷因台詞位元的 App 開關與打包見 §4.2、§4.4（動畫迷因台詞：macOS App 的開關與打包、Linux 資料包，以及 Windows 的設定程式開關（HKCU `PackAcgmeme`，預設關）、工作列語言列「已開啟的詞包」與 MSI 打包已接上；Windows 線上格式自 `PROTO = 17` 起以 `u32` 傳 `loaded_packs_mask`（`docs/spec/windows-tip.md` §5.3）；Linux 的 `settings.conf` 鍵 `PackAcgmeme`（預設關）與 GTK 設定程式開關亦已接上，`docs/spec/linux.md`）。
 - 評測 CLI：`--packs acg|quotes|it|meme|beauty|medical|legal|astro|acgmeme` 或逗號串列，`--packs-dir DIR`（預設 `data/packs`）。要求的詞包檔不存在時 CLI 報錯並印路徑（引擎不報錯，這是 CLI 與引擎的差別）；單用 `--packs-dir` 沒有 `--packs` 是錯誤；兩個檢查都在讀模型之前。摘要行在載入詞包時依序多 `+acg`、`+quotes`、`+it`、`+meme`、`+beauty`、`+medical`、`+legal`、`+astro`、`+acgmeme` 標記，沒有詞包時一字不變；載入了詞包加分表時，加分表標記 `+pb:<詞包>:<sha8>` 接在 `+wb…` 之後（`docs/spec/decoder.md` §4.8）。`PACKS=acg,it,meme,beauty`（`PACKS_DIR` 預設 `data/packs`）讓 `core/tests/engine_predict.rs` 的延遲測試載入出貨的遮罩，並斷言詞庫列數等於基底加所列詞包。

@@ -3677,6 +3677,26 @@ impl Engine {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
     }
 
+    /// How many entries of one-syllable readings have their reading term and model id ready (docs/spec/decoder.md §5); 0 before any `load_lm`, and when the system had no memory for them. The replay
+    /// prints it as `one-syllable: entries=…`; the C ABI does not carry it.
+    pub fn one_syllable_entries(&self) -> usize {
+        self.lm.as_ref().and_then(|st| st.capped.one_syllable()).map_or(0, |t| t.len())
+    }
+
+    /// The model and the capped lexicon this engine decodes with.
+    #[cfg(test)]
+    pub(crate) fn model_parts(&self) -> (Arc<Lm>, Arc<CappedLexicon>) {
+        let st = self.lm.as_ref().expect("a model");
+        (st.lm.clone(), st.capped.clone())
+    }
+
+    /// From here on this engine works out the terms and ids of one-syllable entries at each use, as a lexicon without the table does.
+    #[cfg(test)]
+    pub(crate) fn forget_one_syllable(&mut self) {
+        let st = self.lm.as_mut().expect("a model");
+        Arc::get_mut(&mut st.capped).expect("no one else holds the lexicon").forget_one_syllable();
+    }
+
     /// How each of the eight files read through `BlockFile` is backed now (SPEEDFIRST-FULLMAP §2.2): `Some(true)` a whole-file mapping,
     /// `Some(false)` read through `BlockCache`, `None` not loaded. The colloquial table's model is `colloquial.sjlm`.
     #[cfg(test)]
@@ -5021,6 +5041,9 @@ impl Engine {
         // Built now, not at the first key: the index takes hundreds of ms (docs/spec/prediction.md §3.1).
         capped.predict_index(&lm);
         crate::lap!("predict_index");
+        // After the index, whose build is where a load's heap is at its highest.
+        let capped = capped.with_one_syllable(&lm);
+        crate::lap!("one_syllable");
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
         self.clear_decode_caches();
         self.set_tinylm(None); // Tuned for the previous model

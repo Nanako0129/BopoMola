@@ -37,6 +37,7 @@ pub mod lm;
 pub mod lmidx;
 pub mod mixed;
 mod mmap;
+mod one_syllable;
 pub mod pattern;
 #[cfg(feature = "phase-timing")]
 pub mod phase;
