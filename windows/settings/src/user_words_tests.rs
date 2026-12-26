@@ -77,6 +77,12 @@ impl Fake {
         self.words.insert(0, word(&format!("新{}", char::from_u32(0x4E00 + self.added).unwrap())));
     }
 
+    /// The word at `i` goes elsewhere.
+    fn drop_word(&mut self, i: usize) {
+        self.words.remove(i);
+        self.version += 1;
+    }
+
     fn done(&mut self, m: &ClientMsg) -> u8 {
         let s = self.status;
         match *m {
@@ -522,6 +528,68 @@ fn a_list_that_changed_is_read_again_and_the_removal_sent_once_more() {
     f.version += 1;
     serve(&mut m, &mut f);
     assert!(f.has_only(&["一一", "四四"]) && m.take_focus() == Some(Focus::Row(row_of(&m, "四四"))));
+
+    // Also when it was far from the one before it, and when no removal was sent at all.
+    let mut f = Fake::new(&["一一", "二二", "三三", "四四", "五五", "六六", "七七", "八八"]);
+    let mut m = opened(&mut f);
+    remove(&mut m, "二二");
+    remove(&mut m, "七七");
+    f.drop_word(6);
+    serve(&mut m, &mut f);
+    assert!(m.take_focus() == Some(Focus::Row(row_of(&m, "八八"))));
+    m.foreground();
+    remove(&mut m, "五五");
+    f.drop_word(3);
+    let before = sent(&f).len();
+    serve(&mut m, &mut f);
+    assert!(sent(&f).len() == before && m.take_focus() == Some(Focus::Row(row_of(&m, "六六"))));
+}
+
+/// Whatever goes or comes elsewhere meanwhile: from the last word that was pressed to the first one after it that is still there, or else to the last row.
+#[test]
+fn the_keyboard_goes_to_the_next_row_in_any_order() {
+    let mut rng = Rng::new(0xF0C5);
+    let (mut went, mut unsent) = (0, 0);
+    for round in 0..20_000 {
+        rng.round = round;
+        let words: Vec<String> = (0..8).map(|i| format!("{}心", char::from_u32(0x4E10 + i).unwrap())).collect();
+        let mut f = Fake::new(&words.iter().map(|w| &**w).collect::<Vec<_>>());
+        let mut m = opened(&mut f);
+        // Every word there ever was, as the list has them.
+        let mut order = on_page(&m);
+        let (mut last, mut gone_elsewhere) = (String::new(), Vec::new());
+        for _ in 0..30 {
+            match rng.below(8) {
+                0..=2 if !m.rows.is_empty() => {
+                    let r = *rng.pick(&m.rows);
+                    let w = String::from_utf16(m.row(r).unwrap().1).unwrap();
+                    if m.remove(r) {
+                        last = w;
+                    }
+                }
+                3 if !f.words.is_empty() => {
+                    let i = rng.below(f.words.len());
+                    gone_elsewhere.push(String::from_utf16(&f.words[i].word).unwrap());
+                    f.drop_word(i);
+                }
+                4 => {
+                    f.change();
+                    order.insert(0, String::from_utf16(&f.words[0].word).unwrap());
+                }
+                5 => m.foreground(),
+                _ => drop(step(&mut m, &mut f)),
+            }
+            if let Some(to) = m.take_focus() {
+                let rows = on_page(&m);
+                let at = order.iter().position(|x| *x == last).unwrap();
+                let want = order[at..].iter().find(|x| rows.contains(x)).or(rows.last()).map_or(Focus::Search, |x| Focus::Row(row_of(&m, x)));
+                assert!(to == want, "round {round}: after {last}, in {rows:?}");
+                went += 1;
+                unsent += u32::from(gone_elsewhere.contains(&last));
+            }
+        }
+    }
+    assert!(went > 10_000 && unsent > 2_000, "{went} {unsent}");
 }
 
 #[test]
