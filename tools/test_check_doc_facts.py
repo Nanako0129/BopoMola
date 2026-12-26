@@ -20,6 +20,7 @@ import check_doc_facts  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SAMPLE = pathlib.Path(__file__).with_suffix(".txt")
 INDEX, HOW, UPDATES, README, ENGLISH = "site/index.html", "site/how.html", "site/updates.html", "README.md", "README.en.md"
+SCRIPT, BENCH, KPI = "site/proof.js", "site/data/bench.json", "site/data/kpi.json"
 DISTROS = "packaging/linux/distros.json"
 APP = "scripts/build-app.sh"
 
@@ -87,6 +88,7 @@ class DocFactsTests(unittest.TestCase):
                 checked[rel] = checked.get(rel, 0) + 1
         self.assertGreaterEqual(len(checked), 14, checked)
         self.assertGreater(min(checked[README], checked[ENGLISH]), 40, "the sentences and the table")
+        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4, "a version for each platform; both settings of two platforms, and Linux with one")
 
     def test_what_how_html_repeats_of_its_own_tables(self) -> None:
         for pattern in (r"私有提交量仍約 (\d+) MiB", r"聊天預設三輪 ([\d.]+)–", r"聊天預設三輪 [\d.]+–([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"M1 實機表則是 (v[\d.]+)", r"量測方法：取 (v[\d.]+)", r'">(\d+)%</div>'):
@@ -125,6 +127,8 @@ class DocFactsTests(unittest.TestCase):
             (README, f"最新版是 {version}。", True),
             (README, "平常約用 `123 MiB`。", True),
             (INDEX, "<p>約 <strong>93</strong> MB</p>", True),
+            (INDEX, "<i>93.1<br>MiB</i>", True),
+            (SCRIPT, f'var LATER = "{version} 發版後填入";', True),
             ("site/faq.html", "<p>平常約用 123 MiB。</p>", True),
             ("site/guide.html", "<p>大約 123 MB 記憶體</p>", True),
             (HOW, "<p>平常約用 123 MiB。</p>", True),
@@ -169,8 +173,12 @@ class DocFactsTests(unittest.TestCase):
         old, new = self.clean.version, "v99.8.7"
         changed = self.with_values({old: new, old[1:]: new[1:]})
         changed[HOW] = re.sub(rf'(<th class="num">){re.escape(old)}(</th></tr></thead>)', rf"\g<1>{old}</th>\g<1>{new}\2", changed[HOW])
+        without = changed[HOW]
+        changed[HOW] = re.sub(r"(<tr><td>新聞（.*)(<td class=\"num\">[\d.]+%（\d+）</td>)(</tr>)", r"\1\2\2\3", without)
+        changed |= {rel: self.texts[rel].replace(f'"{old}"', f'"{new}"') for rel in (BENCH, KPI)}  # the results of the new version
         self.assertEqual(self.check(changed), [])
         self.assertGreater(len(changed), 8)
+        self.refused(self.check({**changed, HOW: without}), "the news half of the held-out table has no result of v99.8.7")
         for rel in changed:
             self.assertNotEqual(self.check({k: v for k, v in changed.items() if k != rel}), [], rel)
 
@@ -178,7 +186,7 @@ class DocFactsTests(unittest.TestCase):
         """What every release that measures again looks like: the same tables, headed by the current version."""
         current = self.clean.version
         for measured in {self.clean.memory, self.clean.breakdown} - {current}:
-            changed = self.with_values({measured: current}, (README, ENGLISH, INDEX, "site/benchmark.html"))
+            changed = self.with_values({measured: current}, (README, ENGLISH, INDEX, SCRIPT, "site/benchmark.html"))
             changed[HOW] = self.texts[HOW]
             for start, end in sorted(self.clean.covered[HOW], key=lambda s: s[0] - s[1])[:1]:  # the tables and their notes
                 part = self.texts[HOW][start:end].replace(measured, current)
@@ -238,12 +246,71 @@ class DocFactsTests(unittest.TestCase):
         self.assertLess(len(errors), 4, errors)
 
     def test_an_older_version_in_the_macos_table(self) -> None:
-        """A row that the homepage does not compare with is no error; a version on the homepage without a row is one."""
+        """A row for an older version is no error; a second row for one setting of the current version is."""
         rows = re.search(r"<h3>記憶體（v[\d.]+，[\d-]+，macOS 真 App）.*?</table>", self.texts[HOW], re.S)[0]
         first = re.search(r"<tr><td>v.*?</tr>", rows)[0]
         older = re.sub(r"<td>v[\d.]+[^<]*", "<td>v0.0.1（預設）", first)
         self.assertEqual(self.check({HOW: self.texts[HOW].replace(rows, rows.replace("</tbody>", older + "</tbody>"))}), [])
-        self.refused(self.check({INDEX: self.texts[INDEX] + "<p>v0.0.1 基準打字中 1／2 MiB</p>"}), "compares with v0.0.1")
+        self.refused(self.check({HOW: self.texts[HOW].replace(rows, rows.replace("</tbody>", first + "</tbody>"))}), "has 2 rows for one setting")
+
+    def test_the_version_the_homepage_waits_for(self) -> None:
+        """When that version is out and its results are not in, the one constant that names it stops nothing."""
+        waiting = re.search(r'var NEXT="(v[\d.]+)";', self.texts[SCRIPT])[1]
+        old = self.clean.version
+        changed = self.with_values({old: waiting, old[1:]: waiting[1:]})
+        changed[HOW] = re.sub(rf'(<th class="num">){re.escape(old)}(</th></tr></thead>)', rf"\g<1>{old}</th>\g<1>{waiting}\2", changed[HOW])
+        changed |= {rel: self.texts[rel].replace(f'"{old}"', f'"{waiting}"') for rel in (BENCH, KPI)}
+        self.assertEqual(self.check(changed), [])
+
+    def test_the_other_input_methods_on_the_homepage(self) -> None:
+        for rel, old, new in (
+            (SCRIPT, "[285,74,161,185,201]", "[295,74,161,185,201]"),
+            (SCRIPT, '["打字測驗",76]', '["打字測驗",77]'),
+            (SCRIPT, '["開發集",302],["打字測驗",76]', '["打字測驗",302],["開發集",76]'),
+            ("site/benchmark.html", "分類難題集 hard-1 書面（345 列）", "分類難題集 hard-1 書面（346 列）"),
+            (SCRIPT, '["蘋果注音",', '["蘋果的注音",'),
+            ("site/benchmark.html", "<title>蘋果注音：256／302", "<title>蘋果注音：257／302"),
+        ):
+            with self.subTest(new):
+                self.refused(self.replaced(rel, old, new), "site/proof.js: ")
+        self.refused(self.replaced(SCRIPT, "var IME=", "var ALL="), "SETS and IME are not the lists")
+
+    def test_the_order_of_the_platforms(self) -> None:
+        lines = self.texts[SCRIPT].split("\n")
+        i = next(n for n, line in enumerate(lines) if line.startswith('{"n":"macOS"'))
+        lines[i], lines[i + 1] = lines[i + 1], lines[i]
+        self.refused(self.check({SCRIPT: "\n".join(lines)}), "the platforms of MEMORY are ['Windows', 'macOS', 'Linux']")
+
+    def test_a_failed_cell_of_a_version_the_homepage_does_not_name(self) -> None:
+        data = json.loads(self.texts[BENCH])
+        for row in ({"accuracy": {"user-reported/chat": {"failed": True}}}, {"failed": True}):
+            with self.subTest(row):
+                suite = [data["suite_v2"][0], {"version": "v0.4.5", **row}, *data["suite_v2"][1:]]
+                self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), [])
+        suite = [*data["suite_v2"][:-1], {"version": data["suite_v2"][-1]["version"], "failed": True}]
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), "site/data: ")
+
+    def test_the_order_of_the_versions_in_the_data(self) -> None:
+        """An old version measured again under a later file name, or v1.10.0 filed before v1.2.0, changes neither the first nor the newest."""
+        data = json.loads(self.texts[BENCH])
+        self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": data["suite_v2"][::-1]}, ensure_ascii=False)}), [])
+        old = self.clean.accuracy
+        ten = {rel: self.texts[rel].replace(f'"{old}"', '"v1.10.0"') for rel in (BENCH, KPI)}
+        self.refused(self.check(ten), "site/data/bench.json: the newest version is v1.10.0")
+
+    def test_the_results_on_the_homepage(self) -> None:
+        for rel, old, new in (
+            (BENCH, '"top1": 73', '"top1": 74'),
+            (BENCH, '"top1": 17', '"top1": 18'),
+            (KPI, '"picks_per100": 0.7', '"picks_per100": 0.71'),
+            (KPI, '"top1": 131', '"top1": 132'),
+            (HOW, "92.0%（138）</td></tr>", "92.7%（139）</td></tr>"),
+        ):
+            with self.subTest(f"{rel}: {new}"):
+                self.refused(self.replaced(rel, old, new), "site/index.html:")
+        for rel in (BENCH, KPI):
+            self.refused(self.replaced(rel, f'"{self.clean.accuracy}"', '"v99.8.7"'), "the newest version is v99.8.7")
+            self.refused(self.check({rel: "{}"}), "not the data this check knows")
 
     # ---- Platforms ----
 
@@ -254,7 +321,7 @@ class DocFactsTests(unittest.TestCase):
         listed = re.search(r"Fedora ([\d／]+)", self.clean.linux)[1]
         newer = text([*distros, dict(fedora, distro="fedora-99")])
         update = {DISTROS: newer}
-        for rel in (README, ENGLISH, "site/install.html", "docs/spec/linux.md"):
+        for rel in (README, ENGLISH, INDEX, "site/install.html", "docs/spec/linux.md"):
             for joint in ("／", " / "):
                 old = listed.replace("／", joint)
                 update[rel] = update.get(rel, self.texts[rel]).replace(f"Fedora {old}", f"Fedora {old}{joint}99")
