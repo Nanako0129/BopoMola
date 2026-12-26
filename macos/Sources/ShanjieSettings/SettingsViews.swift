@@ -608,18 +608,17 @@ private struct UserWordsSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($keyboard, equals: .search)
                 .accessibilityFocused($voiceOver, equals: .search)
-            // The rows are told apart by their place, not by their text (two spellings of one character compare as equal).
             List(words.rows) { row in
                 HStack {
                     Text(verbatim: row.word.word)
                     Text(verbatim: row.word.reading).foregroundStyle(.secondary)
                     if row.word.unfinished { Text(UserWordsText.unfinished).font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Button { words.remove(row) } label: { Image(systemName: "minus.circle") }
+                    Button { if !isRepeatedPress(NSApp.currentEvent) { words.remove(row) } } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(Text(verbatim: UserWordsText.remove(row.word.word)))
-                        .focused($keyboard, equals: .row(row.index))
-                        .accessibilityFocused($voiceOver, equals: .row(row.index))
+                        .focused($keyboard, equals: .row(row.id))
+                        .accessibilityFocused($voiceOver, equals: .row(row.id))
                         .disabled(!words.canRemove(row))
                 }
             }

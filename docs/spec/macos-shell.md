@@ -482,14 +482,17 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
   - **清單在 sheet**（`UserWordsSheet`），由上到下：需要處理的提示（沒有就不佔位置）、搜尋框、`List`、一行說明與 ⓘ、上一個動作的結果、左下「清除自訂詞…」與右下「完成」。每列是詞、注音與「移除」圖示鈕，輔助使用名稱含那個詞。清除與刪除的確認是 sheet 上的 `.alert`，「取消」是預設鈕。這裡還不能加詞。
   - **邏輯在 `UserWordsModel`**，畫面只綁定它；每種狀態的文字、提示與按鈕是 `UserWordsDisplay(info)` 一個函式，和 Windows、Linux 共用的那份各自對規格的表。
   - **一次只有一個請求在外面**。清單一頁一頁取（每頁 256 筆、最多 20 頁），全部到齊才換上；頁與頁之間版本變了就從頭再取，連續 3 次就顯示「讀不到自訂詞。」。每個請求 5 秒沒有回應就當沒收到（`UserWordsModel.replyTimeout`；換引擎會佔住輸入法的主執行緒，最久多久沒有量過）。
-  - **任何改動之後都整份重取**，不論有沒有收到回應，不在這裡推算新的清單。移除送的是「清單版本＋整份清單裡的第幾筆」（不是搜尋後的列號）；連按幾列時排隊，隊伍記的是詞與讀音，輪到時才在當下的清單裡找位置，找不到就跳過。回「清單變過」時，詞還在就自動再送一次；刪除行與舊檔案不自動重送，因為使用者同意的是當時的行數。確認視窗記住打開當下的版本與行數，背後的清單重取不影響它。按「完成」時還有沒送出的移除，先送完再關。
-  - **比對用位元組**：Swift 的 `==` 把同一個字的兩種編碼當成相同，所以找詞用 `utf8`、搜尋用 `.literal`，列的識別用位置。
+  - **任何改動之後都整份重取**，不論有沒有收到回應，不在這裡推算新的清單。移除送的是「清單版本＋整份清單裡的第幾筆」（不是搜尋後的列號）；連按幾列時排隊，隊伍記的是詞與讀音，輪到時才在當下的清單裡找位置，找不到就跳過。回「清單變過」時，詞還在就自動再送一次；刪除行與舊檔案不自動重送，因為使用者同意的是當時的行數。確認視窗記住打開當下的版本與行數，背後的清單重取不影響它。
+  - **沒有收到清單時放棄的移除**（第一筆與它後面的清單都逾時，或還沒送就讀不到清單）不再送；下一份清單到的時候，還在裡面的就說「沒有移除，請再試一次。」。
+  - **「完成」等手上的事做完才關**：還沒送的移除，以及還沒有結果的移除、清除、刪除。做成的不擋，直接關；沒做成的（含清單讀不到）留著給人看，再按一次才關。sheet 關掉之後，還在畫面上的按鈕都不做事。
+  - **比對用位元組**：Swift 的 `==` 把同一個字的兩種編碼當成相同，所以找詞用 `utf8`、搜尋用 `.literal`。列的識別（`Row.id`）是讀音與詞的位元組，不是位置：按住「移除」時清單換掉，那顆按鈕仍屬於按下時的那個詞。
+  - **連點與按住不放只算一次**（`isRepeatedPress`）：移除一列之後，下一列會補到同一個位置，所以連點的第二下（`clickCount` 大於 1）與按住空白鍵的重複（`isARepeat`）不算另一次移除。`NSApp.currentEvent` 是最後一個事件，VoiceOver 觸發時可能是很久以前的，所以超過 1 秒的事件不看。
   - **sheet 關掉就丟掉清單**，還在路上的回應不收。鍵盤與 VoiceOver 的焦點在移除後移到下一列（沒有就上一列，再沒有就搜尋框）；「讀取中…」與結果用系統的 announcement 報讀。
 - 狀態列只有「學習已暫停（安全輸入）」與「選字記憶無法存檔」；「學習已暫停（此 App）」取自某一個輸入 session 的 client，設定視窗不屬於任何 session，所以只留在選單。
 
 **view model 與同步**：`SettingsModel`（`ShanjieSettingsKit/SettingsModel.swift`，`ObservableObject`）是 view model，SwiftUI 畫面只綁定它；它依賴協定 `SettingsBackend`，自己不碰 `Shell`。它顯示的值全部來自最後一份快照，每個 setter 送一個指令。兩個實作：設定程式的 `RemoteBackend` 走 §9.4 的 pipe；`LocalSettingsBackend`（`ShanjieKit/Settings.swift`）在同一個程序裡直接呼叫 `SettingsHost`，只給 `ShanjieKitTests` 經由真正的 C 核心測。輸入法端的 `SettingsHost` 把每個指令交給和選單相同的 `Shell` setter；`Shell` 在任何設定改變時發程序內通知 `didChangeSettings`，`SettingsHost` 收到就送一份新快照（每次通知都送，拖滑桿也是，所以快照不讀外部狀態）。外部狀態（安全輸入、備份旗標、核心的寫入狀態、更新的通知權限）沒有通知，只在設定程式送 `refreshExternal`（視窗成為 key window 時；sheet 是另一個視窗，成為 key 時也送）與連線剛建立時讀，結果放在 `status`；視窗改備份旗標、診斷紀錄開關、清除或改了自訂詞之後也立刻重送 `status`。自訂詞的 sheet 開著時，`status` 裡的 `userWords` 和手上清單的任何一項不同（不只版本：檔案不能用的原因可以在版本不變時換掉），就整份重取；有動作還沒收到回應時不取，反正回應之後會取。
 
-驗證（`SettingsTests`）：每個控制項改的是和選單同一個 store 與 setter（`testPredictionFromTheWindowReachesStoreAndMenu`、`testAbbreviationFromTheWindowReachesStoreAndMenuAndFollowsPrediction`、`testEnglishFromTheWindowReachesStoreAndMenu`、`testEnglishIsGreyedInTheEtenLayout`、英文三個選項的案例、`testRerankFromTheWindowReachesMenuAndFollowsDemote`、`testDemoteFromTheWindowReachesStoreAndMenu`、`testLayoutPickerCallsSelectLayout`、詞包案例、`testBackupSwitchAndClear`）、`testStatusRows`、`testExternalStateIsReadOnRequest`；選單改了 model 跟著變。自訂詞：`UserWordsModelTests`（輸入法那一端由測試扮演：文字與狀態表逐字比對、分頁、版本變動、交錯或晚到的頁與結果、逾時、回到前景、排隊的移除、確認視窗的版本、每一種結果的文字）、`UserWordsSettingsTests`（真的核心與暫存資料夾：四個指令、舊版本不動檔案、每個顯示出來的按鈕都有用）。畫面本身（在設定程式的 target，沒有測試）只能實機看。
+驗證（`SettingsTests`）：每個控制項改的是和選單同一個 store 與 setter（`testPredictionFromTheWindowReachesStoreAndMenu`、`testAbbreviationFromTheWindowReachesStoreAndMenuAndFollowsPrediction`、`testEnglishFromTheWindowReachesStoreAndMenu`、`testEnglishIsGreyedInTheEtenLayout`、英文三個選項的案例、`testRerankFromTheWindowReachesMenuAndFollowsDemote`、`testDemoteFromTheWindowReachesStoreAndMenu`、`testLayoutPickerCallsSelectLayout`、詞包案例、`testBackupSwitchAndClear`）、`testStatusRows`、`testExternalStateIsReadOnRequest`；選單改了 model 跟著變。自訂詞：`UserWordsModelTests`（輸入法那一端由測試扮演：文字與狀態表逐字比對、分頁、版本變動、交錯或晚到的頁與結果、逾時、回到前景、排隊與放棄的移除、列的識別、連點與按住、確認視窗的版本、「完成」等什麼、每一種結果的文字）、`UserWordsSettingsTests`（真的核心與暫存資料夾：四個指令、舊版本不動檔案、每個顯示出來的按鈕都有用）。畫面本身（在設定程式的 target，沒有測試）只能實機看。
 
 ### 9.4 輸入法與設定程式之間的協定
 

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ShanjieSettingsKit
 
@@ -105,6 +106,9 @@ final class UserWordsModelTests: XCTestCase {
         _ = far.new()
         return far
     }
+
+    /// The focus on the row of `word`.
+    private func on(_ word: UserWord) -> UserWordsModel.Focus { .row(UserWordsModel.Row(index: 0, word: word).id) }
 
     private func texts(_ far: Far) -> [String] { far.words.rows.map(\.word.word) }
 
@@ -491,7 +495,7 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertEqual(far.new(), [.listUserWords(id: 5, offset: 0)])
         XCTAssertEqual(texts(far), ["乙乙", "丁丁"])
         XCTAssertNil(far.words.message, "a removal that worked says nothing")
-        XCTAssertEqual(focus, [.row(1)])
+        XCTAssertEqual(focus, [on(abc[3])])
         XCTAssertTrue(far.words.canClear)
     }
 
@@ -577,17 +581,49 @@ final class UserWordsModelTests: XCTestCase {
                             reason: code == .unavailable ? .brokeInUse : .none))
             XCTAssertEqual(far.words.message, message)
             XCTAssertEqual(far.new(), [])
-            XCTAssertEqual(focus, [.row(1)])
+            XCTAssertEqual(focus, [on(abc[still ? 1 : 2])])
         }
-        // Then no list either.
+    }
+
+    /// Then no list either: the words that waited are not sent any more, and the next list tells which of them are still there. Nothing is said
+    /// before that, because the first one may have been removed.
+    func testRemovalsGivenUpWithoutAListAreSaid() {
+        let again = "沒有移除，請再試一次。"
+        // What is left, and what is said then.
+        let cases: [([UserWord], String?)] = [
+            ([abc[0], abc[2], abc[3]], again), (abc, again), ([abc[0], abc[1], abc[3]], again), ([abc[0], abc[3]], nil),
+        ]
+        for (left, message) in cases {
+            for byHand in [false, true] {
+                let far = opened(list(abc))
+                far.words.remove(far.words.rows[1])
+                far.words.remove(far.words.rows[2])
+                far.timePasses()
+                far.timePasses()
+                XCTAssertTrue(far.words.unreachable)
+                XCTAssertNil(far.words.message)
+                XCTAssertTrue(far.words.canChange, "nothing waits")
+                _ = far.new()
+                if byHand { far.words.press(.reload) } else { far.status(info(UInt32(left.count), version: 2)) }
+                far.answer(list(left, version: 2))
+                XCTAssertEqual(far.new().count, 1, "only the list")
+                XCTAssertEqual(far.words.message, message, "\(left.count)")
+                // Said once.
+                far.status(info(4, version: 3))
+                far.words.remove(far.words.rows[0])
+                far.answer(list(left, version: 3))
+                XCTAssertNil(far.words.message)
+            }
+        }
+        // Pressed while a list was on its way that never came.
         let far = opened(list(abc))
-        far.words.remove(far.words.rows[1])
-        far.words.remove(far.words.rows[2])
-        far.timePasses()
+        far.status(info(4, version: 2))
+        far.words.remove(far.words.rows[0])
         far.timePasses()
         XCTAssertTrue(far.words.unreachable)
-        XCTAssertTrue(far.words.removing.isEmpty)
-        XCTAssertNil(far.words.message)
+        far.words.press(.reload)
+        far.answer(list(abc, version: 2, state: .unavailable, reason: .io))
+        XCTAssertEqual(far.words.message, "沒有移除，自訂詞的檔案現在不能用。")
     }
 
     /// The file cannot be used any more: the words that waited are not sent, and that is said.
@@ -618,12 +654,61 @@ final class UserWordsModelTests: XCTestCase {
             far.answer(list(words.enumerated().filter { $0.offset != row.index }.map(\.element), version: 2))
             return focus
         }
-        XCTAssertEqual(after(1, of: abc), .row(1), "the next one is there now")
-        XCTAssertEqual(after(3, of: abc), .row(2), "the one before")
+        XCTAssertEqual(after(1, of: abc), on(abc[2]), "the next one")
+        XCTAssertEqual(after(3, of: abc), on(abc[2]), "the one before")
         XCTAssertEqual(after(0, of: [abc[0]]), .search)
         let mixed = ["天甲", "地地", "天乙", "地地地", "天丙"].map(Self.word)
-        XCTAssertEqual(after(1, of: mixed, search: "天"), .row(3), "among the rows shown")
-        XCTAssertEqual(after(2, of: mixed, search: "天"), .row(2))
+        XCTAssertEqual(after(1, of: mixed, search: "天"), on(mixed[4]), "among the rows shown")
+        XCTAssertEqual(after(2, of: mixed, search: "天"), on(mixed[2]))
+    }
+
+    /// A row is its word, wherever it stands: a button held down while the list changes stays that word's, and removes it.
+    func testARowIsItsWord() {
+        let two = [Self.word("\u{795E}明"), Self.word("\u{FA19}明"), UserWord(reading: "ㄕㄣˊ ㄇㄧㄥˊ", word: "\u{795E}明")]
+        let far = opened(list(two))
+        let before = far.words.rows
+        XCTAssertEqual(Set(before.map(\.id)).count, 3, "another spelling or another reading is another row")
+        far.status(info(4, version: 2))
+        far.answer(list([Self.word("新新")] + two, version: 2))
+        XCTAssertEqual(far.words.rows.dropFirst().map(\.id), before.map(\.id))
+        XCTAssertFalse(before.map(\.id).contains(far.words.rows[0].id))
+        _ = far.new()
+        far.words.remove(before[1])
+        XCTAssertEqual(far.new(), [.removeUserWord(id: 3, version: UserWordsVersion(2), index: 2)], "its place now")
+        // The word went away while the button was down.
+        let gone = opened(list(abc))
+        let row = gone.words.rows[1]
+        gone.status(info(3, version: 2))
+        gone.answer(list([abc[0], abc[2], abc[3]], version: 2))
+        _ = gone.new()
+        gone.words.remove(row)
+        XCTAssertEqual(gone.new(), [])
+        XCTAssertTrue(gone.words.canChange)
+    }
+
+    /// The second click of a double click, and a key held down, would take the word that came up to the place of the one before.
+    func testOnlyAPressOfItsOwnRemoves() throws {
+        func click(_ type: NSEvent.EventType, _ n: Int, at t: TimeInterval = 100) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: t, windowNumber: 0, context: nil, eventNumber: 0, clickCount: n, pressure: 0))
+        }
+        func key(_ type: NSEvent.EventType, again: Bool, at t: TimeInterval = 100) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: t, windowNumber: 0, context: nil, characters: " ",
+                                           charactersIgnoringModifiers: " ", isARepeat: again, keyCode: 49))
+        }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            XCTAssertFalse(isRepeatedPress(try click(type, 1), now: 100.01))
+            for n in [2, 3] { XCTAssertTrue(isRepeatedPress(try click(type, n), now: 100.01)) }
+        }
+        XCTAssertFalse(isRepeatedPress(try key(.keyDown, again: false), now: 100.01))
+        XCTAssertTrue(isRepeatedPress(try key(.keyDown, again: true), now: 100.01))
+        XCTAssertFalse(isRepeatedPress(try key(.keyUp, again: false), now: 100.01))
+        // VoiceOver: no event, one of another kind, or the last one there was, long ago.
+        XCTAssertFalse(isRepeatedPress(nil))
+        XCTAssertFalse(isRepeatedPress(try click(.mouseMoved, 0), now: 100.01))
+        XCTAssertFalse(isRepeatedPress(try click(.leftMouseUp, 2), now: 103))
+        XCTAssertFalse(isRepeatedPress(try key(.keyDown, again: true), now: 103))
+        // The clock is the one of the events.
+        XCTAssertTrue(isRepeatedPress(try click(.leftMouseUp, 2, at: ProcessInfo.processInfo.systemUptime)))
     }
 
     /// 完成 while removals wait: they are sent first, and a failure is still read.
@@ -642,6 +727,87 @@ final class UserWordsModelTests: XCTestCase {
             XCTAssertEqual(far.words.isOpen, fails)
             far.words.done()
             XCTAssertFalse(far.words.isOpen)
+        }
+    }
+
+    /// A deletion that worked is no reason to stay, one that did not is.
+    func testClosingAfterADeletionAndARemoval() {
+        for code in [UserWordsCode.done, .failed] {
+            let far = opened(list(abc, lines: 2))
+            far.words.press(.deleteLines)
+            far.words.accept(far.words.confirmation!)
+            far.words.remove(far.words.rows[0])
+            far.words.done()
+            far.done(code)
+            far.answer(list(abc, version: 2, lines: code == .done ? 0 : 2))
+            XCTAssertTrue(far.words.isOpen, "the removal is on its way")
+            XCTAssertEqual(far.words.message, code == .done ? "已刪除。" : "沒有刪掉，請再試一次。")
+            far.done(.done)
+            far.answer(list(Array(abc[1...]), version: 3))
+            XCTAssertEqual(far.words.isOpen, code == .failed)
+            far.words.done()
+            XCTAssertFalse(far.words.isOpen)
+        }
+    }
+
+    /// 完成 while a clear or a deletion has no answer: it closes once that worked, and stays for what did not.
+    func testClosingWaitsForAChange() {
+        let from = list(abc, lines: 1), clean = list([], version: 2)
+        let cases: [(clear: Bool, UserWordsCode?, UserWordsPage?, stays: String?)] = [
+            (true, .done, clean, nil), (true, .failed, from, "有檔案沒有刪掉，請再試一次。"), (true, nil, clean, nil), (true, nil, from, "不確定有沒有清掉，請再試一次。"),
+            (false, .done, list(abc, version: 2), nil), (false, .changed, from, "清單剛剛變了，已重新讀取，請再確認一次。"), (false, nil, from, "不確定有沒有刪掉，已重新讀取清單。"),
+        ]
+        for (clear, code, then, stays) in cases {
+            let far = opened(from)
+            if clear { far.words.clear() } else { far.words.press(.deleteLines) }
+            far.words.accept(far.words.confirmation!)
+            far.words.done()
+            XCTAssertTrue(far.words.isOpen)
+            if let code { far.done(code) } else { far.timePasses() }
+            XCTAssertTrue(far.words.isOpen)
+            far.answer(then!)
+            XCTAssertEqual(far.words.isOpen, stays != nil)
+            XCTAssertEqual(far.words.message, stays)
+            far.words.done()
+            XCTAssertFalse(far.words.isOpen)
+        }
+        // No list after it: that is said, and the next press closes.
+        let far = opened(from)
+        far.words.press(.deleteLines)
+        far.words.accept(far.words.confirmation!)
+        far.words.done()
+        far.timePasses()
+        far.timePasses()
+        XCTAssertTrue(far.words.isOpen)
+        XCTAssertTrue(far.words.unreachable)
+        far.words.done()
+        XCTAssertFalse(far.words.isOpen)
+    }
+
+    /// The buttons are still on screen while the sheet goes away.
+    func testTheButtonsOfAClosedSheetDoNothing() {
+        let far = opened(list(abc, lines: 1))
+        far.words.press(.deleteLines)
+        let question = far.words.confirmation!, row = far.words.rows[0]
+        far.words.close()
+        for unreachable in [false, true] {
+            if unreachable {
+                far.words.open()
+                far.timePasses()
+                far.words.done()
+                XCTAssertTrue(far.words.unreachable, "premise")
+                _ = far.new()
+            }
+            XCTAssertFalse(far.words.isOpen)
+            for b in [.reload, .retry, .deleteLines, .deleteOldFile, .deleteEarlierFile] as [UserWordsDisplay.Button] { far.words.press(b) }
+            far.words.clear()
+            far.words.accept(question)
+            far.words.remove(row)
+            XCTAssertFalse(far.words.canChange)
+            XCTAssertNil(far.words.confirmation)
+            XCTAssertNil(far.words.list)
+            XCTAssertTrue(far.words.removing.isEmpty)
+            XCTAssertEqual(far.new(), [])
         }
     }
 

@@ -137,10 +137,14 @@ public final class UserWordsModel: ObservableObject {
     public struct Row: Equatable, Identifiable, Sendable {
         public let index: Int
         public let word: UserWord
-        public var id: Int { index }
+        /// The word itself, and not its place: a button that is held down while another list comes in goes on belonging to the word it was
+        /// pressed for. Bytes, because two spellings of one character are two words. No two words of a list have the same ones, and neither
+        /// part has a tab in it.
+        public var id: [UInt8] { Array(word.reading.utf8) + [0x09] + Array(word.word.utf8) }
     }
 
-    public enum Focus: Hashable, Sendable { case row(Int), search }
+    /// `row`: the `id` of one.
+    public enum Focus: Hashable, Sendable { case row([UInt8]), search }
 
     @Published public private(set) var isOpen = false
     /// The whole list; `nil` while the first one is on its way, and when none came.
@@ -172,8 +176,12 @@ public final class UserWordsModel: ObservableObject {
     /// What the change under way does once the list after it is here: its code (`nil`: no answer came) and that list (`nil`: it did not come).
     private var finish: ((UserWordsCode?, UserWordsPage?) -> Void)?
     private var code: UserWordsCode?
-    /// 完成 was pressed with removals still to be sent.
-    private var closesWhenRemoved = false
+    /// 完成 was pressed with something still to be sent or answered.
+    private var closesWhenDone = false
+    /// `message` says that something did not work: 完成 does not close over it unread.
+    private var mustBeRead = false
+    /// Words whose removal was given up with no list to tell what became of them. The next list tells.
+    private var givenUp: [UserWord] = []
 
     init(backend: SettingsBackend, after: @escaping After) {
         self.backend = backend
@@ -201,8 +209,8 @@ public final class UserWordsModel: ObservableObject {
 
     public func canRemove(_ row: Row) -> Bool { display?.canRemove == true && !removing.contains(where: row.word.isSame) }
 
-    /// Clearing and deleting wait for the removals.
-    public var canChange: Bool { removing.isEmpty && !isChanging }
+    /// Clearing and deleting wait for the removals. Not for the buttons of a sheet that is going away.
+    public var canChange: Bool { isOpen && removing.isEmpty && !isChanging }
     public var canClear: Bool { canChange && display?.canClear == true }
 
     // MARK: what the user does
@@ -213,16 +221,16 @@ public final class UserWordsModel: ObservableObject {
         fetch()
     }
 
-    /// 完成. Removals pressed already are sent first.
+    /// 完成. What was asked for is finished first: a removal that waits would never be sent, and nobody would read that a clear failed.
     public func done() {
-        if removing.isEmpty { close() } else { closesWhenRemoved = true }
+        if removing.isEmpty, !isChanging { close() } else { closesWhenDone = true }
     }
 
     /// Everything about the list goes, and what is still on its way is not taken.
     public func close() {
         isOpen = false
         list = nil
-        message = nil
+        unsay()
         confirmation = nil
         removing = []
         isChanging = false
@@ -230,21 +238,33 @@ public final class UserWordsModel: ObservableObject {
         waiting = nil
         pages = nil
         finish = nil
-        closesWhenRemoved = false
+        closesWhenDone = false
+        givenUp = []
+    }
+
+    private func say(_ text: String, mustBeRead: Bool = true) {
+        message = text
+        self.mustBeRead = mustBeRead
+    }
+
+    private func unsay() {
+        message = nil
+        mustBeRead = false
     }
 
     public func remove(_ row: Row) {
         guard canRemove(row) else { return }
-        message = nil
+        unsay()
         removing.append(row.word)
         advance()
     }
 
     /// The button of a notice.
     public func press(_ button: UserWordsDisplay.Button) {
+        guard canChange else { return }
         switch button {
         case .reload:
-            message = nil
+            unsay()
             fetch()
         case .retry: retry()
         case .deleteLines: confirm(.lines)
@@ -258,7 +278,6 @@ public final class UserWordsModel: ObservableObject {
     }
 
     private func confirm(_ kind: UserWordsConfirmation.Kind) {
-        guard canChange else { return }
         confirmation = UserWordsConfirmation(kind: kind, info: list?.info ?? UserWordsInfo())
     }
 
@@ -269,56 +288,53 @@ public final class UserWordsModel: ObservableObject {
         typealias T = UserWordsText
         confirmation = nil
         guard canChange else { return }
-        message = nil
+        unsay()
         guard c.kind != .clear else {
             return change { .clearUserWords(id: $0) } then: { [self] code, list in
-                switch code {
-                case .done: message = T.cleared
-                // An empty list alone does not say that the files are gone.
-                case nil: message = list.map { $0.info.isClean } == true ? T.cleared : T.clearUnsure
-                default: message = T.clearFailed
-                }
+                // Without an answer: an empty list alone does not say that the files are gone.
+                if code == .done || code == nil && list?.info.isClean == true { return say(T.cleared, mustBeRead: false) }
+                say(code == nil ? T.clearUnsure : T.clearFailed)
             }
         }
         change { .discardUnreadable(id: $0, version: c.info.version, what: c.kind == .lines ? .lines : .oldFile) } then: { [self] code, list in
             switch code {
             // The later broken file took the name of the earlier one: said, or it looks as if nothing was deleted. Only if it can be used now.
-            case .done: message = c.kind == .earlierFile && list?.info.state == .usable ? T.deletedEarlier : T.deleted
-            case .failed: message = T.deleteFailed
-            case .unavailable: message = T.deleteUnavailable
+            case .done: say(c.kind == .earlierFile && list?.info.state == .usable ? T.deletedEarlier : T.deleted, mustBeRead: false)
+            case .failed: say(T.deleteFailed)
+            case .unavailable: say(T.deleteUnavailable)
             // Both say that the list was read again. Not sent again here: the user agreed to what was there before.
-            case .changed: message = list == nil ? nil : T.deleteChanged
-            case nil: message = list == nil ? nil : T.deleteUnsure
+            case .changed: if list != nil { say(T.deleteChanged) }
+            case nil: if list != nil { say(T.deleteUnsure) }
             }
         }
     }
 
     /// No list has version 0, so the core reads the file again and changes nothing: `.changed` says that it can be read.
     private func retry() {
-        guard canChange else { return }
-        message = nil
+        unsay()
         change { .discardUnreadable(id: $0, version: UserWordsVersion(0), what: .lines) } then: { [self] code, list in
-            if let list, let code, code != .changed, list.info.state != .usable { message = UserWordsText.stillUnavailable }
+            if let list, let code, code != .changed, list.info.state != .usable { say(UserWordsText.stillUnavailable, mustBeRead: false) }
         }
     }
 
     // MARK: removals, one at a time
 
-    /// Sends the next removal, once nothing else is out.
+    /// Sends the next removal, once nothing else is out. With none left, 完成 closes if it was pressed.
     private func advance() {
         guard isOpen, waiting == nil else { return }
         while let word = removing.first, let list {
             guard display?.canRemove == true else {
-                message = UserWordsText.removeUnavailable
+                say(UserWordsText.removeUnavailable)
                 break
             }
             if let i = list.words.firstIndex(where: word.isSame) { return remove(word, at: i, of: list, again: false) }
             removing.removeFirst()  // it is gone already
         }
+        if list == nil { givenUp += removing }
         removing = []
-        guard closesWhenRemoved else { return }
-        closesWhenRemoved = false
-        if message == nil, list != nil { close() }  // else there is something to read
+        guard closesWhenDone else { return }
+        closesWhenDone = false
+        if list != nil, !mustBeRead { close() }
     }
 
     private func remove(_ word: UserWord, at i: Int, of list: UserWordsPage, again: Bool) {
@@ -330,14 +346,15 @@ public final class UserWordsModel: ObservableObject {
             // Whether it is gone, the list says; without one, only what the core said.
             switch code {
             case .done: break
-            case .failed: message = T.removeFailed
-            case .unavailable: message = T.removeUnavailable
-            case .changed: if still != nil { message = display?.canRemove == true ? T.removeChanged : T.removeUnavailable }
-            case nil: if still != nil { message = T.removeFailed }
+            case .failed: say(T.removeFailed)
+            case .unavailable: say(T.removeUnavailable)
+            case .changed, nil:
+                if list == nil { givenUp.append(word) }
+                if still != nil { say(display?.canRemove != true ? T.removeUnavailable : code == nil ? T.removeFailed : T.removeChanged) }
             }
             if removing.isEmpty, list != nil {
-                let row = still ?? (rows.first { $0.index >= i } ?? rows.last)?.index
-                focus.send(row.map(Focus.row) ?? .search)
+                let next = rows.first { still == nil ? $0.index >= i : $0.index == still } ?? rows.last
+                focus.send(next.map { .row($0.id) } ?? .search)
             }
         }
     }
@@ -395,6 +412,12 @@ public final class UserWordsModel: ObservableObject {
         pages = nil
         list = new
         unreachable = new == nil
+        if let new {
+            if givenUp.contains(where: { new.words.contains(where: $0.isSame) }) {
+                say(display?.canRemove == true ? UserWordsText.removeFailed : UserWordsText.removeUnavailable)
+            }
+            givenUp = []
+        }
         if let finish {
             self.finish = nil
             isChanging = false
