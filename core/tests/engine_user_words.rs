@@ -800,9 +800,9 @@ fn a_removed_word_can_be_learned_from_the_next_composition() {
     }
 }
 
-/// With Microsoft's keys the front of a long composition is sent by itself. The composition goes on, and so does the removal.
+/// A full composition is sent by itself, whatever the keys: what was removed from it stays out then too.
 #[test]
-fn a_removed_word_stays_out_when_a_part_is_sent() {
+fn a_removed_word_stays_out_when_the_limit_sends() {
     let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\nㄋㄧˇ 你 -1.0\nㄏㄠˇ 好 -1.0\nㄋㄧˇ-ㄏㄠˇ 你好 -0.5\n");
     // 鐘月心 with only 鐘 picked.
     let spell = |e: &mut Engine| {
@@ -812,21 +812,19 @@ fn a_removed_word_stays_out_when_a_part_is_sent() {
         e.pick(o.candidates.iter().position(|c| c == "鐘").unwrap()).unwrap();
         assert!(e.key(k(KeyKind::End)).unwrap().preedit.ends_with("鐘月心"));
     };
-    for remove in [false, true] {
+    for (scheme, remove) in [(0, false), (0, true), (1, false), (1, true)] {
         let mut e = opened(&dir(), &text, Layout::Standard);
-        e.set_key_scheme(1).unwrap();
+        e.set_key_scheme(scheme).unwrap();
         e.user_word_add(R, "月心").unwrap();
         spell(&mut e);
         if remove {
             e.user_word_remove(R, "月心").unwrap();
         }
         let mut sent = String::new();
-        while sent.chars().count() < 3 {
-            sent += &(type_syls(&mut e, "ㄋㄧˇ").commit + &type_syls(&mut e, "ㄏㄠˇ").commit);
+        while sent.is_empty() {
+            sent = type_syls(&mut e, "ㄋㄧˇ").commit;
         }
-        assert!(sent.starts_with("鐘月心"));
-        spell(&mut e);
-        e.key(k(KeyKind::Enter)).unwrap();
+        assert!(sent.starts_with("鐘月心") && sent.chars().count() == 128);
         assert_eq!(e.learner().records().iter().any(|r| r.word.contains("月心")), !remove);
     }
 }

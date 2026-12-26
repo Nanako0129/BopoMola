@@ -1098,7 +1098,7 @@ fn taught(e: &mut Engine) -> bool {
 fn what_a_pick_read_otherwise_is_typed_again_as_it_was() {
     let end = |e: &mut Engine, reading: &str| drop(press(e, &[&[k(End)][..], &keys_of(Layout::Standard, reading)].concat()));
     type Then<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Engine));
-    let cases: [Then; 8] = [
+    let cases: [Then; 7] = [
         ("nothing", "", &|_| {}),
         ("picked again", "", &|e| drop(pick(e, "詩").unwrap())),
         ("picked back", "", &|e| drop(pick(e, "思").unwrap())),
@@ -1108,13 +1108,6 @@ fn what_a_pick_read_otherwise_is_typed_again_as_it_was() {
         ("one behind it and gone", "", &|e| {
             end(e, "ㄊㄚ ㄊㄚ");
             press(e, &[k(Backspace), k(Left), k(Delete)]);
-        }),
-        ("the front is sent", "ㄊㄚ ㄊㄚ ", &|e| {
-            e.set_key_scheme(1).unwrap();
-            e.key(k(End)).unwrap();
-            let sent = keys_of(Layout::Standard, &"ㄊㄚ ".repeat(28)).into_iter().any(|key| !e.key(key).unwrap().commit.is_empty());
-            assert!(sent, "premise");
-            e.set_key_scheme(0).unwrap();
         }),
     ];
     for (what, front, then) in cases {

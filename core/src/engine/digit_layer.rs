@@ -55,8 +55,8 @@ pub(super) struct Reread {
 /// free units than this nothing is turned back, so turning back never sends the composition.
 const REREAD_ROOM: usize = 8;
 
-/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap (31 units
-/// in key scheme 1) a number whose first three keys read as a syllable stays a number.
+/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap
+/// (`MAX_SYLLABLES`) a number whose first three keys read as a syllable stays a number.
 const RUN_ROOM: usize = 1 + MAX_BUF + REREAD_ROOM;
 
 /// One rejoin test the engine made at a closing key, for the golden test of the inputs (test and tool hook): what it handed to `Scorer::late_decision` and got back.
@@ -343,7 +343,8 @@ impl Engine {
         (group > 0).then(|| self.history_of(st, &self.text_before(self.cursor - group)))
     }
 
-    /// The keys as digit tokens at the cursor, one unit each. Returns what a unit that reaches `MAX_SYLLABLES` sent, if it did. The previous key's tail is not part
+    /// The keys as digit tokens at the cursor, one unit each; they go out together, so a number typed in front of other text stays whole when it
+    /// reaches `MAX_SYLLABLES`. Returns what was sent then. The previous key's tail is not part
     /// of that commit (`take_commit` sends what `shown` shows, unfinished symbols included): it is dropped first, and every caller sets
     /// the tail it wants after this call (`set_pend_from`, `clear_pend`, or `apply_pred_at` which clears it).
     fn emit_tokens(&mut self, keys: &[char]) -> Result<String, EngineError> {
@@ -351,9 +352,9 @@ impl Engine {
             self.clear_pend();
         }
         let mut commit = String::new();
-        for &k in keys {
+        for (i, &k) in keys.iter().enumerate() {
             self.d_emitted += 1;
-            commit.push_str(&self.insert_token(token_reading(k), Some(k.to_string()), None)?.commit);
+            commit.push_str(&self.insert_token_inner(token_reading(k), Some(k.to_string()), None, false, i + 1 < keys.len())?.commit);
         }
         Ok(commit)
     }
@@ -698,7 +699,7 @@ impl Engine {
 
     /// Whether `n` more units stay below the count that sends the composition.
     fn has_room(&self, n: usize) -> bool {
-        self.syls.len() + n < self.unit_cap()
+        self.syls.len() + n < MAX_SYLLABLES
     }
 
     /// `reread_restore` while `run` stays open: the keys that came back are the front of the run. Returns how many they are.

@@ -3388,7 +3388,7 @@ fn key_inner(
     shift_enter_apply(&mut o, commit_only);
     hand_over(&mut g, &mut o);
     g.shown(&o);
-    // Text the core sends while the composition stays open (the front of a long one) becomes its left text.
+    // A commit ends the composition the empty left text was set for: the next one gets its own, also when it began in the same call.
     g.left_known_empty &= o.commit.is_empty() && g.composing;
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
     let (jobs_ok, old_b) = unsafe { take_jobs_after_engine_call(&mut g, e, me, Some(&o)) };
@@ -5951,11 +5951,11 @@ pub(crate) mod tests {
                 _ => panic!("drun insert_symbol must return Answer::Out"),
             }
 
-            // Falsifying 3-way monotonic LearnAuth narrowing check on MS_MAX_SYLLABLES (32-unit) overflow commit:
+            // Falsifying 3-way monotonic LearnAuth narrowing check on the commit of the 128th unit:
             // teaches a non-top-1 candidate at unit 0 (via `DOWN` + `pick(1)`) so `learn_commit` WILL write
             // `learning.tsv` whenever `self.learning == true`, proving both narrowed `false` paths truly suppress writes.
             let down_key = Key { kind: 10, ch: 0, modifiers: 0 };
-            let fill_31_with_taught_pick = |key_auth: LearnAuth| {
+            let fill_127_with_taught_pick = |key_auth: LearnAuth| {
                 release(me);
                 for c in ['s', 'u', '3'] {
                     let _ = key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], key_auth);
@@ -5968,7 +5968,7 @@ pub(crate) mod tests {
                     Answer::Out(o) => check(!o.core_error, "taught pick_with_auth(1) succeeds"),
                     _ => panic!("expected Out for pick_with_auth"),
                 }
-                for _ in 0..30 {
+                for _ in 0..126 {
                     for c in ['s', 'u', '3'] {
                         let _ = key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], key_auth);
                     }
@@ -5977,28 +5977,28 @@ pub(crate) mod tests {
             let learn_file = learn_dir.join("learning.tsv");
 
             // (a) `ctx_allow_learning == true && auth.write == false` -> MUST NOT write learning.tsv.
-            fill_31_with_taught_pick(auth_write);
+            fill_127_with_taught_pick(auth_write);
             check(probe::ctx_allow_learning(), "case (a): ctx_allow_learning is true before insert_symbol");
             match insert_symbol_with_auth(me, &comma, auth_no_write) {
-                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (a): 32nd unit overflow commits"),
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (a): the 128th unit commits"),
                 _ => panic!("case (a): overflow insert_symbol must return Answer::Out"),
             }
             check(std::fs::read(&learn_file).unwrap_or_default().is_empty(), "case (a): auth.write=false overflow writes zero learning data");
 
             // (b) `ctx_allow_learning == false && auth.write == true` -> MUST NOT write learning.tsv.
-            fill_31_with_taught_pick(auth_no_write);
+            fill_127_with_taught_pick(auth_no_write);
             check(!probe::ctx_allow_learning(), "case (b): ctx_allow_learning stays false on private composition");
             match insert_symbol_with_auth(me, &comma, auth_write) {
-                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (b): 32nd unit overflow commits"),
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (b): the 128th unit commits"),
                 _ => panic!("case (b): overflow insert_symbol must return Answer::Out"),
             }
             check(std::fs::read(&learn_file).unwrap_or_default().is_empty(), "case (b): ctx_allow_learning=false overflow writes zero learning data");
 
             // (c) Positive control (`ctx_allow_learning == true && auth.write == true`) -> MUST persist to learning.tsv.
-            fill_31_with_taught_pick(auth_write);
+            fill_127_with_taught_pick(auth_write);
             check(probe::ctx_allow_learning(), "case (c): ctx_allow_learning is true for authorized composition");
             match insert_symbol_with_auth(me, &comma, auth_write) {
-                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (c): 32nd unit overflow commits"),
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (c): the 128th unit commits"),
                 _ => panic!("case (c): overflow insert_symbol must return Answer::Out"),
             }
             let learned_text = std::fs::read_to_string(&learn_file).unwrap_or_default();
