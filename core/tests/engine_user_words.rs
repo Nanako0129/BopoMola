@@ -402,6 +402,11 @@ fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
 fn a_longer_word_is_kept_by_a_removal_that_is_written_after_a_clear() {
     use std::os::unix::fs::PermissionsExt;
     const LONG: &str = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
+    extern "C" { fn geteuid() -> u32; }
+    // SAFETY: takes nothing and only reads the id of this process.
+    if unsafe { geteuid() } == 0 {
+        return; // root may write anywhere
+    }
     for later in ["cleared", "removed too", "added after it"] {
         let d = dir();
         fs::create_dir(&d).unwrap();
