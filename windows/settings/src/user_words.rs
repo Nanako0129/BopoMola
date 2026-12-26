@@ -329,6 +329,8 @@ pub(crate) struct Model {
     given_up: Vec<Word>,
     presses: Presses,
     confirm: Option<Confirm>,
+    /// When the last one was answered. Its dialog lies over the list, and the presses on it are not told.
+    answered: Option<Instant>,
     /// What came of the last change.
     message: Option<&'static str>,
     /// The last change did not work, or nobody knows: the page is not left over it unread.
@@ -363,6 +365,7 @@ impl Model {
             given_up: Vec::new(),
             presses: Presses { double_us: u64::from(double_click) * 1000, last: None, now: None, ended: None },
             confirm: None,
+            answered: None,
             message: None,
             unread: false,
             leaving: false,
@@ -536,6 +539,11 @@ impl Model {
     /// A pointer went down somewhere in the window, whether this page is open or not.
     pub(crate) fn pointer_down(&mut self, at_us: u64, x: f64, y: f64) {
         self.presses.pointer(at_us, x, y);
+        // The second half of a double click on the button of the dialog lands on whatever is under it.
+        let double = Duration::from_micros(self.presses.double_us);
+        if self.confirm.is_some() || self.answered.is_some_and(|t| t.elapsed() < double) {
+            self.presses.now = Some(Press::Pointer { again: true });
+        }
     }
 
     /// Space or Enter went down on the button of a row, or repeats.
@@ -604,6 +612,7 @@ impl Model {
     /// The answer to `confirm`.
     pub(crate) fn answer(&mut self, yes: bool) {
         let Some(c) = self.confirm.take() else { return };
+        self.answered = Some(Instant::now());
         if !yes || !self.can_change() {
             return;
         }

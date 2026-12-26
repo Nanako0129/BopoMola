@@ -1028,6 +1028,31 @@ fn a_press_that_is_long_over_does_not_swallow_a_click_without_one() {
     assert!(m.presses.ended.is_none());
 }
 
+/// The dialog lies over the list, and the window is told of no press on it.
+#[test]
+fn the_second_click_on_the_button_of_a_dialog_removes_nothing() {
+    for yes in [true, false] {
+        let mut f = Fake::new(&["一一", "二二"]);
+        f.status.unreadable = 2;
+        let mut m = opened(&mut f);
+        let r = row_of(&m, "一一");
+        m.press(Button::DiscardLines);
+        m.pointer_down(10_000_000, 700.0, 20.0);
+        assert!(m.confirm().is_some() && !m.remove(r), "under an open dialog");
+        m.answer(yes);
+        m.pointer_down(10_200_000, 700.0, 20.0);
+        assert!(!m.remove(r) && m.queue.is_empty(), "{yes}");
+        // Once the time of a double click is over a press counts, and a key or a screen reader always does.
+        m.answered = m.answered.map(|t| t - Duration::from_millis(500));
+        m.pointer_down(20_000_000, 700.0, 20.0);
+        assert!(m.remove(r));
+        m.answered = Some(Instant::now());
+        let r = row_of(&m, "二二");
+        m.key_down(r, false);
+        assert!(m.remove(r));
+    }
+}
+
 // ---- leaving ----
 
 /// No answer will come: only a panic leaves the page like this, and the window must still close.

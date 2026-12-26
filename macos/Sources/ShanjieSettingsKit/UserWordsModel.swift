@@ -165,6 +165,8 @@ public final class UserWordsModel: ObservableObject {
 
     private enum Waiting: Equatable { case page(id: Int, offset: UInt32), done(id: Int) }
     private let backend: SettingsBackend
+    /// When the last confirmation was answered, in the time of `NSEvent`: `isRepeatedPress`.
+    public private(set) var answered: TimeInterval?
     private let after: After
     private var waiting: Waiting?
     private var lastID = 0
@@ -281,12 +283,15 @@ public final class UserWordsModel: ObservableObject {
         confirmation = UserWordsConfirmation(kind: kind, info: list?.info ?? UserWordsInfo())
     }
 
-    public func cancelConfirmation() { confirmation = nil }
+    public func cancelConfirmation() {
+        if confirmation != nil { answered = ProcessInfo.processInfo.systemUptime }
+        confirmation = nil
+    }
 
     /// Yes to `c`: about the list that was on screen when it was asked, whatever is there now.
     public func accept(_ c: UserWordsConfirmation) {
         typealias T = UserWordsText
-        confirmation = nil
+        cancelConfirmation()
         guard canChange else { return }
         unsay()
         guard c.kind != .clear else {
