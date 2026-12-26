@@ -310,8 +310,14 @@ impl Engine {
         self.user.insert(UserStore::open(dir)).unavailable()
     }
 
-    /// Adds `word` read as `reading`, its syllables separated by one space.
+    /// Adds `word` read as `reading`, its syllables separated by one space. They must be syllables of the lexicon: it cannot be asked what was meant.
     pub fn user_word_add(&mut self, reading: &str, word: &str) -> Result<Added, Refused> {
+        self.add_user_word(reading, word, false)
+    }
+
+    /// `typed`: the reading is what the engine took from the keys, so also with a syllable that only a tolerance reads and the lexicon does not have
+    /// (docs/spec/user-words.md §2.2).
+    pub(super) fn add_user_word(&mut self, reading: &str, word: &str, typed: bool) -> Result<Added, Refused> {
         // First, and with one answer: whether a word is there, is allowed or fits must not be found out where nothing may be learned.
         // `paused` is only cleared by the next key, so on an empty composition it can be left from the one before.
         if !self.learning || (self.paused && !self.composition_empty()) {
@@ -319,7 +325,7 @@ impl Engine {
         }
         self.user_words_change();
         let lex = &self.lex;
-        let added = self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| lex.has_syllable(s))?;
+        let added = self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| typed || lex.has_syllable(s))?;
         let (reading, word) = check(reading, word, |_| true).ok_or(Refused::Invalid)?;
         self.barred.retain(|f| !(f.reading == reading && f.word == word));
         Ok(added)

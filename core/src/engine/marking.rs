@@ -13,7 +13,7 @@ pub enum MarkedWord {
     Added = 1,
     /// It was in the list before.
     Already = 2,
-    /// Not 2 to 8 Han characters.
+    /// Not 2 to 8 Han characters. The sounds are no reason: what the engine took is good enough.
     Invalid = 3,
     /// Nothing may be learned from this text.
     NotHere = 4,
@@ -98,24 +98,33 @@ impl Engine {
         // Where a word shows fewer characters than it has syllables, it is not known which characters are marked: no word, and refused as one.
         let known = self.display.chars().count() == (0..self.syls.len()).map(|i| self.token_width(i)).sum::<usize>()
             && self.path.iter().all(|w| w.is_punct || w.word.chars().count() == w.syllables);
-        let (reading, word) = (self.syls[start..end].join(" "), if known { self.span_text(start, end) } else { String::new() });
-        let result = MarkedWord::from(self.user_word_add(&reading, &word));
+        let (reading, word) = (self.typed_sounds(start, end), if known { self.span_text(start, end) } else { String::new() });
+        let result = MarkedWord::from(self.add_user_word(&reading.join(" "), &word, true));
         self.cap = None; // as in `dispatch_marking`: a new generation, and nothing was decoded
         if matches!(result, MarkedWord::Added | MarkedWord::Already) {
-            self.hold_marked(start, end, as_stored(&word));
+            self.hold_marked(start, end, reading, as_stored(&word));
         }
         let mut o = self.view(true, String::new());
         o.user_word_result = Some(result);
         o
     }
 
+    /// The sounds that were typed for `[start, end)`. A character picked through another sound wrote that one over them (`read_as`), and the word is to
+    /// come up when the same keys are typed again. A syllable that was picked for an English token stays: the token is no sound.
+    fn typed_sounds(&self, start: usize, end: usize) -> Vec<String> {
+        let typed = |i: usize| self.as_typed.iter().find(|t| t.0 == i && !t.1.starts_with(PUNCT_PREFIX)).map(|t| &t.1);
+        (start..end).map(|i| typed(i).unwrap_or(&self.syls[i]).clone()).collect()
+    }
+
     /// Fixes the word, as the list has it, over `[start, end)` as a pick in the window does, and everything around it, so that what is shown stays.
-    fn hold_marked(&mut self, start: usize, end: usize, word: String) {
-        let reading = self.syls[start..end].to_vec();
+    /// The syllables under it are those of the list again.
+    fn hold_marked(&mut self, start: usize, end: usize, reading: Vec<String>, word: String) {
         if !self.is_user_word(&reading, &word) && !self.in_lexicon(&reading, &word) {
             return; // the words of the user are hidden (`set_learning_read`), and a decode would let go of it
         }
         let held = self.hold_outside(start, end);
+        self.syls[start..end].clone_from_slice(&reading);
+        self.as_typed.retain(|t| !(start..end).contains(&t.0) || t.1.starts_with(PUNCT_PREFIX));
         let teaches = |f: &Fixed| f.start == start && f.end == end && f.word == word && f.pre.as_ref().is_some_and(|p| *p != word);
         if !self.fixed.iter().any(teaches) {
             let (pre, path_new) = self.replaces(start, end, &word).unzip();

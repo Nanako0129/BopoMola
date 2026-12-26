@@ -2,7 +2,7 @@
 //! core/src/engine/marking.rs). Invented words. The tests with the real data need data/lm.
 
 use core::engine::*;
-use core::fuzzy::{FUZZY_ONE_SYM, FUZZY_SOUND};
+use core::fuzzy::{FUZZY_ADJACENT, FUZZY_ONE_SYM, FUZZY_SOUND};
 use core::lm::{CappedLexicon, Lm};
 use core::user_store::{FILE, TMP};
 use core::user_words::{HEADER, MAX_WORDS};
@@ -1180,28 +1180,116 @@ fn a_sound_stays_with_its_place_when_digits_come_back() {
     assert_eq!(e.key(k(Enter)).unwrap().commit, "表924236右蕩雞肋");
 }
 
-/// A sound that a pick changed inside the marked word is the word's own: what that reading gave before is what the word takes the place of.
+/// A pick inside the marked word can have written another sound over the typed one. The word is stored and learned under what was typed, takes the place
+/// of what that gave before, and the same keys bring it up. The sound of the pick is that of another word: what is known of it stays as it is.
 #[test]
-fn what_the_reading_of_the_word_gave_is_replaced() {
-    let mut e = tiny_with("ㄙ 思 -3.0\nㄕ 師 -3.0\nㄩㄝˋ-ㄕ 月詩 -5.0\n");
-    e.set_fuzzy(FUZZY_SOUND).unwrap();
-    e.user_word_add("ㄩㄝˋ ㄕ", "閱師").unwrap();
-    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄕ").preedit, "閱師", "premise");
-    pick(&mut e, "月詩").unwrap();
-    e.key(k(Enter)).unwrap();
-    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄕ").preedit, "月詩", "premise");
-    typed(&mut e, "我們", "ㄩㄝˋ ㄙ");
-    pick(&mut e, "師").unwrap();
-    e.set_fuzzy(0).unwrap(); // or the sound that was typed gives 月詩 too
-    e.key(k(Left)).unwrap();
-    assert_eq!(pick(&mut e, "閱").unwrap().preedit, "閱師");
-    mark(&mut e, 2);
-    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
-    e.key(k(Enter)).unwrap();
-    let mut now: Vec<_> = e.learner().records().iter().filter(|r| r.context == "我們").map(|r| (r.word.as_str(), r.weight)).collect();
-    now.sort_by(|a, b| a.0.cmp(b.0));
-    assert_eq!(now, [("月詩", 0.5), ("閱師", 1.0)]);
-    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄕ").preedit, "閱師");
+fn a_word_is_stored_under_the_typed_sounds() {
+    for listed in [false, true] {
+        let mut e = tiny_with("ㄙ 思 -3.0\nㄕ 師 -3.0\nㄩㄝˋ-ㄙ 月思 -5.0\nㄩㄝˋ-ㄙ 月絲 -6.0\nㄩㄝˋ-ㄕ 月詩 -9.0\n");
+        e.set_fuzzy(FUZZY_SOUND).unwrap();
+        if listed {
+            e.user_word_add("ㄩㄝˋ ㄙ", "閱師").unwrap();
+        }
+        typed(&mut e, "我們", "ㄩㄝˋ ㄙ");
+        pick(&mut e, "月詩").unwrap();
+        e.key(k(Enter)).unwrap();
+        typed(&mut e, "我們", "ㄩㄝˋ ㄙ");
+        pick(&mut e, "月絲").unwrap();
+        e.key(k(Enter)).unwrap();
+        assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄙ").preedit, "月絲", "premise");
+        let weights = |e: &Engine| {
+            let mut v: Vec<_> = e.learner().records().iter().filter(|r| r.context == "我們").map(|r| (r.reading.join(" "), r.word.clone(), r.weight)).collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            v
+        };
+        assert_eq!(weights(&e).iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["月詩", "月絲"], "premise");
+        pick(&mut e, "師").unwrap();
+        press(&mut e, &[k(Home), k(Right)]);
+        assert_eq!(pick(&mut e, "閱").unwrap().preedit, "閱師");
+        assert_eq!(e.syllables().join(" "), "ㄩㄝˋ ㄕ", "premise");
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(if listed { MarkedWord::Already } else { MarkedWord::Added }));
+        assert_eq!(list(&e), [pair("ㄩㄝˋ ㄙ", "閱師")]);
+        assert_eq!(e.syllables().join(" "), "ㄩㄝˋ ㄙ");
+        // Marked again it is the same word.
+        press(&mut e, &[shift(Right), shift(Right)]);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+        e.key(k(Enter)).unwrap();
+        let row = |r: &str, w: &str, n: f64| (r.to_string(), w.to_string(), n);
+        assert_eq!(weights(&e), [row("ㄩㄝˋ ㄕ", "月詩", 1.0), row("ㄩㄝˋ ㄙ", "月絲", 0.5), row("ㄩㄝˋ ㄙ", "閱師", 1.0)]);
+        assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄙ").preedit, "閱師");
+    }
+}
+
+/// What can be done with the text after a word was added that a pick read otherwise: the typed sounds are back under it, and everything goes on from them.
+#[test]
+fn a_word_with_its_typed_sounds_is_a_word_like_any_other() {
+    let ready = || {
+        let mut e = real(Layout::Standard, &dir());
+        e.set_rerank(false).unwrap();
+        e.set_prediction(false).unwrap();
+        e.set_user_word_marking(true);
+        typed(&mut e, "", "ㄌㄠˊ ㄌㄧˇ ㄗㄞˋ ㄐㄧㄚ");
+        for (at, c) in [(1, "老"), (2, "李")] {
+            press(&mut e, &[&[k(Home)][..], &vec![k(Right); at]].concat());
+            pick(&mut e, c).unwrap();
+        }
+        assert_eq!(e.syllables().join(" "), "ㄌㄠˇ ㄌㄧˇ ㄗㄞˋ ㄐㄧㄚ", "premise");
+        press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+        let o = e.key(k(Enter)).unwrap();
+        assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), "老李在家"));
+        assert_eq!((list(&e), e.syllables().join(" ")), (vec![pair("ㄌㄠˊ ㄌㄧˇ", "老李")], "ㄌㄠˊ ㄌㄧˇ ㄗㄞˋ ㄐㄧㄚ".to_string()));
+        e
+    };
+    let at = |e: &mut Engine, n: usize| drop(press(e, &[&[k(Home)][..], &vec![k(Right); n]].concat()));
+    // Sent, and typed again.
+    let mut e = ready();
+    assert_eq!(e.key(k(Enter)).unwrap().commit, "老李在家");
+    assert_eq!(typed(&mut e, "", "ㄌㄠˊ ㄌㄧˇ ㄗㄞˋ ㄐㄧㄚ").preedit, "老李在家");
+    assert!(all_known(&e).iter().all(|r| r.1 != "ㄌㄠˇ ㄌㄧˇ"), "nothing under the other sound");
+    // Picked away and back.
+    let mut e = ready();
+    at(&mut e, 2);
+    let o = e.key(k(Space)).unwrap();
+    assert_eq!(o.candidates.iter().filter(|c| *c == "老李").count(), 1);
+    e.key(k(Esc)).unwrap();
+    let other = o.candidates.iter().find(|c| c.chars().count() == 2 && *c != "老李").unwrap().clone();
+    assert!(pick(&mut e, &other).unwrap().preedit.starts_with(&other));
+    at(&mut e, 2);
+    assert_eq!(pick(&mut e, "老李").unwrap().preedit, "老李在家");
+    assert_eq!(e.key(k(Enter)).unwrap().commit, "老李在家");
+    // Taken apart, with the setting that hears it as the third tone on and off.
+    for off in [false, true] {
+        for keys in [&[k(Backspace)][..], &[k(Left), k(Backspace)], &[k(Left), k(Delete)]] {
+            let mut e = ready();
+            if off {
+                assert_eq!(e.set_tone3(false).unwrap().preedit, "老李在家");
+            }
+            at(&mut e, 2);
+            let o = press(&mut e, keys);
+            assert!(o.preedit.ends_with("在家") && o.preedit.chars().count() == 3, "{}", o.preedit);
+        }
+        let mut e = ready();
+        if off {
+            e.set_tone3(false).unwrap();
+        }
+        at(&mut e, 1);
+        assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄏㄣˇ")).preedit.chars().count(), 5);
+    }
+    // Taken out with the window open on it.
+    let mut e = ready();
+    at(&mut e, 2);
+    let mut o = e.key(k(Space)).unwrap();
+    for _ in 0..o.total {
+        if o.candidates[o.selected.unwrap()] == "老李" {
+            break;
+        }
+        o = e.key(k(Right)).unwrap();
+    }
+    e.key(Key { kind: Backspace, ch: '\0', modifiers: MOD_COMMAND }).unwrap();
+    assert!(list(&e).is_empty());
+    let o = e.key(k(Esc)).unwrap();
+    assert!(o.preedit.ends_with("在家") && !o.preedit.starts_with("老李"), "{}", o.preedit);
 }
 
 /// An English word picked for a syllable is that syllable when the text is typed again, and a syllable picked for an English token is that token.
@@ -1644,6 +1732,399 @@ fn a_word_added_in_a_sentence_comes_up_as_a_picked_one_does() {
     assert!(lost.is_empty() && added.iter().all(|&a| a * 4 > n) && over * 20 > n, "{added:?} {over}: {lost:#?}");
 }
 
+/// Syllables that no reading of the lexicon has, which only a tolerance reads: the light tone of 先生, 朋友 and 月亮, a third tone that rises before
+/// another. The marked word is stored with them as they were typed, in a file that a new engine reads, and the same keys bring it up.
+#[test]
+fn a_word_with_a_syllable_that_the_lexicon_lacks_can_be_added() {
+    let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
+    let off: [fn(&mut Engine) -> Output; 2] = [|e| e.set_tone3(false).unwrap(), |e| e.set_fuzzy(0).unwrap()];
+    let mut e = real(Layout::Standard, &dir());
+    e.set_rerank(false).unwrap();
+    e.set_prediction(false).unwrap();
+    e.set_user_word_marking(true);
+    for (reading, flags) in [
+        ("ㄌㄧㄣˊ ㄒㄧㄢ ㄕㄥ˙", 0),
+        ("ㄒㄧㄠˇ ㄆㄥˊ ㄧㄡ˙", 0),
+        ("ㄌㄧㄣˊ ㄩㄝˋ ㄌㄧㄤ˙", 0),
+        ("ㄗㄨㄥˊ ㄊㄨㄥˇ", 0),
+        ("ㄒㄧㄠˊ ㄗㄨㄥˊ ㄊㄨㄥˇ", 0),
+        ("ㄨㄛˇ ㄒㄧˇ ㄏㄨㄤˊ", FUZZY_ONE_SYM),
+        ("ㄋㄧˇ ㄏㄡˊ ㄇㄚ˙", FUZZY_ONE_SYM),
+    ] {
+        let unknown = reading.split(' ').filter(|s| !lex.has_syllable(s)).count();
+        assert!(unknown > 0 || flags != 0, "premise: {reading}");
+        // With a file of `listed` and nothing learned.
+        let fresh = |e: &mut Engine, listed: &str| {
+            let d = dir();
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(core::user_store::FILE), format!("{}\n{listed}", core::user_words::HEADER)).unwrap();
+            e.reset(ResetMode::Discard);
+            e.set_tone3(true).unwrap();
+            e.set_fuzzy(flags).unwrap();
+            e.set_learning_read(true);
+            e.learning_open(&d).unwrap();
+            assert_eq!(e.user_words_open(&d), None);
+            d
+        };
+        let d = fresh(&mut e, "");
+        let n = reading.split(' ').count();
+        typed(&mut e, "", reading);
+        assert_eq!(e.syllables().join(" "), reading, "premise: all of it was taken");
+        // Its first character is another one than is shown.
+        press(&mut e, &[k(Home), k(Right)]);
+        let mut o = e.key(k(Space)).unwrap();
+        while o.candidates[o.selected.unwrap()].chars().count() != 1 || o.preedit.starts_with(&o.candidates[o.selected.unwrap()]) {
+            o = e.key(k(Right)).unwrap();
+        }
+        e.key(k(Enter)).unwrap();
+        press(&mut e, &[&[k(Home)][..], &vec![shift(Right); n]].concat());
+        let o = e.key(k(Enter)).unwrap();
+        let word = o.preedit.clone();
+        assert_eq!((o.user_word_result, list(&e)), (Some(MarkedWord::Added), vec![pair(reading, &word)]));
+        assert_eq!(e.key(k(Enter)).unwrap().commit, word);
+        assert_eq!(typed(&mut e, "", reading).preedit, word);
+        assert_eq!(typed(&mut e, "我們", reading).preedit, word, "where nothing was learned");
+        let o = e.key(k(Space)).unwrap();
+        assert_eq!((o.candidates.first(), o.candidates.iter().filter(|c| **c == word).count()), (Some(&word), 1));
+        e.key(k(Esc)).unwrap();
+        let _ = fs::remove_dir_all(&d);
+        // The setting that reads the syllable goes: the word stays, and what is left when it goes too is still a text that can be edited and sent.
+        for off in off {
+            for gone in ["removed", "hidden", "cleared", "a syllable less", "one in between", "picked away"] {
+                let d = fresh(&mut e, &format!("{reading}\t{word}\n"));
+                assert_eq!(typed(&mut e, "", &format!("{reading} ㄗㄞˋ ㄐㄧㄚ")).preedit, format!("{word}在家"), "{gone}");
+                press(&mut e, &[&[k(Home)][..], &vec![k(Right); n]].concat());
+                if e.key(k(Space)).unwrap().candidates[0] != word {
+                    panic!("premise");
+                }
+                e.key(k(Enter)).unwrap();
+                assert_eq!(off(&mut e).preedit, format!("{word}在家"), "{gone}");
+                let mut left = n + 2;
+                match gone {
+                    "removed" => e.user_word_remove(reading, &word).unwrap(),
+                    "hidden" => drop(e.set_learning_read(false)),
+                    "cleared" => e.user_words_clear().unwrap(),
+                    "a syllable less" => {
+                        press(&mut e, &[k(Home), k(Right), k(Backspace)]);
+                        left -= 1;
+                    }
+                    "one in between" => {
+                        press(&mut e, &[&[k(Home), k(Right)][..], &keys_of(Layout::Standard, "ㄏㄣˇ")].concat());
+                        left += 1;
+                    }
+                    _ => {
+                        e.key(k(Space)).unwrap();
+                        press(&mut e, &[k(Right), k(Enter)]);
+                    }
+                }
+                e.key(k(End)).unwrap();
+                let o = press(&mut e, &keys_of(Layout::Standard, "ㄊㄚ"));
+                assert_eq!(o.preedit.chars().count(), left + 1, "{reading}, {gone}: {}", o.preedit);
+                assert!(o.preedit.ends_with("在家他"), "{reading}, {gone}: {}", o.preedit);
+                for i in 0..=left {
+                    press(&mut e, &[&[k(Home)][..], &vec![k(Right); i + 1], &[k(Space), k(Esc)]].concat());
+                }
+                assert_eq!(e.key(k(Enter)).unwrap().commit, o.preedit, "{reading}, {gone}");
+                let _ = fs::remove_dir_all(&d);
+            }
+        }
+    }
+}
+
+/// The lexicon has one number for every syllable that it lacks. The words of the user are told apart by the syllables themselves: in the text (with what
+/// the decoder keeps from the key before), in the window, in what is learned and forgotten, in both files and in Double Pinyin, also where no syllable of
+/// that sound is in the lexicon in any tone.
+#[test]
+fn two_syllables_that_the_lexicon_lacks_are_not_one() {
+    // The light tones of 生 and 朋 are read by the rule for light tones, ㄍㄥ and ㄎㄥ as ㄏㄥ by the one for a slip.
+    let more = "ㄕㄥ 生 -4.0\nㄆㄥˊ 朋 -4.0\nㄏㄥ 哼 -4.0\n";
+    for (a, b, flags, keys) in [(("ㄩㄝˋ ㄕㄥ˙", "閱生"), ("ㄩㄝˋ ㄆㄥ˙", "閱朋"), 0, ("ytug", "ytpg")), (("ㄩㄝˋ ㄍㄥ", "閱更"), ("ㄩㄝˋ ㄎㄥ", "閱坑"), FUZZY_ONE_SYM, ("ytgg", "ytkg"))] {
+        let d = dir();
+        fs::create_dir_all(&d).unwrap();
+        let words = |list: &[(&str, &str)]| list.iter().map(|(r, w)| format!("{r}\t{w}\n")).collect::<String>();
+        fs::write(d.join(core::user_store::FILE), format!("{}\n{}", core::user_words::HEADER, words(&[a, b]))).unwrap();
+        let line = |c: &str, (r, w): (&str, &str)| format!("{c}\t{}\t{w}\t2\t{DAY}\n", r.replace(' ', "-"));
+        let rows = format!("{}\n{}{}", core::learn_store::HEADER, line("我們", a), line("我們", b));
+        for f in [LEARNING, core::learn_store::PREV] {
+            fs::write(d.join(f), &rows).unwrap();
+        }
+        let lex = Arc::new(Lexicon::parse(&format!("{LEX}{more}")).unwrap());
+        assert!([a.0, b.0].iter().all(|r| !lex.has_syllable(r.split(' ').nth(1).unwrap())), "premise");
+        let mut e = tiny_with(more);
+        e.set_fuzzy(flags).unwrap();
+        e.learning_open(&d).unwrap();
+        assert_eq!(e.user_words_open(&d), None);
+        assert_eq!((list(&e).len(), e.user_words_page(0, 1).unreadable), (2, 0), "both lines are read");
+        for before in ["", "我們", "他"] {
+            for (mine, other) in [(a, b), (b, a), (a, b)] {
+                // Only the last syllable is typed anew.
+                let shown = if before == "他" && mine == b { press(&mut e, &[&[k(Backspace)][..], &keys_of(Layout::Standard, mine.0.split(' ').nth(1).unwrap())].concat()) } else { typed(&mut e, before, mine.0) };
+                assert_eq!(shown.preedit, mine.1, "{before}");
+                let o = e.key(k(Space)).unwrap();
+                assert!(o.candidates[0] == mine.1 && !o.candidates.iter().any(|c| *c == other.1), "{before} {:?}", o.candidates);
+                e.key(k(Esc)).unwrap();
+            }
+        }
+        let double = |e: &mut Engine| {
+            e.set_layout(Layout::Flypy);
+            let shown = [(keys.0, a), (keys.1, b)].map(|(keys, w)| {
+                e.reset(ResetMode::Discard);
+                let o = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
+                let other = if w == a { b } else { a };
+                assert!(!o.candidates.iter().any(|c| *c == other.1), "{:?}", o.candidates);
+                o.candidates.iter().any(|c| *c == w.1)
+            });
+            e.reset(ResetMode::Discard);
+            e.set_layout(Layout::Standard);
+            shown
+        };
+        assert_eq!(double(&mut e), [true, true]);
+        // One goes, with what was learned about it. The other stays, and so does its record.
+        assert_eq!(e.user_word_remove(a.0, a.1), Ok(()));
+        for f in [LEARNING, core::learn_store::PREV, core::user_store::FILE] {
+            let text = fs::read_to_string(d.join(f)).unwrap();
+            assert!(!text.contains(a.1) && text.contains(b.1), "{f}");
+        }
+        assert_eq!(typed(&mut e, "我們", b.0).preedit, b.1);
+        assert_ne!(typed(&mut e, "我們", a.0).preedit, a.1);
+        assert_eq!(double(&mut e), [false, true]);
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+/// A syllable that only the rule for a slip reads is in no record, as nobody says it is right. In a word of the user it is: the word is there under it, and
+/// has no other way back over another one that was picked in the same place.
+#[test]
+fn a_word_with_such_a_syllable_is_learned_like_any_other() {
+    for marked_ in [false, true] {
+        let mut e = tiny(&dir());
+        e.set_fuzzy(FUZZY_ONE_SYM).unwrap();
+        let sound = "ㄒㄧˇ ㄏㄨㄤ";
+        typed(&mut e, "我們", sound);
+        press(&mut e, &[k(Home), k(Right)]);
+        assert_eq!(pick(&mut e, "洗").unwrap().preedit, "洗歡", "premise");
+        assert_eq!(e.syllables().join(" "), sound, "premise");
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+        e.reset(ResetMode::Discard);
+        assert_eq!(typed(&mut e, "我們", sound).preedit, "洗歡");
+        pick(&mut e, "喜歡").unwrap();
+        e.key(k(Enter)).unwrap();
+        assert_eq!(typed(&mut e, "我們", sound).preedit, "喜歡", "premise: picked away from");
+        if marked_ {
+            press(&mut e, &[k(Home), k(Right)]);
+            pick(&mut e, "洗").unwrap();
+            mark(&mut e, 2);
+            assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+        } else {
+            pick(&mut e, "洗歡").unwrap();
+        }
+        assert_eq!(e.key(k(Enter)).unwrap().commit, "洗歡");
+        assert_eq!(typed(&mut e, "我們", sound).preedit, "洗歡", "marked: {marked_}");
+        assert_eq!(all_known(&e).iter().filter(|r| r.1.contains("ㄏㄨㄤ")).map(|r| r.2.as_str()).collect::<Vec<_>>(), ["洗歡"], "and no other");
+    }
+}
+
+/// The colloquial rows have syllables of their own, which no other reading has. A word of the user under one of them stands beside the row, with the switch
+/// that reads those rows on; with it off neither the row nor the syllable is there, and nothing goes wrong.
+#[test]
+fn a_word_beside_a_colloquial_row_with_a_syllable_of_its_own() {
+    let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
+    let rows: Vec<_> = lex.colloq_rows().into_iter().filter(|(k, _)| k.iter().any(|s| !lex.has_syllable(s))).collect();
+    assert!(!rows.is_empty(), "premise");
+    let mut e = real(Layout::Standard, &dir());
+    e.set_rerank(false).unwrap();
+    e.set_prediction(false).unwrap();
+    let mut both = 0;
+    for (k_, row) in rows {
+        let (reading, word) = (k_.join(" "), format!("閱{}", row.chars().skip(1).collect::<String>()));
+        let d = dir();
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(core::user_store::FILE), format!("{}\n{reading}\t{word}\n", core::user_words::HEADER)).unwrap();
+        e.reset(ResetMode::Discard);
+        e.set_tone3(true).unwrap();
+        e.learning_open(&d).unwrap();
+        assert_eq!(e.user_words_open(&d), None);
+        typed(&mut e, "", &reading);
+        if e.syllables() != k_ {
+            continue; // the key does not take the syllable there
+        }
+        both += 1;
+        let o = e.key(k(Space)).unwrap();
+        assert!(o.candidates[0] == word && o.candidates.contains(&row), "{reading} {row}: {:?}", o.candidates);
+        e.key(k(Esc)).unwrap();
+        assert_eq!(pick(&mut e, &row).unwrap().preedit, row);
+        e.key(k(Enter)).unwrap();
+        assert_eq!(typed(&mut e, "", &reading).preedit, row, "picked away from");
+        assert_eq!(pick(&mut e, &word).unwrap().preedit, word);
+        assert_eq!(e.set_tone3(false).unwrap().preedit, word);
+        e.user_word_remove(&reading, &word).unwrap();
+        let o = press(&mut e, &keys_of(Layout::Standard, "ㄊㄚ"));
+        assert_eq!(o.preedit.chars().count(), k_.len() + 1, "{reading}: {}", o.preedit);
+        assert!(all_known(&e).iter().any(|r| r.2 == row) && !all_known(&e).iter().any(|r| r.2 == word), "{reading}");
+        let _ = fs::remove_dir_all(&d);
+    }
+    assert!(both > 0, "premise");
+}
+
+/// `syl` as it is typed by someone who mixes up two sounds (1), raises a third tone before another (2), says the last syllable of a word lightly (3), or
+/// slips by one key in the column (4). What the engine does not take is not used.
+fn heard(syl: &str, how: usize, next: Option<&str>, g: &mut Rng) -> String {
+    let swap = |s: &str, sets: &[&str], g: &mut Rng| -> String {
+        let at = g.below(s.chars().count());
+        let c = s.chars().nth(at).unwrap();
+        let Some(set) = sets.iter().find(|x| x.contains(c)) else { return s.to_string() };
+        let to = set.chars().nth(g.below(set.chars().count())).unwrap();
+        s.chars().enumerate().map(|(i, x)| if i == at { to } else { x }).collect()
+    };
+    match how {
+        1 => swap(syl, &["ㄓㄗ", "ㄔㄘ", "ㄕㄙ", "ㄣㄥ", "ㄢㄤ", "ㄋㄌ", "ㄈㄏ"], g),
+        2 if syl.ends_with('ˇ') && next.is_some_and(|n| n.ends_with('ˇ')) => syl.replace('ˇ', "ˊ"),
+        3 if next.is_none() => format!("{}˙", syl.trim_end_matches(['ˊ', 'ˇ', 'ˋ', '˙'])),
+        4 => swap(syl, &["ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ", "ㄧㄨㄩ", "ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ"], g),
+        _ => syl.to_string(),
+    }
+}
+
+/// Words of the real lexicon one after another, typed as the lexicon has them or as they are heard; characters picked in the window, wherever that writes
+/// another sound; a part of it marked and added, and sent. The list has the typed sounds, and the same keys bring the word up, wherever one pick of it in
+/// the window does.
+#[test]
+fn the_same_keys_bring_an_added_word_up() {
+    let n: usize = std::env::var("MARK_SOUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(600);
+    let mut g = Rng(std::env::var("MARK_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(3));
+    let mut words: Vec<Vec<String>> = Vec::new();
+    for l in fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt")).unwrap().lines() {
+        let f: Vec<&str> = l.split(' ').collect();
+        if f.len() >= 3 && f[0].starts_with(|c| ('ㄅ'..='ㄩ').contains(&c)) && (1..=4).contains(&f[1].chars().count()) && f[2].parse::<f64>().is_ok_and(|p| p > -4.6) {
+            words.push(f[0].split('-').map(String::from).collect());
+        }
+    }
+    let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
+    let mut e = real(Layout::Standard, &dir());
+    e.set_rerank(false).unwrap();
+    e.set_prediction(false).unwrap();
+    e.set_user_word_marking(true);
+    let to = |e: &mut Engine, at: usize| drop(press(e, &[&[k(Home)][..], &vec![k(Right); at]].concat()));
+    let part = |t: &str, at: usize, n: usize| t.chars().skip(at).take(n).collect::<String>();
+    // (added, stored under another sound than the composition had, lost) for each way of typing
+    let (mut added, mut other, mut unknown, mut lost, mut nor_picked, mut elsewhere, mut pulled) = ([0; 5], [0; 5], [0; 5], Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..n {
+        let how = i % 5;
+        let flags = [0, FUZZY_SOUND, 0, 0, if g.below(2) == 0 { FUZZY_ONE_SYM } else { FUZZY_ADJACENT }][how];
+        let mut sounds: Vec<String> = Vec::new();
+        for _ in 0..1 + g.below(3) {
+            let w = &words[g.below(words.len())];
+            for (j, s) in w.iter().enumerate() {
+                let way = if g.below(3) == 0 { 0 } else { how };
+                sounds.push(heard(s, way, w.get(j + 1).map(String::as_str), &mut g));
+            }
+        }
+        let before = ["", "", "我們", "今天的"][g.below(4)];
+        let text = sounds.join(" ");
+        if sounds.len() < 2 {
+            continue;
+        }
+        let fresh = |e: &mut Engine, listed: &str| {
+            let d = dir();
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(core::user_store::FILE), format!("{}\n{listed}", core::user_words::HEADER)).unwrap();
+            e.reset(ResetMode::Discard);
+            e.learning_open(&d).unwrap();
+            assert_eq!(e.user_words_open(&d), None);
+            e.set_fuzzy(flags).unwrap();
+            d
+        };
+        let d = fresh(&mut e, "");
+        typed(&mut e, before, &text);
+        if e.syllables() != sounds {
+            let _ = fs::remove_dir_all(&d);
+            continue; // not all of it was taken
+        }
+        // How the picks go: at which place, and how far down the window.
+        let picks: Vec<(usize, usize)> = (0..g.below(4)).map(|_| (1 + g.below(sounds.len()), g.below(14))).collect();
+        let picked = |e: &mut Engine, at: usize, down: usize| {
+            to(e, at);
+            let mut o = e.key(k(Space)).unwrap();
+            for _ in 0..down % o.total.max(1) as usize {
+                o = e.key(k(Right)).unwrap();
+            }
+            e.key(k(if o.selected.is_some() { Enter } else { Esc })).unwrap();
+        };
+        for &(at, down) in &picks {
+            picked(&mut e, at, down);
+        }
+        if e.syllables().len() != sounds.len() {
+            let _ = fs::remove_dir_all(&d);
+            continue;
+        }
+        let len = (2 + g.below(3)).min(sounds.len());
+        let from = g.below(sounds.len() - len + 1);
+        let now = e.syllables()[from..from + len].join(" ");
+        let own = sounds[from..from + len].join(" ");
+        to(&mut e, from);
+        let was = press(&mut e, &vec![shift(Right); len]);
+        let word = marked(&was).unwrap();
+        if word.chars().any(|c| core::user_words::stored_form(c).is_none()) {
+            let _ = fs::remove_dir_all(&d);
+            continue; // a picture or a symbol was picked
+        }
+        let o = e.key(k(Enter)).unwrap();
+        let what = format!("{how} {flags} [{before}] {text}, picks {picks:?}, {word} at {from}, {now}");
+        assert_eq!((o.user_word_result, &o.preedit, o.cursor_utf16), (Some(MarkedWord::Added), &was.preedit, was.cursor_utf16), "{what}");
+        assert_eq!(list(&e), [pair(&own, &core::user_words::as_stored(&word))], "{what}");
+        added[how] += 1;
+        other[how] += usize::from(now != own);
+        unknown[how] += usize::from(sounds[from..from + len].iter().any(|s| !lex.has_syllable(s)));
+        assert_eq!(e.key(k(Enter)).unwrap().commit, was.preedit, "{what}");
+        let (learned, beside) = (all_known(&e), picks.iter().any(|p| p.0 <= from || p.0 > from + len));
+        let again = typed(&mut e, before, &text).preedit;
+        let _ = fs::remove_dir_all(&d);
+        if part(&again, from, len) == word {
+            continue;
+        }
+        // What was learned is learned behind the text that was sent. A pick that the mark cut is not, so what it left in front can be another text now.
+        if part(&again, 0, from) != part(&was.preedit, 0, from) {
+            elsewhere.push(format!("{what}: {} then {again}", was.preedit));
+            continue;
+        }
+        // The word in the list beforehand, and picked in the window after the same picks; without those in it when they wrote another sound there.
+        let d = fresh(&mut e, &format!("{own}\t{word}\n"));
+        assert_eq!(list(&e), [pair(&own, &core::user_words::as_stored(&word))], "{what}");
+        for inside in [true, false] {
+            typed(&mut e, before, &text);
+            for &(at, down) in picks.iter().filter(|p| inside || p.0 <= from || p.0 > from + len) {
+                picked(&mut e, at, down);
+            }
+            if e.syllables().len() == sounds.len() && e.syllables()[from..from + len] == sounds[from..from + len] {
+                break;
+            }
+        }
+        to(&mut e, from + len);
+        let there = pick(&mut e, &word).is_some();
+        e.key(k(Enter)).unwrap();
+        let by_pick = typed(&mut e, before, &text).preedit;
+        let _ = fs::remove_dir_all(&d);
+        let what = format!("{what}: {again}; picked in the window ({there}): {by_pick}");
+        if part(&by_pick, from, len) != word {
+            nor_picked.push(what);
+        } else if beside && !learned.is_empty() && !learned.iter().any(|r| r.1 == own) {
+            // The word came up by itself, so nothing was to be learned; a pick beside it was, behind the text of before, and pulls that back.
+            pulled.push(format!("{what}, {learned:?}"));
+        } else {
+            lost.push(format!("{what}, {learned:?}"));
+        }
+    }
+    println!("{added:?} words, {other:?} with another sound under them, {unknown:?} with a syllable the lexicon lacks");
+    println!("{} that do not come up when picked in the window either: {nor_picked:#?}", nor_picked.len());
+    println!("{} behind another text than was sent: {elsewhere:#?}", elsewhere.len());
+    println!("{} pulled back by a pick beside them: {pulled:#?}", pulled.len());
+    assert!(lost.is_empty(), "{} of {added:?}: {lost:#?}", lost.len());
+    let few = |v: &[String]| v.len() * 50 <= added.iter().sum::<usize>();
+    assert!(few(&nor_picked) && few(&elsewhere) && few(&pulled), "{} {} {}", nor_picked.len(), elsewhere.len(), pulled.len());
+    assert!(added.iter().all(|&a| a * 12 > n) && other[1] > 0 && other[2] + other[3] > 0 && unknown[3] > 0 && unknown[4] > 0, "{added:?} {other:?} {unknown:?}");
+}
+
 // ---- the list and its file ----
 
 /// 兀 is in the lexicon a second time, as U+FA0C, which looks the same. The list has the ordinary one, and the composition goes on with that: it is
@@ -2031,6 +2512,76 @@ fn marking_changes_nothing_but_the_marked() {
     let done: Vec<_> = std::thread::scope(|s| [1, 2, 3, 4].map(|seed| s.spawn(move || run(seed))).into_iter().map(|t| t.join().unwrap()).collect());
     let (under, acted, long) = done.iter().fold((0, 0, 0), |a, d| (a.0 + d.0, a.1 + d.1, a.2.max(d.2)));
     assert!(under > steps / 6 && acted > steps / 25 && long > 61, "premise: {done:?}");
+}
+
+/// The key that makes the text 128 long sends all of it, with an added word in it and with a mark that was open: the mark goes, and the word was learned.
+#[test]
+fn the_key_that_fills_the_text_sends_it_with_the_word() {
+    for marked_then in [false, true] {
+        for behind in [false, true] {
+            let mut e = tiny(&dir());
+            let filler = |n: usize| vec!["ㄊㄚ"; n].join(" ");
+            let n = MAX_SYLLABLES - 3;
+            assert_eq!(typed(&mut e, "", &format!("ㄩㄝˋ ㄒㄧㄣ {}", filler(n))).preedit.chars().count(), MAX_SYLLABLES - 1, "premise");
+            press(&mut e, &[k(Home), k(Right)]);
+            pick(&mut e, "閱").unwrap();
+            let was = press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+            let o = e.key(k(Enter)).unwrap();
+            assert_eq!((o.user_word_result, &o.preedit, o.commit.as_str()), (Some(MarkedWord::Added), &was.preedit, ""), "adding sends nothing");
+            let word: String = was.preedit.chars().take(2).collect();
+            if behind {
+                e.key(k(End)).unwrap();
+            }
+            if marked_then {
+                assert!(mark(&mut e, 1).user_word_marking);
+            }
+            // The first symbol takes the mark away, as any key does; the tone or the space makes the syllable.
+            let keys = keys_of(Layout::Standard, "ㄏㄣˇ");
+            let (last, first) = keys.split_last().unwrap();
+            assert!(!press(&mut e, first).user_word_marking);
+            let o = e.key(*last).unwrap();
+            assert_eq!((o.commit.chars().count(), o.preedit.as_str(), o.user_word_marking), (MAX_SYLLABLES, "", false));
+            let split = marked_then && !behind; // the syllable went where the mark ended, into the word
+            assert!(o.commit.contains(&word) != split && o.commit.contains('很'), "{}", o.commit);
+            assert!(!e.key(shift(Left)).unwrap().user_word_marking, "nothing to mark");
+            assert_eq!(typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ").preedit, word);
+        }
+    }
+}
+
+/// Another layout chosen while something is marked: the text goes with the mark, as without one, the words stay, and the new layout starts afresh.
+#[test]
+fn a_layout_chosen_under_a_mark_starts_afresh() {
+    use Layout::{Eten, Flypy, Pinyin, Standard};
+    for (from, to) in [(Standard, Eten), (Eten, Standard), (Standard, Flypy), (Eten, Pinyin), (Standard, Pinyin)] {
+        let mut e = tiny(&dir());
+        e.set_layout(from);
+        press(&mut e, &keys_of(from, "ㄩㄝˋ ㄒㄧㄣ"));
+        e.key(k(Home)).unwrap();
+        e.key(k(Right)).unwrap();
+        pick(&mut e, "閱").unwrap();
+        press(&mut e, &[k(End), shift(Left), shift(Left)]);
+        let word = e.key(k(Enter)).unwrap().preedit;
+        e.key(k(Left)).unwrap();
+        let o = press(&mut e, &[k(End), shift(Left)]);
+        assert!(o.user_word_marking && o.preedit == word, "premise");
+        let o = e.set_layout(to);
+        assert_eq!((o.preedit.as_str(), o.commit.as_str(), o.user_word_marking, o.user_word_result), ("", "", false, None));
+        let o = e.key(shift(Left)).unwrap();
+        assert!(!o.user_word_marking && !o.handled);
+        assert_eq!(list(&e), [pair("ㄩㄝˋ ㄒㄧㄣ", &word)]);
+        if matches!(to, Standard | Eten) {
+            assert_eq!(press(&mut e, &keys_of(to, "ㄩㄝˋ ㄒㄧㄣ")).preedit, word);
+            assert_eq!(marked(&mark(&mut e, 2)).as_deref(), Some(word.as_str()));
+            assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+        }
+        e.reset(ResetMode::Discard);
+        e.set_layout(from);
+        press(&mut e, &keys_of(from, "ㄩㄝˋ ㄒㄧㄣ"));
+        assert_eq!(marked(&mark(&mut e, 2)).as_deref(), Some(word.as_str()));
+        // The same layout again is no switch: the mark stays.
+        assert_eq!(marked(&e.set_layout(from)).as_deref(), Some(word.as_str()));
+    }
 }
 
 /// Double Pinyin has no cursor in its composition and Hanyu Pinyin takes no words of the user: nothing is marked there.

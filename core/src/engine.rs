@@ -4622,7 +4622,8 @@ impl Engine {
                 .iter()
                 .flat_map(|f| {
                     let Some(pre) = f.pre.as_ref().filter(|p| **p != f.word && !self.is_punct(f.start)) else { return Vec::new() };
-                    if (f.start..f.end).any(u) {
+                    // A word of the user is in the list under what was typed: its record is no other key than that.
+                    if (f.start..f.end).any(u) && !self.is_user_word(&self.syls[f.start..f.end], &f.word) {
                         return Vec::new();
                     }
                     let off: usize = (0..f.start).map(|i| self.token_width(i)).sum();
@@ -5460,6 +5461,7 @@ impl Engine {
             self.cands = None;
         }
         self.fuzzy = new;
+        self.keep_typable();
         self.clear_pred();
         if let Err(e) = self.refresh() {
             self.clear_all();
@@ -5485,10 +5487,18 @@ impl Engine {
     }
 
     /// A setting takes readings away: a word that is held under a syllable the lexicon lacks is free again, so that the syllable is rewritten with the
-    /// others, and what was typed is not read again where it is no syllable of the lexicon.
+    /// others.
     fn let_go_of_shown(&mut self) {
         self.fixed.retain(|f| f.shown_lp.is_none());
-        self.as_typed.retain(|t| self.lex.has_syllable(&t.1));
+    }
+
+    /// After a setting took readings away: a sound that could not be typed any more is not what will be typed again.
+    fn keep_typable(&mut self) {
+        use crate::tone3::{neutral_single, unaccepted};
+        let (lex, sandhi) = (&self.lex, self.tone3 && self.lm.is_some());
+        let taken = |s: &str| lex.has_single(s) || (sandhi && (unaccepted(lex, s) || neutral_single(lex, s))) || self.adjacent_accepts(s) || self.one_sym_accepts(s, 1);
+        let kept: Vec<(usize, String)> = self.as_typed.iter().filter(|t| t.1.starts_with(PUNCT_PREFIX) || taken(&t.1)).cloned().collect();
+        self.as_typed = kept;
     }
 
     /// `set_fuzzy`'s rewrite: each syllable of the composition the lexicon lacks (not under a fixed word, no punctuation or English token, no sandhi one) is
@@ -5560,6 +5570,7 @@ impl Engine {
             }
         }
         self.tone3 = on;
+        self.keep_typable();
         self.clear_pred();
         if let Err(e) = self.refresh() {
             self.clear_all();
@@ -5584,9 +5595,14 @@ impl Engine {
         if !crate::tone3::neutral_single(&self.lex, syl) {
             return None;
         }
+        self.best_tone(syl)
+    }
+
+    /// The one of X, Xˊ, Xˇ, Xˋ whose best one-syllable entry scores highest, the earlier one on a tie; `None` when none has one.
+    fn best_tone(&self, syl: &str) -> Option<String> {
         let top = |t: &String| self.lex.entries(std::slice::from_ref(t)).first().map(|e| e.1);
         let mut best: Option<(f64, String)> = None;
-        for t in crate::tone3::four(syl)? {
+        for t in crate::tone3::four(&format!("{}˙", crate::flypy::strip_tone(syl)))? {
             if let Some(sc) = top(&t).filter(|&sc| best.as_ref().is_none_or(|b| sc > b.0)) {
                 best = Some((sc, t));
             }
@@ -8274,6 +8290,12 @@ impl Engine {
         self.invalidate();
         if let Some(st) = self.lm.clone() {
             self.unigram_spans.clear();
+            let counts = (self.guard_skips, self.fuzzy_skips, self.sinit);
+            let result = self.refresh_lm(&st);
+            if result.is_ok() || !self.respell_unread() {
+                return result;
+            }
+            (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
             return self.refresh_lm(&st);
         }
         let mut out = String::new();
@@ -8309,6 +8331,29 @@ impl Engine {
         self.display = out;
         self.unigram_spans = spans;
         Ok(())
+    }
+
+    /// A stretch had no path. A word of the user holds the sounds that were typed, also one that the lexicon does not have, or has in longer words only
+    /// (docs/spec/user-words.md §2.2). Once the word goes or is taken apart, such a syllable stands for itself, and a setting that was turned off since may
+    /// have been the only thing that read it. It is stored as a reading of the lexicon, as `set_tone3` and `set_fuzzy` do with the free ones. False when
+    /// there was none.
+    fn respell_unread(&mut self) -> bool {
+        let (t3, flags) = (self.t3(), self.effective_fuzzy());
+        let mut found = false;
+        for (i, t3) in t3.iter().enumerate() {
+            let s = &self.syls[i];
+            let read = |lex: &Lexicon| !lex.has_syllable(s) && [false, true].iter().any(|&extra| !lex.unknown_alts(s, flags, extra).is_empty());
+            if self.is_punct(i) || self.fixed.iter().any(|f| f.start <= i && i < f.end) || self.lex.has_single(s) || t3.unaccepted || read(&self.lex) {
+                continue;
+            }
+            let third = crate::tone3::third(s).filter(|_| crate::tone3::unaccepted(&self.lex, s));
+            let near = || self.lex.adjacent_alts(s).first().or(self.lex.one_sym_alts(s).first()).map(|a| a.to_string());
+            if let Some(to) = third.or_else(|| self.best_tone(s)).or_else(near) {
+                self.syls[i] = to;
+                found = true;
+            }
+        }
+        found
     }
 
     /// The score of a fixed word and what the demotion table takes from it.
