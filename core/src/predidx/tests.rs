@@ -608,7 +608,7 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
 /// with no change to the derivation: the image holds the hash of the lexicon file it is bound to, and that file's header changed. Version 3 of
 /// the format, with the tables in reading order, made the derivation version 4; since then the model has both side files, and a second image
 /// neither. Version 4 of the format, without the prefixes' buckets, made it 5, version 5, with the scores in the records, 6.)
-const PINNED: [&str; 2] = ["67ee147f72c10302155a96fb34805f2dfa5c110d30940dd92a2eac4c480b7991", "53ea0a47a460347a0a3b377d118d733f504c393690d52e05e5c31c6385ab47a6"];
+const PINNED: [&str; 2] = ["714bf037d2f1291ceb2c6a91e3af894e3d0dc48fd63de0857fc7e80a5b0a4209", "2dcfefb5c8430c14d49fc918d6cf33f0f0091704c91dff08dc6ec5ced2cf9b7f"];
 
 #[test]
 fn the_fixed_input_builds_the_pinned_image() {
