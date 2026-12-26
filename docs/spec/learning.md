@@ -392,7 +392,7 @@
 
 ### 10.6 Time Machine 與揭露
 
-- 預設會進 Time Machine 備份（換電腦時記憶跟著走）。選單「不要備份選字記憶」對目錄設 `isExcludedFromBackup`（設在目錄上，才不會因為清除刪檔而消失）。
+- 預設會進 Time Machine 備份（換電腦時記憶跟著走）。選單「不要備份選字記憶與自訂詞」對目錄設 `isExcludedFromBackup`（設在目錄上，才不會因為清除刪檔而消失）。
 - 清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。
 - 學習檔記錄使用者改選或從預測列選過的詞（可能包含人名）、前文最多 2 個漢字、讀音與日期；它不受 macOS 的隱私權限保護，靠 FileVault 加密。
 
@@ -404,7 +404,7 @@
 
 - 暫停時的固定字串（3.3），在最上面。
 - 「清除選字記憶…」：呼叫 `confirmAndClear`，設定視窗裡的清除按鈕走同一條。
-- 「不要備份選字記憶」：勾選狀態是目錄的 `isExcludedFromBackup`；切換失敗時勾選維持原值。
+- 「不要備份選字記憶與自訂詞」：勾選狀態是目錄的 `isExcludedFromBackup`；切換失敗時勾選維持原值。
 - 「選字記憶無法存檔」（灰色，不可點）：`learning_open` 失敗，或 `learning_status` 的 bit0 是 1 時顯示。
 
 學習檔路徑由 `Shell.learningURL()` 給（`applicationSupportDirectory/shanjie`），殼不建立目錄（核心在 `learning_open` 建 0700）。
@@ -413,7 +413,7 @@
 
 清除用系統的 `NSAlert`（`LearningDialogs`），不阻塞輸入法；輸入法是 agent app，跳窗前把自己帶到前面、關掉後把焦點還給原本的 App。
 
-- 標題「要清除選字記憶嗎？」；內文（`DialogText.clearMessage`）：「會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。」
+- 標題「要清除選字記憶嗎？」；內文（`DialogText.clearMessage`）：「會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。自訂詞會留著。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。」
 - 按鈕：「取消」是預設（Return），「清除」是破壞性動作。
 - 清除失敗（回非 0）：另跳「清除選字記憶失敗」視窗，內文「有檔案沒有刪掉，請再試一次。」，不假裝成功。
 - 所有固定字串不放 App 名稱、路徑或筆數。
