@@ -896,6 +896,17 @@ mod tests {
         assert_eq!(strip_tone("ㄨㄛˋ"), "ㄨㄛ");
     }
 
+    /// `user_words::Toneless` looks a word up once for each, and would find it twice.
+    #[test]
+    fn a_pair_has_no_syllable_twice() {
+        let twice = vec![(('l', 'r'), "ㄌㄨㄢ"), (('l', 'r'), "ㄌㄩㄢ"), (('l', 'r'), "ㄌㄨㄢ")];
+        let s = ShuangpinScheme::finalize(twice, [('l', "ㄌ")].into(), BTreeSet::new()).unwrap();
+        assert_eq!(s.parse_syllable('l', 'r'), Some(["ㄌㄨㄢ", "ㄌㄩㄢ"].as_slice()));
+        for s in [ShuangpinScheme::builtin_microsoft(), ShuangpinScheme::builtin_gb()] {
+            assert!(s.iter_pairs().all(|(_, bodies)| bodies.iter().collect::<BTreeSet<_>>().len() == bodies.len()));
+        }
+    }
+
     #[test]
     fn builtin_microsoft_and_gb_cover_all_414_canonical_syllables() {
         let ms = ShuangpinScheme::builtin_microsoft();

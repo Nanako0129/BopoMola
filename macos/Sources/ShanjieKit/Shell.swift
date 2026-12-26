@@ -2653,6 +2653,9 @@ public final class Shell {
             let code = e.learningOpen(dir: dir.path)
             learningOpenFailed = code != 0
             if code != 0 { Log.shell.error("shanjie_engine_learning_open failed, code \(code)") }
+            // Whatever is wrong with the one file, the other is used.
+            let words = e.userWordsOpen(dir: dir.path)
+            if words != 0 { Log.shell.error("shanjie_engine_user_words_open failed, code \(words)") }
         }
         // The Double Pinyin scheme (docs/spec/keys-and-composition.md §2.3): only a layout 2 engine gets it, and only the custom scheme reads the
         // disk, so a pack swap of a built-in scheme or of another layout does no file I/O here.

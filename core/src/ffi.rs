@@ -5,9 +5,10 @@
 #[cfg(panic = "abort")]
 compile_error!("C ABI requires panic=unwind");
 
-use crate::engine::{AssetMode, Engine, EngineError, Key, KeyKind, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, ResetMode, Shared, PACK_ALL};
+use crate::engine::{AssetMode, Engine, EngineError, Key, KeyKind, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, ResetMode, Shared, UserWordsPage, PACK_ALL};
 use crate::lm::Profile;
 use crate::tinylm::RerankLevel;
+use crate::user_store::{Refused, Why};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -22,7 +23,14 @@ pub const SHANJIE_ERR_LOAD: i32 = 3;
 pub const SHANJIE_ERR_INTERNAL: i32 = 4;
 /// docs/spec/semantic-rerank.md §7: `shanjie_engine_rerank_apply` changed nothing (stale, not run, already applied, every stretch kept its first);
 /// docs/spec/prediction.md §12.3: so does `shanjie_engine_pred_apply` (stale, not run, already applied, the row not owed any more).
+/// docs/spec/user-words.md §3.1: and `shanjie_engine_user_word_add` where nothing may be learned from the text.
 pub const SHANJIE_NO_CHANGE: i32 = 5;
+/// docs/spec/c-abi.md §4.1, `shanjie_engine_user_word_*` only: as many words, or as many bytes, as the file may hold.
+pub const SHANJIE_FULL: i32 = 6;
+/// The file of the user's words is not open, or it can be neither read nor written.
+pub const SHANJIE_UNAVAILABLE: i32 = 7;
+/// The list is not the one the caller was shown.
+pub const SHANJIE_STALE: i32 = 8;
 
 /// Holds a typed character, so no `Debug` (R2).
 #[repr(C)]
@@ -2042,6 +2050,235 @@ pub unsafe extern "C" fn shanjie_engine_learning_status(engine: *mut ShanjieEngi
     })
 }
 
+// The words the user added by hand (docs/spec/user-words.md): see core/include/shanjie.h for the semantics. None of these has an output, and a
+// code 4 resets nothing: no composition is half changed in them.
+
+/// One word of a `ShanjieUserWords`. Text of the user, so no `Debug` (R2).
+#[repr(C)]
+pub struct ShanjieUserWord {
+    pub reading: *const c_char,
+    pub word: *const c_char,
+    /// bit 0: its removal failed part way.
+    pub flags: u32,
+}
+
+/// A part of the list, and what holds for all of it.
+#[repr(C)]
+pub struct ShanjieUserWords {
+    pub version: u64,
+    /// 0 not open, 1 words can be added, 2 unavailable (`reason`).
+    pub state: u32,
+    pub reason: u32,
+    pub total: u32,
+    pub unreadable: u32,
+    pub has_corrupt: u32,
+    pub count: u32,
+    pub items: *const ShanjieUserWord,
+}
+
+/// What a `*mut ShanjieUserWords` really points to, as `OwnedOutput`. `text` holds every string, each with its NUL.
+#[repr(C)]
+struct OwnedUserWords {
+    page: ShanjieUserWords,
+    text: Vec<u8>,
+    _items: Vec<ShanjieUserWord>,
+}
+
+impl Drop for OwnedUserWords {
+    fn drop(&mut self) {
+        wipe_text(&mut self.text);
+    }
+}
+
+/// Zeroes text of the user before its memory is given back.
+fn wipe_text(text: &mut [u8]) {
+    wipe(text);
+    #[cfg(test)]
+    tests::freed(text);
+}
+
+/// Zeroes the bytes; a plain write to memory that is freed next could be left out by the compiler.
+fn wipe(bytes: &mut [u8]) {
+    for b in bytes {
+        // SAFETY: a valid, exclusively borrowed byte.
+        unsafe { ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
+
+/// The most words one page may have.
+const USER_WORDS_PAGE_MAX: u32 = 256;
+
+fn user_words_to_c(p: UserWordsPage) -> Option<*mut ShanjieUserWords> {
+    // Of the final size from the start: growing would leave copies behind.
+    let mut text = Vec::with_capacity(p.items.iter().map(|i| i.reading.len() + i.word.len() + 2).sum());
+    let mut at = Vec::with_capacity(p.items.len());
+    for i in &p.items {
+        let mut put = |s: &str| {
+            let start = text.len();
+            text.extend_from_slice(s.as_bytes());
+            text.push(0);
+            start
+        };
+        at.push((put(&i.reading), put(&i.word), u32::from(i.unfinished)));
+    }
+    // The core made these for this page alone.
+    for s in p.items.into_iter().flat_map(|i| [i.reading, i.word]) {
+        wipe_text(&mut s.into_bytes());
+    }
+    // SAFETY: each offset is inside `text`, which is not touched any more before it is wiped.
+    let string = |at: usize| unsafe { text.as_ptr().add(at) }.cast::<c_char>();
+    let items: Vec<ShanjieUserWord> = at.into_iter().map(|(r, w, flags)| ShanjieUserWord { reading: string(r), word: string(w), flags }).collect();
+    let page = ShanjieUserWords {
+        version: p.version,
+        state: if !p.open { 0 } else if p.why.is_none() { 1 } else { 2 },
+        reason: match p.why {
+            None => 0,
+            Some(Why::Link) => 1,
+            Some(Why::Owner) => 2,
+            Some(Why::Newer) => 3,
+            Some(Why::CorruptKept) => 4,
+            Some(Why::Io) => 5,
+            Some(Why::Broken) => 6,
+        },
+        total: u32::try_from(p.total).ok()?,
+        unreadable: u32::try_from(p.unreadable).ok()?,
+        has_corrupt: p.has_corrupt.into(),
+        count: u32::try_from(items.len()).ok()?,
+        items: if items.is_empty() { ptr::null() } else { items.as_ptr() },
+    };
+    Some(Box::into_raw(Box::new(OwnedUserWords { page, text, _items: items })).cast())
+}
+
+fn refused(r: Refused) -> i32 {
+    match r {
+        Refused::Gate => SHANJIE_NO_CHANGE,
+        Refused::Unavailable => SHANJIE_UNAVAILABLE,
+        Refused::Invalid => SHANJIE_ERR_INVALID,
+        Refused::Full => SHANJIE_FULL,
+        Refused::Stale => SHANJIE_STALE,
+        Refused::Failed => SHANJIE_ERR_LOAD,
+    }
+}
+
+/// `f` with the engine, the reading and the word, after the checks every function has that takes one.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `reading` and `word` are NULL or NUL-terminated strings.
+unsafe fn with_user_word(engine: *mut ShanjieEngine, reading: *const c_char, word: *const c_char, f: impl FnOnce(&mut Engine, &str, &str) -> Result<(), Refused>) -> i32 {
+    guard(|| {
+        if engine.is_null() || reading.is_null() || word.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: non-NULL, NUL-terminated per the caller contract.
+        let (Ok(reading), Ok(word)) = (unsafe { CStr::from_ptr(reading) }.to_str(), unsafe { CStr::from_ptr(word) }.to_str()) else {
+            return SHANJIE_ERR_INVALID;
+        };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        f(unsafe { &mut (*engine).0 }, reading, word).map_or_else(refused, |()| SHANJIE_OK)
+    })
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle; `dir` is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_words_open(engine: *mut ShanjieEngine, dir: *const c_char) -> i32 {
+    guard(|| {
+        if engine.is_null() || dir.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: non-NULL, NUL-terminated per the caller contract.
+        let Ok(dir) = unsafe { CStr::from_ptr(dir) }.to_str() else {
+            return SHANJIE_ERR_INVALID;
+        };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        match unsafe { &mut (*engine).0 }.user_words_open(Path::new(dir)) {
+            None => SHANJIE_OK,
+            Some(_) => SHANJIE_UNAVAILABLE,
+        }
+    })
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_words_list(engine: *mut ShanjieEngine, offset: u32, limit: u32, out: *mut *mut ShanjieUserWords) -> i32 {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if !(1..=USER_WORDS_PAGE_MAX).contains(&limit) {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let Some(p) = user_words_to_c(unsafe { &(*engine).0 }.user_words_page(offset as usize, limit as usize)) else {
+            return SHANJIE_ERR_INTERNAL;
+        };
+        // SAFETY: `out` checked non-NULL above.
+        unsafe { *out = p };
+        SHANJIE_OK
+    })
+}
+
+/// # Safety
+/// `words` is NULL or a pointer from `shanjie_engine_user_words_list` that was not freed yet.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_user_words_free(words: *mut ShanjieUserWords) {
+    guard(|| {
+        if !words.is_null() {
+            // SAFETY: every list is a boxed `OwnedUserWords` (see `user_words_to_c`), freed once.
+            drop(unsafe { Box::from_raw(words.cast::<OwnedUserWords>()) });
+        }
+        SHANJIE_OK
+    });
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle; `reading` and `word` are NULL or NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_word_add(engine: *mut ShanjieEngine, reading: *const c_char, word: *const c_char) -> i32 {
+    // SAFETY: forwarded caller contract.
+    unsafe { with_user_word(engine, reading, word, |e, r, w| e.user_word_add(r, w).map(|_| ())) }
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle; `reading` and `word` are NULL or NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_word_remove(engine: *mut ShanjieEngine, reading: *const c_char, word: *const c_char) -> i32 {
+    // SAFETY: forwarded caller contract.
+    unsafe { with_user_word(engine, reading, word, |e, r, w| e.user_word_remove(r, w)) }
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_words_discard(engine: *mut ShanjieEngine, version: u64, what: u32) -> i32 {
+    guard(|| {
+        if engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if !(1..=3).contains(&what) {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        unsafe { &mut (*engine).0 }.user_words_discard(version, what & 1 != 0, what & 2 != 0).map_or_else(refused, |()| SHANJIE_OK)
+    })
+}
+
+/// # Safety
+/// `engine` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_words_clear(engine: *mut ShanjieEngine) -> i32 {
+    guard(|| {
+        if engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        unsafe { &mut (*engine).0 }.user_words_clear().map_or_else(refused, |()| SHANJIE_OK)
+    })
+}
+
 // S7c-2a (docs/spec/semantic-rerank.md §7): the small character model and the two-phase rerank. See
 // core/include/shanjie.h for the semantics, ownership and threading rules.
 
@@ -2593,6 +2830,13 @@ mod tests {
             PAYLOAD.with(|p| *p.borrow_mut() = msg.clone());
             std::panic::panic_any(msg);
         }
+    }
+
+    thread_local!(static FREED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) });
+
+    /// What the strings of a list hold when their memory is given back.
+    pub(super) fn freed(text: &[u8]) {
+        FREED.with_borrow_mut(|f| f.extend_from_slice(text));
     }
 
     fn is_child(name: &str) -> bool {
@@ -3971,6 +4215,193 @@ mod tests {
         let (ok, out, _) = run_child("child_win_learn", false);
         assert!(ok, "win_learn child failed");
         assert!(out.contains("1 passed"), "child test actually ran");
+    }
+
+    // ---- the words of the user (docs/spec/user-words.md) ----
+
+    const USER_LEX: &str = "ㄩㄝˋ 月 -1.0\nㄒㄧㄣ 心 -1.0\n";
+    const READING: &CStr = c"ㄩㄝˋ ㄒㄧㄣ";
+
+    /// (the data directory, the one of the file, an engine that opened it and may learn)
+    fn user_words(tag: &str, file: Option<&str>) -> (PathBuf, PathBuf, *mut ShanjieEngine) {
+        let dir = tiny_dir(tag, USER_LEX.as_bytes());
+        let store = dir.join("store");
+        let _ = std::fs::remove_dir_all(&store);
+        if let Some(text) = file {
+            std::fs::create_dir_all(&store).unwrap();
+            std::fs::write(store.join(crate::user_store::FILE), text).unwrap();
+        }
+        let e = new_engine(&dir, 0);
+        assert_eq!(unsafe { shanjie_engine_set_learning(e, 1) }, 0);
+        (dir, store, e)
+    }
+    fn open_user_words(e: *mut ShanjieEngine, store: &Path) -> i32 {
+        let c = CString::new(store.to_str().unwrap()).unwrap();
+        unsafe { shanjie_engine_user_words_open(e, c.as_ptr()) }
+    }
+    fn add_word(e: *mut ShanjieEngine, word: &CStr) -> i32 {
+        unsafe { shanjie_engine_user_word_add(e, READING.as_ptr(), word.as_ptr()) }
+    }
+    fn remove_word(e: *mut ShanjieEngine, word: &CStr) -> i32 {
+        unsafe { shanjie_engine_user_word_remove(e, READING.as_ptr(), word.as_ptr()) }
+    }
+    /// A page as the caller sees it: (version, [state, reason, total, unreadable, has_corrupt], (reading, word, flags) of each).
+    type Page = (u64, [u32; 5], Vec<(String, String, u32)>);
+    fn page(e: *mut ShanjieEngine, offset: u32, limit: u32) -> Page {
+        let mut p = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_user_words_list(e, offset, limit, &mut p) }, SHANJIE_OK);
+        // SAFETY: test-only read of a live list.
+        unsafe {
+            let w = &*p;
+            assert_eq!(w.items.is_null(), w.count == 0);
+            let text = |s| CStr::from_ptr(s).to_str().unwrap().to_string();
+            let items = (0..w.count as usize).map(|i| &*w.items.add(i)).map(|x| (text(x.reading), text(x.word), x.flags)).collect();
+            let r = (w.version, [w.state, w.reason, w.total, w.unreadable, w.has_corrupt], items);
+            shanjie_user_words_free(p);
+            r
+        }
+    }
+
+    /// Every code, and which one comes first.
+    #[test]
+    fn child_user_word_codes() {
+        if !is_child("child_user_word_codes") {
+            return;
+        }
+        let (dir, store, e) = user_words("userwords", None);
+        let (bad, not) = (c"\xff", READING.as_ptr());
+        unsafe {
+            let mut out = ptr::null_mut();
+            assert_eq!(shanjie_engine_user_words_open(ptr::null_mut(), not), SHANJIE_ERR_NULL);
+            assert_eq!(shanjie_engine_user_words_open(e, ptr::null()), SHANJIE_ERR_NULL);
+            assert_eq!(shanjie_engine_user_words_open(e, bad.as_ptr()), SHANJIE_ERR_INVALID);
+            assert_eq!(shanjie_engine_user_words_list(ptr::null_mut(), 0, 1, &mut out), SHANJIE_ERR_NULL);
+            assert_eq!(shanjie_engine_user_words_list(e, 0, 1, ptr::null_mut()), SHANJIE_ERR_NULL);
+            assert_eq!(shanjie_engine_user_words_discard(ptr::null_mut(), 0, 1), SHANJIE_ERR_NULL);
+            assert_eq!(shanjie_engine_user_words_clear(ptr::null_mut()), SHANJIE_ERR_NULL);
+            shanjie_user_words_free(ptr::null_mut());
+            for f in [shanjie_engine_user_word_add, shanjie_engine_user_word_remove] {
+                assert_eq!(f(ptr::null_mut(), not, not), SHANJIE_ERR_NULL);
+                assert_eq!(f(e, ptr::null(), not), SHANJIE_ERR_NULL);
+                assert_eq!(f(e, not, ptr::null()), SHANJIE_ERR_NULL);
+                assert_eq!(f(e, bad.as_ptr(), not), SHANJIE_ERR_INVALID);
+                assert_eq!(f(e, not, bad.as_ptr()), SHANJIE_ERR_INVALID);
+            }
+            // Not open.
+            assert_eq!(page(e, 0, 1), (0, [0; 5], Vec::new()));
+            assert_eq!((add_word(e, c"閱心"), remove_word(e, c"閱心")), (SHANJIE_UNAVAILABLE, SHANJIE_UNAVAILABLE));
+            assert_eq!((shanjie_engine_user_words_discard(e, 0, 1), shanjie_engine_user_words_clear(e)), (SHANJIE_UNAVAILABLE, SHANJIE_UNAVAILABLE));
+            // Where nothing may be learned the answer is always the same.
+            assert_eq!(shanjie_engine_set_learning(e, 0), SHANJIE_OK);
+            assert_eq!(add_word(e, c"閱心"), SHANJIE_NO_CHANGE);
+            assert_eq!(open_user_words(e, &store), SHANJIE_OK);
+            assert_eq!((add_word(e, c"閱心"), add_word(e, c"x")), (SHANJIE_NO_CHANGE, SHANJIE_NO_CHANGE));
+            assert_eq!(shanjie_engine_set_learning(e, 1), SHANJIE_OK);
+
+            assert_eq!((add_word(e, c"x"), remove_word(e, c"x")), (SHANJIE_ERR_INVALID, SHANJIE_ERR_INVALID));
+            assert_eq!((add_word(e, c"閱心"), add_word(e, c"閱心")), (SHANJIE_OK, SHANJIE_OK));
+            assert_eq!(page(e, 0, 9).2, [("ㄩㄝˋ ㄒㄧㄣ".to_string(), "閱心".to_string(), 0)]);
+            let version = page(e, 0, 1).0;
+            for what in [0, 4, u32::MAX] {
+                assert_eq!(shanjie_engine_user_words_discard(e, version, what), SHANJIE_ERR_INVALID);
+            }
+            assert_eq!(shanjie_engine_user_words_discard(e, version + 1, 1), SHANJIE_STALE);
+            // The place of the temporary file is taken.
+            std::fs::create_dir(store.join(crate::user_store::TMP)).unwrap();
+            assert_eq!((add_word(e, c"悅心"), remove_word(e, c"閱心")), (SHANJIE_ERR_LOAD, SHANJIE_ERR_LOAD));
+            assert_eq!(page(e, 0, 1).2[0].2, 1, "its removal is not finished");
+            std::fs::remove_dir(store.join(crate::user_store::TMP)).unwrap();
+            assert_eq!((remove_word(e, c"閱心"), remove_word(e, c"閱心")), (SHANJIE_OK, SHANJIE_OK));
+            assert_eq!(shanjie_engine_user_words_clear(e), SHANJIE_OK);
+            shanjie_engine_free(e);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The newest first, in parts, and what the caller is told when the file is not as it should be.
+    #[test]
+    fn child_user_word_pages() {
+        if !is_child("child_user_word_pages") {
+            return;
+        }
+        use crate::user_words::{HEADER, MAX_WORDS};
+        let word = |i: usize| format!("{}{}", char::from_u32(0x4E00 + i as u32 / 100).unwrap(), char::from_u32(0x5000 + i as u32 % 100).unwrap());
+        let lines: String = (0..MAX_WORDS).map(|i| format!("ㄩㄝˋ ㄒㄧㄣ\t{}\n", word(i))).collect();
+        let (dir, store, e) = user_words("userpages", Some(&format!("{HEADER}\n{lines}kept\n")));
+        assert_eq!(open_user_words(e, &store), SHANJIE_OK);
+        let total = MAX_WORDS as u32;
+        let words = |offset, limit| page(e, offset, limit).2.into_iter().map(|x| x.1).collect::<Vec<_>>();
+        assert_eq!(page(e, 0, 1).1, [1, 0, total, 1, 0]);
+        assert_eq!(words(0, 256), (0..256).map(|i| word(MAX_WORDS - 1 - i)).collect::<Vec<_>>());
+        assert_eq!(words(total - 2, 256), [word(1), word(0)]);
+        assert_eq!(page(e, u32::MAX, 256), (page(e, 0, 1).0, [1, 0, total, 1, 0], Vec::new()));
+        for limit in [0, 257, u32::MAX] {
+            let mut p = ptr::NonNull::dangling().as_ptr();
+            assert_eq!(unsafe { shanjie_engine_user_words_list(e, 0, limit, &mut p) }, SHANJIE_ERR_INVALID);
+            assert!(p.is_null());
+        }
+        assert_eq!(add_word(e, c"月心"), SHANJIE_FULL);
+        assert_eq!(unsafe { shanjie_engine_user_words_discard(e, page(e, 0, 1).0, 1) }, SHANJIE_OK);
+        assert_eq!(page(e, 0, 1).1, [1, 0, total, 0, 0]);
+
+        // It breaks while it is in use: the words are still used and shown, and nothing can be changed.
+        std::fs::write(store.join(crate::user_store::FILE), "broken").unwrap();
+        assert_eq!(remove_word(e, &CString::new(word(7)).unwrap()), SHANJIE_UNAVAILABLE);
+        assert_eq!(page(e, 0, 1).1, [2, 6, total, 0, 0]);
+        // Opened again: set aside, and the next one stays.
+        assert_eq!(open_user_words(e, &store), SHANJIE_OK);
+        assert_eq!(page(e, 0, 1).1, [1, 0, 0, 0, 1]);
+        for (text, reason) in [("broken again", 4), ("#shanjie-userwords v2\n", 3)] {
+            std::fs::write(store.join(crate::user_store::FILE), text).unwrap();
+            assert_eq!(open_user_words(e, &store), SHANJIE_UNAVAILABLE);
+            assert_eq!(page(e, 0, 1).1, [2, reason, 0, 0, 1]);
+        }
+        // The file has a second name.
+        std::fs::hard_link(store.join(crate::user_store::FILE), store.join("second")).unwrap();
+        assert_eq!(open_user_words(e, &store), SHANJIE_UNAVAILABLE);
+        assert_eq!(page(e, 0, 1).1, [2, 1, 0, 0, 1]);
+        // The directory cannot be one.
+        assert_eq!(open_user_words(e, &store.join("second")), SHANJIE_UNAVAILABLE);
+        assert_eq!(page(e, 0, 1).1, [2, 5, 0, 0, 0]);
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every reason, also the one no test can bring about without a second account.
+    #[test]
+    fn why_the_words_are_not_available() {
+        let reasons = [None, Some(Why::Link), Some(Why::Owner), Some(Why::Newer), Some(Why::CorruptKept), Some(Why::Io), Some(Why::Broken)];
+        for (n, why) in reasons.into_iter().enumerate() {
+            let p = user_words_to_c(UserWordsPage { open: true, why, version: 1, total: 0, unreadable: 0, has_corrupt: false, items: Vec::new() }).unwrap();
+            // SAFETY: test-only read of a live list, freed once.
+            let seen = unsafe { ((*p).state, (*p).reason) };
+            unsafe { shanjie_user_words_free(p) };
+            assert_eq!(seen, (if n == 0 { 1 } else { 2 }, n as u32));
+        }
+    }
+
+    #[test]
+    fn child_user_words_are_wiped() {
+        if !is_child("child_user_words_are_wiped") {
+            return;
+        }
+        let (dir, store, e) = user_words("userwipe", None);
+        assert_eq!(open_user_words(e, &store), SHANJIE_OK);
+        assert_eq!((add_word(e, c"閱心"), add_word(e, c"悅心")), (SHANJIE_OK, SHANJIE_OK));
+        assert_eq!(page(e, 0, 9).2.len(), 2);
+        // The page of the caller, each string with its NUL, and what the core made it from.
+        let size = "ㄩㄝˋ ㄒㄧㄣ".len() + "閱心".len();
+        assert_eq!(FREED.take(), vec![0; 2 * (size + 2) + 2 * size]);
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_words_through_the_c_abi() {
+        for child in ["child_user_word_codes", "child_user_word_pages", "child_user_words_are_wiped"] {
+            let (ok, out, err) = run_child(child, true);
+            assert!(ok && out.contains("1 passed"), "{child}: {err}");
+        }
     }
 
     /// Digits (docs/spec/english-mixed.md §13.1) through the C ABI: a data directory with a tiny `digits.tsv`, the tiny model, `set_english(1)`:

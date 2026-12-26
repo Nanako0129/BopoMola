@@ -541,11 +541,35 @@ struct Used {
     dir: Dir,
 }
 
+/// Words for the user to have added: how some of the sentences and pack words begin, each syllable in its least used character. The file, and the words.
+fn own_words() -> &'static (String, Vec<String>) {
+    static S: OnceLock<(String, Vec<String>)> = OnceLock::new();
+    S.get_or_init(|| {
+        let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
+        let (mut file, mut words) = (format!("{}\n", crate::user_words::HEADER), Vec::new());
+        for (_, syls) in sentences().iter().step_by(2) {
+            let reading = &syls[..syls.len().min(2 + words.len() % 2)];
+            let word: Option<String> = reading.iter().map(|s| lex.entries(std::slice::from_ref(s)).last().map(|e| e.0.to_string())).collect();
+            if let Some(word) = word.filter(|_| reading.len() > 1) {
+                file.push_str(&format!("{}\t{word}\n", reading.join(" ")));
+                words.push(word);
+            }
+        }
+        (file, words)
+    })
+}
+
 impl Used {
+    /// A new directory gets the words of the user too.
     fn new(mut e: Engine, settings: Settings, dir: Dir) -> Used {
         e.set_today(Some(TODAY));
         settings.send(&mut e);
         e.learning_open(&dir.0).unwrap();
+        let own = dir.0.join(crate::user_store::FILE);
+        if !own.exists() {
+            std::fs::write(own, &own_words().0).unwrap();
+        }
+        assert!(e.user_words_open(&dir.0).is_none());
         Used { e, settings, dir }
     }
     /// Types `n` acts, on its own, and mostly stops in the middle of something.
@@ -578,6 +602,8 @@ struct Met {
     reranks: usize,
     rows: usize,
     learned: usize,
+    /// Snapshots after a switch that show a word the user added.
+    own: usize,
 }
 
 /// Switches `used` to `fresh`'s layout and types the same into both.
@@ -602,10 +628,13 @@ fn switch_and_compare(rng: &mut Rng, used: &mut Used, fresh: &mut Used, n: usize
     }
     let mut settings = used.settings.clone();
     for (i, a) in typing(rng, fresh.e.layout, &mut settings, n).iter().enumerate() {
-        if let Some(d) = act(&mut used.e, a).differs(&act(&mut fresh.e, a)) {
+        let seen = act(&mut used.e, a);
+        if let Some(d) = seen.differs(&act(&mut fresh.e, a)) {
             panic!("{what}: act {i} ({}): {d}", a.label());
         }
+        met.own += usize::from(own_words().1.iter().any(|w| seen.view.preedit.contains(w.as_str()) || seen.view.candidates.contains(w)));
     }
+    assert_eq!(std::fs::read(used.dir.0.join(crate::user_store::FILE)).unwrap(), std::fs::read(fresh.dir.0.join(crate::user_store::FILE)).unwrap(), "{what}");
     used.settings = settings;
 }
 
@@ -629,12 +658,13 @@ fn random_pairs(from: Layout, seeds: std::ops::Range<u64>) {
             switch_and_compare(&mut rng, &mut used, &mut fresh, 150, &mut met, &what);
         }
     }
-    let Met { switches, composing, reranks, rows, learned } = met;
-    println!("from {}: {switches} switches, {composing} while composing, {reranks} with a rerank out, {rows} with a row out, {learned} with something learned", name(from));
+    let Met { switches, composing, reranks, rows, learned, own } = met;
+    println!("from {}: {switches} switches, {composing} while composing, {reranks} with a rerank out, {rows} with a row out, {learned} with something learned, {own} snapshots with a word of the user", name(from));
     if cfg!(windows) {
         return; // too few to ask for
     }
     assert!(composing * 3 > switches && learned * 5 > switches && reranks > 0, "the scenarios reach what a switch has to reset");
+    assert!(own > 0, "the words of the user are met after a switch");
     assert!(rows > 0 || matches!(from, Layout::Flypy | Layout::Pinyin), "only Zhuyin plans rows for another thread");
 }
 
@@ -679,6 +709,42 @@ fn one_engine_through_every_pair_equals_engines_built_from_the_files() {
         let what = format!("stop {i}, {} to {}", name(used.e.layout), name(to));
         let mut fresh = used.twin(from_files(to, 29, AssetMode::MemoryFirst));
         switch_and_compare(&mut rng, &mut used, &mut fresh, 120, &mut met, &what);
+    }
+}
+
+/// The words of the user stay as they are through every pair: one whose removal did not get to the file stays out of use (a new engine would read it
+/// again), and Hanyu Pinyin reads none but keeps them.
+#[test]
+fn the_words_of_the_user_stay_through_a_switch() {
+    use Layout::*;
+    let lex = Lexicon::parse("ㄩㄝˋ 月 -4.0\nㄒㄧㄣ 新 -4.0\nㄌㄤˊ 狼 -4.0\n").unwrap();
+    let dir = Dir::new();
+    let mut e = Engine::with_lexicon(Arc::new(lex), Standard);
+    e.set_learning(true);
+    assert!(e.user_words_open(&dir.0).is_none());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    e.user_word_add("ㄌㄤˊ ㄒㄧㄣ", "郎心").unwrap();
+    assert!(e.user.as_mut().unwrap().suspend("ㄌㄤˊ ㄒㄧㄣ", "郎心").is_ok());
+    let gen = e.user.as_ref().unwrap().words().gen();
+    let typed = |e: &mut Engine, syls: [&str; 2]| {
+        e.reset(ResetMode::Discard);
+        let keys: Vec<Key> = syls.iter().flat_map(|s| spell(e.layout, 0, s)).collect();
+        assert!(!keys.is_empty());
+        let mut out = keys.into_iter().map(|k| e.key(k).unwrap()).last().unwrap();
+        if matches!(e.layout, Standard | Eten) {
+            out = e.key(Key::new(KeyKind::Down)).unwrap();
+        }
+        (out.preedit.clone(), out.candidates.contains(&"閱心".to_string()) || out.candidates.contains(&"郎心".to_string()))
+    };
+    for to in [Eten, Standard, Flypy, Standard, Pinyin, Eten, Flypy, Eten, Pinyin, Flypy, Pinyin, Standard] {
+        e.set_layout(to);
+        let page = e.user_words_page(0, 9);
+        assert!(page.why.is_none() && page.items.len() == 2 && e.user.as_ref().unwrap().words().gen() == gen, "{}", name(to));
+        assert_eq!(page.items.iter().map(|i| (i.word.as_str(), i.unfinished)).collect::<Vec<_>>(), [("郎心", true), ("閱心", false)], "{}", name(to));
+        let (shown, listed) = typed(&mut e, ["ㄩㄝˋ", "ㄒㄧㄣ"]);
+        assert_eq!(shown == "閱心" || listed, to != Pinyin, "{}: {shown}", name(to));
+        let (shown, listed) = typed(&mut e, ["ㄌㄤˊ", "ㄒㄧㄣ"]);
+        assert!(shown != "郎心" && !listed, "{}: {shown}", name(to));
     }
 }
 
@@ -987,6 +1053,7 @@ const MADE: &[Made] = &[
     /* 29 English typed in the ASCII state */ made(BACK, &[("ascii", 1)], "", "ab", "ⓐGithub "),
     /* 30 a run a revert opened, then a word that can be split */ made(BACK, &[], "", "cup3", "Kek "),
     /* 31 a run shown in lower case, then another */ made(BACK, &[("english_lower_first", 1)], "", "Git", "Git "),
+    /* 32 a word of the user removed, then chosen where the lexicon has it */ made(BACK, &[(OWN_WORD, 1), ("prediction", 0)], "", "ej/ n ↓⊠", "ej/ n ↓2\n"),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1005,6 +1072,8 @@ const LONG: &str = concat!(
 const MADE_FROM: u64 = 10_000;
 /// In place of a setting: an engine without a language model.
 const NO_MODEL: &str = "no model";
+/// In place of a setting: the user has added 公私, which the lexicon has behind 公司.
+const OWN_WORD: &str = "own word";
 
 /// A key script: keycaps, capitals for Shift, a few signs for the function keys, and `ⓐ` for leaving the ASCII state.
 fn script(keys: &str) -> Vec<Act> {
@@ -1034,7 +1103,7 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
     let mut before = Vec::new();
     let route: Vec<Layout> = match made {
         Some(m) => {
-            m.set.iter().filter(|s| s.0 != NO_MODEL).for_each(|&(k, v)| settings.0[setting(k)] = v);
+            m.set.iter().filter(|s| ![NO_MODEL, OWN_WORD].contains(&s.0)).for_each(|&(k, v)| settings.0[setting(k)] = v);
             before.push(Act::Left(m.left.into()));
             before.extend(script(m.keys));
             m.route.to_vec()
@@ -1047,6 +1116,8 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
         }
     };
     let bare = made.is_some_and(|m| m.set.iter().any(|s| s.0 == NO_MODEL));
+    // Before the engine, so that it goes after it: Windows deletes no folder that the engine still holds.
+    let own = made.is_some_and(|m| m.set.iter().any(|s| s.0 == OWN_WORD)).then(Dir::new);
     let mut e = if bare { Engine::new(&root().join("data/lexicon"), route[0]).unwrap() } else { parts.usual(route[0]) };
     e.set_today(Some(TODAY));
     settings.send(&mut e);
@@ -1059,6 +1130,10 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
         if rng.chance(70) {
             before.extend(unfinished(&mut rng, route[0], &settings));
         }
+    }
+    if let Some(dir) = &own {
+        assert!(e.user_words_open(&dir.0).is_none());
+        e.user_word_add("ㄍㄨㄥ ㄙ", "公私").unwrap();
     }
     for a in before {
         act(&mut e, &a);
@@ -1173,6 +1248,7 @@ const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("free", |e| !e.free.is_empty()),
     ("d_reuse", |e| e.d_reuse.max_kept > 0),
     ("flypy_cache", |e| !e.flypy_cache.is_empty()),
+    ("barred", |e| !e.barred.is_empty()),
     ("pred_dirty", |e| e.pred_dirty),
     ("space_hold", |e| e.space_hold),
     ("space_english", |e| e.space_english),
@@ -1247,6 +1323,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("zhuyin_caches", Expect::Same(&[10007, 10018], "tagged with all it was worked out from, so a hit is right and a miss is thrown away; reset for the memory")),
     ("lift_caches", Expect::Same(&[10028], "tagged like `zhuyin_caches`")),
     ("flypy_cache", Expect::Same(&[15, 27], "tagged like `zhuyin_caches`")),
+    ("barred", Expect::Same(&[10032], "the first key of the next composition empties it before anything reads it")),
     ("layout", Expect::Noticed(10000)),
     ("shuangpin_fkb", Expect::Noticed(10003)),
     ("pattern_index", Expect::Noticed(41)),

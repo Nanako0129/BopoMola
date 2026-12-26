@@ -2746,8 +2746,8 @@ fn install_test_engine_with_learning(learning_dir: &std::path::Path) -> engine::
     // SAFETY: `e` is live and not yet shared.
     let shared = unsafe { engine::share(e) }.need("share engine");
     // SAFETY: `e` is unexposed.
-    let cdir = unsafe { engine::open_learning_raw(e, learning_dir) }.need("open learning dir");
-    engine::install_with_learning(e, &s, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, learning_dir) }.need("open learning dir");
+    engine::install_with_learning(e, &s, Some(user_dir));
     shared
 }
 

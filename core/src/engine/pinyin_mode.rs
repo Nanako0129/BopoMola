@@ -7,6 +7,7 @@ use super::{
     colloquial, last_chars, ms_ctrl_punct_of, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, PatternWord, PunctPopup,
     RerankJob, ResetMode, Stretch, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE, SENTINEL, TOPK,
 };
+use super::user_word_ops::{Known, Lessons};
 use crate::learn::{context_key, record_key};
 use crate::lm::{PatternDecodeCache, SinitLayer};
 use crate::pattern::{PatternIndex, UnitKey, MAX_PATTERN_LEN};
@@ -712,20 +713,24 @@ impl Engine {
         if steps.is_empty() || !self.learning || self.paused {
             return;
         }
-        let today = self.today();
+        let (today, colloq) = (self.today(), self.colloq_on());
         let _ = catch_unwind(AssertUnwindSafe(|| {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let mut touched = Vec::new();
+            let known = Known::of(&self.lex, colloq, &self.user);
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             for step in &steps {
-                for (ctx, reading, word) in &step.halves {
-                    touched.extend(self.learner.halve(ctx, reading, word, today));
+                // What a pick was made instead of only loses when something of the pick is learned.
+                if !step.teaches.is_empty() && step.teaches.iter().all(|(_, reading, word)| lessons.bars(reading, word)) {
+                    continue;
                 }
+                step.halves.iter().for_each(|(ctx, reading, word)| lessons.halve(ctx, reading, word));
                 for (ctx, reading, word) in &step.teaches {
-                    touched.extend(self.learner.teach(ctx, reading, word, "", today));
+                    lessons.teach(ctx, reading, word, "");
                 }
             }
+            let touched = lessons.touched;
             if !touched.is_empty() || self.must_rewrite {
                 self.persist(&touched);
             }
@@ -741,6 +746,7 @@ impl Engine {
         self.path.clear();
         self.clear_left();
         self.paused = false;
+        self.barred.clear();
     }
 
     /// Eagerly builds `PatternIndex` and `Frontend` at LM load time so keystroke #1 pays no cold build stall.

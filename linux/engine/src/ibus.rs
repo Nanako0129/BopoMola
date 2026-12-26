@@ -421,15 +421,15 @@ pub(crate) fn load_and_install(
     }
 }
 
-/// The learning folder opened on the not-yet-installed engine, or `None` (no store: learning in memory only).
+/// The user's files opened on the not-yet-installed engine, or `None` (no store: learning in memory only).
 #[cfg(target_os = "linux")]
-fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<engine::UserDir> {
     use bopomola_engine::learnlock;
     let xdg = std::env::var_os("XDG_DATA_HOME");
     let home = std::env::var_os("HOME");
     match learnlock::acquire(xdg.as_deref(), home.as_deref()) {
         // SAFETY: `e` is warmed and not yet exposed to any client thread.
-        Ok(dir) => unsafe { engine::open_learning_raw(e, &dir) },
+        Ok(dir) => unsafe { engine::open_user_files_raw(e, &dir) },
         Err(f) => {
             bopomola_engine::say!("{}", learnlock::message(&f));
             None
@@ -438,7 +438,7 @@ fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::C
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<engine::UserDir> {
     None
 }
 
