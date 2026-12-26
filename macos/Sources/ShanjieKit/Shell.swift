@@ -1433,6 +1433,7 @@ public final class Shell {
     /// and arms the idle memory trim timer (`SEC-3B-08`).
     var composing = false {
         didSet {
+            if !composing { marking = false }
             if !composing && oldValue {
                 scheduleInstall()
                 armIdleTrim()
@@ -2078,7 +2079,7 @@ public final class Shell {
         return engine?.setCandidateVertical(on)
     }
 
-    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): nothing shown changes, an open window keeps its range.
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): an open window keeps its range (what is shown changes only with a mark, `Session.settle`).
     func setCandidateForward(_ on: Bool) -> CoreResult? {
         candidateForward = on
         candidateOrientationStore.candidateForward = on
@@ -2095,8 +2096,8 @@ public final class Shell {
         return engine?.setSelectionKeys(k)
     }
 
-    /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it. Nothing shown
-    /// changes, so the snapshot is not applied.
+    /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setPunctLayout(_ layout: PunctLayout) -> CoreResult? {
         punctLayout = layout
         layoutStore.punctLayout = layout.rawValue
@@ -2105,7 +2106,7 @@ public final class Shell {
     }
 
     /// The settings window's 部分符號使用半形 switch (docs/spec/keys-and-composition.md §8.1): stored (keeping `halfPunctMask` untouched),
-    /// and sent to the engine (`0` when off), whose next key reads it. Nothing shown changes, so the snapshot is not applied.
+    /// and sent to the engine (`0` when off), whose next key reads it. What is shown changes only with a mark (`Session.settle`).
     func setHalfPunct(_ on: Bool) -> CoreResult? {
         halfPunctOn = on
         halfPunctStore.halfPunct = on
@@ -2114,7 +2115,7 @@ public final class Shell {
     }
 
     /// The settings window's 自訂半形符號 mask (docs/spec/keys-and-composition.md §8.1): unknown bits stripped, stored, and sent to the engine
-    /// while `halfPunctOn` is true (`0` when off). Nothing shown changes, so the snapshot is not applied.
+    /// while `halfPunctOn` is true (`0` when off). What is shown changes only with a mark (`Session.settle`).
     func setHalfPunctMask(_ mask: UInt32) -> CoreResult? {
         let clean = mask & CoreEngine.halfPunctAllMask
         halfPunctMask = clean
@@ -2124,7 +2125,7 @@ public final class Shell {
     }
 
     /// The settings window's 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): stored, and sent to the engine, whose next key reads it.
-    /// Nothing shown changes, so the snapshot is not applied.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setCtrlPunct(_ on: Bool) -> CoreResult? {
         ctrlPunctOn = on
         halfPunctStore.ctrlPunct = on
@@ -2157,7 +2158,7 @@ public final class Shell {
     }
 
     /// The settings window's 空白鍵 (docs/spec/keys-and-composition.md §4.1.4): stored, and sent to the engine, whose next Space reads it.
-    /// Nothing shown changes, so the snapshot is not applied.
+    /// What is shown changes only with a mark (`Session.settle`).
     func setSpaceBehavior(_ b: SpaceBehavior) -> CoreResult? {
         spaceBehavior = b
         halfPunctStore.spaceBehavior = b.rawValue
@@ -3478,32 +3479,32 @@ public final class Session {
         }
     }
 
-    /// The orientation setting: the snapshot is shown, if this session owns the composition, but only when its `vertical` value
-    /// differs from what the panel shows, i.e. a prediction row that turns (docs/spec/macos-shell.md §8.6.4). An open
-    /// candidate window keeps its orientation and nothing is on screen otherwise, so those outputs are not applied again: a
-    /// horizontal composition sees no client or panel call at all. The row case is reachable only through the API and the
+    /// The answer to a setting for the keys to come. By itself it changes nothing on screen (or only what `changes` finds in the snapshot), and then the
+    /// client and the panel get no call. But the core takes a mark away with every such setting (docs/spec/keys-and-composition.md §4.1.7), and what
+    /// still looks marked would be sent by the next Return: with a mark on screen the snapshot is shown.
+    private func settle(_ r: CoreResult?, changes: (CoreOutput) -> Bool = { _ in false }) {
+        switch r {
+        case .ok(let o)? where shell.owner === self && (shell.marking || changes(o)): apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    /// The orientation setting: the snapshot is shown when its `vertical` value differs from what the panel shows, i.e. a prediction
+    /// row that turns (docs/spec/macos-shell.md §8.6.4). An open candidate window keeps its orientation and nothing is on screen
+    /// otherwise, so a horizontal composition with no mark sees no client or panel call at all. The row case is reachable only through the API and the
     /// tests: the setting is only in the settings window, where a click is inferred (not measured) to commit the composition
     /// and hide the panel first.
     func applyCandidateVertical(_ on: Bool) {
-        switch shell.setCandidateVertical(on) {
-        case .ok(let o)? where shell.owner === self && o.vertical != shell.shownVertical: apply(o)
-        case .failed(let c)?: _ = fail(c)
-        default: break
-        }
+        settle(shell.setCandidateVertical(on)) { $0.vertical != shell.shownVertical }
     }
 
-    /// 從游標右側選字: nothing shown changes (an open window keeps its range), so only a failure is handled.
-    func applyCandidateForward(_ on: Bool) {
-        if case .failed(let c)? = shell.setCandidateForward(on) { _ = fail(c) }
-    }
+    /// 從游標右側選字: an open window keeps its range.
+    func applyCandidateForward(_ on: Bool) { settle(shell.setCandidateForward(on)) }
 
     /// 選字鍵: the letters pick from the next key on, so an open window is drawn again when its labels changed.
     func applySelectionKeys(_ k: SelectionKeys) {
-        switch shell.setSelectionKeys(k) {
-        case .ok(let o)? where shell.owner === self && o.candidateKeys != shell.shownKeys: apply(o)
-        case .failed(let c)?: _ = fail(c)
-        default: break
-        }
+        settle(shell.setSelectionKeys(k)) { $0.candidateKeys != shell.shownKeys }
     }
 
     /// 圈選加詞: a mark goes at once, and its underline and hint with it.
@@ -3515,20 +3516,12 @@ public final class Session {
         }
     }
 
-    /// 標點排列: nothing shown changes, so only a failure is handled.
-    func applyPunctLayout(_ layout: PunctLayout) {
-        if case .failed(let c)? = shell.setPunctLayout(layout) { _ = fail(c) }
-    }
-
-    /// 部分符號使用半形: nothing shown changes, so only a failure is handled.
-    func applyHalfPunct(_ on: Bool) {
-        if case .failed(let c)? = shell.setHalfPunct(on) { _ = fail(c) }
-    }
-
-    /// 用 Ctrl 打全形標點: nothing shown changes, so only a failure is handled.
-    func applyCtrlPunct(_ on: Bool) {
-        if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
-    }
+    /// 標點排列, 部分符號使用半形, 自訂半形符號, 用 Ctrl 打全形標點, 空白鍵.
+    func applyPunctLayout(_ layout: PunctLayout) { settle(shell.setPunctLayout(layout)) }
+    func applyHalfPunct(_ on: Bool) { settle(shell.setHalfPunct(on)) }
+    func applyHalfPunctMask(_ mask: UInt32) { settle(shell.setHalfPunctMask(mask)) }
+    func applyCtrlPunct(_ on: Bool) { settle(shell.setCtrlPunct(on)) }
+    func applySpaceBehavior(_ b: SpaceBehavior) { settle(shell.setSpaceBehavior(b)) }
 
     /// ` 鍵: an open symbol menu or leader that the choice no longer has closes at once.
     func applyBacktickKey(_ k: BacktickKey) {
@@ -3537,15 +3530,6 @@ public final class Session {
         case .failed(let c)?: _ = fail(c)
         default: break
         }
-    }
-
-    /// 空白鍵: nothing shown changes, so only a failure is handled.
-    func applySpaceBehavior(_ b: SpaceBehavior) {
-        if case .failed(let c)? = shell.setSpaceBehavior(b) { _ = fail(c) }
-    }
-
-    func applyHalfPunctMask(_ mask: UInt32) {
-        if case .failed(let c)? = shell.setHalfPunctMask(mask) { _ = fail(c) }
     }
 
     /// The menu's 語意校正 switch: the snapshot is shown, if this session owns the composition.

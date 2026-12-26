@@ -279,6 +279,24 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertTrue(far.words.isOpen)
     }
 
+    /// 自訂詞… of the menu while 完成 waits for a removal: the list was asked for again, so it stays.
+    func testTheMenuKeepsAListThatIsAboutToClose() {
+        for asked in [false, true] {
+            let far = opened(list(abc))
+            far.words.remove(far.words.rows[0])
+            far.words.done()
+            XCTAssertTrue(far.words.isOpen, "premise: it waits for the answer")
+            if asked { far.model.apply(.showUserWords) }
+            far.done(.done)
+            far.answer(list(Array(abc.dropFirst()), version: 2))
+            XCTAssertEqual(far.words.isOpen, asked)
+            guard asked else { continue }
+            XCTAssertEqual(texts(far), ["乙乙", "丙丙", "丁丁"])
+            far.words.done()
+            XCTAssertFalse(far.words.isOpen, "and 完成 closes it as ever")
+        }
+    }
+
     /// The page asks for no words, and never says 0 before the input method said so.
     func testTheTextBesideTheName() {
         let far = Far()

@@ -221,7 +221,9 @@ public final class UserWordsModel: ObservableObject {
 
     // MARK: what the user does
 
+    /// Opens the list, or keeps it: 自訂詞… of the menu can come while 完成 waits for a removal.
     public func open() {
+        closesWhenDone = false
         guard !isOpen else { return }
         isOpen = true
         fetch()

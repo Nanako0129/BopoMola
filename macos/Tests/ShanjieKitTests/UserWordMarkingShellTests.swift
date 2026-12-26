@@ -163,6 +163,112 @@ final class UserWordMarkingShellTests: XCTestCase {
         }
     }
 
+    /// What is on screen and what the core has agree: the thick underline and the hint are there as long as a part is marked, and Return adds the word
+    /// then and sends the text otherwise. `what` was done to `你好` marked as a whole; the composition is gone afterwards. Whether the core had the mark.
+    @discardableResult
+    private func checkTheMark(_ r: Rig, _ what: String, line: UInt = #line) -> Bool {
+        let c = r.c!
+        // This setting takes no mark away, and its value stays.
+        guard case .ok(let o)? = r.shell.engine?.setEnglishRawPreedit(r.shell.englishRawPreeditOn) else { XCTFail("no snapshot", line: line); return false }
+        let marked = o.markLength > 0
+        XCTAssertEqual(r.thick.isEmpty, !marked, "the underline: \(what)", line: line)
+        XCTAssertEqual(c.panel.hint == Shell.markingHint, marked, "the hint: \(what)", line: line)
+        XCTAssertEqual(r.shell.marking, marked, what, line: line)
+        XCTAssertEqual(c.client.marked, o.preedit, what, line: line)
+        if c.client.marked.isEmpty { return marked }
+        let sent = c.client.text, words = r.hint.shown.count
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text != sent, !marked, "Return sends: \(what)", line: line)
+        XCTAssertEqual(r.hint.shown.count, words + (marked ? 1 : 0), "Return adds: \(what)", line: line)
+        for _ in 0..<4 where !c.client.marked.isEmpty { c.press(Keys.esc) }
+        return marked
+    }
+
+    /// Every command of the settings window with a part marked. Most settings take the mark away in the core, also those that change nothing else on
+    /// screen, and each has to show it. The commands come from the list of the protocol's tests, so a setting that is added is in here.
+    func testEverySettingShowsWhatBecameOfTheMark() {
+        var kept = 0, gone = 0
+        for vertical in [false, true] {
+            // No pack is built: the engine is one and the same.
+            let r = Rig(resources, packBuilder: HeldPackBuilder()), c = r.c!
+            let host = SettingsHost(shell: r.shell)
+            host.pasteboard = FakePasteboard()
+            host.apply(.set(.bool(.candidateVertical, vertical)))
+            let base = host.snapshot()
+            /// Puts the setting of `c` back.
+            func undo(_ c: SettingChange) {
+                switch c {
+                case .bool(let k, _): host.apply(.set(.bool(k, base.bool(k))))
+                case .layout: host.apply(.set(.layout(base.layout)))
+                case .rerankLevel: host.apply(.set(.rerankLevel(base.rerankLevel)))
+                case .shiftSide: host.apply(.set(.shiftSide(base.shiftSide)))
+                case .punctLayout: host.apply(.set(.punctLayout(base.punctLayout)))
+                case .shuangpinScheme: host.apply(.set(.shuangpinScheme(base.shuangpinScheme)))
+                case .backtickKey: host.apply(.set(.backtickKey(base.backtickKey)))
+                case .spaceBehavior: host.apply(.set(.spaceBehavior(base.spaceBehavior)))
+                case .selectionKeys: host.apply(.set(.selectionKeys(base.selectionKeys)))
+                case .profileMode: host.apply(.set(.profileMode(base.profileMode)))
+                case .fuzzy(let bit, _): host.apply(.set(.fuzzy(bit: bit, on: base.fuzzyFlags >> UInt32(bit) & 1 == 1)))
+                case .halfPunctBit(let bit, _): host.apply(.set(.halfPunctBit(bit: bit, on: base.halfPunctMask >> UInt32(bit) & 1 == 1)))
+                case .glassTint: host.apply(.set(.glassTint(base.glassTint)))
+                }
+            }
+            for command in SettingsProtocolTests.allCommands {
+                c.type(Self.hello)
+                r.mark(2)
+                XCTAssertEqual(r.thick, "你好", "premise: \(command)")
+                host.apply(command)
+                if checkTheMark(r, "\(command), vertical \(vertical)") { kept += 1 } else { gone += 1 }
+                if case .set(let change) = command { undo(change) }
+                XCTAssertEqual(host.snapshot(), base, "premise: \(command) is undone")
+            }
+        }
+        XCTAssertGreaterThan(kept, 0)
+        XCTAssertGreaterThan(gone, 0)
+    }
+
+    /// The items of the menu, of the session that is typed in and of another one, and what else comes from outside the keys.
+    func testNothingElseLeavesAMarkOnScreen() {
+        let r = Rig(resources, packBuilder: HeldPackBuilder()), c = r.c!, other = Controller(r.shell)
+        let model = SettingsModel(shell: r.shell)
+        func check(_ what: String, _ act: () -> Void) {
+            model.selectLayout(.standard)
+            c.session.activate()
+            c.type(Self.hello)
+            r.mark(2)
+            XCTAssertEqual(r.thick, "你好", "premise: \(what)")
+            act()
+            checkTheMark(r, what)
+        }
+        for from in [c, other] {
+            for item in c.session.menu {
+                guard let action = item.action else { continue }
+                // Twice, so that every switch is as it was.
+                for _ in 0..<2 { check("\(item.title), \(from === c)") { from.session.perform(action) } }
+            }
+        }
+        func shift(_ down: Bool, _ at: TimeInterval) {
+            let flags: NSEvent.ModifierFlags = down ? NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x2) : []
+            c.session.handle(Keys.event(56, flags: flags, type: .flagsChanged, time: at))
+        }
+        check("a tap of Shift") { shift(true, 0); shift(false, 0.1) }
+        XCTAssertTrue(r.shell.engineAscii, "premise: it switched to English")
+        shift(true, 0)
+        shift(false, 0.1)
+        check("Control-Command-G") { c.press(UInt16(kVK_ANSI_G), flags: [.control, .command]) }
+        check("secure input") { r.secure = true; c.press(UInt16(kVK_ANSI_C), flags: .command); r.secure = false }
+        check("a removal in the settings") {
+            model.userWords.open()
+            if let row = model.userWords.rows.first { model.userWords.remove(row) }
+            model.userWords.close()
+        }
+        check("the memory given back") { r.shell.trimMemory() }
+        check("another app's profile") { r.shell.setProfileMode(.chat); r.shell.setProfileMode(.auto) }
+        check("a key the core refuses") { XCTAssertFalse(c.session.send(ShanjieKey(kind: 99, ch: 0, modifiers: 0))) }
+        check("a click elsewhere") { c.session.commitComposition() }
+        check("another client") { other.session.activate() }
+    }
+
     // MARK: Return
 
     func testReturnAddsAndSaysWhatCameOfIt() throws {

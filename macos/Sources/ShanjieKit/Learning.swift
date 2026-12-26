@@ -339,6 +339,8 @@ extension Session {
     }
 
     public func perform(_ action: MenuEntry.Action) {
+        // docs/spec/keys-and-composition.md §4.1.7: the core takes a mark away with a setting, so the session that shows the mark shows that it is gone.
+        let shown = shell.marking ? shell.owner ?? self : self
         switch action {
         case .layout(let m):
             shell.selectLayout(m)
@@ -347,15 +349,15 @@ extension Session {
         case .toggleBackup:
             shell.setBackupExcluded(!shell.backupExcluded)
         case .toggleDemote:
-            applyDemote(!shell.demoteOn)
+            shown.applyDemote(!shell.demoteOn)
         case .togglePrediction:
-            applyPrediction(!shell.predictionOn)
+            shown.applyPrediction(!shell.predictionOn)
         case .toggleSimplifiedOutput:
             shell.setSimplifiedOutput(!shell.simplifiedOutputOn)
         case .toggleEnglish:
-            applyEnglish(!shell.englishOn)
+            shown.applyEnglish(!shell.englishOn)
         case .toggleAbbreviation:
-            applyAbbreviation(!shell.abbreviationOn)
+            shown.applyAbbreviation(!shell.abbreviationOn)
         case .toggleRerank:
             // To the owner of the composition, not this session: the core re-decodes the owner's composition, so this session
             // could not show the snapshot.
