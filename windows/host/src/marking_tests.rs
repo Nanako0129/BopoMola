@@ -3,13 +3,15 @@
 //! what the host itself does with Enter. Runs on every platform, like `conn_tests`.
 use crate::conn_tests::{App, Plan, Token, DESKTOP, OLD};
 use crate::engine::tests::WithUserFiles;
-use crate::engine::{self, probe};
+use crate::engine::{self, probe, Answer, LearnAuth};
+use crate::profile::ClientPolicy;
 use crate::testkit::{check, fail, kind, parse_keys, w, Direct, Need, ENTER, ESC};
 use shanjie_core::user_store::FILE;
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::Settings;
-use shanjie_win_proto::user_words::{RESULT_ADDED, RESULT_ALREADY, RESULT_INVALID, RESULT_NOT_HERE};
+use shanjie_win_proto::user_words::{RESULT_ADDED, RESULT_ALREADY, RESULT_FAILED, RESULT_INVALID, RESULT_NOT_HERE};
 use shanjie_win_proto::{decode_server, ClientMsg, Key, Out, ServerMsg, BUILD_HASH};
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -98,7 +100,8 @@ fn a_mark_that_is_no_word_or_may_not_be_learned_adds_nothing() {
     check(stored(&e.dir).is_none(), "there is no file");
 }
 
-/// A setting that is changed over an open composition takes the mark away, and Enter sends: no word is added that nothing marks any more.
+/// A setting that is changed over an open composition takes the mark away. The client still shows it, so the Enter that was to add the word does nothing
+/// but say so, and the next one sends.
 #[test]
 fn the_setting_reaches_an_open_connection() {
     let e = WithUserFiles::new("marking-setting", |_| {});
@@ -110,7 +113,11 @@ fn the_setting_reaches_an_open_connection() {
         let o = typed(&mut a, "S+home");
         check(o.user_word_marking == on && o.cursor_utf16 == 0, &format!("key scheme {key_scheme}, choice {choice}"));
         engine::apply_settings_in_place(&settings(1 - key_scheme, choice));
-        let o = typed(&mut a, "enter");
+        let mut o = typed(&mut a, "enter");
+        if on {
+            check(o.handled && o.commit.is_empty() && o.preedit == w("你好") && o.user_word_result == RESULT_FAILED, "Enter on what was marked");
+            o = typed(&mut a, "enter");
+        }
         check(o.commit == w("你好") && o.user_word_result == 0, "Enter sends the text");
     }
     check(stored(&e.dir).is_none(), "and nothing was added");
@@ -119,6 +126,129 @@ fn the_setting_reaches_an_open_connection() {
         let o = parse_keys(WORD).into_iter().chain(parse_keys("S+home")).map(|k| core.key(k)).last().need("a key");
         check(o.marking == on, "a new engine has it from the start");
     }
+}
+
+/// The settings `base` names, and each other state that one more value can bring them to. Every name they are read by is tried: a new setting is in here
+/// without anyone thinking of it.
+fn every_change(base: &[(&str, u32)]) -> (Settings, Vec<(String, Settings)>) {
+    let names = RefCell::new(Vec::new());
+    let read = |change: Option<(&str, u32)>| {
+        let get = |name: &str| {
+            names.borrow_mut().push(name.to_owned());
+            change.iter().chain(base).find(|(n, _)| *n == name).map(|(_, v)| *v)
+        };
+        Settings::from_lookup(get, [])
+    };
+    let from = read(None);
+    let mut changes: Vec<(String, Settings)> = Vec::new();
+    let all = names.borrow().clone();
+    for name in &all {
+        for v in (0..4).chain([u32::MAX]) {
+            let to = read(Some((name, v)));
+            if to != from && !changes.iter().any(|(_, s)| *s == to) {
+                changes.push((format!("{name} = {v}"), to));
+            }
+        }
+    }
+    (from, changes)
+}
+
+/// Any setting that changes under a mark, from the settings page or from the menu: as long as the client shows that Enter adds the word, Enter sends
+/// nothing. It adds the word, or it says that the word was not saved; Esc, Backspace and Delete never take more than the mark covers.
+#[test]
+fn a_mark_on_the_screen_is_never_sent_whatever_setting_changes() {
+    let e = WithUserFiles::new("marking-every-setting", |_| {});
+    let (from, changes) = every_change(&[("UserWordMarking", 1), ("HalfPunct", 1), ("Rerank", 0), ("Prediction", 0)]);
+    engine::apply_settings_in_place(&from);
+    let mut a = App::new(WireVer::V20);
+    let (mut lost, mut kept) = (0, 0);
+    for (what, to) in &changes {
+        let rebuilds = engine::affects_rebuild(&from, to);
+        let change = |menu: bool, s: &Settings| match (rebuilds, menu) {
+            (true, _) => e.rebuild(s),
+            (false, false) => _ = engine::apply_settings_in_place(s),
+            (false, true) => _ = engine::update_in_place_field(|now| *now = s.clone()),
+        };
+        // The menu has none of the ones that take a new engine or another way to write Double Pinyin.
+        for menu in if rebuilds || from.affects_shuangpin(to) { &[false][..] } else { &[false, true] } {
+            let mut gone = false;
+            let keys = ["enter", "S+enter", "esc", "bksp", "del"];
+            for key in &keys[..if rebuilds { 1 } else { 5 }] {
+                typed(&mut a, WORD);
+                check(typed(&mut a, "S+home").user_word_marking, "it is marked");
+                change(*menu, to);
+                let o = typed(&mut a, key);
+                let what = format!("{what}, menu {menu}, {key}");
+                check(o.handled && o.commit.is_empty() && !o.user_word_marking, &format!("{what}: nothing is sent"));
+                if key.ends_with("enter") {
+                    gone = o.user_word_result == RESULT_FAILED;
+                    check(gone || matches!(o.user_word_result, RESULT_ADDED | RESULT_ALREADY), &format!("{what}: it says what became of the word"));
+                    if gone { lost += 1 } else { kept += 1 }
+                } else {
+                    check(o.user_word_result == 0, &format!("{what}: no word was to be added"));
+                }
+                // Another way to write Double Pinyin clears any composition.
+                let empty = from.affects_shuangpin(to) || (!gone && matches!(*key, "bksp" | "del"));
+                check(o.preedit == if empty { vec![] } else { w("你好") }, &format!("{what}: the text"));
+                typed(&mut a, "esc esc");
+                change(*menu, &from);
+            }
+        }
+    }
+    println!("{} changes; {lost} times the mark was gone, {kept} times not", changes.len());
+    check(changes.len() > 60 && lost > 100 && kept > 20, "both come up");
+}
+
+/// What else reaches the core between a mark and its Enter.
+#[test]
+fn a_mark_on_the_screen_is_never_sent_whatever_else_happens() {
+    let e = WithUserFiles::new("marking-everything-else", |_| {});
+    engine::apply_settings_in_place(&settings(1, 0));
+    let mut a = App::new(WireVer::V20);
+    let auth = LearnAuth { write: true, read: true };
+    let marked = |a: &mut App| {
+        typed(a, WORD);
+        check(typed(a, "S+home").user_word_marking, "it is marked");
+    };
+
+    marked(&mut a);
+    a.call_frame(&ClientMsg::SetFullWidth { ctx: 1, on: true }).need("an answer");
+    let o = typed(&mut a, "enter");
+    check(o.commit.is_empty() && o.preedit == w("你好") && o.user_word_result == RESULT_FAILED, "the full-width state from the menu");
+    a.call_frame(&ClientMsg::SetFullWidth { ctx: 1, on: false }).need("an answer");
+    typed(&mut a, "esc esc");
+
+    // A client that draws the answer has no mark on the screen any more, and its Enter sends.
+    marked(&mut a);
+    let Answer::Out(o) = engine::set_full_width(a.me(), true, true) else { fail("an answer") };
+    check(!o.user_word_marking && o.preedit == w("你好"), "the answer has the text without the mark");
+    let o = typed(&mut a, "enter");
+    check(o.commit == w("你好") && o.user_word_result == 0, "the full-width state from the menu, drawn at once");
+
+    // Linux gives the state it holds with each key; and the profile goes to the core right before the key.
+    let (plain, chat) = (ClientPolicy::desktop_app("notepad.exe"), ClientPolicy::chat_desktop());
+    for (what, policy, on, result) in [("the same", plain, false, RESULT_ADDED), ("full width", plain, true, RESULT_FAILED), ("the chat profile", chat, false, RESULT_FAILED)] {
+        marked(&mut a);
+        let (Answer::Out(o), _) = engine::key_with_full_width(a.me(), kind(ENTER), policy, &[], auth, on) else { fail("an answer") };
+        check(o.commit.is_empty() && o.preedit == w("你好") && o.user_word_result == result, &format!("with the key: {what}"));
+        typed(&mut a, "esc esc");
+    }
+
+    // These do not take a mark away.
+    let page = |m: ClientMsg| engine::user_words(&m).need("an answer");
+    for (what, act) in [
+        ("learning is cleared", (&|| check(engine::clear_learning(), "cleared")) as &dyn Fn()),
+        ("the list is read", &|| _ = page(ClientMsg::ListUserWords { offset: 0, limit: 10 })),
+        ("the words are cleared", &|| _ = page(ClientMsg::ClearUserWords)),
+        ("memory is given back", &|| _ = engine::trim_memory(true)),
+    ] {
+        marked(&mut a);
+        act();
+        let o = typed(&mut a, "enter");
+        check(o.commit.is_empty() && matches!(o.user_word_result, RESULT_ADDED | RESULT_ALREADY), what);
+        typed(&mut a, "esc esc");
+    }
+    check(stored(&e.dir).is_some_and(|l| l == ["你好"]), "the word is in the file");
 }
 
 /// A DLL of another version or build has no hint and does not know that Enter must not repeat. With the setting on, every key does for it what it does with
