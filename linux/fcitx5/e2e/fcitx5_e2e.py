@@ -1492,6 +1492,7 @@ def typed_while_stopped_checks(c):
     stopped(pids, 1.25, leave)
     check("left in a pause: the next context gets none of it", other.commits == [] and other.preedit == "", repr((other.commits, other.preedit)))
     typed = other.type("hk4g4")
+    check("left in a pause: what the next context types is composed", composed(other, "測試"), repr(other.preedit))
     other.press("Return")
     check("left in a pause: the next context types", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
     check("left in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
