@@ -1828,6 +1828,14 @@ else {
         }
     }
 }
+# What the two check boxes of KeepDlg say: unticked, KEEPMEMORY=0 also deletes the words the user added.
+foreach ($spec in @(@{ Id = 'KeepSettings'; Text = '保留設定' }, @{ Id = 'KeepMemory'; Text = '保留選字記憶與自訂詞' })) {
+    $box = @(Nodes "//w:Dialog[@Id='KeepDlg']/w:Control[@Id='$($spec.Id)']")
+    if ($box.Count -ne 1 -or (Attr $box[0] 'Type') -cne 'CheckBox') { Fail 'Dialogs' "KeepDlg/$($spec.Id) CheckBox missing"; continue }
+    $bt = Attr $box[0] 'Text'
+    if (-not $bt) { $bt = @(Nodes 'w:Text' $box[0] | ForEach-Object { $_.InnerText }) -join '' }
+    if ($bt.Trim() -cne $spec.Text) { Fail 'Dialogs' "KeepDlg/$($spec.Id) says '$bt', expected '$($spec.Text)'" }
+}
 foreach ($c in Nodes '//w:Control') {
     if (@('SelectionTree', 'DirectoryCombo', 'DirectoryList', 'PathEdit', 'ScrollableText') -contains (Attr $c 'Type')) {
         Fail 'Dialogs' "control $(Attr $c.ParentNode 'Id')/$(Attr $c 'Id') is a $(Attr $c 'Type') (feature tree, folder browsing or licence text)"

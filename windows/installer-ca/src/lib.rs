@@ -1,7 +1,7 @@
 //! The custom actions of the Windows installer (windows/installer/shanjie.wxs), exported from `installer-ca.dll`:
 //!
 //! - `AskKeep` (immediate, basic or reduced UI uninstall): pure-Rust `DLGTEMPLATE` + `DialogBoxIndirectParamW`
-//!   with two default-checked boxes ("保留設定", "保留選字記憶"); writes `KEEPSETTINGS` and `KEEPMEMORY`,
+//!   with two default-checked boxes ("保留設定", "保留選字記憶與自訂詞"); writes `KEEPSETTINGS` and `KEEPMEMORY`,
 //!   or ends the uninstall when the user cancels. Fail-closed keeps both on any error/panic.
 //! - `KillHost` (deferred, system): ends every process whose image path is the installed `shanjie-host.exe` (its CustomActionData).
 //! - `InstallTipLayout` (deferred, impersonated, first-time install only): verifies the installing user's token and loaded
@@ -132,7 +132,7 @@ impl TemplateBuilder {
 }
 
 /// Builds the 4-byte aligned in-memory Win32 `DLGTEMPLATE` for `AskKeep` (WIN-W4 §1.5, F10):
-/// 2 static labels, 2 `BS_AUTOCHECKBOX` controls ("保留設定", "保留選字記憶"), and 2 push buttons
+/// 2 static labels, 2 `BS_AUTOCHECKBOX` controls ("保留設定", "保留選字記憶與自訂詞"), and 2 push buttons
 /// ("解除安裝", "取消"). Zero edit boxes, zero links, zero external content.
 pub fn build_ask_keep_template() -> Vec<u32> {
     let mut b = TemplateBuilder::new();
@@ -165,7 +165,7 @@ pub fn build_ask_keep_template() -> Vec<u32> {
     );
     // 3-4: Two checkboxes (checked by default in WM_INITDIALOG)
     b.push_item(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 12, 56, 236, 12, ID_KEEP_SETTINGS, ATOM_BUTTON, "保留設定");
-    b.push_item(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 12, 72, 236, 12, ID_KEEP_MEMORY, ATOM_BUTTON, "保留選字記憶");
+    b.push_item(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 12, 72, 236, 12, ID_KEEP_MEMORY, ATOM_BUTTON, "保留選字記憶與自訂詞");
     // 5-6: Uninstall (default) and Cancel buttons
     b.push_item(
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(parsed[1].1, ATOM_STATIC);
         assert_eq!((parsed[2].0, parsed[2].1, parsed[2].3.as_str()), (ID_KEEP_SETTINGS, ATOM_BUTTON, "保留設定"));
         assert_eq!(parsed[2].2 & 0xF, BS_AUTOCHECKBOX);
-        assert_eq!((parsed[3].0, parsed[3].1, parsed[3].3.as_str()), (ID_KEEP_MEMORY, ATOM_BUTTON, "保留選字記憶"));
+        assert_eq!((parsed[3].0, parsed[3].1, parsed[3].3.as_str()), (ID_KEEP_MEMORY, ATOM_BUTTON, "保留選字記憶與自訂詞"));
         assert_eq!(parsed[3].2 & 0xF, BS_AUTOCHECKBOX);
         assert_eq!((parsed[4].0, parsed[4].1, parsed[4].3.as_str()), (UNINSTALL_BUTTON as u16, ATOM_BUTTON, "解除安裝"));
         assert_eq!(parsed[4].2 & 0xF, BS_DEFPUSHBUTTON);
