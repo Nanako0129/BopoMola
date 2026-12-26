@@ -771,7 +771,7 @@ int32_t shanjie_engine_learning_status(ShanjieEngine *engine, uint32_t *flags);
 //   added. The two files do not depend on each other: whatever is wrong with one, open the other all the same. 0 words can be added;
 //   7 the file can be neither read nor written (user_words_list says why); nothing on disk is lost then, and what is there stays as it is. A
 //   file that is not a list of words is renamed userwords.tsv.corrupt, once, and the list starts empty (0); with such a file already
-//   there it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
+//   there, or when another program goes on changing it, it stays where it is (7). 1 when engine or dir is NULL; 2 when dir is not UTF-8. Calling it again opens the file again: the list from
 //   before is not used any more then, also when this one is 7.
 int32_t shanjie_engine_user_words_open(ShanjieEngine *engine, const char *dir);
 // One word. reading: its syllables with their tones, separated by one space, as user_word_remove takes it. flags bit0: its removal failed
@@ -785,7 +785,7 @@ typedef struct ShanjieUserWord {
 //   version: changes with every change of the list, 0 when it is not open. Two pages with the same version belong together.
 //   state: 0 user_words_open was not called, 1 words can be added, 2 not available. reason, with state 2 (else 0): 1 a link, a file with a
 //     second name, or not a plain file; 2 it belongs to another account; 3 a later version wrote it; 4 it is broken, and an earlier
-//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use.
+//     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use, or went on changing while it was opened.
 //   total: words in the list. With state 2 it is not 0 when the file went wrong after it was read, whatever the reason: these are the words that
 //     are still in use, in memory.
 //   unreadable: lines of the file that are not used, because they are not words or come after the 5,000th; they are kept as they are.
