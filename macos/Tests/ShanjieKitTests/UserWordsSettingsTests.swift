@@ -268,6 +268,22 @@ final class UserWordsSettingsTests: XCTestCase {
         XCTAssertTrue(words.list!.info.isClean)
     }
 
+    /// The file cannot be written: the word stays in the list, marked, and removing it again finishes.
+    func testARemovalThatStopsPartWayCanBeFinished() throws {
+        let f = try files(Self.three)
+        let words = sheet(f)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: f.dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.dir.path) }
+        words.remove(words.rows[1])
+        XCTAssertEqual(words.message, "沒有移除，請再試一次。")
+        XCTAssertEqual(words.rows.map(\.word.unfinished), [false, true, false])
+        XCTAssertEqual(f.text(f.main), Self.three)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.dir.path)
+        words.remove(words.rows[1])
+        XCTAssertNil(words.message)
+        XCTAssertEqual(words.rows.map(\.word.word), ["丙丁", "閱心"])
+    }
+
     /// Lines that came in after the question was asked are not deleted.
     func testAnswersAboutAnOlderListChangeNothing() throws {
         let f = try files(Self.three + "ㄅ\t不\n")
