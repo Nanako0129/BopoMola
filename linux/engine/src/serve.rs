@@ -168,6 +168,8 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
     let mut full_width: HashSet<u64> = HashSet::new();
     let mut fw_cfg_gen = welcome_cfg.config_gen;
     let mut composing_ctx: Option<u64> = None;
+    // Whether there was a mark after the last key.
+    let mut marked = false;
     loop {
         // No deadline between frames (a connection may idle), but a frame once begun must be in within a second.
         let Ok(f) = socket::read_frame(&mut s, None, None) else { return };
@@ -188,17 +190,23 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                     crate::ibus::shift_enter_commit_only(),
                 );
                 let fw_ok = matches!(cfg.key_scheme, 1 | 2) && cfg.layout <= 1;
+                let fw_before = full_width.contains(&ctx);
                 if cfg.config_gen != fw_cfg_gen || !fw_ok {
                     full_width.clear();
                     fw_cfg_gen = cfg.config_gen;
                 }
                 let fw_in = fw_ok && full_width.contains(&ctx);
+                // Any change of the settings ends full width. The core hears of that with this key, before the key does anything, and it ends a mark that the
+                // change itself has left alone: an Enter would send the text. It goes with the width it was marked in, which makes no difference to an Enter.
+                let last_fw = marked && fw_before && fw_ok && !fw_in && core_key.kind == keys::KIND_ENTER;
                 crate::ibus::spawn_idle_trim_thread();
-                let (mut a, fw) = key_retrying_busy(dll, Owner { conn, ctx }, core_key, policy(apps.get(&ctx).copied()), auth, fw_in);
+                let (mut a, fw) = key_retrying_busy(dll, Owner { conn, ctx }, core_key, policy(apps.get(&ctx).copied()), auth, fw_in || last_fw);
+                let fw = fw && !last_fw;
                 let out_cfg_gen = match &mut a {
                     Answer::Out(o) => {
                         keys::shift_enter_apply(o, commit_only);
                         keys::update_composing_ctx(&mut composing_ctx, ctx, o, true, false);
+                        marked = o.user_word_marking;
                         Some(o.config_gen)
                     }
                     Answer::NotReady => {

@@ -1033,7 +1033,6 @@ impl Engine {
     /// restart diagnostics (`restartlog::send_key`). `None`: the key goes to the app and the core was not called.
     fn send_key(&mut self, key: impl FnOnce() -> Option<Key>) -> Option<(Answer, bool)> {
         spawn_idle_trim_thread();
-        self.marks.sent();
         let owner = self.owner;
         let passthrough = self.gate.passthrough();
         let full_width = self.full_width;
@@ -1211,7 +1210,7 @@ impl Engine {
         }
     }
 
-    /// A key past the gate and the Enter that is held after a word was added. Whether it is the input method's.
+    /// A key past the gate and the Enter that is held on a mark. Whether it is the input method's.
     async fn key_event(&mut self, keyval: u32, keycode: u32, state: u32, em: &SignalEmitter<'_>) -> bool {
         self.sync_engine_properties(em).await;
         if engine::ready() {
@@ -1413,8 +1412,8 @@ impl Engine {
         // IBus does not say when a key went up or down.
         let at = || When { told: 0, seen: now_ms() };
         let up = state & keys::IBUS_RELEASE_MASK != 0;
-        if !up && self.marks.press(keyval, false, at()) {
-            // Enter has added a word and is still down: its repeats are not to send the text. It still ends a Shift tap.
+        if !up && self.marks.press(keyval, state, false, at()) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text. It still ends a Shift tap.
             self.shift.on_event(keyval, state, now_ms());
             return true;
         }
@@ -1547,6 +1546,15 @@ impl Engine {
             Some(t::PropertyActivate::InputMode) => self.toggle(&em).await,
             Some(t::PropertyActivate::FullWidth(fw)) => {
                 self.full_width = fw;
+                if self.marks.marking() {
+                    // The core hears of it with the next key, before that key does anything, and it ends the mark: an Enter would send the text. It is told now, and
+                    // what it shows then has no mark.
+                    let owner = self.owner;
+                    let (a, ()) = bopomola_engine::keys::retry_busy(KEY_BUSY_BUDGET, KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
+                        (engine::set_full_width(owner, fw), ())
+                    });
+                    let _ = self.answer(&em, a).await;
+                }
                 self.update_full_width(&em).await;
             }
             Some(t::PropertyActivate::SimplifiedOutput(next)) => {

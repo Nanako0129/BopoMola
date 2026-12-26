@@ -1,8 +1,9 @@
 //! What the IBus and the fcitx5 entry keep while a word is marked and added (docs/spec/keys-and-composition.md §4.1.7, docs/spec/linux.md §3.1): the hint
-//! beside the composition, and the Enter that is still down after it has added a word. Everything else is the core's; one per input context. Shared by path
+//! beside the composition, and the Enter that is still down after it was to add a word. Everything else is the core's; one per input context. Shared by path
 //! with the fcitx5 client. With marking off no answer of the core has anything to say here, and nothing is shown and no key is held back.
 //! R2: a hint is one of the fixed texts of `shanjie_win_proto::user_words`, never the word.
 
+use crate::keys;
 use shanjie_win_proto::user_words::{result_hint, MARKING_HINT};
 use shanjie_win_proto::Out;
 
@@ -17,6 +18,16 @@ const SAME_HOLD_MS: u64 = 15;
 /// press it again this soon, it only has to be pressed once more.
 const MAY_REPEAT_MS: u64 = 200;
 const SAME_LONG_HOLD_MS: u64 = 100;
+
+/// With any of these held Enter adds nothing: the app has a use of its own for it, or the core leaves it to the app (Caps Lock).
+const NOT_PLAIN: u32 = keys::IBUS_CONTROL_MASK
+    | keys::IBUS_LOCK_MASK
+    | keys::IBUS_MOD1_MASK
+    | keys::IBUS_MOD4_MASK
+    | keys::IBUS_MOD5_MASK
+    | keys::IBUS_SUPER_MASK
+    | keys::IBUS_HYPER_MASK
+    | keys::IBUS_META_MASK;
 
 fn is_enter(sym: u32) -> bool {
     matches!(sym, XK_RETURN | XK_KP_ENTER)
@@ -64,39 +75,41 @@ pub struct Marks {
     enter: Option<u32>,
     down: When,
     up: Option<When>,
-    /// How many times Enter was pressed; one that is held and repeats counts once. This says nothing about an Enter that dealt with no mark.
-    presses: u64,
-    /// The press that went to the core last.
-    sent: u64,
-    /// The press that dealt with a mark. Its repeats would send the text, and then start new lines in the app.
-    done: Option<u64>,
+    /// Of `enter`: it was pressed on a mark, as the screen shows it. It adds the word or does nothing, and nothing more while it is held: its repeats would
+    /// send the text, and then start new lines in the app.
+    dealt: bool,
 }
 
 impl Marks {
-    /// A key went down, or is held and repeats. Whether it is eaten. `repeats`: the caller was told that it repeats.
-    pub fn press(&mut self, sym: u32, repeats: bool, at: When) -> bool {
+    /// A key went down, or is held and repeats. Whether it is eaten. `state`: with the modifier bits of IBus; `repeats`: the caller was told that it repeats.
+    pub fn press(&mut self, sym: u32, state: u32, repeats: bool, at: When) -> bool {
         if is_modifier(sym) {
             return false;
         }
-        let same = self.enter == Some(sym) && (repeats || self.up.is_none_or(|up| at.repeats(self.down, up)));
-        self.enter = is_enter(sym).then_some(sym);
+        let same = self.enter == Some(sym) && (repeats || self.ups && self.up.is_none_or(|up| at.repeats(self.down, up)));
         self.up = None;
-        if is_enter(sym) && !same {
-            self.presses += 1;
+        if !same {
+            self.enter = (is_enter(sym) && state & NOT_PLAIN == 0).then_some(sym);
             self.down = at;
+            self.dealt = false;
         }
-        if self.is_held() {
+        if self.dealt {
             return true;
         }
+        self.look();
         if matches!(self.hint, Hint::Result(_)) {
             self.hint = Hint::None;
         }
         false
     }
 
-    /// The key that was pressed last is an Enter that has dealt with a mark, still held. A caller that takes a late answer before it sends the key asks again.
-    pub fn is_held(&self) -> bool {
-        self.enter.is_some() && self.done == Some(self.presses)
+    fn look(&mut self) {
+        self.dealt |= self.marking();
+    }
+
+    /// Whether `sym`, which was just pressed, is an Enter on a mark: whatever came of it, it is not the app's.
+    pub fn dealt(&self, sym: u32) -> bool {
+        self.dealt && self.enter == Some(sym)
     }
 
     /// A key went up. X11 can say so of one that is held: the press that follows tells.
@@ -107,11 +120,9 @@ impl Marks {
         }
     }
 
-    /// The key that was pressed last goes to the core.
+    /// The key that was pressed last goes to the core. A late answer, taken before that, may have brought a mark since it was pressed.
     pub fn sent(&mut self) {
-        if self.enter.is_some() {
-            self.sent = self.presses;
-        }
+        self.look();
     }
 
     /// What the core says, answer by answer in the order they were asked for. It starts nothing in the background after a result, so what comes by itself
@@ -122,12 +133,9 @@ impl Marks {
             Some(text) => Hint::Result(text),
             None => Hint::None,
         };
-        if o.user_word_result != 0 && self.ups {
-            self.done = Some(self.sent);
-        }
     }
 
-    /// The composition is gone.
+    /// The composition is gone, and its text sent: the engine is not there any more, say.
     pub fn ended(&mut self) {
         self.hint = Hint::None;
     }
@@ -135,6 +143,11 @@ impl Marks {
     /// The focus went elsewhere, and a key may go up there.
     pub fn left(&mut self) {
         *self = Marks { ups: self.ups, ..Marks::default() };
+    }
+
+    /// Whether something is marked, as the screen shows it.
+    pub fn marking(&self) -> bool {
+        self.hint == Hint::Marking
     }
 
     /// What to show beside the composition; empty: nothing.
@@ -212,7 +225,7 @@ mod tests {
         }
         fn press(&mut self, sym: u32, repeats: bool) -> bool {
             let at = self.at();
-            self.m.press(sym, repeats, at)
+            self.m.press(sym, 0, repeats, at)
         }
         fn release(&mut self, sym: u32) {
             let at = self.at();
@@ -295,11 +308,11 @@ mod tests {
     /// An Enter that added a word, down for `held` ms, let go of at `up` and pressed at `down`. Whether that one is eaten.
     fn again_after(held: u64, up: When, down: When) -> bool {
         let mut m = marked();
-        assert!(!m.m.press(XK_RETURN, false, When { seen: up.seen - held, ..up }));
+        assert!(!m.m.press(XK_RETURN, 0, false, When { seen: up.seen - held, ..up }));
         m.sent();
         m.answer(&out(false, 1));
         m.m.release(XK_RETURN, up);
-        m.m.press(XK_RETURN, false, down)
+        m.m.press(XK_RETURN, 0, false, down)
     }
 
     fn again(up: When, down: When) -> bool {
@@ -317,21 +330,21 @@ mod tests {
         for told in [5_000, 0] {
             let mut m = marked();
             let now = |ms: u64| at(if told == 0 { 0 } else { told + ms as u32 }, 1_000 + ms);
-            assert!(!m.m.press(XK_RETURN, false, now(0)));
+            assert!(!m.m.press(XK_RETURN, 0, false, now(0)));
             m.sent();
             m.answer(&out(false, 1));
             // Half a second, and then 33 ms from one to the next, for 20 s.
             for n in 0..600 {
                 m.m.release(XK_RETURN, now(500 + 33 * n));
-                assert!(m.m.press(XK_RETURN, false, now(500 + 33 * n + n % 3)), "{n}");
+                assert!(m.m.press(XK_RETURN, 0, false, now(500 + 33 * n + n % 3)), "{n}");
                 assert_eq!(m.hint(), "已加入自訂詞");
             }
             // It goes up at last. The next one is another press, and so are its own repeats.
             m.m.release(XK_RETURN, now(20_400));
-            assert!(!m.m.press(XK_RETURN, false, now(25_000)) && m.hint().is_empty());
+            assert!(!m.m.press(XK_RETURN, 0, false, now(25_000)) && m.hint().is_empty());
             for n in 0..3 {
                 m.m.release(XK_RETURN, now(25_500 + 33 * n));
-                assert!(!m.m.press(XK_RETURN, false, now(25_500 + 33 * n)));
+                assert!(!m.m.press(XK_RETURN, 0, false, now(25_500 + 33 * n)));
             }
         }
     }
@@ -361,20 +374,20 @@ mod tests {
         }
         // It counts from the press that added the word, however often it has repeated.
         let mut m = marked();
-        assert!(!m.m.press(XK_RETURN, false, at(0, 1_000)));
+        assert!(!m.m.press(XK_RETURN, 0, false, at(0, 1_000)));
         m.sent();
         m.answer(&out(false, 1));
         for n in 0..50 {
             m.m.release(XK_RETURN, at(0, 1_500 + 90 * n));
-            assert!(m.m.press(XK_RETURN, false, at(0, 1_560 + 90 * n)), "{n}");
+            assert!(m.m.press(XK_RETURN, 0, false, at(0, 1_560 + 90 * n)), "{n}");
         }
         // That of the next one is its own.
         m.m.release(XK_RETURN, at(0, 6_000));
-        assert!(!m.m.press(XK_RETURN, false, at(0, 7_000)));
+        assert!(!m.m.press(XK_RETURN, 0, false, at(0, 7_000)));
         m.sent();
         m.answer(&out(false, 1));
         m.m.release(XK_RETURN, at(0, 7_080));
-        assert!(!m.m.press(XK_RETURN, false, at(0, 7_110)));
+        assert!(!m.m.press(XK_RETURN, 0, false, at(0, 7_110)));
     }
 
     /// Pressed twice while the machine stood still: rather once too few than a text sent by a hold.
@@ -386,22 +399,63 @@ mod tests {
         assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
         for (up, down, eaten) in [(1_000, 1_000, true), (1_000, 1_001, true), (1_080, 1_280, false)] {
             m.m.release(XK_RETURN, at(0, up));
-            assert_eq!(m.m.press(XK_RETURN, false, at(0, down)), eaten);
+            assert_eq!(m.m.press(XK_RETURN, 0, false, at(0, down)), eaten);
         }
     }
 
-    /// Only after a result: an Enter that sent the text repeats in the app.
+    /// An Enter that sent the text repeats in the app.
     #[test]
-    fn with_no_result_an_enter_that_goes_up_and_down_is_the_apps() {
-        for o in [out(false, 0), out(true, 0)] {
-            let mut m = marked();
-            for _ in 0..5 {
-                assert!(!m.m.press(XK_RETURN, false, at(9, 1_000)));
-                m.sent();
-                m.answer(&o);
-                m.m.release(XK_RETURN, at(9, 1_000));
-            }
+    fn with_nothing_marked_an_enter_that_goes_up_and_down_is_the_apps() {
+        let mut m = marked();
+        assert!(!key(&mut m, LEFT, &out(false, 0)));
+        for _ in 0..5 {
+            assert!(!m.m.press(XK_RETURN, 0, false, at(9, 1_000)) && !m.dealt(XK_RETURN));
+            m.sent();
+            m.answer(&out(false, 0));
+            m.m.release(XK_RETURN, at(9, 1_000));
         }
+    }
+
+    /// The core had taken the mark back and nobody knew, or there is no core any more: the text is sent, and that is all this Enter does.
+    #[test]
+    fn whatever_comes_of_an_enter_on_a_mark_its_repeats_go_nowhere() {
+        for gone in [true, false] {
+            let mut m = marked();
+            assert!(!m.press(XK_RETURN, false) && m.dealt(XK_RETURN));
+            if gone {
+                m.ended();
+            } else {
+                m.sent();
+                m.answer(&out(false, 0));
+            }
+            assert!(m.hint().is_empty() && m.dealt(XK_RETURN) && m.press(XK_RETURN, false) && m.press(XK_RETURN, true));
+            // The one key only: neither another one, nor a modifier that is pressed while it is held.
+            const CONTROL: u32 = 0xffe3;
+            assert!(!m.press(CONTROL, false) && !m.dealt(CONTROL) && m.press(XK_RETURN, false));
+            m.release(XK_RETURN);
+            assert!(!m.press(XK_RETURN, false) && !m.dealt(XK_RETURN));
+        }
+    }
+
+    /// These the core leaves to the app, with the mark as it is.
+    #[test]
+    fn an_enter_with_other_modifiers_than_shift_adds_nothing() {
+        for bit in 0..32 {
+            let state = 1 << bit;
+            let mut m = marked();
+            let at = m.at();
+            assert!(!m.m.press(XK_RETURN, state, false, at));
+            let adds = state & NOT_PLAIN == 0;
+            assert_eq!((m.dealt(XK_RETURN), m.press(XK_RETURN, false)), (adds, adds), "{state:#x}");
+            // It is the core that says what a key does (`add_marked`): with nothing but Shift.
+            let k = keys::map_key(XK_RETURN, 28, state, false);
+            assert_eq!(k.is_some_and(|k| k.modifiers & !keys::MOD_SHIFT == 0), adds && state != keys::IBUS_RELEASE_MASK, "{state:#x}");
+        }
+        // Held since it added the word, and now with Control.
+        let mut m = marked();
+        assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
+        let at = m.at();
+        assert!(m.m.press(XK_RETURN, keys::IBUS_CONTROL_MASK, false, at));
     }
 
     #[test]
@@ -420,49 +474,32 @@ mod tests {
         assert!(!m.press(XK_RETURN, true));
     }
 
-    /// The fcitx5 client sends an Enter and gets the answer some keys later.
+    /// The fcitx5 client gets the answers some keys later.
     #[test]
-    fn a_late_result_belongs_to_the_press_that_was_sent() {
-        // Still held: the answer comes while a repeat is looked at, which is not to be sent any more.
+    fn an_enter_whose_answer_is_late_is_held_from_the_start() {
         let mut m = marked();
         assert!(!m.press(XK_RETURN, false));
         m.sent();
-        assert!(!m.press(XK_RETURN, false) && !m.press(XK_RETURN, false) && !m.is_held());
+        assert!(m.press(XK_RETURN, false) && m.hint() == MARKING_HINT);
         m.answer(&out(false, 1));
-        assert!(m.is_held() && m.press(XK_RETURN, false) && m.hint() == "已加入自訂詞");
-        // It repeats as going up and down, before the answer and after it.
-        let mut m = marked();
-        assert!(!m.press(XK_RETURN, false));
-        m.sent();
-        for _ in 0..3 {
-            m.m.release(XK_RETURN, at(0, 1_000));
-            assert!(!m.m.press(XK_RETURN, false, at(0, 1_000)) && !m.is_held());
-        }
-        m.answer(&out(false, 1));
-        m.m.release(XK_RETURN, at(0, 1_033));
-        assert!(m.is_held() && m.m.press(XK_RETURN, false, at(0, 1_033)));
-        // Let go of and pressed again before the answer: that one is another press.
+        assert!(m.press(XK_RETURN, false) && m.hint() == "已加入自訂詞");
+        // Let go of and pressed again before the answer: that is another press, on what the screen still shows as marked.
         let mut m = marked();
         assert!(!m.press(XK_RETURN, false));
         m.sent();
         m.release(XK_RETURN);
-        assert!(!m.press(XK_RETURN, false));
+        assert!(!m.press(XK_RETURN, false) && m.dealt(XK_RETURN));
         m.answer(&out(false, 1));
-        assert!(!m.is_held() && !m.press(XK_RETURN, false));
-        // Another key at hand.
-        let mut m = marked();
-        assert!(!m.press(XK_RETURN, false));
-        m.sent();
-        assert!(!m.press(LEFT, false));
-        m.answer(&out(false, 1));
-        assert!(!m.is_held());
-        // Let go of before the answer, and pressed after it.
-        let mut m = marked();
-        assert!(!m.press(XK_RETURN, false));
-        m.sent();
+        assert!(m.press(XK_RETURN, false));
         m.release(XK_RETURN);
-        m.answer(&out(false, 1));
-        assert!(!m.press(XK_RETURN, false));
+        assert!(!m.press(XK_RETURN, false) && !m.dealt(XK_RETURN));
+        // The answer that brings the mark comes while an Enter is held that could not be sent before it: the repeat which finds it there adds the word.
+        let mut m = marked();
+        m.answer(&out(false, 0));
+        assert!(!m.press(XK_RETURN, false) && !m.dealt(XK_RETURN) && !m.press(XK_RETURN, false));
+        m.answer(&out(true, 0));
+        m.sent();
+        assert!(m.dealt(XK_RETURN) && m.press(XK_RETURN, false));
     }
 
     #[test]

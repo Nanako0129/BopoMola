@@ -1478,8 +1478,10 @@ def marking_steps(c):
     mark(2)
     check("marking off: the preedit is as it was and there is no auxiliary text",
           c.preedit == "你好" and c.aux == [] and all(a[:2] != (1, 2) for a in c.attrs) and (highlights or c.attrs == [(1, 1, 0, 2)]), repr((c.attrs, c.aux)))
-    c.press("Return")
-    check("marking off: Enter sends the text", c.commits == ["你好"] and c.aux == [] and not os.path.exists(words), repr((c.commits, c.aux)))
+    handled = [c.raw_key(*enter, 0) for _ in range(3)]
+    c.raw_key(*enter, RELEASE)
+    check("marking off: Enter sends the text, and is the app's while it is held",
+          handled == [True, False, False] and c.commits == ["你好"] and c.aux == [] and not os.path.exists(words), repr((handled, c.commits, c.aux)))
 
     write_settings(conf + "UserWordMarking=1\n")
     on = wait_for(lambda: mark(1) or c.aux, 10)
@@ -1499,6 +1501,15 @@ def marking_steps(c):
     c.press("Escape")
     check("Escape takes the mark back and leaves the text",
           c.preedit == "你好" and c.commits == [] and c.aux == [hint, ""] and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.commits, c.attrs, c.aux)))
+
+    # The panel's full width is a setting of the core, and a change of those takes a mark back.
+    for state in (IBus.PropState.CHECKED, IBus.PropState.UNCHECKED):
+        mark(2)
+        c.ic.property_activate("FullWidth", state)
+        pump(0.2)
+        check("full width in the panel takes the mark back at once", c.aux == [hint, ""] and c.preedit == "你好" and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.attrs, c.aux)))
+        c.press("Return")
+        check("and Enter sends the text", c.commits == ["你好"] and not os.path.exists(words), repr(c.commits))
 
     mark(2)
     handled = [c.raw_key(*enter, 0) for _ in range(4)]

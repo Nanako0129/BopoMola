@@ -502,15 +502,37 @@ fn a_pause_gives_no_mark_up() {
         while front.answers.load(Ordering::SeqCst) == answers {
             std::thread::sleep(Duration::from_millis(1));
         }
-        // This repeat meets the answer, before any timer does.
-        for up_first in [true, false, true] {
-            assert!(if up_first { a.up_and_down(RETURN) } else { a.down(RETURN, 0) } & addon::EAT != 0);
-            assert_eq!((front.keys(), a.text.as_str(), a.preedit.as_str(), a.x.hint()), (sent, "", "你好", "已加入自訂詞"));
+        // The first of these repeats comes before the timer takes the answer.
+        for hint in [MARKING_HINT, "已加入自訂詞"] {
+            for up_first in [true, false, true] {
+                assert!(if up_first { a.up_and_down(RETURN) } else { a.down(RETURN, 0) } & addon::EAT != 0);
+                assert_eq!((front.keys(), a.text.as_str(), a.preedit.as_str(), a.x.hint()), (sent, "", "你好", hint));
+            }
+            a.settle();
         }
         a.up(RETURN, 0);
         assert!(a.press(RETURN, 0));
         a.settle();
         assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), ("你好", "", ""));
+
+        // Enter is held behind the key that begins a mark, and is not sent. The repeat that finds the mark there is, and it is the last one.
+        a.keys("su3cl3");
+        a.settle();
+        hold(true);
+        let (sent, answers) = (front.keys(), front.answers.load(Ordering::SeqCst));
+        assert!(a.press(LEFT, SHIFT) && a.down(RETURN, 0) & addon::EAT != 0 && a.x.hint().is_empty());
+        assert_eq!(front.keys(), sent + 1);
+        hold(false);
+        while front.answers.load(Ordering::SeqCst) == answers {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..3 {
+            assert!(a.down(RETURN, 0) & addon::EAT != 0);
+            a.settle();
+            assert_eq!((front.keys(), a.text.as_str(), a.preedit.as_str(), a.x.hint()), (sent + 2, "你好", "你好", "只能加入 2 到 8 個中文字"));
+        }
+        a.up(RETURN, 0);
+        a.leave();
 
         // Backspace takes all that is marked, and a key in flight may have ended the mark: it waits. A letter does not.
         mark(&mut a);
@@ -529,6 +551,38 @@ fn a_pause_gives_no_mark_up() {
         front.client.lock().unwrap().as_ref().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
         assert!(a.down(cap('s'), 0) & addon::END != 0);
         assert_eq!((a.text.as_str(), a.x.hint()), ("你好你好", ""));
+    });
+}
+
+/// The text is sent when the engine goes, as it is without a mark. The Enter that was to add the word is not the app's, and nor is any of its repeats.
+#[test]
+fn with_the_engine_gone_an_enter_on_a_mark_does_not_reach_the_app() {
+    with_engine("gone", "UserWordMarking=1\n", |e| {
+        for (marked, sent) in [(true, false), (true, true), (false, false)] {
+            let front = Front::new(e, None);
+            let mut a = App::new(e, Some(front.clone()));
+            let gone = || front.client.lock().unwrap().as_ref().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+            if marked {
+                mark(&mut a);
+            } else {
+                a.keys("su3cl3");
+            }
+            if sent {
+                // It is on its way when the engine goes, and the timer finds out.
+                front.hold.store(true, Ordering::SeqCst);
+                assert!(a.down(RETURN, 0) & addon::EAT != 0 && a.preedit == "你好");
+                gone();
+                a.settle();
+            } else {
+                gone();
+                let flags = a.down(RETURN, 0);
+                assert_eq!((flags & addon::END != 0, flags & addon::EAT != 0), (true, marked));
+            }
+            assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), ("你好", "", ""));
+            assert_eq!([a.down(RETURN, 0), a.down(RETURN, REPEAT), a.up_and_down(RETURN)].map(|f| f & addon::EAT != 0), [marked; 3]);
+            a.up(RETURN, 0);
+            assert_eq!(a.down(RETURN, 0) & addon::EAT, 0, "another press is the app's");
+        }
     });
 }
 
@@ -596,7 +650,8 @@ fn type_with_marks(a: &mut App, layout: u8, r: &mut Rng, n: usize) -> Vec<Press>
 fn type_again(a: &mut App, typed: &[Press], r: &mut Rng) {
     let front = a.front.clone().unwrap();
     for (i, p) in typed.iter().enumerate() {
-        loop {
+        for tries in 0.. {
+            assert!(tries < 100, "{p:?} is never sent");
             let sent = front.keys();
             let may_be_marked = !a.marked.is_empty() || p.states == SHIFT;
             a.typed(*p);

@@ -1617,7 +1617,7 @@ impl Client {
     fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
         let at = When { told: time, seen: self.now() };
         // The gate is sampled on every key, never cached.
-        let mut flags = self.update(ctx, caps, program);
+        let flags = self.update(ctx, caps, program);
         if ctx.gate.passthrough() {
             ctx.simplified_hotkey_held = false;
             self.shift.interrupt();
@@ -1638,11 +1638,19 @@ impl Client {
             return (flags, None);
         }
         self.shift.interrupt();
-        let repeats = states & ks::REPEAT != 0;
-        if ctx.marks.press(sym, repeats, at) {
-            // Enter has added a word and is still down: its repeats are not to send the text.
+        if ctx.marks.press(sym, ibus_state(states, false), states & ks::REPEAT != 0, at) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text.
             return (flags | EAT, None);
         }
+        let (flags, out) = self.key_press(ctx, sym, code, states, flags, caps, program);
+        // The screen says that this Enter adds the word. When the engine is gone the text is sent all the same (`END`), but the Enter is not the app's.
+        (if ctx.marks.dealt(sym) { flags | EAT } else { flags }, out)
+    }
+
+    /// A key that went down, past the gate, the Shifts and the Enter that is held on a mark.
+    #[allow(clippy::too_many_arguments)]
+    fn key_press(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, mut flags: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let repeats = states & ks::REPEAT != 0;
         let ibus_st = ibus_state(states, false);
         if keys::is_simplified_hotkey(sym, ibus_st) {
             if !ctx.simplified_hotkey_held && !repeats {
@@ -1730,9 +1738,6 @@ impl Client {
                         return finish(flags | EAT, owed);
                     }
                     ReapState::Failed => return (flags | EAT, owed),
-                }
-                if ctx.marks.is_held() {
-                    return finish(flags | EAT, owed);
                 }
                 changed = true;
             }

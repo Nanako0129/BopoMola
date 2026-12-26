@@ -1303,11 +1303,12 @@ def marking_checks(c):
 
     mark(2)
     handled = [c.raw_key(*enter, s, False) for s in (0, 0, REPEAT, 0)]
-    # X11: it repeats as going up and down. `raw_key` waits between the two for longer than that takes, so it is the time in the event that tells.
-    for when in range(5000, 5660, 33):
+    # X11: it repeats as going up and down. The two are kept further apart here than a hold is allowed, so it is the time in the event that tells.
+    for when in range(5000, 5260, 33):
         c.raw_key(*enter, 0, True, when)
+        pump(0.15)
         handled.append(c.raw_key(*enter, 0, False, when))
-    check("a held Enter adds the word and does nothing more", handled == [True] * 24 and c.commits == [] and c.pieces == [("你好", line)] and c.aux == "已加入自訂詞",
+    check("a held Enter adds the word and does nothing more", handled == [True] * 12 and c.commits == [] and c.pieces == [("你好", line)] and c.aux == "已加入自訂詞",
           repr((handled, c.commits, c.pieces, c.aux)))
     c.raw_key(*enter, 0, True)
     with open(words, encoding="utf-8") as f:
@@ -1315,6 +1316,30 @@ def marking_checks(c):
     pump(0.1)
     c.press("Return")
     check("the next Enter sends the text and takes the line away", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
+
+    # A change of the settings ends full width, and the core hears of that with the Enter.
+    clean()
+    c.press("Space", shift=True)
+    c.press("Space")
+    check("full width is on", c.commits == ["\u3000"], repr(c.commits))
+    mark(2)
+    write_settings_conf(conf + "UserWordMarking=1\nCjkSpacing=1\n")
+    pump(4.0)
+    c.press("Return")
+    check("with full width on, a change of a setting that leaves the mark alone leaves its Enter alone", c.commits == [] and c.preedit == "你好" and c.aux == "已經是自訂詞",
+          repr((c.commits, c.preedit, c.aux)))
+    clean()
+    check("full width is off after it", not c.press("Space")[0] and c.commits == [], repr(c.commits))
+
+    # The engine goes. The text is sent, as at any time; the Enter that was to add the word is not the app's, and neither are its repeats.
+    mark(2)
+    kill_engines()
+    handled = [c.raw_key(*enter, 0, False) for _ in range(3)]
+    check("the engine is gone: Enter on a mark sends the text and nothing goes to the app", handled == [True] * 3 and c.commits == ["你好"] and c.aux == "", repr((handled, c.commits, c.aux)))
+    c.raw_key(*enter, 0, True)
+    pump(0.12)
+    check("the next Enter is the app's", c.raw_key(*enter, 0, False) is False and c.wait_ready())
+    c.raw_key(*enter, 0, True)
 
     # Marked from the left: the cursor is at the end, where a prediction row could come.
     write_settings_conf("KeyScheme=2\nPrediction=1\nRerank=1\nUserWordMarking=1\n")
