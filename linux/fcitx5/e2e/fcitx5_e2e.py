@@ -1453,6 +1453,14 @@ def stopped(pids, seconds, act):
     return got
 
 
+def composed(c, want, limit=10.0):
+    """Whether `want` is what is composed, within `limit`: a Return before the last answer is not sent on, it is eaten."""
+    by = time.time() + limit
+    while c.preedit != want and time.time() < by:
+        pump(0.02)
+    return c.preedit == want
+
+
 def typed_while_stopped_checks(c):
     pids = engines()
     check("keys in a pause: an engine was found to stop", bool(pids), repr(pids))
@@ -1461,6 +1469,7 @@ def typed_while_stopped_checks(c):
             c.press("Escape")
             c.commits.clear()
             keys = stopped(pids, seconds, lambda: [c.press(k) for k in "hk4g4"])
+            check(f"stopped for {seconds} s, round {round_}: it is composed when the engine goes on", composed(c, "測試"), repr(c.preedit))
             c.press("Return")
             got = "".join(c.commits)
             check(f"stopped for {seconds} s, round {round_}: what was typed comes out", got == "測試", repr(got))
@@ -1500,6 +1509,7 @@ def typed_while_stopped_checks(c):
         return other.type("hk4g4")
 
     typed = stopped(pids, 2.0, leave_and_type)
+    check("typed into the next context in a pause: it is composed when the engine goes on", composed(other, "測試"), repr(other.preedit))
     other.press("Return")
     check("typed into the next context in a pause: it comes out", all(typed) and "".join(other.commits) == "測試", repr((typed, other.commits)))
     check("typed into the next context in a pause: nothing is sent to the one that was left", "".join(c.commits) == "", repr(c.commits))
