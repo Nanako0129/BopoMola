@@ -148,6 +148,35 @@ struct FfiString {
     }
 };
 
+// The words the user added (docs/spec/user-words.md §6), of the UI thread. No word of theirs goes through JSON or a UTF-8 string.
+struct UserWordsDeleter {
+    void operator()(SjUserWords* p) const noexcept { sj_user_words_free(p); }
+};
+using UserWordsPtr = std::unique_ptr<SjUserWords, UserWordsDeleter>;
+
+// A reply on its way to the UI thread. Wherever it ends it is zeroed and freed, also when the window has gone in the meantime.
+class UserWordsReply {
+public:
+    explicit UserWordsReply(SjUserWordsReply* p) noexcept : m_ptr(p) {}
+    ~UserWordsReply() { sj_user_words_reply_free(m_ptr); }
+    UserWordsReply(UserWordsReply const&) = delete;
+    UserWordsReply& operator=(UserWordsReply const&) = delete;
+    SjUserWordsReply* Release() noexcept { return std::exchange(m_ptr, nullptr); }
+
+private:
+    SjUserWordsReply* m_ptr;
+};
+
+// One of SJ_USER_WORDS_TEXT_*, for a control to show.
+inline std::optional<winrt::hstring> UserWordsText(SjUserWords* words, uint32_t which, uint64_t of = 0) {
+    uint32_t len = 0;
+    const uint16_t* p = sj_user_words_text(words, which, of, &len);
+    if (!p) {
+        return std::nullopt;
+    }
+    return winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len));
+}
+
 inline UpdateState ParseUpdateObject(json::Value const& v) {
     UpdateState u;
     if (auto* p = v.Get("auto_check")) u.auto_check = p->AsBool(true);

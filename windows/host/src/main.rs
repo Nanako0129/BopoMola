@@ -91,6 +91,8 @@ mod rerank_tests;
 mod state_fuzz_tests;
 #[cfg(test)]
 mod testkit;
+#[cfg(test)]
+mod user_words_tests;
 #[cfg(all(windows, test))]
 mod tests;
 

@@ -14,6 +14,8 @@
 //!   lock; unlinks only the exact 4 allowlisted regular single-link files owned by `euid` (`learning.tsv`, `learning.tsv.tmp`,
 //!   `learning.tsv.corrupt`, `learning.tsv.prev`) and `fsync`s `learning/`. Never deletes, renames, or truncates `engine.lock`.
 //!
+//! The words the user added (docs/spec/user-words.md) are cleared the same way: online by `user_words`, offline by step B here with a list of their own.
+//!
 //! R2: nothing here prints, and no error carries a path, file name, pid, or OS errno.
 
 use crate::ipc::{self, last_errno, HelloReply, IpcError, SOCKET_DEADLINE};
@@ -30,6 +32,8 @@ const LEARNING_DIR_NAME: &str = "learning";
 const LOCK_FILE_NAME: &str = "engine.lock";
 /// Exact allowlist of files written by core `LearnStore::clear`.
 const LEARNING_FILES: [&str; 4] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"];
+/// Those of core `UserStore::clear`, in the same folder.
+const USER_WORDS_FILES: [&str; 3] = ["userwords.tsv", "userwords.tsv.tmp", "userwords.tsv.corrupt"];
 
 /// Why clearing learned choice memory failed. Fieldless (R2).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -95,7 +99,7 @@ fn clear_learning_inner(
     }
     match try_clear_online(xdg_runtime_dir, uid, socket_deadline)? {
         OnlineOutcome::Cleared => Ok(()),
-        OnlineOutcome::NoLiveEngine => clear_offline(xdg_data_home, home, uid),
+        OnlineOutcome::NoLiveEngine => clear_offline(&LEARNING_FILES, xdg_data_home, home, uid),
     }
 }
 
@@ -210,7 +214,13 @@ fn open_data_base_ro(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>, uid: u
     Ok(Some(base))
 }
 
-fn clear_offline(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>, uid: u32) -> Result<(), ClearError> {
+/// Deletes the words the user added. Only for when no engine lives: `user_words` asks one that does.
+pub(crate) fn clear_user_words_offline(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>, uid: u32) -> Result<(), ClearError> {
+    clear_offline(&USER_WORDS_FILES, xdg_data_home, home, uid)
+}
+
+/// Deletes those of `files` that are in the learning folder; none of them when one is not a plain file of the user's.
+fn clear_offline(files: &[&str], xdg_data_home: Option<&OsStr>, home: Option<&OsStr>, uid: u32) -> Result<(), ClearError> {
     let Some(base_fd) = open_data_base_ro(xdg_data_home, home, uid)? else {
         return Ok(());
     };
@@ -257,9 +267,9 @@ fn clear_offline(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>, uid: u32) 
         return Err(ClearError::Unsafe);
     }
 
-    // Preflight all 3 allowlisted files before unlinking any of them.
-    let mut to_unlink: Vec<CString> = Vec::with_capacity(LEARNING_FILES.len());
-    for name in LEARNING_FILES {
+    // Preflight all allowlisted files before unlinking any of them.
+    let mut to_unlink: Vec<CString> = Vec::with_capacity(files.len());
+    for name in files {
         let cname = cstr(name);
         match fstatat_nofollow(&learning_fd, &cname) {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}

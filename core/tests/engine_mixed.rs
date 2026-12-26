@@ -2023,9 +2023,31 @@ fn open_english_run_down_exit_backspace_and_settings() {
     }
 }
 
+/// A word with English in it is sent in one piece when its English part is the 128th unit: split off at Space (`K書`) or at a tone key (`T恤`), typed
+/// behind other text, and chosen from the run's row, which is learned as it is below the limit.
+#[test]
+fn a_word_with_english_in_it_stays_whole_at_the_limit() {
+    for units in [MAX_SYLLABLES - 2, MAX_SYLLABLES - 1] {
+        for (script, word, picked) in [("S-k g j _", "K書", false), ("S-t v m 4", "T恤", false), ("S-k Tab 2", "K歌", true)] {
+            let dir = std::env::temp_dir().join(format!("shanjie-mixed-limit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut e = row_engine();
+            e.learning_open(&dir).unwrap();
+            for _ in 0..units {
+                assert!(run(&mut e, "S-,").commit.is_empty(), "premise: {units} units are not sent");
+            }
+            let o = run(&mut e, script);
+            assert_eq!(o.commit, format!("{}{word}", "，".repeat(units)), "{units} units, {script}");
+            assert!(o.preedit.is_empty() && is_empty(&mut e), "{units} units, {script}: nothing is left");
+            assert_eq!(en_records(&e).len(), usize::from(picked), "{units} units, {script}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn open_english_run_down_limits_and_empty_row() {
-    // MAX_SYLLABLES (128, scheme 0): 127 units + open English run + Down commits whole composition without opening window.
+    // MAX_SYLLABLES (128): 127 units + open English run + Down commits whole composition without opening window.
     let mut e = app_row_engine();
     for _ in 0..(MAX_SYLLABLES - 1) {
         run(&mut e, "S-,");
@@ -2036,11 +2058,11 @@ fn open_english_run_down_limits_and_empty_row() {
     assert_eq!(o.commit, format!("{prefix}Hap"));
     assert!(o.preedit.is_empty() && o.candidates.is_empty() && o.selected.is_none());
 
-    // MS_MAX_SYLLABLES (31, scheme 1): 31 units + reverted English run + Down commits leading prefix and opens window on trailing token.
+    // Past 31 units under scheme 1, a reverted English run + Down sends nothing and opens the window on the trailing token.
     // (In scheme 1, Shift+letter after units follows rule 2n/K7; direct revert opens an English run after units.)
     let mut e = app_row_engine();
     e.set_key_scheme(1).unwrap();
-    for _ in 0..MS_MAX_SYLLABLES {
+    for _ in 0..31 {
         run(&mut e, "s u 3");
     }
     let row_out = run(&mut e, "s p e e");
@@ -2048,8 +2070,8 @@ fn open_english_run_down_limits_and_empty_row() {
     let row = row_out.candidates;
     assert!(!row.is_empty(), "premise: spee has English completions");
     let o = run(&mut e, "Down");
-    assert!(!o.commit.is_empty(), "MS_MAX_SYLLABLES must roll out leading prefix");
-    assert!(o.preedit.ends_with("spee"), "{}", o.preedit);
+    assert!(o.commit.is_empty(), "{}", o.commit);
+    assert_eq!(o.preedit, format!("{}spee", "你".repeat(31)));
     assert_eq!(o.selected, Some(0));
     assert!(o.candidates.starts_with(&row[..row.len().min(o.candidates.len())]), "{:?}", o.candidates);
 

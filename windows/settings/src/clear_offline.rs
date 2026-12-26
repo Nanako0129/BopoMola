@@ -1,5 +1,5 @@
-//! Pure Win32 locked offline clear of learned choice memory for `shanjie-settings.exe`
-//! (WIN-W4 §1.2, §3.1, F3, F9). Does NOT depend on `core`.
+//! Pure Win32 locked offline clear of learned choice memory (WIN-W4 §1.2, §3.1, F3, F9) and of the words the user added
+//! (docs/spec/user-words.md §6.5) for `shanjie-settings.exe`. Does NOT depend on `core`.
 //!
 //! Invoked ONLY when opening the resident host's named pipe returns `ERROR_FILE_NOT_FOUND`
 //! (no resident host running in the current logon session).
@@ -14,7 +14,7 @@
 //! 4. Acquires `<IDS.timing_dir>\host.lock` (`OPEN_ALWAYS`, `FILE_FLAG_OPEN_REPARSE_POINT`, `share_mode = 0`,
 //!    strict DACL `D:P(A;;FA;;;<TokenUser>)(A;;FA;;;SY)`): `ERROR_SHARING_VIOLATION` fails closed (`Err(())`)
 //!    so another session's host is never raced.
-//! 5. Under lock, deletes ONLY `learning.tsv`, `learning.tsv.tmp`, `learning.tsv.corrupt` and `learning.tsv.prev` via
+//! 5. Under lock, deletes ONLY the files on the caller's list, `LEARNING_FILES` or `USER_WORDS_FILES`, via
 //!    `FILE_FLAG_OPEN_REPARSE_POINT` + handle verification + `FileDispositionInfoEx`, then cleans up `host.lock`.
 
 use crate::pipeio;
@@ -44,7 +44,10 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRE
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
-const LEARNING_FILES: [&str; 4] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"];
+/// 清除選字記憶.
+pub(crate) const LEARNING_FILES: [&str; 4] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"];
+/// 清除自訂詞.
+pub(crate) const USER_WORDS_FILES: [&str; 3] = ["userwords.tsv", "userwords.tsv.tmp", "userwords.tsv.corrupt"];
 
 pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
@@ -261,15 +264,15 @@ fn open_pinned_dir(path: &Path, require_owner: Option<&CallerSids>) -> OpenDirRe
     OpenDirResult::Found(h)
 }
 
-/// Clears `%LOCALAPPDATA%\<IDS.timing_dir>\learning` offline using pure Win32 safe handle checks and `host.lock`.
+/// Deletes `files` in `%LOCALAPPDATA%\<IDS.timing_dir>\learning` offline using pure Win32 safe handle checks and `host.lock`.
 /// Returns `Ok(true)` on clean clear (or when directories do not exist), `Err(())` on any lock contention or security check failure.
-pub fn clear() -> Result<bool, ()> {
+pub fn clear(files: &[&str]) -> Result<bool, ()> {
     let base = local_app_data().ok_or(())?;
-    clear_in_base(&base, IDS.timing_dir)
+    clear_in_base(&base, IDS.timing_dir, files)
 }
 
 /// Parameterized offline clear under `local_app_data\<timing_dir_name>\learning` (unit-testable on temp dirs).
-pub fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Result<bool, ()> {
+pub fn clear_in_base(local_app_data: &Path, timing_dir_name: &str, files: &[&str]) -> Result<bool, ()> {
     if timing_dir_name.is_empty() || timing_dir_name.contains(['\\', '/', ':']) || timing_dir_name == "." || timing_dir_name == ".." {
         return Err(());
     }
@@ -333,9 +336,9 @@ pub fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Result<boo
         return Err(());
     }
 
-    // Step 4: Under lock, safely delete only the fixed learning files.
+    // Step 4: Under lock, safely delete only the files on the list.
     let mut all_ok = true;
-    for name in LEARNING_FILES {
+    for name in files {
         let p = learning_dir.join(name);
         let Some(pw) = wide_nul(&p) else {
             all_ok = false;
@@ -395,6 +398,9 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    /// Both lists, each with a file of the other, which stays: the choices and the words are cleared by themselves.
+    const LISTS: [(&[&str], &str); 2] = [(&LEARNING_FILES, "userwords.tsv"), (&USER_WORDS_FILES, "learning.tsv")];
+
     fn temp_base(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("shanjie-settings-offline-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -407,57 +413,59 @@ mod tests {
     fn offline_clear_missing_dirs_returns_ok_and_creates_nothing() {
         let base = temp_base("missing");
         let timing = base.join("ShanjieTest");
-        assert_eq!(clear_in_base(&base, "ShanjieTest"), Ok(true));
-        assert!(!timing.exists(), "must not create timing dir when absent");
+        for (files, _) in LISTS {
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Ok(true));
+            assert!(!timing.exists(), "must not create timing dir when absent");
+        }
 
         // Create `<timing_dir>` without `learning`: still returns Ok(true) and must NOT create `learning` or `host.lock`!
         std::fs::create_dir_all(&timing).expect("create timing dir");
-        assert_eq!(clear_in_base(&base, "ShanjieTest"), Ok(true));
-        assert!(!timing.join(LEARNING_SUBDIR).exists(), "must not create learning dir when absent");
-        assert!(!timing.join(LOCK_FILE_NAME).exists(), "must not create host.lock when learning dir absent");
+        for (files, _) in LISTS {
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Ok(true));
+            assert!(!timing.join(LEARNING_SUBDIR).exists(), "must not create learning dir when absent");
+            assert!(!timing.join(LOCK_FILE_NAME).exists(), "must not create host.lock when learning dir absent");
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the learning files cleanly and leaves unrelated files untouched.
+    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the files on the list cleanly and leaves every other one untouched.
     #[test]
-    fn offline_clear_unlocked_deletes_only_the_learning_files() {
-        let base = temp_base("unlocked");
-        let timing = base.join("ShanjieTest");
-        let learning = timing.join(LEARNING_SUBDIR);
-        std::fs::create_dir_all(&learning).expect("create learning dir");
-
+    fn offline_clear_unlocked_deletes_only_the_files_on_the_list() {
         assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
-        for name in LEARNING_FILES {
-            std::fs::write(learning.join(name), b"#shanjie-learning v1\n").expect("write learning file");
-        }
-        // The words the user added are cleared by themselves.
-        let others = ["keep-me.txt", "userwords.tsv", "userwords.tsv.corrupt"];
-        for name in others {
-            std::fs::write(learning.join(name), b"untouched").expect("write unrelated file");
-        }
+        assert_eq!(USER_WORDS_FILES, ["userwords.tsv", "userwords.tsv.tmp", "userwords.tsv.corrupt"], "every file core/src/user_store.rs writes");
+        for (files, _) in LISTS {
+            let base = temp_base("unlocked");
+            let timing = base.join("ShanjieTest");
+            let learning = timing.join(LEARNING_SUBDIR);
+            std::fs::create_dir_all(&learning).expect("create learning dir");
+            let all = || LEARNING_FILES.into_iter().chain(USER_WORDS_FILES).chain(["keep-me.txt"]);
+            for name in all() {
+                std::fs::write(learning.join(name), name).expect("write a file");
+            }
 
-        assert_eq!(clear_in_base(&base, "ShanjieTest"), Ok(true));
-        for name in LEARNING_FILES {
-            assert!(!learning.join(name).exists(), "{name} must be deleted");
-        }
-        for name in others {
-            assert!(learning.join(name).exists(), "{name} is not on the list and stays");
-        }
-        assert!(!timing.join(LOCK_FILE_NAME).exists(), "empty host.lock cleaned up after unlock");
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Ok(true));
+            for name in all() {
+                let left = std::fs::read(learning.join(name)).ok();
+                assert_eq!(left.as_deref(), (!files.contains(&name)).then_some(name.as_bytes()), "{name}");
+            }
+            assert!(!timing.join(LOCK_FILE_NAME).exists(), "empty host.lock cleaned up after unlock");
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Ok(true), "again, with nothing left");
 
-        let _ = std::fs::remove_dir_all(&base);
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
-    /// WIN-W4 §3.1 (c): when `host.lock` is held (`share_mode = 0`), offline clear fails closed and leaves `learning.tsv` intact.
+    /// WIN-W4 §3.1 (c): when `host.lock` is held (`share_mode = 0`), offline clear fails closed and leaves the files intact.
     #[test]
     fn offline_clear_fails_closed_when_host_lock_is_held() {
         let base = temp_base("locked");
         let timing = base.join("ShanjieTest");
         let learning = timing.join(LEARNING_SUBDIR);
         std::fs::create_dir_all(&learning).expect("create learning dir");
-        let tsv = learning.join("learning.tsv");
-        std::fs::write(&tsv, b"#shanjie-learning v1\n").expect("write learning.tsv");
+        for (files, _) in LISTS {
+            std::fs::write(learning.join(files[0]), b"words").expect("write a file");
+        }
 
         // Hold `host.lock` exclusively (`share_mode = 0`), simulating a host in another logon session.
         let lock_w = wide_nul(&timing.join(LOCK_FILE_NAME)).expect("wide lock path");
@@ -477,8 +485,10 @@ mod tests {
             .expect("hold host.lock"),
         );
 
-        assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()), "held host.lock must fail closed");
-        assert!(tsv.exists(), "learning.tsv must remain untouched while host.lock is held");
+        for (files, _) in LISTS {
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Err(()), "held host.lock must fail closed");
+            assert!(learning.join(files[0]).exists(), "{} must remain untouched while host.lock is held", files[0]);
+        }
 
         drop(held);
         let _ = std::fs::remove_dir_all(&base);
@@ -490,8 +500,10 @@ mod tests {
         let base = temp_base("junction");
         let target = base.join("real-target");
         std::fs::create_dir_all(&target).expect("create target");
-        let victim = target.join("learning.tsv");
-        std::fs::write(&victim, b"precious").expect("write target file");
+        let victims = LISTS.map(|(files, _)| target.join(files[0]));
+        for v in &victims {
+            std::fs::write(v, b"precious").expect("write target file");
+        }
 
         // Case 1: `learning` itself is a junction pointing to `real-target`.
         let timing = base.join("ShanjieJuncLearn");
@@ -503,16 +515,20 @@ mod tests {
             .expect("mklink /J learning");
         assert!(st1.success());
 
-        assert_eq!(clear_in_base(&base, "ShanjieJuncLearn"), Err(()), "junction learning dir must fail closed");
-        assert!(victim.exists(), "target file inside junction must remain intact");
+        for (files, _) in LISTS {
+            assert_eq!(clear_in_base(&base, "ShanjieJuncLearn", files), Err(()), "junction learning dir must fail closed");
+        }
+        assert!(victims.iter().all(|v| v.exists()), "target file inside junction must remain intact");
         assert!(!timing.join(LOCK_FILE_NAME).exists(), "must not create host.lock when learning dir fails verification");
         let _ = std::fs::remove_dir(&junc_learn);
 
         // Case 2: `<timing_dir>` itself is a junction pointing to a dir that has `learning\learning.tsv`.
         let outer_target = base.join("outer-target");
         std::fs::create_dir_all(outer_target.join(LEARNING_SUBDIR)).expect("create outer target");
-        let victim2 = outer_target.join(LEARNING_SUBDIR).join("learning.tsv");
-        std::fs::write(&victim2, b"precious2").expect("write victim2");
+        let victims2 = LISTS.map(|(files, _)| outer_target.join(LEARNING_SUBDIR).join(files[0]));
+        for v in &victims2 {
+            std::fs::write(v, b"precious2").expect("write victim2");
+        }
 
         let junc_timing = base.join("ShanjieJuncTiming");
         let st2 = Command::new("cmd")
@@ -521,8 +537,10 @@ mod tests {
             .expect("mklink /J timing");
         assert!(st2.success());
 
-        assert_eq!(clear_in_base(&base, "ShanjieJuncTiming"), Err(()), "junction timing dir must fail closed");
-        assert!(victim2.exists(), "target file under junction timing dir must remain intact");
+        for (files, _) in LISTS {
+            assert_eq!(clear_in_base(&base, "ShanjieJuncTiming", files), Err(()), "junction timing dir must fail closed");
+        }
+        assert!(victims2.iter().all(|v| v.exists()), "target file under junction timing dir must remain intact");
         let _ = std::fs::remove_dir(&junc_timing);
 
         let _ = std::fs::remove_dir_all(&base);
@@ -531,36 +549,38 @@ mod tests {
     /// Files that are not plain files of ours are left alone and the clearing reports failure; the plain ones are gone.
     #[test]
     fn offline_clear_leaves_links_and_directories_and_reports_failure() {
-        let base = temp_base("odd-files");
-        let learning = base.join("ShanjieTest").join(LEARNING_SUBDIR);
-        std::fs::create_dir_all(&learning).expect("create learning dir");
-        let (tsv, tmp) = (learning.join("learning.tsv"), learning.join("learning.tsv.tmp"));
-        for name in LEARNING_FILES.iter().filter(|n| **n != "learning.tsv.tmp") {
-            std::fs::write(learning.join(name), b"words").expect("write learning file");
-        }
-        std::fs::create_dir(&tmp).expect("a directory by the name of a learning file");
-        let other = base.join("other-name.tsv");
-        std::fs::hard_link(&tsv, &other).expect("hard link");
+        for (files, other_list) in LISTS {
+            let base = temp_base("odd-files");
+            let learning = base.join("ShanjieTest").join(LEARNING_SUBDIR);
+            std::fs::create_dir_all(&learning).expect("create learning dir");
+            let (tsv, tmp) = (learning.join(files[0]), learning.join(files[1]));
+            for name in files.iter().filter(|n| **n != files[1]).chain([&other_list]) {
+                std::fs::write(learning.join(name), b"words").expect("write a file");
+            }
+            std::fs::create_dir(&tmp).expect("a directory by the name of a file");
+            let other = base.join("other-name.tsv");
+            std::fs::hard_link(&tsv, &other).expect("hard link");
 
-        assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()));
-        assert!(tsv.exists() && std::fs::read(&other).unwrap() == b"words", "both names of the linked file stay");
-        assert!(tmp.is_dir());
-        for name in LEARNING_FILES.iter().filter(|n| !["learning.tsv", "learning.tsv.tmp"].contains(*n)) {
-            assert!(!learning.join(name).exists(), "{name} is deleted");
+            assert_eq!(clear_in_base(&base, "ShanjieTest", files), Err(()));
+            assert!(tsv.exists() && std::fs::read(&other).unwrap() == b"words", "both names of the linked file stay");
+            assert!(tmp.is_dir() && learning.join(other_list).exists());
+            for name in &files[2..] {
+                assert!(!learning.join(name).exists(), "{name} is deleted");
+            }
+            let _ = std::fs::remove_dir_all(&base);
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A `host.lock` that is a hard link, a directory or a symbolic link stops the clearing before anything is deleted.
     #[test]
     fn offline_clear_refuses_a_host_lock_that_is_not_a_plain_file() {
-        for kind in ["hard link", "directory", "symbolic link"] {
+        for ((files, _), kind) in LISTS.into_iter().flat_map(|l| ["hard link", "directory", "symbolic link"].map(|k| (l, k))) {
             let base = temp_base("odd-lock");
             let timing = base.join("ShanjieTest");
             let learning = timing.join(LEARNING_SUBDIR);
             std::fs::create_dir_all(&learning).expect("create learning dir");
-            for name in LEARNING_FILES {
-                std::fs::write(learning.join(name), b"words").expect("write learning file");
+            for name in files {
+                std::fs::write(learning.join(name), b"words").expect("write a file");
             }
             let (lock, other) = (timing.join(LOCK_FILE_NAME), base.join("other-file"));
             std::fs::write(&other, b"precious").expect("write the other file");
@@ -573,8 +593,8 @@ mod tests {
                 eprintln!("NOTE: symbolic link case not run (this account cannot create symlinks)");
             } else {
                 made.expect(kind);
-                assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()), "{kind}");
-                assert!(LEARNING_FILES.iter().all(|n| learning.join(n).exists()), "{kind}: the learning files stay");
+                assert_eq!(clear_in_base(&base, "ShanjieTest", files), Err(()), "{kind}");
+                assert!(files.iter().all(|n| learning.join(n).exists()), "{kind}: the files stay");
                 assert_eq!(std::fs::read(&other).unwrap(), b"precious", "{kind}");
             }
             let _ = std::fs::remove_dir_all(&base);

@@ -27,6 +27,8 @@ mod layout_switch;
 #[cfg(test)]
 mod load_cache_tests;
 mod marking;
+#[cfg(test)]
+mod restore_shown_tests;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
@@ -1002,9 +1004,6 @@ pub const MOD_CAPSLOCK: u32 = 16;
 /// everything (docs/spec/keys-and-composition.md §8.2). 128 since docs/spec/keys-and-composition.md §5: past the small model's window (`TinyLm::ctx`), the head of a
 /// long free stretch is frozen (`cap_refreeze`) so the rerank still sees a stretch that fits.
 pub const MAX_SYLLABLES: usize = 128;
-/// Most units kept in the composition under `key_scheme == 1` (Microsoft Bopomofo, docs/spec/keys-and-composition.md §4.1.1, §5.2);
-/// inserting a 32nd unit commits the leading decoded segment from the front until `<= MS_MAX_SYLLABLES` units remain.
-pub const MS_MAX_SYLLABLES: usize = 31;
 pub const PAGE_SIZE: usize = 9;
 /// Rows visible in the expanded grid (a-4: five, with a scroll bar).
 pub const GRID_ROWS: usize = 5;
@@ -2563,8 +2562,8 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §5.3 step 3: the syllable ranges ⌘⌫ forgot an entry over in the latest `key()`; the head freeze leaves them alone, so
     /// a forget shows on screen at once. Cleared by `cap_snapshot`.
     forgot: Vec<(usize, usize)>,
-    /// docs/spec/keys-and-composition.md §5.3 step 1: the state before the running key or pick, kept only while a stretch could pass the window (`cap_snapshot`);
-    /// taken by `cap_freeze`.
+    /// docs/spec/keys-and-composition.md §5.3 step 1: the state before the running key or pick, kept while a stretch could pass the window (`cap_snapshot`) and
+    /// whenever the call puts a unit in (`keep_shown`, for `restore_shown`); taken by `cap_freeze`, and gone when the call ends.
     cap: Option<CapSnap>,
     /// The free stretches of the latest decode, as `refresh_lm` cut them: `[from, to)` in syllables (fixed words and an open English run
     /// bound them). One definition of a stretch for the rerank job and for `cap_refreeze`.
@@ -5869,6 +5868,7 @@ impl Engine {
         self.cands = None;
         self.clear_pred();
         let (commit, _) = self.digit_flush()?;
+        self.cap = None; // a settings call: no key takes it
         if self.pend.iter().any(Option::is_some) {
             // English mixing off: there is no key record, and the unfinished syllable is dropped (docs/spec/keys-and-composition.md §9.3 step 3).
             let mixing = self.shadow_on();
@@ -6049,10 +6049,15 @@ impl Engine {
     /// The one place an English token goes in at the cursor: the unfinished syllable and the shadow go. `zh`: the Chinese syllable a
     /// revert remembers (docs/spec/english-mixed.md §3.2), the last item of the token's writings.
     fn put_english(&mut self, reading: String, word: String, zh: Option<String>) -> Result<String, EngineError> {
+        self.put_english_inner(reading, word, zh, false)
+    }
+
+    /// `more`: the caller puts the syllables of the same word behind it at once, so the token does not send (as in `insert_token_inner`).
+    fn put_english_inner(&mut self, reading: String, word: String, zh: Option<String>, more: bool) -> Result<String, EngineError> {
         self.space_english = true;
         self.clear_pend();
         self.pred_dirty = true;
-        Ok(self.insert_token(reading, Some(word), zh)?.commit)
+        Ok(self.insert_token_inner(reading, Some(word), zh, false, more)?.commit)
     }
 
     /// docs/spec/english-mixed.md §5.3: the English token at `at` goes and an English run opens there, holding its text without the last letter (a
@@ -6159,9 +6164,11 @@ impl Engine {
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
-        let mut commit = if head.is_empty() { String::new() } else { self.put_english(format!("{PUNCT_PREFIX}{head}"), writing, None)? };
+        if !head.is_empty() {
+            self.put_english_inner(format!("{PUNCT_PREFIX}{head}"), writing, None, true)?;
+        }
         self.pred_dirty = true;
-        commit.push_str(&self.insert_token(syl, None, None)?.commit);
+        let commit = self.insert_token(syl, None, None)?.commit;
         Ok(self.view(true, commit))
     }
 
@@ -6198,8 +6205,8 @@ impl Engine {
         self.revert_point = None;
         self.split = true;
         let writing = english_writing(&u);
-        let mut commit = self.put_english(format!("{PUNCT_PREFIX}{u}"), writing, None)?;
-        commit.push_str(&self.insert_token(syl.clone(), None, None)?.commit);
+        self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), writing, None, true)?;
+        let commit = self.insert_token(syl.clone(), None, None)?.commit;
         if word && self.cursor >= 2 {
             if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor - 1 && f.start + 1 == self.cursor - 1) {
                 f.whole = Some((keys, syl));
@@ -6568,7 +6575,7 @@ impl Engine {
     /// go in behind it and are decoded as if they had been typed (docs/spec/decoder.md §4.7); nothing is sent. With
     /// learning on the pick is marked for the commit (docs/spec/learning.md §4.3).
     fn apply_mixed_pred(&mut self, p: Pred) -> Result<Output, EngineError> {
-        let mut commit = if self.run.is_empty() {
+        if self.run.is_empty() {
             let tok = p.start;
             let Some(u) = (tok < self.syls.len() && self.cursor == tok + 1)
                 .then(|| english_of(&self.syls[tok]))
@@ -6601,24 +6608,24 @@ impl Engine {
             self.space_english = true;
             self.clear_pend();
             self.clear_pred();
-            String::new()
         } else {
             let u = std::mem::take(&mut self.run);
             self.run_lower = None;
             self.run_rev = false;
             self.revert_point = None;
             self.clear_pred();
-            self.put_english(format!("{PUNCT_PREFIX}{u}"), u, None)?
-        };
+            self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), u, None, true)?;
+        }
         let k = p.reading.len();
         for syl in p.reading {
-            // ponytail: a composition that reached `MAX_SYLLABLES` on the way was sent whole; what is left of the word starts the next one unfixed.
-            commit.push_str(&self.insert_token(syl, None, None)?.commit);
+            self.insert_token_inner(syl, None, None, false, true)?;
         }
         let token = self.cursor.checked_sub(k + 1);
         if let Some(f) = self.fixed.iter_mut().find(|f| self.learning && Some(f.start) == token && f.end == f.start + 1) {
             f.mixed.picked = k;
         }
+        // The whole word is in and marked: only now is a composition at `MAX_SYLLABLES` sent, so the word stays in one piece and is learned.
+        let commit = if self.syls.len() >= MAX_SYLLABLES { self.take_commit() } else { String::new() };
         self.pred_dirty = false; // as after any row pick: no row until the next key
         Ok(self.view(true, commit))
     }
@@ -6650,6 +6657,7 @@ impl Engine {
     /// A setting that ends English mixing (`set_english(false)`, `set_abbreviation(true)`) keeps the run as a token.
     fn settle_run(&mut self) -> Result<Output, EngineError> {
         let commit = if self.run.is_empty() { String::new() } else { self.end_run()? };
+        self.cap = None; // a settings call: no key takes it
         Ok(self.view(true, commit))
     }
 
@@ -6859,10 +6867,6 @@ impl Engine {
     /// model to show) and the cursor at the end of the composition.
     fn abbr_composer(&self) -> bool {
         self.abbr && self.predict_on && self.lm.is_some() && self.cursor == self.syls.len()
-    }
-
-    fn unit_cap(&self) -> usize {
-        if self.key_scheme == 1 { MS_MAX_SYLLABLES + 1 } else { MAX_SYLLABLES }
     }
 
     fn clear_pend(&mut self) {
@@ -7277,6 +7281,7 @@ impl Engine {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
             self.run = english_writing(&self.take_run_shown());
         }
+        self.restore_shown();
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
         self.clear_all();
         self.view(true, commit)
@@ -7400,12 +7405,19 @@ impl Engine {
 
     /// docs/spec/keys-and-composition.md §5.3 step 1: the path and the syllables before a key or pick runs (kept in `self.cap`), only when the key could leave a
     /// free stretch longer than W: the characters shown plus the most one key adds (a prediction pick of the longest word, plus two) pass W.
-    /// With the rerank on or off, with or without the small model; the n-gram model gives the path.
+    /// With the rerank on or off, with or without the small model; the n-gram model gives the path. W is far below `MAX_SYLLABLES`, so the key that
+    /// reaches that has one too (`restore_shown`).
     fn cap_snapshot(&mut self) {
         self.forgot.clear();
         self.cap = None;
-        let Some((w, _)) = self.cap_window() else { return };
-        if self.lm.is_none() || self.syls.is_empty() || self.display.chars().count() + self.max_window_len() + 2 <= w {
+        if self.cap_window().is_some_and(|(w, _)| self.display.chars().count() + self.max_window_len() + 2 > w) {
+            self.keep_shown();
+        }
+    }
+
+    /// The path and the syllables shown now into `self.cap`, unless the key already keeps what it found.
+    fn keep_shown(&mut self) {
+        if self.cap.is_some() || self.lm.is_none() || self.syls.is_empty() {
             return;
         }
         self.cap = Some(CapSnap {
@@ -7493,6 +7505,101 @@ impl Engine {
         self.fixed.extend(frozen);
         self.fixed.sort_by_key(|f| f.start);
         any
+    }
+
+    /// docs/spec/keys-and-composition.md §7.1: put the text shown before the key (`self.cap`) back into `path` and `display`. A key can make units and send
+    /// within one call (Enter ends an English run or the digits first; the unit that reaches `MAX_SYLLABLES`), and the decodes it makes on the way know
+    /// nothing of what the semantic correction had chosen. The key's own units, and a word the user picked, are as decoded now; so is a word shown
+    /// before that one word of this decode covers whole together with a unit of the key (§6.4). Every other unit shows what it showed: a unit
+    /// has its own characters (`token_width`), so this holds for a word no reading accounts for (fuzzy input) and for one a mark cuts, neither of
+    /// which can be fixed. The words and their text only: `path` is left for the learning of the commit.
+    fn restore_shown(&mut self) {
+        let Some(snap) = self.cap.as_ref().filter(|s| s.generation != self.generation) else { return };
+        let (was, now) = (snap.syls.len(), self.syls.len());
+        if self.lm.is_none() || snap.path.iter().map(|p| p.1).sum::<usize>() != was || self.path.iter().map(|p| p.syllables).sum::<usize>() != now {
+            return;
+        }
+        // The units the key made stand before the cursor: `[head, now - tail)` now, `[head, was - tail)` before the key.
+        let tail = snap.syls.iter().rev().zip(self.syls[self.cursor..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let head = snap.syls.iter().zip(&self.syls).take_while(|(a, b)| a == b).count().min(was.min(now) - tail);
+        // What each unit shows, in words: (from, to, the word). `None` is a unit of the key.
+        let mut shown: Vec<Option<(usize, usize, String)>> = vec![None; now];
+        let mut at = 0;
+        for (word, n) in &snap.path {
+            let (a, b) = (at, at + n);
+            at = b;
+            let to_now = |i: usize| if i < head { Some(i) } else if i >= was - tail { Some(i + now - was) } else { None };
+            if b <= head || a >= was - tail {
+                let a = to_now(a).unwrap_or(0);
+                shown[a..a + n].fill(Some((a, a + n, word.clone())));
+            } else if word.chars().count() == *n {
+                // The key's units cut the word: a character each.
+                for (i, ch) in (a..b).zip(word.chars()) {
+                    if let Some(i) = to_now(i) {
+                        shown[i] = Some((i, i + 1, ch.to_string()));
+                    }
+                }
+            }
+        }
+        let mut at = 0;
+        for w in &self.path {
+            let (a, b) = (at, at + w.syllables);
+            at = b;
+            let user = !self.is_punct(a) && self.fixed.iter().any(|f| !f.frozen && f.start == a && f.end == b);
+            if user || (a < now - tail && head < b) {
+                for i in a..b {
+                    if shown[i].as_ref().is_some_and(|&(x, y, _)| user || (a <= x && y <= b)) {
+                        shown[i] = None;
+                    }
+                }
+            }
+        }
+        // The writing of an English token goes with the word behind it (docs/spec/english-mixed.md §4.4, §5.7: `t` and 恤 are T恤). Behind a token shown
+        // before the key: a unit as decoded now takes its writing along. Behind one the key made: when the characters put back are not the table's word,
+        // the token has the text it had without the table.
+        let mut at = 0;
+        for w in &self.path {
+            let (a, b) = (at, at + w.syllables);
+            at = b;
+            let Some(i) = a.checked_sub(1).filter(|&i| self.is_punct(i)) else { continue };
+            if shown[i].is_some() {
+                if shown[a].is_none() {
+                    shown[i] = None;
+                }
+            } else if let Some(own) = self.fixed.iter().find(|f| f.start == i).and_then(|f| f.own.as_ref()) {
+                let back = |k: usize| shown[k].as_ref().and_then(|(x, _, word)| word.chars().nth(k - x));
+                if (a..b).zip(w.word.chars()).any(|(k, now)| back(k).is_some_and(|c| c != now)) {
+                    shown[i] = Some((i, i + 1, own.clone()));
+                }
+            }
+        }
+        let mut path: Vec<PathWord> = Vec::with_capacity(self.path.len());
+        let mut at = 0;
+        for w in &self.path {
+            let (a, b) = (at, at + w.syllables);
+            at = b;
+            if shown[a..b].iter().all(Option::is_none) {
+                path.push(w.clone());
+                continue;
+            }
+            let chars: Vec<char> = w.word.chars().collect();
+            if chars.len() != b - a && shown[a..b].iter().any(Option::is_none) {
+                return; // no character of its own for the unit: as decoded
+            }
+            for i in a..b {
+                let (word, n) = match &shown[i] {
+                    // A word cut by a pick of the user's: what is left of it, a character each.
+                    Some((x, y, word)) if !shown[*x..*y].iter().all(|s| s.as_ref().is_some_and(|s| (s.0, s.1) == (*x, *y))) => (word.chars().nth(i - x).map(String::from), 1),
+                    Some((x, y, word)) => (Some(word.clone()).filter(|_| i == *x), y - x),
+                    None => (Some(chars[i - a].to_string()), 1),
+                };
+                if let Some(word) = word {
+                    path.push(PathWord { word, lp: 0.0, sinit: false, is_punct: self.is_punct(i), delta: 0.0, syllables: n, mixed: false });
+                }
+            }
+        }
+        self.display = path.iter().map(|w| w.word.as_str()).collect();
+        self.path = path;
     }
 
     /// Every place that empties the row comes through here. docs/spec/prediction.md §12.3: it also ends what was owed (the job in the shell's hands goes
@@ -7901,7 +8008,7 @@ impl Engine {
                 qs.extend(query(n, PGroup::Cursor));
             } else {
                 let symbols: Vec<char> = pending.iter().flatten().copied().collect();
-                let (cuts, _) = abbr_cuts(&symbols, n, ABBR_MAX_UNITS, self.unit_cap(), |s| idx.has_toneless_syllable(s));
+                let (cuts, _) = abbr_cuts(&symbols, n, ABBR_MAX_UNITS, MAX_SYLLABLES, |s| idx.has_toneless_syllable(s));
                 if cuts.len() <= 1 {
                     qs.extend(query(n, PGroup::Cursor));
                 } else {
@@ -8075,18 +8182,10 @@ impl Engine {
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;
-        let commit = if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                self.commit_leading()?
-            } else {
-                String::new()
-            }
-        } else if self.syls.len() >= MAX_SYLLABLES {
+        if self.syls.len() >= MAX_SYLLABLES {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
-        } else {
-            String::new()
-        };
+        }
         if chain
             && matches!(self.layout, Layout::Standard | Layout::Eten)
             && !self.syls.is_empty()
@@ -8097,7 +8196,7 @@ impl Engine {
             self.pred_chain = true;
             self.pred_dirty = true;
         }
-        Ok(self.view(true, commit))
+        self.handled()
     }
 
     /// A pick reads the syllables from `at` on as `reading`; what was typed there is kept.
@@ -8918,113 +9017,12 @@ impl Engine {
     /// Commit the whole composition as shown, unfinished symbols included (docs/spec/keys-and-composition.md §4.1 rule 12a), and clear all state. Learning
     /// sees the decoded text only.
     fn take_commit(&mut self) -> String {
+        self.restore_shown();
         let (shown, ..) = self.shown();
         let s = std::mem::take(&mut self.display);
         self.learn_commit(&s);
         self.clear_all();
         shown
-    }
-
-    fn leading_segment_len(&self) -> usize {
-        let seg = if self.lm.is_some() {
-            self.path.first().map(|pw| pw.syllables)
-        } else {
-            self.unigram_spans.first().map(|&(s, e)| e - s)
-        };
-        seg.unwrap_or(1).clamp(1, self.syls.len().saturating_sub(1).max(1))
-    }
-
-    fn learn_leading(&mut self, k: usize, prefix_display: &str) {
-        if !self.learning {
-            return;
-        }
-        self.mixed_sweep();
-        let saved_fixed = std::mem::take(&mut self.fixed);
-        let (prefix_fixed, rest_fixed): (Vec<Fixed>, Vec<Fixed>) =
-            saved_fixed.into_iter().partition(|f| f.end <= k);
-        self.fixed = prefix_fixed;
-        let saved_path = std::mem::take(&mut self.path);
-        let mut taken = 0usize;
-        self.path = saved_path
-            .iter()
-            .take_while(|pw| {
-                let keep = taken + pw.syllables <= k;
-                taken += pw.syllables;
-                keep
-            })
-            .cloned()
-            .collect();
-        self.learn_commit(prefix_display);
-        self.fixed = rest_fixed;
-        self.path = saved_path;
-    }
-
-    /// Key scheme 1 (Microsoft Bopomofo, docs/spec/keys-and-composition.md §4.1.1, §5.2): commit leading decoded segments
-    /// from the front until `self.syls.len() <= MS_MAX_SYLLABLES`, leaving the remaining composition intact.
-    fn commit_leading(&mut self) -> Result<String, EngineError> {
-        let mut committed = String::new();
-        while self.syls.len() > MS_MAX_SYLLABLES {
-            let k = self.leading_segment_len();
-            let prefix = self.span_text(0, k);
-            committed.push_str(&prefix);
-            self.learn_leading(k, &prefix);
-            let combined_left = format!("{}{}", self.left, prefix);
-            let ck = context_key(&combined_left);
-            wipe(&mut self.left);
-            self.left = if ck == SENTINEL { String::new() } else { ck };
-            if let Some(l) = self.tinylm.as_ref().and_then(|m| m.left_len()) {
-                let base = if self.left_full.is_empty() {
-                    combined_left
-                } else {
-                    format!("{}{prefix}", self.left_full)
-                };
-                self.left_cut |= base.chars().nth(l).is_some();
-                wipe(&mut self.left_full);
-                self.left_full = last_chars(&base, l);
-            } else {
-                let base = format!("{}{prefix}", self.left_full);
-                wipe(&mut self.left_full);
-                self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
-                self.left_cut = false;
-            }
-            self.syls.drain(..k);
-            self.cut_as_typed(0, k);
-            self.cursor = self.cursor.saturating_sub(k);
-            self.fixed.retain_mut(|f| {
-                if f.end <= k || f.start < k {
-                    false
-                } else {
-                    f.start -= k;
-                    f.end -= k;
-                    true
-                }
-            });
-            self.last_short = self.last_short.take().and_then(|(p, w)| (p >= k).then(|| (p - k, w)));
-            self.ls_now = self.ls_now.take().and_then(|(p, w)| (p >= k).then(|| (p - k, w)));
-            self.last_auto = self.last_auto.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
-            self.la_now = self.la_now.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
-            if self.cursor == 0 {
-                self.last_digits = None;
-                self.ld_now = None;
-                self.late = None;
-                self.late_in = None;
-            }
-            self.reread = None;
-            self.reread_in = None;
-            self.up_run = None;
-            self.forgot.retain_mut(|(s, e)| {
-                if *e <= k {
-                    false
-                } else {
-                    *s = s.saturating_sub(k);
-                    *e -= k;
-                    true
-                }
-            });
-            self.cap = None;
-            self.refresh()?;
-        }
-        Ok(committed)
     }
 
     /// Rules 12a, 12b, 19, 19a: Enter commits what is shown; Shift+Enter then passes the key on (Apple Zhuyin, measured 2026-10-09:
@@ -10098,7 +10096,7 @@ impl Engine {
 
         // 1. ASCII lowercase letter (or scheme-valid `';'` on odd key position) appends to buffer (capped at MAX_SYLLABLES * 2 keys).
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 self.flypy.raw_buf.push(k.ch);
                 self.refresh_flypy()?;
@@ -10106,7 +10104,7 @@ impl Engine {
             return self.handled();
         }
         if is_char && m == 0 && k.ch == ';' && self.flypy.raw_buf.len() % 2 == 1 {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 let prev = self.flypy.raw_buf.as_bytes()[self.flypy.raw_buf.len() - 1] as char;
                 if self.shuangpin_scheme.accepts_semicolon_after(prev) {
@@ -12085,7 +12083,7 @@ impl Engine {
                 // two or more units, such a key is eaten without changing the composition or row.
                 if self.abbr_composer() && self.pend[col..].iter().any(Option::is_some) {
                     let units = self.pend_prev.len() + 1;
-                    if units < ABBR_MAX_UNITS && self.syls.len() + units < self.unit_cap() {
+                    if units < ABBR_MAX_UNITS && self.syls.len() + units < MAX_SYLLABLES {
                         self.pend_tone = None;
                         self.pend_prev.push(std::mem::take(&mut self.pend));
                     } else if !self.pend_prev.is_empty() {
@@ -12672,7 +12670,7 @@ impl Engine {
     fn insert_half_punct(&mut self, p: char) -> Result<Output, EngineError> {
         self.clear_pend();
         self.cands = None;
-        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true)
+        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true, false)
     }
 
     /// Unified symbol validation shared with `windows/proto` (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
@@ -12791,7 +12789,6 @@ impl Engine {
             }
             return Ok(o);
         }
-        self.cap_snapshot();
         let Some(c) = &self.cands else {
             // docs/spec/prediction.md §12.4 (catch-up point 2): with the window closed the click reads the row, so an owed row is computed first.
             let owed = self.pred_owed;
@@ -12806,6 +12803,7 @@ impl Engine {
             self.last_short = None;
             self.last_auto = None;
             self.pred_dirty = false;
+            self.cap_snapshot(); // only now that the click picks something: nothing else takes it
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
             if let Ok(o) = &r {
@@ -12836,6 +12834,7 @@ impl Engine {
             return Ok(Some(o));
         }
         self.pred_dirty = false;
+        self.cap_snapshot();
         // The frozen head (composition-cap) is part of the pick, before the row is recomputed from the path.
         let mut r = self.choose(first + index).and_then(|()| self.chosen()).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.mixed_sweep();
@@ -12959,10 +12958,12 @@ impl Engine {
     /// Insert one token (a syllable, or punctuation with its fixed word) at the cursor, shift the
     /// fixed words on its right, recompute; at MAX_SYLLABLES tokens commit everything (docs/spec/keys-and-composition.md §8.2).
     fn insert_token(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>) -> Result<Output, EngineError> {
-        self.insert_token_inner(reading, fixed_word, zh, false)
+        self.insert_token_inner(reading, fixed_word, zh, false, false)
     }
 
-    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool) -> Result<Output, EngineError> {
+    /// `more`: the caller puts another one behind it at once (the digits of one run, the syllables of a word with English in it), so this one does not send.
+    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool, more: bool) -> Result<Output, EngineError> {
+        self.keep_shown(); // the call may send further on, whoever made it: a key, a setting, `reset`
         // docs/spec/keys-and-composition.md §6.5: a newly typed syllable frees the pieces a deletion split off, before anything decodes.
         // Punctuation, English tokens and spaces are not syllables and leave them.
         if fixed_word.is_none() {
@@ -12992,12 +12993,7 @@ impl Engine {
         }
         self.cursor += 1;
         self.release_frozen(c, &excluded)?;
-        if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                let commit = self.commit_leading()?;
-                return Ok(self.view(true, commit));
-            }
-        } else if self.syls.len() >= MAX_SYLLABLES {
+        if self.syls.len() >= MAX_SYLLABLES && !more {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
         }

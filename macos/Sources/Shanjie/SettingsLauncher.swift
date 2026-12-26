@@ -245,6 +245,8 @@ final class SettingsLauncher {
                  .resetShuangpinScheme:
                 if throttled(c, Self.heavyInterval) { continue }
                 host.apply(c)
+            // Not dropped here, however close together: the window waits for the answer to each command about the user's words
+            // (`listUserWords`, `removeUserWord`, `discardUnreadable`, `clearUserWords`), and sends the next one only after it.
             default: host.apply(c)
             }
         }

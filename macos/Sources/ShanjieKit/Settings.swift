@@ -124,6 +124,7 @@ public final class SettingsHost {
         s.unavailable = shell.learningUnavailable
         s.diagLog = shell.diag.enabled
         s.diagLogEmpty = shell.diag.isEmpty
+        s.userWords = shell.userWordsInfo
         return s
     }
 
@@ -188,7 +189,17 @@ public final class SettingsHost {
             sendStatus()
             // docs/spec/install-and-update.md §3.8: the user may have just changed it in System Settings and come back.
             shell.updates?.refreshPermission()
+        // Each of these is answered, whatever it is (docs/spec/macos-shell.md §9.4): the window waits for it.
+        case .listUserWords(let id, let offset): onEvent?(.userWords(id: id, offset: offset, page: shell.userWords(from: offset)))
+        case .removeUserWord(let id, let version, let index): userWordsDone(id, shell.removeUserWord(version, at: index))
+        case .discardUnreadable(let id, let version, let what): userWordsDone(id, shell.discardUnreadable(version, what))
+        case .clearUserWords(let id): userWordsDone(id, shell.clearUserWords())
         }
+    }
+
+    private func userWordsDone(_ id: Int, _ code: UserWordsCode) {
+        onEvent?(.userWordsDone(id: id, code: code))
+        sendStatus()  // the number of words on the page
     }
 
     private func apply(_ c: SettingChange) {

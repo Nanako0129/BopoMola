@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
-//! Integration tests running `bopomola_settings_file::clear::clear_learning_with` against real
-//! `PR_SET_DUMPABLE=0` `bopomola-engine` (`--socket` and `--ibus-worker`) processes (LINUX-W2-CLEAR-FCITX §4).
+//! Integration tests running `bopomola_settings_file::clear::clear_learning_with` and the pages of the words the user added
+//! (`bopomola_settings_file::user_words`) against real `PR_SET_DUMPABLE=0` `bopomola-engine` (`--socket` and `--ibus-worker`)
+//! processes (LINUX-W2-CLEAR-FCITX §4; docs/spec/user-words.md §6).
 //!
 //! Run in Linux CI after building `target/release/bopomola-engine` (`--features dev`):
 //!   dbus-run-session -- env BOPOMOLA_TEST_ENGINE="$PWD/target/release/bopomola-engine" \
@@ -10,6 +11,8 @@
 use bopomola_settings_file::clear::{clear_learning_with, ClearError};
 use bopomola_settings_file::diag::{fetch_diag_with, verify_diag_unchanged_with, DiagError};
 use bopomola_settings_file::status::{probe_learning_status_with, LearningStatus};
+use bopomola_settings_file::user_words::{Env, Job, Model, Pressed};
+use shanjie_win_proto::user_words::Button;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, ServerMsg};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -98,6 +101,55 @@ impl TempEnv {
     }
 }
 
+impl TempEnv {
+    /// `userwords.tsv` with three words and a line that is not one, beside `learning.tsv`; returns their folder.
+    fn seed_words(&self) -> PathBuf {
+        let dir = self.seed_learning_file().parent().unwrap().to_owned();
+        write_words(&dir, "ㄩㄝˋ ㄒㄧㄣ\t閱心\nㄘㄜˋ ㄕˋ\t測試\nnot a word\nㄕㄢˋ ㄐㄧㄝˇ\t善解\n");
+        dir
+    }
+
+    fn words(&self) -> Env {
+        Env::new(Some(self.run.as_os_str()), Some(self.data.as_os_str()), None, euid())
+    }
+}
+
+const WORDS_HEAD: &str = "#shanjie-userwords v1\n";
+
+fn write_words(dir: &Path, lines: &str) {
+    let file = dir.join("userwords.tsv");
+    std::fs::write(&file, format!("{WORDS_HEAD}{lines}")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Runs a job of the pages and those that follow it.
+fn drive(m: &mut Model, job: Option<Job>, at: &Env) {
+    let mut next = job;
+    while let Some(job) = next {
+        next = m.finished(job.run(at));
+    }
+}
+
+fn opened(at: &Env) -> Model {
+    let mut m = Model::default();
+    let job = m.open();
+    drive(&mut m, job, at);
+    m
+}
+
+fn shown(m: &Model) -> Vec<String> {
+    m.rows().iter().map(|w| w.word().to_string()).collect()
+}
+
+fn notices(m: &Model) -> Vec<String> {
+    m.view().unwrap().notices.iter().map(|n| n.text.to_string()).collect()
+}
+
+fn try_again(m: &mut Model, at: &Env) {
+    let Pressed::Start(job) = m.press(Button::ReadFileAgain) else { panic!("a job") };
+    drive(m, Some(job), at);
+}
+
 impl Drop for TempEnv {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
@@ -176,6 +228,48 @@ fn spawn_socket_engine(engine: &Path, data_root: &Path, env: &TempEnv) {
     assert!(st.success(), "bopomola-engine --socket parent exited with {st}");
 }
 
+/// A private `ibus-daemon`, and an engine on it.
+fn spawn_ibus_worker(engine: &Path, data_root: &Path, env: &TempEnv) -> (ChildGuard, ChildGuard) {
+    let ibus_sock = env.root.join("ibus-bus.sock");
+    let ibus_addr = format!("unix:path={}", ibus_sock.display());
+    let daemon = Command::new("ibus-daemon")
+        .args(["--single", "--panel=disable", "--config=disable", "--cache=none", &format!("--address={ibus_addr}")])
+        .env("IBUS_ADDRESS", &ibus_addr)
+        .env("HOME", &env.root)
+        .env("XDG_RUNTIME_DIR", &env.run)
+        .env("XDG_DATA_HOME", &env.data)
+        .env("XDG_CONFIG_HOME", &env.config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("failed to start private ibus-daemon (run under dbus-run-session)");
+    let daemon_guard = ChildGuard(Some(daemon));
+
+    let bus_deadline = Instant::now() + Duration::from_secs(10);
+    while !ibus_sock.exists() && Instant::now() < bus_deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ibus_sock.exists(), "private ibus-daemon did not create bus socket");
+
+    let worker = Command::new(engine)
+        .arg("--ibus-worker")
+        .env_clear()
+        .env("IBUS_ADDRESS", &ibus_addr)
+        .env("HOME", &env.root)
+        .env("XDG_RUNTIME_DIR", &env.run)
+        .env("XDG_DATA_HOME", &env.data)
+        .env("XDG_CONFIG_HOME", &env.config)
+        .env("BOPOMOLA_DATA", data_root)
+        .env("LANG", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("failed to start bopomola-engine --ibus-worker");
+    (daemon_guard, ChildGuard(Some(worker)))
+}
+
 #[test]
 #[ignore]
 fn socket_engine_normal_clear_removes_learning_file() {
@@ -246,44 +340,7 @@ fn ibus_worker_clear_removes_learning_file_and_unlinks_socket_on_exit() {
     let env = TempEnv::new("ibus-ok");
     let learn_file = env.seed_learning_file();
 
-    let ibus_sock = env.root.join("ibus-bus.sock");
-    let ibus_addr = format!("unix:path={}", ibus_sock.display());
-    let daemon = Command::new("ibus-daemon")
-        .args(["--single", "--panel=disable", "--config=disable", "--cache=none", &format!("--address={ibus_addr}")])
-        .env("IBUS_ADDRESS", &ibus_addr)
-        .env("HOME", &env.root)
-        .env("XDG_RUNTIME_DIR", &env.run)
-        .env("XDG_DATA_HOME", &env.data)
-        .env("XDG_CONFIG_HOME", &env.config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to start private ibus-daemon (run under dbus-run-session)");
-    let mut daemon_guard = ChildGuard(Some(daemon));
-
-    let bus_deadline = Instant::now() + Duration::from_secs(10);
-    while !ibus_sock.exists() && Instant::now() < bus_deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(ibus_sock.exists(), "private ibus-daemon did not create bus socket");
-
-    let worker = Command::new(&engine)
-        .arg("--ibus-worker")
-        .env_clear()
-        .env("IBUS_ADDRESS", &ibus_addr)
-        .env("HOME", &env.root)
-        .env("XDG_RUNTIME_DIR", &env.run)
-        .env("XDG_DATA_HOME", &env.data)
-        .env("XDG_CONFIG_HOME", &env.config)
-        .env("BOPOMOLA_DATA", &data_root)
-        .env("LANG", "C.UTF-8")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("failed to start bopomola-engine --ibus-worker");
-    let mut worker_guard = ChildGuard(Some(worker));
+    let (mut daemon_guard, mut worker_guard) = spawn_ibus_worker(&engine, &data_root, &env);
 
     let ctrl_sock = env.run.join("bopomola/ibus.sock");
     let (pid, cfg) = wait_welcome(&ctrl_sock, Duration::from_secs(90));
@@ -334,4 +391,96 @@ fn ibus_worker_clear_removes_learning_file_and_unlinks_socket_on_exit() {
     assert!(!ctrl_sock.exists(), "ibus.sock must be unlinked on clean worker exit");
     assert_eq!(probe_learning_status_with(Some(env.run.as_os_str()), euid()), LearningStatus::NotRunning);
     assert_eq!(fetch_diag_with(Some(env.run.as_os_str()), euid()).err(), Some(DiagError::NoLiveEngine));
+}
+
+/// Lists, removes, deletes the line that is not used, tries a file again that broke, and clears; what was learned stays.
+#[test]
+#[ignore]
+fn the_words_the_user_added_are_managed_through_the_socket_engine() {
+    let engine = require_env("BOPOMOLA_TEST_ENGINE");
+    let data_root = require_env("BOPOMOLA_DATA");
+    let env = TempEnv::new("words");
+    let dir = env.seed_words();
+    let file = dir.join("userwords.tsv");
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+    spawn_socket_engine(&engine, &data_root, &env);
+    let (pid, _) = wait_welcome(&env.run.join("bopomola/engine.sock"), Duration::from_secs(90));
+    let _guard = PidGuard(pid);
+    assert_non_dumpable(pid);
+
+    let at = env.words();
+    let mut m = opened(&at);
+    assert_eq!(shown(&m), ["善解", "測試", "閱心"]);
+    assert_eq!((notices(&m), m.summary().as_ref()), (vec!["有 1 行沒有使用。".to_owned()], "3 個"));
+    let rows = m.rows();
+    // Two at once: the places in the list move after the first.
+    let job = m.remove(&rows[0]);
+    assert!(m.remove(&rows[2]).is_none());
+    drive(&mut m, job, &at);
+    assert_eq!((shown(&m), m.said()), (vec!["測試".to_owned()], None));
+    assert_eq!(on_disk(), format!("{WORDS_HEAD}ㄘㄜˋ ㄕˋ\t測試\nnot a word\n"));
+
+    let Pressed::Ask(q) = m.press(Button::DiscardLines) else { panic!("a question") };
+    let job = m.accept(&q);
+    drive(&mut m, job, &at);
+    assert_eq!((m.said(), notices(&m).len()), (Some("已刪除。"), 0));
+    assert_eq!(on_disk(), format!("{WORDS_HEAD}ㄘㄜˋ ㄕˋ\t測試\n"));
+
+    // Broken while in use: the first removal finds out.
+    std::fs::write(&file, "nonsense\n").unwrap();
+    let last = m.rows().remove(0);
+    let job = m.remove(&last);
+    drive(&mut m, job, &at);
+    assert_eq!((m.said(), m.summary().as_ref()), (Some("沒有移除，自訂詞的檔案現在不能用。"), "1 個，檔案有問題"));
+    try_again(&mut m, &at);
+    assert_eq!(m.said(), Some("還是不能用。"));
+    write_words(&dir, "ㄩㄝˋ ㄒㄧㄣ\t閱心\n");
+    try_again(&mut m, &at);
+    assert_eq!((shown(&m), m.said()), (vec!["閱心".to_owned()], None));
+
+    let q = m.ask_clear().unwrap();
+    let job = m.accept(&q);
+    drive(&mut m, job, &at);
+    assert_eq!((m.said(), shown(&m).len()), (Some("已清除自訂詞。"), 0));
+    assert!(!file.exists() && dir.join("learning.tsv").exists());
+}
+
+/// The engine that did not get the lock has no list, and does not hide the one of the other. Without any engine, clearing deletes the files.
+#[test]
+#[ignore]
+fn of_two_real_engines_the_one_with_the_lock_has_the_words() {
+    let engine = require_env("BOPOMOLA_TEST_ENGINE");
+    let data_root = require_env("BOPOMOLA_DATA");
+    let env = TempEnv::new("words2");
+    let dir = env.seed_words();
+    let at = env.words();
+
+    let ibus = spawn_ibus_worker(&engine, &data_root, &env);
+    let (_, first) = wait_welcome(&env.run.join("bopomola/ibus.sock"), Duration::from_secs(90));
+    assert_eq!(first.learning_status_flags & proto::LEARNING_STATUS_UNAVAILABLE, 0, "the first engine has the lock");
+    spawn_socket_engine(&engine, &data_root, &env);
+    let (pid, second) = wait_welcome(&env.run.join("bopomola/engine.sock"), Duration::from_secs(90));
+    let socket = PidGuard(pid);
+    assert_ne!(second.learning_status_flags & proto::LEARNING_STATUS_UNAVAILABLE, 0, "the second has not");
+    let mut m = opened(&at);
+    assert_eq!(shown(&m), ["善解", "測試", "閱心"]);
+    let middle = m.rows().remove(1);
+    let job = m.remove(&middle);
+    drive(&mut m, job, &at);
+    assert_eq!((shown(&m), m.said()), (vec!["善解".to_owned(), "閱心".to_owned()], None));
+
+    // Only the one without the file is left. It lives, so nothing can be cleared behind its back.
+    drop(ibus);
+    let m = opened(&at);
+    assert_eq!((m.summary().as_ref(), shown(&m).len(), m.can_clear()), ("無法使用", 0, false));
+    assert!(dir.join("userwords.tsv").exists());
+
+    drop(socket);
+    let mut m = opened(&at);
+    assert_eq!((m.summary().as_ref(), notices(&m)), ("讀不到", vec!["請先切換到善解輸入法，再回到這裡。".to_owned()]));
+    let q = m.ask_clear().unwrap();
+    let job = m.accept(&q);
+    drive(&mut m, job, &at);
+    assert_eq!(m.said(), Some("已清除自訂詞。"));
+    assert!(!dir.join("userwords.tsv").exists() && dir.join("learning.tsv").exists());
 }

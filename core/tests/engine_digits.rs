@@ -2163,15 +2163,15 @@ fn a_turn_back_brings_no_dropped_learn_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Near the unit cap (key scheme 1 has the low one) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,
+/// Near the unit cap (the same in every key scheme) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,
 /// and no key of it sends more than it does there.
 #[test]
 fn a_turn_back_never_reaches_the_unit_cap() {
     let (mut e, mut off) = (app(), app_without_run_reorder());
-    for (scheme, last_read, sizes) in [(0, 113usize, [113usize, 114, 122, 126]), (1, 17, [17, 18, 26, 30]), (2, 113, [113, 114, 122, 126])] {
+    for scheme in [0, 1, 2] {
         e.set_key_scheme(scheme).unwrap();
         off.set_key_scheme(scheme).unwrap();
-        for n in sizes {
+        for n in [113usize, 114, 122, 126] {
             e.reset(ResetMode::Discard);
             off.reset(ResetMode::Discard);
             let before = format!("{} y . 3", "a 8 _ ".repeat(n));
@@ -2180,7 +2180,7 @@ fn a_turn_back_never_reaches_the_unit_cap() {
             }
             let read = run(&mut e, "8 1 7");
             let off_read = run(&mut off, "8 1 7");
-            assert_eq!(read.preedit.ends_with('吧'), n <= last_read, "scheme {scheme}, {n}: {}", read.preedit);
+            assert_eq!(read.preedit.ends_with('吧'), n <= 113, "scheme {scheme}, {n}: {}", read.preedit);
             assert_eq!(read.commit, off_read.commit, "scheme {scheme}, {n}");
             for k in ["3", "4", "5", "6"] {
                 let (a, b) = (run(&mut e, k), run(&mut off, k));

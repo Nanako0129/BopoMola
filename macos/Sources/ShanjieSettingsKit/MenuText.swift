@@ -98,6 +98,80 @@ public enum MenuText {
     public static let appChat = "這個 App 用聊天設定"
     public static let settings = "善解設定…"
     public static let clear = "清除選字記憶…"
-    public static let excludeBackup = "不要備份選字記憶"
+    /// The flag is on the folder, and both files are in it.
+    public static let excludeBackup = "不要備份選字記憶與自訂詞"
     public static let unavailable = "選字記憶無法存檔"
+}
+
+/// The strings of 自訂詞 in the settings window (docs/spec/user-words.md; which one shows when is `UserWordsDisplay` and `UserWordsModel`).
+/// None has a word or a reading in it but `remove`, which only VoiceOver reads.
+public enum UserWordsText {
+    public static let title = "自訂詞"
+    public static let manage = "管理…"
+    public static let loading = "讀取中…"
+
+    // What stands beside the name.
+    public static func count(_ n: UInt32) -> String { "\(n) 個" }
+    public static func countWithCorrupt(_ n: UInt32) -> String { "\(n) 個，有檔案壞了" }
+    public static func countWithTrouble(_ n: UInt32) -> String { "\(n) 個，檔案有問題" }
+    public static let unavailable = "無法使用"
+    public static let unreachable = "讀不到"
+
+    // The list.
+    public static let search = "搜尋詞或注音"
+    public static func remove(_ word: String) -> String { "移除 \(word)" }
+    public static let unfinished = "還沒移除完，請再按一次移除"
+    public static let none = "還沒有自訂詞。"
+    public static let empty = "清單是空的。"
+    public static let noMatch = "找不到符合的詞。"
+    public static let pinyinNote = "漢語拼音排列還不能使用自訂詞。"
+    public static let removeInfo = "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。"
+    public static let clear = "清除自訂詞…"
+    public static let close = "完成"
+
+    // What needs doing, above the list.
+    public static func unusedLines(_ m: UInt32) -> String { "有 \(m) 行沒有使用。" }
+    public static let oldFile = "之前的檔案壞了，已改名成 userwords.tsv.corrupt 留著，裡面的詞沒有載入。"
+    public static let closed = "自訂詞現在無法使用。"
+    public static let notAFile = "自訂詞的檔案不是一般檔案，善解不讀也不寫。"
+    public static let otherAccount = "自訂詞的檔案屬於另一個帳號，善解不讀也不寫，也刪不掉。要先把那個檔案移走。"
+    public static let newer = "自訂詞是較新版本的善解存的，這個版本讀不了。更新善解後就能用。"
+    public static let brokenTwice = "自訂詞的檔案壞了，而且還留著一份更早壞掉的檔案。刪除更早的那份，就能重新開始。"
+    public static let io = "讀寫自訂詞的檔案時失敗。請檢查磁碟空間與資料夾權限。"
+    public static let brokeInUse = "自訂詞的檔案在使用中壞了。"
+    public static let brokeInUseWords = "下面的詞現在還能用，但不能移除。善解重新啟動，或換鍵盤排列、詞包之後，壞掉的檔案會改名留著，清單會是空的；需要的詞請先記下來。"
+    public static let brokeInUseWordsTwice = "下面的詞現在還能用，但不能移除。善解重新啟動，或換鍵盤排列、詞包之後，自訂詞會無法使用，要刪除更早壞掉的那份才能重新開始；需要的詞請先記下來。"
+    public static let unreachableNotice = "讀不到自訂詞。"
+    public static let retry = "重試"
+    public static let deleteLines = "刪除這些行…"
+    public static let deleteOldFile = "刪除舊檔案…"
+    public static let deleteEarlierFile = "刪除更早的那份…"
+
+    // The confirmations.
+    public static let clearTitle = "要清除自訂詞嗎？"
+    public static let clearMessage = "會刪除這個帳號的全部自訂詞，無法復原。選字記憶會留著。已經進 Time Machine 備份或本機快照的副本不受影響。"
+    public static let clearNewer = "這份是較新版本的善解存的。"
+    public static let clearButton = "清除"
+    public static func linesTitle(_ m: UInt32) -> String { "要刪除沒有使用的 \(m) 行嗎？" }
+    public static let linesMessage = "它們可能是較新版本的善解寫的，也可能是超過 5,000 個上限的詞。刪除後無法復原。"
+    public static let oldFileTitle = "要刪除壞掉的舊檔案嗎？"
+    public static let earlierFileTitle = "要刪除更早壞掉的那份嗎？"
+    public static let oldFileMessage = "裡面可能還有以前加的詞，刪除後無法復原。"
+    public static let deleteButton = "刪除"
+    public static let cancel = "取消"
+
+    // What came of it.
+    public static let removeFailed = "沒有移除，請再試一次。"
+    public static let removeUnavailable = "沒有移除，自訂詞的檔案現在不能用。"
+    public static let removeChanged = "清單剛剛變了，已重新讀取，請再按一次。"
+    public static let cleared = "已清除自訂詞。"
+    public static let clearFailed = "有檔案沒有刪掉，請再試一次。"
+    public static let clearUnsure = "不確定有沒有清掉，請再試一次。"
+    public static let deleted = "已刪除。"
+    public static let deletedEarlier = "已刪除更早的那份。後來壞掉的那份也改名留著，自訂詞可以用了。"
+    public static let deleteFailed = "沒有刪掉，請再試一次。"
+    public static let deleteUnavailable = "沒有刪掉，自訂詞的檔案現在不能用。"
+    public static let deleteChanged = "清單剛剛變了，已重新讀取，請再確認一次。"
+    public static let deleteUnsure = "不確定有沒有刪掉，已重新讀取清單。"
+    public static let stillUnavailable = "還是不能用。"
 }

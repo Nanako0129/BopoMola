@@ -420,6 +420,27 @@ pub fn admitted(fd: RawFd) -> bool {
     false
 }
 
+/// Whether the peer of `fd` has the files of this process: the same mount namespace. Asked on top of `admitted`, which also lets in programs with mounts of
+/// their own, for the messages that show or delete the words the user added (docs/spec/user-words.md §6.2). What cannot be read is not the same.
+#[cfg(target_os = "linux")]
+pub fn shares_mounts(fd: RawFd) -> bool {
+    peer(fd).is_some_and(|p| peer_has_mounts(fd, p.pid))
+}
+
+/// `shares_mounts` of the peer of `fd` whose pid is `pid`.
+#[cfg(target_os = "linux")]
+fn peer_has_mounts(fd: RawFd, pid: i32) -> bool {
+    let Some(pidfd) = peer_pidfd(fd, pid) else { return false };
+    // Alive is asked last, as in `sandbox`: until then the pid was the peer's.
+    same_mounts(pid) && alive(&pidfd)
+}
+
+/// Non-Linux Unix (`--socket` in a development build only): there are no mount namespaces.
+#[cfg(not(target_os = "linux"))]
+pub fn shares_mounts(_fd: RawFd) -> bool {
+    true
+}
+
 /// `SO_PEERPIDFD` (Linux 6.5; asm-generic value, the same on x86_64 and aarch64).
 #[cfg(target_os = "linux")]
 const SO_PEERPIDFD: libc::c_int = 77;
@@ -816,6 +837,7 @@ mod tests {
         let (s, _) = l.accept().unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(sandbox(s.as_raw_fd(), own), Sandbox::Unknown);
+        assert!(!peer_has_mounts(s.as_raw_fd(), own) && !shares_mounts(s.as_raw_fd()));
     }
 
     #[cfg(target_os = "linux")]
@@ -832,6 +854,7 @@ mod tests {
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
         assert!(admitted(a.as_raw_fd()) && !admitted(-1));
+        assert!(shares_mounts(a.as_raw_fd()) && !shares_mounts(-1));
         let own = std::process::id() as i32;
         assert!(same_mounts(own) && !same_mounts(pid) && same_root(own) && !same_root(pid), "an ended process shares nothing");
         assert!(!snap_confines(own) && snap_confines(pid), "what cannot be read counts as confined");

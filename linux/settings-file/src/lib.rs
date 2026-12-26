@@ -25,6 +25,11 @@ pub mod status;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 #[cfg(unix)]
+pub mod user_words;
+#[cfg(all(test, unix))]
+#[path = "../../../windows/proto/src/freed.rs"]
+mod freed;
+#[cfg(unix)]
 mod write;
 #[cfg(unix)]
 pub use write::{open_config_dir_ro, refuse_ids, running_as_root, write_keeping, write_keeping_with, write_reporting, write_with, WriteError};

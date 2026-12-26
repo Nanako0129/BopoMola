@@ -287,7 +287,7 @@ fn backtick_leader_drun_and_english_run_interactions() {
     // drun flush at MAX_SYLLABLES preserves overflow commit when keypad key arrives.
     let mut cap = eng(Layout::Standard);
     // Fill MAX_SYLLABLES - 2 syllables, then open a 4-digit drun ('2','0','2','6' -> shown as digits "2026"),
-    // then press keypad '5' -> digit_end(true) overflows MAX_SYLLABLES and insert_punct('5') preserves both!
+    // then press keypad '5' -> digit_end(true) reaches MAX_SYLLABLES: the run goes out whole, and insert_punct('5') opens the next composition.
     for _ in 0..(MAX_SYLLABLES - 2) {
         type_str(&mut cap, "g4");
     }
@@ -297,7 +297,7 @@ fn backtick_leader_drun_and_english_run_interactions() {
     let ov = cap.key(Key::keypad('5', 0)).unwrap();
     let total = format!("{}{}", ov.commit, ov.preedit);
     assert!(
-        ov.handled && !ov.commit.is_empty() && ov.preedit == "265" && total.ends_with("20265"),
+        ov.handled && ov.commit.ends_with("是2026") && ov.preedit == "5" && total.ends_with("20265"),
         "overflow commit preserved: commit={:?} preedit={:?}",
         ov.commit,
         ov.preedit

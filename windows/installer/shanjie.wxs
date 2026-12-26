@@ -320,7 +320,7 @@
       <!-- After Remove: two check boxes. Next writes an explicit 0 or 1 into KEEPSETTINGS and KEEPMEMORY. -->
       <Dialog Id="KeepDlg" Width="370" Height="270" Title="[ProductName] 安裝程式">
         <Control Id="KeepSettings" Type="CheckBox" X="25" Y="60" Width="320" Height="17" Property="KEEPBOX" CheckBoxValue="1" Text="保留設定" />
-        <Control Id="KeepMemory" Type="CheckBox" X="25" Y="82" Width="320" Height="17" Property="KEEPMEMBOX" CheckBoxValue="1" Text="保留選字記憶" />
+        <Control Id="KeepMemory" Type="CheckBox" X="25" Y="82" Width="320" Height="17" Property="KEEPMEMBOX" CheckBoxValue="1" Text="保留選字記憶與自訂詞" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
           <Publish Event="NewDialog" Value="RepairRemoveDlg">1</Publish>
         </Control>
