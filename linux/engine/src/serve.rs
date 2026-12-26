@@ -262,7 +262,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 (seq, reply(a))
             }
             Accept::Msg(seq, ClientMsg::SetFullWidth { ctx, on }) => {
-                let mut a = engine::set_full_width(Owner { conn, ctx }, on);
+                let mut a = engine::set_full_width(Owner { conn, ctx }, on, false);
                 match &mut a {
                     Answer::Out(o) => {
                         let allowed = sync_full_width_gen(&mut full_width, &mut fw_cfg_gen, o.config_gen);

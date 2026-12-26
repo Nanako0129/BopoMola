@@ -767,11 +767,11 @@ fn between(a: &mut App) {
 }
 
 /// Every key there is, with everything that can be held down, under each key habit: what the text service sends for it begins a mark in the core, or
-/// `begins_mark` says that it cannot.
+/// `begins_mark` says that it cannot; and on a mark it adds the word, or `adds_marked` says that it does not.
 #[test]
-fn a_key_that_begins_a_mark_is_known_to() {
+fn a_key_that_begins_a_mark_or_adds_it_is_known_to() {
     let folders = Folders::new("known");
-    let (mut begun, mut with_caps) = (0, 0);
+    let (mut begun, mut with_caps, mut added) = (0, 0, 0);
     for key_scheme in 0..=2u8 {
         for held in 0..32u32 {
             let raw = Mods { shift: held & 1 != 0, ctrl: held & 2 != 0, alt: held & 4 != 0, win: held & 8 != 0, caps: held & 16 != 0 };
@@ -783,10 +783,18 @@ fn a_key_that_begins_a_mark_is_known_to() {
                 assert_eq!(client::begins_mark(k), marks, "key scheme {key_scheme}, vk {vk:#x}, held down {held:#b}");
                 begun += u32::from(marks);
                 with_caps += u32::from(marks && raw.caps);
+
+                let mut a = App::marking(Layout::Standard, key_scheme, &folders.0.join("plain"), None);
+                between(&mut a);
+                assert!(a.press(0x24, Mods { shift: true, ..Mods::default() }, &mut 0) && a.link.marked);
+                let adds = a.host.key(k).user_word_result != 0;
+                assert_eq!(client::adds_marked(k), adds, "key scheme {key_scheme}, vk {vk:#x}, held down {held:#b}, on a mark");
+                added += u32::from(adds);
             }
         }
     }
     assert_eq!((begun, with_caps), (16, 4), "four keys under each habit, and with Caps Lock under the Microsoft one");
+    assert_eq!(added, 8, "Enter, alone and with Shift");
 }
 
 /// Shift and a cursor key, a pause, and Esc: the mark goes and the text stays, with Caps Lock on too.

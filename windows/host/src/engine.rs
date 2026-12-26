@@ -130,7 +130,9 @@ fn apply_shuangpin_locked(g: &mut Shared, payload: &ShuangpinPayload, pending: b
 
 /// Clears the owner's composition bookkeeping after a Double Pinyin scheme switch (the core cleared the composition and its jobs).
 fn clear_after_shuangpin_switch(g: &mut Shared) {
+    let marking = g.marking;
     g.nothing_shown();
+    g.marking = marking; // no client hears of it now
     g.snap = None;
     drop(rr().discard());
     RR_CHANGED.notify_all();
@@ -292,7 +294,8 @@ pub struct Shared {
     selected_top: bool,
     /// True when Zhuyin composition is at end-of-composition with no open window and no unfinished syllable (awaits rerank on plain Space when `space_behavior == 1`).
     space_commits_ready: bool,
-    /// The owner's last output had a part of the composition marked: Enter then adds it and sends nothing, so it does not wait for the rerank.
+    /// The owner was last shown a part of the composition as marked, and that Enter adds it; so Enter does not wait for the rerank. The core may have
+    /// taken the mark away since, for a settings call or anything else whose output no client gets: `key_inner` asks it before a key that is for a mark.
     marking: bool,
     /// The one applied snapshot of the process; stored and cleared only under this lock.
     snap: Option<Snapshot>,
@@ -404,9 +407,12 @@ static CONFIG_GEN: AtomicU64 = AtomicU64::new(0);
 static RERANK: AtomicBool = AtomicBool::new(false);
 /// How long an Enter waits for the rerank of its composition (`ENTER_RERANK_WAIT_MS`).
 const ENTER_WAIT: Duration = Duration::from_millis(100);
-/// `ShanjieKey.kind` of Space and Enter (shanjie.h).
+/// `ShanjieKey.kind` (shanjie.h).
 const KIND_SPACE: u32 = 2;
 const KIND_ENTER: u32 = 3;
+const KIND_BACKSPACE: u32 = 4;
+const KIND_DELETE: u32 = 5;
+const KIND_ESC: u32 = 6;
 /// `ShanjieKey.modifiers` bit for Shift (shanjie.h).
 const MOD_SHIFT: u32 = 1;
 /// The model is loaded (the pipe exists before it is: until then every `Hello` and `Key` gets `NotReady`).
@@ -1933,8 +1939,6 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
                 if old.affects_shuangpin(new) {
                     apply_shuangpin_locked(&mut g, payload, true);
                 }
-                // The core takes a mark away with nearly every setting; an Enter that waits for the rerank although there still is one only takes longer.
-                g.marking = false;
                 // SEC-SM-04: turning off `symbol_menu` closes an S0 symbol menu (`c.sym != 0`) inside the core,
                 // so clear host composition/window/snapshot bookkeeping when preedit is empty.
                 if !new.symbol_menu_on() && g.preedit_len == 0 && g.window {
@@ -3035,6 +3039,37 @@ fn shift_enter_apply(o: &mut CoreOut, commit_only: bool) {
     }
 }
 
+/// Enter adds the marked word, Esc takes the mark back, Backspace and Delete take the marked text out (docs/spec/keys-and-composition.md §4.1.7). Without a
+/// mark the same keys send the composition, clear it, or take one character out.
+fn for_a_mark(k: Key) -> bool {
+    matches!(k.kind, KIND_ENTER | KIND_BACKSPACE | KIND_DELETE | KIND_ESC) && k.modifiers & !MOD_SHIFT == 0
+}
+
+/// Such a key, pressed on a mark that is on the screen. Nearly every setting takes the mark away in the core, and so do another profile and another
+/// full-width state, which go to it right before a key; no client hears of that before its next answer. Then the key does nothing: the answer is the
+/// composition as it is now, without the mark, and to an Enter that the word was not saved (which also keeps the repeats of a held one from the app).
+///
+/// # Safety
+/// `e` is `g.eng`'s live handle under `SHARED`.
+unsafe fn send_to_mark(e: *mut ShanjieEngine, k: Key) -> Option<CoreOut> {
+    let (mut on, mut o) = (0, ptr::null_mut());
+    // SAFETY: caller contract; both out pointers are writable. The state it is in already changes nothing and gives the output of now.
+    let rc = unsafe {
+        core_ffi::shanjie_engine_full_width(e, &mut on);
+        core_ffi::shanjie_engine_set_full_width(e, on, &mut o)
+    };
+    // SAFETY: the output of the call above, copied and freed once.
+    let mut now = unsafe { copy_out(e, o) }.filter(|_| rc == 0)?;
+    if now.user_word_marking {
+        // SAFETY: caller contract.
+        return unsafe { send(e, k) };
+    }
+    if k.kind == KIND_ENTER {
+        now.user_word_result = user_words::RESULT_FAILED;
+    }
+    Some(now)
+}
+
 /// # Safety
 /// `e` is `g.eng`'s live handle under `SHARED`.
 unsafe fn set_profile_raw(e: *mut ShanjieEngine, profile: u32) -> bool {
@@ -3244,7 +3279,7 @@ fn key_inner(
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     probe::LEFT_AT_KEY.store(unsafe { core_ffi::kept_probe(e) }.left_chars, Ordering::SeqCst);
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
-    let mut out = unsafe { send(e, core_key) };
+    let mut out = unsafe { if g.marking && for_a_mark(core_key) { send_to_mark(e, core_key) } else { send(e, core_key) } };
     if pinyin_fallback && out.as_ref().is_some_and(|o| shift_enter_needs_pinyin_fallback(o, preedit_len_before)) {
         // SAFETY: `e` is still the live `g.eng` under `SHARED`.
         out = unsafe { send(e, Key { modifiers: 0, ..core_key }) };
@@ -3725,7 +3760,9 @@ pub fn set_ascii(me: Owner, on: bool) -> Answer {
 /// never locks `SHARED` and never calls `touch_activity()`. Only when `g.owner == Some(me)` under `try_lock()`
 /// does it touch activity and call `shanjie_engine_set_full_width`, returning the core's real snapshot
 /// (preserving active `preedit` so the client never drops `ConnState.composing`).
-pub fn set_full_width(me: Owner, on: bool) -> Answer {
+/// `drawn`: the caller shows the owner what is composed as this answer has it. The text service on Windows and the fcitx5 addon take only the state from
+/// it, so a mark that this call takes away in the core stays on their screens (`Shared::marking`).
+pub fn set_full_width(me: Owner, on: bool, drawn: bool) -> Answer {
     if !ready() {
         return Answer::NotReady;
     }
@@ -3772,6 +3809,9 @@ pub fn set_full_width(me: Owner, on: bool) -> Answer {
         drop(g);
         drop_displaced_engines(old_b, None);
         return Answer::Out(wire(cfg_gen, false, None, false, false));
+    }
+    if let Some(o) = out.as_ref().filter(|_| drawn) {
+        g.marking = o.user_word_marking;
     }
     let pending = rr().pending(me);
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
@@ -5346,8 +5386,13 @@ pub(crate) mod tests {
         pub fn swap(&mut self) {
             self.settings.pack_it = !self.settings.pack_it;
             let gen = lock_wait().eng_gen;
-            install_rebuilt(rebuild_from_shared(&self.shared, repo_root(), &self.settings).need("rebuild"), &self.settings);
+            self.rebuild(&self.settings);
             check(lock_wait().eng_gen == gen + 1, "the new engine is in use");
+        }
+
+        /// A new engine for `settings`: in use at once, or when the open composition ends.
+        pub fn rebuild(&self, settings: &Settings) {
+            install_rebuilt(rebuild_from_shared(&self.shared, repo_root(), settings).need("rebuild"), settings);
         }
 
         /// Opens the files again as `swap` does, on the engine that is in use: many times faster.
