@@ -1248,7 +1248,7 @@ pub unsafe extern "C" fn shanjie_engine_set_user_word_marking(
         let e = unsafe { &mut (*engine).0 };
         let o = e.set_user_word_marking(on == 1);
         // SAFETY: `out` checked non-NULL above.
-        unsafe { emit(o, out) }
+        unsafe { emit(e, o, out) }
     });
     if rc == SHANJIE_ERR_INTERNAL {
         // SAFETY: forwarded caller contract.
