@@ -316,13 +316,15 @@
 - `rg -- '--generate-notes' .github` 不得有輸出。
 - 重複寫在很多地方的事實：`tools/check_doc_facts.py`（CI 的 `changes` job 在每個 PR 與 `main` push 都跑；它自己的測試 `tools/test_check_doc_facts.py` 在 `python` job 與 `make test-python`）。每件事只有一個來源，其他地方都和它比：
   - 目前的版本：`site/index.html` 的 `softwareVersion`，比對首頁、使用說明、五分鐘上手、隱私、授權、怎麼選字、試打頁，以及 `site/engine.js`、`site/home.js` 的提示。正確率那幾處比的是 `site/how.html` 正確率表的版本。
-  - 記憶體：`site/how.html` 的四張實測表與「記憶體組成」表，比對 `README.md`、`README.en.md`、首頁、基準測試頁、`docs/windows/install.md`，以及 `site/how.html` 內文重複的數字、組成圖的文字與 `site/data.css` 的寬度。試打頁的 WASM 用量以 `site/try.html` 為準，比對 `site/home.js`。「約 N MiB」是表中各趟的平均四捨五入。
+  - 首頁內文的成績：回報錯字的句數比 `site/data/bench.json` 第一版與最新一版，每百字選字次數與保留集口語比 `site/data/kpi.json` 最新一版，保留集新聞比 `site/how.html` 的保留集表。首頁各版本的圖與表自己讀 `/data/bench.json`，不另抄；排行榜、對決與矩陣表的跨輸入法成績寫在 `site/proof.js` 的 `IME`，逐格比 `/benchmark` 圖上的標示。
+  - 記憶體：`site/how.html` 的四張實測表與「記憶體組成」表，比對 `README.md`、`README.en.md`、首頁、基準測試頁、`docs/windows/install.md`，以及 `site/how.html` 內文重複的數字、組成圖的文字與 `site/data.css` 的寬度。首頁程式 `site/proof.js` 只在 `MEMORY` 寫一次記憶體（三個平台、兩種設定、每一趟），頁面上其他數字由它算出來；工具逐格比這一份。試打頁的 WASM 用量以 `site/try.html` 為準，比對 `site/home.js`。「約 N MiB」是表中各趟的平均四捨五入。
   - 平台：`packaging/linux/distros.json` 與 `scripts/build-app.sh` 的 `LSMinimumSystemVersion`，比對 README（含徽章）、首頁、安裝頁、試打頁與 `docs/spec/linux.md`。
   - `site/updates.html`：行動版與寬螢幕的目錄項目相同、順序相同，而且每個版本條目都在裡面。
   - 找不到登記過的句子就失敗（改寫句子時一起改工具裡的樣式）；README、`docs/windows/install.md` 與網站的頁面、程式裡多出沒登記的目前版本或 MiB／MB 數字也失敗（新增的地方要登記）。「v1.3.2 起」「在 v1.3.2」「v1.3.1 → v1.3.2」這類歷史敘述與安裝檔大小不算。
   - 不看的：更新紀錄、路線圖、論文與 Project Key 頁（整頁都是歷史），以及 `docs/spec/linux.md` 以外的規格。
   - 可以留著舊版號或目前版號、不必跟著更新的：歷史寫法（「v1.3.2 起」）、評測頁量的版本（`MEASURED`）、錄影與示範標的版本（`RECORDED`，逐句列出）；安裝檔、下載與紀錄檔的大小不算記憶體數字。
   - 測試跑在固定的樣本 `tools/test_check_doc_facts.txt`（工具會看的那些句子，不跟著文件更新）：只改文件的 PR 不跑 `python` job，測試若靠現行文件，會在合併之後才紅。改工具的樣式時，樣本裡的句子一起改。
+- 首頁字型：`site/assets/fonts/shanjie-home-*.woff` 是只含首頁用字的子集。黑體兩個字重都收整頁的用字（按鈕按下去會變粗），宋體只收用到它的標題、短文與導言。改了 `site/index.html` 或 `site/proof.js` 的文字就跑 `tools/build_home_fonts.py --check`；缺字時補進 `tools/home-fonts.json`（新的標題與導言也要補進宋體，`--check` 只看黑體）重建，並把 `site/proof.css` 與 `site/index.html` 裡字型網址的 `?v=` 加一（字型檔快取一年）。缺的字會退回系統字型，不會變成空格。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
 - 檔案內容不上命令列：Linux 的單一參數（與單一環境變數）上限是 128 KiB，`gh api -f content="$(base64 < 檔案)"` 會在檔案超過 96 KiB 的那次發版以 `Argument list too long` 失敗。`tools/test_check_workflow_argv.py`（CI 的 `python` job 與 `make test-python` 都跑）分兩半：
   - `tools/check_workflow_argv.py` 解析 `.github/workflows/` 每一個 `run:` 區塊（也可以單獨執行），從讀檔的地方（`cat`、`base64`、`$(< 檔案)`、`git show`、`curl`、行內 Python 的 `read()` 等）經變數、陣列、管線與函式追到外部程式的參數、環境變數與 `$GITHUB_ENV`，追得到就失敗，解析不了的區塊也算失敗。內容要走 stdin 或檔名：`--input -`、`--input 檔案`、`-F key=@檔案`、`--data @檔案`、`--rawfile`。雜湊、`wc`、`cut`、`sed -n 2p`、`jq -r .欄位` 這類短輸出不算。確定長不大的實例列進 `ALLOWED`（workflow、job、步驟名稱與理由），步驟改好後還留著那一列也會失敗。不追的（步驟呼叫的腳本、`${{ }}`、`$GITHUB_OUTPUT`、`eval` 等）列在檔頭；反過來，`$(cat VERSION)` 這種短檔也會報，改用 `head -n 1` 讀一行。

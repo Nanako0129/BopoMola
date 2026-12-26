@@ -26,12 +26,13 @@ import sys
 
 VERSION = r"v\d+\.\d+\.\d+"
 NUMBER = r"(v?\d+(?:\.\d+)*)"
-PLATFORM_FILES = {"README.md": 2, "README.en.md": 1, "site/index.html": 0, "site/install.html": 1, "site/try.html": 0}  # lines with all of Linux
+PLATFORM_FILES = {"README.md": 2, "README.en.md": 1, "site/index.html": 1, "site/install.html": 1, "site/try.html": 0}  # lines with all of Linux
 HISTORY = ("updates.html", "roadmap.html", "paper.html", "project-key.html")  # say what was true of older versions
-MEASURED = ("site/benchmark.html", "site/engine-data.js")  # `善解 v1.1.0` is the version that was measured there, and stays when a new one is out
+MEASURED = ("site/benchmark.html", "site/engine-data.js", "site/proof.js")  # `善解 v1.1.0` is the version that was measured there, and stays when a new one is out
 FAMILIES = {"ubuntu": "Ubuntu", "debian": "Debian", "fedora": "Fedora", "archlinux": "Arch"}
 MEMORY = "site/how.html"
 INDEX = "site/index.html"
+SCRIPT = "site/proof.js"
 UPDATES = "site/updates.html"
 INSTALL = "docs/windows/install.md"
 
@@ -39,7 +40,8 @@ INSTALL = "docs/windows/install.md"
 VERSION_PLACES = (
     (INDEX, '"softwareVersion": "{}"', 1),
     (INDEX, "下載 {}<", 2),
-    (INDEX, "BopoMola {}<", 1),
+    (INDEX, '<a class="recent-ver" href="/updates#{}">', 1),
+    (INDEX, "{}</a> <time datetime=", 1),
     ("site/guide.html", '<p class="sub">善解（{}）', 1),
     ("site/start.html", '<p class="sub">剛裝好善解（{}）', 1),
     ("site/privacy.html", "這頁寫善解（{}）", 1),
@@ -57,17 +59,15 @@ VERSION_PLACES = (
 RECORDED = (
     ("README.md", "（錄製版本：善解 {}）"),
     ("README.en.md", "recorded unedited (BopoMola {}) "),
-    (INDEX, "同時送進蘋果內建注音與善解 {}。"),
-    (INDEX, '<span class="out-shanjie">善解 {}：'),
     ("site/try.html", '<span class="sim-mode-tag">善解 {} 組字區</span>'),
     ("site/try.html", " 組讀音，{} 直出）"),
     ("site/home.js", '"善解 {} 組字區"'),
     ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
+    (SCRIPT, 'var NEXT="{}";'),  # the version whose results the homepage waits for; right until they are in
 )
 # The version whose accuracy the pages show; it has its own heading, because it is measured before the version is out.
 ACCURACY_PLACES = (
-    (INDEX, "正確率為 {} 出貨設定實測", 1),
-    (INDEX, ">{} · 查看量測方法", 1),
+    (INDEX, "<span>{} 在開發集 302 句</span>", 1),
 )
 
 
@@ -235,21 +235,71 @@ class Facts:
         self.compared = True
         self.place(INSTALL, "打完字當下工作集約 {} MiB（私有提交約 {} MiB），停手後私有提交約 {} MiB（{} 實測）", win_now, win_private, win_idle, other)
 
-        self.place(INDEX, "macOS 記憶體為 {} 真 App 實測", version)
-        self.place(INDEX, '<div class="bench-val">約 {} MiB</div>', about(peak))
-        fp = "<code>phys_footprint</code>"
-        if all(len(cell) == 2 for runs in mac.values() for cell in runs):  # the page lists both runs
-            self.place(INDEX, f"{{}} 預設輸入法程序整體 RSS（{fp} 尖峰 {{}}／{{}} MiB；停手 100 秒後 RSS {{}}／{{}}、{fp} {{}}／{{}} MiB）", version, *peak_fp, *idle, *idle_fp)
-            self.place(INDEX, f"{{}} 預設打字中尖峰 RSS {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）、停手 100 秒後 RSS {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）", version, *peak, *peak_fp, *idle, *idle_fp)
-            named = {(v, how) for v, how in re.findall(rf"({VERSION}) (預設|基準)打字中 ", self.read(INDEX))}
-            for earlier, how in sorted(named):
-                if earlier not in mac:
-                    self.errors.append(f"{INDEX}: compares with {earlier}, which the macOS memory table of {MEMORY} does not have")
-                    continue
-                a, b, c, d = mac[earlier]
-                self.place(INDEX, f"{{}} {how}打字中 {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）、停手後 {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）", earlier, *a, *b, *c, *d)
+        for name, runs in (("macOS", mac[version]), ("Windows", win[other]), ("Linux", linux[other])):
+            self.place(INDEX, f"<span>{name} {{}} MiB（{{}}）</span>", runs[0][0], version if name == "macOS" else other)
+        self.place(INDEX, "<b>平裝・記憶體優先</b><i>{}<br>MiB</i>", peak[0])
+        self.place(INDEX, "macOS 記憶體為 {} 真 App 打字中的尖峰，Windows 是 {} MSI 背景程式打完第 5 句的快照，Linux 是 {} 引擎打字中的中位數", version, other, other)
+        self.check_homepage_script()
+
+    def check_homepage_script(self) -> None:
+        """MEMORY of the homepage's script, from which it computes every other figure: the rows of how.html, both settings, every run."""
+        for platform, title, units in (("macOS", "macOS 真 App", ("RSS", "phys_footprint")), ("Windows", "Windows", ("工作集", "私有")), ("Linux", "Linux", ("RSS", None))):
+            heading = re.search(rf"<h3>記憶體（({VERSION})，(\d{{4}}-\d\d-\d\d)，{title}）</h3>", self.read(MEMORY))
+            rows = [r for r in self.table(heading) if re.match(re.escape(heading[1]) + r"\D", r[0])]
+            modes: list[list | None] = []
+            for fast in (False, True):
+                cells = [[re.findall(r"\d+(?:\.\d+)?", c) for c in r[1:]] for r in rows if ("開「速度優先」" in r[0]) is fast]
+                if len(cells) > 1:
+                    self.errors.append(f"{MEMORY}: the memory table of {platform} has {len(cells)} rows for one setting of {heading[1]}")
+                    return
+                first = cells[0] if cells else None
+                modes.append([first[0], None, first[1], None] if first and len(first) == 2 else first)
+            if platform == "macOS" and modes[1]:
+                self.place(INDEX, "<b>精裝・速度優先</b><i>{}<br>MiB</i>", modes[1][0][0])
+            values = [heading[1], *(run for mode in modes if mode for cell in mode if cell for run in cell)]
+            blank = [mode and [cell and ["{}"] * len(cell) for cell in mode] for mode in modes]
+            entry = {"n": platform, "v": "{}", "d": heading[2], "u": units[0], "u2": units[1], "a": blank[0], "b": blank[1]}
+            self.place(SCRIPT, json.dumps(entry, ensure_ascii=False, separators=(",", ":")), *values)
+
+    def check_homepage_ranking(self) -> None:
+        """What the homepage says of the other input methods: the labels of the charts of /benchmark, for every one of them in all five sets."""
+        charts: dict[str, list[list[int]]] = {}
+        for name, right, size in re.findall(r"<title>([^<：]+)：(\d+)／(\d+)（", self.read("site/benchmark.html")):
+            charts.setdefault(name, []).append([int(right), int(size)])
+        try:
+            sets, ranking = (json.loads(re.search(rf"var {name}=(\[\[.*\]\]);", self.read(SCRIPT))[1]) for name in ("SETS", "IME"))
+            shown = {name: [[right, size] for right, (_, size) in zip(results, sets, strict=True)] for name, results, _ in ranking}
+        except (ValueError, TypeError) as exc:
+            self.errors.append(f"{SCRIPT}: SETS and IME are not the lists this check knows ({type(exc).__name__}: {exc})")
+            return
+        for name in sorted(charts.keys() | shown.keys()):
+            if charts.get(name) != shown.get(name):
+                self.errors.append(f"{SCRIPT}: {name} has {shown.get(name)}, the charts of site/benchmark.html have {charts.get(name)}")
+
+    def check_homepage_results(self) -> None:
+        """The results in the sentences of the homepage: from the data of /benchmark and /kpi, and from the held-out table."""
+        try:
+            suite = json.loads(self.read("site/data/bench.json"))["suite_v2"]
+            newest = json.loads(self.read("site/data/kpi.json"))["versions"][0]
+            reported = {r["version"]: r["accuracy"]["user-reported/chat"] for r in suite}
+            wrong = {v: str(r["n"] - r["top1"]) for v, r in reported.items()}
+            picks = f"{newest['replay']['dev302']['off']['picks_per100']:.2f}"
+            talk = newest["holdout_talk_chat"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            self.errors.append(f"site/data: not the data this check knows ({type(exc).__name__}: {exc})")
+            return
+        first, last = next(iter(wrong)), list(wrong)[-1]
+        for rel, version in (("site/data/bench.json", last), ("site/data/kpi.json", newest["version"])):
+            if version != self.accuracy:
+                self.errors.append(f"{rel}: the newest version is {version}, the accuracy tables of {MEMORY} are about {self.accuracy}")
+        self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，一路修到 {} 只剩 {} 句。", str(reported[last]["n"]), first, wrong[first], last, wrong[last])
+        self.place(INDEX, "<b>{} 次</b>", picks)
+        self.place(INDEX, "保留集口語 {}%（{}／{} 句）", f"{talk['top1'] / talk['n'] * 100:.1f}", str(talk["top1"]), str(talk["n"]))
+        news = re.findall(r'<tr><td>新聞（.*?）</td><td class="num">(\d+)</td>.*<td class="num">([\d.]+)%（(\d+)）</td></tr>', self.read(MEMORY))
+        if news:
+            self.place(INDEX, "保留集新聞 {}%（{}／{} 句）", news[-1][1], news[-1][2], news[-1][0])
         else:
-            self.errors.append(f"{MEMORY}: the macOS table no longer has two runs in every cell; change the {INDEX} patterns of tools/check_doc_facts.py")
+            self.errors.append(f"{MEMORY}: cannot find the news half in the held-out table")
 
     def check_breakdown(self) -> None:
         heading = self.first(MEMORY, rf'<h3 id="memory">記憶體組成（({VERSION})）</h3>', "the memory breakdown")
@@ -352,7 +402,7 @@ class Facts:
     def check_unlisted_memory(self) -> None:
         for rel in self.read_all():
             text = self.read(rel)
-            for m in self.uncovered(rel, r"(?<![\w.])\d+(?:\.\d+)?[`*]*(?:</\w+>)?\s?(?:MiB|MB)\b"):
+            for m in self.uncovered(rel, r"(?<![\w.])\d+(?:\.\d+)?[`*]*(?:</\w+>|<br>)?\s?(?:MiB|MB)\b"):
                 line, after = text[text.rfind("\n", 0, m.start()) + 1 : m.start()], text[m.end() : m.end() + 12]
                 size = re.search(r"(?:(?:安裝檔|下載|檔案|download|installer)[^。；|<]{0,16}|紀錄檔[^。；，|<]{0,8})$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
                 if "recent-summary" in line or (size and not re.search(r"記憶體|打字|RSS|memory", line[-16:] + after)):
@@ -474,6 +524,8 @@ class Facts:
             except (ValueError, IndexError) as exc:
                 self.errors.append(f"{MEMORY}: {what} has other columns or cells than tools/check_doc_facts.py reads ({exc})")
         if self.version:
+            self.check_homepage_results()
+            self.check_homepage_ranking()
             self.check_unlisted_versions()
         self.check_wasm()
         if self.compared:  # else what is wrong with the tables comes first
