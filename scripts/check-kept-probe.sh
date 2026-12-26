@@ -8,16 +8,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "error: $*" >&2; exit 1; }
 
-# core_lines EDGES TARGET ARGS...: the lines of `cargo tree` for the core package, with its features; nothing for a package that does not link it.
-core_lines() {
+# core_features EDGES TARGET ARGS...: a line with the features of the core for each time `cargo tree` lists it, without its path, which can have any name;
+# nothing for a package that does not link it.
+core_features() {
   local edges="$1" target="$2" out
   shift 2
   out="$(cargo tree --locked "$@" --target "$target" -e "$edges" -f '{p} [{f}]')" || fail "cargo tree $* ($target) failed"
-  grep -E '(^|[^[:alnum:]_-])core v0\.0\.0 ' <<< "$out" || true
+  grep -E '(^|[^[:alnum:]_-])core v0\.0\.0 ' <<< "$out" | sed -E 's/^.* \[([^][]*)\]( \(\*\))?$/features: \1/' || true
 }
 
 # The first check can fail: with dev-dependencies the host's tests do have it.
-grep -q 'kept-probe' <<< "$(core_lines all x86_64-pc-windows-msvc -p shanjie-host)" ||
+grep -q 'kept-probe' <<< "$(core_features all x86_64-pc-windows-msvc -p shanjie-host)" ||
   fail "the host's tests no longer turn kept-probe on, so this check proves nothing"
 
 # Every member of the workspace, so a new program that links the core is checked too, and the Linux settings program, which is not a member. The core by
@@ -33,7 +34,7 @@ check() { # NAME ARGS...
   local name="$1" target lines
   shift
   for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-    lines="$(core_lines no-dev "$target" "$@")"
+    lines="$(core_features no-dev "$target" "$@")"
     [ -n "$lines" ] || continue
     ! grep -q 'kept-probe' <<< "$lines" || fail "$name ($target) would be built with kept-probe"
     case " $linked " in *" $name "*) ;; *) linked="$linked $name" ;; esac

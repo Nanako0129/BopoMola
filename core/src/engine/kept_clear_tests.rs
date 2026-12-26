@@ -9,11 +9,16 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+#[path = "../../tests/common/bytes.rs"]
+mod bytes;
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
 }
 
+/// Only with `alone`: the end of any engine with the shared model clears what that model keeps, also under the test next to it.
 fn shared() -> &'static Shared {
+    assert!(ALONE.get(), "take `alone` first");
     static S: OnceLock<Shared> = OnceLock::new();
     S.get_or_init(|| {
         let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
@@ -23,12 +28,40 @@ fn shared() -> &'static Shared {
     })
 }
 
+thread_local!(static ALONE: Cell<bool> = const { Cell::new(false) });
+
+struct Alone(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        ALONE.set(false);
+    }
+}
+
 /// The model and its epoch are shared: one test at a time, with no hook left over from a failed one.
-fn alone() -> MutexGuard<'static, ()> {
+fn alone() -> Alone {
     static L: Mutex<()> = Mutex::new(());
     let g = L.lock().unwrap_or_else(|e| e.into_inner());
     row_hook::clear();
-    g
+    ALONE.set(true);
+    Alone(g)
+}
+
+/// Whether this is the process of its own that the test `name` runs in; if not, runs it there. The C functions silence the panic messages of the whole
+/// process (docs/spec/c-abi.md §7), also those of the other tests; here the message is what says what went wrong, so it is given back.
+fn in_own_process(name: &str) -> bool {
+    const OWN: &str = "SHANJIE_KEPT_CLEAR_TEST";
+    if std::env::var(OWN).is_ok_and(|v| v == name) {
+        // SAFETY: NULL is allowed. Any call silences the messages, and only the first one.
+        unsafe { shanjie_engine_free(std::ptr::null_mut()) };
+        drop(std::panic::take_hook());
+        return true;
+    }
+    let test = format!("engine::kept_clear_tests::{name}");
+    let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(OWN, name).output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success() && out.contains("1 passed"), "{name} in a process of its own:\n{out}\n{err}");
+    false
 }
 
 /// The row computed off the key path and ordered by the small model.
@@ -277,6 +310,7 @@ const NO_TEXT: &[&str] = &[
 
 #[test]
 fn every_field_is_looked_at() {
+    let _one = alone();
     let e = app();
     let more = ["path", "syls", "pend", "fixed", "display", "pred", "pred_job", "left_full", "recur", "lift_caches"];
     let looked_at = |f: &str| more.contains(&f) || NO_TEXT.contains(&f) || layout_switch::tests::HOLDS.iter().any(|h| h.0 == f);
@@ -368,23 +402,30 @@ fn texts(e: &mut Engine) -> Vec<(&'static str, &mut String)> {
 /// Those of them with something other than blanks anywhere in the allocation, past the end of the text too: `is_empty` does not see what an emptied
 /// string still has in memory.
 fn written(e: &mut Engine) -> Vec<&'static str> {
-    /// Whether every `u32` or byte of the allocation is `blank`.
-    fn blank<T, U: Copy + PartialEq>(v: &[T], cap: usize, blank: U) -> bool {
-        // SAFETY: the vector's allocation holds `cap` values of `T`, and `T` is made of whole `U`s, plain numbers. A byte never written is some number,
-        // read volatile; after `wipe` all are written.
-        (0..cap * size_of::<T>() / size_of::<U>()).all(|i| unsafe { v.as_ptr().cast::<U>().add(i).read_volatile() } == blank)
+    /// Whether every four bytes of the allocation are those of `blank`.
+    fn blank<T>(v: &Vec<T>, blank: u32) -> bool {
+        let n = v.capacity() * size_of::<T>();
+        let mut copy = vec![std::mem::MaybeUninit::uninit(); n];
+        // SAFETY: the vector's allocation has `n` bytes, and nothing writes them here.
+        unsafe { bytes::bytes_at(v.as_ptr().cast(), n, &mut copy) }.chunks(4).all(|c| *c == blank.to_ne_bytes()[..c.len()])
+    }
+    /// The same for a text and zeros.
+    fn zeros(s: &String) -> bool {
+        let mut copy = vec![std::mem::MaybeUninit::uninit(); s.capacity()];
+        // SAFETY: as above.
+        unsafe { bytes::bytes_at(s.as_ptr(), s.capacity(), &mut copy) }.iter().all(|&b| b == 0)
     }
     // SAFETY: the two have the same size.
     let none: u32 = unsafe { std::mem::transmute::<Option<char>, u32>(None) };
-    let mut found: Vec<&str> = texts(e).into_iter().filter(|(_, s)| !blank(s.as_bytes(), s.capacity(), 0u8)).map(|t| t.0).collect();
-    if !blank(&e.pend_prev, e.pend_prev.capacity(), none) {
+    let mut found: Vec<&str> = texts(e).into_iter().filter(|(_, s)| !zeros(s)).map(|t| t.0).collect();
+    if !blank(&e.pend_prev, none) {
         found.push("pend_prev");
     }
     let (q, kept) = e.d_reuse.lists_seen();
-    if !blank(q, q.capacity(), 0u32) {
+    if !blank(q, 0) {
         found.push("d_reuse.q");
     }
-    if !blank(kept, kept.capacity(), 0u32) {
+    if !blank(kept, 0) {
         found.push("d_reuse.kept");
     }
     found
@@ -806,7 +847,7 @@ fn a_pick_that_sends_the_front_drops_the_rows_and_orders_the_next_one() {
         fill(&m);
         let epoch = m.pred_epoch();
         let word = if window { "明顯" } else { "明天" };
-        let i = o.candidates.iter().position(|w| w == word).unwrap_or_else(|| panic!("premise: {word} in {:?}", o.candidates));
+        let i = o.candidates.iter().position(|w| w == word).expect("premise: the word is in the list");
         let o = e.pick(i).unwrap().unwrap();
         assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
         assert!(m.pred_epoch() > epoch, "a pick from {from} that sent the front: the epoch moved");
@@ -827,7 +868,7 @@ fn chained() -> (Engine, PredJob) {
     press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
     let r = row_job(&mut e).run();
     let o = e.apply_pred_job(r).unwrap().expect("the row");
-    let i = o.candidates.iter().position(|w| w == "明天").unwrap_or_else(|| panic!("premise: 明天 in {:?}", o.candidates));
+    let i = o.candidates.iter().position(|w| w == "明天").expect("premise: the word is in the row");
     e.pick(i).unwrap().unwrap();
     let job = row_job(&mut e);
     assert!(e.pred_chain && job.plan.qs.iter().any(|q| q.group == PGroup::Next), "premise: a next-word job");
@@ -879,6 +920,9 @@ fn a_clear_between_the_live_check_and_the_epoch_check_stops_a_chained_row() {
 /// A left text the shell has just set for the next key survives the settings it sends in between, and that key reads it.
 #[test]
 fn settings_between_the_left_text_and_the_first_key_do_not_take_it() {
+    if !in_own_process("settings_between_the_left_text_and_the_first_key_do_not_take_it") {
+        return;
+    }
     let _one = alone();
     // ㄈㄢˇ ㄧㄥˋ is 反映 or 反應 by the left text (docs/spec/decoder.md §4.6).
     let first = |between: bool| {
@@ -905,7 +949,7 @@ fn settings_between_the_left_text_and_the_first_key_do_not_take_it() {
     };
     let (kept, seen) = first(true);
     assert!(kept > 0, "the left text is still there for the first key");
-    assert_eq!((kept, seen), first(false));
+    assert!((kept, seen) == first(false), "the same count and texts without the settings");
 }
 
 /// A symbol window opened on an empty composition still reads the left text at the pick, as before.
@@ -923,8 +967,7 @@ fn a_window_on_an_empty_composition_keeps_the_left_text() {
 
 // ---------- the C functions ----------
 
-/// What the tests read of one output.
-#[derive(Clone, Debug, PartialEq)]
+/// What the tests read of one output. It holds text, so no `Debug` (R2).
 struct Seen {
     commit: String,
     preedit: String,
@@ -1057,6 +1100,9 @@ fn taken_row() -> *mut ShanjiePredJob {
 /// moved the epoch; a key, a pick, a page or an applied job that did neither left them for the next key.
 #[test]
 fn every_c_function_closes_its_call() {
+    if !in_own_process("every_c_function_closes_its_call") {
+        return;
+    }
     let _one = alone();
     // The table is complete: each function of the header with an output pointer is in it.
     let header = include_str!("../../include/shanjie.h");
@@ -1141,7 +1187,7 @@ fn every_c_function_closes_its_call() {
                 let after = kept_probe(e);
                 if rc == SHANJIE_OK && !o.is_null() {
                     let out = see(o);
-                    let what = format!("{name} from {state}: {out:?}");
+                    let what = format!("{name} from {state}");
                     if !out.commit.is_empty() || !out.open {
                         assert_eq!((after.tokens, after.token_slots, after.values), (0, 0, 0), "{what}");
                         assert_ne!(after.epoch, before.epoch, "{what}");
@@ -1169,6 +1215,9 @@ fn every_c_function_closes_its_call() {
 /// still scores, with a composition open or not. Another layout takes all of them.
 #[test]
 fn the_same_layout_closes_nothing_and_another_one_everything() {
+    if !in_own_process("the_same_layout_closes_nothing_and_another_one_everything") {
+        return;
+    }
     let _one = alone();
     let left = std::ffi::CString::new("昨天看到的").unwrap();
     for composing in [false, true] {

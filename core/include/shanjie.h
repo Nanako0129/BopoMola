@@ -1091,8 +1091,9 @@ int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, Shanji
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
 //   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row or learner. Rerank and
-//   prediction row jobs planned before the call still run and apply, with one difference: such a row job no longer runs the small model, so
-//   its row has the same items in the order they have without one (docs/spec/prediction.md 3.3 step 8).
+//   prediction row jobs planned before the call still run and apply, with one difference: a row job for which the small
+//   model still has words to begin on no longer runs it, so its row has the same items in the order they have without one
+//   (docs/spec/prediction.md 3.3 step 8). One already past that applies in the order of the model; nothing of it is kept.
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
 

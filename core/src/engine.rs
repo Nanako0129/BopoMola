@@ -4411,8 +4411,8 @@ impl Engine {
     /// trim: its decode caches, without which that key decodes all of it again, and the block cache, without which it reads its
     /// part of the tables from the files again. The decode caches go with the composition (`clear_left`), the block cache with
     /// the first trim after it.
-    /// Pending rerank and row jobs still run and apply, but a row job planned before the call no longer runs the small
-    /// model (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
+    /// Pending rerank and row jobs still run and apply, but a row job planned before the call runs the small model for no further
+    /// start (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
         let open = !self.composition_empty();
         if !open {

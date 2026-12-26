@@ -1204,21 +1204,25 @@ public final class Shell {
         idleTrimArmed = false
     }
 
-    /// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes this long after the core's last output (ms).
+    /// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes this long after the last key or pick (ms).
     /// The idle trim above never runs while a composition is open. Its injectable timer, and the core's call, which `trimMemory` shares (the tests replace both).
     var openIdleMS = 60_000
     var openIdleSchedule: (Int, @escaping @MainActor @Sendable () -> Void) -> Void = { ms, fire in
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated { fire() } }
     }
     var openIdleTrim: (CoreEngine) -> Int32 = { $0.trimMemory() }
-    /// One timer at a time: it finds a composition that got another output meanwhile and waits for the rest of that output's minute.
+    /// What came after that minute (a job's result, a changed setting) can leave a prefix again: cleared this much later (ms), once a row job it planned is over.
+    var openIdleLateMS = 1_000
+    /// One timer at a time: it finds a composition that got another key meanwhile and waits for the rest of that key's minute.
     private var openIdleArmed = false
-    private var lastOutputAt: TimeInterval = 0
+    private var lastInputAt: TimeInterval = 0
+    private var openIdleLeft: Int { Int((Double(openIdleMS) - (idleClock() - lastInputAt) * 1_000).rounded(.up)) }
 
-    /// The core gave a session an output (`Session.apply`, after `composing` is set).
-    func noteOutput() {
-        lastOutputAt = idleClock()
-        if composing && !openIdleArmed { armOpenIdle(openIdleMS) }
+    /// The core gave a session an output (`Session.apply`, after `composing` is set). `input`: for a key or a pick, which starts the minute again. A finished
+    /// job and a setting do not: the user can be gone by then.
+    func noteOutput(input: Bool) {
+        if input { lastInputAt = idleClock() }
+        if composing && !openIdleArmed { armOpenIdle(max(openIdleLeft, openIdleLateMS)) }
     }
 
     /// Only the core's trim, which leaves the composition, the panel and every job as they are: not `trimMemory()`. It looks at nothing but the time:
@@ -1229,8 +1233,8 @@ public final class Shell {
             guard let self else { return }
             self.openIdleArmed = false
             guard self.composing, let engine = self.engine else { return }
-            let left = Double(self.openIdleMS) - (self.idleClock() - self.lastOutputAt) * 1_000
-            guard left <= 0 else { return self.armOpenIdle(Int(left.rounded(.up))) }
+            let left = self.openIdleLeft
+            guard left <= 0 else { return self.armOpenIdle(left) }
             let code = self.openIdleTrim(engine)
             if code != 0 {
                 Log.shell.error("shanjie_engine_trim_memory failed, code \(code)")
@@ -3337,7 +3341,7 @@ public final class Session {
         if shell.predWaiting && shell.rowShown { return true }
         applyLearningGate(engine)
         switch engine.pick(UInt32(truncatingIfNeeded: i)) {
-        case .ok(let o): apply(o)
+        case .ok(let o): apply(o, input: true)
         case .failed(2): Log.shell.error("core call failed, code 2")
         case .failed(let c): _ = fail(c)
         }
@@ -3723,7 +3727,7 @@ public final class Session {
             // handled 0 with nothing to commit is a pure pass-through (docs/spec/keys-and-composition.md §4.1 rules 1 and 22): the
             // core's state is unchanged, so the client is not touched either. The app inserts or moves
             // the cursor by itself then, so p is unknown (docs/spec/english-mixed.md §9).
-            if o.handled || !o.commit.isEmpty { apply(o, seq: predSeq) }
+            if o.handled || !o.commit.isEmpty { apply(o, seq: predSeq, input: true) }
             if shell.predLog.enabled, let n = engine.predCatchUps() { shell.predLog.catchUps(predSeq, n) }
             // Preserve candidate selection and suppress pass-through only when text was committed.
             let handled = o.handled || (commitOnly && !o.commit.isEmpty)
@@ -3754,7 +3758,7 @@ public final class Session {
 
     /// docs/spec/macos-shell.md §4: commit first, then the preedit (single underline with a thick one over the open English run, caret at
     /// cursor_utf16), then the candidates.
-    private func apply(_ o: CoreOutput, seq: Int? = nil) {
+    private func apply(_ o: CoreOutput, seq: Int? = nil, input: Bool = false) {
 #if SHANJIE_TIMING
         Timing.applyHit(0)
 #endif
@@ -3779,7 +3783,7 @@ public final class Session {
             clearMarkedText()
         }
         shell.composing = !o.preedit.isEmpty
-        shell.noteOutput()
+        shell.noteOutput(input: input)
         shell.predLog.marked(seq)
         // docs/spec/macos-shell.md §14.2: the job this output left (the row is owed: the output carries none) goes to the prediction runner before the panel is
         // decided, because the decision depends on whether one is coming.

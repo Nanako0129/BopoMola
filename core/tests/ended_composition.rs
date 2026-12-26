@@ -7,6 +7,9 @@ use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "common/bytes.rs"]
+mod bytes;
+
 /// Before every block: its neighbors in the list of live blocks, its size, and how far it lies behind the start of the real allocation.
 #[repr(C, align(64))]
 struct Head {
@@ -96,13 +99,15 @@ impl Mark {
     fn find(&self) -> Vec<(usize, usize)> {
         let first = self.0[0].unwrap();
         let mut found = Vec::with_capacity(256);
-        // SAFETY: no other thread allocates; the blocks are live and all of their bytes were written (`alloc` zeroes them).
+        // As large as the blocks that are left out, so it is not searched itself.
+        let mut copy = vec![std::mem::MaybeUninit::uninit(); 1 << 20];
+        // SAFETY: no other thread allocates or writes; the blocks are live.
         unsafe {
             let mut p = locked(|| FIRST);
             while !p.is_null() {
                 let (block, size) = (p.cast::<u8>().add(HEAD), (*p).size);
                 if size < 1 << 20 && size >= self.0.len() {
-                    let b = std::slice::from_raw_parts(block, size);
+                    let b = bytes::bytes_at(block, size, &mut copy);
                     for i in 0..=size - self.0.len() {
                         if b[i] == first && self.0.iter().zip(&b[i..]).all(|(m, x)| m.is_none_or(|m| m == *x)) && found.len() < found.capacity() {
                             found.push((size, i));
