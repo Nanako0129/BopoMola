@@ -10286,7 +10286,7 @@ pub(crate) mod tests {
     /// picked word, and the pick starts from the same score all the same.
     #[test]
     fn a_pick_starts_from_the_same_score_behind_many_newer_words() {
-        let base = "ㄩㄝˋ 月 -4.0\nㄒㄧㄣ 心 -4.0\nㄒㄧㄥ 星 -4.0\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.6\nㄩㄝˋ-ㄒㄧㄥ 月星 -5.0\n";
+        let base = "ㄩㄝˋ 月 -4.0\nㄒㄧㄣ 心 -4.0\nㄒㄧㄥ 星 -4.0\nㄒㄧㄚˋ 下 -4.0\nㄒㄩㄝˇ 雪 -4.0\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.6\nㄩㄝˋ-ㄒㄧㄥ 月星 -5.0\nㄩㄝˋ-ㄒㄧㄚˋ 月下 -5.2\nㄩㄝˋ-ㄒㄩㄝˇ 月雪 -5.3\n";
         let lex = Arc::new(Lexicon::parse(base).unwrap());
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap();
@@ -10296,7 +10296,7 @@ pub(crate) mod tests {
         let learner = Learner::default();
         let most = crate::user_words::DECODE_PER_READING;
         for newer in [0, most - 1, most, most + 9] {
-            let lines: String = (0..newer).map(|i| format!("ㄩㄝˋ ㄒㄧㄥ\t月{}\n", char::from_u32(0x4E00 + i as u32).unwrap())).collect();
+            let lines: String = (0..newer).map(|i| format!("ㄩㄝˋ ㄒㄧㄥ\t月{}\n", char::from_u32(0x5000 + i as u32).unwrap())).collect();
             let list = crate::user_words::UserWords::parse(format!("{}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n{lines}", crate::user_words::HEADER).as_bytes()).ok().unwrap();
             let user = Toneless { user: crate::user_words::User { words: &list, score: crate::user_words::SCORE }, learner: &learner, today: 0 };
             let scfg = TonelessScoreCfg { boost: None, reading: None, learner: None, hist_key: "", learn_ctx: "", demote: false, allow_sstart_multi: true, user: Some(user), colloq: false };
@@ -10306,8 +10306,11 @@ pub(crate) mod tests {
             let full = toneless_span_items(&capped, tl.span_body_combos(&segs), &segs, 2, None, &[], &user.tried(&segs), 0, crate::fuzzy::DELTA_SOUND, false, None);
             let best = |items: &[TonelessItem<'_>], word: &str| items.iter().find(|it| it.word == word).map(|it| it.best);
             assert_eq!((best(&half, "月薪"), best(&full, "月薪")), (Some(crate::user_words::SCORE), Some(crate::user_words::SCORE)), "{newer}");
-            // Nothing of the user sounds like it as long as there are no newer ones.
-            assert_eq!(best(&half, "月星"), Some(if newer == 0 { capped.cent(half.iter().find(|it| it.word == "月星").unwrap().range.start).score } else { crate::user_words::SCORE }));
+            // Each sound has its own: nothing of the user sounds like these two, nor like the third as long as there are no newer words.
+            let own = |word: &str| Some(capped.cent(half.iter().find(|it| it.word == word).unwrap().range.start).score);
+            assert_eq!((best(&half, "月下"), best(&half, "月雪")), (own("月下"), own("月雪")), "{newer}");
+            assert!(own("月下") != own("月雪"), "premise");
+            assert_eq!(best(&half, "月星"), if newer == 0 { own("月星") } else { Some(crate::user_words::SCORE) });
         }
     }
 
