@@ -84,6 +84,8 @@ enum TestData {
         let idx = lmDir.appendingPathComponent(lmidxBinName)
         let engauto = dir.appendingPathComponent(engautoBinName)
         let model = repo.appendingPathComponent("data/lm/bigram.sjlm").path
+        // `predidx build` reads the model's two side files from the model's folder and binds the index to them.
+        let sides = ["kn.sjkn", "classes.sjc"].map { repo.appendingPathComponent("data/lm/" + $0).path }
         // `swift test --parallel` starts one process per test, so a file is rebuilt only when it is older than the CLI or one of its inputs
         // (make's rule); rebuilding in every process made the suite slower on CI.
         func fresh(_ out: URL, _ inputs: [String]) -> Bool {
@@ -94,7 +96,7 @@ enum TestData {
         let engTsv = src.appendingPathComponent("english.tsv").path
         guard fresh(lex, texts) || run(["lexbin", "build", "--lexicon", src.path, "--out", lex.path]),
               fresh(engauto, [engTsv]) || run(["engauto", "build", "--lexicon", src.path, "--out", engauto.path]),
-              fresh(pred, texts + [lex.path, model]) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
+              fresh(pred, texts + [lex.path, model] + sides) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
               fresh(idx, [model]) || run(["lmidx", "build", "--lm", model, "--out", idx.path])
         else { return nil }
         return (lex, pred, idx, engauto)

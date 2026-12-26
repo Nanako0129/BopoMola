@@ -815,6 +815,7 @@ impl PredJob {
         let hit3 = |(word, _, reading): (String, f64, Vec<String>)| PHit { word, score: 0.0, is_succ: false, reading };
         let mut hits = Vec::with_capacity(self.plan.qs.len());
         let mut scratch = ScanScratch::default();
+        scratch.plan(idx, self.plan.qs.iter().map(|q| (&q.units[..], q.mode)));
         #[cfg(feature = "pred-probe")]
         let mut nanos = Vec::with_capacity(self.plan.qs.len());
         for q in &self.plan.qs {
@@ -822,7 +823,7 @@ impl PredJob {
             let started = std::time::Instant::now();
             let h: Vec<PHit> = match &q.call {
                 PCall::Digits(dv) => match (self.dtable.as_deref(), self.dcache.as_deref()) {
-                    (Some(t), Some(c)) => predict_digits_capped_with_scratch(idx, lm, t, &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars, &mut scratch).into_iter().map(hit3).collect(),
+                    (Some(t), Some(c)) => predict_digits_capped_with_scratch(idx, lm, t, Some((&c.sums, &c.after)), &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars, &mut scratch).into_iter().map(hit3).collect(),
                     _ => Vec::new(),
                 },
                 PCall::English(word, v) => match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {
@@ -2528,11 +2529,6 @@ pub struct Engine {
     /// Test hook (`set_english_complete`, default on): whether the row of an open run carries English completions.
     en_complete: bool,
     digit_cache: Option<Arc<DigitCache>>,
-    /// Test hook (`set_digits_reuse`, default on): whether a run keeps the successor list of its first symbol (contract digits-plain-reuse §1 step 1).
-    digit_reuse: bool,
-    /// The successors of the open run's context that the first symbol of its buffer is compatible with, for the keys that add to the same unit
-    /// (contract digits-plain-reuse §1 step 1). Emptied when a run opens; the buffer is kept from run to run.
-    d_reuse: crate::digits::PlainReuse,
     /// English before Chinese (docs/spec/english-mixed.md §8): the count table (`english-next.tsv`, optional) and the best entry of every
     /// word it names, built once per (lexicon, model). Only the prediction row reads them.
     en_table: Option<Arc<EnglishTable>>,
@@ -3958,8 +3954,6 @@ impl Engine {
             en_index: None,
             en_complete: true,
             digit_cache: None,
-            digit_reuse: true,
-            d_reuse: Default::default(),
             en_table: None,
             en_words: None,
             drun: None,
@@ -4482,9 +4476,6 @@ impl Engine {
         // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
         // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
         self.en_index = None;
-        if self.drun.is_none() {
-            self.d_reuse = Default::default();
-        }
         if self.layout != Layout::Pinyin {
             self.pattern_index = None;
         }
@@ -8280,7 +8271,7 @@ impl Engine {
     }
 
     /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
-    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision and the path before the key. The next key resets
     /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
     ///
     /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
@@ -8290,7 +8281,7 @@ impl Engine {
     /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
     /// - memory given back to the allocator is not zeroed, nor are the working buffers of the small model (docs/spec/semantic-rerank.md §2.4);
     /// - when a value moves into a field, the bytes it does not use (an empty `Option`, padding) can come along from the stack, with what was there
-    ///   before. Seen in `cands`, `reread`, `reread_in`, `flypy_cache` and `d_reuse`: a key or two or a word of the lexicon, never a sentence or a
+    ///   before. Seen in `cands`, `reread`, `reread_in` and `flypy_cache`: a key or two or a word of the lexicon, never a sentence or a
     ///   whole syllable.
     fn drop_leftovers(&mut self) {
         self.up_run = None;
@@ -8303,7 +8294,6 @@ impl Engine {
         self.forgot.clear();
         self.free.clear();
         self.barred.clear();
-        self.d_reuse.forget();
         // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
         // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
         for s in [&mut self.display, &mut self.typed, &mut self.run] {
@@ -13095,7 +13085,6 @@ impl Engine {
             self.run_closed()?;
             self.pred_dirty = !self.run.is_empty();
         } else if let Some(mut run) = self.drun.take() {
-            self.d_reuse.clear();
             self.clear_pend();
             self.d_shown = 0;
             if run.m < run.buf.len() {
@@ -15290,16 +15279,17 @@ mod core_size {
         for (name, b, _) in &fields {
             println!("index-core-size: {name} {b} B {:.2} MiB", mib(*b));
         }
-        let mapped: usize = fields.iter().filter(|f| ["ents", "rd_to_lex", "by_prefix"].contains(&f.0)).map(|f| f.1).sum();
-        let (ents, rds, prefixes, bucket_len) = idx.field_counts();
-        println!("index-core-size: ents+rd_to_lex+by_prefix {mapped} B {:.2} MiB; counts ents {ents} rd_to_lex {rds} prefixes {prefixes} bucket positions {bucket_len}", mib(mapped));
-        let lpz_fields = idx.lpz_core_field_bytes();
-        let mut lpz_total = 0usize;
-        for (name, b) in &lpz_fields {
-            println!("lpz-core-size: {name} {b} B {:.2} MiB", mib(*b));
-            lpz_total += b;
+        let mapped: usize = fields.iter().filter(|f| ["ents", "rd_to_lex"].contains(&f.0)).map(|f| f.1).sum();
+        let (ents, rds, prefixes) = idx.field_counts();
+        println!("index-core-size: ents+rd_to_lex {mapped} B {:.2} MiB; counts ents {ents} rd_to_lex {rds} prefixes {prefixes}", mib(mapped));
+        for (part, rows) in ["core", "layer"].into_iter().zip(idx.order_bytes()) {
+            for (name, b) in &rows {
+                println!("reading-order-size: {part}, {name} {b} B {:.2} MiB", mib(*b));
+            }
+            let sum: usize = rows.iter().map(|x| x.1).sum();
+            println!("reading-order-size: {part} {sum} B {:.2} MiB on the heap", mib(sum));
+            assert!(part == "layer" || sum <= 400 << 10, "contract pred-index-2: the core's part keeps at most 0.4 MiB");
         }
-        println!("lpz-core-size: total {lpz_total} B {:.2} MiB", mib(lpz_total));
         let c = &*e.lex.core;
         let mut dup = 0usize;
         for r in 0..c.n_readings() {

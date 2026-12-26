@@ -164,11 +164,11 @@ fn golden_key(k: &str) -> Key {
     }
 }
 
-/// #49: every scoring call of the engine (the splits, their scores as f64 bits, the pick, the buffer, the flushes, the context) is the
+/// #49: every scoring call of the engine (the splits, their scores as `is_golden` has it, the pick, the buffer, the flushes, the context) is the
 /// Python baseline's, key by key, on the 31 rows of eval/golden/digits-score.txt. Apple platforms only (Linux's libm differs in the last bit of
 /// log10, as for the other f64 goldens): the Windows machine's WSL skips it, CI's macOS and the iOS simulator run it.
 #[test]
-fn row49_scores_match_the_python_golden_bit_for_bit() {
+fn row49_scores_match_the_python_golden() {
     if !cfg!(target_vendor = "apple") {
         return;
     }
@@ -177,7 +177,14 @@ fn row49_scores_match_the_python_golden_bit_for_bit() {
     compare_scores(&rows, 90);
 }
 
-/// Every scoring call of the engine (`eng()`) on the rows, key by key, is the golden's: splits, score bits, pick, buffer, flushes, context. At least `least` calls.
+/// Whether `a` is the golden's score `b`: the same bits, or, for a finished syllable (`done`), within 1e-9. Python adds its words up one by one; the engine
+/// reads their sum from the prediction index and takes off what the context changes (contract pred-index-2 §6.1; `digits::points` has the comparisons).
+fn is_golden(a: f64, b: f64, done: bool) -> bool {
+    a.to_bits() == b.to_bits() || done && (a - b).abs() <= 1e-9
+}
+
+/// Every scoring call of the engine (`eng()`) on the rows, key by key, is the golden's: splits, scores (`is_golden`), pick, buffer, flushes, context. At least
+/// `least` calls.
 fn compare_scores(rows: &[(String, Vec<String>, Vec<GoldenKey>)], least: usize) {
     let mut compared = 0;
     let mut e = eng();
@@ -200,7 +207,9 @@ fn compare_scores(rows: &[(String, Vec<String>, Vec<GoldenKey>)], least: usize) 
             assert_eq!(ev.splits.len(), g.splits.len(), "{at}: number of splits");
             for (a, b) in ev.splits.iter().zip(&g.splits) {
                 assert_eq!((a.0, a.1), (b.0, b.1), "{at}: split");
-                assert_eq!(a.2.to_bits(), b.2.to_bits(), "{at}: score of split {},{}: {} vs {}", a.0, a.1, a.2, b.2);
+                // A tail ends with the key just pressed: at a tone key or Space it is a finished syllable.
+                let done = a.1 > 0 && matches!(g.key.as_str(), "3" | "4" | "6" | "7" | "␣");
+                assert!(is_golden(a.2, b.2, done), "{at}: score of split {},{}: {} vs {}", a.0, a.1, a.2, b.2);
             }
             assert_eq!(ev.choice, g.choice, "{at}: pick");
             compared += 1;
@@ -1483,14 +1492,18 @@ fn golden_late() -> Vec<LateRow> {
         .collect()
 }
 
-fn bits(a: Option<f64>) -> Option<u64> {
-    a.map(f64::to_bits)
+/// `is_golden` of a score of the rejoin test, all of finished syllables; both or neither may be missing.
+fn late_is_golden(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => is_golden(a, b, true),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
-/// The `decide` rows of the new golden (the reversal guard on: the column-order split) and the `late_decision` rows, both against Python's bits.
+/// The `decide` rows of the new golden (the reversal guard on: the column-order split) and the `late_decision` rows, both against Python's.
 /// Apple platforms only, like the other f64 goldens.
 #[test]
-fn reorder_scores_match_the_python_golden_bit_for_bit() {
+fn reorder_scores_match_the_python_golden() {
     if !cfg!(target_vendor = "apple") {
         return;
     }
@@ -1504,8 +1517,8 @@ fn reorder_scores_match_the_python_golden_bit_for_bit() {
         let got = e.late_decision(&r.ctx, &r.before, &r.keys, &r.pend, r.closing, r.rho, r.rho_sym).expect("digit layer");
         let at = format!("late row {n}: keys {} pend {} closing {:?} before {}", r.keys, r.pend, r.closing, r.before);
         assert_eq!((got.0, got.1), (r.take, r.merge), "{at}: take, merge");
-        assert_eq!(bits(got.2), bits(r.s_z), "{at}: s_z {:?} vs {:?}", got.2, r.s_z);
-        assert_eq!(bits(got.3), bits(r.s_d), "{at}: s_d {:?} vs {:?}", got.3, r.s_d);
+        assert!(late_is_golden(got.2, r.s_z), "{at}: s_z {:?} vs {:?}", got.2, r.s_z);
+        assert!(late_is_golden(got.3, r.s_d), "{at}: s_d {:?} vs {:?}", got.3, r.s_d);
     }
 }
 
@@ -1534,41 +1547,25 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         assert_eq!((ev.rho, ev.rho_sym), (r.rho, r.rho_sym), "{at}: penalties");
         assert_eq!((ev.result.0, ev.result.1), (r.take, r.merge), "{at}: take, merge");
         if cfg!(target_vendor = "apple") {
-            assert_eq!((bits(ev.result.2), bits(ev.result.3)), (bits(r.s_z), bits(r.s_d)), "{at}: scores");
+            assert!(late_is_golden(ev.result.2, r.s_z) && late_is_golden(ev.result.3, r.s_d), "{at}: scores {:?} vs {:?}", ev.result, (r.s_z, r.s_d));
         }
         seen += 1;
     }
     assert!(seen >= 17, "{seen} rows with a script");
 }
 
-// ---------- the kept successor list of a run (contract digits-plain-reuse §1 step 1, §3 item 2) ----------
+// ---------- the scores follow the model, the packs and the profile ----------
 
-type Ev = (Vec<(usize, usize, u64)>, Option<(usize, usize)>, u32);
+type Ev = (Vec<(usize, usize, u64)>, Option<(usize, usize)>);
 
-/// The scoring calls since the last take: splits with the score bits, the pick, and the run's reuse count after the call.
+/// The scoring calls since the last take: splits with the score bits, and the pick.
 fn evs(e: &mut Engine) -> Vec<Ev> {
-    e.take_digits_trace().into_iter().map(|v| (v.splits.iter().map(|s| (s.0, s.1, s.2.to_bits())).collect(), v.choice, v.reuse_hits)).collect()
-}
-
-/// Two engines alike but for the switch: `f` runs on both (it returns every scoring call it made); the calls are the same bit for bit and the switched-off one never reuses.
-/// Returns the reuse counts of the one that reuses.
-fn both_ways(name: &str, f: impl Fn(&mut Engine) -> Vec<Ev>) -> Vec<u32> {
-    let (mut on, mut off) = (eng(), eng());
-    off.set_digits_reuse(false);
-    for e in [&mut on, &mut off] {
-        e.set_digits_trace(true);
-    }
-    let (a, b) = (f(&mut on), f(&mut off));
-    assert_eq!(a.len(), b.len(), "{name}: number of scoring calls");
-    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-        assert_eq!((&x.0, x.1), (&y.0, y.1), "{name}: scoring call {i}: splits (score bits) and pick");
-        assert_eq!(y.2, 0, "{name}: scoring call {i}: the switched-off engine walked a kept list");
-    }
-    a.iter().map(|x| x.2).collect()
+    e.take_digits_trace().into_iter().map(|v| (v.splits.iter().map(|s| (s.0, s.1, s.2.to_bits())).collect(), v.choice)).collect()
 }
 
 /// A run of `script` after the left context `left`, every scoring call.
 fn calls(e: &mut Engine, left: &str, script: &str) -> Vec<Ev> {
+    e.reset(ResetMode::Discard);
     e.set_left_context(left);
     let mut out = Vec::new();
     for t in script.split_whitespace() {
@@ -1576,29 +1573,6 @@ fn calls(e: &mut Engine, left: &str, script: &str) -> Vec<Ev> {
         out.extend(evs(e));
     }
     out
-}
-
-/// §3 item 2, the key sequences: s1, s1 s2, backspace, s1, s1 s3 (the backspace is a scoring call of the prefix s1 that walks the row and keeps the list again; the last key walks it),
-/// the second symbol coming in through `drun_tail_key` (a key outside the alphabet: the call walks the list, the run ends), a backspace to a unit of length 0 and a new run.
-#[test]
-fn the_kept_list_gives_the_scores_of_the_whole_row_key_by_key() {
-    // `start`: the context is the sentence start, whose totals are kept for good (`StartTotals`): no list is built, no call walks one.
-    for (left, start) in [("", true), ("下午", false), ("我今天", false), ("\u{1}no-such-word", true)] {
-        let hits = |h: &[u32]| if start { vec![0; h.len()] } else { h.to_vec() };
-        // ㄅ ㄚ (key 8, in the alphabet) ⌫ ㄅ ㄢ (key 0).
-        assert_eq!(both_ways("1 8 BS 0", |e| calls(e, left, "1 8 BS 0")), hits(&[0, 1, 1, 2]), "left {left:?}");
-        // ㄅ ㄧ: `u` is outside the alphabet, so the second symbol comes in through `drun_tail_key`; the run ends there.
-        assert_eq!(both_ways("1 u", |e| calls(e, left, "1 u")), hits(&[0, 1]), "left {left:?}");
-        assert_eq!(both_ways("5 8 BS 9", |e| calls(e, left, "5 8 BS 9")), hits(&[0, 1, 1, 2]), "left {left:?}");
-        // Backspace to a unit of length 0 ends the run; the next first key starts a list of its own. The composition is empty then, so the left context
-        // is given again, as a host does before a key: without it the engine drops the old one and the run is at a sentence start.
-        let two_runs = |e: &mut Engine| [calls(e, left, "1 8 BS BS"), calls(e, left, "2 8")].concat();
-        assert_eq!(both_ways("1 8 BS BS 2 8", two_runs), hits(&[0, 1, 1, 0, 1]), "left {left:?}");
-        // A tone key closes the syllable (a split with a done unit has no `split_unit`): same bits whatever it walks.
-        both_ways("1 8 4", |e| calls(e, left, "1 8 4"));
-        both_ways("1 u 4 2 8 _", |e| calls(e, left, "1 u 4 2 8 _"));
-        both_ways("digits", |e| calls(e, left, "2 0 2 6 1 8"));
-    }
 }
 
 /// A model loaded again (another allocation of the same file) with its capped lexicon, and a capped lexicon with the four default packs over the shared model.
@@ -1617,11 +1591,11 @@ fn others() -> &'static (Arc<Lm>, Arc<CappedLexicon>, Arc<CappedLexicon>) {
     })
 }
 
-/// Contract sent-start-memo §3.3, §5.4: at a sentence start (no text on the left, or text that does not end in a word) both of the first keys of a run read the sentence
-/// start's totals and walk nothing; after a word no key reads them. The totals follow the packs, the model and the profile, and outlive `trim_memory`. The
-/// scores are the switched-off engine's, which walks the row, bit for bit.
+/// Contract sent-start-memo §3.3, §5.4: what the scores are read from (the sentence start's totals, the counts per unit) goes with the packs, the model and
+/// the profile, and outlives `trim_memory`: after each change an engine that has typed before scores every key as one that has not, bit for bit, at a
+/// sentence start and after words, for open units, finished syllables, a backspace and a second run.
 #[test]
-fn the_sentence_start_reads_its_totals_on_both_first_keys() {
+fn the_digit_scores_follow_the_model_the_packs_and_the_profile() {
     let s = shared();
     let (alt_lm, alt_capped, capped29) = others();
     type Change<'a> = Box<dyn Fn(&mut Engine) + 'a>;
@@ -1632,123 +1606,36 @@ fn the_sentence_start_reads_its_totals_on_both_first_keys() {
         ("profile", Box::new(|e: &mut Engine| {
             e.set_profile(core::lm::Profile::Formal).unwrap();
         })),
+        ("english off and on", Box::new(|e: &mut Engine| {
+            e.set_english(false).unwrap();
+            e.set_english(true).unwrap();
+        })),
         ("model reload", Box::new(|e: &mut Engine| e.set_lm(alt_lm.clone(), alt_capped.clone()))),
     ];
-    let (mut on, mut off) = (eng(), eng());
-    off.set_digits_reuse(false);
-    for e in [&mut on, &mut off] {
-        e.set_digits_trace(true);
-    }
+    let mut used = eng();
+    used.set_digits_trace(true);
     let mut seen: Vec<Vec<Ev>> = Vec::new();
-    for (name, change) in &changes {
-        change(&mut on);
-        change(&mut off);
-        for (left, start) in [("", true), ("下午。", true), ("\u{1}no-such-word", true), ("下午", false), ("我今天", false)] {
-            for script in ["1 8", "5 0", "2 9"] {
-                for e in [&mut on, &mut off] {
-                    e.reset(ResetMode::Discard);
-                    e.set_left_context(left);
-                }
-                let (mut before, mut all) = (0, Vec::new());
-                for (i, key) in script.split_whitespace().enumerate() {
-                    send(&mut on, key);
-                    send(&mut off, key);
-                    let (a, b) = (evs(&mut on), evs(&mut off));
-                    assert!(!a.is_empty(), "{name} {left:?} {script}: key {i} is scored");
-                    let bits = |v: &[Ev]| v.iter().map(|x| (x.0.clone(), x.1)).collect::<Vec<_>>();
-                    assert_eq!(bits(&a), bits(&b), "{name} {left:?} {script}: key {i}: splits (score bits) and pick");
-                    all.extend(a);
-                    let (hits, _, starts, digits) = on.digits_reuse_stats().expect("two alphabet keys leave the run open");
-                    if start {
-                        assert!(starts > before, "{name} {left:?} {script}: key {i} read the totals ({before} -> {starts})");
-                        assert_eq!(hits, 0, "{name} {left:?} {script}: key {i} walked no kept list");
-                        assert_eq!(digits as usize, i, "{name} {left:?} {script}: key {i}: the second key's digit split reads its sum too");
-                    } else {
-                        assert_eq!((starts, digits), (0, 0), "{name} {left:?} {script}: key {i} is not at a sentence start");
-                    }
-                    assert_eq!(off.digits_reuse_stats().map(|x| (x.2, x.3)), Some((0, 0)), "the switched-off engine reads no totals");
-                    before = starts;
-                }
-                if left.is_empty() && script == "1 8" {
-                    seen.push(all);
+    for (i, (name, change)) in changes.iter().enumerate() {
+        // In the middle of a run, as a host may do it.
+        calls(&mut used, "下午", "1");
+        change(&mut used);
+        for left in ["", "下午。", "\u{1}no-such-word", "下午", "我今天"] {
+            for script in ["1 8 BS 0", "5 0", "2 9 4", "1 u 4 2 8 _", "1 8 BS BS 2 8", "2 0 2 6 1 8"] {
+                let mut fresh = eng();
+                fresh.set_digits_trace(true);
+                changes[..=i].iter().for_each(|(_, c)| c(&mut fresh));
+                let (a, b) = (calls(&mut used, left, script), calls(&mut fresh, left, script));
+                assert!(!a.is_empty(), "{name} {left:?} {script}: scored");
+                assert_eq!(a, b, "{name} {left:?} {script}: splits (score bits) and pick");
+                if left.is_empty() && script == "5 0" {
+                    seen.push(a);
                 }
             }
         }
     }
     assert_eq!(seen[0], seen[1], "trim_memory changes nothing");
-    assert_ne!(seen[2], seen[3], "premise: the profile changes the scores");
     assert_ne!(seen[1], seen[2], "premise: the packs change the scores");
-}
-
-/// §3 item 2, what ends the list, each once: the next call after it walks the whole row (the run's reuse count is 0 at its first scoring call after the change), and the scores are the
-/// switched-off engine's. Where the run survives the change it is the model, lexicon or profile that empties the list (`PlainReuse::bind`; its own test is in `digits::lpz_tests`).
-#[test]
-fn what_ends_the_kept_list_of_a_run() {
-    let s = shared();
-    let (alt_lm, alt_capped, capped29) = others();
-    let go = |e: &mut Engine, keys: &str| -> Vec<Ev> {
-        let mut out = Vec::new();
-        for t in keys.split_whitespace() {
-            send(e, t);
-            out.extend(evs(e));
-        }
-        out
-    };
-    let left = "下午";
-    // The previous context: a run that ends (commit, discard, Esc) and a run in another context.
-    for (name, end) in [("commit", "@commit"), ("esc", "Esc")] {
-        let hits = both_ways(name, |e| {
-            e.set_left_context(left);
-            let mut v = go(e, &format!("1 8 {end}"));
-            e.reset(ResetMode::Discard);
-            e.set_left_context("我今天");
-            v.extend(go(e, "1 8"));
-            v
-        });
-        assert_eq!(hits, [0, 1, 0, 1], "{name}: the first call of the next run walks the row");
-    }
-    let hits = both_ways("reset discard", |e| {
-        e.set_left_context(left);
-        let mut v = go(e, "1 8");
-        e.reset(ResetMode::Discard); // clears the left context too
-        e.set_left_context(left);
-        v.extend(go(e, "1 8"));
-        v
-    });
-    assert_eq!(hits, [0, 1, 0, 1]);
-    // Learning: the list holds ids and counts of the model, not the learner; a host calls `set_learning` before every key, so it must not end the list.
-    let hits = both_ways("learning on", |e| {
-        e.set_left_context(left);
-        let mut v = go(e, "1");
-        e.set_learning(true);
-        v.extend(go(e, "8"));
-        v
-    });
-    assert_eq!(hits, [0, 1], "set_learning does not end the list (the digit scorer does not read the learner)");
-    // Model, lexicon, profile, and the English switch, between the first key and the second.
-    type Change<'a> = Box<dyn Fn(&mut Engine) + 'a>;
-    let changes: Vec<(&str, Change)> = vec![
-        ("model reload", Box::new(|e: &mut Engine| e.set_lm(alt_lm.clone(), alt_capped.clone()))),
-        ("packs switched", Box::new(|e: &mut Engine| e.set_lm(s.lm.clone(), capped29.clone()))),
-        ("profile", Box::new(|e: &mut Engine| {
-            e.set_profile(core::lm::Profile::Formal).unwrap();
-        })),
-        ("english off and on", Box::new(|e: &mut Engine| {
-            e.set_english(false).unwrap();
-            e.set_english(true).unwrap();
-        })),
-    ];
-    for (name, change) in &changes {
-        let hits = both_ways(name, |e| {
-            e.set_left_context(left);
-            let mut v = go(e, "1");
-            change(e);
-            println!("{name}: the run is {}", if e.digits_reuse_stats().is_some() { "open after the change" } else { "gone after the change" });
-            v.extend(go(e, "8"));
-            v
-        });
-        assert_eq!(hits, [0, 0], "{name}: the key after the change walks the row");
-    }
+    assert_ne!(seen[2], seen[3], "premise: the profile changes the scores");
 }
 
 // ---------- DIGIT-REORDER-349-1: Issue #349 (A5 + A5-alt + B1) ----------

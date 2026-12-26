@@ -99,13 +99,17 @@ pub fn is_mark(c: char) -> bool {
 }
 
 /// The keys of one reading token: for a syllable its symbols, then its tone key (Space for the first tone); for a punctuation mark of `MARKS`
-/// its one key, which keeps the mark in the same composition. `None` for a symbol without a key.
+/// its one key, which keeps the mark in the same composition; for digits between the syllables (`eval/bench/digits-v1/rows.txt`) the digit keys.
+/// `None` for a symbol without a key.
 pub fn keys_of(syl: &str) -> Option<Vec<Key>> {
     let mut cs = syl.chars();
     if let (Some(c), None) = (cs.next(), cs.next()) {
         if let Some(&(_, key, mods)) = MARKS.iter().find(|m| m.0 == c) {
             return Some(vec![Key::ch(key, mods)]);
         }
+    }
+    if !syl.is_empty() && syl.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(syl.chars().map(|c| Key::ch(c, 0)).collect());
     }
     let layout = Layout::Standard;
     let (mut v, mut toned) = (Vec::new(), false);

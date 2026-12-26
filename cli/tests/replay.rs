@@ -111,6 +111,16 @@ fn cursor_move_cost_takes_the_shortest_route() {
     assert_eq!(keys_of("ㄍㄣ").unwrap().len(), 3);
 }
 
+/// Digits between the syllables are typed as they are, without a Space behind them, and every row of `eval/bench/digits-v1/rows.txt` has keys.
+#[test]
+fn rows_with_digits_have_keys() {
+    let typed = |t: &str| -> String { keys_of(t).unwrap().iter().map(|k| k.ch).collect() };
+    assert_eq!((typed("2060").as_str(), typed("9").as_str()), ("2060", "9"));
+    let rows = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../eval/bench/digits-v1/rows.txt")).unwrap();
+    assert_eq!(rows.lines().count(), 906);
+    assert!(rows.lines().all(|l| l.split('|').nth(2).unwrap().split(' ').all(|t| keys_of(t).is_some())));
+}
+
 /// Rule (docs/spec/evaluation.md §4): a wrong first display with the gold word in the window at the cursor is fixed by moving the cursor (the
 /// shortest way), Space to open, Space for each page before the item, and the item's digit; `actual` is the typed keys plus those plus
 /// Enter, and what is sent is the gold text. 我再重打: Left, Left, Space, digit = 4; the 這支 row: Home, Right, Right, Space, digit = 5;

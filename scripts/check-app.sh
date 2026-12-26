@@ -95,9 +95,12 @@ trap 'rm -rf "$LEXBIN_TMP"' EXIT
 "$ROOT/target/release/shanjie-eval" lexbin build --lexicon "$ROOT/data/lexicon" --out "$LEXBIN_TMP/lexicon-core.sjlx" 2>/dev/null || fail "shanjie-eval lexbin build failed on data/lexicon"
 cmp -s "$R/lexicon-core.sjlx" "$LEXBIN_TMP/lexicon-core.sjlx" || fail "Resources/lexicon-core.sjlx differs from the one rebuilt from data/lexicon"
 # predidx-core.sjpi likewise (docs/spec/prediction-index-binary.md §5: without it the engine builds the index at run time, and nothing says so). It binds
-# the .sjlx and data/lm/bigram.sjlm, so it is rebuilt from a folder of links to data/lexicon (minus the two binaries) plus the .sjlx rebuilt above, and the
-# model is first checked against its recorded hash: an index rebuilt from another model would match nothing and say so only as a difference.
-(cd "$ROOT" && shasum -a 256 -c data/bigram.sjlm.sha256 >/dev/null 2>&1) || fail "data/lm/bigram.sjlm does not match data/bigram.sjlm.sha256"
+# the .sjlx, data/lm/bigram.sjlm and the two side files beside it, so it is rebuilt from a folder of links to data/lexicon (minus the two binaries) plus the
+# .sjlx rebuilt above, and the three models are first checked against their recorded hashes: an index rebuilt from another model would match nothing and say
+# so only as a difference.
+for m in bigram.sjlm kn.sjkn classes.sjc; do
+  (cd "$ROOT" && shasum -a 256 -c "data/$m.sha256" >/dev/null 2>&1) || fail "data/lm/$m does not match data/$m.sha256"
+done
 PREDIDX_SRC="$LEXBIN_TMP/lexicon"
 mkdir "$PREDIDX_SRC"
 for f in "$ROOT"/data/lexicon/*; do

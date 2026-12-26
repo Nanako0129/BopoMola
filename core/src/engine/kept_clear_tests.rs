@@ -364,7 +364,7 @@ fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)>
         }, |e| e.run_lower.is_some()),
         ("a short English word", Layout::Standard, |e| after(e, "ai "), |e| e.last_short.is_some()),
         ("an automatic English word", Layout::Standard, |e| after(e, "on "), |e| e.last_auto.is_some()),
-        ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.d_reuse.max_kept > 0 && e.drun.is_some()),
+        ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.drun.is_some()),
         ("digits that could be a syllable", Layout::Standard, |e| after(e, "503"), |e| !e.composition_empty()),
         ("a telephone number as the composition reaches its limit", Layout::Standard, |e| {
             e.set_key_scheme(0).unwrap();
@@ -421,13 +421,6 @@ fn written(e: &mut Engine) -> Vec<&'static str> {
     if !blank(&e.pend_prev, none) {
         found.push("pend_prev");
     }
-    let (q, kept) = e.d_reuse.lists_seen();
-    if !blank(q, 0) {
-        found.push("d_reuse.q");
-    }
-    if !blank(kept, 0) {
-        found.push("d_reuse.kept");
-    }
     found
 }
 
@@ -451,12 +444,7 @@ fn an_ended_composition_leaves_no_letter_in_a_buffer() {
         }
         e.pend_prev = vec![[Some('ㄇ'), None, None]];
         e.pend_prev.pop();
-        let (q, kept) = e.d_reuse.lists();
-        q.push('ㄇ');
-        kept.push((7, 7));
-        q.pop();
-        kept.pop();
-        assert_eq!(written(&mut e).len(), 14, "premise: something is left in every buffer: {:?}", written(&mut e));
+        assert_eq!(written(&mut e).len(), 12, "premise: something is left in every buffer: {:?}", written(&mut e));
         finish(&mut e);
         assert_eq!(written(&mut e), [""; 0], "{end}");
     }
