@@ -8,9 +8,10 @@ use shanjie_win_proto::Out;
 use std::collections::HashMap;
 use zbus::zvariant::{Structure, StructureBuilder, Value};
 
-/// `IBUS_ATTR_TYPE_UNDERLINE` and `IBUS_ATTR_UNDERLINE_SINGLE`.
+/// `IBUS_ATTR_TYPE_UNDERLINE`, `IBUS_ATTR_UNDERLINE_SINGLE` and `IBUS_ATTR_UNDERLINE_DOUBLE`.
 pub const ATTR_TYPE_UNDERLINE: u32 = 1;
 pub const ATTR_UNDERLINE_SINGLE: u32 = 1;
+pub const ATTR_UNDERLINE_DOUBLE: u32 = 2;
 /// `IBUS_ATTR_TYPE_HINT` (IBus 1.5.33 and later) and the `IBusAttrPreedit` values used with it.
 pub const ATTR_TYPE_HINT: u32 = 4;
 pub const ATTR_PREEDIT_WHOLE: u32 = 1;
@@ -145,13 +146,19 @@ pub fn hint_spans(units: &[u16], active: (u32, u32)) -> Vec<(u32, u32, u32)> {
     v
 }
 
-/// The composition as an `IBusText`: underlined whole, plus (`type_hint`, daemon 1.5.33 or later) the hint attributes of `hint_spans`.
-pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value<'static> {
+/// The composition as an `IBusText`: underlined whole, plus (`type_hint`, daemon 1.5.33 or later) the hint attributes of `hint_spans`. An older daemon shows
+/// nothing of the active word; while `active` is what the user marked (`marking`), that part gets a double underline there.
+pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool, marking: bool) -> Value<'static> {
     let s = utf16(units);
     if s.is_empty() {
         return text("", false);
     }
-    let mut attrs = vec![attribute(ATTR_TYPE_UNDERLINE, ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)];
+    let underline = |value, start, end| attribute(ATTR_TYPE_UNDERLINE, value, start, end);
+    if marking && !type_hint {
+        let lines = hint_spans(units, active).into_iter().map(|(v, a, b)| underline(if v == ATTR_PREEDIT_SELECTION { ATTR_UNDERLINE_DOUBLE } else { ATTR_UNDERLINE_SINGLE }, a, b));
+        return variant(text_struct(&s, lines.collect()));
+    }
+    let mut attrs = vec![underline(ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)];
     if type_hint {
         attrs.extend(hint_spans(units, active).into_iter().map(|(v, a, b)| attribute(ATTR_TYPE_HINT, v, a, b)));
     }
@@ -727,9 +734,37 @@ mod tests {
             let Value::Array(a) = &st.fields()[2] else { panic!("no attr array") };
             a.iter().map(|e| fields(e)[2].downcast_ref::<u32>().expect("attr type")).collect::<Vec<u32>>()
         };
-        assert_eq!(attrs(&preedit_text(&u, (1, 1), false)), [ATTR_TYPE_UNDERLINE]);
-        assert_eq!(attrs(&preedit_text(&u, (1, 1), true)), [ATTR_TYPE_UNDERLINE, ATTR_TYPE_HINT, ATTR_TYPE_HINT]);
-        assert_eq!(inner_sig(&preedit_text(&[], (0, 0), true)), "(sa{sv}sv)");
+        assert_eq!(attrs(&preedit_text(&u, (1, 1), false, false)), [ATTR_TYPE_UNDERLINE]);
+        assert_eq!(attrs(&preedit_text(&u, (1, 1), true, false)), [ATTR_TYPE_UNDERLINE, ATTR_TYPE_HINT, ATTR_TYPE_HINT]);
+        assert_eq!(inner_sig(&preedit_text(&[], (0, 0), true, false)), "(sa{sv}sv)");
+        assert_eq!(inner_sig(&preedit_text(&[], (0, 0), false, true)), "(sa{sv}sv)");
+    }
+
+    /// (type, value, from, to) of each attribute.
+    fn all_attrs(v: &Value<'static>) -> Vec<(u32, u32, u32, u32)> {
+        let Value::Value(list) = &fields(v)[3] else { panic!("no attr list") };
+        let Value::Structure(st) = list.as_ref() else { panic!("attr list is not a struct") };
+        let Value::Array(a) = &st.fields()[2] else { panic!("no attr array") };
+        let n = |f: &Value<'static>| f.downcast_ref::<u32>().expect("a number");
+        a.iter().map(|e| fields(e)).map(|f| (n(&f[2]), n(&f[3]), n(&f[4]), n(&f[5]))).collect()
+    }
+
+    #[test]
+    fn what_is_marked_has_a_double_underline_on_a_daemon_that_does_not_highlight() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let u = units("\u{20BB7}在測試字");
+        const LINE: u32 = ATTR_TYPE_UNDERLINE;
+        let (one, two) = (ATTR_UNDERLINE_SINGLE, ATTR_UNDERLINE_DOUBLE);
+        // In UTF-16 units; the attributes count characters, and no two of them overlap.
+        assert_eq!(all_attrs(&preedit_text(&u, (3, 2), false, true)), [(LINE, one, 0, 2), (LINE, two, 2, 4), (LINE, one, 4, 5)]);
+        assert_eq!(all_attrs(&preedit_text(&u, (0, 3), false, true)), [(LINE, two, 0, 2), (LINE, one, 2, 5)]);
+        assert_eq!(all_attrs(&preedit_text(&u, (0, 6), false, true)), [(LINE, two, 0, 5)]);
+        // Not marked: one line under all of it, wherever the active word is.
+        assert_eq!(all_attrs(&preedit_text(&u, (3, 2), false, false)), [(LINE, one, 0, 5)]);
+        // A daemon that highlights shows the mark as it shows the active word.
+        let marked = all_attrs(&preedit_text(&u, (3, 2), true, true));
+        assert_eq!(marked, all_attrs(&preedit_text(&u, (3, 2), true, false)));
+        assert!(marked.contains(&(ATTR_TYPE_HINT, ATTR_PREEDIT_SELECTION, 2, 4)), "{marked:?}");
     }
 
     #[test]

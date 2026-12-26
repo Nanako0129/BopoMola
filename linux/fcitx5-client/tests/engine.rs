@@ -10,7 +10,11 @@ use bopomola_fcitx5_client::addon::{self, Client};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
+
+#[path = "engine/marks.rs"]
+mod marks;
 
 /// (keysym, X keycode) of a US keycap.
 fn key_of(c: char) -> (u32, u32) {
@@ -22,6 +26,9 @@ fn key_of(c: char) -> (u32, u32) {
     }
     panic!("no keycap {c}");
 }
+
+/// Written by the test that measures the time of a key: the others load many engines at once.
+static ALONE: RwLock<()> = RwLock::new(());
 
 const RETURN: (u32, u32) = (0xff0d, 28 + 8);
 const ESCAPE: (u32, u32) = (0xff1b, 1 + 8);
@@ -52,6 +59,7 @@ fn absent_engine_is_started_and_then_types() {
         eprintln!("SKIP absent_engine_is_started_and_then_types: BOPOMOLA_TEST_ENGINE and BOPOMOLA_DATA are not both set");
         return;
     };
+    let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());
     let run = PathBuf::from(format!("/tmp/bpm-cl-engine-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&run);
     std::fs::create_dir(&run).unwrap();

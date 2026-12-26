@@ -27,6 +27,9 @@ mod shift_tap;
 #[path = "../../engine/src/keys.rs"]
 mod keys;
 #[cfg(unix)]
+#[path = "../../engine/src/marking.rs"]
+mod marking;
+#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "../../engine/src/privacy.rs"]
 mod privacy;

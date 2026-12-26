@@ -163,6 +163,8 @@ public:
 
     BopomolaCtx *ctx;
     std::unique_ptr<fcitx::EventSourceTime> timer;
+    // The auxiliary line of the panel has a hint of ours. Otherwise it is left as it is: other addons write there too.
+    bool hinted = false;
 };
 
 class BopomolaEngine final : public fcitx::InputMethodEngineV2 {
@@ -461,6 +463,7 @@ private:
     void drop(fcitx::InputContext *ic, BopomolaState *st) {
         uint32_t flags = bopomola_release(client_.get(), st->ctx);
         clearPanel(ic);
+        st->hinted = false;
         if (flags & BOPOMOLA_FULL_WIDTH) {
             syncFullWidthAction(ic);
         }
@@ -495,6 +498,7 @@ private:
         if (out) {
             show(ic, out);
         }
+        syncHint(ic, st);
         if (flags & BOPOMOLA_POLL) {
             armPoll(ic, st);
         }
@@ -514,6 +518,23 @@ private:
         takeBell();
     }
 
+    // What Enter does while something is marked, and what came of it. In a line of its own: the preedit may be in the panel as well.
+    void syncHint(fcitx::InputContext *ic, BopomolaState *st) {
+        const uint8_t *p = nullptr;
+        size_t n = 0;
+        bopomola_hint(st->ctx, &p, &n);
+        std::string hint(reinterpret_cast<const char *>(p), n);
+        if (hint.empty() && !st->hinted) {
+            return;
+        }
+        st->hinted = !hint.empty();
+        auto &panel = ic->inputPanel();
+        if (panel.auxDown().toString() != hint) {
+            panel.setAuxDown(fcitx::Text(hint));
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        }
+    }
+
     void show(fcitx::InputContext *ic, const BopomolaOut *out) {
         std::string commit = lent(bopomola_out_commit, out);
         if (!commit.empty()) {
@@ -523,7 +544,17 @@ private:
         fcitx::Text preedit;
         std::string text = lent(bopomola_out_preedit, out);
         if (!text.empty()) {
-            preedit.append(text, fcitx::TextFormatFlag::Underline);
+            // What is marked stands out. With nothing marked `from` and `to` stay 0, and it is all one piece.
+            size_t from = 0, to = 0;
+            bopomola_out_mark(out, &from, &to);
+            const auto piece = [&](size_t start, size_t end, fcitx::TextFormatFlags format) {
+                if (start < end) {
+                    preedit.append(text.substr(start, end - start), format);
+                }
+            };
+            piece(0, from, fcitx::TextFormatFlag::Underline);
+            piece(from, to, {fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::HighLight});
+            piece(to, text.size(), fcitx::TextFormatFlag::Underline);
             preedit.setCursor(static_cast<int>(bopomola_out_cursor(out)));
         }
         if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {

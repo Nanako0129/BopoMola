@@ -877,7 +877,7 @@ fn a_removal_after_a_search_takes_the_word_that_is_shown() {
     for (query, want) in [("丙", &all[1..]), ("丙乙", &all[2..]), ("ㄧˇ", &all[2..]), ("ㄧ ㄧ", &all[..2]), ("x", &[]), ("", &all)] {
         d.m.search(query);
         assert_eq!(d.rows(), want, "{query}");
-        assert_eq!(d.m.placeholder(), want.is_empty().then_some("找不到符合的詞。"));
+        assert_eq!(d.m.placeholder(&Settings::default()), want.is_empty().then_some("找不到符合的詞。"));
     }
     d.m.search("丙");
     let first = d.m.rows()[0].clone();
@@ -1142,7 +1142,7 @@ fn what_is_said_after_clearing() {
         d.activated();
         d.settle();
         assert!(d.m.view().is_some_and(|v| v.notices[0].text.starts_with(notice)));
-        assert!(d.m.can_clear() && !d.m.has_list() && d.m.placeholder().is_none());
+        assert!(d.m.can_clear() && !d.m.has_list() && d.m.placeholder(&Settings::default()).is_none());
         let q = d.m.ask_clear().unwrap();
         d.accept(&q);
         d.settle();
@@ -1225,7 +1225,7 @@ fn trying_again() {
     d.settle();
     d.line = Line::Good;
     d.press(Button::ListAgain);
-    assert!(d.m.placeholder() == Some("讀取中…") && d.m.view().is_none() && !d.m.can_clear());
+    assert!(d.m.placeholder(&Settings::default()) == Some("讀取中…") && d.m.view().is_none() && !d.m.can_clear());
     d.settle();
     assert!(d.sent().is_empty() && d.rows() == ["甲甲"]);
 }
@@ -1465,7 +1465,7 @@ fn nothing_happens_after_the_page_was_left() {
             assert!(matches!(m.press(b), Pressed::Nothing));
         }
         m.search("甲");
-        assert!(m.rows().is_empty() && m.said().is_none() && m.view().is_none() && !m.has_list() && m.placeholder().is_none() && m.take_focus(&Keyboard::Nowhere).is_none());
+        assert!(m.rows().is_empty() && m.said().is_none() && m.view().is_none() && !m.has_list() && m.placeholder(&Settings::default()).is_none() && m.take_focus(&Keyboard::Nowhere).is_none());
     };
     pressed(&mut d.m);
     assert!(d.m.finished(late).is_none());
@@ -1476,7 +1476,7 @@ fn nothing_happens_after_the_page_was_left() {
     assert_eq!(d.m.summary(), "2 個，有檔案壞了");
     // Opened again: nothing of before.
     let job = d.m.open();
-    assert!(d.m.open().is_none() && d.m.placeholder() == Some("讀取中…"));
+    assert!(d.m.open().is_none() && d.m.placeholder(&Settings::default()) == Some("讀取中…"));
     d.out(job);
     d.settle();
     assert!(d.sent().is_empty() && d.rows() == ["甲甲", "乙乙"] && d.m.said().is_none());
@@ -1806,7 +1806,7 @@ fn the_texts_are_those_of_the_spec() {
 /// `windows/proto` compares with the table of docs/spec/user-words.md §6.3.
 #[test]
 fn every_status_is_shown_as_the_table_has_it() {
-    let mut seen = 0;
+    let (mut seen, mut ways) = (0, 0);
     for state in 0..=2u8 {
         for reason in if state == 2 { 1..=6u8 } else { 0..=0 } {
             for (n, unreadable, has_corrupt) in [(0, 0, false), (2, 0, false), (0, 3, false), (2, 3, true), (0, 0, true)] {
@@ -1818,7 +1818,17 @@ fn every_status_is_shown_as_the_table_has_it() {
                 let mut d = Desk::opened(core);
                 let v = View::of(&Seen::Status(d.core.status), true);
                 assert!(d.m.view() == Some(v.clone()) && d.m.summary() == v.summary && d.m.rows().len() == n);
-                assert_eq!(d.m.placeholder(), v.empty.filter(|_| n == 0));
+                // An empty list says how to add a word with the settings of the moment.
+                for (layout, user_word_marking, add) in [
+                    (0, 1, "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"),
+                    (1, 2, "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"),
+                    (2, 1, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
+                    (3, 2, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
+                ] {
+                    let want = v.empty.filter(|_| n == 0).map(|t| if t == "還沒有自訂詞。" { add } else { t });
+                    assert_eq!(d.m.placeholder(&Settings { layout, user_word_marking, ..Settings::default() }), want);
+                    ways += usize::from(want == Some(add));
+                }
                 assert!(d.m.rows().iter().all(|r| d.m.can_remove(r) == (state == 1)));
                 let clears = state != 0 && reason != REASON_OWNER;
                 assert_eq!((d.m.can_clear(), d.m.ask_clear().is_some()), (clears, clears));
@@ -1833,5 +1843,5 @@ fn every_status_is_shown_as_the_table_has_it() {
             }
         }
     }
-    assert_eq!(seen, 1 + 5 + 6 * 5);
+    assert_eq!((seen, ways), (1 + 5 + 6 * 5, 4));
 }

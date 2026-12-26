@@ -10,8 +10,10 @@
 use crate::clear::clear_user_words_offline;
 use crate::ipc::{self, HelloReply, SocketIdentity, SOCKETS, SOCKET_DEADLINE};
 use crate::running_as_root;
+use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::{
-    Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, PAGE_MAX, REASON_NEWER, STALE, STATE_CLOSED, STATE_READY, UNAVAILABLE,
+    no_words_yet, Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, NO_WORDS, PAGE_MAX, REASON_NEWER, STALE, STATE_CLOSED,
+    STATE_READY, UNAVAILABLE,
 };
 use shanjie_win_proto::wipe::{utf16_of, Zeroed};
 use shanjie_win_proto::{ClientMsg, ServerMsg};
@@ -577,11 +579,11 @@ impl Model {
         matches!(self.page, Some(Page::Loading | Page::List(_)))
     }
 
-    /// In place of the rows, when there are none.
-    pub fn placeholder(&self) -> Option<&'static str> {
+    /// In place of the rows, when there are none. An empty list says how to add a word with these `settings`.
+    pub fn placeholder(&self, settings: &Settings) -> Option<&'static str> {
         let Some(list) = self.list() else { return matches!(self.page, Some(Page::Loading)).then_some(text::LOADING) };
         if list.words.is_empty() {
-            return View::of(&Seen::Status(list.status), true).empty;
+            return View::of(&Seen::Status(list.status), true).empty.map(|t| if t == NO_WORDS { no_words_yet(settings) } else { t });
         }
         self.places().next().is_none().then_some(text::NO_MATCH)
     }
