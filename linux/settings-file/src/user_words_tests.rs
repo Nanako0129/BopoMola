@@ -837,8 +837,13 @@ impl Desk {
         self.m.rows().iter().map(|w| w.word().to_string()).collect()
     }
 
+    /// From nowhere: the button that was pressed cannot have the keyboard any more.
     fn focus(&mut self) -> Option<String> {
-        self.m.take_focus().map(|f| match f {
+        self.focus_from(&Keyboard::Nowhere)
+    }
+
+    fn focus_from(&mut self, now: &Keyboard) -> Option<String> {
+        self.m.take_focus(now).map(|f| match f {
             Focus::Row(w) => w.word().to_string(),
             Focus::Search => "search".to_owned(),
         })
@@ -1399,6 +1404,44 @@ fn leaving_waits_for_what_was_asked_for() {
     }
 }
 
+/// What the user presses after going on is meant for what has the keyboard then.
+#[test]
+fn the_keyboard_is_not_taken_from_where_the_user_went() {
+    let all = ["甲甲", "乙乙", "丙丙", "丁丁"];
+    let from = |now: &dyn Fn(&Desk) -> Keyboard| {
+        let mut d = Desk::opened(Core::new(&all));
+        d.remove("乙乙");
+        // Before the answer.
+        let now = now(&d);
+        d.settle();
+        let to = d.focus_from(&now);
+        assert!(d.focus().is_none(), "once");
+        to
+    };
+    let row = |name: &'static str| move |d: &Desk| Keyboard::Row(d.word(name));
+    assert_eq!(from(&row("乙乙")).as_deref(), Some("丙丙"), "still in the row that goes");
+    assert_eq!(from(&|_| Keyboard::Nowhere).as_deref(), Some("丙丙"));
+    for name in ["甲甲", "丙丙", "丁丁"] {
+        assert!(from(&row(name)).is_none(), "{name}");
+    }
+    assert!(from(&|_| Keyboard::Elsewhere).is_none());
+    // Of two that were pressed the last one counts.
+    let mut d = Desk::opened(Core::new(&all));
+    d.remove("乙乙");
+    d.remove("甲甲");
+    let now = Keyboard::Row(d.word("甲甲"));
+    d.settle();
+    assert_eq!(d.focus_from(&now).as_deref(), Some("丙丙"));
+    // It could not be removed: back to its button, but not from elsewhere.
+    for (name, want) in [("丙丙", Some("丙丙")), ("丁丁", None)] {
+        d.core.codes.push_back(FAILED);
+        d.remove("丙丙");
+        let now = Keyboard::Row(d.word(name));
+        d.settle();
+        assert_eq!(d.focus_from(&now).as_deref(), want);
+    }
+}
+
 /// Late answers and presses do nothing once the page is left.
 #[test]
 fn nothing_happens_after_the_page_was_left() {
@@ -1422,7 +1465,7 @@ fn nothing_happens_after_the_page_was_left() {
             assert!(matches!(m.press(b), Pressed::Nothing));
         }
         m.search("甲");
-        assert!(m.rows().is_empty() && m.said().is_none() && m.view().is_none() && !m.has_list() && m.placeholder().is_none() && m.take_focus().is_none());
+        assert!(m.rows().is_empty() && m.said().is_none() && m.view().is_none() && !m.has_list() && m.placeholder().is_none() && m.take_focus(&Keyboard::Nowhere).is_none());
     };
     pressed(&mut d.m);
     assert!(d.m.finished(late).is_none());
@@ -1569,35 +1612,123 @@ fn only_the_rows_that_changed_are_replaced() {
 
 #[test]
 fn a_held_key_or_a_double_click_removes_one_word() {
-    const SPACE: u32 = 65;
-    const RETURN: u32 = 36;
     let mut p = Presses::default();
-    assert!(p.key_down(SPACE, true));
-    for in_list in [true, false, true] {
-        assert!(!p.key_down(SPACE, in_list), "held: neither the next word nor the search box");
+    assert!(p.key_down(SPACE, On::List));
+    for on in [On::List, On::Elsewhere, On::Dialog, On::List] {
+        assert!(!p.key_down(SPACE, on), "held: neither the next word nor the search box");
     }
     p.key_up(SPACE);
-    assert!(p.key_down(SPACE, true), "pressed again");
+    assert!(p.key_down(SPACE, On::List), "pressed again");
     // Another key in between does not make it a press of its own.
-    assert!(p.key_down(RETURN, true) && !p.key_down(SPACE, true));
+    assert!(p.key_down(RETURN, On::List) && !p.key_down(SPACE, On::List));
     p.key_up(RETURN);
-    assert!(!p.key_down(SPACE, true));
+    assert!(!p.key_down(SPACE, On::List));
     p.key_up(SPACE);
     // Held since before the list was shown: not in the list, elsewhere as ever.
-    assert!(p.key_down(SPACE, false) && p.key_down(SPACE, false) && !p.key_down(SPACE, true) && p.key_down(SPACE, false));
+    assert!(p.key_down(SPACE, On::Elsewhere) && p.key_down(SPACE, On::Elsewhere) && !p.key_down(SPACE, On::List) && p.key_down(SPACE, On::Elsewhere));
 
-    let double = DoubleClick { time: 400, distance: 5.0 };
+    let start = Instant::now();
     let mut p = Presses::default();
-    let mut click = |time: u32, x: f64, y: f64, in_list| p.click(Click { time, x, y }, in_list, double);
-    assert!(click(1_000, 10.0, 10.0, true));
-    assert!(!click(1_200, 12.0, 14.0, true), "the second of a double click");
-    assert!(!click(1_600, 10.0, 10.0, true), "and the third");
-    assert!(click(2_001, 10.0, 10.0, true), "a click of its own");
-    assert!(click(2_100, 10.0, 60.0, true) && click(2_200, 60.0, 60.0, true), "another row, another column");
-    assert!(click(2_300, 60.0, 60.0, false), "outside the list");
-    assert!(!click(2_400, 60.0, 60.0, true), "on the button that opened the list, then in the list");
+    let mut click = |time: u32, x: f64, y: f64, on| p.click(Click { time, at: start, x, y }, on, DOUBLE);
+    assert!(click(1_000, 10.0, 10.0, On::List));
+    assert!(!click(1_200, 12.0, 14.0, On::List), "the second of a double click");
+    assert!(!click(1_600, 10.0, 10.0, On::List), "and the third");
+    assert!(click(2_001, 10.0, 10.0, On::List), "a click of its own");
+    assert!(click(2_100, 10.0, 60.0, On::List) && click(2_200, 60.0, 60.0, On::List), "another row, another column");
+    assert!(click(2_300, 60.0, 60.0, On::Elsewhere), "outside the list");
+    assert!(!click(2_400, 60.0, 60.0, On::List), "on the button that opened the list, then in the list");
     // The clock of the events starts over.
-    assert!(click(u32::MAX - 100, 0.0, 0.0, true) && !click(50, 0.0, 0.0, true) && click(500, 0.0, 0.0, true));
+    assert!(click(u32::MAX - 100, 0.0, 0.0, On::List) && !click(50, 0.0, 0.0, On::List) && click(500, 0.0, 0.0, On::List));
+}
+
+const SPACE: u32 = 65;
+const RETURN: u32 = 36;
+const DOUBLE: DoubleClick = DoubleClick { time: 400, distance: 5.0 };
+
+/// The window of the confirmation lies over the list, and is another one.
+#[test]
+fn what_began_on_a_confirmation_does_not_go_on_in_the_list() {
+    let start = Instant::now();
+    // `time`: of the event; `at`: when the program comes to it.
+    let click = |p: &mut Presses, time: u32, at: u64, (x, y), on| p.click(Click { time, at: start + Duration::from_millis(at), x, y }, on, DOUBLE);
+    let (button, row) = ((200.0, 100.0), (560.0, 330.0));
+    let closed = |at: u64| {
+        let mut p = Presses::default();
+        p.asked();
+        assert!(!click(&mut p, 0, 0, row, On::List) && click(&mut p, 500, 500, row, On::Elsewhere), "under an open one");
+        assert!(click(&mut p, 1_000, 1_000, button, On::Dialog) && click(&mut p, 1_100, 1_100, button, On::Dialog), "its own buttons take every click");
+        p.answered(start + Duration::from_millis(at));
+        p
+    };
+    // The second of a double click on its button: another place, as another window counts.
+    assert!(!click(&mut closed(1_200), 1_300, 1_300, row, On::List));
+    // Also when the program comes to it late, and that is all there is to tell by.
+    assert!(!click(&mut closed(1_200), 1_500, 1_700, row, On::List));
+    assert!(click(&mut closed(1_200), 1_501, 1_700, row, On::List));
+    // The button was held for long: the time of a double click after the window closed counts too.
+    assert!(!click(&mut closed(3_000), 3_400, 3_400, row, On::List));
+    assert!(click(&mut closed(3_000), 3_401, 3_401, row, On::List), "a click of its own");
+    let mut p = closed(3_000);
+    assert!(click(&mut p, 3_100, 3_100, row, On::Elsewhere), "only the words are kept from it");
+    assert!(!click(&mut p, 3_401, 3_401, row, On::List), "the second one at that place");
+    // Not a key or a screen reader, which is no click.
+    assert!(closed(3_000).key_down(SPACE, On::List));
+
+    // The key that answered is held, and the window under it has the keyboard again.
+    let mut p = Presses::default();
+    assert!(p.key_down(RETURN, On::Dialog));
+    p.answered(start);
+    p.keyboard_left();
+    for on in [On::Elsewhere, On::List, On::Dialog] {
+        assert!(!p.key_down(RETURN, on), "it answers, and does nothing else");
+    }
+    p.key_up(RETURN);
+    assert!(p.key_down(RETURN, On::List));
+    // The one that opened it does not answer it.
+    assert!(p.key_down(SPACE, On::Elsewhere) && !p.key_down(SPACE, On::Dialog));
+    p.key_up(SPACE);
+    assert!(p.key_down(SPACE, On::Dialog));
+}
+
+/// A key that went up where this program is not told.
+#[test]
+fn a_key_released_in_another_window_is_not_taken_for_held() {
+    let mut p = Presses::default();
+    assert!(p.key_down(SPACE, On::Elsewhere) && p.key_down(RETURN, On::List));
+    p.keyboard_left();
+    assert!(p.key_down(SPACE, On::List));
+    assert!(!p.key_down(RETURN, On::List), "one that was pressed on a word might still be held");
+}
+
+#[test]
+fn an_old_button_does_not_take_the_new_one_of_its_word_with_it() {
+    let words = Desk::opened(Core::new(&["甲甲", "乙乙"])).m.rows();
+    let mut b = Buttons::default();
+    b.came(words[0].clone(), 1);
+    b.came(words[1].clone(), 2);
+    b.came(words[0].clone(), 3);
+    assert!(b.of(&words[0]) == Some(3) && b.of(&words[1]) == Some(2), "the newer one");
+    assert!(b.word(|b| *b == 1).as_ref() == Some(&words[0]) && b.word(|b| *b == 4).is_none());
+    b.gone(|b| *b == 1);
+    assert_eq!(b.all().iter().map(|(_, b)| *b).collect::<Vec<_>>(), [2, 3]);
+    assert!(b.of(&words[0]) == Some(3) && b.word(|b| *b == 1).is_none());
+    b.gone(|b| *b == 3);
+    assert!(b.of(&words[0]).is_none() && b.of(&words[1]) == Some(2));
+}
+
+#[test]
+fn the_page_is_opened_again_when_the_old_one_is_off_the_window() {
+    let mut s = Subpage::default();
+    assert!(s.open());
+    s.close();
+    assert!(!s.left(), "nobody asked for it");
+    assert!(s.open());
+    s.close();
+    assert!(!s.open() && !s.open(), "not beside the one that is leaving");
+    assert!(s.left(), "now");
+    assert!(s.open());
+    // Off the window without having been closed, with the window itself: not again.
+    assert!(!s.left());
 }
 
 // ---- the texts ----
