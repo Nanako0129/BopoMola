@@ -41,6 +41,8 @@ fn out_of(s: &Snap) -> Out {
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
         candidate_keys: s.keys,
+        user_word_marking: s.marking,
+        user_word_result: s.result,
         candidates: s.candidates.clone(),
     }
 }
@@ -420,7 +422,7 @@ impl Conn {
     }
 
     /// What the core does for this owner now: (the symbol menu opens, the orientation of a window, its columns after the key that expands it, `Shift+Space`
-    /// is the full-width key, the selection letters pick).
+    /// is the full-width key, the selection letters pick, Shift marks a word for Enter to add).
     fn features(self) -> Features {
         self.clear();
         let full_width = self.raw(Key { modifiers: 1, ..kind(SPACE) }).handled;
@@ -435,21 +437,26 @@ impl Conn {
         let p = self.keys("s");
         let letters = p.candidate_selected < 0 && p.preedit == w.candidates[1];
         check(w.candidate_keys == u8::from(letters) && e.candidate_keys == w.candidate_keys && p.candidate_keys == 0, "the labels are the keys that pick");
-        let f = (menu, w.candidate_vertical, e.candidate_columns, full_width, letters);
+        self.clear();
+        let text = self.keys("s u 3 c l 3").preedit;
+        let marking = self.keys("S+left S+left").user_word_marking;
+        let o = self.keys("enter");
+        check(if marking { o.user_word_result != 0 && o.commit.is_empty() && o.preedit == text } else { o.user_word_result == 0 && o.commit == text }, "Enter adds the mark or sends");
+        let f = (menu, w.candidate_vertical, e.candidate_columns, full_width, letters, marking);
         self.clear();
         f
     }
 }
 
 const OLD_VERS: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
-type Features = (bool, u8, u8, bool, bool);
+type Features = (bool, u8, u8, bool, bool, bool);
 /// These settings as an old DLL needs them, whatever the user's are.
 fn for_old(ver: WireVer) -> Features {
-    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19), false)
+    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19), false, false)
 }
 /// As the user set them: `user(menu, vertical)`.
-const MENU_HORIZONTAL: Features = (true, 0, 9, true, true);
-const VERTICAL: Features = (false, 1, 3, true, false);
+const MENU_HORIZONTAL: Features = (true, 0, 9, true, true, true);
+const VERTICAL: Features = (false, 1, 3, true, false, true);
 
 /// The selection letters come with the symbol menu, so that every switch between the two sets below turns them on or off too.
 fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
@@ -457,7 +464,7 @@ fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
 }
 
 #[test]
-fn the_five_settings_follow_the_owner() {
+fn the_six_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
     let new = Conn::new(WireVer::V20);
@@ -531,7 +538,7 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
 /// that pick (`features` checks that the answer names them, and the DLL keeps what it names).
 #[test]
 fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
-    const DRAWS: Features = (false, 1, 0, true, true);
+    const DRAWS: Features = (false, 1, 0, true, true, false);
     let _s = session();
     let details = Settings { shift_punct: 1, ..user(true, false) };
     engine::apply_settings_in_place(&details);
@@ -573,8 +580,8 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
             } else {
                 engine::apply_settings_in_place(&Settings { symbol_menu: menu, candidate_vertical: vertical, selection_keys: u8::from(menu), ..details.clone() });
             }
-            let (m, v, columns, full_width, _) = DRAWS;
-            check(other.features() == (m, v, columns, full_width, menu), "only the keys that pick reach it");
+            let (m, v, columns, full_width, _, marking) = DRAWS;
+            check(other.features() == (m, v, columns, full_width, menu, marking), "only the keys that pick reach it");
             check(new.features() == want, "and reaches the DLL of this build");
         }
     }

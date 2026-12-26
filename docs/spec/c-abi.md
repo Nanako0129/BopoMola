@@ -63,6 +63,8 @@
 - `english_run_utf16_start`、`english_run_utf16_len`：英文段開著時，段在 `preedit` 裡的起點與長度（UTF-16 單位）；沒有英文段時兩個都是 0。
 - `active_span_utf16_start`、`active_span_utf16_len`：組字區目前作用詞段在 `preedit` 裡的起點與長度（UTF-16 單位）；組字區為空時兩個都是 0。
 - `candidate_keys`：有編號的格子用哪一組鍵選，給殼畫編號用：0 是數字 1–9（沒有編號的格子時也是 0），1 是 `a s d f g h j k l`（`docs/spec/keys-and-composition.md` §4.1.6）。
+- `user_word_marking`：組字區有一段圈選時是 1，這時 `active_span_utf16_*` 就是那一段，而且沒有開著的窗；否則 0（`docs/spec/keys-and-composition.md` §4.1.7）。
+- `user_word_result`：圈選中按 Enter 的那一次輸出帶結果 1–7（`SHANJIE_WORD_*`，意思見 `docs/spec/keys-and-composition.md` §4.1.7），其他輸出都是 0。帶結果的輸出 `user_word_marking` 一定是 0。
 - 輸出是快照：不論這次呼叫是按鍵、選取、重設或設定函式，欄位意義相同。
 
 ## 4. 回傳碼
@@ -106,7 +108,7 @@
   - `user_words_list` 的詞只讀記憶體，磁碟只查 `userwords.tsv.corrupt` 在不在；任何狀態都回 0；`limit` 是 1–256，其他值回 2；`offset` 超過結尾時回 0 個。同一個 `version` 的幾頁屬於同一份清單。
   - 開檔時資料夾不能用的，`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear` 每次都先再開一次，按鍵與 `user_words_list` 不會（`docs/spec/user-words.md` §2.3）。只想重試時用 `version` 0、`what` 1 呼叫 `user_words_discard`：8 是可以用了，7 是還不能。
   - 結構 `ShanjieUserWords` 的 `state`：0 沒開檔、1 可以加詞、2 不能用；`reason`（`state` 是 2 時，否則 0）：1 連結或不是一般檔、2 擁有者不符、3 較新版本寫的、4 檔案壞了而且上一個壞檔還留著、5 讀寫失敗、6 使用中壞掉（`total` 仍是記憶體裡的詞數，還在用），或開檔時是壞的而且還一直在變。
-- **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`、`set_rerank_threads`、`rerank_threads`、`trim_memory`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。`shanjie_engine_trim_memory(engine)` 在系統記憶體吃緊或閒置逾時釋放可重建快取與推論暫存（釋放會意 `Scratch`／`pred_scratch` 與 `WeightScratchSlot` 權重串流緩衝、釋放惰性快取（英文補全的索引、沒在用的排列的索引），並於組字區為空時清空行程內 `BlockCache`、釋放解碼快取、對空緩衝區 `shrink_to_fit`；組字開著時，三種排列都留著兩樣東西：這段組字的解碼快取，組字結束時丟，否則下一個收尾鍵要整段重新解碼，組字越長越久；以及行程內 `BlockCache`（上限 8 MiB，內容是隨附詞庫與模型檔的區塊），到組字結束後的下一次呼叫才清空，否則那一鍵要重新讀檔；數字列的表（`DigitCache`：合法尾巴、詞表、總和、數字後的列要的詞序與位置）與英文後接詞表的詞（`EnWords`，有 `english-next.tsv` 時）留著，因為重建要走完整份預測索引，會落在回收後的第一個鍵上，換模型或換詞包時才重建），絕不更動組字中內容、前文、候選窗、預測列或選字記憶；取走而還沒套用的重排與預測列工作照樣能跑、能套用，只有一處不同：呼叫之前規劃、小模型還沒開始算最後一個起點的預測列工作不再跑小模型（§4.3）；`engine` 為 NULL 回 1、成功回 0、攔下 panic 回 4 且不重設引擎。
+- **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`、`set_rerank_threads`、`rerank_threads`、`trim_memory`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。`shanjie_engine_trim_memory(engine)` 在系統記憶體吃緊或閒置逾時釋放可重建快取與推論暫存（釋放會意 `Scratch`／`pred_scratch` 與 `WeightScratchSlot` 權重串流緩衝、釋放惰性快取（英文補全的索引、沒在用的排列的索引），並於組字區為空時清空行程內 `BlockCache`、釋放解碼快取、對空緩衝區 `shrink_to_fit`；組字開著時，三種排列都留著兩樣東西：這段組字的解碼快取，組字結束時丟，否則下一個收尾鍵要整段重新解碼，組字越長越久；以及行程內 `BlockCache`（上限 8 MiB，內容是隨附詞庫與模型檔的區塊），到組字結束後的下一次呼叫才清空，否則那一鍵要重新讀檔。注音組字前面各段算過的語意分數（`docs/spec/semantic-rerank.md` §6.3）不論組字開著與否都清，下一次重排重算；數字列的表（`DigitCache`：合法尾巴、詞表、總和、數字後的列要的詞序與位置）與英文後接詞表的詞（`EnWords`，有 `english-next.tsv` 時）留著，因為重建要走完整份預測索引，會落在回收後的第一個鍵上，換模型或換詞包時才重建），絕不更動組字中內容、前文、候選窗、預測列或選字記憶；取走而還沒套用的重排與預測列工作照樣能跑、能套用，只有一處不同：呼叫之前規劃、小模型還沒開始算最後一個起點的預測列工作不再跑小模型（§4.3）；`engine` 為 NULL 回 1、成功回 0、攔下 panic 回 4 且不重設引擎。
 
 ### 4.3 碼 4 之後
 
@@ -211,6 +213,7 @@
 | `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1；2 是任何按鍵習慣都直通，§4.1.5） |
 | `set_shift_punct`、`set_backtick_key`、`set_shift_letter` | 0（跟隨按鍵習慣；其他值見 `docs/spec/keys-and-composition.md` §4.1.5） |
 | `set_selection_keys` | 0（候選窗的編號鍵是 1–9；1 是再加上 `a s d f g h j k l`，`docs/spec/keys-and-composition.md` §4.1.6） |
+| `set_user_word_marking` | 0（Shift 加方向鍵、Home、End 只移動游標；1 是圈選加詞，只在標準與倚天排列，`docs/spec/keys-and-composition.md` §4.1.7。呼叫本身會取消圈選） |
 | `set_space_behavior` | 0（空白鍵照原有規則；1 句尾送出並加空格，2 插入空格，三種按鍵習慣都適用，`docs/spec/keys-and-composition.md` §4.1.4） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |

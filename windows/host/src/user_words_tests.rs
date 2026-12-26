@@ -1,8 +1,8 @@
 //! The words the user added, as the settings app asks for them over a connection: against the real core and a folder of the test's own
 //! (docs/spec/user-words.md §6). Runs on every platform, like `conn_tests`.
 use crate::conn_tests::{plain, session, App, Got, Plan, Token, ABOUT_WORDS, DESKTOP};
-use crate::engine::tests::WithUserFiles;
-use crate::testkit::{check, fail, w, Need};
+use crate::engine::{self, tests::WithUserFiles};
+use crate::testkit::{check, fail, repo_root, w, Need};
 use shanjie_core::user_store::{CORRUPT, FILE};
 use shanjie_core::user_words::{stored_form, HEADER};
 use shanjie_win_proto::compat::WireVer;
@@ -380,6 +380,8 @@ fn every_button_does_what_it_says_in_every_state() {
 #[test]
 fn without_the_file_there_is_no_list() {
     let _s = session(&plain());
+    // Some tests leave an engine behind that has a folder of the user.
+    engine::install(engine::load(repo_root(), 0, true).need("an engine"), 0, true);
     let mut a = Asker::new();
     check(a.list() == UserWords::default(), "no version, no state, no words");
     let v = View::of(&Seen::Status(a.page(0, 0).status), true);

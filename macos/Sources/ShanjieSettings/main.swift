@@ -146,6 +146,12 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .show(let page):
             if let page { navigation.page = page }
             show()
+        case .showUserWords:
+            navigation.page = .memory
+            model.closeDiagPreview()  // a window has one sheet at a time
+            show()
+            // Once the page is there: the list is a sheet of it.
+            DispatchQueue.main.async { [self] in MainActor.assumeIsolated { model.apply(e) } }
         case .close: window?.close()
         default: model.apply(e)
         }

@@ -81,6 +81,8 @@ mod freed;
 #[path = "../../proto/src/frozen/mod.rs"]
 mod frozen;
 #[cfg(test)]
+mod marking_tests;
+#[cfg(test)]
 mod old_dll_tests;
 
 #[cfg(all(windows, test))]

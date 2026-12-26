@@ -33,6 +33,12 @@ fn is_child(name: &str) -> bool {
     a.iter().any(|x| x == "--exact") && a.iter().any(|x| *x == format!("r2_tests::{name}"))
 }
 
+/// This process runs one of the `child_…` tests here for its parent.
+pub(crate) fn in_child() -> bool {
+    let mut a = std::env::args();
+    a.any(|x| x == "--exact") && std::env::args().any(|x| x.starts_with("r2_tests::child_"))
+}
+
 fn debug_string(s: &str) {
     let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated and alive for the call.
@@ -355,7 +361,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
     modehint::show(modehint::HintTarget { rect, owner: HWND::default() }, false);
     modehint::destroy();
 
-    // Exercise cand::show_hint ("空白：英文斷開") after an active candidate window + UIElement,
+    // Exercise cand::show_hint after an active candidate window + UIElement,
     // verifying empty window title AND that both `uielem` and `HoverSnap`/interactive caches are cleared!
     let mgr_obj = R2MockMgr::new();
     let mgr: ITfUIElementMgr = mgr_obj.to_interface();
@@ -383,7 +389,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
         None,
     );
     assert!(uielem::active_element_for_test().is_some(), "UIElement active before show_hint");
-    cand::show_hint(cand::HintShow { rect, owner: HWND::default(), t_out: 0, candidate_size: 0 });
+    cand::show_hint(cand::HintShow { hint: cand::Hint::EnglishBreak, rect, owner: HWND::default(), t_out: 0, candidate_size: 0 });
     assert!(uielem::active_element_for_test().is_none(), "show_hint must end any active UIElement");
     assert!(cand::interactive_cache_empty_for_test(), "show_hint must clear HoverSnap and interactive regions");
     let Some((chwnd, cshown)) = cand::window_for_test() else {

@@ -1,4 +1,4 @@
-//! The single-Shift tap, from IBus key events (docs/spec/keys-and-composition.md §9.1; docs/spec/linux.md §3.1). IBus delivers presses and
+//! The single-Shift tap, from IBus key events (docs/spec/keys-and-composition.md §9.1; docs/spec/linux.md §2.5). IBus delivers presses and
 //! releases (`IBUS_RELEASE_MASK`) of Shift_L and Shift_R; this keeps which sides are down and feeds the shared tap state machine
 //! (`windows/tip/src/shift_tap.rs`, the same rules as the Windows text service: no key or other modifier between press and release,
 //! Caps Lock off, no mouse button, at most 500 ms). Pure: the caller gives the clock. Holds no typed text.

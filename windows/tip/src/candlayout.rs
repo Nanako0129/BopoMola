@@ -1074,6 +1074,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![vec![0x597D], vec![0x5011]],
         };
         assert_eq!(mode_of(&base), Some((Mode::VerticalPred, None)));
@@ -1270,6 +1272,8 @@ mod tests {
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
             candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![vec![0x597D]],
         }
     }

@@ -9,6 +9,7 @@ use bopomola_settings_file::user_words::{
     self as words, text, Buttons, Click, Done, DoubleClick, Env, Exit, Focus, Job, Keyboard, Model, On, Pressed, Presses, Question, Subpage, Word,
 };
 use gtk::{gdk, gio, glib};
+use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::Button;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,6 +23,8 @@ struct Ui {
     win: adw::PreferencesWindow,
     model: RefCell<Model>,
     presses: RefCell<Presses>,
+    /// Those of the other pages, for what an empty list says.
+    settings: RefCell<Settings>,
     /// On the first level.
     row: adw::ActionRow,
     page: RefCell<Option<Page>>,
@@ -50,8 +53,14 @@ struct Page {
 }
 
 /// The row for the first level. The window asks for the number of words when it comes to the front, and does not close before a change has its result.
-pub fn row(win: &adw::PreferencesWindow) -> adw::ActionRow {
-    pages(win).row.clone()
+pub fn row(cx: &Ctx) -> adw::ActionRow {
+    let ui = pages(&cx.win);
+    let me = ui.clone();
+    cx.on_refresh(move |s| {
+        me.settings.replace(s.base.clone());
+        me.show();
+    });
+    ui.row.clone()
 }
 
 /// The window keeps both pages.
@@ -64,6 +73,7 @@ fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
         win: win.clone(),
         model: RefCell::default(),
         presses: RefCell::default(),
+        settings: RefCell::default(),
         row,
         page: RefCell::default(),
         subpage: RefCell::default(),
@@ -189,7 +199,7 @@ impl Ui {
 
         p.search.set_visible(m.has_list());
         p.list.set_visible(m.has_list());
-        p.placeholder.set_text(m.placeholder().unwrap_or(""));
+        p.placeholder.set_text(m.placeholder(&self.settings.borrow()).unwrap_or(""));
         p.said.set_text(m.said().unwrap_or(""));
         p.said.set_visible(m.said().is_some());
         p.clear.set_sensitive(m.can_clear());
@@ -358,6 +368,8 @@ impl Ui {
         scroller.set_child(Some(&view));
         let placeholder = gtk::Label::new(None);
         placeholder.add_css_class("dim-label");
+        placeholder.set_wrap(true);
+        placeholder.set_justify(gtk::Justification::Center);
         placeholder.set_can_target(false);
         let list = gtk::Overlay::new();
         list.set_child(Some(&scroller));
