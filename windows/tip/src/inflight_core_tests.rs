@@ -376,7 +376,7 @@ fn some_key(r: &mut Rng, composing: bool) -> (u32, Mods) {
     }
 }
 
-/// A run of `n` keys on `layout`, in every other one with `asdfghjkl` picking and Down among the keys; how many of them went behind others, how many
+/// A run of `n` keys on `layout`, in every other one with `asdfghjkl` picking and more windows to pick from; how many of them went behind others, how many
 /// answers had the window open, and how many letters waited for it.
 fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32, u32) {
     let letters = seed % 2 == 1;
@@ -391,7 +391,8 @@ fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32, u32) {
         }
         let (vk, mods) = match syllable.next() {
             Some(c) => (u32::from(c.to_ascii_uppercase()), Mods::default()),
-            None if letters && !plain.preedit.is_empty() && r.below(10) == 0 => (0x28, Mods::default()),
+            None if letters && !plain.preedit.is_empty() && r.below(6) == 0 => (0x28, Mods::default()),
+            None if letters && plain.window && r.below(2) == 0 => (u32::from(b"ASDFGHJKL"[r.below(9) as usize]), Mods::default()),
             None => some_key(&mut r, !plain.preedit.is_empty()),
         };
         typed.push((vk, mods));

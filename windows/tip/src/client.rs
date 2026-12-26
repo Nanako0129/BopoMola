@@ -468,7 +468,7 @@ pub(crate) struct PipeState {
     pub ascii_mode: bool,
     /// The candidate window on the screen is open.
     pub window: bool,
-    /// That window names letters, not digits: `ConnState::letters_pick`.
+    /// The candidate window on the screen is open and names letters, not digits (`ConnState::letters_pick`).
     pub letters_pick: bool,
     /// A password field, or an app that is not learned from.
     pub private: bool,
@@ -483,7 +483,7 @@ pub(crate) fn may_pipeline(k: PipeKey, s: PipeState) -> bool {
     match k {
         PipeKey::Letter => true,
         // With Shift it is typed.
-        PipeKey::PickLetter => s.shift || !(s.window && s.letters_pick),
+        PipeKey::PickLetter => s.shift || !s.letters_pick,
         PipeKey::Symbol | PipeKey::Backspace => !s.window,
         // Shift+Space may switch the width.
         PipeKey::Space => !s.window && !s.shift,
@@ -706,7 +706,8 @@ pub(crate) struct ConnState {
     unread: usize,
     /// The last answer had a composition (non-empty preedit); idle close also waits for `PendingKey` to finish.
     pub(crate) composing: bool,
-    /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1).
+    /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1). It says nothing about whether that window is still on
+    /// the screen: a release closes it without an answer.
     pub(crate) letters_pick: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
     pub(crate) config: ClientConfig,
@@ -3929,6 +3930,7 @@ mod pending_key_tests {
         s0_open.candidate_total = 9;
         s0_open.candidate_vertical = 1;
         s0_open.candidates = vec![vec![0x5E38, 0x7528, 0x7B26, 0x865F]];
+        s0_open.candidate_keys = 1;
         let s0_close = out_pre("", false);
 
         p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(s0_open)).unwrap()));
@@ -3937,11 +3939,13 @@ mod pending_key_tests {
         let r1 = p.send_key(&mut slot, 7, Key { kind: 1, ch: '`' as u32, modifiers: 0 }, false);
         assert!(matches!(r1, Reply::Out(ref o) if o.preedit.is_empty() && o.candidate_selected == 0), "S0 open passes wire out_ok");
         assert!(slot.as_ref().unwrap().composing, "S0 symbol menu keeps ConnState.composing = true");
+        assert!(slot.as_ref().unwrap().letters_pick, "its window names letters");
         assert!(!slot.as_ref().unwrap().may_idle_close());
 
         let r2 = p.send_key(&mut slot, 7, Key { kind: 6, ch: 0, modifiers: 0 }, true);
         assert!(matches!(r2, Reply::Out(ref o) if o.preedit.is_empty() && o.candidate_selected == -1), "S0 close passes wire out_ok");
         assert!(!slot.as_ref().unwrap().composing, "closing S0 symbol menu clears ConnState.composing");
+        assert!(!slot.as_ref().unwrap().letters_pick, "no window, no letters");
         assert!(slot.as_ref().unwrap().may_idle_close());
     }
 
@@ -4565,11 +4569,10 @@ mod pending_key_tests {
             assert_eq!(may_pipeline(k, plain), plain_ok, "{k:?}");
             assert_eq!(may_pipeline(k, PipeState { window: true, ..plain }), window_ok, "{k:?} with the window open");
             assert_eq!(may_pipeline(k, PipeState { shift: true, ..plain }), shift_ok, "{k:?} with Shift");
-            // A window that names letters holds the letters that pick from it, and them only; without a window it says nothing.
+            // A window that names letters holds the letters that pick from it, and them only.
             let named = PipeState { window: true, letters_pick: true, ..plain };
             assert_eq!(may_pipeline(k, named), window_ok && k != PickLetter, "{k:?} with letters named");
             assert_eq!(may_pipeline(k, PipeState { shift: true, ..named }), may_pipeline(k, PipeState { shift: true, window: true, ..plain }), "{k:?} with letters named, and Shift");
-            assert_eq!(may_pipeline(k, PipeState { window: false, ..named }), plain_ok, "{k:?} with the window closed");
             for never in [PipeState { chord: true, ..plain }, PipeState { ascii_mode: true, ..plain }, PipeState { private: true, ..plain }] {
                 assert!(!may_pipeline(k, never), "{k:?} {never:?}");
             }
@@ -4767,6 +4770,7 @@ mod pending_key_tests {
         let mut p = MockPipe::new(3_000);
         let mut core = ConnState::new();
         core.composing = true;
+        core.letters_pick = true;
         core.version_mismatch = true;
 
         // Reply with empty preedit + full_width = true (simulating non-owner or version-mismatched reply):
@@ -4779,6 +4783,7 @@ mod pending_key_tests {
         assert!(keep);
         assert!(o.full_width, "SEC-05: sanitize_mismatched_out preserves out.full_width");
         assert!(core.composing, "SEC-05: set_full_width_conn MUST NOT clear ConnState.composing");
+        assert!(core.letters_pick, "nor what the window of the last key's answer is picked from with");
         assert!(matches!(
             proto::decode_client(&p.written[0]),
             Some((1, ClientMsg::SetFullWidth { ctx: 42, on: true }))
