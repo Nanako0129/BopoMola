@@ -21,6 +21,7 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+mod layout_switch;
 #[cfg(test)]
 mod load_cache_tests;
 mod marking;
@@ -28,7 +29,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons};
+use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons, Reach};
 pub use marking::MarkedWord;
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
@@ -1108,6 +1109,15 @@ fn chewing_down_row(mark: char) -> Option<Vec<String>> {
         .map(|r| r.chars().skip(1).map(String::from).collect())
 }
 
+/// docs/spec/english-mixed.md §4.8: an English run as it is shown and as it ends. `at` is where the Shift+letter that opened it sits (`None` with the setting off,
+/// or for a run nothing or something else opened): that letter in lower case, unless the run holds another upper-case letter (`API` stays).
+fn run_as_shown(run: &str, at: Option<usize>) -> Cow<'_, str> {
+    match at {
+        Some(at) if run.as_bytes().get(at).is_some_and(u8::is_ascii_uppercase) && run.bytes().filter(u8::is_ascii_uppercase).count() == 1 => Cow::Owned(run.to_ascii_lowercase()),
+        _ => Cow::Borrowed(run),
+    }
+}
+
 fn truncate_previous_ascii_word(run: &mut String) {
     let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
     let word_end = run.trim_end_matches(separator).len();
@@ -2054,6 +2064,8 @@ struct FlypyState {
     rerank_readings: Vec<Vec<(String, usize, Vec<String>, bool)>>,
     en_run: String,
     en_run_ascii: bool,
+    /// `Engine::run_lower` of `en_run`.
+    en_run_lower: Option<usize>,
 }
 
 impl FlypyState {
@@ -2071,6 +2083,23 @@ impl FlypyState {
         self.rerank_readings.clear();
         self.en_run.clear();
         self.en_run_ascii = false;
+        self.en_run_lower = None;
+    }
+    /// The open English run as shown (`run_as_shown`).
+    fn en_run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.en_run, self.en_run_lower)
+    }
+    /// The run goes; its text as shown.
+    fn take_en_run_shown(&mut self) -> String {
+        let (run, at) = (std::mem::take(&mut self.en_run), self.en_run_lower.take());
+        match run_as_shown(&run, at) {
+            Cow::Owned(shown) => shown,
+            Cow::Borrowed(_) => run,
+        }
+    }
+    /// The run lost letters at its end: the mark goes with its letter.
+    fn trim_en_run_lower(&mut self) {
+        self.en_run_lower = self.en_run_lower.filter(|&at| at < self.en_run.len());
     }
     fn confirmed_text(&self) -> String {
         let mut s = String::new();
@@ -2146,7 +2175,7 @@ pub struct Engine {
     pend: [Option<char>; 3],
     /// Key scheme 1 (S1 tone key on an incomplete/lexicon-missing syllable): unconverted tone mark (1..=4) shown on `pend` while highlighting the segment.
     pend_tone: Option<usize>,
-    /// Key scheme 1 rule 2b: plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
+    /// Rule 2b (key scheme 1, or any with `set_backtick_key(2)`): plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
     backtick_leader: bool,
     /// Punctuation leader / candidate window for `Layout::Flypy` and `Layout::Pinyin` (issue #332).
     punct_popup: Option<PunctPopup>,
@@ -2170,8 +2199,15 @@ pub struct Engine {
     /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
     candidate_forward: bool,
     /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
-    /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
-    ctrl_punct: bool,
+    /// mark in as they do under key scheme 1 (`set_ctrl_punct`).
+    /// 0 (the default) follows the scheme, 1 on in every scheme, 2 off in every scheme (docs/spec/keys-and-composition.md §4.1.5).
+    ctrl_punct: u8,
+    /// docs/spec/keys-and-composition.md §4.1.5, the key-habit details; 0 follows the scheme in each. Shift+symbol: 1 full-width.
+    shift_punct: u8,
+    /// The plain backtick: 1 `·`, 2 the backtick leader. The symbol menu, when on, comes first.
+    backtick_key: u8,
+    /// Shift+letter in a composition: 1 a letter unit, 2 an English run.
+    shift_letter: u8,
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (0 the rules as they are, 1 commit and a space at the end, 2 a space unit);
     /// every key scheme, the Zhuyin layouts (`set_space_behavior`).
     space_behavior: u8,
@@ -2289,8 +2325,12 @@ pub struct Engine {
     must_rewrite: bool,
     /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
     faded: usize,
-    /// Forgotten since the last full rewrite: never to be copied out of the file.
+    /// So many of them went at once that the file is to be kept as `learning.tsv.prev` before it is replaced; stays until that is done.
+    keep_owed: bool,
+    /// Forgotten since the last full rewrite: never to be copied out of the file, and still to be taken out of the copy.
     forgotten: Vec<Forgotten>,
+    /// A clear could not delete every file: the next write deletes the copies, and makes none.
+    clear_owed: bool,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -2348,6 +2388,8 @@ pub struct Engine {
     english: bool,
     /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.
     english_raw_preedit: bool,
+    /// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case.
+    english_lower_first: bool,
     /// docs/spec/english-mixed.md §2, §3.1: the keycap that put the symbol now in each column of the unfinished syllable, with its arrival rank
     /// (zhen-reapply: with the reversal guard on a key can go into a column before a filled one, so every English text reads the keys in
     /// the order typed, not the column order; a key that replaces a column's key is the newest). Recorded only where `shadow_on`, so it
@@ -2418,6 +2460,9 @@ pub struct Engine {
     /// Backspace reopened from a token whose text the table did not write (the user picked it, or typed it in the ASCII state).
     /// False whenever there is no run.
     run_ascii: bool,
+    /// docs/spec/english-mixed.md §4.8: the byte position in `run` of the Shift+letter that opened it, when `english_lower_first` was on then. `run` keeps the
+    /// letter in upper case (the mixed-word split and row read it); `run_shown` is what is shown and what the run ends as. Never past the run's end.
+    run_lower: Option<usize>,
     /// docs/spec/english-mixed.md §3.3, §4.5, §5.3: the run was opened by a revert ((a), (b), (c)), or reopened from a token that has a
     /// Chinese item. Esc replays such a run as Zhuyin and its token carries the Chinese item of its characters. False whenever there
     /// is no run.
@@ -2489,8 +2534,12 @@ pub struct Engine {
     shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
     /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
     shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
-    /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
-    pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
+    /// The cell of the pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity. Filled
+    /// by whoever comes first: the thread `set_layout` starts, or a lookup.
+    pattern_index: Option<(Arc<Lexicon>, layout_switch::PatternCell)>,
+    /// The thread building the table of the layout `set_layout` switched to: one per engine at a time, never waited for by name (a key that needs the
+    /// table waits on its cell).
+    table_thread: Option<std::thread::JoinHandle<()>>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
@@ -3454,7 +3503,7 @@ impl Engine {
 
     /// `new` with word packs: `packs` is the packs directory and the `PACK_*` bits to enable (acg-pack
     /// docs/spec/lexicon-and-packs.md §4.1). The pack rows are a layer over the always-on lexicon (`Lexicon::with_layer_exempt`), made here, so a pack is fixed for the engine's life;
-    /// the shell switches by building a new engine, like a layout change. Mask 0 / `None`: same as `new`.
+    /// the shell switches by building a new engine. Mask 0 / `None`: same as `new`.
     /// An unknown bit is `LoadFailed`.
     pub fn new_with_packs(data_dir: &Path, layout: Layout, packs: Option<(&Path, u32)>) -> Result<Engine, EngineError> {
         Engine::new_with_mode(data_dir, layout, packs, AssetMode::MemoryFirst)
@@ -3673,7 +3722,10 @@ impl Engine {
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,
-            ctrl_punct: false,
+            ctrl_punct: 0,
+            shift_punct: 0,
+            backtick_key: 0,
+            shift_letter: 0,
             space_behavior: 0,
             space_hold: false,
             space_english: false,
@@ -3725,7 +3777,9 @@ impl Engine {
             write_failed: false,
             must_rewrite: false,
             faded: 0,
+            keep_owed: false,
             forgotten: Vec::new(),
+            clear_owed: false,
             last_full: None,
             appended: 0,
             today: None,
@@ -3748,6 +3802,7 @@ impl Engine {
             rerank_pool: None,
             english: false,
             english_raw_preedit: false,
+            english_lower_first: false,
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
@@ -3777,6 +3832,7 @@ impl Engine {
             tone3: true,
             run: String::new(),
             run_ascii: false,
+            run_lower: None,
             run_rev: false,
             digit_table: None,
             mixed: None,
@@ -3811,6 +3867,7 @@ impl Engine {
             shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
             shuangpin_fkb: None,
             pattern_index: None,
+            table_thread: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
             lift_caches: Vec::new(),
@@ -4367,7 +4424,12 @@ impl Engine {
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
         self.faded = self.learner.prune(self.today());
-        self.forgotten.clear();
+        self.keep_owed = self.much_faded(); // before anything new is learned
+        if self.store.as_ref().is_some_and(|old| old.dir() != store.dir()) {
+            // What a failed forget or clear owes is owed in the other folder.
+            self.forgotten.clear();
+            self.clear_owed = false;
+        }
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4383,7 +4445,9 @@ impl Engine {
         self.invalidate();
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.clear_owed = true;
         }
+        (self.faded, self.keep_owed) = (0, false);
         self.learner.clear();
         self.drop_pending_learns();
         self.flypy.confirmed.iter_mut().for_each(|c| {
@@ -4396,7 +4460,7 @@ impl Engine {
         self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
-        self.faded = 0;
+        self.clear_owed = false;
         self.forgotten.clear();
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
@@ -4476,27 +4540,43 @@ impl Engine {
         self.rewrite(false);
     }
 
+    /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
+    fn much_faded(&self) -> bool {
+        self.faded >= PREV_MIN && self.faded >= self.learner.records().len()
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
     /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
-    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget.
+    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget. What a failed
+    /// forget or clear still owes is done here whatever the write is for: the copy before the file, so that a word that is
+    /// left anywhere is left in the file, which is read again.
     fn rewrite(&mut self, forgetting: bool) {
-        let today = self.today();
+        let (today, colloq) = (self.today(), self.colloq_on());
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
         self.faded += self.learner.prune(today);
-        let known = self.known();
+        let known = Known::of(&self.lex, colloq, &self.user);
         let gone = |r: &Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, &known));
-        let much = self.faded >= PREV_MIN && self.faded >= self.learner.records().len();
-        let kept = if much { store.keep_previous(gone) } else { Ok(()) };
-        let r = if forgetting {
-            // The older copy may hold the word as well, whether or not a new one was just made.
-            let r = store.save_forgetting(self.learner.records());
-            store.forget_in_previous(gone).and(r)
+        self.keep_owed |= self.much_faded();
+        let r = if self.clear_owed {
+            let copies = store.clear_copies();
+            store.save_forgetting(self.learner.records()).and(copies)
         } else {
-            kept.and_then(|()| store.save(self.learner.records()))
+            let kept = if self.keep_owed { store.keep_previous(gone) } else { Ok(()) };
+            if forgetting || !self.forgotten.is_empty() {
+                // The older copy may hold the word as well, whether or not a new one was just made.
+                let copy = store.forget_in_previous(gone);
+                let saved = store.save_forgetting(self.learner.records());
+                if saved.is_ok() {
+                    (self.faded, self.keep_owed) = (0, false); // the file is new, whatever the copy still owes
+                }
+                saved.and(copy)
+            } else {
+                kept.and_then(|()| store.save(self.learner.records()))
+            }
         };
         if r.is_ok() {
-            self.faded = 0;
+            (self.faded, self.keep_owed, self.clear_owed) = (0, false, false);
             self.forgotten.clear();
             self.must_rewrite = false;
             self.write_failed = false;
@@ -4688,7 +4768,7 @@ impl Engine {
         flush(&mut run);
         // One commit learns a (reading, word) once, however many runs or sub-spans spell it (e.g. 板空板空 → 板空 twice).
         let mut seen = HashSet::new();
-        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -4822,12 +4902,11 @@ impl Engine {
         self.en_cache();
         crate::lap!("en_cache");
         self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
-        match self.layout {
-            Layout::Flypy => {
-                let _ = self.lex.toneless();
-            }
-            Layout::Pinyin => self.warm_pinyin(),
-            Layout::Standard | Layout::Eten => {}
+        if let Some(build) = self.layout_table() {
+            build();
+        }
+        if self.layout == Layout::Pinyin {
+            self.warm_pinyin();
         }
         Ok(())
     }
@@ -4895,6 +4974,9 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
+        // Told apart by the address of the capped lexicon, which a freed one can hand to the next (`load_lm` and `install_lm` drop them too).
+        self.digit_cache = None;
+        self.en_words = None;
         self.clear_decode_caches();
         self.set_tinylm(None);
     }
@@ -4963,8 +5045,79 @@ impl Engine {
     /// as under key scheme 1, the same code; `Ctrl+\` stays key scheme 0's (rule 2). Key scheme 1 always takes them. Nothing shown changes.
     pub fn set_ctrl_punct(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
-        self.ctrl_punct = on;
+        self.ctrl_punct = u8::from(on);
         self.handled()
+    }
+
+    /// `set_ctrl_punct` with its third value (docs/spec/keys-and-composition.md §4.1.5): 0 and 1 are its off and on, 2 passes the 11 keys on under every key
+    /// scheme, 1 included. Another value changes nothing and gives `Ok(None)` (the C ABI's 2), here and in the three setters below.
+    pub fn set_ctrl_punct_mode(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.ctrl_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: what Shift+symbol types under key scheme 1 in the Zhuyin layouts. 0: half-width (rule 2m); 1: as under key
+    /// scheme 0 (rule 2). The other schemes and layouts ignore it.
+    pub fn set_shift_punct(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 1 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick in the Zhuyin layouts. 0: the scheme's (the leader under 1, `·` under 0 and 2); 1: `·`;
+    /// 2: the leader. An open symbol menu setting comes first. An open leader closes when the new value has none.
+    pub fn set_backtick_key(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.backtick_key = mode as u8;
+        self.backtick_leader &= self.leader_key_on(self.key_scheme == 1);
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: Shift+letter in a composition of the Zhuyin layouts. 0: the scheme's (a letter unit under 1, an English run or
+    /// rules 13 and 22 under 0 and 2); 1: a letter unit; 2: an English run, where English mixing can open one.
+    pub fn set_shift_letter(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_letter = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// Whether rule 1m takes its 11 Ctrl keys, for a key under key scheme 1 (`ms`) or another.
+    fn ctrl_punct_on(&self, ms: bool) -> bool {
+        self.ctrl_punct == 1 || (ms && self.ctrl_punct == 0)
+    }
+
+    /// Whether the plain backtick opens the leader where the symbol menu does not take it.
+    fn leader_key_on(&self, ms: bool) -> bool {
+        self.backtick_key == 2 || (ms && self.backtick_key == 0)
+    }
+
+    /// Whether Shift+letter in a composition is a letter unit. `false`: it is what key schemes 0 and 2 do. The ASCII and the full-width state keep the scheme's own.
+    fn shift_letter_is_unit(&self, ms: bool) -> bool {
+        match self.shift_letter {
+            _ if self.ascii || self.fw() => ms,
+            1 => true,
+            2 => ms && !self.shadow_on(),
+            _ => ms,
+        }
+    }
+
+    /// Whether Shift+`ch` under key scheme 1 types its rule 2 mark instead of the half-width one: `set_shift_punct(1)`, outside the ASCII and the full-width
+    /// state, for a key the mark tables have (Apple's have none for Shift+2 to 8 and Shift+-, which stay half-width).
+    fn shift_types_full(&self, ch: char, m: u32) -> bool {
+        self.shift_punct == 1 && m == MOD_SHIFT && !self.ascii && !self.fw() && self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch).is_some()
     }
 
     /// Whether the two-level symbol menu is enabled (`set_symbol_menu_enabled`), defaulting to `self.key_scheme == 2` when unset.
@@ -4985,18 +5138,18 @@ impl Engine {
 
     /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service, 2 the rules of
     /// scheme 0 with libchewing's symbol menu, `Shift+Space` full-width state and (with `set_punct_layout(2)`) punctuation keys (§4.1.2). Any other value changes nothing
-    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and scheme-1 `backtick_leader` / `pend_tone` when switching away from 1),
+    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and `pend_tone` when switching away from 1, and an open `backtick_leader` when the new scheme's backtick opens none),
     /// while any open candidate window (including `PunctPopup::Window`) stays latched to the scheme it opened with.
     pub fn set_key_scheme(&mut self, scheme: u32) -> Result<Option<Output>, EngineError> {
         if scheme > 2 {
             return Ok(None);
         }
         self.setting_changed();
-        // The leader and the tone-key hold exist under scheme 1 only (`dispatch_key` asserts it): both go with any switch away from it.
+        // The tone-key hold exists under scheme 1 only and goes with any switch away from it; the leader goes when the new scheme's backtick opens none.
         if scheme != 1 {
             self.pend_tone = None;
-            self.backtick_leader = false;
         }
+        self.backtick_leader &= self.leader_key_on(scheme == 1);
         if matches!(self.punct_popup, Some(PunctPopup::Leader { .. })) && self.key_scheme != scheme as u8 {
             self.punct_popup = None;
         }
@@ -5203,6 +5356,38 @@ impl Engine {
     pub fn set_english_raw_preedit(&mut self, on: bool) -> Result<Output, EngineError> {
         self.english_raw_preedit = on;
         self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case (default off). A run already open keeps the setting it
+    /// opened with, so the snapshot equals the output before the call.
+    pub fn set_english_lower_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.english_lower_first = on;
+        self.handled()
+    }
+
+    /// The open English run as shown (`run_as_shown`).
+    fn run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.run, self.run_lower)
+    }
+
+    /// An English run that no Shift+letter opened starts with `text`.
+    fn open_run(&mut self, text: String) {
+        self.run = text;
+        self.run_lower = None;
+    }
+
+    /// The run goes; its text as shown.
+    fn take_run_shown(&mut self) -> String {
+        let (run, at) = (std::mem::take(&mut self.run), self.run_lower.take());
+        match run_as_shown(&run, at) {
+            Cow::Owned(shown) => shown,
+            Cow::Borrowed(_) => run,
+        }
+    }
+
+    /// The run lost letters at its end: the mark goes with its letter.
+    fn trim_run_lower(&mut self) {
+        self.run_lower = self.run_lower.filter(|&at| at < self.run.len());
     }
 
     /// zhen-mixed (docs/spec/english-mixed.md §1.1): the switch, default off. Takes effect only with the standard layout and the
@@ -5437,6 +5622,11 @@ impl Engine {
             return self.handled();
         }
         self.ascii = on;
+        if on {
+            // docs/spec/english-mixed.md §4.8: from here the run takes keys as typed, so what is shown becomes its text.
+            self.run = self.take_run_shown();
+            self.flypy.en_run = self.flypy.take_en_run_shown();
+        }
         if self.layout == Layout::Flypy {
             if on {
                 self.backtick_leader = false;
@@ -5486,7 +5676,7 @@ impl Engine {
             let keep = std::mem::take(&mut self.typed);
             self.clear_pend();
             if mixing {
-                self.run = keep;
+                self.open_run(keep);
                 self.run_ascii = true;
                 if self.cursor < self.syls.len() {
                     self.refresh()?;
@@ -5678,7 +5868,7 @@ impl Engine {
         let by_table = word == english_writing(typed) || self.fixed.iter().any(|f| f.start == at && f.own.is_some());
         let mut letters = if by_table { typed.to_string() } else { word.to_string() };
         letters.pop();
-        self.run = letters;
+        self.open_run(letters);
         self.run_ascii = (self.ascii || !by_table) && !self.run.is_empty();
         // docs/spec/english-mixed.md §5.3: a token with a Chinese item reopens as a run a revert opened.
         self.run_rev = !self.run.is_empty() && self.fixed.iter().any(|f| f.start == at && f.zh.is_some());
@@ -5702,7 +5892,7 @@ impl Engine {
     /// underline). `point`: what the tone moved up brings back (docs/spec/english-mixed.md §4.2), for (c) at a tone key.
     fn revert_to(&mut self, kind: Revert, text: String, point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>) -> Result<Output, EngineError> {
         self.clear_pend();
-        self.run = text;
+        self.open_run(text);
         self.run_rev = true;
         self.revert_point = point;
         self.reverted = Some(kind);
@@ -5731,7 +5921,7 @@ impl Engine {
         let point = (self.pend, self.shadow_key, text.clone());
         if tone == 0 {
             self.clear_pend();
-            self.run = text;
+            self.open_run(text);
             self.run_rev = true;
             self.reverted = Some(Revert::Missing);
             let commit = self.end_run()?;
@@ -5762,8 +5952,9 @@ impl Engine {
             let commit = self.run_push(c)?;
             return Ok(self.view(true, commit));
         }
-        let head: String = chars[..chars.len() - tail.len()].iter().collect();
-        self.run.clear();
+        // The tail is found in the keys (an upper-case letter is no Zhuyin key); the head is the text shown before it.
+        let mut head = self.take_run_shown();
+        head.truncate(chars.len() - tail.len()); // a run is ASCII
         // docs/spec/english-mixed.md §4.4, §5.3: the head is a token in its writing, as typed when the run keeps its text (`end_run`).
         let writing = if std::mem::take(&mut self.run_ascii) { head.clone() } else { english_writing(&head) };
         self.run_rev = false;
@@ -5800,7 +5991,7 @@ impl Engine {
     /// then has the table's word behind the token as behind any other (`mixed_edges`).
     fn run_split(&mut self, u: String, syl: String, tone: usize) -> Result<Output, EngineError> {
         // docs/spec/english-mixed.md §4.3: the keys as an English word (a tone key that closed the run is one of them, Space is not).
-        let mut keys = std::mem::take(&mut self.run);
+        let mut keys = self.take_run_shown();
         keys.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
         let lower = keys.to_ascii_lowercase();
         let word = english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
@@ -5947,7 +6138,7 @@ impl Engine {
         if !(letters && self.predict_on && self.english && !self.run_ascii && self.cursor == self.syls.len()) {
             return Vec::new();
         }
-        self.run_row_for(&u, self.cursor)
+        self.run_row_for(&u, &self.run_shown().into_owned(), self.cursor)
     }
 
     /// Matches an open `en_run` shaped `<UPPER><flypy_syllables>` (e.g. `CPvi`, `Kuu`, `Txu`)
@@ -5999,7 +6190,7 @@ impl Engine {
         }
         let start = self.flypy.confirmed.len();
         let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, true);
-        let mut words = self.run_row_for(&u, start);
+        let mut words = self.run_row_for(&u, &self.flypy.en_run_shown().into_owned(), start);
         if up_len == 0 || mixed_matches.is_empty() {
             return words;
         }
@@ -6021,7 +6212,8 @@ impl Engine {
         rows
     }
 
-    fn run_row_for(&mut self, u: &str, start: usize) -> Vec<Pred> {
+    /// `run_row` for the letters `u`, typed at unit `start`; `shown` is the same run as shown, which the completions go on from.
+    fn run_row_for(&mut self, u: &str, shown: &str, start: usize) -> Vec<Pred> {
         let mut rows: Vec<Pred> = Vec::new();
         if let Some(table) = self.mixed.as_ref().filter(|_| !self.run_rev && u.len() <= 16 && u.bytes().all(|b| b.is_ascii_uppercase())) {
             let key = format!("{EN_PREFIX}{}", u.to_ascii_lowercase());
@@ -6053,7 +6245,7 @@ impl Engine {
                     let word = match english_table().get(w) {
                         Some(official) => official.to_string(),
                         None if caps => w.to_ascii_uppercase(),
-                        None => format!("{u}{}", w.get(u.len()..).unwrap_or("")),
+                        None => format!("{shown}{}", w.get(u.len()..).unwrap_or("")),
                     };
                     Pred { word, reading: Vec::new(), start, weight: 0.0, key: EN_WORD_KEY.to_string(), from_next: false }
                 })
@@ -6104,6 +6296,7 @@ impl Engine {
         }
         let u = std::mem::take(&mut self.flypy.en_run);
         self.flypy.en_run_ascii = false;
+        self.flypy.en_run_lower = None;
         self.clear_pred();
         if p.key == EN_WORD_KEY {
             self.flypy.confirmed.push(FlypyConfirmed::english(p.word.clone(), p.word, false));
@@ -6162,7 +6355,7 @@ impl Engine {
             self.refresh()?;
             return self.handled();
         }
-        self.run.clear();
+        self.open_run(String::new());
         self.run_rev = false;
         self.revert_point = None;
         self.clear_pred();
@@ -6212,6 +6405,7 @@ impl Engine {
             String::new()
         } else {
             let u = std::mem::take(&mut self.run);
+            self.run_lower = None;
             self.run_rev = false;
             self.revert_point = None;
             self.clear_pred();
@@ -6237,7 +6431,7 @@ impl Engine {
     /// (docs/spec/english-mixed.md §3.3).
     fn end_run(&mut self) -> Result<String, EngineError> {
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
-        let word = std::mem::take(&mut self.run);
+        let word = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
         let writing = if std::mem::take(&mut self.run_ascii) { word.clone() } else { english_writing(&word) };
         self.revert_point = None;
@@ -6266,8 +6460,9 @@ impl Engine {
         let keep = std::mem::take(&mut self.typed);
         self.cands = None;
         self.clear_pend();
-        self.run = keep;
+        self.open_run(keep);
         let commit = self.run_push(upper)?;
+        self.run_lower = (self.english_lower_first && !self.ascii).then(|| self.run.len() - 1); // the ASCII state: as typed
         self.pred_dirty = true; // docs/spec/prediction.md §3.5: the run's own row
         if self.cursor < self.syls.len() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
@@ -6302,7 +6497,7 @@ impl Engine {
         if self.lex.entries(std::slice::from_ref(&syl)).is_empty() {
             return Ok(None);
         }
-        self.run.clear();
+        self.open_run(String::new());
         self.run_ascii = false;
         self.run_rev = false;
         self.revert_point = None;
@@ -6361,6 +6556,7 @@ impl Engine {
         match k.kind {
             KeyKind::Backspace => {
                 self.run.pop();
+                self.trim_run_lower();
                 self.run_ascii &= !self.run.is_empty();
                 self.run_rev &= !self.run.is_empty();
                 self.revert_point = None;
@@ -6370,6 +6566,7 @@ impl Engine {
             }
             KeyKind::Esc => {
                 let text = std::mem::take(&mut self.run);
+                self.run_lower = None;
                 self.run_ascii = false;
                 self.revert_point = None;
                 // docs/spec/english-mixed.md §4.5: a run a revert opened becomes the Zhuyin its characters replay to; any other run just goes.
@@ -6535,15 +6732,8 @@ impl Engine {
     /// Pattern input (`crate::pattern`, docs/spec/pinyin.md §2): the `PatternIndex` of the lexicon this engine decodes with. Built on first use
     /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
     pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
-        let base = self.lm.as_ref()?.capped.base();
-        if let Some((cached_lex, idx)) = &self.pattern_index {
-            if Arc::ptr_eq(cached_lex, base) {
-                return Some(idx.clone());
-            }
-        }
-        let idx = Arc::new(crate::pattern::PatternIndex::new(base));
-        self.pattern_index = Some((base.clone(), idx.clone()));
-        Some(idx)
+        let (lex, cell) = self.pattern_cell()?;
+        Some(cell.get_or_init(|| Arc::new(crate::pattern::PatternIndex::new(&lex))).clone())
     }
 
     /// Decodes pattern input in one pass (`lm::decode_segment_pattern_flagged`) with this engine's lexicon, model, profile scoring,
@@ -6885,7 +7075,7 @@ impl Engine {
         let digits = if mode == ResetMode::Commit { self.digit_flush().unwrap_or_default().0 } else { String::new() };
         if mode == ResetMode::Commit && !self.run.is_empty() && !self.run_ascii {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
-            self.run = english_writing(&self.run);
+            self.run = english_writing(&self.take_run_shown());
         }
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
         self.clear_all();
@@ -7751,7 +7941,7 @@ impl Engine {
         self.path.clear();
         self.unigram_spans.clear();
         self.cands = None;
-        self.run.clear();
+        self.open_run(String::new());
         self.run_ascii = false;
         self.run_rev = false;
         self.revert_point = None;
@@ -7808,7 +7998,7 @@ impl Engine {
     /// Zhuyin. `active_span` measures the unfinished part with this same string.
     fn unfinished(&self) -> String {
         if !self.run.is_empty() {
-            self.run.clone() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
+            self.run_shown().into_owned() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
         } else if self.raw_preedit_shown() {
             let mut raw = self.typed.clone();
             if let Some(tone) = self.pend_tone {
@@ -7836,7 +8026,7 @@ impl Engine {
             let mut text = self.flypy.confirmed_text();
             let run_start = text.encode_utf16().count() as u32;
             let run = if !self.flypy.en_run.is_empty() {
-                text.push_str(&self.flypy.en_run);
+                text.push_str(&self.flypy.en_run_shown());
                 let end_utf16 = text.encode_utf16().count() as u32;
                 (run_start, end_utf16 - run_start)
             } else {
@@ -8188,8 +8378,8 @@ impl Engine {
                     Some(f) if !self.is_punct(f.start) => End::Next { word: &f.word, lp: lp_fixed[gap], delta: delta_fixed[gap] },
                     _ => End::Eos,
                 };
-                let before = format!("{}{out}{}", self.left, if after_run { self.run.as_str() } else { "" });
-                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run));
+                let before = format!("{}{out}{}", self.left, if after_run { self.run_shown() } else { Cow::Borrowed("") });
+                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run_shown()));
                 let after = run_next.as_deref().or(self.syls.get(stop).map(String::as_str));
                 // docs/spec/learning.md §7.2 and §7.3: with a job the pool, its n-gram scores, the anchor and the display before the rerank are the decode that
                 // ignores rule 10 records (`Sinit::Off`); the lift only finds the learned path below. Without a job a rule 10 record has no effect (docs/spec/learning.md §7.6):
@@ -8284,7 +8474,7 @@ impl Engine {
                     let top: Vec<&Scored> = pool.iter().map(|&i| &best[i]).collect();
                     let mut gap_text = out[job_end..].to_string();
                     if let Some(o) = cut_out.filter(|&o| o >= job_end) {
-                        gap_text.insert_str(o - job_end, &self.run); // the model sees the run between the Chinese on its two sides
+                        gap_text.insert_str(o - job_end, &self.run_shown()); // the model sees the run between the Chinese on its two sides
                     }
                     // The decoder's order (the pool after `sinit_swap`): the mask with the decoder's first path as the base, each path's pool weight,
                     // and the order they give (docs/spec/decoder.md §7, docs/spec/semantic-rerank.md §3.1.1).
@@ -8608,7 +8798,7 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
-            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &scheme))))
         } else {
             None
         };
@@ -8624,7 +8814,7 @@ impl Engine {
                 return Arc::clone(fkb);
             }
         }
-        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &self.shuangpin_scheme));
         self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
         fkb
     }
@@ -8709,7 +8899,7 @@ impl Engine {
             if self.flypy.en_run_ascii {
                 self.flypy.en_run.clone()
             } else {
-                english_writing(&self.flypy.en_run)
+                english_writing(&self.flypy.en_run_shown())
             }
         } else {
             String::new()
@@ -8810,7 +9000,7 @@ impl Engine {
 
     fn flypy_end_run(&mut self) {
         self.clear_pred();
-        let raw = std::mem::take(&mut self.flypy.en_run);
+        let raw = self.flypy.take_en_run_shown();
         let verbatim = std::mem::take(&mut self.flypy.en_run_ascii);
         if raw.is_empty() {
             return;
@@ -8825,6 +9015,12 @@ impl Engine {
         }
         self.flypy.en_run.push(c);
         self.flypy.en_run_ascii |= self.ascii;
+    }
+
+    /// The Shift+letter that opens a run (docs/spec/english-mixed.md §4.8).
+    fn flypy_run_push_first(&mut self, upper: char) {
+        self.flypy_run_push(upper);
+        self.flypy.en_run_lower = (self.english_lower_first && !self.ascii).then(|| self.flypy.en_run.len() - 1); // the ASCII state: as typed
     }
 
     fn flypy_restore_last_en_own(&mut self) {
@@ -9020,6 +9216,7 @@ impl Engine {
         match k.kind {
             KeyKind::Backspace if m == 0 => {
                 self.flypy.en_run.pop();
+                self.flypy.trim_en_run_lower();
                 self.flypy.en_run_ascii &= !self.flypy.en_run.is_empty();
                 if self.flypy.en_run.is_empty() {
                     self.clear_pred();
@@ -9034,6 +9231,7 @@ impl Engine {
             KeyKind::Esc if m == 0 => {
                 self.flypy.en_run.clear();
                 self.flypy.en_run_ascii = false;
+                self.flypy.en_run_lower = None;
                 self.clear_pred();
                 if self.flypy.is_empty() {
                     self.clear_all();
@@ -9054,6 +9252,7 @@ impl Engine {
                                     let tail = &u[up_len..];
                                     self.flypy.en_run.clear();
                                     self.flypy.en_run_ascii = false;
+                                    self.flypy.en_run_lower = None;
                                     self.clear_pred();
                                     self.flypy_push_mixed_split(orig_prefix.to_string(), en_part, han_part, rm.reading, tail.to_string(), None);
                                     return self.handled();
@@ -9111,6 +9310,7 @@ impl Engine {
         self.clear_pred();
         if !self.flypy.en_run.is_empty() {
             truncate_previous_ascii_word(&mut self.flypy.en_run);
+            self.flypy.trim_en_run_lower();
             if !self.flypy.en_run.is_empty() {
                 self.pred_dirty = true;
                 return self.handled();
@@ -9259,7 +9459,7 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m (and scheme 0 with `ctrl_punct`): drop popup and commit composition + mark.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 let mut buf = [0u8; 4];
                 return Ok(self.commit_punct_popup_choice(p.encode_utf8(&mut buf)));
@@ -9424,7 +9624,7 @@ impl Engine {
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if (ms || self.ctrl_punct) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 if self.flypy.is_empty() {
                     self.clear_left();
@@ -9578,7 +9778,7 @@ impl Engine {
                 return self.handled();
             }
             if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.english {
-                self.flypy_run_push(k.ch.to_ascii_uppercase());
+                self.flypy_run_push_first(k.ch.to_ascii_uppercase());
                 self.pred_dirty = true;
                 return self.handled();
             }
@@ -9604,7 +9804,7 @@ impl Engine {
             for ch in trailing.chars() {
                 self.flypy_run_push(ch);
             }
-            self.flypy_run_push(k.ch.to_ascii_uppercase());
+            self.flypy_run_push_first(k.ch.to_ascii_uppercase());
             self.pred_dirty = true;
             return self.handled();
         }
@@ -9708,6 +9908,7 @@ impl Engine {
                             let mut letters = if by_table { last.raw } else { last.word };
                             letters.pop();
                             self.flypy.en_run = letters;
+                            self.flypy.en_run_lower = None;
                             self.flypy.en_run_ascii = (self.ascii || !by_table) && !self.flypy.en_run.is_empty();
                             if !self.flypy.en_run.is_empty() {
                                 self.pred_dirty = true;
@@ -10953,7 +11154,7 @@ impl Engine {
         }
         flush(&mut run);
         let mut seen = HashSet::new();
-        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
+        out.retain(|x| !self.not_new(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -11130,7 +11331,7 @@ impl Engine {
         // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
         // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
-        if (ms || self.ctrl_punct) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 self.drun = None;
                 self.clear_pred();
@@ -11264,7 +11465,8 @@ impl Engine {
             self.clear_pred();
             let opened = self.run.is_empty();
             if opened {
-                self.run = std::mem::take(&mut self.typed);
+                let typed = std::mem::take(&mut self.typed);
+                self.open_run(typed);
                 self.run_ascii = !self.run.is_empty();
                 self.clear_pend();
             }
@@ -11292,7 +11494,8 @@ impl Engine {
                 self.clear_pred();
                 let opened = self.run.is_empty();
                 if opened {
-                    self.run = std::mem::take(&mut self.typed);
+                    let typed = std::mem::take(&mut self.typed);
+                    self.open_run(typed);
                     self.run_ascii = !self.run.is_empty();
                     self.clear_pend();
                 }
@@ -11417,7 +11620,7 @@ impl Engine {
             return r;
         }
         if self.backtick_leader {
-            debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
+            debug_assert!(self.leader_key_on(self.key_scheme == 1) && self.cands.is_none() && !self.ascii);
             match k.kind {
                 KeyKind::Esc | KeyKind::Backspace => {
                     self.backtick_leader = false;
@@ -11442,18 +11645,22 @@ impl Engine {
         if self.symbol_menu_key(&k) {
             return self.open_symbol_menu(old);
         }
-        if ms {
-            // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
-            // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
-            if !self.ascii && is_char && m == 0 && k.ch == '`' {
-                if self.cands.is_some() {
-                    self.mark_noop();
-                    return self.handled();
-                }
+        // Rule 2b (docs/spec/keys-and-composition.md §4.1.1; under every scheme with `set_backtick_key(2)`, §4.1.5): plain backtick (`` ` ``) outside ASCII
+        // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3, under key scheme 1 whatever the key would do).
+        if !self.ascii && is_char && m == 0 && k.ch == '`' && (ms || self.leader_key_on(ms)) {
+            if self.cands.is_some() {
+                self.mark_noop();
+                return self.handled();
+            }
+            if self.leader_key_on(ms) {
                 self.clear_pend();
                 self.backtick_leader = true;
                 return self.handled();
             }
+        }
+        // `set_shift_punct(1)`, `set_backtick_key(1)` (docs/spec/keys-and-composition.md §4.1.5): key scheme 1 with no window open goes by rule 2 for these keys.
+        let rule_2 = !ms || (self.cands.is_none() && is_char && (self.shift_types_full(k.ch, m) || (m == 0 && k.ch == '`' && !self.ascii)));
+        if !rule_2 {
             // Key scheme 1, rule 2m (docs/spec/keys-and-composition.md §4.1.1, step 7): all 21 Shift+<symbol> keys and
             // 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII (or `full_ascii_s1` in the
             // full-width state; half_punct_of and Mac rule 2 do not run). With a window open they are eaten (K24a).
@@ -11517,7 +11724,13 @@ impl Engine {
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter
         // (or Caps+Shift+letter while composing, emitting lower-case). Only an unfinished syllable: it goes and the letter is committed (K3).
         // Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
-        if ms && is_char && (m == MOD_SHIFT || ms_caps_shift_letter) && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
+        // docs/spec/keys-and-composition.md §4.1.5: `set_shift_letter` gives the letter unit to the other schemes too (an open window closes first, as for an
+        // English run), or leaves the key to the English run below. Caps+Shift+letter stays key scheme 1's.
+        let letter_unit = ms_caps_shift_letter || (m == MOD_SHIFT && self.shift_letter_is_unit(ms));
+        if letter_unit && !ms && is_char && k.ch.is_ascii_alphabetic() {
+            self.cands = None;
+        }
+        if letter_unit && is_char && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
             let letter = if m & MOD_CAPSLOCK != 0 { k.ch.to_ascii_lowercase() } else { k.ch.to_ascii_uppercase() };
             if !self.syls.is_empty() {
                 return self.insert_punct(letter);
@@ -12568,6 +12781,7 @@ impl Engine {
         self.up_run = None;
         if !self.run.is_empty() {
             truncate_previous_ascii_word(&mut self.run);
+            self.trim_run_lower();
             self.run_ascii &= !self.run.is_empty();
             self.run_rev &= !self.run.is_empty();
             self.revert_point = None;
@@ -12829,8 +13043,8 @@ impl Engine {
         }
     }
 
-    /// docs/spec/prediction.md §5: the window's list: the row's items in their order, then (without an unfinished
-    /// syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
+    /// docs/spec/prediction.md §5: the window's list: the row's items in their order (with the user's words put among them), then (without an
+    /// unfinished syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
     /// first, minus the words already listed.
     fn window_list_for(&self, rows: Vec<Pred>, anchor_start: Option<usize>, max_l_cap: Option<usize>) -> (Vec<(String, usize)>, HashMap<usize, Vec<String>>, Vec<Pred>, Option<(String, usize)>) {
         // docs/spec/english-mixed.md §5.7: the mixed word is the first item of the list; the window then carries no row items (they are
@@ -12839,16 +13053,19 @@ impl Engine {
         // docs/spec/english-mixed.md §4.3: the English word a split took apart follows it (or is first), told apart like the mixed word.
         let whole = self.whole_item();
         let mut rows = if mixed.is_some() || whole.is_some() { Vec::new() } else { rows };
+        let unfinished = self.pend.iter().any(Option::is_some);
+        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(self.avail_for(anchor_start));
+        if !unfinished && anchor_start.is_none() {
+            self.user_words_into_row(&mut rows, max_cap);
+        }
         let mut seen: HashSet<String> = rows.iter().map(|p| p.word.clone()).collect();
         let mut list: Vec<(String, usize)> = rows.iter().map(|p| (p.word.clone(), p.reading.len())).collect();
         list.extend(mixed.clone());
         list.extend(whole);
-        if self.pend.iter().any(Option::is_some) {
+        if unfinished {
             self.variant_move_for(&mut list, &mut rows, anchor_start);
             return (list, HashMap::new(), rows, None);
         }
-        let avail = self.avail_for(anchor_start);
-        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(avail);
         let learner = self.read_learner();
         let today = if learner.is_some_and(Learner::has_new_words) { self.today() } else { 0 };
         let user = self.read_user().map(|u| u.words);
@@ -13212,7 +13429,8 @@ impl Engine {
             if is_en_mixed && self.cursor > 0 {
                 if let Some(raw) = english_of(&self.syls[self.cursor - 1]).map(str::to_string) {
                     let touching = self.cursor - 1;
-                    let new_rows = self.run_row_for(&raw, touching);
+                    // Rows of the mixed-word table come only from a run of upper-case letters; its token can show one in lower case (docs/spec/english-mixed.md §4.8).
+                    let new_rows = self.run_row_for(&raw.to_ascii_uppercase(), &raw, touching);
                     if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
                         c.rows = new_rows;
                         c.list = list;
@@ -13312,11 +13530,9 @@ impl Engine {
     fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record });
         }
         self.learner.forget(reading, word);
-        if self.store.is_some() {
-            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), inside: false });
-        }
         if std::mem::take(&mut self.forget_panic) {
             panic!("injected forget panic");
         }

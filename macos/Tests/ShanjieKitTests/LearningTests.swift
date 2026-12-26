@@ -52,6 +52,27 @@ final class LearningTests: XCTestCase {
         XCTAssertTrue(c.client.requested.allSatisfy { $0.length <= LeftContext.maxUTF16 })
     }
 
+    /// An app that adds an offset to an inner `NSNotFound` (an `NSUInteger` sum in Objective-C) reports a location just above `Int.min`:
+    /// no context and no read, and the key still composes.
+    func testAnInsertionPointPastNSNotFoundIsNoContext() {
+        for insertion in [Int.min, Int.min + 4, Int.min + 255, Int.min + 256, -257, -1, 0] {
+            XCTAssertEqual(LeftContext.range(insertion: insertion), NSRange(location: 0, length: 0), "\(insertion)")
+        }
+        XCTAssertEqual(LeftContext.range(insertion: 1), NSRange(location: 0, length: 1))
+        XCTAssertEqual(LeftContext.range(insertion: 256), NSRange(location: 0, length: 256))
+        XCTAssertEqual(LeftContext.range(insertion: 257), NSRange(location: 1, length: 256))
+        XCTAssertEqual(LeftContext.range(insertion: .max), NSRange(location: .max - 256, length: 256))
+
+        let c = Controller(makeShell())
+        c.client.before = "今天"
+        c.client.selectedOverride = NSRange(location: Int(bitPattern: UInt(bitPattern: NSNotFound) + 5), length: 0)
+        XCTAssertEqual(c.client.selectedRange().location, Int.min + 4)
+        c.session.activate()
+        c.type("su3")
+        XCTAssertFalse(c.client.marked.isEmpty, "the key composes")
+        XCTAssertEqual(c.client.requested, [], "nothing read")
+    }
+
     // MARK: docs/spec/semantic-rerank.md §5.1: the raw text of the same line (after the last line break), at most 64 graphemes
 
     /// What the session passes to the core for `before` (TextEdit, not a terminal).
@@ -559,7 +580,7 @@ final class LearningTests: XCTestCase {
         let dir = TestLearning.directory()
         let c = Controller(makeShell(learning: dir))
         c.session.activate()
-        c.session.selectLayout(.eten)    // a rebuilt engine starts with learning off
+        c.session.selectLayout(.eten)    // learning goes on after a layout change
         c.client.before = "他們"         // a single character learns only after two Han characters (docs/spec/learning.md §5.3)
         c.type("ne3 ")                   // ㄋㄧˇ on ETen, then the candidates
         let second = try XCTUnwrap(c.panel.items.dropFirst().first)
@@ -593,14 +614,20 @@ final class LearningTests: XCTestCase {
         return shown
     }
 
-    /// Both files are opened, on the first engine and on the next. A clear of what was learned leaves the words.
+    /// Both files are opened, on the first engine and on the next; a layout switch keeps the words. A clear of what was learned leaves the words.
     func testUserWordsAreOpenedBesideLearning() throws {
         let dir = TestLearning.directory()
         let file = dir.appendingPathComponent("userwords.tsv")
         try Data("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n".utf8).write(to: file)
-        let c = Controller(makeShell(learning: dir))
+        let shell = makeShell(learning: dir)
+        let c = Controller(shell)
         XCTAssertEqual(typedUserWord(c), "閱心")
-        c.session.selectLayout(.eten)    // another engine
+        weak var before = shell.engine
+        c.session.selectLayout(.eten)
+        XCTAssertTrue(shell.engine === before, "premise: switched in place")
+        XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
+        shell.setQuotePack(true)
+        XCTAssertTrue(shell.engine !== before, "premise: another engine")
         XCTAssertEqual(typedUserWord(c, "uw4ce9 "), "閱心")
         c.session.perform(.clear)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))

@@ -11,8 +11,11 @@ use core::user_words::{Toneless, User, UserWords, DECODE_PER_READING, HEADER, SC
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const LEARNING: &str = core::learn_store::FILE;
@@ -84,10 +87,8 @@ fn model_of(pairs: &[(&str, &str)]) -> Arc<Lm> {
     Arc::new(Lm::parse(&b).unwrap())
 }
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-user-flypy-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
+    let d = scratch("user-flypy");
+    fs::create_dir(&d).unwrap();
     d
 }
 /// `d` with both files open and nothing on that adds other items.
@@ -519,7 +520,7 @@ fn a_word_has_one_score() {
     let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n{R}\t月薪\n").as_bytes()).ok().unwrap();
     let learner = Learner::default();
     let (typed, all) = (segment(&keys(R)), syls(R));
-    let fkb = FirstKeyBodies::build(lex.toneless(), &ShuangpinScheme::builtin_microsoft());
+    let fkb = FirstKeyBodies::build(&lex.toneless(), &ShuangpinScheme::builtin_microsoft());
     let cfg = lm.scoring(Profile::Chat);
     for word in ["月薪", W] {
         let mut ends = Vec::new();
@@ -622,6 +623,30 @@ fn five_to_eight_characters() {
         assert_ne!(shown(&mut e, "", &reading).preedit, word);
         assert!(!has(&shown(&mut e, "", &long[..long.len() - 1]), &word));
     }
+}
+
+/// The list goes by score (docs/spec/user-words.md §4.3). With the real words that puts a word of the user first among those as long as it, apart from
+/// a homophone that is very common in the context, and then it is the second.
+#[test]
+fn a_word_is_among_the_first_two_of_its_length() {
+    let mut e = real(&dir());
+    assert_eq!(e.user_words_open(&dir()), None);
+    let words = [
+        (R, W), ("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國"), ("ㄕˋ ㄐㄧㄝˋ", "士介"), ("ㄐㄧㄥ ㄐㄧˋ", "經紀"), ("ㄒㄧ ㄨㄤˋ", "西望"), ("ㄓ ㄉㄠˋ", "之道"), ("ㄅㄨˋ ㄊㄨㄥˊ", "部童"), ("ㄉㄧˋ ㄧ", "地醫"),
+        ("ㄍㄨㄥ ㄙ", "宮司"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄕˊ ㄍㄨㄤ ㄨ", "拾光屋"), ("ㄏㄨㄟˋ ㄑㄧㄢ ㄉㄢ", "會簽單"), ("ㄧˋ ㄐㄧˋ", "遺蹟"), ("ㄧㄢˊ ㄐㄧㄡˋ", "言就"),
+    ];
+    let mut places = [0; 2];
+    for (r, w) in words {
+        e.user_word_add(r, w).unwrap();
+        for before in ["", "我覺得", "明天要去"] {
+            let list = listed(&mut e, before, r);
+            let at = list.iter().filter(|x| x.chars().count() == w.chars().count()).position(|x| x == w).unwrap();
+            assert!(at < 2, "{before}{w}: {at} in {list:?}");
+            places[at] += 1;
+        }
+        e.user_words_clear().unwrap();
+    }
+    assert!(places[0] >= 30 && places[1] > 0, "{places:?}");
 }
 
 #[test]

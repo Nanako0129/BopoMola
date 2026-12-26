@@ -9,8 +9,11 @@ use core::user_words::{HEADER, MAX_WORDS};
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const R: &str = "ㄩㄝˋ ㄒㄧㄣ";
@@ -62,10 +65,7 @@ fn engine_of(text: &str, layout: Layout) -> Engine {
 }
 
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-engine-user-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
-    d
+    scratch("engine-user")
 }
 
 /// Both files of `d` open.
@@ -409,6 +409,88 @@ fn removing_forgets_the_word_in_its_other_spelling() {
     assert!(files_with(&d, shown).is_empty() && files_with(&d, "\u{5140}心").is_empty() && e.learner().is_empty());
 }
 
+/// The two look the same in the list, so nobody could tell that one is left, whatever the lexicon has. A longer word is only looked at when the
+/// lexicon does not have this one.
+#[test]
+fn removing_a_lexicon_word_forgets_its_other_spelling() {
+    let (plain, other) = ("\u{5140}心", "\u{FA0C}心");
+    for rows in ["ㄨˋ-ㄒㄧㄣ 兀心 -5.0\n", "ㄨˋ-ㄒㄧㄣ 兀心 -5.0\nㄨˋ \u{FA0C} -2.0\nㄨˋ-ㄒㄧㄣ \u{FA0C}心 -5.5\n"] {
+        let d = dir();
+        fs::create_dir(&d).unwrap();
+        let line = |before: &str, r: &str, w: &str| format!("{before}\t{r}\t{w}\t2\t{DAY}\n");
+        let text = [line("今天", "ㄨˋ-ㄒㄧㄣ", other), line("我們", "ㄨˋ-ㄒㄧㄣ", other), line("今天", "ㄨˋ-ㄒㄧㄣ", plain), line("今天", "ㄨˋ-ㄒㄧㄣ-ㄓㄨㄥ", &format!("{other}中"))].concat();
+        for f in [LEARNING, PREV] {
+            fs::write(d.join(f), format!("{}\n{text}", core::learn_store::HEADER)).unwrap();
+        }
+        let mut e = opened(&d, &format!("{TINY}{rows}"), Layout::Standard);
+        assert_eq!(e.learner().records().len(), 4);
+        e.user_word_add("ㄨˋ ㄒㄧㄣ", plain).unwrap();
+        assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", plain), Ok(()));
+        let left: Vec<&str> = e.learner().records().iter().map(|r| r.word.as_str()).collect();
+        assert_eq!(left, [format!("{other}中")]);
+        for f in [LEARNING, PREV] {
+            assert_eq!(fs::read_to_string(d.join(f)).unwrap().lines().count(), 2, "{f}");
+        }
+    }
+}
+
+/// A longer word that is still in the list is known in both spellings as well.
+#[test]
+fn removing_keeps_a_longer_word_of_the_list_in_its_other_spelling() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let longer = "中\u{FA0C}心";
+    let text = format!("{}\n今天\tㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ\t{longer}\t2\t{DAY}\n今天\tㄨˋ-ㄒㄧㄣ\t\u{FA0C}心\t2\t{DAY}\n", core::learn_store::HEADER);
+    for f in [LEARNING, PREV] {
+        fs::write(d.join(f), &text).unwrap();
+    }
+    let mut e = standard(&d);
+    e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+    e.user_word_add("ㄓㄨㄥ ㄨˋ ㄒㄧㄣ", "中\u{5140}心").unwrap();
+    assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", "\u{5140}心"), Ok(()));
+    let words = |f: &str| -> Vec<String> { fs::read_to_string(d.join(f)).unwrap().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).collect() };
+    assert_eq!(e.learner().records().iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), [longer]);
+    assert_eq!((words(LEARNING), words(PREV)), (vec![longer.to_string()], vec![longer.to_string()]));
+    // It goes with its own word.
+    assert_eq!(e.user_word_remove("ㄓㄨㄥ ㄨˋ ㄒㄧㄣ", "中\u{5140}心"), Ok(()));
+    assert!(e.learner().is_empty() && files_with(&d, longer).is_empty());
+    // To the lexicon the two characters are different ones: its own word stays, the other spelling is not one of its words.
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join(LEARNING), text.replace("今天\tㄨˋ-ㄒㄧㄣ\t\u{FA0C}心", "今天\tㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ\t中\u{5140}心")).unwrap();
+    let mut e = opened(&d, &format!("{TINY}ㄓㄨㄥ-ㄨˋ-ㄒㄧㄣ 中\u{5140}心 -5.0\n"), Layout::Standard);
+    assert_eq!(e.learner().records().len(), 2);
+    e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+    assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", "\u{5140}心"), Ok(()));
+    assert_eq!(e.learner().records().iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), ["中\u{5140}心"]);
+}
+
+/// A word of the list is not learned as a new one by the engine, in the spelling that looks the same neither: that record would outlive the list.
+#[test]
+fn the_other_spelling_of_a_word_of_the_user_is_not_a_new_word() {
+    let other = "\u{FA0C}心";
+    for (layout, add) in [(Layout::Standard, false), (Layout::Standard, true), (Layout::Flypy, false), (Layout::Flypy, true)] {
+        let mut e = opened(&dir(), &format!("{TINY}ㄨˋ \u{FA0C} -4.0\n"), layout);
+        if add {
+            e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+        }
+        let shown = if layout == Layout::Standard {
+            type_syls(&mut e, "ㄨˋ ㄒㄧㄣ");
+            let o = pick(&mut e, 2, 1, "\u{FA0C}");
+            e.key(k(KeyKind::Enter)).unwrap();
+            o.preedit
+        } else {
+            let o = typ(&mut e, "wuxn");
+            let i = o.candidates.iter().position(|w| w == "\u{FA0C}").unwrap();
+            let o = e.pick(i).unwrap().unwrap();
+            e.key(k(KeyKind::Space)).unwrap();
+            o.preedit
+        };
+        assert_eq!(shown, other, "premise");
+        assert_eq!(has_new_word(&e, other), !add, "{} {add}", layout as u8);
+    }
+}
+
 #[test]
 fn a_failed_forget_keeps_the_row_and_can_be_retried() {
     let d = dir();
@@ -495,6 +577,11 @@ fn removing_works_without_a_learning_file() {
     e.user_word_add(R, W).unwrap();
     assert_eq!(e.user_word_remove(R, W), Ok(()));
     assert!(files_with(&d, W).is_empty() && !d.join(LEARNING).exists());
+    // One from an earlier session that is not open is not touched, and the answer is about the list only.
+    fs::write(d.join(LEARNING), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t1\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert_eq!(files_with(&d, W), [LEARNING]);
 }
 
 /// The gate is for adding. Taking words away works wherever the settings are open.
@@ -917,6 +1004,28 @@ fn one_file_that_cannot_be_opened_leaves_the_other() {
     assert!(has_new_word(&e, W) && e.learning_status() == 0);
     let p = e.user_words_page(0, 10);
     assert_eq!((p.open, p.why, p.total), (true, Some(Why::Newer), 0));
+}
+
+/// Opening takes the place of what was open before, also when the new one cannot be used. The file from before stays as it is.
+#[test]
+fn opening_again_drops_the_list_from_before() {
+    let (d, bad) = (dir(), dir());
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    let before = fs::read(d.join(FILE)).unwrap();
+    let offered = |e: &mut Engine| {
+        type_syls(e, R);
+        let o = e.key(k(KeyKind::Space)).unwrap();
+        e.reset(ResetMode::Discard);
+        o.candidates.contains(&W.to_string())
+    };
+    assert!(offered(&mut e));
+    fs::write(&bad, b"no folder").unwrap();
+    assert!(e.user_words_open(&bad).is_some());
+    assert!(list(&e).is_empty());
+    assert!(!offered(&mut e));
+    assert!(fs::read(d.join(FILE)).unwrap() == before);
+    fs::remove_file(&bad).unwrap();
 }
 
 // ---- the list ----

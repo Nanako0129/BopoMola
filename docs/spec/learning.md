@@ -39,11 +39,11 @@
 ### 2.2 殼讀前文
 
 - **讀一次**：每次組字開始、第一次 `setMarkedText` 之前讀；只有「不帶 Control、Option、Command、Caps Lock 的字元鍵」且殼目前不在組字中時才讀（Ctrl+\ 與規則 1o 的 Option 鍵在空的組字區開的組字不讀，沒有前文）。組字期間與送出前不再讀。
-- **什麼時候算沒有前文**：`selectedRange` 是 `NSNotFound`；或 client 還有 marked text（`markedRange` 長度大於 0，且位置不是 `NSNotFound`）；或讀取回傳 nil；或隱私閘門擋住（擋時不讀，傳 NULL）。`markedRange` 長度是 0 時不論位置都算沒有 marked text，照樣讀：實機上 VS Code、Chrome、Finder 搜尋框回 `{插入點, 0}`，有的 App 回 `{NSNotFound, NSNotFound}`。
+- **什麼時候算沒有前文**：`selectedRange` 是 `NSNotFound`，或位置小於等於 0（App 把內層的 `NSNotFound` 再加上自己的位移時，到這裡是接近 `Int.min` 的負數，不做減法、不讀）；或 client 還有 marked text（`markedRange` 長度大於 0，且位置不是 `NSNotFound`）；或讀取回傳 nil；或隱私閘門擋住（擋時不讀，傳 NULL）。`markedRange` 長度是 0 時不論位置都算沒有 marked text，照樣讀：實機上 VS Code、Chrome、Finder 搜尋框回 `{插入點, 0}`，有的 App 回 `{NSNotFound, NSNotFound}`。
 - **範圍**：最多請求插入點前 256 個 UTF-16 單位（`LeftContext.maxUTF16`）；App 回傳更長時先夾到最後 256 個單位。範圍被截過（起點大於 0 或回傳被夾）時丟掉第一個 grapheme，避免切到代理對或 grapheme 中間。
 - **送給核心的內容**：從最後一個換行（`Character.isNewline`）或 NUL 之後取起（NUL 是斷點，不是刪掉），空白鍵設成「句尾送出並加空格」時去掉結尾的空白（半形空白、U+3000、Tab；不含換行；見下），保留最後 64 個 grapheme 的原文（`LeftContext.maxGraphemes`）。終端機類 App（`LeftContext.terminals`）只傳尾端連續的漢字、最多 2 字（那個設定下同樣先去掉結尾空白），因為終端機的一行裡是指令與輸出。
 - **句尾送出模式下結尾空白不算前文**：空白鍵設成「句尾送出並加空格」（`docs/spec/keys-and-composition.md` §4.1.4）時，App 裡是「你好 」核心拿到「你好」：這個模式每次送出都會留一個結尾空格，不去掉的話下一段的前文鍵（§2.1 只取尾端連續的漢字）是空的；這個模式下手動打的結尾空格也一樣去掉。其他兩個設定照原文讀，和沒有這個設定時逐字相同（「T 」仍是「T 」）；雙拼與漢語拼音不用這個設定（同節），存著的值是「句尾送出並加空格」也照原文讀。「中英文之間自動加空格」用的前一個字元（`docs/spec/english-mixed.md` §9）仍是原文的最後一個字元，所以看得到那個空格。
-- 前文只存在記憶體：殼不另外存放，核心在每次 commit、reset、錯誤碼 4、規則 22 放行之後清掉；空組字區收到按鍵而沒有剛設過前文時也清（`docs/spec/semantic-rerank.md` §5.2）。
+- 前文只存在記憶體：殼不另外存放，核心在每次 commit、reset、會重設引擎的錯誤碼 4、規則 22 放行之後清掉；空組字區收到按鍵而沒有剛設過前文時也清（`docs/spec/semantic-rerank.md` §5.2）。
 
 ### 2.3 核心收前文
 
@@ -59,7 +59,7 @@
   - 判斷不了，例如取不到或讀到空的 bundle ID。
 - 終端機不在 denylist：終端機照樣學，內容仍限於用注音打、有改選的中文詞。
 - bundle ID 只拿來比對，不傳給核心、不記 log、不儲存。denylist 的 ID 沒有逐一在實機上核對（見 14）。
-- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。安全輸入每次都現查；bundle ID 在按鍵時用這次啟用（或換擁有者）讀到的那一個，沒讀到就每個按鍵再讀，`finish()` 與點選候選則現讀，現讀到的不同時下一個按鍵也再讀；讀到過之後 client 才答不出來或改報別的 App、又還沒有這種現讀時，按鍵沿用讀到過的 ID（`docs/spec/macos-shell.md` §2.2）。
+- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。新建的引擎（換詞包；殼用重建引擎的方式換排列時也是）預設是關的，不每次送就會一直停著。`shanjie_engine_set_layout` 換排列時這個開關留著。安全輸入每次都現查；bundle ID 在按鍵時用這次啟用（或換擁有者）讀到的那一個，沒讀到就每個按鍵再讀，`finish()` 與點選候選則現讀，現讀到的不同時下一個按鍵也再讀；讀到過之後 client 才答不出來或改報別的 App、又還沒有這種現讀時，按鍵沿用讀到過的 ID（`docs/spec/macos-shell.md` §2.2）。
 - **Windows 版**（`docs/spec/windows-tip.md` §3.5、§5.5）：
   - TSF 執行緒為 `TF_TMAE_SECUREMODE`、`GUID_COMPARTMENT_KEYBOARD_DISABLED` 或 `GUID_COMPARTMENT_EMPTYCONTEXT` 時直接停用或直通；
   - 程序映像名單閘門：每個宿主程序以 `QueryFullProcessImageNameW` 查詢一次映像路徑並快取為純布林 `ProcessPrivacyFlags`（`allow_learning`、`is_winword`，絕不保留、記錄或傳送映像路徑；查不到或緩衝截斷時一律 fail-closed），基底檔名（ASCII 不分大小寫）命中 10 個密碼管理器名單時一律 fail-closed 停學；
@@ -183,9 +183,9 @@
 
 ### 5.6 容量與修剪
 
-- 衰減後權重 < `PRUNE_FLOOR`（0.05，約 60 天沒再用到）的紀錄，在載入與每次完整重寫時刪掉。
+- 衰減後權重 < `PRUNE_FLOOR`（0.05，約 60 天沒再用到）的紀錄，在載入與每次完整重寫時刪掉。`shanjie_engine_set_layout` 換排列不載入檔案，所以跌破下限的紀錄照這條留在記憶體到下一次完整重寫；重建的引擎則在載入時就刪掉。兩者因此有三處不同，到下一次完整重寫為止：候選窗列出任何權重的新詞（8.4），所以淡掉的新詞換排列後還列得出來，重建的引擎沒有（例：學過「叭公」、70 天沒再用到，從標準換到倚天，它仍在候選窗裡）；再學同一筆時，前者從殘值加起，權重最多多 0.05；要不要留上一代（10.3），重建的引擎在載入時就判斷，原地換的引擎到下一次完整重寫才判斷，和沒換排列時一樣，所以剛好在門檻上時，前者留、後者可能不留。
 - 一般紀錄最多 `CAPACITY` ＝ 50,000 筆，超過先刪權重最低的（同權重刪後面的紀錄）；新詞另算，最多 `NEWWORD_CAP` ＝ 2,000 筆（8.3）。
-- 刪除用 `swap_remove` 並逐筆修補索引。修補每一筆都要看過它所在的索引桶，久未使用的檔可能一次刪掉幾乎全部紀錄，所以看過的量（桶裡的位置，加上要雜湊的兩筆讀音的長度，損壞的檔可能有幾萬個音節的讀音）超過預算（`PATCH_BUDGET`，照紀錄總數算）就停止修補，剩下的直接移除，最後重建一次索引。兩種做法留下的紀錄與順序相同；紀錄順序不保留。索引桶裡的順序不保證，權重相同的候選可能因此換位，重新開檔時也一樣。
+- 刪除用 `swap_remove` 並逐筆修補索引。修補每一筆都要看過它所在的索引桶，久未使用的檔可能一次刪掉幾乎全部紀錄，所以修補的成本（每修補一筆固定 `PATCH_BASE`，加上看過的桶裡位置與要雜湊的兩筆讀音的長度；損壞的檔可能有幾萬個音節的讀音）累計超過預算（`PATCH_BUDGET`，照紀錄總數算）就停止修補，剩下的直接移除，最後重建一次索引。兩種做法留下的紀錄與順序相同；紀錄順序不保留。索引桶裡的順序不保證，權重相同的候選可能因此換位，重新開檔時也一樣。
 
 ## 6. 解碼時怎麼用
 
@@ -287,7 +287,7 @@
 - 學習旗標在改選當下與送出當下都是 1。
 - 暫停：這段組字期間有任何一個按鍵是在學習旗標為 0 時處理的，或組字中途 `set_learning(0)`，送出時就不學新詞、也不計「用到」。引擎處理每個按鍵時，組字區是空的就先清掉暫停旗標，學習旗標是 0 就設旗標；組字中 `set_learning(0)` 也設；`clear_all` 清掉。暫停期間打的字不會因為相鄰的改選被存下。
 - 送出路徑與 4.1 相同。
-- 自訂詞清單裡的詞不再學成新詞，也不計「用到」。
+- 自訂詞清單裡的詞不再學成新詞，也不計「用到」。只差在相容字形（`docs/spec/user-words.md` §2.2）的同一個詞也不學。
 
 ### 8.2 學什麼
 
@@ -339,7 +339,7 @@
 
 ### 9.2 清除
 
-- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。保留目錄與它的備份排除旗標。
+- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。有檔案刪不掉就回錯，並記著這次清除還欠著：下一次寫入先刪掉主檔以外的三個檔，再用清除之後的紀錄換掉主檔，不留上一代。保留目錄與它的備份排除旗標。
 - 沒有 store（`learning_open` 沒成功過）時清除回 3，記憶體與待學段落照樣丟掉。其他刪除失敗也回 3。
 - 不動自訂詞（`userwords.tsv`）。反過來，清除自訂詞也不動學習檔。
 - 清除一開始就設 `must_rewrite`；刪檔成功後把「上次完整重寫日期」設成無、再清旗標，所以下一次學習的 Enter 一定是完整重寫，從標頭開始建新檔，只含清除後學到的紀錄。
@@ -354,7 +354,7 @@
 - 目錄建立時 0700；已存在時檢查是 symlink 就拒絕、不是目錄就拒絕、擁有者不是自己回 `Ownership`，權限不是 0700 就 `chmod 0700`。檔案與暫存檔、`.corrupt`、`.prev` 都是 0600。
 - 檔案內容只有：前文鍵（≤ 2 個漢字、`^>` 加後面 1 到 3 個音節的讀音、空字串、`#`）、讀音、詞、權重、日期。核心沒有 logger，任何路徑與紀錄都不離開這個模組（除了作為資料）。
 - Linux 版：常駐引擎的學習目錄是 `$XDG_DATA_HOME/bopomola/learning`（`XDG_DATA_HOME` 沒設或不是絕對路徑時用 `$HOME/.local/share/bopomola/learning`），以基底底下的 `engine.lock`（`flock` 獨占鎖）保護，交給核心的路徑是釘住基底描述元的 `/proc/self/fd/<fd>/learning`；基底的建立與檢查、鎖的重試見 `docs/spec/linux.md` §5.2。同帳號另一個工作階段已持有鎖或安全檢查失敗時，引擎只在記憶體學（沒有 store）。
-- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
+- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt`、`.prev` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
 
 ### 10.2 讀取
 
@@ -369,18 +369,20 @@
 
 - **追加**（`append`）：每次送出且學習有變動時，只把這次改到的紀錄（教到的、被改選走而減半的、全域、新詞的學到／用到／減半，句首單字的中鍵與細鍵各一筆）用同樣的五欄格式加到檔尾。用 `O_WRONLY|O_APPEND|O_NOFOLLOW|O_NONBLOCK` 開**既有**的檔，不建立；`fstat` 必須是一般檔案、擁有者是自己、權限沒有群組與其他人的位元、`st_nlink ＝ 1`、檔案至少是標頭長度加 1（使用者手動清空的檔不追加，否則追加的內容下次載入因為沒有標頭整個被改名）、加上去不超過 16 MB。一次寫入，不做 fsync，只寫進一部分算追加失敗。任何一項不成立就改走完整重寫。
 - **完整重寫**（`save`）：先修剪，再寫暫存檔（先 `unlink`、`create_new`、`O_NOFOLLOW`、`mode 0600`），寫完 `F_BARRIERFSYNC`（失敗改 `F_FULLFSYNC`），rename 取代。忘記用 `save_forgetting`：兩種 fsync 都失敗時照樣 rename（隱私優先於耐久）；其他情況 fsync 失敗算寫入失敗，不 rename。
-- **大量刪除前留上一代**（`keep_previous`）：這次重寫要丟掉的衰減紀錄（含載入時在記憶體修剪掉、檔案裡還有的）至少 `PREV_MIN`（10）筆、而且達到全部的一半時，先把檔案現在的內容寫成 `learning.tsv.prev`，再取代。平常每天只會衰減掉幾筆，一次這麼多不是很久沒用，就是系統日期往前跳了（約 60 天就會讓只學過一次的詞全部低於門檻），後者不是使用者的意思。只留一份，引擎從不讀它；要還原就先結束輸入法，把它改名成 `learning.tsv`。寫不成 `.prev` 時這次重寫算失敗，原檔不動，下次再試。
-- **忘記不留在上一代**：上次成功重寫之後忘記的詞不會抄進 `.prev`；`.prev` 已經在的話，忘記時把那個詞拿掉（`forget_in_previous`），拿不掉就整個刪掉（隱私優先於還原）。忘記本身剛好遇到大量刪除時，`.prev` 寫不成也照樣重寫。
+- **大量刪除前留上一代**（`keep_previous`）：這次重寫要丟掉的衰減紀錄（含載入時在記憶體修剪掉、檔案裡還有的）至少 `PREV_MIN`（10）筆、而且達到全部的一半時，先把檔案現在的內容寫成 `learning.tsv.prev`，再取代。平常每天只會衰減掉幾筆，一次這麼多不是很久沒用，就是系統日期往前跳了（約 60 天就會讓只學過一次的詞全部低於門檻），後者不是使用者的意思。只留一份，引擎不拿它來選字，只在忘記時讀它來拿掉那個詞；要還原就先結束輸入法，把它改名成 `learning.tsv`。寫不成 `.prev` 時這次重寫算失敗，原檔不動，下次再試；欠著的這一份一直記到寫成為止，不因為這段時間又學了很多而作罷。
+- **忘記不留在上一代**：上次成功重寫之後忘記的詞不會抄進 `.prev`；`.prev` 已經在的話，忘記時把那個詞拿掉（`forget_in_previous`），拿不掉就整個刪掉（隱私優先於還原）。忘記本身剛好遇到大量刪除時，`.prev` 寫不成也照樣重寫。忘記失敗、或中途 panic 時，欠著的部分由下一次寫入補做，不論那次是為了什麼；先改 `.prev` 再換掉主檔，兩邊都成功才清掉 bit0，所以中途結束的程序會把那個詞留在還會被讀回來的主檔裡。例外：`.prev` 沒處理成，主檔裡又已經沒有那個詞（早已衰減掉，或這次已經換掉），而且引擎在下一次寫入前就結束，副本就仍有它，要再忘記一次或清除；失敗當下 bit0 是 1。
 - **什麼時候完整重寫**（`persist`）：忘記；`must_rewrite` 旗標是 1；上次完整重寫的本地日期不是今天；上次完整重寫後追加的行數會達到 `JOURNAL_MAX`（1,024）；追加失敗。上次完整重寫日期在開啟與清除成功後設為「無」，所以開啟後第一次寫入、清除後第一次寫入、每天第一次寫入都是完整重寫：載入時修剪、去重、略過的行與截斷的檔尾都在這次整理掉。
 - **沒有東西被碰到**時不寫（例如單字配不合規則的鍵），除非有完整重寫在等（失敗過的重寫或忘記）；它由「學習開著而且有待學改選或有新詞紀錄」的送出重試，其他送出讓它繼續等。
 - **沒有 store**（沒開檔，例如 Windows 另一登入工作階段已持有 `host.lock`、Linux 另一工作階段已持有 `engine.lock`，或開啟失敗）：只修剪記憶體；學習只在這個工作階段的記憶體裡有效。
 
 ### 10.4 失敗狀態
 
-- `must_rewrite`（只在引擎記憶體）：忘記與清除在改記憶體之前就設 1；每一次完整重寫開始前設 1；只有重寫的 rename 成功才清成 0（清除則在刪檔成功後清）。中途 panic 或失敗時旗標自然留在 1，所以下一次寫入不會改用追加。
-- `learning_status` 的 bit0：上次**完整重寫**失敗（含追加失敗後改走的重寫）；只有成功的完整重寫或成功的清除才清成 0。bit0 是 1 時 `must_rewrite` 一定是 1。
+- `must_rewrite`（只在引擎記憶體）：忘記與清除在改記憶體之前就設 1；每一次完整重寫開始前設 1；只有重寫的 rename 成功，而且欠 `.prev` 的也處理完（10.3），才清成 0（清除則在刪檔成功後清）。中途 panic 或失敗時旗標自然留在 1，所以下一次寫入不會改用追加。
+- `learning_status` 的 bit0：上次**完整重寫**失敗（含追加失敗後改走的重寫）；只有成功的完整重寫或成功的清除才清成 0；主檔已經換好、但 `.prev` 或清除欠的刪檔還沒做完，也算失敗。bit0 是 1 時 `must_rewrite` 一定是 1。
 - 忘記的重寫失敗時，`must_rewrite` 只活在這個引擎裡：換排列重建引擎或輸入法重啟後，會從還沒重寫的檔案把該詞載回來；選單會顯示寫入失敗，誠實反映「忘記沒寫進去」。
+- 清除沒刪完時，欠的部分也只記在這個引擎裡：重建引擎或輸入法重啟後不會自動補做：沒刪掉的 `learning.tsv` 會照常載入，`.prev` 與 `.corrupt` 也不會因此被刪（之後仍可能照 10.2、10.3 被新的一份換掉），要刪乾淨得再清除一次。
 - `.corrupt` 隔離副本只有清除才會刪，忘記不碰它。`.prev` 也留到清除（或下一次大量刪除換掉它），但忘記會把那個詞從裡面拿掉。
+- `shanjie_engine_set_layout` 換排列不重建引擎，也不重讀檔案：記憶體裡的紀錄、旗標與還欠的處理（10.3：要從 `.prev` 拿掉的詞、清除沒刪掉的檔、還沒留成的副本）都留著，忘記的詞不會載回來，下一次寫入照樣補做（`store_a_layout_switch_keeps_what_a_failed_write_owes`）。學習資料夾打不開時，這樣換排列也不會重試，下一次新建引擎（換詞包、換載入模式、輸入法重啟）才會。建引擎時讀不到模型或詞包檔而少了一部分的引擎也一樣，換排列不會補上。
 - 寫入失敗就放棄，不影響打字。
 
 ### 10.5 耐久性
@@ -465,7 +467,7 @@
 指令：`make test-swift`；`macos/Tests/ShanjieKitTests/LearningTests.swift`：
 
 - 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、啟用後的按鍵不再讀 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
-- 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列重建引擎後學習重新打開；滑鼠點選暫停時不學、未暫停時學。
+- 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列後學習仍照閘門打開；滑鼠點選暫停時不學、未暫停時學。
 - 清除：先跳視窗、內文提到新詞、失敗要顯示、清除後檔案與記憶消失目錄還在、備份排除旗標維持原值、核心清除失敗與寫入失敗都要顯示。
 - `testAppLearningDirectoryIsApplicationSupportShanjie`。
 
@@ -491,7 +493,7 @@
 - 前文：終端機類 App 只給漢字尾巴；內建終端機的編輯器因為 panel 拿到的是編輯器的 bundle ID，不在終端機清單內。
 - 學習 denylist 的 bundle ID 未逐一在實機核對；只列了密碼管理器，沒有列其他密碼類 App。
 - 斷電可能丟掉最近的追加；忘記或清除之後不久斷電，舊檔可能回來。
-- 忘記的重寫失敗後，`must_rewrite` 只在該引擎裡，重啟或換排列後該詞會從檔案載回來（選單顯示寫入失敗）。
+- 忘記的重寫失敗後，`must_rewrite` 只在該引擎裡，重啟或重建引擎後該詞會從檔案載回來（選單顯示寫入失敗）。
 - Windows 版殘餘限制：僅於執行期呼叫 `EM_SETPASSWORDCHAR` 遮罩且未設 `ES_PASSWORD` 或敏感 `InputScope` 的 Win32 Edit／RichEdit 欄位不會被額外以 `SendMessage` 探測（避免在 TSF edit session 內重入／死結，見 `docs/spec/windows-tip.md` §3.5）；多工作階段同時登入同一帳號時，僅率先取得 `host.lock` 的工作階段讀寫本機學習檔，其餘工作階段降為記憶體模式。
 - 追加路徑一次送出最多寫入的筆數可超過 3 筆：句首單字最多同時寫粗、中、細三筆加三層的減半，新詞每個學到、用到、減半各一筆；`JOURNAL_MAX` 計的是實際追加的行數，不是送出次數。
 

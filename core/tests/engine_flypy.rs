@@ -2261,7 +2261,7 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     }
     let lex = Arc::new(Lexicon::parse(&lex_text).unwrap());
     let tl = lex.toneless();
-    let fkb = FirstKeyBodies::build(tl, &scheme);
+    let fkb = FirstKeyBodies::build(&tl, &scheme);
 
     // Below-limit controls verify normal expansion is untruncated.
     let segs_ba4 = segment_with(&scheme, "babababa");
@@ -2452,6 +2452,183 @@ fn fuzz_four_formats_10000_randomized_and_mutated_zero_panic() {
     }
 }
 
+/// The same Xiaohe scheme in the three importable formats, complete tables.
+const XIAOHE_INI: &str = "[方案]\n方案名称=小鹤双拼\n[零声母标识]\n=OO\n[声母]\nzh=V\nch=I\nsh=U\n[韵母]\niu=Q\nei=W\nuan=R\nue=T\nve=T\nun=Y\nuo=O\nie=P\nong=S\niong=S\nai=D\nen=F\neng=G\nang=H\nan=J\ning=K\nuai=K\niang=L\nuang=L\nou=Z\nia=X\nua=X\nao=C\nui=V\nv=V\nin=B\niao=N\nian=M\n";
+const XIAOHE_YAML: &str = "schema:
+  schema_id: double_pinyin_flypy
+  name: Xiaohe
+speller:
+  algebra:
+    - erase/^xx$/
+    - derive/^([jqxy])u$/$1v/
+    - xform/^([aoe])(ng)?$/$1$1$2/
+    - xform/iu$/Q/
+    - xform/(.)ei$/$1W/
+    - xform/uan$/R/
+    - xform/[uv]e$/T/
+    - xform/un$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/ie$/P/
+    - xform/i?ong$/S/
+    - xform/ing$|uai$/K/
+    - xform/(.)ai$/$1D/
+    - xform/(.)en$/$1F/
+    - xform/(.)eng$/$1G/
+    - xform/[iu]ang$/L/
+    - xform/(.)ang$/$1H/
+    - xform/ian$/M/
+    - xform/(.)an$/$1J/
+    - xform/(.)ou$/$1Z/
+    - xform/[iu]a$/X/
+    - xform/iao$/N/
+    - xform/(.)ao$/$1C/
+    - xform/ui$/V/
+    - xform/in$/B/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
+";
+const XIAOHE_JSON: &str = r#"{"rawID":"xiaohe","rawTitle":"Xiaohe","initials":{"zh":"v","ch":"i","sh":"u"},"finals":{"iu":"q","ei":"w","uan":"r","ue":"t","ve":"t","un":"y","uo":"o","ie":"p","ong":"s","iong":"s","ai":"d","en":"f","eng":"g","ang":"h","an":"j","ing":"k","uai":"k","iang":"l","uang":"l","ou":"z","ia":"x","ua":"x","ao":"c","ui":"v","v":"v","in":"b","iao":"n","ian":"m"},"nullOnset":"finalInitialOrVerbatimDigraph"}"#;
+
+/// One to six flips, insertions, removals or (rarely, so that most files stay whole) truncations, half the time only one, so that some
+/// files still parse. `below(n)` is the caller's generator.
+fn mutate_scheme(buf: &mut Vec<u8>, below: &mut impl FnMut(usize) -> usize) {
+    const SPECIALS: &[u8] = b"{}[]\":,\\\n\r\t#=/^$.?()|abKZ1 ";
+    let n = if below(2) == 0 { 1 } else { 1 + below(6) };
+    for _ in 0..n {
+        let at = below(buf.len().max(1));
+        match below(12) {
+            _ if buf.is_empty() => buf.push(b'x'),
+            0..=2 => buf[at] ^= 1 << below(8),
+            3..=6 => buf.insert(at, SPECIALS[below(SPECIALS.len())]),
+            7..=10 => {
+                buf.remove(at);
+            }
+            _ => buf.truncate(at),
+        }
+    }
+}
+
+#[test]
+fn scheme_size_line_and_encoding_bounds() {
+    use core::flypy::ShuangpinScheme;
+    let ok = |data: &[u8]| ShuangpinScheme::from_bytes(data).is_ok();
+    // Comment lines fill the file up to the size cap.
+    let filled = |size: usize| {
+        let mut s = String::from(XIAOHE_INI);
+        while s.len() < size {
+            let n = (size - s.len()).min(400);
+            s.push_str(&"#".repeat(n - 1));
+            s.push('\n');
+        }
+        assert_eq!(s.len(), size);
+        s
+    };
+    assert!(ok(XIAOHE_INI.as_bytes()));
+    assert!(ok(filled(65_536).as_bytes()), "65,536 bytes");
+    assert!(!ok(filled(65_537).as_bytes()), "65,537 bytes");
+    assert!(ok(format!("\u{feff}{XIAOHE_INI}").as_bytes()), "one byte order mark");
+    assert!(!ok(format!("\u{feff}\u{feff}{XIAOHE_INI}").as_bytes()), "two byte order marks");
+    let utf16: Vec<u8> = "\u{feff}".encode_utf16().chain(XIAOHE_INI.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    assert!(!ok(&utf16), "UTF-16LE");
+    assert!(ok(XIAOHE_INI.replace('\n', "\r\n").as_bytes()), "CRLF");
+    assert!(!ok(XIAOHE_INI.replacen('\n', "\r", 1).as_bytes()), "a lone CR");
+    assert!(ok(format!("{XIAOHE_INI}{}\n", "#".repeat(512)).as_bytes()), "a line of 512 bytes");
+    assert!(!ok(format!("{XIAOHE_INI}{}\n", "#".repeat(513)).as_bytes()), "a line of 513 bytes");
+}
+
+#[test]
+fn a_refused_scheme_changes_nothing_mid_composition() {
+    use core::flypy::ShuangpinScheme;
+    const SEED: u64 = 0x5EED_CFC0_0006_0002;
+    let mut state = SEED;
+    let mut below = |n: usize| -> usize {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let microsoft = ShuangpinScheme::builtin_microsoft();
+    let mut e = flypy();
+    let _ = typ(&mut e, "nihk");
+    // A setter that changes nothing shown: its output is the current snapshot.
+    let before = e.set_ctrl_punct(false).unwrap();
+    assert!(before.preedit == "你好" && !before.candidates.is_empty());
+    let mut refused = 0;
+    for round in 0..1_000 {
+        let mut buf = [XIAOHE_INI, XIAOHE_YAML, XIAOHE_JSON][round % 3].as_bytes().to_vec();
+        mutate_scheme(&mut buf, &mut below);
+        if e.set_shuangpin_custom(&buf).is_ok() {
+            // Taken: the composition is gone by design. Back to the start for the next file.
+            e.set_shuangpin_scheme(0).unwrap();
+            let _ = typ(&mut e, "nihk");
+            continue;
+        }
+        refused += 1;
+        assert!(e.set_ctrl_punct(false).unwrap() == before, "seed {SEED:#x} round {round}: the composition changed");
+        assert!(e.shuangpin_scheme().equivalent_to(&microsoft), "seed {SEED:#x} round {round}: the scheme changed");
+    }
+    assert!(refused >= 300, "only {refused} files were refused");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "你好");
+}
+
+/// Complete tables as seeds (the test above starts from tiny ones), so many damaged files still parse and their tables are checked.
+#[test]
+fn damaged_complete_schemes_parse_the_same_twice_within_the_table_limits() {
+    use core::flypy::{ShuangpinScheme, MAX_PAIRS};
+    const SEED: u64 = 0x5EED_CFC0_0006_0001;
+    let mut state = SEED;
+    let mut below = |n: usize| -> usize {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    // The first C call of a process silences panics for good (the shell must not print input); put the default back, or every failure in this
+    // file loses its message. The files here are not input.
+    assert_eq!(unsafe { core::ffi::shanjie_shuangpin_validate(std::ptr::null(), 0) }, 1);
+    let _ = std::panic::take_hook();
+    for (name, seed) in [("ini", XIAOHE_INI), ("yaml", XIAOHE_YAML), ("json", XIAOHE_JSON)] {
+        let mut taken = 0;
+        for round in 0..2_000 {
+            let mut buf = seed.as_bytes().to_vec();
+            mutate_scheme(&mut buf, &mut below);
+            let at = format!("{name}, seed {SEED:#x} round {round}");
+            let t0 = std::time::Instant::now();
+            let first = ShuangpinScheme::from_bytes(&buf);
+            let mut took = t0.elapsed();
+            let second = ShuangpinScheme::from_bytes(&buf);
+            // SAFETY: `buf` is readable for its length.
+            let code = unsafe { core::ffi::shanjie_shuangpin_validate(buf.as_ptr(), buf.len()) };
+            assert_eq!(code, if first.is_ok() { 0 } else { 2 }, "{at}: the C check disagrees");
+            match (&first, &second) {
+                (Ok(a), Ok(b)) => {
+                    taken += 1;
+                    assert!(a.equivalent_to(b), "{at}: two parses differ");
+                    assert!((1..=MAX_PAIRS).contains(&a.pair_count()), "{at}");
+                    assert!(a.max_bodies_per_pair() <= 2, "{at}");
+                    assert!(('a'..='z').all(|c| a.initial_bopo(c).is_none() || !a.is_zero_start(c)), "{at}: a key in both roles");
+                }
+                (Err(_), Err(_)) => {}
+                _ => panic!("{at}: one parse failed, the other did not"),
+            }
+            // Far above a parse (well under a millisecond) and best of a few runs: only a blow-up is this slow every time, a busy machine is not.
+            for _ in 0..4 {
+                if took.as_secs() < 2 {
+                    break;
+                }
+                let t0 = std::time::Instant::now();
+                let _ = ShuangpinScheme::from_bytes(&buf);
+                took = took.min(t0.elapsed());
+            }
+            assert!(took.as_secs() < 2, "{at}: {took:?}");
+        }
+        println!("{name}: {taken} damaged files parsed");
+        assert!(taken >= 80, "{name}: only {taken} damaged files parsed");
+    }
+}
+
 #[test]
 fn toneless_beam_tie_order_and_colloq_completion_len() {
     use core::flypy::{segment_with, FirstKeyBodies, ShuangpinScheme};
@@ -2472,7 +2649,7 @@ fn toneless_beam_tie_order_and_colloq_completion_len() {
     )
     .unwrap();
     assert_eq!(colloq_lex.max_len, 1);
-    let fkb = FirstKeyBodies::build(colloq_lex.toneless(), &ms);
+    let fkb = FirstKeyBodies::build(&colloq_lex.toneless(), &ms);
 
     let with_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, true, 0, &[], None);
     assert!(with_colloq.iter().any(|c| c.word == "你好" && c.span_len == 2), "colloq = true must surface 2-syl colloquial completion");

@@ -17,7 +17,7 @@
 
 - 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑五個 release `core-pr` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows`、`windows-crates` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-release-ids` 與 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；不論 PR 還是推到 `main`，`core-pr` 五片皆跑在 `ubuntu-24.04`，全套最多只佔 `swift` 與 `shell` 兩個 `macos-26` runner（並在 `swift` 補跑全部 macOS 專屬核心／CLI 測試）；推到 `main` 時，若只有純文件／網站（`run=false`）或純 `python`／`release.yml` 測試改動（`run=true`、`python=true` 且其餘六個分面旗標皆為 `false`），且前一個 `main` commit 的 `ci.yml` push run 為 `success`，則僅略過或只跑 `changes`＋`python`；其餘推到 `main` 一律將七個分面旗標強制設為 `true` 全跑（發版關卡只看 `main` 的 push run，§5.3）。
 - `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入）與 `scripts/test-sparkle-notes.sh`（抽出 `release.yml` 內的 Sparkle 發版說明過濾器，逐一驗證所有 `docs/releases/v[0-9]*.md` 與邊界案例，使只改發版說明的 PR 也能在 `changes` 這一個 job 裡即時把關而不啟動平台建置），再跑 `tools/check_doc_facts.py`（README、網站與文件重複寫的版本、記憶體數字與平台，§6；只改文件的 PR 不跑別的 job，所以放在這裡），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
-- 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
+- 比較範圍：PR 拿 GitHub 做的合併結果（`GITHUB_SHA`）和它的第一個 parent 比，也就是當時實際併進去的 `main`，差異只會是 PR 自己的。不用事件裡的 `base.sha` 當基準：它可能是較舊的 `main`，中間合併的別的改動會被算成這支 PR 的，讓不相關的 job 也跑。只有 `GITHUB_SHA` 的第二個 parent 不是 PR 的 head 時，才退回跟 `base.sha` 的 merge base 比（三個點）。推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
 - `scripts/ci-changes.sh` 的規則（多個檔案變動時各旗標取聯集）：
   - `LICENSES/*` 一律八個全開（`set_all`）：會打包進 macOS App（`scripts/build-app.sh`）與 Windows 安裝程式（`scripts/windows/build-msi.ps1`）；規則排在 `*.md` 前面，所以 `LICENSES/data.md` 也會全跑。
@@ -52,7 +52,7 @@
 - 只改一個 `.md` 的 PR 同樣。
 - 只改 `site/data/*.json`、`eval/bench/kpi/*` 或 `docs/spec/*` 的 PR 同樣；同一個 PR 再加 `core/src/lib.rs` 之類的程式路徑就 `run=true`。
 - 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/`、`linux/settings/` 或 `linux/settings-file/` 的 PR 只跑 `linux-engine` 與 `linux-settings-old`；只改 `packaging/linux/` 的 PR 只跑 `linux-engine`、`linux-settings-old` 與 `python`（改到 `distros.json` 時另加 `linux-fcitx5-old`）；只改 `windows/settings/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-crates`、`windows-release-ids`、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；改到與 Linux 共用的 `windows/{proto,host,tip}/` 時另加 `linux-engine` 與 `linux-settings-old`；只改 `core/` 的 PR 略過 `windows-release-ids`、`windows-msi` 與 `linux-fcitx5-old`。
-- 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
+- 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；比較範圍的測試在 `tools/test_ci_workflow.py`（`python` job），直接執行 `ci.yml` 裡那一步。手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
 
 ## 2. job 一覽
 
@@ -188,7 +188,7 @@
 - **macOS 專屬核心檢查（於 `core=true` 時跑；`main` push 除純文件或綠燈上的純 `python` 改動外由 `changes` 強制設為 `true`，開啟 `set -x` 供 `ci-testset.py` 區分套件）**：因為 `main` push 與 PR 的 `core-pr` 五片皆跑在 `ubuntu-24.04`，此處在 `macos-26` 上執行全部 macOS 專屬核心與 CLI 測試：`core` 的 Accelerate `tinylm::`、`sha256_hw::`、`mmap::`、`predidx::tests::the_fixed_input_builds_the_pinned_image`、`mmap_rss`、`asset_mode_maps`、`learn_store`（Darwin symlink／FIFO 拒絕驗證）、`engine_digits`（4 個 macOS libm 測試）、`pack_oov`、`engine_auto_english`、`engine_mixed::timing_english_completions`，以及 `cli` 的 `golden::predict_matches_python_golden`、`colloquial::no_option_is_byte_identical_to_before` 與 `reading_decode::no_reading_decode_is_what_main_printed`。
 - **iOS 檢查**：`cargo check --locked -p core --lib --tests --examples`，對 `aarch64-apple-ios`（實機）與 `aarch64-apple-ios-sim`（Apple 晶片 Mac 上的模擬器）各一次；任一個編不過，這個 job 就失敗。只檢查編譯，不連結、不跑測試：iOS 的測試在本機的模擬器跑（`xcrun simctl spawn`，一支接一支），CI 不開模擬器。放在 `swift` 而不另開 job：維持單次全跑只佔 2 個 macOS runner（`swift`＋`shell`，§2），避免多開一個 macOS job 排隊。
 - **C 標頭冒煙測試**：先用 `cargo rustc … --print native-static-libs` 取得需要連結的系統函式庫並確認非空（macOS 的 `cc` 少了這些也能連結，空的擷取會無聲地通過），再用 `cc -std=c11 -Wall -Wextra -Werror` 編 `core/tests/c/abi_smoke.c`，執行兩次：一次只給詞庫與模型，一次再給一個全新的學習資料夾（跑學習的檢查）。
-- **Swift 測試**：`swift test --package-path macos --force-resolved-versions --parallel --xunit-output <暫存檔>`，之後從 xUnit 檔印出 testcase 數。接著同一個指令加 `-Xswiftc -DSHANJIE_TIMING` 再跑一次（計時建置的區塊也編進去，`docs/spec/semantic-rerank.md` §8.6），testcase 數要比前一次多，否則這一步失敗。
+- **Swift 測試**：`swift test --package-path macos --force-resolved-versions --parallel --xunit-output <暫存檔>`，之後從 xUnit 檔印出 testcase 數。接著同一個指令加 `-Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD` 再跑一次（計時建置的區塊也編進去，`docs/spec/semantic-rerank.md` §8.6；測試連結到的程式裡只有善解更新的簽章規則看後一個旗標，所以出貨的規則也測到，`docs/spec/install-and-update.md` §4.3），testcase 數要比前一次多，否則這一步失敗。
   - `--parallel` 每個測試方法一個 xctest 程序。
   - 並行時 XCTest 不印 `Executed N tests` 總計，所以數量從 xUnit 數；SwiftPM 並行時 xUnit 不標 `XCTSkip`，所以沒有略過數，要確認某個被略過的測試仍在，就看 testcase 名稱清單。
   - 包含行為測試 `LogTests.testShellLogsNothingButStaticTextAndCodes`（`docs/spec/privacy.md`）：在具管理員群組的 runner（GitHub `macos-26` 與本機 `make test-swift`）一律完整執行 `/usr/bin/log stream` 與 stdout／stderr 洩漏檢查；在去權限的非管理員自管 VM 上，只有當 `/usr/bin/log stream` 明確以非 0 結束並回報 `Must be admin`（`com.apple.logd.admin`）時，仍會完整執行全部 stdout／stderr 洩漏檢查並只對 unified log 斷言 `XCTSkip`（逾時或其他錯誤一律失敗）。
@@ -208,7 +208,7 @@
 7. 安裝腳本在暫存家目錄與假 App 下的檔案處理（`scripts/test-install-ime.sh`；不可能註冊任何東西）。
 8. 內附 selftest（拋棄式 ID）：執行前該 ID 的 container 不存在、執行後存在（證明在沙盒裡執行）。
 9. 正式 ID 組建的驗收檢查（`scripts/check-app.sh`）。另外核對 `Contents/Helpers` 的三項內容、啟用小指令的模式、簽章與 entitlements、設定程式 `善解設定.app` 的 ID、組建 ID、簽章與兩個 entitlements，並確認帶 `foo`、空字串或 `--help` 執行小指令時都以 2 結束；從不以零個參數執行它。
-10. entitlements、Sparkle、啟用小指令與設定程式的 43 種變造（`scripts/test-sandbox-mutations.sh`，只檢查變造後的副本，不啟動）。
+10. entitlements、Sparkle、啟用小指令與設定程式的 44 種變造（`scripts/test-sandbox-mutations.sh`，只檢查變造後的副本，不啟動）。
 11. 安裝程式的檢查（`make installer`、`scripts/check-installer.sh`，只檢查不啟動）。
 12. Homebrew cask：`scripts/test-render-cask.sh`，再把 `scripts/render-cask.sh` 產生的 cask 放進 `Casks/` 目錄跑 `brew style`（brew 只在 `Casks/` 目錄下套 cask 規則）。
 
@@ -342,18 +342,18 @@
 | `make test-rust` | `cargo test --release --locked` |
 | `make test-python` | Python 單元測試（工具與評測，清單在 `Makefile`，逐檔列出、不自動搜尋，新增的測試檔要加進這份清單才會跑；需要 python3、numpy、YAML 解析器（PyYAML 或系統內建的 `ruby`，供 `tools/test_sign_windows_workflow.py`、`tools/test_check_workflow_argv.py` 檢查 workflow）、`gpg`／`gpgv`（Linux 另需 `sqv`，供 `tools/test_linux_release_workflow.py` 檢查 OpenPGP 簽章與金鑰策略）、真的模型與 cargo 建出來的評測 CLI）；詞包建置工具的兩個真 CLI 測試（`test_build_acg_pack`、`test_build_quote_pack`）需要環境變數 `SHANJIE_MOEDICT`（教育部辭典 JSON）與 `SHANJIE_HETERO`（破音字表），沒設時印 `NOTE: SHANJIE_MOEDICT and SHANJIE_HETERO are not both set …` 並跳過那兩個測試，所以「跳過」不等於「通過」 |
 | `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx`、`predidx-core.sjpi` 與 `bigram.sjli`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
-| `make test-swift-timing` | 同一套 Swift 測試加上 `-Xswiftc -DSHANJIE_TIMING`（計時建置，`docs/spec/semantic-rerank.md` §8.6；`TimingTests` 只在這個旗標下編譯） |
+| `make test-swift-timing` | 同一套 Swift 測試加上 `-Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD`（計時建置，加上出貨的簽章規則，`docs/spec/semantic-rerank.md` §8.6；`TimingTests` 只在這個旗標下編譯） |
 | `make selftest-bundled` | 用 release 設定、拋棄式 ID 組出 `build/selftest/善解（開發版）.app`（沙盒、沒有移轉清單），從 bundle 自己的 `Resources/` 跑 `--selftest`（含用 `Resources/packs` 打一個詞包詞） |
 | `scripts/test-install-ime.sh` | 在暫存 HOME 用只會 `exit 1` 的假 app 跑 `install-ime.sh` 的檔案處理（`SHANJIE_INSTALL_FILES_ONLY=1`，不結束行程、不註冊）；`lsregister`、`pkill`、`pgrep` 換成只記錄呼叫的替身，每個情況都斷言沒被呼叫 |
 | `make bundle` ＋ `scripts/check-app.sh` | 不帶參數時組出開發版 `build/善解（開發版）.app`；`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` 組出正式版 `build/善解輸入法.app`（多一份 `container-migration.plist`）。兩者都用 ad-hoc 簽章，輸入法本體帶 App 沙盒的四個 entitlements，`Contents/Helpers` 各帶 `善解更新.app` 與沒有 entitlements 的 `善解輸入法`。要檢查的 ID 由 `EXPECTED_BUNDLE_ID` 給（沒給時是正式 ID）；`SKIP_RUN=1` 只做 check 2、3、不執行 bundle；`CI` 以外遇到正式 ID 時 check 6 拒絕執行 |
 | `scripts/check-entitlements.sh <app>` | entitlements 經 `plutil` 正規化後必須整份等於四個鍵：`app-sandbox`、`network.client`、`files.user-selected.read-only`、mach-register `[<ID>_Connection]`（也要等於 `InputMethodConnectionName`）；`Contents/Helpers/善解設定.app` 的必須整份等於 `app-sandbox`、`inherit` 兩個鍵。`check-app.sh` check 3 呼叫它；`release.yml` 的 `verify()` 有同一套比對的副本。只讀，不執行 bundle |
-| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 43 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
+| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 44 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
 | `scripts/test-sandbox-migration.sh`（只在 CI） | 沒有清單的組建不搬資料、正式 ID 的組建把學習資料與偏好設定搬進 container、只搬一次。`CI` 不是 `true`、self-hosted runner 不是一次性的虛擬機、`HOME` 不是帳號的家目錄、或資料已經存在時拒絕，什麼都不寫、不啟動。**不要在自己的機器上跑**：成功時學習資料就在正式版的 container 裡了 |
 | `scripts/test-render-cask.sh` | `render-cask.sh`：正常參數只改 cask 範本的 `version`、`sha256` 兩行；參數格式不對、範本缺行或重複、範本不存在時一律 exit 1 且沒有輸出；用 Homebrew 的載入器確認 cask 的 `postflight_steps` 剛好有一個 `match: :full` 的 `terminate_process`，再用 `pgrep -f` 比對替身行程 |
 | Homebrew cask 樣式 | 指令照 `ci.yml` 的「Homebrew cask」步驟：用佔位值產生 cask，放在某個 `Casks/` 資料夾下跑 `brew style`（`brew` 只在路徑含 `Casks/` 時套用 cask 規則） |
 | `make installer` ＋ `scripts/check-installer.sh` | 只接受正式 ID 的組建。把 `build/善解輸入法.app` 壓成 `build/bopomola-<版本>-macos.zip`，組出 `build/安裝善解輸入法.app`，檢查結構、bundle ID、內附 zip 與 `install-ime.sh` 逐位元組相同、`Resources/` 沒有展開的 .app、App 圖示、沒有 entitlements、hardened runtime。安裝程式只檢查、不啟動 |
 | C 標頭冒煙測試、寬鬆比對一致性 | 指令照 `ci.yml` 的「C header smoke test」與「Lenient comparison parity」步驟 |
-| 詞包切換的量測程式 | `core/examples/pack_switch_bench.rs`（模式 `typing`、`build`、`memory`、`phases`，用法在檔頭）；`make test-rust` 的 `cargo test` 會順便編它；CI 只編不跑，由 `core (share)`（release）與 `debug`（debug）的 `cargo build … --examples` 編（§3.1、§3.2）。兩個建詞庫改寫的計時是 `core/src/tests.rs` 的 `#[ignore]` 測試 `timing_variant_order_one_pass`、`timing_legal_once_per_syllable`（`cargo test --release --locked -p core --lib tests::<名稱> -- --ignored --nocapture --exact`）。都在閒置窗跑 |
+| 詞包切換的量測程式 | `core/examples/pack_switch_bench.rs`（模式 `typing`、`build`、`memory`、`phases`，用法在檔頭）；`make test-rust` 的 `cargo test` 會順便編它；CI 只編不跑，由 `core (share)`（release）與 `debug`（debug）的 `cargo build … --examples` 編（§3.1、§3.2）。建詞庫改寫的計時是 `core/src/tests.rs` 的 `#[ignore]` 測試 `timing_variant_order_one_pass`（`cargo test --release --locked -p core --lib tests::timing_variant_order_one_pass -- --ignored --nocapture --exact`）。都在閒置窗跑 |
 
 - 正式 ID 的組建（`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie`）在本機永遠只建置、不執行；它的執行只在 CI（`scripts/test-sandbox-migration.sh` 與 `check-app.sh` check 6）。
 - 更新實機測試用的測試版：`SHANJIE_UPDATE_TEST_FEED=<網址> SHANJIE_UPDATE_TEST_KEY=<測試公鑰> scripts/build-app.sh`，檢查時 `scripts/check-app.sh` 也要帶同樣兩個變數，不帶的話測試版會被擋下。測試 feed 要簽章，並宣告測試版自己的 bundle ID（`docs/spec/install-and-update.md` §2.2），否則每次檢查都是「檢查失敗」。本機建置的 Info.plist `ShanjieUpdateBuild` 是 `local`（更新服務不啟動）；`release.yml` 的建置帶 `SHANJIE_RELEASE_BUILD=1` 寫成 `release`，要在本機檢查這種建置就讓 `check-app.sh` 也帶 `SHANJIE_RELEASE_BUILD=1`。

@@ -2,20 +2,23 @@
 
 Starts development builds of the engine (`--features dev`) on runtime folders of its own and speaks the windows/proto wire
 format to them directly. Checks: a normal key path (hk4g4 Enter commits 測試); every malformed frame and forbidden message is
-dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or 18 is refused; a frame begun and not finished within 1 s is dropped; the 17th connection
+dropped without an answer and the engine stays up; a Hello of protocol 12, 17, 18 or 19 is refused; a frame begun and not finished within 1 s is dropped; the 17th connection
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
-sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-* and snap.*, else SKIP with the
-reason) while a plain bwrap peer is served; the engine's stderr holds no typed text.
+a peer whose first thread has ended is closed;
+sandboxed peers are closed (/.flatpak-info through bwrap and through sudo with a root of its own, systemd-run scopes app-flatpak-*, and snap.* with a root of its own, else SKIP
+with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the engine's stderr holds no typed text.
 
 usage: socket_e2e.py <bopomola-engine built with --features dev> [repo root holding data/]
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs read from SO_PEERCRED of
 this test's own connections.
 """
 import os
-import select
+import pty
+import pwd
 import re
+import select
 import shutil
 import signal
 import socket
@@ -65,8 +68,12 @@ def frame(ty, seq, body=b"", proto=PROTO):
     return struct.pack("<IHHQ", 16 + len(body), proto, ty, seq) + body
 
 
-def hello(seq=1, app=""):
-    return frame(T_HELLO, seq, struct.pack("<QII", 0, os.getpid(), 0) + text(app))
+# The engine's build hash, learned from its first Welcome: a client of another build gets fewer windows (docs/spec/linux.md §7.4).
+BUILD = 0
+
+
+def hello(seq=1, app="", build=None):
+    return frame(T_HELLO, seq, struct.pack("<QII", BUILD if build is None else build, os.getpid(), 0) + text(app))
 
 
 def key(seq, ctx, kind, ch=0, mods=0, learn=True, left=""):
@@ -147,7 +154,7 @@ ACGMEME_QUOTE_READING = "ㄌㄧㄡˊ ㄓㄜ˙ ㄖㄣˊ ㄌㄟˋ ㄉㄜ˙ ㄒㄧ�
 class Engine:
     """One engine on a runtime folder of its own."""
 
-    def __init__(self, name, data_home, extra_env=None, sock_dir=None, settings=None):
+    def __init__(self, name, data_home, extra_env=None, sock_dir=None, settings=None, hung_up=False):
         self.run = tempfile.mkdtemp(prefix="bpm-run-", dir="/tmp")
         os.chmod(self.run, 0o700)
         self.sock = os.path.join(sock_dir, "engine.sock") if sock_dir else os.path.join(self.run, "bopomola", "engine.sock")
@@ -166,9 +173,13 @@ class Engine:
         env = {"HOME": TMP, "XDG_RUNTIME_DIR": self.run, "XDG_DATA_HOME": data_home, "XDG_CONFIG_HOME": config,
                "BOPOMOLA_DATA": ROOT, "LANG": "C.UTF-8"}
         env.update(extra_env or {})
-        with open(self.err, "ab") as err:
+        # With `hung_up` stderr is a terminal that is closed right after the start, as after `fcitx5 -rd`: every write to it fails.
+        master, err = pty.openpty() if hung_up else (None, None)
+        with os.fdopen(err, "wb", buffering=0) if hung_up else open(self.err, "ab") as err:
             # The engine forks once and its parent exits at once: this returns right away.
             subprocess.run([ENGINE, "--socket"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, check=False, timeout=10)
+        if hung_up:
+            os.close(master)
         deadline = time.time() + 10
         while not os.path.exists(self.sock) and time.time() < deadline:
             time.sleep(0.02)
@@ -182,15 +193,21 @@ class Engine:
             started.append(self.pid)
         return s
 
-    def session(self, app=None):
-        """Connected, greeted, and (when given) with ctx 1 named `app`; None while not ready."""
+    def session(self, app=None, build=None):
+        """Connected, greeted, and (when given) with ctx 1 named `app`; None while not ready. A client of the engine's own build unless `build` is given."""
+        global BUILD
         s = self.connect()
         s.settimeout(5)
-        s.sendall(hello())
-        ty, _, _ = read_msg(s)
+        s.sendall(hello(build=build))
+        ty, _, body = read_msg(s)
         if ty != T_WELCOME:
             s.close()
             return None
+        (theirs,) = struct.unpack_from("<Q", body, 0)
+        if build is None and theirs != BUILD:
+            BUILD = theirs
+            s.close()
+            return self.session(app)
         if app is not None:
             s.sendall(frame(T_SET_APP, 2, struct.pack("<Q", 1) + text(app)))
         return s
@@ -281,10 +298,10 @@ class Typist:
         return self._out(ty, body)
 
     def get_config(self):
-        """Returns (config_gen, layout, loaded_packs_mask) from T_GET_CONFIG (PROTO 17: exactly 44 body bytes, u32 LE mask at 29)."""
+        """Returns (config_gen, layout, loaded_packs_mask) from T_GET_CONFIG (PROTO 20: exactly 46 body bytes, u32 LE mask at 29)."""
         self.seq += 1
         ty, body = self.call(frame(T_GET_CONFIG, self.seq))
-        if ty != T_CONFIG or len(body) != 44:
+        if ty != T_CONFIG or len(body) != 46:
             return None
         (gen,) = struct.unpack_from("<Q", body, 0)
         (packs,) = struct.unpack_from("<I", body, 29)
@@ -389,8 +406,8 @@ def bell_checks():
             s.close()
             end = b"x"
             deadline = time.time() + 3
-            while end and time.time() < deadline:
-                end = rings(bells[0], 1)
+            while end != b"" and time.time() < deadline:  # None: nothing came yet
+                end = rings(bells[0], max(0.0, deadline - time.time()))
             check(f"doorbell ({name}): ends with its connection", end == b"", repr(end))
             check(f"doorbell ({name}): the other connection's lives on", rings(other_bells[0], 0.2) is None)
             for x in (other, *bells, *other_bells):
@@ -436,7 +453,7 @@ def malformed(e):
 
 def old_protocols(e):
     """The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end."""
-    for old in (12, 17, 18):
+    for old in (12, 17, 18, 19):
         s = e.connect()
         s.settimeout(5)
         s.sendall(frame(T_HELLO, 3, struct.pack("<QII", 0, os.getpid(), 0) + text(""), proto=old))
@@ -447,6 +464,19 @@ def old_protocols(e):
             got = repr(why)
         s.close()
         check(f"protocol {old} is refused", got == ((20, PROTO, T_REFUSE, 3), 1, True), repr(got))
+
+
+def another_build(e):
+    """An addon of another build hash shows no window over an empty composition, so the engine opens no symbol menu for it
+    (on by default under key scheme 2); the engine's own build has it."""
+    for name, build, menu in (("own", None, True), ("another", BUILD ^ 1, False)):
+        t = Typist(e.session(app="kate", build=build))
+        o = t.key(KIND_CHAR, ord("`"))
+        check(f"{name} build: the symbol menu {'opens' if menu else 'stays closed'}", bool(o) and (o[3] >= 0 and o[2] == "") == menu, repr(o))
+        t.key(KIND_ESC)
+        got = t.sentence("ㄘㄜˋ ㄕˋ")
+        check(f"{name} build: the letters after it are typed", bool(got) and got.endswith("測試"), repr(got))
+        t.s.close()
 
 
 def main():
@@ -475,6 +505,7 @@ def main():
 
         malformed(e)
         old_protocols(e)
+        another_build(e)
 
         # Frame begun, not finished.
         s = e.session()
@@ -537,6 +568,10 @@ def main():
 
         other_uid(data)
         sandbox(e)
+
+        hung = os.path.join(TMP, "data-hung-up")
+        os.makedirs(hung)
+        hung_up_terminal(hung)
 
         # NotReady while loading (an engine of its own, held back by the development hook).
         d2 = os.path.join(TMP, "data2")
@@ -666,7 +701,7 @@ def clear_learning_checks(e, data):
                 sm.sendall(frame(T_GET_CONFIG, 2))
                 ty_c, seq_c, body_c = read_msg(sm)
                 # learning_status_flags is at byte offset 26 in ClientConfig (bit 0 = LEARNING_STATUS_UNAVAILABLE).
-                unavailable = ty_c == T_CONFIG and seq_c == 2 and len(body_c) == 44 and (body_c[26] & 1) != 0
+                unavailable = ty_c == T_CONFIG and seq_c == 2 and len(body_c) == 46 and (body_c[26] & 1) != 0
                 sm.sendall(frame(T_CLEAR_LEARNING, 3))
                 ty_r, seq_r, body_r = read_msg(sm)
                 check("ClearLearning on memory-only engine returns Cleared{ok: false}",
@@ -1240,19 +1275,62 @@ PROBE = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv
          "print('served' if len(b)==16 and b[6]==0x81 else 'closed')\n")
 
 
-def run_probe(prefix, e):
+# PROBE from a second thread, after the first one has ended: /proc/<pid>/root of such a process shows nothing.
+LEADERLESS = ("import ctypes,os,platform,sys,threading,time\ncode=sys.argv.pop(1)\n"
+              "def rest():\n for _ in range(500):\n  if 'State:\\tZ' in open('/proc/%d/status'%os.getpid()).read(): break\n  time.sleep(0.01)\n"
+              " else: os._exit(3)\n exec(code,{})\n sys.stdout.flush()\n os._exit(0)\n"
+              "threading.Thread(target=rest).start()\nctypes.CDLL(None).syscall(60 if platform.machine()=='x86_64' else 93, 0)\n")
+
+
+# PROBE after its root folder, which it owns, has been closed to everyone: looking into it fails with something else than "not found".
+CLOSED_ROOT = "import os,socket,sys\nd,sys.argv[1]=os.path.split(sys.argv[1])\nos.chdir(d)\nos.chmod('/',0)\n" + PROBE
+
+
+def run_probe(prefix, e, code=(PROBE,)):
     try:
-        r = subprocess.run(prefix + [sys.executable, "-c", PROBE, e.sock, hello().hex()], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(prefix + [sys.executable, "-c", *code, e.sock, hello().hex()], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as x:
         return None, repr(x)
     return r.stdout.strip(), (r.returncode, r.stderr.strip()[-300:])
 
 
+# Runs a command as uid:gid ($1) in a tmpfs root that holds the folders of the real one: a strict snap runs in the root of its base.
+OTHER_ROOT = ('set -e; u=$1; shift; mount -t tmpfs none /mnt; for p in /*; do n=/mnt$p; [ "$p" = /mnt ] || if [ -L "$p" ]; then cp -P "$p" "$n"; '
+              'elif [ -d "$p" ]; then mkdir "$n"; mount --rbind "$p" "$n"; fi; done; exec chroot --userspec="$u" /mnt "$@"')
+
+
+def hung_up_terminal(data):
+    """The engine lives on when nobody can read its stderr: it loads, and refusing a program costs that program alone. The refused one is a
+    peer that has ended before the engine looks at it."""
+    if not LINUX:
+        return skip("engine without a terminal", "Linux only")
+    e = Engine("hung-up", data, hung_up=True)
+    try:
+        s = e.wait_ready(60)
+        check("an engine whose terminal is closed loads", s is not None)
+        if not s:
+            return
+        s.close()
+        os.kill(e.pid, signal.SIGSTOP)
+        subprocess.run([sys.executable, "-c", "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])", e.sock], check=True, timeout=10)
+        os.kill(e.pid, signal.SIGCONT)
+        time.sleep(0.5)
+        s = e.wait_ready(10)
+        check("it serves the next program after it refused one", s is not None)
+        if s:
+            s.close()
+    finally:
+        e.stop()
+
+
 def sandbox(e):
-    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served. (d), a peer gone before the check, is the
+    """§3 (a)-(c): sandboxed peers are closed, and one whose first thread has ended, which cannot be checked; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own root (what a
+    program started from the terminal of a classic snap looks like, with mounts of its own on newer snapd; a strict snap has another root). (d), a peer gone before the check, is the
     Rust unit test socket::tests::a_peer_that_has_ended_is_unknown: from here a closed and an unanswered gone peer look alike."""
     if not LINUX:
         return skip("sandbox peers", "Linux only")
+    got, why = run_probe([], e, (LEADERLESS, PROBE))
+    check("a peer whose first thread has ended cannot be checked and is closed", got == "closed", repr((got, why)))
     run = os.path.dirname(os.path.dirname(e.sock))
     if shutil.which("bwrap"):
         info = os.path.join(TMP, "flatpak-info")
@@ -1269,14 +1347,44 @@ def sandbox(e):
             check("sandbox (a): a peer with /.flatpak-info is closed", got == "closed", repr((got, why)))
     else:
         skip("sandbox (a) bwrap /.flatpak-info", "bwrap is not installed")
+    # The same without bwrap, which many machines do not let make a user namespace.
+    for tag, script, want, *code in [("a root of its own without /.flatpak-info", OTHER_ROOT, "served"),
+                              ("(a) a root of its own with /.flatpak-info", OTHER_ROOT.replace("exec chroot", ": > /mnt/.flatpak-info; exec chroot"), "closed"),
+                              ("(a) a root of its own whose /.flatpak-info is a link to nothing", OTHER_ROOT.replace("exec chroot", "ln -s /none /mnt/.flatpak-info; exec chroot"), "closed"),
+                              ("a root of its own that cannot be searched for /.flatpak-info", OTHER_ROOT.replace("exec chroot", 'chown "$u" /mnt; exec chroot'), "closed", CLOSED_ROOT)]:
+        prefix = ["sudo", "-n", "unshare", "--mount", "sh", "-c", script, "sh", f"{os.getuid()}:{os.getgid()}"]
+        if not shutil.which("sudo") or subprocess.run(prefix + ["true"], capture_output=True).returncode != 0:
+            skip(f"sandbox {tag}", "no passwordless sudo to make a root folder")
+            continue
+        got, why = run_probe(prefix, e, code or (PROBE,))
+        check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))
     user_systemd = shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1) \
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
-    for tag, unit in [("(b) app-flatpak- scope", "app-flatpak-bopomolatest-1"), ("(c) snap. scope", "snap.bopomolatest.probe")]:
+    user = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        with open("/sys/module/apparmor/parameters/enabled") as f:
+            apparmor = f.read().strip() == "Y"
+    except OSError:
+        apparmor = False
+    own_mounts = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", user]
+    own_root = ["sudo", "-n", "unshare", "--mount", "sh", "-c", OTHER_ROOT, "sh", f"{os.getuid()}:{os.getgid()}"]
+    for tag, unit, inner, want in [
+        ("(b) app-flatpak- scope", "app-flatpak-bopomolatest-1", [], "closed"),
+        ("(c) snap. scope with a root of its own", "snap.bopomolatest.strict", own_root, "closed"),
+        ("(c) snap. scope with mounts of its own and the engine's root", "snap.bopomolatest.parallel", own_mounts, "served"),
+        ("(c) snap. scope with the engine's mounts", "snap.bopomolatest.classic", [], "served"),
+    ]:
         if not user_systemd:
             skip(f"sandbox {tag}", "no user systemd instance (systemctl --user) on this machine")
             continue
-        got, why = run_probe(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}-{os.getpid()}"], e)
-        check(f"sandbox {tag}: the peer is closed", got == "closed", repr((got, why)))
+        if inner and subprocess.run(inner + ["true"], capture_output=True).returncode != 0:
+            skip(f"sandbox {tag}", "no passwordless sudo to make a mount namespace")
+            continue
+        if unit.endswith(".parallel") and not apparmor:
+            skip(f"sandbox {tag}", "no AppArmor on this machine: a peer without a label is refused")
+            continue
+        got, why = run_probe(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}-{os.getpid()}"] + inner, e)
+        check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))
 
 
 if __name__ == "__main__":

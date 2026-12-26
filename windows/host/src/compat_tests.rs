@@ -1,6 +1,6 @@
-//! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.1. Runs on every platform.
+//! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.2. Runs on every platform.
 use crate::compat_matrix::{Dll, Press, Shown, State, RELEASES};
-use crate::engine::{self, probe, Answer, LearnAuth, Owner};
+use crate::engine::{self, probe, Answer, LearnAuth, Owner, OwnerDll};
 use crate::profile::ClientPolicy;
 use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, Direct, Need, Snap, ESC, ONE_AT_A_TIME, SPACE};
 use shanjie_win_proto::compat::{to_wire, WireVer, OLD_WIRES};
@@ -57,7 +57,7 @@ pub fn config_frame(s: &Settings, proto: u16) -> Vec<u8> {
 pub fn old_owned(s: &Settings, ver: WireVer) -> Direct {
     let core = Direct::with_settings(s);
     // SAFETY: a live engine of this thread.
-    check(unsafe { probe::owned_by(core.0, s, ver) }, "the settings of an old owner apply");
+    check(unsafe { probe::owned_by(core.0, s, OwnerDll { ver, same_build: false }) }, "the settings of an old owner apply");
     core
 }
 
@@ -331,6 +331,22 @@ fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
     reached.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why the symbol menu is off for an owner of 1.3.2 too. Its `out_ok` takes a window over an empty composition, so the answer is sent; but with a host of another
+/// build the DLL clears the window, and the next key would go to a menu that nobody sees. With its own host it shows it.
+#[test]
+fn the_dll_of_1_3_2_drops_a_menu_it_was_sent() {
+    let s = Settings { symbol_menu: true, ..Settings::default() };
+    let core = Direct::with_settings(&s);
+    let menu = core.key(chr('`'));
+    check(menu.preedit.is_empty() && menu.selected == 0 && !menu.candidates.is_empty(), "the menu of a current owner opens over nothing");
+    let r = RELEASES.iter().find(|r| r.proto == 19).need("1.3.2");
+    let (config, frame) = (config_frame(&s, 19), out_frame(&menu, 19));
+    let (own, other) = ((r.open)(&config, false), (r.open)(&config, true));
+    check(own.state(&frame).open && own.shown(&frame).candidates.len() == menu.candidates.len(), "shown with a host of the same build");
+    let (st, shown) = (other.state(&frame), other.shown(&frame));
+    check(!st.open && !st.composing && shown.candidates.is_empty() && shown.selected == -1, "dropped with a host of another build");
+}
+
 // ---- the four settings follow the owner (§4.3.1) ----
 
 struct Session(#[allow(dead_code)] MutexGuard<'static, ()>);
@@ -364,18 +380,25 @@ fn settle() {
 #[derive(Clone, Copy)]
 struct Conn {
     ver: WireVer,
+    same_build: bool,
     me: Owner,
 }
 
 impl Conn {
+    /// A DLL of a released version, or for the current protocol the one that came with this host.
     fn new(ver: WireVer) -> Conn {
         static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
-        Conn { ver, me: Owner { conn: NEXT.fetch_add(1, Ordering::SeqCst), ctx: 1 } }
+        Conn { ver, same_build: !ver.is_old(), me: Owner { conn: NEXT.fetch_add(1, Ordering::SeqCst), ctx: 1 } }
+    }
+
+    /// A DLL that speaks the current protocol and is of another build.
+    fn of_another_build() -> Conn {
+        Conn { same_build: false, ..Conn::new(WireVer::V20) }
     }
 
     fn raw(self, k: Key) -> Out {
         let auth = LearnAuth { write: false, read: true };
-        match engine::key_from_version(self.ver, self.me, k, ClientPolicy::chat_desktop(), &[], auth, false).0 {
+        match engine::key_from_dll(OwnerDll { ver: self.ver, same_build: self.same_build }, self.me, k, ClientPolicy::chat_desktop(), &[], auth, false).0 {
             Answer::Out(o) => o,
             _ => fail("the engine answers"),
         }
@@ -412,11 +435,11 @@ impl Conn {
     }
 }
 
-const OLD_VERS: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
+const OLD_VERS: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
 type Features = (bool, u8, u8, bool);
 /// The four settings as an old DLL needs them, whatever the user's are.
 fn for_old(ver: WireVer) -> Features {
-    (false, 1, 0, ver == WireVer::V18)
+    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19))
 }
 /// As the user set them: `user(menu, vertical)`.
 const MENU_HORIZONTAL: Features = (true, 0, 9, true);
@@ -430,7 +453,7 @@ fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
 fn the_four_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
-    let new = Conn::new(WireVer::V19);
+    let new = Conn::new(WireVer::V20);
     check(new.features() == MENU_HORIZONTAL, "a current connection has the user's settings");
     for ver in OLD_VERS {
         let old = Conn::new(ver);
@@ -449,11 +472,104 @@ fn the_four_settings_follow_the_owner() {
     // The entry without a version (Linux, and Windows until the host passes one) is a current owner.
     let old = Conn::new(WireVer::V12);
     old.keys("s u 3");
-    let me = Conn::new(WireVer::V19).me;
+    let me = Conn::new(WireVer::V20).me;
     let auth = LearnAuth { write: false, read: true };
     let (Answer::Out(o), _) = engine::key_with_full_width(me, chr('`'), ClientPolicy::chat_desktop(), &[], auth, false) else { fail("the engine answers") };
     check(o.candidate_selected == 0 && o.preedit.is_empty(), "the symbol menu opens on the entry without a version");
     engine::release(me);
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: an old DLL takes the Ctrl marks of key scheme 1 and passes its Shift symbols on, whatever the user chose since.
+/// The core does the same for it, so no key is taken and then lost; a current connection has the user's choice.
+#[test]
+fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
+    let _s = session();
+    let details = Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..user(false, true) };
+    let one = |c: &Conn, keys: &str| {
+        c.clear();
+        let o = c.keys(keys);
+        c.clear();
+        (o.handled, String::from_utf16_lossy(&o.preedit))
+    };
+    let marks = |c: &Conn| [one(c, "C+,"), one(c, "C+S+1"), one(c, "S+,")];
+    let (yes, no) = (|s: &str| (true, s.to_string()), (false, String::new()));
+    engine::apply_settings_in_place(&details);
+    let new = Conn::new(WireVer::V20);
+    let users = [no.clone(), no.clone(), yes("，")];
+    let schemes = [yes("，"), yes("！"), no.clone()];
+    check(marks(&new) == users, "a current connection has the user's");
+    for ver in OLD_VERS {
+        let old = Conn::new(ver);
+        check(marks(&old) == schemes, "an old one has the key scheme's");
+        check(marks(&new) == users, "and leaves nothing behind");
+        // Chosen while the old connection owns the engine.
+        old.keys("s u 3");
+        engine::apply_settings_in_place(&user(false, true));
+        check(marks(&old) == schemes, "without the details");
+        old.keys("s u 3");
+        engine::apply_settings_in_place(&details);
+        check(marks(&old) == schemes, "and with them again");
+        check(marks(&new) == users, "which the next current one gets");
+        // Turned on under key scheme 0, the Ctrl marks reach an old owner as before.
+        engine::apply_settings_in_place(&Settings { key_scheme: 0, ctrl_punct_mode: Some(1), ..user(false, true) });
+        check(one(&old, "C+,") == yes("，"), "on is on");
+        engine::apply_settings_in_place(&details);
+        engine::release(old.me);
+    }
+    engine::release(new.me);
+}
+
+/// The protocol stays and the build changes: the DLL still drops the window of a menu and draws nine rows in one column (`sanitize_mismatched_out`), so
+/// the core opens no more than that for it. What the DLL knows from the protocol stays the user's: the full-width state, the Ctrl and Shift marks.
+#[test]
+fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
+    const DRAWS: Features = (false, 1, 0, true);
+    let _s = session();
+    let details = Settings { shift_punct: 1, ..user(true, false) };
+    engine::apply_settings_in_place(&details);
+    let (other, new) = (Conn::of_another_build(), Conn::new(WireVer::V20));
+    let marks = |c: &Conn| {
+        ["C+,", "S+,"].map(|k| {
+            c.clear();
+            let o = c.keys(k);
+            c.clear();
+            (o.handled, String::from_utf16_lossy(&o.preedit))
+        })
+    };
+    let users = [(true, "，".to_string()), (true, "，".to_string())];
+    check(new.features() == MENU_HORIZONTAL && marks(&new) == users, "the DLL of this build has the user's settings");
+    check(other.features() == DRAWS && marks(&other) == users, "the other one has the windows it draws");
+    // The backtick does what it does with the menu off, and the letters after it are typed.
+    let o = other.raw(chr('`'));
+    check(o.candidate_selected < 0 && o.preedit == [u16::from(b'`')], "the leader, which is shown");
+    other.clear();
+    check(!other.keys("s u 3").preedit.is_empty(), "the next letters are a syllable");
+    check(new.features() == MENU_HORIZONTAL, "nothing is left behind for the DLL of this build");
+    // The Ctrl keys off, which takes the menu with them (docs/spec/keys-and-composition.md §4.1.5).
+    engine::apply_settings_in_place(&Settings { ctrl_punct_mode: Some(2), ..details.clone() });
+    let users = [(false, String::new()), (true, "，".to_string())];
+    check(marks(&new) == users && marks(&other) == users, "both have the Ctrl keys off");
+    check(new.raw(chr('`')).preedit == [u16::from(b'`')], "the leader in place of the menu");
+    new.clear();
+    engine::apply_settings_in_place(&details);
+    // Settings changed in the middle of its composition, both ways.
+    for by_field in [false, true] {
+        for (menu, vertical, want) in [(false, true, VERTICAL), (true, false, MENU_HORIZONTAL)] {
+            other.keys("s u 3");
+            if by_field {
+                engine::update_in_place_field(|s| {
+                    s.symbol_menu = menu;
+                    s.candidate_vertical = vertical;
+                });
+            } else {
+                engine::apply_settings_in_place(&Settings { symbol_menu: menu, candidate_vertical: vertical, ..details.clone() });
+            }
+            check(other.features() == DRAWS, "a change does not reach it");
+            check(new.features() == want, "and reaches the DLL of this build");
+        }
+    }
+    engine::release(other.me);
+    engine::release(new.me);
 }
 
 #[test]
@@ -461,7 +577,7 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
     let _s = session();
     for ver in OLD_VERS {
         engine::apply_settings_in_place(&user(false, true));
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         // Both ways a setting is applied in place, in the middle of a composition of the old connection.
         for by_field in [false, true] {
             let set = |menu: bool, vertical: bool| {
@@ -513,7 +629,7 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
     let shared = unsafe { engine::share(src.0) }.need("the tables are shared");
     let rebuilt = || engine::rebuild_from_shared(&shared, repo_root(), &cfg).need("a rebuilt engine");
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         // Parked behind a composition of the old connection, then promoted when it lets go.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -559,7 +675,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     let cfg = user(true, false);
     engine::apply_settings_in_place(&cfg);
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
             // The four settings themselves.
             from.keys("s u 3");

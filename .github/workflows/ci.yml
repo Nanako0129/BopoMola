@@ -63,21 +63,29 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # What is compared. A PR: GitHub's merge of it (GITHUB_SHA) against that merge's first parent, the main it was merged into; what differs is
+          # the PR's own. The event's base.sha can be an older main: against that, everything merged to main in between counted as the PR's
+          # (2026-12-26, a PR of two files under linux/ had every surface switched on). Only if GITHUB_SHA is not that merge, the merge base with base.sha (three
+          # dots). A push compares the two trees directly (two dots), so commits a force push dropped from main still count.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$PR_HEAD" && "$(git rev-parse -q --verify "$GITHUB_SHA^2" || true)" == "$PR_HEAD" ]]; then
+            BASE=$(git rev-parse "$GITHUB_SHA^1")
+            range="$BASE..$GITHUB_SHA"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$BASE...$GITHUB_SHA"
+          else
+            range="$BASE..$GITHUB_SHA"
+          fi
           # A new branch (all-zero before) or a base outside the history (force
           # push) cannot be diffed, so everything runs.
           if [[ "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             run=true core=true mac_app=true win=true win_msi=true linux=true linux_fcitx5_old=true python=true
           else
-            # A PR compares against the merge base (three dots); a push compares
-            # the two trees directly (two dots), so commits a force push dropped
-            # from main still count. --no-renames: rename detection would fetch
-            # file contents; listing both the old and the new path is also the
-            # conservative answer.
-            range="$BASE..$GITHUB_SHA"
-            [[ "$GITHUB_EVENT_NAME" == pull_request ]] && range="$BASE...$GITHUB_SHA"
+            echo "compared: $range"
+            # --no-renames: rename detection would fetch file contents; listing both the old and the new path is also the conservative answer.
             out=$(git diff --no-renames --name-only "$range" | scripts/ci-changes.sh)
             run=$(sed -n 's/^run=//p' <<< "$out")
             core=$(sed -n 's/^core=//p' <<< "$out")
@@ -1971,7 +1979,8 @@ jobs:
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
 
-      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners.
+      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners, and what the
+      # `changes` job compares (§1.2).
       - name: CI workflow trusted runner routing checks (Python)
         run: python3 -m unittest tools/test_ci_workflow.py
 
@@ -2070,11 +2079,13 @@ jobs:
           python3 -c 'import sys, xml.etree.ElementTree as E; print("swift tests: %d testcases" % sum(1 for _ in E.parse(sys.argv[1]).iter("testcase")))' "$RUNNER_TEMP/swift-tests.xml"
 
       # docs/spec/semantic-rerank.md §8.6: the same tests with the timing build's blocks compiled in (never shipped). Its own tests exist only
-      # under the flag, so this run must have more test cases than the step above.
+      # under the flag, so this run must have more test cases than the step above. SHANJIE_RELEASE_BUILD goes into the same run: of what the tests link only
+      # the updater's signature rule reads it (docs/spec/install-and-update.md §4.3), so the rule that ships is tested without a build of its own.
+      # scripts/build-app.sh still refuses the two together.
       - name: Swift tests with the timing build
         run: |
           set -euo pipefail
-          swift test --package-path macos --force-resolved-versions --parallel -Xswiftc -DSHANJIE_TIMING --xunit-output "$RUNNER_TEMP/swift-tests-timing.xml"
+          swift test --package-path macos --force-resolved-versions --parallel -Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD --xunit-output "$RUNNER_TEMP/swift-tests-timing.xml"
           python3 -c 'import sys, xml.etree.ElementTree as E; a, b = (sum(1 for _ in E.parse(p).iter("testcase")) for p in sys.argv[1:3]); print("swift tests with the timing build: %d testcases (without: %d)" % (b, a)); sys.exit(0 if b > a else 1)' "$RUNNER_TEMP/swift-tests.xml" "$RUNNER_TEMP/swift-tests-timing.xml"
 
   # The Swift input method (docs/spec/release-and-ci.md, docs/spec/install-and-update.md
@@ -2245,7 +2256,7 @@ jobs:
       - name: "Step 7: acceptance checks 2, 3 and 6"
         run: EXPECTED_BUNDLE_ID=com.nyanako.inputmethod.shanjie scripts/check-app.sh "build/善解輸入法.app"
 
-      # Step 8: ten changed copies of the shipping build against
+      # Step 8: changed copies of the shipping build against
       # check-entitlements.sh and check-app.sh; none is
       # launched.
       - name: "Step 8: entitlement and Sparkle mutations"

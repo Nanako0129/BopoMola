@@ -17,6 +17,20 @@ pub const VAL_LAYOUT: &str = "Layout";
 pub const VAL_PUNCT_LAYOUT: &str = "PunctLayout";
 pub const VAL_CTRL_PUNCT: &str = "CtrlPunct";
 pub const VAL_SYMBOL_MENU: &str = "SymbolMenu";
+/// The key-habit details (docs/spec/keys-and-composition.md §4.1.5): each sets one key apart from `KeyScheme`; 0 follows it.
+/// `CtrlPunctMode` and `BacktickKey` come before the older on/off values `CtrlPunct` and `SymbolMenu` when they are stored.
+pub const VAL_SHIFT_PUNCT: &str = "ShiftPunct";
+pub const VAL_CTRL_PUNCT_MODE: &str = "CtrlPunctMode";
+pub const VAL_BACKTICK_KEY: &str = "BacktickKey";
+pub const VAL_SHIFT_LETTER: &str = "ShiftLetter";
+/// 0 follow / 1 full-width (`shanjie_engine_set_shift_punct`); also the range of `ClientConfig.shift_punct`.
+pub const SHIFT_PUNCT_MAX: u8 = 1;
+/// 0 follow / 1 on / 2 off (`shanjie_engine_set_ctrl_punct`); also the range of `ClientConfig.ctrl_punct_mode`.
+pub const CTRL_PUNCT_MODE_MAX: u8 = 2;
+/// 0 follow / 1 `·` / 2 the leader / 3 the symbol menu.
+pub const BACKTICK_KEY_MAX: u8 = 3;
+/// 0 follow / 1 a letter in the composition / 2 an English run.
+pub const SHIFT_LETTER_MAX: u8 = 2;
 pub const VAL_SPACE_BEHAVIOR: &str = "SpaceBehavior";
 /// Highest valid `SpaceBehavior` (`0` open candidates / `1` commit at end + space / `2` insert space unit).
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
@@ -45,6 +59,7 @@ pub const VAL_ENGLISH_REVERSAL_GUARD: &str = "EnglishReversalGuard";
 pub const VAL_ENGLISH_KEY_ORDER: &str = "EnglishKeyOrder";
 pub const VAL_ENGLISH_OVERWRITE: &str = "EnglishOverwrite";
 pub const VAL_ENGLISH_RAW_PREEDIT: &str = "EnglishRawPreedit";
+pub const VAL_ENGLISH_LOWER_FIRST: &str = "EnglishLowerFirst";
 pub const VAL_SHIFT_TOGGLE: &str = "ShiftToggle";
 pub const VAL_SHIFT_SIDE: &str = "ShiftSide";
 pub const VAL_CJK_SPACING: &str = "CjkSpacing";
@@ -163,9 +178,17 @@ pub struct Settings {
     pub layout: u8,
     /// 0 Apple / 1 McBopomofo / 3 Pinyin-Shuangpin (default 0; 2 is Linux-only Chewing).
     pub punct_layout: u8,
-    /// Whether Mac `KeyScheme == 0` enables the 11 MS Zhuyin Ctrl full-width punctuation shortcuts (default false).
+    /// The stored `CtrlPunct`, from before `CtrlPunctMode` (default false). Read `ctrl_punct_choice`, not this.
     pub ctrl_punct: bool,
-    /// Whether plain backtick (`` ` ``) on Zhuyin layouts opens the two-level symbol menu (default false on Windows; not in `ClientConfig`).
+    /// `CtrlPunctMode` as stored; `None` when absent or out of range. Read `ctrl_punct_choice`.
+    pub ctrl_punct_mode: Option<u8>,
+    /// `BacktickKey` as stored; `None` when absent or out of range. Read `backtick_choice`, `symbol_menu_on` and `backtick_key_code`. Not in `ClientConfig`.
+    pub backtick_key: Option<u8>,
+    /// What Shift+symbol types under key scheme 1: 0 follow / 1 full-width (default 0).
+    pub shift_punct: u8,
+    /// Shift+letter in a composition: 0 follow / 1 a letter / 2 an English run (default 0). Not in `ClientConfig`.
+    pub shift_letter: u8,
+    /// The stored `SymbolMenu`, from before `BacktickKey` (default false on Windows, by key scheme on Linux). Read `symbol_menu_on`, not this.
     pub symbol_menu: bool,
     /// Zhuyin plain Space behavior (`0` open candidates / `1` commit at end + space / `2` insert space unit, default 0).
     pub space_behavior: u8,
@@ -194,6 +217,8 @@ pub struct Settings {
     pub english_key_order: bool,
     pub english_overwrite: bool,
     pub english_raw_preedit: bool,
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8). Not in `ClientConfig`.
+    pub english_lower_first: bool,
     pub shift_toggle: bool,
     /// 0 both / 1 right / 2 left (default 0).
     pub shift_side: u8,
@@ -241,6 +266,10 @@ impl Default for Settings {
             layout: 0,
             punct_layout: 0,
             ctrl_punct: false,
+            ctrl_punct_mode: None,
+            backtick_key: None,
+            shift_punct: 0,
+            shift_letter: 0,
             symbol_menu: false,
             space_behavior: 0,
             shift_enter_commit_only: false,
@@ -259,6 +288,7 @@ impl Default for Settings {
             english_key_order: true,
             english_overwrite: false,
             english_raw_preedit: false,
+            english_lower_first: false,
             shift_toggle: true,
             shift_side: 0,
             cjk_spacing: false,
@@ -291,6 +321,18 @@ pub fn clamp_bool(v: Option<u32>, default: bool) -> bool {
         Some(1) => true,
         _ => default,
     }
+}
+
+/// `v` when it is a value up to `max`.
+pub fn stored_enum(v: Option<u32>, max: u8) -> Option<u8> {
+    v.and_then(|x| u8::try_from(x).ok()).filter(|x| *x <= max)
+}
+
+/// Whether the everyday full-width marks can all be typed (docs/spec/keys-and-composition.md §4.1.5): under key scheme 1 in the Zhuyin layouts that takes
+/// the Ctrl keys or the backtick leader. The settings pages refuse a choice that leaves neither, and `Settings::backtick_in_force` does not act on one
+/// that another way stored (the layout in the language bar's menu, the key scheme in fcitx5's). The symbol menu does not count.
+pub fn marks_reachable(key_scheme: u8, layout: u8, ctrl_punct_choice: u8, backtick_choice: u8) -> bool {
+    key_scheme != 1 || layout > 1 || ctrl_punct_choice != 2 || matches!(backtick_choice, 0 | 2)
 }
 
 pub fn clamp_enum(v: Option<u32>, max: u8, default: u8) -> u8 {
@@ -342,13 +384,15 @@ pub const SHUANGPIN_NAME_MAX_CHARS: usize = 64;
 pub const SHUANGPIN_NAME_MAX_BYTES: usize = 128;
 
 /// Characters a custom Double Pinyin display name never keeps: NUL and C0/C1 controls, DEL, BiDi controls, line and paragraph
-/// separators, zero-width characters, word joiners, BOM and Tag characters (SEC-06).
+/// separators, zero-width characters, word joiners, the soft hyphen, the Mongolian vowel separator, deprecated format characters, interlinear annotation
+/// marks, BOM and Tag characters (SEC-06).
 fn is_hidden_name_char(c: char) -> bool {
     matches!(c as u32,
         0x00..=0x1F | 0x7F | 0x80..=0x9F
         | 0x061C | 0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
         | 0x2028..=0x2029
-        | 0x200B..=0x200D | 0x2060..=0x2064 | 0xFEFF | 0xE0000..=0xE007F)
+        | 0x200B..=0x200D | 0x2060..=0x2064 | 0x00AD | 0x180E | 0x206A..=0x206F | 0xFFF9..=0xFFFB
+        | 0xFEFF | 0xE0000..=0xE007F)
 }
 
 /// Display name of an imported custom Double Pinyin scheme from a file's basename (SHUANGPIN-SCHEME-2, SEC-06), in this order:
@@ -377,7 +421,81 @@ pub fn sanitize_shuangpin_custom_name(raw_basename: &str) -> Option<String> {
     (!out.is_empty() && out != "." && out != "..").then(|| out.to_owned())
 }
 
+/// The text of a registry value whose type was checked to be `REG_SZ`: `buf` is what it was read into, `cb` the byte count that read gave. The count
+/// must be even, not 0 and fit `buf`; trailing NULs go (there may be none), and an embedded NUL or an unpaired surrogate refuses the value.
+pub fn decode_reg_sz(buf: &[u16], cb: usize) -> Option<String> {
+    if cb == 0 || cb % 2 != 0 {
+        return None;
+    }
+    let mut text = buf.get(..cb / 2)?;
+    while let [rest @ .., 0] = text {
+        text = rest;
+    }
+    if text.contains(&0) {
+        return None;
+    }
+    String::from_utf16(text).ok()
+}
+
+/// Whether updates are checked for automatically, from the Win32 code and the data of reading `UpdateAutoCheck` as a `REG_DWORD`. Nothing stored (no
+/// such value or key) means on, the default. Every other failure means off, a wrong type or a registry link included: the user may have switched it
+/// off, and a check connects to the network. The host's scheduler and the settings program both decide by this.
+pub const fn update_auto_check(rc: u32, data: u32) -> bool {
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    match rc {
+        ERROR_SUCCESS => data != 0,
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => true,
+        _ => false,
+    }
+}
+
 impl Settings {
+    /// Rule 1m's 11 Ctrl keys: 0 follow the key scheme / 1 on / 2 off (`shanjie_engine_set_ctrl_punct`). Without `CtrlPunctMode`, `CtrlPunct` 1 is on and 0
+    /// follows: key scheme 1 had the keys whatever `CtrlPunct` said.
+    pub fn ctrl_punct_choice(&self) -> u8 {
+        self.ctrl_punct_mode.unwrap_or(u8::from(self.ctrl_punct)).min(CTRL_PUNCT_MODE_MAX)
+    }
+
+    /// The backtick as the settings pages show it, `BacktickKey`'s values. Without one, `SymbolMenu` 1 is the symbol menu and anything else follows.
+    pub fn backtick_choice(&self) -> u8 {
+        self.backtick_key.unwrap_or(if self.symbol_menu { 3 } else { 0 }).min(BACKTICK_KEY_MAX)
+    }
+
+    /// The backtick as it acts: `backtick_choice`, or following the key scheme where that choice would leave the everyday marks without a key
+    /// (`marks_reachable`). The stored choice stays, and acts again once the layout, the key scheme or the Ctrl keys allow it.
+    fn backtick_in_force(&self) -> u8 {
+        let choice = self.backtick_choice();
+        if marks_reachable(self.key_scheme, self.layout, self.ctrl_punct_choice(), choice) { choice } else { 0 }
+    }
+
+    /// Whether the core's symbol menu is on (`shanjie_engine_set_symbol_menu`): chosen, or followed under key scheme 2.
+    pub fn symbol_menu_on(&self) -> bool {
+        match self.backtick_in_force() {
+            0 => self.key_scheme == 2,
+            c => c == 3,
+        }
+    }
+
+    /// `shanjie_engine_set_backtick_key`'s value: what the backtick does where the symbol menu is off.
+    pub fn backtick_key_code(&self) -> u8 {
+        match self.backtick_in_force() {
+            c @ (1 | 2) => c,
+            _ => 0,
+        }
+    }
+
+    /// The values to store for a `CtrlPunctMode` choice: `CtrlPunct` too, for a version from before it.
+    pub fn ctrl_punct_writes(choice: u8) -> [(&'static str, u32); 2] {
+        [(VAL_CTRL_PUNCT_MODE, u32::from(choice)), (VAL_CTRL_PUNCT, u32::from(choice == 1))]
+    }
+
+    /// The values to store for a `BacktickKey` choice under `key_scheme`: `SymbolMenu` too, for a version from before it.
+    pub fn backtick_writes(choice: u8, key_scheme: u8) -> [(&'static str, u32); 2] {
+        [(VAL_BACKTICK_KEY, u32::from(choice)), (VAL_SYMBOL_MENU, u32::from(choice == 3 || (choice == 0 && key_scheme == 2)))]
+    }
+
     /// The built-in scheme a non-custom setting selects (`1` GB, anything else Microsoft): the fail-closed fallback when the custom
     /// scheme cannot be read or loaded is always Microsoft (`0`).
     pub fn shuangpin_builtin(&self) -> u32 {
@@ -413,6 +531,10 @@ impl Settings {
             layout: clamp_enum(get(VAL_LAYOUT), 3, def.layout),
             punct_layout: clamp_win_punct_layout(get(VAL_PUNCT_LAYOUT), def.punct_layout),
             ctrl_punct: clamp_bool(get(VAL_CTRL_PUNCT), def.ctrl_punct),
+            ctrl_punct_mode: stored_enum(get(VAL_CTRL_PUNCT_MODE), CTRL_PUNCT_MODE_MAX),
+            backtick_key: stored_enum(get(VAL_BACKTICK_KEY), BACKTICK_KEY_MAX),
+            shift_punct: clamp_enum(get(VAL_SHIFT_PUNCT), SHIFT_PUNCT_MAX, def.shift_punct),
+            shift_letter: clamp_enum(get(VAL_SHIFT_LETTER), SHIFT_LETTER_MAX, def.shift_letter),
             symbol_menu: clamp_bool(get(VAL_SYMBOL_MENU), def.symbol_menu),
             space_behavior: clamp_enum(get(VAL_SPACE_BEHAVIOR), SPACE_BEHAVIOR_MAX, def.space_behavior),
             shift_enter_commit_only: clamp_bool(get(VAL_SHIFT_ENTER_COMMIT_ONLY), def.shift_enter_commit_only),
@@ -431,6 +553,7 @@ impl Settings {
             english_key_order: clamp_bool(get(VAL_ENGLISH_KEY_ORDER), def.english_key_order),
             english_overwrite: clamp_bool(get(VAL_ENGLISH_OVERWRITE), def.english_overwrite),
             english_raw_preedit: clamp_bool(get(VAL_ENGLISH_RAW_PREEDIT), def.english_raw_preedit),
+            english_lower_first: clamp_bool(get(VAL_ENGLISH_LOWER_FIRST), def.english_lower_first),
             shift_toggle: clamp_bool(get(VAL_SHIFT_TOGGLE), def.shift_toggle),
             shift_side: clamp_enum(get(VAL_SHIFT_SIDE), 2, def.shift_side),
             cjk_spacing: clamp_bool(get(VAL_CJK_SPACING), def.cjk_spacing),
@@ -525,9 +648,11 @@ impl Settings {
             app_chat_state: crate::APP_CHAT_HIDDEN,
             update_avail: (0, 0, 0),
             candidate_size: self.candidate_size.min(CANDIDATE_SIZE_MAX),
-            ctrl_punct: self.ctrl_punct,
+            ctrl_punct: self.ctrl_punct_choice() == 1,
             space_behavior: self.space_behavior.min(SPACE_BEHAVIOR_MAX),
             simplified_output: self.simplified_output,
+            shift_punct: self.shift_punct.min(SHIFT_PUNCT_MAX),
+            ctrl_punct_mode: self.ctrl_punct_choice(),
         }
     }
 
@@ -583,6 +708,7 @@ mod tests {
         assert!(s.english_key_order);
         assert!(!s.english_overwrite);
         assert!(!s.english_raw_preedit);
+        assert!(!s.english_lower_first);
         assert!(s.shift_toggle);
         assert_eq!(s.shift_side, 0);
         assert!(!s.cjk_spacing);
@@ -839,6 +965,17 @@ mod tests {
     }
 
     #[test]
+    fn english_lower_first_parses_clamps_and_does_not_affect_client_config() {
+        let def = Settings::default();
+        assert!(!Settings::from_lookup(|_| None, std::iter::empty()).english_lower_first);
+        for (raw, want) in [(0u32, false), (1, true), (2, false), (u32::MAX, false)] {
+            let s = Settings::from_lookup(|k| (k == VAL_ENGLISH_LOWER_FIRST).then_some(raw), std::iter::empty());
+            assert_eq!(s.english_lower_first, want, "raw={raw}");
+            assert!(!s.affects_client_config(&def) && !s.affects_w1_engine_setter(&def) && !s.affects_w1_packs(&def));
+        }
+    }
+
+    #[test]
     fn candidate_size_parses_clamps_projects_and_affects_client_config() {
         let def = Settings::default();
         assert_eq!(def.candidate_size, 0);
@@ -1029,6 +1166,62 @@ mod tests {
         assert!(String::from_utf16(&[0x61, 0xD800, 0x62]).ok().and_then(|s| sanitize_shuangpin_custom_name(&s)).is_none());
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: without the new values nothing a user has changes; a stored one decides alone; what is written for an
+    /// earlier version is what it does there.
+    #[test]
+    fn the_key_habit_details_read_the_older_values_and_come_before_them() {
+        let of = |vals: &[(&str, u32)]| Settings::from_lookup(|k| vals.iter().find(|(n, _)| *n == k).map(|v| v.1), std::iter::empty());
+        let got = |s: &Settings| (s.ctrl_punct_choice(), s.symbol_menu_on(), s.backtick_key_code(), s.shift_punct, s.shift_letter);
+        for scheme in [0u32, 1] {
+            let old = |vals: &[(&str, u32)]| got(&of(&[&[(VAL_KEY_SCHEME, scheme)][..], vals].concat()));
+            assert_eq!(old(&[]), (0, false, 0, 0, 0));
+            assert_eq!(old(&[(VAL_CTRL_PUNCT, 0), (VAL_SYMBOL_MENU, 0)]), (0, false, 0, 0, 0), "CtrlPunct 0 is not off: key scheme 1 has the keys");
+            assert_eq!(old(&[(VAL_CTRL_PUNCT, 1), (VAL_SYMBOL_MENU, 1)]), (1, true, 0, 0, 0));
+            for older in [&[][..], &[(VAL_CTRL_PUNCT, 0), (VAL_SYMBOL_MENU, 0)], &[(VAL_CTRL_PUNCT, 1), (VAL_SYMBOL_MENU, 1)]] {
+                for (mode, want) in [(0, 0), (1, 1), (2, 2)] {
+                    assert_eq!(old(&[older, &[(VAL_CTRL_PUNCT_MODE, mode)]].concat()).0, want, "CtrlPunctMode {mode} decides alone");
+                }
+                for (key, menu, code) in [(0, false, 0), (1, false, 1), (2, false, 2), (3, true, 0)] {
+                    let g = old(&[older, &[(VAL_BACKTICK_KEY, key)]].concat());
+                    assert_eq!((g.1, g.2), (menu, code), "BacktickKey {key} decides alone");
+                }
+                let bad = &[(VAL_CTRL_PUNCT_MODE, 3), (VAL_BACKTICK_KEY, 4), (VAL_SHIFT_PUNCT, 2), (VAL_SHIFT_LETTER, u32::MAX)];
+                assert_eq!(old(&[older, bad].concat()), old(older), "a value out of range is no value");
+            }
+            for choice in 0..=CTRL_PUNCT_MODE_MAX {
+                let writes = Settings::ctrl_punct_writes(choice);
+                assert_eq!(of(&writes).ctrl_punct_choice(), choice);
+                assert_eq!(of(&writes[1..]).ctrl_punct_choice() == 1, choice == 1, "an earlier version has it on or as its key scheme says");
+            }
+            for choice in 0..=BACKTICK_KEY_MAX {
+                let writes = Settings::backtick_writes(choice, scheme as u8);
+                assert_eq!(of(&writes).backtick_choice(), choice);
+                assert_eq!(of(&writes[1..]).symbol_menu_on(), choice == 3);
+            }
+        }
+        assert_eq!(got(&of(&[(VAL_SHIFT_PUNCT, 1), (VAL_SHIFT_LETTER, 2)])), (0, false, 0, 1, 2));
+        // What a DLL decides by is on the wire; the other two act where it takes every key anyway.
+        for (vals, wire) in [
+            (&[][..], (0, 0, false)),
+            (&[(VAL_CTRL_PUNCT, 1)], (0, 1, true)),
+            (&[(VAL_CTRL_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2)], (0, 2, false)),
+            (&[(VAL_CTRL_PUNCT_MODE, 1), (VAL_SHIFT_PUNCT, 1)], (1, 1, true)),
+            (&[(VAL_BACKTICK_KEY, 2), (VAL_SHIFT_LETTER, 1)], (0, 0, false)),
+        ] {
+            let c = of(vals).to_client_config(1, 0, 0);
+            assert_eq!((c.shift_punct, c.ctrl_punct_mode, c.ctrl_punct), wire, "{vals:?}");
+            assert_eq!(of(vals).affects_client_config(&Settings::default()), wire != (0, 0, false));
+        }
+        for (scheme, layout, ctrl, backtick, want) in [(1, 0, 2, 1, false), (1, 1, 2, 3, false), (1, 0, 2, 0, true), (1, 0, 2, 2, true), (1, 0, 0, 1, true), (1, 0, 1, 3, true), (1, 2, 2, 1, true), (0, 0, 2, 1, true), (2, 0, 2, 1, true)] {
+            assert_eq!(marks_reachable(scheme, layout, ctrl, backtick), want, "{scheme} {layout} {ctrl} {backtick}");
+            // Stored all the same (the layout or the key scheme changed elsewhere), the backtick follows the key scheme, and the choice stays.
+            let s = Settings { key_scheme: scheme, layout, ctrl_punct_mode: Some(ctrl), backtick_key: Some(backtick), ..Settings::default() };
+            let acts = if want { backtick } else { 0 };
+            assert_eq!((s.symbol_menu_on(), s.backtick_key_code()), (acts == 3 || (acts == 0 && scheme == 2), if acts == 3 { 0 } else { acts }));
+            assert_eq!(s.backtick_choice(), backtick);
+        }
+    }
+
     #[test]
     fn ctrl_punct_and_space_behavior_parse_clamp_and_project_to_client_config() {
         let def = Settings::default();
@@ -1051,7 +1244,7 @@ mod tests {
             m.insert(VAL_SYMBOL_MENU, raw);
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.symbol_menu, want, "symbol_menu raw={raw}");
-            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (PROTO stays 18)");
+            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (no field of the wire)");
         }
 
         for raw in 0u32..=u32::from(SPACE_BEHAVIOR_MAX) {
@@ -1112,5 +1305,160 @@ mod tests {
             assert!(!s.affects_w1_engine_setter(&def));
             assert!(!s.affects_w1_packs(&def));
         }
+    }
+
+    #[test]
+    fn app_profiles_merge_names_that_differ_in_case_and_update_at_the_cap() {
+        let row = |n: &str, v: u32| (n.to_owned(), v);
+        let s = Settings::from_lookup(|_| None, [row("A.exe", 0), row("a.EXE", 1)]);
+        assert_eq!(s.app_profiles, BTreeMap::from([("a.exe".to_owned(), 1)]));
+
+        let mut rows: Vec<(String, u32)> = (0..APP_PROFILES_MAX).map(|i| (format!("app{i:03}.exe"), 0)).collect();
+        rows.extend([row("APP000.exe", 1), row("new.exe", 1)]);
+        let s = Settings::from_lookup(|_| None, rows);
+        assert_eq!(s.app_profiles.len(), APP_PROFILES_MAX);
+        assert_eq!(s.app_profiles.get("app000.exe"), Some(&1), "a name already there is updated");
+        assert!(!s.app_profiles.contains_key("new.exe"), "a new one past the cap is not taken");
+    }
+
+    #[test]
+    fn app_profile_names_with_a_nul_or_a_look_alike_are_refused() {
+        for bad in ["a\0.exe", "a\u{FFFD}.exe", "\u{212A}.exe", "a.exe "] {
+            assert_eq!(sanitize_app_profile_name(bad), None, "{bad:?}");
+        }
+        // Only `.` and `..` are special; three dots are a legal file name.
+        assert_eq!(sanitize_app_profile_name("...").as_deref(), Some("..."));
+    }
+
+    /// Characters nobody sees in a file name do not stay in the display name.
+    #[test]
+    fn custom_name_drops_soft_hyphens_and_other_invisible_format_characters() {
+        let hidden = ['\u{00AD}', '\u{180E}', '\u{206A}', '\u{206F}', '\u{FFF9}', '\u{FFFA}', '\u{FFFB}'];
+        for c in hidden {
+            assert_eq!(sanitize_shuangpin_custom_name(&format!("a{c}b.json")).as_deref(), Some("ab.json"), "U+{:04X}", c as u32);
+            assert_eq!(sanitize_shuangpin_custom_name(&c.to_string()), None, "U+{:04X} alone", c as u32);
+        }
+        // Their neighbours are visible or none of ours.
+        assert_eq!(sanitize_shuangpin_custom_name("®\u{180F}\u{FFFC}a").as_deref(), Some("®\u{180F}\u{FFFC}a"));
+    }
+
+    #[test]
+    fn custom_name_is_cut_at_64_scalars_or_128_bytes_between_characters() {
+        let kept = |s: &str| sanitize_shuangpin_custom_name(s).unwrap();
+        let same = |s: String| assert_eq!(kept(&s), s);
+        same("é".repeat(64)); // 128 bytes
+        same("\u{1F600}".repeat(32)); // 128 bytes
+        same(format!("{}\u{1F600}", "a".repeat(63))); // 64 scalars
+        assert_eq!(kept(&"中".repeat(43)), "中".repeat(42)); // 129 bytes
+        assert_eq!(kept(&"\u{1F600}".repeat(33)), "\u{1F600}".repeat(32));
+        assert_eq!(kept(&"a".repeat(65)), "a".repeat(64));
+    }
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// What the settings program and the host take out of the bytes of a `REG_SZ`.
+    #[test]
+    fn reg_sz_takes_whole_text_and_refuses_nuls_inside_and_odd_or_wrong_lengths() {
+        let whole = |s: &[u16]| decode_reg_sz(s, s.len() * 2);
+        assert_eq!(whole(&units("1.2.3")).as_deref(), Some("1.2.3"), "a missing NUL is no error");
+        assert_eq!(whole(&units("1.2.3\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(whole(&units("1.2.3\0\0\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(whole(&units("\0")).as_deref(), Some(""));
+        assert_eq!(whole(&units("a\0b\0")), None, "a NUL inside");
+        assert_eq!(whole(&[0x61, 0xD800]), None, "a lone surrogate");
+        // The value changed between the two reads: only the bytes the second one gave count, and they must fit.
+        let old = units("1.2.3\0");
+        assert_eq!(decode_reg_sz(&old, 6).as_deref(), Some("1.2"));
+        for cb in [0usize, 5, 11, 13, 14, usize::MAX] {
+            assert_eq!(decode_reg_sz(&old, cb), None, "{cb} bytes");
+        }
+    }
+
+    /// `UpdateAutoCheck` is on when nothing was ever stored. Anything else that is not a readable DWORD is off: no connection the user may have switched off.
+    #[test]
+    fn auto_check_is_on_only_for_a_missing_value_or_a_nonzero_dword() {
+        const NOT_FOUND: [u32; 2] = [2, 3];
+        const OTHER: [u32; 6] = [5, 6, 234, 1018, 1630, u32::MAX];
+        for rc in NOT_FOUND {
+            assert!(update_auto_check(rc, 0), "error {rc}");
+        }
+        for rc in OTHER {
+            assert!(!update_auto_check(rc, 0) && !update_auto_check(rc, 1), "error {rc}");
+        }
+        assert!(!update_auto_check(0, 0));
+        assert!(update_auto_check(0, 1) && update_auto_check(0, u32::MAX));
+    }
+
+    use crate::tests::{Rng, Round};
+
+    const NAMES: [&str; 22] = [
+        "a", "B", "é", "中", "\u{1F600}", ".", "..", " ", "\u{3000}", "\\", "/", ":", "-", "_", "\0", "\u{85}", "\u{202E}", "\u{200B}", "\u{180E}", "\u{00AD}", "\u{FEFF}", "\u{E0041}",
+    ];
+
+    fn random_name(r: &mut Rng, max: usize) -> String {
+        // Half of them of harmless characters only, so that long names get through.
+        let n = if r.below(2) == 0 { 7 } else { NAMES.len() };
+        (0..r.below(max)).map(|_| NAMES[r.below(n)]).collect()
+    }
+
+    /// Whatever the registry holds, the settings are in range and the DLL takes the `ClientConfig` made of them.
+    #[test]
+    fn any_registry_content_makes_a_config_the_client_takes() {
+        const SEED: u64 = 0xC0AC_29B7_C97C_50DD;
+        const VALUES: [u32; 9] = [0, 1, 2, 3, 4, 63, 64, 0x07FF_FFFF, 0x0800_0000];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let mut full = 0;
+        for i in 0..3_000 {
+            at.1 = i;
+            let values: Vec<Option<u32>> = (0..64).map(|_| match r.below(4) {
+                0 => None,
+                1 => Some(r.next() as u32),
+                _ => Some(VALUES[r.below(VALUES.len())]),
+            }).collect();
+            // Every name gets a value of its own, the same each time it is asked for.
+            let get = |k: &str| values[k.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % values.len()];
+            let rows = r.below(400);
+            let profiles: Vec<(String, u32)> = (0..rows).map(|n| (if r.below(8) == 0 { random_name(&mut r, 150) } else { format!("App{n}.exe") }, r.below(3) as u32)).collect();
+            let s = Settings::from_lookup(get, profiles);
+
+            assert!(s.key_scheme <= 1 && s.layout <= 3 && matches!(s.punct_layout, 0 | 1 | 3) && s.space_behavior <= SPACE_BEHAVIOR_MAX && s.half_punct_mask <= HALF_PUNCT_ALL_MASK);
+            assert!(s.profile_mode <= 2 && s.shuangpin_scheme <= SHUANGPIN_SCHEME_MAX && s.shift_side <= 2 && s.rerank_level <= 2 && s.fuzzy_flags <= FUZZY_ALL_MASK);
+            assert!(s.candidate_size <= CANDIDATE_SIZE_MAX && s.asset_mode <= ASSET_MODE_MAX && s.app_profiles.len() <= APP_PROFILES_MAX);
+            assert!(s.app_profiles.iter().all(|(n, v)| *v <= 1 && sanitize_app_profile_name(n).as_ref() == Some(n)));
+            full += u32::from(s.app_profiles.len() > 200);
+
+            let c = s.to_client_config(r.next(), r.next() as u8, r.next() as u8);
+            let f = crate::encode_server(1, &crate::ServerMsg::Config(c)).expect("a config fits");
+            assert!(matches!(crate::decode_server(&f), Some((1, crate::ServerMsg::Config(got))) if got == c), "the client takes the config");
+        }
+        assert!(full > 100, "{full} long lists");
+    }
+
+    /// Cleaning a clean name changes nothing, and a clean name is short and holds no path or control character.
+    #[test]
+    fn cleaned_names_stay_as_they_are() {
+        const SEED: u64 = 0x3F84_D5B5_B547_0917;
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut apps, mut names, mut cut) = (0, 0, 0);
+        for i in 0..40_000 {
+            at.1 = i;
+            let raw = random_name(&mut r, 160);
+            if let Some(n) = sanitize_shuangpin_custom_name(&raw) {
+                assert_eq!(sanitize_shuangpin_custom_name(&n).as_ref(), Some(&n));
+                assert!(n.chars().count() <= SHUANGPIN_NAME_MAX_CHARS && n.len() <= SHUANGPIN_NAME_MAX_BYTES);
+                assert!(!n.contains(['\\', '/', ':']) && !n.chars().any(is_hidden_name_char));
+                names += 1;
+                cut += u32::from(raw.chars().count() > SHUANGPIN_NAME_MAX_CHARS);
+            }
+            let raw: String = (0..r.below(140)).map(|_| if r.below(300) == 0 { NAMES[r.below(NAMES.len())] } else { ["a", "Z", "0", ".", "_", "-"][r.below(6)] }).collect();
+            if let Some(n) = sanitize_app_profile_name(&raw) {
+                assert_eq!(sanitize_app_profile_name(&n).as_ref(), Some(&n));
+                assert!(n.len() <= APP_PROFILE_NAME_MAX && !n.contains(['\\', '/', ':']) && !n.chars().any(char::is_control));
+                apps += 1;
+            }
+        }
+        assert!(apps > 10_000 && names > 10_000 && cut > 2_000, "{apps} apps, {names} names, {cut} of them cut");
     }
 }

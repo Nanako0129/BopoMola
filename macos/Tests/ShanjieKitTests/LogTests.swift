@@ -144,7 +144,7 @@ final class LogTests: XCTestCase {
         c.session.activate()
         c.type("su3")
         runner.drain()
-        c.session.selectLayout(.eten) // mode switch commits and rebuilds
+        c.session.selectLayout(.eten) // commits and switches the engine
         for action: MenuEntry.Action in [.clear, .toggleBackup, .toggleBackup] {
             c.session.perform(action)                   // S4 menu: clear, backup exclusion
         }
@@ -227,7 +227,6 @@ final class LogTests: XCTestCase {
         let pipeEnd = SettingsPipe(pid: getpid(), toChild: toChild[1], fromChild: fromChild[0], stallLimit: 5)
         pipeEnd.reaped = true  // getpid() is never signalled
         pipeEnd.onHello = { v, b in v == SettingsWire.protocolVersion && b == "dev" }
-        pipeEnd.onHandshake = { host.sendAll() }
         pipeEnd.onCommands = { $0.forEach(host.apply) }
         host.onEvent = { pipeEnd.send($0) }
         var pipeClosed = false
@@ -241,6 +240,11 @@ final class LogTests: XCTestCase {
         }
         pipeEnd.start()
         pipeEnd.send(.hello(protocolVersion: SettingsWire.protocolVersion, build: "dev"))
+        // An event too long for the line is left out with one fixed line in the log, and nothing of the event.
+        pipeEnd.onHandshake = {
+            host.sendAll()
+            pipeEnd.send(.diagPreview(id: 1, text: String(repeating: pipeMarker, count: 5_000)))
+        }
         for line in [SettingsCommand.hello(protocolVersion: SettingsWire.protocolVersion, build: "dev").encoded(),
                      SettingsCommand.removeAppProfile(bundleMarker).encoded(), SettingsCommand.diagPreview.encoded(),
                      Data("{\"t\":\"\(pipeMarker)\"}".utf8)] {
@@ -293,6 +297,9 @@ final class LogTests: XCTestCase {
                       "the punctuation fallback did not log its fixed line")
         XCTAssertTrue(entries.contains { $0.subsystem == Log.subsystem && $0.text.contains("custom Double Pinyin scheme unavailable, using the default") },
                       "the scheme fallback did not log its fixed line")
+
+        XCTAssertTrue(entries.contains { $0.subsystem == Log.subsystem && $0.text.contains("a settings event could not be sent") },
+                      "the event left out did not log its fixed line")
 
         for marker in negatives {
             XCTAssertFalse(everything.contains(marker), "a negative marker reached the log")

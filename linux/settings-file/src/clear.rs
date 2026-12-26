@@ -321,6 +321,7 @@ mod tests {
         std::fs::create_dir_all(&learn).unwrap();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&learn, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
         for f in LEARNING_FILES {
             let p = learn.join(f);
             std::fs::write(&p, b"data").unwrap();
@@ -650,5 +651,227 @@ mod tests {
             std::fs::remove_dir_all(&rt).unwrap();
             std::fs::remove_dir_all(&data).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+    use crate::test_support::{euid, mkfifo, scratch};
+    use shanjie_win_proto::ClientConfig;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// `data/bopomola/learning` with all the learning files; returns the `bopomola` folder.
+    fn tree(data: &Path) -> PathBuf {
+        let base = data.join(DATA_DIR_NAME);
+        std::fs::create_dir_all(base.join(LEARNING_DIR_NAME)).unwrap();
+        chmod(&base, 0o700);
+        chmod(&base.join(LEARNING_DIR_NAME), 0o700);
+        for f in LEARNING_FILES {
+            std::fs::write(base.join(LEARNING_DIR_NAME).join(f), b"data").unwrap();
+        }
+        base
+    }
+
+    fn learned(base: &Path) -> usize {
+        LEARNING_FILES.iter().filter(|f| std::fs::read(base.join(LEARNING_DIR_NAME).join(f)).is_ok_and(|b| b == b"data")).count()
+    }
+
+    #[test]
+    fn unsafe_data_folders_are_refused_before_the_lock_is_made() {
+        // The base folder writable by the group, and a symlink.
+        let d = scratch("cl-base");
+        let base = tree(&d);
+        chmod(&base, 0o770);
+        assert_eq!(clear_learning_with(None, Some(d.as_os_str()), None, euid()), Err(ClearError::Unsafe));
+        chmod(&base, 0o700);
+        std::fs::rename(&base, d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), &base).unwrap();
+        assert_eq!(clear_learning_with(None, Some(d.as_os_str()), None, euid()), Err(ClearError::Unsafe));
+        assert_eq!(learned(&d.join("real")), LEARNING_FILES.len());
+        assert!(!d.join("real").join(LOCK_FILE_NAME).exists());
+        // XDG_DATA_HOME is a regular file.
+        std::fs::write(d.join("plain"), b"").unwrap();
+        assert_eq!(clear_learning_with(None, Some(d.join("plain").as_os_str()), None, euid()), Err(ClearError::Unsafe));
+        std::fs::remove_dir_all(&d).unwrap();
+        // `.local/share` is a symlink.
+        let h = scratch("cl-share");
+        let base = tree(&h.join("elsewhere"));
+        std::fs::create_dir(h.join(".local")).unwrap();
+        std::os::unix::fs::symlink(h.join("elsewhere"), h.join(".local/share")).unwrap();
+        assert_eq!(clear_learning_with(None, None, Some(h.as_os_str()), euid()), Err(ClearError::Unsafe));
+        assert!(learned(&base) == LEARNING_FILES.len() && !base.join(LOCK_FILE_NAME).exists());
+        std::fs::remove_dir_all(&h).unwrap();
+        // An empty XDG_DATA_HOME is unset: HOME is used.
+        let h = scratch("cl-home");
+        let base = tree(&h.join(".local/share"));
+        assert_eq!(clear_learning_with(None, Some(OsStr::new("")), Some(h.as_os_str()), euid()), Ok(()));
+        assert_eq!(learned(&base), 0);
+        std::fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn an_unsafe_lock_file_stops_the_clearing() {
+        for how in ["symlink", "fifo", "folder", "hard link"] {
+            let d = scratch("cl-lock");
+            let base = tree(&d);
+            let (lock, target) = (base.join(LOCK_FILE_NAME), d.join("target"));
+            std::fs::write(&target, b"keep").unwrap();
+            match how {
+                "symlink" => std::os::unix::fs::symlink(&target, &lock).unwrap(),
+                "fifo" => mkfifo(&lock),
+                "folder" => std::fs::create_dir(&lock).unwrap(),
+                _ => std::fs::hard_link(&target, &lock).unwrap(),
+            }
+            assert_eq!(clear_learning_with(None, Some(d.as_os_str()), None, euid()), Err(ClearError::Unsafe), "{how}");
+            assert_eq!((learned(&base), std::fs::read(&target).unwrap().as_slice()), (LEARNING_FILES.len(), b"keep".as_slice()), "{how}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unusable_runtime_folder_never_falls_back_to_the_files() {
+        let d = scratch("cl-rt");
+        let base = tree(&d.join("data"));
+        let check = |rt: &OsStr, what: &str| {
+            let got = clear_learning_with(Some(rt), Some(d.join("data").as_os_str()), None, euid());
+            assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), LEARNING_FILES.len()), "{what}");
+        };
+        check(OsStr::new(""), "empty");
+        check(OsStr::new("run"), "relative");
+        check(d.join("none").as_os_str(), "missing");
+        std::fs::write(d.join("plain"), b"").unwrap();
+        check(d.join("plain").as_os_str(), "a file");
+
+        let rt = d.join("rt");
+        let dir = rt.join(ipc::RUNTIME_DIR_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        chmod(&rt, 0o700);
+        chmod(&dir, 0o750);
+        check(rt.as_os_str(), "group bits");
+        chmod(&dir, 0o700);
+        std::fs::rename(&dir, d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), &dir).unwrap();
+        check(rt.as_os_str(), "a symlink");
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(d.join("real"), &dir).unwrap();
+
+        // A live socket whose path does not fit a socket address (the folder is renamed after the bind).
+        let listener = UnixListener::bind(dir.join("engine.sock")).unwrap();
+        chmod(&dir.join("engine.sock"), 0o700);
+        let long = d.join("r".repeat(120));
+        std::fs::rename(&rt, &long).unwrap();
+        check(long.as_os_str(), "a path too long");
+        drop(listener);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn bind(rt: &Path, name: &str) -> UnixListener {
+        let dir = rt.join(ipc::RUNTIME_DIR_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        chmod(&dir, 0o700);
+        let l = UnixListener::bind(dir.join(name)).unwrap();
+        chmod(&dir.join(name), 0o700);
+        l
+    }
+
+    fn frame(s: &mut UnixStream) -> (u64, ClientMsg) {
+        let mut head = [0u8; 4];
+        s.read_exact(&mut head).unwrap();
+        let mut buf = vec![0u8; proto::frame_len(head).unwrap()];
+        buf[..4].copy_from_slice(&head);
+        s.read_exact(&mut buf[4..]).unwrap();
+        proto::decode_client(&buf).unwrap()
+    }
+
+    fn welcome(seq: u64, has_store: bool) -> Vec<u8> {
+        let flags = if has_store { 0 } else { proto::LEARNING_STATUS_UNAVAILABLE };
+        let config = ClientConfig { learning_status_flags: flags, ..ClientConfig::default() };
+        proto::encode_server(seq, &ServerMsg::Welcome { build_hash: 0, config }).unwrap()
+    }
+
+    #[test]
+    fn hostile_answers_to_the_hello_clear_nothing() {
+        let good = welcome(1, true);
+        let answers: Vec<(&str, Vec<u8>)> = vec![
+            ("Cleared", proto::encode_server(1, &ServerMsg::Cleared { ok: true }).unwrap()),
+            ("Refuse", proto::encode_server(1, &ServerMsg::Refuse { reason: 1 }).unwrap()),
+            ("length 0", 0u32.to_le_bytes().to_vec()),
+            ("length 15", 15u32.to_le_bytes().to_vec()),
+            ("length 65537", 65_537u32.to_le_bytes().to_vec()),
+            ("length max", u32::MAX.to_le_bytes().to_vec()),
+            ("half a frame", good[..good.len() / 2].to_vec()),
+        ];
+        for (what, bytes) in answers {
+            let d = scratch("cl-raw");
+            let base = tree(&d.join("data"));
+            let l = bind(&d, "engine.sock");
+            let h = std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                assert!(matches!(frame(&mut s).1, ClientMsg::Hello { .. }));
+                let _ = s.write_all(&bytes);
+            });
+            assert_eq!(clear_learning_with(Some(d.as_os_str()), Some(d.join("data").as_os_str()), None, euid()), Err(ClearError::OnlineFailed), "{what}");
+            h.join().unwrap();
+            assert_eq!(learned(&base), LEARNING_FILES.len(), "{what}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_answer_in_drips_is_cut_at_the_deadline() {
+        const DEADLINE: Duration = Duration::from_millis(300);
+        let d = scratch("cl-drip");
+        let base = tree(&d.join("data"));
+        let l = bind(&d, "engine.sock");
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            frame(&mut s);
+            for b in welcome(1, true) {
+                if s.write_all(&[b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let t0 = Instant::now();
+        let got = clear_learning_inner(Some(d.as_os_str()), Some(d.join("data").as_os_str()), None, euid(), false, DEADLINE);
+        let took = t0.elapsed();
+        assert_eq!((got, learned(&base)), (Err(ClearError::OnlineFailed), LEARNING_FILES.len()));
+        // poll counts whole milliseconds, so it may end just before the deadline.
+        assert!(took >= DEADLINE - Duration::from_millis(1) && took < Duration::from_millis(2_500), "{took:?}: the whole answer takes longer");
+        h.join().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn one_store_that_could_not_clear_is_a_refusal() {
+        let d = scratch("cl-two");
+        let base = tree(&d.join("data"));
+        let hs = [("ibus.sock", false), ("engine.sock", true)].map(|(name, ok)| {
+            let l = bind(&d, name);
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let (seq, _) = frame(&mut s);
+                s.write_all(&welcome(seq, true)).unwrap();
+                let (seq, m) = frame(&mut s);
+                assert!(matches!(m, ClientMsg::ClearLearning));
+                s.write_all(&proto::encode_server(seq, &ServerMsg::Cleared { ok }).unwrap()).unwrap();
+            })
+        });
+        assert_eq!(clear_learning_with(Some(d.as_os_str()), Some(d.join("data").as_os_str()), None, euid()), Err(ClearError::EngineRefused));
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(learned(&base), LEARNING_FILES.len());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

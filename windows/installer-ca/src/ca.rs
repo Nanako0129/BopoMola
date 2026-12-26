@@ -1037,7 +1037,7 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
         }
     }
 
-    // Whitelisted file 4: `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
+    // Then `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
     count(delete_file_rel(shanjie_h.0, "host.lock", &user_sid));
 
     // Try removing empty `Shanjie` via its pinned handle (only if `learning` did not fail unexpectedly).

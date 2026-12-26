@@ -2,18 +2,19 @@
 //!
 //! The baselines (`testdata/compat/baseline-<tag>.txt`) are what every key did in the released version, with the DLL and the host of one build; how to
 //! make them is in `testdata/compat/make_baseline.rs`. Here the same DLL runs in its degraded mode in front of today's core, set up as for an old owner.
-use crate::compat_matrix::{cases, fnv1a, matrices_where, presses, read_rows, row_name, sampled, Case, Cell, Host, Outcome, Press, Rows, RELEASES, STATES};
+use crate::compat_matrix::{cases, fnv1a, matrices_where, presses, read_rows, row_name, sampled, shows_full_width, Case, Cell, Host, Outcome, Press, Rows, RELEASES, STATES};
 use crate::compat_tests::{config_frame, old_owned, out_frame, ver_of};
 use crate::testkit::{check, Direct, Need};
 use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::settings::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 
-const BASELINES: [&str; 4] = [
+const BASELINES: [&str; 5] = [
     include_str!("../testdata/compat/baseline-v1.2.1.txt"),
     include_str!("../testdata/compat/baseline-v1.2.2.txt"),
     include_str!("../testdata/compat/baseline-v1.3.0.txt"),
     include_str!("../testdata/compat/baseline-v1.3.1.txt"),
+    include_str!("../testdata/compat/baseline-v1.3.2.txt"),
 ];
 
 fn settings(c: Case) -> Settings {
@@ -57,7 +58,7 @@ fn today(pick: fn(Case, bool) -> bool) -> Vec<Rows> {
 
 /// The names of the rows a release has in the part `pick` takes.
 fn names(proto: u16, pick: fn(Case, bool) -> bool) -> BTreeSet<String> {
-    let states = if proto == 18 { &[false, true][..] } else { &[false] };
+    let states = if shows_full_width(proto) { &[false, true][..] } else { &[false] };
     let rows = cases(proto).into_iter().flat_map(|c| states.iter().map(move |f| (c, *f))).filter(|(c, f)| pick(*c, *f));
     rows.flat_map(|(c, f)| [true, false].into_iter().flat_map(move |asked| (0..STATES.len()).map(move |state| row_name(c, f, asked, state)))).collect()
 }
@@ -97,7 +98,7 @@ fn starts_english(row: &str, p: Press) -> bool {
 /// The second, of 1.3.x: the Ctrl marks , . ; ' [ ] and the Ctrl+Shift marks 1 / ; [ ] of key scheme 0, a setting. These 11 keys and no other.
 fn ctrl_mark(proto: u16, row: &str, p: Press) -> bool {
     let marks: &[u32] = if p.shift { &[0x31, 0xBF, 0xBA, 0xDB, 0xDD] } else { &[0xBC, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD] };
-    matches!(proto, 17 | 18) && ["empty", "scheme=0", "ctrl=1"].iter().all(|f| has(row, f)) && p.ctrl && !p.caps && marks.contains(&p.vk)
+    matches!(proto, 17 | 18 | 19) && ["empty", "scheme=0", "ctrl=1"].iter().all(|f| has(row, f)) && p.ctrl && !p.caps && marks.contains(&p.vk)
 }
 
 /// The third, of a window: Tab, and → under key scheme 1, opened it into three columns, which an old DLL cannot draw with a newer host's core
@@ -186,7 +187,7 @@ impl Report {
     }
 }
 
-/// The four matrices whole: no failure. Run with `--nocapture` for the list of everything that is not the same. Too long for the Windows job, which runs
+/// The matrices of all releases whole: no failure. Run with `--nocapture` for the list of everything that is not the same. Too long for the Windows job, which runs
 /// the sample below in its place; every other platform runs this one.
 #[test]
 #[cfg_attr(windows, ignore = "the_sampled_keys_do_no_less_under_an_old_dll runs a fixed part of it on Windows")]
@@ -209,7 +210,7 @@ fn no_key_does_less(pick: fn(Case, bool) -> bool) {
     for (i, now) in now.iter().enumerate() {
         let r = &RELEASES[i];
         let was = baseline(i);
-        check(was.len() == cases(r.proto).len() * 8 * if r.proto == 18 { 2 } else { 1 }, "the baseline has every setting and state");
+        check(was.len() == cases(r.proto).len() * 8 * if shows_full_width(r.proto) { 2 } else { 1 }, "the baseline has every setting and state");
         let picked = names(r.proto, pick);
         check(!picked.is_empty() && picked.iter().all(|n| was.contains_key(n)), "the part to compare is in the baseline");
         let was: Rows = was.into_iter().filter(|(n, _)| picked.contains(n)).collect();
@@ -224,7 +225,7 @@ fn no_key_does_less(pick: fn(Case, bool) -> bool) {
         let at = presses().iter().position(|p| (p.vk, p.shift, p.ctrl, p.caps) == (space.vk, space.shift, space.ctrl, space.caps)).need("Shift+Space");
         for (name, cells) in now.iter().filter(|(n, _)| has(n, "scheme=1") && has(n, "full=0") && has(n, "asked=0") && has(n, "layout=0")) {
             let want = match (r.proto, name.rsplit_once(' ').need("a row name").1) {
-                (18, "empty" | "composition") => 'n',
+                (18 | 19, "empty" | "composition") => 'n',
                 (_, "empty") => 'a',
                 (_, "composition") => 'h',
                 _ => continue,
@@ -258,12 +259,12 @@ fn the_sample_of_the_matrix_holds_every_kind_of_row() {
                 for layout in ["layout=0", "layout=1", "layout=2", "layout=3"] {
                     check(has(&[scheme, layout, "full=0", state]), &format!("{}: {scheme} {layout} {state}", r.tag));
                 }
-                check(has(&[scheme, "full=1", state]) == (r.proto == 18), "the full-width state, of 1.3.1 only");
+                check(has(&[scheme, "full=1", state]) == shows_full_width(r.proto), "the full-width state, of 1.3.1 and later");
             }
             for layout in ["layout=0", "layout=2"] {
                 check(has(&["ctrl=1", layout, "full=0", state]) == (r.proto >= 17), "the Ctrl marks, of 1.3.x only");
             }
-            check(has(&["ctrl=1", "full=1", state]) == (r.proto == 18), "the Ctrl marks in the full-width state");
+            check(has(&["ctrl=1", "full=1", state]) == shows_full_width(r.proto), "the Ctrl marks in the full-width state");
             for setting in ["punct=1", "half=06099ff", "half=7ffffff", "english=0", "abbr=1"] {
                 check(has(&[setting, state]), &format!("{}: {setting} {state}", r.tag));
             }
@@ -293,6 +294,37 @@ fn the_matrix_would_catch_a_missing_prediction_row() {
             let report = compare(r.proto, &was, &now).need("the same rows on both sides");
             let tab = report.lines.keys().any(|(v, state, _, _, key)| *v == Verdict::Failure && state == "composition" && key == "vk 0x09");
             check(tab == off, "Tab fails exactly when the row is off");
+        }
+    }
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: the key-habit details a released DLL does not know, set by the newer settings program while its app stays open.
+/// Behind every one of them each key does what it did in the release: none is taken by the DLL and then passed on by the core.
+/// What full-width Shift symbols type for it is in `the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner`: the matrix has no texts.
+#[test]
+fn the_newer_settings_take_no_key_from_an_old_dll() {
+    // A layout where a mark joins the composition and one where it is sent at once, as in `sampled`.
+    let one = |c: &Case| c.scheme == 1 && matches!(c.layout, 0 | 2) && c.punct_layout == 0 && c.half_punct == 0 && c.english && !c.abbreviation && !c.ctrl_punct;
+    let newer = |c: Case| Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..settings(c) };
+    let core = |c: Case, proto: u16| old_owned(&newer(c), ver_of(proto));
+    let host = Host {
+        core: &core,
+        config: &|c, proto| config_frame(&newer(c), proto),
+        out: &|s, proto| out_frame(s, proto),
+        set_full_width: &set_full_width,
+        degraded: true,
+    };
+    for (i, r) in RELEASES.iter().enumerate() {
+        let picked: Vec<Case> = cases(r.proto).into_iter().filter(one).collect();
+        check(picked.len() == 2, "the plain settings of key scheme 1 in both layouts");
+        for case in picked {
+            let now = crate::compat_matrix::matrix_of(&host, i, case);
+            let was: Rows = baseline(i).into_iter().filter(|(n, _)| now.contains_key(n)).collect();
+            let report = compare(r.proto, &was, &now).need("the same rows on both sides");
+            if report.of(Verdict::Failure) != 0 {
+                report.print(r.tag);
+            }
+            check(report.of(Verdict::Failure) == 0, "no key does less than in the release");
         }
     }
 }
@@ -336,13 +368,13 @@ fn the_rules_of_the_comparison() {
     }
     check(v(12, empty, shift_a, 'h', 'a') == Verdict::Named && v(12, empty, plain, 'h', 'a') == Verdict::Failure, "Shift and a letter");
     check(v(12, empty, ctrl_comma, 'h', 'a') == Verdict::Failure, "1.2.x has no such setting");
-    check(v(17, empty, ctrl_comma, 'h', 'a') == Verdict::Named && v(18, empty, ctrl_comma, 'h', 'a') == Verdict::Named, "the Ctrl marks of 1.3.x");
+    check([17, 18, 19].iter().all(|p| v(*p, empty, ctrl_comma, 'h', 'a') == Verdict::Named), "the Ctrl marks of 1.3.x");
     let marks = [(0xBC, false), (0xBE, false), (0xBA, false), (0xDE, false), (0xDB, false), (0xDD, false)];
     let marks = marks.into_iter().chain([(0x31, true), (0xBF, true), (0xBA, true), (0xDB, true), (0xDD, true)]);
     let marks: Vec<Press> = marks.map(|(vk, shift)| Press { vk, shift, ..ctrl_comma }).collect();
     for p in presses() {
         let mark = marks.iter().any(|m| (m.vk, m.shift, m.ctrl, m.caps) == (p.vk, p.shift, p.ctrl, p.caps));
-        for proto in [17, 18] {
+        for proto in [17, 18, 19] {
             check((v(proto, empty, p, 'H', 'a') == Verdict::Named) == mark, "a mark that was sent at once, and no other key");
             if !mark {
                 check(v(proto, empty, p, 'H', 'a') == Verdict::Failure, "Shift and a letter too");

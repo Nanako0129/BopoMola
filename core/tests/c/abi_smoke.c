@@ -292,11 +292,33 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   CHECK(880, shanjie_engine_set_ctrl_punct(0, 1, &o) == 1 && o == 0);
   CHECK(881, shanjie_engine_set_ctrl_punct(e, 1, 0) == 1);
   o = &dummy;
-  CHECK(882, shanjie_engine_set_ctrl_punct(e, 2, &o) == 2 && o == 0);
+  CHECK(882, shanjie_engine_set_ctrl_punct(e, 3, &o) == 2 && o == 0);
   CHECK(883, shanjie_engine_set_ctrl_punct(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
   shanjie_output_free(o);
   o = 0;
   CHECK(884, shanjie_engine_set_ctrl_punct(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1050, shanjie_engine_set_ctrl_punct(e, 2, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1051, shanjie_engine_set_ctrl_punct(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  /* The key-habit details (docs/spec/keys-and-composition.md §4.1.5): the same codes; what the keys do is core/tests/engine_key_habit.rs's. */
+  o = 0;
+  CHECK(1052, shanjie_engine_set_shift_punct(0, 1, &o) == 1 && o == 0);
+  CHECK(1053, shanjie_engine_set_shift_punct(e, 2, &o) == 2 && o == 0);
+  CHECK(1054, shanjie_engine_set_shift_punct(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1055, shanjie_engine_set_backtick_key(0, 1, &o) == 1 && o == 0);
+  CHECK(1056, shanjie_engine_set_backtick_key(e, 3, &o) == 2 && o == 0);
+  CHECK(1057, shanjie_engine_set_backtick_key(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1058, shanjie_engine_set_shift_letter(0, 1, &o) == 1 && o == 0);
+  CHECK(1059, shanjie_engine_set_shift_letter(e, 3, &o) == 2 && o == 0);
+  CHECK(1064, shanjie_engine_set_shift_letter(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
   /* set_symbol_menu (docs/spec/keys-and-composition.md §4.1.2): 0 or 1; returns snapshot. */
   o = 0;
@@ -480,45 +502,45 @@ static int run_user_words(const char *dir, const char *lm, const char *store) {
   ShanjieEngine *e = 0;
   ShanjieUserWords *w = &dummy;
   uint64_t version;
-  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
-  CHECK(1802, SHANJIE_FULL == 6 && SHANJIE_UNAVAILABLE == 7 && SHANJIE_STALE == 8);
-  CHECK(1803, shanjie_engine_user_words_open(0, "x") == 1 && shanjie_engine_user_words_open(e, 0) == 1);
-  CHECK(1804, shanjie_engine_user_words_open(e, "\xff") == 2);
-  CHECK(1805, shanjie_engine_user_words_list(0, 0u, 1u, &w) == 1 && w == 0);
-  CHECK(1806, shanjie_engine_user_words_list(e, 0u, 1u, 0) == 1);
+  CHECK(1901, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1902, SHANJIE_FULL == 6 && SHANJIE_UNAVAILABLE == 7 && SHANJIE_STALE == 8);
+  CHECK(1903, shanjie_engine_user_words_open(0, "x") == 1 && shanjie_engine_user_words_open(e, 0) == 1);
+  CHECK(1904, shanjie_engine_user_words_open(e, "\xff") == 2);
+  CHECK(1905, shanjie_engine_user_words_list(0, 0u, 1u, &w) == 1 && w == 0);
+  CHECK(1906, shanjie_engine_user_words_list(e, 0u, 1u, 0) == 1);
   w = &dummy;
-  CHECK(1807, shanjie_engine_user_words_list(e, 0u, 0u, &w) == 2 && w == 0);
-  CHECK(1808, shanjie_engine_user_words_list(e, 0u, 257u, &w) == 2 && w == 0);
-  CHECK(1809, shanjie_engine_user_word_add(0, reading, word) == 1 && shanjie_engine_user_word_add(e, 0, word) == 1);
-  CHECK(1810, shanjie_engine_user_word_remove(0, reading, word) == 1 && shanjie_engine_user_word_remove(e, reading, 0) == 1);
-  CHECK(1811, shanjie_engine_user_words_discard(0, 0u, 1u) == 1 && shanjie_engine_user_words_clear(0) == 1);
+  CHECK(1907, shanjie_engine_user_words_list(e, 0u, 0u, &w) == 2 && w == 0);
+  CHECK(1908, shanjie_engine_user_words_list(e, 0u, 257u, &w) == 2 && w == 0);
+  CHECK(1909, shanjie_engine_user_word_add(0, reading, word) == 1 && shanjie_engine_user_word_add(e, 0, word) == 1);
+  CHECK(1910, shanjie_engine_user_word_remove(0, reading, word) == 1 && shanjie_engine_user_word_remove(e, reading, 0) == 1);
+  CHECK(1911, shanjie_engine_user_words_discard(0, 0u, 1u) == 1 && shanjie_engine_user_words_clear(0) == 1);
   /* not open: the list says so, and learning is off */
-  CHECK(1812, shanjie_engine_user_words_list(e, 0u, 1u, &w) == 0 && w != 0);
-  CHECK(1813, w->state == 0u && w->reason == 0u && w->version == 0u && w->total == 0u && w->count == 0u && w->items == 0);
+  CHECK(1912, shanjie_engine_user_words_list(e, 0u, 1u, &w) == 0 && w != 0);
+  CHECK(1913, w->state == 0u && w->reason == 0u && w->version == 0u && w->total == 0u && w->count == 0u && w->items == 0);
   shanjie_user_words_free(w);
   shanjie_user_words_free(0);
-  CHECK(1814, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_NO_CHANGE);
-  CHECK(1815, shanjie_engine_set_learning(e, 1u) == 0);
-  CHECK(1816, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_UNAVAILABLE);
-  CHECK(1817, shanjie_engine_user_words_discard(e, 0u, 1u) == SHANJIE_UNAVAILABLE && shanjie_engine_user_words_clear(e) == SHANJIE_UNAVAILABLE);
+  CHECK(1914, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_NO_CHANGE);
+  CHECK(1915, shanjie_engine_set_learning(e, 1u) == 0);
+  CHECK(1916, shanjie_engine_user_word_add(e, reading, word) == SHANJIE_UNAVAILABLE);
+  CHECK(1917, shanjie_engine_user_words_discard(e, 0u, 1u) == SHANJIE_UNAVAILABLE && shanjie_engine_user_words_clear(e) == SHANJIE_UNAVAILABLE);
   if (store != 0) {
-    CHECK(1818, shanjie_engine_user_words_open(e, store) == 0);
-    CHECK(1819, shanjie_engine_user_word_add(e, reading, word) == 0 && shanjie_engine_user_word_add(e, reading, word) == 0);
-    CHECK(1820, shanjie_engine_user_word_add(e, reading, "x") == 2);
+    CHECK(1918, shanjie_engine_user_words_open(e, store) == 0);
+    CHECK(1919, shanjie_engine_user_word_add(e, reading, word) == 0 && shanjie_engine_user_word_add(e, reading, word) == 0);
+    CHECK(1920, shanjie_engine_user_word_add(e, reading, "x") == 2);
     w = 0;
-    CHECK(1821, shanjie_engine_user_words_list(e, 0u, 256u, &w) == 0 && w != 0);
-    CHECK(1822, w->state == 1u && w->total == 1u && w->count == 1u && w->unreadable == 0u && w->has_corrupt == 0u && w->version != 0u);
-    CHECK(1823, str_eq(w->items[0].reading, reading) && str_eq(w->items[0].word, word) && w->items[0].flags == 0u);
+    CHECK(1921, shanjie_engine_user_words_list(e, 0u, 256u, &w) == 0 && w != 0);
+    CHECK(1922, w->state == 1u && w->total == 1u && w->count == 1u && w->unreadable == 0u && w->has_corrupt == 0u && w->version != 0u);
+    CHECK(1923, str_eq(w->items[0].reading, reading) && str_eq(w->items[0].word, word) && w->items[0].flags == 0u);
     version = w->version;
     shanjie_user_words_free(w);
-    CHECK(1824, shanjie_engine_user_words_discard(e, version, 0u) == 2 && shanjie_engine_user_words_discard(e, version, 4u) == 2);
-    CHECK(1825, shanjie_engine_user_words_discard(e, version + 1u, 3u) == SHANJIE_STALE);
-    CHECK(1826, shanjie_engine_user_words_discard(e, version, 3u) == 0);
+    CHECK(1924, shanjie_engine_user_words_discard(e, version, 0u) == 2 && shanjie_engine_user_words_discard(e, version, 4u) == 2);
+    CHECK(1925, shanjie_engine_user_words_discard(e, version + 1u, 3u) == SHANJIE_STALE);
+    CHECK(1926, shanjie_engine_user_words_discard(e, version, 3u) == 0);
     /* it is decoded, before the homophones of the lexicon */
-    CHECK(1827, shanjie_engine_load_lm(e, lm) == 0 && type(e, "m,4vup "));
-    CHECK(1828, enter_commits(e, word));
-    CHECK(1829, shanjie_engine_user_word_remove(e, reading, word) == 0 && shanjie_engine_user_word_remove(e, reading, word) == 0);
-    CHECK(1830, shanjie_engine_user_words_clear(e) == 0);
+    CHECK(1927, shanjie_engine_load_lm(e, lm) == 0 && type(e, "m,4vup "));
+    CHECK(1928, enter_commits(e, word));
+    CHECK(1929, shanjie_engine_user_word_remove(e, reading, word) == 0 && shanjie_engine_user_word_remove(e, reading, word) == 0);
+    CHECK(1930, shanjie_engine_user_words_clear(e) == 0);
   }
   shanjie_engine_free(e);
   return 0;
@@ -608,6 +630,17 @@ static int run_english(const char *dir) {
   shanjie_output_free(o);
   o = 0;
   CHECK(1044, shanjie_engine_set_english_raw_preedit(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  /* set_english_lower_first (docs/spec/english-mixed.md §4.8) has the codes of set_english_overwrite. */
+  o = 0;
+  CHECK(1045, shanjie_engine_set_english_lower_first(0, 1, &o) == 1 && o == 0);
+  CHECK(1046, shanjie_engine_set_english_lower_first(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(1047, shanjie_engine_set_english_lower_first(e, 2, &o) == 2 && o == 0);
+  CHECK(1048, shanjie_engine_set_english_lower_first(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1049, shanjie_engine_set_english_lower_first(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
   {
     uint32_t start = 42, len = 42;
@@ -904,6 +937,40 @@ static int run_share(const char *dir, const char *lm) {
   shanjie_engine_free(ne);
   shanjie_shared_free(sh);
   shanjie_shared_free(0);
+  return 0;
+}
+
+/* engine_set_layout (docs/spec/c-abi.md §4.2): the codes, and 你好 typed on one engine in each layout after a switch. */
+static int run_set_layout(const char *dir, const char *lm) {
+  static const struct { uint32_t layout; const char *keys; uint32_t close; } turns[] = {
+      {1u, "ne3hz3", 3u}, {2u, "nihk", 2u}, {3u, "nihao", 2u}, {0u, "su3cl3", 3u}, {3u, "nihao", 2u}, {2u, "nihk", 2u}, {1u, "ne3hz3", 3u}};
+  static ShanjieOutput dummy; /* non-NULL sentinel, never dereferenced */
+  ShanjieEngine *e = 0;
+  ShanjieOutput *o = &dummy;
+  int i;
+  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1802, shanjie_engine_load_lm(e, lm) == 0);
+  CHECK(1803, shanjie_engine_set_layout(0, 1u, &o) == 1 && o == 0);
+  CHECK(1804, shanjie_engine_set_layout(e, 1u, 0) == 1);
+  CHECK(1805, type(e, "su3"));
+  o = &dummy;
+  CHECK(1806, shanjie_engine_set_layout(e, 4u, &o) == 2 && o == 0);
+  CHECK(1807, shanjie_engine_set_layout(e, 0u, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "\xe4\xbd\xa0")); /* 你: kept */
+  shanjie_output_free(o);
+  o = 0;
+  for (i = 0; i < 7; i++) {
+    CHECK(1810 + i, shanjie_engine_set_layout(e, turns[i].layout, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "") && str_eq(o->commit, ""));
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(1820 + i, type(e, turns[i].keys));
+    CHECK(1830 + i, shanjie_engine_key(e, kind_key(turns[i].close), &o) == 0 && o != 0 && str_eq(o->commit, "\xe4\xbd\xa0\xe5\xa5\xbd")); /* 你好 */
+    shanjie_output_free(o);
+    o = 0;
+  }
+  CHECK(1840, type(e, "ne3"));
+  CHECK(1841, shanjie_engine_set_layout(e, 2u, &o) == 0 && o != 0 && str_eq(o->preedit, "") && str_eq(o->commit, "")); /* dropped, not sent */
+  shanjie_output_free(o);
+  shanjie_engine_free(e); /* the thread of the last switch may still run */
   return 0;
 }
 
@@ -1249,6 +1316,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_fuzzy(argv[1]);
   if (rc == 0) rc = run_tone3(argv[1]);
   if (rc == 0) rc = run_share(argv[1], argv[2]);
+  if (rc == 0) rc = run_set_layout(argv[1], argv[2]);
   if (rc == 0) rc = run_half_punct(argv[1]);
   if (rc == 0) rc = run_w8_core(argv[1]);
   if (rc == 0) rc = run_shuangpin_scheme(argv[1]);

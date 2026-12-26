@@ -9,8 +9,11 @@ use core::user_store::{Refused, FILE};
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const LAYOUTS: [Layout; 4] = [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin];
@@ -104,9 +107,7 @@ fn engine(d: &Path, layout: Layout) -> Engine {
 }
 
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-user-random-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
+    let d = scratch("user-random");
     fs::create_dir(&d).unwrap();
     d
 }
