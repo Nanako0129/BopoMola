@@ -239,8 +239,8 @@ impl Case {
 
     /// The files, opened, and what happens to them then.
     fn set_up(&self, e: &WithUserFiles, a: &mut Asker) -> Status {
-        for f in fs::read_dir(&e.dir).unwrap() {
-            fs::remove_file(f.unwrap().path()).unwrap();
+        for f in on_disk(&e.dir).keys().filter(|f| !f.starts_with("learning")) {
+            fs::remove_file(e.dir.join(f)).unwrap();
         }
         // Without words and lines no file, unless it is needed to go wrong.
         if self.words + self.lines > 0 || self.wrong.is_some() {
