@@ -71,27 +71,39 @@ pub struct Marks {
     hint: Hint,
     /// Whether this context tells of the keys that go up. Without that nobody could say when an Enter is not held any more, and all of them would be eaten.
     ups: bool,
-    /// The Enter that was pressed last, until another key is pressed; since when; and when it went up (`None`: it is still down).
-    enter: Option<u32>,
+    /// The key that went up last, and when, until a key is pressed. That press says whether it had.
+    last_up: Option<(u32, When)>,
+    /// The key that was pressed last, but for modifiers, since when, and whether it went up.
+    key: u32,
     down: When,
-    up: Option<When>,
-    /// Of `enter`: it was pressed on a mark, as the screen shows it. It adds the word or does nothing, and nothing more while it is held: its repeats would
-    /// send the text, and then start new lines in the app.
+    went_up: bool,
+    /// `key` is an Enter that may add a word.
+    enter: bool,
+    /// It was pressed on a mark, as the screen shows it. It adds the word or does nothing, and nothing more while it is held: its repeats would send the text,
+    /// and then start new lines in the app.
     dealt: bool,
 }
 
 impl Marks {
-    /// A key went down, or is held and repeats. Whether it is eaten. `state`: with the modifier bits of IBus; `repeats`: the caller was told that it repeats,
-    /// which counts only where keys are told to go up: fcitx5 says it of every second press of a key in a window that takes presses alone (XIM).
+    /// A key went down, or is held and repeats. Whether it is eaten. `state`: with the modifier bits of IBus; `repeats`: the caller was told that it repeats.
+    /// fcitx5 says that of every second press of a key in a window that takes presses alone (XIM), so by itself it counts for nothing.
     pub fn press(&mut self, sym: u32, state: u32, repeats: bool, at: When) -> bool {
+        // X11 also says that a held key goes up, right before it goes down again, in a window that hears of no other key going up.
+        let mut again = false;
+        if let Some((key, up)) = self.last_up.take() {
+            again = key == sym && (repeats || at.repeats(if key == self.key { self.down } else { up }, up));
+            self.ups |= !again;
+        }
         if is_modifier(sym) {
             return false;
         }
-        let same = self.enter == Some(sym) && self.ups && (repeats || self.up.is_none_or(|up| at.repeats(self.down, up)));
-        self.up = None;
-        if !same {
-            self.enter = (is_enter(sym) && state & NOT_PLAIN == 0).then_some(sym);
-            self.down = at;
+        let held = self.key == sym && (again || self.ups && !self.went_up);
+        self.went_up = false;
+        if !held {
+            (self.key, self.down) = (sym, at);
+        }
+        if !(held && self.enter) {
+            self.enter = is_enter(sym) && state & NOT_PLAIN == 0;
             self.dealt = false;
         }
         if self.dealt {
@@ -105,20 +117,18 @@ impl Marks {
     }
 
     fn look(&mut self) {
-        self.dealt |= self.marking();
+        self.dealt |= self.enter && self.marking();
     }
 
     /// Whether `sym`, which was just pressed, is an Enter on a mark: whatever came of it, it is not the app's.
     pub fn dealt(&self, sym: u32) -> bool {
-        self.dealt && self.enter == Some(sym)
+        self.dealt && self.key == sym
     }
 
-    /// A key went up. X11 can say so of one that is held: the press that follows tells.
+    /// A key went up. X11 can say so of one that is held: the press that follows tells, and it follows at once.
     pub fn release(&mut self, sym: u32, at: When) {
-        self.ups = true;
-        if self.enter == Some(sym) {
-            self.up = Some(at);
-        }
+        self.last_up = Some((sym, at));
+        self.went_up |= self.key == sym;
     }
 
     /// The key that was pressed last goes to the core. A late answer, taken before that, may have brought a mark since it was pressed.
@@ -304,6 +314,32 @@ mod tests {
         assert!(!key(&mut m, LEFT, &out(true, 0)) && !key(&mut m, XK_RETURN, &out(false, 1)));
         assert_eq!(m.hint(), "已加入自訂詞");
         assert!(!key(&mut m, XK_RETURN, &out(false, 0)));
+        // X11 says that a key goes up while it is held, and only then: nothing is said when it is let go of. The frontend may say that it repeats, and always
+        // does of the next press of the same key.
+        for told in [false, true] {
+            for first in [LEFT, 0xff08, XK_RETURN] {
+                let (mut m, mut now) = (Marks::default(), 1_000);
+                let mut hold = |m: &mut Marks, sym: u32, o: &Out, repeats: bool| {
+                    now += 800;
+                    let mut eaten = vec![m.press(sym, 0, repeats && told, at(0, now))];
+                    for n in 0..20 {
+                        if !eaten.last().unwrap() {
+                            m.sent();
+                            m.answer(o);
+                        }
+                        now += if n == 0 { 660 } else { 40 };
+                        m.release(sym, at(0, now));
+                        eaten.push(m.press(sym, 0, told, at(0, now + n % 2)));
+                    }
+                    eaten
+                };
+                assert!(hold(&mut m, first, &out(false, 0), false).iter().all(|e| !e), "nothing is marked");
+                assert!(hold(&mut m, LEFT, &out(true, 0), first == LEFT).iter().all(|e| !e));
+                let enter = hold(&mut m, XK_RETURN, &out(false, 1), false);
+                assert!(!enter[0] && enter[1..].iter().all(|e| *e), "held on the mark: {enter:?}");
+                assert!(!m.press(XK_RETURN, 0, told, at(0, 1_000_000)), "{first:#x}, told {told}: the next one sends the text");
+            }
+        }
         // Nor when the frontend takes every press after the first for a repeat, as it does where it sees none go up.
         let mut m = Keys::default();
         assert!(!key(&mut m, LEFT, &out(true, 0)) && !key(&mut m, XK_RETURN, &out(false, 1)));
@@ -463,6 +499,16 @@ mod tests {
         assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
         let at = m.at();
         assert!(m.m.press(XK_RETURN, keys::IBUS_CONTROL_MASK, false, at));
+        // Held with Control, which is let go of: from then on it adds the word, once.
+        const CONTROL: u32 = 0xffe3;
+        let mut m = marked();
+        m.press(CONTROL, false);
+        for _ in 0..2 {
+            let at = m.at();
+            assert!(!m.m.press(XK_RETURN, keys::IBUS_CONTROL_MASK, false, at) && !m.dealt(XK_RETURN));
+        }
+        m.release(CONTROL);
+        assert!(!key(&mut m, XK_RETURN, &out(false, 1)) && key(&mut m, XK_RETURN, &out(false, 0)));
     }
 
     #[test]
