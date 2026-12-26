@@ -1418,11 +1418,17 @@ impl PlainReuse {
         }
     }
 
-    /// The symbols the list was filtered for.
+    /// The symbols the list was filtered for, and the list, to be written to.
     #[cfg(test)]
-    pub(crate) fn symbols(&mut self) -> &mut Vec<char> {
+    pub(crate) fn lists(&mut self) -> (&mut Vec<char>, &mut Vec<(u32, u32)>) {
         self.written = true;
-        &mut self.q
+        (&mut self.q, &mut self.kept)
+    }
+
+    /// The same to be looked at.
+    #[cfg(test)]
+    pub(crate) fn lists_seen(&self) -> (&Vec<char>, &Vec<(u32, u32)>) {
+        (&self.q, &self.kept)
     }
 
     /// The model, lexicon and profile of the engine now: when they are not those of the list, it goes (`Weak`, so a freed model's address cannot pass for a new one).

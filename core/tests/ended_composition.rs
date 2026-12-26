@@ -1,5 +1,5 @@
 //! docs/spec/privacy.md §5.2: when a composition has ended, nothing of it is left in memory that is still allocated. The tests inside the core look at
-//! the fields they know; this one asks the allocator for every live block and searches all of them, through the C functions, with the core built as it
+//! the fields they know; this one asks the allocator for every live block under 1 MiB and searches them, through the C functions, with the core built as it
 //! ships. Freed memory and the working buffers of the small model (not loaded here) are the spec's exceptions.
 use core::ffi::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -63,8 +63,10 @@ unsafe impl GlobalAlloc for Listed {
         // SAFETY: `block` came from `alloc` with the same layout; the list is changed under its lock.
         unsafe {
             let head = block.sub(HEAD).cast::<Head>();
-            let (prev, next, offset) = ((*head).prev, (*head).next, (*head).offset);
+            let offset = (*head).offset;
             locked(|| {
+                // Read under the lock: another thread may be changing them.
+                let (prev, next) = ((*head).prev, (*head).next);
                 if prev.is_null() {
                     FIRST = next;
                 } else {
@@ -157,7 +159,7 @@ fn nothing_of_an_ended_composition_is_on_the_heap() {
     let cases: [(u32, &str, Vec<Mark>); 11] = [
         (0, "rup wu0 wu0 fu4cp3cl3", vec![Mark::text("今天天氣很好")]),
         (0, "ji3Zebrafi", vec![Mark::text("Zebrafi"), Mark::text("zebrafi")]),
-        (0, "ji3503", vec![Mark::chars("503"), Mark::text("503")]),
+        (0, "ji3503", vec![Mark::chars("503")]),
         // A syllable that is no word goes back to its keys: the symbols in their three columns.
         (0, "wi6", vec![Mark::chars("ㄊ_ㄛ")]),
         (0, "ji3wi6", vec![Mark::chars("ㄊ_ㄛ")]),

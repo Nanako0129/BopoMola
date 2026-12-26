@@ -380,9 +380,12 @@ fn written(e: &mut Engine) -> Vec<&'static str> {
     if !blank(&e.pend_prev, e.pend_prev.capacity(), none) {
         found.push("pend_prev");
     }
-    let q = e.d_reuse.symbols();
+    let (q, kept) = e.d_reuse.lists_seen();
     if !blank(q, q.capacity(), 0u32) {
         found.push("d_reuse.q");
+    }
+    if !blank(kept, kept.capacity(), 0u32) {
+        found.push("d_reuse.kept");
     }
     found
 }
@@ -407,9 +410,12 @@ fn an_ended_composition_leaves_no_letter_in_a_buffer() {
         }
         e.pend_prev = vec![[Some('ㄇ'), None, None]];
         e.pend_prev.pop();
-        e.d_reuse.symbols().push('ㄇ');
-        e.d_reuse.symbols().pop();
-        assert_eq!(written(&mut e).len(), 13, "premise: something is left in every buffer: {:?}", written(&mut e));
+        let (q, kept) = e.d_reuse.lists();
+        q.push('ㄇ');
+        kept.push((7, 7));
+        q.pop();
+        kept.pop();
+        assert_eq!(written(&mut e).len(), 14, "premise: something is left in every buffer: {:?}", written(&mut e));
         finish(&mut e);
         assert_eq!(written(&mut e), [""; 0], "{end}");
     }
