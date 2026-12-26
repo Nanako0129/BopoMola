@@ -225,9 +225,43 @@ fn a_mark_on_the_screen_is_never_sent_whatever_else_happens() {
     let o = typed(&mut a, "enter");
     check(o.commit == w("你好") && o.user_word_result == 0, "the full-width state from the menu, drawn at once");
 
+    // The state that is on already takes nothing away.
+    a.call_frame(&ClientMsg::SetFullWidth { ctx: 1, on: true }).need("an answer");
+    marked(&mut a);
+    let o = typed(&mut a, "enter");
+    check(o.commit.is_empty() && matches!(o.user_word_result, RESULT_ADDED | RESULT_ALREADY), "full width all along");
+    a.call_frame(&ClientMsg::SetFullWidth { ctx: 1, on: false }).need("an answer");
+    typed(&mut a, "esc esc");
+
+    // The client draws what comes of this one too.
+    marked(&mut a);
+    let f = a.call_frame(&ClientMsg::SetAscii { ctx: 1, on: true, allow_learning: true }).need("an answer");
+    let Some((_, ServerMsg::Out(o))) = decode_server(&f) else { fail("an Out") };
+    check(!o.user_word_marking, "the answer has no mark");
+    if !o.preedit.is_empty() {
+        let o = typed(&mut a, "enter");
+        check(!o.commit.is_empty() && o.user_word_result == 0, "the switch to English, drawn at once");
+    }
+    a.call_frame(&ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: true }).need("an answer");
+    typed(&mut a, "esc esc");
+
+    // A key that does not act on a mark goes on as it always does, also when the mark is gone and the client does not know.
+    marked(&mut a);
+    engine::apply_settings_in_place(&settings(1, 2));
+    let o = press(&mut a, Key { modifiers: 2, ..kind(ENTER) }, true);
+    check(!o.handled && o.user_word_result == 0, "Ctrl+Enter is the app's");
+    engine::apply_settings_in_place(&settings(1, 0));
+    typed(&mut a, "esc esc");
+
+    // Another client has no mark on its screen.
+    marked(&mut a);
+    let mut b = App::new(WireVer::V20);
+    let o = typed(&mut b, "enter");
+    check(!o.handled && o.user_word_result == 0, "the first Enter of another client");
+
     // Linux gives the state it holds with each key; and the profile goes to the core right before the key.
     let (plain, chat) = (ClientPolicy::desktop_app("notepad.exe"), ClientPolicy::chat_desktop());
-    for (what, policy, on, result) in [("the same", plain, false, RESULT_ADDED), ("full width", plain, true, RESULT_FAILED), ("the chat profile", chat, false, RESULT_FAILED)] {
+    for (what, policy, on, result) in [("the same", plain, false, RESULT_ALREADY), ("full width", plain, true, RESULT_FAILED), ("the chat profile", chat, false, RESULT_FAILED)] {
         marked(&mut a);
         let (Answer::Out(o), _) = engine::key_with_full_width(a.me(), kind(ENTER), policy, &[], auth, on) else { fail("an answer") };
         check(o.commit.is_empty() && o.preedit == w("你好") && o.user_word_result == result, &format!("with the key: {what}"));

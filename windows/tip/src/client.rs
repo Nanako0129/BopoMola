@@ -757,7 +757,8 @@ pub(crate) struct ConnState {
     /// The last answer had a window whose cells are picked with letters (`Out.candidate_keys` 1). It says nothing about whether that window is still on
     /// the screen: a release closes it without an answer.
     pub(crate) letters_pick: bool,
-    /// The last answer had part of the composition marked (`Out.user_word_marking`); as `letters_pick`, it outlives a release.
+    /// The last answer had part of the composition marked (`Out.user_word_marking`); as `letters_pick`, it outlives a release, and the next connection
+    /// takes it over (`MARKED_BEFORE`).
     pub(crate) marked: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
     pub(crate) config: ClientConfig,
@@ -876,11 +877,21 @@ struct Link {
 }
 
 #[cfg(windows)]
+impl Link {
+    /// A new connection of this thread, with what is on the screen still that of the one before.
+    fn after_the_last(pipe: Pipe) -> Link {
+        let core = ConnState { marked: MARKED_BEFORE.try_with(Cell::get).unwrap_or(false), ..ConnState::new() };
+        Link { pipe, core, last: Instant::now(), timer: 0 }
+    }
+}
+
+#[cfg(windows)]
 impl Drop for Link {
     fn drop(&mut self) {
         // SEC-05: advance connection generation on every disconnect (including 60 s idle close)
         // so `tip.rs` immediately clears per-context full-width state without waiting for reconnect.
         bump_conn_gen();
+        let _ = MARKED_BEFORE.try_with(|m| m.set(self.core.marked));
         if self.timer != 0 {
             // SAFETY: a timer this thread set; failure is ignored.
             unsafe {
@@ -967,6 +978,9 @@ thread_local! {
     // Boxed: the DLL is loaded into every app, and what a `thread_local` holds is allocated for each of its threads.
     static LINK: RefCell<Option<Box<Link>>> = const { RefCell::new(None) };
     static LAST_CONFIG: RefCell<Option<ClientConfig>> = const { RefCell::new(None) };
+    /// `ConnState::marked` of the connection before. The composition and the mark on the screen stay when a dead connection is dropped or replaced other
+    /// than by a key (Ctrl+Alt+G, the menu of the taskbar), and an Enter on them is still not the app's.
+    static MARKED_BEFORE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(windows)]
@@ -1817,10 +1831,11 @@ pub(crate) fn letters_pick() -> bool {
     LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
 }
 
-/// `ConnState::marked` of this thread's connection.
+/// `ConnState::marked` of this thread's connection, or of the last one when there is none now.
 #[cfg(windows)]
 pub(crate) fn marked() -> bool {
-    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.marked))).unwrap_or(false)
+    let before = || MARKED_BEFORE.try_with(Cell::get).unwrap_or(false);
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().map_or_else(before, |l| l.core.marked))).unwrap_or(false)
 }
 
 /// `ConnState::may_be_marked` of this thread's connection.
@@ -2238,6 +2253,15 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     server
 }
 
+/// For the tests of the text service: a new connection of this thread, as `connect` makes it, to a host that knows nothing yet. Returns the host's end.
+#[cfg(all(windows, test))]
+pub(crate) fn test_new_host() -> Pipe {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let (server, client) = tests::pair(&format!("new{}", COUNT.fetch_add(1, Ordering::Relaxed)));
+    LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(Link::after_the_last(client))));
+    server
+}
+
 /// For a test that lets keys run out of their time: the count of timeouts and the breaker are the whole process's, so no other test that counts them
 /// runs meanwhile, and both are back at zero when the value goes. Two timeouts under one guard would open the breaker for every test beside it.
 #[cfg(all(windows, test))]
@@ -2413,7 +2437,7 @@ fn connect_inner(me: &Me, allow_launch: bool) -> Option<Box<Link>> {
         passed(pass::SERVER_CHECK);
         return None;
     }
-    let mut link = Box::new(Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0 });
+    let mut link = Box::new(Link::after_the_last(pipe));
     // SAFETY: plain queries.
     let (pid, tid) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
     if !handshake(&mut link, pid, tid) {
