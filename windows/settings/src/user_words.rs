@@ -7,8 +7,9 @@
 //!
 //! R2: no `Debug` here, and every buffer with a word in it is zeroed when it goes.
 
+use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::{
-    Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, PAGE_MAX, REASON_NEWER, STATE_READY, UNAVAILABLE,
+    no_words_yet, Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, NO_WORDS, PAGE_MAX, REASON_NEWER, STATE_READY, UNAVAILABLE,
 };
 use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{ClientMsg, ServerMsg};
@@ -389,12 +390,12 @@ impl Model {
         self.open && self.may_list && !matches!(self.page, Page::Missing(_))
     }
 
-    /// In place of the rows, when there are none.
-    pub(crate) fn placeholder(&self) -> Option<&'static str> {
+    /// In place of the rows, when there are none. `settings` are those of now: an empty list says how to add a word with them.
+    pub(crate) fn placeholder(&self, settings: impl FnOnce() -> Settings) -> Option<&'static str> {
         match &self.page {
             _ if !self.open => None,
             Page::Loading => Some(LOADING),
-            Page::List(l) if l.items.is_empty() => self.view()?.empty,
+            Page::List(l) if l.items.is_empty() => self.view()?.empty.map(|t| if t == NO_WORDS { no_words_yet(&settings()) } else { t }),
             Page::List(_) => self.shown.is_empty().then_some(NO_MATCH),
             Page::Missing(_) => None,
         }

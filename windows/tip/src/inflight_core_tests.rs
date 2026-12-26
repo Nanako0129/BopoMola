@@ -3,19 +3,20 @@
 //!
 //! Left out, because the specification says they differ: the left context (keys sent behind others carry none; neither side has one here) and a
 //! Backspace with nothing composed (behind others it is eaten, else it is the app's). A key that has to see the answers in front of it and does not
-//! get them in time is eaten; the typist here notices, waits and types it again.
+//! get them in time is eaten; the typist here notices, waits and types it again. Esc behind keys that can have nothing to do with a mark gives them up,
+//! with the text; the typist waits first.
 //!
 //! In its own file and only in this crate: the Linux client shares `client.rs` and must not need the core.
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
 use crate::keys::{self, Key, Mods};
 use crate::poll::RowAction;
-use crate::tip::{process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
+use crate::tip::{begins_mark, eat_repeat, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout};
 use shanjie_core::lm::{CappedLexicon, Lm};
 use shanjie_core::Lexicon;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 struct Rng(u64);
@@ -181,6 +182,51 @@ struct App {
     pinyin: bool,
     /// Letters that waited because the window on the screen is picked from with them.
     held: u32,
+    /// Something was marked on the screen at some point of the key at hand.
+    mark_seen: bool,
+    /// The key at hand, whether it repeats, and the one whose repeats are eaten.
+    down: u32,
+    is_repeat: bool,
+    eat_repeats_of: Option<u32>,
+    seen: Seen,
+}
+
+/// What came up in a run with marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seen {
+    /// Answers with a mark.
+    marks: u32,
+    /// Enters on a mark.
+    enters: u32,
+    /// Those that added a word, or found it there.
+    added: u32,
+    /// Repeats of an Enter on a mark, eaten.
+    repeats: u32,
+    /// Backspaces that waited for a mark.
+    backspaces: u32,
+    /// Escs that took a mark back, or waited to, with keys in flight.
+    escs: u32,
+}
+
+impl std::ops::AddAssign for Seen {
+    fn add_assign(&mut self, o: Self) {
+        self.marks += o.marks;
+        self.enters += o.enters;
+        self.added += o.added;
+        self.repeats += o.repeats;
+        self.backspaces += o.backspaces;
+        self.escs += o.escs;
+    }
+}
+
+const BACKSPACE: u32 = 0x08;
+const ENTER: u32 = 0x0D;
+const ESC: u32 = 0x1B;
+const DOWN: u32 = 0x28;
+
+/// Enter, Esc, the cursor keys and Delete: never sent behind others.
+fn waits(vk: u32) -> bool {
+    matches!(vk, ENTER | ESC | 0x23..=DOWN | 0x2E)
 }
 
 impl App {
@@ -193,7 +239,18 @@ impl App {
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), held: 0 }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, seen: Seen::default() }
+    }
+
+    /// With marking on, and the user's words in `dir`.
+    fn marking(layout: Layout, dir: &Path, pauses: Option<Rng>) -> Self {
+        let mut a = Self::new(layout, false, Vec::new(), pauses);
+        let e = &mut a.host.engine;
+        e.set_learning(true);
+        e.learning_open(dir).unwrap();
+        assert_eq!(e.user_words_open(dir), None);
+        e.set_user_word_marking(true);
+        a
     }
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
@@ -202,15 +259,35 @@ impl App {
 
     /// One key; false: it was eaten without being sent. `behind`: how many keys went behind others.
     fn press(&mut self, vk: u32, mods: Mods, behind: &mut u32) -> bool {
+        self.press_or_repeat(vk, mods, false, behind)
+    }
+
+    /// As `OnKeyDown` does it.
+    fn press_or_repeat(&mut self, vk: u32, mods: Mods, is_repeat: bool, behind: &mut u32) -> bool {
+        (self.down, self.is_repeat) = (vk, is_repeat);
+        let (eat, down) = eat_repeat(self.eat_repeats_of, vk, is_repeat, false);
+        self.eat_repeats_of = down;
+        if eat {
+            self.seen.repeats += 1;
+            return true;
+        }
+        if vk == ESC && !self.link.inflight.is_empty() {
+            if self.link.may_be_marked(self.has_comp(), begins_mark) {
+                self.seen.escs += 1;
+            } else {
+                self.settle();
+            }
+        }
         let t0 = self.host.now * 1000;
         self.window_seen = self.window;
         self.letters_seen = self.window && self.link.letters_pick;
+        self.mark_seen = self.link.marked;
         match process_next_key_during_pending(self, vk, mods, false, t0) {
             NextKeyOutcome::Applied { applied, .. } => {
                 self.shown(&applied);
                 if !applied.eaten {
                     // The app types what it is given.
-                    self.sent.push(vec![keys::passthrough_ascii(vk, mods).expect("only typing keys here") as u16]);
+                    self.sent.push(vec![keys::passthrough_ascii(vk, mods).unwrap_or_else(|| panic!("vk {vk:#x} went to the app")) as u16]);
                 }
             }
             NextKeyOutcome::EnteredPendingWithUi(a) => self.shown(&a),
@@ -229,7 +306,10 @@ impl App {
                 let letter = (0x41..=0x5A).contains(&vk);
                 let picks = self.letters_seen && !mods.shift && b"ASDFGHJKL".contains(&(vk as u8));
                 self.held += u32::from(picks);
-                assert!(self.link.inflight.is_full() || vk == 0x28 || ((!letter || picks) && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
+                let app_backspace = vk == BACKSPACE && self.link.inflight.len() == 1 && matches!(self.front_key(), Some(ENTER | ESC));
+                let marked = vk == BACKSPACE && self.mark_seen;
+                self.seen.backspaces += u32::from(marked);
+                assert!(self.link.inflight.is_full() || waits(vk) || app_backspace || marked || ((!letter || picks) && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -275,6 +355,17 @@ impl PendingKeySessionPort<()> for App {
     fn live_marked(&self) -> bool {
         self.link.marked
     }
+    fn eat_repeats_of(&mut self, vk: u32) {
+        if self.down == vk {
+            self.eat_repeats_of = Some(vk);
+        }
+    }
+    fn eats_repeat(&mut self, vk: u32) -> bool {
+        let (eat, down) = eat_repeat(self.eat_repeats_of, vk, self.is_repeat, false);
+        self.eat_repeats_of = down;
+        self.seen.repeats += u32::from(eat);
+        eat
+    }
     fn reset_last_char_kind(&mut self) {}
     fn end_stale_comp(&mut self) {
         panic!("a composition was given up");
@@ -295,6 +386,10 @@ impl PendingKeySessionPort<()> for App {
             self.letters_seen |= out.candidate_keys == 1;
             self.windows += 1;
         }
+        self.mark_seen |= out.user_word_marking;
+        self.seen.marks += u32::from(out.user_word_marking);
+        self.seen.enters += u32::from(out.user_word_result != 0);
+        self.seen.added += u32::from(matches!(out.user_word_result, 1 | 2));
         Ok(())
     }
     fn doc_apply_empty_escape(&mut self) -> bool {
@@ -458,4 +553,122 @@ fn a_pause_changes_no_text_in_hanyu_pinyin() {
     // With the model a run takes half a second.
     let (runs, windows) = if model().is_some() { (15, 20) } else { (150, 0) };
     on(Layout::Pinyin, 4_000, runs, windows, false);
+}
+
+/// Folders of one run, gone with it.
+struct Folders(PathBuf);
+
+impl Folders {
+    fn new(what: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("shanjie-tip-marks-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["plain", "paused"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        Self(d)
+    }
+
+    fn words(&self, sub: &str) -> Option<String> {
+        std::fs::read_to_string(self.0.join(sub).join(shanjie_core::user_store::FILE)).ok()
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One syllable each, as it is typed. Letters at random make too few to mark.
+fn syllables(layout: Layout) -> &'static [&'static str] {
+    match layout {
+        Layout::Eten => &["ne3", "hz3", "xo3", "/4", "da4", "te8 "],
+        _ => &["su3", "cl3", "ji3", "g4", "284", "wu0 ", "5j/ "],
+    }
+}
+
+/// A run of about `n` keys with a word marked again and again, and Enter, Esc, Backspace and Delete pressed on it; Enter is held down now and then. The
+/// text, the composition and the user's words end up the same.
+fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
+    let folders = Folders::new(&format!("{seed}"));
+    let mut r = Rng(seed);
+    let mut plain = App::marking(layout, &folders.0.join("plain"), None);
+    let mut typed: Vec<(u32, Mods, bool)> = Vec::new();
+    let (none, shift) = (Mods::default(), Mods { shift: true, ..Mods::default() });
+    while typed.len() < n {
+        let comp = !plain.preedit.is_empty();
+        // On a mark, half of the time what is there for it.
+        let what = if plain.link.marked && r.below(2) == 0 { [13, 13, 14, 15, 16, 17][r.below(6) as usize] } else { r.below(20) };
+        let mut next: Vec<(u32, Mods, bool)> = match what {
+            0..=9 => syllables(layout)[r.below(syllables(layout).len() as u64) as usize]
+                .bytes()
+                .map(|c| match c {
+                    b' ' => 0x20,
+                    b'/' => 0xBF,
+                    c => u32::from(c.to_ascii_uppercase()),
+                })
+                .map(|vk| (vk, none, false))
+                .collect(),
+            10..=12 if comp => (0..1 + r.below(4)).map(|_| ([0x25, 0x25, 0x25, 0x27, 0x24, 0x23][r.below(6) as usize], shift, false)).collect(),
+            // With Shift and no mark it sends the text and starts a new line in the app, which a late answer cannot do any more.
+            13 | 14 if comp => vec![(ENTER, if plain.link.marked && r.below(3) == 0 { shift } else { none }, false)],
+            15 if comp => vec![(ESC, none, false)],
+            16 if comp => vec![(BACKSPACE, none, false)],
+            17 if comp => vec![(0x2E, none, false)],
+            18 if comp => vec![([0x25, 0x27, 0x24, 0x23][r.below(4) as usize], none, false)],
+            _ => {
+                let (vk, mods) = some_key(&mut r, comp);
+                vec![(vk, mods, false)]
+            }
+        };
+        // Held down: only an Enter on a mark repeats here, for the repeats of one that sent the text are the app's.
+        let enters = plain.seen.enters;
+        for (i, (vk, mods, _)) in next.iter().enumerate() {
+            if waits(*vk) && plain.preedit.is_empty() {
+                next.truncate(i);
+                break;
+            }
+            assert!(plain.press(*vk, *mods, &mut 0));
+            plain.host.now += 100;
+        }
+        if plain.seen.enters > enters {
+            for _ in 0..r.below(9) {
+                next.push((ENTER, none, true));
+                assert!(plain.press_or_repeat(ENTER, none, true, &mut 0));
+            }
+        }
+        typed.append(&mut next);
+    }
+    let mut paused = App::marking(layout, &folders.0.join("paused"), Some(Rng(!seed)));
+    for (vk, mods, is_repeat) in &typed {
+        while !paused.press_or_repeat(*vk, *mods, *is_repeat, &mut 0) {
+            paused.settle();
+        }
+        paused.host.now += 10 + r.below(150);
+        if r.below(3) == 0 {
+            paused.timer();
+        }
+    }
+    paused.settle();
+    let state = |a: &App, sub: &str| {
+        let sent: Vec<String> = a.sent.iter().map(|t| String::from_utf16(t).unwrap()).collect();
+        (sent, String::from_utf16(&a.preedit).unwrap(), a.link.marked, folders.words(sub))
+    };
+    assert_eq!(state(&paused, "paused"), state(&plain, "plain"), "seed {seed}, keys {:x?}", typed.iter().map(|(vk, m, rep)| (vk, m.shift, *rep)).collect::<Vec<_>>());
+    paused.seen
+}
+
+#[test]
+fn a_pause_changes_nothing_about_a_mark() {
+    let runs = std::env::var("INFLIGHT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(200u64);
+    for (layout, first) in [(Layout::Standard, 5_000), (Layout::Eten, 6_000)] {
+        let mut seen = Seen::default();
+        for seed in first..first + runs {
+            seen += same_marks(layout, seed, 80);
+        }
+        println!("{runs} runs: {seen:?}");
+        let Seen { marks, enters, added, repeats, backspaces, escs } = seen;
+        let enough = [(marks, 1), (enters, 3), (added, 10), (repeats, 1), (backspaces, 50), (escs, 50)].iter().all(|&(n, of)| u64::from(n) > runs / of);
+        assert!(enough, "{runs} runs: {seen:?}");
+    }
 }

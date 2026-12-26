@@ -793,6 +793,14 @@ impl ConnState {
         (0..self.inflight.len).map(|i| self.inflight.keys[(self.inflight.head + i) % INFLIGHT_MAX].seq).collect()
     }
 
+    /// Whether part of the composition is marked, or may be once the keys in flight are answered. Then Esc is there to take the mark back, and must
+    /// not give up the text with it. `begins`: whether a key, as its code and modifiers were kept with it, can begin a mark.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub(crate) fn may_be_marked(&self, composing: bool, begins: impl Fn(u32, u32) -> bool) -> bool {
+        let i = &self.inflight;
+        (composing && self.marked) || (0..i.len).map(|n| &i.keys[(i.head + n) % INFLIGHT_MAX]).any(|k| begins(k.key_code, k.mods))
+    }
+
     /// The context whose keys are in flight (the Linux client; the Windows text service keeps the context itself).
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn inflight_owner_ctx(&self) -> Option<u64> {
@@ -1768,6 +1776,12 @@ pub(crate) fn letters_pick() -> bool {
 #[cfg(windows)]
 pub(crate) fn marked() -> bool {
     LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.marked))).unwrap_or(false)
+}
+
+/// `ConnState::may_be_marked` of this thread's connection.
+#[cfg(windows)]
+pub(crate) fn may_be_marked(composing: bool) -> bool {
+    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing, crate::tip::begins_mark)))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -4584,6 +4598,32 @@ mod pending_key_tests {
         p.reads.push_back(MockRead::Frame(answer(67, 0, MARK)));
         drop(std::hint::black_box(core.answer_counted(&mut p, 67, by)));
         assert!(freed::seen() > before);
+    }
+
+    #[test]
+    fn text_may_be_marked_by_the_last_answer_or_by_a_key_in_flight() {
+        let mut core = ConnState::new();
+        let begins = |code: u32, mods: u32| (code, mods) == (0x25, 1);
+        assert!(!core.may_be_marked(true, begins));
+        core.marked = true;
+        assert!(core.may_be_marked(true, begins) && !core.may_be_marked(false, begins), "a mark goes with its composition");
+        core.marked = false;
+        // Round the end of the queue too.
+        for start in 0..INFLIGHT_MAX {
+            for at in 0..3u64 {
+                core.inflight = Inflight::new();
+                core.inflight.head = start;
+                for i in 0..3 {
+                    let meta = PendingKeyMeta { vk: 0x25, mods: u32::from(i == at), composing_before: true, is_shift_space: false, t_start_us: 0 };
+                    assert!(core.inflight.push(InflightKey::new(i + 1, 0, 0, 7, &meta)));
+                }
+                assert!(core.may_be_marked(true, begins) && core.may_be_marked(false, begins));
+                for i in 0..3 {
+                    core.inflight.pop_front();
+                    assert_eq!(core.may_be_marked(true, begins), i < at, "from {start}, key {at}, {i} answered");
+                }
+            }
+        }
     }
 
     #[test]

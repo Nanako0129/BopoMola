@@ -2,7 +2,7 @@
 
 使用者手動加的詞。它們存在自己的檔案 `userwords.tsv`，和選字記憶（`learning.tsv`，`docs/spec/learning.md`）放在同一個資料夾，兩個檔互不影響。
 
-**還不能加詞**：核心已經可以在組字區圈選加詞（§3.4），但預設關，也沒有殼會打開它，一般使用者的資料夾裡不會出現這個檔。三個平台的設定頁都可以看清單、移除與清除（§6）。
+**怎麼加**：在組字區圈選，再按 Enter（`docs/spec/keys-and-composition.md` §4.1.7），適用標準與倚天排列。Windows 在微軟注音按鍵習慣下預設打開，設定程式的「一般」頁可以改；macOS 與 Linux 還沒有殼會打開它。雙拼打得出清單裡的詞，但不能圈選，要加詞得先切到標準或倚天排列。設定頁只能看清單、移除與清除（§6），不能加。
 
 程式：`core/src/user_words.rs`（清單、格式、查詢）、`core/src/user_store.rs`（檔案）、`core/src/engine/user_word_ops.rs`（引擎的操作）、`core/src/lm.rs`（解碼與候選）。C ABI 在 `docs/spec/c-abi.md` §4.2 與 `core/include/shanjie.h`。
 

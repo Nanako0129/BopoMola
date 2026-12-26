@@ -34,6 +34,7 @@ const char* sj_settings_app_version(void);
 //     "key_scheme": 0|1, "layout": 0|1|2|3, "punct_layout": 0|1|3,
 //     "shift_punct": 0|1, "ctrl_punct_mode": 0|1|2, "backtick_key": 0|1|2|3, "shift_letter": 0|1|2,  // 0 follows key_scheme; the choice, from the newer or the older stored values (sj_settings_marks_reachable 0: backtick_key acts as 0)
 //     "space_behavior": 0|1|2, "shift_enter_commit_only": bool,
+//     "user_word_marking": 0|1|2,  // 0 follows key_scheme (on for 1), 1 on, 2 off
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],

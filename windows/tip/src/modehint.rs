@@ -13,6 +13,9 @@
 
 use crate::candlayout::Rect;
 
+/// How long the seal stays. What became of a marked word is shown as long (`cand::Hint::WordResult`).
+pub const AUTO_HIDE_MS: u32 = 1000;
+
 /// `'中'` (`U+4E2D`) shown for Chinese mode (`ascii == false`), matching macOS §9.4.
 pub const GLYPH_CHINESE: u16 = 0x4E2D;
 /// `'英'` (`U+82F1`) shown for English mode (`ascii == true`), matching macOS §9.4.
@@ -131,7 +134,7 @@ pub fn place_mode_hint(anchor: Rect, w: i32, h: i32, work: Rect) -> (i32, i32) {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::{full_width_hint_glyph, mode_hint_glyph, place_mode_hint, seal_style, simplified_hint_glyph};
+    use super::{full_width_hint_glyph, mode_hint_glyph, place_mode_hint, seal_style, simplified_hint_glyph, AUTO_HIDE_MS};
     use crate::candlayout::{self, Metrics, Rect};
     use crate::dll;
     use crate::guard;
@@ -176,7 +179,6 @@ mod win_impl {
     const FONT: PCWSTR = w!("Microsoft JhengHei UI");
     const LOCALE: PCWSTR = w!("zh-TW");
     const HIDE_TIMER: usize = 1;
-    const AUTO_HIDE_MS: u32 = 1000;
 
     /// Target screen position and owner window read inside an edit session.
     pub struct HintTarget {
