@@ -2023,6 +2023,28 @@ fn open_english_run_down_exit_backspace_and_settings() {
     }
 }
 
+/// A word with English in it is sent in one piece when its English part is the 128th unit: split off at Space (`K書`) or at a tone key (`T恤`), typed
+/// behind other text, and chosen from the run's row, which is learned as it is below the limit.
+#[test]
+fn a_word_with_english_in_it_stays_whole_at_the_limit() {
+    for units in [MAX_SYLLABLES - 2, MAX_SYLLABLES - 1] {
+        for (script, word, picked) in [("S-k g j _", "K書", false), ("S-t v m 4", "T恤", false), ("S-k Tab 2", "K歌", true)] {
+            let dir = std::env::temp_dir().join(format!("shanjie-mixed-limit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut e = row_engine();
+            e.learning_open(&dir).unwrap();
+            for _ in 0..units {
+                assert!(run(&mut e, "S-,").commit.is_empty(), "premise: {units} units are not sent");
+            }
+            let o = run(&mut e, script);
+            assert_eq!(o.commit, format!("{}{word}", "，".repeat(units)), "{units} units, {script}");
+            assert!(o.preedit.is_empty() && is_empty(&mut e), "{units} units, {script}: nothing is left");
+            assert_eq!(en_records(&e).len(), usize::from(picked), "{units} units, {script}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn open_english_run_down_limits_and_empty_row() {
     // MAX_SYLLABLES (128): 127 units + open English run + Down commits whole composition without opening window.

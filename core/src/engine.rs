@@ -5991,10 +5991,15 @@ impl Engine {
     /// The one place an English token goes in at the cursor: the unfinished syllable and the shadow go. `zh`: the Chinese syllable a
     /// revert remembers (docs/spec/english-mixed.md §3.2), the last item of the token's writings.
     fn put_english(&mut self, reading: String, word: String, zh: Option<String>) -> Result<String, EngineError> {
+        self.put_english_inner(reading, word, zh, false)
+    }
+
+    /// `more`: the caller puts the syllables of the same word behind it at once, so the token does not send (as in `insert_token_inner`).
+    fn put_english_inner(&mut self, reading: String, word: String, zh: Option<String>, more: bool) -> Result<String, EngineError> {
         self.space_english = true;
         self.clear_pend();
         self.pred_dirty = true;
-        Ok(self.insert_token(reading, Some(word), zh)?.commit)
+        Ok(self.insert_token_inner(reading, Some(word), zh, false, more)?.commit)
     }
 
     /// docs/spec/english-mixed.md §5.3: the English token at `at` goes and an English run opens there, holding its text without the last letter (a
@@ -6101,9 +6106,11 @@ impl Engine {
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
-        let mut commit = if head.is_empty() { String::new() } else { self.put_english(format!("{PUNCT_PREFIX}{head}"), writing, None)? };
+        if !head.is_empty() {
+            self.put_english_inner(format!("{PUNCT_PREFIX}{head}"), writing, None, true)?;
+        }
         self.pred_dirty = true;
-        commit.push_str(&self.insert_token(syl, None, None)?.commit);
+        let commit = self.insert_token(syl, None, None)?.commit;
         Ok(self.view(true, commit))
     }
 
@@ -6140,8 +6147,8 @@ impl Engine {
         self.revert_point = None;
         self.split = true;
         let writing = english_writing(&u);
-        let mut commit = self.put_english(format!("{PUNCT_PREFIX}{u}"), writing, None)?;
-        commit.push_str(&self.insert_token(syl.clone(), None, None)?.commit);
+        self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), writing, None, true)?;
+        let commit = self.insert_token(syl.clone(), None, None)?.commit;
         if word && self.cursor >= 2 {
             if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor - 1 && f.start + 1 == self.cursor - 1) {
                 f.whole = Some((keys, syl));
@@ -6509,7 +6516,7 @@ impl Engine {
     /// go in behind it and are decoded as if they had been typed (docs/spec/decoder.md §4.7); nothing is sent. With
     /// learning on the pick is marked for the commit (docs/spec/learning.md §4.3).
     fn apply_mixed_pred(&mut self, p: Pred) -> Result<Output, EngineError> {
-        let mut commit = if self.run.is_empty() {
+        if self.run.is_empty() {
             let tok = p.start;
             let Some(u) = (tok < self.syls.len() && self.cursor == tok + 1)
                 .then(|| english_of(&self.syls[tok]))
@@ -6541,24 +6548,24 @@ impl Engine {
             self.space_english = true;
             self.clear_pend();
             self.clear_pred();
-            String::new()
         } else {
             let u = std::mem::take(&mut self.run);
             self.run_lower = None;
             self.run_rev = false;
             self.revert_point = None;
             self.clear_pred();
-            self.put_english(format!("{PUNCT_PREFIX}{u}"), u, None)?
-        };
+            self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), u, None, true)?;
+        }
         let k = p.reading.len();
         for syl in p.reading {
-            // ponytail: a composition that reached `MAX_SYLLABLES` on the way was sent whole; what is left of the word starts the next one unfixed.
-            commit.push_str(&self.insert_token(syl, None, None)?.commit);
+            self.insert_token_inner(syl, None, None, false, true)?;
         }
         let token = self.cursor.checked_sub(k + 1);
         if let Some(f) = self.fixed.iter_mut().find(|f| self.learning && Some(f.start) == token && f.end == f.start + 1) {
             f.mixed.picked = k;
         }
+        // The whole word is in and marked: only now is a composition at `MAX_SYLLABLES` sent, so the word stays in one piece and is learned.
+        let commit = if self.syls.len() >= MAX_SYLLABLES { self.take_commit() } else { String::new() };
         self.pred_dirty = false; // as after any row pick: no row until the next key
         Ok(self.view(true, commit))
     }
@@ -12817,7 +12824,7 @@ impl Engine {
         self.insert_token_inner(reading, fixed_word, zh, false, false)
     }
 
-    /// `more`: the caller puts another one behind it at once (the digits of one run), so this one does not send.
+    /// `more`: the caller puts another one behind it at once (the digits of one run, the syllables of a word with English in it), so this one does not send.
     fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool, more: bool) -> Result<Output, EngineError> {
         self.keep_shown(); // the call may send further on, whoever made it: a key, a setting, `reset`
         // docs/spec/keys-and-composition.md §6.5: a newly typed syllable frees the pieces a deletion split off, before anything decodes.
