@@ -159,7 +159,7 @@ fn nothing_of_an_ended_composition_is_on_the_heap() {
     let cases: [(u32, &str, Vec<Mark>); 11] = [
         (0, "rup wu0 wu0 fu4cp3cl3", vec![Mark::text("今天天氣很好")]),
         (0, "ji3Zebrafi", vec![Mark::text("Zebrafi"), Mark::text("zebrafi")]),
-        (0, "ji3503", vec![Mark::chars("503")]),
+        (0, "ji31234", vec![Mark::chars("1234")]),
         // A syllable that is no word goes back to its keys: the symbols in their three columns.
         (0, "wi6", vec![Mark::chars("ㄊ_ㄛ")]),
         (0, "ji3wi6", vec![Mark::chars("ㄊ_ㄛ")]),
