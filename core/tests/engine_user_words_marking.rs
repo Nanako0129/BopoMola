@@ -753,6 +753,23 @@ fn a_held_word_goes_with_the_setting_it_was_read_through() {
     }
 }
 
+/// A pick beside the added word is no such word: the lexicon has it, and it stays the user's choice over a setting.
+#[test]
+fn a_pick_beside_the_added_word_outlives_a_setting() {
+    for off in [(|e| e.set_fuzzy(0).unwrap()) as fn(&mut Engine) -> Output, |e| e.set_tone3(false).unwrap()] {
+        let mut e = tiny(&dir());
+        e.set_fuzzy(FUZZY_ONE_SYM).unwrap();
+        assert_eq!(typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ ㄒㄧˇ ㄏㄨㄢ").preedit, "月薪喜歡", "premise");
+        press(&mut e, &[k(Left), k(Left), k(Left)]);
+        assert_eq!(pick(&mut e, "閱").unwrap().preedit, "閱薪喜歡", "premise");
+        mark(&mut e, 2);
+        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+        assert_eq!(off(&mut e).preedit, "閱薪喜歡");
+        press(&mut e, &[k(End)]);
+        assert_eq!(press(&mut e, &keys_of(Layout::Standard, "ㄊㄚ")).preedit, "閱薪喜歡他");
+    }
+}
+
 /// A long text is kept short for the decoder by fixing its head, but not on a key typed at its start: that is left to the next one that decodes. A
 /// mark and an added word are none.
 #[test]
