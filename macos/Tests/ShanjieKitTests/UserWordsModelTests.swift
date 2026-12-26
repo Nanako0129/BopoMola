@@ -647,6 +647,17 @@ final class UserWordsModelTests: XCTestCase {
         }
     }
 
+    func testTheFocusStaysWhereTheUserHasGone() {
+        let far = opened(list(abc))
+        far.words.remove(far.words.rows[0])
+        XCTAssertFalse(far.words.holds(on(abc[0])), "its button is off")
+        far.done(.done)
+        far.answer(list([abc[1], abc[2]], version: 2))
+        XCTAssertFalse(far.words.holds(on(abc[0])), "gone")
+        XCTAssertFalse(far.words.holds(nil))
+        XCTAssertTrue(far.words.holds(on(abc[1])) && far.words.holds(on(abc[2])) && far.words.holds(.search))
+    }
+
     /// The file cannot be used any more: the words that waited are not sent, and that is said.
     func testRemovalsStopWhenTheFileCannotBeUsed() {
         let far = opened(list(abc))

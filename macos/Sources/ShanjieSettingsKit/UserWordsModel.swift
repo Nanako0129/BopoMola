@@ -317,6 +317,16 @@ public final class UserWordsModel: ObservableObject {
         }
     }
 
+    /// Whether a focus that is at `place` stays there when a removal is over. The answer can take seconds: whoever has gone on to the button of another
+    /// row, or types in the search, would press or type somewhere else. A row that is gone, or whose button is off, holds nothing.
+    public func holds(_ place: Focus?) -> Bool {
+        switch place {
+        case .search: true
+        case .row(let id): rows.contains { $0.id == id && canRemove($0) }
+        case nil: false
+        }
+    }
+
     // MARK: removals, one at a time
 
     /// Sends the next removal, once nothing else is out. With none left, 完成 closes if it was pressed.
