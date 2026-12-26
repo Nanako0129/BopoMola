@@ -62,7 +62,7 @@
 
 | 檔案／模組 | 目標平台 | 允許的 `unsafe` 項目 | 安全前提與不變量 |
 |---|---|---|---|
-| `windows/host/src/{engine,server}.rs` | Windows | `CreateMemoryResourceNotification(LowMemoryResourceNotification)`、`WaitForSingleObject`、`SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0))`、`shanjie_engine_trim_memory` | 通知控制代碼以 RAII `OwnedHandle` 封裝（建立失敗退回 30 秒休眠）；`SetProcessWorkingSetSizeEx` 嚴格在 `SHARED` 鎖外且僅於啟動完成、低記憶體／閒置回收或實際置換舊引擎後呼叫（[windows-tip.md](windows-tip.md) §5.2） |
+| `windows/host/src/{engine,server}.rs` | Windows | `CreateMemoryResourceNotification(LowMemoryResourceNotification)`、`CreateEventW`、`OwnedHandle::from_raw_handle`、`SetEvent`、`WaitForMultipleObjects`、`SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0))`、`shanjie_engine_trim_memory` | 通知控制代碼以 RAII `OwnedHandle` 封裝（建立失敗就只等喚醒事件）；喚醒事件由 `OwnedHandle` 接手，存在行程期的靜態變數（建立失敗就每 30 秒看一次）；`SetProcessWorkingSetSizeEx` 嚴格在 `SHARED` 鎖外且僅於啟動完成、低記憶體／閒置回收或實際置換舊引擎後呼叫（[windows-tip.md](windows-tip.md) §5.2） |
 | `linux/engine/src/{main,ibus}.rs` 與共用 `windows/host/src/engine.rs` | Linux glibc（`#[cfg(all(target_os = "linux", target_env = "gnu"))]`） | `libc::mallopt(libc::M_ARENA_MAX, 2)`、`libc::malloc_trim(0)` | `mallopt` 僅於單執行緒啟動期（`fork` 與建立工作執行緒之前）呼叫一次；`malloc_trim(0)` 僅於啟動載入完成、閒置回收與實際置換舊引擎後呼叫（[linux.md](linux.md) §2） |
 
 ---

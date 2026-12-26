@@ -10,7 +10,7 @@ use crate::profile::{self, AppIdentity, ClientPolicy};
 use crate::testkit::{check, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, w, Direct, Need, ENTER, ONE_AT_A_TIME};
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::{self as proto, Key, Out, PollResult, Polled, ServerMsg};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -4176,6 +4176,19 @@ fn trim_memory_guards_quiet_activity_and_release_os_trim() {
     let after_owner_poll = engine::last_activity_secs();
     check(after_owner_poll != sentinel && after_owner_poll >= t0 && after_owner_poll <= engine::now_secs(), "owner poll() updates monotonic LAST_ACTIVITY_SECS");
 
+    // 4b. A parked trim loop is woken by the next authorized activity, once, and never by a non-owner.
+    engine::set_trim_waker(count_wake);
+    let marks = all_done();
+    let wakes = WAKES.load(Ordering::SeqCst);
+    check(engine::next_round_in(&marks, engine::now_secs()).is_none(), "the trim loop may sleep: everything is trimmed");
+    let _ = engine::poll(other, 0);
+    check(WAKES.load(Ordering::SeqCst) == wakes, "non-owner poll() does not wake the parked trim loop");
+    let _ = engine::poll(a, 0);
+    check(WAKES.load(Ordering::SeqCst) == wakes + 1, "owner poll() wakes the parked trim loop");
+    let _ = engine::poll(a, 0);
+    check(WAKES.load(Ordering::SeqCst) == wakes + 1, "activity while the loop is not parked signals nothing");
+    check(engine::next_round_in(&marks, engine::now_secs()).is_some(), "an activity after the trim keeps the loop from sleeping");
+
     // 5. `release()` with `pending_eng == None` MUST NOT call `trim_os_after_engine_drop(true)` (`SEC-3B-06`, `SEC-3B-07`).
     let os_trims_before_plain_release = probe::OS_TRIM_AFTER_DROP_CALLS.load(Ordering::SeqCst);
     check(!probe::has_pending_eng(), "no pending engine before plain release");
@@ -4420,7 +4433,25 @@ fn open_and_kept(me: Owner) -> Out {
     o
 }
 
-/// One round of the Linux loop, and of the Windows one's 30 s poll, at `now`.
+/// How often the trim loop was woken. One counter for all tests: only the first `engine::set_trim_waker` counts.
+static WAKES: AtomicU32 = AtomicU32::new(0);
+
+fn count_wake() {
+    WAKES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The marks of a loop that has trimmed and cleared everything up to now.
+fn all_done() -> engine::IdleMarks {
+    let mut marks = engine::IdleMarks::default();
+    let full = |m: &mut engine::IdleMarks| {
+        m.trimmed(engine::activity_seq());
+        true
+    };
+    check(engine::memory_round(&mut marks, engine::now_secs(), full) == engine::Round::Trimmed, "premise: a full trim");
+    marks
+}
+
+/// One round of either loop at `now`.
 fn idle_round(marks: &mut engine::IdleMarks, now: u64) -> engine::Round {
     engine::memory_round(marks, now, |m| engine::idle_trim(m, now, || {}))
 }
@@ -4705,6 +4736,85 @@ fn an_open_composition_is_cleared_after_a_minute() {
     check(idle_round(&mut marks, t + 60) != engine::Round::Trimmed && !probe::FAIL_NEXT_TRIM.load(Ordering::SeqCst), "premise: the full trim failed");
     check(idle_round(&mut marks, t + 90) == engine::Round::Trimmed, "run in the next round");
     check(idle_round(&mut marks, t + 120) == engine::Round::Nothing, "and once");
+
+    drop(own);
+    s.end(&[a]);
+}
+
+/// The Windows loop, which sleeps until something is due: `next_round_in` before every round, on a clock of the test's own.
+#[test]
+fn the_loop_sleeps_until_something_is_due() {
+    let s = session();
+    let own = OwnModel::install();
+    let cfg = keeping(0);
+    let a = owner(711);
+    engine::set_trim_waker(count_wake);
+    let secs = |marks: &engine::IdleMarks, now| engine::next_round_in(marks, now).map(|d| d.as_secs());
+
+    // One key: a round that does something after 60 s, not before, with a look every 30 s on the way (`engine::ROUND_RETRY`). A composition left open refuses the full trim, which is asked for again every 30 s.
+    open_and_kept(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    probe::set_last_activity_secs(t);
+    check([0, 30, 31, 59].map(|at| secs(&marks, t + at)) == [Some(30), Some(30), Some(29), Some(1)], "until the key is a minute old");
+    check(secs(&marks, t + 60) == Some(30), "due and not done: later, not at once");
+    check(idle_round(&mut marks, t + 60) == engine::Round::Cleared, "premise: cleared");
+    check(secs(&marks, t + 60) == Some(30), "the full trim was refused");
+
+    // An owner that polls every second is active all the time. The clear comes a minute after the last key all the same.
+    for start in [0, 20, 59] {
+        open_and_kept(a);
+        let mut marks = engine::IdleMarks::default();
+        let t = probe::last_input_secs();
+        let (mut now, mut cleared) = (t + start, None);
+        while cleared.is_none() && now < t + 200 {
+            let _ = engine::poll(a, u64::MAX);
+            probe::set_last_activity_secs(now);
+            now += secs(&marks, now).need("the loop does not sleep for ever");
+            let _ = engine::poll(a, u64::MAX);
+            probe::set_last_activity_secs(now);
+            cleared = (idle_round(&mut marks, now) == engine::Round::Cleared).then_some(now - t);
+        }
+        check(cleared == Some(60), "cleared a minute after the last key, whatever the polls");
+        nothing_kept("polling");
+    }
+    engine::release(a);
+
+    // Something happens after the loop found nothing left to do and before it announced its sleep: it does not sleep.
+    key(a, kind(ESC_KIND)); // only an owner's poll is an activity
+    let marks = all_done();
+    probe::set_before_park(move || {
+        let _ = engine::poll(a, u64::MAX);
+    });
+    check(secs(&marks, engine::now_secs()).is_some(), "an activity just before the sleep");
+    let marks = all_done();
+    let flip = |on: bool| {
+        let mut c = cfg.clone();
+        c.prediction = on;
+        c
+    };
+    let off = flip(!cfg.prediction);
+    probe::set_before_park(move || {
+        engine::apply_settings_in_place(&off);
+    });
+    let activity = engine::activity_seq();
+    check(secs(&marks, engine::now_secs()).is_some(), "a changed setting just before the sleep");
+    check(engine::activity_seq() == activity, "premise: a setting is no activity");
+    engine::apply_settings_in_place(&cfg);
+
+    // Everything done: no timeout. A changed setting is no activity and wakes the loop too, once; then the clear is due at once.
+    let mut marks = all_done();
+    let wakes = WAKES.load(Ordering::SeqCst);
+    check(secs(&marks, engine::now_secs()).is_none(), "nothing left to do");
+    let activity = engine::activity_seq();
+    let mut changed = cfg.clone();
+    changed.prediction = !changed.prediction;
+    engine::apply_settings_in_place(&changed);
+    check(engine::activity_seq() == activity, "premise: a setting is no activity");
+    check(WAKES.load(Ordering::SeqCst) == wakes + 1, "a changed setting wakes the loop");
+    let late = probe::last_input_secs() + 60;
+    check(secs(&marks, late) == Some(30), "and leaves something to do");
+    check(idle_round(&mut marks, late) != engine::Round::Nothing, "which the round after the wake does");
 
     drop(own);
     s.end(&[a]);
