@@ -4,6 +4,7 @@
 
 pub const KIND_CHAR: u32 = 1;
 pub const KIND_SPACE: u32 = 2;
+pub const KIND_BACKSPACE: u32 = 4;
 pub const KIND_KEYPAD: u32 = 16;
 
 pub const MOD_SHIFT: u32 = 1;
@@ -29,7 +30,7 @@ pub struct Mods {
 const SPECIAL: [(u32, u32); 12] = [
     (0x20, 2),  // VK_SPACE
     (0x0D, 3),  // VK_RETURN
-    (0x08, 4),  // VK_BACK
+    (0x08, KIND_BACKSPACE), // VK_BACK
     (0x2E, 5),  // VK_DELETE
     (0x1B, 6),  // VK_ESCAPE
     (0x25, 7),  // VK_LEFT
