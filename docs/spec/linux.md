@@ -344,7 +344,7 @@
 - **IBus**：component 的引擎描述加 `<setup>/usr/libexec/bopomola/bopomola-settings</setup>`（`linux/engine/data/bopomola.xml.in`）；`ibus-setup` 與 GNOME「設定 → 鍵盤 → 輸入來源」那一列的設定鈕（`ibus-setup-bopomola.desktop`）都執行它。另有一般的應用程式啟動項 `dev.bopomola.Settings.desktop`。兩個 desktop 檔在 `linux/settings/data/`，圖示都是 `bopomola`（§9）。最後的安裝路徑由打包定（LINUX-C9a2），改時三處一起改（`linux/settings` 的測試核對三處相同）。
 - **輸入**：desktop 檔的 `Exec` 是不含空白的絕對路徑、不帶參數、不用 `%` 欄位碼，不設 `DBusActivatable`；通過 root 檢查後，命令列僅接受 0 參數（啟動視窗，固定以 `run_with_args(&["bopomola-settings"])` 啟動 `GApplication`，絕不轉發外部 `argv`，無 `HANDLES_OPEN`）或恰好 1 個字面參數 `--version`（印建置版本常數即退 0，不開 GTK、檔案或環境變數）；其餘任何參數印固定用法句並退 2。不公開任何 `app.*` 動作，自己的程式碼只讀 `XDG_CONFIG_HOME`、`HOME`（設定檔的位置，§4.1）與 `XDG_RUNTIME_DIR`、`XDG_DATA_HOME`（清除選字記憶與自訂詞，§7.4、§10.2、§10.3），不讀 gnome-control-center 帶的 `IBUS_ENGINE_NAME`。外部程式一律不執行。
 - **不以 root 執行**：`main()` 第一步即檢查 `geteuid() == 0` 或 `geteuid() != getuid()`，符合時無條件印一行固定英文並回非零失敗（即使傳 `--version` 亦拒絕），不讀也不寫；寫入函式本身也同樣拒絕。
-- **不留核心檔**：開視窗前把 `RLIMIT_CORE` 設成 0（自訂詞的清單開著時在它的記憶體裡）。不設 `PR_SET_DUMPABLE = 0`：引擎靠讀 `/proc/<pid>/root` 判斷對方在不在沙盒裡（§7.3），設了會被當成在沙盒裡而拒絕連線。
+- **不留核心檔**：開視窗前把 `RLIMIT_CORE` 設成 1 個位元組（自訂詞的清單開著時在它的記憶體裡）。設成 0 只擋核心檔：系統把當機轉給外部程式收時（例如 Ubuntu 的 Apport）照樣會送出去；1 對核心來說是「不要收」，兩種都擋（2026-12-26 在 Ubuntu 24.04、核心 6.8 量過）。不設 `PR_SET_DUMPABLE = 0`：引擎靠讀 `/proc/<pid>/root` 判斷對方在不在沙盒裡（§7.3），設了會被當成在沙盒裡而拒絕連線。
 
 ### 10.2 分頁
 
@@ -415,5 +415,4 @@
 
 - Ubuntu 22.04、Debian 12 只以容器編譯驗證，還沒有實機驗證（開得起來、畫面完整）。
 - 一般設定開關的單次寫入在畫面的主執行緒上做（包含 `fsync`）；自訂雙拼方案的匯入／恢復預設、清除選字記憶與自訂詞的詢問在背景執行緒（`gio::spawn_blocking`）執行。
-- 系統若把當機轉給外部程式收（例如 Ubuntu 的 Apport），`RLIMIT_CORE = 0` 擋不擋得住沒有驗過。
 - 自訂詞的清單：GTK 4.6 沒有即時報讀的呼叫，「讀取中…」與動作的結果只是畫面上的文字。

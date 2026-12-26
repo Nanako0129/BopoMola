@@ -686,10 +686,10 @@ fn the_words_do_not_stay_in_freed_memory() {
 #[test]
 fn a_core_file_is_ruled_out() {
     assert!(no_core_file());
-    let mut now = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+    let mut now = libc::rlimit { rlim_cur: 9, rlim_max: 9 };
     // SAFETY: a valid out pointer.
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut now) }, 0);
-    assert_eq!((now.rlim_cur, now.rlim_max), (0, 0));
+    assert_eq!((now.rlim_cur, now.rlim_max), (1, 1), "0 would leave the program that collects crashes");
 }
 
 // ---- the pages ----
@@ -1099,6 +1099,15 @@ fn the_keyboard_goes_to_the_next_row() {
     assert!(d.focus().is_none());
     d.settle();
     assert_eq!(d.focus().as_deref(), Some("甲三"));
+    // The last of several is gone before its turn: from its row the keyboard goes on all the same.
+    let mut d = Desk::opened(Core::new(&["甲甲", "乙乙", "丙丙", "丁丁"]));
+    d.remove("乙乙");
+    d.remove("丙丙");
+    let now = Keyboard::Row(d.word("丙丙"));
+    d.core.words.remove(2);
+    (d.core.status.version, d.core.status.total) = (101, 3);
+    d.settle();
+    assert_eq!((d.rows(), d.focus_from(&now).as_deref()), (vec!["甲甲".to_owned(), "丁丁".to_owned()], Some("丁丁")));
 }
 
 #[test]
