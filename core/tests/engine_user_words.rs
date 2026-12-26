@@ -491,6 +491,39 @@ fn the_other_spelling_of_a_word_of_the_user_is_not_a_new_word() {
     }
 }
 
+/// Such a record from before the word was added is left as it is: sending the word is no use of it, and picking another over it does not weaken it.
+#[test]
+fn a_record_in_the_other_spelling_is_not_used() {
+    let other = "\u{FA0C}心";
+    for layout in [Layout::Standard, Layout::Flypy] {
+        for (add, over) in [(false, false), (true, false), (false, true), (true, true)] {
+            let what = format!("{}, added {add}, picked over {over}", layout as u8);
+            let d = dir();
+            fs::create_dir(&d).unwrap();
+            fs::write(d.join(LEARNING), format!("{}\n#\tㄨˋ-ㄒㄧㄣ\t{other}\t40\t{}\n", core::learn_store::HEADER, DAY - 1)).unwrap();
+            let mut e = opened(&d, &format!("{TINY}ㄨˋ 物 -3.0\nㄨˋ \u{FA0C} -4.0\nㄨˋ-ㄒㄧㄣ 物心 -6.0\n"), layout);
+            if add {
+                e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+            }
+            let record = |e: &Engine| e.learner().records().iter().filter(|r| r.context == NEWWORD && r.word == other).map(|r| (r.weight.to_bits(), r.day)).collect::<Vec<_>>();
+            let was = record(&e);
+            assert_eq!(was.len(), 1, "premise, {what}");
+            let standard = layout == Layout::Standard;
+            let mut o = if standard { type_syls(&mut e, "ㄨˋ ㄒㄧㄣ") } else { typ(&mut e, "wuxn") };
+            assert!(o.preedit == other, "premise, {what}: {}", o.preedit);
+            if over && standard {
+                o = pick(&mut e, 2, 2, "物心");
+            } else if over {
+                let i = o.candidates.iter().position(|w| w == "物心").unwrap();
+                o = e.pick(i).unwrap().unwrap();
+            }
+            assert!(!over || o.preedit == "物心" || o.commit == "物心", "premise, {what}: {}", o.preedit);
+            e.key(k(if standard { KeyKind::Enter } else { KeyKind::Space })).unwrap();
+            assert_eq!(record(&e) == was, add, "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_failed_forget_keeps_the_row_and_can_be_retried() {
     let d = dir();

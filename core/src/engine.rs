@@ -4794,7 +4794,7 @@ impl Engine {
             .collect()
     }
 
-    /// The path's tokens that are new words: (start, end, reading, word), with a record and not in the lexicon.
+    /// The path's tokens that are new words: (start, end, reading, word), with a record and neither in the lexicon nor the user's (`not_new`).
     fn path_new_words(&self) -> Vec<(usize, usize, Vec<String>, String)> {
         if !self.learner.has_new_words() {
             return Vec::new();
@@ -4806,7 +4806,7 @@ impl Engine {
                 continue;
             }
             let reading = &self.syls[s..s + n];
-            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.in_user_list(reading, w) {
+            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.not_new(reading, w) {
                 out.push((s, s + n, reading.to_vec(), w.clone()));
             }
         }
@@ -11062,7 +11062,7 @@ impl Engine {
                         && !d.reading.is_empty()
                         && self.learner.new_word_day(&d.reading, &d.word).is_some()
                         && !self.in_lexicon(&d.reading, &d.word)
-                        && !self.in_user_list(&d.reading, &d.word)
+                        && !self.not_new(&d.reading, &d.word)
                     {
                         let entry = (d.reading.clone(), d.word.clone());
                         if !displaced_new.contains(&entry) {
@@ -11200,7 +11200,7 @@ impl Engine {
                 && !r.iter().any(|s| s.starts_with(PUNCT_PREFIX))
                 && self.learner.new_word_day(r, w).is_some_and(|d| d != today)
                 && !self.in_lexicon(r, w)
-                && !self.in_user_list(r, w)
+                && !self.not_new(r, w)
                 && seen.insert((r.to_vec(), w.to_string()))
             {
                 out.push((r.to_vec(), w.to_string()));

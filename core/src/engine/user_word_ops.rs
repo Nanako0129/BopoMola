@@ -264,15 +264,10 @@ impl Engine {
         }
     }
 
-    /// Whether the word is in the list, read or not.
-    pub(super) fn in_user_list(&self, reading: &[String], word: &str) -> bool {
-        self.user.as_ref().is_some_and(|u| u.words().has(reading, word))
-    }
-
-    /// Whether the engine leaves it alone instead of learning a new word: the list has it, in this spelling or in the one that looks the same. That
-    /// record would outlive a clear of the list.
+    /// Whether the engine leaves it alone instead of learning a new word or counting a use of one: the list has it, read or not, in this spelling or in
+    /// the one that looks the same. That record would outlive a clear of the list.
     pub(super) fn not_new(&self, reading: &[String], word: &str) -> bool {
-        self.in_user_list(reading, &as_stored(word))
+        self.user.as_ref().is_some_and(|u| u.words().has(reading, &as_stored(word)))
     }
 
     /// What a word of the user scores as (`User::score_of`).
