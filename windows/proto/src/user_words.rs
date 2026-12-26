@@ -128,7 +128,8 @@ pub enum Button {
     DiscardCorrupt,
     /// The same message where it also makes the list usable again.
     DiscardOlder,
-    /// `DiscardUnreadable` with version 0, which only reads the file again; then the list is asked for again, whatever the answer is.
+    /// `DiscardUnreadable` with version 0, which only reads the file again; then the list is asked for again, whatever the answer is. Always with
+    /// `DISCARD_LINES`: only then does `STALE` say that the file can be read.
     ReadFileAgain,
     /// Asks for the list again.
     ListAgain,
