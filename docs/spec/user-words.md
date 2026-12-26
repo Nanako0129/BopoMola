@@ -2,7 +2,7 @@
 
 使用者手動加的詞。它們存在自己的檔案 `userwords.tsv`，和選字記憶（`learning.tsv`，`docs/spec/learning.md`）放在同一個資料夾，兩個檔互不影響。
 
-**還不能加詞**：目前沒有殼會呼叫加入，一般使用者的資料夾裡不會出現這個檔。macOS 的設定頁可以看清單、移除與清除（§6）；Windows 與 Linux 的輸入法已經會回答設定程式的詢問，設定程式還沒有畫面。
+**還不能加詞**：目前沒有殼會呼叫加入，一般使用者的資料夾裡不會出現這個檔。macOS 與 Linux 的設定頁可以看清單、移除與清除（§6）；Windows 的輸入法已經會回答設定程式的詢問，設定程式還沒有畫面。
 
 程式：`core/src/user_words.rs`（清單、格式、查詢）、`core/src/user_store.rs`（檔案）、`core/src/engine/user_word_ops.rs`（引擎的操作）、`core/src/lm.rs`（解碼與候選）。C ABI 在 `docs/spec/c-abi.md` §4.2 與 `core/include/shanjie.h`。
 
@@ -118,7 +118,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 
 ## 6. 設定頁
 
-設定程式不自己讀這個檔，清單向輸入法要，移除與刪除也由輸入法做。下面是兩邊之間的訊息（§6.1）、誰能用（§6.2）、照狀態要顯示什麼與能按什麼（§6.3），以及其他文字（§6.4）。文字以這裡為準。macOS 的畫面在 `docs/spec/macos-shell.md` §9；Windows 與 Linux 還沒有畫面。
+設定程式不自己讀這個檔，清單向輸入法要，移除與刪除也由輸入法做。下面是兩邊之間的訊息（§6.1）、誰能用（§6.2）、照狀態要顯示什麼與能按什麼（§6.3），以及其他文字（§6.4）。文字以這裡為準。macOS 的畫面在 `docs/spec/macos-shell.md` §9，Linux 的在 `docs/spec/linux.md` §10；Windows 還沒有畫面。
 
 Windows 與 Linux 的程式：`windows/proto/src/lib.rs`（訊息）、`windows/proto/src/user_words.rs`（訊息的界限，§6.3 的文字與按鈕，兩個設定程式共用）、`windows/host/src/engine.rs` 的 `user_words`（回答，兩個平台共用）。
 
@@ -259,7 +259,7 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 |---|---|
 | 移除成功 | 不另外提示，那一列消失 |
 | 移除失敗（碼 3），或沒收到回應而詞還在 | 沒有移除，請再試一次。 |
-| 移除時檔案不能用（碼 7）；排隊中的移除遇到檔案變成不能用，剩下的不送 | 沒有移除，自訂詞的檔案現在不能用。 |
+| 移除時檔案不能用（碼 7）；排隊中的移除遇到檔案變成不能用，剩下的不送；沒收到回應，而再要到的清單 `state` 不是 1（詞不在上面也不算已移除） | 沒有移除，自訂詞的檔案現在不能用。 |
 | 移除時清單變過（碼 8）：同一個詞與讀音還在就自動再送一次，又是 8 | 清單剛剛變了，已重新讀取，請再按一次。 |
 | 清除成功 | 已清除自訂詞。 |
 | 清除失敗（碼 3、7） | 有檔案沒有刪掉，請再試一次。 |
@@ -284,7 +284,7 @@ macOS 不走這些訊息，設定程式與輸入法之間用 `docs/spec/macos-sh
 - `core/tests/engine_user_words_decode.rs`、`core/tests/engine_user_words_flypy.rs`：解碼、候選、改選、補全、校正；快取和重新解碼的結果相同。
 - `core/tests/engine_user_words_same.rs`：沒開檔、沒有檔、空檔的輸出逐位元相同，17 種設定，含校正。`dump_outputs`（預設不跑）把長時間的輸出寫成檔，用來比兩個版本。
 - `windows/host/src/engine.rs` 的 `swap_reopens_both_files`、`a_bad_user_file_does_not_disable_learning`、`a_bad_learning_file_does_not_disable_user_words`（Windows 與 Linux 共用的程式）；`windows/installer-ca/src/ca.rs` 的 `uninstall_deletes_user_words`。
-- 設定頁（§6）：`windows/proto/src/user_words.rs` 的測試（界限、不收的內容、§6.3 的表）、`compat_tests.rs`（`golden-v20.txt`、舊版連線）、`wipe.rs`（釋放後是零）；`windows/host/src/user_words_tests.rs` 對真核心跑分頁、移除、§6.3 的每一列與按鈕，並驗每一種不合的權杖都斷線、檔案不變；`linux/engine/e2e/socket_e2e.py` 與 `ibus_e2e.py` 對真引擎跑四個訊息，掛載命名空間不同或讀不到時斷線。macOS 是 `macos/Tests/ShanjieKitTests` 的 `UserWordsModelTests`（文字、狀態表、請求的順序、晚到與沒來的回應）與 `UserWordsSettingsTests`（真的核心）。
+- 設定頁（§6）：`windows/proto/src/user_words.rs` 的測試（界限、不收的內容、§6.3 的表）、`compat_tests.rs`（`golden-v20.txt`、舊版連線）、`wipe.rs`（釋放後是零）；`windows/host/src/user_words_tests.rs` 對真核心跑分頁、移除、§6.3 的每一列與按鈕，並驗每一種不合的權杖都斷線、檔案不變；`linux/engine/e2e/socket_e2e.py` 與 `ibus_e2e.py` 對真引擎跑四個訊息，掛載命名空間不同或讀不到時斷線。Linux 的設定程式是 `linux/settings-file/src/user_words_tests.rs`（`docs/spec/linux.md` §10.4）。macOS 是 `macos/Tests/ShanjieKitTests` 的 `UserWordsModelTests`（文字、狀態表、請求的順序、晚到與沒來的回應）與 `UserWordsSettingsTests`（真的核心）。
 - `core/src/ffi.rs` 的 `user_words_through_the_c_abi` 與 `core/tests/c/abi_smoke.c`：每個回傳碼、分頁、釋放時清零。
 
 ## 8. 已知限制

@@ -11,8 +11,8 @@
 //! Inputs: after refusing root/set-uid, only 0 arguments (starts the GUI with `run_with_args(&["bopomola-settings"])`; no
 //! `HANDLES_OPEN`) or a single literal `--version` (prints the build version and exits 0) are accepted; any other argument
 //! prints usage and exits 2. No application action is exported, and no environment variable is read directly here
-//! (`XDG_CONFIG_HOME` / `HOME` for settings and `XDG_RUNTIME_DIR` / `XDG_DATA_HOME` for clearing learned memory are read by
-//! `bopomola-settings-file`). Never as root or set-uid.
+//! (`XDG_CONFIG_HOME` / `HOME` for settings and `XDG_RUNTIME_DIR` / `XDG_DATA_HOME` for clearing learned memory and for the words the user
+//! added are read by `bopomola-settings-file`). Never as root or set-uid. It writes no core file: the list of those words is in its memory while it is open.
 
 use adw::prelude::*;
 use bopomola_settings_file as sf;
@@ -22,6 +22,8 @@ use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
+
+mod user_words;
 
 const APP_ID: &str = "dev.bopomola.Settings";
 /// Labels for `Layout` 0..=3 (index is the stored `Layout` ID; layout 2 is Shuangpin).
@@ -54,6 +56,8 @@ const ERR_IMPORT_SIZE: &str = "檔案必須在 64 KB 以內，而且不能是空
 const ERR_IMPORT_INVALID: &str = "這個檔案不是可用的雙拼方案。";
 const ERR_IMPORT_STORE: &str = "無法存取方案檔，請再試一次。";
 const ERR_RESET_PARTIAL: &str = "已改回微軟雙拼，但自訂方案檔沒有全部刪除。";
+/// What is asked before the learned memory is cleared.
+const CLEAR_LEARNING_BODY: &str = "這會刪除你在善解裡改選過的字詞、預測列選取與學到的新詞。自訂詞會留著。";
 const MSG_CLEAR_OK: &str = "已清除選字記憶。";
 const MSG_CLEAR_BUSY: &str = "輸入法正在使用中，請稍後再試。";
 const MSG_CLEAR_FAIL: &str = "有檔案沒有刪掉，請再試一次。";
@@ -159,6 +163,7 @@ fn main() -> glib::ExitCode {
     }
     match parse_cli_args(std::env::args_os().skip(1)) {
         CliAction::RunGui => {
+            sf::user_words::no_core_file();
             let app = adw::Application::builder().application_id(APP_ID).build();
             app.connect_activate(|app| match app.active_window() {
                 Some(w) => w.present(),
@@ -718,8 +723,8 @@ impl Ctx {
     }
 }
 
-/// The second level (ⓘ): a flat button opening a popover with the note, returning its label for dynamic text updates.
-fn info_label(row: &impl IsA<adw::ActionRow>, note: &str) -> gtk::Label {
+/// The second level (ⓘ): a flat button opening a popover with the note, and the label of the note.
+fn info_button(note: &str) -> (gtk::MenuButton, gtk::Label) {
     let label = gtk::Label::new(Some(note));
     label.set_wrap(true);
     label.set_max_width_chars(40);
@@ -736,6 +741,12 @@ fn info_label(row: &impl IsA<adw::ActionRow>, note: &str) -> gtk::Label {
     b.set_popover(Some(&pop));
     // ponytail: a tooltip only (gtk4-rs gates `update_property` behind v4_10); what a screen reader announces is unverified.
     b.set_tooltip_text(Some("說明"));
+    (b, label)
+}
+
+/// `info_button` at the end of a row, returning its label for dynamic text updates.
+fn info_label(row: &impl IsA<adw::ActionRow>, note: &str) -> gtk::Label {
+    let (b, label) = info_button(note);
     row.add_suffix(&b);
     label
 }
@@ -743,6 +754,24 @@ fn info_label(row: &impl IsA<adw::ActionRow>, note: &str) -> gtk::Label {
 /// The second level (ⓘ): a flat button opening a popover with a fixed note.
 fn info(row: &impl IsA<adw::ActionRow>, note: &str) {
     let _ = info_label(row, note);
+}
+
+/// Asks before something is deleted for good: `yes` or 取消, which is the default. The caller connects the response, keeps the dialog and presents it.
+#[allow(deprecated)]
+fn deletion_dialog(win: &adw::PreferencesWindow, title: &str, body: &str, yes: &str) -> gtk::MessageDialog {
+    let dlg = gtk::MessageDialog::new(
+        Some(win),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Warning,
+        gtk::ButtonsType::None,
+        title,
+    );
+    dlg.set_modal(true);
+    dlg.set_secondary_text(Some(body));
+    dlg.add_button("取消", gtk::ResponseType::Cancel);
+    dlg.add_button(yes, gtk::ResponseType::Accept).add_css_class("destructive-action");
+    dlg.set_default_response(gtk::ResponseType::Cancel);
+    dlg
 }
 
 fn page(win: &adw::PreferencesWindow, title: &str, icon: &str) -> adw::PreferencesPage {
@@ -1261,23 +1290,7 @@ fn build(app: &adw::Application) {
             }
             me.clear_busy.set(true);
             clear_btn.set_sensitive(false);
-            #[allow(deprecated)]
-            let dlg = gtk::MessageDialog::new(
-                Some(&me.win),
-                gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-                gtk::MessageType::Warning,
-                gtk::ButtonsType::None,
-                "要清除選字記憶嗎？",
-            );
-            dlg.set_modal(true);
-            dlg.set_secondary_text(Some("這會刪除你在善解裡改選過的字詞、預測列選取與學到的新詞。"));
-            #[allow(deprecated)]
-            dlg.add_button("取消", gtk::ResponseType::Cancel);
-            #[allow(deprecated)]
-            let confirm_btn = dlg.add_button("清除", gtk::ResponseType::Accept);
-            confirm_btn.add_css_class("destructive-action");
-            #[allow(deprecated)]
-            dlg.set_default_response(gtk::ResponseType::Cancel);
+            let dlg = deletion_dialog(&me.win, "要清除選字記憶嗎？", CLEAR_LEARNING_BODY, "清除");
             me.clear_dialog.replace(Some(dlg.clone()));
             let me_resp = me.clone();
             let btn_resp = clear_btn.clone();
@@ -1309,6 +1322,8 @@ fn build(app: &adw::Application) {
         });
     }
     g.add(&r);
+    // 自訂詞: how many there are, and the list behind the button (docs/spec/user-words.md §6).
+    g.add(&user_words::row(&win));
 
     // 診斷: toggle + modal diagnostic preview and `clear_gen`-verified clipboard copy (`SEC-02`, `SEC-03`).
     let p = page(&win, "診斷", "utilities-system-monitor-symbolic");
@@ -1760,6 +1775,12 @@ mod tests {
                 assert_ne!(texts[i], texts[j], "status {i} and {j} texts must be distinct");
             }
         }
+    }
+
+    /// Clearing what was learned says what stays (docs/spec/user-words.md §3.3).
+    #[test]
+    fn clearing_learned_memory_says_that_the_added_words_stay() {
+        assert!(CLEAR_LEARNING_BODY.ends_with("。自訂詞會留著。"));
     }
 
     #[test]
