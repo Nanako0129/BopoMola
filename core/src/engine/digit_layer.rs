@@ -298,7 +298,7 @@ impl Engine {
         WORD_TABLES_BUILT.with(|c| c.set((c.get().0 + 1, c.get().1)));
         let idx = st.capped.predict_index(&st.lm);
         crate::lap!("digit_idx");
-        let legal = st.capped.legal(&st.lm);
+        let legal = st.capped.legal();
         crate::lap!("digit_legal");
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
         crate::lap!("digit_words");
