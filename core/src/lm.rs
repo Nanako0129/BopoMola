@@ -6640,6 +6640,7 @@ pub fn toneless_to_scored<'a>(paths: &[ScoredToneless<'a>]) -> Vec<Scored<'a>> {
 
 /// Where the word of a path can be read again, by its position there. A list of the user keeps its positions as long as its version is the same.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 enum WordFrom {
     Lexicon(usize),
     User(usize),
@@ -8616,13 +8617,16 @@ impl<'a> FlypyCompEnv<'a> {
 }
 
 #[cfg(test)]
+mod toneless_by_copy;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::test_tri as tri_bytes;
     use super::*;
     use crate::Lexicon;
 
     /// Vocab `<s> </s> a b`; contexts `<s>` (total 5: a 3, b 2) and `a` (total 4: `</s>` 2).
-    fn tiny() -> Vec<u8> {
+    pub(super) fn tiny() -> Vec<u8> {
         let mut b = b"SJLM0001".to_vec();
         b.extend(4u32.to_le_bytes());
         b.extend(10u64.to_le_bytes());
