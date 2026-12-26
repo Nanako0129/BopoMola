@@ -295,9 +295,9 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 ### 6.2 世代與作廢
 
-每個工作帶產生時的世代號（整個程序共用的 `AtomicU64` 取號，重建的引擎不會重用號碼）。以下會換新號、作廢待處理與進行中的工作：每次重新解碼（`refresh`）、`clear_all`、`load_lm`、`set_lm`、`load_tinylm`、`load_colloquial`、`set_rerank`、`set_rerank_level`、`set_profile`、`set_demote`、學習開檔與清除、自訂詞開檔與每一次增刪清除（包括沒有做完的刪除）、`set_learning_read` 換值、評測用的 `set_learn_guard`、`set_reading_decode`、`set_recur` 與 `set_pool_recur`。
+每個工作帶產生時的世代號（整個程序共用的 `AtomicU64` 取號，重建的引擎不會重用號碼）。以下會換新號、作廢待處理與進行中的工作：每次重新解碼（`refresh`）、`clear_all`、`load_lm`、`set_lm`、`load_tinylm`、`load_colloquial`、`set_rerank`、`set_rerank_level`、`set_profile`、`set_demote`、學習開檔與清除、自訂詞開檔與每一次增刪清除（包括沒有做完的刪除）、開始圈選（`docs/spec/keys-and-composition.md` §4.1.7；之後擴大、縮小或取消圈選都不換）、`set_learning_read` 換值、評測用的 `set_learn_guard`、`set_reading_decode`、`set_recur` 與 `set_pool_recur`。
 
-不作廢：`set_learning`（不改解碼，只管選字要不要記下來）、`set_left_context`、游標移動、未完成的注音符號、進入預測列、直通鍵。這些之後算完的結果照樣套用，所以「打得快」時 Enter 送出的是重排後的字而不是 n-gram 的字。
+不作廢：`set_learning`（不改解碼，只管選字要不要記下來）、`set_left_context`、游標移動（開始圈選的那一次除外）、未完成的注音符號、進入預測列、直通鍵。這些之後算完的結果照樣套用，所以「打得快」時 Enter 送出的是重排後的字而不是 n-gram 的字。
 
 ### 6.3 執行
 

@@ -772,6 +772,30 @@ fn a_picked_word_is_not_lost_among_many() {
     }
 }
 
+/// Newer words under the half-typed keys, as many as are looked at, push out the one that sounds like a picked word. The completion of the picked word
+/// stays in front of them all the same, on its own and behind other characters: it starts from the score it has when it is typed in full.
+#[test]
+fn a_picked_completion_stays_in_front_of_many_newer_words() {
+    let lex = format!("{LEX}ㄒㄧㄤˋ 像 -4.0\n");
+    for newer in [1, DECODE_PER_READING - 1, DECODE_PER_READING, DECODE_PER_READING + 9] {
+        let mut e = tiny(&lex, &dir());
+        e.user_word_add(R, W).unwrap();
+        // Picked in other contexts, so that its place shows its score.
+        teach_everywhere(&mut e, R, "月薪");
+        for i in 0..newer {
+            e.user_word_add("ㄩㄝˋ ㄒㄧㄤˋ", &format!("月{}", char::from_u32(0x5000 + i as u32).unwrap())).unwrap();
+        }
+        for lead in ["", "我"] {
+            let text = keys(if lead.is_empty() { R } else { "ㄨㄛˇ ㄩㄝˋ ㄒㄧㄣ" });
+            let list = listed(&mut e, "今天", &text[..text.len() - 1]);
+            let at = |word: &str| list.iter().position(|w| *w == format!("{lead}{word}"));
+            let others = (0..newer).filter_map(|i| at(&format!("月{}", char::from_u32(0x5000 + i as u32).unwrap())));
+            let (picked, best) = (at("月薪"), others.min());
+            assert!(best.is_some() && picked.is_some_and(|p| Some(p) < best), "{newer}, {lead}: {picked:?} {best:?} {list:?}");
+        }
+    }
+}
+
 /// Two syllables under one pair of keys: the word is found under either.
 #[test]
 fn a_pair_of_keys_with_two_syllables_finds_both() {
