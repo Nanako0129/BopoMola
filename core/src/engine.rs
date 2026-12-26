@@ -26,6 +26,7 @@ mod kept_clear_tests;
 mod layout_switch;
 #[cfg(test)]
 mod load_cache_tests;
+mod marking;
 #[cfg(test)]
 mod restore_shown_tests;
 mod pinyin_mode;
@@ -33,6 +34,7 @@ mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
 use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons, Reach};
+pub use marking::MarkedWord;
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -1584,6 +1586,10 @@ pub struct Output {
     /// docs/spec/keys-and-composition.md §4.1.6: what the numbered cells are picked with, for their labels: 0 the digits 1-9 (or nothing to pick), 1 the
     /// letters of `SELECT_LETTERS`.
     pub candidate_keys: u32,
+    /// docs/spec/keys-and-composition.md §4.1.7: a part of the composition is marked, and the active span is that part.
+    pub user_word_marking: bool,
+    /// What Enter did with the marked word, in the output of that key alone.
+    pub user_word_result: Option<MarkedWord>,
 }
 
 /// docs/spec/keys-and-composition.md §4.1.6: the keys of cells 1-9 with `set_selection_keys(1)`.
@@ -1691,6 +1697,9 @@ struct Fixed {
     /// docs/spec/prediction.md §3.4: one character of a learned word that had to be fixed character by character: which one, and of how many. While
     /// all of them are there it is no part of a new word (docs/spec/learning.md §8.2).
     piece: Option<(usize, usize)>,
+    /// docs/spec/keys-and-composition.md §4.1.7: the score (lp and delta) this word was shown with, or the word this character is of, when it is held beside an
+    /// added word and the syllables as typed do not have it: there is no other for it. `None` for every other fixed word.
+    shown_lp: Option<(f64, f64)>,
 }
 
 /// docs/spec/english-mixed.md §5.7: the mixed word behind one English token.
@@ -1706,7 +1715,7 @@ struct MixedMark {
 impl Fixed {
     /// A word the engine fixed on its own (docs/spec/keys-and-composition.md §6.3): not learned, not a user choice.
     fn frozen(start: usize, end: usize, word: String) -> Self {
-        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None }
+        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None, shown_lp: None }
     }
 }
 
@@ -2217,6 +2226,9 @@ pub struct Engine {
     /// in typing order. Never empty units; non-empty only while `pend` is.
     pend_prev: Vec<[Option<char>; 3]>,
     fixed: Vec<Fixed>,
+    /// Where a pick wrote its reading over the syllables (a word found through a tolerant one), or changed one into an English token or back: the
+    /// position and the syllable or token that was typed there, one for each. What comes up when the text is typed again is read from these.
+    as_typed: Vec<(usize, String)>,
     display: String,
     cands: Option<Cands>,
     /// V3: the passive prediction row (empty = none) and, once Tab entered it, the selected item.
@@ -2270,6 +2282,9 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §4.1.1 rule 16u: the run of Up presses in a composition under key scheme 1, set by each swap. Every key past rule 1 and
     /// 5q that is not Up clears it, and so does the third press (it opens the window); a call that is not a key is caught by `UpRun`'s check.
     up_run: Option<UpRun>,
+    marking_on: bool,
+    /// Where the marked part of the composition began (`marking`); never the cursor.
+    mark: Option<usize>,
     /// Whether a non-advancing symbol opens a new unfinished unit (default off; `set_abbreviation`, docs/spec/prediction.md §6).
     abbr: bool,
     /// Whether each prediction query skips candidates longer than its queried unit count (default off; `set_candidate_length_cap`, docs/spec/prediction.md §3.3).
@@ -3816,6 +3831,7 @@ impl Engine {
             punct_popup: None,
             pend_prev: Vec::new(),
             fixed: Vec::new(),
+            as_typed: Vec::new(),
             display: String::new(),
             cands: None,
             pred: Vec::new(),
@@ -3840,6 +3856,8 @@ impl Engine {
             full_width: false,
             half_punct_mask: 0,
             up_run: None,
+            marking_on: false,
+            mark: None,
             abbr: false,
             cand_len_cap: false,
             scan_gate: true,
@@ -3993,6 +4011,7 @@ impl Engine {
     /// (they run when the engine is built, before the first key, and do not recompute the composition). Not `invalidate()` itself:
     /// `refresh()` calls that inside a key.
     fn setting_changed(&mut self) {
+        self.mark = None;
         self.last_short = None;
         self.last_auto = None;
     }
@@ -4768,7 +4787,8 @@ impl Engine {
                 .iter()
                 .flat_map(|f| {
                     let Some(pre) = f.pre.as_ref().filter(|p| **p != f.word && !self.is_punct(f.start)) else { return Vec::new() };
-                    if (f.start..f.end).any(u) {
+                    // A word of the user is in the list under what was typed: its record is no other key than that.
+                    if (f.start..f.end).any(u) && !self.is_user_word(&self.syls[f.start..f.end], &f.word) {
                         return Vec::new();
                     }
                     let off: usize = (0..f.start).map(|i| self.token_width(i)).sum();
@@ -4940,7 +4960,7 @@ impl Engine {
             .collect()
     }
 
-    /// The path's tokens that are new words: (start, end, reading, word), with a record and not in the lexicon.
+    /// The path's tokens that are new words: (start, end, reading, word), with a record and neither in the lexicon nor the user's (`not_new`).
     fn path_new_words(&self) -> Vec<(usize, usize, Vec<String>, String)> {
         if !self.learner.has_new_words() {
             return Vec::new();
@@ -4952,7 +4972,7 @@ impl Engine {
                 continue;
             }
             let reading = &self.syls[s..s + n];
-            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.in_user_list(reading, w) {
+            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.not_new(reading, w) {
                 out.push((s, s + n, reading.to_vec(), w.clone()));
             }
         }
@@ -5609,6 +5629,7 @@ impl Engine {
             self.cands = None;
         }
         self.fuzzy = new;
+        self.keep_typable();
         self.clear_pred();
         if let Err(e) = self.refresh() {
             self.clear_all();
@@ -5633,10 +5654,26 @@ impl Engine {
         (0..self.syls.len()).map(|i| !self.is_punct(i) && !self.lex.has_syllable(&self.syls[i]) && !t3.get(i).is_some_and(|p| p.unaccepted)).collect()
     }
 
+    /// A setting takes readings away: a word that is held under a syllable the lexicon lacks is free again, so that the syllable is rewritten with the
+    /// others.
+    fn let_go_of_shown(&mut self) {
+        self.fixed.retain(|f| f.shown_lp.is_none());
+    }
+
+    /// After a setting took readings away: a sound that could not be typed any more is not what will be typed again.
+    fn keep_typable(&mut self) {
+        use crate::tone3::{neutral_single, unaccepted};
+        let (lex, sandhi) = (&self.lex, self.tone3 && self.lm.is_some());
+        let taken = |s: &str| lex.has_single(s) || (sandhi && (unaccepted(lex, s) || neutral_single(lex, s))) || self.adjacent_accepts(s) || self.one_sym_accepts(s, 1);
+        let kept: Vec<(usize, String)> = self.as_typed.iter().filter(|t| t.1.starts_with(PUNCT_PREFIX) || taken(&t.1)).cloned().collect();
+        self.as_typed = kept;
+    }
+
     /// `set_fuzzy`'s rewrite: each syllable of the composition the lexicon lacks (not under a fixed word, no punctuation or English token, no sandhi one) is
     /// stored as the lexicon reading the decode under `old_eff` shows it as (`path_readings_with_fuzzy`); one the path does not cover through a table
     /// (a learned word's) falls back to its first adjacent, then one-symbol, alternative. Returns whether a syllable changed.
     fn freeze_unknown_syllables(&mut self, old_eff: u32) -> bool {
+        self.let_go_of_shown();
         let t3 = self.t3();
         let unknown = |i: usize| {
             !self.fixed.iter().any(|f| f.start <= i && i < f.end) && !self.is_punct(i) && !t3.get(i).is_some_and(|x| x.unaccepted) && !self.lex.has_syllable(&self.syls[i])
@@ -5675,6 +5712,7 @@ impl Engine {
             // A fixed word only the colloquial rows have under its reading (docs/spec/decoder.md §8.7) is no word of the lexicon read with the switch off: unfixed,
             // so its syllables are free like the rest.
             self.reread = None; // its fixed words are from before this
+            self.let_go_of_shown();
             let (syls, lex) = (&self.syls, &self.lex);
             self.fixed.retain(|f| {
                 let r = &syls[f.start..f.end];
@@ -5700,6 +5738,7 @@ impl Engine {
             }
         }
         self.tone3 = on;
+        self.keep_typable();
         self.clear_pred();
         if let Err(e) = self.refresh() {
             self.clear_all();
@@ -5724,9 +5763,14 @@ impl Engine {
         if !crate::tone3::neutral_single(&self.lex, syl) {
             return None;
         }
+        self.best_tone(syl)
+    }
+
+    /// The one of X, Xˊ, Xˇ, Xˋ whose best one-syllable entry scores highest, the earlier one on a tie; `None` when none has one.
+    fn best_tone(&self, syl: &str) -> Option<String> {
         let top = |t: &String| self.lex.entries(std::slice::from_ref(t)).first().map(|e| e.1);
         let mut best: Option<(f64, String)> = None;
-        for t in crate::tone3::four(syl)? {
+        for t in crate::tone3::four(&format!("{}˙", crate::flypy::strip_tone(syl)))? {
             if let Some(sc) = top(&t).filter(|&sc| best.as_ref().is_none_or(|b| sc > b.0)) {
                 best = Some((sc, t));
             }
@@ -6516,6 +6560,7 @@ impl Engine {
                 whole: None,
                 from_half_punct: false,
                 piece: None,
+                shown_lp: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6566,6 +6611,7 @@ impl Engine {
                 whole: None,
                 from_half_punct: false,
                 piece: None,
+                shown_lp: None,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -8134,7 +8180,7 @@ impl Engine {
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
         self.syls.splice(start..end, reading);
-        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None };
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None, shown_lp: None };
         if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
             // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
             self.fixed.extend(word.chars().enumerate().map(|(i, c)| Fixed { piece: Some((i, m)), ..fix(start + i, start + i + 1, c.to_string(), None, None) }));
@@ -8162,15 +8208,52 @@ impl Engine {
         self.handled()
     }
 
+    /// A pick reads the syllables from `at` on as `reading`; what was typed there is kept.
+    fn read_as(&mut self, at: usize, reading: &[String]) {
+        for (i, to) in (at..).zip(reading) {
+            let was = std::mem::replace(&mut self.syls[i], to.clone());
+            if !self.as_typed.iter().any(|t| t.0 == i) {
+                self.as_typed.push((i, was));
+            }
+        }
+    }
+
+    /// `as_typed` after the units `[start, end)` went.
+    fn cut_as_typed(&mut self, start: usize, end: usize) {
+        self.as_typed.retain(|t| !(start..end).contains(&t.0));
+        self.as_typed.iter_mut().filter(|t| t.0 >= end).for_each(|t| t.0 -= end - start);
+    }
+
+    /// What `f` finds out by changing the composition and decoding it, which is put back.
+    fn trial<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let (syls, cursor, fixed, as_typed) = (self.syls.clone(), self.cursor, self.fixed.clone(), self.as_typed.clone());
+        let (display, path, free) = (self.display.clone(), self.path.clone(), self.free.clone());
+        let (caches, lifted) = (std::mem::take(&mut self.zhuyin_caches), std::mem::take(&mut self.lift_caches));
+        let spans = self.unigram_spans.clone();
+        let (generation, job) = (self.generation, self.rerank_job.take());
+        let counts = (self.guard_skips, self.fuzzy_skips, self.sinit);
+        let (cap, forgot) = (self.cap.take(), std::mem::take(&mut self.forgot));
+        let found = f(self);
+        (self.syls, self.cursor, self.fixed, self.as_typed) = (syls, cursor, fixed, as_typed);
+        (self.display, self.path, self.free) = (display, path, free);
+        (self.zhuyin_caches, self.lift_caches, self.unigram_spans) = (caches, lifted, spans);
+        (self.generation, self.rerank_job) = (generation, job);
+        (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
+        (self.cap, self.forgot) = (cap, forgot);
+        found
+    }
+
     /// Also renews the generation (docs/spec/semantic-rerank.md §6.2): a commit or a reset inside one call (the `MAX_SYLLABLES` auto-commit, a commit from
     /// the prediction row) voids the job the refresh before it made.
     fn clear_all(&mut self) {
         self.invalidate();
+        self.mark = None;
         self.clear_left();
         self.syls.clear();
         self.cursor = 0;
         self.clear_pend();
         self.fixed.clear();
+        self.as_typed.clear();
         self.display.clear();
         self.path.clear();
         self.unigram_spans.clear();
@@ -8228,6 +8311,7 @@ impl Engine {
         }
         wipe_list(&mut self.pend_prev, [None; 3]);
         release(&mut self.syls);
+        release(&mut self.as_typed);
         release(&mut self.fixed);
         release(&mut self.path);
         release(&mut self.unigram_spans);
@@ -8382,7 +8466,9 @@ impl Engine {
             let len = utf16_of(&chars[off_s..off_e]);
             (start, len)
         };
-        let res = if let Some(c) = &self.cands {
+        let res = if let Some((s, e)) = self.marked() {
+            span_utf16(s, e)
+        } else if let Some(c) = &self.cands {
             // 2a. Prediction row item
             if c.sel < c.rows.len() {
                 let p = &c.rows[c.sel];
@@ -8499,7 +8585,7 @@ impl Engine {
                 }
             },
         };
-        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len, candidate_keys: self.letters_pick() as u32 }
+        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len, candidate_keys: self.letters_pick() as u32, user_word_marking: self.mark.is_some(), user_word_result: None }
     }
 
     /// docs/spec/english-mixed.md §4.7: where the open English run sits among the units (the cursor), if one is open. The decode treats
@@ -8518,10 +8604,17 @@ impl Engine {
             return Ok(());
         }
         self.decodes += 1;
+        self.mark = None;
         // docs/spec/semantic-rerank.md §6.2: every decode is a new generation; its job (if any) is made at the end of `refresh_lm`.
         self.invalidate();
         if let Some(st) = self.lm.clone() {
             self.unigram_spans.clear();
+            let counts = (self.guard_skips, self.fuzzy_skips, self.sinit);
+            let result = self.refresh_lm(&st);
+            if result.is_ok() || !self.respell_unread() {
+                return result;
+            }
+            (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
             return self.refresh_lm(&st);
         }
         let mut out = String::new();
@@ -8559,6 +8652,46 @@ impl Engine {
         Ok(())
     }
 
+    /// A stretch had no path. A word of the user holds the sounds that were typed, also one that the lexicon does not have, or has in longer words only
+    /// (docs/spec/user-words.md §2.2). Once the word goes or is taken apart, such a syllable stands for itself, and a setting that was turned off since may
+    /// have been the only thing that read it. It is stored as a reading of the lexicon, as `set_tone3` and `set_fuzzy` do with the free ones. False when
+    /// there was none.
+    fn respell_unread(&mut self) -> bool {
+        let (t3, flags) = (self.t3(), self.effective_fuzzy());
+        let mut found = false;
+        for (i, t3) in t3.iter().enumerate() {
+            let s = &self.syls[i];
+            let read = |lex: &Lexicon| !lex.has_syllable(s) && [false, true].iter().any(|&extra| !lex.unknown_alts(s, flags, extra).is_empty());
+            if self.is_punct(i) || self.fixed.iter().any(|f| f.start <= i && i < f.end) || self.lex.has_single(s) || t3.unaccepted || read(&self.lex) {
+                continue;
+            }
+            let third = crate::tone3::third(s).filter(|_| crate::tone3::unaccepted(&self.lex, s));
+            let near = || self.lex.adjacent_alts(s).first().or(self.lex.one_sym_alts(s).first()).map(|a| a.to_string());
+            if let Some(to) = third.or_else(|| self.best_tone(s)).or_else(near) {
+                self.syls[i] = to;
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// The score of a fixed word and what the demotion table takes from it.
+    fn fixed_score(&self, st: &LmState, f: &Fixed, today: i64) -> Option<(f64, f64)> {
+        // Punctuation has no reading in the lexicon; 0.0 only keeps `path` aligned (docs/spec/keys-and-composition.md §8.2).
+        let (r, word) = (&self.syls[f.start..f.end], f.word.as_str());
+        if self.is_punct(f.start) {
+            Some((0.0, 0.0))
+        } else if let Some((lp, delta)) = st.capped.best_lp_delta_with(r, word, self.tone3) {
+            Some((lp, if self.demote { delta } else { 0.0 }))
+        } else if let Some(lp) = self.user_lp(r, word, today) {
+            Some((lp, 0.0))
+        } else {
+            // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
+            let new = self.read_learner().and_then(|l| l.new_word_weight(r, word, today)).map(newword_score);
+            new.map(|lp| (lp, 0.0)).or(f.shown_lp)
+        }
+    }
+
     /// S2c: each blank stretch is decoded with the bigram model. Its left context is the fixed word on
     /// its left (`<s>` if none); it closes with the transition into the fixed word on its right, or with
     /// the sentence end when there is none. Fixed words score with `lp_F`, the capped score under their reading.
@@ -8577,7 +8710,8 @@ impl Engine {
             let (syls, learner, lex, colloq) = (&self.syls, self.learning_read.then_some(&self.learner), &self.lex, self.tone3);
             self.fixed.retain(|f| {
                 let r = &syls[f.start..f.end];
-                syls[f.start].starts_with(PUNCT_PREFIX)
+                f.shown_lp.is_some()
+                    || syls[f.start].starts_with(PUNCT_PREFIX)
                     || learner.is_some_and(|l| l.new_word_day(r, &f.word).is_some())
                     || lex.has_with(r, &f.word, colloq)
                     || user.is_some_and(|u| u.words.is_used(r, &f.word))
@@ -8586,21 +8720,9 @@ impl Engine {
         let mut lp_fixed = Vec::with_capacity(self.fixed.len());
         let mut delta_fixed = Vec::with_capacity(self.fixed.len());
         for f in &self.fixed {
-            // Punctuation has no reading in the lexicon; 0.0 only keeps `path` aligned (docs/spec/keys-and-composition.md §8.2).
-            let r = &self.syls[f.start..f.end];
-            let (lp, delta) = if self.is_punct(f.start) {
-                (0.0, 0.0)
-            } else if let Some(x) = st.capped.best_lp_delta_with(r, &f.word, self.tone3) {
-                x
-            } else if let Some(lp) = self.user_lp(r, &f.word, today) {
-                (lp, 0.0)
-            } else {
-                // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
-                let w = self.read_learner().and_then(|l| l.new_word_weight(r, &f.word, today)).ok_or(EngineError::Internal)?;
-                (newword_score(w), 0.0)
-            };
+            let (lp, delta) = self.fixed_score(st, f, today).ok_or(EngineError::Internal)?;
             lp_fixed.push(lp);
-            delta_fixed.push(if self.demote { delta } else { 0.0 });
+            delta_fixed.push(delta);
         }
         let (mut out, mut path) = (String::new(), Vec::new());
         // docs/spec/semantic-rerank.md §6.1: alpha and tau hold only for the scores with the demotion table on.
@@ -8940,6 +9062,8 @@ impl Engine {
         let r = match self.layout {
             Layout::Flypy => self.dispatch_flypy(k),
             Layout::Pinyin => self.dispatch_pinyin(k),
+            // One level down the key is the rest of another change.
+            _ if self.marking_on && self.depth == 1 => self.dispatch_marking(k),
             _ => self.dispatch_key(k),
         };
         self.depth -= 1;
@@ -11204,7 +11328,7 @@ impl Engine {
                         && !d.reading.is_empty()
                         && self.learner.new_word_day(&d.reading, &d.word).is_some()
                         && !self.in_lexicon(&d.reading, &d.word)
-                        && !self.in_user_list(&d.reading, &d.word)
+                        && !self.not_new(&d.reading, &d.word)
                     {
                         let entry = (d.reading.clone(), d.word.clone());
                         if !displaced_new.contains(&entry) {
@@ -11342,7 +11466,7 @@ impl Engine {
                 && !r.iter().any(|s| s.starts_with(PUNCT_PREFIX))
                 && self.learner.new_word_day(r, w).is_some_and(|d| d != today)
                 && !self.in_lexicon(r, w)
-                && !self.in_user_list(r, w)
+                && !self.not_new(r, w)
                 && seen.insert((r.to_vec(), w.to_string()))
             {
                 out.push((r.to_vec(), w.to_string()));
@@ -12872,8 +12996,9 @@ impl Engine {
         });
         let excluded: Vec<usize> = pieces.iter().map(|&s| if s >= c { s + 1 } else { s }).collect();
         self.syls.insert(c, reading);
+        self.as_typed.iter_mut().filter(|t| t.0 >= c).for_each(|t| t.0 += 1);
         if let Some(word) = fixed_word {
-            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, piece: None });
+            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, piece: None, shown_lp: None });
             self.fixed.sort_by_key(|f| f.start);
         }
         self.cursor += 1;
@@ -13025,6 +13150,7 @@ impl Engine {
             }
         }
         self.syls.drain(start..end);
+        self.cut_as_typed(start, end);
         let removed = end - start;
         self.fixed.retain_mut(|f| {
             if f.end <= start {
@@ -13711,7 +13837,7 @@ impl Engine {
     fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
-            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record });
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), reach: Reach::Record, spared: Vec::new() });
         }
         self.learner.forget(reading, word);
         if std::mem::take(&mut self.forget_panic) {
@@ -13789,10 +13915,13 @@ impl Engine {
         // docs/spec/english-mixed.md §6: the last two items swap the one syllable they are for for an English token, nothing else.
         if let Some((i, _)) = c.short.take().filter(|_| idx + 2 >= c.list.len()) {
             let word = c.list[idx].0.clone();
+            let typed = self.as_typed.iter().find(|t| t.0 == i).map_or_else(|| self.syls[i].clone(), |t| t.1.clone());
             self.cursor = i;
             self.remove_syllable(i)?;
             let commit = self.put_english(format!("{PUNCT_PREFIX}{word}"), word, None)?;
-            if !commit.is_empty() {
+            if commit.is_empty() {
+                self.as_typed.push((i, typed));
+            } else {
                 self.commit_out = Some(commit);
             }
             return Ok(());
@@ -13861,7 +13990,7 @@ impl Engine {
         // A word found through a tolerant syllable: the span becomes its lexicon reading, as `choose_pred` replaces the span by the
         // item's reading, so refresh, `best_lp_delta` and learning read the lexicon reading (fuzzy input, docs/spec/decoder.md §6.2).
         if let Some(reading) = c.alt.get(&idx) {
-            self.syls.splice(start..end, reading.iter().cloned());
+            self.read_as(start, reading);
         }
         // Choosing again the word a prediction pick fixed over this exact span keeps that pending learn (docs/spec/learning.md §4.3).
         let again = self.fixed.iter().find(|f| f.start == start && f.end == end && f.word == word && f.pre.as_deref() == Some(""));
@@ -13910,7 +14039,7 @@ impl Engine {
             // the table had written the token: no mixed word is a candidate behind this token again.
             mixed = MixedMark { dead: true, picked: 0 };
             if let Some(syl) = c.zh.filter(|_| idx + 1 == c.list.len()) {
-                self.syls[start] = syl;
+                self.read_as(start, &[syl]);
                 zh = None;
             }
         }
@@ -13924,7 +14053,7 @@ impl Engine {
         for f in self.fixed.iter_mut().filter(|f| f.start >= end) {
             f.key = None;
         }
-        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, piece: None });
+        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, piece: None, shown_lp: None });
         self.fixed.sort_by_key(|f| f.start);
         self.refresh()?;
         if c.anchor_start.is_some() {
@@ -15402,6 +15531,63 @@ mod core_size {
         let idx = cands[0].iter().position(|w| w == "霓好嗎").expect("learned path swapped into pool");
         let weights = job.sinit_weights();
         assert!(weights[0][idx] > 0.0, "swapped candidate gets non-zero SINIT weight b");
+    }
+
+    /// A trial puts back every field it changes, the generation included: else a correction in the shell's hands would be thrown away.
+    #[test]
+    fn a_trial_puts_everything_back() {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        let lm = Arc::new(Lm::parse(&b).unwrap());
+        let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -2.5\nㄋㄧˇ 擬 -2.6\nㄏㄠˇ 好 -2.5\nㄏㄠˇ 郝 -2.6\nㄋㄧˇ-ㄏㄠˇ 你好 -3.0\nㄋㄧˇ-ㄏㄠˇ 擬好 -3.1\n").unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let toy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/golden/tinylm-tiny/tiny-int8.sjtl");
+        let mut e = Engine::with_lexicon(lex, Layout::Standard);
+        e.set_lm(lm, capped);
+        e.tinylm = Some(Arc::new(TinyLm::parse(&std::fs::read(toy).unwrap()).unwrap()));
+        e.set_rerank(true).unwrap();
+        e.set_demote(true).unwrap();
+        for n in [1, 40] {
+            e.reset(ResetMode::Discard);
+            "su3cl3".repeat(n).chars().for_each(|c| drop(e.key(Key::ch(c, 0)).unwrap()));
+            assert_eq!((e.rerank_job.is_some(), e.zhuyin_caches.is_empty()), (true, false), "premise: {n}");
+            // Not what a trial leaves there.
+            (e.guard_skips, e.fuzzy_skips, e.sinit.stretches, e.forgot, e.as_typed) = (7, 8, 9, vec![(0, 1)], vec![(0, "ㄋㄧˊ".to_string())]);
+            let state = |e: &Engine| {
+                let fixed: Vec<_> = e.fixed.iter().map(|f| (f.start, f.end, f.word.clone(), f.frozen)).collect();
+                let path: Vec<_> = e.path.iter().map(|p| (p.word.clone(), p.lp.to_bits(), p.syllables)).collect();
+                let job = e.rerank_job.as_ref().map(|j| (j.generation, j.candidates()));
+                // The kept decode itself, not one like it: the next key goes on from there.
+                ((e.syls.clone(), e.as_typed.clone()), e.cursor, fixed, path, (e.display.clone(), e.free.clone(), e.forgot.clone()), (e.generation, job, e.zhuyin_caches.as_ptr(), e.lift_caches.len()), (e.guard_skips, e.fuzzy_skips, e.sinit))
+            };
+            let before = state(&e);
+            let decodes = e.decodes;
+            let found = e.trial(|e| {
+                e.cap_snapshot();
+                e.fixed.retain(|f| f.frozen);
+                e.as_typed.clear();
+                e.syls.push("ㄋㄧˇ".to_string());
+                e.cursor = e.syls.len();
+                e.refresh().unwrap();
+                (e.lift_caches.resize_with(3, Default::default), e.display.clone()).1
+            });
+            assert!(found.ends_with("你") && e.decodes > decodes, "the trial decodes, and is counted: {n}");
+            assert!(state(&e) == before, "after {n}");
+        }
     }
 
     #[test]

@@ -394,6 +394,57 @@ fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
     }
 }
 
+/// The learning file could not be written, and the list is cleared before it can: the clear forgets nothing, so a longer word that the removal was not
+/// to take along is still in both files after the write that makes up for it. So is one that came into the list only after the removal. (Where only the
+/// new file cannot be made, the older copy is deleted at once, and there is nothing to keep.)
+#[cfg(unix)]
+#[test]
+fn a_longer_word_is_kept_by_a_removal_that_is_written_after_a_clear() {
+    use std::os::unix::fs::PermissionsExt;
+    const LONG: &str = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
+    extern "C" { fn geteuid() -> u32; }
+    // SAFETY: takes nothing and only reads the id of this process.
+    if unsafe { geteuid() } == 0 {
+        return; // root may write anywhere
+    }
+    for later in ["cleared", "removed too", "added after it"] {
+        let d = dir();
+        fs::create_dir(&d).unwrap();
+        let row = |r: &str, w: &str| format!("我們\t{}\t{w}\t2\t{DAY}\n", r.replace(' ', "-"));
+        let rows = format!("{}\n{}{}{}", core::learn_store::HEADER, row(LONG, "鐘閱心"), row(R, W), row("ㄒㄧㄣ ㄩㄝˋ ㄒㄧㄣ", "心閱心"));
+        for f in [LEARNING, PREV] {
+            fs::write(d.join(f), &rows).unwrap();
+        }
+        let mut e = standard(&d);
+        e.user_word_add(R, W).unwrap();
+        if later != "added after it" {
+            e.user_word_add(LONG, "鐘閱心").unwrap();
+        }
+        let mode = |m: u32| fs::set_permissions(&d, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+        if later == "removed too" {
+            assert_eq!(e.user_word_remove(LONG, "鐘閱心"), Err(Refused::Failed));
+        }
+        mode(0o700);
+        assert!([LEARNING, PREV].iter().all(|f| fs::read_to_string(d.join(f)).unwrap() == rows), "premise: nothing was written");
+        match later {
+            "cleared" => e.user_words_clear().unwrap(),
+            "added after it" => assert_eq!(e.user_word_add(LONG, "鐘閱心"), Ok(Added::New)),
+            _ => {}
+        }
+        e.set_left_context("今天");
+        type_syls(&mut e, "ㄒㄧㄣ");
+        pick(&mut e, 1, 1, "新");
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert_eq!(e.learning_status(), 0, "{later}: written");
+        let words = |f: &str| -> Vec<String> { fs::read_to_string(d.join(f)).unwrap_or_default().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).filter(|w: &String| w != "新").collect() };
+        // The one that was not in the list at the removal was forgotten in memory right then; the copy is looked at when it is written.
+        assert_eq!(words(LEARNING), if later == "cleared" { vec!["鐘閱心"] } else { vec![] }, "{later}");
+        assert_eq!(words(PREV), if later == "removed too" { vec![] } else { vec!["鐘閱心"] }, "{later}");
+    }
+}
+
 /// The list stores an ordinary character for the one that looks the same; what was learned from the screen can have the other.
 #[test]
 fn removing_forgets_the_word_in_its_other_spelling() {
@@ -488,6 +539,39 @@ fn the_other_spelling_of_a_word_of_the_user_is_not_a_new_word() {
         };
         assert_eq!(shown, other, "premise");
         assert_eq!(has_new_word(&e, other), !add, "{} {add}", layout as u8);
+    }
+}
+
+/// Such a record from before the word was added is left as it is: sending the word is no use of it, and picking another over it does not weaken it.
+#[test]
+fn a_record_in_the_other_spelling_is_not_used() {
+    let other = "\u{FA0C}心";
+    for layout in [Layout::Standard, Layout::Flypy] {
+        for (add, over) in [(false, false), (true, false), (false, true), (true, true)] {
+            let what = format!("{}, added {add}, picked over {over}", layout as u8);
+            let d = dir();
+            fs::create_dir(&d).unwrap();
+            fs::write(d.join(LEARNING), format!("{}\n#\tㄨˋ-ㄒㄧㄣ\t{other}\t40\t{}\n", core::learn_store::HEADER, DAY - 1)).unwrap();
+            let mut e = opened(&d, &format!("{TINY}ㄨˋ 物 -3.0\nㄨˋ \u{FA0C} -4.0\nㄨˋ-ㄒㄧㄣ 物心 -6.0\n"), layout);
+            if add {
+                e.user_word_add("ㄨˋ ㄒㄧㄣ", "\u{5140}心").unwrap();
+            }
+            let record = |e: &Engine| e.learner().records().iter().filter(|r| r.context == NEWWORD && r.word == other).map(|r| (r.weight.to_bits(), r.day)).collect::<Vec<_>>();
+            let was = record(&e);
+            assert_eq!(was.len(), 1, "premise, {what}");
+            let standard = layout == Layout::Standard;
+            let mut o = if standard { type_syls(&mut e, "ㄨˋ ㄒㄧㄣ") } else { typ(&mut e, "wuxn") };
+            assert!(o.preedit == other, "premise, {what}: {}", o.preedit);
+            if over && standard {
+                o = pick(&mut e, 2, 2, "物心");
+            } else if over {
+                let i = o.candidates.iter().position(|w| w == "物心").unwrap();
+                o = e.pick(i).unwrap().unwrap();
+            }
+            assert!(!over || o.preedit == "物心" || o.commit == "物心", "premise, {what}: {}", o.preedit);
+            e.key(k(if standard { KeyKind::Enter } else { KeyKind::Space })).unwrap();
+            assert_eq!(record(&e) == was, add, "{what}");
+        }
     }
 }
 
@@ -942,6 +1026,81 @@ fn command_backspace_takes_a_user_word_out_of_the_file() {
     assert!(list(&e).is_empty() && files_with(&d, "你好").is_empty());
 }
 
+/// The words of the user are hidden, and the lexicon has the same one: what was learned about it goes, as without a list. The word stays in the list and
+/// in its file, and once it is seen again the key takes it out. The same with learning on and off.
+#[test]
+fn command_backspace_leaves_a_hidden_word_in_the_list() {
+    for layout in [Layout::Standard, Layout::Flypy] {
+        for (learning, row) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (reading, word, keys) = if layout == Layout::Standard { ("ㄒㄧㄣ ㄓㄨㄥ", "新中", "") } else { ("ㄋㄧˇ ㄏㄠˇ", "你好", "nihk") };
+            let what = format!("{word}, learning {learning}, in the row {row}");
+            let d = dir();
+            fs::create_dir(&d).unwrap();
+            let record = |w: &str| format!("我們\t{}\t{w}\t2\t{DAY}\n", reading.replace(' ', "-"));
+            fs::write(d.join(LEARNING), format!("{}\n{}{}", core::learn_store::HEADER, record(word), record("別的"))).unwrap();
+            let mut e = opened(&d, if layout == Layout::Standard { TINY } else { FLYPY }, layout);
+            e.user_word_add(reading, word).unwrap();
+            let file = fs::read(d.join(FILE)).unwrap();
+            // The key on the word, in the window or in the row of what is half typed.
+            let forget = |e: &mut Engine| {
+                e.reset(ResetMode::Discard);
+                e.set_left_context("今天");
+                if row {
+                    let mut o = if keys.is_empty() { type_syls(e, "ㄒㄧㄣ") } else { typ(e, &keys[..3]) };
+                    if keys.is_empty() {
+                        o = e.key(k(KeyKind::Tab)).unwrap();
+                    }
+                    for _ in 0..o.total.max(9) {
+                        if o.selected.is_some_and(|i| o.candidates[i] == word) {
+                            break;
+                        }
+                        o = e.key(k(KeyKind::Right)).unwrap();
+                    }
+                    assert!(o.selected.is_some_and(|i| o.candidates[i] == word), "premise, {what}: {:?}", o.candidates);
+                } else if keys.is_empty() {
+                    type_syls(e, reading);
+                    highlight(e, 2, 2, word);
+                } else {
+                    let o = typ(e, keys);
+                    assert_eq!(o.candidates[o.selected.unwrap()], word, "premise, {what}");
+                }
+                assert!(e.key(FORGET).unwrap().handled);
+            };
+            e.set_learning(learning);
+            e.set_learning_read(false);
+            forget(&mut e);
+            assert_eq!(list(&e), [format!("{reading} {word}")], "{what}");
+            assert!(fs::read(d.join(FILE)).unwrap() == file, "{what}");
+            assert_eq!(files_with(&d, word), [FILE], "{what}: what was learned went");
+            assert_eq!(e.learner().records().len(), 1, "{what}: and nothing else");
+            e.set_learning_read(true);
+            forget(&mut e);
+            assert!(list(&e).is_empty() && files_with(&d, word).is_empty(), "{what}: seen again");
+        }
+    }
+}
+
+/// Where nothing is learned (a password field, say) a word that is seen can be taken out all the same. That writes no text: the word is gone from the
+/// files, and what is sent after it teaches nothing.
+#[test]
+fn command_backspace_where_nothing_is_learned_only_takes_away() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱新").unwrap();
+    e.set_learning(false);
+    e.reset(ResetMode::Discard);
+    type_syls(&mut e, R);
+    highlight(&mut e, 2, 2, W);
+    assert!(e.key(FORGET).unwrap().handled);
+    assert_eq!(list(&e), [format!("{R} 閱新")]);
+    assert!(files_with(&d, W).is_empty());
+    e.key(k(KeyKind::Esc)).unwrap();
+    assert!(!e.key(k(KeyKind::Enter)).unwrap().commit.is_empty());
+    assert!(e.learner().is_empty() && fs::read_to_string(d.join(LEARNING)).unwrap_or_default().lines().count() < 2);
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Gate), "nor can it be added there");
+}
+
 /// It has always forgotten what was learned, whatever is wrong with the other file.
 #[test]
 fn command_backspace_still_forgets_when_the_user_file_is_broken() {
@@ -1002,6 +1161,53 @@ fn one_file_that_cannot_be_opened_leaves_the_other() {
     assert!(has_new_word(&e, W) && e.learning_status() == 0);
     let p = e.user_words_page(0, 10);
     assert_eq!((p.open, p.why, p.total), (true, Some(Why::Newer), 0));
+}
+
+/// The directory could not be used and is put right. Typing, the window, ⌘⌫ and the list do not try it again, which the permissions show that opening
+/// takes away; what changes the list does, and then its words are there.
+#[test]
+fn only_a_change_of_the_list_tries_the_directory_again() {
+    let (d, bad) = (dir(), dir());
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join(FILE), format!("{HEADER}\n{R}\t{W}\n")).unwrap();
+    fs::write(&bad, b"no folder").unwrap();
+    let mut e = engine_of(TINY, Layout::Standard);
+    assert_eq!(e.user_words_open(&bad), Some(Why::Io));
+    let shown = version(&e);
+    assert_eq!(e.user_words_discard(shown, true, false), Err(Refused::Unavailable));
+    fs::remove_file(&bad).unwrap();
+    fs::rename(&d, &bad).unwrap();
+    #[cfg(unix)]
+    let mode = |mode: Option<u32>| {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(m) = mode {
+            fs::set_permissions(&bad, fs::Permissions::from_mode(m)).unwrap();
+        }
+        fs::metadata(&bad).unwrap().permissions().mode() & 0o777
+    };
+    #[cfg(unix)]
+    mode(Some(0o755));
+    let offered = |e: &mut Engine| {
+        type_syls(e, R);
+        let o = e.key(k(KeyKind::Space)).unwrap();
+        o.candidates.contains(&W.to_string())
+    };
+    assert!(!offered(&mut e));
+    e.key(Key { modifiers: MOD_COMMAND, ..k(KeyKind::Backspace) }).unwrap();
+    e.key(k(KeyKind::Esc)).unwrap();
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.reset(ResetMode::Discard);
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.why, p.version, p.total), (Some(Why::Io), shown, 0));
+    #[cfg(unix)]
+    assert_eq!(mode(None), 0o755, "not opened");
+    assert_eq!(e.user_words_discard(shown, true, false), Err(Refused::Stale));
+    #[cfg(unix)]
+    assert_eq!(mode(None), 0o700, "opened");
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.why, p.total), (None, 1));
+    assert_ne!(p.version, shown);
+    assert!(offered(&mut e));
 }
 
 /// Opening takes the place of what was open before, also when the new one cannot be used. The file from before stays as it is.
