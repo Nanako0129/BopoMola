@@ -13011,6 +13011,44 @@ mod tests {
             cand::destroy();
         }
 
+        /// The same when something asked for a connection before the Enter, as Ctrl+Alt+G and the menu of the taskbar do: the dead one is dropped, and there is
+        /// none, or a new one to a host that does not know the text. Once the text is gone, or no mark was on it, Enter is the app's.
+        #[test]
+        fn an_enter_on_a_mark_stays_here_after_the_connection_was_replaced() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            for marked in [true, false] {
+                for new_host in [false, true] {
+                    let what = format!("marked {marked}, new host {new_host}");
+                    let (svc, _ctx_obj, ctx, host) = answered_service(marked);
+                    drop(host);
+                    assert!(!client::ready(), "there is no host to connect to");
+                    let host = new_host.then(client::test_new_host);
+                    assert!(svc.comp.borrow().is_some() && svc.text_is_marked() == marked, "{what}: the screen is as it was");
+                    if let Some(host) = &host {
+                        let lost = Out { ran: true, took_over: true, handled: false, ..empty_out() };
+                        let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(lost)).unwrap();
+                        host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                    }
+                    let some = Some(ctx);
+                    let enter = |flags: isize| svc.OnKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(flags)).unwrap().as_bool();
+                    assert_eq!(enter(0), marked || !new_host, "{what}: the press");
+                    if marked {
+                        for _ in 0..3 {
+                            assert!(svc.OnTestKeyDown(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap().as_bool() && enter(REPEAT), "{what}: a repeat");
+                        }
+                    }
+                    assert!(!svc.text_is_marked(), "{what}: the text is gone");
+                    let _ = svc.OnKeyUp(Ref::from(&some), WPARAM(0x0D), LPARAM(REPEAT)).unwrap();
+                    drop(host); // it would not answer, and the key would wait
+                    assert!(!enter(0), "{what}: the next Enter is the app's");
+                    svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
         /// docs/spec/windows-tip.md §3.15: Enter on a mark, held down. The host is asked once, the result stands below the text for a second, and the
         /// repeats stay here until the key is let go of.
         #[test]
