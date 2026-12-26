@@ -4334,3 +4334,556 @@ fn insert_symbol_drains_in_flight_rr_and_pred_jobs() {
         "all RR and PRED jobs drained cleanly with zero leaks",
     );
 }
+
+// ---- what is kept of the text (docs/spec/privacy.md §5.2) ----
+
+/// The installed engine gets a small model that no other engine of this process has, for a test that looks at what the model keeps. The `Direct`
+/// engines all share one, and so does the installed one once a test has rebuilt it from them: their tests run beside this one, and a rerank job
+/// planned there keeps the row's job off the model (`TinyLm::rerank_pending`), as an Enter there takes what is kept.
+///
+/// Dropped, also when the test fails: nobody owns the engine, and its settings and packs are those the next test expects.
+struct OwnModel(engine::SharedHandle);
+
+impl OwnModel {
+    fn install() -> OwnModel {
+        let raw = engine::load(repo_root(), 0, true).need("the engine loads from data/ (scripts/fetch-models.sh)");
+        // SAFETY: a live engine of this thread; freed once, after its tables are shared.
+        let shared = unsafe {
+            let shared = engine::share(raw).need("shanjie_engine_share succeeds");
+            shanjie_core::ffi::shanjie_engine_free(raw);
+            shared
+        };
+        let own = OwnModel(shared);
+        own.baseline();
+        own
+    }
+
+    fn baseline(&self) {
+        // An engine that is owned would only park the new one.
+        if let Some(o) = probe::owner() {
+            engine::release(o);
+        }
+        let base = Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() };
+        engine::install_rebuilt(engine::rebuild_from_shared(&self.0, repo_root(), &base).need("a rebuilt engine"), &base);
+        restore_test_baseline();
+        probe::set_pred_model(false);
+    }
+}
+
+impl Drop for OwnModel {
+    fn drop(&mut self) {
+        probe::FAIL_NEXT_TRIM.store(false, Ordering::SeqCst);
+        probe::FAIL_NEXT_PRED_RUN.store(false, Ordering::SeqCst);
+        self.baseline();
+    }
+}
+
+/// The settings of these tests: the prediction row on, and ordered by the small model, which keeps rows across keys.
+fn keeping(key_scheme: u8) -> Settings {
+    let mut cfg = Settings::default();
+    cfg.key_scheme = key_scheme;
+    cfg.rerank = true;
+    cfg.prediction = true;
+    engine::apply_settings_in_place(&cfg);
+    probe::set_pred_model(true);
+    cfg
+}
+
+/// Polls as the client does until nothing is owed; the last snapshot.
+fn settle(me: Owner) -> Option<Out> {
+    let (mut acked, mut last) = (0, None);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        match engine::poll(me, acked) {
+            Polled { what: PollResult::Snapshot { snap, out }, .. } => {
+                acked = snap;
+                last = Some(out);
+            }
+            Polled { what: PollResult::Running, .. } => std::thread::sleep(Duration::from_millis(1)),
+            _ => return last,
+        }
+        check(Instant::now() < until, "the owner's jobs settle");
+    }
+}
+
+fn nothing_kept(what: &str) {
+    let p = probe::kept();
+    check((p.tokens, p.token_slots, p.values) == (0, 0, 0), &format!("{what}: nothing kept ({p:?})"));
+}
+
+/// `me` has an open composition, and the small model kept rows of its text.
+fn open_and_kept(me: Owner) -> Out {
+    let o = type_keys(me, SENTENCE);
+    let o = settle(me).unwrap_or(o);
+    let p = probe::kept();
+    check(p.tokens > 0 && p.values > 0 && !o.preedit.is_empty(), "premise: a composition is open and rows are kept");
+    o
+}
+
+/// One round of the Linux loop, and of the Windows one's 30 s poll, at `now`.
+fn idle_round(marks: &mut engine::IdleMarks, now: u64) -> engine::Round {
+    engine::memory_round(marks, now, |m| engine::idle_trim(m, now, || {}))
+}
+
+/// Every way a client's composition ends in the host leaves nothing of it: what the focus, connection and mode events of every shell come down to.
+#[test]
+fn every_exit_leaves_nothing_kept() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let (a, b) = (owner(700), owner(701));
+    let exits: [(&str, &dyn Fn()); 6] = [
+        ("Release", &|| engine::release(a)),
+        ("Reset, or the connection closed", &|| engine::drop_connection(a.conn)),
+        ("another client's key", &|| drop(key(b, kind(ESC_KIND)))),
+        ("Enter", &|| drop(key(a, kind(ENTER)))),
+        ("Esc", &|| drop(key(a, kind(ESC_KIND)))),
+        ("Backspace to empty", &|| {
+            while !key(a, kind(BACKSPACE)).preedit.is_empty() {}
+        }),
+    ];
+    for (what, exit) in exits {
+        let left = w("昨天看到的");
+        let first = parse_keys(SENTENCE)[0];
+        key_ctx(a, first, ClientPolicy::chat_desktop(), &left);
+        key(a, kind(BACKSPACE));
+        key_ctx(a, first, ClientPolicy::chat_desktop(), &left);
+        check(probe::kept().left_chars > 0, "premise: a left text");
+        key(a, kind(BACKSPACE));
+        open_and_kept(a);
+        exit();
+        nothing_kept(what);
+        check(probe::kept().left_chars == 0, &format!("{what}: no left text"));
+        idle();
+        pred_idle();
+        nothing_kept(what);
+        engine::release(a);
+        engine::release(b);
+    }
+    drop(own);
+    s.end(&[a, b]);
+}
+
+const ESC_KIND: u32 = 6;
+const BACKSPACE: u32 = 4;
+
+/// docs/spec/c-abi.md §4.2: the clear of an open composition leaves the block cache to the first trim after it. A setting can end the composition in the
+/// core without an output the host reads, so that the full trim goes on being refused: the open composition is then cleared once more, which takes all.
+#[test]
+fn a_setting_after_the_clear_gets_another_one() {
+    let s = session();
+    let own = OwnModel::install();
+    let mut cfg = keeping(0);
+    cfg.abbreviation = true;
+    engine::apply_settings_in_place(&cfg);
+    let a = owner(711);
+    for menu in [true, false] {
+        engine::update_in_place_field(|c| c.abbreviation = true);
+        open_and_kept(a); // a composition with its jobs, so that something is kept
+        key(a, kind(ESC_KIND));
+        type_keys(a, "s c");
+        settle(a);
+        check(probe::core_preedit_len() > 0, "premise: initials are open");
+        let (mut marks, t) = (engine::IdleMarks::default(), probe::last_input_secs());
+        check(idle_round(&mut marks, t + 60) == engine::Round::Cleared, "cleared with the composition open");
+        check(idle_round(&mut marks, t + 90) == engine::Round::Nothing, "premise: once");
+        if menu {
+            engine::update_in_place_field(|c| c.abbreviation = false);
+        } else {
+            let mut off = cfg.clone();
+            off.abbreviation = false;
+            engine::apply_settings_in_place(&off);
+        }
+        check(probe::core_preedit_len() == 0, "premise: the setting ended the composition");
+        check(idle_round(&mut marks, t + 120) != engine::Round::Nothing, "trimmed with nothing open");
+        check(idle_round(&mut marks, t + 150) == engine::Round::Nothing, "and once");
+        engine::release(a);
+    }
+    drop(own);
+    s.end(&[a]);
+}
+
+/// The minute of `clear_open` starts at each key, pick and inserted symbol. The other tests read the stamp and count from it, so they do not see one that
+/// is not set.
+#[test]
+fn every_input_starts_the_minute_again() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let a = owner(712);
+    let symbol = |a: Owner| {
+        let auth = engine::LearnAuth { write: false, read: false };
+        matches!(engine::insert_symbol_with_auth(a, &w("，"), auth), Answer::Out(o) if o.ran)
+    };
+    let inputs: [(&str, &dyn Fn(Owner) -> bool); 3] = [
+        ("a key", &|a| key(a, parse_keys("s")[0]).ran),
+        ("a pick", &|a| matches!(engine::pick(a, 0), Answer::Out(o) if o.ran)),
+        ("a symbol", &symbol),
+    ];
+    for (what, input) in inputs {
+        open_and_kept(a);
+        probe::set_last_input_secs(u64::MAX);
+        let before = engine::now_secs();
+        check(input(a), &format!("premise: {what} was taken"));
+        let stamp = probe::last_input_secs();
+        check((before..=engine::now_secs()).contains(&stamp), &format!("{what}: the stamp is {stamp}"));
+        engine::release(a);
+    }
+    drop(own);
+    s.end(&[a]);
+}
+
+/// A minute after the last key the prediction row's prefix of an open composition is gone, whatever else keeps the full trim away for good, and the
+/// composition goes on as if nothing happened. The two shells' loops are this one function with their own waits.
+#[test]
+fn an_open_composition_is_cleared_after_a_minute() {
+    let s = session();
+    let own = OwnModel::install();
+    let cfg = keeping(0);
+    let a = owner(710);
+
+    // What the next two keys show without a clear.
+    let next = |a: Owner| {
+        let o = key(a, parse_keys("s")[0]);
+        let shown = settle(a).unwrap_or(o);
+        let sent = key(a, kind(ENTER));
+        (shown.preedit, shown.candidates, sent.commit)
+    };
+    open_and_kept(a);
+    let expected = next(a);
+    engine::release(a);
+
+    /// What is in the way of the full trim, and the round that meets it.
+    struct Case<'a> {
+        what: &'a str,
+        setup: &'a dyn Fn(),
+        /// The composition is as `next` expects it.
+        plain: bool,
+    }
+    let cases = [
+        Case { what: "only the composition", setup: &|| {}, plain: true },
+        Case { what: "the candidate window", setup: &|| check(key(a, kind(DOWN_KIND)).candidate_selected >= 0, "premise: a window"), plain: false },
+        Case {
+            what: "a parked engine",
+            setup: &|| {
+                let mut parked = cfg.clone();
+                parked.pack_quotes = !parked.pack_quotes;
+                let b = engine::rebuild_from_shared(&own.0, repo_root(), &parked).need("a rebuilt engine");
+                engine::install_rebuilt(b, &parked);
+                check(probe::has_pending_eng(), "premise: parked");
+            },
+            plain: true,
+        },
+        Case {
+            what: "finished jobs nobody fetches",
+            setup: &|| {
+                key(a, kind(BACKSPACE));
+                type_keys(a, "m 4");
+                finished(a);
+                wait_for("the row's job finishes", || probe::pred_has_done(a));
+                check(!probe::rr_quiet() && !probe::pred_quiet(), "premise: finished and not fetched");
+            },
+            plain: false,
+        },
+        Case {
+            what: "a prediction job that failed, and its owner polling on",
+            setup: &|| {
+                probe::FAIL_NEXT_PRED_RUN.store(true, Ordering::SeqCst);
+                key(a, kind(BACKSPACE));
+                type_keys(a, "m 4");
+                finished(a);
+                pred_idle();
+                for _ in 0..50 {
+                    let _ = engine::poll(a, u64::MAX);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            },
+            plain: false,
+        },
+    ];
+    for c in cases {
+        open_and_kept(a);
+        (c.setup)();
+        let mut marks = engine::IdleMarks::default();
+        let t = probe::last_input_secs();
+        let before = probe::view();
+        check(idle_round(&mut marks, t + 59) == engine::Round::Nothing, &format!("{}: nothing before a minute", c.what));
+        check(idle_round(&mut marks, t + 60) == engine::Round::Cleared, &format!("{}: cleared after a minute", c.what));
+        nothing_kept(c.what);
+        check(probe::view() == before, &format!("{}: the composition and its window are as they were", c.what));
+        check(idle_round(&mut marks, t + 90) == engine::Round::Nothing, &format!("{}: once for each key", c.what));
+        if c.plain {
+            check(next(a) == expected, &format!("{}: typing goes on the same", c.what));
+        }
+        engine::release(a);
+        idle();
+        pred_idle();
+        // The full trim was never marked as done: it still runs once the composition is closed.
+        let t = engine::last_activity_secs();
+        check(idle_round(&mut marks, t + 60) == engine::Round::Trimmed, &format!("{}: the full trim runs afterwards", c.what));
+        check(idle_round(&mut marks, t + 120) == engine::Round::Nothing, &format!("{}: and only once", c.what));
+        keeping(0);
+    }
+
+    // An owed low-memory trim: the shell's own check never trims while a composition is open, and never gets to the idle one.
+    open_and_kept(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    let owed = |marks: &mut engine::IdleMarks, now| engine::memory_round(marks, now, |_| engine::trim_memory(false));
+    check(owed(&mut marks, t + 6) == engine::Round::Nothing && probe::kept().tokens > 0, "owed: not before a minute");
+    check(owed(&mut marks, t + 60) == engine::Round::Cleared, "owed: cleared");
+    nothing_kept("owed");
+    engine::release(a);
+
+    // The owner polls all the time (each poll is an activity): a minute after the last key, not after the last poll.
+    open_and_kept(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    for at in [30, 60, 90] {
+        let _ = engine::poll(a, u64::MAX);
+        probe::set_last_activity_secs(t + at);
+        let want = if at == 60 { engine::Round::Cleared } else { engine::Round::Nothing };
+        check(idle_round(&mut marks, t + at) == want, &format!("polling, {at} s after the last key"));
+    }
+    nothing_kept("polling");
+    engine::release(a);
+
+    // The rerank finishes, the user walks away, and the client asks for it only later: applying it plans a new row, whose rows go in the next round.
+    let _ = type_keys(a, SENTENCE);
+    finished(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    check(idle_round(&mut marks, t + 60) == engine::Round::Cleared, "late client: cleared");
+    settle(a);
+    check(probe::kept().tokens > 0, "premise: the late result's row kept rows");
+    check(idle_round(&mut marks, t + 90) == engine::Round::Cleared, "late client: cleared again");
+    nothing_kept("late client");
+    engine::release(a);
+
+    // Another holder of the lock for half a second.
+    open_and_kept(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    let hold = |ms: u64, with_key: bool| {
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let g = probe::hold();
+            tx.send(()).need("held");
+            std::thread::sleep(Duration::from_millis(ms));
+            if with_key {
+                probe::input_under(&g);
+            }
+        });
+        rx.recv().need("held");
+        h
+    };
+    let h = hold(500, true);
+    check(idle_round(&mut marks, t + 60) == engine::Round::Nothing && probe::kept().tokens > 0, "a key came while the round waited: not cleared");
+    h.join().need("the holder ends");
+    let h = hold(500, false);
+    check(idle_round(&mut marks, probe::last_input_secs() + 60) == engine::Round::Cleared, "cleared after the holder left");
+    nothing_kept("a held lock");
+    h.join().need("the holder ends");
+    engine::release(a);
+
+    // The core's trim fails: not marked as done, so the next round does it.
+    open_and_kept(a);
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs();
+    probe::FAIL_NEXT_TRIM.store(true, Ordering::SeqCst);
+    check(idle_round(&mut marks, t + 60) == engine::Round::Nothing && probe::kept().tokens > 0, "premise: the trim failed");
+    check(idle_round(&mut marks, t + 90) == engine::Round::Cleared, "done in the next round");
+    nothing_kept("after a failed trim");
+    engine::release(a);
+
+    // The full trim fails in the core: not marked as done either, so the next round runs it.
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs().max(engine::last_activity_secs());
+    probe::FAIL_NEXT_TRIM.store(true, Ordering::SeqCst);
+    check(!engine::trim_memory(false) && !probe::FAIL_NEXT_TRIM.load(Ordering::SeqCst), "a trim that failed in the core says so");
+    probe::FAIL_NEXT_TRIM.store(true, Ordering::SeqCst);
+    check(idle_round(&mut marks, t + 60) != engine::Round::Trimmed && !probe::FAIL_NEXT_TRIM.load(Ordering::SeqCst), "premise: the full trim failed");
+    check(idle_round(&mut marks, t + 90) == engine::Round::Trimmed, "run in the next round");
+    check(idle_round(&mut marks, t + 120) == engine::Round::Nothing, "and once");
+
+    drop(own);
+    s.end(&[a]);
+}
+
+const DOWN_KIND: u32 = 10;
+
+/// Clients that give no left text (all of Linux, some apps on Windows): the core's left text is empty at every key, though it is set empty only when it
+/// may not be, and every answer is the one of setting it empty before each key.
+#[test]
+fn a_client_without_left_text_types_with_an_empty_one() {
+    let s = session();
+    let none = ClientPolicy { allow_left_context: false, ..ClientPolicy::chat_desktop() };
+    // 42 units with Microsoft Bopomofo keys: the front goes out more than once while the composition stays open.
+    let keys = parse_keys(&[ROW108_KEYS; 6].join(" "));
+    // Without the small model's order of the row: whether a row's job finds the rerank's still pending, and so keeps the plain order, is a race here.
+    let run = |ctx: u64, always: bool| {
+        keeping(1);
+        probe::set_pred_model(false);
+        let me = owner(ctx);
+        probe::ALWAYS_EMPTY_LEFT.store(always, Ordering::SeqCst);
+        let sent0 = probe::EMPTY_LEFTS.load(Ordering::SeqCst);
+        let (mut seen, mut fronts) = (Vec::new(), 0);
+        for &k in &keys {
+            let o = key_ctx(me, k, none, &w("這段不該進來"));
+            check(probe::LEFT_AT_KEY.load(Ordering::SeqCst) == 0, "no left text at any key");
+            fronts += u32::from(!o.commit.is_empty() && !o.preedit.is_empty());
+            seen.push((o.commit.clone(), o.preedit.clone()));
+            if let Some(o) = settle(me) {
+                seen.push((o.candidates.concat(), o.preedit));
+            }
+        }
+        let o = key_ctx(me, kind(ENTER), none, &[]);
+        seen.push((o.commit, o.preedit));
+        engine::release(me);
+        probe::ALWAYS_EMPTY_LEFT.store(false, Ordering::SeqCst);
+        (seen, fronts, probe::EMPTY_LEFTS.load(Ordering::SeqCst) - sent0)
+    };
+    let (want, _, always) = run(720, true);
+    let (got, fronts, sends) = run(721, false);
+    if let Some(i) = (0..got.len().max(want.len())).find(|&i| got.get(i) != want.get(i)) {
+        fail(&format!("answer {i} of {} is not that of setting it empty before every key: {:?} / {:?}", want.len(), got.get(i).map(show), want.get(i).map(show)));
+    }
+    check(fronts >= 2, "premise: the front went out twice");
+    check(always > sends && sends >= u64::from(fronts) + 1, &format!("set empty at the start and after each send only ({sends} of {always})"));
+
+    // Within one composition the epoch stays: the next key can reuse the rows.
+    let own = OwnModel::install();
+    keeping(0);
+    let a = owner(722);
+    let ks = parse_keys(SENTENCE);
+    key_ctx(a, ks[0], none, &[]);
+    let epoch = probe::kept().epoch;
+    for &k in &ks[1..] {
+        key_ctx(a, k, none, &[]);
+        check(probe::kept().epoch == epoch, "a key that sends nothing leaves what is kept");
+    }
+    drop(own);
+    s.end(&[a]);
+}
+
+/// Whatever could put text into the core's left text makes the next key set it empty again.
+#[test]
+fn the_left_text_is_set_empty_again_after_anything_that_could_fill_it() {
+    let s = session();
+    let root = repo_root();
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shanjie_engine_share succeeds");
+    drop(src);
+    let base = keeping(0);
+    let none = ClientPolicy { allow_left_context: false, ..ClientPolicy::chat_desktop() };
+    let (a, b) = (owner(730), owner(731));
+    let k = parse_keys("s u 3 c l 3");
+    let auth = engine::LearnAuth { write: false, read: true };
+    let sends = || probe::EMPTY_LEFTS.load(Ordering::SeqCst);
+    let events: Vec<(&str, Box<dyn Fn()>)> = vec![
+        ("another owner", Box::new(move || drop(key_ctx(b, k_of("s"), none, &[])))),
+        ("a release", Box::new(move || engine::release(a))),
+        ("a left text", Box::new(move || drop(key_ctx(a, k_of("s"), ClientPolicy::chat_desktop(), &w("昨天"))))),
+        ("Enter", Box::new(move || drop(key_ctx(a, kind(ENTER), none, &[])))),
+        ("a pick", Box::new(move || drop(engine::pick_with_auth(a, 0, auth)))),
+        ("an inserted symbol", Box::new(move || drop(engine::insert_symbol_with_auth(a, &w("★"), auth)))),
+        ("SetAscii", Box::new(move || drop(engine::set_ascii(a, false)))),
+        ("a setting changed in place", Box::new(|| {
+            engine::update_in_place_field(|s| s.candidate_vertical = !s.candidate_vertical);
+        })),
+        ("the settings watcher", {
+            let cfg = base.clone();
+            Box::new(move || {
+                let mut c = cfg.clone();
+                c.abbreviation = !c.abbreviation;
+                engine::apply_settings_in_place(&c);
+            })
+        }),
+        ("a new engine", {
+            let (b, cfg) = (std::cell::RefCell::new(Some(engine::rebuild_from_shared(&shared, root, &base).need("a rebuilt engine"))), base.clone());
+            Box::new(move || {
+                drop(key_ctx(a, kind(ENTER), none, &[]));
+                engine::install_rebuilt(b.borrow_mut().take().need("once"), &cfg);
+            })
+        }),
+        ("an engine parked behind the composition, with a setting changed", {
+            let mut cfg = base.clone();
+            cfg.pack_quotes = !cfg.pack_quotes;
+            cfg.candidate_vertical = !cfg.candidate_vertical;
+            let b = std::cell::RefCell::new(Some(engine::rebuild_from_shared(&shared, root, &cfg).need("a rebuilt engine")));
+            Box::new(move || {
+                engine::install_rebuilt(b.borrow_mut().take().need("once"), &cfg);
+                check(probe::has_pending_eng(), "premise: parked");
+            })
+        }),
+    ];
+    for (what, event) in events {
+        for &k in &k {
+            key_ctx(a, k, none, &[]);
+        }
+        check(probe::left_known_empty(), &format!("{what}: premise: known to be empty"));
+        let n = sends();
+        key_ctx(a, k_of("s"), none, &[]);
+        check(sends() == n, &format!("{what}: premise: not set again"));
+        event();
+        let n = sends();
+        key_ctx(a, k_of("u"), none, &[]);
+        check(sends() == n + 1, &format!("{what}: set empty again at the next key"));
+        check(probe::LEFT_AT_KEY.load(Ordering::SeqCst) == 0, &format!("{what}: no left text at that key"));
+        engine::release(a);
+        engine::release(b);
+        engine::apply_settings_in_place(&base);
+    }
+
+    // The core did not take it: asked again at the next key.
+    probe::FAIL_NEXT_EMPTY_LEFT.store(true, Ordering::SeqCst);
+    let n = sends();
+    key_ctx(a, k[0], none, &[]);
+    key_ctx(a, k[1], none, &[]);
+    key_ctx(a, k[2], none, &[]);
+    check(sends() == n + 2, "a failed call is repeated, a good one is not");
+    engine::release(a);
+
+    // Pinyin writes picked text into the left text itself: before every key.
+    let pinyin = Settings { layout: 3, ..base.clone() };
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, root, &pinyin).need("a Pinyin engine"), &pinyin);
+    let n = sends();
+    for t in ["n", "i", "h", "a", "o"] {
+        key_ctx(a, k_of(t), none, &[]);
+    }
+    check(sends() == n + 5, "Pinyin: before every key");
+    engine::release(a);
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, root, &base).need("rebuild baseline"), &base);
+
+    restore_test_baseline();
+    type_sentence(a);
+    finished(a);
+    s.end(&[a, b]);
+}
+
+fn show(x: &(Vec<u16>, Vec<u16>)) -> (String, String) {
+    (String::from_utf16_lossy(&x.0), String::from_utf16_lossy(&x.1))
+}
+
+fn k_of(t: &str) -> Key {
+    parse_keys(t)[0]
+}
+
+/// The Windows loop's own round while a low-memory trim is owed: an open composition keeps it owed, so that loop never comes to the idle one.
+#[cfg(windows)]
+#[test]
+fn an_owed_low_memory_trim_still_clears_an_open_composition() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let a = owner(740);
+    open_and_kept(a);
+    let (mut marks, mut owed) = (engine::IdleMarks::default(), None);
+    let t = probe::last_input_secs();
+    check(crate::server::low_mem_round(&mut owed, &mut marks, t + 59) == engine::Round::Nothing && owed.is_some(), "premise: owed");
+    check(crate::server::low_mem_round(&mut owed, &mut marks, t + 60) == engine::Round::Cleared && owed.is_some(), "cleared, and still owed");
+    nothing_kept("owed on Windows");
+    drop(own);
+    s.end(&[a]);
+}

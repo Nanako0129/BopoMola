@@ -2040,6 +2040,7 @@ fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
 /// One `Poll` and its `Polled` on any `ClientPort` (the Windows pipe, the Linux socket of LINUX-C5): the body of `poll` without
 /// the thread's connection slot. Its failures are noted (event 62) but never counted by the circuit breaker.
 pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, acked: u64) -> Asked {
+    debug_assert!(core.inflight.is_empty(), "nothing that wants an answer is asked behind a key in flight");
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
     // A poll's failures are noted (event 62) but never counted by the circuit breaker: that is for keys.
     let seq = match core.send(port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
@@ -2918,6 +2919,8 @@ mod tests {
     #[test]
     fn pick_sends_t_pick_and_does_not_retry_on_failure() {
         use super::{proto, ClientMsg, Reply, ServerMsg};
+        let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ResetBreakerGuard;
         struct ClearLink;
         impl Drop for ClearLink {
             fn drop(&mut self) {

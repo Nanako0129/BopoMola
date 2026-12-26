@@ -1286,7 +1286,7 @@ fn on_threads(n: usize, job: impl Fn(&Parts, usize, &mut Engine) + Sync) {
 }
 
 /// For the fields that are empty at most switches: whether the field holds something. The others hold something in every other life.
-const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
+pub(in crate::engine) const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("unigram_spans", |e| !e.unigram_spans.is_empty()),
     ("pend_tone", |e| e.pend_tone.is_some()),
     ("backtick_leader", |e| e.backtick_leader),

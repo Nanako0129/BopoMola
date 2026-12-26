@@ -289,9 +289,17 @@ fn lock_shard(m: &Mutex<Shard>) -> MutexGuard<'_, Shard> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Calls of `purge_all` on this thread: the cache is the process's, so what it holds says nothing while other tests run.
+    pub(crate) static PURGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Drops all cached blocks and releases all shard data slabs, locking shards `0..SHARDS` one at a time.
 #[allow(dead_code)]
 pub(crate) fn purge_all() {
+    #[cfg(test)]
+    PURGES.with(|p| p.set(p.get() + 1));
     if let Some(cache) = CACHE.get() {
         for shard in &cache.shards {
             let mut g = lock_shard(&shard.0);
