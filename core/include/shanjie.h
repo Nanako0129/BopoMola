@@ -996,7 +996,8 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 // new_shared: callable on any thread. Equal to shanjie_engine_new_packs (the data folder is the source engine's) followed by
 //   shanjie_engine_load_lm, shanjie_engine_load_tinylm and shanjie_engine_load_colloquial, with the parts of shared used instead of
 //   reading them: only the packs' layer over the shared always-on lexicon is built (the layer, its capped entries, its part of the
-//   prediction index and of the digit tables). It reads the enabled pack files (whole, into one temporary text that is freed before the
+//   prediction index and of the digit tables), and the small table of the one-syllable entries, which covers both (docs/spec/decoder.md §5).
+//   It reads the enabled pack files (whole, into one temporary text that is freed before the
 //   engine is returned; the layer keeps what the cap and the colloquial term need of its rows, not the text), demote.tsv,
 //   variant-order.tsv, rerank-protect.tsv, std-exempt.tsv, mixed-words.tsv, (when it is there) word-boost.tsv and, for each enabled pack, its
 //   word-boost table packs_dir/<pack>-boost.tsv when it and the pack's -add.tsv are there (read again at every call and merged with word-boost.tsv's table; a table
