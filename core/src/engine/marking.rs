@@ -159,8 +159,8 @@ impl Engine {
         // One trial, so that the second decode goes on from the first where the text before is the same.
         self.trial(|e| {
             let token = |syls: &[String], f: &Fixed| syls[f.start].starts_with(PUNCT_PREFIX);
-            // Without another pick or another sound there is only the one to ask.
-            if !e.as_typed.is_empty() || e.fixed.iter().any(|f| beside(f) && !token(&e.syls, f)) {
+            // Without another pick there is only the one to ask.
+            if e.fixed.iter().any(|f| beside(f) && !token(&e.syls, f)) {
                 let syls = &e.syls;
                 e.fixed.retain(|f| beside(f) || token(syls, f));
                 if let Some(other) = comes_up(e) {
