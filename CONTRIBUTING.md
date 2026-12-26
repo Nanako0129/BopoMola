@@ -17,6 +17,8 @@
 - **前一句**（如果有）。整句轉換會看前文。
 - **App 與鍵盤**：標準或倚天。
 
+選過的詞下次沒有排上來時，先用 `tools/explain_pick.py` 查原因並產生摘要，見 [`docs/report-selection-memory.md`](docs/report-selection-memory.md)。
+
 回報的句子會加進開發用的評測集 `eval/dev/user-reported.txt`，並以 CC0 釋出。只貼你願意公開的句子。
 
 ## 開 Issue 的基本要求
