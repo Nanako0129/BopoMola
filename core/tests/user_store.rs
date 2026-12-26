@@ -433,6 +433,33 @@ fn bad_file_with_a_kept_corrupt_is_unavailable() {
     assert_eq!(all(&UserStore::open(&dir)), ["ㄩㄝˋ ㄒㄧㄣ 閱心"]);
 }
 
+/// The version a caller hands back is that of the list. The broken file that was set aside has none: what stands there is deleted, whether or not it is
+/// the one the user was told of. A list that cannot be read any more is not a changed one.
+#[test]
+fn the_version_speaks_for_the_list_alone() {
+    let good = format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\nunused\n");
+    for (what, change, result) in [
+        ("nothing", None, Ok(())),
+        ("another broken file set aside", Some((CORRUPT, "another one".to_string())), Ok(())),
+        ("the list", Some((FILE, format!("{good}ㄩㄝˋ ㄒㄧㄣ\t悅心\n"))), Err(Refused::Stale)),
+        ("the list, not to be read", Some((FILE, "no header\n".to_string())), Err(Refused::Unavailable)),
+        ("the list, by a later version", Some((FILE, "#shanjie-userwords v2\n".to_string())), Err(Refused::Unavailable)),
+    ] {
+        for kept in [false, true] {
+            let (_p, dir) = holding(good.as_bytes());
+            fs::write(dir.join(CORRUPT), "a broken one").unwrap();
+            let mut s = UserStore::open(&dir);
+            let shown = s.words().gen();
+            if let Some((name, text)) = &change {
+                fs::write(dir.join(name), text).unwrap();
+            }
+            assert_eq!(s.discard(shown, kept, true), result, "{what}, {kept}");
+            assert_eq!(dir.join(CORRUPT).exists(), result.is_err(), "{what}, {kept}");
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap().contains("unused"), !(kept && result.is_ok()) && result != Err(Refused::Unavailable), "{what}, {kept}");
+        }
+    }
+}
+
 #[test]
 fn leftover_temporary_goes_at_open() {
     let (_p, dir) = holding(format!("{HEADER}\n").as_bytes());

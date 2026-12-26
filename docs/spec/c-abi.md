@@ -79,7 +79,7 @@
 | 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply` 與 `shanjie_engine_user_word_add`（現在不能學，所以沒有加）會回 |
 | 6 | `SHANJIE_FULL` | 自訂詞已滿：5,000 個，或檔案會超過 1 MiB。只有 `user_word_add` 會回 |
 | 7 | `SHANJIE_UNAVAILABLE` | 自訂詞的檔沒有開，或現在不能用（原因看 `user_words_list`）。磁碟上的檔沒有動；這次要做的事也什麼都沒做，但 `user_words_open` 例外：它回 7 時，之前開好的清單已經換掉、不再使用。只有自訂詞的函式會回 |
-| 8 | `SHANJIE_STALE` | 清單或檔案在使用者看到之後變過。只有 `user_words_discard` 會回 |
+| 8 | `SHANJIE_STALE` | 清單在使用者看到之後變過（別的呼叫改的，或 `userwords.tsv` 被改過）。只看清單的版本：不保證 `.corrupt` 還是同一個檔；`userwords.tsv` 變成不能讀時回 7。只有 `user_words_discard` 會回 |
 
 - 回傳非 0 時，輸出指標（`*out`、`*job`）一律設成 NULL，而且不配置任何記憶體；`out` 本身是 NULL 時什麼都不寫（回 1）。
 - 碼 5：沒有結果（還沒 run，或 run 回 4）、結果過期、組字裡已不是工作記下的詞、候選窗開著（雙拼 `layout = 2` 與漢語拼音 `layout = 3` 例外：未展開、頁首且游標仍在第 0 項 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用）、預測列已進入、每段都選第一名、同一個工作已經套用過（前幾項是 `rerank_apply`；`pred_apply` 的碼 5 見 §5.5）。
@@ -104,7 +104,7 @@
 - **自訂詞的函式**（`user_words_open`、`user_words_list`、`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`，`docs/spec/user-words.md`）：只有碼，沒有快照，也不改目前的畫面；改變在下一個鍵才看得到。
   - 先檢查指標（1）與 UTF-8（2），再做事。`user_word_add` 的順序固定：現在能不能學（5）→ 檔案能不能用（7）→ 內容合不合格（2）→ 已經有了（0，檔案不動）→ 滿了（6）→ 寫檔（3）。5 在最前面，所以答案不會透露清單裡有什麼。
   - `user_words_list` 的詞只讀記憶體，磁碟只查 `userwords.tsv.corrupt` 在不在；任何狀態都回 0；`limit` 是 1–256，其他值回 2；`offset` 超過結尾時回 0 個。同一個 `version` 的幾頁屬於同一份清單。
-  - 結構 `ShanjieUserWords` 的 `state`：0 沒開檔、1 可以加詞、2 不能用；`reason`（`state` 是 2 時，否則 0）：1 連結或不是一般檔、2 擁有者不符、3 較新版本寫的、4 檔案壞了而且上一個壞檔還留著、5 讀寫失敗、6 使用中壞掉（`total` 仍是記憶體裡的詞數，還在用）。
+  - 結構 `ShanjieUserWords` 的 `state`：0 沒開檔、1 可以加詞、2 不能用；`reason`（`state` 是 2 時，否則 0）：1 連結或不是一般檔、2 擁有者不符、3 較新版本寫的、4 檔案壞了而且上一個壞檔還留著、5 讀寫失敗、6 使用中壞掉（`total` 仍是記憶體裡的詞數，還在用），或開檔時是壞的而且還一直在變。
 - **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`、`set_rerank_threads`、`rerank_threads`、`trim_memory`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。`shanjie_engine_trim_memory(engine)` 在系統記憶體吃緊或閒置逾時釋放可重建快取與推論暫存（清空行程內 `BlockCache`、釋放會意 `Scratch`／`pred_scratch` 與 `WeightScratchSlot` 權重串流緩衝、釋放解碼快取與其他惰性快取（英文補全的索引、沒在用的排列的索引），並於組字區為空時對空緩衝區 `shrink_to_fit`；數字列的表（`DigitCache`：合法尾巴、詞表、總和）與英文後接詞表的詞（`EnWords`，有 `english-next.tsv` 時）留著，因為重建要走完整份預測索引，會落在回收後的第一個鍵上，換模型或換詞包時才重建），絕不更動組字中內容、前文、候選窗、預測列、選字記憶、進行中背景工作或世代號；`engine` 為 NULL 回 1、成功回 0、攔下 panic 回 4 且不重設引擎。
 
 ### 4.3 碼 4 之後
