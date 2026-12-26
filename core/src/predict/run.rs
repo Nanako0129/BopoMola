@@ -708,11 +708,11 @@ impl Index {
             } else {
                 let found = match r.at.find() {
                     Found::None => None,
-                    Found::One(place) => Some((place, r.code)).filter(|x| runs.has(x.0)),
+                    Found::One(place) => Some((place, r.lp)).filter(|x| runs.has(x.0)),
                     Found::Several(l) => t.several(t.bytes(), l).find(|x| runs.has(x.0)),
                 };
-                let Some((place, code)) = found else { return };
-                (place, t.res.scores[code as usize], t.res.p10[code as usize])
+                let Some((place, lp)) = found else { return };
+                (place, lp, pow10(lp))
             };
             // A word over the length limit is in no tier. The record has the length but for the longest words and those only the packs have.
             if q.max_chars.is_some_and(|most| r.at.length().unwrap_or_else(|| self.hit_at(at).0.wlen as usize) > most) {
@@ -826,12 +826,11 @@ impl Index {
             }
             best?
         } else {
-            let (place, code) = match r.at.find() {
+            match r.at.find() {
                 Found::None => None,
-                Found::One(place) => Some((place, r.code)).filter(|x| takes(x.0)),
+                Found::One(place) => Some((place, r.lp)).filter(|x| takes(x.0)),
                 Found::Several(l) => t.several(t.bytes(), l).find(|x| takes(x.0)),
-            }?;
-            (place, t.res.scores[code as usize])
+            }?
         };
         // The record has the length but for the longest words, and a word only the packs have has no record of one.
         let n = r.at.length().unwrap_or_else(|| self.hit_at(at).0.wlen as usize);
@@ -988,12 +987,12 @@ impl Index {
             let p10 = if let Some(mut live) = self.order.over(wid) {
                 live.find(|e| runs.has(e.at & !LEFT_OUT)).map(|e| pow10(e.lp))
             } else {
-                let code = match r.at.find() {
+                let lp = match r.at.find() {
                     Found::None => None,
-                    Found::One(place) => runs.has(place).then_some(r.code),
+                    Found::One(place) => runs.has(place).then_some(r.lp),
                     Found::Several(l) => t.several(t.bytes(), l).find(|x| runs.has(x.0)).map(|x| x.1),
                 };
-                code.map(|c| t.res.p10[c as usize])
+                lp.map(pow10)
             };
             if let Some(p10) = p10 {
                 let (pb, mixed) = scores.back_off(&r.side, p10);
@@ -1535,11 +1534,10 @@ impl<'a, B: Bytes> StartWalk<'a, B> {
         }
         let t = self.tables();
         let r = t.rec_in(self.b, wid);
-        let score = |code: u16| t.res.scores[code as usize];
         match r.at.find() {
             Found::None => {}
-            Found::One(place) => out.push((place, score(r.code), false)),
-            Found::Several(l) => out.extend(t.several(self.b, l).map(|(place, code)| (place, score(code), false))),
+            Found::One(place) => out.push((place, r.lp, false)),
+            Found::Several(l) => out.extend(t.several(self.b, l).map(|(place, lp)| (place, lp, false))),
         }
     }
 

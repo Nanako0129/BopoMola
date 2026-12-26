@@ -43,32 +43,31 @@ fn against_the_definitions(idx: &IndexCore, base: &crate::Lexicon, lm: &Lm) {
         assert_eq!(le16(sec(S2), 2 * i) as usize, second | ents[pos].wlen.min(31) as usize * 2048, "s2[{i}]");
     }
     // The words: their entries, best first, each with its place and score.
-    let read = |at: At| -> Vec<(u32, Option<u16>)> {
+    let read = |at: At| -> Vec<(u32, Option<u64>)> {
         match at.find() {
             Found::None => vec![],
             Found::One(p) => vec![(p, None)],
-            Found::Several(k) => (le32(sec(MULTI_OFF), 4 * k as usize)..le32(sec(MULTI_OFF), 4 * k as usize + 4)).map(|j| (le32(sec(MULTI), 8 * j as usize), Some(le16(sec(MULTI), 8 * j as usize + 4)))).collect(),
+            Found::Several(k) => (le32(sec(MULTI_OFF), 4 * k as usize)..le32(sec(MULTI_OFF), 4 * k as usize + 4)).map(|j| (le32(sec(MULTI), 12 * j as usize), Some(le64(sec(MULTI), 12 * j as usize + 4)))).collect(),
         }
     };
-    let score = |code: u16| f64::from_bits(le64(sec(SCORES), 8 * code as usize)).to_bits();
     let mut ids = vec![At::NONE; lm.vocab_len()];
     for wix in 0..base.core_word_count() as u32 {
         let of: Vec<usize> = (0..ents.len()).filter(|&p| ents[p].wix == wix).collect();
         let at = At(le32(sec(WORD_AT), 4 * wix as usize));
         let got = read(at);
         assert_eq!(got.iter().map(|x| x.0).collect::<Vec<_>>(), of.iter().map(|&p| place[p]).collect::<Vec<_>>(), "word {wix}");
-        got.iter().zip(&of).filter_map(|(x, &p)| x.1.map(|c| (c, p))).for_each(|(c, p)| assert_eq!(score(c), ents[p].lp.to_bits()));
+        got.iter().zip(&of).filter_map(|(x, &p)| x.1.map(|c| (c, p))).for_each(|(c, p)| assert_eq!(c, ents[p].lp.to_bits()));
         let Some(&best) = of.first() else { continue };
         assert_eq!(at.len(), ents[best].wlen.min(31));
         if ents[best].wid != u32::MAX {
             ids[ents[best].wid as usize] = at;
-            let r = Rec::from_le(sec(REC)[20 * ents[best].wid as usize..][..20].try_into().unwrap());
-            assert!(if of.len() == 1 { score(r.code) == ents[best].lp.to_bits() } else { r.code == 0 });
+            let r = Rec::from_le(sec(REC)[26 * ents[best].wid as usize..][..26].try_into().unwrap());
+            assert_eq!(r.lp.to_bits(), if of.len() == 1 { ents[best].lp.to_bits() } else { 0 });
         }
     }
     let kn = lm.kn_sha256().is_some();
     for (id, &at) in ids.iter().enumerate() {
-        let r = Rec::from_le(sec(REC)[20 * id..][..20].try_into().unwrap());
+        let r = Rec::from_le(sec(REC)[26 * id..][..26].try_into().unwrap());
         assert_eq!(r.at, at, "record {id}");
         // The back-off term and the class term worked out from the record are the model's own.
         let class = lm.class_emit(Some(id as u32));
@@ -131,7 +130,6 @@ fn against_the_definitions(idx: &IndexCore, base: &crate::Lexicon, lm: &Lm) {
             assert_eq!((res.sid_at[s]..res.sid_at[s + 1]).map(|i| order[i as usize]).collect::<Vec<_>>(), order.iter().copied().filter(|&p| inside(p)).collect::<Vec<_>>());
         }
     }
-    assert!(res.scores.iter().zip(&res.p10).all(|(s, p)| crate::lm::pow10(*s).to_bits() == p.to_bits()));
 }
 
 #[test]
@@ -190,7 +188,7 @@ pub(crate) fn against_the_old_tables(idx: &IndexCore, lm: &Lm) {
         let (a, z) = (le32(sec(SUM_OFF), 4 * g) as usize, le32(sec(SUM_OFF), 4 * g + 4) as usize);
         assert_eq!((a..z).map(|j| (le16(sec(SUM_CLS), 10 * j), le64(sec(SUM_CLS), 10 * j + 2))).collect::<Vec<_>>(), classes.iter().map(|c| (c.0, c.1.to_bits())).collect::<Vec<_>>(), "{key:?}");
     }
-    println!("order: {} entries, {} records, {} syllables, {} prefixes, {} first characters, {} scores, {} words with several entries", t.at[RX].1 / 4, lm.vocab_len(), res.sids.len(), res.prefixes.len(), res.char_start.len() - 1, res.scores.len(), t.at[MULTI_OFF].1 / 4 - 1);
+    println!("order: {} entries, {} records, {} syllables, {} prefixes, {} first characters, {} words with several entries", t.at[RX].1 / 4, lm.vocab_len(), res.sids.len(), res.prefixes.len(), res.char_start.len() - 1, t.at[MULTI_OFF].1 / 4 - 1);
 }
 
 /// The bytes of a loaded file changed in one section, the hash recomputed: the error.
@@ -249,28 +247,30 @@ fn a_bad_file_for_every_check() {
     }
     assert_eq!(bad(&t, WORD_AT, |b| put32(b, 4 * two, u32::MAX)), Some(E::WordLists), "a word with entries said to have none");
     assert_eq!(bad(&t, WORD_AT, |b| put32(b, 4 * two, le32(&word_at, 4 * two) + 1)), Some(E::WordLists), "a list out of turn");
-    let (off, multi) = (sec(MULTI_OFF), sec(MULTI));
+    let off = sec(MULTI_OFF);
     let at = le32(&off, 4 * list as usize) as usize;
-    assert_eq!(bad(&t, MULTI, |b| swap(b, at, at + 1, 8)), Some(E::WordLists), "not best first");
-    assert_eq!(bad(&t, MULTI, |b| b.copy_within(8 * at..8 * at + 8, 8 * at + 8)), Some(E::WordLists), "one entry twice, another missing");
-    assert_eq!(bad(&t, MULTI, |b| b[8 * at + 6] = 1), Some(E::WordLists), "a nonzero spare byte");
-    assert_eq!(bad(&t, MULTI, |b| put32(b, 8 * at, n as u32)), Some(E::WordAt));
-    assert_eq!(bad(&t, MULTI, |b| put16(b, 8 * at + 4, le16(&multi, 8 * at + 4) ^ 1)), Some(E::EntryScore));
-    assert_eq!(bad(&t, MULTI, |b| put16(b, 8 * at + 4, u16::MAX)), Some(E::EntryScore), "past the scores");
+    assert_eq!(bad(&t, MULTI, |b| swap(b, at, at + 1, 12)), Some(E::WordLists), "not best first");
+    assert_eq!(bad(&t, MULTI, |b| b.copy_within(12 * at..12 * at + 12, 12 * at + 12)), Some(E::WordLists), "one entry twice, another missing");
+    assert_eq!(bad(&t, MULTI, |b| put32(b, 12 * at, n as u32)), Some(E::WordAt));
+    for byte in 4..12 {
+        assert_eq!(bad(&t, MULTI, |b| b[12 * at + byte] ^= 1), Some(E::EntryScore), "byte {byte} of a list's score");
+    }
     assert_eq!(bad(&t, MULTI_OFF, |b| put32(b, 0, 1)), Some(E::WordLists));
     assert_eq!(bad(&t, MULTI_OFF, |b| put32(b, 4, u32::MAX)), Some(E::WordLists));
     // The records.
     let rec = sec(REC);
     let id = t.lm.word_id("媽").unwrap() as usize;
-    assert_eq!(bad(&t, REC, |b| put32(b, 20 * id, le32(&rec, 20 * id) ^ 1 << 26)), Some(E::RecordAt), "a length one off");
-    assert_eq!(bad(&t, REC, |b| put32(b, 20 * id, u32::MAX)), Some(E::RecordAt), "none for a word with an entry");
-    assert_eq!(bad(&t, REC, |b| put32(b, 0, le32(&rec, 20 * id))), Some(E::RecordAt), "an entry for the marker `<s>`");
-    assert_eq!(bad(&t, REC, |b| put16(b, 20 * id + 8, le16(&rec, 20 * id + 8) ^ 1)), Some(E::EntryScore));
-    assert_eq!(bad(&t, REC, |b| put16(b, 8, 1)), Some(E::EntryScore), "a score for a word without an entry");
+    assert_eq!(bad(&t, REC, |b| put32(b, 26 * id, le32(&rec, 26 * id) ^ 1 << 26)), Some(E::RecordAt), "a length one off");
+    assert_eq!(bad(&t, REC, |b| put32(b, 26 * id, u32::MAX)), Some(E::RecordAt), "none for a word with an entry");
+    assert_eq!(bad(&t, REC, |b| put32(b, 0, le32(&rec, 26 * id))), Some(E::RecordAt), "an entry for the marker `<s>`");
+    for byte in 10..18 {
+        assert_eq!(bad(&t, REC, |b| b[26 * id + byte] ^= 1), Some(E::EntryScore), "byte {byte} of a record's score");
+        assert_eq!(bad(&t, REC, |b| b[byte] ^= 1 << 7), Some(E::EntryScore), "a score for a word without an entry, byte {byte}");
+    }
     let several = t.lm.word_id("打").unwrap() as usize;
-    assert_eq!(bad(&t, REC, |b| put16(b, 20 * several + 8, 1)), Some(E::EntryScore), "a score where the list has them");
-    for at in [4, 10, 12, 19] {
-        assert_eq!(bad(&t, REC, |b| b[20 * id + at] ^= 1), Some(E::RecordSide), "byte {at}");
+    assert_eq!(bad(&t, REC, |b| put16(b, 26 * several + 10, 1)), Some(E::EntryScore), "a score where the list has them");
+    for at in [4, 8, 18, 25] {
+        assert_eq!(bad(&t, REC, |b| b[26 * id + at] ^= 1), Some(E::RecordSide), "byte {at}");
     }
     // The first characters: a start moved by one, from 0 or 1, two groups made one, one group made two.
     let starts = sec(CHAR_START);
@@ -295,9 +295,7 @@ fn a_bad_file_for_every_check() {
         assert_eq!(t.load(p.image(&super::super::Bind::of(&t.base, &t.lm))).err(), Some(E::FirstChars), "more: {more}");
     }
     assert_eq!(bad(&t, FC_OFF, |b| put32(b, 0, 1)), Some(E::FirstChars));
-    // The scores and the sums.
-    assert_eq!(bad(&t, SCORES, |b| swap(b, 0, 1, 8)), Some(E::Scores));
-    assert_eq!(bad(&t, SCORES, |b| b[..8].copy_from_slice(&f64::NEG_INFINITY.to_le_bytes())), Some(E::Scores));
+    // The sums.
     assert_eq!(bad(&t, SUM_OFF, |b| put32(b, 0, 1)), Some(E::SumOffsets));
     let end = s.at[SUM_OFF].1 - 4;
     assert_eq!(bad(&t, SUM_OFF, |b| { let v = le32(b, end); put32(b, end, v - 1) }), Some(E::SumOffsets));

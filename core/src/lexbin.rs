@@ -15,8 +15,8 @@ pub const MAGIC: &[u8; 8] = b"SJLX0001";
 pub const VERSION: u32 = 2;
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie lexbin ", env!("CARGO_PKG_VERSION"));
-/// Invariant 1: the largest file accepted, 64 MiB: 2.6 times the shipped file (25,345,848 bytes when this format was made; docs/spec/lexicon-binary.md §4).
-pub const MAX_FILE: u64 = 64 << 20;
+/// Invariant 1: the largest file accepted, 128 MiB: at least twice the shipped file (docs/spec/lexicon-binary.md §4).
+pub const MAX_FILE: u64 = 128 << 20;
 /// The source files whose size and SHA-256 the header records, in this order: five the lexicon needs, then the optional ones.
 pub const SOURCES: [&str; 6] = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", DIGITS_FILE];
 /// The first `REQUIRED_SOURCES` of `SOURCES` must be there to build or load; each one after has a bit in the header (`SRC_PRESENT_AT`; bit
