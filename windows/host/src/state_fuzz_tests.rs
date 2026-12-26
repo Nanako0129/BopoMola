@@ -251,7 +251,7 @@ fn every_answer_is_one_the_client_takes() {
             match r.below(100) {
                 0..=25 => keys = word(t.settings.layout, &mut r),
                 26..=29 => keys = r.of(&["hello", "ok ", "meeting", "3c"]).chars().map(chr).collect(),
-                // A sentence with nothing picked: past the cap of 31 units, now and then past 64 (what a candidate may hold) and 128. Then it is
+                // A sentence with nothing picked: 33 units, now and then past 64 (what a candidate may hold) and past the cap of 128. Then it is
                 // sent: every key of a long composition decodes all of it.
                 30 => {
                     let units = r.of(&[33, 33, 33, 70, 135]);
