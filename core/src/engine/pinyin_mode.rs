@@ -249,8 +249,8 @@ impl PinyinState {
 
     /// Clears the composition (keeps the front end).
     pub(super) fn clear(&mut self) {
-        // Here and not only in `Engine::drop_leftovers`: a reset ends the composition while the state is out of the engine (`with_pinyin`).
-        self.wipe();
+        self.picked.clear();
+        self.letters.clear();
         self.picked_word_starts.clear();
         self.rerank_pool.clear();
         self.prefix_words.clear();
@@ -261,6 +261,8 @@ impl PinyinState {
         self.wipe_base();
         self.pending.clear();
         self.clear_cache();
+        // Here and not only in `Engine::drop_leftovers`: a reset ends the composition while the state is out of the engine (`with_pinyin`).
+        self.wipe();
     }
 
     /// Bytes of this composition's copies of the left text.
@@ -269,10 +271,15 @@ impl PinyinState {
         self.base.len() + self.base_full.len()
     }
 
-    /// The texts of an ended composition with their allocations (`super::wipe`), and the decode cache.
+    /// The texts and lists of an ended composition with their allocations (`super::wipe`, `super::release`), and the decode cache.
     pub(super) fn wipe(&mut self) {
         super::wipe(&mut self.picked);
         super::wipe(&mut self.letters);
+        super::release(&mut self.picked_word_starts);
+        super::release(&mut self.rerank_pool);
+        super::release(&mut self.prefix_words);
+        super::release(&mut self.cands);
+        super::release(&mut self.pending);
         self.decode_cache = PatternDecodeCache::default();
     }
 

@@ -1863,6 +1863,9 @@ struct Replay {
 /// A shadow entry: the keycap and its arrival rank (see `Engine::shadow_key`).
 type Shadow = (char, u8);
 
+/// The columns, the shadow and the key record of an unfinished syllable (`Engine::revert_point`).
+type RevertPoint = ([Option<char>; 3], [Option<Shadow>; 3], String);
+
 /// How an engine reads its ten large bundled files (docs/spec/c-abi.md §5.6, MEM-MODE-SWITCH-1, SPEEDFIRST-FULLMAP): `lexicon-core.sjlx`,
 /// `tinylm.sjtl` and the eight read through `BlockFile` (the model, its index, classes, Kneser-Ney side file, both trigram tables, the
 /// colloquial table and `predidx-core.sjpi`).
@@ -2087,11 +2090,15 @@ impl FlypyState {
         self.en_run_ascii = false;
         self.en_run_lower = None;
     }
-    /// The texts of an ended composition, with their allocations (`wipe`).
+    /// The texts and lists of an ended composition, with their allocations (`super::wipe`, `release`).
     fn wipe(&mut self) {
         for s in [&mut self.raw_buf, &mut self.trailing_raw, &mut self.preedit_unconfirmed, &mut self.en_run] {
             wipe(s);
         }
+        release(&mut self.confirmed);
+        release(&mut self.decoded);
+        release(&mut self.cand_meta);
+        release(&mut self.rerank_readings);
     }
     /// The open English run as shown (`run_as_shown`).
     fn en_run_shown(&self) -> Cow<'_, str> {
@@ -2413,8 +2420,9 @@ pub struct Engine {
     reverted: Option<Revert>,
     split: bool,
     /// docs/spec/english-mixed.md §3.3, §4.2: what the unfinished syllable was before the revert (c) at a tone key that opened the
-    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run.
-    revert_point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>,
+    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run. Boxed: `None` does not overwrite
+    /// what the field held, so the symbols would stay in the engine's own memory.
+    revert_point: Option<Box<RevertPoint>>,
     /// docs/spec/english-mixed.md §6: the position and text of the syllable that was just made from a short word's keys, and what the
     /// current key saw of it (`ls_now`, like `ld_now`). Taken at the start of every `key()`; a key that changes nothing puts it back.
     last_short: Option<(usize, String)>,
@@ -2569,6 +2577,14 @@ fn wipe(s: &mut String) {
     let mut b = std::mem::take(s).into_bytes();
     wipe_list(&mut b, 0);
     *s = String::from_utf8(b).unwrap_or_default();
+}
+
+/// Gives the allocation of an emptied list back. Its elements are gone, but what they were made of is still written there, and an element's empty `Option`
+/// can carry letters of another value along.
+fn release<T>(v: &mut Vec<T>) {
+    if v.is_empty() {
+        *v = Vec::new();
+    }
 }
 
 /// `wipe` for a list of plain values.
@@ -5975,11 +5991,11 @@ impl Engine {
 
     /// The unfinished syllable goes and an English run holding `text` opens at the cursor (the output shows it with the run's
     /// underline). `point`: what the tone moved up brings back (docs/spec/english-mixed.md §4.2), for (c) at a tone key.
-    fn revert_to(&mut self, kind: Revert, text: String, point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>) -> Result<Output, EngineError> {
+    fn revert_to(&mut self, kind: Revert, text: String, point: Option<RevertPoint>) -> Result<Output, EngineError> {
         self.clear_pend();
         self.open_run(text);
         self.run_rev = true;
-        self.revert_point = point;
+        self.revert_point = point.map(Box::new);
         self.reverted = Some(kind);
         self.pred_dirty = true;
         if self.cursor < self.syls.len() {
@@ -6567,7 +6583,8 @@ impl Engine {
     /// (nothing done) when any of that is not so. Only with the reversal guard on; the caller checks it.
     fn tone_early(&mut self, ch: char) -> Result<Option<Output>, EngineError> {
         let Some((col, sym)) = Layout::Standard.symbol_of(ch) else { return Ok(None) };
-        let Some((pend, shadow, record)) = &self.revert_point else { return Ok(None) };
+        let Some(point) = &self.revert_point else { return Ok(None) };
+        let (pend, shadow, record) = &**point;
         let (pend, shadow) = (*pend, *shadow);
         let Some(tone) = self.run.chars().last().and_then(|c| Layout::Standard.tone_of(c)) else { return Ok(None) };
         if pend[col].is_some() || self.run.chars().count() != record.chars().count() + 1 {
@@ -8016,12 +8033,21 @@ impl Engine {
         self.forgot.clear();
         self.free.clear();
         self.d_reuse.forget();
-        // The composition's texts are empty by now, but an emptied string keeps its allocation and what was written there. The caches hold what was typed
-        // as numbers; their allocations go back.
+        // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
+        // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
         for s in [&mut self.display, &mut self.typed, &mut self.run] {
             wipe(s);
         }
         wipe_list(&mut self.pend_prev, [None; 3]);
+        release(&mut self.syls);
+        release(&mut self.fixed);
+        release(&mut self.path);
+        release(&mut self.unigram_spans);
+        release(&mut self.pred);
+        release(&mut self.forgot);
+        release(&mut self.free);
+        release(&mut self.zhuyin_caches);
+        release(&mut self.lift_caches);
         self.flypy.wipe();
         self.flypy_cache = TonelessDecodeCache::default();
         self.pinyin.wipe();

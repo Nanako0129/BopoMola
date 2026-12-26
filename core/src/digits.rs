@@ -1372,7 +1372,7 @@ pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[U
 ///
 /// The engine owns one (`Engine::d_reuse`) and empties it when a run opens (`new_run`), so no run reads the list of the run before it; the buffer itself
 /// stays allocated from one run to the next (a list can hold thousands of entries, and allocating it anew on the first key of every run cost about
-/// 0.1 ms of that key on an M1). It is not part of `DigitCache`, which `PredJob` shares across threads. `bind` empties it when the model, the lexicon (packs) or the profile it was built under is
+/// 0.1 ms of that key on an M1), overwritten when the composition ends (`forget`). It is not part of `DigitCache`, which `PredJob` shares across threads. `bind` empties it when the model, the lexicon (packs) or the profile it was built under is
 /// no longer the engine's; `clear` is the backspace to a unit of length 0. The list does not read the learner (it holds ids and counts of the model).
 #[derive(Default)]
 pub struct PlainReuse {
@@ -1381,6 +1381,8 @@ pub struct PlainReuse {
     q: Vec<char>,
     /// `(model id, count)` of the successors compatible with `q`, as `PlainCtx::seen` gave them.
     kept: Vec<(u32, u32)>,
+    /// Whether `q` and `kept` were written since `forget` overwrote them.
+    written: bool,
     owner: Option<(Weak<Lm>, Weak<CappedLexicon>, Profile)>,
     /// The switch (a test hook of the engine): off, `split_find` walks the whole row as it did before this step.
     off: bool,
@@ -1410,13 +1412,16 @@ impl PlainReuse {
     /// The composition ended: `new_run`, with nothing of what was typed left in the buffers (docs/spec/privacy.md §5.2).
     pub(crate) fn forget(&mut self) {
         self.new_run();
-        crate::engine::wipe_list(&mut self.q, '\0');
-        self.kept = Vec::new();
+        if std::mem::take(&mut self.written) {
+            crate::engine::wipe_list(&mut self.q, '\0');
+            crate::engine::wipe_list(&mut self.kept, (0, 0));
+        }
     }
 
     /// The symbols the list was filtered for.
     #[cfg(test)]
     pub(crate) fn symbols(&mut self) -> &mut Vec<char> {
+        self.written = true;
         &mut self.q
     }
 
@@ -1438,6 +1443,7 @@ impl PlainReuse {
     fn keep(&mut self, cx: Ctx, p: &[char], seen: &[(u32, u32, f64)]) {
         self.built = Some(cx);
         self.q.clear();
+        self.written = true;
         self.q.extend_from_slice(p);
         self.kept.clear();
         self.kept.extend(seen.iter().map(|&(w, k, _)| (w, k)));

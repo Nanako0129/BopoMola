@@ -421,10 +421,9 @@ fn a_new_left_text_overwrites_the_old_one() {
     let _one = alone();
     let mut e = app();
     e.set_left_context("昨天看到的反映");
-    let old = e.left.len() + e.left_full.len();
-    assert!(old > 0, "premise: a left text");
-    let n = wiped(|| e.set_left_context("我們"));
-    assert!(n >= old, "{n} bytes overwritten of {old}");
+    let old = (e.left.capacity(), e.left_full.capacity());
+    assert!(old.0 > 0 && old.1 > 0, "premise: a left text in both");
+    assert_eq!(wiped(|| e.set_left_context("我們")), old.0 + old.1, "both allocations, {old:?}");
 }
 
 /// However a composition ends, nothing of it is left in the engine, before any other key and without a trim.
@@ -471,7 +470,7 @@ fn put() -> Vec<(&'static str, fn(&mut Engine))> {
         ("pred_sel", |e| e.pred_sel = Some(0)),
         ("pred_chain", |e| e.pred_chain = true),
         ("left_cut", |e| e.left_cut = true),
-        ("revert_point", |e| e.revert_point = Some((Default::default(), Default::default(), "ai".into()))),
+        ("revert_point", |e| e.revert_point = Some(Box::new((Default::default(), Default::default(), "ai".into())))),
         ("pend_dup", |e| e.pend_dup = 1),
         ("pend_rev", |e| e.pend_rev = true),
         ("pend_plain", |e| e.pend_plain = true),
