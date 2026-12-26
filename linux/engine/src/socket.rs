@@ -525,7 +525,7 @@ fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>, 
     Ok(())
 }
 
-/// What is there now; `WouldBlock` when nothing is. The socket itself stays blocking: its other clone is written to.
+/// What is there now; `WouldBlock` when nothing is. The socket itself stays blocking, or its writes would lose their time limit.
 fn read_now(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: a live socket and a live buffer of that length.
     let n = unsafe { libc::recv(s.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
@@ -539,9 +539,13 @@ fn read_now(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
 /// frame within [`FRAME`] of that byte and by `all_by`. `all_by` is the limit of a peer that is not let in yet and holds whatever has arrived; [`FRAME`]
 /// alone is about a peer that stops in the middle, so a frame that is there is read however late this process gets to it. The length is checked (`frame_len`) before anything is allocated.
 pub fn read_frame(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Vec<u8>> {
+    read_frame_within(s, first_by, all_by, FRAME)
+}
+
+fn read_frame_within(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>, frame: Duration) -> io::Result<Vec<u8>> {
     let mut head = [0u8; 4];
     read_exact_by(s, &mut head[..1], first_by, false)?;
-    let by = Instant::now() + FRAME;
+    let by = Instant::now() + frame;
     let (by, there) = all_by.map_or((by, true), |a| (a.min(by), false));
     read_exact_by(s, &mut head[1..], Some(by), there)?;
     let n = shanjie_win_proto::frame_len(head).ok_or(io::ErrorKind::InvalidData)?;
@@ -693,6 +697,20 @@ mod tests {
         // A client that is gone is no timeout.
         drop(a);
         assert_eq!(read_exact_by(&mut b, &mut buf, gone, true).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// The same for a whole frame: no time at all for the rest of it is what a pause longer than `FRAME` after the first byte comes to.
+    #[test]
+    fn a_frame_that_is_there_outlives_a_pause_of_this_process() {
+        let mut f = vec![7u8; 41];
+        f[..4].copy_from_slice(&41u32.to_le_bytes());
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&f).unwrap();
+        a.write_all(&f).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f);
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f, "and the next one starts where it ended");
+        a.write_all(&f[..40]).unwrap();
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     /// A client that sends byte by byte is cut off at the deadline as before.
