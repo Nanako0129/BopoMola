@@ -81,12 +81,13 @@ pub struct Marks {
 }
 
 impl Marks {
-    /// A key went down, or is held and repeats. Whether it is eaten. `state`: with the modifier bits of IBus; `repeats`: the caller was told that it repeats.
+    /// A key went down, or is held and repeats. Whether it is eaten. `state`: with the modifier bits of IBus; `repeats`: the caller was told that it repeats,
+    /// which counts only where keys are told to go up: fcitx5 says it of every second press of a key in a window that takes presses alone (XIM).
     pub fn press(&mut self, sym: u32, state: u32, repeats: bool, at: When) -> bool {
         if is_modifier(sym) {
             return false;
         }
-        let same = self.enter == Some(sym) && (repeats || self.ups && self.up.is_none_or(|up| at.repeats(self.down, up)));
+        let same = self.enter == Some(sym) && self.ups && (repeats || self.up.is_none_or(|up| at.repeats(self.down, up)));
         self.up = None;
         if !same {
             self.enter = (is_enter(sym) && state & NOT_PLAIN == 0).then_some(sym);
@@ -303,6 +304,12 @@ mod tests {
         assert!(!key(&mut m, LEFT, &out(true, 0)) && !key(&mut m, XK_RETURN, &out(false, 1)));
         assert_eq!(m.hint(), "已加入自訂詞");
         assert!(!key(&mut m, XK_RETURN, &out(false, 0)));
+        // Nor when the frontend takes every press after the first for a repeat, as it does where it sees none go up.
+        let mut m = Keys::default();
+        assert!(!key(&mut m, LEFT, &out(true, 0)) && !key(&mut m, XK_RETURN, &out(false, 1)));
+        for _ in 0..3 {
+            assert!(!m.press(XK_RETURN, true));
+        }
     }
 
     /// An Enter that added a word, down for `held` ms, let go of at `up` and pressed at `down`. Whether that one is eaten.
