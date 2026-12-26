@@ -10,7 +10,7 @@
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
 use crate::keys::{self, Key, Mods};
 use crate::poll::RowAction;
-use crate::tip::{begins_mark, eat_repeat, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
+use crate::tip::{eat_repeat, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout};
 use shanjie_core::lm::{CappedLexicon, Lm};
 use shanjie_core::Lexicon;
@@ -56,6 +56,8 @@ struct Host {
     now: u64,
     free_at: u64,
     pauses: Option<Rng>,
+    /// One answer in so many takes long.
+    long: u64,
     answers: VecDeque<(u64, Vec<u8>)>,
     keys_seen: u32,
     /// English mixing is switched before these keys, as a settings change does it: what that sends goes out in front of the key's own text.
@@ -119,7 +121,7 @@ impl ClientPort for Host {
         // Never so long that a key runs out of its 5 s.
         let delay = match &mut self.pauses {
             None => 0,
-            Some(r) => match r.below(12) {
+            Some(r) => match r.below(self.long) {
                 0 => 600 + r.below(3_000),
                 _ => r.below(30),
             },
@@ -180,6 +182,8 @@ struct App {
     windows: u32,
     /// Only letters go behind others.
     pinyin: bool,
+    /// The key habit the text service knows of, by which it lets Caps Lock go along or not (`keys::route_caps`).
+    key_scheme: Option<u8>,
     /// Letters that waited because the window on the screen is picked from with them.
     held: u32,
     /// Something was marked on the screen at some point of the key at hand.
@@ -206,6 +210,8 @@ struct Seen {
     backspaces: u32,
     /// Escs that took a mark back, or waited to, with keys in flight.
     escs: u32,
+    /// Of those, with Caps Lock on.
+    caps_escs: u32,
 }
 
 impl std::ops::AddAssign for Seen {
@@ -216,6 +222,7 @@ impl std::ops::AddAssign for Seen {
         self.repeats += o.repeats;
         self.backspaces += o.backspaces;
         self.escs += o.escs;
+        self.caps_escs += o.caps_escs;
     }
 }
 
@@ -238,14 +245,17 @@ impl App {
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
-        let host = Host { engine, now: 1_000, free_at: 0, pauses, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, seen: Seen::default() }
+        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, seen: Seen::default() }
     }
 
     /// With marking on, and the user's words in `dir`.
-    fn marking(layout: Layout, dir: &Path, pauses: Option<Rng>) -> Self {
+    fn marking(layout: Layout, key_scheme: u8, dir: &Path, pauses: Option<Rng>) -> Self {
         let mut a = Self::new(layout, false, Vec::new(), pauses);
+        a.key_scheme = Some(key_scheme);
+        a.host.long = 5;
         let e = &mut a.host.engine;
+        e.set_key_scheme(u32::from(key_scheme)).unwrap();
         e.set_learning(true);
         e.learning_open(dir).unwrap();
         assert_eq!(e.user_words_open(dir), None);
@@ -272,8 +282,9 @@ impl App {
             return true;
         }
         if vk == ESC && !self.link.inflight.is_empty() {
-            if self.link.may_be_marked(self.has_comp(), begins_mark) {
+            if self.link.may_be_marked(self.has_comp()) {
                 self.seen.escs += 1;
+                self.seen.caps_escs += u32::from(mods.caps);
             } else {
                 self.settle();
             }
@@ -309,7 +320,7 @@ impl App {
                 let app_backspace = vk == BACKSPACE && self.link.inflight.len() == 1 && matches!(self.front_key(), Some(ENTER | ESC));
                 let marked = vk == BACKSPACE && self.mark_seen;
                 self.seen.backspaces += u32::from(marked);
-                assert!(self.link.inflight.is_full() || waits(vk) || app_backspace || marked || ((!letter || picks) && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
+                assert!(self.link.inflight.is_full() || waits(vk) || mods.caps || app_backspace || marked || ((!letter || picks) && (self.window_seen || self.pinyin)), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -432,7 +443,7 @@ impl PendingKeySessionPort<()> for App {
         true
     }
     fn key_scheme(&self) -> Option<u8> {
-        None
+        self.key_scheme
     }
     fn allows_left_context_for(&self, _k: Key) -> bool {
         false
@@ -588,15 +599,21 @@ fn syllables(layout: Layout) -> &'static [&'static str] {
 }
 
 /// A run of about `n` keys with a word marked again and again, and Enter, Esc, Backspace and Delete pressed on it; Enter is held down now and then. The
-/// text, the composition and the user's words end up the same.
+/// text, the composition and the user's words end up the same. All three key habits, one after the other; under the Microsoft one Caps Lock is on now and
+/// then, where it changes nothing but Shift with a letter. Under the others a key with it is the app's.
 fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
     let folders = Folders::new(&format!("{seed}"));
     let mut r = Rng(seed);
-    let mut plain = App::marking(layout, &folders.0.join("plain"), None);
+    let key_scheme = [1, 0, 1, 2][(seed % 4) as usize];
+    let mut caps = false;
+    let mut plain = App::marking(layout, key_scheme, &folders.0.join("plain"), None);
     let mut typed: Vec<(u32, Mods, bool)> = Vec::new();
     let (none, shift) = (Mods::default(), Mods { shift: true, ..Mods::default() });
     while typed.len() < n {
         let comp = !plain.preedit.is_empty();
+        if key_scheme == 1 && r.below(12) == 0 {
+            caps = !caps;
+        }
         // On a mark, half of the time what is there for it.
         let what = if plain.link.marked && r.below(2) == 0 { [13, 13, 14, 15, 16, 17][r.below(6) as usize] } else { r.below(20) };
         let mut next: Vec<(u32, Mods, bool)> = match what {
@@ -621,6 +638,9 @@ fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
                 vec![(vk, mods, false)]
             }
         };
+        for (vk, mods, _) in &mut next {
+            mods.caps = caps && !(mods.shift && (0x41..=0x5A).contains(vk));
+        }
         // Held down: only an Enter on a mark repeats here, for the repeats of one that sent the text are the app's.
         let enters = plain.seen.enters;
         for (i, (vk, mods, _)) in next.iter().enumerate() {
@@ -633,13 +653,14 @@ fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
         }
         if plain.seen.enters > enters {
             for _ in 0..r.below(9) {
-                next.push((ENTER, none, true));
-                assert!(plain.press_or_repeat(ENTER, none, true, &mut 0));
+                let mods = Mods { caps, ..none };
+                next.push((ENTER, mods, true));
+                assert!(plain.press_or_repeat(ENTER, mods, true, &mut 0));
             }
         }
         typed.append(&mut next);
     }
-    let mut paused = App::marking(layout, &folders.0.join("paused"), Some(Rng(!seed)));
+    let mut paused = App::marking(layout, key_scheme, &folders.0.join("paused"), Some(Rng(!seed)));
     for (vk, mods, is_repeat) in &typed {
         while !paused.press_or_repeat(*vk, *mods, *is_repeat, &mut 0) {
             paused.settle();
@@ -654,7 +675,7 @@ fn same_marks(layout: Layout, seed: u64, n: usize) -> Seen {
         let sent: Vec<String> = a.sent.iter().map(|t| String::from_utf16(t).unwrap()).collect();
         (sent, String::from_utf16(&a.preedit).unwrap(), a.link.marked, folders.words(sub))
     };
-    assert_eq!(state(&paused, "paused"), state(&plain, "plain"), "seed {seed}, keys {:x?}", typed.iter().map(|(vk, m, rep)| (vk, m.shift, *rep)).collect::<Vec<_>>());
+    assert_eq!(state(&paused, "paused"), state(&plain, "plain"), "seed {seed}, key scheme {key_scheme}, keys {:x?}", typed.iter().map(|(vk, m, rep)| (vk, m.shift, m.caps, *rep)).collect::<Vec<_>>());
     paused.seen
 }
 
@@ -667,8 +688,58 @@ fn a_pause_changes_nothing_about_a_mark() {
             seen += same_marks(layout, seed, 80);
         }
         println!("{runs} runs: {seen:?}");
-        let Seen { marks, enters, added, repeats, backspaces, escs } = seen;
-        let enough = [(marks, 1), (enters, 3), (added, 10), (repeats, 1), (backspaces, 50), (escs, 50)].iter().all(|&(n, of)| u64::from(n) > runs / of);
+        let Seen { marks, enters, added, repeats, backspaces, escs, caps_escs } = seen;
+        let enough = [(marks, 1), (enters, 3), (added, 10), (repeats, 1), (backspaces, 40), (escs, 20), (caps_escs, 200)].iter().all(|&(n, of)| u64::from(n) > runs / of);
         assert!(enough, "{runs} runs: {seen:?}");
+    }
+}
+
+/// 你好 and the cursor between them, so that all four keys that can begin a mark move it.
+fn between(a: &mut App) {
+    for vk in [0x53, 0x55, 0x33, 0x43, 0x4C, 0x33, 0x25] {
+        assert!(a.press(vk, Mods::default(), &mut 0));
+    }
+}
+
+/// Every key there is, with everything that can be held down, under each key habit: what the text service sends for it begins a mark in the core, or
+/// `begins_mark` says that it cannot.
+#[test]
+fn a_key_that_begins_a_mark_is_known_to() {
+    let folders = Folders::new("known");
+    let (mut begun, mut with_caps) = (0, 0);
+    for key_scheme in 0..=2u8 {
+        for held in 0..32u32 {
+            let raw = Mods { shift: held & 1 != 0, ctrl: held & 2 != 0, alt: held & 4 != 0, win: held & 8 != 0, caps: held & 16 != 0 };
+            for vk in 0..=0xFFu32 {
+                let Some(k) = keys::map_key(vk, keys::route_caps(vk, raw, Some(key_scheme), false, false), false) else { continue };
+                let mut a = App::marking(Layout::Standard, key_scheme, &folders.0.join("plain"), None);
+                between(&mut a);
+                let marks = a.host.key(k).user_word_marking;
+                assert_eq!(client::begins_mark(k), marks, "key scheme {key_scheme}, vk {vk:#x}, held down {held:#b}");
+                begun += u32::from(marks);
+                with_caps += u32::from(marks && raw.caps);
+            }
+        }
+    }
+    assert_eq!((begun, with_caps), (16, 4), "four keys under each habit, and with Caps Lock under the Microsoft one");
+}
+
+/// Shift and a cursor key, a pause, and Esc: the mark goes and the text stays, with Caps Lock on too.
+#[test]
+fn esc_in_a_pause_takes_back_a_mark_nobody_has_seen() {
+    let folders = Folders::new("esc");
+    for caps in [false, true] {
+        for vk in [0x25, 0x27, 0x24, 0x23] {
+            let mut a = App::marking(Layout::Standard, 1, &folders.0.join("plain"), None);
+            between(&mut a);
+            a.host.free_at = a.host.now + 700;
+            assert!(a.press(vk, Mods { shift: true, caps, ..Mods::default() }, &mut 0));
+            assert!(!a.link.inflight.is_empty() && !a.link.marked, "the answer is on its way");
+            while !a.press(ESC, Mods { caps, ..Mods::default() }, &mut 0) {
+                a.settle();
+            }
+            a.settle();
+            assert_eq!((String::from_utf16(&a.preedit).unwrap().as_str(), a.link.marked, a.seen.marks, a.seen.escs), ("你好", false, 1, 1), "vk {vk:#x}, Caps Lock {caps}");
+        }
     }
 }

@@ -33,6 +33,12 @@ fn is_child(name: &str) -> bool {
     a.iter().any(|x| x == "--exact") && a.iter().any(|x| *x == format!("r2_tests::{name}"))
 }
 
+/// This process runs one of the `child_…` tests here for its parent.
+pub(crate) fn in_child() -> bool {
+    let mut a = std::env::args();
+    a.any(|x| x == "--exact") && std::env::args().any(|x| x.starts_with("r2_tests::child_"))
+}
+
 fn debug_string(s: &str) {
     let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated and alive for the call.
