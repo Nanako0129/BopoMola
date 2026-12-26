@@ -1657,7 +1657,7 @@ public final class Shell {
         mode = newMode
         layoutStore.layout = newMode.rawValue
         switchEngineLayout()
-        ensureIdleTrimArmed()  // the core reads the lexicon through to build the new layout's table, and no key may follow to arm it
+        ensureIdleTrimArmed()  // no key may follow to arm it; the new layout's table is not built through the block cache, so there is little to give back
         Log.shell.debug("input mode switched")
     }
 
