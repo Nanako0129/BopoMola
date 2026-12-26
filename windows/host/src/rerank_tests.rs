@@ -4430,6 +4430,36 @@ fn a_setting_after_the_clear_gets_another_one() {
     s.end(&[a]);
 }
 
+/// The minute of `clear_open` starts at each key, pick and inserted symbol. The other tests read the stamp and count from it, so they do not see one that
+/// is not set.
+#[test]
+fn every_input_starts_the_minute_again() {
+    let s = session();
+    let own = OwnModel::install();
+    keeping(0);
+    let a = owner(712);
+    let symbol = |a: Owner| {
+        let auth = engine::LearnAuth { write: false, read: false };
+        matches!(engine::insert_symbol_with_auth(a, &w("，"), auth), Answer::Out(o) if o.ran)
+    };
+    let inputs: [(&str, &dyn Fn(Owner) -> bool); 3] = [
+        ("a key", &|a| key(a, parse_keys("s")[0]).ran),
+        ("a pick", &|a| matches!(engine::pick(a, 0), Answer::Out(o) if o.ran)),
+        ("a symbol", &symbol),
+    ];
+    for (what, input) in inputs {
+        open_and_kept(a);
+        probe::set_last_input_secs(u64::MAX);
+        let before = engine::now_secs();
+        check(input(a), &format!("premise: {what} was taken"));
+        let stamp = probe::last_input_secs();
+        check((before..=engine::now_secs()).contains(&stamp), &format!("{what}: the stamp is {stamp}"));
+        engine::release(a);
+    }
+    drop(own);
+    s.end(&[a]);
+}
+
 /// A minute after the last key the prediction row's prefix of an open composition is gone, whatever else keeps the full trim away for good, and the
 /// composition goes on as if nothing happened. The two shells' loops are this one function with their own waits.
 #[test]

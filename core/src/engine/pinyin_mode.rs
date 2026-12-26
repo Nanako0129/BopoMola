@@ -249,9 +249,9 @@ impl PinyinState {
 
     /// Clears the composition (keeps the front end).
     pub(super) fn clear(&mut self) {
-        self.picked.clear();
+        // Here and not only in `Engine::drop_leftovers`: a reset ends the composition while the state is out of the engine (`with_pinyin`).
+        self.wipe();
         self.picked_word_starts.clear();
-        self.letters.clear();
         self.rerank_pool.clear();
         self.prefix_words.clear();
         self.cands.clear();
@@ -267,6 +267,19 @@ impl PinyinState {
     #[cfg(test)]
     pub(super) fn left_bytes(&self) -> usize {
         self.base.len() + self.base_full.len()
+    }
+
+    /// The texts of an ended composition with their allocations (`super::wipe`), and the decode cache.
+    pub(super) fn wipe(&mut self) {
+        super::wipe(&mut self.picked);
+        super::wipe(&mut self.letters);
+        self.decode_cache = PatternDecodeCache::default();
+    }
+
+    /// The buffers `wipe` overwrites.
+    #[cfg(test)]
+    pub(super) fn texts(&mut self) -> [(&'static str, &mut String); 2] {
+        [("pinyin.picked", &mut self.picked), ("pinyin.letters", &mut self.letters)]
     }
 
     /// docs/spec/privacy.md §5.2: this composition's own copies of the left text, overwritten like `Engine::left` and `left_full`.

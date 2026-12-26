@@ -1407,6 +1407,19 @@ impl PlainReuse {
         (self.hits, self.max_kept, self.starts, self.start_digits) = (0, 0, 0, 0);
     }
 
+    /// The composition ended: `new_run`, with nothing of what was typed left in the buffers (docs/spec/privacy.md §5.2).
+    pub(crate) fn forget(&mut self) {
+        self.new_run();
+        crate::engine::wipe_list(&mut self.q, '\0');
+        self.kept = Vec::new();
+    }
+
+    /// The symbols the list was filtered for.
+    #[cfg(test)]
+    pub(crate) fn symbols(&mut self) -> &mut Vec<char> {
+        &mut self.q
+    }
+
     /// The model, lexicon and profile of the engine now: when they are not those of the list, it goes (`Weak`, so a freed model's address cannot pass for a new one).
     pub fn bind(&mut self, lm: &std::sync::Arc<Lm>, capped: &std::sync::Arc<CappedLexicon>, profile: Profile, on: bool) {
         self.off = !on;

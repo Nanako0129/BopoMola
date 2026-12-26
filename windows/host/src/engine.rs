@@ -3914,6 +3914,10 @@ pub mod probe {
         LAST_ACTIVITY_SECS.store(secs, Ordering::SeqCst);
     }
 
+    pub fn set_last_input_secs(secs: u64) {
+        LAST_INPUT_SECS.store(secs, Ordering::SeqCst);
+    }
+
     pub fn last_input_secs() -> u64 {
         LAST_INPUT_SECS.load(Ordering::SeqCst)
     }

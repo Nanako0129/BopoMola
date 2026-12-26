@@ -347,6 +347,86 @@ fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)>
     ]
 }
 
+/// The texts and symbol lists that keep their allocation from one composition to the next.
+fn texts(e: &mut Engine) -> Vec<(&'static str, &mut String)> {
+    let f = &mut e.flypy;
+    let mut all = vec![
+        ("display", &mut e.display),
+        ("typed", &mut e.typed),
+        ("run", &mut e.run),
+        ("left", &mut e.left),
+        ("left_full", &mut e.left_full),
+        ("flypy.raw_buf", &mut f.raw_buf),
+        ("flypy.trailing_raw", &mut f.trailing_raw),
+        ("flypy.preedit_unconfirmed", &mut f.preedit_unconfirmed),
+        ("flypy.en_run", &mut f.en_run),
+    ];
+    all.extend(e.pinyin.texts());
+    all
+}
+
+/// Those of them with something other than blanks anywhere in the allocation, past the end of the text too: `is_empty` does not see what an emptied
+/// string still has in memory.
+fn written(e: &mut Engine) -> Vec<&'static str> {
+    /// Whether every `u32` or byte of the allocation is `blank`.
+    fn blank<T, U: Copy + PartialEq>(v: &[T], cap: usize, blank: U) -> bool {
+        // SAFETY: the vector's allocation holds `cap` values of `T`, and `T` is made of whole `U`s, plain numbers. A byte never written is some number,
+        // read volatile; after `wipe` all are written.
+        (0..cap * size_of::<T>() / size_of::<U>()).all(|i| unsafe { v.as_ptr().cast::<U>().add(i).read_volatile() } == blank)
+    }
+    // SAFETY: the two have the same size.
+    let none: u32 = unsafe { std::mem::transmute::<Option<char>, u32>(None) };
+    let mut found: Vec<&str> = texts(e).into_iter().filter(|(_, s)| !blank(s.as_bytes(), s.capacity(), 0u8)).map(|t| t.0).collect();
+    if !blank(&e.pend_prev, e.pend_prev.capacity(), none) {
+        found.push("pend_prev");
+    }
+    let q = e.d_reuse.symbols();
+    if !blank(q, q.capacity(), 0u32) {
+        found.push("d_reuse.q");
+    }
+    found
+}
+
+/// Each of them with something put in and taken off the end again, as Backspace does: the end of the composition overwrites all of it, not only what the
+/// text still had.
+#[test]
+fn an_ended_composition_leaves_no_letter_in_a_buffer() {
+    let _one = alone();
+    let ends: [(&str, fn(&mut Engine)); 3] = [
+        ("reset", |e| drop(e.reset(ResetMode::Discard))),
+        ("Esc", |e| while !e.composition_empty() { e.key(k(KeyKind::Esc)).unwrap(); }),
+        ("another layout", |e| drop(e.set_layout(Layout::Eten))),
+    ];
+    for (end, finish) in ends {
+        let mut e = app();
+        typed(&mut e, &["ㄨㄛˇ"]);
+        for (_, s) in texts(&mut e) {
+            let keep = s.clone();
+            s.push_str("昨天看到的反映");
+            s.truncate(keep.len());
+        }
+        e.pend_prev = vec![[Some('ㄇ'), None, None]];
+        e.pend_prev.pop();
+        e.d_reuse.symbols().push('ㄇ');
+        e.d_reuse.symbols().pop();
+        assert_eq!(written(&mut e).len(), 13, "premise: something is left in every buffer: {:?}", written(&mut e));
+        finish(&mut e);
+        assert_eq!(written(&mut e), [""; 0], "{end}");
+    }
+}
+
+/// A new left text overwrites the one before it.
+#[test]
+fn a_new_left_text_overwrites_the_old_one() {
+    let _one = alone();
+    let mut e = app();
+    e.set_left_context("昨天看到的反映");
+    let old = e.left.len() + e.left_full.len();
+    assert!(old > 0, "premise: a left text");
+    let n = wiped(|| e.set_left_context("我們"));
+    assert!(n >= old, "{n} bytes overwritten of {old}");
+}
+
 /// However a composition ends, nothing of it is left in the engine, before any other key and without a trim.
 #[test]
 fn nothing_typed_is_left_when_a_composition_ends() {
@@ -368,9 +448,9 @@ fn nothing_typed_is_left_when_a_composition_ends() {
             assert!(premise(&e), "premise: {what}");
             finish(&mut e);
             assert!(e.composition_empty(), "premise: {what}, {end}: closed");
-            let left = held(&e);
-            if !left.is_empty() {
-                found.push(format!("{what}, {end}: {left:?}"));
+            let (left, letters) = (held(&e), written(&mut e));
+            if left.len() + letters.len() > 0 {
+                found.push(format!("{what}, {end}: {left:?}, in emptied buffers {letters:?}"));
             }
         }
     }
@@ -1150,7 +1230,7 @@ fn a_pinyin_composition_overwrites_its_copies_of_the_left_text() {
     assert!(n >= left + base, "engine freed: {n} bytes overwritten of {left} + {base}");
     let (mut e, _, base) = open();
     let st = std::mem::take(&mut e.pinyin);
-    assert_eq!(wiped(|| drop(st)), base, "a state taken out of its engine");
+    assert!(wiped(|| drop(st)) >= base, "a state taken out of its engine");
 }
 
 /// The front of a long composition goes after the left text: the text it replaces is overwritten each time.

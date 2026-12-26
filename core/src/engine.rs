@@ -2087,6 +2087,12 @@ impl FlypyState {
         self.en_run_ascii = false;
         self.en_run_lower = None;
     }
+    /// The texts of an ended composition, with their allocations (`wipe`).
+    fn wipe(&mut self) {
+        for s in [&mut self.raw_buf, &mut self.trailing_raw, &mut self.preedit_unconfirmed, &mut self.en_run] {
+            wipe(s);
+        }
+    }
     /// The open English run as shown (`run_as_shown`).
     fn en_run_shown(&self) -> Cow<'_, str> {
         run_as_shown(&self.en_run, self.en_run_lower)
@@ -2558,15 +2564,21 @@ impl Drop for Engine {
     }
 }
 
-/// docs/spec/privacy.md §5.2: empties a left text after overwriting its bytes; the allocation stays with the string.
+/// docs/spec/privacy.md §5.2: empties a text after overwriting its whole allocation, which stays with the string: also what Backspace took off its end.
 fn wipe(s: &mut String) {
     let mut b = std::mem::take(s).into_bytes();
-    b.fill(0);
-    std::hint::black_box(&mut b);
-    #[cfg(test)]
-    WIPED.with(|w| w.set(w.get() + b.iter().filter(|x| **x == 0).count()));
-    b.clear();
+    wipe_list(&mut b, 0);
     *s = String::from_utf8(b).unwrap_or_default();
+}
+
+/// `wipe` for a list of plain values.
+pub(crate) fn wipe_list<T: Copy>(v: &mut Vec<T>, blank: T) {
+    v.clear();
+    v.resize(v.capacity(), blank);
+    std::hint::black_box(&mut *v);
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + std::mem::size_of_val(v.as_slice())));
+    v.clear();
 }
 
 #[cfg(test)]
@@ -8003,7 +8015,16 @@ impl Engine {
         self.cap = None;
         self.forgot.clear();
         self.free.clear();
-        self.d_reuse.new_run();
+        self.d_reuse.forget();
+        // The composition's texts are empty by now, but an emptied string keeps its allocation and what was written there. The caches hold what was typed
+        // as numbers; their allocations go back.
+        for s in [&mut self.display, &mut self.typed, &mut self.run] {
+            wipe(s);
+        }
+        wipe_list(&mut self.pend_prev, [None; 3]);
+        self.flypy.wipe();
+        self.flypy_cache = TonelessDecodeCache::default();
+        self.pinyin.wipe();
     }
 
     fn pending(&self) -> String {
