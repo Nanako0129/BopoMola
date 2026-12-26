@@ -105,6 +105,13 @@ fn wrapped() -> gtk::Label {
     l
 }
 
+/// `wrapped`, without the hyphen that Pango puts where it breaks a word. As a description, not through the functions of Pango: the program would need
+/// that library by name (`packaging/linux/expected`).
+fn wrapped_whole() -> gtk::Label {
+    let ui = r#"<interface><object class="GtkLabel" id="l"><property name="wrap">1</property><property name="xalign">0</property><attributes><attribute name="insert-hyphens" value="false"/></attributes></object></interface>"#;
+    gtk::Builder::from_string(ui).object("l").expect("the label of the text above")
+}
+
 /// The widget with the keyboard.
 fn focused(win: &adw::PreferencesWindow) -> Option<gtk::Widget> {
     gtk::prelude::GtkWindowExt::focus(win)
@@ -425,11 +432,8 @@ impl Ui {
             line.set_margin_start(SPACING / 2);
             line.append(&gtk::Label::new(Some(&word.word())));
             // Nothing is cut off: what does not fit beside the word takes another line, without a hyphen.
-            let whole = gtk::pango::AttrList::new();
-            whole.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
             let quiet = |s: &str| {
-                let l = wrapped();
-                l.set_attributes(Some(&whole));
+                let l = wrapped_whole();
                 l.set_text(s);
                 l.add_css_class("dim-label");
                 l
