@@ -10,7 +10,7 @@
 
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply, Step};
-use crate::marking::Marks;
+use crate::marking::{Marks, When};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
 use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
@@ -1604,11 +1604,18 @@ impl Client {
     /// One fcitx5 key event (`sym` keysym, `code` X keycode = evdev + 8, `states` fcitx5 `KeyStates`).
     #[allow(clippy::too_many_arguments)]
     pub fn key(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
-        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, caps, program))
+        self.key_at(ctx, sym, code, states, release, 0, caps, program)
+    }
+
+    /// `key`, with what fcitx5 says about when it happened (milliseconds; 0: the frontend does not say).
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_at(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        self.with_status_flags_out(ctx, |c, x| c.key_inner(x, sym, code, states, release, time, caps, program))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+    fn key_inner(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32, release: bool, time: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
+        let at = When { told: time, seen: self.now() };
         // The gate is sampled on every key, never cached.
         let mut flags = self.update(ctx, caps, program);
         if ctx.gate.passthrough() {
@@ -1624,7 +1631,7 @@ impl Client {
             return (flags | f, o);
         }
         if release {
-            ctx.marks.release(sym);
+            ctx.marks.release(sym, at);
             if keys::is_simplified_hotkey_release_key(sym) {
                 ctx.simplified_hotkey_held = false;
             }
@@ -1632,7 +1639,7 @@ impl Client {
         }
         self.shift.interrupt();
         let repeats = states & ks::REPEAT != 0;
-        if ctx.marks.press(sym, repeats) {
+        if ctx.marks.press(sym, repeats, at) {
             // Enter has added a word and is still down: its repeats are not to send the text.
             return (flags | EAT, None);
         }

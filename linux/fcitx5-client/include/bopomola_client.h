@@ -42,9 +42,10 @@ void bopomola_client_free(BopomolaClient *client);
 BopomolaCtx *bopomola_ctx_new(BopomolaClient *client);
 void bopomola_ctx_free(BopomolaCtx *ctx);
 
-/* sym: keysym; code: X keycode (evdev + 8); states: fcitx5 KeyStates; caps: fcitx5 CapabilityFlags; program: InputContext::program(). */
+/* sym: keysym; code: X keycode (evdev + 8); states: fcitx5 KeyStates; time: KeyEvent::time(), 0 when the frontend does not say; caps: fcitx5
+ * CapabilityFlags; program: InputContext::program(). */
 uint32_t bopomola_key(BopomolaClient *client, BopomolaCtx *ctx, uint32_t sym, uint32_t code, uint32_t states, bool release,
-                      uint64_t caps, const uint8_t *program, size_t program_len, BopomolaOut **out);
+                      uint32_t time, uint64_t caps, const uint8_t *program, size_t program_len, BopomolaOut **out);
 uint32_t bopomola_pick(BopomolaClient *client, BopomolaCtx *ctx, uint32_t index, uint64_t caps, const uint8_t *program,
                        size_t program_len, BopomolaOut **out);
 uint32_t bopomola_tick(BopomolaClient *client, BopomolaCtx *ctx, BopomolaOut **out);

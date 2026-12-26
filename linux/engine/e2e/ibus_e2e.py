@@ -187,6 +187,15 @@ class Client:
         pump()
         return handled
 
+    def up_and_down(self, sym, code):
+        """X11: a held key repeats as going up and down. One right behind the other, as they come from there; whether the second one was eaten."""
+        handled = []
+        for state in (RELEASE, 0):
+            self.ic.process_key_event_async(sym, code, state, -1, None, lambda ic, res: handled.append(ic.process_key_event_async_finish(res)))
+        wait_for(lambda: len(handled) == 2, 5)
+        pump()
+        return handled[1]
+
     def type(self, keys):
         return [self.press(k) for k in keys]
 
@@ -1477,6 +1486,9 @@ def marking_steps(c):
     check("marking on: what is marked stands out, and the auxiliary text says what Enter does", on == [hint] and c.attrs == attrs(1, 2), repr((c.attrs, c.aux)))
     c.press("Return")
     check("one character is not added", c.commits == [] and c.preedit == "你好" and c.aux == [hint, "只能加入 2 到 8 個中文字"], repr((c.commits, c.preedit, c.aux)))
+    # With Alt it is the app's: the core never sees it, and the result goes all the same.
+    c.press("a", alt=True)
+    check("any key takes the result away", c.aux[-1] == "" and c.preedit == "你好", repr((c.aux, c.preedit)))
     clean()
     c.type(NIHAO)
     c.raw_key(0xFF50, 102, 0)
@@ -1491,15 +1503,14 @@ def marking_steps(c):
     mark(2)
     handled = [c.raw_key(*enter, 0) for _ in range(4)]
     c.shift_tap("L")
+    handled += [c.up_and_down(*enter) for _ in range(20)]
     check("a held Enter adds the word and does nothing more",
-          handled == [True] * 4 and c.commits == [] and c.preedit == "你好" and c.aux == [hint, "已加入自訂詞"], repr((handled, c.commits, c.preedit, c.aux)))
+          handled == [True] * 24 and c.commits == [] and c.preedit == "你好" and c.aux == [hint, "已加入自訂詞"], repr((handled, c.commits, c.preedit, c.aux)))
     c.raw_key(*enter, RELEASE)
     check("the word is in the file, and the result stays until the next key", "你好" in snapshot(words)[0].decode() and c.aux[-1] == "已加入自訂詞", repr(c.aux))
-    # With Alt it is the app's: the core never sees it, and the result goes all the same.
-    c.press("a", alt=True)
-    check("any key takes the result away", c.aux[-1] == "" and c.preedit == "你好", repr((c.aux, c.preedit)))
+    pump(0.1)
     c.press("Return")
-    check("the next Enter sends the text", c.commits == ["你好"], repr(c.commits))
+    check("the next Enter sends the text and takes the result away", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
 
     # Marked from the left: the cursor is at the end, where a prediction row could come.
     write_settings("KeyScheme=2\nPrediction=1\nRerank=1\nUserWordMarking=1\n")

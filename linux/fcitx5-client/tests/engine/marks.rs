@@ -219,6 +219,9 @@ struct App {
     x: Ctx,
     front: Option<Arc<Front>>,
     caps: u64,
+    /// The frontend says when a key went up or down, on this clock, or `Some` of the same time again and again (0: it says nothing).
+    since: Instant,
+    time: Option<u32>,
     /// What is in the field for good: what the engine sent, and the characters of the keys that were left to the app.
     text: String,
     preedit: String,
@@ -232,7 +235,7 @@ impl App {
         let sock = front.as_ref().map_or_else(|| e.sock(), |f| f.sock.clone());
         let mut c = Client::new_with_xdg(Some(sock), PathBuf::from("/nonexistent/bopomola-engine"), true, e.dir.join("config"));
         let x = c.new_ctx();
-        App { c, x, front, caps: 0, text: String::new(), preedit: String::new(), marked: String::new(), seen: Seen::default() }
+        App { c, x, front, caps: 0, since: Instant::now(), time: None, text: String::new(), preedit: String::new(), marked: String::new(), seen: Seen::default() }
     }
 
     fn apply(&mut self, (flags, o): (u32, Option<Out>)) -> u32 {
@@ -257,8 +260,13 @@ impl App {
         flags
     }
 
+    fn time(&self) -> u32 {
+        self.time.unwrap_or_else(|| 1 + self.since.elapsed().as_millis() as u32)
+    }
+
     fn down(&mut self, k: (u32, u32), states: u32) -> u32 {
-        let r = self.c.key(&mut self.x, k.0, k.1, states, false, self.caps, b"kate");
+        let time = self.time();
+        let r = self.c.key_at(&mut self.x, k.0, k.1, states, false, time, self.caps, b"kate");
         let flags = self.apply(r);
         if self.front.is_none() && flags & addon::POLL != 0 {
             // Nothing holds the answers back, but the machine is slow.
@@ -267,9 +275,27 @@ impl App {
         flags
     }
 
-    fn up(&mut self, k: (u32, u32), states: u32) {
-        let r = self.c.key(&mut self.x, k.0, k.1, states, true, self.caps, b"kate");
+    fn up_at_once(&mut self, k: (u32, u32), states: u32) {
+        let time = self.time();
+        let r = self.c.key_at(&mut self.x, k.0, k.1, states, true, time, self.caps, b"kate");
         assert_eq!(self.apply(r) & addon::EAT, 0);
+    }
+
+    /// A finger lets go: it needs a while to press the same key again.
+    fn up(&mut self, k: (u32, u32), states: u32) {
+        self.up_at_once(k, states);
+        if k == RETURN {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    /// X11: a held key repeats as going up and down, and the frontend gives both the same time.
+    fn up_and_down(&mut self, k: (u32, u32)) -> u32 {
+        self.time = Some(self.time());
+        self.up_at_once(k, 0);
+        let flags = self.down(k, 0);
+        self.time = None;
+        flags
     }
 
     /// One key, let go of again. Whether it was eaten.
@@ -300,7 +326,7 @@ impl App {
 
     /// `down` of a key someone typing pressed: a character the engine does not take goes into the field.
     fn typed(&mut self, p: Press) {
-        let flags = self.down(p.key, p.states);
+        let flags = if p.up_first { self.up_and_down(p.key) } else { self.down(p.key, p.states) };
         assert_eq!(flags & addon::END, 0, "{p:?} gave the composition up");
         if flags & addon::EAT == 0 {
             assert!(!p.repeats && p.states == 0 && self.preedit.is_empty(), "{p:?}");
@@ -345,9 +371,14 @@ fn a_word_is_marked_and_added() {
             assert!(a.down(RETURN, repeat) & addon::EAT != 0);
             assert_eq!((a.text.as_str(), a.preedit.as_str(), a.marked.as_str(), a.x.hint()), ("", "你好", "", "已加入自訂詞"));
         }
-        // X11: it repeats as going up and down, and the frontend says so.
+        // X11: it repeats as going up and down. The frontend says so, or says when.
         a.up(RETURN, REPEAT);
         assert!(a.down(RETURN, REPEAT) & addon::EAT != 0 && a.text.is_empty());
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(33));
+            assert!(a.up_and_down(RETURN) & addon::EAT != 0);
+            assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), ("", "你好", "已加入自訂詞"));
+        }
         a.up(RETURN, 0);
         assert_eq!(a.x.hint(), "已加入自訂詞");
         assert!(e.words().unwrap().contains("你好"));
@@ -362,6 +393,25 @@ fn a_word_is_marked_and_added() {
         assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), ("你好", "你好", "已經是自訂詞"));
         assert!(a.press(RETURN, SHIFT), "with nothing marked it only sends the text");
         assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), ("你好你好", "", ""));
+
+        // The frontend says nothing at all: only how soon it comes tells. (Once more when this test was not that soon itself.)
+        let sent = a.text.clone();
+        loop {
+            mark(&mut a);
+            a.time = Some(0);
+            assert!(a.down(RETURN, 0) & addon::EAT != 0);
+            let up = Instant::now();
+            a.up_at_once(RETURN, 0);
+            a.down(RETURN, 0);
+            a.time = None;
+            if up.elapsed() < Duration::from_millis(10) {
+                assert_eq!((a.text.as_str(), a.preedit.as_str(), a.x.hint()), (sent.as_str(), "你好", "已經是自訂詞"));
+                break;
+            }
+            a.leave();
+            a.text.clone_from(&sent);
+        }
+        a.leave();
 
         // Esc takes the mark back and leaves the text; Backspace and Delete take all that is marked.
         mark(&mut a);
@@ -444,7 +494,7 @@ fn a_pause_gives_no_mark_up() {
         hold(true);
         let sent = front.keys() + 1;
         for _ in 0..3 {
-            assert!(a.down(RETURN, 0) & addon::EAT != 0);
+            assert!(a.down(RETURN, 0) & addon::EAT != 0 && a.up_and_down(RETURN) & addon::EAT != 0);
         }
         assert_eq!((front.keys(), a.x.hint()), (sent, MARKING_HINT));
         let answers = front.answers.load(Ordering::SeqCst);
@@ -453,8 +503,8 @@ fn a_pause_gives_no_mark_up() {
             std::thread::sleep(Duration::from_millis(1));
         }
         // This repeat meets the answer, before any timer does.
-        for _ in 0..3 {
-            assert!(a.down(RETURN, 0) & addon::EAT != 0);
+        for up_first in [true, false, true] {
+            assert!(if up_first { a.up_and_down(RETURN) } else { a.down(RETURN, 0) } & addon::EAT != 0);
             assert_eq!((front.keys(), a.text.as_str(), a.preedit.as_str(), a.x.hint()), (sent, "", "你好", "已加入自訂詞"));
         }
         a.up(RETURN, 0);
@@ -488,10 +538,12 @@ struct Press {
     key: (u32, u32),
     states: u32,
     repeats: bool,
+    /// It repeats as going up and down.
+    up_first: bool,
 }
 
 fn plainly(key: (u32, u32)) -> Press {
-    Press { key, states: 0, repeats: false }
+    Press { key, states: 0, repeats: false, up_first: false }
 }
 
 /// About `n` keys typed into `a`, with a word marked again and again, and Enter (held now and then), Esc, Backspace, Delete and the cursor keys pressed on it.
@@ -527,7 +579,8 @@ fn type_with_marks(a: &mut App, layout: u8, r: &mut Rng, n: usize) -> Vec<Press>
             if a.seen.added + a.seen.refused > results {
                 // Only an Enter on a mark repeats here: the repeats of one that sent the text are the app's.
                 for _ in 0..r.below(5) {
-                    let p = Press { repeats: true, states: [0, REPEAT][r.below(2)], ..p };
+                    let how = r.below(3);
+                    let p = Press { repeats: true, states: [0, REPEAT, 0][how], up_first: how == 2, ..p };
                     typed.push(p);
                     a.typed(p);
                     a.seen.held += 1;

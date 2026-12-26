@@ -22,7 +22,7 @@ use crate::rerank::Owner;
 use bopomola_engine::bell;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
 use bopomola_engine::done::{self, Done};
-use bopomola_engine::marking::Marks;
+use bopomola_engine::marking::{Marks, When};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
@@ -1410,14 +1410,19 @@ impl Engine {
             self.simplified_hotkey_held = false;
             return false;
         }
-        if state & keys::IBUS_RELEASE_MASK != 0 {
-            self.marks.release(keyval);
-        } else if self.marks.press(keyval, false) {
+        // IBus does not say when a key went up or down.
+        let at = || When { told: 0, seen: now_ms() };
+        let up = state & keys::IBUS_RELEASE_MASK != 0;
+        if !up && self.marks.press(keyval, false, at()) {
             // Enter has added a word and is still down: its repeats are not to send the text. It still ends a Shift tap.
             self.shift.on_event(keyval, state, now_ms());
             return true;
         }
         let handled = self.key_event(keyval, keycode, state, &em).await;
+        if up {
+            // An app that waits for the answer sends nothing before it: what this took is not time the key was up.
+            self.marks.release(keyval, at());
+        }
         // The core was not asked, or had nothing new: a result goes with the next key all the same.
         self.show_hint(&em).await;
         handled

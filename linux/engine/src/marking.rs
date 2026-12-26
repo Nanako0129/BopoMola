@@ -9,6 +9,15 @@ use shanjie_win_proto::Out;
 const XK_RETURN: u32 = 0xff0d;
 const XK_KP_ENTER: u32 = 0xff8d;
 
+/// X11 can repeat a held key as going up and down again, and nothing says that it repeats. The two come at the same millisecond or the next one; a finger
+/// needs some tens of them.
+const SAME_HOLD_MS: u64 = 15;
+/// By the time they come here alone, on a machine where every program waits for its turn, the two can be tens of milliseconds apart. An Enter that was down
+/// for so long that it may repeat (the X server starts after 660 ms unless told otherwise) gets more time. Should someone really let go of such a one and
+/// press it again this soon, it only has to be pressed once more.
+const MAY_REPEAT_MS: u64 = 200;
+const SAME_LONG_HOLD_MS: u64 = 100;
+
 fn is_enter(sym: u32) -> bool {
     matches!(sym, XK_RETURN | XK_KP_ENTER)
 }
@@ -16,6 +25,25 @@ fn is_enter(sym: u32) -> bool {
 /// Shift, Control, Caps Lock, Meta, Alt, Super, Hyper, and AltGr.
 fn is_modifier(sym: u32) -> bool {
     matches!(sym, 0xffe1..=0xffee | 0xfe03)
+}
+
+/// When a key went up or down, in milliseconds.
+#[derive(Clone, Copy, Default)]
+pub struct When {
+    /// What the frontend says, on a clock of its own which starts over after 49 days. 0: it says nothing.
+    pub told: u32,
+    /// When it came here.
+    pub seen: u64,
+}
+
+impl When {
+    /// Whether the key that was pressed at `down` and went up at `up` is held all the same, and goes down now because it repeats. One clock is enough: what a
+    /// machine that stood still delivers all at once may be a hold too, and an Enter that has to be pressed again does less harm than one that sends the text.
+    fn repeats(self, down: When, up: When) -> bool {
+        let told = self.told != 0 && up.told != 0;
+        let within = if !told && up.seen.saturating_sub(down.seen) >= MAY_REPEAT_MS { SAME_LONG_HOLD_MS } else { SAME_HOLD_MS };
+        told && u64::from(self.told.wrapping_sub(up.told)) < SAME_HOLD_MS || self.seen.saturating_sub(up.seen) < within
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -32,10 +60,11 @@ pub struct Marks {
     hint: Hint,
     /// Whether this context tells of the keys that go up. Without that nobody could say when an Enter is not held any more, and all of them would be eaten.
     ups: bool,
-    /// The Enter that was pressed last, until another key is pressed, and whether it is still down.
+    /// The Enter that was pressed last, until another key is pressed; since when; and when it went up (`None`: it is still down).
     enter: Option<u32>,
-    down: bool,
-    /// How many times Enter was pressed; one that is held and repeats counts once.
+    down: When,
+    up: Option<When>,
+    /// How many times Enter was pressed; one that is held and repeats counts once. This says nothing about an Enter that dealt with no mark.
     presses: u64,
     /// The press that went to the core last.
     sent: u64,
@@ -45,15 +74,16 @@ pub struct Marks {
 
 impl Marks {
     /// A key went down, or is held and repeats. Whether it is eaten. `repeats`: the caller was told that it repeats.
-    pub fn press(&mut self, sym: u32, repeats: bool) -> bool {
+    pub fn press(&mut self, sym: u32, repeats: bool, at: When) -> bool {
         if is_modifier(sym) {
             return false;
         }
-        let same = self.enter == Some(sym) && (self.down || repeats);
+        let same = self.enter == Some(sym) && (repeats || self.up.is_none_or(|up| at.repeats(self.down, up)));
         self.enter = is_enter(sym).then_some(sym);
-        self.down = is_enter(sym);
+        self.up = None;
         if is_enter(sym) && !same {
             self.presses += 1;
+            self.down = at;
         }
         if self.is_held() {
             return true;
@@ -69,11 +99,11 @@ impl Marks {
         self.enter.is_some() && self.done == Some(self.presses)
     }
 
-    /// X11 can repeat a held key as going up and down; the press that follows may tell (`repeats`).
-    pub fn release(&mut self, sym: u32) {
+    /// A key went up. X11 can say so of one that is held: the press that follows tells.
+    pub fn release(&mut self, sym: u32, at: When) {
         self.ups = true;
         if self.enter == Some(sym) {
-            self.down = false;
+            self.up = Some(at);
         }
     }
 
@@ -155,8 +185,43 @@ mod tests {
         }
     }
 
+    /// The keys as someone presses them, with 120 ms from one to the next.
+    #[derive(Default)]
+    struct Keys {
+        m: Marks,
+        now: u64,
+    }
+
+    impl std::ops::Deref for Keys {
+        type Target = Marks;
+        fn deref(&self) -> &Marks {
+            &self.m
+        }
+    }
+
+    impl std::ops::DerefMut for Keys {
+        fn deref_mut(&mut self) -> &mut Marks {
+            &mut self.m
+        }
+    }
+
+    impl Keys {
+        fn at(&mut self) -> When {
+            self.now += 120;
+            When { told: 0, seen: self.now }
+        }
+        fn press(&mut self, sym: u32, repeats: bool) -> bool {
+            let at = self.at();
+            self.m.press(sym, repeats, at)
+        }
+        fn release(&mut self, sym: u32) {
+            let at = self.at();
+            self.m.release(sym, at);
+        }
+    }
+
     /// A key pressed, answered with `o` when it was not eaten. Whether it was eaten.
-    fn key(m: &mut Marks, sym: u32, o: &Out) -> bool {
+    fn key(m: &mut Keys, sym: u32, o: &Out) -> bool {
         let eaten = m.press(sym, false);
         if !eaten {
             m.sent();
@@ -166,8 +231,8 @@ mod tests {
     }
 
     /// Something marked with Shift and Left, as the entries see it.
-    fn marked() -> Marks {
-        let mut m = Marks::default();
+    fn marked() -> Keys {
+        let mut m = Keys::default();
         assert!(!m.press(SHIFT, false) && !key(&mut m, LEFT, &out(true, 0)));
         m.release(LEFT);
         m.release(SHIFT);
@@ -221,25 +286,132 @@ mod tests {
     /// Nobody would let the Enter through again.
     #[test]
     fn a_context_that_never_tells_of_a_key_going_up_has_no_enter_eaten() {
-        let mut m = Marks::default();
+        let mut m = Keys::default();
         assert!(!key(&mut m, LEFT, &out(true, 0)) && !key(&mut m, XK_RETURN, &out(false, 1)));
         assert_eq!(m.hint(), "已加入自訂詞");
         assert!(!key(&mut m, XK_RETURN, &out(false, 0)));
     }
 
-    /// X11 can repeat a key as going up and down. Told that it repeats, it is the same press; not told, it is a new one (docs/spec/linux.md §8).
+    /// An Enter that added a word, down for `held` ms, let go of at `up` and pressed at `down`. Whether that one is eaten.
+    fn again_after(held: u64, up: When, down: When) -> bool {
+        let mut m = marked();
+        assert!(!m.m.press(XK_RETURN, false, When { seen: up.seen - held, ..up }));
+        m.sent();
+        m.answer(&out(false, 1));
+        m.m.release(XK_RETURN, up);
+        m.m.press(XK_RETURN, false, down)
+    }
+
+    fn again(up: When, down: When) -> bool {
+        again_after(80, up, down)
+    }
+
+    fn at(told: u32, seen: u64) -> When {
+        When { told, seen }
+    }
+
+    /// X11 can repeat a held key as going up and down, at the same millisecond (docs/spec/linux.md §3.1).
     #[test]
-    fn a_key_that_repeats_as_going_up_and_down_needs_to_be_told() {
+    fn a_key_that_repeats_as_going_up_and_down_is_held() {
+        // The frontend says when, or only the time here is known.
+        for told in [5_000, 0] {
+            let mut m = marked();
+            let now = |ms: u64| at(if told == 0 { 0 } else { told + ms as u32 }, 1_000 + ms);
+            assert!(!m.m.press(XK_RETURN, false, now(0)));
+            m.sent();
+            m.answer(&out(false, 1));
+            // Half a second, and then 33 ms from one to the next, for 20 s.
+            for n in 0..600 {
+                m.m.release(XK_RETURN, now(500 + 33 * n));
+                assert!(m.m.press(XK_RETURN, false, now(500 + 33 * n + n % 3)), "{n}");
+                assert_eq!(m.hint(), "已加入自訂詞");
+            }
+            // It goes up at last. The next one is another press, and so are its own repeats.
+            m.m.release(XK_RETURN, now(20_400));
+            assert!(!m.m.press(XK_RETURN, false, now(25_000)) && m.hint().is_empty());
+            for n in 0..3 {
+                m.m.release(XK_RETURN, now(25_500 + 33 * n));
+                assert!(!m.m.press(XK_RETURN, false, now(25_500 + 33 * n)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_enter_pressed_twice_is_no_repeat() {
+        for ms in [15, 30, 80, 10_000] {
+            assert!(!again(at(0, 1_000), at(0, 1_000 + ms)), "{ms}");
+            assert!(!again(at(7, 1_000), at(7 + ms as u32, 1_000 + ms)), "{ms}");
+        }
+        assert!(again(at(0, 1_000), at(0, 1_014)));
+        // The frontend's clock counts by itself: the answer of the first one, say, was slow to come.
+        assert!(again(at(7, 1_000), at(7 + 14, 1_900)) && !again(at(7, 1_000), at(7 + 15, 1_900)));
+        // It starts over.
+        assert!(again(at(u32::MAX, 1_000), at(3, 1_900)) && !again(at(u32::MAX, 1_000), at(30, 1_900)) && !again(at(8, 1_000), at(7, 1_900)));
+        // It is known of only one of the two.
+        assert!(!again(at(0, 1_000), at(3, 1_030)) && !again(at(3, 1_000), at(0, 1_030)) && !again(at(u32::MAX, 1_000), at(0, 1_030)));
+    }
+
+    /// IBus gives no time, and every program waits for its turn.
+    #[test]
+    fn a_hold_whose_two_parts_come_far_apart_is_held() {
+        for (held, gap, eaten) in [(200, 99, true), (660, 60, true), (200, 100, false), (199, 15, false), (199, 14, true)] {
+            assert_eq!(again_after(held, at(0, 1_000), at(0, 1_000 + gap)), eaten, "{held} {gap}");
+            // The frontend knows better.
+            assert_eq!(again_after(held, at(7, 1_000), at(7 + gap as u32, 1_000 + gap)), gap < 15, "{held} {gap}");
+        }
+        // It counts from the press that added the word, however often it has repeated.
+        let mut m = marked();
+        assert!(!m.m.press(XK_RETURN, false, at(0, 1_000)));
+        m.sent();
+        m.answer(&out(false, 1));
+        for n in 0..50 {
+            m.m.release(XK_RETURN, at(0, 1_500 + 90 * n));
+            assert!(m.m.press(XK_RETURN, false, at(0, 1_560 + 90 * n)), "{n}");
+        }
+        // That of the next one is its own.
+        m.m.release(XK_RETURN, at(0, 6_000));
+        assert!(!m.m.press(XK_RETURN, false, at(0, 7_000)));
+        m.sent();
+        m.answer(&out(false, 1));
+        m.m.release(XK_RETURN, at(0, 7_080));
+        assert!(!m.m.press(XK_RETURN, false, at(0, 7_110)));
+    }
+
+    /// Pressed twice while the machine stood still: rather once too few than a text sent by a hold.
+    #[test]
+    fn what_comes_all_at_once_after_a_stall_is_held() {
+        assert!(again(at(0, 1_000), at(0, 1_000)) && again(at(7, 1_000), at(107, 1_001)));
+        // The next one goes through.
+        let mut m = marked();
+        assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
+        for (up, down, eaten) in [(1_000, 1_000, true), (1_000, 1_001, true), (1_080, 1_280, false)] {
+            m.m.release(XK_RETURN, at(0, up));
+            assert_eq!(m.m.press(XK_RETURN, false, at(0, down)), eaten);
+        }
+    }
+
+    /// Only after a result: an Enter that sent the text repeats in the app.
+    #[test]
+    fn with_no_result_an_enter_that_goes_up_and_down_is_the_apps() {
+        for o in [out(false, 0), out(true, 0)] {
+            let mut m = marked();
+            for _ in 0..5 {
+                assert!(!m.m.press(XK_RETURN, false, at(9, 1_000)));
+                m.sent();
+                m.answer(&o);
+                m.m.release(XK_RETURN, at(9, 1_000));
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeat_may_be_told() {
         let mut m = marked();
         assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
         for _ in 0..3 {
             m.release(XK_RETURN);
             assert!(m.press(XK_RETURN, true));
         }
-        m.release(XK_RETURN);
-        assert!(!m.press(XK_RETURN, false));
-        let mut m = marked();
-        assert!(!key(&mut m, XK_RETURN, &out(false, 1)));
         m.release(XK_RETURN);
         assert!(!m.press(XK_RETURN, false));
         // Another key was pressed: what repeats now is not the Enter of the mark.
@@ -258,6 +430,17 @@ mod tests {
         assert!(!m.press(XK_RETURN, false) && !m.press(XK_RETURN, false) && !m.is_held());
         m.answer(&out(false, 1));
         assert!(m.is_held() && m.press(XK_RETURN, false) && m.hint() == "已加入自訂詞");
+        // It repeats as going up and down, before the answer and after it.
+        let mut m = marked();
+        assert!(!m.press(XK_RETURN, false));
+        m.sent();
+        for _ in 0..3 {
+            m.m.release(XK_RETURN, at(0, 1_000));
+            assert!(!m.m.press(XK_RETURN, false, at(0, 1_000)) && !m.is_held());
+        }
+        m.answer(&out(false, 1));
+        m.m.release(XK_RETURN, at(0, 1_033));
+        assert!(m.is_held() && m.m.press(XK_RETURN, false, at(0, 1_033)));
         // Let go of and pressed again before the answer: that one is another press.
         let mut m = marked();
         assert!(!m.press(XK_RETURN, false));
@@ -305,7 +488,7 @@ mod tests {
 
     #[test]
     fn with_marking_off_there_is_nothing_to_show_or_to_eat() {
-        let mut m = Marks::default();
+        let mut m = Keys::default();
         for sym in [LEFT, XK_RETURN, XK_RETURN, XK_KP_ENTER, SHIFT, 0x61, XK_RETURN] {
             assert!(!m.press(sym, true));
             m.sent();

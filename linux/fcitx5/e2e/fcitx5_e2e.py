@@ -156,8 +156,9 @@ class Client:
         pump()
         return handled, took
 
-    def raw_key(self, sym, code, state, release):
-        handled = call(self.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, state, release, 0)), "(b)").unpack()[0]
+    def raw_key(self, sym, code, state, release, when=0):
+        """`when`: the time of the event in ms, on the clock of the app; 0: it does not say."""
+        handled = call(self.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, state, release, when)), "(b)").unpack()[0]
         pump()
         return handled
 
@@ -1302,11 +1303,16 @@ def marking_checks(c):
 
     mark(2)
     handled = [c.raw_key(*enter, s, False) for s in (0, 0, REPEAT, 0)]
-    check("a held Enter adds the word and does nothing more", handled == [True] * 4 and c.commits == [] and c.pieces == [("你好", line)] and c.aux == "已加入自訂詞",
+    # X11: it repeats as going up and down. `raw_key` waits between the two for longer than that takes, so it is the time in the event that tells.
+    for when in range(5000, 5660, 33):
+        c.raw_key(*enter, 0, True, when)
+        handled.append(c.raw_key(*enter, 0, False, when))
+    check("a held Enter adds the word and does nothing more", handled == [True] * 24 and c.commits == [] and c.pieces == [("你好", line)] and c.aux == "已加入自訂詞",
           repr((handled, c.commits, c.pieces, c.aux)))
     c.raw_key(*enter, 0, True)
     with open(words, encoding="utf-8") as f:
         check("the word is in the file", "你好" in f.read())
+    pump(0.1)
     c.press("Return")
     check("the next Enter sends the text and takes the line away", c.commits == ["你好"] and c.aux == "", repr((c.commits, c.aux)))
 

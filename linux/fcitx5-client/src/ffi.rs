@@ -178,6 +178,7 @@ pub extern "C" fn bopomola_key(
     code: u32,
     states: u32,
     release: bool,
+    time: u32,
     caps: u64,
     program: *const u8,
     program_len: usize,
@@ -186,7 +187,7 @@ pub extern "C" fn bopomola_key(
     clear(out);
     with(c, PASS, |c| {
         let Some(x) = ctx(x) else { return PASS };
-        let (flags, o) = c.key(x, sym, code, states, release, caps, bytes(program, program_len));
+        let (flags, o) = c.key_at(x, sym, code, states, release, time, caps, bytes(program, program_len));
         give(out, o);
         flags
     })
@@ -480,7 +481,7 @@ mod tests {
     #[test]
     fn null_handles_are_harmless() {
         let mut o: *mut BopomolaOut = std::ptr::dangling_mut();
-        assert_eq!(bopomola_key(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, false, 0, std::ptr::null(), 0, &mut o), PASS);
+        assert_eq!(bopomola_key(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, false, 0, 0, std::ptr::null(), 0, &mut o), PASS);
         assert!(o.is_null());
         bopomola_out_free(std::ptr::null_mut());
         bopomola_ctx_free(std::ptr::null_mut());

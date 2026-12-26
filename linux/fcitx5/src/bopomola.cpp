@@ -213,7 +213,8 @@ public:
         const std::string &prog = ic->program();
         BopomolaOut *raw = nullptr;
         uint32_t flags = bopomola_key(client_.get(), st->ctx, static_cast<uint32_t>(key.sym()), static_cast<uint32_t>(key.code()),
-                                      static_cast<uint32_t>(key.states()), event.isRelease(), caps(ic), bytes(prog), prog.size(), &raw);
+                                      static_cast<uint32_t>(key.states()), event.isRelease(), static_cast<uint32_t>(event.time()), caps(ic), bytes(prog),
+                                      prog.size(), &raw);
         OutPtr out(raw);
         apply(ic, st, flags, out.get());
         if (flags & BOPOMOLA_EAT) {
