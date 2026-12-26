@@ -1700,6 +1700,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_lower_first(e, u32::from(new.english_lower_first), o));
         }
     }
+    // A setter can end the composition in the core (abbreviations off with only initials open) while `Shared::composing` stays true, which refuses the full
+    // trim. If the open composition was cleared before, `clear_open` runs once more: with nothing open the core gives everything back.
+    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
     sent
 }
 
@@ -1729,9 +1732,6 @@ fn hand_over(g: &mut Shared, out: &mut CoreOut) {
     if let Some(held) = g.held_commit.take() {
         out.commit = joined(&held, &out.commit);
     }
-    // A setter can end the composition in the core (abbreviations off with only initials open) while `Shared::composing` stays true, which refuses the full
-    // trim. If the open composition was cleared before, `clear_open` runs once more: with nothing open the core gives everything back.
-    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Hot-applies non-rebuild settings changes in place (WIN-W1 §1.3, WIN-W2 §1.1, WIN-W3 §1.1–1.2, WIN-W5 §1.3, WIN-W7 §1.1, WIN-W8 §1.1).
