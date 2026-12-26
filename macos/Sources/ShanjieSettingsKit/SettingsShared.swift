@@ -100,10 +100,12 @@ public func isCloseWindowShortcut(flags: NSEvent.ModifierFlags, charactersIgnori
 ///
 /// `event` is `NSApp.currentEvent`. That is the last event there was, also when no event pressed the button (VoiceOver), so an old one does not
 /// count: a second, far more than a click takes to arrive and not measured. `clickCount` and `isARepeat` raise on events of other kinds.
-public func isRepeatedPress(_ event: NSEvent?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+///
+/// `answered`: when a confirmation that lay over the button was answered. The second click of a double click on it lands on what is under it.
+public func isRepeatedPress(_ event: NSEvent?, answered: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
     guard let event, now - event.timestamp < 1 else { return false }
     switch event.type {
-    case .leftMouseDown, .leftMouseUp: return event.clickCount > 1
+    case .leftMouseDown, .leftMouseUp: return event.clickCount > 1 || answered.map { event.timestamp - $0 < NSEvent.doubleClickInterval } ?? false
     case .keyDown: return event.isARepeat
     default: return false
     }

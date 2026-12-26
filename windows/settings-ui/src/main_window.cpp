@@ -453,6 +453,23 @@ void MainWindow::Initialize() {
             }
         })),
         true);
+    // And the end of each: sj_user_words_press_ended.
+    m_rootGrid.AddHandler(
+        mux::UIElement::PointerReleasedEvent(),
+        winrt::box_value(mux::Input::PointerEventHandler([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_press_ended(self->m_userWords.get());
+            }
+        })),
+        true);
+    m_rootGrid.AddHandler(
+        mux::UIElement::KeyUpEvent(),
+        winrt::box_value(mux::Input::KeyEventHandler([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_press_ended(self->m_userWords.get());
+            }
+        })),
+        true);
 
     {
         SyncGuard guard(m_syncing);
@@ -1389,7 +1406,7 @@ mux::UIElement MainWindow::BuildPage0General() {
             &m_ctrls.shiftEnterCommitOnlySubtitle));
     }
     {
-        auto combo = MakeCombo(351, L"圈選加詞", {L"跟隨按鍵習慣（微軟注音是開）", L"開", L"關"}, s.user_word_marking, [this](int idx) {
+        auto combo = MakeCombo(352, L"圈選加詞", {L"跟隨按鍵習慣（微軟注音是開）", L"開", L"關"}, s.user_word_marking, [this](int idx) {
             const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 2));
             if (sj_settings_write_dword("UserWordMarking", choice)) {
                 m_state.settings.user_word_marking = choice;
@@ -2937,6 +2954,18 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         root.Children().Append(m_ctrls.uwListCard);
     }
 
+    // The page is left as soon as what it waits for has worked.
+    {
+        muxc::ProgressBar leaving;
+        muxa::AutomationProperties::SetAutomationId(leaving, L"351");
+        muxa::AutomationProperties::SetName(leaving, L"處理中");
+        leaving.IsIndeterminate(true);
+        leaving.Margin({4.0, 4.0, 4.0, 0.0});
+        leaving.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.uwLeaving = leaving;
+        root.Children().Append(leaving);
+    }
+
     // What came of the last change.
     {
         muxc::TextBlock message;
@@ -3065,6 +3094,7 @@ void MainWindow::UpdateUserWords() {
         button.IsEnabled((state & SJ_USER_WORDS_CAN_CHANGE) != 0);
     }
     m_ctrls.uwClearBtn.IsEnabled((state & SJ_USER_WORDS_CAN_CLEAR) != 0);
+    m_ctrls.uwLeaving.Visibility((state & SJ_USER_WORDS_LEAVING) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
     UpdateUserWordsRows();
 }
 
@@ -3118,6 +3148,8 @@ void MainWindow::UpdateUserWordsNotices() {
 void MainWindow::UpdateUserWordsRows() {
     using winrt::Windows::Foundation::IInspectable;
     SjUserWords* words = m_userWords.get();
+    // Asked before the row goes. An answer can take seconds: whoever has gone on to another button would press the one the keyboard is taken to.
+    const bool waits = m_ctrls.uwPressed && m_ctrls.uwPressed.FocusState() != mux::FocusState::Unfocused;
     uint32_t count = 0;
     const SjUserWordsEdit* edits = sj_user_words_edits(words, &count);
     if (count != 0 && edits[0].what == SJ_USER_WORDS_EDIT_CLEAR) {
@@ -3144,8 +3176,12 @@ void MainWindow::UpdateUserWordsRows() {
 
     uint64_t row = 0;
     const uint32_t focus = sj_user_words_take_focus(words, &row);
-    if (focus == 0 || m_ctrls.uwSearch.FocusState() != mux::FocusState::Unfocused) {
-        return; // the user may be typing in the search already
+    if (focus == 0) {
+        return;
+    }
+    m_ctrls.uwPressed = nullptr;
+    if (!waits) {
+        return;
     }
     if (focus == 1) {
         FocusUserWordsRow(row);
@@ -3225,8 +3261,9 @@ void MainWindow::RemoveUserWord(uint64_t row) {
         return;
     }
     // Its button is about to be switched off. The keyboard waits on the row: from a button that is switched off it would go on to whatever comes next.
-    if (auto it = m_ctrls.uwRows.find(row); it != m_ctrls.uwRows.end() && it->second.remove.FocusState() != mux::FocusState::Unfocused) {
-        it->second.container.Focus(mux::FocusState::Programmatic);
+    if (auto it = m_ctrls.uwRows.find(row); it != m_ctrls.uwRows.end()) {
+        m_ctrls.uwPressed = it->second.container;
+        m_ctrls.uwPressed.Focus(mux::FocusState::Programmatic);
     }
     UpdateUserWords();
 }
@@ -3285,6 +3322,7 @@ bool MainWindow::LeaveUserWords(int destination) {
         m_leaveUserWordsTo.reset();
     } else {
         m_leaveUserWordsTo = destination;
+        m_ctrls.uwLeaving.Visibility(mux::Visibility::Visible);
     }
     return left;
 }

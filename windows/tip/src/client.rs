@@ -2951,6 +2951,8 @@ mod tests {
     #[test]
     fn pick_sends_t_pick_and_does_not_retry_on_failure() {
         use super::{proto, ClientMsg, Reply, ServerMsg};
+        let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ResetBreakerGuard;
         struct ClearLink;
         impl Drop for ClearLink {
             fn drop(&mut self) {

@@ -21,6 +21,8 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+#[cfg(test)]
+mod kept_clear_tests;
 mod layout_switch;
 #[cfg(test)]
 mod load_cache_tests;
@@ -893,7 +895,10 @@ impl PredJob {
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
             let key = tl.key_for_len(&next_q.before, n);
-            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key))?.ok()?;
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
+            // In the epoch the row was planned in, as below: an engine being freed or a trim moves the epoch without planning a newer row.
+            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
             let mut out = HashMap::with_capacity(words.len());
             for (h, v) in unlearned_next.into_iter().zip(ll) {
                 let len = h.word.chars().count().max(1) as f64;
@@ -968,6 +973,8 @@ impl PredJob {
                 return None;
             }
             let key = tl.key_for_pred(before, n);
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
             // On this thread only (no rerank pool) and in the row's own scratch; `None` when another row job holds it, or an engine cleared its left
             // text since the row was planned.
             let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
@@ -1876,6 +1883,9 @@ struct Replay {
 /// A shadow entry: the keycap and its arrival rank (see `Engine::shadow_key`).
 type Shadow = (char, u8);
 
+/// The columns, the shadow and the key record of an unfinished syllable (`Engine::revert_point`).
+type RevertPoint = ([Option<char>; 3], [Option<Shadow>; 3], String);
+
 /// How an engine reads its ten large bundled files (docs/spec/c-abi.md §5.6, MEM-MODE-SWITCH-1, SPEEDFIRST-FULLMAP): `lexicon-core.sjlx`,
 /// `tinylm.sjtl` and the eight read through `BlockFile` (the model, its index, classes, Kneser-Ney side file, both trigram tables, the
 /// colloquial table and `predidx-core.sjpi`).
@@ -2078,6 +2088,15 @@ impl FlypyState {
     fn is_empty(&self) -> bool {
         self.raw_buf.is_empty() && self.confirmed.is_empty() && self.en_run.is_empty()
     }
+    /// Whether any field holds something of a composition, also one `is_empty` does not look at.
+    #[cfg(test)]
+    fn holds_text(&self) -> bool {
+        let FlypyState { raw_buf, confirmed, decoded, promoted_mixed, trailing_raw, preedit_unconfirmed, cand_meta, rerank_readings, en_run, en_run_ascii: _, en_run_lower } = self;
+        !(raw_buf.is_empty() && confirmed.is_empty() && decoded.is_empty() && trailing_raw.is_empty() && preedit_unconfirmed.is_empty())
+            || !(cand_meta.is_empty() && rerank_readings.is_empty() && en_run.is_empty())
+            || promoted_mixed.is_some()
+            || en_run_lower.is_some()
+    }
     fn clear(&mut self) {
         self.raw_buf.clear();
         self.confirmed.clear();
@@ -2090,6 +2109,16 @@ impl FlypyState {
         self.en_run.clear();
         self.en_run_ascii = false;
         self.en_run_lower = None;
+    }
+    /// The texts and lists of an ended composition, with their allocations (`super::wipe`, `release`).
+    fn wipe(&mut self) {
+        for s in [&mut self.raw_buf, &mut self.trailing_raw, &mut self.preedit_unconfirmed, &mut self.en_run] {
+            wipe(s);
+        }
+        release(&mut self.confirmed);
+        release(&mut self.decoded);
+        release(&mut self.cand_meta);
+        release(&mut self.rerank_readings);
     }
     /// The open English run as shown (`run_as_shown`).
     fn en_run_shown(&self) -> Cow<'_, str> {
@@ -2175,7 +2204,7 @@ pub struct Engine {
     punct: HashMap<char, Vec<String>>,
     /// True once `set_punctuation` replaced `DEFAULT_PUNCT` with a caller-supplied table.
     punct_custom: bool,
-    layout: Layout,
+    pub(crate) layout: Layout,
     syls: Vec<String>,
     cursor: usize,
     pend: [Option<char>; 3],
@@ -2425,8 +2454,9 @@ pub struct Engine {
     reverted: Option<Revert>,
     split: bool,
     /// docs/spec/english-mixed.md §3.3, §4.2: what the unfinished syllable was before the revert (c) at a tone key that opened the
-    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run.
-    revert_point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>,
+    /// English run (columns, shadow and key record), for the tone moved up; dropped by anything that changes the run. Boxed: `None` does not overwrite
+    /// what the field held, so the symbols would stay in the engine's own memory.
+    revert_point: Option<Box<RevertPoint>>,
     /// docs/spec/english-mixed.md §6: the position and text of the syllable that was just made from a short word's keys, and what the
     /// current key saw of it (`ls_now`, like `ld_now`). Taken at the start of every `key()`; a key that changes nothing puts it back.
     last_short: Option<(usize, String)>,
@@ -2571,7 +2601,58 @@ impl Drop for Engine {
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
         }
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
     }
+}
+
+/// docs/spec/privacy.md §5.2: empties a text after overwriting its whole allocation, which stays with the string: also what Backspace took off its end.
+fn wipe(s: &mut String) {
+    let mut b = std::mem::take(s).into_bytes();
+    wipe_list(&mut b, 0);
+    *s = String::from_utf8(b).unwrap_or_default();
+}
+
+/// Gives the allocation of an emptied list back. Its elements are gone, but what they were made of is still written there, and an element's empty `Option`
+/// can carry letters of another value along.
+fn release<T>(v: &mut Vec<T>) {
+    if v.is_empty() {
+        *v = Vec::new();
+    }
+}
+
+/// `wipe` for a list of plain values.
+pub(crate) fn wipe_list<T: Copy>(v: &mut Vec<T>, blank: T) {
+    v.clear();
+    v.resize(v.capacity(), blank);
+    std::hint::black_box(&mut *v);
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + std::mem::size_of_val(v.as_slice())));
+    v.clear();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes `wipe` has set to 0 on this thread.
+    static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What is kept of the text across keys, in numbers (docs/spec/privacy.md §5.2), for the tests of the core and the hosts. Never in a shipping build
+/// (feature `kept-probe`, scripts/check-kept-probe.sh).
+#[cfg(any(test, feature = "kept-probe"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptProbe {
+    /// `TinyLm::pred_epoch`; 0 without a small model.
+    pub epoch: u64,
+    /// Tokens of the prediction row's kept prefix.
+    pub tokens: usize,
+    /// Its token slots that are not zero.
+    pub token_slots: usize,
+    /// Numbers of its K, V and residual rows that are not zero.
+    pub values: usize,
+    /// Characters of `left_full`.
+    pub left_chars: usize,
 }
 
 /// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
@@ -3934,10 +4015,13 @@ impl Engine {
 
     /// Every change of the small model: `left_full` was cut for the model loaded at `set_left_context` (its L, or the English word without
     /// one), so it goes with it; the next composition start sets it again (docs/spec/semantic-rerank.md §5.2). `left` and the recurrence set do not
-    /// depend on the model and stay.
+    /// depend on the model and stay. The old model may live on in other engines: the row's kept prefix goes first (docs/spec/privacy.md §5.2).
     fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
+        if let Some(old) = &self.tinylm {
+            old.forget_pred_prefix();
+        }
         self.tinylm = model;
-        self.left_full.clear();
+        wipe(&mut self.left_full);
         self.left_cut = false;
     }
 
@@ -4262,6 +4346,8 @@ impl Engine {
             }
         }
         let k = context_key(text);
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         self.left = if k == crate::learn::SENTINEL { String::new() } else { k };
         (self.left_full, self.left_cut) = match self.tinylm.as_ref().and_then(|m| m.left_len()) {
             Some(l) => (last_chars(text, l), text.chars().nth(l).is_some()),
@@ -4280,10 +4366,11 @@ impl Engine {
     }
 
     /// Everything kept from the left text goes at once: `left`, `left_full`, `left_cut` and the recurrence set. The one place they are cleared
-    /// together (`clear_all`, the rule 22 pass-throughs, a key on an empty composition without a fresh left text); `set_tinylm` clears only `left_full`.
+    /// together (`clear_all`, the rule 22 pass-throughs, a call that leaves the composition empty, a key on an empty composition without a fresh left
+    /// text); `set_tinylm` clears only `left_full`.
     fn clear_left(&mut self) {
-        self.left.clear();
-        self.left_full.clear();
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         // docs/spec/privacy.md §5.2: the prediction row's kept prefix (`TinyLm::forget_pred_prefix`) goes with the left text.
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
@@ -4294,6 +4381,42 @@ impl Engine {
         self.clear_decode_caches();
     }
 
+    /// docs/spec/privacy.md §5.2, the end of a call that sent text (`sent`) or left the composition empty: nothing kept across keys belongs to an open
+    /// composition any more. The prediction row's epoch moves on whatever is kept now, because a job that is waiting or running puts its rows back
+    /// later. Runs before `refresh_pred` plans the next row, which then belongs to the new epoch. A call that sent nothing and leaves the composition
+    /// open changes nothing here, so the next key can reuse the rows.
+    ///
+    /// An empty composition takes the left text with it, as the next key would (`key_timed`), but not one the shell has just set for the next key
+    /// (`left_fresh`: a setting may be sent in between), nor one a candidate window opened on an empty composition still reads.
+    pub(crate) fn close_call(&mut self, sent: bool) {
+        let empty = self.composition_empty();
+        if empty {
+            self.drop_leftovers();
+        }
+        if empty && !self.left_fresh && self.cands.is_none() {
+            self.clear_left();
+        } else if sent || empty {
+            if let Some(m) = &self.tinylm {
+                m.forget_pred_prefix();
+            }
+        }
+    }
+
+    /// `KeptProbe` of this engine and the small model it shares.
+    #[cfg(any(test, feature = "kept-probe"))]
+    #[doc(hidden)]
+    pub fn kept_probe(&self) -> KeptProbe {
+        let (tokens, token_slots, values) = self.tinylm.as_ref().map_or((0, 0, 0), |m| m.kept_counts());
+        KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
+    }
+
+    /// What the decode caches of Zhuyin (the lifted decode's with them), Double Pinyin and Hanyu Pinyin hold, in entries.
+    #[cfg(test)]
+    fn decode_caches(&self) -> [usize; 3] {
+        let zhuyin = self.zhuyin_caches.iter().chain(&self.lift_caches);
+        [zhuyin.map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
+    }
+
     fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
@@ -4302,19 +4425,32 @@ impl Engine {
     }
 
     /// Release cached working memory and rebuildable caches without disturbing active
-    /// composition, user context, candidate/prediction windows, learner, pending async jobs,
-    /// or generation counters (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// composition, user context, candidate/prediction windows or learner (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// With a composition open two things stay (§4.2 there), so that its next closing key costs about what it costs without a
+    /// trim: its decode caches, without which that key decodes all of it again, and the block cache, without which it reads its
+    /// part of the tables from the files again. The decode caches go with the composition (`clear_left`), the block cache with
+    /// the first trim after it.
+    /// Pending rerank and row jobs still run and apply, but a row job planned before the call runs the small model for no further
+    /// start (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
-        crate::block_cache::purge_all();
+        let open = !self.composition_empty();
+        if !open {
+            crate::block_cache::purge_all();
+        }
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }
-        // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
-        // actually returned to the allocator (`SEC-3A-03`).
-        self.zhuyin_caches = Vec::new();
-        self.lift_caches = Vec::new();
-        self.flypy_cache = TonelessDecodeCache::default();
-        self.pinyin.trim_caches(self.layout != Layout::Pinyin);
+        if !open {
+            // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
+            // actually returned to the allocator (`SEC-3A-03`).
+            self.zhuyin_caches = Vec::new();
+            self.lift_caches = Vec::new();
+            self.flypy_cache = TonelessDecodeCache::default();
+            self.drop_leftovers();
+        }
+        if !open || self.layout != Layout::Pinyin {
+            self.pinyin.trim_caches(self.layout != Layout::Pinyin);
+        }
         // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
         // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
         self.en_index = None;
@@ -4339,6 +4475,7 @@ impl Engine {
             self.run.shrink_to_fit();
             self.forgot.shrink_to_fit();
             self.free.shrink_to_fit();
+            self.typed.shrink_to_fit();
         }
     }
 
@@ -5929,11 +6066,11 @@ impl Engine {
 
     /// The unfinished syllable goes and an English run holding `text` opens at the cursor (the output shows it with the run's
     /// underline). `point`: what the tone moved up brings back (docs/spec/english-mixed.md §4.2), for (c) at a tone key.
-    fn revert_to(&mut self, kind: Revert, text: String, point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>) -> Result<Output, EngineError> {
+    fn revert_to(&mut self, kind: Revert, text: String, point: Option<RevertPoint>) -> Result<Output, EngineError> {
         self.clear_pend();
         self.open_run(text);
         self.run_rev = true;
-        self.revert_point = point;
+        self.revert_point = point.map(Box::new);
         self.reverted = Some(kind);
         self.pred_dirty = true;
         if self.cursor < self.syls.len() {
@@ -6523,7 +6660,8 @@ impl Engine {
     /// (nothing done) when any of that is not so. Only with the reversal guard on; the caller checks it.
     fn tone_early(&mut self, ch: char) -> Result<Option<Output>, EngineError> {
         let Some((col, sym)) = Layout::Standard.symbol_of(ch) else { return Ok(None) };
-        let Some((pend, shadow, record)) = &self.revert_point else { return Ok(None) };
+        let Some(point) = &self.revert_point else { return Ok(None) };
+        let (pend, shadow, record) = &**point;
         let (pend, shadow) = (*pend, *shadow);
         let Some(tone) = self.run.chars().last().and_then(|c| Layout::Standard.tone_of(c)) else { return Ok(None) };
         if pend[col].is_some() || self.run.chars().count() != record.chars().count() + 1 {
@@ -7139,8 +7277,8 @@ impl Engine {
             }
         }
         // The shell reads the left text only before a key that may start a composition (a character key without modifiers or with Shift alone);
-        // other keys start one too (Ctrl+\ on an empty composition), and Backspace to empty or Esc on unfinished symbols alone leaves the text of an
-        // earlier composition, perhaps another app's. A key on an empty composition without a `set_left_context` since the last key forgets it.
+        // other keys start one too (Ctrl+\ on an empty composition). An earlier composition's text, perhaps another app's, went when that one ended
+        // (`close_call`), except under a window open on an empty composition: a key there without a `set_left_context` since the last key forgets it.
         if !std::mem::take(&mut self.left_fresh) && self.composition_empty() {
             self.clear_left();
         }
@@ -7204,6 +7342,9 @@ impl Engine {
             self.pred_chain = chain_before;
         }
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         match &mut r {
             Err(_) => self.clear_all(),
             Ok(o) if std::mem::take(&mut self.pred_dirty) => {
@@ -8004,7 +8145,53 @@ impl Engine {
         self.clear_decode_caches();
         self.clear_pred();
         self.paused = false;
+        self.drop_leftovers();
+    }
+
+    /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
+    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
+    ///
+    /// Texts that are kept for the next composition are overwritten in their whole capacity, what Backspace took included; lists and caches give their
+    /// allocations back, or are overwritten too where the next key would wait for new ones. `core/tests/ended_composition.rs` searches every live heap block under 1 MiB afterwards (larger ones are tables of the shipped
+    /// files), `a_reset_takes_every_field` looks at each field. What stays:
+    /// - what was learned, the words the user added, and words that were forgotten but are not out of the file yet;
+    /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
+    /// - memory given back to the allocator is not zeroed, nor are the working buffers of the small model (docs/spec/semantic-rerank.md §2.4);
+    /// - when a value moves into a field, the bytes it does not use (an empty `Option`, padding) can come along from the stack, with what was there
+    ///   before. Seen in `cands`, `reread`, `reread_in`, `flypy_cache` and `d_reuse`: a key or two or a word of the lexicon, never a sentence or a
+    ///   whole syllable.
+    fn drop_leftovers(&mut self) {
+        self.up_run = None;
+        self.ls_now = None;
+        self.la_now = None;
+        self.ld_now = None;
+        self.late_in = None;
+        self.auto_event = None;
+        self.cap = None;
+        self.forgot.clear();
+        self.free.clear();
         self.barred.clear();
+        self.d_reuse.forget();
+        // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
+        // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
+        for s in [&mut self.display, &mut self.typed, &mut self.run] {
+            wipe(s);
+        }
+        wipe_list(&mut self.pend_prev, [None; 3]);
+        release(&mut self.syls);
+        release(&mut self.fixed);
+        release(&mut self.path);
+        release(&mut self.unigram_spans);
+        release(&mut self.pred);
+        release(&mut self.forgot);
+        release(&mut self.free);
+        release(&mut self.barred);
+        release(&mut self.zhuyin_caches);
+        release(&mut self.lift_caches);
+        self.flypy.wipe();
+        self.flypy_cache = TonelessDecodeCache::default();
+        self.pinyin.wipe();
     }
 
     fn pending(&self) -> String {
@@ -8760,6 +8947,7 @@ impl Engine {
             self.learn_leading(k, &prefix);
             let combined_left = format!("{}{}", self.left, prefix);
             let ck = context_key(&combined_left);
+            wipe(&mut self.left);
             self.left = if ck == SENTINEL { String::new() } else { ck };
             if let Some(l) = self.tinylm.as_ref().and_then(|m| m.left_len()) {
                 let base = if self.left_full.is_empty() {
@@ -8768,9 +8956,11 @@ impl Engine {
                     format!("{}{prefix}", self.left_full)
                 };
                 self.left_cut |= base.chars().nth(l).is_some();
+                wipe(&mut self.left_full);
                 self.left_full = last_chars(&base, l);
             } else {
                 let base = format!("{}{prefix}", self.left_full);
+                wipe(&mut self.left_full);
                 self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
                 self.left_cut = false;
             }
@@ -12565,12 +12755,18 @@ impl Engine {
                     return Ok(None);
                 }
                 let chosen = cands.list[first + index].0.clone();
-                return Ok(Some(self.commit_punct_popup_choice(&chosen)));
+                let o = self.commit_punct_popup_choice(&chosen);
+                self.close_call(!o.commit.is_empty());
+                return Ok(Some(o));
             }
             None => {}
         }
         if self.layout == Layout::Pinyin {
-            return Ok(self.pinyin_click(index));
+            let o = self.pinyin_click(index);
+            if let Some(o) = &o {
+                self.close_call(!o.commit.is_empty());
+            }
+            return Ok(o);
         }
         self.cap_snapshot();
         let Some(c) = &self.cands else {
@@ -12589,6 +12785,9 @@ impl Engine {
             self.pred_dirty = false;
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
+            if let Ok(o) = &r {
+                self.close_call(!o.commit.is_empty());
+            }
             if r.is_err() {
                 self.clear_all();
             } else if std::mem::take(&mut self.pred_dirty) {
@@ -12609,12 +12808,17 @@ impl Engine {
             return Ok(None);
         }
         if self.layout == Layout::Flypy {
-            return self.flypy_choose(first + index).map(Some);
+            let o = self.flypy_choose(first + index)?;
+            self.close_call(!o.commit.is_empty());
+            return Ok(Some(o));
         }
         self.pred_dirty = false;
         // The frozen head (composition-cap) is part of the pick, before the row is recomputed from the path.
         let mut r = self.choose(first + index).and_then(|()| self.chosen()).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         if r.is_err() {
             self.clear_all();
         } else if std::mem::take(&mut self.pred_dirty) {
@@ -14132,14 +14336,24 @@ mod sinit_tests {
             assert!(caches <= free, "a stretch that went away takes its cache with it: {caches} caches, {free} stretches");
         }
         type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+        // docs/spec/c-abi.md §4.2: a trim leaves an open composition these caches too, and gives them back when nothing is open.
+        step("a trim with the composition open", &mut |i, e| if i == 0 {
+            let held = e.lift_caches[0].held();
+            assert!(held > 0, "premise: columns to keep");
+            e.trim_memory();
+            assert_eq!(e.lift_caches[0].held(), held, "they stay for the next key");
+        });
+        type_in!("ㄑㄩˋ");
         assert!(stretches > 40 && reused > 40, "premise: the lifted decode ran ({stretches}) and reused columns ({reused})");
 
-        assert!(!arms[0].lift_caches[0].is_empty(), "premise: a cache to give back");
-        arms[0].trim_memory();
-        assert!(arms[0].lift_caches.is_empty(), "trim_memory gives the caches back");
-        // A stretch that is no longer lifted keeps no columns: here the records are gone.
         let first = &mut arms[0];
+        let kept = std::mem::take(&mut first.lift_caches);
         first.key(Key::new(KeyKind::Esc)).unwrap();
+        first.lift_caches = kept; // no way out of a composition leaves any behind
+        assert!(first.composition_empty() && first.lift_caches[0].held() > 0, "premise: a cache to give back, nothing open");
+        first.trim_memory();
+        assert_eq!(first.lift_caches.capacity(), 0, "trim_memory gives the caches back");
+        // A stretch that is no longer lifted keeps no columns: here the records are gone.
         for key in keys_of(LONG).concat() {
             first.key(key).unwrap();
         }
@@ -15733,8 +15947,8 @@ mod map_reads_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// SEC-3A-03: `Engine::trim_memory` releases `BlockCache`, `TinyLm::Scratch`, decode caches,
-    /// and rebuildable lazy caches, and shrinks empty idle buffers — while strictly preserving
+    /// SEC-3A-03: `Engine::trim_memory` releases `TinyLm::Scratch` and rebuildable lazy
+    /// caches, and, when nothing is open, `BlockCache` and the decode caches, and shrinks empty idle buffers — while strictly preserving
     /// active composition, `left*`, `recur`, `cands`, `pred`, `learner`, `generation`, `pred_gen`,
     /// pending `rerank_job`/`pred_job`, and active `drun`.
     /// docs/spec/privacy.md §5.2: an emptied left text (`set_left_context("")`) and a cleared one (`clear_left`, as on send, Esc or reset) forget the
@@ -15910,7 +16124,7 @@ mod map_reads_tests {
         e.trim_memory();
 
         // Caches released:
-        assert!(e.zhuyin_caches.is_empty(), "zhuyin_caches must be cleared");
+        assert!(e.decode_caches()[0] > 0, "the open composition's decode caches stay (kept_clear_tests.rs)");
         assert!(e.pattern_index.is_none(), "inactive Pinyin pattern_index must be dropped");
         assert!(e.shuangpin_fkb.is_none(), "inactive Flypy shuangpin_fkb must be dropped");
         assert!(e.en_index.is_none(), "en_index must be dropped");

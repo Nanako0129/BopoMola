@@ -36,7 +36,7 @@ macro_rules! engine_fields {
 
         /// The fields a switch has to reset, each with the way to keep its value from being reset (`tests`).
         #[cfg(test)]
-        const RESET_FIELDS: &[(&str, fn(&mut Engine, &mut Engine))] = &[
+        pub(super) const RESET_FIELDS: &[(&str, fn(&mut Engine, &mut Engine))] = &[
             $((stringify!($cleared), |a, b| std::mem::swap(&mut a.$cleared, &mut b.$cleared)),)*
             $((stringify!($switched), |a, b| std::mem::swap(&mut a.$switched, &mut b.$switched)),)*
         ];
@@ -61,7 +61,7 @@ engine_fields! {
         pred_live pred_owed pred_job left left_full left_cut recur recur_gen paused sinit guard_skips fuzzy_skips generation rerank_job shadow_key
         typed revert_point last_short pend_dup pend_rev pend_plain last_auto run run_lower run_ascii run_rev drun last_digits late late_in reread reread_in
         flypy pinyin zhuyin_caches lift_caches flypy_cache barred;
-    // `clear_all` leaves it: `set_layout` resets it itself.
+    // `clear_all` leaves it, or drops it only with the rest of a composition's leftovers (`drop_leftovers`): `set_layout` resets it itself.
     switched:
         layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free d_reuse pred_dirty space_hold
         space_english reverted split auto_point auto_event noop eaten depth d_shown d_emitted;
@@ -83,14 +83,9 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         // What `clear_all` leaves, because the next key resets it or never reads it. All of it goes here, so that no key has to be relied on.
-        self.up_run = None;
         self.left_fresh = false;
         self.commit_out = None;
-        self.ls_now = None;
-        self.la_now = None;
-        self.ld_now = None;
         self.forgot = Vec::new();
-        self.cap = None;
         self.free = Vec::new();
         self.d_reuse = Default::default();
         self.pred_dirty = false;
@@ -99,7 +94,6 @@ impl Engine {
         self.reverted = None;
         self.split = false;
         self.auto_point = None;
-        self.auto_event = None;
         self.noop = false;
         self.eaten = false;
         self.depth = 0;
@@ -162,4 +156,4 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -42,6 +42,7 @@ const STATE_OPEN: u32 = 1;
 const STATE_LIST: u32 = 2;
 const STATE_CAN_CHANGE: u32 = 4;
 const STATE_CAN_CLEAR: u32 = 8;
+const STATE_LEAVING: u32 = 16;
 
 const ROW_CAN_REMOVE: u32 = 1;
 const ROW_UNFINISHED: u32 = 2;
@@ -147,6 +148,14 @@ pub unsafe extern "C" fn sj_user_words_pointer_down(h: *mut SjUserWords, at_us: 
 pub unsafe extern "C" fn sj_user_words_key_down(h: *mut SjUserWords, row: u64, repeat: i32) {
     // SAFETY: caller contract.
     unsafe { with(h, (), |s| s.model.key_down(row, repeat != 0)) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_press_ended(h: *mut SjUserWords) {
+    // SAFETY: caller contract.
+    unsafe { with(h, (), |s| s.model.press_ended()) }
 }
 
 /// # Safety
@@ -268,7 +277,7 @@ pub unsafe extern "C" fn sj_user_words_state(h: *mut SjUserWords) -> u32 {
     unsafe {
         with(h, 0, |s| {
             let m = &s.model;
-            bit(m.is_open(), STATE_OPEN) | bit(m.has_list(), STATE_LIST) | bit(m.can_change(), STATE_CAN_CHANGE) | bit(m.can_clear(), STATE_CAN_CLEAR)
+            bit(m.is_open(), STATE_OPEN) | bit(m.has_list(), STATE_LIST) | bit(m.can_change(), STATE_CAN_CHANGE) | bit(m.can_clear(), STATE_CAN_CLEAR) | bit(m.is_leaving(), STATE_LEAVING)
         })
     }
 }

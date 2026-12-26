@@ -165,6 +165,8 @@ public final class UserWordsModel: ObservableObject {
 
     private enum Waiting: Equatable { case page(id: Int, offset: UInt32), done(id: Int) }
     private let backend: SettingsBackend
+    /// When the last confirmation was answered, in the time of `NSEvent`: `isRepeatedPress`.
+    public private(set) var answered: TimeInterval?
     private let after: After
     private var waiting: Waiting?
     private var lastID = 0
@@ -281,12 +283,15 @@ public final class UserWordsModel: ObservableObject {
         confirmation = UserWordsConfirmation(kind: kind, info: list?.info ?? UserWordsInfo())
     }
 
-    public func cancelConfirmation() { confirmation = nil }
+    public func cancelConfirmation() {
+        if confirmation != nil { answered = ProcessInfo.processInfo.systemUptime }
+        confirmation = nil
+    }
 
     /// Yes to `c`: about the list that was on screen when it was asked, whatever is there now.
     public func accept(_ c: UserWordsConfirmation) {
         typealias T = UserWordsText
-        confirmation = nil
+        cancelConfirmation()
         guard canChange else { return }
         unsay()
         guard c.kind != .clear else {
@@ -314,6 +319,16 @@ public final class UserWordsModel: ObservableObject {
         unsay()
         change { .discardUnreadable(id: $0, version: UserWordsVersion(0), what: .lines) } then: { [self] code, list in
             if let list, let code, code != .changed, list.info.state != .usable { say(UserWordsText.stillUnavailable, mustBeRead: false) }
+        }
+    }
+
+    /// Whether a focus that is at `place` stays there when a removal is over. The answer can take seconds: whoever has gone on to the button of another
+    /// row, or types in the search, would press or type somewhere else. A row that is gone, or whose button is off, holds nothing.
+    public func holds(_ place: Focus?) -> Bool {
+        switch place {
+        case .search: true
+        case .row(let id): rows.contains { $0.id == id && canRemove($0) }
+        case nil: false
         }
     }
 

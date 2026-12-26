@@ -3,7 +3,7 @@
 //! - [`Job`]: what is asked of the engines, over their sockets and on a thread of its own.
 //! - [`Model`]: what the pages show and what a press does. It gives out a [`Job`] and takes its [`Done`] back; only the last one given out counts. After
 //!   every change, answered or not, the whole list is asked for again: nothing is worked out here from the list before.
-//! - [`Presses`]: which presses of a key or of the mouse reach the rows of the list.
+//! - [`Presses`]: which presses of a key or of the mouse reach the rows of the list; [`Buttons`]: which button is whose; [`Subpage`]: when the page can be shown.
 //!
 //! R2: the words are text of the user. What holds them has no `Debug` and is zeroed when it goes away, and nothing here prints.
 
@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The texts of docs/spec/user-words.md §6.4 (those of §6.3 are in `shanjie_win_proto::user_words`).
 pub mod text {
@@ -380,8 +380,8 @@ fn shown(s: &[u16]) -> Zeroed<String> {
     Zeroed::new(out)
 }
 
-/// The rows to replace so that `old` becomes `new`: from which row on, how many go, how many of `new` come. The rows before and after stay as they are, and
-/// with them their buttons, the place the list is scrolled to and the keyboard.
+/// The rows to replace so that `old` becomes `new`: from which row on, how many go, how many of `new` come. The rows before and after are not touched, and the
+/// list stays at the place it is scrolled to.
 pub fn changed_rows(old: &[Word], new: &[Word]) -> (usize, usize, usize) {
     let same = |(a, b): &(&Word, &Word)| a.looks_like(b);
     let head = old.iter().zip(new).take_while(same).count();
@@ -479,6 +479,14 @@ pub enum Focus {
     Search,
 }
 
+/// Where the keyboard is.
+pub enum Keyboard {
+    /// Anywhere in the row of this word.
+    Row(Word),
+    Elsewhere,
+    Nowhere,
+}
+
 /// Where the user goes from the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -525,7 +533,8 @@ pub struct Model {
     /// The user wants to go, and something that was asked for is not done yet.
     leaving: Option<Exit>,
     left: Option<Exit>,
-    focus: Option<Focus>,
+    /// After the removal of this word.
+    focus: Option<(Word, Focus)>,
 }
 
 impl Model {
@@ -661,9 +670,16 @@ impl Model {
         self.left.take()
     }
 
-    /// Where the keyboard is to go, once.
-    pub fn take_focus(&mut self) -> Option<Focus> {
-        self.focus.take()
+    /// Where the keyboard is to go after a removal, once. Only from the row of that word: a user who went on while the answer was on its way presses Enter
+    /// for what is there, and not for the word the keyboard would be taken to.
+    pub fn take_focus(&mut self, now: &Keyboard) -> Option<Focus> {
+        let (of, to) = self.focus.take()?;
+        let goes = match now {
+            Keyboard::Row(w) => *w == of,
+            Keyboard::Elsewhere => false,
+            Keyboard::Nowhere => true,
+        };
+        goes.then_some(to)
     }
 
     pub fn search(&mut self, query: &str) {
@@ -857,7 +873,7 @@ impl Model {
         match code {
             Some(DONE) => {}
             Some(UNAVAILABLE) => self.fail(text::REMOVE_UNAVAILABLE),
-            Some(STALE) | None if !list => self.give_up([w]),
+            Some(STALE) | None if !list => self.give_up([w.clone()]),
             // The words are not all in a list of a file that cannot be used: that it is not there does not say that it is gone.
             Some(STALE) | None if !self.usable() => self.fail(text::REMOVE_UNAVAILABLE),
             Some(STALE) | None if still.is_none() => {}
@@ -867,7 +883,7 @@ impl Model {
         if self.removing.is_empty() && list {
             let from = still.unwrap_or(at);
             let next = self.places().find(|(i, _)| *i >= from).or_else(|| self.places().next_back());
-            self.focus = Some(next.map_or(Focus::Search, |(_, w)| Focus::Row(w.clone())));
+            self.focus = Some((w, next.map_or(Focus::Search, |(_, w)| Focus::Row(w.clone()))));
         }
         None
     }
@@ -913,18 +929,35 @@ impl Model {
 // ---- presses ----
 
 /// Which presses reach the rows of the list. A removal puts the next word where the removed one was, under the pointer and the keyboard: the second press of a
-/// double click, or a key that is held down, would remove that one too.
+/// double click, or a key that is held down, would remove that one too. A confirmation lies over the list, and what began on it would go on in the list.
 #[derive(Default)]
 pub struct Presses {
-    /// The keys that are down, and whether the keyboard was in the list when they were pressed.
-    keys: Vec<(u32, bool)>,
-    click: Option<Click>,
+    /// The keys that are down, and where the keyboard was when they were pressed.
+    keys: Vec<(u32, On)>,
+    click: Option<(Click, On)>,
+    /// A confirmation is open.
+    asking: bool,
+    /// When the last one was closed.
+    answered: Option<Instant>,
 }
 
-/// A press of a mouse button, or a touch. The time is in milliseconds.
+/// What a press is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum On {
+    List,
+    /// The window of a confirmation.
+    Dialog,
+    /// The rest of the settings window.
+    Elsewhere,
+}
+
+/// A press of a mouse button, or a touch.
 #[derive(Clone, Copy)]
 pub struct Click {
+    /// In milliseconds, by the clock of the events. Not that of the program, and it may be long ago.
     pub time: u32,
+    /// When the program comes to it.
+    pub at: Instant,
     pub x: f64,
     pub y: f64,
 }
@@ -932,18 +965,19 @@ pub struct Click {
 /// What the desktop takes for a double click.
 #[derive(Clone, Copy)]
 pub struct DoubleClick {
+    /// In milliseconds.
     pub time: u32,
     pub distance: f64,
 }
 
 impl Presses {
     /// The key `code`, one that presses the button it is on, went down, or is held and repeats. Whether to let it through. A repeat never presses anything
-    /// in the list, and one that began there does nothing elsewhere either: the keyboard moves on after a removal.
-    pub fn key_down(&mut self, code: u32, in_list: bool) -> bool {
-        if let Some(&(_, began_there)) = self.keys.iter().find(|(c, _)| *c == code) {
-            return !began_there && !in_list;
+    /// in the list or in a confirmation, and one that began there does nothing elsewhere either: the keyboard moves on after a removal and after an answer.
+    pub fn key_down(&mut self, code: u32, on: On) -> bool {
+        if let Some(&(_, began)) = self.keys.iter().find(|(c, _)| *c == code) {
+            return began == On::Elsewhere && on == On::Elsewhere;
         }
-        self.keys.push((code, in_list));
+        self.keys.push((code, on));
         true
     }
 
@@ -951,13 +985,91 @@ impl Presses {
         self.keys.retain(|(c, _)| *c != code);
     }
 
-    /// Whether to let a click through: not the second of a double click in the list, wherever the first one was.
-    pub fn click(&mut self, now: Click, in_list: bool, double: DoubleClick) -> bool {
-        let last = self.click.replace(now);
-        let second = last.is_some_and(|l| {
-            now.time.wrapping_sub(l.time) <= double.time && (now.x - l.x).abs() <= double.distance && (now.y - l.y).abs() <= double.distance
+    /// The keyboard went to another window, and that one is told when the keys go up. Not called for a confirmation, which tells of them here. A key pressed in
+    /// the list or on a confirmation is still taken for held: the window also loses the keyboard for a moment when a confirmation closes.
+    pub fn keyboard_left(&mut self) {
+        self.keys.retain(|(_, began)| *began != On::Elsewhere);
+    }
+
+    pub fn asked(&mut self) {
+        self.asking = true;
+    }
+
+    /// The confirmation was closed, with whatever answer.
+    pub fn answered(&mut self, at: Instant) {
+        self.asking = false;
+        self.answered = Some(at);
+    }
+
+    /// Whether to let a click through. Not in the list, if it is the second of a double click, wherever the first one was, or if a confirmation is open or was
+    /// closed within that time.
+    pub fn click(&mut self, now: Click, on: On, double: DoubleClick) -> bool {
+        let second = self.click.replace((now, on)).is_some_and(|(l, was)| {
+            // The places in two windows cannot be compared.
+            let near = (now.x - l.x).abs() <= double.distance && (now.y - l.y).abs() <= double.distance;
+            now.time.wrapping_sub(l.time) <= double.time && (near || was == On::Dialog)
         });
-        !(second && in_list)
+        let closed = self.answered.is_some_and(|t| now.at.saturating_duration_since(t) <= Duration::from_millis(double.time.into()));
+        on != On::List || !(second || self.asking || closed)
+    }
+}
+
+// ---- the widgets of the list ----
+
+/// The remove buttons there are now, each with its word. GTK may make the new button of a word before it drops the old one, so there can be two for a while.
+#[derive(Default)]
+pub struct Buttons<B>(Vec<(Word, B)>);
+
+impl<B: Clone> Buttons<B> {
+    pub fn came(&mut self, of: Word, b: B) {
+        self.0.push((of, b));
+    }
+
+    /// Those that `is` finds are dropped. Not by the word: its new button would go with the old one, and never work again.
+    pub fn gone(&mut self, is: impl Fn(&B) -> bool) {
+        self.0.retain(|(_, b)| !is(b));
+    }
+
+    /// The newer one, if there are two.
+    pub fn of(&self, w: &Word) -> Option<B> {
+        self.0.iter().rev().find(|(x, _)| x == w).map(|(_, b)| b.clone())
+    }
+
+    pub fn word(&self, is: impl Fn(&B) -> bool) -> Option<Word> {
+        self.0.iter().find(|(_, b)| is(b)).map(|(w, _)| w.clone())
+    }
+
+    pub fn all(&self) -> Vec<(Word, B)> {
+        self.0.clone()
+    }
+}
+
+/// When the page of the list can be shown. A page that was left stays on the window until it has slid out, and `AdwPreferencesWindow` must not be given another
+/// one before that: it takes the old one off then and the new one with it, while that is being shown, and the program crashes (seen with libadwaita 1.5; 1.1
+/// has the same code).
+#[derive(Default)]
+pub struct Subpage {
+    leaving: bool,
+    /// Asked for while the old one was leaving.
+    wanted: bool,
+}
+
+impl Subpage {
+    /// Whether to show the page now. If not, `left` says when.
+    pub fn open(&mut self) -> bool {
+        self.wanted |= self.leaving;
+        !self.leaving
+    }
+
+    /// The page is about to be closed. It may be off the window before the call that closes it is back.
+    pub fn close(&mut self) {
+        self.leaving = true;
+    }
+
+    /// The page is off the window. Whether it was asked for again meanwhile.
+    pub fn left(&mut self) -> bool {
+        self.leaving = false;
+        std::mem::take(&mut self.wanted)
     }
 }
 
