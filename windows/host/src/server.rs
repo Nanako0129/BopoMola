@@ -27,13 +27,14 @@ use shanjie_win_proto as proto;
 use std::collections::BTreeMap;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY};
@@ -54,8 +55,8 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessInformation, OpenProcess, OpenProcessToken, OpenThreadToken, ProcessMemoryPriority,
-    ProcessPowerThrottling, QueryFullProcessImageNameW, ResetEvent, SetPriorityClass, SetProcessInformation, WaitForSingleObject, INFINITE, MEMORY_PRIORITY_INFORMATION,
+    CreateEventW, CreateProcessW, GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessInformation, OpenProcess, OpenProcessToken, OpenThreadToken, ProcessMemoryPriority,
+    ProcessPowerThrottling, QueryFullProcessImageNameW, ResetEvent, SetEvent, SetPriorityClass, SetProcessInformation, WaitForMultipleObjects, WaitForSingleObject, INFINITE, MEMORY_PRIORITY_INFORMATION,
     MEMORY_PRIORITY_NORMAL, NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
 };
@@ -433,7 +434,6 @@ pub fn run(launch: Launch) -> ! {
     run_memory_trim_loop();
 }
 
-const IDLE_TRIM_POLL_MS: u32 = 30_000;
 const LOW_MEM_COOLDOWN: Duration = Duration::from_secs(10);
 /// LOWMEM-DEFER-1: a low-memory trim waits until the last activity is more than this many whole seconds old (so at least 5 s).
 const LOW_MEM_QUIET_SECS: u64 = 5;
@@ -442,7 +442,8 @@ const LOW_MEM_QUIET_SECS: u64 = 5;
 const LOW_MEM_OWED_POLL: Duration = Duration::from_secs(1);
 
 /// Resident memory-trim loop (`SEC-3B-06`): handles Win32 `LowMemoryResourceNotification` (deferred while the user is typing and
-/// retried once a second, LOWMEM-DEFER-1) and 60 s idle trim (`30 s` poll), wrapping each iteration in `guard::run`. Every check goes
+/// retried once a second, LOWMEM-DEFER-1) and the idle trim, wrapping each iteration in `guard::run`. It sleeps until
+/// the next thing is due (`engine::next_round_in`) and, once there is nothing left, until it is woken, so an unused host does not wake up. Every check goes
 /// through `engine::memory_round`, so one that does not trim still clears the prediction row's prefix of a composition left open for a minute
 /// (docs/spec/privacy.md §5.2), also while a low-memory trim is owed: an open composition keeps it owed. Never unwraps or busy-spins.
 fn run_memory_trim_loop() -> ! {
@@ -452,6 +453,12 @@ fn run_memory_trim_loop() -> ! {
         .ok()
         .filter(|h| !h.is_invalid())
         .map(learn_lock::OwnedHandle);
+    let wake = wake_event();
+    if wake.is_some() {
+        engine::set_trim_waker(signal_wake);
+    }
+    // The low-memory notification comes first: `WaitForMultipleObjects` reports the lowest signalled index.
+    let handles: Vec<HANDLE> = low_mem.iter().map(|h| h.0).chain(wake).collect();
     let mut marks = engine::IdleMarks::default();
     // LOWMEM-DEFER-1: `Some(since)` while a low-memory trim is owed (since: the first notification that found the user typing, µs).
     let mut owed: Option<u64> = None;
@@ -462,25 +469,49 @@ fn run_memory_trim_loop() -> ! {
                 // Owed even if memory is no longer low: the notification came and the trim has not run yet.
                 std::thread::sleep(LOW_MEM_OWED_POLL);
                 low_mem_round(&mut owed, &mut marks, engine::now_secs());
-            } else if let Some(ref handle) = low_mem {
-                // SAFETY: `handle.0` is a valid kernel handle owned by `low_mem` for the loop lifetime.
-                let wait = unsafe { WaitForSingleObject(handle.0, IDLE_TRIM_POLL_MS) };
-                match wait {
-                    WAIT_OBJECT_0 => {
-                        low_mem_round(&mut owed, &mut marks, engine::now_secs());
-                    }
-                    WAIT_TIMEOUT => idle_round(&mut marks),
-                    _ => {
-                        // `WAIT_FAILED` or unexpected status: sleep rather than busy-spinning (`SEC-3B-06`).
-                        std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
-                        idle_round(&mut marks);
-                    }
-                }
-            } else {
-                std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
+                return;
+            }
+            let wait = engine::next_round_in(&marks, engine::now_secs());
+            if handles.is_empty() {
+                // Without the event `next_round_in` never asks for an endless wait.
+                std::thread::sleep(wait.unwrap_or(engine::ROUND_RETRY));
                 idle_round(&mut marks);
+                return;
+            }
+            // SAFETY: every handle is valid for the loop lifetime: `low_mem` owns the first, a static the event.
+            match unsafe { WaitForMultipleObjects(&handles, false, wait.map_or(INFINITE, |d| d.as_millis() as u32)) } {
+                WAIT_OBJECT_0 if low_mem.is_some() => {
+                    low_mem_round(&mut owed, &mut marks, engine::now_secs());
+                }
+                WAIT_FAILED => {
+                    std::thread::sleep(engine::ROUND_RETRY); // rather than busy-spinning (`SEC-3B-06`)
+                    idle_round(&mut marks);
+                }
+                // Something is due, or the endless wait was ended: the round decides from the clock.
+                _ => idle_round(&mut marks),
             }
         });
+    }
+}
+
+/// Auto-reset event that ends an endless wait of the trim loop (`engine::next_round_in`).
+static WAKE_EVENT: OnceLock<OwnedHandle> = OnceLock::new();
+
+/// The event, created on first use. `None` when Windows refuses: the loop then never waits without a timeout.
+fn wake_event() -> Option<HANDLE> {
+    if WAKE_EVENT.get().is_none() {
+        // SAFETY: plain call: no name, default security, auto-reset, not signalled.
+        let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()?;
+        // SAFETY: `event` was just created and has no other owner.
+        let _ = WAKE_EVENT.set(unsafe { OwnedHandle::from_raw_handle(event.0) });
+    }
+    WAKE_EVENT.get().map(|e| HANDLE(e.as_raw_handle()))
+}
+
+fn signal_wake() {
+    if let Some(event) = WAKE_EVENT.get() {
+        // SAFETY: the static owns the event for the process lifetime. `SetEvent` does not block.
+        let _ = unsafe { SetEvent(HANDLE(event.as_raw_handle())) };
     }
 }
 
@@ -536,7 +567,7 @@ fn low_mem_check(owed: &mut Option<u64>, marks: &mut engine::IdleMarks) -> bool 
     }
 }
 
-/// One round of the 30 s poll: the idle trim (`engine::idle_trim`), which empties the working set when it ran.
+/// One round that no low-memory notification asked for: the idle trim (`engine::idle_trim`), which empties the working set when it ran.
 fn idle_round(marks: &mut engine::IdleMarks) {
     let t0 = timing::now_us();
     let now = engine::now_secs();
@@ -800,6 +831,29 @@ fn asset_mode_sink(line: &str) {
     let path = dir.join(format!("asset-mode-{}.txt", std::process::id()));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{line}");
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::{signal_wake, wake_event};
+    use std::time::Duration;
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+    #[test]
+    fn a_signal_ends_a_wait_once() {
+        let handles = [wake_event().expect("CreateEventW")];
+        // SAFETY: the event lives for the whole process.
+        let wait = |ms| unsafe { WaitForMultipleObjects(&handles, false, ms) };
+        assert_eq!(wait(0), WAIT_TIMEOUT);
+        let waker = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            signal_wake();
+        });
+        assert_eq!(wait(10_000), WAIT_OBJECT_0);
+        assert_eq!(wait(0), WAIT_TIMEOUT, "the event resets itself");
+        waker.join().unwrap();
     }
 }
 
