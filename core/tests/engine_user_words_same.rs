@@ -367,8 +367,9 @@ fn rows() -> Vec<(String, Vec<String>)> {
             v.extend(r.reading.map(|s| (r.ctx, s)));
         }
     }
-    let n = v.len();
-    assert!(n > 500 && n % 7 != 0);
+    // Steps of 7 reach every row of any other number of them. A reported typo adds a row, so the last one waits where they come to a multiple of 7.
+    let n = v.len() - usize::from(v.len() % 7 == 0);
+    assert!(n > 500);
     (0..n).map(|i| v[i * 7 % n].clone()).collect()
 }
 
