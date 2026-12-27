@@ -60,7 +60,7 @@ public enum PanelPlacement {
     public static func hintOrigin(line: NSRect, size: NSSize, textInset: CGFloat, visible: NSRect?) -> NSPoint {
         let x = line.minX - textInset, y = line.maxY + gap
         guard let visible else { return NSPoint(x: x, y: y) }
-        return NSPoint(x: max(visible.minX, min(x, visible.maxX - size.width)), y: min(y, visible.maxY - size.height))
+        return NSPoint(x: max(visible.minX, min(x, visible.maxX - size.width)), y: max(visible.minY, min(y, visible.maxY - size.height)))
     }
 
     /// docs/spec/english-mixed.md §10.3: the bottom-left corner of the explanation window. The screen is the one

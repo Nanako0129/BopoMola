@@ -46,6 +46,7 @@ final class PanelPlacementTests: XCTestCase {
         XCTAssertEqual(hint(NSRect(x: 55, y: 400, width: 8, height: 18), visible: visible).x, 50, "left edge")
         XCTAssertEqual(hint(NSRect(x: 940, y: 400, width: 8, height: 18), visible: visible).x, 950 - 120, "right edge")
         XCTAssertEqual(hint(NSRect(x: 300, y: 750, width: 8, height: 18), visible: visible).y, 775 - 28, "top edge")
+        XCTAssertEqual(hint(NSRect(x: 300, y: 20, width: 8, height: 18), visible: visible).y, 80, "a line behind the Dock")
     }
 
     func testUsesTheScreenThatHoldsTheLine() {
