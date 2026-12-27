@@ -34,14 +34,10 @@ fn sha_of(summary: &str) -> &str {
 /// The shipping flags of a profile (docs/spec/evaluation.md §7.3).
 fn shipping(profile: &str) -> Vec<String> {
     let r = root();
-    let mut a: Vec<String> = ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap()]
+    ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap()]
         .iter()
         .map(|s| s.to_string())
-        .collect();
-    if profile == "chat" {
-        a.extend(["--colloquial-core".to_string(), r.join("data/lm/colloquial.sjlm").to_str().unwrap().to_string()]);
-    }
-    a
+        .collect()
 }
 
 /// The CLI's picks (`--picks`): the sentence each row is scored on.
@@ -87,9 +83,11 @@ fn colloquial_readings_decode_to_the_word_in_both_profiles() {
         assert_eq!(norm(picks(&said, profile, &["--fuzzy", "0"], &dir)), want, "{profile}");
         assert_eq!(norm(picks(&plain, profile, &[], &dir)), want, "{profile}: the lexicon readings");
         assert_eq!(norm(picks(&plain, profile, &["--no-tone3"], &dir)), want, "{profile}: the lexicon readings, off");
-        // Off: no `colloq` row, no neutral source, and a neutral syllable without an entry has no path (wrong with `--fuzzy 0`, the run goes on).
+        // Off: no `colloq` row, no neutral source — words whose colloquial/neutral reading is NOT in mcbpmf-data.txt fail under `--no-tone3 --fuzzy 0`.
+        // (In v1.4.0 S13 base lexicon, common neutral readings like 厲害/早上/知道 are directly in mcbpmf-data.txt; 熱騰騰 and 賠不是 rely on sandhi-add/neutral fallback.)
         let off = picks(&said, profile, &["--no-tone3", "--fuzzy", "0"], &dir);
-        assert!(off.iter().zip(&want).all(|(a, b)| a != b), "{profile}: {off:?}");
+        assert_ne!(off[0], "熱騰騰", "{profile}: 熱騰騰 needs colloq row: {off:?}");
+        assert_ne!(off[4], "賠不是", "{profile}: 賠不是 needs neutral fallback: {off:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -101,7 +99,7 @@ fn tags() {
     let dir = scratch("tags");
     let r = root();
     let rows = dir.join("rows.txt");
-    std::fs::write(&rows, "|厲害|ㄌㄧˋ ㄏㄞ˙\n|眨眼|ㄓㄚˇ ㄧㄢˇ\n").unwrap();
+    std::fs::write(&rows, "|賠不是|ㄆㄟˊ ㄅㄨˊ ㄕ˙\n|眨眼|ㄓㄚˇ ㄧㄢˇ\n").unwrap();
     let lm = r.join("data/lm/bigram.sjlm");
     let base = ["--lm", lm.to_str().unwrap(), "--profile", "chat", "--rows", rows.to_str().unwrap()];
     let with = |extra: &[&str]| Command::new(env!("CARGO_BIN_EXE_shanjie-eval")).args(base).args(extra).output().unwrap();

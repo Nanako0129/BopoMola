@@ -53,7 +53,7 @@ class ExtraLexicon(unittest.TestCase):
 
     def test_additive_counts_keep_the_plain_counts(self):
         """docs/spec/models.md §4.2：有詞包時，一般的計數等於沒有詞包時的計數，詞包詞與含它的二元組另外加上。"""
-        text = "我說" + WORD + "很好"
+        text = "我說" + WORD + "吧"
         bc._init(False, True)
         plain_uni, plain_bi = bc.run_expected(text)
         self.assertEqual((plain_uni, plain_bi), bc.expected_counts(self.lex(), text))
@@ -92,6 +92,19 @@ class ExtraLexicon(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bc.main()
         self.assertEqual(pool.call_args.kwargs["initargs"][3], (self.extra,))   # 同一個檔給兩次只讀一次（重複的列會讓詞庫報錯）
+
+    def test_shipped_lexicon_has_no_pua_codepoints(self):
+        """Permanent guard: core lexicon files must contain zero Unicode Private Use Area (PUA) code points."""
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        lex_dir = os.path.join(repo_root, "data", "lexicon")
+        for name in ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
+            path = os.path.join(lex_dir, name)
+            with open(path, encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    for ch in line:
+                        cp = ord(ch)
+                        if (0xE000 <= cp <= 0xF8FF) or (0xF0000 <= cp <= 0xFFFFD) or (0x100000 <= cp <= 0x10FFFD):
+                            self.fail(f"{name}:{n} contains Unicode PUA U+{cp:04X}")
 
 
 if __name__ == "__main__":

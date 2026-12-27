@@ -1196,7 +1196,9 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     }
     rows.push(["ㄋㄧˇ", "ㄏㄠˇ"].map(String::from).to_vec());
     rows.push(["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ", "ㄏㄠˇ"].map(String::from).to_vec());
-    let (bigram, colloq) = (lmd.join("bigram.sjlm"), lmd.join("colloquial.sjlm"));
+    // colloquial.sjlm is retired in v1.4.0; reuse bigram.sjlm (valid SJLM0002) to test load_colloquial ordering.
+    let bigram = lmd.join("bigram.sjlm");
+    let colloq = if lmd.join("colloquial.sjlm").is_file() { lmd.join("colloquial.sjlm") } else { bigram.clone() };
     let fresh = || engine::Engine::new_with_packs(&dir, engine::Layout::Standard, Some((&packs, engine::PACK_ALL))).unwrap();
 
     let mut reference = fresh();
@@ -1242,4 +1244,76 @@ fn decode_beam_toneless_tie_breaks_use_winning_source_order_and_treat_neg_zero_e
     let zero_lex = Lexicon::parse("ㄋㄧˇ 甲 -0.0\nㄋㄧˇ 乙 0.0\n").unwrap();
     let z_paths = decode_beam_toneless(&zero_lex, &ni, 1, false, 0).unwrap();
     assert_eq!(z_paths[0].1[0].0, "甲");
+}
+
+#[test]
+fn shipped_lexicon_has_no_pua_and_keeps_reading_symbols() {
+    use crate::engine::{Engine, Key, KeyKind, Layout, ResetMode};
+    fn is_pua(c: char) -> bool {
+        matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let lex_dir = root.join("data/lexicon");
+    for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"] {
+        let content = std::fs::read_to_string(lex_dir.join(name)).unwrap();
+        let bad: Vec<(usize, char)> = content
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| l.chars().find(|&c| is_pua(c)).map(|c| (i + 1, c)))
+            .take(5)
+            .collect();
+        assert!(bad.is_empty(), "{name} contains Unicode PUA code points: {bad:?}");
+    }
+    let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
+    let lm = root.join("data/lm/bigram.sjlm");
+    if lm.exists() {
+        e.load_lm(&lm).unwrap();
+    }
+    e.set_prediction(false).unwrap();
+    let type_and_list = |e: &mut Engine, syls: &str| -> Vec<String> {
+        e.reset(ResetMode::Discard);
+        for syl in syls.split(' ') {
+            let mut has_tone = false;
+            for c in syl.chars() {
+                if let Some(ch) = Layout::Standard.key_of_tone(c) {
+                    has_tone = true;
+                    e.key(Key::ch(ch, 0)).unwrap();
+                } else {
+                    let ch = Layout::Standard.key_of_symbol(c).unwrap();
+                    e.key(Key::ch(ch, 0)).unwrap();
+                }
+            }
+            if !has_tone {
+                e.key(Key { kind: KeyKind::Space, ch: '\0', modifiers: 0 }).unwrap();
+            }
+        }
+        let mut o = e.key(Key { kind: KeyKind::Space, ch: '\0', modifiers: 0 }).unwrap();
+        let total = o.total as usize;
+        let mut v: Vec<String> = Vec::new();
+        while v.len() < total {
+            let first = o.first as usize;
+            if o.candidates.is_empty() || first < v.len() {
+                break;
+            }
+            v.extend(o.candidates);
+            if v.len() >= total {
+                break;
+            }
+            o = e.key(Key { kind: KeyKind::Space, ch: '\0', modifiers: 0 }).unwrap();
+        }
+        v
+    };
+    for (reading, must_exist) in [("ㄨㄛˇ", true), ("ㄏㄠˇ", true), ("ㄉㄜ˙", true), ("ㄦˊ", true), ("ㄌㄜ", false), ("ㄇㄧㄢ", false), ("ㄗㄥˇ", false), ("ㄦ˙", false)] {
+        let cands = type_and_list(&mut e, reading);
+        if must_exist {
+            assert!(!cands.is_empty(), "{reading} produced no candidates");
+        }
+        for w in cands.iter().take(9) {
+            assert!(!w.chars().any(is_pua), "{reading} top-9 contains PUA: {cands:?}");
+        }
+    }
+    for (reading, want) in [("ㄒㄧㄥ", "★"), ("ㄒㄧㄥ", "☆"), ("ㄧ", "①"), ("ㄅ", "ㄅ")] {
+        let all = type_and_list(&mut e, reading);
+        assert!(all.iter().any(|w| w == want), "{reading} missing symbol {want}; got {all:?}");
+    }
 }

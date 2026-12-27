@@ -734,9 +734,6 @@ data_tree() {
   done < data/models.tsv
   # Bound to the model and to its two side files (kn.sjkn, classes.sjc), read from the model's folder: built after all three were checked above.
   target/release/shanjie-eval predidx build --lexicon "$s/data/lexicon" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/predidx-core.sjpi"
-  # Built after the models.tsv loop so data/lm/bigram.sjlm is verified against data/bigram.sjlm.sha256 first.
-  target/release/shanjie-eval lmidx build --lm "$s/data/lm/bigram.sjlm" --out "$s/data/lm/bigram.sjli"
-  sha256sum -c data/colloquial-attribution.tsv.sha256 >/dev/null || fail "data/lm/colloquial-attribution.tsv does not match its hash"
   # OpenCC Traditional->Simplified tables (verified offline against data/opencc/SHA256SUMS; SEC-06).
   local opencc_f opencc_expected opencc_list
   for opencc_f in TSCharacters.txt TSPhrases.txt; do
@@ -895,7 +892,6 @@ expected() {
       echo "$d/lexicon/lexicon-core.sjlx"
       echo "$d/lexicon/english-auto.sjea"
       echo "$d/lexicon/predidx-core.sjpi"
-      echo "$d/lm/bigram.sjli"
       echo "$d/opencc/TSCharacters.txt"
       echo "$d/opencc/TSPhrases.txt"
       echo "$l/OpenCC-Apache-2.0.txt"

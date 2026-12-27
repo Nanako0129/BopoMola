@@ -243,7 +243,6 @@ fn shipping_models_take_a_rerank_job_over_tolerant_syllables() {
     let mut e = Engine::new_with_packs(&root().join("data/lexicon"), Layout::Standard, Some((&root().join("data/packs"), 1))).unwrap();
     e.load_lm(&lm("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lm("colloquial.sjlm")).unwrap();
     e.set_rerank(true).unwrap();
     e.set_left_context("今天");
     e.set_fuzzy(BITS_0_4).unwrap();
@@ -398,24 +397,24 @@ fn window_lists_tolerant_words_last_and_choosing_one_teaches_the_lexicon_reading
     }
     assert_eq!(list[..exact.len()], exact[..], "the exact words come first, in their order");
     let tolerant = &list[exact.len()..];
-    for w in ["知道", "之道"] {
+    for w in ["知道", "支道"] {
         assert!(tolerant.iter().any(|t| t == w), "{w} is listed through the tolerant reading");
     }
     assert!(tolerant.iter().all(|t| !exact.contains(t)), "no word twice");
 
-    // Choose 之道: the span becomes its lexicon reading, the composition shows it, and Enter teaches it under that reading.
-    select(&mut e, o, "之道");
+    // Choose 支道: the span becomes its lexicon reading, the composition shows it, and Enter teaches it under that reading.
+    select(&mut e, o, "支道");
     let o = press(&mut e, KeyKind::Enter);
-    assert_eq!(o.preedit, "之道");
+    assert_eq!(o.preedit, "支道");
     assert_eq!(e.syllables(), ["ㄓ", "ㄉㄠˋ"], "the span is rewritten to the word's lexicon reading");
-    assert_eq!(press(&mut e, KeyKind::Enter).commit, "之道");
-    let taught: Vec<_> = e.learner().records().iter().filter(|r| r.word == "之道").collect();
+    assert_eq!(press(&mut e, KeyKind::Enter).commit, "支道");
+    let taught: Vec<_> = e.learner().records().iter().filter(|r| r.word == "支道").collect();
     assert!(!taught.is_empty(), "choosing a word other than the shown one teaches it");
     assert!(taught.iter().all(|r| r.reading == ["ㄓ", "ㄉㄠˋ"]), "the learned reading is the lexicon's, not the typed one");
     assert!(e.learner().records().iter().all(|r| r.reading.first().map(String::as_str) != Some("ㄗ")), "nothing under the typed reading");
 
     // The lookup also goes by the lexicon reading: typing the slip again now shows the taught word.
-    assert_eq!(type_syls(&mut e, Layout::Standard, "ㄗ ㄉㄠˋ").preedit, "之道");
+    assert_eq!(type_syls(&mut e, Layout::Standard, "ㄗ ㄉㄠˋ").preedit, "支道");
 }
 
 /// Choosing the word that is shown rewrites the span too, and teaches nothing.
@@ -520,7 +519,6 @@ fn the_learning_guard_does_not_depend_on_whether_the_learner_has_records() {
         let mut e = Engine::new_with_packs(&root().join("data/lexicon"), Layout::Standard, Some((&root().join("data/packs"), 1))).unwrap();
         e.load_lm(&lm("bigram.sjlm")).unwrap();
         e.load_tinylm(&lm("tinylm.sjtl")).unwrap();
-        e.load_colloquial(&lm("colloquial.sjlm")).unwrap();
         e.set_rerank(true).unwrap();
         e.set_fuzzy(BITS_0_4).unwrap();
         e.set_today(Some(DAY));

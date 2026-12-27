@@ -2,7 +2,7 @@
 //! pack's score. The model is the Kneser-Ney toy of eval/golden/kn-tiny (他, 佔, 占, 起床, 起牀; bigram 他→占 kept; side file; classes),
 //! whose vocabulary holds the pack words used here, with kept bigrams.
 use core::engine::{Engine, Key, KeyKind, Layout};
-use core::lm::{decode, decode_from, decode_segment_learned, history, CappedLexicon, End, Lm, Profile, PACK_OOV_TAG};
+use core::lm::{decode, decode_from, decode_segment_learned, history, CappedLexicon, End, Lm, Profile, EOS_SCALE, PACK_OOV_TAG, WORD_PEN};
 use core::Lexicon;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,14 +67,14 @@ fn pack_word_term_is_the_unknown_word_term() {
     assert_eq!(packed.best_lp(&syls("ㄓㄢˋ"), "占"), Some(-0.05), "not capped");
     assert_eq!(packed.best_lp(&syls("ㄓㄢˋ"), "站"), Some(-3.0), "no unseen penalty");
     // the term: the unknown word after <s>, then the sentence end after an unknown word
-    let want = lm.word_by_id(lam, lm.context_of("<s>"), None, -0.05) + lm.eos(lam, UNKNOWN);
+    let want = lm.word_by_id(lam, lm.context_of("<s>"), None, -0.05) + WORD_PEN + lm.eos(lam, UNKNOWN) * EOS_SCALE;
     close(score_of(&b, "占"), want);
     assert!((score_of(&a, "占") - want).abs() > 1e-3, "premise: the model's contribution is visible without the pack");
     // a word that is not in the pack is unchanged, bit for bit
     assert_eq!(score_of(&a, "佔").to_bits(), score_of(&b, "佔").to_bits());
     // the successor of a pack word has no context (ctx_of(None)); 他 after 占 has a kept bigram in the model
     let after = score_of(&nbest(&packed, &lm, "ㄓㄢˋ ㄊㄚ", "<s>", End::Eos), "占他");
-    close(after, lm.word_by_id(lam, lm.context_of("<s>"), None, -0.05) + lm.word(lam, UNKNOWN, "他", -2.0) + lm.eos(lam, "他"));
+    close(after, lm.word_by_id(lam, lm.context_of("<s>"), None, -0.05) + WORD_PEN + lm.word(lam, UNKNOWN, "他", -2.0) + WORD_PEN + lm.eos(lam, "他") * EOS_SCALE);
 }
 
 /// No pack: `with_packs` with empty rows is `new`, and the pack set is empty so nothing is a pack word.
@@ -139,7 +139,7 @@ fn total_score_treats_a_pack_word_as_unknown_in_every_place() {
     pick_word(&mut e, "他");
     type_syllable(&mut e, l, "ㄓㄢ", Some('ˋ'));
     let top = nbest(&cap, &lm, "ㄓㄢˋ", "他", End::Eos);
-    let fixed_term = lm.word_by_id(lam, lm.context_of("<s>"), None, -2.0);
+    let fixed_term = lm.word_by_id(lam, lm.context_of("<s>"), None, -2.0) + WORD_PEN;
     close(e.total_score().unwrap(), fixed_term + top[0].0);
     // (3) a fixed pack word that closes the segment: 他 picked, ㄓㄢˋ typed before it
     let mut e = engine(&lm, &lex, &["他"], "");
@@ -149,7 +149,7 @@ fn total_score_treats_a_pack_word_as_unknown_in_every_place() {
     type_syllable(&mut e, l, "ㄓㄢ", Some('ˋ'));
     let next = End::Next { word: "他", lp: -2.0, delta: 0.0 };
     let top = nbest(&cap, &lm, "ㄓㄢˋ", "<s>", next);
-    close(e.total_score().unwrap(), top[0].0 + lm.eos(lam, UNKNOWN));
+    close(e.total_score().unwrap(), top[0].0 + lm.eos(lam, UNKNOWN) * EOS_SCALE);
 }
 
 /// The Python decoder's output (tools/gen_pack_oov.py) reproduced byte for byte, for three pack sets, both starts (`<s>` and the

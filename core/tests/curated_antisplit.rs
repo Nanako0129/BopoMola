@@ -98,12 +98,12 @@ fn is_curated_empty_curated_bits_is_safe_and_covers_all_sources() {
     capped_med.set_word_boost(true, WORD_BOOST);
 
     // Source 1: names-add.tsv
-    assert!(capped_med.is_curated("臺灣藝大"), "names-add.tsv word must be curated");
-    assert!(capped_med.is_curated("台灣藝大"), "names-add.tsv word must be curated");
+    assert!(capped_med.is_curated("八方雲集國際"), "names-add.tsv word must be curated");
+    assert!(capped_med.is_curated("八十八良葉舍"), "names-add.tsv word must be curated");
     // Source 2: overlay-add.tsv `slang` ONLY vs non-slang (`wikt`, `manual`)
-    assert!(capped_med.is_curated("不意外"), "overlay-add.tsv slang word must be curated");
-    assert!(!capped_med.is_curated("一一對應"), "overlay-add.tsv wikt word must NOT be curated");
-    assert!(!capped_med.is_curated("米雅歌"), "overlay-add.tsv manual word must NOT be curated");
+    assert!(capped_med.is_curated("被蛋雕"), "overlay-add.tsv slang word must be curated");
+    assert!(!capped_med.is_curated("一一相應"), "overlay-add.tsv wikt word must NOT be curated");
+    assert!(!capped_med.is_curated("丼物"), "overlay-add.tsv manual word must NOT be curated");
     // Source 3: ROW_PACK pack words vs --extra-overlay
     assert!(lex_med.is_pack_word("鼻中膈矯正"));
     assert!(capped_med.is_curated("鼻中膈矯正"), "enabled medical pack word must be curated");
@@ -116,7 +116,7 @@ fn is_curated_empty_curated_bits_is_safe_and_covers_all_sources() {
     capped_med.set_word_boost(false, WORD_BOOST);
     assert!(!capped_med.is_curated("屏大"), "disabled word-boost must NOT be curated");
     assert!(!capped_med.is_curated("白質"), "disabled medical-boost must NOT be curated");
-    assert!(capped_med.is_curated("不意外"), "slang remains curated when boost is off");
+    assert!(capped_med.is_curated("被蛋雕"), "slang remains curated when boost is off");
     capped_med.set_word_boost(true, 0.0);
     assert!(!capped_med.is_curated("屏大"), "0.0 word-boost must NOT be curated");
     assert!(!capped_med.is_curated("白質"), "0.0 medical-boost must NOT be curated");
@@ -140,9 +140,9 @@ fn is_curated_empty_curated_bits_is_safe_and_covers_all_sources() {
     .unwrap()
     .with_word_boost(&wb_nonames);
     capped_nonames.set_word_boost(true, WORD_BOOST);
-    assert!(!capped_nonames.is_curated("臺灣藝大"), "--no-names must omit names-add.tsv");
-    assert!(!capped_nonames.is_curated("台灣藝大"), "--no-names must omit names-add.tsv");
-    assert!(capped_nonames.is_curated("不意外"), "--no-names keeps slang");
+    assert!(!capped_nonames.is_curated("八方雲集國際"), "--no-names must omit names-add.tsv");
+    assert!(!capped_nonames.is_curated("八十八良葉舍"), "--no-names must omit names-add.tsv");
+    assert!(capped_nonames.is_curated("被蛋雕"), "--no-names keeps slang");
     assert!(capped_nonames.is_curated("鼻中膈矯正"), "--no-names keeps enabled packs");
     assert!(capped_nonames.is_curated("白質"), "--no-names keeps base word-boost");
 }
@@ -155,7 +155,6 @@ fn mapped_capped_core_and_engine_share_pack_switching_preserve_curated_parity() 
     let pdir = r.join("data/packs");
     let lm_path = r.join("data/lm/bigram.sjlm");
     let tl_path = r.join("data/lm/tinylm.sjtl");
-    let col_path = r.join("data/lm/colloquial.sjlm");
 
     let tmp = make_temp_dir("mapped");
     for e in std::fs::read_dir(&src_dir).unwrap() {
@@ -183,23 +182,22 @@ fn mapped_capped_core_and_engine_share_pack_switching_preserve_curated_parity() 
     assert_eq!(core_text.source(), "text");
     let capped_text = CappedLexicon::layered(lex_text, core_text, &lm, Some(&demote)).unwrap();
 
-    for w in ["臺灣藝大", "台灣藝大", "不意外", "鼻中膈矯正", "一一對應", "米雅歌"] {
+    for w in ["八方雲集國際", "八十八良葉舍", "被蛋雕", "鼻中膈矯正", "一一相應", "丼物"] {
         assert_eq!(
             capped_mapped.is_curated(w),
             capped_text.is_curated(w),
             "mapped vs text is_curated mismatch for {w}"
         );
     }
-    assert!(capped_mapped.is_curated("臺灣藝大"));
-    assert!(capped_mapped.is_curated("不意外"));
+    assert!(capped_mapped.is_curated("八方雲集國際"));
+    assert!(capped_mapped.is_curated("被蛋雕"));
     assert!(capped_mapped.is_curated("鼻中膈矯正"));
-    assert!(!capped_mapped.is_curated("一一對應"));
+    assert!(!capped_mapped.is_curated("一一相應"));
 
     // Verify mapped Engine (`capped_source() == "mmap"`) + `Engine::new_shared` pack switching (enabling/disabling PACK_MEDICAL).
     let mut e_def = Engine::new_with_packs(&tmp.0, Layout::Standard, Some((&pdir, def_mask))).unwrap();
     e_def.load_lm(&lm_path).unwrap();
     e_def.load_tinylm(&tl_path).unwrap();
-    e_def.load_colloquial(&col_path).unwrap();
     e_def.set_profile(Profile::Formal).unwrap();
     e_def.set_rerank(true).unwrap();
     assert_eq!((e_def.lexicon_source(), e_def.predidx_source(), e_def.capped_source()), ("mmap", "mmap", "mmap"));
@@ -249,13 +247,11 @@ fn real_shipped_engine_and_rerank_pattern_protect_curated_medical_span() {
     let pdir = r.join("data/packs");
     let lm_path = r.join("data/lm/bigram.sjlm");
     let tl_path = r.join("data/lm/tinylm.sjtl");
-    let col_path = r.join("data/lm/colloquial.sjlm");
     let med_mask = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY | PACK_MEDICAL;
 
     let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&pdir, med_mask))).unwrap();
     e.load_lm(&lm_path).unwrap();
     e.load_tinylm(&tl_path).unwrap();
-    e.load_colloquial(&col_path).unwrap();
     e.set_profile(Profile::Formal).unwrap();
     e.set_rerank(true).unwrap();
 

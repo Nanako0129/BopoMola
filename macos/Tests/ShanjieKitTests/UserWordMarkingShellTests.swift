@@ -441,11 +441,11 @@ final class UserWordMarkingShellTests: XCTestCase {
             c.type(RerankRow.standardKeys)
             XCTAssertFalse(r.runner.held.isEmpty, "premise: a job is with the runner")
             r.mark(3)
-            XCTAssertEqual(r.thick, "在過去")
+            XCTAssertEqual(r.thick, "就規定")
             XCTAssertTrue(c.press(Keys.enter))
             XCTAssertEqual(r.runner.waited, 0)
             XCTAssertEqual([c.client.text, c.client.marked], ["", RerankRow.ngram])
-            XCTAssertEqual(r.words, ["在過去"])
+            XCTAssertEqual(r.words, ["就規定"])
             r.runner.drain()
             XCTAssertEqual(c.client.marked, RerankRow.ngram, "what was corrected before the mark is not shown")
         }

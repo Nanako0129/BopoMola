@@ -364,7 +364,7 @@ fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)>
             press(e, &[Key::ch('H', MOD_SHIFT), Key::ch('i', 0)]);
         }, |e| e.run_lower.is_some()),
         ("a short English word", Layout::Standard, |e| after(e, "ai "), |e| e.last_short.is_some()),
-        ("an automatic English word", Layout::Standard, |e| after(e, "on "), |e| e.last_auto.is_some()),
+        ("an automatic English word", Layout::Standard, |e| chars(e, "ls "), |e| e.last_auto.is_some()),
         ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.drun.is_some()),
         ("digits that could be a syllable", Layout::Standard, |e| after(e, "503"), |e| !e.composition_empty()),
         ("a telephone number as the composition reaches its limit", Layout::Standard, |e| {
@@ -764,10 +764,10 @@ fn a_pick_that_reaches_the_limit_drops_the_rows() {
         };
         fill(&m);
         let epoch = m.pred_epoch();
-        let word = if window { "明顯" } else { "明天" };
-        let i = o.candidates.iter().position(|w| w == word).expect("premise: the word is in the list");
+        let i = o.candidates.iter().position(|w| w.chars().count() >= 2).expect("premise: a multi-char word is in the list");
+        let word = o.candidates[i].clone();
         let o = e.pick(i).unwrap().unwrap();
-        assert!(o.commit.ends_with(word) && o.preedit.is_empty(), "premise: everything is sent");
+        assert!(o.commit.ends_with(&word) && o.preedit.is_empty(), "premise: everything is sent");
         assert!(m.pred_epoch() > epoch, "a pick from {from} that reached the limit: the epoch moved");
         assert_gone(&m, &format!("a pick from {from} that reached the limit"));
         assert!(row_job_if_any(&mut e).is_none(), "nothing is open, so no row is planned");

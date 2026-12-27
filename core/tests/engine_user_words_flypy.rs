@@ -78,12 +78,12 @@ fn model_of(pairs: &[(&str, &str)]) -> Arc<Lm> {
     (0..words.len()).for_each(|i| b.extend((if i < 2 { 0u64 } else { 10 }).to_le_bytes()));
     b.extend((firsts.len() as u32).to_le_bytes());
     firsts.iter().for_each(|f| b.extend(f.to_le_bytes()));
-    firsts.iter().for_each(|f| b.extend((8 * seen.iter().filter(|p| p.0 == *f).count() as u64).to_le_bytes()));
+    firsts.iter().for_each(|f| b.extend((2 * seen.iter().filter(|p| p.0 == *f).count() as u64).to_le_bytes()));
     b.extend(0u32.to_le_bytes());
     firsts.iter().for_each(|f| b.extend((seen.iter().filter(|p| p.0 <= *f).count() as u32).to_le_bytes()));
     b.extend((seen.len() as u32).to_le_bytes());
     seen.iter().for_each(|p| b.extend(p.1.to_le_bytes()));
-    seen.iter().for_each(|_| b.extend(8u32.to_le_bytes()));
+    seen.iter().for_each(|_| b.extend(2u32.to_le_bytes()));
     Arc::new(Lm::parse(&b).unwrap())
 }
 fn dir() -> PathBuf {
@@ -479,7 +479,7 @@ fn a_pick_starts_from_the_best_of_the_sound() {
                 let learn = Learn { learner: &learner, before: "我們", after: None, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user };
                 let nb = decode_segment_toneless(&capped, &segment(&keys(R)), &no_model(), 0.5, "<s>", End::Eos, 64, Some(&learn), true, 0, 0.0, None, true, None).unwrap();
                 let own = &nb[0].1[0].0;
-                assert!(own.0.as_str() == picked && (own.1 - (best + 3.0)).abs() < 1e-12, "{picked}: {} {}", own.0.as_str(), own.1);
+                assert!(own.0.as_str() == picked && (own.1 - (best + core::lm::LEARN_EPS * 0.5)).abs() < 1e-12, "{picked}: {} {}", own.0.as_str(), own.1);
             }
         }
     }
@@ -633,7 +633,7 @@ fn a_word_is_among_the_first_two_of_its_length() {
     assert_eq!(e.user_words_open(&dir()), None);
     let words = [
         (R, W), ("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國"), ("ㄕˋ ㄐㄧㄝˋ", "士介"), ("ㄐㄧㄥ ㄐㄧˋ", "經紀"), ("ㄒㄧ ㄨㄤˋ", "西望"), ("ㄓ ㄉㄠˋ", "之道"), ("ㄅㄨˋ ㄊㄨㄥˊ", "部童"), ("ㄉㄧˋ ㄧ", "地醫"),
-        ("ㄍㄨㄥ ㄙ", "宮司"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄕˊ ㄍㄨㄤ ㄨ", "拾光屋"), ("ㄏㄨㄟˋ ㄑㄧㄢ ㄉㄢ", "會簽單"), ("ㄧˋ ㄐㄧˋ", "遺蹟"), ("ㄧㄢˊ ㄐㄧㄡˋ", "言就"),
+        ("ㄍㄨㄥ ㄙ", "宮司"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄕˊ ㄍㄨㄤ ㄨ", "拾光屋"), ("ㄏㄨㄟˋ ㄑㄧㄢ ㄉㄢ", "會簽單"), ("ㄧˋ ㄒㄧㄤˋ", "意象"), ("ㄧㄢˊ ㄐㄧㄡˋ", "言就"),
     ];
     let mut places = [0; 2];
     for (r, w) in words {
@@ -679,10 +679,10 @@ fn a_word_also_learned_takes_the_higher_score() {
         let own = &nb[0].1[0].0;
         assert!(own.0.as_str() == W && (own.1 - want).abs() < 1e-12, "{}", own.1);
     }
-    // The window sees the same day: today the word stands below 月心 (-1.9), which it was above when it was learned.
+    // The window sees the same day: today the word stands below 月心 (-1.3), which it was above when it was learned.
     let d = dir();
     fs::write(d.join(LEARNING), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t2\t{}\n", core::learn_store::HEADER, DAY - 14)).unwrap();
-    let mut e = tiny(&format!("{LEX}ㄩㄝˋ-ㄒㄧㄣ 月心 -1.9\nㄩㄝˋ-ㄒㄧㄣ 閱薪 -1.5\n"), &d);
+    let mut e = tiny(&format!("{LEX}ㄩㄝˋ-ㄒㄧㄣ 月心 -1.3\nㄩㄝˋ-ㄒㄧㄣ 閱薪 -1.0\n"), &d);
     e.user_word_add(R, W).unwrap();
     for text in [&keys(R)[..], &keys(R)[..3]] {
         assert_eq!(shown(&mut e, "", text).candidates[..3], ["閱薪", "月心", W], "{text}");
@@ -1003,11 +1003,11 @@ fn what_was_corrected_is_what_is_sent_and_learned() {
     }
     assert!(sent > 0, "premise");
     // At the start of a sentence a pick is learned with the reading of the syllable behind it: here one that only the corrected text has.
-    let o = on(&mut e, "", "ㄊㄚ ㄇㄣ˙ ㄇㄢˋ ㄇㄢˋ ㄉㄜ˙ ㄗㄡˇ ㄍㄨㄛˋ ㄌㄞˊ", "她們", k(KeyKind::Space));
-    assert_eq!((o.preedit.as_str(), fix(&mut e).as_deref()), ("她們滿滿的走過來", Some("她們慢慢地走過來")), "premise");
-    assert_eq!(e.key(k(KeyKind::Space)).unwrap().commit, "她們慢慢地走過來");
+    let o = on(&mut e, "", "ㄊㄚ ㄇㄣ˙ ㄅㄧㄢ ㄧˋ ㄕ ㄅㄞˋ ㄌㄜ˙", "她們", k(KeyKind::Space));
+    assert_eq!((o.preedit.as_str(), fix(&mut e).as_deref()), ("她們便宜失敗了", Some("她們編譯失敗了")), "premise");
+    assert_eq!(e.key(k(KeyKind::Space)).unwrap().commit, "她們編譯失敗了");
     let learned: Vec<_> = e.learner().records().iter().filter(|r| r.word == "她們").map(|r| r.context.as_str()).collect();
-    assert_eq!(learned, ["^>ㄇㄢˋ"]);
+    assert_eq!(learned, ["^>ㄅㄧㄢ"]);
 }
 
 #[test]

@@ -59,8 +59,9 @@ def main():
     base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays(), variants=ime.VARIANT_TSV)
     lm = L.BigramLM(os.path.join(ROOT, "data", "lm", "bigram.sjlm"), classes=True)
     capped = L.cap_overlay(base, ime.capping_words(), lm)
+    vo = {(more, less): key for key, less, more in ime.parse_variant_order(open(ime.VARIANT_TSV, encoding="utf-8").read())}
     for more, less in [("堂姐", "堂姊"), ("加濕器", "加溼器"), ("長姐", "長姊")]:
-        key = base.by_word[less][0]
+        key = vo[(more, less)]
         sc = dict(capped.by_reading[key])
         assert sc[more] >= sc[less] + ime.VARIANT_GAP - 1e-12, (more, less, sc[more], sc[less])
     print("ok")

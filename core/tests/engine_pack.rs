@@ -3,7 +3,7 @@
 //! (data/lm/bigram.sjlm); fails loudly without them, never skips. The pack is a fixture written here, so the test does not
 //! depend on the generated data/packs/acg-add.tsv.
 use core::engine::*;
-use core::lm::Profile;
+use core::lm::{Profile, EOS_SCALE, WORD_PEN};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -17,7 +17,7 @@ fn lm_path() -> PathBuf {
 }
 
 /// Two names the base lexicon lacks, with the scores build_acg_pack.py gives 3- and 5-character words.
-const PACK: &str = "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\nㄧㄥˊ-ㄏㄨㄛˇ-ㄔㄨㄥˊ-ㄓ-ㄇㄨˋ\t螢火蟲之墓\t-6.17843815\tacg\n";
+const PACK: &str = "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-5.00000000\tacg\nㄧㄥˊ-ㄏㄨㄛˇ-ㄔㄨㄥˊ-ㄓ-ㄇㄨˋ\t螢火蟲之慕\t-5.00000000\tacg\n";
 
 fn tempdir(name: &str, pack: Option<&str>) -> PathBuf {
     tempdir_files(name, &pack.map(|p| ("acg-add.tsv", p)).into_iter().collect::<Vec<_>>())
@@ -124,7 +124,7 @@ fn the_pack_switch_changes_the_result_and_off_is_identical_to_no_pack_file() {
     let on = run(Some((&with, PACK_ACG)));
     assert!(on != plain);
     let firsts = |outs: &[Output], word: &str| outs.iter().filter(|o| o.selected == Some(0) && o.candidates.first().map(String::as_str) == Some(word)).count();
-    for word in ["碇源堂", "螢火蟲之墓"] {
+    for word in ["訂源堂", "螢火蟲之慕"] {
         assert_eq!(firsts(&on, word), 2, "{word} is not the first candidate in chat and formal with the pack");
         assert_eq!(firsts(&plain, word), 0, "{word} is already the first candidate without the pack");
     }
@@ -173,7 +173,7 @@ fn the_it_pack_has_its_own_bit_and_file() {
     assert_eq!(window_first(Some((&both, PACK_ACG | PACK_IT)), &syls), vec!["圖像生成"; 2]);
     // The anime pack's word still works beside it.
     let acg = window_first(Some((&both, PACK_ACG | PACK_IT)), &["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"]);
-    assert_eq!(acg, vec!["碇源堂"; 2]);
+    assert_eq!(acg, vec!["訂源堂"; 2]);
     for d in [both, none] {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -200,7 +200,7 @@ fn the_beauty_pack_has_its_own_bit_and_file() {
     assert_eq!(window_first(Some((&both, PACK_BEAUTY)), &syls), vec!["碧莉菁華"; 2]);
     assert_eq!(window_first(Some((&both, PACK_ACG | PACK_IT | PACK_BEAUTY)), &syls), vec!["碧莉菁華"; 2]);
     // The other packs' words still work beside it.
-    assert_eq!(window_first(Some((&both, PACK_ACG | PACK_IT | PACK_BEAUTY)), &["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"]), vec!["碇源堂"; 2]);
+    assert_eq!(window_first(Some((&both, PACK_ACG | PACK_IT | PACK_BEAUTY)), &["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"]), vec!["訂源堂"; 2]);
     assert_eq!(window_first(Some((&both, PACK_ACG | PACK_IT | PACK_BEAUTY)), &["ㄊㄨˊ", "ㄒㄧㄤˋ", "ㄕㄥ", "ㄔㄥˊ"]), vec!["圖像生成"; 2]);
     for d in [both, none] {
         let _ = std::fs::remove_dir_all(d);
@@ -335,7 +335,7 @@ fn the_meme_pack_has_its_own_bit_and_file() {
     for other in [&["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"][..], &["ㄊㄨˊ", "ㄒㄧㄤˋ", "ㄕㄥ", "ㄔㄥˊ"], &["ㄅㄧˋ", "ㄌㄧˇ", "ㄐㄧㄥ", "ㄏㄨㄚˊ"]] {
         assert_eq!(window_first(on, other), window_first(off, other), "the meme bit changed {other:?}");
     }
-    assert_eq!(window_first(on, &["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"]), vec!["碇源堂"; 2]);
+    assert_eq!(window_first(on, &["ㄉㄧㄥˋ", "ㄩㄢˊ", "ㄊㄤˊ"]), vec!["訂源堂"; 2]);
     assert_eq!(window_first(on, &["ㄊㄨˊ", "ㄒㄧㄤˋ", "ㄕㄥ", "ㄔㄥˊ"]), vec!["圖像生成"; 2]);
     for d in [both, none] {
         let _ = std::fs::remove_dir_all(d);
@@ -407,7 +407,7 @@ fn an_unknown_pack_bit_is_refused() {
 /// (`read_packs_detailed`); the fixture files have no trailing newline, and the second file still joins the first.
 #[test]
 fn the_quote_bit_reads_quotes_add_tsv_only() {
-    let (acg_row, quote_row) = (PACK.lines().next().unwrap(), PACK.lines().nth(1).unwrap()); // 碇源堂 acg, 螢火蟲之墓 as the quote
+    let (acg_row, quote_row) = (PACK.lines().next().unwrap(), PACK.lines().nth(1).unwrap()); // 訂源堂 acg, 螢火蟲之慕 as the quote
     let quote_row = quote_row.replace("\tacg", "\tquotes"); // no trailing newline
     let d = tempdir_files("quotes", &[("acg-add.tsv", acg_row), ("quotes-add.tsv", &quote_row)]);
     let only_acg = tempdir_files("only-acg", &[("acg-add.tsv", acg_row)]);
@@ -418,11 +418,11 @@ fn the_quote_bit_reads_quotes_add_tsv_only() {
     assert!(run(Some((&only_acg, PACK_QUOTES))) == plain, "the quote bit with no quotes file changes the engine");
     assert!(run(Some((&only_quotes, PACK_ACG))) == plain, "the ACG bit read quotes-add.tsv");
     let acg = run(Some((&d, PACK_ACG)));
-    assert_eq!((firsts(&acg, "碇源堂"), firsts(&acg, "螢火蟲之墓")), (2, 0), "the ACG bit must give its word only");
+    assert_eq!((firsts(&acg, "訂源堂"), firsts(&acg, "螢火蟲之慕")), (2, 0), "the ACG bit must give its word only");
     let quotes = run(Some((&d, PACK_QUOTES)));
-    assert_eq!((firsts(&quotes, "碇源堂"), firsts(&quotes, "螢火蟲之墓")), (0, 2), "the quote bit must give its word only");
+    assert_eq!((firsts(&quotes, "訂源堂"), firsts(&quotes, "螢火蟲之慕")), (0, 2), "the quote bit must give its word only");
     let both = run(Some((&d, PACK_ALL)));
-    assert_eq!((firsts(&both, "碇源堂"), firsts(&both, "螢火蟲之墓")), (2, 2), "both bits must give both words");
+    assert_eq!((firsts(&both, "訂源堂"), firsts(&both, "螢火蟲之慕")), (2, 2), "both bits must give both words");
     assert!(run(Some((&only_acg, PACK_ALL))) == acg, "a missing quotes file next to the ACG bit changes the engine");
     for d in [d, only_acg, only_quotes] {
         let _ = std::fs::remove_dir_all(d);
@@ -456,7 +456,7 @@ fn the_names_layer_is_capped_on_the_engine_path() {
     assert_eq!(lm.count("鑫犇"), 0, "the fixture word must be one the corpus never saw");
     // The chat profile scores with its own trigram table since 通語 SJ-LM-7-9.7M: the first word starts from (<s>, <s>) and the floor of a context the table stores applies.
     let cfg = lm.scoring(Profile::Chat);
-    let total = |lp: f64| lm.word3(cfg, Some("<s>"), "<s>", "鑫犇", lp) + lm.eos3(cfg, Some("<s>"), "鑫犇");
+    let total = |lp: f64| lm.word3(cfg, Some("<s>"), "<s>", "鑫犇", lp) + WORD_PEN + lm.eos3(cfg, Some("<s>"), "鑫犇") * EOS_SCALE;
     let got = e.total_score().unwrap();
     assert!((got - total(-1.5)).abs() < 1e-12, "names row not capped: {got} vs {} (uncapped {})", total(-1.5), total(-0.5));
     let _ = std::fs::remove_dir_all(d);
@@ -480,7 +480,7 @@ fn an_anime_pack_word_keeps_its_score_on_the_engine_path() {
     assert_eq!(lm.count("鑫犇"), 0, "the fixture word must be one the corpus never saw");
     // The chat profile scores with its own trigram table since 通語 SJ-LM-7-9.7M: the first word starts from (<s>, <s>) and the floor of a context the table stores applies.
     let cfg = lm.scoring(Profile::Chat);
-    let total = |lp: f64| lm.word3(cfg, Some("<s>"), "<s>", "鑫犇", lp) + lm.eos3(cfg, Some("<s>"), "鑫犇");
+    let total = |lp: f64| lm.word3(cfg, Some("<s>"), "<s>", "鑫犇", lp) + WORD_PEN + lm.eos3(cfg, Some("<s>"), "鑫犇") * EOS_SCALE;
     let got = e.total_score().unwrap();
     assert!((got - total(-0.5)).abs() < 1e-12, "pack row capped: {got} vs {} (capped {})", total(-0.5), total(-1.5));
     let _ = std::fs::remove_dir_all(d);
@@ -493,35 +493,58 @@ fn an_anime_pack_word_keeps_its_score_on_the_engine_path() {
 #[test]
 fn offensive_and_political_slurs_are_absent_from_default_lexicon_and_predictions() {
     const REMOVED: &[&str] = &[
-        "不然你要投國民黨嗎", "中分龜頭", "乳包", "人多必有白癡", "低能卡", "你他媽", "供三小", "再啦幹",
-        "冥進黨", "印度仔", "台女", "台狗", "呆灣", "哇幹", "哇操", "嘴綠",
-        "噁男", "垃圾不分藍綠", "塔綠班", "大爆射", "媽的智障", "尼哥", "尻尻", "幹你娘",
-        "幹你媽", "幹你老師", "幹幹叫", "幹您娘", "愛支病", "懶叫比雞腿", "懶覺比雞腿", "懶趴",
-        "扁維拉", "挖操", "挖糙", "操你媽", "支八板", "支八版", "支那狗", "支那豬",
-        "支那豚", "支那賤畜", "支黑", "攻殺小", "智障青鳥", "柯糞", "柯黑", "殺小啦",
-        "母豬教", "玻璃睪丸", "甲甲", "甲賽", "破麻", "瞎雞巴", "瞎雞巴亂", "精障",
-        "綠共", "綠友友", "綠媒", "綠畜", "綠能你不能", "綠蛆", "習皇", "習維尼",
-        "脆上灣姐", "自盡吧", "舔共", "舔共仔", "英粉", "菸粉", "萊爾校長", "蔡陰魂",
-        "藍甲", "藍白紅", "藍白草", "肏你媽", "肏你媽屄", "肏屄", "肏逼", "蝦雞巴",
-        "蝦雞巴亂", "覽趴", "賤畜", "賴功德", "賴祥德", "賴粉", "近平坐下", "青鳥出征",
-        "韓狗", "韓黑", "餵屎", "馬囧", "高級外省人", "黑鬼",
+        "不然你要投國民黨嗎", "中共同路人", "中出", "中出羊子", "中分龜頭", "中狗", "乳包", "二屄",
+        "二逼", "五毛黨", "人多必有白癡", "人妖", "低能兒", "低能卡", "你他媽", "你媽死了",
+        "供三小", "假屌", "假韓粉", "做婊", "傻屄", "傻屌", "傻逼", "內射",
+        "共匪", "共狗", "再啦幹", "冥進黨", "半殘廢", "印度仔", "去死", "去死一死",
+        "口交惡徒", "口內射精", "口淫", "台女", "台巴子", "台毒", "台狗", "台蛙",
+        "吃洋腸", "呆灣", "哇幹", "哇操", "嘴綠", "噁男", "垃圾不分藍綠", "基進側翼",
+        "塔綠班", "塔綠班之歌", "大爆射", "大黑屌", "妓者", "妖豔賤貨", "姦夫", "姦夫淫婦",
+        "姦婦", "姦屍", "姦恁娘", "娼婦", "婊子", "婊子立牌坊", "婊子養的", "婊砸",
+        "媽的智障", "小婊砸", "小畜生", "小粉紅", "尻射", "尻尻", "尻槍", "尼哥",
+        "屌你", "屌你老母", "屌毛", "屌環", "屍姦", "屎忽", "屎忽鬼", "屎洞",
+        "屎眼", "屙屎", "幹你娘", "幹你媽", "幹你老師", "幹幹叫", "幹您娘", "弱智",
+        "弱智兒", "弱智化", "強姦民意", "心機婊", "愛支病", "懶叫", "懶叫比雞腿", "懶覺比雞腿",
+        "懶趴", "我肏", "扁維拉", "指姦", "挖操", "挖糙", "操你妹", "操你娘",
+        "操你媽", "操我", "操死", "操逼", "支八板", "支八版", "支那", "支那人",
+        "支那共產黨", "支那狗", "支那語", "支那豚", "支那豬", "支那賤畜", "支黑", "攻殺小",
+        "放屎", "救救菜英文", "日你媽", "智障兒", "智障者", "智障青鳥", "有用的白痴", "柯糞",
+        "柯黑", "死媽", "死爸", "死阿陸", "死雜種", "殘廢人", "殺小啦", "母豬教",
+        "泰國人妖", "洋五毛", "洋腸", "淫娃", "淫婦", "淫棍", "淫水", "淫液",
+        "淫獸", "淫穴", "淫紋", "淫蕩女", "淫虐", "淫賊", "淫賤", "滯台中國人",
+        "滯台支那人", "燒炭黨", "狗娘養的", "狗幹", "狗雜碎", "狗雜種", "猛幹", "獨裁者去死",
+        "獸姦", "王八千", "玻璃睪丸", "生中出", "生番", "甲甲", "甲賽", "番仔",
+        "白賊義", "白鬼", "瞎雞巴", "瞎雞巴亂", "破鞋", "破麻", "粉蛆", "精障",
+        "精障者", "糞蛆", "綠共", "綠友友", "綠媒", "綠毒", "綠營側翼", "綠畜",
+        "綠能你不能", "綠茶婊", "綠蛆", "綠衛兵", "美國去死", "習皇", "習皇帝", "習維尼",
+        "老母豬", "老畜生", "老破麻", "聖母婊", "肉便器", "肏你媽", "肏你媽屄", "肏屄",
+        "肏逼", "脆上灣姐", "膣屄", "自盡吧", "舔共", "舔共仔", "花蓮王", "英粉",
+        "草你媽", "菜英文沒在怕", "菸粉", "萊爾校長", "蔡陰魂", "蕩婦", "藍甲", "藍白紅",
+        "藍白草", "蝦雞巴", "蝦雞巴亂", "覺青", "覽趴", "賣國奴", "賣國賊", "賤婢",
+        "賤畜", "賤貨", "賴功德", "賴皇", "賴祥德", "賴粉", "近平坐下", "迷姦水",
+        "阿陸仔", "陰道內射精", "雞巴", "雞巴毛", "青鳥出征", "韓狗", "韓黑", "顏射",
+        "餵屎", "香港黑警", "馬囧", "馬皇降臨", "騷貨", "體內射精", "高級外省人", "鬼島",
+        "黑警", "黑警死全家", "黑鬼",
     ];
     let banned: std::collections::HashSet<&str> = REMOVED.iter().copied().collect();
-    assert_eq!(banned.len(), 94);
+    assert_eq!(banned.len(), 251);
 
     // 1. None of the 80 removed entries may appear in shipped always-on lexicon or default meme pack files.
-    for (rel, word_col) in [
-        ("data/lexicon/slang-add.tsv", 0usize),
-        ("data/lexicon/overlay-add.tsv", 1usize),
-        ("data/packs/meme-add.tsv", 1usize),
-        ("data/packs/meme-sources.tsv", 0usize),
+    for (rel, word_col, by_ws) in [
+        ("data/lexicon/mcbpmf-data.txt", 1usize, true),
+        ("data/lexicon/slang-add.tsv", 0usize, false),
+        ("data/lexicon/overlay-add.tsv", 1usize, false),
+        ("data/lexicon/names-add.tsv", 1usize, false),
+        ("data/packs/meme-add.tsv", 1usize, false),
+        ("data/packs/meme-sources.tsv", 0usize, false),
     ] {
         let text = std::fs::read_to_string(root().join(rel)).unwrap();
         for (idx, line) in text.lines().enumerate() {
-            if line.is_empty() || line.starts_with('#') {
+            if line.is_empty() || line.starts_with('#') || (by_ws && line.starts_with('_')) {
                 continue;
             }
-            if let Some(word) = line.split('\t').nth(word_col) {
+            let word = if by_ws { line.split_whitespace().nth(word_col) } else { line.split('\t').nth(word_col) };
+            if let Some(word) = word {
                 assert!(!banned.contains(word), "{rel}:{} still contains removed word `{word}`", idx + 1);
             }
         }

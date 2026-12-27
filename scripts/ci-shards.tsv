@@ -19,16 +19,20 @@ pr	share	core/engine_auto_english
 pr	extra	core/engine_share
 pr	pack	core/pack_layer
 pr	pack	core/engine_cap
-# windows 1, about 512 s; 2 about 512 s.
+# windows 1 (~30 m) and 2 (~28 m) rebalanced for Step 29 v1.4.0 models (run 52174954478).
 windows	1	core/engine_cap
 windows	1	core/engine_share
 windows	1	core/engine_auto_english
 windows	1	core/engine_learn
 windows	1	core/engine_pool_recur
-# debug 1, about 415 s; 2 about 412 s.
+windows	1	core/pack_layer
+windows	1	core/engine_mixed
+windows	1	core/engine_digits
+# debug 1 (~16 m) and 2 (~25 m) rebalanced for Step 29 v1.4.0 models (run 52174954478).
 debug	1	core/engine_auto_english
 debug	1	core/engine_pool_recur
 debug	1	core/engine_lm
 debug	1	core/engine_learn
 debug	1	core/engine_share
 debug	1	core/engine_replay
+debug	1	core/pack_layer

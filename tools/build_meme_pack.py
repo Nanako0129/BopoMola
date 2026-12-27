@@ -941,9 +941,8 @@ def domain_rerank_prober(tag, packs_dir=PACKS, sentences_path=None):
     lm_dir = os.path.dirname(B.LM)
     tinylm = os.path.join(lm_dir, "tinylm.sjtl")
     colloq = os.path.join(lm_dir, "colloquial.sjlm")
-    for p in (tinylm, colloq):
-        if not os.path.exists(p):
-            raise SystemExit(f"{p} is missing (auto_protect needs the shipping tinylm and colloquial models)")
+    if not os.path.exists(tinylm):
+        raise SystemExit(f"{tinylm} is missing (auto_protect needs the shipping tinylm model)")
 
     def run_picks(rows_file, profile, d, level=None):
         out = os.path.join(d, f"picks-{profile}-{level or 'ng'}.tsv")
@@ -951,7 +950,7 @@ def domain_rerank_prober(tag, packs_dir=PACKS, sentences_path=None):
                "--packs", ",".join([*names, tag]), "--packs-dir", d, "--threads", str(B.THREADS), *IT.SHIP_ARGS]
         if level is not None:
             cmd += ["--tinylm", tinylm, "--rerank-level", level]
-            if profile == "chat":
+            if profile == "chat" and os.path.exists(colloq):
                 cmd += ["--colloquial-core", colloq]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         picks = {}

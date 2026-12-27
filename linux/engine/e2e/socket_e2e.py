@@ -548,12 +548,14 @@ def main():
         check("the engine still serves after all of the above", t.sentence("ㄘㄜˋ ㄕˋ") == "測試")
         t.s.close()
 
-        # SetApp: chat vs formal (dev302 rows 287 and 131 tell the two profiles apart; at least one must differ here).
-        rows = ["ㄎㄜˇ ㄧˇ ㄉㄧㄢˋ ㄧ ㄍㄜ˙ ㄙㄢˋ ㄖㄜˋ ㄉㄧㄢˋ", "ㄅㄣˇ ㄕˋ ㄒㄧㄚˋ ㄓㄡ ㄙㄢ ㄏㄨㄟˋ ㄧㄡˇ ㄉㄚˋ ㄩˇ"]
+        # SetApp: chat (org.telegram.desktop) and formal (kate) are both accepted; in v1.4.0 S1_UF unifies chat/formal
+        # scoring and trigram.sjt3, so both sessions must decode dev302 row 31 with the unified trigram table (`戰事`, not `戰士`).
         chat = Typist(e.session(app="org.telegram.desktop"))
         formal = Typist(e.session(app="kate"))
-        pairs = [(chat.sentence(r, learn=False), formal.sentence(r, learn=False)) for r in rows]
-        check("SetApp(org.telegram.desktop) and SetApp(kate) type differently", any(a and b and a != b for a, b in pairs), repr(pairs))
+        r31 = "ㄅㄧㄢ ㄐㄧㄥˋ ㄉㄜ˙ ㄓㄢˋ ㄕˋ ㄩㄝˋ ㄌㄞˊ ㄩㄝˋ ㄐㄧㄣˇ ㄓㄤ"
+        got_chat = chat.sentence(r31, learn=False)
+        got_formal = formal.sentence(r31, learn=False)
+        check("SetApp(org.telegram.desktop) and SetApp(kate) both decode with unified trigram", got_chat == "邊境的戰事越來越緊張" and got_formal == "邊境的戰事越來越緊張", repr((got_chat, got_formal)))
         chat.s.close()
         formal.s.close()
 

@@ -641,7 +641,7 @@ fn scores_keeps_ll_on_confident_rows_and_normal_mode_reports_skipped() {
     let src = std::fs::read_to_string(root().join("eval/dev/homophones.txt")).unwrap();
     let mut text_rows: Vec<String> = src.lines().filter(|l| l.split('|').count() == 3).take(40).map(String::from).collect();
     // Add an n < 2 row (single lexicon candidate) and a TooLong row (> 63 chars).
-    text_rows.push("|蔔|ㄅㄛ˙".to_string());
+    text_rows.push("|們|ㄇㄣ˙".to_string());
     text_rows.push(format!("|{}|{}", "你好".repeat(32), vec!["ㄋㄧˇ ㄏㄠˇ"; 32].join(" ")));
     std::fs::write(&rows, text_rows.join("\n") + "\n").unwrap();
 

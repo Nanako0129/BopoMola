@@ -144,18 +144,18 @@ impl Drop for LearnDir {
     }
 }
 
-/// docs/spec/decoder.md §6.5, a fuzzy word keeps its marker under a learning boost: 之道 is taught for ㄓ ㄉㄠˋ (the record of a pick made in the window,
-/// as engine_fuzzy.rs does), and ㄗ ㄉㄠˋ is typed again. The learned boost puts 之道 first and it is read through the fuzzy-sound
+/// docs/spec/decoder.md §6.5, a fuzzy word keeps its marker under a learning boost: 支道 is taught for ㄓ ㄉㄠˋ (the record of a pick made in the window,
+/// as engine_fuzzy.rs does), and ㄗ ㄉㄠˋ is typed again. The learned boost puts 支道 first and it is read through the fuzzy-sound
 /// alternative still, so the stretch is a rescue: skipped by the fuzzy rule (`fuzzy_skips` 1), never by the learning guard
 /// (`guard_skips` 0, though the guard would take the word for a boosted one).
 #[test]
 fn a_fuzzy_first_path_with_a_learned_boost_counts_as_a_fuzzy_skip_only() {
-    let dir = LearnDir::new("fuzzy-first", &[("^>$", "ㄓ-ㄉㄠˋ", "之道", 1)]);
+    let dir = LearnDir::new("fuzzy-first", &[("^>$", "ㄓ-ㄉㄠˋ", "支道", 5)]);
     let syls = ["ㄗ", "ㄉㄠˋ"];
     let mut e = dir.engine();
     assert!(!e.learner().is_empty(), "premise: the record is loaded");
     let o = type_syls(&mut e, &syls);
-    assert_eq!(o.preedit, "之道", "premise: the learned word is first (it is 知道 without the record)");
+    assert_eq!(o.preedit, "支道", "premise: the learned word is first (it is 知道 without the record)");
     assert!(e.take_rerank_job().is_none(), "no job");
     assert_eq!((e.fuzzy_skips(), e.guard_skips()), (1, 0));
 }

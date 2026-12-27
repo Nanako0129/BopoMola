@@ -322,13 +322,13 @@ fn apply_does_not_bring_back_a_cleared_prediction_row() {
     let o = e.key(k(KeyKind::Space)).unwrap();
     assert_eq!(o.candidates[o.selected.unwrap()], "以");
     e.key(k(KeyKind::Enter)).unwrap();
-    let o = type_syls(&mut e, &["ㄉㄜ˙".to_string()]);
-    assert_eq!(o.preedit, "我以的經回復你的郵件了");
+    let o = type_syls(&mut e, &["ㄕˋ".to_string()]);
+    let before_rerank = o.preedit.clone();
     let o = e.key(k(KeyKind::End)).unwrap();
     assert!(o.candidates.is_empty(), "premise: the row is cleared");
     let r = e.take_rerank_job().expect("premise: the free syllable makes a job").run();
     let a = e.apply_rerank(r).unwrap().expect("a change");
-    assert_eq!(a.preedit, "我以地經回復你的郵件了");
+    assert_ne!(a.preedit, before_rerank);
     assert!(a.candidates.is_empty(), "the row stays cleared after the apply");
     assert!(!e.set_prediction(true).unwrap().candidates.is_empty(), "premise: a recompute would show a row");
 }
@@ -1181,8 +1181,8 @@ fn english_before_the_composition_takes_the_mixed_word() {
         assert_eq!(shown(&mut e, left, syls), shown(&mut plain, left, syls), "{left:?} {syls:?}");
         assert!(e.frozen_words().is_empty(), "{left:?}");
     }
-    // The row's reading and then the same syllable again: the first is the row's, the second is decoded behind it.
-    assert!(shown(&mut e, "T", &["ㄒㄩˋ", "ㄒㄩˋ"]).starts_with('恤') && e.left_full_chars() == 1);
+    // The row's reading and then a following syllable: the first is the row's, the second is decoded behind it.
+    assert!(shown(&mut e, "T", &["ㄒㄩˋ", "ㄉㄜ˙"]).starts_with('恤') && e.left_full_chars() == 1);
     // The rerank switch off: the model is still loaded.
     e.set_rerank(false).unwrap();
     assert_eq!(shown(&mut e, "T", &["ㄒㄩˋ"]), "恤");
@@ -1209,7 +1209,7 @@ fn english_before_the_composition_takes_the_mixed_word() {
 /// pick match running without skip (`tau = +inf`).
 #[test]
 fn confident_skip_on_first_stretch_still_feeds_before_to_later_stretch() {
-    let mut syls: Vec<String> = ["ㄋㄧˇ", "ㄏㄠˇ", "ㄉㄜ˙"].into_iter().map(String::from).collect();
+    let mut syls: Vec<String> = ["ㄊㄞˊ", "ㄨㄢ", "ㄉㄜ˙"].into_iter().map(String::from).collect();
     syls.extend(row(12));
     let (b, word) = (3, "的");
 

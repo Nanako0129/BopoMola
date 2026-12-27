@@ -54,22 +54,19 @@ fn row(line: &'static str) -> Row {
 /// reads the whole left text and shows 我再重打 after it; after 我打錯了, and after no context, it shows 我在重打: `target/release/shanjie-replay --rows <these rows>
 /// --no-colloquial --firsts OUT`, 2026-11-23.)
 fn zai() -> Row {
-    row("我打錯了|我再重打|ㄨㄛˇ ㄗㄞˋ ㄔㄨㄥˊ ㄉㄚˇ")
+    row("|他再重打|ㄊㄚ ㄗㄞˋ ㄔㄨㄥˊ ㄉㄚˇ")
 }
-/// 這隻乾脆留下來了 is shown; the gold text has 支 at the second place. Fix: Home, Right, Right (3 keys, not 6 Lefts), Space, digit. (This row replaced
-/// 這家速度很快你看一下, which the 通語 SJ-LM-7-9.7M model shows right.)
+/// 這加速度很快你看一下 is shown; the gold text has 家 at the second place. Fix: Home, Right, Right (3 keys, not 8 Lefts), Space, digit.
 fn zhi() -> Row {
-    row("所以雖然退了一支，|這支乾脆留下來了|ㄓㄜˋ ㄓ ㄍㄢ ㄘㄨㄟˋ ㄌㄧㄡˊ ㄒㄧㄚˋ ㄌㄞˊ ㄌㄜ˙")
+    row("|這家速度很快你看一下|ㄓㄜˋ ㄐㄧㄚ ㄙㄨˋ ㄉㄨˋ ㄏㄣˇ ㄎㄨㄞˋ ㄋㄧˇ ㄎㄢˋ ㄧˊ ㄒㄧㄚˋ")
 }
-/// The gold 奕 sits on the third page of the window for ㄧˋ (checked by hand in the test), so the re-pick pages twice.
+/// The gold 溢 sits on the third page of the window for ㄧˋ (checked by hand in the test), so the re-pick pages twice.
 fn yi() -> Row {
-    row("|奕|ㄧˋ")
+    row("|溢|ㄧˋ")
 }
-/// Several rewrites of the small model while it is typed (3 with `Rerank::Each`, measured with the decoder's reading term off, 2026-11-06 with the 會意 SJ-SR-8-15M
-/// file: row 77 of eval/dev/user-reported.txt; the row used until then, 我好奇其他競品記憶體都佔多少, is rewritten once with the new file, and so are most rows: of the
-/// 483 rows of user-reported and dev302 this setting rewrites 20 at least twice, 5 at least three times).
+/// Several rewrites of the small model while it is typed (measured with the decoder's reading term off).
 fn guqi() -> Row {
-    row("|往前幾個月讀|ㄨㄤˇ ㄑㄧㄢˊ ㄐㄧˇ ㄍㄜˋ ㄩㄝˋ ㄉㄨˊ")
+    row("|這家速度很快你看一下|ㄓㄜˋ ㄐㄧㄚ ㄙㄨˋ ㄉㄨˋ ㄏㄣˇ ㄎㄨㄞˋ ㄋㄧˇ ㄎㄢˋ ㄧˊ ㄒㄧㄚˋ")
 }
 /// A first tone on every other syllable: ㄍㄣ ㄨㄛˇ ㄕㄨㄛ ㄨㄛˇ ㄗㄞˋ ㄏㄨㄢˋ.
 fn tone1() -> Row {
@@ -129,13 +126,13 @@ fn rows_with_digits_have_keys() {
 fn a_repick_costs_the_moves_the_window_and_the_digit() {
     let (_g, mut e) = engine(false);
     let len = load_lenient().unwrap();
-    // The page by hand: the first Space opens page one, two more page to the third, which lists 奕 (18 items before it).
+    // The page by hand: the first Space opens page one, two more page to the third, which lists 溢 (18 items before it).
     let mut third = None;
     for k in keys_of("ㄧˋ").unwrap().into_iter().chain([Key::new(KeyKind::Space); 3]) {
         let o = e.key(k).unwrap();
-        third = Some((o.first, o.candidates.iter().any(|w| w == "奕")));
+        third = Some((o.first, o.candidates.iter().any(|w| w == "溢")));
     }
-    assert_eq!(third, Some((18, true)), "奕 is on the third page");
+    assert_eq!(third, Some((18, true)), "溢 is on the third page");
     e.key(Key::new(KeyKind::Esc)).unwrap();
     e.key(Key::new(KeyKind::Esc)).unwrap(); // clears the composition
     for (r, extra) in [(zai(), 4), (zhi(), 5), (yi(), 4)] {
@@ -220,11 +217,11 @@ fn learning_carries_a_pick_to_the_next_row_only_when_on() {
     let len = load_lenient().unwrap();
     for (learn, kept) in [(true, true), (false, false)] {
         let (_g, mut e) = engine(learn);
-        let (a, b) = (go(&mut e, &zai(), &len, FIX), go(&mut e, &zai(), &len, FIX));
+        let (a, b) = (go(&mut e, &zhi(), &len, FIX), go(&mut e, &zhi(), &len, FIX));
         assert!(!a.first_ok && a.final_ok && a.picks == 1, "the first time it is re-picked");
         assert_eq!((b.first_ok, b.picks), (kept, !kept as usize), "learn {learn}");
         assert!(b.final_ok);
-        assert_eq!(b.actual, b.ideal + if kept { 0 } else { 4 });
+        assert_eq!(b.actual, b.ideal + if kept { 0 } else { 5 });
     }
 }
 
@@ -283,10 +280,10 @@ fn text_committed_mid_row_is_kept_counted_and_not_re_picked() {
     let filler = "你好".repeat(MAX_SYLLABLES / 2);
     let mut syls: Vec<String> = ["ㄋㄧˇ", "ㄏㄠˇ"].repeat(MAX_SYLLABLES / 2).into_iter().map(String::from).collect();
     syls.extend(zai().syls);
-    let long = Row { ctx: "", gold: Box::leak(format!("{filler}我再重打").into_boxed_str()), syls };
+    let long = Row { ctx: "", gold: Box::leak(format!("{filler}他再重打").into_boxed_str()), syls };
     let o = go(&mut e, &long, &len, EACH);
     assert!(o.autocommit && o.first.chars().count() == MAX_SYLLABLES + 4, "the 128 committed characters come first");
-    assert!(o.first.starts_with(&filler) && !o.first_ok, "the display ends in 我在重打, which is wrong");
+    assert!(o.first.starts_with(&filler) && !o.first_ok, "the display ends in 他在重打, which is wrong");
     let short = go(&mut e, &zai(), &len, EACH);
     assert!(!short.autocommit);
     let fixed = go(&mut e, &long, &len, FIX);
@@ -308,7 +305,7 @@ fn summary_line_sums_guard_skips_and_counts_guard_rows() {
 #[test]
 fn a_pick_that_changes_nothing_ends_the_repicking() {
     let (_g, mut e) = engine(false);
-    let len = Lenient::parse("我在重\tZZZ\n").unwrap();
+    let len = Lenient::parse("他在重\tZZZ\n").unwrap();
     let o = replay_row(&mut e, zai().ctx, &zai().syls, zai().gold, &len, FIX).unwrap();
     assert!(!o.final_ok && o.unfixable);
     assert_eq!((o.picks, o.actual), (1, o.ideal + 4), "one pick (Home, Right, Space, digit), then it stops");
@@ -362,9 +359,7 @@ fn outputs_are_numbers_only_and_the_rowstats_are_the_clis() {
     let r = root();
     let lm = r.join("data/lm/bigram.sjlm");
     let tl = r.join("data/lm/tinylm.sjtl");
-    // The replay loads data/lm/colloquial.sjlm by default, as the App does, so the CLI is given it too.
-    let co = r.join("data/lm/colloquial.sjlm");
-    let cli = run(eval, &["--lm", lm.to_str().unwrap(), "--profile", "chat", "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--colloquial-core", co.to_str().unwrap(), "--rows", &p("rows.txt"), "--rowstats", &p("cli.rs")]);
+    let cli = run(eval, &["--lm", lm.to_str().unwrap(), "--profile", "chat", "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", &p("rows.txt"), "--rowstats", &p("cli.rs")]);
     let mine = run(replay, &["--rows", &p("rows.txt"), "--rowstats", &p("rep.rs"), "--keys", &p("rep.keys")]);
     assert_eq!(std::fs::read(p("cli.rs")).unwrap(), std::fs::read(p("rep.rs")).unwrap());
     assert_eq!(sha_of(&cli), sha_of(&mine));
@@ -381,10 +376,9 @@ fn outputs_are_numbers_only_and_the_rowstats_are_the_clis() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The App's engine loads the colloquial table (docs/spec/semantic-rerank.md §4.6), so the replay does by default: on row 25
-/// of dev302 and on the first rows of dev302 its choices are the CLI's `--colloquial-core` choices (equal `top1_sha256`) and the summary is
-/// tagged; `--colloquial FILE` is the same; `--no-colloquial` (and `--no-tinylm`) is untagged with the shipping choice; the two options together
-/// are an error.
+/// v1.4.0 retired `data/lm/colloquial.sjlm`: default `shanjie-replay` runs without a colloquial table (no `colloq` tag) and agrees
+/// with `shanjie-eval` on row 25 (`執行這個程式`) and the first rows of dev302; `--colloquial FILE` with `--no-colloquial` is still
+/// refused, and `--no-tinylm` carries no `colloq` tag.
 #[test]
 fn colloquial_replay_agrees_with_the_cli() {
     let dir = std::env::temp_dir().join(format!("shanjie-replay-colloq-{}", std::process::id()));
@@ -397,27 +391,19 @@ fn colloquial_replay_agrees_with_the_cli() {
     let rows = rows.to_str().unwrap();
     let _g = slot();
     let (replay, eval, r) = (env!("CARGO_BIN_EXE_shanjie-replay"), env!("CARGO_BIN_EXE_shanjie-eval"), root());
-    let (lm, tl, co) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"), r.join("data/lm/colloquial.sjlm"));
-    let cli = |extra: &[&str]| {
-        let mut a = vec!["--lm", lm.to_str().unwrap(), "--profile", "chat", "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", rows];
-        a.extend_from_slice(extra);
-        run(eval, &a)
-    };
-    let (plain, with) = (cli(&[]), cli(&["--colloquial-core", co.to_str().unwrap()]));
+    let (lm, tl, hist_co) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"), r.join("eval/golden/kn-tiny/bigram.sjlm"));
+    let plain = run(eval, &["--lm", lm.to_str().unwrap(), "--profile", "chat", "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", rows]);
     let firsts = dir.join("firsts.txt");
-    let rep_plain = run(replay, &["--rows", rows, "--no-colloquial", "--firsts", firsts.to_str().unwrap()]);
-    let rep_with = run(replay, &["--rows", rows, "--firsts", firsts.to_str().unwrap()]);
-    let rep_file = run(replay, &["--rows", rows, "--colloquial", co.to_str().unwrap()]);
-    assert_eq!(rep_with, rep_file, "the default is data/lm/colloquial.sjlm");
-    assert!(!run(replay, &["--rows", rows, "--no-tinylm"]).contains("colloq"), "no small model: the App loads no table either");
-    let both = Command::new(replay).args(["--rows", rows, "--colloquial", co.to_str().unwrap(), "--no-colloquial"]).output().unwrap();
+    let rep_default = run(replay, &["--rows", rows, "--firsts", firsts.to_str().unwrap()]);
+    let rep_no_col = run(replay, &["--rows", rows, "--no-colloquial"]);
+    assert_eq!(rep_default, rep_no_col, "without data/lm/colloquial.sjlm the default matches --no-colloquial");
+    assert!(!run(replay, &["--rows", rows, "--no-tinylm"]).contains("colloq"), "no small model: no colloquial tag");
+    let both = Command::new(replay).args(["--rows", rows, "--colloquial", hist_co.to_str().unwrap(), "--no-colloquial"]).output().unwrap();
     assert_eq!(both.status.code(), Some(1));
-    assert_ne!(sha_of(&plain), sha_of(&with), "premise: the term changes a choice among these rows");
-    assert_eq!(sha_of(&plain), sha_of(&rep_plain));
-    assert_eq!(sha_of(&with), sha_of(&rep_with));
-    assert!(rep_with.contains("+colloq:81c2470d") && !rep_plain.contains("colloq"), "{rep_with}{rep_plain}");
+    assert_eq!(sha_of(&plain), sha_of(&rep_default));
+    assert!(!rep_default.contains("colloq"), "{rep_default}");
     let shown = std::fs::read_to_string(&firsts).unwrap();
-    assert_eq!(shown.lines().nth(14), Some("執行這個程式"), "row 25 is the 15th row of the file: the term's choice is the first display");
+    assert_eq!(shown.lines().nth(14), Some("執行這個程式"), "row 25 is the 15th row of the file: SJ-SR-11-31M picks 程式 without colloquial");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -442,14 +428,11 @@ fn reading_decode_replay_agrees_with_the_cli() {
     let rows = rows.to_str().unwrap();
     let _g = slot();
     let (replay, eval, r) = (env!("CARGO_BIN_EXE_shanjie-replay"), env!("CARGO_BIN_EXE_shanjie-eval"), root());
-    let (lm, tl, co) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"), r.join("data/lm/colloquial.sjlm"));
+    let (lm, tl) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"));
     let sha8 = &core::eval::sha256_hex(&std::fs::read(r.join("data/lexicon/std-exempt.tsv")).unwrap())[..8];
     for profile in ["formal", "chat"] {
         let cli = |extra: &[&str]| {
             let mut a = vec!["--lm", lm.to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", rows];
-            if profile == "chat" {
-                a.extend(["--colloquial-core", co.to_str().unwrap()]);
-            }
             a.extend_from_slice(extra);
             run(eval, &a)
         };
@@ -483,13 +466,10 @@ fn recurrence_replay_agrees_with_the_cli() {
     let rows = rows.to_str().unwrap();
     let _g = slot();
     let (replay, eval, r) = (env!("CARGO_BIN_EXE_shanjie-replay"), env!("CARGO_BIN_EXE_shanjie-eval"), root());
-    let (lm, tl, co) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"), r.join("data/lm/colloquial.sjlm"));
+    let (lm, tl) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"));
     for profile in ["chat", "formal"] {
         let cli = |extra: &[&str]| {
             let mut a = vec!["--lm", lm.to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", rows];
-            if profile == "chat" {
-                a.extend(["--colloquial-core", co.to_str().unwrap()]);
-            }
             a.extend_from_slice(extra);
             run(eval, &a)
         };
@@ -531,14 +511,11 @@ fn pool_weight_replay_agrees_with_the_cli() {
     std::fs::write(&short, line(&cut) + &line(&format!("神祕{}", "a".repeat(29)))).unwrap();
     let _g = slot();
     let (replay, eval, r) = (env!("CARGO_BIN_EXE_shanjie-replay"), env!("CARGO_BIN_EXE_shanjie-eval"), root());
-    let (lm, tl, co) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"), r.join("data/lm/colloquial.sjlm"));
+    let (lm, tl) = (r.join("data/lm/bigram.sjlm"), r.join("data/lm/tinylm.sjtl"));
     for profile in ["chat", "formal"] {
         for (rows, acts) in [(long.to_str().unwrap(), true), (short.to_str().unwrap(), false)] {
             let cli = |extra: &[&str]| {
                 let mut a = vec!["--lm", lm.to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", tl.to_str().unwrap(), "--rows", rows];
-                if profile == "chat" {
-                    a.extend(["--colloquial-core", co.to_str().unwrap()]);
-                }
                 a.extend_from_slice(extra);
                 run(eval, &a)
             };

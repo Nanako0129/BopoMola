@@ -251,17 +251,16 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 `shanjie --selftest`（`ShanjieKit/Selftest.swift`）：從 `Resources/` 建引擎並檢查，全部通過才 exit 0。不呼叫 TIS、不寫檔案或 UserDefaults、不建 `NSApplication` 或 IMK server；只往 stderr 寫固定訊息與回傳碼。檢查依序：
 
-1. 不帶詞包的引擎，標準排列載入 LM；在聊天與書面設定下打 dev302 第 131 列（`ㄅㄣˇ ㄕˋ ㄒㄧㄚˋ ㄓㄡ ㄙㄢ ㄏㄨㄟˋ ㄧㄡˇ ㄉㄚˋ ㄩˇ`），分別得到 `本市下週三會有大雨` 與 `本是下週三會有大雨`（書面設定有 `trigram.sjt3` 才是「本是」，所以也擋得到缺表）；第 10 列（`ㄑㄧˊ ㄓㄨㄥ ㄅㄠˋ ㄍㄠˋ ㄇㄧㄥˊ ㄊㄧㄢ ㄧㄠˋ ㄐㄧㄠ`）在聊天設定得到 `期中報告明天要交`（有 `trigram-chat.sjt3` 才是「交」，擋得到缺聊天表）。
-2. 帶詞包（動漫與遊戲、資訊與 AI、迷因與實況用語、美妝與保養，和殼出貨時一樣）的引擎重做 1，再要求 `ㄕㄣˊ ㄧㄡˊ ㄕˇ` 得到 `榊遊矢`、`ㄧㄥˊ ㄇㄨˋ ㄅㄠˇ ㄏㄨˋ ㄑㄧˋ` 得到 `螢幕保護器`、`ㄇㄟˊ ㄘㄞˇ ㄍㄠ` 得到 `眉彩膏`、`ㄎㄜˇ ㄧˇ ㄙㄜˋ ㄙㄜˋ` 得到 `可以色色`（`meme-add.tsv` 的第一列）；詞包缺檔、壞檔或沒生效都失敗。
-3. 載入小模型：第 65 列（`ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ`）語意校正開時得到 `我等一下再過去`、關時得到 `我等一下在過去`。
-4. 載入常談表：校正開、左文 `這間店的蛋糕很好吃`，第 108 列（`ㄋㄧˇ ㄧㄠˋ ㄅㄨˊ ㄧㄠˋ ㄔㄤˊ ㄔㄤˊ ㄎㄢˋ`）得到 `你要不要嚐嚐看`。
-5. 開中英混打，打 `rust` 加空白，組字區剛好是一個英文 token `rust`（無候選、沒有開著的英文段）。
+1. 不帶詞包的引擎，標準排列載入 LM；在聊天與書面設定下打 dev302 第 31 列（`ㄅㄧㄢ ㄐㄧㄥˋ ㄉㄜ˙ ㄓㄢˋ ㄕˋ ㄩㄝˋ ㄌㄞˊ ㄩㄝˋ ㄐㄧㄣˇ ㄓㄤ`），皆得到 `邊境的戰事越來越緊張`（有統一 `trigram.sjt3` 才是「戰事」，無表時為「戰士」，擋得到缺表）。
+2. 帶詞包（動漫與遊戲、資訊與 AI、迷因與實況用語、美妝與保養，和殼出貨時一樣）的引擎重做 1，再要求 `ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ` 得到 `混沌之治`、`ㄧㄥˊ ㄇㄨˋ ㄅㄠˇ ㄏㄨˋ ㄑㄧˋ` 得到 `螢幕保護器`、`ㄧㄢˇ ㄒㄧㄢˋ ㄧˋ ㄅㄧˇ` 得到 `眼線液筆`、`ㄊㄞˊ ㄨㄢ ㄋㄢˊ ㄅㄛ ㄨㄢˋ` 得到 `台灣難波萬`；詞包缺檔、壞檔或沒生效都失敗。
+3. 載入小模型：homophones 第 10 列（`ㄓㄥˋ ㄈㄨˇ ㄐㄩㄝˊ ㄉㄧㄥˋ ㄈㄟˋ ㄓˇ ㄓㄜˋ ㄒㄧㄤˋ ㄐㄧㄡˋ ㄍㄨㄟ ㄉㄧㄥˋ`）語意校正開時得到 `政府決定廢止這項舊規定`、關時得到 `政府決定廢止這項就規定`。（`colloquial.sjlm` 自 v1.4.0 起退役，自測不再載入常談表。）
+4. 開中英混打，打 `rust` 加空白，組字區剛好是一個英文 token `rust`（無候選、沒有開著的英文段）。
 
-選擇這幾列的原則：每一列要在「該載入的檔」有或沒有時給出不同的答案，所以缺檔、壞檔不會悄悄通過；模型或解碼改變導致兩種設定的答案變得相同時，換另一列（常數 `row131Standard`、`row10Standard`、`rerankRowStandard`、`colloquialRowStandard` 附有量測方式）。按鍵字串用空白代表第一聲，測試另從注音獨立推出同一串並斷言相同。
+選擇這幾列的原則：每一列要在「該載入的檔」有或沒有時給出不同的答案，所以缺檔、壞檔不會悄悄通過；模型或解碼改變導致答案變化時，換另一列（常數 `row31Standard`、`rerankRowStandard` 附有量測方式）。按鍵字串用空白代表第一聲，測試另從注音獨立推出同一串並斷言相同。
 
 沙盒：bundle 在沙盒裡，第一次執行 `--selftest` 時系統會建立那個 bundle ID 的 container；出貨 ID 的第一次執行還會把學習資料搬進去。所以本機只對拋棄式 ID 的 bundle 跑（`make selftest-bundled`，bundle 在 `build/selftest/善解（開發版）.app`），出貨 ID 的 selftest 只在 CI 跑。
 
-驗證：`SelftestTests`（`testPassesWithTheFullResources`，以及缺詞包、缺 IT 詞包、缺美妝詞包、缺迷因詞包、壞詞包、壞美妝詞包、壞迷因詞包、缺小模型、壞小模型、缺常談表、壞常談表、缺模型、缺 `classes.sjc`、缺書面與聊天 trigram、壞 trigram、缺詞庫、非模型檔各一個失敗案例；`lastFailure` 讓測試分辨是哪一項失敗，載入被拒不等於句子錯）；`make selftest-bundled` 與 `scripts/check-app.sh` 在 CI 執行；把 bundle 裡的 `bigram.sjlm` 改名後 selftest 必須 exit 非 0。
+驗證：`SelftestTests`（`testPassesWithTheFullResources`，以及缺詞包、缺 IT 詞包、缺美妝詞包、缺迷因詞包、壞詞包、壞美妝詞包、壞迷因詞包、缺小模型、壞小模型、缺模型、缺 `classes.sjc`、缺 `trigram.sjt3`、壞 `trigram.sjt3`、缺詞庫、非模型檔各一個失敗案例；`lastFailure` 讓測試分辨是哪一項失敗，載入被拒不等於句子錯）；`make selftest-bundled` 與 `scripts/check-app.sh` 在 CI 執行；把 bundle 裡的 `bigram.sjlm` 改名後 selftest 必須 exit 非 0。
 
 ## 7. 輸入選單
 
@@ -544,7 +543,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `make test-swift`（`swift test --package-path macos`）：`ShanjieKitTests` 的測試資料由 `Support.swift` 的 `TestData.files` 列出（`data/lexicon/*` 與 `data/lm/*` 的符號連結拼成和 App 的 `Resources` 相同的資料夾）；缺檔就失敗並說明怎麼取得，不跳過（唯一的選用項目是 `testBenchmark`）。測試一律經過真正的 C 核心。
 - 殼層測試用 `FakeClient`（模擬文字框，`insertText` 會取代組字）與 `FakePanel`，`Controller` 是 `Session` 加 `FakeClient`，把它設成 `nil` 等於 IMK 釋放 controller。涵蓋：打字送出、候選顯示與數字選字、帶 Caps Lock 的鍵不處理、組字中按表外鍵先送出、`commitComposition`、回傳碼非 0 的路徑（之後核心的組字也是空的）、聊天與書面設定可觀察的差異、組字擁有者三種情形（A 組字中對 B 按鍵、擁有者被釋放後 B 按鍵、B 組字中 A 的 `deactivate` 晚到）、擁有者改變時重設設定、安全輸入時擁有者的 `deactivate` 丟棄組字、非擁有者的 `deactivate` 不碰共用候選窗；拿掉擁有者檢查或把 `shanjie_engine_key` 改成固定回傳非 0 時至少一個測試要失敗。
 - 換鍵盤排列（`LayoutSwitchTests`，真的 `Resources`、真的核心）：同一個殼依序走完 12 種換法，每次都從組字到一半換，之後逐鍵和一開始就是該排列的殼比對（組字、候選窗、送出的字、選單、設定快照），引擎是同一個物件、沒有建置；選同一個排列時組字留著；掛上閒置計時器；雙拼方案（國標留著、離開期間改回微軟、自訂檔不見退回微軟）；詞包或載入模式在背景建置中與建好在等時換排列，只建一次、三樣都對；`set_layout` 失敗（現行引擎、背景建好的引擎）與沒有引擎時同步建一個，每個引擎恰好釋放一次；學過的字還在，寫檔失敗的「忘記」不會因換排列而復原。
-- 詞包切換（`PackSwitchTests`，真的 `Resources`、真的核心、手動完成的 `HeldPackBuilder`；檢查用的詞是 ㄕㄣˊ ㄧㄡˊ ㄕˇ，有動漫詞包是「榊遊矢」）：切換返回時現行引擎不變、仍打得出詞包的字；完成後換上並移除（或加回）詞包、收到 `didChangeSettings`；組字中（注音、未完成符號、數字緩衝、英文）不換、不送出，組字結束才換；連續切換最多建兩次、存活引擎 ≤ 2、共用部分 handle 在 `new_shared` 完成之後才釋放；切回原值不再建；建置失敗（缺必要的詞庫檔，或後段才失敗的 `std-exempt.tsv`）留在現行引擎、`engineBuilds` 多 2、補回檔案後下一次切換換得上；壞詞包與缺檔的詞包照 `docs/spec/lexicon-and-packs.md` §4.3 退讓、`loadedPackMask` 與 `packMask` 不同照樣換上、之後不再建；換上時重送設定；建置中換排列不作廢；每個引擎與共用部分 handle 恰好釋放一次（含 `Shell` 在建置中被釋放）；沒人要的引擎交給建置器佇列釋放、不在切換的呼叫裡釋放；有小模型與常談才走共用路徑；等著換上的結果在下一次切換的當下交給建置器（交出計數加 1、flush 後釋放恰好一次）；`QueuePackBuilder` 真的在另一條執行緒建、主執行緒換上、之後打得出字。突變（逐一做、每個都要以斷言失敗）：`setAcgPack` 仍同步重建、換上時不檢查組字、不檢查過期、失敗時清掉現行引擎、換上時不重送設定、過期比 `loadedPackMask`、切換時不釋放等著換上的結果。
+- 詞包切換（`PackSwitchTests`，真的 `Resources`、真的核心、手動完成的 `HeldPackBuilder`；檢查用的詞是 ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ，有動漫詞包是「混沌之治」）：切換返回時現行引擎不變、仍打得出詞包的字；完成後換上並移除（或加回）詞包、收到 `didChangeSettings`；組字中（注音、未完成符號、數字緩衝、英文）不換、不送出，組字結束才換；連續切換最多建兩次、存活引擎 ≤ 2、共用部分 handle 在 `new_shared` 完成之後才釋放；切回原值不再建；建置失敗（缺必要的詞庫檔，或後段才失敗的 `std-exempt.tsv`）留在現行引擎、`engineBuilds` 多 2、補回檔案後下一次切換換得上；壞詞包與缺檔的詞包照 `docs/spec/lexicon-and-packs.md` §4.3 退讓、`loadedPackMask` 與 `packMask` 不同照樣換上、之後不再建；換上時重送設定；建置中換排列不作廢；每個引擎與共用部分 handle 恰好釋放一次（含 `Shell` 在建置中被釋放）；沒人要的引擎交給建置器佇列釋放、不在切換的呼叫裡釋放；有小模型（及可選常談表）才走共用路徑；等著換上的結果在下一次切換的當下交給建置器（交出計數加 1、flush 後釋放恰好一次）；`QueuePackBuilder` 真的在另一條執行緒建、主執行緒換上、之後打得出字。突變（逐一做、每個都要以斷言失敗）：`setAcgPack` 仍同步重建、換上時不檢查組字、不檢查過期、失敗時清掉現行引擎、換上時不重送設定、過期比 `loadedPackMask`、切換時不釋放等著換上的結果。
 - 詞包切換的主執行緒時間（`PackSwitchBenchTests.testBenchmarkPackSwitch`，沒有 `SHANJIE_BENCH=1` 就 `XCTSkip`）：用 App 的佇列建置器、真的 `Resources` 與 release 核心、測試自己產生的合成選字記憶檔（50,000 筆一般加 2,000 筆新詞），動漫詞包關開交替切 10 次，各量 `setAcgPack` 呼叫、換上那一步與切換到換上，印三行 `pack-switch bench:`，斷言呼叫最長 ≤ 5 ms、換上最長 ≤ 50 ms。指令：`make rust` 之後 `SHANJIE_BENCH=1 swift test -c release --package-path macos --filter testBenchmarkPackSwitch`（在閒置窗跑）。
 - 雙拼方案（`ShuangpinTests`，真的核心）：三套方案各有不同的按鍵（微軟 `nihk`／`kl`、國標 `nihc`／`kk`、小鶴格式的自訂方案 `nihc`／`kd` 都打出「你好」與 ㄎㄞ）；切到國標立即生效、重建引擎與背景換詞包後仍在；INI、Rime YAML、vChewing JSON 三種格式的匯入立即生效、顯示清理過的檔名、切回內建再切回自訂不必重匯、「恢復預設」刪檔清名；組字中切換清掉組字區、丟掉排隊的工作、正在跑的工作回來不套用；啟動或換詞包時方案檔不見或損壞、偏好設定被竄改（沒有檔卻選自訂、檔名是數字）都 fail closed 到微軟雙拼並同步設定視窗；匯入一次只能一個、取消的結果丟掉；方案檔資料夾或檔案是連結、暫存檔是連結、FIFO、0 與 65,537 位元組都拒收（65,536 收），權限 0700／0600；選單與設定只寫「雙拼」、其他排列不顯示方案。日誌（`LogTests`）另跑一輪帶標記的路徑、檔名與方案內容（成功、失敗、找不到檔、切換、竄改、恢復預設），都不出現在日誌與標準輸出入。
 - `scripts/check-app.sh`（對建出來的 bundle）、`scripts/check-installer.sh`、`make selftest-bundled`：§1.2、§6.3。

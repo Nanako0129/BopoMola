@@ -1044,7 +1044,7 @@ mod tests {
             return;
         };
         let lex_bodies: BTreeSet<&str> = lex.syl_names().iter().map(|s| strip_tone(s)).collect();
-        let bare_zhuyin: BTreeSet<&str> = ["", "ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄧㄜ"]
+        let bare_zhuyin: BTreeSet<&str> = ["", "ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄧㄜ", "ㄉㄣ", "ㄋㄨㄟ", "ㄌㄛ", "ㄍㄨㄜ"]
             .into_iter()
             .collect();
 

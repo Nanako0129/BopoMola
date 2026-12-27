@@ -2,67 +2,43 @@ import CShanjie
 import Foundation
 
 /// `shanjie --selftest` (docs/spec/macos-shell.md §6): build the engine from Resources, load
-/// the LM, type dev302 row 131 with the standard layout and require the chat and formal top-1
-/// sentences and dev302 row 10 for the chat one, then build with the bundled ACG pack (Resources/packs), require the same sentences and one pack word, then load the
+/// the LM, type dev302 row 31 with the standard layout and require the unified trigram answer in both chat and formal profiles,
+/// then build with the bundled packs (Resources/packs), require the same sentence and one word from each default-on pack, then load the
 /// small model (Resources/tinylm.sjtl) and require the rerank to change a chat sentence, and the switch off not to (docs/spec/semantic-rerank.md §8.4), then switch English mixing on and require `rust` Space to revert to the English token `rust`
-/// (docs/spec/english-mixed.md §13.1), and the colloquial table (Resources/colloquial.sjlm): with the rerank on and the context
-/// 這間店的蛋糕很好吃 the chat sentence for dev302 row 108 must be 你要不要嚐嚐看 (docs/spec/semantic-rerank.md §4.6). Returns the exit status. Writes nothing but a fixed message and a return code to stderr; touches no file, UserDefaults, TIS, NSApplication or IMK server.
+/// (docs/spec/english-mixed.md §13.1). Returns the exit status. Writes nothing but a fixed message and a return code to stderr; touches no file, UserDefaults, TIS, NSApplication or IMK server.
 @MainActor
 public enum Selftest {
-    /// Row 131 `ㄅㄣˇ ㄕˋ ㄒㄧㄚˋ ㄓㄡ ㄙㄢ ㄏㄨㄟˋ ㄧㄡˇ ㄉㄚˋ ㄩˇ` on the standard layout (docs/spec/keys-and-composition.md §2.1);
-    /// it was row 10 before S2k, whose chat and formal answers the word-class term made equal, row 226
-    /// before dec-recombine, whose chat and formal answers the one-path-per-(surface, last word) decoder made equal, and row 284
-    /// until 通語 SJ-LM-7-9.7M (docs/spec/decoder.md §3.6), whose chat and formal answers the new model made equal; a space is the first tone.
-    /// The tests derive the same keys from the zhuyin independently. Measured 2026-10-27 with the CLI on the final files
-    /// (`--context`, with and without `--packs acg,it`, n-gram first and the shipping rerank both give these): chat is 本市下週三會有大雨, formal 本是下週三會有大雨
-    /// with trigram.sjt3 beside the model and 本市下週三會有大雨 without it, so this also catches a missing formal table.
-    static let row131Standard = "1p3g4vu845. n0 cjo4u.3284m3"
-    /// Row 10 `ㄑㄧˊ ㄓㄨㄥ ㄅㄠˋ ㄍㄠˋ ㄇㄧㄥˊ ㄊㄧㄢ ㄧㄠˋ ㄐㄧㄠ`: the chat profile gives 期中報告明天要交 with trigram-chat.sjt3 beside the model and
-    /// 期中報告明天要教 without it (the formal profile gives 交 either way), so this catches a missing chat table.
-    static let row10Standard = "fu65j/ 1l4el4au/6wu0 ul4rul "
+    /// dev302 / homophones.txt row 31 `ㄅㄧㄢ ㄐㄧㄥˋ ㄉㄜ˙ ㄓㄢˋ ㄕˋ ㄩㄝˋ ㄌㄞˊ ㄩㄝˋ ㄐㄧㄣˇ ㄓㄤ` on the standard layout (docs/spec/keys-and-composition.md §2.1);
+    /// a space is the first tone. Both chat and formal profiles share the unified `trigram.sjt3` table in v1.4.0 (trigram-chat.sjt3 retired):
+    /// both give `邊境的戰事越來越緊張` with `trigram.sjt3` beside the model and `邊境的戰士越來越緊張` without it, so this catches a missing trigram table.
+    static let row31Standard = "1u0 ru/42k7504g4m,4x96m,4rup35; "
     static let expected: [(profile: UInt32, keys: String, text: String)] = [
-        (0, row131Standard, "本市下週三會有大雨"), (1, row131Standard, "本是下週三會有大雨"), (0, row10Standard, "期中報告明天要交"),
+        (0, row31Standard, "邊境的戰事越來越緊張"), (1, row31Standard, "邊境的戰事越來越緊張"),
     ]
 
-    /// The bundled word pack (docs/spec/lexicon-and-packs.md §4.1): 榊遊矢 `ㄕㄣˊ ㄧㄡˊ ㄕˇ` on the standard layout. The chat
-    /// profile spells it 神遊使 without the pack, so the sentence is the pack word only if the pack loaded. (碇源堂, the word until 通語 SJ-LM-7-9.7M, is in the new
-    /// model's vocabulary and comes out first without the pack; measured with the CLI 2026-10-27.)
-    static let packWordStandard = "gp6u.6g3"
-    static let packWord = "榊遊矢"
+    /// The bundled word pack (docs/spec/lexicon-and-packs.md §4.1): 混沌之治 `ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ` on the standard layout. The chat
+    /// profile spells it 混沌之至 without the pack, so the sentence is the pack word only if the pack loaded.
+    static let packWordStandard = "cjp42jp45 54"
+    static let packWord = "混沌之治"
     /// The bundled IT+AI pack (docs/spec/lexicon-and-packs.md §4.2, §4.3): 螢幕保護器 `ㄧㄥˊ ㄇㄨˋ ㄅㄠˇ ㄏㄨˋ ㄑㄧˋ` on the standard layout, chat profile. It is a row of the pack, and
-    /// both profiles spell it 螢幕保護氣 without the pack and 螢幕保護器 with it (measured with the CLI, 2026-10-27; 圖像生成, the word until 通語 SJ-LM-7-9.7M, comes out first
-    /// without the pack on the new model), so the sentence is the word only if the pack loaded. The pack is on in the
-    /// engine below, as the shell ships it.
+    /// both profiles spell it 螢幕保護氣 without the pack and 螢幕保護器 with it, so the sentence is the word only if the pack loaded.
     static let itWordStandard = "u/6aj41l3cj4fu4"
     static let itWord = "螢幕保護器"
-    /// The bundled beauty pack (docs/spec/lexicon-and-packs.md §4.2, §8.3): 眉彩膏 `ㄇㄟˊ ㄘㄞˇ ㄍㄠ` on the standard layout (docs/spec/keys-and-composition.md §2.1: ㄇ a, ㄟ o, ˊ 6; ㄘ h, ㄞ 9, ˇ 3;
-    /// ㄍ e, ㄠ l, a space for the first tone), chat profile, small model not yet loaded. Measured with the CLI in this worktree
-    /// (`shanjie-eval --lm data/lm/bigram.sjlm --profile chat --packs acg,it` against `--packs acg,it,beauty`, one row `|眉彩膏|ㄇㄟˊ ㄘㄞˇ ㄍㄠ`, `--dump`):
-    /// without the beauty bit the first is 沒採高, with it 眉彩膏 (2026-11-08), so the sentence is the word only if the beauty pack loaded.
-    static let beautyWordStandard = "ao6h93el "
-    static let beautyWord = "眉彩膏"
-    /// The bundled meme pack (docs/spec/lexicon-and-packs.md §4.4, §9.3): the first row of data/packs/meme-add.tsv, 可以色色 `ㄎㄜˇ ㄧˇ ㄙㄜˋ ㄙㄜˋ` on the standard layout (ㄎ d, ㄜ k, ˇ 3; ㄧ u, ˇ 3;
-    /// ㄙ n, ㄜ k, ˋ 4, twice), chat profile. Without the meme bit the chat engine's first is 可以瑟瑟, with it 可以色色 (`shanjie-eval --profile chat --packs acg,it,beauty` against `--packs acg,it,meme,beauty`, `--dump`), so the sentence is the word only if the meme pack loaded (checked on the built data: the first candidates differ).
-    static let memeWordStandard = "dk3u3nk4nk4"
-    static let memeWord = "可以色色"
+    /// The bundled beauty pack (docs/spec/lexicon-and-packs.md §4.2, §8.3): 眼線液筆 `ㄧㄢˇ ㄒㄧㄢˋ ㄧˋ ㄅㄧˇ` on the standard layout,
+    /// chat profile, small model not yet loaded. Without the beauty bit the first is 眼線液比, with it 眼線液筆, so the sentence is the word only if the beauty pack loaded.
+    static let beautyWordStandard = "u03vu04u41u3"
+    static let beautyWord = "眼線液筆"
+    /// The bundled meme pack (docs/spec/lexicon-and-packs.md §4.4, §9.3): 台灣難波萬 `ㄊㄞˊ ㄨㄢ ㄋㄢˊ ㄅㄛ ㄨㄢˋ` on the standard layout,
+    /// chat profile. Without the meme bit the chat engine's first is 台灣南波萬, with it 台灣難波萬, so the sentence is the word only if the meme pack loaded.
+    static let memeWordStandard = "w96j0 s061i j04"
+    static let memeWord = "台灣難波萬"
 
-    /// 通語 SJ-LM-7-9.7M (2026-10-27, docs/spec/decoder.md §3.6): dev302 row 65 `ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ` on the standard layout, chat profile, no left context,
-    /// the bundled packs loaded, the small model loaded and the colloquial table not yet: the n-gram's first is 我等一下在過去 and the rerank picks 我等一下再過去
-    /// (measured with the CLI on the final files, chat standard, `--packs acg,it --tinylm`, without `--colloquial-core`; the CLI's plain dev302 row 65 is the
-    /// same with `--context`). A space is the first tone. History: docs/spec/semantic-rerank.md §8.4: this row since 2026-10-12 (tinylm-v2 to v4); classes-v5 (μ 0.2) made the n-gram
-    /// itself give 再過去 and the sentence moved to row 27 (我已經回復你的郵件了 -> 回覆), which on the 通語 SJ-LM-7-9.7M files the rerank alone no longer changes (only
-    /// the colloquial term does). Row 25 (執行這個城市 -> 程式) is the device sentence (`DeviceRow` in the tests).
-    /// The tests derive the same keys from the zhuyin independently.
-    static let rerankRowStandard = "ji32/3u vu84y94eji4fm4"
-    static let rerankedText = "我等一下再過去"
-    static let ngramText = "我等一下在過去"
-
-    /// docs/spec/semantic-rerank.md §4.6: dev302 row 108 `ㄋㄧˇ ㄧㄠˋ ㄅㄨˊ ㄧㄠˋ ㄔㄤˊ ㄔㄤˊ ㄎㄢˋ` on the standard layout, chat profile, standard
-    /// strength, the bundled pack, the left context of that row. The n-gram's first and the rerank without the table give 你要不要常常看; the
-    /// colloquial term makes the rerank pick 嚐嚐看 (measured with the CLI, `--context`, one row: pick 0 without `--colloquial-core`, 1 with it).
-    static let colloquialRowStandard = "su3ul41j6ul4t;6t;6d04"
-    static let colloquialContext = "這間店的蛋糕很好吃"
-    static let colloquialText = "你要不要嚐嚐看"
+    /// v1.4.0 (docs/spec/semantic-rerank.md §8.4): homophones.txt row 10 `ㄓㄥˋ ㄈㄨˇ ㄐㄩㄝˊ ㄉㄧㄥˋ ㄈㄟˋ ㄓˇ ㄓㄜˋ ㄒㄧㄤˋ ㄐㄧㄡˋ ㄍㄨㄟ ㄉㄧㄥˋ`
+    /// on the standard layout, chat profile, no left context, with or without the bundled packs: the n-gram's first is 政府決定廢止這項就規定 and the rerank picks 政府決定廢止這項舊規定.
+    /// A space is the first tone. The tests derive the same keys from the zhuyin independently.
+    static let rerankRowStandard = "5/4zj3rm,62u/4zo4535k4vu;4ru.4ejo 2u/4"
+    static let rerankedText = "政府決定廢止這項舊規定"
+    static let ngramText = "政府決定廢止這項就規定"
 
     /// zhen-revert: `rust` then Space on the standard layout reverts to the raw keys at the third key (`s` over `r`'s column) and Space
     /// ends the run as one English token: the preedit is the word, no candidate window, no run left open.
@@ -117,18 +93,6 @@ public enum Selftest {
             guard c == 0 else { return fail("selftest: rerank typing failed, code", c) }
             guard shown == text else { return fail("selftest: unexpected rerank composition with the switch", on ? 1 : 0) }
         }
-        // The colloquial table, as the shell loads it after the small model: a bundle without it (or with one the core refuses), or where
-        // the term does nothing, fails here, so 常談 cannot ship silently doing nothing. The rerank and the context go back afterwards.
-        let colloquial = withPack.loadColloquial(path: resources.appendingPathComponent(Shell.colloquialFile).path)
-        guard colloquial == 0 else { return fail("selftest: shanjie_engine_load_colloquial failed, code", colloquial) }
-        if case .failed(let c) = withPack.setRerank(true) { return fail("selftest: shanjie_engine_set_rerank failed, code", c) }
-        let ctx = withPack.setLeftContext(colloquialContext)
-        guard ctx == 0 else { return fail("selftest: shanjie_engine_set_left_context failed, code", ctx) }
-        let (colloquialShown, cc) = typeReranked(colloquialRowStandard, withPack)
-        guard cc == 0 else { return fail("selftest: colloquial typing failed, code", cc) }
-        guard colloquialShown == colloquialText else { return fail("selftest: the colloquial term is not in effect, code", 0) }
-        _ = withPack.setLeftContext(nil)
-        if case .failed(let c) = withPack.setRerank(false) { return fail("selftest: shanjie_engine_set_rerank (off) failed, code", c) }
         // English mixing: a core that does not revert the raw keys fails here, so 中英混打 cannot ship silently doing nothing. The switch
         // goes back off afterwards, as it starts.
         if case .failed(let c) = withPack.setEnglish(true) { return fail("selftest: shanjie_engine_set_english failed, code", c) }

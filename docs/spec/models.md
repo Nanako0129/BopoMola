@@ -2,7 +2,7 @@
 
 這份寫的是現在的行為。
 
-範圍：App 內附的七個模型檔（清單、檔案格式、彼此的綁定、載入規則）、通語與辨類與承接與連文與會意的建置規則、台灣繁體語料轉換（tw-conv）。解碼公式見 `docs/spec/decoder.md`，語意校正的融合與強度見 `docs/spec/semantic-rerank.md`，詞庫與詞包的內容見 `docs/spec/lexicon-and-packs.md`，C 介面的回傳碼見 `docs/spec/c-abi.md`。
+範圍：App 內附的五個模型檔（清單、檔案格式、彼此的綁定、載入規則）、通語與辨類與承接與連文與會意的建置規則、台灣繁體語料轉換（tw-conv）。解碼公式見 `docs/spec/decoder.md`，語意校正的融合與強度見 `docs/spec/semantic-rerank.md`，詞庫與詞包的內容見 `docs/spec/lexicon-and-packs.md`，C 介面的回傳碼見 `docs/spec/c-abi.md`。
 
 ## 1. 模型清單與關於頁
 
@@ -12,13 +12,11 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 | 檔名 | 中文名 | 對外名稱 | 角色 |
 |---|---|---|---|
-| `bigram.sjlm` | 通語 | SJ-LM-7-9.7M | 二元語言模型 |
-| `classes.sjc` | 辨類 | SJ-WC-6-512C | 詞類表 |
-| `kn.sjkn` | 承接 | SJ-KN-2-397K | Kneser–Ney 接續次數側檔 |
-| `trigram.sjt3` | 連文 | SJ-CX-3-7.7M | 書面設定的三連詞表 |
-| `trigram-chat.sjt3` | 連文 | SJ-CX-3-950K | 聊天設定的三連詞表 |
-| `tinylm.sjtl` | 會意 | SJ-SR-10-31M | 語意校正用的小型字元模型 |
-| `colloquial.sjlm` | 常談 | SJ-CL-2-69K | 口語詞頻表 |
+| `bigram.sjlm` | 通語 | SJ-LM-8-18M | 二元語言模型（`SJLM0002`） |
+| `classes.sjc` | 辨類 | SJ-WC-7-512C | 詞類表 |
+| `kn.sjkn` | 承接 | SJ-KN-3-650K | Kneser–Ney 接續次數側檔 |
+| `trigram.sjt3` | 連文 | SJ-CX-4-11M | 統一三連詞表（聊天與書面共用；`trigram-chat.sjt3` 自 v1.4.0 起退役） |
+| `tinylm.sjtl` | 會意 | SJ-SR-11-31M | 語意校正用的小型字元模型（`SJTL0007`；`colloquial.sjlm` 自 v1.4.0 起退役） |
 
 - 形狀規則（建置檢查與 Swift 解析器共用）：檔尾是換行、整檔沒有 CR、每列剛好四個非空的 tab 分隔欄位（所以前導 tab、多一個 tab 都不合格）。建置檢查另外要求第二欄是 64 位小寫十六進位、同一個檔名不出現兩次；Swift 解析器不重複這兩條。
 - 一列不合格，Swift 解析器把整個檔當成讀不了（回傳空陣列），關於頁不顯示模型一節；不會只略過那一列。
@@ -41,7 +39,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 - `RESOURCES/models.tsv` 通過形狀規則；每列的雜湊等於 `ROOT/data/<檔名>.sha256`；`RESOURCES/<檔名>` 存在而且實際雜湊等於該列。
 - `RESOURCES` 裡每個副檔名為 `.sjlm`、`.sjc`、`.sjkn`、`.sjtl`、`.sjt3` 的檔，在 `models.tsv` 剛好有一列。新的模型若用新副檔名，要把它加進腳本裡的副檔名清單，否則「有檔沒有列」的檢查看不到它。
-- `check-app.sh` 另外要求 `RESOURCES/models.tsv` 與 `data/models.tsv` 逐位元組相同，並檢查授權署名檔（`LICENSES/CC-BY-SA-4.0-attribution.txt`）列出 `tinylm.sjtl`、`kn.sjkn`、`trigram.sjt3`、`trigram-chat.sjt3`。
+- `check-app.sh` 另外要求 `RESOURCES/models.tsv` 與 `data/models.tsv` 逐位元組相同，並檢查授權署名檔（`LICENSES/CC-BY-SA-4.0-attribution.txt`）列出 `bigram.sjlm`、`classes.sjc`、`kn.sjkn`、`trigram.sjt3`、`tinylm.sjtl`。
 
 ### 1.4 關於頁
 
@@ -57,29 +55,29 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 ### 1.6 驗證
 
 - `scripts/test-check-models.sh`（CI 跑）：用假的資料夾驗證 `build` 與 `bundle`——照原樣通過；列的雜湊與 `data/*.sha256` 不符、`data/lm` 的檔與列不符、檔案不在、欄位數不對、檔尾沒有換行、多一個 tab、前導 tab、CRLF、空欄位都要失敗並在訊息裡點名檔案；`bundle` 的有檔無列、列的雜湊不符、有列無檔、檔案雜湊不符都要失敗；`data/lm` 已下載時，repo 自己的 `models.tsv` 要通過。
-- Swift：`ModelListTests`（`testRowsInFileOrder`、`testEmptyFileHasNoRows`、`testRowWithTheWrongFieldCountMakesTheFileUnreadable`、`testMissingFileHasNoRows`、`testShapesTheBuildRefusesAreUnreadable`、`testTheRepoListHasTheSevenModels`）。
-- 實機：設定 → 關於 → 看到「模型」一節與七列，名稱與命名表一致。
+- Swift：`ModelListTests`（`testRowsInFileOrder`、`testEmptyFileHasNoRows`、`testRowWithTheWrongFieldCountMakesTheFileUnreadable`、`testMissingFileHasNoRows`、`testShapesTheBuildRefusesAreUnreadable`、`testTheRepoListHasTheFiveModels`）。
+- 實機：設定 → 關於 → 看到「模型」一節與五列，名稱與命名表一致。
 
 ## 2. 一組模型檔
 
 ### 2.1 綁定
 
-七個檔是一組，通語 `bigram.sjlm` 是根；其餘檔把它的雜湊（SHA-256，檔案全部位元組）寫在檔頭，載入時核對，不符就載入失敗，不會退回舊行為：
+五個檔是一組，通語 `bigram.sjlm` 是根；其餘檔把它的雜湊（SHA-256，檔案全部位元組）寫在檔頭，載入時核對，不符就載入失敗，不會退回舊行為：
 
 | 檔 | 綁定什麼 | 不符時 |
 |---|---|---|
 | `classes.sjc` | 通語的 SHA-256 與詞彙數 | 載入通語失敗 |
 | `kn.sjkn` | 通語的 SHA-256 與詞彙數 | 載入通語失敗 |
-| `trigram.sjt3`、`trigram-chat.sjt3` | 通語的 SHA-256 與詞彙數 | 載入通語失敗 |
+| `trigram.sjt3` | 通語的 SHA-256 與詞彙數（聊天與書面共用；若檔案旁另存歷史 `trigram-chat.sjt3` 則聊天優先使用它） | 載入通語失敗 |
 | `tinylm.sjtl` | 通語的 SHA-256；版本 4 起還有 `kn.sjkn` 的 SHA-256（§8.1） | `load_tinylm` 失敗，只用 n-gram |
-| `colloquial.sjlm` | 不綁通語 | 常談只在載入的會意檔的 SHA-256 等於核心常數 `PAIRED_TINYLM_SHA256` 時生效（§8.3） |
 
-- 換通語就要重建辨類、承接、兩張連文、重新匯出會意（檔頭記新的通語與承接雜湊），再把 `PAIRED_TINYLM_SHA256`（會意檔換了的話）、`data/*.sha256` 與 `models.tsv` 一起換。
-- 目前這組：通語 `e3fb6056…6148eb5a`，會意 `ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4`，常數 `PAIRED_TINYLM_SHA256` 與 `models.tsv` 的會意列相同（`core/src/colloquial.rs`、`data/models.tsv`）。
+- 歷史相容：`colloquial.sjlm`（常談）自 v1.4.0 起退役不再隨 App 內附，`core/src/colloquial.rs` 保留載入器但不配對現行會意檔。
+- 換通語就要重建辨類、承接、連文、重新匯出會意（檔頭記新的通語與承接雜湊），再把 `data/*.sha256` 與 `models.tsv` 一起換。
+- 目前這組：通語 `9b7d6f95…9943606b`（`SJ-LM-8-18M`，`SJLM0002`），會意 `b871e095…3530c35b`（`SJ-SR-11-31M`，`SJTL0007`）。
 
 ### 2.2 載入規則
 
-- `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；連文表依當前設定惰性單設定載入（TRIGRAM-SLIM-2A：`load_lm` 立即對當前設定的表——預設聊天 `trigram-chat.sjt3`、書面 `trigram.sjt3`——建立 `TempMapped` 暫時映射驗證後解除映射並轉為 `BlockFile`＋`BlockCache`，存在但壞掉回 3，另一設定的連文表僅記下路徑、不開啟也不映射，直到首次 `shanjie_engine_set_profile` 切到該設定時才開啟驗證並轉為 `BlockFile`；該表不存在時只是該設定不用連文，存在但壞掉或斷裂軟連結則 `shanjie_engine_set_profile` 回 3 並保留原本設定與組字狀態，不重設引擎）。`Arc<Lm>`（含 `ShanjieShared`）跨詞包重建共享同一組 `OnceLock`，載過一次就不重載。
+- `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；連文表依當前設定惰性單設定載入（v1.4.0 起出貨統一連文表 `trigram.sjt3` 供聊天與書面共用；若檔案旁另存歷史 `trigram-chat.sjt3` 則聊天優先使用它）：`load_lm` 立即對當前設定選中的連文表建立 `TempMapped` 暫時映射驗證後解除映射並轉為 `BlockFile`＋`BlockCache`，存在但壞掉回 3，另一設定的連文表僅記下路徑、不開啟也不映射，直到首次 `shanjie_engine_set_profile` 切到該設定時才開啟驗證並轉為 `BlockFile`（共用同檔時直接複用已載入物件）；該表不存在時只是該設定不用連文，存在但壞掉或斷裂軟連結則 `shanjie_engine_set_profile` 回 3 並保留原本設定與組字狀態，不重設引擎。`Arc<Lm>`（含 `ShanjieShared`）跨詞包重建共享同一組 `OnceLock`，載過一次就不重載。
 - 通語（`bigram.sjlm`）、索引檔（`bigram.sjli`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）、主詞庫（`lexicon-core.sjlx`）、預測索引（`predidx-core.sjpi`）與會意模型（`tinylm.sjtl`）在載入期皆經 `core/src/mmap.rs::open_regular_file`＋暫時唯讀映射 `TempMapped::from_open_file`（位於內層詞法作用域，保證在任何正常或錯誤路徑上皆早於 `File` 釋放）完成格式檢查與各檔要求的配對檢查（§2.1 表：檔頭記錄的通語、承接雜湊與詞彙數要和已載入的檔相符；這是配對檢查，不是每個檔自身的完整性檢查，檔案完整性由下載時的 `data/*.sha256` 核對，§11）後，立刻完整解除映射並保留同一已開 `File` handle 轉為 `BlockFile`（記憶體優先時全核心 0 個持久 `mmap` VMA；速度優先時改以整份映射檢查、封存後常駐，見下面「載入模式」那一條）：除 `tinylm.sjtl` 採 `BlockFile::read_direct_exact_at` 直接定位串流讀取以繞過 `BlockCache`（避免權重掃描沖掉熱 n-gram／詞庫／預測頁，`docs/spec/semantic-rerank.md` §2.4）外，其餘檔案皆經共用 4 KiB 固定容量 `BlockCache` 隨需讀取（`docs/spec/decoder.md` §3.5）。載入與使用期間這些檔案皆不可原地截斷或改寫（暫時映射期間會觸發 SIGBUS；`BlockFile` 讀取遇截斷或未預期 EOF 一律以固定無路徑訊息 `IO_PANIC_MSG` fail closed，經 C ABI 攔截回傳碼 4 且零資訊洩漏）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代。安裝與更新路徑都不在輸入法跑著時原地改寫隨附檔：
   - macOS 的安裝程式（「這台 Mac」與「只限我的帳號」）與 `scripts/install-ime.sh`：新 bundle 先複製到同一個檔案系統的暫存位置，舊的換名移開、新的換名到位，之後才結束舊程序。Sparkle 更新與 Homebrew cask 依那兩個工具的做法整包移入（換名）；cask 在新 bundle 到位後才結束舊程序。
   - Windows MSI：升級時舊版的解除安裝先嘗試結束 `shanjie-host.exe`（結束失敗就略過），再逐檔替換；正被使用的檔由 Windows Installer 換名移開、重新開機後刪除（仍載著舊 DLL 的 App 繼續讀舊檔）。解除安裝與修復同樣先嘗試結束 `shanjie-host.exe` 再刪檔。
@@ -287,7 +285,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 4.1 語料與權重
 
-通語 SJ-LM-7-9.7M 的計數：
+通語 SJ-LM-8-18M 的計數由 67 組公開來源（中文維基百科、口語核心池、g0v Slack `#rand0m`、OPUS OpenSubtitles v2018 繁體字幕、台灣政府公開法規／公報／新聞稿，以及台灣公開論壇、部落格與新聞媒體文章）依 §9 轉換與保留集比對守門計數並加權合併而得（上一版 SJ-LM-7-9.7M 的計數配置保留於下表供歷史參考）：
 
 | 來源 | 權重 |
 |---|---|
@@ -333,7 +331,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 6. 寫出 §3.1 的格式；先寫暫存檔再 rename；`--check` 重建並與現有檔比對 SHA-256 而不寫檔。
 
 - 出貨的通語用 `--prune 6`：門檻 2 時二元組檔約 220 MB、記憶體超過預算，量過的剪枝門檻中選 6。出貨的檔頭記 D = 0.75、剪枝門檻 6（工具預設仍是 2，重現出貨檔要給 `--prune 6` 與 `--corpora`）。
-- 規模（Release 說明記錄的值，建置當時讀檔頭所得）：詞彙 396,927、二元組合 9,709,510 條、227,749 個前文、加權 unigram 總次數 617,862,688，檔案 88,467,490 bytes。
+- 規模（Release 說明 `docs/releases/sj-lm-8-18m.md` 記錄，建置當時讀檔頭所得）：`SJLM0002` 緊湊格式，詞彙 650,467、二元組合 18,000,000 條、481,011 個前文、加權 unigram 總次數 617,862,688（EOS 總次數 140,636,149），檔案 90,452,619 bytes（內嵌索引表，無需外部 `.sjli`）。上一版 `SJ-LM-7-9.7M`（`SJLM0001`）為詞彙 396,927、二元組合 9,709,510 條、227,749 個前文、檔案 88,467,490 bytes。
 
 ### 4.5 口語補次數
 
@@ -351,12 +349,12 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 5.1 內容
 
-- 512 個詞類（K = 512），詞彙與通語相同（396,927）；每個詞的類別、發射機率與類別接續機率都依同一批計數重算；檔案 6,091,126 bytes（Release 說明記錄）。
+- 512 個詞類（K = 512），詞彙與通語相同（650,467）；每個詞的類別、發射機率與類別接續機率都依同一批計數重算；檔案 8,626,526 bytes（Release 說明 `docs/releases/sj-wc-7-512c.md` 記錄）。
 - 詞類項在解碼裡的用法（只作用在沒有保留條目的詞對，混進回退項）見 `docs/spec/decoder.md`。
 
 ### 5.2 μ
 
-- 檔頭的類別項權重 μ（位移 44 的 f64）現行值是 0.2；`tools/build_classes.py` 的常數 `MU` 寫的就是這個值，用該工具重建會保留出貨值。
+- 現行辨類 `SJ-WC-7-512C` 檔頭的類別項權重 μ（位移 44 的 f64）為 **0.65**（配對統一連文表與 `WORD_PEN = -0.1`、`EOS_SCALE = 1.75`；上一版 `SJ-WC-6-512C` 為 0.2，`tools/build_classes.py` 的預設常數仍為 0.2，重建新版時以 `--mu 0.65` 指定）。
 - μ 在出貨的組合（通語＋承接＋會意＋詞包）上掃過，0.2 相對舊值 0.8 在判讀集上有顯著進步、調參集與回歸集沒有顯著退步，所以取 0.2（掃描的集合與數字不公開）。
 - 只改 μ 而詞類、發射、接續機率都不變，不需要重調會意；重新分群（類別或機率表變了）才要重調。會意檔只綁通語與承接的雜湊，不綁詞類表。
 - 跟著 μ 的測試：`cli/tests/golden.rs` 的 `manual_words_come_first_in_the_shipping_setting` 釘著出貨設定下仍沒對的列（書面第 8 列 `米雅歌唱得很好`，n-gram 的第一名本身就是 `米亞歌唱得很好`）。
@@ -382,9 +380,9 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 ### 6.2 選定值
 
 - 現行側檔：θ = 1、β = 1（檔頭記 β 1）。
-- 聊天設定用側檔檔頭的 β（1）；書面設定用核心常數 `FORMAL_KN_BETA` = 0.75（`core/src/lm.rs`），不論檔頭記的 β 是多少。兩種設定的 β 都出現在摘要行的 `+kn:…:β…`。
-- 取捨：θ、β 在調參集的格點（θ ∈ {1, 2, 3} × β ∈ {0.5, 1}）上選，θ = 1、β = 1 是調參集合計最高且沒有任何集合被否決的一組；書面的 0.75 是書面有連文表之後另外量過、只改執行時設定的值。θ 的計數是「四捨五入成整數＋門檻」的近似，因為計數檔只存期望值的加總，做不到分數次數上的 Kneser–Ney。
-- 規模（Release 說明記錄）：檔案 1,587,772 bytes、詞彙 396,927、ΣN′ = 46,087,912。
+- 聊天設定用側檔檔頭的 β（1）；書面設定用核心常數 `FORMAL_KN_BETA` = 1.0（`core/src/lm.rs`，v1.4.0 起統一聊天與書面計分），不論檔頭記的 β 是多少。兩種設定的 β 都出現在摘要行的 `+kn:…:β…`。
+- 取捨：θ、β 在調參集的格點（θ ∈ {1, 2, 3} × β ∈ {0.5, 1}）上選，θ = 1、β = 1 是調參集合計最高且沒有任何集合被否決的一組；v1.4.0 統一模型後書面亦採 1.0。θ 的計數是「四捨五入成整數＋門檻」的近似，因為計數檔只存期望值的加總，做不到分數次數上的 Kneser–Ney。
+- 規模（Release 說明記錄）：檔案 2,601,932 bytes、詞彙 650,467、ΣN′ = 89,585,403。
 - 側檔在模型旁邊就自動載入，C 介面的行為見 `docs/spec/c-abi.md`；出貨的 App 附一份。
 
 ### 6.3 與學習
@@ -398,10 +396,9 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ## 7. 連文
 
-- 兩張表各服務一個設定，每個設定只載入自己那張：聊天用 `trigram-chat.sjt3`（SJ-CX-3-950K，聊天開連文、KN 開，β 1），書面用 `trigram.sjt3`（SJ-CX-3-7.7M，書面開連文、KN β 0.75）。
-- 聊天表：通語的全部語料與同樣的權重數三元組，相對熵剪到 950,000 條（剪成 7.7M、3.85M、1.9M、0.95M 四個大小比過，守得住記憶體預算的只有 1.9M 與 0.95M，選較小的，記憶體只多約 25 MiB）。書面表：維基 ×1＋舊口語池 ×5 的三元組，剪到 7,700,964 條；不含 g0v 與論壇語料，因為含論壇語料的三元組讓書面更像口語，書面的調參集與 dev302 變差。
-- 三元組計數與通語用同一個詞庫與計數詞表、同一套轉換（§9），保留每個前文剪枝前的總次數；折扣 D 固定 0.75。
-- 規模（Release 說明記錄，`SJT30002` 無損緊湊格式）：聊天表 9,112,172 bytes、375,736 個前文；書面表 51,750,792 bytes、3,584,488 個前文（舊 `SJT30001` 版 `sj-cx-2-*` 分別為 15,114,784 與 133,297,536 bytes，計數完全相同）。
+- 自 v1.4.0（**SJ-CX-4-11M**）起，聊天與書面設定共用單一統一連文表 `trigram.sjt3`（原聊天專用表 `trigram-chat.sjt3` 退役；若歷史環境模型旁另存 `trigram-chat.sjt3`，核心仍對聊天優先載入它以維持舊版相容）。兩種設定皆開連文、KN 開，且 `FORMAL_KN_BETA = 1.0`。
+- 內容與建置：以與通語 `SJ-LM-8-18M` 同一批 67 組公開來源計數，最低計數門檻 `min_cnt = 4`，採對稱 KL 剪枝搭配同音混淆加權（`hom_alpha = 0.35`、`max_3slot`）保留 11,000,000 條三元組合（句首 `BOS` 1,800,000 條、句尾 `EOS` 1,200,000 條、句內 8,000,000 條）；插值絕對折扣 D 固定 0.75。
+- 規模（Release 說明 `docs/releases/sj-cx-4-11m.md` 記錄，`SJT30002` 無損緊湊格式）：71,963,778 bytes、詞彙 650,467、4,397,138 個兩詞前文、11,000,000 條三元組合。（上一版 `sj-cx-3-*` 為書面 51,750,792 bytes ＋ 聊天 9,112,172 bytes。）
 - 連文計數與剪枝用的研究工具不在追蹤的樹裡；repo 裡驗證的是格式與改綁（`tools/test_build_trigram.py`、`core/tests/tri_tiny.rs`、`eval/golden/tri-tiny`）。
 
 ## 8. 會意與常談的配對
@@ -410,7 +407,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 - 版本 4 起，會意檔記著調 α、τ、δ 時用的 `kn.sjkn` 的 SHA-256（整個檔案，32 bytes，與 Python `hashlib.sha256` 相同；全 0 表示沒有開 KN 時調的）。
 - `TinyLm::load_paired` 的規則：通語雜湊必須相同，否則 `OtherNgram`。KN 狀態必須相符，否則 `KneserNey`，並分三種情形各給不同的補救訊息：載入了側檔而檔裡是全 0（版本 1～3 也算）——`TunedWithout`；載入了側檔但雜湊不同——`OtherSideFile`；沒載入側檔但檔裡記著雜湊——`TunedWith`。32 bytes 全部比對，不是前綴。
-- 側檔「載入了」指模型旁邊載入了 `kn.sjkn`。載入側檔時，兩種設定打分都用 KN（§7）：書面有連文表時，三元機率 P3 退回的二元機率 P2 也經 KN（β 用 `FORMAL_KN_BETA` 0.75，`core/src/lm.rs` 的 `prob_c_kn`）。
+- 側檔「載入了」指模型旁邊載入了 `kn.sjkn`。載入側檔時，兩種設定打分都用 KN（§7）：書面有連文表時，三元機率 P3 退回的二元機率 P2 也經 KN（β 用 `FORMAL_KN_BETA` = 1.0，`core/src/lm.rs` 的 `prob_c_kn`）。
 - 標頭讀法：版本 4 與 5 的 `kn_sha` 都在位移 212..244，長度檢查通過後才讀；版本 4 同時有 δ 與三檔。
 - 驗證：`core/tests/tinylm_tiny.rs` 的 `load_paired_binds_the_kn_side_file`、`v4_reads_levels_and_the_kn_hash_and_otherwise_equals_v3`、`v4_bad_files_are_format_errors`（每個前綴長度都回格式錯誤不 panic）；Python `hashlib` 與 Rust `kn_sha256` 對 `eval/golden/kn-tiny/kn.sjkn` 的值相同。
 - `shanjie_engine_load_tinylm` 的錯誤訊息不寫「用 `--no-kn`」這種對新情形不正確的建議，而是照三種情形分開說。
@@ -422,16 +419,14 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 - 繁體句不套 OpenCC `TWPhrases`，所以「權限」「插件」之類台灣原文不會被改寫；簡體來源的句子只換 §9.3 的大陸用詞（該次建置時為 331 條）。取捨：若繁體句也套，訓練文字裡的「權限」會變成「許可權」，會意從沒看過「權限」這個寫法，分數就偏向「全線」。
 - 訓練文字經由 §9 的 `native`／`mixed` 分類：已轉換過的口語池標 `native`，不轉第二次。
 - 每一步都開保留集比對守門。
-- 現行 SJ-SR-10-31M 的權重是從頭訓練的（不接續上一版、不蒸餾；一個 epoch、63,724 步），字表在訓練文字上重算（10,374 個字）：8 層、寬 512、8 頭、前文 64、字表 10,378 個 id（字，加 PAD、UNK、BOS、`[SEP]`）、30,566,400 個參數、int8（每列對稱量化）；檔案 30,927,424 bytes。上一版 SJ-SR-8-15M 是 6 層、寬 384、6 頭、字表 10,351 個 id、14,646,912 個參數、14,886,880 bytes。
-- 現行權重的訓練序列有兩種：每段一條一般格式（`[BOS] 段`）；固定選中的一半的段裡，同一行前面有文字的，另外多一條帶前文的（`[BOS] 前文 段`，前文裡每一段連續的非漢字是一個 `[SEP]`，整條不超過 64 個 token，只有段的 token 算損失）。所以模型讀邊界格式的長前文（`docs/spec/semantic-rerank.md` §5.2）。
-- 匯出用 `export_sjtl.py --type int8 --left-len 62 --boundary 4 --ngram-model <通語> --kn-side <承接>`，格式 `SJTL0006`（宣告的前文長度 L 62、政策鍵的門檻 K 4）。匯出的方法核對：同一份 npz、檔頭的格子改用先前量測那一次的值重匯出，結果必須與那次的檔（`5dce15a6…c37730`）逐位元組相同；出貨檔只差檔頭的格子。（訓練與核對記錄來自 Release 說明 `docs/releases/sj-sr-10-31m.md`，訓練腳本不在追蹤的樹裡，未在此驗證。）
+- 現行 **SJ-SR-11-31M**（`docs/releases/sj-sr-11-31m.md`）採 **`SJTL0007`** 格式（`flags = 3`：`[SEP]` ＋ `[EOS]`，宣告前文長度 L = 62、政策鍵門檻 K = 4）：8 層、寬 512、8 頭、前文 64、字表 10,379 個 id（10,374 個字，加 PAD、UNK、BOS、`[SEP]` id 10,377 與 `[EOS]` id 10,378）、30,566,912 個參數、int8（每列對稱量化）；檔案 30,927,940 bytes；重排序列尾端計入 `[EOS]` 對數似然（`[BOS] + key + candidate + [EOS]`），預測列維持不附 `[EOS]`。上一版 SJ-SR-10-31M 為 `SJTL0006`、字表 10,378 個 id、30,566,400 個參數、30,927,424 bytes。
+- 融合參數（α、τ、δ）見 `docs/releases/sj-sr-11-31m.md`：聊天與書面三檔皆為保守 `(1.2, 2.0, 0.5)`、標準 `(1.4, 3.0, 0.0)`、積極 `(1.6, 3.5, 0.0)`。
 - 會意只在 n-gram 解碼出的前 8 名候選之間重排，不會產生新的文字；重排模型記憶體上限 250 MiB。
 
-### 8.3 常談配對
+### 8.3 常談配對（歷史相容；v1.4.0 起退役）
 
-- 常談（`colloquial.sjlm`）只在聊天設定、載入的會意檔的 SHA-256 等於 `core/src/colloquial.rs` 的 `PAIRED_TINYLM_SHA256`（`ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4`）時生效（`colloquial::applies`）；其他情形核心的行為與沒有常談表時相同。（評測 CLI 的 `--tinylm-paired` 量測時略過這個雜湊條件，`docs/spec/semantic-rerank.md` §4.6；出貨的判斷不變）。換了會意檔卻沒換這個常數，常談會悄悄關掉，所以兩者要在同一個變更裡一起改，並用 CLI 聊天三檔的摘要行都有 `+colloq:81c2470d` 與新的 `+tl:<會意前 8 碼>` 確認。
-- 常談表的內容與融合：見 `docs/spec/semantic-rerank.md`。常談表只有口語計數（詞彙 69,457、二元組合 365,888 條），用通語的計數詞表重數：口語計數檔 ×1 加公開口語池 ×1，繁體句不套 `TWPhrases`，剪枝門檻 2；不含 g0v 與論壇語料（含了之後記憶體超過預算，保守檔在私人的聊天集合上顯著變差）。
-- 常談表的署名清單 `colloquial-attribution.tsv` 與常談表同一次建置，每列有來源與句數，不含句子文字；`data/lm/colloquial-attribution.tsv` 的雜湊記在 `data/colloquial-attribution.tsv.sha256`，App 打包進 `Resources/LICENSES/`。
+- 原常談表 `colloquial.sjlm`（`sj-cl-2-69k`）與 `colloquial-attribution.tsv` 自 v1.4.0 起正式退役，不再隨 App 內附，亦不與 `SJ-SR-11-31M` 配對。
+- `core/src/colloquial.rs` 保留載入器與 `PAIRED_TINYLM_SHA256`（仍指向舊版 `SJ-SR-10-31M` 的 `ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4`）以維持歷史評估重播相容；對現行 `SJ-SR-11-31M` 呼叫 `colloquial::applies` 一律回傳 `false`。
 
 ## 9. 語料轉換（tw-conv）
 
@@ -569,28 +564,25 @@ OpenCC 的對照表（`STCharacters`、`STPhrases`、`TWVariants`、`TWPhrases`�
 
 | 檔案 | Release | 大小（bytes） | 雜湊檔 |
 |---|---|---|---|
-| `bigram.sjlm` | `sj-lm-7-9.7m` | 88,467,490 | `data/bigram.sjlm.sha256` |
-| `classes.sjc` | `sj-wc-6-512c` | 6,091,126 | `data/classes.sjc.sha256` |
-| `kn.sjkn` | `sj-kn-2-397k` | 1,587,772 | `data/kn.sjkn.sha256` |
-| `trigram.sjt3` | `sj-cx-3-7.7m` | 51,750,792 | `data/trigram.sjt3.sha256` |
-| `trigram-chat.sjt3` | `sj-cx-3-950k` | 9,112,172 | `data/trigram-chat.sjt3.sha256` |
-| `tinylm.sjtl` | `sj-sr-10-31m` | 30,927,424 | `data/tinylm.sjtl.sha256` |
-| `colloquial.sjlm` | `sj-cl-2-69k` | 4,713,933 | `data/colloquial.sjlm.sha256` |
-| `colloquial-attribution.tsv` | `sj-cl-2-69k`（同一個 Release 的另一個附件） | 2,000,233 | `data/colloquial-attribution.tsv.sha256` |
+| `bigram.sjlm` | `sj-lm-8-18m` | 90,452,619 | `data/bigram.sjlm.sha256` |
+| `classes.sjc` | `sj-wc-7-512c` | 8,626,526 | `data/classes.sjc.sha256` |
+| `kn.sjkn` | `sj-kn-3-650k` | 2,601,932 | `data/kn.sjkn.sha256` |
+| `trigram.sjt3` | `sj-cx-4-11m` | 71,963,778 | `data/trigram.sjt3.sha256` |
+| `tinylm.sjtl` | `sj-sr-11-31m` | 30,927,940 | `data/tinylm.sjtl.sha256` |
 
-- 全部放在同一個資料夾 `data/lm/`。前三個一起用；`classes.sjc` 不含模型本身，`sj-wc-6-512c` 也只有這一個檔。綁定與載入規則見 §2。
+- 全部放在同一個資料夾 `data/lm/`。五個檔是一組；`classes.sjc`、`kn.sjkn`、`trigram.sjt3` 不含語言模型本身。綁定與載入規則見 §2。`trigram-chat.sjt3` 與 `colloquial.sjlm`／`colloquial-attribution.tsv` 自 v1.4.0 起退役。
 - App 裡：打包時清單上的模型放進 `Resources/`（§1.2），使用者不用另外下載。
 - 英文表（中英混打，`data/lexicon/english.tsv`，見 `docs/spec/english-mixed.md` §16.5）不是 Release 附件，直接收在 git，建置時由 `scripts/build-app.sh` 複製進 `Resources/` 並於就位後建出預編譯檔 `english-auto.sjea`（`SJEA0001`，見 `docs/spec/english-mixed.md` §1.2），由 `scripts/check-app.sh` 分別核對套件中的 `english.tsv` 與儲存庫 `data/lexicon/english.tsv` 逐位元組相同，以及套件中的 `english-auto.sjea` 與重建之 `english-auto.sjea` 逐位元組相同。
 
 ```sh
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-lm-7-9.7m -R Nanako0129/BopoMola -p bigram.sjlm -D "$t" && mv "$t/bigram.sjlm" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-wc-6-512c -R Nanako0129/BopoMola -p classes.sjc -D "$t" && mv "$t/classes.sjc" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-kn-2-397k -R Nanako0129/BopoMola -p kn.sjkn -D "$t" && mv "$t/kn.sjkn" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-sr-10-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D "$t" && mv "$t/tinylm.sjtl" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-cl-2-69k -R Nanako0129/BopoMola -p colloquial.sjlm -p colloquial-attribution.tsv -D "$t" && mv "$t/colloquial.sjlm" "$t/colloquial-attribution.tsv" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D "$t" && mv "$t/trigram.sjt3" data/lm/ && rmdir "$t"
-t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D "$t" && mv "$t/trigram-chat.sjt3" data/lm/ && rmdir "$t"
-shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
+t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-lm-8-18m -R Nanako0129/BopoMola -p bigram.sjlm -D "$t" && mv "$t/bigram.sjlm" data/lm/ && rmdir "$t"
+t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-wc-7-512c -R Nanako0129/BopoMola -p classes.sjc -D "$t" && mv "$t/classes.sjc" data/lm/ && rmdir "$t"
+t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-kn-3-650k -R Nanako0129/BopoMola -p kn.sjkn -D "$t" && mv "$t/kn.sjkn" data/lm/ && rmdir "$t"
+t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-cx-4-11m -R Nanako0129/BopoMola -p trigram.sjt3 -D "$t" && mv "$t/trigram.sjt3" data/lm/ && rmdir "$t"
+t=$(mktemp -d data/lm/.update.XXXXXX) && gh release download sj-sr-11-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D "$t" && mv "$t/tinylm.sjtl" data/lm/ && rmdir "$t"
+# 從 v1.3.x 升級至 v1.4.0 時移除已退役的舊伴生檔（若留著舊版 trigram-chat.sjt3，聊天設定會優先載入它而因 bigram 雜湊不符失敗）：
+rm -f data/lm/trigram-chat.sjt3 data/lm/colloquial.sjlm data/lm/colloquial-attribution.tsv data/lm/bigram.sjli
+shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/trigram.sjt3.sha256 data/tinylm.sjtl.sha256
 ```
 
 - 所有隨附模型、索引與伴生檔（`bigram.sjlm`、`bigram.sjli`、`classes.sjc`、`kn.sjkn`、`trigram.sjt3`、`trigram-chat.sjt3`、`colloquial.sjlm`、`tinylm.sjtl`）更新時皆須在目標目錄 `data/lm/` 內建暫存目錄（確保與目標位於同一個檔案系統，使 `mv` 為原子 rename）先下載再移入，不要用 `--clobber` 原地覆蓋：正在執行的程序在暫時映射（`TempMapped`；載入期，以及之後換詞包時）期間原地截斷會觸發 SIGBUS，轉為 `BlockFile` 後遭原地截斷或改寫則會 fail closed（panic 轉 `SHANJIE_ERR_INTERNAL`）或讀到不一致資料，同檔案系統原子 rename 則不會。以上是 macOS 與 Linux 的做法；Windows 上正在使用的模型檔不能被 rename 覆蓋（程序以 `FILE_SHARE_READ` 開著它），要等使用它的程序（常駐程序、還沒釋放的重排或預測工作）都結束再換，安裝程式升級前會先停常駐程序（`docs/spec/windows-tip.md`）。
@@ -629,4 +621,4 @@ shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sh
 
 ## 14. 授權
 
-`bigram.sjlm`、`classes.sjc`、`tinylm.sjtl` 與 `colloquial.sjlm` 都是 **CC BY-SA 4.0**：前兩個是語料的詞頻計數，`tinylm.sjtl` 是用同一批語料訓練的權重，`colloquial.sjlm` 是口語語料的詞頻計數（另含四個公開口語來源，各自的授權都只要求署名；`colloquial-attribution.tsv` 與 `docs/releases/sj-cl-2-69k.NOTICE.txt` 逐一署名）。署名與來源見 `LICENSES/data.md`。不含任何私人對話資料。
+`bigram.sjlm`、`classes.sjc`、`kn.sjkn`、`trigram.sjt3` 與 `tinylm.sjtl` 都是 **CC BY-SA 4.0**：由 67 組公開語料的詞頻計數與權重訓練而來（署名與來源見 `LICENSES/data.md` 與 `docs/releases/sj-lm-8-18m.md`）。不含任何私人對話資料。

@@ -216,6 +216,18 @@ fn only_load_indexed_reads_the_file_beside_the_model() {
 #[cfg_attr(debug_assertions, ignore = "parses the shipped model four times: the release core job and make test-rust run it")]
 fn the_shipped_index_mapped_equals_the_tables_built() {
     let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lm/bigram.sjlm");
+    let mut magic = [0u8; 8];
+    use std::io::Read;
+    std::fs::File::open(&lm_path).unwrap().read_exact(&mut magic).unwrap();
+    if &magic == b"SJLM0002" {
+        // SJLM0002 embeds its index tables directly; building an external .sjli is rejected with UnsupportedModel.
+        assert!(build_image(&lm_path).unwrap_err().contains("UnsupportedModel"));
+        let loaded = Lm::load_indexed(&lm_path, crate::lm::LmIdxFrom::Beside).unwrap();
+        assert_eq!(loaded.index_source(), "mmap");
+        let (_, not_finite) = loaded.index_bytes();
+        assert_eq!((loaded.index_bytes().0.map(|r| r.1), not_finite), ([0, 0], 0));
+        return;
+    }
     let image = build_image(&lm_path).unwrap();
     assert_eq!(image, build_image(&lm_path).unwrap(), "two builds, the same bytes");
     let model_len = std::fs::metadata(&lm_path).unwrap().len();

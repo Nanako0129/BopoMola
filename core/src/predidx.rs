@@ -33,7 +33,7 @@ pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
 /// queries have a copy each, `Lm::prob_c_kn_seen` and `Blend::pb`, which the tests of the queries compare), the class term (`PrefixTabHead::put`, `Lm::unseen_most_of`), `pow10`, `word_term`, the bounds' scale and rounding (`order::Scale`), the
 /// numbering of the syllables, prefixes and first characters. A file of another version is refused. The tests
 /// `the_fixed_input_builds_the_pinned_image` fail when the derivation changes and this does not.
-pub const DERIVE_VERSION: u32 = 6;
+pub const DERIVE_VERSION: u32 = 7;
 /// The largest file accepted, 192 MiB: at least twice the shipped file.
 pub const MAX_FILE: u64 = 192 << 20;
 // An entry position is a `u32`: a file within the cap holds fewer entries than that.

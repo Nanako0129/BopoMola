@@ -570,7 +570,8 @@ fn a_row_longer_than_the_starts_table_after_english_is_the_scans() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
 fn the_abbreviations_are_the_definitions_on_the_shipped_data() {
-    const MOST: usize = 100_000;
+    // Scaled for v1.4.0 937K-row lexicon (previously 100,000 on 580K rows).
+    const MOST: usize = 120_000;
     let mut rng = Rng(0xabb3);
     let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
     let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();

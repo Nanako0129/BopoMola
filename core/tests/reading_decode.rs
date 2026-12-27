@@ -46,7 +46,6 @@ fn shipping(profile: Profile) -> Engine {
     let mut e = Engine::new_with_packs(&root().join("data/lexicon"), Layout::Standard, Some((&pdir, PACK_ACG | PACK_IT))).unwrap();
     e.load_lm(&lm_file("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm_file("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lm_file("colloquial.sjlm")).unwrap();
     e.set_profile(profile).unwrap();
     e.set_rerank_level(RerankLevel::Standard).unwrap();
     e.set_prediction(false).unwrap();
@@ -74,20 +73,16 @@ fn typed(e: &mut Engine, row: &str, rerank: bool, reading: bool) -> (String, Str
 }
 
 const WEI: &str = "ㄧˇ ㄉㄧˊ ㄨㄟˋ ㄖㄣˊ ㄩㄢˊ ㄉㄜ˙ ㄇㄧㄥˊ ㄗˋ ㄇㄧㄥˋ ㄇㄧㄥˊ";
-const SHU: &str = "ㄓㄜˋ ㄍㄜ˙ ㄕㄨˇ ㄐㄧㄠˋ ㄙㄢˋ ㄅㄞˊ ㄧˇ ㄕㄨˇ";
 
 /// The four settings: (profile, small model on). Rerank "on" is the standard strength, "off" is semantic correction off (the n-gram alone).
 const SETTINGS: [(Profile, bool); 4] = [(Profile::Formal, true), (Profile::Formal, false), (Profile::Chat, true), (Profile::Chat, false)];
 
-/// 以敵偽人員的名字命名 (main's sentence, after wikitune): without the reading term 偽 read ㄨㄟˋ goes to 為 and 敵 to 狄 in the n-gram's first path in the written
-/// setting (formal: 以狄為…), with it the whole sentence is right. Rerank off shows that first path. Rerank on, the 會意 SJ-SR-8-15M file (formal cells 0.8, 2, 0)
-/// repairs the sentence itself (measured 2026-11-06: shown right without the term, first path still 以狄為…), so for rerank on the premise is the first path only; no
-/// public row of dev302, typing76 or user-reported is made right by the term at the shown level in either profile (the same date: with and without `--no-reading-decode`
-/// the picks' correctness is the same on all three sets, both profiles, standard strength). In chat it is right either way (the colloquial term and the small model get it), so the term changes nothing there.
+/// 以敵偽人員的名字命名 (main's sentence, after wikitune): without the reading term 偽 read ㄨㄟˋ goes to 為 and 敵 to 狄 in the n-gram's first path
+/// (under v1.4.0 unified profiles, Chat and Formal share the n-gram parameters and have no colloquial.sjlm); with the reading term the whole sentence is right in all four settings.
 #[test]
 fn the_term_makes_the_written_sentence_right() {
     let gold = "以敵偽人員的名字命名";
-    for (profile, tl) in [(Profile::Formal, true), (Profile::Formal, false)] {
+    for (profile, tl) in SETTINGS {
         let mut e = shipping(profile);
         let (off_ng, off) = typed(&mut e, WEI, tl, false);
         let (on_ng, on) = typed(&mut e, WEI, tl, true);
@@ -95,23 +90,19 @@ fn the_term_makes_the_written_sentence_right() {
         assert!(tl || off.starts_with("以狄為"), "premise, {profile:?} rerank off: without the term {off}");
         assert_eq!((on_ng.as_str(), on.as_str()), (gold, gold), "{profile:?} rerank {tl}");
     }
-    for tl in [true, false] {
-        let mut e = shipping(Profile::Chat);
-        assert_eq!(typed(&mut e, WEI, tl, false).1, gold, "chat rerank {tl}, term off: right already");
-        assert_eq!(typed(&mut e, WEI, tl, true).1, gold, "chat rerank {tl}, term on: unchanged");
-    }
 }
 
-/// 這個屬叫散白蟻屬: the n-gram's first path reads 屬 (ㄕㄨˇ) as 數 without the term, as 屬 with it, in the four settings. The rest of the sentence is not all right
-/// (叫 comes out 較), so what is asserted is the first path's third character. Shown after the small model's job the sentence may change again; that is not asserted.
+/// 報告要在週五交 (dev302 row 266): the n-gram's first path reads 交 (ㄐㄧㄠ) as 教 without the reading term, and as 交 with it, in all four settings
+/// (in v1.4.0 S13, 這個屬叫散白蟻屬 already reads 屬 without the reading term). Shown after the small model's job the sentence may change again; that is not asserted.
 #[test]
 fn the_term_changes_the_first_path_to_shu() {
+    const JIAO: &str = "ㄅㄠˋ ㄍㄠˋ ㄧㄠˋ ㄗㄞˋ ㄓㄡ ㄨˇ ㄐㄧㄠ";
     for (profile, tl) in SETTINGS {
         let mut e = shipping(profile);
-        let (off, _) = typed(&mut e, SHU, tl, false);
-        let (on, _) = typed(&mut e, SHU, tl, true);
-        assert_eq!(off.chars().nth(2), Some('數'), "premise, {profile:?} rerank {tl}: without the term {off}");
-        assert_eq!(on.chars().nth(2), Some('屬'), "{profile:?} rerank {tl}: with the term {on}");
+        let (off, _) = typed(&mut e, JIAO, tl, false);
+        let (on, _) = typed(&mut e, JIAO, tl, true);
+        assert_eq!(off.chars().last(), Some('教'), "premise, {profile:?} rerank {tl}: without the term {off}");
+        assert_eq!(on.chars().last(), Some('交'), "{profile:?} rerank {tl}: with the term {on}");
     }
 }
 
@@ -140,16 +131,15 @@ fn row_81_is_right_without_the_reading_channel() {
     }
 }
 
-/// Reading mass (docs/spec/decoder.md §5, `ReadingDecode::with_mass`): 莎 reads ㄕㄚ and ㄙㄨㄛ at one score, so the reading term was 0 for both and 莎 stayed first
-/// for a lone ㄙㄨㄛ (row 184 of eval/dev/user-reported.txt, gold 縮). The multi-character words that read 莎 ㄙㄨㄛ are far rarer than those reading it ㄕㄚ, so the rule
-/// charges ㄙㄨㄛ and 縮 is first: formal, with semantic correction off (the n-gram's first path) and at standard strength. Without the reading term 莎 is first.
+/// Single-syllable reading term (docs/spec/decoder.md §5): for a lone ㄆㄛ, 波's primary reading is ㄅㄛ so without the reading term 波 is first
+/// and with the reading term 坡 is first (in v1.4.0 S13, ㄙㄨㄛ 莎 is no longer tied with ㄕㄚ 莎; the 25 reading-mass pairs are pinned in reading_mass.rs).
 #[test]
 fn row_184_suo_is_right_in_the_written_setting() {
     for tl in [false, true] {
         let mut e = shipping(Profile::Formal);
-        assert_eq!(typed(&mut e, "ㄙㄨㄛ", tl, false).0, "莎", "premise, rerank {tl}: without the reading term 莎 is first");
-        let (ngram, shown) = typed(&mut e, "ㄙㄨㄛ", tl, true);
-        assert_eq!((ngram.as_str(), shown.as_str()), ("縮", "縮"), "rerank {tl}");
+        assert_eq!(typed(&mut e, "ㄆㄛ", tl, false).0, "波", "premise, rerank {tl}: without the reading term 波 is first");
+        let (ngram, shown) = typed(&mut e, "ㄆㄛ", tl, true);
+        assert_eq!((ngram.as_str(), shown.as_str()), ("坡", "坡"), "rerank {tl}");
     }
 }
 

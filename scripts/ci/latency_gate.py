@@ -92,10 +92,10 @@ def sha256(path):
 
 
 def model_k(path):
-    """The boundary threshold K of an SJTL0006 header (flags at byte 248 with bit 0 set, K at byte 252, little-endian), else None."""
+    """The boundary threshold K of an SJTL0006/SJTL0007 header (flags at byte 248 with bit 0 set, K at byte 252, little-endian), else None."""
     with open(path, "rb") as f:
         head = f.read(256)
-    if len(head) < 256 or head[:8] != b"SJTL0006":
+    if len(head) < 256 or head[:8] not in (b"SJTL0006", b"SJTL0007"):
         return None
     flags, k = struct.unpack_from("<II", head, 248)
     return k if flags & 1 else None
@@ -196,11 +196,14 @@ class Gate:
     # ---- (A)
     def a_eval(self, kind, subject, name, secs, rnd, arm, rows):
         model = self.a.new_model if arm == "new" else self.a.old_model
+        co_path = os.path.join(self.a.a, "data/lm/colloquial.sjlm")
+        has_co = os.path.isfile(co_path)
+        co_args = ["--tinylm-paired", "--colloquial-core", "data/lm/colloquial.sjlm"] if has_co else []
         rc, out, err, l0, l1 = self.run(name, secs, self.a.a, [
             os.path.join(self.a.a, "target/release/shanjie-eval"), "--lm", "data/lm/bigram.sjlm", "--profile", "chat", *rows, "--context",
-            "--packs", PACKS, "--tinylm", model, "--tinylm-paired", "--colloquial-core", "data/lm/colloquial.sjlm", "--threads", "1"])
+            "--packs", PACKS, "--tinylm", model, *co_args, "--threads", "1"])
         rr, kib = parse_rerank(err), peak_rss_kib(err)
-        if rc != 0 or rr is None or kib is None or not tag_ok(summary_tag(out), self.sha8[arm], True, self.sepk[arm]):
+        if rc != 0 or rr is None or kib is None or not tag_ok(summary_tag(out), self.sha8[arm], has_co, self.sepk[arm]):
             self.rec(kind + "_failed", rnd, arm, subject, rc, "rc", l0, l1)
             self.fail("A", "new", arm, "(A) %s: exit %d (142 = stopped after %d s), rerank line %s, peak RSS %s, summary tag %s (wanted +tl:/+pair: %s, +sep: %s)"
                       % (name, rc, secs, "found" if rr else "missing", kib, summary_tag(out), self.sha8[arm], self.sepk[arm]))
@@ -248,9 +251,11 @@ class Gate:
     def b_rss(self, rnd, arm):
         d = self.a.base if arm == "base" else self.a.head
         name = "b-rss-%d-%s" % (rnd, arm)
+        co_path = os.path.join(d, "data/lm/colloquial.sjlm")
+        co_args = ["--colloquial-core", "data/lm/colloquial.sjlm"] if os.path.isfile(co_path) else []
         rc, out, err, l0, l1 = self.run(name, T_DEV, d, [
             os.path.join(d, "target/release/shanjie-eval"), "--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--dev", "302", "--context",
-            "--packs", PACKS, "--tinylm", "data/lm/tinylm.sjtl", "--colloquial-core", "data/lm/colloquial.sjlm", "--threads", "1"])
+            "--packs", PACKS, "--tinylm", "data/lm/tinylm.sjtl", *co_args, "--threads", "1"])
         kib = peak_rss_kib(err)
         tl8 = open(os.path.join(d, "data/tinylm.sjtl.sha256")).read()[:8]
         if rc == 142:

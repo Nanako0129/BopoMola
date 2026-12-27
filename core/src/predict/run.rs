@@ -1025,6 +1025,44 @@ impl Index {
         core.chain((runs.layer.0..runs.layer.1).map(|i| self.order.rx[i as usize] | IN_LAYER)).collect()
     }
 
+    /// Zero-allocation lookup of the model id (`wid`) of the first single-character live entry compatible with a
+    /// single-unit run (`units.len() == 1`), matching `compat_words(self, units).into_iter().find(|w| w.0.chars().count() == 1).and_then(|w| w.2)`.
+    pub(crate) fn first_single_word_id(&self, units: &[Unit]) -> Option<u32> {
+        let runs = self.runs(units)?;
+        let (t, bytes, l) = (&self.core.order, self.core.order.bytes(), self.layer.as_ref());
+        let mut best_core_p: Option<u32> = None;
+        for i in runs.core.0..runs.core.1 {
+            let p = t.pos_in(bytes, i);
+            if l.is_some_and(|l| bit(&l.dead_ents, p)) {
+                continue;
+            }
+            if best_core_p.is_none_or(|b| p < b) && self.core.ents.get(p as usize).wlen == 1 {
+                best_core_p = Some(p);
+            }
+        }
+        let mut best_layer_p: Option<u32> = None;
+        if let Some(layer) = l {
+            for i in runs.layer.0..runs.layer.1 {
+                let p = self.order.rx[i as usize];
+                if best_layer_p.is_none_or(|b| p < b) && layer.ents[p as usize].wlen == 1 {
+                    best_layer_p = Some(p);
+                }
+            }
+        }
+        let core_hit = best_core_p.map(|p| Hit(self.core.ents.get(p as usize), false));
+        let layer_hit = best_layer_p.map(|p| Hit(l.expect("layer").ents[p as usize], true));
+        let best = match (core_hit, layer_hit) {
+            (Some(a), Some(b)) => {
+                let word = |h: Hit| self.hword(h);
+                if self.tier_order(&word, (a.0.lp, a), (b.0.lp, b)) != std::cmp::Ordering::Greater { a } else { b }
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        self.hwid(best)
+    }
+
     /// Probe (contract slowkey-0 §1.1): how many live entries the first unit, taken as a prefix, has.
     #[cfg(feature = "pred-probe")]
     pub(crate) fn probe_first_bucket_len(&self, units: &[Unit]) -> usize {

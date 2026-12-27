@@ -23,6 +23,8 @@ pub(super) struct StretchScore {
     ll: Vec<f64>,
     /// The candidate the job went on with: the text the next stretches' keys were made with.
     pick: usize,
+    /// Whether `[EOS]` was omitted when scoring this stretch (open mixed-word stretch).
+    omit_eos: bool,
     /// Where `text` was made, and how large.
     #[cfg(test)]
     made: (usize, usize),
@@ -31,7 +33,7 @@ pub(super) struct StretchScore {
 }
 
 impl StretchScore {
-    fn new(key: &str, asked: &[&str], ll: Option<&[f64]>, pick: usize) -> Self {
+    fn new(key: &str, asked: &[&str], ll: Option<&[f64]>, pick: usize, omit_eos: bool) -> Self {
         let mut text = Vec::with_capacity(key.len() + asked.iter().map(|c| c.len()).sum::<usize>());
         #[cfg(test)]
         let made = (text.as_ptr() as usize, text.capacity());
@@ -45,6 +47,7 @@ impl StretchScore {
             ends,
             ll: ll.map_or_else(Vec::new, <[f64]>::to_vec),
             pick,
+            omit_eos,
             #[cfg(test)]
             made,
             #[cfg(test)]
@@ -62,9 +65,9 @@ impl StretchScore {
         self.part(0) == Some(key.as_bytes())
     }
 
-    /// The scores, when this is the question `asked` under `key`.
-    pub(super) fn scores(&self, key: &str, asked: &[&str]) -> Option<&[f64]> {
-        let same = self.has_key(key) && self.ends.len() == 1 + asked.len() && asked.iter().enumerate().all(|(i, c)| self.part(1 + i) == Some(c.as_bytes()));
+    /// The scores, when this is the question `asked` under `key` with matching `omit_eos`.
+    pub(super) fn scores(&self, key: &str, asked: &[&str], omit_eos: bool) -> Option<&[f64]> {
+        let same = self.omit_eos == omit_eos && self.has_key(key) && self.ends.len() == 1 + asked.len() && asked.iter().enumerate().all(|(i, c)| self.part(1 + i) == Some(c.as_bytes()));
         (same && self.ll.len() == asked.len()).then_some(&self.ll[..])
     }
 
@@ -118,9 +121,9 @@ impl ScoreTray {
     }
 
     /// Keeps what the job made of its `i`-th stretch, unless the tray is closed. `asked`: the candidates as `rerank_ll` reads them; `pick` one of them.
-    pub(super) fn keep(&self, i: usize, key: &str, asked: &[&str], ll: Option<&[f64]>, pick: usize) {
+    pub(super) fn keep(&self, i: usize, key: &str, asked: &[&str], ll: Option<&[f64]>, pick: usize, omit_eos: bool) {
         #[allow(unused_mut)]
-        let mut item = StretchScore::new(key, asked, ll, pick);
+        let mut item = StretchScore::new(key, asked, ll, pick, omit_eos);
         #[cfg(test)]
         {
             tests::keeping(i);

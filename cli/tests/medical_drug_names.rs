@@ -18,12 +18,9 @@ fn lm(f: &str) -> String {
 /// The CLI summary line of the nine rows at the shipping settings (tools/bench.py VERSIONS2) with `medical` added to the packs.
 fn summary(profile: &str) -> String {
     let rows = root().join("eval/dev/medical/drug-names.txt");
-    let mut args = vec!["--lm".to_string(), lm("bigram.sjlm"), "--profile".into(), profile.into(), "--context".into(), "--packs".into(),
-                        "acg,it,meme,beauty,medical".into(), "--tinylm".into(), lm("tinylm.sjtl"), "--threads".into(), "1".into(), "--rows".into(),
-                        rows.to_str().unwrap().to_string()];
-    if profile == "chat" {
-        args.extend(["--colloquial-core".to_string(), lm("colloquial.sjlm")]);
-    }
+    let args = vec!["--lm".to_string(), lm("bigram.sjlm"), "--profile".into(), profile.into(), "--context".into(), "--packs".into(),
+                    "acg,it,meme,beauty,medical".into(), "--tinylm".into(), lm("tinylm.sjtl"), "--threads".into(), "1".into(), "--rows".into(),
+                    rows.to_str().unwrap().to_string()];
     let out = Command::new(env!("CARGO_BIN_EXE_shanjie-eval")).args(&args).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().lines().find(|l| l.starts_with("## ")).expect("a summary line").to_string()

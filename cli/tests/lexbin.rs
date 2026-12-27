@@ -31,14 +31,10 @@ fn build(out: &Path) {
 /// The shipping flags of a profile (docs/spec/evaluation.md §7.3) on the first rows of dev302.
 fn shipping(profile: &str) -> Vec<String> {
     let r = root();
-    let mut a: Vec<String> = ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap(), "--dev", "302", "--limit", "40"]
+    ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap(), "--dev", "302", "--limit", "40"]
         .iter()
         .map(|s| s.to_string())
-        .collect();
-    if profile == "chat" {
-        a.extend(["--colloquial-core".to_string(), r.join("data/lm/colloquial.sjlm").to_str().unwrap().to_string()]);
-    }
-    a
+        .collect()
 }
 
 #[test]

@@ -166,7 +166,7 @@ final class FlypyShellTests: XCTestCase {
     }
 
     func testFlypyRerankWaitRules() throws {
-        let flypyKeys = "wodgyixwzlgoqu"
+        let flypyKeys = "vgfujtd;fzvivexdjqgvd;"
 
         // 1. Unmodified Space on page 0 item 0 unexpanded waits for rerank and commits reranked text.
         do {

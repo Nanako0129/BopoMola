@@ -286,7 +286,16 @@ class Scorer:
                 if units is None and reorder is not None and (tail[-1] == SPACE or tail[-1] in TONE_KEYS):
                     units = self.legal.tail_units_in_columns(tail)
                     run = not emitted and m == 0 and len(tail) == 3 and tail[0] in "0123456789" and tail[1] in "0123456789" and tail[2] in TONE_KEYS
-                    rho = reorder[1] if (emitted + buf)[:1] and (emitted + buf)[0] in "./-" else reorder[2] if run else reorder[0]
+                    rho_run_eff = reorder[2]
+                    if run and units is not None and len(units) == 1 and tail[-1] == "7" and C and C != "<s>":
+                        cid = self.lm.ids.get(C)
+                        ctx_row = self.lm.ctx.get(cid) if cid is not None else None
+                        if ctx_row is not None:
+                            top = next((e[0] for e in self.idx.candidates(units) if len(e[0]) == 1), None)
+                            wid = self.lm.ids.get(top) if top is not None else None
+                            if wid is not None and ctx_row[2].get(wid, 0) == 0:
+                                rho_run_eff = max(0.0, reorder[2] - 0.7)
+                    rho = reorder[1] if (emitted + buf)[:1] and (emitted + buf)[0] in "./-" else rho_run_eff if run else reorder[0]
                 if units is not None:
                     cands.append([m, len(tail), units, None, rho])
         if boundary:

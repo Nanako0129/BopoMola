@@ -67,34 +67,44 @@ fn lexicon_with_bin(root: &Path) -> PathBuf {
 #[test]
 fn speed_first_maps_the_large_files_and_memory_first_maps_none() {
     let root = repo_root();
-    let (lm, tl, co) = (root.join("data/lm/bigram.sjlm"), root.join("data/lm/tinylm.sjtl"), root.join("data/lm/colloquial.sjlm"));
-    if !lm.exists() || !tl.exists() || !co.exists() {
+    let (lm, tl) = (root.join("data/lm/bigram.sjlm"), root.join("data/lm/tinylm.sjtl"));
+    if !lm.exists() || !tl.exists() {
         return;
     }
     let dir = lexicon_with_bin(&root);
+    let canon_name = |p: &Path| {
+        std::fs::canonicalize(p)
+            .ok()
+            .and_then(|c| c.file_name().map(|n| format!("/{}", n.to_string_lossy())))
+            .unwrap_or_else(|| format!("/{}", p.file_name().unwrap().to_string_lossy()))
+    };
+    let tl_name = canon_name(&tl);
+    let lm_names: Vec<String> = ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3"]
+        .into_iter()
+        .map(|n| canon_name(&root.join("data/lm").join(n)))
+        .collect();
+    let tri_name = lm_names[3].clone();
     let has = |files: &[String], name: &str| files.iter().any(|f| f.ends_with(name));
     for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
         let mut e = Engine::new_with_mode(&dir, Layout::Standard, None, mode).unwrap();
         e.set_profile(core::lm::Profile::Chat).unwrap();
         e.load_lm(&lm).unwrap();
         e.load_tinylm(&tl).unwrap();
-        e.load_colloquial(&co).unwrap();
         assert_eq!(e.asset_mode(), mode);
         assert_eq!(e.lexicon_source(), "mmap", "premise: the lexicon comes from the binary file");
         let files = mapped_files();
         let speed = mode == AssetMode::SpeedFirst;
         assert_eq!(has(&files, LEXICON_BIN_FILE), speed, "{mode:?}: lexicon-core.sjlx mapped");
-        assert_eq!(has(&files, "tinylm.sjtl"), speed, "{mode:?}: tinylm.sjtl mapped");
-        for name in ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram-chat.sjt3", "colloquial.sjlm"] {
+        assert_eq!(has(&files, &tl_name), speed, "{mode:?}: tinylm.sjtl ({tl_name}) mapped");
+        for name in &lm_names {
             assert_eq!(has(&files, name), speed, "{mode:?}: {name} mapped");
         }
-        // The other profile's table is opened on the switch (`Lm::ensure_tri`), in the same mode.
-        assert!(!has(&files, "/trigram.sjt3"), "{mode:?}: the other profile's table waits for the switch");
+        // Switching to Formal reuses the unified `trigram.sjt3` without error or double-mapping.
         e.set_profile(core::lm::Profile::Formal).unwrap();
-        assert_eq!(has(&mapped_files(), "/trigram.sjt3"), speed, "{mode:?}: trigram.sjt3 mapped after the switch");
+        assert_eq!(has(&mapped_files(), &tri_name), speed, "{mode:?}: trigram.sjt3 ({tri_name}) mapped after the switch");
         drop(e);
         let after = mapped_files();
-        for name in ["tinylm.sjtl", "bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram-chat.sjt3", "/trigram.sjt3", "colloquial.sjlm"] {
+        for name in std::iter::once(&tl_name).chain(lm_names.iter()) {
             assert!(!has(&after, name), "{mode:?}: freeing the engine unmaps {name}");
         }
     }

@@ -997,6 +997,7 @@ impl Engine {
                     b: vec![0.0; n],
                     layer: SinitLayer::default(),
                     gap: String::new(),
+                    omit_eos: false,
                 }];
                 // PROP-3AB-RERANK-PRED: no job for a confident no-op stretch (no `RerankPending`, the row may use the model).
                 if super::stretch_is_confident_noop(&stretches[0], &model, params, colloquial.as_deref(), self.rerank_level) {

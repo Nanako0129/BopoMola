@@ -167,19 +167,20 @@ impl TinyLm {
         cands: &[&str],
         k: &str,
     ) -> Result<Vec<f64>, TinyLmError> {
-        self.rerank_ll_kept_at(be, cands, k, None)
+        self.rerank_ll_kept_at(be, cands, k, self.use_eos, None)
     }
 
     /// `rerank_ll_kept`, gating retention on `planned_epoch` (`pred_epoch` when a `RerankJob` was planned) or the current epochs snapshotted before
-    /// borrowing `scratch`. Rows computed for an already-cleared epoch never enter `scratch.tree` and are wiped before the slot unlocks.
+    /// tokenization and borrowing `scratch`. Rows computed for an already-cleared epoch never enter `scratch.tree` and are wiped before the slot unlocks.
     pub(super) fn rerank_ll_kept_at(
         &self,
         be: Backend,
         cands: &[&str],
         k: &str,
+        append_eos: bool,
         planned_epoch: Option<u64>,
     ) -> Result<Vec<f64>, TinyLmError> {
-        self.rerank_ll_kept_with_hook(be, cands, k, planned_epoch, || {})
+        self.rerank_ll_kept_with_hook(be, cands, k, append_eos, planned_epoch, || {})
     }
 
     fn rerank_ll_kept_with_hook(
@@ -187,10 +188,11 @@ impl TinyLm {
         be: Backend,
         cands: &[&str],
         k: &str,
+        append_eos: bool,
         planned_epoch: Option<u64>,
         after_borrow: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
-        self.rerank_ll_kept_with_hooks(be, cands, k, planned_epoch, || {}, after_borrow)
+        self.rerank_ll_kept_with_hooks(be, cands, k, append_eos, planned_epoch, || {}, after_borrow)
     }
 
     fn rerank_ll_kept_with_hooks(
@@ -198,12 +200,13 @@ impl TinyLm {
         be: Backend,
         cands: &[&str],
         k: &str,
+        append_eos: bool,
         planned_epoch: Option<u64>,
         during_seq: impl FnOnce(),
         after_borrow: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
         // Snapshot both epochs before tokenization and before borrowing `scratch`, so a clear
-        // arriving during `sequence()` or between `borrow_scratch()` and the lock body (or after
+        // arriving during `sequence_inner()` or between `borrow_scratch()` and the lock body (or after
         // a `RerankJob` was planned) cannot leave stale rows retained under the new epoch.
         let pred_at_entry = planned_epoch
             .unwrap_or_else(|| self.pred_epoch.load(std::sync::atomic::Ordering::SeqCst));
@@ -214,7 +217,7 @@ impl TinyLm {
         };
         let seqs = cands
             .iter()
-            .map(|c| self.sequence(k, c))
+            .map(|c| self.sequence_inner(k, c, append_eos))
             .collect::<Result<Vec<_>, _>>()?;
         during_seq();
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
@@ -627,7 +630,7 @@ mod tests {
         assert!(kept(&m) > 0);
         // Clear runs after `borrow_scratch()` holds the slot and before the epoch check inside the lock.
         let got = m
-            .rerank_ll_kept_with_hook(Backend::Plain, &["明天", "明田"], "昨天", None, || {
+            .rerank_ll_kept_with_hook(Backend::Plain, &["明天", "明田"], "昨天", m.use_eos, None, || {
                 m.forget_pred_prefix()
             })
             .unwrap();
@@ -653,6 +656,7 @@ mod tests {
                 Backend::Plain,
                 &["今天", "金田"],
                 "昨天",
+                m.use_eos,
                 Some(stale.epoch()),
             )
             .unwrap();
@@ -674,6 +678,7 @@ mod tests {
             Backend::Plain,
             &["今天", "金田"],
             "昨天",
+            m.use_eos,
             Some(stale.epoch()),
         )
         .unwrap();
@@ -699,6 +704,7 @@ mod tests {
                 Backend::Plain,
                 &["明天", "明田"],
                 "昨天",
+                m.use_eos,
                 None,
                 || m.forget_pred_prefix(),
                 || {},
@@ -713,6 +719,30 @@ mod tests {
             0,
             "direct rerank must not retain rows when cleared during tokenization"
         );
+    }
+
+    #[test]
+    fn mixed_append_eos_true_and_false_share_tree_bit_for_bit() {
+        let m = TinyLm::parse(include_bytes!("../../../eval/golden/tinylm-tiny/tiny-int8-v7.sjtl")).unwrap();
+        let fresh = TinyLm::parse(include_bytes!("../../../eval/golden/tinylm-tiny/tiny-int8-v7.sjtl")).unwrap();
+        assert!(m.use_eos());
+        let bits = |ll: Vec<f64>| ll.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        for (append_eos, cands, key) in [
+            (false, &["一", "丁"][..], ""),
+            (true, &["一", "丁"][..], ""),
+            (false, &["一丁", "丁一"][..], ""),
+            (true, &["一丁", "丁一"][..], ""),
+            (false, &["一", "丁"][..], "一"),
+            (true, &["一", "丁"][..], "一"),
+        ] {
+            let got = m
+                .rerank_ll_kept_at(Backend::Plain, cands, key, append_eos, None)
+                .unwrap();
+            let want = fresh
+                .rerank_ll_with_hook_eos(Backend::Plain, cands, key, append_eos, || {})
+                .unwrap();
+            assert_eq!(bits(got), bits(want), "append_eos={append_eos} key={key:?}");
+        }
     }
 
     #[test]

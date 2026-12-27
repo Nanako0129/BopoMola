@@ -904,17 +904,17 @@ fn a_connection_that_succeeds_leaves_no_text_behind() {
 fn a_reranked_composition_leaves_no_text_behind() {
     let _s = session(&Settings { rerank: true, ..plain() });
     for ver in ALL {
-        let mut a = App::dial(ver, Plan { marks: &["再過去"], ..Plan::default() });
+        let mut a = App::dial(ver, Plan { marks: &["這個程"], ..Plan::default() });
         check(a.hello().is_some(), "welcomed");
         // The sentence of `rerank_tests`.
-        check(a.keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4").preedit == w("我等一下在過去"), "the text before the rerank");
+        check(a.keys("5 6 v u / 6 5 k 4 e k 7 t / 6 g 4").preedit == w("執行這個城市"), "the text before the rerank");
         let until = Instant::now() + Duration::from_secs(60);
         let mut snaps = 0;
         while snaps < 2 {
             check(Instant::now() < until, "a snapshot");
             match a.call(&ClientMsg::Poll { ctx: 1, snap: 0 }) {
                 Some(Got::Snapshot(_, t)) => {
-                    check(t.preedit == w("我等一下再過去"), "of the rerank");
+                    check(t.preedit == w("執行這個程式"), "of the rerank");
                     snaps += 1;
                 }
                 Some(_) => std::thread::sleep(Duration::from_millis(5)),

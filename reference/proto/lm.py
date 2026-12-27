@@ -12,23 +12,189 @@
 解碼和 ime.decode 相同（每個位置保留 beam 個、依分數穩定排序、同一 surface 只在分數嚴格較高時取代），
 v 是前一個詞（句首為 "<s>"）；走完後每條路徑加句尾項再穩定排序一次。
 """
+import array
+import bisect
 import collections
+import collections.abc
 import copy
 import hashlib
 import math
 import os
 import re
 import struct
+import sys
 
 import ime
 
-PROFILES = {"chat": 0.5, "formal": 0.7}
-FORMAL_KN_BETA = 0.75   # core/src/lm.rs FORMAL_KN_BETA: the formal profile's Kneser-Ney β (docs/spec/decoder.md §3.6); chat keeps the side file's
+PROFILES = {"chat": 0.75, "formal": 0.75}
+FORMAL_KN_BETA = 1.0    # core/src/lm.rs FORMAL_KN_BETA: the formal profile's Kneser-Ney β (docs/spec/decoder.md §3.6); chat keeps the side file's
 UNSEEN_OVERLAY_PENALTY = 1.0
+WORD_PEN = -0.1         # core/src/lm.rs WORD_PEN: per-word decoder penalty (sentence decoding only, not prediction)
+EOS_SCALE = 1.75        # core/src/lm.rs EOS_SCALE: end-of-sentence weight multiplier in sentence decoding
+PER_KEY_SINGLE = 20     # core/src/lm.rs PER_KEY_SINGLE: 1-syllable per-reading candidate cap in LM decoding
 
 
 CLASS_MAGIC = b"SJCL0001"
 NO_CLASS = 0xFFFF
+_SJLM_V2_MAGIC = b"SJLM0002"
+_SJLM_V2_HEADER_FMT = "<8sIIIIQQdIIIII28s"
+_SJLM_V2_HEADER_LEN = 96
+_SJLM_V2_MAX_VOCAB = 1 << 24
+_SJLM_V2_HI_BACK_MIN_DEG = 16
+
+
+def _u32_arr(mv, off, n):
+    a = array.array("I")
+    a.frombytes(mv[off:off + 4 * n])
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a
+
+
+def _u64_arr(mv, off, n):
+    a = array.array("Q")
+    a.frombytes(mv[off:off + 8 * n])
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a
+
+
+def _f64_arr(mv, off, n):
+    a = array.array("d")
+    a.frombytes(mv[off:off + 8 * n])
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a
+
+
+class _V2EdgeMap(collections.abc.Mapping):
+    """Read-only dict-like view of one SJLM0002 context's edges `[lo, hi)` backed by flat `u32` arrays."""
+    __slots__ = ("_edges", "_lo", "_hi", "_cnt_ov_idx", "_cnt_ov_val")
+
+    def __init__(self, edges, lo, hi, cnt_ov_idx, cnt_ov_val):
+        self._edges = edges
+        self._lo = lo
+        self._hi = hi
+        self._cnt_ov_idx = cnt_ov_idx
+        self._cnt_ov_val = cnt_ov_val
+
+    def _count_at(self, j, packed):
+        cl = packed >> 24
+        if cl != 255:
+            return cl
+        k = bisect.bisect_left(self._cnt_ov_idx, j)
+        return self._cnt_ov_val[k]
+
+    def _find(self, w):
+        lo, hi, edges = self._lo, self._hi, self._edges
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            mw = edges[mid] & 0x00FFFFFF
+            if mw < w:
+                lo = mid + 1
+            elif mw > w:
+                hi = mid
+            else:
+                return mid
+        return -1
+
+    def get(self, key, default=None):
+        if not isinstance(key, int) or key < 0:
+            return default
+        j = self._find(key)
+        if j < 0:
+            return default
+        return self._count_at(j, self._edges[j])
+
+    def __getitem__(self, key):
+        if not isinstance(key, int) or key < 0:
+            raise KeyError(key)
+        j = self._find(key)
+        if j < 0:
+            raise KeyError(key)
+        return self._count_at(j, self._edges[j])
+
+    def __contains__(self, key):
+        return isinstance(key, int) and key >= 0 and self._find(key) >= 0
+
+    def __len__(self):
+        return self._hi - self._lo
+
+    def __iter__(self):
+        edges = self._edges
+        for j in range(self._lo, self._hi):
+            yield edges[j] & 0x00FFFFFF
+
+
+class _V2CtxMap(collections.abc.Mapping):
+    """Read-only dict-like view of SJLM0002 contexts (`v_id -> (t, back, entries)`) without materializing 18M dicts."""
+    __slots__ = (
+        "_V", "_C", "_D", "_dense_off", "_tot_low", "_tot_ov_idx", "_tot_ov_val",
+        "_edges", "_cnt_ov_idx", "_cnt_ov_val", "_hi_idx", "_hi_back",
+    )
+
+    def __init__(self, V, C, D, dense_off, tot_low, tot_ov_idx, tot_ov_val, edges, cnt_ov_idx, cnt_ov_val, hi_idx, hi_back):
+        self._V = V
+        self._C = C
+        self._D = D
+        self._dense_off = dense_off
+        self._tot_low = tot_low
+        self._tot_ov_idx = tot_ov_idx
+        self._tot_ov_val = tot_ov_val
+        self._edges = edges
+        self._cnt_ov_idx = cnt_ov_idx
+        self._cnt_ov_val = cnt_ov_val
+        self._hi_idx = hi_idx
+        self._hi_back = hi_back
+
+    def _row(self, v):
+        lo, hi = self._dense_off[v], self._dense_off[v + 1]
+        deg = hi - lo
+        if deg == 0:
+            return None
+        tl = self._tot_low[v]
+        if tl == 255:
+            t = self._tot_ov_val[bisect.bisect_left(self._tot_ov_idx, v)]
+        else:
+            t = tl
+        if deg >= _SJLM_V2_HI_BACK_MIN_DEG:
+            back = self._hi_back[bisect.bisect_left(self._hi_idx, v)]
+        else:
+            D = self._D
+            edges = self._edges
+            kept_sum = 0.0
+            for j in range(lo, hi):
+                cl = edges[j] >> 24
+                c = self._cnt_ov_val[bisect.bisect_left(self._cnt_ov_idx, j)] if cl == 255 else cl
+                kept_sum += c - D
+            back = 1.0 - kept_sum / t
+        return (t, back, _V2EdgeMap(self._edges, lo, hi, self._cnt_ov_idx, self._cnt_ov_val))
+
+    def get(self, key, default=None):
+        if not isinstance(key, int) or key < 0 or key >= self._V:
+            return default
+        row = self._row(key)
+        return default if row is None else row
+
+    def __getitem__(self, key):
+        if not isinstance(key, int) or key < 0 or key >= self._V:
+            raise KeyError(key)
+        row = self._row(key)
+        if row is None:
+            raise KeyError(key)
+        return row
+
+    def __contains__(self, key):
+        return isinstance(key, int) and 0 <= key < self._V and self._dense_off[key] < self._dense_off[key + 1]
+
+    def __len__(self):
+        return self._C
+
+    def __iter__(self):
+        dense_off = self._dense_off
+        for v in range(self._V):
+            if dense_off[v] < dense_off[v + 1]:
+                yield v
 
 
 def kn_class_reps(vocab, cls):
@@ -45,15 +211,53 @@ def kn_total(vocab, np1, cls):
 
 
 def read_header(b):
-    """The SJLM header and vocabulary of the file bytes `b`: (V, N, eos_total, D, vocab in id order, offset after the vocabulary).
+    """The SJLM header and vocabulary of the file bytes `b` (`SJLM0001` or dense `SJLM0002`):
+    (V, N, eos_total, D, vocab in id order, offset after the vocabulary).
     The one parser of this part (BigramLM and tools/build_trigram.py)."""
-    assert b[:8] == b"SJLM0001", "bad magic"
-    V, N, eos_total, D = struct.unpack_from("<IQQd", b, 8)
-    p, vocab = 8 + struct.calcsize("<IQQd"), []
-    for _ in range(V):
-        (n,) = struct.unpack_from("<H", b, p); p += 2
-        vocab.append(b[p:p + n].decode("utf-8")); p += n
-    return V, N, eos_total, D, vocab, p
+    magic = b[:8]
+    if magic == b"SJLM0001":
+        V, N, eos_total, D = struct.unpack_from("<IQQd", b, 8)
+        p, vocab = 8 + struct.calcsize("<IQQd"), []
+        for _ in range(V):
+            (n,) = struct.unpack_from("<H", b, p); p += 2
+            vocab.append(b[p:p + n].decode("utf-8")); p += n
+        return V, N, eos_total, D, vocab, p
+    if magic == _SJLM_V2_MAGIC:
+        if len(b) < _SJLM_V2_HEADER_LEN:
+            raise ValueError("truncated SJLM0002 header")
+        (_, V, C, E, flags, N, eos_total, D, vocab_bytes, n_ov_uni, n_ov_tot, n_ov_cnt, n_hi_back, reserved) = struct.unpack_from(
+            _SJLM_V2_HEADER_FMT, b, 0
+        )
+        if not (2 <= V <= _SJLM_V2_MAX_VOCAB) or C > V or flags != 0 or N == 0 or not (math.isfinite(D) and D > 0.0):
+            raise ValueError("invalid SJLM0002 header")
+        if n_ov_uni > V or n_ov_tot > C or n_ov_cnt > E or n_hi_back > C or reserved != b"\x00" * 28:
+            raise ValueError("invalid SJLM0002 header counts/reserved")
+        mv = memoryview(b)
+        voff = _u32_arr(mv, _SJLM_V2_HEADER_LEN, V + 1)
+        vstart = _SJLM_V2_HEADER_LEN + 4 * (V + 1)
+        if voff[0] != 0 or voff[V] != vocab_bytes or vstart + vocab_bytes > len(b):
+            raise ValueError("invalid SJLM0002 voff")
+        vocab = [None] * V
+        prev_wb = None
+        for i in range(V):
+            s, e = voff[i], voff[i + 1]
+            if s > e or e > vocab_bytes:
+                raise ValueError("invalid SJLM0002 voff range")
+            wb = b[vstart + s:vstart + e]
+            w = wb.decode("utf-8")
+            if i == 0:
+                if wb != b"<s>":
+                    raise ValueError("SJLM0002 vocab[0] must be <s>")
+            elif i == 1:
+                if wb != b"</s>":
+                    raise ValueError("SJLM0002 vocab[1] must be </s>")
+            else:
+                if wb == b"<s>" or wb == b"</s>" or (prev_wb is not None and wb <= prev_wb):
+                    raise ValueError("SJLM0002 vocab order/sentinel error")
+                prev_wb = wb
+            vocab[i] = w
+        return V, N, eos_total, D, vocab, vstart + vocab_bytes
+    raise ValueError("bad magic")
 
 
 class BigramLM:
@@ -68,23 +272,26 @@ class BigramLM:
         b = open(path, "rb").read()
         V, self.N, self.eos_total, self.D, self.vocab, p = read_header(b)
         self.ids = {w: i for i, w in enumerate(self.vocab)}
-        self.uni = struct.unpack_from(f"<{V}Q", b, p); p += 8 * V
-        (C,) = struct.unpack_from("<I", b, p); p += 4
-        ctx = struct.unpack_from(f"<{C}I", b, p); p += 4 * C
-        tot = struct.unpack_from(f"<{C}Q", b, p); p += 8 * C
-        off = struct.unpack_from(f"<{C + 1}I", b, p); p += 4 * (C + 1)
-        (E,) = struct.unpack_from("<I", b, p); p += 4
-        nxt = struct.unpack_from(f"<{E}I", b, p); p += 4 * E
-        cnt = struct.unpack_from(f"<{E}I", b, p); p += 4 * E
-        assert p == len(b), "trailing bytes"
         self.p_eos = self.eos_total / self.N
-        self.ctx = {}   # v_id -> (t, back, {w_id: c})
-        for i, v in enumerate(ctx):
-            t, kept_sum, entries = tot[i], 0.0, {}
-            for j in range(off[i], off[i + 1]):
-                entries[nxt[j]] = cnt[j]
-                kept_sum += cnt[j] - self.D
-            self.ctx[v] = (t, 1.0 - kept_sum / t, entries)
+        if b[:8] == _SJLM_V2_MAGIC:
+            self._parse_v2_body(b, V, p)
+        else:
+            self.uni = struct.unpack_from(f"<{V}Q", b, p); p += 8 * V
+            (C,) = struct.unpack_from("<I", b, p); p += 4
+            ctx = struct.unpack_from(f"<{C}I", b, p); p += 4 * C
+            tot = struct.unpack_from(f"<{C}Q", b, p); p += 8 * C
+            off = struct.unpack_from(f"<{C + 1}I", b, p); p += 4 * (C + 1)
+            (E,) = struct.unpack_from("<I", b, p); p += 4
+            nxt = struct.unpack_from(f"<{E}I", b, p); p += 4 * E
+            cnt = struct.unpack_from(f"<{E}I", b, p); p += 4 * E
+            assert p == len(b), "trailing bytes"
+            self.ctx = {}   # v_id -> (t, back, {w_id: c})
+            for i, v in enumerate(ctx):
+                t, kept_sum, entries = tot[i], 0.0, {}
+                for j in range(off[i], off[i + 1]):
+                    entries[nxt[j]] = cnt[j]
+                    kept_sum += cnt[j] - self.D
+                self.ctx[v] = (t, 1.0 - kept_sum / t, entries)
         self.kn = None
         sha = hashlib.sha256(b).digest() if kn is not None or classes else None
         if kn is None and (kn_beta is not None or kn_classes is not None):
@@ -94,6 +301,110 @@ class BigramLM:
         self.cls = None
         if classes:
             self._load_classes(os.path.join(os.path.dirname(os.path.abspath(path)), "classes.sjc"), sha)
+
+    def _parse_v2_body(self, b, V, p):
+        (_, _, C, E, _, _, _, D, vocab_bytes, n_ov_uni, n_ov_tot, n_ov_cnt, n_hi_back, _) = struct.unpack_from(
+            _SJLM_V2_HEADER_FMT, b, 0
+        )
+        expected_len = (
+            _SJLM_V2_HEADER_LEN + 4 * (V + 1) + vocab_bytes
+            + V + 4 * n_ov_uni + 8 * n_ov_uni
+            + 4 * (V + 1) + V + 4 * n_ov_tot + 8 * n_ov_tot
+            + 4 * E + 4 * n_ov_cnt + 4 * n_ov_cnt
+            + 4 * n_hi_back + 8 * n_hi_back
+        )
+        if len(b) != expected_len:
+            raise ValueError(f"SJLM0002 length {len(b)} != expected {expected_len}")
+        mv = memoryview(b)
+        uni_low = mv[p:p + V]; p += V
+        uni_ov_idx = _u32_arr(mv, p, n_ov_uni); p += 4 * n_ov_uni
+        uni_ov_val = _u64_arr(mv, p, n_ov_uni); p += 8 * n_ov_uni
+        if uni_low[0] != 0 or uni_low[1] != 0:
+            raise ValueError("SJLM0002 sentinel unigram count must be 0")
+        uni = list(uni_low)
+        ov_k = 0
+        for i in range(V):
+            if uni_low[i] == 255:
+                if ov_k >= n_ov_uni or uni_ov_idx[ov_k] != i or uni_ov_val[ov_k] < 255:
+                    raise ValueError("SJLM0002 uni overflow mismatch")
+                uni[i] = uni_ov_val[ov_k]
+                ov_k += 1
+        if ov_k != n_ov_uni:
+            raise ValueError("SJLM0002 extra uni overflow entries")
+        self.uni = tuple(uni)
+
+        dense_off = _u32_arr(mv, p, V + 1); p += 4 * (V + 1)
+        tot_low = bytes(mv[p:p + V]); p += V
+        tot_ov_idx = _u32_arr(mv, p, n_ov_tot); p += 4 * n_ov_tot
+        tot_ov_val = _u64_arr(mv, p, n_ov_tot); p += 8 * n_ov_tot
+        edges = _u32_arr(mv, p, E); p += 4 * E
+        cnt_ov_idx = _u32_arr(mv, p, n_ov_cnt); p += 4 * n_ov_cnt
+        cnt_ov_val = _u32_arr(mv, p, n_ov_cnt); p += 4 * n_ov_cnt
+        hi_idx = _u32_arr(mv, p, n_hi_back); p += 4 * n_hi_back
+        hi_back_off = p
+        hi_back = _f64_arr(mv, p, n_hi_back); p += 8 * n_hi_back
+        assert p == len(b)
+        if dense_off[0] != 0 or dense_off[1] != dense_off[2] or dense_off[V] != E:
+            raise ValueError("SJLM0002 invalid dense_off")
+
+        tot_ov_k = 0
+        cnt_ov_k = 0
+        hi_k = 0
+        nonempty = 0
+        for v in range(V):
+            lo, hi = dense_off[v], dense_off[v + 1]
+            if lo > hi:
+                raise ValueError("SJLM0002 dense_off decreases")
+            deg = hi - lo
+            tl = tot_low[v]
+            if deg == 0:
+                if tl != 0:
+                    raise ValueError("SJLM0002 non-zero tot for empty context")
+                continue
+            nonempty += 1
+            if tl == 0:
+                raise ValueError("SJLM0002 zero tot for non-empty context")
+            if tl == 255:
+                if tot_ov_k >= n_ov_tot or tot_ov_idx[tot_ov_k] != v or tot_ov_val[tot_ov_k] < 255:
+                    raise ValueError("SJLM0002 tot overflow mismatch")
+                t = tot_ov_val[tot_ov_k]
+                tot_ov_k += 1
+            else:
+                t = tl
+            kept_sum = 0.0
+            edge_sum = 0
+            prev_w = -1
+            for j in range(lo, hi):
+                packed = edges[j]
+                w = packed & 0x00FFFFFF
+                cl = packed >> 24
+                if w >= V or cl == 0 or w <= prev_w:
+                    raise ValueError("SJLM0002 bad edge")
+                prev_w = w
+                if cl == 255:
+                    if cnt_ov_k >= n_ov_cnt or cnt_ov_idx[cnt_ov_k] != j or cnt_ov_val[cnt_ov_k] < 255:
+                        raise ValueError("SJLM0002 cnt overflow mismatch")
+                    c = cnt_ov_val[cnt_ov_k]
+                    cnt_ov_k += 1
+                else:
+                    c = cl
+                edge_sum += c
+                kept_sum += c - D
+            if edge_sum > t:
+                raise ValueError("SJLM0002 edge sum exceeds total")
+            if deg >= _SJLM_V2_HI_BACK_MIN_DEG:
+                back = 1.0 - kept_sum / t
+                if hi_k >= n_hi_back or hi_idx[hi_k] != v:
+                    raise ValueError("SJLM0002 hi_idx mismatch")
+                if struct.pack("<d", back) != bytes(mv[hi_back_off + 8 * hi_k:hi_back_off + 8 * (hi_k + 1)]):
+                    raise ValueError("SJLM0002 hi_back bit mismatch")
+                hi_k += 1
+        if nonempty != C or tot_ov_k != n_ov_tot or cnt_ov_k != n_ov_cnt or hi_k != n_hi_back:
+            raise ValueError("SJLM0002 context/overflow count mismatch")
+        self.ctx = _V2CtxMap(
+            V, C, D, dense_off, tot_low, tot_ov_idx, tot_ov_val,
+            edges, cnt_ov_idx, cnt_ov_val, hi_idx, hi_back,
+        )
 
     def _load_kn(self, path, model_sha, beta, cls):
         with open(path, "rb") as f:
@@ -330,15 +641,16 @@ def decode(lex, syls, lm, profile, beam=64, start="<s>", demote=True):
             if not entries or not hyps[i - L]:
                 continue
             reading = "-".join(key) if table else None
-            for word, lp in entries[:ime.PER_KEY]:
+            per_key = PER_KEY_SINGLE if L == 1 else ime.PER_KEY
+            for word, lp in entries[:per_key]:
                 d = demote_delta(table, reading, word)
                 for s, ws in hyps[i - L]:
-                    sc = s + (lm.word(lam, m(ws[-1]) if ws else start, m(word), lp) - d)
+                    sc = s + ((lm.word(lam, m(ws[-1]) if ws else start, m(word), lp) + WORD_PEN) - d)
                     ck = ("".join(ws) + word, word)  # one path per (surface, last word): the next score depends on the last word
                     if ck not in cand or sc > cand[ck][0]:
                         cand[ck] = (sc, ws + (word,))
         hyps[i] = sorted(cand.values(), key=lambda x: -x[0])[:beam]
-    out = [(s + lm.eos(lam, m(ws[-1]) if ws else start), ws) for s, ws in hyps[n]]
+    out = [(s + lm.eos(lam * EOS_SCALE, m(ws[-1]) if ws else start), ws) for s, ws in hyps[n]]
     best, seen = [], set()  # the n-best the callers get has distinct surfaces: keep each surface's best path
     for x in sorted(out, key=lambda x: -x[0]):
         surface = "".join(x[1])

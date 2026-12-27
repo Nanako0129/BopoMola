@@ -343,7 +343,7 @@ fn measure_dump_and_show_formats() {
     let dump = dir.join("dump.tsv");
     let mut e = engine();
     let (rs, top1, learned) = measure(&mut e, &teach, &replay, &len, Some(&dump));
-    assert_eq!(std::fs::read_to_string(&dump).unwrap(), "1\t1\t夢依\t夢依\n2\t0\t正賓\t正彬\n");
+    assert_eq!(std::fs::read_to_string(&dump).unwrap(), "1\t1\t夢依\t夢依\n2\t0\t正濱\t正彬\n");
     assert_eq!(rs, "1\t1\t0\t2\n2\t0\t1\t2\n");
     assert_eq!(top1, 1);
     assert_eq!(learned, vec!["newword\tㄇㄥˋ-ㄧ\t夢依".to_string()]);
@@ -365,7 +365,7 @@ fn tiny(text: &str) -> Engine {
 }
 /// Syllables of T (each one character, two homophones apart from 的 and Ａ). The second homophone is at -4.0 (-1.5 before 通語 SJ-LM-7-9.7M): with -1.5 the
 /// new model, which counts 版控 and the like, decodes the run from the characters unaided and there is nothing to learn.
-const T: &str = "ㄅㄢˇ 板 -1.0\nㄅㄢˇ 版 -4.0\nㄎㄨㄥˋ 控 -1.0\nㄎㄨㄥˋ 空 -4.0\nㄕㄨ 書 -1.0\nㄕㄨ 舒 -4.0\nㄏㄨㄚ 花 -1.0\nㄏㄨㄚ 嘩 -4.0\nㄉㄜ˙ 的 -1.0\nㄟ Ａ -1.0\nㄐㄧˇ 己 -1.0\nㄐㄧˇ 幾 -1.5\n";
+const T: &str = "ㄅㄢˇ 板 -1.0\nㄅㄢˇ 版 -8.0\nㄎㄨㄥˋ 控 -1.0\nㄎㄨㄥˋ 空 -8.0\nㄕㄨ 書 -1.0\nㄕㄨ 舒 -8.0\nㄏㄨㄚ 花 -1.0\nㄏㄨㄚ 嘩 -8.0\nㄉㄜ˙ 的 -1.0\nㄟ Ａ -1.0\nㄐㄧˇ 己 -1.0\nㄐㄧˇ 幾 -1.5\n";
 /// Type `reading` on a T engine, re-pick the character at `at`, Enter; the new words learned. Sub-spans (docs/spec/learning.md §8.2 item 5)
 /// are off here: these tests pin the whole-run rules; the sub-span rule has its own tests (`boundary_*`).
 fn learn_t(text: &str, reading: &str, at: usize) -> (Vec<String>, String) {
@@ -464,44 +464,43 @@ fn a_strong_lexicon_word_blocks_the_new_word() {
     assert_eq!(spell_and_commit("", "ㄨㄟˊ ㄑㄧˊ", "為祁"), Vec::<String>::new());
 }
 
-/// 根音 (-7.47, a count-less base mode) is the only word under ㄍㄣ ㄧㄣ and below NEWWORD_SHADOW, so 根因 is
-/// learned.
+/// 根音 (-7.52, below NEWWORD_SHADOW) is the only word under ㄍㄣ ㄧㄣ, so 根陰 is learned (根因 is already the default in S13).
 #[test]
 fn a_weak_lexicon_word_does_not_block_the_new_word() {
     assert!(lexicon_best("ㄍㄣ ㄧㄣ").is_some_and(|b| b <= NEWWORD_SHADOW), "fixture: only weak words under the reading");
-    assert_eq!(spell_and_commit("", "ㄍㄣ ㄧㄣ", "根因"), vec!["根因"]);
+    assert_eq!(spell_and_commit("", "ㄍㄣ ㄧㄣ", "根陰"), vec!["根陰"]);
 }
 
-/// The lexicon of the gate includes the names layer. 湯臣 (names-add.tsv, -5.17) is the only lexicon word
-/// under ㄊㄤ ㄔㄣˊ, so re-picking 臣 to 陳 learns no 湯陳 that would cover the name.
+/// The lexicon of the gate includes the names layer. 拔馬 (names-add.tsv, -5.17) is the only lexicon word
+/// under ㄅㄚˊ ㄇㄚˇ (湯臣 moved into mcbpmf-data.txt in S13), so re-picking 馬 to 碼 learns no 拔碼 that would cover the name.
 #[test]
 fn a_names_layer_word_blocks_the_new_word() {
-    assert_eq!(spell_and_commit("", "ㄊㄤ ㄔㄣˊ", "湯陳"), Vec::<String>::new());
+    assert_eq!(spell_and_commit("", "ㄅㄚˊ ㄇㄚˇ", "拔碼"), Vec::<String>::new());
     let names = std::fs::read_to_string(root().join("data/lexicon").join(NAMES_FILE)).unwrap();
-    assert!(names.lines().any(|l| l.starts_with("ㄊㄤ-ㄔㄣˊ\t湯臣\t")), "fixture: 湯臣 comes from the names layer");
-    assert!(lexicon_best("ㄊㄤ ㄔㄣˊ").is_some_and(|b| b > NEWWORD_SHADOW), "fixture: the engine's lexicon has it");
+    assert!(names.lines().any(|l| l.starts_with("ㄅㄚˊ-ㄇㄚˇ\t拔馬\t")), "fixture: 拔馬 comes from the names layer");
+    assert!(lexicon_best("ㄅㄚˊ ㄇㄚˇ").is_some_and(|b| b > NEWWORD_SHADOW), "fixture: the engine's lexicon has it");
 }
 
-/// The motivating report: at sentence start, re-picking 正彬 character by character (ㄓㄥˋ ㄅㄧㄣ, no lexicon word) learns
-/// it as a new word, so the next ㄓㄥˋ ㄅㄧㄣ, at sentence start or after other text, shows 正彬. S4 alone never learned it:
-/// the same re-picks without new-word B leave the next composition at 正賓.
+/// The motivating report: at sentence start, re-picking 夢依 character by character (ㄇㄥˋ ㄧ, no lexicon word; ㄓㄥˋ ㄅㄧㄣ gained 正濱 in S13) learns
+/// it as a new word, so the next ㄇㄥˋ ㄧ, at sentence start or after other text, shows 夢依. S4 alone never learned it:
+/// the same re-picks without new-word B leave the next composition at 夢一.
 #[test]
 fn zhengbin_repicked_at_sentence_start_is_learned() {
-    assert_eq!(lexicon_best(ZHENGBIN), None, "fixture: no lexicon word under the reading");
+    assert_eq!(lexicon_best(PAIGONG), None, "fixture: no lexicon word under the reading");
     for newword in [false, true] {
         let mut e = engine();
         e.set_newword(newword);
         e.set_left_context("");
-        assert_eq!(type_syls(&mut e, ZHENGBIN).preedit, "正賓");
-        spell(&mut e, "正彬");
-        assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "正彬");
+        assert_eq!(type_syls(&mut e, PAIGONG).preedit, "夢一");
+        spell(&mut e, "夢依");
+        assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "夢依");
         for ctx in ["", "我們", "跟"] {
             e.set_left_context(ctx);
-            let shown = type_syls(&mut e, ZHENGBIN).preedit;
+            let shown = type_syls(&mut e, PAIGONG).preedit;
             e.key(k(KeyKind::Esc)).unwrap();
-            assert_eq!(shown, if newword { "正彬" } else { "正賓" }, "new-word B {newword}, after {ctx:?}");
+            assert_eq!(shown, if newword { "夢依" } else { "夢一" }, "new-word B {newword}, after {ctx:?}");
         }
-        assert_eq!(new_words(&e), if newword { vec!["正彬"] } else { vec![] });
+        assert_eq!(new_words(&e), if newword { vec!["夢依"] } else { vec![] });
     }
 }
 
@@ -1062,16 +1061,16 @@ fn r2_marker(subspans: bool, left: &str, recurring: bool) {
 
 // ---------- the boundary case: 要進 and ㄇㄥˋ ㄧ in one composition ----------
 
-/// Type 要進 + ㄇㄥˋ ㄧ in ONE composition, re-pick 夢 if needed and 依, Enter; then type ㄇㄥˋ ㄧ after
-/// 記得加入. Returns the new words and the second display.
+/// Type 的進 + ㄇㄥˋ ㄧ in ONE composition (要進 is a 2-char lexicon word in S13, so 的進 keeps 進 as a single-char run),
+/// re-pick 夢 if needed and 依, Enter; then type ㄇㄥˋ ㄧ after 記得加入. Returns the new words and the second display.
 fn boundary(subspans: bool) -> (Vec<String>, String) {
     let mut e = engine();
     e.set_newword_subspans(subspans);
     e.set_left_context("");
-    let o = type_syls(&mut e, &format!("ㄧㄠˋ ㄐㄧㄣˋ {PAIGONG}"));
-    assert_eq!(o.preedit, "要進夢一");
-    spell(&mut e, "要進夢依");
-    assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "要進夢依");
+    let o = type_syls(&mut e, &format!("ㄉㄜ˙ ㄐㄧㄣˋ {PAIGONG}"));
+    assert_eq!(o.preedit, "的進夢一");
+    spell(&mut e, "的進夢依");
+    assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "的進夢依");
     let learned = new_words(&e);
     e.set_left_context("記得加入");
     (learned, type_syls(&mut e, PAIGONG).preedit)

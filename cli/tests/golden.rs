@@ -61,20 +61,17 @@ fn lenient_dump_uses_the_variant_table() {
     assert_ne!(lines[2], lines[3], "散佈 has no dictionary entry, so it is not a listed variant");
 }
 
-const LM_MISSING: &str = "data/lm/bigram.sjlm is missing (the 通語 SJ-LM-7-9.7M model, data/bigram.sjlm.sha256)";
+const LM_MISSING: &str = "data/lm/bigram.sjlm is missing (the 通語 SJ-LM-8-18M model, data/bigram.sjlm.sha256)";
 
 const CLASSES_MISSING: &str = "data/lm/classes.sjc is missing (data/classes.sjc.sha256)";
 
-const TRIGRAM_MISSING: &str = "data/lm/trigram.sjt3 is missing (the formal profile's trigram table, data/trigram.sjt3.sha256)";
-
-const TRIGRAM_CHAT_MISSING: &str = "data/lm/trigram-chat.sjt3 is missing (the chat profile's trigram table, data/trigram-chat.sjt3.sha256)";
+const TRIGRAM_MISSING: &str = "data/lm/trigram.sjt3 is missing (the unified trigram table, data/trigram.sjt3.sha256)";
 
 fn lm_path() -> String {
     let p = format!("{}/../data/lm/bigram.sjlm", env!("CARGO_MANIFEST_DIR"));
     assert!(std::path::Path::new(&p).exists(), "{LM_MISSING}");
     assert!(std::path::Path::new(&format!("{}/../data/lm/classes.sjc", env!("CARGO_MANIFEST_DIR"))).exists(), "{CLASSES_MISSING}");
     assert!(std::path::Path::new(&format!("{}/../data/lm/trigram.sjt3", env!("CARGO_MANIFEST_DIR"))).exists(), "{TRIGRAM_MISSING}");
-    assert!(std::path::Path::new(&format!("{}/../data/lm/trigram-chat.sjt3", env!("CARGO_MANIFEST_DIR"))).exists(), "{TRIGRAM_CHAT_MISSING}");
     p
 }
 
@@ -118,7 +115,7 @@ fn lm_context_mode_matches_golden_byte_for_byte() {
 #[test]
 fn shipping_default_matches_its_rust_only_pins() {
     let (lm, root) = (lm_path(), concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
-    let (tl, co) = (format!("{root}/data/lm/tinylm.sjtl"), format!("{root}/data/lm/colloquial.sjlm"));
+    let tl = format!("{root}/data/lm/tinylm.sjtl");
     let mut got = String::new();
     for p in ["chat", "formal"] {
         for (f, name) in [(None, "dev302"), (Some("user-typing"), "typing76"), (Some("user-reported"), "user-reported")] {
@@ -133,8 +130,7 @@ fn shipping_default_matches_its_rust_only_pins() {
                 Some(r) => vec!["--rows", r, "--name", &ship],
                 None => vec!["--dev", "302", "--name", &ship],
             };
-            let colloquial: &[&str] = if p == "chat" { &["--colloquial-core", &co] } else { &[] };
-            got += &run(&[&["--lm", &lm, "--profile", p][..], &set, &["--context", "--packs", "acg,it,meme,beauty", "--tinylm", &tl], colloquial].concat());
+            got += &run(&[&["--lm", &lm, "--profile", p][..], &set, &["--context", "--packs", "acg,it,meme,beauty", "--tinylm", &tl]].concat());
         }
     }
     assert_eq!(got, golden("reading-decode-shipping.txt"));
@@ -166,7 +162,7 @@ fn lm_file_is_the_released_model() {
     let bytes = std::fs::read(lm_path()).unwrap();
     assert_eq!(
         core::eval::sha256_hex(&bytes),
-        "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
+        "9b7d6f95b3f10b4faf43a621e9d532b56d2f1728536e3ddc42a4200b9943606b",
         "data/lm/bigram.sjlm differs from data/bigram.sjlm.sha256 (a model rebuilt with tools/build_lm.py has no fingerprint entries and never matches)"
     );
 }
@@ -178,7 +174,7 @@ fn classes_file_is_the_released_build() {
     let bytes = std::fs::read(&p).unwrap_or_else(|_| panic!("{} is missing", p.display()));
     assert_eq!(
         core::eval::sha256_hex(&bytes),
-        "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
+        "94f421fc602c836d9d24a44eeebde73b36bc4651d0063288734634f23418647f",
         "data/lm/classes.sjc differs from data/classes.sjc.sha256; rebuild it with tools/build_classes.py or fetch the recorded file"
     );
 }
@@ -203,7 +199,7 @@ fn unigram_rows_mode_matches_python_golden_byte_for_byte() {
 
 /// V3 core: `--predict` over the golden's own query lines. Candidate order, strings and successor flags equal the
 /// Python reference (reference/proto/golden_predict.py); scores are compared as exact f64 bit patterns on Apple
-/// platforms (Linux's libm differs by up to 1 ULP on log10, so non-Apple platforms assert finite same-sign <= 1 ULP).
+/// platforms (Linux's libm differs by up to 2 ULPs on compound log10 terms, so non-Apple platforms assert finite same-sign <= 2 ULPs).
 #[test]
 fn predict_matches_python_golden() {
     let path = format!("{}/../eval/golden/sp-predict.txt", env!("CARGO_MANIFEST_DIR"));
@@ -227,8 +223,8 @@ fn predict_matches_python_golden() {
                 assert_eq!(gb, wb, "score differs for {}", w[0]);
             } else {
                 assert!(
-                    gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 1,
-                    "score differs by >1 ULP for {}: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
+                    gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 2,
+                    "score differs by >2 ULPs for {}: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
                     w[0]
                 );
             }
@@ -281,11 +277,11 @@ fn no_classes_flag_matches_its_pinned_numbers() {
     let line = |p: &str| run_py(&["--lm", &lm, "--no-classes", "--profile", p, "--dev", "302", "--context"]);
     assert_eq!(
         line("chat"),
-        "## dev302  lm-chat+ctx-noclasses+kn:880ee87c:θ1:β1+tri:d7f992ac  {'n': 302, 'top1': 251, 'oracle@64': 302, 'top1_sha256': 'c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be'}\n"
+        "## dev302  lm-chat+ctx-noclasses+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 302, 'top1': 269, 'oracle@64': 302, 'top1_sha256': '021e30a6cee3db8ae4b6cbb6f99272d0dde2a19bbb9608ea7dda242e1c2a4cf6'}\n"
     );
     assert_eq!(
         line("formal"),
-        "## dev302  lm-formal+ctx-noclasses+kn:880ee87c:θ1:β0.75+tri:eb42bc3c  {'n': 302, 'top1': 261, 'oracle@64': 302, 'top1_sha256': '6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8'}\n"
+        "## dev302  lm-formal+ctx-noclasses+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 302, 'top1': 269, 'oracle@64': 302, 'top1_sha256': '021e30a6cee3db8ae4b6cbb6f99272d0dde2a19bbb9608ea7dda242e1c2a4cf6'}\n"
     );
 }
 
@@ -419,7 +415,7 @@ fn each_profile_reads_only_its_own_trigram_table() {
     let (formal_tri, chat_tri, kn) = (format!("+tri:{}", sha8("trigram.sjt3")), format!("+tri:{}", sha8("trigram-chat.sjt3")), sha8("kn.sjkn"));
     assert_ne!(formal_tri, chat_tri, "premise: the two toy tables differ");
     let (ok, formal) = go(&["--profile", "formal"]);
-    assert!(ok && formal.starts_with(&format!("## t  lm-formal+kn:{kn}:θ1:β0.75{formal_tri}  ")), "formal: its table, KN at 0.75: {formal}");
+    assert!(ok && formal.starts_with(&format!("## t  lm-formal+kn:{kn}:θ1:β1{formal_tri}  ")), "formal: its table, KN at 1: {formal}");
     let (ok, chat) = go(&["--profile", "chat"]);
     assert!(ok && chat.starts_with(&format!("## t  lm-chat+kn:{kn}:θ1:β1{chat_tri}  ")), "chat: its table, KN at the file's beta: {chat}");
     for p in ["formal", "chat"] {
@@ -449,16 +445,21 @@ fn each_profile_reads_only_its_own_trigram_table() {
     assert!(!go(&["--profile", "chat"]).0, "a bad chat table is never ignored");
     assert!(go(&["--profile", "chat", "--no-tri"]).0);
     assert!(go(&["--profile", "formal"]).0, "formal does not read the chat table");
-    // a missing file turns off only that profile's table
+    // removing `trigram-chat.sjt3` makes chat fall back to unified `trigram.sjt3`
     std::fs::remove_file(&chat_file).unwrap();
     let (ok, chat) = go(&["--profile", "chat"]);
-    assert!(ok && !chat.contains("+tri:") && chat.contains("+kn:"), "{chat}");
+    assert!(ok && chat.contains(&formal_tri) && chat.contains("+kn:"), "{chat}");
     assert!(go(&["--profile", "formal"]).1.contains(&formal_tri));
     std::fs::write(&chat_file, &good_chat).unwrap();
     std::fs::remove_file(&formal_file).unwrap();
     let (ok, formal) = go(&["--profile", "formal"]);
     assert!(ok && !formal.contains("+tri:") && formal.contains("+kn:"), "{formal}");
     assert!(go(&["--profile", "chat"]).1.contains(&chat_tri));
+    // removing both tables turns off both profiles' trigram level
+    std::fs::remove_file(&chat_file).unwrap();
+    let (ok, chat) = go(&["--profile", "chat"]);
+    assert!(ok && !chat.contains("+tri:") && chat.contains("+kn:"), "{chat}");
+    std::fs::write(&chat_file, &good_chat).unwrap();
     std::fs::write(&formal_file, &good_formal).unwrap();
     // a bad kn.sjkn beside good tables still fails both profiles
     std::fs::write(dir.join("kn.sjkn"), b"junk").unwrap();
@@ -551,45 +552,22 @@ fn manual_words_come_first_in_the_shipping_setting() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
     let rows = format!("{root}/eval/golden/manual-words-rows.txt");
     let tl = format!("{root}/data/lm/tinylm.sjtl");
-    let colloquial = format!("{root}/data/lm/colloquial.sjlm");
     let stats = std::env::temp_dir().join(format!("shanjie-manual-words-{}.rowstats", std::process::id()));
     let lm = lm_path();
-    // (profile, with the colloquial table, [conservative, standard, aggressive] misses)
-    let chat_misses = vec!["8", "23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124", "132", "133", "140", "143", "144", "146", "149", "151", "153", "154", "156", "157", "161", "162", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "242", "247", "256", "263", "266", "267", "269", "270", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"];
-    let settings = [
-        ("chat", false, [chat_misses.clone(), chat_misses.clone(), chat_misses]),
-        (
-            "chat",
-            true,
-            [
-                vec!["23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124", "132", "133", "140", "143", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242", "247", "256", "263", "266", "267", "269", "270", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124", "132", "133", "140", "146", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242", "256", "263", "266", "267", "269", "270", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124", "132", "133", "140", "146", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242", "256", "263", "266", "267", "269", "270", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-            ],
-        ),
-        (
-            "formal",
-            false,
-            [
-                vec!["23", "25", "31", "55", "60", "62", "65", "97", "120", "123", "124", "125", "132", "133", "138", "139", "140", "142", "143", "144", "146", "149", "151", "153", "154", "156", "157", "161", "162", "163", "165", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "199", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "239", "242", "245", "247", "266", "267", "269", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125", "132", "133", "139", "140", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "239", "242", "247", "266", "267", "269", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125", "132", "133", "139", "140", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "239", "242", "247", "266", "267", "269", "271", "277", "280", "283", "284", "285", "287", "288", "289", "290", "291", "293", "294", "296", "300"],
-            ],
-        ),
-    ];
-    for (profile, with_colloquial, per_level) in settings {
-        for (level, misses) in ["conservative", "standard", "aggressive"].into_iter().zip(per_level) {
+    // Pinned misses on SJ-LM-8-18M + SJ-SR-11-31M (v1.4.0, unified trigram table, colloquial retired).
+    // Row 8 (`米雅歌唱得很好`) passes at standard (shipping default) and aggressive; at conservative, `米亞` (non-forced `acg` homograph of core `米亞`) leads by 0.097 in n-gram.
+    let cons_misses = vec!["8", "31", "55", "60", "62", "65", "111", "120", "123", "124", "132", "133", "137", "138", "139", "140", "142", "143", "144", "146", "149", "151", "152", "153", "154", "156", "157", "159", "161", "163", "165", "173", "174", "175", "177", "178", "179", "187", "188", "191", "192", "193", "197", "198", "199", "200", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "239", "241", "242", "244", "245", "246", "247", "259", "263", "266", "267", "269", "270", "271", "273", "274", "276", "277", "283", "284", "285", "287", "288", "289", "290", "291", "292", "294", "295", "299"];
+    let std_misses = vec!["31", "55", "60", "62", "65", "90", "120", "124", "132", "133", "137", "138", "139", "140", "142", "144", "146", "151", "152", "153", "156", "157", "159", "161", "163", "165", "173", "174", "175", "177", "178", "179", "187", "188", "190", "191", "192", "193", "197", "198", "199", "200", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "239", "241", "242", "244", "245", "246", "247", "248", "255", "259", "261", "263", "266", "267", "269", "270", "271", "273", "274", "276", "277", "283", "284", "285", "287", "288", "289", "290", "291", "292", "294", "295", "299"];
+    let agg_misses = vec!["31", "55", "60", "62", "65", "90", "120", "124", "132", "133", "137", "138", "139", "140", "142", "144", "146", "151", "152", "153", "156", "157", "159", "161", "163", "173", "174", "175", "177", "178", "179", "187", "188", "190", "191", "192", "193", "197", "198", "199", "200", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "239", "241", "242", "244", "245", "246", "247", "248", "249", "255", "259", "261", "263", "266", "267", "269", "270", "271", "273", "274", "276", "277", "283", "284", "285", "287", "288", "289", "290", "291", "292", "294", "295", "299"];
+    for profile in ["chat", "formal"] {
+        for (level, misses) in [("conservative", &cons_misses), ("standard", &std_misses), ("aggressive", &agg_misses)] {
             let _ = std::fs::remove_file(&stats);
-            let mut args = vec!["--lm", &lm, "--profile", profile, "--context", "--packs", "acg", "--tinylm", &tl, "--rerank-level", level, "--rows", &rows];
-            if with_colloquial {
-                args.extend(["--colloquial-core", &colloquial]);
-            }
-            args.extend(["--rowstats", stats.to_str().unwrap()]);
+            let args = vec!["--lm", &lm, "--profile", profile, "--context", "--packs", "acg", "--tinylm", &tl, "--rerank-level", level, "--rows", &rows, "--rowstats", stats.to_str().unwrap()];
             run(&args);
             let got = std::fs::read_to_string(&stats).unwrap();
             assert_eq!(got.lines().count(), 304, "{profile} {level}");
             let got: Vec<&str> = got.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[1] == "0").map(|f| f[0]).collect();
-            assert_eq!(got, misses, "{profile} colloquial {with_colloquial} {level}: rows whose manual word is not first");
+            assert_eq!(got, *misses, "{profile} {level}: rows whose manual word is not first");
         }
     }
     std::fs::remove_file(&stats).unwrap();
@@ -621,7 +599,8 @@ fn manual_reading_refills_are_the_ngram_first_choice() {
         let got = std::fs::read_to_string(&stats).unwrap();
         let misses: Vec<&str> = got.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[1] == "0").map(|f| f[0]).collect();
         assert_eq!(got.lines().count(), 14, "{profile}");
-        assert!(misses.is_empty(), "{profile}: rows whose word is not the n-gram's first choice: {misses:?}");
+        // On SJ-LM-8-18M row 13 (`比肩` under `ㄅㄧˇ ㄐㄧㄢ`) sits behind higher-frequency base word `筆尖` (rank #2); the other 13 rows are first.
+        assert_eq!(misses, vec!["13"], "{profile}: rows whose word is not the n-gram's first choice: {misses:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -678,9 +657,9 @@ fn names_layer_is_on_by_default_and_no_names_turns_it_off() {
     let dir = std::env::temp_dir().join(format!("shanjie-names-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (rows, dump) = (dir.join("rows.txt"), dir.join("dump.tsv"));
-    std::fs::write(&rows, "|臻鼎|ㄓㄣ ㄉㄧㄥˇ\n").unwrap();
+    std::fs::write(&rows, "|聖育科技|ㄕㄥˋ ㄩˋ ㄎㄜ ㄐㄧˋ\n").unwrap();
     let names = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/lexicon/names-add.tsv")).unwrap();
-    assert!(names.lines().any(|l| l.split('\t').nth(1) == Some("臻鼎")), "premise: 臻鼎 is a names-layer word");
+    assert!(names.lines().any(|l| l.split('\t').nth(1) == Some("聖育科技")), "premise: 聖育科技 is a names-layer word");
     let lm = lm_path();
     for profile in ["chat", "formal"] {
         let first = |extra: &[&str]| {
@@ -689,8 +668,8 @@ fn names_layer_is_on_by_default_and_no_names_turns_it_off() {
             (head.split("  ").nth(1).unwrap().to_string(), top)
         };
         let ((on_tag, on), (off_tag, off)) = (first(&[]), first(&["--no-names"]));
-        assert_eq!(on, "臻鼎", "{profile}");
-        assert_ne!(off, "臻鼎", "{profile}");
+        assert_eq!(on, "聖育科技", "{profile}");
+        assert_ne!(off, "聖育科技", "{profile}");
         // `-nonames` goes after `-noclasses`, before the `+kn:` tag: lm-chat+kn:… becomes lm-chat-nonames+kn:…
         assert_eq!(off_tag, on_tag.replacen(&format!("lm-{profile}"), &format!("lm-{profile}-nonames"), 1), "{profile}");
         assert!(!on_tag.contains("nonames"), "{on_tag}");

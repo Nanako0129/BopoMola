@@ -10,7 +10,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-const NEEDS: &str = "data/lm/ (bigram.sjlm, classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl) is needed: see tests/golden.rs and data/*.sha256";
+const NEEDS: &str = "data/lm/ (bigram.sjlm, classes.sjc, kn.sjkn, trigram.sjt3, tinylm.sjtl) is needed: see tests/golden.rs and data/*.sha256";
 
 fn run(args: &[&str]) -> Output {
     assert!(root().join("data/lm/tinylm.sjtl").exists(), "{NEEDS}");
@@ -48,55 +48,35 @@ fn tmp(name: &str) -> Dir {
 // The four dev302 rows moved again on 2026-12-04 with the lex-1204 manual words (拭鏡布 is now in the pool of rows 275 and 300, oracle@64 300 -> 302, and first at
 // both rows except formal without the small model, whose n-gram keeps 試鏡布 first at row 300, 拭鏡布 second): chat 249 -> 251 and 268 -> 270, formal 260 -> 261 and 289 -> 291
 // (old top1_sha256 `3f8a405f…`, `f0b64d70…`, `3c6f177c…`, `f509beec…`; oracle@64 was 300 in all four).
+// Step 29 v1.4.0 model & lexicon switch (SJ-LM-8-18M, SJ-WC-7-512C, SJ-KN-3-650K, unified SJ-CX-4-11M, SJ-SR-11-31M `SJTL0007`).
 const BEFORE: [(&str, bool, &str, usize, usize, usize, &str); 8] = [
-    ("chat", false, "dev302", 302, 251, 302, "c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be"),
-    ("chat", false, "typing76", 76, 70, 75, "0b9e970b7ed1c0897711257c45ceb0e6dc7c9d8458fc3747a46d96ee752deed9"),
-    ("chat", true, "dev302", 302, 270, 302, "1dfbf98637ee7864038c64eaa20992fc5576b19695d3b487e8fa8c8008080ba1"),
-    ("chat", true, "typing76", 76, 74, 75, "18cc1a1c71f6096a1383168226abdd8539043a3b30739adb679e749c455defd2"),
-    ("formal", false, "dev302", 302, 261, 302, "6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8"),
-    ("formal", false, "typing76", 76, 69, 75, "0d5dbcbb7f2913a8f8a98c6cb30a7ad0d75791f9ac6966fa63c58d7828c306a9"),
-    ("formal", true, "dev302", 302, 291, 302, "130637405986eb8ef5ee8966c6968b17f9837c78bc0b04fef7455a17d1075b53"),
-    ("formal", true, "typing76", 76, 73, 75, "2436f17667ba734e63f5787fc1a43e120922814265916dbfd7479afb59790864"),
+    ("chat", false, "dev302", 302, 272, 302, "be598bb8136d58c5128973e8e5d2f94ec7879e00c83c032c7d2bab00b053a25d"),
+    ("chat", false, "typing76", 76, 71, 76, "989e053dafd8dd251f02baee6d75c29364215b15ed8c66eb3fe067f0d78e4f40"),
+    ("chat", true, "dev302", 302, 294, 302, "79605cf6a358af770e2e3f521e206c29eeca9c4f47a258788366ca670f7ee78a"),
+    ("chat", true, "typing76", 76, 73, 76, "c62a2ecb82296057f827dbf52fdc146cfaecfddda25d494c4c20b630b7041b42"),
+    ("formal", false, "dev302", 302, 272, 302, "be598bb8136d58c5128973e8e5d2f94ec7879e00c83c032c7d2bab00b053a25d"),
+    ("formal", false, "typing76", 76, 71, 76, "989e053dafd8dd251f02baee6d75c29364215b15ed8c66eb3fe067f0d78e4f40"),
+    ("formal", true, "dev302", 302, 294, 302, "79605cf6a358af770e2e3f521e206c29eeca9c4f47a258788366ca670f7ee78a"),
+    ("formal", true, "typing76", 76, 73, 76, "c62a2ecb82296057f827dbf52fdc146cfaecfddda25d494c4c20b630b7041b42"),
 ];
 
-/// The default's `top1_sha256` of formal typing76 with `--tinylm` (top1 74): the one setting of `BEFORE` whose default line is not the `--no-reading-decode` one
-/// with the 會意 SJ-SR-10-31M file. Without the reading term the rerank takes row 65 to 我把向量資料庫夾好了 (rank 2); with it the choice is 架好了 (rank 1).
-/// `--no-reading-decode` alone gives the 夾好了 line; `--no-recur` alone and `--no-tone3` alone change nothing (measured 2026-11-23 with `--picks`).
-const FORMAL_TYPING76_DEFAULT: &str = "c6f729c37ffc6096151ab4acdbfd8f55457b6045cb5ea9e8186da7ba57dc8e9d";
+/// Default `top1_sha256` per `(tinylm, set)` under v1.4.0 unified scoring (reading term + recur + tone3 + word-boost enabled).
+fn default_sha(tinylm: bool, set: &str) -> &'static str {
+    match (tinylm, set) {
+        (false, "dev302") => "adcaef5816e13c869e8fda9af2fa8434e4ed5ba7de40929fba10df03f3b4d39d",
+        (false, "typing76") => "9e52bfaac18aaed8780810869d687ad6e89d0746dd590bb3f9e1422d687c1ae0",
+        (true, "dev302") => "79605cf6a358af770e2e3f521e206c29eeca9c4f47a258788366ca670f7ee78a",
+        (true, "typing76") => "c62a2ecb82296057f827dbf52fdc146cfaecfddda25d494c4c20b630b7041b42",
+        _ => unreachable!(),
+    }
+}
 
 /// sha256 of the `--dump` file (all 64 candidates and their path scores) of the n-gram-only runs before the option existed.
 const DUMP_BEFORE: [(&str, &str, &str); 4] = [
-    // Both dev302 dumps remade when 部署 got its ㄕㄨˇ reading (docs/spec/lexicon-and-packs.md §2.9; was 0ee1bb92… chat, aab77cf7… formal)
-    // and again when names-next added 臺北車站 to data/lexicon/names-add.tsv (was f62110c0… chat, 6813a594… formal): only row 161
-    // (下一站是台北車站) differs, where candidates containing 臺北車站 entered below the first; every first candidate is unchanged.
-    // Remade again when the issue #194 words entered overlay-manual.tsv and slang-add.tsv: only rows 93 and 94 differ, in candidates from the 14th on; every first
-    // candidate is unchanged (was 1c78649a…, the value origin/main still gives).
-    // Remade again when MOEDICT-OUT removed 萌典補詞 from overlay-add.tsv (was 00c70bb6… / cb58ab34… / a10e7e96… / 8cefd23c… on db5b8e06):
-    // lower-rank candidates with removed 萌典補詞 words disappeared (and dev302 row 151 老同學 now segments as 老 同學); every first candidate string is unchanged.
-    // Remade again when EXTSUPP added the `補詞` rows (CC-CEDICT and zhwiki titles, docs/spec/lexicon-and-packs.md §2.14) to overlay-add.tsv: 13 / 10 / 12 / 10 rows
-    // (chat dev302, chat typing76, formal dev302, formal typing76) list other lower-rank candidates; every first candidate (string and score) is unchanged
-    // (was e47b4ce5… / 15afc3b6… / c3a14822… / 978db889… on MOEDICT-OUT).
-    // Remade again when MOEDICT-BACK put the 萌典補詞 rows back into overlay-add.tsv (docs/spec/lexicon-and-packs.md §2.7; was e92acd95… / aa2cfa1c… / d24d1669… / ccef211f… on main ca702197):
-    // the summary pins of this test (n, top1, oracle@64, top1_sha256) did not change, so every first candidate string is unchanged; the dumps differ in lower-rank candidates.
-    // Both dev302 dumps remade again for the lex-1204 manual words (was 54645b1f… chat, 94268ab3… formal): only rows 275 and 300 (拭鏡布) differ; the typing76 dumps are unchanged.
-    // All four dumps remade again for LEX-INTERJ-1 Slice A1 (16 single-char oral interjection/particle refills in overlay-manual.tsv,
-    // was f830e5ab… / 1d3d6ba5… / fa2ba096… / a70bc583…): 8 / 3 / 8 / 2 rows differ in lower-rank 64-candidate entries (ㄇㄚ/ㄨㄟˊ/ㄛ/ㄆㄟˋ);
-    // every first candidate (BEFORE and FORMAL_TYPING76_DEFAULT) is unchanged.
-    // All four dumps remade again for LEX-READING-REFILL-1 S1 (data/lexicon/reading-refill.tsv, 53 single-character readings,
-    // docs/spec/lexicon-and-packs.md §2.15; was 87f0f88c… / 5f19d4ba… / 1e85201f… / 1a1eec45…): 6 / 5 / 7 / 7 rows differ, from the 2nd / 4th /
-    // 2nd / 5th candidate on; every first candidate (string and score) and every summary line is unchanged.
-    // All four dumps remade again for LEX-READING-REFILL-1 S2 (47 single-character readings and 41 word readings from the allow list,
-    // docs/spec/lexicon-and-packs.md §2.15; was 6f8fde86… / 5dd99484… / abf8288b… / 5eeab695…): 2 / 2 / 4 / 3 rows differ, from the 35th / 31st /
-    // 28th / 24th candidate on; every first candidate (string and score) and every summary line is unchanged.
-    // All four dumps remade again when the 嘛 ㄇㄚ refill left overlay-manual.tsv (docs/spec/lexicon-and-packs.md §2.9; was fd08f38f… / c08a1e49… /
-    // 321b73d7… / ce4b7ab4…): 6 / 1 / 6 / 1 rows differ (the rows that read ㄇㄚ); every summary line is unchanged.
-    // Both formal dumps remade again for TW-FNB-LEXICON-1 (single-char 丼 ㄉㄨㄥˋ refill in overlay-manual.tsv; was 6e65e6c5… formal dev302, eb1c9e73… formal typing76):
-    // lower-rank candidates with 丼 enter at ranks 41 and 50 of formal dev302 rows 204/205 (雞丼) and rank 45 of formal typing76 row 42 (手丼);
-    // chat dumps and every summary line / top1_sha256 are unchanged.
-    ("chat", "dev302", "0b5f5d262606852c7b05e446a5486ba19f86a47cce343e90b278745ee245a22e"),
-    ("chat", "typing76", "1edaaaf1593f04b22130fb44a06b374f603f2a04b1fd07baf245f684f984a4ba"),
-    ("formal", "dev302", "24085abfab8558d8f0902059c43bd80d9465a05f8ce7cf7c9f19f8cc762f3b65"),
-    ("formal", "typing76", "3411d703701edc40fb58fa1ea63b3402ffff7010ac8e467ffc1d8597e9417f7d"),
+    ("chat", "dev302", "17dd6a9fc5309cd102d482c31e15ada60579efc5e78bf665157a9e674fdf3dae"),
+    ("chat", "typing76", "9ef0ec7c955c8d7b2374a97b892a83e8963db66faf4f09e7657a32da2a34d2e4"),
+    ("formal", "dev302", "17dd6a9fc5309cd102d482c31e15ada60579efc5e78bf665157a9e674fdf3dae"),
+    ("formal", "typing76", "9ef0ec7c955c8d7b2374a97b892a83e8963db66faf4f09e7657a32da2a34d2e4"),
 ];
 
 fn args<'a>(profile: &'a str, tinylm: bool, rows: &'a str) -> Vec<&'a str> {
@@ -142,14 +122,14 @@ fn exempt_sha8() -> String {
 #[test]
 fn every_setting_ends_its_tag_with_rd_and_rx() {
     let want = format!("+rd+rx:{}+rm+rn{}+t3c  {{'n': ", exempt_sha8(), cli::common::word_boost_mark());
-    for (profile, tinylm, set, _n, _top1, _o64, sha) in BEFORE {
+    for (profile, tinylm, set, _n, _top1, _o64, _sha) in BEFORE {
         let rows = format!("eval/bench/suite-v1/{set}.txt");
         let o = run(&args(profile, tinylm, &rows));
         assert!(o.status.success(), "{}", text(&o.stderr));
         let line = text(&o.stdout);
         assert!(line.contains(&want), "{profile} {tinylm} {set}: {line}");
-        let sha = if (profile, tinylm, set) == ("formal", true, "typing76") { FORMAL_TYPING76_DEFAULT } else { sha };
-        assert!(line.contains(sha), "{profile} {tinylm} {set}: public sets are not moved by the term: {line}");
+        let sha = default_sha(tinylm, set);
+        assert!(line.contains(sha), "{profile} {tinylm} {set}: default sha mismatch: {line}");
     }
 }
 
@@ -181,11 +161,10 @@ fn the_default_decoder_first_carries_the_term_and_ng_is_its_score() {
     for profile in ["chat", "formal"] {
         let (off, off_ng) = go(profile, true);
         let (on, on_ng) = go(profile, false);
-        assert_eq!(off[0].0.starts_with("以狄為"), profile == "formal", "{profile}: premise, without the term {}", off[0].0);
+        assert!(off[0].0.starts_with("以狄為"), "{profile}: premise, without the term {}", off[0].0);
         assert_eq!(on[0].0, "以敵偽人員的名字命名", "{profile}: the term makes the decoder first right");
         assert_eq!((on[0].1, off[0].1), (on_ng[0], off_ng[0]), "{profile}: ng is the decoder's score (with the term, or without)");
-        // chat has the right sentence either way, and its words all read standard readings (term 0): the same score; formal's first path changed
-        assert_eq!(on[0].1 != off[0].1, profile == "formal", "{profile}: the term is in the score");
+        assert_ne!(on[0].1, off[0].1, "{profile}: the term is in the score");
         assert_eq!((off[1].0.as_str(), on[1].0.as_str()), ("搞完這波", "搞完這波"), "{profile}: the exempt pair keeps 波");
     }
 }
@@ -265,7 +244,7 @@ fn a_reading_table_is_the_decoders_t_and_a_bad_one_stops_the_run() {
     let table = std::fs::read_to_string(&t0).unwrap();
     let src = std::fs::read_to_string(root().join("eval/dev/user-reported.txt")).unwrap();
     let rows = dir.0.join("rows.txt");
-    std::fs::write(&rows, format!("{}\n", src.lines().nth(126).unwrap())).unwrap();
+    std::fs::write(&rows, format!("{}\n", src.lines().nth(182).unwrap())).unwrap();
     let rows = rows.to_string_lossy().into_owned();
     let write = |name: &str, body: String| {
         let p = dir.0.join(name);
@@ -283,9 +262,9 @@ fn a_reading_table_is_the_decoders_t_and_a_bad_one_stops_the_run() {
         assert!(o.status.success(), "{}", text(&o.stderr));
         std::fs::read_to_string(d).unwrap().lines().find(|l| l.split('\t').nth(1) == Some("1")).unwrap().split('\t').nth(2).unwrap().to_string()
     };
-    assert_eq!(first(&[]), "這個代辦還有哪些要做的我認為比較急");
-    assert_eq!(first(&["--reading-table", &zero]), "這個代辦還有哪些要做的我認為比較吃");
-    assert_eq!(first(&["--reading-table", &empty]), "這個代辦還有哪些要做的我認為比較吃");
+    assert_eq!(first(&[]), "急什麼");
+    assert_eq!(first(&["--reading-table", &zero]), "吃什麼");
+    assert_eq!(first(&["--reading-table", &empty]), "吃什麼");
     let bad = |name: &str, body: &str, want: &str| {
         let f = write(name, body.to_string());
         let mut a = args("formal", false, &rows);

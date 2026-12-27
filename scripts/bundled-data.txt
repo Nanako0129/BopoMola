@@ -100,8 +100,5 @@ license	LICENSES/MOE-dict-revised-terms.txt
 license	LICENSES/MOE-dict-concised-terms.txt
 # libchewing-data (chewing-symbols.dat): the CC BY 4.0 text, whole; the attribution paragraph is in scripts/cc-by-sa-4.0-attribution.txt.in.
 license	LICENSES/libchewing-data-CC-BY-4.0.txt
-# The per-unit attribution of the colloquial table's public sentences (docs/spec/semantic-rerank.md §4.7); no corpus text in it. A model release
-# asset (sj-cl-2-69k), checked against data/colloquial-attribution.tsv.sha256.
-license	data/lm/colloquial-attribution.tsv
 # Not listed: LICENSES/Sparkle-MIT.txt (macOS only: build-app.sh copies it beside Sparkle.framework) and LICENSES/CC-BY-SA-4.0-attribution.txt,
 # which scripts/attribution.sh writes from scripts/cc-by-sa-4.0-attribution.txt.in.

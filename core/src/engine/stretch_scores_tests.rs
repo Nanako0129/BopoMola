@@ -178,7 +178,9 @@ fn shared() -> &'static Shared {
         let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
         e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
         e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
-        e.load_colloquial(&root().join("data/lm/colloquial.sjlm")).unwrap();
+        if root().join("data/lm/colloquial.sjlm").is_file() {
+            e.load_colloquial(&root().join("data/lm/colloquial.sjlm")).unwrap();
+        }
         e.share().unwrap()
     })
 }
@@ -330,7 +332,7 @@ impl Two {
             assert!(key_of(x) == want.choices[i].key && cands_of(x) == asked_of(&off.stretches[i]), "{at}: item {i}: what was asked");
             assert_eq!(bits(&x.ll), bits(lls[i].as_deref().unwrap_or(&[])), "{at}: item {i}: the scores, to the bit");
         }
-        let hits: Vec<bool> = kept.iter().zip(&now).map(|(x, y)| !y.ll.is_empty() && x.scores(&key_of(y), &cands_of(y).iter().map(String::as_str).collect::<Vec<_>>()).is_some()).collect();
+        let hits: Vec<bool> = kept.iter().zip(&now).map(|(x, y)| !y.ll.is_empty() && x.scores(&key_of(y), &cands_of(y).iter().map(String::as_str).collect::<Vec<_>>(), y.omit_eos).is_some()).collect();
         let hit = hits.iter().filter(|h| **h).count();
         assert_eq!(asked + hit, lls.iter().flatten().count(), "{at}: every stretch the model is needed for is asked or answered from the tray, not both");
         self.reused += hit;
@@ -529,7 +531,7 @@ fn from(first: &str, n: usize) -> &'static [(String, Vec<String>)] {
     let i = sentences().iter().position(|r| r.0 == first).expect("the sentence is in eval/dev/user-typing.txt");
     &sentences()[i..i + n]
 }
-const FOUR: &str = "我把向量資料庫架好了";
+const FOUR: &str = "提示詞寫得好";
 
 /// Runs and applies the waiting job: how often it asked the model, how often it would have with nothing kept, and what it chose.
 fn ask(e: &mut Engine) -> (usize, usize, Vec<usize>) {
@@ -576,7 +578,7 @@ fn only_the_changed_stretch_is_asked_again() {
     }
     assert!(most == 4 && changed_in_front, "premise: the model is needed for all four stretches, and changed a word in one that is not the last");
     // Into the first stretch: typing there, and deleting it again.
-    press(&mut e, &[k(KeyKind::Home), k(KeyKind::Right)]);
+    press(&mut e, &[k(KeyKind::Home)]);
     assert_eq!(scores(&e), 4, "moving the cursor leaves what is kept");
     for _ in 0..2 {
         press(&mut e, &keys_of("ㄊㄚ"));
@@ -669,13 +671,13 @@ fn the_same_candidates_under_another_key_are_asked_again() {
         // In the tray of a job that waits.
         press(&mut e, &keys_of("ㄊㄚ"));
         let j = e.take_rerank_job().expect("premise: a job");
-        j.tray.as_ref().unwrap().keep(1, &key, &cands, Some(&ll), 0);
+        j.tray.as_ref().unwrap().keep(1, &key, &cands, Some(&ll), 0, false);
         let (r, asked) = asks(&j);
         let (want, lls) = j.run_before();
         assert_same(&r, &want, what);
         assert_eq!((asked, lls.iter().flatten().count()), (2, 3), "{what}: asked about the second stretch and the one typed in");
         // Behind a stretch that is as it was; the job of the next key does not run.
-        e.tray.as_ref().unwrap().keep(1, &key, &cands, Some(&ll), 0);
+        e.tray.as_ref().unwrap().keep(1, &key, &cands, Some(&ll), 0, false);
         assert_eq!(scores(&e), 3, "premise: put in");
         press(&mut e, &keys_of("ㄊㄚ"));
         assert_eq!(scores(&e), 1, "{what}: dropped, and what is behind it with it");
@@ -832,7 +834,7 @@ fn put_in(e: &mut Engine) {
         e.tray = Some(Arc::new(t));
     }
     let t = e.tray.as_ref().unwrap();
-    t.keep(t.held().0, "昨天", &["今天", "金天"], Some(&[-1.0, -2.0]), 0);
+    t.keep(t.held().0, "昨天", &["今天", "金天"], Some(&[-1.0, -2.0]), 0, false);
 }
 
 /// Every way out of a composition, and a trim and another model with one open: the tray of the engine is gone, and the tray of the job that was out is empty.
@@ -1172,22 +1174,23 @@ fn an_item_never_moves_and_is_cleared() {
     let mut t = ScoreTray::new(Vec::new());
     t.counts = e.score_counts.clone();
     let cands = ["明天早上我要先去銀行辦事", "明", "", "明天"];
-    t.keep(0, "昨天下午我們\0", &cands, Some(&[-1.5, f64::MIN_POSITIVE, 0.0, -0.0]), 3);
+    t.keep(0, "昨天下午我們\0", &cands, Some(&[-1.5, f64::MIN_POSITIVE, 0.0, -0.0]), 3, false);
     let x = t.items().remove(0);
     assert_eq!((x.text.as_ptr() as usize, x.text.capacity()), x.made, "where it was made");
     assert_eq!((key_of(&x).as_str(), cands_of(&x), x.chosen()), ("昨天下午我們\0", cands.map(String::from).to_vec(), "明天"));
-    assert_eq!(x.scores("昨天下午我們\0", &cands).map(bits), Some(bits(&[-1.5, f64::MIN_POSITIVE, 0.0, -0.0])));
-    assert!(x.scores("昨天下午我們", &cands).is_none() && x.scores("昨天下午我們\0", &cands[..3]).is_none());
+    assert_eq!(x.scores("昨天下午我們\0", &cands, false).map(bits), Some(bits(&[-1.5, f64::MIN_POSITIVE, 0.0, -0.0])));
+    assert!(x.scores("昨天下午我們\0", &cands, true).is_none(), "different omit_eos must miss");
+    assert!(x.scores("昨天下午我們", &cands, false).is_none() && x.scores("昨天下午我們\0", &cands[..3], false).is_none());
     // Not behind a gap, and not past the last place.
-    t.keep(2, "昨天", &["今天"], None, 0);
+    t.keep(2, "昨天", &["今天"], None, 0, false);
     assert_eq!(t.held().0, 1);
     for i in 1..MAX_STRETCHES + 3 {
-        t.keep(i, "昨天", &["今天"], None, 0);
+        t.keep(i, "昨天", &["今天"], None, 0, false);
     }
     assert_eq!(t.held().0, MAX_STRETCHES);
     drop(x);
     t.close();
-    t.keep(0, "昨天", &["今天"], None, 0);
+    t.keep(0, "昨天", &["今天"], None, 0, false);
     assert_eq!(t.held(), (0, 0), "closed for good");
     assert_eq!(e.score_counts.all_gone("a tray"), MAX_STRETCHES + 5);
 }
@@ -1281,11 +1284,12 @@ fn v7_eos_kept_scores_match_fresh_and_respect_order_context_and_clear() {
     let cands0 = cands_of(item0);
     assert!(cands0.len() >= 2, "premise: at least 2 candidates");
     let refs0: Vec<&str> = cands0.iter().map(String::as_str).collect();
-    assert!(item0.scores(&key0, &refs0).is_some(), "exact key + order hits");
+    assert!(item0.scores(&key0, &refs0, item0.omit_eos).is_some(), "exact key + order hits");
+    assert!(item0.scores(&key0, &refs0, !item0.omit_eos).is_none(), "different omit_eos must miss");
     let mut rev_refs = refs0.clone();
     rev_refs.swap(0, 1);
-    assert!(item0.scores(&key0, &rev_refs).is_none(), "reordered candidates must miss");
-    assert!(item0.scores(&format!("{key0}一"), &refs0).is_none(), "changed key must miss");
+    assert!(item0.scores(&key0, &rev_refs, item0.omit_eos).is_none(), "reordered candidates must miss");
+    assert!(item0.scores(&format!("{key0}一"), &refs0, item0.omit_eos).is_none(), "changed key must miss");
 
     // Changing left context clears kept scores.
     let counts = e.score_counts.clone();

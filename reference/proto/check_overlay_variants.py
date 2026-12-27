@@ -11,24 +11,24 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ime  # noqa: E402
 
-PRIMARY, VARIANT = ("ㄧ", "ㄓㄤˋ", "ㄏㄨㄥˊ"), ("ㄧˊ", "ㄓㄤˋ", "ㄏㄨㄥˊ")
+PRIMARY, VARIANT = ("ㄧ", "ㄌㄚˋ"), ("ㄧˊ", "ㄌㄚˋ")
 
 
 def check(overlays):
     lex = ime.Lexicon(os.path.join(os.path.dirname(ime.OVERLAYS[0]), "mcbpmf-data.txt"), overlays)
-    assert lex.by_word["一丈紅"][0] == PRIMARY, f"by_word gives {lex.by_word['一丈紅'][0]}, want the primary reading {PRIMARY}"
+    assert lex.by_word["一臘"][0] == PRIMARY, f"by_word gives {lex.by_word['一臘'][0]}, want the primary reading {PRIMARY}"
     for r in (PRIMARY, VARIANT):
-        assert any(w == "一丈紅" for w, _ in lex.by_reading[r]), f"一丈紅 missing under {r}"
-    sc = {r: next(s for w, s in lex.by_reading[r] if w == "一丈紅") for r in (PRIMARY, VARIANT)}
+        assert any(w == "一臘" for w, _ in lex.by_reading[r]), f"一臘 missing under {r}"
+    sc = {r: next(s for w, s in lex.by_reading[r] if w == "一臘") for r in (PRIMARY, VARIANT)}
     assert abs(sc[PRIMARY] - sc[VARIANT] - 0.5) < 1e-9, f"variant must score the primary minus 0.5, got {sc}"
 
 
 def main():
     check(ime.OVERLAYS)
-    print("ok: by_word('一丈紅') is the primary reading; both readings are loaded")
+    print("ok: by_word('一臘') is the primary reading; both readings are loaded")
     if "--self-test" in sys.argv:
         rows = open(ime.OVERLAYS[0], encoding="utf-8").readlines()
-        i = next(k for k, l in enumerate(rows) if l.split("\t")[1] == "一丈紅")
+        i = next(k for k, l in enumerate(rows) if l.split("\t")[1] == "一臘")
         assert rows[i].startswith("ㄧ-") and rows[i + 1].startswith("ㄧˊ-")
         p, v = rows[i].split("\t"), rows[i + 1].split("\t")
         v[2] = p[2]                                 # 拿掉降分，再對調：變調列同分且排在前面

@@ -231,11 +231,47 @@ class KnCont(unittest.TestCase):
         vi = L.BigramLM(self.path, classes=False).ids["起床"]
         self.assertEqual([struct.unpack_from("<I", s, 64 + 4 * vi)[0] for s in sides], [3, 2, 1])
 
+    def _assert_decode_tsv_close(self, want_bytes, got_bytes):
+        """Compare decode.tsv rows: exact prefix columns, finite same-sign <= 2-ULP f64 score."""
+        wl, gl = want_bytes.decode("utf-8").splitlines(), got_bytes.decode("utf-8").splitlines()
+        self.assertEqual(len(gl), len(wl), "decode.tsv row count differs")
+        for idx, (w, g) in enumerate(zip(wl, gl), 1):
+            wc, gc = w.split("\t"), g.split("\t")
+            self.assertEqual(len(wc), 6, f"decode.tsv want row {idx}")
+            self.assertEqual(len(gc), 6, f"decode.tsv got row {idx}")
+            self.assertEqual(gc[:5], wc[:5], f"decode.tsv row {idx} candidate differs")
+            wv, gv = float(wc[5]), float(gc[5])
+            self.assertTrue(
+                math.isfinite(wv) and math.isfinite(gv) and math.copysign(1.0, wv) == math.copysign(1.0, gv),
+                f"decode.tsv row {idx} sign/finiteness differs: got {gv!r}, want {wv!r}",
+            )
+            wb = struct.unpack("<Q", struct.pack("<d", wv))[0]
+            gb = struct.unpack("<Q", struct.pack("<d", gv))[0]
+            self.assertLessEqual(abs(gb - wb), 2, f"decode.tsv row {idx} differs by >2 ULPs: got {gv!r}, want {wv!r}")
+
     def test_kn_tiny_golden_is_current(self):
         """eval/golden/kn-tiny/ 是 tools/gen_kn_tiny.py 現在的輸出（core/tests/kn_tiny.rs 拿它對 Rust）；改了任何一邊就要重產。"""
         import gen_kn_tiny
         for name, b in gen_kn_tiny.generate().items():
-            self.assertEqual(open(os.path.join(gen_kn_tiny.OUT, name), "rb").read(), b, name)
+            want = open(os.path.join(gen_kn_tiny.OUT, name), "rb").read()
+            if name == "decode.tsv" and sys.platform != "darwin":
+                # Golden f64 bits are generated on macOS; non-Apple libm log10 can differ by 1-2 ULPs (mirrors core/tests/kn_tiny.rs).
+                self._assert_decode_tsv_close(want, b)
+            else:
+                self.assertEqual(want, b, name)
+
+    def test_decode_tsv_ulp_helper_bounds(self):
+        """Exercise the non-macOS decode.tsv ULP comparator on 1-ULP pass, >2-ULP fail, and candidate-mismatch fail."""
+        base = -2.7814906355493223
+        bits = struct.unpack("<Q", struct.pack("<d", base))[0]
+        ulp1 = struct.unpack("<d", struct.pack("<Q", bits - 1))[0]
+        ulp3 = struct.unpack("<d", struct.pack("<Q", bits - 3))[0]
+        row = lambda surface, score: f"plain\tchat\t2\t1\t{surface}\t{score!r}\n".encode("utf-8")
+        self._assert_decode_tsv_close(row("他占", base), row("他占", ulp1))
+        with self.assertRaises(AssertionError):
+            self._assert_decode_tsv_close(row("他占", base), row("他占", ulp3))
+        with self.assertRaises(AssertionError):
+            self._assert_decode_tsv_close(row("他占", base), row("他佔", base))
 
     def test_summary_tag(self):
         """lm_eval 的摘要行標籤；Rust 的 Lm::kn_tag 同格式（core/tests/kn_tiny.rs、lm.rs fmt_g）。"""

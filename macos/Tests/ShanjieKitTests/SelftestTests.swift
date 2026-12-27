@@ -84,21 +84,6 @@ final class SelftestTests: XCTestCase {
         XCTAssertNotEqual(Selftest.run(resources: res), 0)
     }
 
-    /// docs/spec/semantic-rerank.md §4.6: the table ships in the bundle and the term is part of the chat rerank, so a bundle without it, or with
-    /// one the core refuses, must fail the selftest.
-    func testFailsWithoutTheColloquialTable() throws {
-        let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting(["colloquial.sjlm"])))
-        try TestData.addBundledPack(to: res)
-        XCTAssertNotEqual(Selftest.run(resources: res), 0)
-    }
-
-    func testFailsWithACorruptColloquialTable() throws {
-        let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting(["colloquial.sjlm"])))
-        try TestData.addBundledPack(to: res)
-        try Data("not a table".utf8).write(to: res.appendingPathComponent("colloquial.sjlm"))
-        XCTAssertNotEqual(Selftest.run(resources: res), 0)
-    }
-
     func testFailsWithoutTheModel() throws {
         let res = try XCTUnwrap(TestData.resources(only: ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "std-exempt.tsv", "rerank-protect.tsv"]))
         XCTAssertNotEqual(Selftest.run(resources: res), 0)
@@ -110,48 +95,31 @@ final class SelftestTests: XCTestCase {
         XCTAssertNotEqual(Selftest.run(resources: res), 0)
     }
 
-    /// trigram-core: the formal profile's table is read from beside the model. Without it the model still loads and formal gives 本市… on the
-    /// selftest sentence instead of the expected 本是…, so a bundle without trigram.sjt3 must fail the selftest, at the sentence check (the load
-    /// itself succeeds).
+    /// trigram-core: the unified trigram table is read from beside the model for both chat and formal profiles. Without it the model still loads and gives
+    /// `邊境的戰士越來越緊張` instead of `邊境的戰事越來越緊張`, so a bundle without trigram.sjt3 must fail the selftest at the sentence check (the load itself succeeds).
     func testFailsWithoutTheTrigramTable() throws {
         let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting(["trigram.sjt3"])))
-        try TestData.addBundledPack(to: res)
-        XCTAssertNotEqual(Selftest.run(resources: res), 0)
-        XCTAssertEqual(Selftest.lastFailure, "selftest: unexpected sentence for profile 1")
-    }
-
-    /// docs/spec/decoder.md §3.6: the chat profile's table is read from beside the model too. Without it chat gives 期中報告明天要教 on the second selftest
-    /// sentence instead of 交, so a bundle without trigram-chat.sjt3 must fail the selftest (it would silently leave chat on the bigram), at the
-    /// sentence check, not the load.
-    func testFailsWithoutTheChatTrigramTable() throws {
-        let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting(["trigram-chat.sjt3"])))
         try TestData.addBundledPack(to: res)
         XCTAssertNotEqual(Selftest.run(resources: res), 0)
         XCTAssertEqual(Selftest.lastFailure, "selftest: unexpected sentence for profile 0")
     }
 
-    /// TRIGRAM-SLIM-2A (A0a): a trigram table that is not the model's (corrupt, or a dangling symlink) is never ignored.
-    /// `shanjie_engine_load_lm` maps and verifies the active profile's table (`trigram-chat.sjt3`, default profile 0) and
-    /// fails with code 3; the inactive profile's table (`trigram.sjt3`, profile 1) is deferred until `shanjie_engine_set_profile(1)`,
-    /// which then fails with code 3. Checking `lastFailure` distinguishes load/profile code 3 from a wrong sentence.
+    /// A trigram table that is not the model's (corrupt, or a dangling symlink) is never ignored.
+    /// `shanjie_engine_load_lm` maps and verifies the unified `trigram.sjt3` table and fails with code 3.
     func testALoadRefusesABadTrigramTable() throws {
-        let cases: [(String, String)] = [
-            ("trigram-chat.sjt3", "selftest: shanjie_engine_load_lm failed, code 3"),
-            ("trigram.sjt3", "selftest: shanjie_engine_set_profile failed, code 3"),
-        ]
-        for (name, expectedFailure) in cases {
-            for dangling in [false, true] {
-                let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting([name])))
-                try TestData.addBundledPack(to: res)
-                let file = res.appendingPathComponent(name)
-                if dangling {
-                    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: res.appendingPathComponent("missing.sjt3"))
-                } else {
-                    try Data("not a table".utf8).write(to: file)
-                }
-                XCTAssertNotEqual(Selftest.run(resources: res), 0, "\(name) dangling \(dangling)")
-                XCTAssertEqual(Selftest.lastFailure, expectedFailure, "\(name) dangling \(dangling)")
+        let name = "trigram.sjt3"
+        let expectedFailure = "selftest: shanjie_engine_load_lm failed, code 3"
+        for dangling in [false, true] {
+            let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting([name])))
+            try TestData.addBundledPack(to: res)
+            let file = res.appendingPathComponent(name)
+            if dangling {
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: res.appendingPathComponent("missing.sjt3"))
+            } else {
+                try Data("not a table".utf8).write(to: file)
             }
+            XCTAssertNotEqual(Selftest.run(resources: res), 0, "\(name) dangling \(dangling)")
+            XCTAssertEqual(Selftest.lastFailure, expectedFailure, "\(name) dangling \(dangling)")
         }
     }
 

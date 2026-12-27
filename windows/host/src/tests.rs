@@ -210,8 +210,8 @@ fn silent_connections_of_one_process_leave_instances_free() {
 
 // ---- the semantic rerank over the pipe (docs/spec/windows-tip.md §5.3, §5.5 item 8; the engine's side is `rerank_tests`) ----
 
-/// ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ, the sentence of `rerank_tests`.
-const RERANK_SENTENCE: &str = "j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4";
+/// ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ, the sentence of `rerank_tests`.
+const RERANK_SENTENCE: &str = "5 6 v u / 6 5 k 4 e k 7 t / 6 g 4";
 
 #[test]
 fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
@@ -222,7 +222,7 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     let mut b = Client::welcomed();
     let ctx = 11;
     let shown = parse_keys(RERANK_SENTENCE).into_iter().map(|k| a.keyk(ctx, k)).last().need("keys");
-    check(shown.pending && shown.preedit == w("我等一下在過去"), "the last key shows the n-gram's text and says a rerank is pending");
+    check(shown.pending && shown.preedit == w("執行這個城市"), "the last key shows the n-gram's text and says a rerank is pending");
     // A asks until the job has run: `running` on the way, then the snapshot.
     let until = Instant::now() + Duration::from_secs(60);
     let (id, snap) = loop {
@@ -232,7 +232,7 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
             _ => fail("A's poll gave neither `running` nor the snapshot"),
         }
     };
-    check(proto::snapshot_ok(&snap) && snap.preedit == w("我等一下再過去"), "the snapshot is the reranked composition");
+    check(proto::snapshot_ok(&snap) && snap.preedit == w("執行這個程式"), "the snapshot is the reranked composition");
     // B with A's ctx, and A with another ctx: the fixed answer, the same bytes but for the seq, 27 of them (PROTO 5): none of A's text.
     let (fb, pb) = b.poll(ctx, 0);
     let (fa, pa) = a.poll(ctx + 1, id);
@@ -243,7 +243,7 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     check(matches!(a.poll(ctx, 0).1, Polled { pending: true, what: PollResult::Snapshot { snap: again, out }, .. } if again == id && out == snap), "the same snapshot again");
     check(a.poll(ctx, id).1 == fixed, "confirmed: idle, flag 0");
     let sent = a.keyk(ctx, kind(ENTER));
-    check(sent.commit == w("我等一下再過去") && !sent.pending, "Enter sends the reranked text");
+    check(sent.commit == w("執行這個程式") && !sent.pending, "Enter sends the reranked text");
 }
 
 /// The first answer to a `Hello` of protocol `p`, and the pipe it came on.
@@ -401,7 +401,7 @@ const REPLAY_KEYS_VERTICAL: &str = "a u / 6 w u 0 space y l 3 g ; 4 down down do
 
 /// The text the core sends for `REPLAY_KEYS_VERTICAL`, UTF-16 units as `\uXXXX`. EMPTY until it is filled in: run
 /// `cargo test -p shanjie-host print_replay_keys_vertical -- --ignored --nocapture` once (on the machine that has the models) and paste the `const` line it prints over this one (a raw string).
-const REPLAY_KEYS_VERTICAL_EXPECTED: &str = r"\u660e\u5929\u65e9\u5c1a\u6211\u8981";
+const REPLAY_KEYS_VERTICAL_EXPECTED: &str = r"\u660e\u5929\u65e9\u4e0a\u6211\u8981";
 
 /// Feeds the keys to a fresh engine and returns everything it sent as text; the composition is empty at the end, and a window opened on the way iff `want_window`.
 fn replay(line: &str, want_window: bool) -> Vec<u16> {
@@ -1012,23 +1012,23 @@ const REPLAY_KEYS_MS: &[(&str, Want)] = &[
     ("tone-6", Text { commit: "", preedit: "你ˊ", handled: true, window: false }),
     ("tone-7", Text { commit: "", preedit: "你˙", handled: true, window: false }),
     // K18 (rules 16u, 15d): the swaps are the 3rd and the 2nd item of [shown, the syllable's singles], the 3rd press and Down open with the shown text first.
-    // The characters are this lexicon's (ㄨㄛˇ lists 䂺 before 婐 and 捰, so its swaps differ from Microsoft Zhuyin's 捰, 婐; the positions are the same).
+    // The characters are this lexicon's (ㄨㄛˇ lists 倭 before 捰, ㄑㄩˋ lists 趣 before 娶, ㄇㄣˊ lists 門 before 璊).
     ("up-in-composition", Text { commit: "", preedit: "擬", handled: true, window: false }),
     ("up-twice-in-composition", Text { commit: "", preedit: "妳", handled: true, window: false }),
     ("up-three-times-in-composition", Window(opens_with_the_shown_text_first)),
     ("up-then-down-in-composition", Window(opens_with_the_shown_text_first)),
     ("down-esc-then-up-in-composition", Text { commit: "", preedit: "擬", handled: true, window: false }),
     ("up-twice-then-enter", Text { commit: "妳", preedit: "", handled: true, window: false }),
-    ("up-on-wo3", Text { commit: "", preedit: "婐", handled: true, window: false }),
-    ("up-twice-on-wo3", Text { commit: "", preedit: "䂺", handled: true, window: false }),
+    ("up-on-wo3", Text { commit: "", preedit: "捰", handled: true, window: false }),
+    ("up-twice-on-wo3", Text { commit: "", preedit: "倭", handled: true, window: false }),
     ("up-three-times-on-wo3", Window(opens_with_the_shown_text_first)),
-    ("up-on-qu4", Text { commit: "", preedit: "覷", handled: true, window: false }),
+    ("up-on-qu4", Text { commit: "", preedit: "娶", handled: true, window: false }),
     ("up-twice-on-qu4", Text { commit: "", preedit: "趣", handled: true, window: false }),
     ("up-three-times-on-qu4", Window(opens_with_the_shown_text_first)),
-    ("up-on-ni3-wo3", Text { commit: "", preedit: "你婐", handled: true, window: false }),
-    ("up-twice-on-ni3-wo3", Text { commit: "", preedit: "你䂺", handled: true, window: false }),
+    ("up-on-ni3-wo3", Text { commit: "", preedit: "你捰", handled: true, window: false }),
+    ("up-twice-on-ni3-wo3", Text { commit: "", preedit: "你倭", handled: true, window: false }),
     ("up-three-times-on-ni3-wo3", Window(opens_with_the_shown_text_first)),
-    ("up-on-wo3-men2", Text { commit: "", preedit: "我捫", handled: true, window: false }),
+    ("up-on-wo3-men2", Text { commit: "", preedit: "我璊", handled: true, window: false }),
     ("up-twice-on-wo3-men2", Text { commit: "", preedit: "我門", handled: true, window: false }),
     ("up-three-times-on-wo3-men2", Window(opens_with_the_shown_text_first)),
     ("down-on-wo3-men2", Window(opens_with_the_shown_text_first)),
@@ -1475,9 +1475,9 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
     use crate::testkit::{restore_test_baseline, Direct};
     use shanjie_win_proto::settings::Settings;
 
-    const MEME_KEYS: &str = "d k 3 u 3 n k 4 n k 4"; // 可以色色
-    const BEAUTY_KEYS: &str = "a o 6 h 9 3 e l space"; // 眉彩膏
-    const QUOTES_KEYS: &str = "a 8 3 2 j / space a o 6"; // 馬冬梅
+    const MEME_KEYS: &str = "w 9 6 j 0 space s 0 6 1 i space j 0 4"; // 台灣難波萬
+    const BEAUTY_KEYS: &str = "c k 4 x u 0 6 s 8 4"; // 赫蓮娜
+    const QUOTES_KEYS: &str = "a 8 3 2 j / space g p 6 a k 7"; // 馬冬什麼
 
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     installed();
@@ -1501,9 +1501,9 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
         c.keyk(ctx, kind(ENTER)).commit
     };
 
-    check(type_word(&mut c, MEME_KEYS) == w("可以色色"), "pipe default mask 29 decodes meme");
-    check(type_word(&mut c, BEAUTY_KEYS) == w("眉彩膏"), "pipe default mask 29 decodes beauty");
-    check(type_word(&mut c, QUOTES_KEYS) != w("馬冬梅"), "pipe default mask 29 keeps quotes off");
+    check(type_word(&mut c, MEME_KEYS) == w("台灣難波萬"), "pipe default mask 29 decodes meme");
+    check(type_word(&mut c, BEAUTY_KEYS) == w("赫蓮娜"), "pipe default mask 29 decodes beauty");
+    check(type_word(&mut c, QUOTES_KEYS) != w("馬冬什麼"), "pipe default mask 29 keeps quotes off");
     match c.call(&ClientMsg::GetConfig) {
         ServerMsg::Config(wire_cfg) => check(wire_cfg.loaded_packs_mask == 29, "pipe GetConfig reports default loaded_packs_mask 29"),
         _ => fail("GetConfig did not return Config"),
@@ -1516,7 +1516,7 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
     let mut quotes_on = initial.clone();
     quotes_on.pack_quotes = true;
     check(driver.apply(quotes_on.clone()), "ReloadDriver applies quotes=true");
-    check(type_word(&mut c, QUOTES_KEYS) == w("馬冬梅"), "pipe hot-reloaded quotes=true decodes 馬冬梅");
+    check(type_word(&mut c, QUOTES_KEYS) == w("馬冬什麼"), "pipe hot-reloaded quotes=true decodes 馬冬什麼");
 
     let mut all_on = quotes_on;
     all_on.pack_medical = true;
@@ -1530,7 +1530,7 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
     }
 
     check(driver.apply(initial.clone()), "ReloadDriver restores default mask 29");
-    check(type_word(&mut c, QUOTES_KEYS) != w("馬冬梅"), "pipe restored mask 29 turns quotes off");
+    check(type_word(&mut c, QUOTES_KEYS) != w("馬冬什麼"), "pipe restored mask 29 turns quotes off");
     match c.call(&ClientMsg::GetConfig) {
         ServerMsg::Config(wire_cfg) => check(wire_cfg.loaded_packs_mask == 29, "pipe GetConfig restores loaded_packs_mask 29"),
         _ => fail("GetConfig did not return Config"),
@@ -2228,7 +2228,7 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
     {
         let _rr_gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
         let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, full_width: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidate_keys: 0, user_word_marking: false, user_word_result: 0, candidates: Vec::new() };
-        for k in parse_keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4") {
+        for k in parse_keys(RERANK_SENTENCE) {
             last = a.keyk(ctx, k);
         }
         check(last.pending && (last.pred_pending || !last.candidates.is_empty()), "SENTENCE starts RR job and schedules prediction under GATE");
@@ -2703,26 +2703,26 @@ fn pipe_hello_app_id_live_profile_reload_and_token_gated_left_context() {
     };
 
     const ROW131: &str = "1 p 3 g 4 v u 8 4 5 . space n 0 space c j o 4 u . 3 2 8 4 m 3";
-    check(send_seq(&mut c_notepad, 1, ROW131, &[]) == w("本是下週三會有大雨"), "pipe notepad.exe defaults to formal");
-    check(send_seq(&mut c_discord, 2, ROW131, &[]) == w("本市下週三會有大雨"), "pipe discord.exe defaults to chat");
+    check(send_seq(&mut c_notepad, 1, ROW131, &[]) == w("本市下周三會有大雨") && engine::probe::current_profile() == 1, "pipe notepad.exe defaults to formal");
+    check(send_seq(&mut c_discord, 2, ROW131, &[]) == w("本市下周三會有大雨") && engine::probe::current_profile() == 0, "pipe discord.exe defaults to chat");
 
     // Hot-reload AppProfiles on the ALREADY-OPEN `c_notepad` pipe connection -> immediately flips to chat!
     cfg.app_profiles.insert("notepad.exe".to_owned(), 0);
     engine::apply_settings_in_place(&cfg);
-    check(send_seq(&mut c_notepad, 1, ROW131, &[]) == w("本市下週三會有大雨"), "open pipe notepad.exe flips to chat after AppProfiles reload");
+    check(send_seq(&mut c_notepad, 1, ROW131, &[]) == w("本市下周三會有大雨") && engine::probe::current_profile() == 0, "open pipe notepad.exe flips to chat after AppProfiles reload");
 
     // Key 1 carries left_context over real pipe; Keys 2..N carry empty left_context.
-    // Result follows the real process token's F1/F2 gate (plain Medium -> 嚐嚐看; elevated/non-Medium runner -> 常常看).
+    // Result follows the real process token's F1/F2 gate (plain Medium -> 量心電圖; elevated/non-Medium runner -> 梁心電圖).
     cfg.rerank = true;
     engine::apply_settings_in_place(&cfg);
-    const ROW108: &str = "s u 3 u l 4 1 j 6 u l 4 t ; 6 t ; 6 d 0 4";
+    const ROW_CTX: &str = "x u ; 6 v u p space 2 u 0 4 w j 6";
     let me = token::process_facts().need("own token");
     let expected = if profile::token_allows_left_context(me.elevated, me.integrity, me.app_container.is_some(), me.restricted) {
-        w("你要不要嚐嚐看")
+        w("量心電圖")
     } else {
-        w("你要不要常常看")
+        w("梁心電圖")
     };
-    let got = send_seq(&mut c_discord, 2, ROW108, &w("這間店的蛋糕很好吃"));
+    let got = send_seq(&mut c_discord, 2, ROW_CTX, &w("然後早上"));
     check(got == expected, "pipe left_context follows real OS token policy");
 
     drop(c_notepad);

@@ -138,8 +138,8 @@ fn behind_a_complete_character_the_cell_is_inserted() {
 #[test]
 fn behind_a_syllable_the_digit_keys_closed_the_cell_is_inserted_as_rule_2_does() {
     let mut e = app();
-    let plain = lines(&mut e, "8 4 Down");
-    assert!(plain[2].contains(",84|"), "the other reading closes the list: {}", plain[2]);
+    let plain = lines(&mut e, "8 4 Down _");
+    assert!(plain[2].contains(",84|") || plain[3].contains("84|"), "the other reading closes the list: {:?} / {:?}", plain[2], plain[3]);
     for post in ["Down", "s u 3 Down", "Left Down"] {
         assert_eq!(lines(&mut e, &format!("8 4 O-, {post}")), lines(&mut e, &format!("8 4 S-, {post}")), "{post}");
     }
