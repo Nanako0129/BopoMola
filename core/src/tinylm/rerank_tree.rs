@@ -160,11 +160,35 @@ impl RerankTree {
 
 impl TinyLm {
     /// `rerank_ll_with`, computing only what the last calls did not. The same bits only where a row of `be` does not depend on the row count.
+    #[cfg(test)]
     pub(super) fn rerank_ll_kept(
         &self,
         be: Backend,
         cands: &[&str],
         k: &str,
+    ) -> Result<Vec<f64>, TinyLmError> {
+        self.rerank_ll_kept_at(be, cands, k, None)
+    }
+
+    /// `rerank_ll_kept`, gating retention on `planned_epoch` (`pred_epoch` when a `RerankJob` was planned) or the current epochs snapshotted before
+    /// borrowing `scratch`. Rows computed for an already-cleared epoch never enter `scratch.tree` and are wiped before the slot unlocks.
+    pub(super) fn rerank_ll_kept_at(
+        &self,
+        be: Backend,
+        cands: &[&str],
+        k: &str,
+        planned_epoch: Option<u64>,
+    ) -> Result<Vec<f64>, TinyLmError> {
+        self.rerank_ll_kept_with_hook(be, cands, k, planned_epoch, || {})
+    }
+
+    fn rerank_ll_kept_with_hook(
+        &self,
+        be: Backend,
+        cands: &[&str],
+        k: &str,
+        planned_epoch: Option<u64>,
+        after_borrow: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
         let seqs = cands
             .iter()
@@ -173,19 +197,43 @@ impl TinyLm {
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
             return Ok(vec![0.0; seqs.len()]);
         }
+        // Snapshot both epochs before borrowing `scratch`, so a clear arriving between
+        // `borrow_scratch()` and the lock body (or after a `RerankJob` was planned)
+        // cannot lose its `try_lock` and leave stale rows retained under the new epoch.
+        let pred_at_entry = planned_epoch
+            .unwrap_or_else(|| self.pred_epoch.load(std::sync::atomic::Ordering::SeqCst));
+        let tree_at_entry = self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let stale = || {
+            self.pred_epoch.load(std::sync::atomic::Ordering::SeqCst) != pred_at_entry
+                || self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst) != tree_at_entry
+        };
         let mut loan = self.borrow_scratch();
+        after_borrow();
         let scratch = loan.as_mut();
-        let epoch = self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst);
         // Out of the scratch while it changes, so a panic part way drops it instead of leaving it half computed.
-        let mut tree = scratch
-            .tree
-            .take()
-            .unwrap_or_else(|| RerankTree::new(epoch));
-        tree.sync(epoch);
+        let mut tree = if stale() {
+            let cur_tree = self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst);
+            if let Some(t) = scratch.tree.as_mut() {
+                t.sync(cur_tree);
+                if t.nodes.is_empty() {
+                    scratch.tree = None;
+                }
+            }
+            RerankTree::new(tree_at_entry)
+        } else {
+            let mut t = scratch
+                .tree
+                .take()
+                .unwrap_or_else(|| RerankTree::new(tree_at_entry));
+            t.sync(tree_at_entry);
+            t
+        };
         tree.call += 1;
         let ll = self.score_tree(be, &mut tree, &seqs, scratch);
-        tree.drop_excess();
-        scratch.tree = Some(tree);
+        if !stale() {
+            tree.drop_excess();
+            scratch.tree = Some(tree);
+        }
         Ok(ll)
     }
 
@@ -554,6 +602,74 @@ mod tests {
         assert_eq!(kept(&m), 0);
         score();
         m.trim_memory();
+        assert_eq!(kept(&m), 0);
+    }
+
+    #[test]
+    fn concurrent_clear_between_borrow_and_epoch_check_retains_no_nodes() {
+        let (m, fresh) = (model(), model());
+        let bits = |ll: Vec<f64>| ll.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        m.rerank_ll_kept(Backend::Plain, &["今天", "金田"], "昨天")
+            .unwrap();
+        assert!(kept(&m) > 0);
+        // Clear runs after `borrow_scratch()` holds the slot and before the epoch check inside the lock.
+        let got = m
+            .rerank_ll_kept_with_hook(Backend::Plain, &["明天", "明田"], "昨天", None, || {
+                m.forget_pred_prefix()
+            })
+            .unwrap();
+        let want = fresh
+            .rerank_ll_with(Backend::Plain, &["明天", "明田"], "昨天")
+            .unwrap();
+        assert_eq!(bits(got), bits(want));
+        assert_eq!(
+            kept(&m),
+            0,
+            "direct rerank must not retain rows when cleared after borrowing scratch"
+        );
+    }
+
+    #[test]
+    fn stale_planned_job_never_writes_rows_to_shared_scratch() {
+        let (m, fresh) = (std::sync::Arc::new(model()), model());
+        let bits = |ll: Vec<f64>| ll.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        let stale = RerankPending::new(&m);
+        m.forget_pred_prefix();
+        let got = m
+            .rerank_ll_kept_at(
+                Backend::Plain,
+                &["今天", "金田"],
+                "昨天",
+                Some(stale.epoch()),
+            )
+            .unwrap();
+        let want = fresh
+            .rerank_ll_with(Backend::Plain, &["今天", "金田"], "昨天")
+            .unwrap();
+        assert_eq!(bits(got), bits(want));
+        assert_eq!(
+            kept(&m),
+            0,
+            "stale planned job must wipe its temporary tree before releasing scratch, even before ran()"
+        );
+        // Even if a fresh caller populated the new epoch's tree, the stale job must not append its rows into it.
+        m.rerank_ll_kept(Backend::Plain, &["公園", "公圓"], "下午")
+            .unwrap();
+        let fresh_rows = kept(&m);
+        assert!(fresh_rows > 0);
+        m.rerank_ll_kept_at(
+            Backend::Plain,
+            &["今天", "金田"],
+            "昨天",
+            Some(stale.epoch()),
+        )
+        .unwrap();
+        assert_eq!(
+            kept(&m),
+            fresh_rows,
+            "stale planned job must leave the current epoch's shared tree untouched before ran()"
+        );
+        stale.ran();
         assert_eq!(kept(&m), 0);
     }
 }

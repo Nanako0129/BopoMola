@@ -330,12 +330,13 @@ impl RerankJob {
                 crate::tinylm::take_fell_back();
                 let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
                 let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
+                let planned_epoch = Some(self.pending.epoch());
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial_known(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known)
+                        self.model.rerank_colloquial_known(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known, planned_epoch)
                     }
-                    None => self.model.rerank_known(&ng, &cands, &key, self.params, &masked, &learn, &broken, known),
+                    None => self.model.rerank_known(&ng, &cands, &key, self.params, &masked, &learn, &broken, known, planned_epoch),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {

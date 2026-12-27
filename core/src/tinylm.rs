@@ -2558,6 +2558,11 @@ impl RerankPending {
         Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true), epoch: model.pred_epoch() }
     }
 
+    /// The model's `pred_epoch` when the job was made.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// No longer counted. Once; later calls and the drop do nothing.
     pub fn release(&self) {
         if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -3617,7 +3622,7 @@ impl TinyLm {
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, None, None)
     }
 
     /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3625,14 +3630,14 @@ impl TinyLm {
     pub fn rerank_with_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, None, None)
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
     pub fn rerank_with_ll(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, None, None)
     }
 
     /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3640,22 +3645,23 @@ impl TinyLm {
     pub fn rerank_with_ll_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None, None)
     }
 
     /// `rerank_with_broken` for a rerank job (docs/spec/semantic-rerank.md §6.3): `known`, the LLs an earlier job got for the same candidates under the
-    /// same key, takes the place of the forward pass. Everything after the LLs is worked out as always.
+    /// same key, takes the place of the forward pass. `planned_epoch` is the job's `RerankPending::epoch()` (docs/spec/privacy.md §5.2).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rerank_known(
-        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+        known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, known)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, known, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
-        known: Option<&[f64]>,
+        known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -3672,23 +3678,30 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key, planned_epoch)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
 
-    /// `known` when it has one LL for each candidate, else `rerank_ll`.
-    fn known_or_rerank_ll(&self, known: Option<&[f64]>, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+    /// `known` when it has one LL for each candidate, else `rerank_ll_at`.
+    fn known_or_rerank_ll(
+        &self, known: Option<&[f64]>, cands: &[&str], key: &str, planned_epoch: Option<u64>,
+    ) -> Result<Option<Vec<f64>>, TinyLmError> {
         match known.filter(|ll| ll.len() == cands.len()) {
             Some(ll) => Ok(Some(ll.to_vec())),
-            None => self.rerank_ll(cands, key),
+            None => self.rerank_ll_at(cands, key, planned_epoch),
         }
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
     /// 1 to 4 its `SENTINEL` is the empty k, as in tinylm.row_key, while a declared-length key is used as it is), or `None` when there are
     /// fewer than two and the model does not run.
+    #[cfg(test)]
     fn rerank_ll(&self, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+        self.rerank_ll_at(cands, key, None)
+    }
+
+    fn rerank_ll_at(&self, cands: &[&str], key: &str, planned_epoch: Option<u64>) -> Result<Option<Vec<f64>>, TinyLmError> {
         if cands.len() < 2 {
             return Ok(None);
         }
@@ -3696,7 +3709,7 @@ impl TinyLm {
         ask_counter::ASKS.with(|c| c.set(c.get() + 1));
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
         if Backend::DEFAULT == Backend::Plain {
-            return self.rerank_ll_kept(Backend::DEFAULT, cands, k).map(Some);
+            return self.rerank_ll_kept_at(Backend::DEFAULT, cands, k, planned_epoch).map(Some);
         }
         self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
     }
@@ -4406,7 +4419,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4415,7 +4428,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -4424,7 +4437,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4433,22 +4446,22 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None, None)
     }
 
-    /// `rerank_colloquial_with_broken` for a rerank job; `known` as in [`TinyLm::rerank_known`].
+    /// `rerank_colloquial_with_broken` for a rerank job; `known` and `planned_epoch` as in [`TinyLm::rerank_known`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rerank_colloquial_known(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, known)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, known, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -4464,7 +4477,7 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= eff_tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key, planned_epoch)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
@@ -10447,7 +10460,7 @@ mod tests {
         let ng_close = [-1.0, -1.1];
         let known_pair = [-2.0, -0.5];
         assert!(matches!(
-            m.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)),
+            m.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), None),
             Err(TinyLmError::TooLong)
         ));
         assert!(matches!(
@@ -10461,14 +10474,15 @@ mod tests {
                 &[],
                 &no_learn,
                 &[],
-                Some(&known_pair)
+                Some(&known_pair),
+                None
             ),
             Err(TinyLmError::TooLong)
         ));
         // 62-char candidate with known LLs succeeds and reuses `known` without invoking a forward pass.
         let asks_before = ask_counter::ASKS.with(std::cell::Cell::get);
         let (pick62, ll62) = m
-            .rerank_known(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair))
+            .rerank_known(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), None)
             .unwrap();
         assert_eq!(ask_counter::ASKS.with(std::cell::Cell::get), asks_before, "rerank_known with matching known LLs must not run forward pass");
         assert_eq!(ll62.as_deref(), Some(known_pair.as_slice()));
@@ -10480,7 +10494,7 @@ mod tests {
         assert_eq!(m6.max_rerank_cand_len(), 63);
         assert!(m6.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, None, RerankLevel::Standard));
         assert_eq!(m6.rerank(&ng_sure, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn).unwrap(), (0, None));
-        assert!(m6.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)).is_ok());
+        assert!(m6.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), None).is_ok());
 
         // Prediction bar (ll_pred_at + PredCache + key_for_pred + key_for_pred_chain):
         // (1) omits [EOS], keeps [SEP] = V - 2, allows 63-char cand and rejects 64-char cand
