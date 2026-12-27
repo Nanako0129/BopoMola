@@ -508,6 +508,82 @@ class TestExportV7AndEos(unittest.TestCase):
             if name.endswith("v7.tsv") or name.endswith("v7.sjtl"):
                 self.assertEqual(b, open(os.path.join(g, name), "rb").read(), name)
 
+    def test_export_and_read_enforce_rust_loader_bounds_and_work_under_python_O(self):
+        import subprocess
+        import sys
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        sha = hashlib.sha256(b"dummy-ngram").digest()
+        levels = (1.0, 2.0, 0.25, 0.5, 1.5, 0.0, 1.2, 2.0, 0.5, 1.8, 2.0, 0.0)
+
+        def write_raw_npz(name, cfg, chars_list, emb_shape, extra):
+            p = os.path.join(td.name, name)
+            arrs = dict(cfg=np.array(cfg, dtype=np.int32), chars=np.array(chars_list), emb=np.zeros(emb_shape, dtype=np.float32))
+            if extra is not None:
+                arrs["extra_tokens"] = np.array(extra)
+            np.savez(p, **arrs)
+            return p
+
+        # (1) 65,532-char vocab: valid in V6 (V = 65,536 == MAX_V), rejected in V7 (V = 65,537 > MAX_V) before writing output.
+        # Build 65,532 valid non-surrogate Unicode scalars (0x20..0xD800 is 55,264 chars + 0xE000..0x1081C is 10,268 chars).
+        chars_65532 = [chr(c) for c in range(0x20, 0xD800)] + [chr(c) for c in range(0xE000, 0xE000 + 10268)]
+        self.assertEqual(len(chars_65532), 65_532)
+        out_bad = os.path.join(td.name, "oob.sjtl")
+        npz_v7_oob = write_raw_npz("v7_oob.npz", (1, 1, 8), chars_65532, (65_537, 1), ["[SEP]", "[EOS]"])
+        with self.assertRaises(ValueError):
+            ex.export(npz_v7_oob, out_bad, "f32", (0.3, 2.0, 0.25), (1.8, 2.0, 0.0), sha, levels, ex.NO_KN, left_len=4, boundary_k=2, eos=True)
+        self.assertFalse(os.path.exists(out_bad))
+
+        # (2) Out-of-bounds ctx, n_layer, d, and surrogate U+D800 rejected by export() before writing output.
+        for label, cfg, clist, eshape in [
+            ("ctx1025", (1, 1, 1025), ["甲"], (6, 2)),
+            ("layer0", (0, 1, 8), ["甲"], (6, 2)),
+            ("d0", (1, 1, 8), ["甲"], (6, 0)),
+            ("surrogate", (1, 1, 8), ["\ud800"], (6, 2)),
+        ]:
+            npzp = write_raw_npz(f"{label}.npz", cfg, clist, eshape, ["[SEP]", "[EOS]"])
+            with self.assertRaises(ValueError, msg=label):
+                ex.export(npzp, out_bad, "f32", (0.3, 2.0, 0.25), (1.8, 2.0, 0.0), sha, levels, ex.NO_KN, left_len=4, boundary_k=2, eos=True)
+            self.assertFalse(os.path.exists(out_bad), label)
+
+        # (3) read_sjtl() rejects malformed V7 headers/cross-relabeling/trailing bytes/V>MAX_V with ValueError even under `python3 -O`.
+        g = os.path.join(tinylm.ROOT, "eval", "golden", "tinylm-tiny")
+        v7_raw = bytearray(open(os.path.join(g, "tiny-int8-v7.sjtl"), "rb").read())
+        v6_raw = bytearray(open(os.path.join(g, "tiny-int8-v6.sjtl"), "rb").read())
+
+        bad_files = []
+        def dump_mut(name, data):
+            p = os.path.join(td.name, name)
+            open(p, "wb").write(data)
+            bad_files.append(p)
+
+        b1 = bytearray(v7_raw); struct.pack_into("<I", b1, 248, 1); dump_mut("flags1.sjtl", b1)
+        b2 = bytearray(v7_raw); struct.pack_into("<I", b2, 248, 0x80000003); dump_mut("flags_hi.sjtl", b2)
+        b3 = bytearray(v7_raw); struct.pack_into("<I", b3, 252, 0); dump_mut("k0.sjtl", b3)
+        b4 = bytearray(v7_raw); struct.pack_into("<I", b4, 244, 63); dump_mut("l63.sjtl", b4)
+        b5 = bytearray(v7_raw); struct.pack_into("<I", b5, 28, 2); dump_mut("ctx2.sjtl", b5)
+        b6 = bytearray(v7_raw); b6.append(0); dump_mut("trailing.sjtl", b6)
+        b7 = bytearray(v6_raw); b7[0:8] = b"SJTL0007"; struct.pack_into("<I", b7, 8, 7); struct.pack_into("<I", b7, 248, 3); dump_mut("v6_as_v7.sjtl", b7)
+        b8 = bytearray(v7_raw); struct.pack_into("<I", b8, 32, 65_537); dump_mut("v_oob.sjtl", b8)
+        b9 = bytearray(v7_raw); struct.pack_into("<I", b9, 256, 0xD800); dump_mut("surrogate.sjtl", b9)
+
+        for bf in bad_files:
+            with self.assertRaises(ValueError, msg=bf):
+                ex.read_sjtl(bf)
+
+        # Verify the exact same negative cases still raise ValueError under `python3 -O` (assertions stripped).
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import export_sjtl as ex\n"
+            "for p in sys.argv[2:]:\n"
+            "    try:\n"
+            "        ex.read_sjtl(p)\n"
+            "    except ValueError:\n"
+            "        continue\n"
+            "    raise SystemExit(f'accepted under -O: {p}')\n"
+        )
+        r = subprocess.run([sys.executable, "-O", "-c", script, os.path.dirname(ex.__file__), *bad_files], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

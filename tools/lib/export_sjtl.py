@@ -1,4 +1,4 @@
-"""S7c-1: tinylm .npz (`tinylm.save_params`) -> SJTL0001 to 0006, the model file core/src/tinylm.rs reads. Written only
+"""S7c-1: tinylm .npz (`tinylm.save_params`) -> SJTL0001 to 0007, the model file core/src/tinylm.rs reads. Written only
 here, read only there.
 
   python export_sjtl.py --npz tinylm-M.npz --out tinylm-M8.sjtl --type int8 --ngram-model data/lm/bigram.sjlm \
@@ -9,6 +9,7 @@ here, read only there.
                         [--kn-side data/lm/kn.sjkn]                 # version 4 (rerank strength, Kneser-Ney side file hash)
                         --left-len 62                               # version 5 (needs --levels): the declared left-context length L
                         --left-len 62 --boundary 4                  # version 6 (needs --levels): boundary format, policy-key threshold K
+                        --left-len 62 --boundary 4 --eos            # version 7 (needs --levels): boundary + [EOS] format (flags = 3)
 
 Both DELTAs or neither (one alone is an error: it would silently be 0); a delta must lie in [0, 1000]. --levels takes four
 ALPHA TAU DELTA sets in this order: chat conservative, chat aggressive, formal conservative, formal aggressive; it needs both DELTAs.
@@ -74,8 +75,35 @@ SEP_TOKEN = "[SEP]"
 EOS_TOKEN = "[EOS]"
 FLAG_SEP, FLAG_EOS = 1, 2
 MAX_DELTA = 1000.0                # the range core/src/tinylm.rs accepts
+MAX_V, MAX_CTX, MAX_D, MAX_LAYERS = 65_536, 1_024, 2_048, 64   # Rust loader header bounds (core/src/tinylm.rs)
 F32, INT8 = 0, 1
 HEADER = struct.Struct("<8s7I4d32s")
+
+
+def _check_dims(n_layer, n_head, d, ctx, V, specials):
+    """Enforce the exact Rust loader header bounds (core/src/tinylm.rs) before quantization, allocation, or reading."""
+    if not (
+        1 <= n_layer <= MAX_LAYERS
+        and 1 <= n_head <= d <= MAX_D
+        and d % n_head == 0
+        and 2 <= ctx <= MAX_CTX
+        and specials <= V <= MAX_V
+    ):
+        raise ValueError(
+            f"SJTL dimensions outside Rust loader bounds: "
+            f"n_layer={n_layer}, n_head={n_head}, d={d}, ctx={ctx}, V={V}, specials={specials}"
+        )
+
+
+def _check_codepoints(cps):
+    """Enforce valid unique Unicode scalar values (rejecting surrogates and duplicates, matching Rust char::from_u32)."""
+    seen = set()
+    for cp in cps:
+        if not (0 <= cp <= 0x10FFFF) or (0xD800 <= cp <= 0xDFFF):
+            raise ValueError(f"invalid Unicode scalar value in vocabulary: U+{cp:04X}")
+        if cp in seen:
+            raise ValueError(f"duplicate code point in vocabulary: U+{cp:04X}")
+        seen.add(cp)
 
 
 def tensor_shapes(n_layer, d, ctx, V):
@@ -151,14 +179,17 @@ def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, l
     want_extra = [SEP_TOKEN, EOS_TOKEN] if eos else ([SEP_TOKEN] if boundary_k is not None else None)
     if extra != want_extra:
         raise ValueError(f"extra_tokens {extra} do not match flags (expected {want_extra})")
-    d = z["emb"].shape[1]
-    V = len(chars) + 3 + (len(extra) if extra is not None else 0)
+    d = int(z["emb"].shape[1]) if z["emb"].ndim == 2 else 0
+    specials = 3 + (len(extra) if extra is not None else 0)
+    V = len(chars) + specials
+    _check_dims(n_layer, n_head, d, ctx, V, specials)
+    _check_codepoints([ord(c) for c in chars])
     if left_len is not None and not 1 <= left_len <= ctx - 2:
         raise ValueError(f"left_len {left_len} outside [1, {ctx - 2}]")
     if boundary_k is not None and not 1 <= boundary_k <= ctx - 2:
         raise ValueError(f"boundary K {boundary_k} outside [1, {ctx - 2}]")
-    if d % n_head or len(ngram_sha) != 32 or wtype not in ("f32", "int8"):
-        raise ValueError(f"bad arguments or config: d {d}, n_head {n_head}, sha {len(ngram_sha)} bytes, type {wtype}")
+    if len(ngram_sha) != 32 or wtype not in ("f32", "int8"):
+        raise ValueError(f"bad arguments or config: sha {len(ngram_sha)} bytes, type {wtype}")
     shapes = tensor_shapes(n_layer, d, ctx, V)
     if sorted(n for n, _ in shapes) != sorted(k for k in z.files if k not in ("cfg", "chars", "extra_tokens")):
         raise ValueError("npz keys differ from the model layout")
@@ -197,48 +228,79 @@ def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, l
 def read_sjtl(path):
     """The reader the tests and the golden generator use: (header dict, chars, params) with params as float32 arrays, int8 matrices
     restored as q.astype(float32) * scale; head["delta"] is (chat, formal), (0, 0) in version 1; head["levels"] is the 12 floats of
-    versions 3 to 6, None before; head["kn_sha"] is version 4's 32 bytes (also in 5 and 6), NO_KN before; head["left_len"] (5, 6),
-    head["flags"] and head["boundary_k"] (6) are None / 0 before. Python only; the Rust loader is
-    core/src/tinylm.rs."""
-    b = open(path, "rb").read()
+    versions 3 to 7, None before; head["kn_sha"] is version 4's 32 bytes (also in 5 to 7), NO_KN before; head["left_len"] (5 to 7),
+    head["flags"] and head["boundary_k"] (6, 7), and head["eos"] (True only in 7) are None / 0 / False before. Python only; the Rust
+    loader is core/src/tinylm.rs."""
+    with open(path, "rb") as f:
+        b = f.read()
+    if len(b) < HEADER.size:
+        raise ValueError("truncated SJTL header")
     magic, version, wt, n_layer, n_head, d, ctx, V, ca, ct, fa, ft, sha = HEADER.unpack_from(b, 0)
     known = ((MAGIC, VERSION), (MAGIC_V2, VERSION_V2), (MAGIC_V3, VERSION_V3), (MAGIC_V4, VERSION_V4),
              (MAGIC_V5, VERSION_V5), (MAGIC_V6, VERSION_V6), (MAGIC_V7, VERSION_V7))
-    assert (magic, version) in known and wt in (F32, INT8)
+    if (magic, version) not in known or wt not in (F32, INT8):
+        raise ValueError(f"bad SJTL magic/version/wtype: {(magic, version, wt)}")
     at = HEADER.size
     delta, levels, kn_sha = (0.0, 0.0), None, NO_KN
     if version >= VERSION_V2:
+        if len(b) < at + DELTAS.size:
+            raise ValueError("truncated SJTL v2 deltas")
         delta = DELTAS.unpack_from(b, at)
         at += DELTAS.size
     if version >= VERSION_V3:
+        if len(b) < at + LEVELS.size:
+            raise ValueError("truncated SJTL v3 levels")
         levels = LEVELS.unpack_from(b, at)
         at += LEVELS.size
     if version >= VERSION_V4:
+        if len(b) < at + 32:
+            raise ValueError("truncated SJTL v4 kn_sha")
         kn_sha = b[at:at + 32]
         at += 32
     left_len, flags, boundary_k, use_eos = None, 0, None, False
     if version >= VERSION_V5:
+        if len(b) < at + 4:
+            raise ValueError("truncated SJTL v5 left_len")
         (left_len,) = struct.unpack_from("<I", b, at)
         at += 4
-        assert 1 <= left_len <= ctx - 2, "left_len out of range"
+        if not 1 <= left_len <= ctx - 2:
+            raise ValueError(f"left_len out of range: {left_len} (ctx={ctx})")
     if version == VERSION_V6:
+        if len(b) < at + 8:
+            raise ValueError("truncated SJTL v6 flags/K")
         flags, k = struct.unpack_from("<2I", b, at)
         at += 8
-        assert flags in (0, FLAG_SEP) and (1 <= k <= ctx - 2 if flags else k == 0), "bad flags or K"
+        if not (flags in (0, FLAG_SEP) and (1 <= k <= ctx - 2 if flags else k == 0)):
+            raise ValueError(f"bad v6 flags or K: flags={flags}, K={k}, ctx={ctx}")
         boundary_k = k if flags else None
     elif version == VERSION_V7:
+        if len(b) < at + 8:
+            raise ValueError("truncated SJTL v7 flags/K")
         flags, k = struct.unpack_from("<2I", b, at)
         at += 8
-        assert flags == (FLAG_SEP | FLAG_EOS) and 1 <= k <= ctx - 2, "bad v7 flags or K"
+        if not (flags == (FLAG_SEP | FLAG_EOS) and 1 <= k <= ctx - 2):
+            raise ValueError(f"bad v7 flags or K: flags={flags}, K={k}, ctx={ctx}")
         boundary_k, use_eos = k, True
     specials = 3 + int(boundary_k is not None) + int(use_eos)
-    assert V >= specials, "V smaller than specials"
+    _check_dims(n_layer, n_head, d, ctx, V, specials)
     n_chars = V - specials
-    chars = [chr(c) for c in struct.unpack_from(f"<{n_chars}I", b, at)]
+    shapes = tensor_shapes(n_layer, d, ctx, V)
+    expected = at + 4 * n_chars
+    for _, shape in shapes:
+        n = math.prod(shape)
+        if len(shape) == 2 and wt == INT8:
+            expected += n + 4 * shape[0]
+        else:
+            expected += 4 * n
+    if len(b) != expected:
+        raise ValueError(f"SJTL file length {len(b)} != expected {expected}")
+    cps = struct.unpack_from(f"<{n_chars}I", b, at)
+    _check_codepoints(cps)
+    chars = [chr(c) for c in cps]
     at += 4 * n_chars
     params = {}
-    for name, shape in tensor_shapes(n_layer, d, ctx, V):
-        n = int(np.prod(shape))
+    for name, shape in shapes:
+        n = math.prod(shape)
         if len(shape) == 2 and wt == INT8:
             q = np.frombuffer(b, np.int8, n, at).reshape(shape)
             at += n
@@ -248,7 +310,6 @@ def read_sjtl(path):
         else:
             params[name] = np.frombuffer(b, "<f4", n, at).reshape(shape).astype(np.float32)
             at += 4 * n
-    assert at == len(b), "trailing bytes"
     head = dict(version=version, wtype=wt, n_layer=n_layer, n_head=n_head, d=d, ctx=ctx, V=V, chat=(ca, ct), formal=(fa, ft), delta=delta,
                 levels=levels, ngram_sha=sha, kn_sha=kn_sha, left_len=left_len, flags=flags, boundary_k=boundary_k, eos=use_eos)
     return head, chars, params

@@ -3959,7 +3959,8 @@ impl TinyLm {
         }
 
         // Pack every non-empty candidate's suffix but its final token (zero PAD): Pass 3 reads rows `0..suf_len - 1` only, and the final token's row
-        // feeds nothing else (causal attention), so it is not computed. A one-character candidate has no row; with none at all Pass 2 is skipped.
+        // feeds nothing else (causal attention), so it is not computed. A one-token suffix has no row (e.g. a 1-char V1-V6 candidate or a 1-char V7
+        // prediction candidate without [EOS]; a 1-char V7 rerank candidate has suf_len == 2 and contributes one row); with none at all Pass 2 is skipped.
         struct SuffixItem {
             cand_idx: usize,
             group_idx: usize,
