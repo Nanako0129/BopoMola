@@ -3,7 +3,7 @@
 //! `total_score`, the rerank job's n-gram scores) and what it does not (the candidate window, the prediction row). Real lexicon and models
 //! (data/lm/, fail loudly without them). The shipped value `WORD_BOOST` may be anything: every test that needs the boost to act sets `V`.
 use core::engine::*;
-use core::lm::{decode_from_fuzzy_scored, CappedLexicon, Lm, Profile, MIXED_BONUS, WORD_BOOST};
+use core::lm::{decode_from_fuzzy_scored, CappedLexicon, Lm, Profile, EOS_SCALE, MIXED_BONUS, WORD_BOOST};
 use core::BEAM_S1;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -411,7 +411,15 @@ fn a_mixed_word_edge_scores_the_boosted_ordinary_path_and_adds_nothing() {
     }
     assert_eq!(out.unwrap().preedit, "CP世新", "the edge is taken");
     let total = e.total_score().unwrap();
-    assert!((total - (score1 + MIXED_BONUS)).abs() < 1e-9, "the boosted path plus the bonus, no second boost: {total} vs {score1} + {MIXED_BONUS}");
+    // Mixed segments close with the pre-S1_UF `0.5` EOS weight (`decode_eos3_mixed_in`) rather than `lam * EOS_SCALE` (`decode_eos3_in`),
+    // so swap `score1`'s closing EOS term to the mixed-segment EOS term to assert exact edge equality (boosted path + MIXED_BONUS, no second boost).
+    let cfg = lm.scoring(Profile::Chat);
+    let eos_raw = lm.eos3(cfg, Some("<s>"), "世新");
+    let want = score1 - eos_raw * EOS_SCALE + MIXED_BONUS + eos_raw * (0.5 / cfg.lam);
+    assert!(
+        (total - want).abs() < 1e-9,
+        "the boosted path plus the bonus, no second boost: {total} vs {want} (score1={score1}, bonus={MIXED_BONUS})"
+    );
 }
 
 // ---- pack tables: `<pack>-boost.tsv` (docs/spec/decoder.md §4.8, docs/spec/lexicon-and-packs.md §4.4), fixtures only ----

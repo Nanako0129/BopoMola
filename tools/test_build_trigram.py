@@ -334,9 +334,45 @@ class LmEvalCli(unittest.TestCase):
 
 
 class Golden(unittest.TestCase):
+    def _assert_decode_tsv_close(self, want_bytes, got_bytes):
+        """Compare decode.tsv rows: exact prefix columns, finite same-sign <= 2-ULP f64 score."""
+        wl, gl = want_bytes.decode("utf-8").splitlines(), got_bytes.decode("utf-8").splitlines()
+        self.assertEqual(len(gl), len(wl), "decode.tsv row count differs")
+        for idx, (w, g) in enumerate(zip(wl, gl), 1):
+            wc, gc = w.split("\t"), g.split("\t")
+            self.assertEqual(len(wc), 6, f"decode.tsv want row {idx}")
+            self.assertEqual(len(gc), 6, f"decode.tsv got row {idx}")
+            self.assertEqual(gc[:5], wc[:5], f"decode.tsv row {idx} candidate differs")
+            wv, gv = float(wc[5]), float(gc[5])
+            self.assertTrue(
+                math.isfinite(wv) and math.isfinite(gv) and math.copysign(1.0, wv) == math.copysign(1.0, gv),
+                f"decode.tsv row {idx} sign/finiteness differs: got {gv!r}, want {wv!r}",
+            )
+            wb = struct.unpack("<Q", struct.pack("<d", wv))[0]
+            gb = struct.unpack("<Q", struct.pack("<d", gv))[0]
+            self.assertLessEqual(abs(gb - wb), 2, f"decode.tsv row {idx} differs by >2 ULPs: got {gv!r}, want {wv!r}")
+
     def test_committed_files_are_what_the_generator_writes(self):
         for name, b in gen_tri_tiny.generate().items():
-            self.assertEqual(open(os.path.join(gen_tri_tiny.OUT, name), "rb").read(), b, name)
+            want = open(os.path.join(gen_tri_tiny.OUT, name), "rb").read()
+            if name == "decode.tsv" and sys.platform != "darwin":
+                # Golden f64 bits are generated on macOS; non-Apple libm log10 can differ by 1-2 ULPs (mirrors core/tests/tri_tiny.rs).
+                self._assert_decode_tsv_close(want, b)
+            else:
+                self.assertEqual(want, b, name)
+
+    def test_decode_tsv_ulp_helper_bounds(self):
+        """Exercise the non-macOS decode.tsv ULP comparator on 1-ULP pass, >2-ULP fail, and candidate-mismatch fail."""
+        base = -2.430446846676658
+        bits = struct.unpack("<Q", struct.pack("<d", base))[0]
+        ulp1 = struct.unpack("<d", struct.pack("<Q", bits + 1))[0]
+        ulp3 = struct.unpack("<d", struct.pack("<Q", bits + 3))[0]
+        row = lambda surface, score: f"formal\t<s>\t1\t1\t{surface}\t{score!r}\n".encode("utf-8")
+        self._assert_decode_tsv_close(row("他占", base), row("他占", ulp1))
+        with self.assertRaises(AssertionError):
+            self._assert_decode_tsv_close(row("他占", base), row("他占", ulp3))
+        with self.assertRaises(AssertionError):
+            self._assert_decode_tsv_close(row("他占", base), row("他佔", base))
 
 
 def _v2_layout(b):
