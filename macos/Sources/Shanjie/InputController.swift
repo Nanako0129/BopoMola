@@ -213,15 +213,8 @@ private let collapsedPanelFrame = NSRect(origin: .zero, size: NSSize(width: 1, h
 /// Display only; it logs nothing.
 @MainActor
 final class ShiftHintAdapter: ShiftHintPanel {
-    /// The three values copy the candidate window's (Metrics.barHeight; CellMetrics.candidateFont is 16 pt; CellMetrics.trailing 7
-    /// plus Metrics.barInset 3 on each side of the text), so the hint reads as the same material; they are first values for the
-    /// device rounds (change only what is pointed at).
-    private static let height = Metrics.barHeight
-    private static let fontSize: CGFloat = 16
-    private static let sidePadding: CGFloat = 10
     private let window = PanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let glass = makeGlass()
-    private let label = NSTextField(labelWithString: "")
+    private let capsule = HintCapsule()
     private var tintApplier = GlassTint.Applier()
     private var fade: DispatchWorkItem?
     /// Numbers the shows: a fade that finishes after a newer show must not hide it.
@@ -234,10 +227,7 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.level = NSWindow.Level(rawValue: PanelLevel.base)  // the candidate window's; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
-        label.font = NSFont.systemFont(ofSize: Self.fontSize)
-        label.alignment = .center
-        glass.contentView = label
-        window.contentView = glass
+        window.contentView = capsule.glass
     }
 
     func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
@@ -246,20 +236,10 @@ final class ShiftHintAdapter: ShiftHintPanel {
         shows += 1
         let mine = shows
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
-        glass.apply(tintApplier.update(value: glassTint, dark: GlassTint.isDark(window.effectiveAppearance)))
-        label.stringValue = text
-        let width = ceil(label.intrinsicContentSize.width) + 2 * Self.sidePadding
-        let size = NSSize(width: max(width, Self.height), height: Self.height)
-        glass.cornerRadius = size.height / 2
-        label.frame = NSRect(origin: NSPoint(x: 0, y: (size.height - label.intrinsicContentSize.height) / 2),
-                             size: NSSize(width: size.width, height: label.intrinsicContentSize.height))
-        // Above the line, left edges aligned, kept inside the screen that holds the line.
+        capsule.glass.apply(tintApplier.update(value: glassTint, dark: GlassTint.isDark(window.effectiveAppearance)))
+        let (size, textInset) = capsule.set(text)
         let visible = (NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main)?.visibleFrame
-        var origin = NSPoint(x: lineRect.minX, y: lineRect.maxY + PanelPlacement.gap)
-        if let visible {
-            origin.x = max(visible.minX, min(origin.x, visible.maxX - size.width))
-            origin.y = min(origin.y, visible.maxY - size.height)
-        }
+        let origin = PanelPlacement.hintOrigin(line: lineRect, size: size, textInset: textInset, visible: visible)
         window.setFrame(NSRect(origin: origin, size: size), display: true)
         // Alpha is set to 1 directly. The generation counter keeps an older fade's completion from ordering this window out; whether the
         // direct write also stops an older fade still running is not known from the code, the VM device check looks at it.

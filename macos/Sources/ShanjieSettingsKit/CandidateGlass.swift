@@ -157,6 +157,47 @@ public final class FallbackGlass: NSVisualEffectView, GlassSurface {
     }
 }
 
+/// The glass capsule of the 英/中 hint, of the simplified output's on and off, and of what Return did with a marked word: one short line
+/// in the candidate window's material (docs/spec/keys-and-composition.md §9.4). The panel in the input method owns the window; this
+/// owns what is in it.
+@MainActor
+public final class HintCapsule {
+    /// The candidate bar's height, so both read as the same material.
+    public static let height = Metrics.barHeight
+    /// The candidate's size (`CellMetrics.candidateFont`).
+    static let font = CellMetrics.candidateFont
+    /// Room on each side of the text field: `CellMetrics.trailing` 7 plus `Metrics.barInset` 3. Kept as it was on 2026-12-27, when the
+    /// distance from the rim to the text measured the same, 14.5 pt, here and in the candidate window's one-line hint (macOS VM at 2x).
+    static let sidePadding: CGFloat = 10
+
+    public let glass = makeGlass()
+    /// As tall as the capsule. `NSGlassEffectView` shrinks its glass to a content view that has a height of its own: with the text field
+    /// itself in the glass the capsule was 20 pt tall instead of 28 and its bottom 4 pt too high (macOS VM, 2026-12-27). A plain view has
+    /// none, like the candidate bar's `GridView`.
+    let content = NSView()
+    let label = NSTextField(labelWithString: "")
+
+    public init() {
+        label.font = Self.font
+        label.alignment = .center
+        content.addSubview(label)
+        glass.contentView = content
+        glass.cornerRadius = Self.height / 2
+    }
+
+    /// Puts `text` in the capsule. `size` is the capsule's; `textInset` is how far the text starts from its left edge, worked out from the
+    /// text's own width, so it also holds for a text so short that the capsule is a circle around it.
+    public func set(_ text: String) -> (size: NSSize, textInset: CGFloat) {
+        label.stringValue = text
+        let field = label.intrinsicContentSize
+        let size = NSSize(width: max(ceil(field.width) + 2 * Self.sidePadding, Self.height), height: Self.height)
+        content.frame = NSRect(origin: .zero, size: size)
+        label.frame = NSRect(x: 0, y: (size.height - field.height) / 2, width: size.width, height: field.height)
+        let textWidth = NSAttributedString(string: text, attributes: [.font: Self.font]).size().width
+        return (size, (size.width - textWidth) / 2)
+    }
+}
+
 /// The settings window's sample of the candidate bar (docs/spec/macos-shell.md §8.7): the same
 /// glass, the same cells (`CandidateCells`), the same bar metrics, corner radius and tint decision
 /// (`GlassTint.Applier`) as the real panel's collapsed bar. The real bar's expand chevron is left out
