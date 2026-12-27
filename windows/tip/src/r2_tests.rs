@@ -33,6 +33,12 @@ fn is_child(name: &str) -> bool {
     a.iter().any(|x| x == "--exact") && a.iter().any(|x| *x == format!("r2_tests::{name}"))
 }
 
+/// This process runs one of the `child_…` tests here for its parent.
+pub(crate) fn in_child() -> bool {
+    let mut a = std::env::args();
+    a.any(|x| x == "--exact") && std::env::args().any(|x| x.starts_with("r2_tests::child_"))
+}
+
 fn debug_string(s: &str) {
     let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated and alive for the call.
@@ -136,6 +142,7 @@ fn child_candidate_window() {
             selected,
             mode,
             columns: cols,
+            keys: 0,
             candidate_first: 0,
             candidate_total: 20,
             key_scheme: 1,
@@ -178,6 +185,7 @@ fn child_candidate_window() {
         selected: Some(0),
         mode: Mode::VerticalCand,
         columns: 0,
+        keys: 0,
         candidate_first: 0,
         candidate_total: 20,
         key_scheme: 1,
@@ -353,7 +361,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
     modehint::show(modehint::HintTarget { rect, owner: HWND::default() }, false);
     modehint::destroy();
 
-    // Exercise cand::show_hint ("空白：英文斷開") after an active candidate window + UIElement,
+    // Exercise cand::show_hint after an active candidate window + UIElement,
     // verifying empty window title AND that both `uielem` and `HoverSnap`/interactive caches are cleared!
     let mgr_obj = R2MockMgr::new();
     let mgr: ITfUIElementMgr = mgr_obj.to_interface();
@@ -368,6 +376,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
             selected: Some(0),
             mode: Mode::VerticalCand,
             columns: 0,
+            keys: 0,
             candidate_first: 0,
             candidate_total: 1,
             key_scheme: 1,
@@ -380,7 +389,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
         None,
     );
     assert!(uielem::active_element_for_test().is_some(), "UIElement active before show_hint");
-    cand::show_hint(cand::HintShow { rect, owner: HWND::default(), t_out: 0, candidate_size: 0 });
+    cand::show_hint(cand::HintShow { hint: cand::Hint::EnglishBreak, rect, owner: HWND::default(), t_out: 0, candidate_size: 0 });
     assert!(uielem::active_element_for_test().is_none(), "show_hint must end any active UIElement");
     assert!(cand::interactive_cache_empty_for_test(), "show_hint must clear HoverSnap and interactive regions");
     let Some((chwnd, cshown)) = cand::window_for_test() else {
@@ -441,6 +450,7 @@ fn child_present_ui_retry_zeroing() {
         selected: Some(0),
         mode: Mode::VerticalCand,
         columns: 0,
+        keys: 0,
         candidate_first: 0,
         candidate_total: 2,
         key_scheme: 1,
@@ -509,7 +519,7 @@ fn child_keypad_window_r2() {
     let marker_u16: Vec<u16> = MARKER.encode_utf16().collect();
     keypad::set_test_categories(Some(vec![shanjie_win_proto::symbols::KeypadCategory {
         name_utf16: marker_u16.clone(),
-        items_utf16: vec![marker_u16.clone()],
+        pages: vec![shanjie_win_proto::symbols::KeypadPage { slots: vec![Some(marker_u16.clone())] }],
     }]));
     let rect = RECT { left: 100, top: 100, right: 160, bottom: 124 };
     assert!(keypad::show(Some(rect), HWND::default(), None));
@@ -523,9 +533,7 @@ fn child_keypad_window_r2() {
         (style_visible(hwnd), GetWindowTextLengthW(hwnd), GetWindowTextW(hwnd, &mut buf))
     };
     assert!(shown && visible && title_len == 0 && title == 0, "keypad visible with empty title (R2)");
-    if let Some(sym) = keypad::selected_symbol() {
-        drop(sym);
-    }
+    assert!(keypad::symbol(None).is_some(), "the marker is the highlighted symbol");
     let r: Result<()> = guard::com_with(|| -> Result<()> { panic!("{MARKER}") }, || keypad::hide());
     assert!(r.is_err());
     keypad::destroy();

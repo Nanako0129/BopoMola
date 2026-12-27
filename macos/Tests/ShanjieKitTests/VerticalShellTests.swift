@@ -49,7 +49,7 @@ final class VerticalShellTests: XCTestCase {
     }
 
     /// The Shell passes the stored orientation to the engine it builds without anyone calling a setter, and again to the one
-    /// a layout switch rebuilds. Removing the call from `Shell.build()` makes both windows horizontal and this fails.
+    /// a word pack switch builds. Removing the call from `Shell.build()` makes both windows horizontal and this fails.
     func testBuildPathSendsTheStoredOrientationToEveryEngine() {
         let c = controller(vertical: true)
         let first = c.session.shell.engine
@@ -59,9 +59,9 @@ final class VerticalShellTests: XCTestCase {
         XCTAssertEqual(c.panel.items.count, 9)
         c.press(Keys.esc)
         c.press(Keys.esc)
-        c.session.selectLayout(.eten)  // rebuilds the engine
+        c.session.shell.setAcgPack(!c.session.shell.acgPackOn)  // rebuilds the engine
         XCTAssertTrue(c.session.shell.engine !== first, "no rebuild")
-        c.type("ne3 ")  // ㄋㄧˇ on the ETen layout, then space opens the window
+        c.type("su3 ")
         XCTAssertTrue(c.panel.visible)
         XCTAssertEqual(c.panel.vertical, 1, "the rebuilt engine did not get the orientation")
         XCTAssertEqual(c.panel.columns, 0)

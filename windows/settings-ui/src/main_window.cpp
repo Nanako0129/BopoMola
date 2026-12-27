@@ -8,6 +8,7 @@ namespace sj {
 
 namespace mux = winrt::Microsoft::UI::Xaml;
 namespace muxa = winrt::Microsoft::UI::Xaml::Automation;
+namespace muxap = winrt::Microsoft::UI::Xaml::Automation::Peers;
 namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
 namespace muxm = winrt::Microsoft::UI::Xaml::Media;
 namespace muxmi = winrt::Microsoft::UI::Xaml::Media::Imaging;
@@ -18,10 +19,34 @@ namespace mut = winrt::Microsoft::UI::Text;
 namespace {
 
 constexpr UINT_PTR kMinSizeSubclassId = 1;
+constexpr std::wstring_view kFollow = L"跟隨按鍵習慣";
+constexpr wchar_t const* kMarksRefused = L"微軟注音按鍵習慣下，「用 Ctrl 打全形標點」和「按 ` 時」的「下一個鍵打全形」至少要留一個，不然有些常用標點會沒有對應的按鍵。";
 constexpr int kDefaultWidthDip = 900;
 constexpr int kDefaultHeightDip = 640;
 constexpr int kMinWidthDip = 720;
 constexpr int kMinHeightDip = 520;
+
+constexpr int kMemoryPage = 3;
+// The page behind 管理… on kMemoryPage: not in the menu, which stays on 選字記憶.
+constexpr int kUserWordsPage = 6;
+constexpr int kCloseWindow = -1;
+// Eight rows. Without a height of its own the list would be as high as all its rows, because the page scrolls, and build every one of them (up to 5,000).
+constexpr double kUserWordsListHeight = 320.0;
+// The children are the word, its reading, and the place of the button (FillUserWordsRow). The first column has room for the eight characters of a word.
+constexpr wchar_t const* kUserWordsRowTemplate =
+    LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Grid ColumnSpacing="16">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" MinWidth="116"/>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="14" FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI"/>
+    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12" FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI"
+               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    <Border Grid.Column="2" VerticalAlignment="Center" Margin="0,4,0,4"/>
+  </Grid>
+</DataTemplate>)";
 
 struct SyncGuard {
     bool& flag;
@@ -57,6 +82,20 @@ void TryApplyAccentButtonStyle(muxc::Button const& btn) {
     if (auto obj = res.TryLookup(winrt::box_value(L"AccentButtonStyle"))) {
         if (auto st = obj.try_as<mux::Style>()) {
             btn.Style(st);
+        }
+    }
+}
+
+// Shows a text that comes and goes by itself, and has a screen reader say it. Nothing when it is the one that is there.
+void SayText(muxc::TextBlock const& tb, winrt::hstring const& text) {
+    if (tb.Text() == text) {
+        return;
+    }
+    tb.Text(text);
+    tb.Visibility(text.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    if (!text.empty()) {
+        if (auto peer = muxap::FrameworkElementAutomationPeer::CreatePeerForElement(tb)) {
+            peer.RaiseAutomationEvent(muxap::AutomationEvents::LiveRegionChanged);
         }
     }
 }
@@ -143,7 +182,8 @@ std::shared_ptr<MainWindow> MainWindow::Create(HINSTANCE hInstance) {
 MainWindow::MainWindow(HINSTANCE hInstance)
     : m_hInstance(hInstance),
       m_dispatcher(muxd::DispatcherQueue::GetForCurrentThread()),
-      m_state(LoadInitialState()) {}
+      m_state(LoadInitialState()),
+      m_userWords(sj_user_words_new()) {}
 
 MainWindow::~MainWindow() {
     if (m_hwnd && m_subclassed) {
@@ -273,7 +313,8 @@ void MainWindow::Initialize() {
     m_navView.Language(L"zh-TW");
     m_navView.OpenPaneLength(220.0);
     m_navView.IsSettingsVisible(false);
-    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed);
+    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed); // SelectPage shows it on kUserWordsPage
+    m_navView.IsBackEnabled(true);
     m_navView.IsPaneToggleButtonVisible(false);
     m_navView.PaneDisplayMode(muxc::NavigationViewPaneDisplayMode::Left);
     m_navView.IsPaneOpen(true);
@@ -335,8 +376,37 @@ void MainWindow::Initialize() {
         }
         if (auto item = args.SelectedItem().try_as<muxc::NavigationViewItem>()) {
             if (auto tag = item.Tag()) {
-                self->SelectPage(winrt::unbox_value<int32_t>(tag));
+                const int32_t page = winrt::unbox_value<int32_t>(tag);
+                if (self->m_activePage != kUserWordsPage || self->LeaveUserWords(page)) {
+                    self->SelectPage(page);
+                    return;
+                }
+                // Not left yet, so the menu goes back to where the window is. Not from here: the selection is still being changed.
+                self->m_dispatcher.TryEnqueue([weak]() {
+                    if (auto s = weak.lock(); s && s->m_activePage == kUserWordsPage) {
+                        SyncGuard guard(s->m_syncing);
+                        s->m_navView.SelectedItem(s->m_navItems[kMemoryPage]);
+                    }
+                });
             }
+        }
+    });
+
+    // Back from kUserWordsPage: the back button, and 選字記憶 in the menu, which is selected already and so changes no selection.
+    m_navView.BackRequested([weak](auto&&, auto&&) {
+        auto self = weak.lock();
+        if (self && self->m_activePage == kUserWordsPage && self->LeaveUserWords(kMemoryPage)) {
+            self->SelectPage(kMemoryPage);
+        }
+    });
+    m_navView.ItemInvoked([weak](auto&&, muxc::NavigationViewItemInvokedEventArgs const& args) {
+        auto self = weak.lock();
+        if (!self || self->m_activePage != kUserWordsPage) {
+            return;
+        }
+        auto item = args.InvokedItemContainer();
+        if (item && item == self->m_navItems[kMemoryPage] && self->LeaveUserWords(kMemoryPage)) {
+            self->SelectPage(kMemoryPage);
         }
     });
 
@@ -347,14 +417,23 @@ void MainWindow::Initialize() {
         }
         if (args.WindowActivationState() != mux::WindowActivationState::Deactivated) {
             self->RefreshExternal();
+            self->RefreshUserWords();
         }
     });
 
-    m_window.Closed([weak](auto&&, auto&&) {
-        if (auto self = weak.lock()) {
-            self->m_hwnd = nullptr;
-            self->m_subclassed = false;
+    m_window.Closed([weak](auto&&, mux::WindowEventArgs const& args) {
+        auto self = weak.lock();
+        if (!self) {
+            return;
         }
+        if (self->m_activePage == kUserWordsPage && !self->LeaveUserWords(kCloseWindow)) {
+            // A removal or a clearing is not over. The window closes by itself when it has worked, and stays to say so when it has not.
+            args.Handled(true);
+            return;
+        }
+        self->m_userWords.reset();
+        self->m_hwnd = nullptr;
+        self->m_subclassed = false;
     });
 
     m_rootGrid.ActualThemeChanged([weak](auto&&, auto&&) {
@@ -362,6 +441,35 @@ void MainWindow::Initialize() {
             self->ApplyThemeBrushes();
         }
     });
+
+    // Every press in the window, also those that a button has taken: sj_user_words_pointer_down.
+    m_rootGrid.AddHandler(
+        mux::UIElement::PointerPressedEvent(),
+        winrt::box_value(mux::Input::PointerEventHandler([weak](auto&&, mux::Input::PointerRoutedEventArgs const& args) {
+            if (auto self = weak.lock()) {
+                auto point = args.GetCurrentPoint(self->m_rootGrid);
+                const auto at = point.Position();
+                sj_user_words_pointer_down(self->m_userWords.get(), point.Timestamp(), at.X, at.Y);
+            }
+        })),
+        true);
+    // And the end of each: sj_user_words_press_ended.
+    m_rootGrid.AddHandler(
+        mux::UIElement::PointerReleasedEvent(),
+        winrt::box_value(mux::Input::PointerEventHandler([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_press_ended(self->m_userWords.get());
+            }
+        })),
+        true);
+    m_rootGrid.AddHandler(
+        mux::UIElement::KeyUpEvent(),
+        winrt::box_value(mux::Input::KeyEventHandler([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_press_ended(self->m_userWords.get());
+            }
+        })),
+        true);
 
     {
         SyncGuard guard(m_syncing);
@@ -401,18 +509,26 @@ void MainWindow::ApplyThemeBrushes() {
 }
 
 void MainWindow::SelectPage(int pageIndex) {
-    if (pageIndex < 0 || pageIndex >= 6) {
+    if (pageIndex < 0 || pageIndex > kUserWordsPage) {
         return;
     }
     const bool pageChanged = (m_activePage != pageIndex);
     m_activePage = pageIndex;
     if (pageChanged) {
+        m_navView.IsBackButtonVisible(
+            pageIndex == kUserWordsPage ? muxc::NavigationViewBackButtonVisible::Visible : muxc::NavigationViewBackButtonVisible::Collapsed);
         BuildActivePage();
     }
     if (pageIndex == 1 || pageIndex == 3 || pageIndex == 4 || pageIndex == 5) {
         RefreshExternal();
     } else {
         UpdateDynamicControls();
+    }
+    if (pageIndex == kMemoryPage) {
+        RefreshUserWords();
+    } else if (pageIndex == kUserWordsPage) {
+        sj_user_words_open(m_userWords.get());
+        UpdateUserWords();
     }
 }
 
@@ -430,6 +546,7 @@ void MainWindow::BuildActivePage() {
     case 3: page = BuildPage3Memory(); break;
     case 4: page = BuildPage4Diagnostics(); break;
     case 5: page = BuildPage5About(); break;
+    case kUserWordsPage: page = BuildPage6UserWords(); break;
     default: break;
     }
     m_pageScroller.Content(page);
@@ -477,8 +594,10 @@ void MainWindow::UpdateDynamicControls() {
     // Page 0
     const bool msScheme = (s.key_scheme == 1);
     const bool pinyinLayout = (s.layout == 2 || s.layout == 3);
+    // Key scheme 1 reads the mark layout for its Shift symbols only, and only when they are full-width (docs/spec/keys-and-composition.md 4.1.5).
+    const bool msPunct = msScheme && (pinyinLayout || s.shift_punct == 0);
     if (m_ctrls.punctLayoutCombo) {
-        const int wantMode = msScheme ? 1 : (pinyinLayout ? 2 : 0);
+        const int wantMode = msPunct ? 1 : (pinyinLayout ? 2 : 0);
         if (m_ctrls.punctLayoutComboMode != wantMode) {
             SyncGuard guard(m_syncing);
             m_ctrls.punctLayoutCombo.Items().Clear();
@@ -497,12 +616,15 @@ void MainWindow::UpdateDynamicControls() {
             }
             m_ctrls.punctLayoutComboMode = wantMode;
         }
-        m_ctrls.punctLayoutCombo.IsEnabled(!msScheme);
+        m_ctrls.punctLayoutCombo.IsEnabled(!msPunct);
     }
     if (m_ctrls.punctSubtitle) {
-        if (msScheme) {
+        if (msScheme && !msPunct) {
+            m_ctrls.punctSubtitle.Text(L"只影響 Shift＋符號（目前設為全形）；其他標點鍵照微軟注音");
+        } else if (msScheme) {
             m_ctrls.punctSubtitle.Text(
-                L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果或小麥（雙拼／拼音可另選拼音／雙拼）");
+                pinyinLayout ? L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果、小麥或拼音／雙拼"
+                             : L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac，或把「Shift＋符號」設為全形，就可選擇蘋果或小麥");
         } else if (!pinyinLayout && s.punct_layout == 3) {
             m_ctrls.punctSubtitle.Text(
                 L"已保留拼音／雙拼標點設定，切回雙拼或漢語拼音時自動恢復");
@@ -510,31 +632,53 @@ void MainWindow::UpdateDynamicControls() {
             m_ctrls.punctSubtitle.Text(L"選擇全形標點符號的按鍵組合");
         }
     }
-    const bool ctrlPunctEnabled = (s.key_scheme == 0);
-    setToggleEnabled(m_ctrls.ctrlPunctToggle, ctrlPunctEnabled);
-    if (m_ctrls.ctrlPunctSubtitle) {
-        if (ctrlPunctEnabled) {
-            m_ctrls.ctrlPunctSubtitle.Text(
-                L"Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同微軟注音習慣）。開啟後中文狀態下這些組合鍵不再交給 App。");
-        } else {
-            m_ctrls.ctrlPunctSubtitle.Text(
-                L"微軟注音按鍵習慣已內建這 11 組 Ctrl 全形標點（切回 Mac 習慣時套用此設定）。");
+    // The key-habit details: the combo shows the stored choice, the subtitle says what following the key habit is now.
+    auto setDetail = [this](muxc::ComboBox const& combo, muxc::TextBlock const& subtitle, uint8_t choice, bool enabled, std::wstring_view text) {
+        if (combo) {
+            if (combo.SelectedIndex() != static_cast<int>(choice)) {
+                SyncGuard guard(m_syncing);
+                combo.SelectedIndex(choice);
+            }
+            combo.IsEnabled(enabled);
         }
-    }
-    const bool symbolMenuEnabled = (s.layout == 0 || s.layout == 1);
-    setToggleEnabled(m_ctrls.symbolMenuToggle, symbolMenuEnabled);
-    if (m_ctrls.symbolMenuSubtitle) {
-        if (!symbolMenuEnabled) {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"僅適用於注音鍵盤排列（雙拼與漢語拼音維持原有 ` 標點前導鍵；已保留設定值）。");
-        } else if (s.key_scheme == 1) {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；開啟後取代原本的 ` 全形符號前導鍵。");
-        } else {
-            m_ctrls.symbolMenuSubtitle.Text(
-                L"中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；關閉時維持按 ` 輸入間隔號「·」。");
+        if (subtitle) {
+            subtitle.Text(text);
         }
-    }
+    };
+    setDetail(
+        m_ctrls.shiftPunctCombo,
+        m_ctrls.shiftPunctSubtitle,
+        s.shift_punct,
+        msScheme && !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+            : msScheme ? L"跟隨按鍵習慣時：半形。選「全形」時，例如 Shift+, 是「，」、Shift+/ 是「？」；標點排列裡沒有的鍵仍是半形。"
+                       : L"Mac 按鍵習慣本來就打全形；要半形請用下方「部分符號使用半形」。");
+    setDetail(
+        m_ctrls.ctrlPunctCombo,
+        m_ctrls.ctrlPunctSubtitle,
+        s.ctrl_punct_mode,
+        true,
+        msScheme
+            ? L"跟隨按鍵習慣時：開啟。Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。關閉後，這些組合鍵交給 App。"
+            : L"跟隨按鍵習慣時：關閉。Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。開啟後，中文狀態下這些組合鍵不再交給 App。");
+    setDetail(
+        m_ctrls.backtickCombo,
+        m_ctrls.backtickSubtitle,
+        s.backtick_key,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音維持原有的 ` 標點前導鍵，不使用此設定（已保留設定值）。"
+            : msScheme ? L"跟隨按鍵習慣時：下一個鍵打全形，例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。間隔號「·」在「部分符號使用半形」勾了 ` 時是半形 `。"
+                       : L"跟隨按鍵習慣時：輸入間隔號「·」（「部分符號使用半形」勾了 ` 時是半形 `）。「下一個鍵打全形」例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。");
+    setDetail(
+        m_ctrls.shiftLetterCombo,
+        m_ctrls.shiftLetterSubtitle,
+        s.shift_letter,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+            : s.layout == 1 ? (msScheme ? L"跟隨按鍵習慣時：插入大寫字母。倚天排列不能在組字中開始打英文，選了等於跟隨。"
+                                        : L"跟隨按鍵習慣時：送出組字區的字，字母交給 App。倚天排列不能在組字中開始打英文，選了等於跟隨。")
+            : msScheme ? L"跟隨按鍵習慣時：插入大寫字母。中英混打關著或可省略韻母開著時不能打英文，選「開始打英文」等於跟隨。組字區空白時不受這個設定影響。"
+                       : L"跟隨按鍵習慣時：開始打英文。中英混打關著或可省略韻母開著時不能打英文，改成送出組字區的字，字母交給 App。組字區空白時不受這個設定影響。");
     const bool spaceBehEnabled = (s.layout == 0 || s.layout == 1);
     if (m_ctrls.spaceBehaviorCombo) {
         m_ctrls.spaceBehaviorCombo.IsEnabled(spaceBehEnabled);
@@ -557,6 +701,13 @@ void MainWindow::UpdateDynamicControls() {
                 L"關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。");
         }
     }
+    setDetail(
+        m_ctrls.userWordMarkingCombo,
+        m_ctrls.userWordMarkingSubtitle,
+        s.user_word_marking,
+        !pinyinLayout,
+        pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
+                     : L"組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Enter 加進自訂詞。適用標準與倚天排列。");
     if (m_ctrls.halfPunctResetBtn) {
         m_ctrls.halfPunctResetBtn.IsEnabled(s.half_punct);
     }
@@ -609,6 +760,18 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
+    if (m_ctrls.selectionKeysCombo) {
+        m_ctrls.selectionKeysCombo.IsEnabled(zhuyinLayout);
+    }
+    if (m_ctrls.selectionKeysSubtitle) {
+        if (zhuyinLayout) {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。");
+        } else {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"雙拼與漢語拼音不使用此設定（已保留設定值）。");
+        }
+    }
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
@@ -622,6 +785,17 @@ void MainWindow::UpdateDynamicControls() {
         } else {
             m_ctrls.engRawPreeditSubtitle.Text(
                 L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。");
+        }
+    }
+    // docs/spec/english-mixed.md §4.8: wherever Shift+letter opens an English run.
+    setToggleEnabled(m_ctrls.engLowerFirstToggle, s.english && ((stdLayout && !s.abbreviation) || s.layout == 2));
+    if (m_ctrls.engLowerFirstSubtitle) {
+        if (stdLayout && (s.shift_letter == 1 || (msScheme && s.shift_letter == 0))) {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。組字區有字時按 Shift＋字母，目前是插入一個大寫字母，不受這個設定影響；「一般」頁的「組字中按 Shift＋字母」可以改成開始打英文。");
+        } else {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。");
         }
     }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
@@ -922,6 +1096,44 @@ muxc::CheckBox MainWindow::MakeBitCheckBox(
     return chk;
 }
 
+// docs/spec/keys-and-composition.md 4.1.5: stores a choice of a key-habit detail, or says why not. The page follows m_state.settings (UpdateDynamicControls runs
+// after every combo), so a choice that is not stored goes back by itself.
+void MainWindow::SetCtrlPunctMode(uint8_t choice) {
+    auto& s = m_state.settings;
+    if (!sj_settings_marks_reachable(s.key_scheme, s.layout, choice, s.backtick_key)) {
+        ShowShuangpinError(L"無法關閉", kMarksRefused);
+    } else if (sj_settings_write_ctrl_punct_mode(choice)) {
+        s.ctrl_punct_mode = choice;
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
+void MainWindow::SetBacktickKey(uint8_t choice) {
+    auto& s = m_state.settings;
+    if (!sj_settings_marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_mode, choice)) {
+        ShowShuangpinError(L"無法變更設定", kMarksRefused);
+    } else if (sj_settings_write_backtick_key(choice, s.key_scheme)) {
+        s.backtick_key = choice;
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
+// After a new key habit or layout: when it leaves the everyday marks without a key, the backtick goes back to following the habit.
+void MainWindow::KeepMarksReachable() {
+    auto& s = m_state.settings;
+    if (sj_settings_marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_mode, s.backtick_key)) {
+        return;
+    }
+    if (sj_settings_write_backtick_key(0, s.key_scheme)) {
+        s.backtick_key = 0;
+        ShowShuangpinError(L"已調整「按 ` 時」", L"這樣搭配會讓有些常用標點沒有對應的按鍵，已把「按 ` 時」改回跟隨按鍵習慣。");
+    } else {
+        ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+    }
+}
+
 mux::UIElement MainWindow::BuildPage0General() {
     auto& s = m_state.settings;
 
@@ -938,16 +1150,18 @@ mux::UIElement MainWindow::BuildPage0General() {
     root.Children().Append(MakeSettingCard(
         L"按鍵習慣",
         L"選擇注音與功能鍵的操作方式",
-        MakeCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [&s](int idx) {
+        MakeCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [this, &s](int idx) {
             s.key_scheme = static_cast<uint8_t>(std::clamp(idx, 0, 1));
             sj_settings_write_dword("KeyScheme", s.key_scheme);
+            KeepMarksReachable();
         })));
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
         L"選擇注音、雙拼或拼音對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [&s](int idx) {
+        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [this, &s](int idx) {
             s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 3));
             sj_settings_write_dword("Layout", s.layout);
+            KeepMarksReachable();
         })));
     {
         // SHUANGPIN-SCHEME-2: the Double Pinyin scheme card, shown only while the layout is 雙拼 (UpdateDynamicControls).
@@ -1058,7 +1272,7 @@ mux::UIElement MainWindow::BuildPage0General() {
             ? 2
             : (s.punct_layout == 1 ? 1 : 0);
         auto punctCombo = MakeCombo(203, L"標點排列", initialItems, initialIdx, [&s](int idx) {
-            if (s.key_scheme == 1) {
+            if (s.key_scheme == 1 && (s.shift_punct == 0 || s.layout > 1)) {
                 return;
             }
             const bool isPinyin = (s.layout == 2 || s.layout == 3);
@@ -1079,66 +1293,72 @@ mux::UIElement MainWindow::BuildPage0General() {
             punctCombo,
             &m_ctrls.punctSubtitle));
     }
+    // docs/spec/keys-and-composition.md 4.1.5: the key-habit details. The item index is the stored value; the subtitles are UpdateDynamicControls's.
     {
-        auto ctrlPunctBinding = MakeToggle(
-            247,
-            L"用 Ctrl 打全形標點",
-            s.ctrl_punct,
-            [this](bool on) {
-                if (m_syncing || m_state.settings.key_scheme == 1) {
-                    return;
-                }
-                m_state.settings.ctrl_punct = on;
-                sj_settings_write_dword("CtrlPunct", on ? 1u : 0u);
-            });
-        m_ctrls.ctrlPunctToggle = ctrlPunctBinding;
-
-        muxc::StackPanel rightPanel;
-        rightPanel.Orientation(muxc::Orientation::Horizontal);
-        rightPanel.Spacing(12.0);
-        rightPanel.Children().Append(ctrlPunctBinding.stateLabel);
-        rightPanel.Children().Append(ctrlPunctBinding.toggle);
-
-        root.Children().Append(MakeSettingCard(
-            L"用 Ctrl 打全形標點",
-            L"",
-            rightPanel,
-            &m_ctrls.ctrlPunctSubtitle));
+        auto combo = MakeCombo(252, L"Shift＋符號", {kFollow, L"全形"}, s.shift_punct, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (sj_settings_write_dword("ShiftPunct", choice)) {
+                m_state.settings.shift_punct = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.shiftPunctCombo = combo;
+        root.Children().Append(MakeSettingCard(L"Shift＋符號", L"", combo, &m_ctrls.shiftPunctSubtitle));
     }
     {
-        auto symbolMenuBinding = MakeToggle(
-            251,
-            L"按 ` 開啟特殊符號表",
-            s.symbol_menu,
-            [this](bool on) {
-                if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
-                    return;
-                }
-                if (!sj_settings_write_dword("SymbolMenu", on ? 1u : 0u)) {
-                    const bool keep = m_state.settings.symbol_menu;
-                    {
-                        SyncGuard guard(m_syncing);
-                        m_ctrls.symbolMenuToggle.toggle.IsOn(keep);
-                        m_ctrls.symbolMenuToggle.stateLabel.Text(keep ? L"開啟" : L"關閉");
-                    }
-                    ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
-                    return;
-                }
-                m_state.settings.symbol_menu = on;
-            });
-        m_ctrls.symbolMenuToggle = symbolMenuBinding;
-
-        muxc::StackPanel rightPanel;
-        rightPanel.Orientation(muxc::Orientation::Horizontal);
-        rightPanel.Spacing(12.0);
-        rightPanel.Children().Append(symbolMenuBinding.stateLabel);
-        rightPanel.Children().Append(symbolMenuBinding.toggle);
-
-        root.Children().Append(MakeSettingCard(
-            L"按 ` 開啟特殊符號表",
-            L"",
-            rightPanel,
-            &m_ctrls.symbolMenuSubtitle));
+        auto combo = MakeCombo(247, L"用 Ctrl 打全形標點", {kFollow, L"開啟", L"關閉"}, s.ctrl_punct_mode, [this](int idx) {
+            SetCtrlPunctMode(static_cast<uint8_t>(std::clamp(idx, 0, 2)));
+        });
+        m_ctrls.ctrlPunctCombo = combo;
+        root.Children().Append(MakeSettingCard(L"用 Ctrl 打全形標點", L"", combo, &m_ctrls.ctrlPunctSubtitle));
+    }
+    {
+        auto combo = MakeCombo(251, L"按 ` 時", {kFollow, L"輸入間隔號「·」", L"下一個鍵打全形", L"開啟特殊符號表"}, s.backtick_key, [this](int idx) {
+            SetBacktickKey(static_cast<uint8_t>(std::clamp(idx, 0, 3)));
+        });
+        m_ctrls.backtickCombo = combo;
+        root.Children().Append(MakeSettingCard(L"按 ` 時", L"", combo, &m_ctrls.backtickSubtitle));
+    }
+    {
+        auto combo = MakeCombo(253, L"組字中按 Shift＋字母", {kFollow, L"插入大寫字母", L"開始打英文"}, s.shift_letter, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (sj_settings_write_dword("ShiftLetter", choice)) {
+                m_state.settings.shift_letter = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.shiftLetterCombo = combo;
+        root.Children().Append(MakeSettingCard(L"組字中按 Shift＋字母", L"", combo, &m_ctrls.shiftLetterSubtitle));
+    }
+    {
+        muxc::Button followBtn;
+        muxa::AutomationProperties::SetAutomationId(followBtn, L"254");
+        followBtn.Content(winrt::box_value(L"全部跟隨按鍵習慣"));
+        followBtn.FontFamily(FontText());
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        followBtn.Click([weak](auto&&, auto&&) {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
+            // Each value that was written shows, whether or not the others were.
+            auto& st = self->m_state.settings;
+            const bool a = sj_settings_write_dword("ShiftPunct", 0) != 0;
+            const bool b = sj_settings_write_ctrl_punct_mode(0) != 0;
+            const bool c = sj_settings_write_backtick_key(0, st.key_scheme) != 0;
+            const bool d = sj_settings_write_dword("ShiftLetter", 0) != 0;
+            if (a) st.shift_punct = 0;
+            if (b) st.ctrl_punct_mode = 0;
+            if (c) st.backtick_key = 0;
+            if (d) st.shift_letter = 0;
+            self->UpdateDynamicControls();
+            if (!(a && b && c && d)) {
+                self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        root.Children().Append(MakeSettingCard(L"以上四項", L"一次改回跟隨按鍵習慣", followBtn));
     }
     {
         auto spaceBehCombo = MakeCombo(
@@ -1184,6 +1404,18 @@ mux::UIElement MainWindow::BuildPage0General() {
             L"",
             rightPanel,
             &m_ctrls.shiftEnterCommitOnlySubtitle));
+    }
+    {
+        auto combo = MakeCombo(352, L"圈選加詞", {L"跟隨按鍵習慣（微軟注音是開）", L"開", L"關"}, s.user_word_marking, [this](int idx) {
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (sj_settings_write_dword("UserWordMarking", choice)) {
+                m_state.settings.user_word_marking = choice;
+            } else {
+                ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            }
+        });
+        m_ctrls.userWordMarkingCombo = combo;
+        root.Children().Append(MakeSettingCard(L"圈選加詞", L"", combo, &m_ctrls.userWordMarkingSubtitle));
     }
 
     // Section: 半形符號
@@ -1652,6 +1884,30 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             rightPanel,
             &m_ctrls.candidateForwardSubtitle));
     }
+    {
+        auto selKeysCombo = MakeCombo(338, L"選字鍵", {L"1 2 3 4 5 6 7 8 9", L"A S D F G H J K L"}, s.selection_keys, [this](int idx) {
+            if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
+                return;
+            }
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (sj_settings_write_dword("SelectionKeys", choice)) {
+                m_state.settings.selection_keys = choice;
+                return;
+            }
+            {
+                SyncGuard guard(m_syncing);
+                m_ctrls.selectionKeysCombo.SelectedIndex(m_state.settings.selection_keys);
+            }
+            ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+        });
+        m_ctrls.selectionKeysCombo = selKeysCombo;
+
+        root.Children().Append(MakeSettingCard(
+            L"選字鍵",
+            L"",
+            selKeysCombo,
+            &m_ctrls.selectionKeysSubtitle));
+    }
     root.Children().Append(MakeBoolToggleCard(
         L"即時預測",
         L"打字過程中於候選列即時顯示後續詞彙預測",
@@ -1777,6 +2033,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             L"",
             rightPanel,
             &m_ctrls.engRawPreeditSubtitle));
+    }
+    {
+        auto lowerFirstBinding = MakeToggle(
+            337,
+            L"Shift＋字母開始的英文，首字母用小寫",
+            s.english_lower_first,
+            [&s](bool on) {
+                s.english_lower_first = on;
+                sj_settings_write_dword("EnglishLowerFirst", on ? 1u : 0u);
+            });
+        m_ctrls.engLowerFirstToggle = lowerFirstBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(lowerFirstBinding.stateLabel);
+        rightPanel.Children().Append(lowerFirstBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"Shift＋字母開始的英文，首字母用小寫",
+            L"",
+            rightPanel,
+            &m_ctrls.engLowerFirstSubtitle));
     }
     root.Children().Append(MakeBoolToggleCard(
         L"快打時鍵序顛倒不當英文",
@@ -2055,6 +2334,23 @@ mux::UIElement MainWindow::BuildPage3Memory() {
         root.Children().Append(MakeCard(cardStack));
     }
 
+    // Card: 自訂詞. RefreshUserWords puts the number of words here.
+    {
+        muxc::Button manageBtn;
+        muxa::AutomationProperties::SetAutomationId(manageBtn, L"340");
+        manageBtn.Content(winrt::box_value(L"管理…"));
+        manageBtn.FontFamily(FontText());
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        manageBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->SelectPage(kUserWordsPage);
+            }
+        });
+
+        root.Children().Append(MakeSettingCard(L"自訂詞", L"", manageBtn, &m_ctrls.userWordsSummary));
+        muxa::AutomationProperties::SetAutomationId(m_ctrls.userWordsSummary, L"341");
+    }
+
     // Card: 清除選字記憶
     {
         muxc::Button clearBtn;
@@ -2227,7 +2523,7 @@ winrt::fire_and_forget MainWindow::RunClearLearningFlow() {
     confirm.Title(winrt::box_value(L"清除選字記憶？"));
     {
         muxc::TextBlock body;
-        body.Text(L"確定要清除所有已學習的選字記憶嗎？此操作無法復原。");
+        body.Text(json::Utf8ToHstring(sj_settings_clear_learning_question()));
         body.FontFamily(FontText());
         body.TextWrapping(mux::TextWrapping::Wrap);
         confirm.Content(body);
@@ -2585,6 +2881,494 @@ mux::UIElement MainWindow::BuildPage5About() {
         nullptr));
 
     return root;
+}
+
+// docs/spec/user-words.md §6.
+mux::UIElement MainWindow::BuildPage6UserWords() {
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+
+    muxc::StackPanel root;
+    root.Padding({32.0, 20.0, 32.0, 32.0});
+    root.Spacing(6.0);
+    root.MaxWidth(820.0);
+    root.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+
+    root.Children().Append(MakePageTitle(L"自訂詞"));
+
+    // What the user should know or do: UpdateUserWordsNotices.
+    muxc::StackPanel notices;
+    notices.Spacing(6.0);
+    notices.Visibility(mux::Visibility::Collapsed);
+    m_ctrls.uwNotices = notices;
+    root.Children().Append(notices);
+
+    muxc::TextBox search;
+    muxa::AutomationProperties::SetAutomationId(search, L"342");
+    muxa::AutomationProperties::SetName(search, L"搜尋詞或注音");
+    search.PlaceholderText(L"搜尋詞或注音");
+    search.FontFamily(FontText());
+    search.TextChanged([weak](winrt::Windows::Foundation::IInspectable const& sender, auto&&) {
+        auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        const winrt::hstring text = sender.as<muxc::TextBox>().Text();
+        sj_user_words_search(self->m_userWords.get(), reinterpret_cast<uint16_t const*>(text.c_str()), text.size());
+        self->UpdateUserWords();
+    });
+    m_ctrls.uwSearch = search;
+    root.Children().Append(search);
+
+    {
+        muxc::ListView list;
+        muxa::AutomationProperties::SetAutomationId(list, L"343");
+        muxa::AutomationProperties::SetName(list, L"自訂詞");
+        list.SelectionMode(muxc::ListViewSelectionMode::None);
+        list.ItemTemplate(mux::Markup::XamlReader::Load(kUserWordsRowTemplate).as<mux::DataTemplate>());
+        list.ContainerContentChanging([weak](auto&&, muxc::ContainerContentChangingEventArgs const& args) {
+            if (auto self = weak.lock()) {
+                self->FillUserWordsRow(args);
+            }
+        });
+        m_ctrls.uwItems = winrt::single_threaded_observable_vector<winrt::Windows::Foundation::IInspectable>();
+        list.ItemsSource(m_ctrls.uwItems);
+        m_ctrls.uwList = list;
+
+        muxc::TextBlock placeholder;
+        muxa::AutomationProperties::SetAutomationId(placeholder, L"344");
+        muxa::AutomationProperties::SetLiveSetting(placeholder, muxap::AutomationLiveSetting::Polite);
+        placeholder.FontFamily(FontText());
+        placeholder.FontSize(14.0);
+        placeholder.HorizontalAlignment(mux::HorizontalAlignment::Center);
+        placeholder.VerticalAlignment(mux::VerticalAlignment::Center);
+        placeholder.Visibility(mux::Visibility::Collapsed);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { placeholder.Foreground(br); }
+        m_themedSubtitles.push_back(placeholder);
+        m_ctrls.uwPlaceholder = placeholder;
+
+        muxc::Grid panel;
+        panel.Height(kUserWordsListHeight);
+        panel.Children().Append(list);
+        panel.Children().Append(placeholder);
+        m_ctrls.uwListCard = MakeCard(panel, {0.0, 0.0, 0.0, 0.0});
+        root.Children().Append(m_ctrls.uwListCard);
+    }
+
+    // The page is left as soon as what it waits for has worked.
+    {
+        muxc::ProgressBar leaving;
+        muxa::AutomationProperties::SetAutomationId(leaving, L"351");
+        muxa::AutomationProperties::SetName(leaving, L"處理中");
+        leaving.IsIndeterminate(true);
+        leaving.Margin({4.0, 4.0, 4.0, 0.0});
+        leaving.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.uwLeaving = leaving;
+        root.Children().Append(leaving);
+    }
+
+    // What came of the last change.
+    {
+        muxc::TextBlock message;
+        muxa::AutomationProperties::SetAutomationId(message, L"345");
+        muxa::AutomationProperties::SetLiveSetting(message, muxap::AutomationLiveSetting::Polite);
+        message.FontFamily(FontText());
+        message.FontSize(14.0);
+        message.TextWrapping(mux::TextWrapping::Wrap);
+        message.Margin({4.0, 4.0, 4.0, 0.0});
+        message.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.uwMessage = message;
+        root.Children().Append(message);
+    }
+
+    {
+        muxc::TextBlock note;
+        note.Text(L"漢語拼音排列還不能使用自訂詞。");
+        note.FontFamily(FontText());
+        note.FontSize(12.0);
+        note.VerticalAlignment(mux::VerticalAlignment::Center);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { note.Foreground(br); }
+        m_themedSubtitles.push_back(note);
+
+        muxc::TextBlock more;
+        more.Text(L"移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。");
+        more.FontFamily(FontText());
+        more.TextWrapping(mux::TextWrapping::Wrap);
+        more.MaxWidth(320.0);
+        muxc::Flyout flyout;
+        flyout.Content(more);
+
+        muxc::FontIcon icon;
+        icon.Glyph(L"\uE946");
+        icon.FontSize(14.0);
+        muxc::Button infoBtn;
+        muxa::AutomationProperties::SetAutomationId(infoBtn, L"346");
+        muxa::AutomationProperties::SetName(infoBtn, L"說明");
+        infoBtn.Content(icon);
+        infoBtn.Flyout(flyout);
+
+        muxc::StackPanel line;
+        line.Orientation(muxc::Orientation::Horizontal);
+        line.Spacing(8.0);
+        line.Margin({4.0, 4.0, 4.0, 0.0});
+        line.Children().Append(note);
+        line.Children().Append(infoBtn);
+        root.Children().Append(line);
+    }
+
+    {
+        muxc::Button clearBtn;
+        muxa::AutomationProperties::SetAutomationId(clearBtn, L"347");
+        clearBtn.Content(winrt::box_value(L"清除自訂詞…"));
+        clearBtn.FontFamily(FontText());
+        clearBtn.IsEnabled(false);
+        clearBtn.Margin({0.0, 8.0, 0.0, 0.0});
+        clearBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                sj_user_words_clear(self->m_userWords.get());
+                self->ConfirmUserWords();
+            }
+        });
+        m_ctrls.uwClearBtn = clearBtn;
+        root.Children().Append(clearBtn);
+    }
+
+    return root;
+}
+
+// The page 選字記憶 or 自訂詞 is there, or came to the front again.
+void MainWindow::RefreshUserWords() {
+    if (m_activePage == kMemoryPage) {
+        sj_user_words_count(m_userWords.get());
+    } else if (m_activePage == kUserWordsPage) {
+        sj_user_words_foreground(m_userWords.get());
+    } else {
+        return;
+    }
+    UpdateUserWords();
+}
+
+// After every call that may have changed m_userWords: starts what is to be asked for, and makes the controls show what there is.
+void MainWindow::UpdateUserWords() {
+    SjUserWords* words = m_userWords.get();
+    if (!words) {
+        return;
+    }
+    StartUserWordsJob();
+    if (m_activePage == kMemoryPage) {
+        if (m_ctrls.userWordsSummary) {
+            m_ctrls.userWordsSummary.Text(UserWordsText(words, SJ_USER_WORDS_TEXT_SUMMARY).value_or(winrt::hstring{}));
+        }
+        return;
+    }
+    if (m_activePage != kUserWordsPage || !m_ctrls.uwList) {
+        return;
+    }
+
+    const uint32_t state = sj_user_words_state(words);
+    if (!(state & SJ_USER_WORDS_OPEN)) {
+        // What the user waited for has worked, and the page is left.
+        const int to = m_leaveUserWordsTo.value_or(kMemoryPage);
+        m_leaveUserWordsTo.reset();
+        if (to == kCloseWindow) {
+            m_window.Close();
+            return;
+        }
+        {
+            SyncGuard guard(m_syncing);
+            m_navView.SelectedItem(m_navItems[static_cast<size_t>(to)]);
+        }
+        SelectPage(to);
+        return;
+    }
+    if (state & SJ_USER_WORDS_CAN_CHANGE) {
+        m_leaveUserWordsTo.reset(); // nothing is waited for any more, so something did not work: the page says what
+    }
+
+    UpdateUserWordsNotices();
+    const auto shown = (state & SJ_USER_WORDS_LIST) ? mux::Visibility::Visible : mux::Visibility::Collapsed;
+    m_ctrls.uwSearch.Visibility(shown);
+    m_ctrls.uwListCard.Visibility(shown);
+    SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
+    SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
+    for (auto const& button : m_ctrls.uwNoticeButtons) {
+        button.IsEnabled((state & SJ_USER_WORDS_CAN_CHANGE) != 0);
+    }
+    m_ctrls.uwClearBtn.IsEnabled((state & SJ_USER_WORDS_CAN_CLEAR) != 0);
+    m_ctrls.uwLeaving.Visibility((state & SJ_USER_WORDS_LEAVING) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    UpdateUserWordsRows();
+}
+
+void MainWindow::UpdateUserWordsNotices() {
+    SjUserWords* words = m_userWords.get();
+    std::vector<std::pair<winrt::hstring, uint32_t>> notices;
+    for (uint32_t i = 0;; ++i) {
+        auto text = UserWordsText(words, SJ_USER_WORDS_TEXT_NOTICE, i);
+        if (!text) {
+            break;
+        }
+        notices.emplace_back(*text, sj_user_words_notice_button(words, i));
+    }
+    if (notices == m_ctrls.uwNoticesShown) {
+        return;
+    }
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    auto panel = m_ctrls.uwNotices.Children();
+    panel.Clear();
+    m_ctrls.uwNoticeButtons.clear();
+    for (uint32_t i = 0; i < notices.size(); ++i) {
+        const uint32_t press = notices[i].second;
+        muxc::InfoBar bar;
+        bar.Severity(muxc::InfoBarSeverity::Warning);
+        bar.IsClosable(false);
+        bar.FontFamily(FontText());
+        bar.Message(notices[i].first);
+        if (press != 0) {
+            muxc::Button button;
+            muxa::AutomationProperties::SetAutomationId(button, winrt::to_hstring(348u + i));
+            button.Content(winrt::box_value(UserWordsText(words, SJ_USER_WORDS_TEXT_NOTICE_BUTTON, i).value_or(winrt::hstring{})));
+            button.FontFamily(FontText());
+            button.Click([weak, press](auto&&, auto&&) {
+                if (auto self = weak.lock()) {
+                    sj_user_words_press(self->m_userWords.get(), press);
+                    self->UpdateUserWords();
+                    self->ConfirmUserWords();
+                }
+            });
+            bar.ActionButton(button);
+            m_ctrls.uwNoticeButtons.push_back(button);
+        }
+        bar.IsOpen(true);
+        panel.Append(bar);
+    }
+    m_ctrls.uwNotices.Visibility(notices.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    m_ctrls.uwNoticesShown = std::move(notices);
+}
+
+void MainWindow::UpdateUserWordsRows() {
+    using winrt::Windows::Foundation::IInspectable;
+    SjUserWords* words = m_userWords.get();
+    // Asked before the row goes. An answer can take seconds: whoever has gone on to another button would press the one the keyboard is taken to.
+    const bool waits = m_ctrls.uwPressed && m_ctrls.uwPressed.FocusState() != mux::FocusState::Unfocused;
+    uint32_t count = 0;
+    const SjUserWordsEdit* edits = sj_user_words_edits(words, &count);
+    if (count != 0 && edits[0].what == SJ_USER_WORDS_EDIT_CLEAR) {
+        std::vector<IInspectable> items;
+        items.reserve(count - 1);
+        for (uint32_t i = 1; i < count; ++i) {
+            items.push_back(winrt::box_value(edits[i].row));
+        }
+        m_ctrls.uwItems = winrt::single_threaded_observable_vector<IInspectable>(std::move(items));
+        m_ctrls.uwList.ItemsSource(m_ctrls.uwItems);
+    } else {
+        // The rows that stay are not touched: the list keeps its place, and a button that is held down goes on belonging to its word.
+        for (uint32_t i = 0; i < count; ++i) {
+            if (edits[i].what == SJ_USER_WORDS_EDIT_REMOVE) {
+                m_ctrls.uwItems.RemoveAt(edits[i].at);
+            } else {
+                m_ctrls.uwItems.InsertAt(edits[i].at, winrt::box_value(edits[i].row));
+            }
+        }
+    }
+    for (auto const& [number, shown] : m_ctrls.uwRows) {
+        shown.remove.IsEnabled((sj_user_words_row(words, number) & SJ_USER_WORDS_ROW_CAN_REMOVE) != 0);
+    }
+
+    uint64_t row = 0;
+    const uint32_t focus = sj_user_words_take_focus(words, &row);
+    if (focus == 0) {
+        return;
+    }
+    m_ctrls.uwPressed = nullptr;
+    if (!waits) {
+        return;
+    }
+    if (focus == 1) {
+        FocusUserWordsRow(row);
+    } else {
+        m_ctrls.uwSearch.Focus(mux::FocusState::Programmatic);
+    }
+}
+
+// The list gives a container to a row, or takes it back for another one. Every row gets a button of its own that never belongs to another word: a press that
+// began before the list changed ends on that button or nowhere.
+void MainWindow::FillUserWordsRow(muxc::ContainerContentChangingEventArgs const& args) {
+    auto container = args.ItemContainer();
+    auto grid = container.ContentTemplateRoot().try_as<muxc::Grid>();
+    if (!grid) {
+        return;
+    }
+    args.Handled(true);
+    auto word = grid.Children().GetAt(0).as<muxc::TextBlock>();
+    auto reading = grid.Children().GetAt(1).as<muxc::TextBlock>();
+    auto place = grid.Children().GetAt(2).as<muxc::Border>();
+
+    if (auto old = grid.Tag()) {
+        auto it = m_ctrls.uwRows.find(winrt::unbox_value<uint64_t>(old));
+        if (it != m_ctrls.uwRows.end() && it->second.container == container) {
+            m_ctrls.uwRows.erase(it);
+        }
+    }
+    grid.Tag(nullptr);
+    place.Child(nullptr);
+    word.Text(L"");
+    reading.Text(L"");
+    muxa::AutomationProperties::SetName(container, L"");
+    if (args.InRecycleQueue() || !args.Item()) {
+        return;
+    }
+
+    SjUserWords* words = m_userWords.get();
+    const uint64_t row = winrt::unbox_value<uint64_t>(args.Item());
+    const auto wordText = UserWordsText(words, SJ_USER_WORDS_TEXT_WORD, row);
+    const auto readingText = UserWordsText(words, SJ_USER_WORDS_TEXT_READING, row);
+    if (!wordText || !readingText) {
+        return;
+    }
+    const uint32_t state = sj_user_words_row(words, row);
+    word.Text(*wordText);
+    reading.Text((state & SJ_USER_WORDS_ROW_UNFINISHED) ? *readingText + L"  ·  還沒移除完，請再按一次移除" : *readingText);
+    muxa::AutomationProperties::SetName(container, *wordText + L" " + reading.Text());
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    muxc::FontIcon icon;
+    icon.Glyph(L"\uE74D");
+    icon.FontSize(14.0);
+    muxc::Button remove;
+    muxa::AutomationProperties::SetName(remove, L"移除 " + *wordText);
+    muxc::ToolTipService::SetToolTip(remove, winrt::box_value(L"移除"));
+    remove.Content(icon);
+    remove.IsEnabled((state & SJ_USER_WORDS_ROW_CAN_REMOVE) != 0);
+    remove.PreviewKeyDown([weak, row](auto&&, mux::Input::KeyRoutedEventArgs const& e) {
+        const auto key = e.Key();
+        auto self = weak.lock();
+        if (self && (key == winrt::Windows::System::VirtualKey::Space || key == winrt::Windows::System::VirtualKey::Enter)) {
+            sj_user_words_key_down(self->m_userWords.get(), row, e.KeyStatus().WasKeyDown ? 1 : 0);
+        }
+    });
+    remove.Click([weak, row](auto&&, auto&&) {
+        if (auto self = weak.lock()) {
+            self->RemoveUserWord(row);
+        }
+    });
+    place.Child(remove);
+    grid.Tag(winrt::box_value(row));
+    m_ctrls.uwRows.insert_or_assign(row, PageControls::UserWordsRow{container, remove});
+}
+
+void MainWindow::RemoveUserWord(uint64_t row) {
+    if (!sj_user_words_remove(m_userWords.get(), row)) {
+        return;
+    }
+    // Its button is about to be switched off. The keyboard waits on the row: from a button that is switched off it would go on to whatever comes next.
+    if (auto it = m_ctrls.uwRows.find(row); it != m_ctrls.uwRows.end()) {
+        m_ctrls.uwPressed = it->second.container;
+        m_ctrls.uwPressed.Focus(mux::FocusState::Programmatic);
+    }
+    UpdateUserWords();
+}
+
+void MainWindow::FocusUserWordsRow(uint64_t row) {
+    auto find = [this, row]() {
+        auto it = m_ctrls.uwRows.find(row);
+        return it == m_ctrls.uwRows.end() ? muxc::Button{nullptr} : it->second.remove;
+    };
+    m_ctrls.uwList.UpdateLayout(); // the row that came up after a removal may have no container yet
+    auto button = find();
+    if (!button) {
+        for (auto const& item : m_ctrls.uwItems) {
+            if (winrt::unbox_value<uint64_t>(item) == row) {
+                m_ctrls.uwList.ScrollIntoView(item);
+                m_ctrls.uwList.UpdateLayout();
+                button = find();
+                break;
+            }
+        }
+    }
+    if (button) {
+        button.Focus(mux::FocusState::Programmatic);
+    }
+}
+
+// The input method is asked on a thread of its own: it may take seconds to answer.
+void MainWindow::StartUserWordsJob() {
+    while (SjUserWordsJob* job = sj_user_words_take_job(m_userWords.get())) {
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        auto dispatcher = m_dispatcher;
+        try {
+            std::thread([weak, dispatcher, job]() {
+                auto reply = std::make_shared<UserWordsReply>(sj_user_words_run(job));
+                dispatcher.TryEnqueue([weak, reply]() {
+                    auto self = weak.lock();
+                    if (self && self->m_userWords) {
+                        sj_user_words_take(self->m_userWords.get(), reply->Release());
+                        self->UpdateUserWords();
+                    }
+                });
+            }).detach();
+            return;
+        } catch (std::system_error const&) {
+            // There is no thread for it: the same as no answer.
+            sj_user_words_take(m_userWords.get(), sj_user_words_give_up(job));
+        }
+    }
+}
+
+// The user wants to leave the page 自訂詞 for `destination`. True: it is left, and the caller goes there. False: it still waits for a removal or a clearing,
+// and UpdateUserWords goes there when that has worked.
+bool MainWindow::LeaveUserWords(int destination) {
+    const bool left = sj_user_words_leave(m_userWords.get()) != 0;
+    if (left) {
+        m_leaveUserWordsTo.reset();
+    } else {
+        m_leaveUserWordsTo = destination;
+        m_ctrls.uwLeaving.Visibility(mux::Visibility::Visible);
+    }
+    return left;
+}
+
+// Asks what has to be asked before the last button does what it says, if anything.
+winrt::fire_and_forget MainWindow::ConfirmUserWords() {
+    const auto title = UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_TITLE);
+    if (!title) {
+        co_return;
+    }
+    if (m_dialogOpen || !m_rootGrid.XamlRoot()) {
+        sj_user_words_answer(m_userWords.get(), 0);
+        co_return;
+    }
+    m_dialogOpen = true;
+    auto weak = weak_from_this();
+
+    muxc::ContentDialog dlg;
+    dlg.XamlRoot(m_rootGrid.XamlRoot());
+    dlg.Language(L"zh-TW");
+    dlg.FontFamily(FontText());
+    dlg.Title(winrt::box_value(*title));
+    {
+        muxc::TextBlock body;
+        body.Text(UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_BODY).value_or(winrt::hstring{}));
+        body.FontFamily(FontText());
+        body.TextWrapping(mux::TextWrapping::Wrap);
+        dlg.Content(body);
+    }
+    dlg.PrimaryButtonText(UserWordsText(m_userWords.get(), SJ_USER_WORDS_TEXT_CONFIRM_BUTTON).value_or(winrt::hstring{}));
+    dlg.CloseButtonText(L"取消");
+    dlg.DefaultButton(muxc::ContentDialogButton::Close);
+
+    auto res = muxc::ContentDialogResult::None;
+    try {
+        res = co_await dlg.ShowAsync();
+    } catch (...) {
+        // Not shown, or closed with the window: not a yes.
+    }
+    auto self = weak.lock();
+    if (!self) {
+        co_return;
+    }
+    self->m_dialogOpen = false;
+    sj_user_words_answer(self->m_userWords.get(), res == muxc::ContentDialogResult::Primary ? 1 : 0);
+    self->UpdateUserWords();
 }
 
 void MainWindow::StartUpdateCheck() {

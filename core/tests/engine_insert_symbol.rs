@@ -177,28 +177,21 @@ fn overflow_with_english_run_and_drun_prepends_sent_without_dropping_chars() {
     assert!(o.commit.ends_with("Ab！") || o.commit.ends_with("AB！"), "commit must preserve run + sym: {:?}", o.commit);
     assert_eq!(o.commit.chars().filter(|&c| c == '你').count(), MAX_SYLLABLES - 1, "all syllables preserved in commit");
 
-    // 2. Key scheme 1 (MS_MAX_SYLLABLES = 31): 31 syllables + open ASCII-mode English run ("ab") ->
-    //    `end_run()` overflows 31 -> 32 (committing leading segment into `sent`), then `insert_token()` overflows
-    //    31 -> 32 again (committing next leading segment), and `sent` is prepended before `o.commit` (zero dropped chars)!
+    // 2. Key scheme 1 has the same limit: the settled ASCII-mode run ("ab") is the 128th unit, and the symbol goes out after what it sent.
     let mut e1 = Engine::with_lexicon(lex(), Layout::Standard);
     e1.set_key_scheme(1).unwrap();
     e1.set_english(true).unwrap();
-    for _ in 0..MS_MAX_SYLLABLES {
+    for _ in 0..(MAX_SYLLABLES - 1) {
         let o = send_keys(&mut e1, "su3");
         assert!(o.commit.is_empty());
     }
-    assert_eq!(e1.syllables().len(), MS_MAX_SYLLABLES);
     e1.set_ascii(true).unwrap();
-    let o_a = e1.key(Key::ch('a', 0)).unwrap();
-    assert!(o_a.commit.is_empty(), "ASCII run stays open before insert_symbol");
-    let o_b = e1.key(Key::ch('b', 0)).unwrap();
-    assert!(o_b.commit.is_empty());
-    let o = e1.insert_symbol("！").unwrap().expect("insert at MS_MAX_SYLLABLES overflow");
-    assert!(o.handled);
-    let total_ni = o.commit.chars().filter(|&c| c == '你').count() + o.preedit.chars().filter(|&c| c == '你').count();
-    assert_eq!(total_ni, MS_MAX_SYLLABLES, "scheme 1 overflow must not drop any syllable (commit={:?}, preedit={:?})", o.commit, o.preedit);
-    assert!(o.preedit.ends_with("ab！"), "settled run + symbol stay at end of preedit: {:?}", o.preedit);
-    assert_eq!(o.commit.chars().count(), 2, "both end_run (sent) and insert_token overflow commits are preserved");
+    for c in ['a', 'b'] {
+        assert!(e1.key(Key::ch(c, 0)).unwrap().commit.is_empty(), "the run stays open before insert_symbol");
+    }
+    let o = e1.insert_symbol("！").unwrap().expect("insert at the limit");
+    assert!(o.handled && o.preedit.is_empty());
+    assert_eq!(o.commit, format!("{}ab！", "你".repeat(MAX_SYLLABLES - 1)));
 
     // 3. Key scheme 0 with drun overflow at MAX_SYLLABLES: (MAX_SYLLABLES - 4) syllables + 4-digit visible drun ("2026") ->
     //    `digit_end(true)` emits 4 digits (reaches MAX_SYLLABLES -> commits into `sent`), then `syls` is empty so `format!("{sent}？")` preserves every unit!

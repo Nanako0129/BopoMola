@@ -147,7 +147,7 @@ final class HalfPunctShellTests: XCTestCase {
         XCTAssertEqual(sent(c, "`", flags: .shift), "~")
     }
 
-    func testSurvivesLayoutAndPackRebuildsBackgroundInstallAndRestart() {
+    func testSurvivesLayoutChangePackRebuildsBackgroundInstallAndRestart() {
         let store = MemoryHalfPunctStore()
         let shell = makeShell(store)
         let model = SettingsModel(shell: shell)
@@ -159,15 +159,17 @@ final class HalfPunctShellTests: XCTestCase {
         let expectedMask = CoreEngine.halfPunctDefaultMask | (UInt32(1) << 9)
         XCTAssertEqual(sent(c, "9", flags: .shift), "(")
 
-        // Layout rebuild: .eten -> .standard.
+        // The layout changes in place, .eten -> .standard: the engine keeps the mask, nothing is sent.
+        let sentByLayouts = shell.halfPunctSent.count
         c.session.perform(.layout(.eten))
         c.session.perform(.layout(.standard))
-        XCTAssertEqual(shell.halfPunctSent.suffix(2), [expectedMask, expectedMask])
+        XCTAssertEqual(shell.halfPunctSent.count, sentByLayouts)
         XCTAssertEqual(sent(c, "9", flags: .shift), "(")
 
         // Synchronous pack rebuild.
         c.session.perform(.toggleAcgPack)
         c.session.perform(.toggleAcgPack)
+        XCTAssertEqual(shell.halfPunctSent.dropFirst(sentByLayouts), [expectedMask, expectedMask])
         XCTAssertEqual(sent(c, "9", flags: .shift), "(")
 
         // Background pack rebuild via HeldPackBuilder -> installIfReady() -> setUp().

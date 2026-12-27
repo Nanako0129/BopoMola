@@ -101,6 +101,100 @@ final class CandidateCellTests: XCTestCase {
         XCTAssertEqual(d.cells[1].contentWidth, plain.contentWidth, "the second cell is as wide as a cell without the first cell's room")
     }
 
+    // MARK: docs/spec/keys-and-composition.md §4.1.6 (the labels of the cells)
+
+    private let digits = (1...9).map(String.init)
+    private let letters = ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
+
+    /// One page of nine in the bar, the way `testEnteringTheRow…` and the panel make it.
+    private func page(_ cells: CandidateCells, selected: Int, keys: Int, renumber: Bool = false) -> CandidateCells.Update {
+        let nine = list(9)
+        return cells.update(candidates: nine.texts, notes: nine.notes, selected: selected, first: 0, columns: 0, renumber: renumber, keys: keys)
+    }
+    /// Where the bar puts the cells of `u`, and where it ends.
+    private func barXs(_ u: CandidateCells.Update) -> [CGFloat] {
+        u.cells.reduce(into: [Metrics.barInset]) { $0.append($0[$0.count - 1] + $1.contentWidth + Metrics.cellSpacing) }
+    }
+
+    func testTheCellsAreLabelledByTheKeysThatPickThem() {
+        for (keys, want) in [(0, digits), (1, letters)] {
+            XCTAssertEqual(page(CandidateCells(), selected: 0, keys: keys).cells.map(\.numberText), want, "bar, keys \(keys)")
+            XCTAssertEqual(page(CandidateCells(), selected: 0, keys: keys, renumber: true).cells.map(\.numberText), want, "vertical, keys \(keys)")
+            let all = list(45)
+            let grid = CandidateCells().update(candidates: all.texts, notes: all.notes, selected: 11, first: 0, columns: columns, keys: keys)
+            XCTAssertEqual(grid.cells.map(\.numberText), (0..<45).map { want[$0 % 9] }, "grid, keys \(keys): by column")
+            XCTAssertEqual(grid.cells.indices.filter { grid.cells[$0].showsNumber }, Array(9..<18), "only the selected row shows them")
+        }
+        // The vertical window labels its rows again when it scrolls.
+        let cells = CandidateCells(), all = list(12)
+        _ = cells.update(candidates: Array(all.texts[0..<9]), notes: Array(all.notes[0..<9]), selected: 8, first: 0, columns: 0, renumber: true, keys: 1)
+        let scrolled = cells.update(candidates: Array(all.texts[1..<10]), notes: Array(all.notes[1..<10]), selected: 8, first: 1, columns: 0,
+                                    renumber: true, keys: 1)
+        XCTAssertEqual(scrolled.cells.map(\.numberText), letters)
+        XCTAssertEqual(scrolled.reused.filter { $0 }.count, 8)
+        // The row that is not entered shows the Tab glyph whatever the keys are.
+        XCTAssertEqual(page(CandidateCells(), selected: -1, keys: 1).cells[0].numberText, CellMetrics.tabGlyph)
+    }
+
+    /// The letters fit in the room the digits and the Tab glyph already had, so there is one slot and the digits' room is what it was.
+    func testTheLettersNeedNoRoomOfTheirOwn() {
+        let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        func width(_ s: String) -> CGFloat {
+            ceil(NSAttributedString(string: s, attributes: [.font: CellMetrics.numberFont]).size().width * scale) / scale
+        }
+        XCTAssertEqual(CandidateCell.numberSlot, (digits + [CellMetrics.tabGlyph]).map(width).max(), "the digits' slot")
+        XCTAssertEqual(CandidateCell.firstCellNumberRoom, max(width("1"), width(CellMetrics.tabGlyph)), "the first cell's room")
+        for l in letters { XCTAssertLessThanOrEqual(width(l), CandidateCell.numberSlot, l) }
+        XCTAssertLessThanOrEqual(width("A"), CandidateCell.firstCellNumberRoom)
+        // The bar's digits: each as wide as itself, the first cell at least as wide as the Tab glyph.
+        let nine = list(9)
+        for (i, cell) in page(CandidateCells(), selected: 0, keys: 0).cells.enumerated() {
+            let text = ceil(NSAttributedString(string: nine.texts[i], attributes: [.font: CellMetrics.candidateFont]).size().width * scale) / scale
+            let number = i == 0 ? max(width("1"), width(CellMetrics.tabGlyph)) : width(digits[i])
+            XCTAssertEqual(cell.contentWidth, 4 + number + 6 + text + 7, "cell \(i + 1)")
+        }
+    }
+
+    /// Entering the row changes its labels from the digits' room to the letters', which are not as wide: the bar must lay the same candidates
+    /// out again. `inPlace` is what the panel keeps its old positions by, so it may be true only when no cell moved.
+    func testInPlaceOnlyWhenNoCellMoved() {
+        let cells = CandidateCells()
+        var last: [CGFloat] = []
+        var inPlace: [Bool] = []
+        let steps = [(-1, 0), (0, 0), (4, 0), (-1, 0),   // the digits: entering, moving, leaving
+                     (0, 1), (4, 1), (-1, 0),            // the letters
+                     (0, 1), (0, 0), (0, 1)]             // the setting changed while the row or the window is open
+        for (n, (selected, keys)) in steps.enumerated() {
+            let u = page(cells, selected: selected, keys: keys)
+            let xs = barXs(u)
+            if u.inPlace { XCTAssertEqual(xs, last, "step \(n): the panel would keep positions that are not these") }
+            if n > 0, steps[n - 1].1 != keys { XCTAssertNotEqual(xs, last, "step \(n): the labels differ in width, or this test shows nothing") }
+            last = xs
+            inPlace.append(u.inPlace)
+        }
+        XCTAssertEqual(inPlace, [false, true, true, true, false, true, false, false, false, false])
+        // Other candidates, a scroll and another mode are never in place; a move in the grid is.
+        let g = CandidateCells()
+        XCTAssertFalse(grid(g, page: 0, selected: 0).inPlace)
+        XCTAssertTrue(grid(g, page: 0, selected: 20).inPlace)
+        XCTAssertFalse(grid(g, page: 1, selected: 20).inPlace)
+        XCTAssertFalse(page(g, selected: 0, keys: 0).inPlace)
+        let four = bar(g, selected: 0)
+        XCTAssertFalse(four.inPlace, "fewer candidates, though each of them stayed")
+    }
+
+    /// The vertical row's labels sit in the slot, so entering it does not move the candidates, with either labels.
+    func testEnteringTheVerticalRowDoesNotMoveTheCandidates() {
+        for keys in [0, 1] {
+            let cells = CandidateCells()
+            let passive = page(cells, selected: -1, keys: 0, renumber: true).cells.map { [$0.candidateMinX, $0.contentWidth] }
+            let entered = page(cells, selected: 0, keys: keys, renumber: true).cells
+            XCTAssertEqual(entered.map { [$0.candidateMinX, $0.contentWidth] }, passive, "keys \(keys)")
+            XCTAssertEqual(entered.map(\.numberText), keys == 1 ? letters : digits)
+            XCTAssertTrue(entered.allSatisfy(\.showsNumber))
+        }
+    }
+
     func testClickAfterScrollReportsPositionInTheNewOutputAndOneSelection() {
         let cells = CandidateCells()
         var clicked: [Int] = []

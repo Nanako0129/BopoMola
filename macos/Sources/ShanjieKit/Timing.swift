@@ -108,8 +108,8 @@ final class TimingBuffer: @unchecked Sendable {
 /// a branch, an order or a queue. Kinds: 1 key into `Session.send` (key number); 2 `send` returned (key number, whether the key
 /// called setMarkedText); 3 job taken (job number, the key being handled or 0); 4 job started on the queue (job number); 5
 /// `run()` returned (job number, code); 6 the job's end, once per job (job number, reason: 0 applied and the composition
-/// changed, 1 applied with no change, 2 apply returned another code, 3 replaced while waiting, 4 engine rebuilt or session
-/// changed, 5 the switch is off, 6 run's code was not 0); 7 Enter's bounded wait (microseconds, jobs it got, timed out); 9 one
+/// changed, 1 applied with no change, 2 apply returned another code, 3 replaced while waiting, 4 engine rebuilt, session
+/// changed, or layout or Double Pinyin scheme changed while waiting, 5 the switch is off, 6 run's code was not 0); 7 Enter's bounded wait (microseconds, jobs it got, timed out); 9 one
 /// `Shell.trimMemory()`, timed at its start (microseconds it took, cause: 1 memory pressure, 2 anything else; LOWMEM-DEFER-1).
 public enum Timing {
     static let shared = TimingBuffer()

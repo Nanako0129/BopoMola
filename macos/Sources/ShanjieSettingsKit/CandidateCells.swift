@@ -28,6 +28,13 @@ public enum CellMetrics {
     /// that Tab enters the row (it turns into "1" when entered). U+21E5 is the symbol macOS menus use for the Tab key; it is
     /// drawn in the number font and colour for now, and its size, colour and place wait for on-screen rounds.
     public static let tabGlyph = "⇥"
+    /// docs/spec/keys-and-composition.md §4.1.6: the labels when the core's `candidate_keys` is 1. Upper case, as on the key caps; a lower-case
+    /// g or j is hard to read at 9 pt.
+    static let letterLabels = ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
+    /// The label of the numbered cell `slot` (0 is the first) for the core's `candidate_keys`.
+    static func label(_ slot: Int, keys: Int) -> String {
+        keys == 1 && letterLabels.indices.contains(slot) ? letterLabels[slot] : String(slot + 1)
+    }
 }
 
 /// One cell of the bar or grid: number, candidate, optional name, all drawn in `draw(_:)`. The
@@ -78,7 +85,8 @@ public final class CandidateCell: NSView {
     /// The widest of the digits 1-9 and `CellMetrics.tabGlyph` in the number font. The vertical window gives every number this
     /// much room: the system font's digits are proportional (measured 2026-10-10: '1' 4.34 pt, '8' 5.92 pt at 9 pt), so with
     /// each number's own width the candidate column would shift between rows and move when a scroll renumbers a cell; the
-    /// glyph is in because the passive row's first cell turns from it into "1" (docs/spec/prediction.md §8).
+    /// glyph is in because the passive row's first cell turns from it into "1" (docs/spec/prediction.md §8). It is the widest, 9 pt, and the
+    /// letters of `CellMetrics.letterLabels` fit under it (the widest, "G", is 6.89 pt), so they need no slot of their own.
     static let numberSlot: CGFloat = ((1...9).map(String.init) + [CellMetrics.tabGlyph]).map { measure($0, CellMetrics.numberFont) }.max() ?? 0
 
     /// The room of the bar's first cell: "1" or `tabGlyph`, whichever is wider.
@@ -182,6 +190,9 @@ public final class CandidateCells {
         /// `reused[i]` is true when `cells[i]` was already on screen.
         public let reused: [Bool]
         public let removed: [CandidateCell]
+        /// Every cell stayed and none is new: the same candidates under the same labels, so only the selection moved and every width is
+        /// the one it was. The panel keeps its positions and size only then.
+        public var inPlace: Bool { removed.isEmpty && reused.allSatisfy { $0 } }
     }
 
     /// Called with the clicked cell's current position in the latest output.
@@ -190,6 +201,7 @@ public final class CandidateCells {
     private var columns = 0
     private var renumbered = false
     private var numbered = true
+    private var keys = 0
     private var first = 0
 
     public init() {}
@@ -199,15 +211,17 @@ public final class CandidateCells {
     /// number a fixed slot. Off (the bar and the grid), the number is part of the key and sizes its own cell as before.
     /// `numbered` false (the English-run hint, docs/spec/english-mixed.md §4.6): the cells have no number at all, so no room is kept
     /// for one either (an empty number text, and no fixed slot).
+    /// `keys`: the core's `candidate_keys`, which labels the numbered cells (`CellMetrics.label`).
     public func update(candidates: [String], notes: [String?], selected: Int, first newFirst: Int, columns newColumns: Int,
-                       renumber: Bool = false, numbered: Bool = true) -> Update {
+                       renumber: Bool = false, numbered: Bool = true, keys: Int = 0) -> Update {
         let grid = newColumns > 0
         let selectedRow = grid ? selected / newColumns : 0
         // Candidate at global index g sat at old position g - first.
         // The bar and the vertical window both have 0 columns, but their cells differ (a fixed number slot, renumbering), so
         // the rule they were made under is part of the mode. This is CandidateCells' own contract (cells made under one rule
         // are never reused under the other), not something the panel relies on: it also clears everything on a change of kind.
-        let sameMode = newColumns == columns && renumber == renumbered && numbered == self.numbered
+        // The labels are part of it too: a bar cell is as wide as its label, so the same candidates under the other labels sit elsewhere.
+        let sameMode = newColumns == columns && renumber == renumbered && numbered == self.numbered && keys == self.keys
         var next: [CandidateCell] = []
         var reused: [Bool] = []
         var kept = Set<ObjectIdentifier>()
@@ -215,7 +229,7 @@ public final class CandidateCells {
             // docs/spec/prediction.md §8: the not-entered prediction row (no selection, never a grid) shows the Tab glyph where the
             // first cell's number goes.
             let tab = numbered && selected < 0 && i == 0
-            let numberText = numbered ? (tab ? CellMetrics.tabGlyph : String(grid ? i % newColumns + 1 : i + 1)) : ""
+            let numberText = numbered ? (tab ? CellMetrics.tabGlyph : CellMetrics.label(grid ? i % newColumns : i, keys: keys)) : ""
             let shows = tab || (selected >= 0 && (!grid || i / newColumns == selectedRow))
             let old = newFirst + i - first
             // In the bar a cell that stays at its position keeps its number's slot: only the first cell's number changes (the Tab
@@ -243,6 +257,7 @@ public final class CandidateCells {
         columns = newColumns
         renumbered = renumber
         self.numbered = numbered
+        self.keys = keys
         first = newFirst
         return Update(cells: next, reused: reused, removed: removed)
     }
@@ -254,6 +269,7 @@ public final class CandidateCells {
         columns = 0
         renumbered = false
         numbered = true
+        keys = 0
         first = 0
         return old
     }

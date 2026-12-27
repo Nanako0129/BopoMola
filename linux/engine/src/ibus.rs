@@ -12,14 +12,17 @@
 //!
 //! LINUX-C2 (docs/spec/linux.md §2.2-§2.5): the entry also owns the Chinese/English flag of each engine object (the core
 //! only keeps the ASCII state of a composition), shows the passive prediction row, pushes background rerank and prediction results to
-//! the screen with a 15 ms timer polling `engine::poll`, and tells the daemon the `InputMode` property. The core computes the
+//! the screen by polling `engine::poll` when a job finished (`done`) and every 15 ms, and tells the daemon the `InputMode` property. The core computes the
 //! composition, the candidates and the prediction; the entry only formats and keeps the flag. None of these paths runs at the
 //! `PasswordOrPin` level, and every core call they make takes its `LearnAuth` from the gate like a key does.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
+use bopomola_engine::bell;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
+use bopomola_engine::done::{self, Done};
+use bopomola_engine::marking::{Marks, When};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
@@ -31,6 +34,7 @@ use bopomola_engine::{config, ibus_types as t, keys, reload, socket};
 use bopomola_settings_file as sf;
 use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::settings as ws;
+use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, Key, Out, PollResult, ServerMsg};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -155,8 +159,11 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// How often the timer asks the shared engine for a finished rerank or prediction while one is pending (same as the fcitx5 entry).
+/// While a rerank or prediction is pending the timer asks the shared engine whenever a job finished (`JOBS_DONE`), and at least this
+/// often: a finish can go unseen (`engine::poll` found the engine lock taken), and a passive row's hold has to end.
 const TICK: Duration = Duration::from_millis(15);
+/// Advanced by the job threads of the shared engine (`engine::set_job_done_sink`).
+static JOBS_DONE: Done = Done::new();
 /// How long a shown passive prediction row stays while its replacement is being computed (docs/spec/windows-tip.md §3.15).
 const INERTIA: Duration = Duration::from_millis(100);
 
@@ -225,21 +232,12 @@ pub(crate) fn spawn_idle_trim_thread() {
         return;
     }
     let spawned = std::thread::Builder::new().spawn(|| {
-        let mut last_trimmed_activity: Option<u64> = None;
+        let mut marks = engine::IdleMarks::default();
         loop {
             crate::guard::run((), || {
                 std::thread::sleep(std::time::Duration::from_secs(30));
-                // Recorded by sequence number (read before the stamp), not seconds: an activity in the same second as a
-                // trim stays untrimmed (`SEC-3B-06`).
-                let seq = engine::activity_seq();
-                let last = engine::last_activity_secs();
-                if engine::now_secs().saturating_sub(last) >= 60
-                    && last_trimmed_activity != Some(seq)
-                    && engine::trim_memory(false)
-                {
-                    trim_allocator();
-                    last_trimmed_activity = Some(seq);
-                }
+                let now = engine::now_secs();
+                engine::memory_round(&mut marks, now, |marks| engine::idle_trim(marks, now, trim_allocator));
             });
         }
     });
@@ -293,18 +291,24 @@ pub(crate) fn load_and_install(
     );
     let (e, threads) = match prepared {
         Prepared::LoadFailed => {
-            eprintln!("bopomola-engine: model load failed");
+            bopomola_engine::say!("bopomola-engine: model load failed");
             std::process::exit(5);
         }
         Prepared::WarmFailed => {
-            eprintln!("bopomola-engine: warm-up failed");
+            bopomola_engine::say!("bopomola-engine: warm-up failed");
             std::process::exit(5);
         }
         Prepared::Ready { engine, threads } => (engine, threads),
     };
-    eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
+    bopomola_engine::say!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // MEM-MODE-SWITCH-1: the load mode the engine took, as one line to stderr and the journal (docs/spec/linux.md §2).
     engine::set_asset_mode_sink(asset_mode_sink);
+    // LINUX-WAKE-1: ask as soon as a background job finished: the timers of the engine objects here, the owner's client there.
+    engine::set_job_done_sink(if restarted.is_some() {
+        |_, _| JOBS_DONE.bump()
+    } else {
+        |_, owner| bell::BELLS.ring(owner.conn)
+    });
     // SAFETY: `e` is live and used by this thread only, not installed yet.
     unsafe { engine::report_asset_mode(e, &s, "startup") };
     // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.
@@ -365,7 +369,7 @@ pub(crate) fn load_and_install(
                             &path,
                             stamp,
                             ch_worker,
-                            |desired: bool| sf::write(&[(ws::VAL_SIMPLIFIED_OUTPUT, u32::from(desired))]),
+                            |desired: bool, in_use: &str| sf::write_keeping(&[(ws::VAL_SIMPLIFIED_OUTPUT, u32::from(desired))], in_use),
                             apply_snapshot,
                             |meta: Option<(ObjectServer, OwnedObjectPath)>| {
                                 let Some((server, obj_path)) = meta else { return };
@@ -410,24 +414,24 @@ pub(crate) fn load_and_install(
     }
 }
 
-/// The learning folder opened on the not-yet-installed engine, or `None` (no store: learning in memory only).
+/// The user's files opened on the not-yet-installed engine, or `None` (no store: learning in memory only).
 #[cfg(target_os = "linux")]
-fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<engine::UserDir> {
     use bopomola_engine::learnlock;
     let xdg = std::env::var_os("XDG_DATA_HOME");
     let home = std::env::var_os("HOME");
     match learnlock::acquire(xdg.as_deref(), home.as_deref()) {
         // SAFETY: `e` is warmed and not yet exposed to any client thread.
-        Ok(dir) => unsafe { engine::open_learning_raw(e, &dir) },
+        Ok(dir) => unsafe { engine::open_user_files_raw(e, &dir) },
         Err(f) => {
-            eprintln!("{}", learnlock::message(&f));
+            bopomola_engine::say!("{}", learnlock::message(&f));
             None
         }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<engine::UserDir> {
     None
 }
 
@@ -474,7 +478,7 @@ fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
 /// Every journal line (the reselect rounds and the restart diagnostics) to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
 /// socket or a failed send is skipped.
 fn record(line: String) {
-    eprintln!("{line}");
+    bopomola_engine::say!("{line}");
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
         if s.set_nonblocking(true).is_ok() {
@@ -532,7 +536,7 @@ fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
 
 /// Live control-socket connections (`ibus.sock`, capped at `socket::MAX_CONNS`).
 static CTRL_LIVE: AtomicU32 = AtomicU32::new(0);
-/// Whole-connection deadline for `ibus.sock` (`Hello` + `ClearLearning`).
+/// Whole-connection deadline for `ibus.sock` (`Hello` and one message).
 const CTRL_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Removes `ibus.sock` on every return path of `ibus::run` (including bus-join `return 4`) while the bind lock is still held.
@@ -545,12 +549,12 @@ impl Drop for UnlinkGuard {
 }
 
 fn ctrl_send(s: &mut UnixStream, seq: u64, m: &ServerMsg) -> bool {
-    proto::encode_server(seq, m).is_some_and(|f| s.write_all(&f).is_ok())
+    proto::encode_server(seq, m).map(Zeroed::new).is_some_and(|f| s.write_all(&f).is_ok())
 }
 
 /// One control connection on `ibus.sock`: fixed `accepted + 2s` deadline, accepts only `Hello` (`Welcome` or `NotReady`)
-/// followed by a single `ClearLearning` (`Cleared { ok }`) or `GetDiag` (`Diag { clear_gen, empty, text }`), then immediately
-/// closes. Everything else drops silently.
+/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`) or message about the words the user
+/// added (docs/spec/user-words.md §6), then immediately closes. Everything else drops silently.
 fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if s.set_write_timeout(Some(socket::WRITE)).is_err() {
         return;
@@ -582,6 +586,14 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
             let (clear_gen, empty, text) = crate::diag::export();
             let _ = ctrl_send(&mut s, seq, &ServerMsg::Diag { clear_gen, empty, text });
         }
+        Accept::Msg(
+            seq,
+            m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
+        ) if socket::shares_mounts(s.as_raw_fd()) => {
+            if let Some(a) = engine::user_words(&m) {
+                let _ = ctrl_send(&mut s, seq, &a);
+            }
+        }
         _ => {}
     }
 }
@@ -598,11 +610,8 @@ fn ctrl_accept_loop(listener: UnixListener) {
         };
         let accepted = Instant::now();
         let fd = s.as_raw_fd();
-        // SAFETY: geteuid cannot fail.
-        let me = unsafe { libc::geteuid() };
-        match socket::peer(fd) {
-            Some(p) if p.uid == me && socket::sandbox(fd, p.pid) == socket::Sandbox::No => {}
-            _ => continue,
+        if !socket::admitted(fd) {
+            continue;
         }
         if CTRL_LIVE.fetch_add(1, Ordering::AcqRel) >= socket::MAX_CONNS {
             CTRL_LIVE.fetch_sub(1, Ordering::AcqRel);
@@ -624,7 +633,7 @@ pub fn run(restarted: bool) -> i32 {
     // SAFETY: umask has no preconditions and cannot fail.
     unsafe { libc::umask(0o077) };
     let Some(addr) = ibus_address() else {
-        eprintln!("bopomola-engine: no IBUS_ADDRESS");
+        bopomola_engine::say!("bopomola-engine: no IBUS_ADDRESS");
         return 3;
     };
     watchdog::spawn();
@@ -653,18 +662,18 @@ pub fn run(restarted: bool) -> i32 {
                 Ok(_) => Some(UnlinkGuard(bound)),
                 Err(_) => {
                     bound.unlink_if_ours();
-                    eprintln!("bopomola-engine: cannot use the socket");
+                    bopomola_engine::say!("bopomola-engine: cannot use the socket");
                     None
                 }
             },
             Err(_) => {
                 bound.unlink_if_ours();
-                eprintln!("bopomola-engine: cannot use the socket");
+                bopomola_engine::say!("bopomola-engine: cannot use the socket");
                 None
             }
         },
         Err(f) => {
-            eprintln!("{}", f.message());
+            bopomola_engine::say!("{}", f.message());
             None
         }
     };
@@ -684,7 +693,7 @@ pub fn run(restarted: bool) -> i32 {
     let conn = match conn {
         Ok(c) => c,
         Err(_) => {
-            eprintln!("bopomola-engine: cannot join the IBus bus");
+            bopomola_engine::say!("bopomola-engine: cannot join the IBus bus");
             return 4;
         }
     };
@@ -739,6 +748,8 @@ impl Factory {
             shift: ShiftKeys::default(),
             last_char_kind: LastCharKind::Unknown,
             last_preedit: None,
+            marks: Marks::default(),
+            hint_shown: "",
             table_shown: false,
             passive_shown: false,
             hold_until: None,
@@ -818,8 +829,12 @@ struct Engine {
     shift: ShiftKeys,
     /// Memory-only previous-character category for `CjkSpacing` (R2: zero characters stored).
     last_char_kind: LastCharKind,
-    /// The last preedit sent (text, cursor, active span): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
-    last_preedit: Option<(Vec<u16>, u32, u32, u32)>,
+    /// The last preedit sent (text, cursor, active span, whether that is marked): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
+    last_preedit: Option<(Vec<u16>, u32, u32, u32, bool)>,
+    /// The hint while a word is marked and added, and the Enter that is held after it.
+    marks: Marks,
+    /// The hint that is on screen as the auxiliary text; empty: none.
+    hint_shown: &'static str,
     /// A lookup table is on screen; only then is a `HideLookupTable` sent after a key.
     table_shown: bool,
     /// What is on screen is the passive prediction row (a candidate-less `Out` with `pred_pending` keeps it, up to `INERTIA`).
@@ -911,6 +926,7 @@ impl Engine {
     }
 
     async fn apply(&mut self, em: &SignalEmitter<'_>, o: &Out) -> (bool, bool) {
+        self.marks.answer(o);
         let (spacing_on, blocked_before_end) = self.cjk_spacing_state();
         if o.core_error || !spacing_on || blocked_before_end {
             self.last_char_kind = LastCharKind::Unknown;
@@ -922,14 +938,14 @@ impl Engine {
             let _ = Engine::commit_text(em, t::text(&commit, false)).await;
         }
         // Else (`o.commit.is_empty() && spacing_on && !blocked_before_end && !o.core_error`):
-        // preserve `self.last_char_kind` so 15 ms `tick()` snapshots and empty `toggle()` do not wipe `Han`.
-        let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len);
+        // preserve `self.last_char_kind` so `tick()` snapshots and empty `toggle()` do not wipe `Han`.
+        let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len, o.user_word_marking);
         if !o.commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
             if o.preedit.is_empty() {
                 let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
             } else {
                 let cursor = t::cursor_chars(&o.preedit, o.cursor_utf16);
-                let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint());
+                let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint(), o.user_word_marking);
                 let _ = Engine::update_preedit_text(em, text, cursor, true, t::PREEDIT_COMMIT).await;
             }
             self.last_preedit = Some(shown);
@@ -943,13 +959,9 @@ impl Engine {
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
         self.window_vertical = o.candidate_vertical != 0;
         if !o.candidates.is_empty() {
-            // A candidate window or the entered prediction row has a cursor; the passive prediction row (`candidate_selected < 0`) has none.
-            let cands: Vec<String> = o.candidates.iter().map(|c| t::utf16(c)).collect();
-            let cursor = if self.window_open { u32::try_from(o.candidate_selected).ok() } else { None };
-            let table = t::lookup_table(&cands, cursor, self.window_vertical);
-            let _ = Engine::update_lookup_table(em, table, true).await;
+            let _ = Engine::update_lookup_table(em, t::table_of(o), true).await;
             self.table_shown = true;
-            self.passive_shown = cursor.is_none();
+            self.passive_shown = !self.window_open;
             self.hold_until = None;
         } else if o.pred_pending && self.passive_shown {
             // The row is being replaced: keep what is shown, but only for `INERTIA`.
@@ -957,7 +969,18 @@ impl Engine {
         } else {
             self.hide_table(em).await;
         }
+        self.show_hint(em).await;
         (spacing_on, blocked_before_end)
+    }
+
+    /// Sends the hint of `marks` when it is not the one on screen.
+    async fn show_hint(&mut self, em: &SignalEmitter<'_>) {
+        let hint = self.marks.hint();
+        if hint == self.hint_shown {
+            return;
+        }
+        self.hint_shown = hint;
+        let _ = if hint.is_empty() { Engine::hide_auxiliary_text(em).await } else { Engine::update_auxiliary_text(em, t::text(hint, false), true).await };
     }
 
     /// Hide the table if one is shown and forget the passive row.
@@ -992,6 +1015,8 @@ impl Engine {
         self.table_shown = false;
         // Unconditional: the daemon may hold a table this object lost track of.
         let _ = Engine::hide_lookup_table(em).await;
+        self.marks.left();
+        self.show_hint(em).await;
     }
 
     /// Drops the composition without committing it (into `PasswordOrPin`, or `Reset`): releases the core's state, hides the
@@ -1100,7 +1125,7 @@ impl Engine {
             return;
         }
         self.english = !self.english;
-        // The 15 ms timer stops by itself: the core's answer says nothing is pending any more.
+        // The timer stops by itself: the core's answer says nothing is pending any more.
         self.hold_until = None;
         let auth = self.auth();
         match engine::set_ascii_with_auth(self.owner, self.english, auth) {
@@ -1127,7 +1152,7 @@ impl Engine {
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
     }
 
-    /// One timer tick (15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
+    /// One timer tick (after a finished job or 15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
     /// a passive row's hold when it ran out. Returns whether to go on.
     async fn tick(&mut self, em: &SignalEmitter<'_>) -> bool {
         if self.destroyed {
@@ -1170,46 +1195,27 @@ impl Engine {
         let (server, path) = (self.server.clone(), self.path.clone());
         if std::thread::Builder::new()
             .spawn(move || {
-                loop {
-                    std::thread::sleep(TICK);
-                    let keep = zbus::block_on(async {
+                done::drive(&JOBS_DONE, TICK, || {
+                    zbus::block_on(async {
                         let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return false };
                         let mut g = r.get_mut().await;
                         let _busy = Busy::enter();
                         g.tick(r.signal_emitter()).await
-                    });
-                    if !keep {
-                        break;
-                    }
-                }
+                    })
+                })
             })
             .is_err()
         {
             self.timer_on = false;
         }
     }
-}
 
-#[interface(name = "org.freedesktop.IBus.Engine")]
-impl Engine {
-    async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
-        let _busy = Busy::enter();
-        if self.destroyed {
-            self.clear_notready();
-            self.timer_on = false;
-            return false;
-        }
-        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor NotReadyBuf, nor the Shift tracker,
-        // nor the switch, nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
-        if self.gate.passthrough() {
-            self.clear_notready();
-            self.simplified_hotkey_held = false;
-            return false;
-        }
-        self.sync_engine_properties(&em).await;
+    /// A key past the gate and the Enter that is held on a mark. Whether it is the input method's.
+    async fn key_event(&mut self, keyval: u32, keycode: u32, state: u32, em: &SignalEmitter<'_>) -> bool {
+        self.sync_engine_properties(em).await;
         if engine::ready() {
             if !self.notready_buf.is_empty() {
-                self.replay_notready(&em, replay_now()).await;
+                self.replay_notready(em, replay_now()).await;
             } else if self.notready_buf.is_abandoned() {
                 self.notready_buf.reset_ready();
             }
@@ -1245,7 +1251,7 @@ impl Engine {
                 match self.shift.on_event(keyval, state, now_ms()) {
                     Seen::Tap(side) => {
                         if side_allowed(cfg.shift_side, side) {
-                            self.toggle(&em).await;
+                            self.toggle(em).await;
                         }
                         return false;
                     }
@@ -1289,7 +1295,7 @@ impl Engine {
                 PushOutcome::Buffered => match replay_register(self.server.clone(), self.path.clone()) {
                     RegisterOutcome::Registered => return true,
                     RegisterOutcome::AlreadyReady => {
-                        self.replay_notready(&em, replay_now()).await;
+                        self.replay_notready(em, replay_now()).await;
                         return true;
                     }
                     RegisterOutcome::Full => {
@@ -1306,15 +1312,15 @@ impl Engine {
                 self.last_char_kind = LastCharKind::Unknown;
                 return false;
             };
-            let handled = self.answer(&em, a).await;
+            let handled = self.answer(em, a).await;
             if toggled {
-                self.update_full_width(&em).await;
+                self.update_full_width(em).await;
             }
             return handled;
         }
         // Close the race where `engine::ready()` became true after the top check above: replay FIFO before the new key.
         if !self.notready_buf.is_empty() {
-            self.replay_notready(&em, replay_now()).await;
+            self.replay_notready(em, replay_now()).await;
         } else if self.notready_buf.is_abandoned() {
             self.notready_buf.reset_ready();
         }
@@ -1330,7 +1336,7 @@ impl Engine {
             if self.last_char_kind == LastCharKind::Han {
                 if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
                     let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                    let _ = Engine::commit_text(&em, t::text(&text, false)).await;
+                    let _ = Engine::commit_text(em, t::text(&text, false)).await;
                     return true;
                 }
             }
@@ -1349,7 +1355,7 @@ impl Engine {
         };
         let handled = match a {
             Answer::Out(o) => {
-                let (spacing_on, blocked_before_end) = self.apply(&em, &o).await;
+                let (spacing_on, blocked_before_end) = self.apply(em, &o).await;
                 self.ensure_timer();
                 if o.handled {
                     true
@@ -1364,7 +1370,7 @@ impl Engine {
                 } else if self.last_char_kind == LastCharKind::Han {
                     if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
                         let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                        let _ = Engine::commit_text(&em, t::text(&text, false)).await;
+                        let _ = Engine::commit_text(em, t::text(&text, false)).await;
                         true
                     } else {
                         self.last_char_kind = cjk_spacing::passthrough_next_kind(keyval, state);
@@ -1381,8 +1387,43 @@ impl Engine {
             }
         };
         if toggled {
-            self.update_full_width(&em).await;
+            self.update_full_width(em).await;
         }
+        handled
+    }
+}
+
+#[interface(name = "org.freedesktop.IBus.Engine")]
+impl Engine {
+    async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
+        let _busy = Busy::enter();
+        if self.destroyed {
+            self.clear_notready();
+            self.timer_on = false;
+            return false;
+        }
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor NotReadyBuf, nor the Shift tracker,
+        // nor the switch, nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
+        if self.gate.passthrough() {
+            self.clear_notready();
+            self.simplified_hotkey_held = false;
+            return false;
+        }
+        // IBus does not say when a key went up or down.
+        let at = || When { told: 0, seen: now_ms() };
+        let up = state & keys::IBUS_RELEASE_MASK != 0;
+        if !up && self.marks.press(keyval, state, false, at()) {
+            // Enter was pressed on a mark and is still down: its repeats are not to send the text. It still ends a Shift tap.
+            self.shift.on_event(keyval, state, now_ms());
+            return true;
+        }
+        let handled = self.key_event(keyval, keycode, state, &em).await;
+        if up {
+            // An app that waits for the answer sends nothing before it: what this took is not time the key was up.
+            self.marks.release(keyval, at());
+        }
+        // The core was not asked, or had nothing new: a result goes with the next key all the same.
+        self.show_hint(&em).await;
         handled
     }
 
@@ -1393,6 +1434,9 @@ impl Engine {
         }
         self.clear_notready();
         if self.gate.passthrough() {
+            return;
+        }
+        if !t::takes_clicks(self.hold_until) {
             return;
         }
         let auth = self.auth();
@@ -1502,6 +1546,15 @@ impl Engine {
             Some(t::PropertyActivate::InputMode) => self.toggle(&em).await,
             Some(t::PropertyActivate::FullWidth(fw)) => {
                 self.full_width = fw;
+                if self.marks.marking() {
+                    // The core hears of it with the next key, before that key does anything, and it ends the mark: an Enter would not add the word that the screen
+                    // says it adds. It is told now, and what it shows then has no mark.
+                    let owner = self.owner;
+                    let (a, ()) = bopomola_engine::keys::retry_busy(KEY_BUSY_BUDGET, KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
+                        (engine::set_full_width(owner, fw, true), ())
+                    });
+                    let _ = self.answer(&em, a).await;
+                }
                 self.update_full_width(&em).await;
             }
             Some(t::PropertyActivate::SimplifiedOutput(next)) => {
@@ -1558,6 +1611,10 @@ impl Engine {
     async fn update_lookup_table(em: &SignalEmitter<'_>, table: Value<'_>, visible: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn hide_lookup_table(em: &SignalEmitter<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn update_auxiliary_text(em: &SignalEmitter<'_>, text: Value<'_>, visible: bool) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn hide_auxiliary_text(em: &SignalEmitter<'_>) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn register_properties(em: &SignalEmitter<'_>, props: Value<'_>) -> zbus::Result<()>;
     #[zbus(signal)]

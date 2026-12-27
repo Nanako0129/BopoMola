@@ -87,10 +87,15 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
 if [ -n "$ZIP" ]; then
   cp "$ZIP" "$RES/bopomola-$VERSION-macos.zip"
+  # Every file readable by others and none writable by group or others (cp keeps a source file's 0600 and
+  # a strict umask such as 077 leaves bundle files and codesign's _CodeSignature/CodeResources as 0600).
+  chmod -R a+rX,go-w "$APP"
   # Ad-hoc, hardened runtime, no entitlements; no --deep: the zip is a resource, not nested code.
   codesign --force --sign - --options runtime "$APP"
+  chmod -R a+rX,go-w "$APP"
   codesign --verify --strict --deep "$APP"
   echo "built $APP ($VERSION, ad-hoc, with bopomola-$VERSION-macos.zip)"
 else
+  chmod -R a+rX,go-w "$APP"
   echo "built $APP ($VERSION, unsigned skeleton without the input method zip)"
 fi

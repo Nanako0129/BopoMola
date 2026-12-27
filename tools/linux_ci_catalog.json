@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "repository": "Nanako0129/BopoMola",
+  "workflow": ".github/workflows/ci.yml",
+  "runner_var": "LINUX_TRUSTED_RUNNER",
+  "fallback_runs_on": "ubuntu-24.04",
+  "trust_boundary_predicate": {
+    "allowed_push": {
+      "event_name": "push",
+      "ref": "refs/heads/main",
+      "repository": "Nanako0129/BopoMola"
+    },
+    "allowed_pull_request": {
+      "event_name": "pull_request",
+      "repository": "Nanako0129/BopoMola",
+      "head_repo_full_name": "Nanako0129/BopoMola",
+      "head_repo_fork": false
+    },
+    "runs_on_expression_pattern": "${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{label_format}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt{extra_args})) || 'ubuntu-24.04' }}"
+  },
+  "excluded_ubuntu_jobs": [
+    "linux-engine",
+    "linux-fcitx5-old",
+    "linux-settings-old"
+  ],
+  "jobs": [
+    {
+      "job_name": "changes",
+      "github_job_id": "changes",
+      "label_slug": "changes",
+      "matrix_shard": null
+    },
+    {
+      "job_name": "core-pr (cli)",
+      "github_job_id": "core-pr",
+      "label_slug": "core-pr-cli",
+      "matrix_shard": "cli"
+    },
+    {
+      "job_name": "core-pr (share)",
+      "github_job_id": "core-pr",
+      "label_slug": "core-pr-share",
+      "matrix_shard": "share"
+    },
+    {
+      "job_name": "core-pr (pack)",
+      "github_job_id": "core-pr",
+      "label_slug": "core-pr-pack",
+      "matrix_shard": "pack"
+    },
+    {
+      "job_name": "core-pr (extra)",
+      "github_job_id": "core-pr",
+      "label_slug": "core-pr-extra",
+      "matrix_shard": "extra"
+    },
+    {
+      "job_name": "core-pr (rest)",
+      "github_job_id": "core-pr",
+      "label_slug": "core-pr-rest",
+      "matrix_shard": "rest"
+    },
+    {
+      "job_name": "debug",
+      "github_job_id": "debug",
+      "label_slug": "debug",
+      "matrix_shard": null
+    },
+    {
+      "job_name": "debug-tests (1)",
+      "github_job_id": "debug-tests",
+      "label_slug": "debug-tests-1",
+      "matrix_shard": "1"
+    },
+    {
+      "job_name": "debug-tests (2)",
+      "github_job_id": "debug-tests",
+      "label_slug": "debug-tests-2",
+      "matrix_shard": "2"
+    },
+    {
+      "job_name": "python",
+      "github_job_id": "python",
+      "label_slug": "python",
+      "matrix_shard": null
+    },
+    {
+      "job_name": "rowstats",
+      "github_job_id": "rowstats",
+      "label_slug": "rowstats",
+      "matrix_shard": null
+    }
+  ]
+}

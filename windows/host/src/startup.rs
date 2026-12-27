@@ -494,4 +494,51 @@ mod tests {
             assert_eq!(host_settings_launch_fallback_flags(err), None);
         }
     }
+
+    #[test]
+    fn exe_basename_refuses_folders_long_names_and_nuls() {
+        for bad in ["C:\\a.exe\\", "\\", "C:\\a.exe\0", "C:\\a\0.exe"] {
+            assert_eq!(extract_exe_basename(&bad.encode_utf16().collect::<Vec<_>>()), None, "{bad:?}");
+        }
+        let named = |n: usize| extract_exe_basename(&format!("C:\\{}", "a".repeat(n)).encode_utf16().collect::<Vec<_>>());
+        assert!(named(128).is_some() && named(129).is_none());
+    }
+
+    #[test]
+    fn update_avail_is_nothing_for_missing_or_malformed_values() {
+        let read = |status, by, avail| validate_update_avail(true, false, (1, 0, 0), "1.0.0", status, by, avail);
+        assert_eq!(read(Some(2), Some("1.0.0"), Some("1.0.1")), (1, 0, 1));
+        for avail in [None, Some(""), Some("1.0.1\0"), Some("256.0.0")] {
+            assert_eq!(read(Some(2), Some("1.0.0"), avail), (0, 0, 0), "{avail:?}");
+        }
+        for by in [None, Some("1.0.0\0"), Some("")] {
+            assert_eq!(read(Some(2), by, Some("1.0.1")), (0, 0, 0), "{by:?}");
+        }
+        for status in [None, Some(3), Some(u32::MAX)] {
+            assert_eq!(read(status, Some("1.0.0"), Some("1.0.1")), (0, 0, 0), "{status:?}");
+        }
+    }
+
+    /// Any path gives a short name of harmless characters or none, for the profiles as for the diagnostics.
+    #[test]
+    fn any_path_gives_a_harmless_name() {
+        let mut r = crate::diag::tests::Rng::new(0x24A1_9947_B391_6CF7);
+        const UNITS: [u16; 14] = [0x41, 0x7A, 0x30, 0x2E, 0x2D, 0x5F, 0x5C, 0x2F, 0x20, 0x00, 0x4E2D, 0xD83D, 0xDE00, 0x212A];
+        let ok = |s: &str, more: &str| (1..=128).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c) || more.contains(c));
+        let (mut named, mut none) = (0, 0);
+        for i in 0..60_000 {
+            r.round = i;
+            let kinds = if r.below(2) == 0 { 7 } else { UNITS.len() };
+            let p: Vec<u16> = (0..r.below(200)).map(|_| if r.below(400) == 0 { r.next() as u16 } else { UNITS[r.below(kinds)] }).collect();
+            match extract_exe_basename(&p) {
+                Some(n) => {
+                    assert!(ok(&n, "") && n == n.to_ascii_lowercase());
+                    named += 1;
+                }
+                None => none += 1,
+            }
+            assert!(ok(&crate::diag::sanitize_basename(&String::from_utf16_lossy(&p)), "?"));
+        }
+        assert!(named > 10_000 && none > 5_000, "{named} names, {none} without");
+    }
 }

@@ -11,6 +11,7 @@ use crate::keys::{self, Key};
 pub const MEDIUM_RID: u32 = 0x2000;
 /// Maximum Unicode scalar values sent for non-terminal left context (aligned with macOS / core).
 pub const MAX_LEFT_CHARS: usize = 64;
+const _: () = assert!(4 * MAX_LEFT_CHARS <= crate::client::LEFT_BYTES_MAX, "the client leaves room in the pipe for it");
 /// Maximum UTF-16 code units kept from TSF before decoding (257 fetched to detect truncation).
 pub const MAX_RAW_UTF16: usize = 256;
 /// Fixed single-shot `GetText` buffer size (256 + 1 sentinel unit to detect truncation).

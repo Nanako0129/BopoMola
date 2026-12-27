@@ -398,6 +398,43 @@ mod tests {
     }
 
     #[test]
+    fn random_diag_texts_are_plain_lines_or_refused() {
+        use crate::test_support::Rng;
+        let diag = |text: Vec<u16>| decode_diag_reply(ServerMsg::Diag { clear_gen: 1, empty: false, text });
+        assert_eq!(diag(vec![b'a' as u16; proto::DIAG_MAX_UTF16]).map(|(_, _, t)| t.len()), Ok(proto::DIAG_MAX_UTF16));
+        for bad in [vec![0xD800], vec![0xDC00, 0x61], vec![0], vec![0x85], w("a\tb")] {
+            assert_eq!(diag(bad.clone()), Err(IpcError::Protocol), "{bad:04x?}");
+        }
+        const SEED: u64 = 0xD1A6;
+        let mut rng = Rng(SEED);
+        let (mut ok, mut refused) = (0, 0);
+        for round in 0..20_000 {
+            let text: Vec<u16> = (0..rng.below(8))
+                .map(|_| match rng.below(12) {
+                    0 => rng.next() as u16,
+                    1 => 0xD800 + (rng.next() % 0x800) as u16,
+                    2 => (rng.next() % 0xA0) as u16,
+                    3 => u16::from(b'\n'),
+                    _ => 0x20 + (rng.next() % 0x5F) as u16,
+                })
+                .collect();
+            let empty = rng.below(4) == 0;
+            match decode_diag_reply(ServerMsg::Diag { clear_gen: 1, empty, text: text.clone() }) {
+                Ok((_, e, t)) => {
+                    ok += 1;
+                    assert!(e == empty && t.is_empty() == empty, "seed {SEED:#x} round {round} {text:04x?}");
+                    assert!(t.chars().all(|c| c == '\n' || !c.is_control()), "seed {SEED:#x} round {round} {text:04x?}");
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert_eq!(e, IpcError::Protocol);
+                }
+            }
+        }
+        assert!(ok > 3_000 && refused > 3_000, "{ok} {refused}");
+    }
+
+    #[test]
     fn mixed_dual_socket_non_empty_plus_live_empty_round_trip_and_gen_checks() {
         // PV-03: socket 0 non-empty (gen=7) + socket 1 live empty (gen=3) ->
         // fetch_diag_with sets clear_gens == [Some(7), None] and verify_diag_unchanged_with == Ok(true).

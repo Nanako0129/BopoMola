@@ -36,8 +36,11 @@ enum LeftContext {
         "org.alacritty", "co.zeit.hyper", "com.mitchellh.ghostty", "com.stablyai.orca",
     ]
 
-    /// The range to request: at most `maxUTF16` units ending at `insertion`.
+    /// The range to request: at most `maxUTF16` units ending at `insertion`, empty when there is nothing before it. An app that adds its own
+    /// offset to an inner `NSNotFound` reports a location that arrives here just above `Int.min`, where the subtraction below would overflow
+    /// and end the process for every app.
     static func range(insertion: Int) -> NSRange {
+        guard insertion > 0 else { return NSRange(location: 0, length: 0) }
         let start = max(0, insertion - maxUTF16)
         return NSRange(location: start, length: insertion - start)
     }
@@ -108,6 +111,7 @@ public struct MenuEntry: Equatable, Sendable {
         case toggleItPack
         case toggleAppChat
         case openSettings
+        case openUserWords
         /// docs/spec/install-and-update.md §3.4–§3.6: a silent check, then 善解更新 (docs/spec/install-and-update.md §4) if it confirms one.
         case installUpdate
     }
@@ -145,8 +149,8 @@ public protocol LearningDialogs: AnyObject {
 /// Fixed strings of those windows (R2: no app name, path or count).
 public enum DialogText {
     public static let clearTitle = "要清除選字記憶嗎？"
-    /// Names the new words too (new-word B, docs/spec/learning.md §11.2).
-    public static let clearMessage = "會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。"
+    /// Names the new words too (new-word B, docs/spec/learning.md §11.2), and says that the words the user added stay.
+    public static let clearMessage = "會刪除這台電腦上記住的改選、預測列選取，以及從逐字改選學到的新詞，之後要重新學。自訂詞會留著。清除只刪本機檔案；已經進 Time Machine 備份或本機快照的副本不受影響。"
     public static let clearButton = "清除"
     public static let cancel = "取消"
     public static let failedTitle = "清除選字記憶失敗"
@@ -199,12 +203,39 @@ extension Shell {
         changed()
     }
 
-    /// docs/spec/learning.md §10: memory, pending learns and the three files; non-zero opens the failure window.
+    /// docs/spec/learning.md §9.2: memory, pending learns and the four files; non-zero opens the failure window.
     func clearLearning() {
         let code = engine?.learningClear() ?? 4
         guard code != 0 else { return }
         Log.shell.error("shanjie_engine_learning_clear failed, code \(code)")
         dialogs.clearFailed()
+    }
+
+    // MARK: the words the user added, for the settings window (docs/spec/macos-shell.md §9.3). Without an engine the list is not open.
+
+    /// The words from `offset` on, at most `SettingsWire.userWordsPage`.
+    func userWords(from offset: UInt32) -> UserWordsPage {
+        engine?.userWords(offset: offset, limit: UInt32(SettingsWire.userWordsPage)) ?? UserWordsPage()
+    }
+
+    /// What holds for the whole list. The core gives no page of no words, so this asks for one past the end.
+    var userWordsInfo: UserWordsInfo { engine?.userWords(offset: .max, limit: 1)?.info ?? UserWordsInfo() }
+
+    /// Removes the word at `index` of the list of `version`: the one the user was shown, or none.
+    func removeUserWord(_ version: UserWordsVersion, at index: UInt32) -> UserWordsCode {
+        guard let engine, let page = engine.userWords(offset: index, limit: 1), page.info.state != .closed else { return .unavailable }
+        guard page.info.version == version, let w = page.words.first else { return .changed }
+        return UserWordsCode(core: engine.userWordRemove(reading: w.reading, word: w.word))
+    }
+
+    func discardUnreadable(_ version: UserWordsVersion, _ what: UserWordsUnreadable) -> UserWordsCode {
+        guard let engine else { return .unavailable }
+        return UserWordsCode(core: engine.userWordsDiscard(version: version.value, what: UInt32(what.rawValue)))
+    }
+
+    func clearUserWords() -> UserWordsCode {
+        guard let engine else { return .unavailable }
+        return UserWordsCode(core: engine.userWordsClear())
     }
 }
 
@@ -216,10 +247,10 @@ extension Session {
     /// engine starts disabled). Returns whether learning is paused.
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine) -> Bool {
-        applyLearningGate(engine, bundle: client.bundleIdentifier)
+        applyLearningGate(engine, bundle: liveBundle())
     }
 
-    /// The gate for `bundle`, this client's bundle ID as the caller read it (a synchronous IPC, read once per key by `send`).
+    /// The gate for `bundle`, this client's bundle ID as the caller has it (`send` passes `keyBundle()`).
     @discardableResult
     func applyLearningGate(_ engine: CoreEngine, bundle: String?) -> Bool {
         let paused = shell.learningPause(bundle: bundle) != nil
@@ -253,12 +284,15 @@ extension Session {
     public var menu: [MenuEntry] {
         typealias T = MenuEntry.Text
         var items: [MenuEntry] = []
-        let bundle = client.bundleIdentifier  // a synchronous IPC: read once per menu
+        let bundle = liveBundle()  // a synchronous IPC: read once per menu
         switch shell.learningPause(bundle: bundle) {
         case .secureInput?: items.append(MenuEntry(title: T.pausedSecure))
         case .app?: items.append(MenuEntry(title: T.pausedApp))
         case nil: break
         }
+        // docs/spec/keys-and-composition.md §9.2: the state is per app and the hint is gone after a second, so this line is where it can be
+        // looked up. A status line, not a switch; absent while the Shift toggle is off.
+        if let english = englishState(bundle: bundle) { items.append(MenuEntry(title: english ? T.modeEnglish : T.modeChinese)) }
         items.append(MenuEntry(title: "標準鍵盤", action: .layout(.standard), checked: layout == .standard))
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
         items.append(MenuEntry(title: T.layoutShuangpin, action: .layout(.flypy), checked: layout == .flypy))
@@ -297,6 +331,7 @@ extension Session {
             items.append(MenuEntry(title: UpdateText.menu(v), action: .installUpdate, enabled: !u.checking))
         }
         items.append(MenuEntry(title: T.settings, action: .openSettings))
+        items.append(MenuEntry(title: T.userWords, action: .openUserWords))
         items.append(MenuEntry(title: T.clear, action: .clear))
         items.append(MenuEntry(title: T.excludeBackup, action: .toggleBackup, checked: shell.backupExcluded))
         if shell.learningUnavailable { items.append(MenuEntry(title: T.unavailable)) }
@@ -304,6 +339,8 @@ extension Session {
     }
 
     public func perform(_ action: MenuEntry.Action) {
+        // docs/spec/keys-and-composition.md §4.1.7: the core takes a mark away with a setting, so the session that shows the mark shows that it is gone.
+        let shown = shell.marking ? shell.owner ?? self : self
         switch action {
         case .layout(let m):
             shell.selectLayout(m)
@@ -312,15 +349,15 @@ extension Session {
         case .toggleBackup:
             shell.setBackupExcluded(!shell.backupExcluded)
         case .toggleDemote:
-            applyDemote(!shell.demoteOn)
+            shown.applyDemote(!shell.demoteOn)
         case .togglePrediction:
-            applyPrediction(!shell.predictionOn)
+            shown.applyPrediction(!shell.predictionOn)
         case .toggleSimplifiedOutput:
             shell.setSimplifiedOutput(!shell.simplifiedOutputOn)
         case .toggleEnglish:
-            applyEnglish(!shell.englishOn)
+            shown.applyEnglish(!shell.englishOn)
         case .toggleAbbreviation:
-            applyAbbreviation(!shell.abbreviationOn)
+            shown.applyAbbreviation(!shell.abbreviationOn)
         case .toggleRerank:
             // To the owner of the composition, not this session: the core re-decodes the owner's composition, so this session
             // could not show the snapshot.
@@ -333,6 +370,8 @@ extension Session {
             toggleAppChat()
         case .openSettings:
             shell.openSettings()
+        case .openUserWords:
+            shell.openUserWords()
         case .installUpdate:
             shell.updates?.install()
         }

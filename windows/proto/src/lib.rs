@@ -8,15 +8,24 @@
 //! white-listed per direction, a string may not run past the body or exceed its per-field UTF-16 cap (`text_bounded`), a body may
 //! not have bytes left over, and a host connection starts with exactly one `Hello` (`HostSession`). Every failure is `None` or
 //! `Accept::Drop`: the caller drops the connection without an answer. `out_ok` holds the client's extra checks of an `Out`,
-//! `snapshot_ok` those of the `Out` a `Polled` carries.
+//! `snapshot_ok` those of the `Out` a `Polled` carries. `compat` holds the formats of released DLLs the host still speaks.
 //!
 //! R2: the messages carry typed text, app identifiers and diagnostic snapshots, so nothing here derives `Debug`
 //! (no sensitive text reaches a log through `{:?}`).
 
+pub mod compat;
+#[cfg(test)]
+mod compat_tests;
+#[cfg(test)]
+mod freed;
+#[cfg(test)]
+mod frozen;
 pub mod ids;
 pub mod settings;
 pub mod symbols;
+pub mod user_words;
 pub mod winres;
+pub mod wipe;
 
 /// Embedded build version from `SHANJIE_VERSION` (WIN-W9 §1.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +43,10 @@ impl AppVersion {
 }
 
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
+
+use compat::{decode_client_as, OldWire, WireVer};
+use user_words::{Status, UserWord, UserWords};
+use wipe::{Wipe, Zeroed};
 
 /// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
 /// 3: `Welcome` carries `key_scheme`.
@@ -84,7 +97,13 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// 19 (WIN-PUNCT-KEYPAD-1): adds `T_INSERT_SYMBOL (0x0F / 15)` (`ClientMsg::InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool }`,
 /// answered by `ServerMsg::Out(Out)` on Windows; Linux `linux/engine/src/serve.rs` explicitly rejects `T_INSERT_SYMBOL` and drops the connection).
 /// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 19;
+/// 20 (#322): appends `shift_punct: u8` (`0..=1`, offset 44) and `ctrl_punct_mode: u8` (`0..=2`, offset 45) to the tail of `ClientConfig`
+/// (28 fields / 46 body bytes; every earlier offset stays), and `candidate_keys: u8` (`0..=1`, #477) to the end of the fixed header of `Out`,
+/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes), and `user_word_marking: bool` (strict `0 | 1`, offset 58) and `user_word_result: u8`
+/// (`0..=7`, offset 59) after that (#496; 58 -> 60 bytes). It also has the messages about the words the user added (#496): `T_LIST_USER_WORDS`,
+/// `T_REMOVE_USER_WORD`, `T_DISCARD_UNREADABLE` and `T_CLEAR_USER_WORDS`, answered by `T_USER_WORDS` or `T_USER_WORDS_DONE`. The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
+/// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
+pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -132,6 +151,13 @@ pub const T_SET_FULL_WIDTH: u16 = 14;
 /// Inserts a floating-keypad punctuation/symbol string into the active composition (`ctx: u64`, `symbol_utf16: [u16]`,
 /// `allow_learning: bool`; Windows-only, explicitly rejected by `linux/engine/src/serve.rs`; answered by `ServerMsg::Out`).
 pub const T_INSERT_SYMBOL: u16 = 15;
+/// The four messages about the words the user added (docs/spec/user-words.md §6; for the settings app, as `T_GET_DIAG` is). A page of the list, or with
+/// `limit` 0 only what holds for all of it; answered by `T_USER_WORDS`.
+pub const T_LIST_USER_WORDS: u16 = 16;
+/// The next three are answered by `T_USER_WORDS_DONE`.
+pub const T_REMOVE_USER_WORD: u16 = 17;
+pub const T_DISCARD_UNREADABLE: u16 = 18;
+pub const T_CLEAR_USER_WORDS: u16 = 19;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -145,6 +171,8 @@ pub const T_POLLED: u16 = 0x87;
 pub const T_CONFIG: u16 = 0x88;
 pub const T_DIAG: u16 = 0x89;
 pub const T_CLEARED: u16 = 0x8A;
+pub const T_USER_WORDS: u16 = 0x8B;
+pub const T_USER_WORDS_DONE: u16 = 0x8C;
 
 /// `Refuse` reasons; a later code is only another number.
 pub const REFUSE_PROTO: u32 = 1;
@@ -285,6 +313,10 @@ pub struct ClientConfig {
     pub space_behavior: u8,
     /// Whether committed output is converted to Simplified Chinese via bundled OpenCC tables (default false).
     pub simplified_output: bool,
+    /// Shift+symbol under key scheme 1: `0` as the key scheme has it / `1` the full-width marks (`shanjie_engine_set_shift_punct`).
+    pub shift_punct: u8,
+    /// The 11 Ctrl+symbol keys: `0` as the key scheme has it / `1` on / `2` off (`shanjie_engine_set_ctrl_punct`).
+    pub ctrl_punct_mode: u8,
 }
 
 impl ClientConfig {
@@ -341,6 +373,15 @@ pub enum ClientMsg {
     /// Inserts a validated punctuation/symbol string into `ctx`'s active composition (`WIN-PUNCT-KEYPAD-1`, PROTO 19).
     /// `allow_learning` narrows learning write authority for any composition-cap overflow commit; Windows-only (Linux rejects it).
     InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool },
+    /// Up to `limit` (`0..=user_words::PAGE_MAX`) words from position `offset` on, the one added last first; 0: none, only `UserWords::status`.
+    ListUserWords { offset: u32, limit: u16 },
+    /// Removes the word at position `index` of the whole list whose `Status::version` is `version`. The word itself is not sent back.
+    RemoveUserWord { version: u64, index: u32 },
+    /// Deletes for good what the list of that version cannot use: `what` is `user_words::DISCARD_LINES` or `DISCARD_CORRUPT`. No list has version 0:
+    /// with it the file is only read again.
+    DiscardUnreadable { version: u64, what: u8 },
+    /// Deletes all words the user added and their files.
+    ClearUserWords,
 }
 
 /// The answer to a `Key` (or `Pick` / `SetAscii` / `Page` / `SetFullWidth`).
@@ -368,6 +409,12 @@ pub struct Out {
     pub active_span_utf16_len: u32,
     pub unfinished_span_utf16_start: u32,
     pub unfinished_span_utf16_len: u32,
+    /// Which keys pick the numbered cells, so which labels they get (docs/spec/keys-and-composition.md §4.1.6): 0 the digits, 1 `asdfghjkl`.
+    pub candidate_keys: u8,
+    /// A part of the composition is marked, to be added to the user's words, and `active_span_utf16_*` is that part (docs/spec/keys-and-composition.md §4.1.7).
+    pub user_word_marking: bool,
+    /// What Enter did with the marked word, in the answer to that key alone: 0 nothing, else one of `user_words::RESULT_*`.
+    pub user_word_result: u8,
     pub candidates: Vec<Vec<u16>>,
 }
 
@@ -383,6 +430,9 @@ pub enum ServerMsg {
     Config(ClientConfig),
     Diag { clear_gen: u64, empty: bool, text: Vec<u16> },
     Cleared { ok: bool },
+    UserWords(UserWords),
+    /// What became of a removal, a discard or a clear: `user_words::DONE`, `FAILED`, `UNAVAILABLE` or `STALE`.
+    UserWordsDone { code: u8 },
 }
 
 /// The answer to a `Poll`. `Idle` with `pending` false and `pred_pending` false is also the fixed answer to anyone who does not own the engine.
@@ -406,11 +456,39 @@ pub enum PollResult {
 
 // ---- encoding ----
 
-struct Enc(Vec<u8>);
+/// The message being written. `room` is the length of its body, counted beforehand: the text goes into one allocation, zeroed when the message does not
+/// come to be.
+struct Enc(Zeroed<Vec<u8>>);
+
+/// The bytes of a string on the wire.
+const fn text_room(s: &[u16]) -> usize {
+    4 + 2 * s.len()
+}
+
+/// The bytes of an `Out` on the wire, in the newest layout.
+fn out_room(o: &Out) -> usize {
+    60 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
+}
+
+/// The bytes of a `Polled` on the wire.
+fn polled_room(p: &Polled) -> usize {
+    11 + match &p.what {
+        PollResult::Snapshot { out, .. } => 8 + out_room(out),
+        PollResult::Idle | PollResult::Running => 0,
+    }
+}
+
+/// The bytes of a `UserWords` on the wire.
+fn user_words_room(u: &UserWords) -> usize {
+    21 + u.items.iter().map(|w| 1 + text_room(&w.reading) + text_room(&w.word)).sum::<usize>()
+}
+
+/// Enough for every body without text.
+const NO_TEXT: usize = 64;
 
 impl Enc {
-    fn new(proto: u16, ty: u16, seq: u64) -> Self {
-        let mut v = Vec::with_capacity(64);
+    fn new(proto: u16, ty: u16, seq: u64, room: usize) -> Self {
+        let mut v = Zeroed::new(Vec::with_capacity(HEADER_LEN + room));
         v.extend_from_slice(&[0; 4]);
         v.extend_from_slice(&proto.to_le_bytes());
         v.extend_from_slice(&ty.to_le_bytes());
@@ -468,6 +546,8 @@ impl Enc {
         self.flag(c.ctrl_punct);
         self.u8(c.space_behavior);
         self.flag(c.simplified_output);
+        self.u8(c.shift_punct);
+        self.u8(c.ctrl_punct_mode);
     }
     /// `None` when the message would be longer than `MAX_LEN`.
     fn finish(mut self) -> Option<Vec<u8>> {
@@ -476,7 +556,7 @@ impl Enc {
             return None;
         }
         self.0[..4].copy_from_slice(&(n as u32).to_le_bytes());
-        Some(self.0)
+        Some(self.0.into_inner())
     }
 }
 
@@ -497,8 +577,19 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::SetApp { .. } => T_SET_APP,
         ClientMsg::SetFullWidth { .. } => T_SET_FULL_WIDTH,
         ClientMsg::InsertSymbol { .. } => T_INSERT_SYMBOL,
+        ClientMsg::ListUserWords { .. } => T_LIST_USER_WORDS,
+        ClientMsg::RemoveUserWord { .. } => T_REMOVE_USER_WORD,
+        ClientMsg::DiscardUnreadable { .. } => T_DISCARD_UNREADABLE,
+        ClientMsg::ClearUserWords => T_CLEAR_USER_WORDS,
     };
-    let mut e = Enc::new(PROTO, ty, seq);
+    let room = match m {
+        ClientMsg::Hello { app_id: text, .. }
+        | ClientMsg::Key { left_context: text, .. }
+        | ClientMsg::SetApp { app_id: text, .. }
+        | ClientMsg::InsertSymbol { symbol_utf16: text, .. } => NO_TEXT + text_room(text),
+        _ => NO_TEXT,
+    };
+    let mut e = Enc::new(PROTO, ty, seq, room);
     match m {
         ClientMsg::Hello { build_hash, pid, tid, app_id } => {
             e.u64(*build_hash);
@@ -519,7 +610,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*ctx);
             e.u64(*snap);
         }
-        ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning => {}
+        ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning | ClientMsg::ClearUserWords => {}
         ClientMsg::Pick { ctx, index, allow_learning } => {
             e.u64(*ctx);
             e.u32(*index);
@@ -550,6 +641,18 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.text(symbol_utf16);
             e.flag(*allow_learning);
         }
+        ClientMsg::ListUserWords { offset, limit } => {
+            e.u32(*offset);
+            e.u16(*limit);
+        }
+        ClientMsg::RemoveUserWord { version, index } => {
+            e.u64(*version);
+            e.u32(*index);
+        }
+        ClientMsg::DiscardUnreadable { version, what } => {
+            e.u64(*version);
+            e.u8(*what);
+        }
     }
     e.finish()
 }
@@ -575,6 +678,9 @@ fn enc_out(e: &mut Enc, o: &Out) {
     e.u32(o.active_span_utf16_len);
     e.u32(o.unfinished_span_utf16_start);
     e.u32(o.unfinished_span_utf16_len);
+    e.u8(o.candidate_keys);
+    e.flag(o.user_word_marking);
+    e.u8(o.user_word_result);
     e.text(&o.commit);
     e.text(&o.preedit);
     e.u32(o.candidates.len() as u32);
@@ -594,8 +700,17 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         ServerMsg::Config(_) => T_CONFIG,
         ServerMsg::Diag { .. } => T_DIAG,
         ServerMsg::Cleared { .. } => T_CLEARED,
+        ServerMsg::UserWords(_) => T_USER_WORDS,
+        ServerMsg::UserWordsDone { .. } => T_USER_WORDS_DONE,
     };
-    let mut e = Enc::new(PROTO, ty, seq);
+    let room = match m {
+        ServerMsg::Out(o) => out_room(o),
+        ServerMsg::Polled(p) => polled_room(p),
+        ServerMsg::Diag { text, .. } => NO_TEXT + text_room(text),
+        ServerMsg::UserWords(u) => user_words_room(u),
+        _ => NO_TEXT,
+    };
+    let mut e = Enc::new(PROTO, ty, seq, room);
     match m {
         ServerMsg::Welcome { build_hash, config } => {
             e.u64(*build_hash);
@@ -625,6 +740,22 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
             e.text(text);
         }
         ServerMsg::Cleared { ok } => e.flag(*ok),
+        ServerMsg::UserWords(UserWords { status, items }) => {
+            e.u64(status.version);
+            e.u8(status.state);
+            e.u8(status.reason);
+            e.u32(status.total);
+            e.u32(status.unreadable);
+            e.flag(status.has_corrupt);
+            // Words whose number does not fit take more than MAX_LEN, which `finish` refuses.
+            e.u16(items.len() as u16);
+            for w in items {
+                e.flag(w.unfinished);
+                e.text(&w.reading);
+                e.text(&w.word);
+            }
+        }
+        ServerMsg::UserWordsDone { code } => e.u8(*code),
     }
     e.finish()
 }
@@ -711,6 +842,8 @@ impl<'a> Dec<'a> {
         let ctrl_punct = self.flag()?;
         let space_behavior = self.u8().filter(|&v| v <= settings::SPACE_BEHAVIOR_MAX)?;
         let simplified_output = self.flag()?;
+        let shift_punct = self.u8().filter(|&v| v <= settings::SHIFT_PUNCT_MAX)?;
+        let ctrl_punct_mode = self.u8().filter(|&v| v <= settings::CTRL_PUNCT_MODE_MAX)?;
         Some(ClientConfig {
             config_gen,
             key_scheme,
@@ -738,6 +871,8 @@ impl<'a> Dec<'a> {
             ctrl_punct,
             space_behavior,
             simplified_output,
+            shift_punct,
+            ctrl_punct_mode,
         })
     }
     fn out(&mut self) -> Option<Out> {
@@ -762,14 +897,49 @@ impl<'a> Dec<'a> {
             active_span_utf16_len: self.u32()?,
             unfinished_span_utf16_start: self.u32()?,
             unfinished_span_utf16_len: self.u32()?,
+            candidate_keys: self.u8().filter(|k| *k <= settings::SELECTION_KEYS_MAX)?,
+            user_word_marking: self.flag()?,
+            user_word_result: self.u8().filter(|r| *r <= user_words::RESULT_MAX)?,
             commit: self.text()?,
             preedit: self.text()?,
             candidates: self.texts(CAND_MAX)?,
         })
     }
-    /// No bytes may be left over.
-    fn end<T>(&self, v: T) -> Option<T> {
-        self.0.is_empty().then_some(v)
+    fn user_words(&mut self) -> Option<UserWords> {
+        let status = Status {
+            version: self.u64()?,
+            state: self.u8()?,
+            reason: self.u8()?,
+            total: self.u32()?,
+            unreadable: self.u32()?,
+            has_corrupt: self.flag()?,
+        };
+        let n = usize::from(self.u16()?);
+        // Before anything is allocated for them.
+        if !status.known() || n > usize::from(user_words::PAGE_MAX) || n > self.0.len() / user_words::WORD_ROOM_MIN {
+            return None;
+        }
+        let mut u = Zeroed::new(UserWords { status, items: Vec::with_capacity(n) });
+        for _ in 0..n {
+            let unfinished = self.flag()?;
+            let reading = self.checked_text(user_words::READING_MAX_UTF16, user_words::reading_ok)?;
+            let word = self.checked_text(user_words::WORD_MAX_UTF16, user_words::word_ok)?;
+            u.items.push(UserWord { unfinished, reading: reading.into_inner(), word: word.into_inner() });
+        }
+        Some(u.into_inner())
+    }
+    /// No bytes may be left over; a message that is not taken for them is zeroed.
+    fn end<M: Wipe>(&self, seq: u64, m: M) -> Option<(u64, M)> {
+        if self.0.is_empty() {
+            return Some((seq, m));
+        }
+        drop(Zeroed::new(m));
+        None
+    }
+    /// A text that is taken only when `ok` says so; one that is not is zeroed.
+    fn checked_text(&mut self, max_utf16: usize, ok: impl FnOnce(&[u16]) -> bool) -> Option<Zeroed<Vec<u16>>> {
+        let text = Zeroed::new(self.text_bounded(max_utf16)?);
+        ok(&text).then_some(text)
     }
 }
 
@@ -786,6 +956,19 @@ pub fn frame_len(prefix: [u8; 4]) -> Option<usize> {
     (HEADER_LEN..=MAX_LEN).contains(&n).then_some(n)
 }
 
+/// Reads one whole message with `read`, which fills the buffer it is given or says why not and how many bytes it got. The announced length is checked
+/// before the rest is allocated; one out of bounds is the error `bad`. A failure says how many bytes of the message were taken (0: the stream still stands
+/// at a message boundary), and zeroes them.
+pub fn read_frame(bad: u32, mut read: impl FnMut(&mut [u8]) -> Result<(), (u32, usize)>) -> Result<Vec<u8>, (u32, usize)> {
+    let mut prefix = [0u8; 4];
+    read(&mut prefix)?;
+    let n = frame_len(prefix).ok_or((bad, 4))?;
+    let mut f = Zeroed::new(vec![0u8; n]);
+    f[..4].copy_from_slice(&prefix);
+    read(&mut f[4..]).map_err(|(code, got)| (code, 4 + got))?;
+    Ok(f.into_inner())
+}
+
 /// The header of one complete message; `len` must equal the number of bytes given.
 pub fn header(frame: &[u8]) -> Option<Header> {
     let mut d = Dec(frame);
@@ -796,6 +979,15 @@ pub fn header(frame: &[u8]) -> Option<Header> {
     Some(Header { proto: d.u16()?, ty: d.u16()?, seq: d.u64()? })
 }
 
+/// The body of a `Hello`, the same in every protocol version. It is read before the caller's token is checked, so there is one reader for all versions.
+fn decode_hello(d: &mut Dec) -> Option<ClientMsg> {
+    let build_hash = d.u64()?;
+    let pid = d.u32()?;
+    let tid = d.u32()?;
+    let app_id = d.checked_text(APP_ID_MAX_UTF16, line_text_ok)?;
+    Some(ClientMsg::Hello { build_hash, pid, tid, app_id: app_id.into_inner() })
+}
+
 /// A message to the host: only the client types, only the current protocol version.
 pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
     let h = header(frame)?;
@@ -804,25 +996,13 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
     }
     let mut d = Dec(&frame[HEADER_LEN..]);
     let m = match h.ty {
-        T_HELLO => {
-            let build_hash = d.u64()?;
-            let pid = d.u32()?;
-            let tid = d.u32()?;
-            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
-            if !line_text_ok(&app_id) {
-                return None;
-            }
-            ClientMsg::Hello { build_hash, pid, tid, app_id }
-        }
+        T_HELLO => decode_hello(&mut d)?,
         T_KEY => {
             let ctx = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
             let allow_learning = d.flag()?;
-            let left_context = d.text_bounded(LEFT_MAX_UTF16)?;
-            if !line_text_ok(&left_context) {
-                return None;
-            }
-            ClientMsg::Key { ctx, key, allow_learning, left_context }
+            let left_context = d.checked_text(LEFT_MAX_UTF16, line_text_ok)?;
+            ClientMsg::Key { ctx, key, allow_learning, left_context: left_context.into_inner() }
         }
         T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
@@ -847,25 +1027,27 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         }
         T_SET_APP => {
             let ctx = d.u64()?;
-            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
-            if !line_text_ok(&app_id) {
-                return None;
-            }
-            ClientMsg::SetApp { ctx, app_id }
+            let app_id = d.checked_text(APP_ID_MAX_UTF16, line_text_ok)?;
+            ClientMsg::SetApp { ctx, app_id: app_id.into_inner() }
         }
         T_SET_FULL_WIDTH => ClientMsg::SetFullWidth { ctx: d.u64()?, on: d.flag()? },
         T_INSERT_SYMBOL => {
             let ctx = d.u64()?;
-            let symbol_utf16 = d.text_bounded(SYMBOL_MAX_UTF16)?;
-            if !symbol_utf16_ok(&symbol_utf16) {
-                return None;
-            }
+            let symbol_utf16 = d.checked_text(SYMBOL_MAX_UTF16, symbol_utf16_ok)?;
             let allow_learning = d.flag()?;
-            ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning }
+            ClientMsg::InsertSymbol { ctx, symbol_utf16: symbol_utf16.into_inner(), allow_learning }
         }
+        T_LIST_USER_WORDS => ClientMsg::ListUserWords { offset: d.u32()?, limit: d.u16().filter(|&n| n <= user_words::PAGE_MAX)? },
+        T_REMOVE_USER_WORD => ClientMsg::RemoveUserWord { version: d.u64()?, index: d.u32()? },
+        T_DISCARD_UNREADABLE => {
+            let version = d.u64()?;
+            let what = d.u8().filter(|&w| matches!(w, user_words::DISCARD_LINES | user_words::DISCARD_CORRUPT))?;
+            ClientMsg::DiscardUnreadable { version, what }
+        }
+        T_CLEAR_USER_WORDS => ClientMsg::ClearUserWords,
         _ => return None,
     };
-    d.end((h.seq, m))
+    d.end(h.seq, m)
 }
 
 /// A message to the client: only the host types. `Refuse` is read at any protocol version (its layout is frozen); every other type
@@ -906,41 +1088,70 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             ServerMsg::Diag { clear_gen, empty, text }
         }
         T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
+        T_USER_WORDS => ServerMsg::UserWords(d.user_words()?),
+        T_USER_WORDS_DONE => {
+            use user_words::{DONE, FAILED, STALE, UNAVAILABLE};
+            ServerMsg::UserWordsDone { code: d.u8().filter(|&c| matches!(c, DONE | FAILED | UNAVAILABLE | STALE))? }
+        }
         _ => return None,
     };
-    d.end((h.seq, m))
+    d.end(h.seq, m)
 }
 
 /// What the host does with one message of a connection.
 pub enum Accept {
     Msg(u64, ClientMsg),
-    /// The first message is a `Hello` of another protocol version: answer `Refuse { 1 }` (with this seq), then drop the connection.
+    /// The first message is a `Hello` of a protocol version this host does not speak: answer `Refuse { 1 }` (with this seq), then drop the connection.
     VersionMismatch(u64),
     /// Drop the connection without an answer.
     Drop,
 }
 
-/// The host's side of one connection: the first message is a `Hello`, and there is exactly one.
+/// The host's side of one connection: the first message is a `Hello`, there is exactly one, and its protocol version is the connection's to the end.
+/// `default()` takes only the current version; `accepting` also takes old ones. Whoever takes a message out of it zeroes its text (`wipe::Zeroed`).
 #[derive(Default)]
 pub struct HostSession {
-    greeted: bool,
+    old: &'static [OldWire],
+    ver: Option<WireVer>,
 }
 
 impl HostSession {
+    /// A connection that may also speak the protocols in `old` (WIN-PROTO-COMPAT §4.1).
+    pub const fn accepting(old: &'static [OldWire]) -> Self {
+        Self { old, ver: None }
+    }
+
+    /// The protocol of the connection, which every answer to it must be written in (`compat::to_wire`). Before an accepted `Hello` it is this
+    /// build's own, the one `Refuse { 1 }` carries.
+    pub fn version(&self) -> WireVer {
+        self.ver.unwrap_or(WireVer::V20)
+    }
+
+    /// Whether the version of the connection lets it write learned choices (`OldWire::learn_write`). It is one condition more, never a grant: this
+    /// build's own version always has it, an old one what its row says, and one without a row does not.
+    pub fn learn_write(&self) -> bool {
+        let ver = self.version();
+        !ver.is_old() || self.old.iter().any(|w| w.ver == ver && w.learn_write)
+    }
+
     pub fn accept(&mut self, frame: &[u8]) -> Accept {
         let Some(h) = header(frame) else { return Accept::Drop };
-        if !self.greeted {
-            if h.ty != T_HELLO {
-                return Accept::Drop;
+        let ver = match self.ver {
+            Some(ver) => ver,
+            None if h.ty != T_HELLO => return Accept::Drop,
+            None if h.proto == PROTO => WireVer::V20,
+            None => match self.old.iter().find(|w| w.proto == h.proto) {
+                Some(w) => w.ver,
+                None => return Accept::VersionMismatch(h.seq),
+            },
+        };
+        match decode_client_as(ver, frame) {
+            Some((_, m @ ClientMsg::Hello { .. })) if self.ver.is_some() => {
+                drop(Zeroed::new(m));
+                Accept::Drop
             }
-            if h.proto != PROTO {
-                return Accept::VersionMismatch(h.seq);
-            }
-        }
-        match decode_client(frame) {
-            Some((_, ClientMsg::Hello { .. })) if self.greeted => Accept::Drop,
             Some((seq, m)) => {
-                self.greeted = true;
+                self.ver = Some(ver);
                 Accept::Msg(seq, m)
             }
             None => Accept::Drop,
@@ -950,20 +1161,27 @@ impl HostSession {
 
 /// The client's own checks of an `Out`, beyond parsing (WIN-W1 §1.2):
 /// - caret within `preedit`, no control characters in `commit` or `preedit`;
-/// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidates.len() <= CAND_MAX`;
+/// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidate_keys <= 1` (its range only: the shells do not read it where no
+///   cell is numbered), `candidates.len() <= CAND_MAX`;
+/// - `user_word_result <= 7`, and 0 while `user_word_marking`, which needs an `active_span_utf16_len` that is not 0 and no open window (the clients draw
+///   the active span as the marked part, and tell the user what Enter does then);
 /// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
 ///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
 /// - empty candidates: `candidate_selected == -1 && candidate_first == 0 && candidate_total == 0 && candidate_columns == 0`;
 /// - passive prediction row (`candidate_selected == -1 && !candidates.is_empty()`):
 ///   `candidates.len() <= 9 && candidate_first == 0 && candidate_total == candidates.len() as u32 && candidate_columns == 0 && (candidate_vertical == 0 || candidate_vertical == 2) && !preedit.is_empty() && candidates.iter().all(|c| cand_ok(c))`;
 /// - open window / entered prediction row (`candidate_selected >= 0`):
-///   `0 <= candidate_selected < candidates.len()`, `!preedit.is_empty()`, `u64(candidate_first) + candidates.len() <= u64(candidate_total)`, and `cand_ok` on every candidate;
+///   `0 <= candidate_selected < candidates.len()`, `u64(candidate_first) + candidates.len() <= u64(candidate_total)`, and `cand_ok` on every candidate;
+///   `preedit` may be empty (the symbol menu opens without a composition);
 /// - any other negative `candidate_selected < -1` is rejected.
 pub fn out_ok(o: &Out) -> bool {
     if o.cursor_utf16 as usize > o.preedit.len() || !text_ok(&o.commit) || !text_ok(&o.preedit) {
         return false;
     }
-    if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) {
+    if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) || o.candidate_keys > settings::SELECTION_KEYS_MAX {
+        return false;
+    }
+    if o.user_word_result > user_words::RESULT_MAX || (o.user_word_marking && (o.user_word_result != 0 || o.active_span_utf16_len == 0 || o.candidate_selected != -1)) {
         return false;
     }
     let pre_len = o.preedit.len() as u64;
@@ -1001,7 +1219,7 @@ pub fn out_ok(o: &Out) -> bool {
 }
 
 /// The client's checks of the `Out` inside a `Polled` snapshot, beyond `out_ok` (WIN-W1 §1.2):
-/// ran, no core error, no takeover, empty commit, non-empty preedit, and either `candidate_selected == -1`
+/// ran, no core error, no takeover, empty commit, non-empty preedit, no `user_word_result` (it answers a key), and either `candidate_selected == -1`
 /// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy/Pinyin).
 pub fn snapshot_ok(o: &Out) -> bool {
     out_ok(o)
@@ -1010,6 +1228,7 @@ pub fn snapshot_ok(o: &Out) -> bool {
         && !o.took_over
         && o.commit.is_empty()
         && !o.preedit.is_empty()
+        && o.user_word_result == 0
         && (o.candidate_selected == -1 || (o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0))
 }
 
@@ -1062,9 +1281,9 @@ pub fn line_text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')))
 }
 
-/// Diagnostic text: valid UTF-16 allowing `'\n'`, rejecting NUL, lone surrogates, and all other C0/C1 control characters.
+/// Diagnostic text: printable ASCII (U+0020 to U+007E) and `'\n'`, nothing else.
 pub fn diag_text_ok(s: &[u16]) -> bool {
-    char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| c == '\n' || !c.is_control()))
+    s.iter().all(|&u| matches!(u, 0x0A | 0x20..=0x7E))
 }
 
 #[cfg(test)]
@@ -1103,6 +1322,8 @@ mod tests {
             ctrl_punct: true,
             space_behavior: 1,
             simplified_output: true,
+            shift_punct: 1,
+            ctrl_punct_mode: 2,
         }
     }
 
@@ -1130,6 +1351,9 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }
@@ -1172,6 +1396,12 @@ mod tests {
             ClientMsg::SetFullWidth { ctx: 9, on: false },
             ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("，"), allow_learning: true },
             ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("😀"), allow_learning: false },
+            ClientMsg::ListUserWords { offset: 256, limit: 256 },
+            ClientMsg::ListUserWords { offset: 0, limit: 0 },
+            ClientMsg::RemoveUserWord { version: u64::MAX, index: 3 },
+            ClientMsg::DiscardUnreadable { version: 7, what: user_words::DISCARD_LINES },
+            ClientMsg::DiscardUnreadable { version: 0, what: user_words::DISCARD_CORRUPT },
+            ClientMsg::ClearUserWords,
         ]
     }
 
@@ -1203,6 +1433,16 @@ mod tests {
             ServerMsg::Diag { clear_gen: 4, empty: false, text: w("line1\nline2\n") },
             ServerMsg::Cleared { ok: false },
             ServerMsg::Cleared { ok: true },
+            ServerMsg::UserWords(UserWords::default()),
+            ServerMsg::UserWords(UserWords {
+                status: Status { version: u64::MAX, state: 1, reason: 0, total: 2, unreadable: 1, has_corrupt: true },
+                items: vec![
+                    UserWord { unfinished: false, reading: w("ㄩㄝˋ ㄒㄧㄣ"), word: w("閱心") },
+                    UserWord { unfinished: true, reading: w("ㄐㄧˊ ㄍㄜ˙"), word: w("𠮷個") },
+                ],
+            }),
+            ServerMsg::UserWordsDone { code: user_words::DONE },
+            ServerMsg::UserWordsDone { code: user_words::STALE },
         ]
     }
 
@@ -1284,16 +1524,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_19_version_and_refuse_and_pushed() {
-        assert!(PROTO == 19);
+    fn proto_20_version_and_refuse_and_pushed() {
+        assert!(PROTO == 20);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 19, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 20, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier (4..=18) and later (20) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 19 client reads their Refuse { 1 }.
-        for old_proto in (4u16..=18u16).chain([20u16]) {
+        // Earlier (4..=19) and later (21) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 20 client reads their Refuse { 1 }.
+        for old_proto in (4u16..=19u16).chain([21u16]) {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1416,6 +1656,69 @@ mod tests {
         }
     }
 
+    /// #496: `Out.user_word_marking` and `Out.user_word_result` are the last two bytes of the fixed header, at body offsets 58 and 59. A value out of range
+    /// is refused when it is read; what cannot go together is refused by `out_ok`, and a snapshot has no result.
+    #[test]
+    fn out_carries_the_mark_and_its_result_at_the_end_of_its_fixed_header() {
+        let marked = Out { user_word_marking: true, active_span_utf16_len: 1, took_over: false, commit: vec![], ..out() };
+        let said = |result| Out { user_word_result: result, ..out() };
+        let snapshot = |out| ServerMsg::Polled(Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out } });
+        for (m, at) in [(ServerMsg::Out(marked.clone()), 58), (snapshot(marked.clone()), 19 + 58)] {
+            let f = encode_server(12, &m).unwrap();
+            assert_eq!(f[HEADER_LEN + at..][..2], [1, 0], "at body offset {at}");
+            assert!(decode_server(&f) == Some((12, m)));
+            for v in 0..=u8::MAX {
+                for (offset, max) in [(at, 1), (at + 1, 7)] {
+                    let mut g = f.clone();
+                    g[HEADER_LEN + offset] = v;
+                    assert_eq!(decode_server(&g).is_some(), v <= max, "{v} at {offset}");
+                }
+            }
+        }
+        for result in 0..=u8::MAX {
+            let o = said(result);
+            assert_eq!(out_ok(&o), result <= 7, "result {result}");
+            assert_eq!(snapshot_ok(&Out { took_over: false, commit: vec![], ..o.clone() }), result == 0, "result {result} in a snapshot");
+            if result <= 7 {
+                let f = encode_server(12, &ServerMsg::Out(o.clone())).unwrap();
+                assert!(f[HEADER_LEN + 59] == result && decode_server(&f) == Some((12, ServerMsg::Out(o))));
+            }
+            assert_eq!(out_ok(&Out { user_word_result: result, ..marked.clone() }), result == 0, "marked, with result {result}");
+        }
+        assert!(out_ok(&marked) && snapshot_ok(&marked));
+        let row = Out { candidates: vec![w("他")], candidate_total: 1, ..marked.clone() };
+        assert!(out_ok(&row) && snapshot_ok(&row), "a prediction row may be there beside the mark");
+        assert!(!out_ok(&Out { active_span_utf16_len: 0, ..marked.clone() }), "nothing is marked");
+        assert!(!out_ok(&Out { user_word_marking: true, active_span_utf16_len: 1, ..open_out(9, 0, 9) }), "a mark and a window");
+    }
+
+    /// #477: `Out.candidate_keys` is one byte at body offset 57 of the fixed header, in an `Out` and in a snapshot; 0 and 1 round-trip and
+    /// anything else is refused when it is read and by `out_ok`.
+    #[test]
+    fn out_carries_candidate_keys_in_its_fixed_header() {
+        for keys in 0u8..=settings::SELECTION_KEYS_MAX {
+            let mut o = open_out(9, 0, 9);
+            o.candidate_keys = keys;
+            assert!(out_ok(&o), "candidate_keys={keys}");
+            let snap = Out { took_over: false, commit: vec![], candidate_selected: 0, ..o.clone() };
+            let polled = Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out: snap } };
+            // The snapshot's `Out` starts after its own 19 bytes.
+            for (m, at) in [(ServerMsg::Out(o), 57), (ServerMsg::Polled(polled), 19 + 57)] {
+                let f = encode_server(12, &m).unwrap();
+                assert_eq!(f[HEADER_LEN + at], keys, "candidate_keys sits at body offset {at}");
+                assert!(decode_server(&f) == Some((12, m)));
+                for v in 0..=u8::MAX {
+                    let mut g = f.clone();
+                    g[HEADER_LEN + at] = v;
+                    assert_eq!(decode_server(&g).is_some(), v <= 1, "candidate_keys={v}");
+                }
+            }
+        }
+        for bad in 2..=u8::MAX {
+            assert!(!out_ok(&Out { candidate_keys: bad, ..open_out(9, 0, 9) }), "candidate_keys={bad}");
+        }
+    }
+
     /// LINUX-C4C5 revision 3 (a): `Pick` and `SetAscii` end with the `allow_learning` byte; both values round-trip, the byte
     /// is strictly 0 or 1, and a body one byte short (the PROTO 9 layout) or one byte long is refused.
     #[test]
@@ -1490,7 +1793,7 @@ mod tests {
             let mut sz_cfg = base;
             sz_cfg.candidate_size = sz;
             let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-            assert_eq!(frame.len(), HEADER_LEN + 44, "ClientConfig body length in PROTO 17 is 44 bytes");
+            assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
             assert_eq!(frame[HEADER_LEN + 40], sz, "candidate_size sits at body offset 40");
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
         }
@@ -1502,11 +1805,20 @@ mod tests {
                     c.space_behavior = sb;
                     c.simplified_output = so;
                     let frame = encode_server(1, &ServerMsg::Config(c)).unwrap();
-                    assert_eq!(frame.len(), HEADER_LEN + 44, "ClientConfig body length in PROTO 17 is 44 bytes");
+                    assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
                     assert_eq!(frame[HEADER_LEN + 41], u8::from(cp), "ctrl_punct sits at body offset 41");
                     assert_eq!(frame[HEADER_LEN + 42], sb, "space_behavior sits at body offset 42");
                     assert_eq!(frame[HEADER_LEN + 43], u8::from(so), "simplified_output sits at body offset 43");
                     assert!(decode_server(&frame) == Some((1, ServerMsg::Config(c))));
+                }
+            }
+        }
+        for sp in 0u8..=settings::SHIFT_PUNCT_MAX {
+            for cm in 0u8..=settings::CTRL_PUNCT_MODE_MAX {
+                let c = ClientConfig { shift_punct: sp, ctrl_punct_mode: cm, ..base };
+                for (frame, m) in [ServerMsg::Config(c), ServerMsg::Welcome { build_hash: 1, config: c }].map(|m| (encode_server(1, &m).unwrap(), m)) {
+                    assert_eq!(frame[frame.len() - 2..], [sp, cm], "shift_punct and ctrl_punct_mode end the body, in this order");
+                    assert!(decode_server(&frame) == Some((1, m)));
                 }
             }
         }
@@ -1519,7 +1831,7 @@ mod tests {
             let fw = encode_server(1, &ServerMsg::Welcome { build_hash: 1, config: m_cfg }).unwrap();
             assert!(decode_server(&fw) == Some((1, ServerMsg::Welcome { build_hash: 1, config: m_cfg })));
         }
-        let bad: [fn(&mut ClientConfig); 21] = [
+        let bad: [fn(&mut ClientConfig); 25] = [
             |c| c.key_scheme = 2,
             |c| c.layout = 4,
             |c| c.punct_layout = 2,
@@ -1541,6 +1853,10 @@ mod tests {
             |c| c.loaded_packs_mask = 0x3FF,
             |c| c.loaded_packs_mask = 0x8000_0000,
             |c| c.loaded_packs_mask = u32::MAX,
+            |c| c.shift_punct = 2,
+            |c| c.shift_punct = 0xFF,
+            |c| c.ctrl_punct_mode = 3,
+            |c| c.ctrl_punct_mode = 0xFF,
         ];
         for (i, mutate) in bad.iter().enumerate() {
             let mut c = base;
@@ -1748,8 +2064,8 @@ mod tests {
     }
 
     #[test]
-    fn proto_19_accepts_all_9_pack_bits_and_refuses_proto_18_hello() {
-        assert_eq!(PROTO, 19);
+    fn proto_20_accepts_all_9_pack_bits_and_refuses_proto_19_hello() {
+        assert_eq!(PROTO, 20);
         assert_eq!(LOADED_PACKS_MAX_MASK, 0x1FF);
         for mask in [0x100u32, 0x1FF] {
             let mut cfg = cfg();
@@ -1757,17 +2073,17 @@ mod tests {
             let wire = encode_server(9, &ServerMsg::Config(cfg)).unwrap();
             assert!(decode_server(&wire) == Some((9, ServerMsg::Config(cfg))));
         }
-        for p in [17u16, 18, 20] {
+        for p in [17u16, 18, 19, 21] {
             let mut hello = encode_client(1, &ClientMsg::Hello { build_hash: BUILD_HASH, pid: 1, tid: 2, app_id: w("a.exe") }).unwrap();
             hello[4..6].copy_from_slice(&p.to_le_bytes());
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(1)), "PROTO {p} Hello is refused");
         }
     }
 
-    /// MEME9-S3: PROTO 17 `ClientConfig` byte layout. `loaded_packs_mask` is a u32 LE at 29..33, every later field moved
-    /// by 3, the body is exactly 44 bytes, and 41 / 43 / 45-byte bodies are refused for both `Config` and `Welcome`.
+    /// PROTO 20 `ClientConfig` byte layout. `loaded_packs_mask` is a u32 LE at 29..33 (MEME9-S3), `shift_punct` and `ctrl_punct_mode` are the last two
+    /// of exactly 46 bytes, and a 44-byte body (PROTO 17 to 19) or one of 41, 43, 45 or 47 bytes is refused for both `Config` and `Welcome`.
     #[test]
-    fn proto_17_client_config_offsets_and_exact_length() {
+    fn proto_20_client_config_offsets_and_exact_length() {
         let mut c = cfg();
         c.config_gen = 0x0102_0304_0506_0708;
         c.learning_status_flags = 3;
@@ -1778,8 +2094,10 @@ mod tests {
         c.ctrl_punct = true;
         c.space_behavior = 2;
         c.simplified_output = true;
+        c.shift_punct = 1;
+        c.ctrl_punct_mode = 2;
         let f = encode_server(1, &ServerMsg::Config(c)).unwrap();
-        assert_eq!(f.len(), HEADER_LEN + 44);
+        assert_eq!(f.len(), HEADER_LEN + 46);
         let b = &f[HEADER_LEN..];
         assert_eq!(&b[0..8], &0x0102_0304_0506_0708u64.to_le_bytes());
         assert_eq!(b[26], 3, "learning_status_flags stays at 26");
@@ -1790,13 +2108,15 @@ mod tests {
         assert_eq!(b[41], 1, "ctrl_punct at 41");
         assert_eq!(b[42], 2, "space_behavior at 42");
         assert_eq!(b[43], 1, "simplified_output at 43");
+        assert_eq!(b[44], 1, "shift_punct at 44");
+        assert_eq!(b[45], 2, "ctrl_punct_mode at 45");
         assert!(decode_server(&f) == Some((1, ServerMsg::Config(c))));
         let welcome = encode_server(1, &ServerMsg::Welcome { build_hash: 5, config: c }).unwrap();
-        let wb_start = welcome.len() - 44;
-        assert_eq!(&welcome[wb_start..], b, "Welcome carries the same 44-byte ClientConfig after build_hash");
+        let wb_start = welcome.len() - 46;
+        assert_eq!(&welcome[wb_start..], b, "Welcome carries the same 46-byte ClientConfig after build_hash");
         for frame in [f.clone(), welcome.clone()] {
-            for len in [41usize, 43, 45] {
-                let cut = frame.len() - 44 + len;
+            for len in [41usize, 43, 44, 45, 47] {
+                let cut = frame.len() - 46 + len;
                 let mut g = frame[..cut.min(frame.len())].to_vec();
                 g.resize(cut, 0);
                 let n = g.len() as u32;
@@ -1813,15 +2133,15 @@ mod tests {
         }
     }
 
-    struct Rng(u64);
+    pub(crate) struct Rng(pub u64);
     impl Rng {
-        fn next(&mut self) -> u64 {
+        pub(crate) fn next(&mut self) -> u64 {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
             self.0 ^= self.0 >> 27;
             self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
         }
-        fn below(&mut self, n: usize) -> usize {
+        pub(crate) fn below(&mut self, n: usize) -> usize {
             (self.next() % n as u64) as usize
         }
     }
@@ -1899,5 +2219,195 @@ mod tests {
             }
             decode_all(&f);
         }
+    }
+
+    /// Names the seed and the round of a random test that fails, also when the code under test panics.
+    pub(crate) struct Round(pub u64, pub u32);
+    impl Drop for Round {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("seed {:#x}, round {}", self.0, self.1);
+            }
+        }
+    }
+
+    /// A count larger than what is left of the message, or than the list may hold, is refused; the largest ones do not wrap around.
+    #[test]
+    fn an_out_that_announces_more_text_than_it_carries_is_refused() {
+        let empty = Out {
+            commit: vec![],
+            preedit: vec![],
+            cursor_utf16: 0,
+            english_run_utf16_start: 0,
+            english_run_utf16_len: 0,
+            active_span_utf16_start: 0,
+            active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
+            candidates: vec![],
+            ..out()
+        };
+        let f = encode_server(1, &ServerMsg::Out(empty)).unwrap();
+        assert_eq!(f.len(), HEADER_LEN + 72);
+        assert!(decode_server(&f).is_some());
+        for at in [60usize, 64, 68] {
+            for n in [1u32, 0x8000_0000, 0x8000_0001, u32::MAX] {
+                let mut g = f.clone();
+                g[HEADER_LEN + at..HEADER_LEN + at + 4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_server(&g).is_none(), "count {n:#x} at body offset {at}");
+            }
+        }
+        // One candidate more than the list may hold, all of them there (empty strings, four bytes each).
+        for (n, ok) in [(CAND_MAX, true), (CAND_MAX + 1, false)] {
+            let mut g = f.clone();
+            g[HEADER_LEN + 68..HEADER_LEN + 72].copy_from_slice(&(n as u32).to_le_bytes());
+            g.resize(g.len() + 4 * n, 0);
+            let len = g.len() as u32;
+            g[..4].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(decode_server(&g).is_some(), ok, "{n} candidates");
+        }
+    }
+
+    #[test]
+    fn a_refuse_is_read_whatever_its_version_but_only_whole() {
+        let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_LIMIT }).unwrap();
+        for p in [0u16, 18, 20, u16::MAX] {
+            let mut g = f.clone();
+            set_proto(&mut g, p);
+            assert!(matches!(decode_server(&g), Some((7, ServerMsg::Refuse { reason: REFUSE_LIMIT }))), "PROTO {p}");
+            for len in [f.len() - 1, f.len() + 1] {
+                let mut h = g.clone();
+                h.resize(len, 0);
+                h[..4].copy_from_slice(&(len as u32).to_le_bytes());
+                assert!(decode_server(&h).is_none(), "PROTO {p}, {len} bytes");
+            }
+        }
+    }
+
+    /// `Diag.text` is printable ASCII and `\n`, nothing else (docs/spec/windows-tip.md §5.3).
+    #[test]
+    fn diag_text_is_printable_ascii_and_line_feeds_only() {
+        let frame = |text: Vec<u16>| encode_server(1, &ServerMsg::Diag { clear_gen: 1, empty: false, text }).unwrap();
+        for bad in ["é", "中", "\u{202E}", "\u{2028}", "a\u{1F600}b", "\r", "\t", "\u{7F}", "\0"] {
+            assert!(decode_server(&frame(w(bad))).is_none(), "{:?}", bad.escape_unicode().to_string());
+        }
+        for u in 0..=u16::MAX {
+            assert_eq!(diag_text_ok(&[u]), u == 0x0A || (0x20..=0x7E).contains(&u), "U+{u:04X}");
+        }
+        assert!(decode_server(&frame(w(" ~\nt=1 event=ascii tag=ascii_on\n"))).is_some());
+    }
+
+    #[test]
+    fn header_wants_the_whole_message_and_no_more() {
+        let frame = |len: usize, announced: u32| {
+            let mut f = vec![0u8; len];
+            f[..4].copy_from_slice(&announced.to_le_bytes());
+            f
+        };
+        let whole = frame(HEADER_LEN, HEADER_LEN as u32);
+        for n in 0..HEADER_LEN {
+            assert!(header(&whole[..n]).is_none(), "{n} bytes");
+        }
+        assert!(header(&whole).is_some());
+        for announced in [0u32, 15, 17, u32::MAX] {
+            assert!(header(&frame(HEADER_LEN, announced)).is_none(), "announces {announced}");
+        }
+        assert!(header(&frame(MAX_LEN, MAX_LEN as u32)).is_some());
+        assert!(header(&frame(MAX_LEN + 1, MAX_LEN as u32 + 1)).is_none());
+    }
+
+    #[test]
+    fn read_frame_reads_nothing_after_a_length_out_of_bounds() {
+        for n in [0u32, 15, MAX_LEN as u32 + 1, u32::MAX] {
+            let mut calls = 0;
+            let got = read_frame(13, |b| {
+                calls += 1;
+                b.copy_from_slice(&n.to_le_bytes());
+                Ok(())
+            });
+            assert_eq!((got, calls), (Err((13, 4)), 1), "announces {n}");
+        }
+        let f = encode_client(1, &ClientMsg::GetConfig).unwrap();
+        assert_eq!(f.len(), HEADER_LEN);
+        let mut at = 0;
+        let got = read_frame(13, |b| {
+            b.copy_from_slice(&f[at..at + b.len()]);
+            at += b.len();
+            Ok(())
+        });
+        assert_eq!(got, Ok(f.clone()));
+    }
+
+    /// The protocol is looked at before the body: a `Hello` of an unknown version is answered whatever it holds, one of this version must be whole.
+    #[test]
+    fn a_first_hello_without_a_body_is_a_version_mismatch_or_dropped() {
+        let hello = |p: u16| {
+            let mut f = encode_client(5, &ClientMsg::GetConfig).unwrap();
+            set_proto(&mut f, p);
+            f[6..8].copy_from_slice(&T_HELLO.to_le_bytes());
+            f
+        };
+        let mut s = HostSession::accepting(&compat::OLD_WIRES);
+        assert!(matches!(s.accept(&hello(16)), Accept::VersionMismatch(5)));
+        assert!(s.version() == WireVer::V20);
+        let mut s = HostSession::accepting(&compat::OLD_WIRES);
+        assert!(matches!(s.accept(&hello(PROTO)), Accept::Drop));
+        assert!(s.version() == WireVer::V20);
+    }
+
+    /// However the bytes of a message arrive, the same message comes out; one that breaks off says how many bytes came.
+    #[test]
+    fn read_frame_does_not_depend_on_how_the_bytes_arrive() {
+        const SEED: u64 = 0xA409_3822_299F_31D0;
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut whole, mut cut_off) = (0, 0);
+        for i in 0..20_000 {
+            at.1 = i;
+            let mut f: Vec<u8> = (0..HEADER_LEN + r.below(200)).map(|_| r.next() as u8).collect();
+            let n = f.len();
+            f[..4].copy_from_slice(&(n as u32).to_le_bytes());
+            let cut = if r.below(2) == 0 { n } else { r.below(n) };
+            let mut pos = 0;
+            let got = read_frame(13, |b| {
+                let mut filled = 0;
+                while filled < b.len() {
+                    if pos == cut {
+                        return Err((109, filled));
+                    }
+                    let k = (1 + r.below(9)).min(b.len() - filled).min(cut - pos);
+                    b[filled..filled + k].copy_from_slice(&f[pos..pos + k]);
+                    filled += k;
+                    pos += k;
+                }
+                Ok(())
+            });
+            if cut == n {
+                assert_eq!(got, Ok(f));
+                whole += 1;
+            } else {
+                assert_eq!(got, Err((109, cut)));
+                cut_off += 1;
+            }
+        }
+        assert!(whole > 5_000 && cut_off > 5_000, "{whole} whole, {cut_off} cut off");
+    }
+
+    /// Whatever 16-bit units a symbol has: valid UTF-16 or refused, and never more than its limits.
+    #[test]
+    fn symbol_utf16_ok_takes_only_whole_short_text() {
+        const SEED: u64 = 0x082E_FA98_EC4E_6C89;
+        const EDGES: [u16; 14] = [0x41, 0x4E00, 0xFF0C, 0xD83D, 0xDE00, 0xD800, 0xDFFF, 0x00, 0x7F, 0x85, 0x2028, 0x202E, 0x2066, 0x3000];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let mut taken = 0;
+        for i in 0..100_000 {
+            at.1 = i;
+            let s: Vec<u16> = (0..r.below(20)).map(|_| if r.below(8) == 0 { r.next() as u16 } else { EDGES[r.below(if i % 2 == 0 { 3 } else { EDGES.len() })] }).collect();
+            if symbol_utf16_ok(&s) {
+                let text = String::from_utf16(&s).expect("valid UTF-16");
+                assert!((1..=SYMBOL_MAX_SCALARS).contains(&text.chars().count()) && text.len() <= SYMBOL_MAX_UTF8 && s.len() <= SYMBOL_MAX_UTF16 && line_text_ok(&s));
+                taken += 1;
+            }
+        }
+        assert!(taken > 10_000, "{taken} taken");
     }
 }

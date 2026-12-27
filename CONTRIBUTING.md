@@ -98,7 +98,7 @@ target/release/shanjie-eval lexbin build --out "$(mktemp -d)/lexicon-core.sjlx" 
 
 `shanjie-eval` 與 `shanjie-replay` 的 `--lexicon-bin <檔>` 改從這個檔映射主詞庫（stderr 印 `lexicon: source=mmap`），輸出不變。不要把它放進 `data/lexicon`：引擎看到資料目錄裡有它就會映射，測試與評測的文字那一邊就不再是文字建的。`make test-swift` 的資源資料夾會用 `target/release/shanjie-eval` 自己建一份（含下一段的 `predidx-core.sjpi`），所以它會先編評測 CLI。
 
-**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫（含數字表）、預測索引、封頂後的分數與通語的索引檔都映射」的鏡像資料夾上重跑一遍。
+**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 與同資料夾的 `kn.sjkn`、`classes.sjc` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。換這三個模型檔的任何一個之後，自己建的那一份要重建。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫（含數字表）、預測索引、封頂後的分數與通語的索引檔都映射」的鏡像資料夾上重跑一遍。
 
 **通語的索引檔**：`bigram.sjli`（通語的詞表位移與前文退讓值，格式、驗證與建法見 `docs/spec/models.md` §2.4）也不在 repo 裡，不是模型、不在 `data/models.tsv`；不要把它放進 `data/lm`：引擎載入 `bigram.sjlm` 時看到旁邊有它就會映射，換模型之後留下的舊檔會讓載入失敗。App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `shanjie-eval lmidx build` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到通語的解析、這個檔的讀寫，或數字表與它在 `lexicon-core.sjlx` 裡的段時，也跑 `make test-rust-mapped`。
 
@@ -113,7 +113,7 @@ for a in 1 2 3; do for p in chat formal; do for s in on off; do $B run --arm $a 
 $B report $OUT      # 各類鍵的 p50／p95（開、關、差）、停下的數、各種起點的佔比、各呼叫點的時間、最慢 20 鍵
 ```
 
-`report` 另印數字層的表（SLOWKEY-0，契約 `slowkey-0.md`）：音節中間鍵按「數字鍵開頭／字母鍵開頭 × 單位長」的 p50／p95／最慢（預測列開、關各一份）、數字鍵開頭鍵的拆分（預測列、`decide` 裡的 `lp_d`、`tail_units`、`lp_z` 兩支各自的「找看過的詞與查表」與「逐詞打分」、其他）與桶條目數、逐詞打分的詞數的中位數（單一未完成單位的尾段只對前文看過的詞逐詞打分，SLOWKEY-1）、最慢 20 鍵的拆分與尾段，最後是第 1 臂 4 個程序各一個的停止統計量（任何一個 > 0.5 或沒有符合的鍵就印 STOP）。
+`report` 另印數字層的表（SLOWKEY-0，契約 `slowkey-0.md`）：音節中間鍵按「數字鍵開頭／字母鍵開頭 × 單位長」的 p50／p95／最慢（預測列開、關各一份）、數字鍵開頭鍵的拆分（預測列、`decide` 裡的 `lp_d`、`tail_units`、`lp_z` 兩支（前面有數字、沒有數字）、其他）與那一段的項目數、逐詞打分的詞數的中位數（只有前文看過的詞與詞包改到的詞逐詞打分）、最慢 20 鍵的拆分與尾段，最後是第 1 臂 4 個程序各一個的停止統計量（任何一個 > 0.5 或沒有符合的鍵就印 STOP）。
 
 **探針的背景臂**（預測列在背景算，`docs/spec/prediction.md` §12）：`run` 加 `--pred-async now|drop`（要帶 `--pred on`）打開 `Engine::set_pred_async`，同一個程序、同一個按鍵序列。`now`：每個可能產生工作的呼叫（`key`、`pick`、`apply_rerank`）之後、記錄之前，取工作、算、套用，三段各自計時（紀錄裡的事件 `k` 只計 `Engine::key` 本身，`j` 是 `PredJob::run`，`u` 是 `apply_pred_job`），等於背景工作永遠來得及；`drop`：工作取走後丟掉，等於永遠來不及，只剩讀列的按鍵自己同步補算。背景臂寫 `arm<N>-<檔位>-now.*`、`arm<N>-<檔位>-drop.*`（`rows.tsv`、`pred.txt`、`sent.txt`），同步臂另寫 `arm<N>-<檔位>.sent.txt`（每次送出的字與位置）。引擎的探針紀錄在背景臂只含規劃那一段與補算（呼叫點 `catch_up`），`predict_*_capped` 的查詢在 `PredJob::run` 裡，所以背景臂不印覆蓋表。
 

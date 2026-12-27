@@ -24,7 +24,7 @@
 ### 1.2 什麼時候有預測列
 
 - 必須同時成立：已載入語言模型、`set_prediction` 開著（預設開）、游標在組字區尾端、候選窗關閉、沒有開著的英文段（`run`）。例外：非英數狀態、全是字母的英文段（Shift 開的或直接中英混打回退開的）有自己的預測列（§3.5：中英混合詞與英文補完），不需要語言模型。
-- 重算的時機：注音鍵放進未完成音節、完成一個音節、Backspace 刪未完成音節的符號、開始新的未完成音節，以及標準／倚天注音排列下直接從預測列（`choose_pred`：`Tab → Enter/1–9` 或滑鼠 `pick`）選取中文詞後仍留在非空組字區且游標在尾端時（進入被動接續預測狀態 `pred_chain`，含 `MS_MAX_SYLLABLES` 滾動送出前段後的尾端；在候選窗內選取延長預測項不觸發接續）；這些處理完仍符合上一條時才重算或規劃（引擎內以 `pred_dirty` 標記，鍵與滑鼠 `pick` 處理完在 `cap_after` 後統一更新）。詞庫沒有的音節不完成時（`finish_syllable` 提早返回），預測列不變。
+- 重算的時機：注音鍵放進未完成音節、完成一個音節、Backspace 刪未完成音節的符號、開始新的未完成音節，以及標準／倚天注音排列下直接從預測列（`choose_pred`：`Tab → Enter/1–9` 或滑鼠 `pick`）選取中文詞後仍留在非空組字區且游標在尾端時（進入被動接續預測狀態 `pred_chain`；在候選窗內選取延長預測項不觸發接續）；這些處理完仍符合上一條時才重算或規劃（引擎內以 `pred_dirty` 標記，鍵與滑鼠 `pick` 處理完在 `cap_after` 後統一更新）。詞庫沒有的音節不完成時（`finish_syllable` 提早返回），預測列不變。
 - 其他所有狀態變化都清掉預測列（並重設 `pred_chain`）：標點、聲調符號放進空組字區、開候選窗、候選窗裡的按鍵、游標移動、刪音節、送出、Esc、`reset`、`set_profile`、`set_demote`、`set_rerank`、`set_prediction(false)`、英文補完／中英混合詞預測列選取（`apply_word_pred`／`apply_mixed_pred`）、回傳碼 4、組字區達到 `MAX_SYLLABLES`（128）而自動送出。
 - Option+Backspace（`docs/spec/keys-and-composition.md` §4.1 規則 1w）清空舊預測列並撤銷舊工作。刪除後仍有開啟的英文段、數字串或未完成的縮寫單位時重算，讓剩餘單位仍可用 Tab 選字。刪除已完成的詞、最後一個未完成單位或在組字起點時不建立新的預測工作。
 - 什麼都不做的鍵（例如游標已在尾端時按 → 或 End）不清預測列。
@@ -54,7 +54,7 @@
 - 候選：詞庫裡至少有一個讀音與單位相容的字串，同一個字串只算一次；§2.6 排除的（詞, 讀音）不算相容。
 - 兩層：第一層是 `succ(v)` 裡的候選，第二層是其餘候選；每個候選帶「是否後繼詞」旗標。
 - 順序（S）：先第一層、再第二層；層內依序比 -分數、字數、讀音字串、詞的 code point。
-- 讀音字串是達到 `lp_max` 的相容讀音中字串最小的那個，音節以 `-` 相接（`predict.py` 的 `det_key`）。`lp_max` 是這個詞在相容讀音裡最高的 capped 分數，也就是 bucket 順序裡第一個相容的項目。
+- 讀音字串是達到 `lp_max` 的相容讀音中字串最小的那個，音節以 `-` 相接（`predict.py` 的 `det_key`）。`lp_max` 是這個詞在相容讀音裡最高的 capped 分數，也就是索引順序（§2.4）裡第一個相容的項目。
 - 取前 `limit` 個。實作上每一層先 `select_nth_unstable_by` 再排序，結果與全排序相同。
 - 每個項目帶的讀音就是上面達到 `lp_max` 的那個相容讀音；選取時用它換掉組字區的音節。
 
@@ -67,10 +67,15 @@
 
 ### 2.4 索引
 
-- 索引把詞庫項目依 (-lp、字數、讀音、詞) 排序，再依第一個音節的每個符號前綴分桶（`by_prefix`），查詢只掃第一個單位符號序列對應的桶。主詞庫部分的 `by_prefix` 是依鍵排序的扁平表（`Prefixes`），查詢用二分搜尋；它和 `ents`、`rd_to_lex` 可以從預編譯檔 `predidx-core.sjpi` 經載入期暫時映射驗證後解除映射，改由 `BlockFile`＋共用 4 KiB `BlockCache` 隨需讀取，不在載入時於 heap 建表（`docs/spec/prediction-index-binary.md`；同一個檔也帶主詞庫封頂後的分數），兩條路的輸出相同。
-- 索引分兩部分（`docs/spec/lexicon-and-packs.md` §1.5）：主詞庫的部分（`IndexCore`，掛在封頂後的主詞庫上，引擎之間共用）與詞包層的部分（`IndexLayer`，只有層的讀音的項目）。每一部分各自排序、分桶，項目都是同樣的 24 位元組（`Ent`：`lp: f64`、`wid`、`wix`、`rd`、`wlen` 各 `u32`），不存詞的字串：`wix` 是詞的編號，主詞庫的詞是它在主詞庫 `by_word` 的位置（位元組序，所以同詞同 `wix`、主詞庫部分排序時 `wix` 的大小等於詞的位元組序），層自己的詞接在主詞庫的詞之後（層 `by_word` 的位置加主詞庫的詞數）；詞由共用的 `Lexicon` 取出（`Lexicon::word_by_wix`）。讀音也不複製：`rd`（所屬部分內讀音文字序的名次，四個只有聲調的音節所在的讀音不列入）經 `rd_to_lex` 對到 `Lexicon` 的讀音編號，音節編號與名稱都讀 `Lexicon`，`syls` 以詞庫的音節編號索引（只有聲調的四個音節是 `None`）。主詞庫部分的 `ents` 以主詞庫的條目數 `main_ents` 為上界預配、建好後緊縮，`by_prefix` 各桶建好後緊縮。
+- 索引把詞庫項目依 (-lp、字數、讀音、詞) 排序（「索引順序」），另外存一份照讀音排的順序（「讀音順序」：先照讀音的音節編號序列，再照索引順序；音節編號先照注音符號、再照聲調）。打了一半的音節（前綴）或打完的音節要的項目，在讀音順序裡是連續的一段。主詞庫部分的表可以從預編譯檔 `predidx-core.sjpi` 經載入期暫時映射驗證後解除映射，改由 `BlockFile`＋共用 4 KiB `BlockCache` 隨需讀取，不在載入時於 heap 建表；沒有這個檔時在記憶體建同一份位元組。段的內容見 `docs/spec/prediction-index-binary.md` §3，兩條路的輸出相同。
+- **一個單位的查詢**（`predict/run.rs`；`limit` 在 1 到 1,024 之間）只算會上榜的詞，結果和逐一計分整段再排序逐位元相同：
+  - 前文看過的詞（第一層）：由這一段的第一個字清單（`fc_list`）得到幾段模型編號，只走前文那一列的這幾段。前文是句首、只有一個未完成單位、沒有字數上限、`limit` ≤ 27、出貨的兩種設定之一時，改用載入或換詞包時算好的前 27 名（`StartTotals`）。
+  - 沒看過的詞（第二層）：每個項目有一個不低於真正分數的上界（`ub`），照上界由高往低取來計分，到剩下的上界都**嚴格低於**第 `limit` 名為止（同分還要比字數、讀音、詞）。
+  - 數字之後，看過的詞改讀數字表那一列照讀音排的清單，其他詞的上界加同一個常數；英文之後，英文表那一列的詞自成第一層，其餘照上面。
+- **其他查詢**（省略韻母的切法、評測的 `--abbr` 用的 `Mode::PT`、自訂 λ、更大的 `limit`）逐一計分符合的項目。符合與否先看項目的第二個音節與字數（`s2`），第三個音節起才讀讀音。同一鍵的各種切法先一起排好（`predict/cuts.rs`）：第一個單位相同的切法只走一次那個單位的段，把每個項目分給符合的切法；任何一鍵走過的項目不超過 100,000 個（測試 `the_abbreviations_are_the_definitions_on_the_shipped_data`）。
+- 索引分兩部分（`docs/spec/lexicon-and-packs.md` §1.5）：主詞庫的部分（`IndexCore`，掛在封頂後的主詞庫上，引擎之間共用）與詞包層的部分（`IndexLayer`，只有層的讀音的項目）。每一部分各自照兩種順序排好，項目都是同樣的 24 位元組（`Ent`：`lp: f64`、`wid`、`wix`、`rd`、`wlen` 各 `u32`），不存詞的字串：`wix` 是詞的編號，主詞庫的詞是它在主詞庫 `by_word` 的位置（位元組序，所以同詞同 `wix`、主詞庫部分排序時 `wix` 的大小等於詞的位元組序），層自己的詞接在主詞庫的詞之後（層 `by_word` 的位置加主詞庫的詞數）；詞由共用的 `Lexicon` 取出（`Lexicon::word_by_wix`）。讀音也不複製：`rd`（所屬部分內讀音文字序的名次，四個只有聲調的音節所在的讀音不列入）經 `rd_to_lex` 對到 `Lexicon` 的讀音編號，音節編號與名稱都讀 `Lexicon`，`syls` 以詞庫的音節編號索引（只有聲調的四個音節是 `None`）。主詞庫部分的 `ents` 以主詞庫的條目數 `main_ents` 為上界預配、建好後緊縮。
 - 層部分的排序鍵 (-lp、字數、讀音) 都相同時，一律比詞的位元組：層的 `wix` 不在主詞庫詞的位元組序裡（層自己的詞編號在主詞庫之後），所以層部分的 `wix` 只用來去重與取字串，不當排序鍵。層接管的讀音裡從主詞庫複製來的項目與詞包項目照同一條規則排（`core/tests/pack_layer.rs` 的固定案例）。
-- 查詢時把兩部分的桶歸併成一個順序：主詞庫裡被層取代的讀音的項目跳過（每個項目一個位元）；層的每個讀音記著它在主詞庫讀音名次裡的位置，兩部分的項目才比得出「讀音」那一欄的先後；層的項目少，所以主詞庫在層的下一個項目之前的那一段用跳躍搜尋找出來、整段照發。歸併出來的順序和把詞包列併進一份文字建的索引相同（`core/tests/pack_layer.rs` 逐桶比對）。
+- 查詢時兩部分各取自己的那一段、合成一個順序：主詞庫裡被層取代的讀音的項目跳過（每個項目一個位元）；層的每個讀音記著它在主詞庫讀音名次裡的位置，兩部分的項目才比得出「讀音」那一欄的先後。結果和把詞包列併進一份文字建的索引相同（`core/tests/pack_layer.rs` 逐前綴比對）。各前綴、各音節的機率總和也分兩部分：主詞庫的在檔裡，層只記它改變了多少（`run::Change`）
 - 數字後接詞與英文後接詞的最佳項目（`DigitWords`）也分兩部分：主詞庫部分的答案每個詞集合算一次、掛在共用的索引上；層只記最佳項目被層改掉的詞。
 - 主詞庫的部分在第一次需要時建立（要數百毫秒，所以引擎載入模型後就建好，不等第一個鍵），每個（主詞庫, 模型）組合建一次；層的部分每個引擎建一次。`Index::new` 是不共用、整個自己建的版本（評測 CLI 與測試用）。
 
@@ -89,7 +94,7 @@
 - 第 4 欄是 `refill-pred` 的列（詞庫原本沒有的字）照常預測；詞庫已有的字的補讀音與多字詞的另一個讀音都是 `refill`，不進預測列。
 - 解碼、同音候選窗（音節打完後的完整詞庫清單）、讀音項、雙拼、漢語拼音、數字判讀的 `lp_z`、零鍵接續都看完整詞庫，不受這一條影響：被排除的讀音打完整個音節後照樣選得到。
 - 實作：載入時從這兩個檔的 `refill` 列收集（詞編號 `wix`, 詞庫讀音編號）成一份只在記憶體的集合（`lm::PredExcl`），掛在封頂後的主詞庫上（`CappedCore`），每個 `predict::Index` 共用同一份。三條載入路徑都收集：整份文字（`CappedCore::build`）、串流（`CapMask::feed_line_view`）、映射（`CapMask::feed_curated_line_view`，在只處理 `slang` 列的提前返回之前）。索引（`IndexCore`、`IndexLayer`）與 `predidx-core.sjpi` 照舊收全部項目，集合也不進 `cap_bits_sha256`。
-- `tiered`（`predict`、數字後、英文後三種查詢共用的掃描）在相容判斷之後、以詞去重之前跳過集合裡的項目：先跳過再去重，被排除的讀音就不會擋掉同詞的其他讀音；也在分層計數與 `limit` 之前，名次照常補位。單一未完成單位的快速路徑（不讀讀音就算相容）同樣經過這一步。查集合先看詞編號的位元，只有命中的詞才讀它的讀音編號。
+- 三種查詢（`predict`、數字後、英文後）都在相容判斷之後、以詞去重之前跳過集合裡的項目：先跳過再去重，被排除的讀音就不會擋掉同詞的其他讀音；也在分層計數與 `limit` 之前，名次照常補位。只有一個單位的查詢（不讀讀音就算相容）同樣經過這一步。查集合先看詞編號的位元，只有命中的詞才讀它的讀音編號。
 - 學習記錄不解除排除：學習只在已列出的候選之間重排。
 - Python 參考實作：`ime.Lexicon.pred_excl` 收集同樣的（讀音, 詞），`predict3.reference` 在去重前跳過；`predict3.compatible_entries` 是不排除的完整相容集合，給數字判讀的 `lp_z` 用。
 - 驗證：`predict::tests::refill_readings_are_left_out_before_the_word_dedupe`（精確排除、去重前、`refill-pred` 照常、索引項目數不變）、`lm::tests::pred_excl_is_the_same_on_every_load_path`（三條路徑同一份集合、不改封頂位元）、`core/tests/engine_predict.rs` 的 `refill_readings_stay_in_the_lexicon_and_out_of_the_prediction_list`（出貨資料的每一列 `refill`：詞庫還有、預測列沒有；映射執行時走映射載入的集合）；`eval/golden/sp-predict.txt` 不因補讀音改變。
@@ -121,19 +126,19 @@
 單一管線，依序執行：
 
 1. 查詢：每個起點呼叫 `predict(…, limit)`（引擎一律走 `predict_capped`／`predict_digits_capped`／`predict_english_capped`，字數上限關著時上限是空的，結果和 `predict` 相同；見下段）。學習記錄裡有任何一筆的讀音可能符合這個起點的單位序列（`reading_matches_in`）時 `limit = PREDICT_SCAN`（27），其餘（含學習記錄是空的）`limit = PREDICT_MAX`（9）。新詞記錄（`NEWWORD`）不算「可能符合」。沒有符合的記錄時所有權重都是 0，兩種做法結果相同。
-2. 保留：每個起點只留兩種項目，在 `predict` 原始輸出裡的索引小於 9 的，或學習權重 > 0 的；索引在下面第 3 步顯示字串過濾之前算（字數上限開著時，超過字數上限的候選已在 `tiered` 掃描時略過，不佔這個索引）。
+2. 保留：每個起點只留兩種項目，在 `predict` 原始輸出裡的索引小於 9 的，或學習權重 > 0 的；索引在下面第 3 步顯示字串過濾之前算（字數上限開著時，超過字數上限的候選已在查詢時略過，不佔這個索引）。
 3. 過濾：拿掉與「該起點到游標目前顯示的字串」相同的項目（例如已經解成「奶茶」就不再列「奶茶」）。
 4. 長起點串接：依起點由遠到近串成一串 L，同一個詞留第一個位置、權重取所有副本中最大者。
 5. 組合：head = L 裡權重 > 0 的項目（照 L 的順序）加 L 前 3 個位置（`PREDICT_LONG_CAP = 3`）裡權重 0 的項目；tail = L 其餘權重 0 的項目；整串 = head、游標起點的項目、tail、詞中間起點的項目（由遠到近）。
 6. 排序：依權重由大到小做穩定排序，學過的項目排到最前面。
 7. 去重（同一個詞留第一個）並取前 9 個。
-8. 小模型排序：只在背景模式（§12，`set_pred_async` 開）、殼打開了 `set_pred_model`（`Engine::set_pred_model`，C ABI `shanjie_engine_set_pred_model`，預設關；macOS 殼只在背景模式而且診斷偏好鍵 `predictionModel` 為真時打開（沒有這個鍵算關，`docs/spec/macos-shell.md` §14.1），Windows 與 Linux 的殼不開，§12.2），而且語意校正生效時（`Engine::jobs_on`：載入了會意 `tinylm.sjtl`、語意校正開、降權表開；`docs/spec/semantic-rerank.md` §1.2）。學過的項目（權重 > 0）留在前面、順序不變，其餘項目依會意給的每字對數機率（`log10 P(詞 | 前文) ÷ 字數`）由大到小做穩定排序（相同的值保留第 7 步的順序）。「前文」是左前文接上組字區在該項目起點之前顯示的字（`PQuery::before`，規劃時算好）；左前文取語意校正工作讀的那份（模型宣告左前文長度時是 `left_full`，否則是 `left`；`docs/spec/semantic-rerank.md` §5.2）。分數在工作裡算（`PredJob::run` 的 `score_hits`，背景執行緒）：每個起點最多提出 `PREDICT_MAX` 個詞（決定該起點的鍵長，`key_for_pred`）：它查詢的前 `PREDICT_MAX` 個結果去掉該起點目前顯示的字（第 3 步本來就會濾掉）後去重；縮寫的各切法共用游標起點，先照第 3 步的規則合併（同一個詞留後繼類、分數高的那個，再依後繼類、分數、字數、讀音、詞排序）再取前 `PREDICT_MAX` 個（第 2 步只為了權重才留更後面的結果，而學過的項目不重排，所以它們不需要分數），規劃時每個起點的學習權重若已知（`PQuery::weights`：門檻掃描學習紀錄時順便記下每個相符讀音的 `lookup` 結果；`scan_gate` 關時沒有掃描，為 `None`），工作先自己跑第 2 到 7 步（`assemble_row`，與 `finish_pred` 共用同一個函式），只對最後列上未學過的項目打分，未學過的少於 2 個或列裡有英文項目時整列不跑模型；權重未知時照舊對提出的詞全部打分。每個有詞要打的起點各呼叫一次 `TinyLm::ll_pred_at`（語意校正工作用的共用前綴路徑；用預測列自己的暫存 `pred_scratch`，第一次用到才配置，從不借給重排工作；被另一個共用同一模型的預測列工作占著時，或規劃之後有引擎清過前文時回 `None`），鍵用 `key_for_pred`、長度取該起點最長的詞，只在這個執行緒上算（`rowpool::scope(None, …)`，不進重排的執行緒池）。`key_for_pred` 是起點前文的 `key_for_len`，但前文超過 `PRED_KEY_MAX`（55）個字時先從開頭切掉最少幾個整段 `PRED_KEY_STEP`（16）個字，讓剩下的不超過 55 個字；所以前文變長時，鍵的開頭每 16 個字才移動一次，而不是每個字都移動（重排工作照舊用整段前文的 `key_for_len`）。跨鍵前綴快取：`pred_scratch` 留著上一次呼叫算過的最長那個前綴（它的 token、每層的 K／V 列、最後一層之後每列的殘差；`PredCache` 的 `toks`／`kv`／`x`，固定一份，只配給 `pred_scratch`；那次呼叫最長的前綴整段都是留著的列時，留著的不換），下一次呼叫的每個前綴與它相同的開頭幾列直接從它讀（不複製），只算後面的列，`kv` 只放算出來的列；留著的前綴在 Pass 2 讀完之後才換成這次的（換之前先把長度設為 0，中途停下或鎖中毒都不會留下寫一半的快取，中毒時也不沿用）；位置編碼是絕對位置，前綴相同的列算出的值本來就相同，所以分數與從空的暫存算逐位元相同（Apple Accelerate 上這只對 `d >= APPLE_PREFIX_KV_MIN_D` 的模型成立，較小的模型照舊走 `ll_batch`、不用快取；`docs/spec/semantic-rerank.md` §3.2）。用快取時不看 `MIN_SAVED_PREFIX_ROWS`，一律走拆開的三趟。快取隨 `pred_scratch` 由 `trim_memory()` 回收或隨模型釋放；引擎清前文（送出、Esc、重置等，`clear_left`）或把前文設為空（`set_left_context("")`）時一併忘掉（`TinyLm::forget_pred_prefix`：快取的世代 `pred_epoch` 加一、長度設為 0、每個寫過的 token 格填 0；預測列工作正占著 `pred_scratch` 時，由它的借用在歸還前忘掉、解鎖後再檢查一次）。工作規劃時記下 `pred_epoch`（`PredPlan::epoch`），呼叫時（一開始與拿到鎖之後各一次）世代已經變了就不打分、也不留它的前文，不論候選是什麼（空的、太長的也是）。一次呼叫的候選超過 `PREDICT_MAX` 個時（只有直接呼叫的程式會；引擎的起點不超過）每 `PREDICT_MAX` 個一批算，照原順序接起來。語意校正優先：每個重排工作從規劃（`Engine::key` 等）起就計入模型的 `rerank_pending`（`RerankPending`，跨所有共用這個 `Arc<TinyLm>` 的引擎），跑完、沒跑就被替換或丟棄、或 panic 時歸還；同一個工作可以再跑（`shanjie_rerank_run`），每次執行期間另外計入一筆，那次跑完（含 panic）就歸還；所以和它同一鍵規劃的預測列工作，不論殼先取哪個工作，都讓重排先用模型。每一段都是確定的空工作時核心不產生重排工作（`docs/spec/semantic-rerank.md` §6.1），那一鍵的預測列工作就直接用模型；macOS 殼在同一個 session 與引擎有重排工作時先把預測列工作留著，重排做完才交給佇列（`docs/spec/macos-shell.md` §14.2），所以那份工作打分時不會撞上重排。每個起點呼叫模型前都檢查：引擎若已經規劃了更新的列（共享的 `pred_live` 不等於工作的世代）、有重排工作待跑或在跑（`TinyLm::rerank_pending`），或 `pred_scratch` 被占用，就整列放棄模型、維持第 7 步的順序（這份結果反正會過期，或重排比較要緊）；重排改了顯示時，套用後重新規劃的列（§12.5）在重排跑完之後才打分。套用時（`finish_pred`）只查分數排序，主執行緒不跑模型；只有交給背景執行緒的工作（`refresh_pred`）會用模型（`plan_pred` 的 `background`）；在主執行緒上算的列（`recompute_pred`，包括讀列的鍵當場補算欠著的列，§12.4）不跑模型，是第 7 步的順序。規劃時就不用模型的情況：同步模式、`set_pred_model` 關、有任何起點是依英文詞前文或數字前文查的（`PCall::English`，`docs/spec/english-mixed.md` 的英文後接詞表；`PCall::Digits`，同一份文件 §7.6 的數字後接詞；那種列有自己的順序）、有任何起點前面的文字不是空的而且最後一個字不是漢字（例如英文 token 或數字之後；判斷同 `is_han`）。套用時列裡有英文項目（§3.5）、不到 2 個未學過的項目、或有未學過的項目沒有分數（模型回錯或工作過期）時，列維持第 7 步的結果。程式在 `core/src/engine.rs` 的 `PredJob::score_hits` 與 `order_pred_by_model`。
+8. 小模型排序：只在背景模式（§12，`set_pred_async` 開）、殼打開了 `set_pred_model`（`Engine::set_pred_model`，C ABI `shanjie_engine_set_pred_model`，預設關；macOS 殼只在背景模式而且診斷偏好鍵 `predictionModel` 為真時打開（沒有這個鍵算關，`docs/spec/macos-shell.md` §14.1），Windows 與 Linux 的殼不開，§12.2），而且語意校正生效時（`Engine::jobs_on`：載入了會意 `tinylm.sjtl`、語意校正開、降權表開；`docs/spec/semantic-rerank.md` §1.2）。學過的項目（權重 > 0）留在前面、順序不變，其餘項目依會意給的每字對數機率（`log10 P(詞 | 前文) ÷ 字數`）由大到小做穩定排序（相同的值保留第 7 步的順序）。「前文」是左前文接上組字區在該項目起點之前顯示的字（`PQuery::before`，規劃時算好）；左前文取語意校正工作讀的那份（模型宣告左前文長度時是 `left_full`，否則是 `left`；`docs/spec/semantic-rerank.md` §5.2）。分數在工作裡算（`PredJob::run` 的 `score_hits`，背景執行緒）：每個起點最多提出 `PREDICT_MAX` 個詞（決定該起點的鍵長，`key_for_pred`）：它查詢的前 `PREDICT_MAX` 個結果去掉該起點目前顯示的字（第 3 步本來就會濾掉）後去重；縮寫的各切法共用游標起點，先照第 3 步的規則合併（同一個詞留後繼類、分數高的那個，再依後繼類、分數、字數、讀音、詞排序）再取前 `PREDICT_MAX` 個（第 2 步只為了權重才留更後面的結果，而學過的項目不重排，所以它們不需要分數），規劃時每個起點的學習權重若已知（`PQuery::weights`：門檻掃描學習紀錄時順便記下每個相符讀音的 `lookup` 結果；`scan_gate` 關時沒有掃描，為 `None`），工作先自己跑第 2 到 7 步（`assemble_row`，與 `finish_pred` 共用同一個函式），只對最後列上未學過的項目打分，未學過的少於 2 個或列裡有英文項目時整列不跑模型；權重未知時照舊對提出的詞全部打分。每個有詞要打的起點各呼叫一次 `TinyLm::ll_pred_at`（語意校正工作用的共用前綴路徑；用預測列自己的暫存 `pred_scratch`，第一次用到才配置，從不借給重排工作；被另一個共用同一模型的預測列工作占著時，或規劃之後有引擎清過前文時回 `None`），鍵用 `key_for_pred`、長度取該起點最長的詞，只在這個執行緒上算（`rowpool::scope(None, …)`，不進重排的執行緒池）。`key_for_pred` 是起點前文的 `key_for_len`，但前文超過 `PRED_KEY_MAX`（55）個字時先從開頭切掉最少幾個整段 `PRED_KEY_STEP`（16）個字，讓剩下的不超過 55 個字；所以前文變長時，鍵的開頭每 16 個字才移動一次，而不是每個字都移動（重排工作照舊用整段前文的 `key_for_len`）。跨鍵前綴快取：`pred_scratch` 留著上一次呼叫算過的最長那個前綴（它的 token、每層的 K／V 列、最後一層之後每列的殘差；`PredCache` 的 `toks`／`kv`／`x`，固定一份，只配給 `pred_scratch`；那次呼叫最長的前綴整段都是留著的列時，留著的不換），下一次呼叫的每個前綴與它相同的開頭幾列直接從它讀（不複製），只算後面的列，`kv` 只放算出來的列；留著的前綴在 Pass 2 讀完之後才換成這次的（換之前先把長度設為 0，中途停下或鎖中毒都不會留下寫一半的快取，中毒時也不沿用）；位置編碼是絕對位置，前綴相同的列算出的值本來就相同，所以分數與從空的暫存算逐位元相同（Apple Accelerate 上這只對 `d >= APPLE_PREFIX_KV_MIN_D` 的模型成立，較小的模型照舊走 `ll_batch`、不用快取；`docs/spec/semantic-rerank.md` §3.2）。用快取時不看 `MIN_SAVED_PREFIX_ROWS`，一律走拆開的三趟。快取隨 `pred_scratch` 由 `trim_memory()` 回收或隨模型釋放；它只屬於一段開著的組字：引擎清前文（送出、Esc、重置等，`clear_left`）或把前文設為空（`set_left_context("")`）、一次呼叫送出了字或回來時組字區是空的（`Engine::close_call`：`key`、`pick` 在規劃下一列之前呼叫，其他會送出字或清空組字的 C 函式在 `ffi.rs` 的 `emit` 裡呼叫，`page`、`rerank_apply`、`pred_apply` 與換成同一種排列的 `set_layout` 兩件事都不會做，所以不呼叫；含 Backspace 刪到空、只有未完成符號時按 Esc）、換會意模型、`trim_memory()` 時一併忘掉（`TinyLm::forget_pred_prefix`：快取的世代 `pred_epoch` 加一、長度設為 0、每個寫過的 token 格填 0，上次忘掉之後寫過的 K／V 與殘差列也填 0；預測列工作正占著 `pred_scratch` 時，由它的借用在歸還前忘掉、解鎖後再檢查一次）。忘掉不看現在有沒有留著東西：還在等或在跑的工作只有世代先走了才放不回來。沒有送出字、組字區還開著的呼叫不動世代，下一鍵才用得到留著的列。`close_call` 在組字區空了時也清前文，和下一鍵進來時會做的一樣，但不清殼剛設好、還沒有按鍵用過的前文（`left_fresh`），也不清空組字區上開著的候選窗還要讀的前文。工作規劃時記下 `pred_epoch`（`PredPlan::epoch`），呼叫時（一開始與拿到鎖之後各一次）世代已經變了就不打分、也不留它的前文，不論候選是什麼（空的、太長的也是）；選字後連續接詞預測（§3.4）的工作也一樣。驗證：`core/src/engine/kept_clear_tests.rs`（每一種結束組字的方式，各在工作等著與跑到一半時）。一次呼叫的候選超過 `PREDICT_MAX` 個時（只有直接呼叫的程式會；引擎的起點不超過）每 `PREDICT_MAX` 個一批算，照原順序接起來。語意校正優先：每個重排工作從規劃（`Engine::key` 等）起就計入模型的 `rerank_pending`（`RerankPending`，跨所有共用這個 `Arc<TinyLm>` 的引擎），跑完、沒跑就被替換或丟棄、或 panic 時歸還；同一個工作可以再跑（`shanjie_rerank_run`），每次執行期間另外計入一筆，那次跑完（含 panic）就歸還；所以和它同一鍵規劃的預測列工作，不論殼先取哪個工作，都讓重排先用模型。每一段都是確定的空工作時核心不產生重排工作（`docs/spec/semantic-rerank.md` §6.1），那一鍵的預測列工作就直接用模型；macOS 殼在同一個 session 與引擎有重排工作時先把預測列工作留著，重排做完才交給佇列（`docs/spec/macos-shell.md` §14.2），所以那份工作打分時不會撞上重排。每個起點呼叫模型前都檢查：引擎若已經規劃了更新的列（共享的 `pred_live` 不等於工作的世代）、有重排工作待跑或在跑（`TinyLm::rerank_pending`），或 `pred_scratch` 被占用，就整列放棄模型、維持第 7 步的順序（這份結果反正會過期，或重排比較要緊）；重排改了顯示時，套用後重新規劃的列（§12.5）在重排跑完之後才打分。套用時（`finish_pred`）只查分數排序，主執行緒不跑模型；只有交給背景執行緒的工作（`refresh_pred`）會用模型（`plan_pred` 的 `background`）；在主執行緒上算的列（`recompute_pred`，包括讀列的鍵當場補算欠著的列，§12.4）不跑模型，是第 7 步的順序。規劃時就不用模型的情況：同步模式、`set_pred_model` 關、有任何起點是依英文詞前文或數字前文查的（`PCall::English`，`docs/spec/english-mixed.md` 的英文後接詞表；`PCall::Digits`，同一份文件 §7.6 的數字後接詞；那種列有自己的順序）、有任何起點前面的文字不是空的而且最後一個字不是漢字（例如英文 token 或數字之後；判斷同 `is_han`）。套用時列裡有英文項目（§3.5）、不到 2 個未學過的項目、或有未學過的項目沒有分數（模型回錯或工作過期）時，列維持第 7 步的結果。程式在 `core/src/engine.rs` 的 `PredJob::score_hits` 與 `order_pred_by_model`。
 
 - **連續接詞模式（`PGroup::Next`）的小模型融合**：由 `apply_pred_at` 進入接續預測列時，`plan_pred` 僅對 `PGroup::Next` 的前文檢查漢字結尾（故 `，明天`、`API明天`、`2026明天` 後選取漢字詞仍可使用會意模型）。`PredJob::score_hits` 先依與 `assemble_chain_row` 相同的規則推導去重後已學詞集合（`next_q.weights` 直接注入者與實際出現於 `long_hits`、非 `long_q.shown` 且在 `long_q.weights` 有權重者；`scan_gate` 關時只算前者），再從 `next_hits` 排除已學詞取至多 `PREDICT_CHAIN_MODEL_K`（16）筆未學後繼詞；若已學詞數已達 `PREDICT_MAX`（9）或未學後繼詞少於 2 筆則早退回 `None` 不呼模型；通過後在同一個背景執行緒且於 `live == generation && !rerank_pending()` 時**至多呼叫 1 次** `TinyLm::ll_pred`，以融合分數 `ll_per_char + 0.4 * stat_score`（`CHAIN_BI_BLEND = 0.4`）排序未學後繼詞，不對尾段 `PGroup::Long` 延伸詞進行第二輪 `ll_pred`。
 
 學習權重 = `learner.lookup(起點的前文鍵, 讀音, 今天)` 命中裡該詞的權重；只算 `Exact` 與 `LastChar` 層，`Global` 層算 0（全域記錄不能蓋過模型有把握的結果）。前文鍵是句首 `^` 時查 `^>$`（預測的詞結束在游標，後面還沒有音節）。學習記錄是空的時，預測列與沒有學習機制時逐項相同。
 
-候選字數上限（`set_candidate_length_cap`，預設關；iOS 鍵盤打開，macOS 殼不碰）：開著而且組字區有未送出的注音音節或未完成單位時，每一種帶注音的查詢（起點之後有完整音節或未完成單位，含多個起點、縮寫的各切法、只有完整音節而沒有未完成單位的查詢，以及數字脈絡 `predict_digits_capped`、英文脈絡 `predict_english_capped` 在有音節或單位時的查詢）中，候選詞的字數（`chars().count()`）不得超過「從起點到組字區結尾的完整音節數＋那種切法的未完成單位數」。超過上限的候選在 `tiered` 掃描桶時直接略過，不進已見詞集合、不算進 `PREDICT_MAX`／`PREDICT_SCAN` 的視窗，也不佔第 2 步 `i < 9` 的名次，因此預測列照樣補滿。音節與單位都沒有的那一列（送出後組字區空了、或數字／英文後面還沒打注音，只有後繼詞），以及英文段的預測列（`run_row`），不套用字數上限。雙拼（`Layout::Flypy`）下開著時，不納入長於精確 `(n + 1)` 尾鍵或目前解碼音節數的詞組前綴與多字接續補全（見 `docs/spec/keys-and-composition.md` §2.3）。上限關著時，預測列逐項和沒有這個開關時相同。
+候選字數上限（`set_candidate_length_cap`，預設關；iOS 鍵盤打開，macOS 殼不碰）：開著而且組字區有未送出的注音音節或未完成單位時，每一種帶注音的查詢（起點之後有完整音節或未完成單位，含多個起點、縮寫的各切法、只有完整音節而沒有未完成單位的查詢，以及數字脈絡 `predict_digits_capped`、英文脈絡 `predict_english_capped` 在有音節或單位時的查詢）中，候選詞的字數（`chars().count()`）不得超過「從起點到組字區結尾的完整音節數＋那種切法的未完成單位數」。超過上限的候選在查詢時直接略過，不進已見詞集合、不算進 `PREDICT_MAX`／`PREDICT_SCAN` 的視窗，也不佔第 2 步 `i < 9` 的名次，因此預測列照樣補滿。音節與單位都沒有的那一列（送出後組字區空了、或數字／英文後面還沒打注音，只有後繼詞），以及英文段的預測列（`run_row`），不套用字數上限。雙拼（`Layout::Flypy`）下開著時，不納入長於精確 `(n + 1)` 尾鍵或目前解碼音節數的詞組前綴與多字接續補全（見 `docs/spec/keys-and-composition.md` §2.3）。上限關著時，預測列逐項和沒有這個開關時相同。
 
 設計取捨：
 
@@ -154,8 +159,8 @@
 - 預測選取的詞，在候選窗對同一段再選一次同一個詞時，保留原本的預測待學記錄。
 - 前文鍵是 `^` 的兩個字以上的詞，送出時換成 `^>` 加後面那個音節的讀音（後面沒有音節就是 `^>$`）。前文鍵不是剛好兩個漢字的單字不記。
 - 組字區達到 128（`MAX_SYLLABLES`）個單位時照一般規則自動送出，送出的文字放在這個輸出的 `commit`（組字區清空，無接續預測列）。
-- **選字後連續接詞預測（`PRED-CHAIN-2`）**：在 `Layout::Standard | Layout::Eten`、`predict_on`、`lm.is_some()` 下，直接從預測列（`choose_pred`：鍵盤 `Tab → Enter/1–9` 或滑鼠 `Engine::pick`）選取一個中文詞後，若組字區仍非空且游標在尾端（含 `MS_MAX_SYLLABLES` 滾動送出前段後之尾段），核心立即進入被動接續預測狀態（`pred_chain = true`，`candidate_selected = -1`），於 `key_timed` 與 `Engine::pick` 的 `cap_after`＋`mixed_sweep` 後執行 `refresh_pred()`；在候選窗內選取帶入的延長預測項（`choose`）一律關窗、不進入接續狀態：
-  - **候選來源與排序（`hybrid_next_first`）**：若路徑尾詞 `v` 為全漢字且非標點，發起 `PGroup::Next`（`PCall::NextWord { u, v }`）與原起點 `prev_start` 之 `PGroup::Long`（跳過 `pred_gate` 全表掃描，兩者皆全程使用 `Learner::context_records` O(bucket) 查詢，保留 2 字 `Level::LastChar` 比對）。`predict_next_word` 於 `PlainCtx::tot >= 10.0` 時以 Top-64 原始計數 min-heap 預篩 `PlainCtx::seen()`，經 O(1) `Index::primary_wid_entry`、`CappedLexicon::best_lp_delta`、完整 `demote` 扣分與 `Lm::word3_in`（Bigram＋Trigram）計分，對最終候選以 `word_info` 取標準主讀音。組裝順序（`assemble_chain_row`）：先放去重後的已學項（權重降冪、同權重 `Next` 優先），剩餘名額先保留至少 `PREDICT_CHAIN_NEXT_MIN`（6）槽給未學 `Next`（無延伸詞時補滿至 9 槽），尾端保留至多 `PREDICT_CHAIN_EXT_CAP`（3）槽給未學 `Long` 延伸詞。
+- **選字後連續接詞預測（`PRED-CHAIN-2`）**：在 `Layout::Standard | Layout::Eten`、`predict_on`、`lm.is_some()` 下，直接從預測列（`choose_pred`：鍵盤 `Tab → Enter/1–9` 或滑鼠 `Engine::pick`）選取一個中文詞後，若組字區仍非空且游標在尾端，核心立即進入被動接續預測狀態（`pred_chain = true`，`candidate_selected = -1`），於 `key_timed` 與 `Engine::pick` 的 `cap_after`＋`mixed_sweep` 後執行 `refresh_pred()`；在候選窗內選取帶入的延長預測項（`choose`）一律關窗、不進入接續狀態：
+  - **候選來源與排序（`hybrid_next_first`）**：若路徑尾詞 `v` 為全漢字且非標點，發起 `PGroup::Next`（`PCall::NextWord { u, v }`）與原起點 `prev_start` 之 `PGroup::Long`（跳過 `pred_gate` 全表掃描，兩者皆全程使用 `Learner::context_records` O(bucket) 查詢，保留 2 字 `Level::LastChar` 比對）。學過的詞若在詞庫（含開著的詞包）、自訂詞清單與新詞紀錄裡都已經沒有（關了詞包、詞庫改版），但每個字在詞庫裡都有它那個音節的讀音，照樣列出，選了就逐字固定（這次不記學習）；連逐字都打不出來的（檔案損壞）不列出，因為選了會變成別的字。`predict_next_word` 於 `PlainCtx::tot >= 10.0` 時以 Top-64 原始計數 min-heap 預篩 `PlainCtx::seen()`，經 `Index::best_entry`（索引檔裡每個詞的最佳項目）、`CappedLexicon::best_lp_delta`、完整 `demote` 扣分與 `Lm::word_after`（Bigram＋Trigram；前兩個詞只查一次）計分，對最終候選以 `word_info` 取標準主讀音。組裝順序（`assemble_chain_row`）：先放去重後的已學項（權重降冪、同權重 `Next` 優先），剩餘名額先保留至少 `PREDICT_CHAIN_NEXT_MIN`（6）槽給未學 `Next`（無延伸詞時補滿至 9 槽），尾端保留至多 `PREDICT_CHAIN_EXT_CAP`（3）槽給未學 `Long` 延伸詞。
   - **防誤學與清除邊界**：透過 `Pred::from_next == true` 標記，僅對零按鍵後繼詞中的多讀音詞（`Index::word_has_multiple_readings`）抑制待學記錄，不影響單音詞接續與既有注音前綴／縮寫學習；無動作／直通鍵（如尾端 `→`/`End`、`↑`、`⌘C`）於 `key_timed` 還原 `pred_chain`；`clear_pred()` 與 `set_prediction(false)` 一律清除 `pred_chain`（`plan_pred` 獨佔私有 `clear_pred_keep_chain()` 供重算／補算與 `⌘⌫` 保留接續狀態）。
 
 ### 3.5 英文段開著時的預測列（中英混合詞與英文補完）
@@ -213,11 +218,12 @@
 預測列顯示時（未進入）按 ↓ 或空白，候選窗前面幾項就是預測列的項目、同順序，這樣預測列與 ↓ 的候選一致（`key_scheme == 0` 全部適用；`key_scheme == 1` 僅於 S1 有一個未完成音節或標準排列英文段開著時照此開窗，S2 `↓` 與規則 `16u` 第 3 次 `↑` 開窗依 `docs/spec/keys-and-composition.md` §4.1.1 改從游標或末字起頭且不夾帶往左方向算出之被動預測列項目）：
 
 - 沒有未完成音節：在 `key_scheme == 0` 下清單 = 預測列的項目 + 一般的詞庫清單（讀音剛好等於游標前 L 個音節的詞，L 從長到短）去掉已出現的詞。空白與 ↓ 開出同一個窗。例外：清單有中英混合詞時（`docs/spec/english-mixed.md` §5.7），混合詞是第一項，這個窗不帶預測列的項目；**剛選完預測詞處於連續接續預測列（`was_chain == true`）時，按 ↓ 或空白一律傳入空列開窗（不帶尾段延伸詞，防止槽 7 延伸詞跳至第 0 槽），且 `open_candidates_with_anchor` 與 `forget_highlighted` 結構性過濾 `p.start < self.cursor`，絕不把零按鍵後繼項放進中文同音候選窗**。在 `key_scheme == 1` 下 S2 空白鍵插入半形空白（規則 `15m`），S2 `↓`（規則 `15d`）與第 3 次 `↑`（規則 `16u`）皆不帶被動預測列項目（打字未開窗時之被動預測列本身不變）。
+- 自訂詞（`docs/spec/user-words.md`）：上一條的清單有預測列的項目時，讀音正好是游標前 L 個音節的自訂詞也放進預測項目裡，被動預測列本身不列。放的位置：學過的項目（權重大於 0）照舊在最前，其後每個自訂詞排在起點不比它早的第一個項目前面，所以長的在前，同一個起點的自訂詞在沒學過的項目前，新加的在前。同一個詞已經在預測項目裡時不重複：學過的留在原位，沒學過的換成這一個。沒有自訂詞、預測列是空的、有未完成音節，或清單有中英混合詞時，清單和沒有這一條時相同。
 - 有一個未完成音節：↓ 開窗，清單只有預測列的項目（未完成音節沒有詞庫候選）；預測列是空的時 ↓ 被忽略。這時的空白鍵不變（照一般規則完成一聲音節），Tab 進入預測列不變。有兩個以上未完成單位時 ↓ 也被忽略。（`key_scheme == 0` 與 `key_scheme == 1` 相同。）
 - 已進入的預測列按 ↓ 或空白（橫排）：先退回未進入，再照上面開窗（英文段開著時，空白鍵依 `docs/spec/english-mixed.md` §4.2 結束英文段、不開窗）。
 - **英文段開著（標準排列）**：被動預測列非空時按無修飾鍵 ↓，結束英文段成為英文 token，同時開啟候選窗；清單依序為「原本的英文段預測列項目（先混合詞、後英文補完，完全同順序） → 該英文 token 的大小寫寫法清單（去重，與 `english_writings` 同順序） → 若由回退開的英文段帶有中文項 `zh`，則排在最後一項」，預設反白第 0 項，`active_span_utf16_*` 在反白任一項目時皆對應這個英文 token。**全按鍵習慣（`key_scheme` 0／1／2）與 `candidate_forward` 一律適用**（不呼叫 `shown_first`）。
   - **與已結束的英文 token 對照**：此規則僅在英文段仍開著時按 ↓ 生效；一旦英文段已經結束成英文 token，之後游標緊接在該 token 後面再按 ↓（或於此窗按 Esc 關閉後再按 ↓），只列寫法清單（與 `zh`），**絕不**夾帶 `english-next.tsv` 的英文後中文預測。英文段預測列為空時按 ↓ 亦維持原路徑，只開寫法清單（與 `zh`）。
-  - **到達單位上限**：`key_scheme` 0／2 達 `MAX_SYLLABLES`（128）整串送出時不開空窗；`key_scheme` 1 達 `MS_MAX_SYLLABLES`（31）滾動送出前段後，仍於尾端英文 token 開窗。
+  - **到達單位上限**：達 `MAX_SYLLABLES`（128）整串送出時不開空窗。
 - 預測項目另存在窗裡（`Cands.rows`）；以「索引 < 預測項目數」判斷一項是不是預測項目，不用 `list` 的長度欄位。
 - **選取**（1 至 9、Enter、滑鼠都經過同一條路）：
   - 預測項目的讀音比已打的音節長或不同（補完未完成音節、縮寫、往後補字，或英文段候選窗裡的英文補完／中英混合詞）：詞組替換、固定與學習規則與在預測列選同一項相同，窗關閉，**但不觸發 §3.4 的選字後連續接詞預測**（英文補完就地替換成該字 token、清掉回退 `zh`、不送出也不學習；中英混合詞重設 token 為原大寫並依序插入讀音音節、送出時照 `^en:` 學習）。
@@ -252,7 +258,7 @@ App 提供開關，預設關：`Shell(showsAbbreviation: Shell.shipsAbbreviation
   - 上限：一種切法的單位數不超過 `ABBR_MAX_UNITS`，前面已有的完整音節數加單位數不超過 `MAX_SYLLABLES`。R3 的過濾與單位數上限都在截到 `ABBR_MAX_CUTS`（64）種之前做，最後取前 64 種（撞到 64 種上限＝過濾後還有第 65 種切法）。
 - 查詢與混排：每種切法各自的單位序列（起點後的完整音節＋那種切法的單位），模式照單位數（一個單位的切法用現有的多個起點與 P 模式；兩個以上單位只查游標、用 PA 模式）；`PREDICT_MAX`／`PREDICT_SCAN` 的上限、候選字數上限（開著時照那一種切法的單位數）、學習的權重與 gate（`reading_matches_in`）都用那一種切法自己的單位與模式。混排只取代游標那一步的候選（`cursor_items`）：各切法的候選合成一張清單，同一個詞只留最好的一筆（先比是否後繼詞，再比分數），照 `tiered` 的順序排，之後的排序與去重步驟不變。數字脈絡與英文的分支照舊用組字器的單位（能接就接的那一種切法）。只有一種切法時，預測列逐項和單一切法相同。縮寫選取與前綴補完的選取同樣被學習，從另一種切法出來時照樣有學習權重。
 - 關掉縮寫，或關掉預測列，而當時有兩個以上單位：清掉全部單位並回傳清掉後的狀態；只有一個單位時不動。打開縮寫不改任何已有狀態；同時結束進行中的英文段（見 `docs/spec/english-mixed.md`）。
-- 殼：存在 UserDefaults 鍵 `abbreviation`，預設關；`Shell.build()` 每建一個引擎就送一次設定（換排列、開關詞包都會重建引擎，新引擎的預設是 0）。選單項目「可省略韻母」緊接在「即時預測」之後，預測列關閉或排列為雙拼時反灰（仍顯示勾選狀態）。
+- 殼：存在 UserDefaults 鍵 `abbreviation`，預設關；`Shell.build()` 每建一個引擎就送一次設定（例如開關詞包會重建引擎，新引擎的預設是 0；`shanjie_engine_set_layout` 換排列時設定留在引擎裡）。選單項目「可省略韻母」緊接在「即時預測」之後，預測列關閉或排列為雙拼時反灰（仍顯示勾選狀態）。
 - 打開縮寫時瀏覽器第一個音節的隱藏規則不生效（見 §9），因為「ㄋㄔ」是兩個未完成單位，只能靠預測列解決。
 
 ### 6.1 縮寫的離線量測 `shanjie-eval --abbr`
@@ -309,8 +315,8 @@ App 提供開關，預設關：`Shell(showsAbbreviation: Shell.shipsAbbreviation
 
 ## 8. 殼：預測列的外觀
 
-- 未進入的預測列第一格前面顯示 Tab 鍵圖示 `CellMetrics.tabGlyph`（"⇥"，U+21E5，macOS 選單對 Tab 鍵用的符號，以數字欄的 9 pt 字型與次要顏色畫），其他格不帶數字；進入後第一格換成數字 1。`CandidateCells.update` 的條件是 `selected < 0 && numbered`（候選窗一律 `selected ≥ 0`；英文段提示傳 `numbered: false`，沒有數字欄）。
-- 橫排：第 0 格的數字欄寬度取「1」與圖示較寬者（`firstCellNumberRoom`），換字時格子寬度與候選位置不變；進出預測列時第 0 格重用並 `setNumber`（`render` 的 `inPlace` 路徑只改選取、不加不減格子，若不重用會留下舊的圖示格）。候選窗的第一格因此比只有數字時略寬。
+- 未進入的預測列第一格前面顯示 Tab 鍵圖示 `CellMetrics.tabGlyph`（"⇥"，U+21E5，macOS 選單對 Tab 鍵用的符號，以數字欄的 9 pt 字型與次要顏色畫），其他格不帶編號；進入後每一格的編號是選它的鍵，第一格的圖示換成 `1`，選字鍵設定開著時是 `A`（照輸出的 `candidate_keys`，`docs/spec/keys-and-composition.md` §4.1.6）。未進入時字母還是注音鍵，所以不標。`CandidateCells.update` 的條件是 `selected < 0 && numbered`（候選窗一律 `selected ≥ 0`；英文段提示傳 `numbered: false`，沒有數字欄）。
+- 橫排：第 0 格的數字欄寬度取「1」與圖示較寬者（`firstCellNumberRoom`），編號是數字時換字後格子寬度與候選位置不變，進出預測列時第 0 格重用並 `setNumber`（`render` 的 `inPlace` 路徑只改選取、不加不減格子，若不重用會留下舊的圖示格）。編號是字母時不走這條路：每一格的寬度照自己的字母，換一組編號就不重用格子（`CandidateCells.update` 的 `keys`），整列重新排一次，候選字會移動幾 pt（`docs/spec/macos-shell.md` §8.2）。候選窗的第一格因此比只有數字時略寬。
 - 直排：數字欄固定寬度 `numberSlot` 取數字 1 至 9 與圖示量到的最寬者，進入時候選的字不會左右移動。
 - 點圖示那一格等於點第 0 項。
 - 預測列與候選窗用同一個玻璃面板與同樣的格子；面板位置照一般的 `lineRect` 規則；殼不另外加動畫。
@@ -343,7 +349,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 
 - 設定視窗「選字」區，「即時預測」下面：開關「在瀏覽器裡，第一個字不顯示預測」，下面一行說明（給 Chrome 156 以前或同代 Chromium 瀏覽器的 Google 文件用、打開會擋掉第一個字的預測列、Chrome 157 起不需要）；「即時預測」關閉或排列為雙拼／漢語拼音時反灰，設定值保留（見 §9.2）；選單不加。
 - 存在 `PredictionStore` 的 `browserFirstSyllable`（UserDefaults 鍵 `browserFirstSyllable`），沒存過算關；存過的（在設定裡改過，不論開或關）照存的值。
-- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`send` 每鍵讀的那一次，以及 `applyProfile(bundle:)` 收到的那一次），不新增 `bundleIdentifier` 讀取。
+- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`applyProfile(bundle:)` 收到的那一次，以及按鍵需要再讀時的那一次，`docs/spec/macos-shell.md` §2.2），不新增 `bundleIdentifier` 讀取。
 
 - **Linux 支援**：`bopomola-settings` 於「選字 → 選字」提供同一個開關（`BrowserFirstSyllable`，存進 `settings.conf`）；執行期僅在 fcitx5 入口（`linux/fcitx5-client/src/addon.rs`）透過 `is_browser_program`（比對 Linux 瀏覽器執行檔名與 Flatpak／Wayland 反向網域 ID，歸納為 1-bit `is_browser`）搭配共用的 `poll::hides_first_syllable_row` 生效。IBus 入口因不辨識 App（`FOCUS_ID = false`），不套用此隱藏規則（設定頁 `ⓘ` 與 `docs/spec/linux.md` §7.7、§10.2 均明示）。
 
@@ -357,7 +363,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 - `testNeverChosenShowsTheRowInABrowser`：沒存過時，清單內的瀏覽器每一鍵都顯示預測列。
 - `testTabAndDownStillShow`：Tab 與 ↓ 照常顯示。
 - `testSingleSyllable`：判斷函式。
-- `testOneBundleReadPerKey`：清單內外每鍵 `bundleReads` 增量都是 1。
+- `testNoBundleReadPerKeyAfterActivate`：清單內外，啟用後每鍵 `bundleReads` 增量都是 0。
 - `testTheSwitchIsStored`：預設關；打開後存成 true、重建 Shell 仍是開；再關掉存成 false。
 - `testANonKeyOutputFollowsTheRule`：非按鍵的輸出（設定快照）也套用同一條。
 - `testAbbreviationOnKeepsTheRow`：縮寫開時預測列不隱藏。

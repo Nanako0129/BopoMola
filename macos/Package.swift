@@ -13,11 +13,12 @@ let package = Package(
     name: "Shanjie",
     platforms: [.macOS("14.0")],
     // The first external dependency (docs/spec/install-and-update.md §2.2, §3.7, §7.2–§7.4): Sparkle, pinned exactly. 2.9.0 added signed
-    // feeds, 2.9.2 fixed two security issues and 2.9.5 and 2.9.6 three more (2.10.0: docs/spec/install-and-update.md
-    // §2.2–§2.4, where a sandboxed input method drives Sparkle's installer outside the sandbox). The official prebuilt framework, whose binary is pinned by the checksum in
+    // feeds, 2.9.2 fixed two security issues, 2.9.5 and 2.9.6 three more, and 2.11.1 added hardening keys (`SUAllowsPackageUpdates`,
+    // `SUAllowsKeyRotationBeforeExtraction`, `SURequireFeedBundleIdentifier`; docs/spec/install-and-update.md §2.2–§2.4, where a
+    // sandboxed input method drives Sparkle's installer outside the sandbox). The official prebuilt framework, whose binary is pinned by the checksum in
     // Sparkle's own Package.swift; Package.resolved is committed and every build resolves with --force-resolved-versions.
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
     ],
     targets: [
         // Header-only module over core/include/shanjie.h; see Sources/CShanjie/module.modulemap.
@@ -69,7 +70,8 @@ let package = Package(
             name: "ShanjieEnable",
             dependencies: ["ShanjieInstall"]
         ),
-        // The decisions of the standalone updater (docs/spec/install-and-update.md §4.1–§4.5); Foundation only.
+        // The decisions of the standalone updater (docs/spec/install-and-update.md §4.1–§4.5) and its signature checks (§3.6, §4.3);
+        // Foundation and Security only.
         .target(name: "UpdateHost"),
         // 善解更新.app, embedded at Contents/Helpers of the input method (scripts/build-app.sh). Sparkle.framework sits in its own
         // Contents/Frameworks, which SwiftPM's @loader_path (Contents/MacOS) does not reach, hence the rpath.

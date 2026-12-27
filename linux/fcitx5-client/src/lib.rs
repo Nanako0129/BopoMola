@@ -27,6 +27,9 @@ mod shift_tap;
 #[path = "../../engine/src/keys.rs"]
 mod keys;
 #[cfg(unix)]
+#[path = "../../engine/src/marking.rs"]
+mod marking;
+#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "../../engine/src/privacy.rs"]
 mod privacy;
@@ -46,3 +49,9 @@ pub mod addon;
 pub mod ffi;
 #[cfg(unix)]
 pub mod sys;
+
+/// Tests only: what is left in freed memory (`windows/proto`), for the tests of the shared `client`.
+#[cfg(all(unix, test))]
+#[allow(dead_code)]
+#[path = "../../../windows/proto/src/freed.rs"]
+mod freed;

@@ -88,18 +88,20 @@ final class DiagLogTests: XCTestCase {
     func testRecordingAddsNoClientRead() {
         // [bundleReads, reads, caretAsks, lineAsks]
         // Measured on the shell before the diagnostic log (origin/main 12a85fb4), 2026-11-10. Never edit these to make a test pass.
+        // Issue #295 (docs/spec/macos-shell.md §2.2): a key uses the bundle ID `activate` or the owner change read, so each step that
+        // sends a key has one bundle read fewer than was measured then (`key h (English)` with the toggle on had none); nothing else changed.
         let on: [String: [Int]] = [
-            "activate": [1, 0, 0, 0], "key s": [1, 2, 0, 2], "key u": [1, 0, 0, 1], "key 3": [1, 0, 0, 1], "commitComposition": [1, 0, 0, 0],
-            "tap 1": [1, 0, 1, 0], "key h (English)": [0, 0, 0, 0], "tap 2": [1, 0, 1, 0], "key s again": [1, 3, 0, 1],
+            "activate": [1, 0, 0, 0], "key s": [0, 2, 0, 2], "key u": [0, 0, 0, 1], "key 3": [0, 0, 0, 1], "commitComposition": [1, 0, 0, 0],
+            "tap 1": [1, 0, 1, 0], "key h (English)": [0, 0, 0, 0], "tap 2": [1, 0, 1, 0], "key s again": [0, 3, 0, 1],
             // ASCII-SPACE-367-1: set_ascii(1) suppresses the "空白：英文斷開" hint, reducing tap 3 (composing) lineAsks from 2 to 1.
-            "tap 3 (composing)": [1, 0, 0, 1], "tap 4 (composing)": [1, 0, 0, 1], "toggleAppChat": [1, 0, 0, 0], "key b claims": [3, 2, 0, 2],
+            "tap 3 (composing)": [1, 0, 0, 1], "tap 4 (composing)": [1, 0, 0, 1], "toggleAppChat": [1, 0, 0, 0], "key b claims": [2, 2, 0, 2],
             "deactivate a (not owner)": [0, 0, 0, 0], "deactivate b (owner)": [1, 0, 0, 0], "activate a": [1, 0, 0, 0],
         ]
         let off: [String: [Int]] = [
-            "activate": [1, 0, 0, 0], "key s": [1, 2, 0, 1], "key u": [1, 0, 0, 1], "key 3": [1, 0, 0, 1], "commitComposition": [1, 0, 0, 0],
-            "tap 1": [0, 0, 0, 0], "key h (English)": [1, 3, 0, 1], "tap 2": [0, 0, 0, 0], "key s again": [1, 0, 0, 1],
+            "activate": [1, 0, 0, 0], "key s": [0, 2, 0, 1], "key u": [0, 0, 0, 1], "key 3": [0, 0, 0, 1], "commitComposition": [1, 0, 0, 0],
+            "tap 1": [0, 0, 0, 0], "key h (English)": [0, 3, 0, 1], "tap 2": [0, 0, 0, 0], "key s again": [0, 0, 0, 1],
             // Reverted English run `"hs"` now shows passive completions on `key s again` (so `hintAnchor` stays nil); `toggleAppChat` clears `pred` and falls back to the hint, asking `lineRect` once.
-            "tap 3 (composing)": [0, 0, 0, 0], "tap 4 (composing)": [0, 0, 0, 0], "toggleAppChat": [1, 0, 0, 1], "key b claims": [3, 2, 0, 1],
+            "tap 3 (composing)": [0, 0, 0, 0], "tap 4 (composing)": [0, 0, 0, 0], "toggleAppChat": [1, 0, 0, 1], "key b claims": [2, 2, 0, 1],
             "deactivate a (not owner)": [0, 0, 0, 0], "deactivate b (owner)": [1, 0, 0, 0], "activate a": [1, 0, 0, 0],
         ]
         XCTAssertEqual(readSteps(shiftToggle: true), on, "toggle on")

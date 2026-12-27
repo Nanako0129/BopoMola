@@ -25,6 +25,10 @@ pub const UPGRADE_CODE: &str = "{FB841E3C-8E3D-4303-8BC3-80CF831BF022}";
 /// Unified official product name across PE VERSIONINFO, MSI, ARP, and UI (S8).
 pub const PRODUCT_NAME: &str = "善解輸入法";
 
+/// The check box behind `KEEPMEMORY` on the uninstall page. Unticked, both the learned choices and the words the user added are deleted, so it names both
+/// (docs/spec/windows-tip.md §6.7).
+pub const KEEP_MEMORY_LABEL: &str = "保留選字記憶與自訂詞";
+
 /// Distinguishes `bopomola-setup.exe` (embeds MSI) from `shanjie-maintain.exe` (installed by MSI, no embedded MSI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
@@ -159,6 +163,15 @@ fn run_common(
             facts,
         })
     })
+}
+
+#[cfg(test)]
+mod label_tests {
+    /// The box deletes both when it is unticked.
+    #[test]
+    fn the_uninstall_check_box_names_everything_it_is_about() {
+        assert!(["保留", "選字記憶", "自訂詞"].iter().all(|w| super::KEEP_MEMORY_LABEL.contains(w)));
+    }
 }
 
 #[cfg(test)]

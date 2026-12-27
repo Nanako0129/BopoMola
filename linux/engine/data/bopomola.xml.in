@@ -19,6 +19,8 @@
       <description>BopoMola Zhuyin</description>
       <rank>0</rank>
       <layout>us</layout>
+      <!-- A theme name, not a path (packaging/linux/icons). No <icon_prop_key>: IBus's panel would draw 中/英 instead of the icon. -->
+      <icon>bopomola</icon>
       <symbol>解</symbol>
       <!-- docs/spec/linux.md §10: the settings program (an IBusEngineDesc property); ibus-setup and GNOME's input source
            settings button run it. The final path is the package's (LINUX-C9a2); linux/settings tests that it matches the

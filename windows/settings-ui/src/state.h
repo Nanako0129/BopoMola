@@ -26,10 +26,14 @@ struct SettingsData {
     uint8_t key_scheme = 1;
     uint8_t layout = 0;
     uint8_t punct_layout = 0;
-    bool ctrl_punct = false;
-    bool symbol_menu = false;
+    // The key-habit details: 0 follows key_scheme (shanjie_settings_ffi.h).
+    uint8_t shift_punct = 0;
+    uint8_t ctrl_punct_mode = 0;
+    uint8_t backtick_key = 0;
+    uint8_t shift_letter = 0;
     uint8_t space_behavior = 0;
     bool shift_enter_commit_only = false;
+    uint8_t user_word_marking = 0;
     bool half_punct = false;
     uint32_t half_punct_mask = 0x006099FFu;
     uint32_t half_punct_default_mask = 0x006099FFu;
@@ -37,6 +41,7 @@ struct SettingsData {
     std::vector<AppProfileEntry> app_profiles;
 
     bool candidate_forward = false;
+    uint8_t selection_keys = 0;
     bool prediction = true;
     bool browser_first_syllable = false;
     bool abbreviation = false;
@@ -45,6 +50,7 @@ struct SettingsData {
     bool english_key_order = true;
     bool english_overwrite = false;
     bool english_raw_preedit = false;
+    bool english_lower_first = false;
     bool shift_toggle = true;
     uint8_t shift_side = 0;
     bool cjk_spacing = false;
@@ -143,6 +149,35 @@ struct FfiString {
     }
 };
 
+// The words the user added (docs/spec/user-words.md §6), of the UI thread. No word of theirs goes through JSON or a UTF-8 string.
+struct UserWordsDeleter {
+    void operator()(SjUserWords* p) const noexcept { sj_user_words_free(p); }
+};
+using UserWordsPtr = std::unique_ptr<SjUserWords, UserWordsDeleter>;
+
+// A reply on its way to the UI thread. Wherever it ends it is zeroed and freed, also when the window has gone in the meantime.
+class UserWordsReply {
+public:
+    explicit UserWordsReply(SjUserWordsReply* p) noexcept : m_ptr(p) {}
+    ~UserWordsReply() { sj_user_words_reply_free(m_ptr); }
+    UserWordsReply(UserWordsReply const&) = delete;
+    UserWordsReply& operator=(UserWordsReply const&) = delete;
+    SjUserWordsReply* Release() noexcept { return std::exchange(m_ptr, nullptr); }
+
+private:
+    SjUserWordsReply* m_ptr;
+};
+
+// One of SJ_USER_WORDS_TEXT_*, for a control to show.
+inline std::optional<winrt::hstring> UserWordsText(SjUserWords* words, uint32_t which, uint64_t of = 0) {
+    uint32_t len = 0;
+    const uint16_t* p = sj_user_words_text(words, which, of, &len);
+    if (!p) {
+        return std::nullopt;
+    }
+    return winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len));
+}
+
 inline UpdateState ParseUpdateObject(json::Value const& v) {
     UpdateState u;
     if (auto* p = v.Get("auto_check")) u.auto_check = p->AsBool(true);
@@ -186,10 +221,13 @@ inline AppState LoadInitialState() {
             const uint32_t v = p->AsUInt32(0);
             dst.punct_layout = static_cast<uint8_t>((v == 0u || v == 1u || v == 3u) ? v : 0u);
         }
-        if (auto* p = s->Get("ctrl_punct")) dst.ctrl_punct = p->AsBool(false);
-        if (auto* p = s->Get("symbol_menu")) dst.symbol_menu = p->AsBool(false);
+        if (auto* p = s->Get("shift_punct")) dst.shift_punct = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
+        if (auto* p = s->Get("ctrl_punct_mode")) dst.ctrl_punct_mode = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
+        if (auto* p = s->Get("backtick_key")) dst.backtick_key = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 3));
+        if (auto* p = s->Get("shift_letter")) dst.shift_letter = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("space_behavior")) dst.space_behavior = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("shift_enter_commit_only")) dst.shift_enter_commit_only = p->AsBool(false);
+        if (auto* p = s->Get("user_word_marking")) dst.user_word_marking = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("half_punct")) dst.half_punct = p->AsBool(false);
         if (auto* p = s->Get("half_punct_mask")) dst.half_punct_mask = p->AsUInt32(0x006099FFu);
         if (auto* p = s->Get("half_punct_default_mask")) dst.half_punct_default_mask = p->AsUInt32(0x006099FFu);
@@ -205,6 +243,7 @@ inline AppState LoadInitialState() {
             }
         }
         if (auto* p = s->Get("candidate_forward")) dst.candidate_forward = p->AsBool(false);
+        if (auto* p = s->Get("selection_keys")) dst.selection_keys = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
         if (auto* p = s->Get("prediction")) dst.prediction = p->AsBool(true);
         if (auto* p = s->Get("browser_first_syllable")) dst.browser_first_syllable = p->AsBool(false);
         if (auto* p = s->Get("abbreviation")) dst.abbreviation = p->AsBool(false);
@@ -213,6 +252,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("english_key_order")) dst.english_key_order = p->AsBool(true);
         if (auto* p = s->Get("english_overwrite")) dst.english_overwrite = p->AsBool(false);
         if (auto* p = s->Get("english_raw_preedit")) dst.english_raw_preedit = p->AsBool(false);
+        if (auto* p = s->Get("english_lower_first")) dst.english_lower_first = p->AsBool(false);
         if (auto* p = s->Get("shift_toggle")) dst.shift_toggle = p->AsBool(true);
         if (auto* p = s->Get("shift_side")) dst.shift_side = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("cjk_spacing")) dst.cjk_spacing = p->AsBool(false);

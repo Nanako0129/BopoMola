@@ -509,16 +509,20 @@ if ($files.ContainsKey('data\lexicon\english-auto.sjea')) {
 }
 
 # predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) is optional for the core the same way: rebuilt by the same evaluation CLI from the lexicon rebuilt above
-# (copied beside the repository's data\lexicon texts, which `predidx build` reads) and the repository's data\lm\bigram.sjlm, checked against its recorded hash first.
+# (copied beside the repository's data\lexicon texts, which `predidx build` reads) and the repository's data\lm\bigram.sjlm with its two side files (kn.sjkn, classes.sjc), checked against their recorded hashes first.
 Section 'predidx-core.sjpi'
 if ($files.ContainsKey('data\lexicon\predidx-core.sjpi')) {
     $rebuiltLex = Join-Path $Work 'lexicon-core.sjlx'
     $bigram = Join-Path $Repo 'data\lm\bigram.sjlm'
-    $bigramWant = ([IO.File]::ReadAllText((Join-Path $Repo 'data\bigram.sjlm.sha256')).Trim() -split '\s+')[0].ToLowerInvariant()
+    $badModels = @('bigram.sjlm', 'kn.sjkn', 'classes.sjc' | Where-Object {
+        $modelPath = Join-Path $Repo "data\lm\$_"
+        $modelWant = ([IO.File]::ReadAllText((Join-Path $Repo "data\$_.sha256")).Trim() -split '\s+')[0].ToLowerInvariant()
+        -not (Test-Path -LiteralPath $modelPath -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $modelPath).Hash.ToLowerInvariant() -ne $modelWant
+    })
     if (-not (Test-Path -LiteralPath $rebuiltLex -PathType Leaf)) {
         Fail 'Files' 'cannot rebuild predidx-core.sjpi: the rebuilt lexicon-core.sjlx is missing'
-    } elseif (-not (Test-Path -LiteralPath $bigram -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $bigram).Hash.ToLowerInvariant() -ne $bigramWant) {
-        Fail 'Files' 'cannot rebuild predidx-core.sjpi: data\lm\bigram.sjlm is missing or does not match data\bigram.sjlm.sha256'
+    } elseif ($badModels.Count -gt 0) {
+        Fail 'Files' "cannot rebuild predidx-core.sjpi: missing in data\lm or not matching data\<name>.sha256: $($badModels -join ', ')"
     } else {
         $predSrc = Join-Path $Work 'predidx-src'
         if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
@@ -1827,6 +1831,14 @@ else {
             Fail 'Dialogs' "FilesInUse/$($spec.Id) missing EndDialog='$($spec.Val)' event"
         }
     }
+}
+# What the two check boxes of KeepDlg say: unticked, KEEPMEMORY=0 also deletes the words the user added.
+foreach ($spec in @(@{ Id = 'KeepSettings'; Text = '保留設定' }, @{ Id = 'KeepMemory'; Text = '保留選字記憶與自訂詞' })) {
+    $box = @(Nodes "//w:Dialog[@Id='KeepDlg']/w:Control[@Id='$($spec.Id)']")
+    if ($box.Count -ne 1 -or (Attr $box[0] 'Type') -cne 'CheckBox') { Fail 'Dialogs' "KeepDlg/$($spec.Id) CheckBox missing"; continue }
+    $bt = Attr $box[0] 'Text'
+    if (-not $bt) { $bt = @(Nodes 'w:Text' $box[0] | ForEach-Object { $_.InnerText }) -join '' }
+    if ($bt.Trim() -cne $spec.Text) { Fail 'Dialogs' "KeepDlg/$($spec.Id) says '$bt', expected '$($spec.Text)'" }
 }
 foreach ($c in Nodes '//w:Control') {
     if (@('SelectionTree', 'DirectoryCombo', 'DirectoryList', 'PathEdit', 'ScrollableText') -contains (Attr $c 'Type')) {

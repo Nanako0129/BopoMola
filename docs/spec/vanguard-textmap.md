@@ -15,14 +15,14 @@
 | `data/packs/<包>-add.tsv` | `--packs` 指定的詞包（`acg`、`it`、`meme`、`beauty`、`quotes`；`none` 為不用） |
 | `data/lexicon/variant-order.tsv` | 異體字的先後（四欄，前三欄是讀音、次要、主要，第四欄不參與計分；次要的分數被壓到主要的 0.01 以下） |
 | `data/lexicon/demote.tsv` | 選用；有就套用（`讀音 詞 扣分 …`，讀音為 `*` 表示所有讀音） |
-| `data/lm/bigram.sjlm` | 通語二元模型：字詞表、詞頻與二元計數 |
+| `data/lm/bigram.sjlm` | 通語二元模型（`SJLM0001`／`SJLM0002`，`--lm-path` 可換）：字詞表、詞頻與二元計數 |
 | `data/lm/kn.sjkn` | `--kn-beta` > 0 時讀（`--kn-path` 可換）；必須是為該 `bigram.sjlm` 建的（雜湊綁定），否則報錯 |
-| `data/lm/colloquial.sjlm` | `--colloq-uni-w` 或 `--colloq-bi-w` > 0 時讀（`--colloq-path` 可換） |
-| `--trigram-path` | 選用，`SJT30001` 三元表，必須是為該 `bigram.sjlm` 建的 |
+| `data/lm/colloquial.sjlm` | `--colloq-uni-w` 或 `--colloq-bi-w` > 0 時讀（`--colloq-path` 可換；支援 `SJLM0001`／`SJLM0002`） |
+| `--trigram-path` | 選用，`SJT30001`／`SJT30002` 三元表，必須是為該 `bigram.sjlm` 建的 |
 | `--extra-ngrams` | 選用，覆寫表，見 §6 |
 | `--opencc-dir` 裡的 `TSPhrases.txt`、`TSCharacters.txt` | 只在 `--simplified` 時讀，OpenCC（commit `3ac34aa`，Apache-2.0）的繁轉簡表，見 §2.1；表本身不在 repo 內 |
 
-路徑旗標（`--kn-path`、`--colloq-path`、`--trigram-path`、`--extra-ngrams`、`--base-txtmap`、輸出與 `--companion-dir`）的相對路徑以目前的工作目錄解析，不是以 `--shanjie-root`；在 repo 外執行時給絕對路徑或相對工作目錄的路徑。
+`data/lexicon` 與 `data/packs` 可分別以 `--lexicon-dir`、`--packs-dir` 覆寫。路徑旗標（`--lexicon-dir`、`--packs-dir`、`--lm-path`、`--kn-path`、`--colloq-path`、`--trigram-path`、`--extra-ngrams`、`--base-txtmap`、輸出與 `--companion-dir`）的相對路徑以目前的工作目錄解析，不是以 `--shanjie-root`；在 repo 外執行時給絕對路徑或相對工作目錄的路徑。
 
 依賴 numpy（`tools/build_classes.py`、`tools/build_trigram.py` 已依賴）。
 
@@ -61,7 +61,15 @@ TextMap 2.0 檔：標頭（`VERSION 2.0`、`TYPE TYPING`、`READING_SEPARATOR -`
 - `_BUILD_TIMESTAMP<TAB><秒數><TAB>2`：秒數是 timeIntervalSince1970，取 `--shanjie-root` HEAD 的 committer 時間（`git log -1 --format=%ct`，整數秒），不取建置當下的時間，所以同一份資料重建出逐位元組相同的檔；
 - `<資料 commit 的完整 SHA><TAB>0<TAB>2`，`KEY_LINE_MAP` 的鍵是 `_COMMIT_HASH`。
 
-`--shanjie-root` 不是 git 工作樹的頂層、或有已追蹤檔案的未提交改動（`--untracked-files=no`，未追蹤的檔不算）時以結束碼 2 拒絕。三個 meta 鍵（`_BUILD_TIMESTAMP`、`_COMMIT_HASH`、`_VENDOR`）依位元組排序在所有注音鍵之前。`build_stats.json` 的 `meta_lines` 記下寫出的 meta 行。
+`--build-meta` 同時執行統一溯源守門，任一條件不符即以結束碼 2 拒絕，避免未受控檔案混入 `_COMMIT_HASH` 的歸屬：
+
+1. `--shanjie-root` 必須是 git 工作樹的頂層且沒有已追蹤檔案的未提交改動（`--untracked-files=no`，未追蹤的檔不算）；
+2. `--lexicon-dir`、`--packs-dir`、`--lm-path` 三個基底覆寫旗標皆不可指定；
+3. 除已由常數 `OPENCC_SHA256` 鎖定雜湊的兩張 OpenCC 表外，本次實際讀取的每個輸入檔（含預設 `data/lm/*` 與選用 `--kn-path`、`--colloq-path`、`--trigram-path`、`--extra-ngrams`）必須通過下列兩條分支之一：
+   - **分支 1（乾淨 git 追蹤一般檔）**：`realpath(P)` 為存在的一般檔且嚴格位於 `realpath(--shanjie-root)` 內（禁止符號連結逃逸），`git ls-files --error-unmatch` 通過且 `git status --porcelain` 為空；
+   - **分支 2（`data/<name>.sha256` 鎖定之 `data/lm/<name>` 模型檔）**：邏輯路徑位於 `<shanjie-root>/data/lm/<name>`（`data` 目錄層解析後等於 `realpath(--shanjie-root)/data`，允許 `data/lm` 或 `<name>` 為指向外部不同檔名一般檔之符號連結），且 `realpath(--shanjie-root)/data/<name>.sha256` 為非符號連結的乾淨 git 追蹤檔，其第一個欄位（64 位小寫十六進位）等於實際檔案內容的 SHA-256。
+
+三個 meta 鍵（`_BUILD_TIMESTAMP`、`_COMMIT_HASH`、`_VENDOR`）依位元組排序在所有注音鍵之前。`build_stats.json` 的 `meta_lines` 記下寫出的 meta 行。
 
 ### 2.3 唯音 5.1.0 的逐表回退
 
@@ -120,11 +128,11 @@ TSV，每列 `讀音<TAB>值<TAB>前文<TAB>機率[<TAB>來源]`，第一列若�
 - `--out-txtmap X`：只寫 `X` 與旁檔 `X.build_stats.json`（完整檔名後面接，例如 `VanguardFactoryDict4Typing.txtMap.build_stats.json`）。
 - `--out-dict D`：建 `D`，寫 `D/VanguardFactoryDict4Typing.txtMap` 與 `D/build_stats.json`，並把 `--companion-dir` 裡的配套檔複製進去（`phonic_table_Z.txt`、`data-punctuations.txt`、`data-paired-punctuations.txt` 與所有 `template-*.txt`）。`--companion-dir` 沒有預設，`--out-dict` 沒給就報錯。配套檔是唯音的檔案，不屬於善解的資料。
 - 輸出路徑（`--out-txtmap` 或 `--out-dict`，以解析符號連結後的真實路徑判斷）不可以在 `--shanjie-root` 的工作樹內，免得 33 MB 的產物被 commit；已存在時要 `--force` 才覆寫。
-- 其餘旗標與預設值：`--include-colloq-readings`、`--no-names`、`--packs`（預設 `none`）、`--no-cap-overlay`、`--kn-path`、`--kn-beta`（預設 0，範圍 0–1）、`--colloq-path`、`--colloq-uni-w`、`--colloq-bi-w`（預設 0，範圍 0–1）、`--trigram-path`、`--extra-ngrams`、`--base-txtmap`、`--uni-lam`（預設 0，範圍 0–1）、`--len-bonus`（0）、`--decimals`（3）、`--no-bigrams`、`--bi-mode`（`blend`）、`--bi-lam`（0.7）、`--bi-offset`（0）、`--bi-gamma`（1）、`--bi-min-count`（3）、`--bi-min-ctx`（5）、`--max-ctx-len`（4）、`--max-val-len`（4）、`--max-reading-gap`（1.5）、`--bi-margin`（0.02）、`--bi-non-top1-only`、`--bi-budget`（0）、`--bi-rank`（`impact`）、`--bi-max-per-key`（0）、`--simplified`、`--opencc-dir`、`--vendor`、`--build-meta`（見 §2.1、§2.2、§2.3）、`--compare-factory`（見 §8.2）、`--tri-budget`（0）、`--tri-min-count`（3）、`--tri-min-ctx`（5）、`--tri-margin`（0.02）、`--validate` / `--no-validate`（預設開）。
+- 其餘旗標與預設值：`--lexicon-dir`、`--packs-dir`、`--lm-path`（皆預設 `None`；指定 `--lm-path` 時，`--kn-beta > 0` 須顯式給 `--kn-path`、`--colloq-uni-w` 或 `--colloq-bi-w > 0` 須顯式給 `--colloq-path`，否則以結束碼 2 拒絕以防混讀預設 `data/lm/` 舊檔）、`--include-colloq-readings`、`--no-names`、`--packs`（預設 `none`）、`--no-cap-overlay`、`--kn-path`、`--kn-beta`（預設 0，範圍 0–1）、`--colloq-path`、`--colloq-uni-w`、`--colloq-bi-w`（預設 0，範圍 0–1）、`--trigram-path`（支援 `SJT30001`／`SJT30002`）、`--extra-ngrams`、`--base-txtmap`、`--uni-lam`（預設 0，範圍 0–1）、`--len-bonus`（0）、`--decimals`（3）、`--no-bigrams`、`--bi-mode`（`blend`）、`--bi-lam`（0.7）、`--bi-offset`（0）、`--bi-gamma`（1）、`--bi-min-count`（3）、`--bi-min-ctx`（5）、`--max-ctx-len`（4）、`--max-val-len`（4）、`--max-reading-gap`（1.5）、`--bi-margin`（0.02）、`--bi-non-top1-only`、`--bi-budget`（0）、`--bi-rank`（`impact`）、`--bi-max-per-key`（0）、`--simplified`、`--opencc-dir`、`--vendor`、`--build-meta`（見 §2.1、§2.2、§2.3）、`--compare-factory`（見 §8.2）、`--tri-budget`（0）、`--tri-min-count`（3）、`--tri-min-ctx`（5）、`--tri-margin`（0.02）、`--validate` / `--no-validate`（預設開）。
 
 ### 8.1 `build_stats.json`
 
-建置紀錄，內容是各步驟的筆數與秒數（開 `--simplified` 時另有 `chs_contextual_entries`、`chs_contextual_lines`）、`validated`、輸出的 `txtmap_sha256`、`entry_count`、`key_count`、所有旗標（`flags`）、`meta_lines`（`--vendor`、`--build-meta` 寫出的 meta 行：鍵對應整行文字）與 `inputs`。整份不出現絕對路徑：路徑類的值（`txtmap_path`、`base_txtmap`、`flags` 裡的路徑欄位，含 `opencc_dir`）記相對 `--shanjie-root` 的路徑，在它之外的只記檔名（`--shanjie-root` 本身記 `.`）。`inputs` 有 `git_commit`（`--shanjie-root` 的 `git rev-parse HEAD`；它不是 git 工作樹的頂層就是 `null`）、`git_dirty`（`git status --porcelain --untracked-files=no` 非空，不是 git 工作樹時 `null`）與 `files`：這次讀到的每個資料檔的相對路徑與 SHA-256（開 `--simplified` 時含兩個 OpenCC 檔）。標準輸出印同一份（不含 `flags`）。
+建置紀錄，內容是各步驟的筆數與秒數（開 `--simplified` 時另有 `chs_contextual_entries`、`chs_contextual_lines`）、`validated`、輸出的 `txtmap_sha256`、`entry_count`、`key_count`、所有旗標（`flags`）、`meta_lines`（`--vendor`、`--build-meta` 寫出的 meta 行：鍵對應整行文字）與 `inputs`。整份不出現絕對路徑：路徑類的值（`txtmap_path`、`base_txtmap`、`flags` 裡的路徑欄位，含 `lexicon_dir`、`packs_dir`、`lm_path`、`opencc_dir`）記相對 `--shanjie-root` 的路徑，在它之外的只記檔名（`--shanjie-root` 本身記 `.`）。`inputs` 有 `git_commit`（`--shanjie-root` 的 `git rev-parse HEAD`；它不是 git 工作樹的頂層就是 `null`）、`git_dirty`（`git status --porcelain --untracked-files=no` 非空，不是 git 工作樹時 `null`）與 `files`：這次讀到的每個資料檔的相對路徑與 SHA-256（開 `--simplified` 時含兩個 OpenCC 檔）。標準輸出印同一份（不含 `flags`）。
 
 ### 8.2 與原廠檔比對（`--compare-factory PATH`）
 
@@ -165,6 +173,7 @@ TSV，每列 `讀音<TAB>值<TAB>前文<TAB>機率[<TAB>來源]`，第一列若�
 - 簡體欄與作者標記：用合成的小 OpenCC 表（測試時把 `OPENCC_SHA256` 暫時換成合成表的雜湊，不讀真表，沒有因真表缺席而跳過的測試）在同一個程序裡建置：轉換函式（最長比對優先、字表後備、無列的字原樣、多值取第一個）、B 行簡體格與去重、同簡體詞的兩個繁體分數各留一行、typeID 5 的鏡像與同鍵取高分、行序、檢查器接受 typeID 5 並拒絕破壞鏡像的檔、不開 `--simplified` 時整份輸出等於開了之後拿掉簡體格、typeID 5 行與 meta 行、`--vendor` 的鍵與 `VALUES` 行、`build_stats.json` 無絕對路徑；以子程序用真常數跑命令列：OpenCC 雜湊不符、缺檔、`--vendor` 含 TAB 或空字串、`--base-txtmap` 加 `--simplified` 或 `--vendor`，結束碼都是 2。
 - 唯音 5.1.0 的三表與建置 meta（`ThirdPartyTablesAndBuildMeta`，用一個真的 git repo 當合成資料根目錄）：`--build-meta` 寫出的三行與 `KEY_LINE_MAP` 的三個鍵逐字正確、秒數等於 `git log -1 --format=%ct`、再建一次逐位元組相同、已追蹤檔有未提交改動時結束碼 2（未追蹤的檔不算）、根目錄不是 git 工作樹時結束碼 2、`--base-txtmap --build-meta` 結束碼 2；自我檢查接受真的輸出、並對注入的 typeID 4、7、8、9 行與 `DEFAULT_PROB_` 標頭結束碼 2；`--base-txtmap` 模式用含 typeID 7 行與 `DEFAULT_PROB_7` 的原廠形狀檔照舊結束碼 0。
 - 原廠檔比對：用合成的小原廠檔涵蓋全部通過、某類原廠大於 0 而輸出為 0 且不在允許清單（2）、同上但在允許清單（0）、原廠多一個標頭鍵輸出沒有（2）、原廠有一行分不進任何類別（2，訊息有行號），加命令列的通過與失敗各一次；另一支測試讀 §8.3 的清單，和 `FACTORY_ABSENT_OK` 逐項比對（多一項或少一項都失敗）。
+- `SJLM0002`、覆寫旗標與統一 `--build-meta` 溯源：構造含溢位計數（`uni_ov_val > 2^32`、`tot_ov_val > 2^32`、`cnt_ov_val >= 255`）、多條大 `u32` 邊總和超過 `2^32`、`deg == 0`／`< 16`／`>= 16` 的測試模型並搭配 `SJKN0002` 與 `SJT30002`，驗證 `SJLM0001` 與 `SJLM0002` 之 log10 機率與 `reference/proto/lm.py` 一致、向量化左至右 `float64` 退讓與純 Python 迴圈逐位元相等、`.txtMap` 輸出逐位元組相同；覆蓋短檔（`< 96 B`）、總長不符、非零 `flags`/`reserved`、詞表亂序與重複哨兵、`</s>` 出邊、`cnt_ov_idx` 不符、64-bit 邊總和超過 `ctx_total`、`hi_idx` 不符、非有限 `hi_back` 與 `1-ULP` 位元翻轉；覆蓋 `--lexicon-dir`／`--packs-dir`／`--lm-path` 建置與零絕對路徑、`--lm-path` 缺附屬路徑結束碼 2；覆蓋 `--build-meta` 分支 1／分支 2（含外部不同檔名符號連結）正向通過與 `--compare-factory` 結束碼 0，以及所有負向溯源拒絕情境（結束碼 2）。
 
 ## 10. 重現第一版（vchewing-dict-1，已撤下）
 
@@ -184,7 +193,7 @@ TSV，每列 `讀音<TAB>值<TAB>前文<TAB>機率[<TAB>來源]`，第一列若�
 
 ### 10.1 簡體版（vchewing-dict-2）
 
-這是正式的 dict-2。唯音 5.1.0 定版後在定版的套件上驗收過：第三方規範 §七 #7 的四項檢查（`hasEntries` 對 2、5、6 為真、其餘為假；沒提供的表回退到內建表；提供的表缺鍵不回退；反查時本檔的讀音在前、內建表補在後並去重）全部通過，繁體模式的送出結果和 §10 的檔逐列相同，簡體模式打得出簡體字形。實務上 `vchewing-dict-2` 需要唯音 5.1.2 以上、建議 5.1.3（5.1.3 上以副廠核心辭典載入，繁簡兩模式實打與 5.1.1 逐列相同），公開準確率表已於唯音 5.1.1 覆驗（見 `docs/releases/vchewing-dict-2.md`）。
+這是正式的 dict-2。唯音 5.1.0 定版後在定版的套件上驗收過：第三方規範 §七 #7 的四項檢查（`hasEntries` 對 2、5、6 為真、其餘為假；沒提供的表回退到內建表；提供的表缺鍵不回退；反查時本檔的讀音在前、內建表補在後並去重）全部通過，繁體模式的送出結果和 §10 的檔逐列相同，簡體模式打得出簡體字形。實務上 `vchewing-dict-2` 給唯音 5.1.2 到 5.1.4 用、建議 5.1.3（5.1.3 上以副廠核心辭典載入，繁簡兩模式實打與 5.1.1 逐列相同）；比 5.1.4 新的版本，建議用 5.2.3 以上，搭配內建辭典。公開準確率表已於唯音 5.1.1 覆驗（見 `docs/releases/vchewing-dict-2.md`）。
 
 同一份資料與旗標，加上 `--simplified --vendor BopoMola_善解輸入法 --build-meta`（OpenCC 兩個表放在 `--opencc-dir`，雜湊對得上才會建；`--shanjie-root` 要是乾淨的 git 工作樹，`--build-meta` 才寫得出來）：
 

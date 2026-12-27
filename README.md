@@ -38,7 +38,7 @@
 
 **善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）、Windows 10 22H2／Windows 11（x64 與 ARM64，皆支援 32 位元程式）與 Linux（Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux，x86_64 與 ARM64，支援 IBus 與 fcitx5），內建標準注音、倚天鍵盤、雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。v1.3.1 在 macOS 打字中，輸入法程序的整個 RSS 尖峰約 `115 MiB`（活動監視器 `phys_footprint` 約 `58 MiB`），停手 100 秒後 RSS 約 `91 MiB`（`phys_footprint` 約 `44`–`46 MiB`；預設記憶體優先，在 Apple 晶片的 macOS 虛擬機量真 App）；其餘平台為 v1.3.0 實測：Windows 的背景程式打完字當下工作集約 `26 MiB`（私有提交約 `80 MiB`），停手後私有提交約 `29 MiB`，Linux 的引擎程序打字中 RSS 中位數約 `48 MiB`、停手後約 `36 MiB`（都在 x64 虛擬機量），只算引擎、不含介面的話，在 Apple M1 實機打字後 RSS 約 `61 MiB`（v1.2.2 約 `286 MiB`）；開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；延遲改用更貼近實際打字的量法，各版本重新量測中；詳細方法與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
-> **三平台皆具官方簽章與公證**：**macOS** 應用程式與安裝程式皆經 Apple Developer ID 數位簽章、通過 Apple 公證並附帶公證票據（Notarized & stapled），內建更新驗證 EdDSA 簽章；**Windows**（v1.3.0 起）所有安裝程式、MSI 與程式檔皆具 Authenticode 數位簽章（發行者 `Open Source Developer Tsung-Han Tsai`），更新檢查清單亦附 EdDSA 簽章；**Linux** 官方 APT／DNF／pacman 套件庫、AUR `bopomola-bin` 與手動下載校驗檔以離線 Ed25519 GPG 主金鑰認證的簽章子金鑰簽章。詳細驗證方式見下方[安裝](#安裝)。
+> **三平台皆具官方簽章與公證**：**macOS** 應用程式與安裝程式皆經 Apple Developer ID 數位簽章、通過 Apple 公證並附帶公證票據（Notarized & stapled），內建更新驗證 EdDSA 簽章；**Windows**（v1.3.0 起）所有安裝程式、MSI 與程式檔皆具 Authenticode 數位簽章（發行者 `Open Source Developer Tsung-Han Tsai`），更新檢查清單亦附 EdDSA 簽章；**Linux** 官方 APT／DNF／pacman 套件庫與手動下載校驗檔以離線 Ed25519 GPG 主金鑰認證的簽章子金鑰簽章。詳細驗證方式見下方[安裝](#安裝)。
 
 ---
 
@@ -103,12 +103,12 @@ v1.3.1 預設「記憶體優先」：模型與詞庫檔不再映射進記憶體�
 |---|---|
 | 整句解碼與語意重排 | 內附 7 個本機模型：每鍵依詞庫與 6 張統計模型表即時解碼，停頓時由「會意」看前文重排前 8 名；提供聊天／書面設定並可依 App 自動切換；macOS 與 Windows（Mac 按鍵習慣）皆可開「從游標右側選字」（預設關，空白鍵與 ↓ 從游標右邊的字開始列候選，同 Windows 版微軟注音按鍵習慣的 ↓，詳見 [按鍵規格](docs/spec/keys-and-composition.md#61-候選範圍與排序)） |
 | 中英數混打與自動補空格 | 組字區內直接混打英文與數字並一起送出；macOS、Linux（預設關）與 Windows（v1.1.0 起，v1.2.0 起預設開）皆支援單按 Shift（可選左／右／雙側）切換中英，並可開啟中英文自動補空格；兩個平台都可開「未完成音節顯示原始按鍵」（預設關，標準排列混打且未開可省略韻母時生效，詳見 [混打規格](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)） |
-| 台灣詞庫與主題詞包 | 內建台灣常用詞庫與 8,516 個常見專有名詞（車站、醫院、公司、商場、地名等），並附動漫與遊戲、資訊與 AI、經典台詞、美妝與保養、迷因與實況用語、醫學與藥品、法律與法規、命理與占星、動畫迷因台詞等主題詞包 |
+| 台灣詞庫與主題詞包 | 內建台灣常用詞庫與 8,764 個常見專有名詞（車站、醫院、公司、商場、餐飲品牌、地名等），並附動漫與遊戲、資訊與 AI、經典台詞、美妝與保養、迷因與實況用語、醫學與藥品、法律與法規、命理與占星、動畫迷因台詞等主題詞包 |
 | 容錯與省略韻母 | 支援三聲變調、口語讀音與輕聲容錯；可開啟四組模糊音、標準排列鄰鍵打錯、單一注音打錯，以及僅打聲母或無聲調的預測列「可省略韻母」 |
 | 簡體中文輸出 | macOS 可用輸入選單、善解設定或 `⌃⌘G` 切換；Windows 與 Linux 按 `Ctrl+Alt+G` 或在設定切換（預設關，Windows 工作列圖示在簡體時顯示「簡」）。組字與候選仍顯示繁體，送出時才轉成簡體 |
 | 預測列 | 依前文即時列出接下來可能打的詞；選了預測列的詞之後接著預測下一個詞，可以一路按 `Tab` 選下去（標準與倚天排列） |
 | 送出與記憶體設定 | 三個平台都可設「Shift + Enter 只確認組字」（預設關，只送出不多一個換行）與「空白鍵」行為（選字／句尾送出並加空格／插入空格）；macOS 與 Windows 另有「速度優先」（預設關：詞庫和模型檔用到才讀取、平常佔的記憶體較少；開啟時常駐記憶體，兩種模式選字結果相同） |
-| 鍵盤排列與標點符號 | 支援標準注音、倚天鍵盤、雙拼（內建微軟雙拼、國標雙拼，可匯入自訂方案，例如 Rime 公開的[小鶴雙拼方案檔](https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml)）與無聲調連續漢語拼音（簡拼、容錯與撇號分隔）；提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區；macOS 可開「用 Ctrl 打全形標點」（預設關，`Ctrl` 加 `,` `.` `;` `'` `[` `]` 與 `Ctrl+Shift` 加 `1` `/` `;` `[` `]` 打出全形標點，同 Windows 版微軟注音按鍵習慣，詳見 [按鍵規格](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)）；標準與倚天排列的「空白鍵」可改成「句尾送出並加空格」或「插入空格」，改用 ↓ 選字（預設照原有規則選字，[按鍵規格](docs/spec/keys-and-composition.md#414-空白鍵set_space_behavior三種按鍵習慣共用)） |
+| 鍵盤排列與標點符號 | 支援標準注音、倚天鍵盤、雙拼（內建微軟雙拼、國標雙拼，可匯入自訂方案，例如 Rime 公開的[小鶴雙拼方案檔](https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml)）與無聲調連續漢語拼音（簡拼、容錯與撇號分隔）；提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區；三平台支援於注音排列按 `` ` `` 開啟兩層分類特殊符號表（設定 → 一般 →「按 `` ` `` 開啟特殊符號表」，macOS 與 Windows 預設關，Linux 新酷音習慣預設開、其餘預設關，詳見 [按鍵規格](docs/spec/keys-and-composition.md#412-按鍵習慣-2新酷音key_scheme--2)）；Windows 中文模式可按 `Ctrl+Alt+,` 開啟浮動標點符號小鍵盤；macOS 可開「用 Ctrl 打全形標點」（預設關，`Ctrl` 加 `,` `.` `;` `'` `[` `]` 與 `Ctrl+Shift` 加 `1` `/` `;` `[` `]` 打出全形標點，同 Windows 版微軟注音按鍵習慣，詳見 [按鍵規格](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)）；標準與倚天排列的「空白鍵」可改成「句尾送出並加空格」或「插入空格」，改用 ↓ 選字（預設照原有規則選字，[按鍵規格](docs/spec/keys-and-composition.md#414-空白鍵set_space_behavior三種按鍵習慣共用)） |
 | macOS 組字編輯 | 標準注音、倚天、雙拼與漢語拼音組字時，`Option+Delete` 刪除未完成的尾段或前一個詞。組字區空時由 App 處理。 |
 | 本機隱私、簽章與跨平台架構 | 解碼、預測與選字記憶皆在本機完成，密碼欄不學不讀；macOS 經 Apple Developer ID 簽章與公證，Windows 具 Authenticode 數位簽章，Linux 套件庫採離線 Ed25519 GPG 簽章；三平台共用同一核心引擎 |
 
@@ -256,11 +256,11 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 # sudo pacman -S bopomola-fcitx5
 ```
 
-亦提供官方 AUR 套件 `bopomola-bin`（`bopomola-engine-bin`、`bopomola-settings-bin`、`bopomola-fcitx5-bin`、`bopomola-data-bin`，以同一把主指紋 `4B8BB98026FF13EF7843713890B6CBC9051F9E24` 驗證官方 GitHub Releases 產物；與 `[bopomola]` 套件庫版本互為替代，擇一使用）。
+官方 AUR 四拆套件 `bopomola-bin` 的建置與驗簽管線亦已備妥，因 AUR 目前暫停新帳號註冊而暫緩上架，現階段請直接使用上方官方簽章 `[bopomola]` pacman 套件庫。
 
 **手動下載（GitHub Releases）**：亦可從 [Releases 的 Latest](https://github.com/Nanako0129/BopoMola/releases/latest) 下載對應發行版與架構的 `bopomola-<版本>-linux-<發行版>-<架構>.tar.gz`、共用 `bopomola-data` 套件與 `bopomola-linux-<版本>-SHA256SUMS{,.asc}`，並以上述同一把公鑰驗證後安裝。裝好後重新登入桌面（或執行 `ibus restart`），在 GNOME「設定 → 鍵盤 → 輸入來源」或 fcitx5 設定工具加入善解輸入法，從應用程式啟動器開啟「善解設定」（Ubuntu／Debian／Fedora 為 `/usr/libexec/bopomola/bopomola-settings`，Arch Linux 為 `/usr/lib/bopomola/bopomola-settings`）。
 
-**官方版本只從這裡發佈**：這個 repo 的 Releases、官方 Linux 套件庫 https://pkg.bopomola.dev 、官方 AUR `bopomola-bin`、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
+**官方版本只從這裡發佈**：這個 repo 的 Releases、官方 Linux 套件庫 https://pkg.bopomola.dev 、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
 
 ---
 
@@ -293,7 +293,7 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 
 ## 給唯音輸入法使用者
 
-唯音輸入法（vChewing）可以用一份從善解的詞庫與模型轉出來的辭典：[`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2)，依唯音 5.1.0 的第三方建置規範建出（繁體欄照善解詞庫本身的用字，沒有依唯音的 `ChtOrthographySpec.md` 再整理，見 Release 說明），繁體、簡體模式都能用，需要唯音 5.1.2 以上、建議 5.1.3（5.1.1 只建議 Apple Silicon 的 Mac，見 Release 說明；第一版 `vchewing-dict-1` 只有繁體欄，已撤下）。兩個專案合作的經過與唯音那邊的載入方式見 [issue #143](https://github.com/Nanako0129/BopoMola/issues/143)。
+唯音輸入法（vChewing）可以用一份從善解的詞庫與模型轉出來的辭典：[`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2)，依唯音 5.1.0 的第三方建置規範建出（繁體欄照善解詞庫本身的用字，沒有依唯音的 `ChtOrthographySpec.md` 再整理，見 Release 說明），繁體、簡體模式都能用，給唯音 5.1.2 到 5.1.4 用，建議 5.1.3（5.1.1 只建議 Apple Silicon 的 Mac，見 Release 說明；第一版 `vchewing-dict-1` 只有繁體欄，已撤下）。比 5.1.4 新的版本，建議用 5.2.3 以上，搭配它的內建辭典：在五份評測集裡，`vchewing-dict-2` 在 5.1.4 上都比內建辭典準，到了 5.2.3 有四份是內建辭典比較準（數字見[基準測試](https://bopomola.dev/benchmark#ime-acc)）。兩個專案合作的經過與唯音那邊的載入方式見 [issue #143](https://github.com/Nanako0129/BopoMola/issues/143)。
 
 ---
 

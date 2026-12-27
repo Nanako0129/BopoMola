@@ -82,7 +82,7 @@ final class CandidateForwardShellTests: XCTestCase {
         c.session.activate()
         model.selectLayout(.eten)
         model.selectLayout(.standard)
-        XCTAssertEqual(firstItemBetween(c), "好", "the rebuilt engine has the setting")
+        XCTAssertEqual(firstItemBetween(c), "好", "the engine keeps the setting through a layout change")
         let fresh = Controller(makeShell(store))
         fresh.session.activate()
         XCTAssertEqual(firstItemBetween(fresh), "好", "and so has a new shell")

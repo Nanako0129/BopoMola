@@ -47,9 +47,14 @@ class Vocab:
         self.chars = list(chars)
         assert len(set(self.chars)) == len(self.chars) and all(len(c) == 1 for c in self.chars)
         self.ids = {c: i + 3 for i, c in enumerate(self.chars)}
-        self.extra_tokens = list(extra_tokens)      # ids len(chars) + 3 on, never looked up by character (SJTL0006: ["[SEP]"])
+        self.extra_tokens = list(extra_tokens)      # ids len(chars) + 3 on, never looked up by character (SJTL0006: ["[SEP]"], SJTL0007: ["[SEP]", "[EOS]"])
         self.size = len(self.chars) + 3 + len(self.extra_tokens)
-        self.sep_id = self.size - 1 if self.extra_tokens == ["[SEP]"] else None
+        if self.extra_tokens == ["[SEP]"]:
+            self.sep_id, self.eos_id = self.size - 1, None
+        elif self.extra_tokens == ["[SEP]", "[EOS]"]:
+            self.sep_id, self.eos_id = self.size - 2, self.size - 1
+        else:
+            self.sep_id, self.eos_id = None, None
 
     def enc(self, s):
         return [self.ids.get(c, UNK) for c in s]
@@ -136,19 +141,29 @@ class NumpyLM:
 
 
 # ------------------------------------------------------------------ LL: the one scoring function
-def ll_many(model, items, bs=64, sep_keys=False):
-    """items: [(k, c)]. With `sep_keys` (SJTL0006's boundary format) a NUL in k is the [SEP] token (id V - 1); a candidate is never read that way. LL = sum over the positions of c of log10 P(c_i | [BOS] + k + c_<i), UNK for characters outside the table.
-    model: .vocab (Vocab) and .logp10(ids (B, T) int64, right-padded with PAD) -> (B, T, V). Used for candidates AND perplexity."""
+def ll_many(model, items, bs=64, sep_keys=False, append_eos=False):
+    """items: [(k, c)]. With `sep_keys` (SJTL0006/0007 boundary format) a NUL in k is the [SEP] token (`voc.sep_id`: V - 1 for v6, V - 2 for v7);
+    a candidate is never read that way. With `append_eos` (SJTL0007) a non-empty candidate appends `[EOS]` (`voc.eos_id`, V - 1) and scores it too;
+    an empty candidate never appends `[EOS]` and scores 0.0. LL = sum over scored positions of log10 P(tok_i | [BOS] + k + prev), UNK outside table.
+    model: .vocab (Vocab), optional .ctx (defaults to CTX), and .logp10(ids (B, T) int64, right-padded with PAD) -> (B, T, V)."""
     voc = model.vocab
+    ctx = getattr(model, "ctx", CTX)
+    if sep_keys and voc.sep_id is None:
+        raise ValueError("sep_keys requires [SEP] in model.vocab.extra_tokens")
+    if append_eos and voc.eos_id is None:
+        raise ValueError("append_eos requires [EOS] in model.vocab.extra_tokens")
     out = np.zeros(len(items))
     for s in range(0, len(items), bs):
         seqs = []
         for k, c in items[s:s + bs]:
-            if len(c) > CTX - 1:
-                raise ValueError(f"candidate of {len(c)} characters does not fit the context {CTX}")
-            k = k[max(0, len(k) - (CTX - 1 - len(c))):]   # only when [BOS] + k + c would exceed the context: drop the oldest context characters
+            cid = voc.enc(c)
+            if append_eos and cid:
+                cid.append(voc.eos_id)
+            if len(cid) > ctx - 1:
+                raise ValueError(f"candidate of {len(c)} characters (append_eos={append_eos}) does not fit context {ctx}")
+            k = k[max(0, len(k) - (ctx - 1 - len(cid))):]   # drop oldest context characters only when [BOS] + k + cid exceeds ctx
             kid = [voc.sep_id if sep_keys and ch == SEP_CHAR else voc.ids.get(ch, UNK) for ch in k]
-            seqs.append(([BOS] + kid + voc.enc(c), 1 + len(k)))
+            seqs.append(([BOS] + kid + cid, 1 + len(k)))
         T = max(len(q) for q, _ in seqs)
         ids = np.full((len(seqs), T), PAD, dtype=np.int64)
         for b, (q, _) in enumerate(seqs):
@@ -164,7 +179,7 @@ def ll(model, k, c):
     return float(ll_many(model, [(k, c)])[0])
 
 
-# ------------------------------------------------------------------ the boundary-format key (SJTL0006; docs/spec/semantic-rerank.md §5.2)
+# ------------------------------------------------------------------ the boundary-format key (SJTL0006/0007; docs/spec/semantic-rerank.md §5.2)
 SEP_CHAR = "\0"   # [SEP] in a key string; any NUL in the text is a non-Han character and so merges into a boundary first
 
 
@@ -172,12 +187,12 @@ def _is_han(c):
     return any(a <= ord(c) <= b for a, b in _HAN)
 
 
-def key_b(before, n, L, K, is_han=_is_han):
+def key_b(before, n, L, K, is_han=_is_han, ctx=CTX, eos=False):
     """The key core's `TinyLm::key_for_len` builds: the last L characters of `before`, each run of non-Han characters one SEP_CHAR (a leading
-    one dropped), cut to the last 63 - n tokens (a leading SEP_CHAR dropped, "" when n >= 63); the long key when it holds >= K Han characters,
-    else the shipped key (`context_key` of those L characters) cut the same way. n = the longest candidate of the pool, in characters."""
+    one dropped), cut to the last `ctx - 1 - int(eos) - n` tokens (a leading SEP_CHAR dropped, "" when keep <= 0); the long key when it holds
+    >= K Han characters, else the shipped key (`context_key` of those L characters) cut the same way. n = the longest candidate of the pool, in characters."""
     raw = before[max(0, len(before) - L):]
-    keep = CTX - 1 - n
+    keep = ctx - 1 - int(eos) - n
 
     def fit(t):
         return t[-keep:].lstrip(SEP_CHAR) if keep > 0 else ""
@@ -201,6 +216,6 @@ def key_b(before, n, L, K, is_han=_is_han):
     return fit("".join(reversed(tail)))
 
 
-def ll_key_b(model, key, cand):
-    """LL of `cand` under a `key_b` key (SEP_CHAR = [SEP])."""
-    return float(ll_many(model, [(key, cand)], sep_keys=True)[0])
+def ll_key_b(model, key, cand, append_eos=False):
+    """LL of `cand` under a `key_b` key (SEP_CHAR = [SEP]; `append_eos=True` for SJTL0007 rerank, `False` for v6 or prediction bar)."""
+    return float(ll_many(model, [(key, cand)], sep_keys=True, append_eos=append_eos)[0])

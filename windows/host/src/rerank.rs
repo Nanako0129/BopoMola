@@ -48,7 +48,7 @@ impl<J> Slots<J> {
         Dropped(self.queued.take(), self.done.take())
     }
 
-    #[cfg(test)]
+    /// Whose the jobs here are; `None` when nothing is wanted.
     pub fn owner(&self) -> Option<Owner> {
         self.owner
     }
@@ -93,6 +93,12 @@ impl<J> Slots<J> {
     /// `owner` has a job that is not applied yet: waiting, running or finished.
     pub fn pending(&self, owner: Owner) -> bool {
         self.in_flight(owner) || self.has_done(owner)
+    }
+
+    /// The waiting job and the finished one nobody has fetched.
+    #[cfg(test)]
+    pub fn waiting_and_done(&self) -> [Option<&J>; 2] {
+        [self.queued.as_ref(), self.done.as_ref()]
     }
 
     #[cfg(test)]

@@ -1,0 +1,708 @@
+{
+ "label": "v1.3.1+v1.3.2",
+ "suite": "v2",
+ "date": "2026-12-23",
+ "variants_sha256": "50cb44bd0f1fa33c48624bc0185d03d4e87e99107bc15971d638528bcf69cdb3",
+ "sets": {
+  "dev302": {
+   "sha256": "603850e444efee38b8c121e3d666d6c540acd3a27d5a6a5070a78a962dd98456",
+   "private": false
+  },
+  "typing76": {
+   "sha256": "c061f66dfade21996803137320aa986a81a3e72e3e4e1dd559abd5dc04b68d08",
+   "private": false
+  },
+  "probe": {
+   "sha256": "75aac33877ddd7907cdd6789c6da6a0f3b7c775c8c6dfa6c752a5f3e87ab6801",
+   "private": false
+  },
+  "user-reported": {
+   "sha256": "9fd08e50f13eccea94a76faf5260e7edcf49826bd3dcf7ba4e2cf6de17bcce9a",
+   "private": false
+  },
+  "fw": {
+   "sha256": "6b853a329aee569ad51c731d6f188541b9670e9617838725f45a26d57845d18d",
+   "private": false
+  },
+  "cvtune": {
+   "sha256": "31de456d66ece98eb5d00154a31c3f7e9c9b38240690f7f76203485ca82acc51",
+   "private": false
+  },
+  "wikitune": {
+   "sha256": "8dcfe40c74cce73e0a070b49e166636580ef955da8555ea9ffbd65af20c998f2",
+   "private": false
+  },
+  "lytune": {
+   "sha256": "0e0fdbed0728a4c3b359995beb03040c6834eb091e4028c9dc1ec104b6eeca96",
+   "private": false
+  },
+  "wikitypo": {
+   "sha256": "50f4ceb89b6a3d021c0fe273e8512c7b0af7d20f6ffd5c2f145a7c3a251a2d47",
+   "private": false
+  },
+  "discordtune": {
+   "sha256": "77e1c90a507fa7e6085c3fca7d377abfd527a5146f43f8c4388e72342627a775",
+   "private": true
+  }
+ },
+ "versions": [
+  {
+   "ref": "v1.3.1",
+   "version": "v1.3.1",
+   "sha": "6e62cfa0b3f4d22d93f2759b2c6eda5ded4aeffe",
+   "lexicon_sha256": "ca3d819ed5c23cfa039ebfc376479b64de0dc246c6e15516c51aa48ad8a840f5",
+   "models": {
+    "bigram.sjlm": "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
+    "classes.sjc": "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
+    "kn.sjkn": "880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a",
+    "trigram.sjt3": "eb42bc3cfae7b1fc8bafef8726f2927ac75ac9d81db5005f2972570d323d147d",
+    "trigram-chat.sjt3": "d7f992acad76adcc828043d8e5c7423503cc10954147e2c9b6fe014362137fd7",
+    "tinylm.sjtl": "ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4",
+    "colloquial.sjlm": "81c2470d3956ee3a2c9377d7b8bc317739c1fe5b0c4793c29d6228a848fec8c4"
+   },
+   "flags": [
+    "--context",
+    "--packs",
+    "acg,it,meme,beauty",
+    "--tinylm",
+    "<file>",
+    "--colloquial-core",
+    "<file>"
+   ],
+   "tag": "+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c",
+   "formal_tag": "+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c",
+   "fingerprints": {
+    "dev302": "603850e444efee38b8c121e3d666d6c540acd3a27d5a6a5070a78a962dd98456",
+    "typing76": "c061f66dfade21996803137320aa986a81a3e72e3e4e1dd559abd5dc04b68d08",
+    "probe": "75aac33877ddd7907cdd6789c6da6a0f3b7c775c8c6dfa6c752a5f3e87ab6801",
+    "user-reported": "9fd08e50f13eccea94a76faf5260e7edcf49826bd3dcf7ba4e2cf6de17bcce9a",
+    "fw": "6b853a329aee569ad51c731d6f188541b9670e9617838725f45a26d57845d18d",
+    "cvtune": "31de456d66ece98eb5d00154a31c3f7e9c9b38240690f7f76203485ca82acc51",
+    "wikitune": "8dcfe40c74cce73e0a070b49e166636580ef955da8555ea9ffbd65af20c998f2",
+    "lytune": "0e0fdbed0728a4c3b359995beb03040c6834eb091e4028c9dc1ec104b6eeca96",
+    "wikitypo": "50f4ceb89b6a3d021c0fe273e8512c7b0af7d20f6ffd5c2f145a7c3a251a2d47",
+    "discordtune": "77e1c90a507fa7e6085c3fca7d377abfd527a5146f43f8c4388e72342627a775"
+   },
+   "accuracy": {
+    "dev302/chat": {
+     "n": 302,
+     "top1": 289,
+     "oracle64": 302,
+     "top1_sha256": "0e563188dfd294bad2422d37b68546e68f6f84cef0e0c9af645c5da3e4637dc8",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "dev302/formal": {
+     "n": 302,
+     "top1": 291,
+     "oracle64": 302,
+     "top1_sha256": "130637405986eb8ef5ee8966c6968b17f9837c78bc0b04fef7455a17d1075b53",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "typing76/chat": {
+     "n": 76,
+     "top1": 74,
+     "oracle64": 76,
+     "top1_sha256": "18cc1a1c71f6096a1383168226abdd8539043a3b30739adb679e749c455defd2",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "typing76/formal": {
+     "n": 76,
+     "top1": 74,
+     "oracle64": 76,
+     "top1_sha256": "c6f729c37ffc6096151ab4acdbfd8f55457b6045cb5ea9e8186da7ba57dc8e9d",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "probe/chat": {
+     "n": 83,
+     "top1": 79,
+     "oracle64": 83,
+     "top1_sha256": "e9fb27dc88898b9cf7120002dc6a6f76dbec8a0b5a500ca51f47fbc6d73e484d",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "probe/formal": {
+     "n": 83,
+     "top1": 79,
+     "oracle64": 83,
+     "top1_sha256": "05532bf63c927c34c2583b9b4d1c3a674a630a6860efc8551059eb88a3e16beb",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "user-reported/chat": {
+     "n": 80,
+     "top1": 73,
+     "oracle64": 80,
+     "top1_sha256": "dd4a1816082799002d04112925df9f48a64cc1307d5095b20a0ef592720e3f32",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "user-reported/formal": {
+     "n": 80,
+     "top1": 75,
+     "oracle64": 80,
+     "top1_sha256": "b1e644efb6ecbb1f98a7440c68ba3954c03233d6fb3e04ee70d65bf0b0c04818",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "fw/chat": {
+     "n": 186,
+     "top1": 178,
+     "oracle64": 186,
+     "top1_sha256": "2d9fe344e1e8ee775b786e059e6e398ddc6676d80e128ca97cef5d953afd4440",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "fw/formal": {
+     "n": 186,
+     "top1": 175,
+     "oracle64": 186,
+     "top1_sha256": "dc0d24dc8544ccaa9ed722d28439c783a1ba78f30002b7183b9435db1ccfae9e",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "cvtune/chat": {
+     "n": 3791,
+     "top1": 3556,
+     "oracle64": 3774,
+     "top1_sha256": "0f3868e06f8607965c84bbcd604fc05675a1d992e2d45e252cccff876b58a2f9",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "cvtune/formal": {
+     "n": 3791,
+     "top1": 3572,
+     "oracle64": 3774,
+     "top1_sha256": "e483c73ae3aaf109457238e2d0de2fbf034760d9c783f215095c3761b246e70e",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitune/chat": {
+     "n": 2827,
+     "top1": 2227,
+     "oracle64": 2672,
+     "top1_sha256": "fa7b7b2e1428e8bc76a551f6b7c573767e499494973eda05a819b18af7c23998",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitune/formal": {
+     "n": 2827,
+     "top1": 2329,
+     "oracle64": 2709,
+     "top1_sha256": "0ba2f5ffb700430bd17c8296f1cfaa6fcf4c5393a1e2aff2c8e8f976c4ef97df",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "lytune/chat": {
+     "n": 4811,
+     "top1": 4431,
+     "oracle64": 4801,
+     "top1_sha256": "b2050b08590de7b09e4d9e93447f5c50fe3f9d932bd32cd038b4a0277f3e15d5",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "lytune/formal": {
+     "n": 4811,
+     "top1": 4383,
+     "oracle64": 4803,
+     "top1_sha256": "90c6a92128a0d0807af20aa59b0097ea26916c939990d6b1fd8e7f7a40494125",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitypo/chat": {
+     "n": 155,
+     "top1": 129,
+     "oracle64": 149,
+     "top1_sha256": "32e539b9c62c8bc08ced866556b0e6060204ad1daf6727e2cbc82db1efc6b01c",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitypo/formal": {
+     "n": 155,
+     "top1": 127,
+     "oracle64": 151,
+     "top1_sha256": "76771fd7ae8e7de27a7d5340257a67de81f423bd3ada80e45d5719b8633dc6f8",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "discordtune/chat": {
+     "n": 4958,
+     "top1": 4670,
+     "oracle64": 4948,
+     "top1_sha256": "e173cbb97b1e95c37b71ecc001e703e607bea7c3e3998da185c28c40dd2b8404",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "discordtune/formal": {
+     "n": 4958,
+     "top1": 4660,
+     "oracle64": 4948,
+     "top1_sha256": "1b4d89138fc781f569e2918be9bd873eb2ba09c53a2becee0a7ee03af90e882f",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    }
+   },
+   "speed": {
+    "rows_match": "302/302",
+    "keys": 8336,
+    "rounds": 3,
+    "p95_us": 9169.3,
+    "max_us": 164738.8,
+    "load_ms": 4363.5,
+    "rss_mb": 184.4375,
+    "formal": {
+     "rows_match": "302/302",
+     "keys": 8336,
+     "rounds": 3,
+     "p95_us": 11779.0,
+     "max_us": 120994.9,
+     "load_ms": 4639.5,
+     "rss_mb": 186.234375
+    },
+    "speed_rounds": {
+     "chat": [
+      {
+       "p95_us": 14844.8,
+       "max_us": 164738.8,
+       "load_ms": 6198.0,
+       "rss_mb": 184.265625
+      },
+      {
+       "p95_us": 9169.3,
+       "max_us": 120024.3,
+       "load_ms": 4363.5,
+       "rss_mb": 184.4375
+      },
+      {
+       "p95_us": 7246.0,
+       "max_us": 76655.8,
+       "load_ms": 3134.3,
+       "rss_mb": 183.875
+      }
+     ],
+     "formal": [
+      {
+       "p95_us": 11365.7,
+       "max_us": 102781.6,
+       "load_ms": 5601.3,
+       "rss_mb": 184.328125
+      },
+      {
+       "p95_us": 13897.5,
+       "max_us": 120994.9,
+       "load_ms": 3416.0,
+       "rss_mb": 185.34375
+      },
+      {
+       "p95_us": 11779.0,
+       "max_us": 120149.1,
+       "load_ms": 4639.5,
+       "rss_mb": 186.234375
+      }
+     ],
+     "rerank_ms": [
+      {
+       "p50": 42.728,
+       "p95": 127.98
+      },
+      {
+       "p50": 35.827,
+       "p95": 87.5
+      },
+      {
+       "p50": 34.313,
+       "p95": 79.444
+      }
+     ]
+    },
+    "rerank_p50_ms": 35.827,
+    "rerank_p95_ms": 87.5
+   },
+   "holdout": {
+    "commit": "6e62cfa0b3f4d22d93f2759b2c6eda5ded4aeffe",
+    "chat": {
+     "n": 150,
+     "top1": 131,
+     "rows_sha256": "743d3687f74e43c9a0d5ea40f7c6b463cb360b0e60bd7bd5b11265f291d984d3"
+    },
+    "formal": {
+     "n": 150,
+     "top1": 138,
+     "rows_sha256": "344432589b80d168e297b6009e522b954b3e9b54615f023c9d128c065086a203"
+    }
+   }
+  },
+  {
+   "ref": "6988a905f008198b63aad222434ba94762805647",
+   "version": "v1.3.2",
+   "sha": "6988a905f008198b63aad222434ba94762805647",
+   "lexicon_sha256": "c3bc539268c901da1a766a6f18aa18061193aba6b64bd5c68b3deb7d3dc05acc",
+   "models": {
+    "bigram.sjlm": "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
+    "classes.sjc": "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
+    "kn.sjkn": "880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a",
+    "trigram.sjt3": "eb42bc3cfae7b1fc8bafef8726f2927ac75ac9d81db5005f2972570d323d147d",
+    "trigram-chat.sjt3": "d7f992acad76adcc828043d8e5c7423503cc10954147e2c9b6fe014362137fd7",
+    "tinylm.sjtl": "ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4",
+    "colloquial.sjlm": "81c2470d3956ee3a2c9377d7b8bc317739c1fe5b0c4793c29d6228a848fec8c4"
+   },
+   "flags": [
+    "--context",
+    "--packs",
+    "acg,it,meme,beauty",
+    "--tinylm",
+    "<file>",
+    "--colloquial-core",
+    "<file>"
+   ],
+   "tag": "+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c",
+   "formal_tag": "+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c",
+   "fingerprints": {
+    "dev302": "603850e444efee38b8c121e3d666d6c540acd3a27d5a6a5070a78a962dd98456",
+    "typing76": "c061f66dfade21996803137320aa986a81a3e72e3e4e1dd559abd5dc04b68d08",
+    "probe": "75aac33877ddd7907cdd6789c6da6a0f3b7c775c8c6dfa6c752a5f3e87ab6801",
+    "user-reported": "9fd08e50f13eccea94a76faf5260e7edcf49826bd3dcf7ba4e2cf6de17bcce9a",
+    "fw": "6b853a329aee569ad51c731d6f188541b9670e9617838725f45a26d57845d18d",
+    "cvtune": "31de456d66ece98eb5d00154a31c3f7e9c9b38240690f7f76203485ca82acc51",
+    "wikitune": "8dcfe40c74cce73e0a070b49e166636580ef955da8555ea9ffbd65af20c998f2",
+    "lytune": "0e0fdbed0728a4c3b359995beb03040c6834eb091e4028c9dc1ec104b6eeca96",
+    "wikitypo": "50f4ceb89b6a3d021c0fe273e8512c7b0af7d20f6ffd5c2f145a7c3a251a2d47",
+    "discordtune": "77e1c90a507fa7e6085c3fca7d377abfd527a5146f43f8c4388e72342627a775"
+   },
+   "accuracy": {
+    "dev302/chat": {
+     "n": 302,
+     "top1": 289,
+     "oracle64": 302,
+     "top1_sha256": "0e563188dfd294bad2422d37b68546e68f6f84cef0e0c9af645c5da3e4637dc8",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "dev302/formal": {
+     "n": 302,
+     "top1": 291,
+     "oracle64": 302,
+     "top1_sha256": "130637405986eb8ef5ee8966c6968b17f9837c78bc0b04fef7455a17d1075b53",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "typing76/chat": {
+     "n": 76,
+     "top1": 74,
+     "oracle64": 76,
+     "top1_sha256": "18cc1a1c71f6096a1383168226abdd8539043a3b30739adb679e749c455defd2",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "typing76/formal": {
+     "n": 76,
+     "top1": 74,
+     "oracle64": 76,
+     "top1_sha256": "c6f729c37ffc6096151ab4acdbfd8f55457b6045cb5ea9e8186da7ba57dc8e9d",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "probe/chat": {
+     "n": 83,
+     "top1": 79,
+     "oracle64": 83,
+     "top1_sha256": "e9fb27dc88898b9cf7120002dc6a6f76dbec8a0b5a500ca51f47fbc6d73e484d",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "probe/formal": {
+     "n": 83,
+     "top1": 79,
+     "oracle64": 83,
+     "top1_sha256": "05532bf63c927c34c2583b9b4d1c3a674a630a6860efc8551059eb88a3e16beb",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "user-reported/chat": {
+     "n": 80,
+     "top1": 73,
+     "oracle64": 80,
+     "top1_sha256": "dd4a1816082799002d04112925df9f48a64cc1307d5095b20a0ef592720e3f32",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "user-reported/formal": {
+     "n": 80,
+     "top1": 75,
+     "oracle64": 80,
+     "top1_sha256": "b1e644efb6ecbb1f98a7440c68ba3954c03233d6fb3e04ee70d65bf0b0c04818",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "fw/chat": {
+     "n": 186,
+     "top1": 178,
+     "oracle64": 186,
+     "top1_sha256": "2d9fe344e1e8ee775b786e059e6e398ddc6676d80e128ca97cef5d953afd4440",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "fw/formal": {
+     "n": 186,
+     "top1": 175,
+     "oracle64": 186,
+     "top1_sha256": "dc0d24dc8544ccaa9ed722d28439c783a1ba78f30002b7183b9435db1ccfae9e",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "cvtune/chat": {
+     "n": 3791,
+     "top1": 3556,
+     "oracle64": 3774,
+     "top1_sha256": "0f3868e06f8607965c84bbcd604fc05675a1d992e2d45e252cccff876b58a2f9",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "cvtune/formal": {
+     "n": 3791,
+     "top1": 3572,
+     "oracle64": 3774,
+     "top1_sha256": "e483c73ae3aaf109457238e2d0de2fbf034760d9c783f215095c3761b246e70e",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitune/chat": {
+     "n": 2827,
+     "top1": 2227,
+     "oracle64": 2672,
+     "top1_sha256": "877d688482f0e8e5ad42b1e4dca4743687e94673f92a66ad201e5da66ff9d611",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitune/formal": {
+     "n": 2827,
+     "top1": 2329,
+     "oracle64": 2709,
+     "top1_sha256": "0ba2f5ffb700430bd17c8296f1cfaa6fcf4c5393a1e2aff2c8e8f976c4ef97df",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "lytune/chat": {
+     "n": 4811,
+     "top1": 4431,
+     "oracle64": 4801,
+     "top1_sha256": "b2050b08590de7b09e4d9e93447f5c50fe3f9d932bd32cd038b4a0277f3e15d5",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "lytune/formal": {
+     "n": 4811,
+     "top1": 4383,
+     "oracle64": 4803,
+     "top1_sha256": "90c6a92128a0d0807af20aa59b0097ea26916c939990d6b1fd8e7f7a40494125",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitypo/chat": {
+     "n": 155,
+     "top1": 129,
+     "oracle64": 149,
+     "top1_sha256": "32e539b9c62c8bc08ced866556b0e6060204ad1daf6727e2cbc82db1efc6b01c",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "wikitypo/formal": {
+     "n": 155,
+     "top1": 127,
+     "oracle64": 151,
+     "top1_sha256": "76771fd7ae8e7de27a7d5340257a67de81f423bd3ada80e45d5719b8633dc6f8",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "discordtune/chat": {
+     "n": 4958,
+     "top1": 4670,
+     "oracle64": 4948,
+     "top1_sha256": "e173cbb97b1e95c37b71ecc001e703e607bea7c3e3998da185c28c40dd2b8404",
+     "tag": "lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    },
+    "discordtune/formal": {
+     "n": 4958,
+     "top1": 4660,
+     "oracle64": 4948,
+     "top1_sha256": "1b4d89138fc781f569e2918be9bd873eb2ba09c53a2becee0a7ee03af90e882f",
+     "tag": "lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c"
+    }
+   },
+   "vs": "v1.3.1",
+   "vs_prev": {
+    "dev302/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "dev302/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "typing76/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "typing76/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "probe/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "probe/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "user-reported/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "user-reported/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "fw/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "fw/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "cvtune/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "cvtune/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "wikitune/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "wikitune/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "lytune/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "lytune/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "wikitypo/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "wikitypo/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "discordtune/chat": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    },
+    "discordtune/formal": {
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0
+    }
+   },
+   "speed": {
+    "rows_match": "302/302",
+    "keys": 8336,
+    "rounds": 3,
+    "p95_us": 12688.8,
+    "max_us": 224658.7,
+    "load_ms": 3861.2,
+    "rss_mb": 187.359375,
+    "formal": {
+     "rows_match": "302/302",
+     "keys": 8336,
+     "rounds": 3,
+     "p95_us": 11104.9,
+     "max_us": 161139.3,
+     "load_ms": 3864.7,
+     "rss_mb": 185.859375
+    },
+    "speed_rounds": {
+     "chat": [
+      {
+       "p95_us": 8983.0,
+       "max_us": 113453.4,
+       "load_ms": 3181.7,
+       "rss_mb": 185.875
+      },
+      {
+       "p95_us": 14653.7,
+       "max_us": 224658.7,
+       "load_ms": 4899.0,
+       "rss_mb": 187.359375
+      },
+      {
+       "p95_us": 12688.8,
+       "max_us": 123142.2,
+       "load_ms": 3861.2,
+       "rss_mb": 186.8125
+      }
+     ],
+     "formal": [
+      {
+       "p95_us": 11104.9,
+       "max_us": 147335.0,
+       "load_ms": 3395.3,
+       "rss_mb": 184.859375
+      },
+      {
+       "p95_us": 7410.3,
+       "max_us": 149331.7,
+       "load_ms": 3864.7,
+       "rss_mb": 182.5
+      },
+      {
+       "p95_us": 14993.0,
+       "max_us": 161139.3,
+       "load_ms": 4561.1,
+       "rss_mb": 185.859375
+      }
+     ],
+     "rerank_ms": [
+      {
+       "p50": 37.863,
+       "p95": 98.569
+      },
+      {
+       "p50": 28.51,
+       "p95": 70.919
+      },
+      {
+       "p50": 39.809,
+       "p95": 94.794
+      }
+     ]
+    },
+    "rerank_p50_ms": 37.863,
+    "rerank_p95_ms": 94.794
+   },
+   "holdout": {
+    "commit": "6988a905f008198b63aad222434ba94762805647",
+    "chat": {
+     "n": 150,
+     "top1": 131,
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0,
+     "rows_sha256": "743d3687f74e43c9a0d5ea40f7c6b463cb360b0e60bd7bd5b11265f291d984d3"
+    },
+    "formal": {
+     "n": 150,
+     "top1": 138,
+     "fixed": 0,
+     "broken": 0,
+     "p": 1.0,
+     "rows_sha256": "344432589b80d168e297b6009e522b954b3e9b54615f023c9d128c065086a203"
+    }
+   }
+  }
+ ],
+ "env": {
+  "machine": "Mac18,1",
+  "macos": "27.2.1",
+  "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Homebrew)",
+  "load_avg_start": 50.78857421875,
+  "load_avg_end": 28.10400390625,
+  "speed_load_before": 33.29296875,
+  "speed_tm_before": false,
+  "speed_load_after": 28.10400390625,
+  "speed_tm_after": false
+ }
+}

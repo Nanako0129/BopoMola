@@ -6,8 +6,11 @@
 //!
 //! R2: `DiagSnapshot` carries diagnostic text and intentionally does not derive `Debug`.
 
+use crate::clear_offline;
 use crate::pipeio::Pipe;
 use crate::token::{self, Facts};
+use crate::user_words::{Host, Missing};
+use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, ServerMsg};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -236,6 +239,56 @@ pub fn clear_learning_status(me: &Facts) -> ClearPipeResult {
     match proto::decode_server(&frame) {
         Some((s, ServerMsg::Cleared { ok })) if s == seq => ClearPipeResult::HostAnswered(ok),
         _ => ClearPipeResult::Failed,
+    }
+}
+
+/// The resident host, for one job on the words the user added (`user_words::Job`). The connection is made when it is needed and kept as long as its answers
+/// can be read; after one that cannot, the next question gets a new one.
+pub struct Caller<'a> {
+    me: &'a Facts,
+    /// The connection and the number of its last message.
+    pipe: Option<(Pipe, u64)>,
+    until: Instant,
+}
+
+/// No further question of a job is asked after this: a window that waits for it to close is not held up by a host that answers slowly, page after page.
+const JOB_TIME: Duration = Duration::from_secs(10);
+
+impl<'a> Caller<'a> {
+    pub fn new(me: &'a Facts) -> Self {
+        Self { me, pipe: None, until: Instant::now() + JOB_TIME }
+    }
+}
+
+impl Host for Caller<'_> {
+    fn ask(&mut self, m: &ClientMsg) -> Result<Zeroed<ServerMsg>, Missing> {
+        if Instant::now() >= self.until {
+            return Err(Missing::NoAnswer);
+        }
+        let (pipe, seq) = match self.pipe.take() {
+            Some(open) => open,
+            None => match connect_and_hello_detailed(self.me) {
+                Ok((pipe, seq, _)) => (pipe, seq),
+                Err(OpenPipeErr::NotFound) => return Err(Missing::NotRunning),
+                Err(OpenPipeErr::Other) => return Err(Missing::NoAnswer),
+            },
+        };
+        let seq = seq + 1;
+        let deadline = Some(Instant::now() + TIMEOUT);
+        let answer = || {
+            pipe.write_all(&proto::encode_client(seq, m)?, deadline).ok()?;
+            let frame = Zeroed::new(pipe.read_frame(deadline).ok()?);
+            let (s, r) = proto::decode_server(&frame)?;
+            let r = Zeroed::new(r);
+            (s == seq).then_some(r)
+        };
+        let r = answer().ok_or(Missing::NoAnswer)?;
+        self.pipe = Some((pipe, seq));
+        Ok(r)
+    }
+
+    fn clear_files(&mut self) -> bool {
+        clear_offline::clear(&clear_offline::USER_WORDS_FILES).unwrap_or(false)
     }
 }
 

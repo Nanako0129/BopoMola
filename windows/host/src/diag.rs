@@ -8,12 +8,37 @@
 
 use shanjie_win_proto as proto;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 pub const ASCII_CAP: usize = 200;
 pub const OTHER_CAP: usize = 800;
 const BASENAME_MAX: usize = 128;
+const TITLE: &str = "shanjie-host diag";
+/// The line under the title of an export that did not fit.
+const LEFT_OUT: &str = "(older lines left out)";
+/// What the ASCII-mode lines are sure of in an export that does not fit: all `ASCII_CAP` of them as `record_ascii` writes them (about 40 units each).
+const ASCII_ROOM: usize = proto::DIAG_MAX_UTF16 / 2;
+
+/// The UTF-16 units of `line` in an export: one for each character (`export` writes `?` for what is not ASCII), and the line feed.
+fn units(line: &str) -> usize {
+    line.chars().count() + 1
+}
+
+fn units_of(lines: &VecDeque<String>) -> usize {
+    lines.iter().map(|l| units(l)).sum()
+}
+
+/// The newest `lines` that fit in `room` units without a gap: the index of the first one, and the units they take.
+fn newest(lines: &VecDeque<String>, room: usize) -> (usize, usize) {
+    let (mut first, mut used) = (lines.len(), 0);
+    while first > 0 && used + units(&lines[first - 1]) <= room {
+        first -= 1;
+        used += units(&lines[first]);
+    }
+    (first, used)
+}
 
 struct DiagState {
     enabled: bool,
@@ -61,35 +86,26 @@ impl DiagState {
         if !self.enabled || (self.startup_prio.is_none() && self.ascii.is_empty() && self.other.is_empty()) {
             return (self.clear_gen, true, Vec::new());
         }
-        let mut out = String::with_capacity(1024);
-        out.push_str("shanjie-host diag\n");
-        if let Some(prio) = &self.startup_prio {
-            out.push_str(prio);
-            out.push('\n');
+        // Whole lines only. What does not fit is left out from the oldest on, and the export says so.
+        let mut head = vec![TITLE];
+        let room = proto::DIAG_MAX_UTF16 - units(TITLE) - self.startup_prio.as_deref().map_or(0, units);
+        let (mut other_from, mut ascii_from) = (0, 0);
+        let other_units = units_of(&self.other);
+        if other_units + units_of(&self.ascii) > room {
+            head.push(LEFT_OUT);
+            let room = room - units(LEFT_OUT);
+            let (from, used) = newest(&self.ascii, ASCII_ROOM.max(room.saturating_sub(other_units)));
+            ascii_from = from;
+            other_from = newest(&self.other, room - used).0;
         }
-        for line in &self.other {
-            out.push_str(line);
-            out.push('\n');
+        head.extend(self.startup_prio.as_deref());
+        let lines = head.into_iter().chain(self.other.range(other_from..).map(String::as_str)).chain(self.ascii.range(ascii_from..).map(String::as_str));
+        let mut utf16: Vec<u16> = Vec::with_capacity(proto::DIAG_MAX_UTF16);
+        for line in lines {
+            utf16.extend(line.chars().map(|c| if matches!(c, '\n' | ' '..='~') { c as u16 } else { u16::from(b'?') }));
+            utf16.push(u16::from(b'\n'));
         }
-        for line in &self.ascii {
-            out.push_str(line);
-            out.push('\n');
-        }
-        let mut utf16: Vec<u16> = Vec::with_capacity(out.len().min(proto::DIAG_MAX_UTF16));
-        for ch in out.chars() {
-            let safe = if ch == '\n' || !ch.is_control() { ch } else { '?' };
-            let mut buf = [0u16; 2];
-            let units = safe.encode_utf16(&mut buf);
-            if utf16.len() + units.len() > proto::DIAG_MAX_UTF16 {
-                break;
-            }
-            utf16.extend_from_slice(units);
-        }
-        if utf16.is_empty() {
-            (self.clear_gen, true, Vec::new())
-        } else {
-            (self.clear_gen, false, utf16)
-        }
+        (self.clear_gen, false, utf16)
     }
 }
 
@@ -191,6 +207,15 @@ pub fn record_opencc_load_failed() {
     lock().push_other(format_opencc_load_failed(ms));
 }
 
+/// Records an answer a connection of protocol `proto` could not take, which ended the connection (`conn::send`): the version and how many there were since
+/// the host started, nothing of the answer (R2-safe).
+pub fn record_unsendable(proto: u16) {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let ms = uptime_ms();
+    lock().push_other(format!("t={ms} event=answer_not_sent proto={proto} count={n}"));
+}
+
 /// Records a host-observed `T_SET_ASCII` toggle event (never records `interrupted` or typed text).
 pub fn record_ascii(tag: &str) {
     let clean = sanitize_basename(tag);
@@ -216,7 +241,7 @@ pub fn export() -> (u64, bool, Vec<u16>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -330,5 +355,139 @@ mod tests {
         s.push_other(format_opencc_load_failed(99));
         let (_, empty1, text1) = s.export();
         assert!(empty1 && text1.is_empty());
+    }
+
+    fn exported(s: &DiagState) -> String {
+        let (_, empty, text) = s.export();
+        assert!(!empty && text.len() <= proto::DIAG_MAX_UTF16 && proto::diag_text_ok(&text));
+        String::from_utf16(&text).expect("valid UTF-16")
+    }
+
+    /// Full buffers do not fit in one export: the lines left out are the oldest, whole, and the export says so.
+    #[test]
+    fn an_export_that_does_not_fit_keeps_the_newest_whole_lines() {
+        let mut s = DiagState::new();
+        s.startup_prio = Some(format_startup_priority(0x20, 5, true, 1, 0, 0));
+        for i in 0..OTHER_CAP {
+            s.push_other(format!("t={i} event=app_switch app=notepad.exe"));
+        }
+        for i in 0..ASCII_CAP {
+            s.push_ascii(format!("t={i} event=ascii tag=ascii_on"));
+        }
+        let text = exported(&s);
+        assert!(text.ends_with("t=199 event=ascii tag=ascii_on\n"), "the last switch of the mode is there");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[..3], ["shanjie-host diag", "(older lines left out)", "prio pc=0x20 mem=5 eco=1:0"]);
+        // The 200 lines of the mode fit whole; the rest of the room goes to the newest of the others, in their order.
+        let (other, ascii) = lines[3..].split_at(lines.len() - 3 - ASCII_CAP);
+        assert!(ascii.iter().enumerate().all(|(i, l)| *l == format!("t={i} event=ascii tag=ascii_on")));
+        let first = OTHER_CAP - other.len();
+        assert!(first > 0 && other.iter().zip(first..).all(|(l, i)| *l == format!("t={i} event=app_switch app=notepad.exe")));
+        // Not one more line would have fit.
+        assert!(text.len() + format!("t={} event=app_switch app=notepad.exe\n", first - 1).len() > proto::DIAG_MAX_UTF16);
+    }
+
+    /// Up to the limit nothing is left out and nothing is added.
+    #[test]
+    fn an_export_that_fits_exactly_is_whole() {
+        let mut s = DiagState::new();
+        s.push_ascii("last".into());
+        let fixed = "shanjie-host diag\n\nlast\n".len();
+        s.push_other("x".repeat(proto::DIAG_MAX_UTF16 - fixed));
+        let text = exported(&s);
+        assert_eq!(text.len(), proto::DIAG_MAX_UTF16);
+        assert!(text.starts_with("shanjie-host diag\nxxx") && text.ends_with("x\nlast\n"));
+        s.push_other("y".into());
+        assert_eq!(exported(&s), "shanjie-host diag\n(older lines left out)\ny\nlast\n");
+    }
+
+    /// Long mode lines do not push the others out: past their share only the newest of them stay.
+    #[test]
+    fn neither_buffer_pushes_the_other_out() {
+        let mut s = DiagState::new();
+        for i in 0..100 {
+            s.push_ascii(format!("ascii-{i} {}", "a".repeat(300)));
+            s.push_other(format!("other-{i} {}", "o".repeat(300)));
+        }
+        let text = exported(&s);
+        let count = |p: &str| text.lines().filter(|l| l.starts_with(p)).count();
+        assert!(text.contains("other-99 ") && text.contains("ascii-99 ") && count("other-") > 20 && count("ascii-") > 20);
+        assert!(!text.contains("other-0 ") && !text.contains("ascii-0 "));
+    }
+
+    #[test]
+    fn what_is_not_printable_ascii_is_exported_as_question_marks() {
+        let mut s = DiagState::new();
+        s.push_other("a\té中\u{1F600}\u{202E}\u{7F}~".into());
+        assert_eq!(exported(&s), "shanjie-host diag\na??????~\n");
+    }
+
+    /// Fixed-seed xorshift64* for the random tests of this crate; a test that fails names its seed and round.
+    pub(crate) struct Rng {
+        state: u64,
+        seed: u64,
+        pub(crate) round: u32,
+    }
+
+    impl Rng {
+        pub(crate) fn new(seed: u64) -> Self {
+            Self { state: seed, seed, round: 0 }
+        }
+        pub(crate) fn next(&mut self) -> u64 {
+            self.state ^= self.state >> 12;
+            self.state ^= self.state << 25;
+            self.state ^= self.state >> 27;
+            self.state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        pub(crate) fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    impl Drop for Rng {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("seed {:#x}, round {}", self.seed, self.round);
+            }
+        }
+    }
+
+    /// Whatever is recorded, the client takes the export, and the newest line of each buffer is in it.
+    #[test]
+    fn any_recorded_text_exports_as_a_message_the_client_takes() {
+        const PIECES: [&str; 10] = ["t=1 ", "event=ascii ", "é", "中", "\u{1F600}", "\0", "\r", "\u{202E}", "\u{85}", "~"];
+        let mut r = Rng::new(0x2BA7_E155_1F2C_9A6D);
+        let (mut cut, mut whole, mut empty_ones) = (0, 0, 0);
+        for i in 0..600 {
+            r.round = i;
+            let mut s = DiagState::new();
+            if r.below(2) == 0 {
+                s.startup_prio = Some(format_startup_priority(r.next() as u32, r.next() as u32, r.below(2) == 0, r.next() as u32, 0, r.below(2) as u32));
+            }
+            let most = [1, 20, 60][r.below(3)];
+            let (others, asciis) = (r.below(300), r.below(ASCII_CAP + 20));
+            let mut line = |tag: &str, n: usize| format!("{tag}{n} {}", (0..r.below(most)).map(|_| PIECES[r.below(PIECES.len())]).collect::<String>());
+            (0..others).for_each(|n| s.push_other(line("o", n)));
+            (0..asciis).for_each(|n| s.push_ascii(line("a", n)));
+            if r.below(20) == 0 {
+                s.set_enabled(false);
+            }
+            let (clear_gen, empty, text) = s.export();
+            assert!(text.len() <= proto::DIAG_MAX_UTF16 && proto::diag_text_ok(&text));
+            assert_eq!(empty, text.is_empty());
+            let f = proto::encode_server(1, &proto::ServerMsg::Diag { clear_gen, empty, text: text.clone() }).expect("an export fits");
+            assert!(proto::decode_server(&f).is_some(), "the client takes it");
+            if empty {
+                empty_ones += 1;
+                continue;
+            }
+            let text = String::from_utf16(&text).unwrap();
+            assert!(text.ends_with('\n'));
+            for (tag, n) in [("o", others), ("a", asciis)] {
+                assert!(n == 0 || text.contains(&format!("\n{tag}{} ", n - 1)), "the newest line");
+            }
+            *if text.contains("\n(older lines left out)\n") { &mut cut } else { &mut whole } += 1;
+        }
+        assert!(cut > 50 && whole > 50 && empty_ones > 5, "{cut} cut, {whole} whole, {empty_ones} empty");
     }
 }

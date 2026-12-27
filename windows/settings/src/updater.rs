@@ -383,8 +383,16 @@ pub struct ParsedHttpsUrl {
     pub path: String,
 }
 
+/// A port as it is normally written: one to five ASCII digits, no leading zero (and so no `0`), at most 65535. `u16::from_str` alone also takes `+443`.
+fn parse_port(s: &str) -> Option<u16> {
+    if !(1..=5).contains(&s.len()) || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Parses an HTTPS URL strictly: rejects non-HTTPS, userinfo (`@`), fragments (`#`), whitespace/controls,
-/// empty host, and out-of-range ports.
+/// empty host, and ports not written as plain numbers from 1 to 65535.
 pub fn parse_https_url(url: &str) -> Option<ParsedHttpsUrl> {
     if url.len() > 2048 || !url.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
         return None;
@@ -411,23 +419,14 @@ pub fn parse_https_url(url: &str) -> Option<ParsedHttpsUrl> {
         let p = if tail.is_empty() {
             443u16
         } else {
-            let ps = tail.strip_prefix(':')?;
-            let p: u16 = ps.parse().ok()?;
-            if p == 0 {
-                return None;
-            }
-            p
+            parse_port(tail.strip_prefix(':')?)?
         };
         (h.to_owned(), p)
     } else if let Some((h, ps)) = authority.rsplit_once(':') {
         if h.is_empty() || h.contains(':') {
             return None;
         }
-        let p: u16 = ps.parse().ok()?;
-        if p == 0 {
-            return None;
-        }
-        (h.to_owned(), p)
+        (h.to_owned(), parse_port(ps)?)
     } else {
         (authority.to_owned(), 443u16)
     };
@@ -455,6 +454,19 @@ where
             Ok(PROTO_TLS1_2)
         }
         Err(code) => Err(code),
+    }
+}
+
+/// One background check, in this order: the switch, the connection, the notification. With `auto_check` off it ends before anything connects.
+fn background_check(auto_check: bool, check: impl FnOnce() -> UpdateState, notify: impl FnOnce((u16, u16, u16))) {
+    if !auto_check {
+        return;
+    }
+    let st = check();
+    if st.auto_check && st.notify && st.status == UpdateStatus::Available {
+        if let Some(ver) = st.available_version {
+            notify(ver);
+        }
     }
 }
 
@@ -926,15 +938,10 @@ mod win_impl {
         }
     }
 
-    /// Background `--check-update` entrypoint: verifies feed, updates HKCU, and shows native notification
+    /// Background `--check-update` entrypoint: reads the switch (it may have been turned off since the host started this process), verifies feed, updates HKCU, and shows native notification
     /// ONLY if both `UpdateAutoCheck` and `UpdateNotify` are enabled and a newer version is available.
     pub fn run_background_check() {
-        let st = check_now();
-        if st.auto_check && st.notify && st.status == UpdateStatus::Available {
-            if let Some(ver) = st.available_version {
-                show_update_notification(ver);
-            }
-        }
+        background_check(reg::read_update_state().auto_check, check_now, show_update_notification);
     }
 }
 
@@ -1531,5 +1538,183 @@ mod tests {
         assert!(res.is_err(), "silent peer must fail with timeout");
         assert!(peer_still_open, "peer must still be holding the socket open when WinHTTP times out (elapsed {elapsed:?})");
         assert!(elapsed < std::time::Duration::from_secs(10), "timeout must fire promptly, got {elapsed:?}");
+    }
+
+    #[test]
+    fn https_ports_are_plain_decimal_numbers() {
+        for (port, n) in [("1", 1), ("443", 443), ("65535", 65535)] {
+            assert_eq!(parse_https_url(&format!("https://h:{port}/x")).map(|u| u.port), Some(n));
+            assert_eq!(parse_https_url(&format!("https://[::1]:{port}/x")).map(|u| u.port), Some(n));
+        }
+        for bad in ["+443", "0443", "", "0", "00", "65536", "000443", "99999999999", "-1", "4x", "0x50"] {
+            assert_eq!(parse_https_url(&format!("https://h:{bad}/x")), None, "port {bad:?}");
+            assert_eq!(parse_https_url(&format!("https://[::1]:{bad}/x")), None, "port {bad:?} after an IPv6 address");
+        }
+    }
+
+    #[test]
+    fn https_hosts_and_lengths_at_the_edges() {
+        let v6 = parse_https_url("https://[::1]:8443/x").unwrap();
+        assert_eq!((v6.host.as_str(), v6.port, v6.path.as_str()), ("::1", 8443, "/x"));
+        assert_eq!(parse_https_url("https://[::1]/x").map(|u| u.port), Some(443));
+        for bad in ["https://[::1/x", "https://[]/x", "https://[::1]x/x", "https://::1/x", "https://:443/x", "https:///x", "HTTPS://h/x", "https://h?q/x"] {
+            assert_eq!(parse_https_url(bad), None, "{bad}");
+        }
+        let of_len = |n: usize| format!("https://h/{}", "a".repeat(n - "https://h/".len()));
+        assert!(parse_https_url(&of_len(2048)).is_some());
+        assert!(parse_https_url(&of_len(2049)).is_none());
+    }
+
+    #[test]
+    fn any_ascii_url_that_parses_has_a_host_a_port_and_a_path() {
+        let mut r = crate::test_rng::Rng::new(0x8E79_DCB0_603A_180E);
+        const PIECES: [&str; 18] = ["h", "a.b", ":", "443", "0", "+", "/", "/", "[", "]", "::1", "@", "#", "?", "\\", " ", "%2f", "65536"];
+        let (mut parsed, mut refused) = (0, 0);
+        for i in 0..100_000 {
+            r.round = i;
+            let mut url = if r.below(20) == 0 { String::new() } else { "https://".to_owned() };
+            url.push_str(r.pick(&["", "h", "h:8443", "h/", "h:8443/", "[::1]", "[::1]/", "[::1]:8443/"]));
+            url.extend((0..r.below(6)).map(|_| if r.below(20) == 0 { char::from(r.below(128) as u8).to_string() } else { (*r.pick(&PIECES)).to_owned() }));
+            match parse_https_url(&url) {
+                Some(u) => {
+                    assert!(u.port != 0 && !u.host.is_empty() && !u.host.contains(['@', '/', '#', '?']) && u.path.starts_with('/') && !u.path.contains('#'));
+                    parsed += 1;
+                }
+                None => refused += 1,
+            }
+        }
+        assert!(parsed > 10_000 && refused > 10_000, "{parsed} parsed, {refused} refused");
+    }
+
+    #[test]
+    fn signed_manifests_with_bad_fields_are_refused_by_name() {
+        use ManifestError::*;
+        let f = EXPECTED_FORMAT_LINE;
+        let (v, x) = ("version=1.0.0", format!("sha256_x64={FEED_SHA}"));
+        let arm = format!("sha256_arm64={FEED_SHA}");
+        for (body, want) in [
+            (format!("{f}\n{v}\nsha256_x64={}\n", &FEED_SHA[1..]), InvalidSha256),
+            (format!("{f}\n{v}\nsha256_x64={}\n", FEED_SHA.to_uppercase()), InvalidSha256),
+            (format!("{f}\n{x}\n"), MissingRequiredField),
+            (format!("{f}\n{v}\n"), MissingRequiredField),
+            (format!("{f}\n"), MissingRequiredField),
+            (format!("{f}\nversion=\n{x}\n"), InvalidLine),
+            (format!("{f}\n{v}\nnothing\n{x}\n"), InvalidLine),
+            (format!("{f}\n{v}\n{x}\n{arm}\n{arm}\n"), DuplicateKey),
+            (format!("{f}\n{v}\n{x}\nsha256_arm64=00\n"), InvalidSha256),
+            (format!("{f}\nversion=256.0.0\n{x}\n"), InvalidVersion),
+        ] {
+            let (pk, raw) = feed_sign(&body);
+            assert_eq!(parse_and_verify_manifest(&raw, &pk), Err(want), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_without_a_signed_part_or_with_a_short_key_is_refused() {
+        let (pk, good) = feed_sign(&feed_body("1.0.0"));
+        let sig_line = good.split_inclusive(|&b| b == b'\n').next_back().unwrap();
+        let mut full = vec![b'a'; MAX_MANIFEST_BYTES - 1];
+        full.push(b'\n');
+        for raw in [&b"\n"[..], sig_line, &full] {
+            assert_eq!(parse_and_verify_manifest(raw, &pk), Err(ManifestError::MissingSignatureLine));
+        }
+        assert_eq!(parse_and_verify_manifest(&good, &pk[..43]), Err(ManifestError::InvalidPublicKeyEncoding));
+    }
+
+    #[test]
+    fn base64_without_padding_takes_only_its_alphabet() {
+        let bytes: [u8; 48] = std::array::from_fn(|i| (i * 5) as u8);
+        let good = b64(&bytes);
+        assert_eq!(decode_base64_exact::<48>(&good), Some(bytes));
+        for (at, c) in [(10, "="), (63, "="), (10, "-"), (10, "_"), (10, " "), (10, "é"), (62, "é")] {
+            let bad = format!("{}{c}{}", &good[..at], &good[at + c.len()..]);
+            assert_eq!(bad.len(), good.len());
+            assert_eq!(decode_base64_exact::<48>(&bad), None, "{c:?} at {at}");
+        }
+    }
+
+    /// Every text has one meaning: what `b64` writes comes back, and any other character in it is refused or gives other bytes.
+    #[test]
+    fn random_base64_has_one_spelling() {
+        fn check<const N: usize>(r: &mut crate::test_rng::Rng) -> bool {
+            let bytes: [u8; N] = std::array::from_fn(|_| r.next() as u8);
+            let mut text = b64(&bytes).into_bytes();
+            assert_eq!(decode_base64_exact::<N>(std::str::from_utf8(&text).unwrap()), Some(bytes));
+            let at = r.below(text.len());
+            let old = text[at];
+            while text[at] == old {
+                text[at] = if r.below(2) == 0 { *r.pick(b"ABCDwxyz0189+/=-_") } else { r.below(128) as u8 };
+            }
+            let got = decode_base64_exact::<N>(std::str::from_utf8(&text).unwrap());
+            assert_ne!(got, Some(bytes));
+            got.is_some()
+        }
+        let mut r = crate::test_rng::Rng::new(0x6C9E_0E8B_B01E_8A3E);
+        let mut other = 0;
+        for i in 0..20_000 {
+            r.round = i;
+            other += u32::from(check::<32>(&mut r)) + u32::from(check::<48>(&mut r)) + u32::from(check::<64>(&mut r));
+        }
+        assert!(other > 10_000, "{other} other bytes");
+    }
+
+    /// Bodies put together at random and validly signed, so that every one reaches the parser of the fields.
+    #[test]
+    fn random_signed_bodies_parse_strictly_or_not_at_all() {
+        let mut r = crate::test_rng::Rng::new(0xD715_77C1_BD31_4B27);
+        let mut names = std::collections::BTreeSet::new();
+        let mut ok = 0;
+        for i in 0..400 {
+            r.round = i;
+            let (x, arm) = (format!("sha256_x64={FEED_SHA}"), format!("sha256_arm64={FEED_SHA}"));
+            let version = format!("version={}.{}.{}", r.below(300), r.below(300), r.below(70_000));
+            let mut lines = vec![EXPECTED_FORMAT_LINE.to_owned(), version, x.clone()];
+            for _ in 0..r.below(3) {
+                let line = match r.below(8) {
+                    0 => String::new(),
+                    1 => "url=https://h/".to_owned(),
+                    2 => "sha256_x64=0".to_owned(),
+                    3 => "a b=c".to_owned(),
+                    4 => x.clone(),
+                    5 => (0..r.below(12)).map(|_| char::from(0x20 + r.below(0x5F) as u8)).collect(),
+                    _ => arm.clone(),
+                };
+                let at = 1 + r.below(lines.len());
+                lines.insert(at, line);
+            }
+            if r.below(6) == 0 {
+                lines.remove(r.below(lines.len()));
+            }
+            let (pk, raw) = feed_sign(&(lines.join("\n") + "\n"));
+            match parse_and_verify_manifest(&raw, &pk) {
+                Ok(m) => {
+                    let (a, b, c) = m.version;
+                    assert!(lines.contains(&format!("version={a}.{b}.{c}")), "the version as it is written");
+                    assert!(is_lower_hex64(&m.sha256_x64) && m.sha256_arm64.as_deref().is_none_or(is_lower_hex64));
+                    ok += 1;
+                }
+                Err(e) => {
+                    assert!(!matches!(e, ManifestError::BadSignature | ManifestError::MissingSignatureLine), "the body is what is refused");
+                    names.insert(format!("{e:?}"));
+                }
+            }
+        }
+        assert!(ok > 50 && names.len() >= 5, "{ok} parsed, refused for {names:?}");
+    }
+
+    /// With the switch off a background check ends before it connects; what it found is shown only with both switches on.
+    #[test]
+    fn a_background_check_looks_at_the_switch_before_it_connects() {
+        let found = UpdateState { status: UpdateStatus::Available, available_version: Some((2, 0, 0)), ..UpdateState::default() };
+        let run = |auto_check: bool, st: UpdateState| {
+            let (mut connected, mut shown) = (false, None);
+            background_check(auto_check, || { connected = true; st }, |v| shown = Some(v));
+            (connected, shown)
+        };
+        assert_eq!(run(false, found.clone()), (false, None), "switched off: no connection");
+        assert_eq!(run(true, found.clone()), (true, Some((2, 0, 0))));
+        assert_eq!(run(true, UpdateState { notify: false, ..found.clone() }), (true, None));
+        assert_eq!(run(true, UpdateState { auto_check: false, ..found.clone() }), (true, None));
+        assert_eq!(run(true, UpdateState { status: UpdateStatus::UpToDate, available_version: None, ..found }), (true, None));
     }
 }

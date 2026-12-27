@@ -30,7 +30,7 @@ fn symbol(c: char) -> bool {
         && !c.is_whitespace()
         && !matches!(
             c as u32,
-            0x200B..=0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069 | 0xFE00..=0xFE0F | 0xFEFF
+            0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069 | 0xFE00..=0xFE0F | 0xFEFF
         )
 }
 
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(SymbolMenu::parse(long.as_bytes()).unwrap().entries[0].items.len(), MAX_ITEMS);
         assert!(SymbolMenu::parse("x=\u{200D}\n".as_bytes()).unwrap().entries.is_empty());
         // SEC-SM-07: category names and items reject zero-width and BiDi control characters.
-        for bad in ['\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{FE00}', '\u{FEFF}'] {
+        for bad in ['\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{FE00}', '\u{FEFF}'] {
             let line = format!("類{bad}別=★\n");
             assert!(SymbolMenu::parse(line.as_bytes()).unwrap().entries.is_empty(), "category name with U+{:04X} must be rejected", bad as u32);
             let item_line = format!("類={bad}\n");

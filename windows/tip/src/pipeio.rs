@@ -149,14 +149,9 @@ impl Pipe {
     }
 
     /// `read_frame`; a failure also says how many bytes of the message were taken off the pipe before it (0: the stream still stands at a message boundary).
+    /// Those bytes are zeroed (`proto::read_frame`).
     #[allow(dead_code)] // the host reads with `read_frame` only
     pub fn read_frame_counted(&self, deadline: Option<Instant>) -> Result<Vec<u8>, (u32, usize)> {
-        let mut prefix = [0u8; 4];
-        self.read_counted(&mut prefix, deadline)?;
-        let n = proto::frame_len(prefix).ok_or((ERR_BAD_DATA, 4))?;
-        let mut f = vec![0u8; n];
-        f[..4].copy_from_slice(&prefix);
-        self.read_counted(&mut f[4..], deadline).map_err(|(code, read)| (code, 4 + read))?;
-        Ok(f)
+        proto::read_frame(ERR_BAD_DATA, |buf| self.read_counted(buf, deadline))
     }
 }

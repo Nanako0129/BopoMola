@@ -1026,6 +1026,16 @@ VERSIONS2 = {
     "v1.3.1": {"release": "v1.3.1", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True, "tri_chat": True, "colloquial": True,
                "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
                "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{trichat8}", "formal_tag": "+ctx+kn:{kn8}:θ1:β0.75+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{tri8}"},
+    # v1.3.2: v1.3.1's models and packs (acg,it,meme,beauty on; medical/legal/quotes/astro/anime-meme off by default), with political/offensive
+    # lexicon cleanup (#550), Taiwan F&B lexicon & polyphones (#542), special symbol menu (#531), digit-run reorder fix (#541), macOS settings
+    # readability (#544), Windows upgrade compat / punctuation / keypad (#537, #548), Arch Linux packaging (#530, #535), and runtime/load opts
+    # (#533, #534, #539, #540, #546, #547).
+    # Marks checked on the 12-row prefix of eval/dev/user-typing.txt at a2f8dd71:
+    # chat `lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c`,
+    # formal `lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:eb42bc3c+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c`.
+    "v1.3.2": {"release": "v1.3.2", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True, "tri_chat": True, "colloquial": True,
+               "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
+               "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{trichat8}", "formal_tag": "+ctx+kn:{kn8}:θ1:β0.75+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{tri8}"},
 }
 # Anchor (docs/spec/evaluation.md §7.7): S7h's measurement, `--override-packs off`, chat, the CLI's own variants table.
 ANCHOR = {

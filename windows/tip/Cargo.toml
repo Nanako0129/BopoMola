@@ -23,6 +23,11 @@ shanjie-win-proto = { path = "../proto" }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+# Tests only (src/inflight_core_tests.rs); the DLL links no core. Renamed: the package is called `core`, which shadows the `::core` paths the
+# windows macros emit. Not on 32-bit: those tests do not run there.
+[target.'cfg(target_pointer_width = "64")'.dev-dependencies]
+shanjie_core = { package = "core", path = "../../core" }
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows = { version = "0.62.2", features = [

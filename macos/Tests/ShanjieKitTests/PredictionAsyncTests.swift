@@ -31,10 +31,10 @@ final class PredictionAsyncTests: XCTestCase {
         var timers: HeldTimers
     }
 
-    /// `async`: the stored preference (`nil`: absent, which is on); `log`: the timing log's switch.
-    private func rig(async: Bool? = true, log: Bool = true) -> Rig {
+    /// `async`: the stored preference (`nil`: absent, which is on); `log`: the timing log's switch; `secure`: secure input.
+    private func rig(async: Bool? = true, log: Bool = true, secure: @escaping () -> Bool = { false }) -> Rig {
         let runner = HeldPredRunner(), timers = HeldTimers()
-        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: secure, layoutStore: MemoryLayoutStore(),
                           learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(),
                           abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(),
                           quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(),
@@ -207,6 +207,27 @@ final class PredictionAsyncTests: XCTestCase {
         XCTAssertEqual(rig(async: false).shell.predLog.lines.first, "mode\tsync")
     }
 
+    /// Keys still reach the core while some program holds secure input: they and their rows leave no line, and trimming memory drops the lines there are.
+    func testTheTimingLogStopsForSecureInput() {
+        var secure = false
+        let r = rig(secure: { secure })
+        withRow(r)
+        let before = r.shell.predLog.lines
+        let keys = r.shell.predLog.seq
+        XCTAssertTrue(before.contains { $0.hasPrefix("key\t\(keys)\t") }, "premise: \(before)")
+        secure = true
+        r.c.type("cl3")
+        r.runner.drain()
+        XCTAssertEqual(r.c.client.marked, "你好", "premise: the keys reached the core")
+        XCTAssertEqual(r.shell.predLog.seq, keys + 3, "premise")
+        XCTAssertEqual(r.shell.predLog.lines, before)
+        secure = false
+        r.c.type("s")
+        XCTAssertTrue(r.shell.predLog.lines.dropFirst(before.count).contains { $0.hasPrefix("key\t\(keys + 1)\t") }, "the next number: \(r.shell.predLog.lines)")
+        r.shell.trimMemory()
+        XCTAssertTrue(r.shell.predLog.lines.isEmpty)
+    }
+
     // MARK: held back while a rerank job runs (docs/spec/macos-shell.md §14.2, PROP-3AB-RERANK-PRED)
 
     /// Counts the prediction jobs freed (and frees them for real).
@@ -332,7 +353,7 @@ final class PredictionAsyncTests: XCTestCase {
         balanced(r)
     }
 
-    /// SEC-F2, SEC-F3, SEC-F5: a rerank error flushes the held-back job; switching rerank off, Esc, a rebuilt engine and a session that is gone drop it unrun; a failed
+    /// SEC-F2, SEC-F3, SEC-F5: a rerank error flushes the held-back job; switching rerank off, Esc, a layout change and a session that is gone drop it unrun; a failed
     /// row take after a taken rerank job leaves every rerank job freed once; with the background mode off the model does not order the row and nothing is held back.
     func testDeferredPredJobLifecycleOnErrorToggleOrphanAndReset() {
         // (a) the rerank fails (code 4): the job goes to the runner all the same.
@@ -364,7 +385,7 @@ final class PredictionAsyncTests: XCTestCase {
         XCTAssertFalse(r.shell.hasDeferredPred)
         balanced(r)
 
-        // (d) a rebuilt engine drops it.
+        // (d) a layout change drops it.
         r = rerankRig()
         r.controller.type(NoChangeRow.standardKeys)
         r.controller.session.selectLayout(.eten)

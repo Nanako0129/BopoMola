@@ -88,7 +88,7 @@ pub const EV_DOC_APPLY_FAILED: u32 = 79;
 /// exempt from `start <= end`, R2 numeric-only (docs/spec/windows-tip.md §5.2, §5.8).
 pub const EV_HOST_PRIO: u32 = 80;
 /// 81: `PendingKey` timeout-recovery state machine event (DLL only); two numeric columns, exempt from `start <= end`,
-/// R2 numeric-only (`col1` = `pending_key_ev`, `col2` = elapsed ms, Win32 code for `BROKEN_OR_BAD`, `0`/`1` for `PICK_DISCARD`, or for `ENTER`: `0` = composing, `1` = idle first key).
+/// R2 numeric-only (`col1` = `pending_key_ev`, `col2` = elapsed ms, Win32 code for `BROKEN_OR_BAD`, `0`/`1` for `PICK_DISCARD`, for `ENTER`: `0` = composing, `1` = idle first key, or for `PIPELINED`: the keys in flight).
 pub const EV_PENDING_KEY: u32 = 81;
 /// 82: one run of a prediction job on the host's prediction thread (start, end, µs), the prediction row's counterpart of 75
 /// (docs/spec/windows-tip.md §5.8). Written by the host only.
@@ -114,6 +114,8 @@ pub mod pending_key_ev {
     pub const BROKEN_OR_BAD: u64 = 7;
     pub const PICK_DISCARD: u64 = 8;
     pub const FOCUS_LATE: u64 = 9;
+    /// A key was sent behind the ones in flight; `col2`: how many are in flight now.
+    pub const PIPELINED: u64 = 10;
 }
 
 /// Packs host startup priority readback into two R2-safe decimal columns for `EV_HOST_PRIO` (80):
@@ -445,8 +447,9 @@ mod tests {
             pending_key_ev::BROKEN_OR_BAD,
             pending_key_ev::PICK_DISCARD,
             pending_key_ev::FOCUS_LATE,
+            pending_key_ev::PIPELINED,
         ];
-        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         for tag in tags {
             for col2 in [0u64, 1, 796, 1460, 5_000] {
                 let l = format_line(EV_PENDING_KEY, tag, col2);

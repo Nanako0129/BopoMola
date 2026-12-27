@@ -5,9 +5,11 @@
 #
 #   data-tree.sh manifest <tree>             prints the list for a built tree (its data/ folder)
 #   data-tree.sh check <tree> <repo> [base]  the tree's total hash equals the stored list's; and when the stored list differs from the one
-#                                            at <base> (the merge base), packaging/linux/data-version differs too
-#   data-tree.sh self-test                   five cases: a changed data file alone fails, a new list without a new data-version fails,
-#                                            a comment-only data-version edit fails, both together pass, and an invalid base fails
+#                                            at <base> (the main before the change), packaging/linux/data-version is a later date too
+#                                            (a package manager offers only a higher version); without new data it is not an earlier one
+#   data-tree.sh self-test                   seven cases: a changed data file alone fails, a new list without a new data-version fails,
+#                                            a comment-only data-version edit fails, both together pass, an invalid base fails, a new list
+#                                            with an earlier data-version fails, and an earlier data-version alone fails
 set -euo pipefail
 LIST=packaging/linux/data-tree.sha256
 VERS=packaging/linux/data-version
@@ -54,8 +56,11 @@ check() {
     if ! git -C "$repo" rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
       echo "error: invalid base revision '$base'" >&2; rm -rf "$tmp"; return 1
     fi
+    base_ver="$(at "$repo" "$base" "$VERS" | parse_version)"   # YYYY.MM.DD: the order of the text is the order of the dates
+    if [[ "$cur_ver" < "$base_ver" ]]; then
+      echo "error: $VERS went back since $base ($base_ver -> $cur_ver)" >&2; rm -rf "$tmp"; return 1
+    fi
     if [ "$(at "$repo" "$base" "$LIST")" != "$(cat "$repo/$LIST")" ]; then
-      base_ver="$(at "$repo" "$base" "$VERS" | parse_version)"
       if [ "$base_ver" = "$cur_ver" ]; then
         echo "error: $LIST changed since $base but $VERS did not ($cur_ver)" >&2; rm -rf "$tmp"; return 1
       fi
@@ -92,6 +97,13 @@ self_test() {
   if bash "$self" check "$tree" "$r" "$base" >/dev/null 2>&1; then echo "ok case 4: list and data-version together pass"; else echo "FAIL case 4: list and data-version together failed"; ok=0; fi
   # 5. Invalid base revision: red.
   if bash "$self" check "$tree" "$r" "0000000000000000000000000000000000000000" >/dev/null 2>&1; then echo "FAIL case 5: invalid base revision passed"; ok=0; else echo "ok case 5: invalid base revision fails"; fi
+  # 6. New data with an earlier data-version: red, and for that reason.
+  local said
+  printf '2025.12.31\n' > "$r/$VERS"
+  if said="$(bash "$self" check "$tree" "$r" "$base" 2>&1)" || [[ "$said" != *"went back"* ]]; then echo "FAIL case 6: new data with an earlier data-version passed"; ok=0; else echo "ok case 6: new data with an earlier data-version fails"; fi
+  # 7. The data as at the base, data-version earlier: red, and for that reason.
+  printf 'one\n' > "$tree/lexicon/a.tsv"; manifest "$tree" > "$r/$LIST"
+  if said="$(bash "$self" check "$tree" "$r" "$base" 2>&1)" || [[ "$said" != *"went back"* ]]; then echo "FAIL case 7: an earlier data-version alone passed"; ok=0; else echo "ok case 7: an earlier data-version alone fails"; fi
   rm -rf "$t"
   [ "$ok" = 1 ] || { echo "data-tree self-test FAILED" >&2; return 1; }
   echo "data-tree self-test passed"

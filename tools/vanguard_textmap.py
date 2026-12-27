@@ -63,6 +63,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass
 import functools
+import gc
 import glob
 import hashlib
 import json
@@ -86,6 +87,11 @@ SCORE_CEIL = -0.001
 VALID_PACKS = ("acg", "it", "meme", "beauty", "quotes")
 _EDGE = (" ", "\t", "\r", "\x0b", "\x0c", "\u00a0")
 _DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
+_SJLM_V2_HEADER_FMT = "<8sIIIIQQdIIIII28s"
+_SJLM_V2_HEADER_LEN = 96
+_SJLM_V2_MAX_VOCAB = 1 << 24
+_SJLM_V2_HI_BACK_MIN_DEG = 16
 _NEWLINE_CHARS = frozenset(("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\u2028", "\u2029"))
 _TONE_MARKS = frozenset(("ˊ", "ˇ", "ˋ", "˙"))
 # OpenCC commit 3ac34aa (Apache-2.0): the only Traditional-to-Simplified tables --simplified reads. Nothing on the command line
@@ -267,7 +273,7 @@ class SJLMModel:
     nxt: np.ndarray
     cnt: np.ndarray
     back: np.ndarray
-    ctx_pos: dict[int, int]
+    ctx_pos: np.ndarray
     sha256: bytes
     _buf: bytes
 
@@ -275,7 +281,12 @@ class SJLMModel:
     def load(cls, path: str, build_ctx_pos: bool = True) -> "SJLMModel":
         with open(path, "rb") as f:
             b = f.read()
-        if b[:8] != b"SJLM0001":
+        if len(b) < 8:
+            raise ValueError(f"{path}: bad SJLM magic")
+        magic = b[:8]
+        if magic == b"SJLM0002":
+            return cls._load_v2(path, b, build_ctx_pos)
+        if magic != b"SJLM0001":
             raise ValueError(f"{path}: bad SJLM magic")
         sha = hashlib.sha256(b).digest()
         V, N, eos_total, D = struct.unpack_from("<IQQd", b, 8)
@@ -317,7 +328,12 @@ class SJLMModel:
         else:
             back = np.zeros(0, dtype=np.float64)
         word_to_id = {w: i for i, w in enumerate(vocab)}
-        ctx_pos = {int(ctx[i]): i for i in range(C)} if build_ctx_pos else {}
+        if build_ctx_pos:
+            ctx_pos = np.full(V, -1, dtype=np.int32)
+            if C > 0:
+                ctx_pos[ctx] = np.arange(C, dtype=np.int32)
+        else:
+            ctx_pos = np.empty(0, dtype=np.int32)
         return cls(
             vocab=vocab,
             word_to_id=word_to_id,
@@ -336,14 +352,269 @@ class SJLMModel:
             _buf=b,
         )
 
+    @classmethod
+    def _load_v2(cls, path: str, b: bytes, build_ctx_pos: bool) -> "SJLMModel":
+        """Load and strictly validate lossless dense SJLM0002 (docs/spec/models.md §3.1)."""
+        if len(b) < _SJLM_V2_HEADER_LEN:
+            raise ValueError(f"{path}: truncated SJLM0002 header")
+        (
+            magic,
+            V,
+            C,
+            E,
+            flags,
+            N,
+            eos_total,
+            D,
+            vocab_bytes,
+            n_ov_uni,
+            n_ov_tot,
+            n_ov_cnt,
+            n_hi_back,
+            reserved,
+        ) = struct.unpack_from(_SJLM_V2_HEADER_FMT, b, 0)
+        if magic != b"SJLM0002":
+            raise ValueError(f"{path}: bad SJLM0002 magic")
+        if not (2 <= V <= _SJLM_V2_MAX_VOCAB):
+            raise ValueError(f"{path}: SJLM0002 V out of range: {V}")
+        if C > V:
+            raise ValueError(f"{path}: SJLM0002 C ({C}) > V ({V})")
+        if flags != 0:
+            raise ValueError(f"{path}: SJLM0002 non-zero flags: {flags}")
+        if N == 0:
+            raise ValueError(f"{path}: SJLM0002 N must be non-zero")
+        if not (math.isfinite(D) and D > 0.0):
+            raise ValueError(f"{path}: SJLM0002 invalid D: {D!r}")
+        if n_ov_uni > V or n_ov_tot > C or n_ov_cnt > E or n_hi_back > C:
+            raise ValueError(f"{path}: SJLM0002 overflow/hi_back count out of range")
+        if reserved != b"\x00" * 28:
+            raise ValueError(f"{path}: SJLM0002 non-zero reserved bytes")
+
+        expected_len = (
+            _SJLM_V2_HEADER_LEN
+            + 4 * (V + 1)      # 2. voff: u32[V + 1]
+            + vocab_bytes      # 3. vocab: u8[vocab_bytes]
+            + V                # 4. uni_low: u8[V]
+            + 4 * n_ov_uni     # 5. uni_ov_idx: u32[n_ov_uni]
+            + 8 * n_ov_uni     # 6. uni_ov_val: u64[n_ov_uni]
+            + 4 * (V + 1)      # 7. dense_off: u32[V + 1]
+            + V                # 8. tot_low: u8[V]
+            + 4 * n_ov_tot     # 9. tot_ov_idx: u32[n_ov_tot]
+            + 8 * n_ov_tot     # 10. tot_ov_val: u64[n_ov_tot]
+            + 4 * E            # 11. edges: u32[E]
+            + 4 * n_ov_cnt     # 12. cnt_ov_idx: u32[n_ov_cnt]
+            + 4 * n_ov_cnt     # 13. cnt_ov_val: u32[n_ov_cnt]
+            + 4 * n_hi_back    # 14a. hi_idx: u32[n_hi_back]
+            + 8 * n_hi_back    # 14b. hi_back: f64[n_hi_back]
+        )
+        if len(b) != expected_len:
+            raise ValueError(f"{path}: SJLM0002 length {len(b)} != expected {expected_len}")
+
+        p = _SJLM_V2_HEADER_LEN
+        voff = np.frombuffer(b, "<u4", V + 1, p)
+        p += 4 * (V + 1)
+        vocab_start = p
+        p += vocab_bytes
+        uni_low = np.frombuffer(b, np.uint8, V, p)
+        p += V
+        uni_ov_idx = np.frombuffer(b, "<u4", n_ov_uni, p)
+        p += 4 * n_ov_uni
+        uni_ov_val = np.frombuffer(b, "<u8", n_ov_uni, p)
+        p += 8 * n_ov_uni
+        dense_off = np.frombuffer(b, "<u4", V + 1, p)
+        p += 4 * (V + 1)
+        tot_low = np.frombuffer(b, np.uint8, V, p)
+        p += V
+        tot_ov_idx = np.frombuffer(b, "<u4", n_ov_tot, p)
+        p += 4 * n_ov_tot
+        tot_ov_val = np.frombuffer(b, "<u8", n_ov_tot, p)
+        p += 8 * n_ov_tot
+        edges = np.frombuffer(b, "<u4", E, p)
+        p += 4 * E
+        cnt_ov_idx = np.frombuffer(b, "<u4", n_ov_cnt, p)
+        p += 4 * n_ov_cnt
+        cnt_ov_val = np.frombuffer(b, "<u4", n_ov_cnt, p)
+        p += 4 * n_ov_cnt
+        hi_idx = np.frombuffer(b, "<u4", n_hi_back, p)
+        p += 4 * n_hi_back
+        hi_back_off = p
+        hi_back = np.frombuffer(b, "<f8", n_hi_back, hi_back_off)
+        hi_back_u64 = np.frombuffer(b, "<u8", n_hi_back, hi_back_off)
+        p += 8 * n_hi_back
+        assert p == len(b)
+
+        # Vocabulary (sections 2-3): monotonic bounds, valid UTF-8, sentinels, strict byte order.
+        if int(voff[0]) != 0 or int(voff[V]) != vocab_bytes or np.any(voff[:-1] > voff[1:]):
+            raise ValueError(f"{path}: SJLM0002 invalid voff")
+        voff_list = voff.tolist()
+        vocab = [None] * V
+        prev_wb: bytes | None = None
+        for i in range(V):
+            wb = b[vocab_start + voff_list[i] : vocab_start + voff_list[i + 1]]
+            try:
+                w = wb.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{path}: SJLM0002 invalid UTF-8 in vocab[{i}]") from exc
+            if i == 0:
+                if wb != b"<s>":
+                    raise ValueError(f"{path}: SJLM0002 vocab[0] must be <s>")
+            elif i == 1:
+                if wb != b"</s>":
+                    raise ValueError(f"{path}: SJLM0002 vocab[1] must be </s>")
+            else:
+                if wb == b"<s>" or wb == b"</s>":
+                    raise ValueError(f"{path}: SJLM0002 duplicate sentinel in vocab[{i}]")
+                if prev_wb is not None and wb <= prev_wb:
+                    raise ValueError(f"{path}: SJLM0002 vocab not strictly byte-sorted at {i}")
+                prev_wb = wb
+            vocab[i] = w
+
+        # Unigram (sections 4-6): uni_low[0..2] == 0, exact 1:1 overflow match >= 255.
+        if int(uni_low[0]) != 0 or int(uni_low[1]) != 0:
+            raise ValueError(f"{path}: SJLM0002 sentinel unigram count must be 0")
+        uni_ov_expected = np.flatnonzero(uni_low == 255)
+        if not np.array_equal(uni_ov_idx, uni_ov_expected):
+            raise ValueError(f"{path}: SJLM0002 uni_ov_idx mismatch")
+        if n_ov_uni > 0 and np.any(uni_ov_val < 255):
+            raise ValueError(f"{path}: SJLM0002 uni_ov_val < 255")
+        uni = uni_low.astype("<u8")
+        if n_ov_uni > 0:
+            uni[uni_ov_idx] = uni_ov_val
+
+        # Dense contexts (sections 7-10) -> sparse ctx/tot/off view.
+        if (
+            int(dense_off[0]) != 0
+            or int(dense_off[1]) != int(dense_off[2])
+            or int(dense_off[V]) != E
+            or np.any(dense_off[:-1] > dense_off[1:])
+        ):
+            raise ValueError(f"{path}: SJLM0002 invalid dense_off")
+        deg = dense_off[1:] - dense_off[:-1]
+        nonempty = np.flatnonzero(deg > 0)
+        if len(nonempty) != C:
+            raise ValueError(f"{path}: SJLM0002 non-empty context count {len(nonempty)} != C ({C})")
+        if np.any(tot_low[deg == 0] != 0) or np.any(tot_low[deg > 0] == 0):
+            raise ValueError(f"{path}: SJLM0002 tot_low zero/non-zero mismatch with degree")
+        tot_ov_expected = np.flatnonzero(tot_low == 255)
+        if not np.array_equal(tot_ov_idx, tot_ov_expected):
+            raise ValueError(f"{path}: SJLM0002 tot_ov_idx mismatch")
+        if n_ov_tot > 0 and np.any(tot_ov_val < 255):
+            raise ValueError(f"{path}: SJLM0002 tot_ov_val < 255")
+        full_tot = tot_low.astype("<u8")
+        if n_ov_tot > 0:
+            full_tot[tot_ov_idx] = tot_ov_val
+        ctx = nonempty.astype("<u4")
+        tot = full_tot[nonempty]
+        off = np.empty(C + 1, dtype="<u4")
+        off[0] = 0
+        if C > 0:
+            off[1:] = dense_off[nonempty + 1]
+
+        # Packed 4-byte edges (sections 11-13) and 64-bit edge sum check.
+        nxt = (edges & np.uint32(0x00FFFFFF)).astype("<u4", copy=False)
+        cnt_low = edges >> np.uint32(24)
+        if E > 0:
+            if np.any(nxt >= V):
+                raise ValueError(f"{path}: SJLM0002 edge next_id >= V")
+            if np.any(cnt_low == 0):
+                raise ValueError(f"{path}: SJLM0002 edge cnt_low == 0")
+            if E > 1:
+                boundary = np.zeros(E, dtype=bool)
+                boundary[off[:-1]] = True
+                if np.any((nxt[1:] <= nxt[:-1]) & (~boundary[1:])):
+                    raise ValueError(f"{path}: SJLM0002 next_id not strictly increasing within context")
+        cnt_ov_expected = np.flatnonzero(cnt_low == 255)
+        if not np.array_equal(cnt_ov_idx, cnt_ov_expected):
+            raise ValueError(f"{path}: SJLM0002 cnt_ov_idx mismatch")
+        if n_ov_cnt > 0 and np.any(cnt_ov_val < 255):
+            raise ValueError(f"{path}: SJLM0002 cnt_ov_val < 255")
+        cnt = cnt_low.astype("<u4")
+        if n_ov_cnt > 0:
+            cnt[cnt_ov_idx] = cnt_ov_val
+        if C > 0:
+            # E <= u32::MAX and each cnt <= u32::MAX, so (2^32 - 1)^2 < 2^64 cannot overflow uint64.
+            edge_sums = np.add.reduceat(cnt.astype(np.uint64), off[:-1])
+            if np.any(edge_sums > tot):
+                raise ValueError(f"{path}: SJLM0002 edge count sum exceeds ctx_total")
+
+        # Strict left-to-right non-FMA IEEE-754 float64 backoff and bit-exact hi_back check (section 14).
+        if C > 0:
+            cnt_f64 = cnt.astype(np.float64)
+            tot_f64 = tot.astype(np.float64)
+            acc = np.zeros(C, dtype=np.float64)
+            lo = off[:-1].astype(np.int64, copy=True)
+            rem = (off[1:] - off[:-1]).astype(np.int64, copy=True)
+            act = np.arange(C, dtype=np.int64)
+            while act.size > 64:
+                act = act[rem[act] > 0]
+                if act.size == 0:
+                    break
+                acc[act] = acc[act] + (cnt_f64[lo[act]] - D)
+                lo[act] += 1
+                rem[act] -= 1
+            if act.size > 0:
+                act = act[rem[act] > 0]
+                for ci in act.tolist():
+                    a = float(acc[ci])
+                    start_e = int(lo[ci])
+                    end_e = int(off[ci + 1])
+                    for idx in range(start_e, end_e):
+                        a = float(a + (float(int(cnt[idx])) - D))
+                    acc[ci] = a
+            back = 1.0 - (acc / tot_f64)
+            if not np.all(np.isfinite(back)):
+                raise ValueError(f"{path}: SJLM0002 non-finite backoff weight")
+        else:
+            back = np.zeros(0, dtype=np.float64)
+
+        hi_expected = nonempty[deg[nonempty] >= _SJLM_V2_HI_BACK_MIN_DEG]
+        if not np.array_equal(hi_idx, hi_expected):
+            raise ValueError(f"{path}: SJLM0002 hi_idx mismatch")
+        if n_hi_back > 0:
+            if not np.all(np.isfinite(hi_back)):
+                raise ValueError(f"{path}: SJLM0002 non-finite hi_back")
+            hi_pos = np.flatnonzero(deg[nonempty] >= _SJLM_V2_HI_BACK_MIN_DEG)
+            if not np.array_equal(back[hi_pos].view("<u8"), hi_back_u64):
+                raise ValueError(f"{path}: SJLM0002 hi_back bit mismatch")
+
+        # Hash only after all structural and numerical invariants pass.
+        sha = hashlib.sha256(b).digest()
+        del b, voff_list, full_tot
+        word_to_id = {w: i for i, w in enumerate(vocab)}
+        if build_ctx_pos:
+            ctx_pos = np.full(V, -1, dtype=np.int32)
+            if C > 0:
+                ctx_pos[ctx] = np.arange(C, dtype=np.int32)
+        else:
+            ctx_pos = np.empty(0, dtype=np.int32)
+        return cls(
+            vocab=vocab,
+            word_to_id=word_to_id,
+            N=N,
+            eos_total=eos_total,
+            D=D,
+            uni=uni,
+            ctx=ctx,
+            tot=tot,
+            off=off,
+            nxt=nxt,
+            cnt=cnt,
+            back=back,
+            ctx_pos=ctx_pos,
+            sha256=sha,
+            _buf=b"",
+        )
+
     def count(self, word: str) -> int:
         wid = self.word_to_id.get(word)
         return int(self.uni[wid]) if wid is not None else 0
 
     def cond_prob_ids(self, vi: int, wi: int, pb: float) -> tuple[float, int]:
         """Exact SJLM0001 P(w | v) using back-off pb, plus raw bigram count."""
-        cidx = self.ctx_pos.get(vi)
-        if cidx is None:
+        if vi < 0 or vi >= len(self.ctx_pos):
+            return pb, 0
+        cidx = int(self.ctx_pos[vi])
+        if cidx < 0:
             return pb, 0
         lo = int(self.off[cidx])
         hi = int(self.off[cidx + 1])
@@ -413,7 +684,7 @@ class TriTableFast:
                 back[d["hi_idx"]] = d["hi_back"]
         else:
             back = np.zeros(0, dtype=np.float64)
-        return cls(V=V, D=D, key=key, tot=tot, off=off, nxt=nxt, cnt=cnt, back=back, _buf=b)
+        return cls(V=V, D=D, key=key, tot=tot, off=off, nxt=nxt, cnt=cnt, back=back, _buf=(b"" if d.get("version") == 2 else b))
 
 
 def parse_variant_order(path: str) -> list[tuple[str, str, str]]:
@@ -490,6 +761,8 @@ def load_lexicon(
     include_colloq_readings: bool,
     use_names: bool,
     packs: list[str],
+    lexicon_dir: str | None = None,
+    packs_dir: str | None = None,
 ) -> tuple[dict[str, list[list]], set[str], set[str], set[str]]:
     """Load Shanjie base lexicon, overlays, names, and optional packs.
 
@@ -499,7 +772,8 @@ def load_lexicon(
       forced_pack_words: pack words tagged 'acg-oov' (never capped, no unseen penalty)
       unseen_pack_words: non-forced pack words (capped if seen in corpus, no unseen penalty)
     """
-    lex_dir = os.path.join(shanjie_root, "data", "lexicon")
+    lex_dir = lexicon_dir or os.path.join(shanjie_root, "data", "lexicon")
+    pk_dir = packs_dir or os.path.join(shanjie_root, "data", "packs")
     base_path = os.path.join(lex_dir, "mcbpmf-data.txt")
     by_reading: dict[str, list[list]] = defaultdict(list)
     seen_pairs: dict[tuple[str, str], int] = {}
@@ -531,7 +805,7 @@ def load_lexicon(
     if use_names:
         overlay_files.append((os.path.join(lex_dir, "names-add.tsv"), "names"))
     for p in packs:
-        overlay_files.append((os.path.join(shanjie_root, "data", "packs", f"{p}-add.tsv"), "pack"))
+        overlay_files.append((os.path.join(pk_dir, f"{p}-add.tsv"), "pack"))
 
     capping_words: set[str] = set()
     forced_pack_words: set[str] = set()
@@ -1154,22 +1428,102 @@ def _git(root: str, *cmd: str) -> str | None:
         return None
 
 
-def _input_files(args: argparse.Namespace, packs: list[str]) -> list[str]:
+def _git_ok(root: str, *cmd: str) -> bool:
+    try:
+        return subprocess.run(["git", "-C", root, *cmd], capture_output=True, text=True).returncode == 0
+    except OSError:
+        return False
+
+
+def _is_clean_tracked_file(real_root: str, shanjie_root: str, p: str) -> bool:
+    """Branch 1 of --build-meta provenance: regular file strictly inside real_root, tracked and clean."""
+    real_p = os.path.realpath(p)
+    if not os.path.isfile(real_p):
+        return False
+    if os.path.commonpath([real_p, real_root]) != real_root or real_p == real_root:
+        return False
+    rel_p = os.path.relpath(real_p, real_root)
+    if not _git_ok(shanjie_root, "ls-files", "--error-unmatch", "--", rel_p):
+        return False
+    return _git(shanjie_root, "status", "--porcelain", "--", rel_p) == ""
+
+
+def _is_pinned_lm_file(real_root: str, shanjie_root: str, p: str) -> bool:
+    """Branch 2 of --build-meta provenance: logical <root>/data/lm/<name> verified by clean tracked data/<name>.sha256."""
+    p_norm = os.path.normpath(os.path.abspath(p))
+    name = os.path.basename(p_norm)
+    lm_dir = os.path.dirname(p_norm)
+    data_dir = os.path.dirname(lm_dir)
+    if not name or os.path.basename(lm_dir) != "lm" or os.path.basename(data_dir) != "data":
+        return False
+    if os.path.realpath(data_dir) != os.path.join(real_root, "data"):
+        return False
+    lm_real_dir = os.path.join(real_root, "data", "lm")
+    try:
+        if not os.path.exists(lm_real_dir) or not os.path.samefile(os.path.dirname(p), lm_real_dir):
+            return False
+    except OSError:
+        return False
+    if not os.path.isfile(p):
+        return False
+    sha_rel = os.path.join("data", f"{name}.sha256")
+    sha_path = os.path.join(real_root, sha_rel)
+    if os.path.realpath(sha_path) != sha_path or not os.path.isfile(sha_path):
+        return False
+    if not _git_ok(shanjie_root, "ls-files", "--error-unmatch", "--", sha_rel):
+        return False
+    if _git(shanjie_root, "status", "--porcelain", "--", sha_rel) != "":
+        return False
+    try:
+        with open(sha_path, "r", encoding="utf-8") as sf:
+            first_line = sf.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    fields = first_line.split()
+    if not fields or not _SHA256_RE.fullmatch(fields[0]):
+        return False
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return False
+    return h.hexdigest() == fields[0]
+
+
+def check_build_meta_provenance(args: argparse.Namespace, packs: list[str]) -> None:
+    """Enforce the unified two-branch provenance gate when --build-meta is enabled."""
+    real_root = os.path.realpath(args.shanjie_root)
+    for p in _input_files(args, packs, include_opencc=False):
+        if _is_clean_tracked_file(real_root, args.shanjie_root, p):
+            continue
+        if _is_pinned_lm_file(real_root, args.shanjie_root, p):
+            continue
+        die(
+            f"--build-meta: input file lacks clean git provenance or matching tracked data/<name>.sha256: "
+            f"{_rel(p, args.shanjie_root)}"
+        )
+
+
+def _input_files(args: argparse.Namespace, packs: list[str], include_opencc: bool = True) -> list[str]:
     """The data files this run reads (the same paths build_textmap and load_lexicon open)."""
     if args.base_txtmap:
         return [args.base_txtmap] + ([args.extra_ngrams] if args.extra_ngrams else [])
     root = args.shanjie_root
-    lex, lm_dir = os.path.join(root, "data", "lexicon"), os.path.join(root, "data", "lm")
+    lex = args.lexicon_dir or os.path.join(root, "data", "lexicon")
+    pk_dir = args.packs_dir or os.path.join(root, "data", "packs")
+    lm_dir = os.path.join(root, "data", "lm")
     files = [os.path.join(lex, n) for n in ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv")]
     files += [] if args.no_names else [os.path.join(lex, "names-add.tsv")]
-    files += [os.path.join(root, "data", "packs", f"{p}-add.tsv") for p in packs]
-    files += [os.path.join(lex, "variant-order.tsv"), os.path.join(lex, "demote.tsv"), os.path.join(lm_dir, "bigram.sjlm")]
+    files += [os.path.join(pk_dir, f"{p}-add.tsv") for p in packs]
+    files += [os.path.join(lex, "variant-order.tsv"), os.path.join(lex, "demote.tsv"), args.lm_path or os.path.join(lm_dir, "bigram.sjlm")]
     if args.kn_beta > 0.0:
         files.append(args.kn_path or os.path.join(lm_dir, "kn.sjkn"))
     if args.colloq_uni_w > 0.0 or args.colloq_bi_w > 0.0:
         files.append(args.colloq_path or os.path.join(lm_dir, "colloquial.sjlm"))
     files += [f for f in (args.trigram_path, args.extra_ngrams) if f]
-    if args.simplified:
+    if include_opencc and args.simplified:
         files += [os.path.join(args.opencc_dir, n) for n in OPENCC_SHA256]
     return [f for f in files if os.path.isfile(f)]  # demote.tsv is the only optional one
 
@@ -1178,7 +1532,12 @@ def finish_stats(stats: dict, args: argparse.Namespace, packs: list[str], txtmap
     """Make the stats path-free, add "inputs", and write build_stats.json (inside --out-dict, else next to the txtMap)."""
     root = args.shanjie_root
     flags = dict(vars(args))
-    for k in ("shanjie_root", "out_dict", "out_txtmap", "companion_dir", "kn_path", "colloq_path", "trigram_path", "extra_ngrams", "base_txtmap", "opencc_dir", "compare_factory"):
+    for k in (
+        "shanjie_root", "out_dict", "out_txtmap", "companion_dir",
+        "lexicon_dir", "packs_dir", "lm_path",
+        "kn_path", "colloq_path", "trigram_path", "extra_ngrams",
+        "base_txtmap", "opencc_dir", "compare_factory",
+    ):
         if flags.get(k):
             flags[k] = _rel(flags[k], root)
     stats["flags"] = flags
@@ -1332,6 +1691,11 @@ def build_textmap(args: argparse.Namespace) -> dict:
     # Base mode copies an existing file's lines and has no Simplified or meta step: refuse the flags rather than ignore them.
     if args.base_txtmap and (args.simplified or args.vendor is not None or args.build_meta):
         die("--simplified, --vendor and --build-meta are not supported together with --base-txtmap")
+    if args.lm_path:
+        if args.kn_beta > 0.0 and not args.kn_path:
+            die("--lm-path with --kn-beta > 0 requires explicit --kn-path to avoid mixing with default data/lm/kn.sjkn")
+        if (args.colloq_uni_w > 0.0 or args.colloq_bi_w > 0.0) and not args.colloq_path:
+            die("--lm-path with --colloq-uni-w or --colloq-bi-w > 0 requires explicit --colloq-path to avoid mixing with default data/lm/colloquial.sjlm")
     if args.vendor is not None:
         try:
             validate_bare_value(args.vendor)
@@ -1347,6 +1711,9 @@ def build_textmap(args: argparse.Namespace) -> dict:
             die("--build-meta needs --shanjie-root to be the top of a git work tree")
         if _git(args.shanjie_root, "status", "--porcelain", "--untracked-files=no"):
             die("--build-meta: --shanjie-root has uncommitted changes to tracked files")
+        if args.lexicon_dir is not None or args.packs_dir is not None or args.lm_path is not None:
+            die("--build-meta cannot be used with --lexicon-dir, --packs-dir, or --lm-path")
+        check_build_meta_provenance(args, packs)
         meta_lines[BUILD_TIMESTAMP_KEY] = f"{BUILD_TIMESTAMP_KEY}\t{int(_git(args.shanjie_root, 'log', '-1', '--format=%ct'))}\t{META_TYPE_ID}"
         meta_lines[COMMIT_HASH_KEY] = f"{head}\t0\t{META_TYPE_ID}"
     t2s = make_t2s(*load_opencc(args.opencc_dir)) if args.simplified else None
@@ -1386,20 +1753,23 @@ def build_textmap(args: argparse.Namespace) -> dict:
 
     # 1. Load Shanjie lexicon + overlays + names + packs
     t0 = time.perf_counter()
+    lex_dir = args.lexicon_dir or os.path.join(args.shanjie_root, "data", "lexicon")
     by_reading, capping_words, forced_pack_words, unseen_pack_words = load_lexicon(
         shanjie_root=args.shanjie_root,
         include_colloq_readings=args.include_colloq_readings,
         use_names=not args.no_names,
         packs=packs,
+        lexicon_dir=args.lexicon_dir,
+        packs_dir=args.packs_dir,
     )
-    variant_path = os.path.join(args.shanjie_root, "data", "lexicon", "variant-order.tsv")
+    variant_path = os.path.join(lex_dir, "variant-order.tsv")
     variant_rows = parse_variant_order(variant_path)
     apply_variants(by_reading, variant_rows)
     t_lex = time.perf_counter() - t0
 
     # 2. Load LM(s)
     t0 = time.perf_counter()
-    bigram_path = os.path.join(args.shanjie_root, "data", "lm", "bigram.sjlm")
+    bigram_path = args.lm_path or os.path.join(args.shanjie_root, "data", "lm", "bigram.sjlm")
     lm = SJLMModel.load(bigram_path, build_ctx_pos=(args.trigram_path is not None or args.colloq_bi_w > 0.0))
 
     kn_data = None
@@ -1480,7 +1850,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
         apply_variants(by_reading, variant_rows)
 
     all_words = {e[0] for entries in by_reading.values() for e in entries}
-    demote_path = os.path.join(args.shanjie_root, "data", "lexicon", "demote.tsv")
+    demote_path = os.path.join(lex_dir, "demote.tsv")
     demote_map = parse_demote(demote_path, by_reading, all_words) if os.path.isfile(demote_path) else {}
 
     # Finalize unigram scores (demote, clamp, round) and compute B(R) & top1 status
@@ -1512,9 +1882,21 @@ def build_textmap(args: argparse.Namespace) -> dict:
         else:
             unique_top1[reading] = None
 
-    # Build word -> attached readings list filtered by --max-reading-gap
-    # Each tuple: (reading, b_r, is_unique_top1, uni_score, lp_lex, len_adj, demote_d, p1_backoff, log10_p1)
-    word_attachments: dict[str, list[tuple[str, float, bool, float, float, float, float, float, float]]] = defaultdict(list)
+    # Helper parameters to compute contextual score from probability p_cond
+    bi_mode = args.bi_mode
+    bi_lam = args.bi_lam
+    bi_offset = args.bi_offset
+    bi_gamma = args.bi_gamma
+
+    def score_from_cond(p_cond: float, uni_sc: float, blend_base: float, log10_p1: float) -> float:
+        lp_cond = math.log10(p_cond)
+        if bi_mode == "blend":
+            return bi_lam * lp_cond + blend_base
+        return uni_sc + bi_gamma * (lp_cond - log10_p1)
+
+    # Build word -> attached readings tuple filtered by --max-reading-gap
+    # Each tuple: (reading, b_r, is_unique_top1, uni_score, blend_base, p1_backoff, log10_p1)
+    word_attachments_tmp: dict[str, list[tuple[str, float, bool, float, float, float, float]]] = defaultdict(list)
     for reading, finalized in uni_final.items():
         b_r = b_max[reading]
         u_top = unique_top1[reading]
@@ -1525,6 +1907,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
                 continue
             len_adj = args.len_bonus * (len(w) - 1)
             lp_lex = min(lp_lex_map[(reading, w)], SCORE_CEIL)
+            blend_base = (1.0 - bi_lam) * lp_lex + len_adj + bi_offset - d
             pb = 10.0 ** lp_lex
             if kn_data is not None:
                 wi = lm.word_to_id.get(w, -1)
@@ -1532,21 +1915,23 @@ def build_textmap(args: argparse.Namespace) -> dict:
                     beta, np1, kn_total = kn_data
                     pb = beta * (float(np1[wi]) / kn_total) + (1.0 - beta) * pb
             pb = max(pb, 1e-15)
-            word_attachments[w].append((reading, b_r, (u_top == w), sc, lp_lex, len_adj, d, pb, math.log10(pb)))
+            word_attachments_tmp[w].append((reading, b_r, (u_top == w), sc, blend_base, pb, math.log10(pb)))
+    word_attachments: dict[str, tuple[tuple[str, float, bool, float, float, float, float], ...]] = {
+        w: tuple(v) for w, v in word_attachments_tmp.items()
+    }
+    del word_attachments_tmp
 
+    # Drop sc_raw/demote_d now that word_attachments holds everything bigrams/trigrams need.
+    uni_compact: dict[str, list[tuple[str, float]]] = {
+        r: [(w, sc) for w, sc, _, _ in finalized]
+        for r, finalized in uni_final.items()
+    }
+    del uni_final
+    uni_final = uni_compact
     t_uni = time.perf_counter() - t0
-
-    # Helper to compute contextual score from probability p_cond
-    bi_mode = args.bi_mode
-    bi_lam = args.bi_lam
-    bi_offset = args.bi_offset
-    bi_gamma = args.bi_gamma
-
-    def score_from_cond(p_cond: float, uni_sc: float, lp_lex: float, len_adj: float, demote_d: float, log10_p1: float) -> float:
-        lp_cond = math.log10(p_cond)
-        if bi_mode == "blend":
-            return bi_lam * lp_cond + (1.0 - bi_lam) * lp_lex + len_adj + bi_offset - demote_d
-        return uni_sc + bi_gamma * (lp_cond - log10_p1)
+    del by_reading, capping_words, forced_pack_words, unseen_pack_words, variant_rows, demote_map, all_words
+    del lp_lex_map, best_lp_by_word, b_max, unique_top1, kn_data
+    gc.collect()
 
     # 4. Contextual Bigrams
     t0 = time.perf_counter()
@@ -1571,17 +1956,6 @@ def build_textmap(args: argparse.Namespace) -> dict:
                 word_att_by_vid[wid] = atts
 
         C = len(lm.ctx)
-        edge_ctx_idx = np.repeat(np.arange(C, dtype=np.int32), np.diff(lm.off))
-        valid_c = (lm.tot >= args.bi_min_ctx) & in_lex_ctx[lm.ctx]
-        mask = (lm.cnt >= args.bi_min_count) & valid_c[edge_ctx_idx] & in_lex_val[lm.nxt]
-
-        sel_c = edge_ctx_idx[mask]
-        sel_v = lm.ctx[sel_c]
-        sel_w = lm.nxt[mask]
-        sel_k = lm.cnt[mask]
-        sel_term1 = (sel_k.astype(np.float64) - lm.D) / lm.tot[sel_c].astype(np.float64)
-        sel_back = lm.back[sel_c]
-
         # Track eligible bigrams: (rank_val, reading, w, v, s_bi)
         eligible_bi: list[tuple[float, str, str, str, float]] = []
         colloq_w = args.colloq_bi_w
@@ -1590,47 +1964,83 @@ def build_textmap(args: argparse.Namespace) -> dict:
         bi_margin = args.bi_margin
         bi_non_top1 = args.bi_non_top1_only
         bi_rank = args.bi_rank
+        bi_budget = args.bi_budget
+        bi_max_per_key = args.bi_max_per_key
+        bi_compact_at = max(bi_budget + 100_000, 200_000) if (bi_budget > 0 and bi_max_per_key == 0) else 0
+        valid_c = (lm.tot >= args.bi_min_ctx) & in_lex_ctx[lm.ctx]
+        ctx_chunk = 16384
 
-        for vi, wi, term1, b_v, k in zip(
-            sel_v.tolist(), sel_w.tolist(), sel_term1.tolist(), sel_back.tolist(), sel_k.tolist()
-        ):
-            v = lm.vocab[vi]
-            w = lm.vocab[wi]
-            atts = word_att_by_vid[wi]
-            if not atts:
+        for c_s in range(0, C, ctx_chunk):
+            c_e = min(c_s + ctx_chunk, C)
+            ch_vc = valid_c[c_s:c_e]
+            if not ch_vc.any():
                 continue
-            if seen_colloq_pairs is not None:
-                seen_colloq_pairs.add((v, w))
-                c_vi = colloq_lm.word_to_id.get(v, -1)
-                c_wi = colloq_lm.word_to_id.get(w, -1)
-            else:
-                c_vi = c_wi = -1
+            e_s = int(lm.off[c_s])
+            e_e = int(lm.off[c_e])
+            if e_e <= e_s:
+                continue
+            ch_off = lm.off[c_s : c_e + 1] - e_s
+            ch_ectx = np.repeat(np.arange(c_e - c_s, dtype=np.int32), np.diff(ch_off))
+            ch_nxt = lm.nxt[e_s:e_e]
+            ch_cnt = lm.cnt[e_s:e_e]
+            ch_mask = (ch_cnt >= args.bi_min_count) & ch_vc[ch_ectx] & in_lex_val[ch_nxt]
+            if not ch_mask.any():
+                continue
+            ch_c = ch_ectx[ch_mask] + c_s
+            ch_v = lm.ctx[ch_c]
+            ch_w = ch_nxt[ch_mask]
+            ch_k = ch_cnt[ch_mask]
+            ch_term1 = (ch_k.astype(np.float64) - lm.D) / lm.tot[ch_c].astype(np.float64)
+            ch_back = lm.back[ch_c]
+            for vi, wi, term1, b_v, k in zip(
+                ch_v.tolist(),
+                ch_w.tolist(),
+                ch_term1.tolist(),
+                ch_back.tolist(),
+                ch_k.tolist(),
+            ):
+                v = lm.vocab[vi]
+                w = lm.vocab[wi]
+                atts = word_att_by_vid[wi]
+                if not atts:
+                    continue
+                if seen_colloq_pairs is not None:
+                    seen_colloq_pairs.add((v, w))
+                    c_vi = colloq_lm.word_to_id.get(v, -1)
+                    c_wi = colloq_lm.word_to_id.get(w, -1)
+                else:
+                    c_vi = c_wi = -1
 
-            for reading, b_r, is_top1, uni_sc, lp_lex, len_adj, demote_d, pb, log10_pb in atts:
-                if bi_non_top1 and is_top1:
-                    continue
-                p2_main = term1 + b_v * pb
-                eff_k = k
-                if colloq_w > 0.0 and colloq_lm is not None:
-                    p2_col, k_col = colloq_lm.cond_prob_ids(c_vi, c_wi, pb) if c_vi >= 0 else (pb, 0)
-                    p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
-                    eff_k = k + k_col
-                else:
-                    p2 = p2_main
-                if p2 <= 1e-15:
-                    continue
-                s_raw = score_from_cond(p2, uni_sc, lp_lex, len_adj, demote_d, log10_pb)
-                s_bi = clamp_round(s_raw, decimals)
-                if s_bi <= b_r or s_bi <= b_r + bi_margin:
-                    continue
-                lift = s_bi - b_r
-                if bi_rank == "impact":
-                    rk = eff_k * lift
-                elif bi_rank == "lift":
-                    rk = lift
-                else:
-                    rk = float(eff_k)
-                eligible_bi.append((rk, reading, w, v, s_bi))
+                for reading, b_r, is_top1, uni_sc, blend_base, pb, log10_pb in atts:
+                    if bi_non_top1 and is_top1:
+                        continue
+                    p2_main = term1 + b_v * pb
+                    eff_k = k
+                    if colloq_w > 0.0 and colloq_lm is not None:
+                        p2_col, k_col = colloq_lm.cond_prob_ids(c_vi, c_wi, pb) if c_vi >= 0 else (pb, 0)
+                        p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
+                        eff_k = k + k_col
+                    else:
+                        p2 = p2_main
+                    if p2 <= 1e-15:
+                        continue
+                    s_raw = score_from_cond(p2, uni_sc, blend_base, log10_pb)
+                    s_bi = clamp_round(s_raw, decimals)
+                    if s_bi <= b_r or s_bi <= b_r + bi_margin:
+                        continue
+                    lift = s_bi - b_r
+                    if bi_rank == "impact":
+                        rk = eff_k * lift
+                    elif bi_rank == "lift":
+                        rk = lift
+                    else:
+                        rk = float(eff_k)
+                    eligible_bi.append((rk, reading, w, v, s_bi))
+                    if bi_compact_at and len(eligible_bi) >= bi_compact_at:
+                        eligible_bi.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+                        del eligible_bi[bi_budget:]
+        del valid_c, in_lex_ctx, in_lex_val, word_att_by_vid
+        iter_chunk = 1 << 18
 
         # Include colloquial-only bigrams if colloq_bi_w > 0
         if colloq_w > 0.0 and colloq_lm is not None and seen_colloq_pairs is not None:
@@ -1657,39 +2067,48 @@ def build_textmap(args: argparse.Namespace) -> dict:
             cs_k = colloq_lm.cnt[c_mask]
             cs_t1 = (cs_k.astype(np.float64) - colloq_lm.D) / colloq_lm.tot[cs_c].astype(np.float64)
             cs_bk = colloq_lm.back[cs_c]
-            for c_vi, c_wi, term1_c, b_vc, k_c in zip(
-                cs_v.tolist(), cs_w.tolist(), cs_t1.tolist(), cs_bk.tolist(), cs_k.tolist()
-            ):
-                v = colloq_lm.vocab[c_vi]
-                w = colloq_lm.vocab[c_wi]
-                if (v, w) in seen_colloq_pairs:
-                    continue
-                atts = c_att_by_id[c_wi]
-                if not atts:
-                    continue
-                m_vi = lm.word_to_id.get(v, -1)
-                m_wi = lm.word_to_id.get(w, -1)
-                for reading, b_r, is_top1, uni_sc, lp_lex, len_adj, demote_d, pb, log10_pb in atts:
-                    if bi_non_top1 and is_top1:
+            del c_edge_ctx, c_valid, c_mask, cs_c
+            for ch_s in range(0, len(cs_v), iter_chunk):
+                ch_e = ch_s + iter_chunk
+                for c_vi, c_wi, term1_c, b_vc, k_c in zip(
+                    cs_v[ch_s:ch_e].tolist(),
+                    cs_w[ch_s:ch_e].tolist(),
+                    cs_t1[ch_s:ch_e].tolist(),
+                    cs_bk[ch_s:ch_e].tolist(),
+                    cs_k[ch_s:ch_e].tolist(),
+                ):
+                    v = colloq_lm.vocab[c_vi]
+                    w = colloq_lm.vocab[c_wi]
+                    if (v, w) in seen_colloq_pairs:
                         continue
-                    p2_main, k_m = lm.cond_prob_ids(m_vi, m_wi, pb) if m_vi >= 0 else (pb, 0)
-                    p2_col = term1_c + b_vc * pb
-                    p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
-                    if p2 <= 1e-15:
+                    atts = c_att_by_id[c_wi]
+                    if not atts:
                         continue
-                    s_raw = score_from_cond(p2, uni_sc, lp_lex, len_adj, demote_d, log10_pb)
-                    s_bi = clamp_round(s_raw, decimals)
-                    if s_bi <= b_r or s_bi <= b_r + bi_margin:
-                        continue
-                    eff_k = k_m + k_c
-                    lift = s_bi - b_r
-                    rk = (eff_k * lift) if bi_rank == "impact" else (lift if bi_rank == "lift" else float(eff_k))
-                    eligible_bi.append((rk, reading, w, v, s_bi))
+                    m_vi = lm.word_to_id.get(v, -1)
+                    m_wi = lm.word_to_id.get(w, -1)
+                    for reading, b_r, is_top1, uni_sc, blend_base, pb, log10_pb in atts:
+                        if bi_non_top1 and is_top1:
+                            continue
+                        p2_main, k_m = lm.cond_prob_ids(m_vi, m_wi, pb) if m_vi >= 0 else (pb, 0)
+                        p2_col = term1_c + b_vc * pb
+                        p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
+                        if p2 <= 1e-15:
+                            continue
+                        s_raw = score_from_cond(p2, uni_sc, blend_base, log10_pb)
+                        s_bi = clamp_round(s_raw, decimals)
+                        if s_bi <= b_r or s_bi <= b_r + bi_margin:
+                            continue
+                        eff_k = k_m + k_c
+                        lift = s_bi - b_r
+                        rk = (eff_k * lift) if bi_rank == "impact" else (lift if bi_rank == "lift" else float(eff_k))
+                        eligible_bi.append((rk, reading, w, v, s_bi))
+                        if bi_compact_at and len(eligible_bi) >= bi_compact_at:
+                            eligible_bi.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+                            del eligible_bi[bi_budget:]
+            del cs_v, cs_w, cs_k, cs_t1, cs_bk
 
         eligible_bi.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
         per_key_cnt: dict[str, int] = defaultdict(int)
-        bi_budget = args.bi_budget
-        bi_max_per_key = args.bi_max_per_key
 
         for _, reading, w, v, s_bi in eligible_bi:
             if bi_max_per_key > 0 and per_key_cnt[reading] >= bi_max_per_key:
@@ -1702,6 +2121,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
             bigram_count_emitted += 1
             if bi_budget > 0 and bigram_count_emitted >= bi_budget:
                 break
+        del eligible_bi, per_key_cnt
 
     t_bi = time.perf_counter() - t0
 
@@ -1709,8 +2129,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
     t0 = time.perf_counter()
     trigram_count_emitted = 0
     if args.trigram_path:
-        tri = TriTableFast.load(args.trigram_path, len(lm.vocab), lm.sha256)
-        V = tri.V
+        V = len(lm.vocab)
         in_lex_ctx = np.zeros(V, dtype=np.bool_)
         in_lex_val = np.zeros(V, dtype=np.bool_)
         word_att_by_vid = [None] * V
@@ -1723,63 +2142,101 @@ def build_textmap(args: argparse.Namespace) -> dict:
             if len(w) <= args.max_val_len and atts:
                 in_lex_val[wid] = True
                 word_att_by_vid[wid] = atts
+        # Free word_attachments, lm.word_to_id, and lm.uni BEFORE loading the trigram table.
+        del word_attachments
+        lm.word_to_id.clear()
+        lm.uni = np.empty(0, dtype="<u8")
+        gc.collect()
 
-        ui_arr = (tri.key // V).astype(np.int64)
-        vi_arr = (tri.key % V).astype(np.int64)
-        valid_c3 = (tri.tot >= args.tri_min_ctx) & in_lex_ctx[ui_arr] & in_lex_ctx[vi_arr]
-        C3 = len(tri.key)
-        edge_ctx3 = np.repeat(np.arange(C3, dtype=np.int32), np.diff(tri.off))
-        mask3 = (tri.cnt >= args.tri_min_count) & valid_c3[edge_ctx3] & in_lex_val[tri.nxt]
-
-        sel_c3 = edge_ctx3[mask3]
-        sel_u3 = ui_arr[sel_c3]
-        sel_v3 = vi_arr[sel_c3]
-        sel_w3 = tri.nxt[mask3]
-        sel_k3 = tri.cnt[mask3]
-        sel_t3 = tri.tot[sel_c3].astype(np.float64)
-        sel_bk3 = tri.back[sel_c3]
-        sel_t1_3 = (sel_k3.astype(np.float64) - tri.D) / sel_t3
+        tri = TriTableFast.load(args.trigram_path, V, lm.sha256)
+        tri_key = tri.key
+        tri_d = tri.D
+        tri_off = tri.off
+        tri_nxt = tri.nxt
+        tri_cnt = tri.cnt
+        tri_tot = tri.tot
+        tri_back = tri.back
+        del tri
+        C3 = len(tri_key)
+        ui_arr = (tri_key // V).astype(np.uint32)
+        vi_arr = (tri_key % V).astype(np.uint32)
+        del tri_key
+        valid_c3 = (tri_tot >= args.tri_min_ctx) & in_lex_ctx[ui_arr] & in_lex_ctx[vi_arr]
 
         eligible_tri: list[tuple[float, str, str, str, str, float]] = []
         colloq_w = args.colloq_bi_w
         tri_margin = args.tri_margin
+        tri_budget = args.tri_budget
+        tri_compact_at = max(tri_budget + 100_000, 200_000) if tri_budget > 0 else 0
         bi_rank = args.bi_rank
+        ctx_chunk = 32768
 
-        for ui, vi, wi, t1_3, bk3, k3 in zip(
-            sel_u3.tolist(), sel_v3.tolist(), sel_w3.tolist(), sel_t1_3.tolist(), sel_bk3.tolist(), sel_k3.tolist()
-        ):
-            u = lm.vocab[ui]
-            v = lm.vocab[vi]
-            w = lm.vocab[wi]
-            atts = word_att_by_vid[wi]
-            if not atts:
+        for c_s in range(0, C3, ctx_chunk):
+            c_e = min(c_s + ctx_chunk, C3)
+            ch_vc = valid_c3[c_s:c_e]
+            if not ch_vc.any():
                 continue
-            c_vi = colloq_lm.word_to_id.get(v, -1) if (colloq_w > 0.0 and colloq_lm is not None) else -1
-            c_wi = colloq_lm.word_to_id.get(w, -1) if (colloq_w > 0.0 and colloq_lm is not None) else -1
+            e_s = int(tri_off[c_s])
+            e_e = int(tri_off[c_e])
+            if e_e <= e_s:
+                continue
+            ch_off = tri_off[c_s : c_e + 1] - e_s
+            ch_ectx = np.repeat(np.arange(c_e - c_s, dtype=np.int32), np.diff(ch_off))
+            ch_nxt = tri_nxt[e_s:e_e]
+            ch_cnt = tri_cnt[e_s:e_e]
+            ch_mask = (ch_cnt >= args.tri_min_count) & ch_vc[ch_ectx] & in_lex_val[ch_nxt]
+            if not ch_mask.any():
+                continue
+            ch_c3 = ch_ectx[ch_mask] + c_s
+            ch_u3 = ui_arr[ch_c3]
+            ch_v3 = vi_arr[ch_c3]
+            ch_w3 = ch_nxt[ch_mask]
+            ch_k3 = ch_cnt[ch_mask]
+            ch_t1_3 = (ch_k3.astype(np.float64) - tri_d) / tri_tot[ch_c3].astype(np.float64)
+            ch_bk3 = tri_back[ch_c3]
+            for ui, vi, wi, t1_3, bk3, k3 in zip(
+                ch_u3.tolist(),
+                ch_v3.tolist(),
+                ch_w3.tolist(),
+                ch_t1_3.tolist(),
+                ch_bk3.tolist(),
+                ch_k3.tolist(),
+            ):
+                u = lm.vocab[ui]
+                v = lm.vocab[vi]
+                w = lm.vocab[wi]
+                atts = word_att_by_vid[wi]
+                if not atts:
+                    continue
+                c_vi = colloq_lm.word_to_id.get(v, -1) if (colloq_w > 0.0 and colloq_lm is not None) else -1
+                c_wi = colloq_lm.word_to_id.get(w, -1) if (colloq_w > 0.0 and colloq_lm is not None) else -1
 
-            for reading, b_r, _, uni_sc, lp_lex, len_adj, demote_d, pb, log10_pb in atts:
-                p2_main, _ = lm.cond_prob_ids(vi, wi, pb)
-                if colloq_w > 0.0 and colloq_lm is not None:
-                    p2_col, _ = colloq_lm.cond_prob_ids(c_vi, c_wi, pb) if c_vi >= 0 else (pb, 0)
-                    p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
-                else:
-                    p2 = p2_main
-                p3 = max(t1_3 + bk3 * p2, TRI_FLOOR * p2)
-                if p3 <= 1e-15 or p2 <= 1e-15:
-                    continue
-                s_eff = score_from_cond(p3, uni_sc, lp_lex, len_adj, demote_d, log10_pb)
-                s_bi_ref = score_from_cond(p2, uni_sc, lp_lex, len_adj, demote_d, log10_pb)
-                if s_eff <= b_r + tri_margin or s_eff <= s_bi_ref + 0.05:
-                    continue
-                prob_stored = clamp_round(b_r + 0.5 * (s_eff - b_r), decimals)
-                if prob_stored <= b_r:
-                    continue
-                lift = s_eff - b_r
-                rk = (k3 * lift) if bi_rank == "impact" else (lift if bi_rank == "lift" else float(k3))
-                eligible_tri.append((rk, reading, w, u, v, prob_stored))
+                for reading, b_r, _, uni_sc, blend_base, pb, log10_pb in atts:
+                    p2_main, _ = lm.cond_prob_ids(vi, wi, pb)
+                    if colloq_w > 0.0 and colloq_lm is not None:
+                        p2_col, _ = colloq_lm.cond_prob_ids(c_vi, c_wi, pb) if c_vi >= 0 else (pb, 0)
+                        p2 = (1.0 - colloq_w) * p2_main + colloq_w * p2_col
+                    else:
+                        p2 = p2_main
+                    p3 = max(t1_3 + bk3 * p2, TRI_FLOOR * p2)
+                    if p3 <= 1e-15 or p2 <= 1e-15:
+                        continue
+                    s_eff = score_from_cond(p3, uni_sc, blend_base, log10_pb)
+                    s_bi_ref = score_from_cond(p2, uni_sc, blend_base, log10_pb)
+                    if s_eff <= b_r + tri_margin or s_eff <= s_bi_ref + 0.05:
+                        continue
+                    prob_stored = clamp_round(b_r + 0.5 * (s_eff - b_r), decimals)
+                    if prob_stored <= b_r:
+                        continue
+                    lift = s_eff - b_r
+                    rk = (k3 * lift) if bi_rank == "impact" else (lift if bi_rank == "lift" else float(k3))
+                    eligible_tri.append((rk, reading, w, u, v, prob_stored))
+                    if tri_compact_at and len(eligible_tri) >= tri_compact_at:
+                        eligible_tri.sort(key=lambda item: (-item[0], item[1], item[2], item[3], item[4]))
+                        del eligible_tri[tri_budget:]
+        del valid_c3, ui_arr, vi_arr, tri_off, tri_nxt, tri_cnt, tri_tot, tri_back, in_lex_ctx, in_lex_val, word_att_by_vid
 
         eligible_tri.sort(key=lambda item: (-item[0], item[1], item[2], item[3], item[4]))
-        tri_budget = args.tri_budget
         for _, reading, w, u, v, prob_stored in eligible_tri:
             ckey = (reading, w, (u, v))
             prev_sc = contextual_entries.get(ckey)
@@ -1788,8 +2245,12 @@ def build_textmap(args: argparse.Namespace) -> dict:
             trigram_count_emitted += 1
             if tri_budget > 0 and trigram_count_emitted >= tri_budget:
                 break
+        del eligible_tri
 
+    else:
+        del word_attachments
     t_tri = time.perf_counter() - t0
+    del lm, colloq_lm
 
     # 6. Optional --extra-ngrams override
     extra_ngram_count = 0
@@ -1801,13 +2262,13 @@ def build_textmap(args: argparse.Namespace) -> dict:
             reading, value, ctx = ckey
             if not ctx:  # v2: empty context = unigram override / addUnigram
                 entries = uni_final.setdefault(reading, [])
-                for i, (w, _, _, d) in enumerate(entries):
+                for i, (w, _) in enumerate(entries):
                     if w == value:
-                        entries[i] = (w, prob, prob, d)
+                        entries[i] = (w, prob)
                         uni_overridden += 1
                         break
                 else:
-                    entries.append((value, prob, prob, 0.0))
+                    entries.append((value, prob))
                     uni_added += 1
                 entries.sort(key=lambda item: -item[1])
                 continue
@@ -1851,7 +2312,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
         u_entries = uni_final.get(reading)
         if u_entries:
             prob_groups: dict[float, list[str]] = defaultdict(list)
-            for w, sc, _, _ in u_entries:
+            for w, sc in u_entries:
                 validate_bare_value(w)
                 prob_groups[sc].append(w)
                 unigram_entry_count += 1
@@ -1907,6 +2368,11 @@ def build_textmap(args: argparse.Namespace) -> dict:
         for ln in key_map_lines:
             f.write(ln)
             f.write("\n")
+    n_ctx_total = len(contextual_entries)
+    n_chs_total = len(chs_entries)
+    n_val_lines = len(value_lines)
+    n_km_lines = len(key_map_lines)
+    del uni_final, contextual_entries, ctx_by_reading, chs_entries, chs_by_reading, key_set, all_keys, value_lines, key_map_lines
     t_ser = time.perf_counter() - t0
 
     check_third_party_tables(txtmap_path)
@@ -1919,7 +2385,7 @@ def build_textmap(args: argparse.Namespace) -> dict:
         except Exception as e:
             die(f"self-validation failed for {txtmap_path}: {e}", code=2)
     else:
-        v_entries, v_keys = len(value_lines), len(key_map_lines)
+        v_entries, v_keys = n_val_lines, n_km_lines
     t_val = time.perf_counter() - t0
 
     with open(txtmap_path, "rb") as f:
@@ -1940,10 +2406,10 @@ def build_textmap(args: argparse.Namespace) -> dict:
         "extra_ngram_entries": extra_ngram_count,
         "extra_unigram_overridden": uni_overridden,
         "extra_unigram_added": uni_added,
-        "contextual_total_entries": len(contextual_entries),
+        "contextual_total_entries": n_ctx_total,
         "contextual_lines": contextual_line_count,
         "meta_lines": meta_lines,
-        "chs_contextual_entries": len(chs_entries),
+        "chs_contextual_entries": n_chs_total,
         "chs_contextual_lines": chs_contextual_line_count,
         "copied_companions": copied_companions,
         "validated": args.validate,
@@ -1973,18 +2439,21 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--force", action="store_true", help="Allow overwriting existing --out-dict or --out-txtmap")
 
     # Lexicon options
+    ap.add_argument("--lexicon-dir", default=None, help="Optional override for <shanjie-root>/data/lexicon")
+    ap.add_argument("--packs-dir", default=None, help="Optional override for <shanjie-root>/data/packs")
     ap.add_argument("--include-colloq-readings", action="store_true", help="Include tag=='colloq' overlay/sandhi readings")
     ap.add_argument("--no-names", action="store_true", help="Exclude data/lexicon/names-add.tsv")
     ap.add_argument("--packs", default="none", help="Comma-separated subset of acg,it,meme,beauty,quotes or none")
     ap.add_argument("--no-cap-overlay", action="store_true", help="Disable cap_overlay corpus capping")
 
     # LM files & blends
+    ap.add_argument("--lm-path", default=None, help="Optional override for <shanjie-root>/data/lm/bigram.sjlm")
     ap.add_argument("--kn-path", default=None, help="Path to kn.sjkn (default <shanjie-root>/data/lm/kn.sjkn)")
     ap.add_argument("--kn-beta", type=float, default=0.0, help="Kneser-Ney continuation blend weight beta (default 0.0)")
     ap.add_argument("--colloq-path", default=None, help="Path to colloquial.sjlm (default <shanjie-root>/data/lm/colloquial.sjlm)")
     ap.add_argument("--colloq-uni-w", type=float, default=0.0, help="Colloquial unigram blend weight (default 0.0)")
     ap.add_argument("--colloq-bi-w", type=float, default=0.0, help="Colloquial bigram blend weight (default 0.0)")
-    ap.add_argument("--trigram-path", default=None, help="Optional SJT30001 trigram table path")
+    ap.add_argument("--trigram-path", default=None, help="Optional SJT30001/SJT30002 trigram table path")
     ap.add_argument("--extra-ngrams", default=None, help="Optional TSV (reading\\tvalue\\tcontext\\tprob[\\tsource]) overrides; empty context = unigram override/add")
     ap.add_argument("--simplified", action="store_true", help="Also write the Simplified column (EntryType 5) and typeID 5 contextual lines, converted with OpenCC TSPhrases/TSCharacters from --opencc-dir")
     ap.add_argument("--opencc-dir", default=default_opencc_dir(), help="Folder with OpenCC TSPhrases.txt and TSCharacters.txt, sha256-checked (default $SHANJIE_CACHE/sources/opencc)")

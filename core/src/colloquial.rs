@@ -245,8 +245,21 @@ impl Colloquial {
 
     /// col = lc - GAMMA_PER_MU * k (the P4d colloquial score of one candidate's word split).
     pub fn col<S: AsRef<str>>(&self, words: &[S]) -> f64 {
+        #[cfg(test)]
+        COL_CALLS.with(|c| c.set(c.get() + 1));
         self.lc(words) - GAMMA_PER_MU * self.k(words) as f64
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static COL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread called `Colloquial::col` since the last take.
+#[cfg(test)]
+pub(crate) fn take_col_calls_for_test() -> usize {
+    COL_CALLS.with(|c| c.replace(0))
 }
 
 /// 1 / (1 + e^-x) without overflow for large |x| (colloquial_ref.py `sigmoid`).

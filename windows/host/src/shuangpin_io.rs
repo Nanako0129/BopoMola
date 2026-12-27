@@ -159,4 +159,34 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn host_reader_refuses_a_symlink_a_directory_and_a_file_opened_exclusively() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = temp_base("odd");
+        let timing = base.join("ShanjieSp");
+        std::fs::create_dir_all(&timing).expect("create timing dir");
+        let dat = timing.join(CUSTOM_FILE_NAME);
+        let read = || read_custom_scheme_in(&base, "ShanjieSp");
+
+        std::fs::write(&dat, b"abc").expect("write");
+        assert!(read().is_some());
+        let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&dat).expect("open exclusively");
+        assert!(read().is_none(), "opened by someone else without sharing");
+        drop(held);
+        assert!(read().is_some());
+        std::fs::remove_file(&dat).expect("remove");
+
+        std::fs::create_dir(&dat).expect("a directory by its name");
+        assert!(read().is_none(), "a directory");
+        std::fs::remove_dir(&dat).expect("remove dir");
+
+        let target = base.join("target.dat");
+        std::fs::write(&target, b"abc").expect("write target");
+        match std::os::windows::fs::symlink_file(&target, &dat) {
+            Ok(()) => assert!(read().is_none(), "a symbolic link"),
+            Err(_) => eprintln!("NOTE: symbolic link case not run (this account cannot create symlinks)"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

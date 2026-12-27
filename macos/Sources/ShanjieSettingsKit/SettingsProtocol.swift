@@ -8,11 +8,13 @@ import Foundation
 
 public enum SettingsWire {
     /// Bumped on any change of a message's shape; both programs compile it in, and `hello` carries it.
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
     /// The longest line the settings program may send (a command is a few dozen bytes).
     public static let maxLineToInputMethod = 4 * 1024
     /// The longest line the input method may send: the diagnostics preview is at most 1000 log lines.
     public static let maxLineToSettings = 128 * 1024
+    /// The most words of the user's list in one event, the most the core gives at once: at most about 44 KB as JSON.
+    public static let userWordsPage = 256
 }
 
 /// The sidebar pages of the settings window (docs/spec/macos-shell.md §9.2), in sidebar order; `show(page)` names one.
@@ -23,12 +25,12 @@ public enum SettingsPage: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// The on/off settings (one `Shell` setter each).
 public enum BoolSetting: String, CaseIterable, Sendable {
-    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, tone3
+    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, englishLowerFirst, tone3
     /// 速度優先 (docs/spec/c-abi.md §5.6): the load mode of the engines built from now on.
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
     case acgPack, quotePack, itPack, beautyPack, memePack, medicalPack, legalPack, astroPack, acgmemePack
-    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, symbolMenu, spacing, candidateVertical, candidateForward
+    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, spacing, candidateVertical, candidateForward, userWordMarking
 }
 
 /// One setting change, already in range.
@@ -39,7 +41,9 @@ public enum SettingChange: Equatable, Sendable {
     case shiftSide(ShiftSide)
     case punctLayout(PunctLayout)
     case shuangpinScheme(ShuangpinScheme)
+    case backtickKey(BacktickKey)
     case spaceBehavior(SpaceBehavior)
+    case selectionKeys(SelectionKeys)
     case profileMode(ProfileMode)
     /// One 模糊輸入 checkbox: bit 0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos.
     case fuzzy(bit: Int, on: Bool)
@@ -50,6 +54,99 @@ public enum SettingChange: Equatable, Sendable {
 
     public static let fuzzyBits = 0..<6
     public static let halfPunctBits = 0..<27
+}
+
+/// Which list of the user's words a page belongs to (docs/spec/user-words.md): 64 random bits, more than a JSON number carries, so it goes
+/// over the wire as 16 lower-case hexadecimal digits.
+public struct UserWordsVersion: Equatable, Sendable, Codable {
+    public let value: UInt64
+
+    public init(_ value: UInt64) { self.value = value }
+
+    /// Only what `text` gives: not shorter, no sign, no capitals.
+    public init?(text: String) {
+        guard let v = UInt64(text, radix: 16) else { return nil }
+        value = v
+        guard self.text == text else { return nil }
+    }
+
+    public var text: String { String(format: "%016llx", value) }
+
+    public init(from decoder: Decoder) throws {
+        guard let v = Self(text: try decoder.singleValueContainer().decode(String.self)) else { throw SettingsWireError.badField }
+        self = v
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(text)
+    }
+}
+
+/// The file of the user's words, as `ShanjieUserWords.state` in shanjie.h.
+public enum UserWordsState: Int, Codable, CaseIterable, Sendable {
+    case closed = 0, usable = 1, unavailable = 2
+}
+
+/// Why it is not available, as `ShanjieUserWords.reason`.
+public enum UserWordsReason: Int, Codable, CaseIterable, Sendable {
+    case none = 0, notAFile = 1, otherAccount = 2, newer = 3, brokenTwice = 4, io = 5, brokeInUse = 6
+}
+
+/// What holds for the whole list of the user's words; none of the words.
+public struct UserWordsInfo: Codable, Equatable, Sendable {
+    public var version = UserWordsVersion(0)
+    public var state = UserWordsState.closed
+    public var reason = UserWordsReason.none
+    /// Words in the list.
+    public var total: UInt32 = 0
+    /// Lines of the file that are not used.
+    public var unreadable: UInt32 = 0
+    /// An earlier broken file is still kept.
+    public var hasCorrupt = false
+    public init() {}
+}
+
+/// One word of the list. R2: text of the user, never logged. Compared by bytes: `==` on `String` takes two spellings of one character for
+/// the same, and they are two words here.
+public struct UserWord: Codable, Equatable, Sendable {
+    public var reading: String
+    public var word: String
+    /// Its removal failed part way.
+    public var unfinished: Bool
+
+    public init(reading: String, word: String, unfinished: Bool = false) {
+        self.reading = reading
+        self.word = word
+        self.unfinished = unfinished
+    }
+
+    public static func == (a: Self, b: Self) -> Bool { a.unfinished == b.unfinished && a.isSame(as: b) }
+
+    /// The same word with the same reading, whatever became of its removal.
+    public func isSame(as other: Self) -> Bool {
+        word.utf8.elementsEqual(other.word.utf8) && reading.utf8.elementsEqual(other.reading.utf8)
+    }
+}
+
+/// Words of the list, in its order, and what holds for all of it.
+public struct UserWordsPage: Codable, Equatable, Sendable {
+    public var info = UserWordsInfo()
+    public var words: [UserWord] = []
+    public init() {}
+}
+
+/// What became of a change of the user's words (the C ABI's codes; docs/spec/c-abi.md §4.1).
+public enum UserWordsCode: Int, Codable, CaseIterable, Sendable {
+    case done = 0, failed = 3, unavailable = 7, changed = 8
+
+    /// Every other code of the core is a failure.
+    public init(core code: Int32) { self = Self(rawValue: Int(code)) ?? .failed }
+}
+
+/// What cannot be read and is deleted for good: the bits of `shanjie_engine_user_words_discard`, one at a time.
+public enum UserWordsUnreadable: Int, CaseIterable, Sendable {
+    case lines = 1, oldFile = 2
 }
 
 /// What the settings program asks the input method to do. None carries a URL, a path or free text; `removeAppProfile` carries a
@@ -74,7 +171,16 @@ public enum SettingsCommand: Equatable, Sendable {
     case resetShuangpinScheme
     case resetHalfPunctMask
     case refreshExternal
+    // The words the user added (docs/spec/macos-shell.md §9.4). `id` is the settings program's, from 1 up; the answer repeats it.
+    case listUserWords(id: Int, offset: UInt32)
+    /// The word at `index` of the whole list of that version.
+    case removeUserWord(id: Int, version: UserWordsVersion, index: UInt32)
+    /// No list has version 0: with it the file is only read again.
+    case discardUnreadable(id: Int, version: UserWordsVersion, what: UserWordsUnreadable)
+    case clearUserWords(id: Int)
 
+    /// Numbers up to here survive any JSON reader.
+    public static let userWordsIDs = 1...(1 << 53)
     /// A bundle ID is at most this long on the wire (the system's are far shorter).
     public static let maxBundleLength = 255
 }
@@ -98,7 +204,9 @@ extension SettingsCommand {
             case .shiftSide(let s): o["k"] = "shiftSide"; o["v"] = s.rawValue
             case .punctLayout(let p): o["k"] = "punctLayout"; o["v"] = p.rawValue
             case .shuangpinScheme(let s): o["k"] = "shuangpinScheme"; o["v"] = s.rawValue
+            case .backtickKey(let b): o["k"] = "backtickKey"; o["v"] = b.rawValue
             case .spaceBehavior(let b): o["k"] = "spaceBehavior"; o["v"] = b.rawValue
+            case .selectionKeys(let k): o["k"] = "selectionKeys"; o["v"] = k.rawValue
             case .profileMode(let m): o["k"] = "profileMode"; o["v"] = m.rawValue
             case .fuzzy(let bit, let on): o["k"] = "fuzzy"; o["bit"] = bit; o["v"] = on
             case .halfPunctBit(let bit, let on): o["k"] = "halfPunctBit"; o["bit"] = bit; o["v"] = on
@@ -121,6 +229,10 @@ extension SettingsCommand {
         case .resetShuangpinScheme: o = ["t": "resetShuangpinScheme"]
         case .resetHalfPunctMask: o = ["t": "resetHalfPunctMask"]
         case .refreshExternal: o = ["t": "refreshExternal"]
+        case .listUserWords(let id, let offset): o = ["t": "listUserWords", "id": id, "offset": offset]
+        case .removeUserWord(let id, let v, let i): o = ["t": "removeUserWord", "id": id, "version": v.text, "index": i]
+        case .discardUnreadable(let id, let v, let w): o = ["t": "discardUnreadable", "id": id, "version": v.text, "what": w.rawValue]
+        case .clearUserWords(let id): o = ["t": "clearUserWords", "id": id]
         }
         // Only strings, Bools, Ints and finite Doubles go in, so this never throws (a NaN tint is never encoded: the model clamps).
         return (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data()
@@ -150,6 +262,19 @@ extension SettingsCommand {
             guard let e = E(rawValue: try string(k)) else { throw SettingsWireError.badField }
             return e
         }
+        func requestID() throws -> Int {
+            let id = try int("id")
+            guard userWordsIDs.contains(id) else { throw SettingsWireError.badField }
+            return id
+        }
+        func position(_ k: String) throws -> UInt32 {
+            guard let p = UInt32(exactly: try int(k)) else { throw SettingsWireError.badField }
+            return p
+        }
+        func version() throws -> UserWordsVersion {
+            guard let v = UserWordsVersion(text: try string("version")) else { throw SettingsWireError.badField }
+            return v
+        }
         switch t {
         case "hello":
             try keys(["proto", "build"])
@@ -165,7 +290,9 @@ extension SettingsCommand {
             case "shiftSide": try keys(["k", "v"]); return .set(.shiftSide(try raw("v", ShiftSide.self)))
             case "punctLayout": try keys(["k", "v"]); return .set(.punctLayout(try raw("v", PunctLayout.self)))
             case "shuangpinScheme": try keys(["k", "v"]); return .set(.shuangpinScheme(try raw("v", ShuangpinScheme.self)))
+            case "backtickKey": try keys(["k", "v"]); return .set(.backtickKey(try raw("v", BacktickKey.self)))
             case "spaceBehavior": try keys(["k", "v"]); return .set(.spaceBehavior(try raw("v", SpaceBehavior.self)))
+            case "selectionKeys": try keys(["k", "v"]); return .set(.selectionKeys(try raw("v", SelectionKeys.self)))
             case "profileMode": try keys(["k", "v"]); return .set(.profileMode(try raw("v", ProfileMode.self)))
             case "fuzzy", "halfPunctBit":
                 try keys(["k", "v", "bit"])
@@ -192,6 +319,15 @@ extension SettingsCommand {
             guard !b.isEmpty, b.utf8.count <= SettingsCommand.maxBundleLength else { throw SettingsWireError.badField }
             return .removeAppProfile(b)
         case "copyDiag": try keys(["id"]); return .copyDiag(id: try int("id"))
+        case "listUserWords": try keys(["id", "offset"]); return .listUserWords(id: try requestID(), offset: try position("offset"))
+        case "removeUserWord":
+            try keys(["id", "version", "index"])
+            return .removeUserWord(id: try requestID(), version: try version(), index: try position("index"))
+        case "discardUnreadable":
+            try keys(["id", "version", "what"])
+            guard let what = UserWordsUnreadable(rawValue: try int("what")) else { throw SettingsWireError.badField }
+            return .discardUnreadable(id: try requestID(), version: try version(), what: what)
+        case "clearUserWords": try keys(["id"]); return .clearUserWords(id: try requestID())
         default:
             let bare: [String: SettingsCommand] = [
                 "clearLearning": .clearLearning, "diagPreview": .diagPreview, "closeDiagPreview": .closeDiagPreview,
@@ -221,6 +357,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var browserFirstSyllableEnabled = true
     public var englishEnabled = true
     public var englishRawPreeditEnabled = false
+    public var englishLowerFirstEnabled = false
     public var fuzzyFlags: UInt32 = 0
     public var fuzzySoundEnabled = true
     public var candidateForwardEnabled = true
@@ -241,8 +378,12 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var shuangpinCustomName: String?
     public var shuangpinImportBusy = false
     public var shuangpinError: ShuangpinImportFailure?
+    public var backtickKey = BacktickKey.dot
     public var spaceBehavior = SpaceBehavior.original
     public var spaceBehaviorEnabled = true
+    public var selectionKeys = SelectionKeys.digits
+    public var selectionKeysEnabled = true
+    public var userWordMarkingEnabled = true
     public var glassTint = 0.0
     public var profileMode = ProfileMode.auto
     public var appProfiles: [AppProfileRow] = []
@@ -266,6 +407,8 @@ public struct SettingsStatus: Codable, Equatable, Sendable {
     public var unavailable = false
     public var diagLog = true
     public var diagLogEmpty = true
+    /// None of the words, only how many.
+    public var userWords = UserWordsInfo()
     public init() {}
 }
 
@@ -289,8 +432,14 @@ public enum SettingsEvent: Equatable, Sendable {
     /// `nil`: this build has no updater (tests, development runs).
     case updates(UpdatesState?)
     case show(SettingsPage?)
+    /// Like `show`, with the list of the user's words open.
+    case showUserWords
     case close
     case diagPreview(id: Int, text: String)
+    /// The answer to `listUserWords`: the words from `offset` on.
+    case userWords(id: Int, offset: UInt32, page: UserWordsPage)
+    /// The answer to the other three commands about the user's words.
+    case userWordsDone(id: Int, code: UserWordsCode)
 }
 
 extension SettingsEvent {
@@ -304,9 +453,13 @@ extension SettingsEvent {
         var page: SettingsPage?
         var id: Int?
         var text: String?
+        var offset: UInt32?
+        var userWords: UserWordsPage?
+        var code: UserWordsCode?
     }
 
-    public func encoded() -> Data {
+    /// The line the input method sends, without the `\n`; `nil` when JSON cannot carry a value of it (a number that is not finite).
+    public func encoded() -> Data? {
         var w = Wire(t: "")
         switch self {
         case .hello(let v, let b): w.t = "hello"; w.proto = v; w.build = b
@@ -314,13 +467,16 @@ extension SettingsEvent {
         case .status(let s): w.t = "status"; w.status = s
         case .updates(let u): w.t = "updates"; w.updates = u
         case .show(let p): w.t = "show"; w.page = p
+        case .showUserWords: w.t = "showUserWords"
         case .close: w.t = "close"
         case .diagPreview(let id, let text): w.t = "diagPreview"; w.id = id; w.text = text
+        case .userWords(let id, let offset, let page): w.t = "userWords"; w.id = id; w.offset = offset; w.userWords = page
+        case .userWordsDone(let id, let code): w.t = "userWordsDone"; w.id = id; w.code = code
         }
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .secondsSince1970
-        return (try? e.encode(w)) ?? Data()
+        return try? e.encode(w)
     }
 
     /// The settings program's side: the input method of the same build sent it (the handshake checked the build), so a line that
@@ -342,12 +498,26 @@ extension SettingsEvent {
             return .status(s)
         case "updates": return .updates(w.updates)
         case "show": return .show(w.page)
+        case "showUserWords": return .showUserWords
         case "close": return .close
         case "diagPreview":
             guard let id = w.id, let text = w.text else { throw SettingsWireError.badField }
             return .diagPreview(id: id, text: text)
+        case "userWords":
+            guard let id = w.id, let offset = w.offset, let page = w.userWords, page.words.count <= SettingsWire.userWordsPage
+            else { throw SettingsWireError.badField }
+            return try exactly(.userWords(id: id, offset: offset, page: page), line)
+        case "userWordsDone":
+            guard let id = w.id, let code = w.code else { throw SettingsWireError.badField }
+            return try exactly(.userWordsDone(id: id, code: code), line)
         default: throw SettingsWireError.unknownKind
         }
+    }
+
+    /// `e` when `line` is what this build writes for it; `JSONDecoder` alone passes over keys it does not know.
+    private static func exactly(_ e: SettingsEvent, _ line: Data) throws -> SettingsEvent {
+        guard e.encoded() == line else { throw SettingsWireError.badField }
+        return e
     }
 }
 

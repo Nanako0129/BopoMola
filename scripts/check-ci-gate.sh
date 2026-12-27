@@ -14,7 +14,9 @@
 # A commit whose only change against its single parent is appcast.xml is the feed release.yml's
 # publish job writes to main with GITHUB_TOKEN (docs/spec/install-and-update.md), and such a push
 # starts no ci.yml run. The gate walks back over those commits (at most 20) and requires the CI run
-# of the first other commit: appcast.xml is data no build or test reads.
+# of the first other commit: no build reads appcast.xml, and the one test that does (UpdateHostTests, the feed names the
+# shipping bundle ID) repeats a check release.yml makes on every feed it publishes. A feed edited by hand and pushed by a person
+# is walked over just the same: it has a ci.yml run of its own, with that test in it, but the gate does not look at that run.
 #
 # Needs GH_TOKEN and GITHUB_REPOSITORY. CI_GATE_GH replaces `gh` (scripts/test-check-ci-gate.sh).
 set -euo pipefail
@@ -35,7 +37,7 @@ for _ in $(seq 20); do
     || { echo "::error::could not read commit $sha"; exit 1; }
   IFS=$'\t' read -r parent only <<<"$info"
   [ "$only" = true ] && [[ "$parent" =~ ^[0-9a-f]{40}$ ]] || break
-  echo "check-ci-gate: $sha changes only appcast.xml (no ci.yml run); using its parent $parent"
+  echo "check-ci-gate: $sha changes only appcast.xml (the feed); using its parent $parent"
   sha="$parent"
 done
 

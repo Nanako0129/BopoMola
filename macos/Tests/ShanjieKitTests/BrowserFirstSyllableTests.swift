@@ -98,15 +98,15 @@ final class BrowserFirstSyllableTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(c.panel.selected, 0)
     }
 
-    /// (g) The rule reads no bundle ID of its own: one read per key, in the list or not.
-    func testOneBundleReadPerKey() {
+    /// (g) The rule reads no bundle ID of its own: after `activate` no key reads it, in the list or not.
+    func testNoBundleReadPerKeyAfterActivate() {
         for bundle in [chrome, "com.apple.TextEdit"] {
             let c = Controller(makeShell(), bundle: bundle)
             c.session.activate()
             for k in "su3c" {
                 let before = c.client.bundleReads
                 c.type(String(k))
-                XCTAssertEqual(c.client.bundleReads - before, 1, "\(bundle) \(k)")
+                XCTAssertEqual(c.client.bundleReads - before, 0, "\(bundle) \(k)")
             }
         }
     }

@@ -74,7 +74,7 @@
       <Component Id="CLexNames" Directory="LexiconDir" Guid="*"><File Id="FLexNames" Source="$(var.Repo)\data\lexicon\names-add.tsv" KeyPath="yes" /></Component>
       <!-- docs/spec/lexicon-binary.md §7: the always-on lexicon precompiled from the four texts above and variant-order.tsv (scripts/windows/build-msi.ps1 builds it into the binaries folder). -->
       <Component Id="CLexCore" Directory="LexiconDir" Guid="*"><File Id="FLexCore" Source="$(var.Bin)\lexicon-core.sjlx" KeyPath="yes" /></Component>
-      <!-- docs/spec/prediction-index-binary.md §5: the prediction index of that lexicon, bound to it and to bigram.sjlm (build-msi.ps1 builds it into the binaries folder). -->
+      <!-- docs/spec/prediction-index-binary.md §5: the prediction index of that lexicon, bound to it, to bigram.sjlm, kn.sjkn and classes.sjc (build-msi.ps1 builds it into the binaries folder). -->
       <Component Id="CLexPredidx" Directory="LexiconDir" Guid="*"><File Id="FLexPredidx" Source="$(var.Bin)\predidx-core.sjpi" KeyPath="yes" /></Component>
       <Component Id="CLexDemote" Directory="LexiconDir" Guid="*"><File Id="FLexDemote" Source="$(var.Repo)\data\lexicon\demote.tsv" KeyPath="yes" /></Component>
       <Component Id="CLexVariant" Directory="LexiconDir" Guid="*"><File Id="FLexVariant" Source="$(var.Repo)\data\lexicon\variant-order.tsv" KeyPath="yes" /></Component>
@@ -320,7 +320,7 @@
       <!-- After Remove: two check boxes. Next writes an explicit 0 or 1 into KEEPSETTINGS and KEEPMEMORY. -->
       <Dialog Id="KeepDlg" Width="370" Height="270" Title="[ProductName] 安裝程式">
         <Control Id="KeepSettings" Type="CheckBox" X="25" Y="60" Width="320" Height="17" Property="KEEPBOX" CheckBoxValue="1" Text="保留設定" />
-        <Control Id="KeepMemory" Type="CheckBox" X="25" Y="82" Width="320" Height="17" Property="KEEPMEMBOX" CheckBoxValue="1" Text="保留選字記憶" />
+        <Control Id="KeepMemory" Type="CheckBox" X="25" Y="82" Width="320" Height="17" Property="KEEPMEMBOX" CheckBoxValue="1" Text="保留選字記憶與自訂詞" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
           <Publish Event="NewDialog" Value="RepairRemoveDlg">1</Publish>
         </Control>

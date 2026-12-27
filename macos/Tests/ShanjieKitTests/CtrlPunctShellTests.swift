@@ -77,7 +77,7 @@ final class CtrlPunctShellTests: XCTestCase {
         c.session.activate()
         model.selectLayout(.eten)
         model.selectLayout(.standard)
-        XCTAssertEqual(ctrlComma(c).marked, "你，", "the rebuilt engine has the setting")
+        XCTAssertEqual(ctrlComma(c).marked, "你，", "the engine keeps the setting through a layout change")
         let fresh = Controller(makeShell(store))
         fresh.session.activate()
         XCTAssertEqual(ctrlComma(fresh).marked, "你，", "and so has a new shell")

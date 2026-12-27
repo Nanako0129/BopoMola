@@ -19,6 +19,8 @@ public final class SettingsModel: ObservableObject {
 
     @Published public private(set) var snapshot = SettingsSnapshot()
     @Published public private(set) var status = SettingsStatus()
+    /// Whether `status` came from the input method yet.
+    @Published private var hasStatus = false
     /// `nil`: no updater in this build (the 關於 page shows no update section).
     @Published public private(set) var updates: UpdatesState?
     /// The text the preview sheet shows (docs/spec/macos-shell.md §13.3), as the input method exported it; `nil` while closed.
@@ -26,21 +28,36 @@ public final class SettingsModel: ObservableObject {
     private var diagPreviewID: Int?
     /// The page `show(page)` asked for; the window follows it.
     @Published public var requestedPage: SettingsPage?
+    /// The sheet behind 自訂詞.
+    public let userWords: UserWordsModel
 
-    public init(backend: SettingsBackend) {
+    /// `after` runs its block on the main thread that many seconds later (the tests: when they say so).
+    public init(backend: SettingsBackend, after: @escaping UserWordsModel.After = UserWordsModel.later) {
         self.backend = backend
+        userWords = UserWordsModel(backend: backend, after: after)
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
-    /// One event from the input method. `hello`, `show` and `close` are the window's business (the program handles them);
-    /// the model keeps the values.
+    /// One event from the input method. `hello`, `show` and `close` are the window's business (the program handles them, and what
+    /// `showUserWords` does to the window); the model keeps the values.
     public func apply(_ e: SettingsEvent) {
         switch e {
-        case .snapshot(let s): if s != snapshot { snapshot = s }
-        case .status(let s): if s != status { status = s }
+        case .snapshot(let s):
+            if s != snapshot { snapshot = s }
+            let marking: UserWordsModel.Marking = !userWordMarkingEnabled ? .notInThisLayout : userWordMarking ? .on : .off
+            if marking != userWords.marking { userWords.marking = marking }
+        case .status(let s):
+            hasStatus = true
+            if s != status { status = s }
+            userWords.apply(s.userWords)
         case .updates(let u): if u != updates { updates = u }
         case .diagPreview(let id, let text): diagPreviewID = id; diagPreview = text
+        case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
+        case .userWordsDone(let id, let code): userWords.apply(id: id, code)
         case .show(let page): if let page { requestedPage = page }
+        case .showUserWords:
+            requestedPage = .memory
+            userWords.open()
         case .hello, .close: break
         }
     }
@@ -63,6 +80,10 @@ public final class SettingsModel: ObservableObject {
     public var englishRawPreeditEnabled: Bool { snapshot.englishRawPreeditEnabled }
     public static let englishRawPreeditTitle = "未完成音節顯示原始按鍵"
     public static let englishRawPreeditNote = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。"
+    public var englishLowerFirst: Bool { snapshot.bool(.englishLowerFirst) }
+    public var englishLowerFirstEnabled: Bool { snapshot.englishLowerFirstEnabled }
+    public static let englishLowerFirstTitle = "Shift＋字母開始的英文，首字母用小寫"
+    public static let englishLowerFirstNote = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。"
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the
     /// one-symbol typos, as `shanjie_engine_set_fuzzy`.
     public var fuzzyFlags: UInt32 { snapshot.fuzzyFlags }
@@ -119,10 +140,17 @@ public final class SettingsModel: ObservableObject {
     public var ctrlPunct: Bool { snapshot.bool(.ctrlPunct) }
     public static let ctrlPunctTitle = "用 Ctrl 打全形標點"
     public static let ctrlPunctNote = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同 Windows 版微軟注音按鍵習慣）。開啟後，中文狀態下這些組合鍵不再交給 App，例如終端機的 Ctrl+[ 不再當 Esc。"
-    public var symbolMenu: Bool { snapshot.bool(.symbolMenu) }
-    public var symbolMenuEnabled: Bool { layout == .standard || layout == .eten }
-    public static let symbolMenuTitle = "按 ` 開啟特殊符號表"
-    public static let symbolMenuNote = "中文狀態下按 ` 開啟兩層分類特殊符號選單（方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）；關閉時維持按 ` 輸入間隔號「·」。僅適用於注音鍵盤排列（雙拼與漢語拼音維持原有 ` 標點前導鍵）。"
+    public var backtickKey: BacktickKey { snapshot.backtickKey }
+    public var backtickKeyEnabled: Bool { layout == .standard || layout == .eten }
+    public static let backtickKeyTitle = "按 ` 時"
+    public static func backtickKeyLabel(_ k: BacktickKey) -> String {
+        switch k {
+        case .dot: "輸入間隔號「·」"
+        case .leader: "下一個鍵打全形"
+        case .symbols: "開啟特殊符號表"
+        }
+    }
+    public static let backtickKeyNote = "只在中文狀態有作用。「輸入間隔號」：「部分符號使用半形」開著並勾了 ` 時，打出的是半形 `。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」（同 Windows 版微軟注音按鍵習慣）。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉。雙拼與漢語拼音的 ` 不受這個設定影響。"
     public var spaceBehavior: SpaceBehavior { snapshot.spaceBehavior }
     public var spaceBehaviorEnabled: Bool { snapshot.spaceBehaviorEnabled }
     public static let spaceBehaviorTitle = "空白鍵"
@@ -143,6 +171,19 @@ public final class SettingsModel: ObservableObject {
     public var candidateForward: Bool { snapshot.bool(.candidateForward) }
     public static let candidateForwardTitle = "從游標右側選字"
     public static let candidateForwardNote = "按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選（同 Windows 版微軟注音按鍵習慣的 ↓）；游標在句尾時選最後一個字。例如「你｜好」會選「好」。"
+    public var selectionKeys: SelectionKeys { snapshot.selectionKeys }
+    public var selectionKeysEnabled: Bool { snapshot.selectionKeysEnabled }
+    public static let selectionKeysTitle = "選字鍵"
+    public static func selectionKeysLabel(_ k: SelectionKeys) -> String {
+        switch k {
+        case .digits: "1 2 3 4 5 6 7 8 9"
+        case .asdf: "A S D F G H J K L"
+        }
+    }
+    public static let selectionKeysNote = "候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。雙拼與漢語拼音不使用此設定。"
+    /// 圈選加詞 (docs/spec/keys-and-composition.md §4.1.7).
+    public var userWordMarking: Bool { snapshot.bool(.userWordMarking) }
+    public var userWordMarkingEnabled: Bool { snapshot.userWordMarkingEnabled }
     public var profileMode: ProfileMode { snapshot.profileMode }
     /// The 個別設定的 App list, ordered by bundle ID (names and icons are looked up by the window).
     public var appProfiles: [AppProfileRow] { snapshot.appProfiles }
@@ -150,6 +191,11 @@ public final class SettingsModel: ObservableObject {
     public var backupExcluded: Bool { status.backupExcluded }
     public var pausedSecure: Bool { status.pausedSecure }
     public var unavailable: Bool { status.unavailable }
+    /// What stands beside 自訂詞 on the page (docs/spec/user-words.md); no words are asked for to show it.
+    public var userWordsSummary: String {
+        if userWords.unreachable { return UserWordsText.unreachable }
+        return hasStatus ? UserWordsDisplay(status.userWords).summary : UserWordsText.loading
+    }
     /// 診斷 (docs/spec/macos-shell.md §13.3): the switch, and whether there is anything to copy.
     public var diagLog: Bool { status.diagLog }
     public var diagLogEmpty: Bool { status.diagLogEmpty }
@@ -182,6 +228,7 @@ public final class SettingsModel: ObservableObject {
     public func setBrowserFirstSyllable(_ on: Bool) { set(.bool(.browserFirstSyllable, on)) }
     public func setEnglish(_ on: Bool) { set(.bool(.english, on)) }
     public func setEnglishRawPreedit(_ on: Bool) { set(.bool(.englishRawPreedit, on)) }
+    public func setEnglishLowerFirst(_ on: Bool) { set(.bool(.englishLowerFirst, on)) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         guard SettingChange.fuzzyBits.contains(bit) else { return }
@@ -222,7 +269,7 @@ public final class SettingsModel: ObservableObject {
     }
     public func resetHalfPunctMask() { backend.send(.resetHalfPunctMask) }
     public func setCtrlPunct(_ on: Bool) { set(.bool(.ctrlPunct, on)) }
-    public func setSymbolMenu(_ on: Bool) { set(.bool(.symbolMenu, on)) }
+    public func setBacktickKey(_ k: BacktickKey) { set(.backtickKey(k)) }
     public func setSpaceBehavior(_ b: SpaceBehavior) { set(.spaceBehavior(b)) }
     /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy and Pinyin, `=` (bit 22) pages candidates. Those
     /// checkboxes stay greyed while keeping their bits.
@@ -250,6 +297,8 @@ public final class SettingsModel: ObservableObject {
     public func setGlassTint(_ v: Double) { set(.glassTint(v.isFinite ? min(max(v, 0), 1) : 0)) }
     public func setCandidateVertical(_ on: Bool) { set(.bool(.candidateVertical, on)) }
     public func setCandidateForward(_ on: Bool) { set(.bool(.candidateForward, on)) }
+    public func setSelectionKeys(_ k: SelectionKeys) { set(.selectionKeys(k)) }
+    public func setUserWordMarking(_ on: Bool) { set(.bool(.userWordMarking, on)) }
     public func setProfileMode(_ m: ProfileMode) { set(.profileMode(m)) }
     public func removeAppProfile(_ bundle: String) { backend.send(.removeAppProfile(bundle)) }
     /// The same confirmation window as the menu's (the input method shows it).

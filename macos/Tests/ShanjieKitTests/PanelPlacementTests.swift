@@ -30,6 +30,25 @@ final class PanelPlacementTests: XCTestCase {
         XCTAssertEqual(place(NSRect(x: 5, y: 400, width: 8, height: 18)).x, 0)
     }
 
+    // MARK: docs/spec/keys-and-composition.md §9.4 (the 英/中 hint, above the line)
+
+    private func hint(_ line: NSRect, visible: NSRect?) -> NSPoint {
+        PanelPlacement.hintOrigin(line: line, size: NSSize(width: 120, height: 28), textInset: 12, visible: visible)
+    }
+
+    func testTheHintSitsAboveTheLineWithItsTextOnTheLinesLeftEdge() {
+        XCTAssertEqual(hint(line, visible: screen), NSPoint(x: 288, y: 400 + 18 + 6))
+        XCTAssertEqual(hint(line, visible: nil), NSPoint(x: 288, y: 424))
+    }
+
+    func testTheHintStaysInsideTheVisibleFrame() {
+        let visible = NSRect(x: 50, y: 80, width: 900, height: 695)
+        XCTAssertEqual(hint(NSRect(x: 55, y: 400, width: 8, height: 18), visible: visible).x, 50, "left edge")
+        XCTAssertEqual(hint(NSRect(x: 940, y: 400, width: 8, height: 18), visible: visible).x, 950 - 120, "right edge")
+        XCTAssertEqual(hint(NSRect(x: 300, y: 750, width: 8, height: 18), visible: visible).y, 775 - 28, "top edge")
+        XCTAssertEqual(hint(NSRect(x: 300, y: 20, width: 8, height: 18), visible: visible).y, 80, "a line behind the Dock")
+    }
+
     func testUsesTheScreenThatHoldsTheLine() {
         let right = NSRect(x: 1000, y: 0, width: 1000, height: 800)
         let p = place(NSRect(x: 1990, y: 400, width: 8, height: 18), screens: [screen, right])

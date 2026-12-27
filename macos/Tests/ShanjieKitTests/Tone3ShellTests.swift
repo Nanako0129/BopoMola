@@ -23,7 +23,7 @@ final class Tone3ShellTests: XCTestCase {
         return shell
     }
 
-    /// No value is on, and the first engine is told so; the checkbox writes the store and goes to the engine; a rebuilt engine (a layout change) is sent the
+    /// No value is on, and the first engine is told so; the checkbox writes the store and goes to the engine; a rebuilt engine (a word pack change) is sent the
     /// stored value, not the core's default.
     func testAbsentIsOnAndTheCheckboxIsStoredAndSent() {
         let store = MemoryFuzzyStore()
@@ -35,7 +35,7 @@ final class Tone3ShellTests: XCTestCase {
         model.setTone3(false)
         XCTAssertEqual(store.tone3Sandhi, false)
         XCTAssertFalse(model.tone3, "the window follows the shell's notification")
-        shell.selectLayout(.eten)  // builds a new engine
+        shell.setAcgPack(!shell.acgPackOn)  // builds a new engine
         XCTAssertEqual(shell.tone3Sent, [true, false])
         XCTAssertEqual(makeShell(MemoryFuzzyStore(tone3Sandhi: false)).tone3Sent, [false], "a stored off is sent to the first engine")
     }

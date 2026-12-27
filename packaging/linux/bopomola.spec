@@ -38,6 +38,8 @@ BuildRequires:  gcc-c++
 BuildRequires:  fcitx5-devel
 BuildRequires:  make
 Requires:       bopomola-data-abi = @DATA_ABI@
+# Owns the /usr/share/icons/hicolor folders and index.theme.
+Requires:       hicolor-icon-theme
 Recommends:     ibus
 Recommends:     bopomola-settings
 
@@ -127,6 +129,9 @@ grep -qxF 'Version=%{version}' bopomola-addon.conf
 %install
 install -Dm0755 target/release/bopomola-engine %{buildroot}%{engine}
 install -Dm0644 bopomola.xml %{buildroot}%{_datadir}/ibus/component/bopomola.xml
+for n in 16 22 24 32 48 64 128 256; do
+  install -Dm0644 packaging/linux/icons/hicolor/${n}x${n}/apps/bopomola.png %{buildroot}%{_datadir}/icons/hicolor/${n}x${n}/apps/bopomola.png
+done
 
 install -Dm0755 settings-ws/target/release/bopomola-settings %{buildroot}%{settings}
 install -Dm0644 linux/settings/data/dev.bopomola.Settings.desktop %{buildroot}%{_datadir}/applications/dev.bopomola.Settings.desktop
@@ -142,6 +147,7 @@ install -Dm0644 linux/fcitx5/data/bopomola-im.conf %{buildroot}%{_datadir}/fcitx
 %dir %{_libexecdir}/bopomola
 %{engine}
 %{_datadir}/ibus/component/bopomola.xml
+%{_datadir}/icons/hicolor/*/apps/bopomola.png
 
 %files -n bopomola-settings
 %license LICENSE licenses/settings/vendored-crates.txt

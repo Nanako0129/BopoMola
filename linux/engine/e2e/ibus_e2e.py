@@ -15,7 +15,7 @@ Checks, in order:
   hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
   rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
   5th kill within 60 s ends the supervisor.
-  C2: the passive prediction row (first label the Tab glyph, other labels empty, cursor not visible) appears without a further key
+  C2: the passive prediction row (first label the Tab glyph, other labels blank, cursor not visible) appears without a further key
   and is not hidden while it is pending; Tab enters it (labels 1-9, cursor visible) and a pick commits; a background rerank updates
   the preedit without Enter; InputMode (中) and FullWidth (半) are registered together in one PropList under KeyScheme=2 (and
   re-registered without FullWidth under KeyScheme=1) and follow PropertyActivate / Shift+Space; a lone right Shift (ShiftToggle=1,
@@ -23,6 +23,7 @@ Checks, in order:
   mid-composition: the composition stays and Shift+h, Shift+1 add `H!`); Shift+letter and the left Shift do not; a switch
   with a passive row showing hides it and later keys stay with the app; at PASSWORD neither a tap nor PropertyActivate switches;
   a daemon older than 1.5.33 gets underline attributes only.
+  LINUX-WAKE-1: with the rerank off, the median time from a key to its prediction row is under 12 ms (without the wake-up most rows wait for the timer's 15).
 With --installed (run by e2e-installed.sh on the installed packages, LINUX-C9a §2.4 item 4): one private daemon, a release
 build, no second daemon and no DAEMON_PID; only hk4g4 + Enter commits 測試, then the learning base the engine opened at load sits in
 this account's XDG_DATA_HOME (bopomola/ 0700 and engine.lock 0600, owned by this account). Nothing is picked, so nothing is learned.
@@ -31,7 +32,9 @@ strings), never from the engine. Signals go only to the worker PIDs this test re
 """
 import fcntl
 import os
+import pwd
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -107,17 +110,22 @@ class Client:
         self.mode_updates = []
         self.mode_registers = []
         self.attr_types = set()
+        # The attributes of the last visible preedit, (type, value, start, end), and every change of the auxiliary text ("": hidden).
+        self.attrs = []
+        self.aux = []
         self.bus = IBus.Bus()
         if not self.bus.is_connected():
             raise SystemExit("FAIL no IBus bus")
         self.ic = self.bus.create_input_context(name)
-        caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE
+        caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE | IBus.Capabilite.AUXILIARY_TEXT
         self.ic.set_capabilities(caps)
         self.ic.connect("commit-text", lambda _ic, t: self.commits.append(t.get_text()))
         self.ic.connect("update-lookup-table", self._on_table)
         self.ic.connect("hide-lookup-table", self._on_hide)
         self.ic.connect("update-preedit-text", self._on_preedit)
         self.ic.connect("hide-preedit-text", lambda _ic: self._set_preedit(""))
+        self.ic.connect("update-auxiliary-text", lambda _ic, t, visible: self.aux.append(t.get_text() if visible else ""))
+        self.ic.connect("hide-auxiliary-text", lambda _ic: self.aux.append(""))
         # ibus-daemon does not hand an engine's property signals to the input context (only to a panel, and there is none here), so
         # listen on the bus itself, before the engine is selected: the daemon routes a signal to the match rules clients added.
         conn = self.bus.get_connection()
@@ -155,8 +163,11 @@ class Client:
         self.preedits.append(self.preedit)
         attrs = t.get_attributes()
         i = 0
+        self.attrs = []
         while visible and attrs is not None and attrs.get(i) is not None:
-            self.attr_types.add(int(attrs.get(i).get_attr_type()))
+            a = attrs.get(i)
+            self.attr_types.add(int(a.get_attr_type()))
+            self.attrs.append((int(a.get_attr_type()), a.get_value(), a.get_start_index(), a.get_end_index()))
             i += 1
 
     def press(self, key, shift=False, ctrl=False, alt=False):
@@ -175,6 +186,15 @@ class Client:
         handled = self.ic.process_key_event(sym, code, state)
         pump()
         return handled
+
+    def up_and_down(self, sym, code):
+        """X11: a held key repeats as going up and down. One right behind the other, as they come from there; whether the second one was eaten."""
+        handled = []
+        for state in (RELEASE, 0):
+            self.ic.process_key_event_async(sym, code, state, -1, None, lambda ic, res: handled.append(ic.process_key_event_async_finish(res)))
+        wait_for(lambda: len(handled) == 2, 5)
+        pump()
+        return handled[1]
 
     def type(self, keys):
         return [self.press(k) for k in keys]
@@ -419,8 +439,9 @@ def ibus_version():
 
 
 def is_passive(ev):
-    """A lookup-table event that is the passive prediction row: the Tab glyph first, empty labels after, no visible cursor."""
-    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == "" for l in ev[3][1:]) and not ev[4]
+    """A lookup-table event that is the passive prediction row: the Tab glyph first, blank labels after, no visible cursor. Blank is one
+    space: GNOME Shell draws a label of its own for an empty one."""
+    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == " " for l in ev[3][1:]) and not ev[4]
 
 
 def c2_steps(c, version):
@@ -469,7 +490,7 @@ def c2_steps(c, version):
     first = c.events[n0] if len(c.events) > n0 else None
     check("no HideLookupTable while the prediction is pending", first is not None and first[0] == "table" and first[1], repr(c.events[n0:n0 + 2]))
     if row:
-        check("passive row: first label is the Tab glyph, the others empty, cursor not visible", is_passive(row), repr(row[3:]))
+        check("passive row: first label is the Tab glyph, the others blank, cursor not visible", is_passive(row), repr(row[3:]))
         check("passive row: one label per item", len(row[2]) >= 1 and len(row[3]) == len(row[2]), repr(row[2:4]))
     first_item = row[2][0] if row else ""
     c.press("Tab")
@@ -539,10 +560,12 @@ def c2_steps(c, version):
     check("the composition is kept", bool(before) and c.preedit == before, repr((before, c.preedit)))
     handled = [c.press("h", shift=True), c.press("1", shift=True)]
     check("Shift+h and Shift+1 are the engine's in English", handled == [True, True], repr(handled))
-    check("the preedit ends with H!", c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), repr(c.preedit))
+    # The first answer to a key may show another character until the rerank of it is in.
+    ok = wait_for(lambda: c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), 3)
+    check("the preedit ends with H!", ok, repr((before, c.preedit)))
     c.commits.clear()
     c.press("Return")
-    check("Enter commits it as one composition", len(c.commits) == 1 and c.commits[0].endswith("H!"), repr(c.commits))
+    check("Enter commits it as one composition", c.commits == [before[:1] + "H!"], repr((before, c.commits)))
     c.shift_tap("R")
     check("back to Chinese", mode_is("中"), repr(c.last_mode()))
     settle()
@@ -584,6 +607,133 @@ def c2_steps(c, version):
         check("attributes: underline and hint on IBus %d.%d.%d" % version, {1, 4} <= c.attr_types, repr(c.attr_types))
     else:
         check("attributes: the underline only on IBus %d.%d.%d" % version, c.attr_types == {1}, repr(c.attr_types))
+
+
+def stale_click_steps(address):
+    """A click on a passive prediction row that is only kept until its replacement comes picks nothing (docs/spec/prediction.md §12.6).
+    On an engine object of its own, called directly: a click has no path through IBus.InputContext. The click is sent right behind the key, without
+    waiting for the key's answer, so it is there before the new row however fast that comes. A key counts when a passive row was on screen
+    before it and nothing was shown or hidden from then until the click was answered."""
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    conn = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+    name, iface = "org.freedesktop.IBus.Bopomola", "org.freedesktop.IBus.Engine"
+    log = []
+
+    def call(path, i, method, args=None, reply=None):
+        return conn.call_sync(name, path, i, method, args, reply, Gio.DBusCallFlags.NONE, 2000, None)
+
+    path = call("/org/freedesktop/IBus/Factory", "org.freedesktop.IBus.Factory", "CreateEngine",
+                GLib.Variant("(s)", ("bopomola",)), GLib.VariantType("(o)")).unpack()[0]
+    conn.signal_subscribe(None, iface, None, path, None, Gio.DBusSignalFlags.NONE,
+                          lambda _c, _s, _p, _i, member, params, *_: log.append((member, params)))
+    call(path, iface, "FocusIn")
+    call(path, iface, "Enable")
+
+    def passive_on_screen():
+        last = next(((m, p) for m, p in reversed(log) if m in ("UpdateLookupTable", "HideLookupTable")), None)
+        return last is not None and last[0] == "UpdateLookupTable" and TAB_GLYPH in str(last[1])
+
+    def press(key):
+        code, sym = SPECIAL[key] if key in SPECIAL else KEYS[key][:2]
+        for state in (0, RELEASE):
+            call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, state)), GLib.VariantType("(b)"))
+
+    def click():
+        call(path, iface, "CandidateClicked", GLib.Variant("(uuu)", (0, 1, 0)))
+
+    def press_and_click(key):
+        """What came until the key was answered, and from then until the click was; None when the click was answered first (the engine need not
+        take two calls in turn). The answers go into the log like the signals, in the order the engine sent them."""
+        code, sym = KEYS[key][:2]
+        n0 = len(log)
+
+        def send(mark, method, args, reply):
+            def answered(c, res):
+                c.call_finish(res)
+                log.append((mark, None))
+            conn.call(name, path, iface, method, GLib.Variant("(uuu)", args), reply, Gio.DBusCallFlags.NONE, 2000, None, answered)
+
+        send("key answered", "ProcessKeyEvent", (sym, code, 0), GLib.VariantType("(b)"))
+        send("click answered", "CandidateClicked", (0, 1, 0), None)
+        deadline = time.time() + 2
+        marks = ("key answered", "click answered")
+        while len([m for m, _p in log[n0:] if m in marks]) < 2 and time.time() < deadline:
+            pump(0.001)
+        seen = [m for m, _p in log[n0:]]
+        missing = [m for m in marks if m not in seen]
+        if missing:
+            raise RuntimeError("no answer within 2 s: not " + " and not ".join(missing))
+        k, c = (seen.index(m) for m in marks)
+        call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, RELEASE)), GLib.VariantType("(b)"))
+        return (seen[:k], seen[k + 1:c]) if k < c else None
+
+    held, wrong, fresh = 0, [], False
+    for _ in range(4):
+        for key in list(HK4G4) * 2:
+            before = passive_on_screen()
+            answers = press_and_click(key)
+            if before and answers and not any("LookupTable" in m for m in answers[0] + answers[1]):
+                held += 1
+                if any(m in ("CommitText", "UpdatePreeditText") for m in answers[1]):
+                    wrong.append((key, *answers))
+            pump(0.3)
+        # A row that is not being replaced still takes the click.
+        if passive_on_screen():
+            n0 = len(log)
+            click()
+            pump(0.1)
+            fresh = fresh or any(m == "UpdatePreeditText" for m, _p in log[n0:])
+        press("Escape")
+        press("Escape")
+        pump(0.1)
+    check("a click on a row being replaced picks nothing", held > 0 and not wrong, repr((held, wrong)))
+    check("a click on a row that stays is taken", fresh)
+    call(path, "org.freedesktop.IBus.Service", "Destroy")
+    conn.close_sync(None)
+
+
+def row_wake_steps(c):
+    """LINUX-WAKE-1: the prediction row comes when its job is done, not at the timer's next 15 ms (docs/spec/linux.md §2.2). The rerank is
+    off, so nothing but the finished prediction can wake the timer. Without the wake-up a prediction that is not done when the timer
+    first asks, right after the key, waits for the next ask 15 ms later; with it the median is a few ms. Times are taken in the signal's callback while the main loop sleeps in poll(2)."""
+    # Off once the sentence the rerank changes keeps the n-gram's text (the settings file is hot-reloaded).
+    write_settings("KeyScheme=2\nRerank=0\n")
+    deadline, off = time.time() + 15, False
+    while time.time() < deadline and not off:
+        c.type(RERANK_KEYS)
+        pump(0.6)
+        off = c.preedit == RERANK_NGRAM
+        c.press("Escape")
+        c.press("Escape")
+        pump(0.2)
+    check("Rerank=0 from the hot-reloaded settings file", off, repr(c.preedit))
+
+    shown = []
+    handler = c.ic.connect("update-lookup-table", lambda _ic, _t, visible: shown.append(time.perf_counter()) if visible else None)
+    ctx = GLib.MainContext.default()
+    took = []
+    for k in "r u p space w u 0 space w u 0 space f u 4 c p 3 c l".split():
+        code, sym = SPECIAL[k] if k in SPECIAL else KEYS[k][:2]
+        shown.clear()
+        t0 = time.perf_counter()
+        c.ic.process_key_event(sym, code, 0)
+        c.ic.process_key_event(sym, code, RELEASE)
+        late = []
+        timer = GLib.timeout_add(1000, lambda: (late.append(1), GLib.SOURCE_CONTINUE)[1])
+        while not shown and not late:
+            ctx.iteration(True)
+        GLib.source_remove(timer)
+        took.append((shown[0] - t0) * 1000 if shown else 1000.0)
+        pump(0.08)
+    c.ic.disconnect(handler)
+    median = sorted(took)[len(took) // 2]
+    print(f"key to prediction row: median {median:.1f} ms of {len(took)} keys, slowest {max(took):.1f} ms", flush=True)
+    check("the prediction row comes when its job is done, not at the next 15 ms", median < 12, repr([round(t, 1) for t in took]))
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    write_settings("KeyScheme=2\nRerank=1\n")
+    pump(0.3)
 
 
 def cjk_spacing_steps(c):
@@ -826,6 +976,80 @@ def space_and_ctrl_punct_steps(c):
     c.commits.clear()
 
 
+def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §4) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return c.visible_row()
+
+    write_settings("CandidateVertical=0\n" + settings)
+    t0 = time.time()
+    row = expand()
+    while time.time() - t0 < 6 and not (row and len(row[2]) > 9 and row[3][0] == digits[0]):
+        pump(0.25)
+        row = expand()
+    c.press("Down")
+    row = c.visible_row()
+    cands, labels = (row[2], row[3]) if row else ([], [])
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [" "] * 9 + list(digits) + [" "] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings(settings)
+    t0 = time.time()
+    while time.time() - t0 < 6 and c.orientation != 1:
+        pump(0.25)
+        expand()
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
+def selection_keys_steps(c):
+    """SelectionKeys hot-reload (docs/spec/keys-and-composition.md §4.1.6) under the Linux defaults: with 1 an open window is labelled
+    A S D F G H J K L and `s` picks its second candidate, as `2` does; with 0 the labels are digits and `s` types ㄋ."""
+
+    def probe(key):
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("su3")
+        c.press("Down")
+        row = c.visible_row()
+        before = c.preedit
+        c.press(key)
+        got = c.preedit
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        return (row[3] if row else None), before, got
+
+    def reload_until(value, first):
+        write_settings(f"SelectionKeys={value}\n")
+        t0 = time.time()
+        seen = probe("s")
+        while time.time() - t0 < 6 and not (seen[0] and seen[0][0] == first):
+            pump(0.25)
+            seen = probe("s")
+        return seen
+
+    labels, before, got = reload_until(1, "A")
+    _, _, by_digit = probe("2")
+    check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
+          labels == list("ASDFGHJKL")[:len(labels or [])] + [" "] * (len(labels or []) - 9), repr(labels))
+    check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
+    expanded_labels_steps(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
+    labels, before, got = reload_until(0, "1")
+    check("SelectionKeys=0 restored via hot-reload: labels 1-9 and s types ㄋ",
+          labels is not None and labels[:9] == list("123456789")[:len(labels)] and got == before + "ㄋ", repr((labels, before, got)))
+
+
 def simplified_output_steps(c):
     """LINUX-PARITY-4: verify SimplifiedOutput property registration, hot-reload commit-only OpenCC conversion
     (character + TSPhrases phrase + Traditional preedit/candidates/learning), CjkSpacing + SimplifiedOutput,
@@ -956,6 +1180,17 @@ def simplified_output_steps(c):
     check("PropertyActivate(SimplifiedOutput, 1) non-blocking, updates to 簡, persists SimplifiedOutput=1, commits 测试",
           act_on_took < 0.5 and upd_on and "SimplifiedOutput=1" in conf_on and hk_on == "测试",
           repr((round(act_on_took, 3), upd_on, conf_on, hk_on)))
+
+    # 7b. The content of settings.conf is broken (a NUL): the toggle keeps every other setting in use, twice in a row.
+    kept = []
+    for state, label, value in ((IBus.PropState.UNCHECKED, "繁", 0), (IBus.PropState.CHECKED, "簡", 1)):
+        write_settings("KeyScheme=0\n\0")
+        n_upd = len(c.mode_updates)
+        c.ic.property_activate("SimplifiedOutput", int(state))
+        updated = wait_for(lambda: any("'SimplifiedOutput'" in u and f"'{label}'" in u for u in c.mode_updates[n_upd:]), 3)
+        kept.append((bool(updated), read_settings_text() == f"CjkSpacing=1\nSimplifiedOutput={value}\n"))
+    check("PropertyActivate(SimplifiedOutput) over a settings.conf with broken content keeps the settings in use",
+          kept == [(True, True)] * 2, repr((kept, read_settings_text())))
 
     # 8. PASSWORD rejects PropertyActivate("SimplifiedOutput") without mutating settings.conf or emitting UpdateProperty.
     c.content(int(IBus.InputPurpose.PASSWORD), 0)
@@ -1229,6 +1464,133 @@ def shift_enter_commit_only_steps(c):
     c.commits.clear()
 
 
+def marking_steps(c):
+    """docs/spec/linux.md §3.1: a marked word stands out in the preedit, the auxiliary text says what Enter does and what came of it, an Enter that is held
+    after adding does nothing more; with the setting off (the default) none of it is there."""
+    conf = "KeyScheme=2\nPrediction=0\nRerank=0\n"
+    words = os.path.join(LEARN_DIR, "userwords.tsv")
+    hint = "Enter：加入自訂詞"
+    left, enter = (0xFF51, 105), (0xFF0D, 28)
+    highlights = ibus_version() >= (1, 5, 33)
+    old = snapshot(SETTINGS)
+
+    def attrs(start, end):
+        """Of 你好 with `start` to `end` marked."""
+        # The underlines, 1 single and 2 double, and to a daemon that highlights the hints too: 1 the preedit, 2 the selection.
+        return [(kind, v, a, b) for kind in ([1, 4] if highlights else [1]) for v, a, b in ((1, 0, start), (2, start, end), (1, end, 2)) if a < b]
+
+    def clean():
+        for _ in range(3):
+            c.press("Escape")
+        c.commits.clear()
+        c.aux.clear()
+
+    def mark(n):
+        clean()
+        c.type(NIHAO)
+        for _ in range(n):
+            c.raw_key(*left, SHIFT)
+            c.raw_key(*left, SHIFT | RELEASE)
+
+    write_settings(conf)
+    pump(4.0)
+    mark(2)
+    check("marking off: the preedit is as it was and there is no auxiliary text",
+          c.preedit == "你好" and c.aux == [] and all(a[:2] != (1, 2) for a in c.attrs) and (highlights or c.attrs == [(1, 1, 0, 2)]), repr((c.attrs, c.aux)))
+    handled = [c.raw_key(*enter, 0) for _ in range(3)]
+    c.raw_key(*enter, RELEASE)
+    check("marking off: Enter sends the text, and is the app's while it is held",
+          handled == [True, False, False] and c.commits == ["你好"] and c.aux == [] and not os.path.exists(words), repr((handled, c.commits, c.aux)))
+
+    write_settings(conf + "UserWordMarking=1\n")
+    on = wait_for(lambda: mark(1) or c.aux, 10)
+    check("marking on: what is marked stands out, and the auxiliary text says what Enter does", on == [hint] and c.attrs == attrs(1, 2), repr((c.attrs, c.aux)))
+    c.press("Return")
+    check("one character is not added", c.commits == [] and c.preedit == "你好" and c.aux == [hint, "只能加入 2 到 8 個中文字"], repr((c.commits, c.preedit, c.aux)))
+    # With Alt it is the app's: the core never sees it, and the result goes all the same.
+    c.press("a", alt=True)
+    check("any key takes the result away", c.aux[-1] == "" and c.preedit == "你好", repr((c.aux, c.preedit)))
+    clean()
+    c.type(NIHAO)
+    c.raw_key(0xFF50, 102, 0)
+    c.raw_key(0xFF53, 106, SHIFT)
+    check("the first character alone can be marked", c.attrs == attrs(0, 1), repr(c.attrs))
+    mark(2)
+    check("the whole preedit can be marked", c.attrs == attrs(0, 2) and c.aux == [hint], repr((c.attrs, c.aux)))
+    c.press("Escape")
+    check("Escape takes the mark back and leaves the text",
+          c.preedit == "你好" and c.commits == [] and c.aux == [hint, ""] and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.commits, c.attrs, c.aux)))
+
+    # The panel's full width is a setting of the core, and a change of those takes a mark back.
+    for state in (IBus.PropState.CHECKED, IBus.PropState.UNCHECKED):
+        mark(2)
+        c.ic.property_activate("FullWidth", state)
+        pump(0.2)
+        check("full width in the panel takes the mark back at once", c.aux == [hint, ""] and c.preedit == "你好" and all(a[:2] != (1, 2) for a in c.attrs), repr((c.preedit, c.attrs, c.aux)))
+        c.press("Return")
+        check("and Enter sends the text", c.commits == ["你好"] and not os.path.exists(words), repr(c.commits))
+    # Nobody hears that a change of the settings took it back in the core.
+    mark(2)
+    write_settings(conf + "UserWordMarking=1\nFuzzyFlags=1\n")
+    pump(4.0)
+    c.press("Return")
+    check("a setting that changed took the mark back: its Enter sends nothing and says that the word was not saved",
+          c.commits == [] and c.preedit == "你好" and c.aux == [hint, "沒有存好，請再試一次"] and all(a[:2] != (1, 2) for a in c.attrs) and not os.path.exists(words),
+          repr((c.commits, c.preedit, c.attrs, c.aux)))
+    pump(0.1)
+    c.press("Return")
+    check("and the next one sends the text", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
+
+    mark(2)
+    handled = [c.raw_key(*enter, 0) for _ in range(4)]
+    c.shift_tap("L")
+    handled += [c.up_and_down(*enter) for _ in range(20)]
+    check("a held Enter adds the word and does nothing more",
+          handled == [True] * 24 and c.commits == [] and c.preedit == "你好" and c.aux == [hint, "已加入自訂詞"], repr((handled, c.commits, c.preedit, c.aux)))
+    c.raw_key(*enter, RELEASE)
+    check("the word is in the file, and the result stays until the next key", "你好" in snapshot(words)[0].decode() and c.aux[-1] == "已加入自訂詞", repr(c.aux))
+    pump(0.1)
+    c.press("Return")
+    check("the next Enter sends the text and takes the result away", c.commits == ["你好"] and c.aux[-1] == "", repr((c.commits, c.aux)))
+
+    # Marked from the left: the cursor is at the end, where a prediction row could come.
+    write_settings("KeyScheme=2\nPrediction=1\nRerank=1\nUserWordMarking=1\n")
+    pump(4.0)
+    clean()
+    c.type(NIHAO)
+    c.raw_key(0xFF50, 102, 0)
+    c.raw_key(0xFF57, 107, SHIFT)
+    c.press("Return")
+    pump(0.6)
+    check("the result stays: nothing comes after it by itself", c.aux == [hint, "已經是自訂詞"], repr((c.visible_row(), c.aux)))
+    write_settings(conf + "UserWordMarking=1\n")
+    pump(4.0)
+
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.PRIVATE)
+    before = snapshot(words)
+    mark(2)
+    c.press("Return")
+    check("nothing is added from a PRIVATE field", c.aux == [hint, "這裡不能加入自訂詞"] and c.preedit == "你好" and snapshot(words) == before, repr((c.aux, c.preedit)))
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.NONE)
+    mark(2)
+    c.content(IBus.InputPurpose.PASSWORD, IBus.InputHints.NONE)
+    check("into a password field: the preedit and the auxiliary text go", c.preedit == "" and c.aux[-1] == "" and c.commits == [], repr((c.preedit, c.aux, c.commits)))
+    c.content(IBus.InputPurpose.FREE_FORM, IBus.InputHints.NONE)
+    mark(2)
+    c.ic.focus_out()
+    pump(0.2)
+    check("the focus goes: the auxiliary text goes too", c.aux[-1] == "", repr(c.aux))
+    c.ic.focus_in()
+    pump(0.2)
+    clean()
+    if old:
+        write_settings(old[0].decode())
+    else:
+        os.remove(SETTINGS)
+    pump(4.0)
+    clean()
+
+
 def symbol_menu_steps(c):
     """SYMBOL-MENU-1 §4(4): verify default KeyScheme=2 (` and Ctrl+0), SymbolMenu=0 regression (`, Ctrl+0, Ctrl+1),
     KeyScheme=0 + SymbolMenu=1/0 hot-reload (` opens menu while Ctrl+0/Ctrl+1 pass through), and clean restore."""
@@ -1386,6 +1748,21 @@ def ibus_ctrl_socket_steps(c):
     check("ibus.sock exists with mode 0700", os.path.exists(ctrl_sock) and mode(ctrl_sock) == 0o700,
           repr((os.path.exists(ctrl_sock), oct(mode(ctrl_sock)) if os.path.exists(ctrl_sock) else None)))
 
+    # The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end.
+    for old in (12, 17, 18):
+        s = connect_ctrl(ctrl_sock)
+        try:
+            f = hello(3)
+            s.sendall(f[:4] + struct.pack("<H", old) + f[6:])
+            try:
+                head = struct.unpack("<IHHQ", recv_exact(s, 16))
+                got = (head, struct.unpack("<I", recv_exact(s, 4))[0], closed_without_answer(s))
+            except (EOFError, OSError) as why:
+                got = repr(why)
+            check(f"ibus.sock refuses protocol {old}", got == ((20, proto, 0x82, 3), 1, True), repr(got))
+        finally:
+            s.close()
+
     # Key and GetConfig on ibus.sock are silently dropped after Hello.
     for label, payload in [
         ("Key", frame(T_KEY, 2, struct.pack("<QIIIBI", 1, 1, ord("h"), 0, 1, 0))),
@@ -1456,6 +1833,45 @@ def ibus_ctrl_socket_steps(c):
               repr((en_diag, zh_diag, hex(ty_w), hex(ty_d), seq_d, closed_d, diag_text[:200])))
     finally:
         s.close()
+
+    # The words the user added (docs/spec/user-words.md §6): one message on a connection, and only from the mount namespace of the engine.
+    path = os.path.join(os.path.dirname(LEARN_FILE), "userwords.tsv")
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as f:
+        f.write("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n")
+    again, ask, clear = frame(18, 2, struct.pack("<QB", 0, 1)), frame(16, 2, struct.pack("<IH", 0, 256)), frame(19, 2)
+
+    def one_message(m):
+        s = connect_ctrl(ctrl_sock)
+        try:
+            s.sendall(hello())
+            read_msg(s)
+            s.sendall(m)
+            ty, _, body = read_msg(s)
+            return ty, body, closed_without_answer(s, 1.0)
+        except (EOFError, OSError) as why:
+            return repr(why)
+        finally:
+            s.close()
+
+    read = one_message(again)
+    check("ibus.sock reads the file again and closes", read == (0x8C, b"\x08", True), repr(read))
+    got = one_message(ask)
+    word = b"".join(struct.pack("<I", len(t)) + t.encode("utf-16-le") for t in ("ㄩㄝˋ ㄒㄧㄣ", "閱心"))
+    check("ibus.sock ListUserWords returns the words and closes",
+          got[0] == 0x8B and got[1][8:] == struct.pack("<BBIIBH", 1, 0, 1, 0, 0, 1) + b"\0" + word and got[2] is True, repr((got[0], len(got[1]))))
+    probe = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.settimeout(3)\ns.connect(sys.argv[1])\ns.sendall(bytes.fromhex(sys.argv[2]))\n"
+             "a=s.recv(4096)\ns.sendall(bytes.fromhex(sys.argv[3]))\n"
+             "try:\n b=s.recv(16)\nexcept ConnectionResetError:\n b=b''\nprint(hex(a[6]), hex(b[6]) if b else 'closed')\n")
+    other = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", pwd.getpwuid(os.getuid()).pw_name]
+    if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
+        print("SKIP ibus.sock and a peer with mounts of its own (no passwordless sudo to make a mount namespace)", flush=True)
+    else:
+        for prefix, m, want in [([], ask, "0x81 0x8b"), (other, ask, "0x81 closed"), (other, clear, "0x81 closed")]:
+            r = subprocess.run(prefix + [sys.executable, "-c", probe, ctrl_sock, hello().hex(), m.hex()], capture_output=True, text=True, timeout=30)
+            check(f"ibus.sock and a peer {'with mounts of its own' if prefix else 'of the same mounts'}: {want}", r.stdout.strip() == want and os.path.exists(path),
+                  repr((r.stdout.strip(), r.stderr.strip()[-200:])))
+    got = one_message(clear)
+    check("ibus.sock ClearUserWords deletes the file and closes", got == (0x8C, b"\0", True) and not os.path.exists(path), repr(got))
 
     # ClearLearning clears in-memory learning and removes learning.tsv, then immediately closes the connection.
     def top_preedit(keys):
@@ -2037,6 +2453,21 @@ def notready_buf_steps():
               and ctrl_handled == [True] * 6 and ctrl_committed and not leaked
               and bool(ready_ms) and elapsed_s >= 1.0 and not _stderr_has_typed_text(err),
               repr((joined, buf_ok, inv_ctrl_c, inv_ctrl_alt_g, inv_alt_l, ctrl_handled, ctrl_committed, leaked, ready_ms, round(elapsed_s, 3))))
+
+        # The models are loaded now: each event ends the composition in the core (docs/spec/privacy.md §5.2), so what is typed next does not follow it.
+        p = paths[6]
+        for event in ("FocusOut", "Disable", "Reset"):
+            typed = [dbus_press(conn, p, k) for k in "hk4"]
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", event)
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "FocusIn")
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "Enable")
+            pump(0.05)
+            commits_by_path[p] = []
+            for k in ["g", "4", "Return"]:
+                dbus_press(conn, p, k)
+            wait_for(lambda: commits_by_path.get(p), 5)
+            got = "".join(commits_by_path.get(p, []))
+            check(f"{event} mid-composition drops the core's composition", typed == [True] * 3 and len(got) == 1, repr((typed, got)))
     finally:
         if conn is not None:
             try:
@@ -2492,11 +2923,16 @@ def main():
           period[:3] == ["。", "．", "〉"] and "…" in period, repr(period))
 
     c2_steps(c, version)
+    stale_click_steps(IBus.get_address())
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
+    expanded_labels_steps(c)
+    selection_keys_steps(c)
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)
+    marking_steps(c)
+    row_wake_steps(c)
     ibus_ctrl_socket_steps(c)
     notready_buf_steps()
 

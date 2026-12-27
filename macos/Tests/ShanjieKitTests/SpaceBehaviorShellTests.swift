@@ -65,7 +65,7 @@ final class SpaceBehaviorShellTests: XCTestCase {
         model.selectLayout(.eten)
         model.selectLayout(.standard)
         c.type("su3 ")
-        XCTAssertEqual(c.client.text, "你 ", "the rebuilt engine has the setting")
+        XCTAssertEqual(c.client.text, "你 ", "the engine keeps the setting through a layout change")
         let fresh = Controller(makeShell(store))
         fresh.session.activate()
         fresh.type("su3 ")

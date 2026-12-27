@@ -23,6 +23,30 @@ struct CoreOutput {
     /// docs/spec/english-mixed.md §4.6: the open English run in `preedit`, UTF-16 start and length; both 0 when no run is open.
     var englishRunStart: Int = 0
     var englishRunLength: Int = 0
+    /// docs/spec/keys-and-composition.md §4.1.6: the labels of the numbered cells: 0 the digits 1-9, 1 the letters a s d f g h j k l.
+    var candidateKeys: Int = 0
+    /// docs/spec/keys-and-composition.md §4.1.7: the marked part of `preedit`, UTF-16 start and length; both 0 while none is.
+    var markStart: Int = 0
+    var markLength: Int = 0
+    /// What Return did with the marked word, in the output of that key alone.
+    var markedWord: MarkedWord?
+}
+
+/// docs/spec/keys-and-composition.md §4.1.7: `SHANJIE_WORD_*`, and what the shell says about each. Never the word itself (R2).
+enum MarkedWord: Int, CaseIterable {
+    case added = 1, already, invalid, notHere, failed, full, unavailable
+
+    var hint: String {
+        switch self {
+        case .added: "已加入自訂詞"
+        case .already: "已經是自訂詞"
+        case .invalid: "只能加入 2 到 8 個中文字"
+        case .notHere: "這裡不能加入自訂詞"
+        case .failed: "沒有存好，請再試一次"
+        case .full: "自訂詞已滿，請先移除幾個"
+        case .unavailable: "自訂詞現在無法使用"
+        }
+    }
 }
 
 /// The result of a core call: an output, or the non-zero C ABI return code (carries no input).
@@ -307,6 +331,12 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_raw_preedit(handle, on ? 1 : 0, &out), out)
     }
 
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8).
+    func setEnglishLowerFirst(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_lower_first(handle, on ? 1 : 0, &out), out)
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {
@@ -341,6 +371,38 @@ final class CoreEngine {
 
     func learningClear() -> Int32 { shanjie_engine_learning_clear(handle) }
 
+    /// The words the user added (docs/spec/user-words.md), in a file of their own in the learning directory.
+    func userWordsOpen(dir: String) -> Int32 { shanjie_engine_user_words_open(handle, dir) }
+
+    /// The words from `offset` on, at most `limit` (1 to 256), the one added last first; past the end none, and still what holds for the
+    /// whole list. Copied and freed at once, like `CoreOutput`, and as little for a log (R2). `nil` on a non-zero code.
+    func userWords(offset: UInt32, limit: UInt32) -> UserWordsPage? {
+        var out: UnsafeMutablePointer<ShanjieUserWords>?
+        guard shanjie_engine_user_words_list(handle, offset, limit, &out) == 0, let out else { return nil }
+        defer { shanjie_user_words_free(out) }
+        let o = out.pointee
+        guard let state = UserWordsState(rawValue: Int(o.state)), let reason = UserWordsReason(rawValue: Int(o.reason)) else { return nil }
+        var page = UserWordsPage()
+        page.info.version = UserWordsVersion(o.version)
+        page.info.state = state
+        page.info.reason = reason
+        page.info.total = o.total
+        page.info.unreadable = o.unreadable
+        page.info.hasCorrupt = o.has_corrupt != 0
+        page.words = UnsafeBufferPointer(start: o.items, count: Int(o.count)).map {
+            UserWord(reading: String(cString: $0.reading), word: String(cString: $0.word), unfinished: $0.flags & 1 != 0)
+        }
+        return page
+    }
+
+    /// The word is out of the list, and what was learned about it is forgotten.
+    func userWordRemove(reading: String, word: String) -> Int32 { shanjie_engine_user_word_remove(handle, reading, word) }
+
+    /// `what`: bit0 the lines that are not used, bit1 the broken file that was set aside.
+    func userWordsDiscard(version: UInt64, what: UInt32) -> Int32 { shanjie_engine_user_words_discard(handle, version, what) }
+
+    func userWordsClear() -> Int32 { shanjie_engine_user_words_clear(handle) }
+
     /// bit0: a full rewrite of the learning file failed and no full rewrite or clear has succeeded
     /// since (docs/spec/learning.md §10; a failed append that falls back to a successful rewrite does not set it).
     /// `nil` on a non-zero code.
@@ -364,6 +426,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_punct_layout(handle, layout, &out), out)
     }
 
+    /// docs/spec/c-abi.md §4.2: switches the keyboard layout in place (0 standard, 1 Eten, 2 Double Pinyin, 3 Hanyu Pinyin). The composition is
+    /// dropped, so the shell commits it first; the settings, the models and what was learned stay. On any failure the layout is not known.
+    func setLayout(_ layout: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_layout(handle, layout, &out), out)
+    }
+
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit half-width punctuation mask (bits 0..26; 0 = all off, the core's default).
     /// Sent to every engine `Shell.build()` makes and on every change.
     func setHalfPunct(_ mask: UInt32) -> CoreResult {
@@ -385,11 +454,32 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_symbol_menu(handle, on ? 1 : 0, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick where the symbol menu is off: 0 the key scheme's, 1 `·`, 2 the leader.
+    /// Sent to every engine `Shell.build()` makes and on every change; a value without the leader closes an open one in the returned snapshot.
+    func setBacktickKey(_ mode: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_backtick_key(handle, mode, &out), out)
+    }
+
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (the core's default is the rules as they are).
     /// Sent to every engine `Shell.build()` makes and on every change.
     func setSpaceBehavior(_ b: SpaceBehavior) -> CoreResult {
         var out: UnsafeMutablePointer<ShanjieOutput>?
         return Self.take(shanjie_engine_set_space_behavior(handle, b.code, &out), out)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the keys that pick a numbered cell (the core's default is the digits alone).
+    /// Sent to every engine `Shell.build()` makes and on every change; an open window stays, its `candidateKeys` in the returned snapshot follow.
+    func setSelectionKeys(_ k: SelectionKeys) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_selection_keys(handle, k.code, &out), out)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.7: whether Shift with the arrows marks a part of the composition (the core's default is off).
+    /// Sent to every engine `Shell.build()` makes and on every change; the call takes a mark away.
+    func setUserWordMarking(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_user_word_marking(handle, on ? 1 : 0, &out), out)
     }
 
     /// Reclaim cached working memory and rebuildable caches under memory pressure
@@ -468,7 +558,12 @@ final class CoreEngine {
             total: Int(o.candidate_total),
             vertical: Int(o.candidate_vertical),
             englishRunStart: Int(o.english_run_utf16_start),
-            englishRunLength: Int(o.english_run_utf16_len)
+            englishRunLength: Int(o.english_run_utf16_len),
+            candidateKeys: Int(o.candidate_keys),
+            // The active span is there without a mark too (it follows the cursor): only a marked one is kept.
+            markStart: o.user_word_marking == 0 ? 0 : Int(o.active_span_utf16_start),
+            markLength: o.user_word_marking == 0 ? 0 : Int(o.active_span_utf16_len),
+            markedWord: MarkedWord(rawValue: Int(o.user_word_result))
         ))
     }
 }

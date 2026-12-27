@@ -95,6 +95,22 @@ public func isCloseWindowShortcut(flags: NSEvent.ModifierFlags, charactersIgnori
     flags.intersection([.command, .shift, .option, .control]) == .command && charactersIgnoringModifiers?.lowercased() == "w"
 }
 
+/// docs/spec/macos-shell.md §9.3: whether `event`, during which a button was pressed, only goes on from the press before it: the second click of a
+/// double click, or a key held down. When a press takes a row away, the next row stands there, and these would take it too.
+///
+/// `event` is `NSApp.currentEvent`. That is the last event there was, also when no event pressed the button (VoiceOver), so an old one does not
+/// count: a second, far more than a click takes to arrive and not measured. `clickCount` and `isARepeat` raise on events of other kinds.
+///
+/// `answered`: when a confirmation that lay over the button was answered. The second click of a double click on it lands on what is under it.
+public func isRepeatedPress(_ event: NSEvent?, answered: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    guard let event, now - event.timestamp < 1 else { return false }
+    switch event.type {
+    case .leftMouseDown, .leftMouseUp: return event.clickCount > 1 || answered.map { event.timestamp - $0 < NSEvent.doubleClickInterval } ?? false
+    case .keyDown: return event.isARepeat
+    default: return false
+    }
+}
+
 /// docs/spec/macos-shell.md §9.2: the settings window's frame moved vertically into its screen's usable area, up when it
 /// hangs below (the Dock), down when it sticks out above (the menu bar). The window's height is capped to the area's, so
 /// both never apply at once.

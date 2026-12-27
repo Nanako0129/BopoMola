@@ -16,8 +16,9 @@
 //!   generation-guarded `SetTimer(None, ...)` via `uielem::schedule_hide_later` so UILess mode (`bshow == FALSE`,
 //!   no D2D `HWND`) always ends its UIElement once outside the edit session without closing newer UIElements.
 
+use crate::candlayout::{FooterSpec, Metrics, Mode};
 #[cfg(windows)]
-use crate::candlayout::{self, CandLayout, ControlsLayout, FooterSpec, HitRegion, HitTarget, Metrics, Mode, Rect, ScrollDotsLayout, MAX_FRAME_DIM};
+use crate::candlayout::{self, CandLayout, ControlsLayout, HitRegion, HitTarget, Rect, ScrollDotsLayout, MAX_FRAME_DIM};
 #[cfg(windows)]
 use crate::dll;
 #[cfg(windows)]
@@ -30,8 +31,10 @@ use crate::poll;
 use crate::timing;
 #[cfg(windows)]
 use crate::uielem;
+use shanjie_win_proto::user_words;
 #[cfg(windows)]
-use shanjie_win_proto::{ClientConfig, Out};
+use shanjie_win_proto::ClientConfig;
+use shanjie_win_proto::Out;
 #[cfg(windows)]
 use std::cell::{Cell, RefCell};
 #[cfg(windows)]
@@ -92,13 +95,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-/// Maximum rows shown in the single-column candidate window (digits 1–9).
+/// Maximum rows shown in the single-column candidate window (the nine numbered cells).
 pub(crate) const MAX_VISIBLE_ROWS: usize = 9;
 
-/// Single UTF-16 digit shortcut label (`'1'`..`'9'`) for candidate index `0..9`,
-/// or `None` for `idx >= 9` so indices beyond 9 never overflow ASCII into `':'`..`'K'`.
-pub(crate) fn candidate_digit_label(idx: usize) -> Option<[u16; 1]> {
-    (idx < MAX_VISIBLE_ROWS).then(|| [u16::from(b'1') + idx as u16])
+/// Single UTF-16 shortcut label for candidate index `0..9` under `Out.candidate_keys`: the digits, or the letters in upper case as on the keycaps.
+/// `None` for `idx >= 9`.
+pub(crate) fn candidate_label(keys: u8, idx: usize) -> Option<[u16; 1]> {
+    let labels: &[u8; MAX_VISIBLE_ROWS] = if keys == 1 { b"ASDFGHJKL" } else { b"123456789" };
+    labels.get(idx).map(|c| [u16::from(*c)])
 }
 
 /// Bounds a single-column candidate list to at most `MAX_VISIBLE_ROWS` rows and clamps `selected` into `0..count`.
@@ -259,6 +263,32 @@ pub fn host_is_browser() -> bool {
     })
 }
 
+/// What `Show` takes from an `Out`, apart from its Windows types so that every platform can test it. No `Debug` (W8-04).
+struct Cells {
+    items: Vec<Vec<u16>>,
+    selected: Option<usize>,
+    mode: Mode,
+    columns: u8,
+    keys: u8,
+    candidate_first: u32,
+    candidate_total: u32,
+}
+
+impl Cells {
+    /// `mode` and `selected` are `candlayout::mode_of(out)`.
+    fn of(out: &Out, mode: Mode, selected: Option<usize>) -> Self {
+        Self {
+            items: out.candidates.clone(),
+            selected,
+            mode,
+            columns: out.candidate_columns,
+            keys: out.candidate_keys,
+            candidate_first: out.candidate_first,
+            candidate_total: out.candidate_total,
+        }
+    }
+}
+
 /// One update of the popup window / UILess element, built inside an edit session (`capture`) and presented outside it.
 /// Intentionally omits `Debug` and zeroes candidate buffers on `Drop` (R2 / W8-04).
 #[cfg(windows)]
@@ -274,6 +304,8 @@ pub struct Show {
     pub selected: Option<usize>,
     pub mode: Mode,
     pub columns: u8,
+    /// `Out.candidate_keys`: which labels the numbered cells get.
+    pub keys: u8,
     pub candidate_first: u32,
     pub candidate_total: u32,
     pub key_scheme: u8,
@@ -497,16 +529,18 @@ pub fn capture(
         if selected.is_none() && rect.is_none() {
             return None;
         }
+        let Cells { items, selected, mode, columns, keys, candidate_first, candidate_total } = Cells::of(out, mode, selected);
         Some(Show {
             rect,
             owner,
             doc_mgr,
-            items: out.candidates.clone(),
+            items,
             selected,
             mode,
-            columns: out.candidate_columns,
-            candidate_first: out.candidate_first,
-            candidate_total: out.candidate_total,
+            columns,
+            keys,
+            candidate_first,
+            candidate_total,
             key_scheme: cfg.key_scheme,
             candidate_size: cfg.candidate_size,
             show_settings: crate::tip::can_launch_settings(),
@@ -517,10 +551,32 @@ pub fn capture(
     }
 }
 
-/// Compact English-run break hint (`"空白：英文斷開"`, WIN-W3 §1.3). Built inside an edit session and
+/// What the compact bar below the composition says (docs/spec/windows-tip.md §3.15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// An English run is open: Space breaks it off.
+    EnglishBreak,
+    /// Part of the composition is marked: Enter adds it to the user's words and does not send the text.
+    Marking,
+    /// What became of the marked word: `Out::user_word_result`, not 0.
+    WordResult(u8),
+}
+
+impl Hint {
+    pub fn text(self) -> &'static str {
+        match self {
+            Hint::EnglishBreak => "空白：英文斷開",
+            Hint::Marking => user_words::MARKING_HINT,
+            Hint::WordResult(code) => user_words::result_hint(code).unwrap_or_default(),
+        }
+    }
+}
+
+/// The compact hint bar. Built inside an edit session and
 /// drawn after it while keeping `page_keys_open == false` / `sel_open == false` in `TextService`.
 #[cfg(windows)]
 pub struct HintShow {
+    pub hint: Hint,
     pub rect: RECT,
     pub owner: HWND,
     pub t_out: u64,
@@ -528,12 +584,12 @@ pub struct HintShow {
     pub candidate_size: u8,
 }
 
-/// Captures the composition's screen rectangle for `"空白：英文斷開"`, suppressing `GetTextExt` in password/PIN
+/// Captures the composition's screen rectangle for the hint bar, suppressing `GetTextExt` in password/PIN
 /// fields, Win32 Edit/RichEdit `ES_PASSWORD` controls, and fail-closed `InputScope` errors via `privacy_gate`
 /// (preserving initial `E_FAIL` allowance via `HwndEditKind::allows_initial_e_fail()` for `RichEditNonPassword`
 /// and `WordDocCanvas` so Notepad and Word still show the hint).
 #[cfg(windows)]
-pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
+pub fn capture_hint(hint: Hint, ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
     if suppress_cand {
         return None;
     }
@@ -553,7 +609,7 @@ pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_o
         let mut clipped = BOOL(0);
         view.GetTextExt(ec, &range, &mut rect, &mut clipped).ok()?;
         let owner = view.GetWnd().unwrap_or_default();
-        Some(HintShow { rect, owner, t_out, candidate_size })
+        Some(HintShow { hint, rect, owner, t_out, candidate_size })
     }
 }
 
@@ -576,12 +632,14 @@ pub enum CandAction {
 #[cfg(windows)]
 pub type ActionCb = Rc<dyn Fn(CandAction)>;
 
-/// Minimal redraw snapshot for hover highlight while visible. No `Debug`; zeroes every `u16` on clear/drop (W8-04).
-#[cfg(windows)]
+/// What `draw_mode` draws, but for the pointer. Kept while visible for the hover highlight: a redraw draws the same thing as the first time, labels
+/// included. No `Debug`; zeroes every `u16` on clear/drop (W8-04).
+#[derive(Clone)]
 struct HoverSnap {
     items: Vec<Vec<u16>>,
     mode: Mode,
     selected: Option<usize>,
+    keys: u8,
     footer: FooterSpec,
     metrics: Metrics,
     light: bool,
@@ -591,8 +649,16 @@ struct HoverSnap {
     y: i32,
 }
 
-#[cfg(windows)]
 impl HoverSnap {
+    /// The label of cell `idx` among the nine: the key that picks it, or the Tab glyph on the first cell of a prediction row that is only shown.
+    fn label(&self, idx: usize) -> Option<[u16; 1]> {
+        if self.selected.is_none() && !self.mode.is_candidate_window() {
+            return (idx == 0).then_some(TAB_GLYPH);
+        }
+        candidate_label(self.keys, idx)
+    }
+
+    #[cfg(windows)]
     fn clear_and_zero(&mut self) {
         for item in &mut self.items {
             uielem::zero_u16_slice(item.as_mut_slice());
@@ -879,33 +945,16 @@ fn redraw_hover() {
         if !st.shown || st.waiting || !mine(st.hwnd) {
             return None;
         }
-        let snap = st.hover_snap.as_ref()?;
-        Some((
-            st.hwnd,
-            snap.items.clone(),
-            snap.mode,
-            snap.selected,
-            snap.footer,
-            snap.metrics,
-            snap.light,
-            snap.work_w,
-            snap.work_h,
-            snap.x,
-            snap.y,
-            st.hover,
-        ))
+        Some((st.hwnd, st.hover_snap.clone()?, st.hover))
     });
-    let Some((hwnd, mut items, mode, selected, footer, m, light, work_w, work_h, x, y, hover)) = snap_data else {
+    let Some((hwnd, snap, hover)) = snap_data else {
         return;
     };
     let _dpi = DpiScope::enter();
     if let Some((d2d, dw)) = factories() {
-        if let Some((frame, _)) = draw_mode(&d2d, &dw, &m, mode, &items, selected, hover, footer, light, work_w, work_h) {
-            let _ = present(hwnd, &frame, x, y);
+        if let Some((frame, _)) = draw_mode(&d2d, &dw, &snap, hover) {
+            let _ = present(hwnd, &frame, snap.x, snap.y);
         }
-    }
-    for item in &mut items {
-        uielem::zero_u16_slice(item.as_mut_slice());
     }
 }
 
@@ -1276,7 +1325,6 @@ fn layout(dw: &IDWriteFactory, text: &[u16], f: &IDWriteTextFormat, max_w: i32, 
 }
 
 /// U+21E5 RIGHTWARDS ARROW TO BAR (`⇥`), drawn in slot 0 of a passive prediction row (docs/spec/prediction.md §8).
-#[cfg(windows)]
 const TAB_GLYPH: [u16; 1] = [0x21E5];
 
 #[cfg(windows)]
@@ -1434,8 +1482,7 @@ unsafe fn draw_controls_and_scroll(
 fn draw_cand_layout(
     d2d: &ID2D1Factory,
     dw: &IDWriteFactory,
-    m: &Metrics,
-    mode: Mode,
+    snap: &HoverSnap,
     layout_data: &CandLayout,
     layouts: &[IDWriteTextLayout],
     number_format: &IDWriteTextFormat,
@@ -1445,6 +1492,7 @@ fn draw_cand_layout(
     props: &D2D1_RENDER_TARGET_PROPERTIES,
     opts: D2D1_DRAW_TEXT_OPTIONS,
 ) -> Option<Frame> {
+    let m = &snap.metrics;
     let frame = Frame::new(layout_data.width, layout_data.height)?;
     // SAFETY: software DC render target bound to `frame.dc` for this function; resources dropped before `frame`.
     unsafe {
@@ -1475,7 +1523,7 @@ fn draw_cand_layout(
                 rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
             }
             if let Some(lx) = cell.label_x {
-                if let Some(ch) = usize::from(cell.label_digit).checked_sub(1).and_then(candidate_digit_label) {
+                if let Some(ch) = usize::from(cell.label_digit).checked_sub(1).and_then(|n| snap.label(n)) {
                     if let Some(n) = layout(dw, &ch, number_format, cell.label_w, cell.text_h) {
                         brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
                         rt.DrawTextLayout(origin(lx as f32, cell.text_top as f32), &n, &brush, opts);
@@ -1487,7 +1535,7 @@ fn draw_cand_layout(
                 rt.DrawTextLayout(origin(cell.text_x as f32, cell.text_top as f32), l, &brush, opts);
             }
         }
-        draw_controls_and_scroll(&rt, &brush, theme, m, mode, &layout_data.controls, &layout_data.scroll, hover);
+        draw_controls_and_scroll(&rt, &brush, theme, m, snap.mode, &layout_data.controls, &layout_data.scroll, hover);
         rt.EndDraw(None, None).ok()?;
     }
     Some(frame)
@@ -1495,20 +1543,9 @@ fn draw_cand_layout(
 
 /// Draws any of the 6 modes (4 candidate geometries + 2 prediction bar modes) and returns `(frame, hit_regions)`.
 #[cfg(windows)]
-fn draw_mode(
-    d2d: &ID2D1Factory,
-    dw: &IDWriteFactory,
-    m: &Metrics,
-    mode: Mode,
-    items: &[Vec<u16>],
-    selected: Option<usize>,
-    hover: Option<HitTarget>,
-    footer: FooterSpec,
-    light: bool,
-    work_w: i32,
-    work_h: i32,
-) -> Option<(Frame, Vec<HitRegion>)> {
-    let theme = if light { &LIGHT } else { &DARK };
+fn draw_mode(d2d: &ID2D1Factory, dw: &IDWriteFactory, snap: &HoverSnap, hover: Option<HitTarget>) -> Option<(Frame, Vec<HitRegion>)> {
+    let (m, items, selected, footer, work_w, work_h) = (&snap.metrics, &snap.items, snap.selected, snap.footer, snap.work_w, snap.work_h);
+    let theme = if snap.light { &LIGHT } else { &DARK };
     let (text_format, number_format) = formats(dw, m)?;
     let props = D2D1_RENDER_TARGET_PROPERTIES {
         r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -1520,7 +1557,7 @@ fn draw_mode(
     };
     let opts = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
 
-    match mode {
+    match snap.mode {
         Mode::VerticalCand => {
             let cap = m.text_width((work_w / 2).min(MAX_FRAME_DIM));
             let (count, selected) = match selected {
@@ -1546,7 +1583,7 @@ fn draw_mode(
             for (i, cell) in cl.cells.iter().enumerate() {
                 layouts[i] = layout(dw, &slice[i], &text_format, cell.text_w, cell.text_h)?;
             }
-            let frame = draw_cand_layout(d2d, dw, m, mode, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
+            let frame = draw_cand_layout(d2d, dw, snap, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
             Some((frame, cl.regions))
         }
         Mode::VerticalCandExpand => {
@@ -1564,7 +1601,7 @@ fn draw_mode(
                 .enumerate()
                 .map(|(i, cell)| layout(dw, &slice[i], &text_format, cell.text_w, cell.text_h))
                 .collect::<Option<_>>()?;
-            let frame = draw_cand_layout(d2d, dw, m, mode, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
+            let frame = draw_cand_layout(d2d, dw, snap, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
             Some((frame, cl.regions))
         }
         Mode::HorizontalCand => {
@@ -1596,7 +1633,7 @@ fn draw_mode(
                     layouts[i] = layout(dw, &slice[i], &text_format, cell.text_w, cell.text_h)?;
                 }
             }
-            let frame = draw_cand_layout(d2d, dw, m, mode, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
+            let frame = draw_cand_layout(d2d, dw, snap, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
             Some((frame, cl.regions))
         }
         Mode::HorizontalCandExpand => {
@@ -1614,7 +1651,7 @@ fn draw_mode(
                 .enumerate()
                 .map(|(i, cell)| layout(dw, &slice[i], &text_format, cell.text_w, cell.text_h))
                 .collect::<Option<_>>()?;
-            let frame = draw_cand_layout(d2d, dw, m, mode, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
+            let frame = draw_cand_layout(d2d, dw, snap, &cl, &layouts, &number_format, selected, hover, theme, &props, opts)?;
             Some((frame, cl.regions))
         }
         Mode::VerticalPred => {
@@ -1653,7 +1690,6 @@ fn draw_mode(
                 brush.SetColor(&color(theme.window));
                 let inner = Rect { left: m.border, top: m.border, right: width - m.border, bottom: height - m.border };
                 rt.FillRoundedRectangle(&rounded(inner, (m.window_radius - m.border).max(0)), &brush);
-                let passive = selected.is_none();
                 for (i, l) in layouts.iter().enumerate() {
                     let block = cells[i];
                     let on = selected == Some(i);
@@ -1670,12 +1706,7 @@ fn draw_mode(
                         rt.FillRoundedRectangle(&rounded(block, m.block_radius), &brush);
                     }
                     let top = m.row_top(i) as f32;
-                    let label: Option<[u16; 1]> = if passive {
-                        (i == 0).then_some(TAB_GLYPH)
-                    } else {
-                        candidate_digit_label(i)
-                    };
-                    if let Some(ch) = label {
+                    if let Some(ch) = snap.label(i) {
                         if let Some(n) = layout(dw, &ch, &number_format, m.text_x - m.number_x, m.row) {
                             brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
                             rt.DrawTextLayout(origin((block.left + m.number_x) as f32, top), &n, &brush, opts);
@@ -1749,8 +1780,7 @@ fn draw_mode(
                     }
                     let top = hc.block.top as f32;
                     if let Some(lx) = hc.label_x {
-                        let label = if entered { candidate_digit_label(i) } else { Some(TAB_GLYPH) };
-                        if let Some(ch) = label {
+                        if let Some(ch) = snap.label(i) {
                             if let Some(n) = layout(dw, &ch, &number_format, m.horiz_num_w, m.block_h) {
                                 brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
                                 rt.DrawTextLayout(origin(lx as f32, top), &n, &brush, opts);
@@ -1768,15 +1798,14 @@ fn draw_mode(
     }
 }
 
-/// Draws the compact `"空白：英文斷開"` hint bar for an open English run.
+/// Draws the compact hint bar.
 #[cfg(windows)]
-fn draw_hint(d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, light: bool, work_w: i32) -> Option<Frame> {
-    // 空白：英文斷開
-    const HINT_TEXT: [u16; 7] = [0x7A7A, 0x767D, 0xFF1A, 0x82F1, 0x6587, 0x65B7, 0x958B];
+fn draw_hint(hint: Hint, d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, light: bool, work_w: i32) -> Option<Frame> {
+    let text: Vec<u16> = hint.text().encode_utf16().collect();
     let theme = if light { &LIGHT } else { &DARK };
     let (_, number_format) = formats(dw, m)?;
     let cap = (work_w / 2).max(1);
-    let hint_layout = layout(dw, &HINT_TEXT, &number_format, cap, m.block_h)?;
+    let hint_layout = layout(dw, &text, &number_format, cap, m.block_h)?;
     let mut tm = DWRITE_TEXT_METRICS::default();
     // SAFETY: live layout and valid out pointer.
     unsafe { hint_layout.GetMetrics(&mut tm) }.ok()?;
@@ -1815,6 +1844,8 @@ fn draw_hint(d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, light: bool, 
 /// Hands `frame` to the layered window at (`x`, `y`).
 #[cfg(windows)]
 fn present(hwnd: HWND, frame: &Frame, x: i32, y: i32) -> bool {
+    #[cfg(test)]
+    tests::PRESENTED.with(|p| p.replace(tests::pixels(frame)));
     let dst = POINT { x, y };
     let size = SIZE { cx: frame.w, cy: frame.h };
     let src = POINT { x: 0, y: 0 };
@@ -1986,10 +2017,21 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
     let work_w = work.right.saturating_sub(work.left);
     let work_h = work.bottom.saturating_sub(work.top);
-    let m = Metrics::for_size(dpi, v.candidate_size);
-    let light = light_theme();
     let footer = FooterSpec::from_parts(v.mode, v.candidate_first, v.candidate_total, v.key_scheme, v.show_settings);
-    let Some((frame, regions)) = draw_mode(&d2d, &dw, &m, v.mode, &v.items, v.selected, None, footer, light, work_w, work_h) else {
+    let mut hover_snap = HoverSnap {
+        items: v.items.clone(),
+        mode: v.mode,
+        selected: v.selected,
+        keys: v.keys,
+        footer,
+        metrics: Metrics::for_size(dpi, v.candidate_size),
+        light: light_theme(),
+        work_w,
+        work_h,
+        x: 0,
+        y: 0,
+    };
+    let Some((frame, regions)) = draw_mode(&d2d, &dw, &hover_snap, None) else {
         return false;
     };
     let comp = Rect { left: v_rect.left, top: v_rect.top, right: v_rect.right, bottom: v_rect.bottom };
@@ -1997,20 +2039,9 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     if !present(hwnd, &frame, x, y) {
         return false;
     }
+    (hover_snap.x, hover_snap.y) = (x, y);
     let passive = matches!(v.mode, Mode::VerticalPred | Mode::HorizontalPred) && v.selected.is_none();
     let multi_page = v.mode.is_candidate_window() && footer.multi_page;
-    let hover_snap = HoverSnap {
-        items: v.items.clone(),
-        mode: v.mode,
-        selected: v.selected,
-        footer,
-        metrics: m,
-        light,
-        work_w,
-        work_h,
-        x,
-        y,
-    };
     STATE.with(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
@@ -2048,7 +2079,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     true
 }
 
-/// Draws the `"空白：英文斷開"` hint bar and shows the D2D popup without opening a candidate list or UIElement.
+/// Draws the hint bar and shows the D2D popup without opening a candidate list or UIElement.
 /// Cancels pending `hide_later`, ends any active `uielem`, and clears `HoverSnap`/interactive `STATE` so
 /// `wnd_proc` mouse/hover/wheel handlers ignore events on the hint bar (WIN-W3 §1.3, W8-02, W8-04).
 #[cfg(windows)]
@@ -2088,7 +2119,7 @@ fn show_hint_inner(v: HintShow) -> bool {
     let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
     let work_w = work.right.saturating_sub(work.left);
     let m = Metrics::for_size(dpi, v.candidate_size);
-    let Some(frame) = draw_hint(&d2d, &dw, &m, light_theme(), work_w) else { return false };
+    let Some(frame) = draw_hint(v.hint, &d2d, &dw, &m, light_theme(), work_w) else { return false };
     let comp = Rect { left: v.rect.left, top: v.rect.top, right: v.rect.right, bottom: v.rect.bottom };
     let (x, y) = candlayout::place(comp, frame.w, frame.h, work);
     if !present(hwnd, &frame, x, y) {
@@ -2289,6 +2320,7 @@ mod tests {
                 Mode::HorizontalCandExpand => 9,
                 _ => 0,
             },
+            keys: 0,
             candidate_first: 0,
             candidate_total: total,
             key_scheme: 1,
@@ -2300,16 +2332,191 @@ mod tests {
         }
     }
 
+    /// Each of them fits its bar, at every size, and looks like no other.
+    #[cfg(windows)]
     #[test]
-    fn digit_label_is_bounded_to_1_through_9() {
-        for idx in 0..=8 {
-            let expected = [u16::from(b'1') + idx as u16];
-            assert_eq!(candidate_digit_label(idx), Some(expected));
+    fn every_hint_is_drawn() {
+        let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let (d2d, dw) = factories().unwrap();
+        let hints: Vec<Hint> = [Hint::EnglishBreak, Hint::Marking].into_iter().chain((1..=user_words::RESULT_MAX).map(Hint::WordResult)).collect();
+        for (dpi, size) in [(96, 0), (96, 2), (240, 0), (240, 2)] {
+            let m = Metrics::for_size(dpi, size);
+            let cap = m.hint_size(1920 / 2, 1920).0;
+            let drawn: Vec<(i32, Vec<u8>)> = hints
+                .iter()
+                .map(|&h| draw_hint(h, &d2d, &dw, &m, true, 1920).map(|f| (f.w, pixels(&f))).unwrap_or_else(|| panic!("{h:?} at {dpi} dpi, size {size}")))
+                .collect();
+            for (i, (w, p)) in drawn.iter().enumerate() {
+                assert!(*w < cap, "{:?} is cut off at {dpi} dpi, size {size}", hints[i]);
+                assert!(!drawn[..i].iter().any(|(_, q)| q == p), "{:?} at {dpi} dpi, size {size}", hints[i]);
+            }
         }
-        for idx in 9..=30 {
-            assert_eq!(candidate_digit_label(idx), None, "idx {idx} must not overflow ASCII");
+    }
+
+    #[test]
+    fn labels_are_the_nine_digits_or_letters() {
+        for (keys, labels) in [(0, "123456789"), (1, "ASDFGHJKL")] {
+            for (idx, c) in labels.chars().enumerate() {
+                assert_eq!(candidate_label(keys, idx), Some([c as u16]), "keys {keys} idx {idx}");
+            }
+            for idx in (9..=30).chain([usize::MAX]) {
+                assert_eq!(candidate_label(keys, idx), None, "keys {keys} idx {idx} must not overflow ASCII");
+            }
         }
-        assert_eq!(candidate_digit_label(usize::MAX), None);
+    }
+
+    const MODES: [Mode; 6] = [Mode::VerticalCand, Mode::VerticalCandExpand, Mode::HorizontalCand, Mode::HorizontalCandExpand, Mode::VerticalPred, Mode::HorizontalPred];
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the numbered cells of every mode have the keys the core named, a row that is only shown has the Tab glyph
+    /// whatever it named, and a redraw under the pointer, which draws a copy, has the labels of the first draw.
+    #[test]
+    fn the_labels_of_every_mode_follow_candidate_keys_and_survive_a_redraw() {
+        for mode in MODES {
+            for (keys, labels) in [(0, "123456789"), (1, "ASDFGHJKL")] {
+                for selected in [Some(0), None] {
+                    let shown = HoverSnap {
+                        items: vec![vec![0x4E00]; 9],
+                        mode,
+                        selected,
+                        keys,
+                        footer: FooterSpec::from_parts(mode, 0, 9, 1, false),
+                        metrics: Metrics::new(96),
+                        light: true,
+                        work_w: 1920,
+                        work_h: 1040,
+                        x: 0,
+                        y: 0,
+                    };
+                    let want = if selected.is_none() && !mode.is_candidate_window() { "\u{21E5}" } else { labels };
+                    for (what, snap) in [("first", &shown), ("redraw", &shown.clone())] {
+                        let got: String = (0..45).filter_map(|i| snap.label(i)).map(|[c]| char::from_u32(u32::from(c)).unwrap()).collect();
+                        assert_eq!(got, want, "{what} {mode:?} keys={keys} selected={selected:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same from the core's answer: what `capture` takes from an `Out` has the labels its `candidate_keys` names, and the rest of what the window shows.
+    #[test]
+    fn an_answer_reaches_the_window_with_the_labels_it_names() {
+        for (selected, vertical, columns, mode) in [
+            (3, 0, 0, Mode::HorizontalCand),
+            (3, 0, 9, Mode::HorizontalCandExpand),
+            (3, 1, 0, Mode::VerticalCand),
+            (3, 1, 3, Mode::VerticalCandExpand),
+            (3, 2, 0, Mode::VerticalPred),
+            (-1, 0, 0, Mode::HorizontalPred),
+            (-1, 2, 0, Mode::VerticalPred),
+        ] {
+            for (candidate_keys, labels) in [(0, "123456789"), (1, "ASDFGHJKL")] {
+                let candidates: Vec<Vec<u16>> = (0..9).map(|i| vec![0x4E00 + i]).collect();
+                let out = Out {
+                    candidate_selected: selected,
+                    candidate_vertical: vertical,
+                    candidate_columns: columns,
+                    candidate_first: 9,
+                    candidate_total: 27,
+                    candidate_keys,
+                    candidates: candidates.clone(),
+                    ..crate::tip::empty_out()
+                };
+                let (m, s) = crate::candlayout::mode_of(&out).unwrap();
+                let c = Cells::of(&out, m, s);
+                assert!(c.items == candidates && c.mode == mode && c.selected == usize::try_from(selected).ok());
+                assert_eq!((c.columns, c.candidate_first, c.candidate_total), (columns, 9, 27));
+                let snap = HoverSnap {
+                    footer: FooterSpec::from_parts(c.mode, c.candidate_first, c.candidate_total, 1, false),
+                    items: c.items,
+                    mode: c.mode,
+                    selected: c.selected,
+                    keys: c.keys,
+                    metrics: Metrics::new(96),
+                    light: true,
+                    work_w: 1920,
+                    work_h: 1040,
+                    x: 0,
+                    y: 0,
+                };
+                let got: String = (0..9).filter_map(|i| snap.label(i)).map(|[c]| char::from_u32(u32::from(c)).unwrap()).collect();
+                assert_eq!(got, if selected < 0 { "\u{21E5}" } else { labels }, "{mode:?} candidate_keys={candidate_keys}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    thread_local! {
+        /// The pixels of the last frame `present` handed to the window.
+        pub(super) static PRESENTED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(windows)]
+    pub(super) fn pixels(frame: &Frame) -> Vec<u8> {
+        use windows::Win32::Graphics::Gdi::{GdiFlush, GetObjectW, BITMAP};
+        let mut bm = BITMAP::default();
+        // SAFETY: the live 32-bit DIB section of `frame`, `bmHeight` rows of `bmWidthBytes` at `bmBits`, read before `frame` is dropped.
+        unsafe {
+            let _ = GdiFlush();
+            assert!(GetObjectW(frame.bitmap.into(), std::mem::size_of::<BITMAP>() as i32, Some(std::ptr::from_mut(&mut bm).cast())) != 0 && !bm.bmBits.is_null());
+            std::slice::from_raw_parts(bm.bmBits.cast::<u8>(), bm.bmWidthBytes as usize * bm.bmHeight as usize).to_vec()
+        }
+    }
+
+    /// The same on the window itself: with the pointer over a cell the frame changes, and once it has left the frame is, pixel for pixel, the one that was
+    /// shown, with either set of labels. The two sets differ wherever a cell is numbered, and nowhere else.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_keeps_its_labels_under_the_pointer() {
+        let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let frame = || PRESENTED.with(|p| p.borrow().clone());
+        for mode in MODES {
+            for selected in [Some(0), None] {
+                let numbered = selected.is_some() || mode.is_candidate_window();
+                let [digits, letters] = [0u8, 1].map(|keys| {
+                    let mut v = sample_show(mode, 9, 9);
+                    v.selected = selected;
+                    v.keys = keys;
+                    assert!(show_with_action(&v, None));
+                    let shown = frame();
+                    let (hwnd, _) = window_for_test().expect("candidate window created");
+                    let (x, y) = STATE.with(|s| {
+                        let g = s.borrow();
+                        let r = g.as_ref().unwrap().regions.iter().find(|r| r.target == HitTarget::Item(1)).unwrap().rect;
+                        ((r.left + 2) as i16, (r.top + 2) as i16)
+                    });
+                    // SAFETY: synchronously dispatching mouse messages to our own thread's window.
+                    unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, Some(WPARAM(0)), Some(make_lparam(x, y))) };
+                    assert!(frame() != shown, "{mode:?} keys={keys}: the cell under the pointer is highlighted");
+                    // SAFETY: as above.
+                    unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, Some(WPARAM(0)), Some(LPARAM(0))) };
+                    assert!(frame() == shown, "{mode:?} keys={keys}: the frame before the pointer came");
+                    shown
+                });
+                assert_eq!(digits != letters, numbered, "{mode:?} selected={selected:?}");
+            }
+        }
+        destroy();
+    }
+
+    /// Every label fits the room the layouts leave for it (they are the same for both sets), at every size and scale.
+    #[cfg(windows)]
+    #[test]
+    fn every_label_fits_its_column() {
+        let (_, dw) = factories().expect("Direct2D and DirectWrite");
+        for size in 0u8..=2 {
+            for dpi in [96, 120, 144, 192] {
+                let m = Metrics::for_size(dpi, size);
+                let (_, number_format) = formats(&dw, &m).expect("the fonts");
+                let room = (m.text_x - m.number_x).min(m.expand_text_x - m.expand_number_x).min(m.horiz_num_w);
+                for keys in 0..=1 {
+                    for idx in 0..MAX_VISIBLE_ROWS {
+                        let label = candidate_label(keys, idx).unwrap();
+                        let w = measure_width(&layout(&dw, &label, &number_format, 1000, m.row).unwrap()).unwrap();
+                        assert!(w <= room, "size {size} dpi {dpi} keys {keys} idx {idx}: {w} px in {room}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

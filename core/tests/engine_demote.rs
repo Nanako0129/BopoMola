@@ -166,6 +166,10 @@ fn fixed_demoted_word_total_equals_top1() {
         assert_eq!(o.preedit, "雙側睪丸");
         let total = e.total_score().unwrap();
         assert!((total - score).abs() <= 1e-9, "total {total} vs top-1 {score}");
+        // With the table off the fixed word is not charged either.
+        assert_eq!(e.set_demote(false).unwrap().preedit, "雙側睪丸");
+        let total = e.total_score().unwrap();
+        assert!((total - plain).abs() <= 1e-9, "total {total} vs top-1 without the table {plain}");
     }
 }
 

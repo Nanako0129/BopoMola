@@ -388,4 +388,42 @@ final class UpdatesTests: XCTestCase {
         XCTAssertEqual(UpdateText.permissionOff, "系統設定裡關閉了善解的通知")
         XCTAssertEqual(UpdateText.openNotificationSettings, "打開通知設定")
     }
+
+    /// A last check no clock can give (a damaged preference) must not hold the background check off for good.
+    func testAnImpossibleLastCheckDoesNotStopChecks() {
+        let impossible = [Date(timeIntervalSinceReferenceDate: .nan), Date(timeIntervalSinceReferenceDate: .infinity),
+                          Date(timeIntervalSinceReferenceDate: -.infinity), .distantPast, .distantFuture]
+        for (i, last) in impossible.enumerated() {
+            XCTAssertTrue(Updates.shouldCheck(enabled: true, lastCheck: last, now: now), "case \(i)")
+            XCTAssertFalse(Updates.shouldCheck(enabled: false, lastCheck: last, now: now), "case \(i), toggle off")
+        }
+    }
+
+    func testAStoredLastCheckThatIsNotFiniteIsAbsent() {
+        for (value, kept) in [(Double.nan, false), (.infinity, false), (-.infinity, false), (0, true), (1e9, true)] {
+            let store = MemoryUpdateStore()
+            store.lastCheck = Date(timeIntervalSinceReferenceDate: value)
+            XCTAssertEqual(updates(store).0.lastCheck, kept ? store.lastCheck : nil, "\(value)")
+        }
+    }
+
+    /// The stored newer version is shown in the menu and the window: only something that can be a version is taken.
+    func testAStoredNewerVersionMustLookLikeOne() {
+        func restored(_ v: String) -> String? {
+            let store = MemoryUpdateStore()
+            store.status = ["by": "0.4.7", "result": "available", "available": v]
+            let u = updates(store).0
+            // Without its number the result says nothing either: the page would read 已是最新.
+            XCTAssertEqual(u.result, u.available == nil ? nil : .available)
+            XCTAssertEqual(store.status == nil, u.available == nil)
+            return u.available
+        }
+        for v in ["0.4.8", "1.3.2", "10.20.30", "0.0.0", "1.4.0-beta.1", "1.4.0-rc1+build5", "2", String(repeating: "9", count: 32)] {
+            XCTAssertEqual(restored(v), v)
+        }
+        for v in ["", "v1.4.0", ".1", "-1", "1.4.0\n", "1.4 0", "1.4.0\u{202E}", "１.4.0", "1.4.0/..", "1.4.0新版", String(repeating: "9", count: 33),
+                  String(repeating: "9", count: 200_000)] {
+            XCTAssertNil(restored(v), "\(v.prefix(40).debugDescription), \(v.count) characters")
+        }
+    }
 }

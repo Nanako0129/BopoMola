@@ -16,6 +16,8 @@
 #include <fcitx-config/option.h>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/trackableobject.h>
+#include <fcitx-utils/unixfd.h>
 #include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
@@ -32,7 +34,10 @@
 #include <fcitx/userinterface.h>
 #include <fcitx/userinterfacemanager.h>
 
+#include <sys/socket.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <memory>
 #include <string>
 #include <utility>
@@ -113,9 +118,12 @@ BopomolaQuickSettings quickFromConfig(const fcitx::BopomolaConfig &cfg) {
     return out;
 }
 
-// poll.rs TICK_MS and the reap timer of LINUX-C5 §2.2 item 4.
+// poll.rs TICK_MS (the fallback behind the engine's doorbell, takeBell) and the reap timer of LINUX-C5 §2.2 item 4.
 constexpr uint64_t kPollUs = 30 * 1000;
 constexpr uint64_t kReapUs = 50 * 1000;
+// How late a timer may fire. Not 0: sd-event, fcitx5's event loop, reads that as its default of 250 ms, and the 30 ms poll then came
+// 30 to 280 ms after the key.
+constexpr uint64_t kTimerAccuracyUs = 1000;
 
 struct OutDeleter {
     void operator()(BopomolaOut *o) const { bopomola_out_free(o); }
@@ -155,6 +163,8 @@ public:
 
     BopomolaCtx *ctx;
     std::unique_ptr<fcitx::EventSourceTime> timer;
+    // The auxiliary line of the panel has a hint of ours. Otherwise it is left as it is: other addons write there too.
+    bool hinted = false;
 };
 
 class BopomolaEngine final : public fcitx::InputMethodEngineV2 {
@@ -203,7 +213,8 @@ public:
         const std::string &prog = ic->program();
         BopomolaOut *raw = nullptr;
         uint32_t flags = bopomola_key(client_.get(), st->ctx, static_cast<uint32_t>(key.sym()), static_cast<uint32_t>(key.code()),
-                                      static_cast<uint32_t>(key.states()), event.isRelease(), caps(ic), bytes(prog), prog.size(), &raw);
+                                      static_cast<uint32_t>(key.states()), event.isRelease(), static_cast<uint32_t>(event.time()), caps(ic), bytes(prog),
+                                      prog.size(), &raw);
         OutPtr out(raw);
         apply(ic, st, flags, out.get());
         if (flags & BOPOMOLA_EAT) {
@@ -453,6 +464,7 @@ private:
     void drop(fcitx::InputContext *ic, BopomolaState *st) {
         uint32_t flags = bopomola_release(client_.get(), st->ctx);
         clearPanel(ic);
+        st->hinted = false;
         if (flags & BOPOMOLA_FULL_WIDTH) {
             syncFullWidthAction(ic);
         }
@@ -487,6 +499,7 @@ private:
         if (out) {
             show(ic, out);
         }
+        syncHint(ic, st);
         if (flags & BOPOMOLA_POLL) {
             armPoll(ic, st);
         }
@@ -503,6 +516,24 @@ private:
         if (flags & BOPOMOLA_REAP) {
             armReap();
         }
+        takeBell();
+    }
+
+    // What Enter does while something is marked, and what came of it. In a line of its own: the preedit may be in the panel as well.
+    void syncHint(fcitx::InputContext *ic, BopomolaState *st) {
+        const uint8_t *p = nullptr;
+        size_t n = 0;
+        bopomola_hint(st->ctx, &p, &n);
+        std::string hint(reinterpret_cast<const char *>(p), n);
+        if (hint.empty() && !st->hinted) {
+            return;
+        }
+        st->hinted = !hint.empty();
+        auto &panel = ic->inputPanel();
+        if (panel.auxDown().toString() != hint) {
+            panel.setAuxDown(fcitx::Text(hint));
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        }
     }
 
     void show(fcitx::InputContext *ic, const BopomolaOut *out) {
@@ -514,7 +545,17 @@ private:
         fcitx::Text preedit;
         std::string text = lent(bopomola_out_preedit, out);
         if (!text.empty()) {
-            preedit.append(text, fcitx::TextFormatFlag::Underline);
+            // What is marked stands out. With nothing marked `from` and `to` stay 0, and it is all one piece.
+            size_t from = 0, to = 0;
+            bopomola_out_mark(out, &from, &to);
+            const auto piece = [&](size_t start, size_t end, fcitx::TextFormatFlags format) {
+                if (start < end) {
+                    preedit.append(text.substr(start, end - start), format);
+                }
+            };
+            piece(0, from, fcitx::TextFormatFlag::Underline);
+            piece(from, to, {fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::HighLight});
+            piece(to, text.size(), fcitx::TextFormatFlag::Underline);
             preedit.setCursor(static_cast<int>(bopomola_out_cursor(out)));
         }
         if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
@@ -532,10 +573,12 @@ private:
             auto list = std::make_unique<fcitx::CommonCandidateList>();
             list->setPageSize(static_cast<int>(n));
             list->setLayoutHint(bopomola_out_vertical(out) ? fcitx::CandidateLayoutHint::Vertical : fcitx::CandidateLayoutHint::Horizontal);
-            // An open window: 1-9; the passive prediction row: ⇥ on its first item (Tab enters it), nothing on the rest.
             std::vector<std::string> labels(n);
             for (size_t i = 0; i < n; ++i) {
-                labels[i] = selected >= 0 ? (i < 9 ? std::to_string(i + 1) : std::string()) : (i == 0 ? std::string("⇥") : std::string());
+                const uint8_t *p = nullptr;
+                size_t len = 0;
+                bopomola_out_candidate_label(out, i, &p, &len);
+                labels[i] = std::string(reinterpret_cast<const char *>(p), len);
             }
             list->setLabels(labels);
             for (size_t i = 0; i < n; ++i) {
@@ -554,17 +597,73 @@ private:
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
     }
 
+    // What the poll timer and the doorbell do: ask for a finished rerank or prediction and show it.
+    void tick(fcitx::InputContext *ic) {
+        auto *st = ic->propertyFor(&factory_);
+        BopomolaOut *raw = nullptr;
+        uint32_t flags = bopomola_tick(client_.get(), st->ctx, &raw);
+        OutPtr out(raw);
+        apply(ic, st, flags, out.get());
+    }
+
+    // The engine's doorbell (LINUX-WAKE-1), one per connection: watched from here on. Without one, or when it cannot be watched, the
+    // poll timer alone does the work. Not from the doorbell's own callback, which must not destroy its own source.
+    void takeBell() {
+        if (ringing_) {
+            return;
+        }
+        int fd = bopomola_take_bell(client_.get());
+        if (fd < 0) {
+            return;
+        }
+        // The old source goes before the descriptor it watches.
+        bellSource_.reset();
+        bellFd_.reset();
+        bellFd_ = fcitx::UnixFD::own(fd);
+        try {
+            bellSource_ = instance_->eventLoop().addIOEvent(
+                bellFd_.fd(), fcitx::IOEventFlag::In,
+                [this](fcitx::EventSourceIO *source, int bell, fcitx::IOEventFlags flags) { return onBell(source, bell, flags); });
+        } catch (...) {
+            // addIOEvent throws when the loop does not take the descriptor; typing must not depend on it.
+            bellSource_.reset();
+            bellFd_.reset();
+        }
+    }
+
+    bool onBell(fcitx::EventSourceIO *source, int bell, fcitx::IOEventFlags flags) {
+        char rings[64];
+        ssize_t n = recv(bell, rings, sizeof(rings), MSG_DONTWAIT);
+        if (n > 0) {
+            // The context whose poll timer was armed last, if it still waits: the engine composes for one context at a time.
+            auto *ic = polling_.get();
+            auto *st = ic ? ic->propertyFor(&factory_) : nullptr;
+            if (st && st->timer && st->timer->isEnabled()) {
+                struct Scope {
+                    bool &on;
+                    explicit Scope(bool &b) : on(b) { on = true; }
+                    ~Scope() { on = false; }
+                } scope(ringing_);
+                tick(ic);
+            }
+            return true;
+        }
+        bool again = n < 0 && (errno == EINTR || errno == EAGAIN);
+        if (!again || flags.test(fcitx::IOEventFlag::Err) || flags.test(fcitx::IOEventFlag::Hup)) {
+            // The connection is gone (or the descriptor is broken): the event is level-triggered and would fire forever.
+            source->setEnabled(false);
+        }
+        return true;
+    }
+
     // The poll timer is made once per context and re-armed from its own callback; it is never destroyed inside it.
     void armPoll(fcitx::InputContext *ic, BopomolaState *st) {
+        polling_ = ic->watch();
         if (!st->timer) {
             // The timer lives in the context's property, so it never outlives `ic`.
-            st->timer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUs, 0,
+            st->timer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUs, kTimerAccuracyUs,
                                                             [this, ic](fcitx::EventSourceTime *, uint64_t) {
-                                                                auto *s = ic->propertyFor(&factory_);
-                                                                BopomolaOut *raw = nullptr;
-                                                                uint32_t flags = bopomola_tick(client_.get(), s->ctx, &raw);
-                                                                OutPtr out(raw);
-                                                                apply(ic, s, flags, out.get());
+                                                                tick(ic);
                                                                 return true;
                                                             });
         } else {
@@ -575,7 +674,7 @@ private:
 
     void armReap() {
         if (!reapTimer_) {
-            reapTimer_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kReapUs, 0,
+            reapTimer_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kReapUs, kTimerAccuracyUs,
                                                              [this](fcitx::EventSourceTime *source, uint64_t) {
                                                                  if (bopomola_reap(client_.get())) {
                                                                      source->setNextInterval(kReapUs);
@@ -645,6 +744,11 @@ private:
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;
     // Destroyed before `client_` so every context's handle is freed while the client is still alive.
     fcitx::FactoryFor<BopomolaState> factory_;
+    // The engine's doorbell. The source is declared after its descriptor, so it is destroyed first.
+    fcitx::UnixFD bellFd_;
+    std::unique_ptr<fcitx::EventSourceIO> bellSource_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> polling_;
+    bool ringing_ = false;
     bool fullWidthRegistered_ = false;
     bool simplifiedRegistered_ = false;
     // Last: destroyed first (after explicit unregisterAction in ~BopomolaEngine), strictly before `factory_` and `client_`.

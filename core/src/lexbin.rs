@@ -15,8 +15,8 @@ pub const MAGIC: &[u8; 8] = b"SJLX0001";
 pub const VERSION: u32 = 2;
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie lexbin ", env!("CARGO_PKG_VERSION"));
-/// Invariant 1: the largest file accepted, 64 MiB: 2.6 times the shipped file (25,345,848 bytes when this format was made; docs/spec/lexicon-binary.md §4).
-pub const MAX_FILE: u64 = 64 << 20;
+/// Invariant 1: the largest file accepted, 128 MiB: at least twice the shipped file (docs/spec/lexicon-binary.md §4).
+pub const MAX_FILE: u64 = 128 << 20;
 /// The source files whose size and SHA-256 the header records, in this order: five the lexicon needs, then the optional ones.
 pub const SOURCES: [&str; 6] = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", DIGITS_FILE];
 /// The first `REQUIRED_SOURCES` of `SOURCES` must be there to build or load; each one after has a bit in the header (`SRC_PRESENT_AT`; bit
@@ -516,6 +516,35 @@ impl<'a> CoreView<'a> {
         })
     }
 
+    /// Invariants 22 and 23, entry by entry: the word of every main entry is in `by_word`, whose entry for it is the word's winner. Called with
+    /// 16 (the entries' spans), 20 and 21 (`by_word` is in range, its words strictly ascending) already checked.
+    fn check_entries_by_word(&self) -> R<()> {
+        #[cfg(test)]
+        if by_word_search::forced() {
+            return self.search_every_entry();
+        }
+        let core = self.core;
+        // One bit per entry: `by_word` names it. Each word is in `by_word` once, so a search for the word of a named entry finds the place that
+        // names it, and an entry is no better than itself: both invariants hold for it without the search. Most entries are named (a word with one
+        // reading has one entry). Sized by the entry section's length, never by a count read in the image.
+        let mut named = vec![0u64; core.ents.n.div_ceil(64)];
+        for i in 0..core.by_word.n {
+            let p = self.by_word_at(i) as usize;
+            named[p / 64] |= 1 << (p % 64);
+        }
+        for p in (0..core.main_ents).filter(|p| named[p / 64] >> (p % 64) & 1 == 0) {
+            #[cfg(test)]
+            by_word_search::searched();
+            let Ok(i) = self.word_index(self.word(p)) else { return Err(LexbinError::ByWordMissing) };
+            // The winner: the highest score of the word, a tie going to the row first in the file (the smallest pool offset).
+            let (e, x) = (self.ent(p), self.ent(self.by_word_at(i) as usize));
+            if e.score > x.score || (e.score == x.score && e.off < x.off) {
+                return Err(LexbinError::ByWordWinner);
+            }
+        }
+        Ok(())
+    }
+
     fn validate_variants(&self) -> R<()> {
         let bad = Err(LexbinError::Variants);
         let v = &self.core.variants;
@@ -632,14 +661,7 @@ impl<'a> CoreView<'a> {
         if (1..w).any(|i| self.word_bytes(self.by_word_at(i - 1) as usize) >= self.word_bytes(self.by_word_at(i) as usize)) {
             return Err(E::ByWordOrder);
         }
-        for p in 0..core.main_ents {
-            let Ok(i) = self.word_index(self.word(p)) else { return Err(E::ByWordMissing) };
-            // The winner: the highest score of the word, a tie going to the row first in the file (the smallest pool offset).
-            let (q, e, x) = (self.by_word_at(i) as usize, self.ent(p), self.ent(self.by_word_at(i) as usize));
-            if q != p && (e.score > x.score || (e.score == x.score && e.off < x.off)) {
-                return Err(E::ByWordWinner);
-            }
-        }
+        self.check_entries_by_word()?;
         // F: bits, extra words, variant rows, manual rows.
         if core.overlay_bits.n != w / 64 + 1 || le64(b, core.overlay_bits.off + w / 64 * 8) >> (w % 64) != 0 {
             return Err(E::OverlayBits);
@@ -1152,5 +1174,7 @@ pub fn check_image(bytes: &[u8]) -> Result<(), LexbinError> {
     parse(CoreBytes::Owned(crate::OwnedBytes::Heap(bytes.into()))).map(|_| ())
 }
 
+#[cfg(test)]
+mod by_word_search;
 #[cfg(test)]
 mod tests;

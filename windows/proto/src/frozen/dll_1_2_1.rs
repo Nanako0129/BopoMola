@@ -1,0 +1,404 @@
+//! What the released DLL v1.2.1 (87e5b7afa4a8) does with a key and with a host of another build, cut verbatim for the tests (WIN-PROTO-COMPAT §6.1):
+//! `windows/tip/src/keys.rs`, then `sanitize_mismatched_config`, `poll_snapshot_allowed` and `sanitize_mismatched_out` of `client.rs`, then
+//! `passthrough_commit_char` of `tip.rs`. Only the paths to other modules changed (the types are those of `super::v12`).
+//! Never edited: a released DLL does not change.
+#![allow(dead_code)]
+
+pub const KIND_CHAR: u32 = 1;
+
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CONTROL: u32 = 2;
+pub const MOD_CAPS: u32 = 16;
+
+/// The `ShanjieKey` the host gets (docs/spec/windows-tip.md §5.3).
+pub use super::v12::Key;
+use super::v12::settings::HALF_PUNCT_ALL_MASK;
+use super::v12::{self as shanjie_win_proto, snapshot_ok, ClientConfig, Out};
+
+/// Modifier state read by the sink with `GetKeyState`.
+#[derive(Clone, Copy, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub win: bool,
+    pub caps: bool,
+}
+
+/// `VK_PRIOR` and `VK_NEXT` are absent on purpose: `map_key` adds them only while the candidate window is open (docs/spec/windows-tip.md §3.6).
+const SPECIAL: [(u32, u32); 12] = [
+    (0x20, 2),  // VK_SPACE
+    (0x0D, 3),  // VK_RETURN
+    (0x08, 4),  // VK_BACK
+    (0x2E, 5),  // VK_DELETE
+    (0x1B, 6),  // VK_ESCAPE
+    (0x25, 7),  // VK_LEFT
+    (0x27, 8),  // VK_RIGHT
+    (0x26, 9),  // VK_UP
+    (0x28, 10), // VK_DOWN
+    (0x24, 11), // VK_HOME
+    (0x23, 12), // VK_END
+    (0x09, 13), // VK_TAB
+];
+
+/// The keycap on a US keyboard without Shift: the standard zhuyin layout is physical, so a fixed table, never `ToUnicode`.
+const OEM: [(u32, char); 11] = [
+    (0xBA, ';'),  // VK_OEM_1
+    (0xBF, '/'),  // VK_OEM_2
+    (0xC0, '`'),  // VK_OEM_3
+    (0xDB, '['),  // VK_OEM_4
+    (0xDC, '\\'), // VK_OEM_5
+    (0xDD, ']'),  // VK_OEM_6
+    (0xDE, '\''), // VK_OEM_7
+    (0xBB, '='),  // VK_OEM_PLUS
+    (0xBD, '-'),  // VK_OEM_MINUS
+    (0xBC, ','),  // VK_OEM_COMMA
+    (0xBE, '.'),  // VK_OEM_PERIOD
+];
+
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+/// `PAGE_UP` and `PAGE_DOWN` of shanjie.h.
+const KIND_PAGE_UP: u32 = 14;
+const KIND_PAGE_DOWN: u32 = 15;
+
+/// `None` for a key the core never sees (Alt or Win held, or a key outside the table): the key goes to the app.
+/// `page_keys_open`: `out.candidate_vertical == 1 && out.candidate_selected >= 0` (vertical candidate window open).
+/// Page Up and Page Down map ONLY then and only with no modifier held: on an entered vertical prediction row
+/// (`candidate_vertical == 2`) or a passive prediction row (`candidate_selected == -1`), `page_keys_open` is false so
+/// `OnTestKeyDown` returns FALSE and never swallows `VK_PRIOR`/`VK_NEXT` into `VK_PROCESSKEY` (WIN-W2 §1.3).
+pub fn map_key(vk: u32, m: Mods, page_keys_open: bool) -> Option<Key> {
+    if m.alt || m.win {
+        return None;
+    }
+    let modifiers = (m.shift as u32 * MOD_SHIFT) | (m.ctrl as u32 * MOD_CONTROL) | (m.caps as u32 * MOD_CAPS);
+    let (kind, ch) = if let Some(&(_, kind)) = SPECIAL.iter().find(|(v, _)| *v == vk) {
+        (kind, 0)
+    } else if (vk == VK_PRIOR || vk == VK_NEXT) && page_keys_open && modifiers == 0 {
+        (if vk == VK_PRIOR { KIND_PAGE_UP } else { KIND_PAGE_DOWN }, 0)
+    } else if let Some(&(_, c)) = OEM.iter().find(|(v, _)| *v == vk) {
+        (KIND_CHAR, c as u32)
+    } else if (0x30..=0x39).contains(&vk) {
+        (KIND_CHAR, vk) // '0'..'9' have the VK of their character
+    } else if (0x41..=0x5A).contains(&vk) {
+        (KIND_CHAR, vk + 0x20) // 'A'..'Z' to 'a'..'z'
+    } else {
+        return None;
+    };
+    Some(Key { kind, ch, modifiers })
+}
+
+/// True iff Page Up / Page Down should be claimed (`candidate_vertical == 1 && candidate_selected >= 0`).
+pub fn page_keys_open(out: &shanjie_win_proto::Out) -> bool {
+    out.candidate_vertical == 1 && out.candidate_selected >= 0
+}
+
+/// The keycaps whose Shift form is a punctuation key of docs/spec/keys-and-composition.md §8.1 (Shift+, gives ，, Shift+1 gives ！, …).
+const SHIFT_PUNCT: [char; 13] = [',', '.', '/', '1', ';', '\\', '=', '[', ']', '9', '0', '`', '\''];
+
+/// Key scheme 1 (Win11 Microsoft Bopomofo): the 6 active `Ctrl+<symbol>` keys, 5 active `Ctrl+Shift+<symbol>` keys,
+/// and 5 plain symbol keys (`'`, `=` are Zhuyin on ETen; plain `` ` `` enters rule 2b backtick leader so it is eaten).
+const MS_CTRL_PUNCT: [char; 6] = [',', '.', ';', '\'', '[', ']'];
+const MS_CTRL_SHIFT_PUNCT: [char; 5] = ['1', '/', ';', '[', ']'];
+const MS_PLAIN_PUNCT: [char; 5] = ['[', ']', '\\', '\'', '='];
+
+/// Bit positions in `ClientConfig.half_punct_mask` for `MOD_SHIFT` character keys (bits 0..=20 in `shanjie.h` / `core/src/engine.rs`).
+const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
+    ('`', 0),
+    ('1', 1),
+    ('2', 2),
+    ('3', 3),
+    ('4', 4),
+    ('5', 5),
+    ('6', 6),
+    ('7', 7),
+    ('8', 8),
+    ('9', 9),
+    ('0', 10),
+    ('-', 11),
+    ('=', 12),
+    ('[', 13),
+    (']', 14),
+    ('\\', 15),
+    (';', 16),
+    ('\'', 17),
+    (',', 18),
+    ('.', 19),
+    ('/', 20),
+];
+
+/// `OnTestKeyDown` does not advance the engine, so it can only say "may eat". Any key with `MOD_CAPS` is ALWAYS refused here (even with a composition or
+/// candidate window open), because `core/src/engine.rs` Rule 1 never handles `MOD_CAPSLOCK` in any state and leaves the composition untouched; refusing it in
+/// `OnTestKeyDown` keeps IMM32/CUAS hosts from swallowing `CapsLock+...` as `VK_PROCESSKEY`. Otherwise, with a composition or a candidate window open every
+/// mapped key may be eaten, whatever the config; that covers what the core takes with a window open (rules 3v-8, and rules 3m-8m of scheme 1: the digits 1-9,
+/// Up, Down, Left, Right, Space, Enter, Esc, Backspace, Page Up, Page Down, and in scheme 1 every other key too), checked against the real core by the host
+/// crate's `window_keys_match_the_core`.
+/// Without one, exactly the keys the core handles with an empty composition under `cfg` (`key_scheme`, `layout`, `punct_layout`,
+/// `half_punct_mask`, `english`, `abbreviation`, from this connection's `Welcome` / `T_CONFIG`; this module never reads the registry):
+/// - plain (`modifiers == 0`) character keys:
+///   - `layout ∈ {2, 3}` (Flypy / Pinyin): `'a'..='z'` and punctuation (`key_scheme == 0`: `, . ; / \` `[` `]` `` ` `` `'`; `key_scheme == 1`: `, . ; /`)
+///     are eaten while `'0'..='9'`, `'-'`, `'='`, and (in scheme 1) `MS_PLAIN_PUNCT` pass through;
+///   - `key_scheme == 0` (Mac, Zhuyin): every mapped key on Standard (`layout == 0`), and every mapped key EXCEPT `'5'` and `'6'` on ETen (`layout == 1`, where
+///     `5` and `6` are neither Zhuyin, tone, nor `PLAIN_PUNCT`, so the core passes them through);
+///   - `key_scheme == 1` (MS, Zhuyin): passes through `MS_PLAIN_PUNCT` (`[ ] \ ' =`) when not Zhuyin/tone on the layout (ETen keeps `'` `=` as Zhuyin; ETen `5` `6` still pass through); plain `` ` `` enters the rule 2b backtick leader and is eaten on both Zhuyin layouts;
+/// - `MOD_SHIFT`:
+///   - `Shift+A..Z` when `english_shadow` (`cfg.english && cfg.layout == 0 && !cfg.abbreviation`) is true (both schemes);
+///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`);
+///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo);
+/// - `MOD_CONTROL`: `\` in scheme 0; `,` `.` `;` `'` `[` `]` in scheme 1 (`Ctrl+\` passes through in scheme 1).
+/// - `MOD_CONTROL | MOD_SHIFT`: `1` `/` `;` `[` `]` in scheme 1 (passes through in scheme 0).
+/// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!english_shadow`, Caps Lock on, other modifiers. Those must be
+/// refused here: in an IMM32 host a key `OnTestKeyDown` claims is lost when `OnKeyDown` then lets it go (docs/spec/windows-tip.md §5.4).
+pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> bool {
+    if k.modifiers & MOD_CAPS != 0 {
+        return false;
+    }
+    if composing || window {
+        return true;
+    }
+    if k.kind != KIND_CHAR {
+        return false;
+    }
+    let Some(ch) = char::from_u32(k.ch) else {
+        return false;
+    };
+    let ms = cfg.key_scheme == 1;
+    let eten = cfg.layout == 1;
+    let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
+    let english_shadow = cfg.english && cfg.layout == 0 && !cfg.abbreviation;
+    match k.modifiers {
+        0 => {
+            if flypy_or_pinyin {
+                return ch.is_ascii_lowercase()
+                    || matches!(ch, ',' | '.' | ';' | '/')
+                    || (!ms && matches!(ch, '`' | '[' | ']' | '\\' | '\''));
+            }
+            if eten && (ch == '5' || ch == '6') {
+                return false;
+            }
+            if ms && MS_PLAIN_PUNCT.contains(&ch) {
+                return eten && (ch == '\'' || ch == '=');
+            }
+            true
+        }
+        MOD_SHIFT => {
+            if english_shadow && ch.is_ascii_lowercase() {
+                return true;
+            }
+            if ms {
+                return false;
+            }
+            if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch) {
+                if (cfg.half_punct_mask >> u32::from(bit)) & 1 == 1 {
+                    return true;
+                }
+            }
+            SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch))
+        }
+        MOD_CONTROL => {
+            if ms {
+                MS_CTRL_PUNCT.contains(&ch)
+            } else {
+                ch == '\\'
+            }
+        }
+        m if m == (MOD_CONTROL | MOD_SHIFT) => ms && MS_CTRL_SHIFT_PUNCT.contains(&ch),
+        _ => false,
+    }
+}
+
+const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
+    ClientConfig {
+        config_gen: 0,
+        key_scheme,
+        layout: 0,
+        punct_layout: 1,
+        half_punct_mask: HALF_PUNCT_ALL_MASK,
+        english: true,
+        shift_toggle: false,
+        shift_side: 0,
+        cjk_spacing: false,
+        prediction: false,
+        browser_first_syllable: false,
+        abbreviation: false,
+        candidate_vertical: true,
+        profile_mode: 0,
+        diag_log: true,
+        rerank_levels_mask: 0,
+        learning_status_flags: 0,
+        demote_sensitive: true,
+        rerank: true,
+        loaded_packs_mask: 0,
+        app_chat_state: 0,
+        update_avail: (0, 0, 0),
+        candidate_size: 0,
+    }
+}
+
+/// `may_eat` with an empty composition for a thread that has no connection yet, so no `Welcome` and no config: only a key that NO valid
+/// `(key_scheme, layout, punct_layout, half_punct_mask, english, abbreviation)` eats is refused without connecting (the caller then connects
+/// for any other key, including `Shift+A..Z`, and decides again with the live `ClientConfig` it learns).
+pub fn may_eat_either(k: Key) -> bool {
+    const MAX_0: ClientConfig = max_eat_cfg(0);
+    const MAX_1: ClientConfig = max_eat_cfg(1);
+    may_eat(&MAX_0, false, false, k) || may_eat(&MAX_1, false, false, k)
+}
+
+/// Maps an unshifted US keycap character to its Shift character (`0x21..=0x7E`).
+fn shift_ascii_char(c: char) -> Option<char> {
+    Some(match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        ';' => ':',
+        '/' => '?',
+        '`' => '~',
+        '[' => '{',
+        '\\' => '|',
+        ']' => '}',
+        '\'' => '"',
+        '=' => '+',
+        '-' => '_',
+        ',' => '<',
+        '.' => '>',
+        _ => return None,
+    })
+}
+
+/// Translates a printable ASCII key (without Ctrl/Alt/Win/Caps) when `ascii_mode && composing && layout == 0 && !abbreviation`
+/// into `Key { kind: KIND_CHAR, ch: shifted_ascii, modifiers: 0 }` (matching `core/src/engine.rs:4989` and `shanjie.h:411`).
+/// Non-char keys and keys with Ctrl or Caps Lock pass through untouched.
+pub fn translate_ascii_composing(k: Key) -> Key {
+    if k.kind != KIND_CHAR {
+        return k;
+    }
+    if k.modifiers == 0 && (0x21..=0x7E).contains(&k.ch) {
+        return k;
+    }
+    if k.modifiers == MOD_SHIFT {
+        if let Some(shifted) = char::from_u32(k.ch).and_then(shift_ascii_char) {
+            return Key { kind: KIND_CHAR, ch: u32::from(shifted), modifiers: 0 };
+        }
+    }
+    k
+}
+
+/// Maps a US physical key + modifiers to the printable ASCII character it produces when
+/// passed through to an app (Rule 21 / `composing_before && !out.handled` while `OnTestKeyDown`
+/// already claimed the key, docs/spec/windows-tip.md §3.6/§3.7).
+pub fn passthrough_ascii(vk: u32, m: Mods) -> Option<char> {
+    if m.ctrl || m.alt || m.win {
+        return None;
+    }
+    if (0x41..=0x5A).contains(&vk) {
+        let ch = if m.shift ^ m.caps { vk } else { vk + 0x20 };
+        return char::from_u32(ch);
+    }
+    if (0x30..=0x39).contains(&vk) {
+        let base = char::from_u32(vk)?;
+        return if m.shift { shift_ascii_char(base) } else { Some(base) };
+    }
+    if let Some(&(_, base)) = OEM.iter().find(|(v, _)| *v == vk) {
+        return if m.shift { shift_ascii_char(base) } else { Some(base) };
+    }
+    if vk == 0x20 {
+        return Some(' ');
+    }
+    None
+}
+
+/// Returns `true` for typing keys (printable ASCII letters/digits/symbols without Ctrl/Alt/Win/Caps,
+/// or Space without Ctrl/Alt/Win) used by `IdleModeHintTracker` (docs/spec/keys-and-composition.md §9.4).
+pub fn is_typing_key(vk: u32, m: Mods) -> bool {
+    if m.ctrl || m.alt || m.win {
+        return false;
+    }
+    if vk == 0x20 {
+        return true;
+    }
+    !m.caps && passthrough_ascii(vk, m).is_some()
+}
+
+/// `cand.rs`.
+const MAX_VISIBLE_ROWS: usize = 9;
+
+/// Clamps UI feature flags to safe single-column defaults when `Welcome.build_hash != proto::BUILD_HASH`,
+/// preserving `key_scheme`, `layout`, and `config_gen` so basic composition continues cleanly.
+pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig {
+    cfg.candidate_vertical = true;
+    cfg.prediction = false;
+    cfg.english = false;
+    cfg.shift_toggle = false;
+    cfg.shift_side = 0;
+    cfg.browser_first_syllable = false;
+    cfg.abbreviation = false;
+    cfg.cjk_spacing = false;
+    // PROTO 6 fields degraded safely on build_hash mismatch (WIN-W12).
+    cfg.loaded_packs_mask = 0;
+    cfg.app_chat_state = shanjie_win_proto::APP_CHAT_HIDDEN;
+    cfg.update_avail = (0, 0, 0);
+    // PROTO 11 field degraded safely to standard size (WIN-CAND-SIZE).
+    cfg.candidate_size = 0;
+    cfg
+}
+
+/// Returns whether a polled `Out` snapshot is valid for `layout`:
+/// `proto::snapshot_ok(out)` must hold, and an open top-of-page candidate bar
+/// (`candidate_selected >= 0`) is allowed only for Flypy (`layout == 2`) and Pinyin (`layout == 3`).
+pub(crate) fn poll_snapshot_allowed(layout: u8, out: &Out) -> bool {
+    snapshot_ok(out) && (out.candidate_selected < 0 || matches!(layout, 2 | 3))
+}
+
+/// Degrades an `Out` from a mismatched host build into safe single-column vertical form
+/// satisfying `proto::out_ok`: clears closed/empty/passive-prediction candidate states
+/// uniformly, caps open candidate windows at `MAX_VISIBLE_ROWS` (9) single-column
+/// vertical rows (`candidate_vertical = 1`, `candidate_columns = 0`), clamps
+/// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
+/// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
+/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`).
+pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
+    out.pred_pending = false;
+    out.english_run_utf16_start = 0;
+    out.english_run_utf16_len = 0;
+    out.active_span_utf16_start = 0;
+    out.active_span_utf16_len = 0;
+    out.unfinished_span_utf16_start = 0;
+    out.unfinished_span_utf16_len = 0;
+    if out.candidate_selected < 0 || out.candidates.is_empty() || out.preedit.is_empty() {
+        out.candidates.clear();
+        out.candidate_selected = -1;
+        out.candidate_first = 0;
+        out.candidate_total = 0;
+        out.candidate_vertical = 0;
+        out.candidate_columns = 0;
+    } else {
+        out.candidate_vertical = 1;
+        out.candidate_columns = 0;
+        out.candidates.truncate(MAX_VISIBLE_ROWS);
+        let max_sel = (out.candidates.len() - 1) as i32;
+        out.candidate_selected = out.candidate_selected.clamp(0, max_sel);
+        let len = out.candidates.len() as u32;
+        out.candidate_first = out.candidate_first.min(u32::MAX - len);
+        out.candidate_total = out.candidate_total.max(out.candidate_first + len);
+    }
+}
+
+/// Returns the printable ASCII character to insert directly when `OnTestKeyDown` already claimed
+/// the key (`composing_before == true`) and the core returned without handling the key itself
+/// (`!out.handled && out.preedit.is_empty() && out.candidate_selected < 0`, e.g. Rule 21), so
+/// IMM32/CUAS hosts do not swallow `VK_PROCESSKEY`.
+pub(crate) fn passthrough_commit_char(composing_before: bool, out: &Out, vk: u32, mods: Mods) -> Option<char> {
+    if composing_before && !out.core_error && !out.handled && out.preedit.is_empty() && out.candidate_selected < 0 {
+        passthrough_ascii(vk, mods)
+    } else {
+        None
+    }
+}

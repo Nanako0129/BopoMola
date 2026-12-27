@@ -528,6 +528,74 @@ fn a_boundary_model_keys_cli_rows_with_key_for_len() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// docs/spec/semantic-rerank.md §2.1, §3.2, §5.2, §9: with `--context` the CLI keys a version 7 (`SJTL0007`, `flags = 3`) model
+/// with `TinyLm::key_for_len` (`ctx - 2 - n`), prints `+sep:K+eos`, scores candidates with trailing `[EOS]` matching `TinyLm::ll_many`
+/// (including `--tinylm-scores-topk 16`), reranks a 62-char candidate, and keeps a 63-char candidate first as `TooLong`.
+#[test]
+fn a_v7_eos_model_keys_and_scores_cli_rows() {
+    let lm = lm_path();
+    let (dir, _) = tmp_with_sjtl("v7", Path::new(&lm));
+    let mut b = std::fs::read(root().join("eval/golden/tinylm-tiny/tiny-int8-v7.sjtl")).unwrap();
+    b[HASH_AT..HASH_AT + 32].copy_from_slice(&sha_bytes(Path::new(&lm)));
+    b[212..244].fill(0); // tuned without a side file
+    let v7file = dir.join("m7.sjtl");
+    std::fs::write(&v7file, b).unwrap();
+
+    // 4 normal rows + 1 62-char row (fits [BOS]+62+[EOS]=64) + 1 63-char row (TooLong under SJTL0007)
+    let rows = dir.join("rows.txt");
+    let ctxs = ["昨天我們去看了Joe的表演，", "我們都說，你好嗎？他說：", "", "我們"];
+    let mut rows_txt = ctxs.iter().map(|c| format!("{c}|你好嗎|ㄋㄧˇ ㄏㄠˇ ㄇㄚ˙\n")).collect::<String>();
+    let syl62 = std::iter::repeat("ㄨㄛˇ").take(62).collect::<Vec<_>>().join(" ");
+    let syl63 = std::iter::repeat("ㄨㄛˇ").take(63).collect::<Vec<_>>().join(" ");
+    rows_txt.push_str(&format!("我們|{}|{syl62}\n", "我".repeat(62)));
+    rows_txt.push_str(&format!("我們|{}|{syl63}\n", "我".repeat(63)));
+    std::fs::write(&rows, rows_txt).unwrap();
+
+    let dump = dir.join("ctx.dump");
+    let o = run(&["--lm", &lm, "--profile", "chat", "--rows", rows.to_str().unwrap(), "--context", "--dump", dump.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let dump_str = std::fs::read_to_string(&dump).unwrap();
+    let cands_n = |row: &str, topk: usize| -> Vec<String> {
+        dump_str
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f[0] == row && f[1].parse::<usize>().unwrap() <= topk).then(|| f[2].to_string())
+            })
+            .collect()
+    };
+
+    let out = dir.join("s.jsonl");
+    let o = run(&[
+        "--lm", &lm, "--profile", "chat", "--rows", rows.to_str().unwrap(), "--context",
+        "--tinylm", v7file.to_str().unwrap(),
+        "--tinylm-scores", out.to_str().unwrap(),
+        "--tinylm-scores-topk", "16",
+    ]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let stdout = text(&o.stdout);
+    let stderr = text(&o.stderr);
+    assert!(stdout.contains("+sep:4+eos"), "missing +sep:4+eos in {stdout}");
+    let (_, long_rows) = parse_and_assert_rerank_stderr_line(&stderr);
+    assert_eq!(long_rows, 1, "expected exactly the 63-char row to be TooLong; stderr:\n{stderr}");
+
+    let model = core::tinylm::TinyLm::load(&v7file).unwrap();
+    assert_eq!((model.boundary_k(), model.use_eos()), (Some(4), true));
+    let lines: Vec<String> = std::fs::read_to_string(&out).unwrap().lines().map(String::from).collect();
+    assert_eq!(lines.len(), 6);
+    for (i, line) in lines.iter().take(4).enumerate() {
+        let c16 = cands_n(&(i + 1).to_string(), 16);
+        let max_top8 = c16.iter().take(8).map(|s| s.chars().count()).max().unwrap();
+        let key = model.key_for_len(ctxs[i], max_top8);
+        let want = model.ll_many(&c16.iter().map(|c| (key.as_str(), c.as_str())).collect::<Vec<_>>()).unwrap();
+        assert_eq!(list_of(line, "ll"), want, "v7 row {}", i + 1);
+    }
+    // Row 5 (62-char): must have finite ll; Row 6 (63-char): TooLong -> no ll field
+    assert!(lines[4].contains("\"ll\": ["), "62-char row should be scored: {}", lines[4]);
+    assert!(!lines[5].contains("\"ll\":"), "63-char row should be TooLong (no ll): {}", lines[5]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Verifies that `stderr` has a `tinylm: rerank n=...` line matching both `tools/bench.py`'s `RERANK` regex and
 /// `scripts/ci/latency_gate.py`'s `RERANK` regex, returning `(n, rows_kept_first)`.
 fn parse_and_assert_rerank_stderr_line(stderr: &str) -> (usize, usize) {

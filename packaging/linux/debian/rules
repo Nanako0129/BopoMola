@@ -79,6 +79,9 @@ override_dh_auto_build:
 override_dh_auto_install:
 	install -Dm0755 target/release/bopomola-engine debian/bopomola-engine$(ENGINE)
 	install -Dm0644 debian/bopomola.xml debian/bopomola-engine/usr/share/ibus/component/bopomola.xml
+	set -e; for n in 16 22 24 32 48 64 128 256; do \
+	  install -Dm0644 packaging/linux/icons/hicolor/$${n}x$${n}/apps/bopomola.png debian/bopomola-engine/usr/share/icons/hicolor/$${n}x$${n}/apps/bopomola.png; \
+	done
 	install -Dm0644 debian/vendored-crates-engine.txt debian/bopomola-engine/usr/share/doc/bopomola-engine/vendored-crates.txt
 	install -Dm0755 debian/settings-ws/target/release/bopomola-settings debian/bopomola-settings$(SETTINGS)
 	install -Dm0644 linux/settings/data/dev.bopomola.Settings.desktop debian/bopomola-settings/usr/share/applications/dev.bopomola.Settings.desktop

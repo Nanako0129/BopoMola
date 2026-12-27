@@ -53,3 +53,12 @@ pub(crate) static GDI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(all(windows, test))]
 mod r2_tests;
+
+/// Tests only: what is left in freed memory (`windows/proto`), for the tests of `client`.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../proto/src/freed.rs"]
+mod freed;
+/// The core is there for these tests only (`Cargo.toml`), and not in the 32-bit build.
+#[cfg(all(test, target_pointer_width = "64"))]
+mod inflight_core_tests;

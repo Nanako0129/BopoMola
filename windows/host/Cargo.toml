@@ -16,9 +16,10 @@ release-ids = ["shanjie-win-proto/release-ids"]
 [dependencies]
 shanjie-win-proto = { path = "../proto" }
 
-# The engine module's tests run on every platform (main.rs); off Windows the core is needed only by them.
-[target.'cfg(not(windows))'.dev-dependencies]
-shanjie_core = { package = "core", path = "../../core" }
+# The engine module's tests run on every platform (main.rs); off Windows the core is needed only by them. They read what the core keeps of the text
+# (`kept-probe`), which no shipping build has: a dev-dependency's feature stays out of `cargo build` (resolver 2; scripts/check-kept-probe.sh).
+[dev-dependencies]
+shanjie_core = { package = "core", path = "../../core", features = ["kept-probe"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

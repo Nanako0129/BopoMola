@@ -17,7 +17,8 @@
 //! `--predidx-bin FILE` (measurement only, docs/spec/prediction-index-binary.md §6; needs `--lexicon-bin`) maps the core part of the prediction index
 //! and the capped scores of the always-on lexicon from that `.sjpi` instead of building them when the model loads; a file that fails a check
 //! ends the run with the check's name. Every run prints `predidx: source=mmap` or `predidx: source=text`, then `capped: source=mmap` or
-//! `capped: source=text`, then `digits: source=mmap`, `text` or `none` (the digit table: read in place from the mapped `.sjlx`, built from
+//! `capped: source=text`, then `one-syllable: entries=N` (the one-syllable entries whose reading term and model id are worked out at the load,
+//! docs/spec/decoder.md §5), then `digits: source=mmap`, `text` or `none` (the digit table: read in place from the mapped `.sjlx`, built from
 //! `digits.tsv`, or not there), then `lmidx: source=mmap` or `lmidx: source=text`, on stderr.
 //! `--lmidx-bin FILE` (measurement only, docs/spec/models.md §2.4) maps the n-gram model's word offsets and back-off weights from that `.sjli`
 //! instead of the file beside the model, if any; every element is checked against the model and a file that fails ends the run with the check's name.
@@ -320,6 +321,7 @@ fn run() -> Result<(), String> {
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
+    eprintln!("one-syllable: entries={}", e.one_syllable_entries());
     eprintln!("digits: source={}", e.digits_source());
     eprintln!("english_auto: source={}", e.english_auto_source());
     eprintln!("lmidx: source={}", e.lmidx_source());

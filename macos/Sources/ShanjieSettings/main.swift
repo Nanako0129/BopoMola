@@ -57,6 +57,13 @@ final class SettingsPanel: NSPanel {
             performClose(nil)
             return true
         }
+        return Self.edit(event, from: self) || super.performKeyEquivalent(with: event)
+    }
+
+    /// The text field's editing keys, which come from a main menu elsewhere.
+    static func edit(_ event: NSEvent, from sender: NSWindow) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
         let action: Selector?
         switch (flags, key) {
         case (.command, "a"): action = #selector(NSText.selectAll(_:))
@@ -67,8 +74,8 @@ final class SettingsPanel: NSPanel {
         case ([.command, .shift], "z"): action = Selector(("redo:"))
         default: action = nil
         }
-        if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
-        return super.performKeyEquivalent(with: event)
+        guard let action else { return false }
+        return NSApp.sendAction(action, to: nil, from: sender)
     }
 }
 
@@ -88,6 +95,17 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) {
             [weak self] _ in MainActor.assumeIsolated { self?.refit() }
         }
+        // A sheet is a window of its own, made by SwiftUI: neither this delegate nor `SettingsPanel` sees it come to the front or its keys.
+        NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let sheet = event.window, sheet.sheetParent != nil else { return event }
+            return SettingsPanel.edit(event, from: sheet) ? nil : event
+        }
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        guard let window, (notification.object as? NSWindow)?.sheetParent === window else { return }
+        model.refreshExternal()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -128,6 +146,12 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .show(let page):
             if let page { navigation.page = page }
             show()
+        case .showUserWords:
+            navigation.page = .memory
+            model.closeDiagPreview()  // a window has one sheet at a time
+            show()
+            // Once the page is there: the list is a sheet of it.
+            DispatchQueue.main.async { [self] in MainActor.assumeIsolated { model.apply(e) } }
         case .close: window?.close()
         default: model.apply(e)
         }
@@ -163,20 +187,17 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { exit(0) }
     }
 
-    /// The glass runs under the title bar (docs/spec/macos-shell.md §9.2). 32 pt on the machine (review probe).
+    /// The backdrop runs under the title bar (docs/spec/macos-shell.md §9.2). 32 pt on the machine (review probe).
     static let titleBarHeight = NSWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled, .closable]).height - 100
 
     private func makeWindow() -> SettingsPanel {
-        // The system's frosted material behind the content, never around it; the SwiftUI form sits on top with its own background hidden.
-        let glass = NSVisualEffectView()
-        glass.material = SettingsWindowStyle.backgroundMaterial
-        glass.blendingMode = .behindWindow
-        glass.state = .active
+        // Behind the content, never around it: glass under the sidebar, opaque under the form; both SwiftUI columns hide their own background.
+        let backdrop = SettingsBackdrop(sidebarWidth: SettingsForm.sidebarWidth)
         let host = NSHostingView(rootView: SettingsForm(model: model, appLabels: appLabels, navigation: navigation))
         host.safeAreaRegions = []
         host.sizingOptions = []
         let container = NSView()
-        let layers: [(NSView, CGFloat)] = [(glass, 0), (host, Self.titleBarHeight)]
+        let layers: [(NSView, CGFloat)] = [(backdrop, 0), (host, Self.titleBarHeight)]
         for (v, top) in layers {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)

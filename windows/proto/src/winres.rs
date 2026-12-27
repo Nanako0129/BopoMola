@@ -552,4 +552,36 @@ mod tests {
         let mut res = vec![0u8; 32];
         append_icon_res(&mut res, &[0, 0, 2, 0, 1, 0]);
     }
+
+    #[test]
+    fn parse_version_refuses_text_that_only_looks_like_a_version() {
+        let long = format!("1.2.{}", "9".repeat(100));
+        for bad in ["1.2.3\0", "1..3", ".1.2", "1.2.3.", "\u{FF11}.2.3", "1.2.-3", "1.2.+3", " 1.2.3", "1.2.3\n", "", "..", &long] {
+            assert!(parse_version(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// What parses is written back the same: one spelling per version.
+    #[test]
+    fn a_version_has_one_spelling() {
+        use crate::tests::{Rng, Round};
+        const SEED: u64 = 0xD131_0BA6_98DF_B5AC;
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let mut parsed = 0;
+        for i in 0..100_000 {
+            at.1 = i;
+            let s = if r.below(4) == 0 {
+                (0..r.below(12)).map(|_| char::from(b"0123456789..+- \0"[r.below(16)])).collect::<String>()
+            } else {
+                let mut part = |max: usize| format!("{}{}", if r.below(16) == 0 { "0" } else { "" }, r.below(max));
+                format!("{}.{}.{}", part(300), part(300), part(70_000))
+            };
+            if let Ok((a, b, c)) = parse_version(&s) {
+                assert_eq!(format!("{a}.{b}.{c}"), s);
+                assert!(a <= 255 && b <= 255);
+                parsed += 1;
+            }
+        }
+        assert!(parsed > 20_000, "{parsed} parsed");
+    }
 }

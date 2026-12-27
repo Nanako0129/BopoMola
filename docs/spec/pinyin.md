@@ -11,7 +11,7 @@
 ## 1. 啟用方式
 
 - 透過既有 C ABI 的 `layout = 3` 建立引擎（`shanjie_engine_new`、`shanjie_engine_new_packs`、`shanjie_engine_new_shared`：`0` 標準注音、`1` 倚天注音、`2` 雙拼（預設微軟雙拼）、`3` 漢語拼音；`>= 4` 回 `SHANJIE_ERR_INVALID` = 2）。不另開 `set_pinyin` 介面。
-- 切換排列走與標準／倚天／雙拼相同的重建生命週期（macOS `Shell.selectLayout`、Windows `MenuAction::SetLayoutPinyin`）。
+- 切換到漢語拼音和其他排列走同一條路：核心的 `shanjie_engine_set_layout` 在原來的引擎上換（模式索引 `PatternIndex` 由另一條執行緒建，離開時釋放，`docs/spec/c-abi.md` §4.2、§5.2），或由殼用 `layout = 3` 重建引擎（Windows `MenuAction::SetLayoutPinyin`）。macOS 的入口是 `Shell.selectLayout`。
 
 ## 2. 前端：一串字母到候選
 

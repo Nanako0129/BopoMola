@@ -258,6 +258,8 @@ impl TinyLm {
             .map(|n| tree.path_to(n))
             .collect();
         let rows = paths.len();
+        #[cfg(test)]
+        ask_counter::ROWS.with(|c| c.set(c.get() + rows));
         let rd = mul_checked(rows, d);
         let x = ensure_len(&mut scratch.x, rd);
         let ln = ensure_len(&mut scratch.ln, rd);
@@ -501,6 +503,19 @@ mod tests {
         assert_eq!(n.token, 0);
         assert!(n.kv.iter().chain(n.hidden.iter()).all(|&x| x == 0.0));
         assert!(n.next.iter().all(|&e| e == (0, 0.0)));
+    }
+
+    #[test]
+    fn overlapping_clears_forget_rows_written_after_the_first_epoch_change() {
+        let m = TinyLm::parse(include_bytes!("../../../eval/golden/tinylm-tiny/tiny-int8-v7.sjtl")).unwrap();
+        assert!(m.use_eos());
+        // A clear advanced the epoch but has not locked the slot yet. Another engine sharing the model scores in that epoch.
+        m.tree_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        m.rerank_ll_kept(Backend::Plain, &["一", "丁"], "").unwrap();
+        assert!(kept(&m) > 0);
+        // While the first clear holds the slot, the second clear advances the epoch and its try_lock fails.
+        forget_pred_in_with_hook(&m.scratch, &m.tree_epoch, || m.forget_pred_prefix());
+        assert_eq!(kept(&m), 0, "the second clear must leave no tokens in the idle slot");
     }
 
     #[test]

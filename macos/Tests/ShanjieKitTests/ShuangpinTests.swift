@@ -161,16 +161,61 @@ final class ShuangpinTests: XCTestCase {
         let long = S.sanitize(String(repeating: "雙", count: 100))
         XCTAssertEqual(long.unicodeScalars.count, 64)
         XCTAssertTrue(long.hasSuffix("…"))
-        let family = "👨‍👩‍👧‍👦"  // 7 scalars, one character
-        let emoji = S.sanitize(String(repeating: family, count: 20))
-        XCTAssertLessThanOrEqual(emoji.unicodeScalars.count, 64)
-        XCTAssertTrue(emoji.dropLast().allSatisfy { $0 == Character(family) }, "no family split")
+        let toned = "👍🏽"  // 2 scalars, one character
+        let emoji = S.sanitize(String(repeating: toned, count: 40))
+        XCTAssertEqual(emoji, String(repeating: toned, count: 31) + "…", "cut between characters, not inside one")
         let nfd = S.sanitize(String(repeating: "e\u{0301}", count: 70))
         XCTAssertEqual(nfd.unicodeScalars.count, 64)
         // A 100 KB name is scanned only so far.
         let huge = S.sanitize(String(repeating: "a", count: 100_000) + "/tail.ini")
         XCTAssertEqual(huge.unicodeScalars.count, 64, "the separator past the scan bound is not seen")
         XCTAssertEqual(S.sanitize(String(repeating: "/", count: 5000) + "x"), S.fallback)
+    }
+
+    /// Characters that show nothing are dropped, so a name made of them alone is the fallback, not a blank.
+    func testNameSanitizerDropsInvisibleCharacters() {
+        let S = ShuangpinNameSanitizer.self
+        XCTAssertEqual(S.sanitize("a\u{180E}b\u{2061}c\u{2064}d"), "abcd")
+        let invisible = [0x180E, 0x200D, 0xE0000, 0xE0001, 0xE0020, 0xE007F] + Array(0x2061...0x2064) + Array(0x206A...0x206F) + Array(0xFFF9...0xFFFB)
+        for value in invisible {
+            let c = String(UnicodeScalar(UInt32(value))!)
+            XCTAssertEqual(S.sanitize(c), S.fallback, String(value, radix: 16))
+            XCTAssertEqual(S.sanitize("a\(c)b"), "ab", String(value, radix: 16))
+        }
+        // The neighbours of those ranges are ordinary characters.
+        for value in [0x180D, 0x2070, 0xFFFC, 0xE0100] as [UInt32] {
+            let c = String(UnicodeScalar(value)!)
+            XCTAssertEqual(S.sanitize("a\(c)b"), "a\(c)b", String(value, radix: 16))
+        }
+    }
+
+    func testRandomNamesComeOutClean() {
+        let seed: UInt64 = 0x5EED_CFC0_0003_0001
+        var r = Xorshift64(seed: seed)
+        let S = ShuangpinNameSanitizer.self
+        let ranges: [ClosedRange<UInt32>] = [0x00...0x9F, 0x300...0x36F, 0x2000...0x206F, 0xFE00...0xFEFF, 0xFFF0...0xFFFF, 0x4E00...0x9FFF, 0xAC00...0xD7A3,
+                                             0x0900...0x0DFF, 0x1F1E6...0x1F6FF, 0xE0000...0xE007F, 0x00...0x10FFFF]
+        let picks: [UInt32] = [0x2F, 0x5C, 0x2E, 0x20, 0x3000, 0x200D, 0x202E, 0x2066, 0x61C, 0x180E, 0xFEFF, 0xAD, 0x61, 0x301]
+        let banned = Set(([0x00...0x1F, 0x7F...0x9F, 0x200B...0x200F, 0x2028...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0xFFF9...0xFFFB,
+                           0xE0000...0xE007F] as [ClosedRange<UInt32>]).joined()).union([0xAD, 0x61C, 0x180E, 0xFEFF, 0x2F, 0x5C])
+        var named = 0, cut = 0
+        for round in 0..<10_000 {
+            var raw = String.UnicodeScalarView()
+            for _ in 0..<r.below(201) {
+                let range = r.pick(ranges)
+                let v = r.below(8) == 0 ? r.pick(picks) : range.lowerBound + UInt32(r.below(Int(range.upperBound - range.lowerBound) + 1))
+                if let c = UnicodeScalar(v) { raw.append(c) }
+            }
+            let out = S.sanitize(String(raw)), at = "seed \(seed) round \(round)"
+            XCTAssertFalse(out.isEmpty || out == "." || out == "..", at)
+            XCTAssertLessThanOrEqual(out.unicodeScalars.count, 64, at)
+            XCTAssertFalse(out.unicodeScalars.contains { banned.contains($0.value) }, at)
+            XCTAssertEqual(S.sanitize(out), out, "\(at): not stable")
+            named += out == S.fallback ? 0 : 1
+            cut += out.hasSuffix("…") ? 1 : 0
+        }
+        XCTAssertGreaterThan(named, 5_000)
+        XCTAssertGreaterThan(cut, 300)
     }
 
     // MARK: the file store
@@ -300,6 +345,97 @@ final class ShuangpinTests: XCTestCase {
         guard case .failed(.size) = ShuangpinImporter.readBounded(emptyFD) else { return XCTFail("an empty file was not .size") }
     }
 
+    /// The file changes between the size check and the read: what was read decides.
+    func testReadBoundedSeesAFileThatGrewOrShrank() throws {
+        for (name, change) in [("grown", { (fd: Int32) in _ = pwrite(fd, "a", 1, 65_536) }), ("emptied", { ftruncate($0, 0) })] {
+            let url = temp.appendingPathComponent("\(name).ini")
+            try Data(repeating: 0x61, count: 65_536).write(to: url)
+            let fd = open(url.path, O_RDONLY | O_CLOEXEC), other = open(url.path, O_WRONLY | O_CLOEXEC)
+            defer { close(fd); close(other) }
+            change(other)
+            guard case .failed(.size) = ShuangpinImporter.readBounded(fd) else { return XCTFail(name) }
+        }
+    }
+
+    func testRandomSizesAreReadWholeOrRefused() throws {
+        let seed: UInt64 = 0x5EED_CFC0_0003_0002
+        var r = Xorshift64(seed: seed)
+        let url = temp.appendingPathComponent("random.bin")
+        let pool = (0..<71_000).map { _ in UInt8(r.below(256)) }
+        var taken = 0, refused = 0
+        for round in 0..<200 {
+            let size = r.below(3) == 0 ? r.below(70_000) : r.pick([0, 1, 65_535, 65_536, 65_537, 65_538])
+            let bytes = Array(pool[r.below(1_000)...].prefix(size))
+            try Data(bytes).write(to: url)
+            let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+            defer { close(fd) }
+            let at = "seed \(seed) round \(round), \(size) bytes"
+            switch ShuangpinImporter.readBounded(fd) {
+            case .ok(let data):
+                taken += 1
+                XCTAssertTrue((1...65_536).contains(size), at)
+                XCTAssertTrue(data.bytes == bytes, "\(at): other bytes")
+            case .failed(let f):
+                refused += 1
+                XCTAssertEqual(f, .size, at)
+                XCTAssertFalse((1...65_536).contains(size), at)
+            }
+        }
+        XCTAssertGreaterThan(taken, 50)
+        XCTAssertGreaterThan(refused, 30)
+    }
+
+    func testDiskStoreNeverWritesThroughAHardLink() throws {
+        let dir = temp.appendingPathComponent("shanjie-schemes")
+        let store = DiskShuangpinFileStore(directory: dir)
+        XCTAssertTrue(store.save(Self.data(Self.xiaoheINI)))
+        let file = dir.appendingPathComponent(DiskShuangpinFileStore.fileName), elsewhere = temp.appendingPathComponent("elsewhere.ini")
+        XCTAssertEqual(link(file.path, elsewhere.path), 0)
+        XCTAssertTrue(store.save(Self.data(Self.xiaoheJSON)))
+        XCTAssertEqual(try Data(contentsOf: elsewhere), Data(Self.xiaoheINI.utf8))
+        XCTAssertEqual(store.load(), Self.data(Self.xiaoheJSON))
+        var st = stat()
+        XCTAssertEqual(lstat(file.path, &st), 0)
+        XCTAssertEqual(st.st_nlink, 1)
+        XCTAssertEqual(st.st_mode & 0o777, 0o600)
+    }
+
+    func testDiskStoreWithUnreadableFilesOrFoldersInTheWay() throws {
+        let fm = FileManager.default
+        let dir = temp.appendingPathComponent("shanjie-schemes")
+        let store = DiskShuangpinFileStore(directory: dir)
+        let old = Self.data(Self.xiaoheINI)
+        XCTAssertTrue(store.save(old))
+        let file = dir.appendingPathComponent(DiskShuangpinFileStore.fileName)
+        // A folder with something in it where the temporary file goes: the save fails and the old file stays.
+        let inTheWay = dir.appendingPathComponent(DiskShuangpinFileStore.tempName)
+        try fm.createDirectory(at: inTheWay.appendingPathComponent("inside"), withIntermediateDirectories: true)
+        XCTAssertFalse(store.save(Self.data(Self.xiaoheJSON)))
+        XCTAssertEqual(store.load(), old)
+        try fm.removeItem(at: inTheWay)
+        if geteuid() != 0 {
+            XCTAssertEqual(chmod(file.path, 0), 0)
+            XCTAssertNil(store.load())
+        }
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: true)
+        XCTAssertNil(store.load())
+    }
+
+    func testAnImportThatCannotBeSavedChangesNothing() throws {
+        let files = MemoryShuangpinFileStore()
+        let store = MemoryShuangpinStore()
+        let shell = makeShell(store: store, files: files)
+        XCTAssertNil(shell.importShuangpinCustom(Self.data(Self.xiaoheINI), name: "first.ini"))
+        files.failSave = true
+        XCTAssertEqual(shell.importShuangpinCustom(Self.data(Self.xiaoheJSON), name: "second.json"), .save)
+        XCTAssertEqual(files.stored, Self.data(Self.xiaoheINI))
+        XCTAssertEqual(shell.shuangpinScheme, .custom)
+        XCTAssertEqual(shell.shuangpinCustomName, "first.ini")
+        XCTAssertEqual(store.shuangpinScheme, "custom")
+        XCTAssertEqual(store.shuangpinCustomName, "first.ini")
+    }
+
     func testFailedImportLeavesTheStoredSchemeAlone() throws {
         let files = DiskShuangpinFileStore(directory: temp.appendingPathComponent("shanjie-schemes"))
         let store = MemoryShuangpinStore()
@@ -373,7 +509,7 @@ final class ShuangpinTests: XCTestCase {
         c.session.activate()
         XCTAssertEqual(shell.shuangpinScheme, .gb)
         XCTAssertEqual(typed(c, "nihc"), "你好", "a new engine got the stored scheme")
-        // A layout round trip rebuilds synchronously.
+        // A layout round trip switches the engine in place.
         c.session.perform(.layout(.standard))
         c.session.perform(.layout(.flypy))
         XCTAssertEqual(typed(c, "nihc"), "你好")

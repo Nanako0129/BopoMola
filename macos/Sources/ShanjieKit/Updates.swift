@@ -75,12 +75,23 @@ public final class Updates: ObservableObject {
     }
 
     /// The background check's decision: only with 自動檢查更新 on, and only when no check started in the last day. A last check
-    /// in the future (the clock was set back) does not hold checks off until the clock catches up.
+    /// in the future (the clock was set back) does not hold checks off until the clock catches up. Written as "not within the last day" so
+    /// that a time that is not a number, which compares false with everything, checks too instead of never.
     public nonisolated static func shouldCheck(enabled: Bool, lastCheck: Date?, now: Date) -> Bool {
         guard enabled else { return false }
         guard let lastCheck else { return true }
         let elapsed = now.timeIntervalSince(lastCheck)
-        return elapsed >= interval || elapsed < 0
+        return !(elapsed >= 0 && elapsed < interval)
+    }
+
+    /// Whether a stored newer version can be one: 1 to 32 ASCII letters, digits, `.`, `-` and `+`, starting with a digit. Releases are
+    /// `MAJOR.MINOR.PATCH`; the rest leaves room for a suffix. It is shown in the menu and the window and travels in one line to the window.
+    nonisolated static func isVersion(_ s: String) -> Bool {
+        func digit(_ b: UInt8) -> Bool { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b) }
+        guard (1...32).contains(s.utf8.count), let first = s.utf8.first, digit(first) else { return false }
+        return s.utf8.allSatisfy { b in
+            digit(b) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(b | 0x20) || b == UInt8(ascii: ".") || b == UInt8(ascii: "-") || b == UInt8(ascii: "+")
+        }
     }
 
     /// Whether a finished check posts the system notification (docs/spec/install-and-update.md §3.8): both switches on, the check
@@ -137,11 +148,17 @@ public final class Updates: ObservableObject {
         self.version = version
         autoCheck = store.autoCheck ?? true
         notifyEnabled = store.notify ?? true
-        lastCheck = store.lastCheck
+        // A damaged preference: a time that is not finite is no time (JSON cannot carry it to the window either).
+        lastCheck = store.lastCheck.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil }
         // A result recorded by another version (the user updated, or installed another way) says nothing about this one.
         if let s = store.status, s["by"] == version, let r = s["result"].flatMap(UpdateResult.init(rawValue:)) {
-            result = r
-            available = s["available"]
+            available = s["available"].flatMap { Self.isVersion($0) ? $0 : nil }
+            // A newer version without its number (a damaged preference) says nothing: the page would call this one up to date.
+            if r == .available, available == nil {
+                store.status = nil
+            } else {
+                result = r
+            }
         } else {
             store.status = nil
         }

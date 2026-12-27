@@ -1,8 +1,9 @@
+import Accessibility
 import AppKit
 import ShanjieSettingsKit
 import SwiftUI
 
-// SETTINGS-PROC-1 §1.1: the settings window's pages, moved unchanged from the input method's process. Every value comes from the
+// SETTINGS-PROC-1 §1.1: the settings window's pages, in their own process. Every value comes from the
 // input method's snapshot through `SettingsModel`; every control sends a command. Strings that came over the pipe are shown with
 // `Text(verbatim:)`.
 
@@ -64,9 +65,8 @@ struct SettingsForm: View {
                 Label(p.title, systemImage: p.symbol)
             }
             .listStyle(.sidebar)
-            // Hidden like the form's, so the window's glass shows through both columns: with the list's own sidebar
-            // background the two read as a different tint and opacity (seen in screenshots; checked in a
-            // VM, the device check is docs/spec/install-and-update.md §10.4).
+            // Hidden, so the sidebar shows the window's own glass (`SettingsBackdrop`), which also runs under the title bar;
+            // the list's own background would stop below it.
             .scrollContentBackground(.hidden)
             // Pinned footer; in the list's own safe area, not a sibling VStack, so it shares the list's material and the list
             // scrolls above it (docs/spec/macos-shell.md §9.2 左欄頁尾).
@@ -161,6 +161,52 @@ private struct LinkPointer: ViewModifier {
     }
 }
 
+/// A switch and the grey text that explains it, in one form row (docs/spec/macos-shell.md §9.3). As two rows the form drew a
+/// separator between a switch and its own explanation. The system's two-line toggle label: the first `Text` is the title, the
+/// second its subtitle. VoiceOver reads the title as the label and the text as the hint, so the name of the switch stays short.
+private struct NotedToggle: View {
+    let title: String
+    let note: String?
+    @Binding var isOn: Bool
+
+    init(_ title: String, note: String?, isOn: Binding<Bool>) {
+        self.title = title
+        self.note = note
+        _isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text(verbatim: title)
+            if let note { Text(verbatim: note).font(.caption).foregroundStyle(.secondary) }
+        }
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityHint(Text(verbatim: note ?? ""))
+        // Hints can be turned off in VoiceOver; as custom content the caption can still be read on request.
+        .accessibilityCustomContent(AccessibilityCustomContentKey(Text(verbatim: "說明"), id: "note"), note.map { Text(verbatim: $0) })
+    }
+}
+
+/// An ⓘ that says more in a popover.
+private struct InfoButton: View {
+    /// About 24 CJK characters of body text a line; not measured against any reference.
+    private static let width: CGFloat = 300
+    let text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown = true } label: { Image(systemName: "info.circle") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("說明")
+            .popover(isPresented: $shown, arrowEdge: .trailing) {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: Self.width, alignment: .leading)
+                    .padding()
+            }
+    }
+}
+
 /// One page's controls, system controls only; each control writes through `SettingsModel`. The sections are the single
 /// form's (docs/spec/macos-shell.md §9.3), grouped by page.
 struct SettingsPageForm: View {
@@ -174,8 +220,6 @@ struct SettingsPageForm: View {
     /// added to the popover per machine once measured; until then it says what the switch does, not that it is faster or smaller.
     static let speedFirstTitle = "速度優先"
     static let speedFirstInfo = "開啟後，詞庫與模型檔在輸入法執行期間留在記憶體裡；關閉時用到才讀取。切換後輸入法會重新載入。"
-    /// The ⓘ popover's text width: about 24 CJK characters of body text a line; not measured against any reference.
-    private static let infoPopoverWidth: CGFloat = 300
     /// The four pair checkboxes, in the order of the bits of `shanjie_engine_set_fuzzy` (docs/spec/decoder.md §6.2).
     private static let fuzzyPairs = ["ㄣ／ㄥ", "ㄓ／ㄗ", "ㄔ／ㄘ", "ㄕ／ㄙ"]
     /// Chosen by eye to arrange the 27 symbol checkboxes in two columns inside `formWidth`; not measured against any reference.
@@ -194,8 +238,6 @@ struct SettingsPageForm: View {
     /// Opens the 匯入自訂方案… sheet (`SettingsWindowController.importShuangpin`).
     /// The 可省略韻母 try field's text; not saved.
     @State private var tryText = ""
-    /// Whether the 速度優先 row's ⓘ popover is open.
-    @State private var assetModeInfo = false
 
     var body: some View {
         Form {
@@ -246,9 +288,7 @@ struct SettingsPageForm: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     // docs/spec/keys-and-composition.md §8.1: native Toggle, caption note, and collapsed DisclosureGroup with 2-column checkboxes.
-                    Toggle(MenuText.halfPunct, isOn: Binding(get: { model.halfPunct }, set: { model.setHalfPunct($0) }))
-                    Text(MenuText.halfPunctNote)
-                        .font(.caption).foregroundStyle(.secondary)
+                    NotedToggle(MenuText.halfPunct, note: MenuText.halfPunctNote, isOn: Binding(get: { model.halfPunct }, set: { model.setHalfPunct($0) }))
                     DisclosureGroup(MenuText.halfPunctCustomize) {
                         VStack(alignment: .leading, spacing: Self.halfPunctGroupSpacing) {
                             ForEach(HalfPunctCatalog.groups) { group in
@@ -286,16 +326,16 @@ struct SettingsPageForm: View {
                     }
                     .disabled(!model.halfPunct)
                     // docs/spec/keys-and-composition.md §4.1.1: rule 1m's Ctrl keys under key scheme 0; every layout.
-                    Toggle(SettingsModel.ctrlPunctTitle, isOn: Binding(get: { model.ctrlPunct }, set: { model.setCtrlPunct($0) }))
-                    Text(SettingsModel.ctrlPunctNote)
-                        .font(.caption).foregroundStyle(.secondary)
-                    // docs/spec/keys-and-composition.md §4.1.2: two-level symbol menu on plain backtick; greyed in Double Pinyin and Hanyu Pinyin.
+                    NotedToggle(SettingsModel.ctrlPunctTitle, note: SettingsModel.ctrlPunctNote, isOn: Binding(get: { model.ctrlPunct }, set: { model.setCtrlPunct($0) }))
+                    // docs/spec/keys-and-composition.md §4.1.2, §4.1.5: what the plain backtick does; greyed in Double Pinyin and Hanyu Pinyin.
                     Group {
-                        Toggle(SettingsModel.symbolMenuTitle, isOn: Binding(get: { model.symbolMenu }, set: { model.setSymbolMenu($0) }))
-                        Text(SettingsModel.symbolMenuNote)
+                        Picker(SettingsModel.backtickKeyTitle, selection: Binding(get: { model.backtickKey }, set: { model.setBacktickKey($0) })) {
+                            ForEach(BacktickKey.allCases, id: \.self) { Text(SettingsModel.backtickKeyLabel($0)).tag($0) }
+                        }
+                        Text(SettingsModel.backtickKeyNote)
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    .disabled(!model.symbolMenuEnabled)
+                    .disabled(!model.backtickKeyEnabled)
                     // docs/spec/keys-and-composition.md §4.1.4: what Space does on a composition; greyed in Double Pinyin and Hanyu Pinyin.
                     Group {
                         Picker(SettingsModel.spaceBehaviorTitle, selection: Binding(get: { model.spaceBehavior }, set: { model.setSpaceBehavior($0) })) {
@@ -305,14 +345,10 @@ struct SettingsPageForm: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .disabled(!model.spaceBehaviorEnabled)
-                    Toggle("Shift + Enter 只確認組字", isOn: Binding(
-                        get: { model.shiftEnterCommitOnly },
-                        set: { model.setShiftEnterCommitOnly($0) }
-                    ))
-                    Text(model.layout == .pinyin
+                    NotedToggle("Shift + Enter 只確認組字", note: model.layout == .pinyin
                         ? "關閉時，按下會保留組字。開啟後，會把已選字和還沒轉換的拼音字母輸入到 App。組字區空白時，按鍵照常交給 App。"
-                        : "關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        : "關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。",
+                        isOn: Binding(get: { model.shiftEnterCommitOnly }, set: { model.setShiftEnterCommitOnly($0) }))
                 }
                 Section("聊天／書面") {
                     Picker("切換方式", selection: Binding(get: { model.profileMode }, set: { model.setProfileMode($0) })) {
@@ -347,73 +383,56 @@ struct SettingsPageForm: View {
                 Section {
                     HStack {
                         Toggle(Self.speedFirstTitle, isOn: Binding(get: { model.speedFirst }, set: { model.setSpeedFirst($0) }))
-                        Button { assetModeInfo = true } label: { Image(systemName: "info.circle") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("說明")
-                            .popover(isPresented: $assetModeInfo, arrowEdge: .trailing) {
-                                Text(Self.speedFirstInfo)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(width: Self.infoPopoverWidth, alignment: .leading)
-                                    .padding()
-                            }
+                        InfoButton(text: Self.speedFirstInfo)
                     }
                 }
             case .candidates:
                 Section("選字") {
                     // docs/spec/keys-and-composition.md §6.1: the range of Space and Down; an open window keeps its own. Greyed in pinyin mode.
+                    NotedToggle(SettingsModel.candidateForwardTitle, note: SettingsModel.candidateForwardNote, isOn: Binding(get: { model.candidateForward }, set: { model.setCandidateForward($0) }))
+                        .disabled(!model.candidateForwardEnabled)
+                    // docs/spec/keys-and-composition.md §4.1.6: the keys that pick a cell; greyed in Double Pinyin and Hanyu Pinyin.
                     Group {
-                        Toggle(SettingsModel.candidateForwardTitle, isOn: Binding(get: { model.candidateForward }, set: { model.setCandidateForward($0) }))
-                        Text(SettingsModel.candidateForwardNote)
+                        Picker(SettingsModel.selectionKeysTitle, selection: Binding(get: { model.selectionKeys }, set: { model.setSelectionKeys($0) })) {
+                            ForEach(SelectionKeys.allCases, id: \.self) { Text(SettingsModel.selectionKeysLabel($0)).tag($0) }
+                        }
+                        Text(SettingsModel.selectionKeysNote)
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    .disabled(!model.candidateForwardEnabled)
+                    .disabled(!model.selectionKeysEnabled)
                     Toggle(MenuText.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
                     // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off or in Flypy/Pinyin; not in the menu.
-                    Toggle(MenuText.browserFirstSyllable,
-                           isOn: Binding(get: { model.browserFirstSyllable }, set: { model.setBrowserFirstSyllable($0) }))
+                    NotedToggle(MenuText.browserFirstSyllable, note: MenuText.browserFirstSyllableNote,
+                                isOn: Binding(get: { model.browserFirstSyllable }, set: { model.setBrowserFirstSyllable($0) }))
                         .disabled(!model.browserFirstSyllableEnabled)
-                    Text(MenuText.browserFirstSyllableNote)
-                        .font(.caption).foregroundStyle(.secondary)
                     // Greyed while the prediction row is off or in Flypy (docs/spec/prediction.md §6).
                     if model.showsAbbreviation {
-                        Toggle(MenuText.abbreviation, isOn: Binding(get: { model.abbreviation }, set: { model.setAbbreviation($0) }))
+                        // The example lines are fixed: they do not move, take no clicks and follow no setting (docs/spec/prediction.md §6).
+                        NotedToggle(MenuText.abbreviation, note: ([MenuText.abbreviationNote] + MenuText.abbreviationExamples).joined(separator: "\n"),
+                                    isOn: Binding(get: { model.abbreviation }, set: { model.setAbbreviation($0) }))
                             .disabled(!model.abbreviationEnabled)
-                        Text(MenuText.abbreviationNote)
-                            .font(.caption).foregroundStyle(.secondary)
-                        // Fixed lines: they do not move, take no clicks and follow no setting (docs/spec/prediction.md §6).
-                        ForEach(MenuText.abbreviationExamples, id: \.self) { line in
-                            Text(line).font(.caption).foregroundStyle(.secondary)
-                        }
                         // A plain system text field the input method composes into: typing here is typing with 善解 itself.
                         TextField(MenuText.abbreviationTry, text: $tryText)
                     }
                     // Same place as in the menu (after 即時預測 and 可省略韻母 when shown); greyed (setting kept) when the layout is Eten or Pinyin, like the menu item (docs/spec/english-mixed.md §1.1, §11).
-                    Toggle(MenuText.english, isOn: Binding(get: { model.english }, set: { model.setEnglish($0) }))
-                        .disabled(!model.englishEnabled)
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.
-                    Text(MenuText.englishDigitsNote)
-                        .font(.caption).foregroundStyle(.secondary)
-                    Toggle(SettingsModel.englishRawPreeditTitle, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
+                    NotedToggle(MenuText.english, note: MenuText.englishDigitsNote, isOn: Binding(get: { model.english }, set: { model.setEnglish($0) }))
+                        .disabled(!model.englishEnabled)
+                    NotedToggle(SettingsModel.englishRawPreeditTitle, note: SettingsModel.englishRawPreeditNote, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
                         .disabled(!model.englishRawPreeditEnabled)
-                    Text(SettingsModel.englishRawPreeditNote)
-                        .font(.caption).foregroundStyle(.secondary)
+                    NotedToggle(SettingsModel.englishLowerFirstTitle, note: SettingsModel.englishLowerFirstNote, isOn: Binding(get: { model.englishLowerFirst }, set: { model.setEnglishLowerFirst($0) }))
+                        .disabled(!model.englishLowerFirstEnabled)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
-                    Toggle(MenuText.englishReversalGuard, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
+                    NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
                         .disabled(!model.englishReversalGuardEnabled)
-                    Text(MenuText.englishReversalGuardNote)
-                        .font(.caption).foregroundStyle(.secondary)
                     // docs/spec/english-mixed.md §11 with docs/spec/english-mixed.md §11: under the toggle, with a line of what it costs; greyed on the
                     // toggle's condition and while the toggle is off.
-                    Toggle(MenuText.englishKeyOrder, isOn: Binding(get: { model.englishKeyOrder }, set: { model.setEnglishKeyOrder($0) }))
+                    NotedToggle(MenuText.englishKeyOrder, note: MenuText.englishKeyOrderNote, isOn: Binding(get: { model.englishKeyOrder }, set: { model.setEnglishKeyOrder($0) }))
                         .disabled(!model.englishKeyOrderEnabled)
-                    Text(MenuText.englishKeyOrderNote)
-                        .font(.caption).foregroundStyle(.secondary)
-                    Toggle(MenuText.englishOverwrite, isOn: Binding(get: { model.englishOverwrite }, set: { model.setEnglishOverwrite($0) }))
+                    NotedToggle(MenuText.englishOverwrite, note: MenuText.englishOverwriteNote, isOn: Binding(get: { model.englishOverwrite }, set: { model.setEnglishOverwrite($0) }))
                         .disabled(!model.englishOverwriteEnabled)
-                    Text(MenuText.englishOverwriteNote)
-                        .font(.caption).foregroundStyle(.secondary)
                     // docs/spec/keys-and-composition.md §9.1: always enabled (it works with the English mixing off too).
-                    Toggle(MenuText.shiftToggle, isOn: Binding(get: { model.shiftToggle }, set: { model.setShiftToggle($0) }))
+                    NotedToggle(MenuText.shiftToggle, note: MenuText.shiftToggleNote, isOn: Binding(get: { model.shiftToggle }, set: { model.setShiftToggle($0) }))
                     // Which Shift key: a native Picker right under the toggle that greys it.
                     Picker(MenuText.shiftSide, selection: Binding(get: { model.shiftSide }, set: { model.setShiftSide($0) })) {
                         Text(MenuText.shiftSideBoth).tag(ShiftSide.both)
@@ -421,12 +440,8 @@ struct SettingsPageForm: View {
                         Text(MenuText.shiftSideLeft).tag(ShiftSide.left)
                     }
                     .disabled(!model.shiftSideEnabled)
-                    Text(MenuText.shiftToggleNote)
-                        .font(.caption).foregroundStyle(.secondary)
                     // docs/spec/english-mixed.md §9, §11: always enabled, independent of the 中英混打 switch.
-                    Toggle(MenuText.spacing, isOn: Binding(get: { model.spacing }, set: { model.setSpacing($0) }))
-                    Text(MenuText.spacingNote)
-                        .font(.caption).foregroundStyle(.secondary)
+                    NotedToggle(MenuText.spacing, note: MenuText.spacingNote, isOn: Binding(get: { model.spacing }, set: { model.setSpacing($0) }))
                     Toggle(MenuText.simplifiedOutput, isOn: Binding(get: { model.simplifiedOutput }, set: { model.setSimplifiedOutput($0) }))
                     Toggle(MenuText.demote, isOn: Binding(get: { model.demote }, set: { model.setDemote($0) }))
                     // Right after the toggle that greys it. Greyed while 避免把敏感字詞排在前面 is off or the small model did not load,
@@ -445,10 +460,7 @@ struct SettingsPageForm: View {
                 }
                 // docs/spec/lexicon-and-packs.md §4.2, §4.3: every pack switch lives here (the input menu only names the loaded packs); new packs join this section.
                 Section("詞包") {
-                    Toggle(MenuText.acgPack, isOn: Binding(get: { model.acgPack }, set: { model.setAcgPack($0) }))
-                    if let line = model.acgDataLine {
-                        Text(line).font(.caption).foregroundStyle(.secondary)
-                    }
+                    NotedToggle(MenuText.acgPack, note: model.acgDataLine, isOn: Binding(get: { model.acgPack }, set: { model.setAcgPack($0) }))
                     // Next to the other word pack; off until chosen (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2).
                     Toggle(MenuText.quotePack, isOn: Binding(get: { model.quotePack }, set: { model.setQuotePack($0) }))
                     Toggle(MenuText.itPack, isOn: Binding(get: { model.itPack }, set: { model.setItPack($0) }))
@@ -503,11 +515,7 @@ struct SettingsPageForm: View {
                         }
                     }
                     // The real bar's glass, cells and tint decision (the depth over an app while typing was not compared).
-                    HStack {
-                        Spacer()
-                        TintPreview(value: model.glassTint)
-                        Spacer()
-                    }
+                    TintPreview(value: model.glassTint)
                 }
             case .memory:
                 Section("選字記憶") {
@@ -516,11 +524,20 @@ struct SettingsPageForm: View {
                     Toggle(MenuText.excludeBackup, isOn: Binding(get: { model.backupExcluded }, set: { model.setBackupExcluded($0) }))
                     Button(MenuText.clear) { model.clear() }
                 }
+                Section {
+                    UserWordsRow(model: model, words: model.userWords)
+                    // docs/spec/keys-and-composition.md §4.1.7: one row as 速度優先 is; the ⓘ works while the toggle is greyed.
+                    HStack {
+                        NotedToggle(UserWordsText.marking, note: model.userWordMarkingEnabled ? nil : UserWordsText.markingGreyed,
+                                    isOn: Binding(get: { model.userWordMarking }, set: { model.setUserWordMarking($0) }))
+                            .disabled(!model.userWordMarkingEnabled)
+                        InfoButton(text: UserWordsText.markingNote)
+                    }
+                }
             case .diagnostics:
                 Section("診斷") {
-                    Toggle("記錄偶發問題的診斷資料", isOn: Binding(get: { model.diagLog }, set: { model.setDiagLog($0) }))
-                    Text("只存在這台 Mac 的記憶體裡，不會自動送出。會記下放開 Shift 時算不算單按（按著 Shift 打字時不記）、切換中英、換 App 的時間與 App 的識別碼（例如 com.apple.TextEdit），以及每段期間 Shift 等修飾鍵是否都送到了輸入法（和系統的總次數比對，只記全部、部分或沒有，不記次數與哪個鍵），不記你打的字。紀錄留到輸入法結束，可能涵蓋好幾天；安全輸入時不記 Shift；輸入法察覺到安全輸入的那一段，這一項也不記；切換中英照記。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    NotedToggle("記錄偶發問題的診斷資料", note: "只存在這台 Mac 的記憶體裡，不會自動送出。會記下放開 Shift 時算不算單按（按著 Shift 打字時不記）、切換中英、換 App 的時間與 App 的識別碼（例如 com.apple.TextEdit），以及每段期間 Shift 等修飾鍵是否都送到了輸入法（和系統的總次數比對，只記全部、部分或沒有，不記次數與哪個鍵），不記你打的字。紀錄留到輸入法結束，可能涵蓋好幾天；安全輸入時不記 Shift；輸入法察覺到安全輸入的那一段，這一項也不記；切換中英照記。",
+                                isOn: Binding(get: { model.diagLog }, set: { model.setDiagLog($0) }))
                     Button("複製診斷紀錄…") { model.openDiagPreview() }
                         .disabled(model.diagLogEmpty)
                 }
@@ -532,7 +549,7 @@ struct SettingsPageForm: View {
             }
         }
         .formStyle(.grouped)
-        .scrollContentBackground(.hidden)  // the window's glass shows through
+        .scrollContentBackground(.hidden)  // the opaque sheet of `SettingsBackdrop` shows, one colour with the title bar above
         .frame(width: Self.formWidth)
         // docs/spec/macos-shell.md §13.3: the whole text first; only 複製 puts it, unchanged, on the pasteboard.
         .sheet(isPresented: Binding(get: { model.diagPreview != nil }, set: { if !$0 { model.closeDiagPreview() } })) {
@@ -560,6 +577,100 @@ struct SettingsPageForm: View {
     private static let diagPreviewSize = CGSize(width: 460, height: 320)
 }
 
+/// 自訂詞 on the 選字記憶 page (docs/spec/macos-shell.md §9.3): how many there are; the list is behind the button.
+private struct UserWordsRow: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var words: UserWordsModel
+
+    var body: some View {
+        LabeledContent(UserWordsText.title) {
+            HStack {
+                Text(verbatim: model.userWordsSummary)
+                Button(UserWordsText.manage) { words.open() }
+            }
+        }
+        .sheet(isPresented: Binding(get: { words.isOpen }, set: { if !$0 { words.close() } })) { UserWordsSheet(words: words) }
+    }
+}
+
+/// The list of the user's words. What each part shows, when a button works and what it does is `UserWordsModel`'s.
+private struct UserWordsSheet: View {
+    /// The list's area, that of the diagnostics preview; not measured against a reference.
+    private static let listSize = CGSize(width: 460, height: 320)
+    @ObservedObject var words: UserWordsModel
+    @FocusState private var keyboard: UserWordsModel.Focus?
+    @AccessibilityFocusState private var voiceOver: UserWordsModel.Focus?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(UserWordsText.title).font(.headline)
+            ForEach(Array((words.display?.notices ?? []).enumerated()), id: \.offset) { _, notice in
+                HStack {
+                    Text(verbatim: notice.text).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if let button = notice.button {
+                        Button(button.title) { words.press(button) }.disabled(!words.canChange)
+                    }
+                }
+            }
+            TextField(UserWordsText.search, text: $words.search)
+                .textFieldStyle(.roundedBorder)
+                .focused($keyboard, equals: .search)
+                .accessibilityFocused($voiceOver, equals: .search)
+            List(words.rows) { row in
+                HStack {
+                    Text(verbatim: row.word.word)
+                    Text(verbatim: row.word.reading).foregroundStyle(.secondary)
+                    if row.word.unfinished { Text(UserWordsText.unfinished).font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button { if !isRepeatedPress(NSApp.currentEvent, answered: words.answered) { words.remove(row) } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(verbatim: UserWordsText.remove(row.word.word)))
+                        .focused($keyboard, equals: .row(row.id))
+                        .accessibilityFocused($voiceOver, equals: .row(row.id))
+                        .disabled(!words.canRemove(row))
+                }
+            }
+            .overlay { if let text = words.placeholder { Text(text).foregroundStyle(.secondary) } }
+            .frame(height: Self.listSize.height)
+            HStack {
+                Text(UserWordsText.pinyinNote).font(.caption).foregroundStyle(.secondary)
+                InfoButton(text: UserWordsText.removeInfo)
+            }
+            if let message = words.message { Text(message).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button(UserWordsText.clear) { words.clear() }.disabled(!words.canClear)
+                Spacer()
+                Button(UserWordsText.close) { words.done() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .frame(width: Self.listSize.width)
+        .padding()
+        .alert(words.confirmation?.title ?? "", isPresented: Binding(get: { words.confirmation != nil }, set: { if !$0 { words.cancelConfirmation() } }),
+               presenting: words.confirmation) { asked in
+            Button(asked.button, role: .destructive) { words.accept(asked) }
+            // The default button, as in the confirmation of 清除選字記憶…: Return must not delete.
+            Button(UserWordsText.cancel, role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { asked in
+            Text(asked.message)
+        }
+        // After the rows are redrawn: the button the focus goes to may be new, or disabled until then.
+        .onReceive(words.focus) { target in
+            DispatchQueue.main.async {
+                if !words.holds(keyboard) { keyboard = target }
+                if !words.holds(voiceOver) { voiceOver = target }
+            }
+        }
+        .onAppear { announce(words.placeholder) }
+        .onChange(of: words.placeholder) { _, text in announce(text) }
+        .onChange(of: words.message) { _, text in announce(text) }
+    }
+
+    private func announce(_ text: String?) {
+        if let text { AccessibilityNotification.Announcement(text).post() }
+    }
+}
+
 /// The 關於 page (docs/spec/install-and-update.md §3.4–§3.6): version, the update controls, the site and the licence line. The
 /// decisions behind it (what the version reads, when a check runs, what the result says) are `Updates`, in ShanjieKit.
 private struct AboutSections: View {
@@ -579,12 +690,10 @@ private struct AboutSections: View {
             }
         }
         Section("更新") {
-            Toggle("自動檢查更新", isOn: Binding(get: { updates.autoCheck }, set: { model.setAutoCheck($0) }))
-            Text(UpdateText.autoCheckNote).font(.caption).foregroundStyle(.secondary)
+            NotedToggle("自動檢查更新", note: UpdateText.autoCheckNote, isOn: Binding(get: { updates.autoCheck }, set: { model.setAutoCheck($0) }))
             // docs/spec/install-and-update.md §3.8: off with 自動檢查更新 (no background check, so no notification).
-            Toggle(UpdateText.notifyToggle, isOn: Binding(get: { updates.notifyEnabled }, set: { model.setNotify($0) }))
+            NotedToggle(UpdateText.notifyToggle, note: UpdateText.notifyNote, isOn: Binding(get: { updates.notifyEnabled }, set: { model.setNotify($0) }))
                 .disabled(!updates.autoCheck)
-            Text(UpdateText.notifyNote).font(.caption).foregroundStyle(.secondary)
             if updates.showsPermissionLine {
                 HStack {
                     Text(UpdateText.permissionOff).font(.caption).foregroundStyle(.secondary)
@@ -660,13 +769,5 @@ final class AppLabels {
             return order == .orderedSame ? $0.row.bundle < $1.row.bundle : order == .orderedAscending
         }
     }
-}
-
-/// `SampleCandidateBar` in SwiftUI; the slider value goes in on every update, so it follows a drag.
-private struct TintPreview: NSViewRepresentable {
-    let value: Double
-
-    func makeNSView(context: Context) -> SampleCandidateBar { SampleCandidateBar() }
-    func updateNSView(_ bar: SampleCandidateBar, context: Context) { bar.setTint(value) }
 }
 

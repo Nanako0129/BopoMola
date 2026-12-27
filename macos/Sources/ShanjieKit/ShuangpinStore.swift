@@ -212,9 +212,11 @@ public enum ShuangpinNameSanitizer {
     private static func dropped(_ s: Unicode.Scalar) -> Bool {
         switch s.value {
         case 0x00...0x1F, 0x7F...0x9F: return true               // C0, DEL, C1
-        case 0x202A...0x202E, 0x2066...0x2069, 0x061C, 0x200E, 0x200F: return true  // BiDi controls
+        case 0x202A...0x202E, 0x2066...0x206F, 0x061C, 0x200E, 0x200F: return true  // BiDi controls, deprecated format characters
         case 0x2028, 0x2029: return true                         // line and paragraph separators
-        case 0xFEFF, 0x200B, 0x200C, 0x2060, 0x00AD: return true // BOM, zero-width, word joiner, soft hyphen
+        case 0xFEFF, 0x200B...0x200D, 0x00AD, 0x180E: return true // BOM, zero-width (a joined emoji shows as its parts), soft hyphen, vowel separator
+        case 0x2060...0x2064: return true                        // word joiner, invisible operators
+        case 0xFFF9...0xFFFB, 0xE0000...0xE007F: return true     // interlinear annotation, tags
         case 0x2F, 0x5C: return true                             // / and \
         default: return false
         }

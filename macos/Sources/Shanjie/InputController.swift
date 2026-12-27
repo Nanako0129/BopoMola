@@ -89,6 +89,7 @@ final class ShanjieInputController: IMKInputController {
         case .toggleItPack: #selector(toggleItPack(_:))
         case .toggleAppChat: #selector(toggleAppChat(_:))
         case .openSettings: #selector(openSettings(_:))
+        case .openUserWords: #selector(openUserWords(_:))
         case .installUpdate: #selector(installUpdate(_:))
         }
     }
@@ -113,6 +114,7 @@ final class ShanjieInputController: IMKInputController {
     @objc func toggleItPack(_ sender: Any?) { perform(.toggleItPack) }
     @objc func toggleAppChat(_ sender: Any?) { perform(.toggleAppChat) }
     @objc func openSettings(_ sender: Any?) { perform(.openSettings) }
+    @objc func openUserWords(_ sender: Any?) { perform(.openUserWords) }
     @objc func installUpdate(_ sender: Any?) { perform(.installUpdate) }
 }
 
@@ -206,19 +208,13 @@ final class PanelWindow: NSPanel {
 /// Collapsed frame for hidden borderless panels so backing buffers shrink without inflating never-shown `0×0` windows.
 private let collapsedPanelFrame = NSRect(origin: .zero, size: NSSize(width: 1, height: 1))
 
-/// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4): a small glass capsule of its own, above the cursor
-/// line, one character, shown `SHIFT_HINT_SECONDS` and then faded with the system's default animation. Display only; it logs nothing.
+/// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4) and what Return did with a marked word (§4.1.7): a small glass
+/// capsule of its own, above the cursor line, one short line, shown `SHIFT_HINT_SECONDS` and then faded with the system's default animation.
+/// Display only; it logs nothing.
 @MainActor
 final class ShiftHintAdapter: ShiftHintPanel {
-    /// The three values copy the candidate window's (Metrics.barHeight; CellMetrics.candidateFont is 16 pt; CellMetrics.trailing 7
-    /// plus Metrics.barInset 3 on each side of the text), so the hint reads as the same material; they are first values for the
-    /// device rounds (change only what is pointed at).
-    private static let height = Metrics.barHeight
-    private static let fontSize: CGFloat = 16
-    private static let sidePadding: CGFloat = 10
     private let window = PanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let glass = makeGlass()
-    private let label = NSTextField(labelWithString: "")
+    private let capsule = HintCapsule()
     private var tintApplier = GlassTint.Applier()
     private var fade: DispatchWorkItem?
     /// Numbers the shows: a fade that finishes after a newer show must not hide it.
@@ -231,10 +227,7 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.level = NSWindow.Level(rawValue: PanelLevel.base)  // the candidate window's; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
-        label.font = NSFont.systemFont(ofSize: Self.fontSize)
-        label.alignment = .center
-        glass.contentView = label
-        window.contentView = glass
+        window.contentView = capsule.glass
     }
 
     func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
@@ -243,20 +236,10 @@ final class ShiftHintAdapter: ShiftHintPanel {
         shows += 1
         let mine = shows
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
-        glass.apply(tintApplier.update(value: glassTint, dark: GlassTint.isDark(window.effectiveAppearance)))
-        label.stringValue = text
-        let width = ceil(label.intrinsicContentSize.width) + 2 * Self.sidePadding
-        let size = NSSize(width: max(width, Self.height), height: Self.height)
-        glass.cornerRadius = size.height / 2
-        label.frame = NSRect(origin: NSPoint(x: 0, y: (size.height - label.intrinsicContentSize.height) / 2),
-                             size: NSSize(width: size.width, height: label.intrinsicContentSize.height))
-        // Above the line, left edges aligned, kept inside the screen that holds the line.
+        capsule.glass.apply(tintApplier.update(value: glassTint, dark: GlassTint.isDark(window.effectiveAppearance)))
+        let (size, textInset) = capsule.set(text)
         let visible = (NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main)?.visibleFrame
-        var origin = NSPoint(x: lineRect.minX, y: lineRect.maxY + PanelPlacement.gap)
-        if let visible {
-            origin.x = max(visible.minX, min(origin.x, visible.maxX - size.width))
-            origin.y = min(origin.y, visible.maxY - size.height)
-        }
+        let origin = PanelPlacement.hintOrigin(line: lineRect, size: size, textInset: textInset, visible: visible)
         window.setFrame(NSRect(origin: origin, size: size), display: true)
         // Alpha is set to 1 directly. The generation counter keeps an older fade's completion from ordering this window out; whether the
         // direct write also stops an older fade still running is not known from the code, the VM device check looks at it.
@@ -277,6 +260,13 @@ final class ShiftHintAdapter: ShiftHintPanel {
         }
         fade = work
         DispatchQueue.main.asyncAfter(deadline: .now() + SHIFT_HINT_SECONDS, execute: work)
+    }
+
+    func hide() {
+        fade?.cancel()
+        shows += 1  // a fade under way finds it is not its show any more
+        window.orderOut(nil)
+        collapseIfHidden()
     }
 
     func trimIfHidden() {
@@ -315,8 +305,6 @@ final class CandidatePanelAdapter: CandidatePanel {
     private var shownColumns = 0
     private var shownFirst = 0
     private var shownTotal = 0
-    private var shownCandidates: [String] = []
-    private var shownNotes: [String?] = []
     private var shownSize = NSSize.zero
     private var shownFrame = NSRect.zero
     private var shownTargets: [NSPoint] = []
@@ -414,9 +402,9 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// scroll indicator in a gutter on the right (candidate window only). The reset (`VerticalLayout.resets`, decided in `show`)
     /// has already cleared the content when this runs; the size and the gutter come from `VerticalLayout.plan`.
     private func showVertical(_ candidates: [String], notes: [String?], selected: Int, first: Int, total: Int,
-                              kind: Int, lineRect: NSRect?, numbered: Bool = true) {
+                              kind: Int, keys: Int, lineRect: NSRect?, numbered: Bool = true) {
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: 0, renumber: true,
-                                    numbered: numbered)
+                                    numbered: numbered, keys: keys)
         let cells = update.cells
         // The size comes from the cells that exist now (reused ones keep their measured width), so nothing is measured twice.
         let plan = VerticalLayout.plan(previous: shownPlan, kind: kind, count: candidates.count, total: total,
@@ -506,8 +494,6 @@ final class CandidatePanelAdapter: CandidatePanel {
         shownColumns = 0
         shownFirst = 0
         shownTotal = 0
-        shownCandidates = []
-        shownNotes = []
         shownSize = .zero
         shownTargets = []
         columnWidths = []
@@ -523,18 +509,18 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// row), with no number (not even its room), no highlight (selected -1) and no expand mark. Whatever was on screen before
     /// (the expanded grid included) is cleared first, so the hint is shown fresh, never as a collapse.
     func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
-        render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, lineRect: lineRect,
+        render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, keys: 0, lineRect: lineRect,
                appearance: appearance, glassTint: glassTint, level: level, hint: true)
     }
 
-    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
+    func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
-        render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
+        render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical, keys: keys,
                lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
     }
 
     private func render(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
+                        keys: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
         let hintChanged = hintShown != hint
         hintShown = hint
         // Setting the level re-sorts the window among the others, so only a change is written (the glass glow flickers on a reorder).
@@ -549,17 +535,13 @@ final class CandidatePanelAdapter: CandidatePanel {
             shownPlan = nil
         }
         if vertical != 0 {
-            showVertical(candidates, notes: notes, selected: selected, first: first, total: total, kind: vertical, lineRect: lineRect,
+            showVertical(candidates, notes: notes, selected: selected, first: first, total: total, kind: vertical, keys: keys, lineRect: lineRect,
                          numbered: !hint)
             return
         }
         shownPlan = .horizontal
         let grid = columns > 0
 
-        // Only the selection moved: keep the cells, change which one is selected and which
-        // row shows numbers. The glass's content view is never replaced either way.
-        let inPlace = window.isVisible && columns == shownColumns && first == shownFirst && total == shownTotal
-            && candidates == shownCandidates && notes == shownNotes
         let expanding = grid && shownColumns == 0 && window.isVisible
         // Up on the first row folds the grid back into
         // the bar the way it opened, the window shrinking upward while the cells fly back to the bar.
@@ -568,8 +550,11 @@ final class CandidatePanelAdapter: CandidatePanel {
         let targets: [NSPoint]
         let oldCells = cellSet.cells
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: columns,
-                                    numbered: !hint)
+                                    numbered: !hint, keys: keys)
         let newCells = update.cells
+        // Only the selection moved: keep the cells, change which one is selected and which
+        // row shows numbers. The glass's content view is never replaced either way.
+        let inPlace = window.isVisible && total == shownTotal && update.inPlace
         var gridWidth: CGFloat = 0
         var widened = false
         var oldGridXs: [CGFloat] = []
@@ -661,8 +646,6 @@ final class CandidatePanelAdapter: CandidatePanel {
             shownColumns = columns
             shownFirst = first
             shownTotal = total
-            shownCandidates = candidates
-            shownNotes = notes
             shownSize = size
             shownTargets = targets
         }

@@ -109,7 +109,7 @@ const ODS_NOFOCUSRECT: u32 = 0x0200;
 const STEP_FIRST: &str = "歡迎";
 const STEP_LAST: &str = "完成";
 
-const WELCOME_DETAILS_TEXT: &str = "安裝位置：C:\\Program Files\\Shanjie\\（供這台電腦的所有使用者使用，安裝與移除時會由系統請求管理員權限）。\r\n升級與修復會保留原有的設定與選字記憶；隨時可於「設定 → 應用程式 → 已安裝的應用程式」中修復或解除安裝。\r\n授權：程式 Apache-2.0；詞庫 MIT（小麥注音）；語言模型與擴充詞庫 CC BY-SA 4.0；介面字型 SIL OFL 1.1（Noto Serif TC）。";
+const WELCOME_DETAILS_TEXT: &str = "安裝位置：C:\\Program Files\\Shanjie\\（供這台電腦的所有使用者使用，安裝與移除時會由系統請求管理員權限）。\r\n升級與修復會保留原有的設定、選字記憶與自訂詞；隨時可於「設定 → 應用程式 → 已安裝的應用程式」中修復或解除安裝。\r\n授權：程式 Apache-2.0；詞庫 MIT（小麥注音）；語言模型與擴充詞庫 CC BY-SA 4.0；介面字型 SIL OFL 1.1（Noto Serif TC）。";
 
 /// Configuration handed to `ui::run`.
 pub struct UiConfig {
@@ -677,7 +677,7 @@ fn page_texts(page: &Page, bundled_ver: &str) -> (String, String) {
         ),
         Page::WelcomeUpgrade { installed_ver, .. } => (
             headings::welcome_upgrade_heading(bundled_ver),
-            format!("目前已安裝版本 {installed_ver}。\r\n更新過程會保留原有的設定與選字記憶。"),
+            format!("目前已安裝版本 {installed_ver}。\r\n更新過程會保留原有的設定、選字記憶與自訂詞。"),
         ),
         Page::WelcomeMaintain { heading, body, .. } => (heading.clone(), body.clone()),
         Page::NewerInstalled { installed_ver } => (
@@ -1548,7 +1548,7 @@ fn rebuild_page_controls_inner() {
                 hinst,
                 hwnd,
                 btn_cls.as_ptr(),
-                "保留選字記憶",
+                crate::KEEP_MEMORY_LABEL,
                 WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                 0,
                 x2,

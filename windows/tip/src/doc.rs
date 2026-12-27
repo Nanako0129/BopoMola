@@ -5,9 +5,10 @@ use crate::guard;
 use crate::layout_retry::{effective_preedit_plan, DocEditPlan};
 use crate::leftctx;
 use crate::privacy_gate;
+use crate::tip::ApplyError;
 use shanjie_win_proto::Out;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::ptr;
 use windows::Win32::UI::TextServices::{
@@ -73,12 +74,47 @@ fn clear_attr(ec: u32, ctx: &ITfContext, range: &ITfRange) {
     }
 }
 
-/// Clears the underline, then ends the composition; the text stays in the document.
+/// docs/spec/windows-tip.md §3.8: before a composition ends with its text left in the document, a caret inside that text goes after it.
+/// A Chromium page keeps only the text up to the caret when the composition ends, so what was right of the caret was lost (Edge on the VM,
+/// 2026-12-27). `at` is where this service put the caret, in UTF-16 units from the start: a caret that is somewhere else by now was moved by
+/// the user or the app and stays there. `None` takes any place inside the text.
+pub fn caret_past_text(ec: u32, ctx: &ITfContext, range: &ITfRange, at: Option<u32>) {
+    let inside = || -> Result<bool> {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        // SAFETY: `sel` and `fetched` are valid out pointers; the range that comes back is owned and released with `held`.
+        unsafe {
+            ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)?;
+            let [sel] = sel;
+            let held = ManuallyDrop::into_inner(sel.range);
+            let Some(caret) = held.filter(|_| fetched == 1) else { return Ok(false) };
+            if !caret.IsEmpty(ec)?.as_bool() {
+                return Ok(false);
+            }
+            match at {
+                Some(at) => {
+                    let own = range.Clone()?;
+                    own.Collapse(ec, TF_ANCHOR_START)?;
+                    let mut moved = 0i32;
+                    own.ShiftEnd(ec, i32::try_from(at).unwrap_or(i32::MAX), &mut moved, ptr::null())?;
+                    Ok(caret.CompareStart(ec, &own, TF_ANCHOR_END)? == 0 && caret.CompareStart(ec, range, TF_ANCHOR_END)? < 0)
+                }
+                None => Ok(caret.CompareStart(ec, range, TF_ANCHOR_START)? >= 0 && caret.CompareStart(ec, range, TF_ANCHOR_END)? < 0),
+            }
+        }
+    };
+    if inside().unwrap_or(false) {
+        let _ = caret_after(ec, ctx, range);
+    }
+}
+
+/// Clears the underline, puts a caret inside the text after it (`caret_past_text`), then ends the composition; the text stays in the document.
 pub fn end_composition(ec: u32, c: &Comp) -> Result<()> {
     // SAFETY: live interfaces.
     unsafe {
         if let Ok(range) = c.composition.GetRange() {
             clear_attr(ec, &c.ctx, &range);
+            caret_past_text(ec, &c.ctx, &range, None);
         }
         c.composition.EndComposition(ec)
     }
@@ -213,6 +249,18 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
     }
 }
 
+/// Tells the app that the attributes of `composition` changed although its text and the caret did not (issue #552).
+/// Firefox and Chromium draw new attributes only after `ITfContextOwnerCompositionSink::OnUpdateComposition` or when the selection
+/// moves; setting `GUID_PROP_ATTRIBUTE` alone sends neither. Shifting the end of the composition to where it already is sends the first
+/// (`tsf_tests` checks this against the system's own TSF) and leaves the document as it is. Writing the text again would send it too, but
+/// an app that lays text out later has no layout until then, and the candidate window is placed by it (WIN-CAND-NOLAYOUT). Call it after
+/// the attributes are written: Firefox reads them during the call.
+/// A failure only means that the app repaints later, so it is not reported.
+fn announce_attrs(ec: u32, composition: &ITfComposition, range: &ITfRange) {
+    // SAFETY: live interfaces inside the running write edit session `ec`.
+    let _ = unsafe { composition.ShiftEnd(ec, range) };
+}
+
 /// Ensures the `ManuallyDrop<Option<ITfRange>>` inside a `TF_SELECTION` filled by `GetSelection` is always released.
 struct SelGuard([TF_SELECTION; 1]);
 
@@ -288,8 +336,9 @@ pub fn apply_snapshot(ec: u32, c: &Comp, atoms: Atoms, out: &Out) -> Result<bool
     unsafe {
         let range = c.composition.GetRange()?;
         range.SetText(ec, 0, &out.preedit)?;
-        let hl_applied = apply_attrs(ec, &c.ctx, &range, atoms, out)?;
-        caret_at(ec, &c.ctx, &range, out.cursor_utf16)?;
+        // The text is in: a refused underline or caret is no reason to end the composition (see `apply`).
+        let hl_applied = apply_attrs(ec, &c.ctx, &range, atoms, out).unwrap_or(false);
+        let _ = caret_at(ec, &c.ctx, &range, out.cursor_utf16);
         Ok(hl_applied)
     }
 }
@@ -399,8 +448,18 @@ pub fn insert_spaced_ascii(ec: u32, ctx: &ITfContext, ch: char, last_kind: &mut 
 /// composition (applying `cjk_spacing::apply` when `spacing_on` and not blocked by `privacy_gate::ScopeVerdict::blocks_cjk_spacing`, with zero `GetText` calls); `preedit` starts or continues one,
 /// with the underline + active-span highlight and the caret; nothing at all with a composition open empties the range first and then ends it.
 /// A composition that stays in `slot` when this fails is ended by the caller.
+///
+/// Once text is in the document, a refused caret or underline is not a failure: the text is right, and the next change of it sets both again. Any other
+/// failure says in `ApplyError::wrote` whether the document had already changed, so that a key whose text is in is not also given to the app.
 #[allow(clippy::too_many_arguments)]
-pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind) -> Result<bool> {
+pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind) -> std::result::Result<bool, ApplyError> {
+    let wrote = Cell::new(false);
+    apply_steps(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, &wrote).map_err(|e| ApplyError { hr: e.code().0 as u32, wrote: wrote.get() })
+}
+
+/// The steps of `apply`; `wrote` is set at every change of the document's text that went through.
+#[allow(clippy::too_many_arguments)]
+fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind, wrote: &Cell<bool>) -> Result<bool> {
     if !out.commit.is_empty() {
         let open = slot.borrow_mut().take();
         let same_ctx_open = open.as_ref().is_some_and(|c| crate::tip::same_com_identity(&c.ctx, ctx));
@@ -430,7 +489,8 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
             (Some(c), true, Some(range)) => ending(ec, &c, || unsafe {
                 clear_attr(ec, &c.ctx, &range);
                 range.SetText(ec, 0, &text)?;
-                caret_after(ec, ctx, &range)?;
+                wrote.set(true);
+                let _ = caret_after(ec, ctx, &range);
                 c.composition.EndComposition(ec)
             })?,
             (stale, same_ctx, _) => {
@@ -443,7 +503,8 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
                 unsafe {
                     let ins: ITfInsertAtSelection = ctx.cast()?;
                     let range = ins.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), &text)?;
-                    caret_after(ec, ctx, &range)?;
+                    wrote.set(true);
+                    let _ = caret_after(ec, ctx, &range);
                 }
             }
         }
@@ -480,20 +541,28 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
         // attributes, and caret regardless of any partial caller `DocEditPlan`.
         let plan = effective_preedit_plan(plan, fresh_comp);
         if plan.set_text || plan.set_attrs || plan.set_caret {
+            let (mut attrs_written, mut caret_refused) = (false, false);
             // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
             unsafe {
                 if plan.set_text {
                     range.SetText(ec, 0, &out.preedit)?;
+                    wrote.set(true);
                 }
                 if plan.set_attrs {
-                    hl_applied = apply_attrs(ec, ctx, &range, atoms, out)?;
+                    // An error is a refusal before anything was written; `Ok(false)` left the underline without the highlight.
+                    let written = apply_attrs(ec, ctx, &range, atoms, out);
+                    attrs_written = written.is_ok();
+                    hl_applied = written.unwrap_or(false);
                 }
                 if plan.set_caret {
-                    caret_at(ec, ctx, &range, out.cursor_utf16)?;
+                    caret_refused = caret_at(ec, ctx, &range, out.cursor_utf16).is_err();
                 }
             }
+            // New attributes, and neither the text nor the selection changed to make the app draw them.
+            if attrs_written && (plan.attrs_only() || (!plan.set_text && caret_refused)) {
+                announce_attrs(ec, &c.composition, &range);
+            }
         }
-        let _ = c;
     } else {
         let open = slot.borrow_mut().take();
         if let Some(c) = open {
@@ -503,6 +572,7 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
                     ending(ec, &c, || unsafe {
                         clear_attr(ec, &c.ctx, &range);
                         range.SetText(ec, 0, &[])?;
+                        wrote.set(true);
                         c.composition.EndComposition(ec)
                     })?;
                 } else {
@@ -514,6 +584,9 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
     }
     Ok(hl_applied)
 }
+
+#[cfg(test)]
+mod tsf_tests;
 
 #[cfg(test)]
 mod tests {
@@ -543,6 +616,9 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
             candidates: vec![],
         }
     }

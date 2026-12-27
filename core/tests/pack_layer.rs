@@ -479,7 +479,7 @@ fn check_mask(r: &Real, pdir: &Path, mask: u32) -> Vec<String> {
         }
     }
     note("digit words", dw);
-    note("legal tails", same_legal(&Legal::new(ca.readings(lm)), &cb.legal(lm), &a));
+    note("legal tails", same_legal(&Legal::new(ca.readings(lm)), &cb.legal(), &a));
     let ka = Colloquial::load_from_dir(&lmdir.join("colloquial.sjlm"), &r.dir, Some(&pack_text)).unwrap();
     let kb = Colloquial::with_table_lexicon(r.colloq_table.clone(), b.clone());
     let words: HashSet<String> = keys_of(&a).iter().flat_map(|k| a.entries(k)).map(|e| e.0.into_string()).collect();
@@ -845,7 +845,7 @@ fn fuzz(lm: &Lm, rounds: usize, seed: u64) -> (usize, bool) {
         if let Err(e) = same_index(ca.predict_index(&lm), cb.predict_index(&lm), &a, &lm, true) {
             fail("index", e);
         }
-        if let Err(e) = same_legal(&Legal::new(ca.readings(&lm)), &cb.legal(&lm), &a) {
+        if let Err(e) = same_legal(&Legal::new(ca.readings(&lm)), &cb.legal(), &a) {
             fail("legal", e);
         }
     }

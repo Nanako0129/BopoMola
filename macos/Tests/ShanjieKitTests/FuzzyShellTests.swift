@@ -25,7 +25,7 @@ final class FuzzyShellTests: XCTestCase {
     }
 
     /// Never chosen is 0 and the core is told so; every setting goes to the store and to the engine; an engine the shell builds
-    /// again (a layout change) is sent the stored flags, not the core's default.
+    /// again (a word pack change) is sent the stored flags, not the core's default.
     func testFlagsAreStoredAndSentToEveryNewEngine() {
         let store = MemoryFuzzyStore()
         let shell = makeShell(store)
@@ -40,7 +40,7 @@ final class FuzzyShellTests: XCTestCase {
         model.setFuzzy(bit: 1, false)
         XCTAssertEqual(store.fuzzyFlags, 17)
         XCTAssertEqual(model.fuzzyFlags, 17, "the window follows the shell's notification")
-        shell.selectLayout(.eten)  // builds a new engine
+        shell.setAcgPack(!shell.acgPackOn)  // builds a new engine
         XCTAssertEqual(shell.fuzzySent.count, 2)
         XCTAssertEqual(shell.fuzzySent.last, 17)
     }

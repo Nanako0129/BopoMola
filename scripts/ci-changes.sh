@@ -11,12 +11,14 @@
 #   win_msi=…          PR runs `windows-msi` (x64 & arm64) and `windows-release-ids`. Pure `core/*` / `cli/*` / `eval/*` PRs skip them
 #                      because `windows` and `windows-crates` already build and test all x64/i686/arm64 Windows binaries; `windows-msi`
 #                      and `windows-release-ids` still run on `windows/*`, `scripts/windows/*`, `data/*`, `LICENSES/*`,
-#                      root/non-Linux-packaging/CI changes, and every `main` push.
+#                      root/non-Linux-packaging/CI changes, and every non-narrowed `main` push.
 #   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es; `linux/settings` tests) and `linux-settings-old`.
 #   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads `linux/fcitx5/*` and
-#                      `linux/fcitx5-client/include/*`).
+#                      `linux/fcitx5-client/include/*`; its script is in `linux/ci/`, its images in
+#                      `packaging/linux/distros.json`).
 #   python=…           PR runs `python` (tools/data/eval tests, Linux/Windows release workflow tests, and Rust-vs-Python parity checks).
-# The seven surface flags only narrow a pull request: ci.yml runs every job on a push to main whenever run=true.
+# The seven surface flags narrow every pull request, and on a push to main also allow pure `python`/release-workflow commits
+# (run=true, python=true, all other six flags false) to run only `changes` + `python` when the previous main push run succeeded.
 # Unrecognized paths or empty input turn everything on (run more, never less). scripts/test-ci-changes.sh tests these rules.
 #
 #   git diff --name-only BASE...HEAD | scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
@@ -51,16 +53,18 @@ while IFS= read -r f || [ -n "$f" ]; do
     docs/* | docs/spec/* | site/* | site/data/* | scripts/deploy-site.sh | *.md | eval/bench/results/* | eval/bench/kpi/*) ;;
     macos/*) run=true; mac_app=true ;;
     linux/fcitx5/* | linux/fcitx5-client/include/*) run=true; linux=true; linux_fcitx5_old=true ;;
+    linux/ci/* | packaging/linux/distros.json) run=true; linux=true; linux_fcitx5_old=true; python=true ;;
     linux/*) run=true; linux=true ;;
     packaging/linux/*) run=true; linux=true; python=true ;;
     windows/proto/* | windows/host/* | windows/tip/*) run=true; win=true; win_msi=true; linux=true ;;
     scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;
+    windows/settings/check-feed-body.sh) run=true; win=true; win_msi=true; python=true ;;
     windows/* | scripts/windows/*) run=true; win=true; win_msi=true ;;
     core/*) run=true; core=true; mac_app=true; win=true; linux=true; python=true ;;
     cli/*) run=true; core=true; mac_app=true; win=true; python=true ;;
     eval/golden/*) run=true; core=true; mac_app=true; win=true; python=true ;;
     eval/*) run=true; core=true; win=true; python=true ;;
-    tools/bench.py | tools/test_bench.py | tools/kpi.py | tools/test_kpi.py) run=true; python=true ;;
+    .github/workflows/release.yml | scripts/test-sparkle-notes.sh | tools/test_linux_release_workflow.py | tools/test_sign_windows_workflow.py | tools/bench.py | tools/test_bench.py | tools/kpi.py | tools/test_kpi.py) run=true; python=true ;;
     tools/*) run=true; core=true; python=true ;;
     data/*) run=true; core=true; mac_app=true; win=true; win_msi=true; linux=true; python=true ;;
     *) set_all ;;

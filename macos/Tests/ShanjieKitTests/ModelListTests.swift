@@ -50,4 +50,34 @@ final class ModelListTests: XCTestCase {
         XCTAssertEqual(rows.map(\.code), ["SJ-LM-7-9.7M", "SJ-WC-6-512C", "SJ-KN-2-397K", "SJ-CX-3-7.7M", "SJ-CX-3-950K", "SJ-SR-10-31M", "SJ-CL-2-69K"])
         XCTAssertEqual(rows.map(\.file), ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "trigram-chat.sjt3", "tinylm.sjtl", "colloquial.sjlm"])
     }
+
+    func testEmptyLinesNULAndManyRows() {
+        XCTAssertEqual(ModelList.parse("\n"), [])
+        XCTAssertEqual(ModelList.parse("\n\n"), [])
+        XCTAssertEqual(ModelList.parse("a\u{0}.sjlm\t\(sha)\t通語\tX\n").map(\.file), ["a\u{0}.sjlm"])
+        XCTAssertEqual(ModelList.parse(String(repeating: "a.sjlm\t\(sha)\t通語\tX\n", count: 10_000)).count, 10_000)
+    }
+
+    /// Damaged lists: unreadable as a whole, or one row of non-empty fields per line.
+    func testDamagedListsAreWholeOrUnreadable() {
+        let seed: UInt64 = 0x5EED_CFC0_0007_0001
+        var r = Xorshift64(seed: seed)
+        let pieces = ["\t", "\n", "\r", "\r\n", "\u{0}", "a", "善", "\u{301}", "\u{2028}", ""]
+        var read = 0
+        for round in 0..<5_000 {
+            var text = (0..<r.below(6)).map { "f\($0).sjlm\t0\t名\tC\($0)\n" }.joined()
+            for _ in 0..<r.below(4) {
+                let i = text.index(text.startIndex, offsetBy: r.below(text.count + 1))
+                if r.below(3) == 0, i < text.endIndex { text.remove(at: i) } else { text.insert(contentsOf: r.pick(pieces), at: i) }
+            }
+            let rows = ModelList.parse(text), at = "seed \(seed) round \(round)"
+            guard !rows.isEmpty else { continue }
+            read += 1
+            XCTAssertEqual(rows.count, text.unicodeScalars.count { $0 == "\n" }, at)
+            for f in rows.flatMap({ [$0.file, $0.name, $0.code] }) {
+                XCTAssertFalse(f.isEmpty || f.unicodeScalars.contains { $0 == "\t" || $0 == "\n" }, at)
+            }
+        }
+        XCTAssertGreaterThan(read, 1_000)
+    }
 }

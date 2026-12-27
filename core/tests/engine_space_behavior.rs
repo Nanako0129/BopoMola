@@ -363,11 +363,12 @@ fn the_eten_layout_takes_the_preference() {
     }
 }
 
-/// The unit cap (key scheme 0: 128, key scheme 1: 31) reached by the English token the Space made: the space follows the cap's commit, as it does
+/// The unit cap (128 in every key scheme) reached by the English token the Space made: the space follows the cap's commit, as it does
 /// after a run (`pref_space_after_run`); commit mode sends all of it with the space.
 #[test]
 fn space_after_keys_turned_english_at_the_unit_cap() {
-    for (scheme, before) in [(None, 127), (Some(2), 127), (Some(1), 31)] {
+    let before = 127;
+    for scheme in [None, Some(2), Some(1)] {
         let keys = format!("{}hello ", "su3".repeat(before));
         let mut c = eng(scheme, Some(1));
         c.set_english_raw_preedit(true).unwrap();
