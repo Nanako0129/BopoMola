@@ -14,6 +14,9 @@
     （V＝字數＋4，[SEP] 是 id V - 1），匯出成 SJTL0006（int8，L 62、K 4，標準三元組與四組同 v4，kn 側檔同 v4）。items-v6.tsv：
     `前文<TAB>n<TAB>候選<TAB>鍵（邊界寫成 |）<TAB>LL`，鍵是 `tinylm.key_b(前文, n, 62, 4)`，LL 是 numpy（float64）在還原後權重上以邊界格式的鍵算的。
     eval/golden/sep-keys/ 的鍵 golden（tools/gen_sep_keys.py）也用這份模型。
+  tiny-int8-v7.sjtl、items-v7.tsv（docs/spec/semantic-rerank.md §2.1, §3.2, §5.2）：固定種子的隨機小模型，字表 VOC6 加 [SEP] 與 [EOS]
+    （V＝字數＋5，[SEP] 是 id V - 2，[EOS] 是 id V - 1），匯出成 SJTL0007（int8，flags 3、L 62、K 4，標準三元組與四組同 v4，kn 側檔同 v4）。items-v7.tsv：
+    `前文<TAB>n<TAB>候選<TAB>鍵（邊界寫成 |）<TAB>LL_rerank（含 [EOS]）<TAB>LL_pred（不含 [EOS]）`，鍵是 `tinylm.key_b(前文, n, 62, 4, eos=True)`。
   pick.tsv（docs/spec/semantic-rerank.md §10）：`fusegrid.pick` 在固定種子的隨機 ng／ll 與幾組融合差剛好是 0.25、2 的手寫例子上的選擇。
     前三列是格點（`alpha`／`tau`／`delta<TAB>逗號分隔`），之後每列 `ng<TAB>ll<TAB>選擇`，選擇依 alpha、tau、delta 的巢狀順序；
     數值都用 repr 寫出，Rust 讀回來是同一個 f64。
@@ -81,6 +84,30 @@ ITEMS6 = [
     ("他們說要來，", 1, "你好"),
 ]
 
+# (before, n, candidate) of items-v7.tsv (SJTL0007, flags=3, max candidate length ctx - 2 = 62)
+ITEMS7 = [
+    ("今天好熱。", 1, "大"),
+    ("好熱，今天真", 1, "大"),
+    ("，，A1 好", 1, "大"),
+    ("好）。「今天", 2, "我們"),
+    ("「」", 1, "大"),
+    ("", 2, "你好"),
+    ("我們都說，你好嗎？他說：要去。", 3, "我們"),
+    ("你們說了hello world之後，他們都來了，我們就去。", 2, "好嗎"),
+    ("我" * 30 + "hello world" + "你" * 30 + "。。。" + "他" * 20, 1, "好"),
+    ("我，" * 40, 1, "好"),
+    ("我，" * 40, 2, "好嗎"),
+    ("不" * 70, 4, "我們都是"),
+    ("好" * 10 + "，", 61, "你" * 61),                                      # keep = 1: one token of the key under ctx - 2 - n
+    ("好嗎", 62, "你" * 62),                                                 # n == 62: keep = 0 (empty key), fits [BOS] + 62 + [EOS] = 64
+    ("\u3400\U00020000\U0002A700 \U00030000\uF900\u3007，我", 3, "好嗎"),
+    ("你龘好，他", 2, "好嗎"),
+    ("我們都說，A\u0301你", 2, "好嗎"),
+    ("我   你   他，要去", 1, "好"),
+    ("你好，他們", 4, "好A|嗎"),
+    ("他們說要來，", 1, ""),                                                 # empty candidate: no [EOS], LL 0 for both rerank and pred
+]
+
 
 # tiny-int8-v3.sjtl's (and v4's) four extra sets, in file order: chat conservative, chat aggressive, formal conservative, formal aggressive
 # (alpha, tau, delta each). core/tests/tinylm_tiny.rs repeats them.
@@ -121,6 +148,7 @@ def build():
         export_sjtl.export(npz, path, "int8", (0.7, 2.0, 0.25), (0.5, 1.0, 2.0), sha, LEVELS, kn_sha)
         files["tiny-int8-v4.sjtl"] = open(path, "rb").read()
         files.update(v6_files(tmp, sha, kn_sha))
+        files.update(v7_files(tmp, sha, kn_sha))
     files["items.tsv"] = "".join(f"{k}\t{c}\t{float(a)!r}\t{float(b)!r}\n" for (k, c), a, b in zip(ITEMS, *lls)).encode()
     files["pick.tsv"] = pick_table().encode()
     return files
@@ -158,6 +186,36 @@ def v6_files(tmp, sha, kn_sha):
     lls = [tinylm.ll_many(m, [(k, c)], sep_keys=True)[0] for k, (_, _, c) in zip(keys, ITEMS6)]
     tsv = "".join(f"{b}\t{n}\t{c}\t{k.replace(tinylm.SEP_CHAR, '|')}\t{float(ll)!r}\n" for (b, n, c), k, ll in zip(ITEMS6, keys, lls))
     return {"tiny-int8-v6.sjtl": open(path, "rb").read(), "items-v6.tsv": tsv.encode()}
+
+
+def v7_model(tmp, sha, kn_sha):
+    """(sjtl path, the numpy-readable npz of its restored weights) of tiny-int8-v7.sjtl."""
+    params = tinylm.random_params(list(VOC6), n_layer=2, d=16, n_head=2, seed=13, n_extra=2)
+    for k in params:
+        if k == "emb" or k.endswith(("qkv_w", "fc1_w")):
+            params[k] = params[k] * 3
+    npz = os.path.join(tmp, "tiny7.npz")
+    tinylm.save_params(npz, params, VOC6, n_layer=2, n_head=2, extra_tokens=["[SEP]", "[EOS]"])
+    path = os.path.join(tmp, "tiny-int8-v7.sjtl")
+    export_sjtl.export(npz, path, "int8", (0.7, 2.0, 0.25), (0.5, 1.0, 2.0), sha, LEVELS, kn_sha, V6_L, V6_K, eos=True)
+    head, chars, restored = export_sjtl.read_sjtl(path)
+    assert (head["version"], head["flags"], head["left_len"], head["boundary_k"], head["eos"], "".join(chars)) == (7, 3, V6_L, V6_K, True, VOC6)
+    rpath = os.path.join(tmp, "restored7.npz")
+    tinylm.save_params(rpath, restored, chars, n_layer=2, n_head=2, extra_tokens=["[SEP]", "[EOS]"])
+    return path, rpath
+
+
+def v7_files(tmp, sha, kn_sha):
+    path, rpath = v7_model(tmp, sha, kn_sha)
+    m = tinylm.NumpyLM(rpath)
+    keys = [tinylm.key_b(b, n, V6_L, V6_K, eos=True) for b, n, _ in ITEMS7]
+    lls_rerank = [tinylm.ll_many(m, [(k, c)], sep_keys=True, append_eos=True)[0] for k, (_, _, c) in zip(keys, ITEMS7)]
+    lls_pred = [tinylm.ll_many(m, [(k, c)], sep_keys=True, append_eos=False)[0] for k, (_, _, c) in zip(keys, ITEMS7)]
+    tsv = "".join(
+        f"{b}\t{n}\t{c}\t{k.replace(tinylm.SEP_CHAR, '|')}\t{float(lr)!r}\t{float(lp)!r}\n"
+        for (b, n, c), k, lr, lp in zip(ITEMS7, keys, lls_rerank, lls_pred)
+    )
+    return {"tiny-int8-v7.sjtl": open(path, "rb").read(), "items-v7.tsv": tsv.encode()}
 
 
 # The pick grid: 0.5 and 1 keep the hand lists' sums exact; 0.25 and 2 are the S7e deltas (chat, formal).

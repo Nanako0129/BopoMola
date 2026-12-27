@@ -1,9 +1,9 @@
-//! S7c-1: the small character language model (S7a) in Rust: the SJTL0001 / SJTL0002 / SJTL0003 / SJTL0004 / SJTL0005 loader, the forward
+//! S7c-1: the small character language model (S7a) in Rust: the SJTL0001 to SJTL0007 loader, the forward
 //! pass, LL and `pick` (docs/spec/semantic-rerank.md §3; SJTL0002, the per-profile delta, is
 //! docs/spec/semantic-rerank.md §2.1; SJTL0003, a conservative and an aggressive (alpha, tau, delta) per profile beside
 //! the standard one, is docs/spec/semantic-rerank.md §2.1; SJTL0004, the SHA-256 of the Kneser-Ney side file the
 //! parameters were tuned with, is docs/spec/models.md §3.5, §8.1; SJTL0005, the declared left-context length, is
-//! docs/spec/semantic-rerank.md §5.2).
+//! docs/spec/semantic-rerank.md §5.2; SJTL0006 adds `[SEP]` boundary keys; SJTL0007 adds `[EOS]` with `flags = 3`).
 //! S7c-2a (docs/spec/semantic-rerank.md §6) reaches it from the engine's rerank
 //! jobs and the C ABI, so the loader is hardened for in-process use (docs/spec/semantic-rerank.md §2.2): a size cap, a regular-file check, header
 //! bounds and finite restored weights.
@@ -52,6 +52,14 @@ const VERSION_V5: u32 = 5;
 const MAGIC_V6: &[u8; 8] = b"SJTL0006";
 const HEADER_V6: usize = 256;
 const VERSION_V6: u32 = 6;
+/// docs/spec/semantic-rerank.md §2.1, §3.2, §5.2: version 7 shares version 6's 256-byte header layout with magic `SJTL0007`,
+/// version 7, and requires `flags == FLAG_SEP | FLAG_EOS` (3) with `1 <= K <= ctx - 2`. The vocabulary holds `V - 5` characters,
+/// followed by `[SEP]` at id `V - 2` and `[EOS]` at id `V - 1` (neither in the code point list).
+const MAGIC_V7: &[u8; 8] = b"SJTL0007";
+const HEADER_V7: usize = 256;
+const VERSION_V7: u32 = 7;
+const FLAG_SEP: u32 = 1;
+const FLAG_EOS: u32 = 2;
 /// The boundary of a key string (`TinyLm::key_for_len`): U+0000 stands for [SEP]; every other non-Han character is merged into it first.
 const SEP_CHAR: char = '\0';
 /// docs/spec/semantic-rerank.md §2.1: a guard on delta, far above the S7e grid (at most 4).
@@ -2925,8 +2933,12 @@ pub struct TinyLm {
     kn_sha: Option<[u8; 32]>,
     /// Version 5: the declared left-context length L (characters); `None` for versions 1 to 4.
     left_len: Option<usize>,
-    /// Version 6 with the boundary flag: the policy-key threshold K (Han characters); `None` otherwise. [SEP] is then id V - 1.
+    /// Version 6/7 with the boundary flag: the policy-key threshold K (Han characters); `None` otherwise.
+    /// `[SEP]` is id `V - 2` when `use_eos` is set (SJTL0007), else id `V - 1` (SJTL0006).
     boundary_k: Option<usize>,
+    /// Version 7 (`SJTL0007`, `flags = 3`): trailing `[EOS]` at id `V - 1` is appended and scored on rerank sequences,
+    /// while prediction-bar scoring (`ll_pred_at`) omits `[EOS]` and keeps `[SEP]` at `V - 2`.
+    use_eos: bool,
     ids: CharIdTable,
     /// The vocabulary size V (rows of `emb`).
     v: usize,
@@ -3069,6 +3081,7 @@ struct ParsedSjtl {
     kn_sha: Option<[u8; 32]>,
     left_len: Option<usize>,
     boundary_k: Option<usize>,
+    use_eos: bool,
     ids: CharIdTable,
     v: usize,
     emb: Matrix,
@@ -3210,13 +3223,14 @@ impl TinyLm {
         // choose, in this one match, the header length (the one length the vocabulary start, the tensor start and `want` use),
         // whether the deltas are there, whether the levels are and whether the side file hash is; the file must hold the whole
         // header before any field past the version is read.
-        let (header, deltas, levels, kn) = match (&bytes[..8], u32_at(8)) {
-            (m, VERSION) if m == MAGIC => (HEADER, false, false, false),
-            (m, VERSION_V2) if m == MAGIC_V2 => (HEADER_V2, true, false, false),
-            (m, VERSION_V3) if m == MAGIC_V3 => (HEADER_V3, true, true, false),
-            (m, VERSION_V4) if m == MAGIC_V4 => (HEADER_V4, true, true, true),
-            (m, VERSION_V5) if m == MAGIC_V5 => (HEADER_V5, true, true, true),
-            (m, VERSION_V6) if m == MAGIC_V6 => (HEADER_V6, true, true, true),
+        let (version, header, deltas, levels, kn) = match (&bytes[..8], u32_at(8)) {
+            (m, VERSION) if m == MAGIC => (VERSION, HEADER, false, false, false),
+            (m, VERSION_V2) if m == MAGIC_V2 => (VERSION_V2, HEADER_V2, true, false, false),
+            (m, VERSION_V3) if m == MAGIC_V3 => (VERSION_V3, HEADER_V3, true, true, false),
+            (m, VERSION_V4) if m == MAGIC_V4 => (VERSION_V4, HEADER_V4, true, true, true),
+            (m, VERSION_V5) if m == MAGIC_V5 => (VERSION_V5, HEADER_V5, true, true, true),
+            (m, VERSION_V6) if m == MAGIC_V6 => (VERSION_V6, HEADER_V6, true, true, true),
+            (m, VERSION_V7) if m == MAGIC_V7 => (VERSION_V7, HEADER_V7, true, true, true),
             _ => return Err(bad),
         };
         if bytes.len() < header {
@@ -3246,24 +3260,35 @@ impl TinyLm {
         if n_layer > MAX_LAYERS || d > MAX_D || ctx > MAX_CTX || v > MAX_V {
             return Err(bad);
         }
-        // docs/spec/semantic-rerank.md §5.2: 1 <= L <= ctx - 2 (ctx >= 2 was checked above).
-        let left_len = (header >= HEADER_V5).then(|| u32_at(HEADER_V4) as usize);
+        // docs/spec/semantic-rerank.md §5.2: 1 <= L <= ctx - 2 (ctx >= 2 was checked above; for ctx == 2, 1..=0 is empty -> Format).
+        let left_len = (version >= VERSION_V5).then(|| u32_at(HEADER_V4) as usize);
         if left_len.is_some_and(|l| l == 0 || l > ctx - 2) {
             return Err(bad);
         }
-        // docs/spec/semantic-rerank.md §2.1: version 6's flags (bit 0 only) and K (1 <= K <= ctx - 2 with bit 0, else 0).
-        let boundary_k = if header == HEADER_V6 {
-            let (flags, k) = (u32_at(HEADER_V5), u32_at(HEADER_V5 + 4) as usize);
-            match flags {
-                0 if k == 0 => None,
-                1 if (1..=ctx - 2).contains(&k) => Some(k),
-                _ => return Err(bad),
+        // docs/spec/semantic-rerank.md §2.1:
+        // - version 6: flags is 0 (k == 0) or FLAG_SEP (1, 1 <= k <= ctx - 2); any other bit (including 3) is refused.
+        // - version 7: flags must be FLAG_SEP | FLAG_EOS (3) with 1 <= k <= ctx - 2; any other value is refused.
+        let (boundary_k, use_eos) = match version {
+            VERSION_V6 => {
+                let (flags, k) = (u32_at(HEADER_V5), u32_at(HEADER_V5 + 4) as usize);
+                match flags {
+                    0 if k == 0 => (None, false),
+                    FLAG_SEP if (1..=ctx - 2).contains(&k) => (Some(k), false),
+                    _ => return Err(bad),
+                }
             }
-        } else {
-            None
+            VERSION_V7 => {
+                let (flags, k) = (u32_at(HEADER_V5), u32_at(HEADER_V5 + 4) as usize);
+                if flags == (FLAG_SEP | FLAG_EOS) && (1..=ctx - 2).contains(&k) {
+                    (Some(k), true)
+                } else {
+                    return Err(bad);
+                }
+            }
+            _ => (None, false),
         };
-        // PAD, UNK, BOS and (boundary format) [SEP] are ids too: fewer than that cannot even hold the specials.
-        let specials = 3 + boundary_k.is_some() as usize;
+        // PAD, UNK, BOS, optional [SEP], and optional [EOS] are ids too: fewer than that cannot even hold the specials.
+        let specials = 3 + usize::from(boundary_k.is_some()) + usize::from(use_eos);
         if v < specials {
             return Err(bad);
         }
@@ -3313,6 +3338,7 @@ impl TinyLm {
             kn_sha,
             left_len,
             boundary_k,
+            use_eos,
             ids,
             v,
             emb,
@@ -3336,6 +3362,7 @@ impl TinyLm {
             kn_sha: p.kn_sha,
             left_len: p.left_len,
             boundary_k: p.boundary_k,
+            use_eos: p.use_eos,
             ids: p.ids,
             v: p.v,
             emb: p.emb,
@@ -3472,21 +3499,52 @@ impl TinyLm {
         }
     }
 
-    /// The policy-key threshold K of a version 6 file with the boundary flag; `None` for every other file.
+    /// The policy-key threshold K of a version 6 or 7 file with the boundary flag; `None` for every other file.
     pub fn boundary_k(&self) -> Option<usize> {
         self.boundary_k
+    }
+
+    /// Whether this model appends and scores trailing `[EOS]` on rerank sequences (`SJTL0007`, `flags = 3`).
+    pub fn use_eos(&self) -> bool {
+        self.use_eos
+    }
+
+    /// Token id of `[SEP]` when the boundary flag is set (`V - 2` with `[EOS]`, else `V - 1`).
+    fn sep_id(&self) -> Option<u32> {
+        self.boundary_k.map(|_| (self.v - 1 - usize::from(self.use_eos)) as u32)
+    }
+
+    /// Token id of `[EOS]` (`V - 1` when `use_eos` is set).
+    fn eos_id(&self) -> Option<u32> {
+        self.use_eos.then_some((self.v - 1) as u32)
+    }
+
+    /// Maximum candidate length in characters accepted by rerank scoring (`ctx - 2` with `[EOS]`, else `ctx - 1`).
+    fn max_rerank_cand_len(&self) -> usize {
+        self.ctx - 1 - usize::from(self.use_eos)
     }
 
     /// The key a stretch is scored with when the longest candidate of its pool has `n` characters (docs/spec/semantic-rerank.md §5.2). Versions
     /// 1 to 5 and a version 6 without the boundary flag ignore `n`: `key_for`. With the boundary flag (the research side's
     /// `keys.policy_key_b(before[-L:], n, K)`): the last L characters of `before`, each run of non-Han characters one `SEP_CHAR`
-    /// (a leading one dropped), cut to the last 63 - n tokens (then a leading `SEP_CHAR` dropped; empty when n >= 63); when that holds at
-    /// least K Han characters it is the key, else the shipped key (`context_key` of those L characters, `SENTINEL` being empty) cut the same way.
+    /// (a leading one dropped), cut to the last `ctx - 1 - n` tokens (`ctx - 2 - n` for SJTL0007 with `[EOS]`, then a leading `SEP_CHAR`
+    /// dropped; empty when `n` leaves no room); when that holds at least K Han characters it is the key, else the shipped key (`context_key`
+    /// of those L characters, `SENTINEL` being empty) cut the same way.
     pub fn key_for_len(&self, before: &str, n: usize) -> String {
+        self.key_for_len_inner(before, n, self.use_eos)
+    }
+
+    /// Like [`TinyLm::key_for_len`], for prediction-bar chain scoring (`PGroup::Next`), which calls `ll_pred_at`
+    /// and never appends `[EOS]`: keeps the full `ctx - 1 - n` budget even on SJTL0007 models.
+    pub fn key_for_pred_chain(&self, before: &str, n: usize) -> String {
+        self.key_for_len_inner(before, n, false)
+    }
+
+    fn key_for_len_inner(&self, before: &str, n: usize, use_eos: bool) -> String {
         let (Some(k), Some(l)) = (self.boundary_k, self.left_len) else { return self.key_for(before) };
         let raw = last_chars(before, l);
         let fit = |mut t: Vec<char>| -> Vec<char> {
-            let keep = (self.ctx - 1).saturating_sub(n);
+            let keep = (self.ctx - 1 - usize::from(use_eos)).saturating_sub(n);
             t.drain(..t.len().saturating_sub(keep));
             if t.first() == Some(&SEP_CHAR) {
                 t.remove(0);
@@ -3524,7 +3582,8 @@ impl TinyLm {
     /// `SENTINEL`, no Han character before the cursor, is the empty k as in tinylm.row_key), for a model declaring `left_len` the last
     /// L characters as they are ("^" included; docs/spec/semantic-rerank.md §5.2), the caller's (alpha, tau, delta) (`params` of the profile and level), then `pick`. Returns the chosen index and, when the model ran (two or more
     /// candidates and not a confident span: ng[0] - ng[1] >= tau with no learning bias skips the forward pass and returns (0, None),
-    /// docs/spec/semantic-rerank.md §3.3), the LLs. A candidate longer than ctx - 1 characters is `TooLong`; the caller decides to keep the first.
+    /// docs/spec/semantic-rerank.md §3.3), the LLs. A candidate longer than `max_rerank_cand_len()` (`ctx - 1`, or `ctx - 2` for SJTL0007)
+    /// is `TooLong`; the caller decides to keep the first.
     /// `masked` (same order as `cands`; empty, or a missing entry, is false) marks the candidates that cannot be chosen: the caller's
     /// `manual_mask`, made once with the decoder's first candidate as the base (docs/spec/decoder.md §7); the threshold and the scores still use the
     /// whole list.
@@ -3579,7 +3638,7 @@ impl TinyLm {
         if n < 2 {
             return Ok((0, None));
         }
-        if cands[..n].iter().any(|c| c.chars().count() > self.ctx - 1) {
+        if cands[..n].iter().any(|c| c.chars().count() > self.max_rerank_cand_len()) {
             return Err(TinyLmError::TooLong);
         }
         let (alpha, tau, delta) = params;
@@ -3619,7 +3678,9 @@ impl TinyLm {
         let len = before.chars().count();
         let cut = if len > PRED_KEY_MAX { (len - PRED_KEY_MAX).div_ceil(PRED_KEY_STEP) * PRED_KEY_STEP } else { 0 };
         let at = before.char_indices().nth(cut).map_or(before.len(), |(i, _)| i);
-        self.key_for_len(&before[at..], n)
+        // Prediction-bar scoring never appends [EOS], so keep the non-EOS ctx - 1 window budget
+        // (preserving PredCache stability at PRED_KEY_MAX = 55 for n <= 8).
+        self.key_for_len_inner(&before[at..], n, false)
     }
 
     /// docs/spec/prediction.md §3.3 step 8: the LLs of any number of candidates under one key, through the rerank jobs' shared-prefix path on the
@@ -3652,7 +3713,8 @@ impl TinyLm {
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
         let mut seqs = Vec::with_capacity(cands.len());
         for c in cands {
-            match self.sequence(k, c) {
+            // Prediction bar scores next-word prefixes, never complete sentence endings: omit [EOS] while keeping [SEP] = sep_id().
+            match self.sequence_inner(k, c, false) {
                 Ok(q) => seqs.push(q),
                 Err(e) => return Some(Err(e)),
             }
@@ -3897,7 +3959,8 @@ impl TinyLm {
         }
 
         // Pack every non-empty candidate's suffix but its final token (zero PAD): Pass 3 reads rows `0..suf_len - 1` only, and the final token's row
-        // feeds nothing else (causal attention), so it is not computed. A one-character candidate has no row; with none at all Pass 2 is skipped.
+        // feeds nothing else (causal attention), so it is not computed. A one-token suffix has no row (e.g. a 1-char V1-V6 candidate or a 1-char V7
+        // prediction candidate without [EOS]; a 1-char V7 rerank candidate has suf_len == 2 and contributes one row); with none at all Pass 2 is skipped.
         struct SuffixItem {
             cand_idx: usize,
             group_idx: usize,
@@ -4360,7 +4423,7 @@ impl TinyLm {
         if n < 2 {
             return Ok((0, None));
         }
-        if cands[..n].iter().any(|c| c.chars().count() > self.ctx - 1) {
+        if cands[..n].iter().any(|c| c.chars().count() > self.max_rerank_cand_len()) {
             return Err(TinyLmError::TooLong);
         }
         let col: Vec<f64> = words[..n].iter().map(|w| co.col(w)).collect();
@@ -4378,8 +4441,8 @@ impl TinyLm {
     /// PROP-3AB-RERANK-PRED (docs/spec/semantic-rerank.md §6.1): whether `rerank_inner` (`colloquial` `None`, with `params`) or
     /// `rerank_colloquial_inner` (`Some((co, words))`, at `level`) is sure to return `Ok((0, None))` without the forward pass for a stretch with
     /// n-gram scores `ng`, SINIT weights `b` and candidates of `char_lens` characters, so the engine need not make a job for it. The same `n`,
-    /// gate and `eff_tau` as those two functions; `false` (make the job) for invalid `params` and for a candidate longer than ctx - 1 (`TooLong`
-    /// stays the job's). The comparison is the functions' own `ng[0] - ng[1] >= eff_tau`: a NaN gap or any non-zero (or NaN) weight is never a
+    /// gate and `eff_tau` as those two functions; `false` (make the job) for invalid `params` and for a candidate longer than
+    /// `max_rerank_cand_len()` (`ctx - 1`, or `ctx - 2` for SJTL0007; `TooLong` stays the job's). The comparison is the functions' own `ng[0] - ng[1] >= eff_tau`: a NaN gap or any non-zero (or NaN) weight is never a
     /// skip, and tau = +inf skips only a gap of +inf (as `rerank_inner` does).
     pub(crate) fn stretch_skips_confident(
         &self, ng: &[f64], b: &[f64], char_lens: &[usize], params: (f64, f64, f64), colloquial: Option<(&Colloquial, &[Vec<&str>])>,
@@ -4395,7 +4458,7 @@ impl TinyLm {
         if n < 2 {
             return true;
         }
-        if char_lens[..n].iter().any(|&len| len > self.ctx - 1) {
+        if char_lens[..n].iter().any(|&len| len > self.max_rerank_cand_len()) {
             return false;
         }
         if b.iter().take(n).any(|&x| x != 0.0) {
@@ -4411,27 +4474,36 @@ impl TinyLm {
         if words[..n].iter().all(|w| co.col(w).is_finite()) { cell } else { plain }
     }
 
-    /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`
-    /// (characters outside the table are UNK; the oldest characters of k are dropped when [BOS] + k + c exceeds the context, so the
-    /// model sees the last min(|k|, ctx - 1 - |c|) characters of k;
-    /// a c longer than ctx - 1 characters is an error; an empty c is 0).
+    /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i) (plus log10 P([EOS] | ...) for SJTL0007
+    /// when c is non-empty), as `tinylm.ll_many` (characters outside the table are UNK; the oldest characters of k are dropped when the
+    /// sequence exceeds the context, so the model sees the last min(|k|, ctx - 1 - |c|) characters of k, or ctx - 2 - |c| for SJTL0007;
+    /// a c longer than `max_rerank_cand_len()` (`ctx - 1`, or `ctx - 2` for SJTL0007) characters is an error; an empty c is 0).
     pub fn ll_many(&self, items: &[(&str, &str)]) -> Result<Vec<f64>, TinyLmError> {
         self.ll_many_with(Backend::DEFAULT, items)
     }
 
-    /// The token sequence `ll_many` scores for (k, c): ([BOS] + k + c, index of the first token of c). A version 6 boundary-format model reads
-    /// `SEP_CHAR` in k (and only in k) as [SEP], id V - 1; every character outside the table, a candidate's NUL included, is UNK. The oldest
-    /// tokens of k are dropped when the whole exceeds the context; a c longer than ctx - 1 is `TooLong`.
+    /// The token sequence `ll_many` scores for (k, c): `[BOS] + k + c` (or `[BOS] + k + c + [EOS]` for SJTL0007 when `c` is non-empty),
+    /// paired with the index of the first token of `c`. Boundary-format models (v6/v7) read `SEP_CHAR` in `k` (and only in `k`) as `[SEP]`
+    /// (`V - 1` for v6, `V - 2` for v7); every character outside the table, a candidate's NUL included, is UNK. The oldest tokens of `k` are
+    /// dropped when the whole exceeds the context; a `c` longer than `ctx - 1` (or `ctx - 2` for v7) is `TooLong`. Empty `c` never appends
+    /// `[EOS]` so SEC-11 skips the forward pass.
     pub fn sequence(&self, k: &str, c: &str) -> Result<(Vec<u32>, usize), TinyLmError> {
-        let sep = self.boundary_k.map(|_| (self.v - 1) as u32);
+        self.sequence_inner(k, c, self.use_eos)
+    }
+
+    fn sequence_inner(&self, k: &str, c: &str, append_eos: bool) -> Result<(Vec<u32>, usize), TinyLmError> {
+        let sep = self.sep_id();
         let id = |c: char| self.ids.id_of(c);
-        let c: Vec<u32> = c.chars().map(id).collect();
-        if c.len() > self.ctx - 1 {
+        let mut c_ids: Vec<u32> = c.chars().map(id).collect();
+        if append_eos && !c_ids.is_empty() {
+            c_ids.push(self.eos_id().expect("append_eos requires use_eos"));
+        }
+        if c_ids.len() > self.ctx - 1 {
             return Err(TinyLmError::TooLong);
         }
-        let k: Vec<u32> = k.chars().map(|ch| match sep { Some(sep) if ch == SEP_CHAR => sep, _ => id(ch) }).collect();
-        let k = &k[k.len().saturating_sub(self.ctx - 1 - c.len())..];
-        Ok(([&[BOS], k, &c[..]].concat(), 1 + k.len()))
+        let k_ids: Vec<u32> = k.chars().map(|ch| match sep { Some(sep) if ch == SEP_CHAR => sep, _ => id(ch) }).collect();
+        let k_tail = &k_ids[k_ids.len().saturating_sub(self.ctx - 1 - c_ids.len())..];
+        Ok(([&[BOS], k_tail, &c_ids[..]].concat(), 1 + k_tail.len()))
     }
 
     pub fn ll_many_with(&self, be: Backend, items: &[(&str, &str)]) -> Result<Vec<f64>, TinyLmError> {
@@ -5305,37 +5377,43 @@ pub const GAMMA_SPLIT: f64 = 3.0;
 /// For each candidate path in `words` (with `words[0]` as the rerank anchor), count how many
 /// curated multi-character word spans `[a, b)` (`b - a >= 2` Unicode scalar values, `is_curated(w)`)
 /// from `words[0]` are NOT contained inside any single word span `[c, d)` (`c <= a && d >= b`) of
-/// candidate `i`. `out[0]` is always `0`.
+/// candidate `i` AND do not preserve the exact same Unicode scalar surface over `[a, b)`.
+/// Surface-identical re-segmentations (e.g. `["台北", "中心"]` vs `["台", "北", "中心"]`) are not
+/// penalized because the rendered text over `[a, b)` is unchanged. `out[0]` is always `0`.
 pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(words: &[P], mut is_curated: impl FnMut(&str) -> bool) -> Vec<u16> {
     if words.len() < 2 {
         return vec![0; words.len()];
     }
+    let mut anchor_chars: Vec<char> = Vec::new();
     let mut cur_spans: Vec<(usize, usize)> = Vec::new();
-    let mut pos = 0usize;
     for w in words[0].as_ref() {
         let ws = w.as_ref();
-        let len = ws.chars().count();
-        if len >= 2 && is_curated(ws) {
-            cur_spans.push((pos, pos + len));
+        let start = anchor_chars.len();
+        anchor_chars.extend(ws.chars());
+        let end = anchor_chars.len();
+        if end - start >= 2 && is_curated(ws) {
+            cur_spans.push((start, end));
         }
-        pos += len;
     }
     if cur_spans.is_empty() {
         return vec![0; words.len()];
     }
     let mut out = vec![0u16; words.len()];
     let mut cand_spans: Vec<(usize, usize)> = Vec::new();
+    let mut cand_chars: Vec<char> = Vec::new();
     for (i, path) in words.iter().enumerate().skip(1) {
         cand_spans.clear();
-        let mut cpos = 0usize;
+        cand_chars.clear();
         for w in path.as_ref() {
-            let len = w.as_ref().chars().count();
-            cand_spans.push((cpos, cpos + len));
-            cpos += len;
+            let start = cand_chars.len();
+            cand_chars.extend(w.as_ref().chars());
+            cand_spans.push((start, cand_chars.len()));
         }
         let mut broken = 0u16;
         for &(a, b) in &cur_spans {
-            if !cand_spans.iter().any(|&(c, d)| c <= a && d >= b) {
+            let covered = cand_spans.iter().any(|&(c, d)| c <= a && d >= b);
+            let same_surface = cand_chars.get(a..b).is_some_and(|s| s == &anchor_chars[a..b]);
+            if !covered && !same_surface {
                 broken = broken.saturating_add(1);
             }
         }
@@ -5499,6 +5577,57 @@ mod tests {
         }
         assert_eq!(b.len(), HEADER_V6);
         (0..v - 4).for_each(|i| b.extend_from_slice(&(0x4e00 + i as u32).to_le_bytes()));
+        put_mat(&mut b, &mut st, store, v, d);
+        put_mat(&mut b, &mut st, store, ctx, d);
+        put_vec(&mut b, &mut st, d, 1.0);
+        put_vec(&mut b, &mut st, d, 0.0);
+        for _ in 0..n_layer {
+            put_vec(&mut b, &mut st, d, 1.0);
+            put_vec(&mut b, &mut st, d, 0.0);
+            put_mat(&mut b, &mut st, store, d, 3 * d);
+            put_vec(&mut b, &mut st, 3 * d, 0.0);
+            put_mat(&mut b, &mut st, store, d, d);
+            put_vec(&mut b, &mut st, d, 0.0);
+            put_vec(&mut b, &mut st, d, 1.0);
+            put_vec(&mut b, &mut st, d, 0.0);
+            put_mat(&mut b, &mut st, store, d, 4 * d);
+            put_vec(&mut b, &mut st, 4 * d, 0.0);
+            put_mat(&mut b, &mut st, store, 4 * d, d);
+            put_vec(&mut b, &mut st, d, 0.0);
+        }
+        b
+    }
+
+    /// A random SJTL0007 boundary + EOS format file (magic `SJTL0007`, version 7, header 256 bytes,
+    /// `flags = 3`, `left_len`, `boundary_k`, `V - 5` vocab chars + `[SEP]` at `V - 2` + `[EOS]` at `V - 1`,
+    /// 3 profile triples, all-zero KN SHA).
+    #[allow(clippy::too_many_arguments)]
+    fn random_file_v7(
+        store: Store, n_layer: usize, n_head: usize, d: usize, ctx: usize, v: usize, left_len: usize, boundary_k: usize,
+    ) -> Vec<u8> {
+        assert!(v >= 5 && ctx >= 3 && (1..=ctx - 2).contains(&left_len) && (1..=ctx - 2).contains(&boundary_k));
+        let mut st = 0x7c72_373e_17cb_0147u64;
+        let mut b = Vec::new();
+        b.extend_from_slice(MAGIC_V7);
+        for x in [VERSION_V7, (store == Store::Int8) as u32, n_layer as u32, n_head as u32, d as u32, ctx as u32, v as u32] {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        for x in [0.7f64, 2.0, 0.7, 2.0] {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        b.extend_from_slice(&[7u8; 32]); // ng_sha (end of HEADER = 100)
+        for x in [0.0f64, 0.0] {
+            b.extend_from_slice(&x.to_le_bytes()); // chat_delta, formal_delta (end of HEADER_V2 = 116)
+        }
+        for x in [0.5f64, 2.0, 0.2, 0.9, 1.5, 0.0, 0.5, 2.0, 0.2, 0.9, 1.5, 0.0] {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        b.extend_from_slice(&[0u8; 32]); // all-zero kn_sha (end of HEADER_V4 = 244)
+        for x in [left_len as u32, FLAG_SEP | FLAG_EOS, boundary_k as u32] {
+            b.extend_from_slice(&x.to_le_bytes()); // left_len, flags=3 (boundary+EOS), boundary_k (end of HEADER_V7 = 256)
+        }
+        assert_eq!(b.len(), HEADER_V7);
+        (0..v - 5).for_each(|i| b.extend_from_slice(&(0x4e00 + i as u32).to_le_bytes()));
         put_mat(&mut b, &mut st, store, v, d);
         put_mat(&mut b, &mut st, store, ctx, d);
         put_vec(&mut b, &mut st, d, 1.0);
@@ -8998,9 +9127,13 @@ mod tests {
         // Anchor has "台北" [0, 2) and "中心" [2, 4).
         // Cand 1: same-span homophone replacement -> 0.
         // Cand 2: superset merge -> 0.
-        // Cand 3: 2-way split of "台北" -> 1.
-        // Cand 4: 2-way split of both -> 2.
-        // Cand 5: misaligned overlapping split ("台" [0,1), "北中" [1,3), "心" [3,4)) -> breaks both -> 2.
+        // Cand 3: surface-identical 2-way split of "台北" -> 0 (surface over [0, 2) unchanged).
+        // Cand 4: surface-identical 2-way split of both -> 0 (surfaces over [0, 2) and [2, 4) unchanged).
+        // Cand 5: surface-identical misaligned split -> 0 (surface unchanged).
+        // Cand 6: changed-surface split of "台北" ("臺"+"北") -> 1.
+        // Cand 7: changed-surface split of both ("臺"+"北"+"忠"+"信") -> 2.
+        // Cand 8: changed-surface misaligned split ("臺" [0,1), "北忠" [1,3), "信" [3,4)) -> breaks both -> 2.
+        // Cand 9: shorter candidate ("台", len 1 < b) -> out-of-bounds surface slice -> breaks both -> 2.
         let paths = vec![
             vec!["台北", "中心"],
             vec!["臺北", "忠信"],
@@ -9008,18 +9141,26 @@ mod tests {
             vec!["台", "北", "中心"],
             vec!["台", "北", "中", "心"],
             vec!["台", "北中", "心"],
+            vec!["臺", "北", "中心"],
+            vec!["臺", "北", "忠", "信"],
+            vec!["臺", "北忠", "信"],
+            vec!["台"],
         ];
-        assert_eq!(broken_curated_counts(&paths, curated), vec![0, 0, 0, 1, 2, 2]);
+        assert_eq!(broken_curated_counts(&paths, curated), vec![0, 0, 0, 0, 0, 0, 1, 2, 2, 2]);
 
         // 3-way split & Unicode astral scalar value count (4-byte chars).
+        // Surface-identical splits stay 0; changed-surface splits count 1 or 2.
         let curated3 = |w: &str| matches!(w, "台大醫" | "𠀀𠀁");
         let u_paths = vec![
             vec!["台大醫", "𠀀𠀁"],
             vec!["台", "大", "醫", "𠀀𠀁"],
             vec!["台大醫", "𠀀", "𠀁"],
             vec!["台", "大", "醫", "𠀀", "𠀁"],
+            vec!["臺", "大", "醫", "𠀀𠀁"],
+            vec!["台大醫", "𠀀", "𠀂"],
+            vec!["臺", "大", "醫", "𠀀", "𠀂"],
         ];
-        assert_eq!(broken_curated_counts(&u_paths, curated3), vec![0, 1, 1, 2]);
+        assert_eq!(broken_curated_counts(&u_paths, curated3), vec![0, 0, 0, 0, 1, 1, 2]);
     }
 
     #[test]
@@ -9894,60 +10035,64 @@ mod tests {
 
     /// `SEC-3B-01` + `SEC-3B-05`: 0-ULP bit-for-bit parity of Mode A streaming `mul_logits` across
     /// `Backend::Plain`, Apple `RouteA`, and Apple `Sme` for both zero and non-zero pre-filled `c`
-    /// (including `-0.0` entries) across `m in {1, 2, 17, 65}` on a vocabulary (`V = 2186`) past one SME chunk (`stream_chunk_rows(512)` = 2048 rows): SME reads a second, 138-row chunk and Route A (512-column chunks) ends on a 138-column tail, the tail width of the shipped `V = 10378`. A much narrower Route A tail is not in this class: `V = 2051` (3 columns) differs by 2-5 ULP on M6 (`docs/spec/semantic-rerank.md` §2.4).
+    /// (including `-0.0` entries) across `m in {1, 2, 17, 65}` on vocabularies past one SME chunk (`stream_chunk_rows(512)` = 2048 rows):
+    /// `V = 2186` (tail 138 = shipped v6 `10378 % 512`) and `V = 2187` (tail 139 = SJTL0007 `10379 % 512`).
+    /// A much narrower Route A tail is not in this class: `V = 2051` (3 columns) differs by 2-5 ULP on M6 (`docs/spec/semantic-rerank.md` §2.4).
     #[test]
     fn mode_a_mul_logits_zero_ulp_parity_zero_and_nonzero_c() {
-        let (n_layer, n_head, d, ctx, v) = (1usize, 8usize, 512usize, 16usize, 2186usize);
-        let bytes = random_file_dims(Store::Int8, n_layer, n_head, d, ctx, v);
-        let m_plain = TinyLm::parse(&bytes).unwrap();
-        let (at, scales) = match &m_plain.emb.w {
-            Weights::Q8 { at, scales } => (*at, scales.as_slice()),
-            Weights::F32(_) => panic!("expected Q8 emb"),
-        };
-        let emb_q = m_plain.raw.read_vec(at, v * d);
-        let mut emb_f32 = vec![0f32; v * d];
-        restore_rows(&emb_q, scales, d, &mut emb_f32);
-
         let bits32 = |s: &[f32]| -> Vec<u32> { s.iter().map(|x| x.to_bits()).collect() };
-        let mut st = 0x51a7_3b01_3b05_0001u64;
-        let a_all: Vec<f32> = (0..65 * d).map(|_| rnd(&mut st, 1.5)).collect();
-        let c_nz_all: Vec<f32> = (0..65 * v)
-            .map(|idx| if idx % 11 == 0 { -0.0 } else { rnd(&mut st, 0.5) })
-            .collect();
+        for &v in &[2186usize, 2187usize] {
+            let (n_layer, n_head, d, ctx) = (1usize, 8usize, 512usize, 16usize);
+            let bytes = random_file_dims(Store::Int8, n_layer, n_head, d, ctx, v);
+            let m_plain = TinyLm::parse(&bytes).unwrap();
+            let (at, scales) = match &m_plain.emb.w {
+                Weights::Q8 { at, scales } => (*at, scales.as_slice()),
+                Weights::F32(_) => panic!("expected Q8 emb"),
+            };
+            let emb_q = m_plain.raw.read_vec(at, v * d);
+            let mut emb_f32 = vec![0f32; v * d];
+            restore_rows(&emb_q, scales, d, &mut emb_f32);
 
-        #[cfg(target_vendor = "apple")]
-        let m_ra = TinyLm::parse_with_route_a(&bytes).unwrap();
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        let m_sme = tinylm_sme::sme_available().then(|| TinyLm::parse_with_sme(&bytes).unwrap());
+            let mut st = 0x51a7_3b01_3b05_0001u64 ^ (v as u64);
+            let a_all: Vec<f32> = (0..65 * d).map(|_| rnd(&mut st, 1.5)).collect();
+            let c_nz_all: Vec<f32> = (0..65 * v)
+                .map(|idx| if idx % 11 == 0 { -0.0 } else { rnd(&mut st, 0.5) })
+                .collect();
 
-        for &m in &[1usize, 2, 17, 65] {
-            let a = &a_all[..m * d];
-            for (c_label, c_init) in [("zero", vec![0.0f32; m * v]), ("nonzero", c_nz_all[..m * v].to_vec())] {
-                // Plain: must match unchunked `gemm_q8(..., trans_b = true)` 0 ULP.
-                let mut ref_plain = c_init.clone();
-                assert!(gemm_q8(selected_kernel(), a, &emb_q, scales, &mut ref_plain, (m, d, v), true));
-                let mut got_plain = c_init.clone();
-                m_plain.mul_logits(Backend::Plain, a, &mut got_plain, (m, d, v));
-                assert_eq!(bits32(&got_plain), bits32(&ref_plain), "Plain mul_logits parity mismatch m={m} c={c_label}");
+            #[cfg(target_vendor = "apple")]
+            let m_ra = TinyLm::parse_with_route_a(&bytes).unwrap();
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            let m_sme = tinylm_sme::sme_available().then(|| TinyLm::parse_with_sme(&bytes).unwrap());
 
-                // Apple Route A: must match unchunked `gemm(Backend::Accelerate, ..., trans_b = true)` 0 ULP.
-                #[cfg(target_vendor = "apple")]
-                {
-                    let mut ref_ra = c_init.clone();
-                    gemm(Backend::Accelerate, a, &emb_f32, &mut ref_ra, (m, d, v), true);
-                    let mut got_ra = c_init.clone();
-                    m_ra.mul_logits(Backend::Accelerate, a, &mut got_ra, (m, d, v));
-                    assert_eq!(bits32(&got_ra), bits32(&ref_ra), "RouteA mul_logits parity mismatch m={m} c={c_label}");
-                }
+            for &m in &[1usize, 2, 17, 65] {
+                let a = &a_all[..m * d];
+                for (c_label, c_init) in [("zero", vec![0.0f32; m * v]), ("nonzero", c_nz_all[..m * v].to_vec())] {
+                    // Plain: must match unchunked `gemm_q8(..., trans_b = true)` 0 ULP.
+                    let mut ref_plain = c_init.clone();
+                    assert!(gemm_q8(selected_kernel(), a, &emb_q, scales, &mut ref_plain, (m, d, v), true));
+                    let mut got_plain = c_init.clone();
+                    m_plain.mul_logits(Backend::Plain, a, &mut got_plain, (m, d, v));
+                    assert_eq!(bits32(&got_plain), bits32(&ref_plain), "Plain mul_logits parity mismatch v={v} m={m} c={c_label}");
 
-                // Apple SME: must match pure-Rust scalar FMA reference 0 ULP.
-                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-                if let Some(ref sme) = m_sme {
-                    let mut ref_sme = c_init.clone();
-                    scalar_fma_trans_b_q8(a, &emb_q, scales, &mut ref_sme, (m, d, v));
-                    let mut got_sme = c_init.clone();
-                    sme.mul_logits(Backend::Accelerate, a, &mut got_sme, (m, d, v));
-                    assert_eq!(bits32(&got_sme), bits32(&ref_sme), "SME mul_logits parity mismatch m={m} c={c_label}");
+                    // Apple Route A: must match unchunked `gemm(Backend::Accelerate, ..., trans_b = true)` 0 ULP.
+                    #[cfg(target_vendor = "apple")]
+                    {
+                        let mut ref_ra = c_init.clone();
+                        gemm(Backend::Accelerate, a, &emb_f32, &mut ref_ra, (m, d, v), true);
+                        let mut got_ra = c_init.clone();
+                        m_ra.mul_logits(Backend::Accelerate, a, &mut got_ra, (m, d, v));
+                        assert_eq!(bits32(&got_ra), bits32(&ref_ra), "RouteA mul_logits parity mismatch v={v} m={m} c={c_label}");
+                    }
+
+                    // Apple SME: must match pure-Rust scalar FMA reference 0 ULP.
+                    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+                    if let Some(ref sme) = m_sme {
+                        let mut ref_sme = c_init.clone();
+                        scalar_fma_trans_b_q8(a, &emb_q, scales, &mut ref_sme, (m, d, v));
+                        let mut got_sme = c_init.clone();
+                        sme.mul_logits(Backend::Accelerate, a, &mut got_sme, (m, d, v));
+                        assert_eq!(bits32(&got_sme), bits32(&ref_sme), "SME mul_logits parity mismatch v={v} m={m} c={c_label}");
+                    }
                 }
             }
         }
@@ -10163,9 +10308,10 @@ mod tests {
                 MAGIC_V4 => HEADER_V4,
                 MAGIC_V5 => HEADER_V5,
                 MAGIC_V6 => HEADER_V6,
+                MAGIC_V7 => HEADER_V7,
                 _ => panic!("unexpected shipped tinylm magic"),
             };
-            let specials = 3 + model.boundary_k.is_some() as usize;
+            let specials = 3 + usize::from(model.boundary_k.is_some()) + usize::from(model.use_eos);
             let n = model.v - specials;
             let mut oracle = std::collections::HashMap::with_capacity(n);
             for i in 0..n {
@@ -10179,6 +10325,194 @@ mod tests {
                 let c = char::from_u32(cp).unwrap();
                 assert_eq!(model.ids.id_of(c), oracle.get(&c).copied().unwrap_or(UNK), "probe U+{cp:X}");
             }
+        }
+    }
+
+    /// SJTL0007 (`flags = 3`, `[SEP] = V - 2`, `[EOS] = V - 1`) invariants across prefix-KV,
+    /// `rerank` / `rerank_colloquial` / `stretch_skips_confident` 62 vs 63 bounds, and prediction-bar
+    /// `ll_pred_at` + `PredCache` + `key_for_pred` (never appending `[EOS]`, keeping `ctx - 1` budget).
+    #[test]
+    fn v7_prefix_kv_and_rerank_and_pred_bar_invariants() {
+        let (n_layer, n_head, d, ctx, v) = (1usize, 8usize, 512usize, 64usize, 80usize);
+        let bytes = random_file_v7(Store::Int8, n_layer, n_head, d, ctx, v, 62, 4);
+        let m = TinyLm::parse(&bytes).unwrap();
+        assert_eq!((m.left_len(), m.boundary_k(), m.use_eos()), (Some(62), Some(4), true));
+        assert_eq!(m.sep_id(), Some(78));
+        assert_eq!(m.eos_id(), Some(79));
+        assert_eq!(m.max_rerank_cand_len(), 62);
+
+        // Long key with SEP_CHAR so prefix-KV exceeds MIN_SAVED_PREFIX_ROWS = 32 on 8 candidates
+        let k_sep = "\u{4e00}\u{4e01}\u{4e02}\u{4e03}\0\u{4e04}\u{4e05}\u{4e06}\u{4e07}\0\u{4e08}\u{4e09}";
+        let c62 = "\u{4e0a}".repeat(62);
+        let c63 = "\u{4e0a}".repeat(63);
+        let cands: Vec<&str> = vec!["", "\u{4e0a}", "\u{4e0b}", "\u{4e0c}\u{4e0d}", "\u{4e0e}\u{4e0f}", "\u{4e10}\u{4e11}", "\u{4e12}\u{4e13}", c62.as_str()];
+        // Verify 1-char cand has suf_len == 2 (c_0 + [EOS]) and 62-char cand fits len == 64
+        let (s1, st1) = m.sequence(k_sep, "\u{4e0a}").unwrap();
+        assert_eq!(s1.len() - st1, 2, "1-char v7 rerank cand has suf_len=2 (char + [EOS])");
+        assert_eq!(*s1.last().unwrap(), 79);
+        assert!(s1[..st1].contains(&78), "SEP_CHAR in key maps to V - 2 = 78");
+        assert!(matches!(m.sequence(k_sep, &c63), Err(TinyLmError::TooLong)));
+
+        // Prefix-KV matches per-candidate ll_many bit-for-bit on both Default and Plain backends
+        for be in [Backend::DEFAULT, Backend::Plain] {
+            let want = bits(&m.ll_many_with(be, &cands.iter().map(|&c| (k_sep, c)).collect::<Vec<_>>()).unwrap());
+            let got = bits(&m.rerank_ll_with(be, &cands, k_sep).unwrap());
+            assert_eq!(got, want, "v7 prefix-KV mismatch on {be:?}");
+            assert_eq!(got[0], 0.0f64.to_bits(), "empty cand stays 0.0");
+        }
+
+        // Confident skip & rerank bounds: 63-char candidate MUST return TooLong (not confident skip),
+        // and stretch_skips_confident MUST return false; 62-char candidate skips normally when confident.
+        let ng_sure = [-1.0, -5.0];
+        let params = (0.7, 2.0, 0.0);
+        let no_learn = Learning::default();
+        assert!(matches!(m.rerank(&ng_sure, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn), Err(TinyLmError::TooLong)));
+        assert!(!m.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, None, RerankLevel::Standard));
+        assert_eq!(m.rerank(&ng_sure, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn).unwrap(), (0, None));
+        assert!(m.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[62, 1], params, None, RerankLevel::Standard));
+
+        // Colloquial rerank 63-char bound (using minimal in-memory Colloquial table)
+        let co = tiny_colloquial("v7-bound");
+        let words63 = vec![vec![c63.as_str()], vec!["\u{4e0a}"]];
+        assert!(matches!(
+            m.rerank_colloquial(&ng_sure, &[c63.as_str(), "\u{4e0a}"], &words63, k_sep, &co, RerankLevel::Standard, &[], &no_learn),
+            Err(TinyLmError::TooLong)
+        ));
+        assert!(!m.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, Some((&co, &words63)), RerankLevel::Standard));
+
+        // Memoized (`known = Some(...)`) rerank paths MUST also enforce max_rerank_cand_len BEFORE
+        // confident-skip and BEFORE accepting memoized LLs (no stale memo bypass on 63-char V7 cands).
+        let ng_close = [-1.0, -1.1];
+        let known_pair = [-2.0, -0.5];
+        assert!(matches!(
+            m.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)),
+            Err(TinyLmError::TooLong)
+        ));
+        assert!(matches!(
+            m.rerank_colloquial_known(
+                &ng_close,
+                &[c63.as_str(), "\u{4e0a}"],
+                &words63,
+                k_sep,
+                &co,
+                RerankLevel::Standard,
+                &[],
+                &no_learn,
+                &[],
+                Some(&known_pair)
+            ),
+            Err(TinyLmError::TooLong)
+        ));
+        // 62-char candidate with known LLs succeeds and reuses `known` without invoking a forward pass.
+        let asks_before = ask_counter::ASKS.with(std::cell::Cell::get);
+        let (pick62, ll62) = m
+            .rerank_known(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair))
+            .unwrap();
+        assert_eq!(ask_counter::ASKS.with(std::cell::Cell::get), asks_before, "rerank_known with matching known LLs must not run forward pass");
+        assert_eq!(ll62.as_deref(), Some(known_pair.as_slice()));
+        assert_eq!(pick62, 1);
+
+        // Contrast V6 (no EOS): 63-char candidate is accepted by rerank / rerank_known / stretch_skips_confident.
+        let v6_bytes = random_file_v6(Store::Int8, n_layer, n_head, d, ctx, v, 62, 4);
+        let m6 = TinyLm::parse(&v6_bytes).unwrap();
+        assert_eq!(m6.max_rerank_cand_len(), 63);
+        assert!(m6.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, None, RerankLevel::Standard));
+        assert_eq!(m6.rerank(&ng_sure, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn).unwrap(), (0, None));
+        assert!(m6.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)).is_ok());
+
+        // Prediction bar (ll_pred_at + PredCache + key_for_pred + key_for_pred_chain):
+        // (1) omits [EOS], keeps [SEP] = V - 2, allows 63-char cand and rejects 64-char cand
+        let pred_cands = ["\u{4e0a}", "\u{4e0b}\u{4e0c}", c63.as_str()];
+        let pred_res1 = m.ll_pred(&pred_cands, k_sep).unwrap().unwrap();
+        let rerank_single = m.ll_many(&[(k_sep, "\u{4e0a}")]).unwrap()[0];
+        assert!((pred_res1[0] - rerank_single).abs() > 1e-6, "ll_pred must omit [EOS] unlike ll_many");
+        assert!(matches!(m.ll_pred(&[&"\u{4e0a}".repeat(64)], k_sep), Some(Err(TinyLmError::TooLong))));
+        // (2) PredCache reuse across growing prefix matches fresh scratch bit-for-bit
+        let k_grow = format!("{k_sep}\u{4e0a}");
+        let cached = bits(&m.ll_pred(&["\u{4e0b}", "\u{4e0c}"], &k_grow).unwrap().unwrap());
+        m.forget_pred_prefix();
+        let fresh = bits(&m.ll_pred(&["\u{4e0b}", "\u{4e0c}"], &k_grow).unwrap().unwrap());
+        assert_eq!(cached, fresh, "v7 PredCache reuse must match fresh scratch bit-for-bit");
+        // (3) key_for_pred & key_for_pred_chain keep non-EOS ctx - 1 budget:
+        // at len = 55 (PRED_KEY_MAX), n = 8, keep = 55 == len (does not drop char 0)
+        let before55: String = (0..55).map(|i| char::from_u32(0x4e00 + (i % 50)).unwrap()).collect();
+        let kpred = m.key_for_pred(&before55, 8);
+        let krerank = m.key_for_len(&before55, 8);
+        assert_eq!(kpred.chars().count(), 55, "key_for_pred keeps ctx - 1 - 8 = 55 chars on v7");
+        assert_eq!(krerank.chars().count(), 54, "key_for_len keeps ctx - 2 - 8 = 54 chars on v7");
+        assert_eq!(kpred.chars().next(), before55.chars().next(), "key_for_pred must not drop char 0 at PRED_KEY_MAX=55, n=8");
+        // At len = 60, n = 4, key_for_pred_chain keeps ctx - 1 - 4 = 59 chars while key_for_len keeps ctx - 2 - 4 = 58.
+        let before60: String = (0..60).map(|i| char::from_u32(0x4e00 + (i % 50)).unwrap()).collect();
+        let kchain = m.key_for_pred_chain(&before60, 4);
+        let klen60 = m.key_for_len(&before60, 4);
+        assert_eq!(kchain.chars().count(), 59, "key_for_pred_chain keeps ctx - 1 - 4 = 59 chars on v7");
+        assert_eq!(klen60.chars().count(), 58, "key_for_len keeps ctx - 2 - 4 = 58 chars on v7");
+        assert_eq!(kchain.chars().next(), before60.chars().nth(1));
+        assert_eq!(klen60.chars().next(), before60.chars().nth(2));
+    }
+
+    /// SJTL0007 `V = 10,379` (`10379 % 64 = 11`, `10379 % 512 = 139`, `d = 512`): 0-ULP parity across Plain,
+    /// Apple Route A (chunked vs whole-matrix SpeedFirst), Apple SME (vs scalar FMA), and `vvexpf` at `len = 10,379`.
+    #[test]
+    fn v7_v10379_logits_and_vforce_zero_ulp_parity() {
+        let (n_layer, n_head, d, ctx, v) = (1usize, 8usize, 512usize, 16usize, 10_379usize);
+        let bytes = random_file_v7(Store::Int8, n_layer, n_head, d, ctx, v, 14, 4);
+        let m_plain = TinyLm::parse(&bytes).unwrap();
+        let (at, scales) = match &m_plain.emb.w {
+            Weights::Q8 { at, scales } => (*at, scales.as_slice()),
+            Weights::F32(_) => panic!("expected Q8 emb"),
+        };
+        let emb_q = m_plain.raw.read_vec(at, v * d);
+        let mut emb_f32 = vec![0f32; v * d];
+        restore_rows(&emb_q, scales, d, &mut emb_f32);
+
+        let bits32 = |s: &[f32]| -> Vec<u32> { s.iter().map(|x| x.to_bits()).collect() };
+        let mut st = 0x7007_1037_9000_0001u64;
+        let a_all: Vec<f32> = (0..65 * d).map(|_| rnd(&mut st, 1.5)).collect();
+
+        #[cfg(target_vendor = "apple")]
+        let m_ra = TinyLm::parse_with_route_a(&bytes).unwrap();
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let m_sme = tinylm_sme::sme_available().then(|| TinyLm::parse_with_sme(&bytes).unwrap());
+
+        for &m in &[1usize, 2, 17, 65] {
+            let a = &a_all[..m * d];
+            let mut ref_plain = vec![0.0f32; m * v];
+            assert!(gemm_q8(selected_kernel(), a, &emb_q, scales, &mut ref_plain, (m, d, v), true));
+            let mut got_plain = vec![0.0f32; m * v];
+            m_plain.mul_logits(Backend::Plain, a, &mut got_plain, (m, d, v));
+            assert_eq!(bits32(&got_plain), bits32(&ref_plain), "V=10379 Plain mismatch m={m}");
+
+            #[cfg(target_vendor = "apple")]
+            {
+                let mut ref_ra = vec![0.0f32; m * v];
+                gemm(Backend::Accelerate, a, &emb_f32, &mut ref_ra, (m, d, v), true);
+                let mut got_ra = vec![0.0f32; m * v];
+                m_ra.mul_logits(Backend::Accelerate, a, &mut got_ra, (m, d, v));
+                assert_eq!(bits32(&got_ra), bits32(&ref_ra), "V=10379 RouteA chunked vs whole-matrix mismatch m={m}");
+            }
+
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            if let Some(ref sme) = m_sme {
+                let mut ref_sme = vec![0.0f32; m * v];
+                scalar_fma_trans_b_q8(a, &emb_q, scales, &mut ref_sme, (m, d, v));
+                let mut got_sme = vec![0.0f32; m * v];
+                sme.mul_logits(Backend::Accelerate, a, &mut got_sme, (m, d, v));
+                assert_eq!(bits32(&got_sme), bits32(&ref_sme), "V=10379 SME mismatch m={m}");
+            }
+        }
+
+        // Apple vForce vvexpf row-count independence at odd V = 10,379
+        #[cfg(target_vendor = "apple")]
+        {
+            let row0: Vec<f32> = (0..v).map(|i| -((i % 17) as f32) * 0.25).collect();
+            let mut one = vec![0.0f32; v];
+            exp_into(Backend::Accelerate, &row0, &mut one);
+            let two_in = [row0.as_slice(), row0.as_slice()].concat();
+            let mut two = vec![0.0f32; 2 * v];
+            exp_into(Backend::Accelerate, &two_in, &mut two);
+            assert_eq!(bits32(&one), bits32(&two[..v]), "vvexpf V=10379 row 0 mismatch");
+            assert_eq!(bits32(&one), bits32(&two[v..]), "vvexpf V=10379 row 1 mismatch");
         }
     }
 }

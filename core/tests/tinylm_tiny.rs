@@ -116,7 +116,9 @@ fn bad_files_are_format_errors() {
             ("SJTL0003 + 1", at(7, b"3")),
             ("SJTL0003 + 2", relabel(&good, b'3', 2)),
             ("SJTL0002 + 3", relabel(&good, b'2', 3)),
-            ("unknown version SJTL0006 + 6", relabel(&good, b'6', 6)),
+            ("a version 1 body under a version 6 header", relabel(&good, b'6', 6)),
+            ("a version 1 body under a version 7 header", relabel(&good, b'7', 7)),
+            ("unknown version SJTL0008 + 8", relabel(&good, b'8', 8)),
             ("a version 1 body under a version 5 header", relabel(&good, b'5', 5)),
             ("SJTL0004 + 1", at(7, b"4")),
             ("weight type", at(12, &2u32.to_le_bytes())),
@@ -788,4 +790,139 @@ fn key_for_len_is_key_for_without_the_boundary_flag() {
             }
         }
     }
+}
+
+// ---------- SJTL0007: boundary + [EOS] format (docs/spec/semantic-rerank.md §2.1, §3.2, §5.2) ----------
+
+const V7: &str = "tiny-int8-v7.sjtl";
+
+fn v7_with(flags: u32, k: u32, l: u32) -> Vec<u8> {
+    let mut b = bytes(V7);
+    b[244..248].copy_from_slice(&l.to_le_bytes());
+    b[FLAGS_AT..FLAGS_AT + 4].copy_from_slice(&flags.to_le_bytes());
+    b[FLAGS_AT + 4..FLAGS_AT + 8].copy_from_slice(&k.to_le_bytes());
+    b
+}
+
+#[test]
+fn v7_declares_boundary_and_eos() {
+    let (v4, m) = (TinyLm::parse(&bytes(V4)).unwrap(), TinyLm::parse(&bytes(V7)).unwrap());
+    assert_eq!((m.left_len(), m.boundary_k(), m.use_eos(), m.ctx()), (Some(62), Some(4), true, 64));
+    for p in [Profile::Chat, Profile::Formal] {
+        for level in [RerankLevel::Conservative, RerankLevel::Standard, RerankLevel::Aggressive] {
+            assert_eq!(m.params(p, level), v4.params(p, level));
+        }
+    }
+    assert_eq!((m.ngram_sha256(), m.kn_sha256(), m.has_levels()), (v4.ngram_sha256(), v4.kn_sha256(), true));
+    for f in ["tiny-int8.sjtl", "tiny-int8-v2.sjtl", V3, V4, V6] {
+        assert!(!TinyLm::parse(&bytes(f)).unwrap().use_eos(), "{f}");
+    }
+    assert!(!TinyLm::parse(&v5(8)).unwrap().use_eos());
+
+    // K in 1..=ctx-2 ok; out-of-range refused; ONLY flags == 3 accepted
+    for k in [1, 2, 62] {
+        let parsed = TinyLm::parse(&v7_with(3, k, 62)).unwrap();
+        assert_eq!((parsed.boundary_k(), parsed.use_eos()), (Some(k as usize), true), "K {k}");
+    }
+    for k in [0, 63, 64, u32::MAX] {
+        assert!(is_format(&v7_with(3, k, 62)), "K {k}");
+    }
+    for flags in [0, 1, 2, 4, 0x8000_0003, u32::MAX] {
+        assert!(is_format(&v7_with(flags, 4, 62)), "flags {flags:#x}");
+    }
+    for l in [0, 63, 64, u32::MAX] {
+        assert!(is_format(&v7_with(3, 4, l)), "L {l}");
+    }
+
+    // Crafted ctx = 2 must return Format cleanly without unsigned integer underflow panic
+    let mut ctx2 = bytes(V7)[..256].to_vec();
+    for (at, val) in [(12, 0u32), (16, 1), (20, 1), (24, 1), (28, 2), (32, 5), (244, 1), (248, 3), (252, 1)] {
+        ctx2[at..at + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    assert!(is_format(&ctx2), "ctx=2 must fail closed without panic");
+
+    // V = 4 has no room for 5 specials (PAD, UNK, BOS, [SEP], [EOS]): Format, not wrapped length; V = 5 (0 vocab chars) is valid
+    let build_min_v7 = |v_val: u32, extra_words: usize| -> Vec<u8> {
+        let mut t = bytes(V7)[..256].to_vec();
+        for (at, val) in [(12, 0u32), (16, 1), (20, 1), (24, 1), (28, 3), (32, v_val), (244, 1), (248, 3), (252, 1)] {
+            t[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        let (d, mat) = (1usize, |r: usize, c: usize| 4 * r * c);
+        let layer = 4 * 4 * d + mat(d, 3 * d) + 4 * 3 * d + mat(d, d) + 4 * d + mat(d, 4 * d) + 4 * 4 * d + mat(4 * d, d) + 4 * d;
+        let tensor_bytes = mat(v_val as usize, d) + mat(3, d) + 8 * d + layer;
+        t.extend(std::iter::repeat(0u8).take(extra_words * 4 + tensor_bytes));
+        t
+    };
+    let mut v4_wrapped = build_min_v7(4, 0);
+    v4_wrapped.truncate(v4_wrapped.len() - 4);
+    assert!(is_format(&v4_wrapped), "V=4 wrapped length must be refused");
+    assert!(is_format(&build_min_v7(4, 0)), "V=4 must be refused");
+    let v5_min = build_min_v7(5, 0);
+    assert!(TinyLm::parse(&v5_min).is_ok(), "V=5 (n_chars=0, 5 specials) must parse");
+
+    // Prefix truncation, trailing byte, and cross-version relabels
+    let good = bytes(V7);
+    for n in 0..=256 {
+        assert!(is_format(&good[..n]), "v7 prefix of {n} bytes");
+    }
+    assert!(is_format(&[&good[..], &[0][..]].concat()), "v7 trailing byte");
+    assert!(is_format(&relabel(&good, b'7', 6)), "SJTL0007 + 6");
+    assert!(is_format(&relabel(&good, b'6', 7)), "SJTL0006 + 7");
+    assert!(is_format(&relabel(&good, b'6', 6)), "v7 body under SJTL0006 + 6 (flags=3 refused)");
+    assert!(is_format(&relabel(&bytes(V6), b'7', 7)), "v6 body (flags=1) under SJTL0007 + 7");
+    assert!(is_format(&relabel(&v5(8), b'7', 7)), "v5 body under SJTL0007 + 7");
+}
+
+/// items-v7.tsv: `before, n, candidate, key (| for boundary), ll_rerank (with [EOS]), ll_pred (without [EOS])`.
+#[test]
+fn v7_matches_numpy_on_rerank_and_pred() {
+    let m = TinyLm::parse(&bytes(V7)).unwrap();
+    let text = String::from_utf8(bytes("items-v7.tsv")).unwrap();
+    let (mut worst_r, mut worst_p, mut spread, mut rows) = (0f64, 0f64, 0f64, 0);
+    for l in text.lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        assert_eq!(f.len(), 6, "{l}");
+        let (before, n, cand, want_key, want_r, want_p) = (
+            f[0], f[1].parse::<usize>().unwrap(), f[2], f[3], f[4].parse::<f64>().unwrap(), f[5].parse::<f64>().unwrap(),
+        );
+        let key = m.key_for_len(before, n);
+        assert_eq!(key.replace('\0', "|"), want_key, "v7 key of {before:?}");
+        let (a, p) = (
+            m.ll_many_with(Backend::DEFAULT, &[(&key, cand)]).unwrap()[0],
+            m.ll_many_with(Backend::Plain, &[(&key, cand)]).unwrap()[0],
+        );
+        for got in [a, p] {
+            assert!((got - want_r).abs() < 1e-4, "v7 rerank {before:?}: {got} vs {want_r}");
+            worst_r = worst_r.max((got - want_r).abs());
+        }
+        spread = spread.max((a - p).abs());
+
+        let pred_got = m.ll_pred(&[cand], &key).unwrap().unwrap()[0];
+        assert!((pred_got - want_p).abs() < 1e-4, "v7 pred {before:?}: {pred_got} vs {want_p}");
+        worst_p = worst_p.max((pred_got - want_p).abs());
+        if !cand.is_empty() {
+            assert!((a - pred_got).abs() > 1e-6, "non-empty cand rerank vs pred must differ by [EOS] term");
+        } else {
+            assert_eq!((a, pred_got), (0.0, 0.0), "empty cand must be 0.0 on both rerank and pred");
+        }
+        rows += 1;
+    }
+    assert!(rows >= 15 && spread < 1e-4);
+    eprintln!("v7: {rows} rows, max |dLL| rerank {worst_r:.3e}, pred {worst_p:.3e}, backend spread {spread:.3e}");
+}
+
+/// In SJTL0007, key NUL maps to [SEP] = V - 2, non-empty candidate appends [EOS] = V - 1, candidate NUL is UNK,
+/// empty candidate appends nothing, 62-char candidate succeeds, and 63-char candidate returns TooLong.
+#[test]
+fn v7_nul_is_sep_at_v_minus_2_and_eos_at_v_minus_1() {
+    let m = TinyLm::parse(&bytes(V7)).unwrap();
+    let v = u32::from_le_bytes(bytes(V7)[32..36].try_into().unwrap());
+    let (seq, st) = m.sequence("我\0你", "好\0").unwrap();
+    // [BOS, 我, SEP(v-2), 你, 好, UNK(1), EOS(v-1)]
+    assert_eq!((seq.len(), st, seq[2], seq[5], seq[6]), (7, 4, v - 2, 1, v - 1), "{seq:?}");
+    let (eseq, est) = m.sequence("我\0你", "").unwrap();
+    assert_eq!((eseq.len(), est, eseq[2]), (4, 4, v - 2), "empty c omits [EOS]: {eseq:?}");
+    let (s62, st62) = m.sequence("我", &"好".repeat(62)).unwrap();
+    assert_eq!((s62.len(), st62, *s62.last().unwrap()), (64, 1, v - 1));
+    assert!(matches!(m.sequence("", &"好".repeat(63)), Err(TinyLmError::TooLong)));
 }
