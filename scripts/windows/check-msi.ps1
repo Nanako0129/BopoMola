@@ -465,7 +465,7 @@ if ($files.ContainsKey('data\models.tsv')) {
     Write-Host "$gotHash  data\models.tsv (repo $wantHash)"
     if ($gotHash -ne $wantHash) { Fail 'Files' 'data\models.tsv differs from repository data\models.tsv' }
     $rows = @([IO.File]::ReadAllLines($files['data\models.tsv']) | Where-Object { $_ -and -not $_.StartsWith('#') })
-    if ($rows.Count -ne 7) { Fail 'Files' "data\models.tsv has $($rows.Count) rows, expected 7" }
+    if ($rows.Count -ne 5) { Fail 'Files' "data\models.tsv has $($rows.Count) rows, expected 5" }
     foreach ($row in $rows) {
         $cols = $row -split "`t"
         if ($cols.Count -ne 4) { Fail 'Files' "data\models.tsv malformed row: $row"; continue }

@@ -401,7 +401,7 @@ const REPLAY_KEYS_VERTICAL: &str = "a u / 6 w u 0 space y l 3 g ; 4 down down do
 
 /// The text the core sends for `REPLAY_KEYS_VERTICAL`, UTF-16 units as `\uXXXX`. EMPTY until it is filled in: run
 /// `cargo test -p shanjie-host print_replay_keys_vertical -- --ignored --nocapture` once (on the machine that has the models) and paste the `const` line it prints over this one (a raw string).
-const REPLAY_KEYS_VERTICAL_EXPECTED: &str = r"\u660e\u5929\u65e9\u5c1a\u6211\u8981";
+const REPLAY_KEYS_VERTICAL_EXPECTED: &str = r"\u660e\u5929\u65e9\u4e0a\u6211\u8981";
 
 /// Feeds the keys to a fresh engine and returns everything it sent as text; the composition is empty at the end, and a window opened on the way iff `want_window`.
 fn replay(line: &str, want_window: bool) -> Vec<u16> {
@@ -1012,23 +1012,23 @@ const REPLAY_KEYS_MS: &[(&str, Want)] = &[
     ("tone-6", Text { commit: "", preedit: "你ˊ", handled: true, window: false }),
     ("tone-7", Text { commit: "", preedit: "你˙", handled: true, window: false }),
     // K18 (rules 16u, 15d): the swaps are the 3rd and the 2nd item of [shown, the syllable's singles], the 3rd press and Down open with the shown text first.
-    // The characters are this lexicon's (ㄨㄛˇ lists 䂺 before 婐 and 捰, so its swaps differ from Microsoft Zhuyin's 捰, 婐; the positions are the same).
+    // The characters are this lexicon's (ㄨㄛˇ lists 倭 before 捰, ㄑㄩˋ lists 趣 before 娶, ㄇㄣˊ lists 門 before 璊).
     ("up-in-composition", Text { commit: "", preedit: "擬", handled: true, window: false }),
     ("up-twice-in-composition", Text { commit: "", preedit: "妳", handled: true, window: false }),
     ("up-three-times-in-composition", Window(opens_with_the_shown_text_first)),
     ("up-then-down-in-composition", Window(opens_with_the_shown_text_first)),
     ("down-esc-then-up-in-composition", Text { commit: "", preedit: "擬", handled: true, window: false }),
     ("up-twice-then-enter", Text { commit: "妳", preedit: "", handled: true, window: false }),
-    ("up-on-wo3", Text { commit: "", preedit: "婐", handled: true, window: false }),
-    ("up-twice-on-wo3", Text { commit: "", preedit: "䂺", handled: true, window: false }),
+    ("up-on-wo3", Text { commit: "", preedit: "捰", handled: true, window: false }),
+    ("up-twice-on-wo3", Text { commit: "", preedit: "倭", handled: true, window: false }),
     ("up-three-times-on-wo3", Window(opens_with_the_shown_text_first)),
-    ("up-on-qu4", Text { commit: "", preedit: "覷", handled: true, window: false }),
+    ("up-on-qu4", Text { commit: "", preedit: "娶", handled: true, window: false }),
     ("up-twice-on-qu4", Text { commit: "", preedit: "趣", handled: true, window: false }),
     ("up-three-times-on-qu4", Window(opens_with_the_shown_text_first)),
-    ("up-on-ni3-wo3", Text { commit: "", preedit: "你婐", handled: true, window: false }),
-    ("up-twice-on-ni3-wo3", Text { commit: "", preedit: "你䂺", handled: true, window: false }),
+    ("up-on-ni3-wo3", Text { commit: "", preedit: "你捰", handled: true, window: false }),
+    ("up-twice-on-ni3-wo3", Text { commit: "", preedit: "你倭", handled: true, window: false }),
     ("up-three-times-on-ni3-wo3", Window(opens_with_the_shown_text_first)),
-    ("up-on-wo3-men2", Text { commit: "", preedit: "我捫", handled: true, window: false }),
+    ("up-on-wo3-men2", Text { commit: "", preedit: "我璊", handled: true, window: false }),
     ("up-twice-on-wo3-men2", Text { commit: "", preedit: "我門", handled: true, window: false }),
     ("up-three-times-on-wo3-men2", Window(opens_with_the_shown_text_first)),
     ("down-on-wo3-men2", Window(opens_with_the_shown_text_first)),

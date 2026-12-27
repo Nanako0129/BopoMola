@@ -1,4 +1,4 @@
-mcbpmf-data.txt, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
+mcbpmf-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
 classes.sjc, kn.sjkn, trigram.sjt3 and tinylm.sjtl are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
 (CC BY-SA 4.0):
 https://creativecommons.org/licenses/by-sa/4.0/

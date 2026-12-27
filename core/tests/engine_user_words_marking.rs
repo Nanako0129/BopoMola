@@ -87,11 +87,19 @@ fn tiny_with(more: &str) -> Engine {
     e
 }
 /// As in the App, with the correction; `d` for what is learned and added.
+fn shared_real() -> &'static core::engine::Shared {
+    static S: std::sync::OnceLock<core::engine::Shared> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let data = root().join("data");
+        let mut e = Engine::new(&data.join("lexicon"), Layout::Standard).unwrap();
+        e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
+        e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+        e.share().unwrap()
+    })
+}
+
 fn real(layout: Layout, d: &Path) -> Engine {
-    let data = root().join("data");
-    let mut e = Engine::new(&data.join("lexicon"), layout).unwrap();
-    e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
-    e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+    let mut e = Engine::new_shared(shared_real(), layout, None).unwrap();
     e.set_rerank(true).unwrap();
     open(&mut e, d);
     e

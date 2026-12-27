@@ -4275,17 +4275,17 @@ mod tests {
         assert!(learn_dir.is_dir(), "learning directory created");
         assert!(unsafe { shanjie_engine_set_learning(e, 1) } == 0);
         assert!(unsafe { shanjie_engine_set_left_context(e, left_c.as_ptr()) } == 0);
-        // Baseline top-1 under tiny_lm (chat profile) is 鑫; re-pick 心 and commit so it persists.
-        assert!(type_xin(e) == "鑫", "baseline under tiny_lm chat profile is 鑫");
+        // Baseline top-1 under tiny_lm (chat profile, LAMBDA_CHAT=0.75) is 心; re-pick 鑫 and commit so it persists.
+        assert!(type_xin(e) == "心", "baseline under tiny_lm chat profile is 心");
         let mut o = ptr::null_mut();
         assert!(unsafe { shanjie_engine_key(e, key(SPACE, '\0'), &mut o) } == 0 && !o.is_null());
         let cands = read_out(o).0;
         unsafe { shanjie_output_free(o) };
-        let alt_idx = cands.iter().position(|w| w == "心").expect("心 in candidates") as u32;
+        let alt_idx = cands.iter().position(|w| w == "鑫").expect("鑫 in candidates") as u32;
         o = ptr::null_mut();
         assert!(unsafe { shanjie_engine_pick(e, alt_idx, &mut o) } == 0 && !o.is_null());
         unsafe { shanjie_output_free(o) };
-        assert!(send(e, key(ENTER, '\0')).2 == "心");
+        assert!(send(e, key(ENTER, '\0')).2 == "鑫");
         let mut flags = 99u32;
         assert!(unsafe { shanjie_engine_learning_status(e, &mut flags) } == 0 && flags == 0);
         assert!(learn_dir.join(crate::learn_store::FILE).is_file(), "learning.tsv written");
@@ -4296,7 +4296,7 @@ mod tests {
         assert!(unsafe { shanjie_engine_load_lm(e2, lm_c.as_ptr()) } == 0);
         assert!(unsafe { shanjie_engine_learning_open(e2, learn_c.as_ptr()) } == 0);
         assert!(unsafe { shanjie_engine_set_left_context(e2, left_c.as_ptr()) } == 0);
-        assert!(type_xin(e2) == "心", "persisted pick survives reopen");
+        assert!(type_xin(e2) == "鑫", "persisted pick survives reopen");
         assert!(unsafe { shanjie_engine_learning_clear(e2) } == 0);
         assert!(!learn_dir.join(crate::learn_store::FILE).exists(), "clear deleted learning.tsv");
         flags = 99u32;

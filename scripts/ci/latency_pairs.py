@@ -19,7 +19,7 @@ P99_RATIO = 1.15    # SLOWER when a cell's p99 ratio is above this: from 8 runs 
 SLOW_KEYS = 1       # SLOWER when a cell has more slow keys than this: same runs
 SLOW_US, SLOW_TIMES = 1000, 2     # a slow key: head at least 1 ms and at least 2 times over base
 SETTINGS = {"plain": [], "pred": ["--pred"]}
-SOURCES = ["lexicon", "predidx", "capped", "digits"]
+SOURCES = ["lexicon", "predidx", "capped", "lmidx", "digits"]
 T_BUILD, T_RUN = 600, 900     # seconds per command
 
 
@@ -100,11 +100,10 @@ def report(cells, p99_ratio, slow_keys, rounds):
     return "\n".join(out) + "\n", bad
 
 
-def check_sources(err, need_lmidx=False):
-    """Every bundled file that has a precompiled form must have been read from it."""
+def check_sources(err):
+    """Every bundled file that has a precompiled form must have been read from it (including SJLM0002's embedded lmidx)."""
     lines = err.splitlines()
-    req = [*SOURCES, "lmidx"] if need_lmidx else SOURCES
-    for s in req:
+    for s in SOURCES:
         if "%s: source=mmap" % s not in lines:
             raise Broken("%s was not read from its precompiled file: %s" % (s, [l for l in lines if l.startswith(s + ":")]))
 
@@ -133,7 +132,7 @@ def lm_needs_sjli(lm_path):
 
 def precompiled(tree, arm, work, out):
     """The precompiled files a release adds to the text and model files, built by the tree's own CLI into WORK (scripts/test-predidx-mapped.sh does the same).
-    The prediction index is built from a folder that already holds the lexicon image. Returns (replay flags, needs_lmidx_check)."""
+    The prediction index is built from a folder that already holds the lexicon image. Returns replay flags."""
     lex, tool, lm = os.path.join(work, arm), os.path.join(tree, "target/release/shanjie-eval"), os.path.join(tree, "data/lm/bigram.sjlm")
     os.makedirs(lex)
     src = os.path.join(tree, "data/lexicon")
@@ -144,12 +143,11 @@ def precompiled(tree, arm, work, out):
     run(arm + "-lexbin", [tool, "lexbin", "build", "--lexicon", lex, "--out", sjlx], tree, out, T_BUILD)
     run(arm + "-predidx", [tool, "predidx", "build", "--lexicon", lex, "--lm", lm, "--out", sjpi], tree, out, T_BUILD)
     flags = ["--lexicon-bin", sjlx, "--predidx-bin", sjpi]
-    need_sjli = lm_needs_sjli(lm)
-    if need_sjli:
+    if lm_needs_sjli(lm):
         sjli = os.path.join(lex, "bigram.sjli")
         run(arm + "-lmidx", [tool, "lmidx", "build", "--lm", lm, "--out", sjli], tree, out, T_BUILD)
         flags += ["--lmidx-bin", sjli]
-    return flags, need_sjli
+    return flags
 
 
 def measure(trees, sets, rounds, out):
@@ -164,10 +162,9 @@ def measure(trees, sets, rounds, out):
                     for arm in (("base", "head"), ("head", "base"))[r % 2]:
                         name = "%s-%s-r%d-%s" % (s, setting, r + 1, arm)
                         times = os.path.join(out, name + ".times")
-                        flags, need_lmidx = pre[arm]
                         err = run(name, [os.path.join(trees[arm], "target/release/shanjie-replay"), "--rows", rows, "--profile", "chat", "--rerank", "final",
-                                         *extra, *flags, "--key-times", times], trees[arm], out, T_RUN)
-                        check_sources(err, need_lmidx=need_lmidx)
+                                         *extra, *pre[arm], "--key-times", times], trees[arm], out, T_RUN)
+                        check_sources(err)
                         with open(times) as f:
                             got[arm].append(parse_times(f.read()))
                 cells["%s, %s" % (s, setting)] = compare(least(got["base"]), least(got["head"]))

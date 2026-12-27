@@ -199,7 +199,7 @@ fn unigram_rows_mode_matches_python_golden_byte_for_byte() {
 
 /// V3 core: `--predict` over the golden's own query lines. Candidate order, strings and successor flags equal the
 /// Python reference (reference/proto/golden_predict.py); scores are compared as exact f64 bit patterns on Apple
-/// platforms (Linux's libm differs by up to 1 ULP on log10, so non-Apple platforms assert finite same-sign <= 1 ULP).
+/// platforms (Linux's libm differs by up to 2 ULPs on compound log10 terms, so non-Apple platforms assert finite same-sign <= 2 ULPs).
 #[test]
 fn predict_matches_python_golden() {
     let path = format!("{}/../eval/golden/sp-predict.txt", env!("CARGO_MANIFEST_DIR"));
@@ -223,8 +223,8 @@ fn predict_matches_python_golden() {
                 assert_eq!(gb, wb, "score differs for {}", w[0]);
             } else {
                 assert!(
-                    gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 1,
-                    "score differs by >1 ULP for {}: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
+                    gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 2,
+                    "score differs by >2 ULPs for {}: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
                     w[0]
                 );
             }

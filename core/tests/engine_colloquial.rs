@@ -109,17 +109,26 @@ fn other_sjtl(name: &str) -> Scratch {
     p
 }
 
+/// Historical colloquial-pairing tests only apply when BOTH the retired `data/lm/colloquial.sjlm` table exists
+/// AND the active `data/lm/tinylm.sjtl` is paired with it (`colloquial::applies`). On v1.4.0 `SJ-SR-11-31M`,
+/// `colloquial::applies` is false even if a stale `colloquial.sjlm` file remains locally.
+fn paired_colloquial_table() -> Option<PathBuf> {
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        return None;
+    }
+    let lm = core::lm::Lm::load(&data("bigram.sjlm")).unwrap();
+    let tl = core::tinylm::TinyLm::load_paired(&data("tinylm.sjtl"), &lm).unwrap();
+    core::colloquial::applies(Profile::Chat, &tl).then_some(table)
+}
+
 /// The conditions (docs/spec/semantic-rerank.md §4; the strength is no longer one, colloquial-levels): chat, the paired model, a table: all hold -> the term picks `程式`
 /// (standard, and aggressive with its own cell); the table missing, the formal profile and another small model each leave the jobs those of an
 /// engine without a table (the plain `rerank`). At the conservative strength this row is kept by both (its own cell is tested by
 /// `each_level_uses_its_own_cell`).
 #[test]
 fn the_term_applies_only_under_its_conditions() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    if !table.exists() {
-        // colloquial.sjlm (SJ-CL-2-69K) is retired in v1.4.0 and unpaired with SJ-SR-11-31M.
-        return;
-    }
+    let Some(table) = paired_colloquial_table() else { return };
     let tl = data("tinylm.sjtl");
     assert_eq!(engine_picks(None, &tl), vec![SHIPPING], "premise: shipping keeps the n-gram first");
     let mut with = engine(0, &tl, Some((&table, false)));
@@ -155,10 +164,7 @@ fn the_term_applies_only_under_its_conditions() {
 /// The table may be loaded before or after the n-gram and the small model.
 #[test]
 fn load_order_does_not_matter() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    if !table.exists() {
-        return;
-    }
+    let Some(table) = paired_colloquial_table() else { return };
     let tl = data("tinylm.sjtl");
     assert_eq!(picks(&mut engine(0, &tl, Some((&table, true)))), vec![WITH_TERM]);
 }
@@ -172,10 +178,7 @@ fn load_order_does_not_matter() {
 /// (Since 權限 is a rerank-protect word the mask keeps candidate 0 with and without the estimate; so it is on the 會意 SJ-SR-10-31M file, same command, 2026-11-23.)
 #[test]
 fn load_colloquial_turns_the_first_word_estimate_on() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    if !table.exists() {
-        return;
-    }
+    let Some(table) = paired_colloquial_table() else { return };
     let tl = data("tinylm.sjtl");
     let mut e = engine_row(PACK_ACG, &tl, Some((&table, false)), "", "ㄑㄩㄢˊ ㄒㄧㄢˋ ㄐㄧㄚ ㄏㄠˇ ㄌㄜ˙");
     assert!(e.colloquial().unwrap().unseen_start_unigram(), "load_colloquial turns the estimate on");
@@ -242,10 +245,7 @@ const CHANNEL_ROWS: [(&str, &str, usize, usize); 1] = [("", "ㄓㄤˇ ㄨㄞ ㄌ
 /// in row 81 now), and `set_reading_decode(false)` does not bring the channel back.
 #[test]
 fn the_colloquial_term_stands_alone() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    if !table.exists() {
-        return;
-    }
+    let Some(table) = paired_colloquial_table() else { return };
     let tl = data("tinylm.sjtl");
     for (i, (ctx, row, alone, with)) in CHANNEL_ROWS.iter().enumerate() {
         assert_ne!(alone, with);
@@ -277,10 +277,7 @@ const LEVEL_ROWS: [(RerankLevel, &str, &str, usize, usize, usize); 3] = [
 /// with the standard values, or a job that does not remember the level, picks that) or from the header triple's (no term), see `LEVEL_ROWS`.
 #[test]
 fn each_level_uses_its_own_cell() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    if !table.exists() {
-        return;
-    }
+    let Some(table) = paired_colloquial_table() else { return };
     let tl = data("tinylm.sjtl");
     for (level, ctx, row, cell, standard, plain) in LEVEL_ROWS {
         assert!(cell != standard || cell != plain, "{level:?}: premise, a pick that one of the two alternatives does not make");

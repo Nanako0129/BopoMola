@@ -107,7 +107,6 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         let lm_path = lm_dir.join("bigram.sjlm");
         let tl_path = lm_dir.join("tinylm.sjtl");
         let colloq_path = lm_dir.join("colloquial.sjlm");
-        let has_sjli = lm_dir.join("bigram.sjli").exists();
         #[cfg(any(target_os = "macos", windows))]
         let (rss0, fp0) = mem_bytes();
 
@@ -120,9 +119,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         eng.load_lm(&lm_path).expect("Engine::load_lm");
         assert_eq!(eng.predidx_source(), "mmap");
         assert_eq!(eng.capped_source(), "mmap");
-        if has_sjli {
-            assert_eq!(eng.lmidx_source(), "mmap");
-        }
+        assert_eq!(eng.lmidx_source(), "mmap");
         #[cfg(any(target_os = "macos", windows))]
         let (rss_lm, fp_lm) = mem_bytes();
 
