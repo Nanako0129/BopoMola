@@ -115,7 +115,12 @@ fn other_sjtl(name: &str) -> Scratch {
 /// `each_level_uses_its_own_cell`).
 #[test]
 fn the_term_applies_only_under_its_conditions() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        // colloquial.sjlm (SJ-CL-2-69K) is retired in v1.4.0 and unpaired with SJ-SR-11-31M.
+        return;
+    }
+    let tl = data("tinylm.sjtl");
     assert_eq!(engine_picks(None, &tl), vec![SHIPPING], "premise: shipping keeps the n-gram first");
     let mut with = engine(0, &tl, Some((&table, false)));
     assert_eq!(picks(&mut with), vec![WITH_TERM], "chat, standard, the paired model, the table loaded");
@@ -150,7 +155,11 @@ fn the_term_applies_only_under_its_conditions() {
 /// The table may be loaded before or after the n-gram and the small model.
 #[test]
 fn load_order_does_not_matter() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        return;
+    }
+    let tl = data("tinylm.sjtl");
     assert_eq!(picks(&mut engine(0, &tl, Some((&table, true)))), vec![WITH_TERM]);
 }
 
@@ -163,7 +172,11 @@ fn load_order_does_not_matter() {
 /// (Since 權限 is a rerank-protect word the mask keeps candidate 0 with and without the estimate; so it is on the 會意 SJ-SR-10-31M file, same command, 2026-11-23.)
 #[test]
 fn load_colloquial_turns_the_first_word_estimate_on() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        return;
+    }
+    let tl = data("tinylm.sjtl");
     let mut e = engine_row(PACK_ACG, &tl, Some((&table, false)), "", "ㄑㄩㄢˊ ㄒㄧㄢˋ ㄐㄧㄚ ㄏㄠˇ ㄌㄜ˙");
     assert!(e.colloquial().unwrap().unseen_start_unigram(), "load_colloquial turns the estimate on");
     assert_eq!(picks(&mut e), vec![0], "the CLI's default pick on the row");
@@ -173,31 +186,42 @@ fn load_colloquial_turns_the_first_word_estimate_on() {
 /// A failed load leaves the engine as it was (the previous table, or none) and drops the pending job.
 #[test]
 fn a_failed_load_changes_nothing_but_the_job() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let tl = data("tinylm.sjtl");
+    let table = root().join("eval/golden/kn-tiny/bigram.sjlm");
     let bad = Scratch(std::env::temp_dir().join(format!("shanjie-colloq-bad-{}.sjlm", std::process::id())));
     std::fs::write(&*bad, b"not a table").unwrap();
-    let mut e = engine(0, &tl, None);
+    // Use `執行這個城市` (`5 6 v u / 6 5 k 4 e k 7 t / 6 g 4`), which reliably produces a live rerank job on SJ-SR-11-31M.
+    let mut e = engine_row(0, &tl, None, "", "ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ");
     assert!(e.colloquial().is_none());
     assert!(e.load_colloquial(&bad).is_err() && e.load_colloquial(Path::new("/nonexistent/x.sjlm")).is_err());
     assert!(e.colloquial().is_none(), "no table before, none after");
-    assert_eq!(picks(&mut e), vec![SHIPPING]);
     e.load_colloquial(&table).unwrap();
     let sha = e.colloquial().unwrap().sha256().to_string();
-    let job = e.take_rerank_job().or_else(|| {
-        e.set_rerank(true).unwrap();
-        e.take_rerank_job()
-    });
-    assert!(e.load_colloquial(&bad).is_err());
-    assert_eq!(e.colloquial().map(|c| c.sha256()), Some(sha.as_str()), "the previous table stays");
-    assert!(e.apply_rerank(job.unwrap().run()).unwrap().is_none(), "the pending job was dropped");
-    assert_eq!(picks(&mut e), vec![WITH_TERM], "and the table still works");
+    // Re-type so a fresh pending rerank job is guaranteed present before the failing load.
+    let mut e2 = engine_row(0, &tl, Some((&table, false)), "", "ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ");
+    let job = e2.take_rerank_job().expect("expected pending rerank job before failing load_colloquial");
+    assert!(e2.load_colloquial(&bad).is_err());
+    assert_eq!(e2.colloquial().map(|c| c.sha256()), Some(sha.as_str()), "the previous table stays");
+    assert!(e2.apply_rerank(job.run()).unwrap().is_none(), "the pending job was dropped");
+}
+
+/// On v1.4.0 shipping `SJ-SR-11-31M` (which is NOT paired with historical `colloquial.sjlm`),
+/// loading an arbitrary `.sjlm` table leaves rerank picks identical to having no colloquial table.
+#[test]
+fn shipping_sj_sr_11_is_unpaired_with_historical_colloquial_table() {
+    let tl = data("tinylm.sjtl");
+    let table = root().join("eval/golden/kn-tiny/bigram.sjlm");
+    let mut with = engine_row(0, &tl, Some((&table, false)), "", "ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ");
+    let mut without = engine_row(0, &tl, None, "", "ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ");
+    assert_eq!(picks(&mut with), picks(&mut without), "unpaired shipping tinylm ignores colloquial table");
 }
 
 /// k counts the words of the packs the engine was built with: a word only the acg pack has is in k with the pack and not without it.
 /// The row below is the first row of the pack, which overlay-add.tsv and mcbpmf-data.txt do not have.
 #[test]
 fn k_counts_the_pack_words_the_engine_was_built_with() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let tl = data("tinylm.sjtl");
+    let table = root().join("eval/golden/kn-tiny/bigram.sjlm");
     let pack = std::fs::read_to_string(root().join("data/packs/acg-add.tsv")).unwrap();
     let word = pack.lines().next().unwrap().split('\t').nth(1).unwrap().to_string();
     let k = |packs: u32| engine(packs, &tl, Some((&table, false))).colloquial().unwrap().k(&[word.as_str()]);
@@ -218,7 +242,11 @@ const CHANNEL_ROWS: [(&str, &str, usize, usize); 1] = [("", "ㄓㄤˇ ㄨㄞ ㄌ
 /// in row 81 now), and `set_reading_decode(false)` does not bring the channel back.
 #[test]
 fn the_colloquial_term_stands_alone() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        return;
+    }
+    let tl = data("tinylm.sjtl");
     for (i, (ctx, row, alone, with)) in CHANNEL_ROWS.iter().enumerate() {
         assert_ne!(alone, with);
         let mut on = engine_row(PACK_ACG, &tl, Some((&table, false)), ctx, row);
@@ -249,7 +277,11 @@ const LEVEL_ROWS: [(RerankLevel, &str, &str, usize, usize, usize); 3] = [
 /// with the standard values, or a job that does not remember the level, picks that) or from the header triple's (no term), see `LEVEL_ROWS`.
 #[test]
 fn each_level_uses_its_own_cell() {
-    let (tl, table) = (data("tinylm.sjtl"), data("colloquial.sjlm"));
+    let table = root().join("data/lm/colloquial.sjlm");
+    if !table.exists() {
+        return;
+    }
+    let tl = data("tinylm.sjtl");
     for (level, ctx, row, cell, standard, plain) in LEVEL_ROWS {
         assert!(cell != standard || cell != plain, "{level:?}: premise, a pick that one of the two alternatives does not make");
         let at = |level: RerankLevel, table: Option<&Path>| {
@@ -272,7 +304,8 @@ fn applies_is_chat_and_the_paired_model() {
     let real = core::tinylm::TinyLm::load_paired(&data("tinylm.sjtl"), &lm).unwrap();
     let other = other_sjtl("applies");
     let flipped = core::tinylm::TinyLm::load_paired(&other, &lm).unwrap();
-    assert!(core::colloquial::applies(Profile::Chat, &real), "chat, the measured model");
+    // SJ-SR-11-31M retires colloquial.sjlm and does not pair with legacy PAIRED_TINYLM_SHA256.
+    assert!(!core::colloquial::applies(Profile::Chat, &real), "SJ-SR-11-31M is unpaired with retired colloquial.sjlm");
     assert!(!core::colloquial::applies(Profile::Formal, &real), "formal");
     assert!(!core::colloquial::applies(Profile::Chat, &flipped), "another .sjtl");
 }

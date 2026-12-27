@@ -195,7 +195,7 @@ final class LayoutSwitchTests: XCTestCase {
 
     // MARK: together with a background build
 
-    private static let packKeys = [InputMode.standard: PackSwitchTests.word, .eten: Layouts.keys("ㄕㄣˊ ㄧㄡˊ ㄕˇ", eten: true)]
+    private static let packKeys = [InputMode.standard: PackSwitchTests.word, .eten: Layouts.keys("ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ", eten: true)]
 
     /// A build for a pack or a load mode was made with the old layout: it is not thrown away, the engine is switched when it is installed.
     func testABuildOfTheOldLayoutIsInstalledInTheNewOne() throws {

@@ -167,7 +167,7 @@ fn binary_searches_agree_on_both_backings() {
 
 /// The repo's shipping model files the engine test loads; `None` (the test prints why and passes) when this checkout has no models.
 fn shipping_lm_files(root: &Path) -> Option<Vec<PathBuf>> {
-    let names = ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "trigram-chat.sjt3", "tinylm.sjtl", "colloquial.sjlm"];
+    let names = ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "tinylm.sjtl"];
     let v: Vec<PathBuf> = names.iter().map(|n| root.join("data/lm").join(n)).collect();
     v.iter().all(|p| p.is_file()).then_some(v)
 }
@@ -207,13 +207,12 @@ pub(crate) fn bundled_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
     }
     let model = lmd.join("bigram.sjlm");
     crate::lexbin::write_atomic(&lex.join(LEXICON_BIN_FILE), &crate::lexbin::build_image(&lex).unwrap()).unwrap();
-    crate::lexbin::write_atomic(&lmd.join("bigram.sjli"), &crate::lmidx::build_image(&model).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lex.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&lex, &model).unwrap()).unwrap();
     Some((dir, lex, lmd))
 }
 
-/// With `bundled_files` and the cache emptied, an engine in `mode` loads the model, the small model and the colloquial table, types a word
-/// with the prediction row on, runs the rerank job, switches profile (the other trigram table is opened by `ensure_tri`) and types again.
+/// With `bundled_files` and the cache emptied, an engine in `mode` loads the model and the small model, types a word
+/// with the prediction row on, runs the rerank job, switches profile (reusing unified `trigram.sjt3`) and types again.
 fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
     let (dir, lex, lmd) = bundled_files()?;
     let model = lmd.join("bigram.sjlm");
@@ -223,8 +222,7 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
     e.set_profile(Profile::Chat).unwrap();
     e.load_lm(&model).unwrap();
     e.load_tinylm(&lmd.join("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lmd.join("colloquial.sjlm")).unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source(), e.lmidx_source()), ("mmap", "mmap", "mmap"), "premise: the three built files are read");
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.lmidx_source()), ("mmap", "mmap", "mmap"), "premise: the built files are read and SJLM0002 uses embedded index");
     e.set_prediction(true).unwrap();
     let typ = |e: &mut Engine| {
         // 測試: ㄘㄜˋ ㄕˋ
@@ -264,15 +262,16 @@ pub(crate) fn in_child(name: &str) -> bool {
     false
 }
 
-const FILES: [&str; 8] = ["bigram.sjlm", "bigram.sjli", "classes.sjc", "kn.sjkn", "trigram.sjt3", "trigram-chat.sjt3", "predidx-core.sjpi", "colloquial.sjlm"];
+const FILES: [&str; 5] = ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "predidx-core.sjpi"];
 
 fn check_backings(u: &CacheUse, mapped: bool) {
-    let got: Vec<&str> = u.backings.iter().map(|(n, _)| *n).collect();
+    let active: Vec<(&'static str, Option<bool>)> = u.backings.iter().copied().filter(|(_, b)| b.is_some()).collect();
+    let got: Vec<&str> = active.iter().map(|(n, _)| *n).collect();
     assert_eq!(got.len(), FILES.len(), "{got:?}");
     for f in FILES {
         assert!(got.contains(&f), "{f} missing from {got:?}");
     }
-    for (name, b) in &u.backings {
+    for (name, b) in &active {
         assert_eq!(*b, Some(mapped), "{name}: {}", if mapped { "a whole-file mapping" } else { "read through BlockCache" });
     }
 }

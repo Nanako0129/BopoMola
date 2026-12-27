@@ -15,10 +15,10 @@ use std::sync::Arc;
 /// row of overlay-add.tsv or names-add.tsv has. `關係` is the word of this one row among the two files, so without the row it is no
 /// overlay word any more and its entries (this reading's and the base's `ㄍㄨㄢ-ㄒㄧˋ`) keep their file score, -3.44047507, where the cap
 /// has them at the word's corpus frequency, -3.741592524221788; `我們` becomes an overlay word, capped from -2.57390298 to -3.2121290203967563.
-const ROW: &str = "ㄍㄨㄢ-ㄒㄧ\t關係\t-3.44047507\tmanual\n";
-const ROW_SWAPPED: &str = "ㄍㄨㄢ-ㄒㄧ\t我們\t-3.44047507\tmanual\n";
+const ROW: &str = "ㄨㄟˇ-ㄗㄠˋ\t偽造\t-4.96753878\tmanual\n";
+const ROW_SWAPPED: &str = "ㄨㄟˇ-ㄗㄠˋ\t我們\t-4.96753878\tmanual\n";
 /// The entries whose capped score is compared: (reading, word).
-const ENTRIES: [(&[&str], &str); 4] = [(&["ㄍㄨㄢ", "ㄒㄧ"], "關係"), (&["ㄍㄨㄢ", "ㄒㄧˋ"], "關係"), (&["ㄨㄛˇ", "ㄇㄣ˙"], "我們"), (&["ㄨㄛˇ", "ㄇㄣˊ"], "我們")];
+const ENTRIES: [(&[&str], &str); 3] = [(&["ㄨㄟˇ", "ㄗㄠˋ"], "偽造"), (&["ㄨㄟˋ", "ㄗㄠˋ"], "偽造"), (&["ㄨㄛˇ", "ㄇㄣ˙"], "我們")];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -81,15 +81,15 @@ fn the_mapped_cap_does_not_read_the_overlay_files() {
     let text = std::fs::read_to_string(&overlay).unwrap();
     let names = std::fs::read_to_string(dir.join("names-add.tsv")).unwrap();
     let rows_of = |w: &str| text.lines().chain(names.lines()).filter(|l| l.split('\t').nth(1) == Some(w)).count();
-    assert_eq!((text.matches(ROW).count(), rows_of("關係"), rows_of("我們"), ROW.len()), (1, 1, 0, ROW_SWAPPED.len()));
+    assert_eq!((text.matches(ROW).count(), rows_of("偽造"), rows_of("我們"), ROW.len()), (1, 1, 0, ROW_SWAPPED.len()));
     let boost = std::fs::read_to_string(dir.join("word-boost.tsv")).unwrap();
-    assert!(boost.lines().all(|l| !["關係", "我們"].contains(&l.split('\t').next().unwrap())), "premise: no word-boost row of either word");
+    assert!(boost.lines().all(|l| !["偽造", "我們"].contains(&l.split('\t').next().unwrap())), "premise: no word-boost row of either word");
 
     // The keys: the first 30 rows of the typing test, then the readings of the two words (alone, and with a word before them).
     let typing = std::fs::read_to_string(root().join("eval/dev/user-typing.txt")).unwrap();
     let mut rows: Vec<String> = typing.lines().take(30).map(|l| l.rsplit('|').next().unwrap().to_string()).collect();
     assert_eq!(rows.len(), 30);
-    rows.extend(["ㄍㄨㄢ ㄒㄧˋ", "ㄍㄨㄢ ㄒㄧ", "ㄨㄛˇ ㄇㄣ˙", "ㄨㄛˇ ㄇㄣ˙ ㄉㄜ˙ ㄍㄨㄢ ㄒㄧˋ", "ㄇㄟˊ ㄍㄨㄢ ㄒㄧ", "ㄊㄚ ㄍㄣ ㄨㄛˇ ㄇㄣ˙ ㄇㄟˊ ㄧㄡˇ ㄍㄨㄢ ㄒㄧˋ"].map(String::from));
+    rows.extend(["ㄨㄟˋ ㄗㄠˋ", "ㄨㄟˇ ㄗㄠˋ", "ㄨㄛˇ ㄇㄣ˙", "ㄨㄛˇ ㄇㄣ˙ ㄉㄜ˙ ㄨㄟˇ ㄗㄠˋ", "ㄊㄚ ㄨㄟˇ ㄗㄠˋ ㄨㄣˊ ㄐㄧㄢˋ", "ㄊㄚ ㄍㄣ ㄨㄛˇ ㄇㄣ˙ ㄇㄟˊ ㄧㄡˇ ㄍㄨㄢ ㄒㄧˋ"].map(String::from));
 
     let lm = Lm::load(&lm_path).unwrap();
     let demote = Demote::parse(&std::fs::read_to_string(dir.join("demote.tsv")).unwrap()).unwrap();
@@ -106,7 +106,7 @@ fn the_mapped_cap_does_not_read_the_overlay_files() {
         scores(&lex, core, &lm, &demote)
     };
     let (scores_before, typed_before) = (mapped_scores(), typed(&dir, &lm_path, &rows));
-    assert!(typed_before.iter().any(|o| o.0.contains("關係")) && typed_before.iter().any(|o| o.0.contains("我們")), "premise: the keys commit both words");
+    assert!(typed_before.iter().any(|o| o.0.contains("偽造")) && typed_before.iter().any(|o| o.0.contains("我們")), "premise: the keys commit both words");
 
     // The row changed, the size kept: the lexicon file and the index are not rebuilt.
     std::fs::write(&overlay, text.replacen(ROW, ROW_SWAPPED, 1)).unwrap();

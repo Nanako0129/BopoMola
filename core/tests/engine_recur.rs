@@ -364,7 +364,7 @@ fn a_composition_keeps_the_left_text() {
 fn the_engine_and_the_cli_decode_alike() {
     let s = shared();
     let left = "昨天看到的反映讓人在意，";
-    let reading = "ㄈㄢˇ ㄧㄥˋ ㄏㄣˇ ㄎㄨㄞˋ";
+    let reading = "ㄈㄢˇ ㄧㄥˋ";
     let g = RecurGrams::from_text(left);
     let k = context_key(left);
     let start = history(if k == SENTINEL { "" } else { &k }, &s.lm);

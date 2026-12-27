@@ -97,7 +97,7 @@ fn syls(e: &Engine) -> Vec<&str> {
 fn li_hai_is_accepted_and_shows_the_word() {
     let lex = &*parts().lex;
     assert!(!lex.has_single("ㄏㄞ˙") && lex.has_single("ㄏㄞˋ"), "premise");
-    assert!(branch("xu4c97")[5].contains("|力c97|"), "premise: the branch point reverted the last syllable to English");
+    assert!(branch("xu4c97")[5].contains("|例c97|"), "premise: the branch point reverted the last syllable to English");
     let mut e = app(true);
     let o = caps(&mut e, "xu4c97");
     assert_eq!(syls(&e), ["ㄌㄧˋ", "ㄏㄞ˙"]);
@@ -235,17 +235,17 @@ fn the_digit_layer_is_the_same_with_the_switch_on_and_off() {
     }
 }
 
-/// docs/spec/keys-and-composition.md §3.3: ㄆㄧㄠˋ ㄌㄧㄤ˙: ˙ㄌㄧㄤ has no one-syllable entry and 漂亮 no colloquial row; K accepts the syllable and the neutral source reads the word under
-/// ㄆㄧㄠˋ ㄌㄧㄤˋ. ㄒㄧㄠˊ ㄐㄧㄝ˙ and ㄓㄚˊ ㄧㄢˇ give the branch point's output at every key.
+/// docs/spec/keys-and-composition.md §3.3: ㄑㄧㄣˋ ㄐㄧㄚ˙: ˙ㄐㄧㄚ has no one-syllable entry and 親家 no colloquial row (漂亮 is now native under ㄆㄧㄠˋ-ㄌㄧㄤ˙ in S13); K accepts the syllable and the neutral source reads the word under
+/// ㄑㄧㄣˋ ㄐㄧㄚ. ㄒㄧㄠˊ ㄐㄧㄝ˙ and ㄓㄚˊ ㄧㄢˇ give the branch point's output at every key.
 #[test]
 fn the_neutral_source_reads_the_word_and_the_sandhi_examples_are_unchanged() {
     let lex = &*parts().lex;
-    assert!(!lex.has_single("ㄌㄧㄤ˙") && !lex.has(&["ㄆㄧㄠˋ".to_string(), "ㄌㄧㄤ˙".to_string()], "漂亮"), "premise");
+    assert!(!lex.has_single("ㄐㄧㄚ˙") && !lex.has(&["ㄑㄧㄣˋ".to_string(), "ㄐㄧㄚ˙".to_string()], "親家"), "premise");
     let mut e = app(true);
-    let o = keys(&mut e, &["ㄆㄧㄠˋ", "ㄌㄧㄤ˙"]);
-    assert_eq!(syls(&e), ["ㄆㄧㄠˋ", "ㄌㄧㄤ˙"]);
+    let o = keys(&mut e, &["ㄑㄧㄣˋ", "ㄐㄧㄚ˙"]);
+    assert_eq!(syls(&e), ["ㄑㄧㄣˋ", "ㄐㄧㄚ˙"]);
     assert_eq!(o.preedit.chars().count(), 2);
-    assert_eq!(o.preedit, "漂亮");
+    assert_eq!(o.preedit, "親家");
     for typed in ["vul6ru,7", "586u03"] {
         let mut e = app(true);
         assert_eq!(trace(&mut e, typed), branch(typed), "{typed}");
@@ -268,12 +268,12 @@ fn the_window_lists_the_colloquial_word() {
         let o = press(&mut e, KeyKind::Down);
         find_and_pick(&mut e, o, "熱騰騰").expect("熱騰騰 is listed for ㄖㄜˋ ㄊㄥ ㄊㄥ");
         let mut e = app(true);
-        caps(&mut e, "xu4c97");
+        keys(&mut e, &["ㄑㄧㄣˋ", "ㄐㄧㄚ˙"]);
         let o = press(&mut e, KeyKind::Down);
-        find_and_pick(&mut e, o, "厲害").expect("厲害 is listed for ㄌㄧˋ ㄏㄞ˙");
-        assert_eq!(syls(&e), ["ㄌㄧˋ", "ㄏㄞˋ"]);
+        find_and_pick(&mut e, o, "親家").expect("親家 is listed for ㄑㄧㄣˋ ㄐㄧㄚ˙");
+        assert_eq!(syls(&e), ["ㄑㄧㄣˋ", "ㄐㄧㄚ"]);
         let o = press(&mut e, KeyKind::Enter);
-        assert_eq!(o.commit, "厲害");
+        assert_eq!(o.commit, "親家");
     }
 }
 
@@ -286,10 +286,11 @@ fn the_penalties_are_taken_once() {
     let st = parts();
     let (lex, capped, lm): (&core::Lexicon, &core::lm::CappedLexicon, &core::lm::Lm) = (&st.lex, &st.capped, &st.lm);
     let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let decode = |typed: &[String], on: bool| {
+    let decode_res = |typed: &[String], on: bool| {
         let t3 = positions(typed, lex, on);
-        decode_from_fuzzy_scored(capped, typed, lm, Profile::Chat, core::BEAM_S1, "<s>", true, 0, core::fuzzy::DELTA_SOUND, None, on.then_some((&t3[..], DELTA_TONE3))).unwrap()
+        decode_from_fuzzy_scored(capped, typed, lm, Profile::Chat, core::BEAM_S1, "<s>", true, 0, core::fuzzy::DELTA_SOUND, None, on.then_some((&t3[..], DELTA_TONE3)))
     };
+    let decode = |typed: &[String], on: bool| decode_res(typed, on).unwrap();
     let kd = DELTA_NEUTRAL;
     assert!(lex.has(&v(&["ㄏㄞˊ"]), "還") && !lex.has(&v(&["ㄏㄞˇ"]), "還") && lex.has(&v(&["ㄏㄞˇ"]), "海"), "premise");
     let nb = decode(&v(&["ㄏㄞ˙"]), true);
@@ -298,13 +299,13 @@ fn the_penalties_are_taken_once() {
     let (s0, _) = decode(&v(&["ㄏㄞˊ"]), false).into_iter().find(|(_, ws)| ws[0].0 == "還").unwrap();
     assert!((score - (s0 - kd)).abs() < 1e-9, "{score} vs {s0}");
     assert_eq!(nb.iter().find(|(_, ws)| ws[0].0 == "海").expect("海, through ㄏㄞˇ").1[0].2, DELTA_TONE3, "the sandhi rule's word keeps its penalty");
-    // 知道 for ㄓ ˙ㄉㄠ: the neutral source, under ㄓ ㄉㄠˋ.
-    let nb = decode(&v(&["ㄓ", "ㄉㄠ˙"]), true);
-    let (score, ws) = nb.iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == "知道").expect("知道 is decoded");
+    // 親家 for ㄑㄧㄣˋ ˙ㄐㄧㄚ: the neutral source, under ㄑㄧㄣˋ ㄐㄧㄚ (知道 is now native under ㄓ-ㄉㄠ˙ in S13).
+    let nb = decode(&v(&["ㄑㄧㄣˋ", "ㄐㄧㄚ˙"]), true);
+    let (score, ws) = nb.iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == "親家").expect("親家 is decoded");
     assert_eq!((ws[0].2, ws[0].4), (DELTA_NEUTRAL, false));
-    let (s0, _) = decode(&v(&["ㄓ", "ㄉㄠˋ"]), false).into_iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == "知道").unwrap();
+    let (s0, _) = decode(&v(&["ㄑㄧㄣˋ", "ㄐㄧㄚ"]), false).into_iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == "親家").unwrap();
     assert!((score - (s0 - DELTA_NEUTRAL)).abs() < 1e-9, "{score} vs {s0}");
-    assert!(decode(&v(&["ㄓ", "ㄉㄠ˙"]), false).iter().all(|(_, ws)| ws.iter().all(|w| w.0 != "知道")), "off: no neutral source");
+    assert!(decode_res(&v(&["ㄑㄧㄣˋ", "ㄐㄧㄚ˙"]), false).map_or(true, |nb| nb.iter().all(|(_, ws)| ws.iter().all(|w| w.0 != "親家"))), "off: no neutral source");
     // A colloquial row is an entry of the typed reading: no penalty beside its score, and not read with the switch off.
     let typed = v(&["ㄖㄜˋ", "ㄊㄥ", "ㄊㄥ"]);
     let on = decode(&typed, true);

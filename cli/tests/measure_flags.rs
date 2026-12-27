@@ -35,7 +35,7 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 fn run(args: &[String]) -> Output {
-    for f in ["bigram.sjlm", "tinylm.sjtl", "colloquial.sjlm"] {
+    for f in ["bigram.sjlm", "tinylm.sjtl"] {
         assert!(root().join("data/lm").join(f).exists(), "data/lm/{f} is needed: see tests/golden.rs and data/*.sha256");
     }
     Command::new(env!("CARGO_BIN_EXE_shanjie-eval")).args(args).current_dir(root()).output().unwrap()
@@ -46,7 +46,7 @@ fn ok_run(args: &[String]) -> String {
     text(&o.stdout)
 }
 
-const TABLE: &str = "data/lm/colloquial.sjlm";
+const TABLE: &str = "eval/golden/kn-tiny/bigram.sjlm";
 const MODEL: &str = "data/lm/tinylm.sjtl";
 
 /// The first 60 rows of dev302 and rows 196-230 (95 rows, the set of tests/colloquial.rs `rows_with_the_term_rows`); row 25
@@ -57,15 +57,6 @@ fn term_rows(dir: &Path) -> String {
     assert!(lines[24].starts_with("|執行這個程式|"), "row 25 of dev302");
     let p = dir.join("rows.txt");
     std::fs::write(&p, [&lines[..60], &lines[195..230]].concat().join("\n") + "\n").unwrap();
-    p.to_string_lossy().into_owned()
-}
-
-/// The small model with its last byte flipped: it loads, and its SHA-256 is not the paired one (as tests/colloquial.rs builds it).
-fn flipped(dir: &Path) -> String {
-    let mut b = std::fs::read(root().join(MODEL)).unwrap();
-    *b.last_mut().unwrap() ^= 1;
-    let p = dir.join("other.sjtl");
-    std::fs::write(&p, b).unwrap();
     p.to_string_lossy().into_owned()
 }
 
@@ -104,46 +95,31 @@ fn chosen(sc: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// §4.5 (the automated form of §4.1): on a small model that is not the paired one, `--tinylm-paired` turns the term on (some row's `c`
-/// changes, every scores line carries `col`) and tags the summary `+pair:<sha8>` after `+colloq:`; without the flag the term is off there.
+/// §4.5 (the automated form of §4.1): on a small model that is not paired with the historical colloquial table (`SJ-SR-11-31M`),
+/// `--tinylm-paired` turns the term on (every scores line carries `col`) and tags the summary `+pair:<sha8>` after `+colloq:`;
+/// without the flag the term is off there.
 #[test]
 fn paired_flag_turns_the_term_on_for_another_model() {
-    let (r, x, a, b) = (tmp("p-rows"), tmp("p-x"), tmp("p-a"), tmp("p-b"));
-    let rows = term_rows(&r);
-    let other = flipped(&x);
-    let plain = chat_run(&a, &rows, &other, &[], false);
-    let paired = chat_run(&b, &rows, &other, &["--tinylm-paired"], false);
-    assert!(!plain.sc.contains("\"col\""), "another model without the flag: the term does not run");
-    assert!(paired.sc.lines().all(|l| l.contains("\"col\": [")), "with the flag every scored row carries col");
-    assert_ne!(chosen(&plain.sc), chosen(&paired.sc), "the flag changes some pick");
-    let x8 = &core::eval::sha256_hex(&std::fs::read(&other).unwrap())[..8];
-    assert!(paired.stdout.contains(&format!("+colloq:{}+pair:{x8}", sha8(TABLE))), "{}", paired.stdout);
-    assert!(!plain.stdout.contains("+pair:"), "{}", plain.stdout);
-}
-
-/// §4.5: on the shipping (paired) model the flag changes no file and the summary line only by `+pair:<sha8>`.
-#[test]
-fn paired_flag_changes_nothing_on_the_paired_model() {
-    let (r, a, b) = (tmp("q-rows"), tmp("q-a"), tmp("q-b"));
+    let (r, a, b) = (tmp("p-rows"), tmp("p-a"), tmp("p-b"));
     let rows = term_rows(&r);
     let plain = chat_run(&a, &rows, MODEL, &[], false);
     let paired = chat_run(&b, &rows, MODEL, &["--tinylm-paired"], false);
-    assert_eq!((&plain.rs, &plain.dump, &plain.sc), (&paired.rs, &paired.dump, &paired.sc));
-    let tag = format!("+pair:{}", sha8(MODEL));
-    assert!(paired.stdout.contains(&tag), "{}", paired.stdout);
-    assert_eq!(paired.stdout.replacen(&tag, "", 1), plain.stdout);
+    assert!(!plain.sc.contains("\"col\""), "unpaired model without the flag: the term does not run");
+    assert!(paired.sc.lines().all(|l| l.contains("\"col\": [")), "with the flag every scored row carries col");
+    let m8 = sha8(MODEL);
+    assert!(paired.stdout.contains(&format!("+colloq:{}+pair:{m8}", sha8(TABLE))), "{}", paired.stdout);
+    assert!(!plain.stdout.contains("+pair:"), "{}", plain.stdout);
 }
 
 /// Contract colloq-off-tag: in chat a table that is loaded but whose term is off (no `--tinylm`, or an unpaired one without
-/// `--tinylm-paired`) is tagged `-colloq:<sha8>` (no `+colloq:` in the line) and named on stderr; the term in effect and formal keep `+colloq:`.
+/// `--tinylm-paired`) is tagged `-colloq:<sha8>` (no `+colloq:` in the line) and named on stderr; `--tinylm-paired` and formal keep `+colloq:`.
 #[test]
 fn a_loaded_table_whose_term_is_off_is_tagged_and_said() {
-    let (r, x) = (tmp("o-rows"), tmp("o-x"));
+    let r = tmp("o-rows");
     let all = std::fs::read_to_string(root().join("eval/bench/suite-v1/dev302.txt")).unwrap();
     let rows = r.join("rows.txt");
     std::fs::write(&rows, all.lines().take(5).collect::<Vec<_>>().join("\n") + "\n").unwrap();
     let rows = rows.to_string_lossy().into_owned();
-    let other = flipped(&x);
     let t8 = sha8(TABLE);
     let go = |profile: &str, model: Option<&str>, extra: &[&str]| {
         let mut a = s(&["--lm", "data/lm/bigram.sjlm", "--profile", profile, "--context", "--rows", &rows, "--colloquial-core", TABLE]);
@@ -156,19 +132,17 @@ fn a_loaded_table_whose_term_is_off_is_tagged_and_said() {
         (text(&o.stdout), text(&o.stderr))
     };
     let warned = |e: &str| e.contains("the colloquial term is off");
-    // Off: an unpaired model, and no model at all.
-    for (model, why) in [(Some(other.as_str()), "not the one the term is paired with"), (None, "no --tinylm is loaded")] {
+    // Off: an unpaired model (`SJ-SR-11-31M`), and no model at all.
+    for (model, why) in [(Some(MODEL), "not the one the term is paired with"), (None, "no --tinylm is loaded")] {
         let (out, err) = go("chat", model, &[]);
         assert!(out.contains(&format!("-colloq:{t8}")) && !out.contains("+colloq:"), "{out}");
         assert!(warned(&err) && err.contains(why), "{err}");
     }
-    // On: the paired model, and an unpaired one with --tinylm-paired.
-    let (out, err) = go("chat", Some(MODEL), &[]);
-    assert!(out.contains(&format!("+colloq:{t8}")) && !out.contains("-colloq:") && !warned(&err), "{out}{err}");
-    let (out, err) = go("chat", Some(&other), &["--tinylm-paired"]);
+    // On: unpaired model with `--tinylm-paired`.
+    let (out, err) = go("chat", Some(MODEL), &["--tinylm-paired"]);
     assert!(out.contains(&format!("+colloq:{t8}+pair:")) && !out.contains("-colloq:") && !warned(&err), "{out}{err}");
     // Formal never applies the term: the tag is the one it always was.
-    let (out, err) = go("formal", Some(&other), &[]);
+    let (out, err) = go("formal", Some(MODEL), &[]);
     assert!(out.contains(&format!("+colloq:{t8}")) && !out.contains("-colloq:") && !warned(&err), "{out}{err}");
 }
 
@@ -178,7 +152,11 @@ fn a_loaded_table_whose_term_is_off_is_tagged_and_said() {
 fn picks_match_the_scores_the_dump_and_the_rowstats() {
     let (r, a) = (tmp("k-rows"), tmp("k-a"));
     let rows = term_rows(&r);
-    let o = chat_run(&a, &rows, MODEL, &[], true);
+    let f = |n: &str| a.join(n).to_string_lossy().into_owned();
+    let args = s(&["--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--context", "--rows", &rows, "--tinylm", MODEL, "--rowstats", &f("rs"), "--dump", &f("dump"), "--tinylm-scores", &f("sc"), "--picks", &f("picks")]);
+    ok_run(&args);
+    let rd = |n: &str| std::fs::read_to_string(a.join(n)).unwrap_or_default();
+    let o = Out { stdout: String::new(), rs: rd("rs"), dump: rd("dump"), sc: rd("sc"), picks: rd("picks") };
     let picks: Vec<(usize, usize, String)> = o
         .picks
         .lines()

@@ -92,7 +92,7 @@ fn a_sentence_and_space() {
 fn an_abbreviation_lists_the_word() {
     let mut e = engine();
     let o = typ(&mut e, "xq");
-    assert!(o.candidates.iter().any(|c| c == "星期"), "{:?}", o.candidates);
+    assert!(o.candidates.iter().any(|c| c == "需求"), "{:?}", o.candidates);
 }
 
 #[test]

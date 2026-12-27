@@ -237,10 +237,10 @@ fn backtick_leader_drun_and_english_run_interactions() {
     type_str(&mut ms, "hk4");
     let _ = ms.key(Key::ch('`', 0)).unwrap();
     let o = ms.key(Key::keypad('1', 0)).unwrap();
-    assert!(o.handled && o.preedit == "測`" && o.commit.is_empty(), "got {:?}", o.preedit);
+    assert!(o.handled && o.preedit == "冊`" && o.commit.is_empty(), "got {:?}", o.preedit);
     // Backtick leader is still active: Esc closes it.
     let esc = ms.key(Key::new(KeyKind::Esc)).unwrap();
-    assert!(esc.handled && esc.preedit == "測");
+    assert!(esc.handled && esc.preedit == "冊");
 
     // drun_is_s1() with empty syls: main-row '2' shows 'ㄉ', then keypad '1' drops 'ㄉ' and commits "1" (empty preedit).
     let mut e = eng(Layout::Standard);
@@ -315,13 +315,13 @@ fn ascii_mode_standard_and_flypy_and_pinyin_atomic_commit() {
     type_str(&mut std_ascii, "hk4");
     std_ascii.set_ascii(true).unwrap();
     let shift_kp = std_ascii.key(Key::keypad('1', MOD_SHIFT)).unwrap();
-    assert!(shift_kp.handled && shift_kp.preedit == "測");
+    assert!(shift_kp.handled && shift_kp.preedit == "冊");
     let d = std_ascii.key(Key::keypad('1', 0)).unwrap();
-    assert!(d.handled && d.preedit == "測1");
+    assert!(d.handled && d.preedit == "冊1");
     let op = std_ascii.key(Key::keypad('+', 0)).unwrap();
-    assert!(op.handled && op.preedit == "測1+");
+    assert!(op.handled && op.preedit == "冊1+");
     let fin = std_ascii.key(Key::new(KeyKind::Enter)).unwrap();
-    assert_eq!(fin.commit, "測1+");
+    assert_eq!(fin.commit, "冊1+");
 
     // Flypy: keypad 1-9 picks candidate; keypad 0/./+ commits best Chinese + literal char atomically; Shift+Keypad eaten.
     let mut fl = eng(Layout::Flypy);

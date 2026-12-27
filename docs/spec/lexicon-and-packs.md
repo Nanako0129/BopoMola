@@ -441,7 +441,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - `scripts/check-app.sh`：五個清單檔（`acg.json`、`quotes.json`、`it.json`、`beauty.json`、`meme.json`）列出的每個檔都在、SHA-256 與位元組數與實際檔案相符，且必須列出對應的 `*-add.tsv`；署名檔 `LICENSES/CC-BY-SA-4.0-attribution.txt` 要列 `packs/acg-add.tsv`、`packs/it-add.tsv`、`packs/meme-add.tsv`、`names-add.tsv`、政府資料開放授權條款的標示與 name-suggestion-index 的 BSD-3 全文；`Resources/names-add.tsv`、`digits.tsv` 與 repo 的檔逐位元組相同。
 - `scripts/check-app.sh` 對醫學、法律與命理占星詞包各做同一組檢查：必備清單要求五個檔都在包裡而且不是空檔；`medical.json`／`legal.json`／`astro.json` 必須列出 `*-add.tsv`、`*-boost.tsv` 與 `*-protect.tsv`，列出的每個檔都在包裡、SHA-256 與位元組數相符；署名檔要有 `packs/medical-add.tsv`／`packs/legal-add.tsv`／`packs/astro-add.tsv` 一段。這三段署名（醫學：國家教育研究院與衛生福利部食品藥物管理署；法律：法務部，皆依政府資料開放授權條款提供的資料，另有維基貢獻者；命理占星：維基貢獻者）依序在署名檔正本 `scripts/cc-by-sa-4.0-attribution.txt.in` 的 name-suggestion-index 聲明之後、`chewing-symbols.dat:` 之前，macOS、Linux 與 Windows 安裝程式皆共同收錄（Windows 只排除 `chewing-symbols.dat:` 段落）。
 - 動畫迷因台詞詞包只有兩個執行期檔（`acgmeme-add.tsv`、`acgmeme.json`，沒有加分表與保護表，§13），由 `scripts/bundled-data.txt` 列入，`scripts/build-app.sh` 複製進 `Resources/packs/`、`packaging/linux/build.sh` 放進 Linux 資料包，Windows 安裝程式（`windows/installer/shanjie.wxs`）放進 `data\packs\`；建置輸入 `acgmeme-manual.tsv` 不進包。`scripts/windows/build-msi.ps1` 與 `check-msi.ps1` 要求署名檔恰有一段 `packs/acgmeme-add.tsv` 並含兩個致謝字串，`check-msi.ps1` 另核對兩個檔的 SHA-256 與位元組數和 repo 相同。`scripts/check-app.sh` 要求兩個檔都在且非空、`acgmeme.json` 列出 `acgmeme-add.tsv` 且列出的每個檔 SHA-256 與位元組數相符，署名檔要有 `packs/acgmeme-add.tsv` 一段並含 `miyago9267/mygo-searcher` 與 `@miyago9267` 的致謝。這一段寫明詞包以 CC0 釋出，位置在命理占星段之後、`chewing-symbols.dat:` 之前。
-- 自測（`shanjie --selftest`）帶動漫、資訊、迷因與美妝詞包建引擎：要求 `ㄕㄣˊ ㄧㄡˊ ㄕˇ` 得到 `榊遊矢`、`ㄧㄥˊ ㄇㄨˋ ㄅㄠˇ ㄏㄨˋ ㄑㄧˋ` 得到 `螢幕保護器`、`ㄇㄟˊ ㄘㄞˇ ㄍㄠ` 得到 `眉彩膏`、`ㄎㄜˇ ㄧˇ ㄙㄜˋ ㄙㄜˋ` 得到 `可以色色`（迷因詞包檔的一列，§9.3），所以四個詞包缺檔、壞檔或沒生效都失敗；經典台詞、醫學、法律、命理占星與動畫迷因台詞詞包預設關，不在自測裡。
+- 自測（`shanjie --selftest`）帶動漫、資訊、迷因與美妝詞包建引擎：要求 `ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ` 得到 `混沌之治`、`ㄧㄥˊ ㄇㄨˋ ㄅㄠˇ ㄏㄨˋ ㄑㄧˋ` 得到 `螢幕保護器`、`ㄧㄢˇ ㄒㄧㄢˋ ㄧˋ ㄅㄧˇ` 得到 `眼線液筆`、`ㄊㄞˊ ㄨㄢ ㄋㄢˊ ㄅㄛ ㄨㄢˋ` 得到 `台灣難波萬`（迷因詞包檔的一列，§9.3），所以四個詞包缺檔、壞檔或沒生效都失敗；經典台詞、醫學、法律、命理占星與動畫迷因台詞詞包預設關，不在自測裡。
 - 授權：`acg-*`、`it-*`、`meme-*` 的資料檔與 `names-add.tsv`、`overlay-add.tsv` 以 CC BY-SA 4.0 散布（署名維基與維基詞典貢獻者，資訊詞包另標政府資料開放授權條款的提供機關，名單層另附 NSI 的版權聲明）；迷因詞包（`meme-*`）同樣以 CC BY-SA 4.0 散布，署名檔有它的一段（§9.1）；經典台詞的清單與詞包、美妝詞包、動畫迷因台詞詞包 CC0。逐檔的授權與署名寫在 `LICENSES/data.md`。
 
 ### 4.5 共通的建置機制
@@ -655,7 +655,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - 位元 16（`SHANJIE_PACK_BEAUTY`／`PACK_BEAUTY`），檔案 `beauty-add.tsv`，接在迷因詞包之後讀（`PACK_FILES` 的最後一個）；CLI `--packs beauty`。照 §1.4 封頂（不在 `PACK_OOV` 裡）。
 - App：偏好鍵 `beautyPack`，沒設過當作開（§4.2）；設定視窗「詞包」區塊在「資訊與 AI 詞」之後加「美妝與保養詞」（迷因詞包之後又加在它下面，§9.3）（SwiftUI `Toggle`，和其他詞包開關同一種原生元件）；選單「已開啟的詞包」那一段照設定順序列出。
 - 打包：`beauty-add.tsv`、`beauty-sources.tsv`、`beauty.json` 進 `Resources/packs/`，建置輸入（`beauty-exclude.tsv`、`beauty-collisions.tsv`、`beauty-readings.tsv`）不進；`check-app.sh` 核對 `beauty.json`（§4.4）。
-- 自測：帶動漫、資訊與美妝詞包的引擎要求 `ㄇㄟˊ ㄘㄞˇ ㄍㄠ` 得到 `眉彩膏`（不帶美妝詞包時第一名是別的寫法），所以美妝詞包缺檔、壞檔或沒生效都失敗。
+- 自測：帶動漫、資訊、迷因與美妝詞包的引擎要求 `ㄧㄢˇ ㄒㄧㄢˋ ㄧˋ ㄅㄧˇ` 得到 `眼線液筆`（不帶美妝詞包時第一名是 `眼線液比`），所以美妝詞包缺檔、壞檔或沒生效都失敗。
 - 評測重播 `shanjie-replay` 不給 `--packs` 時用 App 的預設 `acg,it,meme,beauty`（`docs/spec/evaluation.md` §4）。
 
 ### 8.4 檢查集與驗證
@@ -705,7 +705,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - 位元 8（`SHANJIE_PACK_MEME`／`PACK_MEME`），檔案 `meme-add.tsv`，在 `PACK_FILES` 裡排在資訊詞包之後、美妝詞包之前；CLI `--packs meme`。照 §1.4 封頂（不在 `PACK_OOV` 裡）。
 - App：偏好鍵 `memePack`，沒設過當作開（§4.2）；設定視窗「詞包」區塊在「美妝與保養詞」之後加「迷因與實況用語」（SwiftUI `Toggle`，和其他詞包開關同一種原生元件）；選單「已開啟的詞包」那一段照設定順序列出（動漫、資訊、美妝、迷因，經典台詞開著時在動漫之後）；選單沒有開關。
 - 打包：`meme-add.tsv`、`meme-sources.tsv`、`meme.json` 進 `Resources/packs/`，建置輸入 `meme-collisions.tsv`、`meme-allow.tsv`、`meme-readings.tsv`、`meme-extra-readings.tsv` 不進；`check-app.sh` 核對 `meme.json` 與署名檔的 `packs/meme-add.tsv` 一段（§4.4）。
-- 自測：帶動漫、資訊、迷因與美妝詞包的引擎要求 `ㄎㄜˇ ㄧˇ ㄙㄜˋ ㄙㄜˋ` 得到 `可以色色`（`meme-add.tsv` 的第一列；不帶迷因詞包時聊天的第一名是 `可以瑟瑟`），所以迷因詞包缺檔、壞檔或沒生效都失敗。
+- 自測：帶動漫、資訊、迷因與美妝詞包的引擎要求 `ㄊㄞˊ ㄨㄢ ㄋㄢˊ ㄅㄛ ㄨㄢˋ` 得到 `台灣難波萬`（不帶迷因詞包時聊天的第一名是 `台灣南波萬`），所以迷因詞包缺檔、壞檔或沒生效都失敗。
 - 評測重播 `shanjie-replay` 不給 `--packs` 時用 App 的預設 `acg,it,meme,beauty`，遮罩 29（`docs/spec/evaluation.md` §4）。Windows 輸入法的常駐程序不載入迷因詞包（遮罩仍是 `1 | 4`）。
 - 關掉詞包：不載入這些詞條，選字、候選窗、預測列和沒有這個詞包檔的引擎逐位元組相同。詞包不壓制字串：逐字或用較短的詞條拼得出來的詞，關掉後照樣打得出來；核心沒有壓制機制。
 

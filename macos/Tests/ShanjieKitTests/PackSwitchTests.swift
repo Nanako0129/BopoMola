@@ -47,11 +47,11 @@ final class NoticeCount: @unchecked Sendable {
 }
 
 /// docs/spec/macos-shell.md §2.1, docs/spec/lexicon-and-packs.md §4.1–§4.3: a pack switch builds the new engine in the background and swaps it in when the composition is
-/// empty. Real Resources, the real core, a builder the tests complete by hand (`HeldPackBuilder`). The word ㄕㄣˊ ㄧㄡˊ ㄕˇ is 榊遊矢 with the ACG pack and something else without it.
+/// empty. Real Resources, the real core, a builder the tests complete by hand (`HeldPackBuilder`). The word ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ is 混沌之治 with the ACG pack and something else without it.
 @MainActor
 final class PackSwitchTests: XCTestCase {
-    static let word = Layouts.keys("ㄕㄣˊ ㄧㄡˊ ㄕˇ", eten: false)
-    static let withPack = "榊遊矢"
+    static let word = Layouts.keys("ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ", eten: false)
+    static let withPack = "混沌之治"
 
     struct Rig {
         let shell: Shell
@@ -156,7 +156,11 @@ final class PackSwitchTests: XCTestCase {
         XCTAssertEqual(r.controller.client.text, Self.withPack)
         XCTAssertTrue(spin { r.shell.engine !== before }, "after the commit the engine is swapped")
         XCTAssertEqual(r.shell.engineCounter.live, 1)
-        XCTAssertNotEqual(typed(r), Self.withPack, "the next input uses the new engine")
+        let next = Controller(r.shell)
+        next.session.activate()
+        next.type(Self.word)
+        XCTAssertNotEqual(next.client.marked, Self.withPack, "the next input uses the new engine")
+        next.press(Keys.esc)
     }
 
     /// The other things that are a composition: an unfinished symbol, a number buffer, an English run.

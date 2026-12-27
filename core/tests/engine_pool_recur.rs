@@ -29,7 +29,7 @@ const PROFILES: [(Profile, &str); 2] = [(Profile::Chat, "chat"), (Profile::Forma
 const BASE_DEFAULT: [&str; 2] = ["神秘也錯字", "神秘也錯字"];
 const BASE_NO_RECUR: [&str; 2] = ["神秘也錯字", "神秘也錯字"];
 const BASE_CUT_31: [&str; 2] = ["神秘也錯字", "神秘也錯字"];
-const BASE_NO_TINYLM: [&str; 2] = ["神祕也錯字", "神秘也錯字"];
+const BASE_NO_TINYLM: [&str; 2] = ["神秘也錯字", "神秘也錯字"];
 
 fn keys_of(syl: &str) -> Vec<Key> {
     let layout = Layout::Standard;
@@ -48,13 +48,12 @@ fn keys_of(syl: &str) -> Vec<Key> {
     }
     v
 }
-/// The App's engine (packs aside): n-gram, small model and colloquial table, the profile, rerank on.
+/// The App's engine (packs aside): n-gram and small model, the profile, rerank on.
 fn engine(profile: Profile, tinylm: bool) -> Engine {
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&data("bigram.sjlm")).unwrap();
     if tinylm {
         e.load_tinylm(&data("tinylm.sjtl")).unwrap();
-        e.load_colloquial(&data("colloquial.sjlm")).unwrap();
     }
     e.set_profile(profile).unwrap();
     e.set_rerank(true).unwrap();

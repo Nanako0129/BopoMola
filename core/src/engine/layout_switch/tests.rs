@@ -53,7 +53,9 @@ fn from_files(layout: Layout, mask: u32, mode: AssetMode) -> Engine {
     let mut e = Engine::new_with_mode(&root().join("data/lexicon"), layout, Some((&root().join("data/packs"), mask)), mode).unwrap();
     e.load_lm(&lm.join("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+    if lm.join("colloquial.sjlm").is_file() {
+        e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+    }
     e
 }
 
@@ -1393,7 +1395,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("guard_skips", Expect::Noticed(10026)),
     ("fuzzy_skips", Expect::Noticed(10027)),
     ("generation", Expect::Noticed(10000)),
-    ("rerank_job", Expect::Noticed(10018)),
+    ("rerank_job", Expect::Noticed(10007)),
     ("shadow_key", Expect::Noticed(10004)),
     ("typed", Expect::Noticed(10004)),
     ("revert_point", Expect::Same(&[10014, 10030], "read only with an English run, and the first key of a run drops it")),
@@ -1416,9 +1418,9 @@ const EXPECT: &[(&str, Expect)] = &[
     ("pinyin", Expect::Noticed(5)),
     ("zhuyin_caches", Expect::Same(&[10007, 10018], "tagged with all it was worked out from, so a hit is right and a miss is thrown away; reset for the memory")),
     ("lift_caches", Expect::Same(&[10028], "tagged like `zhuyin_caches`")),
-    ("flypy_cache", Expect::Same(&[15, 27], "tagged like `zhuyin_caches`")),
+    ("flypy_cache", Expect::Same(&[15, 33], "tagged like `zhuyin_caches`")),
     ("barred", Expect::Same(&[10032], "the first key of the next composition empties it before anything reads it")),
-    ("tray", Expect::Noticed(10018)),
+    ("tray", Expect::Noticed(10007)),
     ("layout", Expect::Noticed(10000)),
     ("shuangpin_fkb", Expect::Noticed(10003)),
     ("pattern_index", Expect::Noticed(41)),

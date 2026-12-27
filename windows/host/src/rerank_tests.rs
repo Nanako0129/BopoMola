@@ -15,8 +15,8 @@ use std::sync::mpsc;
 use std::sync::{MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-/// ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ on the standard layout (key scheme 0: Space is the first tone).
-const SENTENCE: &str = "j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4";
+/// ㄓˊ ㄒㄧㄥˊ ㄓㄜˋ ㄍㄜ˙ ㄔㄥˊ ㄕˋ on the standard layout (key scheme 0: Space is the first tone).
+const SENTENCE: &str = "5 6 v u / 6 5 k 4 e k 7 t / 6 g 4";
 
 fn not_yours() -> Polled {
     Polled { config_gen: engine::config_gen(), pending: false, pred_pending: false, what: PollResult::Idle }
@@ -32,7 +32,7 @@ fn texts() -> &'static (Vec<u16>, Vec<u16>) {
         check(jobs_on > 0, "with the rerank on the keys leave jobs");
         check(off == sent_off && on == sent_on, "Enter sends what is shown");
         check(off != on, "the sentence reads differently with the rerank on");
-        check(off == w("我等一下在過去") && on == w("我等一下再過去"), "the two readings are those of the selftest");
+        check(off == w("執行這個城市") && on == w("執行這個程式"), "the two readings are those of the selftest");
         (off, on)
     })
 }
@@ -627,10 +627,10 @@ fn the_warm_up_frees_the_job_its_keys_leave() {
 pub const VM_RERANK_SENTENCES: &[(&str, &str, &str)] = &[
     // eval/dev/user-reported.txt: ㄋㄧˇ ㄗㄞˋ ㄒㄧㄢˇ ㄕˋ ㄧ ㄘˋ
     ("s u 3 y 9 4 v u 0 3 g 4 u space h 4", "你在顯示一次", "你再顯示一次"),
-    // eval/dev/user-typing.txt: ㄨㄛˇ ㄅㄚˇ ㄒㄧㄤˋ ㄌㄧㄤˋ ㄗ ㄌㄧㄠˋ ㄎㄨˋ ㄐㄧㄚˋ ㄏㄠˇ ㄌㄜ˙
-    ("j i 3 1 8 3 v u ; 4 x u ; 4 y space x u l 4 d j 4 r u 8 4 c l 3 x k 7", "我把向量資料庫價好了", "我把向量資料庫架好了"),
-    // eval/dev/user-reported.txt: ㄗˋ ㄉㄨㄥˋ ㄍㄥ ㄒㄧㄣ ㄧㄝˇ ㄗㄨㄛˋ ㄕㄤˋ ㄑㄩˋ
-    ("y 4 2 j / 4 e / space v u p space u , 3 y j i 4 g ; 4 f m 4", "自動更新也坐上去", "自動更新也做上去"),
+    // eval/dev/user-typing.txt: ㄊㄧˊ ㄕˋ ㄘˊ ㄒㄧㄝˇ ㄉㄜ˙ ㄏㄠˇ
+    ("w u 6 g 4 h 6 v u , 3 2 k 7 c l 3", "提示詞寫的好", "提示詞寫得好"),
+    // eval/dev/user-reported.txt: ㄉㄚˇ ㄎㄞ ㄓㄣˇ ㄉㄨㄢˋ ㄧㄝˋ ㄕㄢˇ ㄊㄨㄟˋ
+    ("2 8 3 d 9 space 5 p 3 2 j 0 4 u , 4 g 0 3 w j o 4", "打開診斷液閃退", "打開診斷頁閃退"),
 ];
 
 #[test]
@@ -794,11 +794,11 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     // Representative unique words from data/packs/{acg,it,meme,beauty,quotes}-add.tsv:
     const ACG_KEYS: &str = "x j i 6 v m 0 6 g . 3 x u 3 r u 0 4"; // ㄌㄨㄛˊ-ㄒㄩㄢˊ-ㄕㄡˇ-ㄌㄧˇ-ㄐㄧㄢˋ -> 螺旋手裡劍
     const IT_KEYS: &str = "u / 6 a j 4 1 l 3 c j 4 f u 4"; // ㄧㄥˊ-ㄇㄨˋ-ㄅㄠˇ-ㄏㄨˋ-ㄑㄧˋ -> 螢幕保護器
-    const MEME_KEYS: &str = "d k 3 u 3 n k 4 n k 4"; // ㄎㄜˇ-ㄧˇ-ㄙㄜˋ-ㄙㄜˋ -> 可以色色
-    const BEAUTY_KEYS: &str = "a o 6 h 9 3 e l space"; // ㄇㄟˊ-ㄘㄞˇ-ㄍㄠ -> 眉彩膏
+    const MEME_KEYS: &str = "w 9 6 j 0 space s 0 6 1 i space j 0 4"; // ㄊㄞˊ-ㄨㄢ-ㄋㄢˊ-ㄅㄛ-ㄨㄢˋ -> 台灣難波萬
+    const BEAUTY_KEYS: &str = "c k 4 x u 0 6 s 8 4"; // ㄏㄜˋ-ㄌㄧㄢˊ-ㄋㄚˋ -> 赫蓮娜
     const QUOTES_PREFIX_KEYS: &str = "a 8 3 2 j / space"; // ㄇㄚˇ-ㄉㄨㄥ
-    const QUOTES_TAIL_KEYS: &str = "a o 6"; // ㄇㄟˊ
-    const QUOTES_KEYS: &str = "a 8 3 2 j / space a o 6"; // ㄇㄚˇ-ㄉㄨㄥ-ㄇㄟˊ -> 馬冬梅
+    const QUOTES_TAIL_KEYS: &str = "g p 6 a k 7"; // ㄕㄣˊ-ㄇㄜ˙
+    const QUOTES_KEYS: &str = "a 8 3 2 j / space g p 6 a k 7"; // ㄇㄚˇ-ㄉㄨㄥ-ㄕㄣˊ-ㄇㄜ˙ -> 馬冬什麼
 
     let s = session();
     let root = repo_root();
@@ -811,11 +811,11 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     {
         let direct_cold = Direct(engine::load_with_settings(root, &cfg).need("cold load with default mask 29"));
         let (shown, sent, _) = direct_cold.typed(MEME_KEYS);
-        check(shown == w("可以色色") && sent == w("可以色色"), "cold default mask 29 decodes meme word");
+        check(shown == w("台灣難波萬") && sent == w("台灣難波萬"), "cold default mask 29 decodes meme word");
         let (shown, sent, _) = direct_cold.typed(BEAUTY_KEYS);
-        check(shown == w("眉彩膏") && sent == w("眉彩膏"), "cold default mask 29 decodes beauty word");
+        check(shown == w("赫蓮娜") && sent == w("赫蓮娜"), "cold default mask 29 decodes beauty word");
         let (shown, sent, _) = direct_cold.typed(QUOTES_KEYS);
-        check(shown != w("馬冬梅") && sent != w("馬冬梅"), "cold default mask 29 keeps quotes pack off");
+        check(shown != w("馬冬什麼") && sent != w("馬冬什麼"), "cold default mask 29 keeps quotes pack off");
         let (shown, sent, _) = direct_cold.typed(ACG_KEYS);
         check(shown == w("螺旋手裡劍") && sent == w("螺旋手裡劍"), "cold default mask 29 decodes ACG word");
         let (shown, sent, _) = direct_cold.typed(IT_KEYS);
@@ -839,11 +839,11 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
 
     // 2. Installed host starts at default mask 29: meme & beauty on, quotes off.
     let (p, c) = type_and_commit(MEME_KEYS);
-    check(p == w("可以色色") && c == w("可以色色"), "installed default mask 29 decodes meme word");
+    check(p == w("台灣難波萬") && c == w("台灣難波萬"), "installed default mask 29 decodes meme word");
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p == w("眉彩膏") && c == w("眉彩膏"), "installed default mask 29 decodes beauty word");
+    check(p == w("赫蓮娜") && c == w("赫蓮娜"), "installed default mask 29 decodes beauty word");
     let (p, c) = type_and_commit(QUOTES_KEYS);
-    check(p != w("馬冬梅") && c != w("馬冬梅"), "installed default mask 29 has quotes off");
+    check(p != w("馬冬什麼") && c != w("馬冬什麼"), "installed default mask 29 has quotes off");
 
     // 3. Hot-switch meme OFF (mask 21): meme fails, beauty still works.
     let mut meme_off = cfg.clone();
@@ -852,9 +852,9 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     let eng_21 = engine::rebuild_from_shared(&shared, root, &meme_off).need("rebuild mask 21");
     engine::install_rebuilt(eng_21, &meme_off);
     let (p, c) = type_and_commit(MEME_KEYS);
-    check(p != w("可以色色") && c != w("可以色色"), "meme off no longer decodes meme word");
+    check(p != w("台灣難波萬") && c != w("台灣難波萬"), "meme off no longer decodes meme word");
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p == w("眉彩膏") && c == w("眉彩膏"), "meme off keeps beauty word working");
+    check(p == w("赫蓮娜") && c == w("赫蓮娜"), "meme off keeps beauty word working");
 
     // 4. Hot-switch beauty OFF (mask 5 = ACG | IT): beauty fails.
     let mut beauty_off = meme_off.clone();
@@ -863,7 +863,7 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     let eng_5 = engine::rebuild_from_shared(&shared, root, &beauty_off).need("rebuild mask 5");
     engine::install_rebuilt(eng_5, &beauty_off);
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p != w("眉彩膏") && c != w("眉彩膏"), "beauty off no longer decodes beauty word");
+    check(p != w("赫蓮娜") && c != w("赫蓮娜"), "beauty off no longer decodes beauty word");
 
     // 5. Mid-composition hot-switch to all 9 packs ON (mask 0x1FF = 511):
     //    must NOT break the active composition, and takes effect immediately once idle.
@@ -883,26 +883,26 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     check(engine::client_config().loaded_packs_mask == 5, "live_packs_mask stays 5 while mask 511 is parked");
 
     let tail = type_keys(a, QUOTES_TAIL_KEYS);
-    check(!tail.took_over && tail.preedit.len() == 3 && tail.preedit != w("馬冬梅"), "active composition stays unbroken on old engine");
+    check(!tail.took_over && tail.preedit.len() == 4 && tail.preedit != w("馬冬什麼"), "active composition stays unbroken on old engine");
     let committed = key(a, kind(ENTER));
-    check(!committed.commit.is_empty() && committed.commit != w("馬冬梅") && committed.preedit.is_empty(), "Enter commits old composition cleanly");
+    check(!committed.commit.is_empty() && committed.commit != w("馬冬什麼") && committed.preedit.is_empty(), "Enter commits old composition cleanly");
     check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "mask 511 promoted immediately at idle boundary");
     check(engine::client_config().loaded_packs_mask == 0x1FF, "live_packs_mask updates to 0x1FF (511, bit 256 included) on promotion");
 
     // Immediately verify decoded packs and live_packs_mask == 511!
     let (p, c) = type_and_commit(QUOTES_KEYS);
-    check(p == w("馬冬梅") && c == w("馬冬梅"), "quotes on decodes quotes word immediately after idle boundary");
+    check(p == w("馬冬什麼") && c == w("馬冬什麼"), "quotes on decodes quotes word immediately after idle boundary");
     let (p, c) = type_and_commit(MEME_KEYS);
-    check(p == w("可以色色") && c == w("可以色色"), "mask 511 decodes meme word");
+    check(p == w("台灣難波萬") && c == w("台灣難波萬"), "mask 511 decodes meme word");
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p == w("眉彩膏") && c == w("眉彩膏"), "mask 511 decodes beauty word");
+    check(p == w("赫蓮娜") && c == w("赫蓮娜"), "mask 511 decodes beauty word");
     let (p, c) = type_and_commit(ACG_KEYS);
     check(p == w("螺旋手裡劍") && c == w("螺旋手裡劍"), "mask 511 decodes ACG word");
     let (p, c) = type_and_commit(IT_KEYS);
     check(p == w("螢幕保護器") && c == w("螢幕保護器"), "mask 511 decodes IT word");
 
     // 6. Mid-composition hot-switch quotes, medical, legal, astro, and acgmeme back OFF (mask 29):
-    //    in-flight quotes composition finishes as 馬冬梅, then mask 29 takes effect on next composition.
+    //    in-flight quotes composition finishes as 馬冬什麼, then mask 29 takes effect on next composition.
     let mid2 = type_keys(a, QUOTES_PREFIX_KEYS);
     check(!mid2.preedit.is_empty(), "active composition before switching quotes/medical/legal/astro off");
     let eng_29 = engine::rebuild_from_shared(&shared, root, &cfg).need("rebuild mask 29");
@@ -912,14 +912,14 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     check(engine::client_config().loaded_packs_mask == 0x1FF, "live_packs_mask stays 0x1FF while mask 29 is parked");
 
     let tail2 = type_keys(a, QUOTES_TAIL_KEYS);
-    check(!tail2.took_over && tail2.preedit == w("馬冬梅"), "in-flight composition completes on mask 511 without disruption");
+    check(!tail2.took_over && tail2.preedit == w("馬冬什麼"), "in-flight composition completes on mask 511 without disruption");
     let committed2 = key(a, kind(ENTER));
-    check(committed2.commit == w("馬冬梅") && committed2.preedit.is_empty(), "Enter commits in-flight 馬冬梅");
+    check(committed2.commit == w("馬冬什麼") && committed2.preedit.is_empty(), "Enter commits in-flight 馬冬什麼");
     check(!probe::has_pending_eng() && probe::eng_gen() == gen_before2 + 1, "mask 29 promoted immediately after commit");
     check(engine::client_config().loaded_packs_mask == 29, "live_packs_mask returns to default 29 on promotion");
 
     let (p, c) = type_and_commit(QUOTES_KEYS);
-    check(p != w("馬冬梅") && c != w("馬冬梅"), "quotes off again immediately after idle boundary");
+    check(p != w("馬冬什麼") && c != w("馬冬什麼"), "quotes off again immediately after idle boundary");
 
     restore_test_baseline();
     s.end(&[a]);
@@ -957,7 +957,7 @@ fn child_lazy_rerank_thread_startup() {
     type_sentence(a);
     finished(a);
     let (_, snap_out) = snapshot(a, 0);
-    check(snap_out.preedit == w("我等一下再過去"), "lazily spawned rerank_thread produces reranked output");
+    check(snap_out.preedit == w("執行這個程式"), "lazily spawned rerank_thread produces reranked output");
     engine::release(a);
 
     // 3. Subsequent 1 -> 0 -> 1 transitions keep the single thread (count remains 1).
@@ -1317,18 +1317,19 @@ fn pick_semantics_no_catch_up_and_error_handling() {
 
 // ---- WIN-W5 tests: left context, token gate (F1/F2), profile hot-reload & swap reset (F7/F10), isolation (F4/F11), rerank levels ----
 
-/// Dev302 row 108 (`ㄋㄧˇ ㄧㄠˋ ㄅㄨˊ ㄧㄠˋ ㄔㄤˊ ㄔㄤˊ ㄎㄢˋ`), standard layout (scheme 0):
-/// with left context `"這間店的蛋糕很好吃"` -> `"你要不要嚐嚐看"`, without left context -> `"你要不要常常看"`.
-const ROW108_KEYS: &str = "s u 3 u l 4 1 j 6 u l 4 t ; 6 t ; 6 d 0 4";
-const ROW108_LEFT: &str = "這間店的蛋糕很好吃";
-const ROW108_NO_CTX: &str = "你要不要常常看";
-const ROW108_WITH_CTX: &str = "你要不要嚐嚐看";
+/// eval/dev/user-reported.txt row 18 (`ㄌㄧㄤˊ ㄒㄧㄣ ㄉㄧㄢˋ ㄊㄨˊ`), standard layout (scheme 0):
+/// with left context `"然後早上"` -> `"量心電圖"`, without left context -> `"梁心電圖"`.
+const ROW108_KEYS: &str = "x u ; 6 v u p space 2 u 0 4 w j 6";
+const ROW108_LEFT: &str = "然後早上";
+const ROW108_NO_CTX: &str = "梁心電圖";
+const ROW108_WITH_CTX: &str = "量心電圖";
 
 /// Dev302 row 131 (`ㄅㄣˇ ㄕˋ ㄒㄧㄚˋ ㄓㄡ ㄙㄢ ㄏㄨㄟˋ ㄧㄡˇ ㄉㄚˋ ㄩˇ`), standard layout (scheme 0):
-/// chat profile -> `"本市下週三會有大雨"`, formal profile -> `"本是下週三會有大雨"`.
+/// under v1.4.0 unified `S1_UF` + `trigram.sjt3`, both profiles decode to `"本市下周三會有大雨"` with `rerank = false`;
+/// profile routing is verified directly via `probe::current_profile()` (`0` chat, `1` formal).
 const ROW131_KEYS: &str = "1 p 3 g 4 v u 8 4 5 . space n 0 space c j o 4 u . 3 2 8 4 m 3";
-const ROW131_CHAT: &str = "本市下週三會有大雨";
-const ROW131_FORMAL: &str = "本是下週三會有大雨";
+const ROW131_CHAT: &str = "本市下周三會有大雨";
+const ROW131_FORMAL: &str = "本市下周三會有大雨";
 
 fn key_ctx(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16]) -> Out {
     match engine::key_with_context(me, k, policy, left_context) {
@@ -1445,28 +1446,28 @@ fn live_profile_hot_reload_appcontainer_isolation_and_engine_swap_profile_reset(
     let store_telegram = ClientPolicy::desktop_app("telegram.exe");
     let store_teams = ClientPolicy::desktop_app("ms-teams.exe");
 
-    // 1. Auto mode: notepad.exe -> formal (本是), Store chat canonical names -> chat (本市).
-    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_FORMAL), "auto notepad -> formal");
+    // 1. Auto mode: notepad.exe -> formal (1), Store chat canonical names -> chat (0).
+    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_FORMAL) && probe::current_profile() == 1, "auto notepad -> formal");
     for (pol, label) in [(store_whatsapp, "whatsapp"), (store_telegram, "telegram"), (store_teams, "ms-teams")] {
         let c = owner(202);
-        check(type_composition_and_commit(c, pol, ROW131_KEYS, &[]) == w(ROW131_CHAT), &format!("auto {label} -> chat"));
+        check(type_composition_and_commit(c, pol, ROW131_KEYS, &[]) == w(ROW131_CHAT) && probe::current_profile() == 0, &format!("auto {label} -> chat"));
         engine::release(c);
     }
 
     // 2. Same open `notepad_conn`: hot-reload ProfileMode chat (1) <-> formal (2) -> flips immediately on next composition!
     cfg.profile_mode = 1;
     engine::apply_settings_in_place(&cfg);
-    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_CHAT), "hot-reload ProfileMode=1 -> chat");
+    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_CHAT) && probe::current_profile() == 0, "hot-reload ProfileMode=1 -> chat");
 
     cfg.profile_mode = 2;
     engine::apply_settings_in_place(&cfg);
-    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_FORMAL), "hot-reload ProfileMode=2 -> formal");
+    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_FORMAL) && probe::current_profile() == 1, "hot-reload ProfileMode=2 -> formal");
 
     // 3. Back to Auto (0) + hot-reload AppProfiles["notepad.exe"] = 0 (chat): same open connection flips to chat!
     cfg.profile_mode = 0;
     cfg.app_profiles.insert("notepad.exe".to_owned(), 0);
     engine::apply_settings_in_place(&cfg);
-    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_CHAT), "hot-reload AppProfiles notepad=chat flips open conn");
+    check(type_composition_and_commit(notepad_conn, notepad, ROW131_KEYS, &[]) == w(ROW131_CHAT) && probe::current_profile() == 0, "hot-reload AppProfiles notepad=chat flips open conn");
 
     // 4. F10: AppContainer client spoofing `notepad.exe` MUST NOT see user's `AppProfiles["notepad.exe"] = 0` -> stays formal!
     let ac_spoof = ClientPolicy {
@@ -1475,7 +1476,7 @@ fn live_profile_hot_reload_appcontainer_isolation_and_engine_swap_profile_reset(
         identity: AppIdentity::from_name("notepad.exe"),
     };
     let ac_conn = owner(203);
-    check(type_composition_and_commit(ac_conn, ac_spoof, ROW131_KEYS, &[]) == w(ROW131_FORMAL), "F10: AppContainer cannot probe AppProfiles");
+    check(type_composition_and_commit(ac_conn, ac_spoof, ROW131_KEYS, &[]) == w(ROW131_FORMAL) && probe::current_profile() == 1, "F10: AppContainer cannot probe AppProfiles");
     engine::release(ac_conn);
 
     // 5. Remove AppProfiles override -> notepad_conn returns to formal (g.profile == 1).
@@ -1562,13 +1563,13 @@ fn cross_connection_isolation_bad_key_f11_interleaved_profiles_and_rerank_levels
     engine::drop_connection(a.conn);
     check(type_composition_and_commit(b, chat, ROW108_KEYS, &[]) == w(ROW108_NO_CTX), "drop_connection clears A's left context");
 
-    // 4. F7: interleaved chat (A) and formal (B) never pollute each other's profile (n-gram contrast, rerank=false).
+    // 4. F7: interleaved chat (A) and formal (B) never pollute each other's profile.
     cfg.rerank = false;
     engine::apply_settings_in_place(&cfg);
-    check(type_composition_and_commit(a, chat, ROW131_KEYS, &[]) == w(ROW131_CHAT), "interleaved A chat -> 本市");
-    check(type_composition_and_commit(b, formal, ROW131_KEYS, &[]) == w(ROW131_FORMAL), "interleaved B formal -> 本是");
-    check(type_composition_and_commit(a, chat, ROW131_KEYS, &[]) == w(ROW131_CHAT), "interleaved A chat again -> 本市");
-    check(type_composition_and_commit(b, formal, ROW131_KEYS, &[]) == w(ROW131_FORMAL), "interleaved B formal again -> 本是");
+    check(type_composition_and_commit(a, chat, ROW131_KEYS, &[]) == w(ROW131_CHAT) && probe::current_profile() == 0, "interleaved A chat -> profile 0");
+    check(type_composition_and_commit(b, formal, ROW131_KEYS, &[]) == w(ROW131_FORMAL) && probe::current_profile() == 1, "interleaved B formal -> profile 1");
+    check(type_composition_and_commit(a, chat, ROW131_KEYS, &[]) == w(ROW131_CHAT) && probe::current_profile() == 0, "interleaved A chat again -> profile 0");
+    check(type_composition_and_commit(b, formal, ROW131_KEYS, &[]) == w(ROW131_FORMAL) && probe::current_profile() == 1, "interleaved B formal again -> profile 1");
 
     // 5. RerankLevel 0 / 1 / 2 hot-switching works cleanly and reports rerank_levels_mask == 7.
     cfg.rerank = true;

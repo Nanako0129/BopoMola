@@ -117,7 +117,6 @@ fn lm_file(f: &str) -> PathBuf {
 fn shipping(e: &mut Engine, profile: Profile) {
     e.load_lm(&lm_file("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm_file("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lm_file("colloquial.sjlm")).unwrap();
     e.set_profile(profile).unwrap();
     e.set_rerank_level(RerankLevel::Standard).unwrap();
     e.set_prediction(false).unwrap();
@@ -151,7 +150,7 @@ fn typed_syls(e: &mut Engine, syls: &[&str]) -> (String, String) {
 
 /// A synthetic 2-char medical pack word competing against a same-span 2-char base word (`新鈔`, so `broken_curated == 0`
 /// and `GAMMA_SPLIT` does not penalize the replacement — isolating `<pack>-protect.tsv` hard `manual_mask`).
-const HOMOPHONE_ROW: &str = "ㄅㄧㄢˋ-ㄌㄧˋ-ㄉㄧㄢˋ\t弁利電\t-1.8\tmedical\n";
+const HOMOPHONE_ROW: &str = "ㄅㄧㄢˋ-ㄌㄧˋ-ㄉㄧㄢˋ\t弁利電\t-0.8\tmedical\n";
 const HOMOPHONE_PROTECT: &str = "# fixture\n弁利電\tㄅㄧㄢˋ ㄌㄧˋ ㄉㄧㄢˋ\tpin\n";
 const HOMOPHONE_SYL: [&str; 3] = ["ㄅㄧㄢˋ", "ㄌㄧˋ", "ㄉㄧㄢˋ"];
 

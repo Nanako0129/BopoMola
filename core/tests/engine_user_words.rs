@@ -21,10 +21,10 @@ const W: &str = "閱心";
 const LEARNING: &str = core::learn_store::FILE;
 const PREV: &str = core::learn_store::PREV;
 /// No word of two characters for `R`, so spelling one out of single characters makes a new word.
-const TINY: &str = "ㄩㄝˋ 月 -1.0\nㄩㄝˋ 閱 -4.0\nㄒㄧㄣ 心 -1.0\nㄒㄧㄣ 新 -4.0\nㄓㄨㄥ 中 -1.0\nㄒㄧㄣ-ㄓㄨㄥ 心中 -2.0\nㄒㄧㄣ-ㄓㄨㄥ 新中 -5.0\nㄨˋ 兀 -1.0\n";
+const TINY: &str = "ㄩㄝˋ 月 -0.5\nㄩㄝˋ 閱 -4.0\nㄒㄧㄣ 心 -0.5\nㄒㄧㄣ 新 -4.0\nㄓㄨㄥ 中 -0.5\nㄒㄧㄣ-ㄓㄨㄥ 心中 -1.0\nㄒㄧㄣ-ㄓㄨㄥ 新中 -5.0\nㄨˋ 兀 -0.5\n";
 const FLYPY: &str = "ㄅㄢˇ 板 -2.0\nㄅㄢˋ 半 -1.0\nㄎㄨㄥ 空 -1.4\nㄎㄨㄥˇ 孔 -2.0\nㄋㄧˇ 你 -1.5\nㄏㄠˇ 好 -1.4\nㄋㄧˇ-ㄏㄠˇ 你好 -1.8\n";
 /// 板 and 空 are stronger alone than as a word of the user, so that they stand there one by one and can become a part of a new word.
-const SINGLES: &str = "ㄅㄢˇ 板 -1.0\nㄎㄨㄥ 空 -1.0\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n";
+const SINGLES: &str = "ㄅㄢˇ 板 -0.5\nㄎㄨㄥ 空 -0.5\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n";
 const FLYPY_R: &str = "ㄅㄢˇ ㄎㄨㄥ";
 const FLYPY_W: &str = "板空";
 
@@ -313,7 +313,7 @@ fn removing_forgets_the_longer_words_with_it() {
 }
 
 /// `台積電` is a word of the lexicon and only happens to hold the user's `台積`: what was learned about it has nothing to do with that word.
-const TSMC: &str = "ㄊㄞˊ 台 -1.0\nㄐㄧ 雞 -1.0\nㄐㄧ 積 -3.0\nㄉㄧㄢˋ 電 -1.0\nㄉㄧㄢˋ 店 -1.5\nㄓㄨㄥ 中 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -7.0\n";
+const TSMC: &str = "ㄊㄞˊ 台 -0.5\nㄐㄧ 雞 -0.5\nㄐㄧ 積 -3.0\nㄉㄧㄢˋ 電 -0.5\nㄉㄧㄢˋ 店 -1.5\nㄓㄨㄥ 中 -0.5\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -7.0\n";
 
 #[test]
 fn removing_keeps_a_lexicon_word_that_holds_it() {

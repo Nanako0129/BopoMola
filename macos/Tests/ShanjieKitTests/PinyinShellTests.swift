@@ -131,7 +131,7 @@ final class PinyinShellTests: XCTestCase {
     }
 
     func testPinyinRerankWaitRules() throws {
-        let pinyinKeys = "wodengyixiazaiguoqu"
+        let pinyinKeys = "zhengfujuedingfeizhizhexiangjiuguiding"
 
         // 1. Unmodified Space on page 0 item 0 waits for rerank and commits reranked text.
         do {

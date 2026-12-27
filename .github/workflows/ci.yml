@@ -2047,7 +2047,7 @@ jobs:
           cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
           cargo test --release --locked -p core --test engine_mixed -- timing_english_completions
           cargo test --release --locked -p cli --test golden -- predict_matches_python_golden
-          cargo test --release --locked -p cli --test colloquial -- no_option_is_byte_identical_to_before
+          cargo test --release --locked -p cli --test colloquial
           cargo test --release --locked -p cli --test reading_decode -- no_reading_decode_is_what_main_printed
 
       # docs/spec/release-and-ci.md §3.5: the core still compiles for iOS (device and Apple-silicon simulator), lib, tests and

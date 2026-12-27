@@ -39,9 +39,9 @@
  },
  "files": {
   "beauty-add.tsv": {
-   "bytes": 32147,
-   "lines": 539,
-   "sha256": "303136947178c81f3163d46c41d07300da8394e1f809176305d1517799f1e605"
+   "bytes": 27654,
+   "lines": 454,
+   "sha256": "6eee17bf05299269de590238ee0ad594606ea5d74d90d2ed6e8d4821c6104556"
   },
   "beauty-sources.tsv": {
    "bytes": 11949,
@@ -49,7 +49,7 @@
    "sha256": "c635927d2a4e248eb9538f04754d2934748ed83521c5ac711811e8a870875d70"
   }
  },
- "rows": 539,
+ "rows": 454,
  "sources": {
   "A": 458,
   "B": 192,
@@ -78,6 +78,6 @@
   "min_boards": 3
  },
  "unresolved_collision_readings": 0,
- "version": "30313694",
+ "version": "6eee17bf",
  "words": 539
 }

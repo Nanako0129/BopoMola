@@ -76,9 +76,9 @@ for lp in "zh-Hant|$NAME_ZH" "en|$NAME_EN"; do
     [ "$(pb "$k" "$S")" = "$name" ] || fail "$l InfoPlist.strings: $k"
   done
 done
-for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi bigram.sjli demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv english-auto.sjea chewing-symbols.dat models.tsv shanjie.tiff \
+for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv english-auto.sjea chewing-symbols.dat models.tsv shanjie.tiff \
          packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-protect.tsv packs/medical-sources.tsv packs/medical.json packs/legal-add.tsv packs/legal-boost.tsv packs/legal-protect.tsv packs/legal-sources.tsv packs/legal.json packs/astro-add.tsv packs/astro-boost.tsv packs/astro-protect.tsv packs/astro-sources.tsv packs/astro.json packs/acgmeme-add.tsv packs/acgmeme.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
-         LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt LICENSES/Sparkle-MIT.txt LICENSES/colloquial-attribution.tsv LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
+         LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
   [ -s "$R/$f" ] || fail "Resources/$f is missing or empty"
 done
 # The models: the bundled models.tsv is the list (docs/spec/models.md §1.3), checked both ways against the files.
@@ -109,10 +109,6 @@ done
 cp "$LEXBIN_TMP/lexicon-core.sjlx" "$PREDIDX_SRC/"
 "$ROOT/target/release/shanjie-eval" predidx build --lexicon "$PREDIDX_SRC" --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/predidx-core.sjpi" 2>/dev/null || fail "shanjie-eval predidx build failed on data/lexicon and data/lm/bigram.sjlm"
 cmp -s "$R/predidx-core.sjpi" "$LEXBIN_TMP/predidx-core.sjpi" || fail "Resources/predidx-core.sjpi differs from the one rebuilt from data/lexicon and data/lm/bigram.sjlm"
-# bigram.sjli likewise (docs/spec/models.md §2.4: without it the engine builds the model's word offsets and back-off weights on the heap, and nothing says so):
-# rebuilt from data/lm/bigram.sjlm (checked against its recorded hash above), it must equal the bundle's byte for byte.
-"$ROOT/target/release/shanjie-eval" lmidx build --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/bigram.sjli" 2>/dev/null || fail "shanjie-eval lmidx build failed on data/lm/bigram.sjlm"
-cmp -s "$R/bigram.sjli" "$LEXBIN_TMP/bigram.sjli" || fail "Resources/bigram.sjli differs from the one rebuilt from data/lm/bigram.sjlm"
 # digits.tsv is optional for the core (a missing table turns the feature off without a word), so the bundle must carry exactly the repo's.
 cmp -s "$R/digits.tsv" "$(dirname "$0")/../data/lexicon/digits.tsv" || fail "Resources/digits.tsv differs from data/lexicon/digits.tsv"
 # So is mixed-words.tsv (a missing or bad table leaves the mixed words out of the candidate list without a word).
@@ -121,7 +117,6 @@ cmp -s "$R/mixed-words.tsv" "$(dirname "$0")/../data/lexicon/mixed-words.tsv" ||
 cmp -s "$R/word-boost.tsv" "$(dirname "$0")/../data/lexicon/word-boost.tsv" || fail "Resources/word-boost.tsv differs from data/lexicon/word-boost.tsv"
 grep -q '^word-boost.tsv:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list word-boost.tsv"
 grep -q 'predidx-core.sjpi' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list predidx-core.sjpi"
-grep -q '^bigram.sjli:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list bigram.sjli"
 # So is english.tsv (without it the closing-key comparison of docs/spec/english-mixed.md §16 never happens, and nothing says so), and its compiled binary english-auto.sjea.
 cmp -s "$R/english.tsv" "$(dirname "$0")/../data/lexicon/english.tsv" || fail "Resources/english.tsv differs from data/lexicon/english.tsv"
 "$ROOT/target/release/shanjie-eval" engauto build --lexicon "$ROOT/data/lexicon" --out "$LEXBIN_TMP/english-auto.sjea" 2>/dev/null || fail "shanjie-eval engauto build failed on data/lexicon"
@@ -271,13 +266,6 @@ done
 # The models (hashes against data/*.sha256, and each is a row of models.tsv) are checked by check-models.sh above; the attribution file names each.
 grep -q 'Google Books Ngram' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not carry the Google Books Ngram attribution"
 grep -q 'tinylm.sjtl' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list tinylm.sjtl"
-# The colloquial table (docs/spec/semantic-rerank.md §4.6, §4.7): the bundled table and attribution list are the ones recorded in git.
-# The selftest (step 6 below, `--selftest`) then shows the term in effect on a sentence the shipping rerank gets wrong.
-for pair in "colloquial-attribution.tsv:$R/LICENSES/colloquial-attribution.tsv"; do
-  recorded="$(awk 'NR == 1 { print $1 }' "$ROOT/data/${pair%%:*}.sha256")"
-  [[ "$recorded" =~ ^[0-9a-f]{64}$ ]] || fail "data/${pair%%:*}.sha256 holds no SHA-256"
-  [ "$(shasum -a 256 "${pair#*:}" | awk '{ print $1 }')" = "$recorded" ] || fail "${pair#*:} does not match data/${pair%%:*}.sha256"
-done
 # The Kneser-Ney side file (docs/spec/models.md §3.5, §8.1): against the hash recorded in git, like tinylm.sjtl; the bundled selftest then
 # shows the small model paired with it (a mismatch would leave 語意校正 off).
 grep -q 'kn.sjkn' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list kn.sjkn"
@@ -324,9 +312,8 @@ done
 for f in MOE-dict-revised-terms.txt MOE-dict-concised-terms.txt; do
   cmp -s "$R/LICENSES/$f" "$ROOT/LICENSES/$f" || fail "Resources/LICENSES/$f differs from LICENSES/$f"
 done
-# The trigram tables (trigram-core; the formal profile's trigram.sjt3 and the chat profile's trigram-chat.sjt3): both listed in the attribution file.
+# The unified trigram table (trigram-core; shared by formal and chat profiles): listed in the attribution file.
 grep -q 'trigram.sjt3' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list trigram.sjt3"
-grep -q 'trigram-chat.sjt3' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list trigram-chat.sjt3"
 echo "check 2: ok"
 
 # --- 3: signature: valid, exactly the four App Sandbox entitlements on the app (docs/spec/install-and-update.md §2.3,

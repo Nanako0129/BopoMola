@@ -228,12 +228,15 @@ enum PackBuild {
             let tiny = shanjie_engine_load_tinylm(e, plan.tinyPath)
             if tiny != 0 { notes.append(.loadTinyFailed(code: tiny)) }
             tinyLoaded = tiny == 0
-            // docs/spec/semantic-rerank.md §4.6: after load_tinylm, and only when it loaded (the term applies to the small model's rerank, so there is
-            // nothing to load it for otherwise). A failure is logged (the code only) and the rerank runs without the term.
+            // docs/spec/semantic-rerank.md §4.6: colloquial.sjlm is retired in v1.4.0; load it only when present beside the other models.
             if tiny == 0 {
-                let colloquial = shanjie_engine_load_colloquial(e, plan.colloquialPath)
-                if colloquial != 0 { notes.append(.loadColloquialFailed(code: colloquial)) }
-                allLoaded = colloquial == 0
+                if FileManager.default.fileExists(atPath: plan.colloquialPath) {
+                    let colloquial = shanjie_engine_load_colloquial(e, plan.colloquialPath)
+                    if colloquial != 0 { notes.append(.loadColloquialFailed(code: colloquial)) }
+                    allLoaded = colloquial == 0
+                } else {
+                    allLoaded = true
+                }
             }
         }
         return result(e, loaded: built, allLoaded: allLoaded, tiny: tinyLoaded)

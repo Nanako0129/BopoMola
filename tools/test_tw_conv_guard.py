@@ -207,10 +207,15 @@ class Kinds(Base):
         self.assertEqual(bc.sentence_kind(MIXED), "trad")           # 么 and 关系着 mixed into Traditional text
         self.assertEqual(bc.sentence_kind("你在想什么"), "marker")    # 么 is a marker character, not Traditional evidence
         s, want = NO_PHRASE
-        self.assertEqual(bc.sentence_kind(s), "marker")
+        self.assertEqual(bc.sentence_kind(s), "simp")
         self.assertEqual(self.ck.convert(s), want)
         self.assertIn("装", bc.RARE)
         self.assertEqual([k for k in bc.read_opencc()["stp"] if "装" in k and k in s], [], "a STPhrases key covers 装: the row would not test N")
+        # Also keep a marker-only sentence whose N character is not in S (so conversion proves the N path on marker sentences).
+        self.assertEqual(bc.sentence_kind("他洒了水"), "marker")
+        self.assertEqual(self.ck.convert("他洒了水"), "他灑了水")
+        self.assertIn("洒", bc.RARE)
+        self.assertEqual([k for k in bc.read_opencc()["stp"] if "洒" in k and k in "他洒了水"], [])
 
     def test_a4_the_new_rows_are_in_the_table(self):
         have = dict(simp_rows())

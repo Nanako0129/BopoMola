@@ -2661,7 +2661,7 @@ mod tests {
                         let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &oov, &lm, None).unwrap();
                         let idx = capped.predict_index(&lm);
                         let tot = check_start_totals(idx, &lm, &format!("mask {mask}"));
-                        assert!(tot.iter().any(|t| t[0].to_bits() != t[1].to_bits()), "premise: the two profiles differ");
+                        assert!(tot.iter().all(|t| t[0].to_bits() == t[1].to_bits()), "premise: unified v1.4.0 profiles share λ=0.75 and β=1.0");
                         assert!(std::mem::size_of_val(&idx.start_totals(&lm).tot[..]) <= 64 << 10, "mask {mask}");
                     }
                 });

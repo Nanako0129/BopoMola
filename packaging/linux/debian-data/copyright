@@ -2,7 +2,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: BopoMola
 Source: https://github.com/Nanako0129/BopoMola
 Comment: The per-file sources and attributions are in /usr/share/doc/bopomola-data/LICENSES/: CC-BY-SA-4.0-attribution.txt
- (the same attribution file as the macOS app's), data.md (every data file, its source and licence), colloquial-attribution.tsv,
+ (the same attribution file as the macOS app's), data.md (every data file, its source and licence),
  and the notices of the sources: McBopomofo-MIT.txt, name-suggestion-index-BSD-3-Clause.txt, ESDB-Copyright.txt,
  Linguist-MIT.txt, Homebrew-BSD-2-Clause.txt, GoogleBooksNgram-CC-BY-3.0.txt, MOE-dict-revised-terms.txt,
  MOE-dict-concised-terms.txt, libchewing-data-CC-BY-4.0.txt and OpenCC-Apache-2.0.txt. The program licence is LICENSE (Apache-2.0).
@@ -23,8 +23,9 @@ Comment: The optional anime meme quote pack (short quote clauses and readings on
  code are copied. The courtesy note is also in LICENSES/CC-BY-SA-4.0-attribution.txt.
 
 Files: data/lexicon/mcbpmf-data.txt
-Copyright: The McBopomofo authors
-License: MIT
+Copyright: BopoMola contributors; The McBopomofo authors; Wikipedia and Wiktionary contributors
+License: CC-BY-SA-4.0 and MIT
+Comment: Self-built Traditional Taiwanese Mandarin core base lexicon incorporating restored McBopomofo 3.1.1 base entries (MIT) alongside CC-BY-SA-4.0 corpus-counted entries; full notices in LICENSES/McBopomofo-MIT.txt and LICENSES/CC-BY-SA-4.0-attribution.txt.
 
 Files: data/lexicon/chewing-symbols.dat
 Copyright: Chewing project contributors (libchewing-data)

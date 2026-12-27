@@ -334,11 +334,11 @@ final class SettingsTests: XCTestCase {
     }
 
     /// docs/spec/lexicon-and-packs.md §7.3, through the shipping path (Shell, then `shanjie_engine_new_packs`): a synthetic row in `packs/quotes-add.tsv`
-    /// (擬好 at score 0.0, which beats the n-gram's 你好 for ㄋㄧˇ ㄏㄠˇ; the 通語 SJ-LM-7 files already spell the original fixture 不要迷戀哥 without the pack) is the decode only while the switch is on, and a stored `true` is read at startup.
+    /// (倪好 at score 0.0, which beats the n-gram's 你好 for ㄋㄧˇ ㄏㄠˇ; the 通語 SJ-LM-7 files already spell the original fixture 不要迷戀哥 without the pack) is the decode only while the switch is on, and a stored `true` is read at startup.
     func testQuotePackSwitchChangesTheTypedResult() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄋㄧˇ-ㄏㄠˇ\t擬好\t0.0\tquotes\n".write(to: packs.appendingPathComponent("quotes-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄋㄧˇ-ㄏㄠˇ\t倪好\t0.0\tquotes\n".write(to: packs.appendingPathComponent("quotes-add.tsv"), atomically: true, encoding: .utf8)
         let typed = { (r: Rig) -> String in
             r.controller.session.activate()
             r.controller.type("su3cl3")
@@ -349,12 +349,12 @@ final class SettingsTests: XCTestCase {
         let r = rig()
         XCTAssertEqual(typed(r), "你好", "off: the n-gram alone")
         r.model.setQuotePack(true)
-        XCTAssertEqual(typed(r), "擬好", "on: the rebuilt engine got the pack")
+        XCTAssertEqual(typed(r), "倪好", "on: the rebuilt engine got the pack")
         r.model.setQuotePack(false)
         XCTAssertEqual(typed(r), "你好", "off again")
         let saved = rig(savedQuote: true)
         XCTAssertTrue(saved.model.quotePack)
-        XCTAssertEqual(typed(saved), "擬好", "a saved true is in effect at startup")
+        XCTAssertEqual(typed(saved), "倪好", "a saved true is in effect at startup")
     }
 
     func testItPackSwitchFromTheWindowReachesStoreAndMenuLine() throws {

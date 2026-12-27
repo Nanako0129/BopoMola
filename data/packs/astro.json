@@ -65,9 +65,9 @@
  },
  "files": {
   "astro-add.tsv": {
-   "bytes": 118166,
-   "lines": 2050,
-   "sha256": "2f5d2975c25524d8b2abffd344a5fa64cf47689cb38489af8db229d8a32ce7f4"
+   "bytes": 112124,
+   "lines": 1933,
+   "sha256": "6629bba8503069c3aff93ca8a1f750a7129307b536111953b308dc373f9cc68d"
   },
   "astro-boost.tsv": {
    "bytes": 3422,
@@ -138,7 +138,7 @@
   "single": 1069
  },
  "readings_overridden": 137,
- "rows": 2050,
+ "rows": 1933,
  "sources": {
   "A": 1938,
   "manual": 135,
@@ -186,7 +186,7 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "2f5d2975",
+ "version": "6629bba8",
  "wiki_counts": [
   {
    "candidates_sha256": "51abe34f84fc5bde1a0b4ac2d1f02e4e0a963f18b4749bdb29e7839d16b8cc89",

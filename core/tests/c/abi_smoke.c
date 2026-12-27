@@ -80,19 +80,14 @@ static int run(const char *dir, uint32_t layout, const char *nihao, const char *
   return 0;
 }
 
-/* S2c (docs/spec/c-abi.md), on dev302 row 287 (row 284 until 通語 SJ-LM-7-9.7M, whose chat and formal answers the new model made equal; row 226
- * since S2k, whose chat and formal answers the one-path-per-(surface, last word) decoder made equal; before that row 10, which the word-class term made
- * equal), reading
+/* S2c (docs/spec/c-abi.md), on dev302 row 287, reading
  *   ㄎㄜˇ ㄧˇ ㄉㄧㄢˋ ㄧ ㄍㄜ˙ ㄙㄢˋ ㄖㄜˋ ㄉㄧㄢˋ
- * standard keys `dk3u32u04u_ek7n04bk42u04` (_ = space bar). Expected top-1:
- *   no LM (unigram)  可以電一個散熱電
- *   chat             可以電一個散熱墊 (with data/lm/trigram-chat.sjt3, as CI and the App ship it)
- *   formal           可以墊一個散熱墊 (with data/lm/trigram.sjt3)
- * (chat / formal from eval/golden/s2-lm-dev302-top1.tsv row 287, i.e. lm_eval.py --dump; unigram is what
- * an engine without LM commits, checked by 302 below.) */
+ * standard keys `dk3u32u04u_ek7n04bk42u04` (_ = space bar). Expected top-1 on v1.4.0 (SJ-LM-8-18M + unified trigram.sjt3):
+ *   no LM (unigram)  可以店一個散熱店
+ *   chat / formal    可以墊一個散熱墊 (both profiles share λ=0.75, β=1.0, and unified data/lm/trigram.sjt3) */
 #define ROW287 "dk3u32u04u ek7n04bk42u04"
-#define UNIGRAM "\xe5\x8f\xaf\xe4\xbb\xa5\xe9\x9b\xbb\xe4\xb8\x80\xe5\x80\x8b\xe6\x95\xa3\xe7\x86\xb1\xe9\x9b\xbb"
-#define CHAT "\xe5\x8f\xaf\xe4\xbb\xa5\xe9\x9b\xbb\xe4\xb8\x80\xe5\x80\x8b\xe6\x95\xa3\xe7\x86\xb1\xe5\xa2\x8a"
+#define UNIGRAM "\xe5\x8f\xaf\xe4\xbb\xa5\xe5\xba\x97\xe4\xb8\x80\xe5\x80\x8b\xe6\x95\xa3\xe7\x86\xb1\xe5\xba\x97"
+#define CHAT "\xe5\x8f\xaf\xe4\xbb\xa5\xe5\xa2\x8a\xe4\xb8\x80\xe5\x80\x8b\xe6\x95\xa3\xe7\x86\xb1\xe5\xa2\x8a"
 #define FORMAL "\xe5\x8f\xaf\xe4\xbb\xa5\xe5\xa2\x8a\xe4\xb8\x80\xe5\x80\x8b\xe6\x95\xa3\xe7\x86\xb1\xe5\xa2\x8a"
 
 /* Press Enter; 1 when it is handled and commits `want` with an empty preedit. */

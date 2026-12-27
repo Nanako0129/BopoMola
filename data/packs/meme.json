@@ -32,9 +32,9 @@
  "extra_readings": 6,
  "files": {
   "meme-add.tsv": {
-   "bytes": 10406,
-   "lines": 139,
-   "sha256": "362dfe897db399470dd3b5656c5ab02ccd309ad46d47b6be534a12e4187c465a"
+   "bytes": 9295,
+   "lines": 122,
+   "sha256": "99bc614582e8664decfa97001bac80557e9cad3fe3643dddb645565d3906ec2c"
   },
   "meme-sources.tsv": {
    "bytes": 4490,
@@ -46,7 +46,7 @@
   "meme-x-strings.txt": "5b49509294349ef18e26987f7360dcf0c0d6c7a00753da653052386d75840e46",
   "meme-x.tsv": "cf62fe3a7f621df2268385d17679f70af056ff70259d3cba4af4115f14a04520"
  },
- "rows": 139,
+ "rows": 122,
  "sources": {
   "discord": 1,
   "fandom": 11,
@@ -80,6 +80,6 @@
   "min_boards": 3
  },
  "unresolved_collision_readings": 0,
- "version": "362dfe89",
+ "version": "99bc6145",
  "words": 124
 }

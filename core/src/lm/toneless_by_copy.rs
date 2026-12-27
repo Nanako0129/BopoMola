@@ -108,12 +108,13 @@ where
         };
         bests.push(best);
 
+        let per_key = if l == 1 { PER_KEY_SINGLE } else { PER_KEY };
         let mut pooled: Vec<(usize, f64, Vec<String>, std::ops::Range<usize>, bool)> = Vec::new();
         for (_, r_span, range, is_colloq) in &raw_exact {
             if *is_colloq {
                 continue;
             }
-            let r_iter = if cap_exact.is_some() { range.clone().take(PER_KEY) } else { range.clone().take(usize::MAX) };
+            let r_iter = if cap_exact.is_some() { range.clone().take(per_key) } else { range.clone().take(usize::MAX) };
             for p in r_iter {
                 pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), false));
             }
@@ -488,6 +489,7 @@ fn decode_segment_toneless_impl<'a>(
                 continue;
             }
             let span_segs = &segs[i - l..i];
+            let per_key = if l == 1 { PER_KEY_SINGLE } else { PER_KEY };
             let items = toneless_span_items(
                 lex,
                 tl.span_body_combos(span_segs),
@@ -499,7 +501,7 @@ fn decode_segment_toneless_impl<'a>(
                 fuzzy,
                 delta_sound,
                 colloq,
-                Some(PER_KEY * 2),
+                Some(per_key * 2),
             );
             if items.is_empty() {
                 continue;
@@ -614,10 +616,10 @@ fn decode_segment_toneless_impl<'a>(
                     }
 
                     let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
-                    let term = word_term(lam, prob, lp);
+                    let term = decode_word_term(lam, prob, lp);
                     if let Some(m) = sinit_mark.as_mut() {
                         if lp > item.lp0 {
-                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
+                            m.1 = term - decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
                         }
                     }
                     let delta = match (recur, first, h.surface.chars().next_back()) {
@@ -739,13 +741,17 @@ fn decode_segment_toneless_impl<'a>(
         End::Eos => None,
         End::Next { word, lp, delta } => Some((lex.model_id(lm, word), pow10(lp), lp, delta)),
     };
+    let has_mixed = mixed.is_some_and(|m| !m.0.is_empty());
     let mut out: Vec<(f64, Vec<DecodedTonelessWord<'a>>, String)> = last
         .into_iter()
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = match closing {
-                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
-                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+                None => {
+                    let p = lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos);
+                    if has_mixed { 0.5 * p.max(1e-300).log10() } else { decode_eos_term(lam, p) }
+                }
+                Some((wid, pb, lp, delta)) => decode_word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
             };
             let words = h.words.into_iter().map(|(dw, _, r_arc)| (dw, r_arc.to_vec())).collect();
             (h.score + term, words, h.surface)

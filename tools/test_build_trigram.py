@@ -189,34 +189,35 @@ class FloorAndClosing(unittest.TestCase):
         sc, ws = best[0]
         self.assertEqual(ws, ("起床",))
         lp = self.lp(["ㄑㄧˇ", "ㄔㄨㄤˊ"], "起床")
-        want = t.word(lam, None, "他", "起床", lp) + t.eos(lam, None, "起床")
+        want = t.word(lam, None, "他", "起床", lp) + L.WORD_PEN + t.eos(lam * L.EOS_SCALE, None, "起床")
         self.assertEqual(sc, want)
         # premise: the table has (他, 起床) -> </s>, so the old closing term was a different number
         self.assertNotEqual(t.eos(lam, "他", "起床"), t.eos(lam, None, "起床"))
         # from the sentence start (<s>, <s>) the one-word sentence is unchanged: the table's closing term
         sc, ws = trigram.decode3(self.lex, ["ㄑㄧˇ", "ㄔㄨㄤˊ"], t, "formal", start="<s>")[0]
-        self.assertEqual(sc, t.word(lam, "<s>", "<s>", "起床", lp) + t.eos(lam, "<s>", "起床"))
+        self.assertEqual(sc, t.word(lam, "<s>", "<s>", "起床", lp) + L.WORD_PEN + t.eos(lam * L.EOS_SCALE, "<s>", "起床"))
 
     def test_two_word_sentence_from_a_left_context_keeps_the_table_closing_term(self):
         t, lam = self.tri_lm, L.PROFILES["formal"]
         sc, ws = trigram.decode3(self.lex, ["ㄊㄚ", "ㄑㄧˇ", "ㄔㄨㄤˊ"], t, "formal", start="他")[0]
         self.assertEqual(ws, ("他", "起床"))
         lp_ta, lp_qc = self.lp(["ㄊㄚ"], "他"), self.lp(["ㄑㄧˇ", "ㄔㄨㄤˊ"], "起床")
-        want = t.word(lam, None, "他", "他", lp_ta) + t.word(lam, "他", "他", "起床", lp_qc) + t.eos(lam, "他", "起床")
+        s1 = t.word(lam, None, "他", "他", lp_ta) + L.WORD_PEN
+        want = (s1 + (t.word(lam, "他", "他", "起床", lp_qc) + L.WORD_PEN)) + t.eos(lam * L.EOS_SCALE, "他", "起床")
         self.assertEqual(sc, want)
         self.assertNotEqual(t.eos(lam, "他", "起床"), t.eos(lam, None, "起床"))
 
 
 class ProfileLm(unittest.TestCase):
-    """lm.profile_lm is core `Lm::scoring`'s beta rule: formal takes FORMAL_KN_BETA 0.75, chat the side file's, a model without a side file is untouched."""
+    """lm.profile_lm is core `Lm::scoring`'s beta rule: formal takes FORMAL_KN_BETA (1.0 in v1.4.0), chat the side file's, a model without a side file is untouched."""
 
-    def test_formal_gets_beta_075_in_a_copy_and_chat_keeps_the_files(self):
+    def test_formal_gets_formal_kn_beta_in_a_copy_and_chat_keeps_the_files(self):
         path = os.path.join(gen_tri_tiny.KN_TINY, "bigram.sjlm")
-        lm = L.BigramLM(path, kn=os.path.join(gen_tri_tiny.KN_TINY, "kn.sjkn"))
-        self.assertEqual(lm.kn[0], 1.0)
+        lm = L.BigramLM(path, kn=os.path.join(gen_tri_tiny.KN_TINY, "kn-beta075.sjkn"))
+        self.assertEqual(lm.kn[0], 0.75)
         formal = L.profile_lm(lm, "formal")
-        self.assertEqual((formal.kn[0], L.FORMAL_KN_BETA, formal.kn[1:]), (0.75, 0.75, lm.kn[1:]))
-        self.assertEqual(lm.kn[0], 1.0, "the loaded model is not changed: one model serves both profiles")
+        self.assertEqual((formal.kn[0], L.FORMAL_KN_BETA, formal.kn[1:]), (1.0, 1.0, lm.kn[1:]))
+        self.assertEqual(lm.kn[0], 0.75, "the loaded model is not changed: one model serves both profiles")
         self.assertIs(L.profile_lm(lm, "chat"), lm)
         plain = L.BigramLM(path)
         self.assertIs(L.profile_lm(plain, "formal"), plain)
@@ -282,10 +283,16 @@ class LmEvalCli(unittest.TestCase):
         kn = self.sha8("kn.sjkn")
         code, out = self.run_main("--profile", "formal")
         self.assertEqual(code, 0)
-        self.assertIn(f"lm-formal+kn:{kn}:θ1:β0.75+tri:{self.sha8('trigram.sjt3')}  ", out)   # formal: beta 0.75 although the file records 1
+        self.assertIn(f"lm-formal+kn:{kn}:θ1:β1+tri:{self.sha8('trigram.sjt3')}  ", out)   # formal: FORMAL_KN_BETA = 1.0
         code, out = self.run_main("--profile", "chat")
         self.assertEqual(code, 0)
         self.assertIn(f"lm-chat+kn:{kn}:θ1:β1+tri:{self.sha8('trigram-chat.sjt3')}  ", out)
+        # When trigram-chat.sjt3 is absent (v1.4.0 unified table), chat falls back to trigram.sjt3.
+        os.remove(os.path.join(self.dir, "trigram-chat.sjt3"))
+        code, out = self.run_main("--profile", "chat")
+        self.assertEqual(code, 0)
+        self.assertIn(f"lm-chat+kn:{kn}:θ1:β1+tri:{self.sha8('trigram.sjt3')}  ", out)
+        open(os.path.join(self.dir, "trigram-chat.sjt3"), "wb").write(open(os.path.join(ROOT, "eval", "golden", "tri-tiny", "trigram-chat.sjt3"), "rb").read())
         for prof in ("chat", "formal"):
             code, out = self.run_main("--profile", prof, "--no-tri")
             self.assertTrue(code == 0 and "+tri:" not in out and "+kn:" in out, out)

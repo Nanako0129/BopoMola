@@ -37,7 +37,7 @@ fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pair
 
     let pins: HashMap<(String, String), f64> =
         rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-mass-pins.tsv")).unwrap()).into_iter().map(|(c, r, t)| ((c, r), t.parse().unwrap())).collect();
-    assert_eq!(pins.len(), 147);
+    assert_eq!(pins.len(), 25);
     assert!(pins.values().all(|&t| t <= -MASS_MIN_DEDUCTION), "a pinned t is a deduction of at least {MASS_MIN_DEDUCTION}");
 
     let (new, old) = (rows(&with.dump_table(&lex)), rows(&without.dump_table(&lex)));
@@ -73,10 +73,10 @@ fn the_syllable_normalisation_moves_the_pinned_pairs_only() {
 
     let pin_rows = rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-norm-pins.tsv")).unwrap());
     let pins: HashMap<(String, String), f64> = pin_rows.iter().map(|(c, r, t)| ((c.clone(), r.clone()), t.parse().unwrap())).collect();
-    assert_eq!((pin_rows.len(), pins.len()), (58, 58));
-    assert_eq!(pins.keys().map(|(_, r)| r).collect::<std::collections::HashSet<_>>().len(), 56);
+    assert_eq!((pin_rows.len(), pins.len()), (116, 116));
+    assert_eq!(pins.keys().map(|(_, r)| r).collect::<std::collections::HashSet<_>>().len(), 91);
     let mass: Vec<(String, String, String)> = rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-mass-pins.tsv")).unwrap());
-    assert_eq!(mass.iter().filter(|(c, r, _)| pins.contains_key(&(c.clone(), r.clone()))).count(), 11);
+    assert_eq!(mass.iter().filter(|(c, r, _)| pins.contains_key(&(c.clone(), r.clone()))).count(), 0);
 
     let (new, old) = (rows(&with.dump_table(&lex)), rows(&before.dump_table(&lex)));
     assert_eq!(new.len(), old.len());

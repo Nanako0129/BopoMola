@@ -19,14 +19,24 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) mod row;
 
-pub const LAMBDA_CHAT: f64 = 0.5;
-pub const LAMBDA_FORMAL: f64 = 0.7;
+pub const LAMBDA_CHAT: f64 = 0.75;
+pub const LAMBDA_FORMAL: f64 = 0.75;
 /// Words the corpus never saw are pushed down by this much (lm.py UNSEEN_OVERLAY_PENALTY).
 const UNSEEN_OVERLAY_PENALTY: f64 = 1.0;
 
 /// The formal profile's Kneser-Ney beta (docs/spec/models.md §6.2): not the side file's, which
 /// is the chat beta. Chat takes the beta the side file records.
-pub const FORMAL_KN_BETA: f64 = 0.75;
+pub const FORMAL_KN_BETA: f64 = 1.0;
+
+/// Per-word penalty applied during sentence decoding (`decode*` and `Engine::total_score`),
+/// shifting the word-count balance without affecting single-word prediction (`word_term`).
+pub const WORD_PEN: f64 = -0.1;
+
+/// End-of-sentence weight multiplier applied during sentence decoding (`decode*` and `Engine::total_score`).
+pub const EOS_SCALE: f64 = 1.75;
+
+/// Per-reading candidate cap for 1-syllable spans in LM beam decoding (`l >= 2` uses `PER_KEY = 12`).
+pub const PER_KEY_SINGLE: usize = 20;
 
 /// Streaming iterator for `Lm::word_ids_iter` with distinct `'s` (`&Lm`) and `'a` (`&str`) lifetimes.
 /// Uses a lock-releasing copy-out buffer (`read_chunk`) so sequential vocabulary scans do not acquire
@@ -465,15 +475,19 @@ pub struct Lm {
 }
 
 /// Per-profile trigram table slot inside `Lm` (shared via `Arc<Lm>` and `Shared`).
+/// When `trigram-chat.sjt3` is absent beside `bigram.sjlm`, both profiles share the same `Arc<Tri>`
+/// of unified `trigram.sjt3` without opening or mapping the file twice.
 enum TriSlot {
-    /// Already resolved: either loaded eagerly (`load_opts` / the active profile of `load_for_profile` or `load_indexed_for_profile` / `add_tri_for`) or off (`None`).
-    Loaded(Option<Tri>),
+    /// Already resolved: either loaded eagerly (`load_opts` / active profile of `load_for_profile` or `load_indexed_for_profile` / `add_tri_for`) or off (`None`).
+    Loaded(Option<Arc<Tri>>),
     /// Inactive profile path beside `bigram.sjlm`; opened, mapped and parsed at most once on first `Lm::ensure_tri`.
     Deferred {
         path: std::path::PathBuf,
+        /// Unified `trigram.sjt3` already loaded by the active profile; reused when `path` (`trigram-chat.sjt3`) is `NotFound`.
+        fallback: Option<Arc<Tri>>,
         /// How the table is read once opened: the load mode of the `Lm` it belongs to.
         mode: AssetMode,
-        cell: OnceLock<Result<Option<Tri>, ()>>,
+        cell: OnceLock<Result<Option<Arc<Tri>>, ()>>,
     },
 }
 
@@ -1171,12 +1185,13 @@ impl Lm {
                     + f32(hi_idx_fence)
             }
         };
-        let slot_bytes = |s: &TriSlot| match s {
-            TriSlot::Loaded(Some(t)) => t.fence_heap_bytes(),
-            TriSlot::Deferred { cell, .. } => cell.get().and_then(|r| r.as_ref().ok()).and_then(|o| o.as_ref()).map_or(0, Tri::fence_heap_bytes),
-            TriSlot::Loaded(None) => 0,
+        let tf = self.tri_arc(Profile::Formal);
+        let tc = self.tri_arc(Profile::Chat);
+        let tri_bytes = match (&tf, &tc) {
+            (Some(f), Some(c)) if Arc::ptr_eq(f, c) => f.fence_heap_bytes(),
+            (f, c) => f.as_deref().map_or(0, Tri::fence_heap_bytes) + c.as_deref().map_or(0, Tri::fence_heap_bytes),
         };
-        own + slot_bytes(&self.tri_formal) + slot_bytes(&self.tri_chat)
+        own + tri_bytes
     }
 
     /// Own fence bytes only (excluding trigram tables), useful for per-model assertions.
@@ -1272,13 +1287,19 @@ impl Lm {
             LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => img.whole_mapped(),
             _ => None,
         };
+        let tf = self.tri_arc(Profile::Formal);
+        let tc = self.tri_arc(Profile::Chat);
+        let shared_tri = match (&tf, &tc) {
+            (Some(f), Some(c)) => Arc::ptr_eq(f, c),
+            _ => false,
+        };
         vec![
             ("bigram.sjlm", self.raw.whole_mapped()),
             ("bigram.sjli", idx),
             ("classes.sjc", self.classes.as_ref().and_then(|c| c.raw.whole_mapped())),
             ("kn.sjkn", self.kn.as_ref().and_then(|k| k.raw.whole_mapped())),
-            ("trigram.sjt3", self.tri_of_profile(Profile::Formal).and_then(Tri::whole_mapped)),
-            ("trigram-chat.sjt3", self.tri_of_profile(Profile::Chat).and_then(Tri::whole_mapped)),
+            ("trigram.sjt3", tf.as_deref().and_then(Tri::whole_mapped)),
+            ("trigram-chat.sjt3", if shared_tri { None } else { tc.as_deref().and_then(Tri::whole_mapped) }),
         ]
     }
 
@@ -1330,6 +1351,10 @@ impl Lm {
     }
 
     fn load_full(path: &Path, classes: bool, kn: bool, tri: &[Profile], idx: Option<LmIdxFrom<'_>>, mode: AssetMode) -> Result<Lm, LmError> {
+        Ok(Lm::load_full_inner(path, classes, kn, tri, idx, mode)?.0)
+    }
+
+    fn load_full_inner(path: &Path, classes: bool, kn: bool, tri: &[Profile], idx: Option<LmIdxFrom<'_>>, mode: AssetMode) -> Result<(Lm, bool), LmError> {
         let model = staged_or_empty(path, mode)?;
         // SEC-SJLM2-05: detect SJLM0002 before touching any `.sjli` file.
         // Beside ignores `.sjli` (zero stat/open); explicit File/Image rejects with UnsupportedModel.
@@ -1377,17 +1402,44 @@ impl Lm {
                 lm.add_kn_staged(staged)?;
             }
         }
+        let mut shared_formal: Option<Arc<Tri>> = None;
+        let mut chat_used_unified = false;
         for &profile in tri {
             // Validated via TempMapped then switched to BlockFile + BlockCache (docs/spec/decoder.md §3.5), or speed first kept mapped. The same "exists" test as `beside`.
+            // Formal always reads `trigram.sjt3`. Chat checks `trigram-chat.sjt3` first (backward compat) and falls back to unified `trigram.sjt3` without opening twice.
             if let Some(side) = beside(path, tri_file(profile)).map_err(|_| LmError::TriTable)? {
+                if profile == Profile::Formal {
+                    if let Some(arc) = shared_formal.as_ref() {
+                        lm.tri_formal = TriSlot::Loaded(Some(Arc::clone(arc)));
+                        continue;
+                    }
+                }
                 // SAFETY: nothing rewrites this file in place while `TempMapped` is alive. The App's Resources and a user's data/lm are
                 // replaced only by rename (scripts/install-ime.sh, the installer, the Homebrew cask), and tools/build_trigram.py writes a
                 // temp file and renames it onto the target.
                 let staged = unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::TriTable)?;
-                lm.add_tri_staged(profile, staged)?;
+                let arc = Arc::new(Tri::parse_staged(staged, lm.v, &lm.sha)?);
+                match profile {
+                    Profile::Formal => {
+                        shared_formal = Some(Arc::clone(&arc));
+                        lm.tri_formal = TriSlot::Loaded(Some(arc));
+                    }
+                    Profile::Chat => lm.tri_chat = TriSlot::Loaded(Some(arc)),
+                }
+            } else if profile == Profile::Chat {
+                if let Some(arc) = shared_formal.as_ref() {
+                    lm.tri_chat = TriSlot::Loaded(Some(Arc::clone(arc)));
+                    chat_used_unified = true;
+                } else if let Some(side) = beside(path, tri_file(Profile::Formal)).map_err(|_| LmError::TriTable)? {
+                    let staged = unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::TriTable)?;
+                    let arc = Arc::new(Tri::parse_staged(staged, lm.v, &lm.sha)?);
+                    shared_formal = Some(Arc::clone(&arc));
+                    lm.tri_chat = TriSlot::Loaded(Some(arc));
+                    chat_used_unified = true;
+                }
             }
         }
-        Ok(lm)
+        Ok((lm, chat_used_unified))
     }
 
     /// SJKN0002 bytes (docs/spec/decoder.md §3.3): magic, V, the model's SHA-256, θ, β, sum of N', N[V]. Checked
@@ -1472,12 +1524,18 @@ impl Lm {
     }
 
     fn load_lazy(path: &Path, classes: bool, kn: bool, active: Profile, idx: Option<LmIdxFrom<'_>>, mode: AssetMode) -> Result<Lm, LmError> {
-        let mut lm = Lm::load_full(path, classes, kn, &[active], idx, mode)?;
+        let (mut lm, chat_used_unified) = Lm::load_full_inner(path, classes, kn, &[active], idx, mode)?;
         let other = match active {
             Profile::Chat => Profile::Formal,
             Profile::Formal => Profile::Chat,
         };
-        let slot = TriSlot::Deferred { path: path.with_file_name(tri_file(other)), mode, cell: OnceLock::new() };
+        let slot = if active == Profile::Chat && chat_used_unified {
+            // Active Chat already loaded unified `trigram.sjt3`; share the same `Arc<Tri>` for Formal with zero extra I/O.
+            TriSlot::Loaded(lm.tri_arc(Profile::Chat))
+        } else {
+            let fallback = if other == Profile::Chat { lm.tri_arc(Profile::Formal) } else { None };
+            TriSlot::Deferred { path: path.with_file_name(tri_file(other)), fallback, mode, cell: OnceLock::new() }
+        };
         match other {
             Profile::Chat => lm.tri_chat = slot,
             Profile::Formal => lm.tri_formal = slot,
@@ -1486,8 +1544,9 @@ impl Lm {
     }
 
     /// Materialize a deferred trigram table for `profile` (no-op when already loaded or absent).
-    /// A missing file (`NotFound`) resolves cleanly to `None` (trigram off for that profile); an existing but corrupt,
-    /// mismatched, or dangling-symlink file caches the failure and returns `Err(LmError::TriTable)`.
+    /// A missing file (`NotFound`) resolves cleanly to the unified `trigram.sjt3` fallback (for `Chat`, if Formal already loaded it)
+    /// or `None` (trigram off for that profile); an existing but corrupt, mismatched, or dangling-symlink file caches the failure
+    /// and returns `Err(LmError::TriTable)`.
     pub fn ensure_tri(&self, profile: Profile) -> Result<(), LmError> {
         let slot = match profile {
             Profile::Chat => &self.tri_chat,
@@ -1495,15 +1554,15 @@ impl Lm {
         };
         match slot {
             TriSlot::Loaded(_) => Ok(()),
-            TriSlot::Deferred { path, mode, cell } => {
+            TriSlot::Deferred { path, fallback, mode, cell } => {
                 let res = cell.get_or_init(|| match std::fs::symlink_metadata(path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(fallback.clone()),
                     Err(_) => Err(()),
                     Ok(_) => {
                         // SAFETY: same read-only staging contract as `load_opts` (docs/spec/models.md §2.2).
                         let staged = unsafe { StagedBytes::open_staged_mode(path, None, *mode) }.map_err(|_| ())?;
                         let tri = Tri::parse_staged(staged, self.v, &self.sha).map_err(|_| ())?;
-                        Ok(Some(tri))
+                        Ok(Some(Arc::new(tri)))
                     }
                 });
                 match res {
@@ -1522,12 +1581,24 @@ impl Lm {
     }
 
     fn add_tri_staged(&mut self, profile: Profile, table: StagedBytes) -> Result<(), LmError> {
-        let t = TriSlot::Loaded(Some(Tri::parse_staged(table, self.v, &self.sha)?));
+        let t = TriSlot::Loaded(Some(Arc::new(Tri::parse_staged(table, self.v, &self.sha)?)));
         match profile {
             Profile::Chat => self.tri_chat = t,
             Profile::Formal => self.tri_formal = t,
         }
         Ok(())
+    }
+
+    /// The `Arc<Tri>` `profile` currently holds; `None` when none is loaded (or still deferred).
+    fn tri_arc(&self, profile: Profile) -> Option<Arc<Tri>> {
+        let slot = match profile {
+            Profile::Chat => &self.tri_chat,
+            Profile::Formal => &self.tri_formal,
+        };
+        match slot {
+            TriSlot::Loaded(opt) => opt.clone(),
+            TriSlot::Deferred { cell, .. } => cell.get().and_then(|r| r.as_ref().ok()).and_then(|o| o.clone()),
+        }
     }
 
     /// The table `profile` scores with; `None` when none is loaded (or still deferred).
@@ -1537,8 +1608,8 @@ impl Lm {
             Profile::Formal => &self.tri_formal,
         };
         match slot {
-            TriSlot::Loaded(opt) => opt.as_ref(),
-            TriSlot::Deferred { cell, .. } => cell.get().and_then(|r| r.as_ref().ok()).and_then(|o| o.as_ref()),
+            TriSlot::Loaded(opt) => opt.as_deref(),
+            TriSlot::Deferred { cell, .. } => cell.get().and_then(|r| r.as_ref().ok()).and_then(|o| o.as_deref()),
         }
     }
 
@@ -2761,6 +2832,11 @@ impl Lm {
         word_term(lam, self.prob_learned(self.ctx_of(v), w, pow10(lp)), lp)
     }
 
+    /// Decoder-scaled `word_learned_by_id` (includes `WORD_PEN`) used by `Engine::total_score`.
+    pub(crate) fn decode_word_learned_by_id(&self, lam: f64, v: Option<u32>, w: Option<u32>, lp: f64) -> f64 {
+        decode_word_term(lam, self.prob_learned(self.ctx_of(v), w, pow10(lp)), lp)
+    }
+
     /// The stored trigram context (u, v), if `cfg` scores with the table. `u` `None` is unknown (a left context supplies one word).
     /// `memo` keeps what was found in this call (a context's back-off weight sums all its entries; the same pair comes back at
     /// many positions), so the answer is the one `Tri::context` gives, computed once.
@@ -2793,11 +2869,16 @@ impl Lm {
         self.eos3_in(&mut TriMemo::default(), cfg, u.and_then(id), id(v))
     }
 
-    /// `word3` sharing `memo` with the other terms of one pass (`Engine::total_score`). The words come as ids so the caller can
-    /// pass `None` for a word the model must not know (`CappedLexicon::model_id`: an optional-pack word).
+    /// `word3` sharing `memo` with the other terms of one pass (`predict_next_word` / tests; without `WORD_PEN`).
     pub(crate) fn word3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>, wid: Option<u32>, lp: f64) -> f64 {
         let tri = self.tri_of(cfg, u, vid, memo);
         word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
+    }
+
+    /// Decoder-scaled `word3_in` (includes `WORD_PEN`) used by `Engine::total_score`.
+    pub(crate) fn decode_word3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>, wid: Option<u32>, lp: f64) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        decode_word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
     }
 
     /// The probability of a word after the two words `u` and `v` from its probability after `v` alone: `prob_tri` for a caller that has the latter.
@@ -2806,10 +2887,22 @@ impl Lm {
         move |w, p2| tri.map_or(p2, |(t, c)| t.prob(c, Some(w), p2))
     }
 
-    /// `eos3` sharing `memo`, with ids like `word3_in`.
+    /// `eos3` sharing `memo`, with ids like `word3_in` (raw `lam * log10 P`).
     pub(crate) fn eos3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
         let tri = self.tri_of(cfg, u, vid, memo);
         cfg.lam * self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos).log10()
+    }
+
+    /// Decoder-scaled `eos3_in` (includes `EOS_SCALE`) used by `Engine::total_score`.
+    pub(crate) fn decode_eos3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        decode_eos_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos))
+    }
+
+    /// Mixed-segment EOS term (`0.5 * log10 P(</s> | u, v)`), matching `decode_segment_impl` when mixed edges are active.
+    pub(crate) fn decode_eos3_mixed_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        0.5 * self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos).max(1e-300).log10()
     }
 
     /// Pure LM log10 probability of a decoded word sequence given `start` (no EOS, no lambda blend, no penalties),
@@ -2888,6 +2981,30 @@ impl Lm {
         let cfg = cfg.into();
         let (seen, p) = self.prob_c_kn_seen(ctx, w, pow10(lp), self.kn_beta_of(cfg));
         (seen, word_term(cfg.lam, p, lp))
+    }
+
+    /// Whether `ctx` has a bigram context row in the model table.
+    #[inline]
+    pub(crate) fn has_context_row(&self, ctx: Ctx) -> bool {
+        ctx.idx.is_some()
+    }
+
+    /// Lightweight membership check: whether `(ctx, w)` has a kept bigram entry in the model table
+    /// (zero backoff/KN/class arithmetic). Returns `false` when `ctx` has no table row (`ctx.idx.is_none()`).
+    pub(crate) fn has_bigram_by_id(&self, ctx: Ctx, w: u32) -> bool {
+        if ctx.idx.is_none() || ctx.lo >= ctx.hi {
+            return false;
+        }
+        match &self.layout {
+            LmLayout::V1 { nxt_off, cnt_off, nxt_fence, .. } => self
+                .raw
+                .binary_search_u32_subrange_fenced(*nxt_off, ctx.lo, ctx.hi, w, nxt_fence.as_ref())
+                .is_ok_and(|j| self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j)) != 0),
+            LmLayout::V2 { edges_off, edges_fence, .. } => self
+                .raw
+                .binary_search_u32_low24_subrange_fenced(*edges_off, ctx.lo, ctx.hi, w, edges_fence.as_ref())
+                .is_ok(),
+        }
     }
 
     /// Pre-materializes a single prediction query's context (`nxt` & `cnt` slices if <= 1 MiB each,
@@ -3576,6 +3693,16 @@ fn fmt_g(x: f64) -> String {
 
 fn word_term(lam: f64, p: f64, lp: f64) -> f64 {
     lam * p.log10() + (1.0 - lam) * lp
+}
+
+#[inline]
+fn decode_word_term(lam: f64, p: f64, lp: f64) -> f64 {
+    word_term(lam, p, lp) + WORD_PEN
+}
+
+#[inline]
+fn decode_eos_term(lam: f64, p: f64) -> f64 {
+    lam * EOS_SCALE * p.log10()
 }
 
 /// Demotion table (docs/spec/decoder.md §2.4): `reading<TAB>word<TAB>delta<TAB>
@@ -5042,19 +5169,19 @@ struct Hyp<'a> {
 
 /// Learned boost (docs/spec/learning.md §5.3, §6.1, §6.2): which records may boost is decided by `Learner::lookup` (single
 /// characters only at the exact full two-character key, or at sentence start under `^>` plus the next syllable's reading, rule 10). A learned word scores
-/// `best of its reading + eps * w / (w + 1)`, eps being `LEARN_EPS` (6.0) at the exact and last-character
+/// `best of its reading + eps * w / (w + 1)`, eps being `LEARN_EPS` (10.0) at the exact and last-character
 /// levels and `LEARN_EPS_GLOBAL` (0, `Learn::eps_global`) at the global level, for weight `w`
 /// (so a heavier record outranks a lighter one: a re-pick halves the displaced word), never
 /// less than its own score. The boost enters the score only through `(1 - lambda) * lp` and the
-/// backoff term, so the bigram's liking for the common word survives a small value. Measured on the
-/// mirror run of eval/learn/cases.tsv (core/tests/engine_learn.rs, 2026-10-05; same-context sentences
-/// that follow a re-pick of the pair's other word, key reachable): 2.0 learned 4 of 10, 4.0 learned
-/// 8 of 10, 6.0 and 8.0 learned 9 of 10 (smallest value that gets there). The unlearned
-/// remainder is a 3-syllable word winning over the taught 2-syllable one.
+/// backoff term, so the bigram's liking for the common word survives a small value. Recalibrated for
+/// `S1_UF` (`LAMBDA = 0.75`, `WORD_PEN = -0.1`, `KN_BETA = 1.0`, `EOS_SCALE = 1.75`, unified `trigram.sjt3` with `0.5` floor) on the mirror run
+/// of `eval/learn/cases.tsv` (`core/tests/engine_learn.rs`, 2026-12-27; reachable keys excluding moot
+/// teach-already rows): 6.0 learned 4 of 9, 8.0 learned 6 of 9, 10.0 learned 8 of 9 (smallest even
+/// value >= 80%, 0 pollution regressions; the unlearned remainder is the 3-syllable word 檢察官).
 /// Not for a rule 10 record (a single character at sentence start, docs/spec/learning.md §7): with a semantic correction job the decode that
 /// builds the pool ignores it (`Sinit::Off`) and a second one only finds the learned path (`Sinit::Lift`; the preference is the job's `EPS_SINIT_FINE` / `EPS_SINIT_MID` / `EPS_SINIT_COARSE` term);
 /// without a job it has no effect at all (rule 10).
-pub const LEARN_EPS: f64 = 6.0;
+pub const LEARN_EPS: f64 = 10.0;
 /// Boost size for the global level only (docs/spec/learning.md §5.4): enough to break a near tie, not to override a confident
 /// language model. 0 switches the level off (docs/spec/learning.md §6.2, §13.1): with the word-class
 /// term (S2k) every value tried from 0.1 to 0.5 turned at least one correct common sentence wrong, because
@@ -5403,7 +5530,8 @@ impl CappedLexicon {
                 let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
                 l.has_reading(&key)
             });
-            for p in range.take(PER_KEY) {
+            let per_key = if units.len() == 1 { PER_KEY_SINGLE } else { PER_KEY };
+            for p in range.take(per_key) {
                 let e = self.cent(p);
                 let w = self.word_of(&e);
                 let lp0 = e.score;
@@ -6092,7 +6220,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 }
                             }
                             let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
-                            let term = word_term(lam, prob, lp);
+                            let term = decode_word_term(lam, prob, lp);
                             let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
                             if beam > 0 && sc < floor {
                                 continue;
@@ -6187,7 +6315,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
         .into_iter()
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
-            let term = lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10();
+            let term = decode_eos_term(lam, lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos));
             let mut ws: Vec<DecodedWord<'a>> = Vec::with_capacity(h.words.len());
             let mut rs: Vec<usize> = Vec::with_capacity(h.words.len());
             for (_, w, lp, delta, len, r) in h.words {
@@ -6517,8 +6645,9 @@ fn decode_segment_impl<'a>(
                 // usable on a path whose context has a learned record for them). A tolerant source has its chosen words and no
                 // extras (ponytail: a learned word ranked below its top PER_KEY is not reached through a tolerant reading);
                 // pattern sources carry their learned extras in `src.extra_picked`.
+                let per_key = if l == 1 { PER_KEY_SINGLE } else { PER_KEY };
                 let mut entries: Vec<(usize, bool)> = match src.names {
-                    None => range.clone().take(PER_KEY).map(|p| (p, false)).collect(),
+                    None => range.clone().take(per_key).map(|p| (p, false)).collect(),
                     Some(_) => src
                         .picked
                         .iter()
@@ -6527,13 +6656,13 @@ fn decode_segment_impl<'a>(
                         .collect(),
                 };
                 if !lifted.is_empty() {
-                    let below = range.clone().skip(PER_KEY).filter(|&p| lifted.iter().any(|x| lex.word_of(&lex.cent(p)) == x.0));
+                    let below = range.clone().skip(per_key).filter(|&p| lifted.iter().any(|x| lex.word_of(&lex.cent(p)) == x.0));
                     entries.extend(below.map(|p| (p, false)));
                 }
                 if let (Some(ln), None) = (learned, &src.names) {
                     let words = ln.learner.words_of(span);
                     let mut seen: HashSet<crate::WordBuf<'_>> = entries.iter().map(|&(p, _)| lex.word_of(&lex.cent(p))).collect();
-                    for p in range.clone().skip(PER_KEY) {
+                    for p in range.clone().skip(per_key) {
                         let w = lex.word_of(&lex.cent(p));
                         if words.binary_search(&w.as_str()).is_ok() && seen.insert(w) {
                             entries.push((p, true));
@@ -6611,7 +6740,7 @@ fn decode_segment_impl<'a>(
                     };
                     // A single-character word of a lexicon entry adds its reading term to the path score, so the beam prunes on it (docs/spec/decoder.md §5).
                     // The reading is the one the entry is under (`span`: the typed syllable, or a tolerant source's lexicon reading). A word learning
-                    // lifted (`was_boosted`) does not take it: the term costs up to LAMBDA * CAP = 8, the lift gives at most 6, and a reading the user taught must stand.
+                    // lifted (`was_boosted`) does not take it: the term costs up to LAMBDA * CAP = 8 (and learning lift uses LEARN_EPS = 10.0), and a reading the user taught must stand.
                     let rd_term = match (reading, p, l) {
                         (Some(rd), Some(p), 1) => lex.term_at(rd, p, &span[0], &word),
                         _ => 0.0,
@@ -6657,12 +6786,12 @@ fn decode_segment_impl<'a>(
                         // docs/spec/decoder.md §3.3 (the learned-boost exception): a boosted entry skips the Kneser-Ney substitution (its boosted pb would be replaced
                         // by N'/sum(N') and the boost would shrink to the (1 - lam) * lp part); every other entry is scored as before.
                         let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
-                        let term = word_term(lam, prob, lp);
+                        let term = decode_word_term(lam, prob, lp);
                         // A lifted word: what the lift added to its term, against the same word unlifted (lp0 and the probability from its pb), the
                         // only thing that separates the path's score from its `Sinit::Off` score.
                         if let Some(m) = sinit_mark.as_mut() {
                             if lp > lp0 {
-                                m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
+                                m.1 = term - decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
                             }
                         }
                         // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`was_boosted` is set only by a learned boost):
@@ -6819,14 +6948,21 @@ fn decode_segment_impl<'a>(
         End::Eos => None,
         End::Next { word, lp, delta } => Some((lex.model_id(lm, word), pow10(lp), lp, delta)),
     };
+    let has_mixed = mixed.is_some_and(|m| !m.0.is_empty());
     let mut out: Vec<(f64, Vec<DecodedWord<'a>>, String, bool, Vec<usize>)> = last
         .into_iter()
         .map(|h| {
             // (b') a one-word segment from an unknown start closes without the table.
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = match closing {
-                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
-                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+                // An open segment with mixed-word edges behind an English token keeps the pre-S1_UF `0.5` EOS weight
+                // so `EOS_SCALE = 1.75` does not over-penalize mid-sentence function-word followers (`T恤是`, `C位要`, `A型是`)
+                // while preserving genuine sentence-final cues (`C位了`, `T恤是的`).
+                None => {
+                    let p = lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos);
+                    if has_mixed { 0.5 * p.max(1e-300).log10() } else { decode_eos_term(lam, p) }
+                }
+                Some((wid, pb, lp, delta)) => decode_word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
             };
             (h.score + term, h.words, h.surface, h.boosted, h.word_readings)
         })
@@ -7032,12 +7168,13 @@ where
         };
         bests.push(best);
 
+        let per_key = if l == 1 { PER_KEY_SINGLE } else { PER_KEY };
         let mut pooled: Vec<(usize, f64, Arc<[String]>, std::ops::Range<usize>, bool)> = Vec::new();
         for (_, r_span, range, is_colloq) in &raw_exact {
             if *is_colloq {
                 continue;
             }
-            let r_iter = if cap_exact.is_some() { range.clone().take(PER_KEY) } else { range.clone().take(usize::MAX) };
+            let r_iter = if cap_exact.is_some() { range.clone().take(per_key) } else { range.clone().take(usize::MAX) };
             for p in r_iter {
                 pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), false));
             }
@@ -7640,6 +7777,7 @@ fn decode_segment_toneless_impl<'a>(
                 continue;
             }
             let span_segs = &segs[i - l..i];
+            let per_key = if l == 1 { PER_KEY_SINGLE } else { PER_KEY };
             let items = toneless_span_items(
                 lex,
                 tl.span_body_combos(span_segs),
@@ -7651,7 +7789,7 @@ fn decode_segment_toneless_impl<'a>(
                 fuzzy,
                 delta_sound,
                 colloq,
-                Some(PER_KEY * 2),
+                Some(per_key * 2),
             );
             if items.is_empty() {
                 continue;
@@ -7765,10 +7903,10 @@ fn decode_segment_toneless_impl<'a>(
                     }
 
                     let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
-                    let term = word_term(lam, prob, lp);
+                    let term = decode_word_term(lam, prob, lp);
                     if let Some(m) = sinit_mark.as_mut() {
                         if lp > item.lp0 {
-                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
+                            m.1 = term - decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
                         }
                     }
                     let delta = match (recur, first, h.surface.chars().next_back()) {
@@ -7876,13 +8014,17 @@ fn decode_segment_toneless_impl<'a>(
         End::Eos => None,
         End::Next { word, lp, delta } => Some((lex.model_id(lm, word), pow10(lp), lp, delta)),
     };
+    let has_mixed = mixed.is_some_and(|m| !m.0.is_empty());
     let mut out: Vec<(f64, Vec<DecodedTonelessWord<'a>>, String)> = last
         .into_iter()
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = match closing {
-                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
-                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+                None => {
+                    let p = lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos);
+                    if has_mixed { 0.5 * p.max(1e-300).log10() } else { decode_eos_term(lam, p) }
+                }
+                Some((wid, pb, lp, delta)) => decode_word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
             };
             let words = h.words.into_iter().map(|(dw, _, r_arc)| (dw, r_arc.to_vec())).collect();
             (h.score + term, words, h.surface)
@@ -8001,7 +8143,7 @@ impl<'a> TonelessScoreEnv<'a> {
             _ => 0.0,
         };
         TonelessScore {
-            score: word_term(self.scoring.lam, prob, lp) - delta + rd_term,
+            score: decode_word_term(self.scoring.lam, prob, lp) - delta + rd_term,
             learned_weight,
             was_boosted,
         }
@@ -8334,7 +8476,7 @@ impl<'a> FlypyCompEnv<'a> {
                 (Some(rd), 1) => rd.term(base, &d.reading[0], d.word),
                 _ => 0.0,
             };
-            running += word_term(lam, prob, d.lp) - d.delta + rd_term;
+            running += decode_word_term(lam, prob, d.lp) - d.delta + rd_term;
             prev_id = last_id;
             last_id = wid;
             cur_ctx = lm.ctx_of(last_id);
@@ -8529,7 +8671,7 @@ impl<'a> FlypyCompEnv<'a> {
             (Some(rd), 1) => rd.term(self.base, &r_next[0], w_next),
             _ => 0.0,
         };
-        let total_score = self.decoded_prefix_score + word_term(self.scoring.lam, prob, lp) - d + rd_term;
+        let total_score = self.decoded_prefix_score + decode_word_term(self.scoring.lam, prob, lp) - d + rd_term;
         let full_word = format!("{}{w_next}", self.decoded_text);
         let mut full_reading: Vec<String> = self.decoded.iter().flat_map(|x| x.reading.iter().cloned()).collect();
         full_reading.extend(r_next.iter().cloned());
@@ -8906,7 +9048,7 @@ impl<'a> FlypyCompEnv<'a> {
                         (Some(rd), 1) => rd.term(self.base, &r_tail[0], w_tail),
                         _ => 0.0,
                     };
-                    let tail_sc = word_term(self.scoring.lam, prob, lp) - (if self.scfg0.demote { delta } else { 0.0 }) + rd_term;
+                    let tail_sc = decode_word_term(self.scoring.lam, prob, lp) - (if self.scfg0.demote { delta } else { 0.0 }) + rd_term;
                     self.upsert(
                         map,
                         crate::flypy::FlypyCompletion {
@@ -9041,13 +9183,13 @@ pub(crate) mod tests {
         let run = |end| decode_segment_learned(&capped, &syls, &lm, 0.5, "<s>", end, 64, None, true).unwrap();
         let score = |v: &[Scored], w: &str| v.iter().find(|(_, ws)| ws[0].0 == w).unwrap().0;
         let eos = run(End::Eos);
-        assert_eq!(score(&eos, "b"), lm.word(0.5, "<s>", "b", -2.0) + lm.eos(0.5, "b"));
-        assert_eq!(score(&eos, "a"), lm.word(0.5, "<s>", "a", -1.0) + lm.eos(0.5, "a"));
+        assert_eq!(score(&eos, "b"), lm.word(0.5, "<s>", "b", -2.0) + WORD_PEN + lm.eos(0.5 * EOS_SCALE, "b"));
+        assert_eq!(score(&eos, "a"), lm.word(0.5, "<s>", "a", -1.0) + WORD_PEN + lm.eos(0.5 * EOS_SCALE, "a"));
         let next = run(End::Next { word: "a", lp: -1.0, delta: 0.0 });
-        assert_eq!(score(&next, "b"), lm.word(0.5, "<s>", "b", -2.0) + lm.word(0.5, "b", "a", -1.0));
+        assert_eq!(score(&next, "b"), (lm.word(0.5, "<s>", "b", -2.0) + WORD_PEN) + (lm.word(0.5, "b", "a", -1.0) + WORD_PEN));
         // Starting from `b` (no context entry): the first word itself is class-scored.
         let from_b = decode_segment_learned(&capped, &syls, &lm, 0.5, "b", End::Eos, 64, None, true).unwrap();
-        assert_eq!(score(&from_b, "a"), lm.word(0.5, "b", "a", -1.0) + lm.eos(0.5, "a"));
+        assert_eq!(score(&from_b, "a"), lm.word(0.5, "b", "a", -1.0) + WORD_PEN + lm.eos(0.5 * EOS_SCALE, "a"));
     }
 
     /// `with_reading` adds LAMBDA * max(t, -CAP) to the score of a single-character word's path, so a rare reading can lose the first place; the sandhi
@@ -9565,7 +9707,7 @@ pub(crate) mod tests {
         let lm = Lm::parse(&model).unwrap();
         let lex = Arc::new(Lexicon::parse("ㄒㄧㄚˋ 下 -1.0\nㄌㄞˊ 來 -1.0\nㄒㄧㄚˋ-ㄌㄞˊ 下來 -1.0\nㄈㄣ-ㄒㄧ 分析 -3.0\n").unwrap());
         let capped = CappedLexicon::new(lex, "", &lm, Some(&Demote::parse("").unwrap())).unwrap();
-        let w = |v, x, lp| lm.word(0.5, v, x, lp);
+        let w = |v, x, lp| lm.word(0.5, v, x, lp) + WORD_PEN;
         // The premise, straight from the model: the merge in the old rule would keep `下來`, and then lose.
         let (split, joined) = (w("<s>", "下", -1.0) + w("下", "來", -1.0), w("<s>", "下來", -1.0));
         assert!(joined > split, "{joined} {split}");
@@ -9576,7 +9718,7 @@ pub(crate) mod tests {
         assert_eq!(out.len(), 1, "the surface is listed once");
         let words: Vec<&str> = out[0].1.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(words, ["下", "來", "分析"]);
-        assert_eq!(out[0].0, split_all + lm.eos(0.5, "分析"));
+        assert_eq!(out[0].0, split_all + lm.eos(0.5 * EOS_SCALE, "分析"));
     }
 
     /// docs/spec/decoder.md §4.4: `下來` and `下 | 來` end in different words, so both paths reach the end of
@@ -9592,9 +9734,9 @@ pub(crate) mod tests {
         let lm = Lm::parse(&model).unwrap();
         let lex = Arc::new(Lexicon::parse("ㄒㄧㄚˋ 下 -1.0\nㄌㄞˊ 來 -1.0\nㄒㄧㄚˋ-ㄌㄞˊ 下來 -1.0\n").unwrap());
         let capped = CappedLexicon::new(lex, "", &lm, Some(&Demote::parse("").unwrap())).unwrap();
-        let w = |v, x, lp| lm.word(0.5, v, x, lp);
-        let split = w("<s>", "下", -1.0) + w("下", "來", -1.0) + lm.eos(0.5, "來");
-        let joined = w("<s>", "下來", -1.0) + lm.eos(0.5, "下來");
+        let w = |v, x, lp| lm.word(0.5, v, x, lp) + WORD_PEN;
+        let split = w("<s>", "下", -1.0) + w("下", "來", -1.0) + lm.eos(0.5 * EOS_SCALE, "來");
+        let joined = w("<s>", "下來", -1.0) + lm.eos(0.5 * EOS_SCALE, "下來");
         let syls: Vec<String> = ["ㄒㄧㄚˋ", "ㄌㄞˊ"].iter().map(|s| s.to_string()).collect();
         let out = decode_segment_learned(&capped, &syls, &lm, 0.5, "<s>", End::Eos, 64, None, true).unwrap();
         assert_eq!(out.len(), 1, "two paths, one surface");
@@ -12757,12 +12899,12 @@ pub(crate) mod tests {
             return;
         }
 
-        // Load bigram + both trigram tables + colloquial LM in MemoryFirst and SpeedFirst.
+        // Load bigram + unified trigram table (+ colloquial LM when present) in MemoryFirst and SpeedFirst.
         let lm_mem = Lm::load_opts_mode(&lm_path, true, true, &[Profile::Chat, Profile::Formal], AssetMode::MemoryFirst).unwrap();
         let lm_spd = Lm::load_opts_mode(&lm_path, true, true, &[Profile::Chat, Profile::Formal], AssetMode::SpeedFirst).unwrap();
         let colloq_path = data_dir.join("lm/colloquial.sjlm");
-        let colloq_mem = Lm::load_opts_mode(&colloq_path, false, false, &[], AssetMode::MemoryFirst).unwrap();
-        let colloq_spd = Lm::load_opts_mode(&colloq_path, false, false, &[], AssetMode::SpeedFirst).unwrap();
+        let colloq_mem = colloq_path.is_file().then(|| Lm::load_opts_mode(&colloq_path, false, false, &[], AssetMode::MemoryFirst).unwrap());
+        let colloq_spd = colloq_path.is_file().then(|| Lm::load_opts_mode(&colloq_path, false, false, &[], AssetMode::SpeedFirst).unwrap());
 
         // Build lexicon-core.sjlx & predidx-core.sjpi in temp dir to measure ALL shipped assets.
         let tmp = std::env::temp_dir().join(format!("shanjie-fence-budget-{}", std::process::id()));
@@ -12784,7 +12926,7 @@ pub(crate) mod tests {
 
         let b_lm = lm_mem.own_fence_heap_bytes();
         let b_tri = lm_mem.fence_heap_bytes() - b_lm;
-        let b_colloq = colloq_mem.fence_heap_bytes();
+        let b_colloq = colloq_mem.as_ref().map_or(0, Lm::fence_heap_bytes);
         let b_digits = digits_mem.fence_heap_bytes();
         let total = b_lm + b_tri + b_colloq + b_digits;
         println!(
@@ -12795,7 +12937,7 @@ pub(crate) mod tests {
 
         // SpeedFirst and memory-built tables MUST allocate 0 fence bytes.
         let spd_total = lm_spd.fence_heap_bytes()
-            + colloq_spd.fence_heap_bytes()
+            + colloq_spd.as_ref().map_or(0, Lm::fence_heap_bytes)
             + digits_spd.fence_heap_bytes();
         assert_eq!(spd_total, 0, "SpeedFirst must allocate 0 fence bytes, got {spd_total}");
         assert_eq!(digits_txt.fence_heap_bytes(), 0, "DigitTable::parse must allocate 0 fence bytes");

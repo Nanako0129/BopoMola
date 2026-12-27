@@ -336,7 +336,7 @@ impl Engine {
         let mut commit = String::new();
         for (i, &k) in keys.iter().enumerate() {
             self.d_emitted += 1;
-            commit.push_str(&self.insert_token_inner(token_reading(k), Some(k.to_string()), None, false, i + 1 < keys.len())?.commit);
+            commit.push_str(&self.insert_token_inner(token_reading(k), Some(k.to_string()), None, false, true, i + 1 < keys.len())?.commit);
         }
         Ok(commit)
     }
@@ -505,13 +505,17 @@ impl Engine {
         prev_d += self.reread_into(&mut run, &flushed)?;
         let tone = Layout::Standard.key_tone_mark(c).is_some();
         let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
-        let comp_match = (zhuyin_first_d0 && run.emitted.is_empty() && tone).then(|| self.comp_prefix_match()).flatten();
+        let want_a5 = zhuyin_first_d0 && run.emitted.is_empty() && tone;
+        let want_orphan = self.tone3 && run.emitted.is_empty() && c == '7';
+        let comp_match = (want_a5 || want_orphan).then(|| self.comp_prefix_match()).flatten();
         let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
             capped: &env.st.capped,
             trailing_han,
             cursor_syls: &self.syls[..self.cursor],
             han_units_match,
             rho_comp: self.rho_comp,
+            allow_a5_comp: want_a5,
+            allow_orphan_neutral: want_orphan,
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, flushed.len(), &dec);
@@ -568,6 +572,8 @@ impl Engine {
             cursor_syls: &self.syls[..self.cursor],
             han_units_match,
             rho_comp: self.rho_comp,
+            allow_a5_comp: true,
+            allow_orphan_neutral: false,
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, 0, &dec);
@@ -670,7 +676,7 @@ impl Engine {
         self.cursor = r.at;
         self.d_emitted += r.keys.len(); // `behind` was counted when it became tokens
         for &k in r.keys.iter().chain(&behind) {
-            self.insert_token(token_reading(k), Some(k.to_string()), None)?;
+            self.insert_token_inner(token_reading(k), Some(k.to_string()), None, false, true, false)?;
         }
         self.pred_dirty = true;
         Ok(Some(r))
@@ -768,7 +774,15 @@ impl Engine {
             if self.syls[self.cursor - 2] != cur_syl {
                 return Ok(false);
             }
-            let (wins, _, _) = env.scorer().late_dup_decision(&l.ctx, l.keys[0], &pend_keys, closing, crate::digits::RHO_DUP);
+            // Localized RHO_DUP_REPEAT (9.5) when >=2 consecutive identical syllables immediately precede the stray digit token
+            // (e.g. `哈哈哈+[8]c8_`, where MAX_CONTEXT=2 caps history at `"哈哈"` with margin 9.67), while keeping global RHO_DUP (10.5)
+            // for single-repetition cases (`發+8發` 9.77, `家+8家` 9.94) and preserving `發發+8發` (8.65) / `家家+8家` (6.40) as digits.
+            let rho_dup = if self.cursor >= 3 && self.syls[self.cursor - 3] == cur_syl {
+                crate::digits::RHO_DUP_REPEAT
+            } else {
+                crate::digits::RHO_DUP
+            };
+            let (wins, _, _) = env.scorer().late_dup_decision(&l.ctx, l.keys[0], &pend_keys, closing, rho_dup);
             if !wins {
                 return Ok(false);
             }

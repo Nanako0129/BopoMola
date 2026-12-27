@@ -9,9 +9,9 @@
  "dropped_unreadable": 3,
  "files": {
   "it-add.tsv": {
-   "bytes": 54616,
-   "lines": 1021,
-   "sha256": "8777420b2d669e40f12ab4cf3ee719c317f51a0d43bad8a0ea294e07001815e4"
+   "bytes": 46454,
+   "lines": 851,
+   "sha256": "289bec8d023c7c177f73972a3893f915c06adf36f1c96d15e3d57b6a97e02fb5"
   },
   "it-sources.tsv": {
    "bytes": 43556,
@@ -42,7 +42,7 @@
  },
  "min_count": 50,
  "reference_strings": 124609,
- "rows": 1021,
+ "rows": 851,
  "rules": {
   "claims_in": {
    "ai": 903,
@@ -145,6 +145,6 @@
   "unreadable": 3
  },
  "unresolved_collision_readings": 0,
- "version": "20261023-8777420b",
+ "version": "20261023-289bec8d",
  "words": 1017
 }

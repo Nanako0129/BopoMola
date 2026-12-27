@@ -50,11 +50,13 @@
  *    match the model (magic, size, SHA-256, header values), fails the load with 3, never silently ignored.
  *    When it is present and valid it changes the scoring of every vocabulary word. The shipped app has one (kn-v1,
  *    docs/spec/models.md §6.2).
- *  - It reads two optional trigram tables (docs/spec/decoder.md §3.4, §3.6) the same way:
- *    trigram.sjt3 is the formal profile's and trigram-chat.sjt3 the chat profile's (a bad one of either fails the load with 3,
- *    for both profiles; a missing one only turns that profile's trigram level off). Each profile scores with its own table
- *    and with kn.sjkn: the chat profile with the side file's beta, the formal profile with beta 0.75 (FORMAL_KN_BETA in
- *    core/src/lm.rs) whatever beta the file records. The prediction row and the digit scores use the profile's beta too and never a trigram table.
+ *  - It reads optional trigram table(s) (docs/spec/decoder.md §3.4, §3.6) the same way:
+ *    trigram.sjt3 is the formal profile's (and since v1.4.0 the unified table shared by chat when trigram-chat.sjt3 is absent),
+ *    while an optional legacy trigram-chat.sjt3 overrides the chat profile's table when present (load_lm validates the active
+ *    profile's table and fails with 3 if malformed; the inactive profile's table is validated lazily on set_profile, which fails
+ *    with 3 and leaves state unchanged; a missing table only turns that profile's trigram level off). Both profiles score with kn.sjkn: the chat profile with the side file's
+ *    beta, the formal profile with beta 1.0 (FORMAL_KN_BETA in core/src/lm.rs, matching the unified v1.4.0 S1_UF configuration) whatever beta
+ *    the file records. The prediction row and the digit scores use the profile's beta too and never a trigram table.
  *    The model file (.sjlm; both SJLM0001 and Dense SJLM0002 v2.0 are supported), its optional index (.sjli; applies only
  *    to SJLM0001 and is ignored beside SJLM0002, which embeds its dense index tables on disk with zero heap index tables),
  *    classes.sjc, kn.sjkn (when present), and the trigram tables
@@ -234,9 +236,9 @@ int32_t shanjie_engine_insert_symbol(ShanjieEngine *engine, const uint8_t *utf8,
 int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12) and then as mode 0 ("" when there was nothing else); any other value returns 2
 void    shanjie_output_free(ShanjieOutput *output);
 // S2c / TRIGRAM-SLIM-2A (docs/spec/c-abi.md, docs/spec/models.md §2.2, §3.4):
-//   load_lm validates the active profile's optional trigram table beside bigram.sjlm (chat: trigram-chat.sjt3,
-//   formal: trigram.sjt3) via TempMapped then reads it through BlockFile + BlockCache, and defers the inactive profile's table
-//   until shanjie_engine_set_profile switches to it.
+//   load_lm validates the active profile's optional trigram table beside bigram.sjlm (chat: trigram-chat.sjt3 if present,
+//   else unified trigram.sjt3 shared with formal; formal: trigram.sjt3) via TempMapped then reads it through BlockFile + BlockCache,
+//   and defers the inactive profile's distinct table until shanjie_engine_set_profile switches to it.
 //   set_profile returns 0 with a snapshot (handled 1, commit ""), 1 NULL, 2 profile > 1 (state unchanged), 3 if lazy-loading
 //   the target profile's trigram table fails (*out is NULL; previous profile and composition stay intact without resetting the
 //   engine), or 4 internal (engine reset).

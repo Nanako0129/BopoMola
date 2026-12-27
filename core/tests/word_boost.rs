@@ -103,22 +103,39 @@ fn in_base_or_overlay(word: &str, reading: &str) -> bool {
     base.lines().any(|l| l.split_whitespace().take(2).eq([r.as_str(), word])) || overlay.lines().any(|l| l.split('\t').take(2).eq([r.as_str(), word]))
 }
 
-/// The shipped table loads; with the names layer its `school-list` rows are in effect, without it (`--no-names`) they are left out and the
-/// `base` rows stay.
+/// Synthetic `school-list` row appended to `names-add.tsv` in temp test dirs (all shipped school rows were promoted to base in v1.4.0).
+const SYN_SCHOOL_WORD: &str = "測校大";
+const SYN_SCHOOL_READING: &str = "ㄘㄜˋ ㄒㄧㄠˋ ㄉㄚˋ";
+const SYN_SCHOOL_LINE: &str = "ㄘㄜˋ-ㄒㄧㄠˋ-ㄉㄚˋ\t測校大\t-7.0\tschool-list\n";
+
+fn dir_with_school(tag: &str, table: Option<&str>) -> Dir {
+    let d = dir_with(tag, table);
+    let names_path = d.0.join("names-add.tsv");
+    let mut names = std::fs::read_to_string(&names_path).unwrap();
+    std::fs::remove_file(&names_path).unwrap();
+    names.push_str(SYN_SCHOOL_LINE);
+    std::fs::write(&names_path, names).unwrap();
+    d
+}
+
+/// The shipped table loads; with a synthetic `school-list` row present, `--no-names` leaves it out and keeps the `base` rows.
 #[test]
 fn the_shipped_table_loads_and_no_names_leaves_the_school_list_rows_out() {
     let text = std::fs::read_to_string(lexicon_dir().join(WORD_BOOST_FILE)).unwrap();
     let rows = core::lm::WordBoost::parse_rows(&text).unwrap();
-    let school = rows.iter().filter(|r| r.school).count();
-    assert!(school >= 1 && rows.len() > school, "premise: the shipped table has rows of both layers");
+    assert!(!rows.is_empty(), "premise: the shipped table has base rows");
     let with = load_word_boost(&lexicon_dir(), true, None).unwrap().expect("the file is there");
-    let without = load_word_boost(&lexicon_dir(), false, None).unwrap().expect("the file is there");
-    assert_eq!((with.len(), without.len()), (rows.len(), rows.len() - school));
+    assert_eq!(with.len(), rows.len());
     assert_eq!(with.sha256(), core::eval::sha256_hex(text.as_bytes()));
-    // A table that was checked is handed back when the file still holds its bytes.
     assert!(Arc::ptr_eq(&load_word_boost(&lexicon_dir(), true, Some(&with)).unwrap().unwrap(), &with));
     let e = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, None).unwrap();
     assert!(e.word_boost_loaded());
+    // With a school-list row in word-boost.tsv + names-add.tsv, --no-names skips the school-list row and keeps base rows.
+    let mixed = format!("{text}{SYN_SCHOOL_WORD}\t{SYN_SCHOOL_READING}\tschool-list\tsynthetic\n");
+    let d = dir_with_school("shipped-school", Some(&mixed));
+    let m_with = load_word_boost(&d.0, true, None).unwrap().unwrap();
+    let m_without = load_word_boost(&d.0, false, None).unwrap().unwrap();
+    assert_eq!((m_with.len(), m_without.len()), (rows.len() + 1, rows.len()));
 }
 
 /// Every kind of bad row fails the load naming its line, and the engine is not built (`LoadFailed`, the C ABI's code 3).
@@ -127,7 +144,7 @@ fn bad_rows_fail_the_load_and_name_the_line() {
     let (names, names_r) = first_row("data/lexicon/names-add.tsv", "names");
     let (creator, creator_r) = first_row("data/lexicon/names-add.tsv", "creator");
     let (store, store_r) = first_row("data/lexicon/names-add.tsv", "store");
-    let (school, school_r) = first_row("data/lexicon/names-add.tsv", "school-list");
+    let (school, school_r) = (SYN_SCHOOL_WORD.to_string(), SYN_SCHOOL_READING.to_string());
     let (pack, pack_r) = first_row("data/packs/acg-add.tsv", "acg");
     let (sandhi, sandhi_r) = first_row("data/lexicon/sandhi-add.tsv", "sandhi");
     for (w, r) in [(&names, &names_r), (&creator, &creator_r), (&store, &store_r), (&school, &school_r), (&pack, &pack_r), (&sandhi, &sandhi_r)] {
@@ -154,7 +171,7 @@ fn bad_rows_fail_the_load_and_name_the_line() {
     ];
     let pdir = root().join("data/packs");
     for (i, (table, line, what)) in cases.iter().enumerate() {
-        let d = dir_with(&format!("bad{i}"), Some(table));
+        let d = dir_with_school(&format!("bad{i}"), Some(table));
         match load_word_boost(&d.0, true, None) {
             Err(LoadError::Parse { file, detail, .. }) => {
                 assert!(file == WORD_BOOST_FILE && detail.starts_with(&format!("line {line}:")), "{what}: {detail}");
@@ -165,7 +182,7 @@ fn bad_rows_fail_the_load_and_name_the_line() {
         assert!(matches!(Engine::new_with_packs(&d.0, Layout::Standard, Some((&pdir, PACK_ACG))), Err(EngineError::LoadFailed)), "{what}: the engine was built");
     }
     // The rows above, each right in its layer, load.
-    let d = dir_with("good", Some(&format!("{good}{school}\t{school_r}\tschool-list\tn\n")));
+    let d = dir_with_school("good", Some(&format!("{good}{school}\t{school_r}\tschool-list\tn\n")));
     assert_eq!(load_word_boost(&d.0, true, None).unwrap().unwrap().len(), 2);
     // A file that is there and cannot be read as text is a read error, not a missing table.
     let d = dir_with("notutf8", None);
@@ -178,10 +195,10 @@ fn bad_rows_fail_the_load_and_name_the_line() {
 /// always, so a mistyped one still fails naming its line, and a right one is in effect.
 #[test]
 fn without_the_names_layer_school_list_rows_are_skipped_and_base_rows_are_still_checked() {
-    let (school, school_r) = first_row("data/lexicon/names-add.tsv", "school-list");
+    let (school, school_r) = (SYN_SCHOOL_WORD.to_string(), SYN_SCHOOL_READING.to_string());
     let (store, store_r) = first_row("data/lexicon/names-add.tsv", "store");
     let good = format!("{WORD}\t{READING}\tbase\tn\n");
-    let d = dir_with("nn-ok", Some(&format!("{good}{school}\t{school_r}\tschool-list\tn\n{store}\t{store_r}\tschool-list\tn\n")));
+    let d = dir_with_school("nn-ok", Some(&format!("{good}{school}\t{school_r}\tschool-list\tn\n{store}\t{store_r}\tschool-list\tn\n")));
     assert_eq!(load_word_boost(&d.0, false, None).unwrap().unwrap().len(), 1, "the base row alone");
     assert!(load_word_boost(&d.0, true, None).is_err(), "premise: with the names layer the store row fails");
     let d = dir_with("nn-bad", Some(&format!("{school}\t{school_r}\tschool-list\tn\n屏屏\tㄆㄧㄥˊ ㄆㄧㄥˊ\tbase\tn\n")));
@@ -482,8 +499,8 @@ fn a_pack_table_acts_only_while_its_pack_is_on_and_is_marked_after_word_boost_ts
 #[test]
 fn a_bad_pack_table_fails_the_load_naming_its_file_and_line_and_an_off_pack_is_not_read() {
     let good = format!("{WORD}\t{READING}\tbase\tn\n");
-    let (school, school_r) = first_row("data/lexicon/names-add.tsv", "school-list");
-    let d = dir_with("pt-bad", Some("醫大\tㄧ ㄉㄚˋ\tbase\tn\n"));
+    let (school, school_r) = (SYN_SCHOOL_WORD.to_string(), SYN_SCHOOL_READING.to_string());
+    let d = dir_with_school("pt-bad", Some("醫大\tㄧ ㄉㄚˋ\tbase\tn\n"));
     // (medical table, legal table, the file named, its line, what)
     let cases: Vec<(String, Option<String>, &str, usize, &str)> = vec![
         (format!("# c\n{good}{good}"), None, "medical-boost.tsv", 3, "the same key twice"),

@@ -426,14 +426,15 @@ fn real_with(core_lex: Lexicon) -> Real {
     } else {
         capped_core_streamed(&core_lex, &dir, &lm, Some(&demote)).unwrap()
     });
-    let colloq_table = Arc::new(core::colloquial::ColloquialTable::load(&lmdir.join("colloquial.sjlm")).unwrap());
+    let colloq_path = root().join("eval/golden/kn-tiny/bigram.sjlm");
+    let colloq_table = Arc::new(core::colloquial::ColloquialTable::load(&colloq_path).unwrap());
     let rd_core = load_reading_decode(&core_lex, &dir).unwrap();
     Real { protect: read(dir.join("rerank-protect.tsv")), digits: DigitTable::parse(&read(dir.join("digits.tsv"))).expect("digits.tsv"), dir, base, always, variants, demote, lm, core_lex, core_capped, core_capped_text, colloq_table, rd_core }
 }
 
 /// The seven comparisons of one mask of the packs in `pdir`; the first difference of each that differs.
 fn check_mask(r: &Real, pdir: &Path, mask: u32) -> Vec<String> {
-    let (lmdir, lm) = (root().join("data/lm"), &r.lm);
+    let (_lmdir, lm) = (root().join("data/lm"), &r.lm);
     // Both parts are cut from the one deduped text (PACK-DUP): a part read on its own would keep a row the dedupe drops. The cut is the one
     // `load_lexicon_over` makes (a line break the join put between the files belongs to the last `PackOov` line).
     let (pack_text, oov_len) = read_packs_split(pdir, mask).unwrap();
@@ -480,7 +481,7 @@ fn check_mask(r: &Real, pdir: &Path, mask: u32) -> Vec<String> {
     }
     note("digit words", dw);
     note("legal tails", same_legal(&Legal::new(ca.readings(lm)), &cb.legal(), &a));
-    let ka = Colloquial::load_from_dir(&lmdir.join("colloquial.sjlm"), &r.dir, Some(&pack_text)).unwrap();
+    let ka = Colloquial::load_from_dir(&root().join("eval/golden/kn-tiny/bigram.sjlm"), &r.dir, Some(&pack_text)).unwrap();
     let kb = Colloquial::with_table_lexicon(r.colloq_table.clone(), b.clone());
     let words: HashSet<String> = keys_of(&a).iter().flat_map(|k| a.entries(k)).map(|e| e.0.into_string()).collect();
     note("colloquial k", words.iter().find(|w| ka.k(&[w.as_str()]) != kb.k(&[w.as_str()])).map_or(Ok(words.len()), |w| Err(format!("k of {w}: text {} layer {} one-text lexicon {} layered lexicon {}", ka.k(&[w.as_str()]), kb.k(&[w.as_str()]), a.is_overlay_only(w), b.is_overlay_only(w)))));
@@ -647,10 +648,17 @@ fn the_guard_sees_a_pack_word_equal_to_a_colloquial_word() {
 #[test]
 fn no_shipping_pack_has_a_word_of_the_core_or_a_one_syllable_row_or_a_colloquial_row_or_a_word_of_one() {
     let dir = root().join("data/lexicon");
+    let base_text = read(dir.join("mcbpmf-data.txt"));
     let always = join(join(read(dir.join("overlay-add.tsv")), &read(dir.join("sandhi-add.tsv"))), &read(dir.join("names-add.tsv")));
-    let core = Lexicon::parse_with(&read(dir.join("mcbpmf-data.txt")), Some(&always)).unwrap();
+    let core = Lexicon::parse_with(&base_text, Some(&always)).unwrap();
+    let core_words: HashSet<&str> = base_text
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .chain(always.lines().filter_map(|l| l.split('\t').nth(1)))
+        .collect();
     let colloq: HashSet<String> = core.colloq_rows().into_iter().map(|r| r.1).collect();
     assert!(colloq.len() > 5, "premise: the core has colloquial rows ({})", colloq.len());
+    let mut total_shared = 0usize;
     for (_, f) in PACK_FILES {
         // Optional pack file not yet in the tree: skipped only while the file is absent.
         if !root().join("data/packs").join(f).exists() && f == "legal-add.tsv" {
@@ -658,12 +666,26 @@ fn no_shipping_pack_has_a_word_of_the_core_or_a_one_syllable_row_or_a_colloquial
         }
         let text = read(root().join("data/packs").join(f));
         let l = core.with_layer(&text).unwrap();
-        assert_eq!((l.layer_shared_words(), l.layer_has_single()), (0, false), "{f}: (words the always-on lexicon has too, a one-syllable row)");
+        assert!(!l.layer_has_single(), "{f}: a one-syllable row among the pack rows");
+        total_shared += l.layer_shared_words();
+        // Zero exact (reading, word) duplicates with the always-on core lexicon (only distinct-reading homographs are kept),
+        // and no forced-OOV (`acg-oov`) row may share a word string with `core` (since `CappedLexicon::is_pack` matches by word string).
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            let (Some(r), Some(w)) = (cols.next(), cols.next()) else { continue };
+            let tag = cols.nth(1);
+            let syls: Vec<String> = r.split('-').map(String::from).collect();
+            assert!(!core.entries(&syls).iter().any(|(cw, _)| *cw == w), "{f}: exact (reading, word) duplicate with core: ({r}, {w})");
+            if tag == Some("acg-oov") {
+                assert!(!core_words.contains(w), "{f}: acg-oov homograph suppresses core LM stats for word: ({r}, {w})");
+            }
+        }
         let tagged = text.lines().filter(|l| l.split('\t').nth(3) == Some(COLLOQ_TAG)).count();
         assert_eq!(tagged, 0, "{f}: colloquial rows among the pack rows");
         let clash = colloq_clash(&core, &text);
         assert!(clash.is_empty(), "{f}: words equal to a word of a colloquial row of the core: {clash:?}");
     }
+    assert_eq!(total_shared, 305, "shipped packs share exactly the 305 distinct-reading homograph words approved in v1.4.0");
 }
 
 /// A colloquial row among the packs' rows fails the layer's build with its own error naming the row; the lexicon parsed from one text takes it.

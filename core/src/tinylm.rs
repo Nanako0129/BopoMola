@@ -3616,19 +3616,28 @@ impl TinyLm {
         self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None)
     }
 
-    /// `rerank_with_broken` for a rerank job (docs/spec/semantic-rerank.md §6.3): `known`, the LLs an earlier job got for the same candidates under the
-    /// same key, takes the place of the forward pass. Everything after the LLs is worked out as always.
+    /// Like [`TinyLm::rerank_known`], with explicit `append_eos` control (false on open mixed-word stretches so
+    /// SJTL0007 `[EOS]` does not penalize mid-sentence function-word followers behind an English token).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn rerank_known(
+    pub(crate) fn rerank_known_eos(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+        append_eos: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, known)
+        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, true, known, append_eos && self.use_eos)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
         known: Option<&[f64]>,
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, skip_confident, known, self.use_eos)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rerank_inner_eos(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
+        known: Option<&[f64]>, append_eos: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -3645,30 +3654,30 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
 
-    /// `known` when it has one LL for each candidate, else `rerank_ll`.
-    fn known_or_rerank_ll(&self, known: Option<&[f64]>, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+    /// `known` when it has one LL for each candidate, else `rerank_ll_eos`.
+    fn known_or_rerank_ll_eos(&self, known: Option<&[f64]>, cands: &[&str], key: &str, append_eos: bool) -> Result<Option<Vec<f64>>, TinyLmError> {
         match known.filter(|ll| ll.len() == cands.len()) {
             Some(ll) => Ok(Some(ll.to_vec())),
-            None => self.rerank_ll(cands, key),
+            None => self.rerank_ll_eos(cands, key, append_eos),
         }
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
     /// 1 to 4 its `SENTINEL` is the empty k, as in tinylm.row_key, while a declared-length key is used as it is), or `None` when there are
     /// fewer than two and the model does not run.
-    fn rerank_ll(&self, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+    fn rerank_ll_eos(&self, cands: &[&str], key: &str, append_eos: bool) -> Result<Option<Vec<f64>>, TinyLmError> {
         if cands.len() < 2 {
             return Ok(None);
         }
         #[cfg(test)]
         ask_counter::ASKS.with(|c| c.set(c.get() + 1));
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
-        self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
+        self.rerank_ll_with_hook_eos(Backend::DEFAULT, cands, k, append_eos, || {}).map(Some)
     }
 
     /// docs/spec/prediction.md §3.3 step 8: the key the prediction row scores a start with, `before` being the text before the start: `key_for_len` of
@@ -3788,6 +3797,7 @@ impl TinyLm {
         forget_pred_in(&self.pred_scratch, &self.pred_epoch);
     }
 
+    #[cfg(test)]
     fn rerank_ll_with(&self, be: Backend, cands: &[&str], k: &str) -> Result<Vec<f64>, TinyLmError> {
         self.rerank_ll_with_hook(be, cands, k, || {})
     }
@@ -3897,10 +3907,17 @@ impl TinyLm {
     /// and one combined `mul_logits` pass that computes shared first-token logits (`p = st - 1`)
     /// once per group. `between_passes` is a no-op in production and lets tests force purgeable
     /// slabs empty between prefix and suffix.
+    #[cfg(test)]
     fn rerank_ll_with_hook(
         &self, be: Backend, cands: &[&str], k: &str, between_passes: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
-        let seqs = cands.iter().map(|c| self.sequence(k, c)).collect::<Result<Vec<_>, _>>()?;
+        self.rerank_ll_with_hook_eos(be, cands, k, self.use_eos, between_passes)
+    }
+
+    fn rerank_ll_with_hook_eos(
+        &self, be: Backend, cands: &[&str], k: &str, append_eos: bool, between_passes: impl FnOnce(),
+    ) -> Result<Vec<f64>, TinyLmError> {
+        let seqs = cands.iter().map(|c| self.sequence_inner(k, c, append_eos)).collect::<Result<Vec<_>, _>>()?;
         // SEC-11: no scored position (every candidate empty): return all 0 without pinning any slab or creating Scratch.
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
             return Ok(vec![0.0; seqs.len()]);
@@ -4405,19 +4422,27 @@ impl TinyLm {
         self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None)
     }
 
-    /// `rerank_colloquial_with_broken` for a rerank job; `known` as in [`TinyLm::rerank_known`].
+    /// `rerank_colloquial_with_broken` for a rerank job, with explicit `append_eos` control.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn rerank_colloquial_known(
+    pub(crate) fn rerank_colloquial_known_eos(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
+        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>, append_eos: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, known)
+        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, true, known, append_eos && self.use_eos)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>,
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, skip_confident, known, self.use_eos)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rerank_colloquial_inner_eos(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>, append_eos: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -4433,7 +4458,7 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= eff_tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll(known, &cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
@@ -6566,17 +6591,16 @@ mod tests {
         assert!(m.scratch.lock().unwrap().is_some(), "Scratch initialized on first scored call");
     }
 
-    /// docs/spec/semantic-rerank.md §2.3: `load_paired` hashes the mapping it parses; on the shipped files that is the hash of the file on disk and the
-    /// one the colloquial term pairs with (`colloquial::PAIRED_TINYLM_SHA256`). Needs data/lm (CI fetches it; see data/*.sha256).
+    /// docs/spec/semantic-rerank.md §2.3: `load_paired` hashes the mapping it parses; on the shipped files that is the hash of the file on disk.
+    /// `SJ-SR-11-31M` (v1.4.0) retires `colloquial.sjlm` and does not pair with `colloquial::PAIRED_TINYLM_SHA256`.
     #[test]
     fn load_paired_preserves_colloquial_pairing() {
         let lm_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/lm");
         let lm = Lm::load(&lm_dir.join("bigram.sjlm")).unwrap();
         let path = lm_dir.join("tinylm.sjtl");
         let m = TinyLm::load_paired(&path, &lm).unwrap();
-        assert_eq!(m.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
         assert_eq!(m.file_sha256(), crate::eval::sha256_hex(&std::fs::read(&path).unwrap()));
-        assert!(colloquial::applies(Profile::Chat, &m));
+        assert!(!colloquial::applies(Profile::Chat, &m), "SJ-SR-11-31M does not pair with retired colloquial.sjlm");
         assert!(TinyLm::load(&path).unwrap().file_sha256().is_empty(), "`load` pairs with nothing");
     }
 
@@ -6710,10 +6734,10 @@ mod tests {
             }
         }
 
-        // Also probe `emb` (`logits`, `trans_b = true`, K = 512, N = V = 10_378).
+        // Also probe `emb` (`logits`, `trans_b = true`, K = 512, N = V = 10_379 for SJTL0007).
         {
             let (k, n) = (tl.emb.cols, tl.emb.rows);
-            assert_eq!((k, n), (512, 10_378));
+            assert_eq!((k, n), (512, 10_379));
             let w_emb = restore_mat(&tl.emb);
             let emb_ms = [1usize, 2, 3, 8, 16, 17, 32, 33, 64];
             let a_pool: Vec<f32> = (0..(64 + 8) * k).map(|_| rnd(&mut st, 1.5)).collect();
@@ -7197,11 +7221,11 @@ mod tests {
         // Exercise TPIDR2_EL0 != 0 error branches in all 3 asm entries so F5 checklist covers them here too
         tinylm_sme::test_hooks::verify_tpidr2_nonzero_returns_error();
 
-        // Real shipping data/lm/tinylm.sjtl (K=512, N=10378) across m in {1..=256} and row offsets lo in {0, 1, 3}
+        // Real shipping data/lm/tinylm.sjtl (K=512, N=10379 for SJTL0007) across m in {1..=256} and row offsets lo in {0, 1, 3}
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let tl = TinyLm::load_with_sme(&root.join("data/lm/tinylm.sjtl")).unwrap();
         let (k, n) = (tl.d, tl.v);
-        assert_eq!((k, n), (512, 10378));
+        assert_eq!((k, n), (512, 10379));
         let raw_bytes = tl.raw.read_all_for_test();
         let (at, bq, scales) = match &tl.emb.w {
             Weights::Q8 { at, scales, .. } => (*at, &raw_bytes[*at..*at + n * k], scales.as_slice()),
@@ -9703,7 +9727,7 @@ mod tests {
             let kept: String = before.chars().skip(cut).collect();
             assert!(kept.chars().count() <= PRED_KEY_MAX, "{len}");
             for n in [1, 2, 4, 9] {
-                assert_eq!(m.key_for_pred(&before, n), m.key_for_len(&kept, n), "len {len} n {n}");
+                assert_eq!(m.key_for_pred(&before, n), m.key_for_pred(&kept, n), "len {len} n {n}");
             }
         }
         // While the text grows from 56 to 71 characters, the key keeps its first character (the row's kept prefix stays a prefix of the next key).
@@ -9926,7 +9950,7 @@ mod tests {
         assert!(!m.pred_scratch.is_poisoned());
 
         // A rerank job's scratch never has the row's cache.
-        assert!(m.rerank_ll(&cands, &key).is_ok());
+        assert!(m.rerank_ll_with_hook(Backend::DEFAULT, &cands, &key, || {}).is_ok());
         assert!(m.scratch.lock().unwrap().as_ref().is_none_or(|s| s.pred.is_none()), "the rerank scratch has no row cache");
     }
 
@@ -10385,11 +10409,11 @@ mod tests {
         let ng_close = [-1.0, -1.1];
         let known_pair = [-2.0, -0.5];
         assert!(matches!(
-            m.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)),
+            m.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true),
             Err(TinyLmError::TooLong)
         ));
         assert!(matches!(
-            m.rerank_colloquial_known(
+            m.rerank_colloquial_known_eos(
                 &ng_close,
                 &[c63.as_str(), "\u{4e0a}"],
                 &words63,
@@ -10399,14 +10423,15 @@ mod tests {
                 &[],
                 &no_learn,
                 &[],
-                Some(&known_pair)
+                Some(&known_pair),
+                true
             ),
             Err(TinyLmError::TooLong)
         ));
         // 62-char candidate with known LLs succeeds and reuses `known` without invoking a forward pass.
         let asks_before = ask_counter::ASKS.with(std::cell::Cell::get);
         let (pick62, ll62) = m
-            .rerank_known(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair))
+            .rerank_known_eos(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true)
             .unwrap();
         assert_eq!(ask_counter::ASKS.with(std::cell::Cell::get), asks_before, "rerank_known with matching known LLs must not run forward pass");
         assert_eq!(ll62.as_deref(), Some(known_pair.as_slice()));
@@ -10418,7 +10443,7 @@ mod tests {
         assert_eq!(m6.max_rerank_cand_len(), 63);
         assert!(m6.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, None, RerankLevel::Standard));
         assert_eq!(m6.rerank(&ng_sure, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn).unwrap(), (0, None));
-        assert!(m6.rerank_known(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair)).is_ok());
+        assert!(m6.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true).is_ok());
 
         // Prediction bar (ll_pred_at + PredCache + key_for_pred + key_for_pred_chain):
         // (1) omits [EOS], keeps [SEP] = V - 2, allows 63-char cand and rejects 64-char cand

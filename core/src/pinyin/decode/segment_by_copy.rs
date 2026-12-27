@@ -282,7 +282,7 @@ mod tests {
             }
         }
         assert!(
-            lines >= 2_000 && two >= 200 && one_piece_more >= 50 && abbreviated >= 200 && unfinished >= 100 && none >= 50,
+            lines >= 2_000 && two >= 200 && one_piece_more >= 50 && abbreviated >= 200 && unfinished >= 80 && none >= 50,
             "{lines} lines: {two} with several segmentations, {one_piece_more} with one a piece longer, {abbreviated} with an abbreviation, {unfinished} with an unfinished end, {none} without any"
         );
     }

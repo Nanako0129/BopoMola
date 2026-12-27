@@ -328,8 +328,8 @@ fn enter_on_a_mark_does_not_wait_for_the_rerank() {
     let _e = WithUserFiles::new("marking-rerank", |_| {});
     engine::apply_settings_in_place(&Settings { rerank: true, ..settings(1, 0) });
     let mut a = App::new(WireVer::V20);
-    // 我等一下在過去: a sentence that leaves a job (`rerank_tests`).
-    const SENTENCE: &str = "j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4";
+    // 執行這個城市 -> 程式: a sentence that leaves a job (`rerank_tests`).
+    const SENTENCE: &str = "5 6 v u / 6 5 k 4 e k 7 t / 6 g 4";
     let gate = probe::GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let waits = || probe::ENTER_WAITS.load(Ordering::SeqCst);
     let before = waits();

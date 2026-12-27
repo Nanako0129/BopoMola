@@ -124,9 +124,9 @@
  },
  "files": {
   "medical-add.tsv": {
-   "bytes": 1174615,
-   "lines": 17342,
-   "sha256": "e5ab9890758481101ccaafd69a31917cf20401f8f46156e2f31d94ab27e5c894"
+   "bytes": 1155197,
+   "lines": 17006,
+   "sha256": "3b23610ac92f196fbea8b9769ce4906fd97b1b1282c9da8ecda63da08ab54568"
   },
   "medical-boost.tsv": {
    "bytes": 8085,
@@ -183,7 +183,7 @@
   "single": 8405
  },
  "readings_overridden": 1222,
- "rows": 17342,
+ "rows": 17006,
  "sources": {
   "A": 1056,
   "manual": 2117,
@@ -242,7 +242,7 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "e5ab9890",
+ "version": "3b23610a",
  "wiki_counts": [
   {
    "candidates_sha256": "3c6ddfa6ad4c463cac1944208a71c6db77dca3641fc0fbd2a6f5fcb403d8fe0c",

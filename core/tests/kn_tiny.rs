@@ -53,47 +53,47 @@ fn beta_one_three_branches_by_hand() {
     close(lm.prob("占", "他", pb), 1.0 / 7.0);
 }
 
-/// The formal profile scores with FORMAL_KN_BETA 0.75 whatever the side file records; chat keeps the file's β (docs/spec/decoder.md §3.6).
-/// The word 占 after 他 has no bigram entry and no class, so its term is P = β / 7 + (1 - β) * pb (hand values below, λ 0.5 chat and 0.7 formal). The summary tags
-/// show the β each profile used. With the file at β 0.75 the formal term is the file-β one bit for bit; with the file at β 1 it is not the chat one.
+/// Under v1.4.0 (`S1_UF`), `FORMAL_KN_BETA` is 1.0 and both Chat and Formal use λ = 0.75: formal takes `FORMAL_KN_BETA` (1.0)
+/// whatever the side file records, while chat keeps the file's β (docs/spec/decoder.md §3.6).
 #[test]
 fn formal_takes_beta_075_and_chat_the_files() {
     let lp = -3.0;
     let pb = 10f64.powf(lp);
     let (b1, b075) = (lm_with(Some(&bytes("kn.sjkn")), true).unwrap(), lm_with(Some(&bytes("kn-beta075.sjkn")), true).unwrap());
     let term = |lm: &Lm, p: Profile| lm.word3(lm.scoring(p), None, "占", "他", lp);
-    close(term(&b1, Profile::Chat), 0.5 * (1.0f64 / 7.0).log10() + 0.5 * lp);
-    close(term(&b1, Profile::Formal), 0.7 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.3 * lp);
-    close(term(&b075, Profile::Chat), 0.5 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.5 * lp);
+    close(term(&b1, Profile::Chat), 0.75 * (1.0f64 / 7.0).log10() + 0.25 * lp);
+    close(term(&b1, Profile::Formal), 0.75 * (1.0f64 / 7.0).log10() + 0.25 * lp);
+    close(term(&b075, Profile::Chat), 0.75 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.25 * lp);
     assert_eq!(term(&b075, Profile::Formal).to_bits(), term(&b1, Profile::Formal).to_bits(), "formal ignores the file's β");
     let sha8 = |f: &str| core::eval::sha256_hex(&bytes(f))[..8].to_string();
     assert_eq!(b1.kn_tag(Profile::Chat), Some(format!("+kn:{}:θ1:β1", sha8("kn.sjkn"))));
-    assert_eq!(b1.kn_tag(Profile::Formal), Some(format!("+kn:{}:θ1:β0.75", sha8("kn.sjkn"))));
+    assert_eq!(b1.kn_tag(Profile::Formal), Some(format!("+kn:{}:θ1:β1", sha8("kn.sjkn"))));
     assert_eq!(b075.kn_tag(Profile::Chat), Some(format!("+kn:{}:θ1:β0.75", sha8("kn-beta075.sjkn"))));
+    assert_eq!(b075.kn_tag(Profile::Formal), Some(format!("+kn:{}:θ1:β1", sha8("kn-beta075.sjkn"))));
     // no side file: no tag, and the formal term is the plain bigram one
     let plain = lm_with(None, true).unwrap();
     assert_eq!((plain.kn_tag(Profile::Formal), plain.kn_tag(Profile::Chat)), (None, None));
-    close(term(&plain, Profile::Formal), 0.7 * pb.log10() + 0.3 * lp);
+    close(term(&plain, Profile::Formal), 0.75 * pb.log10() + 0.25 * lp);
 }
 
 /// Everything that blends the side file takes the profile's β, not only decoding: `unigram_back` (the digit scores) and `word_by_id` (the prediction
-/// row) of a formal scoring use FORMAL_KN_BETA 0.75 where the file records 1; chat and a bare lambda keep the file's. 他 has N' 1 of 7.
+/// row) of a formal scoring use FORMAL_KN_BETA (1.0) where the file records 0.75; chat and a bare lambda keep the file's. 他 has N' 1 of 7.
 #[test]
 fn unigram_back_and_the_prediction_row_take_the_profile_beta() {
     let lp = -3.0;
     let pb = 10f64.powf(lp);
-    let b1 = lm_with(Some(&bytes("kn.sjkn")), true).unwrap();
-    let (wid, ctx) = (b1.word_id("他"), b1.context_of("占"));
-    let (formal, chat) = (b1.scoring(Profile::Formal), b1.scoring(Profile::Chat));
-    close(b1.unigram_back(formal, wid, lp), 0.75 / 7.0 + 0.25 * pb);
-    close(b1.unigram_back(chat, wid, lp), 1.0 / 7.0);
-    close(b1.unigram_back(0.7, wid, lp), 1.0 / 7.0);
-    assert_ne!(b1.unigram_back(formal, wid, lp).to_bits(), b1.unigram_back(chat, wid, lp).to_bits());
+    let b075 = lm_with(Some(&bytes("kn-beta075.sjkn")), true).unwrap();
+    let (wid, ctx) = (b075.word_id("他"), b075.context_of("占"));
+    let (formal, chat) = (b075.scoring(Profile::Formal), b075.scoring(Profile::Chat));
+    close(b075.unigram_back(formal, wid, lp), 1.0 / 7.0);
+    close(b075.unigram_back(chat, wid, lp), 0.75 / 7.0 + 0.25 * pb);
+    close(b075.unigram_back(0.7, wid, lp), 0.75 / 7.0 + 0.25 * pb);
+    assert_ne!(b075.unigram_back(formal, wid, lp).to_bits(), b075.unigram_back(chat, wid, lp).to_bits());
     // the prediction row's term is the decoder's: 占 has no entries and no class, so P is the blended back-off itself
-    assert_eq!(b1.word_by_id(formal, ctx, wid, lp).to_bits(), b1.word3(formal, None, "占", "他", lp).to_bits());
-    close(b1.word_by_id(formal, ctx, wid, lp), 0.7 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.3 * lp);
-    close(b1.word_by_id(chat, ctx, wid, lp), 0.5 * (1.0f64 / 7.0).log10() + 0.5 * lp);
-    close(b1.word_by_id(0.7, ctx, wid, lp), 0.7 * (1.0f64 / 7.0).log10() + 0.3 * lp);
+    assert_eq!(b075.word_by_id(formal, ctx, wid, lp).to_bits(), b075.word3(formal, None, "占", "他", lp).to_bits());
+    close(b075.word_by_id(formal, ctx, wid, lp), 0.75 * (1.0f64 / 7.0).log10() + 0.25 * lp);
+    close(b075.word_by_id(chat, ctx, wid, lp), 0.75 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.25 * lp);
+    close(b075.word_by_id(0.7, ctx, wid, lp), 0.7 * (0.75 / 7.0 + 0.25 * pb).log10() + 0.3 * lp);
     // a model without a side file has nothing to blend
     let plain = lm_with(None, true).unwrap();
     close(plain.unigram_back(plain.scoring(Profile::Formal), plain.word_id("他"), lp), pb);
@@ -239,7 +239,7 @@ fn decode_matches_python_byte_for_byte() {
 #[test]
 fn learned_entry_skips_kneser_ney_and_its_neighbour_does_not() {
     use core::learn::{context_key, Learner};
-    use core::lm::{decode_segment_learned, End, Learn, LEARN_EPS_GLOBAL};
+    use core::lm::{decode_segment_learned, End, Learn, EOS_SCALE, LEARN_EPS_GLOBAL, WORD_PEN};
     let (on, off) = (lm_with(Some(&bytes("kn.sjkn")), true).unwrap(), lm_with(None, true).unwrap());
     let lex = Arc::new(Lexicon::parse_with("ㄓㄢˋ 占 -3.0\nㄓㄢˋ 佔 -3.5\n", None).unwrap());
     let capped = CappedLexicon::new(lex, "", &on, None).unwrap();
@@ -253,8 +253,8 @@ fn learned_entry_skips_kneser_ney_and_its_neighbour_does_not() {
     let path = |w: &str| nb.iter().find(|(_, ws)| ws.len() == 1 && ws[0].0 == w).map(|(s, ws)| (*s, ws[0].1)).unwrap();
     let ((s_learned, lp_learned), (s_plain, lp_plain)) = (path("佔"), path("占"));
     assert!(lp_learned > -3.5 && lp_plain == -3.0, "premise: only 佔 is boosted ({lp_learned}, {lp_plain})");
-    let want_learned = off.word(lam, "<s>", "佔", lp_learned) + on.eos(lam, "佔");
-    let want_plain = on.word(lam, "<s>", "占", lp_plain) + on.eos(lam, "占");
+    let want_learned = off.word(lam, "<s>", "佔", lp_learned) + WORD_PEN + on.eos(lam, "佔") * EOS_SCALE;
+    let want_plain = on.word(lam, "<s>", "占", lp_plain) + WORD_PEN + on.eos(lam, "占") * EOS_SCALE;
     assert!((on.word(lam, "<s>", "佔", lp_learned) - off.word(lam, "<s>", "佔", lp_learned)).abs() > 1e-3, "premise: KN changes the term");
     assert!((on.word(lam, "<s>", "占", lp_plain) - off.word(lam, "<s>", "占", lp_plain)).abs() > 1e-3, "premise: KN changes the term");
     close(s_learned, want_learned);
@@ -305,7 +305,7 @@ fn total_score_equals_the_top_decode_with_a_learned_word_and_kn_on() {
 #[test]
 fn total_score_equals_the_top_decode_with_a_word_of_the_user_and_kn_on() {
     use core::engine::{Engine, Key, KeyKind, Layout, ResetMode};
-    use core::lm::{decode_segment_learned, history, End, Learn, LEARN_EPS_GLOBAL};
+    use core::lm::{decode_segment_learned, history, End, Learn, EOS_SCALE, LEARN_EPS_GLOBAL, WORD_PEN};
     use core::user_store::UserStore;
     use core::user_words::{User, SCORE};
     let on = Arc::new(lm_with(Some(&bytes("kn.sjkn")), true).unwrap());
@@ -325,7 +325,7 @@ fn total_score_equals_the_top_decode_with_a_word_of_the_user_and_kn_on() {
             e.user_words_open(&dir);
             e.user_word_add(r, "起床").unwrap();
             let left = "我們";
-            let mut typed = |e: &mut Engine, word: Option<&str>| {
+            let typed = |e: &mut Engine, word: Option<&str>| {
                 e.reset(ResetMode::Discard);
                 e.set_left_context(left);
                 for c in r.chars().filter(|c| *c != ' ') {
@@ -354,7 +354,7 @@ fn total_score_equals_the_top_decode_with_a_word_of_the_user_and_kn_on() {
             let start = history(left, &on);
             let (with, without) = (on.word(lam, start, "起床", lp), on.word_learned(lam, start, "起床", lp));
             assert!((with - without).abs() > 1e-3, "premise: the substitution changes the term");
-            close(score, if picked || skips { without } else { with } + on.eos(lam, "起床"));
+            close(score, if picked || skips { without } else { with } + WORD_PEN + on.eos(lam, "起床") * EOS_SCALE);
             close(e.total_score().unwrap(), score);
             let _ = std::fs::remove_dir_all(&dir);
         }

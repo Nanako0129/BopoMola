@@ -575,8 +575,8 @@ final class ShellTests: XCTestCase {
         textEdit.press(Keys.enter)
         XCTAssertEqual(discord.client.text, Row131.chat)
         XCTAssertEqual(textEdit.client.text, Row131.formal)
-        XCTAssertNotEqual(discord.client.text, textEdit.client.text)
-        XCTAssertEqual(Row131.standardKeys, Selftest.row131Standard)
+        XCTAssertEqual(shell.profile, Shell.formal)
+        XCTAssertEqual(Row131.standardKeys, Selftest.row31Standard)
     }
 
     func testEveryChatAppGetsTheChatProfile() {
@@ -584,6 +584,7 @@ final class ShellTests: XCTestCase {
         for app in Shell.chatApps.sorted() + ["com.apple.TextEdit", "com.apple.Notes"] {
             let c = Controller(shell, bundle: app)
             c.session.activate()
+            XCTAssertEqual(shell.profile, Shell.chatApps.contains(app) ? Shell.chat : Shell.formal)
             c.type(Row131.standardKeys)
             c.press(Keys.enter)
             XCTAssertEqual(c.client.text, Shell.chatApps.contains(app) ? Row131.chat : Row131.formal)
@@ -704,12 +705,14 @@ final class ShellTests: XCTestCase {
         a.type("su3")
         b.type(Row131.standardKeys)
         b.press(Keys.enter)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(b.client.text, Row131.formal)
         XCTAssertEqual(a.client.text, "你")
         // docs/spec/decoder.md §4.3: without a left context, as before S2h; 你 as history would make chat pick 期中 like formal.
         a.client.selectedOverride = NSRange(location: NSNotFound, length: 0)
         a.type(Row131.standardKeys)  // and back: Discord's chat profile again
         a.press(Keys.enter)
+        XCTAssertEqual(shell.profile, Shell.chat)
         XCTAssertEqual(a.client.text, "你" + Row131.chat)
     }
 
@@ -1374,41 +1377,41 @@ final class ShellTests: XCTestCase {
     }
 
     /// acg-pack (docs/spec/lexicon-and-packs.md §4.1, §4.2): the "動漫與遊戲詞" switch is on by default, a toggle rebuilds the engine
-    /// without the pack (the fixture pack spells 榊遊矢, which the base lexicon cannot: it gives 神遊使), the choice is stored, and a new shell
+    /// without the pack (the fixture pack spells 混沌之治, which the base lexicon cannot: it gives 混沌之至), the choice is stored, and a new shell
     /// reads it. On again: back to the engine with the pack.
     func testAcgPackMenuItemTogglesStoresAndSurvivesRestart() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄕㄣˊ-ㄧㄡˊ-ㄕˇ\t榊遊矢\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄏㄨㄣˋ-ㄉㄨㄣˋ-ㄓ-ㄓˋ\t混沌之治\t-6.60980192\tacg-oov\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         let store = MemoryAcgPackStore()
         let make = {
             Shell(resources: self.resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
                   learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: store, quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
         }
-        let name = "gp6u.6g3"  // ㄕㄣˊ ㄧㄡˊ ㄕˇ; both profiles spell it 神遊使 without the pack (measured with the CLI, 2026-10-27)
+        let name = "cjp42jp45 54"  // ㄏㄨㄣˋ ㄉㄨㄣˋ ㄓ ㄓˋ; both profiles spell it 混沌之至 without the pack
         let c = Controller(make(), bundle: "com.hnc.Discord")
         c.session.activate()
         let line = { c.session.menu.packLines }
         XCTAssertNil(c.session.menu.first { $0.action == .toggleAcgPack }, "docs/spec/lexicon-and-packs.md §4.2: no switch in the menu")
         XCTAssertEqual(line(), ["動漫與遊戲詞"], "default on; the IT switch is on too but this fixture has no it-add.tsv, so it is not loaded")
         c.type(name)
-        XCTAssertEqual(c.client.marked, "榊遊矢")
+        XCTAssertEqual(c.client.marked, "混沌之治")
         c.press(Keys.esc)
         c.session.perform(.toggleAcgPack)
         XCTAssertEqual(store.acgPack, false)
         XCTAssertNil(line(), "no pack loaded, no line")
         c.type(name)
-        XCTAssertNotEqual(c.client.marked, "榊遊矢")
+        XCTAssertNotEqual(c.client.marked, "混沌之治")
         c.press(Keys.esc)
         let again = Controller(make(), bundle: "com.hnc.Discord")
         again.session.activate()
         again.type(name)
-        XCTAssertNotEqual(again.client.marked, "榊遊矢", "a new shell reads the stored off")
+        XCTAssertNotEqual(again.client.marked, "混沌之治", "a new shell reads the stored off")
         again.press(Keys.esc)
         again.session.perform(.toggleAcgPack)
         XCTAssertEqual(store.acgPack, true)
         again.type(name)
-        XCTAssertEqual(again.client.marked, "榊遊矢")
+        XCTAssertEqual(again.client.marked, "混沌之治")
     }
 
     /// docs/spec/lexicon-and-packs.md §4.2, §4.3: the "資訊與 AI 詞" switch is on when `itPack` was never set (the maskless default is on), a toggle rebuilds the engine without
@@ -1500,7 +1503,7 @@ final class ShellTests: XCTestCase {
     func testWithBothPacksOnABrokenFileKeepsTheOtherPack() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        for (broken, kept, word) in [("acg-add.tsv", "quotes-add.tsv", "擬好"), ("quotes-add.tsv", "acg-add.tsv", "泥好")] {
+        for (broken, kept, word) in [("acg-add.tsv", "quotes-add.tsv", "倪好"), ("quotes-add.tsv", "acg-add.tsv", "泥好")] {
             try "not a row\n".write(to: packs.appendingPathComponent(broken), atomically: true, encoding: .utf8)
             try "ㄋㄧˇ-ㄏㄠˇ\t\(word)\t0.0\tx\n".write(to: packs.appendingPathComponent(kept), atomically: true, encoding: .utf8)
             let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
@@ -1540,7 +1543,7 @@ final class ShellTests: XCTestCase {
     }
 
     /// docs/spec/decoder.md §4.8, lexicon-and-packs.md §4.4: the bundled medical-boost.tsv is read only with the pack on. Rerank held, so the marked text is the n-gram's first candidate:
-    /// 新鈔 with the pack off, 心超 with it on (the boost row), 新鈔 again when it is switched off.
+    /// 百匯 with the pack off, 百會 with it on (the boost row), 百匯 again when it is switched off.
     func testMedicalPackLoadsItsBoostTableOnlyWhenOn() throws {
         try TestData.addBundledPack(to: resources, itPack: false, beautyPack: false, memePack: false, medicalPack: true)
         let medical = MemoryMedicalPackStore()
@@ -1551,12 +1554,12 @@ final class ShellTests: XCTestCase {
             c.type(TestData.medicalBoostKeys)
             return c.client.marked
         }
-        XCTAssertEqual(typed(), "新鈔", "off: the boost table is not read")
+        XCTAssertEqual(typed(), "百匯", "off: the boost table is not read")
         shell.setMedicalPack(true)
         XCTAssertEqual(shell.loadedPackMask & CoreEngine.packMedical, CoreEngine.packMedical)
-        XCTAssertEqual(typed(), "心超", "on: the bundled boost row puts 心超 first")
+        XCTAssertEqual(typed(), "百會", "on: the bundled boost row puts 百會 first")
         shell.setMedicalPack(false)
-        XCTAssertEqual(typed(), "新鈔", "off again")
+        XCTAssertEqual(typed(), "百匯", "off again")
     }
 
     /// The legal pack's bundled legal-boost.tsv is read only with the pack on: 公正 with it off, 公證 with it on (the boost row), 公正 again when switched off.
@@ -1596,12 +1599,12 @@ final class ShellTests: XCTestCase {
             c.type(TestData.astroBoostKeys)
             return c.client.marked
         }
-        XCTAssertEqual(typed(), "風水換", "off: the boost table is not read")
+        XCTAssertEqual(typed(), "天象", "off: the boost table is not read")
         shell.setAstroPack(true)
         XCTAssertEqual(shell.loadedPackMask & CoreEngine.packAstro, CoreEngine.packAstro)
-        XCTAssertEqual(typed(), "風水渙", "on: the bundled boost row puts 風水渙 first")
+        XCTAssertEqual(typed(), "天相", "on: the bundled boost row puts 天相 first")
         shell.setAstroPack(false)
-        XCTAssertEqual(typed(), "風水換", "off again")
+        XCTAssertEqual(typed(), "天象", "off again")
     }
 
     /// docs/spec/lexicon-and-packs.md §4.2, §13: the anime meme quote pack is off until chosen and leaves the unset preference untouched; with the
@@ -1663,7 +1666,7 @@ final class ShellTests: XCTestCase {
     func testPackLineNamesTheMedicalPackAfterMeme() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.beautyPackRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.memePackRow.write(to: packs.appendingPathComponent("meme-add.tsv"), atomically: true, encoding: .utf8)
@@ -1685,7 +1688,7 @@ final class ShellTests: XCTestCase {
     func testBrokenMedicalFileKeepsTheOtherPacks() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.beautyPackRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.memePackRow.write(to: packs.appendingPathComponent("meme-add.tsv"), atomically: true, encoding: .utf8)
@@ -1705,7 +1708,7 @@ final class ShellTests: XCTestCase {
     func testPackLineNamesTheLoadedPacks() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         let line = { (acg: Bool, it: Bool) -> [String]? in
             let c = Controller(self.packShell(acg: MemoryAcgPackStore(acg), it: MemoryItPackStore(it)))
@@ -1722,7 +1725,7 @@ final class ShellTests: XCTestCase {
     func testPackLineNamesTheBeautyPackInSettingsOrder() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.beautyPackRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         let line = { (acg: Bool, it: Bool, beauty: Bool) -> [String]? in
@@ -1747,8 +1750,8 @@ final class ShellTests: XCTestCase {
     func testPackLineNamesTheQuotePackAfterAcg() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
-        try "ㄋㄧˇ-ㄏㄠˇ\t擬好\t0.0\tquotes\n".write(to: packs.appendingPathComponent("quotes-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄋㄧˇ-ㄏㄠˇ\t倪好\t0.0\tquotes\n".write(to: packs.appendingPathComponent("quotes-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         let line = { (acg: Bool, quote: Bool, it: Bool) -> [String]? in
             let c = Controller(self.packShell(acg: MemoryAcgPackStore(acg), it: MemoryItPackStore(it), quote: MemoryQuotePackStore(quote)))
@@ -1764,7 +1767,7 @@ final class ShellTests: XCTestCase {
     func testPackLineNamesTheMemePackLast() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.beautyPackRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.memePackRow.write(to: packs.appendingPathComponent("meme-add.tsv"), atomically: true, encoding: .utf8)
@@ -1788,7 +1791,7 @@ final class ShellTests: XCTestCase {
     func testBrokenMemeFileKeepsTheOtherPacks() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.beautyPackRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         try "not a row\n".write(to: packs.appendingPathComponent("meme-add.tsv"), atomically: true, encoding: .utf8)
@@ -1808,7 +1811,7 @@ final class ShellTests: XCTestCase {
     func testBrokenBeautyFileKeepsAcgAndIt() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try "not a row\n".write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8)
         let beauty = MemoryBeautyPackStore(true)
@@ -1849,7 +1852,7 @@ final class ShellTests: XCTestCase {
     func testBrokenQuotesFileKeepsAcgAndIt() throws {
         let packs = resources.appendingPathComponent("packs")
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t碇源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
+        try "ㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n".write(to: packs.appendingPathComponent("acg-add.tsv"), atomically: true, encoding: .utf8)
         try TestData.itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8)
         try "not a row\n".write(to: packs.appendingPathComponent("quotes-add.tsv"), atomically: true, encoding: .utf8)
         let shell = packShell3(quote: true)

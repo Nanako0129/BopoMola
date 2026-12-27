@@ -90,9 +90,21 @@ TRI_FILE = {"chat": "trigram-chat.sjt3", "formal": "trigram.sjt3"}   # core/src/
 
 
 def tri_side(lm_path, profile, tri=None, no_tri=False):
-    """trigram 表路徑或 None：tri 給了就用那個；否則模型旁邊該 profile 自己的表檔（TRI_FILE），存在（含壞掉的符號連結）就載入，除非 no_tri。"""
-    side = os.path.join(os.path.dirname(os.path.abspath(lm_path)), TRI_FILE[profile])
-    return tri or (side if not no_tri and os.path.lexists(side) else None)
+    """trigram 表路徑或 None：tri 給了就用那個；否則先查模型旁邊該 profile 的表檔（TRI_FILE），
+    chat 缺少 trigram-chat.sjt3 時退回共用表 trigram.sjt3（與 core/src/lm.rs 一致），存在（含壞掉的符號連結）就載入，除非 no_tri。"""
+    if tri:
+        return tri
+    if no_tri:
+        return None
+    d = os.path.dirname(os.path.abspath(lm_path))
+    side = os.path.join(d, TRI_FILE[profile])
+    if os.path.lexists(side):
+        return side
+    if profile == "chat":
+        unified = os.path.join(d, TRI_FILE["formal"])
+        if os.path.lexists(unified):
+            return unified
+    return None
 
 
 def load_lm(lm_path, base, classes=True, kn=None, kn_beta=None):

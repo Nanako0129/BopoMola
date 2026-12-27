@@ -88,9 +88,9 @@
  },
  "files": {
   "legal-add.tsv": {
-   "bytes": 45819,
-   "lines": 681,
-   "sha256": "e944c563f0853e9b881272d48c102c41e20067c5e17f26e2bb965ee6d9da19c6"
+   "bytes": 38118,
+   "lines": 557,
+   "sha256": "83de6633ffae14fb24a64e0b69e8ee06bf1067fd0f30f6e8a864730fd5e7af41"
   },
   "legal-boost.tsv": {
    "bytes": 4938,
@@ -123,7 +123,7 @@
   "single": 266
  },
  "readings_overridden": 25,
- "rows": 681,
+ "rows": 557,
  "sources": {
   "A": 418,
   "model": 132,
@@ -172,7 +172,7 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "e944c563",
+ "version": "83de6633",
  "wiki_counts": [
   {
    "candidates_sha256": "896125604d33633d4d3f7b33d67b49df214b56af86d7fce8df8d434794d98c6f",

@@ -2426,7 +2426,9 @@ pub(crate) fn load_with_settings_with_payload(dir: &Path, settings: &Settings, p
     }
     let data = dir.join("data");
     let (lexicon, packs_dir) = (c(data.join("lexicon"))?, c(data.join("packs"))?);
-    let (lm, tiny, colloquial) = (c(data.join("lm").join("bigram.sjlm"))?, c(data.join("lm").join("tinylm.sjtl"))?, c(data.join("lm").join("colloquial.sjlm"))?);
+    let (lm, tiny) = (c(data.join("lm").join("bigram.sjlm"))?, c(data.join("lm").join("tinylm.sjtl"))?);
+    let colloquial_path = data.join("lm").join("colloquial.sjlm");
+    let colloquial = colloquial_path.is_file().then(|| c(colloquial_path)).flatten();
     let packs = active_packs_mask(settings);
     let layout = u32::from(settings.layout.min(3));
     let mut e: *mut ShanjieEngine = ptr::null_mut();
@@ -2445,7 +2447,7 @@ pub(crate) fn load_with_settings_with_payload(dir: &Path, settings: &Settings, p
         }
         let ok = core_ffi::shanjie_engine_load_lm(e, lm.as_ptr()) == 0
             && core_ffi::shanjie_engine_load_tinylm(e, tiny.as_ptr()) == 0
-            && core_ffi::shanjie_engine_load_colloquial(e, colloquial.as_ptr()) == 0
+            && colloquial.as_ref().is_none_or(|p| core_ffi::shanjie_engine_load_colloquial(e, p.as_ptr()) == 0)
             && configure_engine_raw(e, settings)
             && apply_fresh_shuangpin_raw(e, payload);
         if !ok {

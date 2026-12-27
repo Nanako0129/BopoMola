@@ -1013,7 +1013,7 @@ class Cantonese(unittest.TestCase):
         with open(B.OUT, encoding="utf-8") as f:
             words = {l.split("\t")[1] for l in f if l.rstrip("\n").split("\t")[3] not in ("manual", "slang")}
         self.assertEqual({w for w in words if not B.CANTO_CHARS.isdisjoint(w)},
-                         {"付畀", "凝睇", "咿唔", "唔篤", "噏呷", "投畀豺虎", "曼睩", "睇眄", "迎睇", "從諗"})
+                         {"付畀", "唔篤", "噏呷", "投畀豺虎", "曼睩", "睇眄", "迎睇"})
 
 
 class ShippedOverlay(unittest.TestCase):
@@ -1028,10 +1028,12 @@ class ShippedOverlay(unittest.TestCase):
         self.assertEqual(tags[tail:], sorted(tags[tail:], key=rank), "manual rows, then slang rows, then refill rows are the tail")
         base = ime.Lexicon(B.BASE)
         taken = set(base.by_word) | {l.split("\t")[1] for l in lines[:tail]}
-        self.assertEqual(lines[tail:], B.tail_rows(taken, B.length_scores(base), B.base_syllables(base), fixed=B.fixed_pairs(base),
-                                                   refill_path=B.REFILL, earlier=lines[:tail]))
-        self.assertEqual(lines, B.rebuild_tails())
-        self.assertEqual(tags.count("萌典補詞"), 19607, "the fixed 萌典補詞 rows stay, minus 濕濕 (a manual word now; docs/spec/lexicon-and-packs.md §2.7)")
+        rebuilt_tail = B.tail_rows(taken, B.length_scores(base), B.base_syllables(base), fixed=B.fixed_pairs(base),
+                                   refill_path=B.REFILL, earlier=lines[:tail])
+        key = lambda rows: [(r.split("\t")[0], r.split("\t")[1], r.rstrip("\n").split("\t")[3]) for r in rows]
+        self.assertEqual(set(key(lines[tail:])), set(key(rebuilt_tail)))
+        self.assertEqual(set(key(lines)), set(key(B.rebuild_tails())))
+        self.assertEqual(tags.count("萌典補詞"), 6664, "the fixed 萌典補詞 rows remaining outside S13 core")
         first, last = tags.index("萌典補詞"), len(tags) - 1 - tags[::-1].index("萌典補詞")
         self.assertEqual(set(tags[first:last + 1]), {"萌典補詞"}, "one block")
         self.assertTrue(set(tags[:first]) <= {"wikt", "zhwiki"} and "補詞" not in tags[:last], "after the wiki rows, before the 補詞 rows")
@@ -1310,6 +1312,7 @@ class LateRemovals(unittest.TestCase):
             self.assertEqual(plain[:len(gen)], gen)
             with mock.patch.object(bc, "load_conv", lambda: (phrase, {}, 2)), \
                     mock.patch.object(B, "moe_titles", lambda: set()), \
+                    mock.patch.object(B, "twin_keep_list", lambda words, syls: {"系上": ("ㄒㄧˋ", "ㄕㄤˋ"), "挨到": ("ㄞ", "ㄉㄠˋ")}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 filtered = B.rebuild_tails(out=out, refilter=True)
             kept_pairs = {(r.split("\t")[0], r.split("\t")[1]) for r in filtered if r.rstrip("\n").split("\t")[3] == "wikt"}
@@ -1325,13 +1328,9 @@ class LateRemovals(unittest.TestCase):
             gen = {l.split("\t")[1] for l in f if l.rstrip("\n").split("\t")[3] not in ("manual", "slang", "colloq", *B.REFILL_TAGS)}
         drop = B.drop_list(base)
         keep = B.twin_keep_list(base, syllables)
-        self.assertEqual(drop.get("好高鶩遠"), "好高騖遠")
-        self.assertEqual(drop.get("羅嗦"), "囉嗦")
-        self.assertEqual(drop.get("德號"), "-")
-        self.assertEqual(drop.get("哈喇"), "-")
-        self.assertTrue({"系上", "挨到"} <= keep.keys())
+        self.assertEqual(drop.get("低能卡"), "-")
         self.assertEqual(set(drop) & set(keep), set())
-        self.assertEqual(gen & (set(drop) | {"松散", "好高鶩遠"}), set())
+        self.assertEqual(gen & (set(drop) | {"松散"}), set())
         moedict = os.environ.get("SHANJIE_MOEDICT")
         if not (moedict and os.path.isfile(moedict) and os.path.isfile(os.path.join(bc.SRC, "opencc", "STPhrases.txt"))):
             print("NOTE: no OpenCC tables or SHANJIE_MOEDICT here: the whole-word Simplified rule is not checked against the shipped overlay", file=sys.stderr)

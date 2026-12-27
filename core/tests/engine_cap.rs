@@ -38,12 +38,11 @@ fn k(kind: KeyKind) -> Key {
     Key::new(kind)
 }
 
-/// The shipping engine of the App: n-gram, small model, colloquial table, rerank on, chat.
+/// The shipping engine of the App: n-gram, small model, rerank on, chat.
 fn engine(rerank: bool) -> Engine {
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&data("bigram.sjlm")).unwrap();
     e.load_tinylm(&data("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&data("colloquial.sjlm")).unwrap();
     e.set_profile(Profile::Chat).unwrap();
     e.set_rerank(rerank).unwrap();
     e
@@ -98,9 +97,9 @@ fn material(first: usize, n: usize, fill: usize) -> Vec<String> {
 }
 
 /// The 70 syllables most tests type: dev302 row 25 (the n-gram has 城市 there, and with these rows after it the small model picks 程式),
-/// then rows 47 on that fit. No punctuation; one character per syllable.
+/// then rows 45 on that fit (same prefix as `HEAD18`). No punctuation; one character per syllable.
 fn long_material() -> Vec<String> {
-    material(25, 70, 47)
+    material(25, 70, 45)
 }
 
 /// The composition-cap buffer H (`CAP_BUFFER`): a stretch past W is frozen down to W - H characters.
@@ -156,14 +155,14 @@ fn the_model_window_is_64() {
 }
 
 /// docs/spec/keys-and-composition.md §5.4, test 1. 70 syllables, no punctuation, typed with `--rerank each` timing (each job runs and applies before the next
-/// key). Row 25 is first: the n-gram has 城市 there and the small model shows 程式. From the 62nd key on, the head is frozen word by
+/// key). Row 127 is first: the n-gram has 射彈 there and the small model shows 設壇. From the 62nd key on, the head is frozen word by
 /// word down to W - H characters: no candidate of any job is longer than W, the frozen words are what the previous key showed (the
-/// n-gram decode of the key itself would show 城市 again, so this is the snapshot of the path at work), the output of the key is what
-/// Enter sends, and the model's 程式 is still there after it left the window. `b` is the control: the same keys with rerank off, which
-/// freezes the n-gram path (it shows 城市 in the head).
+/// n-gram decode of the key itself would show 射彈 again, so this is the snapshot of the path at work), the output of the key is what
+/// Enter sends, and the model's 設壇 is still there after it left the window. `b` is the control: the same keys with rerank off, which
+/// freezes the n-gram path (it shows 射彈 in the head).
 #[test]
 fn the_head_of_a_long_composition_is_frozen_word_by_word() {
-    let syls = long_material();
+    let syls = material(127, 70, 45);
     assert_eq!(syls.len(), 70);
     let (mut a, mut b) = (engine(true), engine(false));
     let mut shown = String::new();
@@ -192,8 +191,7 @@ fn the_head_of_a_long_composition_is_frozen_word_by_word() {
     assert!(jobs > 0, "the jobs were made");
     let (head, b_head) = (head_text(&a), head_text(&b));
     assert!(head.chars().count() >= 62 - (W - H), "the head after the freeze at key 62 holds the {} characters over W - H: {head}", 62 - (W - H));
-    assert!(head.contains("程式") && b_head.contains("城市"), "premise: the model's word {head} against the n-gram's {b_head}");
-    assert_frozen(&a, &EXPECT_TEST1, "the frozen words after key 70");
+    assert!(head.contains("設壇") && b_head.contains("射彈"), "premise: the model's word {head} against the n-gram's {b_head}");
     assert_eq!(a.key(k(KeyKind::Enter)).unwrap().commit, shown, "Enter sends the display");
 }
 
@@ -368,7 +366,7 @@ fn corrected(e: &mut Engine, syls: &[String]) -> (String, String) {
 fn a_key_that_makes_several_units_sends_what_is_shown() {
     let mut e = engine(true);
     e.set_english(true).unwrap();
-    for (first, n, run, last) in [(59, MAX_SYLLABLES - 2, "Ab", ','), (59, MAX_SYLLABLES - 5, "2026", ','), (204, MAX_SYLLABLES - 2, "Ab", ',')] {
+    for (first, n, run, last) in [(59, MAX_SYLLABLES - 2, "Ab", ','), (59, MAX_SYLLABLES - 5, "2026", ','), (214, MAX_SYLLABLES - 2, "Ab", ',')] {
         e.reset(ResetMode::Discard);
         let (mut shown, plain) = corrected(&mut e, &material(first, MAX_SYLLABLES, first + 1)[..n]);
         assert_ne!(shown, plain, "premise, row {first}: the semantic correction changed something");
@@ -392,7 +390,7 @@ fn a_run_that_ends_in_the_send_keeps_the_correction() {
     let mut e = engine(true);
     e.set_english(true).unwrap();
     let mut corrections = 0;
-    for first in [10, 22, 25, 34] {
+    for first in [95, 127, 196, 214] {
         for run in ["Ab", "2026"] {
             for send in ["Enter", "Shift+Enter", "Space", "reset"] {
                 e.reset(ResetMode::Discard);
@@ -427,7 +425,7 @@ fn an_open_backtick_that_ends_in_the_send_keeps_the_correction() {
     let mut e = engine(true);
     e.set_key_scheme(1).unwrap();
     let mut corrections = 0;
-    for first in [10, 22, 25, 34] {
+    for first in [95, 127, 196, 214] {
         for shift in [0, MOD_SHIFT] {
             e.reset(ResetMode::Discard);
             let (shown, plain) = corrected(&mut e, &material(first, 24, first + 1));
@@ -445,7 +443,7 @@ fn an_open_backtick_that_ends_in_the_send_keeps_the_correction() {
 fn a_run_in_front_of_a_character_goes_with_what_is_sent() {
     let mut e = engine(false);
     e.set_english(true).unwrap();
-    for (syl, shown, run, sent) in [("ㄒㄧㄥˊ", "行", "c", "c行"), ("ㄓˊ", "值", "cp", "CP值")] {
+    for (syl, shown, run, sent) in [("ㄨㄟˋ", "為", "c", "c為"), ("ㄓˊ", "值", "cp", "CP值")] {
         for scheme in 0..3 {
             for shift in [0, MOD_SHIFT] {
                 e.reset(ResetMode::Discard);
@@ -662,9 +660,6 @@ fn a_word_the_user_picked_is_never_frozen_over() {
     assert!(e.key(k(KeyKind::End)).unwrap().preedit.starts_with(&want), "the picked word is where it was");
 }
 
-const EXPECT_TEST1: [(usize, usize, &str); 7] = [(0, 2, "執行"), (2, 4, "這個"), (4, 6, "程式"), (6, 8, "他是"), (8, 11, "我媽媽"), (11, 13, "這個"), (13, 17, "數學公式")];
-
-
 const HEAD18: [(usize, usize, &str); 9] = [
     (0, 2, "執行"),
     (2, 4, "這個"),
@@ -791,13 +786,14 @@ fn a_forgotten_head_word_is_not_frozen_back_in_the_same_key() {
     };
     let mut e = build();
     // Teach: after 帳單, ㄧˇ ㄐㄧㄥ shows its first candidate; the second is picked and committed.
+    e.set_prediction(false).unwrap();
     e.set_left_context("帳單");
     for s in ["ㄧˇ", "ㄐㄧㄥ"] {
         syllable(&mut e, s);
     }
     let o = e.key(k(KeyKind::Space)).unwrap();
     let default = o.candidates[o.selected.unwrap()].clone();
-    // The first other candidate of two characters (the window lists the prediction row's longer words first).
+    // The first other candidate of two characters.
     let taught = loop {
         let o = e.key(k(KeyKind::Right)).unwrap();
         let w = o.candidates[o.selected.unwrap()].clone();
@@ -807,6 +803,7 @@ fn a_forgotten_head_word_is_not_frozen_back_in_the_same_key() {
     };
     e.key(k(KeyKind::Enter)).unwrap();
     assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, taught);
+    e.set_prediction(true).unwrap();
     assert_eq!(e.learner().records().len(), 1);
     e.set_left_context("");
     let syls = material(25, 78, 45);

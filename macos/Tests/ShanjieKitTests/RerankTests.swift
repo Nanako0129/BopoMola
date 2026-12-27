@@ -537,6 +537,18 @@ final class RerankTests: XCTestCase {
             var d2 = d3
             d2.removeSubrange(116..<212)
             (v2, v3) = (label(d2, 2), label(d3, 3))
+        case "SJTL0007":
+            let u32 = { (at: Int) -> Int in (0..<4).reduce(0) { $0 | Int(real[at + $1]) << (8 * $1) } }
+            guard (u32(248) & 1) == 1 else { throw CocoaError(.fileReadCorruptFile) }
+            let extra = (u32(248) & 2) != 0 ? 5 : 4
+            var d3 = real
+            // SJTL0007 with [EOS] lists V - 5 code points (BOS, UNK, PAD, SEP, EOS); SJTL0003 lists V - 3, so append private-use code points for SEP (and EOS).
+            let pad: [UInt8] = extra == 5 ? [0x00, 0xE0, 0x00, 0x00, 0x01, 0xE0, 0x00, 0x00] : [0x00, 0xE0, 0x00, 0x00]
+            d3.insert(contentsOf: pad, at: 256 + 4 * (u32(32) - extra))
+            d3.removeSubrange(212..<256)
+            var d2 = d3
+            d2.removeSubrange(116..<212)
+            (v2, v3) = (label(d2, 2), label(d3, 3))
         case "SJTL0002":
             let chat = real[36..<52] + real[100..<108], formal = real[52..<68] + real[108..<116]
             var d = real

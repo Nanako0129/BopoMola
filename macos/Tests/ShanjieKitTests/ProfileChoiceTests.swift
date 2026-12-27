@@ -66,13 +66,17 @@ final class ProfileChoiceTests: XCTestCase {
         let shell = makeShell()
         let textEdit = Controller(shell, bundle: Self.textEdit), discord = Controller(shell, bundle: Self.discord)
         XCTAssertEqual(profileRow(textEdit), Row131.formal)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(profileRow(discord), Row131.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         textEdit.session.activate()
         textEdit.session.perform(.toggleAppChat)
         XCTAssertEqual(profileRow(textEdit), Row131.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         discord.session.activate()
         discord.session.perform(.toggleAppChat)
         XCTAssertEqual(profileRow(discord), Row131.formal)
+        XCTAssertEqual(shell.profile, Shell.formal)
     }
 
     /// The two forced modes give their profile in every app, the built-in chat app and another alike; auto restores the rule.
@@ -81,22 +85,30 @@ final class ProfileChoiceTests: XCTestCase {
         let textEdit = Controller(shell, bundle: Self.textEdit), discord = Controller(shell, bundle: Self.discord)
         shell.setProfileMode(.chat)
         XCTAssertEqual(profileRow(textEdit), Row131.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         XCTAssertEqual(profileRow(discord), Row131.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         shell.setProfileMode(.formal)
         XCTAssertEqual(profileRow(discord), Row131.formal)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(profileRow(textEdit), Row131.formal)
+        XCTAssertEqual(shell.profile, Shell.formal)
         shell.setProfileMode(.auto)
         XCTAssertEqual(profileRow(discord), Row131.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
     }
 
     /// docs/spec/macos-shell.md §5: mid-composition, the switch recomputes the composition at once; Enter commits the new profile's result
     /// without any new activateServer.
     func testSwitchMidCompositionRecomputesAtOnce() {
-        let c = Controller(makeShell(), bundle: Self.textEdit)
+        let shell = makeShell()
+        let c = Controller(shell, bundle: Self.textEdit)
         c.session.activate()
         c.type(Row131.standardKeys)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(c.client.marked, Row131.formal)
         c.session.perform(.toggleAppChat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         XCTAssertEqual(c.client.marked, Row131.chat, "the composition was not recomputed")
         XCTAssertEqual(c.client.text, "", "nothing committed by the switch")
         c.press(Keys.enter)
@@ -281,16 +293,20 @@ final class ProfileChoiceTests: XCTestCase {
         model.setProfileMode(.formal)                       // owner not composing: nothing reaches the client
         XCTAssertEqual(c.client.calls, [])
         c.type(Row131.standardKeys)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(c.client.marked, Row131.formal)
         model.setProfileMode(.chat)
+        XCTAssertEqual(shell.profile, Shell.chat)
         XCTAssertEqual(c.client.marked, Row131.chat, "the mode did not reach the composition")
         c.press(Keys.enter)
         XCTAssertEqual(c.client.text, Row131.chat)
 
         model.setProfileMode(.auto)                         // TextEdit set to chat: still chat
         c.type(Row131.standardKeys)
+        XCTAssertEqual(shell.profile, Shell.chat)
         XCTAssertEqual(c.client.marked, Row131.chat)
         model.removeAppProfile(Self.textEdit)
+        XCTAssertEqual(shell.profile, Shell.formal)
         XCTAssertEqual(c.client.marked, Row131.formal, "the removal did not reach the composition")
         c.press(Keys.enter)
         XCTAssertEqual(c.client.text, Row131.chat + Row131.formal)

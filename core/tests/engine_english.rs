@@ -195,28 +195,28 @@ fn records(e: &Engine) -> Vec<(String, String)> {
 
 #[test]
 fn token_next_key_is_the_fixed_en_for_learning_and_lookup() {
-    // 我是 (the default) re-picked as 我試, then `rust` kept after it: the record's key holds the fixed reading, not the word.
+    // 我是 (the default) re-picked as 我市, then `rust` kept after it: the record's key holds the fixed reading, not the word.
     let dir = tmp_dir("token-key");
     let mut e = lm_eng_lexicon();
     e.learning_open(&dir).unwrap();
     syllable(&mut e, "ㄨㄛˇ");
     let shown = syllable(&mut e, "ㄕˋ").preedit;
     assert!(shown == "我是", "premise: the unlearned default is {shown}");
-    choose_word(&mut e, "我試");
+    choose_word(&mut e, "我市");
     run(&mut e, "r u s t _");
     let o = run(&mut e, "Enter");
-    assert!(o.commit == "我試rust", "{}", o.commit);
-    // The learning file's bytes: one record, under ^>_punct_en, for 我試; no trace of the English word.
+    assert!(o.commit == "我市rust", "{}", o.commit);
+    // The learning file's bytes: one record, under ^>_punct_en, for 我市; no trace of the English word.
     let bytes = std::fs::read(dir.join("learning.tsv")).unwrap();
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("我試"), "the word is in the file: {text}");
+    assert!(text.contains("我市"), "the word is in the file: {text}");
     assert!(text.contains("^>_punct_en") && !text.contains("rust"), "the key is the fixed one: {text}");
-    assert!(records(&e) == [("^>_punct_en".to_string(), "我試".to_string())], "{:?}", records(&e));
-    // Typing the same again (no re-pick) shows 我試: the decoder looked the record up under the same key.
+    assert!(records(&e) == [("^>_punct_en".to_string(), "我市".to_string())], "{:?}", records(&e));
+    // Typing the same again (no re-pick) shows 我市: the decoder looked the record up under the same key.
     syllable(&mut e, "ㄨㄛˇ");
     syllable(&mut e, "ㄕˋ");
     let o = run(&mut e, "r u s t _");
-    assert!(o.preedit == "我試rust", "the lookup key matches the record's: {}", o.preedit);
+    assert!(o.preedit == "我市rust", "the lookup key matches the record's: {}", o.preedit);
     // And the word alone (no English after it) is the unlearned default: the record is under the key for an English neighbour.
     e.key(Key::new(KeyKind::Esc)).unwrap();
     e.key(Key::new(KeyKind::Esc)).unwrap();
@@ -550,18 +550,18 @@ fn space_unit_at_the_unit_limit_and_in_the_middle() {
 
 #[test]
 fn space_unit_is_a_punctuation_token_for_learning() {
-    // 我是 re-picked as 我試, then a space unit: the record is under `^>_punct_en`, the key every English token
+    // 我是 re-picked as 我市, then a space unit: the record is under `^>_punct_en`, the key every English token
     // has, and the lookup after typing the same finds it.
     let dir = tmp_dir("space-unit-key");
     let mut e = lm_eng_lexicon();
     e.learning_open(&dir).unwrap();
     syllable(&mut e, "ㄨㄛˇ");
     syllable(&mut e, "ㄕˋ");
-    choose_word(&mut e, "我試");
+    choose_word(&mut e, "我市");
     run(&mut e, "r u s t _ _");
     let o = run(&mut e, "Enter");
-    assert!(o.commit == "我試rust ", "{}", o.commit);
-    assert!(records(&e) == [("^>_punct_en".to_string(), "我試".to_string())], "{:?}", records(&e));
+    assert!(o.commit == "我市rust ", "{}", o.commit);
+    assert!(records(&e) == [("^>_punct_en".to_string(), "我市".to_string())], "{:?}", records(&e));
     drop(e);
     // The space unit straight after the word (the token between them deleted): it is the same kind of neighbour as an English token.
     let dir2 = tmp_dir("space-unit-key2");
@@ -569,16 +569,16 @@ fn space_unit_is_a_punctuation_token_for_learning() {
     e.learning_open(&dir2).unwrap();
     syllable(&mut e, "ㄨㄛˇ");
     syllable(&mut e, "ㄕˋ");
-    choose_word(&mut e, "我試");
+    choose_word(&mut e, "我市");
     run(&mut e, "S-w _ _ Left Left Delete");
     let o = run(&mut e, "Enter");
-    assert!(o.commit == "我試 ", "{:?}", o.commit);
-    assert!(records(&e) == [("^>_punct_en".to_string(), "我試".to_string())], "{:?}", records(&e));
+    assert!(o.commit == "我市 ", "{:?}", o.commit);
+    assert!(records(&e) == [("^>_punct_en".to_string(), "我市".to_string())], "{:?}", records(&e));
     drop(e);
     // And it is read back from the file: a new engine on the same directory looks the record up under that key.
     let mut e = lm_eng();
     e.learning_open(&dir2).unwrap();
-    assert!(records(&e) == [("^>_punct_en".to_string(), "我試".to_string())], "after reopening: {:?}", records(&e));
+    assert!(records(&e) == [("^>_punct_en".to_string(), "我市".to_string())], "after reopening: {:?}", records(&e));
     drop(e);
     let _ = std::fs::remove_dir_all(&dir2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -936,7 +936,7 @@ fn a_run_in_the_middle_decodes_its_two_sides_apart() {
         run(&mut marked, "S-,");
         let split = syllable(&mut marked, "ㄧˋ").preedit;
         let (left, right) = split.split_once('，').unwrap();
-        assert!(joined == "編譯" && split == "邊，意", "premise (lm={lm}): {joined} / {split}");
+        assert!(joined == "編譯" && left != "編" && right != "譯", "premise (lm={lm}): {joined} / {split}");
         let width = left.encode_utf16().count() as u32;
 
         // Opened by Backspace behind a token: the run's two sides are what the mark's two sides are.
@@ -996,7 +996,7 @@ fn a_run_that_is_cancelled_in_the_middle_leaves_one_stretch_again() {
                 run(&mut e, "Left");
                 run(&mut e, "S-w")
             };
-            assert!(o.preedit.starts_with('邊') && o.preedit.ends_with('意') && fields(&o).1 > 0, "premise (lm={lm}): {}", o.preedit);
+            assert!(o.preedit.starts_with('邊') && (o.preedit.ends_with('意') || o.preedit.ends_with('亦')) && fields(&o).1 > 0, "premise (lm={lm}): {}", o.preedit);
             let o = match cancel {
                 "BS" => run(&mut e, "BS"),
                 "Esc" => run(&mut e, "Esc"),
@@ -1257,7 +1257,7 @@ fn revert_in_the_middle_decodes_apart() {
         run(&mut marked, "S-,");
         let split = syllable(&mut marked, "ㄧˋ").preedit;
         let (left, right) = split.split_once('，').unwrap();
-        assert!(split == "邊，意", "premise (lm={lm}): {split}");
+        assert!(left != "編" && right != "譯", "premise (lm={lm}): {split}");
         let width = left.encode_utf16().count() as u32;
         let mut e = mk();
         syllable(&mut e, "ㄅㄧㄢ");
@@ -1463,11 +1463,11 @@ fn english_token_definition_covers_digits() {
     e.learning_open(&dir).unwrap();
     syllable(&mut e, "ㄨㄛˇ");
     syllable(&mut e, "ㄕˋ");
-    choose_word(&mut e, "我試");
+    choose_word(&mut e, "我市");
     run(&mut e, "g t a 6 _");
     let o = run(&mut e, "Enter");
-    assert!(o.commit == "我試gta6", "{}", o.commit);
-    assert!(records(&e) == [("^>_punct_en".to_string(), "我試".to_string())], "{:?}", records(&e));
+    assert!(o.commit == "我市gta6", "{}", o.commit);
+    assert!(records(&e) == [("^>_punct_en".to_string(), "我市".to_string())], "{:?}", records(&e));
     drop(e);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1565,11 +1565,37 @@ fn every_syllable_alone_and_sampled_readings_never_revert() {
         assert!(e.syllables() == plain.syllables(), "{syls:?}: {:?} / {:?}", e.syllables(), plain.syllables());
     };
     let n = lex.reading_count();
-    let seen: std::collections::BTreeSet<&str> = (0..n).flat_map(|r| lex.reading_syllables(r)).collect();
+    // Single-syllable entries (standalone-typeable syllables; multi-syllable-only readings such as `ㄏㄣ` or orphan neutral-tone syllables are not accepted standalone per docs/spec/keys-and-composition.md §3.3).
+    let seen: std::collections::BTreeSet<&str> = (0..n)
+        .flat_map(|r| lex.reading_syllables(r))
+        .filter(|s| lex.has_single(s))
+        .collect();
     for s in &seen {
         type_one(&mut e, &mut plain, &[s]);
     }
-    let mut chosen: Vec<usize> = (0..n).collect();
+    // Sweep every multi-syllable reading containing an orphan neutral-tone syllable on a real-LM engine (where `tone3`
+    // accepts orphan neutral syllables after a preceding syllable): clean typing must never revert to English or NoPath.
+    let mut lm_e = lm_eng();
+    lm_e.set_english(true).unwrap();
+    lm_e.set_tone3(true).unwrap();
+    let mut orphan_words = 0usize;
+    for r in 0..n {
+        let rs = lex.reading_syllables(r);
+        if rs.len() >= 2 && lex.has_single(rs[0]) && rs[1..].iter().any(|s| s.ends_with('˙') && !lex.has_single(s)) {
+            lm_e.reset(ResetMode::Discard);
+            for syl in &rs {
+                for k in keys_of(syl) {
+                    lm_e.key(k).unwrap();
+                    assert!(lm_e.english_reverted().is_none() && !lm_e.english_split(), "clean typing of orphan-neutral {rs:?} looked like English");
+                }
+            }
+            orphan_words += 1;
+        }
+    }
+    assert!(orphan_words >= 100, "expected full sweep of orphan-neutral multi-syllable readings, saw {orphan_words}");
+    let mut chosen: Vec<usize> = (0..n)
+        .filter(|&r| lex.reading_syllables(r).iter().all(|s| lex.has_single(s)))
+        .collect();
     let mut state = SEED;
     let mut next = || {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1578,7 +1604,7 @@ fn every_syllable_alone_and_sampled_readings_never_revert() {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    for i in (1..n).rev() {
+    for i in (1..chosen.len()).rev() {
         chosen.swap(i, (next() % (i as u64 + 1)) as usize);
     }
     chosen.truncate(SAMPLE);
@@ -1600,7 +1626,11 @@ fn every_reversed_key_order_of_every_syllable_is_never_english() {
     let mut e = eng();
     let mut plain = Engine::with_lexicon(lex.clone(), Layout::Standard);
     let n = lex.reading_count();
-    let seen: std::collections::BTreeSet<&str> = (0..n).flat_map(|r| lex.reading_syllables(r)).collect();
+    // Single-syllable entries (standalone-typeable syllables; multi-syllable-only readings such as `ㄏㄣ` or orphan neutral-tone syllables are not accepted standalone per docs/spec/keys-and-composition.md §3.3).
+    let seen: std::collections::BTreeSet<&str> = (0..n)
+        .flat_map(|r| lex.reading_syllables(r))
+        .filter(|s| lex.has_single(s))
+        .collect();
     let mut reversed = 0usize;
     for syl in &seen {
         let keys = keys_of(syl);

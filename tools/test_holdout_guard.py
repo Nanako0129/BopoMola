@@ -23,12 +23,12 @@ fake_conv = lambda: CONV
 
 # Counts the code BEFORE this change gave for the corpus below under CONV (build_counts_text at 04e9966, fake conversion table).
 CORPUS = ["我们上网络", "臺北市政府今天宣布了", "大家都來吃飯吧", "今天天氣很好吧"]
-BASE_UNI = {'我們': 1, '上': 1, '網路': 1, '臺北市政府': 1, '今天': 2, '宣布': 1, '了': 1, '大家': 1, '都來': 1, '吃飯': 1, '吧': 2, '天氣': 1, '很好': 1}
-BASE_BI = {'<s> 我們': 1, '我們 上': 1, '上 網路': 1, '網路 </s>': 1, '<s> 臺北市政府': 1, '臺北市政府 今天': 1, '今天 宣布': 1, '宣布 了': 1,
-           '了 </s>': 1, '<s> 大家': 1, '大家 都來': 1, '都來 吃飯': 1, '吃飯 吧': 1, '吧 </s>': 2, '<s> 今天': 1, '今天 天氣': 1,
+BASE_UNI = {'我們': 1, '上': 1, '網路': 1, '臺北市政府': 1, '今天宣布': 1, '了': 1, '大家都': 1, '來': 1, '吃飯': 1, '吧': 2, '今天': 1, '天氣': 1, '很好': 1}
+BASE_BI = {'<s> 我們': 1, '我們 上': 1, '上 網路': 1, '網路 </s>': 1, '<s> 臺北市政府': 1, '臺北市政府 今天宣布': 1, '今天宣布 了': 1,
+           '了 </s>': 1, '<s> 大家都': 1, '大家都 來': 1, '來 吃飯': 1, '吃飯 吧': 1, '吧 </s>': 2, '<s> 今天': 1, '今天 天氣': 1,
            '天氣 很好': 1, '很好 吧': 1}
 ARTICLE = "<text>{{x}}'''我们上网络'''，臺北市政府今天宣布了。大家都來吃飯吧</text>"
-BASE_ART_RUNS, BASE_ART_UNI = 3, {'我們': 1, '上': 1, '網路': 1, '臺北市政府': 1, '今天': 1, '宣布': 1, '了': 1, '大家': 1, '都來': 1, '吃飯': 1, '吧': 1}
+BASE_ART_RUNS, BASE_ART_UNI = 3, {'我們': 1, '上': 1, '網路': 1, '臺北市政府': 1, '今天宣布': 1, '了': 1, '大家都': 1, '來': 1, '吃飯': 1, '吧': 1}
 
 
 def run_main(args, conv=CONV):
@@ -271,7 +271,7 @@ class Counting(Base):
         self.assertIn("holdout-guard: 2 rows loaded, 1 skipped as shorter than 4 characters", on)
         self.assertIn("holdout-guard: skipped 2 runs", on)
         self.assertEqual(got["runs"], 1)
-        self.assertEqual(dict(got["uni"]), {"大家": 1, "都來": 1, "吃飯": 1, "吧": 1})
+        self.assertEqual(dict(got["uni"]), {"大家都": 1, "來": 1, "吃飯": 1, "吧": 1})
 
 
 if __name__ == "__main__":
