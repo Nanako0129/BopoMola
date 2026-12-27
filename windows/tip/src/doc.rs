@@ -74,12 +74,47 @@ fn clear_attr(ec: u32, ctx: &ITfContext, range: &ITfRange) {
     }
 }
 
-/// Clears the underline, then ends the composition; the text stays in the document.
+/// docs/spec/windows-tip.md §3.8: before a composition ends with its text left in the document, a caret inside that text goes after it.
+/// A Chromium page keeps only the text up to the caret when the composition ends, so what was right of the caret was lost (Edge on the VM,
+/// 2026-12-27). `at` is where this service put the caret, in UTF-16 units from the start: a caret that is somewhere else by now was moved by
+/// the user or the app and stays there. `None` takes any place inside the text.
+pub fn caret_past_text(ec: u32, ctx: &ITfContext, range: &ITfRange, at: Option<u32>) {
+    let inside = || -> Result<bool> {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        // SAFETY: `sel` and `fetched` are valid out pointers; the range that comes back is owned and released with `held`.
+        unsafe {
+            ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)?;
+            let [sel] = sel;
+            let held = ManuallyDrop::into_inner(sel.range);
+            let Some(caret) = held.filter(|_| fetched == 1) else { return Ok(false) };
+            if !caret.IsEmpty(ec)?.as_bool() {
+                return Ok(false);
+            }
+            match at {
+                Some(at) => {
+                    let own = range.Clone()?;
+                    own.Collapse(ec, TF_ANCHOR_START)?;
+                    let mut moved = 0i32;
+                    own.ShiftEnd(ec, i32::try_from(at).unwrap_or(i32::MAX), &mut moved, ptr::null())?;
+                    Ok(caret.CompareStart(ec, &own, TF_ANCHOR_END)? == 0 && caret.CompareStart(ec, range, TF_ANCHOR_END)? < 0)
+                }
+                None => Ok(caret.CompareStart(ec, range, TF_ANCHOR_START)? >= 0 && caret.CompareStart(ec, range, TF_ANCHOR_END)? < 0),
+            }
+        }
+    };
+    if inside().unwrap_or(false) {
+        let _ = caret_after(ec, ctx, range);
+    }
+}
+
+/// Clears the underline, puts a caret inside the text after it (`caret_past_text`), then ends the composition; the text stays in the document.
 pub fn end_composition(ec: u32, c: &Comp) -> Result<()> {
     // SAFETY: live interfaces.
     unsafe {
         if let Ok(range) = c.composition.GetRange() {
             clear_attr(ec, &c.ctx, &range);
+            caret_past_text(ec, &c.ctx, &range, None);
         }
         c.composition.EndComposition(ec)
     }

@@ -7980,7 +7980,7 @@ impl TextService_Impl {
             };
             if let Some(c) = open {
                 self.clear_null_focus_defer();
-                *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                let (shown, cursor, _) = std::mem::replace(&mut *self.last_preedit.borrow_mut(), (Vec::new(), 0, None));
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
                 self.clear_cand_suspend_in_session();
@@ -7998,8 +7998,13 @@ impl TextService_Impl {
                 // The app ended it; the text is already in the document as displayed. Only the underline and the host's state are left.
                 // SAFETY: live interfaces; best effort.
                 unsafe {
-                    if let (Ok(range), Ok(p)) = (done.GetRange(), c.ctx.GetProperty(&GUID_PROP_ATTRIBUTE)) {
-                        let _ = p.Clear(ecwrite, &range);
+                    if let Ok(range) = done.GetRange() {
+                        if let Ok(p) = c.ctx.GetProperty(&GUID_PROP_ATTRIBUTE) {
+                            let _ = p.Clear(ecwrite, &range);
+                        }
+                        if !shown.is_empty() {
+                            doc::caret_past_text(ecwrite, &c.ctx, &range, Some(cursor));
+                        }
                     }
                 }
                 process_focus_transfer(&mut WinFocusPort(self), Some(ctx_id(&c.ctx)));

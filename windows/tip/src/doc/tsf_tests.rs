@@ -164,12 +164,8 @@ impl Rig {
     }
 }
 
-#[test]
-fn a_highlight_change_alone_reaches_the_app_with_the_new_attributes() {
-    const NONE: DocEditPlan = DocEditPlan { set_text: false, set_attrs: false, set_caret: false };
-    const ATTRS: DocEditPlan = DocEditPlan { set_text: false, set_attrs: true, set_caret: false };
-    let (c, a) = (COMPOSING as i32, ACTIVE as i32);
-
+/// Runs `test` on a composition context of this thread's own; without TSF in the session it says so and runs nothing.
+fn on_tsf(test: impl FnOnce(&Rig)) {
     // SAFETY: COM and TSF are set up and torn down on this test's own thread; every interface used is live.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().expect("COM");
@@ -196,41 +192,118 @@ fn a_highlight_change_alone_reaches_the_app_with_the_new_attributes() {
             mgr.SetFocus(&doc_mgr).expect("focus");
             let rig = Rig { ctx, tid, slot: Rc::new(RefCell::new(None)), log };
 
-            // `←` before the window opens: the word left of the caret.
-            rig.apply((2, 1), DocEditPlan::ALL);
-            assert_eq!(rig.document(), ("我會說這".into(), vec![c, c, a, c]));
-
-            // What the DLL did up to 1.3.2: the attributes on their own. The app is told nothing.
-            let bare = rig.session(|ec, ctx, slot| {
-                let slot = slot.borrow();
-                let atoms = Atoms { composing: COMPOSING, active: ACTIVE };
-                let range = slot.as_ref().expect("composition").composition.GetRange()?;
-                apply_attrs(ec, ctx, &range, atoms, &out((0, 1))).map(|_| ())
-            });
-            // Rewriting the same text is announced too (without a range), but it makes the app lay the text out again: `↓` would lose the anchor
-            // the candidate window is placed by (WIN-CAND-NOLAYOUT). For comparison only.
-            let rewritten = rig.session(|ec, _, slot| {
-                let slot = slot.borrow();
-                slot.as_ref().expect("composition").composition.GetRange()?.SetText(ec, 0, &out((0, 1)).preedit)
-            });
-            say(&format!("OnUpdateComposition: attributes only {bare:?}; same text rewritten {rewritten:?}"));
-            rig.apply((2, 1), DocEditPlan::ALL);
-
-            // `↓`: the window opens on the word right of the caret, text and caret unchanged.
-            let opened = rig.apply((3, 1), ATTRS);
-            say(&format!("OnUpdateComposition: `apply` with a new highlight {opened:?}"));
-            assert_eq!(rig.document(), ("我會說這".into(), vec![c, c, c, a]), "text or attributes wrong after the update");
-            let idle = rig.apply((3, 1), NONE);
-
-            rig.session(|ec, _, slot| end_composition(ec, &slot.borrow_mut().take().expect("composition")));
+            test(&rig);
             let _ = doc_mgr.Pop(TF_POPF_ALL);
             drop(rig);
             let _ = mgr.Deactivate();
-
-            assert_eq!(bare, Vec::<Seen>::new(), "attributes alone already reach the app: `announce_attrs` is not needed");
-            assert_eq!(opened.last(), Some(&Some(vec![c, c, c, a])), "the app was not told, or read the old attributes: {opened:?}");
-            assert_eq!(idle, Vec::<Seen>::new(), "nothing changed, nothing to announce");
         }
         CoUninitialize();
     }
+}
+
+#[test]
+fn a_highlight_change_alone_reaches_the_app_with_the_new_attributes() {
+    const NONE: DocEditPlan = DocEditPlan { set_text: false, set_attrs: false, set_caret: false };
+    const ATTRS: DocEditPlan = DocEditPlan { set_text: false, set_attrs: true, set_caret: false };
+    let (c, a) = (COMPOSING as i32, ACTIVE as i32);
+
+    on_tsf(|rig| {
+        // `←` before the window opens: the word left of the caret.
+        rig.apply((2, 1), DocEditPlan::ALL);
+        assert_eq!(rig.document(), ("我會說這".into(), vec![c, c, a, c]));
+
+        // What the DLL did up to 1.3.2: the attributes on their own. The app is told nothing.
+        let bare = rig.session(|ec, ctx, slot| {
+            let slot = slot.borrow();
+            let atoms = Atoms { composing: COMPOSING, active: ACTIVE };
+            // SAFETY: live composition and context.
+            unsafe {
+                let range = slot.as_ref().expect("composition").composition.GetRange()?;
+                apply_attrs(ec, ctx, &range, atoms, &out((0, 1))).map(|_| ())
+            }
+        });
+        // Rewriting the same text is announced too (without a range), but it makes the app lay the text out again: `↓` would lose the anchor
+        // the candidate window is placed by (WIN-CAND-NOLAYOUT). For comparison only.
+        let rewritten = rig.session(|ec, _, slot| {
+            let slot = slot.borrow();
+            // SAFETY: live composition.
+            unsafe { slot.as_ref().expect("composition").composition.GetRange()?.SetText(ec, 0, &out((0, 1)).preedit) }
+        });
+        say(&format!("OnUpdateComposition: attributes only {bare:?}; same text rewritten {rewritten:?}"));
+        rig.apply((2, 1), DocEditPlan::ALL);
+
+        // `↓`: the window opens on the word right of the caret, text and caret unchanged.
+        let opened = rig.apply((3, 1), ATTRS);
+        say(&format!("OnUpdateComposition: `apply` with a new highlight {opened:?}"));
+        assert_eq!(rig.document(), ("我會說這".into(), vec![c, c, c, a]), "text or attributes wrong after the update");
+        let idle = rig.apply((3, 1), NONE);
+        rig.session(|ec, _, slot| end_composition(ec, &slot.borrow_mut().take().expect("composition")));
+
+        assert_eq!(bare, Vec::<Seen>::new(), "attributes alone already reach the app: `announce_attrs` is not needed");
+        assert_eq!(opened.last(), Some(&Some(vec![c, c, c, a])), "the app was not told, or read the old attributes: {opened:?}");
+        assert_eq!(idle, Vec::<Seen>::new(), "nothing changed, nothing to announce");
+    });
+}
+
+/// How many UTF-16 units stand left of the caret, in a document that holds only what these tests typed.
+fn caret(rig: &Rig) -> i32 {
+    let got = Rc::new(Cell::new(-1));
+    let to = got.clone();
+    rig.session(move |ec, ctx, _| {
+        let mut sel = [TF_SELECTION::default()];
+        let mut fetched = 0u32;
+        let mut moved = 0i32;
+        // SAFETY: valid out pointers; the range that comes back is owned and released with `at`.
+        unsafe {
+            ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)?;
+            let [sel] = sel;
+            let at = ManuallyDrop::into_inner(sel.range).expect("selection");
+            at.ShiftStart(ec, -100, &mut moved, ptr::null())?;
+        }
+        to.set(-moved);
+        Ok(())
+    });
+    got.get()
+}
+
+/// A Chromium page keeps of a composition that ends only the text up to the caret.
+#[test]
+fn the_caret_is_after_the_text_when_a_composition_ends() {
+    on_tsf(|rig| {
+        rig.apply((2, 1), DocEditPlan::ALL); // the caret at 3 of 4
+        assert_eq!(caret(rig), 3);
+        rig.session(|ec, _, slot| end_composition(ec, &slot.borrow_mut().take().expect("composition")));
+        assert_eq!(caret(rig), 4, "ended by this service");
+
+        // Ended by the app: the caret is where this service left it, or somewhere else.
+        for (left_at, want) in [(3, 8), (1, 7)] {
+            rig.apply((2, 1), DocEditPlan::ALL);
+            let before = caret(rig);
+            rig.session(move |ec, ctx, slot| {
+                let c = slot.borrow_mut().take().expect("composition");
+                // SAFETY: live composition.
+                let range = unsafe { c.composition.GetRange()? };
+                caret_past_text(ec, ctx, &range, Some(left_at));
+                // SAFETY: as above.
+                unsafe { c.composition.EndComposition(ec) }
+            });
+            assert_eq!((before, caret(rig)), (7, want), "left at {left_at}");
+            rig.session(|ec, ctx, _| {
+                // Back to the four units of the first part, for the next round.
+                let mut sel = [TF_SELECTION::default()];
+                let mut fetched = 0u32;
+                let mut moved = 0i32;
+                // SAFETY: valid out pointers.
+                unsafe {
+                    ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)?;
+                    let [sel] = sel;
+                    let all = ManuallyDrop::into_inner(sel.range).expect("selection");
+                    all.ShiftStart(ec, -100, &mut moved, ptr::null())?;
+                    all.ShiftStart(ec, 4, &mut moved, ptr::null())?;
+                    all.ShiftEnd(ec, 100, &mut moved, ptr::null())?;
+                    all.SetText(ec, 0, &[])
+                }
+            });
+        }
+    });
 }
