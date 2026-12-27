@@ -31,14 +31,14 @@ pub(crate) const SUM_CLS: usize = 9;
 pub(crate) const FC_OFF: usize = 10;
 pub(crate) const FC_LIST: usize = 11;
 pub(crate) const CHAR_START: usize = 12;
-pub(crate) const SCORES: usize = 13;
-pub(crate) const N_SEC: usize = 14;
+pub(crate) const N_SEC: usize = 13;
 /// The size of one element of each.
-pub(crate) const ELEM: [usize; N_SEC] = [20, 4, 8, 4, 4, 4, 2, 56, 4, 10, 4, 2, 4, 8];
+pub(crate) const ELEM: [usize; N_SEC] = [26, 4, 12, 4, 4, 4, 2, 56, 4, 10, 4, 2, 4];
 
 /// The most syllables: a syllable's number plus one has 11 bits in `s2`.
 const MAX_SIDS: usize = 2047;
-/// The most first characters and the most distinct scores: their numbers have 16 bits.
+/// The most first characters: their numbers have 16 bits, as the codes of the bounds have. (The scores have no numbers: a lexicon may have as many
+/// different ones as it has words.)
 const MAX_U16: usize = 65_535;
 /// Lengths are held in 5 bits; this one means "31 or longer".
 pub(crate) const LEN_MOST: u32 = 31;
@@ -93,28 +93,28 @@ impl At {
     }
 }
 
-/// One element of `rec`, by model id: everything the score of a word needs, so that it is one read. `code` is the word's score in `scores`
+/// One element of `rec`, by model id: everything the score of a word needs, so that it is one read. `lp` is the score of the word's one entry
 /// (0 and without meaning for a word with several entries: each element of `multi` has its own).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Rec {
     pub(crate) at: At,
-    pub(crate) code: u16,
+    pub(crate) lp: f64,
     pub(crate) side: SideFields,
 }
 
 impl Rec {
-    fn to_le(self) -> [u8; 20] {
-        let mut b = [0; 20];
+    fn to_le(self) -> [u8; ELEM[REC]] {
+        let mut b = [0; ELEM[REC]];
         b[..4].copy_from_slice(&self.at.0.to_le_bytes());
         b[4..8].copy_from_slice(&self.side.np1.to_le_bytes());
-        b[8..10].copy_from_slice(&self.code.to_le_bytes());
-        b[10..12].copy_from_slice(&self.side.class.to_le_bytes());
-        b[12..].copy_from_slice(&self.side.emit.to_bits().to_le_bytes());
+        b[8..10].copy_from_slice(&self.side.class.to_le_bytes());
+        b[10..18].copy_from_slice(&self.lp.to_bits().to_le_bytes());
+        b[18..].copy_from_slice(&self.side.emit.to_bits().to_le_bytes());
         b
     }
     #[inline]
-    pub(crate) fn from_le(b: &[u8; 20]) -> Rec {
-        Rec { at: At(le32(b, 0)), code: le16(b, 8), side: SideFields { np1: le32(b, 4), class: le16(b, 10), emit: f64::from_bits(le64(b, 12)) } }
+    pub(crate) fn from_le(b: &[u8; ELEM[REC]]) -> Rec {
+        Rec { at: At(le32(b, 0)), lp: f64::from_bits(le64(b, 10)), side: SideFields { np1: le32(b, 4), class: le16(b, 8), emit: f64::from_bits(le64(b, 18)) } }
     }
 }
 
@@ -368,7 +368,7 @@ fn ancestors(sids: &Sids, prefixes: &[Vec<char>], used: impl Fn(usize) -> bool) 
     (0..sids.len()).map(|s| (1..=if used(s) { sids.symbols(s).len() } else { 0 }).map(|j| number(&sids.symbols(s)[..j])).collect()).collect()
 }
 
-/// The sections of an index. `Limits`: more syllables, first characters, scores or entries than their fields hold.
+/// The sections of an index. `Limits`: more syllables, first characters or entries than their fields hold.
 pub(crate) fn build(src: &Src<'_>) -> R<Sections> {
     let (n, nw, v) = (src.ents.len(), src.base.core_word_count(), src.lm.vocab_len());
     if n >= At::LOW as usize {
@@ -401,18 +401,10 @@ pub(crate) fn build(src: &Src<'_>) -> R<Sections> {
         *i += 1;
     }
     drop((seqs, seq_at, order, rank, next));
-    // The distinct scores.
-    let mut scores: Vec<f64> = src.ents.iter().map(|e| e.lp).collect();
-    scores.sort_unstable_by(f64::total_cmp);
-    scores.dedup_by_key(|x| x.to_bits());
-    if scores.len() > MAX_U16 {
-        return Err(E::Limits);
-    }
-    let code = |lp: f64| scores.binary_search_by(|x| x.total_cmp(&lp)).expect("a score of the list") as u16;
     // The words, the lists of those with several entries in the order of the lexicon's words.
     let words = Several::new(src.ents, nw);
-    let (mut word_at, mut multi_off, mut multi) = (vec![At::NONE; nw], vec![0u32], Vec::<(u32, u16)>::new());
-    let mut at_id = vec![(At::NONE, 0u16); v];
+    let (mut word_at, mut multi_off, mut multi) = (vec![At::NONE; nw], vec![0u32], Vec::<(u32, f64)>::new());
+    let mut at_id = vec![(At::NONE, 0.0); v];
     if src.lm.has_kn() && (0..v).any(|id| src.sv.side_fields(id as u32).np1 == u32::MAX) {
         return Err(E::Limits);
     }
@@ -420,17 +412,17 @@ pub(crate) fn build(src: &Src<'_>) -> R<Sections> {
         let l = words.of(wix);
         let Some(&best) = l.first() else { continue };
         let e = src.ents.get(best as usize);
-        let (found, c) = if l.len() == 1 {
-            (Found::One(place[best as usize]), code(e.lp))
+        let (found, lp) = if l.len() == 1 {
+            (Found::One(place[best as usize]), e.lp)
         } else {
-            multi.extend(l.iter().map(|&p| (place[p as usize], code(src.ents.get(p as usize).lp))));
+            multi.extend(l.iter().map(|&p| (place[p as usize], src.ents.get(p as usize).lp)));
             multi_off.push(multi.len() as u32);
-            (Found::Several(multi_off.len() as u32 - 2), 0)
+            (Found::Several(multi_off.len() as u32 - 2), 0.0)
         };
         let at = At::new(found, e.wlen);
         word_at[wix as usize] = at;
         if e.wid != u32::MAX {
-            at_id[e.wid as usize] = (at, c);
+            at_id[e.wid as usize] = (at, lp);
         }
     }
     // The bounds.
@@ -462,9 +454,9 @@ pub(crate) fn build(src: &Src<'_>) -> R<Sections> {
     let (heads, classes) = sums(src, &first_sid, &anc, prefixes.len(), &words, |w, lp| (src.sv.unigram_back_both(w, lp), src.sv.class_emit(w)));
 
     let mut out = Out { bytes: Vec::with_capacity(v * ELEM[REC] + n * 10 + nw * 4 + (3 << 20)), at: [(0, 0); N_SEC], next: 0 };
-    out.section(REC, at_id.iter().enumerate().flat_map(|(id, &(at, code))| Rec { at, code, side: src.sv.side_fields(id as u32) }.to_le()));
+    out.section(REC, at_id.iter().enumerate().flat_map(|(id, &(at, lp))| Rec { at, lp, side: src.sv.side_fields(id as u32) }.to_le()));
     out.section(MULTI_OFF, multi_off.iter().flat_map(|x| x.to_le_bytes()));
-    out.section(MULTI, multi.iter().flat_map(|&(place, code)| (u64::from(code) << 32 | u64::from(place)).to_le_bytes()));
+    out.section(MULTI, multi.iter().flat_map(|&(place, lp)| place.to_le_bytes().into_iter().chain(lp.to_bits().to_le_bytes())));
     out.section(WORD_AT, word_at.iter().flat_map(|a| a.0.to_le_bytes()));
     out.section(RX, rx.iter().flat_map(|x| x.to_le_bytes()));
     out.section(UB, bounds.iter().flat_map(|u| [0, 1].map(|k| scale[k].code(u[k]).to_le_bytes())).flatten());
@@ -477,7 +469,6 @@ pub(crate) fn build(src: &Src<'_>) -> R<Sections> {
     out.section(FC_OFF, ends(&mut lists.iter().map(Vec::len)).iter().flat_map(|x| x.to_le_bytes()));
     out.section(FC_LIST, lists.iter().flatten().flat_map(|x| x.to_le_bytes()));
     out.section(CHAR_START, char_start.iter().flat_map(|x| x.to_le_bytes()));
-    out.section(SCORES, scores.iter().flat_map(|x| x.to_bits().to_le_bytes()));
     Ok(Sections { bytes: out.bytes, at: out.at, scale })
 }
 
@@ -512,9 +503,6 @@ pub(crate) struct Resident {
     pub(crate) fc_off: Box<[u32]>,
     pub(crate) fc_list: Box<[u16]>,
     pub(crate) char_start: Box<[u32]>,
-    /// The distinct scores, and 10 to their power.
-    pub(crate) scores: Box<[f64]>,
-    pub(crate) p10: Box<[f64]>,
     /// The largest bound code of every `UB_BLOCK` entries in reading order.
     pub(crate) ub_most: Box<[[u16; 2]]>,
     pub(crate) scale: [Scale; 2],
@@ -529,7 +517,6 @@ impl Resident {
             ("syllables", self.sids.bytes() + size_of_val(&*self.sid_at)),
             ("prefixes", self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum()),
             ("first characters", size_of_val(&*self.fc_off) + size_of_val(&*self.fc_list) + size_of_val(&*self.char_start)),
-            ("scores", size_of_val(&*self.scores) + size_of_val(&*self.p10)),
             ("block bounds", size_of_val(&*self.ub_most)),
         ]
     }
@@ -558,10 +545,6 @@ pub(crate) fn check(b: &[u8], at: &[(usize, usize); N_SEC], scale: [Scale; 2], s
     }
     if scale.iter().any(|s| !s.lo.is_finite() || !s.step.is_finite() || s.step <= 0.0) {
         return Err(E::BoundScale);
-    }
-    let scores: Box<[f64]> = sec(SCORES).as_chunks::<8>().0.iter().map(|x| f64::from_le_bytes(*x)).collect();
-    if scores.len() > MAX_U16 || scores.iter().any(|x| !x.is_finite()) || scores.windows(2).any(|w| w[0].total_cmp(&w[1]) != Ordering::Less) {
-        return Err(E::Scores);
     }
     // The first characters: the groups tile the ids from 2 up. The model's words are strictly ascending by bytes (`Lm::parse`), so a group whose
     // first and last word start with one character holds nothing else.
@@ -622,7 +605,7 @@ pub(crate) fn check(b: &[u8], at: &[(usize, usize); N_SEC], scale: [Scale; 2], s
     sid_at[sids.len()] = n as u32;
     (0..sids.len()).rev().for_each(|s| sid_at[s] = sid_at[s].min(sid_at[s + 1]));
 
-    check_words(&sec, src, &scores)?;
+    check_words(&sec, src)?;
 
     // The groups' first characters: exactly those of the entries.
     let ng = prefixes.len() + sids.len();
@@ -650,16 +633,15 @@ pub(crate) fn check(b: &[u8], at: &[(usize, usize); N_SEC], scale: [Scale; 2], s
     }
     let codes = sec(UB).as_chunks::<4>().0;
     let ub_most = codes.chunks(UB_BLOCK).map(|c| c.iter().fold([0; 2], |m: [u16; 2], q| [m[0].max(le16(q, 0)), m[1].max(le16(q, 2))])).collect();
-    let p10 = scores.iter().map(|&lp| crate::lm::pow10(lp)).collect();
-    Ok(Resident { sids, sid_at: sid_at.into_boxed_slice(), prefixes, fc_off, fc_list, char_start, scores, p10, ub_most, scale })
+    Ok(Resident { sids, sid_at: sid_at.into_boxed_slice(), prefixes, fc_off, fc_list, char_start, ub_most, scale })
 }
 
 /// `word_at`, `multi_off`, `multi` and `rec` (the reading order checked before). Every word names its own entries, a list's best first, and the
 /// numbers add up to the entries there are: so every entry is where its word says, once. A record names what the lexicon's word of that model
 /// id names, and holds the values the side files have.
-fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>, scores: &[f64]) -> R<()> {
+fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>) -> R<()> {
     let (n, nw, v) = (src.ents.len(), src.base.core_word_count(), src.lm.vocab_len());
-    let (rec, word_at, rx, multi) = (sec(REC).as_chunks::<20>().0, sec(WORD_AT), sec(RX), sec(MULTI).as_chunks::<8>().0);
+    let (rec, word_at, rx, multi) = (sec(REC).as_chunks::<{ ELEM[REC] }>().0, sec(WORD_AT), sec(RX), sec(MULTI).as_chunks::<{ ELEM[MULTI] }>().0);
     let off: Vec<u32> = sec(MULTI_OFF).as_chunks::<4>().0.iter().map(|x| u32::from_le_bytes(*x)).collect();
     if off.is_empty() {
         return Err(E::WordLists);
@@ -677,7 +659,7 @@ fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>, scores: &[f6
         }
         Ok((pos, e))
     };
-    let scored = |code: u16, e: &Ent| scores.get(code as usize).is_some_and(|x| x.to_bits() == e.lp.to_bits());
+    let scored = |lp: f64, e: &Ent| lp.to_bits() == e.lp.to_bits();
     let (mut lists, mut entries, mut with_id) = (0usize, 0usize, 0usize);
     for wix in 0..nw {
         let at = At(le32(word_at, 4 * wix));
@@ -698,12 +680,12 @@ fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>, scores: &[f6
                 let mut best = None::<(u32, Ent)>;
                 let mut last = None;
                 for x in list {
-                    let (place, code, pad) = (le32(x, 0), le16(x, 4), le16(x, 6));
+                    let (place, lp) = (le32(x, 0), f64::from_bits(le64(x, 4)));
                     let (pos, e) = entry(place, wix, at)?;
-                    if last.is_some_and(|p| p >= pos) || pad != 0 {
+                    if last.is_some_and(|p| p >= pos) {
                         return Err(E::WordLists);
                     }
-                    if !scored(code, &e) {
+                    if !scored(lp, &e) {
                         return Err(E::EntryScore);
                     }
                     last = Some(pos);
@@ -720,7 +702,7 @@ fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>, scores: &[f6
             if r.at != at {
                 return Err(E::RecordAt);
             }
-            if if matches!(at.find(), Found::One(_)) { !scored(r.code, &e) } else { r.code != 0 } {
+            if if matches!(at.find(), Found::One(_)) { !scored(r.lp, &e) } else { r.lp.to_bits() != 0 } {
                 return Err(E::EntryScore);
             }
             with_id += 1;
@@ -736,7 +718,7 @@ fn check_words<'b>(sec: &impl Fn(usize) -> &'b [u8], src: &Src<'_>, scores: &[f6
             return Err(E::RecordSide);
         }
         match r.at {
-            At::NONE if r.code != 0 => return Err(E::EntryScore),
+            At::NONE if r.lp.to_bits() != 0 => return Err(E::EntryScore),
             At::NONE => {}
             _ => named += 1,
         }
@@ -876,11 +858,11 @@ impl Tables {
     /// The record of the word with model id `id`.
     #[inline]
     pub(crate) fn rec(&self, w: &mut Window, id: u32) -> Rec {
-        Rec::from_le(&w.arr(&self.img, self.at[REC].0 + 20 * id as usize))
+        Rec::from_le(&w.arr(&self.img, self.at[REC].0 + ELEM[REC] * id as usize))
     }
     #[inline]
     pub(crate) fn rec_in(&self, b: &impl Bytes, id: u32) -> Rec {
-        Rec::from_le(&b.arr(self.at[REC].0 + 20 * id as usize))
+        Rec::from_le(&b.arr(self.at[REC].0 + ELEM[REC] * id as usize))
     }
 
     /// Where the entries of the lexicon's word `wix` are.
@@ -889,12 +871,12 @@ impl Tables {
         At(u32::from_le_bytes(b.arr(self.at[WORD_AT].0 + 4 * wix as usize)))
     }
 
-    /// The list `k` of a word with several entries: (place, score number), best first.
-    pub(crate) fn several<'b>(&'b self, b: &'b impl Bytes, k: u32) -> impl Iterator<Item = (u32, u16)> + 'b {
+    /// The list `k` of a word with several entries: (place, score), best first.
+    pub(crate) fn several<'b>(&'b self, b: &'b impl Bytes, k: u32) -> impl Iterator<Item = (u32, f64)> + 'b {
         let ends: [u8; 8] = b.arr(self.at[MULTI_OFF].0 + 4 * k as usize);
         (le32(&ends, 0)..le32(&ends, 4)).map(move |j| {
-            let x: [u8; 8] = b.arr(self.at[MULTI].0 + 8 * j as usize);
-            (le32(&x, 0), le16(&x, 4))
+            let x: [u8; ELEM[MULTI]] = b.arr(self.at[MULTI].0 + ELEM[MULTI] * j as usize);
+            (le32(&x, 0), f64::from_bits(le64(&x, 4)))
         })
     }
 

@@ -1,5 +1,5 @@
 //! The core's part of the prediction index and the capped scores of the lexicon's core precompiled (docs/spec/prediction-index-binary.md):
-//! `predidx-core.sjpi`, magic `SJPI0001`, format version 4, little-endian. `encode` writes the two large tables of a built `IndexCore`
+//! `predidx-core.sjpi`, magic `SJPI0001`, format version 5, little-endian. `encode` writes the two large tables of a built `IndexCore`
 //! (`ents`, `rd_to_lex`), the two tables of the capped core they were built from (its entries and its overlay bits) and
 //! the tables in reading order (`order`) into one image; `load` is the loader's order on an image: the header's bounds, the content hash, the binding to this run's lexicon file
 //! and model, then every structural check, every time, and only then a `CappedCore` that reads its entries in place, with an `IndexCore`
@@ -16,8 +16,9 @@ use std::sync::Arc;
 pub const MAGIC: &[u8; 8] = b"SJPI0001";
 /// 2: the capped entries and the overlay bits joined the file (two more sections, a longer header). 3: the tables in reading order joined it
 /// (fourteen more sections), and with them the binding to the model's side files and the profiles' numbers. 4: the prefixes and their buckets, which
-/// nothing reads any more, left it (three sections). A file of an earlier version is refused (`Version`).
-pub const VERSION: u32 = 4;
+/// nothing reads any more, left it (three sections). 5: the records hold the scores themselves, not numbers of a list of the different ones, which
+/// could not be more than 65,535 (one section less). A file of an earlier version is refused (`Version`).
+pub const VERSION: u32 = 5;
 /// The file's name in the lexicon's data folder, beside `lexicon-core.sjlx`.
 pub const FILE: &str = "predidx-core.sjpi";
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
@@ -32,9 +33,9 @@ pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
 /// queries have a copy each, `Lm::prob_c_kn_seen` and `Blend::pb`, which the tests of the queries compare), the class term (`PrefixTabHead::put`, `Lm::unseen_most_of`), `pow10`, `word_term`, the bounds' scale and rounding (`order::Scale`), the
 /// numbering of the syllables, prefixes and first characters. A file of another version is refused. The tests
 /// `the_fixed_input_builds_the_pinned_image` fail when the derivation changes and this does not.
-pub const DERIVE_VERSION: u32 = 5;
-/// The largest file accepted, 96 MiB: at least twice the shipped file (about 43 MB).
-pub const MAX_FILE: u64 = 96 << 20;
+pub const DERIVE_VERSION: u32 = 6;
+/// The largest file accepted, 192 MiB: at least twice the shipped file.
+pub const MAX_FILE: u64 = 192 << 20;
 // An entry position is a `u32`: a file within the cap holds fewer entries than that.
 const _: () = assert!(MAX_FILE / (ENT_BYTES as u64) < u32::MAX as u64);
 
@@ -52,8 +53,8 @@ const PARAMS_AT: usize = 248;
 /// The scales of the bounds of the two profiles, (`lo`, `step`) each.
 const SCALE_AT: usize = 280;
 const SEGS_AT: usize = 312;
-pub(crate) const HASH_AT: usize = 600;
-pub(crate) const HEADER_LEN: usize = 632;
+pub(crate) const HASH_AT: usize = 584;
+pub(crate) const HEADER_LEN: usize = 616;
 // The section table ends where the hash field starts, and the hash field ends the header.
 const _: () = assert!(SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN);
 
@@ -146,7 +147,7 @@ pub enum PredidxError {
     CappedOrder,
     /// A reading's capped entries are not the strings the lexicon lists under it, each as often.
     CappedEntry,
-    /// More syllables, first characters, distinct scores or entries than the tables in reading order can number (when an index is made).
+    /// More syllables, first characters or entries than the tables in reading order can number (when an index is made).
     Limits,
     /// `rec`, `word_at`, `rx`, `ub` or `s2` does not have one element per word, entry or model id.
     OrderLen,
@@ -161,7 +162,7 @@ pub enum PredidxError {
     /// `multi_off`, `multi`: the lists do not tile, are not numbered in the words' order, have fewer than two entries or are not best first; or
     /// the words together do not name every entry once.
     WordLists,
-    /// A score number of `rec` or `multi` that is not the entry's score.
+    /// A score of `rec` or `multi` that is not the entry's, or one where there is no entry or a list has them.
     EntryScore,
     /// `rec`: not where the lexicon's word of that model id is, or a word the lexicon does not have.
     RecordAt,
@@ -171,8 +172,6 @@ pub enum PredidxError {
     CharStart,
     /// `fc_off`, `fc_list`: not exactly the first characters of a group's words.
     FirstChars,
-    /// `scores`: not finite or not strictly ascending.
-    Scores,
     /// `sum_off`, `sum_head`: not one element per group, or offsets that fall or leave `sum_cls`.
     SumOffsets,
     /// `sum_cls`: a group's classes not strictly ascending or past the model's.

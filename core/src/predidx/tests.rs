@@ -6,6 +6,7 @@
 use super::*;
 use crate::lm::{CappedLexicon, Profile};
 use crate::predict::{compat_words, predict, units_of, Mode};
+use std::fmt::Write;
 use std::path::PathBuf;
 
 /// The first syllable met gets the lowest id: `ㄇㄚ` is id 0 and `ㄅㄚ` id 1, the reverse of their names' order (the lexicon file sorts readings
@@ -606,8 +607,8 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
 /// made the derivation version 2 and moved the hash from c296b646…. Version 2 of the lexicon file's format moved it again, from e457c744…,
 /// with no change to the derivation: the image holds the hash of the lexicon file it is bound to, and that file's header changed. Version 3 of
 /// the format, with the tables in reading order, made the derivation version 4; since then the model has both side files, and a second image
-/// neither. Version 4 of the format, without the prefixes' buckets, made it 5.)
-const PINNED: [&str; 2] = ["67ee147f72c10302155a96fb34805f2dfa5c110d30940dd92a2eac4c480b7991", "53ea0a47a460347a0a3b377d118d733f504c393690d52e05e5c31c6385ab47a6"];
+/// neither. Version 4 of the format, without the prefixes' buckets, made it 5, version 5, with the scores in the records, 6.)
+const PINNED: [&str; 2] = ["714bf037d2f1291ceb2c6a91e3af894e3d0dc48fd63de0857fc7e80a5b0a4209", "2dcfefb5c8430c14d49fc918d6cf33f0f0091704c91dff08dc6ec5ced2cf9b7f"];
 
 #[test]
 fn the_fixed_input_builds_the_pinned_image() {
@@ -621,7 +622,7 @@ fn the_fixed_input_builds_the_pinned_image() {
     });
     // The scores are log10 of counts: pinned where the other float goldens are made (macOS); elsewhere the last bit is the platform's.
     if cfg!(target_os = "macos") {
-        assert_eq!((DERIVE_VERSION, images.each_ref().map(String::as_str)), (5, PINNED), "the derivation changed: add one to DERIVE_VERSION and pin the new hashes");
+        assert_eq!((DERIVE_VERSION, images.each_ref().map(String::as_str)), (6, PINNED), "the derivation changed: add one to DERIVE_VERSION and pin the new hashes");
     }
     let t = toy("pinned-errors");
     // Without the lexicon file there is nothing to bind to: use a fresh dir with no open
@@ -671,7 +672,7 @@ fn the_shipped_index_mapped_equals_the_index_built() {
     let image = build_image(&d, &lm_path).unwrap();
     assert_eq!(image, encode(&capped, &built, &Bind::of(&base, &lm), TOOL), "two builds, the same bytes");
     println!("predidx: the shipped image is {} bytes", image.len());
-    let names = ["ents", "rd_to_lex", "capped_ents", "cap_bits", "rec", "multi_off", "multi", "word_at", "rx", "ub", "s2", "sum_head", "sum_off", "sum_cls", "fc_off", "fc_list", "char_start", "scores"];
+    let names = ["ents", "rd_to_lex", "capped_ents", "cap_bits", "rec", "multi_off", "multi", "word_at", "rx", "ub", "s2", "sum_head", "sum_off", "sum_cls", "fc_off", "fc_list", "char_start"];
     assert_eq!(names.len(), NSEG);
     for (name, (off, len)) in names.iter().zip(container(&image).unwrap()) {
         println!("predidx: section {name} at {off}, {len} bytes");
@@ -756,6 +757,50 @@ fn the_shipped_index_reads_the_same_from_every_backing() {
     }
     drop((cached, whole, owned, base));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A lexicon may have a score of its own for every word: 70,000 of them, more than 16 bits number (format 4 had such a number, and no index could be made
+/// of such a lexicon, with a file or without). The index made without a file, the one read from its file and the one that maps it are the same and give the
+/// same rows, and the rows hold the words' own scores.
+#[cfg(unix)]
+#[test]
+fn as_many_scores_as_words() {
+    const N: u32 = 70_000;
+    let tones = ["", "ˊ", "ˇ", "ˋ"];
+    let score = |i: u32| -3.0 - f64::from(i * 7919 % N) / 16_384.0;
+    let word = |i: u32| -> String { [0x4E00 + i / 300, 0x5E00 + i % 300].into_iter().filter_map(char::from_u32).collect() };
+    let mut text = String::from(BASE);
+    for i in 0..N {
+        let (a, b) = (tones[i as usize % 4], tones[i as usize / 4 % 4]);
+        writeln!(text, "ㄆㄚ{a}-ㄇㄚ{b} {} {}", word(i), score(i)).unwrap();
+        // Some words have a second reading, with another score.
+        if i % 50 == 0 {
+            writeln!(text, "ㄈㄚ{a}-ㄇㄚ{b} {} {}", word(i), score(i) - 9.0).unwrap();
+        }
+    }
+    let t = toy_of("many-scores", &text, toy_lm_with(2));
+    let distinct: std::collections::HashSet<u64> = t.built.tables().0.iter().map(|e| e.lp.to_bits()).collect();
+    assert!(distinct.len() > N as usize, "premise: {} different scores", distinct.len());
+    t.built.check_derived(&t.lm).unwrap();
+    let path = t.dir.join(FILE);
+    crate::lexbin::write_atomic(&path, &t.image).unwrap();
+    let open = |mode| Arc::new(open_mode(&path, t.base.clone(), &t.lm, Some(&no_demote()), mode).unwrap());
+    let cores = [Arc::new(capped_of(&t.base, &t.dir, &t.lm)), open(crate::engine::AssetMode::MemoryFirst), open(crate::engine::AssetMode::SpeedFirst)];
+    let mut rows = Vec::new();
+    for (core, name) in cores.iter().zip(["no file", "read", "mapped"]) {
+        let capped = CappedLexicon::layered(t.base.clone(), core.clone(), &t.lm, None).unwrap();
+        let idx = capped.predict_index(&t.lm);
+        t.built.same_as(core.index().unwrap()).unwrap();
+        let row = ["ㄆㄚ", "ㄆ", "ㄈㄚˊ", "ㄆㄚˋ ㄇ", "ㄆㄚˇ ㄇㄚˊ", "ㄇ"].map(|k| {
+            [Profile::Chat, Profile::Formal].map(|p| ["<s>", "媽"].map(|v| predict(idx, &t.lm, t.lm.scoring(p), v, &units_of(k), Mode::P, 40).into_iter().map(|x| (x.0, x.1.to_bits(), x.2, x.3)).collect::<Vec<_>>()))
+        });
+        assert!(row[0][0][0].len() == 40, "premise: {name}: a full row");
+        rows.push(row);
+    }
+    assert!(rows[0] == rows[1] && rows[0] == rows[2], "the same rows with a file and without");
+    // The words are not in the model: their order is that of their scores.
+    let best = (0..N).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
+    assert_eq!(rows[0][1][0][0][0].0, word(best), "the word with the best score is first");
 }
 
 /// A read that fails in the middle of a query (the file cut short where each section starts, in turn) ends the query with the fixed message or does not touch
