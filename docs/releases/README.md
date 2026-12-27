@@ -8,13 +8,13 @@
 
   | 中文名 | 代號 | 舊代號 | 檔案 | 規模的單位 | 目前這一版 |
   |---|---|---|---|---|---|
-  | 通語（語言模型） | SJ-LM | `model-vN` | `bigram.sjlm` | 二元組合條數 | `sj-lm-7-9.7m` ＝ SJ-LM-7-9.7M（9,709,510 條，詞彙 396,927；舊：model-v6 ＝ SJ-LM-6-9.1M） |
-  | 辨類（詞類） | SJ-WC | `classes-vN` | `classes.sjc` | 詞類數 | `sj-wc-6-512c` ＝ SJ-WC-6-512C（舊：classes-v5 ＝ SJ-WC-5-512C） |
-  | 承接（平滑） | SJ-KN | `kn-vN` | `kn.sjkn` | 詞彙數 | `sj-kn-2-397k` ＝ SJ-KN-2-397K（詞彙 396,927；舊：kn-v1 ＝ SJ-KN-1-353K） |
-  | 連文（前兩個詞，書面） | SJ-CX | （新） | `trigram.sjt3` | 三元組合條數 | `sj-cx-3-7.7m` ＝ SJ-CX-3-7.7M（7,700,964 條，`SJT30002`；舊：`sj-cx-2-7.7m`、`sj-cx-1-7.7m`） |
-  | 連文（前兩個詞，聊天） | SJ-CX | （新） | `trigram-chat.sjt3` | 三元組合條數 | `sj-cx-3-950k` ＝ SJ-CX-3-950K（950,000 條，`SJT30002`；舊：`sj-cx-2-950k`） |
-  | 會意（語意校正） | SJ-SR | `tinylm-vN` | `tinylm.sjtl` | 參數數 | `sj-sr-10-31m` ＝ SJ-SR-10-31M（30,566,400 參數，版本號跳過 9；舊：`sj-sr-8-15m` ＝ SJ-SR-8-15M（14,646,912 參數），`sj-sr-7-15m` ＝ SJ-SR-7-15M，`sj-sr-6-14m` ＝ SJ-SR-6-14M，tinylm-v5 ＝ SJ-SR-5-14M） |
-  | 常談（口語表） | SJ-CL | （新） | `colloquial.sjlm` | 詞彙數 | `sj-cl-2-69k` ＝ SJ-CL-2-69K（詞彙 69,457；舊：`sj-cl-1-68k`） |
+  | 通語（語言模型） | SJ-LM | `model-vN` | `bigram.sjlm` | 二元組合條數 | `sj-lm-8-18m` ＝ SJ-LM-8-18M（18,000,000 條，詞彙 650,467，`SJLM0002`；舊：`sj-lm-7-9.7m` ＝ SJ-LM-7-9.7M，`model-v6` ＝ SJ-LM-6-9.1M） |
+  | 辨類（詞類） | SJ-WC | `classes-vN` | `classes.sjc` | 詞類數 | `sj-wc-7-512c` ＝ SJ-WC-7-512C（μ = 0.65，詞彙 650,467；舊：`sj-wc-6-512c` ＝ SJ-WC-6-512C，`classes-v5` ＝ SJ-WC-5-512C） |
+  | 承接（平滑） | SJ-KN | `kn-vN` | `kn.sjkn` | 詞彙數 | `sj-kn-3-650k` ＝ SJ-KN-3-650K（詞彙 650,467，ΣN′ = 89,585,403；舊：`sj-kn-2-397k` ＝ SJ-KN-2-397K，`kn-v1` ＝ SJ-KN-1-353K） |
+  | 連文（前兩個詞，統一表） | SJ-CX | （新） | `trigram.sjt3` | 三元組合條數 | `sj-cx-4-11m` ＝ SJ-CX-4-11M（11,000,000 條，`SJT30002`，自 v1.4.0 起聊天與書面共用；舊：`sj-cx-3-7.7m`、`sj-cx-2-7.7m`、`sj-cx-1-7.7m`） |
+  | 連文（前兩個詞，聊天；已退役） | SJ-CX | （新） | `trigram-chat.sjt3` | 三元組合條數 | 自 v1.4.0 起退役（由統一連文表 `sj-cx-4-11m` 取代；舊版留存 `sj-cx-3-950k`、`sj-cx-2-950k`） |
+  | 會意（語意校正） | SJ-SR | `tinylm-vN` | `tinylm.sjtl` | 參數數 | `sj-sr-11-31m` ＝ SJ-SR-11-31M（30,566,912 參數，`SJTL0007`；舊：`sj-sr-10-31m` ＝ SJ-SR-10-31M（30,566,400 參數，版本號跳過 9），`sj-sr-8-15m` ＝ SJ-SR-8-15M（14,646,912 參數），`sj-sr-7-15m`、`sj-sr-6-14m`、`tinylm-v5` ＝ SJ-SR-5-14M） |
+  | 常談（口語表；已退役） | SJ-CL | （新） | `colloquial.sjlm` | 詞彙數 | 自 v1.4.0 起退役（不配對 `sj-sr-11-31m`；舊版留存 `sj-cl-2-69k`、`sj-cl-1-68k`） |
 
   連文的第一版原本以 `trigram-v1` 建立，還沒有任何地方下載就改成 `sj-cx-1-7.7m`（舊的 Release 刪除）。
 
