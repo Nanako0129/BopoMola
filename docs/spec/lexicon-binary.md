@@ -8,7 +8,7 @@
 
 - **建**：`shanjie-eval lexbin build --out <檔> [--lexicon <資料夾>]`（§7）。用和執行時同一段程式（`engine::load_lexicon_core_text`，名單層開、目前的 neutral delta）從文字建好主詞庫，數字表用文字模式的同一個 `DigitTable::parse` 從資料夾的 `digits.tsv` 建，再一起寫成檔。
 - **讀**：引擎建主詞庫時（`engine::load_lexicon_core`）資料目錄裡有 `lexicon-core.sjlx` 就映射它（§5）；沒有就照舊從文字建。評測 CLI 與 `shanjie-replay` 的 `--lexicon-bin <檔>` 強制映射指定的檔。
-- 從文字建的主詞庫也存成同一種影像（只在記憶體，`Core::from_parts`；檔頭的雜湊欄位留零，不花時間算），所以兩條路讀表的程式完全相同；差別只在位元組來自配置的記憶體還是映射的檔。這份記憶體裡的影像不含數字表（8 個數字段都是空的）：文字模式的引擎照舊自己讀 `digits.tsv`（`engine::load_digit_table`），建出來的 `DigitTable` 是同樣版面的 8 段（自己的一塊記憶體），和映射的那一份逐位元組相同、由同一段程式讀。影像一次配到最終長度，建置的表邊寫邊釋放（寫完一段就放掉那張表）。文字超過影像的上限（§4.3：音節名個數、`manual`／`variants`／`overlay_extra` 的列數、異體列 `less`／`more` 的字串長度、手動詞的字數、手動列與異體列讀音的音節數（讀音含 64 個以上的 `-` 就拒絕）；影像總長超過 `MAX_FILE`（64 MiB）時回 `Size`）時，文字建法回一般的載入錯誤（`Error::LexiconCap`，帶那一條的錯誤種類），不 panic：`Core::from_parts` 走 `lexbin::decode`，和讀檔共用同一段解碼與 `container` 的版面檢查。文字建法不跑 `validate`，所以只有 `validate` 查的不變量（例如主讀音表的讀音超過 64 個音節、音節名超過 32 位元組或含控制字元）不在文字建法裡擋，只在 `lexbin build` 與讀檔時查，那兩處會明確失敗。
+- 從文字建的主詞庫也存成同一種影像（只在記憶體，`Core::from_parts`；檔頭的雜湊欄位留零，不花時間算），所以兩條路讀表的程式完全相同；差別只在位元組來自配置的記憶體還是映射的檔。這份記憶體裡的影像不含數字表（8 個數字段都是空的）：文字模式的引擎照舊自己讀 `digits.tsv`（`engine::load_digit_table`），建出來的 `DigitTable` 是同樣版面的 8 段（自己的一塊記憶體），和映射的那一份逐位元組相同、由同一段程式讀。影像一次配到最終長度，建置的表邊寫邊釋放（寫完一段就放掉那張表）。文字超過影像的上限（§4.3：音節名個數、`manual`／`variants`／`overlay_extra` 的列數、異體列 `less`／`more` 的字串長度、手動詞的字數、手動列與異體列讀音的音節數（讀音含 64 個以上的 `-` 就拒絕）；影像總長超過 `MAX_FILE`（128 MiB）時回 `Size`）時，文字建法回一般的載入錯誤（`Error::LexiconCap`，帶那一條的錯誤種類），不 panic：`Core::from_parts` 走 `lexbin::decode`，和讀檔共用同一段解碼與 `container` 的版面檢查。文字建法不跑 `validate`，所以只有 `validate` 查的不變量（例如主讀音表的讀音超過 64 個音節、音節名超過 32 位元組或含控制字元）不在文字建法裡擋，只在 `lexbin build` 與讀檔時查，那兩處會明確失敗。
 
 ## 2. 檔頭
 
