@@ -53,6 +53,16 @@ public enum PanelPlacement {
         return (NSPoint(x: x, y: top), index)
     }
 
+    /// docs/spec/keys-and-composition.md §9.4: the bottom-left corner of the 英/中 hint's capsule, above the line. `textInset` is how far its
+    /// text starts from its left edge, so the text, not the capsule, lines up with the composed text, as the candidate bar's does
+    /// (`alignOffset`); with the capsule's edge on the line the text sat 12.5 pt to the right of it (macOS VM, 2026-12-27). Kept inside
+    /// `visible`, the visible frame of the screen that holds the line; `nil` when there is no screen.
+    public static func hintOrigin(line: NSRect, size: NSSize, textInset: CGFloat, visible: NSRect?) -> NSPoint {
+        let x = line.minX - textInset, y = line.maxY + gap
+        guard let visible else { return NSPoint(x: x, y: y) }
+        return NSPoint(x: max(visible.minX, min(x, visible.maxX - size.width)), y: min(y, visible.maxY - size.height))
+    }
+
     /// docs/spec/english-mixed.md §10.3: the bottom-left corner of the explanation window. The screen is the one
     /// holding the caret (the main one when the caret is unknown). A caret in the upper half of that screen puts the window in the
     /// middle of the lower half of its visible frame, a caret in the lower half in the middle of the upper half, so the window never
