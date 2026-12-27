@@ -190,16 +190,21 @@ impl TinyLm {
         planned_epoch: Option<u64>,
         after_borrow: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
-        let seqs = cands
-            .iter()
-            .map(|c| self.sequence(k, c))
-            .collect::<Result<Vec<_>, _>>()?;
-        if seqs.iter().all(|(q, st)| q.len() <= *st) {
-            return Ok(vec![0.0; seqs.len()]);
-        }
-        // Snapshot both epochs before borrowing `scratch`, so a clear arriving between
-        // `borrow_scratch()` and the lock body (or after a `RerankJob` was planned)
-        // cannot lose its `try_lock` and leave stale rows retained under the new epoch.
+        self.rerank_ll_kept_with_hooks(be, cands, k, planned_epoch, || {}, after_borrow)
+    }
+
+    fn rerank_ll_kept_with_hooks(
+        &self,
+        be: Backend,
+        cands: &[&str],
+        k: &str,
+        planned_epoch: Option<u64>,
+        during_seq: impl FnOnce(),
+        after_borrow: impl FnOnce(),
+    ) -> Result<Vec<f64>, TinyLmError> {
+        // Snapshot both epochs before tokenization and before borrowing `scratch`, so a clear
+        // arriving during `sequence()` or between `borrow_scratch()` and the lock body (or after
+        // a `RerankJob` was planned) cannot leave stale rows retained under the new epoch.
         let pred_at_entry = planned_epoch
             .unwrap_or_else(|| self.pred_epoch.load(std::sync::atomic::Ordering::SeqCst));
         let tree_at_entry = self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst);
@@ -207,6 +212,14 @@ impl TinyLm {
             self.pred_epoch.load(std::sync::atomic::Ordering::SeqCst) != pred_at_entry
                 || self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst) != tree_at_entry
         };
+        let seqs = cands
+            .iter()
+            .map(|c| self.sequence(k, c))
+            .collect::<Result<Vec<_>, _>>()?;
+        during_seq();
+        if seqs.iter().all(|(q, st)| q.len() <= *st) {
+            return Ok(vec![0.0; seqs.len()]);
+        }
         let mut loan = self.borrow_scratch();
         after_borrow();
         let scratch = loan.as_mut();
@@ -671,5 +684,55 @@ mod tests {
         );
         stale.ran();
         assert_eq!(kept(&m), 0);
+    }
+
+    #[test]
+    fn concurrent_clear_during_tokenization_retains_no_nodes() {
+        let (m, fresh) = (model(), model());
+        let bits = |ll: Vec<f64>| ll.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        m.rerank_ll_kept(Backend::Plain, &["今天", "金田"], "昨天")
+            .unwrap();
+        assert!(kept(&m) > 0);
+        // Clear completes after entry epoch snapshot and during tokenization, before `borrow_scratch()`.
+        let got = m
+            .rerank_ll_kept_with_hooks(
+                Backend::Plain,
+                &["明天", "明田"],
+                "昨天",
+                None,
+                || m.forget_pred_prefix(),
+                || {},
+            )
+            .unwrap();
+        let want = fresh
+            .rerank_ll_with(Backend::Plain, &["明天", "明田"], "昨天")
+            .unwrap();
+        assert_eq!(bits(got), bits(want));
+        assert_eq!(
+            kept(&m),
+            0,
+            "direct rerank must not retain rows when cleared during tokenization"
+        );
+    }
+
+    #[test]
+    fn non_tree_borrower_wipes_stale_tree_on_acquire() {
+        let m = model();
+        m.rerank_ll_kept(Backend::Plain, &["今天", "金田"], "昨天")
+            .unwrap();
+        assert!(kept(&m) > 0);
+        // Simulate a clear that bumped `tree_epoch` while the slot was held (so `try_lock` missed).
+        m.tree_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // A subsequent non-tree borrower (e.g. `ll_many`) acquires `scratch` via `borrow_scratch()`.
+        let mut loan = m.borrow_scratch();
+        let nodes_while_held = loan
+            .as_mut()
+            .tree
+            .as_ref()
+            .map_or(0, |t| t.nodes.len());
+        assert_eq!(
+            nodes_while_held, 0,
+            "stale rerank tree must be wiped immediately upon scratch acquire, not deferred until return"
+        );
     }
 }

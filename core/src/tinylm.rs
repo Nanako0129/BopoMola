@@ -3619,6 +3619,10 @@ impl TinyLm {
     /// `masked` (same order as `cands`; empty, or a missing entry, is false) marks the candidates that cannot be chosen: the caller's
     /// `manual_mask`, made once with the decoder's first candidate as the base (docs/spec/decoder.md §7); the threshold and the scores still use the
     /// whole list.
+    ///
+    /// Privacy (docs/spec/privacy.md §5.2): on `Backend::Plain` (non-Apple), scored token IDs and rows are retained in the model's `scratch`
+    /// prefix tree across calls; direct callers without an `Engine` should call [`TinyLm::forget_pred_prefix`] or [`TinyLm::trim_memory`] when
+    /// ending a session if the model stays alive idle.
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
@@ -3922,12 +3926,14 @@ impl TinyLm {
         match self.scratch.try_lock() {
             Ok(mut g) => {
                 g.get_or_insert_with(make);
+                sync_pred(&mut g, self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst));
                 ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::Poisoned(e)) => {
                 let mut g = e.into_inner();
                 self.scratch.clear_poison();
                 g.get_or_insert_with(make);
+                sync_pred(&mut g, self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst));
                 ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(make()),
@@ -4415,6 +4421,8 @@ impl TinyLm {
     /// `level` (`colloquial::guarded_pick`). `masked` masks the candidates as in `rerank`, in the fused pick and in its fallback. The engine
     /// and the evaluation CLI both call this one function. Returns the chosen index and the raw LLs, as `rerank` does.
     #[allow(clippy::too_many_arguments)]
+    /// Like [`TinyLm::rerank`], applying colloquial-tier parameters and guards. Direct callers on `Backend::Plain` share the same
+    /// `RerankTree` retention lifecycle documented on [`TinyLm::rerank`].
     pub fn rerank_colloquial(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
