@@ -7,7 +7,7 @@
   "trigram.sjt3": "f4407990cd682597df2f943463134900c1d057d757a92b75b7a50bd64e2a0146"
  },
  "decode_packs_sha256": {
-  "acg-add.tsv": "9cca0315c034c0a36a12eb1ef7729c9db1af7ffe8fd0fdbd1bb73e2683494853",
+  "acg-add.tsv": "b4ae1f086c3b9a03c08c458e2c7c099adcbfbc379f018a545574fbed35009ea6",
   "it-add.tsv": "289bec8d023c7c177f73972a3893f915c06adf36f1c96d15e3d57b6a97e02fb5"
  },
  "dropped_by_lexicon_rule": 0,
@@ -15,7 +15,7 @@
   "quotes-add.tsv": {
    "bytes": 27525,
    "lines": 303,
-   "sha256": "aad59a42da07c59d5e6375d714f501fd87d5a796e2bbc1d645fb1fa924c205d0"
+   "sha256": "dc12d4b84662d65956163532997e748479e2f227f1e5a95cdd39938bc5444c5a"
   }
  },
  "first_without_quote_pack": {
@@ -35,5 +35,5 @@
   "too short": 3
  },
  "unreadable": 0,
- "version": "aad59a42"
+ "version": "dc12d4b8"
 }

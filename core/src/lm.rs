@@ -1431,6 +1431,9 @@ impl Lm {
                     lm.tri_chat = TriSlot::Loaded(Some(Arc::clone(arc)));
                     chat_used_unified = true;
                 } else if let Some(side) = beside(path, tri_file(Profile::Formal)).map_err(|_| LmError::TriTable)? {
+                    // SAFETY: nothing rewrites this file in place while `TempMapped` is alive. The App's Resources and a user's data/lm are
+                    // replaced only by rename (scripts/install-ime.sh, the installer, the Homebrew cask), and tools/build_trigram.py writes a
+                    // temp file and renames it onto the target.
                     let staged = unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::TriTable)?;
                     let arc = Arc::new(Tri::parse_staged(staged, lm.v, &lm.sha)?);
                     shared_formal = Some(Arc::clone(&arc));

@@ -13,7 +13,9 @@
 v 是前一個詞（句首為 "<s>"）；走完後每條路徑加句尾項再穩定排序一次。
 """
 import array
+import bisect
 import collections
+import collections.abc
 import copy
 import hashlib
 import math
@@ -63,6 +65,136 @@ def _f64_arr(mv, off, n):
     if sys.byteorder != "little":
         a.byteswap()
     return a
+
+
+class _V2EdgeMap(collections.abc.Mapping):
+    """Read-only dict-like view of one SJLM0002 context's edges `[lo, hi)` backed by flat `u32` arrays."""
+    __slots__ = ("_edges", "_lo", "_hi", "_cnt_ov_idx", "_cnt_ov_val")
+
+    def __init__(self, edges, lo, hi, cnt_ov_idx, cnt_ov_val):
+        self._edges = edges
+        self._lo = lo
+        self._hi = hi
+        self._cnt_ov_idx = cnt_ov_idx
+        self._cnt_ov_val = cnt_ov_val
+
+    def _count_at(self, j, packed):
+        cl = packed >> 24
+        if cl != 255:
+            return cl
+        k = bisect.bisect_left(self._cnt_ov_idx, j)
+        return self._cnt_ov_val[k]
+
+    def _find(self, w):
+        lo, hi, edges = self._lo, self._hi, self._edges
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            mw = edges[mid] & 0x00FFFFFF
+            if mw < w:
+                lo = mid + 1
+            elif mw > w:
+                hi = mid
+            else:
+                return mid
+        return -1
+
+    def get(self, key, default=None):
+        if not isinstance(key, int) or key < 0:
+            return default
+        j = self._find(key)
+        if j < 0:
+            return default
+        return self._count_at(j, self._edges[j])
+
+    def __getitem__(self, key):
+        if not isinstance(key, int) or key < 0:
+            raise KeyError(key)
+        j = self._find(key)
+        if j < 0:
+            raise KeyError(key)
+        return self._count_at(j, self._edges[j])
+
+    def __contains__(self, key):
+        return isinstance(key, int) and key >= 0 and self._find(key) >= 0
+
+    def __len__(self):
+        return self._hi - self._lo
+
+    def __iter__(self):
+        edges = self._edges
+        for j in range(self._lo, self._hi):
+            yield edges[j] & 0x00FFFFFF
+
+
+class _V2CtxMap(collections.abc.Mapping):
+    """Read-only dict-like view of SJLM0002 contexts (`v_id -> (t, back, entries)`) without materializing 18M dicts."""
+    __slots__ = (
+        "_V", "_C", "_D", "_dense_off", "_tot_low", "_tot_ov_idx", "_tot_ov_val",
+        "_edges", "_cnt_ov_idx", "_cnt_ov_val", "_hi_idx", "_hi_back",
+    )
+
+    def __init__(self, V, C, D, dense_off, tot_low, tot_ov_idx, tot_ov_val, edges, cnt_ov_idx, cnt_ov_val, hi_idx, hi_back):
+        self._V = V
+        self._C = C
+        self._D = D
+        self._dense_off = dense_off
+        self._tot_low = tot_low
+        self._tot_ov_idx = tot_ov_idx
+        self._tot_ov_val = tot_ov_val
+        self._edges = edges
+        self._cnt_ov_idx = cnt_ov_idx
+        self._cnt_ov_val = cnt_ov_val
+        self._hi_idx = hi_idx
+        self._hi_back = hi_back
+
+    def _row(self, v):
+        lo, hi = self._dense_off[v], self._dense_off[v + 1]
+        deg = hi - lo
+        if deg == 0:
+            return None
+        tl = self._tot_low[v]
+        if tl == 255:
+            t = self._tot_ov_val[bisect.bisect_left(self._tot_ov_idx, v)]
+        else:
+            t = tl
+        if deg >= _SJLM_V2_HI_BACK_MIN_DEG:
+            back = self._hi_back[bisect.bisect_left(self._hi_idx, v)]
+        else:
+            D = self._D
+            edges = self._edges
+            kept_sum = 0.0
+            for j in range(lo, hi):
+                cl = edges[j] >> 24
+                c = self._cnt_ov_val[bisect.bisect_left(self._cnt_ov_idx, j)] if cl == 255 else cl
+                kept_sum += c - D
+            back = 1.0 - kept_sum / t
+        return (t, back, _V2EdgeMap(self._edges, lo, hi, self._cnt_ov_idx, self._cnt_ov_val))
+
+    def get(self, key, default=None):
+        if not isinstance(key, int) or key < 0 or key >= self._V:
+            return default
+        row = self._row(key)
+        return default if row is None else row
+
+    def __getitem__(self, key):
+        if not isinstance(key, int) or key < 0 or key >= self._V:
+            raise KeyError(key)
+        row = self._row(key)
+        if row is None:
+            raise KeyError(key)
+        return row
+
+    def __contains__(self, key):
+        return isinstance(key, int) and 0 <= key < self._V and self._dense_off[key] < self._dense_off[key + 1]
+
+    def __len__(self):
+        return self._C
+
+    def __iter__(self):
+        dense_off = self._dense_off
+        for v in range(self._V):
+            if dense_off[v] < dense_off[v + 1]:
+                yield v
 
 
 def kn_class_reps(vocab, cls):
@@ -202,7 +334,7 @@ class BigramLM:
         self.uni = tuple(uni)
 
         dense_off = _u32_arr(mv, p, V + 1); p += 4 * (V + 1)
-        tot_low = mv[p:p + V]; p += V
+        tot_low = bytes(mv[p:p + V]); p += V
         tot_ov_idx = _u32_arr(mv, p, n_ov_tot); p += 4 * n_ov_tot
         tot_ov_val = _u64_arr(mv, p, n_ov_tot); p += 8 * n_ov_tot
         edges = _u32_arr(mv, p, E); p += 4 * E
@@ -215,7 +347,6 @@ class BigramLM:
         if dense_off[0] != 0 or dense_off[1] != dense_off[2] or dense_off[V] != E:
             raise ValueError("SJLM0002 invalid dense_off")
 
-        self.ctx = {}
         tot_ov_k = 0
         cnt_ov_k = 0
         hi_k = 0
@@ -240,7 +371,6 @@ class BigramLM:
                 tot_ov_k += 1
             else:
                 t = tl
-            entries = {}
             kept_sum = 0.0
             edge_sum = 0
             prev_w = -1
@@ -258,21 +388,23 @@ class BigramLM:
                     cnt_ov_k += 1
                 else:
                     c = cl
-                entries[w] = c
                 edge_sum += c
                 kept_sum += c - D
             if edge_sum > t:
                 raise ValueError("SJLM0002 edge sum exceeds total")
-            back = 1.0 - kept_sum / t
             if deg >= _SJLM_V2_HI_BACK_MIN_DEG:
+                back = 1.0 - kept_sum / t
                 if hi_k >= n_hi_back or hi_idx[hi_k] != v:
                     raise ValueError("SJLM0002 hi_idx mismatch")
                 if struct.pack("<d", back) != bytes(mv[hi_back_off + 8 * hi_k:hi_back_off + 8 * (hi_k + 1)]):
                     raise ValueError("SJLM0002 hi_back bit mismatch")
                 hi_k += 1
-            self.ctx[v] = (t, back, entries)
         if nonempty != C or tot_ov_k != n_ov_tot or cnt_ov_k != n_ov_cnt or hi_k != n_hi_back:
             raise ValueError("SJLM0002 context/overflow count mismatch")
+        self.ctx = _V2CtxMap(
+            V, C, D, dense_off, tot_low, tot_ov_idx, tot_ov_val,
+            edges, cnt_ov_idx, cnt_ov_val, hi_idx, hi_back,
+        )
 
     def _load_kn(self, path, model_sha, beta, cls):
         with open(path, "rb") as f:
