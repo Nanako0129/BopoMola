@@ -7980,7 +7980,7 @@ impl TextService_Impl {
             };
             if let Some(c) = open {
                 self.clear_null_focus_defer();
-                let (shown, cursor, _) = std::mem::replace(&mut *self.last_preedit.borrow_mut(), (Vec::new(), 0, None));
+                let (shown, cursor, _) = std::mem::take(&mut *self.last_preedit.borrow_mut());
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
                 self.clear_cand_suspend_in_session();

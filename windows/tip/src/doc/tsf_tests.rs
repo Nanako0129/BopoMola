@@ -9,7 +9,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITfCompositionSink_Impl, ITfCompositionView, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfThreadMgr, ITfThreadMgrEx, TF_POPF_ALL,
+    CLSID_TF_ThreadMgr, ITfCompositionSink_Impl, ITfCompositionView, ITfContextOwnerCompositionServices, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfThreadMgr, ITfThreadMgrEx, TF_POPF_ALL,
     TF_TMAE_NOACTIVATETIP,
 };
 use windows_core::{Error, IUnknown, Ref, BOOL, HRESULT};
@@ -26,6 +26,8 @@ struct Log {
     /// The context and the cookie of the edit session that is running: the update comes in the middle of it. (The cookie `CreateContext` gives the
     /// owner reads nothing here; it goes with a text store of the app's own, which this context does not have.)
     session: RefCell<Option<(ITfContext, u32)>>,
+    /// Who was told of the end of a composition, in this order.
+    ends: RefCell<Vec<&'static str>>,
 }
 
 fn attrs(ctx: &ITfContext, ec: u32, range: &ITfRange, units: u32) -> Vec<i32> {
@@ -59,15 +61,26 @@ impl ITfContextOwnerCompositionSink_Impl for Owner_Impl {
         Ok(())
     }
     fn OnEndComposition(&self, _view: Ref<'_, ITfCompositionView>) -> Result<()> {
+        self.0.ends.borrow_mut().push("app");
         Ok(())
     }
 }
 
+/// The composition's sink. `left_at`: where the service left the caret, for `caret_past_text` when the app ends the composition, the call that
+/// `composition_terminated` makes.
 #[implement(ITfCompositionSink)]
-struct Service;
+struct Service {
+    ctx: ITfContext,
+    left_at: u32,
+    log: Rc<Log>,
+}
 
 impl ITfCompositionSink_Impl for Service_Impl {
-    fn OnCompositionTerminated(&self, _ec: u32, _composition: Ref<'_, ITfComposition>) -> Result<()> {
+    fn OnCompositionTerminated(&self, ec: u32, composition: Ref<'_, ITfComposition>) -> Result<()> {
+        self.log.ends.borrow_mut().push("service");
+        // SAFETY: live composition; `ec` can write while the end is announced.
+        let range = unsafe { composition.ok()?.GetRange()? };
+        caret_past_text(ec, &self.ctx, &range, Some(self.left_at));
         Ok(())
     }
 }
@@ -134,8 +147,13 @@ impl Rig {
     }
 
     fn apply(&self, highlight: (u32, u32), plan: DocEditPlan) -> Vec<Seen> {
+        self.apply_left_at(highlight, plan, out(highlight).cursor_utf16)
+    }
+
+    fn apply_left_at(&self, highlight: (u32, u32), plan: DocEditPlan, left_at: u32) -> Vec<Seen> {
+        let log = self.log.clone();
         self.session(move |ec, ctx, slot| {
-            let sink: ITfCompositionSink = Service.into();
+            let sink: ITfCompositionSink = Service { ctx: ctx.clone(), left_at, log }.into();
             let atoms = Atoms { composing: COMPOSING, active: ACTIVE };
             let applied = apply(ec, ctx, slot, &sink, atoms, &out(highlight), plan, false, &mut LastCharKind::Unknown).map_err(|e| Error::from_hresult(HRESULT(e.hr as i32)))?;
             assert!(applied, "highlight not applied");
@@ -277,16 +295,13 @@ fn the_caret_is_after_the_text_when_a_composition_ends() {
 
         // Ended by the app: the caret is where this service left it, or somewhere else.
         for (left_at, want) in [(3, 8), (1, 7)] {
-            rig.apply((2, 1), DocEditPlan::ALL);
+            rig.apply_left_at((2, 1), DocEditPlan::ALL, left_at);
             let before = caret(rig);
-            rig.session(move |ec, ctx, slot| {
-                let c = slot.borrow_mut().take().expect("composition");
-                // SAFETY: live composition.
-                let range = unsafe { c.composition.GetRange()? };
-                caret_past_text(ec, ctx, &range, Some(left_at));
-                // SAFETY: as above.
-                unsafe { c.composition.EndComposition(ec) }
-            });
+            rig.log.ends.borrow_mut().clear();
+            // SAFETY: live context; no edit session is open, as when a window loses the focus.
+            unsafe { rig.ctx.cast::<ITfContextOwnerCompositionServices>().unwrap().TerminateComposition(None) }.expect("terminate");
+            let _ = rig.slot.borrow_mut().take();
+            say(&format!("the end of a composition by the app was told to {:?}", rig.log.ends.borrow()));
             assert_eq!((before, caret(rig)), (7, want), "left at {left_at}");
             rig.session(|ec, ctx, _| {
                 // Back to the four units of the first part, for the next round.
