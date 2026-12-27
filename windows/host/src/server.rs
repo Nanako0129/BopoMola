@@ -314,14 +314,12 @@ const PREFETCH_BASE_FILES: [&str; 6] = [
     r"lm\classes.sjc",
     r"lm\kn.sjkn",
     r"lm\tinylm.sjtl",
-    r"lm\colloquial.sjlm",
+    r"lm\trigram.sjt3",
 ];
 
-fn prefetch_models(dir: &Path, profile_mode: u8) {
+fn prefetch_models(dir: &Path, _profile_mode: u8) {
     let data = dir.join("data");
-    // TRIGRAM-SLIM-2A (A0a): prefetch only the initial profile's trigram table (2 = forced formal; 0/1 start in chat).
-    let active_tri = if profile_mode == 2 { r"lm\trigram.sjt3" } else { r"lm\trigram-chat.sjt3" };
-    for rel in PREFETCH_BASE_FILES.into_iter().chain(std::iter::once(active_tri)) {
+    for rel in PREFETCH_BASE_FILES {
         let path = data.join(rel);
         let Ok(f) = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&path) else {
             continue;

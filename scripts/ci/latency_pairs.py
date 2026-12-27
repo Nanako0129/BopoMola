@@ -19,7 +19,7 @@ P99_RATIO = 1.15    # SLOWER when a cell's p99 ratio is above this: from 8 runs 
 SLOW_KEYS = 1       # SLOWER when a cell has more slow keys than this: same runs
 SLOW_US, SLOW_TIMES = 1000, 2     # a slow key: head at least 1 ms and at least 2 times over base
 SETTINGS = {"plain": [], "pred": ["--pred"]}
-SOURCES = ["lexicon", "predidx", "capped", "digits", "lmidx"]
+SOURCES = ["lexicon", "predidx", "capped", "lmidx", "digits"]
 T_BUILD, T_RUN = 600, 900     # seconds per command
 
 
@@ -101,7 +101,7 @@ def report(cells, p99_ratio, slow_keys, rounds):
 
 
 def check_sources(err):
-    """Every bundled file that has a precompiled form must have been read from it."""
+    """Every bundled file that has a precompiled form must have been read from it (including SJLM0002's embedded lmidx)."""
     lines = err.splitlines()
     for s in SOURCES:
         if "%s: source=mmap" % s not in lines:
@@ -125,27 +125,36 @@ def run(name, cmd, cwd, out, secs):
     return err
 
 
+def lm_needs_sjli(lm_path):
+    with open(lm_path, "rb") as f:
+        return f.read(8) == b"SJLM0001"
+
+
 def precompiled(tree, arm, work, out):
-    """The three files a release adds to the text and model files, built by the tree's own CLI into WORK (scripts/test-predidx-mapped.sh does the same).
-    The prediction index is built from a folder that already holds the lexicon image. Returns the replay's flags."""
+    """The precompiled files a release adds to the text and model files, built by the tree's own CLI into WORK (scripts/test-predidx-mapped.sh does the same).
+    The prediction index is built from a folder that already holds the lexicon image. Returns replay flags."""
     lex, tool, lm = os.path.join(work, arm), os.path.join(tree, "target/release/shanjie-eval"), os.path.join(tree, "data/lm/bigram.sjlm")
     os.makedirs(lex)
     src = os.path.join(tree, "data/lexicon")
     for f in os.listdir(src):
         if not f.endswith((".sjlx", ".sjpi", ".sjea")):
             os.symlink(os.path.join(src, f), os.path.join(lex, f))
-    sjlx, sjpi, sjli = (os.path.join(lex, f) for f in ("lexicon-core.sjlx", "predidx-core.sjpi", "bigram.sjli"))
+    sjlx, sjpi = (os.path.join(lex, f) for f in ("lexicon-core.sjlx", "predidx-core.sjpi"))
     run(arm + "-lexbin", [tool, "lexbin", "build", "--lexicon", lex, "--out", sjlx], tree, out, T_BUILD)
     run(arm + "-predidx", [tool, "predidx", "build", "--lexicon", lex, "--lm", lm, "--out", sjpi], tree, out, T_BUILD)
-    run(arm + "-lmidx", [tool, "lmidx", "build", "--lm", lm, "--out", sjli], tree, out, T_BUILD)
-    return ["--lexicon-bin", sjlx, "--predidx-bin", sjpi, "--lmidx-bin", sjli]
+    flags = ["--lexicon-bin", sjlx, "--predidx-bin", sjpi]
+    if lm_needs_sjli(lm):
+        sjli = os.path.join(lex, "bigram.sjli")
+        run(arm + "-lmidx", [tool, "lmidx", "build", "--lm", lm, "--out", sjli], tree, out, T_BUILD)
+        flags += ["--lmidx-bin", sjli]
+    return flags
 
 
 def measure(trees, sets, rounds, out):
     """trees: arm -> folder; sets: name -> rows file (one file for both arms). Returns cell name -> comparison."""
     cells = {}
     with tempfile.TemporaryDirectory() as work:
-        flags = {arm: precompiled(tree, arm, work, out) for arm, tree in trees.items()}
+        pre = {arm: precompiled(tree, arm, work, out) for arm, tree in trees.items()}
         for s, rows in sets.items():
             for setting, extra in SETTINGS.items():
                 got = {"base": [], "head": []}
@@ -154,7 +163,7 @@ def measure(trees, sets, rounds, out):
                         name = "%s-%s-r%d-%s" % (s, setting, r + 1, arm)
                         times = os.path.join(out, name + ".times")
                         err = run(name, [os.path.join(trees[arm], "target/release/shanjie-replay"), "--rows", rows, "--profile", "chat", "--rerank", "final",
-                                         *extra, *flags[arm], "--key-times", times], trees[arm], out, T_RUN)
+                                         *extra, *pre[arm], "--key-times", times], trees[arm], out, T_RUN)
                         check_sources(err)
                         with open(times) as f:
                             got[arm].append(parse_times(f.read()))

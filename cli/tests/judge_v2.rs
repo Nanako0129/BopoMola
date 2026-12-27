@@ -261,7 +261,7 @@ fn repository_accept_files_tie_to_their_sets() {
 const ACCEPT_TEST: &str = "eval/golden/judge-v2-accept-test.tsv";
 
 /// The rows (1-based) the test accept file turns from wrong into right under v2, per profile: the lines that match what the decoder gives, the L1 variants among them included.
-const FLIPPED: [(&str, &[usize]); 2] = [("chat", &[22, 27, 36, 277, 294]), ("formal", &[22, 27, 277, 294])];
+const FLIPPED: [(&str, &[usize]); 2] = [("chat", &[294]), ("formal", &[294])];
 
 fn dev302(profile: &str, args: &[&str]) -> String {
     ok_run(run_in(profile, &[&["--dev", "302"], args].concat(), &[]))

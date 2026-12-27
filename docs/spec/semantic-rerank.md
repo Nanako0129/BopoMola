@@ -45,7 +45,7 @@
 
 融合參數三組依 `RerankLevel`（0 保守、1 標準、2 積極）取用：版本 3 以上各有自己的值；版本 1、2 三個等級都用標準組。每一組都過同一個檢查（`valid_params`）：α 有限、τ 不是 NaN（可以是 +∞，等於沒有門檻）、δ ∈ [0, 1000]（`MAX_DELTA`；−0.0 視同 0）；任何一組不合法整個檔拒絕。取參數的方法：`TinyLm::params(profile, level)`；`alpha_tau_delta(profile)` 是標準組。
 
-出貨的會意 SJ-SR-10-31M 是版本 6：8 層、寬 512、8 頭、ctx 64、字表 10,378 個 id（含 `[SEP]`）、int8，30,927,424 bytes；邊界格式（旗標 bit 0 為 1），宣告的前文長度 L 是 62、政策鍵的門檻 K 是 4（見 5.2）。上一版 SJ-SR-8-15M 是版本 4（6 層、寬 384、6 頭、字表 10,351 個 id，14,886,880 bytes），沒有宣告前文長度。
+出貨的會意 SJ-SR-11-31M 是版本 7（`SJTL0007`）：8 層、寬 512、8 頭、ctx 64、字表 10,379 個 id（含 `[SEP]` 與 `[EOS]`）、int8，30,927,940 bytes；格式旗標為 3（bit 0 `[SEP]` ＋ bit 1 `[EOS]`），宣告的前文長度 L 是 62、政策鍵的門檻 K 是 4（見 5.2）。上一版 SJ-SR-10-31M 是版本 6（字表 10,378 個 id，30,927,424 bytes，無 `[EOS]`）。`colloquial.sjlm`（常談）自 v1.4.0 起退役不再隨 App 內附。
 
 ### 2.2 讀檔檢查
 
@@ -230,17 +230,15 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 - `Engine::load_colloquial(path)`：k 的詞集直接取自引擎自己的 `Lexicon`（`Colloquial::with_table_lexicon`，`Lexicon::is_overlay_only`；引擎建立時的 `mcbpmf-data.txt`、`overlay-add.tsv` 與詞包層都在那份詞庫裡），不再重讀這兩個檔，引擎也不留詞包文字；可在 `load_lm`、`load_tinylm` 之前或之後呼叫。失敗（沒有詞庫資料夾，或 `colloquial.sjlm` 讀不到或格式錯）回 `LoadFailed`，原本的表（或沒有）保持不變，並作廢進行中的工作。載入常談表的額外尖峰記憶體見 `docs/spec/lexicon-and-packs.md` §1.3 的量測。
 - 表與詞集分開：讀進來的表（`ColloquialTable`，建好後不變）可以由多個引擎共用（`Arc`）；k 的詞集是詞庫上的位元，不另外配置集合：主詞庫的 `overlay_bits`（以主詞庫的 `by_word` 為索引，建好後不變）由所有引擎共用；詞包層有自己的位元（以層的 `by_word` 為索引，每個引擎一份）。`is_overlay_only` 在帶層的詞庫上先查層、再查主詞庫（`docs/spec/lexicon-and-packs.md` §1.5），所以詞包的詞算不算 k 與整份文字建的詞庫逐詞相同（`core/tests/pack_layer.rs` 對 32 種遮罩比過每個詞）。`Colloquial::with_table`（`OverlayMask::Set`）保留給沒有 `Lexicon` 的測試與工具。從另一個引擎的共用部分建引擎（`Engine::new_shared`，`docs/spec/c-abi.md` §5.4）時沿用來源引擎的表、詞集取自新引擎自己帶層的 `Lexicon`，和 `load_colloquial` 是同一段程式（`Engine::colloquial_on`）。
 - FFI `shanjie_engine_load_colloquial(engine, path)`：回傳碼同 `load_tinylm`（見 7）；子程序輸出不帶路徑。
-- App：殼的 `build()` 在 `load_tinylm` **成功之後**才載入 `Resources/colloquial.sjlm`；失敗只記一行（靜態字串加回傳碼），照沒有常談表重排。沒有獨立的設定開關：跟著語意校正開關與強度走。
-- selftest（8.4）要求常談在效：載入回 0，且在聊天、標準強度、前文「這間店的蛋糕很好吃」下打 dev302 第 108 列的讀音，第一次顯示是「你要不要嚐嚐看」（n-gram 與不帶常談的重排都是「你要不要常常看」）。
+- App：殼的 `build()` 在 `load_tinylm` **成功之後**才於 `Resources/colloquial.sjlm` 存在時載入常談表（自 v1.4.0 起 `colloquial.sjlm` 退役、不再隨 App 打包；`core/src/colloquial.rs` 保留歷史相容）；失敗只記一行（靜態字串加回傳碼），照沒有常談表重排。沒有獨立的設定開關：跟著語意校正開關與強度走。
+- selftest（8.4）：v1.4.0 隨 `colloquial.sjlm` 退役移除常談表自測，僅保留小模型語意校正自測。
 - 評測 CLI `--colloquial-core FILE`：在 `load_with_packs` 之後用 `Colloquial::load_with_lexicon` 載入，詞集取自同一個 `Arc<Lexicon>`（所以是 `--packs` 的詞包列；`--extra-overlay` 的列不計入 k），每列依 4.3 的條件用 `rerank_colloquial` 或 `rerank`，不拒絕任何設定（書面、沒有 `--tinylm` 就照條件不加常談項）；檔案不存在在開始前就報錯。`--tinylm-paired`（沒有值）把這次 `--tinylm` 載入的模型當成配對模型：模型雜湊的條件當成成立，聊天設定與載入常談表兩個條件照舊；要同時有 `--tinylm` 與 `--colloquial-core`，否則是用法錯誤；核心的 `colloquial::applies`、引擎、App 與重播都不受影響。摘要行設定標記 `+colloq:<表 SHA-256 前 8 碼>`，溫和版開著（出貨預設）不加尾碼，關掉加 `+us0`，`--colloquial-first-unigram` 加 `+fu`；給了 `--tinylm-paired` 時接著加 `+pair:<會意檔 SHA-256 前 8 碼>`（模型本來就是配對檔時選字不變，標記照樣加）。聊天設定載入了常談表、常談項卻沒有作用時（沒有 `--tinylm`，或會意檔不是配對檔又沒給 `--tinylm-paired`），標記寫成 `-colloq:<表 SHA-256 前 8 碼>`（尾碼照上），整行不含 `+colloq:`，stderr 印一行說明原因與 `--tinylm-paired`；書面設定照舊 `+colloq:`（書面本來就不套常談項）。`--tinylm-scores` 在常談實際跑過的列（聊天、配對檔或 `--tinylm-paired`、有 `ll`）最後多一個 `"col": [...]`，每個候選一項，不是有限值的是 `null`（這一列的 `c` 是退路的 plain pick）。
 - 重播 `shanjie-replay`：像 App 一樣，小模型開著且 `data/lm/colloquial.sjlm` 存在時預設在 `load_tinylm` 之後載入常談表（詞包照重播的 `build_engine`）；`--colloquial FILE` 改載另一份、`--no-colloquial` 不載（兩者並用是錯誤）；摘要行標記同 CLI。
 - `tools/bench.py` 與 `tools/kpi.py` 依 `data/colloquial.sjlm.sha256` 有沒有，判斷這一版的設定是否帶常談標記。
 
-### 4.7 資料檔與署名
+### 4.7 資料檔與署名（v1.4.0 退役）
 
-- 常談表隨 App 打包成 `Resources/colloquial.sjlm`；現行為常談 SJ-CL-2-69K（詞彙 69,457，剪枝 2、折扣 0.75，不綁 `bigram.sjlm` 的雜湊），檔案清單與雜湊見 `docs/spec/models.md`。雜湊記在 `data/colloquial.sjlm.sha256`；`scripts/fetch-models.sh` 與 CI 下載同一個 Release 的兩個附件（表與署名檔）後核對。
-- 署名檔 `colloquial-attribution.tsv`（欄位 source、unit_id、author、url、licence、sentences）由 `tools/build_attribution.py` 從口語池的來源欄產生，每個來源單位一列，不含任何語料文字。池裡四個來源的授權都只要求署名，以此署名。一個單位是 unit id 第一個冒號之前的部分；各來源的句數加總必須等於程式裡的 `EXPECTED`（合計 143,895 句，數字在版控裡，不是腳本自己算的）；池裡有列沒有單位 id、影片來源缺網址、句子來源缺作者、或同一個（來源, 單位）在對照檔出現兩次，一律以結束碼 1 失敗（結束碼 2 是用法錯誤）。輸出每次相同。
-- `scripts/build-app.sh` 要求表與署名檔存在且雜湊與 `data/*.sha256` 相同才打包，署名檔放進 `Resources/LICENSES/`；`scripts/check-app.sh` 檢查 bundle 裡的署名檔雜湊等於 `data/colloquial-attribution.tsv.sha256` 記的值，然後執行 selftest；表本身的雜湊由 `scripts/check-models.sh` 對 `data/models.tsv` 與 `data/*.sha256` 核對。
+- `colloquial.sjlm`（常談 SJ-CL-2-69K）與 `colloquial-attribution.tsv` 自 v1.4.0 起隨統一 `S1_UF` 與 `SJ-SR-11-31M` 退役，不再隨 App／MSI／Linux 資料套件打包或由 `scripts/fetch-models.sh` 下載（`core/src/colloquial.rs` 與 `--colloquial-core` 保留歷史相容）。歷史署名檔產生工具 `tools/build_attribution.py` 保留測試相容。
 
 ## 5. 前文
 
@@ -362,17 +360,16 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 ### 8.3 載入與打包
 
-- `build()` 在 `load_lm` 成功後載入 `Resources/tinylm.sjtl`（檔名是 `Shell.tinyLMFile` 常數，路徑只從 bundle 的 Resources 接，沒有 init 參數、偏好鍵或環境變數能指到別處，也不下載），成功再載入 `Resources/colloquial.sjlm`（4.6）。檔案不在或載入失敗：照常用 n-gram（不重排）、不中斷建引擎，只記一行靜態字串加碼。
+- `build()` 在 `load_lm` 成功後載入 `Resources/tinylm.sjtl`（檔名是 `Shell.tinyLMFile` 常數，路徑只從 bundle 的 Resources 接，沒有 init 參數、偏好鍵或環境變數能指到別處，也不下載）；若同目錄存在歷史 `Resources/colloquial.sjlm` 才接續載入（v1.4.0 起不打包，4.6）。檔案不在或載入失敗：照常用 n-gram（不重排）、不中斷建引擎，只記一行靜態字串加碼。
 - `scripts/build-app.sh` 要求 `data/lm/tinylm.sjtl` 存在且雜湊等於 `data/tinylm.sjtl.sha256` 才打包；`scripts/check-app.sh` 檢查 bundle 裡的檔與記的雜湊（不是與 `data/lm/` 的檔互比，那只證明複製正確），並執行 selftest。CI 的 `shell` job 與發版 workflow 下載同一組模型後核對。換會意檔的時候 `.sjtl` 綁的 n-gram 與 KN 雜湊要一起對，否則語意校正會靜靜地沒載入——selftest 會抓到。
 
 ### 8.4 selftest
 
 `shanjie --selftest`（`Selftest.swift`）在重排相關處要求：
 
-1. 載入小模型回 0；聊天設定、標準強度、無前文、載入 ACG 與 IT 詞包的引擎，打 dev302 第 65 列（`ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ`）：重排開時是「我等一下再過去」，關時是「我等一下在過去」（逐鍵「取 → 算 → 套用」同步驅動）。
-2. 載入常談表回 0，重排開、前文「這間店的蛋糕很好吃」，打第 108 列：「你要不要嚐嚐看」。
+1. 載入小模型回 0；聊天設定、標準強度、無前文、載入預設詞包的引擎，打 `homophones.txt` 第 10 列（`ㄓㄥˋ ㄈㄨˇ ㄐㄩㄝˊ ㄉㄧㄥˋ ㄈㄟˋ ㄓˇ ㄓㄜˋ ㄒㄧㄤˋ ㄐㄧㄡˋ ㄍㄨㄟ ㄉㄧㄥˋ`）：重排開時是「政府決定廢止這項舊規定」，關時是「政府決定廢止這項就規定」（逐鍵「取 → 算 → 套用」同步驅動）。
 
-沒載入模型、模型配不上、常談沒作用時 selftest 失敗，所以語意校正與常談不會靜靜地沒作用地出貨。selftest 不寫檔、不碰偏好。
+沒載入模型或模型配不上時 selftest 失敗，所以語意校正不會靜靜地沒作用地出貨。selftest 不寫檔、不碰偏好。
 
 ### 8.5 Windows 的常駐程序
 

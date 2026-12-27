@@ -934,7 +934,7 @@ mod tests {
         // Medial then final (`ㄍㄨㄛ`): the final's neighbour on the keyboard row is a medial, so a slip lands in the occupied medial column.
         for syl in ["ㄍㄨㄛ", "ㄏㄨㄛ", "ㄌㄨㄛ", "ㄕㄨㄛ"] {
             let (syms, tone) = parse_syllable(syl).unwrap();
-            let mut row = |sim: &mut Sim| {
+            let row = |sim: &mut Sim| {
                 sim.engine.reset(ResetMode::Discard);
                 sim.syllable(&syms, tone).unwrap();
                 sim.engine.key(Key::new(KeyKind::Enter)).unwrap().commit

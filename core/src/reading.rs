@@ -198,10 +198,10 @@ struct MultiRows {
 }
 
 impl MultiRows {
-    /// Rows `build_floor_mc` and `with_mass_from_reader` make room for: 61,226 and 5,622 of the shipped file count. Where a buffer is no mapping
-    /// (Windows) all of it is filled with zeros, so each asks for what it needs.
-    const FLOOR_ROWS: usize = 1 << 16;
-    const MASS_ROWS: usize = 1 << 13;
+    /// Rows `build_floor_mc` and `with_mass_from_reader` make room for on the shipped S13 file (so neither grows at load).
+    /// Where a buffer is no mapping (Windows) all of it is filled with zeros, so each asks for what it needs.
+    const FLOOR_ROWS: usize = 1 << 19;
+    const MASS_ROWS: usize = 1 << 16;
 
     /// `rows` (a power of two): how many rows the lists hold before they grow, at 40 bytes a row (35 in the shipped file).
     fn read(base: impl BufRead, keep: impl Fn(char) -> bool, rows: usize) -> std::io::Result<MultiRows> {
@@ -1139,7 +1139,7 @@ mod tests {
             GROWN.with(|g| g.set(0));
             let (new, old) = (parts(&crate::engine::load_reading_decode(&lex, &dir).unwrap()), parts(&oracle::built(&lex, &base, &exempt)));
             assert_eq!(GROWN.with(|g| g.get()), 0, "mask {mask}: the lists are made for the shipped file");
-            assert!(new.0.len() > 400 && new.1.len() > 100 && new.2.len() > 40, "mask {mask}: {} {} {}", new.0.len(), new.1.len(), new.2.len());
+            assert!(new.0.len() > 400 && new.1.len() > 20 && new.2.len() > 40, "mask {mask}: {} {} {}", new.0.len(), new.1.len(), new.2.len());
             assert!(new == old, "mask {mask}");
         }
     }

@@ -354,12 +354,13 @@ fn build(profile: Profile, learn: bool, pred_on: bool, pa: Pa) -> R<Probe> {
     let lm = root.join("data/lm/bigram.sjlm");
     let tl = root.join("data/lm/tinylm.sjtl");
     let co = root.join("data/lm/colloquial.sjlm");
-    for f in [&lm, &tl, &co] {
+    for f in [&lm, &tl] {
         if !f.is_file() {
             return Err("a model file is missing (data/lm)".into());
         }
     }
-    let mut e = replay::build_engine_packs(&root, &lm, Some(tl.as_path()), Some(co.as_path()), profile, learn, false, replay::PACKS)?;
+    let co_opt = co.is_file().then_some(co.as_path());
+    let mut e = replay::build_engine_packs(&root, &lm, Some(tl.as_path()), co_opt, profile, learn, false, replay::PACKS)?;
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());

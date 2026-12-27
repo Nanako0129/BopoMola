@@ -31,5 +31,4 @@ for f in "$ROOT"/data/lm/*; do
 done
 target/release/shanjie-eval lexbin build --lexicon "$T/data/lexicon" --out "$T/data/lexicon/lexicon-core.sjlx"
 target/release/shanjie-eval predidx build --lexicon "$T/data/lexicon" --lm "$T/data/lm/bigram.sjlm" --out "$T/data/lexicon/predidx-core.sjpi"
-target/release/shanjie-eval lmidx build --lm "$T/data/lm/bigram.sjlm" --out "$T/data/lm/bigram.sjli"
 SHANJIE_TEST_ROOT="$T" cargo test --release --locked -p core --test engine_predict --test pack_layer --test engine_digits --test engine_auto_english "$@"

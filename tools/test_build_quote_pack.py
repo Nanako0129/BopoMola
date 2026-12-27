@@ -202,7 +202,7 @@ class RealCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "list.tsv")
             with open(path, "w", encoding="utf-8") as f:
-                f.write(row("安全第一條", reading="ㄢ ㄑㄩㄢˊ ㄉㄧˋ ㄧ ㄊㄧㄠˊ") + "\n")
+                f.write(row("穢亂後宮", reading="ㄏㄨㄟˋ ㄌㄨㄢˋ ㄏㄡˋ ㄍㄨㄥ") + "\n")
             files, manifest, report = Q.build(path)
         self.assertEqual(manifest["clauses"], 1)
         self.assertEqual(manifest["not_first_with_pack"], 0, report)

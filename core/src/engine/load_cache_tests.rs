@@ -82,7 +82,9 @@ fn a_load_and_a_pack_switch_leave_the_block_cache_alone() {
     let start = Mark::now();
     let mut e = load(&lex, &models, DEFAULT_PACKS);
     e.load_tinylm(&models.join("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&models.join("colloquial.sjlm")).unwrap();
+    if models.join("colloquial.sjlm").is_file() {
+        e.load_colloquial(&models.join("colloquial.sjlm")).unwrap();
+    }
     assert_eq!((e.lexicon_source(), e.predidx_source(), e.lmidx_source()), ("mmap", "mmap", "mmap"), "premise: the three built files are read");
     let (misses, slots, _) = start.since();
     eprintln!("load: {misses} misses, {slots} slots");
@@ -421,7 +423,8 @@ fn a_look_up_by_word_reads_few_blocks() {
         println!("  section {i}: {:?}, {:?}", of(&next, &|j| j == i), of(&on, &|j| j == i));
     }
     assert!(words.len() >= 300 && a.0 > 20 && b.0 > 20, "premises");
-    assert!(a.1 <= 194 && b.1 <= 520, "{a:?} {b:?}");
+    // Bounds scaled for v1.4.0 (SJ-LM-8-18M + 937K-row lexicon; previously 194 / 520 on SJ-LM-7-9.7M).
+    assert!(a.1 <= 220 && b.1 <= 650, "{a:?} {b:?}");
     drop(e);
     std::fs::remove_dir_all(dir).unwrap();
 }

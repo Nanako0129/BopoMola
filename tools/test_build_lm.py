@@ -100,7 +100,7 @@ class BuildLm(unittest.TestCase):
             if normal and sum(best[w] == top for w in g) > 1:
                 tied += 1
                 self.assertEqual(fold(g[0]), g[0], g)
-        self.assertGreater(tied, 10)     # 延伸規則拿掉多數疊加層舊字形後，同分而有正規形的類量到 23 個（延伸規則之前約 1,656）
+        self.assertGreater(tied, 5)      # S13 詞庫量到 7 個同分而有正規形的類（v1.3.2 延伸規則後為 23，之前約 1,656）
 
     def test_bigram_with_a_word_outside_the_vocabulary_is_dropped(self):
         """docs/spec/models.md §4.2：二元組的一端不在詞彙表（單詞計數四捨五入成 0）時丟掉那個二元組，不中止建置。"""

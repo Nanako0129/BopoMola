@@ -16,8 +16,9 @@ fn read(p: PathBuf) -> String {
 
 #[test]
 fn bits_equal_the_file_sets_for_every_word() {
-    let table = root().join("data/lm/colloquial.sjlm");
-    assert!(table.exists(), "data/lm/colloquial.sjlm is needed: see data/*.sha256");
+    // colloquial.sjlm is retired in v1.4.0; ColloquialTable::load reads any SJLM table (here the toy kn-tiny bigram).
+    let table = root().join("eval/golden/kn-tiny/bigram.sjlm");
+    assert!(table.exists(), "eval/golden/kn-tiny/bigram.sjlm is missing");
     let table = Arc::new(ColloquialTable::load(&table).unwrap());
     let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
     let base = read(dir.join("mcbpmf-data.txt"));

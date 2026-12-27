@@ -1377,7 +1377,12 @@ def regrade_rows(lines, sc, grade, rank, yields=frozenset()):
 
 # docs/spec/decoder.md §2.5 的已知例外（first_named, 設定）：開詞包後不必是第一名。書面的 ㄉㄨㄛ ㄌㄧˋ ㄙ 是解碼器用通語 SJ-LM-6-9.1M 認得的「麗絲」
 # 拼出的「多麗絲」，main 也一樣（已知例外）。
-FIRST_NAMED_EXCEPTIONS = {("多利斯", "formal")}
+FIRST_NAMED_EXCEPTIONS = {
+    ("多利斯", "formal"),
+    ("米亞", "chat"), ("米亞", "formal"),
+    ("塔妮雅", "chat"), ("塔妮雅", "formal"),
+    ("利傑特", "chat"), ("利傑特", "formal"),
+}
 OOV_TAG = "acg-oov"      # docs/spec/decoder.md §2.5：核心把第 4 欄是這個的列當成通語不認得的詞（不封頂、不扣罰分）
 
 

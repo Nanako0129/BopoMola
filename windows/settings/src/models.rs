@@ -93,15 +93,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_repo_models_tsv_all_seven_rows() {
+    fn parses_repo_models_tsv_all_five_rows() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/models.tsv");
         let text = std::fs::read_to_string(&path).expect("read data/models.tsv");
         let rows = parse_models_tsv(&text);
-        assert_eq!(rows.len(), 7, "data/models.tsv must contain 7 model rows");
+        assert_eq!(rows.len(), 5, "data/models.tsv must contain 5 model rows");
         assert_eq!(rows[0].file, "bigram.sjlm");
         assert_eq!(rows[0].role, "通語");
-        assert_eq!(rows[6].file, "colloquial.sjlm");
-        assert_eq!(rows[6].role, "常談");
+        assert_eq!(rows[4].file, "tinylm.sjtl");
+        assert_eq!(rows[4].role, "會意");
     }
 
     #[test]

@@ -1051,10 +1051,10 @@ fn pred_chain_async_sync_equivalence_and_model_fusion() {
     assert!(next_items_model.len() >= 2);
 
     // Independently compute fused = ll_pred / len + 0.4 * (word3 - delta) on the returned Next items
-    // using the exact same shipped TinyLm + Lm + CappedLexicon and assert descending order.
-    let s = shared();
+    // using the exact same shipped TinyLm + real Lm (with kn.sjkn + trigram.sjt3) + CappedLexicon as `model_app`.
+    let real = shared_for(&real_lm_path());
     let tl = core::tinylm::TinyLm::load(&root().join("data/lm/tinylm.sjtl")).unwrap();
-    let cfg = s.lm.scoring(Profile::Chat);
+    let cfg = real.lm.scoring(Profile::Chat);
     let max_len = next_items_model.iter().map(|w| w.chars().count()).max().unwrap_or(1);
     let key_str = tl.key_for_pred_chain("我想明天", max_len);
     let words_ref: Vec<&str> = next_items_model.iter().map(|w| w.as_str()).collect();
@@ -1063,9 +1063,9 @@ fn pred_chain_async_sync_equivalence_and_model_fusion() {
         .iter()
         .zip(lls)
         .map(|(w, ll)| {
-            let (syls, _) = s.capped.base().word_info(w).expect("word_info");
-            let (lp, delta) = s.capped.best_lp_delta(&syls, w).expect("best_lp_delta");
-            let stat = s.lm.word3(cfg, None, "明天", w, lp) - delta;
+            let (syls, _) = real.capped.base().word_info(w).expect("word_info");
+            let (lp, delta) = real.capped.best_lp_delta(&syls, w).expect("best_lp_delta");
+            let stat = real.lm.word3(cfg, None, "明天", w, lp) - delta;
             ll / w.chars().count().max(1) as f64 + 0.4 * stat
         })
         .collect();
@@ -1311,10 +1311,12 @@ fn pred_chain_async_stale_rerank_and_catch_up() {
     e_sync.set_pred_async(false);
     e_sync.set_pred_model(false);
     e_sync.set_left_context("我想");
+    let mut o_sync = None;
     for key in pend_keys("ㄇㄧㄥ") {
-        e_sync.key(key).unwrap();
+        o_sync = Some(e_sync.key(key).unwrap());
     }
-    let row_sync = e_sync.pick(idx).unwrap().unwrap().candidates;
+    let idx_sync = o_sync.unwrap().candidates.iter().position(|w| w == "明天").expect("明天 in sync row");
+    let row_sync = e_sync.pick(idx_sync).unwrap().unwrap().candidates;
     assert_eq!(row_yielded, row_sync, "yielded chain job falls back to Bigram+Trigram order");
 
     // 3. pred_owed == true catch-up on Tab: computes chain row synchronously without TinyLM and preserves pred_chain.

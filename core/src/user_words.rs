@@ -28,21 +28,19 @@ pub const MAX_WORDS: usize = 5_000;
 /// lexicon with two syllables or more is above it (the best is at -2.39). Learning in a context still goes above it: it starts from the best
 /// score of the reading, the words of the user included.
 ///
-/// Chosen with `measure_score` (core/tests/engine_user_words_decode.rs) on the 562 public development rows, chat / formal:
+/// Chosen with `measure_score` (core/tests/engine_user_words_decode.rs) on the 567 public development rows with SJ-LM-8-18M (`LAMBDA = 0.75`), chat / formal:
 ///
-/// | score | a second homophone comes up | text it takes the place of | rows broken, of 406 / 418 |
-/// |---|---|---|---|
-/// | -3.0 | 94.6 / 87.2 % | 22.7 / 16.1 % | 6 / 4 |
-/// | -2.33 | 98.5 / 95.3 % | 31.9 / 23.6 % | 10 / 8 |
-/// | -2.0 | 99.4 / 97.7 % | 38.7 / 28.1 % | 13 / 11 |
-/// | -1.5 | 99.5 / 98.9 % | 48.8 / 34.0 % | 15 / 14 |
-/// | -1.0 | 99.6 / 99.2 % | 58.1 / 43.2 % | 15 / 17 |
+/// | score | words lexicon lacks | second homophones (of 200) | intruding (of 1341) | broken (of 445) |
+/// |---|---|---|---|---|
+/// | -3.0 | 37 / 38 | 70.0 % | 12.7 % | 2 |
+/// | -2.33 | 37 / 38 | 89.5 % | 18.0 % | 3 |
+/// | -2.0 | 38 / 38 | 95.0 % | 20.8 % | 3 |
+/// | -1.5 | 38 / 38 | 98.5 % | 27.4 % | 8 |
+/// | -1.0 | 38 / 38 | 100.0 % | 34.1 % | 11 |
 ///
-/// The first and the last column add 200 words of the lexicon that lose to a homophone. The middle one is an upper bound and not how often it
-/// happens: for every place where two words of a row meet, a word was made up that sounds just like it. Words the lexicon lacks come up at
-/// every value and break no row, so they do not decide. Above -2.33 the cost grows faster than the gain, and the two do not weigh the same: a
-/// word that does not come up is picked once and then comes first in that context, while text that changes by itself was right before.
-pub const SCORE: f64 = -2.33;
+/// At `LAMBDA = 0.75` (unified S1_UF), `-2.33` misses 1/38 added words and drops to 89.5% on second homophones; `-1.5` matches SJ-LM-7 chat's
+/// 98.5% second-homophone recall (38/38 added words) with strictly lower intrusion (27.4% vs 31.9%) and fewer broken rows (8/445 vs 10/406).
+pub const SCORE: f64 = -1.5;
 /// How many words of one reading a decode tries, the newest ones; the candidate window lists them all. Each costs one entry for every path in
 /// the beam at every key, where the lexicon has at most `PER_KEY` (12) for a reading. A word that was picked in the context at hand is tried
 /// whatever its place. In Double Pinyin it is that many for the same keys, whatever the tones.

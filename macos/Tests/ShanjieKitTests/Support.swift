@@ -37,35 +37,25 @@ enum TestData {
         ("TSCharacters.txt", "data/opencc/TSCharacters.txt"),
         ("bigram.sjlm", "data/lm/bigram.sjlm"),
         // docs/spec/models.md §2.4: the model's word offsets and back-off weights, optional for the core like lexicon-core.sjlx (without it they are built on the heap); built for the tests (`lmidxBin`), so the engines map it as the app's do
-        (lmidxBinName, ""),
         ("classes.sjc", "data/lm/classes.sjc"),
-        ("kn.sjkn", "data/lm/kn.sjkn"),  // model-v6: the Kneser-Ney side file the shipped tinylm.sjtl (SJTL0004) records
-        ("trigram.sjt3", "data/lm/trigram.sjt3"),  // trigram-core: the formal profile's table, loaded from beside the model
-        ("trigram-chat.sjt3", "data/lm/trigram-chat.sjt3"),  // docs/spec/decoder.md §3.6: the chat profile's table; the engine loads both, a missing one only turns that profile's level off
+        ("kn.sjkn", "data/lm/kn.sjkn"),  // model-v6: the Kneser-Ney side file the shipped tinylm.sjtl records
+        ("trigram.sjt3", "data/lm/trigram.sjt3"),  // unified trigram table for both formal and chat profiles
         ("tinylm.sjtl", "data/lm/tinylm.sjtl"),
-        ("colloquial.sjlm", "data/lm/colloquial.sjlm"),  // docs/spec/semantic-rerank.md §4: the colloquial table the selftest requires
     ]
 
     static let lexiconBinName = "lexicon-core.sjlx"
     static let predidxBinName = "predidx-core.sjpi"
-    static let lmidxBinName = "bigram.sjli"
     static let engautoBinName = "english-auto.sjea"
 
-    /// The four files built from the repository's texts and model by the evaluation CLI (when missing or older than their inputs), as scripts/build-app.sh builds the
-    /// app's (`shanjie-eval lexbin build`, `engauto build`, then `predidx build` on that lexicon and data/lm/bigram.sjlm, then `lmidx build` on that model). The first
-    /// three sit in one folder of the build tree whose other entries link to data/lexicon/*, the folder `predidx build` reads; the fourth in a folder
-    /// beside it (never in data/lm). nil when the CLI is not built or a step fails (the tests that need them then fail with `lexiconBinProblem`).
-    /// Fixed paths, so runs leave no copies behind: the CLI writes a new file and renames it over the old one, so parallel test processes (the same
-    /// bytes) never see a half-written file, and an engine that mapped the old one keeps reading it.
-    private static let built: (lexicon: URL, predidx: URL, lmidx: URL, engauto: URL)? = {
+    /// The three files built from the repository's texts and model by the evaluation CLI (when missing or older than their inputs), as scripts/build-app.sh builds the
+    /// app's (`shanjie-eval lexbin build`, `engauto build`, then `predidx build` on that lexicon and data/lm/bigram.sjlm; SJLM0002 embeds its own index so no bigram.sjli).
+    private static let built: (lexicon: URL, predidx: URL, engauto: URL)? = {
         let fm = FileManager.default
         let cli = repo.appendingPathComponent("target/release/shanjie-eval")
         let dir = repo.appendingPathComponent("target/swift-tests/lexicon", isDirectory: true)
-        let lmDir = repo.appendingPathComponent("target/swift-tests/lm", isDirectory: true)
         let src = repo.appendingPathComponent("data/lexicon", isDirectory: true)
         guard fm.isExecutableFile(atPath: cli.path),
               (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-              (try? fm.createDirectory(at: lmDir, withIntermediateDirectories: true)) != nil,
               let names = try? fm.contentsOfDirectory(atPath: src.path) else { return nil }
         for n in names where n != lexiconBinName && n != predidxBinName && n != engautoBinName {
             try? fm.createSymbolicLink(at: dir.appendingPathComponent(n), withDestinationURL: src.appendingPathComponent(n))  // exists already: same link
@@ -81,7 +71,6 @@ enum TestData {
         }
         let lex = dir.appendingPathComponent(lexiconBinName)
         let pred = dir.appendingPathComponent(predidxBinName)
-        let idx = lmDir.appendingPathComponent(lmidxBinName)
         let engauto = dir.appendingPathComponent(engautoBinName)
         let model = repo.appendingPathComponent("data/lm/bigram.sjlm").path
         // `predidx build` reads the model's two side files from the model's folder and binds the index to them.
@@ -96,10 +85,9 @@ enum TestData {
         let engTsv = src.appendingPathComponent("english.tsv").path
         guard fresh(lex, texts) || run(["lexbin", "build", "--lexicon", src.path, "--out", lex.path]),
               fresh(engauto, [engTsv]) || run(["engauto", "build", "--lexicon", src.path, "--out", engauto.path]),
-              fresh(pred, texts + [lex.path, model] + sides) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
-              fresh(idx, [model]) || run(["lmidx", "build", "--lm", model, "--out", idx.path])
+              fresh(pred, texts + [lex.path, model] + sides) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path])
         else { return nil }
-        return (lex, pred, idx, engauto)
+        return (lex, pred, engauto)
     }()
     static func mtime(_ p: String) -> Date? {
         let resolved = URL(fileURLWithPath: p).resolvingSymlinksInPath().path
@@ -107,31 +95,30 @@ enum TestData {
     }
     static var lexiconBin: URL? { built?.lexicon }
     static var predidxBin: URL? { built?.predidx }
-    static var lmidxBin: URL? { built?.lmidx }
     static var engautoBin: URL? { built?.engauto }
-    static let lexiconBinProblem = "target/release/shanjie-eval is missing or could not build lexicon-core.sjlx, english-auto.sjea, predidx-core.sjpi or bigram.sjli (the last two need data/lm/bigram.sjlm): run `cargo build --release --locked -p cli --bin shanjie-eval`"
+    static let lexiconBinProblem = "target/release/shanjie-eval is missing or could not build lexicon-core.sjlx, english-auto.sjea or predidx-core.sjpi (the last needs data/lm/bigram.sjlm): run `cargo build --release --locked -p cli --bin shanjie-eval`"
 
     static let itPackRow = "ㄧㄥˊ-ㄇㄨˋ-ㄅㄠˇ-ㄏㄨˋ-ㄑㄧˋ\t螢幕保護器\t-3.17843815\tit\n"
     /// The beauty pack's one row, a made-up word the base lexicon cannot spell (core/tests/engine_pack.rs `BEAUTY_PACK`: first candidate only with the pack, both profiles).
     /// A fixture row, so the tests do not depend on the generated data/packs/beauty-add.tsv. Typed as `beautyPackKeys` (a space is the first tone).
     static let beautyPackRow = "ㄅㄧˋ-ㄌㄧˇ-ㄐㄧㄥ-ㄏㄨㄚˊ\t碧莉菁華\t-6.60980192\tbeauty\n"
     /// The beauty selftest word's row, verbatim from data/packs/beauty-add.tsv (Selftest.beautyWord), so the selftest tests do not depend on the generated file.
-    static let beautySelftestRow = "ㄇㄟˊ-ㄘㄞˇ-ㄍㄠ\t眉彩膏\t-4.04116568\tbeauty\n"
+    static let beautySelftestRow = "ㄧㄢˇ-ㄒㄧㄢˋ-ㄧˋ-ㄅㄧˇ\t眼線液筆\t-3.60980192\tbeauty\n"
     static let beautyPackKeys = "1u4xu3ru/ cj86"
     /// The meme pack's one row, a made-up word the base lexicon cannot spell (core/tests/engine_pack.rs `MEME_PACK`: first candidate only with the pack, both profiles).
     /// A fixture row, so the tests do not depend on the generated data/packs/meme-add.tsv. Typed as `memePackKeys` (a space is the first tone).
     static let memePackRow = "ㄇㄧˊ-ㄧㄣ-ㄍㄨㄥˇ-ㄕˋ\t迷因公式\t-6.60980192\tmeme\n"
     /// The meme selftest word's row, verbatim from data/packs/meme-add.tsv (Selftest.memeWord), so the selftest tests do not depend on the generated file.
-    static let memeSelftestRow = "ㄎㄜˇ-ㄧˇ-ㄙㄜˋ-ㄙㄜˋ\t可以色色\t-3.60980192\tmeme\n"
+    static let memeSelftestRow = "ㄊㄞˊ-ㄨㄢ-ㄋㄢˊ-ㄅㄛ-ㄨㄢˋ\t台灣難波萬\t-3.17843815\tmeme\n"
     static let memePackKeys = "au6up ej/3g4"
     /// The medical pack's one row, a made-up word the base lexicon cannot spell (same score as `memePackRow`, so it is the first candidate only with the pack). A fixture row, so the tests
     /// do not depend on the generated data/packs/medical-add.tsv (a file the app bundle has when the pack ships; the pack is off until chosen, so no test needs the real one). Typed as `medicalPackKeys`.
     static let medicalPackRow = "ㄆㄨˇ-ㄋㄚˋ-ㄧㄠˋ-ㄓㄣ\t普納藥針\t-6.60980192\tmedical\n"
     static let medicalPackKeys = "qj3s84ul45p "
-    /// The medical pack's word-boost row for 心超, verbatim from data/packs/medical-boost.tsv (docs/spec/decoder.md §4.8: read only while the pack is loaded), so the test of the
-    /// bundled boost table does not depend on the generated file. Without it the n-gram's first candidate for ㄒㄧㄣ ㄔㄠ is 新鈔. Typed as `medicalBoostKeys`.
-    static let medicalBoostRow = "心超\tㄒㄧㄣ ㄔㄠ\tbase\tpin; X=新鈔\n"
-    static let medicalBoostKeys = "vup tl "
+    /// The medical pack's word-boost row for 百會, verbatim from data/packs/medical-boost.tsv (docs/spec/decoder.md §4.8: read only while the pack is loaded), so the test of the
+    /// bundled boost table does not depend on the generated file. Without it the n-gram's first candidate for ㄅㄞˇ ㄏㄨㄟˋ is 百匯. Typed as `medicalBoostKeys`.
+    static let medicalBoostRow = "百會\tㄅㄞˇ ㄏㄨㄟˋ\tbase\tdomain 18 vs 3; X=百匯\n"
+    static let medicalBoostKeys = "193cjo4"
     /// The medical pack's protect row for the fixture word of `medicalPackRow` (fixture, so the tests do not depend on the generated data/packs/medical-protect.tsv;
     /// docs/spec/lexicon-and-packs.md §2.12: read only while the pack is loaded).
     static let medicalProtectRow = "普納藥針\tㄆㄨˇ ㄋㄚˋ ㄧㄠˋ ㄓㄣ\tpin\n"
@@ -146,9 +133,9 @@ enum TestData {
     /// The astro pack's one row, a made-up word the base lexicon cannot spell (same arrangement as `legalPackRow`). Typed as `astroPackKeys`.
     static let astroPackRow = "ㄆㄨˇ-ㄋㄚˋ-ㄗˇ-ㄨㄟ\t普納紫微\t-6.60980192\tastro\n"
     static let astroPackKeys = "qj3s84y3jo "
-    /// The astro pack's word-boost row for 風水渙 (a base-lexicon pair that loses to 風水換 under the n-gram), written like `legalBoostRow`. Typed as `astroBoostKeys`.
-    static let astroBoostRow = "風水渙\tㄈㄥ ㄕㄨㄟˇ ㄏㄨㄢˋ\tbase\tdomain 121 vs 0; X=風水換\n"
-    static let astroBoostKeys = "z/ gjo3cj04"
+    /// The astro pack's word-boost row for 天相 (a base-lexicon pair that loses to 天象 under the n-gram), written like `legalBoostRow`. Typed as `astroBoostKeys`.
+    static let astroBoostRow = "天相\tㄊㄧㄢ ㄒㄧㄤˋ\tbase\tdomain 1428 vs 88; X=天象\n"
+    static let astroBoostKeys = "wu0 vu;4"
     /// The astro pack's protect row for `astroPackRow`'s word (same arrangement as `legalProtectRow`).
     static let astroProtectRow = "普納紫微\tㄆㄨˇ ㄋㄚˋ ㄗˇ ㄨㄟ\tpin\n"
     /// The anime meme quote pack's one row, a made-up word the base lexicon cannot spell (same arrangement as `astroPackRow`; the pack has no boost or protect table). Typed as `acgmemePackKeys`.
@@ -198,7 +185,6 @@ enum TestData {
             let builtBin: URL?? = switch f.name {
             case lexiconBinName: .some(lexiconBin)
             case predidxBinName: .some(predidxBin)
-            case lmidxBinName: .some(lmidxBin)
             case engautoBinName: .some(engautoBin)
             default: .none
             }
@@ -214,7 +200,7 @@ enum TestData {
             guard FileManager.default.fileExists(atPath: src.path) else {
                 XCTFail("""
                     \(f.source) is missing. The lexicon is in git; the models are the files data/*.sha256 record \
-                    (bigram.sjlm, classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl, colloquial.sjlm), put in data/lm.
+                    (bigram.sjlm, classes.sjc, kn.sjkn, trigram.sjt3, tinylm.sjtl), put in data/lm.
                     """, file: file, line: line)
                 return nil
             }
@@ -480,15 +466,13 @@ enum Layouts {
     }
 }
 
-/// dev302 row 131 (docs/spec/macos-shell.md §6; row 10 before S2k, row 226 before dec-recombine, row 284 before 通語 SJ-LM-7-9.7M, see Selftest.swift).
+/// dev302 row 31 (docs/spec/macos-shell.md §6; unified chat/formal trigram sentence in v1.4.0, see Selftest.swift).
 enum Row131 {
-    static let zhuyin = "ㄅㄣˇ ㄕˋ ㄒㄧㄚˋ ㄓㄡ ㄙㄢ ㄏㄨㄟˋ ㄧㄡˇ ㄉㄚˋ ㄩˇ"
+    static let zhuyin = "ㄅㄧㄢ ㄐㄧㄥˋ ㄉㄜ˙ ㄓㄢˋ ㄕˋ ㄩㄝˋ ㄌㄞˊ ㄩㄝˋ ㄐㄧㄣˇ ㄓㄤ"
     static let standardKeys = Layouts.keys(zhuyin, eten: false)
-    static let chat = "本市下週三會有大雨"
-    // With trigram.sjt3 beside the model the formal profile gives 本是…; without the table it gives 本市…, so a test
-    // (and the App selftest) that expects 本是 also catches a missing table. Checked with the CLI `--profile formal --context`, 2026-10-27;
-    // the n-gram first and the shipping rerank (both packs, all three strengths) give the same sentence in both profiles.
-    static let formal = "本是下週三會有大雨"
+    static let chat = "邊境的戰事越來越緊張"
+    // Unified trigram.sjt3 in v1.4.0: both chat and formal give 邊境的戰事越來越緊張 with trigram.sjt3 and 邊境的戰士越來越緊張 without it.
+    static let formal = "邊境的戰事越來越緊張"
 }
 
 /// A temporary learning directory (docs/spec/learning.md §10); never the real Application Support.
@@ -651,16 +635,14 @@ enum NoChangeRow {
     static let text = "期中報告明天要交"
 }
 
-/// dev302 row 65 (docs/spec/semantic-rerank.md §8.4, the selftest's sentence since the 通語 SJ-LM-7-9.7M files; row 27 from classes-v5 to model-v6, whose rerank changed 回復 to 回覆): in the
-/// chat profile the n-gram's first is 我等一下在過去 and the small model picks 再 (CLI, 2026-10-27, chat standard, with and without the bundled packs, without
-/// the colloquial table; with it the pick is the same). The same happened under tinylm-v2 to v4 (RerankTests, 2026-10-13). Row 25 (執行這個城市 -> 程式) was this
-/// sentence under tinylm-v1 (`DeviceRow` below).
+/// v1.4.0 (docs/spec/semantic-rerank.md §8.4): homophones.txt row 10: in the chat profile with or without the bundled packs,
+/// the n-gram's first is 政府決定廢止這項就規定 and the small model picks 政府決定廢止這項舊規定.
 enum RerankRow {
-    static let zhuyin = "ㄨㄛˇ ㄉㄥˇ ㄧ ㄒㄧㄚˋ ㄗㄞˋ ㄍㄨㄛˋ ㄑㄩˋ"
+    static let zhuyin = "ㄓㄥˋ ㄈㄨˇ ㄐㄩㄝˊ ㄉㄧㄥˋ ㄈㄟˋ ㄓˇ ㄓㄜˋ ㄒㄧㄤˋ ㄐㄧㄡˋ ㄍㄨㄟ ㄉㄧㄥˋ"
     static let standardKeys = Layouts.keys(zhuyin, eten: false)
     static let etenKeys = Layouts.keys(zhuyin, eten: true)
-    static let ngram = "我等一下在過去"
-    static let reranked = "我等一下再過去"
+    static let ngram = "政府決定廢止這項就規定"
+    static let reranked = "政府決定廢止這項舊規定"
 }
 
 /// dev302 row 25, the device sentence of the chat rerank: in the chat profile with no left context and

@@ -34,14 +34,10 @@ fn sha_of(summary: &str) -> &str {
 /// The shipping flags of a profile (docs/spec/evaluation.md §7.3).
 fn shipping(profile: &str) -> Vec<String> {
     let r = root();
-    let mut a: Vec<String> = ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap()]
+    ["--lm", r.join("data/lm/bigram.sjlm").to_str().unwrap(), "--profile", profile, "--context", "--packs", "acg,it,meme,beauty", "--tinylm", r.join("data/lm/tinylm.sjtl").to_str().unwrap()]
         .iter()
         .map(|s| s.to_string())
-        .collect();
-    if profile == "chat" {
-        a.extend(["--colloquial-core".to_string(), r.join("data/lm/colloquial.sjlm").to_str().unwrap().to_string()]);
-    }
-    a
+        .collect()
 }
 
 /// The CLI's picks (`--picks`): the sentence each row is scored on.

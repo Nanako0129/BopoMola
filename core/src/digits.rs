@@ -32,9 +32,19 @@ pub const RHO_SYM: f64 = 4.0;
 /// `RHO` for a whole run of two digit keys and a tone key read in column order (docs/spec/english-mixed.md §7.3: `8 1 7` for ㄅㄚ˙): no digit stays in front, and the
 /// engine turns the syllable back into its digits when the keys right behind it are digits for good (§7.4 "復原"), so it can be lower than `RHO`.
 pub const RHO_RUN: f64 = 5.5;
+/// Localized `RHO_RUN` for an unseen neutral-tone whole-run reorder (`emitted` empty, `m == 0`, closing key `'7'`, known non-`<s>` context whose top single-char
+/// candidate has no kept bigram entry in `Lm`): applied as a continuous monotonic offset `(rho_run - RHO_RUN_NEUTRAL_UNSEEN_OFFSET).max(0.0)`
+/// (`5.5 -> 4.8`, `5.0 -> 4.3`, `7.0 -> 6.3`) so `我們走+817 → 吧` recovers after `SJ-LM-8-18M` dropped `走 → 吧` without breaking `rho_run` monotonicity
+/// or affecting non-neutral/seen contexts (`車054`, `回826`, `弟013`, `電話814`, `高鐵0134`, `路814號`).
+pub const RHO_RUN_NEUTRAL_UNSEEN: f64 = 4.8;
+const RHO_RUN_NEUTRAL_UNSEEN_OFFSET: f64 = RHO_RUN - RHO_RUN_NEUTRAL_UNSEEN;
 /// Penalty (log10) for absorbing a single stray duplicate digit key between two identical syllables (docs/spec/english-mixed.md §7.4, issue #382).
-/// Calibrated on the shipping bigram model + digits.tsv: catches rapid same-syllable rollovers (`哈+[8]c8_` 12.17, `哈哈+[8]c8_` 10.91, `來+[9]x96` 11.01, `看+[0]d04` 10.60, `買+[9]a93` 11.50, `嗨+[9]c9_` 15.70) while keeping rare same-syllable measure-word digits (`發+8發` 10.01, `家+8家` 9.83, `台+9台` 5.81, `年+0年` 5.59).
+/// Calibrated on the shipping bigram model + digits.tsv: keeps `發+8發` (9.77), `家+8家` (9.94), `台+9台` (5.82), `年+0年` (5.76) as digits while
+/// absorbing single-repetition rollovers (`哈+[8]c8_` 12.47, `來+[9]x96` 10.87, `看+[0]d04` 10.57, `買+[9]a93` 11.47, `嗨+[9]c9_` 14.06).
 pub const RHO_DUP: f64 = 10.5;
+/// Localized `RHO_DUP` when at least two consecutive identical syllables immediately precede the stray digit token (e.g. `哈哈哈+[8]c8_`, where
+/// `MAX_CONTEXT = 2` caps history at `"哈哈"` with margin `9.67`), while preserving `發發+8發` (8.65) and `家家+8家` (6.40) as digits.
+pub const RHO_DUP_REPEAT: f64 = 9.5;
 /// Penalty (log10) for A5 compound-word continuation at `d == 0` on a closing column-reordered syllable (docs/spec/english-mixed.md §7.3).
 /// ponytail: unreachable today. The engine builds `CompCtx` only when B1 (`digit_reorder_zhuyin_first`) is on, where the penalty is zero, and no other caller passes one; kept for the A5 redesign (GitHub issue #387). The value came from a calibration when A5 was on by default.
 pub const RHO_COMP: f64 = 4.5;
@@ -1426,13 +1436,17 @@ pub struct CompCtx<'a> {
     pub han_units_match: [bool; MAX_COMP_PREFIX_CHARS],
     /// Compound-continuation penalty (`RHO_COMP` by default, or overridden by `Engine::set_rho_comp`).
     pub rho_comp: f64,
+    /// Whether A5 reversed-compound continuation (`p_comp_sum`) is enabled on this call.
+    pub allow_a5_comp: bool,
+    /// Whether contextual continuation for orphan neutral-tone syllables (`p_orphan_neutral_sum`) is enabled on this call (`tone3` on).
+    pub allow_orphan_neutral: bool,
 }
 
 impl CompCtx<'_> {
     /// Sum of capped in-word conditional probabilities `10^((comp_lp - prefix_lp).min(0.0))` across distinct 2–3 char lexicon compounds
     /// formed by `trailing_han` followed by a single-character Han entry of `units[0]`.
     fn p_comp_sum(&self, units: &[Unit]) -> f64 {
-        if self.trailing_han.is_empty() || units.len() != 1 || !units[0].done {
+        if !self.allow_a5_comp || self.trailing_han.is_empty() || units.len() != 1 || !units[0].done {
             return 0.0;
         }
         let tail_syl: String = units[0].chars.iter().chain(units[0].tone.iter()).collect();
@@ -1477,6 +1491,55 @@ impl CompCtx<'_> {
                 if let Some(comp_lp) = comp_lp {
                     sum += 10f64.powf((comp_lp - prefix_lp).min(0.0));
                 }
+            }
+        }
+        sum
+    }
+
+    /// Contextual continuation for an orphan neutral-tone syllable (`ends_with('˙') && has_syllable && !has_single`):
+    /// its single-syllable `lp_z` is `-inf` because `predict_index` indexes only first syllables of lexicon words.
+    /// Sums `10^((comp_lp - prefix_lp).min(0.0))` over exact multi-syllable lexicon words formed by `1..=3`
+    /// immediately preceding non-punct composition syllables plus `tail_syl`, only when `tone3::neutral_single`
+    /// guarantees the engine can accept and decode `tail_syl` without `NoPath`.
+    fn p_orphan_neutral_sum(&self, units: &[Unit]) -> f64 {
+        if !self.allow_orphan_neutral || units.len() != 1 || !units[0].done || units[0].tone != Some('˙') {
+            return 0.0;
+        }
+        let tail_syl: String = units[0].chars.iter().chain(units[0].tone.iter()).collect();
+        let base = self.capped.base();
+        if base.has_single(&tail_syl) || !base.has_syllable(&tail_syl) || !crate::tone3::neutral_single(base, &tail_syl) {
+            return 0.0;
+        }
+        let max_k = self.cursor_syls.len().min(3);
+        let mut sum = 0.0;
+        for k in 1..=max_k {
+            let start = self.cursor_syls.len() - k;
+            let prefix_syls = &self.cursor_syls[start..];
+            if prefix_syls.iter().any(|s| s.starts_with('_')) {
+                break;
+            }
+            let mut key: Vec<String> = Vec::with_capacity(k + 1);
+            key.extend_from_slice(prefix_syls);
+            key.push(tail_syl.clone());
+            let entries = self.capped.entries(&key);
+            if entries.is_empty() {
+                continue;
+            }
+            let prefix_lp = self
+                .capped
+                .entries(prefix_syls)
+                .first()
+                .map(|e| e.1)
+                .or_else(|| {
+                    let n = self.trailing_han.len();
+                    (n >= k).then(|| {
+                        let p: String = self.trailing_han[n - k..].iter().collect();
+                        base.best_word_score(&p)
+                    }).flatten()
+                })
+                .unwrap_or(0.0);
+            for (_, comp_lp) in entries {
+                sum += 10f64.powf((comp_lp - prefix_lp).min(0.0));
             }
         }
         sum
@@ -1661,7 +1724,12 @@ impl Scorer<'_> {
                 #[cfg(not(feature = "pred-probe"))]
                 let tu = self.legal.tail_units(&tail);
                 if let Some(units) = tu {
-                    cands.push(Cand { m, t: tail.len(), units: Some(units), penalty: 0.0, p_comp_sum: 0.0 });
+                    let p_orphan = if emitted.is_empty() && m == 0 && ends_closed {
+                        comp.map_or(0.0, |cc| cc.p_orphan_neutral_sum(&units))
+                    } else {
+                        0.0
+                    };
+                    cands.push(Cand { m, t: tail.len(), units: Some(units), penalty: 0.0, p_comp_sum: p_orphan });
                 } else if let (Some((rho, rho_sym, rho_run)), true) = (reorder, ends_closed) {
                     #[cfg(feature = "pred-probe")]
                     let tc = {
@@ -1677,19 +1745,42 @@ impl Scorer<'_> {
                         let base_rho = if sym {
                             rho_sym
                         } else if emitted.is_empty() && m == 0 && is_digit_run_syllable(&tail) {
-                            rho_run
+                            let neutral_unseen = tail.last() == Some(&'7')
+                                && !c.is_empty()
+                                && c != "<s>"
+                                && units.len() == 1
+                                && {
+                                    let ctx = self.lm.context_of(c);
+                                    self.lm.has_context_row(ctx)
+                                        && self
+                                            .idx
+                                            .first_single_word_id(&units)
+                                            .is_some_and(|wid| !self.lm.has_bigram_by_id(ctx, wid))
+                                };
+                            if neutral_unseen {
+                                (rho_run - RHO_RUN_NEUTRAL_UNSEEN_OFFSET).max(0.0)
+                            } else {
+                                rho_run
+                            }
                         } else {
                             rho
                         };
                         if emitted.is_empty() && m == 0 {
-                            let p_comp_sum = if self.table.p_d_given(c) < COMP_MAX_PD {
+                            let p_a5 = if self.table.p_d_given(c) < COMP_MAX_PD {
                                 comp.map_or(0.0, |cc| cc.p_comp_sum(&units))
+                            } else {
+                                0.0
+                            };
+                            let p_comp_sum = if p_a5 > 0.0 {
+                                p_a5
+                            } else if ends_closed {
+                                comp.map_or(0.0, |cc| cc.p_orphan_neutral_sum(&units))
                             } else {
                                 0.0
                             };
                             let penalty = if zhuyin_first_d0 {
                                 0.0
-                            } else if p_comp_sum > 0.0 {
+                            } else if p_a5 > 0.0 {
                                 base_rho.min(comp.map_or(RHO_COMP, |cc| cc.rho_comp))
                             } else {
                                 base_rho

@@ -528,11 +528,12 @@ def decode3(lex, syls, tri_lm, profile, beam=64, start="<s>", demote=True):
             if not entries or not hyps[i - Ln]:
                 continue
             reading = "-".join(key) if table else None
-            for word, lp in entries[:L.ime.PER_KEY]:
+            per_key = L.PER_KEY_SINGLE if Ln == 1 else L.ime.PER_KEY
+            for word, lp in entries[:per_key]:
                 d = L.demote_delta(table, reading, word)
                 for s, ws in hyps[i - Ln]:
                     u, v = hist(ws)
-                    sc = s + (tri_lm.word(lam, u, v, word, lp) - d)
+                    sc = s + ((tri_lm.word(lam, u, v, word, lp) + L.WORD_PEN) - d)
                     ck = ("".join(ws) + word, v, word)   # the next score depends on the last two words
                     if ck not in cand or sc > cand[ck][0]:
                         cand[ck] = (sc, ws + (word,))
@@ -542,7 +543,7 @@ def decode3(lex, syls, tri_lm, profile, beam=64, start="<s>", demote=True):
         u, v = hist(ws)
         if su is None and len(ws) == 1:   # (b') a one-word stretch from a left context: u of the closing term is unknown too
             u = None
-        out.append((s + tri_lm.eos(lam, u, v), ws))
+        out.append((s + tri_lm.eos(lam * L.EOS_SCALE, u, v), ws))
     best, seen = [], set()
     for x in sorted(out, key=lambda x: -x[0]):
         surface = "".join(x[1])

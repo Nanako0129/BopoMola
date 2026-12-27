@@ -310,5 +310,5 @@ mod tests {
         assert_eq!((n, sha.as_str()), ONE_SYM_DIGEST);
     }
 
-    const ONE_SYM_DIGEST: (usize, &str) = (3404, "47d73b96c95955715d8847c49aefa96e822e6bdfb74a3375e33375e923872de4");
+    const ONE_SYM_DIGEST: (usize, &str) = (3225, "4b845a128b88f064ad5d30d4f123077b62666ff04db893dd635badabf22ec22b");
 }

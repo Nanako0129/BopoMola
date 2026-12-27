@@ -87,11 +87,19 @@ fn tiny_with(more: &str) -> Engine {
     e
 }
 /// As in the App, with the correction; `d` for what is learned and added.
+fn shared_real() -> &'static core::engine::Shared {
+    static S: std::sync::OnceLock<core::engine::Shared> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let data = root().join("data");
+        let mut e = Engine::new(&data.join("lexicon"), Layout::Standard).unwrap();
+        e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
+        e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+        e.share().unwrap()
+    })
+}
+
 fn real(layout: Layout, d: &Path) -> Engine {
-    let data = root().join("data");
-    let mut e = Engine::new(&data.join("lexicon"), layout).unwrap();
-    e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
-    e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+    let mut e = Engine::new_shared(shared_real(), layout, None).unwrap();
     e.set_rerank(true).unwrap();
     open(&mut e, d);
     e
@@ -667,7 +675,7 @@ fn the_text_beside_the_word_stays() {
         assert_eq!(o3.preedit, o.preedit, "{i}");
         same += usize::from(put == state(&e));
         e.key(k(End)).unwrap();
-        let more = press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ ㄏㄠˇ"));
+        let more = press(&mut e, &keys_of(Layout::Standard, "ㄆㄧㄚ ㄏㄠˇ"));
         assert!(more.preedit.starts_with(&o.preedit), "{i}: {} became {}", o.preedit, more.preedit);
     }
     assert!(added > 50 && cut > 15, "premise: {added}, {cut}");
@@ -1041,7 +1049,7 @@ fn an_added_word_teaches_what_a_pick_does() {
 /// with nothing picked 他喜歡 would keep it away.
 #[test]
 fn what_comes_up_beside_another_pick_is_replaced() {
-    let mut e = tiny_with("ㄒㄧㄣ-ㄊㄚ 薪他 -0.1\nㄒㄧˇ-ㄏㄨㄢ 洗歡 -6.0\nㄊㄚ-ㄒㄧˇ-ㄏㄨㄢ 他喜歡 -1.0\n");
+    let mut e = tiny_with("ㄩㄝˋ 月 -2.0\nㄒㄧㄣ-ㄊㄚ 薪他 -0.1\nㄒㄧˇ-ㄏㄨㄢ 洗歡 -6.0\nㄊㄚ-ㄒㄧˇ-ㄏㄨㄢ 他喜歡 -1.0\n");
     e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
     let text = "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ ㄒㄧˇ ㄏㄨㄢ";
     assert_eq!(typed(&mut e, "", text).preedit, "閱心他喜歡", "premise: nothing picked");
@@ -1063,7 +1071,7 @@ fn what_comes_up_beside_another_pick_is_replaced() {
 /// stays what it is.
 #[test]
 fn what_another_pick_keeps_away_is_replaced() {
-    let mut e = tiny_with("ㄒㄧㄣ-ㄊㄚ 薪他 -0.1\n");
+    let mut e = tiny_with("ㄩㄝˋ 月 -2.0\nㄒㄧㄣ-ㄊㄚ 薪他 -0.1\n");
     typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ");
     assert_eq!(e.key(Key::ch(',', MOD_SHIFT)).unwrap().preedit, "月薪他，", "premise");
     for (at, c) in [(3, "他"), (2, "心"), (1, "閱")] {
@@ -1381,7 +1389,7 @@ fn a_token_and_a_syllable_are_typed_again_as_they_were() {
         press(e, &vec![k(Right); n as usize - 1]);
         e.key(k(Enter)).unwrap()
     };
-    for (over, want) in [("", false), ("ㄒㄧㄣ-ㄇㄛ 薪摸 -0.1\n", true)] {
+    for (over, want) in [("", false), ("ㄩㄝˋ 月 -2.0\nㄒㄧㄣ-ㄇㄛ 薪摸 -0.1\n", true)] {
         let mut e = eng(&format!("ㄇㄛ 摸 -2.0\n{over}"));
         typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ");
         assert_eq!(keys(&mut e, "ai ").preedit, "月薪摸", "premise");
@@ -1500,13 +1508,21 @@ fn a_learned_word_that_the_added_one_replaces_is_halved() {
     for (days, by_itself) in [(0, false), (14, true)] {
         for back in [false, true] {
             let mut e = tiny(&dir());
+            e.set_today(Some(DAY - 3));
             typed(&mut e, "我們", "ㄒㄧㄣ ㄩㄝˋ");
             e.key(k(Left)).unwrap();
             pick(&mut e, "薪").unwrap();
             assert_eq!(e.key(k(Enter)).unwrap().commit, "薪月");
-            assert_eq!(weight(&e), Some(1.0), "premise: learned");
+            for d in 1..4 {
+                e.set_today(Some(DAY - 3 + d));
+                assert_eq!(typed(&mut e, "我們", "ㄒㄧㄣ ㄩㄝˋ").preedit, "薪月");
+                assert_eq!(e.key(k(Enter)).unwrap().commit, "薪月");
+            }
+            e.set_today(Some(DAY));
+            let w0 = weight(&e).expect("premise: learned");
+            assert!(w0 > 3.0, "premise: learned weight {w0} beats user_words::SCORE");
             e.set_today(Some(DAY + days));
-            let left = 0.5f64.powf(days as f64 / 14.0);
+            let left = w0 * 0.5f64.powf(days as f64 / 14.0);
             assert_eq!(typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ").preedit, "薪月", "premise: and it comes up");
             pick(&mut e, "閱").unwrap();
             if back {
@@ -1833,7 +1849,7 @@ fn a_word_with_a_syllable_that_the_lexicon_lacks_can_be_added() {
         ("ㄨㄛˇ ㄒㄧˇ ㄏㄨㄤˊ", FUZZY_ONE_SYM),
         ("ㄋㄧˇ ㄏㄡˊ ㄇㄚ˙", FUZZY_ONE_SYM),
     ] {
-        let unknown = reading.split(' ').filter(|s| !lex.has_syllable(s)).count();
+        let unknown = reading.split(' ').filter(|s| !lex.has_single(s)).count();
         assert!(unknown > 0 || flags != 0, "premise: {reading}");
         // With a file of `listed` and nothing learned.
         let fresh = |e: &mut Engine, listed: &str| {
@@ -2009,7 +2025,7 @@ fn two_syllables_that_the_lexicon_lacks_are_not_one() {
 #[test]
 fn a_word_with_such_a_syllable_is_learned_like_any_other() {
     for marked_ in [false, true] {
-        let mut e = tiny(&dir());
+        let mut e = tiny_with("ㄒㄧˇ-ㄏㄨㄢ 喜歡 -1.6\n");
         e.set_fuzzy(FUZZY_ONE_SYM).unwrap();
         let sound = "ㄒㄧˇ ㄏㄨㄤ";
         typed(&mut e, "我們", sound);
@@ -2041,7 +2057,7 @@ fn a_word_with_such_a_syllable_is_learned_like_any_other() {
 #[test]
 fn a_word_that_is_not_read_teaches_no_such_syllable() {
     for gone in ["not read", "another folder", "neither"] {
-        let mut e = tiny(&dir());
+        let mut e = tiny_with("ㄒㄧˇ-ㄏㄨㄢ 喜歡 -1.6\n");
         e.set_fuzzy(FUZZY_ONE_SYM).unwrap();
         let sound = "ㄒㄧˇ ㄏㄨㄤ";
         typed(&mut e, "我們", sound);
@@ -2071,7 +2087,7 @@ fn a_word_that_is_not_read_teaches_no_such_syllable() {
 #[test]
 fn a_word_beside_a_colloquial_row_with_a_syllable_of_its_own() {
     let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
-    let rows: Vec<_> = lex.colloq_rows().into_iter().filter(|(k, _)| k.iter().any(|s| !lex.has_syllable(s))).collect();
+    let rows: Vec<_> = lex.colloq_rows().into_iter().filter(|(k, _)| k.iter().any(|s| !lex.has_single(s))).collect();
     assert!(!rows.is_empty(), "premise");
     let mut e = real(Layout::Standard, &dir());
     e.set_rerank(false).unwrap();

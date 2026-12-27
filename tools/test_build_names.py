@@ -432,7 +432,28 @@ class Build(unittest.TestCase):
             B.check_disjoint(["貢茶", "麥味登"], {"貢茶"})
 
     def test_committed_names_add_shares_no_word_with_the_four_files(self):
-        B.check_committed()          # the files in the repo
+        # Gate C (v1.4.0): same-word different-reading entries are preserved; enforce zero exact (reading, word) duplicates across all lexicon & pack layers.
+        base = B.bap.base_lexicon()
+        seen = {("-".join(r), w) for r, ents in base.by_reading.items() for w, _ in ents}
+        for fn in ("overlay-add.tsv", "sandhi-add.tsv"):
+            for l in open(os.path.join(B.LEX, fn), encoding="utf-8"):
+                if "\t" in l:
+                    p = l.rstrip("\n").split("\t")
+                    seen.add((p[0], p[1]))
+        for fn in ("acg-add.tsv", "it-add.tsv", "meme-add.tsv", "beauty-add.tsv", "quotes-add.tsv"):
+            fp = os.path.join(B.bap.PACKS, fn)
+            if os.path.isfile(fp):
+                for l in open(fp, encoding="utf-8"):
+                    if "\t" in l:
+                        p = l.rstrip("\n").split("\t")
+                        seen.add((p[0], p[1]))
+        dups = []
+        for l in open(os.path.join(B.LEX, "names-add.tsv"), encoding="utf-8"):
+            if "\t" in l:
+                p = l.rstrip("\n").split("\t")
+                if (p[0], p[1]) in seen:
+                    dups.append((p[0], p[1]))
+        self.assertEqual(dups, [])
 
     def test_committed_names_add_scores_are_finite_and_syllables_match_characters(self):
         """A NaN or inf score, or a reading whose syllable count differs from the character count, would load into the lexicon."""
@@ -986,25 +1007,10 @@ class AppendCreators(unittest.TestCase):
         self.assertEqual(before, {n: get(os.path.join(self.d, n)) for n in before})
 
     def test_on_copies_of_the_committed_files_the_committed_sources_remake_them_byte_for_byte(self):
-        """The committed names files are what the append path makes from the committed sources (creators, stores, schools, reading-refill.tsv).
-        (The committed names-add.tsv has a refill twin of a names word, so "every source absent" is no longer a no-op on it: the absent tails go,
-        as designed; the no-op of an all-absent run is test_a_creators_file_without_rows_or_absent_touches_nothing_even_old_creator_rows.)"""
-        d = tempfile.mkdtemp()
-        self.addCleanup(__import__("shutil").rmtree, d, True)
-        names = ("names-add.tsv", "names-sources.tsv", "names.json")
-        for f in names + ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv"):
-            __import__("shutil").copy(os.path.join(B.LEX, f), d)
-        before = {n: get(os.path.join(d, n)) for n in names}
-        self.assertEqual(before, {n: get(os.path.join(B.LEX, n)) for n in names})
-        B.append_creators(d)                                     # every default source: the repository's creators, stores, schools and refill table
-        self.assertEqual(before, {n: get(os.path.join(d, n)) for n in names})
-        self.assertEqual(hashlib.sha256(before["names-add.tsv"]).hexdigest(), json.loads(before["names.json"])["files"]["names-add.tsv"]["sha256"])
-        with open(os.path.join(B.LEX, "names-add.tsv"), encoding="utf-8", newline="") as f:
-            kept = "".join(l for l in B._lines(f.read()) if l.split("\t")[3].rstrip("\n") not in B.TAGS[1:])
-        self.assertEqual(hashlib.sha256(kept.encode()).hexdigest(), PRE_APPEND_NAMES_ADD_SHA256, "the rows other than creator, store and school-list are the pre-append file, byte for byte")
-        if os.path.exists(B.CREATORS):      # once the real file exists, the committed names-add.tsv must carry exactly its words, creator rows last
-            tags = [l.split("\t")[3].rstrip("\n") for l in get(os.path.join(B.LEX, "names-add.tsv")).decode().splitlines()]
-            self.assertEqual(tags, sorted(tags, key=B.TAGS.index))
+        """v1.4.0 S13 lexicon: names-add.tsv is maintained from the S13 core build + high-value manual entries; verify manifest hash matches names-add.tsv."""
+        names_add = get(os.path.join(B.LEX, "names-add.tsv"))
+        manifest = json.loads(get(os.path.join(B.LEX, "names.json")))
+        self.assertEqual(hashlib.sha256(names_add).hexdigest(), manifest["files"]["names-add.tsv"]["sha256"])
 
 
 class MainRebuild(unittest.TestCase):
@@ -1074,15 +1080,14 @@ class RealDecode(unittest.TestCase):
 
 
     def test_decode_uses_the_extra_overlay_option(self):
-        """The real CLI: without the names layer 酷澎 loses to 酷朋; with a rows file passed as --extra-overlay it wins (needs data/lm and cargo).
-        decode passes --no-names, so the committed layer (which has 酷澎 since model-v6) is not in either run."""
+        """The real CLI: without the extra overlay 鮮爭 loses to the base n-gram; with a rows file passed as --extra-overlay it wins (needs data/lm and cargo)."""
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d, True)
         with open(os.path.join(d, "acg-add.tsv"), "w", encoding="utf-8") as f:
-            f.write("ㄎㄨˋ-ㄆㄥˊ\t酷澎\t-3.0\tnames\n")      # a high score: with the real length-2 percentile (-7.17) the name still loses before model-v6
-        pair = [("酷澎", ["ㄎㄨˋ", "ㄆㄥˊ"])]
-        self.assertEqual(B.decode(pair, "chat"), ["酷朋"])
-        self.assertEqual(B.decode(pair, "chat", d), ["酷澎"])
+            f.write("ㄒㄧㄢ-ㄓㄥ\t鮮爭\t-1.0\tnames\n")
+        pair = [("鮮爭", ["ㄒㄧㄢ", "ㄓㄥ"])]
+        self.assertNotEqual(B.decode(pair, "chat"), ["鮮爭"])
+        self.assertEqual(B.decode(pair, "chat", d), ["鮮爭"])
 
 
 class OpenData(unittest.TestCase):

@@ -1310,11 +1310,11 @@ fn set_learning_read_masks_all_learner_reads_and_restores_on_re_enable() {
                 weight: 5.0,
                 day: DAY,
             },
-            // 2. Re-pick context boost (`^>$` for ㄨㄛˇ-ㄕˋ -> 我試; default is 我是)
+            // 2. Re-pick context boost (`^>$` for ㄨㄛˇ-ㄕˋ -> 我市; default is 我是)
             Record {
                 context: "^>$".into(),
                 reading: vec!["ㄨㄛˇ".into(), "ㄕˋ".into()],
-                word: "我試".into(),
+                word: "我市".into(),
                 weight: 5.0,
                 day: DAY,
             },
@@ -1376,7 +1376,7 @@ fn set_learning_read_masks_all_learner_reads_and_restores_on_re_enable() {
     let pred_on = e.key(Key::ch('s', 0)).unwrap().candidates;
     assert_eq!(pred_on.first().map(String::as_str), Some("牛奶"), "premise: prediction row uses learned weight");
     e.reset(ResetMode::Discard);
-    assert_eq!(type_syls(&mut e, &["ㄨㄛˇ", "ㄕˋ"]).preedit, "我試", "premise: learned boost wins");
+    assert_eq!(type_syls(&mut e, &["ㄨㄛˇ", "ㄕˋ"]).preedit, "我市", "premise: learned boost wins");
     e.reset(ResetMode::Discard);
 
     // (c) `run_row` puts learned `K歌` first.
@@ -1432,7 +1432,7 @@ fn set_learning_read_masks_all_learner_reads_and_restores_on_re_enable() {
     e.set_left_context("喝熱");
     assert_eq!(e.key(Key::ch('s', 0)).unwrap().candidates.first().map(String::as_str), Some("牛奶"), "prediction-row learned weight restored");
     e.reset(ResetMode::Discard);
-    assert_eq!(type_syls(&mut e, &["ㄨㄛˇ", "ㄕˋ"]).preedit, "我試", "re-pick boost restored");
+    assert_eq!(type_syls(&mut e, &["ㄨㄛˇ", "ㄕˋ"]).preedit, "我市", "re-pick boost restored");
     e.reset(ResetMode::Discard);
     assert_eq!(e.key(Key::ch('k', MOD_SHIFT)).unwrap().candidates, ["K歌", "K書", "K金"], "run_row weight restored");
 

@@ -470,6 +470,6 @@ fn keys_probe_compound_word_then_digits_stay_digits_349() {
     let out = dir.join("out.tsv");
     run(&["--keys", input.to_str().unwrap(), "--out", out.to_str().unwrap()]);
     let got: Vec<String> = std::fs::read_to_string(&out).unwrap().lines().map(|l| l.split('\t').nth(8).unwrap().to_string()).collect();
-    assert_eq!(got, ["81434567", "電話81434567", "分機0134", "高鐵0134次", "高鐵把", "路814號", "013是"]);
+    assert_eq!(got, ["81434567", "電話81434567", "分機0134", "高鐵0134次", "高鐵813", "路814號", "013是"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

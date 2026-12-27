@@ -63,8 +63,14 @@ fn mirror_assets_with_bins(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
         std::fs::copy(entry.path(), &dst).unwrap();
     }
     let lm_path = lm_dir.join("bigram.sjlm");
-    let sjli = core::lmidx::build_image(&lm_path).unwrap();
-    core::lexbin::write_atomic(&lm_dir.join("bigram.sjli"), &sjli).unwrap();
+    let mut magic = [0u8; 8];
+    if let Ok(mut f) = std::fs::File::open(&lm_path) {
+        let _ = std::io::Read::read_exact(&mut f, &mut magic);
+    }
+    if &magic != b"SJLM0002" {
+        let sjli = core::lmidx::build_image(&lm_path).unwrap();
+        core::lexbin::write_atomic(&lm_dir.join("bigram.sjli"), &sjli).unwrap();
+    }
     for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
@@ -80,8 +86,8 @@ fn mirror_assets_with_bins(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (base, lex_dir, lm_dir)
 }
 
-/// Verifies full `Engine` startup with all 9 mapped assets (`lexicon-core.sjlx`, `predidx-core.sjpi`, `bigram.sjlm`, `bigram.sjli`, `classes.sjc`,
-/// `kn.sjkn`, `trigram-chat.sjt3`, `tinylm.sjtl`, `colloquial.sjlm`, and deferred `trigram.sjt3` via `set_profile(Formal)`).
+/// Verifies full `Engine` startup with all shipping mapped assets (`lexicon-core.sjlx`, `predidx-core.sjpi`, `bigram.sjlm` (with embedded
+/// `SJLM0002` index or `bigram.sjli`), `classes.sjc`, `kn.sjkn`, unified `trigram.sjt3`, `tinylm.sjtl`, and optional legacy `colloquial.sjlm`).
 ///
 /// Runs the measurement phase inside a fresh isolated single-threaded child process on macOS so `ri_resident_size` starts from a
 /// clean process baseline (free of `build_image` heap allocations). Skips cleanly when `data/lm/` is not downloaded.
@@ -90,9 +96,8 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
     let root = repo_root();
     let lm_path = root.join("data/lm/bigram.sjlm");
     let tl_path = root.join("data/lm/tinylm.sjtl");
-    let colloq_path = root.join("data/lm/colloquial.sjlm");
     // Without its trigram table a profile loads fine and its stage below would measure nothing.
-    if !lm_path.exists() || !tl_path.exists() || !colloq_path.exists() || !root.join("data/lm/trigram.sjt3").exists() {
+    if !lm_path.exists() || !tl_path.exists() || !root.join("data/lm/trigram.sjt3").exists() {
         return;
     }
 
@@ -122,11 +127,13 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         #[cfg(any(target_os = "macos", windows))]
         let (rss_tl, fp_tl) = mem_bytes();
 
-        eng.load_colloquial(&colloq_path).expect("Engine::load_colloquial");
+        if colloq_path.is_file() {
+            eng.load_colloquial(&colloq_path).expect("Engine::load_colloquial");
+        }
         #[cfg(any(target_os = "macos", windows))]
         let (rss_colloq, fp_colloq) = mem_bytes();
 
-        // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (49.4 MiB `trigram.sjt3` on disk).
+        // Trigger `Lm::ensure_tri(Profile::Formal)` (reuses unified `trigram.sjt3` or seals deferred table).
         eng.set_profile(Profile::Formal).expect("Engine::set_profile(Formal)");
         assert!(eng.tri_loaded(Profile::Formal), "set_profile(Formal) did not load trigram.sjt3");
         #[cfg(any(target_os = "macos", windows))]
@@ -137,9 +144,9 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         eng.set_profile(Profile::Chat).expect("Engine::set_profile(Chat)");
         let _ = eng.set_rerank(true).expect("Engine::set_rerank(true)");
         let _ = eng.set_rerank_level(RerankLevel::Aggressive).expect("Engine::set_rerank_level");
-        // Type 我等一下再過去 (the Windows host tests' SENTENCE keys): an input that still leaves a
-        // rerank job, not a confident no-op the core skips (docs/spec/semantic-rerank.md §6.1).
-        for ch in "ji32/3u v84y94eji4fm4".chars() {
+        // Type 執行這個城市 -> 執行這個程式 (`eval/dev/existing.txt` row 25): leaves a live rerank job
+        // on SJ-SR-11-31M, not a confident no-op the core skips (docs/spec/semantic-rerank.md §6.1).
+        for ch in "56vu/65k4ek7t/6g4".chars() {
             let _ = eng.key(Key::ch(ch, 0)).expect("Engine::key");
         }
         // Before the job runs: what the keys took. Most of it is the block cache, which a load leaves almost empty and the first keys fill.

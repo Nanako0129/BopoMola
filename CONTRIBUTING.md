@@ -49,27 +49,22 @@
 步驟：
 
 ```sh
-# 語言模型、詞類表、Kneser–Ney 側檔、語意校正模型、trigram 表與口語表（常談）不在 repo 裡，從 Release 下載（CC BY-SA 4.0；都要，說明見 docs/spec/models.md）
+# 語言模型、詞類表、Kneser–Ney 側檔、語意校正模型與統一連文表（trigram）不在 repo 裡，從 Release 下載（CC BY-SA 4.0；都要，說明見 docs/spec/models.md）
 # 建議直接跑共用的下載與 SHA-256 核對腳本（需已 gh auth login）：
 GITHUB_REPOSITORY=Nanako0129/BopoMola bash scripts/fetch-models.sh
 # 或手動逐檔下載：
-gh release download sj-lm-7-9.7m -R Nanako0129/BopoMola -p bigram.sjlm -D data/lm
-gh release download sj-wc-6-512c -R Nanako0129/BopoMola -p classes.sjc -D data/lm
-gh release download sj-kn-2-397k -R Nanako0129/BopoMola -p kn.sjkn -D data/lm
-gh release download sj-sr-10-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D data/lm
-gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
-gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm
-gh release download sj-cl-2-69k -R Nanako0129/BopoMola -p colloquial.sjlm -p colloquial-attribution.tsv -D data/lm
+gh release download sj-lm-8-18m -R Nanako0129/BopoMola -p bigram.sjlm -D data/lm
+gh release download sj-wc-7-512c -R Nanako0129/BopoMola -p classes.sjc -D data/lm
+gh release download sj-kn-3-650k -R Nanako0129/BopoMola -p kn.sjkn -D data/lm
+gh release download sj-sr-11-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D data/lm
+gh release download sj-cx-4-11m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
 # 沒有登入 gh 的話改用：
-# curl -L --create-dirs -o data/lm/bigram.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-lm-7-9.7m/bigram.sjlm
-# curl -L --create-dirs -o data/lm/classes.sjc https://github.com/Nanako0129/BopoMola/releases/download/sj-wc-6-512c/classes.sjc
-# curl -L --create-dirs -o data/lm/kn.sjkn https://github.com/Nanako0129/BopoMola/releases/download/sj-kn-2-397k/kn.sjkn
-# curl -L --create-dirs -o data/lm/tinylm.sjtl https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-10-31m/tinylm.sjtl
-# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-7.7m/trigram.sjt3
-# curl -L --create-dirs -o data/lm/trigram-chat.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-950k/trigram-chat.sjt3
-# curl -L --create-dirs -o data/lm/colloquial.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial.sjlm
-# curl -L --create-dirs -o data/lm/colloquial-attribution.tsv https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial-attribution.tsv
-shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
+# curl -L --create-dirs -o data/lm/bigram.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-lm-8-18m/bigram.sjlm
+# curl -L --create-dirs -o data/lm/classes.sjc https://github.com/Nanako0129/BopoMola/releases/download/sj-wc-7-512c/classes.sjc
+# curl -L --create-dirs -o data/lm/kn.sjkn https://github.com/Nanako0129/BopoMola/releases/download/sj-kn-3-650k/kn.sjkn
+# curl -L --create-dirs -o data/lm/tinylm.sjtl https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-11-31m/tinylm.sjtl
+# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-4-11m/trigram.sjt3
+shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256
 
 make test      # Rust 核心測試，再跑 Swift 殼的測試，以及詞包建置工具的 python3 單元測試（需要 python3、真的模型與 cargo 建出來的 CLI）
 make bundle    # 組出 build/善解（開發版）.app（開發版 bundle ID）
@@ -100,7 +95,7 @@ target/release/shanjie-eval lexbin build --out "$(mktemp -d)/lexicon-core.sjlx" 
 
 **預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 與同資料夾的 `kn.sjkn`、`classes.sjc` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。換這三個模型檔的任何一個之後，自己建的那一份要重建。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫（含數字表）、預測索引、封頂後的分數與通語的索引檔都映射」的鏡像資料夾上重跑一遍。
 
-**通語的索引檔**：`bigram.sjli`（通語的詞表位移與前文退讓值，格式、驗證與建法見 `docs/spec/models.md` §2.4）也不在 repo 裡，不是模型、不在 `data/models.tsv`；不要把它放進 `data/lm`：引擎載入 `bigram.sjlm` 時看到旁邊有它就會映射，換模型之後留下的舊檔會讓載入失敗。App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `shanjie-eval lmidx build` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到通語的解析、這個檔的讀寫，或數字表與它在 `lexicon-core.sjlx` 裡的段時，也跑 `make test-rust-mapped`。
+**通語的索引檔**：`bigram.sjli`（通語的詞表位移與前文退讓值，格式、驗證與建法見 `docs/spec/models.md` §2.4）僅適用於舊版 `SJLM0001` 模型；v1.4.0 起 `bigram.sjlm` 改採內嵌索引的 `SJLM0002` 格式，App、Windows 與 Linux 安裝套件不再建置或隨附 `bigram.sjli`。不要把舊版殘留的 `bigram.sjli` 留在 `data/lm` 裡；改到通語的解析或數字表與它在 `lexicon-core.sjlx` 裡的段時，仍跑 `make test-rust-mapped`。
 
 **量預測列的延遲（只給效能研究）**：core 有預設關的 cargo feature `pred-probe`。開著時，引擎在 `recompute_pred` 的 10 個呼叫點各記一筆（呼叫點、時間、查了幾個起點、每個起點的 `predict_*_capped` 時間與種類、有沒有走 `PREDICT_SCAN`、未完成單位的符號數）；不開時沒有任何行為或欄位改變。探針 `core/examples/pred_probe.rs`（`required-features`）照 App 的設定載入引擎，逐鍵打公開列（`eval/dev/user-typing.txt`、dev302）、開學習改選一輪、以及 `core/tests/data/pred_probe_keys.txt` 的合成按鍵序列，把每一鍵的紀錄與預測列全文寫進資料夾：
 
@@ -185,7 +180,7 @@ PR 需要：
 
   - 前後比較用逐列統計：基準與新版各加 `--rowstats "$TMPDIR/before.rowstats"`／`--rowstats "$TMPDIR/after.rowstats"`（`--dev 302` 與 `--rows` 檔都可以），再跑 `python3 tools/evalstats.py compare "$TMPDIR/before.rowstats" "$TMPDIR/after.rowstats" --label dev302-chat`，把那一行表格貼進 PR（改對／改壞、McNemar p、CER、95% 區間）；dev302、打字測驗（`eval/dev/user-typing.txt`）、錯字回報檔在聊天與書面各一行；
   - 判準：上面的 `top1` 與 rowstats 預設是判準 v1（寬鬆對照）。判讀與關卡用判準 v2，v1 並列報：同一組指令加 `--judge v2`（對 dev302、打字測驗、錯字回報再加 `--accept eval/accept/<集合>.tsv`，集合依序是 `dev302`、`user-typing`、`user-reported`），兩個一起貼進 PR；v2 的定義、旗標與檔案格式見 `docs/spec/evaluation.md` §3.5–§3.7，已經跑過的選字結果可以用 `--picks` 存下來、再用 `--rejudge` 重判；摘要行的 `+jv2:` 標記三段相同的 v2 數字才能互相比。
-  - 解碼器有讀音項（`docs/spec/decoder.md` §5；評測 CLI 與重播預設都開，`--no-reading-decode` 關閉），而 Python 參考（`reference/proto/lm_eval.py`）沒有，所以 golden 有兩份：`eval/golden/s2h-lm-context.txt` 等 Python 逐位元組對照的檔，CLI 帶 `--no-reading-decode` 比對；`eval/golden/reading-decode-shipping.txt` 是只有 Rust 的出貨預設釘值（dev302、打字測驗、錯字回報，聊天與書面，各兩行：`--context` 的 n-gram，以及出貨旗標 `--context --packs acg,it,meme,beauty --tinylm data/lm/tinylm.sjtl`、聊天另加 `--colloquial-core data/lm/colloquial.sjlm`）。往 `eval/dev/user-reported.txt` 加列時兩份都要更新：`make test-golden` 會指出哪幾行不同；Python 那份用 `reference/proto/lm_eval.py` 重新產生，Rust 那份用 `cli/tests/golden.rs` 的 `shipping_default_matches_its_rust_only_pins` 裡的指令重跑，換上新的摘要行。
+  - 解碼器有讀音項（`docs/spec/decoder.md` §5；評測 CLI 與重播預設都開，`--no-reading-decode` 關閉），而 Python 參考（`reference/proto/lm_eval.py`）沒有，所以 golden 有兩份：`eval/golden/s2h-lm-context.txt` 等 Python 逐位元組對照的檔，CLI 帶 `--no-reading-decode` 比對；`eval/golden/reading-decode-shipping.txt` 是只有 Rust 的出貨預設釘值（dev302、打字測驗、錯字回報，聊天與書面，各兩行：`--context` 的 n-gram，以及出貨旗標 `--context --packs acg,it,meme,beauty --tinylm data/lm/tinylm.sjtl`）。往 `eval/dev/user-reported.txt` 加列時兩份都要更新：`make test-golden` 會指出哪幾行不同；Python 那份用 `reference/proto/lm_eval.py` 重新產生，Rust 那份用 `cli/tests/golden.rs` 的 `shipping_default_matches_its_rust_only_pins` 裡的指令重跑，換上新的摘要行。
   - 只要求不退步：dev302 的聊天設定只報、不擋，書面照擋；聊天另由不在 repo 裡的調參集 cvtune-clean-tw0（正解不套 TWPhrases）守門，見 `docs/spec/evaluation.md` §6.1、§11.4；
   - 有進步的話寫出是哪幾句。
 - **對應的文件一起更新**：`docs/spec/` 的規格、README。

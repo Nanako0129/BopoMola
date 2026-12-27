@@ -1625,9 +1625,7 @@ mod tests {
             "bigram.sjlm",
             "classes.sjc",
             "kn.sjkn",
-            "trigram-chat.sjt3",
             "trigram.sjt3",
-            "colloquial.sjlm",
             "tinylm.sjtl",
         ];
         if !required.iter().all(|f| lm_dir.join(f).exists()) {
@@ -1655,30 +1653,22 @@ mod tests {
         }
 
         let sjtl_path = lm_dir.join("tinylm.sjtl");
-        let colloq_path = lm_dir.join("colloquial.sjlm");
 
-        // Build real bigram.sjli, lexicon-core.sjlx & predidx-core.sjpi in a temp dir (never writing into data/lm/).
+        // Build real lexicon-core.sjlx & predidx-core.sjpi in a temp dir (never writing into data/lm/).
+        // SJLM0002 embeds its own index (no bigram.sjli).
         let dir = temp_dir("real-lex");
-        let sjli_path = dir.join("bigram.sjli");
-        let sjli = crate::lmidx::build_image(&model_path).unwrap();
-        crate::lexbin::write_atomic(&sjli_path, &sjli).unwrap();
-        drop(sjli);
 
-        let lm = crate::lm::Lm::load_indexed_for_profile(&model_path, crate::lm::LmIdxFrom::File(&sjli_path), crate::lm::Profile::Chat).unwrap();
+        let lm = crate::lm::Lm::load_indexed_for_profile(&model_path, crate::lm::LmIdxFrom::Beside, crate::lm::Profile::Chat).unwrap();
         assert_eq!(lm.index_source(), "mmap");
         let tl = crate::tinylm::TinyLm::load_paired(&sjtl_path, &lm).unwrap();
         assert!(lm.is_block_cached(), "real bigram.sjlm must be block-cached");
-        assert!(lm.lmidx_is_block_cached(), "real bigram.sjli must be block-cached");
         assert_eq!(lm.classes_is_block_cached(), Some(true), "real classes.sjc must be block-cached");
         assert_eq!(lm.kn_is_block_cached(), Some(true), "real kn.sjkn must be block-cached");
-        assert_eq!(lm.tri_is_block_cached(crate::lm::Profile::Chat), Some(true), "real trigram-chat.sjt3 must be block-cached");
+        assert_eq!(lm.tri_is_block_cached(crate::lm::Profile::Chat), Some(true), "real unified trigram.sjt3 must be block-cached for Chat");
         assert!(tl.is_file_backed(), "real tinylm.sjtl must be file-backed (0-VMA BlockFile)");
 
         lm.ensure_tri(crate::lm::Profile::Formal).unwrap();
-        assert_eq!(lm.tri_is_block_cached(crate::lm::Profile::Formal), Some(true), "real trigram.sjt3 (deferred ensure_tri) must be block-cached");
-
-        let colloq_lm = crate::lm::Lm::load_opts(&colloq_path, false, false, &[]).unwrap();
-        assert!(colloq_lm.is_block_cached(), "real colloquial.sjlm must be block-cached");
+        assert_eq!(lm.tri_is_block_cached(crate::lm::Profile::Formal), Some(true), "real unified trigram.sjt3 must be block-cached for Formal");
 
         for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
             let entry = entry.unwrap();
@@ -1709,22 +1699,19 @@ mod tests {
         );
         #[cfg(target_os = "linux")]
         assert_linux_zero_vmas_for(
-            "real 9 0-VMA assets",
+            "real 7 0-VMA assets",
             &[
                 "lexicon-core.sjlx",
                 "bigram.sjlm",
-                "bigram.sjli",
                 "classes.sjc",
                 "kn.sjkn",
-                "trigram-chat.sjt3",
                 "trigram.sjt3",
-                "colloquial.sjlm",
                 "predidx-core.sjpi",
                 "tinylm.sjtl",
             ],
         );
 
-        drop((capped, base, colloq_lm, tl, lm));
+        drop((capped, base, tl, lm));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

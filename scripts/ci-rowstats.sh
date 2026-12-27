@@ -11,12 +11,10 @@ mkdir -p "$out"
 cli=target/release/shanjie-eval
 [ -x "$cli.exe" ] && cli="$cli.exe"
 for profile in chat formal; do
-  extra=()
-  [ "$profile" = chat ] && extra=(--colloquial-core data/lm/colloquial.sjlm)
   for set in dev302 user-typing user-reported; do
     if [ "$set" = dev302 ]; then rows=(--dev 302); else rows=(--rows "eval/dev/$set.txt"); fi
     "$cli" --lm data/lm/bigram.sjlm --profile "$profile" "${rows[@]}" --context --packs acg,it --tinylm data/lm/tinylm.sjtl \
-      ${extra[@]+"${extra[@]}"} --threads 4 --rowstats "$out/$set-$profile.rowstats"
+      --threads 4 --rowstats "$out/$set-$profile.rowstats"
   done
 done
 ls -l "$out"

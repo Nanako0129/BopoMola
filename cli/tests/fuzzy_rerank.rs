@@ -46,7 +46,7 @@ fn cli_row(syls: &str, truth: &str, flags: &str) -> CliRow {
     let (rows, dump, scores, rowstats) = (dir.join("rows.txt"), dir.join("dump.tsv"), dir.join("scores.jsonl"), dir.join("rowstats.tsv"));
     std::fs::write(&rows, format!("|{truth}|{syls}\n")).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_shanjie-eval"));
-    cmd.args(["--lm", lm_path().to_str().unwrap(), "--profile", "chat", "--rows", rows.to_str().unwrap(), "--tinylm", sjtl.to_str().unwrap()])
+    cmd.args(["--lm", lm_path().to_str().unwrap(), "--profile", "chat", "--no-reading-decode", "--rows", rows.to_str().unwrap(), "--tinylm", sjtl.to_str().unwrap()])
         .args(["--dump", dump.to_str().unwrap(), "--tinylm-scores", scores.to_str().unwrap(), "--rowstats", rowstats.to_str().unwrap()]);
     if !flags.is_empty() {
         cmd.args(["--fuzzy", flags]);

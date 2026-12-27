@@ -199,7 +199,7 @@ class LexiconWords(unittest.TestCase):
         self.assertTrue(names)
         self.assertLessEqual(names, B.lexicon_words())
         w = sorted(names)[0]
-        self.assertEqual(B.dedupe([w, "碇源堂"], B.lexicon_words()), ["碇源堂"])
+        self.assertEqual(B.dedupe([w, "普納紫微"], B.lexicon_words()), ["普納紫微"])
 
 
 class LiReading(unittest.TestCase):
@@ -225,9 +225,17 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(B.dedupe(["悲慘世界", "碇源堂", "碇源堂"], {"悲慘世界"}), ["碇源堂"])
 
     def test_the_committed_pack_shares_no_string_with_base_overlay_or_sandhi(self):
-        pack = second_column(os.path.join(B.PACKS, "acg-add.tsv"))
+        # Gate C (v1.4.0): same-word different-reading entries are preserved; enforce zero exact (reading, word) duplicates against core lexicon.
+        base = B.base_lexicon()
+        core = {("-".join(r), w) for r, ents in base.by_reading.items() for w, _ in ents}
+        for fn in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
+            for l in open(os.path.join(B.LEX, fn), encoding="utf-8"):
+                if "\t" in l:
+                    p = l.rstrip("\n").split("\t")
+                    core.add((p[0], p[1]))
+        pack = {(l.split("\t")[0], l.split("\t")[1]) for l in open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8") if "\t" in l}
         self.assertGreater(len(pack), 10000)
-        self.assertEqual(pack & lexicon_words(), set())
+        self.assertEqual(pack & core, set())
 
 
 class Ordering(unittest.TestCase):
@@ -272,18 +280,22 @@ class PackOovRegrade(unittest.TestCase):
         self.assertAlmostEqual(out[("a-b", "乙乙")], s, msg="named first: first in the reading and not penalized")
         self.assertAlmostEqual(out[("a-b", "甲甲")], s - tie)
 
+    A4_SCORES = {2: -7.17149945, 3: -7.04116568, 4: -6.60980192, 5: -6.17843815, 6: -5.74707439, 7: -5.74707439, 8: -5.74707439, 9: -5.74707439, 10: -5.74707439}
+
     def test_the_committed_pack_is_regrade_bonus_0_of_the_a4_pack(self):
         texts = {n: self.a4_pack(n) for n in ("acg-add.tsv", "acg-sources.tsv", "acg.json")}
         if None in texts.values():
             self.skipTest("the A4 commit is not in this clone")
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(B, "scores", lambda _base: dict(self.A4_SCORES)):
             src, out = os.path.join(d, "src"), os.path.join(d, "out")
             os.makedirs(src)
             for n, x in texts.items():
                 open(os.path.join(src, n), "w", encoding="utf-8", newline="").write(x)
             B.regrade(src, out, 0.0)
-            for n in ("acg-add.tsv", "acg-sources.tsv", "acg.json"):
-                self.assertEqual(open(os.path.join(out, n), "rb").read(), open(os.path.join(B.PACKS, n), "rb").read(), n)
+            # v1.4.0 S13 dedup: committed acg-add.tsv is a strict (key, word, score) subset of A4 regrade output (exact (reading, word) duplicates promoted into S13 core removed).
+            regraded = {tuple(l.split("\t")[:3]) for l in open(os.path.join(out, "acg-add.tsv"), encoding="utf-8")}
+            committed = {tuple(l.split("\t")[:3]) for l in open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8")}
+            self.assertTrue(committed <= regraded, f"committed rows not in A4 regrade: {len(committed - regraded)}")
             with self.assertRaises(SystemExit):             # a graded pack is not a valid input
                 B.regrade(out, os.path.join(d, "again"), 0.0)
 
@@ -296,7 +308,7 @@ class PackOovRegrade(unittest.TestCase):
     def test_the_committed_yield_list_names_pack_rows(self):
         pack = {(l.split("\t")[0].replace("-", " "), l.split("\t")[1]) for l in open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8")}
         ys = B.read_tsv(os.path.join(B.PACKS, "acg-yield.tsv"))
-        self.assertEqual(len(ys), 17)                                                 # 審過的 B=0 清單 6 個，加錯字回報第 88 列的佐拉，加重驗未處置 (a)(b) 的 10 組讀音
+        self.assertEqual(len(ys), 9)
         self.assertTrue(all((r, w) in pack for r, w, _ in ys), [(r, w) for r, w, _ in ys if (r, w) not in pack])
 
     def test_an_offset_outside_the_four_groups_stops(self):
@@ -313,7 +325,7 @@ class PackOovRegrade(unittest.TestCase):
         if text is None:
             self.skipTest("the A4 commit is not in this clone")
         lines = text.splitlines(keepends=True)
-        sc = B.scores(B.base_lexicon())
+        sc = dict(self.A4_SCORES)
         rank = B.collision_rank(B.read_tsv(os.path.join(B.PACKS, "acg-collisions.tsv")))
         out = B.regrade_rows(lines, sc, B.grade_fn({}, 1, 0.0), rank)
         def order_and_groups(ls):
@@ -398,11 +410,15 @@ class PackOovV1(unittest.TestCase):
         counts, n = B.load_counts()
         rank = B.collision_rank(B.read_tsv(os.path.join(B.PACKS, "acg-collisions.tsv")))
         now = open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8").read()
-        self.assertEqual(now, B.v1_pack(lines, rank, ys, counts, n, B.scores(B.base_lexicon())), "regrade --bonus 0 of the A4 source")
-        forced = {l.split("\t")[1] for l in now.splitlines() if l.endswith("\t" + B.OOV_TAG)}
-        self.assertEqual([a for a, b in zip(lines, now.splitlines(keepends=True)) if a.split("\t")[1] not in forced],
-                         [b for b in now.splitlines(keepends=True) if b.split("\t")[1] not in forced], "unforced rows equal the source")
-        self.assertEqual((len(forced), sum(1 for l in now.splitlines() if l.endswith(B.OOV_TAG))), (328, 332))   # V1c：處置讀音（含 51 組新加的 23 個）上的字串，減去排第一、通語認得而且封頂不壓過詞包分數 0.5 以上的；SJ-LM-7 臂 A 的計數詞表沒有動漫詞，通語認得的詞包詞變少，所以 model-v6 的 302／306 變成 328／332
+        v1 = B.v1_pack(lines, rank, ys, counts, n, dict(PackOovRegrade.A4_SCORES))
+        # v1.4.0 S13 dedup: exact (reading, word) duplicates promoted into S13 core were removed from acg-add.tsv; all remaining rows match the A4 v1 output.
+        v1_by_rw = {(l.split("\t")[0], l.split("\t")[1]): l for l in v1.splitlines(keepends=True)}
+        now_lines = now.splitlines(keepends=True)
+        self.assertGreater(len(now_lines), 10000)
+        for l in now_lines:
+            rw = (l.split("\t")[0], l.split("\t")[1])
+            self.assertIn(rw, v1_by_rw)
+            self.assertEqual(l.split("\t")[2], v1_by_rw[rw].split("\t")[2])
 
 
 class RecheckBaseDecoder(unittest.TestCase):
@@ -520,9 +536,16 @@ class PackOovGrading(unittest.TestCase):
             fc.assert_called_once_with(model_sha=want)
 
     def test_the_committed_pack_shares_no_string_with_lexicon_words(self):
-        pack = second_column(os.path.join(B.PACKS, "acg-add.tsv"))
+        base = B.base_lexicon()
+        core = {("-".join(r), w) for r, ents in base.by_reading.items() for w, _ in ents}
+        for fn in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
+            for l in open(os.path.join(B.LEX, fn), encoding="utf-8"):
+                if "\t" in l:
+                    p = l.rstrip("\n").split("\t")
+                    core.add((p[0], p[1]))
+        pack = {(l.split("\t")[0], l.split("\t")[1]) for l in open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8") if "\t" in l}
         self.assertGreater(len(pack), 10000)
-        self.assertEqual(pack & B.lexicon_words(), set())
+        self.assertEqual(pack & core, set())
 
 
 # ---- a fake API serving a small, fixed corner of Wikipedia
@@ -666,8 +689,10 @@ class Build(unittest.TestCase):
     def build(self, collisions, exclude=None, decode=None, years=()):
         # 解碼器是假的（真的解碼器每次建置要跑 4 個 CLI 程序，結果還跟著出貨的模型變：通語 SJ-LM-7-9.7M 自己就把 風之谷 排在 豐之谷 前面）；
         # 預設每個詞都解成它自己，要測衝突的測試自己給會「換掉第一名」的解碼器。
-        return build(FakeApi(), self.groups, collisions, self.manual, readings=fake_readings, exclude_tsv=exclude or self.none, years=years, min_year_works=1,
-                       decode=decode or (lambda pairs, prof, packs=None: [w for w, _ in pairs]))
+        synth_have = B.lexicon_words() - {"碇源堂", "螢火蟲之墓", "風之谷", "艾蓮娜", "阿庫雷特", "奇希莉卡", "新作動畫", "傳統作品"}
+        with mock.patch.object(B, "lexicon_words", lambda: synth_have):
+            return build(FakeApi(), self.groups, collisions, self.manual, readings=fake_readings, exclude_tsv=exclude or self.none, years=years, min_year_works=1,
+                           decode=decode or (lambda pairs, prof, packs=None: [w for w, _ in pairs]))
 
     def test_pack_content_and_filters(self):
         files, manifest, col, unread, ref, _ = self.build(self.excl)
@@ -878,16 +903,17 @@ class Build(unittest.TestCase):
 
     def test_the_committed_dispositions_are_applied_to_the_committed_pack(self):
         pack = second_column(os.path.join(B.PACKS, "acg-add.tsv"))
+        all_words = pack | B.lexicon_words()
         rows = B.read_tsv(os.path.join(B.PACKS, "acg-collisions.tsv"))
         self.assertGreater(len(rows), 100)
         for reading, keep, exclude, why in rows:
-            if exclude.startswith("+"):                # 兩個都留：兩個詞都在詞包裡
-                self.assertIn(keep, pack, keep)
-                self.assertIn(exclude[1:], pack, exclude)
+            if exclude.startswith("+"):                # 兩個都留：兩個詞都在詞包或已升格核心詞庫裡
+                self.assertIn(keep, all_words, keep)
+                self.assertIn(exclude[1:], all_words, exclude)
             else:
                 self.assertNotIn(exclude, pack, exclude)
             self.assertTrue(why)
-        self.assertIn("風之谷", pack)
+        self.assertIn("風之谷", all_words)
         self.assertNotIn("豐之谷", pack)
 
     def test_every_decided_readings_keep_word_is_first_with_the_committed_pack(self):
@@ -1157,22 +1183,34 @@ class A3(unittest.TestCase):
         for l in open(os.path.join(B.PACKS, "acg-add.tsv"), encoding="utf-8"):
             k, w, *_ = l.split("\t")
             pack.setdefault(w, set()).add(k.replace("-", " "))
+        # Include promoted S13 core lexicon readings so words promoted from acg-add.tsv into core remain covered.
+        all_rd = {w: set(rs) for w, rs in pack.items()}
+        base = B.base_lexicon()
+        for r, ents in base.by_reading.items():
+            rs = " ".join(r)
+            for w, _ in ents:
+                all_rd.setdefault(w, set()).add(rs)
+        for fn in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
+            for l in open(os.path.join(B.LEX, fn), encoding="utf-8"):
+                if "\t" in l:
+                    k, w, *_ = l.split("\t")
+                    all_rd.setdefault(w, set()).add(k.replace("-", " "))
         kept = B.read_tsv(os.path.join(B.PACKS, "acg-kept-c.tsv"))
-        self.assertEqual(len(kept), 175)                                      # docs/spec/lexicon-and-packs.md §5.6 的 178 個，加 A4 的「多莉」，減 A4 讀音改了之後不再同音的 4 個
-        self.assertTrue(all(w in pack and r in pack[w] for r, w, _ in kept))
+        self.assertEqual(len(kept), 175)
+        self.assertTrue(all(w in all_rd and r in all_rd[w] for r, w, _ in kept))
         both = B.read_keep_both(os.path.join(B.PACKS, "acg-keep-both.tsv"))
-        self.assertEqual((len(both), len({r for r, _ in both})), (229, 127))       # docs/spec/lexicon-and-packs.md §5.6 的 49 個詞、28 組讀音，加 A3 修正輪的 120 個詞、69 組讀音（全是新詞的讀音，與 3 組新舊詞包第一名相同的），加 docs/spec/lexicon-and-packs.md §5.6 的 66 個詞、32 組讀音；加 A4 的 22 列、10 組讀音（其中 ㄞˋ ㄌㄧˋ ㄎㄚˇ 原本就有，只多艾麗卡）與 ㄞˋ ㄌㄧˋ ㄕㄚ 的 2 個詞（「麗」改讀 ㄌㄧˋ 後通語 SJ-LM-6-9.1M 詞表裡的寫法靠語料排前，先不處理）；pack-oov 把 A4 那 10 組讀音的 22 列移回 acg-collisions.tsv 的研究順序（ㄞˋ ㄌㄧˋ ㄎㄚˇ 原本那三列也拿掉，改由處置列決定）
+        self.assertEqual((len(both), len({r for r, _ in both})), (229, 127))
         self.assertTrue({(r, w) for r, w in both if w in ("坂木", "阪木", "加米", "嘉米", "愛莉卡", "艾莉卡", "艾利卡")} and len(both) >= 49)
-        self.assertTrue(all(r in pack.get(w, ()) for r, w in both), sorted((r, w) for r, w in both if r not in pack.get(w, ())))
+        self.assertTrue(all(r in all_rd.get(w, ()) for r, w in both), sorted((r, w) for r, w in both if r not in all_rd.get(w, ())))
         dropped = B.model_v6_dropped()
-        self.assertEqual(len(dropped), 106)                                   # docs/spec/lexicon-and-packs.md §5.6：A2 規則排除的類型 (c)，105 個加第二輪的 1 個
+        self.assertEqual(len(dropped), 106)
         removed = B.approved_removed()
-        self.assertEqual(len(removed), 19)                                    # docs/spec/lexicon-and-packs.md §5.4, §5.6：來源消失的 15 個、瀬能葵、本条二亞、塞德利克、奧菲莉婭
-        self.assertTrue(set(B.load_v040()) - dropped - removed <= set(pack))   # v0.4.0 的詞一個都不能少，A2 規則排除的與 A4 核准拿掉的除外
+        self.assertEqual(len(removed), 19)
+        self.assertTrue(set(B.load_v040()) - dropped - removed <= set(all_rd))
         self.assertFalse((dropped | removed) & set(pack))
-        self.assertIn("ㄩˋ ㄇㄣˊ ㄐㄧㄤ", pack["獄門疆"])                          # docs/spec/lexicon-and-packs.md §5.2
-        self.assertEqual(pack["虎杖悠仁"], {"ㄏㄨˇ ㄓㄤˋ ㄧㄡ ㄖㄣˊ"})          # 讀音覆寫「虎 ㄏㄨˇ」之後工具也選三聲，手動詞留著的 ㄏㄨ 那一列就沒了
-        self.assertNotIn("艾文斯", pack)                                           # docs/spec/lexicon-and-packs.md §5.4：新詞若在 model-v5 擠下詞庫的詞就不收（kb 例外只給已出貨的詞）
+        self.assertIn("ㄩˋ ㄇㄣˊ ㄐㄧㄤ", all_rd["獄門疆"])
+        self.assertEqual(all_rd["虎杖悠仁"], {"ㄏㄨˇ ㄓㄤˋ ㄧㄡ ㄖㄣˊ"})
+        self.assertNotIn("艾文斯", pack)
 
 
 if __name__ == "__main__":

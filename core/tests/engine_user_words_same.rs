@@ -124,7 +124,6 @@ fn engine(way: Way, dir: &Path, file: File) -> Engine {
     if !matches!(way, Way::NoModel | Way::FlypyNoModel) {
         e.load_lm(&r.join("data/lm/bigram.sjlm")).unwrap();
         e.load_tinylm(&r.join("data/lm/tinylm.sjtl")).unwrap();
-        e.load_colloquial(&r.join("data/lm/colloquial.sjlm")).unwrap();
         e.set_rerank(true).unwrap();
     }
     e.set_english(true).unwrap();

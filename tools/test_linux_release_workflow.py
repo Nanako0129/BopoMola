@@ -1441,7 +1441,7 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             "pkgname=('bopomola-engine-bin' 'bopomola-settings-bin' 'bopomola-fcitx5-bin' 'bopomola-data-bin')",
             "pkgver=1.3.2",
             f"_dataver={dv}",
-            "_data_abi=4",
+            "_data_abi=5",
             "_data_floor=1.4.0",
             f"validpgpkeys=('{EXPECTED_PRODUCTION_PRIMARY_FPR}')",
             "noextract=(",

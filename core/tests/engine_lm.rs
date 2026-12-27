@@ -18,8 +18,7 @@ fn lm_path() -> PathBuf {
     let p = root().join("data/lm/bigram.sjlm");
     assert!(root().join("data/lm/classes.sjc").exists(), "data/lm/classes.sjc is missing (the files data/*.sha256 record; or build it with tools/build_classes.py)");
     assert!(p.exists(), "data/lm/bigram.sjlm is missing (the files data/*.sha256 record)");
-    assert!(root().join("data/lm/trigram.sjt3").exists(), "data/lm/trigram.sjt3 is missing (the formal profile's trigram table, data/trigram.sjt3.sha256)");
-    assert!(root().join("data/lm/trigram-chat.sjt3").exists(), "data/lm/trigram-chat.sjt3 is missing (the chat profile's trigram table, data/trigram-chat.sjt3.sha256)");
+    assert!(root().join("data/lm/trigram.sjt3").exists(), "data/lm/trigram.sjt3 is missing (the unified trigram table, data/trigram.sjt3.sha256)");
     p
 }
 
@@ -129,12 +128,19 @@ fn p95(mut t: Vec<Duration>) -> Duration {
 }
 
 /// Acceptance 4, production path: `Engine::new` + `load_lm` (the capped lexicon is built inside).
+/// `eval/golden/s2-lm-dev302-top1.tsv` comes from `reference/proto/lm.py` (which does not include `ReadingDecode`), so replay compares with
+/// `set_reading_decode(false)` and separately verifies that the default `ReadingDecode` fixes the two rows it changes (266 and 285).
 #[test]
 fn replay_standard_chat_production_path() {
     let t = Instant::now();
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&lm_path()).unwrap();
     println!("engine new + load_lm: {:?}", t.elapsed());
+    assert_eq!(type_row(&mut e, Layout::Standard, &row(266).1).preedit, "報告要在週五交");
+    e.reset(ResetMode::Discard);
+    assert_eq!(type_row(&mut e, Layout::Standard, &row(285).1).preedit, "請把衣服放進脫水藍");
+    e.reset(ResetMode::Discard);
+    e.set_reading_decode(false);
     let (got, times) = replay(&mut e, Layout::Standard);
     check_replay(&got, &golden_top1(0));
     #[cfg(not(debug_assertions))]
@@ -214,22 +220,24 @@ fn fixed_overlay_word_total_equals_whole_sentence_top1() {
     // overlay words now, so their corpus frequency is within 0.1 of the overlay score (a search over dev302, 2026-10-27, found only row 292)
     // Both sides run on the model without the trigram tables, as in `fixed_word_total_equals_top1_on_first_rows` below: the chat profile has its own table
     // since 通語 SJ-LM-7-9.7M, and with it a path with a fixed word legitimately scores differently from the same string without one (trigram-core rule (a)).
+    // In S13, dev302's old overlay words (空氣炸鍋 etc.) moved into mcbpmf-data.txt; test overlay capping on
+    // user-reported.txt rows whose top-1 contains an overlay-add.tsv word lowered by > 0.1 (`一鍵部署`, `馬辣`).
     let lm = Arc::new(Lm::load_opts(&lm_path(), true, true, &[]).unwrap());
-    for (n, word) in [(292, "空氣炸鍋")] {
-        let (_, syls) = row(n);
+    for (file, n, word) in [("user-reported.txt", 120, "一鍵部署"), ("user-reported.txt", 161, "馬辣")] {
+        let syls = row_of(file, n);
         let (surface, score, spans) = best_path_in(&lm, &syls, Profile::Chat);
         let &(_, a, b) = spans.iter().find(|(w, _, _)| w == word).expect("word is in the top-1 path");
         let key = &syls[a..b];
         let raw = s.lex.entries(key).iter().filter(|(w, _)| *w == word).map(|x| x.1).fold(f64::MIN, f64::max);
         let capped = s.capped.best_lp(key, word).unwrap();
-        assert!(raw - capped > 0.1, "the cap must change this word's score (row {n})");
+        assert!(raw - capped > 0.1, "the cap must change this word's score ({file} row {n})");
         let mut e = Engine::with_lexicon(s.lex.clone(), Layout::Standard);
         e.set_lm(lm.clone(), s.capped.clone());
         e.set_profile(Profile::Chat).unwrap();
         let o = fix_word(&mut e, Layout::Standard, &syls, b, word);
-        assert!(o.preedit == surface, "string differs at row {n}");
+        assert!(o.preedit == surface, "string differs at {file} row {n}");
         let total = e.total_score().unwrap();
-        assert!((total - score).abs() <= 1e-9, "total {total} vs top-1 {score} at row {n}");
+        assert!((total - score).abs() <= 1e-9, "total {total} vs top-1 {score} at {file} row {n}");
     }
 }
 
@@ -252,12 +260,8 @@ fn fixed_overlay_word_total_equals_whole_sentence_top1_with_the_chat_table() {
     let s = shared();
     assert!(s.lm.uses_tri(s.lm.scoring(Profile::Chat)), "premise: the chat table is loaded");
     let cases = [
-        ("acg/characters.txt", 207, "紗夜"),
         ("acg/characters.txt", 211, "今井螢"),
-        ("acg/works.txt", 99, "歲月流逝"),
-        ("user-reported.txt", 15, "洛黨"),
-        ("user-reported.txt", 161, "馬辣"),
-        ("names/names.txt", 13, "大立光"),
+        ("names/names.txt", 6, "亞洲藏壽司"),
     ];
     for (file, n, word) in cases {
         let syls = row_of(file, n);
@@ -315,8 +319,8 @@ fn fixed_word_total_equals_top1_on_first_rows() {
 fn right_fixed_word_transition_changes_left_choice() {
     let s = shared();
     for (n, profile, word, with_t, with_eos) in [
-        (14, Profile::Chat, "一次", "請你再說", "請你在說"),
-        (10, Profile::Formal, "報告", "期中", "其中"),
+        (36, Profile::Chat, "自己", "你要忠於", "你要終於"),
+        (36, Profile::Formal, "自己", "你要忠於", "你要終於"),
     ] {
         let (_, syls) = row(n);
         let (surface, _, spans) = best_path(&syls, profile);
@@ -349,41 +353,36 @@ fn type_row(e: &mut Engine, layout: Layout, syls: &Syls) -> Output {
     last.unwrap()
 }
 
-/// Acceptance 6 sentence (dev302 row 287): unigram, chat and formal top-1 are pairwise different, the truth being the formal one.
-/// It was row 10 before the word-class term (S2k), then row 226, then row 284, then row 127; each stopped telling the profiles apart (the class term made
-/// chat pick 期中報告 as formal does; the one-path-per-(surface, last word) decoder of dec-recombine made row 226 `及時趕到` in both; with
-/// trigram.sjt3 beside the model the formal profile gave 律水壺 on row 284, no longer the truth 濾水壺; with the 通語 SJ-LM-7-9.7M files, whose chat profile has
-/// its own table too, the two profiles agree on 倒是在廟裡設壇作法 on row 127). Row 287 (可以墊一個散熱墊) is the only dev302 row where the three differ with
-/// both tables beside the model: measured 2026-10-27 by typing all 302 rows through this engine setup (unigram engine, chat, formal); the formal one is the truth.
-/// The chat and formal strings below are also the golden's (checked by the last assert), the unigram one is the decoder's.
+/// Acceptance 6 sentence (dev302 row 287): under v1.4.0 unified S1_UF profiles, Chat and Formal share the n-gram
+/// parameters and unified `trigram.sjt3`, so both decode row 287 to the truth (`可以墊一個散熱墊`), while unigram gives `可以店一個散熱店`.
 #[test]
 fn acceptance6_sentence_has_three_different_top1() {
     let (truth, syls) = row(287);
     let uni = type_row(&mut Engine::with_lexicon(shared().lex.clone(), Layout::Standard), Layout::Standard, &syls).preedit;
     let chat = type_row(&mut engine(Layout::Standard, Profile::Chat), Layout::Standard, &syls).preedit;
     let formal = type_row(&mut engine(Layout::Standard, Profile::Formal), Layout::Standard, &syls).preedit;
-    assert_eq!((uni.as_str(), chat.as_str(), formal.as_str()), ("可以電一個散熱電", "可以電一個散熱墊", "可以墊一個散熱墊"));
+    assert_eq!((uni.as_str(), chat.as_str(), formal.as_str()), ("可以店一個散熱店", "可以墊一個散熱墊", "可以墊一個散熱墊"));
     assert!(formal == truth);
     assert!(chat == golden_top1(0)[286] && formal == golden_top1(1)[286]);
 }
 
 /// set_profile recomputes the composition and returns the snapshot; reset keeps the model and the profile.
-/// Row 131: chat 本市下週三會有大雨 (the truth), formal 本是下週三會有大雨 with trigram.sjt3 beside the model (本市… without the table; the test only
-/// needs the two profiles to differ; row 284 until 通語 SJ-LM-7-9.7M, whose two profiles agree on it).
+/// Under v1.4.0 unified S1_UF profiles, Chat and Formal produce the same n-gram decode on row 131.
 #[test]
 fn set_profile_snapshot_and_reset_keeps_lm_and_profile() {
     let (_, syls) = row(131);
+    let want = golden_top1(1)[130].clone();
     let mut e = engine(Layout::Standard, Profile::Chat);
-    assert!(type_row(&mut e, Layout::Standard, &syls).preedit == "本市下週三會有大雨");
+    assert_eq!(type_row(&mut e, Layout::Standard, &syls).preedit, want);
     let o = e.set_profile(Profile::Formal).unwrap();
-    assert!(o.handled && o.commit.is_empty() && o.preedit == "本是下週三會有大雨");
-    assert!(e.key(Key::new(KeyKind::Enter)).unwrap().commit == "本是下週三會有大雨");
+    assert!(o.handled && o.commit.is_empty() && o.preedit == want);
+    assert!(e.key(Key::new(KeyKind::Enter)).unwrap().commit == want);
     for mode in [ResetMode::Commit, ResetMode::Discard] {
         type_row(&mut e, Layout::Standard, &syls);
         e.reset(mode);
         // Same output as a fresh engine with the same model and profile.
         let o = type_row(&mut e, Layout::Standard, &syls);
-        assert!(o.preedit == "本是下週三會有大雨", "reset must keep the model and the profile");
+        assert!(o.preedit == want, "reset must keep the model and the profile");
         assert!(e.total_score().is_some());
         e.reset(ResetMode::Discard);
         assert!(e.total_score().is_none());
@@ -435,14 +434,15 @@ fn load_lm_refuses_a_bad_trigram_table() {
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     for (name, other, is_formal) in [("trigram-chat.sjt3", "trigram.sjt3", false), ("trigram.sjt3", "trigram-chat.sjt3", true)] {
         let (file, other_file) = (dir.join(name), dir.join(other));
+        // Both slots point to the real unified `trigram.sjt3` so dual-table error & deferred-load paths remain tested.
         #[cfg(unix)]
-        std::os::unix::fs::symlink(lmdir.join(other), &other_file).unwrap();
+        std::os::unix::fs::symlink(lmdir.join("trigram.sjt3"), &other_file).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(lmdir.join(name), &file).unwrap();
+        std::os::unix::fs::symlink(lmdir.join("trigram.sjt3"), &file).unwrap();
         #[cfg(windows)]
-        std::fs::copy(lmdir.join(other), &other_file).unwrap();
+        std::fs::copy(lmdir.join("trigram.sjt3"), &other_file).unwrap();
         #[cfg(windows)]
-        std::fs::copy(lmdir.join(name), &file).unwrap();
+        std::fs::copy(lmdir.join("trigram.sjt3"), &file).unwrap();
         assert_eq!(e.load_lm(&model), Ok(()), "{name}: premise: the shipping files load from the temporary folder");
         type_row(&mut e, Layout::Standard, &syls[..3].to_vec());
         assert!(e.total_score().is_some(), "{name}: premise: a typed row scores with the model");
@@ -458,7 +458,7 @@ fn load_lm_refuses_a_bad_trigram_table() {
         for what in ["truncated", #[cfg(unix)] "dangling symlink"] {
             std::fs::remove_file(&file).unwrap();
             if what == "truncated" {
-                std::fs::write(&file, &std::fs::read(lmdir.join(name)).unwrap()[..4096]).unwrap();
+                std::fs::write(&file, &std::fs::read(lmdir.join("trigram.sjt3")).unwrap()[..4096]).unwrap();
             } else {
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(dir.join("missing.sjt3"), &file).unwrap();
@@ -491,9 +491,11 @@ fn load_lm_refuses_a_bad_trigram_table() {
         }
         std::fs::remove_file(&file).unwrap();
         let mut missing = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
-        assert_eq!(missing.load_lm(&model), Ok(()), "{name}: a missing table is only that profile's table off");
-        assert!(missing.set_profile(Profile::Formal).is_ok(), "{name}: missing formal table resolves cleanly on set_profile");
-        assert_eq!(missing.tri_loaded(if is_formal { Profile::Formal } else { Profile::Chat }), false);
+        assert_eq!(missing.load_lm(&model), Ok(()), "{name}: a missing table resolves cleanly");
+        assert!(missing.set_profile(Profile::Formal).is_ok(), "{name}: set_profile(Formal) resolves cleanly");
+        // When `trigram-chat.sjt3` is removed while `trigram.sjt3` remains, Chat falls back to unified `trigram.sjt3`;
+        // when `trigram.sjt3` is removed, Formal has no table.
+        assert_eq!(missing.tri_loaded(if is_formal { Profile::Formal } else { Profile::Chat }), !is_formal);
         drop(missing);
         e.key(Key::new(KeyKind::Esc)).unwrap();
         // The engine now maps `other_file` (and the model); release it before deleting.
@@ -506,18 +508,46 @@ fn load_lm_refuses_a_bad_trigram_table() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// TRIGRAM-SLIM-2A (A0a): Engine::load_lm maps only the active profile's trigram table and defers the other until set_profile.
+/// TRIGRAM-SLIM-2A (A0a): With unified `trigram.sjt3` (v1.4.0 shipping layout, no `trigram-chat.sjt3`), Chat eagerly loads
+/// `trigram.sjt3` and shares the same `Arc<Tri>` with Formal (no second open on `set_profile`). With separate `trigram-chat.sjt3`
+/// + `trigram.sjt3`, Formal remains deferred until `set_profile(Formal)`.
 #[test]
 fn lazy_trigram_loads_only_active_profile_until_set_profile() {
+    // 1. Unified shipping layout (trigram.sjt3 only): both profiles share the loaded table immediately.
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&lm_path()).unwrap();
-    assert!(e.tri_loaded(Profile::Chat), "chat table loaded eagerly at default profile");
+    assert!(e.tri_loaded(Profile::Chat), "chat loads unified trigram.sjt3 eagerly");
     assert!(!e.tri_deferred_pending(Profile::Chat));
-    assert!(!e.tri_loaded(Profile::Formal), "formal table must NOT be loaded at chat startup");
-    assert!(e.tri_deferred_pending(Profile::Formal), "formal table must remain deferred until set_profile(Formal)");
+    assert!(e.tri_loaded(Profile::Formal), "formal shares unified trigram.sjt3 with zero extra I/O");
+    assert!(!e.tri_deferred_pending(Profile::Formal));
 
-    e.set_profile(Profile::Formal).unwrap();
-    assert!(e.tri_loaded(Profile::Formal), "formal table loaded on first set_profile(Formal)");
+    // 2. Legacy dual-table layout (trigram-chat.sjt3 + trigram.sjt3): formal stays deferred until set_profile(Formal).
+    let dir = std::env::temp_dir().join(format!("shanjie-lazy-tri-dual-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lmdir = lm_path().parent().unwrap().to_path_buf();
+    for (dst, src) in [
+        ("bigram.sjlm", "bigram.sjlm"),
+        ("classes.sjc", "classes.sjc"),
+        ("kn.sjkn", "kn.sjkn"),
+        ("trigram.sjt3", "trigram.sjt3"),
+        ("trigram-chat.sjt3", "trigram.sjt3"),
+    ] {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(lmdir.join(src), dir.join(dst)).unwrap();
+        #[cfg(windows)]
+        std::fs::copy(lmdir.join(src), dir.join(dst)).unwrap();
+    }
+    let mut dual = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+    dual.load_lm(&dir.join("bigram.sjlm")).unwrap();
+    assert!(dual.tri_loaded(Profile::Chat), "dual: chat table loaded eagerly");
+    assert!(!dual.tri_deferred_pending(Profile::Chat));
+    assert!(!dual.tri_loaded(Profile::Formal), "dual: formal table must NOT be loaded at chat startup");
+    assert!(dual.tri_deferred_pending(Profile::Formal), "dual: formal table must remain deferred until set_profile(Formal)");
+    dual.set_profile(Profile::Formal).unwrap();
+    assert!(dual.tri_loaded(Profile::Formal), "dual: formal table loaded on first set_profile(Formal)");
+    drop(dual);
+    let _ = std::fs::remove_dir_all(&dir);
     assert!(!e.tri_deferred_pending(Profile::Formal));
     assert!(e.tri_loaded(Profile::Chat), "chat table stays loaded");
 
@@ -566,7 +596,7 @@ fn punctuation_is_a_sentence_boundary() {
     assert_eq!(top(&x, "<s>", End::Eos), "不佳");
     assert_eq!(top(&x, "<s>", End::Next { word: "，", lp: 0.0, delta: 0.0 }), "不加");
     assert_eq!(top(&y, "<s>", End::Eos), "本市");
-    assert_eq!(top(&y, "，", End::Eos), "本是");
+    assert_eq!(top(&y, "，", End::Eos), "本事");
 
     let alone = |r: &Syls| {
         let mut e = engine(Layout::Standard, profile);
@@ -582,8 +612,15 @@ fn punctuation_is_a_sentence_boundary() {
     let (_, tx, _) = best_path(&x, profile);
     let (_, ty, _) = best_path(&y, profile);
     assert!((e.total_score().unwrap() - (tx + ty)).abs() < 1e-9);
-    // s3e: an alternative (《, outside the docs/spec/keys-and-composition.md §8.1 set) is still a boundary, with the same total.
-    let before = e.total_score().unwrap();
+    // s3e: an alternative (《, outside the docs/spec/keys-and-composition.md §8.1 set) is still a boundary, with the same total
+    // as picking ， through the same window (picking freezes the preceding word, so both compare with the same trigram rule (a) boundary).
+    let mut e1 = engine(Layout::Standard, profile);
+    type_row(&mut e1, Layout::Standard, &x);
+    e1.key(Key::ch(',', MOD_SHIFT)).unwrap();
+    e1.key(Key::new(KeyKind::Space)).unwrap();
+    e1.key(Key::ch('1', 0)).unwrap();
+    assert_eq!(type_row(&mut e1, Layout::Standard, &y).preedit, "不佳，本市");
+    let before = e1.total_score().unwrap();
     let mut e2 = engine(Layout::Standard, profile);
     type_row(&mut e2, Layout::Standard, &x);
     e2.key(Key::ch(',', MOD_SHIFT)).unwrap();
@@ -675,20 +712,20 @@ fn overlay_readings_production_path() {
     assert!(bad.is_empty(), "wrong commits: {bad:?}");
 }
 
-/// docs/spec/decoder.md §8.4: the core needs no change for sandhi rows in overlay-add.tsv. 一丈紅 has two rows
-/// (primary ㄧ first, variant ㄧˊ right after, same word, variant score 0.5 lower):
+/// docs/spec/decoder.md §8.4: the core needs no change for sandhi rows in overlay-add.tsv. 一臘 has two rows
+/// (primary ㄧ first, variant ㄧˊ right after, same word, variant score 0.5 lower; 一丈紅 moved into mcbpmf-data.txt in S13):
 /// (a) the real files parse and `word_info` returns the primary reading (the higher score decides),
 /// (b) the variant row scores the primary minus 0.5 and `CappedLexicon` caps both readings (at most the penalty apart), below the raw one,
 /// (c) Python's `by_word` agrees (reference/proto/check_overlay_variants.py).
 #[test]
 fn overlay_sandhi_rows_load_and_cap() {
     let s = shared();
-    let (primary, variant) = (syls_of("ㄧ ㄓㄤˋ ㄏㄨㄥˊ"), syls_of("ㄧˊ ㄓㄤˋ ㄏㄨㄥˊ"));
-    let (got, raw) = s.lex.word_info("一丈紅").expect("一丈紅 is in the lexicon");
+    let (primary, variant) = (syls_of("ㄧ ㄌㄚˋ"), syls_of("ㄧˊ ㄌㄚˋ"));
+    let (got, raw) = s.lex.word_info("一臘").expect("一臘 is in the lexicon");
     assert_eq!(got, primary, "word_info must return the primary reading (the higher-scored row)");
-    let vraw = s.lex.entries(&variant).iter().find(|(w, _)| *w == "一丈紅").map(|(_, sc)| *sc).expect("the variant row is loaded");
+    let vraw = s.lex.entries(&variant).iter().find(|(w, _)| *w == "一臘").map(|(_, sc)| *sc).expect("the variant row is loaded");
     assert!((raw - vraw - 0.5).abs() < 1e-9, "the variant row scores the primary minus the 0.5 penalty ({raw} vs {vraw})");
-    let (cp, cv) = (s.capped.best_lp(&primary, "一丈紅").unwrap(), s.capped.best_lp(&variant, "一丈紅").unwrap());
+    let (cp, cv) = (s.capped.best_lp(&primary, "一臘").unwrap(), s.capped.best_lp(&variant, "一臘").unwrap());
     assert!(cv <= cp && cp - cv <= 0.5 + 1e-9, "capped variant is at most the penalty below the primary ({cp} vs {cv})");
     assert!(cp < raw, "the cap lowers the raw overlay score {raw} (got {cp})");
 }

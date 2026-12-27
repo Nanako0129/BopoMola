@@ -34,12 +34,16 @@ fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
 
-const TABLE: &str = "data/lm/colloquial.sjlm";
+const TABLE: &str = "eval/golden/kn-tiny/bigram.sjlm";
 const BASE: [&str; 10] = ["--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--context", "--packs", "acg", "--tinylm", "data/lm/tinylm.sjtl", "--dev"];
-const NEEDS: &str = "data/lm/ (bigram.sjlm, classes.sjc, kn.sjkn, tinylm.sjtl, colloquial.sjlm) is needed: see tests/golden.rs and data/*.sha256";
+const NEEDS: &str = "data/lm/ (bigram.sjlm, classes.sjc, kn.sjkn, tinylm.sjtl) is needed: see tests/golden.rs and data/*.sha256";
+
+fn sha8(path: &str) -> String {
+    sha256_hex(&std::fs::read(root().join(path)).unwrap())[..8].to_string()
+}
 
 fn run(args: &[String]) -> Output {
-    for f in ["tinylm.sjtl", "colloquial.sjlm"] {
+    for f in ["bigram.sjlm", "tinylm.sjtl"] {
         assert!(root().join("data/lm").join(f).exists(), "{NEEDS}");
     }
     Command::new(env!("CARGO_BIN_EXE_shanjie-eval")).args(args).current_dir(root()).output().unwrap()
@@ -92,60 +96,22 @@ fn row25(dir: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Without `--colloquial-core` every output is what the CLI wrote before the option existed (hashes of `--dev 16 --context --packs acg --tinylm
-/// data/lm/tinylm.sjtl`, `--dump --dump-words --rowstats --tinylm-scores`; taken 2026-10-27 on the 通語 SJ-LM-7-9.7M files from the measurement CLI of the
-/// sj-lm-7 selection, which has no colloquial option in this path, run with its research flag `--chat-tri on-kn`, and equal to this binary's;
-/// before that, from the binary that had no option at all, on the model-v6 files). The dump, words and rowstats hashes are those of 2026-10-27 still with the
-/// 會意 SJ-SR-8-15M file (the n-gram's candidates and the plain rerank's picks on these 16 rows do not change); the scores and the summary line carry the new
-/// small model's numbers and its `tl:` tag, so their hashes were taken again on 2026-11-06 from this binary and checked equal to the same run of main's binary
-/// (the one built before SR-TW, which has no colloquial default and no cell change in this path) on the same `data/lm/tinylm.sjtl`. With the 會意
-/// SJ-SR-10-31M file (2026-11-23) the dump, words and rowstats hashes are still those of 2026-10-27; the scores and the summary line (new LLs, `+tl:ee109fb2+sep:4`)
-/// were taken again from this binary and are byte for byte those of main's binary (0729130c, the tree before the model switch) run with the same
-/// arguments on the same new file.
-// macOS only: the dump and scores carry f64 values that the Linux libm rounds differently in the last bit (the WSL runner skips the existing
-// tests of that kind too); this is the one check against the binary from before the option existed.
-#[cfg(target_os = "macos")]
+/// v1.4.0 retired `data/lm/colloquial.sjlm` and does not pair `SJ-SR-11-31M` with the historical colloquial table:
+/// passing `--colloquial-core` without `--tinylm-paired` leaves chat outputs identical to plain rerank (tagged `-colloq:<sha8>`),
+/// and the shipping `SJ-SR-11-31M` picks `程式` (c 1) on row 25 directly without a colloquial table.
 #[test]
-fn no_option_is_byte_identical_to_before() {
-    let d = tmp("golden");
-    // `--no-reading-decode` and `--no-recur`: the decoder without the reading term (docs/spec/decoder.md §5) and without the context recurrence term
-    // (docs/spec/decoder.md §4.6), `--no-tone3` (without third-tone sandhi, docs/spec/decoder.md §6.6) and `--no-word-boost` (without the word boost,
-    // docs/spec/decoder.md §4.8): the binary these hashes were taken from
-    let o = full_run(&d, &BASE, &["16"], &["--no-reading-decode", "--no-recur", "--no-tone3", "--no-word-boost"]);
-    let h = |s: &str| sha256_hex(s.as_bytes());
-    assert_eq!(h(&o.dump), "ea7dac7b34a98ba85be7cab65e0c67cc41331981c127af618a50b12b08b184c7");
-    assert_eq!(h(&o.words), "5c8e89a037daa1056ac9295d95995c8504c70a529272621cc45dcaf312a26bc9");
-    assert_eq!(h(&o.rs), "a795b9d2c943e64587906438de9439fc5302cff79341a63684328ba44f9b960b");
-    // The scores gained a `masked` field in docs/spec/decoder.md §7 (empty on every one of these 16 rows); without it they are what they were.
-    assert_eq!(h(&o.sc), "30fd932f7a00ba59862b4bd24a5a1c07b97b17ffdd0e704a92605ecd2b62d040");
-    assert_eq!(h(&o.sc.replace(", \"masked\": []", "")), "33cd6098c279955602420d68844fdfb3f1b062f39ea1909de9181c6acdabd038");
-    // The summary line carries the model tags; with the fingerprint entries (new bigram, kn and tinylm hashes) and SJ-CX-3-950K (SJT30002,
-    // `+tri:d7f992ac` replacing `+tri:24ee8645`) only those 8-character tags changed (putting `+tri:24ee8645` back yields 1ace3931…).
-    assert_eq!(h(&o.stdout), "6b8f0fa3aaed3e8a3699fd067a650cc9c217282bdd3e6e2ece4b4313a3a15bbc");
-    assert_eq!(h(&o.stdout.replace("+tri:d7f992ac", "+tri:24ee8645")), "1ace393106b98f690cc4eac440bbac6c054add130f32df2833fc8510235e89b5");
-}
-
-/// The acceptance row: the shipping rerank keeps `城市` (c 0; it was row 202, 羅斯松 against 螺絲鬆, until 通語 SJ-LM-7-9.7M, whose n-gram gets that one right), the
-/// term picks `程式` (c 1), and the summary line is tagged with the table's SHA-256 prefix (the files of the two runs are otherwise the same except the
-/// choice: the dump is the decoder's order in both).
-#[test]
-fn the_term_changes_row_25() {
+fn shipping_sj_sr_11_picks_row_25_without_colloquial() {
     let d = tmp("r25");
     let rows = row25(&d);
     let (a, b) = (tmp("r25a"), tmp("r25b"));
     let ship = full_run(&a, &BASE[..9], &["--rows", &rows], &[]);
-    let new = full_run(&b, &BASE[..9], &["--rows", &rows], &["--colloquial-core", TABLE]);
-    assert!(ship.sc.contains("\"c\": 0,") && ship.stdout.contains("'top1': 0,"), "{}", ship.sc);
-    assert!(new.sc.contains("\"c\": 1,") && new.stdout.contains("'top1': 1,"), "{}", new.sc);
-    assert!(new.stdout.contains("+colloq:81c2470d"), "{}", new.stdout);
-    assert_eq!(ship.dump, new.dump, "the dump keeps the decoder's order");
-    assert_eq!(ship.words, new.words);
-    let ll = |s: &str| s[s.find("\"ll\":").unwrap()..s.find("\"masked\":").unwrap()].to_string();   // the term adds `col` after `masked`
-    assert_eq!(ll(&ship.sc), ll(&new.sc), "the small model's LLs are the same numbers");
+    let unpaired = full_run(&b, &BASE[..9], &["--rows", &rows], &["--colloquial-core", TABLE]);
+    assert!(ship.sc.contains("\"c\": 1,") && ship.stdout.contains("'top1': 1,"), "{}", ship.sc);
+    assert!(unpaired.stdout.contains(&format!("-colloq:{}", sha8(TABLE))), "{}", unpaired.stdout);
+    same_outputs(&unpaired, &ship, "unpaired SJ-SR-11-31M");
 }
 
-/// The first 60 rows of dev302 and rows 196-230, which hold 202, 218 and 223: the three rows only the term fixed in dev302 under 通語 SJ-LM-6-9.1M (P4d). Rows 25, 36 and
-/// others the term fixes under 通語 SJ-LM-7-9.7M are in the first 60 too; it only has to be a set on which the term changes picks.
+/// The first 60 rows of dev302 and rows 196-230 (public).
 fn rows_with_the_term_rows(dir: &Path) -> String {
     let all = std::fs::read_to_string(root().join("eval/bench/suite-v1/dev302.txt")).unwrap();
     let lines: Vec<&str> = all.lines().collect();
@@ -154,29 +120,19 @@ fn rows_with_the_term_rows(dir: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Everywhere else the option changes nothing: the formal profile, no small model, and another small model (one bit differs in the file, so its
-/// SHA-256 is not the measured one). The conservative and the aggressive strength are no longer here (colloquial-levels): see
-/// `the_term_applies_at_every_strength`.
+/// Everywhere the term is off (formal, no small model, or unpaired small model without `--tinylm-paired`) the option changes nothing.
 #[test]
 fn nothing_changes_elsewhere() {
-    let flip = tmp("flip");
-    let flipped = {
-        let mut b = std::fs::read(root().join("data/lm/tinylm.sjtl")).unwrap();
-        *b.last_mut().unwrap() ^= 1;
-        let p = flip.join("other.sjtl");
-        std::fs::write(&p, b).unwrap();
-        p.to_string_lossy().into_owned()
-    };
     let no_tl = ["--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--context", "--packs", "acg"];
     let formal = ["--lm", "data/lm/bigram.sjlm", "--profile", "formal", "--context", "--packs", "acg", "--tinylm", "data/lm/tinylm.sjtl"];
-    let other = ["--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--context", "--packs", "acg", "--tinylm", &flipped];
+    let unpaired = ["--lm", "data/lm/bigram.sjlm", "--profile", "chat", "--context", "--packs", "acg", "--tinylm", "data/lm/tinylm.sjtl"];
     let rows_dir = tmp("elrows");
     let rows = rows_with_the_term_rows(&rows_dir);
-    // The sign of the tag: formal keeps `+colloq:`; chat with the term off is `-colloq:` (contract colloq-off-tag).
+    let t8 = sha8(TABLE);
     let cases: [(&str, &[&str], &[&str], &str); 3] = [
         ("formal", &formal, &[], "+colloq:"),
         ("no small model", &no_tl, &[], "-colloq:"),
-        ("another small model", &other, &[], "-colloq:"),
+        ("unpaired small model", &unpaired, &[], "-colloq:"),
     ];
     for (i, (what, base, extra, sign)) in cases.iter().enumerate() {
         let (a, b) = (tmp(&format!("el{i}a")), tmp(&format!("el{i}b")));
@@ -184,7 +140,7 @@ fn nothing_changes_elsewhere() {
         let mut with: Vec<&str> = extra.to_vec();
         with.extend(["--colloquial-core", TABLE]);
         let tagged = full_run(&b, base, &["--rows", &rows], &with);
-        assert!(tagged.stdout.contains(&format!("{sign}81c2470d")), "{what}: {}", tagged.stdout);
+        assert!(tagged.stdout.contains(&format!("{sign}{t8}")), "{what}: {}", tagged.stdout);
         same_outputs(&tagged, &plain, what);
     }
 }
@@ -201,55 +157,17 @@ fn level_rows(dir: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// docs/spec/semantic-rerank.md §4.4: with `--colloquial-core` the terms apply at every strength, each with its own (alpha, tau, delta), and the summary
-/// tag says so (`+colloq:`, after `+rl:` at the other two; then the reading term's `+rd+rx:…+rm+rn`). The picks are those the CLI gives on the final 會意 SJ-SR-10-31M
-/// file with the cells of docs/spec/semantic-rerank.md §4.4 (measured 2026-11-23: `target/release/shanjie-eval --lm data/lm/bigram.sjlm --profile chat --context
-/// --packs acg --tinylm data/lm/tinylm.sjtl --rerank-level L [--colloquial-core data/lm/colloquial.sjlm] --rows <set> --tinylm-scores OUT` over dev302 and
-/// user-reported, the rows' `c`; the cell arithmetic itself is `core/src/colloquial.rs`'s unit tests): standard (1.4, 2, 0) [1, 1, 2, 3]; conservative (1.2, 2, 1)
-/// keeps the n-gram first on rows 25 and 22 of dev302 where the standard cell picks 1 and 2 (the conservative delta), and picks the standard's 1 and 3 on the other
-/// two; aggressive is the standard cell, so the same [1, 1, 2, 3]. The header triple without the term picks [0, 0, 0, 3] at the conservative and the aggressive
-/// strength (only the user-reported row is right without it), so the term changes the pick of all three dev302 rows at aggressive and of row 67 at conservative.
-/// (Row 67 replaces row 119, 舊規定, of the 會意 SJ-SR-8-15M version: the conservative cell now keeps the n-gram first there, with and without the term.)
+/// With `--colloquial-core` and `--tinylm-paired`, the historical term runs at every strength, tags the summary with `+colloq:<t8>+pair:<m8>`,
+/// and `--threads 2` agrees with `--threads 1`.
 #[test]
-fn the_term_applies_at_every_strength() {
-    let d = tmp("lvrows");
+fn historical_colloquial_with_tinylm_paired_and_threads_agree() {
+    let d = tmp("throws");
     let rows = level_rows(&d);
     let set = ["--rows", rows.as_str()];
-    let mut by_level = Vec::new();
-    for (i, (level, with, without)) in [
-        ("standard", vec![1, 1, 2, 3], None),
-        ("conservative", vec![0, 1, 0, 3], Some(vec![0, 0, 0, 3])),
-        ("aggressive", vec![1, 1, 2, 3], Some(vec![0, 0, 0, 3])),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (a, b) = (tmp(&format!("lv{i}a")), tmp(&format!("lv{i}b")));
-        let extra = ["--rerank-level", level];
-        let new = full_run(&a, &BASE[..9], &set, &[&extra[..], &["--colloquial-core", TABLE]].concat());
-        assert_eq!(chosen(&new.sc), with, "{level}: the level's own cell");
-        let rl = if level == "standard" { String::new() } else { format!("+rl:{level}") };
-        assert!(new.stdout.contains(&format!("{rl}+acg+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn{}+t3c  {{", cli::common::word_boost_mark())), "{level}: {}", new.stdout);
-        if let Some(plain) = without {
-            let old = full_run(&b, &BASE[..9], &set, &extra);
-            assert_eq!(chosen(&old.sc), plain, "{level}: the header triple, no term");
-            assert_ne!(chosen(&new.sc), plain, "{level}: the term changes picks");
-        }
-        by_level.push(chosen(&new.sc));
-    }
-    assert_ne!(by_level[1], by_level[0], "premise: the conservative cell picks differently from the standard one");
-    assert_eq!(by_level[2], by_level[0], "the aggressive cell is the standard one (docs/spec/semantic-rerank.md §4.4)");
-}
-
-/// In the shipping setting the option does change choices on a set of rows (so the checks above are not vacuously true), and `--threads 2`
-/// writes what `--threads 1` writes.
-#[test]
-fn the_shipping_setting_applies_and_threads_agree() {
-    let (a, b, c) = (tmp("th-plain"), tmp("th1"), tmp("th2"));
-    let plain = full_run(&a, &BASE, &["302"], &[]);
-    let one = full_run(&b, &BASE, &["302"], &["--colloquial-core", TABLE]);
-    let two = full_run(&c, &BASE, &["302"], &["--colloquial-core", TABLE, "--threads", "2"]);
-    assert_ne!(plain.rs, one.rs, "the term changes some rows of dev302");
+    let (a, b) = (tmp("th1"), tmp("th2"));
+    let one = full_run(&a, &BASE[..9], &set, &["--colloquial-core", TABLE, "--tinylm-paired"]);
+    let two = full_run(&b, &BASE[..9], &set, &["--colloquial-core", TABLE, "--tinylm-paired", "--threads", "2"]);
+    assert!(one.stdout.contains(&format!("+colloq:{}+pair:{}", sha8(TABLE), sha8("data/lm/tinylm.sjtl"))), "{}", one.stdout);
     assert_eq!((&one.stdout, &one.dump, &one.words, &one.rs, &one.sc), (&two.stdout, &two.dump, &two.words, &two.rs, &two.sc));
 }
 
@@ -265,79 +183,29 @@ fn options_are_checked() {
         assert!(!o.status.success() && o.stdout.is_empty() && text(&o.stderr).contains(needle), "{needle}: {}", text(&o.stderr));
     };
     refused(args(&["--colloquial-core", "/nonexistent.sjlm"]), "--colloquial-core: file not found");
-    // the P4b options are gone
+    // the P4b options and reading-channel switch are gone
     refused(args(&["--colloquial", TABLE, "--colloquial-mu", "0.5", "--colloquial-gamma", "0.25"]), "unknown argument");
+    refused(args(&["--colloquial-core", TABLE, "--no-reading-channel"]), "unknown argument");
+    refused(args(&["--colloquial-no-unseen-start-unigram"]), "--colloquial-no-unseen-start-unigram needs --colloquial-core");
     // no small model, or formal: accepted, the term simply does not apply
     assert!(run(&args(&["--colloquial-core", TABLE])).status.success());
 }
 
-/// Rows 81, 159 and 10 of eval/dev/user-reported.txt (public): written to a rows file.
-fn channel_rows(dir: &Path) -> String {
-    let all = std::fs::read_to_string(root().join("eval/dev/user-reported.txt")).unwrap();
-    let lines: Vec<&str> = all.lines().collect();
-    assert!(lines[80].starts_with("|長歪了|") && lines[158].starts_with("|有點累贅|") && lines[9].starts_with("|你有東西要先進版控嗎|"));
-    let p = dir.join("channel-rows.txt");
-    std::fs::write(&p, [lines[80], lines[158], lines[9]].join("\n") + "\n").unwrap();
-    p.to_string_lossy().into_owned()
-}
-
-/// The chosen index (`c`) of each row of a `--tinylm-scores` file.
-fn chosen(sc: &str) -> Vec<usize> {
-    sc.lines().map(|l| l.split("\"c\": ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap()).collect()
-}
-
-/// The reading-channel term is gone (docs/spec/decoder.md §5): `--no-reading-channel` is an unknown argument, the summary tag has no `+rc`, and the
-/// colloquial term stands alone, so rows 81, 159 and 10 pick [0, 0, 0]: row 81 is not the channel's pick 2 (main's default was [2, 0, 0], the channel's doing, and
-/// row 81 is wrong there: the regression check of the removal). Row 159 picked the colloquial term's index 4 (有點累墜) until LEX-READING-REFILL-1 S2 gave 累贅 its
-/// dictionary reading ㄌㄟˇ ㄓㄨㄟˋ (docs/spec/lexicon-and-packs.md §2.15); the n-gram first candidate is now 有點累贅, the gold. The decoder's reading term (the
-/// default) and `--no-reading-decode` pick the same here.
+/// Research flags (`--colloquial-no-unseen-start-unigram` -> `+us0`, `--colloquial-first-unigram` -> `+fu`) tag the summary when paired.
 #[test]
-fn the_colloquial_term_stands_alone() {
-    let d = tmp("rc");
-    let rows = channel_rows(&d);
-    let set = ["--rows", rows.as_str()];
-    let (a, b) = (tmp("rc-a"), tmp("rc-b"));
-    let with = full_run(&a, &BASE[..9], &set, &["--colloquial-core", TABLE]);
-    let off = full_run(&b, &BASE[..9], &set, &["--colloquial-core", TABLE, "--no-reading-decode"]);
-    assert_eq!(chosen(&with.sc), vec![0, 0, 0], "the colloquial term alone, the reading term on");
-    assert_ne!(chosen(&with.sc), vec![2, 0, 0], "premise: main's pick for these rows came from the channel");
-    assert_eq!(chosen(&off.sc), vec![0, 0, 0], "the colloquial term alone, the reading term off");
-    for out in [&with.stdout, &off.stdout] {
-        assert!(out.contains("+colloq:81c2470d") && !out.contains("+rc"), "{out}");
-    }
-    let wb = cli::common::word_boost_mark();
-    assert!(with.stdout.contains(&format!("+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn{wb}+t3c  {{")) && off.stdout.contains(&format!("+colloq:81c2470d{wb}+t3c  {{")), "{}{}", with.stdout, off.stdout);
-    let mut args: Vec<String> = BASE[..9].iter().map(|s| s.to_string()).collect();
-    args.extend(["--rows".to_string(), rows.clone(), "--colloquial-core".to_string(), TABLE.to_string(), "--no-reading-channel".to_string()]);
-    let o = run(&args);
-    assert!(!o.status.success() && text(&o.stderr).contains("unknown argument"), "{}", text(&o.stderr));
-}
-
-/// SR-TW product (docs/spec/semantic-rerank.md §4.5): the mild first-word estimate is on by default, with no tag suffix (the shipping tag stays
-/// `+colloq:81c2470d`); `--colloquial-no-unseen-start-unigram` turns it off and the tag gets `+us0`; `--colloquial-first-unigram` still runs (it used to be
-/// refused with the estimate flag) and is tagged `+fu`; the research flag needs the table. Row 179 of eval/dev/user-reported.txt (`權限加好了`, public): the
-/// estimate changes the colloquial scores of its candidates (`col`). It used to change the pick too (`c` 0 by default, 3 = 全線 without the estimate, measured
-/// 2026-11-06); since 權限 is a rerank-protect word (data/lexicon/rerank-protect.tsv) the mask keeps candidate 0 either way.
-#[test]
-fn the_first_word_estimate_is_on_by_default_and_the_flag_turns_it_off() {
+fn research_flags_tag_the_summary() {
     let d = tmp("us0");
     let line = std::fs::read_to_string(root().join("eval/dev/user-reported.txt")).unwrap().lines().nth(178).unwrap().to_string();
     assert!(line.starts_with("|權限加好了|"), "row 179");
     let rows = d.join("row179.txt");
     std::fs::write(&rows, line + "\n").unwrap();
     let set = ["--rows", rows.to_str().unwrap()];
-    let run_with = |name: &str, extra: &[&str]| full_run(&tmp(name), &BASE[..9], &set, &[&["--colloquial-core", TABLE][..], extra].concat());
+    let run_with = |name: &str, extra: &[&str]| full_run(&tmp(name), &BASE[..9], &set, &[&["--colloquial-core", TABLE, "--tinylm-paired"][..], extra].concat());
     let (on, off, fu) = (run_with("us-on", &[]), run_with("us-off", &["--colloquial-no-unseen-start-unigram"]), run_with("us-fu", &["--colloquial-first-unigram"]));
-    let col = |sc: &str| sc.split("\"col\": ").nth(1).map(|t| t.split(']').next().unwrap().to_string()).expect("a col field");
-    assert_ne!(col(&on.sc), col(&off.sc), "the estimate changes this row's colloquial scores");
-    assert_eq!((chosen(&on.sc), chosen(&off.sc)), (vec![0], vec![0]), "the protect word 權限 keeps candidate 0 with and without the estimate");
-    assert!(on.stdout.contains("+colloq:81c2470d+rd+rx:") && !on.stdout.contains("+us"), "{}", on.stdout);
-    assert!(off.stdout.contains("+colloq:81c2470d+us0+rd+rx:"), "{}", off.stdout);
-    assert!(fu.stdout.contains("+colloq:81c2470d+fu+rd+rx:"), "{}", fu.stdout);
-    let mut a: Vec<String> = BASE[..9].iter().map(|s| s.to_string()).collect();
-    a.extend(["--dev".to_string(), "2".to_string(), "--colloquial-no-unseen-start-unigram".to_string()]);
-    let o = run(&a);
-    assert!(!o.status.success() && text(&o.stderr).contains("--colloquial-no-unseen-start-unigram needs --colloquial-core"), "{}", text(&o.stderr));
+    let (t8, m8) = (sha8(TABLE), sha8("data/lm/tinylm.sjtl"));
+    assert!(on.stdout.contains(&format!("+colloq:{t8}+pair:{m8}+rd+rx:")) && !on.stdout.contains("+us"), "{}", on.stdout);
+    assert!(off.stdout.contains(&format!("+colloq:{t8}+us0+pair:{m8}+rd+rx:")), "{}", off.stdout);
+    assert!(fu.stdout.contains(&format!("+colloq:{t8}+fu+pair:{m8}+rd+rx:")), "{}", fu.stdout);
 }
 
 /// The numbers of the list under `"key": [...]` in one `--tinylm-scores` line (`null` is NaN); None when the key is not there.
@@ -347,8 +215,8 @@ fn list_of(line: &str, key: &str) -> Option<Vec<f64>> {
     Some(body.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| if t == "null" { f64::NAN } else { t.parse().unwrap() }).collect())
 }
 
-/// FUSE-1: with the colloquial core in chat, every record that has an `ll` ends with `col` (one entry per candidate), and `colloquial::fused_pick` over the
-/// record's ng, ll, col and masked with the level's `cell` is the record's `c`; without the core the line has no `col` key and is the line it was.
+/// FUSE-1: with `--colloquial-core` and `--tinylm-paired` in chat, every record that has an `ll` ends with `col` (one entry per candidate),
+/// and `colloquial::fused_pick` over the record's ng, ll, col and masked with the level's `cell` is the record's `c`; without the core the line has no `col` key.
 #[test]
 fn scores_carry_col_and_recompute_the_pick() {
     use core::colloquial::{cell, fused_pick};
@@ -360,7 +228,7 @@ fn scores_carry_col_and_recompute_the_pick() {
     for (i, (name, level)) in [("standard", RerankLevel::Standard), ("conservative", RerankLevel::Conservative), ("aggressive", RerankLevel::Aggressive)].into_iter().enumerate() {
         let (a, b) = (tmp(&format!("colsc{i}a")), tmp(&format!("colsc{i}b")));
         let extra = ["--rerank-level", name];
-        let with = full_run(&a, &BASE[..9], &set, &[&extra[..], &["--colloquial-core", TABLE]].concat());
+        let with = full_run(&a, &BASE[..9], &set, &[&extra[..], &["--colloquial-core", TABLE, "--tinylm-paired"]].concat());
         let without = full_run(&b, &BASE[..9], &set, &extra);
         assert!(without.sc.lines().all(|l| !l.contains("\"col\"")), "{name}: no core, no col");
         assert_eq!(with.sc.lines().count(), without.sc.lines().count());

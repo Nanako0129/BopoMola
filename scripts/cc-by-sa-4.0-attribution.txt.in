@@ -1,7 +1,15 @@
-overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm, bigram.sjli,
-classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl and colloquial.sjlm are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
+mcbpmf-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
+classes.sjc, kn.sjkn, trigram.sjt3 and tinylm.sjtl are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
 (CC BY-SA 4.0):
 https://creativecommons.org/licenses/by-sa/4.0/
+
+mcbpmf-data.txt: self-built Traditional Taiwanese Mandarin core base lexicon incorporating restored McBopomofo 3.1.1
+  base entries (MIT, full text in McBopomofo-MIT.txt; libtabe BSD), 12,879 `萌典補詞` headwords promoted from
+  overlay-add.tsv (taken as-is from the 《重編國語辭典修訂本》 of the Ministry of Education, R.O.C., CC BY-ND 3.0
+  Taiwan), Wikipedia/Wiktionary headwords (CC BY-SA 4.0), and readings checked against the Ministry of Education's
+  《國語辭典簡編本》 and 《重編國語辭典修訂本》 (CC BY-ND 3.0 Taiwan; used only to decide readings for other entries,
+  no dictionary text distributed).
+  Attribution: McBopomofo authors, libtabe, Wikipedia contributors, Wiktionary contributors, 中華民國教育部《重編國語辭典修訂本》.
 
 overlay-add.tsv: built from Wikipedia and Wiktionary page titles; its `slang` rows (internet set phrases) also from
   PTT 鄉民百科 (Fandom) category titles and Fandom 迷因 Wiki page titles, whose CC BY-SA 3.0 text is used under
@@ -111,49 +119,33 @@ std-exempt.tsv: the 16 (reading, character) pairs the decoder's reading term doe
   mcbpmf-data.txt with the first reading of each character in the Ministry of Education's 《國語辭典簡編本》 (12 pairs) and with
   the characters its 《重編國語辭典修訂本》 gives a single reading (4 pairs)
   (both CC BY-ND 3.0 Taiwan; only used to decide these readings, none of their data is in the file or distributed).
-bigram.sjlm: word counts from Wikipedia articles, Mozilla Common Voice
-  sentences (CC0), Tatoeba sentences (CC BY 2.0 FR), synthetic sentences,
-  public messages of the g0v Slack #rand0m channel (CC0) and articles and
-  replies of public Taiwanese web forums (counted only, no original text);
-  the anime and game pack words (Chinese Wikipedia, and Wikidata, CC0) and
-  the words of names-add.tsv (sources above) are also counted as words.
-  Attribution: Wikipedia contributors, Tatoeba contributors.
-bigram.sjli: the offsets of the words and the back-off weights of bigram.sjlm,
-  computed from that file; same sources and attribution.
+bigram.sjlm: word counts from 67 public sources (counted only, no original text or private conversation data):
+  Chinese Wikipedia articles (CC BY-SA 4.0), Mozilla Common Voice Traditional Mandarin (Taiwan) sentences (CC0),
+  Tatoeba Chinese sentences (CC BY 2.0 FR), synthetic Taiwanese conversational sentences (gpt-oss-120b, Apache-2.0),
+  public messages of the g0v Slack #rand0m channel (CC0), OPUS OpenSubtitles v2018 Traditional-script subtitles
+  (counted only, no original text), Taiwanese government public laws, gazettes and press releases (Legislative Yuan
+  Gazette, Ministry of Justice Laws and Regulations Database, and Taiwan Open Government Data under the Open Government
+  Data License v1, https://data.gov.tw/license ), and public Taiwanese web forums, blogs and news/media articles;
+  always-on lexicon and word-pack words (sources above) are counted as words.
+  Attribution: Wikipedia contributors, Tatoeba contributors, OpenSubtitles (P. Lison and J. Tiedemann, 2016,
+  OpenSubtitles2016: Extracting Large Parallel Corpora from Movie and TV Subtitles, LREC 2016;
+  http://www.opensubtitles.org/ ), and Republic of China government open-data agencies (Legislative Yuan,
+  Ministry of Justice, etc.).
 classes.sjc: word classes and class transition probabilities computed from
   the same counts as bigram.sjlm; same sources and attribution.
 kn.sjkn: Kneser-Ney continuation counts computed from the same counts as
   bigram.sjlm; same sources and attribution.
-trigram.sjt3, trigram-chat.sjt3: pruned trigram counts of the same corpus as bigram.sjlm, mapped to
-  its word ids (the formal profile's and the chat profile's table); same sources and attribution.
-tinylm.sjtl: a small character model (the 語意校正 rerank) trained on text
-  from the same sources as bigram.sjlm: Wikipedia articles, Mozilla Common
-  Voice sentences (CC0), Tatoeba sentences (CC BY 2.0 FR), synthetic
-  sentences, g0v Slack #rand0m messages (CC0), public Taiwanese web forum articles and
-  replies (no original text), and OPUS OpenSubtitles v2018 Traditional-script
-  subtitles (training only, no original text). No private conversation data.
+trigram.sjt3: unified pruned trigram table shared by both formal and chat profiles, computed from
+  the same 67 public sources as bigram.sjlm and mapped to its word ids; same sources and attribution.
+tinylm.sjtl: a small character model (the 語意校正 rerank, SJTL0007) trained on text
+  from the same public sources as bigram.sjlm (Wikipedia articles, Mozilla Common
+  Voice sentences, Tatoeba sentences, synthetic Taiwanese conversational sentences,
+  g0v Slack #rand0m messages, OPUS OpenSubtitles v2018 Traditional-script subtitles,
+  Taiwanese government public laws/gazettes, and public Taiwanese web forums, blogs
+  and news/media articles; training only, no original text or private conversation data).
   Attribution: Wikipedia contributors, Tatoeba contributors, OpenSubtitles
   (P. Lison and J. Tiedemann, 2016, OpenSubtitles2016: Extracting Large
   Parallel Corpora from Movie and TV Subtitles, LREC 2016; http://www.opensubtitles.org/ ).
-colloquial.sjlm: the colloquial table (常談 SJ-CL-2-69K, the chat rerank's colloquial term): word counts of colloquial text only,
-  from two groups of sources.
-  (1) The colloquial text counted under the SJ-LM-7 word list (no g0v or forum text): Mozilla Common Voice sentences (CC0), Tatoeba sentences
-      (CC BY 2.0 FR) and synthetic sentences. Attribution: Tatoeba contributors.
-  (2) A public pool of 143,895 colloquial sentences from four sources, each used under its own licence (all of them only ask for
-      attribution, which this paragraph and colloquial-attribution.tsv give):
-      - WildChat-1M, Taiwan subset (allenai/WildChat-1M, https://huggingface.co/datasets/allenai/WildChat-1M ), Allen Institute for AI,
-        Open Data Commons Attribution License v1.0 (ODC-BY 1.0, https://opendatacommons.org/licenses/by/1-0/ ): 3,491 sentences.
-      - YODAS zh000 Traditional-script subtitles (espnet/yodas, https://huggingface.co/datasets/espnet/yodas ) of YouTube videos
-        published under the Creative Commons Attribution 3.0 licence (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/ ):
-        90,080 sentences from 1,138 videos. The dataset supplies the video id only (no channel name), so each video is attributed
-        by its id and URL in colloquial-attribution.tsv.
-      - Tatoeba Traditional-script Mandarin sentences (https://tatoeba.org ), Creative Commons Attribution 2.0 France
-        (CC BY 2.0 FR, https://creativecommons.org/licenses/by/2.0/fr/ ): 36,839 sentences, each attributed to its author by sentence id
-        in colloquial-attribution.tsv.
-      - MASSIVE zh-TW (AmazonScience/massive, https://huggingface.co/datasets/AmazonScience/massive ), Amazon.com Inc.,
-        Creative Commons Attribution 4.0 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ): 13,485 sentences.
-  The counts are not the sentences: the table holds words and word-pair counts, no sentence text. No private conversation data.
-  Attribution: Tatoeba contributors, the sources above; per-video and per-sentence attributions: LICENSES/colloquial-attribution.tsv.
 
 english.tsv also lists English words of other sources, each with count 1: the ESDB word list (notice: ESDB-Copyright.txt), the programming language
 names of GitHub Linguist (Linguist-MIT.txt), the formula names of Homebrew (Homebrew-BSD-2-Clause.txt), brand names of the name-suggestion-index (Taiwan and worldwide;
@@ -162,8 +154,8 @@ Copyright Google Inc., Creative Commons Attribution 3.0, https://creativecommons
 count of it is in the table. Details: GoogleBooksNgram-CC-BY-3.0.txt.
 english-auto.sjea: the compiled binary image of english.tsv; same sources and attribution.
 
-The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt is MIT
-(McBopomofo-MIT.txt). Details: data.md.
+The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt incorporates McBopomofo base entries under MIT
+(McBopomofo-MIT.txt) alongside CC BY-SA 4.0 self-built entries. Details: data.md.
 
 The name-suggestion-index notice (names-add.tsv, source 1), in full:
 

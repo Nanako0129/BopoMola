@@ -608,7 +608,7 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
 /// with no change to the derivation: the image holds the hash of the lexicon file it is bound to, and that file's header changed. Version 3 of
 /// the format, with the tables in reading order, made the derivation version 4; since then the model has both side files, and a second image
 /// neither. Version 4 of the format, without the prefixes' buckets, made it 5, version 5, with the scores in the records, 6.)
-const PINNED: [&str; 2] = ["714bf037d2f1291ceb2c6a91e3af894e3d0dc48fd63de0857fc7e80a5b0a4209", "2dcfefb5c8430c14d49fc918d6cf33f0f0091704c91dff08dc6ec5ced2cf9b7f"];
+const PINNED: [&str; 2] = ["664e221f652edc3a6b5e4bf203ebc4e84e4054877509f817106576111ee470c2", "e04f771bbd8849e6bc863168d516d6ffb4a780494b1ff8f02a4864ca2450e3eb"];
 
 #[test]
 fn the_fixed_input_builds_the_pinned_image() {
@@ -622,7 +622,7 @@ fn the_fixed_input_builds_the_pinned_image() {
     });
     // The scores are log10 of counts: pinned where the other float goldens are made (macOS); elsewhere the last bit is the platform's.
     if cfg!(target_os = "macos") {
-        assert_eq!((DERIVE_VERSION, images.each_ref().map(String::as_str)), (6, PINNED), "the derivation changed: add one to DERIVE_VERSION and pin the new hashes");
+        assert_eq!((DERIVE_VERSION, images.each_ref().map(String::as_str)), (7, PINNED), "the derivation changed: add one to DERIVE_VERSION and pin the new hashes");
     }
     let t = toy("pinned-errors");
     // Without the lexicon file there is nothing to bind to: use a fresh dir with no open
@@ -729,7 +729,7 @@ fn the_shipped_index_reads_the_same_from_every_backing() {
     let whole = Arc::new(open_mode(&path, base.clone(), &lm, Some(&demote), crate::engine::AssetMode::SpeedFirst).unwrap());
     let owned = Arc::new(load(Arc::new(Image::Owned(image)), base.clone(), &lm, Some(&demote)).unwrap());
     let keys = ["ㄅ", "ㄕ", "ㄓ", "ㄧ", "ㄕㄜ", "ㄉㄚ", "ㄉㄚˇ", "ㄕ ㄐ", "ㄓㄨㄥ ㄨㄣˊ", "ㄉㄚˋ ㄐㄧㄚ ㄏ", "ㄋㄧˇ ㄏㄠˇ", "ㄕˋ ㄑ", "ㄐ ㄊ", "ㄒㄧㄝˋ ㄒ", "ㄗ"];
-    for layer in [None, Some("ㄅㄚ-ㄇㄚ\t八馬\t-2\tacg\nㄆㄧㄚ\t啪\t-5\tacg\nㄇㄚ\t碼\t-3\tacg\nㄕˋ-ㄐㄧㄝˋ\t試界\t-6\tacg\n")] {
+    for layer in [None, Some("ㄅㄚ-ㄇㄚ\t八馬\t-2\tacg\nㄆㄧㄚ\t龥\t-5\tacg\nㄇㄚ\t碼\t-3\tacg\nㄕˋ-ㄐㄧㄝˋ\t試界\t-6\tacg\n")] {
         let lex = match layer {
             None => base.clone(),
             Some(text) => Arc::new(base.with_layer(text).unwrap()),

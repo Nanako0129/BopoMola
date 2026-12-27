@@ -204,6 +204,9 @@ struct Stretch {
     /// The shown text between the previous stretch of the job (or the composition's start) and this one: fixed words, and the
     /// n-gram text of stretches left out of the job.
     gap: String,
+    /// True for an open `End::Eos` stretch with mixed-word edges behind an English token: omits SJTL0007 `[EOS]`
+    /// symmetrically with `lm.rs` so mid-sentence function-word followers (`CP值的`, `A型是`, `T恤是`) are not penalized as sentence endings.
+    omit_eos: bool,
 }
 
 /// PROP-3AB-RERANK-PRED (docs/spec/semantic-rerank.md §6.1): whether `RerankJob::run` is sure to keep the stretch's first path without running the
@@ -326,16 +329,16 @@ impl RerankJob {
                 // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
                 let asked = &cands[..cands.len().min(TOPK)];
                 let key = self.model.key_for_len(&before, asked.iter().map(|c| c.chars().count()).max().unwrap_or(0));
-                let known = kept.get(n).and_then(|x| x.scores(&key, asked));
+                let known = kept.get(n).and_then(|x| x.scores(&key, asked, s.omit_eos));
                 crate::tinylm::take_fell_back();
                 let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
                 let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial_known(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known)
+                        self.model.rerank_colloquial_known_eos(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known, !s.omit_eos)
                     }
-                    None => self.model.rerank_known(&ng, &cands, &key, self.params, &masked, &learn, &broken, known),
+                    None => self.model.rerank_known_eos(&ng, &cands, &key, self.params, &masked, &learn, &broken, known, !s.omit_eos),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
@@ -352,7 +355,7 @@ impl RerankJob {
                 let pick = if pick < s.paths.len() { pick } else { 0 };
                 if let Some(t) = &self.tray {
                     let ll = if crate::tinylm::take_fell_back() { None } else { ll.as_deref() };
-                    t.keep(n, &key, asked, ll, view.iter().position(|&i| i == pick).unwrap_or(0));
+                    t.keep(n, &key, asked, ll, view.iter().position(|&i| i == pick).unwrap_or(0), s.omit_eos);
                 }
                 before.push_str(&surfaces[pick]);
                 let words = if pick == 0 { Vec::new() } else { s.paths[pick].clone() };
@@ -1711,6 +1714,9 @@ struct Fixed {
     whole: Option<(String, String)>,
     /// Partial half-width punctuation (`set_half_punct`): unit inserted via `half_punct_of`, so `open_candidates` expands it to its full-width alternatives.
     from_half_punct: bool,
+    /// Digit token emitted from a main-keyboard digit run (`digit_layer.rs`), eligible for middle-position orphan-neutral recovery (`try_promote_orphan_digits`).
+    /// Literal keypad digits and `insert_symbol` tokens keep `false` so explicit numeric input is never converted into Chinese.
+    from_digit_run: bool,
     /// docs/spec/prediction.md §3.4: one character of a learned word that had to be fixed character by character: which one, and of how many. While
     /// all of them are there it is no part of a new word (docs/spec/learning.md §8.2).
     piece: Option<(usize, usize)>,
@@ -1732,7 +1738,7 @@ struct MixedMark {
 impl Fixed {
     /// A word the engine fixed on its own (docs/spec/keys-and-composition.md §6.3): not learned, not a user choice.
     fn frozen(start: usize, end: usize, word: String) -> Self {
-        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None, shown_lp: None }
+        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None }
     }
 }
 
@@ -3452,6 +3458,22 @@ pub(super) fn stretch_broken_curated<W: AsRef<str>, P: AsRef<[W]>>(paths: &[P], 
         }
     }
     out
+}
+
+/// Extends `broken_curated` for mixed-word edges (docs/spec/english-mixed.md §14): when the rerank anchor
+/// (`view[0]`) takes a leading mixed-word edge (`has_mixed_head[anchor]`), any other candidate that drops
+/// that edge (e.g. merging the mixed word's Han character into an ordinary multi-character word like `值得`)
+/// pays the existing `GAMMA_SPLIT` anti-split margin (`broken[i] += 1`). Anchor `view[0]` is never penalized.
+pub(super) fn add_broken_mixed(broken: &mut [u16], has_mixed_head: &[bool], order: &[usize]) {
+    let anchor = order.first().copied().unwrap_or(0);
+    if !has_mixed_head.get(anchor).copied().unwrap_or(false) {
+        return;
+    }
+    for (i, b) in broken.iter_mut().enumerate() {
+        if i != anchor && !has_mixed_head.get(i).copied().unwrap_or(false) {
+            *b = b.saturating_add(1);
+        }
+    }
 }
 
 /// The capped core of `core` (a lexicon without a layer) as `Engine::install_lm` builds it without a `predidx-core.sjpi`
@@ -6117,7 +6139,7 @@ impl Engine {
         self.space_english = true;
         self.clear_pend();
         self.pred_dirty = true;
-        Ok(self.insert_token_inner(reading, Some(word), zh, false, more)?.commit)
+        Ok(self.insert_token_inner(reading, Some(word), zh, false, false, more)?.commit)
     }
 
     /// docs/spec/english-mixed.md §5.3: the English token at `at` goes and an English run opens there, holding its text without the last letter (a
@@ -6610,6 +6632,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                from_digit_run: false,
                 piece: None,
                 shown_lp: None,
             });
@@ -6661,6 +6684,7 @@ impl Engine {
                 own: None,
                 whole: None,
                 from_half_punct: false,
+                from_digit_run: false,
                 piece: None,
                 shown_lp: None,
             });
@@ -6678,7 +6702,7 @@ impl Engine {
         }
         let k = p.reading.len();
         for syl in p.reading {
-            self.insert_token_inner(syl, None, None, false, true)?;
+            self.insert_token_inner(syl, None, None, false, false, true)?;
         }
         let token = self.cursor.checked_sub(k + 1);
         if let Some(f) = self.fixed.iter_mut().find(|f| self.learning && Some(f.start) == token && f.end == f.start + 1) {
@@ -7272,6 +7296,20 @@ impl Engine {
         let mut total = 0.0;
         let (mut any, mut open) = (false, false);
         let mut at = 0;
+        let mut stretch_start = 0usize;
+        let mut after_cut = false;
+        let stretch_omits_eos = |s_start: usize, s_end: usize, was_after_cut: bool| -> bool {
+            !was_after_cut
+                && s_start < s_end
+                && self.mixed.as_deref().is_some_and(|t| !self.mixed_edges(t, &st.capped, s_start, s_end).is_empty())
+        };
+        let eos_term = |memo: &mut TriMemo, u: Option<u32>, vid: Option<u32>, s_start: usize, s_end: usize, was_after_cut: bool| -> f64 {
+            if stretch_omits_eos(s_start, s_end, was_after_cut) {
+                st.lm.decode_eos3_mixed_in(memo, cfg, u, vid)
+            } else {
+                st.lm.decode_eos3_in(memo, cfg, u, vid)
+            }
+        };
         // (b') whether the stretch started from an unknown u, and how many decoded words it holds so far; a one-word stretch of that kind closes
         // with u unknown.
         let (mut unknown, mut count) = (before.is_none(), 0usize);
@@ -7281,16 +7319,20 @@ impl Engine {
         for PathWord { word: w, lp, sinit, is_punct, delta, syllables: n, mixed } in &self.path {
             if cut == Some(at) {
                 if open {
-                    total += st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev));
+                    total += eos_term(&mut memo, close_u(before, unknown, count).and_then(id), id(prev), stretch_start, at, after_cut);
                 }
                 (before, prev, open, unknown, count) = (Some("<s>"), "<s>", false, false, 0);
+                stretch_start = at;
+                after_cut = true;
             }
             if *is_punct {
-                at += 1;
                 if open {
-                    total += st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev));
+                    total += eos_term(&mut memo, close_u(before, unknown, count).and_then(id), id(prev), stretch_start, at, after_cut);
                 }
+                at += 1;
                 (before, prev, open, unknown, count) = (Some("<s>"), "<s>", false, false, 0);
+                stretch_start = at;
+                after_cut = false;
                 continue;
             }
             let n = *n;
@@ -7307,17 +7349,27 @@ impl Engine {
             total += if *mixed {
                 *lp + delta // docs/spec/decoder.md §4.7: the edge's whole score (its delta is 0)
             } else if learned {
-                st.lm.word_learned_by_id(cfg.lam, id(prev), id(w), *lp)
+                st.lm.decode_word_learned_by_id(cfg.lam, id(prev), id(w), *lp)
             } else {
-                st.lm.word3_in(&mut memo, cfg, u.and_then(id), id(prev), id(w), *lp)
+                st.lm.decode_word3_in(&mut memo, cfg, u.and_then(id), id(prev), id(w), *lp)
             } - delta;
             // The stretch after a fixed word starts from (unknown, that word); inside a stretch the history is the last two words.
             before = if fixed_here { None } else { Some(prev) };
             (unknown, count) = if fixed_here { (true, 0) } else { (unknown, count + 1) };
             at += n;
+            if fixed_here {
+                stretch_start = at;
+                after_cut = false;
+            }
             (prev, any, open) = (w, true, true);
         }
-        any.then(|| if open { total + st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev)) } else { total })
+        any.then(|| {
+            if open {
+                total + eos_term(&mut memo, close_u(before, unknown, count).and_then(id), id(prev), stretch_start, at, after_cut)
+            } else {
+                total
+            }
+        })
     }
 
     /// docs/spec/c-abi.md §1, reset: Commit returns the composition as shown, unfinished symbols included, like Enter (
@@ -8231,7 +8283,7 @@ impl Engine {
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
         self.syls.splice(start..end, reading);
-        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, piece: None, shown_lp: None };
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None };
         if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
             // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
             self.fixed.extend(word.chars().enumerate().map(|(i, c)| Fixed { piece: Some((i, m)), ..fix(start + i, start + i + 1, c.to_string(), None, None) }));
@@ -8927,7 +8979,9 @@ impl Engine {
                     let used = || self.lex.path_readings_with_fuzzy(&self.syls[start..stop], best[0].1.iter().map(|w| (w.0.as_str(), w.3)), &t3[start..stop], fuzzy);
                     let (masked, bonus, order) = pool_lists(&cands, &ng, used, &manual, pool_recur.then_some(&self.recur), taken.as_ref().map(|t| t.0.as_str()));
                     let word_paths: Vec<Vec<&str>> = top.iter().map(|(_, ws)| ws.iter().map(|w| w.0.as_str()).collect()).collect();
-                    let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
+                    let mut broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
+                    let has_mixed_head: Vec<bool> = top.iter().map(|(_, ws)| ws.first().is_some_and(|w| w.6)).collect();
+                    add_broken_mixed(&mut broken_curated, &has_mixed_head, &order);
                     stretches.push(Stretch {
                         at: path.len(),
                         paths: top.iter().map(|(_, ws)| ws.iter().map(|(w, lp, delta, l, _, sinit, mixed)| (w.to_string(), *lp, *delta, *l, sinit.is_some(), *mixed)).collect()).collect(),
@@ -8939,6 +8993,7 @@ impl Engine {
                         b: top.iter().map(|(_, ws)| sinit_b(ws, &sinit_chars)).collect(),
                         layer: sinit_layer,
                         gap: gap_text,
+                        omit_eos: matches!(end, End::Eos) && !edges.is_empty(),
                     });
                 }
                 for (w, lp, delta, l, _, sinit, mixed) in &best[0].1 {
@@ -11154,7 +11209,10 @@ impl Engine {
                                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
                                 let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
                                 let word_paths: Vec<Vec<&str>> = top_toneless.iter().map(|(_, ws)| ws.iter().map(|((w, ..), _)| w.as_str()).collect()).collect();
-                                let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
+                                let mut broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
+                                let has_mixed_head: Vec<bool> =
+                                    top_toneless.iter().map(|(_, ws)| ws.first().is_some_and(|((_, _, _, _, _, _, mixed), _)| *mixed)).collect();
+                                add_broken_mixed(&mut broken_curated, &has_mixed_head, &order);
                                 let stretches = vec![Stretch {
                                     at: 0,
                                     paths,
@@ -11166,6 +11224,7 @@ impl Engine {
                                     b,
                                     layer: sinit_layer,
                                     gap: String::new(),
+                                    omit_eos: !winning_mixed.is_empty(),
                                 }];
                                 self.rerank_job = Some(RerankJob {
                                     generation: self.generation,
@@ -12732,7 +12791,7 @@ impl Engine {
     fn insert_half_punct(&mut self, p: char) -> Result<Output, EngineError> {
         self.clear_pend();
         self.cands = None;
-        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true, false)
+        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true, false, false)
     }
 
     /// Unified symbol validation shared with `windows/proto` (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
@@ -12967,11 +13026,101 @@ impl Engine {
         self.clear_pend();
         self.pred_dirty = true;
         self.reread_at_syllable()?;
+        self.try_promote_orphan_digits(&syl);
         let o = self.insert_token(syl, None, None)?;
         if let Some((_, word)) = short.filter(|(over, w)| *over || ENGLISH_SHORT.contains(&w.as_str())).filter(|_| self.cursor > 0) {
             self.last_short = Some((self.cursor - 1, word));
         }
         Ok(o)
+    }
+
+    /// Middle-position orphan neutral-tone recovery (e.g. `前` + `1 0 7` + `ㄊㄧㄢ` -> `前半天`, while `前107名` stays digits):
+    /// when `2..=3` unpicked digit tokens immediately before `cursor` end with `7`, are preceded by a Han syllable,
+    /// spell an orphan neutral-tone syllable `mid_syl` with `tone3::neutral_single`, and `[preceding 1..=2 Han syls, mid_syl, next_syl]`
+    /// forms an exact lexicon word, replace those digit tokens with `mid_syl` before inserting `next_syl`.
+    fn try_promote_orphan_digits(&mut self, next_syl: &str) {
+        if !self.digits_active() || !self.tone3 || self.lm.is_none() || self.cursor < 3 {
+            return;
+        }
+        if digit_of(&self.syls[self.cursor - 1]) != Some('7') {
+            return;
+        }
+        let Some(env) = self.digit_env() else {
+            return;
+        };
+        let legal = &env.cache.legal;
+        for len in [3usize, 2usize] {
+            if self.cursor <= len {
+                continue;
+            }
+            let start = self.cursor - len;
+            if self.is_punct(start - 1) {
+                continue;
+            }
+            let mut dkeys = Vec::with_capacity(len);
+            let mut all_unpicked_digits = true;
+            for i in start..self.cursor {
+                let Some(d) = digit_of(&self.syls[i]) else {
+                    all_unpicked_digits = false;
+                    break;
+                };
+                if !self.fixed.iter().any(|f| f.start == i && f.end == i + 1 && f.from_digit_run && f.pre.is_none() && f.own.is_none() && !f.frozen) {
+                    all_unpicked_digits = false;
+                    break;
+                }
+                dkeys.push(d);
+            }
+            if !all_unpicked_digits {
+                continue;
+            }
+            let units = legal.tail_units(&dkeys).or_else(|| self.english_reversal_guard.then(|| legal.tail_units_in_columns(&dkeys)).flatten());
+            let Some(units) = units else { continue };
+            if units.len() != 1 || !units[0].done || units[0].tone != Some('˙') {
+                continue;
+            }
+            let mid_syl: String = units[0].chars.iter().chain(units[0].tone.iter()).collect();
+            if self.lex.has_single(&mid_syl) || !self.lex.has_syllable(&mid_syl) || !crate::tone3::neutral_single(&self.lex, &mid_syl) {
+                continue;
+            }
+            let mut matched = false;
+            for k in 1..=start.min(2) {
+                let prefix = &self.syls[start - k..start];
+                if prefix.iter().any(|s| s.starts_with('_')) {
+                    break;
+                }
+                let mut key: Vec<String> = Vec::with_capacity(k + 2);
+                key.extend_from_slice(prefix);
+                key.push(mid_syl.clone());
+                key.push(next_syl.to_string());
+                if !self.lex.entries(&key).is_empty() {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
+            // Replace the `len` digit tokens at `start..self.cursor` with the single syllable `mid_syl`.
+            let end = self.cursor;
+            let shrink = len - 1;
+            self.syls.splice(start..end, std::iter::once(mid_syl));
+            self.cut_as_typed(start, end);
+            self.as_typed.iter_mut().filter(|t| t.0 >= start).for_each(|t| t.0 += 1);
+            self.fixed.retain_mut(|f| {
+                if f.end <= start {
+                    true
+                } else if f.start >= end {
+                    f.start -= shrink;
+                    f.end -= shrink;
+                    f.key = None;
+                    true
+                } else {
+                    false
+                }
+            });
+            self.cursor = start + 1;
+            return;
+        }
     }
 
     /// Sandhi (docs/spec/keys-and-composition.md §3.2 (2), docs/spec/decoder.md §6.6): with the switch on and a model loaded, an unaccepted syllable, or an
@@ -13020,11 +13169,11 @@ impl Engine {
     /// Insert one token (a syllable, or punctuation with its fixed word) at the cursor, shift the
     /// fixed words on its right, recompute; at MAX_SYLLABLES tokens commit everything (docs/spec/keys-and-composition.md §8.2).
     fn insert_token(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>) -> Result<Output, EngineError> {
-        self.insert_token_inner(reading, fixed_word, zh, false, false)
+        self.insert_token_inner(reading, fixed_word, zh, false, false, false)
     }
 
     /// `more`: the caller puts another one behind it at once (the digits of one run, the syllables of a word with English in it), so this one does not send.
-    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool, more: bool) -> Result<Output, EngineError> {
+    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool, from_digit_run: bool, more: bool) -> Result<Output, EngineError> {
         self.keep_shown(); // the call may send further on, whoever made it: a key, a setting, `reset`
         // docs/spec/keys-and-composition.md §6.5: a newly typed syllable frees the pieces a deletion split off, before anything decodes.
         // Punctuation, English tokens and spaces are not syllables and leave them.
@@ -13050,7 +13199,7 @@ impl Engine {
         self.syls.insert(c, reading);
         self.as_typed.iter_mut().filter(|t| t.0 >= c).for_each(|t| t.0 += 1);
         if let Some(word) = fixed_word {
-            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, piece: None, shown_lp: None });
+            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, from_digit_run, piece: None, shown_lp: None });
             self.fixed.sort_by_key(|f| f.start);
         }
         self.cursor += 1;
@@ -14104,7 +14253,7 @@ impl Engine {
         for f in self.fixed.iter_mut().filter(|f| f.start >= end) {
             f.key = None;
         }
-        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, piece: None, shown_lp: None });
+        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, from_digit_run: false, piece: None, shown_lp: None });
         self.fixed.sort_by_key(|f| f.start);
         self.refresh()?;
         if c.anchor_start.is_some() {
@@ -14851,6 +15000,7 @@ mod pool_recur_tests {
             b: b.to_vec(),
             layer,
             gap: String::new(),
+            omit_eos: false,
         }
     }
     /// docs/spec/decoder.md §7: the Han part of a mixed word the decoder's first path took protects itself for the one job: the candidates that do not
@@ -15060,9 +15210,9 @@ mod pool_recur_tests {
             let _: Option<Arc<ScoreTray>> = tray;
         }
         fn stretch_fields(s: Stretch) {
-            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;
-            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<u16>, Vec<f64>, SinitLayer, String) =
-                (at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap);
+            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap, omit_eos } = s;
+            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<u16>, Vec<f64>, SinitLayer, String, bool) =
+                (at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap, omit_eos);
         }
         let _ = (job_fields, stretch_fields);
     }
@@ -15191,7 +15341,9 @@ mod core_size {
         let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
         e.load_lm(&lm.join("bigram.sjlm")).unwrap();
         e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
-        e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        if lm.join("colloquial.sjlm").is_file() {
+            e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        }
         e.set_rerank(true).unwrap();
         let c = &*e.lex.core;
         let names = |v: &[String]| v.len() * 24 + v.iter().map(|s| s.capacity()).sum::<usize>();
@@ -15283,13 +15435,18 @@ mod core_size {
         let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
         e.load_lm(&lm.join("bigram.sjlm")).unwrap();
         e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
-        e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        if lm.join("colloquial.sjlm").is_file() {
+            e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        }
         e.set_rerank(true).unwrap();
         type_20_sentences(&mut e, &root);
         let mib = |b: usize| b as f64 / (1 << 20) as f64;
         let mut not_finite = 0;
         let mut both = 0;
-        let models = [("bigram.sjlm", &*e.lm.as_ref().unwrap().lm), ("colloquial.sjlm", e.colloquial.as_ref().unwrap().table().lm())];
+        let mut models = vec![("bigram.sjlm", &*e.lm.as_ref().unwrap().lm)];
+        if let Some(co) = e.colloquial.as_ref() {
+            models.push(("colloquial.sjlm", co.table().lm()));
+        }
         for (file, m) in models {
             let (rows, bad) = m.index_bytes();
             for (name, b) in rows {

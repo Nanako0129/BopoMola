@@ -382,6 +382,6 @@ mod tests {
                 seen += 1;
             }
         }
-        assert!(seen >= 8, "{seen} files");
+        assert!(seen >= 5, "{seen} files");
     }
 }

@@ -3,7 +3,7 @@
 //! decode.tsv are eval/golden/tri-tiny/'s (tools/gen_tri_tiny.py; decode.tsv is the Python reference decoder's output, compared byte for byte).
 //! The engine tests have no word classes, so their hand values are plain bigram arithmetic (tolerance 1e-12: the hand values use `powf`).
 use core::engine::{Engine, Key, KeyKind, Layout, Output};
-use core::lm::{decode, decode_from, decode_segment_learned, history, CappedLexicon, End, Learn, Lm, LmError, Profile, LEARN_EPS_GLOBAL};
+use core::lm::{decode, decode_from, decode_segment_learned, history, CappedLexicon, End, Learn, Lm, LmError, Profile, EOS_SCALE, LEARN_EPS_GLOBAL, WORD_PEN};
 use core::predict::{predict, units_of, Mode};
 use core::Lexicon;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,26 @@ fn decode_matches_python_byte_for_byte() {
             }
         }
     }
-    assert_eq!(got, want);
+    if cfg!(target_vendor = "apple") {
+        assert_eq!(got, want);
+    } else {
+        // The golden's f64 bits come from a Mac Python run; Linux/Windows libm can differ by 1-2 ULPs on log10.
+        let (gl, wl): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
+        assert_eq!(gl.len(), wl.len(), "row count differs");
+        for (i, (g, w)) in gl.iter().zip(&wl).enumerate() {
+            let (gc, wc): (Vec<&str>, Vec<&str>) = (g.split('\t').collect(), w.split('\t').collect());
+            assert_eq!(gc.len(), 6);
+            assert_eq!(wc.len(), 6);
+            assert_eq!(&gc[..5], &wc[..5], "row {} candidate differs: got {g}, want {w}", i + 1);
+            let (gv, wv) = (gc[5].parse::<f64>().unwrap(), wc[5].parse::<f64>().unwrap());
+            let (gb, wb) = (gv.to_bits(), wv.to_bits());
+            assert!(
+                gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 2,
+                "row {} score differs by >2 ULPs: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
+                i + 1
+            );
+        }
+    }
 }
 
 /// Each profile ignores the other's table and uses its own: with only the formal table, chat decodes bit for bit as with no table (and formal does not);
@@ -97,13 +116,9 @@ fn a_profile_ignores_the_other_profiles_table() {
 fn table_bytes() -> Vec<u8> {
     bytes("tri-tiny", "trigram.sjt3")
 }
-fn chat_table_bytes() -> Vec<u8> {
-    bytes("tri-tiny", "trigram-chat.sjt3")
-}
 
-/// The tables beside the model: `trigram.sjt3` is the formal profile's, `trigram-chat.sjt3` the chat profile's. A missing file is that profile's table off and
-/// nothing else; a bad one (or a dangling symlink) is an error for `Lm::load` (the engine reads both), so one bad file fails the whole load, while `load_opts`
-/// reads only the profiles it is given (the CLI: its profile's table), so the other profile's bad file does not matter there; `--no-tri` (`&[]`) reads neither.
+/// Under v1.4.0 unified trigram, `trigram.sjt3` serves both Chat and Formal (`trigram-chat.sjt3` is retired).
+/// Missing file turns trigram off; a bad file or dangling symlink fails `Lm::load` and `load_opts` for any requested profile, while `--no-tri` (`&[]`) skips it.
 #[test]
 fn load_reads_each_profiles_table_beside_the_model() {
     let tmp = std::env::temp_dir().join(format!("shanjie-tri-tiny-{}", std::process::id()));
@@ -112,60 +127,39 @@ fn load_reads_each_profiles_table_beside_the_model() {
         std::fs::write(tmp.join(f), bytes("kn-tiny", f)).unwrap();
     }
     let m = tmp.join("bigram.sjlm");
-    let (formal, chat) = (tmp.join("trigram.sjt3"), tmp.join("trigram-chat.sjt3"));
+    let unified = tmp.join("trigram.sjt3");
     let tag = |b: &[u8]| format!("+tri:{}", &core::eval::sha256_hex(b)[..8]);
     let tags = |lm: &Lm| (lm.tri_tag(Profile::Chat).map(String::from), lm.tri_tag(Profile::Formal).map(String::from));
     assert_eq!(tags(&Lm::load(&m).unwrap()), (None, None), "no files: both off");
-    // only one file: only that profile's table, whatever the other profile's file is called
-    std::fs::write(&formal, table_bytes()).unwrap();
-    let only_formal = Lm::load(&m).unwrap();
-    assert_eq!(tags(&only_formal), (None, Some(tag(&table_bytes()))));
-    assert!(only_formal.uses_tri(only_formal.scoring(Profile::Formal)) && !only_formal.uses_tri(only_formal.scoring(Profile::Chat)));
-    // Windows refuses to delete or rewrite a file that is still mapped: release the models that map it first (Unix does not need to).
-    #[cfg(windows)]
-    drop(only_formal);
-    std::fs::remove_file(&formal).unwrap();
-    std::fs::write(&chat, chat_table_bytes()).unwrap();
-    let only_chat = Lm::load(&m).unwrap();
-    assert_eq!(tags(&only_chat), (Some(tag(&chat_table_bytes())), None));
-    assert!(only_chat.uses_tri(only_chat.scoring(Profile::Chat)) && !only_chat.uses_tri(only_chat.scoring(Profile::Formal)));
-    // both files: the tag of each is its own file's sha8
-    std::fs::write(&formal, table_bytes()).unwrap();
+    std::fs::write(&unified, table_bytes()).unwrap();
     let on = Lm::load(&m).unwrap();
-    assert_eq!(tags(&on), (Some(tag(&chat_table_bytes())), Some(tag(&table_bytes()))));
-    assert_ne!(tags(&on).0, tags(&on).1, "premise: the two toy tables differ");
+    assert_eq!(tags(&on), (Some(tag(&table_bytes())), Some(tag(&table_bytes()))));
+    assert!(on.uses_tri(on.scoring(Profile::Formal)) && on.uses_tri(on.scoring(Profile::Chat)));
     assert_eq!(tags(&Lm::load_opts(&m, true, true, &[]).unwrap()), (None, None), "--no-tri");
-    assert_eq!(tags(&Lm::load_opts(&m, true, true, &[Profile::Chat]).unwrap()), (Some(tag(&chat_table_bytes())), None), "the CLI's chat reads only the chat file");
-    assert_eq!(tags(&Lm::load_opts(&m, true, true, &[Profile::Formal]).unwrap()), (None, Some(tag(&table_bytes()))), "the CLI's formal reads only the formal file");
+    assert_eq!(tags(&Lm::load_opts(&m, true, true, &[Profile::Chat]).unwrap()), (Some(tag(&table_bytes())), None));
+    assert_eq!(tags(&Lm::load_opts(&m, true, true, &[Profile::Formal]).unwrap()), (None, Some(tag(&table_bytes()))));
     assert_eq!(tags(&Lm::load_with(&m, true, true).unwrap()), tags(&on));
     #[cfg(windows)]
+    drop(on);
+    let good = std::fs::read(&unified).unwrap();
+    let mut broken = good.clone();
+    broken[0] ^= 1;
+    std::fs::write(&unified, broken).unwrap();
+    assert_eq!(Lm::load(&m).err(), Some(LmError::TriTable), "a bad table is never ignored");
+    assert!(Lm::load_opts(&m, true, true, &[]).is_ok(), "--no-tri does not read it");
+    assert_eq!(Lm::load_opts(&m, true, true, &[Profile::Chat]).err(), Some(LmError::TriTable));
+    assert_eq!(Lm::load_opts(&m, true, true, &[Profile::Formal]).err(), Some(LmError::TriTable));
+    std::fs::remove_file(&unified).unwrap();
+    #[cfg(unix)]
     {
-        drop(only_chat);
-        drop(on);
+        std::os::unix::fs::symlink(tmp.join("missing.sjt3"), &unified).unwrap();
+        assert_eq!(Lm::load(&m).err(), Some(LmError::TriTable), "a dangling symlink is not 'absent'");
+        assert_eq!(Lm::load_opts(&m, true, true, &[Profile::Chat]).err(), Some(LmError::TriTable));
+        assert_eq!(Lm::load_opts(&m, true, true, &[Profile::Formal]).err(), Some(LmError::TriTable));
+        std::fs::remove_file(&unified).unwrap();
     }
-    // a bad or dangling file: the engine's load fails for either file; the CLI's profile is fine as long as its own file is
-    for (bad, reads_bad, other) in [(&chat, Profile::Chat, Profile::Formal), (&formal, Profile::Formal, Profile::Chat)] {
-        let good = std::fs::read(bad).unwrap();
-        let mut broken = good.clone();
-        broken[0] ^= 1;
-        std::fs::write(bad, broken).unwrap();
-        assert_eq!(Lm::load(&m).err(), Some(LmError::TriTable), "a bad table is never ignored: {bad:?}");
-        assert!(Lm::load_opts(&m, true, true, &[other]).is_ok(), "the other profile does not read it");
-        assert!(Lm::load_opts(&m, true, true, &[]).is_ok(), "--no-tri does not read it");
-        assert_eq!(Lm::load_opts(&m, true, true, &[reads_bad]).err(), Some(LmError::TriTable), "the profile that reads it fails");
-        std::fs::remove_file(bad).unwrap();
-        // The dangling-symlink steps are Unix only (docs/spec/windows-tip.md §2.6).
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(tmp.join("missing.sjt3"), bad).unwrap();
-            assert_eq!(Lm::load(&m).err(), Some(LmError::TriTable), "a dangling symlink is not 'absent': {bad:?}");
-            assert!(Lm::load_opts(&m, true, true, &[other]).is_ok());
-            assert_eq!(Lm::load_opts(&m, true, true, &[reads_bad]).err(), Some(LmError::TriTable));
-            std::fs::remove_file(bad).unwrap();
-        }
-        std::fs::write(bad, good).unwrap();
-    }
-    assert!(Lm::load(&m).is_ok(), "premise: both files are good again");
+    std::fs::write(&unified, good).unwrap();
+    assert!(Lm::load(&m).is_ok(), "premise: file is good again");
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
@@ -272,14 +266,14 @@ fn fixed_word_in_the_middle_hand_values_and_total_score() {
     // (a) the first word, (<s>, <s>) -> 占: the context is stored, the entry is not; back3 is 0.175, below the floor, so the term is 0.5 * P2
     let back3 = 1.0 - ((12.0 - d) + (6.0 - d)) / 20.0;
     assert!(back3 < 0.5, "premise: the floor is active");
-    let t1 = lam * (0.5 * plain.prob("<s>", "占", pb(-3.0))).log10() + (1.0 - lam) * -3.0;
+    let t1 = lam * (0.5 * plain.prob("<s>", "占", pb(-3.0))).log10() + (1.0 - lam) * -3.0 + WORD_PEN;
     // (b) the transition into the fixed word, (<s>, 占) -> 他 5 of 6 is kept
     let back3 = 1.0 - (5.0 - d) / 6.0;
-    let t2 = lam * ((5.0 - d) / 6.0 + back3 * plain.prob("占", "他", pb(-2.0))).log10() + (1.0 - lam) * -2.0;
+    let t2 = lam * ((5.0 - d) / 6.0 + back3 * plain.prob("占", "他", pb(-2.0))).log10() + (1.0 - lam) * -2.0 + WORD_PEN;
     // (a) after the fixed word: (unknown, 他) -> 占 is the bigram, although (占, 他) -> 占 is stored (9 of 10)
-    let t3 = plain.word(lam, "他", "占", -3.0);
+    let t3 = plain.word(lam, "他", "占", -3.0) + WORD_PEN;
     // (b') the closing term of the one-word stretch: (他, 占) -> </s> is kept in the table, but u is unknown here, so it is the bigram
-    let t4 = lam * plain.prob("占", "</s>", 14.0 / 64.0).log10();
+    let t4 = lam * plain.prob("占", "</s>", 14.0 / 64.0).log10() * EOS_SCALE;
     let total = e.total_score().unwrap();
     close(total, t1 + t2 + t3 + t4);
     // (c) the engine's total is the decoders' scores: stretch one closes into 他, stretch two starts after it
@@ -290,10 +284,10 @@ fn fixed_word_in_the_middle_hand_values_and_total_score() {
     assert_eq!((a[0].1[0].0.as_str(), b[0].1[0].0.as_str()), ("占", "占"));
     close(a[0].0 + b[0].0, total);
     // the premise that makes (a) and (b) tell something: the table changes these terms
-    let wrong_u = f.lm.word3(cfg, Some("占"), "他", "占", -3.0);
+    let wrong_u = f.lm.word3(cfg, Some("占"), "他", "占", -3.0) + WORD_PEN;
     assert!((wrong_u - t3).abs() > 1e-3, "premise: a known u after the fixed word would score differently");
-    assert_eq!(f.lm.eos3(cfg, None, "占"), t4);
-    assert!((f.lm.eos3(cfg, Some("他"), "占") - t4).abs() > 1e-3, "premise: the table's closing term (u = the start word) would score differently");
+    assert_eq!(f.lm.eos3(cfg, None, "占") * EOS_SCALE, t4);
+    assert!((f.lm.eos3(cfg, Some("他"), "占") * EOS_SCALE - t4).abs() > 1e-3, "premise: the table's closing term (u = the start word) would score differently");
 }
 
 /// Slice A2 (b') in the engine: a stretch of one word whose start is unknown closes with the bigram (with `Eos`:
@@ -316,11 +310,11 @@ fn one_word_stretch_between_two_fixed_words_closes_with_the_bigram_next() {
     let bigram = f.lm.word3(cfg, None, "占", "他", -2.0);
     let table = f.lm.word3(cfg, Some("他"), "占", "他", -2.0);
     assert!((bigram - table).abs() > 1e-3, "premise: the table changes the closing term");
-    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + bigram);
+    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + WORD_PEN + bigram + WORD_PEN);
     // total_score: the first fixed word's own term (it is in no stretch), the stretch, and the last fixed word's closing term
-    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0);
+    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0) + WORD_PEN;
     // a fixed word at the end has no stretch after it: only `total_score` scores its closing term (u unknown, bigram)
-    let last = f.lm.eos3(cfg, None, "他");
+    let last = f.lm.eos3(cfg, None, "他") * EOS_SCALE;
     close(e.total_score().unwrap(), first + s[0].0 + last);
 }
 
@@ -337,7 +331,7 @@ fn one_word_stretch_after_an_input_box_context_closes_with_the_bigram() {
     let s = decode_segment_learned(&f.capped, &syls("ㄓㄢˋ"), &f.lm, cfg, "他", End::Eos, core::BEAM_S1, None, true).unwrap();
     let (bigram, table) = (f.lm.eos3(cfg, None, "占"), f.lm.eos3(cfg, Some("他"), "占"));
     assert!((bigram - table).abs() > 1e-3, "premise: the table changes the closing term");
-    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + bigram);
+    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + WORD_PEN + bigram * EOS_SCALE);
     close(e.total_score().unwrap(), s[0].0);
     // End::Next: 占 then a fixed 他
     let mut e = engine(&f, Profile::Formal);
@@ -348,9 +342,9 @@ fn one_word_stretch_after_an_input_box_context_closes_with_the_bigram() {
     let s = decode_segment_learned(&f.capped, &syls("ㄓㄢˋ"), &f.lm, cfg, "他", next, core::BEAM_S1, None, true).unwrap();
     let (bigram, table) = (f.lm.word3(cfg, None, "占", "他", -2.0), f.lm.word3(cfg, Some("他"), "占", "他", -2.0));
     assert!((bigram - table).abs() > 1e-3, "premise: the table changes the closing term");
-    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + bigram);
+    close(s[0].0, f.lm.word3(cfg, None, "他", "占", -3.0) + WORD_PEN + bigram + WORD_PEN);
     // a fixed word at the end has no stretch after it: only `total_score` scores its closing term (u unknown, bigram)
-    let last = f.lm.eos3(cfg, None, "他");
+    let last = f.lm.eos3(cfg, None, "他") * EOS_SCALE;
     close(e.total_score().unwrap(), s[0].0 + last);
 }
 
@@ -395,7 +389,7 @@ fn two_word_stretches_keep_the_table_closing_term() {
     let s = decode_segment_learned(&f.capped, &syls("ㄊㄚ ㄓㄢˋ"), &f.lm, cfg, "他", End::Eos, core::BEAM_S1, None, true).unwrap();
     let (table, bigram) = (f.lm.eos3(cfg, Some("他"), "占"), f.lm.eos3(cfg, None, "占"));
     assert!((table - bigram).abs() > 1e-3, "premise: the table changes the closing term");
-    close(s[0].0, f.lm.word3(cfg, None, "他", "他", -2.0) + f.lm.word3(cfg, Some("他"), "他", "占", -3.0) + table);
+    close(s[0].0, f.lm.word3(cfg, None, "他", "他", -2.0) + WORD_PEN + f.lm.word3(cfg, Some("他"), "他", "占", -3.0) + WORD_PEN + table * EOS_SCALE);
     close(e.total_score().unwrap(), s[0].0);
     // End::Next, between two fixed words: 他 | 他占 | 他 would put the stretch 他占 between fixed 他, so use ㄊㄚ ㄊㄚ ㄓㄢˋ ㄊㄚ with the ends fixed
     let mut e = engine(&f, Profile::Formal);
@@ -409,10 +403,10 @@ fn two_word_stretches_keep_the_table_closing_term() {
     let s = decode_segment_learned(&f.capped, &syls("ㄊㄚ ㄓㄢˋ"), &f.lm, cfg, "他", next, core::BEAM_S1, None, true).unwrap();
     let (table, bigram) = (f.lm.word3(cfg, Some("他"), "占", "他", -2.0), f.lm.word3(cfg, None, "占", "他", -2.0));
     assert!((table - bigram).abs() > 1e-3, "premise: the table changes the closing term");
-    close(s[0].0, f.lm.word3(cfg, None, "他", "他", -2.0) + f.lm.word3(cfg, Some("他"), "他", "占", -3.0) + table);
-    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0);
+    close(s[0].0, f.lm.word3(cfg, None, "他", "他", -2.0) + WORD_PEN + f.lm.word3(cfg, Some("他"), "他", "占", -3.0) + WORD_PEN + table + WORD_PEN);
+    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0) + WORD_PEN;
     // a fixed word at the end has no stretch after it: only `total_score` scores its closing term (u unknown, bigram)
-    let last = f.lm.eos3(cfg, None, "他");
+    let last = f.lm.eos3(cfg, None, "他") * EOS_SCALE;
     close(e.total_score().unwrap(), first + s[0].0 + last);
 }
 
@@ -446,11 +440,11 @@ fn learned_word_skips_the_table_and_its_neighbour_does_not() {
     let ((s_learned, lp_learned), (s_plain, lp_plain)) = (path("佔"), path("占"));
     assert!(lp_learned > -3.0 && lp_plain == -3.0, "premise: only 佔 is boosted ({lp_learned}, {lp_plain})");
     let lam = cfg.lam;
-    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0);
+    let first = f.lm.word3(cfg, Some("<s>"), "<s>", "他", -2.0) + WORD_PEN;
     // the boosted 佔: P2 with the boosted pb, no side file, no table; its closing term (他, 佔) -> </s> is the table's
-    let want_learned = first + plain.word(lam, "他", "佔", lp_learned) + f.lm.eos3(cfg, Some("他"), "佔");
+    let want_learned = first + plain.word(lam, "他", "佔", lp_learned) + WORD_PEN + f.lm.eos3(cfg, Some("他"), "佔") * EOS_SCALE;
     // the other entry: the table's (<s>, 他) -> 占
-    let want_plain = first + f.lm.word3(cfg, Some("<s>"), "他", "占", lp_plain) + f.lm.eos3(cfg, Some("他"), "占");
+    let want_plain = first + f.lm.word3(cfg, Some("<s>"), "他", "占", lp_plain) + WORD_PEN + f.lm.eos3(cfg, Some("他"), "占") * EOS_SCALE;
     assert!((plain.word(lam, "他", "佔", lp_learned) - f.lm.word3(cfg, Some("<s>"), "他", "佔", lp_learned)).abs() > 1e-3, "premise: the table changes the term");
     close(s_learned, want_learned);
     close(s_plain, want_plain);

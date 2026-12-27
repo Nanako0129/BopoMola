@@ -49,7 +49,9 @@ fn build_files(d: &Dirs, mask: u32) -> Engine {
     source_line(&e);
     load_lm(&mut e, d);
     e.load_tinylm(&d.lm.join("tinylm.sjtl")).expect("load_tinylm");
-    e.load_colloquial(&d.lm.join("colloquial.sjlm")).expect("load_colloquial");
+    if d.lm.join("colloquial.sjlm").is_file() {
+        e.load_colloquial(&d.lm.join("colloquial.sjlm")).expect("load_colloquial");
+    }
     e.set_rerank(true).expect("set_rerank");
     e
 }
@@ -347,7 +349,9 @@ fn phases(d: &Dirs, mask: u32, rounds: usize) {
         e.load_tinylm(&d.lm.join("tinylm.sjtl")).expect("load_tinylm");
         t[2].push(ms(i));
         let i = Instant::now();
-        e.load_colloquial(&d.lm.join("colloquial.sjlm")).expect("load_colloquial");
+        if d.lm.join("colloquial.sjlm").is_file() {
+            e.load_colloquial(&d.lm.join("colloquial.sjlm")).expect("load_colloquial");
+        }
         t[3].push(ms(i));
         let i = Instant::now();
         let shared = e.share().expect("share");

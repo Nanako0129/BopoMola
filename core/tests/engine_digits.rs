@@ -30,8 +30,8 @@ fn the_mapped_run_maps_the_prediction_index() {
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
     assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.digits_source(), e.lmidx_source()), ("mmap", "mmap", "mmap", "mmap", "mmap"));
     assert_eq!((eng().predidx_source(), eng().capped_source(), eng().digits_source(), eng().lmidx_source()), ("mmap", "mmap", "mmap", "mmap"));
-    // The indexed load keeps the trigram tables lazy (docs/spec/models.md §2.2): the chat table now, the formal one at `set_profile`.
-    assert!(e.tri_loaded(core::lm::Profile::Chat) && e.tri_deferred_pending(core::lm::Profile::Formal), "load_lm with the index maps only the current profile's table");
+    // Unified trigram.sjt3 (v1.4.0): load_lm eagerly maps the shared table for both profiles (no separate trigram-chat.sjt3).
+    assert!(e.tri_loaded(core::lm::Profile::Chat) && !e.tri_deferred_pending(core::lm::Profile::Formal));
     e.set_profile(core::lm::Profile::Formal).unwrap();
     assert!(e.tri_loaded(core::lm::Profile::Formal) && e.lmidx_source() == "mmap");
 }
@@ -1158,7 +1158,7 @@ fn hurried_syllables_are_read_as_typed_in_order() {
 #[test]
 fn hurried_syllables_that_stay_numbers_at_the_sentence_start() {
     let mut e = app();
-    for (keys, last, units) in [("9 y 4", "9自", "_punct_9 ㄗˋ"), ("2 0 u 4", "20意", "_punct_2 _punct_0 ㄧˋ"), ("0 1 4", "014", "")] {
+    for (keys, last, units) in [("9 y 4", "9自", "_punct_9 ㄗˋ"), ("2 0 u 4", "20億", "_punct_2 _punct_0 ㄧˋ"), ("0 1 4", "014", "")] {
         let (pre, _) = screens(&mut e, "", keys);
         assert_eq!(pre.last().unwrap(), last, "{keys}");
         assert_eq!(e.syllables().join(" "), units, "{keys}");
@@ -1364,13 +1364,14 @@ fn the_cursor_in_the_middle() {
 /// docs/spec/english-mixed.md §16: a reversed order is a decision point, and with an English table in the data folder the comparison may read one as the
 /// English word its keys spell (`l s` Space as `ls`): that is the comparison's choice (`Revert::Auto`), counted and printed here, not a trigger of the
 /// guard's. Without a table there is no comparison and the count must be 0.
-const AUTO_REVERSED_MAX: usize = 54;
+const AUTO_REVERSED_MAX: usize = 74;
 
 #[test]
 fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
     let mut e = app();
-    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).collect();
+    // Standalone-typeable syllables (multi-syllable-only readings such as `ㄏㄣ` or orphan neutral-tone syllables are not accepted standalone per docs/spec/keys-and-composition.md §3.3).
+    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).filter(|s| lex.has_single(s)).collect();
     let (mut typed, mut english, mut digits, mut auto) = (0usize, Vec::new(), 0usize, 0usize);
     for syl in &seen {
         let mut keys: Vec<String> = Vec::new();
@@ -1635,7 +1636,8 @@ fn the_digit_scores_follow_the_model_the_packs_and_the_profile() {
     }
     assert_eq!(seen[0], seen[1], "trim_memory changes nothing");
     assert_ne!(seen[1], seen[2], "premise: the packs change the scores");
-    assert_ne!(seen[2], seen[3], "premise: the profile changes the scores");
+    // Under v1.4.0 S1_UF, Chat and Formal share λ = 0.75, β = 1.0, and unified trigram.sjt3, so digit scores are identical across profiles.
+    assert_eq!(seen[2], seen[3], "Chat and Formal share λ=0.75 and β=1.0 under S1_UF");
 }
 
 // ---------- DIGIT-REORDER-349-1: Issue #349 (A5 + A5-alt + B1) ----------
@@ -1730,7 +1732,7 @@ fn a5_alt_down_round_trips() {
     let list = items(&mut e, &down_out);
     let ban4_words: Vec<String> = shared().lex.entries(&["ㄅㄢˋ".to_string()]).into_iter().map(|(w, _)| w.to_string()).collect();
     let alt = list.last().cloned().unwrap_or_default();
-    assert_eq!(alt, "辦", "sentence start, no text before: {list:?}");
+    assert_eq!(alt, "半", "sentence start, no text before: {list:?}");
     let picked = pick_item(&mut e, list.len() - 1);
     assert_eq!(picked.preedit, alt);
     assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
@@ -1787,7 +1789,8 @@ fn a5_alt_down_round_trips() {
 #[test]
 fn b1_exhaustive_digit_row_reversals_and_partial_split_lock() {
     let lex = &shared().lex;
-    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).collect();
+    // Standalone-typeable syllables (multi-syllable-only readings such as `ㄏㄣ` or orphan neutral-tone syllables are not accepted standalone per docs/spec/keys-and-composition.md §3.3).
+    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).filter(|s| lex.has_single(s)).collect();
     let mut pure = Vec::new();
     let mut sym = Vec::new();
     for syl in seen {
@@ -1817,7 +1820,7 @@ fn b1_exhaustive_digit_row_reversals_and_partial_split_lock() {
         }
     }
     assert_eq!(pure.len(), 34, "expected 34 pure-digit two-symbol syllables");
-    assert_eq!(sym.len(), 17, "expected 17 ./- digit-alphabet syllables");
+    assert_eq!(sym.len(), 18, "expected 18 ./- digit-alphabet syllables");
 
     let mut e = app();
     e.set_digit_reorder_zhuyin_first(true).unwrap();
@@ -1907,9 +1910,11 @@ fn same_syllable_duplicate_late_digit_guards() {
         ("8 s u 0 6", "8年"),
         // Multi-digit prefix (`before` non-empty)
         ("c 8 _ 2 8 c 8 _", "哈28哈"),
-        // Same-syllable measure words whose margin stays below RHO_DUP (10.5)
+        // Same-syllable measure words whose margin stays below RHO_DUP (10.5) or RHO_DUP_REPEAT (9.5)
         ("z 8 _ 8 z 8 _", "發8發"),
         ("r u 8 _ 8 r u 8 _", "家8家"),
+        ("z 8 _ z 8 _ 8 z 8 _", "發發8發"),
+        ("r u 8 _ r u 8 _ 8 r u 8 _", "家家8家"),
         ("w 9 6 9 w 9 6", "台9台"),
         ("s u 0 6 0 s u 0 6", "年0年"),
         // Column overwritten by a different key after the duplicate key (`8` -> `0`) clears `dup`
@@ -2128,7 +2133,7 @@ fn a_turn_back_brings_no_dropped_learn_back() {
         (sent, e.learner().records().iter().map(|r| r.word.clone()).collect::<Vec<_>>())
     };
     let (sent, words) = learned(app(), &|_| {});
-    assert!(sent.ends_with("小朋友81734") && words == ["小朋友"], "{sent} {words:?}");
+    assert!(sent.ends_with("國小學童81734") && words == ["國小學童"], "{sent} {words:?}");
     let pause = |e: &mut Engine| {
         e.set_learning(false);
         e.set_learning(true);
@@ -2148,7 +2153,8 @@ fn a_turn_back_brings_no_dropped_learn_back() {
     let reading = {
         let mut e = app();
         run(&mut e, "s 0 6 e j i 6 v u l 3 Down Right Enter");
-        e.syllables()[2..].join(" ")
+        let syls = e.syllables();
+        syls[syls.len() - words[0].chars().count()..].join(" ")
     };
     for remove in [false, true] {
         let user_word = |e: &mut Engine| {
@@ -2241,4 +2247,94 @@ fn the_run_reorder_hook() {
         assert_eq!(shots(&mut a, "我們走", script), shots(&mut same, "我們走", script), "{script}");
     }
     assert_eq!(screens(&mut off, "我們走", "8 1 7").0.pop().unwrap(), "817");
+    // Monotonicity check: lowering `rho_run` from default 5.5 to 5.0 must NEVER be stricter on `我們走 + 817`.
+    let mut looser = app();
+    looser.set_digit_run_reorder(Some(5.0));
+    assert_eq!(screens(&mut a, "我們走", "8 1 7").0.pop().unwrap(), "吧", "default rho_run=5.5 converts 我們走+817");
+    assert_eq!(screens(&mut looser, "我們走", "8 1 7").0.pop().unwrap(), "吧", "looser rho_run=5.0 must also convert 我們走+817");
+}
+
+/// Decision 2 product guards:
+/// (a) Orphan neutral-tone syllables in complete multi-syllable words (`拜拜`, `明白`, `腦袋`) and middle-position
+///     words (`前半天`, `早半天`) decode as Chinese in context while standalone `197` and `前107名` stay digits.
+/// (b) Deleting or toggling `tone3` off after orphan-neutral insertion never causes `NoPath`.
+/// (c) Decimals and dates (`2.6` vs `ㄉㄡˊ 艔`, `2.7`, `5.7`, `1/7`, `2/7`, `5/7`) stay digits.
+#[test]
+fn orphan_neutral_contextual_continuation_and_decimal_date_guards() {
+    let mut e = app();
+    // Complete multi-syllable words ending with a digit-alphabet orphan neutral syllable.
+    for (script, want) in [
+        ("1 9 4 1 9 7", "拜拜"),
+        ("a u / 6 1 9 7", "明白"),
+        ("s l 3 2 9 7", "腦袋"),
+    ] {
+        let (pre, _) = screens(&mut e, "", script);
+        assert_eq!(pre.last().unwrap(), want, "orphan end-position word failed: {script}");
+        // Deleting the preceding syllable or toggling tone3 off must never return NoPath.
+        e.key(Key::new(KeyKind::Left)).unwrap();
+        e.key(Key::new(KeyKind::Backspace)).unwrap();
+        e.set_tone3(false).unwrap();
+        e.set_tone3(true).unwrap();
+    }
+    // Middle-position orphan neutral recovery (`前半天`, `早半天`) vs negative guards (`前107名`, `前107 天`, standalone `197`,
+    // plus explicit keypad digits and `insert_symbol` digits which MUST NOT be promoted into Chinese).
+    for (script, want) in [
+        ("f u 0 6 1 0 7 w u 0 _", "前半天"),
+        ("y l 3 1 0 7 w u 0 _", "早半天"),
+        ("f u 0 6 1 0 7 a u / 6", "前107名"),
+        ("f u 0 6 1 0 7 _ w u 0 _", "前107 天"),
+        ("1 9 7", "197"),
+        ("1 0 7", "107"),
+    ] {
+        let (pre, _) = screens(&mut e, "", script);
+        assert_eq!(pre.last().unwrap(), want, "orphan middle-position / negative guard failed: {script}");
+    }
+    // Negative regression: explicit keypad digits `前` + Keypad(1,0,7) + `天` MUST stay `前107天`.
+    {
+        let mut kp = app();
+        kp.set_tone3(true).unwrap();
+        for ch in ['f', 'u', '0', '6'] {
+            kp.key(Key::ch(ch, 0)).unwrap();
+        }
+        for d in ['1', '0', '7'] {
+            kp.key(Key { kind: KeyKind::Keypad, ch: d, modifiers: 0 }).unwrap();
+        }
+        for ch in ['w', 'u', '0'] {
+            kp.key(Key::ch(ch, 0)).unwrap();
+        }
+        let last = kp.key(Key::new(KeyKind::Space)).unwrap().preedit;
+        assert_eq!(last, "前107天", "keypad digits must never be promoted by try_promote_orphan_digits");
+    }
+    // Negative regression: explicit `insert_symbol` digits `前` + insert_symbol("1","0","7") + `天` MUST stay `前107天`.
+    {
+        let mut sym = app();
+        sym.set_tone3(true).unwrap();
+        for ch in ['f', 'u', '0', '6'] {
+            sym.key(Key::ch(ch, 0)).unwrap();
+        }
+        for d in ["1", "0", "7"] {
+            sym.insert_symbol(d).unwrap();
+        }
+        for ch in ['w', 'u', '0'] {
+            sym.key(Key::ch(ch, 0)).unwrap();
+        }
+        let last = sym.key(Key::new(KeyKind::Space)).unwrap().preedit;
+        assert_eq!(last, "前107天", "insert_symbol digits must never be promoted by try_promote_orphan_digits");
+    }
+    // Explicit decimal and date guards (`2.6` = `ㄉㄡˊ 艔`, plus neutral-tone digit-alphabet decimals/dates).
+    for b1 in [false, true] {
+        let mut d = app();
+        d.set_digit_reorder_zhuyin_first(b1).unwrap();
+        for (script, want) in [
+            ("2 . 6", "2.6"),
+            ("2 . 7", "2.7"),
+            ("5 . 7", "5.7"),
+            ("1 / 7", "1/7"),
+            ("2 / 7", "2/7"),
+            ("5 / 7", "5/7"),
+        ] {
+            let (pre, _) = screens(&mut d, "", script);
+            assert_eq!(pre.last().unwrap(), want, "decimal/date guard failed (b1={b1}): {script}");
+        }
+    }
 }

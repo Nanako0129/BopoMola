@@ -329,16 +329,17 @@ fn active_span_digit_alt_syllable_and_digits() {
 
 #[test]
 fn active_span_recomputes_on_apply_rerank_and_set_profile() {
-    // 1. set_profile changes segmentation/word on row 287 ("可以電一個散熱墊" <-> "可以墊一個散熱墊").
+    // 1. set_profile recomputes active_span cleanly (under v1.4.0 S1_UF, Chat and Formal share the n-gram
+    //    parameters and unified trigram.sjt3 so both decode row 287 as "可以墊一個散熱墊").
     let mut e = lm_engine();
     let chat = typ(&mut e, "dk3u32u04u ek7n04bk42u04");
-    assert_eq!(chat.preedit, "可以電一個散熱墊");
+    assert_eq!(chat.preedit, "可以墊一個散熱墊");
     let starts_chat = e.path_starts();
     let last_start = *starts_chat.last().unwrap();
     let expected_len = (chat.preedit.chars().count() - last_start) as u32;
     assert_eq!(active(&chat), (last_start as u32, expected_len));
 
-    // Move cursor to index 3 (after "電" / "墊") and switch to Formal.
+    // Move cursor to index 3 (after "墊") and switch to Formal.
     for _ in 0..(chat.preedit.chars().count() - 3) {
         kk(&mut e, KeyKind::Left);
     }

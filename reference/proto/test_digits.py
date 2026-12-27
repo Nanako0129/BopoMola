@@ -666,7 +666,7 @@ class Prediction(unittest.TestCase):
         lm.kn = (1.0, [1] * 4, 10)                                                 # the side file's beta (chat keeps it)
         env = type("E", (), {"history": staticmethod(identity_history), "lex": lex, "idx": sc.idx, "table": sc.tb, "lm": lm})()
         M.pred_row(env, ("下午", "3", "點", ["ㄉㄧㄢˇ"]), (("chat", 0.5), ("formal", 0.3)))
-        self.assertEqual({lam: b for lam, b in seen if lam in (0.5, 0.3)}, {0.5: 1.0, 0.3: 0.75})
+        self.assertEqual({lam: b for lam, b in seen if lam in (0.5, 0.3)}, {0.5: 1.0, 0.3: 1.0})
         self.assertEqual(lm.kn[0], 1.0)                                       # the shared model is not changed
 
 

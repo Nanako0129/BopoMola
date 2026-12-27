@@ -403,8 +403,8 @@ fn total_score_matches_the_decoder() {
 fn total_score_matches_the_decoder_around_a_picked_word() {
     let r = real();
     let (front, behind) = ("ㄨㄛˇ ㄇㄣ˙", "ㄏㄣˇ ㄏㄠˇ");
-    // It was learned by itself a half-life ago: at half its weight that is still more than `SCORE`.
-    let learned = Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight: 4.0, day: DAY - core::learn::HALF_LIFE_DAYS as i64 };
+    // It was learned by itself a half-life ago: at half its weight (4.0) that is still more than `SCORE` (-1.5).
+    let learned = Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight: 8.0, day: DAY - core::learn::HALF_LIFE_DAYS as i64 };
     for (case, word, record) in [("the lexicon lacks it", W, None), ("the lexicon has it, below the score", "月薪", None), ("learned by itself as well", W, Some(learned))] {
         let d = dir();
         if let Some(r) = &record {
@@ -450,7 +450,7 @@ fn one_pick_is_three_above_the_word() {
     learner.teach("我們", &syls(R), W, "月薪", DAY);
     for text in [LEX.to_string(), LEX.replace("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.28\n", "")] {
         let capped = capped(&text);
-        for (before, want) in [("我們", SCORE + 3.0), ("今天", SCORE)] {
+        for (before, want) in [("我們", SCORE + core::lm::LEARN_EPS * 0.5), ("今天", SCORE)] {
             let learn = Learn { learner: &learner, before, after: None, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user: Some(User { words: &words, score: SCORE }) };
             let nb = decode_segment_fuzzy(&capped, &syls(R), &no_model(), 0.5, "<s>", End::Eos, 64, Some(&learn), true, 0, 0.0, None, None, None).unwrap();
             let own = nb[0].1.first().unwrap();
@@ -620,7 +620,7 @@ fn what_double_pinyin_learned_is_listed() {
     e.set_today(Some(DAY));
     e.set_learning(true);
     e.learning_open(&d).unwrap();
-    let composed = ["他最近開始", "他的作什麼"];
+    let composed = ["他最近開始", "他的做的事"];
     for (keys, word) in ["tazvjn", "tadezo"].into_iter().zip(composed) {
         e.reset(ResetMode::Discard);
         e.set_left_context("我們");
@@ -1048,21 +1048,24 @@ fn a_word_of_the_user_that_was_learned_too_is_corrected_around() {
 #[test]
 fn a_learned_first_character_does_not_take_a_word_of_the_user_apart() {
     let d = dir();
-    fs::write(d.join(core::learn_store::FILE), format!("{}\n^>ㄒㄧㄣ\tㄩㄝˋ\t粵\t9\t{DAY}\n^>ㄩㄝˋ\tㄨㄛˇ\t婐\t9\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    let (ur, uw) = ("ㄩㄝˋ ㄌㄧㄡˋ", "閱六");
+    fs::write(d.join(core::learn_store::FILE), format!("{}\n^>ㄌㄧㄡˋ\tㄩㄝˋ\t越\t9\t{DAY}\n^>ㄩㄝˋ\tㄊㄚ\t她\t9\t{DAY}\n", core::learn_store::HEADER)).unwrap();
     let mut e = correcting(&d);
     let candidates = |e: &mut Engine, text: &str| {
         shown(e, "", text);
         e.take_rerank_job().expect("a job").candidates().concat()
     };
-    let (inside, before) = (format!("{R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"), format!("ㄨㄛˇ {R} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"));
+    let (inside, before) = (format!("{ur} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"), format!("ㄊㄚ {ur} ㄊㄚ ㄏㄣˇ ㄏㄠˇ"));
     let starts = |texts: &[String], c: char| texts.iter().any(|t| t.starts_with(c));
-    assert!(starts(&candidates(&mut e, &inside), '粵') && starts(&candidates(&mut e, &before), '婐'), "premise");
-    e.user_word_add(R, W).unwrap();
+    let c_in = candidates(&mut e, &inside);
+    let c_bf = candidates(&mut e, &before);
+    assert!(starts(&c_in, '越') && starts(&c_bf, '她'), "premise: in={c_in:?} bf={c_bf:?}");
+    e.user_word_add(ur, uw).unwrap();
     let texts = candidates(&mut e, &inside);
-    assert!(texts.iter().all(|t| stands(t, 0, W)), "{texts:?}");
+    assert!(texts.iter().all(|t| stands(t, 0, uw)), "{texts:?}");
     assert_eq!((e.sinit_stats().stretches, e.sinit_stats().missing), (1, 1));
     let texts = candidates(&mut e, &before);
-    assert!(texts.iter().all(|t| stands(t, 1, W)) && starts(&texts, '婐'), "{texts:?}");
+    assert!(texts.iter().all(|t| stands(t, 1, uw)) && starts(&texts, '她'), "{texts:?}");
 }
 
 /// A correction that was on its way when the list changed is not applied, whatever the change was.
@@ -1312,7 +1315,7 @@ fn over_a_row_a_word_of_the_user_is_on_the_first_page() {
     let mut full = 0;
     for (r, w) in [(R, W), ("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國"), ("ㄕˋ ㄐㄧㄝˋ", "士介"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄍㄨㄥ ㄙ", "宮司")] {
         for (scheme, vertical, space) in [(0, false, false), (0, true, false), (0, false, true), (2, false, false), (2, true, false)] {
-            for before in ["", "ㄨㄛˇ ㄉㄜ˙ "] {
+            for before in ["", "ㄐㄧㄣ ㄊㄧㄢ "] {
                 let what = format!("{w}, {scheme}, {vertical}, {space}, {before}");
                 let mut e = real_engine(&dir());
                 e.set_prediction(true).unwrap();
@@ -1557,7 +1560,6 @@ fn measure_score() {
         e.set_profile(profile).unwrap();
         e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
         e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
-        e.load_colloquial(&data.join("lm/colloquial.sjlm")).unwrap();
         e.set_prediction(false).unwrap();
         e.set_learning(true);
         assert_eq!(e.user_words_open(&d), None);

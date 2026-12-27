@@ -36,8 +36,8 @@ MIN_LEN, MAX_LEN = 2, 10          # docs/spec/lexicon-and-packs.md §7.2, §4.1,
 UNCHECKED = frozenset({"", "待核對"})   # 核對來源欄：空白或起始清單的「待核對」都是還沒核對（docs/spec/lexicon-and-packs.md §7.1）
 LEXICON_RULE_ROUNDS = 5           # 丟一個分句只會讓少數鄰居改變，實測幾輪就穩（和 ACG 詞包相同）
 # docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2 解碼設定：出貨的 data/lm，雜湊照 data/*.sha256（換模型時不必改這裡），開始前核對；
-# 聊天讀 bigram、classes、kn 與 trigram-chat.sjt3，書面讀 trigram.sjt3，這五個檔決定出貨設定下的第一名。
-SHIPPED_LM_FILES = ("bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "trigram-chat.sjt3")
+# 聊天與書面共用 bigram、classes、kn 與統一的 trigram.sjt3（v1.4.0 起退役 trigram-chat.sjt3），這四個檔決定出貨設定下的第一名。
+SHIPPED_LM_FILES = ("bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3")
 DECODE_PACKS = ("acg-add.tsv", "it-add.tsv")     # 「不開」「開」兩次解碼都帶的出貨詞包（預設開的兩個）
 REBUILD = "python3 tools/build_quote_pack.py"
 
