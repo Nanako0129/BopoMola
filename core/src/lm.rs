@@ -9,12 +9,15 @@ use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, rec
 use crate::lmidx::{self, LmIdxError};
 use crate::engine::AssetMode;
 use crate::user_words::{same_sound, Toneless, Typed, User};
+use crate::predict::run::{RunScratch, Spot};
 use crate::trigram::{MapError, MappedBytes, StagedBytes, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+
+pub(crate) mod row;
 
 pub const LAMBDA_CHAT: f64 = 0.5;
 pub const LAMBDA_FORMAL: f64 = 0.7;
@@ -546,6 +549,19 @@ const CLASS_MAGIC: &[u8; 8] = b"SJCL0001";
 const KN_MAGIC: &[u8; 8] = b"SJKN0002";
 const NO_CLASS: u16 = 0xFFFF;
 
+/// kn.sjkn bytes for `model` with `N[id] = n[id]` and the chat beta `beta` (tests only; the real file is written by tools/kn_cont.py).
+#[cfg(test)]
+pub(crate) fn test_kn(model: &[u8], beta: f64, n: &[u32]) -> Vec<u8> {
+    let mut b = KN_MAGIC.to_vec();
+    b.extend((n.len() as u32).to_le_bytes());
+    b.extend(crate::eval::sha256(model));
+    b.extend(1u32.to_le_bytes());
+    b.extend(beta.to_le_bytes());
+    b.extend(n.iter().skip(2).map(|&x| x as u64 + 1).sum::<u64>().to_le_bytes());
+    b.extend(n.iter().flat_map(|x| x.to_le_bytes()));
+    b
+}
+
 /// classes.sjc bytes for `model` (tests only; the real file is written by tools/build_classes.py).
 #[cfg(test)]
 pub(crate) fn test_classes(model: &[u8], k: u32, mu: f64, cls: &[u16], emit: &[f64], pc: &[f64]) -> Vec<u8> {
@@ -1002,12 +1018,14 @@ impl PlainCtx<'_> {
     }
 
     /// Kept-bigram (`k != 0`, without trigram or class backoff) coarse pre-ranking score used for top-K prefiltering.
+    #[cfg(test)]
     pub(crate) fn word_kept(&self, cfg: Scoring, wid: u32, k: u32, lp: f64) -> f64 {
         let pb = self.lm.kn_blend(self.lm.kn_beta_of(cfg), Some(wid), pow10(lp));
         word_term(cfg.lam, self.kept(k) + self.back * pb, lp)
     }
 
     /// B(w): the back-off distribution for the word `w` with single-word term `pb` and no class mixing when either word has no class.
+    #[cfg(test)]
     pub fn base(&self, w: Option<u32>, pb: f64) -> f64 {
         if let (Some(c), Some(cv), Some(w)) = (&self.lm.classes, self.cv, w) {
             let cw = c.cls(w as usize);
@@ -1025,7 +1043,7 @@ impl PlainCtx<'_> {
         m1 * pb + mu * pc * emit
     }
 
-    /// What a seen successor with count `k` adds to the context's seen total (`digits::Scorer::split_total`): its probability, less the
+    /// What a seen successor with count `k` adds to the context's seen total (`digits::Scorer::lp_z_run`): its probability, less the
     /// `back * base` that the prefix's own sum already has for it.
     #[inline]
     pub(crate) fn seen_term(&self, k: u32, pb: f64, base: f64) -> f64 {
@@ -1043,6 +1061,7 @@ impl PlainCtx<'_> {
     }
 
     /// Pc[cv][cw] of the context's class against the class `cw`, `None` when the context has no class.
+    #[cfg(test)]
     pub fn pc(&self, cw: usize) -> Option<f64> {
         Some(self.lm.classes.as_ref()?.pc(self.cv?, cw))
     }
@@ -2677,6 +2696,44 @@ impl Lm {
         self.classes.as_ref().map_or(0, |c| c.k3)
     }
 
+    /// The model's number of words (ids are below it).
+    pub(crate) fn vocab_len(&self) -> usize {
+        self.v
+    }
+
+    pub(crate) fn has_kn(&self) -> bool {
+        self.kn.is_some()
+    }
+
+    /// Lambda and the Kneser-Ney beta (0 without a side file) of the two profiles, `[chat, formal]` each, as bits: what `predidx-core.sjpi` is
+    /// bound to besides the files.
+    pub(crate) fn scoring_bits(&self) -> [u64; 4] {
+        let p = [Profile::Chat, Profile::Formal].map(|p| self.scoring(p));
+        [p[0].lam, p[1].lam, self.kn_beta_of(p[0]).unwrap_or(0.0), self.kn_beta_of(p[1]).unwrap_or(0.0)].map(f64::to_bits)
+    }
+
+    /// The most `PredCtx::word_by_id_found` gives, for the two profiles, a word without a counted edge, `lambda * log10` of the context's back-off
+    /// weight aside, whatever class the context has or none: `pb` and `class` are the word's `unigram_back_both` and `class_emit`, `most` is
+    /// `LmStartupView::class_most`. The bounds of `predidx-core.sjpi` are this rounded up.
+    pub(crate) fn unseen_most_of(&self, pb: [f64; 2], class: Option<(usize, f64)>, lp: f64, most: &[f64]) -> [f64; 2] {
+        let class = self.classes.as_ref().zip(class);
+        let of = |p: Profile, pb: f64| {
+            let x = class.map_or(pb, |(c, (cw, emit))| pb.max((1.0 - c.mu) * pb + c.mu * most[cw] * emit));
+            word_term(p.lambda(), x, lp)
+        };
+        [of(Profile::Chat, pb[0]), of(Profile::Formal, pb[1])]
+    }
+
+    /// The scores of `cfg` in the context `ctx`, for words whose side fields the caller has read (`rec` of the prediction index).
+    pub(crate) fn scores(&self, cfg: Scoring, ctx: Ctx) -> Scores<'_> {
+        Scores { ctx: self.plain_ctx(ctx), lam: cfg.lam, blend: self.blend(cfg), row: std::cell::OnceCell::new() }
+    }
+
+    /// `unigram_back` of `cfg` for words whose side fields the caller has read.
+    pub(crate) fn blend(&self, cfg: Scoring) -> Blend {
+        Blend { beta: self.kn_beta_of(cfg), total: self.kn.as_ref().map_or(1, |k| k.total) }
+    }
+
     /// What `prob_back` reads of a context, for a caller that adds its value over a word set in pieces (contract slowkey-1 §1.1).
     pub(crate) fn plain_ctx(&self, ctx: Ctx) -> PlainCtx<'_> {
         let cv = (ctx.cv != NO_CLASS).then_some(ctx.cv as usize);
@@ -2741,6 +2798,12 @@ impl Lm {
     pub(crate) fn word3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>, wid: Option<u32>, lp: f64) -> f64 {
         let tri = self.tri_of(cfg, u, vid, memo);
         word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
+    }
+
+    /// The probability of a word after the two words `u` and `v` from its probability after `v` alone: `prob_tri` for a caller that has the latter.
+    pub(crate) fn word_after(&self, cfg: Scoring, u: Option<u32>, v: Option<u32>) -> impl Fn(u32, f64) -> f64 + '_ {
+        let tri = self.tri_table(cfg).zip(self.tri_of(cfg, u, v, &mut TriMemo::default()));
+        move |w, p2| tri.map_or(p2, |(t, c)| t.prob(c, Some(w), p2))
     }
 
     /// `eos3` sharing `memo`, with ids like `word3_in`.
@@ -3005,6 +3068,19 @@ impl Lm {
         LmStartupView { lm: self, raw, voff_img, classes, kn }
     }
 
+    /// Tests: vocabulary word `id` (from 2 up), and the back-off weight of a context.
+    #[cfg(test)]
+    pub(crate) fn test_word(&self, id: usize) -> String {
+        let (start, end) = self.word_byte_range(id);
+        let mut buf = vec![0u8; end - start];
+        self.raw.read_exact_at(start, &mut buf);
+        String::from_utf8(buf).unwrap()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_back(&self, v: &str) -> f64 {
+        f64::from_bits(self.ctx_of(self.word_id(v)).back_bits)
+    }
+
     /// Tests: up to `per` vocabulary words of each kind of context `prob_back` meets (ids from 2 up, so the same words every time): a word with
     /// no row and no class, a word with no row and a class, a row and no class, a row and a class.
     #[cfg(test)]
@@ -3205,6 +3281,160 @@ impl<'a> LmStartupView<'a> {
     }
 }
 
+/// `Lm::scores`: what `PredCtx::word_by_id_found` gives, bit for bit, from side fields read elsewhere. `p10` is `pow10` of the word's score.
+pub(crate) struct Scores<'a> {
+    pub(crate) ctx: PlainCtx<'a>,
+    lam: f64,
+    blend: Blend,
+    /// `PlainCtx::pc_row`, read when a word without an edge first asks for it.
+    row: std::cell::OnceCell<Option<Vec<f64>>>,
+}
+
+/// `Lm::blend`.
+#[derive(Clone, Copy)]
+pub(crate) struct Blend {
+    beta: Option<f64>,
+    total: u64,
+}
+
+impl Blend {
+    /// `Lm::kn_blend`. `side`: `None` for a word the model lacks.
+    #[inline]
+    pub(crate) fn pb(&self, side: Option<&SideFields>, p10: f64) -> f64 {
+        match (self.beta, side) {
+            (Some(beta), Some(x)) => beta * x.np1 as f64 / self.total as f64 + (1.0 - beta) * p10,
+            _ => p10,
+        }
+    }
+}
+
+impl Scores<'_> {
+    /// The probability of a word the context's row has with count `k` (0 is as good as no edge). Its id is 2 or more.
+    #[inline]
+    pub(crate) fn seen(&self, k: u32, side: &SideFields, p10: f64) -> f64 {
+        if k == 0 { self.unseen(Some(side), p10) } else { self.ctx.kept(k) + self.ctx.back * self.blend.pb(Some(side), p10) }
+    }
+    /// The back-off term of a word, and the same with its class mixed in when the context and the word have one (`PlainCtx::base`).
+    #[inline]
+    pub(crate) fn back_off(&self, side: &SideFields, p10: f64) -> (f64, f64) {
+        let pb = self.blend.pb(Some(side), p10);
+        let row = if side.class == NO_CLASS { None } else { self.classes() };
+        (pb, row.map_or(pb, |row| self.ctx.mixed(pb, row[side.class as usize], side.emit)))
+    }
+    /// `PlainCtx::pc_row`, read once.
+    pub(crate) fn classes(&self) -> Option<&[f64]> {
+        self.row.get_or_init(|| self.ctx.pc_row()).as_deref()
+    }
+    /// The probability of a word the row does not have.
+    pub(crate) fn unseen(&self, side: Option<&SideFields>, p10: f64) -> f64 {
+        let pb = self.blend.pb(side, p10);
+        if let (Some(c), Some(x)) = (&self.ctx.lm.classes, side.filter(|x| x.class != NO_CLASS)) {
+            if let Some(row) = self.classes() {
+                return self.ctx.back * ((1.0 - c.mu) * pb + c.mu * row[x.class as usize] * x.emit);
+            }
+        }
+        self.ctx.back * pb
+    }
+    #[inline]
+    pub(crate) fn term(&self, p: f64, lp: f64) -> f64 {
+        word_term(self.lam, p, lp)
+    }
+    /// No less than `term`, without the logarithm.
+    #[inline]
+    pub(crate) fn term_most(&self, p: f64, lp: f64) -> f64 {
+        self.lam * log10_most(p) + (1.0 - self.lam) * lp
+    }
+}
+
+/// An upper bound of `log10(x)` for a positive normal or infinite `x`: the logarithm of the mantissa lies at most 0.08607133 above the chord. A model
+/// file whose weights overflow gives an infinite probability, and no finite number is a bound of its logarithm.
+#[inline]
+fn log10_most(x: f64) -> f64 {
+    let b = x.to_bits();
+    let e = ((b >> 52) & 0x7ff) as i64 - 1023;
+    if e == 1024 {
+        return x;
+    }
+    let m = f64::from_bits((b & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    (e as f64 + (m - 1.0) + 0.086_071_332_1) * std::f64::consts::LOG10_2 + 1e-9
+}
+
+/// What the scores read of one word in the two side files: `N'` (0 without `kn.sjkn`), the class (`0xFFFF`: none, or no `classes.sjc`) and `emit`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct SideFields {
+    pub(crate) np1: u32,
+    pub(crate) class: u16,
+    pub(crate) emit: f64,
+}
+
+impl SideFields {
+    pub(crate) fn same_bits(&self, o: &SideFields) -> bool {
+        (self.np1, self.class, self.emit.to_bits()) == (o.np1, o.class, o.emit.to_bits())
+    }
+}
+
+/// What the precompiled index is made from and checked against, read through the load-time view (`predidx::order`).
+impl LmStartupView<'_> {
+    /// `u32::MAX` stands for an `N'` that does not fit, which no index is built with.
+    pub(crate) fn side_fields(&self, id: u32) -> SideFields {
+        let i = id as usize;
+        let np1 = match (&self.lm.kn, self.kn.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => 0,
+            (Some(_), Some(b)) => crate::le32(b, KN_N + 4 * i).saturating_add(1),
+            (Some(kn), None) => u32::try_from(kn.np1(i)).unwrap_or(u32::MAX),
+        };
+        let (class, emit) = match (&self.lm.classes, self.classes.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => (NO_CLASS, 0.0),
+            (Some(c), Some(b)) => (le_u16(b, c.cls_off + 2 * i), le_f64(b, c.emit_off + 8 * i)),
+            (Some(c), None) => (c.cls(i), c.emit(i)),
+        };
+        SideFields { np1, class, emit }
+    }
+
+    /// The largest Pc[any class][`cw`], for every `cw`; empty without a class table.
+    pub(crate) fn class_most(&self) -> Vec<f64> {
+        let Some(c) = &self.lm.classes else { return Vec::new() };
+        let bytes = self.classes.as_ref().map(SliceOrTemp::as_slice);
+        let mut most = vec![0.0f64; c.k3];
+        for cv in 0..c.k3 {
+            let row = |cw: usize| bytes.map(|b| le_f64(b, c.pc_off + 8 * (cv * c.k3 + cw)));
+            most.iter_mut().enumerate().for_each(|(cw, m)| *m = m.max(row(cw).unwrap_or_else(|| c.pc(cv, cw))));
+        }
+        most
+    }
+
+    /// `Lm::unseen_most_of` from the view's own copy of the back-off formula.
+    pub(crate) fn unseen_most(&self, w: Option<u32>, lp: f64, most: &[f64]) -> [f64; 2] {
+        self.lm.unseen_most_of(self.unigram_back_both(w, lp), self.class_emit(w), lp, most)
+    }
+
+    /// The first character of vocabulary word `id` (`None`: an empty word, or bytes that start with none).
+    pub(crate) fn first_char(&self, id: usize) -> Option<char> {
+        let raw = self.raw.as_ref().map(SliceOrTemp::as_slice);
+        let (s, e) = self.word_range_in_raw(id, raw);
+        let mut b = [0u8; 4];
+        let b = &mut b[..(e - s).min(4)];
+        match raw {
+            Some(r) => b.copy_from_slice(&r[s..s + b.len()]),
+            None => self.lm.raw.read_exact_at(s, b),
+        }
+        b.utf8_chunks().next()?.valid().chars().next()
+    }
+
+    /// SHA-256 of `classes.sjc`; zeros without one. It is not taken when the file is loaded: only an index file asks for it.
+    pub(crate) fn classes_sha256(&self) -> [u8; 32] {
+        let Some(c) = &self.lm.classes else { return [0; 32] };
+        match &self.classes {
+            Some(b) => crate::eval::sha256(b.as_slice()),
+            None => {
+                let mut b = vec![0; c.pc_off + 8 * c.k3 * c.k3];
+                c.raw.read_exact_at(0, &mut b);
+                crate::eval::sha256(&b)
+            }
+        }
+    }
+}
+
 pub(crate) struct StartupWordIds<'s, 'a, I> {
     sv: &'s LmStartupView<'a>,
     words: I,
@@ -3331,7 +3561,7 @@ impl PredCtx {
 
 /// Python `10 ** lp` is libm `pow`. With a constant base LLVM rewrites `powf` to `exp10`, which rounds
 /// differently in the last bit (seen as 1-ulp score differences), so the base is hidden from the optimizer.
-fn pow10(lp: f64) -> f64 {
+pub(crate) fn pow10(lp: f64) -> f64 {
     std::hint::black_box(10.0f64).powf(lp)
 }
 
@@ -3582,8 +3812,6 @@ struct CappedLayer {
 pub struct CappedLexicon {
     /// V3 prediction index, built on first use, with the identity of the model that built it. It shares the capped core's part (`IndexCore`).
     index: OnceLock<(crate::predict::Index, (u64, usize, usize))>,
-    /// The sentence start's seen totals over `index`, with the identity of the model that built them (`start_totals`).
-    starts: OnceLock<(crate::predict::StartTotals, (u64, usize, usize))>,
     base: Arc<Lexicon>,
     core: Arc<CappedCore>,
     layer: CappedLayer,
@@ -3923,6 +4151,11 @@ impl PredExcl {
         self.wix_bits.get(wix as usize / 64).is_some_and(|&b| b >> (wix % 64) & 1 == 1)
     }
 
+    /// The words with a left-out reading, ascending.
+    pub(crate) fn words(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pairs.chunk_by(|a, b| a.0 == b.0).map(|c| c[0].0)
+    }
+
     #[inline]
     pub(crate) fn contains(&self, wix: u32, reading: u32) -> bool {
         self.has_word(wix) && self.pairs.binary_search(&(wix, reading)).is_ok()
@@ -4028,15 +4261,16 @@ fn sort_packs(base: &crate::LexStartupView<'_>, packs: &mut Vec<(u32, u32)>) {
 }
 
 impl CappedCore {
-    /// The core's part of the prediction index built from this capped core; `base` is the core view it was capped on.
-    #[cfg(test)]
-    pub(crate) fn prefix_fence_heap_bytes(&self) -> usize {
-        self.index.get().map_or(0, |ic| ic.tables().2.fence_heap_bytes())
-    }
-
-    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+    /// The core's part of the prediction index, built from this capped core; an error as `IndexCore::new`.
+    pub(crate) fn try_index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> Result<crate::predict::IndexCore, crate::predidx::PredidxError> {
         let ce_tmp = self.ents.temp_map();
         crate::predict::IndexCore::new(base, |lv, sv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, sv), lm)
+    }
+
+    /// `try_index_core` where the index is first asked for. No file is there (development, evaluation, tests): data past the format's limits
+    /// stops the load, as the build of the file refuses it.
+    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+        self.try_index_core(base, lm).unwrap_or_else(|_| panic!("the lexicon or the model does not fit the prediction index"))
     }
 
     /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`predidx::load`, on
@@ -4429,15 +4663,13 @@ impl CappedLexicon {
     /// loads a model or switches packs (`digit_env`), so no key builds them. They live as long as this lexicon (`Engine::trim_memory` keeps them).
     /// Later calls must pass the same model, as for `predict_index`.
     pub(crate) fn start_totals(&self, lm: &Lm) -> &crate::predict::StartTotals {
-        let (t, built_for) = self.starts.get_or_init(|| (self.predict_index(lm).start_totals(lm), lm.identity()));
-        debug_assert!(*built_for == lm.identity(), "the sentence-start totals were built for another model");
-        t
+        self.predict_index(lm).start_totals(lm)
     }
 
     /// Whether `start_totals` has built its table (tests).
     #[cfg(test)]
     pub(crate) fn has_start_totals(&self) -> bool {
-        self.starts.get().is_some()
+        self.index.get().is_some_and(|(idx, _)| idx.has_start_totals())
     }
 
     /// Whether what a load built over `o` is what it built over this lexicon (the index, the sentence start's totals, the legal tails, the capped
@@ -4501,7 +4733,7 @@ impl CappedLexicon {
         if !core.all_found() {
             return None;
         }
-        Some(CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
+        Some(CappedLexicon { index: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
     }
 
     /// The capped lexicon of `base` over a capped core that is already built (`core`: of the same lexicon core and the same model, capped with
@@ -4541,7 +4773,7 @@ impl CappedLexicon {
     }
 
     fn over(base: Arc<Lexicon>, core: Arc<CappedCore>, layer: CappedLayer, packs: Vec<(u32, u32)>, lm: &Lm) -> CappedLexicon {
-        CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
+        CappedLexicon { index: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
     }
 
     /// The layer's readings capped (`class` as `cap_part` takes it; `has_pack`: whether any word can be exempt or forced), its demotions
@@ -7776,7 +8008,7 @@ impl<'a> TonelessScoreEnv<'a> {
     }
 }
 
-fn cmp_bg_hit(a: &(f64, u32, crate::predict::Hit), b: &(f64, u32, crate::predict::Hit)) -> std::cmp::Ordering {
+fn cmp_bg_hit(a: &(f64, u32, Spot), b: &(f64, u32, Spot)) -> std::cmp::Ordering {
     b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
 }
 
@@ -8480,19 +8712,12 @@ impl<'a> FlypyCompEnv<'a> {
         if self.cur_ctx.idx.is_none() || (single_cap == 0 && multi_cap == 0) {
             return;
         }
-        let pctx = self.lm.plain_ctx(self.cur_ctx);
-        let leaf_mask = allowed_bodies.and_then(|bodies| self.idx.first_body_leaf_mask(bodies, |s| self.tl.syl_body(s)));
-        let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut push_hit = |wid: u32, k: u32| {
-            let Some(hit) = self
-                .idx
-                .best_wid_entry_matching(wid, min_len, max_len, |s| self.tl.syl_body(s), allowed_bodies, leaf_mask.as_ref())
-            else {
-                return;
-            };
-            let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
-            if self.idx.hwlen(hit) == 1 {
+        let scores = self.lm.scores(self.scoring, self.cur_ctx);
+        let mut scratch = RunScratch::default();
+        let mut single_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        let mut multi_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        let mut push_hit = |wid: u32, sc: f64, hit: Spot| {
+            if hit.len == 1 {
                 if single_cap > 0 {
                     single_hits.push((sc, wid, hit));
                 }
@@ -8500,26 +8725,25 @@ impl<'a> FlypyCompEnv<'a> {
                 multi_hits.push((sc, wid, hit));
             }
         };
-        if allowed_bodies.is_none() {
+        if let Some(bodies) = allowed_bodies {
+            self.idx.seen_under(&scores, bodies, min_len..=max_len, |s| self.tl.syl_body(s), &mut scratch, &mut push_hit);
+        } else {
             const PREFILTER_CAP: usize = 512;
-            let mut seen_top: Vec<(u32, u32)> = pctx.seen().filter(|&(wid, _)| wid >= 2).collect();
+            let mut seen_top: Vec<(u32, u32)> = scores.ctx.seen().filter(|&(wid, _)| wid >= 2).collect();
             if seen_top.len() > PREFILTER_CAP {
                 seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 seen_top.truncate(PREFILTER_CAP);
             }
             for (wid, k) in seen_top {
-                push_hit(wid, k);
-            }
-        } else {
-            for (wid, k) in pctx.seen() {
-                if wid >= 2 {
-                    push_hit(wid, k);
+                if let Some((sc, hit)) = self.idx.continuation(&scores, wid, k, &(min_len..=max_len), &mut scratch) {
+                    push_hit(wid, sc, hit);
                 }
             }
         }
         top_k_sorted(&mut single_hits, single_cap, cmp_bg_hit);
         top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_hit);
-        for (_, wid, hit) in single_hits.into_iter().chain(multi_hits) {
+        for (_, wid, spot) in single_hits.into_iter().chain(multi_hits) {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             let exact_trailing = allowed_bodies.is_some() && r_next.len() == 1;
@@ -8532,23 +8756,12 @@ impl<'a> FlypyCompEnv<'a> {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }
-        let leaf_mask = self.idx.first_body_leaf_mask(first_bodies, |s| self.tl.syl_body(s));
-        let pctx = self.lm.plain_ctx(self.env0.ctx);
-        let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        for (wid, k) in pctx.seen() {
-            if wid < 2 {
-                continue;
-            }
-            let Some(hit) = self
-                .idx
-                .best_wid_entry_matching(wid, 2, self.base.max_len, |s| self.tl.syl_body(s), Some(first_bodies), leaf_mask.as_ref())
-            else {
-                continue;
-            };
-            ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
-        }
+        let scores = self.lm.scores(self.scoring, self.env0.ctx);
+        let mut ctx_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        self.idx.seen_under(&scores, first_bodies, 2..=self.base.max_len, |s| self.tl.syl_body(s), &mut RunScratch::default(), |wid, sc, hit| ctx_hits.push((sc, wid, hit)));
         top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
-        for (_, _, hit) in ctx_hits {
+        for (_, _, spot) in ctx_hits {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             if let Some(rid) = self.base.find(&self.base.ids(&r_next)) {
@@ -12569,39 +12782,21 @@ pub(crate) mod tests {
         let digits_txt = crate::digits::DigitTable::parse(&std::fs::read_to_string(lex_dir.join("digits.tsv")).unwrap()).expect("digits txt");
         assert!(digits_mem.same_as(&digits_txt).is_ok());
 
-        let base_mem = std::sync::Arc::new(Lexicon::over(core_mem.clone()));
-        let demote_text = std::fs::read_to_string(lex_dir.join("demote.tsv")).unwrap();
-        let demote = Demote::parse(&demote_text);
-        let capped_built = crate::engine::capped_core_streamed(&base_mem, &lex_dir, &lm_mem, demote.as_ref()).expect("capped_core_streamed");
-        let sjpi_bytes = crate::predidx::encode(
-            &capped_built,
-            &capped_built.index_core(base_mem.clone(), &lm_mem),
-            &crate::predidx::Bind::of(&base_mem, &lm_mem),
-            "test-fence",
-        );
-        let sjpi_path = tmp.join("predidx-core.sjpi");
-        std::fs::write(&sjpi_path, &sjpi_bytes).unwrap();
-        let capped_mem = crate::predidx::open_mode(&sjpi_path, base_mem.clone(), &lm_mem, demote.as_ref(), AssetMode::MemoryFirst).unwrap();
-        let capped_spd = crate::predidx::open_mode(&sjpi_path, std::sync::Arc::new(Lexicon::over(core_spd.clone())), &lm_spd, demote.as_ref(), AssetMode::SpeedFirst).unwrap();
-
         let b_lm = lm_mem.own_fence_heap_bytes();
         let b_tri = lm_mem.fence_heap_bytes() - b_lm;
         let b_colloq = colloq_mem.fence_heap_bytes();
         let b_digits = digits_mem.fence_heap_bytes();
-        let b_predidx = capped_mem.prefix_fence_heap_bytes();
-        let total = b_lm + b_tri + b_colloq + b_digits + b_predidx;
+        let total = b_lm + b_tri + b_colloq + b_digits;
         println!(
-            "shipped fence heap bytes: bigram={b_lm} tri={b_tri} colloq={b_colloq} digits={b_digits} predidx={b_predidx} TOTAL={total} ({:.3} MiB)",
+            "shipped fence heap bytes: bigram={b_lm} tri={b_tri} colloq={b_colloq} digits={b_digits} TOTAL={total} ({:.3} MiB)",
             total as f64 / 1_048_576.0
         );
-        assert!(b_predidx > 0, "expected non-zero predidx prefix fence bytes in MemoryFirst");
         assert!(total > 0 && total <= 681_574, "total fence heap {total} exceeds 0.65 MiB (681574 B) budget");
 
         // SpeedFirst and memory-built tables MUST allocate 0 fence bytes.
         let spd_total = lm_spd.fence_heap_bytes()
             + colloq_spd.fence_heap_bytes()
-            + digits_spd.fence_heap_bytes()
-            + capped_spd.prefix_fence_heap_bytes();
+            + digits_spd.fence_heap_bytes();
         assert_eq!(spd_total, 0, "SpeedFirst must allocate 0 fence bytes, got {spd_total}");
         assert_eq!(digits_txt.fence_heap_bytes(), 0, "DigitTable::parse must allocate 0 fence bytes");
 
@@ -12721,5 +12916,20 @@ pub(crate) mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Never below the logarithm, over all exponents, and close to it; an infinite probability has no finite bound.
+    #[test]
+    fn log10_most_is_a_bound() {
+        let mut x = f64::MIN_POSITIVE;
+        while x.is_finite() {
+            for y in [x, x * 1.2, x * std::f64::consts::LOG2_E, x * 1.99] {
+                let (most, exact) = (log10_most(y), y.log10());
+                assert!(!y.is_finite() || (most >= exact && most - exact < 0.0261), "{y:e}: {most} for {exact}");
+            }
+            x *= 2.0;
+        }
+        assert_eq!(log10_most(f64::INFINITY), f64::INFINITY);
+        assert!(log10_most(f64::MAX) >= f64::MAX.log10());
     }
 }

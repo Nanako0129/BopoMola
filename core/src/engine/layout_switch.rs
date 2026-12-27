@@ -57,7 +57,7 @@ engine_fields! {
         marking_on write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial
         reading_decode word_boost word_boost_file word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english
         english_raw_preedit english_overwrite english_key_order english_reversal_guard english_lower_first ascii auto_on auto_table auto_params fuzzy tone3 digit_table mixed mixed_bonus en_index en_complete
-        digit_cache digit_reuse en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
+        digit_cache en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
         table_thread full_width_keys;
     // `clear_all` resets it (`pinyin` but for its `front`).
     cleared:
@@ -67,7 +67,7 @@ engine_fields! {
         flypy pinyin zhuyin_caches lift_caches flypy_cache barred tray;
     // `clear_all` leaves it, or drops it only with the rest of a composition's leftovers (`drop_leftovers`): `set_layout` resets it itself.
     switched:
-        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free d_reuse scores_stale pred_dirty space_hold
+        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free scores_stale pred_dirty space_hold
         space_english reverted split auto_point auto_event noop eaten depth d_shown d_emitted;
 }
 
@@ -91,7 +91,6 @@ impl Engine {
         self.commit_out = None;
         self.forgot = Vec::new();
         self.free = Vec::new();
-        self.d_reuse = Default::default();
         self.scores_stale = false;
         self.pred_dirty = false;
         self.space_hold = false;

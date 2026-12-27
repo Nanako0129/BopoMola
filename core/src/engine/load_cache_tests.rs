@@ -353,3 +353,75 @@ fn a_trim_keeps_the_word_tables_and_a_new_lexicon_or_model_builds_them() {
     drop((plain, trimmed, emptied, other, old));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// How many 4 KiB blocks of the index's tables the two look-ups that go word by word read, from an empty cache, after the words of the public rows, with the
+/// default packs: the row after a chosen word (64 words of the row) and the Double Pinyin continuations (up to 512, of which the best 8 are read whole). The
+/// 95th percentiles stay under what the look-ups read before the reading order, 194, and under 520 (contract pred-index-2 §5.5, §10). Two
+/// sections of the same file, read as they were before, are not counted: the capped scores, and the readings' numbers in the lexicon, which name a reading.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and model: the release core job and make test-rust run it")]
+fn a_look_up_by_word_reads_few_blocks() {
+    if !in_child("engine::load_cache_tests::a_look_up_by_word_reads_few_blocks") {
+        return;
+    }
+    let Some((dir, lex, models)) = files() else { return };
+    let e = load(&lex, &models, DEFAULT_PACKS);
+    let st = e.lm.as_ref().unwrap();
+    let (lm, capped) = (&st.lm, &st.capped);
+    let idx = capped.predict_index(lm);
+    let cfg = lm.scoring(Profile::Chat);
+    block_cache::purge_all();
+    let _ = idx.test_first_entry();
+    let file = block_cache::slot_keys().into_iter().next().expect("premise: the index is read through the cache").0;
+    let sections = crate::predidx::container(&std::fs::read(lex.join(crate::predidx::FILE)).unwrap()).unwrap();
+    let block = block_cache::BLOCK_SIZE;
+    // The blocks of every section, one that two sections share counted in both.
+    let read = |f: &mut dyn FnMut()| {
+        block_cache::purge_all();
+        f();
+        let blocks: Vec<usize> = block_cache::slot_keys().into_iter().filter(|k| k.0 == file).map(|k| k.1 as usize).collect();
+        sections.map(|(at, len)| blocks.iter().filter(|&&b| b * block < at + len && at < (b + 1) * block).count())
+    };
+    // The longest words, from left to right, of the rows' texts.
+    let rows: String = ["dev302.txt", "typing76.txt"].iter().map(|f| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/bench/suite-v1").join(f)).unwrap()).collect();
+    let mut words = std::collections::BTreeSet::new();
+    for text in rows.lines().flat_map(|l| l.split('|').take(2)) {
+        let c: Vec<char> = text.chars().collect();
+        let mut at = 0;
+        while at < c.len() {
+            let n = (1..=8.min(c.len() - at)).rev().find(|&n| lm.word_id(&c[at..at + n].iter().collect::<String>()).is_some_and(|w| w >= 2)).unwrap_or(1);
+            words.insert(c[at..at + n].iter().collect::<String>());
+            at += n;
+        }
+    }
+    words.retain(|w| lm.plain_ctx(lm.context_of(w)).tot >= 10.0);
+    let (mut next, mut on) = (Vec::new(), Vec::new());
+    for v in &words {
+        next.push(read(&mut || drop(predict_next_word(idx, lm, capped, cfg, true, None, v, PREDICT_SCAN))));
+        on.push(read(&mut || {
+            let scores = lm.scores(cfg, lm.context_of(v));
+            let mut most: Vec<(u32, u32)> = scores.ctx.seen().filter(|e| e.0 >= 2).collect();
+            most.sort_unstable_by_key(|&(w, k)| (std::cmp::Reverse(k), w));
+            most.truncate(512);
+            let mut sc = Default::default();
+            let mut hits: Vec<_> = most.iter().filter_map(|&(w, k)| idx.continuation(&scores, w, k, &(2..=8), &mut sc)).collect();
+            hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+            hits.iter().take(8).for_each(|(_, s)| drop(idx.reading_names(idx.hit_of(s))));
+        }));
+    }
+    let new = |i: usize| ![crate::predidx::SEG_CAPPED_ENTS, crate::predidx::SEG_RD_TO_LEX].contains(&i);
+    let of = |v: &[[usize; crate::predidx::NSEG]], f: &dyn Fn(usize) -> bool| {
+        let mut n: Vec<usize> = v.iter().map(|x| (0..x.len()).filter(|&i| f(i)).map(|i| x[i]).sum()).collect();
+        n.sort_unstable();
+        (n[n.len() / 2], n[n.len() * 95 / 100], n[n.len() - 1])
+    };
+    let (a, b) = (of(&next, &new), of(&on, &new));
+    println!("blocks (median, p95, most) after {} words: a chosen word {a:?}, Double Pinyin {b:?}", words.len());
+    for i in 0..crate::predidx::NSEG {
+        println!("  section {i}: {:?}, {:?}", of(&next, &|j| j == i), of(&on, &|j| j == i));
+    }
+    assert!(words.len() >= 300 && a.0 > 20 && b.0 > 20, "premises");
+    assert!(a.1 <= 194 && b.1 <= 520, "{a:?} {b:?}");
+    drop(e);
+    std::fs::remove_dir_all(dir).unwrap();
+}

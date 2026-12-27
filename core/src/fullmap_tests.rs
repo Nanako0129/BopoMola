@@ -1,6 +1,6 @@
 //! SPEEDFIRST-FULLMAP §2.2: speed first reads the eight files behind `BlockFile` from whole-file mappings and never through `BlockCache`;
 //! memory first reads them through `BlockCache` and keeps none mapped. Every read API gives the same bytes on both backings.
-use crate::block_cache::{self, BlockFile, LocalBlocks, BLOCK_SIZE};
+use crate::block_cache::{self, BlockFile, BLOCK_SIZE};
 use crate::engine::{AssetMode, Engine, Key, Layout, LEXICON_BIN_FILE, PREDIDX_BIN_FILE};
 use crate::lm::Profile;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,6 @@ fn mapped_and_cached_backings_read_the_same_bytes() {
         offs.extend((BLOCK_SIZE * b).saturating_sub(9)..=BLOCK_SIZE * b + 9);
     }
     let lens = [0usize, 1, 2, 3, 4, 7, 8, 9, 64, BLOCK_SIZE - 1, BLOCK_SIZE, BLOCK_SIZE + 1, 2 * BLOCK_SIZE + 5, len];
-    let (mut lc, mut lm) = (LocalBlocks::new(2), LocalBlocks::new(2));
     for &off in &offs {
         for &n in &lens {
             let ok = off.checked_add(n).is_some_and(|e| e <= len);
@@ -79,10 +78,6 @@ fn mapped_and_cached_backings_read_the_same_bytes() {
             let pa = panic_of(|| c.read_direct_exact_at(off, &mut a));
             let pb = panic_of(|| m.read_direct_exact_at(off, &mut b));
             assert_eq!((pa.is_none(), &pa), (ok, &pb), "read_direct_exact_at {off} {n}");
-            let (mut a, mut b) = (vec![0u8; n], vec![0u8; n]);
-            let pa = panic_of(|| lc.read_exact_at(&c, off, &mut a));
-            let pb = panic_of(|| lm.read_exact_at(&m, off, &mut b));
-            assert_eq!((pa.is_none(), &pa, a == b), (ok, &pb, true), "LocalBlocks::read_exact_at {off} {n}");
             let (mut a, mut b) = (vec![0u8; n], vec![0u8; n]);
             let (mut na, mut nb) = (0, 0);
             let pa = panic_of(|| na = c.read_chunk(off, &mut a));
@@ -254,13 +249,13 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
 }
 
 /// Runs `name` alone in a single-threaded child (the cache and its counters are the process's: other tests running in parallel move
-/// them), as `cache_hard_cap_holds_above_32mib_scan` does; `true` in the child itself.
+/// them), as `cache_hard_cap_holds_above_32mib_scan` does; `true` in the child itself. A test that is ignored here and was asked for runs in the child too.
 pub(crate) fn in_child(name: &str) -> bool {
     if std::env::var_os("SHANJIE_FULLMAP_CHILD").is_some() {
         return true;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .args(["--exact", name, "--include-ignored", "--test-threads=1", "--nocapture"])
         .env("SHANJIE_FULLMAP_CHILD", "1")
         .output()
         .expect("spawn the isolated child");

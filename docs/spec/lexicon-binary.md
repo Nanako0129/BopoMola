@@ -137,7 +137,7 @@
 | 35 | 每個 run 內依 `w` 嚴格遞增 | `DigitRunOrder` |
 | 36 | `C`：每筆是 Unicode 純量值（不是代理區、不超過 0x10FFFF），依數值嚴格遞增 | `DigitChar` |
 | 37 | `t > 0`、`nd > 0`、`C` 次數總和 > 0（沒有 `C` 列或次數全 0 時字元機率是 0/0、分數變 NaN）；`l[0]` 是 0 | `DigitCounts` |
-| 38 | `W`、`L`、`C`、`P` 的次數總和各自不超過 64 位元（`p_len`、數字層的 `DigitSums::build` 與 `split_find` 會把其中一部分加起來，不另外檢查溢位）。`D`、`Q` 的次數只逐筆讀，不設這條 | `DigitOverflow` |
+| 38 | `W`、`L`、`C`、`P` 的次數總和各自不超過 64 位元（`p_len`、數字層的 `DigitSums::build` 與 `Scorer::counts` 會把其中一部分加起來，不另外檢查溢位）。`D`、`Q` 的次數只逐筆讀，不設這條 | `DigitOverflow` |
 
 段長不是元素大小的整數倍由第 3 條（`Layout`）擋。文字的 `DigitTable::parse` 因為跑同一個 `check`，第 38 條的四種溢位在文字模式也回「沒有表」（以前文字模式接受這種表、查詢時可能溢位；出貨資料不受影響）。
 
@@ -188,7 +188,7 @@
   - 數字表（第 2 版）：
     - `digit_table_cases`：§4.4 每條檢查至少一個壞檔，斷言指定的錯誤種類：鍵越界（含 u32 溢位）、切在字元中間（兩端各一）、鍵長 65,536、鍵的長度總和超過 arena、arena 不是 UTF-8；`d`／`w`／`q` 亂序、重複鍵、`p_outer` 重複鍵；run 重疊、留空洞、第一個不從 0 開始、空 run、`start + len` 超過 u32、`p_inner` 有列不在任何 run、`p_outer` 空而 `p_inner` 不空；run 內亂序；`C` 存代理區的值、超過 0x10FFFF、亂序；`t` 或 `nd` 是 0、`l[0]` 非零、沒有 `C` 列、`C` 次數全 0；`W`、`L`、`C`、`P` 次數總和各自溢位（`Q` 的大次數照樣接受）；`SRC_PRESENT` 用了別的位元、記「不在」但大小或雜湊非零、記「不在」但有表；`digit_meta` 是 5 個或 14 個元素、`digit_meta` 空而其他段不空；鍵或 `C` 字元含 `\t`、`\n`。
     - 往返與逐元素相同（`a_digit_table_round_trips_through_the_image`）；選用來源（`the_digit_table_is_an_optional_source`：缺檔建、缺檔載入時詞庫照常而數字功能關；建時缺載入時有、建時有載入時缺、大小不同都是 `Stale`；同大小不同內容只有強制路的 `SourceHash` 看得到；解析失敗或不是 UTF-8 的 `digits.tsv` 建出沒有表的檔、詞庫照常）。
-    - 模糊測試（`digit_mutations_are_refused_or_safe_within_the_time_limit`）：固定種子，2,000 次在數字段、它們的段表項、`SRC_PRESENT` 與第六個來源欄裡改 1–3 個位元、重算雜湊；每一次不是被拒絕，就是往返成立並跑一組固定查詢（`p_len`、`p_ch`、`p_d_given`、`p_w_given_vd`、`successors`、數字層的 `DigitSums::build`、已有數字送出後的 `decide`（走到 `choose` 與數字前文的 `split_find`））不 panic；每一次在另一條執行緒、5 秒逾時。debug 版跑時 overflow checks 開著。
+    - 模糊測試（`digit_mutations_are_refused_or_safe_within_the_time_limit`）：固定種子，2,000 次在數字段、它們的段表項、`SRC_PRESENT` 與第六個來源欄裡改 1–3 個位元、重算雜湊；每一次不是被拒絕，就是往返成立並跑一組固定查詢（`p_len`、`p_ch`、`p_d_given`、`p_w_given_vd`、`successors`、數字層的 `DigitSums::build`、已有數字送出後的 `decide`（走到 `choose` 與數字前文的 `Scorer::counts`））不 panic；每一次在另一條執行緒、5 秒逾時。debug 版跑時 overflow checks 開著。
     - 出貨資料（release）：數字表用文字建一份、寫進檔、映射讀回，逐元素相同（鍵比字串、次數比數值、`C` 的總和相同），8 段的位元組也相同。
   - `core/src/digits.rs`：文字模式對四種溢位各回「沒有表」（`count_sums_past_64_bits_give_no_table`）；舊的雜湊表實作對新表的逐位元比對照舊（`digit_table_flat_equals_hashmap_oracle`）。
 - `core/tests/pack_layer.rs`：41 種遮罩的結構比對另跑一份「主詞庫來自映射」（`every_pack_mask_reads_as_the_lexicon_parsed_from_one_text_over_the_mapped_core`），並以 `same_lexicon` 比映射的主詞庫與文字建的主詞庫；文字那一邊斷言來源是 `text`。

@@ -671,18 +671,12 @@ fn reading_at(b: &[u8], t: Tab, i: usize) -> Reading {
 
 #[inline]
 fn reading_at_cached(bf: &block_cache::BlockFile, t: Tab, i: usize) -> Reading {
-    reading_at_with(&mut |o, d| bf.read_exact_at(o, d), t, i)
-}
-
-/// `reading_at_cached` with the bytes read by `read` (the shared cache, or a scan's `LocalBlocks`).
-#[inline]
-fn reading_at_with(read: &mut impl FnMut(usize, &mut [u8]), t: Tab, i: usize) -> Reading {
     if i >= t.n {
         panic!("{}", block_cache::IO_PANIC_MSG);
     }
     let at = i.checked_mul(12).and_then(|d| t.off.checked_add(d)).unwrap_or_else(|| panic!("{}", block_cache::IO_PANIC_MSG));
     let mut raw = [0u8; 12];
-    read(at, &mut raw);
+    bf.read_exact_at(at, &mut raw);
     Reading {
         key_off: u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
         key_len: u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
@@ -702,12 +696,6 @@ fn key_at<'a>(b: &'a [u8], key_pool: Tab, r: &Reading) -> KeyIds<'a> {
 
 #[inline]
 fn key_at_cached(bf: &block_cache::BlockFile, key_pool: Tab, r: &Reading) -> KeyIds<'static> {
-    key_at_with(&mut |o, d| bf.read_exact_at(o, d), key_pool, r)
-}
-
-/// `key_at_cached` with the bytes read by `read` (the shared cache, or a scan's `LocalBlocks`).
-#[inline]
-fn key_at_with(read: &mut impl FnMut(usize, &mut [u8]), key_pool: Tab, r: &Reading) -> KeyIds<'static> {
     let (off, len) = (r.key_off as usize, r.key_len as usize);
     let end = off.checked_add(len).unwrap_or_else(|| panic!("{}", block_cache::IO_PANIC_MSG));
     if len > lexbin::MAX_KEY_LEN || end > key_pool.n {
@@ -717,7 +705,7 @@ fn key_at_with(read: &mut impl FnMut(usize, &mut [u8]), key_pool: Tab, r: &Readi
     let byte_len = len.checked_mul(4).unwrap_or_else(|| panic!("{}", block_cache::IO_PANIC_MSG));
     if len <= 16 {
         let mut raw = [0u8; 64];
-        read(byte_off, &mut raw[..byte_len]);
+        bf.read_exact_at(byte_off, &mut raw[..byte_len]);
         let mut buf = [0u32; 16];
         for i in 0..len {
             let b = i * 4;
@@ -726,7 +714,7 @@ fn key_at_with(read: &mut impl FnMut(usize, &mut [u8]), key_pool: Tab, r: &Readi
         KeyIds::Inline { buf, len: len as u8 }
     } else {
         let mut raw = vec![0u8; byte_len];
-        read(byte_off, &mut raw);
+        bf.read_exact_at(byte_off, &mut raw);
         let ids: Vec<u32> = raw.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         KeyIds::Heap(ids.into_boxed_slice())
     }
@@ -755,19 +743,6 @@ impl<'a> Keys<'a> {
             let l = self.layer.expect("a layer reading index");
             let x = &l.readings[r - self.readings.n];
             KeyIds::Slice(&l.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize])
-        }
-    }
-
-    /// `key_of`, a `Cached` image read through `lb` (a scan reading the keys of many readings of a few blocks, PERKEY-LOOKUP-1 §1.2).
-    #[inline]
-    pub(crate) fn key_of_local(&self, lb: &mut block_cache::LocalBlocks, r: usize) -> KeyIds<'a> {
-        match self.bytes {
-            CoreBytes::Cached(bf) if r < self.readings.n => {
-                let mut read = |o: usize, d: &mut [u8]| lb.read_exact_at(bf, o, d);
-                let rd = reading_at_with(&mut read, self.readings, r);
-                key_at_with(&mut read, self.key_pool, &rd)
-            }
-            _ => self.key_of(r),
         }
     }
 }

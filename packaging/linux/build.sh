@@ -726,13 +726,14 @@ data_tree() {
   # As scripts/build-app.sh builds them for the app (docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5).
   target/release/shanjie-eval lexbin build --lexicon "$s/data/lexicon" --out "$s/data/lexicon/lexicon-core.sjlx"
   target/release/shanjie-eval engauto build --lexicon "$s/data/lexicon" --out "$s/data/lexicon/english-auto.sjea"
-  target/release/shanjie-eval predidx build --lexicon "$s/data/lexicon" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/predidx-core.sjpi"
   # data/models.tsv is the one list of models; each is checked against its data/<name>.sha256 (the hashes recorded in git).
   local mf
   while IFS=$'\t' read -r mf _; do
     sha256sum -c "data/$mf.sha256" >/dev/null || fail "data/lm/$mf does not match data/$mf.sha256"
     cp -L "data/lm/$mf" "$s/data/lm/"
   done < data/models.tsv
+  # Bound to the model and to its two side files (kn.sjkn, classes.sjc), read from the model's folder: built after all three were checked above.
+  target/release/shanjie-eval predidx build --lexicon "$s/data/lexicon" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/predidx-core.sjpi"
   # Built after the models.tsv loop so data/lm/bigram.sjlm is verified against data/bigram.sjlm.sha256 first.
   target/release/shanjie-eval lmidx build --lm "$s/data/lm/bigram.sjlm" --out "$s/data/lm/bigram.sjli"
   sha256sum -c data/colloquial-attribution.tsv.sha256 >/dev/null || fail "data/lm/colloquial-attribution.tsv does not match its hash"

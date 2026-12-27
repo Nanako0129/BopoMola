@@ -265,8 +265,8 @@ done
 target/release/shanjie-eval lexbin build --lexicon "$RES" --out "$RES/lexicon-core.sjlx"
 # english-auto.sjea: the sorted binary image of english.tsv copied in the loop above (docs/spec/english-mixed.md §1.2). Keep english.tsv in place for src_size checks.
 target/release/shanjie-eval engauto build --lexicon "$RES" --out "$RES/english-auto.sjea"
-# predidx-core.sjpi: the prediction index of that lexicon (docs/spec/prediction-index-binary.md §5), bound to the .sjlx just built and to data/lm/bigram.sjlm, the
-# file this script has just hashed against data/bigram.sjlm.sha256 and copies below. Optional for the core (without it the engine builds the index at run
+# predidx-core.sjpi: the prediction index of that lexicon (docs/spec/prediction-index-binary.md §5), bound to the .sjlx just built, to data/lm/bigram.sjlm and
+# to the two side files beside it (kn.sjkn, classes.sjc), the three files this script has hashed against their recorded hashes above and copies below. Optional for the core (without it the engine builds the index at run
 # time, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
 target/release/shanjie-eval predidx build --lexicon "$RES" --lm data/lm/bigram.sjlm --out "$RES/predidx-core.sjpi"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list

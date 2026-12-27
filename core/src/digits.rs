@@ -8,12 +8,12 @@
 use crate::engine::Layout;
 use crate::learn::is_han;
 use crate::lexbin::LexbinError;
-use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
-use crate::predict::{compat_words, units_of, DigitWords, Index, PSums, StartTotals, Unit};
+use crate::lm::{CappedLexicon, Lm, Profile, Scoring};
+use crate::predict::run::{Ratio, RunScratch};
+use crate::predict::{compat_words, units_of, DigitWords, Index, StartTotals, Unit};
 use crate::{le32, le64, WordBuf};
 use std::borrow::{Borrow, Cow};
 use std::collections::HashSet;
-use std::sync::Weak;
 #[cfg(feature = "pred-probe")]
 use std::time::Instant;
 
@@ -229,7 +229,7 @@ impl<'a> View<'a> {
 
     /// The values that are not rows, and the conditions on the counts: `t`, `nd` and the sum of the `C` counts above 0 (`DigitCounts`; with no
     /// `C` count `p_ch` is 0/0 and every score NaN), no `L` count for a length of 0 (`DigitCounts`: the text has no such row), and the sums
-    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::split_find` add
+    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::counts` add
     /// parts of them without a check).
     fn head(self) -> Result<Head, LexbinError> {
         fn sum(mut it: impl Iterator<Item = u64>) -> Result<u64, LexbinError> {
@@ -633,7 +633,7 @@ impl DigitTable {
         v.find(sec, 0..v.n(sec), key.as_bytes()).map(|i| v.count(sec, i, 0))
     }
 
-    fn w_count(&self, w: &str) -> Option<u64> {
+    pub(crate) fn w_count(&self, w: &str) -> Option<u64> {
         self.count_of(SEC_W, w)
     }
 
@@ -658,12 +658,6 @@ impl DigitTable {
             None => 0..0,
         }
     }
-
-    /// N(v,D->w) of row `i` of `p_inner`.
-    fn p_n(&self, i: usize) -> u64 {
-        self.v().count(SEC_P_INNER, i, 0)
-    }
-
     fn p_count(&self, v: &str, w: &str) -> Option<u64> {
         let t = self.v();
         t.find(SEC_P_INNER, self.p_run(v), w.as_bytes()).map(|i| t.count(SEC_P_INNER, i, 0))
@@ -718,18 +712,58 @@ impl DigitTable {
         n as f64 / self.head.sum_c as f64
     }
 
-    /// (N(D->w) + gamma P(w)) / (N(D) + gamma); no W row: N(D->w) = 0.
-    fn p_w_given_d(&self, w: &str, pw: f64) -> f64 {
-        (self.w_count(w).unwrap_or(0) as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA)
+    /// The two smoothed steps of `p_w_given_vd` from their counts: `q` the `Q` count of the word before the digits (`None`: no row), `nw` N(D->w), `np`
+    /// N(v,D->w). The first is P(w | D) = (N(D->w) + gamma P(w)) / (N(D) + gamma).
+    #[inline]
+    pub(crate) fn p_after(&self, q: Option<u64>, nw: u64, np: u64, pw: f64) -> f64 {
+        let base = (nw as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA);
+        match q {
+            None => base,
+            Some(q) => (np as f64 + GAMMA * base) / (q as f64 + GAMMA),
+        }
+    }
+
+    /// The words with a `Q` row.
+    #[cfg(test)]
+    pub(crate) fn q_words(&self) -> Vec<String> {
+        self.rows(SEC_Q).map(|r| r.0.to_string()).collect()
+    }
+
+    /// The `Q` count of `v` and its run of `P` rows.
+    pub(crate) fn after(&self, v: &str) -> (Option<u64>, std::ops::Range<usize>) {
+        (self.q_count(v), self.p_run(v))
+    }
+
+    /// The word and the count of row `i` of the `W` rows, or of the `P` rows.
+    pub(crate) fn w_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_W, i), self.v().count(SEC_W, i, 0))
+    }
+    pub(crate) fn p_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_P_INNER, i), self.v().count(SEC_P_INNER, i, 0))
+    }
+    /// The count alone, without the word.
+    #[inline]
+    pub(crate) fn w_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_W, i, 0)
+    }
+    #[inline]
+    pub(crate) fn p_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_P_INNER, i, 0)
+    }
+
+    /// `f(word, count)` for every `W` row in order, read past the block cache.
+    pub(crate) fn each_w_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_W, f)
+    }
+    /// The same for the `P` rows.
+    pub(crate) fn each_p_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_P_INNER, f)
     }
 
     /// (N(v,D->w) + gamma P(w | D)) / (N(v,D->.) + gamma); no Q row for `v`: P(w | D); no P row: N(v,D->w) = 0.
     pub fn p_w_given_vd(&self, w: &str, v: &str, pw: f64) -> f64 {
-        let base = self.p_w_given_d(w, pw);
-        match self.q_count(v) {
-            None => base,
-            Some(q) => (self.p_count(v, w).unwrap_or(0) as f64 + GAMMA * base) / (q as f64 + GAMMA),
-        }
+        let (q, nw) = (self.q_count(v), self.w_count(w).unwrap_or(0));
+        self.p_after(q, nw, q.and_then(|_| self.p_count(v, w)).unwrap_or(0), pw)
     }
 
     /// The successor layer of docs/spec/english-mixed.md §7.6: words with N(v,D->w) > 0 or N(D->w) > 0.
@@ -1057,66 +1091,76 @@ impl ShardedWords {
 const NO_WORD: u32 = u32::MAX;
 
 /// What the digit-context `lp_z` reads of the count table over the index, built once per index and table (`DigitCache`): for the `W` rows, per
-/// prefix, Σ N(D->w) over the words compatible with the prefix (an integer, so its order does not matter); and the `wix` of each `W` and `P`
+/// unit, Σ N(D->w) over the words under it (an integer, so its order does not matter); and the `wix` of each `W` and `P`
 /// row's word (contract slowkey-1 §1.2).
 #[cfg_attr(test, derive(PartialEq))]
 pub struct DigitSums {
-    /// By prefix number (`Index::pid`).
+    /// By unit number (`Index::unit_number`).
     sum_nd: Box<[u64]>,
     w_wix: Box<[u32]>,
     p_wix: Box<[u32]>,
-    /// The `P` run of the sentence start (`<s>`), and per prefix Σ N(<s>,D->w) over its words compatible with the prefix, with how
-    /// many they are: what `Scorer::split_find` adds up from the run.
+    /// The `P` run of the sentence start (`<s>`), and numbered as `sum_nd`, Σ N(<s>,D->w) over its words under the unit:
+    /// what `Scorer::counts` adds up from the run.
     start_run: std::ops::Range<usize>,
-    start_nv: Box<[(u64, u32)]>,
+    start_nv: Box<[u64]>,
 }
 
 impl DigitSums {
     pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
         let arena = table.read_arena_direct();
-        let (v, ents) = (idx.startup_view(), idx.ents_startup_view());
-        let ents = ents.view();
+        let units = idx.word_units();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut w_wix = Vec::with_capacity(table.v().n(SEC_W));
-        let mut sum_nd = vec![0u64; idx.n_pids()];
-        let mut pids = Vec::new();
+        let mut sum_nd = vec![0u64; idx.n_units()];
+        let mut at = Vec::new();
         table.for_each_row_with_arena(&arena, SEC_W, |w, cnt| {
             let x = wix(w);
             w_wix.push(x);
             if x != NO_WORD {
-                pids.clear();
-                idx.word_pids(&v, ents, x, &mut pids);
-                for &pid in &pids {
-                    sum_nd[pid as usize] += cnt;
-                }
+                units.of(x, &mut at);
+                at.iter().for_each(|&i| sum_nd[i as usize] += cnt);
             }
         });
         let mut p_wix = Vec::with_capacity(table.v().n(SEC_P_INNER));
         let start_run = table.p_run("<s>");
-        let mut start_nv = vec![(0u64, 0u32); idx.n_pids()];
+        let mut start_nv = vec![0u64; sum_nd.len()];
         table.for_each_row_with_arena(&arena, SEC_P_INNER, |w, cnt| {
             let (i, x) = (p_wix.len(), wix(w));
             p_wix.push(x);
             if x != NO_WORD && start_run.contains(&i) {
-                pids.clear();
-                idx.word_pids(&v, ents, x, &mut pids);
-                for &pid in &pids {
-                    let s = &mut start_nv[pid as usize];
-                    *s = (s.0 + cnt, s.1 + 1);
-                }
+                units.of(x, &mut at);
+                at.iter().for_each(|&i| start_nv[i as usize] += cnt);
             }
         });
         DigitSums { sum_nd: sum_nd.into(), w_wix: w_wix.into(), p_wix: p_wix.into(), start_run, start_nv: start_nv.into() }
+    }
+
+    /// The lexicon's number of the word of `W` row `i`, or of `P` row `i`; `None` when the lexicon has no entry of it.
+    #[inline]
+    pub(crate) fn w_wix(&self, i: usize) -> Option<u32> {
+        Some(self.w_wix[i]).filter(|&x| x != NO_WORD)
+    }
+    #[inline]
+    pub(crate) fn p_wix(&self, i: usize) -> Option<u32> {
+        Some(self.p_wix[i]).filter(|&x| x != NO_WORD)
+    }
+    /// The `P` rows of the sentence start.
+    pub(crate) fn start_run(&self) -> std::ops::Range<usize> {
+        self.start_run.clone()
+    }
+    /// How many `W` rows there are.
+    pub(crate) fn w_rows(&self) -> usize {
+        self.w_wix.len()
     }
 
     /// The resident bytes, by item (the memory test of contract slowkey-1 §3.5).
     #[doc(hidden)]
     pub fn bytes(&self) -> Vec<(&'static str, usize)> {
         vec![
-            ("digits: Σ N(D->w) by prefix", self.sum_nd.len() * 8),
+            ("digits: Σ N(D->w) by unit", self.sum_nd.len() * 8),
             ("digits: wix of the W rows", self.w_wix.len() * 4),
             ("digits: wix of the P rows", self.p_wix.len() * 4),
-            ("digits: Σ N(<s>,D->w) by prefix", std::mem::size_of_val(&*self.start_nv)),
+            ("digits: Σ N(<s>,D->w) by unit", std::mem::size_of_val(&*self.start_nv)),
         ]
     }
 }
@@ -1260,6 +1304,7 @@ impl Legal {
 }
 
 /// One way to read the buffer: the first `m` keys are digits, the next `t` keys (plus an extra key, when there is one) are the tail.
+#[cfg_attr(test, derive(Clone, Debug))]
 pub struct Split {
     pub m: usize,
     pub t: usize,
@@ -1290,27 +1335,11 @@ pub struct SplitProbe {
     pub lpz_ns: u64,
     /// `lp_z` took the digits-in-front branch (`unigram_back` + `p_w_given_vd`); false: the plain branch (`prob_back`).
     pub digit_branch: bool,
-    /// Entries in the first unit's `by_prefix` bucket (what `compat_words` scans).
+    /// Entries under the first unit, taken as a prefix.
     pub bucket: usize,
-    /// Words scored one by one: for a tail that is one unfinished unit the seen words that are compatible (digit context: the rows of the context's `P` run
-    /// that are), always fewer than `bucket`; any other tail the words `compat_words` returned.
+    /// Words added one by one: for a tail that is one unit the words of the context under it (digit context: 0, its counts are integers); for any other
+    /// tail the words its units take.
     pub compat: usize,
-    /// `lp_z` of a tail that is one unfinished unit: finding the words the context has seen and reading the prefix tables (`Scorer::split_find`);
-    /// any other tail: the `compat_words` call.
-    pub scan_ns: u64,
-    /// `lp_z` of a tail that is one unfinished unit: scoring the seen words and adding (`Scorer::split_total`); any other tail: the loop over the
-    /// compatible words.
-    pub score_ns: u64,
-    /// Plain-context `split_find` only (contract digits-plain-reuse §1 step 0; 0 elsewhere): the successors of the context walked by the filter
-    /// (`ctx.seen()`), how many of those `seen_lp` walks a chain for (a word with more than one reading), and the time of that filter alone.
-    pub walked: usize,
-    pub chain: usize,
-    pub walk_ns: u64,
-    /// Plain-context `split_find` only: the time of the probe's own second pass (the one that counts `walked` and `chain`). It is inside the key time and
-    /// in no other column; a comparison of two trees subtracts it, because the pass runs over the list walked and that list differs between them.
-    pub count_ns: u64,
-    /// Plain-context `split_find` only (step 1): the walk was the kept list of an earlier key (`PlainReuse`), so `walked` is its length.
-    pub reused: bool,
     /// The tail as symbols (a closing Space as `_`).
     pub tail: String,
 }
@@ -1337,6 +1366,8 @@ pub struct Scorer<'a> {
     pub(crate) starts: Option<&'a StartTotals>,
     /// The profile's scoring: its Kneser-Ney beta is the one `lp_z` blends with (`Lm::unigram_back`).
     pub cfg: Scoring,
+    /// The buffers of the walks; each walk starts by clearing them.
+    pub(crate) scratch: std::cell::RefCell<RunScratch>,
 }
 
 fn log10_sum(terms: impl Iterator<Item = f64>) -> Option<f64> {
@@ -1354,128 +1385,33 @@ fn log10_sum(terms: impl Iterator<Item = f64>) -> Option<f64> {
 /// model's P(w | c); and the word with the highest P(w | c) (the first of equals), which the English-or-Zhuyin comparison reads the reading term
 /// of (docs/spec/english-mixed.md §16.3). Needs no digit table.
 pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[Unit]) -> (f64, Option<WordBuf<'i>>) {
+    lp_z_over(lm, cfg, c, compat_words(idx, units))
+}
+
+/// `lp_z_words` over the words given.
+fn lp_z_over<'i>(lm: &Lm, cfg: Scoring, c: &str, words: Vec<(WordBuf<'i>, f64, Option<u32>)>) -> (f64, Option<WordBuf<'i>>) {
     let ctx = lm.context_of(c);
     let (mut tot, mut best) = (0.0, None::<(WordBuf<'i>, f64)>);
-    for (w, lp, wid) in compat_words(idx, units) {
+    for (w, lp, wid) in words {
         let p = lm.prob_back(ctx, wid, lm.unigram_back(cfg, wid, lp));
         tot += p;
         if best.as_ref().is_none_or(|(_, b)| p > *b) {
             best = Some((w, p));
         }
     }
-    (if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }, best.map(|(w, _)| w))
+    (log10_or_none(tot), best.map(|(w, _)| w))
 }
 
-/// The successors of a word context that one symbol is compatible with, kept for the keys that follow in the same run (contract digits-plain-reuse
-/// §1 step 1): the words compatible with `p` (a unit of two or more symbols that starts with that symbol) are among them, so `Scorer::split_find`
-/// calls `seen_lp` for `p` on this list, in the order of `PlainCtx::seen`, instead of on the context's whole successor row. The sentence start (192,638 successors) keeps no list when the scorer has its totals (`StartTotals`).
-///
-/// The engine owns one (`Engine::d_reuse`) and empties it when a run opens (`new_run`), so no run reads the list of the run before it; the buffer itself
-/// stays allocated from one run to the next (a list can hold thousands of entries, and allocating it anew on the first key of every run cost about
-/// 0.1 ms of that key on an M1), overwritten when the composition ends (`forget`). It is not part of `DigitCache`, which `PredJob` shares across threads. `bind` empties it when the model, the lexicon (packs) or the profile it was built under is
-/// no longer the engine's; `clear` is the backspace to a unit of length 0. The list does not read the learner (it holds ids and counts of the model).
-#[derive(Default)]
-pub struct PlainReuse {
-    /// `Some`: the context `kept` was filtered under; with `q` (one symbol) the prefix it was filtered for.
-    built: Option<Ctx>,
-    q: Vec<char>,
-    /// `(model id, count)` of the successors compatible with `q`, as `PlainCtx::seen` gave them.
-    kept: Vec<(u32, u32)>,
-    /// Whether `q` and `kept` were written since `forget` overwrote them.
-    written: bool,
-    owner: Option<(Weak<Lm>, Weak<CappedLexicon>, Profile)>,
-    /// The switch (a test hook of the engine): off, `split_find` walks the whole row as it did before this step.
-    off: bool,
-    /// Calls that walked the kept list, and the longest list kept (reported by the tests and the probe).
-    pub hits: u32,
-    pub max_kept: usize,
-    /// Calls that read the sentence start's totals (`StartTotals`) and so walked nothing.
-    pub starts: u32,
-    /// Calls in the digit context of the sentence start that read their sum from `DigitSums` instead of adding up its `P` run.
-    pub start_digits: u32,
+#[cfg(test)]
+thread_local! {
+    /// The finished syllables `lp_z` was asked for that have a word, how many of them were added up word by word, and the largest ratio (`Ratio`) of the rest.
+    static FINISHED: std::cell::Cell<(usize, usize, f64)> = const { std::cell::Cell::new((0, 0, 0.0)) };
+    /// How often `lp_z` read a total of the sentence start instead of walking its row, and its digit counts instead of its run.
+    static TABLE_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-impl PlainReuse {
-    /// The list is dropped (the backspace to a unit of length 0); the buffer keeps its capacity.
-    pub fn clear(&mut self) {
-        self.built = None;
-        self.q.clear();
-        self.kept.clear();
-    }
-
-    /// A run opens: the list of the run before is dropped and the counts start again.
-    pub fn new_run(&mut self) {
-        self.clear();
-        (self.hits, self.max_kept, self.starts, self.start_digits) = (0, 0, 0, 0);
-    }
-
-    /// The composition ended: `new_run`, with nothing of what was typed left in the buffers (docs/spec/privacy.md §5.2).
-    pub(crate) fn forget(&mut self) {
-        self.new_run();
-        if std::mem::take(&mut self.written) {
-            crate::engine::wipe_list(&mut self.q, '\0');
-            crate::engine::wipe_list(&mut self.kept, (0, 0));
-        }
-    }
-
-    /// The symbols the list was filtered for, and the list, to be written to.
-    #[cfg(test)]
-    pub(crate) fn lists(&mut self) -> (&mut Vec<char>, &mut Vec<(u32, u32)>) {
-        self.written = true;
-        (&mut self.q, &mut self.kept)
-    }
-
-    /// The same to be looked at.
-    #[cfg(test)]
-    pub(crate) fn lists_seen(&self) -> (&Vec<char>, &Vec<(u32, u32)>) {
-        (&self.q, &self.kept)
-    }
-
-    /// The model, lexicon and profile of the engine now: when they are not those of the list, it goes (`Weak`, so a freed model's address cannot pass for a new one).
-    pub fn bind(&mut self, lm: &std::sync::Arc<Lm>, capped: &std::sync::Arc<CappedLexicon>, profile: Profile, on: bool) {
-        self.off = !on;
-        let same = self.owner.as_ref().is_some_and(|(l, c, p)| Weak::ptr_eq(l, &std::sync::Arc::downgrade(lm)) && Weak::ptr_eq(c, &std::sync::Arc::downgrade(capped)) && *p == profile);
-        if !same {
-            self.clear();
-            self.owner = Some((std::sync::Arc::downgrade(lm), std::sync::Arc::downgrade(capped), profile));
-        }
-    }
-
-    /// `p` is longer than the kept prefix and starts with it, in the context the list was built under.
-    fn covers(&self, cx: Ctx, p: &[char]) -> bool {
-        self.built == Some(cx) && p.len() > self.q.len() && p.starts_with(&self.q)
-    }
-
-    fn keep(&mut self, cx: Ctx, p: &[char], seen: &[(u32, u32, f64)]) {
-        self.built = Some(cx);
-        self.q.clear();
-        self.written = true;
-        self.q.extend_from_slice(p);
-        self.kept.clear();
-        self.kept.extend(seen.iter().map(|&(w, k, _)| (w, k)));
-        self.max_kept = self.max_kept.max(self.kept.len());
-    }
-}
-
-/// What `Scorer::split_find` found for one `lp_z`.
-#[cfg_attr(not(feature = "pred-probe"), allow(dead_code))]
-enum Found<'a> {
-    Digit { sums: PSums<'a>, sum_nd: u64, sum_nv: u64, q: Option<u64>, seen: usize },
-    Plain { sums: PSums<'a>, ctx: PlainCtx<'a>, seen: Vec<(u32, u32, f64)> },
-    /// `Plain` at the sentence start: the seen words' total out of the table.
-    Start { sums: PSums<'a>, ctx: PlainCtx<'a>, tot_seen: f64 },
-}
-
-impl Found<'_> {
-    /// The words of the context that were found compatible (what is scored one by one).
-    #[cfg(feature = "pred-probe")]
-    fn scored(&self) -> usize {
-        match self {
-            Found::Digit { seen, .. } => *seen,
-            Found::Plain { seen, .. } => seen.len(),
-            Found::Start { .. } => 0,
-        }
-    }
+fn log10_or_none(tot: f64) -> f64 {
+    if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
 }
 
 /// Preceding Han context handed to `Scorer::decide` for A5 compound-word continuation at `d == 0` closing column-reordered splits.
@@ -1548,79 +1484,20 @@ impl CompCtx<'_> {
 }
 
 impl Scorer<'_> {
-    /// `lp_z` with its time written into `rec` (feature `pred-probe`). It takes the path of `lp_z` and gives its value bit for bit. A tail that is one
-    /// unfinished unit (`lp_z_split`): `scan_ns` finds the words the context has seen and reads the prefix tables, `score_ns` scores the seen words and
-    /// adds, `compat` is the number of seen words scored (not the words of the bucket, which `bucket` counts). Any other tail sums the whole bucket:
-    /// `scan_ns` is `compat_words`, `score_ns` the loop over its words, `compat` their number.
+    /// `lp_z`, with what it had to go through written into `rec` (feature `pred-probe`). The counting is a second pass, outside the time `decide` notes.
     #[cfg(feature = "pred-probe")]
-    fn lp_z_probe(&self, c: &str, digit_ctx: bool, units: &[Unit], rec: &mut SplitProbe, reuse: Option<&mut PlainReuse>) -> f64 {
+    fn lp_z_probe(&self, c: &str, digit_ctx: bool, units: &[Unit], rec: &mut SplitProbe) {
         rec.digit_branch = digit_ctx;
         rec.bucket = self.idx.probe_first_bucket_len(units);
-        if let Some(p) = self.split_unit(units) {
-            let t0 = Instant::now();
-            let found = self.split_find_probe(c, digit_ctx, p, rec, reuse);
-            rec.scan_ns = t0.elapsed().as_nanos() as u64;
-            rec.compat = found.as_ref().map_or(0, Found::scored);
-            let t1 = Instant::now();
-            let z = self.split_total(found);
-            rec.score_ns = t1.elapsed().as_nanos() as u64;
-            return z;
-        }
-        let ctx = self.lm.context_of(c);
-        let t0 = Instant::now();
-        let words = compat_words(self.idx, units);
-        rec.scan_ns = t0.elapsed().as_nanos() as u64;
-        rec.compat = words.len();
-        let t1 = Instant::now();
-        let mut tot = 0.0;
-        for (w, lp, wid) in words {
-            let pb = self.lm.unigram_back(self.cfg, wid, lp);
-            tot += if digit_ctx { self.table.p_w_given_vd(&w, c, pb) } else { self.lm.prob_back(ctx, wid, pb) };
-        }
-        rec.score_ns = t1.elapsed().as_nanos() as u64;
-        if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
-    }
-
-    /// `split_find` with the plain-context walk counted and timed into `rec` (feature `pred-probe`): the same `plain_seen` as `split_find`'s, so the same
-    /// `Found`; `walked` is the length of the list walked (the kept one when `reused`, else the context's whole row); the chain count is a second,
-    /// untimed pass so it does not stretch `walk_ns`.
-    #[cfg(feature = "pred-probe")]
-    fn split_find_probe(&self, c: &str, digit_ctx: bool, p: &[char], rec: &mut SplitProbe, mut reuse: Option<&mut PlainReuse>) -> Option<Found<'_>> {
-        if digit_ctx {
-            return self.split_find(c, digit_ctx, p, reuse);
-        }
-        let prof = (self.cfg.profile == Some(Profile::Formal)) as usize;
-        let sums = self.idx.prefix_sums(p, prof)?;
-        let pid = self.idx.pid(p)?;
-        let cx = self.lm.context_of(c);
-        let ctx = self.lm.plain_ctx(cx);
-        if let Some(tot_seen) = self.start_total(cx, pid, prof, reuse.as_deref_mut()) {
-            return Some(Found::Start { sums, ctx, tot_seen });
-        }
-        let t = Instant::now();
-        let (seen, reused) = self.plain_seen(cx, &ctx, p, pid, reuse.as_deref_mut());
-        rec.walk_ns = t.elapsed().as_nanos() as u64;
-        rec.reused = reused;
-        // Two concrete loops, no `dyn`. The pass is timed into `count_ns`: a reused call counts the kept list, any other the whole row.
-        let t_count = Instant::now();
-        let (mut walked, mut chain) = (0, 0);
-        match (&reuse, reused) {
-            (Some(r), true) => {
-                for &(wid, _) in &r.kept {
-                    walked += 1;
-                    chain += usize::from(self.idx.probe_seen_walks_chain(wid));
-                }
+        rec.compat = match units {
+            [_] if digit_ctx => 0,
+            [u] => {
+                let mut n = 0;
+                self.idx.seen_under_unit(&self.lm.scores(self.cfg, self.lm.context_of(c)), u, &mut self.scratch.borrow_mut(), |_, _, _| n += 1);
+                n
             }
-            _ => {
-                for (wid, _) in ctx.seen() {
-                    walked += 1;
-                    chain += usize::from(self.idx.probe_seen_walks_chain(wid));
-                }
-            }
-        }
-        (rec.walked, rec.chain) = (walked, chain);
-        rec.count_ns = t_count.elapsed().as_nanos() as u64;
-        Some(Found::Plain { sums, ctx, seen })
+            _ => compat_words(self.idx, units).len(),
+        };
     }
 
     /// lpD (docs/spec/english-mixed.md §7.3): 0 with no digit key; else log P(D | C) + log P_len(d | ended) + the log P_ch of the first d keys, in key order.
@@ -1632,25 +1509,20 @@ impl Scorer<'_> {
         log10_sum(terms).unwrap_or(f64::NEG_INFINITY)
     }
 
-    /// lpZ: log of the sum, over the words compatible with the tail (candidate order), of P(w | C') with C' the word context `c` (no digit
-    /// before: the model's probability, not `word_by_id`'s blend) or the digit context (c, D).
+    /// lpZ: log of the sum, over the words compatible with the tail, of P(w | C') with C' the word context `c` (no digit before: the model's
+    /// probability, not `word_by_id`'s blend) or the digit context (c, D).
     ///
-    /// A tail that is one unfinished unit goes through `lp_z_split` (the words the context has seen, plus a per-prefix total); the value is the sum of
-    /// `lp_z_whole` up to the order of the float additions. Any other tail sums its words one by one (`lp_z_whole`).
+    /// A tail of one unit is the words the context has seen, one by one, and the total of the rest out of the index's tables (`lp_z_run`); any other
+    /// adds its words up one by one (`lp_z_whole`).
     pub(crate) fn lp_z(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
-        self.lp_z_reusing(c, digit_ctx, units, None)
-    }
-
-    /// `lp_z`, with the kept successor list of the run (`PlainReuse`) when there is one: the same value bit for bit.
-    pub(crate) fn lp_z_reusing(&self, c: &str, digit_ctx: bool, units: &[Unit], reuse: Option<&mut PlainReuse>) -> f64 {
-        match self.split_unit(units) {
-            Some(p) => self.split_total(self.split_find(c, digit_ctx, p, reuse)),
-            None => self.lp_z_whole(c, digit_ctx, units),
+        match units {
+            [u] if !u.chars.is_empty() => self.lp_z_run(c, digit_ctx, u).unwrap_or_else(|| self.lp_z_whole(c, digit_ctx, units)),
+            _ => self.lp_z_whole(c, digit_ctx, units),
         }
     }
 
-    /// `lp_z` summed over the words of the bucket one by one, in candidate order: what `lp_z` was before the split, kept for tails that are not one
-    /// unfinished unit and as the reference the tests compare `lp_z` to.
+    /// `lp_z` with the words added one by one in candidate order: for tails that are not one unit, for a finished syllable whose total would come out of a
+    /// large subtraction, and what the tests compare `lp_z` to.
     pub(crate) fn lp_z_whole(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
         if !digit_ctx {
             return lp_z_words(self.lm, self.idx, self.cfg, c, units).0;
@@ -1659,130 +1531,87 @@ impl Scorer<'_> {
         for (w, lp, wid) in compat_words(self.idx, units) {
             tot += self.table.p_w_given_vd(&w, c, self.lm.unigram_back(self.cfg, wid, lp));
         }
-        if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
+        log10_or_none(tot)
     }
 
-    /// The characters of the unit when `units` is one unfinished unit and the index has its tables.
-    fn split_unit<'u>(&self, units: &'u [Unit]) -> Option<&'u [char]> {
-        match units {
-            [u] if !u.done && !u.chars.is_empty() && self.idx.lpz_fast() => Some(&u.chars),
-            _ => None,
-        }
-    }
-
-    /// First half of `lp_z` for the unfinished unit `p` (docs/spec/english-mixed.md §7.3 "lpZ 的拆法"): the prefix's sums and the words of the
-    /// context that are compatible with `p`. `None`: no word is compatible.
+    /// `lp_z` of one unit from the tables (docs/spec/english-mixed.md §7.3 "lpZ 的拆法"). An open unit gives the bits it gave when its words were looked
+    /// for in the whole row. A finished one gives `lp_z_whole` within 1e-9: `None` when it might not, because what was taken away (the packs' replaced
+    /// readings, the back-off terms of the seen words) is large against what is left (`Ratio`).
     ///
     /// Digit context: P(w) = (N(v,D->w) + g base(w)) / (q + g) with base(w) = (N(D->w) + g pb(w)) / (nd + g) (no `Q` row for `v`: P = base), so the
-    /// sum needs Σ pb over the prefix's words (table), Σ N(D->w) over them (`DigitSums`) and Σ N(v,D->w) over the `P` run of `v` (the words found here).
+    /// sum needs Σ pb over the unit's words (the index), Σ N(D->w) over them (`DigitSums`) and Σ N(v,D->w) over the `P` run of `v`.
     /// Plain context: the successors of the context with a count get (k - d) / tot + back pb, every other word back B(w) (`PlainCtx`), so the sum
-    /// needs the successors found here and Σ B(w) over the prefix's words (table).
-    ///
-    /// Plain context with `reuse`: a prefix of one symbol is walked over the whole row and its list kept; a longer prefix that starts with the kept one is
-    /// walked over that list (`PlainReuse`), which gives the same words in the same order with the same scores.
-    ///
-    /// Plain context at the sentence start: the seen words' total comes from `StartTotals`, no row and no kept list is walked.
-    fn split_find(&self, c: &str, digit_ctx: bool, p: &[char], mut reuse: Option<&mut PlainReuse>) -> Option<Found<'_>> {
-        let prof = (self.cfg.profile == Some(Profile::Formal)) as usize;
-        let sums = self.idx.prefix_sums(p, prof)?;
-        let pid = self.idx.pid(p)?;
-        if digit_ctx {
-            let sum_nd = self.sums.sum_nd[pid as usize];
-            let q = self.table.q_count(c);
-            let (mut sum_nv, mut seen) = (0u64, 0usize);
-            let run = if q.is_some() { self.table.p_run(c) } else { 0..0 };
-            // The sentence start's run is added up once per prefix (`DigitSums`); with the totals switched off it is walked, as every other run is.
-            if self.starts.is_some() && !run.is_empty() && run == self.sums.start_run {
-                let (sum, n) = self.sums.start_nv[pid as usize];
-                (sum_nv, seen) = (sum, n as usize);
-                if let Some(r) = reuse {
-                    r.start_digits += 1;
-                }
-            } else {
-                for i in run {
-                    let wix = self.sums.p_wix[i];
-                    if wix != NO_WORD && self.idx.word_compat(wix, p) {
-                        sum_nv += self.table.p_n(i);
-                        seen += 1;
-                    }
-                }
-            }
-            return Some(Found::Digit { sums, sum_nd, sum_nv, q, seen });
-        }
-        let cx = self.lm.context_of(c);
-        let ctx = self.lm.plain_ctx(cx);
-        if let Some(tot_seen) = self.start_total(cx, pid, prof, reuse.as_deref_mut()) {
-            return Some(Found::Start { sums, ctx, tot_seen });
-        }
-        let (seen, _) = self.plain_seen(cx, &ctx, p, pid, reuse);
-        Some(Found::Plain { sums, ctx, seen })
-    }
-
-    /// The seen total of the prefix `pid` when `cx` is the sentence start and the scorer has its totals; the call is counted in `reuse`.
-    fn start_total(&self, cx: Ctx, pid: u32, prof: usize, reuse: Option<&mut PlainReuse>) -> Option<f64> {
-        let t = self.starts?.get(cx, pid, prof)?;
-        if let Some(r) = reuse {
-            r.starts += 1;
-        }
-        Some(t)
-    }
-
-    /// The seen words of the plain context compatible with `p`, with their scores, and whether they came from the kept list.
-    fn plain_seen(&self, cx: Ctx, ctx: &PlainCtx<'_>, p: &[char], pid: u32, reuse: Option<&mut PlainReuse>) -> (Vec<(u32, u32, f64)>, bool) {
-        let pick = |wid: u32, k: u32| self.idx.seen_lp(wid, p, pid).map(|lp| (wid, k, lp));
-        let Some(r) = reuse.filter(|r| !r.off) else { return (ctx.seen().filter_map(|(w, k)| pick(w, k)).collect(), false) };
-        if r.covers(cx, p) {
-            r.hits += 1;
-            return (r.kept.iter().filter_map(|&(w, k)| pick(w, k)).collect(), true);
-        }
-        let seen: Vec<(u32, u32, f64)> = ctx.seen().filter_map(|(w, k)| pick(w, k)).collect();
-        if p.len() == 1 {
-            r.keep(cx, p, &seen);
-        }
-        (seen, false)
-    }
-
-    /// Second half of `lp_z`: the value from what `split_find` found. The order of the additions (the Python baseline adds the same way):
-    /// digit context: `sum_base` from Σ N(D->w) and Σ pb, then the `Q` row's formula; plain context: the seen words' terms in ascending model id,
-    /// `all_b` (Σ B(w) over the prefix: Σ pb when the context has no class, else the words with no class, then `1 - mu` times the words with a class,
-    /// then `mu` times the classes' Σ Pc emit in ascending class), then `seen + back * all_b`.
-    fn split_total(&self, found: Option<Found<'_>>) -> f64 {
-        let tot = match found {
-            None => 0.0,
-            Some(Found::Digit { sums, sum_nd, sum_nv, q, .. }) => {
-                let nd = self.table.head.nd as f64;
-                let sum_base = (sum_nd as f64 + GAMMA * sums.all) / (nd + GAMMA);
-                match q {
-                    None => sum_base,
-                    Some(q) => (sum_nv as f64 + GAMMA * sum_base) / (q as f64 + GAMMA),
-                }
-            }
-            Some(Found::Plain { sums, ctx, seen }) => Self::plain_total(&sums, &ctx, self.seen_total(&ctx, &seen)),
-            Some(Found::Start { sums, ctx, tot_seen }) => Self::plain_total(&sums, &ctx, tot_seen),
-        };
-        if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
-    }
-
-    /// The seen words' terms, added in ascending model id. `Index::start_totals` adds the sentence start's the same way.
-    fn seen_total(&self, ctx: &PlainCtx<'_>, seen: &[(u32, u32, f64)]) -> f64 {
-        let mut tot_seen = 0.0;
-        for &(wid, k, lp) in seen {
-            let pb = self.lm.unigram_back(self.cfg, Some(wid), lp);
-            tot_seen += ctx.seen_term(k, pb, ctx.base(Some(wid), pb));
-        }
-        tot_seen
-    }
-
-    fn plain_total(sums: &PSums<'_>, ctx: &PlainCtx<'_>, tot_seen: f64) -> f64 {
-        let all_b = if ctx.cv.is_some() {
-            let (m1, mu) = ctx.mix();
-            let mut part = 0.0;
-            sums.classes(|cw, e| part += ctx.pc(cw).unwrap_or(0.0) * e);
-            sums.nocls + m1 * sums.cls + mu * part
+    /// needs the successors under the unit and Σ B(w) over all its words: Σ pb when the context has no class, else the words with no class, then
+    /// `1 - mu` times the words with a class, then `mu` times the classes' Σ Pc emit in ascending class. The seen words come first, in ascending model id.
+    fn lp_z_run(&self, c: &str, digit_ctx: bool, u: &Unit) -> Option<f64> {
+        let prof = usize::from(self.cfg.profile == Some(Profile::Formal));
+        let (tot, away) = if digit_ctx {
+            let Some(sums) = self.idx.unit_sums(u, prof, false) else { return Some(f64::NEG_INFINITY) };
+            let (q, run) = self.table.after(c);
+            let (nd, nv) = self.counts(u, if q.is_some() { run } else { 0..0 });
+            (self.table.p_after(q, nd, nv, sums.all), self.table.p_after(q, 0, 0, sums.gone[0]))
         } else {
-            sums.all
+            let cx = self.lm.context_of(c);
+            let scores = self.lm.scores(self.cfg, cx);
+            let ctx = &scores.ctx;
+            let Some(sums) = self.idx.unit_sums(u, prof, ctx.cv.is_some()) else { return Some(f64::NEG_INFINITY) };
+            let (mut seen, mut away) = (0.0, 0.0);
+            match self.starts.filter(|_| !u.done).and_then(|t| t.get(cx, self.idx.pid(&u.chars)?, prof)) {
+                Some(t) => {
+                    #[cfg(test)]
+                    TABLE_READS.with(|c| c.set((c.get().0 + 1, c.get().1)));
+                    seen = t;
+                }
+                None => self.idx.seen_under_unit(&scores, u, &mut self.scratch.borrow_mut(), |k, pb, mixed| {
+                    seen += ctx.seen_term(k, pb, mixed);
+                    away += mixed;
+                }),
+            }
+            let [all, nocls, cls] = sums.gone;
+            let (rest, gone) = match scores.classes().filter(|_| ctx.cv.is_some()) {
+                Some(row) => {
+                    let (m1, mu) = ctx.mix();
+                    let (mut part, mut lost) = (0.0, 0.0);
+                    for &(cw, e, gone) in &sums.classes {
+                        // A class whose words are all gone, or were never there, adds nothing.
+                        if e != 0.0 {
+                            part += row[cw as usize] * e;
+                        }
+                        lost += row[cw as usize] * gone;
+                    }
+                    (sums.nocls + m1 * sums.cls + mu * part, nocls + m1 * cls + mu * lost)
+                }
+                None => (sums.all, all),
+            };
+            (seen + ctx.back * rest, ctx.back * (away + gone))
         };
-        tot_seen + ctx.back * all_b
+        #[cfg(test)]
+        if u.done {
+            let good = Ratio::holds(tot, away);
+            FINISHED.with(|c| c.set((c.get().0 + 1, c.get().1 + usize::from(!good), if good { c.get().2.max((tot + 2.0 * away) / tot) } else { c.get().2 })));
+        }
+        (!u.done || Ratio::holds(tot, away)).then(|| log10_or_none(tot))
+    }
+
+    /// Σ N(D->w) over the words under the unit, and Σ N(v,D->w) over those of the `P` rows `run`.
+    fn counts(&self, u: &Unit, run: std::ops::Range<usize>) -> (u64, u64) {
+        let s = self.sums;
+        let Some(at) = self.idx.unit_number(u) else { return (0, 0) };
+        let mut nv = 0;
+        // The sentence start's run is added up once per unit (`DigitSums`); with the totals switched off it is walked, as every other run is.
+        if self.starts.is_some() && !run.is_empty() && run == s.start_run {
+            #[cfg(test)]
+            TABLE_READS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+            nv = s.start_nv[at];
+        } else {
+            let takes = self.idx.takes(u);
+            for i in run {
+                if s.p_wix(i).is_some_and(&takes) {
+                    nv += self.table.p_row_count(i);
+                }
+            }
+        }
+        (s.sum_nd[at], nv)
     }
 
     /// The splits of `buf` (the keys in the buffer, the key just pressed included when it is an alphabet key) and the pick.
@@ -1795,10 +1624,8 @@ impl Scorer<'_> {
     /// the closing key last); a legal result is one more split, scored `rho` lower (`rho_sym` when the run starts with `.` `/` `-`).
     ///
     /// `comp` (A5) and `zhuyin_first_d0` (B1) apply strictly inside the column-reordered closing fallback when `emitted.is_empty() && m == 0`.
-    ///
-    /// `reuse`: the run's kept successor list (`PlainReuse`, contract digits-plain-reuse §1 step 1); it changes how fast the plain-context split is found, not what it gives.
     #[allow(clippy::too_many_arguments)]
-    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64, f64)>, comp: Option<&CompCtx<'_>>, zhuyin_first_d0: bool, reuse: &mut PlainReuse) -> Decision {
+    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64, f64)>, comp: Option<&CompCtx<'_>>, zhuyin_first_d0: bool) -> Decision {
         #[cfg(feature = "pred-probe")]
         let t_all = Instant::now();
         #[cfg(feature = "pred-probe")]
@@ -1887,6 +1714,8 @@ impl Scorer<'_> {
             };
         }
         let mut splits = Vec::with_capacity(cands.len());
+        #[cfg(test)]
+        let mut by_word = Vec::new();
         for Cand { m, t, units, penalty, p_comp_sum } in &cands {
             let digits: Vec<char> = emitted.iter().chain(&buf[..*m]).copied().collect();
             #[cfg(feature = "pred-probe")]
@@ -1909,9 +1738,10 @@ impl Scorer<'_> {
                 let z = match units {
                     Some(u) if *t > 0 => {
                         let t_z = Instant::now();
-                        let z = self.lp_z_probe(c, !digits.is_empty(), u, &mut rec, Some(&mut *reuse));
+                        let z = self.lp_z(c, !digits.is_empty(), u);
                         rec.lpz_ns = t_z.elapsed().as_nanos() as u64;
                         rec.lpz_run = true;
+                        self.lp_z_probe(c, !digits.is_empty(), u, &mut rec);
                         z
                     }
                     _ => 0.0,
@@ -1920,23 +1750,30 @@ impl Scorer<'_> {
             };
             #[cfg(not(feature = "pred-probe"))]
             let lpz = match units {
-                Some(u) if *t > 0 => self.lp_z_reusing(c, !digits.is_empty(), u, Some(&mut *reuse)),
+                Some(u) if *t > 0 => self.lp_z(c, !digits.is_empty(), u),
                 _ => 0.0,
             };
             #[cfg(feature = "pred-probe")]
             per.push(rec);
-            let lp_z_eff = if *p_comp_sum > 0.0 {
-                if lpz.is_finite() {
-                    (10f64.powf(lpz) + *p_comp_sum).log10()
+            let score = |lpz: f64| {
+                let lp_z_eff = if *p_comp_sum > 0.0 {
+                    if lpz.is_finite() {
+                        (10f64.powf(lpz) + *p_comp_sum).log10()
+                    } else {
+                        p_comp_sum.log10()
+                    }
                 } else {
-                    p_comp_sum.log10()
-                }
-            } else {
-                lpz
+                    lpz
+                };
+                lpd + lp_z_eff - penalty
             };
-            splits.push(Split { m: *m, t: *t, score: lpd + lp_z_eff - penalty });
+            splits.push(Split { m: *m, t: *t, score: score(lpz) });
+            #[cfg(test)]
+            by_word.push(points::ByWord::of(units.as_deref().filter(|_| *t > 0), lpz, |u| self.lp_z_whole(c, !digits.is_empty(), u), score));
         }
         let pick = Self::choose(&splits, emitted.len(), prev_d, closing, closing || extra.is_some());
+        #[cfg(test)]
+        points::push(|| points::Point::Choose { splits: splits.clone(), by_word, emitted: emitted.len(), prev_d, closing, is_final: closing || extra.is_some(), pick });
         Decision {
             splits,
             pick: Some(pick),
@@ -1963,7 +1800,9 @@ impl Scorer<'_> {
                 cols0[c] = Some(key);
             }
         }
-        let mut best: Option<(usize, f64)> = None;
+        let mut suffixes: Vec<(usize, f64)> = Vec::with_capacity(k);
+        #[cfg(test)]
+        let mut by_word = Vec::new();
         for j in (1..=k).rev() {
             let mut cols = cols0;
             let mut ok = true;
@@ -1976,21 +1815,36 @@ impl Scorer<'_> {
             let z_keys: Vec<char> = cols.iter().flatten().copied().chain([closing]).collect();
             let Some(u_z) = self.legal.tail_units(&z_keys).filter(|_| ok) else { continue };
             let digits: Vec<char> = before.iter().chain(&keys[..k - j]).copied().collect();
-            let s_z = if digits.is_empty() { self.lp_z(ctx, false, &u_z) + THETA } else { self.lp_d(ctx, &digits, true) + self.lp_z(ctx, true, &u_z) } - rho;
-            if best.is_none_or(|(_, b)| s_z > b) {
-                best = Some((j, s_z));
-            }
+            let lpz = self.lp_z(ctx, !digits.is_empty(), &u_z);
+            let score = |lpz: f64| if digits.is_empty() { lpz + THETA } else { self.lp_d(ctx, &digits, true) + lpz } - rho;
+            suffixes.push((j, score(lpz)));
+            #[cfg(test)]
+            by_word.push(points::ByWord::of(Some(&u_z), lpz, |u| self.lp_z_whole(ctx, !digits.is_empty(), u), score));
         }
-        let Some((take, s_z)) = best else { return (None, false, None, None) };
+        let Some((take, s_z)) = Self::best_suffix(&suffixes) else { return (None, false, None, None) };
         let d_keys: Vec<char> = cols0.iter().flatten().copied().chain([closing]).collect();
-        match self.legal.tail_units(&d_keys) {
-            Some(u_d) => {
-                let all: Vec<char> = before.iter().chain(keys).copied().collect();
-                let s_d = self.lp_d(ctx, &all, true) + self.lp_z(ctx, true, &u_d);
-                (Some(take), s_z > s_d, Some(s_z), Some(s_d))
-            }
-            None => (Some(take), true, Some(s_z), None),
-        }
+        let Some(u_d) = self.legal.tail_units(&d_keys) else {
+            #[cfg(test)]
+            points::push(|| points::Point::Late { suffixes, by_word, as_typed: None, take, merge: true });
+            return (Some(take), true, Some(s_z), None);
+        };
+        let all: Vec<char> = before.iter().chain(keys).copied().collect();
+        let (lpd, lpz) = (self.lp_d(ctx, &all, true), self.lp_z(ctx, true, &u_d));
+        let s_d = lpd + lpz;
+        let merge = Self::rejoins(s_z, s_d);
+        #[cfg(test)]
+        points::push(|| points::Point::Late { suffixes, by_word, as_typed: Some((s_d, points::ByWord::of(Some(&u_d), lpz, |u| self.lp_z_whole(ctx, true, u), |z| lpd + z))), take, merge });
+        (Some(take), merge, Some(s_z), Some(s_d))
+    }
+
+    /// The late keys' suffix with the highest score, the first (the longer) on a tie.
+    fn best_suffix(suffixes: &[(usize, f64)]) -> Option<(usize, f64)> {
+        suffixes.iter().copied().reduce(|best, s| if s.1 > best.1 { s } else { best })
+    }
+
+    /// Whether late keys go back into the syllable: only when that scores strictly higher than leaving them digits.
+    fn rejoins(s_z: f64, s_d: f64) -> bool {
+        s_z > s_d
     }
 
     /// Rejoin test for a single stray duplicate digit key between two identical syllables (docs/spec/english-mixed.md §7.4, issue #382):
@@ -2006,26 +1860,36 @@ impl Scorer<'_> {
         }
         let z_keys: Vec<char> = cols0.iter().flatten().copied().chain([closing]).collect();
         let Some(u) = self.legal.tail_units(&z_keys) else { return (false, None, None) };
-        let s_z = self.lp_z(ctx, false, &u) + THETA - rho_dup;
-        let s_d = self.lp_d(ctx, &[key], true) + self.lp_z(ctx, true, &u);
-        (s_z > s_d, Some(s_z), Some(s_d))
+        let (plain, digit, lpd) = (self.lp_z(ctx, false, &u), self.lp_z(ctx, true, &u), self.lp_d(ctx, &[key], true));
+        let (s_z, s_d) = (plain + THETA - rho_dup, lpd + digit);
+        let wins = Self::rejoins(s_z, s_d);
+        #[cfg(test)]
+        points::push(|| points::Point::Dup {
+            absorbed: (s_z, points::ByWord::of(Some(&u), plain, |u| self.lp_z_whole(ctx, false, u), |z| z + THETA - rho_dup)),
+            kept: (s_d, points::ByWord::of(Some(&u), digit, |u| self.lp_z_whole(ctx, true, u), |z| lpd + z)),
+            wins,
+        });
+        (wins, Some(s_z), Some(s_d))
+    }
+
+    /// The split with a tail that has the highest effective score, the longer tail on a tie.
+    fn best_tail(out: &[Split], eff: &[f64]) -> Option<usize> {
+        (0..out.len()).filter(|&i| out[i].t > 0).reduce(|best, i| if eff[i] > eff[best] || (eff[i] == eff[best] && out[i].t > out[best].t) { i } else { best })
+    }
+
+    /// At a closing key: whether the buffer stays digits, against the best split with a tail.
+    fn digits_win(digits: f64, tail: f64) -> bool {
+        digits > tail
     }
 
     /// The pick among scored splits (docs/spec/english-mixed.md §7.3). `final`: the key decides on the spot (a closing key, or a Zhuyin key
     /// outside the alphabet), so a pure-Zhuyin split with a tail gets theta. `closing`: theta against the all-digit split; else the best
-    /// effective score, ties keeping the displayed digit count, else the larger tail.
+    /// effective score, ties keeping the displayed digit count, else the larger tail. No tail of that last case is a finished syllable: only a closing key
+    /// finishes one, and then the buffer as digits is a split too. So what follows may take two scores for equal (contract pred-index-2 §6.3).
     fn choose(out: &[Split], emitted: usize, prev_d: Option<usize>, closing: bool, is_final: bool) -> usize {
         let eff: Vec<f64> = out.iter().map(|s| s.score + if is_final && s.t > 0 && emitted + s.m == 0 { THETA } else { 0.0 }).collect();
-        let zh: Vec<usize> = (0..out.len()).filter(|&i| out[i].t > 0).collect();
-        let dg: Vec<usize> = (0..out.len()).filter(|&i| out[i].t == 0).collect();
-        if closing && !zh.is_empty() && !dg.is_empty() {
-            let mut best = zh[0];
-            for &i in &zh[1..] {
-                if eff[i] > eff[best] || (eff[i] == eff[best] && out[i].t > out[best].t) {
-                    best = i;
-                }
-            }
-            return if out[dg[0]].score > eff[best] { dg[0] } else { best };
+        if let (true, Some(best), Some(digits)) = (closing, Self::best_tail(out, &eff), out.iter().position(|s| s.t == 0)) {
+            return if Self::digits_win(out[digits].score, eff[best]) { digits } else { best };
         }
         let top = eff.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let tied: Vec<usize> = (0..out.len()).filter(|&i| eff[i] == top).collect();
@@ -2337,7 +2201,10 @@ mod flat_tests {
 }
 
 /// Contract slowkey-1 §3: `lp_z` of a tail that is one unfinished unit (the words the context has seen plus the per-prefix totals) against
-/// `lp_z_whole` (the sum over the bucket word by word), on the shipped lexicon, model and count table.
+/// `lp_z_whole` (the sum word by word), on the shipped lexicon, model and count table.
+#[cfg(test)]
+mod points;
+
 #[cfg(test)]
 mod lpz_tests {
     use super::*;
@@ -2388,11 +2255,13 @@ mod lpz_tests {
 
     /// The scorer over `capped` for `profile`, handed to `f` with the index.
     pub(super) fn with_scorer<R>(capped: &CappedLexicon, profile: Profile, f: impl FnOnce(&Scorer, &Index) -> R) -> R {
+        with_index(capped, capped.predict_index(&env().lm), profile, f)
+    }
+    fn with_index<R>(capped: &CappedLexicon, idx: &Index, profile: Profile, f: impl FnOnce(&Scorer, &Index) -> R) -> R {
         let e = env();
-        let idx = capped.predict_index(&e.lm);
         let (legal, words) = (capped.legal(), idx.digit_words_shared(&e.table.all_words()));
         let sums = DigitSums::build(&e.table, idx, &words);
-        f(&Scorer { table: &e.table, lm: &e.lm, idx, legal: &legal, sums: &sums, starts: None, cfg: e.lm.scoring(profile) }, idx)
+        f(&Scorer { table: &e.table, lm: &e.lm, idx, legal: &legal, sums: &sums, starts: None, cfg: e.lm.scoring(profile), scratch: Default::default() }, idx)
     }
 
     pub(super) fn unit(p: &[char]) -> [Unit; 1] {
@@ -2417,8 +2286,12 @@ mod lpz_tests {
     }
 
     fn check(sc: &Scorer, c: &str, digit: bool, p: &[char], st: &mut Stats) {
-        let u = unit(p);
-        let (a, b) = (sc.lp_z(c, digit, &u), sc.lp_z_whole(c, digit, &u));
+        check_units(sc, c, digit, &unit(p), st);
+    }
+
+    fn check_units(sc: &Scorer, c: &str, digit: bool, u: &[Unit], st: &mut Stats) {
+        let p = crate::predict::units_str(u);
+        let (a, b) = (sc.lp_z(c, digit, u), sc.lp_z_whole(c, digit, u));
         st.pairs += 1;
         if a == f64::NEG_INFINITY || b == f64::NEG_INFINITY {
             assert_eq!(a.to_bits(), b.to_bits(), "{c:?} {p:?} digit {digit}: {a} vs {b}");
@@ -2456,7 +2329,7 @@ mod lpz_tests {
             let (panel, all) = (panel(idx), idx.prefixes());
             let mut st = Stats::default();
             for digit in [false, true] {
-                // The slow prefixes against every 4th context of the pool (a whole-bucket sum of one of them takes milliseconds).
+                // The slow prefixes against every 4th context of the pool (a word-by-word sum of one of them takes milliseconds).
                 for c in e.ctxs.iter().step_by(4) {
                     for p in ["ㄧ", "ㄅ", "ㄉ"] {
                         check(sc, c, digit, &p.chars().collect::<Vec<_>>(), &mut st);
@@ -2480,7 +2353,7 @@ mod lpz_tests {
     }
 
     #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum() {
+    fn lp_z_split_equals_the_sum_word_by_word() {
         // 0: no layer; 29: the four default packs (the shipping layer); 31: every pack (the layer that replaces the most core readings).
         for (mask, profile) in [(0, Profile::Chat), (0, Profile::Formal), (29, Profile::Chat), (29, Profile::Formal), (31, Profile::Chat)] {
             let st = run(mask, profile);
@@ -2488,234 +2361,139 @@ mod lpz_tests {
         }
     }
 
-    /// Contract sent-start-memo §5.1: `lp_z` at the sentence start is the same bits with the table and without it, for every prefix, with and without a kept
-    /// list; the table is read (counted) there and nowhere else, and the kept list is then not built.
+    /// Contract sent-start-memo §5.1: `lp_z` at the sentence start is the same bits with the tables and without them, for every prefix, in both contexts; the
+    /// tables are read (counted) there and nowhere else.
     #[test]
     fn the_sentence_start_table_gives_the_bits_of_the_walk() {
         let e = env();
+        let reads = || TABLE_READS.with(|c| c.take());
         for (mask, profile) in [(0, Profile::Formal), (29, Profile::Chat), (crate::engine::PACK_ALL, Profile::Formal)] {
             let cap = capped(mask);
             with_scorer(&cap, profile, |sc, idx| {
-                let with = Scorer { starts: Some(cap.start_totals(&e.lm)), legal: sc.legal, sums: sc.sums, table: sc.table, lm: sc.lm, idx, cfg: sc.cfg };
-                let (mut walk, mut read) = (PlainReuse::default(), PlainReuse::default());
-                let all = idx.prefixes();
-                for p in &all {
-                    let u = unit(p);
-                    let (a, b) = (sc.lp_z_reusing("<s>", false, &u, Some(&mut walk)), with.lp_z_reusing("<s>", false, &u, Some(&mut read)));
-                    assert_eq!(a.to_bits(), b.to_bits(), "mask {mask} {p:?}: {a} vs {b}");
+                let with = Scorer { starts: Some(cap.start_totals(&e.lm)), legal: sc.legal, sums: sc.sums, table: sc.table, lm: sc.lm, idx, cfg: sc.cfg, scratch: Default::default() };
+                let all: Vec<[Unit; 1]> = idx.prefixes().iter().map(|p| unit(p)).collect();
+                reads();
+                for (digit, want) in [(false, (all.len(), 0)), (true, (0, all.len()))] {
+                    let walked: Vec<f64> = all.iter().map(|u| sc.lp_z("<s>", digit, u)).collect();
+                    assert_eq!(reads(), (0, 0), "without the tables");
+                    let read: Vec<f64> = all.iter().map(|u| with.lp_z("<s>", digit, u)).collect();
+                    assert_eq!(reads(), want, "mask {mask}, digits before {digit}");
+                    for ((u, a), b) in all.iter().zip(&walked).zip(&read) {
+                        assert_eq!(a.to_bits(), b.to_bits(), "mask {mask} {:?}: {a} vs {b}", u[0].chars);
+                    }
+                    assert!(walked.iter().any(|x| x.is_finite()));
                 }
-                assert_eq!((read.starts as usize, read.hits, read.max_kept), (all.len(), 0, 0));
-                assert_eq!(walk.starts, 0);
+                // The digit counts of every finished syllable: the table's are the run's. The model's part of a finished syllable is walked.
+                let done: Vec<Unit> = idx.syllable_units();
+                let (_, run) = sc.table.after("<s>");
+                assert!(done.iter().map(|u| (sc.counts(u, run.clone()), with.counts(u, run.clone()))).all(|(a, b)| a == b) && reads() == (0, done.len()));
+                assert!(done.iter().any(|u| sc.counts(u, run.clone()).1 > 0), "premise: the run has words under them");
                 for c in ["下午", "的", "\u{1}no-such-word"] {
-                    let mut r = PlainReuse::default();
-                    assert_eq!(with.lp_z_reusing(c, false, &unit(&['ㄅ']), Some(&mut r)).to_bits(), sc.lp_z(c, false, &unit(&['ㄅ'])).to_bits());
-                    assert_eq!(r.starts, 0, "{c:?} is not the sentence start");
-                }
-                // The digit context of the sentence start: the sum and the count of its `P` run, for every prefix; other words' runs are walked.
-                let digit = |s: &Scorer, c: &str, p: &[char], r: &mut PlainReuse| match s.split_find(c, true, p, Some(r)) {
-                    Some(Found::Digit { sum_nv, seen, q, .. }) => (sum_nv, seen, q),
-                    _ => panic!("{c:?} {p:?}: a digit context"),
-                };
-                let (mut walk, mut read, mut most) = (PlainReuse::default(), PlainReuse::default(), 0);
-                for p in &all {
-                    let (a, b) = (digit(sc, "<s>", p, &mut walk), digit(&with, "<s>", p, &mut read));
-                    assert_eq!(a, b, "mask {mask} {p:?}: (Σ N, words, Q)");
-                    most = most.max(a.1);
-                }
-                assert!(most > 100, "premise: the run is long ({most})");
-                assert_eq!((read.starts, read.hits, read.start_digits as usize, walk.start_digits), (0, 0, all.len(), 0));
-                for c in ["下午", "的", "\u{1}no-such-word"] {
-                    let mut r = PlainReuse::default();
-                    assert_eq!(digit(&with, c, &['ㄅ'], &mut r), digit(sc, c, &['ㄅ'], &mut walk));
-                    assert_eq!(r.start_digits, 0, "{c:?} is not the sentence start");
+                    for digit in [false, true] {
+                        let u = unit(&['ㄅ']);
+                        assert_eq!(with.lp_z(c, digit, &u).to_bits(), sc.lp_z(c, digit, &u).to_bits());
+                    }
+                    assert_eq!(reads(), (0, 0), "{c:?} is not the sentence start");
                 }
             });
         }
     }
 
-    /// A prefix with no word (the bucket is not there): minus infinity from both, and the tables say there is nothing.
+    /// Every finished syllable after contexts of every kind, before and after digits, for both profiles, without packs, with the default ones and with all:
+    /// `lp_z` is the sum of its words within 1e-9, minus infinity exactly when it has none, and next to none are added up word by word.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "sums every syllable word by word: the release core job and make test-rust run it")]
+    fn a_finished_syllable_is_the_sum_of_its_words() {
+        let e = env();
+        for mask in [0, 29, crate::engine::PACK_ALL] {
+            let cap = capped(mask);
+            for profile in [Profile::Chat, Profile::Formal] {
+                with_scorer(&cap, profile, |sc, idx| {
+                    let mut st = Stats::default();
+                    let mut rng = Rng(0x5eed_0500 + mask as u64);
+                    FINISHED.with(|c| c.take());
+                    let (mut direct, mut calls) = (0, 0);
+                    for u in idx.syllable_units() {
+                        let some: Vec<&str> = ["<s>", "\u{1}no-such-word"].into_iter().chain((0..6).map(|_| e.ctxs[rng.next(e.ctxs.len())].as_str())).collect();
+                        for c in some {
+                            for digit in [false, true] {
+                                check_units(sc, c, digit, std::slice::from_ref(&u), &mut st);
+                                calls += 1;
+                            }
+                        }
+                    }
+                    let (n, by_word, most) = FINISHED.with(|c| c.take());
+                    direct += by_word;
+                    println!("finished syllables: mask {mask} {profile:?}: {calls} sums, {n} with words, {direct} added word by word, largest ratio of the rest {most:.3}, max |diff| {:.3e}, -inf {}, kinds {:?}", st.max_diff, st.neg_inf, st.kinds);
+                    assert!(st.kinds.iter().all(|&n| n > 0), "every kind of context: {:?}", st.kinds);
+                    assert!(direct * 1000 <= n, "more than 0.1% word by word");
+                });
+            }
+        }
+    }
+
+    /// Readings of common words taken over with only a rare word left: what is left is far smaller than what was taken away, so the words are added up one by
+    /// one, to the bits of `lp_z_whole`. No pack does this (`Index::without_readings`), so the shipped data never comes near the limit.
+    #[test]
+    fn a_syllable_with_little_left_is_added_up_word_by_word() {
+        use std::sync::Arc;
+        let e = env();
+        let core = Arc::new(crate::Lexicon::parse("ㄘㄡˊ 的 -1.5\nㄘㄡˊ 我 -1.6\nㄘㄡˊ 是 -1.7\nㄅㄚ 不 -2\n").unwrap());
+        let pack = "ㄘㄡˊ-ㄇㄚ\t䶵䶵\t-9\tacg\n";
+        let cap = CappedLexicon::with_packs(Arc::new(core.with_layer(pack).unwrap()), pack, "", &e.lm, None).unwrap();
+        let left = Index::without_readings(&cap, &e.lm, &["ㄘㄡˊ"]);
+        let u = [Unit { chars: "ㄘㄡ".chars().collect(), done: true, tone: Some('ˊ') }];
+        for profile in [Profile::Chat, Profile::Formal] {
+            with_index(&cap, &left, profile, |sc, idx| {
+                assert_eq!(compat_words(idx, &u).iter().map(|w| w.0.to_string()).collect::<Vec<_>>(), ["䶵䶵"], "premise: the core's words are gone");
+                for c in ["<s>", "的", "下午", "\u{1}no-such-word"] {
+                    for digit in [false, true] {
+                        FINISHED.with(|f| f.take());
+                        let z = sc.lp_z(c, digit, &u);
+                        let (n, direct, _) = FINISHED.with(|f| f.take());
+                        assert_eq!((n, direct), (1, 1), "{c:?} digit {digit}: word by word");
+                        let whole = sc.lp_z_whole(c, digit, &u);
+                        assert_eq!(z.to_bits(), whole.to_bits(), "{c:?} digit {digit}: {z} vs {whole}");
+                        assert!(z.is_finite());
+                    }
+                }
+            });
+        }
+    }
+
+    /// `compat_words` by its definition: the same words in the same order, for every syllable and prefix and for longer units.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "scans the shipped lexicon many times: the release core job and make test-rust run it")]
+    fn the_words_of_a_run_are_those_of_the_definition_in_its_order() {
+        let e = env();
+        for mask in [0, 29, crate::engine::PACK_ALL] {
+            let cap = capped(mask);
+            let idx = cap.predict_index(&e.lm);
+            let (mut n, scan) = (0, crate::predict::scan::Scan::new(idx));
+            let mut units: Vec<Vec<Unit>> = idx.syllable_units().into_iter().map(|u| vec![u]).chain(idx.prefixes().iter().map(|p| unit(p).to_vec())).collect();
+            units.extend(["ㄋㄧㄢˊㄉ", "ㄅㄨˋㄕˋ", "ㄧㄡˇㄧㄉ", "ㄓㄨㄥㄍㄨㄛˊ"].map(units_of));
+            for u in &units {
+                let bits = |v: Vec<(WordBuf<'_>, f64, Option<u32>)>| v.into_iter().map(|(w, lp, wid)| (w.to_string(), lp.to_bits(), wid)).collect::<Vec<_>>();
+                let want = bits(scan.words(u).into_iter().map(|h| (idx.hword(h), idx.hlp(h), idx.hwid(h))).collect());
+                n += want.len();
+                assert_eq!(bits(compat_words(idx, u)), want, "mask {mask} {}", crate::predict::units_str(u));
+            }
+            println!("words of runs: mask {mask}: {} queries, {n} words", units.len());
+            assert!(n > 100_000);
+        }
+    }
+
+    /// A prefix with no word: minus infinity from both, and the tables say there is nothing.
     #[test]
     fn a_prefix_without_words_is_minus_infinity() {
         let cap = capped(29);
         with_scorer(&cap, Profile::Chat, |sc, idx| {
             let p: Vec<char> = "ㄦㄦㄦ".chars().collect();
-            assert!(idx.prefix_sums(&p, 0).is_none());
+            assert!(idx.unit_sums(&unit(&p)[0], 0, true).is_none());
             for digit in [false, true] {
                 assert_eq!(sc.lp_z("下午", digit, &unit(&p)), f64::NEG_INFINITY);
                 assert_eq!(sc.lp_z_whole("下午", digit, &unit(&p)), f64::NEG_INFINITY);
             }
-        });
-    }
-
-    /// Contract slowkey-1 §3 item 2: with `pred-probe` on, `lp_z_probe` is `lp_z` bit for bit on the same path, and `compat` counts the seen words.
-    #[cfg(feature = "pred-probe")]
-    #[test]
-    fn the_probe_takes_the_path_of_lp_z_and_gives_its_bits() {
-        let (e, cap) = (env(), capped(29));
-        for profile in [Profile::Chat, Profile::Formal] {
-            with_scorer(&cap, profile, |sc, idx| {
-                for p in ["ㄧ", "ㄅ", "ㄉ", "ㄅㄧ", "ㄉㄧ"] {
-                    let u = unit(&p.chars().collect::<Vec<_>>());
-                    for c in ["<s>", "的", "下午", "價格", "\u{1}no-such-word"].into_iter().chain(e.ctxs.iter().step_by(40).map(String::as_str)) {
-                        for digit in [false, true] {
-                            let mut rec = SplitProbe::default();
-                            let z = sc.lp_z_probe(c, digit, &u, &mut rec, None);
-                            assert_eq!(z.to_bits(), sc.lp_z(c, digit, &u).to_bits(), "{c:?} {p} digit {digit}");
-                            assert_eq!(rec.bucket, idx.probe_first_bucket_len(&u));
-                            assert!(rec.compat < rec.bucket, "{c:?} {p} digit {digit}: {} seen words scored of a bucket of {}", rec.compat, rec.bucket);
-                            assert_eq!(rec.digit_branch, digit);
-                            // Contract digits-plain-reuse step 0: the plain walk is counted (and only it), every seen word is walked.
-                            if digit {
-                                assert_eq!((rec.walked, rec.chain, rec.walk_ns), (0, 0, 0));
-                            } else {
-                                assert!(rec.chain <= rec.walked && rec.compat <= rec.walked, "{c:?} {p}");
-                            }
-                        }
-                    }
-                }
-                // Contract digits-plain-reuse step 1: the probe goes the same path with the kept list; it says so, walks fewer words, and gives the same bits.
-                let (u1, u2) = (unit(&['ㄅ']), unit(&['ㄅ', 'ㄧ']));
-                for c in ["<s>", "的", "下午"] {
-                    let mut r = PlainReuse::default();
-                    let (mut a, mut b) = (SplitProbe::default(), SplitProbe::default());
-                    sc.lp_z_probe(c, false, &u1, &mut a, Some(&mut r));
-                    let z = sc.lp_z_probe(c, false, &u2, &mut b, Some(&mut r));
-                    assert_eq!(z.to_bits(), sc.lp_z(c, false, &u2).to_bits(), "{c:?}");
-                    assert!(!a.reused && b.reused, "{c:?}: the first call walks the row, the second the kept list");
-                    assert_eq!(b.walked, a.compat, "{c:?}: the kept list is what the first call found");
-                    assert!(b.walked < a.walked || a.walked == a.compat, "{c:?}");
-                    let mut full = SplitProbe::default();
-                    sc.lp_z_probe(c, false, &u2, &mut full, None);
-                    assert!(!full.reused && full.walked == a.walked && full.compat == b.compat, "{c:?}: the same words scored");
-                }
-                // A tail that is not one unfinished unit sums the whole bucket: the same bits, `compat` the words of the bucket.
-                let u = units_of("ㄋㄧㄢˊㄉ");
-                for digit in [false, true] {
-                    let mut rec = SplitProbe::default();
-                    let z = sc.lp_z_probe("下午", digit, &u, &mut rec, None);
-                    assert_eq!(z.to_bits(), sc.lp_z("下午", digit, &u).to_bits());
-                    assert_eq!(rec.compat, compat_words(idx, &u).len());
-                }
-            });
-        }
-    }
-
-    /// The seen words of a plain `Found` as (model id, count, score bits); `None` for the other kinds and for no `Found`.
-    fn plain_seen_bits(f: &Option<Found<'_>>) -> Option<Vec<(u32, u32, u64)>> {
-        match f {
-            Some(Found::Plain { seen, .. }) => Some(seen.iter().map(|&(w, k, lp)| (w, k, lp.to_bits())).collect()),
-            _ => None,
-        }
-    }
-
-    /// `split_find` for `p` with and without the kept list: the same words in the same order with the same score bits, and the same `lp_z` bits.
-    /// Returns whether the kept list was walked.
-    fn same_both_ways(sc: &Scorer, r: &mut PlainReuse, c: &str, p: &[char]) -> bool {
-        let before = r.hits;
-        let (a, b) = (sc.split_find(c, false, p, None), sc.split_find(c, false, p, Some(&mut *r)));
-        assert_eq!(plain_seen_bits(&a), plain_seen_bits(&b), "{c:?} {p:?}: the seen words");
-        assert_eq!(sc.split_total(a).to_bits(), sc.split_total(b).to_bits(), "{c:?} {p:?}: lp_z");
-        r.hits > before
-    }
-
-    /// Contract digits-plain-reuse §3 item 2: 2,000 seeded (context, p1, p2) on the shipped lexicon and model, with no layer and with the four default packs, in both profiles; the
-    /// contexts include a sentence start, a context the model does not have and every kind of row. `p2` starts with `p1`, except every 5th triple (no hit then).
-    #[test]
-    fn the_kept_list_gives_the_walk_of_the_whole_row() {
-        let e = env();
-        for (mask, profile) in [(0, Profile::Chat), (29, Profile::Chat), (29, Profile::Formal)] {
-            let cap = capped(mask);
-            with_scorer(&cap, profile, |sc, idx| {
-                let all = idx.prefixes();
-                let longer: Vec<&Vec<char>> = all.iter().filter(|p| p.len() >= 2).collect();
-                let (mut rng, mut hits, mut misses, mut longest) = (Rng(0x5eed_0100 + mask as u64), 0, 0, 0);
-                for i in 0..2000 {
-                    let c = if i % 50 == 0 { "<s>" } else { e.ctxs[rng.next(e.ctxs.len())].as_str() };
-                    let p2 = longer[rng.next(longer.len())];
-                    let p1: Vec<char> = if i % 5 == 4 { all[rng.next(all.len())].iter().take(1).copied().collect() } else { p2[..1].to_vec() };
-                    let mut r = PlainReuse::default();
-                    // p1 builds the list (or has no words and builds nothing); p2 walks it when it can.
-                    assert!(!same_both_ways(sc, &mut r, c, &p1) || p1.len() > 1);
-                    let hit = same_both_ways(sc, &mut r, c, p2);
-                    assert!(!hit || p2.starts_with(&p1), "{c:?} {p1:?} {p2:?}: walked a list of another prefix");
-                    if i % 5 != 4 && sc.idx.pid(&p1).is_some() && idx.prefix_sums(&p1, 0).is_some() {
-                        assert!(hit, "{c:?} {p1:?} {p2:?}: the list of p1 was not walked");
-                    }
-                    // A third call on the same list: the list was not changed by the call that walked it.
-                    if hit {
-                        assert!(same_both_ways(sc, &mut r, c, p2), "{c:?} {p2:?}: the list changed");
-                    }
-                    longest = longest.max(r.max_kept);
-                    (hits, misses) = (hits + hit as usize, misses + !hit as usize);
-                }
-                println!("kept list: mask {mask} {profile:?}: {hits} walked the list, {misses} did not, longest list {longest}");
-                assert!(hits > 1000 && longest > 0);
-            });
-        }
-    }
-
-    /// Contract digits-plain-reuse §1 step 1, what empties the list: another context, the backspace to a unit of length 0 (`clear`), another model, another
-    /// lexicon (packs), another profile (`bind`). After each, the next call of a longer prefix walks the whole row, and still gives the same words.
-    #[test]
-    fn what_empties_the_kept_list() {
-        use std::sync::Arc;
-        let (e, cap) = (env(), capped(29));
-        let (p1, p2): (Vec<char>, Vec<char>) = ("ㄅ".chars().collect(), "ㄅㄧ".chars().collect());
-        with_scorer(&cap, Profile::Chat, |sc, _| {
-            let built = |r: &mut PlainReuse| {
-                r.clear();
-                assert!(!same_both_ways(sc, r, "下午", &p1));
-                assert!(r.max_kept > 0);
-            };
-            let mut r = PlainReuse::default();
-            built(&mut r);
-            assert!(same_both_ways(sc, &mut r, "下午", &p2), "premise: the list is walked");
-            // The context changes.
-            for other in ["<s>", "的", "\u{1}no-such-word"] {
-                assert!(!same_both_ways(sc, &mut r, other, &p2), "context {other:?}");
-            }
-            // The backspace to a unit of length 0.
-            built(&mut r);
-            r.clear();
-            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "after clear");
-            // A new run: the list of the run before is not walked, the counts start again, and the buffer is the same allocation.
-            built(&mut r);
-            assert!(same_both_ways(sc, &mut r, "下午", &p2));
-            let (cap, at) = (r.kept.capacity(), r.kept.as_ptr());
-            r.new_run();
-            assert_eq!((r.hits, r.max_kept), (0, 0));
-            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "after new_run: the list of the run before");
-            assert!(!same_both_ways(sc, &mut r, "下午", &p1) && r.kept.capacity() == cap && r.kept.as_ptr() == at, "the buffer is kept across runs");
-            // The prefix is not longer, or does not start with the kept one.
-            built(&mut r);
-            for p in [&p1[..], &"ㄉㄧ".chars().collect::<Vec<_>>()[..]] {
-                assert!(!same_both_ways(sc, &mut r, "下午", p), "{p:?}");
-            }
-            assert!(same_both_ways(sc, &mut r, "下午", &p2), "the calls that did not walk the list left it as it was");
-            // A prefix of one symbol is always walked over the row and replaces the list (the first symbol of a new unit).
-            let (q1, q2): (Vec<char>, Vec<char>) = ("ㄧ".chars().collect(), "ㄧㄠ".chars().collect());
-            assert!(!same_both_ways(sc, &mut r, "下午", &q1));
-            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "the list of ㄧ replaced the list of ㄅ");
-            assert!(same_both_ways(sc, &mut r, "下午", &q2));
-            // Another model, another lexicon, another profile: `bind` empties it; the same three bound again leave it.
-            let (lm, lex) = (Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap()), Arc::new(capped(29)));
-            let (lm2, lex2) = (Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap()), Arc::new(capped(0)));
-            built(&mut r);
-            r.bind(&lm, &lex, Profile::Chat, true);
-            built(&mut r);
-            r.bind(&lm, &lex, Profile::Chat, true);
-            assert!(same_both_ways(sc, &mut r, "下午", &p2), "bound again to the same: kept");
-            for (l, c, pr) in [(&lm2, &lex, Profile::Chat), (&lm, &lex2, Profile::Chat), (&lm, &lex, Profile::Formal)] {
-                built(&mut r);
-                r.bind(&lm, &lex, Profile::Chat, true);
-                built(&mut r);
-                r.bind(l, c, pr, true);
-                assert!(!same_both_ways(sc, &mut r, "下午", &p2), "model, lexicon or profile changed");
-            }
-            // The switch off: never built, never walked.
-            r.bind(&lm, &lex, Profile::Chat, false);
-            assert!(!same_both_ways(sc, &mut r, "下午", &p1) && !same_both_ways(sc, &mut r, "下午", &p2));
-            let _ = e;
         });
     }
 
@@ -2729,7 +2507,7 @@ mod lpz_tests {
         for mask in [0u32, 29, 1, 4, 8, 16] {
             let cap = capped(mask);
             let idx = cap.predict_index(&e.lm);
-            let (core, layer) = idx.lpz_bytes();
+            let [core, layer] = idx.order_bytes();
             let words = idx.digit_words_shared(&e.table.all_words());
             let digits = DigitSums::build(&e.table, idx, &words).bytes();
             let (c, l, d): (usize, usize, usize) = (core.iter().map(|x| x.1).sum(), layer.iter().map(|x| x.1).sum(), digits.iter().map(|x| x.1).sum());
