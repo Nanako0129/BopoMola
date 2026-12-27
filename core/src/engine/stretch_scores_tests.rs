@@ -1240,6 +1240,78 @@ fn the_c_interface_hands_the_scores_on() {
     }
 }
 
+/// SJTL0007 (`[EOS]`) × `#638` kept-scores contract:
+/// (1) memoized run matches fresh `run_before()` bit-for-bit on choices, keys (using V7 `ctx - 2 - n`
+///     budget), and LLs while skipping already-scored stretches (`asked` drops);
+/// (2) same key with reordered candidates does NOT reuse LLs;
+/// (3) changing left context, switching models (`set_tinylm`), `trim_memory`, and `reset` drop and
+///     zero all kept scores.
+#[test]
+fn v7_eos_kept_scores_match_fresh_and_respect_order_context_and_clear() {
+    let v7_bytes = std::fs::read(root().join("eval/golden/tinylm-tiny/tiny-int8-v7.sjtl")).unwrap();
+    let v7 = Arc::new(TinyLm::parse(&v7_bytes).unwrap());
+    assert!(v7.use_eos(), "premise: SJTL0007 model");
+
+    let mut e = engine();
+    e.set_tinylm(Some(v7.clone()));
+    e.set_left_context("昨天下午我們，");
+    typed(&mut e, "ㄊㄚ ， ㄊㄚ ，");
+    assert_eq!(scores(&e), 2, "premise: first two stretches kept under SJTL0007");
+
+    // Typing a third stretch reuses the first two V7 stretches' kept scores bit-for-bit.
+    press(&mut e, &keys_of("ㄊㄚ"));
+    let j = e.take_rerank_job().expect("premise: a job");
+    assert_eq!(j.kept_scores().0, 2, "two kept V7 stretches handed to next job");
+    assert_belongs(&j.held(), &j, "v7 before run");
+    let (r, asked) = asks(&j);
+    let (want, lls) = j.run_before();
+    assert_same(&r, &want, "v7 memo vs fresh");
+    assert!(asked <= 1, "v7 memo must skip first two stretches, asked={asked}");
+    let held = j.held();
+    assert_eq!(held.len(), 3, "all three V7 stretches kept after run");
+    for (i, item) in held.iter().enumerate() {
+        if let Some(ref want_ll) = lls[i] {
+            assert_eq!(bits(&item.ll), bits(want_ll), "v7 stretch {i} LL bit-for-bit");
+        }
+    }
+
+    // Same key with reordered candidates must NOT reuse LLs.
+    let item0 = &held[0];
+    let key0 = key_of(item0);
+    let cands0 = cands_of(item0);
+    assert!(cands0.len() >= 2, "premise: at least 2 candidates");
+    let refs0: Vec<&str> = cands0.iter().map(String::as_str).collect();
+    assert!(item0.scores(&key0, &refs0).is_some(), "exact key + order hits");
+    let mut rev_refs = refs0.clone();
+    rev_refs.swap(0, 1);
+    assert!(item0.scores(&key0, &rev_refs).is_none(), "reordered candidates must miss");
+    assert!(item0.scores(&format!("{key0}一"), &refs0).is_none(), "changed key must miss");
+
+    // Changing left context clears kept scores.
+    let counts = e.score_counts.clone();
+    drop((held, j));
+    e.set_left_context("今天早上他們，");
+    assert_eq!(scores(&e), 0, "changing left context clears kept V7 scores");
+
+    // Re-populate, then verify model switch (`set_tinylm`) clears kept scores.
+    typed(&mut e, "ㄊㄚ ，");
+    assert!(scores(&e) >= 1, "premise: repopulated");
+    e.set_tinylm(Some(v7.clone()));
+    assert_eq!(scores(&e), 0, "model switch clears kept V7 scores");
+
+    // Re-populate, then verify `trim_memory` and `reset` clear and zero all items.
+    typed(&mut e, "ㄊㄚ ，");
+    assert!(scores(&e) >= 1, "premise: repopulated before trim");
+    e.trim_memory();
+    assert_eq!(scores(&e), 0, "trim_memory clears kept V7 scores");
+    typed(&mut e, "ㄊㄚ ，");
+    assert!(scores(&e) >= 1, "premise: repopulated before reset");
+    let _ = e.reset(ResetMode::Discard);
+    assert_eq!(scores(&e), 0, "reset clears kept V7 scores");
+    drop(e);
+    counts.all_gone("v7 eos kept scores");
+}
+
 /// How many rows the model computes with and without kept scores, by the size of the composition: ten compositions of up to eight public sentences each. Run by
 /// hand (`--ignored --nocapture`); nothing depends on the numbers.
 #[test]

@@ -424,5 +424,90 @@ class TestSepKeys(unittest.TestCase):
         self.assertEqual(tinylm.ll_many(m, [("", "丙\0")], sep_keys=True)[0], tinylm.ll_many(m, [("", "丙\0")])[0])   # a candidate's NUL: UNK
 
 
+class TestExportV7AndEos(unittest.TestCase):
+    """SJTL0007 ([SEP] + [EOS], flags=3, V=chars+5) export, round-trip, CLI validation, and numpy reference parity."""
+
+    def test_v7_roundtrip_f32_and_int8_and_cli_errors(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        npz = os.path.join(td.name, "m7.npz")
+        tinylm.save_params(npz, tinylm.random_params(list(CHARS), 1, 8, 2, seed=9, n_extra=2), CHARS, 1, 2, extra_tokens=["[SEP]", "[EOS]"])
+        ng = os.path.join(td.name, "ng.sjlm")
+        open(ng, "wb").write(b"dummy-ngram")
+        sha = hashlib.sha256(b"dummy-ngram").digest()
+        levels = (1.0, 2.0, 0.25, 0.5, 1.5, 0.0, 1.2, 2.0, 0.5, 1.8, 2.0, 0.0)
+
+        for wt in ("f32", "int8"):
+            out = os.path.join(td.name, f"m7-{wt}.sjtl")
+            ver = ex.export(npz, out, wt, (0.3, 2.0, 0.25), (1.8, 2.0, 0.0), sha, levels, ex.NO_KN, left_len=62, boundary_k=4, eos=True)
+            self.assertEqual(ver, 7)
+            head, chars, params = ex.read_sjtl(out)
+            self.assertEqual((head["version"], head["flags"], head["left_len"], head["boundary_k"], head["eos"]), (7, 3, 62, 4, True))
+            self.assertEqual(head["V"], len(CHARS) + 5)
+            self.assertEqual("".join(chars), CHARS)
+            self.assertEqual(params["emb"].shape, (len(CHARS) + 5, 8))
+
+        # CLI --eos round-trip and negative usage errors (writing nothing on failure)
+        cli_out = os.path.join(td.name, "cli7.sjtl")
+        base_argv = [
+            "--npz", npz, "--out", cli_out, "--type", "int8", "--ngram-model", ng,
+            "--chat", "0.3", "2.0", "0.25", "--formal", "1.8", "2.0", "0.0",
+            "--levels", *(str(x) for x in levels),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ex.main(base_argv + ["--left-len", "62", "--boundary", "4", "--eos"])
+        self.assertIn("version 7", buf.getvalue())
+        self.assertIn(", eos)", buf.getvalue())
+        self.assertTrue(ex.read_sjtl(cli_out)[0]["eos"])
+
+        bad_out = os.path.join(td.name, "bad7.sjtl")
+        bad_base = [bad_out if x == cli_out else x for x in base_argv]
+        for extra_args in (["--eos"], ["--left-len", "62", "--eos"], ["--left-len", "62", "--boundary", "4"]):
+            if os.path.exists(bad_out):
+                os.remove(bad_out)
+            with self.assertRaises((SystemExit, ValueError)), contextlib.redirect_stderr(io.StringIO()):
+                ex.main(bad_base + extra_args)
+            self.assertFalse(os.path.exists(bad_out), extra_args)
+
+        # v6 npz (extra_tokens=["[SEP]"]) must fail under --eos without writing output
+        npz6 = os.path.join(td.name, "m6.npz")
+        tinylm.save_params(npz6, tinylm.random_params(list(CHARS), 1, 8, 2, seed=9, n_extra=1), CHARS, 1, 2, extra_tokens=["[SEP]"])
+        with self.assertRaises(ValueError):
+            ex.export(npz6, bad_out, "int8", (0.3, 2.0, 0.25), (1.8, 2.0, 0.0), sha, levels, ex.NO_KN, left_len=62, boundary_k=4, eos=True)
+        self.assertFalse(os.path.exists(bad_out))
+
+    def test_vocab_ll_many_and_key_b_eos_semantics(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        # Custom ctx = 16 to verify ll_many uses model.ctx instead of global CTX = 64
+        npz = os.path.join(td.name, "m7ctx16.npz")
+        tinylm.save_params(npz, tinylm.random_params(list(CHARS), 1, 8, 2, seed=19, ctx=16, n_extra=2), CHARS, 1, 2, ctx=16, extra_tokens=["[SEP]", "[EOS]"])
+        m = tinylm.NumpyLM(npz)
+        self.assertEqual((m.vocab.sep_id, m.vocab.eos_id), (len(CHARS) + 3, len(CHARS) + 4))
+        self.assertEqual(tinylm.ll_many(m, [("甲\0乙", "")], sep_keys=True, append_eos=True)[0], 0.0)
+        ll_eos = tinylm.ll_key_b(m, "甲\0乙", "丙", append_eos=True)
+        ll_no_eos = tinylm.ll_key_b(m, "甲\0乙", "丙", append_eos=False)
+        self.assertNotEqual(ll_eos, ll_no_eos)
+        # ctx = 16: len(c) == 14 (ctx - 2) ok with append_eos=True, len(c) == 15 (ctx - 1) raises ValueError; append_eos=False allows 15
+        self.assertTrue(np.isfinite(tinylm.ll_many(m, [("甲", "丙" * 14)], sep_keys=True, append_eos=True)[0]))
+        with self.assertRaises(ValueError):
+            tinylm.ll_many(m, [("", "丙" * 15)], sep_keys=True, append_eos=True)
+        self.assertTrue(np.isfinite(tinylm.ll_many(m, [("", "丙" * 15)], sep_keys=True, append_eos=False)[0]))
+
+        # key_b(eos=True) uses keep = ctx - 2 - n
+        han = lambda c: c in "好熱今天真"   # noqa: E731
+        self.assertEqual(tinylm.key_b("好熱", 62, 62, 1, han, ctx=64, eos=True), "")
+        self.assertEqual(tinylm.key_b("好熱", 61, 62, 1, han, ctx=64, eos=True), "熱")
+        for n in (1, 5, 40, 61, 62):
+            self.assertLessEqual(2 + len(tinylm.key_b("好熱，" * 40, n, 62, 1, han, ctx=64, eos=True)) + n, 64)
+
+    def test_v7_committed_goldens_match_generator(self):
+        g = os.path.join(tinylm.ROOT, "eval", "golden", "tinylm-tiny")
+        for name, b in gen_tinylm_tiny.build().items():
+            if name.endswith("v7.tsv") or name.endswith("v7.sjtl"):
+                self.assertEqual(b, open(os.path.join(g, name), "rb").read(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

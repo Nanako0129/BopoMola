@@ -912,7 +912,7 @@ impl PredJob {
             }
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
-            let key = tl.key_for_len(&next_q.before, n);
+            let key = tl.key_for_pred_chain(&next_q.before, n);
             #[cfg(test)]
             crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
             // In the epoch the row was planned in, as below: an engine being freed or a trim moves the epoch without planning a newer row.

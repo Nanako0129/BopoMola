@@ -1056,7 +1056,7 @@ fn pred_chain_async_sync_equivalence_and_model_fusion() {
     let tl = core::tinylm::TinyLm::load(&root().join("data/lm/tinylm.sjtl")).unwrap();
     let cfg = s.lm.scoring(Profile::Chat);
     let max_len = next_items_model.iter().map(|w| w.chars().count()).max().unwrap_or(1);
-    let key_str = tl.key_for_len("我想明天", max_len);
+    let key_str = tl.key_for_pred_chain("我想明天", max_len);
     let words_ref: Vec<&str> = next_items_model.iter().map(|w| w.as_str()).collect();
     let lls = tl.ll_pred(&words_ref, &key_str).expect("scratch free").expect("ll_pred ok");
     let fused: Vec<f64> = next_items_model

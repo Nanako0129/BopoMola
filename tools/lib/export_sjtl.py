@@ -35,7 +35,10 @@ Layout (little-endian; docs/spec/semantic-rerank.md §2.1, version 2 in docs/spe
   version 6 (256)     the same 248 bytes with magic "SJTL0006" and version 6, then u32 flags (248; bit 0 = boundary format, no other bit)
                       and u32 K (252; the policy-key threshold in Han characters, 1 <= K <= ctx - 2 with bit 0, else 0). With bit 0 the
                       npz's extra_tokens is ["[SEP]"], V = characters + 4 and [SEP] is id V - 1, not in the code point list
-  vocab               (V - 3) x u32 code points (V - 4 with the boundary flag), ids 3 on (ids 0 / 1 / 2 are PAD / UNK / BOS, as in tinylm.Vocab)
+  version 7 (256)     the same 256-byte layout with magic "SJTL0007", version 7, u32 flags (248; must be 3 = [SEP] | [EOS]), and
+                      u32 K (252; 1 <= K <= ctx - 2). The npz's extra_tokens is ["[SEP]", "[EOS]"], V = characters + 5, [SEP] is
+                      id V - 2 and [EOS] is id V - 1, neither in the code point list
+  vocab               (V - 3) x u32 code points (V - 4 with v6 boundary flag; V - 5 with v7 [SEP]+[EOS]), ids 3 on (ids 0 / 1 / 2 are PAD / UNK / BOS, as in tinylm.Vocab)
   tensors, in this order (no per-tensor header; the shapes come from the header; keep this list identical to core/src/tinylm.rs):
                       emb (V, d), pos (ctx, d), lnf_w (d), lnf_b (d), then for each layer 0 .. n_layer - 1, tinylm.LAYER_KEYS:
                       ln1_w (d), ln1_b (d), qkv_w (d, 3d), qkv_b (3d), proj_w (d, d), proj_b (d), ln2_w (d), ln2_b (d),
@@ -66,7 +69,10 @@ NO_KN = bytes(32)                 # version 4: the side file hash right after LE
 KN_MAGIC = b"SJKN0002"            # tools/kn_cont.py: magic, u32 V, the model's SHA-256 (offset 12), ...
 MAGIC_V5, VERSION_V5 = b"SJTL0005", 5
 MAGIC_V6, VERSION_V6 = b"SJTL0006", 6
+MAGIC_V7, VERSION_V7 = b"SJTL0007", 7
 SEP_TOKEN = "[SEP]"
+EOS_TOKEN = "[EOS]"
+FLAG_SEP, FLAG_EOS = 1, 2
 MAX_DELTA = 1000.0                # the range core/src/tinylm.rs accepts
 F32, INT8 = 0, 1
 HEADER = struct.Struct("<8s7I4d32s")
@@ -108,22 +114,30 @@ def check_kn_side(side, ngram_sha):
     return hashlib.sha256(side).digest()
 
 
-def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, left_len=None, boundary_k=None):
+def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, left_len=None, boundary_k=None, eos=False):
     """Write `out` from the .npz at `npz`. wtype "f32" | "int8"; chat / formal = (alpha, tau) for version 1, or both
     (alpha, tau, delta) for version 2; with `levels` (12 floats: chat conservative, chat aggressive, formal conservative, formal
     aggressive, each alpha, tau, delta) version 3, or version 4 when `kn_sha` (32 bytes, NO_KN for tuned without Kneser-Ney) is
     given too; with `left_len` (needs `kn_sha`) version 5, with `boundary_k` too (needs `left_len`; the npz must carry
-    extra_tokens ["[SEP]"]) version 6; ngram_sha = 32 bytes. Returns the version written. Bad parameters raise before anything is written."""
+    extra_tokens ["[SEP]"]) version 6, with `eos=True` too (needs `boundary_k`; the npz must carry extra_tokens ["[SEP]", "[EOS]"])
+    version 7; ngram_sha = 32 bytes. Returns the version written. Bad parameters raise before anything is written."""
     check_params(chat, formal, levels)
     if kn_sha is not None and (levels is None or len(kn_sha) != 32):
         raise ValueError("a side file hash needs levels (version 4) and 32 bytes")
     v2 = len(chat) == 3
     if left_len is not None and kn_sha is None:
         raise ValueError("a left-context length needs levels (version 4's fields)")
+    if eos and boundary_k is None:
+        raise ValueError("--eos needs --boundary (and --left-len)")
     if boundary_k is not None and left_len is None:
         raise ValueError("--boundary needs --left-len")
     if left_len is not None and kn_sha is not None:
-        version, magic = (VERSION_V6, MAGIC_V6) if boundary_k is not None else (VERSION_V5, MAGIC_V5)
+        if eos:
+            version, magic = VERSION_V7, MAGIC_V7
+        elif boundary_k is not None:
+            version, magic = VERSION_V6, MAGIC_V6
+        else:
+            version, magic = VERSION_V5, MAGIC_V5
     elif kn_sha is not None:
         version, magic = VERSION_V4, MAGIC_V4
     else:
@@ -134,10 +148,11 @@ def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, l
     if len(set(chars)) != len(chars) or any(len(c) != 1 for c in chars):
         raise ValueError("vocabulary: duplicate or multi-character entries")
     extra = [str(t) for t in z["extra_tokens"]] if "extra_tokens" in z.files else None
-    if (extra is not None) != (boundary_k is not None) or (extra is not None and extra != [SEP_TOKEN]):
-        raise ValueError(f"extra_tokens {extra} do not match --boundary (needs exactly {[SEP_TOKEN]}; none without it)")
+    want_extra = [SEP_TOKEN, EOS_TOKEN] if eos else ([SEP_TOKEN] if boundary_k is not None else None)
+    if extra != want_extra:
+        raise ValueError(f"extra_tokens {extra} do not match flags (expected {want_extra})")
     d = z["emb"].shape[1]
-    V = len(chars) + 3 + (extra is not None)
+    V = len(chars) + 3 + (len(extra) if extra is not None else 0)
     if left_len is not None and not 1 <= left_len <= ctx - 2:
         raise ValueError(f"left_len {left_len} outside [1, {ctx - 2}]")
     if boundary_k is not None and not 1 <= boundary_k <= ctx - 2:
@@ -162,7 +177,7 @@ def export(npz, out, wtype, chat, formal, ngram_sha, levels=None, kn_sha=None, l
     if left_len is not None:
         parts.append(struct.pack("<I", left_len))
     if boundary_k is not None:
-        parts.append(struct.pack("<2I", 1, boundary_k))
+        parts.append(struct.pack("<2I", (FLAG_SEP | FLAG_EOS) if eos else FLAG_SEP, boundary_k))
     parts.append(struct.pack(f"<{len(chars)}I", *(ord(c) for c in chars)))
     for name, shape in shapes:
         # ValueError, not assert: under python -O a transposed tensor of the right size would export silently wrong weights
@@ -187,7 +202,8 @@ def read_sjtl(path):
     core/src/tinylm.rs."""
     b = open(path, "rb").read()
     magic, version, wt, n_layer, n_head, d, ctx, V, ca, ct, fa, ft, sha = HEADER.unpack_from(b, 0)
-    known = ((MAGIC, VERSION), (MAGIC_V2, VERSION_V2), (MAGIC_V3, VERSION_V3), (MAGIC_V4, VERSION_V4), (MAGIC_V5, VERSION_V5), (MAGIC_V6, VERSION_V6))
+    known = ((MAGIC, VERSION), (MAGIC_V2, VERSION_V2), (MAGIC_V3, VERSION_V3), (MAGIC_V4, VERSION_V4),
+             (MAGIC_V5, VERSION_V5), (MAGIC_V6, VERSION_V6), (MAGIC_V7, VERSION_V7))
     assert (magic, version) in known and wt in (F32, INT8)
     at = HEADER.size
     delta, levels, kn_sha = (0.0, 0.0), None, NO_KN
@@ -200,7 +216,7 @@ def read_sjtl(path):
     if version >= VERSION_V4:
         kn_sha = b[at:at + 32]
         at += 32
-    left_len, flags, boundary_k = None, 0, None
+    left_len, flags, boundary_k, use_eos = None, 0, None, False
     if version >= VERSION_V5:
         (left_len,) = struct.unpack_from("<I", b, at)
         at += 4
@@ -208,9 +224,16 @@ def read_sjtl(path):
     if version == VERSION_V6:
         flags, k = struct.unpack_from("<2I", b, at)
         at += 8
-        assert flags in (0, 1) and (1 <= k <= ctx - 2 if flags else k == 0), "bad flags or K"
+        assert flags in (0, FLAG_SEP) and (1 <= k <= ctx - 2 if flags else k == 0), "bad flags or K"
         boundary_k = k if flags else None
-    n_chars = V - 3 - (boundary_k is not None)
+    elif version == VERSION_V7:
+        flags, k = struct.unpack_from("<2I", b, at)
+        at += 8
+        assert flags == (FLAG_SEP | FLAG_EOS) and 1 <= k <= ctx - 2, "bad v7 flags or K"
+        boundary_k, use_eos = k, True
+    specials = 3 + int(boundary_k is not None) + int(use_eos)
+    assert V >= specials, "V smaller than specials"
+    n_chars = V - specials
     chars = [chr(c) for c in struct.unpack_from(f"<{n_chars}I", b, at)]
     at += 4 * n_chars
     params = {}
@@ -227,7 +250,7 @@ def read_sjtl(path):
             at += 4 * n
     assert at == len(b), "trailing bytes"
     head = dict(version=version, wtype=wt, n_layer=n_layer, n_head=n_head, d=d, ctx=ctx, V=V, chat=(ca, ct), formal=(fa, ft), delta=delta,
-                levels=levels, ngram_sha=sha, kn_sha=kn_sha, left_len=left_len, flags=flags, boundary_k=boundary_k)
+                levels=levels, ngram_sha=sha, kn_sha=kn_sha, left_len=left_len, flags=flags, boundary_k=boundary_k, eos=use_eos)
     return head, chars, params
 
 
@@ -244,14 +267,18 @@ def main(argv=None):
                     help="with --levels: the Kneser-Ney side file the parameters were tuned with; its SHA-256 goes into the header")
     ap.add_argument("--left-len", type=int, metavar="L", help="version 5 (needs --levels): the left-context length the model declares")
     ap.add_argument("--boundary", type=int, metavar="K",
-                    help="version 6 (needs --left-len): boundary format with policy-key threshold K; the npz needs extra_tokens ['[SEP]']")
+                    help="version 6/7 (needs --left-len): boundary format with policy-key threshold K; the npz needs extra_tokens ['[SEP]'] (or ['[SEP]', '[EOS]'] with --eos)")
+    ap.add_argument("--eos", action="store_true",
+                    help="version 7 (needs --boundary and --left-len): [SEP]+[EOS] format (flags=3); the npz needs extra_tokens ['[SEP]', '[EOS]']")
     a = ap.parse_args(argv)
     if a.left_len is not None and a.levels is None:
-        ap.error("--left-len needs --levels (versions 5 and 6 build on version 4)")
+        ap.error("--left-len needs --levels (versions 5 to 7 build on version 4)")
+    if a.eos and a.boundary is None:
+        ap.error("--eos needs --boundary (and --left-len)")
     if a.boundary is not None and a.left_len is None:
         ap.error("--boundary needs --left-len")
     if a.kn_side is not None and a.levels is None:
-        ap.error("--kn-side needs --levels (only version 4 records the side file)")
+        ap.error("--kn-side needs --levels (only version 4+ records the side file)")
     try:
         check_params(a.chat, a.formal, a.levels)      # argument mistakes are usage errors; a bad model file keeps its traceback
     except ValueError as e:
@@ -268,14 +295,14 @@ def main(argv=None):
                 kn_sha = check_kn_side(side, sha)
             except ValueError as e:
                 ap.error(str(e))
-    version = export(a.npz, a.out, a.type, a.chat, a.formal, sha, a.levels, kn_sha, a.left_len, a.boundary)
+    version = export(a.npz, a.out, a.type, a.chat, a.formal, sha, a.levels, kn_sha, a.left_len, a.boundary, eos=a.eos)
     deltas = f"delta chat {a.chat[2]!r} formal {a.formal[2]!r}" if version >= VERSION_V2 else "no delta"
     if version >= VERSION_V3:
         deltas += f", levels {' '.join(repr(x) for x in a.levels)}"
     if version >= VERSION_V4:
         deltas += f", kn.sjkn sha256 {kn_sha.hex() if kn_sha != NO_KN else 'none (tuned without Kneser-Ney)'}"
     if a.left_len is not None:
-        deltas += f", left-len {a.left_len}" + (f", boundary K {a.boundary}" if a.boundary is not None else "")
+        deltas += f", left-len {a.left_len}" + (f", boundary K {a.boundary}" if a.boundary is not None else "") + (", eos" if a.eos else "")
     print(f"wrote {a.out} ({os.path.getsize(a.out)} bytes, {a.type}, version {version}, {deltas}); "
           f"sjtl sha256 {hashlib.sha256(open(a.out, 'rb').read()).hexdigest()}")
 
