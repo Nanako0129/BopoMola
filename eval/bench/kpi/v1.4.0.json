@@ -1,0 +1,90 @@
+{
+ "holdout_news_formal": {
+  "broken": 1,
+  "fixed": 10,
+  "n": 150,
+  "p": 0.01171875,
+  "rows_sha256": "344432589b80d168e297b6009e522b954b3e9b54615f023c9d128c065086a203",
+  "top1": 147
+ },
+ "holdout_talk_chat": {
+  "broken": 6,
+  "fixed": 6,
+  "n": 150,
+  "p": 1.0,
+  "rows_sha256": "743d3687f74e43c9a0d5ea40f7c6b463cb360b0e60bd7bd5b11265f291d984d3",
+  "top1": 131
+ },
+ "replay": {
+  "dev302": {
+   "n": 302,
+   "off": {
+    "autocommits": 0,
+    "final_ok": 302,
+    "guard_rows": 0,
+    "guard_skips": 0,
+    "kyss": 0.9949,
+    "n": 302,
+    "picks_per100": 0.39,
+    "rewrites": 292,
+    "tag": "replay-chat+ctx+acg+it+meme+beauty+nopred+noen+lm:9b7d6f95+tl:b871e095+correct+recur+pr+rd+rx:d96f1e8f+rm+rn+wb:286f5324+t3c",
+    "top1": 294,
+    "top1_sha256": "79605cf6a358af770e2e3f521e206c29eeca9c4f47a258788366ca670f7ee78a",
+    "unfixable": 0
+   },
+   "rows_sha256": "603850e444efee38b8c121e3d666d6c540acd3a27d5a6a5070a78a962dd98456"
+  },
+  "models": {
+   "bigram.sjlm": "9b7d6f95b3f10b4faf43a621e9d532b56d2f1728536e3ddc42a4200b9943606b",
+   "classes.sjc": "94f421fc602c836d9d24a44eeebde73b36bc4651d0063288734634f23418647f",
+   "kn.sjkn": "35256dc82134403ed77d51421cc3872ab0664a44175d93ab7473e68c8391c49b",
+   "tinylm.sjtl": "b871e095a0a1aea99a9d8b86cc8a781c4539854173d5970dc0c304af3530c35b",
+   "trigram.sjt3": "f4407990cd682597df2f943463134900c1d057d757a92b75b7a50bd64e2a0146"
+  },
+  "sha": "2fbdabff16bf8740b6fe4da5361afac1967abf70",
+  "user-reported": {
+   "learn_broken": 0,
+   "learn_fixed": 0,
+   "n": 80,
+   "off": {
+    "autocommits": 0,
+    "final_ok": 80,
+    "guard_rows": 0,
+    "guard_skips": 0,
+    "kyss": 0.9712,
+    "n": 80,
+    "picks_per100": 2.64,
+    "rewrites": 87,
+    "tag": "replay-chat+ctx+acg+it+meme+beauty+nopred+noen+lm:9b7d6f95+tl:b871e095+correct+recur+pr+rd+rx:d96f1e8f+rm+rn+wb:286f5324+t3c",
+    "top1": 69,
+    "top1_sha256": "83276d148716210b9bec06b22d539cc298c3711ddc794a31d6dc39bb5e00e5bf",
+    "unfixable": 0
+   },
+   "on": {
+    "autocommits": 0,
+    "final_ok": 80,
+    "guard_rows": 2,
+    "guard_skips": 2,
+    "kyss": 0.9712,
+    "n": 80,
+    "picks_per100": 2.64,
+    "rewrites": 81,
+    "tag": "replay-chat+ctx+acg+it+meme+beauty+nopred+noen+lm:9b7d6f95+tl:b871e095+learn+correct+recur+pr+rd+rx:d96f1e8f+rm+rn+wb:286f5324+t3c",
+    "top1": 69,
+    "top1_sha256": "83276d148716210b9bec06b22d539cc298c3711ddc794a31d6dc39bb5e00e5bf",
+    "unfixable": 0
+   },
+   "rows_sha256": "9fd08e50f13eccea94a76faf5260e7edcf49826bd3dcf7ba4e2cf6de17bcce9a"
+  },
+  "variants_sha256": "50cb44bd0f1fa33c48624bc0185d03d4e87e99107bc15971d638528bcf69cdb3"
+ },
+ "sha": "2fbdabff16bf8740b6fe4da5361afac1967abf70",
+ "version": "v1.4.0",
+ "wikitune_clean": {
+  "n": 2181,
+  "rows_sha256": "d576ea941242e04d718c3d5cf4711c43693588d1089461970293edcec9c5db92",
+  "tag": "lm-formal+ctx+recur+pr+kn:35256dc8:θ1:β1+tl:b871e095+sep:4+eos+acg+it+meme+beauty+tri:f4407990+rd+rx:d96f1e8f+rm+rn+wb:286f5324+t3c",
+  "top1": 1719,
+  "top1_sha256": "814ee188a94d3db7c9b841d002f4fcff2ae1eb6844e024dc7b9044ec1df590d5"
+ }
+}

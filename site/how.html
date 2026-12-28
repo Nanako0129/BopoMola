@@ -29,7 +29,7 @@
 <script src="/theme.js?v=2"></script>
 <link rel="preload" href="/assets/fonts/shanjie-site-serif-bold.woff?v=1" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="/site.css?v=5">
-<link rel="stylesheet" href="/data.css?v=2">
+<link rel="stylesheet" href="/data.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "怎麼選字", "item": "https://bopomola.dev/how"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/how", "name": "怎麼選字：看前文選同音字的做法與實測｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
@@ -70,7 +70,7 @@
 <div class="doc-body">
 
 <h1>善解輸入法怎麼選字</h1>
-<p class="sub">注音最常見的困擾，是打出了「同音的另一個字」。善解每按一個鍵，就在本機把整句重新解一次；停下來時，再用一個小模型看前文，從前幾名裡挑最通順的一句。這頁寫最新發佈的 v1.3.2 怎麼做、量到多少。</p>
+<p class="sub">注音最常見的困擾，是打出了「同音的另一個字」。善解每按一個鍵，就在本機把整句重新解一次；停下來時，再用一個小模型看前文，從前幾名裡挑最通順的一句。這頁寫最新發佈的 v1.4.0 怎麼做、量到多少。</p>
 
 <details class="doc-toc-mobile">
   <summary>本頁內容</summary>
@@ -88,24 +88,23 @@
 
 <h2 id="flow">選字的流程</h2>
 <div class="layers">
-  <div class="layer"><div><h3>整句解碼</h3><p>詞庫列出每一段可能的詞，語言模型依詞與詞的搭配算出整句的分數，產生前 64 名候選；接著你送出過的前文選第一個詞；同一行、游標前最多 64 個字出現過的詞，再打同音詞時比較會選同一個寫法（前文重現）。每個字也看它讀成你打的音的機率，讀音對不上的字比較不會被選上；兩個上聲連在一起、前一個字唸成陽平的三聲變調，照唸的打也收。聊天設定另外參考口語詞頻表，書面設定多看前兩個詞。</p><div class="when">每次按鍵・本機</div></div></div>
+  <div class="layer"><div><h3>整句解碼</h3><p>詞庫列出每一段可能的詞，語言模型依詞與詞的搭配算出整句的分數，產生前 64 名候選；接著你送出過的前文選第一個詞；同一行、游標前最多 64 個字出現過的詞，再打同音詞時比較會選同一個寫法（前文重現）。每個字也看它讀成你打的音的機率，讀音對不上的字比較不會被選上；兩個上聲連在一起、前一個字唸成陽平的三聲變調，照唸的打也收。</p><div class="when">每次按鍵・本機</div></div></div>
   <div class="layer"><div><h3>語意校正</h3><p>約 3,057 萬參數的小型字元語言模型（會意）看游標前最多 62 個字的前文，在前 8 名之間重新排序。它不產生新字，只能從候選裡挑；有把握時才換掉第一名。</p><div class="when">停頓或送出前・本機背景</div></div></div>
   <div class="layer"><div><h3>選字記憶</h3><p>你在候選窗改選的字，依前文分開記住；單字只在前文相同時套用，不會一次改選就污染所有句子。</p><div class="when">你改選時・只留在本機電腦</div></div></div>
 </div>
 <p class="note">前文：輸入法讀取同一行、游標前最多 64 個字。整句解碼的前文重現用到這 64 個字（在終端機裡只用游標前緊接的兩個漢字）；語意校正的小模型讀游標前最後 62 個字元，語意校正開著、前文 32 個字以上時，候選池也會加重和前文同一個寫法的候選。按鍵與設定見<a href="/guide">使用說明</a>。</p>
 
 <h2 id="models">內附的模型</h2>
-<p class="sub">v1.3.2 隨 App 內附七個檔（與 v1.2.0～v1.3.1 相同，檔案數和 v0.9.0～v1.1.0 相同；v0.9.0 把會意換成 SJ-SR-10-31M，v1.2.0 把連文換成無損精簡格式的 SJ-CX-3，內容與選字不變），設定的「關於」頁也列出它們。全部在本機執行。</p>
+<p class="sub">v1.4.0 隨 App 內附五個檔，全部是新的一代。聊天與書面共用同一組，選字結果相同；v1.3.2 以前另有聊天專用的連文表與口語詞頻表「常談」，這一版起不再使用。設定的「關於」頁也列出它們。全部在本機執行。</p>
 <div class="table">
 <table>
 <thead><tr><th>名稱</th><th>代號</th><th>用途</th></tr></thead>
 <tbody>
-<tr><td>通語</td><td>SJ-LM-7-9.7M</td><td>語言模型：詞與詞兩兩搭配的頻率（9,709,510 組）</td></tr>
-<tr><td>辨類</td><td>SJ-WC-6-512C</td><td>詞類表：兩個詞沒一起出現過時，用「哪類詞後面常接哪類詞」補估計</td></tr>
-<tr><td>承接</td><td>SJ-KN-2-397K</td><td>Kneser–Ney 平滑：看一個詞接在幾種不同的詞後面</td></tr>
-<tr><td>連文</td><td>SJ-CX-3-7.7M、SJ-CX-3-950K</td><td>前兩個詞接下一個詞（三元表），書面與聊天各一張</td></tr>
-<tr><td>會意</td><td>SJ-SR-10-31M</td><td>語意校正：小型字元語言模型，重排前 8 名</td></tr>
-<tr><td>常談</td><td>SJ-CL-2-69K</td><td>口語詞頻表，聊天設定用</td></tr>
+<tr><td>通語</td><td>SJ-LM-8-18M</td><td>語言模型：詞與詞兩兩搭配的頻率（18,000,000 組）</td></tr>
+<tr><td>辨類</td><td>SJ-WC-7-512C</td><td>詞類表：兩個詞沒一起出現過時，用「哪類詞後面常接哪類詞」補估計</td></tr>
+<tr><td>承接</td><td>SJ-KN-3-650K</td><td>Kneser–Ney 平滑：看一個詞接在幾種不同的詞後面</td></tr>
+<tr><td>連文</td><td>SJ-CX-4-11M</td><td>前兩個詞接下一個詞（三元表，11,000,000 組）</td></tr>
+<tr><td>會意</td><td>SJ-SR-11-31M</td><td>語意校正：小型字元語言模型，重排前 8 名</td></tr>
 </tbody>
 </table>
 </div>
@@ -114,112 +113,157 @@
 <h2 id="measure">實測</h2>
 <p class="sub">「整句正確」是輸入法實際送出的整句和正解完全相同（「她／他」「臺／台」這類寫法視為相同），錯一個字整句就算錯。都是出貨設定。</p>
 
-<h3>開發與回歸用的集合（v1.3.2，2026-12-23）</h3>
+<h3>開發與回歸用的集合（v1.4.0，2026-12-28）</h3>
 <div class="table">
 <table>
 <thead><tr><th>集合</th><th class="num">句數</th><th class="num">聊天設定</th><th class="num">書面設定</th></tr></thead>
 <tbody>
-<tr><td>開發集 dev302</td><td class="num">302</td><td class="num">95.7%（289）</td><td class="num">96.4%（291）</td></tr>
-<tr><td>打字測驗</td><td class="num">76</td><td class="num">97.4%（74）</td><td class="num">97.4%（74）</td></tr>
-<tr><td>使用者回報的錯字</td><td class="num">80</td><td class="num">91.3%（73）</td><td class="num">93.8%（75）</td></tr>
+<tr><td>開發集 dev302</td><td class="num">302</td><td class="num">97.4%（294）</td><td class="num">97.4%（294）</td></tr>
+<tr><td>打字測驗</td><td class="num">76</td><td class="num">96.1%（73）</td><td class="num">96.1%（73）</td></tr>
+<tr><td>使用者回報的錯字</td><td class="num">80</td><td class="num">86.3%（69）</td><td class="num">86.3%（69）</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">這些集合在開發時看得到，調整時會受它們影響，所以只用來確認沒有變差；判斷有沒有進步看下面的保留集。v1.3.1 → v1.3.2、v1.3.0 → v1.3.1、v1.2.2 → v1.3.0、v1.2.0 → v1.2.2 與 v1.1.0 → v1.2.0：三個集合兩種設定逐句相同；v1.2.2 → v1.3.0 在另外的新評測集上，分類難題集（hard-1，不在上表）聊天 188／293 句不變、書面 210 → 211／345 句，四組長前文集兩種設定共 8 格全部相同。v1.0.0 → v1.1.0：開發集聊天與書面各改對 2 句、改壞 0 句；打字測驗逐句相同；錯字回報聊天與書面各改對 2 句、改壞 0 句。v0.9.1 → v1.0.0 與 v0.9.0 → v0.9.1：三個集合兩種設定逐句相同。v0.8.0 → v0.9.0：開發集聊天改對 6 句、改壞 1 句，書面改對 10 句、改壞 1 句；打字測驗逐句相同；錯字回報聊天改對 3、改壞 2，書面改對 5、改壞 1。</p>
+<p class="note">這些集合在開發時看得到，調整時會受它們影響，所以只用來確認沒有變差；判斷有沒有進步看下面的保留集。v1.3.2 → v1.4.0：開發集聊天改對 8 句、改壞 3 句，書面改對 8 句、改壞 5 句；打字測驗兩種設定各改壞 1 句；錯字回報聊天改對 4 句、改壞 8 句，書面改對 3 句、改壞 9 句，這些差距都不顯著。v1.3.1 → v1.3.2、v1.3.0 → v1.3.1、v1.2.2 → v1.3.0、v1.2.0 → v1.2.2 與 v1.1.0 → v1.2.0：三個集合兩種設定逐句相同；v1.2.2 → v1.3.0 在另外的新評測集上，分類難題集（hard-1，不在上表）聊天 188／293 句不變、書面 210 → 211／345 句，四組長前文集兩種設定共 8 格全部相同。v1.0.0 → v1.1.0：開發集聊天與書面各改對 2 句、改壞 0 句；打字測驗逐句相同；錯字回報聊天與書面各改對 2 句、改壞 0 句。v0.9.1 → v1.0.0 與 v0.9.0 → v0.9.1：三個集合兩種設定逐句相同。v0.8.0 → v0.9.0：開發集聊天改對 6 句、改壞 1 句，書面改對 10 句、改壞 1 句；打字測驗逐句相同；錯字回報聊天改對 3、改壞 2，書面改對 5、改壞 1。</p>
 
 <h3>保留集（發版前量一次）</h3>
 <div class="table">
 <table>
-<thead><tr><th>半邊</th><th class="num">句數</th><th>設定</th><th class="num">v0.5.0</th><th class="num">v0.6.0</th><th class="num">v0.6.1</th><th class="num">v0.7.0</th><th class="num">v0.8.0</th><th class="num">v0.9.0</th><th class="num">v0.9.1</th><th class="num">v1.0.0</th><th class="num">v1.1.0</th><th class="num">v1.2.0</th><th class="num">v1.2.2</th><th class="num">v1.3.0</th><th class="num">v1.3.1</th><th class="num">v1.3.2</th></tr></thead>
+<thead><tr><th>半邊</th><th class="num">句數</th><th>設定</th><th class="num">v0.5.0</th><th class="num">v0.6.0</th><th class="num">v0.6.1</th><th class="num">v0.7.0</th><th class="num">v0.8.0</th><th class="num">v0.9.0</th><th class="num">v0.9.1</th><th class="num">v1.0.0</th><th class="num">v1.1.0</th><th class="num">v1.2.0</th><th class="num">v1.2.2</th><th class="num">v1.3.0</th><th class="num">v1.3.1</th><th class="num">v1.3.2</th><th class="num">v1.4.0</th></tr></thead>
 <tbody>
-<tr><td>口語（舊的一份）</td><td class="num">150</td><td>聊天</td><td class="num">76.7%（115）</td><td class="num">82.7%（124）</td><td class="num">82.7%（124）</td><td class="num">84.7%（127）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
-<tr><td>口語（新的一份）</td><td class="num">150</td><td>聊天</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">86.7%（130）</td><td class="num">88.0%（132）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
-<tr><td>口語（v1.2.0 起的一份）</td><td class="num">150</td><td>聊天</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td></tr>
-<tr><td>新聞（舊的一份）</td><td class="num">150</td><td>書面</td><td class="num">83.3%（125）</td><td class="num">85.3%（128）</td><td class="num">85.3%（128）</td><td class="num">84.0%（126）</td><td class="num">84.7%（127）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
-<tr><td>新聞（v1.0.0 起的一份）</td><td class="num">150</td><td>書面</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">86.7%（130）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">—</td></tr>
-<tr><td>新聞（v1.3.2 起的一份）</td><td class="num">150</td><td>書面</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">92.0%（138）</td><td class="num">92.0%（138）</td></tr>
+<tr><td>口語（舊的一份）</td><td class="num">150</td><td>聊天</td><td class="num">76.7%（115）</td><td class="num">82.7%（124）</td><td class="num">82.7%（124）</td><td class="num">84.7%（127）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+<tr><td>口語（新的一份）</td><td class="num">150</td><td>聊天</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">86.7%（130）</td><td class="num">88.0%（132）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">90.0%（135）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+<tr><td>口語（v1.2.0 起的一份）</td><td class="num">150</td><td>聊天</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td></tr>
+<tr><td>新聞（舊的一份）</td><td class="num">150</td><td>書面</td><td class="num">83.3%（125）</td><td class="num">85.3%（128）</td><td class="num">85.3%（128）</td><td class="num">84.0%（126）</td><td class="num">84.7%（127）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+<tr><td>新聞（v1.0.0 起的一份）</td><td class="num">150</td><td>書面</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">86.7%（130）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">87.3%（131）</td><td class="num">—</td><td class="num">—</td></tr>
+<tr><td>新聞（v1.3.2 起的一份）</td><td class="num">150</td><td>書面</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">92.0%（138）</td><td class="num">92.0%（138）</td><td class="num">98.0%（147）</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">口語半邊從公開語料切出、放在 repo 裡；新聞半邊是不公開的新聞句子，只在本機驗證。v1.3.1 → v1.3.2：兩個半邊皆為改對 0 句、改壞 0 句（p 1.0）；新聞半邊在 v1.3.1 用滿 8 次後自 v1.3.2 起換用新份（v1.3.1 在新份亦為 138 句，和前一份的 131 句不能互相比）。v1.3.0 → v1.3.1、v1.2.2 → v1.3.0 與 v1.2.0 → v1.2.2：兩個半邊皆為改對 0 句、改壞 0 句（p 1.0）。v1.1.0 → v1.2.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）；口語半邊的前一份在 v1.1.0 用滿 8 次，v1.2.0 起換用新的一份，v1.1.0 在這一份是 131 句，和前一份的 135 句不能互相比。v1.0.0 → v1.1.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）。v0.9.1 → v1.0.0：口語半邊改對 0 句、改壞 0 句（p 1.0），新聞半邊換用新的一份，改對 1 句、改壞 0 句（p 1.0）。v0.9.0 → v0.9.1 兩個半邊都是改對 0 句、改壞 0 句。v0.8.0 → v0.9.0 口語改對 6 句、改壞 3 句（p 0.51），新聞改對 4 句、改壞 0 句（p 0.13），都不顯著；v0.7.0 → v0.8.0 口語改對 2 句、改壞 0 句（p 0.50），新聞改對 1 句、改壞 0 句（p 1.0），都不顯著。口語半邊在 v0.7.0 之後換成新的一份，v0.7.0 在新的一份是 130 句，和舊的一份的 127 句不能互相比；新聞半邊的舊份量到 v0.9.1 用滿 8 次，v1.0.0 起換成新的一份，v0.9.1 在新的一份是 130 句，和舊的一份的 131 句不能互相比。舊的一份與新聞半邊的 150 句是 2026-10-29 換的，不能和更早的保留集數字比。</p>
+<p class="note">口語半邊從公開語料切出、放在 repo 裡；新聞半邊是不公開的新聞句子，只在本機驗證。v1.3.2 → v1.4.0：新聞改對 10 句、改壞 1 句（p 0.012），進步顯著；口語改對 6 句、改壞 6 句（p 1.0），總數不變。v1.3.1 → v1.3.2：兩個半邊皆為改對 0 句、改壞 0 句（p 1.0）；新聞半邊在 v1.3.1 用滿 8 次後自 v1.3.2 起換用新份（v1.3.1 在新份亦為 138 句，和前一份的 131 句不能互相比）。v1.3.0 → v1.3.1、v1.2.2 → v1.3.0 與 v1.2.0 → v1.2.2：兩個半邊皆為改對 0 句、改壞 0 句（p 1.0）。v1.1.0 → v1.2.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）；口語半邊的前一份在 v1.1.0 用滿 8 次，v1.2.0 起換用新的一份，v1.1.0 在這一份是 131 句，和前一份的 135 句不能互相比。v1.0.0 → v1.1.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）。v0.9.1 → v1.0.0：口語半邊改對 0 句、改壞 0 句（p 1.0），新聞半邊換用新的一份，改對 1 句、改壞 0 句（p 1.0）。v0.9.0 → v0.9.1 兩個半邊都是改對 0 句、改壞 0 句。v0.8.0 → v0.9.0 口語改對 6 句、改壞 3 句（p 0.51），新聞改對 4 句、改壞 0 句（p 0.13），都不顯著；v0.7.0 → v0.8.0 口語改對 2 句、改壞 0 句（p 0.50），新聞改對 1 句、改壞 0 句（p 1.0），都不顯著。口語半邊在 v0.7.0 之後換成新的一份，v0.7.0 在新的一份是 130 句，和舊的一份的 127 句不能互相比；新聞半邊的舊份量到 v0.9.1 用滿 8 次，v1.0.0 起換成新的一份，v0.9.1 在新的一份是 130 句，和舊的一份的 131 句不能互相比。舊的一份與新聞半邊的 150 句是 2026-10-29 換的，不能和更早的保留集數字比。</p>
 
-<h3>記憶體（v1.3.1，2026-12-21，macOS 真 App）</h3>
+<h3>記憶體（v1.4.0，2026-12-28，macOS 真 App）</h3>
 <div class="table">
-<table>
+<table class="mem-runs">
 <thead><tr><th>版本</th><th class="num">打字中尖峰：RSS</th><th class="num">打字中尖峰：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
 <tbody>
-<tr><td>v1.3.1（預設：記憶體優先）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
-<tr><td>v1.3.1（開「速度優先」）</td><td class="num">312.8／320.0 MiB</td><td class="num">48.8／47.3 MiB</td><td class="num">204.6／200.8 MiB</td><td class="num">46.2／40.2 MiB</td></tr>
-<tr><td>v1.3.0（預設：記憶體優先，同場對照）</td><td class="num">115.5／123.1 MiB</td><td class="num">65.3／65.7 MiB</td><td class="num">91.1／80.3 MiB</td><td class="num">49.8／50.6 MiB</td></tr>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">91.8／87.5／92.4 MiB</td><td class="num">28.1／31.4／25.0 MiB</td><td class="num">79.2／75.1／79.8 MiB</td><td class="num">15.1／18.9／12.2 MiB</td></tr>
+<tr><td>v1.4.0（開「速度優先」）</td><td class="num">356.3／357.4 MiB</td><td class="num">20.6／19.3 MiB</td><td class="num">252.7／254.0 MiB</td><td class="num">17.8／16.5 MiB</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">100.5／112.2 MiB</td><td class="num">41.3／38.7 MiB</td><td class="num">86.7／85.8 MiB</td><td class="num">27.5／27.4 MiB</td></tr>
+<tr><td>v1.3.1（預設：記憶體優先，12-21 量測）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
+<tr><td>v1.3.1（開「速度優先」，12-21 量測）</td><td class="num">312.8／320.0 MiB</td><td class="num">48.8／47.3 MiB</td><td class="num">204.6／200.8 MiB</td><td class="num">46.2／40.2 MiB</td></tr>
+<tr><td>v1.3.0（預設：記憶體優先，12-21 量測）</td><td class="num">115.5／123.1 MiB</td><td class="num">65.3／65.7 MiB</td><td class="num">91.1／80.3 MiB</td><td class="num">49.8／50.6 MiB</td></tr>
 <tr><td>v1.3.0（開「速度優先」，12-19 基準）</td><td class="num">323.8／322.6 MiB</td><td class="num">59.3／56.4 MiB</td><td class="num">201.4／204.1 MiB</td><td class="num">49.8／50.8 MiB</td></tr>
 <tr><td>v1.2.2（12-19 基準）</td><td class="num">325.8／325.0 MiB</td><td class="num">59.8／59.6 MiB</td><td class="num">302.1／314.9 MiB</td><td class="num">57.0／57.1 MiB</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組兩趟、交錯量，表中兩個數字是兩趟。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
+<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟；v1.4.0 預設模式量了三趟，第一個數字是打字中 <code>phys_footprint</code> 尖峰居中的那一趟，首頁引用的也是它；README 內文寫的是三趟的平均，停手後的 <code>phys_footprint</code> 寫三趟的範圍。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.7 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
-<h3>記憶體（v1.3.0，2026-12-20，Windows）</h3>
+<h3 id="long-run">連續打 5,700 句題庫（v1.4.0，2026-12-29，macOS 真 App）</h3>
 <div class="table">
 <table>
-<thead><tr><th>版本</th><th class="num">打字後：工作集</th><th class="num">打字後：私有</th><th class="num">停手 100 秒後：工作集</th><th class="num">停手 100 秒後：私有</th></tr></thead>
+<thead><tr><th>版本</th><th class="num">不給前文</th><th class="num">給前文</th><th class="num">換注音打法</th><th class="num">phys_footprint</th><th class="num">RSS</th></tr></thead>
 <tbody>
-<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">26.5／26.3 MiB</td><td class="num">79.3／80.0 MiB</td><td class="num">1.8／0.3 MiB</td><td class="num">28.8／28.6 MiB</td></tr>
-<tr><td>v1.3.0（開「速度優先」）</td><td class="num">84.7／84.5 MiB</td><td class="num">70.2／69.8 MiB</td><td class="num">1.1／0.2 MiB</td><td class="num">29.4／29.0 MiB</td></tr>
-<tr><td>v1.2.2</td><td class="num">152.3／154.3 MiB</td><td class="num">75.6／75.7 MiB</td><td class="num">151.6／50.8 MiB</td><td class="num">75.5／75.5 MiB</td></tr>
+<tr><td>v1.4.0</td><td class="num">5,255（92.2%）</td><td class="num">5,318（93.3%）</td><td class="num">5,266（92.4%）</td><td class="num">60.6 MiB</td><td class="num">132.4 MiB</td></tr>
+<tr><td>v1.3.2</td><td class="num">4,861（85.3%）</td><td class="num">4,954（86.9%）</td><td class="num">4,894（85.9%）</td><td class="num">71.2 MiB</td><td class="num">152.9 MiB</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">在 Windows 11（x64）的 Hyper-V 虛擬機裡裝各版正式發佈的 MSI，在記事本打 5 句聊天句，量輸入法背景程式 <code>shanjie-host.exe</code>：打完第 5 句當下取一次，停手 100 秒後再取一次（單次快照，不是尖峰）。「工作集」是當下留在實體記憶體裡的頁，「私有」是程序私有的提交量。v1.3.0 閒置 60 秒後會把工作集交還系統，所以停手後的工作集只剩 1 MiB 上下，私有提交量仍約 29 MiB；v1.2.2 不會主動交還，停手後的工作集要看 Windows 有沒有修剪它，兩趟差很多。每版兩趟、交錯量，表中兩個數字是兩趟。</p>
+<p class="note">前三欄是整句正確的句數，後兩欄是記憶體峰值，兩版都用預設的記憶體優先。題目是 <a href="https://github.com/KoukeNeko/Project-Key">Project Key</a> 公開的第三批評測題，19 類各 300 句，4 類取自真實文字、15 類由語言模型撰寫。我們開發時逐句分析過這份題目的錯誤，選模型配方時也看過它的成績，所以它和開發集同性質，不是盲測。兩版 App 各裝進一台全新的 macOS 虛擬機（tart，Apple M6、4 GB、macOS 26.6.2），一開始沒有選字記憶，由程式逐鍵打字，不手動選字；聊天類的句子打進設為「聊天」的視窗，其餘打進另一個視窗。Project Key 的文件測善解 v1.3.0 時全部用書面設定，和這裡不同，兩邊的數字不能互相比。正確句數照題庫的評測程式（commit <code>63b25fed</code>）預設的規則計算；要求逐字完全相同時，不給前文為 5,173 句（v1.3.2 為 4,789 句）。「給前文」重打有上文的 4,354 句，「換注音打法」重打注音不同的 316 句，沒有重打的沿用不給前文的結果，三欄都以 5,700 句計。每版由同一個輸入法程序連續打完這三種，共 10,370 句，約 5.3 小時，每秒取樣一次，記憶體是全程的最大值。虛擬機、題目和打字量都和上一張 5 句聊天句的表不同，兩張表的記憶體不能互相比。</p>
 
-<h3>記憶體（v1.3.0，2026-12-20，Linux）</h3>
+<h3>記憶體（v1.4.0，2026-12-28，Windows）</h3>
+<div class="table">
+<table class="mem-runs">
+<thead><tr><th>版本</th><th class="num">打字後：工作集</th><th class="num">打字後：私有</th><th class="num">停手 100 秒後：工作集</th><th class="num">停手 100 秒後：私有</th></tr></thead>
+<tbody>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">20.2／20.2 MiB</td><td class="num">23.1／23.2 MiB</td><td class="num">1.0／0.3 MiB</td><td class="num">12.2／12.0 MiB</td></tr>
+<tr><td>v1.4.0（開「速度優先」）</td><td class="num">71.5／71.2 MiB</td><td class="num">13.9／14.1 MiB</td><td class="num">0.7／1.4 MiB</td><td class="num">12.8／11.9 MiB</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">25.7／26.1 MiB</td><td class="num">37.1／37.0 MiB</td><td class="num">1.1／1.6 MiB</td><td class="num">22.5／22.0 MiB</td></tr>
+<tr><td>v1.3.0（預設：記憶體優先，12-20 量測）</td><td class="num">26.5／26.3 MiB</td><td class="num">79.3／80.0 MiB</td><td class="num">1.8／0.3 MiB</td><td class="num">28.8／28.6 MiB</td></tr>
+<tr><td>v1.3.0（開「速度優先」，12-20 量測）</td><td class="num">84.7／84.5 MiB</td><td class="num">70.2／69.8 MiB</td><td class="num">1.1／0.2 MiB</td><td class="num">29.4／29.0 MiB</td></tr>
+<tr><td>v1.2.2（12-20 量測）</td><td class="num">152.3／154.3 MiB</td><td class="num">75.6／75.7 MiB</td><td class="num">151.6／50.8 MiB</td><td class="num">75.5／75.5 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 Windows 11（x64）的 Hyper-V 虛擬機裡裝各版的 MSI（v1.4.0 是發版前從凍結的原始碼建的），在記事本打 5 句聊天句，量輸入法背景程式 <code>shanjie-host.exe</code>：打完第 5 句當下取一次，停手 100 秒後再取一次（單次快照，不是尖峰）。「工作集」是當下留在實體記憶體裡的頁，「私有」是程序私有的提交量。v1.3.0 起，閒置 60 秒後會把工作集交還系統，所以停手後的工作集只剩 1 MiB 上下；v1.4.0 的私有提交量仍約 12 MiB。v1.2.2 不會主動交還，停手後的工作集要看 Windows 有沒有修剪它，兩趟差很多。每版兩趟、交錯量，表中兩個數字是兩趟。</p>
+
+<h3>記憶體（v1.4.0，2026-12-28，Linux）</h3>
 <div class="table">
 <table>
 <thead><tr><th>版本</th><th class="num">打字中（中位數）</th><th class="num">停手後（中位數）</th></tr></thead>
 <tbody>
-<tr><td>v1.3.0（一律記憶體優先）</td><td class="num">48.1／47.6 MiB</td><td class="num">35.8／35.4 MiB</td></tr>
+<tr><td>v1.4.0（一律記憶體優先）</td><td class="num">28.9／28.9 MiB</td><td class="num">17.7／17.6 MiB</td></tr>
+<tr><td>v1.3.2（一律記憶體優先，同場對照）</td><td class="num">42.4／42.4 MiB</td><td class="num">28.8／29.4 MiB</td></tr>
+<tr><td>v1.3.0（一律記憶體優先，12-20 量測）</td><td class="num">48.1／47.6 MiB</td><td class="num">35.8／35.4 MiB</td></tr>
 <tr><td>v1.2.2 原始碼（Linux 版當時尚未發佈）</td><td class="num">176.5／176.6 MiB</td><td class="num">185.7／185.8 MiB</td></tr>
 </tbody>
 </table>
 </div>
 <p class="note">在 Ubuntu（x86_64）的 Hyper-V 虛擬機裡，用各版原始碼建置引擎，在獨立的 IBus 工作階段打 5 句聊天句，量引擎程序 <code>bopomola-engine</code> 的 RSS（含映射進來的模型與詞庫檔頁）：每秒取樣，打字中取整段的中位數，停手後取 100 秒中最後 30 秒的中位數；每版兩趟，表中兩個數字是兩趟。Linux 沒有「速度優先」開關。</p>
 
-<h3>記憶體（v1.3.0，2026-12-20，macOS 引擎、Apple M1 實機）</h3>
+<h3 id="speed">速度（v1.4.0，2026-12-28）</h3>
 <div class="table">
-<table>
-<thead><tr><th>版本</th><th class="num">打字後：RSS</th><th class="num">打字後：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
+<table class="mem-runs">
+<thead><tr><th>Apple M6，聊天設定</th><th class="num">按鍵到組字更新：p50／p95</th><th class="num">按鍵到畫面不再變：p50／p95／p99</th></tr></thead>
 <tbody>
-<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">61.5／61.3／61.1 MiB</td><td class="num">54.5／54.4／54.2 MiB</td><td class="num">49.1／49.0／48.8 MiB</td><td class="num">42.1／42.0／41.8 MiB</td></tr>
-<tr><td>v1.2.2</td><td class="num">285.6／287.0／285.1 MiB</td><td class="num">47.8／49.2／47.3 MiB</td><td class="num">285.6／287.0／285.1 MiB</td><td class="num">47.8／49.2／47.3 MiB</td></tr>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">0.03／0.62 ms</td><td class="num">0.25／1.03／11.82 ms</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先）</td><td class="num">0.02／0.98 ms</td><td class="num">1.95／7.88／15.08 ms</td></tr>
+<tr><td>v1.4.0（開「速度優先」）</td><td class="num">0.02／0.32 ms</td><td class="num">0.09／0.45／9.37 ms</td></tr>
+<tr><td>v1.3.2（開「速度優先」）</td><td class="num">0.02／0.43 ms</td><td class="num">0.68／3.54／9.98 ms</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">在 AWS EC2 mac2（Apple M1、macOS 26.7.3）實機上，用 v1.3.0 與 v1.2.2 的核心建一支只載入引擎的量測程式（不含輸入法介面與系統框架，所以比上面真 App 的整個 RSS 小；也比下方在 Apple M6 上重播 302 句 <code>dev302</code> 的記憶體組成拆解少，兩者量測條件與句數不同），引擎照 App 的預設設定建立（預設 4 詞包、聊天設定、會意標準、預測列），載入正式版 App 內附的資料檔，逐鍵打 5 句聊天句、每鍵套用會意；打完第 5 句當下取一次，停手 100 秒後再取一次（v1.3.0 照 App 在停手 60 秒時釋放暫存，v1.2.2 沒有這一步）。每版三趟、交錯量，表中三個數字是三趟。v1.2.2 把模型與詞庫檔映射進記憶體，這些頁算進 RSS、不算進 <code>phys_footprint</code>，所以打字後 v1.3.0 的 <code>phys_footprint</code> 反而比 v1.2.2 高幾 MiB；兩欄要一起看。</p>
+<p class="note">在 MacBook Pro（Apple M6）閒置時，用標準排列逐鍵重播開發集 302 句，新舊兩版交錯量三輪取中位數。只量引擎，不含畫面繪製與系統的輸入法框架。「畫面不再變」包含背景算好的預測與語意校正；最慢的 1% 主要是語意校正的時間，兩版差別較小。引擎載入詞庫與模型的時間變長：閒置時三輪的中位數從 v1.3.2 的 883 ms 變成 1,335 ms；另外連續載入 5 次，中位數從 745 ms 變成 977 ms。輸入法啟動，或切換「速度優先」這類要重新載入引擎的設定時才會載入。載入時會把每個檔暫時讀進來檢查，這一版的檔案較大，所以那一刻的記憶體高點三個平台都比 v1.3.2 高：macOS 引擎的 RSS 從 107 變成 140 MiB，Windows 背景程式的工作集從 107–110 變成 146 MiB，Linux 引擎的 RSS 從 101–102 變成 140 MiB；載完就放掉。</p>
+<p class="note">Linux 在 Ubuntu 虛擬機裡量引擎一來一回的時間，不能和上表互比：每鍵的 p50 從 v1.3.2 的 1.74／1.88 ms 變成 1.55／1.54 ms。兩版各兩趟，每趟打 5 句、八十幾鍵，所以只列 p50。</p>
 
-<h3>速度</h3>
-<p>每鍵速度改用更貼近實際打字的量法（按鍵到字出現、按鍵到畫面不再變），各版本重新量測中，量完補在這裡。</p>
+<h3 id="memory">記憶體組成（v1.4.0）</h3>
+<p>v1.4.0 預設<strong>記憶體優先</strong>：模型與詞庫檔用到哪一段才讀那一段，不整份留在記憶體裡。善解用的記憶體分成兩塊：<strong>核心引擎</strong>把注音變成字，三個平台共用同一份 Rust 程式；<strong>介面與平台外殼</strong>接收按鍵、畫候選窗，每個平台各寫一份。下表是 macOS 輸入法程序的 <code>phys_footprint</code>（活動監視器的「記憶體」欄）。</p>
+<div class="table">
+<table>
+<thead><tr><th>區塊</th><th>包含項目</th><th class="num">剛打完字（MiB）</th><th class="num">停手 100 秒後（MiB）</th></tr></thead>
+<tbody>
+<tr><td>核心引擎</td><td>詞庫與詞包、語言模型與預測索引、會意重排的工作緩衝區</td><td class="num">16.5</td><td class="num">4.1</td></tr>
+<tr><td>介面與平台外殼</td><td>AppKit 與輸入法框架、字型快取、Swift 執行環境；量的時候候選窗已經收起</td><td class="num">11.3</td><td class="num">11.0</td></tr>
+<tr><td><strong>整個輸入法程序</strong></td><td>兩塊合計</td><td class="num"><strong>27.8</strong></td><td class="num"><strong>15.1</strong></td></tr>
+</tbody>
+</table>
+</div>
+<p>停手 60 秒後，引擎會釋放會意的工作緩衝區與解碼快取。設定視窗是另一支程式，打開設定時才執行，三個平台都一樣，所以不算在輸入法程序裡。三個平台的介面放在不同的地方：</p>
+<div class="table">
+<table>
+<thead><tr><th>平台</th><th>核心引擎在哪裡</th><th>候選窗由誰畫</th></tr></thead>
+<tbody>
+<tr><td>macOS</td><td>輸入法程序</td><td>同一個輸入法程序（AppKit）</td></tr>
+<tr><td>Windows</td><td>背景程式 <code>shanjie-host.exe</code>，每個登入的使用者一支</td><td>文字服務（TSF）在正在打字的 App 裡用 Direct2D 畫，記憶體算在那個 App</td></tr>
+<tr><td>Linux</td><td>引擎程序</td><td>桌面的 IBus 面板或 fcitx5</td></tr>
+</tbody>
+</table>
+</div>
+<p>上面 Windows 背景程式與 Linux 引擎程序的數字都不含候選窗。</p>
 
-<h3 id="memory">記憶體組成（v1.3.1）</h3>
-<p>v1.3.1 預設<strong>記憶體優先</strong>：模型與詞庫檔不再用 <code>mmap</code> 映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 <strong>0 MiB</strong>，行程 RSS 和 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）相近（這次量到 71.5 對 64.7 MiB）。上面那張 macOS 真 App 表是整個 App（另含介面與系統框架），M1 實機表則是 v1.3.0 只打 5 句；下圖與下表是 v1.3.1 引擎在本機 Apple M6 載入預設 4 詞包與會意、以聊天設定重播 302 句 <code>dev302</code> 後，依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>64.7 MiB</strong>；同條件下 v1.3.0 為 71.6 MiB；作為對照，同一支量測程式在 v1.2.0 時期以 <code>vmmap</code> 量的常駐頁合計為 262.0 MiB，其中 175.0 MiB 是映射進來的模型與詞庫檔，不是 <code>phys_footprint</code>）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
+<h4>核心引擎的組成</h4>
+<p>下圖與下表是 v1.4.0 引擎依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>16.5 MiB</strong>；同條件下 v1.3.2 為 21.3 MiB）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
 
-<figure class="mem-chart-card" aria-label="善解 v1.3.1 引擎記憶體組成比例圖">
+<figure class="mem-chart-card" aria-label="善解 v1.4.0 引擎記憶體組成比例圖">
   <div class="mem-bar-group">
     <div class="mem-bar-head">
       <span class="mem-bar-title">依載入順序（<code>phys_footprint</code> 增量）</span>
-      <span class="mem-bar-total">合計 64.7 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
+      <span class="mem-bar-total">合計 16.5 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
     </div>
-    <div class="mem-bar" role="img" aria-label="程序基線 1.7 MiB（2.7%）、建引擎與詞包 12.5 MiB（19.3%）、語言模型 28.3 MiB（43.8%）、會意 0.3 MiB（0.4%）、打字之後 21.9 MiB（33.9%）">
-      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.7 MiB（2.7%）"></div>
-      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：12.5 MiB（19.3%）">19%</div>
-      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：28.3 MiB（43.8%）">44%</div>
-      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.3 MiB（0.4%）"></div>
-      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：21.9 MiB（33.9%）">34%</div>
+    <div class="mem-bar" role="img" aria-label="程序基線 1.5 MiB（9.1%）、建引擎與詞包 1.0 MiB（6.1%）、語言模型 1.3 MiB（7.9%）、會意 0.4 MiB（2.4%）、打字之後 12.3 MiB（74.5%）">
+      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.5 MiB（9.1%）">9%</div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：1.0 MiB（6.1%）"></div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：1.3 MiB（7.9%）"></div>
+      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.4 MiB（2.4%）"></div>
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：12.3 MiB（74.5%）">75%</div>
     </div>
     <ul class="mem-legend">
-      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.7 MiB</strong>（2.7%）</span></li>
-      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>12.5 MiB</strong>（19.3%）</span></li>
-      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>28.3 MiB</strong>（43.8%）</span></li>
-      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.3 MiB</strong>（0.4%）</span></li>
-      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>21.9 MiB</strong>（33.9%）</span></li>
+      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.5 MiB</strong>（9.1%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>1.0 MiB</strong>（6.1%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>1.3 MiB</strong>（7.9%）</span></li>
+      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.4 MiB</strong>（2.4%）</span></li>
+      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>12.3 MiB</strong>（74.5%）</span></li>
     </ul>
   </div>
 </figure>
@@ -228,21 +272,21 @@
 <table>
 <thead><tr><th>階段</th><th>包含項目</th><th class="num">增加（MiB）</th><th class="num">佔比</th></tr></thead>
 <tbody>
-<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.7</td><td class="num">2.7%</td></tr>
-<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包（不載詞包時 2.6，v1.3.0 為 9.0）</td><td class="num">12.5</td><td class="num">19.3%</td></tr>
-<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表，並載入預測索引、建立讀音表</td><td class="num">28.3</td><td class="num">43.8%</td></tr>
-<tr><td>會意</td><td>載入會意小模型（權重不常駐，推論時才讀）；之後載入口語表與套用設定時中位數沒有再增加</td><td class="num">0.3</td><td class="num">0.4%</td></tr>
-<tr><td>打字之後</td><td>重播 <code>dev302</code>（302 句、8,336 鍵）並每列重排之後多出來的記憶體</td><td class="num">21.9</td><td class="num">33.9%</td></tr>
-<tr><td><strong>合計</strong></td><td>三輪 64.3–64.9；書面設定 63.9；不載詞包 57.2；映射檔常駐 0</td><td class="num"><strong>64.7</strong></td><td class="num">100%</td></tr>
+<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.5</td><td class="num">9.1%</td></tr>
+<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包</td><td class="num">1.0</td><td class="num">6.1%</td></tr>
+<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表、預測索引，並建立讀音表</td><td class="num">1.3</td><td class="num">7.9%</td></tr>
+<tr><td>會意</td><td>載入會意小模型並套用設定（權重在推論時才讀）</td><td class="num">0.4</td><td class="num">2.4%</td></tr>
+<tr><td>打字之後</td><td>打 5 句聊天句（含會意重排）之後多出來的記憶體</td><td class="num">12.3</td><td class="num">74.5%</td></tr>
+<tr><td><strong>合計</strong></td><td>剛打完字</td><td class="num"><strong>16.5</strong></td><td class="num">100%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">量測方法：取 v1.3.1 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）建立引擎（預設的記憶體優先），載入預設 4 詞包與會意小模型、以聊天設定、預測列關閉重播 <code>dev302</code> 並在每列打完後執行會意重排；每個載入階段之後以 <code>proc_pid_rusage</code> 讀 <code>phys_footprint</code>，重播完再以 <code>vmmap -wide</code> 確認沒有映射的模型或詞庫檔。三輪取累積中位數差（會意精確值 0.25 MiB 四捨五入至 0.3 MiB；各列佔比因四捨五入至小數一位而略異於 100%）；聊天預設三輪 64.3–64.9 MiB，書面設定三輪 62.5–64.7 MiB（中位 63.9 MiB），不載詞包三輪 56.3–58.9 MiB（中位 57.2 MiB）。這和 v1.3.0、v1.2.0 用的是同一支量測程式與同一台機器。</p>
+<p class="note">量測方法：v1.4.0 的真 App，和只載入同版引擎的量測程式，在同一台 macOS 虛擬機（Apple M6、6 GB、macOS 26.6.2）裡用同一組設定（聊天、預設 4 詞包、會意標準、記憶體優先）打同樣 5 句聊天句。同版真 App 量了三趟，剛打完字是 27.8、31.4、24.8 MiB，這裡用打字中尖峰居中的一趟。每個載入階段之後讀一次 <code>phys_footprint</code>；真 App 的數字減掉引擎的數字，就是介面與平台外殼。各列因四捨五入到小數一位，相加可能差 0.1。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>
 <ul>
-<li>評測分成開發集與保留集。開發集用來調整；保留集開發過程中不看內容，只在發版前量一次。</li>
+<li>評測分成開發集與保留集。開發集用來調整；發版前的保留集不參與訓練，也不用來選模型、權重或門檻，每一版只在發版前量一次。</li>
 <li>保留集用多了等於間接調參，所以用滿一定次數就換一份新的，換份前後的數字不互相比。</li>
 <li>會改變選字結果的改動，都用逐句配對比較與精確檢定判斷有沒有進步，看的是改對與改壞的句數，不只看百分比。</li>
 </ul>
@@ -327,7 +371,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-23">2026-12-23</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-29">2026-12-29</time></span>
     </div>
   </div>
 </footer>

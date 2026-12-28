@@ -217,9 +217,9 @@
         <li>工作列的「解／英」圖示：按左鍵切換中英，按右鍵開常用開關與設定；開始功能表的「善解輸入法設定」也能打開設定。</li>
         <li>和 Mac 版的差別：
           <ul>
-            <li>按鍵預設照微軟注音習慣（設定的「按鍵習慣」可切回 Mac；小麥注音標點排列與自訂半形符號只在 Mac 習慣下生效）。</li>
+            <li>按鍵預設照微軟注音習慣（設定的「按鍵習慣」可切回 Mac；小麥注音標點排列與自訂半形符號在 Mac 習慣下生效，或把「Shift＋符號」設為全形）。</li>
             <li>中英切換可直接單按 <kbd>Shift</kbd>（v1.2.0 起預設開，可在「善解輸入法設定 → 選字」調整開關或選擇兩側／左／右 <kbd>Shift</kbd>），也可用 <kbd>Ctrl</kbd>＋空白鍵或點工作列「解／英」圖示，三者雙向同步；v1.3.0 起，預設微軟注音按鍵習慣下，Caps Lock 開啟時在中文模式仍可輸入注音，切到英文模式後可打大寫英文；切換輸入法仍用 <kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）。</li>
-            <li>組字中途按 <kbd>Shift</kbd>＋字母只插入一個半形大寫字母（照微軟注音），不開英文段；要打整段英文，請在組字區空著時以 <kbd>Shift</kbd>＋字母起頭、切到英文（<kbd>Ctrl</kbd>＋空白鍵或工作列「解／英」圖示），或將按鍵習慣改回 Mac。</li>
+            <li>組字中途按 <kbd>Shift</kbd>＋字母只插入一個半形大寫字母（照微軟注音），不開英文段；要打整段英文，請在組字區空著時以 <kbd>Shift</kbd>＋字母起頭、切到英文（<kbd>Ctrl</kbd>＋空白鍵或工作列「解／英」圖示），或在設定 → 一般把「組字中按 Shift＋字母」改成「開始打英文」（v1.4.0 起；標準排列、開著中英混打時）。</li>
             <li>沒有毛玻璃透明度設定；有新版時由系統通知、設定 → 關於或工作列「解／英」圖示右鍵選單提示，需自行從 GitHub Releases 下載安裝檔更新。</li>
             <li>Windows 系統設定的「鍵盤選項」開不了善解設定，請從工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」開啟。</li>
           </ul>
@@ -227,7 +227,7 @@
         <li>更新：單機桌面環境請下載新的 <code>setup.exe</code> 執行，按「更新」（設定與選字記憶會保留；升級前已開著的程式若被提示檔案使用中，按一次「繼續」即可，完成後重開這些程式即套用新版）。</li>
         <li>大量部署：以系統管理員開命令列，執行 <code>msiexec /i bopomola-&lt;版本&gt;-x64.msi /qn</code>（無介面靜默升級，不需立即重開機）。若單機直接雙擊 <code>.msi</code> 覆蓋升級而跳出「檔案使用中」視窗，因 Windows Installer 會在驗證新版與移除舊版兩階段各檢查一次，請<strong>兩次都按「忽略」</strong>即可完成，或改用 <code>setup.exe</code>／<code>/qn</code> 靜默升級。</li>
         <li>ARM64 版 Windows：用 <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>，步驟相同；大量部署用 <code>msiexec /i bopomola-&lt;版本&gt;-arm64.msi /qn</code>。x64 的安裝程式在 ARM64 上會提示改用 <code>arm64</code> 的檔並結束，什麼都不會裝。</li>
-        <li>解除安裝：設定 → 應用程式 → 已安裝的應用程式（Windows 10 是「應用程式與功能」）→ 善解輸入法 → 解除安裝，可以選要不要保留設定與選字記憶（預設都保留）。</li>
+        <li>解除安裝：設定 → 應用程式 → 已安裝的應用程式（Windows 10 是「應用程式與功能」）→ 善解輸入法 → 解除安裝，可以選要不要保留設定，以及選字記憶與自訂詞（預設都保留）。</li>
       </ul>
     </section>
 
@@ -338,6 +338,7 @@ for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done<
       <h3 id="linux-first-use">第一次使用與手動下載（Linux）</h3>
       <ul>
         <li>裝好後請重新登入桌面（或在 IBus 環境執行 <code>ibus restart</code>），再到 GNOME「設定 → 鍵盤 → 輸入來源」加入「善解輸入法（BopoMola）」，或於 fcitx5 設定工具加入「善解輸入法」。</li>
+        <li>從舊版更新後，請重開 fcitx5 或重新登入桌面，新的引擎與圖示才會生效。</li>
         <li>可從應用程式啟動器開啟「善解設定」，或執行 <code>/usr/libexec/bopomola/bopomola-settings</code>（Arch Linux 為 <code>/usr/lib/bopomola/bopomola-settings</code>）調整鍵盤排列、詞包與各項開關。</li>
         <li><strong>手動下載（GitHub Releases）</strong>：若不透過套件庫，也可從 <a href="https://github.com/Nanako0129/BopoMola/releases/latest">GitHub Releases</a> 下載對應發行版與架構的 <code>bopomola-&lt;版本&gt;-linux-&lt;發行版&gt;-&lt;架構&gt;.tar.gz</code>、共用資料包 <code>bopomola-data</code>（<code>.deb</code>、<code>.noarch.rpm</code> 或 <code>-any.pkg.tar.zst</code>），以及 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS</code> 與 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS.asc</code>，並以上述同一把官方公鑰（指紋 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）驗證簽章與雜湊後再安裝。</li>
       </ul>
@@ -403,7 +404,7 @@ for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done<
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-23">2026-12-23</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-29">2026-12-29</time></span>
     </div>
   </div>
 </footer>

@@ -3,14 +3,16 @@
    tools/check_doc_facts.py 會拿它和 how.html 的表比對。 */
 (function(){
 "use strict";
-/* 平台、版本、日期、量的名稱；a 記憶體優先、b 速度優先，各是 [打字中, 打字中第二種量, 停手後, 停手後第二種量]，每格兩趟 */
+/* 平台、版本、日期、量的名稱；a 記憶體優先、b 速度優先，各是 [打字中, 打字中第二種量, 停手後, 停手後第二種量]，每格是各趟的數字 */
 var MEMORY=[
-{"n":"macOS","v":"v1.3.1","d":"2026-12-21","u":"RSS","u2":"phys_footprint","a":[["115.0","114.9"],["58.1","57.2"],["90.6","91.6"],["46.0","43.8"]],"b":[["312.8","320.0"],["48.8","47.3"],["204.6","200.8"],["46.2","40.2"]]},
-{"n":"Windows","v":"v1.3.0","d":"2026-12-20","u":"工作集","u2":"私有","a":[["26.5","26.3"],["79.3","80.0"],["1.8","0.3"],["28.8","28.6"]],"b":[["84.7","84.5"],["70.2","69.8"],["1.1","0.2"],["29.4","29.0"]]},
-{"n":"Linux","v":"v1.3.0","d":"2026-12-20","u":"RSS","u2":null,"a":[["48.1","47.6"],null,["35.8","35.4"],null],"b":null}
+{"n":"macOS","v":"v1.4.0","d":"2026-12-28","u":"RSS","u2":"phys_footprint","a":[["91.8","87.5","92.4"],["28.1","31.4","25.0"],["79.2","75.1","79.8"],["15.1","18.9","12.2"]],"b":[["356.3","357.4"],["20.6","19.3"],["252.7","254.0"],["17.8","16.5"]]},
+{"n":"Windows","v":"v1.4.0","d":"2026-12-28","u":"工作集","u2":"私有","a":[["20.2","20.2"],["23.1","23.2"],["1.0","0.3"],["12.2","12.0"]],"b":[["71.5","71.2"],["13.9","14.1"],["0.7","1.4"],["12.8","11.9"]]},
+{"n":"Linux","v":"v1.4.0","d":"2026-12-28","u":"RSS","u2":null,"a":[["28.9","28.9"],null,["17.7","17.6"],null],"b":null}
 ];
 /* 等著填的那一版：三平台延遲、5,700 句評測。填完就改成再下一版，或把用到它的句子拿掉 */
 var NEXT="v1.4.0";
+/* [每鍵 p95 ms, 語意重排每句 p50 ms]；a 記憶體優先、b 速度優先。取自 site/how.html 的速度表與 /data/bench.json */
+var LATENCY={"macOSa":[0.62,12.2],"macOSb":[0.32]};
 function both(r){return r.join("／")}
 var MISSING="現在讀不到各版數字，完整紀錄在基準測試頁。";
 /* 沒量或量失敗的格是 null。每版最後一次量測：[版本, 聊天 RSS, 開發集聊天, 開發集書面, 回報聊天, 回報書面, 書面 RSS]，答對句數 */
@@ -125,7 +127,7 @@ ms.forEach(function(r){r.addEventListener("change",shelf)});shelf();
   PF.forEach(function(p){[[p.a,"記憶體優先"],[p.b,"速度優先"]].forEach(function(m,k){var q=el("tr",k?"":"g"),c=el("th","",p.n);c.scope="row";c.appendChild(el("small","",m[1]));q.appendChild(c);
     if(!m[0]){var o=el("td","","沒有這個開關");o.colSpan=4;q.appendChild(o);bd.appendChild(q);return}
     [0,2].forEach(function(j){var d=el("td","",m[0][j]+" MiB");d.setAttribute("data-l",H[j?2:1]);d.appendChild(el("small","",p.u+(m[0][j+1]?"，"+p.u2+" "+m[0][j+1]:"")));q.appendChild(d)});
-    [3,4].forEach(function(j){var d=el("td");d.setAttribute("data-l",H[j]);d.appendChild(el("span","slotx",NEXT+" 填入"));q.appendChild(d)});bd.appendChild(q)})});t.appendChild(bd)})();
+    [3,4].forEach(function(j){var d=el("td");d.setAttribute("data-l",H[j]);var L=(LATENCY[p.n+(k?"b":"a")]||[])[j-3];d.textContent=L==null?"—":L+" ms";q.appendChild(d)});bd.appendChild(q)})});t.appendChild(bd)})();
 /* 勘誤表：回報錯字那一份還錯幾句。[版本, 聊天, 書面] */
 var E=[],em=1,PW=0;
 function left(e,m){return e[m]==null?"沒有量":"錯 "+e[m]+" 句"}
@@ -173,7 +175,7 @@ function front(){ /* 沒有任何一點同時比它省又比它準，才在前�
   var k=YS[yi].k,m=YS[yi].m;return V.map(function(_,i){return i}).filter(function(i){return!V.some(function(q,j){return j!==i&&q[m]<=V[i][m]&&q[k]>=V[i][k]&&(q[m]<V[i][m]||q[k]>V[i][k])})}).sort(function(a,b){return V[a][m]-V[b][m]})}
 function near(i,xy){var o=V.map(function(_,j){return j}).filter(function(j){return j!==i});o.sort(function(a,b){var d=function(j){return Math.hypot(xy[j][0]-xy[i][0],xy[j][1]-xy[i][1])};return d(a)-d(b)});return o.slice(0,2)}
 function scat(){
-  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。實際打字時：")+TRI;
+  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。這個重播直接從文字詞庫重建詞庫與索引，不使用 App 隨附的預編譯檔，所以記憶體比實際使用時高。實際打字時：")+TRI;
   if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","各家輸入法效率前沿（"+NEXT+" 後 Project Key 5,700 句預留位）"),E("p","",NEXT+" 發版後，將以 Project Key 5,700 句評測方式重跑各家輸入法，量測記憶體與整句正確率並繪製跨輸入法 Pareto 效率前沿。"));
     var p=E("p");add(p,document.createTextNode("正式實測欄位預留："),E("span","slot","Project Key <branch>@<sha>"));add(w,p);area.appendChild(w);read.textContent="量測基準：各輸入法都量 RSS 與 phys_footprint；包含多程序之輸入法將各程序峰值加總。";return}
   if(!ALL.length){read.textContent=failed?MISSING:"正在讀取各版數字。";return}
@@ -233,7 +235,7 @@ var REST="Windows "+WIN.v+" 工作集為 "+WIN.a[0][0]+" 與 "+WIN.b[0][0]+" MiB
 function sp(n){return n+(/[0-9A-Za-z]$/.test(n)?" ":"")}
 function board(){wipe(ul);var wait=typeof metric==="string"&&metric!=="mem"&&metric!=="rss";var im=metric==="mem"||metric==="rss";sb.textContent=im?(desc?"由少到多":"由多到少"):(desc?"由高到低":"由低到高");sb.disabled=wait;
   if(im){var z=metric==="rss"?3:1,m=MEM.slice().sort(function(a,b){return desc?a[z]-b[z]:b[z]-a[z]});m.forEach(function(x){if(ok(x))row(x[0],x[z]/(z===3?340:70)*100,x[z].toFixed(1),"a",null,z===1?"RSS "+x[3].toFixed(1):"")});IME.forEach(function(x,i){if(i>1&&ok(x))row(x[0],null,"待測","",null)});
-    ln.textContent=metric==="rss"?"單位 MiB，macOS 打字中整個程序的 RSS 峰值（"+MAC.v+" 第一趟實測），包含映射進來的詞庫與模型檔。速度優先約是記憶體優先的 "+(MEM[1][3]/MEM[0][3]).toFixed(1)+" 倍。"+REST:"單位 MiB，macOS 打字中 phys_footprint 峰值（"+MAC.v+" 第一趟實測）。footprint 不算映射進來的檔案，所以速度優先的數字較小；兩種模式實際佔用的差距要看 RSS，記憶體優先 "+MAC.a[0][0]+" MiB，速度優先 "+MAC.b[0][0]+" MiB。"+REST;return}
+    ln.textContent=metric==="rss"?"單位 MiB，macOS 打字中整個程序的 RSS 峰值（"+MAC.v+" 實測），包含映射進來的詞庫與模型檔。速度優先約是記憶體優先的 "+(MEM[1][3]/MEM[0][3]).toFixed(1)+" 倍。"+REST:"單位 MiB，macOS 打字中 phys_footprint 峰值（"+MAC.v+" 實測）。footprint 不算映射進來的檔案，所以速度優先的數字較小；兩種模式實際佔用的差距要看 RSS，記憶體優先 "+MAC.a[0][0]+" MiB，速度優先 "+MAC.b[0][0]+" MiB。"+REST;return}
   var ls=IME.map(function(x,i){return i}).filter(function(i){return ok(IME[i])});
   if(!wait)ls.sort(function(a,b){return(IME[b][1][metric]-IME[a][1][metric])*(desc?1:-1)});
   ls.forEach(function(i){var x=IME[i];if(wait)row(x[0],null,"待測","",null);else row(x[0],x[1][metric]/SETS[metric][1]*100,pct(x[1][metric],SETS[metric][1]),i===A?"a":i===Bx?"b":"",i)});
@@ -276,15 +278,14 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
 add(P0,E("h3","","各類分數攤開看"),E("p","sub","每一列勝出的格子會上色：善解勝出是紅底，其他輸入法勝出是灰底。沒測的寫「—」。"),
   add(E("div","aa-bar"),group("資料",[{k:"own",t:"現行五份公開集（"+IME[0][0].slice(3)+"）"},{k:"pk",t:"Project Key 19 類（"+NEXT+" 填入）",wait:true}],"own",function(k){mk=k;matrix()})),mn,mh,mw,mf);matrix();
 
-/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲待 NEXT 那一版三平台同場實測。補延遲時填 LATENCY，例如 macOSa:[每鍵 ms, 重排 ms]，a 是記憶體優先、b 是速度優先 */
-var LATENCY={};
+/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲取自 LATENCY，沒有數字的不列 */
 var P3=E("div","aa-panel"),TP=[];MEMORY.forEach(function(m){[[m.a,"記憶體優先","a"],[m.b,"速度優先","b"]].forEach(function(k){if(k[0])TP.push([m.n+"，"+k[1],[+k[0][0][0],+k[0][2][0]].concat(LATENCY[m.n+k[2]]||[null,null]),k[2]])})});
 var tm=0,tf="all",tl=E("ol","aa-list"),tn=E("p","sub");
-var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","按鍵到字出現的時間。"+NEXT+" 三平台同場實測後填入。已公開的 macOS 解碼器重播（v1.3.1，Apple M6）只量解碼器本身，不含詞包與預測，每鍵 p95 是 1.3 ms。","停頓後語意重排一句的時間。"+NEXT+" 三平台同場實測後填入。已公開的 macOS 重播（v1.3.1，Apple M6）只算重排本身，p50 是 10.4 ms，p95 是 14.0 ms。"];
-function tri(){wipe(tl);var R=TP.filter(function(x){return tf==="all"||x[0].indexOf(tf)===0}),mx=Math.max.apply(0,TP.map(function(x){return x[1][tm]||0}))||1;
-  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}add(b,E("span","",x[0]),t,E("span","num",v==null?"待填":v.toFixed(1)));li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
+var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","單位毫秒，每鍵的 p95，"+MAC.v+"。Apple M6 閒置時逐鍵重播開發集 302 句，從按鍵算到組字更新，只算引擎，不含畫面繪製。Linux 的量法不同，寫在「怎麼選字」頁。","單位毫秒，停頓後重排一句的 p50，"+MAC.v+"。Apple M6 上把開發集 302 句各重排一次，只算重排本身；打字時它在背景執行。"];
+function tri(){wipe(tl);var R=TP.filter(function(x){return(tf==="all"||x[0].indexOf(tf)===0)&&(tm<2||x[1][tm]!=null)}),mx=Math.max.apply(0,TP.map(function(x){return x[1][tm]||0}))||1;
+  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}add(b,E("span","",x[0]),t,E("span","num",v==null?"待填":v.toFixed(tm===2?2:1)));li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
 add(P3,E("h3","","三平台的記憶體與延遲"),E("p","sub","同一個核心在 macOS、Windows、Linux 上的用量。同一平台的兩種模式可以直接比。"),
-  add(E("div","aa-bar"),group("指標",["打字中記憶體","停手後記憶體","每鍵延遲","語意重排延遲"].map(function(x,i){return{k:i,t:x,wait:i>1}}),0,function(k){tm=k;tri()}),group("平台",[{k:"all",t:"全部"},{k:"macOS",t:"macOS"},{k:"Windows",t:"Windows"},{k:"Linux",t:"Linux"}],"all",function(k){tf=k;tri()})),
+  add(E("div","aa-bar"),group("指標",["打字中記憶體","停手後記憶體","每鍵延遲","語意重排延遲"].map(function(x,i){return{k:i,t:x}}),0,function(k){tm=k;tri()}),group("平台",[{k:"all",t:"全部"},{k:"macOS",t:"macOS"},{k:"Windows",t:"Windows"},{k:"Linux",t:"Linux"}],"all",function(k){tf=k;tri()})),
   add(E("div","aa-leg"),add(E("span"),dot("--aa-hl"),document.createTextNode("記憶體優先")),add(E("span"),dot("--aa-cmp"),document.createTextNode("速度優先"))),tl,tn);
 function dot(c){var i=E("i");i.style.background="var("+c+")";return i}
 host.appendChild(P3);tri();
@@ -292,7 +293,7 @@ host.appendChild(P3);tri();
 /* ── 來源標示 ── */
 function dl(rows){var d=E("dl");rows.forEach(function(r){d.appendChild(E("dt","",r[0]));var v=E("dd");v.appendChild(r[2]?E("span","slot",r[1]):document.createTextNode(r[1]));if(r[1].slice(-1)==="：")v.appendChild(E("span","slot","版本號待填"));d.appendChild(v)});return d}
 var sr=E("div","aa-src");
-add(sr,add(E("div"),add(E("h4","","現行公開實測來源"),E("span","aa-tag","已公開實測")),dl([["散點圖","套件 v2，開發集 302 句與回報錯字 80 句（2026-10-13 至 12-23）"],["排行榜與對決","五份公開集合共 1,210 列（去重 815 題）；其他 10 組於 2026-12-06 至 12-26 虛擬機逐鍵實打"],["記憶體","macOS "+MAC.v+" 真 App（"+MAC.d+"）；Windows "+WIN.v+"（"+WIN.d+"）；Linux "+LNX.v+"（"+LNX.d+"）"],["受測版本","善解 v1.3.2（commit 6988a905）"],["公開出處","基準測試頁與「怎麼選字」頁"]])),
+add(sr,add(E("div"),add(E("h4","","現行公開實測來源"),E("span","aa-tag","已公開實測")),dl([["散點圖","套件 v2，開發集 302 句與回報錯字 80 句（2026-10-13 至 12-28）"],["排行榜與對決","五份公開集合共 1,210 列（去重 815 題）；其他 10 組於 2026-12-06 至 12-26 虛擬機逐鍵實打"],["記憶體","macOS "+MAC.v+" 真 App（"+MAC.d+"）；Windows "+WIN.v+"（"+WIN.d+"）；Linux "+LNX.v+"（"+LNX.d+"）"],["受測版本","善解 v1.3.2（commit 6988a905）"],["公開出處","基準測試頁與「怎麼選字」頁"]])),
   add(E("div"),add(E("h4","",NEXT+" 後 Project Key 預留槽位"),E("span","aa-tag w","僅放正式 release")),dl([["受測正式版","Project Key 正式 release："],["評測程式","Project Key 評測原始碼"],["程式分支","待填",1],["程式版本","待填",1],["commit SHA","待填",1],["量測規格","5,700 句、19 類，macOS 逐鍵輸入，不手動選字"]])));
 host.appendChild(sr);
 
