@@ -186,17 +186,21 @@ extension Shell {
         learningOpenFailed || (engine?.learningStatus().map { $0 & 1 != 0 } ?? false)
     }
 
-    /// Asks for the flag (docs/spec/learning.md §11.1): when the shell is made, and when the settings window comes to the front. One question at a time; a further
-    /// one meanwhile is dropped. Once this process has set the flag, what it set counts and nothing is asked: right after a change the system can still
-    /// give the old answer.
+    /// Asks for the flag (docs/spec/learning.md §11.1): when the shell is made, when the settings window comes to the front, and with a menu as long as no answer
+    /// was readable. One question at a time, and none while a change is on its way or has just been made.
     func readBackupExcluded() {
-        guard let dir = learningDirectory, !backupFlagReading, !backupFlagSetHere else { return }
+        guard let dir = learningDirectory, !backupFlagReading, backupFlagWrites == 0, uptime() >= backupFlagSettled else { return }
         backupFlagReading = true
+        let changes = backupFlagChanges
         backupFlag.read(dir) { [weak self] excluded in
             guard let self else { return }
             self.backupFlagReading = false
-            // Unreadable: what was known stays. A change on its way decides, whatever the flag was before it.
-            guard let excluded, !self.backupFlagSetHere, self.backupFlagWrites == 0, self.backupExcluded != excluded else { return }
+            // Asked before a change: it says nothing about the flag now.
+            guard changes == self.backupFlagChanges else { return self.readBackupExcluded() }
+            // Unreadable: what was known stays.
+            guard let excluded else { return Log.shell.error("learning directory: reading the backup exclusion failed") }
+            self.backupFlagKnown = true
+            guard self.backupExcluded != excluded else { return }
             self.backupExcluded = excluded
             self.onBackupExcluded?()
         }
@@ -207,15 +211,17 @@ extension Shell {
     func setBackupExcluded(_ excluded: Bool) {
         guard let dir = learningDirectory else { onBackupExcluded?(); return }
         backupFlagWrites += 1
+        backupFlagChanges += 1
         backupFlag.write(excluded, dir) { [weak self] ok in
             guard let self else { return }
             self.backupFlagWrites -= 1
             if ok {
                 self.backupExcluded = excluded
-                self.backupFlagSetHere = true
+                self.backupFlagKnown = true
+                self.backupFlagSettled = self.uptime() + Shell.backupFlagSettling
             } else {
                 Log.shell.error("learning directory: setting the backup exclusion failed")
-                self.readBackupExcluded()  // an answer that came meanwhile was dropped
+                self.readBackupExcluded()
             }
             self.changed()
             self.onBackupExcluded?()
@@ -352,7 +358,8 @@ extension Session {
         items.append(MenuEntry(title: T.settings, action: .openSettings))
         items.append(MenuEntry(title: T.userWords, action: .openUserWords))
         items.append(MenuEntry(title: T.clear, action: .clear))
-        menuBackupExcluded = shell.backupExcluded
+        if !shell.backupFlagKnown { shell.readBackupExcluded() }  // for the next menu; this one does not wait
+        shell.menuBackupExcluded = shell.backupExcluded
         items.append(MenuEntry(title: T.excludeBackup, action: .toggleBackup, checked: shell.backupExcluded))
         if shell.learningUnavailable { items.append(MenuEntry(title: T.unavailable)) }
         return items
@@ -368,8 +375,7 @@ extension Session {
             shell.confirmAndClear()
         case .toggleBackup:
             // The opposite of what the menu showed: the value can have moved since (`BackupFlag`), and the click must not do the reverse of what it says.
-            shell.setBackupExcluded(!(menuBackupExcluded ?? shell.backupExcluded))
-            menuBackupExcluded = nil
+            shell.setBackupExcluded(!(shell.menuBackupExcluded ?? shell.backupExcluded))
         case .toggleDemote:
             shown.applyDemote(!shell.demoteOn)
         case .togglePrediction:

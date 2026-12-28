@@ -6,7 +6,8 @@ import Foundation
 /// `Shell.init` takes `QueueBackupFlag` unless told otherwise; the tests pass one they complete by hand, or one that answers in the call.
 @MainActor
 public protocol BackupFlag: AnyObject {
-    /// `done` gets whether the directory is excluded; nil when that cannot be read.
+    /// `done` gets whether the directory is excluded; nil when the system gives an error. A folder that is not there, or that cannot be looked at, is "not
+    /// excluded" to the system and not an error.
     func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool?) -> Void)
     /// `done` gets whether the flag was set.
     func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void)
@@ -28,8 +29,8 @@ enum BackupFlagFile {
     }
 }
 
-/// The app's. A change does not wait behind a slow read: the user asked for it, and it is lost if the input method ends first. Changes keep their order. The
-/// results come back through `DispatchQueue.main.async`; `Shell` decides which of them count.
+/// The app's. Changes keep their order and do not wait behind a slow read. The results come back through `DispatchQueue.main.async`; `Shell` decides which of
+/// them count.
 public final class QueueBackupFlag: BackupFlag {
     private let reads = DispatchQueue(label: "com.nyanako.inputmethod.shanjie.backupflag.read", qos: .utility)
     private let writes = DispatchQueue(label: "com.nyanako.inputmethod.shanjie.backupflag.write", qos: .userInitiated)
@@ -57,4 +58,7 @@ public final class QueueBackupFlag: BackupFlag {
             DispatchQueue.main.async { done(ok) }
         }
     }
+
+    /// Returns when the changes asked for so far were made. For the end of the process: the user has asked for them, and nothing else remembers them.
+    public func finishChanges() { writes.sync {} }
 }

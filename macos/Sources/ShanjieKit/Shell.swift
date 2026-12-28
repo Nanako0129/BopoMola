@@ -1479,9 +1479,17 @@ public final class Shell {
     /// window show this value; neither asks the system (`BackupFlag`).
     var backupExcluded = false
     var backupFlagReading = false
-    /// Changes not answered yet, and whether one has succeeded in this process.
+    /// Whether `backupExcluded` was read or set at all.
+    var backupFlagKnown = false
+    /// The item's checkmark in the menu built last, whichever session built it.
+    var menuBackupExcluded: Bool?
+    /// Changes not answered yet, and all of them so far.
     var backupFlagWrites = 0
-    var backupFlagSetHere = false
+    var backupFlagChanges = 0
+    /// The `uptime` from which the flag is read again after a change: right after one the system can still give the old answer. The time is well over the longest
+    /// seen (`LearningTests`).
+    var backupFlagSettled: TimeInterval = 0
+    static let backupFlagSettling: TimeInterval = 10
     /// The settings window's side: a read changed `backupExcluded`, or a change was answered, set or not.
     var onBackupExcluded: (() -> Void)?
     let backupFlag: BackupFlag
@@ -3105,8 +3113,6 @@ public final class Session {
     /// the English state (`asciiApp`, and the menu's line `englishState`) falls back to it when a read gives nil; nothing else (profile,
     /// learning) uses it.
     private var knownBundle: String?
-    /// The checkmark of 不要備份選字記憶與自訂詞 in the menu built last; nil once it was clicked.
-    var menuBackupExcluded: Bool?
 
     public init(shell: Shell, client: TextClient) {
         self.shell = shell

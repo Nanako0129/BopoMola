@@ -662,6 +662,14 @@ final class ImmediateBackupFlag: BackupFlag {
     func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { done(BackupFlagFile.write(excluded, directory)) }
 }
 
+/// A count kept from any thread.
+final class Counted: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var count: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
+}
+
 /// docs/spec/learning.md §11.1: the system that has not answered yet: every question and every change waits until the test answers it.
 @MainActor
 final class HeldBackupFlag: BackupFlag {
@@ -674,8 +682,14 @@ final class HeldBackupFlag: BackupFlag {
 
     func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool?) -> Void) { asked += 1; reads.append(done) }
     func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { writes.append((excluded, done)) }
-    func answerRead(_ excluded: Bool?) { reads.removeFirst()(excluded) }
-    func answerWrite(_ ok: Bool) { writes.removeFirst().done(ok) }
+    func answerRead(_ excluded: Bool?, file: StaticString = #filePath, line: UInt = #line) {
+        guard !reads.isEmpty else { return XCTFail("nothing was asked", file: file, line: line) }
+        reads.removeFirst()(excluded)
+    }
+    func answerWrite(_ ok: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        guard !writes.isEmpty else { return XCTFail("no change is waiting", file: file, line: line) }
+        writes.removeFirst().done(ok)
+    }
 }
 
 /// docs/spec/macos-shell.md §2.1: a pack builder that never runs on its own. It holds each build until the test runs its work (on the test's thread) and delivers its
