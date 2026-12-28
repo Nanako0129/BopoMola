@@ -1,10 +1,10 @@
 {
  "bonus": 3.0,
  "boost": {
-  "rows": 277,
-  "sha256": "a3ca0ec087cc86e205a2914f21e76f124964084db93b84eb125029aa2886fcd7"
+  "rows": 275,
+  "sha256": "7b60d714b999c5ec998cce7e54b6254fd87b7551d93a21e8a6c5786224577a15"
  },
- "boost_rows": 277,
+ "boost_rows": 275,
  "cand_source": {
   "admitted": 13948,
   "not_candidates": 10,
@@ -49,7 +49,7 @@
   "strings": 25466
  },
  "classes_other": {
-  "unclassified": 13640,
+  "unclassified": 13638,
   "一般詞組": 3,
   "其他": 32,
   "片段": 136
@@ -114,8 +114,8 @@
  "dropped_unreadable": 8,
  "examples_missing": [],
  "exclude": {
-  "sha256": "1e476108ce388b5a83e3433b177f6d8e902fe1195133f504e11708ed5142f07d",
-  "strings": 23957
+  "sha256": "e8c568a8906d3b0b4c8922e8c91eb5d06f629355fd1e747594508d12b9cfac5f",
+  "strings": 23959
  },
  "exclude_private": {
   "sha256": "9c2c81755cd8ea2f07993850bb79905b9fbce2b14005289a6957229e091d02b3",
@@ -128,14 +128,14 @@
    "sha256": "b682840124118188972ae290c03a205fb942b82872940c445ce68d223fd79cc6"
   },
   "medical-boost.tsv": {
-   "bytes": 16039,
-   "lines": 279,
-   "sha256": "a3ca0ec087cc86e205a2914f21e76f124964084db93b84eb125029aa2886fcd7"
+   "bytes": 15929,
+   "lines": 277,
+   "sha256": "7b60d714b999c5ec998cce7e54b6254fd87b7551d93a21e8a6c5786224577a15"
   },
   "medical-protect.tsv": {
-   "bytes": 6075,
-   "lines": 97,
-   "sha256": "aaacb01210e52796492b37828c71cb706db67c32401df97f29ad081ddebf6b23"
+   "bytes": 6759,
+   "lines": 98,
+   "sha256": "fcbe8393127b166721c5879cac3ddcb8ebd414daef475182c11e0be2c5c52e14"
   },
   "medical-sources.tsv": {
    "bytes": 891952,
@@ -242,7 +242,7 @@
  "sources": {
   "A": 953,
   "manual": 2113,
-  "model": 325,
+  "model": 323,
   "naer": 113,
   "tfda": 15999,
   "wiki": 162
@@ -252,7 +252,7 @@
   "below_threshold": 5408,
   "boost_candidates": 7143,
   "boost_dropped_by_c_rule": 27,
-  "boost_other_reading": 78,
+  "boost_other_reading": 77,
   "cand_source_after_c": 0,
   "cand_source_new": 14141,
   "cand_source_over_exclude": 439,
@@ -273,7 +273,7 @@
   "dropped_x_not_fewer": 4,
   "dropped_x_not_fewer_wiki": 1,
   "dropped_x_other_pack": 0,
-  "excluded_by_exclude": 23566,
+  "excluded_by_exclude": 23568,
   "excluded_by_medical_collisions_tsv": 13,
   "passed_all_tree": 80909,
   "passed_domain_tree": 92964,
