@@ -2667,8 +2667,13 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
         // The model's folder too: a load of the model reads its side files (kn.sjkn, classes.sjc, trigram*.sjt3) beside it.
         let beside = lm.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let inputs = [dir.as_path(), &packs, beside].into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
-        // An older output is no input, in whichever of the folders it is.
-        if inputs.filter(|p| p.file_name().is_none_or(|n| n != core::engine::PACKIMG_BIN_FILE)).chain([lm.clone()]).any(|p| p.canonicalize().is_ok_and(|p| p == o)) {
+        // An older output is no input, in whichever of the folders it is: known by its name, a broken one too, or under another name by its first bytes.
+        let output = |p: &Path| {
+            let mut head = [0; 8];
+            p.file_name().is_some_and(|n| n == core::engine::PACKIMG_BIN_FILE) || std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *core::packimg::MAGIC)
+        };
+        let same = |p: &Path| p.canonicalize().is_ok_and(|p| p == o);
+        if same(&lm) || inputs.filter(|p| same(p)).any(|p| !output(&p)) {
             return Err("packimg: --out is one of the input files".into());
         }
     }
