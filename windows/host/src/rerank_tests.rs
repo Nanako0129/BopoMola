@@ -806,6 +806,7 @@ fn all_nine_packs_default_mask_29_and_hot_switch_via_shared() {
     cfg.key_scheme = 0;
     cfg.rerank = true;
     check(engine::active_packs_mask(&cfg) == 29, "default packs mask is 29 (ACG|IT|MEME|BEAUTY)");
+    check(engine::active_packs_mask(&cfg) == shanjie_core::engine::PACK_DEFAULT, "the first settings are the packs packs-default.sjpk holds");
 
     // 1. Cold-start check with default mask 29 (`load_with_settings`).
     {

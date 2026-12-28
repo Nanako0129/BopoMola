@@ -1,4 +1,4 @@
-bopomola-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
+bopomola-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs-default.sjpk, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
 classes.sjc, kn.sjkn, trigram.sjt3 and tinylm.sjtl are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
 (CC BY-SA 4.0):
 https://creativecommons.org/licenses/by-sa/4.0/
@@ -37,6 +37,9 @@ packs/meme-add.tsv: the optional meme and livestream slang word pack (words and 
   Wikipedia (CC BY-SA 4.0); the usage counts that admitted each word are in packs/meme-sources.tsv. Some candidate strings
   also came from model suggestions and from a public website that was used only as a source of candidate strings (no text, no definitions).
   Attribution: 迷因 Wiki contributors, PTT 鄉民百科 contributors (Fandom), Wikipedia contributors.
+packs-default.sjpk: the words of packs/acg-add.tsv, packs/it-add.tsv, packs/meme-add.tsv and packs/beauty-add.tsv, precompiled together
+  with scores computed from bigram.sjlm, kn.sjkn and classes.sjc; same sources and attribution as those files. The words of
+  packs/beauty-add.tsv are dedicated to the public domain (CC0 1.0) and need none.
 names-add.tsv: common proper nouns (brands, shops, companies, transit stations,
   hospitals, venues, geographic places and trails, schools), always on. Built
   from three groups of sources; the source of every word is listed in

@@ -150,7 +150,7 @@ case "${SHANJIE_TIMING:-}" in
 esac
 
 cargo build --release --locked -p core
-# The evaluation CLI builds lexicon-core.sjlx, english-auto.sjea and predidx-core.sjpi below (SJLM0002 embeds its own index, so no bigram.sjli).
+# The evaluation CLI builds lexicon-core.sjlx, english-auto.sjea, predidx-core.sjpi and packs-default.sjpk below (SJLM0002 embeds its own index, so no bigram.sjli).
 cargo build --release --locked -p cli --bin shanjie-eval
 # --force-resolved-versions: Sparkle exactly as macos/Package.resolved pins it, never re-resolved.
 swift build -c release --package-path macos --force-resolved-versions ${TIMING_FLAGS[@]+"${TIMING_FLAGS[@]}"} \
@@ -254,6 +254,10 @@ target/release/shanjie-eval engauto build --lexicon "$RES" --out "$RES/english-a
 # to the two side files beside it (kn.sjkn, classes.sjc), the three files this script has hashed against their recorded hashes above and copies below. Optional for the core (without it the engine builds the index at run
 # time, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
 target/release/shanjie-eval predidx build --lexicon "$RES" --lm data/lm/bigram.sjlm --out "$RES/predidx-core.sjpi"
+# packs-default.sjpk: the layer of the packs that are on by default (docs/spec/pack-layer-binary.md §6), bound to the two files just built, to the pack files
+# copied above, to demote.tsv and to the model. Optional for the core (an engine that cannot use it builds the layer from the pack files, and nothing says so),
+# so check-app.sh rebuilds it to compare and asks an engine whether it uses the bundled one.
+target/release/shanjie-eval packimg build --lexicon "$RES" --packs "$RES/packs" --lm data/lm/bigram.sjlm --out "$RES/packs-default.sjpk"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list
 cp data/models.tsv "$RES/"
 swift scripts/make-icon.swift "$RES/shanjie.tiff"

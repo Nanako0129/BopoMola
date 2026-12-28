@@ -1726,7 +1726,7 @@ mod tests {
 
     /// FD hygiene test (`RLIMIT_NOFILE = 256` guard):
     /// - Steady-state FD delta for full `Engine::new_with_packs` + `load_lm` + `load_tinylm` + `load_colloquial` is `<= 9` (`tinylm.sjtl` is a `BlockFile` too).
-    /// - 100 consecutive `Engine::new_shared` pack switches add `0` FDs.
+    /// - 100 consecutive `Engine::new_shared` pack switches add `0` FDs; 100 more with a `packs-default.sjpk` hold one while such an engine lives.
     #[cfg(unix)]
     #[test]
     fn engine_fd_hygiene_and_100_shared_pack_switches() {
@@ -1815,6 +1815,23 @@ mod tests {
             fds_after_switches, fds_before_switches,
             "100 consecutive Engine::new_shared pack switches must add 0 FDs (before={fds_before_switches}, after={fds_after_switches})"
         );
+
+        // The default packs with `packs-default.sjpk`: one more for each engine that reads it, given back with the engine.
+        let default_packs = dir.join("default-packs");
+        std::fs::create_dir_all(&default_packs).unwrap();
+        for (i, (_, file)) in crate::engine::PACK_FILES.iter().filter(|p| p.0 & crate::engine::PACK_DEFAULT != 0).enumerate() {
+            std::fs::write(default_packs.join(file), format!("ㄅㄚ-ㄅㄚ\t測{}\t-5.0\tx\n", ["一", "二", "三", "四"][i])).unwrap();
+        }
+        let image = crate::packimg::build_image_with(&lex_dir, &default_packs, &crate::lm::Lm::load(&model_path).unwrap(), "shanjie fd test").unwrap();
+        crate::lexbin::write_atomic(&lex_dir.join(crate::engine::PACKIMG_BIN_FILE), &image).unwrap();
+        assert_eq!(unix_open_fd_count(), fds_before_switches, "building the file leaves nothing open");
+        for i in 0..100usize {
+            let mask = if i % 2 == 0 { crate::engine::PACK_DEFAULT } else { 0 };
+            let e2 = crate::engine::Engine::new_shared(&shared, crate::engine::Layout::Standard, Some((default_packs.as_path(), mask))).unwrap();
+            assert_eq!(e2.packimg_source(), if mask == 0 { "text" } else { "mmap" }, "premise: {:?}", e2.packimg_error());
+            assert_eq!(unix_open_fd_count(), fds_before_switches + (mask != 0) as usize, "live pack switch #{i} with the file");
+        }
+        assert_eq!(unix_open_fd_count(), fds_before_switches, "100 pack switches with the file must add 0 FDs");
 
         drop((shared, eng));
         assert_eq!(

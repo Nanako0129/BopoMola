@@ -2013,7 +2013,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $expectedBin = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           $expectedPes = @('installer-ca.dll', 'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll') | Sort-Object
@@ -2468,13 +2468,13 @@ jobs:
             throw "error: staging file count mismatch (actual=$($actualSet.Count) expected=$($expectedMap.Count))"
           }
           $wantBinNames = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           foreach ($arch in @('x64', 'arm64')) {
             $binDir = Join-Path $stagingRoot "$arch\bin"
             $gotBinNames = @(Get-ChildItem -LiteralPath $binDir -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
-            if ($gotBinNames.Count -ne 9 -or ($gotBinNames -join ',') -cne ($wantBinNames -join ',')) {
+            if ($gotBinNames.Count -ne $wantBinNames.Count -or ($gotBinNames -join ',') -cne ($wantBinNames -join ',')) {
               throw "error: unexpected $arch/bin contents in staging: $($gotBinNames -join ', ')"
             }
           }
@@ -2735,7 +2735,8 @@ jobs:
             foreach ($dataPair in @(
               @{ MsiRel = 'data\lexicon\lexicon-core.sjlx'; StgKey = "$arch/bin/lexicon-core.sjlx" },
               @{ MsiRel = 'data\lexicon\english-auto.sjea'; StgKey = "$arch/bin/english-auto.sjea" },
-              @{ MsiRel = 'data\lexicon\predidx-core.sjpi'; StgKey = "$arch/bin/predidx-core.sjpi" }
+              @{ MsiRel = 'data\lexicon\predidx-core.sjpi'; StgKey = "$arch/bin/predidx-core.sjpi" },
+              @{ MsiRel = 'data\lexicon\packs-default.sjpk'; StgKey = "$arch/bin/packs-default.sjpk" }
             )) {
               if (-not $extractedFiles.ContainsKey($dataPair.MsiRel)) {
                 throw "error: extracted $arch MSI missing data file $($dataPair.MsiRel)"

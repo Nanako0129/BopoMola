@@ -364,6 +364,7 @@ fn build(profile: Profile, learn: bool, pred_on: bool, pa: Pa) -> R<Probe> {
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
+    eprintln!("packimg: source={}", e.packimg_source());
     eprintln!("digits: source={}", e.digits_source());
     eprintln!("lmidx: source={}", e.lmidx_source());
     // What the App's `Shell.setUp` sends beyond what the replay's builder sets: the English mixing on, its three switches at their defaults.
@@ -605,6 +606,7 @@ fn run(args: &[String]) -> R<()> {
     let (mut arm, mut profile, mut pred, mut out) = (0u8, Profile::Chat, true, None::<PathBuf>);
     let (mut pname, mut pa) = ("chat", Pa::Sync);
     let (mut lexicon_bin, mut predidx_bin, mut lmidx_bin) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let mut packimg_bin = None::<PathBuf>;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or_else(|| "missing option value".to_string());
@@ -626,6 +628,7 @@ fn run(args: &[String]) -> R<()> {
             }
             "--lexicon-bin" => lexicon_bin = Some(PathBuf::from(val()?)),
             "--predidx-bin" => predidx_bin = Some(PathBuf::from(val()?)),
+            "--packimg-bin" => packimg_bin = Some(PathBuf::from(val()?)),
             "--lmidx-bin" => lmidx_bin = Some(PathBuf::from(val()?)),
             "--out" => out = Some(PathBuf::from(val()?)),
             _ => return Err("unknown argument".into()),
@@ -641,13 +644,17 @@ fn run(args: &[String]) -> R<()> {
     if predidx_bin.is_some() && lexicon_bin.is_none() {
         return Err("--predidx-bin needs --lexicon-bin (the file is bound to the mapped lexicon)".into());
     }
-    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin), ("--lmidx-bin", &lmidx_bin)] {
+    if packimg_bin.is_some() && predidx_bin.is_none() {
+        return Err("--packimg-bin needs --lexicon-bin and --predidx-bin (the file is bound to both)".into());
+    }
+    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin), ("--packimg-bin", &packimg_bin), ("--lmidx-bin", &lmidx_bin)] {
         if p.as_deref().is_some_and(|p| !p.is_file()) {
             return Err(format!("{flag}: file not found"));
         }
     }
     core::engine::set_lexicon_bin(lexicon_bin);
     core::engine::set_predidx_bin(predidx_bin);
+    core::engine::set_packimg_bin(packimg_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     let len = common::load_lenient()?;
     let mut p = build(profile, arm == 2, pred, pa)?;
@@ -1106,7 +1113,7 @@ fn main() {
             (Some(d), Some(stem)) => compare_drop_cmd(Path::new(d), stem),
             _ => Err("compare-drop needs the folder and arm<N>-<profile>".to_string()),
         },
-        _ => Err("usage: pred_probe run --arm N --profile chat|formal --pred on|off [--pred-async none|now|drop] [--lexicon-bin FILE] [--predidx-bin FILE] [--lmidx-bin FILE] --out DIR | pred_probe report DIR | pred_probe compare-drop DIR arm<N>-<profile>".into()),
+        _ => Err("usage: pred_probe run --arm N --profile chat|formal --pred on|off [--pred-async none|now|drop] [--lexicon-bin FILE] [--predidx-bin FILE] [--packimg-bin FILE] [--lmidx-bin FILE] --out DIR | pred_probe report DIR | pred_probe compare-drop DIR arm<N>-<profile>".into()),
     };
     if let Err(e) = r {
         eprintln!("error: {e}");

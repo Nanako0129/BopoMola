@@ -11,7 +11,7 @@
   - 有這個檔、任何一條檢查不成立：載入失敗（`load_lm` 回 `LoadFailed`），**不退回**執行時封頂與建表。App 的處理同 `docs/spec/lexicon-and-packs.md` §4.3。
   - 資料夾裡留著第 1 到第 4 版的檔（例如開發者自己建的舊檔）：載入失敗（`Version`）。出貨的檔是建 App 或安裝程式時和核心一起建的，不會混用。
 - 它依賴通語模型和模型的兩個伴生表（承接 `kn.sjkn`、辨類 `classes.sjc`），所以和 `lexicon-core.sjlx` 分成兩個檔。封頂後的分數和預測索引依賴同一組輸入（`.sjlx`、通語模型、封頂詞），預測索引本來就是從封頂後的主詞庫建的，所以放同一個檔、一次驗證、同一份綁定，打包不必多帶一個檔。
-- 不在檔裡的：詞包那一層（`IndexLayer`、封頂的 `CappedLayer`）、執行時的詞快取、demote 的解析結果（`deltas`、`found`）。詞包層與數字列的表在載入和換詞包時從這個檔整批讀，走載入期的暫時映射、不經 `BlockCache`（`docs/spec/decoder.md` §3.5）；demote 是執行時的表與開關，載入時從映射的封頂條目解析。
+- 不在檔裡的：詞包那一層（`IndexLayer`、封頂的 `CappedLayer`）、執行時的詞快取、demote 的解析結果（`deltas`、`found`）。詞包層與數字列的表在載入和換詞包時從這個檔整批讀，走載入期的暫時映射、不經 `BlockCache`（`docs/spec/decoder.md` §3.5）；demote 是執行時的表與開關，載入時從映射的封頂條目解析。預設四包的那一層另有預編譯檔 `packs-default.sjpk`，它綁這個檔的內容雜湊與 `DERIVE_VERSION`（`docs/spec/pack-layer-binary.md` §2），所以這個檔的內容變了，它也要重建，否則引擎只用它的詞庫段、模型段自建（`mixed`）。同樣的輸入重建出來的位元組相同，不必。
 - 沒有這個檔時，讀音順序的各張表用建檔的同一個函式（`order::build`）在記憶體裡建出同一份位元組，讀取端只有一份程式（`order::Tables`）。
 
 ## 2. 檔頭與綁定

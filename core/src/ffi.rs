@@ -2866,6 +2866,14 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
+    /// The shells' first settings are held against this macro, and the pack file against `PACK_DEFAULT`: one value.
+    #[test]
+    fn the_header_has_the_default_packs_of_the_engine() {
+        let header = include_str!("../include/shanjie.h");
+        let value = header.lines().find_map(|l| l.strip_prefix("#define SHANJIE_PACK_DEFAULT ")).and_then(|l| l.split('u').next()).expect("the macro, a plain number");
+        assert_eq!(value.parse::<u32>(), Ok(crate::engine::PACK_DEFAULT));
+    }
+
     /// Selects which child test runs (value = the child test's name).
     const CHILD_ENV: &str = "SHANJIE_FFI_CHILD";
     /// Positive control: leave the default panic hook in place.

@@ -73,10 +73,10 @@ fn default_sha(tinylm: bool, set: &str) -> &'static str {
 
 /// sha256 of the `--dump` file (all 64 candidates and their path scores) of the n-gram-only runs before the option existed.
 const DUMP_BEFORE: [(&str, &str, &str); 4] = [
-    ("chat", "dev302", "17dd6a9fc5309cd102d482c31e15ada60579efc5e78bf665157a9e674fdf3dae"),
-    ("chat", "typing76", "9ef0ec7c955c8d7b2374a97b892a83e8963db66faf4f09e7657a32da2a34d2e4"),
-    ("formal", "dev302", "17dd6a9fc5309cd102d482c31e15ada60579efc5e78bf665157a9e674fdf3dae"),
-    ("formal", "typing76", "9ef0ec7c955c8d7b2374a97b892a83e8963db66faf4f09e7657a32da2a34d2e4"),
+    ("chat", "dev302", "ee4f5b87be7f51a4854396cb967aeb10c3c58b241ad22fcafe6095f9cdcafe83"),
+    ("chat", "typing76", "0d24caddfa745363d4fc5b7235445434fdb245ed94f9ac15f0c8b4347f6daf35"),
+    ("formal", "dev302", "ee4f5b87be7f51a4854396cb967aeb10c3c58b241ad22fcafe6095f9cdcafe83"),
+    ("formal", "typing76", "0d24caddfa745363d4fc5b7235445434fdb245ed94f9ac15f0c8b4347f6daf35"),
 ];
 
 fn args<'a>(profile: &'a str, tinylm: bool, rows: &'a str) -> Vec<&'a str> {

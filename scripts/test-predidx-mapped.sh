@@ -5,7 +5,8 @@
 # built from it and whose data/lm also holds bigram.sjli built from bigram.sjlm (the three files never go into the checkout's data/lexicon or
 # data/lm: data/lm here is a folder of links too, so the index sits beside a link to the model). Each file has a test that fails when its engines
 # did not map what the file asserts (pack_layer: the lexicon, the index and the capped scores; the other three: the digit table and the model's
-# index too).
+# index too). Then engine_share.rs and pinyin_compose.rs, whose engines have the default packs: the mirror's data/lexicon also holds
+# packs-default.sjpk (docs/spec/pack-layer-binary.md), and each asserts that its engines read it.
 #
 #   scripts/test-predidx-mapped.sh [cargo test arguments after --]
 set -eu
@@ -31,4 +32,6 @@ for f in "$ROOT"/data/lm/*; do
 done
 target/release/shanjie-eval lexbin build --lexicon "$T/data/lexicon" --out "$T/data/lexicon/lexicon-core.sjlx"
 target/release/shanjie-eval predidx build --lexicon "$T/data/lexicon" --lm "$T/data/lm/bigram.sjlm" --out "$T/data/lexicon/predidx-core.sjpi"
-SHANJIE_TEST_ROOT="$T" cargo test --release --locked -p core --test engine_predict --test pack_layer --test engine_digits --test engine_auto_english "$@"
+target/release/shanjie-eval packimg build --lexicon "$T/data/lexicon" --packs "$T/data/packs" --lm "$T/data/lm/bigram.sjlm" --out "$T/data/lexicon/packs-default.sjpk"
+SHANJIE_TEST_ROOT="$T" cargo test --release --locked -p core --test engine_predict --test pack_layer --test engine_digits --test engine_auto_english \
+    --test engine_share --test pinyin_compose "$@"

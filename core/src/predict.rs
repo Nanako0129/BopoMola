@@ -498,6 +498,16 @@ impl Ents {
     pub(crate) fn is_mapped(&self) -> bool {
         matches!(self, Ents::Mapped { .. })
     }
+    /// The entries of a table on the heap.
+    pub(crate) fn built(&self) -> &[Ent] {
+        let Ents::Built(v) = self else { panic!("a table made here") };
+        v
+    }
+    #[cfg(test)]
+    pub(crate) fn built_mut(&mut self) -> &mut Vec<Ent> {
+        let Ents::Built(v) = self else { panic!("a table made here") };
+        v
+    }
     /// One-shot view for a load-time sweep, like `U32s::startup_view`: a cached file is mapped until the view drops, so the sweep fills no `BlockCache` slot.
     pub(crate) fn startup_view(&self) -> EntsStartupView<'_> {
         let tmp = match self {
@@ -575,6 +585,11 @@ impl U32s {
             U32s::Mapped { n, .. } => *n,
         }
     }
+    /// Its bytes on the heap.
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let U32s::Built(v) = self { v.len() * 4 } else { 0 }
+    }
     #[inline]
     pub(crate) fn get(&self, i: usize) -> u32 {
         self.view(i, 1).at(0)
@@ -602,6 +617,11 @@ impl U32s {
     }
     pub(crate) fn all(&self) -> U32View<'_> {
         self.view(0, self.len())
+    }
+    /// The values of a table on the heap.
+    pub(crate) fn built(&self) -> &[u32] {
+        let U32s::Built(v) = self else { panic!("a table made here") };
+        v
     }
     /// One-shot startup/build view over `U32s` that temporarily maps a file-backed `predidx-core.sjpi`
     /// (falling back to `Owned` bytes or `BlockFile`) and unmaps on `Drop` without polluting `BlockCache`.
@@ -675,6 +695,153 @@ impl<'a> U32View<'a> {
             U32View::Cached { file, off, n } => U32ViewIter::Cached(U32CachedIter::new(file, off, n)),
         }
     }
+}
+
+/// An element of a `Table`: `BYTES` little-endian bytes in a file, at most 8.
+pub(crate) trait Elem: Copy {
+    const BYTES: usize;
+    fn of_le(b: &[u8]) -> Self;
+}
+
+impl Elem for u16 {
+    const BYTES: usize = 2;
+    #[inline]
+    fn of_le(b: &[u8]) -> u16 {
+        u16::from_le_bytes([b[0], b[1]])
+    }
+}
+impl Elem for [u16; 2] {
+    const BYTES: usize = 4;
+    #[inline]
+    fn of_le(b: &[u8]) -> [u16; 2] {
+        [u16::of_le(b), u16::of_le(&b[2..])]
+    }
+}
+impl Elem for u32 {
+    const BYTES: usize = 4;
+    #[inline]
+    fn of_le(b: &[u8]) -> u32 {
+        crate::le32(b, 0)
+    }
+}
+impl Elem for (u32, u32) {
+    const BYTES: usize = 8;
+    #[inline]
+    fn of_le(b: &[u8]) -> (u32, u32) {
+        (crate::le32(b, 0), crate::le32(b, 4))
+    }
+}
+impl Elem for f64 {
+    const BYTES: usize = 8;
+    #[inline]
+    fn of_le(b: &[u8]) -> f64 {
+        f64::from_bits(crate::le64(b, 0))
+    }
+}
+
+/// A table of small fixed-size elements of the layer's part, read by index (`IndexLayer`, `run::LayerOrder`): on the heap, or in a checked
+/// `packs-default.sjpk`, element `i` at `off + i * stride`.
+pub(crate) enum Table<T> {
+    Built(Box<[T]>),
+    Mapped { image: Arc<Image>, off: usize, n: usize, stride: usize },
+}
+
+impl<T: Elem> Table<T> {
+    /// The section `i` of the image, whose elements are exactly `T`'s bytes.
+    fn section(pack: &crate::packimg::PackImage, i: usize) -> Table<T> {
+        let (off, n) = pack.tab(i);
+        Table::Mapped { image: pack.image.clone(), off, n, stride: T::BYTES }
+    }
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Table::Built(v) => v.len(),
+            Table::Mapped { n, .. } => *n,
+        }
+    }
+    /// Element `i`; panics past the end, like a slice.
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> T {
+        self.get_with_map(i, None)
+    }
+    #[inline]
+    fn get_with_map(&self, i: usize, map: Option<&[u8]>) -> T {
+        match self {
+            Table::Built(v) => v[i],
+            Table::Mapped { image, off, n, stride } => {
+                assert!(i < *n, "a table index out of bounds");
+                let at = off + i * stride;
+                match map.or_else(|| image.mapped_bytes()) {
+                    Some(b) => T::of_le(&b[at..at + T::BYTES]),
+                    None => {
+                        let mut b = [0u8; 8];
+                        image.read_exact_at(at, &mut b[..T::BYTES]);
+                        T::of_le(&b[..T::BYTES])
+                    }
+                }
+            }
+        }
+    }
+    /// The elements of a table on the heap.
+    pub(crate) fn built(&self) -> &[T] {
+        let Table::Built(v) = self else { panic!("a table made here") };
+        v
+    }
+    /// Its bytes on the heap.
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let Table::Built(v) = self { std::mem::size_of_val::<[T]>(v) } else { 0 }
+    }
+    pub(crate) fn startup_view(&self) -> TableView<'_, T> {
+        let tmp = match self {
+            Table::Built(_) => None,
+            Table::Mapped { image, .. } => image.temp_map(),
+        };
+        TableView { src: self, tmp }
+    }
+    pub(crate) fn to_vec(&self) -> Vec<T> {
+        let v = self.startup_view();
+        (0..self.len()).map(|i| v.get(i)).collect()
+    }
+}
+
+impl<T> From<Vec<T>> for Table<T> {
+    fn from(v: Vec<T>) -> Self {
+        Table::Built(v.into())
+    }
+}
+impl<T> FromIterator<T> for Table<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(it: I) -> Self {
+        Table::Built(it.into_iter().collect())
+    }
+}
+
+/// One-shot view of a `Table` for a load-time sweep, like `U32s::startup_view`.
+pub(crate) struct TableView<'a, T> {
+    src: &'a Table<T>,
+    tmp: Option<crate::mmap::TempMapped>,
+}
+
+impl<T: Elem> TableView<'_, T> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.src.len()
+    }
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> T {
+        self.src.get_with_map(i, self.tmp.as_deref())
+    }
+}
+
+/// The positions of the word `wix` in a `by_wix` table of `n` elements read by `get`.
+#[inline]
+fn places_of_wix(n: usize, wix: u32, get: impl Fn(usize) -> (u32, u32)) -> impl Iterator<Item = u32> {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let m = lo + (hi - lo) / 2;
+        if get(m).0 < wix { lo = m + 1 } else { hi = m }
+    }
+    (lo..n).map(get).take_while(move |x| x.0 == wix).map(|x| x.1)
 }
 
 /// The syllable tables the core's part is built from and a mapped file is checked against: each syllable of the lexicon's core parsed
@@ -951,20 +1118,39 @@ impl IndexCore {
 /// The layer's part of the index: the readings whose entries the lexicon's layer holds (the core readings it replaces and its own), the same
 /// 24-byte entries, with `wix` in the one numbering over both parts.
 struct IndexLayer {
-    ents: Vec<Ent>,
+    ents: Ents,
     /// The syllables only the layer has, from the lexicon's id `core.syls.len()` on.
     syls: Vec<Option<Syl>>,
     /// Layer reading number (text order among the layer's readings) -> the lexicon's reading index.
-    rd_to_lex: Vec<u32>,
+    rd_to_lex: U32s,
     /// Per layer reading number: how many core reading numbers sort before it (its place among the core's readings).
-    ins: Vec<u32>,
+    ins: U32s,
     /// One bit per core reading number: the layer replaces that reading, so the core's entries of it are skipped.
     dead: Vec<u64>,
     /// The same per core entry (its position in the core part's `ents`): what a query tests of the core's entries.
     dead_ents: Vec<u64>,
     toneless: HashSet<Vec<char>>,
     /// `(wix, position)` of every entry, sorted.
-    by_wix: Box<[(u32, u32)]>,
+    by_wix: Table<(u32, u32)>,
+}
+
+/// The layer's tables as a load-time sweep reads them (`IndexStartupView`, `run::WordUnits`).
+struct LayerSweep<'a> {
+    ents: EntsStartupView<'a>,
+    rd_to_lex: U32StartupView<'a>,
+    ins: U32StartupView<'a>,
+    by_wix: TableView<'a, (u32, u32)>,
+}
+
+impl LayerSweep<'_> {
+    /// `IndexLayer::of_wix`.
+    fn of_wix(&self, wix: u32) -> impl Iterator<Item = u32> + '_ {
+        places_of_wix(self.by_wix.len(), wix, |i| self.by_wix.get(i))
+    }
+    /// `IndexLayer::rk`.
+    fn rk(&self, rd: u32) -> u64 {
+        layer_rk(self.ins.get(rd as usize), rd)
+    }
 }
 
 /// `Index::rk` of a core reading.
@@ -973,29 +1159,40 @@ fn core_rk(rd: u32) -> u64 {
     (rd as u64) << 32 | u32::MAX as u64
 }
 
+/// `Index::rk` of the layer's reading `rd`, which has `ins` readings of the core before it.
+#[inline]
+fn layer_rk(ins: u32, rd: u32) -> u64 {
+    (ins as u64) << 32 | rd as u64
+}
+
+/// The index order of two entries of the layer: score, word length, reading, then the word's bytes (the `wix` of the layer's words is not in byte
+/// order against the core's).
+fn layer_ent_order(lv: &crate::LexStartupView<'_>, a: &Ent, b: &Ent) -> Ordering {
+    b.lp.partial_cmp(&a.lp).unwrap_or(Ordering::Equal).then(a.wlen.cmp(&b.wlen)).then(a.rd.cmp(&b.rd)).then_with(|| lv.word_by_wix(a.wix).cmp(&lv.word_by_wix(b.wix)))
+}
+
 impl IndexLayer {
     /// `Index::rk` of a reading of the layer.
     #[inline]
     fn rk(&self, rd: u32) -> u64 {
-        (self.ins[rd as usize] as u64) << 32 | rd as u64
+        layer_rk(self.ins.get(rd as usize), rd)
+    }
+
+    fn sweep(&self) -> LayerSweep<'_> {
+        LayerSweep { ents: self.ents.startup_view(), rd_to_lex: self.rd_to_lex.startup_view(), ins: self.ins.startup_view(), by_wix: self.by_wix.startup_view() }
     }
 
     fn new(core: &IndexCore, capped: &CappedLexicon, lm: &Lm) -> IndexLayer {
         let lex = &**capped.base();
         let lv = lex.startup_view();
-        let (ncs, names) = (core.syls.len(), lex.syl_names());
-        let syls: Vec<Option<Syl>> = names[ncs..].iter().map(|s| parse_syl(s)).collect();
+        let (syls, rank) = IndexLayer::syllables(core, lex);
         let syl = |s: u32| syl_in(&core.syls, &syls, s);
-        // Readings by the text of their syllables: no two have one name, so their places among the names say as much as the names.
-        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
-        by_name.sort_unstable_by_key(|&i| names[i as usize].as_str());
-        let mut rank = vec![0u32; names.len()];
-        by_name.iter().enumerate().for_each(|(k, &i)| rank[i as usize] = k as u32);
         let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| a.iter().map(|s| rank[s as usize]).cmp(b.iter().map(|s| rank[s as usize]));
         let mut kept: Vec<usize> = lex.layer_readings().filter(|&r| lv.key_of(r).iter().all(|s| syl(s).is_some())).collect();
         kept.sort_by(|&a, &b| by_text(&lv.key_of(a), &lv.key_of(b)));
         #[cfg(test)]
         {
+            let names = lex.syl_names();
             let text = |r: usize| lv.key_of(r).iter().map(|s| names[s as usize].as_str()).collect::<Vec<_>>();
             assert!(kept.windows(2).all(|w| text(w[0]) <= text(w[1])), "the layer's readings by the names of their syllables");
         }
@@ -1023,30 +1220,135 @@ impl IndexLayer {
         }
         drop(rd_view);
         drop(sv);
-        // Equal in score, word length and reading: the word's bytes decide (the `wix` of the layer's words is not in byte order against the core's).
-        ents.sort_by(|a, b| b.lp.partial_cmp(&a.lp).unwrap_or(Ordering::Equal).then(a.wlen.cmp(&b.wlen)).then(a.rd.cmp(&b.rd)).then_with(|| lv.word_by_wix(a.wix).cmp(&lv.word_by_wix(b.wix))));
+        ents.sort_by(|a, b| layer_ent_order(&lv, a, b));
         ents.shrink_to_fit();
         rd_to_lex.shrink_to_fit();
         ins.shrink_to_fit();
+        let (dead_ents, toneless) = IndexLayer::derived(core, &dead, &syls);
+        let mut by_wix: Vec<(u32, u32)> = ents.iter().enumerate().map(|(i, e)| (e.wix, i as u32)).collect();
+        by_wix.sort_unstable();
+        IndexLayer { ents: Ents::Built(ents), syls, rd_to_lex: U32s::Built(rd_to_lex), ins: U32s::Built(ins), dead, dead_ents, toneless, by_wix: by_wix.into() }
+    }
+
+    /// The syllables only the layer has, and the place of every syllable of the lexicon among their names by text: no two have one name, so readings
+    /// compare by these places as they do by the text.
+    fn syllables(core: &IndexCore, lex: &Lexicon) -> (Vec<Option<Syl>>, Vec<u32>) {
+        let names = lex.syl_names();
+        let syls = names[core.syls.len()..].iter().map(|s| parse_syl(s)).collect();
+        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
+        by_name.sort_unstable_by_key(|&i| names[i as usize].as_str());
+        let mut rank = vec![0u32; names.len()];
+        by_name.iter().enumerate().for_each(|(k, &i)| rank[i as usize] = k as u32);
+        (syls, rank)
+    }
+
+    /// `dead_ents` and `toneless`.
+    fn derived(core: &IndexCore, dead: &[u64], syls: &[Option<Syl>]) -> (Vec<u64>, HashSet<Vec<char>>) {
         let mut dead_ents = vec![0u64; core.ents.len().div_ceil(64)];
         for (i, e) in core.ents.iter().enumerate() {
             dead_ents[i / 64] |= (dead[e.rd as usize / 64] >> (e.rd % 64) & 1) << (i % 64);
         }
         let mut toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
         toneless.shrink_to_fit();
-        let mut by_wix: Box<[(u32, u32)]> = ents.iter().enumerate().map(|(i, e)| (e.wix, i as u32)).collect();
-        by_wix.sort_unstable();
-        IndexLayer { ents, syls, rd_to_lex, ins, dead, dead_ents, toneless, by_wix }
+        (dead_ents, toneless)
+    }
+
+    /// The part `new` makes, its large tables read from `packs-default.sjpk`: every rule of docs/spec/pack-layer-binary.md §4 on its four sections,
+    /// against the lexicon `lex` (its layer checked before) and the model. O(entries + readings) with a search of the model per word.
+    fn from_image(core: &IndexCore, lex: &Lexicon, lm: &Lm, pack: &crate::packimg::PackImage, s: &crate::packimg::Sections<'_>) -> Result<IndexLayer, crate::packimg::PackImgError> {
+        use crate::packimg::{self as f, PackImgError as E};
+        let (lv, sv) = (lex.startup_view(), lm.startup_view());
+        let (syls, rank) = IndexLayer::syllables(core, lex);
+        let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| a.iter().map(|s| rank[s as usize]).cmp(b.iter().map(|s| rank[s as usize]));
+        let listed = |r: usize| lv.key_of(r).iter().all(|s| syl_in(&core.syls, &syls, s).is_some());
+        // The readings: the layer's that can be listed, by their text, each with its place among the core's.
+        let (n_core, rd_view) = (core.rd_to_lex.len(), core.rd_to_lex.startup_view());
+        let core_key = |i: usize| lv.reading_syl_ids(rd_view.get(i) as usize);
+        let readings: Vec<usize> = s.u32s(f::IDX_RD_TO_LEX).map(|r| r as usize).collect();
+        if s.len(f::IDX_INS) != readings.len() || readings.len() != lex.layer_readings().filter(|&r| listed(r)).count() {
+            return Err(E::IndexReadings);
+        }
+        let mut dead = vec![0u64; n_core.div_ceil(64)];
+        for (k, (&r, at)) in readings.iter().zip(s.u32s(f::IDX_INS)).enumerate() {
+            let at = at as usize;
+            if r >= lex.n_readings() || !lex.in_layer(r) || !listed(r) || at > n_core {
+                return Err(E::IndexReadings);
+            }
+            let key = lv.key_of(r);
+            if k > 0 && by_text(&lv.key_of(readings[k - 1]), &key) != Ordering::Less || at > 0 && by_text(&core_key(at - 1), &key) != Ordering::Less {
+                return Err(E::IndexReadings);
+            }
+            match (at < n_core).then(|| by_text(&core_key(at), &key)) {
+                Some(Ordering::Less) => return Err(E::IndexReadings),
+                Some(Ordering::Equal) => dead[at / 64] |= 1 << (at % 64),
+                _ => {}
+            }
+        }
+        drop(rd_view);
+        // The entries: their fields in range, the order of the index, the model's number of each word.
+        let ents = EntsView::Le(s.bytes(f::IDX_ENTS).as_chunks::<ENT_BYTES>().0);
+        let n_words = lex.core_word_count() + lex.layer_words();
+        if ents.iter().any(|e| e.wix as usize >= n_words || e.rd as usize >= readings.len() || !e.lp.is_finite()) {
+            return Err(E::IndexEnts);
+        }
+        let mut words: Vec<(u32, u32, u32)> = ents.iter().map(|e| (e.wix, 0, 0)).collect();
+        words.sort_unstable();
+        words.dedup();
+        for x in &mut words {
+            let w = lv.word_by_wix(x.0);
+            (x.1, x.2) = (sv.word_id(&w).unwrap_or(u32::MAX), w.chars().count() as u32);
+        }
+        let mut ends = vec![0u32; readings.len() + 1];
+        let mut prev = None::<Ent>;
+        for e in ents.iter() {
+            let x = words[words.binary_search_by_key(&e.wix, |x| x.0).expect("a word of the entries")];
+            if (e.wid, e.wlen) != (x.1, x.2) || prev.is_some_and(|p| layer_ent_order(&lv, &p, &e) == Ordering::Greater) {
+                return Err(E::IndexEnts);
+            }
+            ends[e.rd as usize + 1] += 1;
+            prev = Some(e);
+        }
+        drop(words);
+        // Per reading the words of the lexicon under it, each as often.
+        (1..ends.len()).for_each(|i| ends[i] += ends[i - 1]);
+        let (starts, mut at, mut of_rd) = (ends.clone(), ends, vec![0u32; ents.len()]);
+        for e in ents.iter() {
+            of_rd[at[e.rd as usize] as usize] = e.wix;
+            at[e.rd as usize] += 1;
+        }
+        let (mut got, mut want) = (Vec::<WordBuf<'_>>::new(), Vec::<WordBuf<'_>>::new());
+        for (k, &r) in readings.iter().enumerate() {
+            (got.clear(), want.clear());
+            got.extend(of_rd[starts[k] as usize..starts[k + 1] as usize].iter().map(|&w| lv.word_by_wix(w)));
+            want.extend(lv.range(r).map(|p| lv.word(p)));
+            if got != want {
+                (got.sort_unstable(), want.sort_unstable());
+                if got != want {
+                    return Err(E::IndexEnts);
+                }
+            }
+        }
+        // Pairs that ascend strictly and each say the word of their entry are the entries' own, each once.
+        let by_wix = s.bytes(f::IDX_BY_WIX).as_chunks::<8>().0;
+        let pair = |i: usize| <(u32, u32)>::of_le(&by_wix[i]);
+        if by_wix.len() != ents.len() || (0..by_wix.len()).any(|i| pair(i).1 as usize >= ents.len() || ents.get(pair(i).1 as usize).wix != pair(i).0 || i > 0 && pair(i - 1) >= pair(i)) {
+            return Err(E::IndexByWix);
+        }
+        let (dead_ents, toneless) = IndexLayer::derived(core, &dead, &syls);
+        let u32s = |i: usize| {
+            let (off, n) = pack.tab(i);
+            U32s::Mapped { image: pack.image.clone(), off, n }
+        };
+        let (off, n) = pack.tab(f::IDX_ENTS);
+        Ok(IndexLayer { ents: Ents::Mapped { image: pack.image.clone(), off, n }, syls, rd_to_lex: u32s(f::IDX_RD_TO_LEX), ins: u32s(f::IDX_INS), dead, dead_ents, toneless, by_wix: Table::section(pack, f::IDX_BY_WIX) })
     }
 
     /// The layer's entries of a word, by position.
     fn of_wix(&self, wix: u32) -> impl Iterator<Item = u32> + '_ {
-        let lo = self.by_wix.partition_point(|x| x.0 < wix);
-        self.by_wix[lo..].iter().take_while(move |x| x.0 == wix).map(|x| x.1)
+        places_of_wix(self.by_wix.len(), wix, |i| self.by_wix.get(i))
     }
 
     /// Whether `o` is this part field by field (scores bit for bit): the first field that differs.
-    #[cfg(test)]
     fn same_as(&self, o: &IndexLayer) -> Result<(), String> {
         fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
             if a == b { Ok(()) } else { Err(format!("layer {name}")) }
@@ -1054,12 +1356,13 @@ impl IndexLayer {
         let ents = |l: &IndexLayer| l.ents.iter().map(|e| (e.lp.to_bits(), e.wid, e.wix, e.rd, e.wlen)).collect::<Vec<_>>();
         eq("ents", ents(self), ents(o))?;
         eq("syls", &self.syls, &o.syls)?;
-        eq("rd_to_lex", &self.rd_to_lex, &o.rd_to_lex)?;
-        eq("ins", &self.ins, &o.ins)?;
+        let all = |t: &U32s| t.all().iter().collect::<Vec<u32>>();
+        eq("rd_to_lex", all(&self.rd_to_lex), all(&o.rd_to_lex))?;
+        eq("ins", all(&self.ins), all(&o.ins))?;
         eq("dead", &self.dead, &o.dead)?;
         eq("dead_ents", &self.dead_ents, &o.dead_ents)?;
         eq("toneless", &self.toneless, &o.toneless)?;
-        eq("by_wix", &self.by_wix, &o.by_wix)
+        eq("by_wix", self.by_wix.to_vec(), o.by_wix.to_vec())
     }
 }
 
@@ -1104,6 +1407,7 @@ fn better(core: Option<Hit>, layer: Option<Hit>) -> Option<Hit> {
 pub(crate) struct IndexStartupView<'a> {
     lex: crate::LexStartupView<'a>,
     rd_to_lex: U32StartupView<'a>,
+    layer: Option<LayerSweep<'a>>,
 }
 
 /// The buffers of one `PredJob`'s queries, kept from one to the next, and what its abbreviations take (`plan`).
@@ -1126,11 +1430,38 @@ impl Index {
     #[cfg(test)]
     pub(crate) fn same_parts(&self, o: &Index) -> Result<(), String> {
         self.core.same_as(&o.core)?;
+        self.same_layer(o)
+    }
+
+    /// Whether the packs' part and what it changes are the same in `o` (scores and sums bit for bit): the first field that differs.
+    pub(crate) fn same_layer(&self, o: &Index) -> Result<(), String> {
         match (&self.layer, &o.layer) {
-            (None, None) => Ok(()),
-            (Some(a), Some(b)) => a.same_as(b),
-            _ => Err("layer".into()),
+            (None, None) => {}
+            (Some(a), Some(b)) => a.same_as(b)?,
+            _ => return Err("layer".into()),
         }
+        if self.excl != o.excl {
+            return Err("excl".into());
+        }
+        self.order.same_as(&o.order)
+    }
+
+    /// The sections of `packs-default.sjpk` that hold the packs' part (`packimg::encode`).
+    pub(crate) fn write_pack_image(&self, out: &mut crate::packimg::Out) {
+        use crate::packimg as f;
+        let l = self.layer.as_ref().expect("an index with a layer");
+        l.ents.iter().for_each(|e| out.0[f::IDX_ENTS].extend_from_slice(&e.to_le()));
+        out.u32s(f::IDX_RD_TO_LEX, l.rd_to_lex.all().iter());
+        out.u32s(f::IDX_INS, l.ins.all().iter());
+        out.u32s(f::IDX_BY_WIX, l.by_wix.to_vec().into_iter().flat_map(|x| [x.0, x.1]));
+        self.order.write_pack_image(out);
+    }
+
+    /// `over` with the packs' part read from `packs-default.sjpk`, whose sections `s` are checked here (docs/spec/pack-layer-binary.md §4).
+    pub(crate) fn from_pack_image(core: Arc<IndexCore>, lex: Arc<Lexicon>, excl: Arc<crate::lm::PredExcl>, lm: &Lm, pack: &crate::packimg::PackImage, s: &crate::packimg::Sections<'_>) -> Result<Index, crate::packimg::PackImgError> {
+        let layer = IndexLayer::from_image(&core, &lex, lm, pack, s)?;
+        let order = run::LayerOrder::from_image(&core, &layer, &lex, &excl, lm, pack, s)?;
+        Ok(Index { core, layer: Some(layer), lex, excl, order, starts: Default::default() })
     }
 
     /// The index of `lex`, built whole (its own core part; `CappedLexicon::predict_index` is the one that shares the core part).
@@ -1161,31 +1492,35 @@ impl Index {
         self.lex.word_by_wix(h.0.wix)
     }
 
-    /// The lexicon's reading of the entry; `core_rd` reads the core's `rd_to_lex`.
+    /// The lexicon's reading of the entry.
     #[inline]
-    fn lex_reading(&self, h: Hit, core_rd: impl FnOnce(usize) -> u32) -> usize {
-        let r = match (&self.layer, h.1) {
-            (Some(l), true) => l.rd_to_lex[h.0.rd as usize],
-            _ => core_rd(h.0.rd as usize),
+    fn lex_reading(&self, h: Hit) -> usize {
+        let of = match (&self.layer, h.1) {
+            (Some(l), true) => &l.rd_to_lex,
+            _ => &self.core.rd_to_lex,
         };
-        r as usize
+        of.get(h.0.rd as usize) as usize
     }
 
     /// The syllable ids of the entry's reading.
     #[inline]
     fn hsyl_ids(&self, h: Hit) -> KeyIds<'_> {
-        self.lex.reading_syl_ids(self.lex_reading(h, |i| self.core.rd_to_lex.get(i)))
+        self.lex.reading_syl_ids(self.lex_reading(h))
     }
 
     /// `hsyl_ids` for a sweep at load, read through its views.
     #[inline]
     fn hsyl_ids_view<'v>(&self, v: &'v IndexStartupView<'_>, h: Hit) -> KeyIds<'v> {
-        v.lex.reading_syl_ids(self.lex_reading(h, |i| v.rd_to_lex.get(i)))
+        let of = match (&v.layer, h.1) {
+            (Some(l), true) => &l.rd_to_lex,
+            _ => &v.rd_to_lex,
+        };
+        v.lex.reading_syl_ids(of.get(h.0.rd as usize) as usize)
     }
 
     /// The load-time views of the words and readings this index reads from files (`IndexStartupView`).
     pub(crate) fn startup_view(&self) -> IndexStartupView<'_> {
-        IndexStartupView { lex: self.lex.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view() }
+        IndexStartupView { lex: self.lex.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view(), layer: self.layer.as_ref().map(IndexLayer::sweep) }
     }
 
     /// The same of the core's entries, for a sweep that looks them up by position; a walk over all of them reads past the cache as it is.
@@ -1229,8 +1564,8 @@ impl Index {
         let word = self.core.positions_of_wid(wid).first().map(|&p| self.core.ents.get(p as usize).wix);
         // A word only the layer has is not looked for by its number: there are few of them.
         let of = |l: &IndexLayer| match word {
-            Some(wix) => l.of_wix(wix).map(|p| Hit(l.ents[p as usize], true)).collect(),
-            None => l.ents.iter().filter(|e| e.wid == wid).map(|e| Hit(*e, true)).collect(),
+            Some(wix) => l.of_wix(wix).map(|p| Hit(l.ents.get(p as usize), true)).collect(),
+            None => l.ents.iter().filter(|e| e.wid == wid).map(|e| Hit(e, true)).collect(),
         };
         [core, self.layer.as_ref().map_or(Vec::new(), of)]
     }
@@ -1266,7 +1601,7 @@ impl Index {
             return false;
         };
         let core = self.core_of_wix(wix).map(|pos| self.core.rd_to_lex.get(self.core.ents.get(pos as usize).rd as usize));
-        let layer = self.layer.iter().flat_map(|l| l.of_wix(wix).map(|i| l.rd_to_lex[l.ents[i as usize].rd as usize]));
+        let layer = self.layer.iter().flat_map(|l| l.of_wix(wix).map(|i| l.rd_to_lex.get(l.ents.get(i as usize).rd as usize)));
         let mut rds = core.chain(layer);
         let first = rds.next();
         rds.any(|r| Some(r) != first)
@@ -1292,7 +1627,7 @@ impl Index {
     /// Every entry, in index order.
     fn all(&self) -> impl Iterator<Item = Hit> + '_ {
         let live = |i: usize| self.layer.as_ref().is_none_or(|l| l.dead_ents[i / 64] >> (i % 64) & 1 == 0);
-        self.in_order(self.core.ents.iter().enumerate().filter(move |x| live(x.0)).map(|x| x.1), self.layer.iter().flat_map(|l| l.ents.iter().copied()))
+        self.in_order(self.core.ents.iter().enumerate().filter(move |x| live(x.0)).map(|x| x.1), self.layer.iter().flat_map(|l| l.ents.iter()))
     }
 }
 
@@ -1478,7 +1813,7 @@ impl Index {
     #[cfg(test)]
     pub(crate) fn prefixes(&self) -> Vec<Vec<char>> {
         let first = |h: Hit| self.hsyl_ids(h).first().and_then(|s| self.syl(s)).expect("a listed reading has only zhuyin syllables").chars.clone();
-        let syls: HashSet<Vec<char>> = self.core.ents.iter().map(|e| Hit(e, false)).chain(self.layer.iter().flat_map(|l| l.ents.iter().map(|e| Hit(*e, true)))).map(first).collect();
+        let syls: HashSet<Vec<char>> = self.core.ents.iter().map(|e| Hit(e, false)).chain(self.layer.iter().flat_map(|l| l.ents.iter().map(|e| Hit(e, true)))).map(first).collect();
         let mut v: Vec<Vec<char>> = syls.iter().flat_map(|s| (1..=s.len()).map(|j| s[..j].to_vec())).collect();
         v.sort();
         v.dedup();
@@ -1504,10 +1839,10 @@ impl Index {
         core.into_iter().chain(layer).reduce(f64::max)
     }
 
-    /// The bytes on the heap of what the queries read (contract pred-index-2 §8): the core's part, the layer's.
+    /// The bytes on the heap of what the queries read (contract pred-index-2 §8): the core's part, the layer's (a table in `packs-default.sjpk` is none).
     #[cfg(test)]
     pub(crate) fn order_bytes(&self) -> [Vec<(&'static str, usize)>; 2] {
-        let by_wix = self.layer.as_ref().map_or(0, |l| std::mem::size_of_val(&*l.by_wix));
+        let by_wix = self.layer.as_ref().map_or(0, |l| l.by_wix.heap());
         [self.core.order.res.field_bytes(), self.order.field_bytes().into_iter().chain([("layer entries by word", by_wix)]).collect()]
     }
 
@@ -2063,7 +2398,11 @@ impl DigitWords {
 impl Index {
     fn digit_word(&self, v: &IndexStartupView<'_>, h: Hit) -> DigitWord {
         let reading = self.names_of(self.hsyl_ids_view(v, h));
-        DigitWord { lp: h.0.lp, rk: self.rk(h), wlen: h.0.wlen, wid: (h.0.wid != u32::MAX).then_some(h.0.wid), reading, wix: h.0.wix }
+        let rk = match (&v.layer, h.1) {
+            (Some(l), true) => l.rk(h.0.rd),
+            _ => core_rk(h.0.rd),
+        };
+        DigitWord { lp: h.0.lp, rk, wlen: h.0.wlen, wid: (h.0.wid != u32::MAX).then_some(h.0.wid), reading, wix: h.0.wix }
     }
 
     /// The first entry in the index order (highest score, then word length, reading, word) of every word in `words` that has one.
@@ -2083,7 +2422,7 @@ impl Index {
             let w = lv.word_by_wix(h.0.wix);
             if words.contains(w.as_str()) {
                 seen_wix.insert(h.0.wix);
-                let r = if h.1 { self.layer.as_ref().unwrap().rd_to_lex[h.0.rd as usize] as usize } else { rd_view.get(h.0.rd as usize) as usize };
+                let r = if h.1 { self.lex_reading(h) } else { rd_view.get(h.0.rd as usize) as usize };
                 let syl_ids = lv.reading_syl_ids(r);
                 let syl_cnt = syl_ids.len();
                 if let (Ok(word_off), Ok(word_len), Ok(syl_off), Ok(syl_len)) = (
@@ -2264,7 +2603,7 @@ impl Index {
             let better_ref = |a: DigitWordRef<'_>, b: &DigitWord| b.lp.partial_cmp(&a.lp()).unwrap_or(Ordering::Equal).then(a.wlen().cmp(&b.wlen)).then(a.rk().cmp(&b.rk)) == Ordering::Less;
             // A word whose core answer sits in a replaced reading: the core's next entry of it has to be looked for.
             let mut again: HashMap<WordBuf<'_>, DigitWord> = HashMap::new();
-            for &e in &l.ents {
+            for e in l.ents.iter() {
                 let (h, w) = (Hit(e, true), v.lex.word_by_wix(e.wix));
                 if !contains(&w) || layer.contains_key(w.as_str()) || again.contains_key(w.as_str()) {
                     continue;
@@ -2551,8 +2890,8 @@ mod tests {
         let mut all = vec![[0.0; 2]; idx.n_pids()];
         // Per word its live entries' first syllables and scores: the score of a word for a prefix is that of the best of them the prefix takes (`seen_lp`).
         let mut layer_only: HashMap<u32, Vec<Hit>> = HashMap::new();
-        for e in idx.layer.iter().flat_map(|l| &l.ents) {
-            layer_only.entry(e.wid).or_default().push(Hit(*e, true));
+        for e in idx.layer.iter().flat_map(|l| l.ents.iter()) {
+            layer_only.entry(e.wid).or_default().push(Hit(e, true));
         }
         let first = |h: &Hit| (idx.hsyl_ids(*h).first().and_then(|s| idx.syl(s)).expect("a listed reading has only zhuyin syllables").chars.clone(), h.0.lp);
         let live = |w: u32| -> Vec<(Vec<char>, f64)> {
@@ -2603,7 +2942,7 @@ mod tests {
         for pos in (0..idx.core.ents.len()).filter(|&i| [ta, zhe].contains(&idx.core.ents.get(i).wid)) {
             idx.layer.as_mut().unwrap().dead_ents[pos / 64] &= !(1 << (pos % 64));
         }
-        for e in idx.layer.as_mut().unwrap().ents.iter_mut() {
+        for e in idx.layer.as_mut().unwrap().ents.built_mut() {
             e.lp += if e.wid == ta { 1.0 } else if e.wid == zhe { -1.0 } else { 0.0 };
         }
         idx.remake_order(&lm);
