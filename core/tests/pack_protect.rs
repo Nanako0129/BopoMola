@@ -380,3 +380,34 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence_in_shuangpin() {
         .collect();
     assert_eq!(shown, [[false; 4], [true, false, false, false], [true; 4]], "without a table, with a `whole` row, with a plain row");
 }
+
+/// The word is decoded again only when it stops or starts standing alone: once for a run, whatever its length. A settings call that turns the
+/// unfinished syllable into a run frees the word like a key does.
+#[test]
+fn a_whole_row_costs_one_decode_when_the_answer_changes() {
+    let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
+    let d = packs("w-cost", &[("medical-add.tsv", HOMOPHONE_ROW.as_bytes()), ("medical-protect.tsv", whole.as_bytes())]);
+    let mut e = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&d.0, DEFAULT | PACK_MEDICAL))).unwrap();
+    shipping(&mut e, Profile::Chat);
+    e.set_rerank(true).unwrap();
+    e.set_english(true).unwrap();
+    let shown = type_on(&mut e, &HOMOPHONE_SYL);
+    assert_eq!(settle(&mut e, shown), "弁利電", "premise: held alone");
+    let before = e.decodes();
+    let steps: Vec<u64> = "Epsom"
+        .chars()
+        .map(|c| {
+            let shown = e.key(Key::ch(c.to_ascii_lowercase(), if c == 'E' { MOD_SHIFT } else { 0 })).unwrap().preedit;
+            settle(&mut e, shown);
+            e.decodes() - before
+        })
+        .collect();
+    assert_eq!(steps, [1; 5], "the first letter decodes, the others do not");
+
+    e.reset(ResetMode::Discard);
+    type_on(&mut e, &HOMOPHONE_SYL);
+    let shown = type_on(&mut e, &["ㄍㄟ"]);
+    assert_eq!(settle(&mut e, shown), "弁利電ㄍㄟ", "premise: an unfinished syllable does not count");
+    let shown = e.set_ascii(true).unwrap().preedit;
+    assert!(!settle(&mut e, shown).contains("弁利電"), "its keys are an English run now");
+}

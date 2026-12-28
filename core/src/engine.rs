@@ -8856,7 +8856,7 @@ impl Engine {
     /// docs/spec/decoder.md §7: the end of a call. A run or digits that opened, grew or went at the cursor need no decode of their own, but a word
     /// of a `whole` protect row (`held`) may stand alone no longer, or again: then the composition is decoded with that. Returns whether it was.
     fn resettle(&mut self) -> Result<bool, EngineError> {
-        let changed = self.cands.is_none() && self.held.iter().any(|&(a, b, was)| self.alone(a, b) != was);
+        let changed = self.held.iter().any(|&(a, b, was)| self.alone(a, b) != was);
         if changed {
             self.refresh()?;
         }
