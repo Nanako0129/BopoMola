@@ -73,6 +73,17 @@ fn build_and_check() {
     std::os::unix::fs::symlink(&sjlx, &link).unwrap();
     refused(build(&link), "one of the input files");
     assert!(std::fs::read(&sjlx).unwrap() == before);
+    // Over a side file of the model, which the build reads: a folder of copies, so that nothing of the checkout is at stake.
+    let models = tmp.join("lm");
+    std::fs::create_dir_all(&models).unwrap();
+    for f in ["bigram.sjlm", "kn.sjkn", "classes.sjc", "trigram.sjt3"] {
+        std::fs::copy(lm.with_file_name(f), models.join(f)).unwrap();
+    }
+    for f in ["kn.sjkn", "classes.sjc", "trigram.sjt3"] {
+        let (side, before) = (models.join(f), std::fs::read(models.join(f)).unwrap());
+        refused(eval(&["packimg", "build", "--lexicon", s(&lex), "--packs", s(&packs), "--lm", s(&models.join("bigram.sjlm")), "--out", s(&side)]), "one of the input files");
+        assert!(std::fs::read(&side).unwrap() == before, "{f}");
+    }
 
     // The replay: the file by name says so, and with other packs or another file it does not run.
     let rows = tmp.join("rows.txt");

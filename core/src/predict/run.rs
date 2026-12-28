@@ -685,16 +685,16 @@ impl LayerOrder {
         OrderSweep { o: self, rx: self.rx.startup_view(), over_off: self.over_off.startup_view(), over_at: self.over_at.startup_view(), over_lp: self.over_lp.startup_view() }
     }
 
-    /// The bytes of each table (`core_size`).
+    /// The bytes of each table on the heap (`core_size`); one in `packs-default.sjpk` is none.
     #[cfg(test)]
     pub(super) fn field_bytes(&self) -> Vec<(&'static str, usize)> {
         let of = std::mem::size_of_val::<[u32]>;
         vec![
-            ("layer order", self.rx.len() * 4 + of(&self.sid_at) + self.second.len() * 2),
-            ("layer bounds", (self.ub.len() + self.ub_most.len()) * 4),
+            ("layer order", self.rx.heap() + of(&self.sid_at) + self.second.heap()),
+            ("layer bounds", self.ub.heap() + self.ub_most.len() * 4),
             ("layer first characters", of(&self.fc_off) + self.fc_list.len() * 2 + self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum::<usize>()),
             ("layer sums", self.sums.bytes()),
-            ("touched words", self.touched.len() * 8 + of(&self.rank) + self.over_off.len() * 4 + self.over_at.len() * 4 + self.over_lp.len() * 8),
+            ("touched words", self.touched.len() * 8 + of(&self.rank) + self.over_off.heap() + self.over_at.heap() + self.over_lp.heap()),
         ]
     }
 }

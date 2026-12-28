@@ -367,7 +367,7 @@ fn a_file_cut_short_after_the_load_answers_with_an_error() {
                 std::os::unix::fs::symlink(f.path(), dir.join(f.file_name())).unwrap();
             }
         }
-        let args = ["--exact", "a_file_cut_short_after_the_load_answers_with_an_error", "--test-threads=1", "--nocapture"];
+        let args = ["--exact", "a_file_cut_short_after_the_load_answers_with_an_error", "--include-ignored", "--test-threads=1", "--nocapture"];
         let out = std::process::Command::new(std::env::current_exe().unwrap()).args(args).env(CHILD, &dir).output().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

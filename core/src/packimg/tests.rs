@@ -237,6 +237,8 @@ struct At {
     /// A row of a word with another row, a place of `by_word` and another entry with that word.
     twin: usize,
     twin_word: (usize, u32),
+    /// A row and a copy beside it in the same reading.
+    beside: (usize, usize),
     /// The end of the core's pool.
     pool: u32,
     /// An entry of the core's whose word the layer's table does not have, and the place its word would take there.
@@ -269,6 +271,11 @@ impl At {
             pair: ranges.iter().find(|r| r.len() > 1 && v.ent(r.start).score > v.ent(r.start + 1).score).unwrap().start,
             twin,
             twin_word: (j, (lex.core_ents() + other) as u32),
+            beside: ranges
+                .iter()
+                .flat_map(|r| (r.start..r.end - 1).flat_map(|q| [(q, q + 1), (q + 1, q)]))
+                .find(|&(q, c)| is_row(q) && !is_row(c))
+                .expect("premise: a row beside a copy"),
             pool: lex.core.pool_len() as u32,
             alone,
         }
@@ -277,7 +284,7 @@ impl At {
 
 /// One bad file per rule of the container, the binding and the layer's sections.
 fn layer_cases(at: At) -> Vec<Case> {
-    let At { row, copy, pair, twin, twin_word: (j, other), pool, alone } = at;
+    let At { row, copy, pair, twin, twin_word: (j, other), beside: (over, of), pool, alone } = at;
     let score = |q: usize| q * 2 + 1;
     let mut v = vec![
         bytes("magic", E::Magic, |b| b[0] ^= 1),
@@ -330,6 +337,11 @@ fn layer_cases(at: At) -> Vec<Case> {
         sections("src: count", E::Src, |s| s[SRC].truncate(4)),
         sections("src: another entry", E::Src, move |s| { let x = get32(&s[SRC], copy); put32(&mut s[SRC], copy, x ^ 1) }),
         sections("src: a row that says it is a copy", E::Src, move |s| put32(&mut s[SRC], row, 0)),
+        sections("src: a copy twice, in a row's place", E::Src, move |s| {
+            s[ENTS].copy_within(16 * of..16 * of + 16, 16 * over);
+            s[SRC].copy_within(4 * of..4 * of + 4, 4 * over);
+            s[FLAGS][over] = 0;
+        }),
         sections("src: another score", E::Src, move |s| { let x = le64(&s[ENTS], score(copy) * 8); put64(&mut s[ENTS], score(copy), x + 1) }),
         sections("flags: count", E::Flags, |s| s[FLAGS].truncate(1)),
         sections("flags: unknown", E::Flags, move |s| s[FLAGS][row] |= 8),

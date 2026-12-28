@@ -5029,7 +5029,11 @@ impl CappedLexicon {
     }
 
     fn over(base: Arc<Lexicon>, core: Arc<CappedCore>, layer: CappedLayer, packs: Vec<(u32, u32)>, lm: &Lm) -> CappedLexicon {
-        let pack_words = packs.iter().map(|&(off, len)| Box::from(base.str_at(off, len).as_str())).collect();
+        // Through the load's view: a sweep of the load leaves the block cache alone.
+        let pack_words = {
+            let view = base.startup_view();
+            packs.iter().map(|&(off, len)| Box::from(view.str_at(off, len).as_str())).collect()
+        };
         CappedLexicon { index: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, pack_words, reading: None, one_syllable: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
     }
 

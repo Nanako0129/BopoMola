@@ -119,6 +119,41 @@ fn a_load_and_a_pack_switch_leave_the_block_cache_alone() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The same with the packs' layer in `packs-default.sjpk` (docs/spec/pack-layer-binary.md §5): its two checks and every sweep over the layer at load, for
+/// each kind of layout, and a switch to the default packs beside an engine with others.
+#[test]
+fn the_pack_files_load_leaves_the_block_cache_alone() {
+    if !in_child("engine::load_cache_tests::the_pack_files_load_leaves_the_block_cache_alone") {
+        return;
+    }
+    let Some((dir, lex, models)) = files() else { return };
+    let packs = packs_dir();
+    std::fs::write(lex.join(PACKIMG_BIN_FILE), crate::packimg::build_image(&lex, &packs, &models.join("bigram.sjlm")).unwrap()).unwrap();
+    let little = |what: &str, start: &Mark| {
+        let (misses, slots, gone) = start.since();
+        eprintln!("{what}: {misses} misses, {slots} slots, {gone} blocks gone");
+        assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS && gone == 0, "{what}: {misses} misses, {slots} slots, {gone} gone");
+    };
+    for layout in [Layout::Standard, Layout::Flypy, Layout::Pinyin] {
+        block_cache::purge_all();
+        let start = Mark::now();
+        let e = load_in(&lex, &models, DEFAULT_PACKS, layout);
+        assert_eq!(e.packimg_source(), "mmap", "premise: the packs' layer is read from its file");
+        little(&format!("a load in layout {}", layout as u32), &start);
+    }
+    let mut e = load(&lex, &models, PACK_ALL);
+    e.set_prediction(true).unwrap();
+    for c in "ㄘㄜˋㄕˋ".chars() {
+        e.key(key_of(c)).unwrap();
+    }
+    let typed = Mark::now();
+    let e2 = Engine::new_shared(&e.share().unwrap(), Layout::Standard, Some((&packs, PACK_DEFAULT))).unwrap();
+    assert_eq!((e.packimg_source(), e2.packimg_source()), ("text", "mmap"), "premise: a switch to the packs of the file");
+    little("a switch to the default packs", &typed);
+    drop((e, e2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Switches the layout and waits for the thread that builds its table.
 fn switch(e: &mut Engine, to: Layout) {
     e.set_layout(to);

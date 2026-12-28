@@ -411,7 +411,8 @@ fn data_copy(name: &str) -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     for f in std::fs::read_dir(data()).unwrap() {
         let f = f.unwrap();
-        if f.file_type().unwrap().is_file() {
+        // A link is followed: the mirror of `SHANJIE_TEST_ROOT` holds links.
+        if f.path().is_file() {
             std::fs::copy(f.path(), d.join(f.file_name())).unwrap();
         }
     }

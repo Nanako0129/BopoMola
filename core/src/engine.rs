@@ -3412,8 +3412,11 @@ fn load_lexicon_engine(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&
         return Err(LoadError::Parse { source: LoadSource::DataDir, file: PACKIMG_BIN_FILE.into(), detail: crate::packimg::PackImgError::Mask.to_string() });
     }
     if let Some((dir, mask)) = packs.filter(|p| p.1 == PACK_DEFAULT || forced.is_some()) {
+        let named = forced.is_some();
         let path = forced.unwrap_or_else(|| data_dir.join(PACKIMG_BIN_FILE));
-        match crate::packimg::open_layer(&path, core, dir, mask, mode) {
+        // A lexicon made from text can use no file: said without reading one, unless one was named.
+        let opened = if core.core_image_hash().is_none() && !named { Err(crate::packimg::PackImgError::LexiconNotMapped) } else { crate::packimg::open_layer(&path, core, dir, mask, mode) };
+        match opened {
             Ok(lex) => {
                 crate::lap!("lex_packimg");
                 return Ok((Arc::new(apply_rerank_protect(lex, data_dir, packs)?), None));

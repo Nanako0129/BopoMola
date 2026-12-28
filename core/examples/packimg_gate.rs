@@ -431,6 +431,7 @@ fn child(binary: &str, args: &[String], arm: &str, d: &[&String; 4]) -> String {
 fn drive(counting: bool, a: &[String]) {
     let [binary, without, with, packs, lm, raw, rest @ ..] = a else { panic!("six arguments: see the head of this file") };
     let rounds = rest.first().map_or(ROUNDS, |r| r.parse().expect("rounds"));
+    assert!(counting || process_memory().is_some(), "the times are judged with the process's footprint, which only macOS gives here");
     let d = [without, with, packs, lm];
     let mut file = std::fs::OpenOptions::new().create_new(true).append(true).open(raw).expect("a new raw file");
     let mut run = |items: &[(String, bool, Vec<String>)], attempt: u32| {

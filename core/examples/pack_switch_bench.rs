@@ -70,7 +70,8 @@ fn load_lm(e: &mut Engine, d: &Dirs) {
 static PREDIDX_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// The same two bits for the capped scores of the always-on lexicon (`Engine::capped_source`).
 static CAPPED_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// The same two bits for the packs' layer (`Engine::packimg_source`): an engine with other packs than the default ones sets the second.
+/// The same two bits for the packs' layer (`Engine::packimg_source`): an engine with other packs than the default ones sets the second, one that is itself
+/// `mixed` both.
 static PACKIMG_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Records the engine's `predidx_source` and `capped_source` for the rows; the first engine's also go to stderr (`predidx: source=mmap|text`,
@@ -79,7 +80,7 @@ static PACKIMG_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 fn predidx_seen(e: &Engine) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| eprintln!("predidx: source={}\ncapped: source={}\npackimg: source={}\nlmidx: source={}", e.predidx_source(), e.capped_source(), e.packimg_source(), e.lmidx_source()));
-    PACKIMG_SEEN.fetch_or(if e.packimg_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+    PACKIMG_SEEN.fetch_or(match e.packimg_source() { "mmap" => 1, "mixed" => 3, _ => 2 }, std::sync::atomic::Ordering::Relaxed);
     PREDIDX_SEEN.fetch_or(if e.predidx_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
     CAPPED_SEEN.fetch_or(if e.capped_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
 }

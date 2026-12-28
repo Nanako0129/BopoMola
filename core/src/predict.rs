@@ -585,6 +585,11 @@ impl U32s {
             U32s::Mapped { n, .. } => *n,
         }
     }
+    /// Its bytes on the heap.
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let U32s::Built(v) = self { v.len() * 4 } else { 0 }
+    }
     #[inline]
     pub(crate) fn get(&self, i: usize) -> u32 {
         self.view(i, 1).at(0)
@@ -781,6 +786,11 @@ impl<T: Elem> Table<T> {
     pub(crate) fn built(&self) -> &[T] {
         let Table::Built(v) = self else { panic!("a table made here") };
         v
+    }
+    /// Its bytes on the heap.
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let Table::Built(v) = self { std::mem::size_of_val::<[T]>(v) } else { 0 }
     }
     pub(crate) fn startup_view(&self) -> TableView<'_, T> {
         let tmp = match self {
@@ -1829,10 +1839,10 @@ impl Index {
         core.into_iter().chain(layer).reduce(f64::max)
     }
 
-    /// The bytes on the heap of what the queries read (contract pred-index-2 §8): the core's part, the layer's.
+    /// The bytes on the heap of what the queries read (contract pred-index-2 §8): the core's part, the layer's (a table in `packs-default.sjpk` is none).
     #[cfg(test)]
     pub(crate) fn order_bytes(&self) -> [Vec<(&'static str, usize)>; 2] {
-        let by_wix = self.layer.as_ref().map_or(0, |l| l.by_wix.len() * 8);
+        let by_wix = self.layer.as_ref().map_or(0, |l| l.by_wix.heap());
         [self.core.order.res.field_bytes(), self.order.field_bytes().into_iter().chain([("layer entries by word", by_wix)]).collect()]
     }
 

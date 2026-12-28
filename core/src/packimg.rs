@@ -641,9 +641,9 @@ fn check_layer(b: &[u8], segs: Segs, hash: [u8; 32], lex: &Lexicon) -> R<Checked
                 copied.push(from);
             }
         }
+        // Each of the core's entries once: none twice, none left out.
         copied.sort_unstable();
-        copied.dedup();
-        if copied.len() != of_core.len() {
+        if copied.len() != of_core.len() || copied.windows(2).any(|w| w[0] == w[1]) {
             return Err(E::Src);
         }
     }
