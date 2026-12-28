@@ -1252,6 +1252,12 @@ fn shipped_lexicon_has_no_pua_and_keeps_reading_symbols() {
     fn is_pua(c: char) -> bool {
         matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
     }
+    fn is_ext_j(c: char) -> bool {
+        matches!(c as u32, 0x323B0..=0x3347F)
+    }
+    fn is_glyphless_removed_ext_b(c: char) -> bool {
+        matches!(c as u32, 0x28263 | 0x2630A)
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let lex_dir = root.join("data/lexicon");
     for name in ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"] {
@@ -1259,10 +1265,17 @@ fn shipped_lexicon_has_no_pua_and_keeps_reading_symbols() {
         let bad: Vec<(usize, char)> = content
             .lines()
             .enumerate()
-            .filter_map(|(i, l)| l.chars().find(|&c| is_pua(c)).map(|c| (i + 1, c)))
+            .filter_map(|(i, l)| {
+                l.chars()
+                    .find(|&c| is_pua(c) || is_ext_j(c) || is_glyphless_removed_ext_b(c))
+                    .map(|c| (i + 1, c))
+            })
             .take(5)
             .collect();
-        assert!(bad.is_empty(), "{name} contains Unicode PUA code points: {bad:?}");
+        assert!(
+            bad.is_empty(),
+            "{name} contains Unicode PUA, CJK Extension J, or removed glyphless Ext B code points: {bad:?}"
+        );
     }
     let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
     let lm = root.join("data/lm/bigram.sjlm");
@@ -1303,13 +1316,27 @@ fn shipped_lexicon_has_no_pua_and_keeps_reading_symbols() {
         }
         v
     };
-    for (reading, must_exist) in [("ㄨㄛˇ", true), ("ㄏㄠˇ", true), ("ㄉㄜ˙", true), ("ㄦˊ", true), ("ㄌㄜ", false), ("ㄇㄧㄢ", false), ("ㄗㄥˇ", false), ("ㄦ˙", false)] {
+    for (reading, must_exist) in [
+        ("ㄨㄛˇ", true),
+        ("ㄏㄠˇ", true),
+        ("ㄈㄤˋ", true),
+        ("ㄏㄚ", true),
+        ("ㄉㄜ˙", true),
+        ("ㄦˊ", true),
+        ("ㄌㄜ", false),
+        ("ㄇㄧㄢ", false),
+        ("ㄗㄥˇ", false),
+        ("ㄦ˙", false),
+    ] {
         let cands = type_and_list(&mut e, reading);
         if must_exist {
             assert!(!cands.is_empty(), "{reading} produced no candidates");
         }
         for w in cands.iter().take(9) {
-            assert!(!w.chars().any(is_pua), "{reading} top-9 contains PUA: {cands:?}");
+            assert!(
+                !w.chars().any(|c| is_pua(c) || is_ext_j(c) || is_glyphless_removed_ext_b(c)),
+                "{reading} top-9 contains PUA/Ext J/removed Ext B: {cands:?}"
+            );
         }
     }
     for (reading, want) in [("ㄒㄧㄥ", "★"), ("ㄒㄧㄥ", "☆"), ("ㄧ", "①"), ("ㄅ", "ㄅ")] {
