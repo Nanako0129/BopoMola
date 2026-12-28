@@ -530,7 +530,7 @@ func runServer() -> Never {
         predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner(),
         // docs/spec/privacy.md §6: the imported scheme file in the container, next to (not inside) the learning folder.
         shuangpinStore: DefaultsShuangpinStore(), shuangpinFileStore: Shell.shuangpinSchemesURL().map { DiskShuangpinFileStore(directory: $0) },
-        simplifiedOutputStore: DefaultsSimplifiedOutputStore(), assetModeStore: DefaultsAssetModeStore())
+        simplifiedOutputStore: DefaultsSimplifiedOutputStore(), assetModeStore: DefaultsAssetModeStore(), backupFlag: QueueBackupFlag())
     App.shell?.onTrimMemory = {
         panel.trimIfHidden()
         shiftHint.trimIfHidden()

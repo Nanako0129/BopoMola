@@ -186,21 +186,30 @@ extension Shell {
         learningOpenFailed || (engine?.learningStatus().map { $0 & 1 != 0 } ?? false)
     }
 
-    /// docs/spec/learning.md §10: whether Time Machine skips the learning directory (default: backed up).
-    var backupExcluded: Bool {
-        (try? learningDirectory?.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) == true
+    /// Asks for the flag again (docs/spec/learning.md §11.1): when the shell is made, and when the settings window comes to the front. One
+    /// question at a time; a further one meanwhile is dropped.
+    func readBackupExcluded() {
+        guard let dir = learningDirectory, !backupFlagReading else { return }
+        backupFlagReading = true
+        backupFlag.read(dir) { [weak self] excluded in
+            guard let self else { return }
+            self.backupFlagReading = false
+            guard self.backupExcluded != excluded else { return }
+            self.backupExcluded = excluded
+            self.onBackupExcluded?()
+        }
     }
 
     /// Sets the flag on the directory (not the file, which a clear deletes). The directory exists
     /// once the core has opened it; a failure leaves the flag, and so the menu's checkmark, as it was.
     func setBackupExcluded(_ excluded: Bool) {
-        guard var dir = learningDirectory else { return }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = excluded
-        do { try dir.setResourceValues(values) } catch {
-            Log.shell.error("learning directory: setting the backup exclusion failed")
+        guard let dir = learningDirectory else { return }
+        backupFlag.write(excluded, dir) { [weak self] ok in
+            guard let self else { return }
+            if ok { self.backupExcluded = excluded } else { Log.shell.error("learning directory: setting the backup exclusion failed") }
+            self.changed()
+            self.onBackupExcluded?()
         }
-        changed()
     }
 
     /// docs/spec/learning.md §9.2: memory, pending learns and the four files; non-zero opens the failure window.

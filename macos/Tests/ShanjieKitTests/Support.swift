@@ -655,6 +655,22 @@ enum DeviceRow {
     static let reranked = "執行這個程式"
 }
 
+/// docs/spec/learning.md §11.1: the system that has not answered yet: every question and every change waits until the test answers it.
+@MainActor
+final class HeldBackupFlag: BackupFlag {
+    private var reads: [@MainActor @Sendable (Bool) -> Void] = []
+    private var writes: [(excluded: Bool, done: @MainActor @Sendable (Bool) -> Void)] = []
+    /// Questions asked so far.
+    private(set) var asked = 0
+    var pendingReads: Int { reads.count }
+    var pendingWrites: [Bool] { writes.map(\.excluded) }
+
+    func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { asked += 1; reads.append(done) }
+    func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { writes.append((excluded, done)) }
+    func answerRead(_ excluded: Bool) { reads.removeFirst()(excluded) }
+    func answerWrite(_ ok: Bool) { writes.removeFirst().done(ok) }
+}
+
 /// docs/spec/macos-shell.md §2.1: a pack builder that never runs on its own. It holds each build until the test runs its work (on the test's thread) and delivers its
 /// result (the `DispatchQueue.main.async` hop of `QueuePackBuilder`), so a result never lands at a time the test did not choose, and the moment between the
 /// work and the delivery is a place a test can stand in.

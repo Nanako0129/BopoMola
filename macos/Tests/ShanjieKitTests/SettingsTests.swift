@@ -631,6 +631,31 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(r.dialogs.asked, 1, "the clear did not go through the menu's confirmation")
     }
 
+    /// docs/spec/learning.md §11.1: the window hears at once what is known, and again when the system's answer differs.
+    func testTheWindowHearsOfTheBackupFlagWhenItIsAnswered() {
+        let flag = HeldBackupFlag()
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: TestLearning.directory(), dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(false), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: flag)
+        let host = SettingsHost(shell: shell)  // the shell's own question is still open
+        var heard: [Bool] = []
+        host.onEvent = { if case .status(let s) = $0 { heard.append(s.backupExcluded) } }
+        host.apply(.refreshExternal)
+        host.apply(.refreshExternal)
+        XCTAssertEqual(heard, [false, false])
+        XCTAssertEqual(flag.pendingReads, 1, "one question at a time")
+        flag.answerRead(true)  // the one from before the window opened
+        XCTAssertEqual(heard, [false, false, true])
+        host.apply(.refreshExternal)
+        flag.answerRead(true)
+        XCTAssertEqual(heard, [false, false, true, true], "the same answer is not sent again")
+        host.apply(.setBackupExcluded(false))
+        XCTAssertEqual(heard, [false, false, true, true, true], "not set yet")
+        flag.answerWrite(false)
+        XCTAssertEqual(heard, [false, false, true, true, true, true], "a failure is heard too")
+        host.apply(.setBackupExcluded(false))
+        flag.answerWrite(true)
+        XCTAssertEqual(heard.last, false)
+    }
+
     func testMenuHasTheSettingsItemBeforeClear() {
         let r = rig()
         XCTAssertEqual(r.controller.session.menu.map(\.title), ["標準鍵盤", "倚天鍵盤", "雙拼", "漢語拼音", "簡體中文輸出", "避免把敏感字詞排在前面", "即時預測", "可省略韻母", "中英混打（實驗）", "語意校正", "這個 App 用聊天設定", "善解設定…", "自訂詞…", "清除選字記憶…", "不要備份選字記憶與自訂詞"])

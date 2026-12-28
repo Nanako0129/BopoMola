@@ -1475,6 +1475,13 @@ public final class Shell {
     let learningDirectory: URL?
     /// The last `shanjie_engine_learning_open` of the current engine failed.
     var learningOpenFailed = false
+    /// docs/spec/learning.md §10.6: whether Time Machine skips the learning directory (default: backed up), as last read or set. The menu and the settings
+    /// window show this value; neither asks the system (`BackupFlag`).
+    var backupExcluded = false
+    var backupFlagReading = false
+    /// The settings window's side: a read changed `backupExcluded`, or a change was answered (a failure too: the window shows its switch moved until it hears).
+    var onBackupExcluded: (() -> Void)?
+    let backupFlag: BackupFlag
     /// The clear's confirmation and failure windows (docs/spec/learning.md §10).
     let dialogs: LearningDialogs
 
@@ -1607,6 +1614,7 @@ public final class Shell {
                 shuangpinFileStore: ShuangpinFileStore? = nil,
                 simplifiedOutputStore: SimplifiedOutputStore = MemorySimplifiedOutputStore(),
                 assetModeStore: AssetModeStore = MemoryAssetModeStore(),
+                backupFlag: BackupFlag = ImmediateBackupFlag(),
                 pauseCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.resources = resources
         self.shuangpinStore = shuangpinStore
@@ -1636,6 +1644,7 @@ public final class Shell {
         self.englishNoticeStore = englishNoticeStore
         self.englishNotice = englishNotice
         self.learningDirectory = learningDirectory
+        self.backupFlag = backupFlag
         self.dialogs = dialogs
         // Read once: the converted table never changes while the process runs.
         punctuation = PunctuationTable.load(from: punctuationTable)
@@ -1711,6 +1720,7 @@ public final class Shell {
         panel.onSelect = { [weak self] i in self?.owner?.candidateSelected(at: i) }
         diag.onClear = { [weak self] in self?.flagsIntervals = [] }
         pause = PauseObserver(center: pauseCenter) { [weak self] in self?.clearKept() }
+        readBackupExcluded()  // after build(): the core has made the directory
     }
 
     /// The current layout (the menu's checkmark).

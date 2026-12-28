@@ -406,7 +406,7 @@
 
 - 暫停時的固定字串（3.3），在最上面。
 - 「清除選字記憶…」：呼叫 `confirmAndClear`，設定視窗裡的清除按鈕走同一條。
-- 「不要備份選字記憶與自訂詞」：勾選狀態是目錄的 `isExcludedFromBackup`；切換失敗時勾選維持原值。
+- 「不要備份選字記憶與自訂詞」：勾選狀態是最近一次讀到或設成的目錄 `isExcludedFromBackup`；切換失敗時勾選維持原值。讀和設都要等系統的另一個程序回答，記憶體不足時可能要等很久，而系統在切換 App 時就會來要選單、按鍵要等主執行緒，所以選單與設定視窗只看記住的值，不當場問：`BackupFlag` 在背景的序列佇列（`QueueBackupFlag`）做，結果回主執行緒。讀的時機是殼建好時與設定視窗到前面時（`refreshExternal`），同時最多一個；還沒讀到以前顯示為沒勾。
 - 「選字記憶無法存檔」（灰色，不可點）：`learning_open` 失敗，或 `learning_status` 的 bit0 是 1 時顯示。
 
 學習檔路徑由 `Shell.learningURL()` 給（`applicationSupportDirectory/shanjie`），殼不建立目錄（核心在 `learning_open` 建 0700）。

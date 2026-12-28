@@ -454,6 +454,55 @@ final class LearningTests: XCTestCase {
         XCTAssertEqual(toggle()?.checked, false)
     }
 
+    private func makeShell(flag: BackupFlag, learning: URL) -> Shell {
+        Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: learning, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: flag)
+    }
+
+    /// docs/spec/learning.md §11.1: the system can take long to answer, and it asks for the menu whenever an app comes to the front. The menu shows
+    /// what is known and asks nothing.
+    func testTheMenuNeverAsksForTheBackupFlag() {
+        let flag = HeldBackupFlag()
+        let c = Controller(makeShell(flag: flag, learning: TestLearning.directory()))
+        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        XCTAssertEqual(flag.asked, 1, "once, when the shell is made")
+        for _ in 0..<3 { XCTAssertEqual(toggle()?.checked, false, "no answer yet") }
+        XCTAssertEqual(flag.asked, 1)
+        flag.answerRead(true)
+        XCTAssertEqual(toggle()?.checked, true)
+        XCTAssertEqual(flag.asked, 1)
+    }
+
+    func testTheBackupCheckmarkMovesOnlyWhenTheFlagWasSet() {
+        let flag = HeldBackupFlag()
+        let c = Controller(makeShell(flag: flag, learning: TestLearning.directory()))
+        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        flag.answerRead(false)
+        c.session.perform(.toggleBackup)
+        XCTAssertEqual(flag.pendingWrites, [true])
+        XCTAssertEqual(toggle()?.checked, false, "not set yet")
+        flag.answerWrite(false)
+        XCTAssertEqual(toggle()?.checked, false, "a failure leaves it as it was")
+        c.session.perform(.toggleBackup)
+        flag.answerWrite(true)
+        XCTAssertEqual(toggle()?.checked, true)
+        c.session.perform(.toggleBackup)
+        XCTAssertEqual(flag.pendingWrites, [false])
+    }
+
+    /// The app's: the caller does not wait, and a read asked for after a write sees it.
+    func testTheAppsBackupFlagAnswersLaterOnTheMainThread() {
+        let dir = TestLearning.directory(), flag = QueueBackupFlag()
+        var wrote: Bool?, read: Bool?
+        let answered = expectation(description: "read")
+        flag.write(true, dir) { wrote = $0 }
+        flag.read(dir) { read = $0; answered.fulfill() }
+        XCTAssertNil(wrote, "answered in the call")
+        XCTAssertNil(read, "answered in the call")
+        wait(for: [answered], timeout: 30)
+        XCTAssertEqual(wrote, true)
+        XCTAssertEqual(read, true)
+    }
+
     func testAppLearningDirectoryIsApplicationSupportShanjie() throws {
         // Path arithmetic only: nothing is created or read there.
         let url = try XCTUnwrap(Shell.learningURL())
