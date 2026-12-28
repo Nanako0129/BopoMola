@@ -53,7 +53,6 @@ VERSION_PLACES = (
     ("site/engine.js", "安裝善解 {}。", 1),
     ("site/home.js", "安裝善解輸入法 {}）", 1),
     ("site/home.js", "安裝善解輸入法 {}。", 2),
-    ("site/home.js", "整句解碼（{}）", 1),
 )
 # The version that was recorded, or that the examples come from: any version is right, the current one too.
 RECORDED = (
@@ -62,6 +61,7 @@ RECORDED = (
     ("site/try.html", '<span class="sim-mode-tag">善解 {} 組字區</span>'),
     ("site/try.html", " 組讀音，{} 直出）"),
     ("site/home.js", '"善解 {} 組字區"'),
+    ("site/home.js", "整句解碼（{}）"),  # the models the trial page loads, not those of the current version
     ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
     (SCRIPT, 'var NEXT="{}";'),  # the version whose results the homepage waits for; right until they are in
 )
