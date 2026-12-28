@@ -952,6 +952,24 @@ class KeepShipped(Domain):
             put(tsv, f"不寐症\t{main}\tn\n")                               # confirmed as shipped: no decision to lose it
             _, info = self.build({"不寐症": "naer"}, shipped, exclude={"不寐症"}, **kw)
             self.assertEqual([t[-1] for t in info["lost"]], ["open", "open"])
+            _, info = self.build({"不寐症": "naer"}, shipped, base_over={"不寐症": frozenset({main})}, **kw)      # the same, and the word still stands: only its variant is gone
+            self.assertEqual(rows(info), [("q r s", "general variant", "lexicon_lacks_reading", "open"), (main, "general", "in_lexicon", "auto")])
+
+    def test_a_boost_row_is_compared_by_reading_and_word(self):
+        ship = self.ship(boost=[((R1, "混合痔"), "general"), (("k l m", "混合痔"), "general")])
+        kw = dict(x={"混合痔": ("別", "別")}, base_over={"混合痔": frozenset({R1, "k l m"})})
+        files, info = self.build({"混合痔": "naer"}, ship, dec=Dec(off={("formal", "混合痔", "k l m"): "強詞"}), **dict(kw, base_over={**kw["base_over"], "強詞": frozenset({"k l m"})}))
+        self.assertEqual((self.boosts(files), [t[:4] + t[-1:] for t in info["lost"]]), ({(R1, "混合痔")}, [("混合痔", "k l m", "general boost", "c_rule", "open")]))        # the word's other row stands
+        files, info = self.build({"混合痔": "naer"}, ship, **dict(kw, base_over={"混合痔": frozenset({R1})}))
+        self.assertEqual((self.boosts(files), [t[:4] + t[-1:] for t in info["lost"]]), ({(R1, "混合痔")}, [("混合痔", "k l m", "general boost", "not_in_lexicon", "auto")]))      # only that reading left the lexicon
+
+    def test_soft_pins_go_by_the_confirmed_reading_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "r.tsv")
+            put(tsv, "藥名\tk l\tn\n")
+            base, keep = {"藥名": frozenset({"k l"})}, {"藥名": "x y"}
+            self.assertEqual(T.soft_pins({"藥名", "新藥"}, base, keep, None), {"藥名", "新藥"})      # the lexicon lacks the shipped reading: a row stays
+            self.assertEqual(T.soft_pins({"藥名", "新藥"}, base, keep, tsv), {"新藥"})               # it has the confirmed one: no row
 
     def test_a_boost_row_lost_to_a_pack_or_to_rule_c_names_the_opponent(self):
         ship = self.ship(boost=[((R1, "混合痔"), "general")])

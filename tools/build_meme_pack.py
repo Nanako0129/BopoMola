@@ -1396,7 +1396,7 @@ def keep_variants(rows, prior, base_over, tag):
 def lost_rows(prior, rows, cset, boost, why, boost_why, base_over, hard, later, collided, unread, yielded, exclude, fixed):
     """`--keep-shipped` 少掉的已出貨列（§10.2）→ [(詞, 讀音, 身分, 原因, 對方, 候選數, 對方數, 狀態)]，依讀音與詞的位元組排序。狀態：auto（詞以同一個讀音進了主詞庫，或加分列的詞已不在詞庫，
     留著會載入失敗）、settled（人決定過：公開剔除清單標「讓位」、確認的讀音主詞庫已有、手寫清單把候選詞改成一般詞）、open（要處置）。沒列名的原因一律是 open。
-    比的是出貨的每一列（讀音, 詞, 身分）：主要列與變調列走同一個判斷，身分只在主要列比（候選詞與一般詞互換都列）。why：{詞: 原因}，boost_why：{(讀音, 詞): 原因}。"""
+    比的是出貨的每一列（讀音, 詞, 身分）：主要列與變調列走同一個判斷，身分只在主要列比，只分候選詞與非候選詞（兩者互換都列；指定詞與一般詞互換是手寫清單的改動，不列）。why：{詞: 原因}，boost_why：{(讀音, 詞): 原因}。"""
     out = []
     have = {tuple(l.split("\t")[:2]) for l in rows}
     order = {w for _, w in have}
