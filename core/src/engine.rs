@@ -2220,6 +2220,8 @@ pub struct Engine {
     data_dir: Option<PathBuf>,
     /// Why the last `load_lm` refused the data folder's `predidx-core.sjpi` (`None`: it did not).
     predidx_error: Option<crate::predidx::PredidxError>,
+    /// Why this engine does not read its packs' layer, or the model's part of it, from `packs-default.sjpk` (`packimg_error`).
+    packimg_error: Option<crate::packimg::PackImgError>,
     /// Why the last `load_lm` refused the model's index file (`None`: it did not).
     lmidx_error: Option<crate::lmidx::LmIdxError>,
     lm: Option<LmState>,
@@ -2738,6 +2740,9 @@ pub const PACK_LEGAL: u32 = 64;
 pub const PACK_ASTRO: u32 = 128;
 pub const PACK_ACGMEME: u32 = 256;
 pub const PACK_ALL: u32 = PACK_ACG | PACK_QUOTES | PACK_IT | PACK_MEME | PACK_BEAUTY | PACK_MEDICAL | PACK_LEGAL | PACK_ASTRO | PACK_ACGMEME;
+/// The packs that are on when nobody chose any: the Apps' first settings, the evaluation tools' default, and the packs `packs-default.sjpk` holds
+/// (docs/spec/pack-layer-binary.md). `SHANJIE_PACK_DEFAULT` in shanjie.h is this value.
+pub const PACK_DEFAULT: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
 /// The packs whose rows `CappedLexicon::with_packs` reads (docs/spec/decoder.md §2.5): rows tagged `lm::PACK_OOV_TAG` are
 /// unknown to the model, scored by the pack alone, not capped; the other rows are capped as overlay words, except that a word the model
 /// never saw keeps its pack score. Only the anime pack for now; the quotes pack, the IT pack, the meme pack, the beauty pack, the medical pack, the legal pack, the astrology pack, the anime meme quotes pack and a pack added later are capped like any overlay.
@@ -3179,6 +3184,33 @@ pub fn set_predidx_bin(path: Option<PathBuf>) {
     *PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
+/// The layer of the default packs precompiled, in the data directory beside the other two files (docs/spec/pack-layer-binary.md). Optional: an
+/// engine with other packs does not look at it, and one that refuses it builds the same layer from the packs' files.
+pub const PACKIMG_BIN_FILE: &str = crate::packimg::FILE;
+
+/// Evaluation only (`--packimg-bin` of `shanjie-replay` and `shanjie-eval --pred-row-dump`): the `.sjpk` every engine of this process reads its packs from.
+/// With one set a refusal, other packs among them, is a load failure (`packimg_refusal` says why). `None`: the data directory decides again.
+static PACKIMG_BIN: std::sync::Mutex<(Option<PathBuf>, Option<crate::packimg::PackImgError>)> = std::sync::Mutex::new((None, None));
+
+/// Evaluation only: sets the file of `PACKIMG_BIN` (call it before the engine is made), like `set_lexicon_bin`.
+pub fn set_packimg_bin(path: Option<PathBuf>) {
+    *PACKIMG_BIN.lock().unwrap_or_else(|e| e.into_inner()) = (path, None);
+}
+
+/// Why the last engine of this process refused the file of `set_packimg_bin`.
+pub fn packimg_refusal() -> Option<crate::packimg::PackImgError> {
+    PACKIMG_BIN.lock().unwrap_or_else(|e| e.into_inner()).1
+}
+
+/// Whether a refusal `e` of the pack image fails the load: only of a file that was asked for by name.
+fn packimg_refused(e: crate::packimg::PackImgError) -> bool {
+    let mut of = PACKIMG_BIN.lock().unwrap_or_else(|e| e.into_inner());
+    if of.0.is_some() {
+        of.1 = Some(e);
+    }
+    of.0.is_some()
+}
+
 /// Evaluation only (`shanjie-eval --pred-row-dump --lmidx-bin`, `shanjie-replay --lmidx-bin`): the model index file (`.sjli`,
 /// docs/spec/models.md §2.4) every `load_lm` of this process maps instead of looking beside the model. `None`: the model's folder decides again.
 static LMIDX_BIN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -3355,9 +3387,16 @@ fn apply_rerank_protect(lex: Lexicon, data_dir: &Path, packs: Option<(&Path, u32
     Ok(lex)
 }
 
-/// Engine-only lexicon load (`Engine::build`): streams enabled pack files line by line into `LayerBuilder`
-/// without allocating the concatenated `extra` text string that `Engine::build` discards.
-fn load_lexicon_engine(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, mode: AssetMode) -> Result<Arc<Lexicon>, LoadError> {
+/// The lexicon of `core` with the packs `mask` of `dir` built from their files, for `packimg::build_image`.
+pub(crate) fn packs_over(core: &Lexicon, dir: &Path, mask: u32) -> Result<Lexicon, String> {
+    stream_packs_into_layer(core, dir, mask).map_err(|e| e.to_string())?.map_err(|e| format!("cannot parse the packs: {e}"))
+}
+
+/// Engine-only lexicon load (`Engine::build`): the default packs' layer from `packs-default.sjpk` when the data directory has one that this run can
+/// use (docs/spec/pack-layer-binary.md §5), else streams enabled pack files line by line into `LayerBuilder`
+/// without allocating the concatenated `extra` text string that `Engine::build` discards. The second value: why the file was not used, for an
+/// engine that could have.
+fn load_lexicon_engine(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, mode: AssetMode) -> Result<(Arc<Lexicon>, Option<crate::packimg::PackImgError>), LoadError> {
     let loaded;
     let core = match core {
         Some(c) => c,
@@ -3367,6 +3406,22 @@ fn load_lexicon_engine(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&
         }
     };
     crate::lap!("lex_core");
+    let forced = PACKIMG_BIN.lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+    let mut refused = None;
+    if packs.is_none() && packimg_refused(crate::packimg::PackImgError::Mask) {
+        return Err(LoadError::Parse { source: LoadSource::DataDir, file: PACKIMG_BIN_FILE.into(), detail: crate::packimg::PackImgError::Mask.to_string() });
+    }
+    if let Some((dir, mask)) = packs.filter(|p| p.1 == PACK_DEFAULT || forced.is_some()) {
+        let path = forced.unwrap_or_else(|| data_dir.join(PACKIMG_BIN_FILE));
+        match crate::packimg::open_layer(&path, core, dir, mask, mode) {
+            Ok(lex) => {
+                crate::lap!("lex_packimg");
+                return Ok((Arc::new(apply_rerank_protect(lex, data_dir, packs)?), None));
+            }
+            Err(e) if packimg_refused(e) => return Err(LoadError::Parse { source: LoadSource::DataDir, file: PACKIMG_BIN_FILE.into(), detail: e.to_string() }),
+            Err(e) => refused = Some(e),
+        }
+    }
     let lex_res = match packs {
         Some((dir, mask)) => stream_packs_into_layer(core, dir, mask)?,
         None => Ok(core.core_view()),
@@ -3383,7 +3438,7 @@ fn load_lexicon_engine(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&
     crate::lap!("lex_layer");
     let lex = apply_rerank_protect(lex, data_dir, packs)?;
     crate::lap!("lex_protect");
-    Ok(Arc::new(lex))
+    Ok((Arc::new(lex), refused))
 }
 
 /// The rerank-protect list in the data directory (docs/spec/lexicon-and-packs.md §2.12): words the rerank may not take out of the n-gram's
@@ -3675,9 +3730,10 @@ impl Engine {
         }
         let packs = packs.filter(|&(_, m)| m != 0);
         // The packs' text is never concatenated in memory: `load_lexicon_engine` streams enabled packs line by line into the layer.
-        let lex = load_lexicon_engine(shared.map(|s| &*s.lex_core), data_dir, packs, mode).map_err(|_| EngineError::LoadFailed)?;
+        let (lex, refused) = load_lexicon_engine(shared.map(|s| &*s.lex_core), data_dir, packs, mode).map_err(|_| EngineError::LoadFailed)?;
         let mut e = Engine::with_lexicon(lex, layout);
         e.asset_mode = mode;
+        e.packimg_error = refused;
         crate::lap!("with_lexicon");
         // Required like the other data files, and every row must name an entry of the lexicon (docs/spec/decoder.md §2.4); `load_lm` reads it again to resolve it against the capped lexicon.
         let demote = std::fs::read_to_string(data_dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
@@ -3793,6 +3849,23 @@ impl Engine {
         self.predidx_error
     }
 
+    /// Where the layer of this engine's packs is (docs/spec/pack-layer-binary.md §5): `mmap` (all of it read on demand from `packs-default.sjpk`), `mixed`
+    /// (the lexicon's layer is, what the model decides was built by `load_lm`; also before any `load_lm`) or `text` (built from the packs' files,
+    /// or no packs). The evaluation CLI, the replay and `pack_switch_bench` print it as `packimg: source=…`; the C ABI does not carry it.
+    pub fn packimg_source(&self) -> &'static str {
+        match (self.lex.pack_image(), &self.lm) {
+            (None, _) => "text",
+            (Some(_), Some(st)) if st.capped.layer_is_mapped() => "mmap",
+            (Some(_), _) => "mixed",
+        }
+    }
+
+    /// Why `packimg_source` is not `mmap` for an engine with the default packs: the kind of the refusal, `Missing` when there is no file. `None` with
+    /// other packs, which never look for one. The load itself does not fail for it but for `Changed`.
+    pub fn packimg_error(&self) -> Option<crate::packimg::PackImgError> {
+        self.packimg_error
+    }
+
     /// Where the word offsets and back-off weights of this engine's n-gram model are (docs/spec/models.md §2.4): `mmap` (read on demand from
     /// file-backed `.sjli` via `BlockFile` + `BlockCache`; `"mmap"` label preserved for CLI/eval/test compatibility) or `text` (built on the
     /// heap by `load_lm`; also before any `load_lm`). An engine built from shared parts
@@ -3864,6 +3937,7 @@ impl Engine {
             asset_mode: AssetMode::MemoryFirst,
             data_dir: None,
             predidx_error: None,
+            packimg_error: None,
             lmidx_error: None,
             lm: None,
             profile: Profile::Chat,
@@ -5094,8 +5168,8 @@ impl Engine {
         self.invalidate();
         lm.ensure_tri(self.profile).map_err(|_| EngineError::LoadFailed)?;
         let dir = self.data_dir.as_ref().ok_or(EngineError::LoadFailed)?;
-        let demote = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
-        let demote = Demote::parse(&demote).ok_or(EngineError::LoadFailed)?;
+        let demote_text = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
+        let demote = Demote::parse(&demote_text).ok_or(EngineError::LoadFailed)?;
         // The table is already in `self.lex` (`new`); read again here so a file that went missing or bad since then fails the load too.
         VariantOrder::parse(&std::fs::read_to_string(dir.join(VARIANT_ORDER_FILE)).map_err(|_| EngineError::LoadFailed)?).map_err(|_| EngineError::LoadFailed)?;
         crate::lap!("install_files");
@@ -5117,7 +5191,27 @@ impl Engine {
             },
         };
         crate::lap!("capped_core");
-        let capped = CappedLexicon::layered(self.lex.clone(), core, &lm, Some(&demote)).ok_or(EngineError::LoadFailed)?;
+        // With the lexicon's layer read from `packs-default.sjpk` the rest of it is too, when it was built for this model; else it is made here, over that
+        // layer. A file that changed under the engine is no file to go on with, nor is the layer in use.
+        let mapped = self.lex.pack_image().is_some().then(|| crate::packimg::load_model(&self.lex, &core, &lm, &demote_text, &demote));
+        let capped = match mapped {
+            Some(Ok(capped)) => {
+                self.packimg_error = None;
+                Some(capped)
+            }
+            Some(Err(e)) => {
+                self.packimg_error = Some(e);
+                if packimg_refused(e) || e == crate::packimg::PackImgError::Changed {
+                    return Err(EngineError::LoadFailed);
+                }
+                None
+            }
+            None => None,
+        };
+        let capped = match capped {
+            Some(capped) => capped,
+            None => CappedLexicon::layered(self.lex.clone(), core, &lm, Some(&demote)).ok_or(EngineError::LoadFailed)?,
+        };
         crate::lap!("capped_layer");
         // The decoder's reading term (docs/spec/decoder.md §5): built from the merged lexicon and the data directory, always, so a missing
         // std-exempt.tsv fails here; `set_reading_decode(false)` only switches it off.

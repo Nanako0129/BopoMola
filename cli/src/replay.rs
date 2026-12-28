@@ -1,6 +1,6 @@
 //! E-E real-engine replay (docs/spec/evaluation.md §4): rows typed key by key through one `core::engine::Engine`
 //! built like the App's `Shell.build()`, with the user's re-picks simulated on request. Numbers only come out of here.
-use core::engine::{AssetMode, Engine, Key, KeyKind, Layout, Output, SinitStats, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE};
+use core::engine::{AssetMode, Engine, Key, KeyKind, Layout, Output, SinitStats, MOD_SHIFT, PAGE_SIZE};
 use core::eval::{pyround, sha256_hex, Lenient};
 use core::lm::Profile;
 use core::tinylm::RerankLevel;
@@ -135,7 +135,7 @@ pub fn move_cost(from: usize, to: usize, n: usize) -> usize {
 
 /// The packs the engine is built with when `--packs` is not given: the App's defaults (`Shell.swift`: the ACG, IT+AI, meme and beauty packs are on when never chosen).
 /// The bin formats its setting tag from the same mask it passes to `build_engine_packs`.
-pub const PACKS: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
+pub const PACKS: u32 = core::engine::PACK_DEFAULT;
 
 /// The engine as `Shell.build()` makes it (the packs of `PACKS`; bigram, small model, colloquial table, demotion on, rerank on at the standard level,
 /// profile), except the two recorded deviations: prediction row off and English mixing off. `tinylm` None is
@@ -180,7 +180,8 @@ pub fn build_engine_mode(root: &Path, lm: &Path, tinylm: Option<&Path>, colloqui
         move |_| format!("{what} failed")
     }
     let packs = root.join("data/packs");
-    let mut e = Engine::new_with_mode(&root.join("data/lexicon"), Layout::Standard, Some((&packs, packs_mask)), mode).map_err(fail("engine build"))?;
+    let mut e = Engine::new_with_mode(&root.join("data/lexicon"), Layout::Standard, Some((&packs, packs_mask)), mode)
+        .map_err(|_| core::engine::packimg_refusal().map_or("engine build failed".to_string(), |why| format!("engine build failed: {why}")))?;
     if no_english_next {
         e.set_english_next(None);
     }
@@ -189,7 +190,7 @@ pub fn build_engine_mode(root: &Path, lm: &Path, tinylm: Option<&Path>, colloqui
     // A refused `predidx-core.sjpi` or model index file (`.sjli`) are the load failures the engine names (`Engine::predidx_error`,
     // `Engine::lmidx_error`): the message carries the kind.
     if e.load_lm(lm).is_err() {
-        let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.lmidx_error().map(|w| w.to_string()));
+        let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.lmidx_error().map(|w| w.to_string())).or_else(|| core::engine::packimg_refusal().map(|w| w.to_string()));
         return Err(why.map_or("load_lm failed".to_string(), |why| format!("load_lm failed: {why}")));
     }
     if let Some(t) = tinylm {

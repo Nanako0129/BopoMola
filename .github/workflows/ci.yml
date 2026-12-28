@@ -2040,7 +2040,7 @@ jobs:
         run: |
           set -euo pipefail
           set -x
-          cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image
+          cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image packimg::tests::the_fixed_input_builds_the_pinned_image
           cargo test --release --locked -p core --test mmap_rss --test asset_mode_maps --test learn_store
           cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden late_inputs_in_the_engine_are_the_golden_rows
           cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden

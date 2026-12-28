@@ -1,17 +1,18 @@
 //! The engine's pinyin mode (docs/spec/pinyin.md) key by key, against the real lexicon and models in `data/lm/`.
 use core::engine::{
     Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
-    MOD_OPTION, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE,
+    MOD_OPTION, MOD_SHIFT, PAGE_SIZE,
 };
 use core::lm::Profile;
 use core::tinylm::RerankLevel;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const DEFAULT_PACKS: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
+const DEFAULT_PACKS: u32 = core::engine::PACK_DEFAULT;
 
+/// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds the three precompiled files.
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 
 /// The real lexicon and models, loaded once per test binary; fails loudly when `data/lm/bigram.sjlm` is missing (CONTRIBUTING.md:50-71, 77).
@@ -50,6 +51,15 @@ fn engine() -> Engine {
     e.set_rerank(true).unwrap();
     e.set_rerank_level(RerankLevel::Standard).unwrap();
     e
+}
+
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
+/// prove nothing.
+#[test]
+fn the_mapped_run_reads_the_packs_from_their_file() {
+    if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
+        assert_eq!(engine().packimg_source(), "mmap");
+    }
 }
 
 fn ch(e: &mut Engine, c: char) -> Output {

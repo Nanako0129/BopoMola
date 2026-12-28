@@ -12,7 +12,7 @@ use std::path::PathBuf;
 /// The first syllable met gets the lowest id: `ㄇㄚ` is id 0 and `ㄅㄚ` id 1, the reverse of their names' order (the lexicon file sorts readings
 /// by id, the index numbers them by name). `ㄅㄚ 八` is listed twice (a base may repeat a row under one reading); `打` has two readings; `ˇ` is a
 /// syllable without a zhuyin character, alone and inside a reading.
-pub(super) const BASE: &str = "ㄇㄚ 媽 -3\nㄇㄚ 馬 -3.2\nㄅㄚ 八 -3\nㄅㄚ 巴 -3.5\nㄅㄚ 八 -3.4\nㄅㄚ-ㄇㄚ 巴媽 -5\nㄉㄚ 大 -2.9\nㄉㄚ 打 -3.1\nㄉㄚˇ 打 -3.0\nˇ 嗯 -4\nㄅㄚ-ˇ 八嗯 -6\nㄇㄚ˙ 嗎 -3\n";
+pub(crate) const BASE: &str = "ㄇㄚ 媽 -3\nㄇㄚ 馬 -3.2\nㄅㄚ 八 -3\nㄅㄚ 巴 -3.5\nㄅㄚ 八 -3.4\nㄅㄚ-ㄇㄚ 巴媽 -5\nㄉㄚ 大 -2.9\nㄉㄚ 打 -3.1\nㄉㄚˇ 打 -3.0\nˇ 嗯 -4\nㄅㄚ-ˇ 八嗯 -6\nㄇㄚ˙ 嗎 -3\n";
 /// Capped words: `的` the model saw, `䶵` and `叭` it did not.
 pub(super) const OVERLAY: &str = "ㄅㄚ\t叭\t-4.5\tmanual\nㄇㄚ\t的\t-2\twikt\nㄇㄚ\t䶵\t-4\twikt\n";
 const VARIANTS: &str = "ㄉㄚ\t打\t大\tx\n";
@@ -37,12 +37,12 @@ fn toy_model(count_of_ba: u64) -> Vec<u8> {
     crate::lm::tests::lm_bytes(&all, &uni, &[(0, 3, &succ)])
 }
 
-pub(super) fn toy_lm_plain() -> Lm {
+pub(crate) fn toy_lm_plain() -> Lm {
     Lm::parse(&toy_model(2)).unwrap()
 }
 
 /// The same model with both side files: two classes in use, a word without one, and a different `N` for every word.
-pub(super) fn toy_lm_with(count_of_ba: u64) -> Lm {
+pub(crate) fn toy_lm_with(count_of_ba: u64) -> Lm {
     toy_lm_sides(count_of_ba, 0.65, 0.1)
 }
 
@@ -60,12 +60,12 @@ fn toy_lm_sides(count_of_ba: u64, beta: f64, pc: f64) -> Lm {
 
 /// A data folder of the small lexicon with its `lexicon-core.sjlx`, the lexicon mapped from it, and the engine's capped core and built index.
 pub(crate) struct Toy {
-    pub(super) dir: PathBuf,
+    pub(crate) dir: PathBuf,
     pub(crate) base: Arc<Lexicon>,
     pub(crate) lm: Lm,
     pub(super) capped: CappedCore,
     pub(super) built: IndexCore,
-    pub(super) image: Vec<u8>,
+    pub(crate) image: Vec<u8>,
 }
 
 impl Drop for Toy {
@@ -125,7 +125,7 @@ impl Toy {
         let lex = if pack.is_empty() { self.base.clone() } else { Arc::new(self.base.with_layer(pack).unwrap()) };
         CappedLexicon::layered(lex, Arc::new(self.load(self.image.clone()).unwrap()), &self.lm, None).unwrap()
     }
-    pub(super) fn load(&self, image: Vec<u8>) -> R<CappedCore> {
+    pub(crate) fn load(&self, image: Vec<u8>) -> R<CappedCore> {
         load(Arc::new(Image::Owned(image)), self.base.clone(), &self.lm, Some(&no_demote()))
     }
     /// The image changed by `f` at the byte level, its hash recomputed: the error loading it gives.
@@ -547,7 +547,7 @@ fn little_endian_views_compare_by_number() {
 }
 
 /// xorshift64*: a fixed seed, the same mutations every run.
-pub(super) struct Rng(pub(super) u64);
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
@@ -555,7 +555,7 @@ impl Rng {
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545F4914F6CDD1D)
     }
-    pub(super) fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }

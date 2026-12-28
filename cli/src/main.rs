@@ -2046,7 +2046,7 @@ fn run_abbr_time_keys(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `--pred-row-dump OUT --rows FILE [--rows FILE …] --lm FILE [--profile chat|formal] [--lexicon-bin FILE [--predidx-bin FILE]] [--lmidx-bin FILE] [--asset-mode memory|speed]`: types every
+/// `--pred-row-dump OUT --rows FILE [--rows FILE …] --lm FILE [--profile chat|formal] [--lexicon-bin FILE [--predidx-bin FILE [--packimg-bin FILE]]] [--lmidx-bin FILE] [--asset-mode memory|speed]`: types every
 /// row key by key with the prediction row on and the abbreviation composer off (macOS composition-time prediction settings) and writes
 /// `row\tkey\tcand1\t…\n` after each key. Self-contained so a baseline branch can compile it unchanged.
 ///
@@ -2060,6 +2060,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     let (mut out_file, mut files, mut lm_path, mut profile) = (None, Vec::new(), None, Profile::Chat);
     let mut tinylm = None::<PathBuf>;
     let (mut lexicon_bin, mut predidx_bin, mut lmidx_bin, mut engauto_bin) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let mut packimg_bin = None::<PathBuf>;
     let mut asset_mode = AssetMode::MemoryFirst;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -2077,6 +2078,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
             }
             "--lexicon-bin" => lexicon_bin = Some(PathBuf::from(val()?)),
             "--predidx-bin" => predidx_bin = Some(PathBuf::from(val()?)),
+            "--packimg-bin" => packimg_bin = Some(PathBuf::from(val()?)),
             "--lmidx-bin" => lmidx_bin = Some(PathBuf::from(val()?)),
             "--engauto-bin" => engauto_bin = Some(PathBuf::from(val()?)),
             // docs/spec/prediction.md §6.1: the small model, so the row is ordered by it as in the App with its `predictionModel` preference on (§3.3 step 8; off by default).
@@ -2089,7 +2091,10 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     if predidx_bin.is_some() && lexicon_bin.is_none() {
         return Err("--predidx-bin needs --lexicon-bin (the file is bound to the mapped lexicon)".into());
     }
-    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin), ("--lmidx-bin", &lmidx_bin), ("--engauto-bin", &engauto_bin), ("--tinylm", &tinylm)] {
+    if packimg_bin.is_some() && predidx_bin.is_none() {
+        return Err("--packimg-bin needs --lexicon-bin and --predidx-bin (the file is bound to both)".into());
+    }
+    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin), ("--packimg-bin", &packimg_bin), ("--lmidx-bin", &lmidx_bin), ("--engauto-bin", &engauto_bin), ("--tinylm", &tinylm)] {
         if p.as_deref().is_some_and(|p| !p.is_file()) {
             return Err(format!("{flag}: file not found"));
         }
@@ -2106,6 +2111,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     }
     core::engine::set_lexicon_bin(lexicon_bin.clone());
     core::engine::set_predidx_bin(predidx_bin);
+    core::engine::set_packimg_bin(packimg_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     core::engine::set_engauto_bin(engauto_bin);
     // The engine's error names only a refused index; a refused lexicon is loaded once more on its own to name it, as shanjie-replay does.
@@ -2118,6 +2124,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
+    eprintln!("packimg: source={}", e.packimg_source());
     eprintln!("digits: source={}", e.digits_source());
     eprintln!("english_auto: source={}", e.english_auto_source());
     eprintln!("lmidx: source={}", e.lmidx_source());
@@ -2616,6 +2623,58 @@ fn run_predidx(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `shanjie-eval packimg build --lexicon DIR --packs DIR --lm FILE --out FILE` (docs/spec/pack-layer-binary.md §6): the layer of the default packs
+/// (`engine::PACK_DEFAULT`) of the packs' folder over the lexicon folder (its `lexicon-core.sjlx` and `predidx-core.sjpi`), for the model FILE, built by the
+/// engine's code, read back and compared, and written to the output through a new file renamed over it.
+/// `shanjie-eval packimg check --lexicon DIR --packs DIR --lm FILE`: whether an engine made from these folders reads its default packs from the
+/// `packs-default.sjpk` in the lexicon folder, all of it. The engine itself would build what it refuses and say nothing, so the packaging asks here.
+/// Messages name no path.
+fn run_packimg(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: shanjie-eval packimg build --lexicon DIR --packs DIR --lm FILE --out FILE | shanjie-eval packimg check --lexicon DIR --packs DIR --lm FILE";
+    let mut it = args.iter();
+    let building = match it.next().map(String::as_str) {
+        Some("build") => true,
+        Some("check") => false,
+        _ => return Err(USAGE.into()),
+    };
+    let (mut out, mut dir, mut packs, mut lm) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    while let Some(a) = it.next() {
+        let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
+        match a.as_str() {
+            "--out" if building => out = Some(val()?),
+            "--lexicon" => dir = Some(val()?),
+            "--packs" => packs = Some(val()?),
+            "--lm" => lm = Some(val()?),
+            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+        }
+    }
+    let (dir, packs, lm) = (dir.ok_or(USAGE)?, packs.ok_or(USAGE)?, lm.ok_or(USAGE)?);
+    if !building {
+        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, core::engine::PACK_DEFAULT))).map_err(|_| "packimg: the engine cannot be built from these folders")?;
+        if e.load_lm(&lm).is_err() {
+            let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.packimg_error().map(|w| w.to_string()));
+            return Err(format!("packimg: load_lm failed{}", why.map_or(String::new(), |w| format!(": {w}"))));
+        }
+        if e.packimg_source() != "mmap" {
+            return Err(format!("packimg: source={}: {}", e.packimg_source(), e.packimg_error().map_or("no reason given".to_string(), |w| w.to_string())));
+        }
+        eprintln!("packimg: source=mmap");
+        return Ok(());
+    }
+    let out = out.ok_or(USAGE)?;
+    // The output may be none of the files it is made from, by any name: a finished write would replace it.
+    if let Ok(o) = out.canonicalize() {
+        let inputs = std::fs::read_dir(&dir).into_iter().chain(std::fs::read_dir(&packs)).flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_none_or(|n| n != core::engine::PACKIMG_BIN_FILE));
+        if inputs.chain([lm.clone()]).any(|p| p.canonicalize().is_ok_and(|p| p == o)) {
+            return Err("packimg: --out is one of the input files".into());
+        }
+    }
+    let image = core::packimg::build_image(&dir, &packs, &lm).map_err(|e| format!("packimg: {e}"))?;
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: {e}"))?;
+    eprintln!("packimg: wrote {} ({} bytes)", core::engine::PACKIMG_BIN_FILE, image.len());
+    Ok(())
+}
+
 /// `shanjie-eval lmidx build --lm FILE --out FILE` (docs/spec/models.md §2.4): the word offsets and back-off weights of the model FILE,
 /// computed by the engine's parse of it (a `.sjli` already beside the model, stale or not, is never read), checked like a load, written to
 /// the output through a new file renamed over it, and the written file checked once more by a load of the model with it.
@@ -2686,6 +2745,9 @@ fn run() -> Result<(), String> {
     if all.first().map(String::as_str) == Some("predidx") {
         return run_predidx(&all[1..]);
     }
+    if all.first().map(String::as_str) == Some("packimg") {
+        return run_packimg(&all[1..]);
+    }
     if all.iter().any(|a| a == "--pred-row-dump") {
         return run_pred_row_dump(&all);
     }
@@ -2693,6 +2755,9 @@ fn run() -> Result<(), String> {
     // caps its own lexicon and reads no prediction index, `--predict` builds its own.
     if all.iter().any(|a| a == "--predidx-bin") {
         return Err("--predidx-bin is only read by --pred-row-dump (and shanjie-replay): the decode route and --predict do not load the engine's prediction index".into());
+    }
+    if all.iter().any(|a| a == "--packimg-bin") {
+        return Err("--packimg-bin is only read by --pred-row-dump (and shanjie-replay): the decode route and --predict build the packs' layer themselves".into());
     }
     // The model's index file likewise: only the engine's `load_lm` reads one (docs/spec/models.md §2.4).
     if all.iter().any(|a| a == "--lmidx-bin") {

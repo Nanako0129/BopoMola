@@ -145,7 +145,45 @@ impl ChangeSums {
     }
 }
 
+/// The largest bound code of every `UB_BLOCK` entries.
+fn block_most(ub: &[[u16; 2]]) -> Box<[[u16; 2]]> {
+    ub.chunks(UB_BLOCK).map(|c| c.iter().fold([0; 2], |m: [u16; 2], q| [m[0].max(q[0]), m[1].max(q[1])])).collect()
+}
+
 impl Change {
+    /// The sections of the sums, their shape and that they are numbers checked: units below `units`, those from `finished` on the syllables, of at
+    /// most `words` words each, classes below `classes`.
+    fn from_image(s: &crate::packimg::Sections<'_>, finished: u32, units: usize, words: usize, classes: usize) -> Result<Change, crate::packimg::PackImgError> {
+        use crate::packimg::{self as f, PackImgError as E};
+        let of: Box<[u32]> = s.u32s(f::SUM_UNITS).collect();
+        if of.windows(2).any(|w| w[0] >= w[1]) || of.last().is_some_and(|&u| u as usize >= units) {
+            return Err(E::SumUnits);
+        }
+        let open = of.partition_point(|&u| u < finished);
+        let (off, cls): (Box<[u32]>, _) = (s.u32s(f::SUM_OFF).collect(), s.bytes(f::SUM_CLS).as_chunks::<16>().0);
+        if off.len() != of.len() + 1 || off[0] != 0 || off[of.len()] as usize != cls.len() || off.windows(2).any(|w| w[0] > w[1]) {
+            return Err(E::SumOffsets);
+        }
+        if s.len(f::SUM_DELTA) != of.len() || s.len(f::SUM_GONE) != of.len() - open || s.len(f::SUM_GONE_EMIT) != cls.len() - off[open] as usize {
+            return Err(E::SumOffsets);
+        }
+        // A class is 16 bits with zeros after it.
+        let class = |k: u32| crate::le64(&cls[k as usize], 0);
+        if (0..cls.len() as u32).any(|k| class(k) >= classes.min(1 << 16) as u64) || off.windows(2).any(|w| (w[0] + 1..w[1]).any(|k| class(k - 1) >= class(k))) {
+            return Err(E::SumClass);
+        }
+        let heads = |i: usize| -> Box<[PrefixTabHead]> { s.bytes(i).as_chunks::<56>().0.iter().map(PrefixTabHead::from_le).collect() };
+        let (delta, gone) = (heads(f::SUM_DELTA), heads(f::SUM_GONE));
+        let emit: Box<[f64]> = cls.iter().map(|c| f64::from_bits(crate::le64(c, 8))).collect();
+        let gone_emit: Box<[f64]> = s.u64s(f::SUM_GONE_EMIT).map(f64::from_bits).collect();
+        // A change can take more words away than it brings.
+        let magnitude = |h: &PrefixTabHead| h.n.checked_abs().map(|n| PrefixTabHead { n, ..*h });
+        if !delta.iter().all(|h| magnitude(h).is_some_and(|h| h.is_sound(words))) || !gone.iter().all(|h| h.is_sound(words)) || !emit.iter().chain(&gone_emit).all(|x| x.is_finite()) {
+            return Err(E::SumValue);
+        }
+        Ok(Change { units: of, delta, class: cls.iter().map(|c| crate::le32(c, 0) as u16).collect(), off, emit, open, gone, gone_emit })
+    }
+
     fn get(&self, unit: usize) -> Option<usize> {
         self.units.binary_search(&(unit as u32)).ok()
     }
@@ -222,10 +260,121 @@ impl OrderSweep<'_> {
     }
 }
 
+/// The layer's readings as the syllable numbers of the whole lexicon.
+struct Seqs {
+    sids: Vec<u16>,
+    at: Vec<u32>,
+}
+
+impl Seqs {
+    fn new(lv: &LexStartupView<'_>, sids: &Sids, readings: impl Iterator<Item = u32>) -> Seqs {
+        let mut s = Seqs { sids: Vec::new(), at: vec![0] };
+        for r in readings {
+            s.sids.extend(lv.key_of(r as usize).iter().map(|x| sids.of_syllable(x)));
+            s.at.push(s.sids.len() as u32);
+        }
+        s
+    }
+    #[inline]
+    fn of(&self, rd: u32) -> &[u16] {
+        &self.sids[self.at[rd as usize] as usize..self.at[rd as usize + 1] as usize]
+    }
+}
+
+/// Where the entries of each first syllable start in the reading order `order` (each entry's first syllable), and their number.
+fn starts_of(firsts: impl DoubleEndedIterator<Item = u16> + ExactSizeIterator, sids: usize) -> Vec<u32> {
+    let mut sid_at = vec![firsts.len() as u32; sids + 1];
+    for (i, s) in firsts.enumerate().rev() {
+        sid_at[s as usize] = i as u32;
+    }
+    (0..sids).rev().for_each(|s| sid_at[s] = sid_at[s].min(sid_at[s + 1]));
+    sid_at
+}
+
+/// The first characters of the layer's words by the prefixes and the syllables its entries have: (`prefixes`, `fc_off`, `fc_list`). `entries`: the first
+/// syllable and the model's number of each entry's word.
+fn first_characters(t: &Tables, sids: &Sids, sid_at: &[u32], entries: impl Iterator<Item = (u16, u32)>) -> (Vec<Vec<char>>, Vec<u32>, Vec<u16>) {
+    let mut chars = Bits::new(sids.len(), t.res.char_start.len() - 1);
+    for (s, wid) in entries.filter(|e| e.1 != u32::MAX && e.1 >= 2) {
+        chars.set(s as usize, t.res.char_start.partition_point(|&s| s <= wid) - 1);
+    }
+    let prefixes = sids.prefixes(|s| sid_at[s] < sid_at[s + 1]);
+    let (mut fc_off, mut fc_list) = (Vec::with_capacity(prefixes.len() + sids.len() + 1), Vec::new());
+    fc_off.push(0);
+    for g in prefixes.iter().map(|p| sids.starting(p)).chain((0..sids.len()).map(|s| s..s + 1)) {
+        fc_list.extend(chars.union(g));
+        fc_off.push(fc_list.len() as u32);
+    }
+    (prefixes, fc_off, fc_list)
+}
+
+/// The prefixes the core has no entry of.
+fn extra_prefixes(t: &Tables, prefixes: &[Vec<char>]) -> Vec<Vec<char>> {
+    prefixes.iter().filter(|p| t.res.prefixes.binary_search(p).is_err()).cloned().collect()
+}
+
+/// A bit per word of a list of ascending model ids, and how many come before each 64.
+fn marked(vocab: usize, ids: impl Iterator<Item = u32>) -> (Box<[u64]>, Box<[u32]>) {
+    let mut touched = vec![0u64; vocab.div_ceil(64)].into_boxed_slice();
+    ids.for_each(|w| touched[w as usize / 64] |= 1 << (w % 64));
+    let rank = touched.iter().scan(0, |n, w| Some(std::mem::replace(n, *n + w.count_ones()))).collect();
+    (touched, rank)
+}
+
+/// What the live entries of a word are found in, for the words the core's records do not answer for.
+struct LiveOf<'a> {
+    t: &'a Tables,
+    b: &'a LoadView<'a>,
+    cents: EntsView<'a>,
+    core_rd: U32StartupView<'a>,
+    core_words: u32,
+    layer: Option<LayerSweep<'a>>,
+    dead: &'a [u64],
+    /// The layer's entries' positions -> their places in reading order.
+    place: &'a [u32],
+    excl: &'a PredExcl,
+}
+
+impl LiveOf<'_> {
+    /// The words (model id, word), ascending: every one the layer has an entry of, or took one of, or the list leaves a reading of out.
+    fn words(&self, lv: &LexStartupView<'_>, sv: &crate::lm::LmStartupView<'_>) -> Vec<(u32, u32)> {
+        let ents = self.layer.as_ref().map(|l| l.ents.view());
+        let mut words: Vec<(u32, u32)> = words_changed(ents, self.dead, &self.cents).map(|e| (e.wid, e.wix)).collect();
+        words.extend(self.excl.words().map(|wix| (sv.word_id(&lv.word_by_wix(wix)).unwrap_or(u32::MAX), wix)));
+        words.retain(|w| w.0 != u32::MAX);
+        words.sort_unstable();
+        words.dedup();
+        words
+    }
+
+    /// The live entries of the word `wix`, best first: (place, score, `Index::rk`'s sort key).
+    fn entries(&self, wix: u32, live: &mut Vec<(u32, f64, u64)>) {
+        live.clear();
+        let out = |rd: u32| if self.excl.contains(wix, rd) { LEFT_OUT } else { 0 };
+        if wix < self.core_words {
+            for i in self.t.places(self.b, self.t.word_in(self.b, wix)) {
+                let pos = self.t.pos_in(self.b, i);
+                if !bit(self.dead, pos) {
+                    let e = self.cents.get(pos as usize);
+                    live.push((i | out(self.core_rd.get(e.rd as usize)), e.lp, core_rk(e.rd)));
+                }
+            }
+        }
+        if let Some(l) = &self.layer {
+            for p in l.of_wix(wix) {
+                let e = l.ents.view().get(p as usize);
+                live.push((self.place[p as usize] | IN_LAYER | out(l.rd_to_lex.get(e.rd as usize)), e.lp, l.rk(e.rd)));
+            }
+        }
+        // The order of the index for entries of one word: of two with one score, the one whose reading sorts first.
+        live.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
+    }
+}
+
 /// The layer's entries, and the core's that it took over.
-fn words_changed<'a>(ents: &'a [Ent], dead: &'a [u64], core: &'a EntsView<'_>) -> impl Iterator<Item = Ent> + 'a {
+fn words_changed<'a>(ents: Option<EntsView<'a>>, dead: &'a [u64], core: &'a EntsView<'_>) -> impl Iterator<Item = Ent> + 'a {
     let bits = |w: u64| std::iter::successors(Some(w), |b| Some(b & b.wrapping_sub(1))).take_while(|&b| b != 0).map(|b| b.trailing_zeros() as usize);
-    ents.iter().copied().chain(dead.iter().enumerate().flat_map(move |(k, &w)| bits(w).map(move |b| core.get(k * 64 + b))))
+    ents.into_iter().flat_map(EntsView::iter).chain(dead.iter().enumerate().flat_map(move |(k, &w)| bits(w).map(move |b| core.get(k * 64 + b))))
 }
 
 impl LayerOrder {
@@ -241,15 +390,8 @@ impl LayerOrder {
         let sids = Sids::of(core.syls.iter().chain(syls).map(Option::as_ref), u16::MAX as usize - 1).unwrap_or_else(|_| panic!("the packs have too many syllables"));
 
         // The layer's entries in reading order: as in the core, entries read the same stay in index order.
-        let (mut seqs, mut seq_at) = (Vec::<u16>::new(), vec![0u32]);
-        for &r in rd_to_lex {
-            seqs.extend(lv.key_of(r as usize).iter().map(|s| sids.of_syllable(s)));
-            seq_at.push(seqs.len() as u32);
-        }
-        let seq = |p: u32| {
-            let rd = ents[p as usize].rd as usize;
-            &seqs[seq_at[rd] as usize..seq_at[rd + 1] as usize]
-        };
+        let seqs = Seqs::new(&lv, &sids, rd_to_lex.iter().copied());
+        let seq = |p: u32| seqs.of(ents[p as usize].rd);
         let mut rx: Box<[u32]> = (0..ents.len() as u32).collect();
         // The first four syllables in one number, 0 for none, settle nearly every comparison.
         let head: Vec<u64> = (0..ents.len() as u32).map(|p| (0..4).fold(0, |k, i| k << 16 | seq(p).get(i).map_or(0, |&s| s as u64 + 1))).collect();
@@ -258,12 +400,8 @@ impl LayerOrder {
         #[cfg(test)]
         assert!(rx.windows(2).all(|w| (seq(w[0]), w[0]) < (seq(w[1]), w[1])), "the layer's entries by all their syllables");
         let mut place = vec![0u32; rx.len()];
-        let mut sid_at = vec![rx.len() as u32; sids.len() + 1];
-        for (i, &p) in rx.iter().enumerate().rev() {
-            place[p as usize] = i as u32;
-            sid_at[seq(p)[0] as usize] = i as u32;
-        }
-        (0..sids.len()).rev().for_each(|s| sid_at[s] = sid_at[s].min(sid_at[s + 1]));
+        rx.iter().enumerate().for_each(|(i, &p)| place[p as usize] = i as u32);
+        let sid_at = starts_of(rx.iter().map(|&p| seq(p)[0]), sids.len());
         let second = rx.iter().map(|&p| seq(p).get(1).map_or(0, |s| s + 1)).collect();
         let most = sv.class_most();
         let ub: Vec<[u16; 2]> = rx
@@ -274,69 +412,31 @@ impl LayerOrder {
                 [t.res.scale[0].code(u[0]), t.res.scale[1].code(u[1])]
             })
             .collect();
-        let ub_most = ub.chunks(UB_BLOCK).map(|c| c.iter().fold([0; 2], |m: [u16; 2], q| [m[0].max(q[0]), m[1].max(q[1])])).collect();
+        let ub_most = block_most(&ub);
 
-        // The first characters.
-        let mut chars = Bits::new(sids.len(), t.res.char_start.len() - 1);
-        for (p, e) in ents.iter().enumerate().filter(|(_, e)| e.wid != u32::MAX && e.wid >= 2) {
-            chars.set(seq(p as u32)[0] as usize, t.res.char_start.partition_point(|&s| s <= e.wid) - 1);
-        }
-        let prefixes = sids.prefixes(|s| sid_at[s] < sid_at[s + 1]);
-        let (mut fc_off, mut fc_list) = (Vec::with_capacity(prefixes.len() + sids.len() + 1), Vec::new());
-        fc_off.push(0);
-        for g in prefixes.iter().map(|p| sids.starting(p)).chain((0..sids.len()).map(|s| s..s + 1)) {
-            fc_list.extend(chars.union(g));
-            fc_off.push(fc_list.len() as u32);
-        }
+        let (prefixes, fc_off, fc_list) = first_characters(t, &sids, &sid_at, ents.iter().enumerate().map(|(p, e)| (seq(p as u32)[0], e.wid)));
 
         // The words the core's records do not answer for.
-        let mut touched = vec![0u64; lm.vocab_len().div_ceil(64)].into_boxed_slice();
-        let mut words: Vec<(u32, u32)> = words_changed(ents, dead, &cents).map(|e| (e.wid, e.wix)).collect();
-        words.extend(excl.words().map(|wix| (sv.word_id(&lv.word_by_wix(wix)).unwrap_or(u32::MAX), wix)));
-        words.retain(|w| w.0 != u32::MAX);
-        words.sort_unstable();
-        words.dedup();
-        words.iter().for_each(|w| touched[w.0 as usize / 64] |= 1 << (w.0 % 64));
-        let mut rank = Vec::with_capacity(touched.len());
-        let mut n = 0;
-        for w in &touched {
-            rank.push(n);
-            n += w.count_ones();
-        }
+        let core_words = core.base.core_word_count() as u32;
+        let of = LiveOf { t, b: &b, cents, core_rd: core.rd_to_lex.startup_view(), core_words, layer: layer.map(IndexLayer::sweep), dead, place: &place, excl };
+        let words = of.words(&lv, &sv);
+        let (touched, rank) = marked(lm.vocab_len(), words.iter().map(|w| w.0));
         let (mut over_off, mut over_at, mut over_lp) = (Vec::with_capacity(words.len() + 1), Vec::new(), Vec::new());
         over_off.push(0);
-        // (place, score, `Index::rk`'s sort key).
-        let (core_words, mut live) = (core.base.core_word_count() as u32, Vec::<(u32, f64, u64)>::new());
-        let rd_view = core.rd_to_lex.startup_view();
+        let mut live = Vec::new();
         for &(_, wix) in &words {
-            live.clear();
-            if wix < core_words {
-                for i in t.places(&b, t.word_in(&b, wix)) {
-                    let pos = t.pos_in(&b, i);
-                    if !bit(dead, pos) {
-                        let e = cents.get(pos as usize);
-                        let out = excl.contains(wix, rd_view.get(e.rd as usize));
-                        live.push((i | if out { LEFT_OUT } else { 0 }, e.lp, core_rk(e.rd)));
-                    }
-                }
-            }
-            for &(_, p) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
-                let e = &ents[p as usize];
-                let out = excl.contains(wix, rd_to_lex[e.rd as usize]);
-                live.push((place[p as usize] | IN_LAYER | if out { LEFT_OUT } else { 0 }, e.lp, layer.expect("its entry").rk(e.rd)));
-            }
-            // The order of the index for entries of one word: of two with one score, the one whose reading sorts first.
-            live.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
+            of.entries(wix, &mut live);
             over_at.extend(live.iter().map(|x| x.0));
             over_lp.extend(live.iter().map(|x| x.1));
             over_off.push(over_at.len() as u32);
         }
+        drop(of);
         // The sums: every word the layer has or took an entry of, with its best entry per unit before and after.
-        let extra: Vec<Vec<char>> = prefixes.iter().filter(|p| t.res.prefixes.binary_search(p).is_err()).cloned().collect();
+        let extra = extra_prefixes(t, &prefixes);
         let first = FirstUnits::of(t, &sids, &extra);
         let finished = (t.res.prefixes.len() + extra.len()) as u32;
         let mut sums = ChangeSums::new(finished as usize + sids.len());
-        let mut of_layer: Vec<u32> = words_changed(ents, dead, &cents).map(|e| e.wix).collect();
+        let mut of_layer: Vec<u32> = words_changed(Some(EntsView::Native(ents)), dead, &cents).map(|e| e.wix).collect();
         of_layer.sort_unstable();
         of_layer.dedup();
         // Per unit of a word its best score before and after. In which order the units come is all the same: each has its own sums.
@@ -405,12 +505,158 @@ impl LayerOrder {
             fc_off: fc_off.into(),
             fc_list: fc_list.into(),
             touched,
-            rank: rank.into(),
+            rank,
             over_off: over_off.into(),
             over_at: over_at.into(),
             over_lp: over_lp.into(),
             sums,
         }
+    }
+
+    /// What `build` makes for the layer `layer`, read from `packs-default.sjpk`: every rule of docs/spec/pack-layer-binary.md §4 on its sections in
+    /// reading order. Everything but the values of the bounds and of the sums is worked out here again and compared.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_image(core: &IndexCore, layer: &IndexLayer, lex: &Lexicon, excl: &PredExcl, lm: &Lm, pack: &crate::packimg::PackImage, s: &crate::packimg::Sections<'_>) -> Result<LayerOrder, crate::packimg::PackImgError> {
+        use crate::packimg::{self as f, PackImgError as E};
+        let t = &core.order;
+        let (lv, sv, b) = (lex.startup_view(), lm.startup_view(), t.load_view());
+        let ents_view = core.ents.startup_view();
+        let sweep = layer.sweep();
+        let ents = sweep.ents.view();
+        let n = ents.len();
+        let sids = Sids::of(core.syls.iter().chain(&layer.syls).map(Option::as_ref), u16::MAX as usize - 1).map_err(|_| E::Limits)?;
+        if [f::RX, f::SECOND, f::UB].iter().any(|&i| s.len(i) != n) {
+            return Err(E::OrderLen);
+        }
+        // The reading order: strictly ascending by (syllables, position), as many as there are entries, so every entry once.
+        let seqs = Seqs::new(&lv, &sids, (0..layer.rd_to_lex.len()).map(|i| sweep.rd_to_lex.get(i)));
+        let mut place = vec![0u32; n];
+        let mut firsts = Vec::with_capacity(n);
+        let mut last = None::<(&[u16], u32)>;
+        for (i, (p, second)) in s.u32s(f::RX).zip(s.u16s(f::SECOND)).enumerate() {
+            if p as usize >= n {
+                return Err(E::ReadingOrder);
+            }
+            let seq = seqs.of(ents.get(p as usize).rd);
+            if last.is_some_and(|x| x >= (seq, p)) {
+                return Err(E::ReadingOrder);
+            }
+            if second != seq.get(1).map_or(0, |s| s + 1) {
+                return Err(E::SecondSyllable);
+            }
+            last = Some((seq, p));
+            place[p as usize] = i as u32;
+            firsts.push(seq[0]);
+        }
+        let sid_at = starts_of(firsts.iter().copied(), sids.len());
+        let (prefixes, fc_off, fc_list) = first_characters(t, &sids, &sid_at, ents.iter().map(|e| (seqs.of(e.rd)[0], e.wid)));
+        if !s.u32s(f::FC_OFF).eq(fc_off.iter().copied()) || !s.u16s(f::FC_LIST).eq(fc_list.iter().copied()) {
+            return Err(E::FirstChars);
+        }
+        let ub: Vec<[u16; 2]> = s.bytes(f::UB).as_chunks::<4>().0.iter().map(|x| [u16::from_le_bytes([x[0], x[1]]), u16::from_le_bytes([x[2], x[3]])]).collect();
+
+        // The words the core's records do not answer for, each with all its live entries.
+        let of = LiveOf { t, b: &b, cents: ents_view.view(), core_rd: core.rd_to_lex.startup_view(), core_words: core.base.core_word_count() as u32, layer: Some(layer.sweep()), dead: &layer.dead_ents, place: &place, excl };
+        let words = of.words(&lv, &sv);
+        let (mut off, over) = (s.u32s(f::OVER_OFF), s.bytes(f::OVER_ENT).as_chunks::<16>().0);
+        if !s.u32s(f::TOUCHED).eq(words.iter().map(|w| w.0)) || off.len() != words.len() + 1 || off.next() != Some(0) {
+            return Err(E::Touched);
+        }
+        let (mut live, mut at) = (Vec::new(), 0usize);
+        for (&(_, wix), end) in words.iter().zip(off) {
+            of.entries(wix, &mut live);
+            let same = |x: &[u8; 16], l: &(u32, f64, u64)| (crate::le32(x, 0), crate::le32(x, 4), crate::le64(x, 8)) == (l.0, 0, l.1.to_bits());
+            if end as usize != at + live.len() || end as usize > over.len() || !over[at..end as usize].iter().zip(&live).all(|(x, l)| same(x, l)) {
+                return Err(E::Touched);
+            }
+            at = end as usize;
+        }
+        if at != over.len() {
+            return Err(E::Touched);
+        }
+        drop(of);
+        let (touched, rank) = marked(lm.vocab_len(), words.iter().map(|w| w.0));
+        let extra = extra_prefixes(t, &prefixes);
+        let finished = t.res.prefixes.len() + extra.len();
+        let sums = Change::from_image(s, finished as u32, finished + sids.len(), core.ents.len() + n, lm.class_slots())?;
+        let (off, n) = pack.tab(f::RX);
+        let (over_at, over_n) = pack.tab(f::OVER_ENT);
+        Ok(LayerOrder {
+            sids,
+            rx: U32s::Mapped { image: pack.image.clone(), off, n },
+            second: Table::section(pack, f::SECOND),
+            ub_most: block_most(&ub),
+            ub: Table::section(pack, f::UB),
+            sid_at: sid_at.into(),
+            prefixes,
+            extra,
+            fc_off: fc_off.into(),
+            fc_list: fc_list.into(),
+            touched,
+            rank,
+            over_off: Table::section(pack, f::OVER_OFF),
+            over_at: Table::Mapped { image: pack.image.clone(), off: over_at, n: over_n, stride: f::ELEM[f::OVER_ENT] },
+            over_lp: Table::Mapped { image: pack.image.clone(), off: over_at + 8, n: over_n, stride: f::ELEM[f::OVER_ENT] },
+            sums,
+        })
+    }
+
+    /// The sections of `packs-default.sjpk` `from_image` reads.
+    pub(super) fn write_pack_image(&self, out: &mut crate::packimg::Out) {
+        use crate::packimg as f;
+        out.u32s(f::RX, self.rx.all().iter());
+        out.u16s(f::SECOND, self.second.to_vec());
+        out.u16s(f::UB, self.ub.to_vec().into_flattened());
+        out.u32s(f::FC_OFF, self.fc_off.iter().copied());
+        out.u16s(f::FC_LIST, self.fc_list.iter().copied());
+        out.u32s(f::TOUCHED, (0..self.touched.len() as u32 * 64).filter(|&w| bit(&self.touched, w)));
+        out.u32s(f::OVER_OFF, self.over_off.to_vec());
+        for (at, lp) in self.over_at.to_vec().into_iter().zip(self.over_lp.to_vec()) {
+            out.u32s(f::OVER_ENT, [at, 0]);
+            out.u64s(f::OVER_ENT, [lp.to_bits()]);
+        }
+        let c = &self.sums;
+        out.u32s(f::SUM_UNITS, c.units.iter().copied());
+        c.delta.iter().for_each(|h| out.0[f::SUM_DELTA].extend_from_slice(&h.to_le()));
+        out.u32s(f::SUM_OFF, c.off.iter().copied());
+        for (&cw, x) in c.class.iter().zip(&c.emit) {
+            out.u32s(f::SUM_CLS, [cw as u32, 0]);
+            out.u64s(f::SUM_CLS, [x.to_bits()]);
+        }
+        c.gone.iter().for_each(|h| out.0[f::SUM_GONE].extend_from_slice(&h.to_le()));
+        out.u64s(f::SUM_GONE_EMIT, c.gone_emit.iter().map(|x| x.to_bits()));
+    }
+
+    /// Whether `o` is this field by field (scores and sums bit for bit): the first field that differs.
+    pub(super) fn same_as(&self, o: &LayerOrder) -> Result<(), String> {
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let heads = |v: &[PrefixTabHead]| v.iter().map(|h| h.to_le()).collect::<Vec<_>>();
+        let (a, c) = (&self.sums, &o.sums);
+        let same = [
+            ("sids", self.sids == o.sids),
+            ("rx", self.rx.all().iter().eq(o.rx.all().iter())),
+            ("second", self.second.to_vec() == o.second.to_vec()),
+            ("ub", self.ub.to_vec() == o.ub.to_vec()),
+            ("ub_most", self.ub_most == o.ub_most),
+            ("sid_at", self.sid_at == o.sid_at),
+            ("prefixes", self.prefixes == o.prefixes),
+            ("extra", self.extra == o.extra),
+            ("fc_off", self.fc_off == o.fc_off),
+            ("fc_list", self.fc_list == o.fc_list),
+            ("touched", self.touched == o.touched),
+            ("rank", self.rank == o.rank),
+            ("over_off", self.over_off.to_vec() == o.over_off.to_vec()),
+            ("over_at", self.over_at.to_vec() == o.over_at.to_vec()),
+            ("over_lp", bits(&self.over_lp.to_vec()) == bits(&o.over_lp.to_vec())),
+            ("sums units", a.units == c.units && a.open == c.open),
+            ("sums delta", heads(&a.delta) == heads(&c.delta)),
+            ("sums off", a.off == c.off),
+            ("sums class", a.class == c.class),
+            ("sums emit", bits(&a.emit) == bits(&c.emit)),
+            ("sums gone", heads(&a.gone) == heads(&c.gone)),
+            ("sums gone_emit", bits(&a.gone_emit) == bits(&c.gone_emit)),
+        ];
+        same.iter().find(|x| !x.1).map_or(Ok(()), |x| Err(format!("layer order {}", x.0)))
     }
 
     /// The first characters under a typed unit.

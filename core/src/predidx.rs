@@ -600,6 +600,7 @@ struct ValidatedPredidx {
     deltas: Vec<(usize, f64)>,
     found: Vec<bool>,
     order: order::Resident,
+    hash: [u8; 32],
 }
 
 /// The sections in reading order among all of them, as `order` numbers them.
@@ -617,7 +618,8 @@ fn scales(b: &[u8]) -> [order::Scale; 2] {
 /// purely over borrowed `&[u8]`, shared by both `load` (in-memory `Image::Owned`) and `open` (`&TempMapped` before unmapping into `BlockFile`).
 fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>) -> R<ValidatedPredidx> {
     let segs = container(b)?;
-    if b[HASH_AT..HASH_AT + 32] != content_hash(b) {
+    let hash = content_hash(b);
+    if b[HASH_AT..HASH_AT + 32] != hash {
         return Err(PredidxError::Hash);
     }
     crate::lap!("predidx_hash");
@@ -642,7 +644,7 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     let (deltas, found) = CappedCore::resolve_demote_le(&lv, capped_slice, demote);
     drop(sv);
     drop(lv);
-    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order })
+    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order, hash })
 }
 
 /// Attaches offset-only mapped table handles over `image` without touching any bytes of `image`.
@@ -652,9 +654,10 @@ fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &
     let rd_to_lex = U32s::Mapped { image: image.clone(), off: segs[SEG_RD_TO_LEX].0, n: segs[SEG_RD_TO_LEX].1 / 4 };
     let order = order::Tables::new(image.clone(), order_at(&segs), v.order);
     let capped_ents = CappedEnts::Mapped { image, off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
-    let capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
+    let mut capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
     let fresh = capped.set_index(IndexCore::assemble(base, ents, v.syls, rd_to_lex, order));
     debug_assert!(fresh, "a capped core just made has no index yet");
+    capped.set_image_hash(v.hash);
     capped
 }
 

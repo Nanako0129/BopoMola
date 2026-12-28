@@ -6,8 +6,9 @@ use core::engine::*;
 use core::lm::Profile;
 use std::path::{Path, PathBuf};
 
+/// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds the three precompiled files.
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 fn data() -> PathBuf {
     root().join("data/lexicon")
@@ -30,6 +31,15 @@ fn from_files_in(data: &Path, pack_dir: &Path, mask: u32) -> Engine {
     e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
     e
+}
+
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
+/// prove nothing.
+#[test]
+fn the_mapped_run_reads_the_packs_from_their_file() {
+    if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
+        assert_eq!(from_files(&packs(), PACK_DEFAULT).packimg_source(), "mmap");
+    }
 }
 
 /// `share` on this thread, `new_shared` on another, the engine handed back.

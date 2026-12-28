@@ -51,7 +51,7 @@ engine_fields! {
     // The same in every layout, or a setting's plain value that is read against the layout each time it is used (`effective_fuzzy`, `shadow_on`,
     // `ascii_on`, `digits_active`, `letters_pick`, the punctuation layouts): nothing here was worked out from the layout.
     kept:
-        lex asset_mode data_dir predidx_error lmidx_error lm profile demote punct punct_custom predict_on cand_vertical candidate_forward ctrl_punct
+        lex asset_mode data_dir predidx_error packimg_error lmidx_error lm profile demote punct punct_custom predict_on cand_vertical candidate_forward ctrl_punct
         shift_punct backtick_key shift_letter space_behavior key_scheme vertical_expand punct_layout sym_menu symbol_menu_override letter_select full_width half_punct_mask abbr cand_len_cap scan_gate
         pred_async pred_model pred_catch_ups recur_on pool_recur_on learning learning_read newword subspans eps_global eps_sinit learner store user user_score
         marking_on write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial

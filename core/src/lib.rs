@@ -43,6 +43,7 @@ pub mod pattern;
 pub mod phase;
 pub mod pinyin;
 pub mod predict;
+pub mod packimg;
 pub mod predidx;
 pub mod reading;
 mod sha256_hw;
@@ -811,64 +812,153 @@ struct LayerTables {
 /// Where a layer's large tables are.
 enum LayerBig {
     Built(LayerTables),
+    /// In a checked `packs-default.sjpk` (docs/spec/pack-layer-binary.md), each element decoded little-endian where it is read.
+    Image(packimg::LayerImage),
+}
+
+/// What a `LayerView` reads the large tables from: the heap, the bytes of an image, or its file through the block cache.
+#[derive(Clone, Copy)]
+enum BigRef<'a> {
+    Built(&'a LayerTables),
+    Bytes(&'a packimg::LayerImage, &'a [u8]),
+    File(&'a packimg::LayerImage, &'a block_cache::BlockFile),
 }
 
 /// A layer with where its large tables are read from: every read of them goes through here, by index (entries, readings and `by_word` places of
-/// the layer alone, string offsets from the start of its own pool).
+/// the layer alone, string offsets from the start of its own pool). An index past the end panics, as in a slice.
 #[derive(Clone, Copy)]
 struct LayerView<'a> {
     l: &'a Layer,
-    big: &'a LayerTables,
+    big: BigRef<'a>,
 }
 
 impl Layer {
     #[inline]
     fn view(&self) -> LayerView<'_> {
-        let LayerBig::Built(big) = &self.big;
+        self.view_with(None)
+    }
+    /// `view`, an image read from the transient mapping `map` of it when there is one.
+    #[inline]
+    fn view_with<'a>(&'a self, map: Option<&'a [u8]>) -> LayerView<'a> {
+        let big = match &self.big {
+            LayerBig::Built(t) => BigRef::Built(t),
+            LayerBig::Image(m) => match (map.or_else(|| m.pack.image.mapped_bytes()), &*m.pack.image) {
+                (Some(b), _) => BigRef::Bytes(m, b),
+                (None, predidx::Image::Owned(b)) => BigRef::Bytes(m, b),
+                (None, predidx::Image::Cached { file }) => BigRef::File(m, file),
+            },
+        };
         LayerView { l: self, big }
     }
+}
+
+/// The `N` bytes of element `i` of the table `t` (elements of `N` bytes).
+#[inline]
+fn elem<const N: usize>(b: &[u8], t: Tab, i: usize) -> [u8; N] {
+    assert!(i < t.n, "a table index out of bounds");
+    let at = t.off + i * N;
+    b[at..at + N].try_into().expect("N bytes")
+}
+#[inline]
+fn elem_cached<const N: usize>(bf: &block_cache::BlockFile, t: Tab, i: usize) -> [u8; N] {
+    assert!(i < t.n, "{}", block_cache::IO_PANIC_MSG);
+    bf.read_array::<N>(t.off + i * N)
 }
 
 impl<'a> LayerView<'a> {
     #[inline]
     fn n_ents(self) -> usize {
-        self.big.ents.len()
+        match self.big {
+            BigRef::Built(t) => t.ents.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.ents.n,
+        }
     }
     #[inline]
     fn n_readings(self) -> usize {
-        self.big.readings.len()
+        match self.big {
+            BigRef::Built(t) => t.readings.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.readings.n,
+        }
+    }
+    /// How many words `by_word` has.
+    #[inline]
+    fn n_words(self) -> usize {
+        match self.big {
+            BigRef::Built(t) => t.by_word.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.by_word.n,
+        }
     }
     #[inline]
     fn ent(self, q: usize) -> Ent {
-        self.big.ents[q]
+        let b: [u8; 16] = match self.big {
+            BigRef::Built(t) => return t.ents[q],
+            BigRef::Bytes(m, b) => elem(b, m.tabs.ents, q),
+            BigRef::File(m, f) => elem_cached(f, m.tabs.ents, q),
+        };
+        Ent { off: le32(&b, 0), len: le32(&b, 4), score: f64::from_bits(le64(&b, 8)) }
     }
     #[inline]
     fn src(self, q: usize) -> u32 {
-        self.big.src[q]
+        match self.big {
+            BigRef::Built(t) => t.src[q],
+            BigRef::Bytes(m, b) => u32::from_le_bytes(elem(b, m.tabs.src, q)),
+            BigRef::File(m, f) => u32::from_le_bytes(elem_cached(f, m.tabs.src, q)),
+        }
     }
     #[inline]
     fn flags(self, q: usize) -> u8 {
-        self.big.flags[q]
+        match self.big {
+            BigRef::Built(t) => t.flags[q],
+            BigRef::Bytes(m, b) => elem::<1>(b, m.tabs.flags, q)[0],
+            BigRef::File(m, f) => elem_cached::<1>(f, m.tabs.flags, q)[0],
+        }
     }
     #[inline]
     fn by_word(self, j: usize) -> u32 {
-        self.big.by_word[j]
+        match self.big {
+            BigRef::Built(t) => t.by_word[j],
+            BigRef::Bytes(m, b) => u32::from_le_bytes(elem(b, m.tabs.by_word, j)),
+            BigRef::File(m, f) => u32::from_le_bytes(elem_cached(f, m.tabs.by_word, j)),
+        }
     }
     /// The string at `off` of the layer's own pool.
     #[inline]
     fn str_at(self, off: u32, len: u32) -> WordBuf<'a> {
-        WordBuf::Borrowed(&self.big.words[off as usize..(off + len) as usize])
+        let range = off as usize..off as usize + len as usize;
+        match self.big {
+            BigRef::Built(t) => WordBuf::Borrowed(&t.words[range]),
+            BigRef::Bytes(m, b) => {
+                assert!(range.end <= m.tabs.words.n, "a string past the layer's pool");
+                let at = m.tabs.words.off;
+                WordBuf::Borrowed(std::str::from_utf8(&b[at + range.start..at + range.end]).unwrap_or_else(|_| panic!("{}", block_cache::IO_PANIC_MSG)))
+            }
+            BigRef::File(m, f) => read_word_buf_from_block_file(f, m.tabs.words.off, m.tabs.words.n, off, len, lexbin::MAX_WORD_BYTES),
+        }
+    }
+    /// The layer's own reading `i`.
+    #[inline]
+    fn reading(self, i: usize) -> Reading {
+        let b: [u8; 12] = match self.big {
+            BigRef::Built(t) => return t.readings[i],
+            BigRef::Bytes(m, b) => elem(b, m.tabs.readings, i),
+            BigRef::File(m, f) => elem_cached(f, m.tabs.readings, i),
+        };
+        Reading { key_off: le32(&b, 0), key_len: le32(&b, 4), start: le32(&b, 8) }
     }
     /// The key of the layer's own reading `i`.
     #[inline]
     fn key(self, i: usize) -> KeyIds<'a> {
-        let x = &self.big.readings[i];
-        KeyIds::Slice(&self.big.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize])
+        let x = self.reading(i);
+        match self.big {
+            BigRef::Built(t) => KeyIds::Slice(&t.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize]),
+            BigRef::Bytes(m, b) => key_at(b, m.tabs.key_pool, &x),
+            BigRef::File(m, f) => key_at_cached(f, m.tabs.key_pool, &x),
+        }
     }
     /// Where the entries of the layer's own reading `i` start.
     #[inline]
     fn start(self, i: usize) -> usize {
-        self.big.readings[i].start as usize
+        self.reading(i).start as usize
     }
     /// The entries of the layer's own reading `i`.
     #[inline]
@@ -888,11 +978,21 @@ impl<'a> LayerView<'a> {
         if !bit(&self.l.filter, key_hash(ids)) {
             return None;
         }
-        search(self.n_readings(), |i| self.key(i).cmp_ids(ids)).ok()
+        // On an image the first syllable narrows the search to a few readings.
+        let range = match self.big {
+            BigRef::Built(_) => 0..self.n_readings(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.starting_with(*ids.first()?)?,
+        };
+        search_range(range.start, range.end, |i| self.key(i).cmp_ids(ids)).ok()
     }
-    /// The place in `by_word` of `w`; `word` gives the string of an entry position in the lexicon's numbering.
+    /// The place in `by_word` of `w`; `word` gives the string of an entry position in the lexicon's numbering. On an image the word filter
+    /// settles nearly every word that is not there, and the fence leaves the others a few steps.
     fn word_place<'w>(self, w: &str, word: impl Fn(usize) -> WordBuf<'w>) -> Option<usize> {
-        search(self.big.by_word.len(), |j| word(self.by_word(j) as usize).as_str().cmp(w)).ok()
+        let range = match self.big {
+            BigRef::Built(_) => 0..self.n_words(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.places_of(w)?,
+        };
+        search_range(range.start, range.end, |j| word(self.by_word(j) as usize).as_str().cmp(w)).ok()
     }
 }
 
@@ -2231,13 +2331,15 @@ impl<'a> CoreStartupView<'a> {
 pub(crate) struct LexStartupView<'a> {
     lex: &'a Lexicon,
     core: CoreStartupView<'a>,
+    /// A transient mapping of the layer's image, so that a sweep at load fills no `BlockCache` slot; `None` when there is none to map.
+    layer: Option<mmap::TempMapped>,
 }
 
 impl<'a> LexStartupView<'a> {
     /// The layer, its large tables read through this view.
     #[inline]
     fn lay(&self) -> Option<LayerView<'_>> {
-        self.lex.lay()
+        self.lex.layer.as_ref().map(|l| l.view_with(self.layer.as_deref()))
     }
     /// How many entries the layer holds.
     pub(crate) fn layer_len(&self) -> usize {
@@ -2451,6 +2553,20 @@ impl Lexicon {
             toneless: Mutex::default(),
             #[cfg(test)]
             table_builds: Default::default(),
+        }
+    }
+
+    /// The lexicon of this one's core with the layer `layer`, the longest reading of both being `max_len` syllables (`packimg`, which has checked them
+    /// against the core).
+    fn with_checked_layer(&self, layer: Layer, max_len: usize) -> Lexicon {
+        Lexicon { max_len, layer: Some(layer), ..Lexicon::over(self.core.clone()) }
+    }
+
+    /// The image this lexicon's layer is read from; `None` without a layer or for one made from the packs' files.
+    pub(crate) fn pack_image(&self) -> Option<&Arc<packimg::PackImage>> {
+        match &self.layer.as_ref()?.big {
+            LayerBig::Image(m) => Some(&m.pack),
+            LayerBig::Built(_) => None,
         }
     }
 
@@ -3153,6 +3269,10 @@ impl Lexicon {
     pub(crate) fn core_word_count(&self) -> usize {
         self.core.n_words()
     }
+    /// How many words the layer's table has: their numbers follow the core's.
+    pub(crate) fn layer_words(&self) -> usize {
+        self.lay().map_or(0, LayerView::n_words)
+    }
     pub(crate) fn main_ents(&self) -> usize {
         self.core.main_ents
     }
@@ -3172,7 +3292,7 @@ impl Lexicon {
     /// Transient non-`Send`/non-`Sync` direct view over this lexicon's core (`TempMapped` when
     /// `CoreBytes::Cached`, unmapped immediately on `Drop`) for one-shot startup/build sweeps.
     pub(crate) fn startup_view(&self) -> LexStartupView<'_> {
-        LexStartupView { lex: self, core: self.core.startup_view() }
+        LexStartupView { lex: self, core: self.core.startup_view(), layer: self.pack_image().and_then(|p| p.image.temp_map()) }
     }
 
     pub(crate) fn single_readings(&self) -> Vec<(u32, std::ops::Range<usize>)> {
