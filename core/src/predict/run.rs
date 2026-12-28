@@ -4,7 +4,7 @@
 //! the last place. The answer is that of the definition, every entry scored and the row sorted, bit for bit.
 
 use super::cuts::Cut;
-use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, PrefixTabHead, Query, Row, Span, Syl, Unit};
+use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, LayerSweep, Mode, PrefixTabHead, Query, Row, Span, Syl, Table, TableView, U32StartupView, U32s, Unit};
 use crate::lm::row::RowBuf;
 use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring, SideFields};
 use crate::digits::{DigitSums, DigitTable};
@@ -36,9 +36,9 @@ pub(super) struct LayerOrder {
     /// The syllables of the whole lexicon; the numbers are not the core's (`Tables::res`).
     pub(super) sids: Sids,
     /// Reading order -> the layer entry's position; per place the second syllable's number plus one (0: none) and the bounds' codes, on the core's scale.
-    pub(super) rx: Box<[u32]>,
-    pub(super) second: Box<[u16]>,
-    ub: Box<[[u16; 2]]>,
+    pub(super) rx: U32s,
+    pub(super) second: Table<u16>,
+    ub: Table<[u16; 2]>,
     ub_most: Box<[[u16; 2]]>,
     /// Where the entries of each first syllable start, and their number.
     pub(super) sid_at: Box<[u32]>,
@@ -52,9 +52,9 @@ pub(super) struct LayerOrder {
     /// 64, and per such word its live entries, best first: the place (`IN_LAYER`, `LEFT_OUT`) and the score.
     touched: Box<[u64]>,
     rank: Box<[u32]>,
-    over_off: Box<[u32]>,
-    over_at: Box<[u32]>,
-    over_lp: Box<[f64]>,
+    over_off: Table<u32>,
+    over_at: Table<u32>,
+    over_lp: Table<f64>,
     sums: Change,
 }
 
@@ -206,6 +206,22 @@ struct Over {
     lp: f64,
 }
 
+/// `LayerOrder`'s tables as a load-time sweep reads them.
+pub(super) struct OrderSweep<'a> {
+    o: &'a LayerOrder,
+    rx: U32StartupView<'a>,
+    over_off: TableView<'a, u32>,
+    over_at: TableView<'a, u32>,
+    over_lp: TableView<'a, f64>,
+}
+
+impl OrderSweep<'_> {
+    /// `LayerOrder::over`.
+    fn over(&self, wid: u32) -> Option<impl Iterator<Item = Over> + '_> {
+        self.o.over_rank(wid).map(|r| (self.over_off.get(r)..self.over_off.get(r + 1)).map(|i| Over { at: self.over_at.get(i as usize), lp: self.over_lp.get(i as usize) }))
+    }
+}
+
 /// The layer's entries, and the core's that it took over.
 fn words_changed<'a>(ents: &'a [Ent], dead: &'a [u64], core: &'a EntsView<'_>) -> impl Iterator<Item = Ent> + 'a {
     let bits = |w: u64| std::iter::successors(Some(w), |b| Some(b & b.wrapping_sub(1))).take_while(|&b| b != 0).map(|b| b.trailing_zeros() as usize);
@@ -219,7 +235,7 @@ impl LayerOrder {
         let ents_view = core.ents.startup_view();
         let cents = ents_view.view();
         let (ents, syls, rd_to_lex, dead, by_wix): (&[Ent], &[Option<Syl>], &[u32], &[u64], &[(u32, u32)]) = match layer {
-            Some(l) => (&l.ents, &l.syls, &l.rd_to_lex, &l.dead_ents, &l.by_wix),
+            Some(l) => (l.ents.built(), &l.syls, l.rd_to_lex.built(), &l.dead_ents, l.by_wix.built()),
             None => (&[], &[], &[], &[], &[]),
         };
         let sids = Sids::of(core.syls.iter().chain(syls).map(Option::as_ref), u16::MAX as usize - 1).unwrap_or_else(|_| panic!("the packs have too many syllables"));
@@ -250,7 +266,7 @@ impl LayerOrder {
         (0..sids.len()).rev().for_each(|s| sid_at[s] = sid_at[s].min(sid_at[s + 1]));
         let second = rx.iter().map(|&p| seq(p).get(1).map_or(0, |s| s + 1)).collect();
         let most = sv.class_most();
-        let ub: Box<[[u16; 2]]> = rx
+        let ub: Vec<[u16; 2]> = rx
             .iter()
             .map(|&p| {
                 let e = &ents[p as usize];
@@ -379,9 +395,9 @@ impl LayerOrder {
         change_by_list::check(joins, finished, lm.class_slots(), &sums);
         LayerOrder {
             sids,
-            rx,
+            rx: U32s::Built(rx.into_vec()),
             second,
-            ub,
+            ub: ub.into(),
             ub_most,
             sid_at: sid_at.into(),
             prefixes,
@@ -410,13 +426,17 @@ impl LayerOrder {
     /// The live entries of the word `wid`, best first; `None` when the core's record answers for it.
     #[inline]
     fn over(&self, wid: u32) -> Option<impl Iterator<Item = Over> + '_> {
+        self.over_rank(wid).map(|r| (self.over_off.get(r)..self.over_off.get(r + 1)).map(|i| Over { at: self.over_at.get(i as usize), lp: self.over_lp.get(i as usize) }))
+    }
+    /// Which of the words in `over` the word `wid` is.
+    #[inline]
+    fn over_rank(&self, wid: u32) -> Option<usize> {
         let (k, b) = (wid as usize / 64, wid % 64);
         let w = self.touched[k];
-        (w >> b & 1 == 1).then(|| {
-            let r = self.rank[k] as usize + (w & ((1 << b) - 1)).count_ones() as usize;
-            let of = self.over_off[r] as usize..self.over_off[r + 1] as usize;
-            self.over_at[of.clone()].iter().zip(&self.over_lp[of]).map(|(&at, &lp)| Over { at, lp })
-        })
+        (w >> b & 1 == 1).then(|| self.rank[k] as usize + (w & ((1 << b) - 1)).count_ones() as usize)
+    }
+    fn sweep(&self) -> OrderSweep<'_> {
+        OrderSweep { o: self, rx: self.rx.startup_view(), over_off: self.over_off.startup_view(), over_at: self.over_at.startup_view(), over_lp: self.over_lp.startup_view() }
     }
 
     /// The bytes of each table (`core_size`).
@@ -424,11 +444,11 @@ impl LayerOrder {
     pub(super) fn field_bytes(&self) -> Vec<(&'static str, usize)> {
         let of = std::mem::size_of_val::<[u32]>;
         vec![
-            ("layer order", of(&self.rx) + of(&self.sid_at) + self.second.len() * 2),
+            ("layer order", self.rx.len() * 4 + of(&self.sid_at) + self.second.len() * 2),
             ("layer bounds", (self.ub.len() + self.ub_most.len()) * 4),
             ("layer first characters", of(&self.fc_off) + self.fc_list.len() * 2 + self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum::<usize>()),
             ("layer sums", self.sums.bytes()),
-            ("touched words", self.touched.len() * 8 + of(&self.rank) + of(&self.over_off) + of(&self.over_at) + self.over_lp.len() * 8),
+            ("touched words", self.touched.len() * 8 + of(&self.rank) + self.over_off.len() * 4 + self.over_at.len() * 4 + self.over_lp.len() * 8),
         ]
     }
 }
@@ -498,10 +518,10 @@ impl Index {
         let layer = self.layer.as_ref().map_or((0, 0), |l| {
             run_of(units, &o.sids, &o.sid_at, |i, k| {
                 if k == 1 {
-                    return o.second[i as usize];
+                    return o.second.get(i as usize);
                 }
-                let e = &l.ents[o.rx[i as usize] as usize];
-                self.lex.reading_syl_ids(l.rd_to_lex[e.rd as usize] as usize).iter().nth(k).map_or(0, |s| o.sids.of_syllable(s) + 1)
+                let e = l.ents.get(o.rx.get(i as usize) as usize);
+                self.lex.reading_syl_ids(l.rd_to_lex.get(e.rd as usize) as usize).iter().nth(k).map_or(0, |s| o.sids.of_syllable(s) + 1)
             })
         });
         (core.0 < core.1 || layer.0 < layer.1).then_some(Runs { core, layer })
@@ -526,7 +546,7 @@ impl Index {
     /// The entry at a place of either part's reading order.
     fn hit_at(&self, at: u32) -> Hit {
         match &self.layer {
-            Some(l) if at & IN_LAYER != 0 => Hit(l.ents[self.order.rx[(at & !IN_LAYER) as usize] as usize], true),
+            Some(l) if at & IN_LAYER != 0 => Hit(l.ents.get(self.order.rx.get((at & !IN_LAYER) as usize) as usize), true),
             _ => Hit(self.core.ents.get(self.core.order.pos_in(self.core.order.bytes(), at) as usize), false),
         }
     }
@@ -659,7 +679,7 @@ impl Index {
 
     /// Whether the prediction list leaves this reading of the word out.
     pub(super) fn left_out(&self, h: Hit) -> bool {
-        self.excl.has_word(h.0.wix) && self.excl.contains(h.0.wix, self.lex_reading(h, |i| self.core.rd_to_lex.get(i)) as u32)
+        self.excl.has_word(h.0.wix) && self.excl.contains(h.0.wix, self.lex_reading(h) as u32)
     }
 
     /// The side fields of an entry's word; `None` for a word the model lacks.
@@ -764,7 +784,7 @@ impl Index {
                     if q.max_chars.is_some_and(|most| part == 0 && t.length_and_second(&mut sc.s2, j).0 > most.min(LEN_MOST as usize)) {
                         continue;
                     }
-                    let code = if part != 0 { o.ub[j as usize][prof] } else { t.bound(&mut sc.ub, j, prof) };
+                    let code = if part != 0 { o.ub.get(j as usize)[prof] } else { t.bound(&mut sc.ub, j, prof) };
                     if reach(code) >= top.floor() {
                         sc.queue.push((code, part | j));
                     }
@@ -772,7 +792,7 @@ impl Index {
                 continue;
             }
             let h = match &self.layer {
-                Some(l) if part != 0 => Hit(l.ents[o.rx[i as usize] as usize], true),
+                Some(l) if part != 0 => Hit(l.ents.get(o.rx.get(i as usize) as usize), true),
                 l => {
                     let pos = t.pos_in(t.bytes(), i);
                     if l.as_ref().is_some_and(|l| bit(&l.dead_ents, pos)) {
@@ -1013,7 +1033,7 @@ impl Index {
         };
         at.sort_unstable();
         let (core, layer) = at.split_at(at.partition_point(|p| p & IN_LAYER == 0));
-        let of_layer = |p: &u32| self.layer.as_ref().expect("its entry").ents[(p & !IN_LAYER) as usize];
+        let of_layer = |p: &u32| self.layer.as_ref().expect("its entry").ents.get((p & !IN_LAYER) as usize);
         self.in_order(core.iter().map(|&p| self.core.ents.get(p as usize)), layer.iter().map(of_layer)).collect()
     }
 
@@ -1022,7 +1042,7 @@ impl Index {
         let Some(runs) = self.runs(units) else { return Vec::new() };
         let (t, l) = (&self.core.order, self.layer.as_ref());
         let core = (runs.core.0..runs.core.1).map(|i| t.pos_in(t.bytes(), i)).filter(|&p| !l.is_some_and(|l| bit(&l.dead_ents, p)));
-        core.chain((runs.layer.0..runs.layer.1).map(|i| self.order.rx[i as usize] | IN_LAYER)).collect()
+        core.chain((runs.layer.0..runs.layer.1).map(|i| self.order.rx.get(i as usize) | IN_LAYER)).collect()
     }
 
     /// Zero-allocation lookup of the model id (`wid`) of the first single-character live entry compatible with a
@@ -1043,14 +1063,14 @@ impl Index {
         let mut best_layer_p: Option<u32> = None;
         if let Some(layer) = l {
             for i in runs.layer.0..runs.layer.1 {
-                let p = self.order.rx[i as usize];
-                if best_layer_p.is_none_or(|b| p < b) && layer.ents[p as usize].wlen == 1 {
+                let p = self.order.rx.get(i as usize);
+                if best_layer_p.is_none_or(|b| p < b) && layer.ents.get(p as usize).wlen == 1 {
                     best_layer_p = Some(p);
                 }
             }
         }
         let core_hit = best_core_p.map(|p| Hit(self.core.ents.get(p as usize), false));
-        let layer_hit = best_layer_p.map(|p| Hit(l.expect("layer").ents[p as usize], true));
+        let layer_hit = best_layer_p.map(|p| Hit(l.expect("layer").ents.get(p as usize), true));
         let best = match (core_hit, layer_hit) {
             (Some(a), Some(b)) => {
                 let word = |h: Hit| self.hword(h);
@@ -1087,7 +1107,7 @@ impl Index {
 
     /// For a sweep at load over many words: `WordUnits::of`.
     pub(crate) fn word_units(&self) -> WordUnits<'_> {
-        WordUnits { idx: self, b: self.core.order.load_view(), lv: self.lex.startup_view(), first: self.first_units() }
+        WordUnits { idx: self, b: self.core.order.load_view(), lv: self.lex.startup_view(), layer: self.layer.as_ref().map(IndexLayer::sweep), first: self.first_units() }
     }
     fn first_units(&self) -> FirstUnits {
         FirstUnits::of(&self.core.order, &self.order.sids, &self.order.extra)
@@ -1101,7 +1121,7 @@ impl Index {
             let Some(runs) = runs else { return false };
             let core = wix < self.core.base.core_word_count() as u32
                 && t.places(t.bytes(), t.word_in(t.bytes(), wix)).any(|i| runs.has(i) && !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, t.pos_in(t.bytes(), i))));
-            core || self.layer.as_ref().is_some_and(|l| l.of_wix(wix).any(|p| compat_in(std::slice::from_ref(&unit), Mode::P, &self.hsyl_ids(Hit(l.ents[p as usize], true)), |s| self.syl(s))))
+            core || self.layer.as_ref().is_some_and(|l| l.of_wix(wix).any(|p| compat_in(std::slice::from_ref(&unit), Mode::P, &self.hsyl_ids(Hit(l.ents.get(p as usize), true)), |s| self.syl(s))))
         }
     }
 
@@ -1118,6 +1138,7 @@ pub(crate) struct WordUnits<'a> {
     idx: &'a Index,
     b: LoadView<'a>,
     lv: LexStartupView<'a>,
+    layer: Option<LayerSweep<'a>>,
     first: FirstUnits,
 }
 
@@ -1140,9 +1161,9 @@ impl WordUnits<'_> {
                 }
             }
         }
-        if let Some(l) = &idx.layer {
+        if let Some(l) = &self.layer {
             for p in l.of_wix(wix) {
-                let s = self.lv.reading_syl_ids(l.rd_to_lex[l.ents[p as usize].rd as usize] as usize).first().expect("a reading has a syllable");
+                let s = self.lv.reading_syl_ids(l.rd_to_lex.get(l.ents.view().get(p as usize).rd as usize) as usize).first().expect("a reading has a syllable");
                 push(self.first.under(idx.order.sids.of_syllable(s)));
             }
         }
@@ -1182,8 +1203,10 @@ impl AfterDigits {
         let sv = lm.startup_view();
         // The layer's places by position, and its entries by word.
         let o = &idx.order;
-        let layer: (&[Ent], &[u32], &[u64]) = idx.layer.as_ref().map_or((&[], &[], &[]), |l| (&l.ents[..], &l.rd_to_lex[..], &l.dead_ents[..]));
-        let mut by_wix: Vec<(u32, u32)> = o.rx.iter().enumerate().map(|(i, &p)| (layer.0[p as usize].wix, i as u32)).collect();
+        let (layer, order) = (idx.layer.as_ref().map(IndexLayer::sweep), o.sweep());
+        let dead: &[u64] = idx.layer.as_ref().map_or(&[], |l| &l.dead_ents);
+        let of_layer = |i: u32| layer.as_ref().expect("its entry").ents.view().get(order.rx.get(i as usize) as usize);
+        let mut by_wix: Vec<(u32, u32)> = (0..o.rx.len() as u32).map(|i| (of_layer(i).wix, i)).collect();
         by_wix.sort_unstable();
         let (t, core_words) = (&idx.core.order, idx.core.base.core_word_count() as u32);
         let rd = idx.core.rd_to_lex.startup_view();
@@ -1191,13 +1214,13 @@ impl AfterDigits {
             if wix < core_words {
                 for i in t.places(&b, t.word_in(&b, wix)) {
                     let pos = t.pos_in(&b, i);
-                    if !bit(layer.2, pos) && !(idx.excl.has_word(wix) && idx.excl.contains(wix, rd.get(ents.get(pos as usize).rd as usize))) {
+                    if !bit(dead, pos) && !(idx.excl.has_word(wix) && idx.excl.contains(wix, rd.get(ents.get(pos as usize).rd as usize))) {
                         out.push((i, row));
                     }
                 }
             }
             for &(_, i) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
-                if !idx.excl.contains(wix, layer.1[layer.0[o.rx[i as usize] as usize].rd as usize]) {
+                if !idx.excl.contains(wix, layer.as_ref().expect("its entry").rd_to_lex.get(of_layer(i).rd as usize)) {
                     out.push((i | IN_LAYER, row));
                 }
             }
@@ -1213,7 +1236,7 @@ impl AfterDigits {
         let w_parts = w_at
             .iter()
             .map(|&(at, _)| {
-                let e = if at & IN_LAYER != 0 { layer.0[o.rx[(at & !IN_LAYER) as usize] as usize] } else { ents.get(t.pos_in(&b, at) as usize) };
+                let e = if at & IN_LAYER != 0 { of_layer(at & !IN_LAYER) } else { ents.get(t.pos_in(&b, at) as usize) };
                 WParts { lp: e.lp, pb: sv.unigram_back_both((e.wid != u32::MAX).then_some(e.wid), e.lp), wix: e.wix, wlen: e.wlen as u32 }
             })
             .collect();
@@ -1368,7 +1391,7 @@ impl Index {
         }
         if let Some(l) = self.layer.as_ref().filter(|_| runs.layer.0 < runs.layer.1) {
             for p in l.of_wix(wix) {
-                let h = Hit(l.ents[p as usize], true);
+                let h = Hit(l.ents.get(p as usize), true);
                 if compat_in(q.units, Mode::P, &self.hsyl_ids(h), |s| self.syl(s)) && !self.left_out(h) {
                     // The place is not looked for: nothing asks a layer entry of this tier for it.
                     f(IN_LAYER, h);
@@ -1551,12 +1574,14 @@ pub(super) struct StartWalk<'a, B: Bytes> {
     pub(super) idx: &'a Index,
     pub(super) b: &'a B,
     pub(super) ents: EntsView<'a>,
+    layer: Option<LayerSweep<'a>>,
+    order: OrderSweep<'a>,
     first: FirstUnits,
 }
 
 impl<'a, B: Bytes> StartWalk<'a, B> {
     pub(super) fn new(idx: &'a Index, b: &'a B, ents: EntsView<'a>) -> StartWalk<'a, B> {
-        StartWalk { idx, b, ents, first: idx.first_units() }
+        StartWalk { idx, b, ents, layer: idx.layer.as_ref().map(IndexLayer::sweep), order: idx.order.sweep(), first: idx.first_units() }
     }
 
     fn tables(&self) -> &'a Tables {
@@ -1566,7 +1591,7 @@ impl<'a, B: Bytes> StartWalk<'a, B> {
     /// The live entries of the word `wid`, best first: place, score, whether the list leaves the reading out.
     pub(super) fn entries(&self, wid: u32, out: &mut Vec<(u32, f64, bool)>) {
         out.clear();
-        if let Some(live) = self.idx.order.over(wid) {
+        if let Some(live) = self.order.over(wid) {
             out.extend(live.map(|e| (e.at & !LEFT_OUT, e.lp, e.at & LEFT_OUT != 0)));
             return;
         }
@@ -1590,8 +1615,8 @@ impl<'a, B: Bytes> StartWalk<'a, B> {
     }
 
     fn hit(&self, at: u32) -> Hit {
-        match &self.idx.layer {
-            Some(l) if at & IN_LAYER != 0 => Hit(l.ents[self.idx.order.rx[(at & !IN_LAYER) as usize] as usize], true),
+        match &self.layer {
+            Some(l) if at & IN_LAYER != 0 => Hit(l.ents.view().get(self.order.rx.get((at & !IN_LAYER) as usize) as usize), true),
             _ => Hit(self.ents.get(self.tables().pos_in(self.b, at) as usize), false),
         }
     }

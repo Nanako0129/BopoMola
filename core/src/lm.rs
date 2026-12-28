@@ -4871,12 +4871,13 @@ impl CappedLexicon {
     /// every row's word is an overlay word; which words are the exempt packs' and which are forced). What the engine calls: it keeps no pack text.
     /// `None` when a row of the demotion table names no entry.
     pub fn layered(base: Arc<Lexicon>, core: Arc<CappedCore>, lm: &Lm, demote: Option<&Demote>) -> Option<CappedLexicon> {
-        let src = base.layer_ents().1;
+        let lv = base.startup_view();
         let class = |i: usize, w: &str| {
-            let (row_word, f) = base.layer_cap_class(i, w);
-            WordFlags { overlay: row_word || (src[i] != u32::MAX && bit(&core.overlay_bits, src[i] as usize)), pack: f & crate::ROW_EXEMPT != 0, forced: f & crate::ROW_FORCED != 0, generated: false }
+            let ((row_word, f), src) = (lv.layer_cap_class(i, w), lv.layer_src(i));
+            WordFlags { overlay: row_word || (src != u32::MAX && bit(&core.overlay_bits, src as usize)), pack: f & crate::ROW_EXEMPT != 0, forced: f & crate::ROW_FORCED != 0, generated: false }
         };
         let (layer, packs) = Self::cap_layer(&base, &core, class, base.has_layer(), lm, demote)?;
+        drop(lv);
         Some(Self::over(base, core, layer, packs, lm))
     }
 
@@ -4884,21 +4885,23 @@ impl CappedLexicon {
     /// (more rows do no harm: their second column is the set of overlay words the core's bits do not cover), `pack_rows` the rows of the packs
     /// treated by their tag.
     fn layered_from_text(base: Arc<Lexicon>, core: Arc<CappedCore>, layer_text: &str, pack_rows: &str, lm: &Lm, demote: Option<&Demote>) -> Option<CappedLexicon> {
-        let src = base.layer_ents().1;
+        let lv = base.startup_view();
         let words: HashSet<&str> = capping_words(layer_text).collect();
         let pack: HashSet<&str> = col(pack_rows, 1).collect();
         let forced = forced_words(pack_rows);
         let generated: HashSet<&str> = if core.unseen_ceil.is_some() { generated_words(layer_text) } else { HashSet::new() };
         let class = |i: usize, w: &str| {
-            let copy = src[i] != u32::MAX;
+            let src = lv.layer_src(i);
+            let copy = src != u32::MAX;
             WordFlags {
-                overlay: (copy && bit(&core.overlay_bits, src[i] as usize)) || words.contains(w),
+                overlay: (copy && bit(&core.overlay_bits, src as usize)) || words.contains(w),
                 pack: pack.contains(w),
                 forced: forced.contains(w),
-                generated: (copy && !core.ceil_bits.is_empty() && bit(&core.ceil_bits, src[i] as usize)) || generated.contains(w),
+                generated: (copy && !core.ceil_bits.is_empty() && bit(&core.ceil_bits, src as usize)) || generated.contains(w),
             }
         };
         let (layer, packs) = Self::cap_layer(&base, &core, class, !pack.is_empty(), lm, demote)?;
+        drop(lv);
         Some(Self::over(base, core, layer, packs, lm))
     }
 
@@ -4912,7 +4915,7 @@ impl CappedLexicon {
         assert!(core.built_for == lm.identity() && core.pack_bits.is_empty(), "the capped core belongs to this model and holds no pack row");
         let lv = base.startup_view();
         let n = lv.core_ents();
-        let mut ents = base.layer_ents().0.to_vec();
+        let mut ents: Vec<crate::Ent> = (0..lv.layer_len()).map(|i| lv.layer_ent(i)).collect();
         let mut bits = PartBits::new(ents.len(), has_pack, core.unseen_ceil.is_some());
         let readings: Vec<usize> = base.layer_readings().collect();
         let mut packs = cap_part(&lv, readings.iter().map(|&r| lv.range(r)), |r| base.in_layer(r), &mut ents, n, class, core.unseen_ceil, &mut bits, lm);
@@ -5068,7 +5071,7 @@ fn main_list_with_view(base: &crate::LexStartupView<'_>, core: &CappedCore, ce_t
         _ => (&core.overlay_bits, &core.pack_bits, &core.ceil_bits, 0),
     };
     // The file-score entry at a position of the part: the layer's own list, or the core's image, one entry at a time.
-    let file = |p: usize| if in_layer { base.lex().layer_ents().0[p] } else { base.core_ent(p) };
+    let file = |p: usize| if in_layer { base.layer_ent(p) } else { base.core_ent(p) };
     let range = range.start - shift..range.end - shift;
     // The bits are set per position; the capped entries permute positions only within a reading, so `range` covers the same bits.
     let mut list: Vec<crate::Ent> = if !pack_bits.is_empty() && range.clone().any(|p| bit(pack_bits, p)) {
@@ -10516,8 +10519,8 @@ pub(crate) mod tests {
         let rows_c = old.base.colloq_ranges().flatten().count();
         assert_eq!(rows_c, 2, "the colloquial entries: 只, a");
         // what the layer remembers of its rows: two words of the exempt packs (占, 站), four pack words in all (and 甲, b of the other pack), one forced
-        let l = layered.layer.as_ref().unwrap();
-        let flagged = |bit: u8| l.ents.iter().zip(&l.src).zip(&l.flags).filter(|((_, s), f)| **s == u32::MAX && **f & bit != 0).map(|((e, _), _)| layered.str_at(e.off, e.len)).collect::<HashSet<_>>().len();
+        let l = layered.lay().unwrap();
+        let flagged = |bit: u8| (0..l.n_ents()).filter(|&q| l.src(q) == u32::MAX && l.flags(q) & bit != 0).map(|q| layered.word(layered.core_ents() + q)).collect::<HashSet<_>>().len();
         assert_eq!((flagged(crate::ROW_EXEMPT), flagged(crate::ROW_PACK), flagged(crate::ROW_FORCED)), (2, 4, 1));
         // a missing file is a failed load, not an empty set
         assert!(crate::engine::stream_capping_word_bits(&core, &dir).is_err());

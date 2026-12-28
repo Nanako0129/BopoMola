@@ -60,7 +60,7 @@ fn long_units(idx: &Index, n: usize, most: usize, rng: &mut Rng) -> Vec<Vec<Unit
     let mut out = Vec::new();
     while out.len() < n {
         let i = rng.below(total);
-        let h = if i < core { Hit(idx.core.ents.get(i), false) } else { Hit(idx.layer.as_ref().unwrap().ents[i - core], true) };
+        let h = if i < core { Hit(idx.core.ents.get(i), false) } else { Hit(idx.layer.as_ref().unwrap().ents.get(i - core), true) };
         let mut us: Vec<Unit> = idx.hsyl_ids(h).iter().filter_map(|s| idx.syl(s)).map(|y| Unit { chars: y.chars.clone(), done: true, tone: y.tone }).collect();
         if us.len() < 2 {
             continue;
