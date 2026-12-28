@@ -242,6 +242,18 @@ fn eval_stops_on_a_bad_pack_table_naming_its_file_and_line() {
     }
 }
 
+/// The boost tables of all nine shipped packs load together (docs/spec/lexicon-and-packs.md §2.13): the same (reading, word) in two of them would be a
+/// load failure for whoever turns both packs on, and each table is built on its own.
+#[test]
+fn the_shipped_boost_tables_load_with_every_pack_on() {
+    use core::engine::{PACK_ALL, load_word_boosts};
+    let packs = root().join("data/packs");
+    let (file, all) = load_word_boosts(&root().join("data/lexicon"), Some((&packs, PACK_ALL)), true, None).unwrap_or_else(|e| panic!("{e:?}"));
+    let rows = |f: &str| std::fs::read_to_string(packs.join(f)).unwrap().lines().filter(|l| !l.is_empty() && !l.starts_with('#')).count();
+    let want: usize = ["medical-boost.tsv", "legal-boost.tsv", "astro-boost.tsv"].iter().map(|f| rows(f)).sum();
+    assert_eq!(all.unwrap().rows().len(), file.unwrap().rows().len() + want);
+}
+
 /// The replay builds the real engine from the checkout's `data/packs`: `--packs` takes `medical` and `legal` (the mark is `+medical`, `+legal` after `+beauty`),
 /// and with no pack file for them the line is the one without them apart from that mark (no boost table, so no `+pb`).
 #[test]
