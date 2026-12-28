@@ -297,11 +297,17 @@ final class FakeClient: TextClient {
         return NSAttributedString(string: document.substring(with: range))
     }
 
+    /// Optional hooks fired synchronously after `insertText` / `setMarkedText` to model apps (such as Apple Numbers)
+    /// that synchronously re-enter IMK callbacks before client IPC returns.
+    var onInsertText: ((String) -> Void)?
+    var onSetMarkedText: ((String) -> Void)?
+
     func insertText(_ text: String, replacementRange: NSRange) {
         XCTAssertEqual(replacementRange.location, NSNotFound)
         calls.append(.insert(text))
         self.text += text
         marked = ""
+        onInsertText?(text)
     }
 
     func setMarkedText(_ text: NSAttributedString, selectionRange: NSRange) {
@@ -316,6 +322,7 @@ final class FakeClient: TextClient {
         underlineRuns = runs
         calls.append(.mark(text.string, cursor: selectionRange.location, underlined: underline))
         marked = text.string
+        onSetMarkedText?(text.string)
     }
 }
 
