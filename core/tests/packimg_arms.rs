@@ -345,3 +345,69 @@ fn a_file_that_does_not_fit_is_built_around() {
     same("no pack", load(&arms().image, &p), load(&arms().text, &p), "text", E::PackFile);
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+/// A file cut short under a loaded engine: the key that needs what is gone answers 4 and gives nothing, and neither a word nor a path is printed. The first
+/// cut takes the whole file (the lexicon reads it), the second leaves the lexicon's part and the capped scores (only the prediction row misses its own).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "as above")]
+fn a_file_cut_short_after_the_load_answers_with_an_error() {
+    const CHILD: &str = "SHANJIE_PACKIMG_CUT";
+    if let Ok(dir) = std::env::var(CHILD) {
+        return cut_short(Path::new(&dir));
+    }
+    for part in ["whole", "row"] {
+        let dir = std::env::temp_dir().join(format!("shanjie-packimg-cut-secret-{part}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in std::fs::read_dir(&arms().image).unwrap() {
+            let f = f.unwrap();
+            if f.file_name() == PACKIMG_BIN_FILE {
+                std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+            } else {
+                std::os::unix::fs::symlink(f.path(), dir.join(f.file_name())).unwrap();
+            }
+        }
+        let args = ["--exact", "a_file_cut_short_after_the_load_answers_with_an_error", "--test-threads=1", "--nocapture"];
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(args).env(CHILD, &dir).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && o.contains("1 passed"), "{part}: {:?}\n{o}\n{e}", out.status);
+        assert!(e.trim().is_empty(), "{part}: nothing is printed: {e}");
+        for secret in ["secret", PACKIMG_BIN_FILE, "貝魯", "ㄅㄟ"] {
+            assert!(!o.contains(secret), "{part}: {secret} is printed");
+        }
+    }
+}
+
+fn cut_short(dir: &Path) {
+    use core::ffi::*;
+    use std::ffi::CString;
+    let c = |p: &Path| CString::new(p.to_str().unwrap()).unwrap();
+    let row = dir.to_str().unwrap().contains("-row-");
+    let file = dir.join(PACKIMG_BIN_FILE);
+    // Section 16 (`idx_ents`), the first the prediction row alone reads: its offset in the table of sections (docs/spec/pack-layer-binary.md §2, §3).
+    let b = std::fs::read(&file).unwrap();
+    let keep = if row { u64::from_le_bytes(b[696 + 16 * 16..][..8].try_into().unwrap()) } else { 0 };
+    // SAFETY: the handle and the outputs are made, used and freed once, here, on this thread.
+    unsafe {
+        let (mut e, mut o) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!(shanjie_engine_new_packs(c(dir).as_ptr(), 0, c(&packs()).as_ptr(), PACK_DEFAULT, &mut e), 0);
+        assert_eq!(shanjie_engine_load_lm(e, c(&lm_dir().join("bigram.sjlm")).as_ptr()), 0);
+        assert_eq!(shanjie_engine_set_prediction(e, u32::from(row), &mut o), 0);
+        shanjie_output_free(o);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(keep).unwrap();
+        let mut codes = Vec::new();
+        for k in "1o4xj3ao61i6".chars() {
+            let mut o = std::ptr::dangling_mut();
+            let rc = shanjie_engine_key(e, ShanjieKey { kind: 1, ch: k as u32, modifiers: 0 }, &mut o);
+            codes.push(rc);
+            if rc != 0 {
+                assert!(rc == 4 && o.is_null(), "an error is 4 and has no output");
+                break;
+            }
+            shanjie_output_free(o);
+        }
+        assert_eq!(codes.last(), Some(&4), "the cut is met");
+        shanjie_engine_free(e);
+    }
+}

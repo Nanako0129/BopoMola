@@ -2474,7 +2474,7 @@ jobs:
           foreach ($arch in @('x64', 'arm64')) {
             $binDir = Join-Path $stagingRoot "$arch\bin"
             $gotBinNames = @(Get-ChildItem -LiteralPath $binDir -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
-            if ($gotBinNames.Count -ne 9 -or ($gotBinNames -join ',') -cne ($wantBinNames -join ',')) {
+            if ($gotBinNames.Count -ne $wantBinNames.Count -or ($gotBinNames -join ',') -cne ($wantBinNames -join ',')) {
               throw "error: unexpected $arch/bin contents in staging: $($gotBinNames -join ', ')"
             }
           }

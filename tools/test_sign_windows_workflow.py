@@ -349,6 +349,21 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIn("-Mode VerifyFiles", v1_run)
 
     # ---- SEC-07: Concurrency serialization on sign-windows ----
+    def test_staged_files_are_the_ones_the_msi_is_built_from(self) -> None:
+        """release.yml runs on a tag only: its lists of <arch>/bin are held here against build-msi.ps1's, and no count is written beside them."""
+        names = lambda text: sorted(re.findall(r"'([^']+)'", text))
+        build = (REPO_ROOT / "scripts" / "windows" / "build-msi.ps1").read_text(encoding="utf-8-sig")
+        required = re.search(r"^\$requiredBin = @\((.*?)\)", build, re.M | re.S)
+        self.assertIsNotNone(required)
+        want = names(required.group(1))
+        self.assertIn("packs-default.sjpk", want)
+        for var in ("expectedBin", "wantBinNames"):
+            lists = re.findall(r"\$%s = @\((.*?)\) \| Sort-Object" % var, self.release_raw, re.S)
+            self.assertEqual([names(x) for x in lists], [want], var)
+        self.assertNotRegex(self.release_raw, r"\$(?:gotBinNames|actualBin)\.Count -(?:ne|eq) \d")
+        for name in (n for n in want if not n.endswith((".dll", ".exe"))):
+            self.assertIn("StgKey = \"$arch/bin/%s\"" % name, self.release_raw)
+
     def test_sec07_sign_windows_concurrency(self) -> None:
         conc = self.release["jobs"]["sign-windows"].get("concurrency")
         self.assertEqual(

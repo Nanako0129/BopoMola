@@ -150,7 +150,7 @@ case "${SHANJIE_TIMING:-}" in
 esac
 
 cargo build --release --locked -p core
-# The evaluation CLI builds lexicon-core.sjlx, english-auto.sjea and predidx-core.sjpi below (SJLM0002 embeds its own index, so no bigram.sjli).
+# The evaluation CLI builds lexicon-core.sjlx, english-auto.sjea, predidx-core.sjpi and packs-default.sjpk below (SJLM0002 embeds its own index, so no bigram.sjli).
 cargo build --release --locked -p cli --bin shanjie-eval
 # --force-resolved-versions: Sparkle exactly as macos/Package.resolved pins it, never re-resolved.
 swift build -c release --package-path macos --force-resolved-versions ${TIMING_FLAGS[@]+"${TIMING_FLAGS[@]}"} \

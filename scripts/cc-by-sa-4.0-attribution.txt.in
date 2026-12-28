@@ -38,7 +38,8 @@ packs/meme-add.tsv: the optional meme and livestream slang word pack (words and 
   also came from model suggestions and from a public website that was used only as a source of candidate strings (no text, no definitions).
   Attribution: 迷因 Wiki contributors, PTT 鄉民百科 contributors (Fandom), Wikipedia contributors.
 packs-default.sjpk: the words of packs/acg-add.tsv, packs/it-add.tsv, packs/meme-add.tsv and packs/beauty-add.tsv, precompiled together
-  with scores computed from bigram.sjlm, kn.sjkn and classes.sjc; same sources and attribution as those files.
+  with scores computed from bigram.sjlm, kn.sjkn and classes.sjc; same sources and attribution as those files. The words of
+  packs/beauty-add.tsv are dedicated to the public domain (CC0 1.0) and need none.
 names-add.tsv: common proper nouns (brands, shops, companies, transit stations,
   hospitals, venues, geographic places and trails, schools), always on. Built
   from three groups of sources; the source of every word is listed in
