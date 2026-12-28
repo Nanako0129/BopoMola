@@ -2664,11 +2664,11 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
     let out = out.ok_or(USAGE)?;
     // The output may be none of the files it is made from, by any name: a finished write would replace it.
     if let Ok(o) = out.canonicalize() {
-        let inputs = std::fs::read_dir(&dir).into_iter().chain(std::fs::read_dir(&packs)).flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_none_or(|n| n != core::engine::PACKIMG_BIN_FILE));
         // The model's folder too: a load of the model reads its side files (kn.sjkn, classes.sjc, trigram*.sjt3) beside it.
         let beside = lm.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let inputs = inputs.chain(std::fs::read_dir(beside).into_iter().flatten().flatten().map(|e| e.path()));
-        if inputs.chain([lm.clone()]).any(|p| p.canonicalize().is_ok_and(|p| p == o)) {
+        let inputs = [dir.as_path(), &packs, beside].into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+        // An older output is no input, in whichever of the folders it is.
+        if inputs.filter(|p| p.file_name().is_none_or(|n| n != core::engine::PACKIMG_BIN_FILE)).chain([lm.clone()]).any(|p| p.canonicalize().is_ok_and(|p| p == o)) {
             return Err("packimg: --out is one of the input files".into());
         }
     }

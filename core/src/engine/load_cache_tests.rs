@@ -119,8 +119,9 @@ fn a_load_and_a_pack_switch_leave_the_block_cache_alone() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The same with the packs' layer in `packs-default.sjpk` (docs/spec/pack-layer-binary.md §5): its two checks and every sweep over the layer at load, for
-/// each kind of layout, and a switch to the default packs beside an engine with others.
+/// The same with the packs' layer in `packs-default.sjpk` (docs/spec/pack-layer-binary.md §5): its two checks and the sweeps over the layer at load, for
+/// each kind of layout, and a switch to the default packs beside an engine with others. A lower limit than `MAX_BLOCKS`: the forced words alone, the
+/// smallest of the sweeps once made through the cache, are in some 50 blocks.
 #[test]
 fn the_pack_files_load_leaves_the_block_cache_alone() {
     if !in_child("engine::load_cache_tests::the_pack_files_load_leaves_the_block_cache_alone") {
@@ -132,7 +133,7 @@ fn the_pack_files_load_leaves_the_block_cache_alone() {
     let little = |what: &str, start: &Mark| {
         let (misses, slots, gone) = start.since();
         eprintln!("{what}: {misses} misses, {slots} slots, {gone} blocks gone");
-        assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS && gone == 0, "{what}: {misses} misses, {slots} slots, {gone} gone");
+        assert!(misses <= 24 && slots <= 24 && gone == 0, "{what}: {misses} misses, {slots} slots, {gone} gone");
     };
     for layout in [Layout::Standard, Layout::Flypy, Layout::Pinyin] {
         block_cache::purge_all();

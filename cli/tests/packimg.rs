@@ -84,6 +84,12 @@ fn build_and_check() {
         refused(eval(&["packimg", "build", "--lexicon", s(&lex), "--packs", s(&packs), "--lm", s(&models.join("bigram.sjlm")), "--out", s(&side)]), "one of the input files");
         assert!(std::fs::read(&side).unwrap() == before, "{f}");
     }
+    // Over an older output in the model's folder, which is none of the inputs.
+    let old = models.join("packs-default.sjpk");
+    for _ in 0..2 {
+        ok(eval(&["packimg", "build", "--lexicon", s(&lex), "--packs", s(&packs), "--lm", s(&models.join("bigram.sjlm")), "--out", s(&old)]));
+    }
+    assert!(std::fs::read(&old).unwrap() == std::fs::read(&sjpk).unwrap());
 
     // The replay: the file by name says so, and with other packs or another file it does not run.
     let rows = tmp.join("rows.txt");

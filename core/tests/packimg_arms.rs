@@ -331,6 +331,13 @@ fn a_file_that_does_not_fit_is_built_around() {
     let d = copy("demote");
     rewrite(d.join("demote.tsv"), &|mut b| { b.extend_from_slice(b"# a remark\n"); b });
     same("demote", load(&d, &packs()), load(&arms().text, &packs()), "mixed", E::DemoteHash);
+    // A lexicon made from text: the file is not even looked at, so one that is no pack file is not said to be bad.
+    let (d, t) = (copy("text-lexicon"), copy("text-lexicon-alone"));
+    for f in [LEXICON_BIN_FILE, PREDIDX_BIN_FILE, PACKIMG_BIN_FILE] {
+        [&d, &t].into_iter().for_each(|x| std::fs::remove_file(x.join(f)).unwrap());
+    }
+    std::fs::write(d.join(PACKIMG_BIN_FILE), b"no pack file").unwrap();
+    same("a lexicon from text", load(&d, &packs()), load(&t, &packs()), "text", E::LexiconNotMapped);
     // One byte of a pack; the other arm has the same packs.
     let p = tmp.join("packs");
     std::fs::create_dir_all(&p).unwrap();

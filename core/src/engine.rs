@@ -3863,7 +3863,8 @@ impl Engine {
         }
     }
 
-    /// Why `packimg_source` is not `mmap` for an engine with the default packs: the kind of the refusal, `Missing` when there is no file. `None` with
+    /// Why `packimg_source` is not `mmap` for an engine with the default packs: the kind of the refusal, `LexiconNotMapped` with a
+    /// lexicon made from text, whether there is a file or not, else `Missing` when there is none. `None` with
     /// other packs, which never look for one. The load itself does not fail for it but for `Changed`.
     pub fn packimg_error(&self) -> Option<crate::packimg::PackImgError> {
         self.packimg_error

@@ -288,7 +288,7 @@ fn medical_fixture() -> (PathBuf, PathBuf) {
     };
     for f in std::fs::read_dir(data()).unwrap() {
         let f = f.unwrap();
-        if f.file_name() != "word-boost.tsv" && f.file_type().unwrap().is_file() {
+        if f.file_name() != "word-boost.tsv" && f.path().is_file() {
             link(&f.path(), &data_d.join(f.file_name()));
         }
     }
