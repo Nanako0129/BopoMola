@@ -3179,6 +3179,7 @@ public final class Session {
             // starts, the app being typed in gets its keys with no activateServer, so arming only on activate never showed it.
             shell.armEnglishNotice()
         }
+        guard shell.owner === self else { return false }
         // docs/spec/english-mixed.md §11: the first typing key after the input method was activated shows which mode is on, after the key
         // is handled (so a key that starts a composition anchors the hint to the marked text), only while the toggle is still on.
         // Due after an activation or owner change (nil) or a pause of at least `modeHintIdleSeconds` (docs/spec/keys-and-composition.md §9.4), and only when
@@ -3309,6 +3310,7 @@ public final class Session {
             shell.diag.record(.owner(bundle: DiagLog.clean(bundle)))
             applyProfile(bundle: bundle)
         }
+        guard shell.owner === self else { return }
         let app = asciiApp(bundle)
         let on = !shell.asciiApps.contains(app)
         if on && shell.composing && !shell.asciiOn {
@@ -3371,11 +3373,9 @@ public final class Session {
     }
 
     /// The panel level for this client, from `levelCache` when it holds one.
+    /// Does not write `levelCache` here so `apply()` can cache it only after verifying ownership and `applyGeneration`.
     private func panelLevel() -> Int {
-        if let level = shell.levelCache { return level }
-        let level = PanelLevel.above(client: client.windowLevel)
-        shell.levelCache = level
-        return level
+        shell.levelCache ?? PanelLevel.above(client: client.windowLevel)
     }
 
     /// The marked text's rectangle while composing, the insertion point's otherwise; `nil` when the client gives none.
@@ -3386,6 +3386,7 @@ public final class Session {
     /// docs/spec/macos-shell.md §2.2 order: ownership first, then the profile for this client's app.
     public func activate() {
         let claimed = claim()
+        guard shell.owner === self else { return }
         let bundle = client.bundleIdentifier
         if claimed { shell.diag.record(.owner(bundle: DiagLog.clean(bundle))) }
         applyProfile(bundle: bundle)
@@ -3482,6 +3483,9 @@ public final class Session {
         if shell.composing || shell.candidateSelected >= 0 {
             if let previous = shell.owner {
                 previous.finish(mode: shell.composing ? 0 : 1)
+                // If synchronous IPC inside `previous.finish(...)` transferred ownership to a third
+                // controller (or already handed ownership to `self`), do not clobber the newer owner.
+                guard shell.owner === previous || shell.owner == nil else { return false }
             } else {
                 shell.discardOrphan()
             }
@@ -3735,7 +3739,7 @@ public final class Session {
         guard let bundle = client.bundleIdentifier, !bundle.isEmpty, shell.profileMode == .auto else { return }
         shell.setAppProfile(bundle, profile(for: bundle) == Shell.chat ? Shell.formal : Shell.chat)
         if claim() { shell.diag.record(.owner(bundle: DiagLog.clean(bundle))) }
-        applyProfile(bundle: bundle)
+        if shell.owner === self { applyProfile(bundle: bundle) }
         shell.changed()
     }
 
@@ -3837,6 +3841,9 @@ public final class Session {
         let deactivates = deactivateCount
         switch engine.key(coreKey) {
         case .ok(let o):
+            // docs/spec/macos-shell.md §4: record cross-session Return repeat suppression before client IPC so
+            // synchronous deactivation or controller handoff inside `apply()` still swallows held-down Return repeats.
+            if o.markedWord != nil { shell.returnTaken = true }
             // handled 0 with nothing to commit is a pure pass-through (docs/spec/keys-and-composition.md §4.1 rules 1 and 22): the
             // core's state is unchanged, so the client is not touched either. The app inserts or moves
             // the cursor by itself then, so p is unknown (docs/spec/english-mixed.md §9).
@@ -3971,6 +3978,7 @@ public final class Session {
                 let appearance = client.appearance
                 let level = panelLevel()
                 guard shell.applyGeneration == gen, shell.owner === self else { return false }
+                shell.levelCache = level
                 if !cached { shell.hintAnchor = (start, rect) }
                 shell.showHint(text, lineRect: rect, appearance: appearance, level: level)
             } else {
@@ -3993,6 +4001,7 @@ public final class Session {
                 let appearance = client.appearance
                 let level = panelLevel()
                 guard shell.applyGeneration == gen, shell.owner === self else { return false }
+                shell.levelCache = level
                 if cacheLine { shell.lineCache = (o.preedit, cursor, rect) }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
                                      vertical: o.vertical, keys: o.candidateKeys, lineRect: rect, appearance: appearance,

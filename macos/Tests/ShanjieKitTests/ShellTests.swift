@@ -731,6 +731,7 @@ final class ShellTests: XCTestCase {
         a.session.activate()
 
         var reentered = false
+        defer { a.client.onSetMarkedText = nil }
         a.client.onSetMarkedText = { marked in
             guard !reentered, !marked.isEmpty else { return }
             reentered = true
@@ -758,6 +759,7 @@ final class ShellTests: XCTestCase {
         a.type("su3cl3")
 
         var reentered = false
+        defer { a.client.onInsertText = nil }
         a.client.onInsertText = { _ in
             guard !reentered else { return }
             reentered = true
@@ -786,6 +788,7 @@ final class ShellTests: XCTestCase {
         a.session.activate()
 
         var reentered = false
+        defer { a.client.onSetMarkedText = nil }
         a.client.onSetMarkedText = { marked in
             guard !reentered, !marked.isEmpty else { return }
             reentered = true
@@ -815,6 +818,7 @@ final class ShellTests: XCTestCase {
 
         var callsAfterDeactivate: [FakeClient.Call] = []
         var reentered = false
+        defer { a.client.onInsertText = nil }
         a.client.onInsertText = { _ in
             guard !reentered else { return }
             reentered = true
@@ -851,6 +855,7 @@ final class ShellTests: XCTestCase {
         a.session.activate()
 
         var reentered = false
+        defer { a.client.onSetMarkedText = nil }
         a.client.onSetMarkedText = { marked in
             guard !reentered, !marked.isEmpty else { return }
             reentered = true
@@ -861,6 +866,82 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(reentered)
         XCTAssertTrue(hint.shown.isEmpty, "mode hint must not appear on a client deactivated during key handling")
         XCTAssertTrue(notice.shown.isEmpty, "English notice must not appear on a client deactivated during key handling")
+    }
+
+    /// Issue #652 (3-controller handoff): if B's `claim()` calls `A.finish()` and synchronous IPC inside `A.finish()`
+    /// activates controller C (which starts composing), B's `claim()` must not overwrite C as owner or leak C's preedit into B.
+    func testReentrantClaimSupersededByThirdControllerPreservesThirdOwner() {
+        let shell = makeShell()
+        _ = shell.setHalfPunct(true)
+        let a = Controller(shell, bundle: "com.apple.Numbers")
+        let b = Controller(shell, bundle: "com.apple.Numbers")
+        let c = Controller(shell, bundle: "com.apple.Numbers")
+        a.session.activate()
+
+        var reenteredMark = false
+        var reenteredInsert = false
+        defer {
+            a.client.onSetMarkedText = nil
+            a.client.onInsertText = nil
+        }
+        a.client.onSetMarkedText = { marked in
+            guard !reenteredMark, !marked.isEmpty else { return }
+            reenteredMark = true
+            b.session.activate()
+        }
+        a.client.onInsertText = { _ in
+            guard !reenteredInsert else { return }
+            reenteredInsert = true
+            c.session.activate()
+            c.type("su3")
+        }
+
+        XCTAssertEqual(a.type("="), [true])
+        XCTAssertTrue(reenteredMark)
+        XCTAssertTrue(reenteredInsert)
+        XCTAssertEqual(a.client.text, "=")
+        XCTAssertEqual(a.client.marked, "")
+        XCTAssertTrue(shell.owner === c.session, "C must remain owner when it supersedes B during A.finish()")
+        XCTAssertTrue(shell.composing)
+        XCTAssertEqual(c.client.marked, "你")
+        XCTAssertTrue(b.client.calls.isEmpty, "B must not steal ownership or receive C's composition")
+    }
+
+    /// Issue #652: cross-session Return repeat suppression (`shell.returnTaken`) must still take effect when
+    /// synchronous re-entrancy preempts `apply()` after user-word marking completes, while the result hint stays suppressed.
+    func testReentrantReturnTakenSurvivesPreemptedApply() {
+        let hint = FakeShiftHint()
+        let halfPunct = MemoryHalfPunctStore(userWordMarking: true)
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+                          learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(),
+                          predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(),
+                          englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(),
+                          quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(),
+                          candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(),
+                          rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(),
+                          appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(nil),
+                          shiftHint: hint, halfPunctStore: halfPunct)
+        XCTAssertNotNil(shell.engine)
+        let a = Controller(shell), b = Controller(shell)
+        a.session.activate()
+        a.type("su3cl3")
+        XCTAssertTrue(a.press(UInt16(kVK_LeftArrow), flags: .shift))
+        XCTAssertTrue(a.press(UInt16(kVK_LeftArrow), flags: .shift))
+
+        var reentered = false
+        defer { a.client.onSetMarkedText = nil }
+        a.client.onSetMarkedText = { _ in
+            guard !reentered else { return }
+            reentered = true
+            a.session.deactivate()
+            b.session.activate()
+        }
+
+        XCTAssertTrue(a.press(Keys.enter))
+        XCTAssertTrue(reentered)
+        XCTAssertTrue(hint.shown.isEmpty, "word hint must not show on deactivated client A")
+        XCTAssertTrue(b.session.handle(Keys.event(Keys.enter, repeated: true)), "held-down Return repeat must still be swallowed on B")
+        XCTAssertEqual(b.client.text, "")
     }
 
     func testOwnerDeactivateCommitsUnlessSecure() {
