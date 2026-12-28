@@ -41,8 +41,9 @@ NASA NATO IMF WTO CNN BBC NHK HBO ESPN
 """.split()}
 
 # Words that get no writing from any source: the chat abbreviations of ABBREV (typed in lower case on purpose, docs/spec/english-mixed.md §4.4),
+# URL schemes and CLI commands commonly typed in lower case (http, https, ssh, docker, terraform, neovim, ollama),
 # and ordinary words or names that a brand source spells in capitals (a brand ADA, a brand ALi, AEON, a Calibre, a Tonkatsu, a Bonjour, Sonder, VIS, Graff, Messer, FET).
-NO_WRITING = frozenset("asap fyi btw omg lol wtf idk imo imho brb tbh tbt tbc ada ali aeon calibre tonkatsu bonjour sonder vis graff messer fet".split())
+NO_WRITING = frozenset("asap fyi btw omg lol wtf idk imo imho brb tbh tbt tbc http https ssh docker terraform neovim ollama ada ali aeon calibre tonkatsu bonjour sonder vis graff messer fet".split())
 
 PROGRAM_OWN = """
 async await yield const let var def class struct enum trait impl interface abstract static final public private protected override virtual
