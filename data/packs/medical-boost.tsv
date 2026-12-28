@@ -4,11 +4,9 @@
 白質	ㄅㄞˊ ㄓˊ	base	kept; already first
 貝母	ㄅㄟˋ ㄇㄨˇ	base	domain 7 vs 0; X=貝姆
 背架	ㄅㄟˋ ㄐㄧㄚˋ	base	domain 27 vs 19; X=倍價
-貝爾氏麻痹症	ㄅㄟˋ ㄦˇ ㄕˋ ㄇㄚˊ ㄅㄧˋ ㄓㄥˋ	base	wiki 56 vs 1; X=貝爾氏麻痺症
 半生期	ㄅㄢˋ ㄕㄥ ㄑㄧˊ	base	domain 4 vs 0; X=辦升旗
 苯中毒	ㄅㄣˇ ㄓㄨㄥˋ ㄉㄨˊ	base	domain 3 vs 0; X=本中毒
 鼻窒	ㄅㄧˊ ㄓˋ	base	domain 1 vs 0; X=鼻蛭
-鼻中隔軟骨	ㄅㄧˊ ㄓㄨㄥ ㄍㄜˊ ㄖㄨㄢˇ ㄍㄨˇ	base	domain 5 vs 4; X=鼻中膈軟骨
 必需胺基酸	ㄅㄧˋ ㄒㄩ ㄢ ㄐㄧ ㄙㄨㄢ	base	domain 22 vs 10; X=必需氨基酸
 必需營養素	ㄅㄧˋ ㄒㄩ ㄧㄥˊ ㄧㄤˇ ㄙㄨˋ	base	domain 13 vs 5; X=必須營養素
 病機	ㄅㄧㄥˋ ㄐㄧ	base	kept; already first
@@ -34,9 +32,7 @@
 福樂	ㄈㄨˊ ㄌㄜˋ	base	domain 12 vs 1; X=福勒
 腹板	ㄈㄨˋ ㄅㄢˇ	base	wiki 244 vs 10; X=副板
 副木	ㄈㄨˋ ㄇㄨˋ	base	kept; already first
-複方	ㄈㄨˋ ㄈㄤ	base	domain 437 vs 1; X=負方
 副睪	ㄈㄨˋ ㄍㄠ	base	domain 11 vs 4; X=附睪
-複合	ㄈㄨˋ ㄏㄜˊ	base	domain 299 vs 18; X=復合
 復健	ㄈㄨˋ ㄐㄧㄢˋ	base	domain 3891 vs 155; X=附件
 腹超	ㄈㄨˋ ㄔㄠ	base	kept; already first
 副腎	ㄈㄨˋ ㄕㄣˋ	base	domain 7 vs 0; X=傅慎
@@ -82,8 +78,6 @@
 肝素	ㄍㄢ ㄙㄨˋ	base	domain 27 vs 6; X=甘肅
 甘胺酸	ㄍㄢ ㄢ ㄙㄨㄢ	base	domain 42 vs 5; X=甘氨酸
 肛漏	ㄍㄤ ㄌㄡˋ	base	pin; X=剛漏
-骨膜	ㄍㄨˇ ㄇㄛˊ	base	domain 26 vs 5; X=鼓膜
-骨膜	ㄍㄨˇ ㄇㄛˋ	base	domain 26 vs 0; X=古莫
 鼓膜	ㄍㄨˇ ㄇㄛˋ	base	domain 5 vs 0; X=古莫
 骨裂	ㄍㄨˇ ㄌㄧㄝˋ	base	kept; already first
 骨瘤	ㄍㄨˇ ㄌㄧㄡˊ	base	domain 5 vs 2; X=古留
@@ -115,7 +109,6 @@
 幻肢	ㄏㄨㄢˋ ㄓ	base	kept; already first
 混合痔	ㄏㄨㄣˋ ㄏㄜˊ ㄓˋ	base	domain 7 vs 0; X=混合制
 黃皮	ㄏㄨㄤˊ ㄆㄧˊ	base	domain 30 vs 0; X=黃陂
-黃道益	ㄏㄨㄤˊ ㄉㄠˋ ㄧˋ	base	wiki 35 vs 0; X=黃道易
 磺胺	ㄏㄨㄤˊ ㄢ	base	domain 39 vs 11; X=黃安
 肌力	ㄐㄧ ㄌㄧˋ	base	domain 377 vs 91; X=激勵
 肌腱	ㄐㄧ ㄐㄧㄢˋ	base	domain 192 vs 4; X=基建
@@ -126,7 +119,6 @@
 佳樂	ㄐㄧㄚ ㄌㄜˋ	base	domain 6 vs 1; X=迦勒
 甲癬	ㄐㄧㄚˇ ㄒㄩㄢˇ	base	domain 2 vs 1; X=甲選
 潔膚	ㄐㄧㄝˊ ㄈㄨ	base	domain 43 vs 4; X=傑夫
-結石	ㄐㄧㄝˊ ㄕˊ	base	domain 558 vs 96; X=節食
 矯具	ㄐㄧㄠˇ ㄐㄩˋ	base	domain 10 vs 0; X=角距
 灸法	ㄐㄧㄡˇ ㄈㄚˇ	base	domain 5 vs 0; X=九法
 瞼板	ㄐㄧㄢˇ ㄅㄢˇ	base	domain 18 vs 8; X=簡版
@@ -175,7 +167,6 @@
 治療儀	ㄓˋ ㄌㄧㄠˊ ㄧˊ	base	domain 29 vs 0; X=治療宜
 照光	ㄓㄠˋ ㄍㄨㄤ	base	kept; already first
 周邊神經系統	ㄓㄡ ㄅㄧㄢ ㄕㄣˊ ㄐㄧㄥ ㄒㄧˋ ㄊㄨㄥˇ	base	domain 5 vs 0; X=週邊神經系統
-戰毒	ㄓㄢˋ ㄉㄨˊ	base	wiki 29 vs 3; X=暫讀
 徵候	ㄓㄥ ㄏㄡˋ	base	kept; already first
 怔忡	ㄓㄥ ㄔㄨㄥ	base	kept; already first
 整腸	ㄓㄥˇ ㄔㄤˊ	base	kept; already first
@@ -192,7 +183,6 @@
 常樂	ㄔㄤˊ ㄌㄜˋ	base	domain 37 vs 7; X=長樂
 腸鏡	ㄔㄤˊ ㄐㄧㄥˋ	base	domain 1123 vs 1; X=長徑
 腸絨毛	ㄔㄤˊ ㄖㄨㄥˊ ㄇㄠˊ	base	wiki 34 vs 13; X=長絨毛
-成大	ㄔㄥˊ ㄉㄚˋ	base	domain 1272 vs 4; X=城大
 成形術	ㄔㄥˊ ㄒㄧㄥˊ ㄕㄨˋ	base	domain 40 vs 23; X=成型術
 初經	ㄔㄨ ㄐㄧㄥ	base	kept; already first
 初診	ㄔㄨ ㄓㄣˇ	base	domain 256 vs 65; X=出疹
@@ -215,7 +205,6 @@
 輸液	ㄕㄨ ㄧㄝˋ	base	domain 70 vs 28; X=書頁
 水飛	ㄕㄨㄟˇ ㄈㄟ	base	domain 103 vs 0; X=水妃
 水藥	ㄕㄨㄟˇ ㄧㄠˋ	base	domain 113 vs 0; X=水曜
-銳舞	ㄖㄨㄟˋ ㄨˇ	base	wiki 118 vs 8; X=瑞伍
 軟便	ㄖㄨㄢˇ ㄅㄧㄢˋ	base	kept; already first
 紫癜	ㄗˇ ㄉㄧㄢˋ	base	kept; already first
 縱膈	ㄗㄨㄥˋ ㄍㄜˊ	base	domain 33 vs 18; X=縱隔

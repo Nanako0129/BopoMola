@@ -1,10 +1,10 @@
 {
  "bonus": 3.0,
  "boost": {
-  "rows": 275,
-  "sha256": "7b60d714b999c5ec998cce7e54b6254fd87b7551d93a21e8a6c5786224577a15"
+  "rows": 264,
+  "sha256": "8a5c9888fa69df55f4a4e5a16e36ac2cce00ffd5e957b6452e57a06fa6f59bfc"
  },
- "boost_rows": 275,
+ "boost_rows": 264,
  "cand_source": {
   "admitted": 13948,
   "not_candidates": 10,
@@ -40,7 +40,7 @@
  "candidate_words": 2086,
  "classes": {
   "口語": 45,
-  "專有名詞": 689,
+  "專有名詞": 688,
   "熱門": 6,
   "藥名": 2693
  },
@@ -49,7 +49,7 @@
   "strings": 25466
  },
  "classes_other": {
-  "unclassified": 13638,
+  "unclassified": 13629,
   "一般詞組": 3,
   "其他": 32,
   "片段": 136
@@ -114,8 +114,8 @@
  "dropped_unreadable": 8,
  "examples_missing": [],
  "exclude": {
-  "sha256": "e8c568a8906d3b0b4c8922e8c91eb5d06f629355fd1e747594508d12b9cfac5f",
-  "strings": 23959
+  "sha256": "8f29049d894361673906f1c5a9ed9e45bf96492a5834d5fa52dd6cb7e2ca63d8",
+  "strings": 23969
  },
  "exclude_private": {
   "sha256": "9c2c81755cd8ea2f07993850bb79905b9fbce2b14005289a6957229e091d02b3",
@@ -128,9 +128,9 @@
    "sha256": "b682840124118188972ae290c03a205fb942b82872940c445ce68d223fd79cc6"
   },
   "medical-boost.tsv": {
-   "bytes": 15929,
-   "lines": 277,
-   "sha256": "7b60d714b999c5ec998cce7e54b6254fd87b7551d93a21e8a6c5786224577a15"
+   "bytes": 15209,
+   "lines": 266,
+   "sha256": "8a5c9888fa69df55f4a4e5a16e36ac2cce00ffd5e957b6452e57a06fa6f59bfc"
   },
   "medical-protect.tsv": {
    "bytes": 6759,
@@ -240,12 +240,12 @@
  "readings_overridden": 3,
  "rows": 17020,
  "sources": {
-  "A": 953,
+  "A": 952,
   "manual": 2113,
   "model": 323,
-  "naer": 113,
-  "tfda": 15999,
-  "wiki": 162
+  "naer": 111,
+  "tfda": 15996,
+  "wiki": 157
  },
  "stages": {
   "admitted": 103538,
@@ -273,7 +273,7 @@
   "dropped_x_not_fewer": 4,
   "dropped_x_not_fewer_wiki": 1,
   "dropped_x_other_pack": 0,
-  "excluded_by_exclude": 23568,
+  "excluded_by_exclude": 23578,
   "excluded_by_medical_collisions_tsv": 13,
   "passed_all_tree": 80909,
   "passed_domain_tree": 92964,
