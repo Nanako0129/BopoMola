@@ -330,6 +330,13 @@ class DocFactsTests(unittest.TestCase):
             with self.subTest(row):
                 suite = [data["suite_v2"][0], {"version": "v0.4.5", **row}, *data["suite_v2"][1:]]
                 self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), [])
+        first, before, last = data["suite_v2"]
+        skipped = {INDEX: self.texts[INDEX].replace(f"到 {before['version']} 剩 8 句", f"到 {first['version']} 剩 63 句")}
+        for row in ({"accuracy": {"user-reported/chat": {"failed": True}}}, {"failed": True}):  # the one before the newest: the page names the one before that
+            with self.subTest(before=row):
+                suite = [first, {"version": before["version"], **row}, last]
+                self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False), **skipped}), [])
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": [last]}, ensure_ascii=False)}), "not the data this check knows")
         suite = [*data["suite_v2"][:-1], {"version": data["suite_v2"][-1]["version"], "failed": True}]
         self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), "site/data: ")
 
