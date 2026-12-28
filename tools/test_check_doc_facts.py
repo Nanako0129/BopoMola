@@ -88,7 +88,7 @@ class DocFactsTests(unittest.TestCase):
                 checked[rel] = checked.get(rel, 0) + 1
         self.assertGreaterEqual(len(checked), 14, checked)
         self.assertGreater(min(checked[README], checked[ENGLISH]), 30, "the sentences and the tables")
-        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4, "a version for each platform; both settings of two platforms, and Linux with one")
+        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4 + 3, "a version for each platform; both settings of two platforms, and Linux with one; the delays")
 
     def test_what_how_html_repeats_of_its_own_tables(self) -> None:
         for pattern in (r"私有提交量仍約 (\d+) MiB", r"（合計 <strong>([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"(v[\d.]+) 預設<strong>記憶體優先", r"量測方法：(v[\d.]+)", r'">(\d+)%</div>'):
@@ -243,6 +243,12 @@ class DocFactsTests(unittest.TestCase):
                 self.refused(errors, "README.md:")
                 self.refused(errors, "README.en.md:")
         self.refused(self.replaced(HOW, "1.95／7.88／15.08 ms", "1.95／7.88 ms"), "the first row of the speed table should be")
+        first = how.index("<tr>", how.index('<h3 id="speed">'))
+        self.refused(self.check({HOW: how[:first] + how[first:].replace("（預設：記憶體優先）", "（開「速度優先」）", 1)}), "the first row of the speed table should be")
+        self.refused(self.replaced(HOW, "0.02／0.43 ms", "0.02／0.44 ms"), "site/proof.js:")
+        for old, new in (('"p95_us": 1486.6', '"p95_us": 1586.6'), ('"rerank_p50_ms": 11.946', '"rerank_p50_ms": 12.946'), ('"rerank_p95_ms": 22.04', '"rerank_p95_ms": 23.04')):
+            self.refused(self.replaced(BENCH, old, new), "site/index.html:")
+        self.refused(self.replaced(BENCH, '"rerank_p50_ms"', '"rerank"'), "no speed of")
 
     def test_tables_of_another_shape(self) -> None:
         how = self.texts[HOW]

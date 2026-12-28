@@ -288,6 +288,7 @@ Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇�
 <table>
 <tbody>
 <tr><td>v1.3.1（預設：記憶體優先）</td><td class="num">0.02／0.98 ms</td><td class="num">1.95／7.88／15.08 ms</td></tr>
+<tr><td>v1.3.1（開「速度優先」）</td><td class="num">0.02／0.43 ms</td><td class="num">0.68／3.54／9.98 ms</td></tr>
 </tbody>
 </table>
 
@@ -366,7 +367,7 @@ Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇�
 <div class="obi"><div class="wrap"><b>0.70 次</b><div><p><span class="ln">每打一百個字，<span>平均只需手動選字這麼多次。</span></span><span class="ln"><span>v1.3.2 在開發集 302 句</span><span>逐鍵重播實測。</span></span></p><p class="sub"><span>保留集口語 87.3%（131／150 句）</span><span>保留集新聞 92.0%（138／150 句）</span></p><p class="sub"><span>打字中記憶體</span><span>macOS 115.0 MiB（v1.3.1）</span><span>Windows 26.5 MiB（v1.3.0）</span><span>Linux 48.1 MiB（v1.3.0）</span></p></div><a class="btn" href="/kpi">看每一版指標</a></div></div>
   <p class="in">使用者回報過的 80 句真實錯字，從 v0.4.0 會錯 63 句，到 v1.3.2 只剩 7 句。</p>
   <div class="shelf" role="radiogroup" aria-label="記憶體使用方式"><label id="mp" style="flex:0 1 25%"><input type="radio" name="m" value="mem" checked aria-label="記憶體優先，預設"><b>平裝・記憶體優先</b><i>115.0<br>MiB</i></label><label id="sp" style="flex:0 1 68%"><input type="radio" name="m" value="speed" aria-label="速度優先"><b>精裝・速度優先</b><i>312.8<br>MiB</i></label></div>
-  <div class="box" style="margin-top:1.8rem"><table class="tri3" id="tri"></table><p class="s" style="margin-top:1rem;max-width:56em">macOS 記憶體為 v1.3.1 真 App 打字中的尖峰，Windows 是 v1.3.0 MSI 背景程式打完第 5 句的快照，Linux 是 v1.3.0 引擎打字中的中位數，各取第一趟。停手後的數字，macOS 與 Windows 是第 100 秒量的，Linux 取 100 秒中最後 30 秒的中位數。延遲欄在 v1.4.0 三平台同場實測後填入。</p><p class="s" style="margin-top:.6rem;max-width:56em">兩種模式差多少，看大字的 RSS 與工作集。小字的 phys_footprint 與私有不算映射進來的檔案，速度優先把詞庫與模型映射在記憶體裡，所以打字中的小字比記憶體優先還小，停手後兩者差不多。</p><p class="s" style="margin-top:.6rem;max-width:56em">已公開的 macOS 解碼器重播（v1.3.1，Apple M6，2026-12-21）只量解碼器本身，不含詞包與預測：每鍵 p95 1.3 ms。語意重排另外量，每句 p50 10.4 ms、p95 14.0 ms。</p></div>
+  <div class="box" style="margin-top:1.8rem"><table class="tri3" id="tri"></table><p class="s" style="margin-top:1rem;max-width:56em">macOS 記憶體為 v1.3.1 真 App 打字中的尖峰，Windows 是 v1.3.0 MSI 背景程式打完第 5 句的快照，Linux 是 v1.3.0 引擎打字中的中位數，各取第一趟。停手後的數字，macOS 與 Windows 是第 100 秒量的，Linux 取 100 秒中最後 30 秒的中位數。延遲欄在 v1.4.0 三平台同場實測後填入。</p><p class="s" style="margin-top:.6rem;max-width:56em">兩種模式差多少，看大字的 RSS 與工作集。小字的 phys_footprint 與私有不算映射進來的檔案，速度優先把詞庫與模型映射在記憶體裡，所以打字中的小字比記憶體優先還小，停手後兩者差不多。</p><p class="s" style="margin-top:.6rem;max-width:56em">已公開的 macOS 解碼器重播（v1.3.2，Apple M6，2026-12-21）只量解碼器本身，不含詞包與預測：每鍵 p95 1.49 ms。語意重排另外量，每句 p50 11.9 ms、p95 22.0 ms。</p></div>
     <dl><dt>書名</dt><dd>善解輸入法（BopoMola）</dd><dt>版次</dt><dd><a class="recent-ver" href="/updates#v1.3.2">v1.3.2</a> <time datetime="2026-12-23">2026-12-23</time> 發佈</dd><dt>授權</dt><dd>Apache-2.0，免費開源</dd><dt>核心架構</dt><dd>Rust，三個平台共用同一個引擎、語言模型與詞包</dd><dt>支援方案</dt><dd>標準注音、倚天鍵盤、雙拼、漢語拼音</dd></dl>
       <dt>系統需求</dt><dd>macOS 14 以上，Apple 晶片</dd><dt>程式碼簽章</dt><dd>Apple Developer ID 簽章，並通過 Apple 公證</dd>
       <dt>系統需求</dt><dd>Windows 10 22H2 或 Windows 11，支援 x64 與 ARM64，32 位元程式內亦可正常輸入</dd><dt>程式碼簽章</dt><dd>Authenticode 數位簽章，發行者 Open Source Developer Tsung-Han Tsai</dd>
@@ -377,10 +378,11 @@ Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇�
 {"n":"Windows","v":"v1.3.0","d":"2026-12-20","u":"工作集","u2":"私有","a":[["26.5","26.3"],["79.3","80.0"],["1.8","0.3"],["28.8","28.6"]],"b":[["84.7","84.5"],["70.2","69.8"],["1.1","0.2"],["29.4","29.0"]]},
 {"n":"Linux","v":"v1.3.0","d":"2026-12-20","u":"RSS","u2":null,"a":[["48.1","47.6"],null,["35.8","35.4"],null],"b":null}
 var NEXT="v1.4.0";
+var LATENCY={"macOSa":[0.98,11.9],"macOSb":[0.43]};
 var SETS=[["開發集",302],["打字測驗",76],["錯字回報",194],["難題集・聊天",293],["難題集・書面",345]];
 var IME=[["善解 v1.3.2",[285,74,161,185,201],"on"],["善解 v1.3.2（無語意校正）",[251,70,112,132,149],"os"],["蘋果注音",[256,65,111,143,138],""],["小麥 3.1.1",[160,48,47,60,58],"os"],["自然 13.2.1",[201,46,70,88,83],""],["晶晶 3.4",[241,59,107,144,127],""],["唯音 5.2.3",[270,61,136,161,155],"os"],["唯音 5.2.3＋善解辭典",[220,64,103,114,129],"os"],["唯音 5.2.3＋善解模型",[286,67,155,183,184],"on"],["唯音 5.2.3＋善解辭典＋善解模型",[278,73,144,165,172],"on"],["唯音 5.1.4",[154,49,74,94,85],"os"],["唯音 5.1.4＋善解辭典",[220,64,103,114,129],"os"]];
 === site/data/bench.json
-{"suite_v2": [{"version": "v0.4.0", "accuracy": {"user-reported/chat": {"n": 80, "oracle64": 78, "top1": 17}}}, {"version": "v1.3.2", "accuracy": {"user-reported/chat": {"n": 80, "oracle64": 80, "top1": 73}}}]}
+{"suite_v2": [{"version": "v0.4.0", "accuracy": {"user-reported/chat": {"n": 80, "oracle64": 78, "top1": 17}}}, {"version": "v1.3.2", "accuracy": {"user-reported/chat": {"n": 80, "oracle64": 80, "top1": 73}}, "speed": {"p95_us": 1486.6, "rerank_p50_ms": 11.946, "rerank_p95_ms": 22.04}}]}
 === site/data/kpi.json
 {"versions": [{"version": "v1.3.2", "holdout_talk_chat": {"n": 150, "top1": 131}, "replay": {"dev302": {"off": {"picks_per100": 0.7}}}}]}
 === site/install.html

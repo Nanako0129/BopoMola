@@ -231,16 +231,30 @@ class Facts:
         self.check_homepage_script()
 
     def check_speed(self) -> None:
-        """The delay per key both READMEs give: the p95 of the first row of the speed table of how.html."""
+        """The delay per key of both READMEs and the homepage: the p95 of the speed table of how.html; the replay and the rerank: the data of /benchmark."""
         heading = self.first(MEMORY, rf'<h3 id="speed">速度（({VERSION})，\d{{4}}-\d\d-\d\d）</h3>', "the speed table")
-        row = next(iter(self.table(heading)), []) if heading else []
+        rows = self.table(heading) if heading else []
+        row = next(iter(rows), [])
         cells = [re.findall(r"\d+\.\d+", c) for c in row[1:]]
-        if [len(c) for c in cells] != [2, 3] or not row[0].startswith(heading[1]):
-            self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, with p50／p95 and p50／p95／p99")
+        if [len(c) for c in cells] != [2, 3] or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", row[0]):
+            self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, in its default mode, with p50／p95 and p50／p95／p99")
             return
         values = heading[1], cells[0][1], cells[1][1]
         self.place("README.md", "每鍵到組字更新的 p95 為 `{} ms`、到畫面不再變為 `{} ms`（{}，", values[1], values[2], values[0])
         self.place("README.en.md", "the p95 per key is **{} ms** until the composition updates and **{} ms** until the display stops changing ({},", values[1], values[2], values[0])
+        fast = [re.findall(r"\d+\.\d+", r[1]) for r in rows if r[0].startswith(f"{heading[1]}（開「速度優先」")]
+        try:
+            replay = next(r["speed"] for r in json.loads(self.read("site/data/bench.json"))["suite_v2"] if r["version"] == self.accuracy)
+            key, *rerank = f"{replay['p95_us'] / 1000:.2f}", f"{replay['rerank_p50_ms']:.1f}", f"{replay['rerank_p95_ms']:.1f}"
+        except (ValueError, KeyError, StopIteration, TypeError) as exc:
+            self.errors.append(f"site/data/bench.json: no speed of {self.accuracy} ({type(exc).__name__}: {exc})")
+            return
+        if len(fast) != 1 or len(fast[0]) != 2:
+            self.errors.append(f"{MEMORY}: the speed table should have one row for {heading[1]} with 開「速度優先」")
+            return
+        self.place(SCRIPT, 'var LATENCY={"macOSa":[{},{}],"macOSb":[{}]};', values[1], rerank[0], fast[0][1])
+        self.place(INDEX, "macOS 解碼器重播（{}，Apple M6，", self.accuracy)
+        self.place(INDEX, "每鍵 p95 {} ms。語意重排另外量，每句 p50 {} ms、p95 {} ms。", key, *rerank)
 
     def check_homepage_script(self) -> None:
         """MEMORY of the homepage's script, from which it computes every other figure: the rows of how.html, both settings, every run."""

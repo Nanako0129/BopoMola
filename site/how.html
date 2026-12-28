@@ -147,7 +147,7 @@
 <table class="mem-runs">
 <thead><tr><th>版本</th><th class="num">打字中尖峰：RSS</th><th class="num">打字中尖峰：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
 <tbody>
-<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">87.5／92.4／91.8 MiB</td><td class="num">31.4／25.0／28.1 MiB</td><td class="num">75.1／79.8／79.2 MiB</td><td class="num">18.9／12.2／15.1 MiB</td></tr>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">91.8／87.5／92.4 MiB</td><td class="num">28.1／31.4／25.0 MiB</td><td class="num">79.2／75.1／79.8 MiB</td><td class="num">15.1／18.9／12.2 MiB</td></tr>
 <tr><td>v1.4.0（開「速度優先」）</td><td class="num">356.3／357.4 MiB</td><td class="num">20.6／19.3 MiB</td><td class="num">252.7／254.0 MiB</td><td class="num">17.8／16.5 MiB</td></tr>
 <tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">100.5／112.2 MiB</td><td class="num">41.3／38.7 MiB</td><td class="num">86.7／85.8 MiB</td><td class="num">27.5／27.4 MiB</td></tr>
 <tr><td>v1.3.1（預設：記憶體優先，12-21 量測）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
@@ -158,7 +158,7 @@
 </tbody>
 </table>
 </div>
-<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.5 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
+<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟；v1.4.0 預設模式量了三趟，第一個數字是打字中 <code>phys_footprint</code> 尖峰居中的那一趟，其他地方引用的也是它。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.7 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
 <h3>記憶體（v1.4.0，2026-12-28，Windows）</h3>
 <div class="table">
@@ -202,8 +202,8 @@
 </tbody>
 </table>
 </div>
-<p class="note">在 MacBook Pro（Apple M6）閒置時，用標準排列逐鍵重播開發集 302 句，新舊兩版交錯量三輪取中位數。只量引擎，不含畫面繪製與系統的輸入法框架。「畫面不再變」包含背景算好的預測與語意校正；最慢的 1% 主要是語意校正的時間，兩版差別較小。引擎載入詞庫與模型的時間從 v1.3.2 的 745 ms 變成 977 ms（重複載入 5 次的中位數），只在輸入法啟動時發生一次。載入時會把每個檔暫時讀進來檢查，這一版的檔案較大，所以那一刻的高點三個平台都比 v1.3.2 高：macOS 引擎的 RSS 從 107 變成 140 MiB，Windows 背景程式的工作集從 107–110 變成 146 MiB，Linux 引擎的 RSS 從 101–102 變成 140 MiB；載完就放掉。</p>
-<p class="note">Windows 量的是真的輸入法，含系統的輸入法框架，不能和上表互比：v1.4.0 預設設定下，按鍵到組字更新的 p50 是 1.26／1.27 ms，到候選窗畫出來是 17.5／18.2 ms。條件是 Windows 11 虛擬機、記事本打 5 句（每趟 90 鍵）、兩趟，用加了計時的建置量，沒有同機量 v1.3.2。Linux 在 Ubuntu 虛擬機裡量引擎一來一回的時間，兩版各兩趟，每趟也只打 5 句：每鍵的 p50 從 v1.3.2 的 1.74／1.88 ms 變成 1.55／1.54 ms。Windows 與 Linux 每趟只有八、九十鍵，所以只列 p50。</p>
+<p class="note">在 MacBook Pro（Apple M6）閒置時，用標準排列逐鍵重播開發集 302 句，新舊兩版交錯量三輪取中位數。只量引擎，不含畫面繪製與系統的輸入法框架。「畫面不再變」包含背景算好的預測與語意校正；最慢的 1% 主要是語意校正的時間，兩版差別較小。引擎載入詞庫與模型的時間變長：閒置時三輪的中位數從 v1.3.2 的 883 ms 變成 1,335 ms；另外連續載入 5 次，中位數從 745 ms 變成 977 ms。輸入法啟動，或切換「速度優先」這類要重新載入引擎的設定時才會載入。載入時會把每個檔暫時讀進來檢查，這一版的檔案較大，所以那一刻的記憶體高點三個平台都比 v1.3.2 高：macOS 引擎的 RSS 從 107 變成 140 MiB，Windows 背景程式的工作集從 107–110 變成 146 MiB，Linux 引擎的 RSS 從 101–102 變成 140 MiB；載完就放掉。</p>
+<p class="note">Windows 量的是真的輸入法，含系統的輸入法框架，不能和上表互比：v1.4.0 預設設定下，按鍵到組字更新的 p50 是 1.26／1.27 ms，候選窗收到引擎結果後，畫一次的 p50 是 17.5／18.2 ms。條件是 Windows 11 虛擬機、記事本打 5 句（每趟 90 鍵）、兩趟，用加了計時的建置量，沒有同機量 v1.3.2。Linux 在 Ubuntu 虛擬機裡量引擎一來一回的時間，兩版各兩趟，每趟也只打 5 句：每鍵的 p50 從 v1.3.2 的 1.74／1.88 ms 變成 1.55／1.54 ms。Windows 與 Linux 每趟只有八、九十鍵，所以只列 p50。</p>
 
 <h3 id="memory">記憶體組成（v1.4.0）</h3>
 <p>v1.4.0 預設<strong>記憶體優先</strong>：模型與詞庫檔用到哪一段才讀那一段，不整份留在記憶體裡。善解用的記憶體分成兩塊：<strong>核心引擎</strong>把注音變成字，三個平台共用同一份 Rust 程式；<strong>介面與平台外殼</strong>接收按鍵、畫候選窗，每個平台各寫一份。下表是 macOS 輸入法程序的 <code>phys_footprint</code>（活動監視器的「記憶體」欄）。</p>
@@ -264,12 +264,12 @@
 <tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包</td><td class="num">1.0</td><td class="num">6.1%</td></tr>
 <tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表、預測索引，並建立讀音表</td><td class="num">1.3</td><td class="num">7.9%</td></tr>
 <tr><td>會意</td><td>載入會意小模型並套用設定（權重在推論時才讀）</td><td class="num">0.4</td><td class="num">2.4%</td></tr>
-<tr><td>打字之後</td><td>打 5 句聊天句、每鍵套用會意之後多出來的記憶體</td><td class="num">12.3</td><td class="num">74.5%</td></tr>
+<tr><td>打字之後</td><td>打 5 句聊天句（含會意重排）之後多出來的記憶體</td><td class="num">12.3</td><td class="num">74.5%</td></tr>
 <tr><td><strong>合計</strong></td><td>剛打完字</td><td class="num"><strong>16.5</strong></td><td class="num">100%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">量測方法：v1.4.0 的真 App，和只載入同版引擎的量測程式，在同一台 macOS 虛擬機（Apple M6、6 GB、macOS 26.6.2）裡用同一組設定（聊天、預設 4 詞包、會意標準、記憶體優先）打同樣 5 句聊天句。同版真 App 量了三趟，剛打完字是 31.4、24.8、27.8 MiB，這裡用打字中尖峰居中的一趟。每個載入階段之後讀一次 <code>phys_footprint</code>；真 App 的數字減掉引擎的數字，就是介面與平台外殼。各列因四捨五入到小數一位，相加可能差 0.1。</p>
+<p class="note">量測方法：v1.4.0 的真 App，和只載入同版引擎的量測程式，在同一台 macOS 虛擬機（Apple M6、6 GB、macOS 26.6.2）裡用同一組設定（聊天、預設 4 詞包、會意標準、記憶體優先）打同樣 5 句聊天句。同版真 App 量了三趟，剛打完字是 27.8、31.4、24.8 MiB，這裡用打字中尖峰居中的一趟。每個載入階段之後讀一次 <code>phys_footprint</code>；真 App 的數字減掉引擎的數字，就是介面與平台外殼。各列因四捨五入到小數一位，相加可能差 0.1。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>

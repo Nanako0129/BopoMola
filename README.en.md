@@ -133,7 +133,7 @@ The `phys_footprint` added at each loading stage: `16.5 MiB` in total; under the
 | Engine and packs | Building the engine with the default 4 packs | `1.0` | `6.1%` |
 | Language models | Loading the bigram and trigram models, word classes and smoothing tables, and the prediction index, and building the reading table | `1.3` | `7.9%` |
 | TinyLM | Loading the small model and applying settings (weights are read during inference) | `0.4` | `2.4%` |
-| After typing | Added after typing five chat sentences with a rerank after each key | `12.3` | `74.5%` |
+| After typing | Added after typing five chat sentences, reranks included | `12.3` | `74.5%` |
 | **Total** | Right after typing | **`16.5`** | `100%` |
 
 ---
