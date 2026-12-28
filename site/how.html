@@ -160,6 +160,18 @@
 </div>
 <p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟；v1.4.0 預設模式量了三趟，第一個數字是打字中 <code>phys_footprint</code> 尖峰居中的那一趟，其他地方引用的也是它。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.7 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
+<h3 id="long-run">連續打 5,700 句題庫（v1.4.0，2026-12-29，macOS 真 App）</h3>
+<div class="table">
+<table>
+<thead><tr><th>版本</th><th class="num">整句正確：不給前文</th><th class="num">整句正確：給前文</th><th class="num">整句正確：換注音打法</th><th class="num">phys_footprint 峰值</th><th class="num">RSS 峰值</th></tr></thead>
+<tbody>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">5,255（92.2%）</td><td class="num">5,318（93.3%）</td><td class="num">5,266（92.4%）</td><td class="num">60.6 MiB</td><td class="num">132.4 MiB</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">4,861（85.3%）</td><td class="num">4,954（86.9%）</td><td class="num">4,894（85.9%）</td><td class="num">71.2 MiB</td><td class="num">152.9 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">題目是 <a href="https://github.com/KoukeNeko/Project-Key">Project Key</a> 公開的第三批評測題，19 類各 300 句，4 類取自真實文字、15 類由語言模型撰寫。我們開發時逐句分析過這份題目的錯誤，選模型配方時也看過它的成績，所以它和開發集同性質，不是盲測。兩版 App 各裝進一台全新的 macOS 虛擬機（tart，Apple M6、4 GB、macOS 26.6.2），沒有選字記憶，由程式逐鍵打字，不手動選字；聊天類的句子打進設為「聊天」的視窗，其餘打進另一個視窗。正確句數照題庫的評測程式（commit <code>63b25fed</code>）預設的規則計算；要求逐字完全相同時，不給前文為 5,173 句（v1.3.2 為 4,789 句）。「給前文」重打有上文的 4,354 句，「換注音打法」重打注音不同的 316 句，沒有重打的沿用不給前文的結果，三欄都以 5,700 句計。每版由同一個輸入法程序連續打完三輪共 10,370 句，約 5.3 小時，每秒取樣一次，記憶體是全程的最大值。虛擬機、題目和打字量都和上一張 5 句聊天句的表不同，兩張表的記憶體不能互相比。</p>
+
 <h3>記憶體（v1.4.0，2026-12-28，Windows）</h3>
 <div class="table">
 <table class="mem-runs">

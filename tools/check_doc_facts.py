@@ -230,6 +230,25 @@ class Facts:
         self.place(INDEX, "macOS 記憶體為 {} 真 App 打字中的尖峰，Windows 是 {} MSI 背景程式打完第 5 句的快照，Linux 是 {} 引擎打字中的中位數", version, win_version, lin_version)
         self.check_homepage_script()
 
+    def check_long_run(self) -> None:
+        """The run of 5,700 sentences: the share of each count, and the peak that both READMEs repeat."""
+        heading = self.first(MEMORY, rf'<h3 id="long-run">連續打 5,700 句題庫（({VERSION})，\d{{4}}-\d\d-\d\d，macOS 真 App）</h3>', "the table of the long run")
+        rows = self.table(heading) if heading else []
+        if not rows or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", rows[0][0]) or any(len(r) != 6 for r in rows):
+            self.errors.append(f"{MEMORY}: the table of the long run should begin with the version of its heading, in its default mode, and have 6 cells a row")
+            return
+        for name, *results, footprint, rss in rows:
+            for cell in results:
+                m = re.fullmatch(r"(\d,\d{3})（(\d+\.\d)%）", cell)
+                if not m or f"{int(m[1].replace(',', '')) / 57:.1f}" != m[2]:
+                    self.errors.append(f"{MEMORY}: {name} has {cell!r} in the table of the long run, not a count of 5,700 with its share")
+            if not all(re.fullmatch(r"\d+\.\d MiB", cell) for cell in (footprint, rss)):
+                self.errors.append(f"{MEMORY}: {name} has {footprint!r} and {rss!r} in the table of the long run, not two peaks in MiB")
+                return
+        peak = rows[0][4].removesuffix(" MiB")
+        self.place("README.md", "連續打約 5.3 小時時，`phys_footprint` 的峰值為 `{} MiB`（{}，", peak, heading[1])
+        self.place("README.en.md", "of continuous typing, under other conditions, `phys_footprint` peaks at **{} MiB** ({})", peak, heading[1])
+
     def check_speed(self) -> None:
         """The delay per key of both READMEs and the homepage: the p95 of the speed table of how.html; the replay and the rerank: the data of /benchmark."""
         heading = self.first(MEMORY, rf'<h3 id="speed">速度（({VERSION})，\d{{4}}-\d\d-\d\d）</h3>', "the speed table")
@@ -557,7 +576,7 @@ class Facts:
 
     def check(self) -> list[str]:
         self.check_version()
-        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown"), (self.check_speed, "the speed table")):
+        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown"), (self.check_long_run, "the table of the long run"), (self.check_speed, "the speed table")):
             try:
                 tables()
             except (ValueError, IndexError) as exc:

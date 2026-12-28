@@ -234,6 +234,15 @@ class DocFactsTests(unittest.TestCase):
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
 
+    def test_the_long_run(self) -> None:
+        self.refused(self.replaced(HOW, "4,800（84.2%）", "4,810（84.2%）"), "not a count of 5,700 with its share")
+        errors = self.replaced(HOW, "72.5 MiB", "72.6 MiB")
+        self.refused(errors, "README.md:")
+        self.refused(errors, "README.en.md:")
+        self.refused(self.replaced(HOW, "150.5 MiB</td>", "150.5</td>"), "not two peaks in MiB")
+        self.refused(self.replaced(HOW, '<td class="num">150.5 MiB</td>', ""), "should begin with the version of its heading")
+        self.refused(self.replaced(HOW, "題庫（v1.3.1", "題庫（v1.3.0"), "should begin with the version of its heading")
+
     def test_the_speed_table(self) -> None:
         how = self.texts[HOW]
         for old, new in (("0.02／0.98 ms", "0.02／0.97 ms"), ("1.95／7.88／15.08 ms", "1.95／7.89／15.08 ms"), ('id="speed">速度（v1.3.1', 'id="speed">速度（v1.3.0')):
