@@ -10,7 +10,7 @@
 
 | 層 | 檔案（`data/lexicon/` 或 `data/packs/`） | 第 4 欄標籤 | 建置工具 | 缺檔 |
 |---|---|---|---|---|
-| 基底 | `mcbpmf-data.txt`（小麥注音詞庫，MIT） | 無（三欄） | 無，原封不動 | 載入失敗 |
+| 基底 | `bopomola-data.txt`（自建繁體台灣核心基底詞表，含小麥注音 3.1.1 還原條目（MIT）、升格之 12,879 筆 `萌典補詞` 與維基／維基詞典詞頭；CC BY-SA 4.0，詳見 `LICENSES/data.md`） | 無（三欄） | 整合建置（Step 29 S13 核心；詳見 `LICENSES/data.md`） | 載入失敗 |
 | 疊加層 | `overlay-add.tsv` | `wikt`、`zhwiki`、`萌典補詞`（固定資料，§2.7）、`補詞`（§2.14）、`manual`、`slang` | `tools/build_overlay.py` | 載入失敗 |
 | 變調層 | `sandhi-add.tsv` | `sandhi`、`fusion`、`neutral`、`colloq` | `tools/build_sandhi.py` | 載入失敗 |
 | 名單層 | `names-add.tsv` | `names`、`creator`、`store`、`school-list` | `tools/build_names.py` | 載入失敗（評測 CLI 的 `--no-names` 例外；這時指定詞加分表 `word-boost.tsv` 層為 `school-list` 的列略過，§2.13） |
@@ -31,14 +31,14 @@
 - `names-english.txt`（名單層的英文寫法，§3.1）屬於名單層，但不是解碼的一層：一行一個英文寫法、沒有讀音與標籤欄，編進核心而不是載入的檔，所以沒有缺檔的情況，評測 CLI 的 `--no-names` 也不影響它；只在英文段結束時換大小寫（`docs/spec/english-mixed.md` §4.4）。
 - `mixed-words.tsv`（中英混合詞，`docs/spec/english-mixed.md` §5.7）也不是詞庫的一層：候選清單多一項，解碼器在英文 token 後面把它的列當成一個可以選的詞（`docs/spec/decoder.md` §4.7），Shift＋字母的英文段照它切分、列預測；選用，缺檔或有一列不合規就整張不載入、不回錯誤。
 - 載入分兩部分（`engine::load_lexicon_split`）：
-  - **主詞庫**（`engine::load_lexicon_core`）：基底（`mcbpmf-data.txt`），接著依序 `overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`（評測 CLI 的 `--no-names` 略過名單層），套異體排序表。每一層依序串流餵給 `Builder`（`feed_base_line`／`feed_overlay_line`，層別 `OverlayLayer`），單趟用 64 KiB 的 `BufReader`（`engine::stream_lines`）逐行讀，沒有任何一個檔案的整份文字留在記憶體裡；效果等同依這個順序把各層文字串接成一份，每一段之間補一個換行。讀檔失敗回報的是依這個順序最先壞的檔；壞列與壞基底分數的停止規則照舊：壞基底分數最先回報，壞疊加層列使後面所有層的列都不再餵入（檔案照樣讀完），`OverlayDuplicate` 先於 `BadOverlayRow`。同一個讀音下的所有列最後一起穩定排序（見 §1.3）。建一次、之後不改；引擎之間共用同一份（§1.5）。這是 `engine::load_lexicon_core_text`（文字建法）；資料目錄裡有預編譯檔 `lexicon-core.sjlx` 時，`load_lexicon_core` 改成於載入期以 `TempMapped` 驗證後解除映射，並轉為 `BlockFile`＋`BlockCache` 隨需讀取當主詞庫用（記憶體優先，不留持久 `mmap` VMA；速度優先時驗證用的映射封存後常駐，`docs/spec/c-abi.md` §5.6），檔與文字對不上（來源檔大小不同、建檔設定不同、任何一條檢查不成立）是載入失敗，不退回文字建法（格式、驗證與來源選擇在 `docs/spec/lexicon-binary.md`）。評測 CLI 與測試預設走文字建法（`data/lexicon` 裡沒有這個檔），評測 CLI 與重播的 `--lexicon-bin` 強制走預編譯檔。兩條路建出的主詞庫逐項相同（`docs/spec/lexicon-binary.md` §8）。
+  - **主詞庫**（`engine::load_lexicon_core`）：基底（`bopomola-data.txt`），接著依序 `overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`（評測 CLI 的 `--no-names` 略過名單層），套異體排序表。每一層依序串流餵給 `Builder`（`feed_base_line`／`feed_overlay_line`，層別 `OverlayLayer`），單趟用 64 KiB 的 `BufReader`（`engine::stream_lines`）逐行讀，沒有任何一個檔案的整份文字留在記憶體裡；效果等同依這個順序把各層文字串接成一份，每一段之間補一個換行。讀檔失敗回報的是依這個順序最先壞的檔；壞列與壞基底分數的停止規則照舊：壞基底分數最先回報，壞疊加層列使後面所有層的列都不再餵入（檔案照樣讀完），`OverlayDuplicate` 先於 `BadOverlayRow`。同一個讀音下的所有列最後一起穩定排序（見 §1.3）。建一次、之後不改；引擎之間共用同一份（§1.5）。這是 `engine::load_lexicon_core_text`（文字建法）；資料目錄裡有預編譯檔 `lexicon-core.sjlx` 時，`load_lexicon_core` 改成於載入期以 `TempMapped` 驗證後解除映射，並轉為 `BlockFile`＋`BlockCache` 隨需讀取當主詞庫用（記憶體優先，不留持久 `mmap` VMA；速度優先時驗證用的映射封存後常駐，`docs/spec/c-abi.md` §5.6），檔與文字對不上（來源檔大小不同、建檔設定不同、任何一條檢查不成立）是載入失敗，不退回文字建法（格式、驗證與來源選擇在 `docs/spec/lexicon-binary.md`）。評測 CLI 與測試預設走文字建法（`data/lexicon` 裡沒有這個檔），評測 CLI 與重播的 `--lexicon-bin` 強制走預編譯檔。兩條路建出的主詞庫逐項相同（`docs/spec/lexicon-binary.md` §8）。
   - **詞包層**（引擎端 `Lexicon::layer_builder`／公開與評測端 `Lexicon::with_layer_parts`）：詞包列（動漫詞包先讀，其餘詞包依 `PACK_FILES` 的順序：動漫、經典台詞、資訊、迷因、美妝、醫學、法律）、評測專用的 `--extra-overlay` 檔，疊在主詞庫上，查詢時才看（§1.5）。引擎建立時（`Engine::new_with_packs`／`Engine::new_shared`）以 64 KiB `BufReader` 逐行串流讀入各詞包檔、完成 `PACK-DUP` 去重後直接餵進 `LayerBuilder`，不將各詞包檔整檔讀進暫時文字；公開與評測路徑（`engine::read_packs_split`／`load_lexicon_packs*`）仍回傳串接文字以供評測與測試使用，兩條路建出的詞包層逐項相同。詞包檔不得有 `colloq` 列（§1.2）。
   - 兩部分合起來讀到的詞庫，和把這些文字依序接成一份、同一個讀音下的所有列一起穩定排序（§1.3）建出來的詞庫相同：每個讀音的詞條與分數、每個詞的勝出列、音節（以文字對應）、錯誤的種類與先後都相同（`core/tests/pack_layer.rs`）；不同的只有 §1.5 列的幾處。
 - 一個要求的詞包，檔案不存在時什麼都不貢獻（引擎和沒有它逐位元組相同）；檔案存在卻讀不了或解析失敗是載入失敗。C ABI 與評測 CLI 的差別在 §4.1。
 - 封頂用的文字（`engine::capping_overlay`）= `overlay-add.tsv`、`names-add.tsv`、詞包列（沒有 `sandhi-add.tsv`）。封頂規則見 §1.4。`Engine::install_lm`（`load_lm`）不再另外接這份文字：`overlay-add.tsv` 與 `names-add.tsv` 逐行串流讀成主詞庫 `by_word` 的位元遮罩（見 `docs/spec/decoder.md` §2.5），詞包的詞由詞包層自己記著（§1.5），沒有任何一個檔案或詞包的整份文字留在引擎裡。`engine::capping_overlay` 與 `capping_overlay_detailed` 仍在，只給評測 CLI 與測試用。
 - **資料夾裡有 `predidx-core.sjpi` 時，`load_lm` 不重算主詞庫封頂分數**：主詞庫封頂後的分數已經在那個檔裡（建檔時從這兩個檔算好，並經 `lexicon-core.sjlx` 綁住它們的內容，`docs/spec/prediction-index-binary.md` §2、§5），引擎於載入期以 `TempMapped` 驗證後解除映射並改由 `BlockFile`＋`BlockCache` 隨需讀取，不重算封頂分數、不建封頂遮罩；不過 `load_capped_core` 仍會逐行串流讀 `overlay-add.tsv` 與 `names-add.tsv` 建立防拆詞遮罩（移走任一檔 `load_lm` 仍回 3），且兩個檔在執行時的其他讀取點不變，照舊必須在資料夾裡：
   - 映射 `lexicon-core.sjlx` 時（`lexbin::open`）對五份必備來源各取一次大小，缺檔或大小不同就是載入失敗；評測 CLI 的 `--lexicon-bin` 與 `predidx build` 另外整份讀來核對 SHA-256。第 2 版起 `digits.tsv` 是第六個、選用的來源（數字表編在檔裡）：檔頭記「在」就要在而且大小相同，記「不在」就必須不在（`docs/spec/lexicon-binary.md` §5）。
-  - 建立引擎時檢查指定詞加分表（`load_word_boost`，§2.13）：表裡有 `base` 列就逐行讀 `mcbpmf-data.txt` 與 `overlay-add.tsv`，有 `school-list` 列就逐行讀 `names-add.tsv`（出貨的表兩種列都有）。
+  - 建立引擎時檢查指定詞加分表（`load_word_boost`，§2.13）：表裡有 `base` 列就逐行讀 `bopomola-data.txt` 與 `overlay-add.tsv`，有 `school-list` 列就逐行讀 `names-add.tsv`（出貨的表兩種列都有）。
   - 沒有 `lexicon-core.sjlx` 時從文字建主詞庫；評測 CLI 的解碼路自己讀這兩個檔組封頂用的文字（`capping_overlay_detailed`），常談表的檢查（`Colloquial::load_from_dir`，只有評測 CLI）也讀。
 - 疊加層、名單層與詞包的詞串不可重複：同一個（讀音, 詞）在兩個檔都有，核心載入時回 `OverlayDuplicate`（引擎建立失敗）；封頂又是依字串封頂所有讀音，所以各建置工具另外要求「新層的詞串不在任何既有層的任何讀音下」。**詞包彼此例外**（`engine::read_packs_split`）：同時開著的兩個詞包檔有同一個（讀音, 詞）時，讀檔順序在前的詞包留下那一列（`PACK_OOV` 的動漫最先，其餘照 `PACK_FILES`：經典台詞、資訊、迷因、美妝、醫學、法律），後面那一列在建層之前從詞包文字裡拿掉；開後面的詞包不會改到前面詞包的任何一列，只開後面那個詞包時它的列照常生效。不拿掉、照舊由建層回錯的：同一個詞包檔裡自己重複的列、標籤是 `colloq` 或 `manual` 的列、解析不了的列；前面詞包的 `colloq`、`manual` 列也不讓後面同一個（讀音, 詞）的列被拿掉（照舊回錯）；詞包列重複主詞庫的列也照舊失敗。去重只看（讀音, 詞）：同一個詞在前後兩個詞包各有不同讀音時兩列都留，封頂的旗標照 §1.4 依詞合併（後面那一列也拿到前面 `PACK_OOV` 詞包的待遇），所以建置工具收這種詞時要另外檢查讀音不超出前面詞包已有的讀音。沒有任何一列被拿掉時，詞包文字與各檔照順序接起來逐位元組相同；`PACK_OOV` 的列永遠不會被拿掉，所以文字的前綴仍等於只讀 `PACK_OOV` 詞包的文字。`data/packs/meme-add.tsv`（迷因詞包，位元 8）存在時，各工具把它的詞也當作已佔用；它的內容與建置見 §9。
 
@@ -66,7 +66,7 @@
 | `ents` | 每個詞一筆（`off`、`len`、`score`），16 位元組，依讀音分組、組內分數由高到低 |
 | `words` | 一整塊 UTF-8，`(off, len)` 切出詞 |
 | `by_word` | 每個不同詞的勝出列的位置，依詞的位元組排序，每個 4 位元組 |
-| `overlay_bits` | 每個 `by_word` 項一個位元（`Vec<u64>`）：該詞有疊加層（`overlay-add.tsv`）或詞包的列、`mcbpmf-data.txt` 在任何讀音下都沒有它；`sandhi-add.tsv`、`names-add.tsv` 與 `--extra-overlay` 的列不設這個位元。`colloq` 標籤的疊加層列照疊加層的規則算（建置時補位）；詞包檔不得有 `colloq` 列（§1.2）。`Lexicon::is_overlay_only(w)` 讀它（帶層的詞庫先查層自己的位元表、再查這一張：對 `by_word` 二分搜尋，命中就查位元），是常談項 k 的詞集（`docs/spec/semantic-rerank.md` §4.1） |
+| `overlay_bits` | 每個 `by_word` 項一個位元（`Vec<u64>`）：該詞有疊加層（`overlay-add.tsv`）或詞包的列、`bopomola-data.txt` 在任何讀音下都沒有它；`sandhi-add.tsv`、`names-add.tsv` 與 `--extra-overlay` 的列不設這個位元。`colloq` 標籤的疊加層列照疊加層的規則算（建置時補位）；詞包檔不得有 `colloq` 列（§1.2）。`Lexicon::is_overlay_only(w)` 讀它（帶層的詞庫先查層自己的位元表、再查這一張：對 `by_word` 二分搜尋，命中就查位元），是常談項 k 的詞集（`docs/spec/semantic-rerank.md` §4.1） |
 | `base_pool` | 基底列之後的字串池長度：字串起點在它之下的條目是基底列（`Core::in_base`，詞包層算常談的 k 時，問「主詞庫有沒有這個詞的基底列」用） |
 | `overlay_extra` | 同一種詞、但詞庫丟掉了它的列（`colloq` 列的字數不等於音節數），所以不在 `by_word` 裡：排序的字串陣列，正式資料是空的、不佔堆；`is_overlay_only` 在 `by_word` 找不到時二分搜尋它 |
 
@@ -232,7 +232,7 @@
 ### 2.13 指定詞加分表（`data/lexicon/word-boost.tsv`）
 
 - 用途：詞庫裡已有、卻輸給同讀音字串的學校縮寫（屏大、嘉大、世新、高醫、藝大…），解碼器在路徑用到它時加一個固定的分數。規則、加在哪裡、常數 `WORD_BOOST` 與評測開關都在 `docs/spec/decoder.md` §4.8，這裡只寫檔案。
-- 格式：四欄以 Tab 分隔，`詞<TAB>讀音<TAB>層<TAB>備註`；讀音的音節以一個空白分隔；層是 `base`（（讀音, 詞）是 `mcbpmf-data.txt` 或 `overlay-add.tsv` 的列）或 `school-list`（是 `names-add.tsv` 標籤 `school-list` 的列）；`#` 開頭與空行略過；CC0，隨 App 內附（`Resources/word-boost.tsv`）與 Windows 安裝檔內附（`data\lexicon\word-boost.tsv`）。
+- 格式：四欄以 Tab 分隔，`詞<TAB>讀音<TAB>層<TAB>備註`；讀音的音節以一個空白分隔；層是 `base`（（讀音, 詞）是 `bopomola-data.txt` 或 `overlay-add.tsv` 的列）或 `school-list`（是 `names-add.tsv` 標籤 `school-list` 的列）；`#` 開頭與空行略過；CC0，隨 App 內附（`Resources/word-boost.tsv`）與 Windows 安裝檔內附（`data\lexicon\word-boost.tsv`）。
 - 收錄：只收學校縮寫，而且是出貨設定下第一名打不出來的；不收詞包的詞，名單層只收 `school-list` 列（其他標籤的名單詞不收）。只開 n-gram 就排第一、被語意校正或常談換掉的詞不進這張表，進重排保護詞（§2.12）。
 - 選用：缺檔時這一項關閉、不回錯誤。檔案在時，欄位數不對、讀音格式錯、同一個（讀音, 詞）重複、層欄不合法、層是 `base` 而不在基底或 `overlay-add.tsv`、層是 `school-list` 而不是 `school-list` 列，都是載入失敗（C ABI 回 3），錯誤指出列號。
 - 名單層沒載入時（只有評測 CLI 的 `--no-names`）：層是 `school-list` 的列略過、不算錯；層是 `base` 的列照常檢查與生效。
@@ -341,7 +341,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 5. **手動補** `names-manual.tsv`。
 6. **統一字形過濾與既有 `creator`/`store`/`school-list` 保護**：所有名字要全部是漢字、2–10 字，含英文、數字、符號的整個不收（不截取漢字部分），含簡體專用字的不收。主流程同時讀取 `names-creators.tsv`、`names-stores.tsv` 與 `names-schools.tsv`（可注入參數 `creators_tsv`、`stores_tsv`、`schools_tsv`）：既有 `creator`/`store`/`school-list` 字串不重複進 `names` 段，且新候選詞若與既有已出貨 `creator`/`store`/`school-list` 讀音相同，自動讓位不加入 `names` 段（記錄於 `dropped["reserved_for_creator_store"]`），確保既有 166 筆 `creator` 與 231 筆 `store` 零流失、零被擋。
 
-不收已在基底（`mcbpmf-data.txt`）、`overlay-add.tsv`、`sandhi-add.tsv`、以及 5 個詞包（`acg-add.tsv`、`it-add.tsv`、`meme-add.tsv`、`beauty-add.tsv`、`quotes-add.tsv`）任何讀音下的字串；`known_words()`、`check_disjoint()`、`check_committed()` 與 `append_creators()` 完整涵蓋這 **9 份詞庫／詞包詞檔**（`names-add.tsv` 與其餘 8 份檔交集為空），不為空就中止。`python3 tools/build_names.py --check` 與 `make test-python` 對已提交的檔做同一件檢查。`build()` 並將 `open_data_specs`、`open_data_dir`、`creators_tsv`、`stores_tsv`、`schools_tsv`、`kept_c_tsv`、`it_add`、`beauty_add`、`quotes_add` 設計為可注入參數（`open_data_dir=None` 且 `open_data_specs=()` 時不碰磁碟快取），使無本地歸檔的 CI 環境亦可隔離測試。
+不收已在基底（`bopomola-data.txt`）、`overlay-add.tsv`、`sandhi-add.tsv`、以及 5 個詞包（`acg-add.tsv`、`it-add.tsv`、`meme-add.tsv`、`beauty-add.tsv`、`quotes-add.tsv`）任何讀音下的字串；`known_words()`、`check_disjoint()`、`check_committed()` 與 `append_creators()` 完整涵蓋這 **9 份詞庫／詞包詞檔**（`names-add.tsv` 與其餘 8 份檔交集為空），不為空就中止。`python3 tools/build_names.py --check` 與 `make test-python` 對已提交的檔做同一件檢查。`build()` 並將 `open_data_specs`、`open_data_dir`、`creators_tsv`、`stores_tsv`、`schools_tsv`、`kept_c_tsv`、`it_add`、`beauty_add`、`quotes_add` 設計為可注入參數（`open_data_dir=None` 且 `open_data_specs=()` 時不碰磁碟快取），使無本地歸檔的 CI 環境亦可隔離測試。
 
 ### 3.3 讀音與分數
 
@@ -810,7 +810,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 `data/packs/acgmeme-add.tsv`、`acgmeme.json`（建置輸入 `data/packs/acgmeme-manual.tsv`）；`python3 tools/build_acgmeme_pack.py`。詞包預設關（位元 256，`PACK_ACGMEME`／`SHANJIE_PACK_ACGMEME`），不設 `-boost.tsv` 與 `-protect.tsv`。
 
 - **來源與合規**：人工獨立核對之 2–10 漢字短分句與少數社群二創短語（首波涵蓋海綿寶寶台灣配音台詞與 BanG Dream! It's MyGO!!!!!／Ave Mujica 官方繁中字幕台詞及社群短語），CC0 釋出（台詞原文著作權仍歸原著作權人；MyGO!!!!! / Ave Mujica 候選線索致謝 `@miyago9267` 之 `miyago9267/mygo-searcher`，未複製其資料檔，詳見 `LICENSES/data.md`）。
-- **純離線建置與輸入衛生（`tools/build_acgmeme_pack.py`、`tools/test_build_acgmeme_pack.py`）**：嚴格純離線（零網路模組匯入、不讀快取資料夾）；對主詞庫（`mcbpmf-data.txt`、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`）與全部 8 個既有出貨詞包（`acg`、`quotes`、`it`、`meme`、`beauty`、`medical`、`legal`、`astro`）去重，確保 `core/tests/pack_dup.rs` 0 重疊；拒收任何 C0/C1 控制字元（含 NUL、CR）、DEL（`0x7F`）、行段分隔符（`U+2028`、`U+2029`）與雙向控制字元（`U+202A–U+202E`、`U+2066–U+2069`）；依 `(c)` 既有詞優先規則（以預設 4 詞包 `acg,it,meme,beauty` 對照加開 `acgmeme`）確保不擠下既有詞第一名；雙次建置逐位元組確定。
+- **純離線建置與輸入衛生（`tools/build_acgmeme_pack.py`、`tools/test_build_acgmeme_pack.py`）**：嚴格純離線（零網路模組匯入、不讀快取資料夾）；對主詞庫（`bopomola-data.txt`、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`）與全部 8 個既有出貨詞包（`acg`、`quotes`、`it`、`meme`、`beauty`、`medical`、`legal`、`astro`）去重，確保 `core/tests/pack_dup.rs` 0 重疊；拒收任何 C0/C1 控制字元（含 NUL、CR）、DEL（`0x7F`）、行段分隔符（`U+2028`、`U+2029`）與雙向控制字元（`U+202A–U+202E`、`U+2066–U+2069`）；依 `(c)` 既有詞優先規則（以預設 4 詞包 `acg,it,meme,beauty` 對照加開 `acgmeme`）確保不擠下既有詞第一名；雙次建置逐位元組確定。
 - **目前規模與實測檢核**：110 條詞條（125 列，含一／不變調；0 筆 `(c)` 衝突淘汰；0 筆 `CHECK` 待核讀音；309 個不重複漢字於 macOS CoreText 0 個缺失字形）。檢查集 `eval/dev/acgmeme/examples.txt`（6 列）關包時聊天與會意三檔皆 0/6、開包時聊天／書面與會意三檔皆 6/6（100%）；`eval/dev/acgmeme/words.txt`（110 列）開包時聊天／書面與會意標準檔 `oracle@64` 皆 100%（110/110）、top-1 104/110（其餘 6 條同音短詞留作候選窗條目，原已正確列 0 退步）。
 
 ## 14. 已知限制

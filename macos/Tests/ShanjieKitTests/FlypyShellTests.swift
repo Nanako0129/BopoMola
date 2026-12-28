@@ -18,7 +18,7 @@ final class FlypyShellTests: XCTestCase {
         }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let repoLex = TestData.repo.appendingPathComponent("data/lexicon", isDirectory: true)
-        for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv", "english.tsv", "mixed-words.tsv"] {
+        for name in ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv", "english.tsv", "mixed-words.tsv"] {
             let src = repoLex.appendingPathComponent(name)
             if fm.fileExists(atPath: src.path) {
                 try fm.createSymbolicLink(at: dir.appendingPathComponent(name), withDestinationURL: src)

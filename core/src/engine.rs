@@ -1088,7 +1088,7 @@ const SHIFT_PUNCT: [(char, char); 13] = [
 /// neither a Zhuyin nor a tone key in the current layout (Eten uses ' and = for Zhuyin).
 const PLAIN_PUNCT: [(char, char); 6] = [('[', '「'), (']', '」'), ('\\', '、'), ('\'', '‘'), ('=', '＝'), ('`', '·')];
 /// Punctuation layout 1 (`set_punct_layout`, docs/spec/keys-and-composition.md §8.1): the cells that differ from layout 0, from the McBopomofo lexicon
-/// `data/lexicon/mcbpmf-data.txt` (`_punctuation_Standard_<c>`, else `_punctuation_<c>`, first row; `c` the character the US keyboard gives for the key).
+/// `data/lexicon/bopomola-data.txt` (`_punctuation_Standard_<c>`, else `_punctuation_<c>`, first row; `c` the character the US keyboard gives for the key).
 /// A key not listed here is layout 0's. The test `punct_layout_1_cells_are_the_lexicon_rows` reads the file.
 const SHIFT_PUNCT_1: [(char, char); 8] = [('\'', '；'), ('2', '＠'), ('3', '＃'), ('4', '＄'), ('5', '％'), ('6', '︿'), ('7', '＆'), ('8', '＊')];
 const PLAIN_PUNCT_1: [(char, char); 2] = [('\'', '、'), ('\\', '＼')];
@@ -1372,7 +1372,7 @@ fn option_char(ch: char, shift: bool) -> Option<char> {
 }
 
 /// docs/spec/keys-and-composition.md §8.3: built-in punctuation alternatives, used until `set_punctuation` succeeds. From
-/// data/lexicon/mcbpmf-data.txt (McBopomofo, MIT): ， `_punctuation_Standard_<` lines 1093-1097;
+/// data/lexicon/bopomola-data.txt (McBopomofo, MIT): ， `_punctuation_Standard_<` lines 1093-1097;
 /// 。 `_punctuation_Standard_>` 1098-1103; ： `_punctuation_:` 1044-1045; 「 `_punctuation_{`
 /// 2302-2308 and 」 `_punctuation_}` 2313-2319 (`_punctuation_[`/`]` hold only 「」); 、
 /// `_punctuation_\\` 1105-1106. The other marks have no alternatives there. 『』 (now Shift+[ / Shift+])
@@ -3275,7 +3275,7 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     // overlay) is ever held. The files are read in the order of the layers (base, overlay, sandhi, names), so a read error names the first
     // unreadable one; a bad base score or overlay row stops the feeding (the builder's own flags) while the reading goes on.
     let mut b = Builder::default();
-    stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| b.feed_base_line(line))?;
+    stream_lines(data_dir.join("bopomola-data.txt"), LoadSource::DataDir, |line| b.feed_base_line(line))?;
     b.finish_base();
     let layers = [("overlay-add.tsv", OverlayLayer::Overlay), ("sandhi-add.tsv", OverlayLayer::Sandhi), (NAMES_FILE, OverlayLayer::Names)];
     for (file, layer) in layers.into_iter().filter(|&(_, l)| names || l != OverlayLayer::Names) {
@@ -3491,14 +3491,14 @@ pub fn capped_core_streamed(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Op
 pub const READING_EXEMPT_FILE: &str = "std-exempt.tsv";
 
 /// The reading table of the decoder (`reading::ReadingDecode`), built from the merged lexicon (`load_lexicon*`'s) and the data directory: the text
-/// of `mcbpmf-data.txt` (the rows the mc estimate counts) and `std-exempt.tsv`. The one function the engine (`load_lm`), the evaluation CLI and the
+/// of `bopomola-data.txt` (the rows the mc estimate counts) and `std-exempt.tsv`. The one function the engine (`load_lm`), the evaluation CLI and the
 /// replay call. A missing or unreadable file is a read error naming it, a malformed exemption row a parse error: never a silent table without the exemptions.
 pub fn load_reading_decode(lex: &Lexicon, data_dir: &Path) -> Result<crate::reading::ReadingDecode, LoadError> {
-    // `mcbpmf-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
+    // `bopomola-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
     // fails the first read whatever the lexicon holds, as the whole-file read did.
-    let base = data_dir.join("mcbpmf-data.txt");
-    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() });
-    let fail = |e: std::io::Error| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() };
+    let base = data_dir.join("bopomola-data.txt");
+    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "bopomola-data.txt".into() });
+    let fail = |e: std::io::Error| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "bopomola-data.txt".into() };
     let rd = crate::reading::ReadingDecode::new_from_reader(lex, open()?).map_err(fail)?;
     let exempt = read_file(data_dir.join(READING_EXEMPT_FILE), LoadSource::DataDir)?;
     let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: READING_EXEMPT_FILE.into(), detail })?;
@@ -3513,7 +3513,7 @@ const SCHOOL_LIST_TAG: &str = "school-list";
 
 /// The word-boost table of `data_dir` (docs/spec/decoder.md §4.8), the one function the engine (`Engine::new*`) and the evaluation CLI call.
 /// `Ok(None)` when the file is not there (the feature is off, the decoder is the one without it). A file that is there must hold: a row that
-/// breaks the format (`WordBoost::parse_rows`), a `base` row whose (reading, word) is a row of neither `mcbpmf-data.txt` nor `overlay-add.tsv`
+/// breaks the format (`WordBoost::parse_rows`), a `base` row whose (reading, word) is a row of neither `bopomola-data.txt` nor `overlay-add.tsv`
 /// (a `colloq` row does not count), or a `school-list` row whose (reading, word) is not a `school-list` row of `names-add.tsv` is a parse
 /// error naming the line; a file that cannot be read is a read error. With `names` false (the CLI's evaluation-only `--no-names`; the engine
 /// always passes true) the `school-list` rows are left out unchecked, and the `base` rows are checked and kept as always. The three files
@@ -3553,7 +3553,7 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows:
     };
     if !want.is_empty() {
         // As `Builder::feed_base_line` reads the base (three whitespace-separated fields; `#` and `_` lines are no rows).
-        stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| {
+        stream_lines(data_dir.join("bopomola-data.txt"), LoadSource::DataDir, |line| {
             let mut it = line.split_whitespace();
             if let (Some(r), Some(w), Some(_), None, false) = (it.next(), it.next(), it.next(), it.next(), line.starts_with(['#', '_'])) {
                 hit(&want, r, w);
@@ -3577,7 +3577,7 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows:
         })?;
     }
     if let Some(r) = rows.iter().find(|r| !found.contains(&key(r))) {
-        let why = if r.school { "a school-list row whose word under this reading is no school-list row of names-add.tsv" } else { "a base row whose word under this reading is in neither mcbpmf-data.txt nor overlay-add.tsv" };
+        let why = if r.school { "a school-list row whose word under this reading is no school-list row of names-add.tsv" } else { "a base row whose word under this reading is in neither bopomola-data.txt nor overlay-add.tsv" };
         return Err(bad(format!("line {}: {why}", r.line)));
     }
     Ok(WordBoost::labeled(rows, text, label))
@@ -4111,7 +4111,7 @@ impl Engine {
     }
 
     /// The colloquial table at `path` (docs/spec/semantic-rerank.md §4), with the word sets of its k term read off the engine's lexicon
-    /// (built from `mcbpmf-data.txt`, `overlay-add.tsv` and the pack rows this engine was built with; no file is read again). Callable before or
+    /// (built from `bopomola-data.txt`, `overlay-add.tsv` and the pack rows this engine was built with; no file is read again). Callable before or
     /// after `load_lm` / `load_tinylm`: the pairing is checked per job. Turns the SR-TW-M first-word estimate on (`Colloquial::unseen_start_unigram`).
     /// Fails (the previous table, or none, stays) when the engine has no data folder or the table file cannot be read or parsed. Drops the pending job.
     pub fn load_colloquial(&mut self, path: &Path) -> Result<(), EngineError> {
@@ -16013,7 +16013,7 @@ mod map_reads_tests {
         std::fs::create_dir_all(&lex_dir).unwrap();
         std::fs::create_dir_all(&lm_dir).unwrap();
         for (f, t) in [
-            ("mcbpmf-data.txt", "ㄅㄚ 八 -2.0\n"),
+            ("bopomola-data.txt", "ㄅㄚ 八 -2.0\n"),
             ("overlay-add.tsv", ""),
             ("sandhi-add.tsv", ""),
             ("names-add.tsv", ""),
@@ -16102,7 +16102,7 @@ mod map_reads_tests {
             panic!("expected LoadError");
         };
         let s_read = err_read.to_string();
-        assert!(s_read.contains("mcbpmf-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
+        assert!(s_read.contains("bopomola-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
 
         let err_parse = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&nested), detail: "bad".into() };
         let s_parse = err_parse.to_string();

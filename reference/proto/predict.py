@@ -314,7 +314,7 @@ def build_lm_lex():
     want = open(os.path.join(ROOT, "data", "bigram.sjlm.sha256")).read().split()[0]
     assert hashlib.sha256(open(path, "rb").read()).hexdigest() == want, "bigram.sjlm hash mismatch"
     # 異體排序表（docs/spec/decoder.md docs/spec/prediction.md §2）：和 lm_eval.py、核心的 load_lexicon_split 一樣套用。
-    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.OVERLAYS, variants=ime.VARIANT_TSV)
+    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=ime.OVERLAYS, variants=ime.VARIANT_TSV)
     lm = lm_eval.load_lm(path, base, kn=lm_eval.kn_side(path))   # 模型旁邊的 kn.sjkn（App 的預測列用它計分，cli 的 --predict 同樣預設載入）
     # 封頂詞集合：overlay-add.tsv 與名單層 names-add.tsv（docs/spec/lexicon-and-packs.md §1.1, §3；Rust 的 capping_overlay 同一組）。
     return lm, L.cap_overlay(base, ime.capping_words(), lm)

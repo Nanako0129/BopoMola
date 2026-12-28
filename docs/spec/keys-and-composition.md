@@ -653,7 +653,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
   | Shift+7 | 不是標點 | ＆ | `_punctuation_&` |
   | Shift+8 | 不是標點 | ＊ | `_punctuation_*` |
 
-  - 來源：repo 裡的小麥注音詞庫 `data/lexicon/mcbpmf-data.txt`（MIT）。一個鍵在美式鍵盤上打出的字元 c，先取 `_punctuation_Standard_<c>` 的第一筆，沒有再取 `_punctuation_<c>` 的第一筆。詞庫裡其他和排列 0 不同的鍵（`` ` ``、Shift+-）不改，照排列 0（`` ` `` 是 ·，Shift+- 不是標點）。小麥注音 App 本身的行為沒有實打量過〔推論：照它的詞庫〕。
+  - 來源：repo 裡的小麥注音詞庫 `data/lexicon/bopomola-data.txt`（MIT）。一個鍵在美式鍵盤上打出的字元 c，先取 `_punctuation_Standard_<c>` 的第一筆，沒有再取 `_punctuation_<c>` 的第一筆。詞庫裡其他和排列 0 不同的鍵（`` ` ``、Shift+-）不改，照排列 0（`` ` `` 是 ·，Shift+- 不是標點）。小麥注音 App 本身的行為沒有實打量過〔推論：照它的詞庫〕。
   - 排列 1 新增的標點鍵和其他標點鍵一樣走規則 2（丟掉未完成音節、關候選、插入組字區、不送出），僅於按鍵習慣 0（Mac）生效（按鍵習慣 1 走 §4.1.1 規則 1m／2m；`set_shift_punct(1)` 時 Shift＋符號也照這個排列，§4.1.5）；單按的鍵只在它不是目前鍵盤排列的注音鍵或聲調鍵時才算（倚天排列的 `'` 照舊是注音鍵，`\` 不是注音鍵，是「＼」）。規則 1、1o（Option 表）、ASCII 狀態（§9.3）、中英混打的 Shift＋字母、英文段與數字串開著時的規則都不變；標點候選（§8.3）照輸出的那個標點查表，不另加表。
   - 殼每次建引擎都重送（`docs/spec/macos-shell.md` §2.1）；Windows 版僅於 `KeyScheme = 0`（Mac）生效。
   - 驗證：`core/tests/engine.rs` 的 `punct_layout_1_cells_are_the_lexicon_rows`（10 格的期望值由測試讀詞庫檔產生；空組字區插入、Enter 送出；按鍵習慣 0 下有未完成音節時照規則 2、習慣 1 下照規則 2m 出半形 ASCII）、`punct_layout_0_is_unchanged`、`punct_layout_1_leaves_the_other_keys`；殼是 `ShellTests.testPunctLayoutStoresRebuildsAndSurvivesRestart` 與 `SettingsTests.testPunctLayoutPickerDefaultsAndStores`；C 標頭是 `core/tests/c/abi_smoke.c` 的 860–867。

@@ -105,7 +105,7 @@ def merged_counts(cls=None, extra_overlay=None, corpora=None):
         sys.path.insert(0, os.path.join(ROOT, "reference", "proto"))
         sys.path.insert(0, os.path.join(ROOT, "tools", "lib"))
         import ime
-        lex = ime.Lexicon(os.path.join(LEXDIR, "mcbpmf-data.txt"), overlay=ime.overlays(extra_overlay))
+        lex = ime.Lexicon(os.path.join(LEXDIR, "bopomola-data.txt"), overlay=ime.overlays(extra_overlay))
         cls = variant_classes(lex.by_reading)
     uni, bi = merge_variants(uni, bi, cls)
     return uni, bi, cls

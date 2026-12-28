@@ -191,7 +191,7 @@ struct CoreParts {
     colloq: Vec<Reading>,
     colloq_syls: HashMap<String, u32>,
     main_ents: usize,
-    /// Bit `wi` is set when the `wi`-th word of `by_word` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it
+    /// Bit `wi` is set when the `wi`-th word of `by_word` came in through overlay-add.tsv or an enabled pack and bopomola-data.txt lacks it
     /// (`is_overlay_only`; the colloquial term's k, docs/spec/semantic-rerank.md §4). Sandhi, names and `--extra-overlay` rows do not set it.
     /// A core is built from the always-on files, so only overlay-add.tsv rows (and the packs' rows of a lexicon parsed from one text) set it here.
     overlay_bits: Vec<u64>,
@@ -1024,7 +1024,7 @@ impl Builder {
         self.base_pool = self.words.len() as u32;
     }
 
-    /// The rows of mcbpmf-data.txt (`reading word score`, whitespace separated; `#` / `_` lines, other field counts and rows without one
+    /// The rows of bopomola-data.txt (`reading word score`, whitespace separated; `#` / `_` lines, other field counts and rows without one
     /// syllable per character are skipped).
     pub(crate) fn feed_base(&mut self, text: &str) {
         for line in text.lines() {
@@ -2990,7 +2990,7 @@ impl Lexicon {
             self.reading_key_names(sid.id())
         }
     }
-    /// Whether `w` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it: the words the colloquial term's k counts
+    /// Whether `w` came in through overlay-add.tsv or an enabled pack and bopomola-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
     pub fn is_overlay_only(&self, w: &str) -> bool {
         if let Some(l) = &self.layer {

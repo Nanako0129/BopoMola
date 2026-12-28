@@ -688,7 +688,7 @@ def header(a, shas, k, ext=""):
     ins = " | ".join(f"{kind} sha256={shas[p]} x{WEIGHTS[kind]}" for kind, p in input_files(a))   # the kind and the hash, never a file name
     limit = f" | SMOKE limit={a.limit}" if a.limit else ""
     return (f"# english.tsv v{VERSION} | tools/build_english.py {VERSION} | k={k} min_docs={MIN_DOCS} buckets=0-7 articles={a.articles}{limit} | {ins} | holdout-guard=on\n"
-            f"# segmentation lexicon mcbpmf-data.txt sha256={shas['lexicon']} overlay-add.tsv sha256={shas['overlay']} | context model bigram.sjlm sha256={shas['model']}{ext}")
+            f"# segmentation lexicon bopomola-data.txt sha256={shas['lexicon']} overlay-add.tsv sha256={shas['overlay']} | context model bigram.sjlm sha256={shas['model']}{ext}")
 
 
 def extension(a, existing, procs):
@@ -785,7 +785,7 @@ def main(argv=None):
         guard = bc.guard_matcher(list(a.holdout_rows))   # before anything else is loaded; stops with path/line/field count only
         bc.load_conv()
         shas = {p: sha256_file(p) for _, p in input_files(a)}
-        shas.update(lexicon=sha256_file(os.path.join(lexdir, "mcbpmf-data.txt")), overlay=sha256_file(os.path.join(lexdir, "overlay-add.tsv")),
+        shas.update(lexicon=sha256_file(os.path.join(lexdir, "bopomola-data.txt")), overlay=sha256_file(os.path.join(lexdir, "overlay-add.tsv")),
                     model=sha256_file(os.path.join(ROOT, "data", "lm", "bigram.sjlm")))
         c = Counts()
         with mp.Pool(a.procs, initializer=_init, initargs=(guard, history_words())) as pool:

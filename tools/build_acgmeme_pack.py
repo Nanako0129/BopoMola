@@ -5,7 +5,7 @@
 安全與合規不變量：
 1. 嚴格純離線：不匯入任何網路模組，不讀取 repo 以外之快取目錄（只讀 data/packs/acgmeme-manual.tsv、
    data/lexicon/、全部 8 個既有出貨詞包 data/packs/*-add.tsv、data/lm/ 及 SHANJIE_MOEDICT / SHANJIE_HETERO）。
-2. 全詞庫＋全 8 詞包去重：排除已出現在 data/lexicon/（mcbpmf-data.txt、overlay-add.tsv、sandhi-add.tsv、
+2. 全詞庫＋全 8 詞包去重：排除已出現在 data/lexicon/（bopomola-data.txt、overlay-add.tsv、sandhi-add.tsv、
    names-add.tsv）與全部 8 個既有出貨詞包（acg、quotes、it、meme、beauty、medical、legal、astro）的詞條，
    保證跨詞包無共用 (reading, word)（core/tests/pack_dup.rs）。
 3. 輸入與輸出字元衛生：嚴格拒收任何 C0/C1 控制字元（含 NUL、CR、TAB 內嵌）、DEL（0x7F）、行／段分隔符

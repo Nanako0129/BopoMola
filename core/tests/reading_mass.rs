@@ -28,7 +28,7 @@ fn rows(text: &str) -> Vec<(String, String, String)> {
 fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pairs_only() {
     let dir = root().join("data/lexicon");
     let (lex, _) = load_lexicon_packs_detailed(&dir, None).unwrap();
-    let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap();
     let exempt = std::fs::read_to_string(dir.join(READING_EXEMPT_FILE)).unwrap();
     let without = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap();
     // the table before the syllable normalisation: 11 of the 147 pinned pairs are moved by it (the second test pins those)
@@ -66,7 +66,7 @@ fn the_syllable_normalisation_moves_the_pinned_pairs_only() {
     let dir = root().join("data/lexicon");
     let (lex, _) = load_lexicon_packs_detailed(&dir, None).unwrap();
     let with = load_reading_decode(&lex, &dir).unwrap();
-    let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap();
     let exempt = std::fs::read_to_string(dir.join(READING_EXEMPT_FILE)).unwrap();
     let before = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap().with_mass(&lex, &base);
     assert_eq!(with.tag(), format!("{}+rn", before.tag()));

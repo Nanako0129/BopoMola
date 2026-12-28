@@ -76,7 +76,7 @@ impl Drop for Toy {
 
 fn write_dir(name: &str, base: &str) -> PathBuf {
     let d = scratch(name);
-    for (f, t) in [("mcbpmf-data.txt", base), ("overlay-add.tsv", OVERLAY), ("sandhi-add.tsv", ""), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", VARIANTS), ("rerank-protect.tsv", ""), ("demote.tsv", "")] {
+    for (f, t) in [("bopomola-data.txt", base), ("overlay-add.tsv", OVERLAY), ("sandhi-add.tsv", ""), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", VARIANTS), ("rerank-protect.tsv", ""), ("demote.tsv", "")] {
         std::fs::write(d.join(f), t).unwrap();
     }
     // `lexbin::build_image` with a fixed tool string: the lexicon file's hash, which the index binds to, then does not move with the crate's

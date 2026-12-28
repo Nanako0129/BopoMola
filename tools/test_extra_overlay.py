@@ -43,7 +43,7 @@ class ExtraOverlay(unittest.TestCase):
         t = cls.tmp.name
         lexdir = os.path.join(t, "data", "lexicon")
         os.makedirs(lexdir)
-        for name, text in (("mcbpmf-data.txt", BASE), ("overlay-add.tsv", OVERLAY_ADD), ("sandhi-add.tsv", ""), ("names-add.tsv", ""), ("extra.tsv", EXTRA)):
+        for name, text in (("bopomola-data.txt", BASE), ("overlay-add.tsv", OVERLAY_ADD), ("sandhi-add.tsv", ""), ("names-add.tsv", ""), ("extra.tsv", EXTRA)):
             open(os.path.join(lexdir, name), "w", encoding="utf-8").write(text)
         cls.extra = os.path.join(lexdir, "extra.tsv")
         for name, c in (("counts-200000.pkl", WIKI), ("counts-colloquial3.pkl", COLL)):
@@ -74,14 +74,14 @@ class ExtraOverlay(unittest.TestCase):
         self.assertEqual(ime.overlays(self.extra), ime.OVERLAYS + [self.extra])
 
     def test_lexicon_gets_the_extra_words_and_nothing_else_changes(self):
-        with_x = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays(self.extra))
-        without = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays())
+        with_x = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "bopomola-data.txt"), overlay=ime.overlays(self.extra))
+        without = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "bopomola-data.txt"), overlay=ime.overlays())
         self.assertTrue({"起牀", "酷澎"} <= set(with_x.by_word))
         self.assertTrue({"起牀", "酷澎"}.isdisjoint(without.by_word))
         self.assertEqual({w: v for w, v in with_x.by_word.items() if w not in ("起牀", "酷澎")}, without.by_word)
 
     def test_absent_flag_is_the_old_model_and_present_merges_the_extra_variant(self):
-        plain = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.OVERLAYS)
+        plain = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "bopomola-data.txt"), overlay=ime.OVERLAYS)
         self.assertEqual(self.model_0, build_lm.build(build_lm.variant_classes(plain.by_reading))[0])   # 沒給：只讀 ime.OVERLAYS，和以前同一條路
         self.assertEqual(build_lm.build(self.cls_x)[0], self.model_x)    # 給 --extra-overlay = 直接用含 起牀 的類表建
         self.assertEqual(hashlib.sha256(self.model_x).hexdigest(), GOLDEN_TINY_MODEL_SHA)
@@ -195,7 +195,7 @@ class ExtraOverlay(unittest.TestCase):
         self.assertEqual(lm_eval.overlay_words(oa), {"牠"})
         self.assertEqual(lm_eval.overlay_words(oa, self.extra), {"牠", "起牀", "酷澎"})
         lm = L.BigramLM(self.path_x, classes=False)
-        lex = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays(self.extra))
+        lex = ime.Lexicon(os.path.join(self.tmp.name, "data", "lexicon", "bopomola-data.txt"), overlay=ime.overlays(self.extra))
         capped = L.cap_overlay(lex, lm_eval.overlay_words(oa, self.extra), lm)
         self.assertAlmostEqual(capped.by_word["酷澎"][1], -3.0 - L.UNSEEN_OVERLAY_PENALTY)   # 語料沒見過的扣罰分，和 overlay-add.tsv 的詞一樣
         self.assertEqual(L.cap_overlay(lex, lm_eval.overlay_words(oa), lm).by_word["酷澎"][1], -3.0)   # 不在集合裡就不封頂

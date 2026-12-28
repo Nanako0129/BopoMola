@@ -1478,7 +1478,7 @@ mod tests {
             }
         }
         for (f, t) in [
-            ("mcbpmf-data.txt", base_text.as_str()),
+            ("bopomola-data.txt", base_text.as_str()),
             ("overlay-add.tsv", ""),
             ("sandhi-add.tsv", ""),
             ("names-add.tsv", ""),

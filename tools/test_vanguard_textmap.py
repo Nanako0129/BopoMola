@@ -138,11 +138,11 @@ def run_tool(*args, ok=True):
 
 
 def make_root(base):
-    """A synthetic repo root: the kn-tiny lexicon as mcbpmf-data.txt, empty overlay/sandhi/names/variant-order, the kn-tiny model and side file."""
+    """A synthetic repo root: the kn-tiny lexicon as bopomola-data.txt, empty overlay/sandhi/names/variant-order, the kn-tiny model and side file."""
     root = os.path.realpath(os.path.join(base, "repo"))
     os.makedirs(os.path.join(root, "data", "lexicon"))
     os.makedirs(os.path.join(root, "data", "lm"))
-    shutil.copy(os.path.join(TINY, "lexicon.txt"), os.path.join(root, "data", "lexicon", "mcbpmf-data.txt"))
+    shutil.copy(os.path.join(TINY, "lexicon.txt"), os.path.join(root, "data", "lexicon", "bopomola-data.txt"))
     for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):
         open(os.path.join(root, "data", "lexicon", n), "w").close()
     shutil.copy(os.path.join(TINY, "bigram.sjlm"), os.path.join(root, "data", "lm", "bigram.sjlm"))
@@ -680,7 +680,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((s3["base_txtmap"], s3["flags"]["base_txtmap"], s3["flags"]["extra_ngrams"]), ("A.txtMap", "A.txtMap", "extra.tsv"))
         files = {f["path"]: f["sha256"] for f in s1["inputs"]["files"]}
         self.assertEqual(sorted(files), sorted(os.path.join("data", sub) for sub in (
-            "lexicon/mcbpmf-data.txt", "lexicon/overlay-add.tsv", "lexicon/sandhi-add.tsv", "lexicon/names-add.tsv",
+            "lexicon/bopomola-data.txt", "lexicon/overlay-add.tsv", "lexicon/sandhi-add.tsv", "lexicon/names-add.tsv",
             "lexicon/variant-order.tsv", "lm/bigram.sjlm", "lm/kn.sjkn")))
         import hashlib
         for rel, sha in files.items():
@@ -939,7 +939,7 @@ def _make_rich_repo(base, lm_bytes, *, use_tri_v2=True):
 
     bopomofo = ["ㄊㄚ", "ㄊㄚ", "ㄏㄠˇ", "ㄒㄧㄢˋ", "ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ"]
     real_words = ["他", "她", "好", "線", "世界線"]
-    with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(lex_dir, "bopomola-data.txt"), "w", encoding="utf-8") as f:
         for r, w, sc in zip(bopomofo, real_words, (-2.0, -2.5, -2.2, -3.0, -4.0)):
             f.write(f"{r} {w} {sc}\n")
         for i in range(65):
@@ -1204,7 +1204,7 @@ class OverrideAndProvenanceTests(unittest.TestCase):
         os.makedirs(vc_dir)
         os.makedirs(ext_dir)
 
-        with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+        with open(os.path.join(lex_dir, "bopomola-data.txt"), "w", encoding="utf-8") as f:
             for r, w, sc in (("ㄊㄚ", "他", -2.0), ("ㄊㄚ", "她", -2.5), ("ㄏㄠˇ", "好", -2.2), ("ㄒㄧㄢˋ", "線", -3.0), ("ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ", "世界線", -4.0)):
                 f.write(f"{r} {w} {sc}\n")
         for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):

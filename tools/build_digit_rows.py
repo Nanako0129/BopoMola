@@ -35,7 +35,7 @@ def read_rows(root):
 
 def read_words(root):
     words = set()
-    for name, sep in (("mcbpmf-data.txt", " "), ("overlay-add.tsv", "\t")):
+    for name, sep in (("bopomola-data.txt", " "), ("overlay-add.tsv", "\t")):
         for line in (root / "data/lexicon" / name).read_text(encoding="utf-8").splitlines():
             cols = line.split(sep)
             if not line.startswith("#") and len(cols) > 1 and len(cols[1]) > 1:

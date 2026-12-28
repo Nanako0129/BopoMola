@@ -1114,7 +1114,7 @@ mod tests {
     fn a_small_record_per_path_decodes_as_a_copy_per_path_in_the_shipped_lexicon() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let (dir, lm_dir) = (root.join("data/lexicon"), root.join("data/lm"));
-        if !dir.join("mcbpmf-data.txt").exists() || !lm_dir.join("bigram.sjlm").exists() {
+        if !dir.join("bopomola-data.txt").exists() || !lm_dir.join("bigram.sjlm").exists() {
             println!("skipping the comparison in the shipped lexicon: no data/lm/bigram.sjlm");
             return;
         }

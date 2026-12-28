@@ -60,7 +60,7 @@ fn full_units(syls: &[&str]) -> Vec<Unit> {
 #[test]
 fn pattern_before_lm_loaded() {
     let lex_dir = root().join("data/lexicon");
-    if !lex_dir.join("mcbpmf-data.txt").exists() && !lex_dir.join("lexicon-core.sjlx").exists() {
+    if !lex_dir.join("bopomola-data.txt").exists() && !lex_dir.join("lexicon-core.sjlx").exists() {
         return;
     }
     let mut e = Engine::new(&lex_dir, Layout::Standard).expect("Engine::new");

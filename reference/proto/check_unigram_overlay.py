@@ -70,7 +70,7 @@ def golden_lines(name):
 
 
 def main():
-    lex = Lexicon(os.path.join(LEXDIR, "mcbpmf-data.txt"),
+    lex = Lexicon(os.path.join(LEXDIR, "bopomola-data.txt"),
                   overlay=OVERLAYS)
     dev = []
     for f in sorted(glob.glob(os.path.join(ROOT, "eval", "dev", "*.txt"))):

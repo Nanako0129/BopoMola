@@ -115,7 +115,7 @@ fn eval_school_list_rows_act_with_the_names_layer_and_are_left_out_without_it() 
     assert!(tag.contains("-nonames") && tag.contains("+wb:") && !tag_off.contains("+wb:"), "{tag} {tag_off}");
     assert!(n_on > n_off + 5, "the base rows act without the names layer: {n_off} -> {n_on}");
     assert_eq!((off[at("屏大")].as_str() == "屏大", on[at("屏大")].as_str()), (false, "屏大"), "a base row");
-    // In v1.4.0 S13 lexicon, 藝大 was promoted to mcbpmf-data.txt (`base` layer in word-boost.tsv), so both 藝大 and 屏大 remain active without --no-names and with --no-names.
+    // In v1.4.0 S13 lexicon, 藝大 was promoted to bopomola-data.txt (`base` layer in word-boost.tsv), so both 藝大 and 屏大 remain active without --no-names and with --no-names.
     assert_eq!((off[at("藝大")].as_str() == "藝大", on[at("藝大")].as_str()), (false, "藝大"), "藝大 is a base row in v1.4.0");
 }
 

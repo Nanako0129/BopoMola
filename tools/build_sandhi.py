@@ -4,7 +4,7 @@
 
 最後是口語變調的疊字陰平化（標籤 colloq，docs/spec/decoder.md §8.7）：tools/colloq-words.tsv 列出的詞，把指定位置改成陰平（同時標輕聲的音節改輕聲）。
 
-輸入 data/lexicon/mcbpmf-data.txt（小麥基底，MIT）；讀 data/lexicon/overlay-add.tsv 只為了去重。
+輸入 data/lexicon/bopomola-data.txt（小麥基底，MIT）；讀 data/lexicon/overlay-add.tsv 只為了去重。
 輸出 data/lexicon/sandhi-add.tsv，每列「讀音\\t詞\\t分數\\t標籤」（sandhi、fusion、neutral 或 colloq），依（讀音, 詞）的 UTF-8 位元組序排序。
 
 R1–R5 的規則依據：《國語辭典簡編本》〈單一音讀〉（https://dict.concised.moe.edu.tw/page.jsp?ID=55&la=0&powerMode=0 ）、
@@ -20,7 +20,7 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")
+BASE = os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")
 OVERLAY = os.path.join(ROOT, "data", "lexicon", "overlay-add.tsv")
 OUT = os.path.join(ROOT, "data", "lexicon", "sandhi-add.tsv")
 

@@ -218,7 +218,7 @@ fn a_learned_word_keeps_its_rare_reading() {
     let text = "ㄓㄢˋ 占 -3.0\nㄓㄢˋ 佔 -3.5\nㄓㄢ 佔 -1.0\n";
     let lex = Arc::new(Lexicon::parse_with(text, None).unwrap());
     let d = scratch("learned");
-    std::fs::write(d.0.join("mcbpmf-data.txt"), text).unwrap();
+    std::fs::write(d.0.join("bopomola-data.txt"), text).unwrap();
     std::fs::write(d.0.join(READING_EXEMPT_FILE), "").unwrap();
     let rd = load_reading_decode(&lex, &d.0).unwrap();
     assert!(rd.term(&lex, "ㄓㄢˋ", "佔") <= -4.99, "premise: the rare reading costs the term");

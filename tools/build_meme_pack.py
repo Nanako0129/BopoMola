@@ -595,7 +595,7 @@ MAKER_MARK = re.compile(r'〝[^〞]*〞|"[^"]*"|“[^”]*”|「[^」]*」')
 DOSE = re.compile(r"\d+(?:\.\d+)?\s*(?:mg|mcg|μg|µg|ug|iu|ml|kg|g|l|%|毫克|微克|公克|毫升|公升|國際單位|萬單位|單位)?", re.I)
 WORD_BOOST_TSV = os.path.join(B.LEX, "word-boost.tsv")      # 已在這張表的 (讀音, 詞) 不重收進詞包加分表
 BOOST_HEAD = ("# Word-boost table of the {tag} pack (docs/spec/lexicon-and-packs.md §10, §11); loaded only while the pack is on, same columns as data/lexicon/word-boost.tsv.\n"
-              "# Each row is a (reading, word) of mcbpmf-data.txt or overlay-add.tsv that the n-gram does not put first and the pack's forum counts favour. Layer `base`; the note gives the counts.\n")
+              "# Each row is a (reading, word) of bopomola-data.txt or overlay-add.tsv that the n-gram does not put first and the pack's forum counts favour. Layer `base`; the note gives the counts.\n")
 
 
 def strip_brackets(s):

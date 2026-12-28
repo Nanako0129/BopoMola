@@ -436,7 +436,7 @@ fn the_quote_bit_reads_quotes_add_tsv_only() {
 #[test]
 fn the_names_layer_is_capped_on_the_engine_path() {
     let d = tempdir("names", None);
-    for f in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "demote.tsv", "std-exempt.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
+    for f in ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "demote.tsv", "std-exempt.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
         #[cfg(unix)]
         std::os::unix::fs::symlink(root().join("data/lexicon").join(f), d.join(f)).unwrap();
         #[cfg(windows)]
@@ -531,7 +531,7 @@ fn offensive_and_political_slurs_are_absent_from_default_lexicon_and_predictions
 
     // 1. None of the 80 removed entries may appear in shipped always-on lexicon or default meme pack files.
     for (rel, word_col, by_ws) in [
-        ("data/lexicon/mcbpmf-data.txt", 1usize, true),
+        ("data/lexicon/bopomola-data.txt", 1usize, true),
         ("data/lexicon/slang-add.tsv", 0usize, false),
         ("data/lexicon/overlay-add.tsv", 1usize, false),
         ("data/lexicon/names-add.tsv", 1usize, false),

@@ -168,8 +168,10 @@ if is_same_or_inside(out_phys, bundle_phys) or is_same_or_ancestor(out_phys, bun
 
 max_bytes = 26_214_400
 
+# Live precompiled WASM bundle (v1-p35-2ff55dcc) still reads data/mcbpmf-data.txt;
+# stage the renamed repo file under that legacy name inside ASSET_SUBDIR.
 lexicon_files = [
-    'mcbpmf-data.txt',
+    ('bopomola-data.txt', 'mcbpmf-data.txt'),
     'overlay-add.tsv',
     'sandhi-add.tsv',
     'names-add.tsv',
@@ -199,7 +201,8 @@ p35_files = [
 
 sources = []
 for f in lexicon_files:
-    sources.append((f'data/{f}', os.path.join(repo_phys, 'data', 'lexicon', f)))
+    src_name, dst_name = f if isinstance(f, tuple) else (f, f)
+    sources.append((f'data/{dst_name}', os.path.join(repo_phys, 'data', 'lexicon', src_name)))
 for f in pack_files:
     sources.append((f'data/{f}', os.path.join(repo_phys, 'data', 'packs', f)))
 sources.append(('wasm/shanjie_wasm_simd128.wasm', os.path.join(bundle_phys, 'shanjie_wasm_simd128.wasm')))
@@ -294,8 +297,9 @@ cp -R "$REPO_ROOT/site/." "$TMP_STAGE/"
 STAGE_DIR="$TMP_STAGE/$ASSET_SUBDIR"
 mkdir -p "$STAGE_DIR/data" "$STAGE_DIR/wasm" "$STAGE_DIR/p35"
 
+# Keep staged destination name data/mcbpmf-data.txt for precompiled v1-p35-2ff55dcc WASM.
 LEXICON_FILES=(
-  mcbpmf-data.txt
+  "bopomola-data.txt:mcbpmf-data.txt"
   overlay-add.tsv
   sandhi-add.tsv
   names-add.tsv
@@ -325,7 +329,9 @@ P35_FILES=(
 WASM_FILE="shanjie_wasm_simd128.wasm"
 
 for f in "${LEXICON_FILES[@]}"; do
-  cp "$REPO_ROOT/data/lexicon/$f" "$STAGE_DIR/data/$f"
+  src_name="${f%%:*}"
+  dst_name="${f#*:}"
+  cp "$REPO_ROOT/data/lexicon/$src_name" "$STAGE_DIR/data/$dst_name"
 done
 for f in "${PACK_FILES[@]}"; do
   cp "$REPO_ROOT/data/packs/$f" "$STAGE_DIR/data/$f"

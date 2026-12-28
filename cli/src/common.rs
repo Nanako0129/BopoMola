@@ -200,18 +200,18 @@ mod tests {
         use core::engine::{LoadError, LoadSource};
         let data_dir = Path::new("/repo/data/lexicon");
         let packs_dir = Path::new("/repo/data/packs");
-        let extra = Path::new("/tmp/mcbpmf-data.txt");
+        let extra = Path::new("/tmp/bopomola-data.txt");
         let lex_bin = Path::new("/tmp/custom.sjlx");
 
         // Same basename as --extra-overlay, but LoadSource::DataDir must still point to data_dir.
-        let e1 = LoadError::Read { source: LoadSource::DataDir, file: "mcbpmf-data.txt".into(), kind: std::io::ErrorKind::NotFound };
+        let e1 = LoadError::Read { source: LoadSource::DataDir, file: "bopomola-data.txt".into(), kind: std::io::ErrorKind::NotFound };
         let s1 = fmt_load_error(e1, data_dir, Some(packs_dir), Some(extra), Some(lex_bin));
-        assert!(s1.contains("/repo/data/lexicon/mcbpmf-data.txt") && !s1.contains("/tmp/mcbpmf-data.txt"), "{s1}");
+        assert!(s1.contains("/repo/data/lexicon/bopomola-data.txt") && !s1.contains("/tmp/bopomola-data.txt"), "{s1}");
 
         // LoadSource::ExtraFile points to extra_file.
-        let e2 = LoadError::Read { source: LoadSource::ExtraFile, file: "mcbpmf-data.txt".into(), kind: std::io::ErrorKind::PermissionDenied };
+        let e2 = LoadError::Read { source: LoadSource::ExtraFile, file: "bopomola-data.txt".into(), kind: std::io::ErrorKind::PermissionDenied };
         let s2 = fmt_load_error(e2, data_dir, Some(packs_dir), Some(extra), Some(lex_bin));
-        assert!(s2.contains("/tmp/mcbpmf-data.txt"), "{s2}");
+        assert!(s2.contains("/tmp/bopomola-data.txt"), "{s2}");
 
         // LoadSource::LexiconBin points to lexicon_bin even when extra_file is also supplied.
         let e3 = LoadError::Parse { source: LoadSource::LexiconBin, file: "custom.sjlx".into(), detail: "bad lexicon-core.sjlx (Hash)".into() };

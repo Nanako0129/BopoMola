@@ -51,7 +51,7 @@ def norm(tok):
 def lexicon(lex=LEX):
     """常開詞庫（不含標籤 refill 的列）→ (單字 {字: {讀音: 最高分}}, 多字詞 [(詞, 音節 tuple, 來源 base／overlay)])。"""
     single, words = collections.defaultdict(dict), []
-    with open(os.path.join(lex, "mcbpmf-data.txt"), encoding="utf-8") as f:
+    with open(os.path.join(lex, "bopomola-data.txt"), encoding="utf-8") as f:
         for line in f:
             p = line.split()
             if len(p) != 3 or p[0].startswith(("#", "_")):
@@ -766,7 +766,7 @@ def named_check(w, new, kind, ref, lexw, moe_word, conc_word, moe_char, conc_cha
     return f"重編本 辭典詞條:{ref}"
 
 
-S2_INPUTS = ("moedict-revised-json", "concised-zip", "mcbpmf-data.txt", "overlay-add.tsv-without-refill", "sandhi-add.tsv",
+S2_INPUTS = ("moedict-revised-json", "concised-zip", "mcbpmf-data.txt", "overlay-add.tsv-without-refill", "sandhi-add.tsv",  # historical header key kept for reading-refill.tsv
              "names-add.tsv-without-refill", "tw-conv.tsv", "generator", "held", "cap")   # PR #485 審查：表頭記全部輸入
 
 

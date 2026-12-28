@@ -1,9 +1,9 @@
-mcbpmf-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
+bopomola-data.txt, sandhi-add.tsv, overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, english-auto.sjea, bigram.sjlm,
 classes.sjc, kn.sjkn, trigram.sjt3 and tinylm.sjtl are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
 (CC BY-SA 4.0):
 https://creativecommons.org/licenses/by-sa/4.0/
 
-mcbpmf-data.txt: self-built Traditional Taiwanese Mandarin core base lexicon incorporating restored McBopomofo 3.1.1
+bopomola-data.txt: self-built Traditional Taiwanese Mandarin core base lexicon incorporating restored McBopomofo 3.1.1
   base entries (MIT, full text in McBopomofo-MIT.txt; libtabe BSD), 12,879 `萌典補詞` headwords promoted from
   overlay-add.tsv (taken as-is from the 《重編國語辭典修訂本》 of the Ministry of Education, R.O.C., CC BY-ND 3.0
   Taiwan), Wikipedia/Wiktionary headwords (CC BY-SA 4.0), and readings checked against the Ministry of Education's
@@ -116,7 +116,7 @@ rerank-protect.tsv: written for this project and dedicated to the public domain 
 word-boost.tsv: written for this project and dedicated to the public domain (CC0 1.0); no third-party data. The school abbreviations the
   n-gram decoder lifts. It is not part of the CC BY-SA list above.
 std-exempt.tsv: the 16 (reading, character) pairs the decoder's reading term does not charge. Chosen by comparing the readings of
-  mcbpmf-data.txt with the first reading of each character in the Ministry of Education's 《國語辭典簡編本》 (12 pairs) and with
+  bopomola-data.txt with the first reading of each character in the Ministry of Education's 《國語辭典簡編本》 (12 pairs) and with
   the characters its 《重編國語辭典修訂本》 gives a single reading (4 pairs)
   (both CC BY-ND 3.0 Taiwan; only used to decide these readings, none of their data is in the file or distributed).
 bigram.sjlm: word counts from 67 public sources (counted only, no original text or private conversation data):
@@ -154,7 +154,7 @@ Copyright Google Inc., Creative Commons Attribution 3.0, https://creativecommons
 count of it is in the table. Details: GoogleBooksNgram-CC-BY-3.0.txt.
 english-auto.sjea: the compiled binary image of english.tsv; same sources and attribution.
 
-The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt incorporates McBopomofo base entries under MIT
+The program itself is Apache-2.0 (LICENSE); bopomola-data.txt incorporates McBopomofo base entries under MIT
 (McBopomofo-MIT.txt) alongside CC BY-SA 4.0 self-built entries. Details: data.md.
 
 The name-suggestion-index notice (names-add.tsv, source 1), in full:

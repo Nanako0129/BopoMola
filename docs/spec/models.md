@@ -301,7 +301,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 4.2 計數詞表與加法計數
 
-- 斷詞與期望次數用的詞庫：`mcbpmf-data.txt`＋`overlay-add.tsv`（一律在內），再加每個 `--extra-lexicon FILE`（疊加層格式 `讀音<TAB>詞<TAB>分數<TAB>來源`，可給多次）。只在 `--expected` 時允許 `--extra-lexicon`，否則是用法錯誤。名單與詞包的詞經 §4.3 篩過後以這個選項進計數。
+- 斷詞與期望次數用的詞庫：`bopomola-data.txt`＋`overlay-add.tsv`（一律在內），再加每個 `--extra-lexicon FILE`（疊加層格式 `讀音<TAB>詞<TAB>分數<TAB>來源`，可給多次）。只在 `--expected` 時允許 `--extra-lexicon`，否則是用法錯誤。名單與詞包的詞經 §4.3 篩過後以這個選項進計數。
 - 沒給 `--extra-lexicon` 時，詞庫與計數和以前逐位元組相同（`tools/test_extra_lexicon.py` 的 `test_without_option_equals_old_lexicon`）。
 - **期望次數**（`--expected`，取代最高分切分）：在詞圖（每個在詞庫裡的子字串是一條邊，分數用詞庫分數）上做前向後向（log10 空間），詞 w 在 i..j 的期望次數 = 10^(α[i] + lp + β[j] − Z)，相鄰兩詞的二元組同理，句首句尾配 `<s>`、`</s>`；單一段落裡期望次數低於 `EXPECTED_MIN` = 0.01 的詞與二元組不記；長度不到 2 的漢字段不計；詞圖沒有切法的段落整段不計。
 - **加法計數**（給了 `--extra-lexicon` 時，`run_expected`）：一般的詞與二元組照「不含額外詞庫」的詞庫（lex0）算，全部照收；額外詞庫（lex1）只「加上」額外詞自己的單詞次數，以及一端是額外詞的二元組。lex0 切不開的段落整段不計；段落裡沒有任何額外詞字串時不必算 lex1。
@@ -446,7 +446,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 9.2 判斷簡體句
 
-- 真簡體字 S：`STCharacters.txt` 的鍵，對照的值不含自己，而且不出現在 `mcbpmf-data.txt` 任何兩字以上的詞裡（單字條目也收了 个、会 這類簡體字，分數都是最低值，所以只看兩字以上的詞）。床、程、群、秘、灶 不在 S。
+- 真簡體字 S：`STCharacters.txt` 的鍵，對照的值不含自己，而且不出現在 `bopomola-data.txt` 任何兩字以上的詞裡（單字條目也收了 个、会 這類簡體字，分數都是最低值，所以只看兩字以上的詞）。床、程、群、秘、灶 不在 S。
 - 標記字 M：`STCharacters.txt` 第一個對照不是自己的鍵（含 后、于、里、台、床）。
 - 繁體證據字 T：`STCharacters.txt` 的值裡不是任何鍵的字，加上摺疊列與 `TWVariants.txt` 的目標字（為、裡、眾、啟…），扣掉 M 裡的字（么、床、灶、粽 本身是簡體鍵，不算繁體證據）。
 - 句子裡 S、M、T 的字數記為 r、m、t。`sentence_kind`：
@@ -501,7 +501,7 @@ OpenCC 的對照表（`STCharacters`、`STPhrases`、`TWVariants`、`TWPhrases`�
 
 1. 前一個輸出字是數字（〇一二三四五六七八九十百千萬兩、半形 0–9）→ 里（十萬里）。
 2. 前一個輸出字是收尾標點（`》）」』”)>`）或半形拉丁字母 → 裡（《紅樓夢》裡、body裡）。
-3. 里 前面最多 6 個輸出字（先套摺疊列）有任何長度 2～6 的結尾是詞庫 `mcbpmf-data.txt` 的詞 → 裡（學校裡）。
+3. 里 前面最多 6 個輸出字（先套摺疊列）有任何長度 2～6 的結尾是詞庫 `bopomola-data.txt` 的詞 → 裡（學校裡）。
 4. 其餘看快照同一個兩字串的寫法：log((前字裡 ＋ 1) ÷ (前字里 ＋ 1)) ＋ log((裡後字 ＋ 1) ÷ (里後字 ＋ 1)) ≥ log 10 → 裡，否則 里。前字是 里 前面最後一個輸出字（已摺疊）；後字是輸入裡 里 的下一個字經單字列轉換後的字（不看詞組），先套摺疊列；句首沒有前字、句尾沒有後字時該項為 0。
 
 - 理由：音譯名（埃里克、利比里亞）和 里 當單位時，不看上下文一律轉 裡 會錯，字典詞條要多放數萬詞進 repo 而改善很小，所以第 3 步只用詞庫。已知的誤判：句尾沒有後字時，次數不到 10 倍的 街里 維持 里。
@@ -521,10 +521,10 @@ OpenCC 的對照表（`STCharacters`、`STPhrases`、`TWVariants`、`TWPhrases`�
 
 維基前 200,000 篇的句子有一批轉換結果需要逐句校對（簡體句的 里／裡、只有標記字的繁體句裡的 于／后／并 等，以及混雜句的轉錯方向）。校對結果收成一張表：
 
-- **格式**：不進 repo 的快取檔（維基與模型輸出建出的列）。前三行固定是檔頭 `# tw-conv.tsv <SHA-256>`、`# mcbpmf-data.txt <SHA-256>`、`# entries <列數>`，其餘每一行都是資料（`#` 開頭也照樣是鍵），以第一個 Tab 切成兩欄：`轉換的輸出<TAB>校對後的句子`；第二欄空白＝這句不計數。讀表只去掉行尾的 `\n`，不 `strip()`（頭尾空白是鍵的一部分）。同一個第一欄對到兩種校對結果的不收。
+- **格式**：不進 repo 的快取檔（維基與模型輸出建出的列）。前三行固定是檔頭 `# tw-conv.tsv <SHA-256>`、`# mcbpmf-data.txt <SHA-256>`（沿用歷史檔頭標籤，核對的是目前 `bopomola-data.txt` 的雜湊）、`# entries <列數>`，其餘每一行都是資料（`#` 開頭也照樣是鍵），以第一個 Tab 切成兩欄：`轉換的輸出<TAB>校對後的句子`；第二欄空白＝這句不計數。讀表只去掉行尾的 `\n`，不 `strip()`（頭尾空白是鍵的一部分）。同一個第一欄對到兩種校對結果的不收。
 - **套用**（`article_sentences`）：`convert()` 之後查表，命中就換成第二欄（空白則不輸出這句），沒命中原樣；MediaWiki 路徑不查。含 咸 或 涌 的句子，表的鍵是 §9.7 之前的輸出（`rev9=True`）：命中時，只在兩份輸出不同的位置（就是 §9.7 動到的 咸、涌）、而且校對後的句子在那個位置還是舊字時換成新規則的字，其他位置保留校對結果；長度不同時原樣用校對結果。
 - **讀取**：每次 `load_conv()` 都讀；`article_sentences` 第一次查表時若這個程序還沒讀過（spawn 起來的子程序）就自己讀一次，所以每條經過它的路徑都一定套到表。環境變數 `SHANJIE_TW_CLEAN`：未設＝讀預設位置的檔，檔的 SHA-256 必須等於 `build_counts.py` 寫死的 `TW_CLEAN_SHA`；`off`＝空表，每個程序第一次讀時在 stderr 印一次 `tw-clean: off`；其他值＝一個路徑，不核對寫死的雜湊但仍核對檔頭。
-- **找不到表就停**：檔不存在、預設檔雜湊不符、檔頭少了三行、檔頭兩個雜湊和目前的 `tw-conv.tsv`、`mcbpmf-data.txt` 不同（轉換表或詞庫改過，要重跑缺口量測與校對）、某行沒有 Tab，都 `sys.exit`，訊息說明補救辦法與 `SHANJIE_TW_CLEAN=off`。當 `tw-conv.tsv` 或 `mcbpmf-data.txt` 異動、為下一次模型重建重產 `tw-clean` 時，`tools/lib/build_counts.py` 的寫死雜湊 `TW_CLEAN_SHA` 必須同步更新為新表的 SHA-256；在重建 `tw-clean` 之前，若本機有尚未重建的舊真實表，任何呼叫 `load_conv()` 的工具（含 `build_overlay.py --tails-only --refilter`、`build_names.py`、`build_english.py`、`build_digits.py`、`holdout_guard.py`）都須先設 `SHANJIE_TW_CLEAN=off`，否則會因 `tw-conv.tsv` 或詞庫雜湊不符而中止。CI 的 Python 作業與 `make test-python` 一律設 `SHANJIE_TW_CLEAN=off`，因為真的表不在 repo 裡；測試要用自己的小表時另設路徑。
+- **找不到表就停**：檔不存在、預設檔雜湊不符、檔頭少了三行、檔頭兩個雜湊和目前的 `tw-conv.tsv`、`bopomola-data.txt` 不同（轉換表或詞庫改過，要重跑缺口量測與校對）、某行沒有 Tab，都 `sys.exit`，訊息說明補救辦法與 `SHANJIE_TW_CLEAN=off`。當 `tw-conv.tsv` 或 `bopomola-data.txt` 異動、為下一次模型重建重產 `tw-clean` 時，`tools/lib/build_counts.py` 的寫死雜湊 `TW_CLEAN_SHA` 必須同步更新為新表的 SHA-256；在重建 `tw-clean` 之前，若本機有尚未重建的舊真實表，任何呼叫 `load_conv()` 的工具（含 `build_overlay.py --tails-only --refilter`、`build_names.py`、`build_english.py`、`build_digits.py`、`holdout_guard.py`）都須先設 `SHANJIE_TW_CLEAN=off`，否則會因 `tw-conv.tsv` 或詞庫雜湊不符而中止。CI 的 Python 作業與 `make test-python` 一律設 `SHANJIE_TW_CLEAN=off`，因為真的表不在 repo 裡；測試要用自己的小表時另設路徑。
 - **紀錄**：`tw_clean_state()` 回傳 `sha256:<表的雜湊>` 或 `off`。通語計數寫進輸出 pickle 的 `tw_clean` 與 `tw_clean_hits`（命中的第一欄集合，分片的可以聯集）並印 `tw-clean: N distinct entries hit, N replaced, N dropped`；`build_digits.py` 在輸出檔旁寫 `<輸出檔>.tw-clean`。重建時逐一核對每個模型的維基輸入紀錄都是寫死的那個雜湊、不是 `off`。
 - 範圍：只涵蓋前 200,000 篇；換 dump 或加篇數時表要重做。
 - 驗證：`test_tw_conv_guard.py` 的 `TwClean`（`test_t_first_sentence_replaced`、`test_t_empty_second_column_not_yielded`、`test_t_a_sentence_not_in_the_table_is_unchanged`、`test_r10_f_the_key_is_the_output_before_contract_12`、`test_r10_g_a_phrase_covered_xian_and_yong_stay_converted_on_a_hit`、`test_t_hash_key_is_looked_up`、`test_t_table_format_keeps_spaces_and_carriage_returns`、`test_t_hits_are_counted_per_sentence_found`、`test_t_header_hash_mismatch`、`test_t_bad_header_and_missing_tab_stop`、`test_t_missing_table_stops`、`test_t_unset_uses_the_pinned_default_and_a_placeholder_never_loads`、`test_t_off_is_the_output_before_contract_11`、`test_t_state_is_the_table_hash`、`test_t_a_spawned_process_reads_the_table_itself`、`test_t_count_through_init_hits_what_a_direct_lookup_hits`）。

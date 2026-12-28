@@ -337,7 +337,7 @@ class TermTable(Base):
 
 
 # ---------------------------------------------------------------- docs/spec/models.md §9.8: the tw-clean table
-LEXICON = os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")
+LEXICON = os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")
 IDENT = ({}, {}, 1)   # convert() with empty tables: these sentences have no marker or Simplified characters, so it leaves them as they are
 ARTICLE = "甲乙丙。丁戊己。庚辛壬。#井字。"   # four sentences: replaced, dropped, not in the table, a key that starts with #
 CLEAN_ROWS = {"甲乙丙": "甲乙丁", "丁戊己": "", "#井字": "井號"}

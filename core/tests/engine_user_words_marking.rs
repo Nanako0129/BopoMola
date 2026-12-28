@@ -1619,7 +1619,7 @@ fn a_learned_word_beside_the_added_one_stays_as_it_is() {
 fn an_added_word_comes_up_where_it_was_added() {
     let lex = core::engine::load_lexicon(&root().join("data/lexicon")).unwrap();
     let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for l in fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt")).unwrap().lines() {
+    for l in fs::read_to_string(root().join("data/lexicon/bopomola-data.txt")).unwrap().lines() {
         let f: Vec<&str> = l.split_whitespace().collect();
         if f.len() >= 2 && f[0].matches('-').count() == 1 && f[1].chars().count() == 2 && f[0].starts_with(|c| ('ㄅ'..='ㄩ').contains(&c)) {
             by.entry(f[0].replace('-', " ")).or_default().push(f[1].to_string());
@@ -2186,7 +2186,7 @@ fn the_same_keys_bring_an_added_word_up() {
     let n: usize = std::env::var("MARK_SOUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(600);
     let mut g = Rng(std::env::var("MARK_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(3));
     let mut words: Vec<Vec<String>> = Vec::new();
-    for l in fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt")).unwrap().lines() {
+    for l in fs::read_to_string(root().join("data/lexicon/bopomola-data.txt")).unwrap().lines() {
         let f: Vec<&str> = l.split(' ').collect();
         if f.len() >= 3 && f[0].starts_with(|c| ('ㄅ'..='ㄩ').contains(&c)) && (1..=4).contains(&f[1].chars().count()) && f[2].parse::<f64>().is_ok_and(|p| p > -4.6) {
             words.push(f[0].split('-').map(String::from).collect());

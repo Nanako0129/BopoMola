@@ -10,7 +10,7 @@
 
 | 檔 | 用途 |
 |---|---|
-| `data/lexicon/mcbpmf-data.txt` | 基底詞庫，每列 `讀音 詞 分數`（空白分隔；詞的字數要等於音節數，注音符號單字除外） |
+| `data/lexicon/bopomola-data.txt` | 基底詞庫，每列 `讀音 詞 分數`（空白分隔；詞的字數要等於音節數，注音符號單字除外） |
 | `data/lexicon/overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv` | 疊加層與名單層，每列四欄（讀音、詞、分數、標籤）；`names-add.tsv` 可用 `--no-names` 略過；標籤 `colloq` 的列只在 `--include-colloq-readings` 時收 |
 | `data/packs/<包>-add.tsv` | `--packs` 指定的詞包（`acg`、`it`、`meme`、`beauty`、`quotes`；`none` 為不用） |
 | `data/lexicon/variant-order.tsv` | 異體字的先後（四欄，前三欄是讀音、次要、主要，第四欄不參與計分；次要的分數被壓到主要的 0.01 以下） |
@@ -84,7 +84,7 @@ TextMap 2.0 檔：標頭（`VERSION 2.0`、`TYPE TYPING`、`READING_SEPARATOR -`
 對每個（讀音 r、詞 w），依序：
 
 1. 起點是詞庫分數（疊加層、名單層、詞包的列一併進來）。
-2. **壓上限（cap_overlay，`--no-cap-overlay` 關）**：判斷以詞（字串）為單位，不以列為單位。一個詞只要出現在 `overlay-add.tsv`、`names-add.tsv` 或非 `acg-oov` 詞包的任一列，它在每個讀音、每個來源（含 `mcbpmf-data.txt` 與 `sandhi-add.tsv`）的列都受這一步影響：通語裡有詞頻 c 時分數取 `min(分數, log10(c/N))`；通語裡沒有時扣 1.0，但這個詞也出現在非 `acg-oov` 詞包的列裡時不扣。只出現在 `mcbpmf-data.txt` 或 `sandhi-add.tsv` 的詞不壓、不扣。一個詞只要出現在 `acg-oov` 詞包的任一列，它所有的列都不壓、不扣，也不參與下面的混合。
+2. **壓上限（cap_overlay，`--no-cap-overlay` 關）**：判斷以詞（字串）為單位，不以列為單位。一個詞只要出現在 `overlay-add.tsv`、`names-add.tsv` 或非 `acg-oov` 詞包的任一列，它在每個讀音、每個來源（含 `bopomola-data.txt` 與 `sandhi-add.tsv`）的列都受這一步影響：通語裡有詞頻 c 時分數取 `min(分數, log10(c/N))`；通語裡沒有時扣 1.0，但這個詞也出現在非 `acg-oov` 詞包的列裡時不扣。只出現在 `bopomola-data.txt` 或 `sandhi-add.tsv` 的詞不壓、不扣。一個詞只要出現在 `acg-oov` 詞包的任一列，它所有的列都不壓、不扣，也不參與下面的混合。
 3. 套異體順序。
 4. **混合通語詞頻（`--uni-lam` λ）**：若詞在通語裡有詞頻，`p1 = c/N`；有 `kn.sjkn` 時 `p1 = β·(n₁₊(w)+1)/T + (1−β)·p1`（β 是 `--kn-beta`，n₁₊ 是接續類型數，T 是側檔總數，字詞表前兩個保留詞不混）；有 `--colloq-uni-w` 時再與常談詞頻混合。分數成為 `λ·log10(p1) + (1−λ)·原分數`。通語沒有而常談有的詞，把原分數換成機率後與常談混合（細節在程式 `build_textmap` 的第 3 步）。
 5. `--len-bonus`：每多一個字加這個值（預設 0）。
@@ -169,7 +169,7 @@ TSV，每列 `讀音<TAB>值<TAB>前文<TAB>機率[<TAB>來源]`，第一列若�
 `tools/test_vanguard_textmap.py`（`make test-python` 與 CI 的 numpy venv 步驟都跑）：
 
 - 單元：格子的跳脫與嚴格解碼、`parse_extra_ngrams`（含空前文）、`override_unigram_lines`、`override_contextual_lines`、檢查器接受合法檔並拒絕各種壞檔。
-- 端對端：在暫存資料夾建一個合成的小 repo 根（`eval/golden/kn-tiny/lexicon.txt` 當 `mcbpmf-data.txt`、kn-tiny 的 `bigram.sjlm` 與 `kn.sjkn`、空的疊加層、變調、名單與異體表，`--packs none --bi-min-count 1 --bi-min-ctx 1`），以子程序跑三種模式（`--out-txtmap`、`--out-dict`、`--base-txtmap`）並通過自我驗證；`build_stats.json` 遞迴檢查沒有絕對路徑、`inputs` 的雜湊與 git 欄位正確；寫進工作樹內（含經符號連結）被拒絕；`--out-dict` 沒給 `--companion-dir` 被拒絕。
+- 端對端：在暫存資料夾建一個合成的小 repo 根（`eval/golden/kn-tiny/lexicon.txt` 當 `bopomola-data.txt`、kn-tiny 的 `bigram.sjlm` 與 `kn.sjkn`、空的疊加層、變調、名單與異體表，`--packs none --bi-min-count 1 --bi-min-ctx 1`），以子程序跑三種模式（`--out-txtmap`、`--out-dict`、`--base-txtmap`）並通過自我驗證；`build_stats.json` 遞迴檢查沒有絕對路徑、`inputs` 的雜湊與 git 欄位正確；寫進工作樹內（含經符號連結）被拒絕；`--out-dict` 沒給 `--companion-dir` 被拒絕。
 - 簡體欄與作者標記：用合成的小 OpenCC 表（測試時把 `OPENCC_SHA256` 暫時換成合成表的雜湊，不讀真表，沒有因真表缺席而跳過的測試）在同一個程序裡建置：轉換函式（最長比對優先、字表後備、無列的字原樣、多值取第一個）、B 行簡體格與去重、同簡體詞的兩個繁體分數各留一行、typeID 5 的鏡像與同鍵取高分、行序、檢查器接受 typeID 5 並拒絕破壞鏡像的檔、不開 `--simplified` 時整份輸出等於開了之後拿掉簡體格、typeID 5 行與 meta 行、`--vendor` 的鍵與 `VALUES` 行、`build_stats.json` 無絕對路徑；以子程序用真常數跑命令列：OpenCC 雜湊不符、缺檔、`--vendor` 含 TAB 或空字串、`--base-txtmap` 加 `--simplified` 或 `--vendor`，結束碼都是 2。
 - 唯音 5.1.0 的三表與建置 meta（`ThirdPartyTablesAndBuildMeta`，用一個真的 git repo 當合成資料根目錄）：`--build-meta` 寫出的三行與 `KEY_LINE_MAP` 的三個鍵逐字正確、秒數等於 `git log -1 --format=%ct`、再建一次逐位元組相同、已追蹤檔有未提交改動時結束碼 2（未追蹤的檔不算）、根目錄不是 git 工作樹時結束碼 2、`--base-txtmap --build-meta` 結束碼 2；自我檢查接受真的輸出、並對注入的 typeID 4、7、8、9 行與 `DEFAULT_PROB_` 標頭結束碼 2；`--base-txtmap` 模式用含 typeID 7 行與 `DEFAULT_PROB_7` 的原廠形狀檔照舊結束碼 0。
 - 原廠檔比對：用合成的小原廠檔涵蓋全部通過、某類原廠大於 0 而輸出為 0 且不在允許清單（2）、同上但在允許清單（0）、原廠多一個標頭鍵輸出沒有（2）、原廠有一行分不進任何類別（2，訊息有行號），加命令列的通過與失敗各一次；另一支測試讀 §8.3 的清單，和 `FACTORY_ABSENT_OK` 逐項比對（多一項或少一項都失敗）。
@@ -209,7 +209,7 @@ python3 <工具> --shanjie-root <那個 worktree> --out-txtmap <輸出資料夾>
 
 輸出整份以 CC BY-SA 4.0 散布。開 `--simplified` 時簡體字形由 OpenCC 的 `TSPhrases.txt`、`TSCharacters.txt`（Apache-2.0）轉出，兩個表不在 repo 內、也不在輸出檔裡。裡面含：
 
-- MIT 的成分：小麥注音的 `mcbpmf-data.txt` 與 `sandhi-add.tsv`，全文在 `LICENSES/McBopomofo-MIT.txt`；
+- MIT 的成分：小麥注音的 `bopomola-data.txt` 與 `sandhi-add.tsv`，全文在 `LICENSES/McBopomofo-MIT.txt`；
 - BSD 的成分：libtabe 的片語；
 - 定版帶了名單層與資訊詞包，所以也含 name-suggestion-index 的成分（BSD-3-Clause，全文在 `LICENSES/name-suggestion-index-BSD-3-Clause.txt`，要保留版權聲明、不得以其作者名義背書），與政府資料開放授權條款第 1 版的成分（名單層、資訊詞包，要標示提供機關）。
 

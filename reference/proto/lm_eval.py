@@ -149,7 +149,7 @@ def main():
     kn = kn_side(a.lm, a.kn, a.no_kn)   # loaded and validated in every case the CLI loads it, the table or not
     if not kn and a.kn_beta is not None:   # 空字串（未設定的變數）也算沒給
         ap.error("--kn-beta needs --kn")
-    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"),
+    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"),
                        overlay=ime.overlays(a.extra_overlay), variants=ime.VARIANT_TSV)
     lm = load_lm(a.lm, base, not a.no_classes, kn, a.kn_beta)
     lm = L.profile_lm(lm, a.profile)   # formal's β is FORMAL_KN_BETA (Rust Lm::scoring)

@@ -56,7 +56,7 @@
 
 | 輸入 | 內容 | 授權 |
 |---|---|---|
-| `data/lexicon/mcbpmf-data.txt` | 小麥注音 3.1.1 的 `data.txt`，基底詞庫（在 repo 裡） | MIT |
+| `data/lexicon/bopomola-data.txt` | 小麥注音 3.1.1 的 `data.txt`，基底詞庫（在 repo 裡） | MIT |
 | `data/lexicon/overlay-add.tsv` | 疊加層：維基與維基詞典的標題，由 `tools/build_overlay.py` 從標題 dump 產生（在 repo 裡） | CC BY-SA 4.0 |
 | `data/lexicon/sandhi-add.tsv` | 「一」「不」等的變調讀音（`docs/spec/decoder.md` §8.1）。計數時的詞庫**不含**它（只讀基底、疊加層與 `--extra-lexicon`）；`tools/build_lm.py` 的異體合併用 `ime.OVERLAYS`，含它 | MIT |
 | OpenCC 對照表 | commit `3ac34aa439a9908dd49fa92b5174b46314787ac2` 的 `STCharacters.txt`、`TWVariants.txt`、`STPhrases.txt`、`TWPhrases.txt`；`tools/lib/build_counts.py` 讀之前核對雜湊，不符就中止 | Apache-2.0 |

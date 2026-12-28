@@ -847,10 +847,10 @@ mod tests {
 
     fn repo_lexicon() -> Option<std::sync::Arc<Lexicon>> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/lexicon");
-        if !dir.join("mcbpmf-data.txt").exists() {
+        if !dir.join("bopomola-data.txt").exists() {
             return None;
         }
-        Some(crate::engine::load_lexicon(&dir).expect("data/lexicon should load when mcbpmf-data.txt exists"))
+        Some(crate::engine::load_lexicon(&dir).expect("data/lexicon should load when bopomola-data.txt exists"))
     }
 
     /// `build` against the build with a map, field by field.

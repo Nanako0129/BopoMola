@@ -472,7 +472,7 @@ fn a_weak_lexicon_word_does_not_block_the_new_word() {
 }
 
 /// The lexicon of the gate includes the names layer. 拔馬 (names-add.tsv, -5.17) is the only lexicon word
-/// under ㄅㄚˊ ㄇㄚˇ (湯臣 moved into mcbpmf-data.txt in S13), so re-picking 馬 to 碼 learns no 拔碼 that would cover the name.
+/// under ㄅㄚˊ ㄇㄚˇ (湯臣 moved into bopomola-data.txt in S13), so re-picking 馬 to 碼 learns no 拔碼 that would cover the name.
 #[test]
 fn a_names_layer_word_blocks_the_new_word() {
     assert_eq!(spell_and_commit("", "ㄅㄚˊ ㄇㄚˇ", "拔碼"), Vec::<String>::new());

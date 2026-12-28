@@ -473,7 +473,7 @@ MEME_ADD = os.path.join(bap.PACKS, "meme-add.tsv")
 
 def known_words(lex_dir=LEX, acg_add=ACG_ADD, meme_add=MEME_ADD, it_add=None, beauty_add=None, quotes_add=None):
     """基底詞庫與全部 8 份疊加／詞包詞檔的詞（任何讀音下；不含 names-add.tsv 本身）。"""
-    base = bap.base_lexicon() if lex_dir == LEX else ime.Lexicon(os.path.join(lex_dir, "mcbpmf-data.txt"))
+    base = bap.base_lexicon() if lex_dir == LEX else ime.Lexicon(os.path.join(lex_dir, "bopomola-data.txt"))
     pack = lambda p, name: (os.path.join(bap.PACKS, name) if lex_dir == LEX else os.path.join(lex_dir, name)) if p is None else p
     out = set(base.by_word) | file_words(os.path.join(lex_dir, "overlay-add.tsv")) | file_words(os.path.join(lex_dir, "sandhi-add.tsv"))
     for p in (acg_add, pack(it_add, "it-add.tsv"), meme_add, pack(beauty_add, "beauty-add.tsv"), pack(quotes_add, "quotes-add.tsv")):
@@ -766,7 +766,7 @@ def append_creators(lex_dir=LEX, creators=CREATORS, acg_add=ACG_ADD, it_add=bo.I
         stray = sorted({w for _n, kind, w, *_ in bo.read_refill(refill) if kind == "twin" and w in tail})
         if stray:
             raise SystemExit(f"{refill}: twins of creator, store or school-list names: {' '.join(stray)}; change the reading in their own source file instead")
-    base = base or (bap.base_lexicon() if lex_dir == LEX else ime.Lexicon(path("mcbpmf-data.txt")))
+    base = base or (bap.base_lexicon() if lex_dir == LEX else ime.Lexicon(path("bopomola-data.txt")))
     # 孿生列只給名單層本身的名字（檔尾以外的列）；creator、store、school-list 的名字要換讀音，改它們自己的來源檔
     refill_add = refill_names_rows(add, refill, {s for syls in base.by_reading for s in syls}) if refill else []
     if not (creator_lines(creators) or creator_lines(stores) or creator_lines(schools) or refill_add or had_refill):

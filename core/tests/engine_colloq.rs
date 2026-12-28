@@ -147,7 +147,7 @@ fn every_neutral_syllable_of_the_word_list_is_accepted_after_a_syllable() {
         },
     );
     let mut seen = std::collections::BTreeSet::new();
-    for f in ["mcbpmf-data.txt", "overlay-add.tsv"] {
+    for f in ["bopomola-data.txt", "overlay-add.tsv"] {
         for l in std::fs::read_to_string(root().join("data/lexicon").join(f)).unwrap().lines() {
             let c: Vec<&str> = l.split_whitespace().collect();
             if let Some(ps) = c.get(1).and_then(|w| at.get(w)) {

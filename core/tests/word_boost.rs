@@ -98,7 +98,7 @@ fn first_row(file: &str, tag: &str) -> (String, String) {
 /// Whether (reading, word) is a row of the base or of overlay-add.tsv (the test's own scan).
 fn in_base_or_overlay(word: &str, reading: &str) -> bool {
     let r = reading.replace(' ', "-");
-    let base = std::fs::read_to_string(lexicon_dir().join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(lexicon_dir().join("bopomola-data.txt")).unwrap();
     let overlay = std::fs::read_to_string(lexicon_dir().join("overlay-add.tsv")).unwrap();
     base.lines().any(|l| l.split_whitespace().take(2).eq([r.as_str(), word])) || overlay.lines().any(|l| l.split('\t').take(2).eq([r.as_str(), word]))
 }

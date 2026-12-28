@@ -17,7 +17,7 @@ mod oracle;
 pub const LAMBDA: f64 = 2.0;
 /// Clip of one single-character word's term: at least -CAP (R1 README: c 4, the clip of P5's cell `lex,1.0,4`).
 pub const CAP: f64 = 4.0;
-/// The score `data/lexicon/mcbpmf-data.txt` gives a single character's secondary reading it has no count for (the reading-decode research's `LEX_FLOOR`).
+/// The score `data/lexicon/bopomola-data.txt` gives a single character's secondary reading it has no count for (the reading-decode research's `LEX_FLOOR`).
 /// A pair at this score (or at the lexicon's `no_count` mode score below `LEX_FLOOR` when the character has a counted reading) is estimated from the
 /// multi-character words instead (`ReadingDecode::new`); the value is not capped there (only the term's `CAP` clips it).
 pub const LEX_FLOOR: f64 = -6.8;
@@ -68,7 +68,7 @@ fn is_floor_pair(score: f64, best: f64, no_count: Option<f64>) -> bool {
 
 /// The mc table of a lexicon (the research's `floor_mc` over `mc_logp`), for the uncounted single-character floor pairs (`is_floor_pair`), plus
 /// the lexicon's `no_count` mode score: M(r, w) = 10^s(r, w) + the mass 10^s of every multi-character word of `base` (the text of
-/// `mcbpmf-data.txt` alone, the same rows `Lexicon::parse_with` reads), once per position whose character is w and whose syllable is r;
+/// `bopomola-data.txt` alone, the same rows `Lexicon::parse_with` reads), once per position whose character is w and whose syllable is r;
 /// the value is `log10 M(r, w)` minus the largest over w's readings in `lex` (not capped). A (reading, word) that repeats in `base`
 /// counts once, at its largest score; the masses add up in the order the pairs first occur in the file, which is the order the research sums in.
 /// Keyed by (syllable id, character).
@@ -185,7 +185,7 @@ thread_local! {
     static GROWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The multi-character rows of `mcbpmf-data.txt` with at least one character `keep` accepts, one per (reading, word) at its largest score, in
+/// The multi-character rows of `bopomola-data.txt` with at least one character `keep` accepts, one per (reading, word) at its largest score, in
 /// first-occurrence order (the rows `Lexicon::parse_with` reads). The callers sum only over the characters they keep, so a row without one adds nothing;
 /// leaving it out keeps the load's transient memory to the rows that count. Flat lists, not a box a reading, word and key: tens of thousands of small
 /// blocks that live together and die together leave their pages in the process after the load (contract load-heap-1).
@@ -346,7 +346,7 @@ pub(crate) fn parse_exempt(text: &str) -> Result<HashSet<(String, char)>, String
 }
 
 /// What the decoder needs for the reading term besides the lexicon: the mc values of the floor pairs. Built once from the lexicon and the text of
-/// `mcbpmf-data.txt`, read-only afterwards.
+/// `bopomola-data.txt`, read-only afterwards.
 pub struct ReadingDecode {
     floor_mc: HashMap<(u32, char), f64>,
     /// The lexicon's no-count mode score (computed once in `build_floor_mc` and reused by `logp_with` and `with_syllable_norm`).
@@ -374,7 +374,7 @@ impl ReadingDecode {
         Self::new_from_reader(lex, base_text.as_bytes()).expect("a byte slice is valid UTF-8 and reads without error")
     }
 
-    /// `new` with the text of `mcbpmf-data.txt` read line by line (`engine::load_reading_decode`), so the 7.5 MB file is never held whole. The
+    /// `new` with the text of `bopomola-data.txt` read line by line (`engine::load_reading_decode`), so the 7.5 MB file is never held whole. The
     /// same table, bit for bit; an error of the reader (the file is not UTF-8, an I/O error) is returned, also when no character needs the rows.
     pub fn new_from_reader(lex: &Lexicon, base: impl BufRead) -> std::io::Result<ReadingDecode> {
         let (floor_mc, no_count) = build_floor_mc(lex, base)?;
@@ -439,7 +439,7 @@ impl ReadingDecode {
     /// Reading counts B, variant T3b. A character with at least two single-character readings whose t are all 0 now (so after the exemptions, which is why
     /// this runs after `with_exempt`) and that is a 聲韻字 (at least two of those readings differ once the tone marks are taken away, not only in tone)
     /// gets, for each reading r, t(r) = log10((m(r) + EPS) / (max m + EPS)) where m(r) is the sum of 10^score over the rows of `base_text` (the text
-    /// of `mcbpmf-data.txt`) of at least two characters that read the character r at some position, once per (reading, word) at its largest score, summed
+    /// of `bopomola-data.txt`) of at least two characters that read the character r at some position, once per (reading, word) at its largest score, summed
     /// in the order the pairs first occur. Only a t <= `-MASS_MIN_DEDUCTION` is adopted; the other readings, a character no such row reads (all m 0),
     /// the exempt pairs and the `SANDHI` readings stay at 0. `logp` then answers the adopted t.
     pub fn with_mass(self, lex: &Lexicon, base_text: &str) -> ReadingDecode {
@@ -622,13 +622,13 @@ pub(crate) mod test_support {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// `base` is the text of `mcbpmf-data.txt` (the lexicon is parsed from it, plus `overlay` when given), `exempt` that of `std-exempt.tsv`.
+    /// `base` is the text of `bopomola-data.txt` (the lexicon is parsed from it, plus `overlay` when given), `exempt` that of `std-exempt.tsv`.
     /// `Err` is the loader's error as a string.
     pub fn try_built(base: &str, overlay: Option<&str>, exempt: &str) -> Result<(Lexicon, ReadingDecode), String> {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("shanjie-reading-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("mcbpmf-data.txt"), base).unwrap();
+        std::fs::write(dir.join("bopomola-data.txt"), base).unwrap();
         std::fs::write(dir.join(crate::engine::READING_EXEMPT_FILE), exempt).unwrap();
         let lex = Lexicon::parse_with(base, overlay).unwrap();
         let rd = crate::engine::load_reading_decode(&lex, &dir).map_err(|e| e.to_string());
@@ -1133,7 +1133,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data");
         let (dir, packs) = (root.join("lexicon"), root.join("packs"));
         let text = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-        let (base, exempt) = (text("mcbpmf-data.txt"), text(crate::engine::READING_EXEMPT_FILE));
+        let (base, exempt) = (text("bopomola-data.txt"), text(crate::engine::READING_EXEMPT_FILE));
         for mask in [0, 29, crate::engine::PACK_ALL, 0b10_0110, 0b1_0101_0010, 0b1000_1001] {
             let lex = crate::engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap().0;
             GROWN.with(|g| g.set(0));

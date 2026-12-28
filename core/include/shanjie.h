@@ -70,7 +70,7 @@
  *    sandhi-add.tsv: shanjie_engine_new / _new_packs read it into the lexicon and shanjie_engine_load_lm reads it again to cap
  *    its words like overlay-add.tsv's; missing or unreadable, either call fails with 3.
  *  - data_dir may hold lexicon-core.sjlx (the always-on lexicon precompiled, docs/spec/lexicon-binary.md): when it is there,
- *    shanjie_engine_new / _new_packs map it read-only instead of building the lexicon from mcbpmf-data.txt, overlay-add.tsv,
+ *    shanjie_engine_new / _new_packs map it read-only instead of building the lexicon from bopomola-data.txt, overlay-add.tsv,
  *    sandhi-add.tsv and names-add.tsv; a file that fails a check, was built with other settings, or whose header records a size
  *    of one of those texts or variant-order.tsv that differs from the file in data_dir fails with 3 (never the texts instead).
  *    The texts must stay: their sizes are compared, and shanjie_engine_load_lm and the reading table read them. While anything still holds the mapping
@@ -88,7 +88,7 @@
  *    the user taught keeps its learned place). shanjie_engine_new / _new_packs read it into the lexicon: missing, unreadable, malformed, or a row naming a
  *    spelling the lexicon lacks under that reading fails with 3. shanjie_engine_load_lm reads it again: missing, unreadable or malformed fails with 3 (its
  *    rows were checked against the lexicon at creation). No switch or setting.
- *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with mcbpmf-data.txt, to build the
+ *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with bopomola-data.txt, to build the
  *    reading table of the n-gram decoder (every single-character word's path score gains a term for a rare reading of that character;
  *    the rows of std-exempt.tsv, syllable TAB character, are readings that cost nothing). Missing, unreadable or malformed, the load fails with 3,
  *    never a silent decoder without the exemptions. The term has no switch or setting of its own.
@@ -99,7 +99,7 @@
  *    `school-list`), words whose term gains one fixed value each time a path of the n-gram decoder uses them under that reading (so the
  *    display and the n-gram scores of a rerank job hold it; the candidate window and the prediction row do not).
  *    No entry and no lexicon score changes. Missing: the feature is off and nothing is reported. There but unreadable, malformed, a
- *    (reading, word) twice, a `base` row that is a row of neither mcbpmf-data.txt nor overlay-add.tsv, or a `school-list` row that is no
+ *    (reading, word) twice, a `base` row that is a row of neither bopomola-data.txt nor overlay-add.tsv, or a `school-list` row that is no
  *    `school-list` row of names-add.tsv: shanjie_engine_new / _new_packs fail with 3. shanjie_engine_load_lm does not read it again. No
  *    switch, setting or function of its own.
  *  - Load the LM once at startup while the composition is empty: loading does not recompute the
@@ -401,7 +401,7 @@ int32_t shanjie_engine_set_vertical_expand(ShanjieEngine *engine, int32_t on, Sh
 int32_t shanjie_engine_page(ShanjieEngine *engine, int32_t delta, ShanjieOutput **out); // -1 or 1; returns a snapshot
 // punctuation layout (docs/spec/keys-and-composition.md §8.1): set_punct_layout 0, 1, 2 or 3 (2 for 4+, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""; nothing shown changes); 1 when engine or out is NULL. 0 is
-//   Apple Zhuyin's punctuation keys. 1 is McBopomofo's, from its lexicon data/lexicon/mcbpmf-data.txt: ten cells differ and every other key
+//   Apple Zhuyin's punctuation keys. 1 is McBopomofo's, from its lexicon data/lexicon/bopomola-data.txt: ten cells differ and every other key
 //   is as with 0. ' is U+3001 (0: U+2018), SHIFT+' U+FF1B (0: U+201C), \ U+FF3C (0: U+3001), and SHIFT+2 to SHIFT+8 are U+FF20 U+FF03 U+FF04
 //   U+FF05 U+FE3F U+FF06 U+FF0A (0: no punctuation, rules 21 and 22). The added keys are rule 2 keys like the others (the unfinished syllable
 //   goes, a window closes, the mark goes into the composition), an unshifted one only where it is no Zhuyin or tone key of the keyboard layout
@@ -892,7 +892,7 @@ int32_t shanjie_engine_load_tinylm(ShanjieEngine *engine, const char *path);
 //   (docs/spec/decoder.md §3.5): while an engine has it loaded it must not be truncated or rewritten in place (replace by rename on Unix, after
 //   release on Windows).
 //   The engine takes the word sets of its k term
-//   from the lexicon it was created with (built from mcbpmf-data.txt, overlay-add.tsv and the pack rows it was created with; those files are not read
+//   from the lexicon it was created with (built from bopomola-data.txt, overlay-add.tsv and the pack rows it was created with; those files are not read
 //   again). May be
 //   called before or after load_lm and load_tinylm (the table does not depend on them). The term applies per job, only with the chat
 //   profile, at any of the three rerank strengths (each with its own alpha, tau and delta: docs/spec/semantic-rerank.md §4.4) and a small
@@ -1030,10 +1030,10 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 //   word-boost table packs_dir/<pack>-boost.tsv when it and the pack's -add.tsv are there (read again at every call and merged with word-boost.tsv's table; a table
 //   of a pack that is off is not read, and the shared parts hold word-boost.tsv's table alone) and its protect table packs_dir/<pack>-protect.tsv
 //   when it and the pack's -add.tsv are there (a bad row returns 3). It does not read
-//   mcbpmf-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except mcbpmf-data.txt
-//   when the reading table cannot be reused and is built again (line by line), and mcbpmf-data.txt, overlay-add.tsv and names-add.tsv
+//   bopomola-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except bopomola-data.txt
+//   when the reading table cannot be reused and is built again (line by line), and bopomola-data.txt, overlay-add.tsv and names-add.tsv
 //   (line by line) when word-boost.tsv no longer holds the bytes the source engine read, to check its rows against them again (a pack's boost
-//   table is checked against mcbpmf-data.txt and overlay-add.tsv, line by line, at every call). The prediction index, the digit and word tables are built again for the layer. Every step must
+//   table is checked against bopomola-data.txt and overlay-add.tsv, line by line, at every call). The prediction index, the digit and word tables are built again for the layer. Every step must
 //   succeed: any failure returns non-zero with *out NULL and no engine (never one without a model). Codes as shanjie_engine_new_packs:
 //   1 shared or out NULL (or packs_dir NULL with a non-zero mask); 2 layout or packs out of range, or packs_dir not UTF-8; 3 a
 //   file cannot be read or parsed; 4 internal. The new engine is in the state new_packs plus the three load calls leave: default

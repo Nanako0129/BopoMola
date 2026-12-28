@@ -1739,7 +1739,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
 ///
 /// Preserves all 10 rows of `core::engine::DEFAULT_PUNCT` verbatim (`，`, `。`, `：`, `「`, `」`,
 /// `、`, `『`, `』`, `‘`, `“`), extends with public MIT-sourced `……` / `⋯⋯` / `…` / `——` / `—`
-/// from `data/lexicon/mcbpmf-data.txt`, and adds the 7 `MS_DEFAULT_PUNCT` rows (`【`, `】`, `；`,
+/// from `data/lexicon/bopomola-data.txt`, and adds the 7 `MS_DEFAULT_PUNCT` rows (`【`, `】`, `；`,
 /// `｛`, `｝`, `［`, `］`) so Windows default `key_scheme == 1` reaches all 19 everyday Taiwan marks
 /// within page 1 (both via `Ctrl+`/`Ctrl+Shift+` and via backtick leader `` ` ``+`[`/`]`):
 /// - `。` appends `……` (U+2026 U+2026), `⋯⋯` (U+22EF U+22EF), and `…` (U+2026)

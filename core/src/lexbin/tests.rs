@@ -726,7 +726,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// A data directory with the small lexicon's text files (and an empty rerank-protect list, which the loader reads).
 fn small_dir(name: &str) -> std::path::PathBuf {
     let d = scratch(name);
-    for (f, t) in [("mcbpmf-data.txt", BASE), ("overlay-add.tsv", OVERLAY), ("sandhi-add.tsv", "ㄅㄚ\t捌\t-6\t0\n"), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", VARIANTS), ("rerank-protect.tsv", "")] {
+    for (f, t) in [("bopomola-data.txt", BASE), ("overlay-add.tsv", OVERLAY), ("sandhi-add.tsv", "ㄅㄚ\t捌\t-6\t0\n"), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", VARIANTS), ("rerank-protect.tsv", "")] {
         std::fs::write(d.join(f), t).unwrap();
     }
     d
@@ -1222,7 +1222,7 @@ fn the_digit_table_is_an_optional_source() {
 fn build_image_and_open_refuse_non_regular_sources_without_blocking() {
     let delta = crate::tone3::neutral_delta();
     for kind in ["fifo", "dir"] {
-        for file in ["mcbpmf-data.txt", "variant-order.tsv", DIGITS_FILE] {
+        for file in ["bopomola-data.txt", "variant-order.tsv", DIGITS_FILE] {
             // `build_image` must fail immediately before `load_lexicon_core_text` and name the source file.
             let d = small_dir(&format!("nonreg-build-{kind}-{file}"));
             let target = d.join(file);
@@ -1606,7 +1606,7 @@ fn lookup_dirs_and_single_read_range_exact_equivalence() {
     );
 
     let d = small_dir("lookup-dirs-equiv");
-    std::fs::write(d.join("mcbpmf-data.txt"), &base_txt).unwrap();
+    std::fs::write(d.join("bopomola-data.txt"), &base_txt).unwrap();
     std::fs::write(d.join("overlay-add.tsv"), &overlay_txt).unwrap();
     std::fs::write(d.join("sandhi-add.tsv"), "").unwrap();
     std::fs::write(d.join("names-add.tsv"), "").unwrap();

@@ -52,7 +52,7 @@ import build_sandhi  # noqa: E402
 import ime  # noqa: E402
 import readings  # noqa: E402  萌典路徑
 
-BASE = os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")
+BASE = os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")
 OUT = os.path.join(ROOT, "data", "lexicon", "overlay-add.tsv")
 DROP = os.path.join(ROOT, "data", "lexicon", "overlay-drop.tsv")   # docs/spec/lexicon-and-packs.md §2.3：審過的移除清單（詞、基底的正確寫法或 -、備註），產生的列裡不寫
 TWIN_KEEP = os.path.join(ROOT, "data", "lexicon", "overlay-twin-keep.tsv")   # docs/spec/lexicon-and-packs.md §2.3：台灣正常寫法例外清單（詞、讀音、理由），在簡繁詞組表裡也不拿掉
@@ -758,7 +758,7 @@ def is_valid_single_refill_syllable(syl: str, base_syls: set[str], base_rimes: s
 
 
 def base_tones(path=BASE):
-    """字 → [(讀音, 分數)]：基底裡這個字當單字詞的非輕聲讀音，照這個字自己的列在 mcbpmf-data.txt 裡的順序。輕聲換本調用（tone_row）。"""
+    """字 → [(讀音, 分數)]：基底裡這個字當單字詞的非輕聲讀音，照這個字自己的列在 bopomola-data.txt 裡的順序。輕聲換本調用（tone_row）。"""
     out = collections.defaultdict(list)
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -773,7 +773,7 @@ def tone_row(w, syls, tones, given=None):
     """syls 有輕聲時回 (換成本調的讀音 list 或 None, 依據)，沒有輕聲回 (None, None)。依據：簡編本變（given，簡編本自己給的本調，直接用它）／同韻最高分
     （有的位置沒有同韻讀音，那個位置保留輕聲，依據另註）／沒有同韻的非輕聲讀音（沒有任何位置能換：回 None，不寫第二列）。
     本調的規則和 docs/spec/decoder.md §8.3 相同：輕聲音節的本調＝這個字的非輕聲單字讀音裡同韻（去掉聲調符號後相同）分數最高的；
-    平手取這個字自己的列在 mcbpmf-data.txt 裡最前面的（tones 的串列順序，max 取第一個）；沒有同韻的非輕聲讀音時那個位置保留輕聲
+    平手取這個字自己的列在 bopomola-data.txt 裡最前面的（tones 的串列順序，max 取第一個）；沒有同韻的非輕聲讀音時那個位置保留輕聲
     （核心不收沒有聲調的 ㄉㄜ、ㄌㄜ，一聲的後備寫了也打不到）。結果過 normalize。"""
     pos = [i for i, s in enumerate(syls) if s.endswith("˙")]
     if not pos:

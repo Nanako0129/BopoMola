@@ -27,7 +27,7 @@ def main():
     ap.add_argument("--dump")
     a = ap.parse_args()
     rows = rows_of([a.rows])
-    lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=None)
+    lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=None)
     top1, o64, firsts = 0, 0, []
     dump = open(a.dump, "w", encoding="utf-8") if a.dump else None
     for i, (t, syls) in enumerate(rows, 1):

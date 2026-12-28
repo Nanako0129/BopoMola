@@ -220,7 +220,7 @@ fn shipping_sj_sr_11_is_unpaired_with_historical_colloquial_table() {
 }
 
 /// k counts the words of the packs the engine was built with: a word only the acg pack has is in k with the pack and not without it.
-/// The row below is the first row of the pack, which overlay-add.tsv and mcbpmf-data.txt do not have.
+/// The row below is the first row of the pack, which overlay-add.tsv and bopomola-data.txt do not have.
 #[test]
 fn k_counts_the_pack_words_the_engine_was_built_with() {
     let tl = data("tinylm.sjtl");
