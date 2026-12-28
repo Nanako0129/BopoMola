@@ -230,7 +230,11 @@ class DocFactsTests(unittest.TestCase):
         for old in (shell, whole):
             self.refused(self.check(self.with_values({old: f"{float(old) + 9:.1f}"}, (README, ENGLISH)) | {HOW: how.replace(f"{old}<", f"{float(old) + 9:.1f}<")}), "right after typing the engine and the shell are")
         self.refused(self.replaced(README, f"| `{shell}` |", f"| `{float(shell) + 9:.1f}` |"), "README.md: the first table of the memory breakdown has")
-        for rel in (README, ENGLISH):
+        near = f"{float(shell) + 0.1:.1f}"  # what rounding may leave
+        self.assertEqual(self.check(self.with_values({shell: near}, (README, ENGLISH)) | {HOW: how.replace(f'<td class="num">{shell}</td><td', f'<td class="num">{near}</td><td', 1)}), [])
+        for rel, cell in ((README, "| **核心引擎** | "), (ENGLISH, "| **Core engine** | ")):
+            for more in ("187.8 MiB ", "v1.3.2 "):
+                self.refused(self.replaced(rel, cell, cell + more), f"{rel}: the first table of the memory breakdown has")
             for wrong in (f"{shell}9", f"-{shell}"):
                 self.refused(self.replaced(rel, f"| `{shell}` |", f"| `{wrong}` |"), f"{rel}: the first table of the memory breakdown has")
         self.refused(self.check(everywhere(engine, f"{float(engine) - 0.4:.1f}") | {HOW: how.replace(f'<td class="num">{engine}</td><td', f'<td class="num">{float(engine) - 0.4:.1f}</td><td', 1).replace(f'<td class="num">{shell}</td><td', f'<td class="num">{float(shell) + 0.4:.1f}</td><td', 1)}), "its stages add up to")
@@ -261,6 +265,9 @@ class DocFactsTests(unittest.TestCase):
         for old, new in (('"p95_us": 1486.6', '"p95_us": 1586.6'), ('"rerank_p50_ms": 11.946', '"rerank_p50_ms": 12.946'), ('"rerank_p95_ms": 22.04', '"rerank_p95_ms": 23.04')):
             self.refused(self.replaced(BENCH, old, new), "site/index.html:")
         self.refused(self.replaced(BENCH, '"rerank_p50_ms"', '"rerank"'), "no speed of")
+        for old, new in (("0.02／0.98 ms", "0.02／-0.98 ms"), ("0.02／0.98 ms", "0.02／0.98 s"), ("1.95／7.88／15.08 ms", "1.95／7.88／15.08")):
+            self.refused(self.replaced(HOW, old, new), "the first row of the speed table should be")
+        self.refused(self.replaced(HOW, "0.02／0.43 ms", "0.02／-0.43 ms"), "the speed table should have one row for")
         data = json.loads(self.texts[BENCH])
         failed = {"version": self.clean.accuracy, "failed": True}  # and then measured again
         self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": [failed, *data["suite_v2"]]}, ensure_ascii=False)}), [])

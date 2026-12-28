@@ -61,7 +61,6 @@ RECORDED = (
     ("site/try.html", '<span class="sim-mode-tag">善解 {} 組字區</span>'),
     ("site/try.html", " 組讀音，{} 直出）"),
     ("site/home.js", '"善解 {} 組字區"'),
-    ("site/home.js", "整句解碼（{}）"),  # the models the trial page loads, not those of the current version
     ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
     (SCRIPT, 'var NEXT="{}";'),  # the version whose results the homepage waits for; right until they are in
 )
@@ -254,14 +253,15 @@ class Facts:
         heading = self.first(MEMORY, rf'<h3 id="speed">速度（({VERSION})，\d{{4}}-\d\d-\d\d）</h3>', "the speed table")
         rows = self.table(heading) if heading else []
         row = next(iter(rows), [])
-        cells = [re.findall(r"\d+\.\d+", c) for c in row[1:]]
+        delays = lambda cell: cell.removesuffix(" ms").split("／") if re.fullmatch(r"\d+\.\d+(?:／\d+\.\d+)+ ms", cell) else []  # noqa: E731
+        cells = [delays(c) for c in row[1:]]
         if [len(c) for c in cells] != [2, 3] or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", row[0]):
             self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, in its default mode, with p50／p95 and p50／p95／p99")
             return
         values = heading[1], cells[0][1], cells[1][1]
         self.place("README.md", "每鍵到組字更新的 p95 為 `{} ms`、到畫面不再變為 `{} ms`（{}，", values[1], values[2], values[0])
         self.place("README.en.md", "the p95 per key is **{} ms** until the composition updates and **{} ms** until the display stops changing ({},", values[1], values[2], values[0])
-        fast = [re.findall(r"\d+\.\d+", r[1]) for r in rows if r[0].startswith(f"{heading[1]}（開「速度優先」")]
+        fast = [delays(r[1]) for r in rows if r[0].startswith(f"{heading[1]}（開「速度優先」")]
         try:
             replay = {r["version"]: r for r in json.loads(self.read("site/data/bench.json"))["suite_v2"]}[self.accuracy]["speed"]  # the last of a version measured again, as the homepage takes it
             key, *rerank = f"{replay['p95_us'] / 1000:.2f}", f"{replay['rerank_p50_ms']:.1f}", f"{replay['rerank_p95_ms']:.1f}"
@@ -434,7 +434,7 @@ class Facts:
             return ""
         for column, when in ((2, "right after typing"), (3, "after a rest")):
             engine, shell, whole = (float(r[column]) for r in rows)
-            if abs(engine + shell - whole) > 0.051:
+            if abs(engine + shell - whole) > 0.101:  # each is rounded to one decimal; the note under the tables allows 0.1
                 self.errors.append(f"{MEMORY}: {when} the engine and the shell are {engine} + {shell} MiB, the whole process {whole}")
         for rel, title in (("README.md", f"### 記憶體組成（{version}）"), ("README.en.md", f"### Memory Breakdown ({version})")):
             text = self.read(rel)
@@ -445,7 +445,8 @@ class Facts:
             self.covered.setdefault(rel, []).append((start, table.end()))
             self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
             self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
-            copied = [[cell.strip(" `*") for cell in line.strip("|").split("|")[2:]] for line in table[0].splitlines()[2:]]
+            cells = [[cell.strip(" `*") for cell in line.strip("|").split("|")] for line in table[0].splitlines()[2:]]
+            copied = [[c for c in r[:2] if re.search(r"\d+\.\d", c)] + r[2:] for r in cells]  # no figure belongs in the first two columns
             if copied != [r[2:] for r in rows]:
                 self.errors.append(f"{rel}: the first table of the memory breakdown has {copied}, {MEMORY} has {[r[2:] for r in rows]}")
         return rows[0][2]
