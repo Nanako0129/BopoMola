@@ -78,7 +78,9 @@ final class ShanjieInputController: IMKInputController {
         case .layout(.flypy): #selector(selectFlypyLayout(_:))
         case .layout(.pinyin): #selector(selectPinyinLayout(_:))
         case .clear: #selector(clearLearning(_:))
-        case .toggleBackup: #selector(toggleLearningBackup(_:))
+        // Two selectors: the item itself carries what the click sets.
+        case .excludeBackup(true): #selector(excludeLearningFromBackup(_:))
+        case .excludeBackup(false): #selector(includeLearningInBackup(_:))
         case .toggleDemote: #selector(toggleDemote(_:))
         case .togglePrediction: #selector(togglePrediction(_:))
         case .toggleSimplifiedOutput: #selector(toggleSimplifiedOutput(_:))
@@ -103,7 +105,8 @@ final class ShanjieInputController: IMKInputController {
     @objc func selectFlypyLayout(_ sender: Any?) { perform(.layout(.flypy)) }
     @objc func selectPinyinLayout(_ sender: Any?) { perform(.layout(.pinyin)) }
     @objc func clearLearning(_ sender: Any?) { perform(.clear) }
-    @objc func toggleLearningBackup(_ sender: Any?) { perform(.toggleBackup) }
+    @objc func excludeLearningFromBackup(_ sender: Any?) { perform(.excludeBackup(true)) }
+    @objc func includeLearningInBackup(_ sender: Any?) { perform(.excludeBackup(false)) }
     @objc func toggleDemote(_ sender: Any?) { perform(.toggleDemote) }
     @objc func togglePrediction(_ sender: Any?) { perform(.togglePrediction) }
     @objc func toggleSimplifiedOutput(_ sender: Any?) { perform(.toggleSimplifiedOutput) }

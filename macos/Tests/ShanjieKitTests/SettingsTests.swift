@@ -625,7 +625,7 @@ final class SettingsTests: XCTestCase {
         let r = rig(learning: dir)
         r.model.setBackupExcluded(true)
         XCTAssertEqual(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
-        XCTAssertEqual(item(r, .toggleBackup)?.checked, true)
+        XCTAssertEqual(item(r, .excludeBackup(false))?.checked, true)
         XCTAssertTrue(r.model.backupExcluded)
         r.model.clear()
         XCTAssertEqual(r.dialogs.asked, 1, "the clear did not go through the menu's confirmation")

@@ -99,7 +99,8 @@ public struct MenuEntry: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         case layout(InputMode)
         case clear
-        case toggleBackup
+        /// What the click sets, decided when the menu is built: the value can move before the click (`BackupFlag`).
+        case excludeBackup(Bool)
         case toggleDemote
         case togglePrediction
         case toggleSimplifiedOutput
@@ -359,8 +360,7 @@ extension Session {
         items.append(MenuEntry(title: T.userWords, action: .openUserWords))
         items.append(MenuEntry(title: T.clear, action: .clear))
         if shell.uptime() - shell.backupFlagAnswered >= Shell.backupFlagFresh { shell.readBackupExcluded() }  // for the next menu; this one does not wait
-        shell.menuBackupExcluded = shell.backupExcluded
-        items.append(MenuEntry(title: T.excludeBackup, action: .toggleBackup, checked: shell.backupExcluded))
+        items.append(MenuEntry(title: T.excludeBackup, action: .excludeBackup(!shell.backupExcluded), checked: shell.backupExcluded))
         if shell.learningUnavailable { items.append(MenuEntry(title: T.unavailable)) }
         return items
     }
@@ -373,9 +373,8 @@ extension Session {
             shell.selectLayout(m)
         case .clear:
             shell.confirmAndClear()
-        case .toggleBackup:
-            // The opposite of what the menu showed: the value can have moved since (`BackupFlag`), and the click must not do the reverse of what it says.
-            shell.setBackupExcluded(!(shell.menuBackupExcluded ?? shell.backupExcluded))
+        case .excludeBackup(let on):
+            shell.setBackupExcluded(on)
         case .toggleDemote:
             shown.applyDemote(!shell.demoteOn)
         case .togglePrediction:

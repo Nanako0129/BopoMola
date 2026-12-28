@@ -1482,8 +1482,6 @@ public final class Shell {
     /// The `uptime` at which `backupExcluded` was last read or set; a menu has it read again once that is `backupFlagFresh` ago.
     var backupFlagAnswered = -TimeInterval.infinity
     static let backupFlagFresh: TimeInterval = 60
-    /// The item's checkmark in the menu built last, whichever session built it.
-    var menuBackupExcluded: Bool?
     /// Changes not answered yet, and all of them so far.
     var backupFlagWrites = 0
     var backupFlagChanges = 0

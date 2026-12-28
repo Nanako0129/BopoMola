@@ -430,17 +430,17 @@ final class LearningTests: XCTestCase {
     func testBackupIsOnByDefaultAndTheExclusionSurvivesAClear() throws {
         let dir = TestLearning.directory()
         let c = Controller(makeShell(learning: dir))
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         let excluded = { try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup }
         XCTAssertEqual(toggle()?.checked, false, "backed up by default (docs/spec/learning.md §10.6)")
         XCTAssertEqual(try excluded(), false)
-        c.session.perform(.toggleBackup)
+        click(c)
         XCTAssertEqual(try excluded(), true, "set on the directory")
         XCTAssertEqual(toggle()?.checked, true)
         c.session.perform(.clear)
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path), "the directory stays")
         XCTAssertEqual(try excluded(), true, "a clear keeps the flag")
-        c.session.perform(.toggleBackup)
+        click(c)
         // Clearing the flag soon after setting it can reach the file system a few ms after setResourceValues returns
         // (measured: a fresh read right after said true in 12 of 400 runs with no gap, none with 50 ms or more;
         // the slowest clear seen, under load, landed after about 740 ms), so wait for it to land before the two reads.
@@ -452,6 +452,12 @@ final class LearningTests: XCTestCase {
         }
         XCTAssertEqual(try excluded(), false)
         XCTAssertEqual(toggle()?.checked, false)
+    }
+
+    /// 不要備份選字記憶與自訂詞, as a menu built now has it.
+    private func click(_ c: Controller, line: UInt = #line) {
+        guard let action = c.session.menu.first(where: { $0.title == MenuText.excludeBackup })?.action else { return XCTFail("no such item", line: line) }
+        c.session.perform(action)
     }
 
     private func makeShell(flag: BackupFlag, learning: URL) -> Shell {
@@ -466,7 +472,7 @@ final class LearningTests: XCTestCase {
         var now: TimeInterval = 100
         shell.uptime = { now }
         let c = Controller(shell)
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         XCTAssertEqual(flag.asked, 1, "once, when the shell is made")
         for _ in 0..<3 { XCTAssertEqual(toggle()?.checked, false, "no answer yet") }
         XCTAssertEqual(flag.asked, 1)
@@ -488,35 +494,35 @@ final class LearningTests: XCTestCase {
     func testTheBackupCheckmarkMovesOnlyWhenTheFlagWasSet() {
         let flag = HeldBackupFlag()
         let c = Controller(makeShell(flag: flag, learning: TestLearning.directory()))
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         flag.answerRead(false)
-        c.session.perform(.toggleBackup)
+        click(c)
         XCTAssertEqual(flag.pendingWrites, [true])
         XCTAssertEqual(toggle()?.checked, false, "not set yet")
         flag.answerWrite(false)
         XCTAssertEqual(toggle()?.checked, false, "a failure leaves it as it was")
-        c.session.perform(.toggleBackup)
+        click(c)
         flag.answerWrite(true)
         XCTAssertEqual(toggle()?.checked, true)
-        c.session.perform(.toggleBackup)
+        click(c)
         XCTAssertEqual(flag.pendingWrites, [false])
     }
 
-    /// The menu was built before the first answer and clicked after it: the click does what the menu said.
-    func testAClickDoesWhatTheMenuShowed() {
+    /// The value can move between the menu and the click, and another session can build a menu meanwhile: the item keeps what it showed.
+    func testAClickDoesWhatTheMenuShowed() throws {
         let flag = HeldBackupFlag()
         let shell = makeShell(flag: flag, learning: TestLearning.directory())
-        let c = Controller(shell)
-        XCTAssertEqual(c.session.menu.first { $0.action == .toggleBackup }?.checked, false)
+        let c = Controller(shell), other = Controller(shell)
+        let item = { (c: Controller) in try XCTUnwrap(c.session.menu.first { $0.title == MenuText.excludeBackup }) }
+        let early = try item(c)
+        XCTAssertFalse(early.checked)
         flag.answerRead(true)
-        c.session.perform(.toggleBackup)
+        let late = try item(other)
+        XCTAssertTrue(late.checked)
+        c.session.perform(try XCTUnwrap(early.action))
         XCTAssertEqual(flag.pendingWrites, [true], "the unchecked item was clicked: do not back up")
-        // Another client's session built the menu that is on screen.
-        flag.answerWrite(true)
-        let other = Controller(shell)
-        XCTAssertEqual(other.session.menu.first { $0.action == .toggleBackup }?.checked, true)
-        c.session.perform(.toggleBackup)
-        XCTAssertEqual(flag.pendingWrites, [false])
+        other.session.perform(try XCTUnwrap(late.action))
+        XCTAssertEqual(flag.pendingWrites, [true, false])
     }
 
     /// Right after a change the system can still give the old answer.
@@ -551,7 +557,7 @@ final class LearningTests: XCTestCase {
         let flag = HeldBackupFlag()
         let shell = makeShell(flag: flag, learning: TestLearning.directory())
         let c = Controller(shell)
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         flag.answerRead(nil)
         XCTAssertEqual(flag.pendingReads, 0)
         XCTAssertEqual(toggle()?.checked, false)
@@ -623,9 +629,9 @@ final class LearningTests: XCTestCase {
                                    write: { _, _ in XCTAssertFalse(Thread.isMainThread); return true })
         let shell = makeShell(flag: flag, learning: TestLearning.directory())
         let c = Controller(shell)
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         XCTAssertEqual(toggle()?.checked, false)
-        c.session.perform(.toggleBackup)
+        click(c)
         let turned = expectation(description: "the change was answered on a turning main loop")
         shell.onBackupExcluded = { turned.fulfill() }
         wait(for: [turned], timeout: 30)
@@ -781,7 +787,7 @@ final class LearningTests: XCTestCase {
         try repick(c)
         c.press(Keys.enter)
         XCTAssertFalse(TestLearning.records(in: dir).isEmpty)
-        c.session.perform(.toggleBackup)
+        click(c)
         c.session.perform(.clear)
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         XCTAssertEqual(left, [])

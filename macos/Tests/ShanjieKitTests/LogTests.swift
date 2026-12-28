@@ -157,7 +157,7 @@ final class LogTests: XCTestCase {
         c.type("su3")
         runner.drain()
         c.session.selectLayout(.eten) // commits and switches the engine
-        for action: MenuEntry.Action in [.clear, .toggleBackup, .toggleBackup] {
+        for action: MenuEntry.Action in [.clear, .excludeBackup(true), .excludeBackup(false)] {
             c.session.perform(action)                   // S4 menu: clear, backup exclusion
         }
         // docs/spec/macos-shell.md §5.5: the per-app switch twice (stored, then removed as equal to the built-in rule), once more
