@@ -244,11 +244,13 @@ fn choose(e: &mut Engine, word: &str) -> String {
 #[test]
 fn a_whole_row_holds_alone_and_not_in_a_sentence() {
     const GO: &str = "ㄑㄩˋ";
-    // The last twelve: what is typed on when the word alone has been settled.
-    const CASES: [&str; 20] = [
+    // From "comma behind" on: what is typed when the word alone has been settled.
+    const CASES: [&str; 25] = [
         "alone", "comma", "sentence", "picked before", "picked behind", "english", "english, space", "digits in front",
+        "syllables over a space in front",
         "comma behind", "run in front", "run behind", "run gone", "run over a space", "run over a space in front", "digits behind", "digits gone",
         "digits behind, then Home", "ASCII run behind", "ASCII mark behind", "ASCII run over a space",
+        "syllables over a space", "ASCII mark, then letters", "digit gone", "digit half gone",
     ];
     let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
     let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
@@ -280,6 +282,12 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
                                 e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
                             }
                         }
+                        "syllables over a space in front" => {
+                            e.set_space_behavior(2).unwrap();
+                            let shown = type_on(&mut e, &["ㄏㄣˇ", "ㄏㄠˇ"]);
+                            settle(&mut e, shown);
+                            assert!(e.key(Key::new(KeyKind::Space)).unwrap().preedit.ends_with(' '), "premise: a space unit");
+                        }
                         "digits in front" => {
                             for c in "15".chars() {
                                 e.key(Key::ch(c, 0)).unwrap();
@@ -300,9 +308,13 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
                         "run over a space in front" => "<_<E",
                         "digits behind" => "2026",
                         "digits gone" => "2026~~~~",
+                        "digit gone" => "202~~~",
+                        "digit half gone" => "202~", // the two keys left are an unfinished syllable again: the output of this very key has the word back
                         "digits behind, then Home" => "2026<",
                         "ASCII run behind" => "eps",
                         "ASCII mark behind" => "-",
+                        "ASCII mark, then letters" => "-q3",
+                        "syllables over a space" => "_cp3cl3",
                         "ASCII run over a space" => "_eps",
                         _ => "",
                     };
@@ -337,7 +349,7 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
         .collect();
     let want = |f: fn(&str) -> bool| CASES.map(|c| (c, f(c))).to_vec();
     assert_eq!(shown[0], want(|_| false), "premise: without a table the rerank takes it out everywhere");
-    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma" | "comma behind" | "run gone" | "digits gone" | "ASCII mark behind")), "a `whole` row");
+    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma" | "comma behind" | "run gone" | "digits gone" | "digit gone" | "digit half gone" | "ASCII mark behind" | "ASCII mark, then letters")), "a `whole` row");
     assert_eq!(shown[2], want(|_| true), "a plain row");
 }
 
