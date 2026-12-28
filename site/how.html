@@ -29,7 +29,7 @@
 <script src="/theme.js?v=2"></script>
 <link rel="preload" href="/assets/fonts/shanjie-site-serif-bold.woff?v=1" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="/site.css?v=5">
-<link rel="stylesheet" href="/data.css?v=2">
+<link rel="stylesheet" href="/data.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "怎麼選字", "item": "https://bopomola.dev/how"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/how", "name": "怎麼選字：看前文選同音字的做法與實測｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
@@ -201,6 +201,7 @@
 </table>
 </div>
 <p class="note">在 MacBook Pro（Apple M6）閒置時，用標準排列逐鍵重播開發集 302 句，新舊兩版交錯量三輪取中位數。只量引擎，不含畫面繪製與系統的輸入法框架。「畫面不再變」包含背景算好的預測與語意校正；最慢的 1% 主要是語意校正的時間，兩版差別較小。引擎載入詞庫與模型的時間從 v1.3.2 的 745 ms 變成 977 ms（重複載入 5 次的中位數），只在輸入法啟動時發生一次。</p>
+<p class="note">Windows 量的是真的輸入法，含系統的輸入法框架，不能和上表互比：v1.4.0 預設設定下，按鍵到組字更新的 p50 是 1.26／1.27 ms，到候選窗畫出來是 17.5／18.2 ms。條件是 Windows 11 虛擬機、記事本打 5 句（每趟 90 鍵）、兩趟，用加了計時的建置量，沒有同機量 v1.3.2。</p>
 
 <h3 id="memory">記憶體組成（v1.4.0）</h3>
 <p>v1.4.0 預設<strong>記憶體優先</strong>：模型與詞庫檔用到哪一段才讀那一段，不整份留在記憶體裡。善解用的記憶體分成兩塊：<strong>核心引擎</strong>把注音變成字，三個平台共用同一份 Rust 程式；<strong>介面與平台外殼</strong>接收按鍵、畫候選窗，每個平台各寫一份。下表是 macOS 輸入法程序的 <code>phys_footprint</code>（活動監視器的「記憶體」欄）。</p>

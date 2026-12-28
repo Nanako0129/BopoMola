@@ -276,15 +276,15 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
 add(P0,E("h3","","各類分數攤開看"),E("p","sub","每一列勝出的格子會上色：善解勝出是紅底，其他輸入法勝出是灰底。沒測的寫「—」。"),
   add(E("div","aa-bar"),group("資料",[{k:"own",t:"現行五份公開集（"+IME[0][0].slice(3)+"）"},{k:"pk",t:"Project Key 19 類（"+NEXT+" 填入）",wait:true}],"own",function(k){mk=k;matrix()})),mn,mh,mw,mf);matrix();
 
-/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲待 NEXT 那一版三平台同場實測。補延遲時填 LATENCY，例如 macOSa:[每鍵 ms, 重排 ms]，a 是記憶體優先、b 是速度優先 */
-var LATENCY={};
+/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲取自 site/how.html 的速度表（每鍵 p95）與 /data/bench.json（重排 p50）。LATENCY 的 macOSa:[每鍵 ms, 重排 ms]，a 是記憶體優先、b 是速度優先，沒有數字的不列 */
+var LATENCY={macOSa:[0.62,12.2],macOSb:[0.32]};
 var P3=E("div","aa-panel"),TP=[];MEMORY.forEach(function(m){[[m.a,"記憶體優先","a"],[m.b,"速度優先","b"]].forEach(function(k){if(k[0])TP.push([m.n+"，"+k[1],[+k[0][0][0],+k[0][2][0]].concat(LATENCY[m.n+k[2]]||[null,null]),k[2]])})});
 var tm=0,tf="all",tl=E("ol","aa-list"),tn=E("p","sub");
-var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","按鍵到字出現的時間。"+NEXT+" 三平台同場實測後填入。已公開的 macOS 解碼器重播（v1.3.1，Apple M6）只量解碼器本身，不含詞包與預測，每鍵 p95 是 1.3 ms。","停頓後語意重排一句的時間。"+NEXT+" 三平台同場實測後填入。已公開的 macOS 重播（v1.3.1，Apple M6）只算重排本身，p50 是 10.4 ms，p95 是 14.0 ms。"];
-function tri(){wipe(tl);var R=TP.filter(function(x){return tf==="all"||x[0].indexOf(tf)===0}),mx=Math.max.apply(0,TP.map(function(x){return x[1][tm]||0}))||1;
-  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}add(b,E("span","",x[0]),t,E("span","num",v==null?"待填":v.toFixed(1)));li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
+var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","單位毫秒，每鍵的 p95，"+MAC.v+"。Apple M6 閒置時逐鍵重播開發集 302 句，從按鍵算到組字更新，只算引擎，不含畫面繪製。Windows 量的是整個輸入法，條件不同，寫在「怎麼選字」頁。","單位毫秒，停頓後重排一句的 p50，"+MAC.v+"。Apple M6 上逐鍵重播開發集 302 句，只算重排本身，在背景執行，不擋打字。"];
+function tri(){wipe(tl);var R=TP.filter(function(x){return(tf==="all"||x[0].indexOf(tf)===0)&&(tm<2||x[1][tm]!=null)}),mx=Math.max.apply(0,TP.map(function(x){return x[1][tm]||0}))||1;
+  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}add(b,E("span","",x[0]),t,E("span","num",v==null?"待填":v.toFixed(tm===2?2:1)));li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
 add(P3,E("h3","","三平台的記憶體與延遲"),E("p","sub","同一個核心在 macOS、Windows、Linux 上的用量。同一平台的兩種模式可以直接比。"),
-  add(E("div","aa-bar"),group("指標",["打字中記憶體","停手後記憶體","每鍵延遲","語意重排延遲"].map(function(x,i){return{k:i,t:x,wait:i>1}}),0,function(k){tm=k;tri()}),group("平台",[{k:"all",t:"全部"},{k:"macOS",t:"macOS"},{k:"Windows",t:"Windows"},{k:"Linux",t:"Linux"}],"all",function(k){tf=k;tri()})),
+  add(E("div","aa-bar"),group("指標",["打字中記憶體","停手後記憶體","每鍵延遲","語意重排延遲"].map(function(x,i){return{k:i,t:x}}),0,function(k){tm=k;tri()}),group("平台",[{k:"all",t:"全部"},{k:"macOS",t:"macOS"},{k:"Windows",t:"Windows"},{k:"Linux",t:"Linux"}],"all",function(k){tf=k;tri()})),
   add(E("div","aa-leg"),add(E("span"),dot("--aa-hl"),document.createTextNode("記憶體優先")),add(E("span"),dot("--aa-cmp"),document.createTextNode("速度優先"))),tl,tn);
 function dot(c){var i=E("i");i.style.background="var("+c+")";return i}
 host.appendChild(P3);tri();
