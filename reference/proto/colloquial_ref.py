@@ -54,7 +54,7 @@ def col(table, words, overlay, base):
 
 
 def word_sets(base_text, overlay_text, pack_text=""):
-    """-> (base words, overlay-only candidates) read as Colloquial::load does. Base rows (mcbpmf-data.txt): three whitespace fields, no `#` or `_`
+    """-> (base words, overlay-only candidates) read as Colloquial::load does. Base rows (bopomola-data.txt): three whitespace fields, no `#` or `_`
     first character, one syllable per character, a numeric score (anything else raises). Overlay and pack rows: tab lines with exactly four fields."""
     base = set()
     for line in base_text.splitlines():

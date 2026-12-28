@@ -84,7 +84,7 @@ fn packs_from_env() -> Option<(PathBuf, u32)> {
 fn expected_readings(packs: Option<(PathBuf, u32)>) -> usize {
     let dir = root().join("data/lexicon");
     let mut seen = std::collections::HashSet::new();
-    for line in std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap().lines() {
+    for line in std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap().lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         if !line.starts_with(['#', '_']) && f.len() == 3 && f[1].chars().count() == f[0].split('-').count() {
             seen.insert(f[0].to_string());
@@ -3301,7 +3301,7 @@ fn lexicon_without_variant_order() -> Arc<Lexicon> {
     let dir = root().join("data/lexicon");
     let rd = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
     let overlay = rd("overlay-add.tsv") + &rd("sandhi-add.tsv") + &rd("names-add.tsv");
-    Arc::new(Lexicon::parse_with(&rd("mcbpmf-data.txt"), Some(&overlay)).unwrap())
+    Arc::new(Lexicon::parse_with(&rd("bopomola-data.txt"), Some(&overlay)).unwrap())
 }
 /// The prediction-on engine over `lex` (the shared model, capped with `lex`), the engine of the App.
 fn engine_over(lex: &Arc<Lexicon>) -> Engine {

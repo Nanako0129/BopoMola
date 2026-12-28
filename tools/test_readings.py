@@ -176,14 +176,14 @@ class InvertedReport(unittest.TestCase):
             self.rows("癸")
 
     def test_shipped_decisions_are_base_readings(self):
-        base = R.ime.Lexicon(os.path.join(R.REPO, "data", "lexicon", "mcbpmf-data.txt"))
+        base = R.ime.Lexicon(os.path.join(R.REPO, "data", "lexicon", "bopomola-data.txt"))
         for ch, r in R.INVERTED_DECIDED.items():
             self.assertIn((ch, r), {(w, syls[0]) for syls, es in base.by_reading.items() if len(syls) == 1 for w, _ in es})
 
     def test_report_does_not_write_the_lexicon(self):
-        before = os.path.getmtime(os.path.join(R.REPO, "data", "lexicon", "mcbpmf-data.txt"))
+        before = os.path.getmtime(os.path.join(R.REPO, "data", "lexicon", "bopomola-data.txt"))
         self.rows("乙")
-        self.assertEqual(os.path.getmtime(os.path.join(R.REPO, "data", "lexicon", "mcbpmf-data.txt")), before)
+        self.assertEqual(os.path.getmtime(os.path.join(R.REPO, "data", "lexicon", "bopomola-data.txt")), before)
 
 
 if __name__ == "__main__":

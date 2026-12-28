@@ -304,7 +304,7 @@ def main(argv=None):
     bc.load_conv()
     lexdir = os.path.join(ROOT, "data", "lexicon")
     shas = {"wiki": sha256_file(a.wiki), "colloquial": sha256_file(a.colloquial),
-            "lexicon": sha256_file(os.path.join(lexdir, "mcbpmf-data.txt")), "overlay": sha256_file(os.path.join(lexdir, "overlay-add.tsv")),
+            "lexicon": sha256_file(os.path.join(lexdir, "bopomola-data.txt")), "overlay": sha256_file(os.path.join(lexdir, "overlay-add.tsv")),
             "model": sha256_file(os.path.join(ROOT, "data", "lm", "bigram.sjlm"))}
     c = count_all(a.wiki, a.articles, a.colloquial, a.procs, guard)
     text, k = build_text(c, lambda k: header(a, shas, k))
@@ -321,7 +321,7 @@ def main(argv=None):
 def header(a, shas, k):
     return (f"# digits.tsv v{VERSION} | tools/build_digits.py {VERSION} | k={k} | wiki={os.path.basename(a.wiki)} sha256={shas['wiki']} articles={a.articles}"
             f" | colloquial={os.path.basename(a.colloquial)} sha256={shas['colloquial']} | holdout-guard=on"
-            f" | segmentation lexicon mcbpmf-data.txt sha256={shas['lexicon']} overlay-add.tsv sha256={shas['overlay']}"
+            f" | segmentation lexicon bopomola-data.txt sha256={shas['lexicon']} overlay-add.tsv sha256={shas['overlay']}"
             f" | context model bigram.sjlm sha256={shas['model']}")
 
 

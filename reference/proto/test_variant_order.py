@@ -56,7 +56,7 @@ def main():
         raise AssertionError("詞庫缺寫法要失敗")
 
     # docs/spec/decoder.md §2.3：真詞庫加真模型，封頂之後常用寫法 >= 少用寫法
-    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays(), variants=ime.VARIANT_TSV)
+    base = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=ime.overlays(), variants=ime.VARIANT_TSV)
     lm = L.BigramLM(os.path.join(ROOT, "data", "lm", "bigram.sjlm"), classes=True)
     capped = L.cap_overlay(base, ime.capping_words(), lm)
     vo = {(more, less): key for key, less, more in ime.parse_variant_order(open(ime.VARIANT_TSV, encoding="utf-8").read())}

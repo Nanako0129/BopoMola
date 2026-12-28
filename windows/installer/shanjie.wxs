@@ -68,7 +68,7 @@
       <Component Id="CLicense" Directory="InstallDir" Guid="*"><File Id="FLicense" Source="$(var.Repo)\LICENSE" KeyPath="yes" /></Component>
       <Component Id="CModelsTsv" Directory="DataDir" Guid="*"><File Id="FModelsTsv" Source="$(var.Repo)\data\models.tsv" KeyPath="yes" /></Component>
 
-      <Component Id="CLexMcbpmf" Directory="LexiconDir" Guid="*"><File Id="FLexMcbpmf" Source="$(var.Repo)\data\lexicon\mcbpmf-data.txt" KeyPath="yes" /></Component>
+      <Component Id="CLexBopomola" Directory="LexiconDir" Guid="*"><File Id="FLexBopomola" Source="$(var.Repo)\data\lexicon\bopomola-data.txt" KeyPath="yes" /></Component>
       <Component Id="CLexOverlay" Directory="LexiconDir" Guid="*"><File Id="FLexOverlay" Source="$(var.Repo)\data\lexicon\overlay-add.tsv" KeyPath="yes" /></Component>
       <Component Id="CLexSandhi" Directory="LexiconDir" Guid="*"><File Id="FLexSandhi" Source="$(var.Repo)\data\lexicon\sandhi-add.tsv" KeyPath="yes" /></Component>
       <Component Id="CLexNames" Directory="LexiconDir" Guid="*"><File Id="FLexNames" Source="$(var.Repo)\data\lexicon\names-add.tsv" KeyPath="yes" /></Component>

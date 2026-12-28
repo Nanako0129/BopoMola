@@ -98,7 +98,7 @@ final class ShuangpinTests: XCTestCase {
         let res = temp.appendingPathComponent("res", isDirectory: true)
         try fm.createDirectory(at: res, withIntermediateDirectories: true)
         let lex = TestData.repo.appendingPathComponent("data/lexicon", isDirectory: true)
-        for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
+        for name in ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
             try fm.createSymbolicLink(at: res.appendingPathComponent(name), withDestinationURL: lex.appendingPathComponent(name))
         }
         resources = res

@@ -4,7 +4,7 @@ docs/spec/decoder.md §5). tools/test_std_exempt.py checks that this rule still 
 
   std_exempt.py [OUT]     -> OUT (default: data/lexicon/std-exempt.tsv), two columns: syllable, character.
 
-Rule: the single-character rows of data/lexicon/mcbpmf-data.txt (one syllable, `_` rows skipped, the largest score of a repeated
+Rule: the single-character rows of data/lexicon/bopomola-data.txt (one syllable, `_` rows skipped, the largest score of a repeated
 (syllable, character)); for each character with two or more readings, the concised MOE dictionary's entry (tools/build_overlay.load_concised)
 when it has exactly one syllable; that pair is exempt when the lexicon has it, scores it below the character's best reading, and not at
 the floor LEX_FLOOR (-6.8, core/src/reading.rs: a floor pair is estimated from the multi-character words instead).
@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import build_overlay as bo  # noqa: E402
 import readings  # noqa: E402  SHANJIE_MOEDICT
 
-LEXICON = os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")
+LEXICON = os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")
 LEX_FLOOR = -6.8
 EXPECTED = {("ㄆㄛˋ", "朴"), ("ㄇㄚ˙", "嗎"), ("ㄕㄨㄞˋ", "率"), ("ㄌㄧ", "哩"), ("ㄏㄨㄢˊ", "還"), ("ㄏㄜˊ", "和"),
             ("ㄞˊ", "癌"), ("ㄌㄧㄣˋ", "賃"), ("ㄅㄛ", "波"), ("ㄒㄧㄤ", "相"), ("ㄏㄜˋ", "嚇"), ("ㄐㄧㄠˋ", "教")}
@@ -87,7 +87,7 @@ HEADER = "# python3 experiments/r1-reading-decode/std_exempt.py"   # the first l
 def render(got):
     """The file's text for the pairs `got` (the header lines name the two sources by their hashes)."""
     sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-    return (f"{HEADER}\n# data/lexicon/mcbpmf-data.txt sha256 {sha(LEXICON)}\n"
+    return (f"{HEADER}\n# data/lexicon/bopomola-data.txt sha256 {sha(LEXICON)}\n"
             f"# concised dictionary zip (dict_concised_2014_20260929.zip) sha256 {bo.CONCISED_SHA256}\n"
             f"# the last {len(EXPECTED_SOLE)} rows: the only reading of the revised dictionary (dict-revised, g0v/moedict-data), at the lexicon's floor\n"
             + "".join(f"{syl}\t{c}\n" for syl, c in got))

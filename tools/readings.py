@@ -2,7 +2,7 @@
 
 用法：python3 tools/readings.py [--rule-3b [--unihan Unihan_Readings.txt]] <in.txt> <out.txt>
   python3 tools/readings.py --report-inverted [--unihan Unihan_Readings.txt]   （不寫任何檔：印出 9 個倒掛字的現行與建議分數，見下面）
-  python3 tools/readings.py --apply-inverted OUT [--unihan Unihan_Readings.txt]  （把建議分數寫進 OUT，可以就是 mcbpmf-data.txt 本身；只動那 9 列與它們所在讀音的列序；還有 CHECK 字就中止、不寫檔）
+  python3 tools/readings.py --apply-inverted OUT [--unihan Unihan_Readings.txt]  （把建議分數寫進 OUT，可以就是 bopomola-data.txt 本身；只動那 9 列與它們所在讀音的列序；還有 CHECK 字就中止、不寫檔）
   in.txt ：前文|句子          （也接受已有第三欄的列，原樣保留）
   out.txt：前文|句子|讀音      （讀音以空白分隔音節）
   stderr ：CHECK 列（需要人確認）與 UNREADABLE 列（詞庫拼不出，未寫入 out）
@@ -142,7 +142,7 @@ def decide_reading(ch, candidates, evidence, unihan=None):
 def inverted_report(lex, unihan=None, chars=INVERTED):
     """The `chars` rows: (字, 讀音, 現行分數, 建議分數, 角色, 依據). 主讀音（decide_reading 對全部讀音的結果）的建議分數是
     現行已高於所有其他讀音就不動，否則 最高的其他讀音 + INVERTED_LEAD，其他讀音不動；決定不了的字，所有讀音角色寫 CHECK、建議分數 = 現行。
-    只建議，不寫 mcbpmf-data.txt。"""
+    只建議，不寫 bopomola-data.txt。"""
     ev, rows, readings = char_evidence(lex), [], {ch: {} for ch in chars}
     for syls, entries in lex.by_reading.items():
         if len(syls) == 1:
@@ -265,7 +265,7 @@ def make_reader(lex, unihan_path=UNIHAN, rule_3b=False):
 
 
 def main(src, dst, unihan_path=UNIHAN, rule_3b=False):
-    lex = ime.Lexicon(os.path.join(REPO, "data", "lexicon", "mcbpmf-data.txt"))
+    lex = ime.Lexicon(os.path.join(REPO, "data", "lexicon", "bopomola-data.txt"))
     reader = make_reader(lex, unihan_path, rule_3b)
     checks = 0
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
@@ -301,11 +301,11 @@ if __name__ == "__main__":
     if "--apply-inverted" in args and (len(args) != 2 or args[0] != "--apply-inverted"):
         raise SystemExit("usage: readings.py --apply-inverted OUT [--unihan Unihan_Readings.txt]")
     if args[:1] == ["--apply-inverted"]:
-        src = os.path.join(REPO, "data", "lexicon", "mcbpmf-data.txt")
+        src = os.path.join(REPO, "data", "lexicon", "bopomola-data.txt")
         rows = inverted_report(ime.Lexicon(src), load_unihan(unihan_path) if unihan_path else None)
         print(f"{apply_inverted(src, args[1], rows)} rows changed in {args[1]}")
     elif args == ["--report-inverted"]:
-        lex = ime.Lexicon(os.path.join(REPO, "data", "lexicon", "mcbpmf-data.txt"))
+        lex = ime.Lexicon(os.path.join(REPO, "data", "lexicon", "bopomola-data.txt"))
         print("字\t讀音\t現行分數\t建議分數\t角色\t依據")
         for ch, r, cur, new, role, how in inverted_report(lex, load_unihan(unihan_path) if unihan_path else None):
             print(f"{ch}\t{r}\t{cur}\t{new}\t{role}\t{how}")

@@ -33,7 +33,7 @@ class ExtraLexicon(unittest.TestCase):
         return bc._W["lex"]
 
     def test_without_option_equals_old_lexicon(self):
-        old = bc.ime.Lexicon(os.path.join(LEXDIR, "mcbpmf-data.txt"), overlay=os.path.join(LEXDIR, "overlay-add.tsv"))
+        old = bc.ime.Lexicon(os.path.join(LEXDIR, "bopomola-data.txt"), overlay=os.path.join(LEXDIR, "overlay-add.tsv"))
         new = self.lex()
         self.assertEqual(new.by_word, old.by_word)
         self.assertEqual(new.max_len, old.max_len)
@@ -97,7 +97,7 @@ class ExtraLexicon(unittest.TestCase):
         """Permanent guard: core lexicon files must contain zero Unicode Private Use Area (PUA) code points."""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         lex_dir = os.path.join(repo_root, "data", "lexicon")
-        for name in ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
+        for name in ("bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
             path = os.path.join(lex_dir, name)
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):

@@ -1058,7 +1058,7 @@ fn a12_shift_enter_sends_the_shown_string_and_passes_through() {
 /// the macOS CI noticed).
 #[test]
 fn digits_goldens_were_made_from_the_current_inputs() {
-    let lexicon_files = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv"];
+    let lexicon_files = ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv"];
     for g in ["digits-score.txt", "digits-pred.txt", "digits-reorder.txt"] {
         let text = std::fs::read_to_string(root().join("eval/golden").join(g)).unwrap();
         let mut seen = Vec::new();

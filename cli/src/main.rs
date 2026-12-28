@@ -756,7 +756,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
     let curated = load_curated_mask(&lex, &dir, names).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
     let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
-    // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
+    // The reading term: the engine's own table (bopomola-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
         let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
         // The built-in table written out, then nothing else runs.
@@ -2774,7 +2774,7 @@ fn run() -> Result<(), String> {
     // --no-overlay parses the base alone. load_ms includes reading the files in both cases.
     let t_load = Instant::now();
     let lex = if no_overlay {
-        let text = fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt"))
+        let text = fs::read_to_string(root().join("data/lexicon/bopomola-data.txt"))
             .map_err(|e| format!("cannot read lexicon ({:?})", e.kind()))?;
         std::sync::Arc::new(Lexicon::parse_with(&text, None).map_err(|e: Error| e.to_string())?)
     } else {

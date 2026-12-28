@@ -126,7 +126,7 @@ def shipped_lexicon_syllables():
             single.add(syls[0])
 
     d = os.path.join(ROOT, "data", "lexicon")
-    with open(os.path.join(d, "mcbpmf-data.txt"), encoding="utf-8") as f:
+    with open(os.path.join(d, "bopomola-data.txt"), encoding="utf-8") as f:
         for line in f:
             if line[:1] in ("#", "_"):
                 continue

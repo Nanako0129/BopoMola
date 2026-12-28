@@ -384,7 +384,7 @@ fn real() -> Real {
     let dir = root().join("data/lexicon");
     let always = vec![(read(dir.join("overlay-add.tsv")), OverlayLayer::Overlay), (read(dir.join("sandhi-add.tsv")), OverlayLayer::Sandhi), (read(dir.join("names-add.tsv")), OverlayLayer::Names)];
     let variants = VariantOrder::parse(&read(dir.join("variant-order.tsv"))).unwrap();
-    let core_lex = Lexicon::parse_layers(&read(dir.join("mcbpmf-data.txt")), &always.iter().map(|(t, l)| (t.as_str(), *l)).collect::<Vec<_>>(), Some(&variants)).unwrap();
+    let core_lex = Lexicon::parse_layers(&read(dir.join("bopomola-data.txt")), &always.iter().map(|(t, l)| (t.as_str(), *l)).collect::<Vec<_>>(), Some(&variants)).unwrap();
     real_with(core_lex)
 }
 
@@ -410,7 +410,7 @@ fn mapped_core() -> Lexicon {
 fn real_with(core_lex: Lexicon) -> Real {
     let (dir, lmdir) = (root().join("data/lexicon"), root().join("data/lm"));
     let lm = Lm::load(&lmdir.join("bigram.sjlm")).expect("model");
-    let base = read(dir.join("mcbpmf-data.txt"));
+    let base = read(dir.join("bopomola-data.txt"));
     let always = vec![(read(dir.join("overlay-add.tsv")), OverlayLayer::Overlay), (read(dir.join("sandhi-add.tsv")), OverlayLayer::Sandhi), (read(dir.join("names-add.tsv")), OverlayLayer::Names)];
     let variants = VariantOrder::parse(&read(dir.join("variant-order.tsv"))).unwrap();
     let demote = Demote::parse(&read(dir.join("demote.tsv"))).unwrap();
@@ -648,7 +648,7 @@ fn the_guard_sees_a_pack_word_equal_to_a_colloquial_word() {
 #[test]
 fn no_shipping_pack_has_a_word_of_the_core_or_a_one_syllable_row_or_a_colloquial_row_or_a_word_of_one() {
     let dir = root().join("data/lexicon");
-    let base_text = read(dir.join("mcbpmf-data.txt"));
+    let base_text = read(dir.join("bopomola-data.txt"));
     let always = join(join(read(dir.join("overlay-add.tsv")), &read(dir.join("sandhi-add.tsv"))), &read(dir.join("names-add.tsv")));
     let core = Lexicon::parse_with(&base_text, Some(&always)).unwrap();
     let core_words: HashSet<&str> = base_text
@@ -709,7 +709,7 @@ fn every_shipped_variant_order_row_holds_without_a_pack() {
     let always = join(join(read(dir.join("overlay-add.tsv")), &read(dir.join("sandhi-add.tsv"))), &read(dir.join("names-add.tsv")));
     let table = read(dir.join("variant-order.tsv"));
     let rows = table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).count();
-    let core = Lexicon::parse_with_variants(&read(dir.join("mcbpmf-data.txt")), Some(&always), Some(&VariantOrder::parse(&table).unwrap())).unwrap();
+    let core = Lexicon::parse_with_variants(&read(dir.join("bopomola-data.txt")), Some(&always), Some(&VariantOrder::parse(&table).unwrap())).unwrap();
     assert!(rows > 10 && core.variant_rows().count() == rows, "{rows} rows, {} hold", core.variant_rows().count());
 }
 

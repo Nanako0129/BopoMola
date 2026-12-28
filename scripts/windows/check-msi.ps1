@@ -249,7 +249,7 @@ if ($seenDirs.ContainsKey('InstallDir')) {
 }
 $expectedFiles = @(
     'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'LICENSE', 'data\models.tsv',
-    'data\lexicon\mcbpmf-data.txt', 'data\lexicon\overlay-add.tsv', 'data\lexicon\sandhi-add.tsv', 'data\lexicon\names-add.tsv', 'data\lexicon\lexicon-core.sjlx', 'data\lexicon\predidx-core.sjpi', 'data\lexicon\demote.tsv',
+    'data\lexicon\bopomola-data.txt', 'data\lexicon\overlay-add.tsv', 'data\lexicon\sandhi-add.tsv', 'data\lexicon\names-add.tsv', 'data\lexicon\lexicon-core.sjlx', 'data\lexicon\predidx-core.sjpi', 'data\lexicon\demote.tsv',
     'data\lexicon\variant-order.tsv', 'data\lexicon\std-exempt.tsv', 'data\lexicon\rerank-protect.tsv', 'data\lexicon\word-boost.tsv', 'data\lexicon\digits.tsv', 'data\lexicon\english.tsv', 'data\lexicon\english-auto.sjea', 'data\lexicon\mixed-words.tsv', 'data\lexicon\chewing-symbols.dat',
     'data\packs\acg-add.tsv', 'data\packs\acg-sources.tsv', 'data\packs\acg.json',
     'data\packs\quotes-add.tsv', 'data\packs\quotes.json',
@@ -540,7 +540,7 @@ if ($files.ContainsKey('data\lexicon\predidx-core.sjpi')) {
 
 # The attribution file's first paragraph names exactly these files (the template scripts/cc-by-sa-4.0-attribution.txt.in, which
 # scripts/windows/build-msi.ps1 expands for the MSI and scripts/attribution.sh for the macOS app and the Linux data package).
-$attributed = @('mcbpmf-data.txt', 'sandhi-add.tsv', 'overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
+$attributed = @('bopomola-data.txt', 'sandhi-add.tsv', 'overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
     'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json',
     'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'english-auto.sjea', 'bigram.sjlm', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'tinylm.sjtl')
 Section 'CC-BY-SA-4.0-attribution.txt'

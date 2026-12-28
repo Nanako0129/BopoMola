@@ -153,7 +153,7 @@ fn the_tail_keeps_a_path_when_the_syllable_before_it_changes() {
 #[test]
 fn a_second_tone_known_only_inside_words_shows_its_third_tone() {
     let dir = root().join("data/lexicon");
-    let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap();
     let lex = std::sync::Arc::new(core::Lexicon::parse_with(&base, Some("ㄗˊ-ㄗˇ\t子子\t-6.0\textra\n")).unwrap());
     assert!(lex.has_syllable("ㄗˊ") && core::tone3::unaccepted(&lex, "ㄗˊ"), "premise: ㄗˊ has an id and no one-syllable entry");
     let st = toy::shared();

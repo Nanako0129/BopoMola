@@ -138,11 +138,11 @@ def run_tool(*args, ok=True):
 
 
 def make_root(base):
-    """A synthetic repo root: the kn-tiny lexicon as mcbpmf-data.txt, empty overlay/sandhi/names/variant-order, the kn-tiny model and side file."""
+    """A synthetic repo root: the kn-tiny lexicon as bopomola-data.txt, empty overlay/sandhi/names/variant-order, the kn-tiny model and side file."""
     root = os.path.realpath(os.path.join(base, "repo"))
     os.makedirs(os.path.join(root, "data", "lexicon"))
     os.makedirs(os.path.join(root, "data", "lm"))
-    shutil.copy(os.path.join(TINY, "lexicon.txt"), os.path.join(root, "data", "lexicon", "mcbpmf-data.txt"))
+    shutil.copy(os.path.join(TINY, "lexicon.txt"), os.path.join(root, "data", "lexicon", "bopomola-data.txt"))
     for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):
         open(os.path.join(root, "data", "lexicon", n), "w").close()
     shutil.copy(os.path.join(TINY, "bigram.sjlm"), os.path.join(root, "data", "lm", "bigram.sjlm"))
@@ -680,12 +680,27 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((s3["base_txtmap"], s3["flags"]["base_txtmap"], s3["flags"]["extra_ngrams"]), ("A.txtMap", "A.txtMap", "extra.tsv"))
         files = {f["path"]: f["sha256"] for f in s1["inputs"]["files"]}
         self.assertEqual(sorted(files), sorted(os.path.join("data", sub) for sub in (
-            "lexicon/mcbpmf-data.txt", "lexicon/overlay-add.tsv", "lexicon/sandhi-add.tsv", "lexicon/names-add.tsv",
+            "lexicon/bopomola-data.txt", "lexicon/overlay-add.tsv", "lexicon/sandhi-add.tsv", "lexicon/names-add.tsv",
             "lexicon/variant-order.tsv", "lm/bigram.sjlm", "lm/kn.sjkn")))
         import hashlib
         for rel, sha in files.items():
             self.assertEqual(sha, hashlib.sha256(open(os.path.join(self.root, rel), "rb").read()).hexdigest(), rel)
         self.assertEqual({f["path"] for f in s3["inputs"]["files"]}, {"A.txtMap", "extra.tsv"})  # outside the root: the bare file name
+
+    def test_legacy_mcbpmf_base_lexicon_root_supported(self):
+        legacy_root = os.path.realpath(os.path.join(self.tmp.name, "legacy_repo"))
+        shutil.copytree(self.root, legacy_root)
+        old_base = os.path.join(legacy_root, "data", "lexicon", "mcbpmf-data.txt")
+        os.rename(os.path.join(legacy_root, "data", "lexicon", "bopomola-data.txt"), old_base)
+        out_path = os.path.join(self.out, "legacy.txtMap")
+        run_tool("--shanjie-root", legacy_root, "--out-txtmap", out_path, *BUILD_FLAGS)
+        stats = json.load(open(out_path + ".build_stats.json", encoding="utf-8"))
+        files = {f["path"]: f["sha256"] for f in stats["inputs"]["files"]}
+        rel_old = os.path.join("data", "lexicon", "mcbpmf-data.txt")
+        rel_new = os.path.join("data", "lexicon", "bopomola-data.txt")
+        self.assertIn(rel_old, files)
+        self.assertNotIn(rel_new, files)
+        self.assertEqual(files[rel_old], hashlib.sha256(open(old_base, "rb").read()).hexdigest())
 
     def test_writing_inside_the_work_tree_is_refused(self):
         inside = os.path.join(self.root, "out.txtMap")
@@ -939,7 +954,7 @@ def _make_rich_repo(base, lm_bytes, *, use_tri_v2=True):
 
     bopomofo = ["ㄊㄚ", "ㄊㄚ", "ㄏㄠˇ", "ㄒㄧㄢˋ", "ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ"]
     real_words = ["他", "她", "好", "線", "世界線"]
-    with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(lex_dir, "bopomola-data.txt"), "w", encoding="utf-8") as f:
         for r, w, sc in zip(bopomofo, real_words, (-2.0, -2.5, -2.2, -3.0, -4.0)):
             f.write(f"{r} {w} {sc}\n")
         for i in range(65):
@@ -1204,7 +1219,7 @@ class OverrideAndProvenanceTests(unittest.TestCase):
         os.makedirs(vc_dir)
         os.makedirs(ext_dir)
 
-        with open(os.path.join(lex_dir, "mcbpmf-data.txt"), "w", encoding="utf-8") as f:
+        with open(os.path.join(lex_dir, "bopomola-data.txt"), "w", encoding="utf-8") as f:
             for r, w, sc in (("ㄊㄚ", "他", -2.0), ("ㄊㄚ", "她", -2.5), ("ㄏㄠˇ", "好", -2.2), ("ㄒㄧㄢˋ", "線", -3.0), ("ㄕˋ-ㄐㄧㄝˋ-ㄒㄧㄢˋ", "世界線", -4.0)):
                 f.write(f"{r} {w} {sc}\n")
         for n in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"):

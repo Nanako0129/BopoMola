@@ -86,7 +86,7 @@ class BuildLm(unittest.TestCase):
         """真實詞庫（基底＋疊加層）：最高分同分、而且類裡有 MERGE 正規形的，代表一律是正規形。"""
         import build_counts as bc
         import ime
-        lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.OVERLAYS)
+        lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=ime.OVERLAYS)
         best = {}
         for ents in lex.by_reading.values():
             for w, lp in ents:

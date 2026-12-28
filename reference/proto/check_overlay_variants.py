@@ -15,7 +15,7 @@ PRIMARY, VARIANT = ("ㄧ", "ㄌㄚˋ"), ("ㄧˊ", "ㄌㄚˋ")
 
 
 def check(overlays):
-    lex = ime.Lexicon(os.path.join(os.path.dirname(ime.OVERLAYS[0]), "mcbpmf-data.txt"), overlays)
+    lex = ime.Lexicon(os.path.join(os.path.dirname(ime.OVERLAYS[0]), "bopomola-data.txt"), overlays)
     assert lex.by_word["一臘"][0] == PRIMARY, f"by_word gives {lex.by_word['一臘'][0]}, want the primary reading {PRIMARY}"
     for r in (PRIMARY, VARIANT):
         assert any(w == "一臘" for w, _ in lex.by_reading[r]), f"一臘 missing under {r}"

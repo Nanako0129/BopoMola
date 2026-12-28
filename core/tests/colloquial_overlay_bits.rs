@@ -21,7 +21,7 @@ fn bits_equal_the_file_sets_for_every_word() {
     assert!(table.exists(), "eval/golden/kn-tiny/bigram.sjlm is missing");
     let table = Arc::new(ColloquialTable::load(&table).unwrap());
     let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
-    let base = read(dir.join("mcbpmf-data.txt"));
+    let base = read(dir.join("bopomola-data.txt"));
     for mask in [0, PACK_ACG | PACK_QUOTES | PACK_IT | PACK_MEME | PACK_BEAUTY] {
         let (lex, _) = load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
         let pack_text = read_packs_detailed(&packs, mask).unwrap();

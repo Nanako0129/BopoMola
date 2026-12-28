@@ -254,7 +254,7 @@ fn every_entry_of_the_shipped_lexicon_is_as_worked_out_at_use() {
 fn folder_that_capping_reorders() -> PathBuf {
     let dir = copy_folder(&data("lexicon"), "capped-order");
     let overlay = std::fs::read_to_string(dir.join("overlay-add.tsv")).unwrap();
-    let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap();
     let rows = base.lines().filter(|l| !l.starts_with(['#', '_'])).filter_map(|l| {
         let mut it = l.split_whitespace();
         Some((it.next()?, it.next()?, it.next()?.parse::<f64>().ok()?))

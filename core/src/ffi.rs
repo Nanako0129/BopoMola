@@ -2952,7 +2952,7 @@ mod tests {
     fn tiny_dir(tag: &str, base: &[u8]) -> PathBuf {
         let d = std::env::temp_dir().join(format!("shanjie-ffi-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("mcbpmf-data.txt"), base).unwrap();
+        std::fs::write(d.join("bopomola-data.txt"), base).unwrap();
         std::fs::write(d.join("overlay-add.tsv"), "").unwrap();
         std::fs::write(d.join("sandhi-add.tsv"), "").unwrap();
         std::fs::write(d.join("names-add.tsv"), "").unwrap();
@@ -6137,7 +6137,7 @@ mod tests {
         }
         let dir = tiny_dir("trunc-bc-secret-path", b"18 \xE5\x85\xAB -2\n");
         // Write valid lexicon row using real Zhuyin (`ㄅㄚ` = keys `1`, `8`, `space`) and synthetic SJLM0001 + SJCL0001.
-        std::fs::write(dir.join("mcbpmf-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
+        std::fs::write(dir.join("bopomola-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
         let lm_path = dir.join("bigram.sjlm");
         let cls_path = dir.join("classes.sjc");
 
@@ -6213,7 +6213,7 @@ mod tests {
             return;
         }
         let dir = tiny_dir("trunc-v2-secret-path", b"18 \xE5\x85\xAB -2\n");
-        std::fs::write(dir.join("mcbpmf-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
+        std::fs::write(dir.join("bopomola-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
 
         // Build minimal valid SJLM0002 with vocab ["<s>", "</s>", "八", "怕"] and non-empty context <s> -> 八, 怕.
         let v2_model = crate::lm::tests::lm_v2_bytes_full(
@@ -6361,7 +6361,7 @@ mod tests {
             return;
         }
         let dir = tiny_dir("trunc-sjlx-secret-path", b"");
-        std::fs::write(dir.join("mcbpmf-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
+        std::fs::write(dir.join("bopomola-data.txt"), "ㄅㄚ 八 -2\nㄆㄚ 怕 -2\n").unwrap();
         let bin = dir.join(crate::engine::LEXICON_BIN_FILE);
         let img = crate::lexbin::build_image(&dir).unwrap();
         crate::lexbin::write_atomic(&bin, &img).unwrap();

@@ -13,7 +13,7 @@ fn no_count_score(by_char: &HashMap<char, Vec<(u32, f64)>>) -> Option<f64> {
 
 /// The mc table of a lexicon (the research's `floor_mc` over `mc_logp`), for the uncounted single-character floor pairs (`is_floor_pair`), plus
 /// the lexicon's `no_count` mode score: M(r, w) = 10^s(r, w) + the mass 10^s of every multi-character word of `base` (the text of
-/// `mcbpmf-data.txt` alone, the same rows `Lexicon::parse_with` reads), once per position whose character is w and whose syllable is r;
+/// `bopomola-data.txt` alone, the same rows `Lexicon::parse_with` reads), once per position whose character is w and whose syllable is r;
 /// the value is `log10 M(r, w)` minus the largest over w's readings in `lex` (not capped). A (reading, word) that repeats in `base`
 /// counts once, at its largest score; the masses add up in the order the pairs first occur in the file, which is the order the research sums in.
 /// Keyed by (syllable id, character).
@@ -88,7 +88,7 @@ fn build_floor_mc(lex: &Lexicon, base: impl BufRead) -> std::io::Result<(HashMap
     Ok((out, no_count))
 }
 
-/// The multi-character rows of `base` (the text of `mcbpmf-data.txt`, read line by line) with at least one character `keep` accepts, one per
+/// The multi-character rows of `base` (the text of `bopomola-data.txt`, read line by line) with at least one character `keep` accepts, one per
 /// (reading, word) at its largest score, in first-occurrence order (the rows `Lexicon::parse_with` reads). The callers sum only over the
 /// characters they keep, so a row without one adds nothing; leaving it out keeps the load's transient memory to the few rows that count.
 /// Sharding the lookup map (16 shards) and chunking the output rows (2048/chunk) keeps every transient allocation well below macOS's 2 MiB
@@ -191,7 +191,7 @@ fn with_mass(mut me: ReadingDecode, lex: &Lexicon, base: impl BufRead) -> std::i
     Ok(me)
 }
 
-/// The table of `engine::load_reading_decode`, built the old way from the text of `mcbpmf-data.txt` and of the exemption list.
+/// The table of `engine::load_reading_decode`, built the old way from the text of `bopomola-data.txt` and of the exemption list.
 pub(super) fn built(lex: &Lexicon, base: &str, exempt: &str) -> ReadingDecode {
     let (floor_mc, no_count) = build_floor_mc(lex, base.as_bytes()).unwrap();
     let rd = ReadingDecode { floor_mc, no_count, exempt: HashSet::new(), exempt_sha8: String::new(), mass: HashMap::new(), mass_built: false, norm: HashMap::new(), norm_built: false, table: None };

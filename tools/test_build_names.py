@@ -405,7 +405,7 @@ class Build(unittest.TestCase):
     def test_known_words_reads_all_four_files_whatever_the_reading(self):
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d, True)
-        put(os.path.join(d, "mcbpmf-data.txt"), "ㄅㄚ 八 -1.0\nㄅㄚ 巴 -2.0\nㄅㄚˊ 拔 -2.0\n")      # 巴 is not the first word of its reading
+        put(os.path.join(d, "bopomola-data.txt"), "ㄅㄚ 八 -1.0\nㄅㄚ 巴 -2.0\nㄅㄚˊ 拔 -2.0\n")      # 巴 is not the first word of its reading
         put(os.path.join(d, "overlay-add.tsv"), "ㄇㄚˋ\t罵\t-5.0\twikt\n")
         put(os.path.join(d, "sandhi-add.tsv"), "ㄅㄨˋ-ㄏㄠˇ\t不好\t-4.0\tsandhi\n")
         acg = os.path.join(d, "acg-add.tsv")
@@ -467,8 +467,8 @@ class Build(unittest.TestCase):
     def test_committed_check_fails_when_acg_add_gains_a_names_word(self):
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d, True)
-        for f in ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv"):
-            put(os.path.join(d, f), "ㄅㄚ 八 -1.0\n" if f.startswith("mcbpmf") else "")
+        for f in ("bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv"):
+            put(os.path.join(d, f), "ㄅㄚ 八 -1.0\n" if f.startswith("bopomola") else "")
         put(os.path.join(d, "names-add.tsv"), "ㄎㄨˋ-ㄆㄥˊ\t酷澎\t-7.2\tnames\n")
         acg = os.path.join(d, "acg-add.tsv")
         put(acg, "")
@@ -678,7 +678,7 @@ class AppendCreators(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, self.d, True)
-        for n, t in (("mcbpmf-data.txt", self.BASE), ("overlay-add.tsv", "ㄅㄚ-ㄅㄚ\t八八\t-5.0\toverlay\nㄍㄨㄛˊ-ㄉㄨㄥˋ\t國洞\t-5.0\tslang\n"), ("sandhi-add.tsv", ""),
+        for n, t in (("bopomola-data.txt", self.BASE), ("overlay-add.tsv", "ㄅㄚ-ㄅㄚ\t八八\t-5.0\toverlay\nㄍㄨㄛˊ-ㄉㄨㄥˋ\t國洞\t-5.0\tslang\n"), ("sandhi-add.tsv", ""),
                      ("names-add.tsv", self.ADD), ("names-sources.tsv", self.SRCS), ("acg.tsv", "ㄕㄣˊ-ㄍㄨㄟˇ\t神鬼\t-5.0\tacg\n"), ("it.tsv", "ㄊㄨㄥˇ-ㄕㄣˊ\t統神神\t-5.0\tit\n")):
             put(os.path.join(self.d, n), t)
         self.manifest = {"files": {}, "rows": 2, "words": 2, "sources": {"category": 1, "manual": 1}, "version": "nsiabc-moe115-00000000", "dropped": {"a": 1}}
@@ -851,7 +851,7 @@ class AppendCreators(unittest.TestCase):
 
     def test_refill_twins_of_names_come_last_and_the_two_append_paths_give_the_same_bytes(self):
         """docs/spec/lexicon-and-packs.md §2.15: a names twin is tagged refill after every other tail; char rows and base-word twins are not the names layer's."""
-        put(os.path.join(self.d, "mcbpmf-data.txt"), self.BASE + "ㄅㄚ˙ 罷 -1.0\n")
+        put(os.path.join(self.d, "bopomola-data.txt"), self.BASE + "ㄅㄚ˙ 罷 -1.0\n")
         self.run_append(self.CREATORS_TXT, self.STORES_TXT, self.SCHOOLS_TXT)
         without = self.three_files()
         self.run_append(self.CREATORS_TXT, self.STORES_TXT, self.SCHOOLS_TXT, refill=self.REFILL_TXT)
@@ -981,7 +981,7 @@ class AppendCreators(unittest.TestCase):
         """append_creators accepts (char, syllable) from base single-char, base multi-char, and non-colloq overlay 1-char rows;
         rejects colloq 1-char rows; and tolerates missing overlay-add.tsv."""
         # Base has 咖=ㄎㄚ single-char and 咖哩=ㄍㄚ-ㄌㄧˇ multi-char (no single-char 咖=ㄍㄚ)
-        put(os.path.join(self.d, "mcbpmf-data.txt"), self.BASE + "ㄎㄚ 咖 -4.5\nㄌㄧˇ 哩 -5.0\nㄍㄚ-ㄌㄧˇ 咖哩 -5.6\n")
+        put(os.path.join(self.d, "bopomola-data.txt"), self.BASE + "ㄎㄚ 咖 -4.5\nㄌㄧˇ 哩 -5.0\nㄍㄚ-ㄌㄧˇ 咖哩 -5.6\n")
         # Multi-char base reading allows 咖哩店 with ㄍㄚ even without single-char 咖 ㄍㄚ
         n = self.run_append(None, "咖哩店\tㄍㄚ ㄌㄧˇ ㄉㄧㄢˋ\tnote\n".replace("ㄉㄧㄢˋ", "ㄍㄨㄛˊ").replace("店", "國"))
         self.assertEqual(n, 1)
@@ -1343,7 +1343,7 @@ class NineFileDisjointness(unittest.TestCase):
     def test_known_words_and_check_committed_cover_all_nine_files(self):
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d, True)
-        put(os.path.join(d, "mcbpmf-data.txt"), "ㄅㄚ 八 -1.0\n")
+        put(os.path.join(d, "bopomola-data.txt"), "ㄅㄚ 八 -1.0\n")
         put(os.path.join(d, "overlay-add.tsv"), "ㄇㄚˋ\t罵\t-5.0\twikt\n")
         put(os.path.join(d, "sandhi-add.tsv"), "ㄅㄨˋ-ㄏㄠˇ\t不好\t-4.0\tsandhi\n")
         put(os.path.join(d, "names-add.tsv"), "ㄎㄨˋ-ㄆㄥˊ\t酷澎\t-5.0\tnames\n")

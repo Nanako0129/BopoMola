@@ -1510,7 +1510,7 @@ const FRAMES: [(&str, &str, &str, &str); 5] = [
 /// Words of the lexicon that another one with the same reading beats, for the user to add: every so many readings of two syllables, the second
 /// word of it.
 fn second_homophones(lex: &Lexicon, n: usize) -> Vec<(String, String)> {
-    let mut readings: Vec<String> = fs::read_to_string(root().join("data/lexicon/mcbpmf-data.txt"))
+    let mut readings: Vec<String> = fs::read_to_string(root().join("data/lexicon/bopomola-data.txt"))
         .unwrap()
         .lines()
         .filter_map(|l| Some(l.split(' ').next()?.to_string()))

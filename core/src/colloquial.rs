@@ -52,7 +52,7 @@ pub enum ColloquialError {
     Table,
     /// A row of the base lexicon has a score that is not a number.
     Lexicon,
-    /// `mcbpmf-data.txt` or `overlay-add.tsv` could not be read (an I/O error or text that is not UTF-8).
+    /// `bopomola-data.txt` or `overlay-add.tsv` could not be read (an I/O error or text that is not UTF-8).
     Read,
 }
 
@@ -60,8 +60,8 @@ impl fmt::Display for ColloquialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             ColloquialError::Table => "cannot load the colloquial table (.sjlm)",
-            ColloquialError::Lexicon => "mcbpmf-data.txt has a row whose score is not a number",
-            ColloquialError::Read => "cannot read mcbpmf-data.txt or overlay-add.tsv",
+            ColloquialError::Lexicon => "bopomola-data.txt has a row whose score is not a number",
+            ColloquialError::Read => "cannot read bopomola-data.txt or overlay-add.tsv",
         })
     }
 }
@@ -110,7 +110,7 @@ enum OverlayMask {
 
 pub struct Colloquial {
     table: Arc<ColloquialTable>,
-    /// The words of overlay-add.tsv and of the packs the engine was built with (not names-add.tsv, not sandhi-add.tsv) that mcbpmf-data.txt
+    /// The words of overlay-add.tsv and of the packs the engine was built with (not names-add.tsv, not sandhi-add.tsv) that bopomola-data.txt
     /// lacks: the only words k counts, so the two full sets are never kept (keeping them cost about 10 MiB more peak RSS on a Mac, measured
     /// with 3 runs of `/usr/bin/time -l`).
     overlay_only: OverlayMask,
@@ -127,7 +127,7 @@ pub struct Colloquial {
 impl Colloquial {
     /// The table at `table` read as a plain bigram (no classes, no Kneser-Ney, no trigram, whatever sits beside the file), and the set of
     /// k, with the filters of reference/proto/colloquial_ref.py `word_sets`: base rows (`base_text`,
-    /// mcbpmf-data.txt) have three whitespace fields, no `#` / `_` first character, one syllable per character, and a numeric score (a row
+    /// bopomola-data.txt) have three whitespace fields, no `#` / `_` first character, one syllable per character, and a numeric score (a row
     /// whose score is not a number is an error, as in the engine); overlay rows (`overlay`, overlay-add.tsv, read line by line, then
     /// `pack_rows`, the pack rows the engine was built with) are tab lines with exactly four fields.
     ///
@@ -179,11 +179,11 @@ impl Colloquial {
         Ok(Colloquial::with_table_lexicon(Arc::new(ColloquialTable::load_mode(table, mode)?), lex))
     }
 
-    /// `load` with the base lexicon and the overlay read from `lexicon_dir` (`mcbpmf-data.txt`, `overlay-add.tsv`): the one place the engine
+    /// `load` with the base lexicon and the overlay read from `lexicon_dir` (`bopomola-data.txt`, `overlay-add.tsv`): the one place the engine
     /// (`Engine::load_colloquial`) and the evaluation CLI (`--colloquial-core`) build the word sets of k, so they cannot differ.
     /// `pack_rows` is the pack rows the caller's lexicon was built with.
     pub fn load_from_dir(table: &Path, lexicon_dir: &Path, pack_rows: Option<&str>) -> Result<Colloquial, ColloquialError> {
-        let base = std::fs::read_to_string(lexicon_dir.join("mcbpmf-data.txt")).map_err(|_| ColloquialError::Read)?;
+        let base = std::fs::read_to_string(lexicon_dir.join("bopomola-data.txt")).map_err(|_| ColloquialError::Read)?;
         let overlay = std::fs::File::open(lexicon_dir.join("overlay-add.tsv")).map_err(|_| ColloquialError::Read)?;
         Colloquial::load(table, &base, std::io::BufReader::new(overlay), pack_rows)
     }

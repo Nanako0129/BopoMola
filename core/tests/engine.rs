@@ -1062,7 +1062,7 @@ const PUNCT_LAYOUT_1_KEYS: [(char, bool, char); 10] = [
 /// What McBopomofo's lexicon gives the character `c`: the first row of `_punctuation_Standard_<c>`, or else of `_punctuation_<c>`.
 fn mcbpmf_punct(c: char) -> char {
     static TEXT: OnceLock<String> = OnceLock::new();
-    let text = TEXT.get_or_init(|| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/lexicon/mcbpmf-data.txt")).unwrap());
+    let text = TEXT.get_or_init(|| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/lexicon/bopomola-data.txt")).unwrap());
     let first = |key: String| text.lines().find_map(|l| l.strip_prefix(&key)?.split(' ').next()?.chars().next());
     first(format!("_punctuation_Standard_{c} ")).or_else(|| first(format!("_punctuation_{c} "))).expect("a punctuation row of the lexicon")
 }

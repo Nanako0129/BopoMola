@@ -60,7 +60,7 @@ def read_opencc():
 def lexicon_word_chars():
     """Every character that occurs in a word of two or more characters of the base lexicon (single-character entries also carry Simplified
     characters at the lowest score, so they say nothing)."""
-    return {c for w in ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")).by_word if len(w) >= 2 for c in w}
+    return {c for w in ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")).by_word if len(w) >= 2 for c in w}
 
 
 def true_simplified(st, word_chars):
@@ -102,7 +102,7 @@ TW_PHRASE, TW_MAXP = {}, [1]   # the mainland-term subset of TWPhrases (tw-conv.
 R2 = {}     # docs/spec/models.md §9.5: {marker key: chosen value} that a Traditional sentence with an S character also converts (column 7 R, or N with the key in M)
 KEEP = set()   # docs/spec/models.md §9.5: dictionary words with an R2 character, written as they are on that path
 LI = {"prev": {}, "next": {}}   # docs/spec/models.md §9.6: forum A counts {char: (裡, 里)} of the character before / after 裡 and 里 (folded text)
-LEX_WORDS = set()   # docs/spec/models.md §9.6: the lexicon words of 2 to 6 characters (mcbpmf-data.txt)
+LEX_WORDS = set()   # docs/spec/models.md §9.6: the lexicon words of 2 to 6 characters (bopomola-data.txt)
 LI_NUM = set("〇一二三四五六七八九十百千萬兩0123456789")
 LI_CLOSE = set("》）」』”)>")
 
@@ -112,7 +112,7 @@ TW_CLEAN_DEFAULT = os.path.join(SRC, "tw-clean-zhwiki-20261001-200k-r3.tsv")
 TW_CLEAN_SHA = "d7341074f502039b01906c5a36a433b620ba39f7d09b07780ff031670574c53d"   # pinned SHA-256 of TW_CLEAN_DEFAULT (its first line records this tree's tw-conv.tsv)
 TW_CLEAN = {}   # {convert() output: corrected sentence, "" = the sentence is not counted}
 _TW_CLEAN = {"state": None, "off_said": False}   # state None = not read in this process yet; "off" or "sha256:<hex>" afterwards
-TW_CLEAN_HEADER = ("# tw-conv.tsv ", "# mcbpmf-data.txt ", "# entries ")
+TW_CLEAN_HEADER = ("# tw-conv.tsv ", "# mcbpmf-data.txt ", "# entries ")  # historical header label kept for pinned TW_CLEAN_DEFAULT
 
 
 def _sha256_file(path):
@@ -122,7 +122,7 @@ def _sha256_file(path):
 def load_tw_clean():
     """docs/spec/models.md §9.8: reads the table named by SHANJIE_TW_CLEAN (unset = TW_CLEAN_DEFAULT, whose SHA-256 must be TW_CLEAN_SHA; `off` = empty table;
     anything else = a path, the pinned SHA-256 not checked). The first three lines are the header (its two hashes must be the checkout's
-    tw-conv.tsv and mcbpmf-data.txt); every other line is data, `#` included, split on the first tab, only the trailing \n removed."""
+    tw-conv.tsv and bopomola-data.txt, using the historical `# mcbpmf-data.txt ` header label); every other line is data, `#` included, split on the first tab, only the trailing \n removed."""
     env = os.environ.get("SHANJIE_TW_CLEAN")
     TW_CLEAN.clear()
     if env == "off":
@@ -138,14 +138,14 @@ def load_tw_clean():
     got = _sha256_file(path)
     if not env and got != TW_CLEAN_SHA:
         sys.exit(f"tw-clean: {path} has SHA-256 {got}, build_counts.py pins {TW_CLEAN_SHA}: {how}")
-    want = (_sha256_file(TW_CONV), _sha256_file(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")))
+    want = (_sha256_file(TW_CONV), _sha256_file(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")))
     with open(path, encoding="utf-8", newline="\n") as f:   # newline="\n": only \n ends a line, a \r inside a sentence stays
         head = [f.readline() for _ in range(3)]
         for line, prefix in zip(head, TW_CLEAN_HEADER):
             if not line.startswith(prefix):
                 sys.exit(f"tw-clean: {path} does not start with the three header lines {TW_CLEAN_HEADER}: {how}")
         if tuple(h[len(p):].strip() for h, p in zip(head[:2], TW_CLEAN_HEADER)) != want:
-            sys.exit(f"tw-clean: {path} was made for another tw-conv.tsv or mcbpmf-data.txt: 轉換表或詞庫改過：{how}")
+            sys.exit(f"tw-clean: {path} was made for another tw-conv.tsv or bopomola-data.txt: 轉換表或詞庫改過：{how}")
         for n, line in enumerate(f, 4):
             key, tab, value = (line[:-1] if line.endswith("\n") else line).partition("\t")
             if not tab:
@@ -182,7 +182,7 @@ def load_conv():
     KEEP.clear(); KEEP.update(tw["keep"])
     LI["prev"], LI["next"] = tw["li_prev"], tw["li_next"]
     if not LEX_WORDS:
-        LEX_WORDS.update(w for w in ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt")).by_word if 2 <= len(w) <= 6)
+        LEX_WORDS.update(w for w in ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt")).by_word if 2 <= len(w) <= 6)
     load_tw_clean()   # docs/spec/models.md §9.8: read every time, like tw-conv.tsv
     return phrase, char, max(map(len, phrase))
 
@@ -527,13 +527,13 @@ def _init(trigram=False, expected=False, mw=False, extra_lexicons=(), holdout_gu
         _W["mwconv"] = mwconv
     _W["trigram"] = trigram
     _W["expected"] = expected
-    _W["lex"] = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"),
+    _W["lex"] = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"),
                             overlay=[os.path.join(ROOT, "data", "lexicon", "overlay-add.tsv"), *extra_lexicons])   # --extra-lexicon：疊加層格式，接在 overlay-add.tsv 後面
     _W["pack"] = set()
     if extra_lexicons:
         # docs/spec/models.md §4.2（加法計數）：一般的詞與二元組照沒有詞包的詞庫算（lex0），詞包詞只「加上」自己的單詞與
         # 含它的二元組（lex1）。直接用 lex1 會讓詞包裡的兩字片段（拉斯、萊恩）吃掉常用字對的計數，不開詞包時打不出來。
-        _W["lex0"] = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"),
+        _W["lex0"] = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"),
                                  overlay=[os.path.join(ROOT, "data", "lexicon", "overlay-add.tsv")])
         _W["pack"] = set(_W["lex"].by_word) - set(_W["lex0"].by_word)
         _W["pack_lens"] = sorted({len(w) for w in _W["pack"]})

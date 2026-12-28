@@ -18,7 +18,7 @@ pub const TOOL: &str = concat!("shanjie lexbin ", env!("CARGO_PKG_VERSION"));
 /// Invariant 1: the largest file accepted, 128 MiB: at least twice the shipped file (docs/spec/lexicon-binary.md §4).
 pub const MAX_FILE: u64 = 128 << 20;
 /// The source files whose size and SHA-256 the header records, in this order: five the lexicon needs, then the optional ones.
-pub const SOURCES: [&str; 6] = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", DIGITS_FILE];
+pub const SOURCES: [&str; 6] = ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", DIGITS_FILE];
 /// The first `REQUIRED_SOURCES` of `SOURCES` must be there to build or load; each one after has a bit in the header (`SRC_PRESENT_AT`; bit
 /// `i - REQUIRED_SOURCES` for source `i`) saying whether the file was there when the image was built.
 pub const REQUIRED_SOURCES: usize = 5;

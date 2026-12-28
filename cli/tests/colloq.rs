@@ -83,8 +83,8 @@ fn colloquial_readings_decode_to_the_word_in_both_profiles() {
         assert_eq!(norm(picks(&said, profile, &["--fuzzy", "0"], &dir)), want, "{profile}");
         assert_eq!(norm(picks(&plain, profile, &[], &dir)), want, "{profile}: the lexicon readings");
         assert_eq!(norm(picks(&plain, profile, &["--no-tone3"], &dir)), want, "{profile}: the lexicon readings, off");
-        // Off: no `colloq` row, no neutral source — words whose colloquial/neutral reading is NOT in mcbpmf-data.txt fail under `--no-tone3 --fuzzy 0`.
-        // (In v1.4.0 S13 base lexicon, common neutral readings like 厲害/早上/知道 are directly in mcbpmf-data.txt; 熱騰騰 and 賠不是 rely on sandhi-add/neutral fallback.)
+        // Off: no `colloq` row, no neutral source — words whose colloquial/neutral reading is NOT in bopomola-data.txt fail under `--no-tone3 --fuzzy 0`.
+        // (In v1.4.0 S13 base lexicon, common neutral readings like 厲害/早上/知道 are directly in bopomola-data.txt; 熱騰騰 and 賠不是 rely on sandhi-add/neutral fallback.)
         let off = picks(&said, profile, &["--no-tone3", "--fuzzy", "0"], &dir);
         assert_ne!(off[0], "熱騰騰", "{profile}: 熱騰騰 needs colloq row: {off:?}");
         assert_ne!(off[4], "賠不是", "{profile}: 賠不是 needs neutral fallback: {off:?}");

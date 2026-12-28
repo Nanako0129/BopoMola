@@ -82,7 +82,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "lm", "classes.sjc"))
     ap.add_argument("--extra-overlay", help="接在 ime.OVERLAYS 之後的疊加層檔（docs/spec/models.md §3.5, §8.1，預設關），其詞算進產得出的詞")
     a = ap.parse_args()
-    lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "mcbpmf-data.txt"), overlay=ime.overlays(a.extra_overlay))
+    lex = ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=ime.overlays(a.extra_overlay))
     blob, info = build(a.edges, a.cls, a.lm, set(lex.by_word))
     print(info, f"bytes={len(blob)} sha256={hashlib.sha256(blob).hexdigest()}")
     with open(a.out + ".tmp", "wb") as f:

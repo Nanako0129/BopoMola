@@ -15,7 +15,7 @@ enum TestData {
         .deletingLastPathComponent()
 
     static let files: [(name: String, source: String)] = [
-        ("mcbpmf-data.txt", "data/lexicon/mcbpmf-data.txt"),
+        ("bopomola-data.txt", "data/lexicon/bopomola-data.txt"),
         ("overlay-add.tsv", "data/lexicon/overlay-add.tsv"),
         ("sandhi-add.tsv", "data/lexicon/sandhi-add.tsv"),
         ("names-add.tsv", "data/lexicon/names-add.tsv"),  // docs/spec/lexicon-and-packs.md §1.1, §3: the always-on names layer, required by the core

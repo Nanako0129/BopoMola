@@ -394,7 +394,7 @@ fn real_lexicon_texts(mask: u32) -> (String, String, VariantOrder, std::time::Du
         }
         overlay.push_str(&part);
     }
-    (read("mcbpmf-data.txt"), overlay, VariantOrder::parse(&read("variant-order.tsv")).unwrap(), t0.elapsed())
+    (read("bopomola-data.txt"), overlay, VariantOrder::parse(&read("variant-order.tsv")).unwrap(), t0.elapsed())
 }
 
 #[test]
@@ -718,7 +718,7 @@ impl OracleBuilder {
         self.src.push(src);
     }
 
-    /// The rows of mcbpmf-data.txt (`reading word score`, whitespace separated; `#` / `_` lines, other field counts and rows without one
+    /// The rows of bopomola-data.txt (`reading word score`, whitespace separated; `#` / `_` lines, other field counts and rows without one
     /// syllable per character are skipped).
     fn feed_base(&mut self, text: &str) {
         for line in text.lines() {
@@ -1050,7 +1050,7 @@ fn builder_finish_equals_the_c837ac4f_oracle() {
     let (dir, packs) = (data_root().join("data/lexicon"), data_root().join("data/packs"));
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
     let table = VariantOrder::parse(&read("variant-order.tsv")).unwrap();
-    let (base, overlay, sandhi, names) = (read("mcbpmf-data.txt"), read("overlay-add.tsv"), read("sandhi-add.tsv"), read("names-add.tsv"));
+    let (base, overlay, sandhi, names) = (read("bopomola-data.txt"), read("overlay-add.tsv"), read("sandhi-add.tsv"), read("names-add.tsv"));
     let mut always = OracleBuilder::default();
     always.feed_base(&base);
     for (t, l) in [(&overlay[..], OverlayLayer::Overlay), (&sandhi[..], OverlayLayer::Sandhi), (&names[..], OverlayLayer::Names)] {
@@ -1106,12 +1106,12 @@ fn builder_finish_equals_the_c837ac4f_oracle() {
 
 // ---- ITEM-F4: the streamed reading table, and the order and repetition of the loads ----
 
-/// `mcbpmf-data.txt` read line by line gives the reading table the whole text gives, on the shipped data with no pack and with all five: the dump of the
+/// `bopomola-data.txt` read line by line gives the reading table the whole text gives, on the shipped data with no pack and with all five: the dump of the
 /// table (every single-character pair of a character with two readings, `{:?}` of the t) and the summary tag.
 #[test]
 fn reading_table_streamed_equals_the_whole_text() {
     let (dir, packs) = (data_root().join("data/lexicon"), data_root().join("data/packs"));
-    let (base, exempt) = (std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap(), std::fs::read_to_string(dir.join(engine::READING_EXEMPT_FILE)).unwrap());
+    let (base, exempt) = (std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap(), std::fs::read_to_string(dir.join(engine::READING_EXEMPT_FILE)).unwrap());
     for mask in [0, engine::PACK_ALL] {
         let (lex, _) = engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
         let whole = reading::ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap().with_mass(&lex, &base).with_syllable_norm(&lex);
@@ -1122,7 +1122,7 @@ fn reading_table_streamed_equals_the_whole_text() {
         // and through a file that holds the text with `\r\n` line ends: the same table
         let crlf = std::env::temp_dir().join(format!("shanjie-readingcrlf-{}-{mask}", std::process::id()));
         std::fs::create_dir_all(&crlf).unwrap();
-        std::fs::write(crlf.join("mcbpmf-data.txt"), base.replace('\n', "\r\n")).unwrap();
+        std::fs::write(crlf.join("bopomola-data.txt"), base.replace('\n', "\r\n")).unwrap();
         std::fs::write(crlf.join(engine::READING_EXEMPT_FILE), &exempt).unwrap();
         let from_crlf = engine::load_reading_decode(&lex, &crlf).map(|rd| rd.dump_table(&lex));
         let _ = std::fs::remove_dir_all(&crlf);
@@ -1130,7 +1130,7 @@ fn reading_table_streamed_equals_the_whole_text() {
     }
 }
 
-/// A `mcbpmf-data.txt` that is not UTF-8 fails the load although the lexicon has no character the table counts (no floor pair, so the table is built
+/// A `bopomola-data.txt` that is not UTF-8 fails the load although the lexicon has no character the table counts (no floor pair, so the table is built
 /// without reading a row): the file is still read to its end, as the whole-file read did (`LoadError::Read`, so `shanjie_engine_load_lm` code 3).
 #[test]
 fn reading_table_load_reads_a_file_that_nothing_counts_to_its_end() {
@@ -1138,12 +1138,12 @@ fn reading_table_load_reads_a_file_that_nothing_counts_to_its_end() {
     std::fs::create_dir_all(&dir).unwrap();
     let lex = lex("a 甲 -1.0\nb 乙 -1.0\n");
     std::fs::write(dir.join(engine::READING_EXEMPT_FILE), "# nothing\n").unwrap();
-    std::fs::write(dir.join("mcbpmf-data.txt"), "a 甲 -1.0\nb 乙 -1.0\n").unwrap();
+    std::fs::write(dir.join("bopomola-data.txt"), "a 甲 -1.0\nb 乙 -1.0\n").unwrap();
     let ok = engine::load_reading_decode(&lex, &dir).map(|_| ());
     // the bad bytes come late in the file, after rows that parse
-    std::fs::write(dir.join("mcbpmf-data.txt"), b"a \xe7\x94\xb2 -1.0\nb \xe4\xb9\x99 -1.0\n# \xff\xfe\n").unwrap();
+    std::fs::write(dir.join("bopomola-data.txt"), b"a \xe7\x94\xb2 -1.0\nb \xe4\xb9\x99 -1.0\n# \xff\xfe\n").unwrap();
     let bad = engine::load_reading_decode(&lex, &dir);
-    std::fs::remove_file(dir.join("mcbpmf-data.txt")).unwrap();
+    std::fs::remove_file(dir.join("bopomola-data.txt")).unwrap();
     let missing = engine::load_reading_decode(&lex, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     ok.unwrap();
@@ -1254,7 +1254,7 @@ fn shipped_lexicon_has_no_pua_and_keeps_reading_symbols() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let lex_dir = root.join("data/lexicon");
-    for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"] {
+    for name in ["bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"] {
         let content = std::fs::read_to_string(lex_dir.join(name)).unwrap();
         let bad: Vec<(usize, char)> = content
             .lines()

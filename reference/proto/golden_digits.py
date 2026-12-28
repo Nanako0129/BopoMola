@@ -142,7 +142,7 @@ def generate_pred(env, table_path):
     return "\n".join(out) + "\n"
 
 
-LEXICON_FILES = ("mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv")
+LEXICON_FILES = ("bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv")
 
 
 def sha(path):

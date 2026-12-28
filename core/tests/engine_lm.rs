@@ -220,7 +220,7 @@ fn fixed_overlay_word_total_equals_whole_sentence_top1() {
     // overlay words now, so their corpus frequency is within 0.1 of the overlay score (a search over dev302, 2026-10-27, found only row 292)
     // Both sides run on the model without the trigram tables, as in `fixed_word_total_equals_top1_on_first_rows` below: the chat profile has its own table
     // since 通語 SJ-LM-7-9.7M, and with it a path with a fixed word legitimately scores differently from the same string without one (trigram-core rule (a)).
-    // In S13, dev302's old overlay words (空氣炸鍋 etc.) moved into mcbpmf-data.txt; test overlay capping on
+    // In S13, dev302's old overlay words (空氣炸鍋 etc.) moved into bopomola-data.txt; test overlay capping on
     // user-reported.txt rows whose top-1 contains an overlay-add.tsv word lowered by > 0.1 (`一鍵部署`, `馬辣`).
     let lm = Arc::new(Lm::load_opts(&lm_path(), true, true, &[]).unwrap());
     for (file, n, word) in [("user-reported.txt", 120, "一鍵部署"), ("user-reported.txt", 161, "馬辣")] {
@@ -713,7 +713,7 @@ fn overlay_readings_production_path() {
 }
 
 /// docs/spec/decoder.md §8.4: the core needs no change for sandhi rows in overlay-add.tsv. 一臘 has two rows
-/// (primary ㄧ first, variant ㄧˊ right after, same word, variant score 0.5 lower; 一丈紅 moved into mcbpmf-data.txt in S13):
+/// (primary ㄧ first, variant ㄧˊ right after, same word, variant score 0.5 lower; 一丈紅 moved into bopomola-data.txt in S13):
 /// (a) the real files parse and `word_info` returns the primary reading (the higher score decides),
 /// (b) the variant row scores the primary minus 0.5 and `CappedLexicon` caps both readings (at most the penalty apart), below the raw one,
 /// (c) Python's `by_word` agrees (reference/proto/check_overlay_variants.py).

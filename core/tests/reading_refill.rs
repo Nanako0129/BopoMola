@@ -114,7 +114,7 @@ fn dump_reading_tables() {
     let dir = PathBuf::from(var("REFILL_DUMP_LEX"));
     let out = var("REFILL_DUMP_OUT");
     let lex = load_lexicon_packs_detailed(&dir, None).unwrap().0;
-    let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
+    let base = std::fs::read_to_string(dir.join("bopomola-data.txt")).unwrap();
     let exempt = std::fs::read_to_string(dir.join(READING_EXEMPT_FILE)).unwrap();
     let without = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap();
     let mass = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap().with_mass(&lex, &base);

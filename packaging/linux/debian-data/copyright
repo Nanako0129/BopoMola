@@ -22,7 +22,7 @@ Comment: The optional anime meme quote pack (short quote clauses and readings on
  candidate quotes were found with the help of miyago9267/mygo-searcher by @miyago9267; none of its data files or
  code are copied. The courtesy note is also in LICENSES/CC-BY-SA-4.0-attribution.txt.
 
-Files: data/lexicon/mcbpmf-data.txt
+Files: data/lexicon/bopomola-data.txt
 Copyright: BopoMola contributors; The McBopomofo authors; Wikipedia and Wiktionary contributors
 License: CC-BY-SA-4.0 and MIT
 Comment: Self-built Traditional Taiwanese Mandarin core base lexicon incorporating restored McBopomofo 3.1.1 base entries (MIT) alongside CC-BY-SA-4.0 corpus-counted entries; full notices in LICENSES/McBopomofo-MIT.txt and LICENSES/CC-BY-SA-4.0-attribution.txt.
