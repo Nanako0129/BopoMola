@@ -19,6 +19,8 @@ CLAUDE.local.md
 data/lexicon/lexicon-core.sjlx
 # docs/spec/prediction-index-binary.md §1: built from the lexicon file and the model, never tracked.
 data/lexicon/predidx-core.sjpi
+# docs/spec/pack-layer-binary.md §1: built from the two files above, the packs and the model, never tracked.
+data/lexicon/packs-default.sjpk
 
 # C++/WinRT WinUI 3 settings UI build outputs (windows/settings-ui).
 windows/settings-ui/bin/

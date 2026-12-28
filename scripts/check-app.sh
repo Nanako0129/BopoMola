@@ -76,7 +76,7 @@ for lp in "zh-Hant|$NAME_ZH" "en|$NAME_EN"; do
     [ "$(pb "$k" "$S")" = "$name" ] || fail "$l InfoPlist.strings: $k"
   done
 done
-for f in bopomola-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv english-auto.sjea chewing-symbols.dat models.tsv shanjie.tiff \
+for f in bopomola-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi packs-default.sjpk demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv english-auto.sjea chewing-symbols.dat models.tsv shanjie.tiff \
          packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-protect.tsv packs/medical-sources.tsv packs/medical.json packs/legal-add.tsv packs/legal-boost.tsv packs/legal-protect.tsv packs/legal-sources.tsv packs/legal.json packs/astro-add.tsv packs/astro-boost.tsv packs/astro-protect.tsv packs/astro-sources.tsv packs/astro.json packs/acgmeme-add.tsv packs/acgmeme.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
          LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
   [ -s "$R/$f" ] || fail "Resources/$f is missing or empty"
@@ -104,11 +104,17 @@ done
 PREDIDX_SRC="$LEXBIN_TMP/lexicon"
 mkdir "$PREDIDX_SRC"
 for f in "$ROOT"/data/lexicon/*; do
-  case "$(basename "$f")" in lexicon-core.sjlx|predidx-core.sjpi|english-auto.sjea) ;; *) ln -s "$f" "$PREDIDX_SRC/" ;; esac
+  case "$(basename "$f")" in lexicon-core.sjlx|predidx-core.sjpi|packs-default.sjpk|english-auto.sjea) ;; *) ln -s "$f" "$PREDIDX_SRC/" ;; esac
 done
 cp "$LEXBIN_TMP/lexicon-core.sjlx" "$PREDIDX_SRC/"
 "$ROOT/target/release/shanjie-eval" predidx build --lexicon "$PREDIDX_SRC" --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/predidx-core.sjpi" 2>/dev/null || fail "shanjie-eval predidx build failed on data/lexicon and data/lm/bigram.sjlm"
 cmp -s "$R/predidx-core.sjpi" "$LEXBIN_TMP/predidx-core.sjpi" || fail "Resources/predidx-core.sjpi differs from the one rebuilt from data/lexicon and data/lm/bigram.sjlm"
+# packs-default.sjpk (docs/spec/pack-layer-binary.md §6) likewise, from the two files rebuilt above and data/packs. An engine that refuses it builds the same
+# layer on the heap without a word, so the same evaluation CLI then loads the bundle's own folders the way the app does and fails unless all of it is used.
+cp "$LEXBIN_TMP/predidx-core.sjpi" "$PREDIDX_SRC/"
+"$ROOT/target/release/shanjie-eval" packimg build --lexicon "$PREDIDX_SRC" --packs "$ROOT/data/packs" --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/packs-default.sjpk" 2>/dev/null || fail "shanjie-eval packimg build failed on data/lexicon, data/packs and data/lm/bigram.sjlm"
+cmp -s "$R/packs-default.sjpk" "$LEXBIN_TMP/packs-default.sjpk" || fail "Resources/packs-default.sjpk differs from the one rebuilt from data/lexicon, data/packs and data/lm/bigram.sjlm"
+"$ROOT/target/release/shanjie-eval" packimg check --lexicon "$R" --packs "$R/packs" --lm "$R/bigram.sjlm" || fail "an engine does not use Resources/packs-default.sjpk"
 # digits.tsv is optional for the core (a missing table turns the feature off without a word), so the bundle must carry exactly the repo's.
 cmp -s "$R/digits.tsv" "$(dirname "$0")/../data/lexicon/digits.tsv" || fail "Resources/digits.tsv differs from data/lexicon/digits.tsv"
 # So is mixed-words.tsv (a missing or bad table leaves the mixed words out of the candidate list without a word).
@@ -117,6 +123,7 @@ cmp -s "$R/mixed-words.tsv" "$(dirname "$0")/../data/lexicon/mixed-words.tsv" ||
 cmp -s "$R/word-boost.tsv" "$(dirname "$0")/../data/lexicon/word-boost.tsv" || fail "Resources/word-boost.tsv differs from data/lexicon/word-boost.tsv"
 grep -q '^word-boost.tsv:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list word-boost.tsv"
 grep -q 'predidx-core.sjpi' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list predidx-core.sjpi"
+grep -q '^packs-default.sjpk:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list packs-default.sjpk"
 # So is english.tsv (without it the closing-key comparison of docs/spec/english-mixed.md §16 never happens, and nothing says so), and its compiled binary english-auto.sjea.
 cmp -s "$R/english.tsv" "$(dirname "$0")/../data/lexicon/english.tsv" || fail "Resources/english.tsv differs from data/lexicon/english.tsv"
 "$ROOT/target/release/shanjie-eval" engauto build --lexicon "$ROOT/data/lexicon" --out "$LEXBIN_TMP/english-auto.sjea" 2>/dev/null || fail "shanjie-eval engauto build failed on data/lexicon"

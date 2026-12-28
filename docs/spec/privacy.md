@@ -76,7 +76,7 @@
 - **組字開著閒置與常駐程序暫留**：
   - 組字開著走開滿 60 秒（Windows 與 Linux 最晚約 90 秒）時呼叫 `shanjie_engine_trim_memory`，忘掉預測列前綴快取、重排字首樹與各段的語意分數（`docs/spec/semantic-rerank.md` §6.3），並釋放會意推論工作緩衝區；組字本身、前文與解碼快取留到組字結束。
   - Windows 與 Linux 常駐程序在打字中改設定而送出組字的文字、當下無按鍵等待回應時，該段文字暫留常駐程序記憶體（`Shared::held_commit`），於下次回應交給 App，或於換輸入框、斷線、換引擎時丟掉，交出或丟掉後皆填 0。
-- **本機行程記憶體邊界**：一般字串與背景工作複本釋放時不另清零；會意推論緩衝區（`scratch`、`pred_scratch`）的中間 `f32` 值留至下次覆寫或 `trim_memory()`／模型釋放回收；共用的 `BlockCache` 與 `WeightScratchSlot` 只放隨附的靜態唯讀模型與索引位元組，絕不放任何使用者資料（緩衝區機制見 `docs/spec/semantic-rerank.md` §2.4 與 `docs/spec/decoder.md` §3.5）。
+- **本機行程記憶體邊界**：一般字串與背景工作複本釋放時不另清零；會意推論緩衝區（`scratch`、`pred_scratch`）的中間 `f32` 值留至下次覆寫或 `trim_memory()`／模型釋放回收；共用的 `BlockCache` 與 `WeightScratchSlot` 只放隨附的靜態唯讀模型與索引位元組，絕不放任何使用者資料（緩衝區機制見 `docs/spec/semantic-rerank.md` §2.4 與 `docs/spec/decoder.md` §3.5）。從 `packs-default.sjpk` 讀出來的詞是釋放時不清零的一般字串複本，跟著持有它的組字狀態一起丟掉；組字結束後不留在 heap（`core/tests/ended_composition.rs` 以只在這個檔裡的詞檢查）。
 
 ## 6. 學習檔
 

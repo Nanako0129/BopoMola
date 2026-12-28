@@ -734,6 +734,10 @@ data_tree() {
   done < data/models.tsv
   # Bound to the model and to its two side files (kn.sjkn, classes.sjc), read from the model's folder: built after all three were checked above.
   target/release/shanjie-eval predidx build --lexicon "$s/data/lexicon" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/predidx-core.sjpi"
+  # The layer of the default packs (docs/spec/pack-layer-binary.md §6). An engine that refuses it builds the layer itself without a word: the check loads the
+  # tree as it is installed and fails unless the engine uses all of the file.
+  target/release/shanjie-eval packimg build --lexicon "$s/data/lexicon" --packs "$s/data/packs" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/packs-default.sjpk"
+  target/release/shanjie-eval packimg check --lexicon "$s/data/lexicon" --packs "$s/data/packs" --lm "$s/data/lm/bigram.sjlm" || fail "an engine does not use packs-default.sjpk"
   # OpenCC Traditional->Simplified tables (verified offline against data/opencc/SHA256SUMS; SEC-06).
   local opencc_f opencc_expected opencc_list
   for opencc_f in TSCharacters.txt TSPhrases.txt; do
@@ -892,6 +896,7 @@ expected() {
       echo "$d/lexicon/lexicon-core.sjlx"
       echo "$d/lexicon/english-auto.sjea"
       echo "$d/lexicon/predidx-core.sjpi"
+      echo "$d/lexicon/packs-default.sjpk"
       echo "$d/opencc/TSCharacters.txt"
       echo "$d/opencc/TSPhrases.txt"
       echo "$l/OpenCC-Apache-2.0.txt"

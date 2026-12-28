@@ -18,7 +18,8 @@ in this script.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
       <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon, data\lm\bigram.sjlm, kn.sjkn and classes.sjc (each checked against
-      its data\*.sha256 first) and <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5; SJLM0002 embeds its own index, so no bigram.sjli)
+      its data\*.sha256 first) and <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5; SJLM0002 embeds its own index, so no bigram.sjli),
+      and from those and data\packs <dir>\bin\packs-default.sjpk (docs/spec/pack-layer-binary.md §6)
       (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
 
   build-msi.ps1 arm64x-tip -Out <file.dll> -Arm64Lib <lib> -Arm64EcLib <lib> -Res <res> -Arm64Def <def> -EcDef <def>
@@ -413,8 +414,13 @@ if ($Stage -eq 'binaries') {
     Copy-Item -LiteralPath (Join-Path $Repo 'data\lexicon') -Destination $predSrc -Recurse
     Copy-Item -LiteralPath (Join-Path $binDir 'lexicon-core.sjlx') -Destination $predSrc -Force
     Invoke-Checked (Get-EvalCli $Repo) @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $binDir 'predidx-core.sjpi'))
-    Remove-Item -LiteralPath $predSrc -Recurse -Force
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'predidx-core.sjpi')), 'predidx-core.sjpi'
+    # The layer of the packs that are on by default (docs/spec/pack-layer-binary.md §6), bound to the two files just built, to data\packs, demote.tsv and the model.
+    # An engine that cannot use it builds the same layer from the pack files without a word, so check-msi.ps1 rebuilds it to compare and loads it.
+    Copy-Item -LiteralPath (Join-Path $binDir 'predidx-core.sjpi') -Destination $predSrc -Force
+    Invoke-Checked (Get-EvalCli $Repo) @('packimg', 'build', '--lexicon', $predSrc, '--packs', (Join-Path $Repo 'data\packs'), '--lm', $bigram, '--out', (Join-Path $binDir 'packs-default.sjpk'))
+    Remove-Item -LiteralPath $predSrc -Recurse -Force
+    '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'packs-default.sjpk')), 'packs-default.sjpk'
     return
 }
 
@@ -485,7 +491,7 @@ if ($Stage -eq 'setup') {
 # ---- msi ----
 if (-not $Bin) { throw '-Bin is required for the msi stage' }
 $binDir = (Resolve-Path $Bin).Path
-$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'english-auto.sjea', 'predidx-core.sjpi')
+$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'english-auto.sjea', 'predidx-core.sjpi', 'packs-default.sjpk')
 foreach ($f in $requiredBin) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $f) -PathType Leaf)) { throw "missing $f in $binDir" }
 }

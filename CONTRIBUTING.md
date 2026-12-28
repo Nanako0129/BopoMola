@@ -95,6 +95,8 @@ target/release/shanjie-eval lexbin build --out "$(mktemp -d)/lexicon-core.sjlx" 
 
 **預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 與同資料夾的 `kn.sjkn`、`classes.sjc` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。換這三個模型檔的任何一個之後，自己建的那一份要重建。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫（含數字表）、預測索引、封頂後的分數與通語的索引檔都映射」的鏡像資料夾上重跑一遍。
 
+**預設詞包層的預編譯檔**：`packs-default.sjpk`（`docs/spec/pack-layer-binary.md`）也不在 repo 裡，不要放進 `data/lexicon`。它和前兩個檔不同：引擎不合用就自建、不報錯，所以要確認有沒有用到，看 `shanjie-eval packimg check` 或重播印的 `packimg: source=`。改到詞包層（`LayerBuilder`、封頂、預測索引的詞包部分）或這個檔的讀寫時，跑 `cargo test --release -p core --lib packimg::`、`cargo test --release -p core --test packimg_arms` 與 `make test-rust-mapped`；表的內容變了就把 `packimg::DERIVE_VERSION` 加一。
+
 **通語的索引檔**：`bigram.sjli`（通語的詞表位移與前文退讓值，格式、驗證與建法見 `docs/spec/models.md` §2.4）僅適用於舊版 `SJLM0001` 模型；v1.4.0 起 `bigram.sjlm` 改採內嵌索引的 `SJLM0002` 格式，App、Windows 與 Linux 安裝套件不再建置或隨附 `bigram.sjli`。不要把舊版殘留的 `bigram.sjli` 留在 `data/lm` 裡；改到通語的解析或數字表與它在 `lexicon-core.sjlx` 裡的段時，仍跑 `make test-rust-mapped`。
 
 **量預測列的延遲（只給效能研究）**：core 有預設關的 cargo feature `pred-probe`。開著時，引擎在 `recompute_pred` 的 10 個呼叫點各記一筆（呼叫點、時間、查了幾個起點、每個起點的 `predict_*_capped` 時間與種類、有沒有走 `PREDICT_SCAN`、未完成單位的符號數）；不開時沒有任何行為或欄位改變。探針 `core/examples/pred_probe.rs`（`required-features`）照 App 的設定載入引擎，逐鍵打公開列（`eval/dev/user-typing.txt`、dev302）、開學習改選一輪、以及 `core/tests/data/pred_probe_keys.txt` 的合成按鍵序列，把每一鍵的紀錄與預測列全文寫進資料夾：
