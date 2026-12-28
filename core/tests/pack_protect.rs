@@ -239,10 +239,13 @@ fn choose(e: &mut Engine, word: &str) -> String {
 }
 
 /// docs/spec/decoder.md §7: with a `whole` row the engine keeps the pack word typed alone, also behind punctuation, and leaves it to the rerank as soon as
-/// the stretch is part of a sentence: more syllables, a word picked in the window on either side, an English word. A plain row holds in all of them.
+/// the stretch is part of a sentence: more syllables, a word picked in the window on either side, an English word (also across a space), an open English
+/// run on either side, which frees the word already shown and gives it back when it goes. A plain row holds in all of them.
 #[test]
 fn a_whole_row_holds_alone_and_not_in_a_sentence() {
     const GO: &str = "ㄑㄩˋ";
+    const CASES: [&str; 11] =
+        ["alone", "comma", "comma behind", "sentence", "picked before", "picked behind", "english", "english, space", "run in front", "run behind", "run gone"];
     let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
     let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
     let dirs = [packs("w-none", &[add]), packs("w-whole", &[add, ("medical-protect.tsv", whole.as_bytes())]), packs("w-plain", &[add, ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())])];
@@ -253,7 +256,7 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
             shipping(&mut e, Profile::Chat);
             e.set_rerank(true).unwrap();
             e.set_english(true).unwrap();
-            ["alone", "comma", "sentence", "picked before", "picked behind", "english"]
+            CASES
                 .into_iter()
                 .map(|case| {
                     e.reset(ResetMode::Discard);
@@ -267,23 +270,37 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
                                 e.key(Key::new(KeyKind::Home)).unwrap();
                             }
                         }
-                        "english" => {
-                            for c in "rust ".chars() {
+                        "english" | "english, space" => {
+                            let spaces = if case == "english" { " " } else { "  " };
+                            for c in format!("rust{spaces}").chars() {
                                 e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
                             }
                         }
                         _ => {}
                     }
-                    let ngram = type_on(&mut e, &HOMOPHONE_SYL);
+                    let mut ngram = type_on(&mut e, &HOMOPHONE_SYL);
                     assert!(ngram.contains("弁利電"), "{case} premise: the n-gram puts the pack word first: {ngram}");
+                    // What follows comes when the word alone has been settled.
+                    if matches!(case, "comma behind" | "run in front" | "run behind" | "run gone") {
+                        settle(&mut e, ngram);
+                        if case == "run in front" {
+                            e.key(Key::new(KeyKind::Home)).unwrap();
+                        }
+                        ngram = e.key(if case == "comma behind" { Key::ch(',', MOD_SHIFT) } else { Key::ch('e', MOD_SHIFT) }).unwrap().preedit;
+                        if case == "run gone" {
+                            settle(&mut e, ngram);
+                            ngram = e.key(Key::new(KeyKind::Backspace)).unwrap().preedit;
+                        }
+                    }
+                    assert!(case != "english, space" || ngram.contains("rust "), "premise: a space unit stands between: {ngram}");
                     (case, settle(&mut e, ngram).contains("弁利電"))
                 })
                 .collect()
         })
         .collect();
-    let want = |f: fn(&str) -> bool| ["alone", "comma", "sentence", "picked before", "picked behind", "english"].map(|c| (c, f(c))).to_vec();
+    let want = |f: fn(&str) -> bool| CASES.map(|c| (c, f(c))).to_vec();
     assert_eq!(shown[0], want(|_| false), "premise: without a table the rerank takes it out everywhere");
-    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma")), "a `whole` row");
+    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma" | "comma behind" | "run gone")), "a `whole` row");
     assert_eq!(shown[2], want(|_| true), "a plain row");
 }
 
@@ -293,15 +310,19 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence_in_shuangpin() {
     let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
     let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
     let dirs = [packs("f-none", &[add]), packs("f-whole", &[add, ("medical-protect.tsv", whole.as_bytes())]), packs("f-plain", &[add, ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())])];
-    let shown: Vec<[bool; 3]> = dirs
+    let shown: Vec<[bool; 4]> = dirs
         .iter()
         .map(|d| {
             let mut e = Engine::new_with_packs(&lexicon_dir(), Layout::Flypy, Some((&d.0, DEFAULT | PACK_MEDICAL))).unwrap();
             shipping(&mut e, Profile::Chat);
             e.set_rerank(true).unwrap();
-            ["alone", "sentence", "picked before"].map(|case| {
+            ["alone", "sentence", "picked before", "unfinished behind"].map(|case| {
                 e.reset(ResetMode::Discard);
-                let keys = if case == "alone" { "bmlidm" } else { "qubmlidm" };
+                let keys = match case {
+                    "alone" => "bmlidm",
+                    "unfinished behind" => "bmlidmq",
+                    _ => "qubmlidm",
+                };
                 let mut o = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
                 if case == "picked before" {
                     let at = (0..40)
@@ -315,10 +336,10 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence_in_shuangpin() {
                         .expect("去 is a candidate");
                     o = e.pick(at).unwrap().unwrap();
                 }
-                assert!(o.preedit.ends_with("弁利電"), "{case} premise: the n-gram puts the pack word first: {}", o.preedit);
-                settle(&mut e, o.preedit).ends_with("弁利電")
+                assert!(o.preedit.contains("弁利電"), "{case} premise: the n-gram puts the pack word first: {}", o.preedit);
+                settle(&mut e, o.preedit).contains("弁利電")
             })
         })
         .collect();
-    assert_eq!(shown, [[false; 3], [true, false, false], [true; 3]], "without a table, with a `whole` row, with a plain row");
+    assert_eq!(shown, [[false; 4], [true, false, false, false], [true; 4]], "without a table, with a `whole` row, with a plain row");
 }

@@ -1072,6 +1072,11 @@ impl ManualSet {
         self.whole.iter().any(|(w, r)| w == word && r == syls)
     }
 
+    /// Whether `word` is marked `whole` under any reading.
+    pub(crate) fn has_whole_word(&self, word: impl Iterator<Item = char> + Clone) -> bool {
+        self.whole.iter().any(|(w, _)| w.iter().copied().eq(word.clone()))
+    }
+
     /// The (word, syllables) pairs protected wherever the first choice holds them (not the `whole` rows).
     pub fn iter(&self) -> impl Iterator<Item = (&[char], &[String])> {
         self.words.iter().map(|(w, r)| (w.as_slice(), r.as_slice()))

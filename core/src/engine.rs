@@ -6064,7 +6064,7 @@ impl Engine {
             if mixing {
                 self.open_run(keep);
                 self.run_ascii = true;
-                if self.cursor < self.syls.len() {
+                if self.run_apart() {
                     self.refresh()?;
                 }
             }
@@ -6288,7 +6288,7 @@ impl Engine {
         self.revert_point = point.map(Box::new);
         self.reverted = Some(kind);
         self.pred_dirty = true;
-        if self.cursor < self.syls.len() {
+        if self.run_apart() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
         }
         Ok(self.view(true, String::new()))
@@ -6860,7 +6860,7 @@ impl Engine {
         let commit = self.run_push(upper)?;
         self.run_lower = (self.english_lower_first && !self.ascii).then(|| self.run.len() - 1); // the ASCII state: as typed
         self.pred_dirty = true; // docs/spec/prediction.md §3.5: the run's own row
-        if self.cursor < self.syls.len() {
+        if self.run_apart() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
         }
         Ok(self.view(true, commit))
@@ -8801,6 +8801,34 @@ impl Engine {
         (!self.run.is_empty()).then_some(self.cursor)
     }
 
+    /// Whether the run that just opened changes how the units decode: it stands in front of some, or right behind a word a `whole` protect row
+    /// held because it stood alone (docs/spec/decoder.md §7), which it no longer does.
+    fn run_apart(&self) -> bool {
+        let Some(&(from, to)) = self.free.last().filter(|_| self.cursor == self.syls.len()) else { return self.cursor < self.syls.len() };
+        let mut left = to - from;
+        let words = self.path.iter().rev().take_while(|w| {
+            let more = left > 0;
+            left = left.saturating_sub(w.syllables);
+            more
+        });
+        let mut text: Vec<&str> = words.map(|w| w.word.as_str()).collect();
+        text.reverse();
+        to == self.syls.len() && self.lex.manual().has_whole_word(text.iter().flat_map(|w| w.chars()))
+    }
+
+    /// docs/spec/decoder.md §7: whether what follows the units up to `to` (the fixed words from index `next` on) makes them part of a sentence. Spaces
+    /// are passed over.
+    fn touched_behind(&self, mut to: usize, next: usize) -> bool {
+        for f in &self.fixed[next..] {
+            match f.word.trim_start().chars().next() {
+                _ if f.start != to => return true, // free syllables
+                None => to = f.end,
+                c => return touches(c),
+            }
+        }
+        to < self.syls.len()
+    }
+
     /// Recompute the display string: free segments decoded top-1, fixed words in between.
     fn refresh(&mut self) -> Result<(), EngineError> {
         if self.layout == Layout::Flypy {
@@ -9082,9 +9110,8 @@ impl Engine {
                     let cands: Vec<&str> = texts.iter().map(String::as_str).collect();
                     let ng: Vec<f64> = top.iter().map(|(score, _)| *score).collect();
                     let used = || self.lex.path_readings_with_fuzzy(&self.syls[start..stop], best[0].1.iter().map(|w| (w.0.as_str(), w.3)), &t3[start..stop], fuzzy);
-                    // A word picked in the window, a letter or a digit on either side: the stretch is part of a sentence.
-                    let left_word = if start == from { gap.checked_sub(1).and_then(|g| self.fixed[g].word.chars().last()) } else { None };
-                    let alone = !after_run && !before_run && !touches(left_word) && !touches(right.and_then(|f| f.word.chars().next()));
+                    // A word, a letter or a digit on either side, also across a space: the stretch is part of a sentence.
+                    let alone = !after_run && !before_run && !touches(out.trim_end().chars().last()) && !self.touched_behind(stop, gap);
                     let (masked, bonus, order) = pool_lists(&cands, &ng, used, (&manual, alone), pool_recur.then_some(&self.recur), taken.as_ref().map(|t| t.0.as_str()));
                     let word_paths: Vec<Vec<&str>> = top.iter().map(|(_, ws)| ws.iter().map(|w| w.0.as_str()).collect()).collect();
                     let mut broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
@@ -11282,7 +11309,7 @@ impl Engine {
                                 let pool_recur = self.pool_recur_on && self.recur_on && !self.recur.is_empty();
                                 let taken = best[0].1.first().filter(|((_, _, _, _, _, _, mixed), _)| *mixed).map(|((w, ..), _)| w.as_str());
                                 // The Shuangpin composition: the confirmed words stand before the stretch, syllables left undecoded behind it.
-                                let alone = decoded_n == segs.len() && !touches(self.flypy.confirmed_text().chars().last());
+                                let alone = decoded_n == segs.len() && !touches(self.flypy.confirmed_text().trim_end().chars().last());
                                 let (masked, bonus, order) = pool_lists(
                                     &cands_ref,
                                     &ng,
@@ -11997,7 +12024,7 @@ impl Engine {
             }
             let full = self.run.len() == ENGLISH_RUN_MAX;
             let commit = self.run_push(k.ch)?;
-            if (opened || full) && self.cursor < self.syls.len() {
+            if (opened || full) && self.run_apart() {
                 self.refresh()?; // a run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7), as `start_run` does; so does the 33rd character's
             }
             return Ok(self.view(true, commit));
@@ -12025,7 +12052,7 @@ impl Engine {
                 }
                 let full = self.run.len() == ENGLISH_RUN_MAX;
                 let commit = self.run_push(k.ch)?;
-                if (opened || full) && self.cursor < self.syls.len() {
+                if (opened || full) && self.run_apart() {
                     self.refresh()?;
                 }
                 return Ok(self.view(true, commit));
