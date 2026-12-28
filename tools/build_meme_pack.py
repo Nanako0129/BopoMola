@@ -643,7 +643,7 @@ def simp_only():
 
 @functools.lru_cache(maxsize=1)
 def lexicon_layers():
-    """({詞: 讀音集合（音節以空白分隔）}（基底與 overlay-add.tsv，詞包可以走加分表的詞）, sandhi-add.tsv 與 names-add.tsv 的詞（不收，也不走加分表）)。"""
+    """({詞: 讀音集合（音節以空白分隔）}（基底與 overlay-add.tsv，詞包可以走加分表的詞）, sandhi-add.tsv 與 names-add.tsv 的 {詞: 讀音集合}（不收，也不走加分表）)。"""
     over = collections.defaultdict(set)
     for syls, entries in B.base_lexicon().by_reading.items():
         for w, _ in entries:
@@ -652,11 +652,13 @@ def lexicon_layers():
         for l in f:
             r, w = l.split("\t")[:2]
             over[w].add(r.replace("-", " "))
-    hard = set()
+    hard = collections.defaultdict(set)
     for name in ("sandhi-add.tsv", "names-add.tsv"):
         with open(os.path.join(B.LEX, name), encoding="utf-8") as f:
-            hard |= {l.split("\t")[1] for l in f}
-    return {w: frozenset(r) for w, r in over.items()}, frozenset(hard)
+            for l in f:
+                r, w = l.split("\t")[:2]
+                hard[w].add(r.replace("-", " "))
+    return {w: frozenset(r) for w, r in over.items()}, {w: frozenset(r) for w, r in hard.items()}
 
 
 @functools.lru_cache(maxsize=1)
@@ -721,7 +723,7 @@ def read_yielded(path):
 
 
 def read_shipped(d, tag):
-    """`--keep-shipped DIR`：DIR 裡已出貨的詞包 → {"words": {詞: (讀音, 身分)}, "boost": {(讀音, 詞): 身分}, "scores": {字數: 分數}, "files": {檔名: SHA-256}}。
+    """`--keep-shipped DIR`：DIR 裡已出貨的詞包 → {"words": {詞: (讀音, 身分)}, "boost": {(讀音, 詞): 身分}, "scores": {字數: 分數}, "variants": {詞: [變調列的讀音]}, "files": {檔名: SHA-256}}。
     scores 是那個字數的列還沒扣同讀音的先後與候選詞的扣分以前的分數，從最高的一列推回來。
     身分是 general、pin 或 cand：詞包列看 <tag>-sources.tsv 的備註欄，加分列看備註是不是以 pin 開頭。含「一」「不」的詞有兩列（主要列在前、變調列緊接其後），讀音記主要列。"""
     paths = {n: os.path.join(d, f"{tag}-{n}.tsv") for n in ("add", "boost", "sources")}
@@ -731,16 +733,18 @@ def read_shipped(d, tag):
     with open(paths["sources"], encoding="utf-8") as f:
         notes = {c[0]: set(c[-1].split(",")) for c in (l.rstrip("\n").split("\t") for l in f)}
     kind = lambda note: CAND if CAND in note else PIN if PIN in note else "general"
-    words, scores = {}, {}
+    words, scores, variants = {}, {}, {}
     with open(paths["add"], encoding="utf-8") as f:
         for l in f:
             if l.strip() and not l.startswith("#"):
                 r, w, s = l.split("\t")[:3]
-                words.setdefault(w, (r.replace("-", " "), kind(notes.get(w, ()))))      # the main row comes first (build_overlay.overlay_rows)
+                if w in words:                                          # the main row comes first (build_overlay.overlay_rows)
+                    variants.setdefault(w, []).append(r.replace("-", " "))
+                words.setdefault(w, (r.replace("-", " "), kind(notes.get(w, ()))))
                 s = round(float(s) + (BONUS + B.NEW_BEHIND_SHIPPED if words[w][1] == CAND else 0), 8)
                 scores[len(w)] = max(scores.get(len(w), s), s)
     boost = {(c[1], c[0]): PIN if c[3].startswith(PIN) else "general" for c in B.read_tsv(paths["boost"])}
-    return {"words": words, "boost": boost, "scores": scores, "files": {os.path.basename(p): B.sha256_file(p) for p in paths.values()}}
+    return {"words": words, "boost": boost, "scores": scores, "variants": variants, "files": {os.path.basename(p): B.sha256_file(p) for p in paths.values()}}
 
 
 def read_classes(path, classes):
@@ -792,6 +796,18 @@ def threshold_rules(w, nums, cands, wiki, spec):
             bool(cands[w] & set(spec["wiki_src"])) and wiki.get(w, 0) >= WIKI_MIN)
 
 
+def stays(w, base_over, keep_rd, fixed):
+    """已出貨的詞進了主詞庫，但主詞庫沒有詞包列要用的讀音（人工確認的優先，沒有就是出貨的）：詞包列照留，不然那個讀音打不出這個詞。"""
+    r = " ".join(fixed[w]) if w in fixed else (keep_rd or {}).get(w)
+    return w in base_over and w in (keep_rd or {}) and r not in base_over[w]
+
+
+def soft_pins(soft, base_over, keep_rd, readings_tsv):
+    """`--cand-source` 裡跳過用量門檻的詞：會成為詞包列的，也就是不在主詞庫的，加上 stays 的。"""
+    fixed = IT.read_fixed(readings_tsv) if readings_tsv else {}
+    return frozenset(w for w in soft if w not in base_over or stays(w, base_over, keep_rd, fixed))
+
+
 def prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins, readings=None, readings_tsv=None, skip=frozenset(), pin_dup_ok=frozenset(), later=frozenset(), keep_rd=None, moved=None):
     """去重、用量門檻（三條，任一條過就算；指定詞不看）、基底與疊加層已有的詞改走加分表、讀音。call、cdom：{字串: (文章, 討論區)}（整棵樹、領域樹）；wiki：{字串: 中文維基次數}；
     skip：{(讀音, 詞)}，已在別的加分表的列；pin_dup_ok：允許依 PACK-DUP 與他包共存的指定詞集合（僅限 DOMAIN[tag]["allow_pin_dup"]）；later：後建的詞包已有的詞（LATER_PACKS），不收成列（指定詞也不收）；
@@ -812,8 +828,8 @@ def prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pin
     ok = [w for w in words if w in pins or any(rules[w])]
     st.update(below_threshold=len(words) - len(ok), passed_all_tree=sum(rules[w][0] for w in ok), passed_domain_tree=sum(rules[w][1] for w in ok),
               passed_wiki=sum(rules[w][2] for w in ok), passed_pin_only=sum(w in pins and not any(rules[w]) for w in ok))
-    # A shipped row whose word the lexicon has since taken in, but only under another reading, stays a row: dropping it would leave its reading without the word.
-    stay = {w for w in ok if w in base_over and (keep_rd or {}).get(w) and keep_rd[w] not in base_over[w]}
+    fixed = IT.read_fixed(readings_tsv) if readings_tsv else {}
+    stay = {w for w in ok if stays(w, base_over, keep_rd, fixed)}
     if stay:
         st["shipped_other_reading"] = len(stay)
     lexrd = {w: sorted(r for r in base_over[w] if (r, w) not in skip) for w in ok if w in base_over and w not in stay}
@@ -825,7 +841,6 @@ def prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pin
         st["dedupe_later_packs"] = sum(w in later for w in new)
         new = [w for w in new if w not in later]
     rd = (readings or B.make_readings)(new)
-    fixed = IT.read_fixed(readings_tsv) if readings_tsv else {}
     for w in new:
         r = (keep_rd or {}).get(w)
         if r and (w not in rd or " ".join(rd[w][0]) != r):
@@ -954,6 +969,9 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
     if out is not None:
         out["cands"] = allc
     kept = bsorted(kept)
+    boost_why = {}
+    if out is not None:
+        out["boost_why"] = boost_why
     for w in bsorted(lexrd):
         if w in cands:          # already in the lexicon: a candidate as it is, no boost row
             continue
@@ -972,6 +990,7 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                 rec[(r, w)] = (px, "pin", nums[w][2], c2dom[px][0] if px in c2dom else 0, "pin")
             elif x in packwords:
                 dropped.append((w, "boost_x_other_pack", x, nums[w][2], c2dom.get(x, (0, 0))[0]))
+                boost_why[(r, w)] = dropped[-1][1:]
             else:
                 ok, how, cn, xn = wins(w, x, nums, c2dom, wiki)
                 if ok:
@@ -979,6 +998,7 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                     rec[(r, w)] = (x, how, cn, xn, "general")
                 else:
                     dropped.append((w, "boost_x_not_fewer" if how == "domain" else "boost_x_not_fewer_wiki", x, cn, xn))
+                    boost_why[(r, w)] = dropped[-1][1:]
     return kept, boost, rec, dropped, firsts
 
 
@@ -1160,9 +1180,9 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     soft = frozenset(soft) - pins
     true_pins = frozenset(pins) - frozenset(cand_words)
     moved = {}
-    new0, check0, lexrd, nums, st, unread, overridden = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | (soft - set(base_over)), readings, readings_tsv,
-                                                                       boost_skip, pin_dup_ok=true_pins, later=later,
-                                                                       keep_rd={w: r for w, (r, _) in prior["words"].items()} if prior else None, moved=moved)
+    keep_rd = {w: r for w, (r, _) in prior["words"].items()} if prior else None
+    new0, check0, lexrd, nums, st, unread, overridden = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | soft_pins(soft, base_over, keep_rd, readings_tsv),
+                                                                       readings, readings_tsv, boost_skip, pin_dup_ok=true_pins, later=later, keep_rd=keep_rd, moved=moved)
     if sorted((w, r) for w, r, *_ in x_table) != sorted(((w, " ".join(s)) for w, s in domain_pairs(new0, lexrd))):
         raise SystemExit(f"the candidates, counts or readings are not the ones {tag}-x-decode.tsv was made from: run --emit-x again")
     xt = {(w, r): (x, f) for w, r, x, f in x_table}
@@ -1173,7 +1193,8 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     passed = frozenset(w for w in soft_in if any(threshold_rules(w, nums, cands, wiki, DOMAIN[tag])))
     soft_c = (soft_in - passed) | (soft_in & soft_ex)      # candidates from the start; `passed - soft_ex` is judged as general words first
     ship_words = prior["words"] if prior else {}
-    soft_c |= {w for w in soft_in if ship_words.get(w, ("", ""))[1] == CAND}      # a shipped candidate stays one
+    # A shipped candidate stays one, whatever source it still comes from; only the hand list makes it a general word.
+    soft_c |= {w for w in new0 if ship_words.get(w, ("", ""))[1] == CAND and w not in pins and "manual" not in cands[w]}
     unclassified = frozenset()
     if gate:
         # Class gate (§10.2): a new pack row needs a content class. The reviewed ones (hand list, shipped rows) and the candidates do not. A new
@@ -1213,7 +1234,7 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     st["candidate_words"] = len(cset)
     reasons = collections.Counter(d[1] for d in dropped)
     rank = B.collision_rank(B.read_tsv(collisions_tsv) if os.path.exists(collisions_tsv) else [])
-    existing = frozenset(base_over) | hard | packwords
+    existing = frozenset(base_over) | frozenset(hard) | packwords
     ldrop, bdrop, conv_c = [], 0, set()
 
     def exempt(r, w, prof, o):
@@ -1254,6 +1275,8 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         order = (B.ordered([w for w in words if w not in cset], nsrc, rank, reading) + B.ordered([w for w in words if w in cset and not late(w)], nsrc, rank, reading)
                  + B.ordered([w for w in words if late(w)], nsrc, rank, reading))
         rows = B.pack_rows(order, reading, sc, tag=tag, demote={w: BONUS + B.NEW_BEHIND_SHIPPED for w in words if w in cset})
+        if prior:
+            rows = keep_variants(rows, prior, base_over, tag)
         bw = bsorted({w for _, w in boost})
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
         dextra = {w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}
@@ -1340,26 +1363,57 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         info.update(order=order, reading=reading, check={w: check[w] for w in reading}, boost=sorted(boost), rec=rec, tally=tally, paths=paths, nums=nums, pins=pins, cands=frozenset(cset),
                     lexrd=lexrd, unclassified=unclassified, moved=moved)
         if prior:
-            info["lost"] = lost_rows(prior, set(order), cset, boost, {**{d[0]: d[1:] for d in dropped}, **{w: ("c_rule", o, nums[w][2], c2dom.get(o, (0, 0))[0]) for _, w, o, _ in ldrop}},
-                                     base_over, hard, later, set(excluded), unread, yielded, exclude)
+            by_c = {(r, w): ("c_rule", o, nums[w][2], c2dom.get(o, (0, 0))[0]) for r, w, o, _ in ldrop}
+            info["lost"] = lost_rows(prior, rows, cset, boost, {**{d[0]: d[1:] for d in dropped}, **{w: v for (_, w), v in by_c.items()}}, {**jout["boost_why"], **by_c},
+                                     base_over, hard, later, set(excluded), unread, yielded, exclude, IT.read_fixed(readings_tsv) if readings_tsv else {})
     return {f"{tag}-add.tsv": "".join(rows), f"{tag}-boost.tsv": boost_t, f"{tag}-protect.tsv": protect_t, f"{tag}-sources.tsv": "".join(srcs)}, manifest, col, dropped, unread, ldrop
 
 
-def lost_rows(prior, order, cset, boost, why, base_over, hard, later, collided, unread, yielded, exclude):
-    """`--keep-shipped` 少掉的已出貨列（§10.2）→ [(詞, 讀音, 身分, 原因, 對方, 候選數, 對方數, 狀態)]，依讀音與詞的位元組排序。狀態：auto（詞以同一個讀音進了主詞庫，或加分列的詞已不在詞庫，
-    留著會載入失敗）、settled（公開剔除清單標「讓位」）、open（要處置）。沒列名的原因一律是 open。一般詞與指定詞降成候選詞也算少掉。"""
-    out = []
+def keep_variants(rows, prior, base_over, tag):
+    """已出貨的變調列照留：變調規則讀詞庫（tools/build_sandhi.py），詞庫一變就可能不再產生那一列。只補主要讀音沒變的詞，接在主要列後，分數照 overlay_rows；
+    主詞庫已有的（讀音, 詞）不留，重複會載入失敗。"""
+    split = [l.rstrip("\n").split("\t") for l in rows]
+    have, on = {(r, w) for r, w, *_ in split}, collections.Counter(r for r, *_ in split)
+    out, seen = [], set()
+    for r, w, s, _ in split:
+        first = w not in seen
+        seen.add(w)
+        if r.replace("-", " ") not in base_over.get(w, ()):
+            out.append(f"{r}\t{w}\t{s}\t{tag}\n")
+        if first and prior["words"].get(w, ("",))[0] == r.replace("-", " "):
+            for v in (v.replace(" ", "-") for v in prior.get("variants", {}).get(w, ())):
+                if (v, w) not in have and v.replace("-", " ") not in base_over.get(w, ()):
+                    out.append(f"{v}\t{w}\t{round(float(s) - B.bo.VARIANT_PENALTY - on[v] * B.TIE, 8)!r}\t{tag}\n")
+                    on[v] += 1
+    return out
 
-    def add(w, r, kind, auto):
-        reason, *rest = (auto, "", 0, 0) if auto else why.get(w) or (
-            "later_pack" if w in later else "collisions_tsv" if w in collided else "unreadable" if w in unread else "excluded" if w in exclude else "candidate" if w in cset else "not_admitted", "", 0, 0)
-        out.append((w, r, kind, reason, *rest, "auto" if auto else "settled" if w in yielded else "open"))
+
+def lost_rows(prior, rows, cset, boost, why, boost_why, base_over, hard, later, collided, unread, yielded, exclude, fixed):
+    """`--keep-shipped` 少掉的已出貨列（§10.2）→ [(詞, 讀音, 身分, 原因, 對方, 候選數, 對方數, 狀態)]，依讀音與詞的位元組排序。狀態：auto（詞以同一個讀音進了主詞庫，或加分列的詞已不在詞庫，
+    留著會載入失敗）、settled（人決定過：公開剔除清單標「讓位」、確認的讀音主詞庫已有、手寫清單把候選詞改成一般詞）、open（要處置）。沒列名的原因一律是 open。
+    比的是出貨的每一列（讀音, 詞, 身分），變調列也算；一般詞與指定詞降成候選詞、候選詞升成一般詞都列。why：{詞: 原因}，boost_why：{(讀音, 詞): 原因}。"""
+    out = []
+    have = {tuple(l.split("\t")[:2]) for l in rows}
+    order = {w for _, w in have}
+    layers = lambda w: base_over.get(w, frozenset()) | dict(hard).get(w, frozenset())
+
+    def add(w, r, kind, auto=None, person=None, cause=None):
+        reason, *rest = (auto or person, "", 0, 0) if auto or person else cause or (
+            "later_pack" if w in later else "collisions_tsv" if w in collided else "unreadable" if w in unread else "excluded" if w in exclude else "candidate" if w in cset
+            else "names_or_sandhi_layer" if w in hard else "not_admitted", "", 0, 0)
+        out.append((w, r, kind, reason, *rest, "auto" if auto else "settled" if person or w in yielded else "open"))
     for w, (r, kind) in prior["words"].items():
+        confirmed = " ".join(fixed.get(w, ()))
         if w not in order or (kind != CAND and w in cset):
-            add(w, r, kind, "in_lexicon" if r in base_over.get(w, ()) or w in hard else None)
+            add(w, r, kind, "in_lexicon" if r in layers(w) else None, "confirmed_reading_in_lexicon" if confirmed in base_over.get(w, ()) else None, why.get(w))
+        elif kind == CAND and w not in cset:
+            add(w, r, kind, person="general_by_hand")
+        for v in prior.get("variants", {}).get(w, ()) if w in order else ():
+            if (v.replace(" ", "-"), w) not in have:
+                add(w, v, kind + " variant", "in_lexicon" if v in layers(w) else None, "confirmed_reading" if confirmed and confirmed != r else None)
     for (r, w), kind in prior["boost"].items():
         if (r, w) not in boost:
-            add(w, r, kind + " boost", None if r in base_over.get(w, ()) else "not_in_lexicon")
+            add(w, r, kind + " boost", None if r in base_over.get(w, ()) else "not_in_lexicon", cause=boost_why.get((r, w)))
     return sorted(out, key=lambda t: (t[1].encode(), t[0].encode(), t[2]))
 
 
@@ -1394,10 +1448,10 @@ def domain_main(a):
     tag, spec = a.pack, DOMAIN[a.pack]
     bad = [f for f, v in (("--allow", a.allow), ("--extra-readings", a.extra_readings), ("--native-pack", a.native_pack), ("--counts", a.counts)) if v]
     if bad or (tag != "medical" and a.legal_names) or (not spec.get("protect_sentences") and a.protect_sentences):
-        sys.exit(f"--pack {tag} does not take {', '.join(bad or (['--legal-names'] if a.legal_names else ['--protect-sentences']))} (the counts come as --counts-all and --counts-domain; --legal-names is for --pack medical; --protect-sentences is for auto_protect domain packs)")
+        sys.exit(f"--pack {tag} does not take {', '.join(bad or (['--legal-names'] if a.legal_names else ['--protect-sentences']))} (the counts come as --counts-all and --counts-domain; --legal-names is for --pack medical; --protect-sentences is for --pack astro)")
     if tag != "medical" and (a.keep_shipped or a.report_only):
         sys.exit("--keep-shipped and --report-only only apply to --pack medical")
-    if a.report_only and os.path.realpath(a.out) == os.path.realpath(PACKS):
+    if a.report_only and os.path.isdir(a.out) and os.path.samefile(a.out, PACKS):
         sys.exit("--report-only writes a trial pack: give --out a folder other than data/packs")
     if a.protect_sentences and not os.path.isfile(a.protect_sentences):
         sys.exit(f"--protect-sentences: file not found: {a.protect_sentences}")
@@ -1462,8 +1516,9 @@ def domain_main(a):
     if a.emit_x:
         if any(h["candidates_sha256"] != IT.sha256_text(cand_text) for h, _ in wikis):
             sys.exit("--wiki-counts: candidates_sha256 is not that of the candidates file (--emit-candidates)")
-        reading, check, lexrd, _, st, unread, _ = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | (soft - set(base_over)), B.make_readings, a.readings, skip,
-                                                                 pin_dup_ok=pins - mcands, later=later, keep_rd={w: r for w, (r, _) in prior["words"].items()} if prior else None)
+        keep_rd = {w: r for w, (r, _) in prior["words"].items()} if prior else None
+        reading, check, lexrd, _, st, unread, _ = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | soft_pins(soft, base_over, keep_rd, a.readings),
+                                                                 B.make_readings, a.readings, skip, pin_dup_ok=pins - mcands, later=later, keep_rd=keep_rd)
         meta = write_x(a.work, domain_x_rows(reading, lexrd, dec), tag, table=f"{tag}-x-decode.tsv", formal=bool(margin))
         fixed = IT.read_fixed(a.readings)
         with open(os.path.join(a.work, "reading-check.tsv"), "w", encoding="utf-8", newline="\n") as f:

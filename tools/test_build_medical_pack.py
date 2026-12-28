@@ -134,7 +134,7 @@ class Domain(unittest.TestCase):
         cands = {w: ({v} if isinstance(v, str) else set(v)) for w, v in cands.items()}
         call, cdom, wiki, base_over, x = call or {}, cdom or {}, wiki or {}, base_over or {}, x or {}
         pins = pins | cand_words                    # read_manual puts the candidate words among the pins
-        pre = pins | (frozenset(soft) - pins - set(base_over))       # what domain_main gives --emit-x for --cand-source
+        pre = pins | T.soft_pins(frozenset(soft) - pins, base_over, keep_rd, readings_tsv)       # what domain_main gives --emit-x for --cand-source
         new, _, lexrd, *_ = T.prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pre, M.fake_readings, readings_tsv, skip, later=later, keep_rd=keep_rd)
         table = [(w, r, *x.get((w, r), x.get(w, ("？" + w, "？" + w)))) for w, r in ((w, " ".join(s)) for w, s in T.domain_pairs(new, lexrd))]
         c2dom = dict({xc: (1, 1) for _, _, xc, _ in table}, **(c2dom or {}))
@@ -842,9 +842,78 @@ class KeepShipped(Domain):
 
     def test_what_the_lexicon_took_over_or_dropped_is_automatic_and_any_other_reason_is_open(self):
         shipped = self.ship([("混合痔", "general"), ("名單詞", "general"), ("不見了", "cand")], [((R2, "舊加分"), "general")])
-        files, info = self.build({"混合痔": "naer", "名單詞": "naer"}, shipped, base_over={"混合痔": frozenset({shipped["words"]["混合痔"][0]})}, hard=frozenset({"名單詞"}))
+        files, info = self.build({"混合痔": "naer", "名單詞": "naer"}, shipped, base_over={"混合痔": frozenset({shipped["words"]["混合痔"][0]})},
+                                 hard={"名單詞": frozenset({shipped["words"]["名單詞"][0]})})
         self.assertEqual({(t[0], t[3], t[-1]) for t in info["lost"]},
                          {("混合痔", "in_lexicon", "auto"), ("名單詞", "in_lexicon", "auto"), ("不見了", "not_admitted", "open"), ("舊加分", "not_in_lexicon", "auto")})
+
+    def test_the_names_and_sandhi_layers_are_automatic_only_under_the_same_reading(self):
+        _, info = self.build({"名單詞": "naer"}, self.ship([("名單詞", "general")]), hard={"名單詞": frozenset({"x y z"})})
+        self.assertEqual([t[3:4] + t[-1:] for t in info["lost"]], [("names_or_sandhi_layer", "open")])
+
+    def test_a_shipped_candidate_stays_one_whatever_its_source_and_only_the_hand_list_makes_it_general(self):
+        for cands, kw, want, lost in (({"消炎藥": "forum"}, {}, {"消炎藥"}, []),                       # its licence is gone; no class either
+                                      ({"消炎藥": "forum"}, dict(classes={"消炎藥": "藥名"}), {"消炎藥"}, []),
+                                      ({"消炎藥": "manual"}, {}, set(), [("general_by_hand", "settled")]),
+                                      ({"消炎藥": "forum"}, dict(pins=frozenset({"消炎藥"})), set(), [("general_by_hand", "settled")])):
+            files, info = self.build(cands, self.ship([("消炎藥", "cand")]), gate=True, **kw)
+            self.assertEqual((self.adds(files), set(info["cands"]), [t[3:4] + t[-1:] for t in info["lost"]]), ({"消炎藥"}, want, lost), kw)
+
+    def test_a_shipped_licence_name_under_the_threshold_stays_when_the_lexicon_has_another_reading(self):
+        shipped = self.ship([("冷門藥", "cand")])
+        kw = dict(call={}, cdom={}, soft={"冷門藥"}, base_over={"冷門藥": frozenset({"x y z"})}, keep_rd={"冷門藥": shipped["words"]["冷門藥"][0]})
+        files, info = self.build({"冷門藥": "tfda"}, shipped, **kw)
+        self.assertEqual((self.adds(files), set(info["cands"]), info["lost"]), ({"冷門藥"}, {"冷門藥"}, []))
+
+    def test_a_confirmed_reading_the_lexicon_has_moves_the_word_to_the_boost_table(self):
+        shipped = self.ship([("混合痔", "general")])
+        r = shipped["words"]["混合痔"][0]
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "r.tsv")
+            put(tsv, "混合痔\tk l m\tn\n")
+            files, info = self.build({"混合痔": "naer"}, shipped, base_over={"混合痔": frozenset({"k l m"})}, keep_rd={"混合痔": r}, readings_tsv=tsv)
+            self.assertEqual((files["medical-add.tsv"], self.boosts(files)), ("", {("k l m", "混合痔")}))       # a row there would repeat the lexicon's: a load failure
+            self.assertEqual([t[3:4] + t[-1:] for t in info["lost"]], [("confirmed_reading_in_lexicon", "settled")])
+            files, info = self.build({"混合痔": "naer"}, shipped, base_over={"混合痔": frozenset({r})}, keep_rd={"混合痔": r}, readings_tsv=tsv)
+            self.assertEqual((files["medical-add.tsv"].split("\t")[0], info["lost"]), ("k-l-m", []))          # the lexicon has only the old one: the row carries the confirmed one
+
+    def test_a_loss_while_the_lexicon_has_another_reading_is_not_automatic(self):
+        shipped = self.ship([("混合痔", "general")])
+        _, info = self.build({"混合痔": "naer"}, shipped, base_over={"混合痔": frozenset({"x y z"})}, keep_rd={"混合痔": shipped["words"]["混合痔"][0]}, exclude={"混合痔"})
+        self.assertEqual([t[3:4] + t[-1:] for t in info["lost"]], [("excluded", "open")])
+
+    def test_a_shipped_word_a_later_pack_has_taken_is_open(self):
+        files, info = self.build({"一般詞": "naer"}, self.ship([("一般詞", "general")]), later=frozenset({"一般詞"}))
+        self.assertEqual((files["medical-add.tsv"], [t[3:4] + t[-1:] for t in info["lost"]]), ("", [("later_pack", "open")]))
+
+    def test_each_lost_reading_of_a_boost_word_names_its_own_opponent(self):
+        r1, r2 = ("a b c", "混合痔"), ("d e f", "混合痔")
+        _, info = self.build({"混合痔": "naer"}, self.ship(boost=[(r1, "general"), (r2, "general")]), base_over={"混合痔": frozenset({"a b c", "d e f"})},
+                             x={("混合痔", "a b c"): ("甲甲甲", "甲甲甲"), ("混合痔", "d e f"): ("乙乙乙", "乙乙乙")}, c2dom={"甲甲甲": (50, 9), "乙乙乙": (77, 9)})
+        self.assertEqual([(t[1], *t[3:5], t[6]) for t in info["lost"]], [("a b c", "boost_x_not_fewer", "甲甲甲", 50), ("d e f", "boost_x_not_fewer", "乙乙乙", 77)])
+
+    def test_a_shipped_pinned_boost_row_that_is_first_already_keeps_its_protect_row(self):
+        files, _ = self.build({"混合痔": "naer"}, self.ship(boost=[((R1, "混合痔"), "pin")]), x={"混合痔": ("混合痔", "混合痔")}, base_over=self.BASE, pins=frozenset({"混合痔"}))
+        self.assertIn(f"混合痔\t{R1}\tpin\n", files["medical-protect.tsv"])
+
+    def test_a_shipped_tone_variant_row_stays_with_the_main_row_unless_the_lexicon_has_it(self):
+        shipped = dict(self.ship([("不寐症", "general"), ("一般詞", "general")]), variants={"不寐症": ["q r s"]})
+        main = shipped["words"]["不寐症"][0].replace(" ", "-")
+        cands = {"不寐症": "naer", "一般詞": "naer"}
+        files, info = self.build(cands, shipped)
+        rows = [l.split("\t") for l in files["medical-add.tsv"].splitlines()]
+        i = [r[0] for r in rows].index(main)
+        self.assertEqual((rows[i + 1][:2], float(rows[i][2]) - float(rows[i + 1][2]), info["lost"]), (["q-r-s", "不寐症"], 0.5, []))
+        base = {"不寐症": frozenset({"q r s"})}                       # the lexicon has the word under the variant: the row would repeat it
+        files, info = self.build(cands, shipped, base_over=base, keep_rd={w: r for w, (r, _) in shipped["words"].items()})
+        self.assertEqual((files["medical-add.tsv"].count("不寐症"), [(t[1], t[2], t[3], t[-1]) for t in info["lost"]]), (1, [("q r s", "general variant", "in_lexicon", "auto")]))
+
+    def test_keep_variants_adds_only_what_is_missing_beside_an_unchanged_main_row(self):
+        prior = {"words": {"甲": ("a", "general"), "乙": ("b", "general"), "丙": ("c", "general")}, "variants": {"甲": ["v"], "乙": ["w"], "丙": ["x"]}}
+        rows = ["a\t甲\t-1.0\tm\n", "z\t乙\t-1.0\tm\n", "c\t丙\t-1.0\tm\n", "x\t丙\t-1.5\tm\n", "v\t丁\t-1.0\tm\n"]
+        got = T.keep_variants(rows, prior, {}, "m")
+        self.assertEqual(got, [rows[0], "v\t甲\t-1.500001\tm\n", *rows[1:]])        # one step behind 丁 on v; 乙 has another main reading now; 丙 has its row
+        self.assertEqual(T.keep_variants(rows, prior, {"甲": {"v"}, "丙": {"x"}}, "m"), [*rows[:3], rows[4]])        # the lexicon has them: they would repeat it
 
     def test_the_shipped_reading_stays_when_the_tool_gives_another_one_unless_a_person_confirmed_one(self):
         tool = " ".join(M.fake_readings(["一般詞"])["一般詞"][0])
@@ -891,6 +960,7 @@ class KeepShipped(Domain):
             put(os.path.join(d, "medical-sources.tsv"), "word\tclass\tnote\n甲詞\t藥名\t\n乙詞\t藥名\tcand,CHECK\n丙詞\t口語\tpin\n三字詞\t藥名\tcand\n")
             got = T.read_shipped(d, "medical")
             self.assertEqual(got["words"], {"甲詞": ("a b", "general"), "乙詞": ("c d", "cand"), "丙詞": ("e f", "pin"), "三字詞": ("g h i", "cand")})
+            self.assertEqual(got["variants"], {"甲詞": ["a c"]})
             self.assertEqual(got["scores"], {2: -1.25, 3: -3.5})        # before the tie steps and the 6 a candidate loses
             self.assertEqual(got["boost"], {("g h", "丁詞"): "pin", ("i j", "己詞"): "general"})
             put(os.path.join(d, "medical-add.tsv"), "".join(B.bo.overlay_rows("不寐", ["ㄅㄨˋ", "ㄇㄟˋ"], -1.0, "medical")))
@@ -1338,6 +1408,21 @@ class DomainPipeline(unittest.TestCase):
         self.assertTrue(rows and all("k l m" in l and tool not in l for l in rows), rows)
         self.assertIn("k-l-m\t熱門詞\t", get(os.path.join(new, "medical-add.tsv")))
         self.assertEqual(get(os.path.join(self.work, "shipped-readings.tsv")).splitlines()[1:], [f"熱門詞\tk l m\t{tool}"])
+
+    def test_the_formal_margin_and_the_shipped_words_reach_the_builder_through_main(self):
+        self.BASE = {**self.BASE, "老詞": frozenset({"a b"})}
+        self.OFF = {**self.OFF, ("chat", "老詞"): "拼老詞", ("formal", "老詞"): "新鈔"}
+        put(self.cand, self.CAND + "老詞\tforum\n")
+        put(self.classes, self.CLASSES + "老詞\t藥名\n")
+        ship, new = os.path.join(self.tmp.name, "ship"), os.path.join(self.tmp.name, "new")
+        kw = dict(call={**self.CALL, "老詞": (12, 4)}, cdom={**self.CDOM, "老詞": (6, 3)}, c2dom={**self.C2DOM, "拼老詞": (0, 0)})
+        self.stages(out=ship, **kw)
+        self.assertIn("老詞\ta b\t", get(os.path.join(ship, "medical-boost.tsv")))            # displaces 新鈔 (2 articles) in formal: 6 is twice that and more
+        plain = self.args
+        self.args = lambda *more, tag="medical", out=None: plain(tag=tag, out=out) + ["--keep-shipped", ship]
+        with mock.patch.object(T, "simp_only", lambda: frozenset("熱")):
+            self.stages(out=new, **kw)
+        self.assertIn("\t熱門詞\t", get(os.path.join(new, "medical-add.tsv")))
 
     def test_a_confirmed_reading_moves_the_boost_without_a_new_decode_or_count(self):
         tsv = os.path.join(self.tmp.name, "readings.tsv")
