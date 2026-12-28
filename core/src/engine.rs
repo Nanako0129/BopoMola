@@ -15405,7 +15405,7 @@ mod pool_recur_tests {
         let (ll_split, ll_cur) = (l[0].max(l[1]), l[0].min(l[1]));
         let ng = [-1.0, -2.0];
         let g = grams(cur_surf);
-        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, &none(), Some(&g), None);
+        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, (&none(), true), Some(&g), None);
         assert_eq!(order, vec![1, 0], "premise: {cur_surf} (paths[1]) leads after pool_order");
 
         let word_paths = vec![split_words.to_vec(), vec![cur_words]];
