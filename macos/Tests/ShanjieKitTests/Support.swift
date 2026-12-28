@@ -655,19 +655,26 @@ enum DeviceRow {
     static let reranked = "執行這個程式"
 }
 
+/// Does the real work in the call, for the rigs that look at the folder right after.
+@MainActor
+final class ImmediateBackupFlag: BackupFlag {
+    func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool?) -> Void) { done(BackupFlagFile.read(directory)) }
+    func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { done(BackupFlagFile.write(excluded, directory)) }
+}
+
 /// docs/spec/learning.md §11.1: the system that has not answered yet: every question and every change waits until the test answers it.
 @MainActor
 final class HeldBackupFlag: BackupFlag {
-    private var reads: [@MainActor @Sendable (Bool) -> Void] = []
+    private var reads: [@MainActor @Sendable (Bool?) -> Void] = []
     private var writes: [(excluded: Bool, done: @MainActor @Sendable (Bool) -> Void)] = []
     /// Questions asked so far.
     private(set) var asked = 0
     var pendingReads: Int { reads.count }
     var pendingWrites: [Bool] { writes.map(\.excluded) }
 
-    func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { asked += 1; reads.append(done) }
+    func read(_ directory: URL, done: @escaping @MainActor @Sendable (Bool?) -> Void) { asked += 1; reads.append(done) }
     func write(_ excluded: Bool, _ directory: URL, done: @escaping @MainActor @Sendable (Bool) -> Void) { writes.append((excluded, done)) }
-    func answerRead(_ excluded: Bool) { reads.removeFirst()(excluded) }
+    func answerRead(_ excluded: Bool?) { reads.removeFirst()(excluded) }
     func answerWrite(_ ok: Bool) { writes.removeFirst().done(ok) }
 }
 

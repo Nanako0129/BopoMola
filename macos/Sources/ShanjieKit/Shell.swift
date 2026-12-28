@@ -1479,7 +1479,10 @@ public final class Shell {
     /// window show this value; neither asks the system (`BackupFlag`).
     var backupExcluded = false
     var backupFlagReading = false
-    /// The settings window's side: a read changed `backupExcluded`, or a change was answered (a failure too: the window shows its switch moved until it hears).
+    /// Changes not answered yet, and whether one has succeeded in this process.
+    var backupFlagWrites = 0
+    var backupFlagSetHere = false
+    /// The settings window's side: a read changed `backupExcluded`, or a change was answered, set or not.
     var onBackupExcluded: (() -> Void)?
     let backupFlag: BackupFlag
     /// The clear's confirmation and failure windows (docs/spec/learning.md §10).
@@ -1614,7 +1617,7 @@ public final class Shell {
                 shuangpinFileStore: ShuangpinFileStore? = nil,
                 simplifiedOutputStore: SimplifiedOutputStore = MemorySimplifiedOutputStore(),
                 assetModeStore: AssetModeStore = MemoryAssetModeStore(),
-                backupFlag: BackupFlag = ImmediateBackupFlag(),
+                backupFlag: BackupFlag = QueueBackupFlag(),
                 pauseCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.resources = resources
         self.shuangpinStore = shuangpinStore
@@ -3102,6 +3105,8 @@ public final class Session {
     /// the English state (`asciiApp`, and the menu's line `englishState`) falls back to it when a read gives nil; nothing else (profile,
     /// learning) uses it.
     private var knownBundle: String?
+    /// The checkmark of 不要備份選字記憶與自訂詞 in the menu built last; nil once it was clicked.
+    var menuBackupExcluded: Bool?
 
     public init(shell: Shell, client: TextClient) {
         self.shell = shell

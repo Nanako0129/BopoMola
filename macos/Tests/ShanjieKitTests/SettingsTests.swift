@@ -30,7 +30,7 @@ final class SettingsTests: XCTestCase {
         let acg = MemoryAcgPackStore(), quote = MemoryQuotePackStore(savedQuote), beauty = MemoryBeautyPackStore(), meme = MemoryMemePackStore(), medical = MemoryMedicalPackStore(), legal = MemoryLegalPackStore(), astro = MemoryAstroPackStore(), acgmeme = MemoryAcgmemePackStore(), tint = MemoryGlassTintStore(), dialogs = FakeDialogs(), english = MemoryEnglishStore(false)  // saved off: the default is on (docs/spec/english-mixed.md §1.1, §11), the tests below start from off
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { secure }, layoutStore: layout,
                           learningDirectory: learning, dialogs: dialogs, demoteStore: demote, predictionStore: prediction, abbreviationStore: abbreviation, englishStore: english,
-                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal, astroPackStore: astro, acgmemePackStore: acgmeme, shiftToggleStore: shift)
+                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal, astroPackStore: astro, acgmemePackStore: acgmeme, shiftToggleStore: shift, backupFlag: ImmediateBackupFlag())
         XCTAssertNotNil(shell.engine)
         return Rig(shell: shell, model: SettingsModel(shell: shell), controller: Controller(shell),
                    layout: layout, demote: demote, prediction: prediction, abbreviation: abbreviation, english: english, acg: acg, quote: quote, tint: tint, beauty: beauty, meme: meme, medical: medical, legal: legal, astro: astro, acgmeme: acgmeme, dialogs: dialogs, shift: shift)
@@ -648,9 +648,9 @@ final class SettingsTests: XCTestCase {
         flag.answerRead(true)
         XCTAssertEqual(heard, [false, false, true, true], "the same answer is not sent again")
         host.apply(.setBackupExcluded(false))
-        XCTAssertEqual(heard, [false, false, true, true, true], "not set yet")
+        XCTAssertEqual(heard, [false, false, true, true], "not set yet")
         flag.answerWrite(false)
-        XCTAssertEqual(heard, [false, false, true, true, true, true], "a failure is heard too")
+        XCTAssertEqual(heard, [false, false, true, true, true], "a failure is heard too")
         host.apply(.setBackupExcluded(false))
         flag.answerWrite(true)
         XCTAssertEqual(heard.last, false)

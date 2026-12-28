@@ -151,8 +151,7 @@ public final class SettingsHost {
         case .set(let change): apply(change)
         case .clearLearning: shell.confirmAndClear { [weak self] in self?.sendStatus() }  // the "cannot save" row may change
         case .setBackupExcluded(let on):
-            shell.setBackupExcluded(on)
-            sendStatus()
+            shell.setBackupExcluded(on)  // answered later, set or not: `onBackupExcluded`
         case .removeAppProfile(let bundle):
             // Only one of the stored profiles; anything else is dropped (§1.2).
             guard shell.appProfiles[bundle] != nil else { return }
