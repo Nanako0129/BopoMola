@@ -306,7 +306,7 @@ fn held(e: &Engine) -> Vec<&'static str> {
 /// The other fields a layout switch resets: the tables of the layout, positions, counts and versions, and marks without content.
 const NO_TEXT: &[&str] = &[
     "layout", "shuangpin_fkb", "pattern_index", "cursor", "generation", "pred_gen", "pred_live", "pred_owed", "recur_gen", "guard_skips", "fuzzy_skips", "sinit",
-    "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh", "scores_stale",
+    "noop", "eaten", "slips_held", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh", "scores_stale",
 ];
 
 #[test]

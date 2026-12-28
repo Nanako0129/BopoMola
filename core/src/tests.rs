@@ -257,6 +257,19 @@ fn tolerance_tables_are_built_on_first_use() {
     assert!(l.tol.get().is_some(), "a sound pair needs them");
 }
 
+/// The table of the rows above and below is bit 4's alone: an unknown syllable read without that bit does not build it.
+#[test]
+fn the_rows_above_and_below_are_built_for_bit_4_only() {
+    let l = lex("ㄅㄨ 不 -1.0\nㄅㄧㄝ 憋 -1.0\n");
+    for flags in [0, fuzzy::FUZZY_SOUND, fuzzy::FUZZY_ONE_SYM, fuzzy::FUZZY_SOUND | fuzzy::FUZZY_ONE_SYM] {
+        assert!(!l.tolerant_words(&v(&["ㄅㄩ"]), flags, &[]).is_empty() && l.reads_unknown("ㄅㄩ", flags), "flags {flags}: premise, some table reads it");
+        assert!(l.vertical.get().is_none(), "flags {flags}");
+    }
+    let words = l.tolerant_words(&v(&["ㄅㄩ"]), fuzzy::FUZZY_ADJACENT, &[]);
+    assert_eq!(words.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["憋", "不"], "the same row first");
+    assert!(l.vertical.get().is_some());
+}
+
 /// At the table: an adjacent-key alternative needs a one-syllable entry. ㄅㄩ is the slip of ㄅㄝ (typed with its neighbour)
 /// and ㄅㄩˊ the slip of ㄅㄝˊ; ㄅㄝ has a one-syllable entry, ㄅㄝˊ stands in a two-syllable word only.
 #[test]

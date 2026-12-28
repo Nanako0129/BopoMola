@@ -487,7 +487,7 @@ struct SettingsPageForm: View {
                     Toggle(SettingsModel.tone3Title, isOn: Binding(get: { model.tone3 }, set: { model.setTone3($0) }))
                     Text(SettingsModel.oneSymNote)
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、cp、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。" + SettingsModel.tone3Note)
+                    Text("鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右或上下排相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、so、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。" + SettingsModel.tone3Note)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             case .appearance:

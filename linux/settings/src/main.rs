@@ -1246,7 +1246,7 @@ fn build(app: &adw::Application) {
     try_row.set_activatable_widget(Some(&try_entry));
     g.add(&try_row);
     let r = cx.switch(&g, "中英混打（實驗）", ws::VAL_ENGLISH, |s| s.english);
-    info(&r, "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 so）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。");
+    info(&r, "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 or）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。");
     let r = cx.switch(&g, "未完成音節顯示原始按鍵", ws::VAL_ENGLISH_RAW_PREEDIT, |s| s.english_raw_preedit);
     info(&r, ENGLISH_RAW_PREEDIT_NOTE);
     let r = cx.switch(&g, "Shift＋字母開始的英文，首字母用小寫", ws::VAL_ENGLISH_LOWER_FIRST, |s| s.english_lower_first);
@@ -1283,7 +1283,7 @@ fn build(app: &adw::Application) {
         g.add(&cx.bit(title, ws::VAL_FUZZY_FLAGS, bit as u32, |s| s.fuzzy_flags));
     }
     let r = cx.bit("鄰鍵打錯", ws::VAL_FUZZY_FLAGS, 4, |s| s.fuzzy_flags);
-    info(&r, "鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、cp、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。");
+    info(&r, "鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右或上下排相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、so、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。");
     g.add(&r);
     let r = cx.bit("單一注音打錯", ws::VAL_FUZZY_FLAGS, 5, |s| s.fuzzy_flags);
     info(&r, "單一注音打錯：打出詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜（標準與倚天排列皆適用）。單獨開著時，多鍵小寫英文（如 line、steam）維持英文，部分簡短小寫英文（如 go、cp、cpu）會收成中文；同時開啟「鄰鍵打錯」時由鄰鍵規則優先；要英文可按住 Shift 打，或關閉此項。");

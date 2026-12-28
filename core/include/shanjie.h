@@ -470,7 +470,7 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   column (`o k` is `ok`; the switch set_english_overwrite), (b) a Zhuyin key in a column before one that is filled (`l s` is
 //   `ls`; only with set_english_key_order 1 and set_english_reversal_guard 0, so not by default), (c) Space or a tone key that completes a syllable the lexicon lacks (`c u p` Space is
 //   `cup`, `s 7` is `s7`; Space under set_english alone, a tone key under set_english_key_order), except when the adjacent-key rule
-//   of set_fuzzy (bit 4), its one-symbol rule (bit 5: a tone key always, Space only when no column of the syllable was overwritten, so `line` stays English) or sandhi (set_tone3: Xˊ without a one-syllable entry whose Xˇ has one, ㄨㄛˊ; X˙ without one whose Xˇ has one, right after a
+//   of set_fuzzy (bit 4; through the rows above and below Space is held as for bit 5), its one-symbol rule (bit 5: a tone key always, Space only when no column of the syllable was overwritten, so `line` stays English) or sandhi (set_tone3: Xˊ without a one-syllable entry whose Xˇ has one, ㄨㄛˊ; X˙ without one whose Xˇ has one, right after a
 //   second-tone syllable; or X˙ without one, after any syllable of the composition, when one of X, Xˊ, Xˇ, Xˋ has one: ㄌㄧˋ ㄏㄞ˙) accepts the syllable.
 //   The digit row never reads such a syllable from digit keys: `5 0 6` stays 506 and `1 0 7` 107 whatever set_tone3 says. A word typed in column order whose one-tone syllable exists (`ai`, `ui`, `up`, `mp3` ...)
 //   never reverts: the candidate list opened right after it adds its lower and upper case as its last two items, and choosing one
@@ -567,8 +567,10 @@ int32_t shanjie_engine_unfinished_span(const ShanjieEngine *engine, uint32_t *st
 //   snapshot shows it. A sound pair also reads a word through one syllable replaced by the other of the pair (a lower score); the
 //   rerank never chooses such a word: a stretch whose n-gram first has one is not reranked, the others offer the model only paths without one.
 //   Bit 4, with a loaded model and the standard layout (it does nothing with the ETen layout), makes a tone key accept a syllable the
-//   lexicon lacks when a key typed as a left or right neighbour in its keyboard row would give a syllable it has; the composition
-//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off. The
+//   lexicon lacks when a key typed as a left or right neighbour in its keyboard row, or as one it touches in the row above or below
+//   (scored a little lower; Space as for bit 5 below), would give a syllable it has; the composition
+//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off: that
+//   composition is read as before to its end, and only new ones are refused. The
 //   candidate window lists such words after the exact ones; choosing one makes the span the word's lexicon reading. Bit 5, with a
 //   loaded model and either layout, makes a tone key (and Space, unless it closes a syllable some column of which was overwritten
 //   while typing, which stays English) accept a syllable the lexicon lacks when replacing one symbol of a lexicon syllable by another
