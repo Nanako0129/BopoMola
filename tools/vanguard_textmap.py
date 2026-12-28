@@ -35,8 +35,9 @@ that vChewing's Vanguard typing engine reads (VanguardFactoryDict4Typing.txtMap)
 docs/spec/vanguard-textmap.md.
 
 Licence: the whole output is distributed under CC BY-SA 4.0. With --simplified the Simplified forms are produced with OpenCC's
-TSPhrases.txt and TSCharacters.txt (Apache-2.0). It also carries MIT parts (McBopomofo's
-bopomola-data.txt and sandhi-add.tsv; full text LICENSES/McBopomofo-MIT.txt) and BSD parts (libtabe's phrases);
+TSPhrases.txt and TSCharacters.txt (Apache-2.0). The base lexicon bopomola-data.txt (historically mcbpmf-data.txt) and its
+derived sandhi-add.tsv are CC BY-SA 4.0 incorporating restored McBopomofo 3.1.1 entries (MIT, full text
+LICENSES/McBopomofo-MIT.txt), libtabe phrases (BSD), and promoted MOE `萌典補詞` entries (CC BY-ND 3.0 Taiwan);
 their notices must be kept. A build that includes the name layer and the IT pack also carries
 name-suggestion-index parts (BSD-3-Clause; full text LICENSES/name-suggestion-index-BSD-3-Clause.txt; keep the
 copyright notice, do not use its authors' names to endorse the output) and parts under the Open Government Data
@@ -774,7 +775,7 @@ def load_lexicon(
     """
     lex_dir = lexicon_dir or os.path.join(shanjie_root, "data", "lexicon")
     pk_dir = packs_dir or os.path.join(shanjie_root, "data", "packs")
-    base_path = os.path.join(lex_dir, "bopomola-data.txt")
+    base_path = _base_lexicon_path(lex_dir)
     by_reading: dict[str, list[list]] = defaultdict(list)
     seen_pairs: dict[tuple[str, str], int] = {}
 
@@ -1506,6 +1507,17 @@ def check_build_meta_provenance(args: argparse.Namespace, packs: list[str]) -> N
         )
 
 
+def _base_lexicon_path(lex_dir: str) -> str:
+    """Resolve the base lexicon path, falling back to mcbpmf-data.txt for historical roots (e.g. 1a9899ac)."""
+    new_path = os.path.join(lex_dir, "bopomola-data.txt")
+    if os.path.isfile(new_path):
+        return new_path
+    old_path = os.path.join(lex_dir, "mcbpmf-data.txt")
+    if os.path.isfile(old_path):
+        return old_path
+    return new_path
+
+
 def _input_files(args: argparse.Namespace, packs: list[str], include_opencc: bool = True) -> list[str]:
     """The data files this run reads (the same paths build_textmap and load_lexicon open)."""
     if args.base_txtmap:
@@ -1514,7 +1526,7 @@ def _input_files(args: argparse.Namespace, packs: list[str], include_opencc: boo
     lex = args.lexicon_dir or os.path.join(root, "data", "lexicon")
     pk_dir = args.packs_dir or os.path.join(root, "data", "packs")
     lm_dir = os.path.join(root, "data", "lm")
-    files = [os.path.join(lex, n) for n in ("bopomola-data.txt", "overlay-add.tsv", "sandhi-add.tsv")]
+    files = [_base_lexicon_path(lex)] + [os.path.join(lex, n) for n in ("overlay-add.tsv", "sandhi-add.tsv")]
     files += [] if args.no_names else [os.path.join(lex, "names-add.tsv")]
     files += [os.path.join(pk_dir, f"{p}-add.tsv") for p in packs]
     files += [os.path.join(lex, "variant-order.tsv"), os.path.join(lex, "demote.tsv"), args.lm_path or os.path.join(lm_dir, "bigram.sjlm")]

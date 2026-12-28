@@ -38,7 +38,7 @@ CTX_MAX = 8              # characters of the Han run before the digits kept in a
 
 
 def load_lexicon():
-    """The segmentation lexicon of build_counts (mcbpmf-data + overlay-add)."""
+    """The segmentation lexicon of build_counts (bopomola-data + overlay-add)."""
     return bc.ime.Lexicon(os.path.join(ROOT, "data", "lexicon", "bopomola-data.txt"), overlay=[os.path.join(ROOT, "data", "lexicon", "overlay-add.tsv")])
 
 

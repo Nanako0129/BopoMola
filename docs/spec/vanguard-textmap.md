@@ -209,7 +209,7 @@ python3 <工具> --shanjie-root <那個 worktree> --out-txtmap <輸出資料夾>
 
 輸出整份以 CC BY-SA 4.0 散布。開 `--simplified` 時簡體字形由 OpenCC 的 `TSPhrases.txt`、`TSCharacters.txt`（Apache-2.0）轉出，兩個表不在 repo 內、也不在輸出檔裡。裡面含：
 
-- MIT 的成分：小麥注音的 `bopomola-data.txt` 與 `sandhi-add.tsv`，全文在 `LICENSES/McBopomofo-MIT.txt`；
+- 基底與變調層的混合授權：`bopomola-data.txt`（舊提交 `1a9899ac` 內為 `mcbpmf-data.txt`）與衍生的 `sandhi-add.tsv` 含小麥注音 3.1.1 還原條目（MIT，全文在 `LICENSES/McBopomofo-MIT.txt`）、升格自 `萌典補詞` 之詞目（CC BY-ND 3.0 臺灣）與 CC BY-SA 4.0 自建條目（詳見 `LICENSES/data.md`）；
 - BSD 的成分：libtabe 的片語；
 - 定版帶了名單層與資訊詞包，所以也含 name-suggestion-index 的成分（BSD-3-Clause，全文在 `LICENSES/name-suggestion-index-BSD-3-Clause.txt`，要保留版權聲明、不得以其作者名義背書），與政府資料開放授權條款第 1 版的成分（名單層、資訊詞包，要標示提供機關）。
 

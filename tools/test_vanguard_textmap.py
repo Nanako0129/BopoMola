@@ -687,6 +687,21 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(sha, hashlib.sha256(open(os.path.join(self.root, rel), "rb").read()).hexdigest(), rel)
         self.assertEqual({f["path"] for f in s3["inputs"]["files"]}, {"A.txtMap", "extra.tsv"})  # outside the root: the bare file name
 
+    def test_legacy_mcbpmf_base_lexicon_root_supported(self):
+        legacy_root = os.path.realpath(os.path.join(self.tmp.name, "legacy_repo"))
+        shutil.copytree(self.root, legacy_root)
+        old_base = os.path.join(legacy_root, "data", "lexicon", "mcbpmf-data.txt")
+        os.rename(os.path.join(legacy_root, "data", "lexicon", "bopomola-data.txt"), old_base)
+        out_path = os.path.join(self.out, "legacy.txtMap")
+        run_tool("--shanjie-root", legacy_root, "--out-txtmap", out_path, *BUILD_FLAGS)
+        stats = json.load(open(out_path + ".build_stats.json", encoding="utf-8"))
+        files = {f["path"]: f["sha256"] for f in stats["inputs"]["files"]}
+        rel_old = os.path.join("data", "lexicon", "mcbpmf-data.txt")
+        rel_new = os.path.join("data", "lexicon", "bopomola-data.txt")
+        self.assertIn(rel_old, files)
+        self.assertNotIn(rel_new, files)
+        self.assertEqual(files[rel_old], hashlib.sha256(open(old_base, "rb").read()).hexdigest())
+
     def test_writing_inside_the_work_tree_is_refused(self):
         inside = os.path.join(self.root, "out.txtMap")
         r = run_tool("--shanjie-root", self.root, "--out-txtmap", inside, *BUILD_FLAGS, ok=False)
