@@ -677,6 +677,192 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(b.client.text, first)
     }
 
+    /// Issue #652 (docs/spec/macos-shell.md §2.2, §4): Apple Numbers opens its Formula Editor synchronously inside
+    /// `setMarkedText("=")` — calling `commitComposition()`, `deactivate()`, and the new editor's `activate()` before
+    /// `setMarkedText` returns. `shell.composing` must already be true so `commitComposition()` commits and clears `a`,
+    /// `b.activate()` receives no leaked marked text, and `a`'s unwinding `apply()` must not clobber `b`.
+    func testReentrantFormulaEditorOnSetMarkedTextCommitsAndDoesNotLeakToNewController() {
+        for halfPunct in [true, false] {
+            let shell = makeShell()
+            _ = shell.setHalfPunct(halfPunct)
+            let a = Controller(shell, bundle: "com.apple.Numbers")
+            let b = Controller(shell, bundle: "com.apple.Numbers")
+            a.session.activate()
+
+            var reentered = false
+            a.client.onSetMarkedText = { marked in
+                guard !reentered, !marked.isEmpty else { return }
+                reentered = true
+                a.session.commitComposition()
+                a.session.deactivate()
+                b.session.activate()
+            }
+
+            XCTAssertEqual(a.type("="), [true])
+            XCTAssertTrue(reentered)
+            let expected = halfPunct ? "=" : "＝"
+            XCTAssertEqual(a.client.text, expected, "re-entrant commitComposition must commit the typed symbol to A")
+            XCTAssertEqual(a.client.marked, "", "A must not retain orphaned marked text")
+            XCTAssertTrue(b.client.calls.isEmpty, "B must not receive a leaked setMarkedText or insertText on activate")
+            XCTAssertEqual(b.client.marked, "")
+            XCTAssertEqual(b.client.text, "")
+            XCTAssertTrue(shell.owner === b.session)
+            XCTAssertFalse(shell.composing)
+            XCTAssertFalse(b.panel.visible)
+
+            // Returning focus to A after Formula Editor closes works cleanly with no leftover composition.
+            b.session.deactivate()
+            a.session.activate()
+            a.client.onSetMarkedText = nil
+            a.type("su3")
+            a.press(Keys.enter)
+            XCTAssertEqual(a.client.text, expected + "你")
+            XCTAssertEqual(a.client.marked, "")
+        }
+    }
+
+    /// Issue #652: if `setMarkedText` synchronously hands ownership to B and B opens its own composition and candidate
+    /// window before A's `setMarkedText` returns, A's unwinding `apply()` must stop immediately and leave B intact.
+    func testReentrantActivateWithoutPriorCommitPreservesNewOwnerAndPanel() {
+        let shell = makeShell()
+        _ = shell.setHalfPunct(true)
+        let a = Controller(shell, bundle: "com.apple.Numbers")
+        let b = Controller(shell, bundle: "com.apple.Numbers")
+        a.session.activate()
+
+        var reentered = false
+        a.client.onSetMarkedText = { marked in
+            guard !reentered, !marked.isEmpty else { return }
+            reentered = true
+            b.session.activate()
+            b.type("su3 ")
+        }
+
+        XCTAssertEqual(a.type("="), [true])
+        XCTAssertTrue(reentered)
+        XCTAssertEqual(a.client.text, "=", "B's claim() commits A's pending composition to A")
+        XCTAssertEqual(a.client.marked, "", "A's marked text is cleared")
+        XCTAssertTrue(shell.owner === b.session)
+        XCTAssertTrue(shell.composing)
+        XCTAssertEqual(b.client.marked, "你", "A's unwinding apply() must not overwrite B's marked text")
+        XCTAssertEqual(b.client.text, "")
+        XCTAssertTrue(b.panel.visible, "A's unwinding apply() must not hide B's candidate panel")
+    }
+
+    /// Issue #652: a synchronous `commitComposition()` / `deactivate()` / `activate()` triggered inside `insertText`
+    /// while committing must not double-commit or clobber the newly activated controller.
+    func testReentrantDeactivateDuringInsertTextDoesNotDoubleCommit() {
+        let shell = makeShell()
+        let a = Controller(shell), b = Controller(shell)
+        a.session.activate()
+        a.type("su3cl3")
+
+        var reentered = false
+        a.client.onInsertText = { _ in
+            guard !reentered else { return }
+            reentered = true
+            a.session.commitComposition()
+            a.session.deactivate()
+            b.session.activate()
+        }
+
+        XCTAssertTrue(a.press(Keys.enter))
+        XCTAssertTrue(reentered)
+        XCTAssertEqual(a.client.text, "你好", "must commit once, not double-commit")
+        XCTAssertEqual(a.client.marked, "")
+        XCTAssertTrue(b.client.calls.isEmpty)
+        XCTAssertTrue(shell.owner === b.session)
+        XCTAssertFalse(shell.composing)
+        XCTAssertFalse(b.panel.visible)
+    }
+
+    /// Issue #652: if `setMarkedText` synchronously deactivates A under secure input, the composition is discarded
+    /// rather than committed and A's marked text is cleared.
+    func testReentrantDeactivateUnderSecureInputDiscardsComposition() {
+        var secure = false
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { secure }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(nil), shiftHint: nil, simplifiedOutputStore: MemorySimplifiedOutputStore())
+        XCTAssertNotNil(shell.engine)
+        let a = Controller(shell)
+        a.session.activate()
+
+        var reentered = false
+        a.client.onSetMarkedText = { marked in
+            guard !reentered, !marked.isEmpty else { return }
+            reentered = true
+            secure = true
+            a.session.deactivate()
+        }
+
+        XCTAssertEqual(a.type("1"), [true])
+        XCTAssertTrue(reentered)
+        XCTAssertEqual(a.client.text, "", "secure input must discard rather than commit")
+        XCTAssertEqual(a.client.marked, "")
+        XCTAssertFalse(shell.composing)
+        XCTAssertFalse(a.panel.visible)
+        secure = false
+        a.session.activate()
+        XCTAssertFalse(a.press(Keys.enter), "core must already be reset")
+        XCTAssertEqual(a.client.text, "")
+    }
+
+    /// Issue #652: a re-entrant solo `deactivate()` during `insertText` (without activating a second controller) must
+    /// abort the outer `apply()` immediately so no trailing `setMarkedText("")` is sent to the deactivated client.
+    func testReentrantSoloDeactivateDuringInsertTextSkipsTrailingClearMarkedText() {
+        let shell = makeShell()
+        let a = Controller(shell)
+        a.session.activate()
+        a.type("su3cl3")
+
+        var callsAfterDeactivate: [FakeClient.Call] = []
+        var reentered = false
+        a.client.onInsertText = { _ in
+            guard !reentered else { return }
+            reentered = true
+            a.session.deactivate()
+            callsAfterDeactivate = a.client.calls
+        }
+
+        XCTAssertTrue(a.press(Keys.enter))
+        XCTAssertTrue(reentered)
+        XCTAssertEqual(a.client.text, "你好")
+        XCTAssertEqual(a.client.marked, "")
+        XCTAssertEqual(a.client.calls, callsAfterDeactivate, "no trailing setMarkedText(\"\") after re-entrant deactivate")
+        XCTAssertFalse(shell.composing)
+        XCTAssertFalse(a.panel.visible)
+    }
+
+    /// Issue #652: a re-entrant `deactivate()` inside `setMarkedText` (with no second controller activating) must
+    /// suppress `handle()`'s deferred mode hint and English notice on the deactivated client.
+    func testReentrantDeactivateSuppressesDeferredModeHintAndEnglishNotice() {
+        let hint = FakeShiftHint()
+        let notice = FakeEnglishNotice()
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+                          learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(),
+                          predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(),
+                          englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(),
+                          quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(),
+                          candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(),
+                          rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(),
+                          appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(nil),
+                          shiftToggleStore: MemoryShiftToggleStore(true), shiftHint: hint,
+                          englishNoticeStore: MemoryEnglishNoticeStore(true), englishNotice: notice)
+        XCTAssertNotNil(shell.engine)
+        let a = Controller(shell)
+        a.session.activate()
+
+        var reentered = false
+        a.client.onSetMarkedText = { marked in
+            guard !reentered, !marked.isEmpty else { return }
+            reentered = true
+            a.session.deactivate()
+        }
+
+        XCTAssertEqual(a.type("1"), [true])
+        XCTAssertTrue(reentered)
+        XCTAssertTrue(hint.shown.isEmpty, "mode hint must not appear on a client deactivated during key handling")
+        XCTAssertTrue(notice.shown.isEmpty, "English notice must not appear on a client deactivated during key handling")
+    }
+
     func testOwnerDeactivateCommitsUnlessSecure() {
         let c = Controller(makeShell())
         c.session.activate()

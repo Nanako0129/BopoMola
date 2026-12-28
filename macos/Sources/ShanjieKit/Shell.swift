@@ -1498,6 +1498,14 @@ public final class Shell {
     /// The owning session. "Still valid" means this weak reference is not nil; an address
     /// (ObjectIdentifier) is never used, as a freed controller's address can be reused.
     weak var owner: Session?
+    /// Monotonically incremented on `Session.apply`, `fail`, `discardOrphan`, and ownership changes so an
+    /// outer `apply` whose synchronous `insertText`/`setMarkedText` IPC re-entered IMK (`commitComposition`,
+    /// `deactivate`, `activate`/`claim`, or another `apply`) returns immediately instead of clobbering newer state.
+    var applyGeneration: UInt64 = 0
+    func nextApplyGeneration() -> UInt64 {
+        applyGeneration &+= 1
+        return applyGeneration
+    }
     /// Whether the composition (as last applied to a client) is non-empty. Its end lets a finished pack build take over (`scheduleInstall`)
     /// and arms the idle memory trim timer (`SEC-3B-08`).
     var composing = false {
@@ -3081,6 +3089,7 @@ public final class Shell {
 
     /// Discards a composition whose owner is gone; there is no client left to clear.
     func discardOrphan() {
+        _ = nextApplyGeneration()
         if case .failed(let c) = engine?.reset(mode: 1) {
             Log.shell.error("shanjie_engine_reset failed, code \(c)")
         }
@@ -3112,6 +3121,9 @@ public final class Session {
     /// the English state (`asciiApp`, and the menu's line `englishState`) falls back to it when a read gives nil; nothing else (profile,
     /// learning) uses it.
     private var knownBundle: String?
+    /// Monotonically incremented in `deactivate()` so post-IPC continuations and `handle()` defers can detect
+    /// synchronous re-entrant deactivation even when `shell.owner` still points to `self`.
+    private var deactivateCount: UInt64 = 0
 
     public init(shell: Shell, client: TextClient) {
         self.shell = shell
@@ -3140,8 +3152,13 @@ public final class Session {
         }
         if let event, event.type == .flagsChanged { return handleFlags(event) }
         guard event == nil || event?.type == .keyDown else { return false }
+        let deactivates = deactivateCount
         // docs/spec/english-mixed.md §10.3: the key is handled as usual first; the window (when armed) shows after it.
-        defer { shell.showEnglishNoticeIfArmed(caret: currentLineRect()) }
+        defer {
+            if shell.owner === self && deactivateCount == deactivates {
+                shell.showEnglishNoticeIfArmed(caret: currentLineRect())
+            }
+        }
         shell.shiftTap.keyDown(shiftHeld: event?.modifierFlags.contains(.shift) ?? false)  // docs/spec/keys-and-composition.md §9.1: a key between Shift's press and release spoils the tap
         // docs/spec/keys-and-composition.md §4.1.7: the word was added and the composition is still there, so the repeats of that Return would send it.
         if shell.returnTaken {
@@ -3173,7 +3190,11 @@ public final class Session {
             shell.lastTypingAt = now
             showModeHint = due && !shell.composing && shell.candidateSelected < 0 && shell.shiftToggleOn
         }
-        defer { if showModeHint && (shell.composing || shell.candidateSelected < 0) { showCaretHint(shell.engineAscii ? "英" : "中") } }
+        defer {
+            if showModeHint && shell.owner === self && deactivateCount == deactivates && (shell.composing || shell.candidateSelected < 0) {
+                showCaretHint(shell.engineAscii ? "英" : "中")
+            }
+        }
         // docs/spec/keys-and-composition.md §9.2: English state with nothing composed: keys go to the app, not through the core, except the first letter
         // or digit after a Han character when cjk-spacing is on (`asciiSpacing`, docs/spec/english-mixed.md §9).
         // Rule 1o there (docs/spec/keys-and-composition.md §9.2): Option with a key of the main block types the character the key gives without Option, as Apple
@@ -3377,6 +3398,7 @@ public final class Session {
 
     /// Only the owner acts; a late call from any other controller does nothing at all.
     public func deactivate() {
+        deactivateCount &+= 1
         spacingPrev = nil
         bundleIsCurrent = false  // the next one that needs the ID asks the client again
         shell.hideEnglishNotice()  // docs/spec/english-mixed.md §10.3: any deactivate, owner or not, only hides the window
@@ -3388,24 +3410,36 @@ public final class Session {
         } else {
             shell.diag.record(left)
         }
-        guard shell.owner === self else { return }
+        guard shell.owner === self else {
+            if sentMarked != nil { clearMarkedText() }
+            return
+        }
+        _ = shell.nextApplyGeneration()
         // Never send the composition into a field that has just turned secure.
         if shell.composing {
             finish(mode: shell.isSecureInput() ? 1 : 0)
         } else if shell.candidateSelected >= 0 {
             finish(mode: 1)
         }
+        if sentMarked != nil { clearMarkedText() }
+        guard shell.owner === self else { return }
         shell.hideCandidates()
         if !shell.composing { shell.ensureIdleTrimArmed() }
     }
 
     public func commitComposition() {
-        guard shell.owner === self else { return }
+        guard shell.owner === self else {
+            if sentMarked != nil { clearMarkedText() }
+            return
+        }
+        _ = shell.nextApplyGeneration()
         if shell.composing {
             finish(mode: 0)
         } else if shell.candidateSelected >= 0 {
             finish(mode: 1)
         }
+        if sentMarked != nil { clearMarkedText() }
+        guard shell.owner === self else { return }
         shell.hideCandidates()
     }
 
@@ -3456,6 +3490,7 @@ public final class Session {
         spacingPrev = nil
         // The cached level was the previous client's; a prediction row left up keeps the panel (and the cache) past its owner.
         shell.levelCache = nil
+        _ = shell.nextApplyGeneration()
         shell.owner = self
         return true
     }
@@ -3799,13 +3834,14 @@ public final class Session {
         // Hanyu Pinyin eats Shift+Enter without committing. Plain Enter commits its picked text and raw letters.
         var coreKey = key
         if commitOnly && shell.mode == .pinyin { coreKey.modifiers = 0 }
+        let deactivates = deactivateCount
         switch engine.key(coreKey) {
         case .ok(let o):
             // handled 0 with nothing to commit is a pure pass-through (docs/spec/keys-and-composition.md §4.1 rules 1 and 22): the
             // core's state is unchanged, so the client is not touched either. The app inserts or moves
             // the cursor by itself then, so p is unknown (docs/spec/english-mixed.md §9).
-            if o.handled || !o.commit.isEmpty { apply(o, seq: predSeq, input: true) }
-            if let word = o.markedWord { tookReturn(word) }
+            let applied = (o.handled || !o.commit.isEmpty) ? apply(o, seq: predSeq, input: true) : true
+            if let word = o.markedWord, applied, shell.owner === self, deactivateCount == deactivates { tookReturn(word) }
             if shell.predLog.enabled, let n = engine.predCatchUps() { shell.predLog.catchUps(predSeq, n) }
             // Preserve candidate selection and suppress pass-through only when text was committed.
             let handled = o.handled || (commitOnly && !o.commit.isEmpty)
@@ -3842,34 +3878,47 @@ public final class Session {
     }
 
     /// docs/spec/macos-shell.md §4: commit first, then the preedit (single underline with a thick one over the open English run or the marked
-    /// part, caret at cursor_utf16), then the candidates.
-    private func apply(_ o: CoreOutput, seq: Int? = nil, input: Bool = false) {
+    /// part, caret at cursor_utf16), then the candidates. Returns `false` when synchronous client IPC re-entrancy preempted this call.
+    @discardableResult
+    private func apply(_ o: CoreOutput, seq: Int? = nil, input: Bool = false) -> Bool {
 #if SHANJIE_TIMING
         Timing.applyHit(0)
 #endif
+        let gen = shell.nextApplyGeneration()
         let seq = seq ?? shell.predLog.seq
+        let wasComposing = shell.composing
+        let willCompose = !o.preedit.isEmpty
         shell.composingCursor = Int(o.cursorUTF16)
         shell.composingLength = o.preedit.utf16.count
         shell.marking = o.markLength > 0
+        // Update `shell.composing` before synchronous client IPC (`insertText` / `setMarkedText`):
+        // a client (e.g. Apple Numbers opening its Formula Editor on `=`) can synchronously re-enter
+        // `commitComposition`, `deactivate`, or another controller's `activate`/`claim` before
+        // `setMarkedText` returns. Updating `composing` first ensures re-entrant commit/deactivate
+        // commits and clears marked text instead of skipping cleanup and leaking preedit across clients.
+        shell.composing = willCompose
         if !o.commit.isEmpty {
+            sentMarked = nil
             insertCommit(o.commit, addSpacing: shell.spacingOn)
+            guard shell.applyGeneration == gen, shell.owner === self else { return false }
         }
-        if !o.preedit.isEmpty {
+        if willCompose {
             // docs/spec/macos-shell.md §4: an unchanged composition (Tab into the prediction row) is not sent again. Chromium hands the key
             // to the page before the composition, so a page that moves focus on the key would get the text a second time.
             let marked = Marked(text: o.preedit, cursor: o.cursorUTF16, runStart: o.englishRunStart, runLength: o.englishRunLength,
                                 markStart: o.markStart, markLength: o.markLength)
             if marked != sentMarked || !o.commit.isEmpty {
+                sentMarked = marked
                 client.setMarkedText(Self.marked(o), selectionRange: NSRange(location: o.cursorUTF16, length: 0))
 #if SHANJIE_TIMING
                 Timing.marked()
 #endif
-                sentMarked = marked
+                guard shell.applyGeneration == gen, shell.owner === self else { return false }
             }
-        } else if shell.composing {
+        } else if wasComposing || sentMarked != nil {
             clearMarkedText()
+            guard shell.applyGeneration == gen, shell.owner === self else { return false }
         }
-        shell.composing = !o.preedit.isEmpty
         shell.noteOutput(input: input)
         shell.predLog.marked(seq)
         // docs/spec/macos-shell.md §14.2: the job this output left (the row is owed: the output carries none) goes to the prediction runner before the panel is
@@ -3878,13 +3927,13 @@ public final class Session {
         let rerank = takeRerank()
         var rerankJob: RerankJob?
         switch rerank {
-        case .failed: return
+        case .failed: return false
         case .took(let job): rerankJob = job
         case .none: break
         }
         let deferForRerank = rerankJob != nil || shell.engine.map { shell.hasActiveRerank(session: self, engine: $0) } == true
         let took = takePred(seq: seq, deferForRerank: deferForRerank)
-        if took == .failed { return }
+        if took == .failed { return false }
         // Nothing owed any more (a clearing key, a window, a hint, a synchronous row): a held-back job is stale.
         if took == .none && shell.engine?.predPending() != true { shell.clearDeferredPred() }
         // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
@@ -3911,30 +3960,43 @@ public final class Session {
             if let (text, start) = hint {
                 // Anchored at the start of the run or of the marked part, asked once per start (the cursor moves a letter per key; the start does not).
                 let rect: NSRect?
+                let cached: Bool
                 if let a = shell.hintAnchor, a.start == start {
                     rect = a.rect
+                    cached = true
                 } else {
                     rect = client.lineRect(cursor: start)
-                    shell.hintAnchor = (start, rect)
+                    cached = false
                 }
-                shell.showHint(text, lineRect: rect, appearance: client.appearance, level: panelLevel())
+                let appearance = client.appearance
+                let level = panelLevel()
+                guard shell.applyGeneration == gen, shell.owner === self else { return false }
+                if !cached { shell.hintAnchor = (start, rect) }
+                shell.showHint(text, lineRect: rect, appearance: appearance, level: level)
             } else {
                 shell.hintAnchor = nil
                 let rect: NSRect?
+                let cacheLine: Bool
                 if o.preedit.isEmpty {
                     // S0 candidate popup (two-level symbol menu with empty marked text): lineRect(cursor:) returns nil
                     // when markedRange().length == 0, so query caretRect() and never reuse a stale preedit lineCache.
                     shell.lineCache = nil
                     rect = client.caretRect()
+                    cacheLine = false
                 } else if let c = shell.lineCache, c.preedit == o.preedit, c.cursor == cursor {
                     rect = c.rect
+                    cacheLine = false
                 } else {
                     rect = client.lineRect(cursor: cursor)
-                    shell.lineCache = (o.preedit, cursor, rect)
+                    cacheLine = true
                 }
+                let appearance = client.appearance
+                let level = panelLevel()
+                guard shell.applyGeneration == gen, shell.owner === self else { return false }
+                if cacheLine { shell.lineCache = (o.preedit, cursor, rect) }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
-                                     vertical: o.vertical, keys: o.candidateKeys, lineRect: rect, appearance: client.appearance,
-                                     level: panelLevel())
+                                     vertical: o.vertical, keys: o.candidateKeys, lineRect: rect, appearance: appearance,
+                                     level: level)
                 if shell.rowShown { shell.predLog.row(seq, drawn: true) }
             }
         }
@@ -3945,6 +4007,7 @@ public final class Session {
 #endif
             shell.enqueueRerank(rerankJob, session: self, engine: engine)
         }
+        return true
     }
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
@@ -3976,20 +4039,22 @@ public final class Session {
 #if SHANJIE_TIMING
         Timing.applyHit(2)
 #endif
+        let gen = shell.nextApplyGeneration()
         Log.shell.error("core call failed, code \(code)")
         if case .failed(let c)? = shell.engine?.reset(mode: 1) {
             Log.shell.error("shanjie_engine_reset failed, code \(c)")
         }
-        clearMarkedText()
         shell.composing = false
+        clearMarkedText()
+        guard shell.applyGeneration == gen else { return false }
         shell.hideCandidates()
         shell.clearDeferredPred()
         return false
     }
 
     private func clearMarkedText() {
-        client.setMarkedText(NSAttributedString(string: ""), selectionRange: NSRange(location: 0, length: 0))
         sentMarked = nil
+        client.setMarkedText(NSAttributedString(string: ""), selectionRange: NSRange(location: 0, length: 0))
 #if SHANJIE_TIMING
         Timing.marked()
 #endif
