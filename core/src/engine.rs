@@ -14960,7 +14960,8 @@ mod english_table_tests {
         assert!(english_table().len() > 200);
         // Both files are in it.
         for (typed, want) in [("nanako", "Nanako"), ("Cablate", "CabLate"), ("CABLATE", "CABLATE"), ("chatgpt", "ChatGPT"), ("Chatgpt", "ChatGPT"), ("CHATGPT", "CHATGPT"), ("cHatgpt", "cHatgpt"), ("ChatGPT", "ChatGPT"),
-            ("macos", "macOS"), ("Macos", "macOS"), ("rust", "rust"), ("Rust", "Rust"), ("", ""), ("a", "a"), ("gta6", "gta6")] {
+            ("macos", "macOS"), ("Macos", "macOS"), ("rust", "rust"), ("Rust", "Rust"), ("http", "http"), ("https", "https"), ("HTTP", "HTTP"), ("ssh", "ssh"), ("docker", "docker"), ("terraform", "terraform"), ("neovim", "neovim"), ("ollama", "ollama"),
+            ("", ""), ("a", "a"), ("gta6", "gta6")] {
             assert_eq!(english_writing(typed), want, "{typed}");
         }
     }
