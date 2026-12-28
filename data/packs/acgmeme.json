@@ -1,18 +1,18 @@
 {
-  "version": "c1fb81ae",
-  "add_sha256": "c1fb81aec67ad9028d675e2578f7c1ccce271e42b304f2d10e72fde0a544a043",
+  "version": "72527462",
+  "add_sha256": "725274621d7c4debcb556a4d114d766b7867ca568b459060a56e7ff79e0be979",
   "files": {
     "acgmeme-add.tsv": {
-      "bytes": 122608,
-      "lines": 1235,
-      "sha256": "c1fb81aec67ad9028d675e2578f7c1ccce271e42b304f2d10e72fde0a544a043"
+      "bytes": 122436,
+      "lines": 1232,
+      "sha256": "725274621d7c4debcb556a4d114d766b7867ca568b459060a56e7ff79e0be979"
     }
   },
-  "quotes_listed": 1090,
-  "quotes_checked": 1090,
+  "quotes_listed": 1088,
+  "quotes_checked": 1088,
   "quotes_unchecked": 0,
-  "clauses": 1039,
-  "rows": 1235,
+  "clauses": 1037,
+  "rows": 1232,
   "skipped": {
     "too long": 0,
     "too short": 1,
@@ -23,10 +23,10 @@
   "dropped_by_lexicon_rule": 0,
   "not_first_with_pack": 118,
   "first_without_acgmeme_pack": {
-    "chat": 918,
-    "formal": 918
+    "chat": 917,
+    "formal": 917
   },
-  "list_sha256": "50faa49504404d44c0f48ef17598b3dd78e407b03f648a42f3c6933c22b8933c",
+  "list_sha256": "b47beb7366c7730ec60692f22c83f69f1f672290967e8899a5e53b5d0f40ea00",
   "decode_models_sha256": {
     "bigram.sjlm": "9b7d6f95b3f10b4faf43a621e9d532b56d2f1728536e3ddc42a4200b9943606b",
     "classes.sjc": "94f421fc602c836d9d24a44eeebde73b36bc4651d0063288734634f23418647f",
