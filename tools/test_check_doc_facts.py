@@ -87,11 +87,11 @@ class DocFactsTests(unittest.TestCase):
                     self.assertNotEqual(self.check({rel: other}), [])
                 checked[rel] = checked.get(rel, 0) + 1
         self.assertGreaterEqual(len(checked), 14, checked)
-        self.assertGreater(min(checked[README], checked[ENGLISH]), 40, "the sentences and the table")
+        self.assertGreater(min(checked[README], checked[ENGLISH]), 30, "the sentences and the tables")
         self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4, "a version for each platform; both settings of two platforms, and Linux with one")
 
     def test_what_how_html_repeats_of_its_own_tables(self) -> None:
-        for pattern in (r"私有提交量仍約 (\d+) MiB", r"聊天預設三輪 ([\d.]+)–", r"聊天預設三輪 [\d.]+–([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"M1 實機表則是 (v[\d.]+)", r"量測方法：取 (v[\d.]+)", r'">(\d+)%</div>'):
+        for pattern in (r"私有提交量仍約 (\d+) MiB", r"（合計 <strong>([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"(v[\d.]+) 預設<strong>記憶體優先", r"量測方法：(v[\d.]+)", r'">(\d+)%</div>'):
             m = re.search(pattern, self.texts[HOW])
             with self.subTest(pattern):
                 self.assertNotEqual(self.check({HOW: self.texts[HOW][: m.start(1)] + "v99" + self.texts[HOW][m.end(1) :]}), [])
@@ -197,7 +197,7 @@ class DocFactsTests(unittest.TestCase):
         """One stage of the breakdown measured a little higher, everywhere, and then forgotten in one file at a time."""
         body = self.texts[HOW][self.texts[HOW].index('<h3 id="memory">') :]
         table = re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%</td>', body)
-        total = float(re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1])
+        total = float(re.search(r"<strong>(\d+\.\d)</strong></td>", body[body.index("<h4>") :])[1])
         self.assertEqual(len(table), 5)
         in_how = [self.texts[HOW][slice(*s)] for s in set(self.clean.values[HOW])]
         tried = 0
@@ -218,15 +218,19 @@ class DocFactsTests(unittest.TestCase):
 
     def test_the_memory_tables_themselves(self) -> None:
         how = self.texts[HOW]
-        body = how[how.index('<h3 id="memory">') :]
+        body = how[how.index("<h4>核心引擎的組成</h4>") :]
         total = re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1]
         largest = max(re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%', body), key=lambda r: float(r[0]))
         everywhere = lambda old, new: {**self.with_values({old: new}), HOW: self.with_values({old: new}).get(HOW, how).replace(old, new)}  # noqa: E731
         self.refused(self.check(everywhere(total, f"{float(total) + 9:.1f}")), "do not add up")
         self.refused(self.check(everywhere(largest[1], f"{float(largest[1]) + 9:.1f}")), "which is not")
         self.refused(self.replaced(README, "\n| **合計** |", "\n| 又一列 | 無 | `0.0` | `0.0%` |\n| **合計** |"), "the memory breakdown has 7 rows")
-        self.refused(self.replaced(HOW, "這次量到 ", "這次量到 1"), "against")
-        self.refused(self.replaced(HOW, "合計 <strong>", "合計 <strong>1"), "the text has")
+        self.refused(self.replaced(HOW, "（合計 <strong>", "（合計 <strong>1"), "should be")
+        engine, shell, whole = re.findall(r'<td class="num">(?:<strong>)?(\d+\.\d)(?:</strong>)?</td><td', how[how.index('<h3 id="memory">') :])[:3]
+        for old in (shell, whole):
+            self.refused(self.check(self.with_values({old: f"{float(old) + 9:.1f}"}, (README, ENGLISH)) | {HOW: how.replace(f"{old}<", f"{float(old) + 9:.1f}<")}), "right after typing the engine and the shell are")
+        self.refused(self.replaced(README, f"| `{shell}` |", f"| `{float(shell) + 9:.1f}` |"), "README.md: the first table of the memory breakdown has")
+        self.refused(self.check(everywhere(engine, f"{float(engine) - 0.4:.1f}") | {HOW: how.replace(f'<td class="num">{engine}</td><td', f'<td class="num">{float(engine) - 0.4:.1f}</td><td', 1).replace(f'<td class="num">{shell}</td><td', f'<td class="num">{float(shell) + 0.4:.1f}</td><td', 1)}), "its stages add up to")
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
 
@@ -234,16 +238,30 @@ class DocFactsTests(unittest.TestCase):
         how = self.texts[HOW]
         start = how.index("，Windows）</h3>")
         row = how.index("</tr>", how.index("<tbody>", start))
-        breakdown = how.index("<tbody>", how.index('<h3 id="memory">'))
+        breakdown = how.index("<tbody>", how.index("<h4>核心引擎的組成</h4>"))
         cell = re.compile(r"<td[^>]*>(\d+\.\d)</td>").search(how, breakdown)
         for text in (how[:row] + "<td>1.0</td>" + how[row:], how[: cell.start(1)] + "約 " + how[cell.start(1) :]):
             self.refused(self.check({HOW: text}), "has other columns or cells than tools/check_doc_facts.py reads")
+        self.refused(self.replaced(HOW, "<tr><td>介面與平台外殼</td>", "<tr><td>介面</td>"), "the first table of the memory breakdown should be")
 
     def test_platforms_measured_on_different_versions(self) -> None:
+        """Every platform names its own version: a table of a newer one is right as soon as the places that repeat it name it too."""
         heading = re.search(r"<h3>記憶體（(v[\d.]+)，[\d-]+，Windows）</h3>.*?</table>", self.texts[HOW], re.S)
-        errors = self.check({HOW: self.texts[HOW].replace(heading[0], heading[0].replace(heading[1], "v99.8.7"))})
-        self.refused(errors, "Windows is measured on v99.8.7")
-        self.assertLess(len(errors), 4, errors)
+        old, new = heading[1], "v99.8.7"
+        changed = {HOW: self.texts[HOW].replace(heading[0], heading[0].replace(old, new))}
+        self.refused(self.check(changed), f"should be 'Windows（{new} 實測）")
+        for rel, before, after in (
+            (README, f"Windows（{old} 實測）", f"Windows（{new} 實測）"),
+            (ENGLISH, f"On Windows ({old})", f"On Windows ({new})"),
+            (check_doc_facts.INSTALL, f"（{old} 實測）", f"（{new} 實測）"),
+            (INDEX, f"MiB（{old}）</span><span>Linux", f"MiB（{new}）</span><span>Linux"),
+            (INDEX, f"Windows 是 {old} MSI", f"Windows 是 {new} MSI"),
+            (SCRIPT, f'"n":"Windows","v":"{old}"', f'"n":"Windows","v":"{new}"'),
+        ):
+            text = changed.get(rel, self.texts[rel])
+            self.assertEqual(text.count(before), 1, f"{rel}: {before}")
+            changed[rel] = text.replace(before, after)
+        self.assertEqual(self.check(changed), [])
 
     def test_an_older_version_in_the_macos_table(self) -> None:
         """A row for an older version is no error; a second row for one setting of the current version is."""
