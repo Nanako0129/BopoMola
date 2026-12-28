@@ -254,6 +254,9 @@ class Facts:
         rows = self.table(heading) if heading else []
         row = next(iter(rows), [])
         delays = lambda cell: cell.removesuffix(" ms").split("／") if re.fullmatch(r"\d+\.\d+(?:／\d+\.\d+)+ ms", cell) else []  # noqa: E731
+        for name, *delayed in rows:
+            if [len(delays(c)) for c in delayed] != [2, 3]:
+                self.errors.append(f"{MEMORY}: {name} has {delayed} in the speed table, not p50／p95 and p50／p95／p99 in ms")
         cells = [delays(c) for c in row[1:]]
         if [len(c) for c in cells] != [2, 3] or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", row[0]):
             self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, in its default mode, with p50／p95 and p50／p95／p99")
@@ -373,7 +376,7 @@ class Facts:
             if abs(float(added) / float(total) * 100 - float(share.rstrip("%"))) > 0.2:
                 self.errors.append(f"{MEMORY}: {name} is {added} of {total} MiB, which is not {share}")
 
-        decimals = lambda cell: sorted(re.findall(r"\d+\.\d+(?:\.\d+)?", cell))  # noqa: E731  (versions too)
+        decimals = lambda cell: sorted(re.findall(r"\d+\.\d+(?:\.\d+)?|\d+(?=\s*Mi?B)", cell))  # noqa: E731  (versions too)
         for rel, title in (("README.md", f"### 記憶體組成（{version}）"), ("README.en.md", f"### Memory Breakdown ({version})")):
             text = self.read(rel)
             start = text.find(title + "\n")
@@ -383,7 +386,7 @@ class Facts:
                 continue
             table = re.compile(r"(?:^\|.*\n)+", re.M).search(text, start)
             copied = [[c.strip(" `*") for c in line.strip("|").split("|")] for line in table[0].splitlines()[2:]] if table else []
-            self.covered.setdefault(rel, []).append((start, table.end() if table else start + len(title)))
+            self.covered.setdefault(rel, []).append(table.span() if table else (start, start + len(title)))
             if table:
                 self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
             if len(copied) != len(rows):
@@ -442,11 +445,11 @@ class Facts:
             table = re.compile(r"(?:^\|.*\n)+", re.M).search(text, start) if start >= 0 else None
             if not table:
                 continue  # check_breakdown reports the heading
-            self.covered.setdefault(rel, []).append((start, table.end()))
+            self.covered.setdefault(rel, []).extend([(start, start + len(title)), table.span()])  # not the text between them: nothing compares it
             self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
             self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
             cells = [[cell.strip(" `*") for cell in line.strip("|").split("|")] for line in table[0].splitlines()[2:]]
-            copied = [[c for c in r[:2] if re.search(r"\d+\.\d", c)] + r[2:] for r in cells]  # no figure belongs in the first two columns
+            copied = [[c for c in r[:2] if re.search(r"\d", c)] + r[2:] for r in cells]  # no figure belongs in the first two columns
             if copied != [r[2:] for r in rows]:
                 self.errors.append(f"{rel}: the first table of the memory breakdown has {copied}, {MEMORY} has {[r[2:] for r in rows]}")
         return rows[0][2]
