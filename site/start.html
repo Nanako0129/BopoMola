@@ -172,7 +172,7 @@
         <h3>2. 怕被當成注音時：按住 Shift＋字母起頭</h3>
         <ul>
           <li><strong>Mac 按鍵習慣</strong>：組字區任何時候按住 <kbd>Shift</kbd>＋字母，就會開一段英文（<kbd>Backspace</kbd> 逐字母刪），候選列也會列出接續詞，按 <kbd>Tab</kbd> 可選（例如按住 <kbd>Shift</kbd> 打 <code>K</code> 再打「書」的注音直接出「K書」）。</li>
-          <li><strong>Windows 預設微軟注音習慣</strong>：只有在<strong>組字區空著時</strong>按 <kbd>Shift</kbd>＋字母才會開英文段；組字中途按 <kbd>Shift</kbd>＋字母照微軟注音只會插入單一半形大寫字母。想在句子中間順打一段英文，有三種做法：① 按 <kbd>Ctrl</kbd>＋空白鍵（或點工作列「解／英」圖示）切到英文、② 先按 <kbd>Enter</kbd> 送出前段再以 <kbd>Shift</kbd>＋字母起頭、③ 到「設定 → 一般」把「組字中按 Shift＋字母」改成「開始打英文」（v1.4.0 起）。</li>
+          <li><strong>Windows 預設微軟注音習慣</strong>：只有在<strong>組字區空著時</strong>按 <kbd>Shift</kbd>＋字母才會開英文段；組字中途按 <kbd>Shift</kbd>＋字母照微軟注音只會插入單一半形大寫字母。想在句子中間順打一段英文，有三種做法：① 按 <kbd>Ctrl</kbd>＋空白鍵（或點工作列「解／英」圖示）切到英文、② 先按 <kbd>Enter</kbd> 送出前段再以 <kbd>Shift</kbd>＋字母起頭、③ 到「設定 → 一般」把「組字中按 Shift＋字母」改成「開始打英文」（v1.4.0 起；標準排列、開著中英混打時）。</li>
         </ul>
       </div></div>
       <div class="layer"><div>
@@ -222,7 +222,7 @@
         <tbody>
           <tr><td><strong>換候選窗方向（橫排／直排）</strong></td><td>設定 → 外觀 →「候選窗方向」</td><td>macOS 預設橫排、Windows 預設直排，兩邊都能互換；macOS 另可調玻璃透明度（Windows 無此項）。</td></tr>
           <tr><td><strong>換小麥標點或寫程式半形符號</strong></td><td>設定 → 一般 → 鍵盤（Windows 半形符號在設定 → 一般 →「半形符號」）</td><td>Mac 按鍵習慣下可將「標點排列」改選「小麥注音」（Windows 顯示「小麥」），並打開「部分符號使用半形」讓 <code>~ ! _ + = |</code> 等鍵直接出半形；Windows 預設微軟注音習慣下，全形關閉時（預設）符號鍵原本就送半形 ASCII，全形標點改用 <kbd>Ctrl</kbd>＋符號鍵（標準與倚天注音排列可按 <kbd>Shift</kbd>＋空白鍵切換全形／半形，v1.3.1 起）。</td></tr>
-          <tr><td><strong>把常用的詞加進自訂詞</strong></td><td>設定的「圈選加詞」</td><td>打開後，組字時按住 <kbd>Shift</kbd> 用 <kbd>←</kbd> <kbd>→</kbd> 圈選 2 到 8 個字，再按 <kbd>Enter</kbd> 加入（v1.4.0 起）。Windows 微軟注音習慣預設開，macOS 與 Linux 預設關；適用標準與倚天排列。</td></tr>
+          <tr><td><strong>把常用的詞加進自訂詞</strong></td><td>「圈選加詞」（Windows 與 Linux 在設定的「一般」，macOS 在「選字記憶」）</td><td>打開後，組字時按住 <kbd>Shift</kbd> 用 <kbd>←</kbd> <kbd>→</kbd> 圈選 2 到 8 個字，再按 <kbd>Enter</kbd> 加入（v1.4.0 起）。Windows 微軟注音習慣預設開，macOS 與 Linux 預設關；適用標準與倚天排列。</td></tr>
           <tr><td><strong>開關流行語與專名詞包</strong></td><td>設定 → 選字 → 詞包</td><td>動漫與遊戲、資訊與 AI、美妝與保養、迷因與實況用語四類預設開，其他五類預設關；用不到哪類隨時可關。</td></tr>
           <tr><td><strong>只打聲母不打聲調選詞</strong></td><td>選單或設定 → 選字 →「可省略韻母」</td><td>預設關；打開後打 ㄇ ㄊ 就能從預測列選「明天」（開著時中英混打不作用）。</td></tr>
         </tbody>
@@ -243,7 +243,7 @@
           <tr><td>切換中英</td><td>打開設定後單按 <kbd>Shift</kbd>，或用系統輸入法切換</td><td>單按 <kbd>Shift</kbd>（預設開）、<kbd>Ctrl</kbd>＋空白鍵、點工作列「解／英」圖示，或開 Caps Lock 打大寫英文</td></tr>
           <tr><td>切換輸入法</td><td>依系統設定（<kbd>Caps Lock</kbd> 或 <kbd>⌃</kbd><kbd>Space</kbd>）</td><td><kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）</td></tr>
           <tr><td>退回誤判英文／清空組字</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
-          <tr><td>常用全形標點快捷</td><td><kbd>Option</kbd>＋符號鍵（如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」），或單按 <code>[ ] \ `</code>（標準鍵盤另含 <code>' =</code>）</td><td><kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）；中文模式下按 <kbd>Ctrl</kbd>＋<kbd>Alt</kbd>＋<code>,</code> 可開啟浮動標點符號小鍵盤，按對應的鍵直接輸入（v1.4.0 起）</td></tr>
+          <tr><td>常用全形標點快捷</td><td><kbd>Option</kbd>＋符號鍵（如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」），或單按 <code>[ ] \ `</code>（標準鍵盤另含 <code>' =</code>）</td><td><kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）；中文模式下按 <kbd>Ctrl</kbd>＋<kbd>Alt</kbd>＋<code>,</code> 可開啟浮動標點符號小鍵盤（v1.3.2 起；按對應的鍵直接輸入自 v1.4.0 起）</td></tr>
           <tr><td>特殊符號表（v1.3.2 起）</td><td>設定 → 一般 →「按 <code>`</code> 時」選「開啟特殊符號表」後，按 <code>`</code> 開啟</td><td>設定 → 一般 →「按 <code>`</code> 時」選「開啟特殊符號表」後，按 <code>`</code> 開啟</td></tr>
           <tr><td>忘記／清除選字記憶</td><td>候選窗按 <kbd>⌘</kbd><kbd>⌫</kbd> 忘記單詞；輸入選單「清除選字記憶…」全部刪除</td><td>設定程式「選字記憶」頁或工作列右鍵選單「清除選字記憶…」全部刪除</td></tr>
         </tbody>

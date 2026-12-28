@@ -115,7 +115,7 @@
 
 <article id="v1.4.0">
   <h3>v1.4.0 <time datetime="2026-12-28">2026-12-28</time></h3>
-  <p>換上新一代的語言模型與詞庫；三平台都能在組字時圈選文字、按 Enter 加進自己的詞；選字鍵可以改用 A S D F G H J K L；Windows 組字區上限從 31 個單位放寬到 128 個，標點小鍵盤改成按鍵直打，也修正停頓時掉鍵與瀏覽器切換視窗時掉字；macOS 修正在 Numbers 按 <code>=</code> 後滑鼠點不動儲存格，換鍵盤排列也不必重建引擎；Linux 面板換上善解圖示，停頓時不再掉鍵。</p>
+  <p>換上新一代的語言模型與詞庫；三平台都能在組字時圈選文字、按 Enter 加進自己的詞；選字鍵可以改用 A S D F G H J K L；Windows 組字區上限從 31 個單位放寬到 128 個，標點小鍵盤改成按鍵直打，也修正停頓時掉鍵與瀏覽器切換視窗時掉字；macOS 修正在 Numbers 按 <code>=</code> 後滑鼠點不動儲存格，換鍵盤排列也不必重建引擎；Linux 的 fcitx5 停頓時不再掉鍵，也換上善解圖示。</p>
   <ul>
     <li><strong>新一代語言模型與詞庫</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/642">#642</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/643">#643</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/646">#646</a>）：
       <ul>
@@ -157,6 +157,7 @@
         <li>在 Edge、Chrome 等瀏覽器，組字時把游標移到前面再切換視窗或按 Ctrl+A，游標右邊的字不再消失（<a href="https://github.com/Nanako0129/BopoMola/pull/644">#644</a>）。記事本等程式切回來後，游標會落在這段字的後面。</li>
         <li>標點符號小鍵盤（Ctrl+Alt+,）改成照實體鍵盤排，按哪個鍵就送出那格的符號；分類從 20 個併成 12 個，用 Tab 換分類、空白鍵換頁，圖釘可以連續輸入（<a href="https://github.com/Nanako0129/BopoMola/pull/598">#598</a>）。</li>
         <li>從組字中間開候選窗時，反白會跟著移到正在改的字（<a href="https://github.com/Nanako0129/BopoMola/pull/573">#573</a>）。</li>
+        <li><strong>更新後，請重開原本就開著的程式，或登出再登入。</strong> 沒重開的程式還能打中文，但單按 Shift 切換中英、自動顯示的預測列、標點小鍵盤、圈選加詞與字母選字鍵，要重開後才能用。</li>
         <li>沒有打字時，背景程式不再每 30 秒醒來一次（<a href="https://github.com/Nanako0129/BopoMola/pull/551">#551</a>）；安裝程式在安裝結束前鎖住解開的安裝檔（<a href="https://github.com/Nanako0129/BopoMola/pull/588">#588</a>）；單一程式不能再占滿輸入法的連線（<a href="https://github.com/Nanako0129/BopoMola/pull/594">#594</a>）。</li>
       </ul>
     </li>
@@ -164,19 +165,19 @@
       <ul>
         <li>在 Numbers 的儲存格按 <code>=</code> 開啟公式編輯後，滑鼠可以照常點選儲存格；以前要切到別的輸入法才點得動（<a href="https://github.com/Nanako0129/BopoMola/pull/653">#653</a>）。</li>
         <li>切換鍵盤排列時沿用同一個引擎，不必重新載入詞庫與模型（<a href="https://github.com/Nanako0129/BopoMola/pull/586">#586</a>）。</li>
-        <li>輸入選單會顯示這個 App 目前是中文還是英文；每一鍵也不再向 App 詢問一次名稱（<a href="https://github.com/Nanako0129/BopoMola/pull/574">#574</a>）。</li>
+        <li>開著「單按 Shift 切換中英」時，輸入選單會顯示這個 App 目前是中文還是英文；每一鍵也不再向 App 詢問一次名稱（<a href="https://github.com/Nanako0129/BopoMola/pull/574">#574</a>）。</li>
         <li>「已加入自訂詞」與「英／中」提示的高度和候選列一致，文字對齊正在打的字（<a href="https://github.com/Nanako0129/BopoMola/pull/641">#641</a>）。</li>
-        <li>內建更新在開始前與安裝前都會核對雙方的簽章（<a href="https://github.com/Nanako0129/BopoMola/pull/589">#589</a>）；量測用的按鍵計時紀錄不再編進正式版（<a href="https://github.com/Nanako0129/BopoMola/pull/590">#590</a>）；Mac 睡眠、關閉螢幕或切換使用者之前，會清掉為下一鍵保留的文字（<a href="https://github.com/Nanako0129/BopoMola/pull/625">#625</a>）。</li>
+        <li>內建更新開始時，輸入法與更新程式會互相核對簽章，安裝前再核對一次輸入法（<a href="https://github.com/Nanako0129/BopoMola/pull/589">#589</a>）；量測用的按鍵計時紀錄不再編進正式版（<a href="https://github.com/Nanako0129/BopoMola/pull/590">#590</a>）；Mac 睡眠、關閉螢幕或切換使用者之前，會清掉為下一鍵保留的文字（<a href="https://github.com/Nanako0129/BopoMola/pull/625">#625</a>）。</li>
         <li>記憶體吃緊、系統的備份服務沒有回應時，打字不再停住，也不會整句變成 <code>/6wu0</code> 這類原始按鍵（<a href="https://github.com/Nanako0129/BopoMola/pull/648">#648</a>）。</li>
       </ul>
     </li>
     <li><strong>Linux</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/580">#580</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/581">#581</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/582">#582</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/583">#583</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/606">#606</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/615">#615</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/618">#618</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/402">#402</a>）：
       <ul>
-        <li>IBus 與 fcitx5 的面板、設定程式的選單都顯示善解的圖示（<a href="https://github.com/Nanako0129/BopoMola/pull/618">#618</a>）。<strong>從舊版更新後，請重開 fcitx5 或重新登入桌面</strong>，讓新的引擎與圖示生效。</li>
+        <li>IBus 自己的面板、fcitx5 的系統匣，以及應用程式選單裡的「善解設定」都顯示善解的圖示；GNOME 頂列照舊顯示「中／英」（<a href="https://github.com/Nanako0129/BopoMola/pull/618">#618</a>）。<strong>從舊版更新後，請重開 fcitx5 或重新登入桌面</strong>，讓新的引擎與圖示生效。</li>
         <li>fcitx5 在引擎停頓時不再掉鍵（<a href="https://github.com/Nanako0129/BopoMola/pull/615">#615</a>）。</li>
         <li>預測列與語意校正算好就顯示，不再等計時器（<a href="https://github.com/Nanako0129/BopoMola/pull/580">#580</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/581">#581</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/583">#583</a>）。</li>
-        <li>密碼管理程式的名稱帶路徑或 <code>.desktop</code> 時也認得出來，按鍵直接交給它（<a href="https://github.com/Nanako0129/BopoMola/pull/582">#582</a>）。</li>
-        <li>設定檔損壞時沿用原本的設定，只改你動的那一項（<a href="https://github.com/Nanako0129/BopoMola/pull/606">#606</a>）。</li>
+        <li>在 fcitx5，密碼管理程式的名稱帶路徑或 <code>.desktop</code> 時也認得出來，按鍵直接交給它（<a href="https://github.com/Nanako0129/BopoMola/pull/582">#582</a>）。IBus 認不出 App，沒有這項判斷。</li>
+        <li>設定檔損壞時，打字照舊用原本的設定；從 fcitx5 的設定視窗、狀態列或 IBus 選單改一項，其他設定也會留著（<a href="https://github.com/Nanako0129/BopoMola/pull/606">#606</a>）。從「善解設定」改的話，其他設定會回到預設值，畫面上會說明。</li>
       </ul>
     </li>
     <li><strong>設定、選字記憶與隱私</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/576">#576</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/579">#579</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/584">#584</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/592">#592</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/620">#620</a>）：
@@ -191,7 +192,7 @@
       <ul>
         <li>預設開啟的四個詞包改讀隨附的預建檔，不再於啟動時整份建在記憶體裡。在 Apple 晶片的 Mac 上，打字後與停手後的引擎都少用約 6 MiB（<a href="https://github.com/Nanako0129/BopoMola/pull/650">#650</a>）。</li>
         <li>預測列改讀隨附的索引檔，不再於載入時另外建表（<a href="https://github.com/Nanako0129/BopoMola/pull/634">#634</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/640">#640</a>）；載入與切換詞包時少配置大量零碎記憶體（<a href="https://github.com/Nanako0129/BopoMola/pull/585">#585</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/613">#613</a>）；雙拼與漢語拼音每一鍵的工作量減少（<a href="https://github.com/Nanako0129/BopoMola/pull/623">#623</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/628">#628</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/629">#629</a>）。</li>
-        <li>語意校正會沿用沒有變動的那幾段分數，長句每一鍵要算的更少（<a href="https://github.com/Nanako0129/BopoMola/pull/638">#638</a>）。</li>
+        <li>用標準或倚天排列打有標點的長句時，語意校正會沿用前面沒有變動的那幾段分數，每一鍵要算的更少（<a href="https://github.com/Nanako0129/BopoMola/pull/638">#638</a>）。</li>
         <li>Windows 與 Linux 用注音或雙拼連續打字時，語意校正會留用前幾鍵算過的部分，只計算新打的字，選字結果不變；游標前的文字不長時省得最多（<a href="https://github.com/Nanako0129/BopoMola/pull/549">#549</a>）。</li>
         <li>〔待填：三平台記憶體與每鍵時間的實測〕</li>
       </ul>
