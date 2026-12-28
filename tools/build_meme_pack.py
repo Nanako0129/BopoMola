@@ -1275,11 +1275,12 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         order = (B.ordered([w for w in words if w not in cset], nsrc, rank, reading) + B.ordered([w for w in words if w in cset and not late(w)], nsrc, rank, reading)
                  + B.ordered([w for w in words if late(w)], nsrc, rank, reading))
         rows = B.pack_rows(order, reading, sc, tag=tag, demote={w: BONUS + B.NEW_BEHIND_SHIPPED for w in words if w in cset})
+        back = {}
         if prior:
-            rows = keep_variants(rows, prior, base_over, tag)
+            rows, back = keep_variants(rows, prior, base_over, tag)
         bw = bsorted({w for _, w in boost})
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
-        dextra = {w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}
+        dextra = {**back, **{w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}}       # a variant row put back is decoded like the ones the rule gives
         found = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode(pairs, prof, with_boost(d)), existing=existing, extra=dextra, pack_file=f"{tag}-add.tsv")
         if decode_alt is not None:   # legal-pack contract §2: the default mask alone as well; both results are disposed of together
             alt = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode_alt(pairs, prof, with_boost(d)), existing=existing, extra=dextra,
@@ -1371,10 +1372,10 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
 
 def keep_variants(rows, prior, base_over, tag):
     """已出貨的變調列照留：變調規則讀詞庫（tools/build_sandhi.py），詞庫一變就可能不再產生那一列。只補主要讀音沒變的詞，接在主要列後，分數照 overlay_rows；
-    主詞庫已有的（讀音, 詞）不留，重複會載入失敗。"""
+    主詞庫已有的（讀音, 詞）不留，重複會載入失敗。回傳 (列, {詞: [補回的讀音（音節）]})，補回的讀音也要做衝突偵測。"""
     split = [l.rstrip("\n").split("\t") for l in rows]
     have, on = {(r, w) for r, w, *_ in split}, collections.Counter(r for r, *_ in split)
-    out, seen = [], set()
+    out, seen, back = [], set(), {}
     for r, w, s, _ in split:
         first = w not in seen
         seen.add(w)
@@ -1385,13 +1386,14 @@ def keep_variants(rows, prior, base_over, tag):
                 if (v, w) not in have and v.replace("-", " ") not in base_over.get(w, ()):
                     out.append(f"{v}\t{w}\t{round(float(s) - B.bo.VARIANT_PENALTY - on[v] * B.TIE, 8)!r}\t{tag}\n")
                     on[v] += 1
-    return out
+                    back.setdefault(w, []).append(v.split("-"))
+    return out, back
 
 
 def lost_rows(prior, rows, cset, boost, why, boost_why, base_over, hard, later, collided, unread, yielded, exclude, fixed):
     """`--keep-shipped` 少掉的已出貨列（§10.2）→ [(詞, 讀音, 身分, 原因, 對方, 候選數, 對方數, 狀態)]，依讀音與詞的位元組排序。狀態：auto（詞以同一個讀音進了主詞庫，或加分列的詞已不在詞庫，
     留著會載入失敗）、settled（人決定過：公開剔除清單標「讓位」、確認的讀音主詞庫已有、手寫清單把候選詞改成一般詞）、open（要處置）。沒列名的原因一律是 open。
-    比的是出貨的每一列（讀音, 詞, 身分），變調列也算；一般詞與指定詞降成候選詞、候選詞升成一般詞都列。why：{詞: 原因}，boost_why：{(讀音, 詞): 原因}。"""
+    比的是出貨的每一列（讀音, 詞, 身分）：主要列與變調列走同一個判斷，身分只在主要列比（候選詞與一般詞互換都列）。why：{詞: 原因}，boost_why：{(讀音, 詞): 原因}。"""
     out = []
     have = {tuple(l.split("\t")[:2]) for l in rows}
     order = {w for _, w in have}
@@ -1400,17 +1402,17 @@ def lost_rows(prior, rows, cset, boost, why, boost_why, base_over, hard, later, 
     def add(w, r, kind, auto=None, person=None, cause=None):
         reason, *rest = (auto or person, "", 0, 0) if auto or person else cause or (
             "later_pack" if w in later else "collisions_tsv" if w in collided else "unreadable" if w in unread else "excluded" if w in exclude else "candidate" if w in cset
-            else "names_or_sandhi_layer" if w in hard else "not_admitted", "", 0, 0)
+            else "names_or_sandhi_layer" if w in hard else "lexicon_lacks_reading" if w in base_over else "not_admitted", "", 0, 0)
         out.append((w, r, kind, reason, *rest, "auto" if auto else "settled" if person or w in yielded else "open"))
-    for w, (r, kind) in prior["words"].items():
+    for w, (main, kind) in prior["words"].items():
         confirmed = " ".join(fixed.get(w, ()))
-        if w not in order or (kind != CAND and w in cset):
-            add(w, r, kind, "in_lexicon" if r in layers(w) else None, "confirmed_reading_in_lexicon" if confirmed in base_over.get(w, ()) else None, why.get(w))
-        elif kind == CAND and w not in cset:
-            add(w, r, kind, person="general_by_hand")
-        for v in prior.get("variants", {}).get(w, ()) if w in order else ():
-            if (v.replace(" ", "-"), w) not in have:
-                add(w, v, kind + " variant", "in_lexicon" if v in layers(w) else None, "confirmed_reading" if confirmed and confirmed != r else None)
+        in_lexicon = confirmed in base_over.get(w, ())
+        person = ("confirmed_reading_in_lexicon" if in_lexicon else "confirmed_reading") if confirmed not in ("", main) and (in_lexicon or w in order) else None
+        for r in (main, *prior.get("variants", {}).get(w, ())):
+            if (r.replace(" ", "-"), w) not in have:
+                add(w, r, kind if r == main else kind + " variant", "in_lexicon" if r in layers(w) else None, person, None if main in layers(w) else why.get(w))
+        if w in order and (kind == CAND) != (w in cset):
+            add(w, main, kind, person="general_by_hand" if kind == CAND else None)
     for (r, w), kind in prior["boost"].items():
         if (r, w) not in boost:
             add(w, r, kind + " boost", None if r in base_over.get(w, ()) else "not_in_lexicon", cause=boost_why.get((r, w)))
@@ -1513,10 +1515,10 @@ def domain_main(a):
     later_boost = {k: n for n in reversed(LATER_PACKS.get(tag, ())) for k in boost_pairs(os.path.join(PACKS, f"{n}-boost.tsv"))}
     skip |= set(later_boost)
     margin = spec.get("formal_margin", 0)
+    keep_rd = {w: r for w, (r, _) in prior["words"].items()} if prior else None
     if a.emit_x:
         if any(h["candidates_sha256"] != IT.sha256_text(cand_text) for h, _ in wikis):
             sys.exit("--wiki-counts: candidates_sha256 is not that of the candidates file (--emit-candidates)")
-        keep_rd = {w: r for w, (r, _) in prior["words"].items()} if prior else None
         reading, check, lexrd, _, st, unread, _ = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | soft_pins(soft, base_over, keep_rd, a.readings),
                                                                  B.make_readings, a.readings, skip, pin_dup_ok=pins - mcands, later=later, keep_rd=keep_rd)
         meta = write_x(a.work, domain_x_rows(reading, lexrd, dec), tag, table=f"{tag}-x-decode.tsv", formal=bool(margin))
@@ -1544,7 +1546,7 @@ def domain_main(a):
     over = ex & set(manual)
     # TFDA-ALL §3.3: the public exclude list does not take --cand-source strings out; the private one does. A string already in the lexicon
     # is a candidate without a row (§3.1), so it stays on the list as in the base build: taking it off would let it into the boost table.
-    soft_ex = (ex & soft) - over - set(base_over)
+    soft_ex = (ex & soft_pins(soft, base_over, keep_rd, a.readings)) - over
     cls_file, cls_sha = read_classes(a.classes, classes) if a.classes else sys.exit(f"--pack {tag} needs --classes (字串<TAB>類別) in the final stage")
     cls_all = {**cls_file, **manual}
     info = {}
@@ -1608,7 +1610,7 @@ def domain_main(a):
         rows = [("row", w, "", later[w]) for w in cands if w in later and w not in base_over] + [("boost", w, r, n) for (r, w), n in later_boost.items() if w in cands]
         report["later-packs.tsv"] = "kind\tword\treading\tpack\n" + "".join("\t".join(t) + "\n" for t in sorted(rows, key=lambda t: (t[0], t[1].encode(), t[2].encode())))
     if prior:
-        report["shipped-readings.tsv"] = "word\tshipped\ttool\n" + "".join(f"{w}\t{r}\t{t}\n" for w, (r, t) in sorted(info["moved"].items(), key=lambda t: t[0].encode()))
+        report["shipped-readings.tsv"] = "word\tshipped\ttool\tused\n" + "".join(f"{w}\t{r}\t{t}\t{' '.join(info['reading'].get(w, ()))}\n" for w, (r, t) in sorted(info["moved"].items(), key=lambda t: t[0].encode()))
         report["shipped-lost.tsv"] = "word\treading\tkind\treason\tother\tcandidate_articles\tother_articles\tstatus\n" + "".join("\t".join(map(str, t)) + "\n" for t in lost)
     for n, t in report.items():
         with open(os.path.join(a.work, n), "w", encoding="utf-8", newline="\n") as f:
