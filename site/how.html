@@ -160,18 +160,21 @@
 </div>
 <p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.5 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
-<h3>記憶體（v1.3.0，2026-12-20，Windows）</h3>
+<h3>記憶體（v1.4.0，2026-12-28，Windows）</h3>
 <div class="table">
-<table>
+<table class="mem-runs">
 <thead><tr><th>版本</th><th class="num">打字後：工作集</th><th class="num">打字後：私有</th><th class="num">停手 100 秒後：工作集</th><th class="num">停手 100 秒後：私有</th></tr></thead>
 <tbody>
-<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">26.5／26.3 MiB</td><td class="num">79.3／80.0 MiB</td><td class="num">1.8／0.3 MiB</td><td class="num">28.8／28.6 MiB</td></tr>
-<tr><td>v1.3.0（開「速度優先」）</td><td class="num">84.7／84.5 MiB</td><td class="num">70.2／69.8 MiB</td><td class="num">1.1／0.2 MiB</td><td class="num">29.4／29.0 MiB</td></tr>
-<tr><td>v1.2.2</td><td class="num">152.3／154.3 MiB</td><td class="num">75.6／75.7 MiB</td><td class="num">151.6／50.8 MiB</td><td class="num">75.5／75.5 MiB</td></tr>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">20.2／20.2 MiB</td><td class="num">23.1／23.2 MiB</td><td class="num">1.0／0.3 MiB</td><td class="num">12.2／12.0 MiB</td></tr>
+<tr><td>v1.4.0（開「速度優先」）</td><td class="num">71.5／71.2 MiB</td><td class="num">13.9／14.1 MiB</td><td class="num">0.7／1.4 MiB</td><td class="num">12.8／11.9 MiB</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">25.7／26.1 MiB</td><td class="num">37.1／37.0 MiB</td><td class="num">1.1／1.6 MiB</td><td class="num">22.5／22.0 MiB</td></tr>
+<tr><td>v1.3.0（預設：記憶體優先，12-20 量測）</td><td class="num">26.5／26.3 MiB</td><td class="num">79.3／80.0 MiB</td><td class="num">1.8／0.3 MiB</td><td class="num">28.8／28.6 MiB</td></tr>
+<tr><td>v1.3.0（開「速度優先」，12-20 量測）</td><td class="num">84.7／84.5 MiB</td><td class="num">70.2／69.8 MiB</td><td class="num">1.1／0.2 MiB</td><td class="num">29.4／29.0 MiB</td></tr>
+<tr><td>v1.2.2（12-20 量測）</td><td class="num">152.3／154.3 MiB</td><td class="num">75.6／75.7 MiB</td><td class="num">151.6／50.8 MiB</td><td class="num">75.5／75.5 MiB</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">在 Windows 11（x64）的 Hyper-V 虛擬機裡裝各版正式發佈的 MSI，在記事本打 5 句聊天句，量輸入法背景程式 <code>shanjie-host.exe</code>：打完第 5 句當下取一次，停手 100 秒後再取一次（單次快照，不是尖峰）。「工作集」是當下留在實體記憶體裡的頁，「私有」是程序私有的提交量。v1.3.0 閒置 60 秒後會把工作集交還系統，所以停手後的工作集只剩 1 MiB 上下，私有提交量仍約 29 MiB；v1.2.2 不會主動交還，停手後的工作集要看 Windows 有沒有修剪它，兩趟差很多。每版兩趟、交錯量，表中兩個數字是兩趟。</p>
+<p class="note">在 Windows 11（x64）的 Hyper-V 虛擬機裡裝各版的 MSI（v1.4.0 是發版前從凍結的原始碼建的），在記事本打 5 句聊天句，量輸入法背景程式 <code>shanjie-host.exe</code>：打完第 5 句當下取一次，停手 100 秒後再取一次（單次快照，不是尖峰）。「工作集」是當下留在實體記憶體裡的頁，「私有」是程序私有的提交量。v1.3.0 起，閒置 60 秒後會把工作集交還系統，所以停手後的工作集只剩 1 MiB 上下；v1.4.0 的私有提交量仍約 12 MiB。v1.2.2 不會主動交還，停手後的工作集要看 Windows 有沒有修剪它，兩趟差很多。每版兩趟、交錯量，表中兩個數字是兩趟。</p>
 
 <h3>記憶體（v1.3.0，2026-12-20，Linux）</h3>
 <div class="table">
