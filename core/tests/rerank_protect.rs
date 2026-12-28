@@ -3,7 +3,7 @@
 
 use core::engine::*;
 use core::lm::Profile;
-use core::tinylm::{manual_mask, RerankLevel};
+use core::tinylm::{manual_mask, manual_mask_at, RerankLevel};
 use core::Lexicon;
 use std::path::{Path, PathBuf};
 
@@ -47,11 +47,34 @@ fn a_comment_only_list_protects_nothing() {
     assert!(lex.manual().is_empty());
 }
 
+/// docs/spec/decoder.md §7: a row marked `whole` protects its word only in a stretch that stands alone and is that word; a plain row of the same
+/// word protects it everywhere, whichever comes first.
+#[test]
+fn a_whole_row_protects_the_word_typed_alone_only() {
+    const WHOLE: &str = "權限\tㄑㄩㄢˊ ㄒㄧㄢˋ\tnote\twhole\n";
+    let (one, two) = (strs(&QX), strs(&[QX[0], QX[1], QX[0], QX[1]]));
+    let lex = toy().with_protected(WHOLE).unwrap();
+    let set = lex.manual();
+    assert_eq!((set.is_empty(), set.len(), set.iter().count()), (false, 1, 0));
+    assert_eq!(manual_mask(&one, &["權限", "全線"], set), [false, true], "alone");
+    assert_eq!(manual_mask_at(&one, &["權限", "全線"], set, false), [false, false], "a stretch beside other text");
+    assert_eq!(manual_mask(&one, &["全線", "權限"], set), [false, false], "the first is another word");
+    assert_eq!(manual_mask(&two, &["權限權限", "全線權限", "權限全線"], set), [false; 3], "a longer stretch");
+    assert_eq!(manual_mask(&strs(&["ㄑㄩㄢˊ", "ㄒㄧㄢ"]), &["權限", "全線"], set), [false, false], "another reading");
+    let plain = WHOLE.replace("\twhole", "");
+    for both in [format!("{WHOLE}{plain}"), format!("{plain}{WHOLE}")] {
+        let lex = toy().with_protected(&both).unwrap();
+        assert_eq!(manual_mask(&two, &["權限權限", "全線權限", "權限全線"], lex.manual()), [false, true, true]);
+        assert_eq!(manual_mask_at(&one, &["權限", "全線"], lex.manual(), false), [false, true]);
+    }
+}
+
 #[test]
 fn bad_rows_are_errors_naming_the_line() {
     for (text, line, what) in [
         ("權限\tㄑㄩㄢˊ ㄒㄧㄢˋ\n", 1, "two fields"),
-        ("# c\n權限\tㄑㄩㄢˊ ㄒㄧㄢˋ\tn\textra\n", 2, "four fields"),
+        ("# c\n權限\tㄑㄩㄢˊ ㄒㄧㄢˋ\tn\textra\n", 2, "an unknown fourth field"),
+        ("權限\tㄑㄩㄢˊ ㄒㄧㄢˋ\tn\twhole\tx\n", 1, "five fields"),
         ("權a\tㄑㄩㄢˊ ㄒㄧㄢˋ\tn\n", 1, "not all Han"),
         ("權限\tㄑㄩㄢˊ\tn\n", 1, "length differs from the syllables"),
         ("全限\tㄑㄩㄢˊ ㄒㄧㄢˋ\tn\n", 1, "not in the lexicon"),

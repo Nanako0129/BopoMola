@@ -600,7 +600,7 @@ ASTRO_CLASSES = {
 NOT_CONTENT = ("一般詞組", "片段", "人名", "機構或網站名", "大陸寫法", "其他")      # 分類檔裡不算詞包內容的類別，只計數
 DOMAIN = {
     "medical": {"seed": 20261207, "decode": ("acg", "it", "meme", "beauty"), "wiki_src": ("naer", "tfda", "wiki"), "taiwan_src": ("naer", "tfda", "manual"), "classes": MEDICAL_CLASSES,
-                "formal_margin": 2, "class_gate": True, "boost_confirmed": True, "auto_protect": True, "protect_pool": "shipped"},
+                "formal_margin": 2, "class_gate": True, "boost_confirmed": True, "auto_protect": True, "protect_pool": "shipped", "protect_whole": True},
     "legal": {"seed": 20261208, "decode": ("acg", "it", "meme", "beauty", "medical"), "decode_alt": ("acg", "it", "meme", "beauty"), "wiki_src": ("moj", "wiki"), "taiwan_src": ("moj", "manual"), "classes": LEGAL_CLASSES},
     "astro": {"seed": 20261213, "decode": ("acg", "it", "meme", "beauty", "medical", "legal"), "decode_alt": ("acg", "it", "meme", "beauty"), "wiki_src": ("wiki",), "taiwan_src": ("manual",), "classes": ASTRO_CLASSES, "auto_protect": True, "protect_sentences": True, "allow_pin_dup": True},
 }
@@ -1009,12 +1009,14 @@ def boost_text(tag, boost):
 
 PROTECT_HEAD = ("# Rerank-protect table of the {tag} pack (docs/spec/lexicon-and-packs.md §2.12, §10); loaded only while the pack is on, same columns as\n"
                 "# data/lexicon/rerank-protect.tsv: the pack's pinned words, which the semantic rerank may not take out of the n-gram's first choice.\n")
+WHOLE_HEAD = "# Fourth column `whole`: protected only when the word is typed alone; inside a sentence the rerank may change it.\n"
 
 
 def protect_text(tag, words, reading, boost, firsts, auto_protect=None):
     """`<pack>-protect.tsv`：每個收進來的指定詞一列（詞包列的指定詞用它的讀音，加分表的指定詞每個加分讀音一列），
     若給了 auto_protect（{(讀音, 詞): 備註}，供會意重排自動保護詞包用），聯集納入；同鍵以 pin 備註為先，依讀音與詞的位元組排序；
-    備註 `pin; X=<聊天第一名，聊天第一名就是它時書面第一名>`，兩個都是它自己時只寫 `pin`。firsts：judge_domain 的 {(讀音, 詞): (聊天, 書面)}，只有指定詞。"""
+    備註 `pin; X=<聊天第一名，聊天第一名就是它時書面第一名>`，兩個都是它自己時只寫 `pin`。
+    `protect_whole` 的詞包（醫學）每列多第四欄 `whole`：只有單獨打這個詞時才保護，句子裡交給會意（docs/spec/decoder.md §7）。firsts：judge_domain 的 {(讀音, 詞): (聊天, 書面)}，只有指定詞。"""
     pin_keys = {(" ".join(reading[w]), w) for w in words if (" ".join(reading[w]), w) in firsts} | {k for k in boost if k in firsts}
     auto = auto_protect or {}
     keys = pin_keys | set(auto)
@@ -1025,7 +1027,8 @@ def protect_text(tag, words, reading, boost, firsts, auto_protect=None):
             px = x if x != w else f
             return "pin" if px == w else f"pin; X={px}"
         return auto[(r, w)]
-    return PROTECT_HEAD.format(tag=tag) + "".join(f"{w}\t{r}\t{note(r, w)}\n" for r, w in sorted(keys, key=lambda k: (k[0].encode(), k[1].encode())))
+    head, end = (PROTECT_HEAD + WHOLE_HEAD, "\twhole\n") if DOMAIN[tag].get("protect_whole") else (PROTECT_HEAD, "\n")
+    return head.format(tag=tag) + "".join(f"{w}\t{r}\t{note(r, w)}{end}" for r, w in sorted(keys, key=lambda k: (k[0].encode(), k[1].encode())))
 
 
 def domain_rerank_prober(tag, packs_dir=PACKS, sentences_path=None):
@@ -1134,7 +1137,7 @@ def domain_decoder(tag, packs_dir=PACKS, names=None):
     ponytail: `--packs medical|legal` 要評測 CLI 有這兩個位元（PR-0）；沒有時真解碼會被 CLI 拒絕，單元測試用假解碼器。"""
     names = DOMAIN[tag]["decode"] if names is None else names
     # The protect table travels with the pack files (PACK-PROTECT). These decodes run the n-gram only (no --tinylm), so the table changes no first
-    # place here: the n-gram's first choice holding a protected word is what the app keeps once the word is protected (the rerank may not replace it).
+    # place here: the n-gram's first choice holding a protected word is what the app keeps where the word is protected (a `whole` row: only typed alone).
     suffixes = ("-add.tsv", "-boost.tsv", "-protect.tsv")
     for name in names:
         if not os.path.exists(os.path.join(packs_dir, name + "-add.tsv")):

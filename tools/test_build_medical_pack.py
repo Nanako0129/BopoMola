@@ -582,7 +582,7 @@ class Pins(Domain):
                                                                 dec=Dec(off={("formal", "心超"): "新鈔"}), info=info)
         self.assertEqual((self.boosts(files), ldrop), ({(R1, "心超")}, []))
         self.assertIn(f"心超\t{R1}\tbase\tpin; X=新鈔\n", files["medical-boost.tsv"])
-        self.assertIn(f"心超\t{R1}\tpin; X=新鈔\n", files["medical-protect.tsv"])
+        self.assertIn(f"心超\t{R1}\tpin; X=新鈔\twhole\n", files["medical-protect.tsv"])
         self.assertEqual(m["protect_rows"], 1)
         self.assertIn(f"{R1}\t新鈔\t心超\tpin\t", T.x_report_text(info["rec"]))
         # the same word not pinned: right in chat, so no boost row (the count rule stays chat only)
@@ -593,7 +593,7 @@ class Pins(Domain):
                                                                 dec=Dec(off={("formal", "心測"): "新側"}))
         self.assertEqual((self.adds(files), ldrop), ({"心測"}, []))
         rd = " ".join(M.fake_readings(["心測"])["心測"][0])
-        self.assertEqual(files["medical-protect.tsv"].splitlines()[-1], f"心測\t{rd}\tpin; X=新側")
+        self.assertEqual(files["medical-protect.tsv"].splitlines()[-1], f"心測\t{rd}\tpin; X=新側\twhole")
 
     def test_a_conflict_that_appears_only_once_the_pin_is_protected_is_caught(self):
         # A fake decoder whose on decode depends on the round's protect table (the real collision decodes are n-gram only, where the table moves nothing):
@@ -629,7 +629,13 @@ class Pins(Domain):
         self.assertEqual(m["protect_rows"], 3)
         files, m, *_ = self.run_domain({"心測": "forum"}, cdom={"心測": (6, 3)}, x=self.X, base_over=self.BASE, dec=Dec(off={("chat", "心測"): "新側"}))
         self.assertEqual((self.adds(files), m["protect_rows"]), ({"心測"}, 0))
-        self.assertEqual(files["medical-protect.tsv"], T.PROTECT_HEAD.format(tag="medical"))
+        self.assertEqual(files["medical-protect.tsv"], (T.PROTECT_HEAD + T.WHOLE_HEAD).format(tag="medical"))
+
+    def test_only_the_medical_pack_marks_its_protect_rows_whole(self):
+        for tag, end in (("medical", "\twhole"), ("legal", ""), ("astro", "")):
+            got = T.protect_text(tag, ["詞"], {"詞": ["a"]}, {}, {("a", "詞"): ("別", "詞")}, auto_protect={("b", "他"): "auto-rerank; n"})
+            self.assertEqual([l for l in got.splitlines() if l[0] != "#"], [f"詞\ta\tpin; X=別{end}", f"他\tb\tauto-rerank; n{end}"], tag)
+            self.assertEqual(T.WHOLE_HEAD in got, bool(end), tag)
 
     def test_x_report_has_a_row_for_every_win_with_the_method_and_both_numbers(self):
         info = {}
@@ -901,7 +907,7 @@ class KeepShipped(Domain):
 
     def test_a_shipped_pinned_boost_row_that_is_first_already_keeps_its_protect_row(self):
         files, _ = self.build({"混合痔": "naer"}, self.ship(boost=[((R1, "混合痔"), "pin")]), x={"混合痔": ("混合痔", "混合痔")}, base_over=self.BASE, pins=frozenset({"混合痔"}))
-        self.assertIn(f"混合痔\t{R1}\tpin\n", files["medical-protect.tsv"])
+        self.assertIn(f"混合痔\t{R1}\tpin\twhole\n", files["medical-protect.tsv"])
 
     def test_a_shipped_tone_variant_row_stays_with_the_main_row_unless_the_lexicon_has_it(self):
         shipped = dict(self.ship([("不寐症", "general"), ("一般詞", "general")]), variants={"不寐症": ["q r s"]})

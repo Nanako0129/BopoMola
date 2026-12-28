@@ -5378,6 +5378,12 @@ fn saved_prefix_rows(groups: &[PrefixGroup]) -> usize {
 /// once when it makes a rerank job and the evaluation CLI once per row, always with the decoder's order (its first candidate the base), and hand the result to
 /// `rerank` / `rerank_colloquial` (permuted with the pool order of docs/spec/semantic-rerank.md §3.1.1 when that applies).
 pub fn manual_mask(syl: &[String], cands: &[&str], manual: &ManualSet) -> Vec<bool> {
+    manual_mask_at(syl, cands, manual, true)
+}
+
+/// `manual_mask` of a stretch that stands alone or not (`alone`: no character, letter or digit touches it). The rows marked `whole` protect
+/// their word only in a stretch that stands alone and is that word; inside a sentence the rerank is free to change it.
+pub fn manual_mask_at(syl: &[String], cands: &[&str], manual: &ManualSet, alone: bool) -> Vec<bool> {
     let mut masked = vec![false; cands.len()];
     let Some(first) = cands.first().filter(|_| !manual.is_empty()) else { return masked };
     let first: Vec<char> = first.chars().collect();
@@ -5388,6 +5394,9 @@ pub fn manual_mask(syl: &[String], cands: &[&str], manual: &ManualSet) -> Vec<bo
                 protected.push((i, w));
             }
         }
+    }
+    if alone && manual.has_whole(&first, syl) {
+        protected.push((0, &first));
     }
     if protected.is_empty() {
         return masked;

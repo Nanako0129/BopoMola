@@ -209,3 +209,116 @@ fn the_astro_pack_protect_table_loads_only_with_pack_astro() {
     assert_eq!(manual_mask(&syl, &["弁利電", "便利店"], lex_on.manual()), [false, true], "astro-protect.tsv masks with PACK_ASTRO");
     assert_eq!(manual_mask(&syl, &["弁利電", "便利店"], lex_off.manual()), [false, false], "astro-protect.tsv unread without PACK_ASTRO");
 }
+
+/// What is shown for the last job of `e`, else `ngram`.
+fn settle(e: &mut Engine, ngram: String) -> String {
+    match e.take_rerank_job() {
+        Some(job) => e.apply_rerank(job.run()).unwrap().map_or(ngram.clone(), |o| o.preedit),
+        None => ngram,
+    }
+}
+
+fn type_on(e: &mut Engine, syls: &[&str]) -> String {
+    let mut shown = String::new();
+    for c in syls.iter().flat_map(|s| s.chars()) {
+        let k = Layout::Standard.key_of_tone(c).unwrap_or_else(|| Layout::Standard.key_of_symbol(c).expect("symbol has a key"));
+        shown = e.key(Key::ch(k, 0)).unwrap().preedit;
+    }
+    shown
+}
+
+fn choose(e: &mut Engine, word: &str) -> String {
+    let mut o = e.key(Key::new(KeyKind::Space)).unwrap();
+    for _ in 0..500 {
+        if o.candidates[o.selected.unwrap()] == word {
+            return e.key(Key::new(KeyKind::Enter)).unwrap().preedit;
+        }
+        o = e.key(Key::new(KeyKind::Right)).unwrap();
+    }
+    panic!("{word} is not a candidate");
+}
+
+/// docs/spec/decoder.md §7: with a `whole` row the engine keeps the pack word typed alone, also behind punctuation, and leaves it to the rerank as soon as
+/// the stretch is part of a sentence: more syllables, a word picked in the window on either side, an English word. A plain row holds in all of them.
+#[test]
+fn a_whole_row_holds_alone_and_not_in_a_sentence() {
+    const GO: &str = "ㄑㄩˋ";
+    let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
+    let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
+    let dirs = [packs("w-none", &[add]), packs("w-whole", &[add, ("medical-protect.tsv", whole.as_bytes())]), packs("w-plain", &[add, ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())])];
+    let shown: Vec<Vec<(&str, bool)>> = dirs
+        .iter()
+        .map(|d| {
+            let mut e = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&d.0, DEFAULT | PACK_MEDICAL))).unwrap();
+            shipping(&mut e, Profile::Chat);
+            e.set_rerank(true).unwrap();
+            e.set_english(true).unwrap();
+            ["alone", "comma", "sentence", "picked before", "picked behind", "english"]
+                .into_iter()
+                .map(|case| {
+                    e.reset(ResetMode::Discard);
+                    match case {
+                        "comma" => drop(e.key(Key::ch(',', MOD_SHIFT)).unwrap()),
+                        "sentence" => drop(type_on(&mut e, &[GO])),
+                        "picked before" | "picked behind" => {
+                            type_on(&mut e, &[GO]);
+                            choose(&mut e, "去");
+                            if case == "picked behind" {
+                                e.key(Key::new(KeyKind::Home)).unwrap();
+                            }
+                        }
+                        "english" => {
+                            for c in "rust ".chars() {
+                                e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
+                            }
+                        }
+                        _ => {}
+                    }
+                    let ngram = type_on(&mut e, &HOMOPHONE_SYL);
+                    assert!(ngram.contains("弁利電"), "{case} premise: the n-gram puts the pack word first: {ngram}");
+                    (case, settle(&mut e, ngram).contains("弁利電"))
+                })
+                .collect()
+        })
+        .collect();
+    let want = |f: fn(&str) -> bool| ["alone", "comma", "sentence", "picked before", "picked behind", "english"].map(|c| (c, f(c))).to_vec();
+    assert_eq!(shown[0], want(|_| false), "premise: without a table the rerank takes it out everywhere");
+    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma")), "a `whole` row");
+    assert_eq!(shown[2], want(|_| true), "a plain row");
+}
+
+/// The same rule in the Shuangpin composition (Microsoft scheme: `bm li dm`), where the confirmed words stand before the stretch.
+#[test]
+fn a_whole_row_holds_alone_and_not_in_a_sentence_in_shuangpin() {
+    let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
+    let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
+    let dirs = [packs("f-none", &[add]), packs("f-whole", &[add, ("medical-protect.tsv", whole.as_bytes())]), packs("f-plain", &[add, ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())])];
+    let shown: Vec<[bool; 3]> = dirs
+        .iter()
+        .map(|d| {
+            let mut e = Engine::new_with_packs(&lexicon_dir(), Layout::Flypy, Some((&d.0, DEFAULT | PACK_MEDICAL))).unwrap();
+            shipping(&mut e, Profile::Chat);
+            e.set_rerank(true).unwrap();
+            ["alone", "sentence", "picked before"].map(|case| {
+                e.reset(ResetMode::Discard);
+                let keys = if case == "alone" { "bmlidm" } else { "qubmlidm" };
+                let mut o = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
+                if case == "picked before" {
+                    let at = (0..40)
+                        .find_map(|_| {
+                            let at = o.candidates.iter().position(|w| w == "去");
+                            if at.is_none() {
+                                o = e.key(Key::ch('=', 0)).unwrap();
+                            }
+                            at
+                        })
+                        .expect("去 is a candidate");
+                    o = e.pick(at).unwrap().unwrap();
+                }
+                assert!(o.preedit.ends_with("弁利電"), "{case} premise: the n-gram puts the pack word first: {}", o.preedit);
+                settle(&mut e, o.preedit).ends_with("弁利電")
+            })
+        })
+        .collect();
+    assert_eq!(shown, [[false; 3], [true, false, false], [true; 3]], "without a table, with a `whole` row, with a plain row");
+}
