@@ -234,8 +234,8 @@ class Facts:
         """The run of 5,700 sentences: the share of each count, and the peak that both READMEs repeat."""
         heading = self.first(MEMORY, rf'<h3 id="long-run">連續打 5,700 句題庫（({VERSION})，\d{{4}}-\d\d-\d\d，macOS 真 App）</h3>', "the table of the long run")
         rows = self.table(heading) if heading else []
-        if not rows or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", rows[0][0]) or any(len(r) != 6 for r in rows):
-            self.errors.append(f"{MEMORY}: the table of the long run should begin with the version of its heading, in its default mode, and have 6 cells a row")
+        if not rows or rows[0][0] != heading[1] or any(len(r) != 6 for r in rows):
+            self.errors.append(f"{MEMORY}: the table of the long run should begin with the version of its heading and have 6 cells a row")
             return
         for name, *results, footprint, rss in rows:
             for cell in results:
@@ -325,16 +325,17 @@ class Facts:
             reported = {r["version"]: r.get("accuracy", {}).get("user-reported/chat") for r in suite}
             order = sorted(reported, key=lambda v: [int(n) for n in v[1:].split(".")])  # the data follows the names of its files, the page the versions
             first, last = order[0], order[-1]
-            wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, last)}  # the page names these two; a failed cell of another version is no matter
+            before = next(v for v in reversed(order[:-1]) if "top1" in (reported[v] or {}))
+            wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, before, last)}  # the page names these three; a failed cell of another version is no matter
             picks = f"{newest['replay']['dev302']['off']['picks_per100']:.2f}"
             talk = newest["holdout_talk_chat"]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
             self.errors.append(f"site/data: not the data this check knows ({type(exc).__name__}: {exc})")
             return
         for rel, version in (("site/data/bench.json", last), ("site/data/kpi.json", newest["version"])):
             if version != self.accuracy:
                 self.errors.append(f"{rel}: the newest version is {version}, the accuracy tables of {MEMORY} are about {self.accuracy}")
-        self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，到 {} 只剩 {} 句。", str(reported[last]["n"]), first, wrong[first], last, wrong[last])
+        self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，到 {} 剩 {} 句，{} 是 {} 句。", str(reported[last]["n"]), first, wrong[first], before, wrong[before], last, wrong[last])
         self.place(INDEX, "<b>{} 次</b>", picks)
         self.place(INDEX, "保留集口語 {}%（{}／{} 句）", f"{talk['top1'] / talk['n'] * 100:.1f}", str(talk["top1"]), str(talk["n"]))
         table = re.search(r"<thead><tr><th>半邊</th>.*?(?=</tbody>|<h3)", self.read(MEMORY), re.S)

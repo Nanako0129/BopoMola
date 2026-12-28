@@ -344,6 +344,7 @@ class DocFactsTests(unittest.TestCase):
     def test_the_results_on_the_homepage(self) -> None:
         for rel, old, new in (
             (BENCH, '"top1": 73', '"top1": 74'),
+            (BENCH, '"top1": 72', '"top1": 71'),
             (BENCH, '"top1": 17', '"top1": 18'),
             (KPI, '"picks_per100": 0.7', '"picks_per100": 0.71'),
             (KPI, '"top1": 131', '"top1": 132'),

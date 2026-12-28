@@ -316,8 +316,8 @@
 - `rg -- '--generate-notes' .github` 不得有輸出。
 - 重複寫在很多地方的事實：`tools/check_doc_facts.py`（CI 的 `changes` job 在每個 PR 與 `main` push 都跑；它自己的測試 `tools/test_check_doc_facts.py` 在 `python` job 與 `make test-python`）。每件事只有一個來源，其他地方都和它比：
   - 目前的版本：`site/index.html` 的 `softwareVersion`，比對首頁、使用說明、五分鐘上手、隱私、授權、怎麼選字、試打頁，以及 `site/engine.js`、`site/home.js` 的提示。正確率那幾處比的是 `site/how.html` 正確率表的版本。
-  - 首頁內文的成績：回報錯字的句數比 `site/data/bench.json` 第一版與最新一版，每百字選字次數與保留集口語比 `site/data/kpi.json` 最新一版，保留集新聞比 `site/how.html` 的保留集表。首頁各版本的圖與表自己讀 `/data/bench.json`，不另抄；排行榜、對決與矩陣表的跨輸入法成績寫在 `site/proof.js` 的 `IME`，逐格比 `/benchmark` 圖上的標示。
-  - 記憶體：`site/how.html` 的四張實測表與「記憶體組成」表，比對 `README.md`、`README.en.md`、首頁、基準測試頁、`docs/windows/install.md`，以及 `site/how.html` 內文重複的數字、組成圖的文字與 `site/data.css` 的寬度。首頁程式 `site/proof.js` 只在 `MEMORY` 寫一次記憶體（三個平台、兩種設定、每一趟），頁面上其他數字由它算出來；工具逐格比這一份。試打頁的 WASM 用量以 `site/try.html` 為準，比對 `site/home.js`。「約 N MiB」是表中各趟的平均四捨五入。
+  - 首頁內文的成績：回報錯字的句數比 `site/data/bench.json` 第一版、上一版與最新一版，每百字選字次數與保留集口語比 `site/data/kpi.json` 最新一版，保留集新聞比 `site/how.html` 的保留集表。首頁各版本的圖與表自己讀 `/data/bench.json`，不另抄；排行榜、對決與矩陣表的跨輸入法成績寫在 `site/proof.js` 的 `IME`，逐格比 `/benchmark` 圖上的標示。
+  - 記憶體：`site/how.html` 的四張實測表與「記憶體組成」表，比對 `README.md`、`README.en.md`、首頁、基準測試頁、`docs/windows/install.md`，以及 `site/how.html` 內文重複的數字、組成圖的文字與 `site/data.css` 的寬度。首頁程式 `site/proof.js` 只在 `MEMORY` 寫一次記憶體（三個平台、兩種設定、每一趟），頁面上其他數字由它算出來；工具逐格比這一份。試打頁的 WASM 用量以 `site/try.html` 為準，比對 `site/home.js`。「約 N MiB」是表中各趟的平均四捨五入。連續打 5,700 句的表另外核對：每格句數和百分比要相符，標題版本的 `phys_footprint` 峰值比對 `README.md` 與 `README.en.md`。
   - 平台：`packaging/linux/distros.json` 與 `scripts/build-app.sh` 的 `LSMinimumSystemVersion`，比對 README（含徽章）、首頁、安裝頁、試打頁與 `docs/spec/linux.md`。
   - `site/updates.html`：行動版與寬螢幕的目錄項目相同、順序相同，而且每個版本條目都在裡面。
   - 找不到登記過的句子就失敗（改寫句子時一起改工具裡的樣式）；README、`docs/windows/install.md` 與網站的頁面、程式裡多出沒登記的目前版本或 MiB／MB 數字也失敗（新增的地方要登記）。「v1.3.2 起」「在 v1.3.2」「v1.3.1 → v1.3.2」這類歷史敘述與安裝檔大小不算。
