@@ -596,7 +596,7 @@ final class LearningTests: XCTestCase {
         silent.write(true, TestLearning.directory()) { _ in }
         let start = ProcessInfo.processInfo.systemUptime
         silent.finishChanges(limit: 0.1)
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 10, "a system that does not answer held up the end")
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2, "it waited the default time or longer")
         stuck.signal()
     }
 
