@@ -22,6 +22,8 @@ use crate::ManualSet;
 use std::fmt;
 use std::path::Path;
 
+mod rerank_tree;
+
 const MAGIC: &[u8; 8] = b"SJTL0001";
 const HEADER: usize = 100;
 const VERSION: u32 = 1;
@@ -2339,6 +2341,8 @@ struct Scratch {
     /// docs/spec/prediction.md §3.3 step 8: the prediction row's prefix cache, made by `ll_pred_at` in the row's scratch only; `None` in the rerank
     /// jobs' scratch and in a temporary one.
     pred: Option<PredCache>,
+    /// docs/spec/semantic-rerank.md §2.4: the rows the last rerank calls computed, with their tokens; in the rerank jobs' scratch only.
+    tree: Option<rerank_tree::RerankTree>,
 }
 
 /// docs/spec/prediction.md §3.3 step 8: the prefix the row's last call computed, kept for the next call. Its tokens (`f32::from_bits`), `len` of them;
@@ -2460,6 +2464,9 @@ fn pc(p: &mut Option<PredCache>) -> &mut PredCache {
 
 /// docs/spec/privacy.md §5.2: the row's cache keeps only the text of the current epoch `now`; after a panic nothing in it is trusted.
 fn sync_pred(g: &mut Option<Scratch>, now: u64) {
+    if let Some(t) = g.as_mut().and_then(|s| s.tree.as_mut()) {
+        t.sync(now);
+    }
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
         if c.epoch != now || std::thread::panicking() {
             c.forget();
@@ -2489,6 +2496,11 @@ fn forget_pred_in_with_hook(slot: &ScratchSlot, epoch: &std::sync::atomic::Atomi
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
         c.forget();
         c.epoch = epoch.load(std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Some(s) = g.as_mut() {
+        // A rerank may already have populated the new epoch before we got the lock. Another clear
+        // can then advance it again and lose its try_lock here. Drop even a matching tree, as for PredCache.
+        s.tree = None;
     }
     held();
     drop(g);
@@ -2526,6 +2538,7 @@ impl Scratch {
             big: ScratchBuf::with_capacity(big_cap),
             kv: ScratchBuf::with_capacity(kv_cap),
             pred: None,
+            tree: None,
         }
     }
 }
@@ -2535,18 +2548,34 @@ impl Scratch {
 pub struct RerankPending {
     model: std::sync::Arc<TinyLm>,
     held: std::sync::atomic::AtomicBool,
+    /// The model's `pred_epoch` when the job was made: what a job outliving the left text computed is not kept.
+    epoch: u64,
 }
 
 impl RerankPending {
     pub fn new(model: &std::sync::Arc<TinyLm>) -> Self {
         model.rerank_pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true) }
+        Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true), epoch: model.pred_epoch() }
     }
 
-    /// The job has run: no longer counted. Once; later calls and the drop do nothing.
+    /// The model's `pred_epoch` when the job was made.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// No longer counted. Once; later calls and the drop do nothing.
     pub fn release(&self) {
         if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.model.rerank_pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The end of every run of the job (it may run again): `release`, and when the left text was cleared since the job was made, the rows the run just
+    /// kept are forgotten. Not in `release`: dropping a job that ran long ago must not take the rows of the next composition.
+    pub fn ran(&self) {
+        self.release();
+        if self.epoch != self.model.pred_epoch() {
+            self.model.forget_rerank_tree();
         }
     }
 }
@@ -2610,7 +2639,7 @@ enum ScratchLoan<'a> {
     Locked {
         slot: &'a ScratchSlot,
         guard: Option<std::sync::MutexGuard<'a, Option<Scratch>>>,
-        /// The row's loan (`ll_pred_at`): `TinyLm::pred_epoch`, so the loan forgets the cache on return when the epoch moved while it was out.
+        /// The owning slot's epoch (`pred_epoch` for the row, `tree_epoch` for reranking). Forget stale entries when returning the loan.
         pred_epoch: Option<&'a std::sync::atomic::AtomicU64>,
     },
     Temp(Scratch),
@@ -2978,6 +3007,8 @@ pub struct TinyLm {
     /// docs/spec/privacy.md §5.2: moves on every `forget_pred_prefix`; the row's cache keeps only this epoch's text, and a row job planned in an
     /// earlier one does not run the model.
     pred_epoch: std::sync::atomic::AtomicU64,
+    /// The same for the rerank jobs' kept rows; moves as well when a job made before the text was cleared has run after it.
+    tree_epoch: std::sync::atomic::AtomicU64,
     /// Speed first on Apple: the per-matrix purgeable slabs (`MappedSlabs`); `None` in memory first and for in-memory models.
     #[cfg(target_vendor = "apple")]
     slabs: Option<MappedSlabs>,
@@ -3386,6 +3417,7 @@ impl TinyLm {
             weight_scratch: WeightScratchSlot::new(),
             rerank_pending: std::sync::atomic::AtomicUsize::new(0),
             pred_epoch: std::sync::atomic::AtomicU64::new(0),
+            tree_epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(target_vendor = "apple")]
             slabs: None,
             raw,
@@ -3587,10 +3619,14 @@ impl TinyLm {
     /// `masked` (same order as `cands`; empty, or a missing entry, is false) marks the candidates that cannot be chosen: the caller's
     /// `manual_mask`, made once with the decoder's first candidate as the base (docs/spec/decoder.md §7); the threshold and the scores still use the
     /// whole list.
+    ///
+    /// Privacy (docs/spec/privacy.md §5.2): on `Backend::Plain` (non-Apple), scored token IDs and rows are retained in the model's `scratch`
+    /// prefix tree across calls; direct callers without an `Engine` should call [`TinyLm::forget_pred_prefix`] or [`TinyLm::trim_memory`] when
+    /// ending a session if the model stays alive idle.
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, None, None)
     }
 
     /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3598,14 +3634,14 @@ impl TinyLm {
     pub fn rerank_with_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, None, None)
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
     pub fn rerank_with_ll(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, None, None)
     }
 
     /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -3613,31 +3649,32 @@ impl TinyLm {
     pub fn rerank_with_ll_broken(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, None, None)
     }
 
-    /// Like [`TinyLm::rerank_known`], with explicit `append_eos` control (false on open mixed-word stretches so
-    /// SJTL0007 `[EOS]` does not penalize mid-sentence function-word followers behind an English token).
+    /// `rerank_with_broken` for a rerank job (docs/spec/semantic-rerank.md §6.3), with explicit `append_eos` control
+    /// (false on open mixed-word stretches so SJTL0007 `[EOS]` does not penalize mid-sentence function-word followers behind an English token)
+    /// and `planned_epoch` (`RerankPending::epoch()`, docs/spec/privacy.md §5.2).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rerank_known_eos(
-        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>,
-        append_eos: bool,
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+        known: Option<&[f64]>, append_eos: bool, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, true, known, append_eos && self.use_eos)
+        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, true, known, append_eos && self.use_eos, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
-        known: Option<&[f64]>,
+        known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, skip_confident, known, self.use_eos)
+        self.rerank_inner_eos(ng, cands, key, params, masked, learn, broken, skip_confident, known, self.use_eos, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner_eos(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
-        known: Option<&[f64]>, append_eos: bool,
+        known: Option<&[f64]>, append_eos: bool, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -3654,29 +3691,36 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos, planned_epoch)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
 
-    /// `known` when it has one LL for each candidate, else `rerank_ll_eos`.
-    fn known_or_rerank_ll_eos(&self, known: Option<&[f64]>, cands: &[&str], key: &str, append_eos: bool) -> Result<Option<Vec<f64>>, TinyLmError> {
+    /// `known` when it has one LL for each candidate, else `rerank_ll_eos_at`.
+    fn known_or_rerank_ll_eos(
+        &self, known: Option<&[f64]>, cands: &[&str], key: &str, append_eos: bool, planned_epoch: Option<u64>,
+    ) -> Result<Option<Vec<f64>>, TinyLmError> {
         match known.filter(|ll| ll.len() == cands.len()) {
             Some(ll) => Ok(Some(ll.to_vec())),
-            None => self.rerank_ll_eos(cands, key, append_eos),
+            None => self.rerank_ll_eos_at(cands, key, append_eos, planned_epoch),
         }
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
     /// 1 to 4 its `SENTINEL` is the empty k, as in tinylm.row_key, while a declared-length key is used as it is), or `None` when there are
     /// fewer than two and the model does not run.
-    fn rerank_ll_eos(&self, cands: &[&str], key: &str, append_eos: bool) -> Result<Option<Vec<f64>>, TinyLmError> {
+    fn rerank_ll_eos_at(
+        &self, cands: &[&str], key: &str, append_eos: bool, planned_epoch: Option<u64>,
+    ) -> Result<Option<Vec<f64>>, TinyLmError> {
         if cands.len() < 2 {
             return Ok(None);
         }
         #[cfg(test)]
         ask_counter::ASKS.with(|c| c.set(c.get() + 1));
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
+        if Backend::DEFAULT == Backend::Plain {
+            return self.rerank_ll_kept_at(Backend::DEFAULT, cands, k, append_eos, planned_epoch).map(Some);
+        }
         self.rerank_ll_with_hook_eos(Backend::DEFAULT, cands, k, append_eos, || {}).map(Some)
     }
 
@@ -3795,6 +3839,7 @@ impl TinyLm {
     pub fn forget_pred_prefix(&self) {
         self.pred_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         forget_pred_in(&self.pred_scratch, &self.pred_epoch);
+        self.forget_rerank_tree();
     }
 
     #[cfg(test)]
@@ -3888,13 +3933,15 @@ impl TinyLm {
         match self.scratch.try_lock() {
             Ok(mut g) => {
                 g.get_or_insert_with(make);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
+                sync_pred(&mut g, self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst));
+                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::Poisoned(e)) => {
                 let mut g = e.into_inner();
                 self.scratch.clear_poison();
                 g.get_or_insert_with(make);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
+                sync_pred(&mut g, self.tree_epoch.load(std::sync::atomic::Ordering::SeqCst));
+                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(make()),
         }
@@ -4387,12 +4434,14 @@ impl TinyLm {
     /// `pick` with `colloquial::cell(level)`, the level's registered alpha, tau and delta, not the file's. A col that is not finite drops the term for this call: the plain `pick` with the file's chat triple of the same
     /// `level` (`colloquial::guarded_pick`). `masked` masks the candidates as in `rerank`, in the fused pick and in its fallback. The engine
     /// and the evaluation CLI both call this one function. Returns the chosen index and the raw LLs, as `rerank` does.
+    ///
+    /// Direct callers on `Backend::Plain` share the same `RerankTree` retention lifecycle documented on [`TinyLm::rerank`].
     #[allow(clippy::too_many_arguments)]
     pub fn rerank_colloquial(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4401,7 +4450,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -4410,7 +4459,7 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false, None, None)
     }
 
     /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -4419,30 +4468,30 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning, broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false, None, None)
     }
 
-    /// `rerank_colloquial_with_broken` for a rerank job, with explicit `append_eos` control.
+    /// `rerank_colloquial_with_broken` for a rerank job, with explicit `append_eos` control and `planned_epoch` as in [`TinyLm::rerank_known_eos`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rerank_colloquial_known_eos(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>, append_eos: bool,
+        masked: &[bool], learn: &Learning, broken: &[u16], known: Option<&[f64]>, append_eos: bool, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, true, known, append_eos && self.use_eos)
+        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, true, known, append_eos && self.use_eos, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, skip_confident, known, self.use_eos)
+        self.rerank_colloquial_inner_eos(ng, cands, words, key, co, level, masked, learn, broken, skip_confident, known, self.use_eos, planned_epoch)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner_eos(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>, append_eos: bool,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool, known: Option<&[f64]>, append_eos: bool, planned_epoch: Option<u64>,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -4458,7 +4507,7 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= eff_tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos)? else { return Ok((0, None)) };
+        let Some(ll) = self.known_or_rerank_ll_eos(known, &cands[..n], key, append_eos, planned_epoch)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
@@ -9571,6 +9620,7 @@ mod tests {
             big: ScratchBuf::with_heap_capacity(None),
             kv: ScratchBuf::with_heap_capacity(None),
             pred: None,
+            tree: None,
         };
         let mut lazy_pred_scratch = make_lazy_scratch();
         lazy_pred_scratch.pred = Some(PredCache {
@@ -10352,6 +10402,36 @@ mod tests {
         }
     }
 
+    /// An old candidate can become a prefix: the same row now predicts both EOS and a continuation.
+    #[test]
+    fn rerank_tree_v7_plain_scores_eos_and_reuses_growing_paths_bit_for_bit() {
+        for store in [Store::Int8, Store::F32] {
+            let bytes = random_file_v7(store, 2, 4, 64, 64, 80, 62, 4);
+            let tree = TinyLm::parse(&bytes).unwrap();
+            let fresh = TinyLm::parse(&bytes).unwrap();
+            let key = "一丁丂七\0丄丅丆万";
+            let check = |k: &str, cands: &[&str]| {
+                let pairs: Vec<_> = cands.iter().map(|&c| (k, c)).collect();
+                let want = bits(&fresh.ll_many_with(Backend::Plain, &pairs).unwrap());
+                assert_eq!(bits(&fresh.rerank_ll_with(Backend::Plain, cands, k).unwrap()), want);
+                let before = ask_counter::ROWS.with(std::cell::Cell::get);
+                let got = tree.rerank_ll_kept(Backend::Plain, cands, k).unwrap();
+                assert_eq!(bits(&got), want);
+                ask_counter::ROWS.with(std::cell::Cell::get) - before
+            };
+            assert_eq!(check(key, &["", ""]), 0);
+            assert!(!tree.has_scratch());
+            assert_eq!(check(key, &["一", "丁"]), 1 + key.chars().count() + 2);
+            assert_eq!(check(key, &["一丁", "丁一"]), 2);
+            assert_eq!(check(key, &["丁一", "一", "一丁", "", "丁"]), 0);
+            check(key, &["一", "丁", "丂", "七", "丄", "丅", "\0", ""]);
+            check(&key.repeat(10), &["一丁", "七", &"丄".repeat(62)]);
+            assert!(matches!(tree.rerank_ll_kept(Backend::Plain, &["一", &"丁".repeat(63)], key), Err(TinyLmError::TooLong)));
+            tree.forget_pred_prefix();
+            assert_eq!(check(key, &["一", "丁"]), 1 + key.chars().count() + 2);
+        }
+    }
+
     /// SJTL0007 (`flags = 3`, `[SEP] = V - 2`, `[EOS] = V - 1`) invariants across prefix-KV,
     /// `rerank` / `rerank_colloquial` / `stretch_skips_confident` 62 vs 63 bounds, and prediction-bar
     /// `ll_pred_at` + `PredCache` + `key_for_pred` (never appending `[EOS]`, keeping `ctx - 1` budget).
@@ -10409,7 +10489,7 @@ mod tests {
         let ng_close = [-1.0, -1.1];
         let known_pair = [-2.0, -0.5];
         assert!(matches!(
-            m.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true),
+            m.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true, None),
             Err(TinyLmError::TooLong)
         ));
         assert!(matches!(
@@ -10424,14 +10504,15 @@ mod tests {
                 &no_learn,
                 &[],
                 Some(&known_pair),
-                true
+                true,
+                None
             ),
             Err(TinyLmError::TooLong)
         ));
         // 62-char candidate with known LLs succeeds and reuses `known` without invoking a forward pass.
         let asks_before = ask_counter::ASKS.with(std::cell::Cell::get);
         let (pick62, ll62) = m
-            .rerank_known_eos(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true)
+            .rerank_known_eos(&ng_close, &[c62.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true, None)
             .unwrap();
         assert_eq!(ask_counter::ASKS.with(std::cell::Cell::get), asks_before, "rerank_known with matching known LLs must not run forward pass");
         assert_eq!(ll62.as_deref(), Some(known_pair.as_slice()));
@@ -10443,7 +10524,7 @@ mod tests {
         assert_eq!(m6.max_rerank_cand_len(), 63);
         assert!(m6.stretch_skips_confident(&ng_sure, &[0.0, 0.0], &[63, 1], params, None, RerankLevel::Standard));
         assert_eq!(m6.rerank(&ng_sure, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn).unwrap(), (0, None));
-        assert!(m6.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true).is_ok());
+        assert!(m6.rerank_known_eos(&ng_close, &[c63.as_str(), "\u{4e0a}"], k_sep, params, &[], &no_learn, &[], Some(&known_pair), true, None).is_ok());
 
         // Prediction bar (ll_pred_at + PredCache + key_for_pred + key_for_pred_chain):
         // (1) omits [EOS], keeps [SEP] = V - 2, allows 63-char cand and rejects 64-char cand
@@ -10483,6 +10564,10 @@ mod tests {
         let (n_layer, n_head, d, ctx, v) = (1usize, 8usize, 512usize, 16usize, 10_379usize);
         let bytes = random_file_v7(Store::Int8, n_layer, n_head, d, ctx, v, 14, 4);
         let m_plain = TinyLm::parse(&bytes).unwrap();
+        for cands in [["一", "丁"], ["一丁", "丁一"]] {
+            let expected = m_plain.rerank_ll_with(Backend::Plain, &cands, "七\0丄").unwrap();
+            assert_eq!(bits(&m_plain.rerank_ll_kept(Backend::Plain, &cands, "七\0丄").unwrap()), bits(&expected));
+        }
         let (at, scales) = match &m_plain.emb.w {
             Weights::Q8 { at, scales } => (*at, scales.as_slice()),
             Weights::F32(_) => panic!("expected Q8 emb"),

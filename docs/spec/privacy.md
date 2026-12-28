@@ -69,10 +69,12 @@
   - `left`：結尾 ≤ 2 個漢字；
   - `left_full`：會意模型宣告的前文長度 L 個字元，或無模型／模型未宣告 L 時結尾 2–32 個 ASCII 字母加一個空白；
   - 前文重現集合（`docs/spec/decoder.md` §4.6）：前文最後 64 字元內的相鄰雙漢字對（至多 63 對，連同 0–64 的長度計數）。因可拼回漢字片段，照原文等級保護；英數與標點不進集合（密碼、網址、指令不收）。三項皆只在引擎私有記憶體，每次設前文覆寫重建，不經 C ABI 回傳、不寫檔、不寫日誌、不進共用 `ShanjieShared`；重排工作只帶最後 L 字元與由集合算出的數值加分／索引，不帶集合本身（`docs/spec/semantic-rerank.md` §5.2）。
-- **前文清除**：送出、Esc、重置、換成另一種鍵盤排列、會重設引擎的回傳碼 4（例外見 `docs/spec/c-abi.md` §4.3）、自動送出、直通，以及組字區一變空（如 Backspace 刪到空、未完成符號按 Esc；例外是殼剛為下一鍵設好的前文，以及空組字區上開著候選窗時於下一鍵進來才清）時，立即一併清掉前文與會意預測列留著的前綴快取；前文被設為空時（`set_left_context("")`，例如密碼欄）與引擎釋放時也一併忘掉該前綴快取（`PredCache` 已寫入的 token 格、K／V 與殘差列填 0，規劃在舊世代的預測列工作不打分亦不寫回快取；換會意模型只清 `left_full`）。不重讀前文的空組字起點（如 Ctrl+\）若上一鍵後未重設前文，核心也先清掉舊前文。
+- **前文清除**：送出、Esc、重置、換成另一種鍵盤排列、會重設引擎的回傳碼 4（例外見 `docs/spec/c-abi.md` §4.3）、自動送出、直通，以及組字區一變空（如 Backspace 刪到空、未完成符號按 Esc；例外是殼剛為下一鍵設好的前文，以及空組字區上開著候選窗時於下一鍵進來才清）時，立即一併清掉前文與會意預測列留著的前綴快取；前文被設為空時（`set_left_context("")`，例如密碼欄）與引擎釋放時也一併忘掉該前綴快取（`PredCache` 已寫入的 token 格、K／V 與殘差列填 0，規劃在舊世代的預測列工作不打分亦不寫回快取；換會意模型清 `left_full` 並同步清除舊模型的預測列前綴快取與重排字首樹）。不重讀前文的空組字起點（如 Ctrl+\）若上一鍵後未重設前文，核心也先清掉舊前文。
+- **重排字首樹**：非 Apple 平台的 `Arc<TinyLm>` 在重排緩衝區 `scratch` 內跨鍵保留 `RerankTree`（`docs/spec/semantic-rerank.md` §2.4）。前文與候選的 token ID、每層 K／V、最後一層的輸出列、查過的下一個 token 與對數機率都照原文等級保護。節點釋放前整批填 0，下一個 token 的清單擴容時也先清零舊副本。
+  - 引擎清前文、設空前文、換模型或釋放時，`forget_pred_prefix` 也讓字首樹的世代往前移，正在使用的緩衝區在歸還前不寫回已過期的列並於歸還時清除。舊世代的重排工作仍能執行，但推論時直接以工作的規劃世代判定過期而不寫回共用緩衝區（每次執行結束仍由 `RerankPending::ran` 再清一次樹）。計算中途 panic 時直接釋放正在修改的樹。
 - **組字結束清除**：組字結束後，引擎丟掉這段組字的文字，包括注音、選過的字、英文、數字與解碼的中間結果。例外是選字記憶與自訂詞（§6）、剛刪除還沒寫回檔案的詞，以及還在跑的背景工作，它們用完就釋放。實作細節與已知的少量殘留寫在 `Engine::drop_leftovers` 的註解。
 - **組字開著閒置與常駐程序暫留**：
-  - 組字開著走開滿 60 秒（Windows 與 Linux 最晚約 90 秒）時呼叫 `shanjie_engine_trim_memory`，忘掉預測列前綴快取與各段的語意分數（`docs/spec/semantic-rerank.md` §6.3），並釋放會意推論工作緩衝區；組字本身、前文與解碼快取留到組字結束。
+  - 組字開著走開滿 60 秒（Windows 與 Linux 最晚約 90 秒）時呼叫 `shanjie_engine_trim_memory`，忘掉預測列前綴快取、重排字首樹與各段的語意分數（`docs/spec/semantic-rerank.md` §6.3），並釋放會意推論工作緩衝區；組字本身、前文與解碼快取留到組字結束。
   - Windows 與 Linux 常駐程序在打字中改設定而送出組字的文字、當下無按鍵等待回應時，該段文字暫留常駐程序記憶體（`Shared::held_commit`），於下次回應交給 App，或於換輸入框、斷線、換引擎時丟掉，交出或丟掉後皆填 0。
 - **本機行程記憶體邊界**：一般字串與背景工作複本釋放時不另清零；會意推論緩衝區（`scratch`、`pred_scratch`）的中間 `f32` 值留至下次覆寫或 `trim_memory()`／模型釋放回收；共用的 `BlockCache` 與 `WeightScratchSlot` 只放隨附的靜態唯讀模型與索引位元組，絕不放任何使用者資料（緩衝區機制見 `docs/spec/semantic-rerank.md` §2.4 與 `docs/spec/decoder.md` §3.5）。
 
@@ -130,7 +132,7 @@
 - **日誌零外流**：`macos/Tests/ShanjieKitTests/LogTests.swift`（`testShellLogsNothingButStaticTextAndCodes`）以 `/usr/bin/log stream --level debug --style ndjson` 與 stdout／stderr 同步擷取，重播帶標記的組字、64 字前文、bundle ID、雙拼匯入路徑與各錯誤路徑，斷言無任何標記與 `<private>`，且正向對照看得到固定錯誤字串。
 - **前文與組字結束清除**：`core/tests/engine_recur.rs`、`core/tests/engine_pool_recur.rs`（字對集合只收雙漢字、至多 63 對、各清除點與回傳碼 4 後完整歸零且不跨引擎共用）；`core/tests/ended_composition.rs` 與 `a_reset_takes_every_field`（組字結束後逐欄清除與堆積掃描）；`core/src/tinylm.rs` 單元測試（清前文、設空前文、引擎與快取釋放時 `PredCache` 填 0 忘卻）。
 - **核心靜音與零路徑外流**：`core/src/ffi.rs` 靜音 panic hook 測試（含預設 hook 正向對照）與子行程測試（含 `truncated_block_file_r2_returns_internal_without_leak`）、`core/tests/mmap_rss.rs`（外部截斷 `tinylm.sjtl` 回碼 4 且不送出結果、stderr 為空不含路徑或內容）。
-- **共用 handle 零使用者狀態**：`core/src/engine.rs` 的 `shared_holds_only_models_tables_and_the_data_folder` 逐欄列出 `ShanjieShared` 型別（`docs/spec/c-abi.md` §5.4），新增任何欄位都會編譯失敗並強制重審。
+- **共用 handle 的欄位與推論緩衝區**：`core/src/engine.rs` 的 `shared_holds_only_models_tables_and_the_data_folder` 逐欄列出 `ShanjieShared` 型別（`docs/spec/c-abi.md` §5.4），新增任何欄位都會編譯失敗並強制重審。共用模型的推論緩衝區可暫留 §5.2 所列的資料。`core/src/tinylm/rerank_tree.rs` 測試節點清零、清前文、舊工作重跑與記憶體回收。
 - **學習檔與自訂詞邊界**：`core/tests/engine_newword.rs`（`r2_marker_characters_on_disk*`，斷言未改選文字、英文前文與 64 字前文中未送出的漢字均不落地）、`core/tests/learn_store.rs`（失敗不印紀錄內容）、`core/tests/engine_learn.rs`（`learning_panic_keeps_the_commit`）、`core/tests/engine_user_words.rs` 與 `core/src/ffi.rs`（閘門阻擋與清單釋放清零）。
 - **閘門、更新與沙盒權限**：`LearningTests.swift`、`UpdatesTests.swift`、`UpdateHostTests.swift`，以及 CI `shell` job 的 `scripts/test-sandbox-mutations.sh` 與 `scripts/check-app.sh`。
 - **實機人工檢查與已知限制**：Safari 密碼欄、Terminal Secure Keyboard Entry、`sudo` 三處安全輸入與活動監視器「沙盒：是」。已知限制：裝在 `~/Library/Input Methods` 時，安全輸入期間系統會將第三方輸入法選單反灰，無法點開看到「學習已暫停（安全輸入）」列。
