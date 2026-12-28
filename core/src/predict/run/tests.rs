@@ -607,6 +607,8 @@ fn the_abbreviations_are_the_definitions_on_the_shipped_data() {
             keys.push(us.iter().map(|u| u.chars[0]).collect());
         }
         keys.extend((0..60).map(|_| (0..2 + rng.below(5)).map(|_| zhuyin[rng.below(zhuyin.len())]).collect()));
+        // Guarantee at least one >=16-cut abbreviation key regardless of RNG-sampled lexicon order.
+        keys.push(vec!['ㄅ', 'ㄧ', 'ㄐ', 'ㄧ', 'ㄉ', 'ㄚ', 'ㄌ', 'ㄚ']);
         let (mut found, mut most, mut ways) = (0, 0, 0);
         for symbols in &keys {
             let cuts = cuts(symbols);

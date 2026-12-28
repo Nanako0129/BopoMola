@@ -615,8 +615,24 @@ fn grid_digits_pick_within_the_selected_row() {
 }
 #[test]
 fn grid_short_last_row() {
-    let mut e = std();
-    let all = expanded_shi(&mut e);
+    // Use a fixed 22-entry fixture (2 full rows of 9 + 4 on the last row) so this
+    // geometry test does not depend on the shipped lexicon's candidate count mod 9.
+    let mut text = String::new();
+    let mut all = Vec::new();
+    for i in 0..22u32 {
+        let w = char::from_u32(0x4E00 + i).unwrap().to_string();
+        text.push_str(&format!("ㄕˋ {w} -{:.2}\n", 1.0 + i as f64 * 0.01));
+        all.push(w);
+    }
+    let fix_lex = Arc::new(core::Lexicon::parse(&text).unwrap());
+    let open = |lex: &Arc<core::Lexicon>| -> Engine {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+        typ(&mut e, "g4 ");
+        let o = kk(&mut e, KeyKind::Down);
+        assert!(o.columns == 9 && at(&o) == 0);
+        e
+    };
+    let mut e = open(&fix_lex);
     let len = all.len();
     let (last, rem) = ((len - 1) / 9, len - (len - 1) / 9 * 9);
     assert!(rem < 8 && last >= 2, "fixture: a short last row");
@@ -629,8 +645,7 @@ fn grid_short_last_row() {
     // space on the last row wraps to the first row, same column
     assert!(at(&kk(&mut e, KeyKind::Space)) == rem - 1);
     // space from the penultimate row also lands on the last candidate
-    let mut e = std();
-    expanded_shi(&mut e);
+    let mut e = open(&fix_lex);
     presses(&mut e, target, KeyKind::Right);
     assert!(at(&kk(&mut e, KeyKind::Space)) == len - 1);
     // a digit beyond the short row is consumed
