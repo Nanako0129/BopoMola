@@ -8488,6 +8488,7 @@ impl Engine {
         let frozen = self.freeze_outside(start, end);
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
+        self.slips_held &= !self.syls.is_empty(); // as in `insert_token_inner`
         self.syls.splice(start..end, reading);
         let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None };
         if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
