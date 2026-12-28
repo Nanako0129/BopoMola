@@ -147,7 +147,7 @@
 <table class="mem-runs">
 <thead><tr><th>版本</th><th class="num">打字中尖峰：RSS</th><th class="num">打字中尖峰：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
 <tbody>
-<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">87.5／92.4 MiB</td><td class="num">31.4／25.0 MiB</td><td class="num">75.1／79.8 MiB</td><td class="num">18.9／12.2 MiB</td></tr>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">87.5／92.4／91.8 MiB</td><td class="num">31.4／25.0／28.1 MiB</td><td class="num">75.1／79.8／79.2 MiB</td><td class="num">18.9／12.2／15.1 MiB</td></tr>
 <tr><td>v1.4.0（開「速度優先」）</td><td class="num">356.3／357.4 MiB</td><td class="num">20.6／19.3 MiB</td><td class="num">252.7／254.0 MiB</td><td class="num">17.8／16.5 MiB</td></tr>
 <tr><td>v1.3.2（預設：記憶體優先，同場對照）</td><td class="num">100.5／112.2 MiB</td><td class="num">41.3／38.7 MiB</td><td class="num">86.7／85.8 MiB</td><td class="num">27.5／27.4 MiB</td></tr>
 <tr><td>v1.3.1（預設：記憶體優先，12-21 量測）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
@@ -158,7 +158,7 @@
 </tbody>
 </table>
 </div>
-<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 相差約 6.5 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
+<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組至少兩趟，表中每個數字是一趟。v1.4.0 預設模式各趟的 <code>phys_footprint</code> 最多相差約 6.5 MiB：實際配置的記憶體量相同，差在已經釋放的頁有沒有被系統計入。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
 <h3>記憶體（v1.3.0，2026-12-20，Windows）</h3>
 <div class="table">
@@ -194,9 +194,9 @@
 <table>
 <thead><tr><th>區塊</th><th>包含項目</th><th class="num">剛打完字（MiB）</th><th class="num">停手 100 秒後（MiB）</th></tr></thead>
 <tbody>
-<tr><td>核心引擎</td><td>詞庫與詞包、語言模型與預測索引、會意重排的工作緩衝區</td><td class="num">16.4</td><td class="num">4.1</td></tr>
-<tr><td>介面與平台外殼</td><td>候選窗的圖形緩衝區與玻璃效果、字型快取、AppKit 與輸入法框架、Swift 執行環境</td><td class="num">15.0</td><td class="num">14.8</td></tr>
-<tr><td><strong>整個輸入法程序</strong></td><td>兩塊合計</td><td class="num"><strong>31.4</strong></td><td class="num"><strong>18.9</strong></td></tr>
+<tr><td>核心引擎</td><td>詞庫與詞包、語言模型與預測索引、會意重排的工作緩衝區</td><td class="num">16.5</td><td class="num">4.1</td></tr>
+<tr><td>介面與平台外殼</td><td>候選窗的圖形緩衝區與玻璃效果、字型快取、AppKit 與輸入法框架、Swift 執行環境</td><td class="num">11.3</td><td class="num">11.0</td></tr>
+<tr><td><strong>整個輸入法程序</strong></td><td>兩塊合計</td><td class="num"><strong>27.8</strong></td><td class="num"><strong>15.1</strong></td></tr>
 </tbody>
 </table>
 </div>
@@ -214,27 +214,27 @@
 <p>上面 Windows 背景程式與 Linux 引擎程序的數字都不含候選窗。</p>
 
 <h4>核心引擎的組成</h4>
-<p>下圖與下表是 v1.4.0 引擎依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>16.4 MiB</strong>；同條件下 v1.3.2 為 21.5 MiB）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
+<p>下圖與下表是 v1.4.0 引擎依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>16.5 MiB</strong>；同條件下 v1.3.2 為 21.5 MiB）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
 
 <figure class="mem-chart-card" aria-label="善解 v1.4.0 引擎記憶體組成比例圖">
   <div class="mem-bar-group">
     <div class="mem-bar-head">
       <span class="mem-bar-title">依載入順序（<code>phys_footprint</code> 增量）</span>
-      <span class="mem-bar-total">合計 16.4 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
+      <span class="mem-bar-total">合計 16.5 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
     </div>
-    <div class="mem-bar" role="img" aria-label="程序基線 1.6 MiB（9.8%）、建引擎與詞包 0.9 MiB（5.5%）、語言模型 1.2 MiB（7.3%）、會意 0.4 MiB（2.4%）、打字之後 12.3 MiB（75.0%）">
-      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.6 MiB（9.8%）">10%</div>
-      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：0.9 MiB（5.5%）"></div>
-      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：1.2 MiB（7.3%）"></div>
+    <div class="mem-bar" role="img" aria-label="程序基線 1.5 MiB（9.1%）、建引擎與詞包 1.0 MiB（6.1%）、語言模型 1.3 MiB（7.9%）、會意 0.4 MiB（2.4%）、打字之後 12.3 MiB（74.5%）">
+      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.5 MiB（9.1%）">9%</div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：1.0 MiB（6.1%）"></div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：1.3 MiB（7.9%）"></div>
       <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.4 MiB（2.4%）"></div>
-      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：12.3 MiB（75.0%）">75%</div>
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：12.3 MiB（74.5%）">75%</div>
     </div>
     <ul class="mem-legend">
-      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.6 MiB</strong>（9.8%）</span></li>
-      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>0.9 MiB</strong>（5.5%）</span></li>
-      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>1.2 MiB</strong>（7.3%）</span></li>
+      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.5 MiB</strong>（9.1%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>1.0 MiB</strong>（6.1%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>1.3 MiB</strong>（7.9%）</span></li>
       <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.4 MiB</strong>（2.4%）</span></li>
-      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>12.3 MiB</strong>（75.0%）</span></li>
+      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>12.3 MiB</strong>（74.5%）</span></li>
     </ul>
   </div>
 </figure>
@@ -243,16 +243,16 @@
 <table>
 <thead><tr><th>階段</th><th>包含項目</th><th class="num">增加（MiB）</th><th class="num">佔比</th></tr></thead>
 <tbody>
-<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.6</td><td class="num">9.8%</td></tr>
-<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包</td><td class="num">0.9</td><td class="num">5.5%</td></tr>
-<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表、預測索引，並建立讀音表</td><td class="num">1.2</td><td class="num">7.3%</td></tr>
+<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.5</td><td class="num">9.1%</td></tr>
+<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包</td><td class="num">1.0</td><td class="num">6.1%</td></tr>
+<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表、預測索引，並建立讀音表</td><td class="num">1.3</td><td class="num">7.9%</td></tr>
 <tr><td>會意</td><td>載入會意小模型並套用設定（權重在推論時才讀）</td><td class="num">0.4</td><td class="num">2.4%</td></tr>
-<tr><td>打字之後</td><td>打 5 句聊天句、每鍵套用會意之後多出來的記憶體</td><td class="num">12.3</td><td class="num">75.0%</td></tr>
-<tr><td><strong>合計</strong></td><td>剛打完字</td><td class="num"><strong>16.4</strong></td><td class="num">100%</td></tr>
+<tr><td>打字之後</td><td>打 5 句聊天句、每鍵套用會意之後多出來的記憶體</td><td class="num">12.3</td><td class="num">74.5%</td></tr>
+<tr><td><strong>合計</strong></td><td>剛打完字</td><td class="num"><strong>16.5</strong></td><td class="num">100%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">量測方法：v1.4.0 的真 App，和只載入同版引擎的量測程式，在同一台 macOS 虛擬機（Apple M6、6 GB、macOS 26.6.2）裡用同一組設定（聊天、預設 4 詞包、會意標準、記憶體優先）打同樣 5 句聊天句。同版真 App 量了兩趟，剛打完字是 31.4 與 24.8 MiB，這裡用較高的一趟。每個載入階段之後讀一次 <code>phys_footprint</code>；真 App 的數字減掉引擎的數字，就是介面與平台外殼。各列因四捨五入到小數一位，相加可能差 0.1。</p>
+<p class="note">量測方法：v1.4.0 的真 App，和只載入同版引擎的量測程式，在同一台 macOS 虛擬機（Apple M6、6 GB、macOS 26.6.2）裡用同一組設定（聊天、預設 4 詞包、會意標準、記憶體優先）打同樣 5 句聊天句。同版真 App 量了三趟，剛打完字是 31.4、24.8、27.8 MiB，這裡用打字中尖峰居中的一趟。每個載入階段之後讀一次 <code>phys_footprint</code>；真 App 的數字減掉引擎的數字，就是介面與平台外殼。各列因四捨五入到小數一位，相加可能差 0.1。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>

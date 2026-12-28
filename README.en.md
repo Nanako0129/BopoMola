@@ -103,7 +103,7 @@ Background pass, no unseen words"]
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-11-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.4.0 the whole RSS of the real input-method process on macOS peaks at about **90 MiB** while typing (Activity Monitor `phys_footprint` about **28 MiB**) and **77 MiB** RSS 100 seconds after typing stops (`phys_footprint` **12–19 MiB**; default memory-first mode, measured in a macOS VM on Apple silicon). On Windows (v1.3.0) the background process has a working set of about **26 MiB** right after typing (about **80 MiB** private commit) and about **29 MiB** of private commit after typing stops. On Linux (v1.3.0) the engine process RSS has a median of about **48 MiB** while typing and **36 MiB** after it stops (both measured in x64 VMs). `dev302` whole-sentence accuracy is **97.4%** (Chat) / **97.4%** (Formal). Latency is being re-measured for every version with a method closer to real typing. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.4.0 the whole RSS of the real input-method process on macOS peaks at about **91 MiB** while typing (Activity Monitor `phys_footprint` about **28 MiB**) and **78 MiB** RSS 100 seconds after typing stops (`phys_footprint` **12–19 MiB**; default memory-first mode, measured in a macOS VM on Apple silicon). On Windows (v1.3.0) the background process has a working set of about **26 MiB** right after typing (about **80 MiB** private commit) and about **29 MiB** of private commit after typing stops. On Linux (v1.3.0) the engine process RSS has a median of about **48 MiB** while typing and **36 MiB** after it stops (both measured in x64 VMs). `dev302` whole-sentence accuracy is **97.4%** (Chat) / **97.4%** (Formal). Latency is being re-measured for every version with a method closer to real typing. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
 ### Memory Breakdown (v1.4.0)
 
@@ -111,9 +111,9 @@ v1.4.0 defaults to memory-first mode: model and lexicon files are read a section
 
 | Part | Contents | Right after typing (MiB) | 100 s after typing stops (MiB) |
 |---|---|---:|---:|
-| **Core engine** | Lexicon and packs, language models and prediction index, TinyLM rerank buffers | `16.4` | `4.1` |
-| **UI and platform shell** | Candidate-window graphics buffers and glass effect, font caches, AppKit and the input-method framework, Swift runtime | `15.0` | `14.8` |
-| **Whole input-method process** | Both parts | **`31.4`** | **`18.9`** |
+| **Core engine** | Lexicon and packs, language models and prediction index, TinyLM rerank buffers | `16.5` | `4.1` |
+| **UI and platform shell** | Candidate-window graphics buffers and glass effect, font caches, AppKit and the input-method framework, Swift runtime | `11.3` | `11.0` |
+| **Whole input-method process** | Both parts | **`27.8`** | **`15.1`** |
 
 The settings window is a separate program on every platform and runs only while settings are open, so it is not part of the input-method process. Each platform keeps its UI in a different place, and the Windows background-process and Linux engine-process figures exclude the candidate window:
 
@@ -125,16 +125,16 @@ The settings window is a separate program on every platform and runs only while 
 
 #### Inside the core engine
 
-The `phys_footprint` added at each loading stage: `16.4 MiB` in total; under the same setup v1.3.2 is `21.5 MiB`. The "Speed first" setting (macOS and Windows) keeps the files in memory and uses more. Charts and full conditions are at [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
+The `phys_footprint` added at each loading stage: `16.5 MiB` in total; under the same setup v1.3.2 is `21.5 MiB`. The "Speed first" setting (macOS and Windows) keeps the files in memory and uses more. Charts and full conditions are at [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
 
 | Stage | Contents | Added (MiB) | Share |
 |---|---|---:|---:|
-| Process baseline | Before the engine is built | `1.6` | `9.8%` |
-| Engine and packs | Building the engine with the default 4 packs | `0.9` | `5.5%` |
-| Language models | Loading the bigram and trigram models, word classes and smoothing tables, and the prediction index, and building the reading table | `1.2` | `7.3%` |
+| Process baseline | Before the engine is built | `1.5` | `9.1%` |
+| Engine and packs | Building the engine with the default 4 packs | `1.0` | `6.1%` |
+| Language models | Loading the bigram and trigram models, word classes and smoothing tables, and the prediction index, and building the reading table | `1.3` | `7.9%` |
 | TinyLM | Loading the small model and applying settings (weights are read during inference) | `0.4` | `2.4%` |
-| After typing | Added after typing five chat sentences with a rerank after each key | `12.3` | `75.0%` |
-| **Total** | Right after typing | **`16.4`** | `100%` |
+| After typing | Added after typing five chat sentences with a rerank after each key | `12.3` | `74.5%` |
+| **Total** | Right after typing | **`16.5`** | `100%` |
 
 ---
 
