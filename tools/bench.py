@@ -1036,6 +1036,14 @@ VERSIONS2 = {
     "v1.3.2": {"release": "v1.3.2", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True, "tri_chat": True, "colloquial": True,
                "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
                "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{trichat8}", "formal_tag": "+ctx+kn:{kn8}:θ1:β0.75+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{tri8}"},
+    # v1.4.0: new n-gram, class, KN and small models (SJ-LM-8, SJ-WC-7, SJ-KN-3, SJ-SR-11, whose tag carries `+eos`), one trigram table (SJ-CX-4) read by
+    # both profiles with the same KN weights, and no colloquial table. Packs as v1.3.2 (acg,it,meme,beauty on; the rest off by default, Shell.swift).
+    # Marks checked on the 12-row prefix of eval/dev/user-typing.txt at 2fbdabff:
+    # chat `lm-chat+ctx+recur+pr+kn:35256dc8:θ1:β1+tl:b871e095+sep:4+eos+acg+it+meme+beauty+tri:f4407990+rd+rx:d96f1e8f+rm+rn+wb:286f5324+t3c`,
+    # formal the same with `lm-formal`.
+    "v1.4.0": {"release": "v1.4.0", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True,
+               "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
+               "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+eos+acg+it+meme+beauty+tri:{tri8}"},
 }
 # Anchor (docs/spec/evaluation.md §7.7): S7h's measurement, `--override-packs off`, chat, the CLI's own variants table.
 ANCHOR = {
