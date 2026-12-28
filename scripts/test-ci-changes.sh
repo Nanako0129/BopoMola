@@ -75,7 +75,7 @@ check "true false false true true true false false" windows/host/src/engine.rs
 check "true false false true true true false false" windows/tip/src/lib.rs
 # Windows-only crates & scripts (not read by Linux): windows + windows-msi only; no core/macOS/Linux/Python.
 check "true false false true true false false false" windows/settings/src/lib.rs
-check "true false false true true false false false" scripts/windows/build-msi.ps1
+check "true false false true true false false true" scripts/windows/build-msi.ps1
 # Windows signing & feed-body scripts: also run python (workflow security tests & check-feed-body.sh check them against release.yml).
 check "true false false true true false false true" scripts/windows/sign-windows.ps1
 check "true false false true true false false true" scripts/windows/test-sign-windows.ps1

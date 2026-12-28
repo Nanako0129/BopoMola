@@ -57,7 +57,7 @@ while IFS= read -r f || [ -n "$f" ]; do
     linux/*) run=true; linux=true ;;
     packaging/linux/*) run=true; linux=true; python=true ;;
     windows/proto/* | windows/host/* | windows/tip/*) run=true; win=true; win_msi=true; linux=true ;;
-    scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;
+    scripts/windows/build-msi.ps1 | scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;
     windows/settings/check-feed-body.sh) run=true; win=true; win_msi=true; python=true ;;
     windows/* | scripts/windows/*) run=true; win=true; win_msi=true ;;
     core/*) run=true; core=true; mac_app=true; win=true; linux=true; python=true ;;

@@ -70,13 +70,17 @@ fn load_lm(e: &mut Engine, d: &Dirs) {
 static PREDIDX_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// The same two bits for the capped scores of the always-on lexicon (`Engine::capped_source`).
 static CAPPED_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The same two bits for the packs' layer (`Engine::packimg_source`): an engine with other packs than the default ones sets the second, one that is itself
+/// `mixed` both.
+static PACKIMG_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Records the engine's `predidx_source` and `capped_source` for the rows; the first engine's also go to stderr (`predidx: source=mmap|text`,
 /// `capped: source=mmap|text`), like `source_line`, and with them `lmidx: source=mmap|text` (the model's word offsets and back-off weights,
 /// docs/spec/models.md §2.4: `mmap` with a `bigram.sjli` beside the model).
 fn predidx_seen(e: &Engine) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| eprintln!("predidx: source={}\ncapped: source={}\nlmidx: source={}", e.predidx_source(), e.capped_source(), e.lmidx_source()));
+    ONCE.call_once(|| eprintln!("predidx: source={}\ncapped: source={}\npackimg: source={}\nlmidx: source={}", e.predidx_source(), e.capped_source(), e.packimg_source(), e.lmidx_source()));
+    PACKIMG_SEEN.fetch_or(match e.packimg_source() { "mmap" => 1, "mixed" => 3, _ => 2 }, std::sync::atomic::Ordering::Relaxed);
     PREDIDX_SEEN.fetch_or(if e.predidx_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
     CAPPED_SEEN.fetch_or(if e.capped_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
 }
@@ -162,7 +166,7 @@ fn load1() -> String {
 
 fn say(fields: &str) {
     let seen = |s: &std::sync::atomic::AtomicU8| ["none", "mmap", "text", "mixed"][s.load(std::sync::atomic::Ordering::Relaxed) as usize];
-    println!("{PREFIX} {fields} capped={} predidx={}", seen(&CAPPED_SEEN), seen(&PREDIDX_SEEN));
+    println!("{PREFIX} {fields} capped={} predidx={} packimg={}", seen(&CAPPED_SEEN), seen(&PREDIDX_SEEN), seen(&PACKIMG_SEEN));
 }
 
 // ---- the process footprint (macOS) ----

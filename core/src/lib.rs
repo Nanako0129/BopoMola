@@ -43,6 +43,7 @@ pub mod pattern;
 pub mod phase;
 pub mod pinyin;
 pub mod predict;
+pub mod packimg;
 pub mod predidx;
 pub mod reading;
 mod sha256_hw;
@@ -727,7 +728,7 @@ pub(crate) struct Keys<'a> {
     bytes: &'a CoreBytes,
     readings: Tab,
     key_pool: Tab,
-    layer: Option<&'a Layer>,
+    layer: Option<LayerView<'a>>,
 }
 
 impl<'a> Keys<'a> {
@@ -740,9 +741,7 @@ impl<'a> Keys<'a> {
                 CoreBytes::Cached(bf) => key_at_cached(bf, self.key_pool, &reading_at_cached(bf, self.readings, r)),
             }
         } else {
-            let l = self.layer.expect("a layer reading index");
-            let x = &l.readings[r - self.readings.n];
-            KeyIds::Slice(&l.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize])
+            self.layer.expect("a layer reading index").key(r - self.readings.n)
         }
     }
 }
@@ -766,21 +765,12 @@ struct Layer {
     /// space, `Core::colloq_syls`), and every syllable name (the core's, then these) when there is one.
     syl_ids: HashMap<String, u32>,
     syl_names: Vec<String>,
-    /// The keys of `readings`, each id as its 4 little-endian bytes (what `KeyIds` reads, like the core's pool).
-    key_pool: Vec<[u8; 4]>,
-    /// The readings only the packs have, sorted by syllable ids; `start` is an offset into `ents`.
-    readings: Vec<Reading>,
+    /// The large tables; read through `LayerView` only.
+    big: LayerBig,
     /// The core readings this layer replaces: (core reading index, start in `ents`, entry count), sorted by reading index; their entries come first in `ents`.
     over: Vec<(u32, u32, u32)>,
     /// One bit per core reading: it is in `over`.
     over_bits: Vec<u64>,
-    /// Entries of `over`'s readings, then of `readings`. `off` below the core's pool length points into the core's pool, else into `words`.
-    ents: Vec<Ent>,
-    /// Per entry of `ents`: the core entry position it copies, `u32::MAX` for a pack row.
-    src: Vec<u32>,
-    words: String,
-    /// by_word winners (entry positions in the view's numbering) of every word whose winner the layer decides, sorted by word bytes.
-    by_word: Vec<u32>,
     /// One bit per word of `by_word` (the layer's own table): `is_overlay_only` of the word (the colloquial term's k).
     overlay_bits: Vec<u64>,
     /// One bit per word of `by_word` (the layer's own table): `f & ROW_PACK != 0` (pack rows, excluding `--extra-overlay`).
@@ -788,11 +778,6 @@ struct Layer {
     /// The words of the layer's rows that the core has too (rare: the pack builders keep their words out of every always-on layer), each
     /// with its `flags`.
     hit: HashMap<String, u8>,
-    /// Per entry of `ents` that is a layer row (0 for a copy): what the cap needs to know of the row's word (docs/spec/decoder.md §2.5),
-    /// by string, so every row of a word carries the same bits: `ROW_EXEMPT` (a row of the word is of the packs whose unseen words keep their
-    /// score), `ROW_FORCED` (a row of the word of those packs is tagged `lm::PACK_OOV_TAG`; the tag means nothing on any other row, as in
-    /// `CappedLexicon::with_packs`) and `ROW_PACK` (a row of the word is a pack row, as opposed to an `--extra-overlay` row).
-    flags: Vec<u8>,
     /// Whether a row reads one syllable (the reading table then cannot be the core's).
     single: bool,
     /// One bit per index of the core's `by_word`: this layer's `by_word` has that word (so a core word the layer leaves alone is answered by
@@ -801,6 +786,214 @@ struct Layer {
     /// A filter over the keys of `readings` (one bit per `key_hash`, `FILTER_BITS` bits): a span that is no core reading and misses here is no
     /// reading at all, without the search. Most spans the decoder tries are no reading.
     filter: Vec<u64>,
+}
+
+/// The large tables of a layer as `LayerBuilder` makes them.
+#[derive(Default)]
+struct LayerTables {
+    /// The keys of `readings`, each id as its 4 little-endian bytes (what `KeyIds` reads, like the core's pool).
+    key_pool: Vec<[u8; 4]>,
+    /// The readings only the packs have, sorted by syllable ids; `start` is an offset into `ents`.
+    readings: Vec<Reading>,
+    /// Entries of `over`'s readings, then of `readings`. `off` below the core's pool length points into the core's pool, else into `words`.
+    ents: Vec<Ent>,
+    /// Per entry of `ents`: the core entry position it copies, `u32::MAX` for a pack row.
+    src: Vec<u32>,
+    words: String,
+    /// by_word winners (entry positions in the view's numbering) of every word whose winner the layer decides, sorted by word bytes.
+    by_word: Vec<u32>,
+    /// Per entry of `ents` that is a layer row (0 for a copy): what the cap needs to know of the row's word (docs/spec/decoder.md §2.5),
+    /// by string, so every row of a word carries the same bits: `ROW_EXEMPT` (a row of the word is of the packs whose unseen words keep their
+    /// score), `ROW_FORCED` (a row of the word of those packs is tagged `lm::PACK_OOV_TAG`; the tag means nothing on any other row, as in
+    /// `CappedLexicon::with_packs`) and `ROW_PACK` (a row of the word is a pack row, as opposed to an `--extra-overlay` row).
+    flags: Vec<u8>,
+}
+
+/// Where a layer's large tables are.
+enum LayerBig {
+    Built(LayerTables),
+    /// In a checked `packs-default.sjpk` (docs/spec/pack-layer-binary.md), each element decoded little-endian where it is read.
+    Image(packimg::LayerImage),
+}
+
+/// What a `LayerView` reads the large tables from: the heap, the bytes of an image, or its file through the block cache.
+#[derive(Clone, Copy)]
+enum BigRef<'a> {
+    Built(&'a LayerTables),
+    Bytes(&'a packimg::LayerImage, &'a [u8]),
+    File(&'a packimg::LayerImage, &'a block_cache::BlockFile),
+}
+
+/// A layer with where its large tables are read from: every read of them goes through here, by index (entries, readings and `by_word` places of
+/// the layer alone, string offsets from the start of its own pool). An index past the end panics, as in a slice.
+#[derive(Clone, Copy)]
+struct LayerView<'a> {
+    l: &'a Layer,
+    big: BigRef<'a>,
+}
+
+impl Layer {
+    #[inline]
+    fn view(&self) -> LayerView<'_> {
+        self.view_with(None)
+    }
+    /// `view`, an image read from the transient mapping `map` of it when there is one.
+    #[inline]
+    fn view_with<'a>(&'a self, map: Option<&'a [u8]>) -> LayerView<'a> {
+        let big = match &self.big {
+            LayerBig::Built(t) => BigRef::Built(t),
+            LayerBig::Image(m) => match (map.or_else(|| m.pack.image.mapped_bytes()), &*m.pack.image) {
+                (Some(b), _) => BigRef::Bytes(m, b),
+                (None, predidx::Image::Owned(b)) => BigRef::Bytes(m, b),
+                (None, predidx::Image::Cached { file }) => BigRef::File(m, file),
+            },
+        };
+        LayerView { l: self, big }
+    }
+}
+
+/// The `N` bytes of element `i` of the table `t` (elements of `N` bytes).
+#[inline]
+fn elem<const N: usize>(b: &[u8], t: Tab, i: usize) -> [u8; N] {
+    assert!(i < t.n, "a table index out of bounds");
+    let at = t.off + i * N;
+    b[at..at + N].try_into().expect("N bytes")
+}
+#[inline]
+fn elem_cached<const N: usize>(bf: &block_cache::BlockFile, t: Tab, i: usize) -> [u8; N] {
+    assert!(i < t.n, "{}", block_cache::IO_PANIC_MSG);
+    bf.read_array::<N>(t.off + i * N)
+}
+
+impl<'a> LayerView<'a> {
+    #[inline]
+    fn n_ents(self) -> usize {
+        match self.big {
+            BigRef::Built(t) => t.ents.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.ents.n,
+        }
+    }
+    #[inline]
+    fn n_readings(self) -> usize {
+        match self.big {
+            BigRef::Built(t) => t.readings.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.readings.n,
+        }
+    }
+    /// How many words `by_word` has.
+    #[inline]
+    fn n_words(self) -> usize {
+        match self.big {
+            BigRef::Built(t) => t.by_word.len(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.tabs.by_word.n,
+        }
+    }
+    #[inline]
+    fn ent(self, q: usize) -> Ent {
+        let b: [u8; 16] = match self.big {
+            BigRef::Built(t) => return t.ents[q],
+            BigRef::Bytes(m, b) => elem(b, m.tabs.ents, q),
+            BigRef::File(m, f) => elem_cached(f, m.tabs.ents, q),
+        };
+        Ent { off: le32(&b, 0), len: le32(&b, 4), score: f64::from_bits(le64(&b, 8)) }
+    }
+    #[inline]
+    fn src(self, q: usize) -> u32 {
+        match self.big {
+            BigRef::Built(t) => t.src[q],
+            BigRef::Bytes(m, b) => u32::from_le_bytes(elem(b, m.tabs.src, q)),
+            BigRef::File(m, f) => u32::from_le_bytes(elem_cached(f, m.tabs.src, q)),
+        }
+    }
+    #[inline]
+    fn flags(self, q: usize) -> u8 {
+        match self.big {
+            BigRef::Built(t) => t.flags[q],
+            BigRef::Bytes(m, b) => elem::<1>(b, m.tabs.flags, q)[0],
+            BigRef::File(m, f) => elem_cached::<1>(f, m.tabs.flags, q)[0],
+        }
+    }
+    #[inline]
+    fn by_word(self, j: usize) -> u32 {
+        match self.big {
+            BigRef::Built(t) => t.by_word[j],
+            BigRef::Bytes(m, b) => u32::from_le_bytes(elem(b, m.tabs.by_word, j)),
+            BigRef::File(m, f) => u32::from_le_bytes(elem_cached(f, m.tabs.by_word, j)),
+        }
+    }
+    /// The string at `off` of the layer's own pool.
+    #[inline]
+    fn str_at(self, off: u32, len: u32) -> WordBuf<'a> {
+        let range = off as usize..off as usize + len as usize;
+        match self.big {
+            BigRef::Built(t) => WordBuf::Borrowed(&t.words[range]),
+            BigRef::Bytes(m, b) => {
+                assert!(range.end <= m.tabs.words.n, "a string past the layer's pool");
+                let at = m.tabs.words.off;
+                WordBuf::Borrowed(std::str::from_utf8(&b[at + range.start..at + range.end]).unwrap_or_else(|_| panic!("{}", block_cache::IO_PANIC_MSG)))
+            }
+            BigRef::File(m, f) => read_word_buf_from_block_file(f, m.tabs.words.off, m.tabs.words.n, off, len, lexbin::MAX_WORD_BYTES),
+        }
+    }
+    /// The layer's own reading `i`.
+    #[inline]
+    fn reading(self, i: usize) -> Reading {
+        let b: [u8; 12] = match self.big {
+            BigRef::Built(t) => return t.readings[i],
+            BigRef::Bytes(m, b) => elem(b, m.tabs.readings, i),
+            BigRef::File(m, f) => elem_cached(f, m.tabs.readings, i),
+        };
+        Reading { key_off: le32(&b, 0), key_len: le32(&b, 4), start: le32(&b, 8) }
+    }
+    /// The key of the layer's own reading `i`.
+    #[inline]
+    fn key(self, i: usize) -> KeyIds<'a> {
+        let x = self.reading(i);
+        match self.big {
+            BigRef::Built(t) => KeyIds::Slice(&t.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize]),
+            BigRef::Bytes(m, b) => key_at(b, m.tabs.key_pool, &x),
+            BigRef::File(m, f) => key_at_cached(f, m.tabs.key_pool, &x),
+        }
+    }
+    /// Where the entries of the layer's own reading `i` start.
+    #[inline]
+    fn start(self, i: usize) -> usize {
+        self.reading(i).start as usize
+    }
+    /// The entries of the layer's own reading `i`.
+    #[inline]
+    fn own_range(self, i: usize) -> std::ops::Range<usize> {
+        self.start(i)..if i + 1 < self.n_readings() { self.start(i + 1) } else { self.n_ents() }
+    }
+    /// The entries of the core reading `r` when the layer replaces it.
+    #[inline]
+    fn over_range(self, r: usize) -> Option<std::ops::Range<usize>> {
+        bit(&self.l.over_bits, r).then(|| {
+            let (_, s, k) = self.l.over[self.l.over.binary_search_by_key(&(r as u32), |o| o.0).expect("a replaced reading")];
+            s as usize..(s + k) as usize
+        })
+    }
+    /// The layer's own reading with the key `ids`.
+    fn find(self, ids: &[u32]) -> Option<usize> {
+        if !bit(&self.l.filter, key_hash(ids)) {
+            return None;
+        }
+        // On an image the first syllable narrows the search to a few readings.
+        let range = match self.big {
+            BigRef::Built(_) => 0..self.n_readings(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.starting_with(*ids.first()?)?,
+        };
+        search_range(range.start, range.end, |i| self.key(i).cmp_ids(ids)).ok()
+    }
+    /// The place in `by_word` of `w`; `word` gives the string of an entry position in the lexicon's numbering. On an image the word filter
+    /// settles nearly every word that is not there, and the fence leaves the others a few steps.
+    fn word_place<'w>(self, w: &str, word: impl Fn(usize) -> WordBuf<'w>) -> Option<usize> {
+        let range = match self.big {
+            BigRef::Built(_) => 0..self.n_words(),
+            BigRef::Bytes(m, _) | BigRef::File(m, _) => m.places_of(w)?,
+        };
+        search_range(range.start, range.end, |j| word(self.by_word(j) as usize).as_str().cmp(w)).ok()
+    }
 }
 
 pub(crate) const ROW_EXEMPT: u8 = 1;
@@ -2138,9 +2331,36 @@ impl<'a> CoreStartupView<'a> {
 pub(crate) struct LexStartupView<'a> {
     lex: &'a Lexicon,
     core: CoreStartupView<'a>,
+    /// A transient mapping of the layer's image, so that a sweep at load fills no `BlockCache` slot; `None` when there is none to map.
+    layer: Option<mmap::TempMapped>,
 }
 
 impl<'a> LexStartupView<'a> {
+    /// The layer, its large tables read through this view.
+    #[inline]
+    fn lay(&self) -> Option<LayerView<'_>> {
+        self.lex.layer.as_ref().map(|l| l.view_with(self.layer.as_deref()))
+    }
+    /// How many entries the layer holds.
+    pub(crate) fn layer_len(&self) -> usize {
+        self.lay().map_or(0, LayerView::n_ents)
+    }
+    /// The layer's entry `i` (file score; each reading best first).
+    #[inline]
+    pub(crate) fn layer_ent(&self, i: usize) -> Ent {
+        self.lay().expect("a layer").ent(i)
+    }
+    /// The core position the layer's entry `i` copies (`u32::MAX`: a pack row).
+    #[inline]
+    pub(crate) fn layer_src(&self, i: usize) -> u32 {
+        self.lay().expect("a layer").src(i)
+    }
+    /// Of the layer's entry `i` (`word`), what the cap needs of it: whether its word is a word of a layer row, and the `ROW_*` bits of that word.
+    /// A copied core entry gets them only when a layer row has its string.
+    pub(crate) fn layer_cap_class(&self, i: usize, word: &str) -> (bool, u8) {
+        let l = self.lay().expect("a layer");
+        if l.src(i) == u32::MAX { (true, l.flags(i)) } else { l.l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
+    }
     #[inline]
     pub(crate) fn lex(&self) -> &'a Lexicon {
         self.lex
@@ -2171,7 +2391,7 @@ impl<'a> LexStartupView<'a> {
         if p < n {
             self.core.ent(p)
         } else {
-            self.lex.layer.as_ref().expect("a layer entry position").ents[p - n]
+            self.lay().expect("a layer entry position").ent(p - n)
         }
     }
     #[inline]
@@ -2183,7 +2403,7 @@ impl<'a> LexStartupView<'a> {
         if off < cw {
             self.core.pool_str(off, len)
         } else {
-            WordBuf::Borrowed(&self.lex.layer.as_ref().expect("a layer string offset").words[(off - cw) as usize..(off - cw + len) as usize])
+            self.lay().expect("a layer string offset").str_at(off - cw, len)
         }
     }
     #[inline]
@@ -2202,9 +2422,7 @@ impl<'a> LexStartupView<'a> {
         if r < nr {
             self.core.key_of(&self.core.reading(r))
         } else {
-            let l = self.lex.layer.as_ref().expect("a layer reading");
-            let rd = &l.readings[r - nr];
-            KeyIds::Slice(&l.key_pool[rd.key_off as usize..(rd.key_off + rd.key_len) as usize])
+            self.lay().expect("a layer reading").key(r - nr)
         }
     }
     #[inline]
@@ -2213,18 +2431,9 @@ impl<'a> LexStartupView<'a> {
     }
     #[inline]
     pub(crate) fn range(&self, r: usize) -> std::ops::Range<usize> {
-        let (c, n) = (&self.lex.core, self.lex.core.n_ents());
-        match &self.lex.layer {
-            Some(l) if r >= c.n_readings() => {
-                let i = r - c.n_readings();
-                n + l.readings[i].start as usize..n + l.readings.get(i + 1).map_or(l.ents.len(), |x| x.start as usize)
-            }
-            Some(l) if bit(&l.over_bits, r) => {
-                let (_, s, k) = l.over[l.over.binary_search_by_key(&(r as u32), |o| o.0).expect("a replaced reading")];
-                n + s as usize..n + (s + k) as usize
-            }
-            _ => self.core.range(r),
-        }
+        let c = &self.lex.core;
+        let of_layer = self.lay().and_then(|l| if r >= c.n_readings() { Some(l.own_range(r - c.n_readings())) } else { l.over_range(r) });
+        of_layer.map_or_else(|| self.core.range(r), |x| c.n_ents() + x.start..c.n_ents() + x.end)
     }
     #[inline]
     pub(crate) fn colloq_ranges(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
@@ -2240,14 +2449,13 @@ impl<'a> LexStartupView<'a> {
         if let Ok(i) = self.core.word_index(w) {
             return Some(i as u32);
         }
-        let l = self.lex.layer.as_ref()?;
-        l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)).ok().map(|i| (c.n_words() + i) as u32)
+        self.lay()?.word_place(w, |p| self.word(p)).map(|i| (c.n_words() + i) as u32)
     }
     #[inline]
     pub(crate) fn word_by_wix(&self, wix: u32) -> WordBuf<'_> {
         let (c, wix) = (&self.lex.core, wix as usize);
-        match &self.lex.layer {
-            Some(l) if wix >= c.n_words() => self.word(l.by_word[wix - c.n_words()] as usize),
+        match self.lay() {
+            Some(l) if wix >= c.n_words() => self.word(l.by_word(wix - c.n_words()) as usize),
             _ => self.core.word(self.core.by_word_at(wix) as usize),
         }
     }
@@ -2257,32 +2465,18 @@ impl<'a> LexStartupView<'a> {
         if let Some(r) = self.core.find(ids) {
             return Some(r);
         }
-        let l = self.lex.layer.as_ref()?;
-        let h = key_hash(ids);
-        if l.filter[h / 64] >> (h % 64) & 1 == 0 {
-            return None;
-        }
-        l.readings
-            .binary_search_by(|r| KeyIds::Slice(&l.key_pool[r.key_off as usize..(r.key_off + r.key_len) as usize]).cmp_ids(ids))
-            .ok()
-            .map(|i| c.n_readings() + i)
+        self.lay()?.find(ids).map(|i| c.n_readings() + i)
     }
     #[inline]
     pub(crate) fn winner(&self, w: &str) -> Option<usize> {
         match self.core.word_index(w) {
             Ok(i) => {
-                if let Some(l) = &self.lex.layer {
-                    if bit(&l.over_words, i) {
-                        if let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)) {
-                            return Some(l.by_word[j] as usize);
-                        }
-                    }
-                }
-                Some(self.core.by_word_at(i) as usize)
+                let mine = self.lay().filter(|l| bit(&l.l.over_words, i)).and_then(|l| Some(l.by_word(l.word_place(w, |p| self.word(p))?)));
+                Some(mine.unwrap_or_else(|| self.core.by_word_at(i)) as usize)
             }
             Err(_) => {
-                let l = self.lex.layer.as_ref()?;
-                l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)).ok().map(|j| l.by_word[j] as usize)
+                let l = self.lay()?;
+                l.word_place(w, |p| self.word(p)).map(|j| l.by_word(j) as usize)
             }
         }
     }
@@ -2362,6 +2556,20 @@ impl Lexicon {
         }
     }
 
+    /// The lexicon of this one's core with the layer `layer`, the longest reading of both being `max_len` syllables (`packimg`, which has checked them
+    /// against the core).
+    fn with_checked_layer(&self, layer: Layer, max_len: usize) -> Lexicon {
+        Lexicon { max_len, layer: Some(layer), ..Lexicon::over(self.core.clone()) }
+    }
+
+    /// The image this lexicon's layer is read from; `None` without a layer or for one made from the packs' files.
+    pub(crate) fn pack_image(&self) -> Option<&Arc<packimg::PackImage>> {
+        match &self.layer.as_ref()?.big {
+            LayerBig::Image(m) => Some(&m.pack),
+            LayerBig::Built(_) => None,
+        }
+    }
+
     /// Unique instance identity of this lexicon (used by `PatternIndex` to reject lookups against another lexicon).
     #[inline]
     pub(crate) fn id(&self) -> u64 {
@@ -2422,7 +2630,7 @@ impl Lexicon {
 pub(crate) struct LayerBuilder<'a> {
     lex: &'a Lexicon,
     at: usize,
-    layer: Option<Layer>,
+    layer: Option<(Layer, LayerTables)>,
     rows: Vec<(u32, u32, Ent)>,
     keys: Vec<u32>,
     row_flags: Vec<u8>,
@@ -2444,24 +2652,21 @@ impl<'a> LayerBuilder<'a> {
         }
         let core = &self.lex.core;
         let cw = core.pool_len() as u32;
-        let l = self.layer.get_or_insert_with(|| Layer {
-            syl_ids: HashMap::new(),
-            syl_names: Vec::new(),
-            key_pool: Vec::new(),
-            readings: Vec::new(),
-            over: Vec::new(),
-            over_bits: vec![0; core.n_readings().div_ceil(64)],
-            ents: Vec::new(),
-            src: Vec::new(),
-            words: String::new(),
-            by_word: Vec::new(),
-            overlay_bits: Vec::new(),
-            pack_bits: Vec::new(),
-            hit: HashMap::new(),
-            flags: Vec::new(),
-            single: false,
-            over_words: vec![0; core.n_words().div_ceil(64)],
-            filter: vec![0; FILTER_BITS / 64],
+        let (l, t) = self.layer.get_or_insert_with(|| {
+            let l = Layer {
+                syl_ids: HashMap::new(),
+                syl_names: Vec::new(),
+                big: LayerBig::Built(LayerTables::default()),
+                over: Vec::new(),
+                over_bits: vec![0; core.n_readings().div_ceil(64)],
+                overlay_bits: Vec::new(),
+                pack_bits: Vec::new(),
+                hit: HashMap::new(),
+                single: false,
+                over_words: vec![0; core.n_words().div_ceil(64)],
+                filter: vec![0; FILTER_BITS / 64],
+            };
+            (l, LayerTables::default())
         });
         let Some((r, w, score, tag)) = overlay_row(line) else {
             self.bad_row = Some(Error::BadOverlayRow { line_len: line.chars().count() });
@@ -2484,14 +2689,14 @@ impl<'a> LayerBuilder<'a> {
             };
             self.keys.push(id);
         }
-        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off: cw + l.words.len() as u32, len: w.len() as u32, score }));
+        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off: cw + t.words.len() as u32, len: w.len() as u32, score }));
         self.row_flags.push(match kind {
             OverlayLayer::PackOov => ROW_PACK | ROW_EXEMPT | if tag == lm::PACK_OOV_TAG { ROW_FORCED } else { 0 },
             OverlayLayer::PackOther => ROW_PACK,
             _ => 0,
         });
         l.single |= self.keys.len() as u32 - key_off == 1;
-        l.words.push_str(w);
+        t.words.push_str(w);
         if tag == MANUAL_TAG {
             self.manual.get_or_insert_with(|| core.manual.clone()).push(w, r);
         }
@@ -2499,7 +2704,7 @@ impl<'a> LayerBuilder<'a> {
     }
 
     pub(crate) fn finish(self) -> Result<Lexicon, Error> {
-        let Some(mut l) = self.layer else {
+        let Some((mut l, mut t)) = self.layer else {
             return Ok(self.lex.core_view());
         };
         let core = &self.lex.core;
@@ -2511,7 +2716,7 @@ impl<'a> LayerBuilder<'a> {
             let r = &rows[i as usize];
             &keys[r.0 as usize..(r.0 + r.1) as usize]
         };
-        let lwords = std::mem::take(&mut l.words);
+        let lwords = std::mem::take(&mut t.words);
         let lword_at = |e: &Ent| -> &str {
             if e.len == 0 { "" } else { &lwords[(e.off - cw) as usize..(e.off - cw + e.len) as usize] }
         };
@@ -2579,7 +2784,7 @@ impl<'a> LayerBuilder<'a> {
         // One reading's rows in file order, (entry, core position or MAX, row or MAX): checked for a repeat, then the stable sort the lexicon gives
         // every reading. The variant-order step has nothing to redo: both spellings of a row are core rows of its reading, and a layer row with
         // the same (reading, word) is a repeat, so the core's scores stand.
-        let mut put = |l: &mut Layer, mut list: Vec<(Ent, u32, u32)>, dup: &mut Option<u32>| {
+        let mut put = |t: &mut LayerTables, mut list: Vec<(Ent, u32, u32)>, dup: &mut Option<u32>| {
             for q in 0..list.len() {
                 let f = list[q].2;
                 if f != u32::MAX && list[..q].iter().any(|x| str_at(&x.0) == str_at(&list[q].0)) {
@@ -2590,10 +2795,10 @@ impl<'a> LayerBuilder<'a> {
             list.sort_by(by_score);
             for (e, src, row) in list {
                 if row != u32::MAX {
-                    row_pos[row as usize] = (n + l.ents.len()) as u32;
+                    row_pos[row as usize] = (n + t.ents.len()) as u32;
                 }
-                l.ents.push(e);
-                l.src.push(src);
+                t.ents.push(e);
+                t.src.push(src);
             }
         };
         for (&r, packed) in &over {
@@ -2602,20 +2807,20 @@ impl<'a> LayerBuilder<'a> {
             // only a score that is not a number can make the stable sort below answer differently without this.
             list.sort_by_key(|x| x.0.off);
             list.extend(packed.iter().map(|&i| (rows[i as usize].2, u32::MAX, i)));
-            let start = l.ents.len() as u32;
-            put(&mut l, list, &mut dup);
-            l.over.push((r as u32, start, l.ents.len() as u32 - start));
+            let start = t.ents.len() as u32;
+            put(&mut t, list, &mut dup);
+            l.over.push((r as u32, start, t.ents.len() as u32 - start));
             l.over_bits[r / 64] |= 1 << (r % 64);
         }
         let mut max_len = core.max_len;
         for g in fresh {
             let k = key(g[0]);
-            l.readings.push(Reading { key_off: l.key_pool.len() as u32, key_len: k.len() as u32, start: l.ents.len() as u32 });
-            l.key_pool.extend(k.iter().map(|i| i.to_le_bytes()));
+            t.readings.push(Reading { key_off: t.key_pool.len() as u32, key_len: k.len() as u32, start: t.ents.len() as u32 });
+            t.key_pool.extend(k.iter().map(|i| i.to_le_bytes()));
             let h = key_hash(k);
             l.filter[h / 64] |= 1 << (h % 64);
             max_len = max_len.max(k.len());
-            put(&mut l, g.iter().map(|&i| (rows[i as usize].2, u32::MAX, i)).collect(), &mut dup);
+            put(&mut t, g.iter().map(|&i| (rows[i as usize].2, u32::MAX, i)).collect(), &mut dup);
         }
         drop(put);
         if let Some(f) = dup {
@@ -2626,12 +2831,12 @@ impl<'a> LayerBuilder<'a> {
         }
         // The cap's bits per word (every row of a word carries them), and by_word. A word the core has too is worked out over all its entries;
         // any other pack word over its own rows (the first maximum in file order); a copied core winner keeps winning from its new position.
-        l.flags = vec![0; l.ents.len()];
-        let score_of = |i: u32| l.ents[row_pos[i as usize] as usize - n].score;
+        t.flags = vec![0; t.ents.len()];
+        let score_of = |i: u32| t.ents[row_pos[i as usize] as usize - n].score;
         let mut pack_winners: Vec<u32> = Vec::new(); // in word order, as the runs are
         for &(s, e) in &runs {
             let (w, f) = (word(by_w[s]), by_w[s..e].iter().fold(0, |f, &i| f | row_flags[i as usize]));
-            by_w[s..e].iter().for_each(|&i| l.flags[row_pos[i as usize] as usize - n] = f);
+            by_w[s..e].iter().for_each(|&i| t.flags[row_pos[i as usize] as usize - n] = f);
             if hit.contains(w) {
                 l.hit.insert(w.to_string(), f);
             } else {
@@ -2644,7 +2849,7 @@ impl<'a> LayerBuilder<'a> {
         // (set for every copied entry's word: `winner` falls back to the core's table when the layer has no row for it).
         let mut others: Vec<u32> = Vec::new();
         let mut over_words = std::mem::take(&mut l.over_words);
-        for (i, &src) in l.src.iter().enumerate().filter(|(_, &s)| s != u32::MAX) {
+        for (i, &src) in t.src.iter().enumerate().filter(|(_, &s)| s != u32::MAX) {
             let w = cv.word(src as usize);
             let at = cv.word_index(&w).expect("a core entry's word");
             over_words[at / 64] |= 1 << (at % 64);
@@ -2665,7 +2870,7 @@ impl<'a> LayerBuilder<'a> {
                     all.entry(w).or_default().push((e.off, e.score, p as u32));
                 }
             });
-            for (i, e) in l.ents.iter().enumerate() {
+            for (i, e) in t.ents.iter().enumerate() {
                 if let Some(&w) = redo.get(&*str_at(e)) {
                     all.entry(w).or_default().push((e.off, e.score, (n + i) as u32));
                 }
@@ -2682,7 +2887,7 @@ impl<'a> LayerBuilder<'a> {
             }
         }
         // One table sorted by word: the pack words' winners are in order already, the others are few; no word is in both lists.
-        let at = |p: u32| if (p as usize) < n { cv.word(p as usize) } else { str_at(&l.ents[p as usize - n]) };
+        let at = |p: u32| if (p as usize) < n { cv.word(p as usize) } else { str_at(&t.ents[p as usize - n]) };
         others.sort_by(|&a, &b| at(a).cmp(&at(b)));
         let mut winners: Vec<u32> = Vec::with_capacity(pack_winners.len() + others.len());
         let (mut a, mut b) = (pack_winners.iter().copied().peekable(), others.iter().copied().peekable());
@@ -2697,7 +2902,7 @@ impl<'a> LayerBuilder<'a> {
         let mut pbits = vec![0u64; winners.len() / 64 + 1];
         for (j, &p) in winners.iter().enumerate() {
             let w = at(p);
-            let f = if p as usize >= n && l.src[p as usize - n] == u32::MAX { l.flags[p as usize - n] } else { l.hit.get(&*w).copied().unwrap_or(0) };
+            let f = if p as usize >= n && t.src[p as usize - n] == u32::MAX { t.flags[p as usize - n] } else { l.hit.get(&*w).copied().unwrap_or(0) };
             if f & ROW_PACK != 0 {
                 pbits[j / 64] |= 1 << (j % 64);
             }
@@ -2708,23 +2913,24 @@ impl<'a> LayerBuilder<'a> {
         drop(cv);
         l.overlay_bits = obits;
         l.pack_bits = pbits;
-        l.by_word = winners;
-        l.words = lwords;
+        t.by_word = winners;
+        t.words = lwords;
         if !new_names.is_empty() {
             l.syl_names = core.syl_names.iter().cloned().chain(new_names).collect();
         }
         // H4: release doubling slack on all immutable layer buffers.
-        l.ents.shrink_to_fit();
-        l.src.shrink_to_fit();
-        l.words.shrink_to_fit();
-        l.readings.shrink_to_fit();
-        l.key_pool.shrink_to_fit();
+        t.ents.shrink_to_fit();
+        t.src.shrink_to_fit();
+        t.words.shrink_to_fit();
+        t.readings.shrink_to_fit();
+        t.key_pool.shrink_to_fit();
         l.over.shrink_to_fit();
-        l.by_word.shrink_to_fit();
-        l.flags.shrink_to_fit();
+        t.by_word.shrink_to_fit();
+        t.flags.shrink_to_fit();
         l.hit.shrink_to_fit();
         l.syl_names.shrink_to_fit();
         l.syl_ids.shrink_to_fit();
+        l.big = LayerBig::Built(t);
         Ok(Lexicon {
             id: NEXT_LEXICON_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             max_len,
@@ -2742,7 +2948,7 @@ impl<'a> LayerBuilder<'a> {
 impl Lexicon {
     /// How many entries the layer holds (0 without one), and of them how many are copies of core entries.
     pub fn layer_stats(&self) -> (usize, usize, usize, usize) {
-        self.layer.as_ref().map_or((0, 0, 0, 0), |l| (l.ents.len(), l.src.iter().filter(|&&s| s != u32::MAX).count(), l.over.len(), l.readings.len()))
+        self.lay().map_or((0, 0, 0, 0), |l| (l.n_ents(), (0..l.n_ents()).filter(|&q| l.src(q) != u32::MAX).count(), l.l.over.len(), l.n_readings()))
     }
 
     /// The variant-order rows this lexicon was built with (empty without a table).
@@ -2800,28 +3006,9 @@ impl Lexicon {
     pub(crate) fn core_ents(&self) -> usize {
         self.core.n_ents()
     }
-    /// The layer's entries (file scores, each reading best first) and, per entry, the core position it copies (`u32::MAX`: a pack row).
-    pub(crate) fn layer_ents(&self) -> (&[Ent], &[u32]) {
-        self.layer.as_ref().map_or((&[][..], &[][..]), |l| (&l.ents, &l.src))
-    }
-    /// Per layer entry (the index into `layer_ents`), what the cap needs of it: whether its word is a word of a layer row, and the
-    /// `ROW_*` bits of that word. A copied core entry gets them only when a layer row has its string.
-    pub(crate) fn layer_cap_class(&self, i: usize, word: &str) -> (bool, u8) {
-        let l = self.layer.as_ref().expect("a layer");
-        if l.src[i] == u32::MAX { (true, l.flags[i]) } else { l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
-    }
-    /// The words of the layer's rows (one per row).
-    pub fn layer_row_words(&self) -> impl Iterator<Item = &str> + '_ {
-        let cw = self.core.pool_len() as u32;
-        self.layer.iter().flat_map(move |l| {
-            l.ents.iter().zip(&l.src).filter(|(_, &s)| s == u32::MAX).map(move |(e, _)| {
-                if e.len == 0 {
-                    ""
-                } else {
-                    &l.words[(e.off - cw) as usize..(e.off - cw + e.len) as usize]
-                }
-            })
-        })
+    #[inline]
+    fn lay(&self) -> Option<LayerView<'_>> {
+        self.layer.as_ref().map(Layer::view)
     }
     /// How many distinct words of the layer's rows the core has too (the pack builders keep it at 0).
     pub fn layer_shared_words(&self) -> usize {
@@ -2854,7 +3041,7 @@ impl Lexicon {
     /// The reading indices whose entries are the layer's: the core readings it replaces, then its own.
     pub(crate) fn layer_readings(&self) -> impl Iterator<Item = usize> + '_ {
         let rc = self.core.n_readings();
-        self.layer.iter().flat_map(move |l| l.over.iter().map(|o| o.0 as usize).chain(rc..rc + l.readings.len()))
+        self.lay().into_iter().flat_map(move |l| l.l.over.iter().map(|o| o.0 as usize).chain(rc..rc + l.n_readings()))
     }
     /// Whether the layer holds the entries of reading `r`.
     pub(crate) fn in_layer(&self, r: usize) -> bool {
@@ -2865,7 +3052,7 @@ impl Lexicon {
     }
     fn ent(&self, p: usize) -> Ent {
         let n = self.core.n_ents();
-        if p < n { self.core.ent(p) } else { self.layer.as_ref().expect("a layer entry position").ents[p - n] }
+        if p < n { self.core.ent(p) } else { self.lay().expect("a layer entry position").ent(p - n) }
     }
     /// The string at a pool offset: the core's pool, or the layer's past its end.
     pub(crate) fn str_at(&self, off: u32, len: u32) -> WordBuf<'_> {
@@ -2876,7 +3063,7 @@ impl Lexicon {
         if off < cw {
             self.core.pool_str(off, len)
         } else {
-            WordBuf::Borrowed(&self.layer.as_ref().expect("a layer string offset").words[(off - cw) as usize..(off - cw + len) as usize])
+            self.lay().expect("a layer string offset").str_at(off - cw, len)
         }
     }
     fn word(&self, p: usize) -> WordBuf<'_> {
@@ -2884,7 +3071,7 @@ impl Lexicon {
         self.str_at(e.off, e.len)
     }
     pub(crate) fn n_readings(&self) -> usize {
-        self.core.n_readings() + self.layer.as_ref().map_or(0, |l| l.readings.len())
+        self.core.n_readings() + self.lay().map_or(0, LayerView::n_readings)
     }
     #[inline]
     pub(crate) fn key_of(&self, r: usize) -> KeyIds<'_> {
@@ -2893,7 +3080,7 @@ impl Lexicon {
     /// The keys of this lexicon's readings, for a loop that reads many (`Keys`).
     #[inline]
     pub(crate) fn keys(&self) -> Keys<'_> {
-        Keys { bytes: &self.core.bytes, readings: self.core.readings, key_pool: self.core.key_pool, layer: self.layer.as_ref() }
+        Keys { bytes: &self.core.bytes, readings: self.core.readings, key_pool: self.core.key_pool, layer: self.lay() }
     }
     pub(crate) fn syl_names(&self) -> &[String] {
         match &self.layer {
@@ -2909,23 +3096,12 @@ impl Lexicon {
         if let Some(r) = self.core.find(ids) {
             return Some(r);
         }
-        let l = self.layer.as_ref().filter(|l| bit(&l.filter, key_hash(ids)))?;
-        let at = |x: &Reading| KeyIds::Slice(&l.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize]);
-        l.readings.binary_search_by(|x| at(x).cmp_ids(ids)).ok().map(|i| self.core.n_readings() + i)
+        self.lay()?.find(ids).map(|i| self.core.n_readings() + i)
     }
     pub(crate) fn range(&self, r: usize) -> std::ops::Range<usize> {
-        let (c, n) = (&self.core, self.core.n_ents());
-        match &self.layer {
-            Some(l) if r >= c.n_readings() => {
-                let i = r - c.n_readings();
-                n + l.readings[i].start as usize..n + l.readings.get(i + 1).map_or(l.ents.len(), |x| x.start as usize)
-            }
-            Some(l) if bit(&l.over_bits, r) => {
-                let (_, s, k) = l.over[l.over.binary_search_by_key(&(r as u32), |o| o.0).expect("a replaced reading")];
-                n + s as usize..n + (s + k) as usize
-            }
-            _ => c.range(r),
-        }
+        let c = &self.core;
+        let of_layer = self.lay().and_then(|l| if r >= c.n_readings() { Some(l.own_range(r - c.n_readings())) } else { l.over_range(r) });
+        of_layer.map_or_else(|| c.range(r), |x| c.n_ents() + x.start..c.n_ents() + x.end)
     }
     /// The entry positions of the colloquial rows under the typed reading `syls` (docs/spec/decoder.md §8.7); `None` when it has none. The one way to them:
     /// the caller is who knows the switch (`Engine::set_tone3`, `--no-tone3`).
@@ -2993,9 +3169,9 @@ impl Lexicon {
     /// Whether `w` came in through overlay-add.tsv or an enabled pack and bopomola-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
     pub fn is_overlay_only(&self, w: &str) -> bool {
-        if let Some(l) = &self.layer {
-            if let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)) {
-                return bit(&l.overlay_bits, j);
+        if let Some(l) = self.lay() {
+            if let Some(j) = l.word_place(w, |p| self.word(p)) {
+                return bit(&l.l.overlay_bits, j);
             }
         }
         self.core.is_overlay_only(w)
@@ -3053,12 +3229,12 @@ impl Lexicon {
     /// Entry position of the by_word winner.
     fn winner(&self, w: &str) -> Option<usize> {
         let c = &self.core;
-        let mine = |l: &Layer| l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)).ok().map(|i| l.by_word[i] as usize);
-        match (c.word_index(w), &self.layer) {
+        let mine = |l: LayerView<'_>| l.word_place(w, |p| self.word(p)).map(|j| l.by_word(j) as usize);
+        match (c.word_index(w), self.lay()) {
             // The bit is set for every copied core entry's word; the layer's table has it only when a copy (or a row) is the winner.
-            (Ok(i), Some(l)) if bit(&l.over_words, i) => mine(l).or(Some(c.by_word_at(i) as usize)),
+            (Ok(i), Some(l)) if bit(&l.l.over_words, i) => mine(l).or(Some(c.by_word_at(i) as usize)),
             (Ok(i), _) => Some(c.by_word_at(i) as usize),
-            (Err(_), l) => l.as_ref().and_then(mine),
+            (Err(_), l) => l.and_then(mine),
         }
     }
     pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
@@ -3066,11 +3242,7 @@ impl Lexicon {
     }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {
-        let Some(l) = &self.layer else { return false };
-        l.by_word
-            .binary_search_by(|&p| self.word(p as usize).as_str().cmp(word))
-            .ok()
-            .is_some_and(|j| bit(&l.pack_bits, j))
+        self.lay().is_some_and(|l| l.word_place(word, |p| self.word(p)).is_some_and(|j| bit(&l.l.pack_bits, j)))
     }
     /// Read-only accessors of the prediction index (`predict::Index`), which shares this lexicon's words and readings.
     /// The `by_word` index of `w`, one numbering over both parts: the core's words first (their rank among the distinct words by bytes), then the
@@ -3080,13 +3252,12 @@ impl Lexicon {
         if let Ok(i) = c.word_index(w) {
             return Some(i as u32);
         }
-        let l = self.layer.as_ref()?;
-        l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)).ok().map(|i| (c.n_words() + i) as u32)
+        self.lay()?.word_place(w, |p| self.word(p)).map(|i| (c.n_words() + i) as u32)
     }
     pub(crate) fn word_by_wix(&self, wix: u32) -> WordBuf<'_> {
         let (c, wix) = (&self.core, wix as usize);
-        match &self.layer {
-            Some(l) if wix >= c.n_words() => self.word(l.by_word[wix - c.n_words()] as usize),
+        match self.lay() {
+            Some(l) if wix >= c.n_words() => self.word(l.by_word(wix - c.n_words()) as usize),
             _ => c.word(c.by_word_at(wix) as usize),
         }
     }
@@ -3098,6 +3269,10 @@ impl Lexicon {
     pub(crate) fn core_word_count(&self) -> usize {
         self.core.n_words()
     }
+    /// How many words the layer's table has: their numbers follow the core's.
+    pub(crate) fn layer_words(&self) -> usize {
+        self.lay().map_or(0, LayerView::n_words)
+    }
     pub(crate) fn main_ents(&self) -> usize {
         self.core.main_ents
     }
@@ -3106,18 +3281,18 @@ impl Lexicon {
         if p < n {
             return partition(c.n_readings(), |i| c.reading(i).start as usize <= p) - 1;
         }
-        let (l, q) = (self.layer.as_ref().expect("a layer entry position"), (p - n) as u32);
-        if q < l.readings.first().map_or(l.ents.len() as u32, |r| r.start) {
-            l.over[l.over.partition_point(|o| o.1 <= q) - 1].0 as usize
+        let (l, q) = (self.lay().expect("a layer entry position"), p - n);
+        if q < if l.n_readings() > 0 { l.start(0) } else { l.n_ents() } {
+            l.l.over[l.l.over.partition_point(|o| o.1 as usize <= q) - 1].0 as usize
         } else {
-            c.n_readings() + l.readings.partition_point(|r| r.start <= q) - 1
+            c.n_readings() + partition(l.n_readings(), |i| l.start(i) <= q) - 1
         }
     }
     /// The one-syllable readings: (syllable id, entry positions).
     /// Transient non-`Send`/non-`Sync` direct view over this lexicon's core (`TempMapped` when
     /// `CoreBytes::Cached`, unmapped immediately on `Drop`) for one-shot startup/build sweeps.
     pub(crate) fn startup_view(&self) -> LexStartupView<'_> {
-        LexStartupView { lex: self, core: self.core.startup_view() }
+        LexStartupView { lex: self, core: self.core.startup_view(), layer: self.pack_image().and_then(|p| p.image.temp_map()) }
     }
 
     pub(crate) fn single_readings(&self) -> Vec<(u32, std::ops::Range<usize>)> {

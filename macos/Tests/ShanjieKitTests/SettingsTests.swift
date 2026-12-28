@@ -1,4 +1,5 @@
 import AppKit
+import CShanjie
 import XCTest
 @testable import ShanjieKit
 @testable import ShanjieSettingsKit
@@ -317,6 +318,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(r.quote.quotePack)
         XCTAssertFalse(r.model.quotePack)
         XCTAssertEqual(r.shell.packMask, 29, "an unset quotePack must leave the mask at the ACG, IT, meme and beauty bits")
+        XCTAssertEqual(r.shell.packMask, UInt32(SHANJIE_PACK_DEFAULT), "the first settings are the packs packs-default.sjpk holds (docs/spec/pack-layer-binary.md §1)")
         let before = r.shell.engine
         r.model.setQuotePack(true)
         XCTAssertEqual(r.quote.quotePack, true)

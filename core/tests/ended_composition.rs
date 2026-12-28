@@ -212,6 +212,53 @@ fn words_of_the_user(path: impl Fn(&str) -> CString) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The words of the default packs read from `packs-default.sjpk` (docs/spec/pack-layer-binary.md) come out of the block cache as copies, where a layer built
+/// on the heap lends its own: a word that was typed leaves none of them behind.
+#[cfg(unix)]
+fn words_of_a_pack_in_its_file(root: &Path) {
+    let dir = std::env::temp_dir().join(format!("shanjie-ended-packs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
+        let f = f.unwrap();
+        if !["sjlx", "sjpi", "sjpk"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
+            std::os::unix::fs::symlink(f.path(), dir.join(f.file_name())).unwrap();
+        }
+    }
+    let (packs, lm) = (root.join("data/packs"), root.join("data/lm/bigram.sjlm"));
+    let write = |name: &str, b: Vec<u8>| core::lexbin::write_atomic(&dir.join(name), &b).unwrap();
+    write(core::engine::LEXICON_BIN_FILE, core::lexbin::build_image(&dir).unwrap());
+    write(core::engine::PREDIDX_BIN_FILE, core::predidx::build_image(&dir, &lm).unwrap());
+    write(core::engine::PACKIMG_BIN_FILE, core::packimg::build_image(&dir, &packs, &lm).unwrap());
+    let mut check_source = core::engine::Engine::new_with_packs(&dir, core::engine::Layout::Standard, Some((&packs, core::engine::PACK_DEFAULT))).unwrap();
+    check_source.load_lm(&lm).unwrap();
+    check(check_source.packimg_source() == "mmap", || "premise: the packs are read from their file".into());
+    drop(check_source);
+
+    let c = |p: &Path| CString::new(p.to_str().unwrap()).unwrap();
+    let mark = Mark::text("貝魯梅伯");
+    // SAFETY: the handle and the outputs are made, used and freed once, here, on this thread.
+    unsafe {
+        let (mut e, mut o) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!(shanjie_engine_new_packs(c(&dir).as_ptr(), 0, c(&packs).as_ptr(), core::engine::PACK_DEFAULT, &mut e), 0);
+        assert_eq!(shanjie_engine_load_lm(e, c(&lm).as_ptr()), 0);
+        assert_eq!(shanjie_engine_set_prediction(e, 1, &mut o), 0);
+        shanjie_output_free(o);
+        assert_eq!(shanjie_engine_set_learning(e, 0), 0);
+        let before = mark.find().len();
+        for end in ENDS {
+            let shown = "1o4xj3ao61i6".chars().map(|c| key(e, CHAR, c, 0)).last().unwrap();
+            check(shown == "貝魯梅伯" && mark.find().len() > before, || "premise: the pack's word is shown".into());
+            drop(shown);
+            check(end_with(e, end), || format!("premise: a pack's word, {end}: ended"));
+            let found = mark.find();
+            check(found.len() <= before, || format!("a pack's word, {end}: {found:?} (block size, offset), {before} before it was typed"));
+        }
+        shanjie_engine_free(e);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "searches the whole heap many times: release build only")]
 fn nothing_of_an_ended_composition_is_on_the_heap() {
@@ -284,4 +331,6 @@ fn nothing_of_an_ended_composition_is_on_the_heap() {
     check(unseen.is_empty(), || format!("premise: no piece is found while these are open: {:?}", unseen.iter().map(|&n| cases[n].1).collect::<Vec<_>>()));
     // In this test and not in one of its own: two at once would find each other's blocks.
     words_of_the_user(path);
+    #[cfg(unix)]
+    words_of_a_pack_in_its_file(root);
 }

@@ -172,6 +172,8 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 #define SHANJIE_PACK_LEGAL 64u   // bit6: the law and regulation pack, docs/spec/lexicon-and-packs.md §4.1
 #define SHANJIE_PACK_ASTRO 128u  // bit7: the astrology and divination pack, docs/spec/lexicon-and-packs.md §4.1, §12
 #define SHANJIE_PACK_ACGMEME 256u // bit8: the anime meme quotes pack, docs/spec/lexicon-and-packs.md §4.1, §13
+#define SHANJIE_PACK_DEFAULT 29u // the packs that are on when nobody chose any (ACG, IT+AI, meme, beauty): the mask data_dir/packs-default.sjpk is made
+                                 // for (docs/spec/pack-layer-binary.md); with any other the packs' files are read
 // acg-pack (docs/spec/lexicon-and-packs.md §4.1, §4.2): word packs. packs is a bit mask (SHANJIE_PACK_ACG = ACG, packs_dir/acg-add.tsv;
 //   SHANJIE_PACK_QUOTES = classic quotes, packs_dir/quotes-add.tsv; SHANJIE_PACK_IT = IT+AI, packs_dir/it-add.tsv; SHANJIE_PACK_MEME = meme, packs_dir/meme-add.tsv; SHANJIE_PACK_BEAUTY = beauty, packs_dir/beauty-add.tsv; SHANJIE_PACK_MEDICAL = medical, packs_dir/medical-add.tsv; SHANJIE_PACK_LEGAL = legal, packs_dir/legal-add.tsv; SHANJIE_PACK_ASTRO = astrology and divination, packs_dir/astro-add.tsv; SHANJIE_PACK_ACGMEME = anime meme quotes, packs_dir/acgmeme-add.tsv; the files are read
 //   in that order (ACG, quotes, IT, meme, beauty, medical, legal, astro, acgmeme), the bits combine; a pack's optional <pack>-protect.tsv is read with it, only when that pack's -add.tsv is there, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);

@@ -14,7 +14,7 @@ impl<'i> Scan<'i> {
     pub(crate) fn new(idx: &'i Index) -> Scan<'i> {
         let live = |i: usize| idx.layer.as_ref().is_none_or(|l| l.dead_ents[i / 64] >> (i % 64) & 1 == 0);
         let core = idx.core.ents.iter().enumerate().filter(|x| live(x.0)).map(|x| Hit(x.1, false));
-        let mut hits: Vec<Hit> = core.chain(idx.layer.iter().flat_map(|l| l.ents.iter().map(|e| Hit(*e, true)))).collect();
+        let mut hits: Vec<Hit> = core.chain(idx.layer.iter().flat_map(|l| l.ents.iter().map(|e| Hit(e, true)))).collect();
         let word = |h: Hit| idx.hword(h);
         hits.sort_by(|a, b| idx.tier_order(&word, (a.0.lp, *a), (b.0.lp, *b)));
         let mut under: HashMap<Vec<char>, Vec<u32>> = HashMap::new();

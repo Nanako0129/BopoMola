@@ -827,7 +827,7 @@ pub(crate) fn parse(bytes: CoreBytes) -> R<Core> {
 }
 
 /// Whether `n` has the form of a syllable name (invariant 5): nonempty, at most `MAX_SYL_BYTES`, no `-`, no control character.
-fn name_ok(n: &str) -> bool {
+pub(crate) fn name_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= MAX_SYL_BYTES && !n.contains('-') && !n.chars().any(char::is_control)
 }
 
@@ -985,7 +985,7 @@ impl Core {
     }
 }
 
-enum OpenSource {
+pub(crate) enum OpenSource {
     File(std::fs::File, std::fs::Metadata),
     NotFound,
     NotRegular,
@@ -993,7 +993,7 @@ enum OpenSource {
 }
 
 /// Opens `path` once with `O_NONBLOCK` on Unix (preventing FIFOs from blocking) and verifies `fstat` (`meta.is_file()`).
-fn open_source(path: &Path) -> OpenSource {
+pub(crate) fn open_source(path: &Path) -> OpenSource {
     #[cfg(unix)]
     let res = {
         use std::os::unix::fs::OpenOptionsExt;

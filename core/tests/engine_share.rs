@@ -6,8 +6,9 @@ use core::engine::*;
 use core::lm::Profile;
 use std::path::{Path, PathBuf};
 
+/// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds the three precompiled files.
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 fn data() -> PathBuf {
     root().join("data/lexicon")
@@ -30,6 +31,15 @@ fn from_files_in(data: &Path, pack_dir: &Path, mask: u32) -> Engine {
     e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
     e
+}
+
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
+/// prove nothing.
+#[test]
+fn the_mapped_run_reads_the_packs_from_their_file() {
+    if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
+        assert_eq!(from_files(&packs(), PACK_DEFAULT).packimg_source(), "mmap");
+    }
 }
 
 /// `share` on this thread, `new_shared` on another, the engine handed back.
@@ -278,7 +288,7 @@ fn medical_fixture() -> (PathBuf, PathBuf) {
     };
     for f in std::fs::read_dir(data()).unwrap() {
         let f = f.unwrap();
-        if f.file_name() != "word-boost.tsv" && f.file_type().unwrap().is_file() {
+        if f.file_name() != "word-boost.tsv" && f.path().is_file() {
             link(&f.path(), &data_d.join(f.file_name()));
         }
     }
@@ -401,7 +411,8 @@ fn data_copy(name: &str) -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     for f in std::fs::read_dir(data()).unwrap() {
         let f = f.unwrap();
-        if f.file_type().unwrap().is_file() {
+        // A link is followed: the mirror of `SHANJIE_TEST_ROOT` holds links.
+        if f.path().is_file() {
             std::fs::copy(f.path(), d.join(f.file_name())).unwrap();
         }
     }
