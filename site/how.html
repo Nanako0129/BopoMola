@@ -188,8 +188,19 @@
 </div>
 <p class="note">在 Ubuntu（x86_64）的 Hyper-V 虛擬機裡，用各版原始碼建置引擎，在獨立的 IBus 工作階段打 5 句聊天句，量引擎程序 <code>bopomola-engine</code> 的 RSS（含映射進來的模型與詞庫檔頁）：每秒取樣，打字中取整段的中位數，停手後取 100 秒中最後 30 秒的中位數；每版兩趟，表中兩個數字是兩趟。Linux 沒有「速度優先」開關。</p>
 
-<h3>速度</h3>
-<p>每鍵速度改用更貼近實際打字的量法（按鍵到字出現、按鍵到畫面不再變），各版本重新量測中，量完補在這裡。</p>
+<h3 id="speed">速度（v1.4.0，2026-12-28）</h3>
+<div class="table">
+<table class="mem-runs">
+<thead><tr><th>Apple M6，聊天設定</th><th class="num">按鍵到組字更新：p50／p95</th><th class="num">按鍵到畫面不再變：p50／p95／p99</th></tr></thead>
+<tbody>
+<tr><td>v1.4.0（預設：記憶體優先）</td><td class="num">0.03／0.62 ms</td><td class="num">0.25／1.03／11.82 ms</td></tr>
+<tr><td>v1.3.2（預設：記憶體優先）</td><td class="num">0.02／0.98 ms</td><td class="num">1.95／7.88／15.08 ms</td></tr>
+<tr><td>v1.4.0（開「速度優先」）</td><td class="num">0.02／0.32 ms</td><td class="num">0.09／0.45／9.37 ms</td></tr>
+<tr><td>v1.3.2（開「速度優先」）</td><td class="num">0.02／0.43 ms</td><td class="num">0.68／3.54／9.98 ms</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 MacBook Pro（Apple M6）閒置時，用標準排列逐鍵重播開發集 302 句，新舊兩版交錯量三輪取中位數。只量引擎，不含畫面繪製與系統的輸入法框架。「畫面不再變」包含背景算好的預測與語意校正；最慢的 1% 主要是語意校正的時間，兩版差別較小。引擎載入詞庫與模型的時間從 v1.3.2 的 745 ms 變成 977 ms（重複載入 5 次的中位數），只在輸入法啟動時發生一次。</p>
 
 <h3 id="memory">記憶體組成（v1.4.0）</h3>
 <p>v1.4.0 預設<strong>記憶體優先</strong>：模型與詞庫檔用到哪一段才讀那一段，不整份留在記憶體裡。善解用的記憶體分成兩塊：<strong>核心引擎</strong>把注音變成字，三個平台共用同一份 Rust 程式；<strong>介面與平台外殼</strong>接收按鍵、畫候選窗，每個平台各寫一份。下表是 macOS 輸入法程序的 <code>phys_footprint</code>（活動監視器的「記憶體」欄）。</p>
@@ -198,12 +209,12 @@
 <thead><tr><th>區塊</th><th>包含項目</th><th class="num">剛打完字（MiB）</th><th class="num">停手 100 秒後（MiB）</th></tr></thead>
 <tbody>
 <tr><td>核心引擎</td><td>詞庫與詞包、語言模型與預測索引、會意重排的工作緩衝區</td><td class="num">16.5</td><td class="num">4.1</td></tr>
-<tr><td>介面與平台外殼</td><td>候選窗的圖形緩衝區與玻璃效果、字型快取、AppKit 與輸入法框架、Swift 執行環境</td><td class="num">11.3</td><td class="num">11.0</td></tr>
+<tr><td>介面與平台外殼</td><td>AppKit 與輸入法框架、字型快取、Swift 執行環境；量的時候候選窗已經收起</td><td class="num">11.3</td><td class="num">11.0</td></tr>
 <tr><td><strong>整個輸入法程序</strong></td><td>兩塊合計</td><td class="num"><strong>27.8</strong></td><td class="num"><strong>15.1</strong></td></tr>
 </tbody>
 </table>
 </div>
-<p>停手 60 秒後，引擎會釋放會意的工作緩衝區與解碼快取，介面也會釋放已收起的候選窗的圖形緩衝區。設定視窗是另一支程式，打開設定時才執行，三個平台都一樣，所以不算在輸入法程序裡。三個平台的介面放在不同的地方：</p>
+<p>停手 60 秒後，引擎會釋放會意的工作緩衝區與解碼快取。設定視窗是另一支程式，打開設定時才執行，三個平台都一樣，所以不算在輸入法程序裡。三個平台的介面放在不同的地方：</p>
 <div class="table">
 <table>
 <thead><tr><th>平台</th><th>核心引擎在哪裡</th><th>候選窗由誰畫</th></tr></thead>
@@ -217,7 +228,7 @@
 <p>上面 Windows 背景程式與 Linux 引擎程序的數字都不含候選窗。</p>
 
 <h4>核心引擎的組成</h4>
-<p>下圖與下表是 v1.4.0 引擎依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>16.5 MiB</strong>；同條件下 v1.3.2 為 21.5 MiB）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
+<p>下圖與下表是 v1.4.0 引擎依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>16.5 MiB</strong>；同條件下 v1.3.2 為 21.3 MiB）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
 
 <figure class="mem-chart-card" aria-label="善解 v1.4.0 引擎記憶體組成比例圖">
   <div class="mem-bar-group">

@@ -173,7 +173,7 @@ function front(){ /* 沒有任何一點同時比它省又比它準，才在前�
   var k=YS[yi].k,m=YS[yi].m;return V.map(function(_,i){return i}).filter(function(i){return!V.some(function(q,j){return j!==i&&q[m]<=V[i][m]&&q[k]>=V[i][k]&&(q[m]<V[i][m]||q[k]>V[i][k])})}).sort(function(a,b){return V[a][m]-V[b][m]})}
 function near(i,xy){var o=V.map(function(_,j){return j}).filter(function(j){return j!==i});o.sort(function(a,b){var d=function(j){return Math.hypot(xy[j][0]-xy[i][0],xy[j][1]-xy[i][1])};return d(a)-d(b)});return o.slice(0,2)}
 function scat(){
-  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。實際打字時：")+TRI;
+  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。這個重播直接從文字詞庫重建詞庫與索引，不使用 App 隨附的預編譯檔，所以記憶體比實際使用時高。實際打字時：")+TRI;
   if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","各家輸入法效率前沿（"+NEXT+" 後 Project Key 5,700 句預留位）"),E("p","",NEXT+" 發版後，將以 Project Key 5,700 句評測方式重跑各家輸入法，量測記憶體與整句正確率並繪製跨輸入法 Pareto 效率前沿。"));
     var p=E("p");add(p,document.createTextNode("正式實測欄位預留："),E("span","slot","Project Key <branch>@<sha>"));add(w,p);area.appendChild(w);read.textContent="量測基準：各輸入法都量 RSS 與 phys_footprint；包含多程序之輸入法將各程序峰值加總。";return}
   if(!ALL.length){read.textContent=failed?MISSING:"正在讀取各版數字。";return}

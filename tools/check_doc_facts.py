@@ -230,6 +230,18 @@ class Facts:
         self.place(INDEX, "macOS 記憶體為 {} 真 App 打字中的尖峰，Windows 是 {} MSI 背景程式打完第 5 句的快照，Linux 是 {} 引擎打字中的中位數", version, win_version, lin_version)
         self.check_homepage_script()
 
+    def check_speed(self) -> None:
+        """The delay per key both READMEs give: the p95 of the first row of the speed table of how.html."""
+        heading = self.first(MEMORY, rf'<h3 id="speed">速度（({VERSION})，\d{{4}}-\d\d-\d\d）</h3>', "the speed table")
+        row = next(iter(self.table(heading)), []) if heading else []
+        cells = [re.findall(r"\d+\.\d+", c) for c in row[1:]]
+        if [len(c) for c in cells] != [2, 3] or not row[0].startswith(heading[1]):
+            self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, with p50／p95 and p50／p95／p99")
+            return
+        values = heading[1], cells[0][1], cells[1][1]
+        self.place("README.md", "每鍵到組字更新的 p95 為 `{} ms`、到畫面不再變為 `{} ms`（{}，", values[1], values[2], values[0])
+        self.place("README.en.md", "the p95 per key is **{} ms** until the composition updates and **{} ms** until the display stops changing ({},", values[1], values[2], values[0])
+
     def check_homepage_script(self) -> None:
         """MEMORY of the homepage's script, from which it computes every other figure: the rows of how.html, both settings, every run."""
         order = re.findall(r'^ ?\[?\{"n":"(\w+)"', self.read(SCRIPT), re.M)
@@ -531,7 +543,7 @@ class Facts:
 
     def check(self) -> list[str]:
         self.check_version()
-        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown")):
+        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown"), (self.check_speed, "the speed table")):
             try:
                 tables()
             except (ValueError, IndexError) as exc:

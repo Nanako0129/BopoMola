@@ -194,7 +194,10 @@
         <li>預測列改讀隨附的索引檔，不再於載入時另外建表（<a href="https://github.com/Nanako0129/BopoMola/pull/634">#634</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/640">#640</a>）；載入與切換詞包時少配置大量零碎記憶體（<a href="https://github.com/Nanako0129/BopoMola/pull/585">#585</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/613">#613</a>）；雙拼與漢語拼音每一鍵的工作量減少（<a href="https://github.com/Nanako0129/BopoMola/pull/623">#623</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/628">#628</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/629">#629</a>）。</li>
         <li>用標準或倚天排列打有標點的長句時，語意校正會沿用前面沒有變動的那幾段分數，每一鍵要算的更少（<a href="https://github.com/Nanako0129/BopoMola/pull/638">#638</a>）。</li>
         <li>Windows 與 Linux 用注音或雙拼連續打字時，語意校正會留用前幾鍵算過的部分，只計算新打的字，選字結果不變；游標前的文字不長時省得最多（<a href="https://github.com/Nanako0129/BopoMola/pull/549">#549</a>）。</li>
-        <li>〔待填：三平台記憶體與每鍵時間的實測〕</li>
+        <li>macOS 打字中，輸入法程序的 <code>phys_footprint</code> 尖峰從 41.3／38.7 MiB 降到 31.4／25.0／28.1 MiB；停手 100 秒後從 27.5／27.4 MiB 降到 18.9／12.2／15.1 MiB（預設設定，真 App 打 5 句，每個數字是一趟）。</li>
+        <li>Windows 背景程式打完字當下的私有提交量從 37 MiB 降到 23 MiB，停手 100 秒後從 22 MiB 降到 12 MiB。</li>
+        <li>在 Apple M6 上只算引擎，打標準注音時每鍵到組字更新的 p95 從 0.98 ms 降到 0.62 ms，到畫面不再變從 7.88 ms 降到 1.03 ms（開發集，聊天設定，預設的記憶體優先）。</li>
+        <li>輸入法啟動時，引擎載入詞庫與模型的時間變長：Apple M6 上從 745 ms 變成 977 ms，載入當下的記憶體高點也較高，載完就放掉。</li>
       </ul>
     </li>
     <li><strong>跨版本正確率比較</strong>（v1.3.2 → v1.4.0，出貨設定；公開集合逐格數字見 <a href="/benchmark">基準測試</a>）：

@@ -234,6 +234,16 @@ class DocFactsTests(unittest.TestCase):
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
 
+    def test_the_speed_table(self) -> None:
+        how = self.texts[HOW]
+        for old, new in (("0.02／0.98 ms", "0.02／0.97 ms"), ("1.95／7.88／15.08 ms", "1.95／7.89／15.08 ms"), ('id="speed">速度（v1.3.1', 'id="speed">速度（v1.3.0')):
+            with self.subTest(new):
+                changed = how.replace(old, new) if "速度" not in old else how.replace(old, new).replace("<tr><td>v1.3.1（預設：記憶體優先）</td><td class=\"num\">0.02", "<tr><td>v1.3.0（預設：記憶體優先）</td><td class=\"num\">0.02")
+                errors = self.check({HOW: changed})
+                self.refused(errors, "README.md:")
+                self.refused(errors, "README.en.md:")
+        self.refused(self.replaced(HOW, "1.95／7.88／15.08 ms", "1.95／7.88 ms"), "the first row of the speed table should be")
+
     def test_tables_of_another_shape(self) -> None:
         how = self.texts[HOW]
         start = how.index("，Windows）</h3>")
