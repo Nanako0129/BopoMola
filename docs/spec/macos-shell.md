@@ -285,7 +285,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 善解設定… | `openSettings` | 開設定視窗（§9） |
 | 自訂詞… | `openUserWords` | 開設定視窗的「選字記憶」頁並直接打開自訂詞的清單（§9.3）；設定視窗已經開著時也一樣 |
 | 清除選字記憶… | `clear` | 走確認視窗（下） |
-| 不要備份選字記憶與自訂詞 | `toggleBackup` | 對學習資料夾設 `isExcludedFromBackup`（兩個檔都在裡面） |
+| 不要備份選字記憶與自訂詞 | `excludeBackup(Bool)` | 對學習資料夾設 `isExcludedFromBackup`（兩個檔都在裡面）；要設的值在建選單時決定，兩個值各有自己的 selector |
 | 選字記憶無法存檔 | 無 | 只在核心回報寫入失敗或資料夾開不了時出現 |
 
 - 影響核心選字的開關在擁有者組字中切換：核心重算並回傳快照，擁有組字的 session 立刻顯示（例如「搞完這波」與「睪丸這波」之間馬上變）；不是擁有者的 session 按選單不改別人的組字（圈選中例外，§4）。
@@ -508,7 +508,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
   - **sheet 關掉就丟掉清單**，還在路上的回應不收。鍵盤與 VoiceOver 的焦點在移除後移到下一列（沒有就上一列，再沒有就搜尋框），等回應時使用者已經走到別列的「移除」或搜尋框就不動；「讀取中…」與結果用系統的 announcement 報讀。
 - 狀態列只有「學習已暫停（安全輸入）」與「選字記憶無法存檔」；「學習已暫停（此 App）」取自某一個輸入 session 的 client，設定視窗不屬於任何 session，所以只留在選單。
 
-**view model 與同步**：`SettingsModel`（`ShanjieSettingsKit/SettingsModel.swift`，`ObservableObject`）是 view model，SwiftUI 畫面只綁定它；它依賴協定 `SettingsBackend`，自己不碰 `Shell`。它顯示的值全部來自最後一份快照，每個 setter 送一個指令。兩個實作：設定程式的 `RemoteBackend` 走 §9.4 的 pipe；`LocalSettingsBackend`（`ShanjieKit/Settings.swift`）在同一個程序裡直接呼叫 `SettingsHost`，只給 `ShanjieKitTests` 經由真正的 C 核心測。輸入法端的 `SettingsHost` 把每個指令交給和選單相同的 `Shell` setter；`Shell` 在任何設定改變時發程序內通知 `didChangeSettings`，`SettingsHost` 收到就送一份新快照（每次通知都送，拖滑桿也是，所以快照不讀外部狀態）。外部狀態（安全輸入、備份旗標、核心的寫入狀態、更新的通知權限）沒有通知，只在設定程式送 `refreshExternal`（視窗成為 key window 時；sheet 是另一個視窗，成為 key 時也送）與連線剛建立時讀，結果放在 `status`；視窗改備份旗標、診斷紀錄開關、清除或改了自訂詞之後也立刻重送 `status`。自訂詞的 sheet 開著時，`status` 裡的 `userWords` 和手上清單的任何一項不同（不只版本：檔案不能用的原因可以在版本不變時換掉），就整份重取；有動作還沒收到回應時不取，反正回應之後會取。
+**view model 與同步**：`SettingsModel`（`ShanjieSettingsKit/SettingsModel.swift`，`ObservableObject`）是 view model，SwiftUI 畫面只綁定它；它依賴協定 `SettingsBackend`，自己不碰 `Shell`。它顯示的值全部來自最後一份快照，每個 setter 送一個指令。兩個實作：設定程式的 `RemoteBackend` 走 §9.4 的 pipe；`LocalSettingsBackend`（`ShanjieKit/Settings.swift`）在同一個程序裡直接呼叫 `SettingsHost`，只給 `ShanjieKitTests` 經由真正的 C 核心測。輸入法端的 `SettingsHost` 把每個指令交給和選單相同的 `Shell` setter；`Shell` 在任何設定改變時發程序內通知 `didChangeSettings`，`SettingsHost` 收到就送一份新快照（每次通知都送，拖滑桿也是，所以快照不讀外部狀態）。外部狀態（安全輸入、核心的寫入狀態、更新的通知權限）沒有通知，只在設定程式送 `refreshExternal`（視窗成為 key window 時；sheet 是另一個視窗，成為 key 時也送）與連線剛建立時讀，結果放在 `status`；視窗改診斷紀錄開關、清除或改了自訂詞之後也立刻重送 `status`。備份旗標不當場讀（`docs/spec/learning.md` §11.1）：`status` 帶記住的值，`refreshExternal` 另外在背景問一次，答案不同、或改旗標有了結果（成功或失敗）時由 `Shell.onBackupExcluded` 再送一次 `status`。自訂詞的 sheet 開著時，`status` 裡的 `userWords` 和手上清單的任何一項不同（不只版本：檔案不能用的原因可以在版本不變時換掉），就整份重取；有動作還沒收到回應時不取，反正回應之後會取。
 
 驗證（`SettingsTests`）：每個控制項改的是和選單同一個 store 與 setter（`testPredictionFromTheWindowReachesStoreAndMenu`、`testAbbreviationFromTheWindowReachesStoreAndMenuAndFollowsPrediction`、`testEnglishFromTheWindowReachesStoreAndMenu`、`testEnglishIsGreyedInTheEtenLayout`、英文三個選項的案例、`testRerankFromTheWindowReachesMenuAndFollowsDemote`、`testDemoteFromTheWindowReachesStoreAndMenu`、`testLayoutPickerCallsSelectLayout`、詞包案例、`testBackupSwitchAndClear`）、`testStatusRows`、`testExternalStateIsReadOnRequest`；選單改了 model 跟著變。自訂詞：`UserWordsModelTests`（輸入法那一端由測試扮演：文字與狀態表逐字比對、分頁、版本變動、交錯或晚到的頁與結果、逾時、回到前景、排隊與放棄的移除、列的識別、連點與按住、確認視窗的版本、「完成」等什麼、每一種結果的文字）、`UserWordsSettingsTests`（真的核心與暫存資料夾：四個指令、舊版本不動檔案、每個顯示出來的按鈕都有用）。畫面本身（在設定程式的 target，沒有測試）只能實機看。
 

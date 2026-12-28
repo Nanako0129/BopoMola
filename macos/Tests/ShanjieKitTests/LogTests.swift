@@ -100,7 +100,7 @@ final class LogTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: learning) }
         let runner = HeldRerankRunner()
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
-                          learningDirectory: learning, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(true), rerankRunner: runner, profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+                          learningDirectory: learning, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(true), rerankRunner: runner, profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: ImmediateBackupFlag())
         let c = Controller(shell, bundle: bundleMarker)
         c.client.before = leftText
         c.session.activate()                            // profile from a marked bundle ID
@@ -157,7 +157,7 @@ final class LogTests: XCTestCase {
         c.type("su3")
         runner.drain()
         c.session.selectLayout(.eten) // commits and switches the engine
-        for action: MenuEntry.Action in [.clear, .toggleBackup, .toggleBackup] {
+        for action: MenuEntry.Action in [.clear, .excludeBackup(true), .excludeBackup(false)] {
             c.session.perform(action)                   // S4 menu: clear, backup exclusion
         }
         // docs/spec/macos-shell.md §5.5: the per-app switch twice (stored, then removed as equal to the built-in rule), once more

@@ -513,6 +513,7 @@ func runServer() -> Never {
     let panel = CandidatePanelAdapter()
     let shiftHint = ShiftHintAdapter()
     let englishNotice = EnglishNoticeAdapter()
+    let backupFlag = QueueBackupFlag()
     App.shell = Shell(
         resources: resources.absoluteURL, panel: panel,
         isSecureInput: { IsSecureEventInputEnabled() }, layoutStore: DefaultsLayoutStore(),
@@ -530,7 +531,10 @@ func runServer() -> Never {
         predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner(),
         // docs/spec/privacy.md §6: the imported scheme file in the container, next to (not inside) the learning folder.
         shuangpinStore: DefaultsShuangpinStore(), shuangpinFileStore: Shell.shuangpinSchemesURL().map { DiskShuangpinFileStore(directory: $0) },
-        simplifiedOutputStore: DefaultsSimplifiedOutputStore(), assetModeStore: DefaultsAssetModeStore())
+        simplifiedOutputStore: DefaultsSimplifiedOutputStore(), assetModeStore: DefaultsAssetModeStore(), backupFlag: backupFlag)
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+        MainActor.assumeIsolated { backupFlag.finishChanges() }
+    }
     App.shell?.onTrimMemory = {
         panel.trimIfHidden()
         shiftHint.trimIfHidden()

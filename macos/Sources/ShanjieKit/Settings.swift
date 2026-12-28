@@ -38,6 +38,7 @@ public final class SettingsHost {
         observer = NotificationCenter.default.addObserver(forName: Shell.didChangeSettings, object: shell, queue: .main) {
             [weak self] _ in MainActor.assumeIsolated { self?.sendSnapshot() }
         }
+        shell.onBackupExcluded = { [weak self] in self?.sendStatus() }  // not read on the change notification
         updatesSink = shell.updates?.objectWillChange.sink { [weak self] _ in
             // objectWillChange fires before the value changes: read it on the next turn.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.sendUpdates() } }
@@ -118,7 +119,7 @@ public final class SettingsHost {
         return s
     }
 
-    /// State the Shell does not announce: secure input, the backup flag (a resourceValues read), the core's write status, the log.
+    /// State the Shell does not announce: secure input, the backup flag (as last read), the core's write status, the log.
     public func status() -> SettingsStatus {
         var s = SettingsStatus()
         s.backupExcluded = shell.backupExcluded
@@ -150,8 +151,7 @@ public final class SettingsHost {
         case .set(let change): apply(change)
         case .clearLearning: shell.confirmAndClear { [weak self] in self?.sendStatus() }  // the "cannot save" row may change
         case .setBackupExcluded(let on):
-            shell.setBackupExcluded(on)
-            sendStatus()  // not read on the change notification
+            shell.setBackupExcluded(on)  // answered later, set or not: `onBackupExcluded`
         case .removeAppProfile(let bundle):
             // Only one of the stored profiles; anything else is dropped (§1.2).
             guard shell.appProfiles[bundle] != nil else { return }
@@ -189,6 +189,7 @@ public final class SettingsHost {
         case .resetHalfPunctMask: shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask)
         case .refreshExternal:
             sendStatus()
+            shell.readBackupExcluded()  // answered later: `onBackupExcluded`
             // docs/spec/install-and-update.md §3.8: the user may have just changed it in System Settings and come back.
             shell.updates?.refreshPermission()
         // Each of these is answered, whatever it is (docs/spec/macos-shell.md §9.4): the window waits for it.

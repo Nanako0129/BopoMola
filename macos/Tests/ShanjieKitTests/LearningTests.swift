@@ -20,7 +20,7 @@ final class LearningTests: XCTestCase {
 
     private func makeShell(gate: Gate = Gate(), learning: URL? = nil, dialogs: FakeDialogs = FakeDialogs()) -> Shell {
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { gate.secure },
-                          layoutStore: MemoryLayoutStore(), learningDirectory: learning, dialogs: dialogs, demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+                          layoutStore: MemoryLayoutStore(), learningDirectory: learning, dialogs: dialogs, demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: ImmediateBackupFlag())
         XCTAssertNotNil(shell.engine)
         return shell
     }
@@ -430,17 +430,17 @@ final class LearningTests: XCTestCase {
     func testBackupIsOnByDefaultAndTheExclusionSurvivesAClear() throws {
         let dir = TestLearning.directory()
         let c = Controller(makeShell(learning: dir))
-        let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
         let excluded = { try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup }
         XCTAssertEqual(toggle()?.checked, false, "backed up by default (docs/spec/learning.md §10.6)")
         XCTAssertEqual(try excluded(), false)
-        c.session.perform(.toggleBackup)
+        click(c)
         XCTAssertEqual(try excluded(), true, "set on the directory")
         XCTAssertEqual(toggle()?.checked, true)
         c.session.perform(.clear)
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path), "the directory stays")
         XCTAssertEqual(try excluded(), true, "a clear keeps the flag")
-        c.session.perform(.toggleBackup)
+        click(c)
         // Clearing the flag soon after setting it can reach the file system a few ms after setResourceValues returns
         // (measured: a fresh read right after said true in 12 of 400 runs with no gap, none with 50 ms or more;
         // the slowest clear seen, under load, landed after about 740 ms), so wait for it to land before the two reads.
@@ -452,6 +452,197 @@ final class LearningTests: XCTestCase {
         }
         XCTAssertEqual(try excluded(), false)
         XCTAssertEqual(toggle()?.checked, false)
+    }
+
+    /// 不要備份選字記憶與自訂詞, as a menu built now has it.
+    private func click(_ c: Controller, line: UInt = #line) {
+        guard let action = c.session.menu.first(where: { $0.title == MenuText.excludeBackup })?.action else { return XCTFail("no such item", line: line) }
+        c.session.perform(action)
+    }
+
+    private func makeShell(flag: BackupFlag, learning: URL) -> Shell {
+        Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: learning, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: flag)
+    }
+
+    /// docs/spec/learning.md §11.1: the system can take long to answer, and it asks for the menu whenever an app comes to the front. The menu shows
+    /// what is known and does not wait.
+    func testTheMenuNeverWaitsForTheBackupFlag() {
+        let flag = HeldBackupFlag()
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        var now: TimeInterval = 100
+        shell.uptime = { now }
+        let c = Controller(shell)
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
+        XCTAssertEqual(flag.asked, 1, "once, when the shell is made")
+        for _ in 0..<3 { XCTAssertEqual(toggle()?.checked, false, "no answer yet") }
+        XCTAssertEqual(flag.asked, 1)
+        flag.answerRead(true)
+        XCTAssertEqual(toggle()?.checked, true)
+        XCTAssertEqual(flag.asked, 1)
+        // Another program may have changed it: a menu a minute later has it read for the next one.
+        now += Shell.backupFlagFresh - 1
+        _ = toggle()
+        XCTAssertEqual(flag.asked, 1)
+        now += 1
+        XCTAssertEqual(toggle()?.checked, true, "this menu does not wait")
+        XCTAssertEqual(flag.asked, 2)
+        flag.answerRead(false)
+        XCTAssertEqual(toggle()?.checked, false)
+        XCTAssertEqual(flag.asked, 2)
+    }
+
+    func testTheBackupCheckmarkMovesOnlyWhenTheFlagWasSet() {
+        let flag = HeldBackupFlag()
+        let c = Controller(makeShell(flag: flag, learning: TestLearning.directory()))
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
+        flag.answerRead(false)
+        click(c)
+        XCTAssertEqual(flag.pendingWrites, [true])
+        XCTAssertEqual(toggle()?.checked, false, "not set yet")
+        flag.answerWrite(false)
+        XCTAssertEqual(toggle()?.checked, false, "a failure leaves it as it was")
+        click(c)
+        flag.answerWrite(true)
+        XCTAssertEqual(toggle()?.checked, true)
+        click(c)
+        XCTAssertEqual(flag.pendingWrites, [false])
+    }
+
+    /// The value can move between the menu and the click, and another session can build a menu meanwhile: the item keeps what it showed.
+    func testAClickDoesWhatTheMenuShowed() throws {
+        let flag = HeldBackupFlag()
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        let c = Controller(shell), other = Controller(shell)
+        let item = { (c: Controller) in try XCTUnwrap(c.session.menu.first { $0.title == MenuText.excludeBackup }) }
+        let early = try item(c)
+        XCTAssertFalse(early.checked)
+        flag.answerRead(true)
+        let late = try item(other)
+        XCTAssertTrue(late.checked)
+        c.session.perform(try XCTUnwrap(early.action))
+        XCTAssertEqual(flag.pendingWrites, [true], "the unchecked item was clicked: do not back up")
+        other.session.perform(try XCTUnwrap(late.action))
+        XCTAssertEqual(flag.pendingWrites, [true, false])
+    }
+
+    /// Right after a change the system can still give the old answer.
+    func testAnOldAnswerDoesNotUndoAChange() {
+        let flag = HeldBackupFlag()
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        var now: TimeInterval = 100
+        shell.uptime = { now }
+        shell.setBackupExcluded(true)
+        flag.answerRead(false)  // the question from the start, answered while the change is on its way
+        XCTAssertEqual(flag.pendingReads, 0, "not asked while a change is on its way")
+        flag.answerWrite(true)
+        XCTAssertTrue(shell.backupExcluded)
+        now += Shell.backupFlagSettling - 1
+        shell.readBackupExcluded()
+        XCTAssertEqual(flag.pendingReads, 0, "too soon")
+        now += 1
+        shell.readBackupExcluded()
+        XCTAssertEqual(flag.pendingReads, 1, "another program may have changed it since")
+        flag.answerRead(false)
+        XCTAssertFalse(shell.backupExcluded)
+
+        let late = HeldBackupFlag()
+        let other = makeShell(flag: late, learning: TestLearning.directory())
+        other.setBackupExcluded(true)
+        late.answerWrite(true)
+        late.answerRead(false)  // asked before the change, answered after it
+        XCTAssertTrue(other.backupExcluded)
+    }
+
+    func testAnUnreadableFlagLeavesWhatWasKnownAndIsAskedAgain() {
+        let flag = HeldBackupFlag()
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        let c = Controller(shell)
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
+        flag.answerRead(nil)
+        XCTAssertEqual(flag.pendingReads, 0)
+        XCTAssertEqual(toggle()?.checked, false)
+        XCTAssertEqual(flag.pendingReads, 1, "nothing known yet: the menu has it asked again")
+        flag.answerRead(true)
+        XCTAssertEqual(toggle()?.checked, true)
+        shell.readBackupExcluded()
+        flag.answerRead(nil)
+        XCTAssertEqual(toggle()?.checked, true, "what was known stays")
+        XCTAssertEqual(flag.pendingReads, 0)
+    }
+
+    /// An answer dropped because of a change that then failed is asked for again, whichever comes first.
+    func testAFailedChangeHasTheFlagReadAgain() {
+        for readFirst in [true, false] {
+            let flag = HeldBackupFlag()
+            let shell = makeShell(flag: flag, learning: TestLearning.directory())
+            shell.setBackupExcluded(false)
+            if readFirst { flag.answerRead(true); flag.answerWrite(false) } else { flag.answerWrite(false); flag.answerRead(true) }
+            XCTAssertFalse(shell.backupExcluded)
+            XCTAssertEqual(flag.pendingReads, 1)
+            flag.answerRead(true)
+            XCTAssertTrue(shell.backupExcluded)
+        }
+    }
+
+    /// The end of the process waits for a change the user made, not for a read.
+    func testTheEndWaitsForAChange() {
+        let hold = DispatchSemaphore(value: 0)
+        let made = Counted()
+        let flag = QueueBackupFlag(read: { _ in _ = hold.wait(timeout: .now() + 20); return false }, write: { _, _ in usleep(50_000); made.add(); return true })
+        flag.read(TestLearning.directory()) { _ in }
+        flag.write(true, TestLearning.directory()) { _ in }
+        let asked = ProcessInfo.processInfo.systemUptime
+        flag.finishChanges(limit: 10)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - asked, 9, "it waited for the read")
+        XCTAssertEqual(made.count, 1)
+        hold.signal()
+
+        let stuck = DispatchSemaphore(value: 0)
+        let silent = QueueBackupFlag(read: { _ in nil }, write: { _, _ in _ = stuck.wait(timeout: .now() + 20); return true })
+        silent.write(true, TestLearning.directory()) { _ in }
+        let start = ProcessInfo.processInfo.systemUptime
+        silent.finishChanges(limit: 0.1)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2, "it waited the default time or longer")
+        stuck.signal()
+    }
+
+    /// The app's: the caller does not wait, changes keep their order, and the answers come on the main thread.
+    func testTheAppsBackupFlagAnswersLaterOnTheMainThread() {
+        let dir = TestLearning.directory(), flag = QueueBackupFlag()
+        var wrote: Bool?, read: Bool?
+        let set = expectation(description: "write"), answered = expectation(description: "read")
+        flag.write(false, dir) { _ in XCTAssertNil(wrote, "out of order") }
+        flag.write(true, dir) { wrote = $0; set.fulfill() }
+        XCTAssertNil(wrote, "answered in the call")
+        wait(for: [set], timeout: 30)
+        XCTAssertEqual(wrote, true)
+        flag.read(dir) { read = $0; answered.fulfill() }
+        XCTAssertNil(read, "answered in the call")
+        wait(for: [answered], timeout: 30)
+        XCTAssertEqual(read, true)
+    }
+
+    /// While the system does not answer, the main thread goes on and a change still gets through.
+    func testASlowAnswerHoldsUpNothing() {
+        let hold = DispatchSemaphore(value: 0)
+        let flag = QueueBackupFlag(read: { _ in XCTAssertFalse(Thread.isMainThread); _ = hold.wait(timeout: .now() + 20); return false },
+                                   write: { _, _ in XCTAssertFalse(Thread.isMainThread); return true })
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        let c = Controller(shell)
+        let toggle = { c.session.menu.first { $0.title == MenuText.excludeBackup } }
+        XCTAssertEqual(toggle()?.checked, false)
+        click(c)
+        let turned = expectation(description: "the change was answered on a turning main loop")
+        shell.onBackupExcluded = { turned.fulfill() }
+        wait(for: [turned], timeout: 30)
+        XCTAssertEqual(toggle()?.checked, true)
+        shell.onBackupExcluded = nil
+        hold.signal()
+        let late = expectation(description: "the slow answer came")
+        flag.read(TestLearning.directory()) { _ in late.fulfill() }
+        hold.signal()
+        wait(for: [late], timeout: 30)
+        XCTAssertEqual(toggle()?.checked, true, "an old answer does not undo the change")
     }
 
     func testAppLearningDirectoryIsApplicationSupportShanjie() throws {
@@ -596,7 +787,7 @@ final class LearningTests: XCTestCase {
         try repick(c)
         c.press(Keys.enter)
         XCTAssertFalse(TestLearning.records(in: dir).isEmpty)
-        c.session.perform(.toggleBackup)
+        click(c)
         c.session.perform(.clear)
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         XCTAssertEqual(left, [])

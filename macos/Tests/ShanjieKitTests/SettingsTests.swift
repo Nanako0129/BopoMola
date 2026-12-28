@@ -30,7 +30,7 @@ final class SettingsTests: XCTestCase {
         let acg = MemoryAcgPackStore(), quote = MemoryQuotePackStore(savedQuote), beauty = MemoryBeautyPackStore(), meme = MemoryMemePackStore(), medical = MemoryMedicalPackStore(), legal = MemoryLegalPackStore(), astro = MemoryAstroPackStore(), acgmeme = MemoryAcgmemePackStore(), tint = MemoryGlassTintStore(), dialogs = FakeDialogs(), english = MemoryEnglishStore(false)  // saved off: the default is on (docs/spec/english-mixed.md §1.1, §11), the tests below start from off
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { secure }, layoutStore: layout,
                           learningDirectory: learning, dialogs: dialogs, demoteStore: demote, predictionStore: prediction, abbreviationStore: abbreviation, englishStore: english,
-                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal, astroPackStore: astro, acgmemePackStore: acgmeme, shiftToggleStore: shift)
+                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal, astroPackStore: astro, acgmemePackStore: acgmeme, shiftToggleStore: shift, backupFlag: ImmediateBackupFlag())
         XCTAssertNotNil(shell.engine)
         return Rig(shell: shell, model: SettingsModel(shell: shell), controller: Controller(shell),
                    layout: layout, demote: demote, prediction: prediction, abbreviation: abbreviation, english: english, acg: acg, quote: quote, tint: tint, beauty: beauty, meme: meme, medical: medical, legal: legal, astro: astro, acgmeme: acgmeme, dialogs: dialogs, shift: shift)
@@ -625,10 +625,35 @@ final class SettingsTests: XCTestCase {
         let r = rig(learning: dir)
         r.model.setBackupExcluded(true)
         XCTAssertEqual(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
-        XCTAssertEqual(item(r, .toggleBackup)?.checked, true)
+        XCTAssertEqual(item(r, .excludeBackup(false))?.checked, true)
         XCTAssertTrue(r.model.backupExcluded)
         r.model.clear()
         XCTAssertEqual(r.dialogs.asked, 1, "the clear did not go through the menu's confirmation")
+    }
+
+    /// docs/spec/learning.md §11.1: the window hears at once what is known, and again when the system's answer differs.
+    func testTheWindowHearsOfTheBackupFlagWhenItIsAnswered() {
+        let flag = HeldBackupFlag()
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: TestLearning.directory(), dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(false), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), backupFlag: flag)
+        let host = SettingsHost(shell: shell)  // the shell's own question is still open
+        var heard: [Bool] = []
+        host.onEvent = { if case .status(let s) = $0 { heard.append(s.backupExcluded) } }
+        host.apply(.refreshExternal)
+        host.apply(.refreshExternal)
+        XCTAssertEqual(heard, [false, false])
+        XCTAssertEqual(flag.pendingReads, 1, "one question at a time")
+        flag.answerRead(true)  // the one from before the window opened
+        XCTAssertEqual(heard, [false, false, true])
+        host.apply(.refreshExternal)
+        flag.answerRead(true)
+        XCTAssertEqual(heard, [false, false, true, true], "the same answer is not sent again")
+        host.apply(.setBackupExcluded(false))
+        XCTAssertEqual(heard, [false, false, true, true], "not set yet")
+        flag.answerWrite(false)
+        XCTAssertEqual(heard, [false, false, true, true, true], "a failure is heard too")
+        host.apply(.setBackupExcluded(false))
+        flag.answerWrite(true)
+        XCTAssertEqual(heard.last, false)
     }
 
     func testMenuHasTheSettingsItemBeforeClear() {
