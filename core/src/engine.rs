@@ -299,7 +299,7 @@ impl RerankJob {
         struct Ran<'a>(&'a crate::tinylm::RerankPending);
         impl Drop for Ran<'_> {
             fn drop(&mut self) {
-                self.0.release();
+                self.0.ran();
             }
         }
         let _active = crate::tinylm::RerankPending::new(&self.model);
@@ -333,12 +333,13 @@ impl RerankJob {
                 crate::tinylm::take_fell_back();
                 let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
                 let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
+                let planned_epoch = Some(self.pending.epoch());
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial_known_eos(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known, !s.omit_eos)
+                        self.model.rerank_colloquial_known_eos(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known, !s.omit_eos, planned_epoch)
                     }
-                    None => self.model.rerank_known_eos(&ng, &cands, &key, self.params, &masked, &learn, &broken, known, !s.omit_eos),
+                    None => self.model.rerank_known_eos(&ng, &cands, &key, self.params, &masked, &learn, &broken, known, !s.omit_eos, planned_epoch),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
@@ -14942,8 +14943,9 @@ mod measure_hook_tests {
 }
 
 /// The fields of `Shared`, listed with their types: it holds the loaded model and tables and the data folder, never the left context, a composition,
-/// the learner or the choice memory, nor raw user text (`Arc<TinyLm>` holds the reusable `f32` inference scratch buffer documented in
-/// docs/spec/privacy.md §5.2). The pattern names every field, so adding one stops compiling here until the list (and docs/spec/privacy.md) is read again.
+/// the learner or the choice memory, nor raw user text (except what the inference scratch of `Arc<TinyLm>` keeps between keys, token ids
+/// included, until the left text is cleared: docs/spec/privacy.md §5.2). The pattern names every field, so adding one stops compiling here until the
+/// list (and docs/spec/privacy.md) is read again.
 #[cfg(test)]
 mod shared_fields {
     use super::*;
