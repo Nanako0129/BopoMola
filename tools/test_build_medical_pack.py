@@ -955,6 +955,19 @@ class KeepShipped(Domain):
             _, info = self.build({"不寐症": "naer"}, shipped, base_over={"不寐症": frozenset({main})}, **kw)      # the same, and the word still stands: only its variant is gone
             self.assertEqual(rows(info), [("q r s", "general variant", "lexicon_lacks_reading", "open"), (main, "general", "in_lexicon", "auto")])
 
+    def test_a_word_lost_while_the_lexicon_has_another_reading_than_the_confirmed_one_is_open(self):
+        shipped = self.ship([("不寐症", "general")])
+        main = shipped["words"]["不寐症"][0]
+        with tempfile.TemporaryDirectory() as d:
+            put(os.path.join(d, "r.tsv"), "不寐症\tk l m\tn\n")
+            _, info = self.build({"不寐症": "naer"}, shipped, readings_tsv=os.path.join(d, "r.tsv"), keep_rd={"不寐症": main}, base_over={"不寐症": frozenset({"x y z"})}, exclude={"不寐症"})
+        self.assertEqual([t[1:4] + t[-1:] for t in info["lost"]], [(main, "general", "excluded", "open")])
+
+    def test_a_pinned_word_turned_candidate_is_open(self):
+        shipped = self.ship([("一般詞", "pin")])
+        _, info = self.build({"一般詞": "naer"}, shipped, cand_words=frozenset({"一般詞"}))
+        self.assertEqual([t[1:4] + t[-1:] for t in info["lost"]], [(shipped["words"]["一般詞"][0], "pin", "candidate", "open")])
+
     def test_a_boost_row_is_compared_by_reading_and_word(self):
         ship = self.ship(boost=[((R1, "混合痔"), "general"), (("k l m", "混合痔"), "general")])
         kw = dict(x={"混合痔": ("別", "別")}, base_over={"混合痔": frozenset({R1, "k l m"})})

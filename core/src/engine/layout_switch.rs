@@ -67,7 +67,7 @@ engine_fields! {
         flypy pinyin zhuyin_caches lift_caches flypy_cache barred tray;
     // `clear_all` leaves it, or drops it only with the rest of a composition's leftovers (`drop_leftovers`): `set_layout` resets it itself.
     switched:
-        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free scores_stale pred_dirty space_hold
+        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free held scores_stale pred_dirty space_hold
         space_english reverted split auto_point auto_event noop eaten depth d_shown d_emitted;
 }
 
@@ -91,6 +91,7 @@ impl Engine {
         self.commit_out = None;
         self.forgot = Vec::new();
         self.free = Vec::new();
+        self.held = Vec::new();
         self.scores_stale = false;
         self.pred_dirty = false;
         self.space_hold = false;

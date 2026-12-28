@@ -244,8 +244,12 @@ fn choose(e: &mut Engine, word: &str) -> String {
 #[test]
 fn a_whole_row_holds_alone_and_not_in_a_sentence() {
     const GO: &str = "ㄑㄩˋ";
-    const CASES: [&str; 11] =
-        ["alone", "comma", "comma behind", "sentence", "picked before", "picked behind", "english", "english, space", "run in front", "run behind", "run gone"];
+    // The last twelve: what is typed on when the word alone has been settled.
+    const CASES: [&str; 20] = [
+        "alone", "comma", "sentence", "picked before", "picked behind", "english", "english, space", "digits in front",
+        "comma behind", "run in front", "run behind", "run gone", "run over a space", "run over a space in front", "digits behind", "digits gone",
+        "digits behind, then Home", "ASCII run behind", "ASCII mark behind", "ASCII run over a space",
+    ];
     let add: (&str, &[u8]) = ("medical-add.tsv", HOMOPHONE_ROW.as_bytes());
     let whole = HOMOPHONE_PROTECT.replace("\tpin\n", "\tpin\twhole\n");
     let dirs = [packs("w-none", &[add]), packs("w-whole", &[add, ("medical-protect.tsv", whole.as_bytes())]), packs("w-plain", &[add, ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())])];
@@ -276,22 +280,55 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
                                 e.key(if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
                             }
                         }
+                        "digits in front" => {
+                            for c in "15".chars() {
+                                e.key(Key::ch(c, 0)).unwrap();
+                            }
+                        }
                         _ => {}
                     }
                     let mut ngram = type_on(&mut e, &HOMOPHONE_SYL);
                     assert!(ngram.contains("弁利電"), "{case} premise: the n-gram puts the pack word first: {ngram}");
-                    // What follows comes when the word alone has been settled.
-                    if matches!(case, "comma behind" | "run in front" | "run behind" | "run gone") {
-                        settle(&mut e, ngram);
-                        if case == "run in front" {
-                            e.key(Key::new(KeyKind::Home)).unwrap();
-                        }
-                        ngram = e.key(if case == "comma behind" { Key::ch(',', MOD_SHIFT) } else { Key::ch('e', MOD_SHIFT) }).unwrap().preedit;
-                        if case == "run gone" {
-                            settle(&mut e, ngram);
-                            ngram = e.key(Key::new(KeyKind::Backspace)).unwrap().preedit;
-                        }
+                    // `_` is Space, `<` Home, `~` Backspace; the rest are keys. The job of every key is run, as in the App.
+                    let ascii = case.starts_with("ASCII");
+                    let more = match case {
+                        "comma behind" => ",",
+                        "run in front" => "<E",
+                        "run behind" => "E",
+                        "run gone" => "E~",
+                        "run over a space" => "_E",
+                        "run over a space in front" => "<_<E",
+                        "digits behind" => "2026",
+                        "digits gone" => "2026~~~~",
+                        "digits behind, then Home" => "2026<",
+                        "ASCII run behind" => "eps",
+                        "ASCII mark behind" => "-",
+                        "ASCII run over a space" => "_eps",
+                        _ => "",
+                    };
+                    e.set_space_behavior(if more.contains('_') { 2 } else { 0 }).unwrap();
+                    if !more.is_empty() {
+                        ngram = settle(&mut e, ngram);
                     }
+                    for c in more.chars() {
+                        if ascii && c != '_' {
+                            e.set_ascii(true).unwrap();
+                        }
+                        ngram = e
+                            .key(match c {
+                                '_' => Key::new(KeyKind::Space),
+                                '<' => Key::new(KeyKind::Home),
+                                '~' => Key::new(KeyKind::Backspace),
+                                ',' => Key::ch(',', MOD_SHIFT),
+                                'E' => Key::ch('e', MOD_SHIFT),
+                                c => Key::ch(c, 0),
+                            })
+                            .unwrap()
+                            .preedit;
+                        ngram = settle(&mut e, ngram);
+                    }
+                    e.set_ascii(false).unwrap();
+                    assert!(!more.contains('_') || ngram.contains(' '), "{case} premise: a space unit: {ngram}");
                     assert!(case != "english, space" || ngram.contains("rust "), "premise: a space unit stands between: {ngram}");
                     (case, settle(&mut e, ngram).contains("弁利電"))
                 })
@@ -300,7 +337,7 @@ fn a_whole_row_holds_alone_and_not_in_a_sentence() {
         .collect();
     let want = |f: fn(&str) -> bool| CASES.map(|c| (c, f(c))).to_vec();
     assert_eq!(shown[0], want(|_| false), "premise: without a table the rerank takes it out everywhere");
-    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma" | "comma behind" | "run gone")), "a `whole` row");
+    assert_eq!(shown[1], want(|c| matches!(c, "alone" | "comma" | "comma behind" | "run gone" | "digits gone" | "ASCII mark behind")), "a `whole` row");
     assert_eq!(shown[2], want(|_| true), "a plain row");
 }
 
