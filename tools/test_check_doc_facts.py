@@ -230,6 +230,9 @@ class DocFactsTests(unittest.TestCase):
         for old in (shell, whole):
             self.refused(self.check(self.with_values({old: f"{float(old) + 9:.1f}"}, (README, ENGLISH)) | {HOW: how.replace(f"{old}<", f"{float(old) + 9:.1f}<")}), "right after typing the engine and the shell are")
         self.refused(self.replaced(README, f"| `{shell}` |", f"| `{float(shell) + 9:.1f}` |"), "README.md: the first table of the memory breakdown has")
+        for rel in (README, ENGLISH):
+            for wrong in (f"{shell}9", f"-{shell}"):
+                self.refused(self.replaced(rel, f"| `{shell}` |", f"| `{wrong}` |"), f"{rel}: the first table of the memory breakdown has")
         self.refused(self.check(everywhere(engine, f"{float(engine) - 0.4:.1f}") | {HOW: how.replace(f'<td class="num">{engine}</td><td', f'<td class="num">{float(engine) - 0.4:.1f}</td><td', 1).replace(f'<td class="num">{shell}</td><td', f'<td class="num">{float(shell) + 0.4:.1f}</td><td', 1)}), "its stages add up to")
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
@@ -258,6 +261,10 @@ class DocFactsTests(unittest.TestCase):
         for old, new in (('"p95_us": 1486.6', '"p95_us": 1586.6'), ('"rerank_p50_ms": 11.946', '"rerank_p50_ms": 12.946'), ('"rerank_p95_ms": 22.04', '"rerank_p95_ms": 23.04')):
             self.refused(self.replaced(BENCH, old, new), "site/index.html:")
         self.refused(self.replaced(BENCH, '"rerank_p50_ms"', '"rerank"'), "no speed of")
+        data = json.loads(self.texts[BENCH])
+        failed = {"version": self.clean.accuracy, "failed": True}  # and then measured again
+        self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": [failed, *data["suite_v2"]]}, ensure_ascii=False)}), [])
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": [*data["suite_v2"], failed]}, ensure_ascii=False)}), "no speed of")
 
     def test_tables_of_another_shape(self) -> None:
         how = self.texts[HOW]

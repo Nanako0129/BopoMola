@@ -263,9 +263,9 @@ class Facts:
         self.place("README.en.md", "the p95 per key is **{} ms** until the composition updates and **{} ms** until the display stops changing ({},", values[1], values[2], values[0])
         fast = [re.findall(r"\d+\.\d+", r[1]) for r in rows if r[0].startswith(f"{heading[1]}（開「速度優先」")]
         try:
-            replay = next(r["speed"] for r in json.loads(self.read("site/data/bench.json"))["suite_v2"] if r["version"] == self.accuracy)
+            replay = {r["version"]: r for r in json.loads(self.read("site/data/bench.json"))["suite_v2"]}[self.accuracy]["speed"]  # the last of a version measured again, as the homepage takes it
             key, *rerank = f"{replay['p95_us'] / 1000:.2f}", f"{replay['rerank_p50_ms']:.1f}", f"{replay['rerank_p95_ms']:.1f}"
-        except (ValueError, KeyError, StopIteration, TypeError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             self.errors.append(f"site/data/bench.json: no speed of {self.accuracy} ({type(exc).__name__}: {exc})")
             return
         if len(fast) != 1 or len(fast[0]) != 2:
@@ -445,7 +445,7 @@ class Facts:
             self.covered.setdefault(rel, []).append((start, table.end()))
             self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
             self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
-            copied = [re.findall(r"\d+\.\d", line) for line in table[0].splitlines()[2:]]
+            copied = [[cell.strip(" `*") for cell in line.strip("|").split("|")[2:]] for line in table[0].splitlines()[2:]]
             if copied != [r[2:] for r in rows]:
                 self.errors.append(f"{rel}: the first table of the memory breakdown has {copied}, {MEMORY} has {[r[2:] for r in rows]}")
         return rows[0][2]
