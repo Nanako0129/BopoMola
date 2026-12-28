@@ -1476,11 +1476,12 @@ public final class Shell {
     /// The last `shanjie_engine_learning_open` of the current engine failed.
     var learningOpenFailed = false
     /// docs/spec/learning.md §10.6: whether Time Machine skips the learning directory (default: backed up), as last read or set. The menu and the settings
-    /// window show this value; neither asks the system (`BackupFlag`).
+    /// window show this value; neither waits for the system (`BackupFlag`).
     var backupExcluded = false
     var backupFlagReading = false
-    /// Whether `backupExcluded` was read or set at all.
-    var backupFlagKnown = false
+    /// The `uptime` at which `backupExcluded` was last read or set; a menu has it read again once that is `backupFlagFresh` ago.
+    var backupFlagAnswered = -TimeInterval.infinity
+    static let backupFlagFresh: TimeInterval = 60
     /// The item's checkmark in the menu built last, whichever session built it.
     var menuBackupExcluded: Bool?
     /// Changes not answered yet, and all of them so far.

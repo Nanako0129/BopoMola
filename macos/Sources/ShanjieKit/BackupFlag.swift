@@ -59,6 +59,11 @@ public final class QueueBackupFlag: BackupFlag {
         }
     }
 
-    /// Returns when the changes asked for so far were made. For the end of the process: the user has asked for them, and nothing else remembers them.
-    public func finishChanges() { writes.sync {} }
+    /// Returns when the changes asked for so far were made, or after `limit` seconds. For the end of the process: the user has asked for them, and nothing else
+    /// remembers them, but a system that does not answer must not hold up a logout.
+    public func finishChanges(limit: TimeInterval = 2) {
+        let made = DispatchSemaphore(value: 0)
+        writes.async { made.signal() }
+        _ = made.wait(timeout: .now() + limit)
+    }
 }

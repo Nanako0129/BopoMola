@@ -459,10 +459,13 @@ final class LearningTests: XCTestCase {
     }
 
     /// docs/spec/learning.md §11.1: the system can take long to answer, and it asks for the menu whenever an app comes to the front. The menu shows
-    /// what is known and asks nothing.
-    func testTheMenuNeverAsksForTheBackupFlag() {
+    /// what is known and does not wait.
+    func testTheMenuNeverWaitsForTheBackupFlag() {
         let flag = HeldBackupFlag()
-        let c = Controller(makeShell(flag: flag, learning: TestLearning.directory()))
+        let shell = makeShell(flag: flag, learning: TestLearning.directory())
+        var now: TimeInterval = 100
+        shell.uptime = { now }
+        let c = Controller(shell)
         let toggle = { c.session.menu.first { $0.action == .toggleBackup } }
         XCTAssertEqual(flag.asked, 1, "once, when the shell is made")
         for _ in 0..<3 { XCTAssertEqual(toggle()?.checked, false, "no answer yet") }
@@ -470,6 +473,16 @@ final class LearningTests: XCTestCase {
         flag.answerRead(true)
         XCTAssertEqual(toggle()?.checked, true)
         XCTAssertEqual(flag.asked, 1)
+        // Another program may have changed it: a menu a minute later has it read for the next one.
+        now += Shell.backupFlagFresh - 1
+        _ = toggle()
+        XCTAssertEqual(flag.asked, 1)
+        now += 1
+        XCTAssertEqual(toggle()?.checked, true, "this menu does not wait")
+        XCTAssertEqual(flag.asked, 2)
+        flag.answerRead(false)
+        XCTAssertEqual(toggle()?.checked, false)
+        XCTAssertEqual(flag.asked, 2)
     }
 
     func testTheBackupCheckmarkMovesOnlyWhenTheFlagWasSet() {
@@ -572,9 +585,19 @@ final class LearningTests: XCTestCase {
         let flag = QueueBackupFlag(read: { _ in _ = hold.wait(timeout: .now() + 20); return false }, write: { _, _ in usleep(50_000); made.add(); return true })
         flag.read(TestLearning.directory()) { _ in }
         flag.write(true, TestLearning.directory()) { _ in }
-        flag.finishChanges()
+        let asked = ProcessInfo.processInfo.systemUptime
+        flag.finishChanges(limit: 10)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - asked, 9, "it waited for the read")
         XCTAssertEqual(made.count, 1)
         hold.signal()
+
+        let stuck = DispatchSemaphore(value: 0)
+        let silent = QueueBackupFlag(read: { _ in nil }, write: { _, _ in _ = stuck.wait(timeout: .now() + 20); return true })
+        silent.write(true, TestLearning.directory()) { _ in }
+        let start = ProcessInfo.processInfo.systemUptime
+        silent.finishChanges(limit: 0.1)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 10, "a system that does not answer held up the end")
+        stuck.signal()
     }
 
     /// The app's: the caller does not wait, changes keep their order, and the answers come on the main thread.

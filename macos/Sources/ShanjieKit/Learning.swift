@@ -186,8 +186,8 @@ extension Shell {
         learningOpenFailed || (engine?.learningStatus().map { $0 & 1 != 0 } ?? false)
     }
 
-    /// Asks for the flag (docs/spec/learning.md §11.1): when the shell is made, when the settings window comes to the front, and with a menu as long as no answer
-    /// was readable. One question at a time, and none while a change is on its way or has just been made.
+    /// Asks for the flag (docs/spec/learning.md §11.1): when the shell is made, when the settings window comes to the front, and with a menu when the last answer
+    /// is a minute old or there was none. One question at a time, and none while a change is on its way or has just been made.
     func readBackupExcluded() {
         guard let dir = learningDirectory, !backupFlagReading, backupFlagWrites == 0, uptime() >= backupFlagSettled else { return }
         backupFlagReading = true
@@ -199,7 +199,7 @@ extension Shell {
             guard changes == self.backupFlagChanges else { return self.readBackupExcluded() }
             // Unreadable: what was known stays.
             guard let excluded else { return Log.shell.error("learning directory: reading the backup exclusion failed") }
-            self.backupFlagKnown = true
+            self.backupFlagAnswered = self.uptime()
             guard self.backupExcluded != excluded else { return }
             self.backupExcluded = excluded
             self.onBackupExcluded?()
@@ -217,7 +217,7 @@ extension Shell {
             self.backupFlagWrites -= 1
             if ok {
                 self.backupExcluded = excluded
-                self.backupFlagKnown = true
+                self.backupFlagAnswered = self.uptime()
                 self.backupFlagSettled = self.uptime() + Shell.backupFlagSettling
             } else {
                 Log.shell.error("learning directory: setting the backup exclusion failed")
@@ -358,7 +358,7 @@ extension Session {
         items.append(MenuEntry(title: T.settings, action: .openSettings))
         items.append(MenuEntry(title: T.userWords, action: .openUserWords))
         items.append(MenuEntry(title: T.clear, action: .clear))
-        if !shell.backupFlagKnown { shell.readBackupExcluded() }  // for the next menu; this one does not wait
+        if shell.uptime() - shell.backupFlagAnswered >= Shell.backupFlagFresh { shell.readBackupExcluded() }  // for the next menu; this one does not wait
         shell.menuBackupExcluded = shell.backupExcluded
         items.append(MenuEntry(title: T.excludeBackup, action: .toggleBackup, checked: shell.backupExcluded))
         if shell.learningUnavailable { items.append(MenuEntry(title: T.unavailable)) }
