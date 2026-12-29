@@ -104,10 +104,11 @@ pub struct ImportParsed {
 
 fn zero_bytes(bytes: &mut [u8]) {
     bytes.fill(0);
+    std::hint::black_box(&mut *bytes);
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
-fn wipe_entry_vec(v: &mut Vec<(Vec<String>, String)>) {
+pub(crate) fn wipe_entry_vec(v: &mut Vec<(Vec<String>, String)>) {
     for (r, w) in v.drain(..) {
         for s in r {
             let mut b = s.into_bytes();

@@ -3267,9 +3267,11 @@ impl Lexicon {
     pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
         self.core.word_index(w).ok().map(|i| i as u32)
     }
-    /// Whether the entry at position `p` came from the base lexicon pool (as opposed to overlay, names, sandhi, colloquial, or pack layers).
-    pub(crate) fn is_base_entry(&self, p: usize) -> bool {
-        p < self.core.n_ents() && self.ent(p).off < self.core.base_pool
+    /// Whether a string pool offset `off` came from the base lexicon pool (as opposed to overlay, names, sandhi, colloquial, or pack layers).
+    /// Valid for both core entries and core entries copied into a pack layer (whose offsets remain `< core.base_pool`).
+    #[inline]
+    pub(crate) fn is_base_pool_off(&self, off: u32) -> bool {
+        off < self.core.base_pool
     }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {

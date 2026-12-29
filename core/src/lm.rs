@@ -5114,6 +5114,14 @@ impl CappedLexicon {
         (self.word_of(&e), e.score)
     }
 
+    /// Capped `(word, score, is_base_pool)` at entry position `p` in `CappedLexicon`'s re-sorted order.
+    #[inline]
+    pub(crate) fn cent_entry_info(&self, p: usize) -> (crate::WordBuf<'_>, f64, bool) {
+        let e = self.cent(p);
+        let is_base = self.base.is_base_pool_off(e.off);
+        (self.word_of(&e), e.score, is_base)
+    }
+
     /// `range`'s demotion deltas `(position, delta)` for read-only inspection.
     pub(crate) fn inspect_deltas_in(&self, range: &std::ops::Range<usize>) -> &[(usize, f64)] {
         self.deltas_in(range)
@@ -5710,7 +5718,7 @@ impl CappedLexicon {
                 }
             }
         }
-        if base_readings.is_empty() && learned_extra.is_empty() {
+        if base_readings.is_empty() && learned_extra.is_empty() && learn.and_then(|l| l.user).is_none() {
             return Vec::new();
         }
         let boost = self.boost_now();
@@ -5938,7 +5946,8 @@ impl CappedLexicon {
                     src.user_best = Some(src.user_best.map_or(pt.score, |b| b.max(pt.score)));
                 } else {
                     let ids = base.ids(pt.reading);
-                    if let Some(r) = base.find(&ids) {
+                    let lex_r = base.find(&ids);
+                    if let Some(r) = lex_r {
                         if let Some((p, own)) = best_lex_entry(r, pt.word) {
                             if pt.past {
                                 continue;
@@ -5961,7 +5970,7 @@ impl CappedLexicon {
                         }
                     }
                     out.push(Source {
-                        range: None,
+                        range: lex_r.map(|r| base.range(r)),
                         colloq: false,
                         pen: pen + pt.pen,
                         names: Some(pt.reading.to_vec()),
@@ -5969,7 +5978,7 @@ impl CappedLexicon {
                         picked: Vec::new(),
                         extra_picked: Vec::new(),
                         span_best: span_best_for(pt.pen),
-                        reading_idx: None,
+                        reading_idx: lex_r,
                         user_lifted: Vec::new(),
                         user_words: vec![(pt.word.to_string(), pt.score, pt.past)],
                         user_best: Some(pt.score),

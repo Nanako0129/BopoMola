@@ -155,24 +155,38 @@ impl Engine {
             let mut seen_words: HashSet<String> = HashSet::new();
             let mut cands: Vec<InspectCandidate> = Vec::new();
 
-            // 1. Lexicon entries for this reading (deduped by word, best-first order matches `range`).
+            // Pre-index uncapped Lexicon scores by word so `base_score` stays matched even when `CappedLexicon` reorders `range`.
+            let mut raw_scores: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+            for q in range.clone() {
+                let w = ctx.lex.word(q);
+                let s = ctx.lex.ent(q).score;
+                raw_scores
+                    .entry(w.as_str().to_string())
+                    .and_modify(|cur| {
+                        if s > *cur {
+                            *cur = s;
+                        }
+                    })
+                    .or_insert(s);
+            }
+
+            // 1. Lexicon entries for this reading in `CappedLexicon`'s re-sorted order (matches `deltas_in`, `boost_now`, `OneSyllable`).
             for p in range.clone() {
-                let word_buf = ctx.lex.word(p);
+                let (word_buf, capped_score, is_base) = ctx.capped.cent_entry_info(p);
                 let word = word_buf.as_str();
                 if !seen_words.insert(word.to_string()) {
                     continue;
                 }
-                let raw_score = ctx.lex.ent(p).score;
-                let capped_score = ctx.capped.cent_entry(p).1;
+                let raw_score = raw_scores.get(word).copied().unwrap_or(capped_score);
                 let source = if ctx.lex.is_pack_word(word) {
                     SRC_PACK
-                } else if ctx.lex.is_base_entry(p) {
+                } else if is_base {
                     SRC_BASE
                 } else {
                     SRC_OVERLAY
                 };
                 let mut rule_flags = 0u32;
-                if capped_score < raw_score && variant_less.contains(word) {
+                if variant_less.contains(word) {
                     rule_flags |= RULE_VARIANT_ORDER;
                 }
 

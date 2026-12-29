@@ -349,14 +349,15 @@ impl Engine {
         }
         self.user_words_change();
         let lex = &self.lex;
-        let (summary, reactivated) = self
+        let (summary, mut reactivated) = self
             .user
             .as_mut()
             .ok_or(Refused::Unavailable)?
             .import_words(bytes, format, col_order, |s| lex.has_syllable(s))?;
-        for (r, w) in reactivated {
-            self.barred.retain(|f| !(f.reading == r && f.word == w));
+        for (r, w) in &reactivated {
+            self.barred.retain(|f| !(f.reading == *r && f.word == *w));
         }
+        crate::user_words::wipe_entry_vec(&mut reactivated);
         Ok(summary)
     }
 

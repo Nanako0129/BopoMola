@@ -1453,10 +1453,20 @@ fn pinyin_user_words_oov_and_prefix_with_empty_learner() {
     let _ = special(&mut e, KeyKind::Esc);
 
     let out3 = typ(&mut e, "pupaixin");
-    assert!(
-        out3.candidates.iter().any(|c| c.contains("瀑派心")),
-        "3-char OOV user word must surface in Pinyin with empty learner: {:?}",
+    assert_eq!(
+        out3.candidates.first().map(String::as_str),
+        Some("瀑派心"),
+        "3-char OOV user word (zero lexicon entries on toneless span) must decode as sentence top-1: {:?}",
         out3.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+
+    // Mid-sentence OOV user word where `prefix_words` does not apply and `base_readings` is empty for `ㄆㄨ-ㄆㄞ-ㄒㄧㄣ`.
+    let out3_sent = typ(&mut e, "wopupaixinhenhao");
+    assert!(
+        out3_sent.candidates.first().is_some_and(|c| c.contains("瀑派心")),
+        "3-char OOV user word with empty base_readings must decode inside sentences: {:?}",
+        out3_sent.candidates
     );
     let _ = special(&mut e, KeyKind::Esc);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1517,40 +1527,65 @@ fn pinyin_user_words_rerank_protect_and_learn_guard() {
     e.set_learning(true);
     assert_eq!(e.user_words_open(&dir), None);
     e.set_learn_guard(true);
-    // Add an untaught lexicon user word (`閱心` is OOV, so also test a real lexicon word below).
     e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
-    let _ = typ(&mut e, "woyuexinhenhao");
-    if let Some(job) = e.take_rerank_job() {
-        let res = job.run();
-        let _ = e.apply_rerank(res);
-    }
-    let out = e.reset(ResetMode::Commit);
-    let _ = out;
-    // Also verify no rerank job displaces the user word when it is in rerank_pool[0].
-    let shown = typ(&mut e, "woyuexinhenhao");
-    if shown.candidates.first().is_some_and(|s| s.contains("閱心")) {
-        if let Some(job) = e.take_rerank_job() {
-            let res = job.run();
-            if let Ok(Some(after)) = e.apply_rerank(res) {
-                assert!(
-                    after.candidates[0].contains("閱心"),
-                    "TinyLM rerank must never displace user word on rerank_pool[0]"
-                );
-            }
-        }
-    }
+
+    // (i-a) When the user word covers the whole span (`yuexin`), only 1 path keeps `"閱心"` (`< 2` kept paths):
+    // no RerankJob may be emitted even though multiple candidates exist.
+    let single_kept = typ(&mut e, "yuexin");
+    assert_eq!(
+        single_kept.candidates.first().map(String::as_str),
+        Some("閱心"),
+        "user word must rank first on full span: {:?}",
+        single_kept.candidates
+    );
+    assert!(single_kept.candidates.len() >= 2, "expected multiple candidates on yuexin");
+    assert!(
+        e.take_rerank_job().is_none(),
+        "must emit no RerankJob when fewer than 2 paths satisfy keeps(&own, ...)"
+    );
     let _ = special(&mut e, KeyKind::Esc);
 
-    // Untaught lexicon user word in rerank_pool[0] must NOT trip learn_guard (guard_skips stays 0).
+    // (i-b) Mid-sentence user word: unconditionally ranks in candidates[0] and TinyLM rerank never displaces it.
+    let shown = typ(&mut e, "woyuexinhenhao");
+    assert!(
+        shown.candidates.first().is_some_and(|s| s.contains("閱心")),
+        "expected user word in rerank_pool[0], got {:?}",
+        shown.candidates
+    );
+    if let Some(job) = e.take_rerank_job() {
+        let res = job.run();
+        if let Ok(Some(after)) = e.apply_rerank(res) {
+            assert!(
+                after.candidates[0].contains("閱心"),
+                "TinyLM rerank must never displace user word on rerank_pool[0]"
+            );
+        }
+    }
+    let _ = e.reset(ResetMode::Commit);
+
+    // (iii) Untaught lexicon user word in rerank_pool[0] must NOT trip learn_guard (guard_skips stays 0)
+    // and surrounding words remain eligible for reranking.
     e.user_words_clear().unwrap();
     e.user_word_add("ㄐㄧㄣ ㄊㄧㄢ", "今天").unwrap();
     let skips_before = e.guard_skips();
-    let _ = typ(&mut e, "jintiantianqihenhao");
+    let sent = typ(&mut e, "jintiantianqihenhao");
+    assert!(sent.candidates.first().is_some_and(|s| s.contains("今天")));
     assert_eq!(
         e.guard_skips(),
         skips_before,
         "untaught lexicon user word must not trip learn_guard"
     );
+    if root().join("data/lm/tinylm.sjtl").exists() {
+        // When TinyLM is loaded, a sentence with multiple kept surrounding paths still produces a RerankJob
+        // (proving learn_guard did not suppress reranking) and rerank completes without displacing `"今天"`.
+        if let Some(job) = e.take_rerank_job() {
+            let res = job.run();
+            if let Ok(Some(after)) = e.apply_rerank(res) {
+                assert!(after.candidates[0].contains("今天"));
+            }
+        }
+        assert_eq!(e.guard_skips(), skips_before, "guard_skips must stay 0 after rerank check");
+    }
     let _ = special(&mut e, KeyKind::Esc);
     let _ = std::fs::remove_dir_all(&dir);
 }

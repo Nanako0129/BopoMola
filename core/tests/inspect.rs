@@ -206,8 +206,50 @@ fn inspect_han_word_resolution_and_suspended_user_word_exclusion() {
     assert!(uw_off.groups.is_empty());
     e.set_learning_read(true);
 
-    // Suspended user word (simulated via failing removal on read-only/unwritable store or checking directly):
-    // Here we verify `UserWords::readings_of_word` excludes suspended via unit check in `user_store`.
+    // Positive Learner-only Han word (>= PRUNE_FLOOR, non-EN_PREFIX): surfaces when learning_read == true, hidden when false.
+    let today = core::learn::local_day();
+    let mut learn_tsv = String::from("#shanjie-learning v1\n");
+    learn_tsv.push_str(&format!("{NEWWORD}\tㄆㄨˋ-ㄆㄞˋ-ㄒㄧㄣ\t瀑派心\t2.5\t{today}\n"));
+    fs::write(d.join("learning.tsv"), learn_tsv).unwrap();
+    e.set_today(Some(today));
+    e.learning_open(&d).unwrap();
+    let l_on = e.inspect_reading("瀑派心", "").ok().unwrap();
+    assert_eq!(l_on.groups.len(), 1, "positive Learner-only Han word must resolve when learning_read == 1");
+    assert_eq!(l_on.groups[0].reading, "ㄆㄨˋ ㄆㄞˋ ㄒㄧㄣ");
+    assert!(l_on.groups[0].candidates.iter().any(|c| c.word == "瀑派心" && c.source == SRC_NEW_WORD));
+    e.set_learning_read(false);
+    let l_off = e.inspect_reading("瀑派心", "").ok().unwrap();
+    assert!(l_off.groups.is_empty(), "positive Learner-only Han word must hide when learning_read == 0");
+    e.set_learning_read(true);
+
+    // Suspended user word exclusion in BOTH Han-word query and reading query:
+    // make the user-words directory read-only so `user_word_remove` suspends in memory then fails disk write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms_orig = fs::metadata(&d).unwrap().permissions();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
+        let rm_res = e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心");
+        // On non-root Unix, remove fails after suspending `"閱心"` in memory.
+        if rm_res.is_err() {
+            assert_eq!(
+                e.user_words_page(0, 100).total,
+                1,
+                "failed remove must leave entry suspended (still listed)"
+            );
+            let susp_han = e.inspect_reading("閱心", "").ok().unwrap();
+            assert!(
+                susp_han.groups.is_empty(),
+                "suspended user word must be excluded from Han-word inspect_reading"
+            );
+            let susp_rd = e.inspect_reading("ㄩㄝˋ ㄒㄧㄣ", "").ok().unwrap();
+            assert!(
+                !susp_rd.groups.iter().flat_map(|g| &g.candidates).any(|c| c.word == "閱心"),
+                "suspended user word must be excluded from reading inspect_reading"
+            );
+        }
+        fs::set_permissions(&d, perms_orig).unwrap();
+    }
     let _ = fs::remove_dir_all(&d);
 
     // Read-only guarantee: active composition + set_left_context untouched by inspect_reading.
@@ -217,6 +259,59 @@ fn inspect_han_word_resolution_and_suspended_user_word_exclusion() {
     let _ = e.inspect_reading("ㄧˋ ㄕㄡˇ", "不同前文").ok().unwrap();
     let after = e.key(Key::new(KeyKind::Enter)).unwrap();
     assert!(!before.preedit.is_empty() && !after.commit.is_empty());
+}
+
+#[test]
+fn inspect_full_engine_reordered_capped_lexicon_packs_and_variant_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let lex_dir = root.join("data/lexicon");
+    let packs_dir = root.join("data/packs");
+    let lm_path = root.join("data/lm/bigram.sjlm");
+    let mut e = Engine::new_with_packs(&lex_dir, Layout::Standard, Some((&packs_dir, core::engine::PACK_MEDICAL))).unwrap();
+    e.load_lm(&lm_path).unwrap();
+    e.set_demote(true).unwrap();
+
+    // 1. One-syllable readings with `with_reading` + `with_one_syllable` enabled via `Engine::load_lm`:
+    // inspecting reordered 1-syllable readings must never panic (`one_syllable::check_use`) and must surface valid ranks.
+    for syl in ["ㄕˋ", "ㄧˋ", "ㄉㄜ˙", "ㄨㄛˇ", "ㄐㄧㄝˇ", "ㄔㄤˊ"] {
+        let res = e.inspect_reading(syl, "").ok().unwrap();
+        assert_eq!(res.groups.len(), 1, "1-syllable reading {syl}");
+        assert!(!res.groups[0].candidates.is_empty());
+        assert_eq!(res.groups[0].candidates[0].rank, 1);
+    }
+
+    // 2. Base variant-order row (`ㄕ ㄆㄛˊ`: `溼婆` reduced vs `濕婆`): `RULE_VARIANT_ORDER` must fire on `溼婆` only.
+    let vo = e.inspect_reading("ㄕ ㄆㄛˊ", "").ok().unwrap();
+    assert_eq!(vo.groups.len(), 1);
+    let less = vo.groups[0].candidates.iter().find(|c| c.word == "溼婆").expect("溼婆 present");
+    let more = vo.groups[0].candidates.iter().find(|c| c.word == "濕婆").expect("濕婆 present");
+    assert!(less.rule_flags & RULE_VARIANT_ORDER != 0, "base variant-order less word must set RULE_VARIANT_ORDER");
+    assert_eq!(more.rule_flags & RULE_VARIANT_ORDER, 0, "preferred variant must not set RULE_VARIANT_ORDER");
+
+    // 3. Base lexicon entries sharing a reading with an enabled domain pack must still report `SRC_BASE` (not `SRC_OVERLAY`),
+    // while pack entries on the same reading report `SRC_PACK`.
+    let med_tsv = fs::read_to_string(packs_dir.join("medical-add.tsv")).unwrap();
+    let mut tested_shared_reading = false;
+    for line in med_tsv.lines() {
+        let mut cols = line.split('\t');
+        let (Some(rd), Some(pack_word)) = (cols.next(), cols.next()) else { continue };
+        if rd.starts_with('#') || rd.is_empty() {
+            continue;
+        }
+        let query = rd.replace('-', " ");
+        let Ok(res) = e.inspect_reading(&query, "") else { continue };
+        let Some(g) = res.groups.first() else { continue };
+        if g.candidates.iter().any(|c| c.word == pack_word && c.source == SRC_PACK)
+            && g.candidates.iter().any(|c| c.source == SRC_BASE)
+        {
+            tested_shared_reading = true;
+            break;
+        }
+    }
+    assert!(
+        tested_shared_reading,
+        "must find a reading shared by a base lexicon entry (SRC_BASE) and a PACK_MEDICAL entry (SRC_PACK)"
+    );
 }
 
 #[test]
