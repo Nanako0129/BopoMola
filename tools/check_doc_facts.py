@@ -62,7 +62,6 @@ RECORDED = (
     ("site/try.html", " 組讀音，{} 直出）"),
     ("site/home.js", '"善解 {} 組字區"'),
     ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
-    (SCRIPT, 'var NEXT="{}";'),  # the version whose results the homepage waits for; right until they are in
 )
 # The version whose accuracy the pages show; it has its own heading, because it is measured before the version is out.
 ACCURACY_PLACES = (
@@ -247,6 +246,16 @@ class Facts:
         peak = rows[0][4].removesuffix(" MiB")
         self.place("README.md", "連續打約 5.3 小時時，`phys_footprint` 的峰值為 `{} MiB`（{}，", peak, heading[1])
         self.place("README.en.md", "of continuous typing, under other conditions, `phys_footprint` peaks at **{} MiB** ({})", peak, heading[1])
+        self.place(SCRIPT, 'var PKV="{}";', heading[1])
+        self.place(SCRIPT, "PKM=[{},{}]", rows[0][5].removesuffix(" MiB"), peak)
+        counts = [rows[0][i].partition("（")[0].replace(",", "") for i in (1, 2)]
+        self.place(SCRIPT, '["全部 19 類",{},5700]', counts[0])
+        self.place(SCRIPT, '["帶前文",{},5700]', counts[1])
+        script = self.read(SCRIPT)
+        classes = [int(n) for n in re.findall(r'\["[^"]+","300 句，(?:書面|聊天)",(\d+)\]', script)]
+        parts = [int(n) for n in re.findall(r'\["(?:真實 4 類|生成 15 類)",(\d+),(?:1200|4500)\]', script)]
+        if len(classes) != 19 or parts != [sum(classes[:4]), sum(classes[4:])] or str(sum(classes)) != counts[0]:
+            self.errors.append(f"{SCRIPT}: the 19 classes add up to {sum(classes[:4])} and {sum(classes[4:])}, PK has {parts}, {MEMORY} has {counts[0]}")
 
     def check_speed(self) -> None:
         """The delay per key of both READMEs and the homepage: the p95 of the speed table of how.html; the replay and the rerank: the data of /benchmark."""
@@ -350,8 +359,6 @@ class Facts:
         results = [re.fullmatch(r"([\d.]+)%（(\d+)）", c) for c in news[-1]]
         column = rows[0].index(self.accuracy)
         result = results[column] if column < len(results) else None
-        if not result and f'var NEXT="{self.accuracy}";' in self.read(SCRIPT):  # not in yet: the page still has the last one
-            result = next(filter(None, reversed(results)), None)
         if result:
             self.place(INDEX, "保留集新聞 {}%（{}／{} 句）", result[1], result[2], news[-1][1])
         else:

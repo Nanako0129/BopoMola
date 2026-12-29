@@ -8,9 +8,9 @@
   root.classList.add("has-js");
 
   var LABELS = {
-    system: "跟隨系統",
-    light: "淺色",
-    dark: "深色"
+    system: "系統",
+    light: "暖紙",
+    dark: "夜燈"
   };
 
   function readSaved() {

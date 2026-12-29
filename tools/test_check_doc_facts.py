@@ -88,7 +88,7 @@ class DocFactsTests(unittest.TestCase):
                 checked[rel] = checked.get(rel, 0) + 1
         self.assertGreaterEqual(len(checked), 14, checked)
         self.assertGreater(min(checked[README], checked[ENGLISH]), 30, "the sentences and the tables")
-        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4 + 3, "a version for each platform; both settings of two platforms, and Linux with one; the delays")
+        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4 + 3 + 5, "a version for each platform; both settings of two platforms, and Linux with one; the delays; the version, two counts and two peaks of the long run")
 
     def test_what_how_html_repeats_of_its_own_tables(self) -> None:
         for pattern in (r"私有提交量仍約 (\d+) MiB", r"（合計 <strong>([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"(v[\d.]+) 預設<strong>記憶體優先", r"量測方法：(v[\d.]+)", r'">(\d+)%</div>'):
@@ -253,6 +253,17 @@ class DocFactsTests(unittest.TestCase):
         self.refused(self.replaced(HOW, "150.5 MiB</td>", "150.5</td>"), "not two peaks in MiB")
         self.refused(self.replaced(HOW, '<td class="num">150.5 MiB</td>', ""), "should begin with the version of its heading")
         self.refused(self.replaced(HOW, "題庫（v1.3.1", "題庫（v1.3.0"), "should begin with the version of its heading")
+        for old, new, said in (
+            ('PKV="v1.3.1"', 'PKV="v1.3.0"', "should be 'var PKV="),
+            ("PKM=[150.5,72.5]", "PKM=[72.5,150.5]", "should be 'PKM="),
+            ('["全部 19 類",4800,', '["全部 19 類",4801,', "should be"),
+            ('["帶前文",4900,', '["帶前文",4800,', "should be"),
+            ('["真實 4 類",1000,1200]', '["真實 4 類",1001,1200]', "the 19 classes add up to 1000 and 3800"),
+            ('["新聞公告","300 句，書面",250]', '["新聞公告","300 句，書面",251]', "the 19 classes add up to 1001 and 3800"),
+            (',["地理旅遊","300 句，書面",240]', "", "the 19 classes add up to 1000 and 3560"),
+        ):
+            with self.subTest(new):
+                self.refused(self.replaced(SCRIPT, old, new), said)
 
     def test_the_speed_table(self) -> None:
         how = self.texts[HOW]
@@ -315,15 +326,6 @@ class DocFactsTests(unittest.TestCase):
         older = re.sub(r"<td>v[\d.]+[^<]*", "<td>v0.0.1（預設）", first)
         self.assertEqual(self.check({HOW: self.texts[HOW].replace(rows, rows.replace("</tbody>", older + "</tbody>"))}), [])
         self.refused(self.check({HOW: self.texts[HOW].replace(rows, rows.replace("</tbody>", first + "</tbody>"))}), "has 2 rows for one setting")
-
-    def test_the_version_the_homepage_waits_for(self) -> None:
-        """When that version is out and its results are not in, the one constant that names it stops nothing."""
-        waiting = re.search(r'var NEXT="(v[\d.]+)";', self.texts[SCRIPT])[1]
-        old = self.clean.version
-        changed = self.with_values({old: waiting, old[1:]: waiting[1:]})
-        changed[HOW] = re.sub(rf'(<th class="num">){re.escape(old)}(</th></tr></thead>)', rf"\g<1>{old}</th>\g<1>{waiting}\2", changed[HOW])
-        changed |= {rel: self.texts[rel].replace(f'"{old}"', f'"{waiting}"') for rel in (BENCH, KPI)}
-        self.assertEqual(self.check(changed), [])
 
     def test_the_other_input_methods_on_the_homepage(self) -> None:
         for rel, old, new in (
