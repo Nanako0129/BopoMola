@@ -1979,12 +1979,20 @@ pub fn present_ui_with_options(
         }
         suppress_cand_fallback_d2d
     } else {
-        uielem::end_active();
+        if !uielem::end_active_clean() {
+            // Re-entrant `EndUIElement` callback already updated or replaced UI state; zero & drop `v`
+            // as stale so neither `hide_d2d_only()` nor `show_with_action()` clobbers the newer UI.
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
+        }
         suppress_passive_d2d
     };
     if suppress_d2d {
         hide_d2d_only();
-        uielem::end_active();
+        if v.selected.is_some() && !uielem::end_active_clean() {
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
+        }
         drop(v);
         return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision, stale: false };
     }

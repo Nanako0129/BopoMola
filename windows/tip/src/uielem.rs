@@ -596,26 +596,38 @@ pub fn clear_cache_now() {
 
 /// Ends the active UIElement (if any) strictly outside any `RefCell` borrow: zeroes its cache first,
 /// removes it from `ACTIVE`, and invokes `ITfUIElementMgr::EndUIElement` exactly once.
-pub fn end_active() {
+/// Ends any active UIElement on this thread and returns `true` iff no synchronous re-entrancy
+/// occurred inside `EndUIElement` (i.e. `ACTIVE.gen` did not advance and no new element was installed).
+pub fn end_active_clean() -> bool {
     bump_hide_gen_and_cancel();
     let taken = ACTIVE
         .try_with(|cell| {
-            cell.try_borrow_mut().ok().and_then(|mut g| {
+            cell.try_borrow_mut().ok().map(|mut g| {
                 // Bump `gen` unconditionally so a re-entrant `end_active()` inside `BeginUIElement`
                 // (while `g.active` is still `None`) is detected when `BeginUIElement` returns.
                 g.gen = g.gen.wrapping_add(1);
-                g.active.take()
+                let gen_after_take = g.gen;
+                (g.active.take(), gen_after_take)
             })
         })
         .ok()
         .flatten();
-    if let Some(active) = taken {
+    let Some((active, gen_after_take)) = taken else {
+        return false;
+    };
+    if let Some(active) = active {
         active.elem.clear_cache();
         // SAFETY: `ACTIVE` borrow is already dropped; `elem_id` was validated != `TF_INVALID_UIELEMENTID`.
         unsafe {
             let _ = active.mgr.EndUIElement(active.elem_id);
         }
+        return active_gen() == gen_after_take && !has_active();
     }
+    true
+}
+
+pub fn end_active() {
+    let _ = end_active_clean();
 }
 
 /// Begins or updates the thread's `ITfCandidateListUIElement` strictly outside an edit session and

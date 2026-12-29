@@ -15057,6 +15057,7 @@ mod tests {
             struct ReenterSameUiThreadMgr {
                 host_draws: Cell<bool>,
                 reenter: Cell<bool>,
+                reenter_on_end: Cell<bool>,
                 next_id: Cell<u32>,
             }
             impl ITfThreadMgr_Impl for ReenterSameUiThreadMgr_Impl {
@@ -15098,6 +15099,12 @@ mod tests {
                     Ok(())
                 }
                 fn EndUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                    if self.reenter_on_end.replace(false) {
+                        let me: ITfUIElementMgr = self.to_interface();
+                        let inner_items = vec!["重入B".encode_utf16().collect()];
+                        let d = uielem::update_or_begin(Some(&me), &inner_items, 0, 0, None);
+                        assert_eq!(d, uielem::Decision::HostDraws, "inner EndUIElement candidate B must succeed");
+                    }
                     Ok(())
                 }
                 fn GetUIElement(&self, _dwuielementid: u32) -> Result<ITfUIElement> {
@@ -15114,6 +15121,7 @@ mod tests {
             let s5_tm_obj = ComObject::new(ReenterSameUiThreadMgr {
                 host_draws: Cell::new(true),
                 reenter: Cell::new(false),
+                reenter_on_end: Cell::new(false),
                 next_id: Cell::new(1),
             });
             let s5_tm: ITfThreadMgr = s5_tm_obj.to_interface();
@@ -15163,6 +15171,20 @@ mod tests {
             svc_s5.close_keypad_and_maybe_resume_cand(true, Some(&s5_ctx));
             assert!(svc_s5.comp.borrow().is_none(), "genuine non-stale keypad resume failure must tear down comp");
             assert!(!svc_s5.sel_open.get(), "genuine non-stale keypad resume failure must clear sel_open");
+
+            // 5c. Passive suppressed path (`selected == None`, `suppress_passive_d2d == true`):
+            //     only calls `end_active_clean()` once, and if `EndUIElement` synchronously installs
+            //     candidate B, returns `stale == true` without double-ending or hiding B.
+            s5_tm_obj.host_draws.set(true);
+            let s5_ui_mgr: ITfUIElementMgr = s5_tm_obj.to_interface();
+            let primed = svc_s5.present_cand(Some(&s5_ui_mgr), make_cand(Some(0)), None, false);
+            assert!(primed.visible && svc_s5.host_draws_ui.get() && uielem::has_active());
+            s5_tm_obj.reenter_on_end.set(true);
+            let passive_re = svc_s5.present_cand(Some(&s5_ui_mgr), make_cand(None), None, false);
+            assert!(!s5_tm_obj.reenter_on_end.get(), "EndUIElement re-entrancy must have fired");
+            assert!(passive_re.stale, "re-entrant EndUIElement on passive path must return PresentResult::stale");
+            assert!(!passive_re.visible && passive_re.ui_decision.is_none());
+            assert!(uielem::has_active(), "candidate B installed inside EndUIElement must remain active");
 
             svc_s5.deactivate().unwrap();
             uielem::end_active();
