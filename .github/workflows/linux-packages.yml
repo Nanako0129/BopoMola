@@ -45,7 +45,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
-      - 'cli/**'               # shanjie-eval builds lexicon-core.sjlx, predidx-core.sjpi and packs-default.sjpk of the data tree
+      - 'cli/**'               # shanjie-eval builds lexicon-core.sjlx, predidx-core.sjpi, packs-default.sjpk and load-derived.sjld of the data tree
       - 'data/**'
       - 'LICENSE'
       - 'LICENSES/**'

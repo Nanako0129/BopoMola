@@ -1412,6 +1412,16 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"expected pkg {pkg_name} failed: {r.stderr}")
             self.assertIn(must_contain, r.stdout.splitlines())
 
+    def test_load_derived_versions_and_data_abi_move_together(self) -> None:
+        """An engine refuses a load-derived.sjld of another format or derivation version, and the data package is installed apart from the engine's: whoever
+        changes one of the two adds one to data-abi and writes the three here (docs/spec/load-derived-binary.md §2, docs/spec/linux.md)."""
+        source = (REPO_ROOT / "core" / "src" / "load_derived.rs").read_text(encoding="utf-8")
+        versions = [re.search(r"^pub const %s: u32 = (\d+);$" % name, source, re.M) for name in ("VERSION", "DERIVE_VERSION")]
+        self.assertNotIn(None, versions)
+        abi = next(l.split()[0] for l in (REPO_ROOT / "packaging" / "linux" / "data-abi").read_text(encoding="utf-8").splitlines()
+                   if l.strip() and not l.startswith("#"))
+        self.assertEqual([int(m.group(1)) for m in versions] + [int(abi)], [1, 1, 7])
+
     # ---- aur-render.py strict validation & malicious input negatives (F-AUR-01, F-AUR-02, F-AUR-04) ----
     def test_aur_render_py_positive_and_malicious_negatives(self) -> None:
         dv = (REPO_ROOT / "packaging" / "linux" / "data-version").read_text(encoding="utf-8").strip()
@@ -1441,7 +1451,7 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             "pkgname=('bopomola-engine-bin' 'bopomola-settings-bin' 'bopomola-fcitx5-bin' 'bopomola-data-bin')",
             "pkgver=1.3.2",
             f"_dataver={dv}",
-            "_data_abi=6",
+            "_data_abi=7",
             "_data_floor=1.4.1",
             f"validpgpkeys=('{EXPECTED_PRODUCTION_PRIMARY_FPR}')",
             "noextract=(",
