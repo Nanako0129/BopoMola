@@ -757,6 +757,8 @@ fn dispatch_action(cb: ActionCb, action: CandAction) {
 }
 
 #[cfg(windows)]
+static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static CLASS: Once = Once::new();
 #[cfg(windows)]
 static CLASS_OK: AtomicBool = AtomicBool::new(false);
@@ -764,10 +766,23 @@ static CLASS_OK: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static FIRST_DONE: AtomicBool = AtomicBool::new(false);
 
-/// The class has been registered (or the attempt failed): the DLL has a window procedure that windows may still use, so it must not unload.
+/// Any `needs_drop` TLS slot (`STATE` / `FORMATS`) has been touched or the window class registration has been attempted:
+/// the DLL may have a TLS destructor or window procedure still in use, so it must not unload (S5-SECURE F1).
 #[cfg(windows)]
 pub fn attempted() -> bool {
-    CLASS.is_completed()
+    ATTEMPTED.load(Ordering::Acquire) || CLASS.is_completed()
+}
+
+#[cfg(windows)]
+fn with_state<R>(f: impl FnOnce(&RefCell<Option<State>>) -> R) -> R {
+    ATTEMPTED.store(true, Ordering::Release);
+    STATE.with(f)
+}
+
+#[cfg(windows)]
+fn with_formats<R>(f: impl FnOnce(&RefCell<Option<Formats>>) -> R) -> R {
+    ATTEMPTED.store(true, Ordering::Release);
+    FORMATS.with(f)
 }
 
 /// A window of this thread that still exists.
@@ -779,7 +794,7 @@ fn mine(h: HWND) -> bool {
 
 #[cfg(windows)]
 fn state() -> Option<(HWND, HWND, bool)> {
-    STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.owner, st.shown))))
+    with_state(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.owner, st.shown))))
 }
 
 #[cfg(windows)]
@@ -795,19 +810,19 @@ fn is_d2d_shown() -> bool {
 /// Whether a passive prediction row is currently displayed on this thread.
 #[cfg(windows)]
 pub fn is_passive_shown() -> bool {
-    STATE.with(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.passive)))
+    with_state(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.passive)))
 }
 
 /// Whether the displayed passive prediction row is currently retained inert (`waiting = true`).
 #[cfg(windows)]
 pub fn is_waiting() -> bool {
-    STATE.with(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.waiting)))
+    with_state(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.waiting)))
 }
 
 /// Marks the currently displayed passive prediction row as inert (`waiting`) or interactive (`!waiting`).
 #[cfg(windows)]
 pub fn set_waiting(waiting: bool) {
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
                 st.waiting = waiting;
@@ -823,7 +838,7 @@ pub fn set_waiting(waiting: bool) {
 
 #[cfg(windows)]
 fn set_shown(shown: bool) {
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
                 st.shown = shown;
@@ -848,7 +863,7 @@ fn client_xy(lparam: LPARAM) -> (i32, i32) {
 /// Takes the window out of `STATE` and destroys it (state first: `DestroyWindow` sends `WM_NCDESTROY` to the procedure).
 #[cfg(windows)]
 fn destroy_window() {
-    let taken = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    let taken = with_state(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
     if let Some(mut st) = taken {
         st.clear_interactive_and_zero();
         if mine(st.hwnd) {
@@ -909,6 +924,7 @@ impl Drop for DpiScope {
 
 #[cfg(windows)]
 fn register_class() -> bool {
+    ATTEMPTED.store(true, Ordering::Release);
     CLASS.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -940,7 +956,7 @@ fn target_to_action(target: HitTarget, mode: Option<Mode>) -> CandAction {
 /// Redraws the currently visible window to reflect an updated `hover` target (only while `shown && !waiting`).
 #[cfg(windows)]
 fn redraw_hover() {
-    let snap_data = STATE.with(|s| {
+    let snap_data = with_state(|s| {
         let Ok(g) = s.try_borrow() else { return None };
         let st = g.as_ref()?;
         if !st.shown || st.waiting || !mine(st.hwnd) {
@@ -975,7 +991,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
                 let (x, y) = client_xy(lparam);
-                let (need_track, need_redraw) = STATE.with(|s| {
+                let (need_track, need_redraw) = with_state(|s| {
                     let Ok(mut g) = s.try_borrow_mut() else { return (false, false) };
                     let Some(st) = g.as_mut() else { return (false, false) };
                     if st.hwnd != hwnd || !st.shown || st.waiting {
@@ -1001,7 +1017,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     };
                     // SAFETY: valid local `TRACKMOUSEEVENT` for this thread's window.
                     if unsafe { TrackMouseEvent(&mut tme) }.is_err() {
-                        STATE.with(|s| {
+                        with_state(|s| {
                             if let Ok(mut g) = s.try_borrow_mut() {
                                 if let Some(st) = g.as_mut() {
                                     if st.hwnd == hwnd {
@@ -1018,7 +1034,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
-                let need_redraw = STATE.with(|s| {
+                let need_redraw = with_state(|s| {
                     let Ok(mut g) = s.try_borrow_mut() else { return false };
                     let Some(st) = g.as_mut() else { return false };
                     if st.hwnd != hwnd {
@@ -1034,7 +1050,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = client_xy(lparam);
-                STATE.with(|s| {
+                with_state(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if st.hwnd == hwnd && st.shown && !st.waiting {
@@ -1049,7 +1065,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_LBUTTONUP => {
                 let (x, y) = client_xy(lparam);
-                let hit = STATE.with(|s| {
+                let hit = with_state(|s| {
                     s.try_borrow_mut().ok().and_then(|mut g| {
                         let st = g.as_mut()?;
                         let down = st.pressed.take()?;
@@ -1068,7 +1084,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_MOUSEWHEEL => {
                 let delta_raw = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                let step = STATE.with(|s| {
+                let step = with_state(|s| {
                     s.try_borrow_mut().ok().and_then(|mut g| {
                         let st = g.as_mut()?;
                         if st.hwnd != hwnd || !st.shown || st.waiting || !st.multi_page {
@@ -1086,7 +1102,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 LRESULT(0)
             }
             WM_CANCELMODE | WM_CAPTURECHANGED => {
-                STATE.with(|s| {
+                with_state(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if st.hwnd == hwnd {
@@ -1102,7 +1118,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCDESTROY => {
-                STATE.with(|s| {
+                with_state(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if g.as_ref().is_some_and(|st| st.hwnd == hwnd) {
                             if let Some(mut st) = g.take() {
@@ -1238,7 +1254,7 @@ thread_local! {
 
 #[cfg(windows)]
 fn formats(dw: &IDWriteFactory, m: &Metrics) -> Option<(IDWriteTextFormat, IDWriteTextFormat)> {
-    FORMATS.with(|c| {
+    with_formats(|c| {
         let mut c = c.borrow_mut();
         let fresh = c.as_ref().is_none_or(|f| f.text_px != m.font_px || f.number_px != m.number_font_px);
         if fresh {
@@ -1893,7 +1909,7 @@ fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
     let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED;
     // SAFETY: window of this DLL's class, no title (R2), zero `GWLP_USERDATA` / `cbWndExtra` (W8-02).
     let hwnd = unsafe { CreateWindowExW(ex, CLASS_NAME, PCWSTR::null(), WS_POPUP, x, y, 1, 1, (!owner.0.is_null()).then_some(owner), None, Some(dll::module().into()), None) }.ok()?;
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             *g = Some(State {
                 hwnd,
@@ -2104,7 +2120,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     (hover_snap.x, hover_snap.y) = (x, y);
     let passive = matches!(v.mode, Mode::VerticalPred | Mode::HorizontalPred) && v.selected.is_none();
     let multi_page = v.mode.is_candidate_window() && footer.multi_page;
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
                 if let Some(mut old) = st.hover_snap.replace(hover_snap) {
@@ -2188,7 +2204,7 @@ fn show_hint_inner(v: HintShow) -> bool {
         return false;
     }
     // Clear HoverSnap & all interactive state so wnd_proc ignores mouse/hover/wheel on the hint bar.
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
                 st.passive = false;
@@ -2224,7 +2240,7 @@ pub fn clear_interactive_and_zero_now() {
 /// Synchronously clears and zeroes D2D hover/interactive state (safe inside edit sessions and panic paths).
 #[cfg(windows)]
 fn clear_d2d_state_and_zero_now() {
-    STATE.with(|s| {
+    with_state(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
                 st.clear_interactive_and_zero();
@@ -2317,7 +2333,7 @@ pub fn window_for_test() -> Option<(HWND, bool)> {
 /// For tests: verifies `HoverSnap` and interactive click/hover regions are empty (used by `r2_tests::child_modehint_and_cjk_spacing_and_break_hint`).
 #[cfg(all(windows, test))]
 pub fn interactive_cache_empty_for_test() -> bool {
-    STATE.with(|s| {
+    with_state(|s| {
         s.try_borrow().ok().is_none_or(|g| {
             g.as_ref()
                 .is_none_or(|st| st.hover_snap.is_none() && st.regions.is_empty() && st.on_action.is_none() && !st.multi_page && st.mode.is_none())
@@ -2541,7 +2557,7 @@ mod tests {
                     assert!(show_with_action(&v, None));
                     let shown = frame();
                     let (hwnd, _) = window_for_test().expect("candidate window created");
-                    let (x, y) = STATE.with(|s| {
+                    let (x, y) = with_state(|s| {
                         let g = s.borrow();
                         let r = g.as_ref().unwrap().regions.iter().find(|r| r.target == HitTarget::Item(1)).unwrap().rect;
                         ((r.left + 2) as i16, (r.top + 2) as i16)
@@ -2726,7 +2742,7 @@ mod tests {
         }
 
         // Read item 0 and item 1 client coordinates from STATE.
-        let (p0, p1) = STATE.with(|s| {
+        let (p0, p1) = with_state(|s| {
             let g = s.borrow();
             let st = g.as_ref().unwrap();
             let r0 = st.regions.iter().find(|r| r.target == HitTarget::Item(0)).unwrap().rect;

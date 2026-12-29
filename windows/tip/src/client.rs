@@ -973,6 +973,32 @@ impl ClientPort for WinPort<'_> {
     }
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    /// Per-thread `!needs_drop` probe recording whether this thread has ever accessed `LINK` TLS.
+    static THREAD_LINK_TOUCHED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn thread_touched_for_test() -> bool {
+    THREAD_LINK_TOUCHED.with(Cell::get)
+}
+
+#[cfg(windows)]
+fn try_with_link<R>(f: impl FnOnce(&RefCell<Option<Box<Link>>>) -> R) -> std::result::Result<R, std::thread::AccessError> {
+    ATTEMPTED.store(true, Ordering::Release);
+    #[cfg(test)]
+    THREAD_LINK_TOUCHED.with(|c| c.set(true));
+    LINK.try_with(f)
+}
+
+#[cfg(all(windows, test))]
+fn with_link<R>(f: impl FnOnce(&RefCell<Option<Box<Link>>>) -> R) -> R {
+    ATTEMPTED.store(true, Ordering::Release);
+    THREAD_LINK_TOUCHED.with(|c| c.set(true));
+    LINK.with(f)
+}
+
 #[cfg(windows)]
 thread_local! {
     // Boxed: the DLL is loaded into every app, and what a `thread_local` holds is allocated for each of its threads.
@@ -1261,7 +1287,7 @@ pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(Option<bool>,
     if !ready() {
         return None;
     }
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         let link = slot.as_mut()?;
         if !link.core.inflight.is_empty() {
@@ -1605,7 +1631,7 @@ pub fn insert_symbol(ctx: u64, symbol_utf16: &[u16], allow_learning: bool) -> Re
         return Reply::Pass;
     }
     let Some(me) = me() else { return Reply::Pass };
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
         let (reply, close) = {
@@ -1628,7 +1654,7 @@ pub fn pick(ctx: u64, index: u32) -> Reply {
     if blocked() {
         return Reply::Pass;
     }
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
         // ponytail: `true` keeps the host's write at its own gate AND `ctx_allow_learning` (the behaviour before PROTO 10);
@@ -1661,7 +1687,7 @@ pub fn page(ctx: u64, delta: i8) -> Reply {
     if blocked() || (delta != -1 && delta != 1) {
         return Reply::Pass;
     }
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
         match call_msg(link, ClientMsg::Page { ctx, delta }) {
@@ -1696,7 +1722,7 @@ pub(crate) fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_
     }
     let Some(me) = me() else { return Reply::Pass };
     let effective_allow = me.allow_learning_process && allow_learning;
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         for again in [false, true] {
             if slot.is_none() {
@@ -1723,7 +1749,7 @@ pub(crate) fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_
 /// Sends a key behind the ones in flight (`key_pipeline_conn`). Never connects, never sends again.
 #[cfg(windows)]
 pub(crate) fn key_pipeline(ctx: u64, k: Key, meta: &PendingKeyMeta, allow_learning: bool) -> Pipelined {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Pipelined::Refused };
         let Some(link) = slot.as_mut() else { return Pipelined::Refused };
         let (res, close) = match me() {
@@ -1744,7 +1770,7 @@ pub(crate) fn key_pipeline(ctx: u64, k: Key, meta: &PendingKeyMeta, allow_learni
 /// Non-blocking check of the front key in flight via 4-byte `PeekNamedPipe`.
 #[cfg(windows)]
 pub fn peek_pending_key() -> PeekPending {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(slot) = cell.try_borrow() else { return PeekPending::None };
         let Some(link) = slot.as_ref() else { return PeekPending::None };
         let mut last_scratch = link.last;
@@ -1757,7 +1783,7 @@ pub fn peek_pending_key() -> PeekPending {
 /// Takes the answer to the front key in flight: `None` only what has arrived, `Some` waits until then (`now_ms`) at the latest.
 #[cfg(windows)]
 pub(crate) fn reap_pending_key(wait_until_ms: Option<u64>) -> ReapResult {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return ReapResult::NoPending };
         let Some(link) = slot.as_mut() else { return ReapResult::NoPending };
         let (res, close) = {
@@ -1775,7 +1801,7 @@ pub(crate) fn reap_pending_key(wait_until_ms: Option<u64>) -> ReapResult {
 /// Gives the keys in flight up when the timer's peek says that they failed (`fail_pending_key_conn`).
 #[cfg(windows)]
 pub fn fail_pending_key(peek: PeekPending) {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         let close = {
@@ -1791,7 +1817,7 @@ pub fn fail_pending_key(peek: PeekPending) {
 /// Zero-I/O local `Esc` escape while keys are in flight: drops them and the pipe immediately without incrementing `TIMEOUTS`.
 #[cfg(windows)]
 pub fn escape_pending_key() {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         let close = {
@@ -1807,7 +1833,7 @@ pub fn escape_pending_key() {
 /// True iff keys are in flight on this thread's connection.
 #[cfg(windows)]
 pub fn has_pending_key() -> bool {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| !l.core.inflight.is_empty()))
     })
     .unwrap_or(false)
@@ -1816,38 +1842,38 @@ pub fn has_pending_key() -> bool {
 /// The virtual key of the front key in flight.
 #[cfg(windows)]
 pub(crate) fn front_key() -> Option<u32> {
-    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight.front().map(InflightKey::key_code)))).ok().flatten()
+    try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight.front().map(InflightKey::key_code)))).ok().flatten()
 }
 
 /// How many keys are in flight on this thread's connection.
 #[cfg(windows)]
 pub(crate) fn keys_in_flight() -> usize {
-    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.inflight.len())).unwrap_or(0)).unwrap_or(0)
+    try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.inflight.len())).unwrap_or(0)).unwrap_or(0)
 }
 
 /// `ConnState::letters_pick` of this thread's connection.
 #[cfg(windows)]
 pub(crate) fn letters_pick() -> bool {
-    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
+    try_with_link(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.letters_pick))).unwrap_or(false)
 }
 
 /// `ConnState::marked` of this thread's connection, or of the last one when there is none now.
 #[cfg(windows)]
 pub(crate) fn marked() -> bool {
     let before = || MARKED_BEFORE.try_with(Cell::get).unwrap_or(false);
-    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().map_or_else(before, |l| l.core.marked))).unwrap_or(false)
+    try_with_link(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().map_or_else(before, |l| l.core.marked))).unwrap_or(false)
 }
 
 /// `ConnState::may_be_marked` of this thread's connection.
 #[cfg(windows)]
 pub(crate) fn may_be_marked(composing: bool) -> bool {
-    LINK.try_with(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing)))).unwrap_or(false)
+    try_with_link(|cell| cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.may_be_marked(composing)))).unwrap_or(false)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
 #[cfg(windows)]
 pub fn transfer_pending_to_late() {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         let close = {
@@ -1868,7 +1894,7 @@ pub fn set_ascii(ctx: u64, on: bool) -> Reply {
     if blocked() {
         return Reply::Pass;
     }
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
         // ponytail: `true` as in `pick` (WIN-PICK-LEARN-1).
@@ -1900,7 +1926,7 @@ pub fn set_full_width(ctx: u64, on: bool) -> Reply {
         return Reply::Pass;
     }
     let Some(me) = me() else { return Reply::Pass };
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         if slot.is_none() {
             *slot = connect(me);
@@ -1945,7 +1971,7 @@ pub fn set_full_width_if_connected(ctx: u64, on: bool) {
     if blocked() {
         return;
     }
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         let keep = {
@@ -1962,7 +1988,7 @@ pub fn set_full_width_if_connected(ctx: u64, on: bool) {
 /// (safe to call inside `DoEditSession` on `FullWidthTracker` FIFO eviction).
 #[cfg(windows)]
 pub fn queue_full_width_clear(ctx: u64) {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         if !link.core.queue_fw_clear(ctx) {
@@ -1975,7 +2001,7 @@ pub fn queue_full_width_clear(ctx: u64) {
 /// when `ctx` re-adopts `full_width = true` from a normal key reply.
 #[cfg(windows)]
 pub fn unqueue_full_width_clear(ctx: u64) {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         link.core.unqueue_fw_clear(ctx);
@@ -1986,7 +2012,7 @@ pub fn unqueue_full_width_clear(ctx: u64) {
 /// (no active `PendingKey` and no owed `Late` answers).
 #[cfg(windows)]
 pub fn has_pending_fw_clears() -> bool {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         cell.try_borrow().ok().is_some_and(|slot| {
             slot.as_ref().is_some_and(|l| {
                 !l.core.pending_fw_clears.is_empty() && l.core.inflight.is_empty() && l.core.late.is_empty()
@@ -2003,7 +2029,7 @@ pub fn flush_pending_full_width_clears() {
     if blocked() {
         return;
     }
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         let keep = {
@@ -2059,7 +2085,7 @@ pub fn get_config() {
     if blocked() {
         return;
     }
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let Some(link) = slot.as_mut() else { return };
         if !get_config_on(link) {
@@ -2077,7 +2103,7 @@ pub fn config_for_shift_tap() -> Option<ClientConfig> {
         return None;
     }
     let me = me()?;
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         if let Some(link) = slot.as_mut() {
             if !link.core.inflight.is_empty() {
@@ -2109,7 +2135,7 @@ pub fn poll(ctx: u64, acked: u64) -> Asked {
     if blocked() {
         return NOTHING;
     }
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return NOTHING };
         let Some(link) = slot.as_mut() else { return NOTHING };
         let asked = poll_on(link, ctx, acked);
@@ -2191,7 +2217,7 @@ pub fn ready() -> bool {
         return false;
     }
     let Some(me) = me() else { return false };
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return false };
         // A connection kept from an earlier key may point at a host that has since ended: a broken pipe fails a zero-byte peek at
         // once (no wait), so it is dropped and a new one made here, before the key is claimed.
@@ -2211,13 +2237,13 @@ pub fn ready() -> bool {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub fn scheme() -> Option<u8> {
-    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.config.key_scheme))).ok().flatten()
+    try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.config.key_scheme))).ok().flatten()
 }
 
 /// The latest `ClientConfig` cached on this thread's live connection (for W2–W8 consumers).
 #[cfg(windows)]
 pub fn config() -> Option<ClientConfig> {
-    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.config))).ok().flatten()
+    try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.config))).ok().flatten()
 }
 
 /// The live connection's `ClientConfig` if connected, else the most recent sanitized `ClientConfig` observed on this thread
@@ -2230,7 +2256,7 @@ pub fn last_config() -> Option<ClientConfig> {
 /// True iff this thread's live connection observed `Welcome.build_hash != proto::BUILD_HASH`.
 #[cfg(windows)]
 pub fn version_mismatch() -> bool {
-    LINK.try_with(|cell| {
+    try_with_link(|cell| {
         cell.try_borrow()
             .ok()
             .is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.version_mismatch))
@@ -2249,7 +2275,7 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
         let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
         assert!(link.core.inflight.push(InflightKey::new(seq, now_ms() + PENDING_KEY_TIMEOUT_MS, timing::now_us(), ctx, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta)));
     }
-    LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link)));
+    with_link(|cell| *cell.borrow_mut() = Some(Box::new(link)));
     server
 }
 
@@ -2258,7 +2284,7 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
 pub(crate) fn test_new_host() -> Pipe {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let (server, client) = tests::pair(&format!("new{}", COUNT.fetch_add(1, Ordering::Relaxed)));
-    LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(Link::after_the_last(client))));
+    with_link(|cell| *cell.borrow_mut() = Some(Box::new(Link::after_the_last(client))));
     server
 }
 
@@ -2276,7 +2302,7 @@ pub(crate) fn test_timeouts() -> impl Drop {
 /// The keys in flight on this thread's connection are out of time.
 #[cfg(all(windows, test))]
 pub(crate) fn test_expire_keys() {
-    LINK.with_borrow_mut(|l| l.as_mut().unwrap().core.inflight.keys.iter_mut().for_each(|k| k.deadline_ms = 0));
+    with_link(|cell| cell.borrow_mut().as_mut().unwrap().core.inflight.keys.iter_mut().for_each(|k| k.deadline_ms = 0));
 }
 
 #[cfg(all(windows, test))]
@@ -2291,7 +2317,7 @@ pub(crate) fn set_test_last_config(cfg: Option<ClientConfig>) {
 /// A message without an answer (`Release`, `Reset`); a failed write closes the connection.
 #[cfg(windows)]
 fn tell(m: ClientMsg) {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return };
         let ok = match slot.as_mut() {
             Some(link) => {
@@ -2317,9 +2343,12 @@ pub fn release(ctx: u64) {
 }
 
 /// After a caught panic: the host resets whatever this connection owns, and the connection is closed (an exchange may have been cut
-/// in the middle).
+/// in the middle). Zero-TLS fast-exit when `attempted()` is false (S5-SECURE F1).
 #[cfg(windows)]
 pub fn reset_after_panic() {
+    if !attempted() {
+        return;
+    }
     tell(ClientMsg::Reset { ctx: 0 });
     close();
 }
@@ -2327,7 +2356,7 @@ pub fn reset_after_panic() {
 /// `Deactivate`: this thread's connection closes.
 #[cfg(windows)]
 pub fn close() {
-    let _ = LINK.try_with(|cell| {
+    let _ = try_with_link(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = None;
         }
@@ -2341,7 +2370,7 @@ unsafe extern "system" fn idle_tick(_hwnd: HWND, _msg: u32, id: usize, _time: u3
     guard::run(
         (),
         || {
-            let _ = LINK.try_with(|cell| {
+            let _ = try_with_link(|cell| {
                 let Ok(mut slot) = cell.try_borrow_mut() else { return };
                 match slot.as_ref() {
                     Some(l) if l.timer == id => {
