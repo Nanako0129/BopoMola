@@ -1185,6 +1185,16 @@ fn a_medial_typed_after_the_final_still_belongs_to_the_syllable() {
     let mut e = app();
     for scheme in 0..=2 {
         e.set_key_scheme(scheme).unwrap();
+        for (keys, prefix, full, expected) in [
+            ("2 . u _", "ㄉㄡ", "ㄉㄧㄡ", "丟"),
+            ("1 / u _", "ㄅㄥ", "ㄅㄧㄥ", "冰"),
+            ("2 / j _", "ㄉㄥ", "ㄉㄨㄥ", "東"),
+            ("5 0 j _", "ㄓㄢ", "ㄓㄨㄢ", "專"),
+        ] {
+            let (pre, sent) = screens(&mut e, "", keys);
+            assert_eq!(&pre[1..], &[prefix, full, expected], "{keys} scheme={scheme}");
+            assert!(sent.is_empty());
+        }
         for order in ["2 j 0", "2 0 j"] {
             for (tone, reading) in [("_", "ㄉㄨㄢ"), ("3", "ㄉㄨㄢˇ"), ("4", "ㄉㄨㄢˋ")] {
                 let (pre, sent) = screens(&mut e, "", &format!("{order} {tone}"));
@@ -1247,7 +1257,7 @@ fn hurried_syllables_are_read_as_typed_in_order() {
         ("我", ". u 3", vec!["ㄡ", ".ㄧ", "有"], "ㄧㄡˇ"),
         ("", ". w 6", vec![".", ".ㄊ", "頭"], "ㄊㄡˊ"),
         ("", "8 w _", vec!["8", "8ㄊ", "他"], "ㄊㄚ"),
-        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "5/ㄨ", "中"], "ㄓㄨㄥ"),
+        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "ㄓㄨㄥ", "中"], "ㄓㄨㄥ"),
         ("", "/ 5 4", vec!["/", "/5", "正"], "ㄓㄥˋ"),
         ("", "8 q 6", vec!["8", "8ㄆ", "爬"], "ㄆㄚˊ"),
         ("", "2 i j 6", vec!["ㄉ", "2ㄛ", "2ㄨㄛ", "奪"], "ㄉㄨㄛˊ"),
@@ -1505,8 +1515,17 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
             let script = p.iter().map(|&i| keys[i].as_str()).chain([tone.as_str()]).collect::<Vec<_>>().join(" ");
             e.reset(ResetMode::Discard);
             let (mut reverted, mut compared) = (false, false);
-            for t in script.split_whitespace() {
-                send(&mut e, t);
+            // Any two symbols already displayed as Zhuyin must stay together
+            // when the third column arrives, regardless of the physical keys.
+            let mut phonetic_pair = false;
+            for (i, t) in script.split_whitespace().enumerate() {
+                let out = send(&mut e, t);
+                if i == 1 && keys.len() == 3 {
+                    phonetic_pair = out.preedit.chars().count() == 2 && out.preedit.chars().all(|c| ('ㄅ'..='ㄩ').contains(&c));
+                } else if i == 2 && phonetic_pair {
+                    assert_eq!(out.preedit, syl.chars().take(3).collect::<String>(), "{script}");
+                    assert!(out.commit.is_empty(), "{script}");
+                }
                 compared |= e.english_reverted() == Some(Revert::Auto);
                 reverted |= e.english_reverted().is_some_and(|r| r != Revert::Auto);
             }
@@ -1652,12 +1671,16 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         let steps = run_all(&mut e, &script.replace('␣', "_"));
         let ev = e.take_late_trace();
         let at = format!("late row {n} (script {script})");
-        if script == "5 0 j 3" {
+        if let Some((pair, full, reading)) = match script.as_str() {
+            "5 0 j 3" => Some(("ㄓㄢ", "ㄓㄨㄢ", "ㄓㄨㄢˇ")),
+            "5 / j ␣" => Some(("ㄓㄥ", "ㄓㄨㄥ", "ㄓㄨㄥ")),
+            _ => None,
+        } {
             // The same merge now happens before the tone, so there is no
             // digit token to reclaim at 3. Still check the scorer's golden row.
-            assert_eq!(steps[1].preedit, "ㄓㄢ");
-            assert_eq!(steps[2].preedit, "ㄓㄨㄢ");
-            assert_eq!(e.syllables(), ["ㄓㄨㄢˇ"]);
+            assert_eq!(steps[1].preedit, pair);
+            assert_eq!(steps[2].preedit, full);
+            assert_eq!(e.syllables(), [reading]);
             assert!(ev.is_empty(), "{at}: already joined before the tone");
             let got = e.late_decision(&r.ctx, &r.before, &r.keys, &r.pend, r.closing, r.rho, r.rho_sym).unwrap();
             assert_eq!((got.0, got.1), (r.take, r.merge), "{at}: take, merge");
@@ -1677,8 +1700,8 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         }
         seen += 1;
     }
-    assert_eq!(early, 1);
-    assert!(seen >= 17, "{seen} rows decided at the closing key");
+    assert_eq!(early, 2);
+    assert_eq!(seen + early, late.iter().filter(|r| r.script.is_some() && r.left.is_some()).count());
 }
 
 // ---------- the scores follow the model, the packs and the profile ----------

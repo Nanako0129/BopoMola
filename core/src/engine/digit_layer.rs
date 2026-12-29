@@ -528,7 +528,7 @@ impl Engine {
     /// Standard layout, e.g. 2 0 j = ㄉ ㄢ ㄨ. Only fill a missing medial,
     /// never reorder an arbitrary run of digits or replace an occupied column.
     pub(super) fn with_late_medial(&self, a: char, b: char, c: char) -> Option<String> {
-        if !self.english_reversal_guard || !a.is_ascii_digit() || !b.is_ascii_digit() {
+        if !self.english_reversal_guard {
             return None;
         }
         let (0, initial) = Layout::Standard.symbol_of(a)? else { return None };
@@ -550,7 +550,7 @@ impl Engine {
         let tone = if k.kind == KeyKind::Space { Some(0) } else { Layout::Standard.tone_of(k.ch) };
         if let Some(t) = tone {
             let reading = self.pending() + TONE_MARKS[t];
-            let amount = split == 2 && run.buf[2] == 'u' && TONE_MARKS[t] == "ˋ";
+            let amount = split == 2 && run.buf[..split].iter().all(char::is_ascii_digit) && run.buf[2] == 'u' && TONE_MARKS[t] == "ˋ";
             if !amount && (self.lex.has_single(&reading) || self.tone3_accepts(&reading).is_some()) {
                 return self.dispatch(k);
             }
