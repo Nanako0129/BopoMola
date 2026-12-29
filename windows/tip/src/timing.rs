@@ -102,6 +102,21 @@ pub const EV_TRIM_LOW_MEM: u32 = 84;
 /// 85: one deferred low-memory trim (LOWMEM-DEFER-1): from the first notification that found the user typing to the start of
 /// the trim that finally ran, µs. Written right before that trim's 84, whose start column it equals. Written by the host only.
 pub const EV_TRIM_LOW_MEM_DEFERRED: u32 = 85;
+/// The doorbell (docs/spec/windows-tip.md §5.4, §5.8). Written by the host: 86, 87 a prediction job, a rerank job is done and its result kept (start = end);
+/// 88 looking for the client's window and posting to it (start, end); 89 numbers, not times: windows found + posted * 2^16 + looked at * 2^32, then the last
+/// error code or 0; 90, 91 a poll arrived that got a result, that got none (start = end).
+/// Written by the DLL: 92 one tick that a ring ran (start, end); 93 a ring that was dropped, both columns `poll::Ring` (2 to 4); 98 a row drawn at once by the
+/// tick that got it, 99 a row drawn by the present timer (start = the row was queued, end = it was drawn).
+pub const EV_PRED_DONE: u32 = 86;
+pub const EV_RERANK_DONE: u32 = 87;
+pub const EV_BELL_LOOK: u32 = 88;
+pub const EV_BELL_POSTED: u32 = 89;
+pub const EV_ASKED_RESULT: u32 = 90;
+pub const EV_ASKED_NONE: u32 = 91;
+pub const EV_BELL_TICK: u32 = 92;
+pub const EV_BELL_DROPPED: u32 = 93;
+pub const EV_PRESENT_DIRECT: u32 = 98;
+pub const EV_PRESENT_TIMER: u32 = 99;
 
 /// Numeric `col1` tags for event 81 (`EV_PENDING_KEY`).
 pub mod pending_key_ev {
@@ -385,6 +400,13 @@ mod tests {
             let l = format_line(ev, 0, u64::MAX);
             assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         }
+    }
+
+    /// The scripts that read the timing files know these numbers.
+    #[test]
+    fn doorbell_events_have_fixed_numbers() {
+        assert_eq!((EV_PRED_DONE, EV_RERANK_DONE, EV_BELL_LOOK, EV_BELL_POSTED, EV_ASKED_RESULT, EV_ASKED_NONE), (86, 87, 88, 89, 90, 91));
+        assert_eq!((EV_BELL_TICK, EV_BELL_DROPPED, EV_PRESENT_DIRECT, EV_PRESENT_TIMER), (92, 93, 98, 99));
     }
 
     #[test]

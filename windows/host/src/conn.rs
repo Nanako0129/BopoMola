@@ -483,6 +483,9 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
                 let mut m = Zeroed::new(ServerMsg::Polled(engine::poll(Owner { conn, ctx }, snap)));
                 if let ServerMsg::Polled(Polled { what: PollResult::Snapshot { out, .. }, .. }) = &mut *m {
                     stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, out);
+                    timing::record(timing::EV_ASKED_RESULT, t0, t0);
+                } else {
+                    timing::record(timing::EV_ASKED_NONE, t0, t0);
                 }
                 if !send(port, ver, seq, &m) {
                     return;

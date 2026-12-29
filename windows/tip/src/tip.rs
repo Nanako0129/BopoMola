@@ -2119,6 +2119,8 @@ pub struct TextService {
     poller: RefCell<Poller>,
     /// Generation-guarded UI presentation queue + 100 ms inertia state (WIN-W2 §1.3, WIN-W3 §1.3).
     presentation: RefCell<Presentation<PopupShow>>,
+    /// When the row in `presentation` was queued (µs of the timing file; 0 in a build without it).
+    row_queued_us: Cell<u64>,
     /// The context of the keys in flight (the keys themselves are the connection's, `client::Inflight`), enabling async reap, new-comp creation, and
     /// focus `Release` when `comp` is `None`. Set with the first key, cleared once none is in flight (`settle_inflight`).
     pending_ctx: RefCell<Option<ITfContext>>,
@@ -2219,7 +2221,7 @@ unsafe extern "system" fn present_timer(_hwnd: HWND, _msg: u32, id: usize, _time
                 .flatten();
             if let Some(svc) = svc {
                 svc.present_timer_armed.set(false);
-                svc.flush_presentation();
+                svc.flush_timed(timing::EV_PRESENT_TIMER);
             }
         },
         || {},
@@ -2468,6 +2470,7 @@ impl TextService {
             last_char_kind: Cell::new(LastCharKind::Unknown),
             poller: RefCell::new(Poller::default()),
             presentation: RefCell::new(Presentation::default()),
+            row_queued_us: Cell::new(0),
             pending_ctx: RefCell::new(None),
             last_anchor: RefCell::new(CompAnchorCache::default()),
             layout_source: RefCell::new(None),
@@ -4184,10 +4187,21 @@ impl TextService_Impl {
         if !scheduled {
             return false;
         }
+        self.row_queued_us.set(timing::now_us());
         // Invalidate any armed `LayoutRetry` from an older same-generation snapshot so an in-flight retry
         // cannot overwrite the newer `pending` action in `Presentation`.
         self.clear_layout_retry();
         self.arm_present_timer()
+    }
+
+    /// `flush_presentation`, with the time from queueing the row to having it drawn as event `event` (98: by the tick that got it, 99: by the present timer).
+    fn flush_timed(&self, event: u32) {
+        let due = self.presentation.try_borrow().is_ok_and(|p| p.has_due());
+        let queued = self.row_queued_us.get();
+        self.flush_presentation();
+        if due {
+            timing::record(event, queued, timing::now_us());
+        }
     }
 
     fn flush_presentation(&self) {
