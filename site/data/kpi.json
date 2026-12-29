@@ -43,11 +43,14 @@
     }
    },
    "speed": {
-    "idle": false,
+    "idle": true,
     "machine": "Mac18,1",
+    "p95_us": 383.2,
+    "rerank_p95_ms": 14.166,
+    "rss_mb": 255.328125,
     "rule": "window",
-    "speed_load_after": 5.94384765625,
-    "speed_load_before": 3.6181640625,
+    "speed_load_after": 2.64892578125,
+    "speed_load_before": 3.5732421875,
     "speed_tm_after": false,
     "speed_tm_before": false
    },

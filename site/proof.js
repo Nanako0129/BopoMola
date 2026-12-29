@@ -11,7 +11,7 @@ var MEMORY=[
 ];
 var PKV="v1.4.0"; /* Project Key 5,700 句目前量過的善解版本，數字同 site/how.html#long-run */
 /* [每鍵 ms, 語意重排每句 p50 ms]；a 記憶體優先、b 速度優先。取自 site/how.html#speed 與 /data/bench.json（各平台量法與硬體不同，見 LATENCY_NOTE，不可跨平台互比） */
-var LATENCY={"macOSa":[0.62,12.2],"macOSb":[0.32,null],"Windowsa":[1.26,null],"Windowsb":[null,null],"Linuxa":[1.55,15.2]};
+var LATENCY={"macOSa":[0.62,10.6],"macOSb":[0.32,null],"Windowsa":[1.26,null],"Windowsb":[null,null],"Linuxa":[1.55,15.2]};
 var LATENCY_NOTE={"macOS":["p95，M6 引擎","p50，M6 重排"],"Windows":["p50，VM 計時版含組字",null],"Linux":["p50，VM 引擎來回","p50，VM 引擎重排"]};
 var LATENCY_TAG={"macOS":["p95","p50"],"Windows":["p50",null],"Linux":["p50","p50"]};
 function both(r){return r.join("／")}
