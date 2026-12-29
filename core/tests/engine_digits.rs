@@ -387,8 +387,14 @@ fn row31_a_syllable_that_is_only_a_letter_word_is_not_a_syllable() {
 }
 
 #[test]
-fn row33_a_key_that_cannot_follow_ends_the_digits() {
+fn row33_a_late_medial_extends_the_preview_only_with_the_guard() {
     let mut e = eng();
+    let preview = run(&mut e, &script("r33"));
+    assert_eq!(preview.preedit, "ㄉㄧㄢ");
+    assert!(syls(&e).is_empty(), "no digit tokens before the tone");
+    assert_eq!(run(&mut e, "3").preedit, "點");
+    e.reset(ResetMode::Discard);
+    e.set_english_reversal_guard(false).unwrap();
     let o = run(&mut e, &script("r33"));
     assert_eq!(syls(&e), toks(&["_punct_2", "_punct_0"]));
     assert_eq!(o.preedit, "20ㄧ", "the unfinished syllable is ㄧ behind the two tokens");
@@ -1635,6 +1641,7 @@ fn reorder_scores_match_the_python_golden() {
 fn late_inputs_in_the_engine_are_the_golden_rows() {
     let late = golden_late();
     let mut seen = 0;
+    let mut early = 0;
     let mut e = app();
     e.set_late_trace(true);
     for (n, r) in late.iter().enumerate() {
@@ -1642,11 +1649,24 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         e.reset(ResetMode::Discard);
         e.take_late_trace();
         e.set_left_context(left);
-        for t in script.split_whitespace() {
-            send(&mut e, &t.replace('␣', "_"));
-        }
+        let steps = run_all(&mut e, &script.replace('␣', "_"));
         let ev = e.take_late_trace();
         let at = format!("late row {n} (script {script})");
+        if script == "5 0 j 3" {
+            // The same merge now happens before the tone, so there is no
+            // digit token to reclaim at 3. Still check the scorer's golden row.
+            assert_eq!(steps[1].preedit, "ㄓㄢ");
+            assert_eq!(steps[2].preedit, "ㄓㄨㄢ");
+            assert_eq!(e.syllables(), ["ㄓㄨㄢˇ"]);
+            assert!(ev.is_empty(), "{at}: already joined before the tone");
+            let got = e.late_decision(&r.ctx, &r.before, &r.keys, &r.pend, r.closing, r.rho, r.rho_sym).unwrap();
+            assert_eq!((got.0, got.1), (r.take, r.merge), "{at}: take, merge");
+            if cfg!(target_vendor = "apple") {
+                assert!(late_is_golden(got.2, r.s_z) && late_is_golden(got.3, r.s_d), "{at}: scores");
+            }
+            early += 1;
+            continue;
+        }
         assert_eq!(ev.len(), 1, "{at}: one rejoin test");
         let ev = &ev[0];
         assert_eq!((ev.ctx.as_str(), ev.before.as_str(), ev.keys.as_str(), ev.pend.as_str(), ev.closing), (r.ctx.as_str(), r.before.as_str(), r.keys.as_str(), r.pend.as_str(), r.closing), "{at}: inputs");
@@ -1657,7 +1677,8 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         }
         seen += 1;
     }
-    assert!(seen >= 17, "{seen} rows with a script");
+    assert_eq!(early, 1);
+    assert!(seen >= 17, "{seen} rows decided at the closing key");
 }
 
 // ---------- the scores follow the model, the packs and the profile ----------
