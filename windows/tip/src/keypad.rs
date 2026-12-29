@@ -1118,8 +1118,21 @@ mod win_impl {
         ATTEMPTED.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    thread_local! {
+        /// Per-thread `!needs_drop` probe recording whether this thread has ever accessed `STATE` TLS.
+        static THREAD_STATE_TOUCHED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn thread_touched_for_test() -> bool {
+        THREAD_STATE_TOUCHED.with(Cell::get)
+    }
+
     fn with_state<R>(f: impl FnOnce(&RefCell<Option<State>>) -> R) -> R {
         ATTEMPTED.store(true, Ordering::Release);
+        #[cfg(test)]
+        THREAD_STATE_TOUCHED.with(|c| c.set(true));
         STATE.with(f)
     }
 
@@ -1930,7 +1943,7 @@ mod win_impl {
 pub use win_impl::{attempted, destroy, handle_nav, hide, is_open, is_pinned, show, symbol, symbols_loaded, ActionCb};
 #[cfg(all(windows, test))]
 #[allow(unused_imports)]
-pub(crate) use win_impl::{clear_test_categories, load_categories_from_dir, set_test_categories, window_for_test};
+pub(crate) use win_impl::{clear_test_categories, load_categories_from_dir, set_test_categories, thread_touched_for_test, window_for_test};
 
 #[cfg(test)]
 mod tests {

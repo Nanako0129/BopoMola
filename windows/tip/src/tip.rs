@@ -3600,11 +3600,13 @@ impl SetAsciiOuterPort for TextService_Impl {
 impl TextService_Impl {
     /// A COM method body: panics become a bare failure code, the host is told to reset and the composition object dropped (docs/spec/windows-tip.md §3.9).
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        guard::com_with(f, || {
-            // S5-SECURE F1: never touch TLS (`keypad`/`cand`/`uielem`/`modehint`/`tip` timers) on unactivated / secure-mode instances.
+        guard::com_run(f, || {
+            // S5-SECURE F1: never touch TLS (`client::LINK`, `keypad`, `cand`, `uielem`, `modehint`, `tip` timers)
+            // on unactivated / secure-mode instances, even if another thread already latched process-global `client::attempted()`.
             if !self.was_activated.get() {
                 return;
             }
+            client::reset_after_panic();
             self.clear_null_focus_defer();
             self.clear_pending_ctx();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
@@ -3629,6 +3631,17 @@ impl TextService_Impl {
             self.idle_fw_claimed.set(None);
             if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
                 self.schedule_layout_unadvise();
+            }
+        })
+    }
+
+    /// Lightweight COM wrapper for metadata/configure methods: catches panics as bare `E_FAIL` and
+    /// resets the host connection ONLY when this instance was normally activated (`was_activated == true`),
+    /// preserving per-instance zero-TLS isolation on unactivated / secure-mode threads.
+    fn guarded_light<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        guard::com_run(f, || {
+            if self.was_activated.get() {
+                client::reset_after_panic();
             }
         })
     }
@@ -6177,8 +6190,10 @@ impl TextService_Impl {
             return Ok(false);
         }
         // S5-SECURE F5 / Seam fix (d): fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`)
-        // or Win32 (`read_mods`) when inactive, preserving degraded keypad close only when `was_activated || keypad::attempted()`.
-        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+        // or Win32 (`read_mods`) when in secure mode or inactive. In secure mode (`self.secure_mode.get()`),
+        // short-circuit immediately even if another thread already latched process-global `keypad::attempted()`;
+        // otherwise preserve degraded keypad close when `was_activated || keypad::attempted()`.
+        if self.secure_mode.get() || (!self.active.get() && !self.was_activated.get() && !keypad::attempted()) {
             if guid == GUID_PRESERVEDKEY_KEYPAD {
                 self.keypad_hotkey_held.set(None);
             } else if guid == GUID_PRESERVEDKEY_SIMPLIFIED {
@@ -6857,9 +6872,10 @@ impl TextService_Impl {
         let vk = wparam.0 as u32;
         self.keypad_eat_close_vk.set(None);
         // S5-SECURE F5: fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`) or Win32
-        // (`read_mods`, `shift_tap::read_env`) when inactive, preserving Priority 0 degraded keypad close
-        // only when `was_activated || keypad::attempted()`.
-        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+        // (`read_mods`, `shift_tap::read_env`) when in secure mode or inactive. In secure mode, short-circuit
+        // immediately even if another thread already latched process-global `keypad::attempted()`; otherwise
+        // preserve Priority 0 degraded keypad close when `was_activated || keypad::attempted()`.
+        if self.secure_mode.get() || (!self.active.get() && !self.was_activated.get() && !keypad::attempted()) {
             return Ok(false);
         }
         if self.observe_shift_or_interrupt_down(vk, lparam) {
@@ -7192,9 +7208,10 @@ impl TextService_Impl {
     fn key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         // S5-SECURE F5: fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`) or Win32
-        // (`read_mods`, `shift_tap::read_env`) when inactive, preserving Priority 0 degraded keypad close
-        // only when `was_activated || keypad::attempted()`.
-        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+        // (`read_mods`, `shift_tap::read_env`) when in secure mode or inactive. In secure mode, short-circuit
+        // immediately even if another thread already latched process-global `keypad::attempted()`; otherwise
+        // preserve Priority 0 degraded keypad close when `was_activated || keypad::attempted()`.
+        if self.secure_mode.get() || (!self.active.get() && !self.was_activated.get() && !keypad::attempted()) {
             return Ok(false);
         }
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): consume paired key_down for a degraded close latched in test_key_down.
@@ -8767,10 +8784,10 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
 #[cfg(windows)]
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        guard::com(|| Ok(DisplayEnum::new().into()))
+        self.guarded_light(|| Ok(DisplayEnum::new().into()))
     }
     fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
-        guard::com(|| {
+        self.guarded_light(|| {
             if guid.is_null() {
                 return Err(Error::from_hresult(E_INVALIDARG));
             }
@@ -8977,15 +8994,15 @@ pub(crate) fn launch_settings() -> Result<()> {
 #[cfg(windows)]
 impl ITfFunctionProvider_Impl for TextService_Impl {
     fn GetType(&self) -> Result<GUID> {
-        guard::com(|| Ok(CLSID_SHANJIE))
+        self.guarded_light(|| Ok(CLSID_SHANJIE))
     }
 
     fn GetDescription(&self) -> Result<BSTR> {
-        guard::com(|| Ok(BSTR::from(configure_display_name())))
+        self.guarded_light(|| Ok(BSTR::from(configure_display_name())))
     }
 
     fn GetFunction(&self, rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
-        guard::com(|| {
+        self.guarded_light(|| {
             if rguid.is_null() || riid.is_null() {
                 return Err(Error::from_hresult(E_INVALIDARG));
             }
@@ -9006,14 +9023,14 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
 #[cfg(windows)]
 impl ITfFunction_Impl for TextService_Impl {
     fn GetDisplayName(&self) -> Result<BSTR> {
-        guard::com(|| Ok(BSTR::from(configure_display_name())))
+        self.guarded_light(|| Ok(BSTR::from(configure_display_name())))
     }
 }
 
 #[cfg(windows)]
 impl ITfFnConfigure_Impl for TextService_Impl {
     fn Show(&self, _hwndparent: HWND, langid: u16, rguidprofile: *const GUID) -> Result<()> {
-        guard::com(|| {
+        self.guarded_light(|| {
             // S5-SECURE F2: unconditionally deny settings launch on secure-mode instances.
             if self.secure_mode.get() {
                 return Err(Error::from_hresult(E_ACCESSDENIED));
@@ -15804,6 +15821,121 @@ mod tests {
 
             svc.Deactivate().unwrap();
             assert!(!svc.secure_mode.get());
+        }
+
+        /// Cross-thread per-instance isolation (CodeRabbit #5086433250):
+        /// Even after Thread A latches process-global `client::attempted() == true`, a caught panic on
+        /// Thread B's unactivated / secure-mode instance (`guarded`, `guarded_key`, `guarded_light`) MUST NOT
+        /// initialize Thread B's `client::LINK` TLS slot, whereas a normally-activated (`was_activated == true`)
+        /// instance MUST still run `client::reset_after_panic()`.
+        #[test]
+        fn cross_thread_secure_mode_panic_does_not_touch_thread_client_tls() {
+            use windows::Win32::Foundation::E_FAIL;
+            // Thread A latches process-global `client::attempted()`.
+            std::thread::spawn(|| {
+                let _ = client::has_pending_key();
+                assert!(client::attempted());
+                assert!(client::thread_touched_for_test());
+            })
+            .join()
+            .expect("Thread A join");
+            assert!(client::attempted(), "precondition: process-global client::attempted() is true");
+
+            // Thread B runs a fresh thread whose own `client::LINK` TLS has never been touched.
+            std::thread::spawn(|| {
+                assert!(client::attempted(), "process-global latch is visible on Thread B");
+                assert!(!client::thread_touched_for_test(), "Thread B starts with untouched client::LINK TLS");
+
+                let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+                let svc = ComObject::new(TextService::new());
+                svc.ActivateEx(Ref::from(&tm), 1, TF_TMAE_SECUREMODE).unwrap();
+                assert!(svc.secure_mode.get() && !svc.was_activated.get());
+
+                let e1 = svc.guarded(|| -> Result<()> { panic!("cross_thread_secure_guarded") }).unwrap_err();
+                assert_eq!(e1.code(), E_FAIL);
+                assert_eq!(svc.guarded_key(|| -> Result<bool> { panic!("cross_thread_secure_guarded_key") }).unwrap(), FALSE);
+                let e2 = svc.guarded_light(|| -> Result<()> { panic!("cross_thread_secure_guarded_light") }).unwrap_err();
+                assert_eq!(e2.code(), E_FAIL);
+
+                assert!(
+                    !client::thread_touched_for_test(),
+                    "secure-mode panics on Thread B must NOT touch Thread B's client::LINK TLS even when client::attempted() is true"
+                );
+                svc.Deactivate().unwrap();
+                assert!(!client::thread_touched_for_test());
+
+                // Positive control: a normally-activated instance (`was_activated == true`) catching a panic
+                // MUST still invoke `client::reset_after_panic()`, touching Thread B's `client::LINK` TLS.
+                let active_svc = ComObject::new(TextService::new());
+                active_svc.active.set(true);
+                active_svc.was_activated.set(true);
+                let e3 = active_svc.guarded(|| -> Result<()> { panic!("cross_thread_active_guarded") }).unwrap_err();
+                assert_eq!(e3.code(), E_FAIL);
+                assert!(
+                    client::thread_touched_for_test(),
+                    "positive control: activated instance panic must still run client::reset_after_panic()"
+                );
+                active_svc.Deactivate().unwrap();
+            })
+            .join()
+            .expect("Thread B join");
+        }
+
+        /// Cross-thread per-instance isolation (CodeRabbit #5086433267):
+        /// Even after Thread A latches process-global `keypad::attempted() == true`, Thread B's secure-mode
+        /// instance MUST short-circuit `OnTestKeyDown`, `OnKeyDown`, and `OnPreservedKey` BEFORE `keypad::is_open()`
+        /// without initializing Thread B's `keypad::STATE` TLS slot, while non-secure-mode inactive instances
+        /// preserve degraded keypad close inspection.
+        #[test]
+        fn cross_thread_secure_mode_sinks_do_not_touch_thread_keypad_tls() {
+            // Thread A latches process-global `keypad::attempted()`.
+            std::thread::spawn(|| {
+                let _ = keypad::is_open();
+                assert!(keypad::attempted());
+                assert!(keypad::thread_touched_for_test());
+            })
+            .join()
+            .expect("Thread A join");
+            assert!(keypad::attempted(), "precondition: process-global keypad::attempted() is true");
+
+            // Thread B runs a fresh thread whose own `keypad::STATE` TLS has never been touched.
+            std::thread::spawn(|| {
+                assert!(keypad::attempted(), "process-global latch is visible on Thread B");
+                assert!(!keypad::thread_touched_for_test(), "Thread B starts with untouched keypad::STATE TLS");
+
+                let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let ctx: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+                let svc = ComObject::new(TextService::new());
+                svc.ActivateEx(Ref::from(&tm), 2, TF_TMAE_SECUREMODE).unwrap();
+                assert!(svc.secure_mode.get() && !svc.active.get() && !svc.was_activated.get());
+
+                assert_eq!(svc.OnTestKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnTestKeyDown(Ref::from(&ctx), WPARAM(keys::VK_OEM_COMMA as usize), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(keys::VK_OEM_COMMA as usize), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_KEYPAD).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_SIMPLIFIED).unwrap(), FALSE);
+
+                assert!(
+                    !keypad::thread_touched_for_test(),
+                    "secure-mode sinks on Thread B must NOT touch Thread B's keypad::STATE TLS even when keypad::attempted() is true"
+                );
+                svc.Deactivate().unwrap();
+                assert!(!keypad::thread_touched_for_test());
+
+                // Positive control: a non-secure-mode inactive instance (`secure_mode == false`) still inspects
+                // `keypad::is_open()` for Priority 0 degraded close when `keypad::attempted() == true`.
+                let normal_inactive = ComObject::new(TextService::new());
+                assert!(!normal_inactive.secure_mode.get() && !normal_inactive.active.get());
+                assert_eq!(normal_inactive.OnTestKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+                assert!(
+                    keypad::thread_touched_for_test(),
+                    "positive control: non-secure-mode inactive instance preserves degraded keypad::is_open() inspection"
+                );
+            })
+            .join()
+            .expect("Thread B join");
         }
     }
 }

@@ -42,8 +42,15 @@ pub fn com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 
 /// `com` plus the instance's own cleanup (it drops the composition object it holds).
 pub fn com_with<T>(f: impl FnOnce() -> Result<T>, cleanup: impl FnOnce()) -> Result<T> {
-    run(Err(fail()), f, || {
+    com_run(f, || {
         crate::client::reset_after_panic();
         cleanup();
     })
+}
+
+/// Like `com_with`, except `cleanup` decides whether `client::reset_after_panic()` runs.
+/// Used by `TextService_Impl` so unactivated / secure-mode instances never touch `client::LINK` TLS
+/// on a caught panic even if another thread already latched process-global `client::attempted()`.
+pub fn com_run<T>(f: impl FnOnce() -> Result<T>, cleanup: impl FnOnce()) -> Result<T> {
+    run(Err(fail()), f, cleanup)
 }

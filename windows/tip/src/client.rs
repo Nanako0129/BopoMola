@@ -973,15 +973,29 @@ impl ClientPort for WinPort<'_> {
     }
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    /// Per-thread `!needs_drop` probe recording whether this thread has ever accessed `LINK` TLS.
+    static THREAD_LINK_TOUCHED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn thread_touched_for_test() -> bool {
+    THREAD_LINK_TOUCHED.with(Cell::get)
+}
+
 #[cfg(windows)]
 fn try_with_link<R>(f: impl FnOnce(&RefCell<Option<Box<Link>>>) -> R) -> std::result::Result<R, std::thread::AccessError> {
     ATTEMPTED.store(true, Ordering::Release);
+    #[cfg(test)]
+    THREAD_LINK_TOUCHED.with(|c| c.set(true));
     LINK.try_with(f)
 }
 
 #[cfg(all(windows, test))]
 fn with_link<R>(f: impl FnOnce(&RefCell<Option<Box<Link>>>) -> R) -> R {
     ATTEMPTED.store(true, Ordering::Release);
+    THREAD_LINK_TOUCHED.with(|c| c.set(true));
     LINK.with(f)
 }
 
