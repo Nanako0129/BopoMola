@@ -162,7 +162,8 @@ function group(label,items,cur,on){var g=E("div","aa-set");g.setAttribute("role"
 var MAC=MEMORY[0],WIN=MEMORY[1],LNX=MEMORY[2],trin=E("p","sub"),TRI="macOS "+MAC.a[0][0]+" MiB（"+MAC.v+"，RSS），Windows "+WIN.a[0][0]+" MiB（"+WIN.v+"，工作集），Linux "+LNX.a[0][0]+" MiB（"+LNX.v+"，引擎 RSS）。";
 var ALL=[],V=ALL;
 var YS=[{k:2,n:302,m:1,t:"開發集・聊天"},{k:3,n:302,m:6,t:"開發集・書面"},{k:4,n:80,m:1,t:"回報錯字・聊天"},{k:5,n:80,m:6,t:"回報錯字・書面"}];
-var PK=[["全部 19 類",5255,5700],["真實 4 類",1094,1200],["生成 15 類",4161,4500],["帶前文",5318,5700]],PKM=[132.4,60.6],PKN=["Project Key 正式 release","macOS 內建","唯音","小麥"];
+var PK=[["全部 19 類",5255,5700],["真實 4 類",1094,1200],["生成 15 類",4161,4500],["帶前文",5318,5700]],PKM=[132.4,60.6],PKN=["善解 v1.3.2","Project Key v0.21.5","蘋果注音 macOS 27","唯音 5.2.3"];
+var PK5=[[5255,4861,5053,4272,3179],[1094,1005,1045,869,658],[4161,3856,4008,3403,2521],[5318,4954,5148,4261,3179]];
 var yi=0,log=false,src="own",failed=false,lock=0,pinned="",hov=null;
 add(P1,E("h3","","效率前沿：記憶體越省，整句越準"),E("p","sub","越靠左上代表同時省記憶體且整句正確率高。點選任意版本鎖定，或聚焦後以鍵盤左右鍵逐版查看。"));
 var bar=add(E("div","aa-bar"),
@@ -237,8 +238,9 @@ function sp(n){return n+(/[0-9A-Za-z]$/.test(n)?" ":"")}
 function board(){wipe(ul);var wait=typeof metric==="string"&&metric!=="mem"&&metric!=="rss";var im=metric==="mem"||metric==="rss";sb.textContent=im?(desc?"由少到多":"由多到少"):(desc?"由高到低":"由低到高");sb.disabled=wait;fr.querySelectorAll(".aa-set:first-child button").forEach(function(b){b.disabled=wait});
   if(im){var z=metric==="rss"?3:1,m=MEM.slice().sort(function(a,b){return desc?a[z]-b[z]:b[z]-a[z]});m.forEach(function(x){if(ok(x))row(x[0],x[z]/(z===3?340:70)*100,x[z].toFixed(1),"a",null,z===1?"RSS "+x[3].toFixed(1):"")});IME.forEach(function(x,i){if(i>1&&ok(x))row(x[0],null,"待測","",null)});
     ln.textContent=metric==="rss"?"單位 MiB，macOS 打字中整個程序的 RSS 峰值（"+MAC.v+" 實測），包含映射進來的詞庫與模型檔。速度優先約是記憶體優先的 "+(MEM[1][3]/MEM[0][3]).toFixed(1)+" 倍。"+REST:"單位 MiB，macOS 打字中 phys_footprint 峰值（"+MAC.v+" 實測）。footprint 不算映射進來的檔案，所以速度優先的數字較小；兩種模式實際佔用的差距要看 RSS，記憶體優先 "+MAC.a[0][0]+" MiB，速度優先 "+MAC.b[0][0]+" MiB。"+REST;return}
-  if(wait){var z=PK[+metric.slice(1)];row("善解 "+PKV,z[1]/z[2]*100,pct(z[1],z[2]),"a",null);PKN.forEach(function(n){row(n,null,"補測中","",null)});
-    ln.textContent=z[0]+"共 "+z[2].toLocaleString("en-US")+" 句，善解答對 "+z[1].toLocaleString("en-US")+" 句。"+(metric==="p3"?"":"不給前文。")+"這是公開測試集（非盲測）。其餘 4 家同機實打補測中。";return}
+  if(wait){var qi=+metric.slice(1),z=PK[qi],names=["善解 "+PKV].concat(PKN),vals=PK5[qi],ord=names.map(function(_,i){return i}).sort(function(a,b){return(vals[b]-vals[a])*(desc?1:-1)});sb.disabled=false;
+    ord.forEach(function(i){row(names[i],vals[i]/z[2]*100,pct(vals[i],z[2]),i===0?"a":i===2?"b":"",null)});
+    ln.textContent=z[0]+"共 "+z[2].toLocaleString("en-US")+" 句，"+(metric==="p3"?"帶前文。":"不給前文。")+"善解 v1.4.0 與 v1.3.2 為本機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出並以同套預設計分規則重算。這是公開測試集（非盲測）。";return}
   var ls=IME.map(function(x,i){return i}).filter(function(i){return ok(IME[i])});
   ls.sort(function(a,b){return(IME[b][1][metric]-IME[a][1][metric])*(desc?1:-1)});
   ls.forEach(function(i){var x=IME[i];row(x[0],x[1][metric]/SETS[metric][1]*100,pct(x[1][metric],SETS[metric][1]),i===A?"a":i===Bx?"b":"",i)});
@@ -256,14 +258,14 @@ function duel(){wipe(du);du.appendChild(E("h3","","正面對決"));var a=IME[A],
     [[a,"a"],[b,"b"]].forEach(function(z){var r=E("div",z[1]),bar=E("i");bar.style.width=z[0][1][i]/s[1]*100+"%";add(r,bar,E("span","",pct(z[0][1][i],s[1])));x.appendChild(r)});d.appendChild(x)});du.appendChild(d)}
 board();duel();
 
-/* ── 逐列勝出矩陣 ── 每列勝出的格子上色（記憶體是最低的勝出），只有一家有數字的列不標勝出。補其他輸入法的數字：one 換成陣列，順序同 c；類名照 Project Key 評測協定 */
-function one5(x){return[x,null,null,null,null]}
-function NR(a){return a.map(function(x){return{t:x[0],s:x[1],v:one5([x[2],300])}})}
+/* ── 逐列勝出矩陣 ── 每列勝出的格子上色（記憶體是最低的勝出），只有一家有數字的列不標勝出。類名照 Project Key 評測協定 */
+function pair5(vs,n){return vs.map(function(x){return x==null?null:[x,n]})}
+function NR(a){return a.map(function(x){return{t:x[0],s:x[1],v:pair5(x.slice(2),300)}})}
 var MX={
  pk:{c:["善解 "+PKV].concat(PKN),low:"越低越好",g:[
-  ["總體指標",[{t:"全部 19 類",s:"不給前文，5,700 句",v:one5(PK[0].slice(1))},{t:"全部 19 類",s:"帶前文，5,700 句",v:one5(PK[3].slice(1))},{t:"真實 4 類平均",s:"1,200 句",v:one5(PK[1].slice(1))},{t:"生成 15 類平均",s:"4,500 句",v:one5(PK[2].slice(1))},{t:"記憶體 RSS",s:"MiB，越低越好",v:one5(PKM[0]),low:1},{t:"記憶體 footprint",s:"MiB，越低越好",v:one5(PKM[1]),low:1}]],
-  ["真實 4 類",NR([["新聞公告","300 句，書面",278],["醫療衛教","300 句，書面",288],["正式口說","300 句，書面",283],["百科知識","300 句，書面",245]])],
-  ["生成 15 類",NR([["法律","300 句，書面",261],["學術","300 句，書面",267],["財經商業","300 句，書面",284],["科技技術","300 句，書面",284],["教育","300 句，書面",278],["影音字幕","300 句，書面",288],["日常口語","300 句，聊天",287],["論壇社群","300 句，聊天",281],["向 AI 提問","300 句，聊天",286],["評論心得","300 句，聊天",280],["客服與工作訊息","300 句，聊天",282],["文學散文","300 句，書面",241],["歌詞與詩","300 句，書面",275],["法規公文","300 句，書面",277],["地理旅遊","300 句，書面",290]])]]},
+  ["總體指標",[{t:"全部 19 類",s:"不給前文，5,700 句",v:pair5(PK5[0],5700)},{t:"全部 19 類",s:"帶前文，5,700 句",v:pair5(PK5[3],5700)},{t:"真實 4 類平均",s:"1,200 句",v:pair5(PK5[1],1200)},{t:"生成 15 類平均",s:"4,500 句",v:pair5(PK5[2],4500)},{t:"記憶體 RSS",s:"MiB，越低越好",v:[PKM[0],152.9,null,null,null],low:1},{t:"記憶體 footprint",s:"MiB，越低越好",v:[PKM[1],71.2,null,null,null],low:1}]],
+  ["真實 4 類",NR([["新聞公告","300 句，書面",278,248,269,209,163],["醫療衛教","300 句，書面",288,270,280,244,180],["正式口說","300 句，書面",283,264,279,239,201],["百科知識","300 句，書面",245,223,217,177,114]])],
+  ["生成 15 類",NR([["法律","300 句，書面",261,198,241,151,105],["學術","300 句，書面",267,244,260,222,176],["財經商業","300 句，書面",284,269,272,223,150],["科技技術","300 句，書面",284,271,272,226,164],["教育","300 句，書面",278,263,277,235,190],["影音字幕","300 句，書面",288,278,279,250,188],["日常口語","300 句，聊天",287,274,276,258,189],["論壇社群","300 句，聊天",281,276,270,261,170],["向 AI 提問","300 句，聊天",286,279,279,256,196],["評論心得","300 句，聊天",280,267,268,244,182],["客服與工作訊息","300 句，聊天",282,274,282,256,168],["文學散文","300 句，書面",241,228,226,209,159],["歌詞與詩","300 句，書面",275,246,260,230,192],["法規公文","300 句，書面",277,231,269,160,125],["地理旅遊","300 句，書面",290,258,277,222,167]])]]},
  own:{x:[0,8,9,6,2,5,4,3]}};
 (function(){var o=MX.own,I=o.x.map(function(i){return IME[i]}),row=function(k){return{t:SETS[k][0],s:SETS[k][1].toLocaleString("en-US")+" 句",v:I.map(function(q){return[q[1][k],SETS[k][1]]})}},sum=function(a){return a.reduce(function(x,y){return x+y},0)},N=sum(SETS.map(function(q){return q[1]}));
   o.c=I.map(function(q){return q[0]});o.g=[["總體指標",[{t:"五份合計",s:N.toLocaleString("en-US")+" 句",v:I.map(function(q){return[sum(q[1]),N]})}]],["公開集合",[row(0),row(1),row(2)]],["分類難題",[row(3),row(4)]]]})();
@@ -277,7 +279,7 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
       var txt=R.v&&R.v.map(function(x){return x==null?null:Array.isArray(x)?pct(x[0],x[1]):x.toFixed(1)+(R.low?"":"%")}),val=txt&&R.v.map(function(x){return Array.isArray(x)?x[0]/x[1]:x}),best=val&&(R.low?Math.min:Math.max).apply(0,val.filter(function(x){return x!=null}));var duo=val&&val.filter(function(x){return x!=null}).length>1;if(duo){n++;if(val.filter(function(x){return x===best}).length>1)tie++}
       M.c.forEach(function(_,i){var v=val?val[i]:null,w=duo&&v!=null&&v===best,c=E("td",(i?"":"mx-h")+(w?(i?" mx-o":" mx-w1"):""),v==null?"—":txt[i]);if(w){wins[i]++;c.appendChild(E("span","mx-sr","，這一列勝出"))}if(v==null)c.appendChild(E("span","mx-sr",mk==="pk"?"補測中":"沒有量"));tr.appendChild(c)});B.appendChild(tr)});t.appendChild(B)});mw.appendChild(t);mw.scrollLeft=0;hint();
   mn.textContent=n?"共 "+n+" 列，"+M.c.map(function(x,i){return wins[i]?sp(x)+"在 "+wins[i]+" 列勝出":""}).filter(Boolean).join("，")+(tie?"，其中 "+tie+" 列並列":"")+"。":"善解 "+PKV+" 的 25 列都量完了；其餘 4 家同機實打補測中，補完前不標勝出。";
-  wipe(mf);if(mk==="pk"){var lk=E("a","","「怎麼選字」頁");lk.href="/how#long-run";add(mf,document.createTextNode("Project Key 公開的第三批題目，19 類各 300 句，用實際安裝的輸入法逐鍵輸入，不手動選字；除了「帶前文」那一列都不給前文。真實 4 類取自公開文字，生成 15 類由語言模型撰寫，兩邊的平均分開看。這是公開測試集（非盲測）。記憶體是同一個程序連打 10,370 句的峰值，不能和打 5 句的數字相比。完整條件在"),lk,document.createTextNode("。"))}
+  wipe(mf);if(mk==="pk"){var lk=E("a","","「怎麼選字」頁");lk.href="/how#long-run";add(mf,document.createTextNode("Project Key 公開第三批 19 類各 300 句，採預設計分規則；除「帶前文」一列外皆不給前文。善解 v1.4.0 與 v1.3.2 為本機 macOS 26.6.2 虛擬機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 原廠辭典取自 Project Key 公開報告（d892935c）逐句輸出並以同規則重算（其三家同機記憶體補測中）。這是公開測試集（非盲測）。記憶體是單一程序連打 10,370 句的峰值，不可與 5 句量法相比。完整條件見"),lk,document.createTextNode("。"))}
   else mf.textContent="不給前文，錯一字整句不算，數字和下方排行榜相同。唯音 5.2.3＋善解模型載入的是善解 v1.3.2 的會意模型。錯字回報收的是善解早期使用者回報的錯字，對善解有利。沒列出的 4 組沒有在任何一列勝出。"}
 add(P0,E("h3","","各類分數攤開看"),E("p","sub","每一列勝出的格子會上色：善解勝出是紅底，其他輸入法勝出是灰底。沒測的寫「—」。"),
   add(E("div","aa-bar"),group("資料",[{k:"own",t:"現行五份公開集（"+IME[0][0].slice(3)+"）"},{k:"pk",t:"Project Key 19 類（善解 "+PKV+"）"}],"own",function(k){mk=k;matrix()})),mn,mh,mw,mf);matrix();
@@ -298,7 +300,7 @@ host.appendChild(P3);tri();
 function dl(rows){var d=E("dl");rows.forEach(function(r){d.appendChild(E("dt","",r[0]));var v=E("dd");v.appendChild(document.createTextNode(r[1]));d.appendChild(v)});return d}
 var sr=E("div","aa-src");
 add(sr,add(E("div"),add(E("h4","","現行公開實測來源"),E("span","aa-tag","已公開實測")),dl([["散點圖","套件 v2，開發集 302 句與回報錯字 80 句（2026-10-13 至 12-28）"],["排行榜與對決","五份公開集合共 1,210 列（去重 815 題）；其他 10 組於 2026-12-06 至 12-26 虛擬機逐鍵實打"],["記憶體","macOS "+MAC.v+" 真 App（"+MAC.d+"）；Windows "+WIN.v+"（"+WIN.d+"）；Linux "+LNX.v+"（"+LNX.d+"）"],["受測版本","善解 v1.4.0（commit 2fbdabff）"],["公開出處","基準測試頁與「怎麼選字」頁"]])),
-  add(E("div"),add(E("h4","","Project Key 5,700 句"),E("span","aa-tag","善解已實測")),dl([["受測版本","善解 "+PKV+"（commit 2fbdabff），2026-12-29 量"],["評測程式","Project Key 的 fair-eval（commit 63b25fed），預設計分規則"],["題目","公開的第三批，19 類各 300 句；公開測試集（非盲測）"],["量測條件","全新 macOS 26.6.2 虛擬機（4 GB），逐鍵輸入，不手動選字"],["其餘 4 家","同機實打補測中，只放正式 release"]])));
+  add(E("div"),add(E("h4","","Project Key 5,700 句"),E("span","aa-tag","已收錄 5 組")),dl([["善解實打","善解 "+PKV+"（2fbdabff）與 v1.3.2（cd5f349d），全新 macOS 26.6.2 虛擬機真 App 實打"],["對照來源","Project Key v0.21.5、蘋果注音 macOS 27、唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出，同規則重算"],["評測程式","Project Key fair-eval（63b25fed）預設計分規則"],["題目","公開第三批，19 類各 300 句；公開測試集（非盲測）"],["記憶體補測","善解 v1.4.0／v1.3.2 已有長跑峰值；其餘三家同機記憶體補測中"]])));
 host.appendChild(sr);
 
 /* ── 條件說明 ── */

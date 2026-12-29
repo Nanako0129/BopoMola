@@ -252,7 +252,7 @@ class Facts:
         self.place(SCRIPT, '["全部 19 類",{},5700]', counts[0])
         self.place(SCRIPT, '["帶前文",{},5700]', counts[1])
         script = self.read(SCRIPT)
-        classes = [int(n) for n in re.findall(r'\["[^"]+","300 句，(?:書面|聊天)",(\d+)\]', script)]
+        classes = [int(n) for n in re.findall(r'\["[^"]+","300 句，(?:書面|聊天)",(\d+)', script)]
         parts = [int(n) for n in re.findall(r'\["(?:真實 4 類|生成 15 類)",(\d+),(?:1200|4500)\]', script)]
         if len(classes) != 19 or parts != [sum(classes[:4]), sum(classes[4:])] or str(sum(classes)) != counts[0]:
             self.errors.append(f"{SCRIPT}: the 19 classes add up to {sum(classes[:4])} and {sum(classes[4:])}, PK has {parts}, {MEMORY} has {counts[0]}")
