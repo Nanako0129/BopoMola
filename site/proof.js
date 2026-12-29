@@ -9,10 +9,11 @@ var MEMORY=[
 {"n":"Windows","v":"v1.4.0","d":"2026-12-28","u":"工作集","u2":"私有","a":[["20.2","20.2"],["23.1","23.2"],["1.0","0.3"],["12.2","12.0"]],"b":[["71.5","71.2"],["13.9","14.1"],["0.7","1.4"],["12.8","11.9"]]},
 {"n":"Linux","v":"v1.4.0","d":"2026-12-28","u":"RSS","u2":null,"a":[["28.9","28.9"],null,["17.7","17.6"],null],"b":null}
 ];
-/* 等著填的那一版：三平台延遲、5,700 句評測。填完就改成再下一版，或把用到它的句子拿掉 */
 var PKV="v1.4.0"; /* Project Key 5,700 句目前量過的善解版本，數字同 site/how.html#long-run */
-/* [每鍵 p95 ms, 語意重排每句 p50 ms]；a 記憶體優先、b 速度優先。取自 site/how.html 的速度表與 /data/bench.json */
-var LATENCY={"macOSa":[0.62,12.2],"macOSb":[0.32]};
+/* [每鍵 ms, 語意重排每句 p50 ms]；a 記憶體優先、b 速度優先。取自 site/how.html#speed 與 /data/bench.json（各平台量法與硬體不同，見 LATENCY_NOTE，不可跨平台互比） */
+var LATENCY={"macOSa":[0.62,12.2],"macOSb":[0.32,null],"Windowsa":[1.26,null],"Windowsb":[null,null],"Linuxa":[1.55,15.2]};
+var LATENCY_NOTE={"macOS":["p95，M6 引擎","p50，M6 重排"],"Windows":["p50，VM 計時版含組字",null],"Linux":["p50，VM 引擎來回","p50，VM 引擎重排"]};
+var LATENCY_TAG={"macOS":["p95","p50"],"Windows":["p50",null],"Linux":["p50","p50"]};
 function both(r){return r.join("／")}
 var MISSING="現在讀不到各版數字，完整紀錄在基準測試頁。";
 /* 沒量或量失敗的格是 null。每版最後一次量測：[版本, 聊天 RSS, 開發集聊天, 開發集書面, 回報聊天, 回報書面, 書面 RSS]，答對句數 */
@@ -127,7 +128,7 @@ ms.forEach(function(r){r.addEventListener("change",shelf)});shelf();
   PF.forEach(function(p){[[p.a,"記憶體優先"],[p.b,"速度優先"]].forEach(function(m,k){var q=el("tr",k?"":"g"),c=el("th","",p.n);c.scope="row";c.appendChild(el("small","",m[1]));q.appendChild(c);
     if(!m[0]){var o=el("td","","沒有這個開關");o.colSpan=4;q.appendChild(o);bd.appendChild(q);return}
     [0,2].forEach(function(j){var d=el("td","",m[0][j]+" MiB");d.setAttribute("data-l",H[j?2:1]);d.appendChild(el("small","",p.u+(m[0][j+1]?"，"+p.u2+" "+m[0][j+1]:"")));q.appendChild(d)});
-    [3,4].forEach(function(j){var d=el("td");d.setAttribute("data-l",H[j]);var L=(LATENCY[p.n+(k?"b":"a")]||[])[j-3];d.textContent=L==null?"—":L+" ms";q.appendChild(d)});bd.appendChild(q)})});t.appendChild(bd)})();
+    [3,4].forEach(function(j){var d=el("td");d.setAttribute("data-l",H[j]);var key=p.n+(k?"b":"a"),L=(LATENCY[key]||[])[j-3],nt=(LATENCY_NOTE[p.n]||[])[j-3];d.textContent=L==null?"—":L+" ms";if(L!=null&&nt)d.appendChild(el("small","",nt));else if(L==null)d.appendChild(el("small","",key==="Windowsb"&&j===3?"低記憶體干擾未列":"未單獨量測"));q.appendChild(d)});bd.appendChild(q)})});t.appendChild(bd)})();
 /* 勘誤表：回報錯字那一份還錯幾句。[版本, 聊天, 書面] */
 var E=[],em=1,PW=0;
 function left(e,m){return e[m]==null?"沒有量":"錯 "+e[m]+" 句"}
@@ -158,14 +159,15 @@ function group(label,items,cur,on){var g=E("div","aa-set");g.setAttribute("role"
   items.forEach(function(it){var b=E("button",it.wait?"wait":"",it.t);b.type="button";b.setAttribute("aria-pressed",String(it.k===cur));
     b.addEventListener("click",function(){g.querySelectorAll("button").forEach(function(o){o.setAttribute("aria-pressed",String(o===b))});on(it.k)});g.appendChild(b)});return g}
 
-/* ── 散點圖 ── 欄位見檔頭的 BENCH；書面設定的記憶體 v0.4.0 到 v0.4.5 沒有量 */
-var MAC=MEMORY[0],WIN=MEMORY[1],LNX=MEMORY[2],trin=E("p","sub"),TRI="macOS "+MAC.a[0][0]+" MiB（"+MAC.v+"，RSS），Windows "+WIN.a[0][0]+" MiB（"+WIN.v+"，工作集），Linux "+LNX.a[0][0]+" MiB（"+LNX.v+"，引擎 RSS）。";
+/* ── 散點圖 ── 橫軸為 macOS 真 App 打字中尖峰 phys_footprint（預設記憶體優先，取自 site/how.html 實測表，v1.2.2 起）；縱軸取自 BENCH */
+var MAC=MEMORY[0],WIN=MEMORY[1],LNX=MEMORY[2],trin=E("p","sub"),TRI="macOS "+MAC.a[0][0]+" MiB（"+MAC.v+"，RSS；phys_footprint "+MAC.a[1][0]+" MiB），Windows "+WIN.a[0][0]+" MiB（"+WIN.v+"，工作集），Linux "+LNX.a[0][0]+" MiB（"+LNX.v+"，引擎 RSS）。";
+var APP_FP={"v1.2.2":59.8,"v1.3.0":65.3,"v1.3.1":58.1,"v1.3.2":41.3};APP_FP[MAC.v]=+MAC.a[1][0];
 var ALL=[],V=ALL;
-var YS=[{k:2,n:302,m:1,t:"開發集・聊天"},{k:3,n:302,m:6,t:"開發集・書面"},{k:4,n:80,m:1,t:"回報錯字・聊天"},{k:5,n:80,m:6,t:"回報錯字・書面"}];
+var YS=[{k:2,n:302,t:"開發集・聊天"},{k:3,n:302,t:"開發集・書面"},{k:4,n:80,t:"回報錯字・聊天"},{k:5,n:80,t:"回報錯字・書面"}];
 var PK=[["全部 19 類",5255,5700],["真實 4 類",1094,1200],["生成 15 類",4161,4500],["帶前文",5318,5700]],PKM=[132.4,60.6],PKN=["善解 v1.3.2","Project Key v0.21.5","蘋果注音 macOS 27","唯音 5.2.3"];
 var PK5=[[5255,4861,5053,4272,3179],[1094,1005,1045,869,658],[4161,3856,4008,3403,2521],[5318,4954,5148,4261,3179]];
 var yi=0,log=false,src="own",failed=false,lock=0,pinned="",hov=null;
-add(P1,E("h3","","效率前沿：記憶體越省，整句越準"),E("p","sub","越靠左上代表同時省記憶體且整句正確率高。點選任意版本鎖定，或聚焦後以鍵盤左右鍵逐版查看。"));
+add(P1,E("h3","","效率前沿：記憶體越省，整句越準"),E("p","sub","越靠左上代表同時省記憶體（macOS 真 App phys_footprint）且整句正確率高。點選任意版本鎖定，或聚焦後以鍵盤左右鍵逐版查看。"));
 var bar=add(E("div","aa-bar"),
   group("資料組",[{k:"own",t:"善解各版"},{k:"pk",t:"各家輸入法（記憶體補測中）",wait:true}],src,function(k){src=k;scat()}),
   group("縱軸",YS.map(function(y,i){return{k:i,t:y.t}}),0,function(k){yi=k;scat()}),
@@ -174,36 +176,44 @@ var plot=E("div","aa-plot"),area=E("div"),tip=E("div","aa-tip"),read=E("p","aa-r
 var leg=E("div","aa-leg");[["--aa-hl","鎖定／檢視版本"],["--aa-cmp","最接近對照版"],["--aa-mute","其餘版本"],["","Pareto 效率前沿"]].forEach(function(p){var q=E("span"),i=E("i",p[0]?"":"l");if(p[0])i.style.background="var("+p[0]+")";add(q,i,document.createTextNode(p[1]));leg.appendChild(q)});
 add(P1,bar,leg,add(plot,area,tip),read,trin);
 function front(){ /* 沒有任何一點同時比它省又比它準，才在前沿上 */
-  var k=YS[yi].k,m=YS[yi].m;return V.map(function(_,i){return i}).filter(function(i){return!V.some(function(q,j){return j!==i&&q[m]<=V[i][m]&&q[k]>=V[i][k]&&(q[m]<V[i][m]||q[k]>V[i][k])})}).sort(function(a,b){return V[a][m]-V[b][m]})}
+  var k=YS[yi].k;return V.map(function(_,i){return i}).filter(function(i){return!V.some(function(q,j){return j!==i&&q[7]<=V[i][7]&&q[k]>=V[i][k]&&(q[7]<V[i][7]||q[k]>V[i][k])})}).sort(function(a,b){return V[a][7]-V[b][7]})}
 function near(i,xy){var o=V.map(function(_,j){return j}).filter(function(j){return j!==i});o.sort(function(a,b){var d=function(j){return Math.hypot(xy[j][0]-xy[i][0],xy[j][1]-xy[i][1])};return d(a)-d(b)});return o.slice(0,2)}
 function scat(){
-  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。這個重播直接從文字詞庫重建詞庫與索引，不使用 App 隨附的預編譯檔，所以記憶體比實際使用時高。實際打字時：")+TRI;
+  wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上橫軸為 macOS 真 App 打字中尖峰 phys_footprint（活動監視器「記憶體」欄，預設記憶體優先，v1.2.2 起同條件實測；更早版本的舊量法重播 RSS 見下方明細表）。三平台最新實測：")+TRI;
   if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","其餘三家輸入法的同機記憶體還在補測"),E("p","","善解 "+PKV+"（不給前文 "+pct(PK[0][1],PK[0][2])+"，峰值 RSS "+PKM[0].toFixed(1)+" MiB、footprint "+PKM[1].toFixed(1)+" MiB）與 v1.3.2 均已量完。Project Key、蘋果注音與唯音的 5,700 句正確率已列於下方排行與矩陣，同機記憶體峰值補測完成後就能畫出跨輸入法的前沿。"));
     area.appendChild(w);read.textContent="各輸入法都量 RSS 與 phys_footprint；有好幾個程序的輸入法，把各程序的峰值加總。";return}
   if(!ALL.length){read.textContent=failed?MISSING:"正在讀取各版數字。";return}
-  var y=YS[yi];V=ALL.filter(function(v){return v[y.m]!=null&&v[y.k]!=null});if(!V.length){read.textContent="這個設定沒有量。";return}lock=V.length-1;V.forEach(function(v,i){if(v[0]===pinned)lock=i});hov=null;
-  var W=Math.max(300,plot.clientWidth||900),small=W<600,H=small?380:470,L=50,R=small?18:34,T=22,B=54;
-  var vals=V.map(function(v){return v[y.k]/y.n*100}),lo=Math.floor((Math.min.apply(0,vals)-2)/(y.n===80?20:5))*(y.n===80?20:5),hi=100,step=y.n===80?20:5;lo=Math.max(0,lo);
-  var x0=log?160:100,x1=log?560:550,X=function(m){var f=log?Math.log(m/x0)/Math.log(x1/x0):(m-x0)/(x1-x0);return L+f*(W-L-R)},Y=function(p){return T+(hi-p)/(hi-lo)*(H-T-B)};
-  var s=G("svg",{viewBox:"0 0 "+W+" "+H,width:W,height:H,tabindex:"0",role:"img","aria-label":"散點圖：善解 "+V.length+" 個版本的記憶體與"+y.t+"整句正確率。用左右鍵逐版查看，按 Enter 鎖定。"});
+  var y=YS[yi];V=ALL.filter(function(v){return v[7]!=null&&v[y.k]!=null});if(!V.length){read.textContent="這個設定沒有量。";return}lock=V.length-1;V.forEach(function(v,i){if(v[0]===pinned)lock=i});hov=null;
+  var W=Math.max(300,plot.clientWidth||900),small=W<600,H=small?360:440,L=50,R=small?22:36,T=30,B=54;
+  var vals=V.map(function(v){return v[y.k]/y.n*100}),minV=Math.min.apply(0,vals),step=y.n===80?5:2;
+  var lo=Math.max(0,Math.floor((minV-step)/step)*step),hi=100;
+  var x0=20,x1=75,X=function(m){var f=log?Math.log(m/x0)/Math.log(x1/x0):(m-x0)/(x1-x0);return L+f*(W-L-R)},Y=function(p){return T+(hi-p)/(hi-lo)*(H-T-B)};
+  var s=G("svg",{viewBox:"0 0 "+W+" "+H,width:W,height:H,tabindex:"0",role:"img","aria-label":"散點圖：善解 "+V.length+" 個版本的 macOS 真 App phys_footprint 與"+y.t+"整句正確率。用左右鍵逐版查看，按 Enter 鎖定。"});
+  var defs=G("defs",{}),mkArr=G("marker",{id:"aa-arr",viewBox:"0 0 8 8",refX:"7",refY:"4",markerWidth:"6",markerHeight:"6",orient:"auto-start-reverse"});mkArr.appendChild(G("path",{d:"M1 1.5L7 4L1 6.5",fill:"none",stroke:"var(--aa-mute)","stroke-width":"1.4","stroke-linecap":"round","stroke-linejoin":"round"}));defs.appendChild(mkArr);s.appendChild(defs);
   for(var g=lo;g<=hi;g+=step){s.appendChild(G("line",{x1:L,x2:W-R,y1:Y(g),y2:Y(g),stroke:"var(--aa-rule)","stroke-width":1,opacity:.55}));s.appendChild(G("text",{x:L-9,y:Y(g)+4,"text-anchor":"end"},g+(g===hi?"%":"")))}
-  (log?[200,300,400,500]:small?[100,200,300,400,500]:[100,150,200,250,300,350,400,450,500,550]).forEach(function(m){s.appendChild(G("line",{x1:X(m),x2:X(m),y1:H-B,y2:H-B+6,stroke:"var(--aa-ink2)"}));s.appendChild(G("text",{x:X(m),y:H-B+22,"text-anchor":"middle"},m))});
-  s.appendChild(G("text",{x:W-R,y:H-8,"text-anchor":"end"},(y.m===6?"書面":"聊天")+"設定重播時的 RSS 峰值（MiB"+(log?"，對數":"")+"）"));
-  var xy=V.map(function(v,i){return[X(v[y.m]),Y(vals[i])]}),F=front();
+  [20,30,40,50,60,70].forEach(function(m){s.appendChild(G("line",{x1:X(m),x2:X(m),y1:H-B,y2:H-B+6,stroke:"var(--aa-ink2)"}));s.appendChild(G("text",{x:X(m),y:H-B+22,"text-anchor":"middle"},m))});
+  s.appendChild(G("text",{x:W-R,y:H-8,"text-anchor":"end"},"macOS 真 App 打字中 phys_footprint 尖峰（MiB"+(log?"，對數":"")+"）"));
+  var xy=V.map(function(v,i){return[X(v[7]),Y(vals[i])]}),F=front();
   var d="M"+xy[F[0]][0]+" "+(H-B)+"L"+xy[F[0]][0]+" "+xy[F[0]][1];F.forEach(function(i,n){if(n)d+="L"+xy[i][0]+" "+xy[F[n-1]][1]+"L"+xy[i][0]+" "+xy[i][1]});d+="L"+(W-R)+" "+xy[F[F.length-1]][1];
-  s.appendChild(G("path",{d:xy.map(function(p,i){return(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)}).join(""),fill:"none",stroke:"var(--aa-mute)","stroke-width":1.5,"stroke-linejoin":"round",opacity:.6}));
-  s.appendChild(G("path",{d:d,fill:"none",stroke:"var(--aa-hl)","stroke-width":2.5,"stroke-dasharray":"8 6","stroke-linejoin":"round"}));
-  var fixed=[],fy=xy[F[F.length-1]][1]-9,fl=G("text",{"class":"nm",x:W-R,y:fy,"text-anchor":"end"},"效率前沿");s.appendChild(fl);fixed.push([fl,W-R-26,fy]);
+  for(var ti=0;ti<xy.length-1;ti++){var p1=xy[ti],p2=xy[ti+1],dx=p2[0]-p1[0],dy=p2[1]-p1[1],len=Math.hypot(dx,dy);if(len>16){var u=11/len;s.appendChild(G("line",{x1:(p1[0]+dx*u).toFixed(1),y1:(p1[1]+dy*u).toFixed(1),x2:(p2[0]-dx*u).toFixed(1),y2:(p2[1]-dy*u).toFixed(1),stroke:"var(--aa-mute)","stroke-width":1.5,opacity:.7,"marker-end":"url(#aa-arr)"}))}}
+  s.appendChild(G("path",{d:d,fill:"none",stroke:"var(--aa-hl)","stroke-width":2.2,"stroke-dasharray":"8 6","stroke-linejoin":"round",opacity:.85}));
+  var fixed=[],fy=Math.max(T+12,xy[F[F.length-1]][1]-10),fl=G("text",{"class":"nm",x:W-R,y:fy,"text-anchor":"end"},"效率前沿");s.appendChild(fl);fixed.push([fl,W-R-26,fy]);
   var ring=G("g",{}),dots=[];
   xy.forEach(function(p,i){var c=G("circle",{cx:p[0],cy:p[1],r:6.5,stroke:"var(--aa-bg)","stroke-width":2});dots.push(c);s.appendChild(c)});s.appendChild(ring);
-  var named=["v0.4.0","v0.4.6","v0.6.0","v1.1.0"].filter(function(n){return n!=="v0.4.6"||V[0][0]===n});
-  V.forEach(function(v,i){if(named.indexOf(v[0])<0)return;var up=v[0]==="v1.1.0",lf=small&&v[0]==="v0.6.0",n=xy[i],x=n[0]+(up?0:lf?-11:14),yy=n[1]+(up?-13:lf?4:24),e=G("text",{x:x,y:yy,"text-anchor":up?"middle":lf?"end":"start"},v[0]);s.appendChild(e);fixed.push([e,up?x:x+(lf?-18:18),yy])});
+  /* 每個版本的靜態標籤位置錯開，避免壓線或互撞 */
+  var pos={"v1.2.2":[0,24,"middle"],"v1.3.0":[0,-15,"middle"],"v1.3.1":[-10,-15,"end"],"v1.3.2":[0,24,"middle"]};pos[MAC.v]=[0,-22,"middle"];
+  V.forEach(function(v,i){var o=pos[v[0]]||[0,24,"middle"],n=xy[i],x=Math.max(L+16,Math.min(W-R-16,n[0]+o[0])),yy=n[1]+o[1];
+    /* 若標籤會壓到效率前沿的水平延伸線，改放到點下方 */
+    if(Math.abs(yy-xy[F[F.length-1]][1])<14&&x>=xy[F[F.length-1]][0]-12)yy=n[1]+24;
+    var e=G("text",{x:x,y:yy,"text-anchor":o[2]},v[0]);s.appendChild(e);fixed.push([e,x,yy])});
   function paint(a){wipe(ring);var nb=near(a,xy);dots.forEach(function(c,i){c.setAttribute("fill",i===a?"var(--aa-hl)":nb.indexOf(i)>=0&&lock===a?"var(--aa-cmp)":"var(--aa-mute)");c.setAttribute("r",i===a?9:6.5)});
     ring.appendChild(G("circle",{cx:xy[a][0],cy:xy[a][1],r:14,fill:"none",stroke:"var(--aa-hl)","stroke-width":2}));
-    var ax=Math.max(L+24,Math.min(W-R-24,xy[a][0])),ay=xy[a][1]+(xy[a][1]<T+34?32:-20);ring.appendChild(G("text",{"class":"nm",x:ax,y:ay,"text-anchor":"middle"},V[a][0]));
-    fixed.forEach(function(q){q[0].setAttribute("opacity",Math.abs(q[1]-ax)<58&&Math.abs(q[2]-ay)<19||Math.hypot(q[1]-xy[a][0],q[2]-xy[a][1])<30?0:1)})}
-  function say(a){var v=V[a],nb=near(a,xy);read.textContent=v[0]+"：RSS "+v[y.m].toFixed(1)+" MiB，"+y.t.replace("・","的")+"設定答對 "+v[y.k]+"／"+y.n+" 句（"+pct(v[y.k],y.n)+"）。最接近的是 "+nb.map(function(j){var q=V[j],m=q[y.m]-v[y.m],c=q[y.k]-v[y.k];return q[0]+"（"+(m>=0?"多":"少")+" "+Math.abs(m).toFixed(1)+" MiB，"+(c?(c>0?"多對 ":"少對 ")+Math.abs(c)+" 句":"答對句數相同")+"）"}).join("和 ")+"。"}
-  function show(a){var v=V[a];wipe(tip);add(tip,E("b","",pct(v[y.k],y.n)+"，"+v[y.m].toFixed(1)+" MiB"),E("div","",v[0]+"，"+y.t+" "+v[y.k]+"／"+y.n));var r=(area.clientWidth||W)/W,x=Math.max(0,Math.min(W-235,xy[a][0]-110)),yy=xy[a][1]-86;if(yy<0)yy=xy[a][1]+24;tip.style.transform="translate("+x*r+"px,"+yy*r+"px)";tip.classList.add("on")}
+    var o=pos[V[a][0]]||[0,-20,"middle"],ax=Math.max(L+24,Math.min(W-R-24,xy[a][0]+o[0])),ay=xy[a][1]+(o[1]>0?28:o[1]<0?-18:5),an=o[2];
+    if(Math.abs(ay-xy[F[F.length-1]][1])<14&&ax>=xy[F[F.length-1]][0]-12){ay=xy[a][1]+28;ax=xy[a][0];an="middle"}
+    ring.appendChild(G("text",{"class":"nm",x:ax,y:ay,"text-anchor":an},V[a][0]));
+    fixed.forEach(function(q){q[0].setAttribute("opacity",q[0].textContent===V[a][0]||(Math.abs(q[1]-ax)<54&&Math.abs(q[2]-ay)<18)?0:1)})}
+  function say(a){var v=V[a],nb=near(a,xy);read.textContent=v[0]+"：macOS 真 App phys_footprint "+v[7].toFixed(1)+" MiB，"+y.t.replace("・","的")+"設定答對 "+v[y.k]+"／"+y.n+" 句（"+pct(v[y.k],y.n)+"）。最接近的是 "+nb.map(function(j){var q=V[j],m=q[7]-v[7],c=q[y.k]-v[y.k];return q[0]+"（"+(m>=0?"多":"少")+" "+Math.abs(m).toFixed(1)+" MiB，"+(c?(c>0?"多對 ":"少對 ")+Math.abs(c)+" 句":"答對句數相同")+"）"}).join("和 ")+"。"}
+  function show(a){var v=V[a];wipe(tip);add(tip,E("b","",pct(v[y.k],y.n)+"，"+v[7].toFixed(1)+" MiB"),E("div","",v[0]+"，"+y.t+" "+v[y.k]+"／"+y.n+"（footprint）"));var r=(area.clientWidth||W)/W,x=Math.max(0,Math.min(W-235,xy[a][0]-110)),yy=xy[a][1]-86;if(yy<0)yy=xy[a][1]+24;tip.style.transform="translate("+x*r+"px,"+yy*r+"px)";tip.classList.add("on")}
   function find(e){var b=s.getBoundingClientRect(),px=(e.clientX-b.left)*W/(b.width||W),py=(e.clientY-b.top)*H/(b.height||H),m=0,md=1e9;xy.forEach(function(p,i){var q=Math.hypot(p[0]-px,p[1]-py);if(q<=md){md=q;m=i}});return md<46?m:null}
   s.addEventListener("pointermove",function(e){var a=find(e);hov=a;if(a==null){tip.classList.remove("on");paint(lock)}else{paint(a);show(a)}});
   s.addEventListener("pointerleave",function(){hov=null;tip.classList.remove("on");paint(lock)});
@@ -211,10 +221,10 @@ function scat(){
   s.addEventListener("focus",function(){hov=lock;show(lock)});s.addEventListener("blur",function(){tip.classList.remove("on");paint(lock);say(lock)});
   s.addEventListener("keydown",function(e){var a=hov==null?lock:hov;if(e.key==="ArrowRight")a=Math.min(V.length-1,a+1);else if(e.key==="ArrowLeft")a=Math.max(0,a-1);else if(e.key==="Enter"||e.key===" "){e.preventDefault();lock=a;pinned=V[a][0];paint(a);say(a);return}else return;e.preventDefault();hov=a;paint(a);show(a);say(a)});
   area.appendChild(s);paint(lock);say(lock)}
-scat();BENCH.then(function(v){ALL=v;pinned=v[v.length-1][0];scat();table()},function(){failed=true;scat()});var ow=0;window.addEventListener("resize",function(){var w=plot.clientWidth;if(w!==ow){ow=w;var had=area.contains(document.activeElement);scat();if(had&&area.firstChild)area.firstChild.focus({preventScroll:true})}});
-function mib(x){return x==null?"沒有量":x.toFixed(1)}
-function table(){var d=E("details"),t=E("table"),r=E("tr");add(d,E("summary","","展開全部 "+ALL.length+" 個版本的記憶體與正確率對照表"));["版本","聊天 RSS（MiB）","書面 RSS（MiB）"].concat(YS.map(function(y){return y.t})).forEach(function(x){r.appendChild(E("th","",x))});t.appendChild(r);
-  ALL.slice().reverse().forEach(function(v){var q=E("tr");add(q,E("td","",v[0]),E("td","",mib(v[1])),E("td","",mib(v[6])));YS.forEach(function(y){q.appendChild(E("td","",v[y.k]==null?"沒有量":v[y.k]+"／"+y.n))});t.appendChild(q)});
+scat();BENCH.then(function(v){ALL=v.map(function(r){return r.concat([APP_FP[r[0]]!=null?APP_FP[r[0]]:null])});pinned=v[v.length-1][0];scat();table()},function(){failed=true;scat()});var ow=0;window.addEventListener("resize",function(){var w=plot.clientWidth;if(w!==ow){ow=w;var had=area.contains(document.activeElement);scat();if(had&&area.firstChild)area.firstChild.focus({preventScroll:true})}});
+function mib(x){return x==null?"—":x.toFixed(1)}
+function table(){var d=E("details"),t=E("table"),r=E("tr");add(d,E("summary","","展開全部 "+ALL.length+" 個版本的記憶體與正確率對照表"));["版本","真 App footprint（MiB）","重播聊天 RSS（MiB）","重播書面 RSS（MiB）"].concat(YS.map(function(y){return y.t})).forEach(function(x){r.appendChild(E("th","",x))});t.appendChild(r);
+  ALL.slice().reverse().forEach(function(v){var q=E("tr");add(q,E("td","",v[0]),E("td","",mib(v[7])),E("td","",mib(v[1])),E("td","",mib(v[6])));YS.forEach(function(y){q.appendChild(E("td","",v[y.k]==null?"沒有量":v[y.k]+"／"+y.n))});t.appendChild(q)});
   var w=E("div","scroll");w.appendChild(t);t.className="mini";add(d,w);P1.appendChild(d)}
 
 /* ── 排行榜 ── 五份公開集合答對句數；tag：o 開源、n 離線語意模型、s 純統計 */
@@ -284,12 +294,12 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
 add(P0,E("h3","","各類分數攤開看"),E("p","sub","每一列勝出的格子會上色：善解勝出是紅底，其他輸入法勝出是灰底。沒測的寫「—」。"),
   add(E("div","aa-bar"),group("資料",[{k:"own",t:"現行五份公開集（"+IME[0][0].slice(3)+"）"},{k:"pk",t:"Project Key 19 類（善解 "+PKV+"）"}],"own",function(k){mk=k;matrix()})),mn,mh,mw,mf);matrix();
 
-/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲取自 LATENCY，沒有數字的不列 */
-var P3=E("div","aa-panel"),TP=[];MEMORY.forEach(function(m){[[m.a,"記憶體優先","a"],[m.b,"速度優先","b"]].forEach(function(k){if(k[0])TP.push([m.n+"，"+k[1],[+k[0][0][0],+k[0][2][0]].concat(LATENCY[m.n+k[2]]||[null,null]),k[2]])})});
+/* ── 三平台 ── 記憶體取自 site/how.html 三張公開表的第一趟；延遲取自 LATENCY（各平台量法與硬體不同，見 TN 與小字標註） */
+var P3=E("div","aa-panel"),TP=[];MEMORY.forEach(function(m){[[m.a,"記憶體優先","a"],[m.b,"速度優先","b"]].forEach(function(k){if(k[0])TP.push([m.n+"，"+k[1],[+k[0][0][0],+k[0][2][0]].concat(LATENCY[m.n+k[2]]||[null,null]),k[2],m.n])})});
 var tm=0,tf="all",tl=E("ol","aa-list"),tn=E("p","sub");
-var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","單位毫秒，每鍵的 p95，"+MAC.v+"。Apple M6 閒置時逐鍵重播開發集 302 句，從按鍵算到組字更新，只算引擎，不含畫面繪製。Linux 的量法不同，寫在「怎麼選字」頁。","單位毫秒，停頓後重排一句的 p50，"+MAC.v+"。Apple M6 上把開發集 302 句各重排一次，只算重排本身；打字時它在背景執行。"];
-function tri(){wipe(tl);var R=TP.filter(function(x){return(tf==="all"||x[0].indexOf(tf)===0)&&(tm<2||x[1][tm]!=null)}),mx=Math.max.apply(0,TP.map(function(x){return x[1][tm]||0}))||1;
-  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}add(b,E("span","",x[0]),t,E("span","num",v==null?"沒有量":v.toFixed(tm===2?2:1)));li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
+var TN=["單位 MiB。macOS 是 "+MAC.v+" 真 App 的 RSS 尖峰，Windows 是 "+WIN.v+" 背景程式打完字的工作集，Linux 是 "+LNX.v+" 引擎的 RSS 中位數。Linux 沒有速度優先開關。","單位 MiB。macOS 與 Windows 是停手第 100 秒量的，Linux 取停手 100 秒中最後 30 秒的中位數。量的項目與版本和「打字中記憶體」相同。Linux 沒有速度優先開關。","單位毫秒（"+MAC.v+"；各平台硬體與量法不同，不可跨平台直接比對）。macOS 為 Apple M6 純引擎重播開發集 302 句每鍵 p95；Windows 為 Win11 VM 記憶體優先計時版按下到組字出現 p50（首趟 1.26 ms，另見「怎麼選字」頁含候選窗繪製）；Linux 為 Ubuntu VM IBus 引擎每鍵來回 p50（首趟 1.55 ms）。","單位毫秒（"+MAC.v+"；各平台硬體與量法不同，不可跨平台直接比對）。macOS 為 Apple M6 重排開發集 302 句每句 p50；Linux 為 Ubuntu VM IBus 引擎會意重排 p50（首趟 15.2 ms）；macOS 速度優先與 Windows 未單獨量測。"];
+function tri(){wipe(tl);var R=TP.filter(function(x){return tf==="all"||x[3]===tf}),mx=Math.max.apply(0,R.map(function(x){return x[1][tm]||0}))||1;
+  R.forEach(function(x){var v=x[1][tm],li=E("li",""),b=E("div","aa-row "+(v==null?"":x[2])),t=E("span","tk"+(v==null?" wait":""));if(v!=null){var i=E("i");i.style.width=v/mx*100+"%";t.appendChild(i)}var nm=E("span","num",v==null?(x[3]==="Windows"&&x[2]==="b"&&tm===2?"干擾未列":"未量"):v.toFixed(tm===2?2:1));if(v!=null&&tm>=2){var tg=(LATENCY_TAG[x[3]]||[])[tm-2];if(tg)nm.appendChild(E("small","",tg))}add(b,E("span","",x[0]),t,nm);li.appendChild(b);tl.appendChild(li)});tn.textContent=TN[tm]}
 add(P3,E("h3","","三平台的記憶體與延遲"),E("p","sub","同一個核心在 macOS、Windows、Linux 上的用量。同一平台的兩種模式可以直接比。"),
   add(E("div","aa-bar"),group("指標",["打字中記憶體","停手後記憶體","每鍵延遲","語意重排延遲"].map(function(x,i){return{k:i,t:x}}),0,function(k){tm=k;tri()}),group("平台",[{k:"all",t:"全部"},{k:"macOS",t:"macOS"},{k:"Windows",t:"Windows"},{k:"Linux",t:"Linux"}],"all",function(k){tf=k;tri()})),
   add(E("div","aa-leg"),add(E("span"),dot("--aa-hl"),document.createTextNode("記憶體優先")),add(E("span"),dot("--aa-cmp"),document.createTextNode("速度優先"))),tl,tn);
@@ -309,7 +319,7 @@ var inn=E("div","in");function sec(h,ps,ul){var d=E("div"),b=E("div");d.appendCh
 sec("資料隔離與學習狀態",["每套輸入法在開打前皆關閉學習功能或清除記憶檔，每句從空白文件起打；跑完後重打前 20 句核對輸出一致性。"]);
 sec("前文與寬鬆對照判分",["排行榜五份集合皆不帶前文，採統一寬鬆對照（單字異體對照「她妳它牠嘗周臺裏 → 他你他他嚐週台裡」與教育部異體詞表）。","散點圖之善解各版依出貨設定執行並讀取評測集寫好的前文；Project Key 5,700 句另列「帶前文」一項。"]);
 sec("實機與評測引擎核對",["善解兩組為 v1.4.0 評測程式輸出（已於 v1.0.0 與虛擬機實打核對 dev302 前 20 句 20／20 逐句相同）；其餘 10 組全數在 macOS 26.6.2 虛擬機逐鍵實打。"]);
-sec("記憶體量測方式",["散點圖採用套件 v2 重播開發集按鍵時的峰值 RSS（不含會意重排），聊天縱軸配聊天 RSS、書面縱軸配書面 RSS（書面 RSS 自 v0.4.6 起量測）。","完整 App 記憶體列於排行榜「記憶體 RSS」「記憶體 footprint」與下方「平裝，還是精裝」區；5,700 句跨輸入法對照同時列 RSS 與 phys_footprint，並加總多程序峰值。","三平台各用系統自己的算法：macOS 量真 App 的 RSS 與 phys_footprint，Windows 量背景程式的工作集與私有提交量，Linux 量引擎程序的 RSS。每個平台都打 5 句聊天句。停手後，macOS 與 Windows 在第 100 秒再量一次，Linux 取 100 秒中最後 30 秒的中位數。"]);
+sec("記憶體量測方式",["散點圖採用 macOS 真 App 打字中尖峰 phys_footprint（活動監視器「記憶體」欄，預設記憶體優先，收錄 v1.2.2 起同條件實測版本）；更早版本之套件 v2 重播峰值 RSS 仍列於展開明細表。","完整 App 記憶體列於排行榜「記憶體 RSS」「記憶體 footprint」與下方「平裝，還是精裝」區；5,700 句跨輸入法對照同時列 RSS 與 phys_footprint，並加總多程序峰值。","三平台各用系統自己的算法：macOS 量真 App 的 RSS 與 phys_footprint，Windows 量背景程式的工作集與私有提交量，Linux 量引擎程序的 RSS。每個平台都打 5 句聊天句。停手後，macOS 與 Windows 在第 100 秒再量一次，Linux 取 100 秒中最後 30 秒的中位數。"]);
 sec("各輸入法量測條件",["善解 v1.4.0：聊天出貨設定評測程式；關閉語意校正組則不載入會意模型，僅以 n-gram 與詞庫解碼。", "蘋果注音：macOS 26.6.2 內建注音，出廠預設並關閉「調整字詞頻率」，虛擬機文字編輯實打，結尾重打前 20 句相同。", "晶晶 3.4：出廠預設（含重排引擎），開打前清除記憶檔並關閉學習；公開三集結尾重打前 20 句相同，hard-1 單機重跑並拉長送出前等待（結尾重打 20 句中有 2 句因非同步重排逾時而異）。", "自然 13.2.1：出廠預設並關閉學習，虛擬機文字編輯實打，結尾重打前 20 句相同。", "唯音 5.2.3：個人用 zip 版、出廠預設與內建辭典，漸退記憶模組關閉並清檔，於測試程式文字視窗逐鍵實打（三份公開集與 hard-1 聊天共 865 句與文字編輯實打逐句相同）。", "唯音 5.2.3／5.1.4 搭善解辭典：裝入由善解詞庫與模型轉出之 vchewing-dict-2，五份集合 1,210 句兩版結果逐句相同。", "唯音 5.2.3 搭善解模型（兩組）：透過唯音 DOTF 載入善解 v1.3.2 會意模型（weight 1、tau 0、margin 0、候選 16 個），停手 4.2 秒後送出；單次重排逾 2 秒時唯音保留重排前結果（兩組共 2,420 句中 14 句）。", "唯音 5.1.4：十二月初量測之對照版本，漸退記憶關閉並清檔，文字編輯實打。", "小麥 3.1.1：出廠預設，開打前清除支援目錄並重啟，結尾重打前 20 句逐句相同。"],true);
 sec("5,700 句新增標註欄位",["Project Key 僅收錄正式 release 版實測，並完整標明 release 版本號、評測程式分支、版本與 commit SHA。","逐家標明組字長度上限、重排逾時處置方式，以及成績為開發者自測或我方複測。"]);
 var fb=sec("我方實測新發現",["已公開實測："+MAC.v+" 開啟「速度優先」時打字中 RSS 為 "+both(MAC.b[0])+" MiB，「記憶體優先」為 "+both(MAC.a[0])+" MiB，兩者選字結果相同。Windows "+WIN.v+" 工作集分別為 "+both(WIN.b[0])+" 與 "+both(WIN.a[0])+" MiB。Linux "+LNX.v+" 一律記憶體優先，引擎 RSS 為 "+both(LNX.a[0])+" MiB。"]);

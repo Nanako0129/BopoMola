@@ -98,7 +98,7 @@
 <link rel="preload" href="/assets/fonts/shanjie-home-serif-regular.woff?v=1" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="/assets/fonts/shanjie-home-serif-bold.woff?v=1" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="/proof.css?v=4">
-<script src="/proof.js?v=5" defer></script>
+<script src="/proof.js?v=6" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">跳到主要內容</a>
@@ -174,7 +174,7 @@
   <div class="two2" id="pf" role="group" aria-label="平台" style="margin:1.6rem 0 0"></div>
   <div class="shelf" role="radiogroup" aria-label="記憶體使用方式"><label id="mp" style="flex:0 1 18%"><input type="radio" name="m" value="mem" checked aria-label="記憶體優先，預設"><b>平裝・記憶體優先</b><i>91.8<br>MiB</i></label><label id="sp" style="flex:0 1 68%"><input type="radio" name="m" value="speed" aria-label="速度優先"><b>精裝・速度優先</b><i>356.3<br>MiB</i></label></div>
   <p class="s" id="mm" aria-live="polite" style="margin-top:1rem;max-width:56em"></p>
-  <div class="box" style="margin-top:1.8rem"><table class="tri3" id="tri"></table><p class="s" style="margin-top:1rem;max-width:56em">macOS 記憶體為 v1.4.0 真 App 打字中的尖峰，Windows 是 v1.4.0 MSI 背景程式打完第 5 句的快照，Linux 是 v1.4.0 引擎打字中的中位數，各取<a href="/how">怎麼選字</a>表中的第一個數字。停手後的數字，macOS 與 Windows 是第 100 秒量的，Linux 取 100 秒中最後 30 秒的中位數。延遲是引擎在 Apple M6 上的數字：每鍵 p95，與語意重排每句的 p50；沒有同條件數字的寫「—」。</p><p class="s" style="margin-top:.6rem;max-width:56em">兩種模式差多少，看大字的 RSS 與工作集。小字的 phys_footprint 與私有不算映射進來的檔案，速度優先把詞庫與模型映射在記憶體裡，所以打字中的小字比記憶體優先還小，停手後兩者差不多。</p><p class="s" style="margin-top:.6rem;max-width:56em">已公開的 macOS 解碼器重播（v1.4.0，Apple M6，2026-12-28）只量解碼器本身，不含詞包與預測：每鍵 p95 0.39 ms。語意重排另外量，每句 p50 12.2 ms、p95 23.0 ms。</p></div>
+  <div class="box" style="margin-top:1.8rem"><table class="tri3" id="tri"></table><p class="s" style="margin-top:1rem;max-width:56em">macOS 記憶體為 v1.4.0 真 App 打字中的尖峰，Windows 是 v1.4.0 MSI 背景程式打完第 5 句的快照，Linux 是 v1.4.0 引擎打字中的中位數，各取<a href="/how">怎麼選字</a>表中的第一個數字。停手後的數字，macOS 與 Windows 是第 100 秒量的，Linux 取 100 秒中最後 30 秒的中位數。延遲各平台量法與硬體不同，不可跨平台互比：macOS 為 Apple M6 純引擎重播（每鍵 p95、重排每句 p50）；Windows 為 Windows 11 虛擬機記憶體優先計時版（按下到組字出現首趟 p50；按下到候選窗首次畫完 44.9／46.3 ms 詳見<a href="/how#speed">怎麼選字</a>）；Linux 為 Ubuntu 虛擬機 IBus 引擎來回（首趟每鍵 p50 與會意重排 p50）。未單獨量測或受低記憶體干擾不採計的格寫「—」。</p><p class="s" style="margin-top:.6rem;max-width:56em">兩種模式差多少，看大字的 RSS 與工作集。小字的 phys_footprint 與私有不算映射進來的檔案，速度優先把詞庫與模型映射在記憶體裡，所以打字中的小字比記憶體優先還小，停手後兩者差不多。</p><p class="s" style="margin-top:.6rem;max-width:56em">已公開的 macOS 解碼器重播（v1.4.0，Apple M6，2026-12-28）只量解碼器本身，不含詞包與預測：每鍵 p95 0.39 ms。語意重排另外量，每句 p50 12.2 ms、p95 23.0 ms。</p></div>
 </div></section>
 
 <section class="ch" id="install"><div class="wrap">

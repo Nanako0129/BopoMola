@@ -309,7 +309,29 @@ class Facts:
         if len(fast) != 1 or len(fast[0]) != 2:
             self.errors.append(f"{MEMORY}: the speed table should have one row for {heading[1]} with 開「速度優先」")
             return
-        self.place(SCRIPT, 'var LATENCY={"macOSa":[{},{}],"macOSb":[{}]};', values[1], rerank[0], fast[0][1])
+        win_h = self.first(MEMORY, rf"<h4>Windows（({VERSION})，\d{{4}}-\d\d-\d\d，Windows 11 虛擬機）</h4>", "the Windows speed table")
+        win_rows = self.table(win_h) if win_h else []
+        win_key = next((delays(r[1])[0] for r in win_rows if r and r[0] == "按下到組字出現" and len(delays(r[1])) == 2), None)
+        if not win_key:
+            self.errors.append(f"{MEMORY}: the Windows speed table should have 按下到組字出現 with two p50 runs in ms")
+            return
+        lnx_h = self.first(MEMORY, rf"<h4>Linux（({VERSION})，\d{{4}}-\d\d-\d\d，Ubuntu 虛擬機）</h4>", "the Linux speed table")
+        lnx_rows = self.table(lnx_h) if lnx_h else []
+        lnx_row = next((r for r in lnx_rows if r and lnx_h and r[0] == lnx_h[1] and len(r) == 4), None)
+        lnx_cells = [delays(c) for c in lnx_row[1:]] if lnx_row else []
+        if [len(c) for c in lnx_cells] != [2, 2, 2]:
+            self.errors.append(f"{MEMORY}: the Linux speed table should have {heading[1]} with three p50 columns of two runs in ms")
+            return
+        self.place(
+            SCRIPT,
+            'var LATENCY={"macOSa":[{},{}],"macOSb":[{},null],"Windowsa":[{},null],"Windowsb":[null,null],"Linuxa":[{},{}]};',
+            values[1],
+            rerank[0],
+            fast[0][1],
+            win_key,
+            lnx_cells[0][0],
+            lnx_cells[2][0],
+        )
         self.place(INDEX, "macOS 解碼器重播（{}，Apple M6，", self.accuracy)
         self.place(INDEX, "每鍵 p95 {} ms。語意重排另外量，每句 p50 {} ms、p95 {} ms。", key, *rerank)
 

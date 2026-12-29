@@ -77,6 +77,7 @@
     <ul class="side-toc-list">
       <li><a href="#stage-next">之後（已排定）</a></li>
       <li><a href="#stage-unscheduled">未排定（規劃中）</a></li>
+      <li><a href="#stage-v14">v1.4 新模型與圈選加詞</a></li>
       <li><a href="#stage-v13">v1.3 Linux 與簽章</a></li>
       <li><a href="#stage-v12">v1.2 雙拼與拼音</a></li>
       <li><a href="#stage-v11">v1.1 單按 Shift</a></li>
@@ -237,13 +238,24 @@
   </details>
 
   <details class="stage" id="stage-v13">
-    <summary><span class="ver">v1.3</span><span class="st-title">Linux 版、Windows 數位簽章、簡體輸出、預測詞接續、速度優先設定</span><span class="tag done">完成</span>
-      <span class="meta">2026-12-19・v1.3.0</span></summary>
+    <summary><span class="ver">v1.3</span><span class="st-title">Linux 版與 Arch 套件庫、數位簽章、簡體輸出、特殊符號表與記憶體再降</span><span class="tag done">完成</span>
+      <span class="meta">2026-12-19～12-23・v1.3.0～v1.3.2</span></summary>
     <ul class="items">
-      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>Linux 版</h3><p>支援 Ubuntu／Debian（APT）與 Fedora（DNF），官方簽章套件庫，GNOME 用 IBus、KDE Plasma 等用 fcitx5，附 GTK「善解設定」。</p></li>
-      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>Windows 安裝檔數位簽章</h3><p>安裝檔、MSI 與程式檔都簽了 Authenticode 簽章。</p></li>
-      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>簡體中文輸出、Shift + Enter 與空白鍵設定</h3><p>macOS、Windows、Linux 都能切換簡體中文輸出（預設關）；新增「Shift + Enter 只確認組字」與空白鍵行為三選一。</p></li>
-      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>預測詞接續與記憶體再降</h3><p>選了預測詞後接著預測下一個詞；新增「速度優先」設定；macOS 真 App 打字中記憶體（整個 RSS）約 325 → 120 MiB。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>Linux 版與 Arch Linux 套件庫</h3><p>支援 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（v1.3.2 起，官方簽章 pacman 套件庫），GNOME 用 IBus、KDE Plasma 等用 fcitx5，附 GTK「善解設定」。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>Windows 安裝檔數位簽章與覆蓋升級</h3><p>安裝檔、MSI 與程式檔皆具 Authenticode 簽章；v1.3.1 修 UAC 名稱與跨 DPI 閃爍，v1.3.2 起覆蓋升級免重開既有程式即可續打中文，並新增 <code>Ctrl+Alt+,</code> 浮動標點小鍵盤。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>簡體中文輸出、Shift + Enter、空白鍵與特殊符號表</h3><p>三平台皆可切換簡體中文輸出（預設關），新增「Shift + Enter 只確認組字」與空白鍵行為三選一；v1.3.2 起三平台支援反引號兩層分類特殊符號表。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>預測詞接續、詞庫整理與記憶體再降</h3><p>選了預測詞後接著預測下一個詞；新增「速度優先」設定（v1.3.0 macOS 真 App 打字中 RSS 約 325 → 120 MiB）；v1.3.1–v1.3.2 補齊口語語氣詞與 249 筆台灣餐飲品牌、修快打數字鍵序並加入 4 KiB 頁索引與硬體 SHA-256 驗證。</p></li>
+    </ul>
+  </details>
+
+  <details class="stage" id="stage-v14">
+    <summary><span class="ver">v1.4</span><span class="st-title">新一代模型與詞庫、圈選加詞、字母選字鍵與三平台記憶體再降</span><span class="tag done">完成</span>
+      <span class="meta">2026-12-29・v1.4.0</span></summary>
+    <ul class="items">
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>新一代五個本機模型與自建詞庫</h3><p>通語 <code>SJ-LM-8-18M</code>（1,800 萬組搭配）與會意 <code>SJ-SR-11-31M</code> 等五檔全面換新，聊天與書面合一；多字詞增至 734,356 筆，保留集新聞由 92.0% 升至 98.0%（p 0.012），Project Key 5,700 句真 App 不給前文達 92.2%（5,255 句）。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>三平台圈選加詞與字母選字鍵</h3><p>組字時按住 Shift 圈選 2 到 8 字按 Enter 加進本機 <code>userwords.tsv</code>；標準與倚天排列可用 A S D F G H J K L 選字；Windows 與 Linux 可拆開設定四組按鍵習慣，微軟注音組字上限放寬至 128 個單位。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>防掉鍵、標點小鍵盤直打與平台修復</h3><p>Windows 與 Linux fcitx5 停頓時不再掉鍵；Windows 標點小鍵盤改按鍵直打並修瀏覽器切窗掉字；macOS 修 Numbers 公式點擊與換排列免重建引擎；Linux 補齊善解圖示，動畫迷因台詞詞包擴至 1,037 句。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>記憶體與延遲最佳化</h3><p>預設 4 詞包與預測索引改讀預建檔；macOS <code>phys_footprint</code> 尖峰降至 25.0–31.4 MiB、Windows 私有提交降至 23 MiB、Linux 引擎 RSS 降至 29 MiB；Apple M6 純引擎每鍵到畫面不再變 p95 由 7.88 ms 降至 1.03 ms。</p></li>
     </ul>
   </details>
 
@@ -279,7 +291,8 @@
       <li><a href="#stage-v10">v1.0 Windows 與更名</a></li>
       <li><a href="#stage-v11">v1.1 單按 Shift 與醫學詞包</a></li>
       <li><a href="#stage-v12">v1.2 雙拼、拼音與 32 位元</a></li>
-      <li><a href="#stage-v13">v1.3 Linux 版與數位簽章</a></li>
+      <li><a href="#stage-v13">v1.3 Linux 版、簽章與符號表</a></li>
+      <li><a href="#stage-v14">v1.4 新模型、圈選加詞與字母選字</a></li>
       <li><a href="#stage-next">之後（已排定）</a></li>
       <li><a href="#stage-unscheduled">未排定（規劃中）</a></li>
     </ul>
