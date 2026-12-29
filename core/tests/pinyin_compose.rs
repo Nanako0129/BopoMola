@@ -1237,24 +1237,25 @@ fn horizontal_5x9_grid_expand_collapse_navigation_pick_and_page() {
         assert!(oob_d.handled && oob_d.commit.is_empty() && oob_d.columns == PAGE_SIZE as u32 && oob_d.first as usize == grid_page);
     }
 
-    // 3. Arrow navigation across rows, scrolling cand_top without underflow, clamping on short last row & staying on last_row.
+    // 3. Arrow navigation across rows, scrolling cand_top without underflow, strict clamping on short last row & staying on last_row.
     let _ = e.page(-1).unwrap();
-    let _ = special(&mut e, KeyKind::Right);
-    let _ = special(&mut e, KeyKind::Right);
-    let _ = special(&mut e, KeyKind::Right);
-    let d1 = special(&mut e, KeyKind::Down); // row 1 col 3 -> sel 12
-    assert_eq!((d1.first, d1.selected), (0, Some(PAGE_SIZE + 3)));
-    let u1 = special(&mut e, KeyKind::Up); // row 0 col 3 -> sel 3
-    assert_eq!((u1.first, u1.selected), (0, Some(3)));
+    for _ in 0..8 {
+        let _ = special(&mut e, KeyKind::Right);
+    }
+    let d1 = special(&mut e, KeyKind::Down); // row 1 col 8 -> sel 17
+    assert_eq!((d1.first, d1.selected), (0, Some(PAGE_SIZE + 8)));
+    let u1 = special(&mut e, KeyKind::Up); // row 0 col 8 -> sel 8
+    assert_eq!((u1.first, u1.selected), (0, Some(8)));
     let _ = special(&mut e, KeyKind::Left);
     let _ = special(&mut e, KeyKind::Right);
-    // Step down to row 4 (index 4*9 + 3 = 39), then row 5 (short row: clamps to last item total - 1).
+    // Step down to row 4 (index 4*9 + 8 = 44), then row 5 (short row: col 8 strictly exceeds last item, clamping to total - 1).
     let mut cur = special(&mut e, KeyKind::Down); // row 1
     for _ in 0..3 {
         cur = special(&mut e, KeyKind::Down);
     }
-    assert_eq!((cur.first, cur.selected), (0, Some(4 * PAGE_SIZE + 3)));
-    let cur = special(&mut e, KeyKind::Down); // row 5: scrolls cand_top to 1 (first = 9), clamps to last
+    assert_eq!((cur.first, cur.selected), (0, Some(4 * PAGE_SIZE + 8)));
+    assert!(5 * PAGE_SIZE + 8 >= total, "col 8 must strictly exercise .min(len - 1) clamp on short last row");
+    let cur = special(&mut e, KeyKind::Down); // row 5: scrolls cand_top to 1 (first = 9), strictly clamps 53 -> total - 1
     let expected_first = PAGE_SIZE as u32;
     assert_eq!(cur.first, expected_first);
     let want_sel = (total - 1) - expected_first as usize;
@@ -1374,6 +1375,29 @@ fn horizontal_5x9_grid_expand_collapse_navigation_pick_and_page() {
     // 8. Empty-composition `[` / `]` punctuation unchanged in horizontal mode.
     assert_eq!(ch(&mut e, '[').commit, "「");
     assert_eq!(ch(&mut e, ']').commit, "」");
+
+    // 8b. Mid-composition `set_ascii(true)` while expanded at index 44 -> `Down` must never panic or emit OOB `selected`,
+    //     and `Down`/`Up` stay symmetric in collapsed mode.
+    typ(&mut e, grid_input);
+    let exp_asc = ch(&mut e, ']');
+    assert_eq!((exp_asc.columns, exp_asc.first, exp_asc.selected), (PAGE_SIZE as u32, 0, Some(0)));
+    for _ in 0..4 {
+        let _ = special(&mut e, KeyKind::Down);
+    }
+    for _ in 0..8 {
+        let _ = special(&mut e, KeyKind::Right);
+    }
+    let at_44 = e.set_ascii(true).unwrap();
+    assert_eq!(at_44.columns, 0, "set_ascii(true) collapses expanded horizontal grid");
+    assert_eq!((at_44.first as usize, at_44.selected), (4 * PAGE_SIZE, Some(8)));
+    let after_down = special(&mut e, KeyKind::Down);
+    let sel_after_down = after_down.selected.expect("candidate remains selected");
+    assert!(sel_after_down < after_down.candidates.len(), "selected {sel_after_down} must stay within window len {}", after_down.candidates.len());
+    assert_eq!((after_down.first as usize, sel_after_down), (5 * PAGE_SIZE, 0));
+    let back_up_asc = special(&mut e, KeyKind::Up);
+    assert_eq!((back_up_asc.first as usize, back_up_asc.selected), (4 * PAGE_SIZE, Some(8)));
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = e.set_ascii(false).unwrap();
 
     // 9. Vertical mode (`cand_vertical == true`) composing `[` / `]` and `↓` unchanged (never expands).
     e.set_candidate_vertical(true).unwrap();

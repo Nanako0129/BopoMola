@@ -6038,6 +6038,7 @@ impl Engine {
         if self.layout == Layout::Pinyin {
             if on {
                 self.punct_popup = None;
+                self.pinyin.collapse_cands();
             }
             return self.handled();
         }

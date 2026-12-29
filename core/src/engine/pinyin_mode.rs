@@ -158,6 +158,11 @@ impl PinyinState {
     }
 
     /// Whether any field holds something of a composition or its left text, also one `is_empty` does not look at.
+    pub(super) fn collapse_cands(&mut self) {
+        self.cand_expanded = false;
+        self.cand_top = 0;
+    }
+
     #[cfg(test)]
     pub(super) fn holds_text(&self) -> bool {
         let PinyinState {
@@ -720,18 +725,16 @@ impl Engine {
                 eaten
             }
             KeyKind::Down if m == 0 => {
-                if !self.ascii && !st.cand_vertical && !st.cands.is_empty() {
-                    if st.cand_expanded {
-                        let len = st.cands.len();
-                        let (row, col, last_row) = (st.sel / PAGE_SIZE, st.sel % PAGE_SIZE, (len - 1) / PAGE_SIZE);
-                        if row < last_row {
-                            st.sel = ((row + 1) * PAGE_SIZE + col).min(len - 1);
-                            pinyin_scroll(st);
-                        }
-                    } else {
-                        st.cand_expanded = true;
-                        st.cand_top = st.sel / PAGE_SIZE;
+                if st.cand_expanded && !st.cand_vertical && !st.cands.is_empty() {
+                    let len = st.cands.len();
+                    let (row, col, last_row) = (st.sel / PAGE_SIZE, st.sel % PAGE_SIZE, (len - 1) / PAGE_SIZE);
+                    if row < last_row {
+                        st.sel = ((row + 1) * PAGE_SIZE + col).min(len - 1);
+                        pinyin_scroll(st);
                     }
+                } else if !self.ascii && !st.cand_vertical && !st.cands.is_empty() {
+                    st.cand_expanded = true;
+                    st.cand_top = st.sel / PAGE_SIZE;
                 } else if st.sel + 1 < st.cands.len() {
                     st.sel += 1;
                 }
