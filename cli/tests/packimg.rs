@@ -85,7 +85,9 @@ fn build_and_check() {
     for name in ["private-name", "write", "a (b) c"] {
         let nowhere = build(&tmp.join("no-such-folder").join(name));
         assert_eq!(text(&nowhere.stderr).trim(), "error: packimg: cannot write packs-default.sjpk (NotFound)", "--out {name}");
+        refused(nowhere, "NotFound");
     }
+    refused(build(&tmp.join("..")), "--out has no file name");
     // Over a side file of the model, which the build reads: a folder of copies, so that nothing of the checkout is at stake.
     let models = tmp.join("lm");
     std::fs::create_dir_all(&models).unwrap();

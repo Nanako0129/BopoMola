@@ -2662,6 +2662,9 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let out = out.ok_or(USAGE)?;
+    if out.file_name().is_none() {
+        return Err("packimg: --out has no file name".into());
+    }
     // The output may be none of the files it is made from, by any name: a finished write would replace it.
     if let Ok(o) = out.canonicalize() {
         // The model's folder too: a load of the model reads its side files (kn.sjkn, classes.sjc, trigram*.sjt3) beside it.
