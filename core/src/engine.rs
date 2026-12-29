@@ -13199,22 +13199,26 @@ impl Engine {
             self.nothing(old); // A syllable the lexicon lacks changes nothing
             return self.handled();
         }
-        // docs/spec/english-mixed.md §16: a syllable the lexicon has, typed with a replaced key or a key out of column order, is English when the comparison says so.
+        // docs/spec/english-mixed.md §16: record the counts even if the key order alone is not grounds to compare.
         let score = sandhi.unwrap_or_else(|| syl.clone());
-        if auto && known {
-            self.auto_point = self.auto_point_of(&score);
-            if let Some(n) = self.auto_point {
-                if let Some(o) = self.auto_english(tone, &syl, &score, n)? {
-                    return Ok(o);
-                }
+        let point = if auto && known { self.auto_point_of(&score) } else { None };
+        self.auto_point = point;
+        // A pure reversal used every key exactly once in a distinct column.
+        // Its reading is as complete as the ordered one. Only overwrites
+        // leave extra keys that could justify reinterpreting it as English.
+        let reversed = point == Some((0, 0, 1));
+        if let Some(n) = point.filter(|_| !reversed) {
+            if let Some(o) = self.auto_english(tone, &syl, &score, n)? {
+                return Ok(o);
             }
         }
-        // docs/spec/english-mixed.md §6: the keys of a short word (in the lexicon, so no revert), or of a syllable some key of which
-        // replaced another (the record is not the shadow), that the candidate list adds the English of.
+        // §6: keep the literal spelling available on Down, including a
+        // reversed short abbreviation which used to win the comparison.
+        let keep_keys = reversed && self.auto_on && self.auto_table.is_some() && self.lm.is_some() && crate::english_auto::valid(&self.typed);
         let short = (known && self.shadow_on()).then(|| {
             let mut keys = self.typed.clone();
             keys.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
-            (self.typed != self.shadow_text(), keys)
+            (keep_keys || self.typed != self.shadow_text(), keys)
         });
         self.clear_pend();
         self.pred_dirty = true;

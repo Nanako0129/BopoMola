@@ -70,6 +70,55 @@ fn run(e: &mut Engine, script: &str) -> Output {
     script.split_whitespace().map(|t| e.key(key_of(t)).unwrap()).last().expect("a script")
 }
 
+#[test]
+fn a_reversed_syllable_keeps_its_reading_after_chinese() {
+    let mut e = shipped();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for (keys, ordered, reading) in [
+            ("l 5 _", "5 l _", "ㄓㄠ"),
+            ("l s _", "s l _", "ㄋㄠ"),
+            ("l 2 _", "2 l _", "ㄉㄠ"),
+            ("l 5 3", "5 l 3", "ㄓㄠˇ"),
+            ("l 5 4", "5 l 4", "ㄓㄠˋ"),
+            ("j 2 0 _", "2 j 0 _", "ㄉㄨㄢ"),
+        ] {
+            e.reset(ResetMode::Discard);
+            e.set_left_context("選");
+            let normal = run(&mut e, ordered);
+            e.reset(ResetMode::Discard);
+            e.set_left_context("選");
+            let out = run(&mut e, keys);
+            assert_eq!(e.syllables(), [reading], "{keys} scheme={scheme}");
+            assert_eq!(out.preedit, normal.preedit);
+            assert!(out.commit.is_empty() && e.english_reverted().is_none());
+        }
+        e.reset(ResetMode::Discard);
+        e.set_left_context("");
+        assert_eq!(run(&mut e, "v m 0 3 l 5").preedit, "選ㄓㄠ");
+        assert_eq!(run(&mut e, "_").preedit, "選招");
+        assert_eq!(e.syllables(), ["ㄒㄩㄢˇ", "ㄓㄠ"]);
+        assert!(list(&mut e).iter().any(|s| s == "l5"));
+        e.reset(ResetMode::Discard);
+        e.set_left_context("選");
+        assert_eq!(run(&mut e, "S-l 5 _").preedit, "L5");
+        e.reset(ResetMode::Discard);
+        e.set_ascii(true).unwrap();
+        assert_eq!(run(&mut e, "l 5").preedit, "l5");
+        e.set_ascii(false).unwrap();
+    }
+    // Even an arbitrarily strong English score must not steal a pure reversal.
+    let mut e = forced();
+    for left in ["", "選", "我"] {
+        e.reset(ResetMode::Discard);
+        e.set_left_context(left);
+        run(&mut e, "l s _");
+        assert_eq!(e.syllables(), ["ㄋㄠ"]);
+        assert!(e.english_auto_point() == Some((0, 0, 1)) && e.english_auto_event().is_none());
+        assert!(list(&mut e).iter().any(|s| s == "ls"));
+    }
+}
+
 /// A word and the next syllable share one key record under the app defaults. In a Shift run the
 /// same boundary may be *inside* the longest possible tail (the b of GitHub is also ㄖ).
 #[test]
@@ -246,7 +295,7 @@ fn the_scores_are_the_formula() {
     let table = AutoTable::parse(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let p = Params::default();
     assert!(p == Params { theta: THETA, kappa: KAPPA, kappa_dup: KAPPA_DUP, kappa_rev: KAPPA_REV });
-    for (left, keys, e_text, ctx, n) in [("", "s p e e c h _", "speech", "<s>", (4, 1, 0)), ("我們用", "s p e e c h _", "speech", "用", (4, 1, 0)), ("", "d e k _", "dek", "<s>", (1, 0, 0)), ("", "l s _", "ls", "<s>", (0, 0, 1))] {
+    for (left, keys, e_text, ctx, n) in [("", "s p e e c h _", "speech", "<s>", (4, 1, 0)), ("我們用", "s p e e c h _", "speech", "用", (4, 1, 0)), ("", "d e k _", "dek", "<s>", (1, 0, 0)), ("", "k d l _", "kdl", "<s>", (1, 0, 1))] {
         let mut e = app();
         e.set_left_context(left);
         run(&mut e, keys);
@@ -368,7 +417,7 @@ fn the_switch_off_and_no_table_are_the_engine_before() {
         // And the forced engine does differ on the scripts with a decision point it can score (the premise of this test).
         let mut on = forced();
         let got = trace(&mut on, script);
-        assert!((got != want) == ["s p e", "t e s", "k d l", "l s _", "j 3 s", "i k 6", "o k _"].iter().any(|p| script.starts_with(p)), "{script}");
+        assert!((got != want) == ["s p e", "t e s", "k d l", "j 3 s", "i k 6", "o k _"].iter().any(|p| script.starts_with(p)), "{script}");
     }
 }
 

@@ -392,6 +392,32 @@ impl Engine {
         dec.pick.map_or((n, 0), |i| (dec.splits[i].m, dec.splits[i].t))
     }
 
+    /// A slash inside an explicit date is not ㄥ. Check the full run,
+    /// including keys that have already left the four-key buffer. A lone
+    /// digit before the slash is ambiguous (2 / 3 is 等), so leave it alone.
+    fn numeric_pick(run: &DRun, dec: &Decision) -> (usize, usize) {
+        let pick = Self::picked(dec, run.buf.len());
+        let len = run.emitted.len() + run.buf.len();
+        if pick.1 == 0 || !(3..=10).contains(&len) || !run.buf.contains(&'/') {
+            return pick;
+        }
+        let keys: String = run.emitted.iter().chain(&run.buf).collect();
+        let mut parts = keys.split('/');
+        let first = parts.next().unwrap_or_default();
+        let month = match first.len() {
+            4 if first.bytes().all(|b| b.is_ascii_digit()) => parts.next().unwrap_or_default(),
+            2 => first,
+            _ => return pick,
+        };
+        let Some(day) = parts.next() else { return pick };
+        let field = |s: &str, max: u8| s.len() <= 2 && s.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
+        if parts.next().is_none() && field(month, 12) && (day.is_empty() || day == "0" || field(day, 31)) {
+            (run.buf.len(), 0)
+        } else {
+            pick
+        }
+    }
+
     /// The buffered keys become tokens and the run ends (a setting that ends English mixing, `reset(Commit)`, a boundary key). Returns what a
     /// unit that reaches `MAX_SYLLABLES` sent and whether there was a run.
     pub(super) fn digit_flush(&mut self) -> Result<(String, bool), EngineError> {
@@ -594,7 +620,7 @@ impl Engine {
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, flushed.len(), &dec);
-        let (m, t) = Self::picked(&dec, run.buf.len());
+        let (m, t) = Self::numeric_pick(&run, &dec);
         if tone && t > 0 {
             // The tail is a complete syllable: the run ends, the syllable is made as rule 10 makes it.
             let tone_no = Layout::Standard.tone_of(c).unwrap_or(0);
@@ -653,7 +679,7 @@ impl Engine {
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, 0, &dec);
-        let (m, t) = Self::picked(&dec, run.buf.len());
+        let (m, t) = Self::numeric_pick(&run, &dec);
         if t > 0 {
             let tail = run.buf[m..].to_vec();
             return self.drun_finish(run, m, &tail, 0, String::new());
@@ -917,7 +943,7 @@ impl Engine {
             // Only the display is scored again: no tail may close a syllable (that is a key's job).
             let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None, None, false);
             self.trace(&run, 0, &dec);
-            run.scored_m = Self::picked(&dec, run.buf.len()).0;
+            run.scored_m = Self::numeric_pick(&run, &dec).0;
             run.m = env.preview_digits(&run, &dec);
             self.set_pend_from(&run.buf[run.m..]);
         }

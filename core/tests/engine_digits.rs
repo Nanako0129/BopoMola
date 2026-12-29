@@ -1481,12 +1481,7 @@ fn the_cursor_in_the_middle() {
 /// docs/spec/english-mixed.md §13.1 again with the App's engine: no reversed key order of any lexicon syllable opens an English run or leaves an English
 /// token, and the numbers that the scores still choose stay under the bound the constants give (410 at `RHO` 7, `RHO_SYM` 4: measured 372, plus 10% rounded up).
 /// The sibling of `every_reversed_key_order_of_every_syllable_is_never_english` in `engine_english.rs`, which has no digit layer.
-///
-/// docs/spec/english-mixed.md §16: a reversed order is a decision point, and with an English table in the data folder the comparison may read one as the
-/// English word its keys spell (`l s` Space as `ls`): that is the comparison's choice (`Revert::Auto`), counted and printed here, not a trigger of the
-/// guard's. Without a table there is no comparison and the count must be 0.
-const AUTO_REVERSED_MAX: usize = 74;
-
+/// A pure reversal uses each column once and must not become English at confirmation.
 #[test]
 fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
@@ -1541,20 +1536,97 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
         }
     }
     println!("typed {typed} reversed orders; {} English, {digits} not the syllable (digits), {auto} English by the comparison", english.len());
-    assert!(auto == 0 || root().join("data/lexicon/english.tsv").exists(), "{auto} comparisons without a table");
-    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... and again with the 200,000-word table 380500fa... (still 55) at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
-    // with the per-syllable reading normalisation (+rn); the first cell (theta 3, kappa 1, kappa_dup 0) gave 26 there. The reading term's floor_mc
-    // deduction losing its cap made it 56 (`o s 3` and `o s 4`, the reversed `ㄋㄟˇ` and `ㄋㄟˋ`, read as `os`); the comparison reading floor values
-    // clipped at AUTO_FLOOR_CAP (OS-REV-1) brought it back to 54, the same 54 orders. More means the table or the constants now read more
-    // reversed orders as English: look at the new ones, then re-pin.
-    assert!(auto <= AUTO_REVERSED_MAX, "{auto} reversed orders read as English by the comparison, pinned at most {AUTO_REVERSED_MAX}");
+    assert_eq!(auto, 0, "pure reversals must not turn into English");
     assert!(typed > 3000, "only {typed} reversed orders");
     assert!(english.is_empty(), "{} English, first {:?}", english.len(), &english[..english.len().min(8)]);
     assert!(digits <= 410, "{digits} reversed orders stay numbers: the constants lost ground");
 }
 
+#[test]
+fn a_slash_in_a_date_stays_numeric_across_buffer_flushes() {
+    let mut e = app();
+    for date in ["2026/12/30", "2026/1/4", "2024/05/31", "2024/02/29", "12/30", "01/05", "2026-12-30", "2026.12.30"] {
+        let script = date.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+        let (pre, sent) = screens(&mut e, "", &format!("{script} Enter"));
+        assert_eq!(pre[date.len() - 1], date);
+        assert_eq!(sent, date);
+        let (_, sent) = screens(&mut e, "", &format!("{script} BS {} Enter", date.chars().last().unwrap()));
+        assert_eq!(sent, date);
+    }
+    assert_eq!(screens(&mut e, "", "2 / 3 Enter").1, "等");
+    assert_eq!(screens(&mut e, "", "5 / j _ Enter").1, "中");
+}
+
+/// Compare the visible syllable with the confirmed reading across the lexicon.
+/// A prefix that was already shown as a number belongs to the numeric scorer.
+#[test]
+fn confirming_a_visible_reading_preserves_every_column_in_chinese_contexts() {
+    let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
+    let mut e = app();
+    e.set_prediction(false).unwrap();
+    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).filter(|s| lex.has_single(s)).collect();
+    let (mut tested, mut checked) = (0, 0);
+    for syl in seen {
+        let mut keys = Vec::new();
+        let mut tone = "_".to_string();
+        let mut base = String::new();
+        for c in syl.chars() {
+            if let Some(t) = Layout::Standard.key_of_tone(c) {
+                tone = t.to_string();
+            } else if let Some(k) = Layout::Standard.key_of_symbol(c) {
+                keys.push(k.to_string());
+                base.push(c);
+            } else {
+                keys.clear();
+                break;
+            }
+        }
+        let orders: &[&[usize]] = match keys.len() {
+            1 => &[&[0]],
+            2 => &[&[0, 1], &[1, 0]],
+            3 => &[&[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]],
+            _ => continue,
+        };
+        for &order in orders {
+            for left in ["", "選", "我", "今天", "第", "有"] {
+                e.reset(ResetMode::Discard);
+                e.set_left_context(left);
+                tested += 1;
+                let mut preview = String::new();
+                for &i in order {
+                    preview = send(&mut e, &keys[i]).preedit;
+                }
+                let out = send(&mut e, &tone);
+                assert_ne!(e.english_reverted(), Some(Revert::Auto), "{left} {keys:?} {order:?} {syl}");
+                if preview != base {
+                    // Only the numeric layer may split the original keys.
+                    assert!(preview.chars().any(|c| c.is_ascii() && !c.is_ascii_alphabetic()), "{left} {keys:?} {order:?} {preview}");
+                    assert!(keys.iter().any(|k| !k.as_bytes()[0].is_ascii_alphabetic()));
+                } else {
+                    // Numeric runs can keep growing on a tone digit (e.g.
+                    // 2.6); a literal separator can also close at Space.
+                    if keys.iter().all(|k| !k.as_bytes()[0].is_ascii_alphabetic()) && out.preedit.is_ascii() {
+                        continue;
+                    }
+                    checked += 1;
+                    // Two numeric keys followed by ㄧˋ can still denote an amount.
+                    let amount = order.len() == 3 && order[..2].iter().all(|&i| keys[i].as_bytes()[0].is_ascii_digit())
+                        && keys[order[2]] == "u" && tone == "4";
+                    if amount && out.preedit == format!("{}{}億", keys[order[0]], keys[order[1]]) {
+                        continue;
+                    }
+                    assert_eq!(e.syllables(), [syl], "{left} {keys:?} {order:?}");
+                    assert!(out.commit.is_empty());
+                }
+            }
+        }
+    }
+    println!("{tested} inputs, {checked} visible readings");
+    assert!(tested > 29000 && checked * 4 > tested * 3);
+}
+
 /// OS-REV-1 (docs/spec/english-mixed.md §16.3): the reversed ㄋㄟˇ and ㄋㄟˋ stay Zhuyin with the shipped table (the comparison reads the floor
-/// value of 那／哪 clipped at AUTO_FLOOR_CAP), while `l s` Space is still the English `ls` and the keys in order are untouched.
+/// value of 那／哪 clipped at AUTO_FLOOR_CAP), as does `l s` Space. The keys in order are untouched.
 #[test]
 fn the_reversed_nei_stays_zhuyin() {
     let mut e = app();
@@ -1564,7 +1636,7 @@ fn the_reversed_nei_stays_zhuyin() {
         assert!(e.english_reverted().is_none(), "{script}: {:?}", e.english_reverted());
     }
     let last = shots(&mut e, "", "l s _").pop().unwrap();
-    assert_eq!(e.english_reverted(), Some(Revert::Auto), "l s: {last}");
+    assert!(e.english_reverted().is_none() && e.syllables() == ["ㄋㄠ"], "l s: {last}");
 }
 
 /// The tool hook `set_reorder_penalty`: not called, or called with the constants, every key is the same.
