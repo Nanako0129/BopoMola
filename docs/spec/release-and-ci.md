@@ -348,7 +348,7 @@
 | `make test` | `test-rust`、`test-python`、`test-swift` 三個目標依序跑；`make test-golden` 只跑 golden 比對。改動跑哪一塊：改 Rust 跑 `test-rust`，改任何 Python（含 `reference/proto/`、`tools/`）跑 `test-python`，改 Swift 跑 `test-swift`，跨語言就都跑 |
 | `make test-rust` | `cargo test --release --locked` |
 | `make test-python` | Python 單元測試（工具與評測，清單在 `Makefile`，逐檔列出、不自動搜尋，新增的測試檔要加進這份清單才會跑；需要 python3、numpy、YAML 解析器（PyYAML 或系統內建的 `ruby`，供 `tools/test_sign_windows_workflow.py`、`tools/test_check_workflow_argv.py` 檢查 workflow）、`gpg`／`gpgv`（Linux 另需 `sqv`，供 `tools/test_linux_release_workflow.py` 檢查 OpenPGP 簽章與金鑰策略）、真的模型與 cargo 建出來的評測 CLI）；詞包建置工具的兩個真 CLI 測試（`test_build_acg_pack`、`test_build_quote_pack`）需要環境變數 `SHANJIE_MOEDICT`（教育部辭典 JSON）與 `SHANJIE_HETERO`（破音字表），沒設時印 `NOTE: SHANJIE_MOEDICT and SHANJIE_HETERO are not both set …` 並跳過那兩個測試，所以「跳過」不等於「通過」 |
-| `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx`、`predidx-core.sjpi` 與 `packs-default.sjpk`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
+| `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx`、`predidx-core.sjpi`、`packs-default.sjpk` 與 `load-derived.sjld`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
 | `make test-swift-timing` | 同一套 Swift 測試加上 `-Xswiftc -DSHANJIE_TIMING -Xswiftc -DSHANJIE_RELEASE_BUILD`（計時建置，加上出貨的簽章規則，`docs/spec/semantic-rerank.md` §8.6；`TimingTests` 只在這個旗標下編譯） |
 | `make selftest-bundled` | 用 release 設定、拋棄式 ID 組出 `build/selftest/善解（開發版）.app`（沙盒、沒有移轉清單），從 bundle 自己的 `Resources/` 跑 `--selftest`（含用 `Resources/packs` 打一個詞包詞） |
 | `scripts/test-install-ime.sh` | 在暫存 HOME 用只會 `exit 1` 的假 app 跑 `install-ime.sh` 的檔案處理（`SHANJIE_INSTALL_FILES_ONLY=1`，不結束行程、不註冊）；`lsregister`、`pkill`、`pgrep` 換成只記錄呼叫的替身，每個情況都斷言沒被呼叫 |
@@ -469,7 +469,7 @@ gh workflow run latency-gate.yml --ref main -f a_tree=<完整 SHA> -f a_release_
 ### 9.1 量什麼
 
 - 兩棵樹：base 是 PR head 與目標分支的 merge-base，head 是 PR 自己的 commit（不是 GitHub 的合併 commit）。各自下載自己的 `scripts/fetch-models.sh` 記的模型、各自編譯。
-- 讀檔路徑和出貨時相同：每棵樹用自己的 `shanjie-eval` 建 `lexicon-core.sjlx`、`predidx-core.sjpi`、`bigram.sjli`，重播時帶上；每次執行都核對五個來源是 `mmap`，不是就算量不成。有 `core/src/packimg.rs` 的樹另外建 `packs-default.sjpk` 並核對第六個來源；沒有的那一臂照它自己的做法從 TSV 建詞包層。
+- 讀檔路徑和出貨時相同：每棵樹用自己的 `shanjie-eval` 建 `lexicon-core.sjlx`、`predidx-core.sjpi`、`bigram.sjli`，重播時帶上；每次執行都核對五個來源是 `mmap`，不是就算量不成。有 `core/src/packimg.rs` 的樹另外建 `packs-default.sjpk` 並核對第六個來源；沒有的那一臂照它自己的做法從 TSV 建詞包層。有 `core/src/load_derived.rs` 的樹再建 `load-derived.sjld`，並核對讀音表與加分表的來源都是 `file`。
 - 四格：`eval/dev/user-typing.txt`、`eval/dev/user-reported.txt` 各跑預測列關與開（`--pred`）。兩臂用同一份列（head 樹的）。
 - 每格每臂 5 輪，兩臂交錯、順序每輪對調，一次只跑一個行程。每一鍵取該臂 5 輪裡最小的一次，再逐鍵比較兩臂。兩臂鍵數不同的列排除並列出來，標題也寫出排除幾列。
 - 重播帶 `--rerank final`：重排不算在按鍵時間裡，每鍵都重排會占掉大部分的執行時間。
