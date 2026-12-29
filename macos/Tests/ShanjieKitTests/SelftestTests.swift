@@ -14,6 +14,22 @@ final class SelftestTests: XCTestCase {
         XCTAssertNil(Selftest.lastFailure)
     }
 
+    /// docs/spec/load-derived-binary.md §1: with load-derived.sjld no load reads the 32 MB of bopomola-data.txt. The text is replaced by bytes of the same length
+    /// that are no text (its length is what lexicon-core.sjlx is held against): the engines load and type; without the file the first one cannot be made.
+    func testTheEngineLoadsWithoutReadingTheBaseText() throws {
+        let res = try XCTUnwrap(TestData.resources())
+        try TestData.addBundledPack(to: res)
+        let base = res.appendingPathComponent("bopomola-data.txt")
+        let length = try Data(contentsOf: base, options: .mappedIfSafe).count
+        try FileManager.default.removeItem(at: base)  // the link, not the repository's file
+        try Data(repeating: 0xFF, count: length).write(to: base)
+        XCTAssertEqual(Selftest.run(resources: res), 0)
+        XCTAssertNil(Selftest.lastFailure)
+        try FileManager.default.removeItem(at: res.appendingPathComponent(TestData.loadDerivedBinName))
+        XCTAssertNotEqual(Selftest.run(resources: res), 0)
+        XCTAssertEqual(Selftest.lastFailure, "selftest: shanjie_engine_new failed, code 3")
+    }
+
     /// The pack ships on by default, so a bundle without it (or with a broken one) must fail the selftest.
     func testFailsWithoutTheBundledPack() throws {
         XCTAssertNotEqual(Selftest.run(resources: try XCTUnwrap(TestData.resources())), 0)

@@ -249,7 +249,7 @@ if ($seenDirs.ContainsKey('InstallDir')) {
 }
 $expectedFiles = @(
     'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'LICENSE', 'data\models.tsv',
-    'data\lexicon\bopomola-data.txt', 'data\lexicon\overlay-add.tsv', 'data\lexicon\sandhi-add.tsv', 'data\lexicon\names-add.tsv', 'data\lexicon\lexicon-core.sjlx', 'data\lexicon\predidx-core.sjpi', 'data\lexicon\packs-default.sjpk', 'data\lexicon\demote.tsv',
+    'data\lexicon\bopomola-data.txt', 'data\lexicon\overlay-add.tsv', 'data\lexicon\sandhi-add.tsv', 'data\lexicon\names-add.tsv', 'data\lexicon\lexicon-core.sjlx', 'data\lexicon\predidx-core.sjpi', 'data\lexicon\packs-default.sjpk', 'data\lexicon\load-derived.sjld', 'data\lexicon\demote.tsv',
     'data\lexicon\variant-order.tsv', 'data\lexicon\std-exempt.tsv', 'data\lexicon\rerank-protect.tsv', 'data\lexicon\word-boost.tsv', 'data\lexicon\digits.tsv', 'data\lexicon\english.tsv', 'data\lexicon\english-auto.sjea', 'data\lexicon\mixed-words.tsv', 'data\lexicon\chewing-symbols.dat',
     'data\packs\acg-add.tsv', 'data\packs\acg-sources.tsv', 'data\packs\acg.json',
     'data\packs\quotes-add.tsv', 'data\packs\quotes.json',
@@ -551,6 +551,9 @@ if ($files.ContainsKey('data\lexicon\packs-default.sjpk')) {
         $rebuiltPacks = Join-Path $Work 'packs-default.sjpk'
         & (Join-Path $target 'release\shanjie-eval.exe') packimg build --lexicon $predSrc --packs (Join-Path $Repo 'data\packs') --lm (Join-Path $Repo 'data\lm\bigram.sjlm') --out $rebuiltPacks
         if ($LASTEXITCODE -ne 0) { throw "shanjie-eval packimg build exited with $LASTEXITCODE" }
+        # load-derived.sjld (docs/spec/load-derived-binary.md §5) from the same folder; compared below.
+        & (Join-Path $target 'release\shanjie-eval.exe') loadderived build --lexicon $predSrc --packs (Join-Path $Repo 'data\packs') --out (Join-Path $Work 'load-derived.sjld')
+        if ($LASTEXITCODE -ne 0) { throw "shanjie-eval loadderived build exited with $LASTEXITCODE" }
         Remove-Item -LiteralPath $predSrc -Recurse -Force
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files['data\lexicon\packs-default.sjpk']).Hash.ToLowerInvariant()
         $want = (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuiltPacks).Hash.ToLowerInvariant()
@@ -567,12 +570,25 @@ if ($files.ContainsKey('data\lexicon\packs-default.sjpk')) {
     }
     & (Join-Path $target 'release\shanjie-eval.exe') packimg check --lexicon (Join-Path $installed 'data\lexicon') --packs (Join-Path $installed 'data\packs') --lm (Join-Path $installed 'data\lm\bigram.sjlm')
     if ($LASTEXITCODE -ne 0) { Fail 'Files' 'an engine does not use the installed data\lexicon\packs-default.sjpk' }
+    # load-derived.sjld must equal the rebuilt one, an engine must use it, and what it says is worked out again from the installed texts.
+    Section 'load-derived.sjld'
+    $rebuiltDerived = Join-Path $Work 'load-derived.sjld'
+    if (-not (Test-Path -LiteralPath $rebuiltDerived -PathType Leaf)) {
+        Fail 'Files' 'load-derived.sjld was not rebuilt'
+    } elseif ($files.ContainsKey('data\lexicon\load-derived.sjld')) {
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files['data\lexicon\load-derived.sjld']).Hash.ToLowerInvariant()
+        $want = (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuiltDerived).Hash.ToLowerInvariant()
+        Write-Host "$got  data\lexicon\load-derived.sjld (rebuilt $want)"
+        if ($got -ne $want) { Fail 'Files' 'data\lexicon\load-derived.sjld differs from the one rebuilt from data\lexicon and data\packs' }
+        & (Join-Path $target 'release\shanjie-eval.exe') loadderived check --exact --lexicon (Join-Path $installed 'data\lexicon') --packs (Join-Path $installed 'data\packs') --lm (Join-Path $installed 'data\lm\bigram.sjlm')
+        if ($LASTEXITCODE -ne 0) { Fail 'Files' 'an engine does not use the installed data\lexicon\load-derived.sjld, or it is not what the installed texts give' }
+    }
     Remove-Item -LiteralPath $installed -Recurse -Force
 }
 
 # The attribution file's first paragraph names exactly these files (the template scripts/cc-by-sa-4.0-attribution.txt.in, which
 # scripts/windows/build-msi.ps1 expands for the MSI and scripts/attribution.sh for the macOS app and the Linux data package).
-$attributed = @('bopomola-data.txt', 'sandhi-add.tsv', 'overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs-default.sjpk', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
+$attributed = @('bopomola-data.txt', 'sandhi-add.tsv', 'overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs-default.sjpk', 'load-derived.sjld', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
     'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json',
     'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'english-auto.sjea', 'bigram.sjlm', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'tinylm.sjtl')
 Section 'CC-BY-SA-4.0-attribution.txt'
