@@ -112,7 +112,7 @@ kbd{display:inline-block;padding:.02em .42em;border:1px solid var(--rule);border
 h1{font:700 clamp(3rem,5.3vw,4.7rem)/1.22 var(--serif);letter-spacing:.04em;margin-left:clamp(1.6rem,3vw,2.6rem)}
 /* 開頁：標題由右往左讀進來，短文再一個字一個字打出來，整頁只有這一次 */
 @media (prefers-reduced-motion:no-preference){.recto h1{animation:read .8s cubic-bezier(.45,.1,.2,1) both}
-  .typing .k{position:relative;animation:type .16s ease-out var(--t) both}
+  .typing .k{display:inline-block;text-indent:0;position:relative;animation:type .16s ease-out var(--t) both}
   .typing .k::after{content:"";position:absolute;left:calc(50% - .5em);top:calc(100% + .06em);width:1em;height:2px;background:var(--red);opacity:0;animation:caret var(--g) linear var(--t)}
   .typing .k.end::after{animation:blink .9s steps(1) var(--t) 2}
   .typing.hold .k,.typing.hold .k::after{animation-play-state:paused}}
@@ -123,7 +123,7 @@ h1{font:700 clamp(3rem,5.3vw,4.7rem)/1.22 var(--serif);letter-spacing:.04em;marg
 @keyframes read{from{clip-path:inset(-2em -2em -2em 100%)}to{clip-path:inset(-2em)}}
 .story{font-size:clamp(1.3rem,1.9vw,1.68rem);line-height:2.25}
 .story p{text-indent:2em}
-.c{position:relative;transition:color .15s}
+.c{display:inline-block;text-indent:0;position:relative;transition:color .15s}
 .one .c{cursor:pointer}
 .one .c:hover{color:var(--red)}
 .c.no{color:var(--ink2)}
