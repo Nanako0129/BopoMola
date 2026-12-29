@@ -1,10 +1,10 @@
 {
  "bonus": 3.0,
  "boost": {
-  "rows": 259,
-  "sha256": "1a87e2059aa608ca00773a5156433f755977f8e9f75a89e3b7b63c0ab524eac0"
+  "rows": 258,
+  "sha256": "924eec9eb20a4961a58aa62600e8268e0028c104b5539f6b67426891ca533e82"
  },
- "boost_rows": 259,
+ "boost_rows": 258,
  "cand_source": {
   "admitted": 13948,
   "not_candidates": 10,
@@ -49,7 +49,7 @@
   "strings": 25466
  },
  "classes_other": {
-  "unclassified": 13625,
+  "unclassified": 13624,
   "一般詞組": 3,
   "其他": 32,
   "片段": 136
@@ -114,8 +114,8 @@
  "dropped_unreadable": 8,
  "examples_missing": [],
  "exclude": {
-  "sha256": "0b36d3b9e227443a1fad9a5ec77455e9e3b8d8c71c1887bf668256ac8cafe245",
-  "strings": 23973
+  "sha256": "07e57ff52b28083257407e927c3a534afc85e67d16d7a2a6927be4ae5918e2c8",
+  "strings": 23974
  },
  "exclude_private": {
   "sha256": "9c2c81755cd8ea2f07993850bb79905b9fbce2b14005289a6957229e091d02b3",
@@ -128,9 +128,9 @@
    "sha256": "b682840124118188972ae290c03a205fb942b82872940c445ce68d223fd79cc6"
   },
   "medical-boost.tsv": {
-   "bytes": 14932,
-   "lines": 261,
-   "sha256": "1a87e2059aa608ca00773a5156433f755977f8e9f75a89e3b7b63c0ab524eac0"
+   "bytes": 14870,
+   "lines": 260,
+   "sha256": "924eec9eb20a4961a58aa62600e8268e0028c104b5539f6b67426891ca533e82"
   },
   "medical-protect.tsv": {
    "bytes": 6759,
@@ -244,7 +244,7 @@
   "manual": 2113,
   "model": 322,
   "naer": 109,
-  "tfda": 15995,
+  "tfda": 15994,
   "wiki": 157
  },
  "stages": {
@@ -273,7 +273,7 @@
   "dropped_x_not_fewer": 4,
   "dropped_x_not_fewer_wiki": 1,
   "dropped_x_other_pack": 0,
-  "excluded_by_exclude": 23582,
+  "excluded_by_exclude": 23583,
   "excluded_by_medical_collisions_tsv": 13,
   "passed_all_tree": 80909,
   "passed_domain_tree": 92964,
