@@ -1,7 +1,7 @@
 //! The engine's pinyin mode (docs/spec/pinyin.md) key by key, against the real lexicon and models in `data/lm/`.
 use core::engine::{
-    Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
-    MOD_OPTION, MOD_SHIFT, PAGE_SIZE,
+    Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, GRID_ROWS, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, MOD_CAPSLOCK, MOD_COMMAND,
+    MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE,
 };
 use core::lm::Profile;
 use core::tinylm::RerankLevel;
@@ -363,12 +363,20 @@ fn mac_and_ms_punctuation_and_composing_precedence() {
     assert!(o.handled && o.commit.is_empty() && o.first as usize == PAGE_SIZE, "scheme 1 composing `=` pages");
     let o = ch(&mut e, '-');
     assert!(o.handled && o.commit.is_empty() && o.first == 0, "scheme 1 composing `-` pages back");
-    // Scheme 1 while composing: `Shift+1` and plain `[` commit via `ms_punct_of` with `handled == true`; plain `` ` `` opens the backtick leader.
+    // Scheme 1 while composing: `Shift+1` commits via `ms_punct_of` with `handled == true`;
+    // horizontal plain `[` is eaten (stays collapsed, no punctuation); vertical plain `[` still commits;
+    // plain `` ` `` opens the backtick leader.
     let o = e.key(Key::ch('1', MOD_SHIFT)).unwrap();
     assert!(o.handled && o.commit.ends_with('!') && o.preedit.is_empty(), "scheme 1 Shift+1 commits with handled=true: {:?}", o.commit);
     typ(&mut e, "nihao");
     let o = ch(&mut e, '[');
-    assert!(o.handled && o.commit == "你好[" && o.preedit.is_empty(), "scheme 1 plain `[` commits with handled=true: {:?}", o.commit);
+    assert!(o.handled && o.commit.is_empty() && o.preedit == "nihao" && o.columns == 0, "scheme 1 horizontal plain `[` eaten: commit={:?} cols={}", o.commit, o.columns);
+    special(&mut e, KeyKind::Esc);
+    e.set_candidate_vertical(true).unwrap();
+    typ(&mut e, "nihao");
+    let o = ch(&mut e, '[');
+    assert!(o.handled && o.commit == "你好[" && o.preedit.is_empty(), "scheme 1 vertical plain `[` commits with handled=true: {:?}", o.commit);
+    e.set_candidate_vertical(false).unwrap();
     typ(&mut e, "nihao");
     let o_bt = ch(&mut e, '`');
     assert!(o_bt.handled && o_bt.commit.is_empty() && o_bt.preedit == "nihao`" && o_bt.candidates.is_empty(), "scheme 1 plain backtick opens leader while composing: {:?}", o_bt.preedit);
@@ -497,16 +505,18 @@ fn reset_mode_2_drops_trailing_unfinished_syllable_and_window_latches_settings()
     assert!(pd2.handled && pd2.first as usize == PAGE_SIZE);
     special(&mut e, KeyKind::Esc);
 
-    // Latched key_scheme: Mac-opened window keeps Mac scheme through closing key `[` even after set_key_scheme(1).
+    // Latched key_scheme: vertical Mac-opened window keeps Mac scheme through closing key `[` even after set_key_scheme(1).
     e.set_key_scheme(0).unwrap();
+    e.set_candidate_vertical(true).unwrap();
     let _ = typ(&mut e, "nihao");
     e.set_key_scheme(1).unwrap();
     let closed = ch(&mut e, '[');
     assert!(closed.handled && closed.commit == "你好「", "closing key `[` must use opening Mac scheme: {:?}", closed.commit);
-    // Next composition opens under scheme 1 (`[` commits ASCII `[`).
+    // Next vertical composition opens under scheme 1 (`[` commits ASCII `[`).
     let _ = typ(&mut e, "nihao");
     let closed2 = ch(&mut e, '[');
     assert!(closed2.handled && closed2.commit == "你好[", "subsequent window uses scheme 1: {:?}", closed2.commit);
+    e.set_candidate_vertical(false).unwrap();
 }
 
 #[test]
@@ -886,7 +896,22 @@ fn punct_layout_3_keys_separator_half_punct_and_schemes_in_pinyin() {
             if c != '\'' {
                 let best = typ(&mut e, "nihao").candidates[0].clone();
                 let o = ch(&mut e, c);
-                assert!(o.handled && o.commit == format!("{best}{want}") && o.preedit.is_empty(), "scheme {scheme} comp {c}");
+                if matches!(c, '[' | ']') {
+                    let want_cols = if c == ']' { PAGE_SIZE as u32 } else { 0 };
+                    assert!(
+                        o.handled && o.commit.is_empty() && o.preedit == "nihao" && o.columns == want_cols,
+                        "scheme {scheme} horizontal comp {c}: handled={} commit={:?} cols={}", o.handled, o.commit, o.columns
+                    );
+                    let _ = special(&mut e, KeyKind::Esc);
+                    let _ = special(&mut e, KeyKind::Esc);
+                    e.set_candidate_vertical(true).unwrap();
+                    let best_v = typ(&mut e, "nihao").candidates[0].clone();
+                    let ov = ch(&mut e, c);
+                    assert!(ov.handled && ov.commit == format!("{best_v}{want}") && ov.preedit.is_empty(), "scheme {scheme} vertical comp {c}");
+                    e.set_candidate_vertical(false).unwrap();
+                } else {
+                    assert!(o.handled && o.commit == format!("{best}{want}") && o.preedit.is_empty(), "scheme {scheme} comp {c}");
+                }
             }
         }
         // Plain '`' opens the punctuation leader when half_punct bit 21 is off, then '`' + '`' commits '·'.
@@ -976,7 +1001,7 @@ fn pinyin_backtick_leader_and_punctuation_candidates_all_schemes() {
     let wm_idx = o_wm.candidates.iter().position(|c| c == "我們").expect("我們 among candidates");
     let picked = e.pick(wm_idx).unwrap().unwrap();
     assert_eq!(picked.preedit, "我們mingtian");
-    let moved = special(&mut e, KeyKind::Down);
+    let moved = special(&mut e, KeyKind::Right);
     assert!(moved.selected == Some(1) && !moved.candidates.is_empty());
     let lead = ch(&mut e, '`');
     let base_u16 = moved.preedit.encode_utf16().count() as u32;
@@ -1117,4 +1142,274 @@ fn pinyin_backtick_leader_and_punctuation_candidates_all_schemes() {
     let _ = ch(&mut s2, '`');
     assert_eq!(ch(&mut s2, '[').candidates, ["「", "『", "《", "〈", "【", "〔"]);
     let _ = special(&mut s2, KeyKind::Esc);
+}
+
+#[test]
+fn horizontal_5x9_grid_expand_collapse_navigation_pick_and_page() {
+    let grid_page = GRID_ROWS * PAGE_SIZE;
+
+    // 1. Expand via `]` and `↓`; collapse via `[`, `↑` on row 0, and `Esc` (then 2nd `Esc` clears).
+    let mut e = engine();
+    e.set_candidate_vertical(false).unwrap();
+    let grid_input = ["shijian", "shishi", "woshi", "zhongguo", "womenmingtian", "nihaoma", "shi"]
+        .into_iter()
+        .find(|s| {
+            let o = typ(&mut e, s);
+            let ok = o.total as usize > grid_page;
+            special(&mut e, KeyKind::Esc);
+            ok
+        })
+        .expect("need a pinyin input with >45 candidates");
+    let o = typ(&mut e, grid_input);
+    let total = o.total as usize;
+    assert!(total > grid_page, "expected >{grid_page} candidates for `{grid_input}`, got {total}");
+    assert_eq!(o.columns, 0);
+    assert_eq!(o.candidates.len(), PAGE_SIZE);
+    assert_eq!(o.first, 0);
+    assert_eq!(o.selected, Some(0));
+
+    // Collapsed `[` is eaten without committing punctuation or opening grid.
+    let lb = ch(&mut e, '[');
+    assert!(lb.handled && lb.commit.is_empty() && lb.preedit == grid_input && lb.columns == 0 && lb.first == 0 && lb.selected == Some(0));
+
+    // `]` expands into 5x9 grid (45 items on page 0).
+    let exp = ch(&mut e, ']');
+    assert!(exp.handled && exp.commit.is_empty() && exp.preedit == grid_input);
+    assert_eq!(exp.columns, PAGE_SIZE as u32);
+    assert_eq!(exp.first, 0);
+    assert_eq!(exp.selected, Some(0));
+    assert_eq!(exp.candidates.len(), grid_page);
+
+    // Move right to index 2, collapse with `[`, verify sel stays at 2.
+    let _ = special(&mut e, KeyKind::Right);
+    let r2 = special(&mut e, KeyKind::Right);
+    assert_eq!(r2.selected, Some(2));
+    let col = ch(&mut e, '[');
+    assert!(col.handled && col.commit.is_empty() && col.columns == 0 && col.first == 0 && col.selected == Some(2));
+
+    // `↓` expands keeping sel at 2 and cand_top = 0.
+    let exp2 = special(&mut e, KeyKind::Down);
+    assert!(exp2.handled && exp2.columns == PAGE_SIZE as u32 && exp2.first == 0 && exp2.selected == Some(2));
+
+    // `↑` on row 0 collapses keeping sel at 2.
+    let col2 = special(&mut e, KeyKind::Up);
+    assert!(col2.handled && col2.columns == 0 && col2.first == 0 && col2.selected == Some(2));
+
+    // Expand again, first `Esc` collapses keeping composition & sel; second `Esc` clears composition.
+    let exp3 = ch(&mut e, ']');
+    assert_eq!(exp3.columns, PAGE_SIZE as u32);
+    let esc1 = special(&mut e, KeyKind::Esc);
+    assert!(esc1.handled && esc1.commit.is_empty() && esc1.preedit == grid_input && esc1.columns == 0 && esc1.selected == Some(2));
+    let esc2 = special(&mut e, KeyKind::Esc);
+    assert!(esc2.handled && esc2.commit.is_empty() && esc2.preedit.is_empty() && esc2.candidates.is_empty());
+
+    // 2. Repeated `]`, `page(+1/-1)`, `-`/`=` across 2 grid pages (first = 0 <-> 45), staying expanded at end.
+    let o = typ(&mut e, grid_input);
+    let total = o.total as usize;
+    let e0 = ch(&mut e, ']');
+    assert_eq!((e0.columns, e0.first, e0.selected), (PAGE_SIZE as u32, 0, Some(0)));
+    let p2 = ch(&mut e, ']');
+    assert_eq!(p2.columns, PAGE_SIZE as u32);
+    assert_eq!(p2.first as usize, grid_page);
+    assert_eq!(p2.selected, Some(0));
+    assert_eq!(p2.candidates.len(), total - grid_page);
+    // Repeated `]` at end stays expanded and unchanged.
+    let p2_again = ch(&mut e, ']');
+    assert_eq!((p2_again.columns, p2_again.first, p2_again.selected), (PAGE_SIZE as u32, grid_page as u32, Some(0)));
+
+    // `-` and `=` move between grid pages.
+    let back = ch(&mut e, '-');
+    assert_eq!((back.columns, back.first, back.selected), (PAGE_SIZE as u32, 0, Some(0)));
+    let fwd = ch(&mut e, '=');
+    assert_eq!((fwd.columns, fwd.first, fwd.selected), (PAGE_SIZE as u32, grid_page as u32, Some(0)));
+    let fwd_noop = ch(&mut e, '=');
+    assert_eq!((fwd_noop.columns, fwd_noop.first, fwd_noop.selected), (PAGE_SIZE as u32, grid_page as u32, Some(0)));
+
+    // Engine::page(-1/+1) moves between grid pages.
+    let pg_back = e.page(-1).unwrap().unwrap();
+    assert!(pg_back.handled && pg_back.columns == PAGE_SIZE as u32 && pg_back.first == 0 && pg_back.selected == Some(0));
+    let pg_fwd = e.page(1).unwrap().unwrap();
+    assert!(pg_fwd.handled && pg_fwd.columns == PAGE_SIZE as u32 && pg_fwd.first as usize == grid_page && pg_fwd.selected == Some(0));
+
+    // Short last row out-of-bounds digit is eaten without committing.
+    if total - grid_page < PAGE_SIZE {
+        let oob_d = ch(&mut e, '9');
+        assert!(oob_d.handled && oob_d.commit.is_empty() && oob_d.columns == PAGE_SIZE as u32 && oob_d.first as usize == grid_page);
+    }
+
+    // 3. Arrow navigation across rows, scrolling cand_top without underflow, strict clamping on short last row & staying on last_row.
+    let _ = e.page(-1).unwrap();
+    for _ in 0..8 {
+        let _ = special(&mut e, KeyKind::Right);
+    }
+    let d1 = special(&mut e, KeyKind::Down); // row 1 col 8 -> sel 17
+    assert_eq!((d1.first, d1.selected), (0, Some(PAGE_SIZE + 8)));
+    let u1 = special(&mut e, KeyKind::Up); // row 0 col 8 -> sel 8
+    assert_eq!((u1.first, u1.selected), (0, Some(8)));
+    let _ = special(&mut e, KeyKind::Left);
+    let _ = special(&mut e, KeyKind::Right);
+    // Step down to row 4 (index 4*9 + 8 = 44), then row 5 (short row: col 8 strictly exceeds last item, clamping to total - 1).
+    let mut cur = special(&mut e, KeyKind::Down); // row 1
+    for _ in 0..3 {
+        cur = special(&mut e, KeyKind::Down);
+    }
+    assert_eq!((cur.first, cur.selected), (0, Some(4 * PAGE_SIZE + 8)));
+    assert!(5 * PAGE_SIZE + 8 >= total, "col 8 must strictly exercise .min(len - 1) clamp on short last row");
+    let cur = special(&mut e, KeyKind::Down); // row 5: scrolls cand_top to 1 (first = 9), strictly clamps 53 -> total - 1
+    let expected_first = PAGE_SIZE as u32;
+    assert_eq!(cur.first, expected_first);
+    let want_sel = (total - 1) - expected_first as usize;
+    assert_eq!(cur.selected, Some(want_sel));
+    // Down on last_row stays put.
+    let stay = special(&mut e, KeyKind::Down);
+    assert_eq!((stay.first, stay.selected), (expected_first, Some(want_sel)));
+    // Left/Right at boundary keep invariant first <= sel < first + vis_len.
+    let right_end = special(&mut e, KeyKind::Right);
+    assert_eq!((right_end.first, right_end.selected), (expected_first, Some(want_sel)));
+    let left_one = special(&mut e, KeyKind::Left);
+    assert_eq!((left_one.first, left_one.selected), (expected_first, Some(want_sel - 1)));
+    // Move Up from row 5 to row 0: scrolls cand_top back to 0 without underflow.
+    let mut back_up = left_one;
+    for _ in 0..5 {
+        back_up = special(&mut e, KeyKind::Up);
+        let sel = back_up.selected.unwrap();
+        assert!(sel < back_up.candidates.len(), "sel {sel} out of window len={} first={}", back_up.candidates.len(), back_up.first);
+    }
+    assert_eq!((back_up.columns, back_up.first), (PAGE_SIZE as u32, 0));
+
+    // Expanded `Tab` is eaten without state change; `PageDown`/`PageUp` pass through in horizontal mode.
+    let before_tab = back_up;
+    let tab = special(&mut e, KeyKind::Tab);
+    assert!(tab.handled && tab.commit.is_empty() && tab.columns == PAGE_SIZE as u32 && tab.first == before_tab.first && tab.selected == before_tab.selected);
+    assert!(!special(&mut e, KeyKind::PageDown).handled);
+    assert!(!special(&mut e, KeyKind::PageUp).handled);
+
+    // 4. `1`-`9` and Keypad `1`-`9` pick on highlighted row `row * 9 + d`.
+    let want_row1_col1 = before_tab.candidates[PAGE_SIZE + 1].clone();
+    let _ = special(&mut e, KeyKind::Down); // row 1
+    let row1_char = ch(&mut e, '2');
+    assert!(
+        row1_char.commit == want_row1_col1 || (row1_char.commit.is_empty() && row1_char.preedit.starts_with(&want_row1_col1)),
+        "row1 char picked {want_row1_col1}: commit={:?} preedit={:?}", row1_char.commit, row1_char.preedit
+    );
+    assert_eq!(row1_char.columns, 0);
+    if !row1_char.preedit.is_empty() {
+        let _ = special(&mut e, KeyKind::Esc);
+    }
+
+    typ(&mut e, grid_input);
+    let exp = ch(&mut e, ']');
+    let want_row1_col2 = exp.candidates[PAGE_SIZE + 2].clone();
+    let _ = special(&mut e, KeyKind::Down); // row 1
+    let row1_kp = e.key(Key::keypad('3', 0)).unwrap();
+    assert!(
+        row1_kp.commit == want_row1_col2 || (row1_kp.commit.is_empty() && row1_kp.preedit.starts_with(&want_row1_col2)),
+        "row1 keypad picked {want_row1_col2}: commit={:?} preedit={:?}", row1_kp.commit, row1_kp.preedit
+    );
+    assert_eq!(row1_kp.columns, 0);
+    if !row1_kp.preedit.is_empty() {
+        let _ = special(&mut e, KeyKind::Esc);
+    }
+
+    // 5. `Engine::pick(index)` on rows 2-5 (`index` in 9..45) and grid page 2 (`first == 45`); OOB returns None.
+    typ(&mut e, grid_input);
+    let exp = ch(&mut e, ']');
+    assert!(e.pick(grid_page).unwrap().is_none(), "pick(45) on page 0 must return None");
+    let want_row3 = exp.candidates[27].clone();
+    let picked_row3 = e.pick(27).unwrap().expect("pick(27) on row 4");
+    assert!(
+        picked_row3.commit == want_row3 || (picked_row3.commit.is_empty() && picked_row3.preedit.starts_with(&want_row3)),
+        "pick(27) picked {want_row3}: commit={:?} preedit={:?}", picked_row3.commit, picked_row3.preedit
+    );
+    assert_eq!(picked_row3.columns, 0);
+    if !picked_row3.preedit.is_empty() {
+        let _ = special(&mut e, KeyKind::Esc);
+    }
+
+    typ(&mut e, grid_input);
+    let _ = ch(&mut e, ']');
+    let p2 = ch(&mut e, ']');
+    assert_eq!(p2.first as usize, grid_page);
+    let vis_p2 = p2.candidates.len();
+    assert!(e.pick(vis_p2).unwrap().is_none(), "pick(vis_len) on page 2 must return None");
+    let want_p2_last = p2.candidates[vis_p2 - 1].clone();
+    let picked_p2 = e.pick(vis_p2 - 1).unwrap().expect("pick last on page 2");
+    assert!(
+        picked_p2.commit == want_p2_last || (picked_p2.commit.is_empty() && picked_p2.preedit.starts_with(&want_p2_last)),
+        "pick last on page 2 picked {want_p2_last}: commit={:?} preedit={:?}", picked_p2.commit, picked_p2.preedit
+    );
+    assert_eq!(picked_p2.columns, 0);
+    if !picked_p2.preedit.is_empty() {
+        let _ = special(&mut e, KeyKind::Esc);
+    }
+
+    // 6. Expanding from collapsed page 2 sets cand_top = 1 (first = 9), keeping sel inside window.
+    typ(&mut e, grid_input);
+    let _ = ch(&mut e, '='); // collapsed page 2: first = 9, sel = 9
+    let _ = special(&mut e, KeyKind::Right); // sel = 10
+    let exp_p2 = ch(&mut e, ']');
+    assert_eq!((exp_p2.columns, exp_p2.first, exp_p2.selected), (PAGE_SIZE as u32, PAGE_SIZE as u32, Some(1)));
+    assert_eq!(exp_p2.candidates.len(), total - PAGE_SIZE);
+    // Typing a letter while expanded re-decodes and resets to collapsed.
+    let typed = ch(&mut e, 'a');
+    assert_eq!(typed.columns, 0);
+    let _ = special(&mut e, KeyKind::Esc);
+
+    // 7. `` ` `` + `]` coexistence while expanded: opens PunctPopup and commits punctuation mid-composition;
+    // cancelling the backtick leader restores the expanded 5x9 grid.
+    typ(&mut e, "nihao");
+    let best = ch(&mut e, ']');
+    assert_eq!(best.columns, PAGE_SIZE as u32);
+    let want = best.candidates[0].clone();
+    let lead = ch(&mut e, '`');
+    assert!(lead.handled && lead.preedit == "nihao`");
+    let back = special(&mut e, KeyKind::Backspace);
+    assert!(back.handled && back.preedit == "nihao" && back.columns == PAGE_SIZE as u32 && back.selected == Some(0));
+    let lead2 = ch(&mut e, '`');
+    assert!(lead2.handled && lead2.preedit == "nihao`");
+    let rb = ch(&mut e, ']');
+    assert!(rb.handled && rb.commit.is_empty() && rb.candidates.first().map(String::as_str) == Some("」"));
+    let sp = special(&mut e, KeyKind::Space);
+    assert!(sp.handled && sp.commit == format!("{want}」") && sp.preedit.is_empty());
+
+    // 8. Empty-composition `[` / `]` punctuation unchanged in horizontal mode.
+    assert_eq!(ch(&mut e, '[').commit, "「");
+    assert_eq!(ch(&mut e, ']').commit, "」");
+
+    // 8b. Mid-composition `set_ascii(true)` while expanded at index 44 -> `Down` must never panic or emit OOB `selected`,
+    //     and `Down`/`Up` stay symmetric in collapsed mode.
+    typ(&mut e, grid_input);
+    let exp_asc = ch(&mut e, ']');
+    assert_eq!((exp_asc.columns, exp_asc.first, exp_asc.selected), (PAGE_SIZE as u32, 0, Some(0)));
+    for _ in 0..4 {
+        let _ = special(&mut e, KeyKind::Down);
+    }
+    for _ in 0..8 {
+        let _ = special(&mut e, KeyKind::Right);
+    }
+    let at_44 = e.set_ascii(true).unwrap();
+    assert_eq!(at_44.columns, 0, "set_ascii(true) collapses expanded horizontal grid");
+    assert_eq!((at_44.first as usize, at_44.selected), (4 * PAGE_SIZE, Some(8)));
+    let after_down = special(&mut e, KeyKind::Down);
+    let sel_after_down = after_down.selected.expect("candidate remains selected");
+    assert!(sel_after_down < after_down.candidates.len(), "selected {sel_after_down} must stay within window len {}", after_down.candidates.len());
+    assert_eq!((after_down.first as usize, sel_after_down), (5 * PAGE_SIZE, 0));
+    let back_up_asc = special(&mut e, KeyKind::Up);
+    assert_eq!((back_up_asc.first as usize, back_up_asc.selected), (4 * PAGE_SIZE, Some(8)));
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = e.set_ascii(false).unwrap();
+
+    // 9. Vertical mode (`cand_vertical == true`) composing `[` / `]` and `↓` unchanged (never expands).
+    e.set_candidate_vertical(true).unwrap();
+    let ov = typ(&mut e, "shi");
+    assert_eq!((ov.vertical, ov.columns), (1, 0));
+    let dv = special(&mut e, KeyKind::Down);
+    assert_eq!((dv.vertical, dv.columns, dv.selected), (1, 0, Some(1)));
+    let best_v = dv.candidates[0].clone();
+    let rbv = ch(&mut e, ']');
+    assert!(rbv.handled && rbv.commit == format!("{best_v}」") && rbv.preedit.is_empty());
+    let ov2 = typ(&mut e, "shi");
+    let best_v2 = ov2.candidates[0].clone();
+    let lbv = ch(&mut e, '[');
+    assert!(lbv.handled && lbv.commit == format!("{best_v2}「") && lbv.preedit.is_empty());
 }
