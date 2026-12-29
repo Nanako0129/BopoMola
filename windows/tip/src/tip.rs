@@ -69,6 +69,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 #[cfg(windows)]
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 #[cfg(windows)]
+use windows::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
     CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
@@ -94,12 +96,14 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 #[cfg(windows)]
 use windows_core::{implement, ComObject, Error, IUnknown, IUnknownImpl, Interface, Ref, Result, GUID};
 
-/// Win32 `CreateProcessW` flag values and `ERROR_ACCESS_DENIED`, kept portable so cross-platform unit tests
-/// exercise the primary/fallback flag contract on Linux and Windows in CI (and macOS locally).
+/// Win32 `CreateProcessW` flag values, `TF_TMAE_SECUREMODE`, `SYSTEM_RID`, and `ERROR_ACCESS_DENIED`, kept portable
+/// so cross-platform unit tests exercise the launch and F3 secure-context matrices on Linux and Windows in CI (and macOS locally).
 const FLAG_CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const FLAG_CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const FLAG_EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const WIN32_ERROR_ACCESS_DENIED: u32 = 5;
+const FLAG_TF_TMAE_SECUREMODE: u32 = 0x0000_0002;
+const PORTABLE_SYSTEM_RID: u32 = 0x4000;
 
 #[cfg(windows)]
 const _: () = {
@@ -107,7 +111,101 @@ const _: () = {
     assert!(FLAG_CREATE_BREAKAWAY_FROM_JOB == CREATE_BREAKAWAY_FROM_JOB.0);
     assert!(FLAG_EXTENDED_STARTUPINFO_PRESENT == EXTENDED_STARTUPINFO_PRESENT.0);
     assert!(WIN32_ERROR_ACCESS_DENIED == ERROR_ACCESS_DENIED.0);
+    assert!(FLAG_TF_TMAE_SECUREMODE == TF_TMAE_SECUREMODE);
+    assert!(PORTABLE_SYSTEM_RID == token::SYSTEM_RID);
 };
+
+/// Portable security-context token summary for `activate_blocked_for_context` (S5-SECURE F3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActivateTokenFacts {
+    pub(crate) is_service_account: bool,
+    pub(crate) integrity: u32,
+    pub(crate) session: u32,
+}
+
+#[cfg(windows)]
+impl ActivateTokenFacts {
+    fn from_token(f: &token::Facts) -> Self {
+        Self {
+            is_service_account: token::is_service_account(&f.user),
+            integrity: f.integrity,
+            session: f.session,
+        }
+    }
+}
+
+/// Pure F3 defense-in-depth activation gate (S5-SECURE).
+/// Returns `true` (block activation and remain an inert zero-TLS stub) when ANY of:
+/// - `flags & TF_TMAE_SECUREMODE != 0`
+/// - `facts` is `None` (fail-closed when process token cannot be queried)
+/// - process runs as a service account (`SYSTEM`, `LocalService`, `NetworkService`)
+/// - process integrity is `>= SYSTEM_RID` (`0x4000`)
+/// - process runs in session `0`
+/// - current thread desktop name equals `"Winlogon"` (ASCII case-insensitive; `None` is treated as
+///   non-match on `activate()` so AppContainer callers on `Default` desktop remain working).
+///
+/// Elevated admin processes (`HIGH_RID = 0x3000`) and AppContainer processes on `Default` desktop return `false`.
+pub(crate) fn activate_blocked_for_context(
+    flags: u32,
+    facts: Option<ActivateTokenFacts>,
+    desktop_name: Option<&str>,
+) -> bool {
+    if flags & FLAG_TF_TMAE_SECUREMODE != 0 {
+        return true;
+    }
+    let Some(f) = facts else {
+        return true;
+    };
+    if f.is_service_account || f.integrity >= PORTABLE_SYSTEM_RID || f.session == 0 {
+        return true;
+    }
+    desktop_name.is_some_and(|name| name.eq_ignore_ascii_case("Winlogon"))
+}
+
+/// Pure F2 desktop gate for `launch_settings()` (S5-SECURE).
+/// Rejects `"Winlogon"` (ASCII case-insensitive), empty names, and unreadable thread desktop (`None`)
+/// on non-AppContainer callers (all callers reaching this gate already passed `token_allows_settings`).
+pub(crate) fn desktop_allows_settings(desktop_name: Option<&str>) -> bool {
+    match desktop_name {
+        Some(name) if !name.is_empty() => !name.eq_ignore_ascii_case("Winlogon"),
+        _ => false,
+    }
+}
+
+/// Queries the current thread's desktop name via `GetThreadDesktop(GetCurrentThreadId())` +
+/// `GetUserObjectInformationW(UOI_NAME)` with zero TLS or side effects (S5-SECURE F2/F3).
+/// Note: `GetThreadDesktop` returns a non-owned handle that must NOT be closed with `CloseDesktop`.
+#[cfg(windows)]
+fn current_thread_desktop_name() -> Option<String> {
+    // SAFETY: plain thread query; returned `HDESK` is not owned and must not be closed.
+    let hdesk = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.ok()?;
+    if hdesk.is_invalid() {
+        return None;
+    }
+    let mut needed = 0u32;
+    // SAFETY: size query with null buffer on live non-owned thread desktop handle.
+    let _ = unsafe { GetUserObjectInformationW(HANDLE(hdesk.0), UOI_NAME, None, 0, Some(&mut needed)) };
+    if needed == 0 || needed > 4096 || (needed as usize) % 2 != 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (needed as usize) / 2];
+    let mut written = 0u32;
+    // SAFETY: `buf` is `needed` bytes long and 2-byte aligned; `hdesk` is valid for this thread.
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(hdesk.0),
+            UOI_NAME,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            Some(&mut written),
+        )
+    }
+    .ok()?;
+    let units = ((written as usize) / 2).min(buf.len());
+    let slice = &buf[..units];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf16(&slice[..end]).ok()
+}
 
 /// Pure decision for suppressing TIP-owned `WS_EX_TOPMOST` D2D auxiliary popups (`modehint`,
 /// `cand::show_hint`, floating `keypad`, and passive prediction rows that bypass `ITfUIElementMgr`)
@@ -1924,6 +2022,13 @@ pub struct TextService {
     thread_mgr: RefCell<Option<ITfThreadMgr>>,
     /// False before `ActivateEx`, after `Deactivate`, and in secure mode: the TIP does nothing.
     active: Cell<bool>,
+    /// True once `activate()` passed the secure-mode/context gate and began normal activation;
+    /// cleared at the end of normal `deactivate()` so a thread transitioning normal -> deactivated -> secure
+    /// preserves the F1 zero-TLS invariant (S5-SECURE F1, seam fix (a)).
+    was_activated: Cell<bool>,
+    /// True when `activate()` blocked this instance via `activate_blocked_for_context` (Secure Desktop /
+    /// `TF_TMAE_SECUREMODE` / `SYSTEM` / `Winlogon`); cleared on `deactivate()` or normal `activate()` (S5-SECURE F2/F3).
+    secure_mode: Cell<bool>,
     /// True when `ActivateEx` received `TF_TMAE_UIELEMENTENABLEDONLY` (UILess-only thread).
     uiless_thread: Cell<bool>,
     /// True after `ITfUIElementMgr::BeginUIElement` returned `bshow == FALSE` (`Decision::HostDraws`)
@@ -2321,6 +2426,8 @@ impl TextService {
             tid: Cell::new(0),
             thread_mgr: RefCell::new(None),
             active: Cell::new(false),
+            was_activated: Cell::new(false),
+            secure_mode: Cell::new(false),
             uiless_thread: Cell::new(false),
             host_draws_ui: Cell::new(false),
             key_sink_on: Cell::new(false),
@@ -3494,6 +3601,10 @@ impl TextService_Impl {
     /// A COM method body: panics become a bare failure code, the host is told to reset and the composition object dropped (docs/spec/windows-tip.md §3.9).
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         guard::com_with(f, || {
+            // S5-SECURE F1: never touch TLS (`keypad`/`cand`/`uielem`/`modehint`/`tip` timers) on unactivated / secure-mode instances.
+            if !self.was_activated.get() {
+                return;
+            }
             self.clear_null_focus_defer();
             self.clear_pending_ctx();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
@@ -3525,6 +3636,10 @@ impl TextService_Impl {
     /// A key method: on a panic or any error the answer is "not eaten", never an error code (the out parameter would stay unset).
     fn guarded_key(&self, f: impl FnOnce() -> Result<bool>) -> Result<BOOL> {
         let eaten = guard::run(false, || f().unwrap_or(false), || {
+            // S5-SECURE F1: never touch TLS on unactivated / secure-mode instances.
+            if !self.was_activated.get() {
+                return;
+            }
             self.clear_null_focus_defer();
             self.clear_pending_ctx();
             client::reset_after_panic();
@@ -6057,6 +6172,20 @@ impl TextService_Impl {
             self.keypad_hotkey_held.set(None);
             return Ok(false);
         }
+        if guid == GUID_PRESERVEDKEY_SIMPLIFIED_UP {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        }
+        // S5-SECURE F5 / Seam fix (d): fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`)
+        // or Win32 (`read_mods`) when inactive, preserving degraded keypad close only when `was_activated || keypad::attempted()`.
+        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+            if guid == GUID_PRESERVEDKEY_KEYPAD {
+                self.keypad_hotkey_held.set(None);
+            } else if guid == GUID_PRESERVEDKEY_SIMPLIFIED {
+                self.simplified_hotkey_held.set(None);
+            }
+            return Ok(false);
+        }
         if guid == GUID_PRESERVEDKEY_KEYPAD {
             self.shift_tap.borrow_mut().interrupt();
             // Verify exact Ctrl+Alt (!Shift, !Win) via GetKeyState (`[F3]`).
@@ -6303,29 +6432,50 @@ impl TextService_Impl {
 
     fn activate(&self, ptim: Ref<'_, ITfThreadMgr>, tid: u32, flags: u32) -> Result<()> {
         self.guarded(|| {
-            let t0 = timing::now_us();
             let mgr = ptim.ok()?.clone();
-            self.tid.set(tid);
-            *self.thread_mgr.borrow_mut() = Some(mgr.clone());
-            // The timing file first (it opens once per process; its own Medium-integrity gate decides), so 49 and 48 are recorded
-            // on the first activation too.
+            // S5-SECURE F3: defense-in-depth gate before any timing, COM sink, langbar, UILess, or shell work.
+            let blocked = if flags & TF_TMAE_SECUREMODE != 0 {
+                activate_blocked_for_context(flags, None, None)
+            } else {
+                let facts = token::process_facts().map(|f| ActivateTokenFacts::from_token(&f));
+                let desktop = current_thread_desktop_name();
+                activate_blocked_for_context(flags, facts, desktop.as_deref())
+            };
+            if blocked {
+                // Seam fix (c): if this instance was previously normally activated without an intervening
+                // `Deactivate()`, run full teardown FIRST (using the prior `thread_mgr`/`tid`) so a subsequent
+                // `Deactivate()` cannot take F1's short path and leak active sinks, timers, or windows.
+                if self.was_activated.get() {
+                    let _ = self.deactivate();
+                }
+                self.tid.set(tid);
+                let old_mgr = self.thread_mgr.borrow_mut().replace(mgr);
+                drop(old_mgr);
+                self.secure_mode.set(true);
+                self.active.set(false);
+                self.was_activated.set(false);
+                self.uiless_thread.set(false);
+                self.host_draws_ui.set(false);
+                return Ok(());
+            }
+            // S5-SECURE F4: timing initialization and thread activation event run strictly AFTER the secure-mode gate.
             timing::init("timing");
+            let t0 = timing::now_us();
             // SAFETY: no preconditions.
             let os_tid = unsafe { GetCurrentThreadId() } as u64;
             timing::record(timing::EV_ACTIVATE_THREAD, os_tid, os_tid);
-            if flags & TF_TMAE_SECUREMODE != 0 {
-                self.active.set(false);
-                self.uiless_thread.set(false);
-                self.host_draws_ui.set(false);
-                timing::diag(timing::EV_ACTIVATE_SECURE);
-                return Ok(());
-            }
+            self.tid.set(tid);
+            let old_mgr = self.thread_mgr.borrow_mut().replace(mgr.clone());
+            drop(old_mgr);
+            self.secure_mode.set(false);
             self.uiless_thread.set(flags & TF_TMAE_UIELEMENTENABLEDONLY != 0);
             self.host_draws_ui.set(false);
+            self.was_activated.set(true);
             // No connection here: the first key opens it (docs/spec/windows-tip.md §5.4).
             if let Err(e) = self.advise(&mgr, tid) {
                 self.uiless_thread.set(false);
                 self.unadvise();
+                self.was_activated.set(false);
                 timing::diag(timing::EV_ACTIVATE_ADVISE_FAILED);
                 return Err(e);
             }
@@ -6609,7 +6759,26 @@ impl TextService_Impl {
     }
 
     fn deactivate(&self) -> Result<()> {
-        self.guarded(|| {
+        // S5-SECURE F1 + Seam fix (b): when never normally activated (including `TF_TMAE_SECUREMODE`),
+        // run ONLY minimal zero-TLS cleanup wrapped in a cleanup-free `guard::run` so no panic can unwind
+        // across COM into `LogonUI.exe`/`consent.exe` and zero `needs_drop` TLS slots are touched.
+        if !self.was_activated.get() {
+            return guard::run(
+                Ok(()),
+                || {
+                    let old_mgr = self.thread_mgr.try_borrow_mut().ok().and_then(|mut tm| tm.take());
+                    self.tid.set(0);
+                    self.active.set(false);
+                    self.secure_mode.set(false);
+                    self.uiless_thread.set(false);
+                    self.host_draws_ui.set(false);
+                    drop(old_mgr);
+                    Ok(())
+                },
+                || {},
+            );
+        }
+        let r = self.guarded(|| {
             self.clear_null_focus_defer();
             self.thread_unfocused.set(false);
             self.unattributed_close.set(false);
@@ -6643,12 +6812,21 @@ impl TextService_Impl {
             drop(old_fw);
             *self.last_focus_dim.borrow_mut() = None;
             *self.thread_mgr.borrow_mut() = None;
+            self.tid.set(0);
             self.last_openclose.set(true);
             self.uiless_thread.set(false);
             self.host_draws_ui.set(false);
             self.active.set(false);
+            self.secure_mode.set(false);
+            self.was_activated.set(false);
             Ok(())
-        })
+        });
+        // Seam fix (a): unconditionally reset `active`, `secure_mode`, and `was_activated` even after a caught panic
+        // in teardown so a thread transitioning normal -> deactivated -> secure mode preserves the zero-TLS invariant.
+        self.active.set(false);
+        self.secure_mode.set(false);
+        self.was_activated.set(false);
+        r
     }
 
     /// Observes a Shift key-down (from either `OnTestKeyDown` or `OnKeyDown`) or interrupts any
@@ -6676,6 +6854,12 @@ impl TextService_Impl {
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         self.keypad_eat_close_vk.set(None);
+        // S5-SECURE F5: fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`) or Win32
+        // (`read_mods`, `shift_tap::read_env`) when inactive, preserving Priority 0 degraded keypad close
+        // only when `was_activated || keypad::attempted()`.
+        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+            return Ok(false);
+        }
         if self.observe_shift_or_interrupt_down(vk, lparam) {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
@@ -6930,6 +7114,10 @@ impl TextService_Impl {
     /// `ShiftTap::on_shift_up` consumes `self.press.take()?` atomically so duplicate
     /// `OnTestKeyUp` + `OnKeyUp` notifications toggle at most once. Always returns `Ok(false)`.
     fn handle_shift_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        // S5-SECURE F5: fast-exit before `shift_tap::read_env()` or `client::now_ms()` when inactive.
+        if !self.active.get() {
+            return Ok(false);
+        }
         let vk = wparam.0 as u32;
         if !shift_tap::is_shift_vk(vk) {
             return Ok(false);
@@ -7001,6 +7189,12 @@ impl TextService_Impl {
 
     fn key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
+        // S5-SECURE F5: fast-exit before any TLS (`keypad::is_open`, `client::has_pending_key`) or Win32
+        // (`read_mods`, `shift_tap::read_env`) when inactive, preserving Priority 0 degraded keypad close
+        // only when `was_activated || keypad::attempted()`.
+        if !self.active.get() && !self.was_activated.get() && !keypad::attempted() {
+            return Ok(false);
+        }
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): consume paired key_down for a degraded close latched in test_key_down.
         if self.keypad_eat_close_vk.take() == Some(vk) {
             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -8186,6 +8380,10 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, _fforeground: BOOL) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5: zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.simplified_hotkey_held.set(None);
@@ -8226,6 +8424,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     /// The document manager goes away: it leaves `seen_dims`, `ascii_dims`, and `last_focus_dim` (a new one may later get the same address).
     fn OnUninitDocumentMgr(&self, pdim: Ref<'_, ITfDocumentMgr>) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             let mut removed_ascii = false;
             let mut removed_fw = false;
             let mut matches_layout_doc_mgr = false;
@@ -8288,6 +8490,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     /// the live composition if focus returns to the exact same document and top context in time.
     fn OnSetFocus(&self, pdimfocus: Ref<'_, ITfDocumentMgr>, pdimprevfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5: zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             self.shift_tap.borrow_mut().interrupt();
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
@@ -8361,6 +8567,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
     fn OnPopContext(&self, pic: Ref<'_, ITfContext>) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             let Ok(ctx) = pic.ok() else {
                 return Ok(());
             };
@@ -8418,6 +8628,10 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
 impl ITfThreadFocusSink_Impl for TextService_Impl {
     fn OnSetThreadFocus(&self) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5: zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             self.shift_tap.borrow_mut().interrupt();
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
@@ -8451,6 +8665,10 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
     /// The focus went to another thread (another window of the same process included).
     fn OnKillThreadFocus(&self) -> Result<()> {
         self.guarded(|| {
+            // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
+            if !self.active.get() {
+                return Ok(());
+            }
             self.thread_unfocused.set(true);
             self.clear_null_focus_defer();
             self.shift_tap.borrow_mut().interrupt();
@@ -8616,6 +8834,13 @@ pub(crate) fn launch_settings() -> Result<()> {
         return Err(Error::from_hresult(E_ACCESSDENIED));
     };
     if !token_allows_settings(&f) {
+        return Err(Error::from_hresult(E_ACCESSDENIED));
+    }
+
+    // 1b. S5-SECURE F2 desktop backstop: reject Secure Desktop (`Winlogon`) or unreadable thread desktop
+    // (all callers passing `token_allows_settings` above are non-AppContainer Medium-IL).
+    let desktop = current_thread_desktop_name();
+    if !desktop_allows_settings(desktop.as_deref()) {
         return Err(Error::from_hresult(E_ACCESSDENIED));
     }
 
@@ -8787,6 +9012,10 @@ impl ITfFunction_Impl for TextService_Impl {
 impl ITfFnConfigure_Impl for TextService_Impl {
     fn Show(&self, _hwndparent: HWND, langid: u16, rguidprofile: *const GUID) -> Result<()> {
         guard::com(|| {
+            // S5-SECURE F2: unconditionally deny settings launch on secure-mode instances.
+            if self.secure_mode.get() {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
+            }
             if langid != LANGID_ZH_TW || rguidprofile.is_null() {
                 return Err(Error::from_hresult(E_INVALIDARG));
             }
@@ -8804,6 +9033,47 @@ impl ITfFnConfigure_Impl for TextService_Impl {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    #[test]
+    fn activate_blocked_for_context_matrix() {
+        let normal_medium = ActivateTokenFacts { is_service_account: false, integrity: 0x2000, session: 1 };
+        let elevated_high = ActivateTokenFacts { is_service_account: false, integrity: 0x3000, session: 1 };
+        let app_container_low = ActivateTokenFacts { is_service_account: false, integrity: 0x1000, session: 1 };
+        let system_il = ActivateTokenFacts { is_service_account: false, integrity: PORTABLE_SYSTEM_RID, session: 1 };
+        let protected_il = ActivateTokenFacts { is_service_account: false, integrity: 0x5000, session: 1 };
+        let service_acct = ActivateTokenFacts { is_service_account: true, integrity: 0x2000, session: 1 };
+        let session_zero = ActivateTokenFacts { is_service_account: false, integrity: 0x2000, session: 0 };
+
+        // Blocked cases (fail-closed defense-in-depth).
+        assert!(activate_blocked_for_context(FLAG_TF_TMAE_SECUREMODE, Some(normal_medium), Some("Default")));
+        assert!(activate_blocked_for_context(FLAG_TF_TMAE_SECUREMODE, None, None));
+        assert!(activate_blocked_for_context(0, None, Some("Default")), "unreadable token facts must fail closed");
+        assert!(activate_blocked_for_context(0, Some(service_acct), Some("Default")), "service accounts must be blocked");
+        assert!(activate_blocked_for_context(0, Some(system_il), Some("Default")), "SYSTEM integrity must be blocked");
+        assert!(activate_blocked_for_context(0, Some(protected_il), Some("Default")), "above-SYSTEM integrity must be blocked");
+        assert!(activate_blocked_for_context(0, Some(session_zero), Some("Default")), "session 0 must be blocked");
+        assert!(activate_blocked_for_context(0, Some(normal_medium), Some("Winlogon")), "Winlogon desktop must be blocked");
+        assert!(activate_blocked_for_context(0, Some(normal_medium), Some("winlogon")), "case-insensitive Winlogon must be blocked");
+        assert!(activate_blocked_for_context(0, Some(elevated_high), Some("WINLOGON")), "elevated on Winlogon must be blocked");
+
+        // Allowed cases (standard desktop, elevated admin on Default, AppContainer with unreadable desktop on Default).
+        assert!(!activate_blocked_for_context(0, Some(normal_medium), Some("Default")), "Medium-IL on Default allowed");
+        assert!(!activate_blocked_for_context(0, Some(elevated_high), Some("Default")), "HIGH_RID elevated admin on Default allowed");
+        assert!(!activate_blocked_for_context(0, Some(app_container_low), None), "AppContainer with desktop=None allowed");
+        assert!(!activate_blocked_for_context(0, Some(normal_medium), None), "unreadable desktop on activate() does not break AppContainer");
+        assert!(!activate_blocked_for_context(0x0000_0004 /* TF_TMAE_UIELEMENTENABLEDONLY */, Some(normal_medium), Some("Default")));
+    }
+
+    #[test]
+    fn desktop_allows_settings_matrix() {
+        assert!(desktop_allows_settings(Some("Default")));
+        assert!(desktop_allows_settings(Some("CustomDesktop")));
+        assert!(!desktop_allows_settings(Some("Winlogon")));
+        assert!(!desktop_allows_settings(Some("winlogon")));
+        assert!(!desktop_allows_settings(Some("WINLOGON")));
+        assert!(!desktop_allows_settings(Some("")));
+        assert!(!desktop_allows_settings(None), "unreadable desktop must fail closed for launch_settings");
+    }
+
     #[test]
     fn primary_flags_include_breakaway_and_unicode_env() {
         let unpackaged = settings_launch_flags(false);
@@ -12239,7 +12509,9 @@ mod tests {
             let svc_test = ComObject::new(TextService::new());
             let svc_key = ComObject::new(TextService::new());
             svc_test.active.set(true);
+            svc_test.was_activated.set(true);
             svc_key.active.set(true);
+            svc_key.was_activated.set(true);
             svc_test.ascii_dims.borrow_mut().push(dim.clone());
             svc_key.ascii_dims.borrow_mut().push(dim);
 
@@ -12325,6 +12597,8 @@ mod tests {
             assert_eq!(shift_tap::shift_side_from_msg(0x10, r_up), Some(shift_tap::ShiftSide::Right));
 
             let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            svc.was_activated.set(true);
             // Non-Shift OnKeyDown interrupts an in-progress Shift press even without OnTestKeyDown.
             svc.shift_tap.borrow_mut().on_shift_down(
                 shift_tap::ShiftSide::Left,
@@ -12343,6 +12617,8 @@ mod tests {
         #[test]
         fn shift_key_down_skips_poller_bump_and_key_up_returns_false() {
             let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            svc.was_activated.set(true);
             svc.shift_tap.borrow_mut().on_shift_down(
                 shift_tap::ShiftSide::Left,
                 false,
@@ -12425,6 +12701,7 @@ mod tests {
 
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             let dim: ITfDocumentMgr = ComObject::new(FakeDocMgr).to_interface();
             *svc.last_focus_dim.borrow_mut() = Some(dim.clone());
 
@@ -12624,6 +12901,7 @@ mod tests {
                 let mgr = ComObject::new(MockModeThreadMgr { open: open.clone(), set_fails: set_fails.clone(), focus: RefCell::new(None) });
                 let svc = ComObject::new(TextService::new());
                 svc.active.set(true);
+                svc.was_activated.set(true);
                 svc.last_openclose.set(true);
                 *svc.thread_mgr.borrow_mut() = Some(mgr.to_interface());
                 Self { svc, mgr, open, set_fails }
@@ -12849,6 +13127,7 @@ mod tests {
             let ctx_closed: ITfContext = ctx_closed_obj.to_interface();
             let svc_closed = ComObject::new(TextService::new());
             svc_closed.active.set(true);
+            svc_closed.was_activated.set(true);
             *svc_closed.thread_mgr.borrow_mut() = Some(ComObject::new(MockClosedThreadMgr).to_interface());
             assert!(!svc_closed.keyboard_open());
             assert_eq!(svc_closed.idle_hint.borrow().last_typing_ms(), None);
@@ -12866,6 +13145,7 @@ mod tests {
             let ctx_ascii: ITfContext = ctx_ascii_obj.to_interface();
             let svc_ascii = ComObject::new(TextService::new());
             svc_ascii.active.set(true);
+            svc_ascii.was_activated.set(true);
             svc_ascii.ascii_dims.borrow_mut().push(dim.clone());
             assert!(svc_ascii.keyboard_open());
             assert_eq!(svc_ascii.idle_hint.borrow().last_typing_ms(), None);
@@ -12883,6 +13163,7 @@ mod tests {
             let ctx_off: ITfContext = ctx_off_obj.to_interface();
             let svc_off = ComObject::new(TextService::new());
             svc_off.active.set(true);
+            svc_off.was_activated.set(true);
             svc_off.ascii_dims.borrow_mut().push(dim);
             assert_eq!(svc_off.OnTestKeyDown(Ref::from(&ctx_off), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
             assert_eq!(ctx_off_obj.sync_read_requests.get(), 0, "shift_toggle == false must not fire idle_hint");
@@ -13061,6 +13342,7 @@ mod tests {
             let ctx: ITfContext = ctx_obj.to_interface();
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
             let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
             *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
@@ -13991,6 +14273,7 @@ mod tests {
             view_obj.wnd.set(normal_edit.0);
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
             svc.last_anchor.borrow_mut().record(comp_key, ctx_key, cached_rect, normal_edit.0 .0 as usize);
             let show = cand::capture(1, &ctx, Some(&comp), &out, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut())
@@ -14041,6 +14324,7 @@ mod tests {
                 let dropped = Rc::new(Cell::new(false));
                 *svc.drop_flag.borrow_mut() = Some(dropped.clone());
                 svc.active.set(true);
+                svc.was_activated.set(true);
                 (dim, ctx_obj, ctx, view_obj, comp, svc, dropped)
             };
 
@@ -14230,6 +14514,7 @@ mod tests {
             let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
 
             let mut out_a = cand_out();
@@ -14352,6 +14637,8 @@ mod tests {
             // SEC-02: COM-identity tracking distinguishes two contexts on the same DocumentMgr,
             // and cleans up on OnPopContext, OnUninitDocumentMgr, and deactivate().
             let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            svc.was_activated.set(true);
             let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
             let other_dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
             let ctx_a: ITfContext = ComObject::new(MockContext::new(dim.clone())).to_interface();
@@ -14446,6 +14733,7 @@ mod tests {
             //     so apply_row_action immediately clears sel_open, sel_ctx, and page_keys_open in S0.
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             svc.set_sel_state(true, Some(&ctx));
             svc.page_keys_open.set(true);
             assert!(svc.sel_open.get() && svc.sel_ctx.borrow().is_some());
@@ -14741,6 +15029,7 @@ mod tests {
 
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
+            svc.was_activated.set(true);
             assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
             assert!(keypad::is_open());
 
@@ -14909,6 +15198,8 @@ mod tests {
             // 1. Thread activated with TF_TMAE_UIELEMENTENABLEDONLY: suppresses modehint, show_hint,
             //    passive prediction rows, and DrawD2D fallback, while still serving HostDraws via UIElement.
             let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            svc.was_activated.set(true);
             svc.uiless_thread.set(true);
 
             let make_hint = || modehint::HintTarget { rect, owner: HWND::default() };
@@ -15002,6 +15293,7 @@ mod tests {
 
             let svc_re = ComObject::new(TextService::new());
             svc_re.active.set(true);
+            svc_re.was_activated.set(true);
             let deact_mgr: ITfUIElementMgr = ComObject::new(DeactivatingUiMgr { svc: svc_re.clone() }).to_interface();
             let re_res = svc_re.present_cand(Some(&deact_mgr), make_cand(Some(0)), None, true);
             assert!(!re_res.visible, "re-entrant Deactivate inside UpdateUIElement must not report visible");
@@ -15035,6 +15327,7 @@ mod tests {
             let kp_ctx: ITfContext = ComObject::new(SuppressTestCtx).to_interface();
             let svc_kp = ComObject::new(TextService::new());
             svc_kp.active.set(true);
+            svc_kp.was_activated.set(true);
             svc_kp.uiless_thread.set(true);
             assert!(svc_kp.suppresses_d2d_popups());
             assert!(!svc_kp.is_keypad_hotkey_eligible(&kp_ctx, true, false));
@@ -15127,6 +15420,7 @@ mod tests {
             let s5_tm: ITfThreadMgr = s5_tm_obj.to_interface();
             let svc_s5 = ComObject::new(TextService::new());
             svc_s5.active.set(true);
+            svc_s5.was_activated.set(true);
             *svc_s5.thread_mgr.borrow_mut() = Some(s5_tm);
 
             // 5a. `apply_row_action` SEC-SM-01 stale guard (`comp.is_none() && sel_open`):
@@ -15191,6 +15485,294 @@ mod tests {
             keypad::destroy();
             cand::destroy();
             modehint::destroy();
+        }
+
+        // ---- S5-SECURE (F1–F5 & Rev 3.1 seam fixes (a)–(d)) ----
+
+        fn assert_all_seven_attempted_false(stage: &str) {
+            assert!(!client::attempted(), "{stage}: client::attempted() must be false");
+            assert!(!cand::attempted(), "{stage}: cand::attempted() must be false");
+            assert!(!keypad::attempted(), "{stage}: keypad::attempted() must be false");
+            assert!(!uielem::attempted(), "{stage}: uielem::attempted() must be false");
+            assert!(!modehint::attempted(), "{stage}: modehint::attempted() must be false");
+            assert!(!langbar::attempted(), "{stage}: langbar::attempted() must be false");
+            assert!(!crate::tip::attempted(), "{stage}: tip::attempted() must be false");
+        }
+
+        #[test]
+        fn secure_mode_deactivate_child() {
+            if std::env::var_os("SHANJIE_TEST_SECURE_DEACT_CHILD").is_none() {
+                return;
+            }
+            use windows::Win32::Foundation::S_OK;
+            assert_all_seven_attempted_false("initial");
+            assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
+            {
+                let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+                let svc = ComObject::new(TextService::new());
+                svc.ActivateEx(Ref::from(&tm), 42, TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY).unwrap();
+                assert!(!svc.active.get(), "secure mode must keep active == false");
+                assert!(!svc.was_activated.get(), "secure mode must keep was_activated == false");
+                assert!(svc.secure_mode.get(), "secure mode must set secure_mode == true");
+                assert!(!svc.uiless_thread.get(), "secure mode must clear uiless_thread");
+                assert!(!svc.host_draws_ui.get(), "secure mode must clear host_draws_ui");
+                svc.Deactivate().unwrap();
+                assert!(!svc.active.get() && !svc.was_activated.get() && !svc.secure_mode.get());
+                assert!(!svc.uiless_thread.get() && !svc.host_draws_ui.get());
+                assert_eq!(svc.tid.get(), 0);
+                assert!(svc.thread_mgr.borrow().is_none());
+            }
+            assert_all_seven_attempted_false("after ActivateEx(SECUREMODE) -> Deactivate -> Drop");
+            assert_eq!(crate::dll::DllCanUnloadNow(), S_OK, "DllCanUnloadNow must be S_OK after Secure Mode teardown");
+        }
+
+        #[test]
+        fn secure_mode_antivacuity_child() {
+            let Some(probe) = std::env::var_os("SHANJIE_TEST_SECURE_ANTIVAC") else {
+                return;
+            };
+            use windows::Win32::Foundation::{S_FALSE, S_OK};
+            assert_all_seven_attempted_false("anti-vacuity initial");
+            assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
+            match probe.to_string_lossy().as_ref() {
+                "client" => {
+                    let _ = client::has_pending_key();
+                    assert!(client::attempted(), "client::has_pending_key must latch client::attempted()");
+                }
+                "keypad" => {
+                    let _ = keypad::is_open();
+                    assert!(keypad::attempted(), "keypad::is_open must latch keypad::attempted()");
+                }
+                "cand" => {
+                    cand::destroy();
+                    assert!(cand::attempted(), "cand::destroy must latch cand::attempted()");
+                }
+                "uielem" => {
+                    uielem::end_active();
+                    assert!(uielem::attempted(), "uielem::end_active must latch uielem::attempted()");
+                }
+                other => panic!("unknown anti-vacuity probe: {other}"),
+            }
+            assert_eq!(crate::dll::DllCanUnloadNow(), S_FALSE, "DllCanUnloadNow must flip to S_FALSE once any TLS latch flips");
+        }
+
+        /// S5-SECURE F1: child-process verified zero-TLS `ActivateEx(TF_TMAE_SECUREMODE)` -> `Deactivate()` -> `Drop`
+        /// leaving all 7 `attempted()` latches `false` and `DllCanUnloadNow() == S_OK`, paired with non-vacuity probes.
+        #[test]
+        fn secure_mode_deactivate_leaves_all_attempted_false_and_unloadable() {
+            let exe = std::env::current_exe().expect("current_exe");
+            let st = std::process::Command::new(&exe)
+                .args(["--exact", "tip::tests::win_tests::secure_mode_deactivate_child", "--nocapture"])
+                .env("SHANJIE_TEST_SECURE_DEACT_CHILD", "1")
+                .status()
+                .expect("spawn secure_mode_deactivate_child");
+            assert!(st.success(), "secure_mode_deactivate_child failed with {st}");
+
+            for probe in ["client", "keypad", "cand", "uielem"] {
+                let st = std::process::Command::new(&exe)
+                    .args(["--exact", "tip::tests::win_tests::secure_mode_antivacuity_child", "--nocapture"])
+                    .env("SHANJIE_TEST_SECURE_ANTIVAC", probe)
+                    .status()
+                    .expect("spawn secure_mode_antivacuity_child");
+                assert!(st.success(), "secure_mode_antivacuity_child ({probe}) failed with {st}");
+            }
+        }
+
+        #[test]
+        fn inactive_sinks_child() {
+            if std::env::var_os("SHANJIE_TEST_INACTIVE_SINKS_CHILD").is_none() {
+                return;
+            }
+            use windows::Win32::Foundation::{E_FAIL, S_OK};
+            assert_all_seven_attempted_false("inactive_sinks initial");
+            {
+                let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let ctx: ITfContext = ComObject::new(MockContext::new(dim.clone())).to_interface();
+                let svc = ComObject::new(TextService::new());
+                svc.ActivateEx(Ref::from(&tm), 7, TF_TMAE_SECUREMODE).unwrap();
+
+                // Exercise ALL 10 F5 / Seam fix (d) inactive sinks (plus OnChange) on the inactive instance.
+                assert_eq!(svc.OnTestKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnTestKeyDown(Ref::from(&ctx), WPARAM(0x10), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnTestKeyDown(Ref::from(&ctx), WPARAM(keys::VK_OEM_COMMA as usize), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(0x10), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnTestKeyUp(Ref::from(&ctx), WPARAM(0x10), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnKeyUp(Ref::from(&ctx), WPARAM(0x10), LPARAM(0)).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_KEYPAD).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_KEYPAD_UP).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_SIMPLIFIED).unwrap(), FALSE);
+                assert_eq!(svc.OnPreservedKey(Ref::from(&ctx), &GUID_PRESERVEDKEY_SIMPLIFIED_UP).unwrap(), FALSE);
+                <TextService_Impl as ITfKeyEventSink_Impl>::OnSetFocus(&svc, TRUE).unwrap();
+                <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&svc, Ref::from(&dim), Ref::default()).unwrap();
+                <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&svc, Ref::default(), Ref::from(&dim)).unwrap();
+                svc.OnUninitDocumentMgr(Ref::from(&dim)).unwrap();
+                svc.OnPopContext(Ref::from(&ctx)).unwrap();
+                svc.OnSetThreadFocus().unwrap();
+                svc.OnKillThreadFocus().unwrap();
+                svc.OnChange(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE).unwrap();
+
+                // F1 panic-cleanup guard: a caught panic inside guarded() / guarded_key() while !was_activated
+                // must NOT touch any TLS slot or flip any attempted() latch.
+                let err = svc.guarded(|| -> Result<()> { panic!("s5_f1_guarded_probe") }).unwrap_err();
+                assert_eq!(err.code(), E_FAIL);
+                assert_eq!(svc.guarded_key(|| -> Result<bool> { panic!("s5_f1_guarded_key_probe") }).unwrap(), FALSE);
+
+                svc.Deactivate().unwrap();
+            }
+            assert_all_seven_attempted_false("after all inactive sinks + caught panic + Deactivate");
+            assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
+        }
+
+        /// S5-SECURE F5 & Seam fix (d): invoking all inactive COM sinks on a secure-mode / inactive instance
+        /// touches zero TLS slots and preserves `DllCanUnloadNow() == S_OK`.
+        #[test]
+        fn inactive_sinks_do_not_touch_tls() {
+            let exe = std::env::current_exe().expect("current_exe");
+            let st = std::process::Command::new(&exe)
+                .args(["--exact", "tip::tests::win_tests::inactive_sinks_child", "--nocapture"])
+                .env("SHANJIE_TEST_INACTIVE_SINKS_CHILD", "1")
+                .status()
+                .expect("spawn inactive_sinks_child");
+            assert!(st.success(), "inactive_sinks_child failed with {st}");
+        }
+
+        /// S5-SECURE Seam fixes (a), (b), (c):
+        /// - (a) normal `deactivate()` resets `was_activated` and `secure_mode` to `false`;
+        /// - (b) F1 minimal `deactivate()` wraps cleanup in `guard::run` (surviving even a panicking `ITfThreadMgr::Drop`);
+        /// - (c) blocked `activate()` on an already-`was_activated` instance performs full teardown FIRST so sinks/state never leak.
+        #[test]
+        fn normal_deactivate_resets_was_activated_and_reactivate_blocked_tears_down() {
+            // (a) Normal deactivate resets was_activated & secure_mode.
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let tm1: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+            let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            svc.was_activated.set(true);
+            svc.uiless_thread.set(true);
+            svc.host_draws_ui.set(true);
+            svc.tid.set(11);
+            *svc.thread_mgr.borrow_mut() = Some(tm1.clone());
+            svc.seen_dims.borrow_mut().push(dim.clone());
+            svc.deactivate().unwrap();
+            assert!(!svc.active.get() && !svc.was_activated.get() && !svc.secure_mode.get());
+            assert!(!svc.uiless_thread.get() && !svc.host_draws_ui.get());
+            assert_eq!(svc.tid.get(), 0);
+            assert!(svc.seen_dims.borrow().is_empty() && svc.thread_mgr.borrow().is_none());
+
+            // (b) Minimal F1 deactivate catches panic from a hostile `ITfThreadMgr` Drop without unwinding across COM.
+            #[implement(ITfThreadMgr)]
+            struct PanickingDropThreadMgr;
+            impl Drop for PanickingDropThreadMgr {
+                fn drop(&mut self) {
+                    panic!("hostile thread_mgr drop inside minimal F1 deactivate");
+                }
+            }
+            impl ITfThreadMgr_Impl for PanickingDropThreadMgr_Impl {
+                fn Activate(&self) -> Result<u32> { Err(Error::from(E_NOTIMPL)) }
+                fn Deactivate(&self) -> Result<()> { Ok(()) }
+                fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumDocumentMgrs(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfDocumentMgrs> { Err(Error::from(E_NOTIMPL)) }
+                fn GetFocus(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn SetFocus(&self, _pdimfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> { Ok(()) }
+                fn AssociateFocus(&self, _hwnd: HWND, _pdimnew: Ref<'_, ITfDocumentMgr>) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn IsThreadFocus(&self) -> Result<BOOL> { Ok(TRUE) }
+                fn GetFunctionProvider(&self, _clsid: *const GUID) -> Result<ITfFunctionProvider> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumFunctionProviders(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfFunctionProviders> { Err(Error::from(E_NOTIMPL)) }
+                fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> { Err(Error::from(E_NOTIMPL)) }
+            }
+            let panic_svc = ComObject::new(TextService::new());
+            let panic_tm: ITfThreadMgr = ComObject::new(PanickingDropThreadMgr).to_interface();
+            panic_svc.ActivateEx(Ref::from(&panic_tm), 55, TF_TMAE_SECUREMODE).unwrap();
+            drop(panic_tm); // last ref now lives inside `panic_svc.thread_mgr`
+            assert!(panic_svc.Deactivate().is_ok(), "F1 minimal deactivate must catch panic inside guard::run");
+            assert!(!panic_svc.active.get() && !panic_svc.was_activated.get() && !panic_svc.secure_mode.get());
+            assert_eq!(panic_svc.tid.get(), 0);
+            assert!(panic_svc.thread_mgr.borrow().is_none());
+
+            // (c) Blocked ActivateEx on an already-`was_activated` instance performs full teardown FIRST
+            // (unadvising layout sink and clearing seen_dims/flags) before entering secure_mode.
+            let svc_c = ComObject::new(TextService::new());
+            let tm_old: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+            let tm_new: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+            svc_c.active.set(true);
+            svc_c.was_activated.set(true);
+            svc_c.uiless_thread.set(true);
+            svc_c.host_draws_ui.set(true);
+            svc_c.tid.set(12);
+            *svc_c.thread_mgr.borrow_mut() = Some(tm_old);
+            svc_c.seen_dims.borrow_mut().push(dim.clone());
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+            *svc_c.comp.borrow_mut() = Some(Comp { composition: comp, ctx: ctx.clone() });
+            svc_c.sync_layout_sink_for_comp();
+            assert_eq!(ctx_obj.advise_count.get(), 1, "layout sink advised before blocked re-activation");
+
+            svc_c.ActivateEx(Ref::from(&tm_new), 99, TF_TMAE_SECUREMODE).unwrap();
+            assert_eq!(ctx_obj.unadvise_count.get(), 1, "blocked re-activation must run full teardown and unadvise active sinks");
+            assert!(svc_c.comp.borrow().is_none() && svc_c.seen_dims.borrow().is_empty());
+            assert!(svc_c.secure_mode.get(), "blocked re-activation must enter secure_mode");
+            assert!(!svc_c.active.get() && !svc_c.was_activated.get() && !svc_c.uiless_thread.get() && !svc_c.host_draws_ui.get());
+            assert_eq!(svc_c.tid.get(), 99);
+
+            svc_c.Deactivate().unwrap();
+            assert!(!svc_c.secure_mode.get() && svc_c.tid.get() == 0 && svc_c.thread_mgr.borrow().is_none());
+        }
+
+        #[test]
+        fn secure_mode_timing_child() {
+            if std::env::var_os("SHANJIE_TEST_TIMING_CHILD").is_none() {
+                return;
+            }
+            assert!(!timing::initialized(), "timing must not be initialized at process start");
+            let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+            let svc = ComObject::new(TextService::new());
+            svc.ActivateEx(Ref::from(&tm), 1, TF_TMAE_SECUREMODE).unwrap();
+            svc.Deactivate().unwrap();
+            assert!(!timing::initialized(), "ActivateEx(TF_TMAE_SECUREMODE) -> Deactivate must skip timing::init");
+
+            // Non-vacuous positive control under `--features timing`.
+            timing::init("timing");
+            #[cfg(feature = "timing")]
+            assert!(timing::initialized(), "positive control: explicit timing::init must flip timing::initialized() to true");
+            #[cfg(not(feature = "timing"))]
+            assert!(!timing::initialized(), "without timing feature, timing::initialized() remains false");
+        }
+
+        /// S5-SECURE F4: `ActivateEx(TF_TMAE_SECUREMODE)` -> `Deactivate()` skips `timing::init` and `EV_ACTIVATE_THREAD`.
+        #[test]
+        fn secure_mode_skips_timing_init() {
+            let exe = std::env::current_exe().expect("current_exe");
+            let st = std::process::Command::new(&exe)
+                .args(["--exact", "tip::tests::win_tests::secure_mode_timing_child", "--nocapture"])
+                .env("SHANJIE_TEST_TIMING_CHILD", "1")
+                .status()
+                .expect("spawn secure_mode_timing_child");
+            assert!(st.success(), "secure_mode_timing_child failed with {st}");
+        }
+
+        /// S5-SECURE F2: `ITfFnConfigure::Show` unconditionally returns `E_ACCESSDENIED` in `secure_mode`.
+        #[test]
+        fn secure_mode_configure_show_denied() {
+            let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+            let svc = ComObject::new(TextService::new());
+            svc.ActivateEx(Ref::from(&tm), 1, TF_TMAE_SECUREMODE).unwrap();
+            assert!(svc.secure_mode.get());
+
+            let err = <TextService_Impl as ITfFnConfigure_Impl>::Show(&svc, HWND::default(), LANGID_ZH_TW, &PROFILE_SHANJIE)
+                .expect_err("ITfFnConfigure::Show must be denied in secure_mode");
+            assert_eq!(err.code(), E_ACCESSDENIED);
+
+            let zero_guid = GUID::zeroed();
+            let err2 = <TextService_Impl as ITfFnConfigure_Impl>::Show(&svc, HWND::default(), LANGID_ZH_TW, &zero_guid)
+                .expect_err("ITfFnConfigure::Show with GUID_NULL must also be denied in secure_mode");
+            assert_eq!(err2.code(), E_ACCESSDENIED);
+
+            svc.Deactivate().unwrap();
+            assert!(!svc.secure_mode.get());
         }
     }
 }

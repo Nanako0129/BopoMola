@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 #[cfg(windows)]
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
-    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
 };
 #[cfg(windows)]
 use windows_core::{implement, Error, IUnknown, Interface, Ref, Result};
@@ -200,8 +200,9 @@ pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *cons
     .into()
 }
 
-/// Once a connection to the host existed, or the candidate or mode-hint window's class was registered, the answer is always `S_FALSE`:
-/// a thread timer, thread-local destructors and a window procedure of this DLL may still be in use (docs/spec/windows-tip.md §5.4, §3.15).
+/// Once a connection to the host existed, or any `needs_drop` TLS slot, thread timer, or window class was touched
+/// (`client`, `cand`, `keypad`, `uielem`, `modehint`, `langbar`, `tip`), the answer is always `S_FALSE`:
+/// a thread timer, thread-local destructors, or a window procedure of this DLL may still be in use (docs/spec/windows-tip.md §5.4, §3.15).
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     guard::run(
@@ -212,6 +213,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
                 && !crate::client::attempted()
                 && !crate::cand::attempted()
                 && !crate::keypad::attempted()
+                && !crate::uielem::attempted()
                 && !crate::modehint::attempted()
                 && !crate::langbar::attempted()
                 && !crate::tip::attempted()
@@ -266,14 +268,17 @@ fn register_com() -> Result<()> {
     r
 }
 
-/// The five categories of docs/spec/windows-tip.md §3.2 (shared by register and unregister, W8-06).
-/// `TIPCAP_UIELEMENTENABLED` is claimed for UILess (`ITfCandidateListUIElement`); `TIPCAP_SECUREMODE` is explicitly NEVER claimed.
-pub(crate) const CATEGORIES: [GUID; 5] = [
+/// The six categories of docs/spec/windows-tip.md §3.2 (shared by register and unregister, W8-06, S5-SECURE).
+/// `TIPCAP_UIELEMENTENABLED` is claimed for UILess (`ITfCandidateListUIElement`); `TIPCAP_SECUREMODE` is claimed so
+/// Windows preserves Traditional Chinese across UAC / Secure Desktop prompts while `TextService` remains a strictly
+/// inert zero-TLS, zero-IPC, zero-UI, zero-file stub on Secure Desktop (`TF_TMAE_SECUREMODE` / `SYSTEM` / `Winlogon`).
+pub(crate) const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_COMLESS,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+    GUID_TFCAT_TIPCAP_SECUREMODE,
 ];
 
 /// Runs `f` with COM initialised on this thread (regsvr32 already did; this is for any other caller).
@@ -435,13 +440,17 @@ mod tests {
         assert_eq!(classify_other_view_open(1018), Err(1018), "ERROR_KEY_DELETED or other errors must fail closed");
     }
 
-    /// W8-06: shared `CATEGORIES` includes `TIPCAP_UIELEMENTENABLED` and NEVER includes `TIPCAP_SECUREMODE`.
+    /// W8-06 / S5-SECURE: shared `CATEGORIES` includes both `TIPCAP_UIELEMENTENABLED` and `TIPCAP_SECUREMODE`.
     #[cfg(windows)]
     #[test]
-    fn categories_include_uielement_and_exclude_securemode() {
-        use windows::Win32::UI::TextServices::GUID_TFCAT_TIPCAP_SECUREMODE;
+    fn categories_include_uielement_and_securemode() {
         assert!(win_impl::CATEGORIES.contains(&GUID_TFCAT_TIPCAP_UIELEMENTENABLED), "UIELEMENTENABLED must be registered");
-        assert!(!win_impl::CATEGORIES.contains(&GUID_TFCAT_TIPCAP_SECUREMODE), "SECUREMODE must never be registered");
-        assert_eq!(win_impl::CATEGORIES.len(), 5);
+        assert!(win_impl::CATEGORIES.contains(&GUID_TFCAT_TIPCAP_SECUREMODE), "SECUREMODE must be registered");
+        assert_eq!(
+            GUID_TFCAT_TIPCAP_SECUREMODE,
+            GUID::from_u128(0x49d2f9ce_1f5e_11d7_a6d3_00065b84435c),
+            "GUID_TFCAT_TIPCAP_SECUREMODE must match documented GUID"
+        );
+        assert_eq!(win_impl::CATEGORIES.len(), 6);
     }
 }

@@ -26,6 +26,7 @@
 use crate::guard;
 use crate::guids::UI_ELEMENT_CAND;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{
     SysAllocStringLen, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, HWND, TRUE,
@@ -453,6 +454,24 @@ struct HideLater {
     pending: Option<(usize, u64, fn())>,
 }
 
+/// Process-wide latch set strictly BEFORE touching `ACTIVE`, `HIDE_LATER`, or `SetTimer` so
+/// `DllCanUnloadNow()` stays fail-closed once any `needs_drop` TLS slot or thread timer may exist (S5-SECURE F1).
+static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
+pub fn attempted() -> bool {
+    ATTEMPTED.load(Ordering::Acquire)
+}
+
+fn try_with_active<R>(f: impl FnOnce(&RefCell<ActiveSlot>) -> R) -> std::result::Result<R, std::thread::AccessError> {
+    ATTEMPTED.store(true, Ordering::Release);
+    ACTIVE.try_with(f)
+}
+
+fn try_with_hide_later<R>(f: impl FnOnce(&RefCell<HideLater>) -> R) -> std::result::Result<R, std::thread::AccessError> {
+    ATTEMPTED.store(true, Ordering::Release);
+    HIDE_LATER.try_with(f)
+}
+
 thread_local! {
     static ACTIVE: RefCell<ActiveSlot> = const { RefCell::new(ActiveSlot { gen: 0, active: None }) };
     static HIDE_LATER: RefCell<HideLater> = const { RefCell::new(HideLater { gen: 0, pending: None }) };
@@ -462,15 +481,14 @@ thread_local! {
 /// Called on every `show`, `BeginUIElement`, `hide_now`, and `destroy` so stale `hide_later` timers
 /// can never close a newer UIElement or D2D window.
 pub fn bump_hide_gen_and_cancel() {
-    let old_timer = HIDE_LATER
-        .try_with(|cell| {
-            cell.try_borrow_mut().ok().and_then(|mut h| {
-                h.gen = h.gen.wrapping_add(1);
-                h.pending.take().map(|(id, _, _)| id)
-            })
+    let old_timer = try_with_hide_later(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut h| {
+            h.gen = h.gen.wrapping_add(1);
+            h.pending.take().map(|(id, _, _)| id)
         })
-        .ok()
-        .flatten();
+    })
+    .ok()
+    .flatten();
     if let Some(id) = old_timer {
         // SAFETY: a thread timer set by this thread.
         unsafe {
@@ -483,7 +501,7 @@ pub fn bump_hide_gen_and_cancel() {
 /// so `OnCompositionTerminated` and `PollSession::give_up` always call `EndUIElement` (and `d2d_hide`)
 /// once outside the edit session, even when `bshow == FALSE` and no D2D `HWND` exists.
 pub fn schedule_hide_later(d2d_hide: fn()) {
-    let _ = HIDE_LATER.try_with(|cell| {
+    let _ = try_with_hide_later(|cell| {
         let Ok(mut h) = cell.try_borrow_mut() else { return };
         let existing = h.pending.map_or(0, |(id, _, _)| id);
         let gen = h.gen;
@@ -503,18 +521,17 @@ unsafe extern "system" fn hide_later_timer_proc(_hwnd: HWND, _msg: u32, id: usiz
             unsafe {
                 let _ = KillTimer(None, id);
             }
-            let due_cb = HIDE_LATER
-                .try_with(|cell| {
-                    cell.try_borrow_mut().ok().and_then(|mut h| match h.pending {
-                        Some((tid, scheduled_gen, cb)) if tid == id => {
-                            h.pending = None;
-                            (scheduled_gen == h.gen).then_some(cb)
-                        }
-                        _ => None,
-                    })
+            let due_cb = try_with_hide_later(|cell| {
+                cell.try_borrow_mut().ok().and_then(|mut h| match h.pending {
+                    Some((tid, scheduled_gen, cb)) if tid == id => {
+                        h.pending = None;
+                        (scheduled_gen == h.gen).then_some(cb)
+                    }
+                    _ => None,
                 })
-                .ok()
-                .flatten();
+            })
+            .ok()
+            .flatten();
             if let Some(d2d_hide) = due_cb {
                 // Generation still matches: end UIElement once and hide D2D window, strictly outside edit session.
                 end_active();
@@ -529,41 +546,39 @@ unsafe extern "system" fn hide_later_timer_proc(_hwnd: HWND, _msg: u32, id: usiz
 
 /// Whether an active UIElement currently exists on this thread and awaits `EndUIElement`.
 pub fn has_active() -> bool {
-    ACTIVE.try_with(|cell| cell.try_borrow().ok().is_some_and(|g| g.active.is_some())).unwrap_or(false)
+    try_with_active(|cell| cell.try_borrow().ok().is_some_and(|g| g.active.is_some())).unwrap_or(false)
 }
 
 fn active_gen() -> u64 {
-    ACTIVE.try_with(|cell| cell.try_borrow().map_or(0, |g| g.gen)).unwrap_or(0)
+    try_with_active(|cell| cell.try_borrow().map_or(0, |g| g.gen)).unwrap_or(0)
 }
 
 fn still_matching(expected_gen: u64, expected_id: u32) -> bool {
-    ACTIVE
-        .try_with(|cell| {
-            cell.try_borrow()
-                .ok()
-                .is_some_and(|g| g.gen == expected_gen && g.active.as_ref().is_some_and(|a| a.elem_id == expected_id))
-        })
-        .unwrap_or(false)
+    try_with_active(|cell| {
+        cell.try_borrow()
+            .ok()
+            .is_some_and(|g| g.gen == expected_gen && g.active.as_ref().is_some_and(|a| a.elem_id == expected_id))
+    })
+    .unwrap_or(false)
 }
 
 /// Ends `ACTIVE` only if it still matches `(expected_gen, expected_id)` (never tearing down a newer
 /// replacement installed re-entrantly during a COM call). Returns `true` iff this call ended it AND
 /// no synchronous re-entrancy occurred inside `EndUIElement`.
 fn end_if_matching(expected_gen: u64, expected_id: u32) -> bool {
-    let taken = ACTIVE
-        .try_with(|cell| {
-            cell.try_borrow_mut().ok().and_then(|mut g| {
-                if g.gen == expected_gen && g.active.as_ref().is_some_and(|a| a.elem_id == expected_id) {
-                    g.gen = g.gen.wrapping_add(1);
-                    let gen_after_take = g.gen;
-                    g.active.take().map(|active| (active, gen_after_take))
-                } else {
-                    None
-                }
-            })
+    let taken = try_with_active(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut g| {
+            if g.gen == expected_gen && g.active.as_ref().is_some_and(|a| a.elem_id == expected_id) {
+                g.gen = g.gen.wrapping_add(1);
+                let gen_after_take = g.gen;
+                g.active.take().map(|active| (active, gen_after_take))
+            } else {
+                None
+            }
         })
-        .ok()
-        .flatten();
+    })
+    .ok()
+    .flatten();
     if let Some((active, gen_after_take)) = taken {
         bump_hide_gen_and_cancel();
         active.elem.clear_cache();
@@ -580,15 +595,14 @@ fn end_if_matching(expected_gen: u64, expected_id: u32) -> bool {
 /// Synchronously zeroes and clears the active UIElement's candidate cache without calling `EndUIElement`
 /// (safe to invoke inside an edit session such as `OnCompositionTerminated` or `PollSession::give_up`, W8-04).
 pub fn clear_cache_now() {
-    let elem = ACTIVE
-        .try_with(|cell| {
-            cell.try_borrow_mut().ok().and_then(|mut g| {
-                g.gen = g.gen.wrapping_add(1);
-                g.active.as_ref().map(|a| a.elem.clone())
-            })
+    let elem = try_with_active(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut g| {
+            g.gen = g.gen.wrapping_add(1);
+            g.active.as_ref().map(|a| a.elem.clone())
         })
-        .ok()
-        .flatten();
+    })
+    .ok()
+    .flatten();
     if let Some(elem) = elem {
         elem.clear_cache();
     }
@@ -600,18 +614,17 @@ pub fn clear_cache_now() {
 /// occurred inside `EndUIElement` (i.e. `ACTIVE.gen` did not advance and no new element was installed).
 pub fn end_active_clean() -> bool {
     bump_hide_gen_and_cancel();
-    let taken = ACTIVE
-        .try_with(|cell| {
-            cell.try_borrow_mut().ok().map(|mut g| {
-                // Bump `gen` unconditionally so a re-entrant `end_active()` inside `BeginUIElement`
-                // (while `g.active` is still `None`) is detected when `BeginUIElement` returns.
-                g.gen = g.gen.wrapping_add(1);
-                let gen_after_take = g.gen;
-                (g.active.take(), gen_after_take)
-            })
+    let taken = try_with_active(|cell| {
+        cell.try_borrow_mut().ok().map(|mut g| {
+            // Bump `gen` unconditionally so a re-entrant `end_active()` inside `BeginUIElement`
+            // (while `g.active` is still `None`) is detected when `BeginUIElement` returns.
+            g.gen = g.gen.wrapping_add(1);
+            let gen_after_take = g.gen;
+            (g.active.take(), gen_after_take)
         })
-        .ok()
-        .flatten();
+    })
+    .ok()
+    .flatten();
     let Some((active, gen_after_take)) = taken else {
         return false;
     };
@@ -660,8 +673,7 @@ pub fn update_or_begin(
         Different { active: Active, gen_after_take: u64 },
         None,
     }
-    let existing = ACTIVE
-        .try_with(|cell| match cell.try_borrow_mut() {
+    let existing = try_with_active(|cell| match cell.try_borrow_mut() {
             Ok(mut g) => match g.active.as_ref() {
                 Some(a) if a.mgr.as_raw() == mgr.as_raw() => {
                     g.gen = g.gen.wrapping_add(1);
@@ -752,8 +764,7 @@ pub fn update_or_begin(
     if host_hides_d2d {
         elem.set_ui_shown(false);
     }
-    let installed_gen: Option<u64> = ACTIVE
-        .try_with(|cell| {
+    let installed_gen: Option<u64> = try_with_active(|cell| {
             let Ok(mut g) = cell.try_borrow_mut() else { return None };
             if g.gen != gen_before || g.active.is_some() {
                 // Re-entrant hide/clear/replace ran during `BeginUIElement`; do NOT overwrite `ACTIVE`.
@@ -796,14 +807,13 @@ pub fn update_or_begin(
 /// For tests: clones the currently active `ITfCandidateListUIElement` COM reference (if any).
 #[cfg(test)]
 pub(crate) fn active_element_for_test() -> Option<ITfCandidateListUIElement> {
-    ACTIVE
-        .try_with(|cell| {
-            cell.try_borrow()
-                .ok()
-                .and_then(|g| g.active.as_ref().map(|a| a.elem.to_interface()))
-        })
-        .ok()
-        .flatten()
+    try_with_active(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.active.as_ref().map(|a| a.elem.to_interface()))
+    })
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

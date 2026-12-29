@@ -1109,13 +1109,18 @@ mod win_impl {
         }
     }
 
-    /// Set strictly BEFORE class registration / window creation to lock `DllCanUnloadNow()` (`[F4]`).
+    /// Set strictly BEFORE any `STATE` TLS touch or class registration / window creation to lock `DllCanUnloadNow()` (`[F4]`, S5-SECURE F1).
     static ATTEMPTED: AtomicBool = AtomicBool::new(false);
     static CLASS: Once = Once::new();
     static CLASS_OK: AtomicBool = AtomicBool::new(false);
 
     pub fn attempted() -> bool {
         ATTEMPTED.load(Ordering::Acquire)
+    }
+
+    fn with_state<R>(f: impl FnOnce(&RefCell<Option<State>>) -> R) -> R {
+        ATTEMPTED.store(true, Ordering::Release);
+        STATE.with(f)
     }
 
     fn mine(h: HWND) -> bool {
@@ -1242,7 +1247,7 @@ mod win_impl {
 
     fn abort_on_redraw_failure(notify: bool) {
         let cb = if notify {
-            STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().and_then(|st| st.on_action.clone())))
+            with_state(|s| s.try_borrow().ok().and_then(|g| g.as_ref().and_then(|st| st.on_action.clone())))
         } else {
             None
         };
@@ -1254,7 +1259,7 @@ mod win_impl {
     }
 
     fn redraw_current(notify_on_abort: bool) -> bool {
-        let snap = STATE.with(|s| {
+        let snap = with_state(|s| {
             let Ok(g) = s.try_borrow() else { return None };
             let st = g.as_ref()?;
             if !st.shown || !mine(st.hwnd) {
@@ -1283,7 +1288,7 @@ mod win_impl {
             return false;
         };
         if present(hwnd, &frame, x, y) {
-            STATE.with(|s| {
+            with_state(|s| {
                 if let Ok(mut g) = s.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         if st.hwnd == hwnd {
@@ -1339,7 +1344,7 @@ mod win_impl {
                 WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
                 WM_LBUTTONDOWN => {
                     let (x, y) = client_xy(lparam);
-                    let start_drag = STATE.with(|s| {
+                    let start_drag = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return false };
                         let Some(st) = g.as_mut() else { return false };
                         if st.hwnd != hwnd || !st.shown {
@@ -1369,7 +1374,7 @@ mod win_impl {
                     LRESULT(0)
                 }
                 WM_MOUSEMOVE => {
-                    let drag_info = STATE.with(|s| {
+                    let drag_info = with_state(|s| {
                         let Ok(g) = s.try_borrow() else { return None };
                         let st = g.as_ref()?;
                         if st.hwnd != hwnd || !st.shown {
@@ -1387,7 +1392,7 @@ mod win_impl {
                                 Some(work) => clamp_to_work(raw_x, raw_y, w, h, work),
                                 None => (raw_x, raw_y),
                             };
-                            STATE.with(|s| {
+                            with_state(|s| {
                                 if let Ok(mut g) = s.try_borrow_mut() {
                                     if let Some(st) = g.as_mut() {
                                         if st.hwnd == hwnd {
@@ -1406,7 +1411,7 @@ mod win_impl {
                         return LRESULT(0);
                     }
                     let (x, y) = client_xy(lparam);
-                    let (need_track, need_redraw) = STATE.with(|s| {
+                    let (need_track, need_redraw) = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return (false, false) };
                         let Some(st) = g.as_mut() else { return (false, false) };
                         if st.hwnd != hwnd || !st.shown {
@@ -1432,7 +1437,7 @@ mod win_impl {
                         };
                         // SAFETY: valid local `TRACKMOUSEEVENT` outside `STATE` borrow.
                         if unsafe { TrackMouseEvent(&mut tme) }.is_err() {
-                            STATE.with(|s| {
+                            with_state(|s| {
                                 if let Ok(mut g) = s.try_borrow_mut() {
                                     if let Some(st) = g.as_mut() {
                                         if st.hwnd == hwnd {
@@ -1449,7 +1454,7 @@ mod win_impl {
                     LRESULT(0)
                 }
                 WM_MOUSELEAVE => {
-                    let need_redraw = STATE.with(|s| {
+                    let need_redraw = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return false };
                         let Some(st) = g.as_mut() else { return false };
                         if st.hwnd != hwnd {
@@ -1464,7 +1469,7 @@ mod win_impl {
                     LRESULT(0)
                 }
                 WM_LBUTTONUP => {
-                    let was_dragging = STATE.with(|s| {
+                    let was_dragging = with_state(|s| {
                         s.try_borrow_mut()
                             .ok()
                             .and_then(|mut g| g.as_mut().filter(|st| st.hwnd == hwnd).and_then(|st| st.dragging.take()))
@@ -1480,7 +1485,7 @@ mod win_impl {
                         LocalRedraw,
                         Dispatch(ActionCb, KeypadAction),
                     }
-                    let outcome = STATE.with(|s| {
+                    let outcome = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return ClickOutcome::None };
                         let Some(st) = g.as_mut() else { return ClickOutcome::None };
                         let Some(down) = st.pressed.take() else { return ClickOutcome::None };
@@ -1531,7 +1536,7 @@ mod win_impl {
                 }
                 WM_MOUSEWHEEL => {
                     let delta_raw = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                    let changed = STATE.with(|s| {
+                    let changed = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return false };
                         let Some(st) = g.as_mut() else { return false };
                         if st.hwnd != hwnd || !st.shown {
@@ -1553,7 +1558,7 @@ mod win_impl {
                     };
                     // Clamp DPI strictly to 96..=480; never dereference `lparam` so forged messages cannot crash (`[F7]`).
                     let new_dpi = clamp_dpi(((wparam.0 >> 16) & 0xFFFF) as u32);
-                    let cur_pos = STATE.with(|s| {
+                    let cur_pos = with_state(|s| {
                         let Ok(mut g) = s.try_borrow_mut() else { return None };
                         let st = g.as_mut()?;
                         if st.hwnd != hwnd {
@@ -1574,7 +1579,7 @@ mod win_impl {
                             if let Some(work) = monitor_work_for_hwnd(hwnd) {
                                 (x, y) = clamp_to_work(x, y, new_layout.w, new_layout.h, work);
                             }
-                            STATE.with(|s| {
+                            with_state(|s| {
                                 if let Ok(mut g) = s.try_borrow_mut() {
                                     if let Some(st) = g.as_mut() {
                                         if st.hwnd == hwnd {
@@ -1591,7 +1596,7 @@ mod win_impl {
                     LRESULT(0)
                 }
                 WM_CANCELMODE | WM_CAPTURECHANGED => {
-                    STATE.with(|s| {
+                    with_state(|s| {
                         if let Ok(mut g) = s.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
                                 if st.hwnd == hwnd {
@@ -1607,7 +1612,7 @@ mod win_impl {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
                 WM_NCDESTROY => {
-                    STATE.with(|s| {
+                    with_state(|s| {
                         if let Ok(mut g) = s.try_borrow_mut() {
                             if g.as_ref().is_some_and(|st| st.hwnd == hwnd) {
                                 if let Some(mut st) = g.take() {
@@ -1633,7 +1638,7 @@ mod win_impl {
                 _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             },
             || {
-                STATE.with(|s| {
+                with_state(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             st.clear_transient();
@@ -1646,10 +1651,10 @@ mod win_impl {
     }
 
     fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
-        let existing = STATE.with(|s| {
+        let existing = with_state(|s| {
             s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.owner)))
         });
-        let remembered = STATE.with(|s| {
+        let remembered = with_state(|s| {
             s.try_borrow().ok().and_then(|g| g.as_ref().and_then(|st| st.remembered_pos))
         });
         if let Some((h, o)) = existing {
@@ -1681,7 +1686,7 @@ mod win_impl {
         }
         .ok()?;
         let dummy_layout = KeypadLayout::compute(MIN_DPI, 0);
-        STATE.with(|s| {
+        with_state(|s| {
             if let Ok(mut g) = s.try_borrow_mut() {
                 *g = Some(State {
                     hwnd,
@@ -1706,7 +1711,7 @@ mod win_impl {
     }
 
     fn destroy_window_keep_none() {
-        let taken = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
+        let taken = with_state(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
         if let Some(mut st) = taken {
             st.clear_transient();
             st.on_action = None;
@@ -1722,7 +1727,7 @@ mod win_impl {
     }
 
     pub fn is_open() -> bool {
-        STATE.with(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && mine(st.hwnd))))
+        with_state(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && mine(st.hwnd))))
     }
 
     /// Shows the floating non-activating 2D punctuation keypad. Returns `true` iff drawn & presented.
@@ -1750,7 +1755,7 @@ mod win_impl {
             right: r.right,
             bottom: r.bottom,
         });
-        let remembered = STATE.with(|s| {
+        let remembered = with_state(|s| {
             s.try_borrow().ok().and_then(|g| g.as_ref().and_then(|st| st.remembered_pos))
         });
 
@@ -1812,7 +1817,7 @@ mod win_impl {
         if !present(hwnd, &frame, x, y) {
             return false;
         }
-        let was_shown = STATE.with(|s| {
+        let was_shown = with_state(|s| {
             let Ok(mut g) = s.try_borrow_mut() else { return false };
             let Some(st) = g.as_mut() else { return false };
             let prev = st.shown;
@@ -1839,7 +1844,7 @@ mod win_impl {
         guard::run(
             (),
             || {
-                let hwnd = STATE.with(|s| {
+                let hwnd = with_state(|s| {
                     let Ok(mut g) = s.try_borrow_mut() else { return None };
                     let st = g.as_mut()?;
                     let was = st.shown;
@@ -1859,7 +1864,7 @@ mod win_impl {
                 }
             },
             || {
-                STATE.with(|s| {
+                with_state(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             st.shown = false;
@@ -1879,7 +1884,7 @@ mod win_impl {
     /// Applies one key that only changes what is shown (arrows, `Tab`, `Shift+Tab`, `Space`, `PageUp`, `PageDown`, `` ` ``)
     /// and redraws (zero IPC). Returns `false` if redraw failed and the keypad was closed fail-closed.
     pub fn handle_nav(nav_key: KeypadNavKey) -> bool {
-        let changed = STATE.with(|s| {
+        let changed = with_state(|s| {
             let Ok(mut g) = s.try_borrow_mut() else { return false };
             let Some(st) = g.as_mut() else { return false };
             if !st.shown {
@@ -1901,7 +1906,7 @@ mod win_impl {
     /// A fresh `SymbolUnits` copy of what a key types on the shown page, or of the highlighted symbol without a `slot`;
     /// `None` when closed or when the key has no symbol.
     pub fn symbol(slot: Option<usize>) -> Option<SymbolUnits> {
-        let nav = STATE.with(|s| {
+        let nav = with_state(|s| {
             let Ok(g) = s.try_borrow() else { return None };
             let st = g.as_ref()?;
             st.shown.then_some(st.nav)
@@ -1911,12 +1916,12 @@ mod win_impl {
 
     /// True iff the keypad is open and pinned: a symbol typed with a key does not close it.
     pub fn is_pinned() -> bool {
-        STATE.with(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.nav.pinned)))
+        with_state(|s| s.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|st| st.shown && st.nav.pinned)))
     }
 
     #[cfg(test)]
     pub(crate) fn window_for_test() -> Option<(HWND, bool)> {
-        STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.shown))))
+        with_state(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.shown))))
     }
 }
 

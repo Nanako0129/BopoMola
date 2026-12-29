@@ -271,6 +271,11 @@ mod file {
         });
     }
 
+    /// Zero-side-effect probe reporting whether `init()` has already run in this process (S5-SECURE F4).
+    pub fn initialized() -> bool {
+        OPEN.is_completed()
+    }
+
     /// The host waits for the file lock: it has many connection threads and no UI thread, and a dropped load event (2) would fail the
     /// VM acceptance. The DLL keeps `try_lock` (a UI thread never waits on the timing file; a contended line is dropped).
     static WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -289,7 +294,13 @@ mod file {
 }
 
 #[cfg(all(windows, feature = "timing"))]
-pub use file::{init, now_us, record};
+#[allow(unused_imports)]
+pub use file::{init, initialized, now_us, record};
+
+#[cfg(not(all(windows, feature = "timing")))]
+pub fn initialized() -> bool {
+    false
+}
 
 /// Linux (docs/spec/linux.md §2.2): the engine and the fcitx5 addon include this file by path; only the engine records (the shared
 /// host modules: 69/70 warm-up, 75 a rerank job, 77 left context on each key, 82 a prediction job), the addon's hooks are empty. Off unless the folder `$HOME/.cache/bopomola/timing/` already
