@@ -2715,6 +2715,9 @@ fn run_load_derived(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let out = out.ok_or(USAGE)?;
+    if out.file_name().is_none() {
+        return Err("loadderived: --out has no file name".into());
+    }
     // The output may be none of the files it is made from, by any name: a finished write would replace it.
     if let Ok(o) = out.canonicalize() {
         // A folder that cannot be listed stops the build: what is in it could be the output.
