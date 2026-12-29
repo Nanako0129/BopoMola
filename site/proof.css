@@ -2,8 +2,8 @@
    字型是只含首頁用字的子集，字表與做法見 tools/build_home_fonts.py。 */
 @font-face{font-family:"Shanjie Home Serif";src:url("/assets/fonts/shanjie-home-serif-regular.woff?v=1") format("woff");font-weight:400;font-style:normal;font-display:swap}
 @font-face{font-family:"Shanjie Home Serif";src:url("/assets/fonts/shanjie-home-serif-bold.woff?v=1") format("woff");font-weight:600 700;font-style:normal;font-display:swap}
-@font-face{font-family:"Shanjie Home Sans";src:url("/assets/fonts/shanjie-home-sans-regular.woff?v=2") format("woff");font-weight:400;font-style:normal;font-display:swap}
-@font-face{font-family:"Shanjie Home Sans";src:url("/assets/fonts/shanjie-home-sans-bold.woff?v=2") format("woff");font-weight:600 700;font-style:normal;font-display:swap}
+@font-face{font-family:"Shanjie Home Sans";src:url("/assets/fonts/shanjie-home-sans-regular.woff?v=3") format("woff");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Shanjie Home Sans";src:url("/assets/fonts/shanjie-home-sans-bold.woff?v=3") format("woff");font-weight:600 700;font-style:normal;font-display:swap}
 :root{
   color-scheme:light dark;
   --bg:#F7F1E1;
@@ -400,7 +400,7 @@ details>summary{color:inherit}
 .mx{border-collapse:separate;border-spacing:0;width:100%;min-width:1000px;table-layout:fixed;font-variant-numeric:tabular-nums;line-height:1.45}
 .mx th,.mx td{font-weight:400;padding:.62rem .8rem;border-bottom:1px solid var(--rule);text-align:center;vertical-align:middle}
 .mx thead th{font-weight:600;border-bottom:1px solid var(--line);vertical-align:bottom;font-size:.97rem}
-.mx .mx-g{white-space:nowrap}.mx thead .mx-g{width:6.6rem;text-align:left;padding-left:0}.mx thead .mx-i{width:17.6rem;text-align:left}.mx.n7 thead .mx-i{width:13.4rem}
+.mx .mx-g{white-space:nowrap}.mx thead .mx-g{width:6.6rem;text-align:left;padding-left:0}.mx thead .mx-i{width:17.6rem;text-align:left}:is(.mx.n7,.mx.n8) thead .mx-i{width:13.4rem}.mx.n8{min-width:1120px}
 .mx tbody .mx-g{text-align:left;vertical-align:top;font:700 1.08rem/1.5 var(--serif);padding-left:0;border-bottom-color:var(--line)}
 .mx tbody tr:last-child>*{border-bottom-color:var(--line)}
 .mx tbody .mx-i{text-align:left}
@@ -416,8 +416,8 @@ details>summary{color:inherit}
 .mx td{position:relative}
 .aa .mx-hint{margin-top:.8rem}.mx-hint+.mx-w{margin-top:.4rem}.mx-hint[hidden]+.mx-w{margin-top:1rem}
 .aa .mx-f{max-width:60em;margin-top:.9rem}
-@media (max-width:760px){.mx{min-width:0;width:44rem}.mx.n7{width:49.6rem}.mx .mx-g{display:none}.mx-gr{display:table-row}.mx .mx-gr th{text-align:left;font:700 1.08rem/1.5 var(--serif);padding:1.1rem .5rem .4rem 0;border-bottom-color:var(--line)}
-  .mx .mx-i,.mx .mx-gr th{position:sticky;left:0;z-index:1;background:var(--leaf)}.mx thead .mx-i,.mx.n7 thead .mx-i{width:9.6rem}.mx .mx-i{padding-left:0;padding-right:.5rem}.mx-i small{float:none;display:block}.mx-i span{margin:0}}
+@media (max-width:760px){.mx{min-width:0;width:44rem}.mx.n7{width:49.6rem}.mx.n8{min-width:0;width:55.2rem}.mx .mx-g{display:none}.mx-gr{display:table-row}.mx .mx-gr th{text-align:left;font:700 1.08rem/1.5 var(--serif);padding:1.1rem .5rem .4rem 0;border-bottom-color:var(--line)}
+  .mx .mx-i,.mx .mx-gr th{position:sticky;left:0;z-index:1;background:var(--leaf)}.mx thead .mx-i,.mx.n7 thead .mx-i,.mx.n8 thead .mx-i{width:9.6rem}.mx .mx-i{padding-left:0;padding-right:.5rem}.mx-i small{float:none;display:block}.mx-i span{margin:0}}
 .aa-row{display:grid;grid-template-columns:minmax(9rem,3fr) 8fr 4.2rem;gap:.9rem;align-items:center;border-bottom:1px solid var(--aa-rule);min-height:46px;padding:.35rem .5rem;line-height:1.45}
 @media (max-width:640px){.aa-row{grid-template-columns:1fr 4.2rem;gap:.2rem .8rem;padding-block:.55rem}}
 .aa .aa-src{margin-top:1.5rem;background:var(--leaf);border-color:var(--line)}
