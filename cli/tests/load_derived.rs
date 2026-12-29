@@ -88,9 +88,10 @@ fn build_and_check() {
     if let Some(o) = unlisted {
         refused(o, "an input folder cannot be listed");
     }
-    let nowhere = eval(&["loadderived", "build", "--lexicon", s(&lex), "--packs", s(&packs), "--out", s(&tmp.join("no-such-folder/private-name.sjld"))]);
-    assert!(!text(&nowhere.stderr).contains("private-name"), "{}", text(&nowhere.stderr));
-    refused(nowhere, "cannot write load-derived.sjld (NotFound)");
+    for name in ["private-name", "write", "a (b) c"] {
+        let nowhere = build(&tmp.join("no-such-folder").join(name));
+        assert_eq!(text(&nowhere.stderr).trim(), "error: loadderived: cannot write load-derived.sjld (NotFound)", "--out {name}");
+    }
 
     // A text of the same length that differs in a note only: no table changes, so nothing but the hash of the source can tell.
     let base = lex.join("bopomola-data.txt");

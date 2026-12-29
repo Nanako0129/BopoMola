@@ -2734,9 +2734,8 @@ fn run_load_derived(args: &[String]) -> Result<(), String> {
         }
     }
     let image = core::load_derived::build_image(&dir, &packs).map_err(|e| format!("loadderived: {e}"))?;
-    // The writer's message has the name the caller gave: the file's own stands for it.
-    let given = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("loadderived: {}", e.replacen(&given, core::engine::LOAD_DERIVED_BIN_FILE, 1)))?;
+    // The writer's message has the name the caller gave; the kind at its end is all that is taken from it.
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("loadderived: cannot write {}{}", core::engine::LOAD_DERIVED_BIN_FILE, e.rfind(" (").map_or("", |i| &e[i..])))?;
     eprintln!("loadderived: wrote {} ({} bytes)", core::engine::LOAD_DERIVED_BIN_FILE, image.len());
     Ok(())
 }
