@@ -90,7 +90,7 @@ use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, ITfDocumentMg
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT, GUITHREADINFO, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
+    CS_IME, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT, GUITHREADINFO, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE,
     WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -912,6 +912,7 @@ fn register_class() -> bool {
     CLASS.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_IME,
             lpfnWndProc: Some(wnd_proc),
             hInstance: dll::module().into(),
             lpszClassName: CLASS_NAME,
@@ -1915,37 +1916,85 @@ fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
     Some(hwnd)
 }
 
+/// Outcome of presenting a candidate / prediction snapshot via `present_ui_with_options`.
+#[cfg(windows)]
+pub struct PresentResult {
+    /// True if candidates are visible (drawn by a UILess host or by the DLL's D2D popup).
+    pub visible: bool,
+    /// True if `LayoutRetry` should be armed (`Decision::DrawD2D && needs_layout_retry && (drawn || rect.is_none())`).
+    pub needs_retry: bool,
+    /// Retained `Show` for `LayoutRetry` or `CandSuspendState::Active` (already dropped and zeroed when `None`).
+    pub retained: Option<Show>,
+    /// UIElement decision when `v.selected.is_some()` and `mgr.is_some()`, used by `TextService` to track
+    /// whether the host draws candidate UI (`Decision::HostDraws`) or expects TIP D2D (`Decision::DrawD2D`).
+    pub ui_decision: Option<uielem::Decision>,
+    /// True iff `uielem::update_or_begin` returned `Decision::Stale` because a synchronous re-entrant host
+    /// callback already hid, cleared, or replaced the UIElement; callers must treat this call as a no-op
+    /// and skip failure teardown (`SEC-SM-01` / `end_own_composition`).
+    pub stale: bool,
+}
+
 /// Presents `v` through `ITfUIElementMgr` (when `selected.is_some()`) and/or the DLL's D2D popup,
 /// strictly outside any edit session (W8-04, W8-07, `WIN-PUNCT-KEYPAD-1` §2.2).
-/// Returns `(visible, needs_retry, retained)`:
-/// - `Decision::HostDraws`: hides D2D without ending UIElement and returns `(true, false, retain.then_some(v))`
-///   (NEVER sets `needs_retry` so `layout_retry` is never armed on UILess hosts, preserving `r2_tests.rs`).
-/// - `Decision::DrawD2D`: draws the D2D popup; `needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none())`;
-///   returns `(drawn, needs_retry, (needs_retry || (retain && drawn)).then_some(v))`.
+///
+/// - When `selected.is_some()` and `ITfUIElementMgr` returns `Decision::HostDraws`, hides D2D without ending
+///   the UIElement and returns `visible = true, needs_retry = false, retained = retain.then_some(v)`.
+/// - When `selected.is_none()` (passive prediction row) and `suppress_passive_d2d` is true, or when
+///   `selected.is_some()` fell through to `Decision::DrawD2D` and `suppress_cand_fallback_d2d` is true,
+///   suppresses the D2D popup (ending any active `DrawD2D` UIElement cleanly and zeroing `v` on drop) so
+///   UILess / Direct3D exclusive fullscreen hosts never get bumped to the desktop by a `WS_EX_TOPMOST` popup.
+/// - Otherwise draws the D2D popup; `needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none())`;
+///   returns `retained = (needs_retry || (retain && drawn)).then_some(v)`.
 #[cfg(windows)]
-pub fn present_ui_with_retain(
+pub fn present_ui_with_options(
     mgr: Option<&ITfUIElementMgr>,
     v: Show,
     on_action: Option<ActionCb>,
     retain: bool,
-) -> (bool, bool, Option<Show>) {
+    suppress_passive_d2d: bool,
+    suppress_cand_fallback_d2d: bool,
+) -> PresentResult {
     uielem::bump_hide_gen_and_cancel();
-    if let Some(sel) = v.selected {
-        match uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone()) {
-            uielem::Decision::HostDraws => {
-                hide_d2d_only();
-                let retained = if retain {
-                    Some(v)
-                } else {
-                    drop(v);
-                    None
-                };
-                return (true, false, retained);
-            }
-            uielem::Decision::DrawD2D => {}
+    let mut ui_decision = None;
+    let suppress_d2d = if let Some(sel) = v.selected {
+        let decision = uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone());
+        if decision == uielem::Decision::Stale {
+            // Re-entrant host callback already hid, cleared, or replaced the UIElement; zero & drop `v`
+            // without overwriting the newer thread UI state or updating `host_draws_ui`.
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
         }
+        if mgr.is_some() {
+            ui_decision = Some(decision);
+        }
+        if decision == uielem::Decision::HostDraws {
+            hide_d2d_only();
+            let retained = if retain {
+                Some(v)
+            } else {
+                drop(v);
+                None
+            };
+            return PresentResult { visible: true, needs_retry: false, retained, ui_decision, stale: false };
+        }
+        suppress_cand_fallback_d2d
     } else {
-        uielem::end_active();
+        if !uielem::end_active_clean() {
+            // Re-entrant `EndUIElement` callback already updated or replaced UI state; zero & drop `v`
+            // as stale so neither `hide_d2d_only()` nor `show_with_action()` clobbers the newer UI.
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
+        }
+        suppress_passive_d2d
+    };
+    if suppress_d2d {
+        hide_d2d_only();
+        if v.selected.is_some() && !uielem::end_active_clean() {
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
+        }
+        drop(v);
+        return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision, stale: false };
     }
     let drawn = show_with_action(&v, on_action);
     let needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none());
@@ -1955,7 +2004,20 @@ pub fn present_ui_with_retain(
         drop(v);
         None
     };
-    (drawn, needs_retry, retained)
+    PresentResult { visible: drawn, needs_retry, retained, ui_decision, stale: false }
+}
+
+/// Presents `v` through `ITfUIElementMgr` / D2D without D2D suppression (used by tests).
+#[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn present_ui_with_retain(
+    mgr: Option<&ITfUIElementMgr>,
+    v: Show,
+    on_action: Option<ActionCb>,
+    retain: bool,
+) -> (bool, bool, Option<Show>) {
+    let res = present_ui_with_options(mgr, v, on_action, retain, false, false);
+    (res.visible, res.needs_retry, res.retained)
 }
 
 /// Presents `v` through `ITfUIElementMgr` / D2D with `retain = false`, returning `(layout_retry_show, visible)`.
