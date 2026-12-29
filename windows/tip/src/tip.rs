@@ -16152,6 +16152,17 @@ mod tests {
             w.end();
         }
 
+        /// The ring came while the host was still at it: the 30 ms timer, the real one, asks again.
+        #[test]
+        fn doorbell_the_timer_asks_again_after_a_ring() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().still_running().says(2, Waiting::changed(), false);
+            assert_eq!((rung(&w, 0), w.svc.last_preedit.borrow().1), (1, 0));
+            pump_thread_timers_until(|| w.svc.last_preedit.borrow().1 == 2, 2_000);
+            assert_eq!((w.ctx_obj.async_write_requests.get(), w.svc.last_preedit.borrow().1), (2, 2));
+            w.end();
+        }
+
         /// The gate remembers between two messages, and every thread has its own.
         #[test]
         fn doorbell_the_gate_belongs_to_the_thread() {
