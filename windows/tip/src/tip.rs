@@ -6764,14 +6764,16 @@ impl TextService_Impl {
         // across COM into `LogonUI.exe`/`consent.exe` and zero `needs_drop` TLS slots are touched.
         if !self.was_activated.get() {
             return guard::run(
-                Ok(()),
+                Err(guard::fail()),
                 || {
-                    let old_mgr = self.thread_mgr.try_borrow_mut().ok().and_then(|mut tm| tm.take());
+                    // Reset all Cell flags before borrowing `thread_mgr` so even a re-entrant borrow panic
+                    // leaves no stale state, and drop `old_mgr` strictly outside the `RefCell` borrow.
                     self.tid.set(0);
                     self.active.set(false);
                     self.secure_mode.set(false);
                     self.uiless_thread.set(false);
                     self.host_draws_ui.set(false);
+                    let old_mgr = self.thread_mgr.borrow_mut().take();
                     drop(old_mgr);
                     Ok(())
                 },
@@ -15640,10 +15642,11 @@ mod tests {
 
         /// S5-SECURE Seam fixes (a), (b), (c):
         /// - (a) normal `deactivate()` resets `was_activated` and `secure_mode` to `false`;
-        /// - (b) F1 minimal `deactivate()` wraps cleanup in `guard::run` (surviving even a panicking `ITfThreadMgr::Drop`);
+        /// - (b) F1 minimal `deactivate()` releases `thread_mgr` cleanly and catches pure-Rust panics inside `guard::run`;
         /// - (c) blocked `activate()` on an already-`was_activated` instance performs full teardown FIRST so sinks/state never leak.
         #[test]
         fn normal_deactivate_resets_was_activated_and_reactivate_blocked_tears_down() {
+            use windows::Win32::Foundation::E_FAIL;
             // (a) Normal deactivate resets was_activated & secure_mode.
             let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
             let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
@@ -15663,15 +15666,18 @@ mod tests {
             assert_eq!(svc.tid.get(), 0);
             assert!(svc.seen_dims.borrow().is_empty() && svc.thread_mgr.borrow().is_none());
 
-            // (b) Minimal F1 deactivate catches panic from a hostile `ITfThreadMgr` Drop without unwinding across COM.
+            // (b) Minimal F1 deactivate drops `thread_mgr`, clears all flags, and catches pure-Rust panics inside `guard::run`
+            //     (never panicking inside a COM `Drop`/`extern "system"` Release, which aborts on unwind).
             #[implement(ITfThreadMgr)]
-            struct PanickingDropThreadMgr;
-            impl Drop for PanickingDropThreadMgr {
+            struct TrackedDropThreadMgr {
+                dropped: Rc<Cell<bool>>,
+            }
+            impl Drop for TrackedDropThreadMgr {
                 fn drop(&mut self) {
-                    panic!("hostile thread_mgr drop inside minimal F1 deactivate");
+                    self.dropped.set(true);
                 }
             }
-            impl ITfThreadMgr_Impl for PanickingDropThreadMgr_Impl {
+            impl ITfThreadMgr_Impl for TrackedDropThreadMgr_Impl {
                 fn Activate(&self) -> Result<u32> { Err(Error::from(E_NOTIMPL)) }
                 fn Deactivate(&self) -> Result<()> { Ok(()) }
                 fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
@@ -15684,14 +15690,39 @@ mod tests {
                 fn EnumFunctionProviders(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfFunctionProviders> { Err(Error::from(E_NOTIMPL)) }
                 fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> { Err(Error::from(E_NOTIMPL)) }
             }
-            let panic_svc = ComObject::new(TextService::new());
-            let panic_tm: ITfThreadMgr = ComObject::new(PanickingDropThreadMgr).to_interface();
-            panic_svc.ActivateEx(Ref::from(&panic_tm), 55, TF_TMAE_SECUREMODE).unwrap();
-            drop(panic_tm); // last ref now lives inside `panic_svc.thread_mgr`
-            assert!(panic_svc.Deactivate().is_ok(), "F1 minimal deactivate must catch panic inside guard::run");
-            assert!(!panic_svc.active.get() && !panic_svc.was_activated.get() && !panic_svc.secure_mode.get());
-            assert_eq!(panic_svc.tid.get(), 0);
-            assert!(panic_svc.thread_mgr.borrow().is_none());
+            // (b1) Clean F1 minimal deactivate drops the tracked `ITfThreadMgr` and clears all state.
+            let dropped_clean = Rc::new(Cell::new(false));
+            let clean_svc = ComObject::new(TextService::new());
+            let clean_tm: ITfThreadMgr = ComObject::new(TrackedDropThreadMgr { dropped: dropped_clean.clone() }).to_interface();
+            clean_svc.ActivateEx(Ref::from(&clean_tm), 55, TF_TMAE_SECUREMODE).unwrap();
+            drop(clean_tm); // last ref now lives inside `clean_svc.thread_mgr`
+            assert!(!dropped_clean.get(), "thread_mgr must stay alive until Deactivate");
+            clean_svc.Deactivate().unwrap();
+            assert!(dropped_clean.get(), "F1 minimal deactivate must drop thread_mgr");
+            assert!(!clean_svc.active.get() && !clean_svc.was_activated.get() && !clean_svc.secure_mode.get());
+            assert!(!clean_svc.uiless_thread.get() && !clean_svc.host_draws_ui.get());
+            assert_eq!(clean_svc.tid.get(), 0);
+            assert!(clean_svc.thread_mgr.borrow().is_none());
+
+            // (b2) Pure-Rust RefCell borrow panic inside F1 minimal deactivate is caught by `guard::run` as `Err(E_FAIL)`
+            //      without unwinding across COM, while flags are still reset; releasing the borrow allows clean Deactivate.
+            let dropped_after_panic = Rc::new(Cell::new(false));
+            let guard_svc = ComObject::new(TextService::new());
+            let guard_tm: ITfThreadMgr = ComObject::new(TrackedDropThreadMgr { dropped: dropped_after_panic.clone() }).to_interface();
+            guard_svc.ActivateEx(Ref::from(&guard_tm), 56, TF_TMAE_SECUREMODE).unwrap();
+            drop(guard_tm);
+            {
+                let _borrow = guard_svc.thread_mgr.borrow();
+                let err = guard_svc.Deactivate().expect_err("re-entrant borrow panic must be caught as Err(E_FAIL)");
+                assert_eq!(err.code(), E_FAIL);
+                assert!(!guard_svc.active.get() && !guard_svc.was_activated.get() && !guard_svc.secure_mode.get());
+                assert!(!guard_svc.uiless_thread.get() && !guard_svc.host_draws_ui.get());
+                assert_eq!(guard_svc.tid.get(), 0);
+                assert!(!dropped_after_panic.get(), "thread_mgr still held while borrowed");
+            }
+            guard_svc.Deactivate().unwrap();
+            assert!(dropped_after_panic.get(), "subsequent Deactivate after releasing borrow drops thread_mgr");
+            assert!(guard_svc.thread_mgr.borrow().is_none());
 
             // (c) Blocked ActivateEx on an already-`was_activated` instance performs full teardown FIRST
             // (unadvising layout sink and clearing seen_dims/flags) before entering secure_mode.
