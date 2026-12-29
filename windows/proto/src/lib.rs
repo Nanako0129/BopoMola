@@ -342,7 +342,8 @@ pub struct Key {
 
 #[derive(PartialEq)]
 pub enum ClientMsg {
-    /// The first message of a connection (its protocol version is the header's). `pid`, `tid` and `app_id` are information, never authority.
+    /// The first message of a connection (its protocol version is the header's). `pid`, `tid` and `app_id` are information, never authority:
+    /// `tid` only picks the thread to ring within the process that the system names for the pipe.
     Hello { build_hash: u64, pid: u32, tid: u32, app_id: Vec<u16> },
     /// `ctx` means something only inside the connection that sends it: the host's owner is `(connection, ctx)`.
     Key { ctx: u64, key: Key, allow_learning: bool, left_context: Vec<u16> },
