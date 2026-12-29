@@ -73,6 +73,18 @@ fn build_and_check() {
     std::os::unix::fs::symlink(&sjlx, &link).unwrap();
     refused(build(&link), "one of the input files");
     assert!(std::fs::read(&sjlx).unwrap() == before);
+    // A folder that can be entered and not listed: the output could be one of its files. (Whoever may list any folder is not held up by the mode.)
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m: u32| std::fs::set_permissions(&packs, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let unlisted = std::fs::read_dir(&packs).is_err().then(|| build(&packs.join("it-add.tsv")));
+    mode(0o755); // before anything can fail: nobody can remove a folder of that mode
+    if let Some(o) = unlisted {
+        refused(o, "an input folder cannot be listed");
+    }
+    let nowhere = build(&tmp.join("no-such-folder/private-name.sjpk"));
+    assert!(!text(&nowhere.stderr).contains("private-name"), "{}", text(&nowhere.stderr));
+    refused(nowhere, "cannot write packs-default.sjpk (NotFound)");
     // Over a side file of the model, which the build reads: a folder of copies, so that nothing of the checkout is at stake.
     let models = tmp.join("lm");
     std::fs::create_dir_all(&models).unwrap();

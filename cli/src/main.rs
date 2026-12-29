@@ -2666,19 +2666,28 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
     if let Ok(o) = out.canonicalize() {
         // The model's folder too: a load of the model reads its side files (kn.sjkn, classes.sjc, trigram*.sjt3) beside it.
         let beside = lm.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let inputs = [dir.as_path(), &packs, beside].into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+        // A folder that cannot be listed stops the build: what is in it could be the output.
+        let mut inputs = Vec::new();
+        for d in [dir.as_path(), &packs, beside] {
+            let unlisted = |e: std::io::Error| format!("packimg: an input folder cannot be listed ({:?})", e.kind());
+            for e in std::fs::read_dir(d).map_err(unlisted)? {
+                inputs.push(e.map_err(unlisted)?.path());
+            }
+        }
         // An older output is no input, in whichever of the folders it is: known by its name, a broken one too, or under another name by its first bytes.
         let output = |p: &Path| {
             let mut head = [0; 8];
             p.file_name().is_some_and(|n| n == core::engine::PACKIMG_BIN_FILE) || std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *core::packimg::MAGIC)
         };
         let same = |p: &Path| p.canonicalize().is_ok_and(|p| p == o);
-        if same(&lm) || inputs.filter(|p| same(p)).any(|p| !output(&p)) {
+        if same(&lm) || inputs.iter().any(|p| same(p) && !output(p)) {
             return Err("packimg: --out is one of the input files".into());
         }
     }
     let image = core::packimg::build_image(&dir, &packs, &lm).map_err(|e| format!("packimg: {e}"))?;
-    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: {e}"))?;
+    // The writer's message has the name the caller gave: the file's own stands for it.
+    let given = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: {}", e.replacen(&given, core::engine::PACKIMG_BIN_FILE, 1)))?;
     eprintln!("packimg: wrote {} ({} bytes)", core::engine::PACKIMG_BIN_FILE, image.len());
     Ok(())
 }
