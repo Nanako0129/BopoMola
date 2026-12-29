@@ -11,6 +11,9 @@
 // platform, so the rerank tests run against the real core wherever the models are (`rerank_tests`). Outside the tests the binary is empty off Windows.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod bell;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod conn;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

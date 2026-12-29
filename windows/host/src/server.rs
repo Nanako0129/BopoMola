@@ -10,6 +10,7 @@
 //! - `T_CLEAR_LEARNING` allows ONLY `!app_container && !restricted && integrity >= MEDIUM_RID`; all
 //!   others disconnect silently (W4 calls `engine::clear_learning()` and returns `Cleared { ok }`).
 
+use crate::bell;
 use crate::conn::{self, Client, Port, Who};
 use crate::diag;
 use crate::engine;
@@ -405,7 +406,9 @@ pub fn run(launch: Launch) -> ! {
     drop(shuangpin);
     // MEM-MODE-SWITCH-1: the load mode the start-up engine took, for measurements (`asset_mode_sink`).
     engine::set_asset_mode_sink(asset_mode_sink);
-    engine::set_job_done_sink(job_done_sink);
+    // Here and not in `start`, which tests call: the process has one sink, and it holds the pipe now, so it is the host the text services talk to.
+    bell::prepare();
+    engine::set_job_done_sink(bell::on_job_done);
     // SAFETY: `e` is live and used by this thread only, not installed yet.
     unsafe { engine::report_asset_mode(e, &initial.settings, "startup") };
     // Acquire the process's sole `ShanjieShared` before installing `e` (held exclusively by the watcher thread).
@@ -815,12 +818,6 @@ fn check_client(p: &Pipe, me: &Facts) -> Option<Client> {
         pid,
         verified_app_chat,
     })
-}
-
-/// Events 86 and 87: when a background job was done and its result kept. Called on the job's thread.
-fn job_done_sink(kind: engine::JobKind, _owner: engine::Owner) {
-    let t = timing::now_us();
-    timing::record(if kind == engine::JobKind::Pred { timing::EV_PRED_DONE } else { timing::EV_RERANK_DONE }, t, t);
 }
 
 /// MEM-MODE-SWITCH-1 (docs/spec/windows-tip.md §5.8): appends one `ASSET-MODE` line to

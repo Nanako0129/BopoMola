@@ -4077,6 +4077,11 @@ pub fn drop_connection(conn: u64) {
 pub mod probe {
     use super::*;
 
+    /// Moves with every input (the 60 s until an open composition is cleared start anew).
+    pub fn input_seq() -> u64 {
+        INPUT_SEQ.load(Ordering::SeqCst)
+    }
+
     pub static TAKES: AtomicU64 = AtomicU64::new(0);
     pub static RERANK_TAKE_CALLS: AtomicU64 = AtomicU64::new(0);
     pub static FREES: AtomicU64 = AtomicU64::new(0);

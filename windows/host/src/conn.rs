@@ -7,6 +7,7 @@
 //!
 //! R2: whatever holds typed text here is zeroed on every way out, a panic included (`wipe::Zeroed`).
 
+use crate::bell;
 use crate::diag;
 use crate::engine::{self, Answer, LearnAuth, Owner, OwnerDll};
 use crate::guard;
@@ -405,7 +406,8 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
         Accept::VersionMismatch(seq) => return last_word(port, ver, seq, &ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
         Accept::Drop => return,
     };
-    let ClientMsg::Hello { app_id, build_hash, .. } = &*hello else { return };
+    let ClientMsg::Hello { app_id, build_hash, tid, .. } = &*hello else { return };
+    let tid = *tid;
     // The DLL draws less when the builds differ, whatever the protocol: `engine::core_settings` keeps the core to that.
     let dll = OwnerDll { ver, same_build: *build_hash == proto::BUILD_HASH };
     // F8: hash `Hello.app_id` immediately using per-boot random key and discard plaintext before storing connection state.
@@ -416,6 +418,8 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
         return last_word(port, ver, seq, &ServerMsg::NotReady);
     }
     let Some(_slot) = Slot::take(client.who.clone()) else { return last_word(port, ver, seq, &ServerMsg::Refuse { reason: proto::REFUSE_LIMIT }) };
+    // For the doorbell, until this function is left in any way: before `drop_connection`, so a finished job of a connection that has ended rings nowhere.
+    let _bell = bell::open(conn, client.pid, tid);
     if client.app_container {
         timing::record(timing::EV_HOST_APPCONTAINER, 1, 1);
     }
