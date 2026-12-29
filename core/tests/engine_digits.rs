@@ -880,6 +880,54 @@ fn review_p3_3_the_learning_key_of_an_item_after_buffered_digits() {
     assert!(buffered.iter().all(|c| !c.starts_with("下午")), "the word before the digits is not the key: {buffered:?}");
 }
 
+/// A provisional digit score must not turn ㄅ into "10" while the user is still typing ㄅㄢ.
+#[test]
+fn a_complete_digit_row_reading_stays_phonetic_until_the_next_key() {
+    let mut e = eng();
+    e.set_prediction(true).unwrap();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for prefix in ["", "S-o S-k _", "s u 3 c l 3"] {
+            e.reset(ResetMode::Discard);
+            let before = if prefix.is_empty() { String::new() } else { run(&mut e, prefix).preedit };
+            let o = run(&mut e, "1 0");
+            assert_eq!(o.preedit, format!("{before}ㄅㄢ"), "scheme={scheme}");
+            assert_eq!(e.pending_units(), ["ㄅㄢ"]);
+            assert_eq!(e.unfinished_span(), (before.encode_utf16().count() as u32, 2));
+            assert!(o.commit.is_empty() && o.english_run_utf16_len == 0);
+            assert_eq!(e.digits_shown(), 0);
+            assert_eq!(run(&mut e, "BS").preedit, format!("{before}ㄅ"));
+            assert_eq!(run(&mut e, "0 _").preedit, format!("{before}班"));
+        }
+    }
+    for (keys, reading) in [("1 0 3", "ㄅㄢˇ"), ("1 0 4", "ㄅㄢˋ")] {
+        e.reset(ResetMode::Discard);
+        run(&mut e, keys);
+        assert_eq!(e.syllables(), [reading]);
+    }
+    e.reset(ResetMode::Discard);
+    assert_eq!(run(&mut e, "1 0 0 BS").preedit, "ㄅㄢ");
+}
+
+#[test]
+fn phonetic_preview_does_not_consume_numbers_or_force_a_tone() {
+    let mut e = eng();
+    for (keys, number) in [("1 0", "10"), ("1 0 0", "100"), ("1 0 . 5", "10.5"), ("1 0 / 2", "10/2"), ("2 0 2 6", "2026"), ("1 0 2 4", "1024")] {
+        assert_eq!(run(&mut e, &format!("{keys} Enter")).commit, number);
+    }
+    e.set_left_context("第");
+    assert_eq!(run(&mut e, "1 0").preedit, "10");
+    assert_eq!(run(&mut e, "Enter").commit, "10");
+    e.set_left_context("");
+    e.set_english_raw_preedit(true).unwrap();
+    assert_eq!(run(&mut e, "1 0").preedit, "10");
+    assert_eq!(run(&mut e, "_").preedit, "班");
+    e.reset(ResetMode::Discard);
+    e.set_english_raw_preedit(false).unwrap();
+    e.set_ascii(true).unwrap();
+    assert_eq!(run(&mut e, "1 0 Enter").commit, "10");
+}
+
 /// ↑ is not in docs/spec/english-mixed.md §7.4's list of boundary keys; behind an unfinished syllable it changes nothing today, so it changes nothing in a run.
 #[test]
 fn review_p4_1_up_does_nothing_in_a_run() {

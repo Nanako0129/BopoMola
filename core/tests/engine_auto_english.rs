@@ -1,9 +1,8 @@
 //! docs/spec/english-mixed.md §16: English or Zhuyin at the closing key. The engine as the App builds it (`Engine::new` + `load_lm`, mixing on,
 //! overwrite off, key order on, reversal guard on) with the synthetic table core/tests/fixtures/english-tiny.tsv loaded through the tool hook
-//! (the tests build their engines on a temporary data folder with the tiny table, not on data/lexicon, which ships english.tsv:
-//! `the_data_folder_decides_what_ships` checks that one).
+//! (the comparison tests replace the English table; the word-boundary tests use the shipped table).
 
-use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, Revert, MOD_SHIFT};
 use core::english_auto::{lp_z, takes_english, AutoTable, Params, KAPPA, KAPPA_DUP, KAPPA_REV, THETA};
 use std::path::{Path, PathBuf};
 
@@ -28,12 +27,16 @@ fn the_mapped_run_maps_the_prediction_index() {
 fn fixture() -> PathBuf {
     root().join("core/tests/fixtures/english-tiny.tsv")
 }
-/// The App's engine without any English table (whatever the data folder holds).
-fn plain() -> Engine {
+fn shipped() -> Engine {
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
     e.set_english(true).unwrap();
     e.set_english_overwrite(false).unwrap();
+    e
+}
+/// The App's engine without any English table (whatever the data folder holds).
+fn plain() -> Engine {
+    let mut e = shipped();
     e.set_auto_table(None);
     e
 }
@@ -59,12 +62,88 @@ fn key_of(tok: &str) -> Key {
         "Left" => Key::new(KeyKind::Left),
         "Right" => Key::new(KeyKind::Right),
         "Enter" => Key::new(KeyKind::Enter),
+        t if t.starts_with("S-") => Key::ch(t[2..].chars().next().unwrap(), MOD_SHIFT),
         t => Key::ch(t.chars().next().unwrap(), 0),
     }
 }
 fn run(e: &mut Engine, script: &str) -> Output {
     script.split_whitespace().map(|t| e.key(key_of(t)).unwrap()).last().expect("a script")
 }
+
+/// A word and the next syllable share one key record under the app defaults. In a Shift run the
+/// same boundary may be *inside* the longest possible tail (the b of GitHub is also ㄖ).
+#[test]
+fn an_english_word_does_not_take_the_first_zhuyin_syllable_with_it() {
+    let mut e = shipped();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for (keys, word, reading) in [
+            ("h e l l o s u 3", "hello", "ㄋㄧˇ"),
+            ("o k s u 3", "ok", "ㄋㄧˇ"),
+            ("o k g 4", "ok", "ㄕˋ"),
+            ("o k w 8 _", "ok", "ㄊㄚ"),
+            ("h i s u 3", "hi", "ㄋㄧˇ"),
+            ("h e l l o 1 0 _", "hello", "ㄅㄢ"),
+            ("h e l l o 1 0 4", "hello", "ㄅㄢˋ"),
+            ("t e s t j i 3", "test", "ㄨㄛˇ"),
+            ("t e s t 5 k 4", "test", "ㄓㄜˋ"),
+            ("t e s t 2 k 7", "test", "ㄉㄜ˙"),
+            ("S-g i t S-h u b j i 3", "GitHub", "ㄨㄛˇ"),
+            ("S-u n i t y j i 3", "Unity", "ㄨㄛˇ"),
+            ("S-g o o g l e 2 u 0 3", "Google", "ㄉㄧㄢˇ"),
+            ("S-a f u 0 6", "A", "ㄑㄧㄢˊ"),
+            ("S-o S-k g 4", "OK", "ㄕˋ"),
+            ("S-o S-k w 8 _", "OK", "ㄊㄚ"),
+            ("g i t h u b g 4", "github", "ㄕˋ"),
+        ] {
+            e.reset(ResetMode::Discard);
+            let o = run(&mut e, keys);
+            assert_eq!(e.syllables(), [format!("_punct_{word}"), reading.to_string()], "{keys} scheme={scheme} -> {}", o.preedit);
+            assert!(e.english_split() && o.commit.is_empty() && o.english_run_utf16_len == 0);
+            assert!(e.pending_units().is_empty());
+        }
+        e.reset(ResetMode::Discard);
+        assert_eq!(run(&mut e, "h e l l o s u 3 c l 3 Enter").commit, "hello你好");
+        assert_eq!(run(&mut e, "h e l l o s u BS u 3 c l 3 Enter").commit, "hello你好");
+        assert_eq!(run(&mut e, "h e l l o 1 0 BS 0 _ Enter").commit, "hello班");
+    }
+}
+
+#[test]
+fn word_boundaries_respect_explicit_english_and_whole_words() {
+    let mut e = shipped();
+    for (keys, word) in [
+        ("f e e l", "feel"), ("k e e p", "keep"), ("t e s t", "test"), ("m e e t i n g", "meeting"),
+        ("S-w i n 1 0", "Win10"), ("S-w i n d o w s 8", "Windows8"), ("r u s t 8", "rust8"),
+        ("S-r u s t 3", "Rust3"), ("S-a 1 2 3", "A123"), ("S-g t a 6", "Gta6"),
+    ] {
+        e.reset(ResetMode::Discard);
+        let o = run(&mut e, &format!("{keys} _"));
+        assert_eq!(o.preedit, word, "{keys}");
+        assert!(!e.english_split());
+    }
+    e.reset(ResetMode::Discard);
+    let o = run(&mut e, "h e l l o s u 3 Down");
+    assert_eq!(o.candidates.first().map(String::as_str), Some("hellosu3"));
+    assert_eq!(run(&mut e, "Enter").preedit, "hellosu3");
+    // Correcting an initial in place can look exactly like a common abbreviation
+    // followed by a real syllable. Keep the corrected initial on the Chinese side.
+    for (keys, reading) in [("t r u , 6", "ㄐㄧㄝˊ"), ("d s u 0 6", "ㄋㄧㄢˊ"), ("r e j i 3", "ㄍㄨㄛˇ")] {
+        e.reset(ResetMode::Discard);
+        run(&mut e, keys);
+        assert_eq!(e.syllables(), [reading], "{keys}");
+        assert!(!e.english_split());
+    }
+    e.reset(ResetMode::Discard);
+    e.set_ascii(true).unwrap();
+    assert_eq!(run(&mut e, "h e l l o s u 3").preedit, "hellosu3");
+    e.set_ascii(false).unwrap();
+    assert_eq!(run(&mut e, "s u 3 c l 3 Enter").commit, "hellosu3你好");
+    e.set_english_auto(false).unwrap();
+    assert_eq!(run(&mut e, "h e l l o s u 3").preedit, "hellosu3");
+    assert!(!e.english_split());
+}
+
 /// Every key's (preedit, commit, units, run length): what "the same engine" compares.
 fn trace(e: &mut Engine, script: &str) -> Vec<(String, String, Vec<String>, u32)> {
     let mut out = Vec::new();

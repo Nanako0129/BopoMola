@@ -1492,13 +1492,14 @@ fn rule_1m_passes_through_during_run_drun_and_ascii() {
         let o = k(&mut app, key);
         assert!(!o.handled && o.commit.is_empty() && o.preedit == "A", "run active: {:?} mod {} passes through", key.ch, key.modifiers);
 
-        // 2. Open digit run (`1` + `0` -> `drun` active with `"10"`).
-        app.reset(ResetMode::Discard);
-        k(&mut app, Key::ch('1', 0));
-        let drun_out = k(&mut app, Key::ch('0', 0));
-        assert_eq!(drun_out.preedit, "10");
-        let o = k(&mut app, key);
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "10", "drun active: {:?} mod {} passes through", key.ch, key.modifiers);
+        // 2. Open digit run, both during the phonetic preview and with a number.
+        for (digits, shown) in [("10", "ㄅㄢ"), ("100", "100")] {
+            app.reset(ResetMode::Discard);
+            let out = digits.chars().map(|d| k(&mut app, Key::ch(d, 0))).last().unwrap();
+            assert_eq!(out.preedit, shown);
+            let o = k(&mut app, key);
+            assert!(!o.handled && o.commit.is_empty() && o.preedit == shown, "drun active: {:?} mod {} passes through", key.ch, key.modifiers);
+        }
 
         // 3. ASCII state (`set_ascii(true)`).
         app.reset(ResetMode::Discard);

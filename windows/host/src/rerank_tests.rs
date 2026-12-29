@@ -1836,6 +1836,23 @@ fn w3_mixed_english_digits_and_run_utf16_forwarding() {
     let o_dig = type_keys(a, "5 0 6 enter");
     check(o_dig.commit == w("506") && o_dig.preedit.is_empty(), "digit layer commits 506");
     engine::release(a);
+
+    // No separator after the English word. The first tone key belongs to the
+    // Chinese syllable, even with the default same-column overwrite policy.
+    let mixed = type_keys(a, "h e l l o s u 3 c l 3");
+    check(mixed.preedit == w("hello你好") && mixed.english_run_utf16_len == 0 && mixed.commit.is_empty(), "English then two syllables");
+    engine::release(a);
+
+    let preview = type_keys(a, "1 0");
+    check(
+        preview.preedit == w("ㄅㄢ") && preview.unfinished_span_utf16_start == 0
+            && preview.unfinished_span_utf16_len == 2 && preview.commit.is_empty(),
+        "two numeric keys still show an unfinished syllable",
+    );
+    check(type_keys(a, "space").preedit == w("班"), "Space closes the first tone");
+    engine::release(a);
+    check(type_keys(a, "1 0 4").preedit == w("辦"), "the preview still takes a fourth tone");
+    engine::release(a);
 }
 
 #[test]

@@ -6386,14 +6386,13 @@ impl Engine {
         table.starts(u, &syl).then(|| (u.to_string(), syl))
     }
 
-    /// The split `mixed_split` found: U becomes an English token, the syllable a finished syllable behind it, the run closes; the decoder
-    /// then has the table's word behind the token as behind any other (`mixed_edges`).
-    fn run_split(&mut self, u: String, syl: String, tone: usize) -> Result<Output, EngineError> {
-        // docs/spec/english-mixed.md §4.3: the keys as an English word (a tone key that closed the run is one of them, Space is not).
-        let mut keys = self.take_run_shown();
+    /// Keep the two parts together at the unit cap. A new, inferred boundary can also
+    /// be undone from Down, using the same whole-word item as a mixed-word split.
+    fn run_split(&mut self, u: String, syl: String, tone: usize, inferred: bool) -> Result<Output, EngineError> {
+        let mut keys = if self.run.is_empty() { std::mem::take(&mut self.typed) } else { self.take_run_shown() };
         keys.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
         let lower = keys.to_ascii_lowercase();
-        let word = english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
+        let word = inferred || english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
@@ -6928,8 +6927,18 @@ impl Engine {
             KeyKind::Char if m == 0 => Layout::Standard.tone_of(k.ch),
             _ => None,
         };
-        if let Some((t, (u, syl))) = closing.and_then(|t| Some((t, self.mixed_split(t)?))) {
-            return self.run_split(u, syl, t);
+        if let Some(t) = closing {
+            let tail = self.word_tail(t);
+            // An explicit mixed word (A + 錢) wins. Only prefer a longer name if
+            // replay necessarily discarded keys to make that syllable (G(oogle) + 點).
+            if let Some((u, syl)) = self.mixed_split(t).filter(|(u, _)| {
+                self.run.len() - u.len() <= 3 || tail.as_ref().is_none_or(|(word, _)| word.len() <= u.len())
+            }) {
+                return self.run_split(u, syl, t, false);
+            }
+            if let Some((word, syl)) = tail {
+                return self.run_split(word, syl, t, true);
+            }
         }
         if k.kind == KeyKind::Char
             && (m == 0 || m == MOD_SHIFT || (self.key_scheme == 1 && m == (MOD_SHIFT | MOD_CAPSLOCK)))
@@ -12401,6 +12410,11 @@ impl Engine {
                 self.pred_dirty = true;
             } else if let Some(t) = tone {
                 if self.pend_prev.is_empty() {
+                    if plain {
+                        if let Some((word, syl)) = self.word_tail(t) {
+                            return self.run_split(word, syl, t, true);
+                        }
+                    }
                     if t == 0 && plain && self.space_behavior != 0 && !row_space && !self.space_hold {
                         return self.finish_syllable_then_pref_space(old); // docs/spec/keys-and-composition.md §4.1.4
                     }
@@ -12414,7 +12428,11 @@ impl Engine {
                 }
                 // docs/spec/english-mixed.md §17: with the raw keys shown, Backspace takes the last key shown; what is left is the Zhuyin
                 // replay of the other keys, as if only they had been typed (columns, shadow, record and the §16.1 counts).
-                if self.raw_preedit_shown() && self.pend_prev.is_empty() {
+                // Likewise while correcting a syllable after a word: keeping only the
+                // last key of each column would erase the whole English prefix.
+                if self.pend_prev.is_empty() && (self.raw_preedit_shown()
+                    || (self.typed.len() >= 4 && (0..TONE_MARKS.len()).any(|t| self.word_tail(t).is_some())))
+                {
                     let mut keys = self.typed.clone();
                     keys.pop();
                     if let Some(r) = self.replay(&keys).filter(|r| r.done.is_empty()) {
