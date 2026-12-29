@@ -15452,12 +15452,22 @@ mod tests {
                 svc.poll_sync();
                 Self { svc, ctx_obj, ctx, host }
             }
-            /// The host's answer to the first poll: a composition the rerank changed.
+            /// The host's answer to the first poll: a composition the rerank changed, and nothing more to come.
             fn has_result(self) -> Self {
+                self.says(1, Self::changed(), false)
+            }
+            /// The host's answer to the first poll: the job is not done. (Without an answer the poll would time out and the wait end.)
+            fn still_running(self) -> Self {
+                self.says(1, shanjie_win_proto::PollResult::Running, true)
+            }
+            fn changed() -> shanjie_win_proto::PollResult {
                 let out = Out { preedit: "你好".encode_utf16().collect(), cursor_utf16: 2, ..empty_out() };
-                let what = shanjie_win_proto::PollResult::Snapshot { snap: 1, out };
-                let polled = shanjie_win_proto::Polled { config_gen: 0, pending: false, pred_pending: false, what };
-                let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Polled(polled)).unwrap();
+                shanjie_win_proto::PollResult::Snapshot { snap: 1, out }
+            }
+            /// The answer to poll number `seq`; `more`: a prediction is still being computed.
+            fn says(self, seq: u64, what: shanjie_win_proto::PollResult, more: bool) -> Self {
+                let polled = shanjie_win_proto::Polled { config_gen: 0, pending: false, pred_pending: more, what };
+                let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Polled(polled)).unwrap();
                 self.host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
                 self
             }
@@ -15816,7 +15826,7 @@ mod tests {
         #[test]
         fn doorbell_window_is_not_made_inside_a_session() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let w = Waiting::new();
+            let w = Waiting::new().still_running();
             crate::bell::destroy();
             let session = poll::Frame::session();
             w.svc.poll_sync();
@@ -15832,7 +15842,7 @@ mod tests {
         fn doorbell_window_is_not_made_from_a_click_on_our_own_window() {
             use windows::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext};
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let w = Waiting::new();
+            let w = Waiting::new().still_running();
             crate::bell::destroy();
             let click = poll::Frame::own_window();
             w.svc.poll_sync();
@@ -16063,12 +16073,11 @@ mod tests {
         fn doorbell_message_runs_one_tick_only_when_free() {
             use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NULL, WM_USER};
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let w = Waiting::new().has_result();
+            let w = Waiting::new().says(1, Waiting::changed(), true).says(2, shanjie_win_proto::PollResult::Running, true);
             assert_eq!(rung(&w, 0), 1);
             assert_eq!((w.row(), w.svc.last_preedit.borrow().1), ((false, false), 2), "asked, written and drawn in the one message");
             assert!(w.svc.poller.borrow().armed() && w.svc.poll_timer_armed.get(), "the timer goes on as before");
             assert_eq!(rung(&w, 0xDEAD), 1, "the parameters are not looked at");
-            assert_eq!(rung(&w, 0), 0, "a third within 10 ms");
             w.end();
 
             for frame in [poll::Frame::enter, poll::Frame::session, poll::Frame::own_window] {
@@ -16091,6 +16100,15 @@ mod tests {
             w.svc.poll_ended();
             assert_eq!((w.svc.bell_rang(), rung(&w, 0)), (poll::Ring::NotArmed, 0), "nothing is waited for");
             w.end();
+        }
+
+        /// The gate remembers between two messages, and every thread has its own.
+        #[test]
+        fn doorbell_the_gate_belongs_to_the_thread() {
+            let now = Instant::now();
+            let ring = move || crate::bell::gate_ring(Some(true), 0, || false, now);
+            assert_eq!([ring(), ring(), ring()], [poll::Ring::Run, poll::Ring::Run, poll::Ring::TooSoon]);
+            assert_eq!(std::thread::spawn(ring).join().unwrap(), poll::Ring::Run);
         }
 
         /// With the candidate window open, a result may change the row a key in the queue is about to choose from.
@@ -16163,7 +16181,7 @@ mod tests {
             assert_eq!((w.svc.last_preedit.borrow().1, w.row().0), (2, false));
             w.end();
 
-            let w = Waiting::new();
+            let w = Waiting::new().still_running();
             rings.borrow_mut().clear();
             let (svc, log) = (w.svc.clone(), rings.clone());
             *w.ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || log.borrow_mut().push(svc.bell_rang())));
