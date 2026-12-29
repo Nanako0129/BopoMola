@@ -70,7 +70,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 #[cfg(windows)]
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentThreadId, InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
     CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, STARTUPINFOEXW, STARTUPINFOW,
 };
@@ -79,16 +79,18 @@ use windows::Win32::System::Variant::VARIANT;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 #[cfg(windows)]
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+#[cfg(windows)]
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
     ITfCompositionSink_Impl, ITfContext, ITfContextView, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfFnConfigure, ITfFnConfigure_Impl,
     ITfFunction, ITfFunctionProvider, ITfFunctionProvider_Impl, ITfFunction_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
     ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
     ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfUIElementMgr, TfLayoutCode, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
+    GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
 };
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow, KillTimer, SetTimer, USER_TIMER_MINIMUM};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow, KillTimer, SetTimer, USER_TIMER_MINIMUM};
 #[cfg(windows)]
 use windows_core::{implement, ComObject, Error, IUnknown, IUnknownImpl, Interface, Ref, Result, GUID};
 
@@ -106,6 +108,41 @@ const _: () = {
     assert!(FLAG_EXTENDED_STARTUPINFO_PRESENT == EXTENDED_STARTUPINFO_PRESENT.0);
     assert!(WIN32_ERROR_ACCESS_DENIED == ERROR_ACCESS_DENIED.0);
 };
+
+/// Pure decision for suppressing TIP-owned `WS_EX_TOPMOST` D2D auxiliary popups (`modehint`,
+/// `cand::show_hint`, and passive prediction rows that bypass `ITfUIElementMgr`) when the host
+/// is in UILess mode (`TF_TMAE_UIELEMENTENABLEDONLY` or active `HostDraws` UIElement session) or
+/// running Direct3D exclusive fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`).
+pub(crate) const fn should_suppress_d2d_popups(uiless_thread: bool, host_draws_ui: bool, d3d_fullscreen: bool) -> bool {
+    uiless_thread || host_draws_ui || d3d_fullscreen
+}
+
+/// Pure decision for suppressing the D2D fallback popup when an interactive candidate list
+/// (`selected.is_some()`) gets `Decision::DrawD2D` from `ITfUIElementMgr` (or has no manager).
+/// Excludes `host_draws_ui` because the current `update_or_begin` call just chose `DrawD2D`.
+pub(crate) const fn should_suppress_d2d_cand_fallback(uiless_thread: bool, d3d_fullscreen: bool) -> bool {
+    uiless_thread || d3d_fullscreen
+}
+
+/// True iff Windows reports Direct3D exclusive fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) and the
+/// foreground window belongs to this host process. Prevents `WS_EX_TOPMOST` D2D popups from kicking
+/// exclusive-fullscreen games back to the desktop while never affecting unrelated desktop applications.
+#[cfg(windows)]
+fn is_d3d_fullscreen_process() -> bool {
+    // SAFETY: plain read-only Win32 queries with zero `SendMessage` and zero `RefCell` borrows.
+    unsafe {
+        if SHQueryUserNotificationState() != Ok(QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut fg_pid = 0u32;
+        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        fg_pid != 0 && fg_pid == GetCurrentProcessId()
+    }
+}
 
 /// Computes the primary `CreateProcessW` flags for launching `shanjie-settings.exe`:
 /// always `CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB`, plus
@@ -1887,6 +1924,11 @@ pub struct TextService {
     thread_mgr: RefCell<Option<ITfThreadMgr>>,
     /// False before `ActivateEx`, after `Deactivate`, and in secure mode: the TIP does nothing.
     active: Cell<bool>,
+    /// True when `ActivateEx` received `TF_TMAE_UIELEMENTENABLEDONLY` (UILess-only thread).
+    uiless_thread: Cell<bool>,
+    /// True after `ITfUIElementMgr::BeginUIElement` returned `bshow == FALSE` (`Decision::HostDraws`)
+    /// on this activation; cleared on `Decision::DrawD2D` from a live `ITfUIElementMgr` or on `Deactivate`.
+    host_draws_ui: Cell<bool>,
     key_sink_on: Cell<bool>,
     /// True when `ITfKeystrokeMgr::PreserveKey` registered `Ctrl+Alt+G` down/up on this thread.
     simplified_key_preserved: Cell<bool>,
@@ -2279,6 +2321,8 @@ impl TextService {
             tid: Cell::new(0),
             thread_mgr: RefCell::new(None),
             active: Cell::new(false),
+            uiless_thread: Cell::new(false),
+            host_draws_ui: Cell::new(false),
             key_sink_on: Cell::new(false),
             simplified_key_preserved: Cell::new(false),
             simplified_key_up_preserved: Cell::new(false),
@@ -4048,6 +4092,46 @@ impl TextService_Impl {
         self.thread_mgr.borrow().as_ref().and_then(|m| m.cast::<ITfUIElementMgr>().ok())
     }
 
+    fn suppresses_d2d_popups(&self) -> bool {
+        should_suppress_d2d_popups(self.uiless_thread.get(), self.host_draws_ui.get(), is_d3d_fullscreen_process())
+    }
+
+    fn show_mode_hint(&self, target: modehint::HintTarget, ascii: bool) {
+        if !self.suppresses_d2d_popups() {
+            modehint::show(target, ascii);
+        }
+    }
+
+    fn show_full_width_hint(&self, target: modehint::HintTarget, full_width: bool) {
+        if !self.suppresses_d2d_popups() {
+            modehint::show_full_width(target, full_width);
+        }
+    }
+
+    fn show_simplified_hint(&self, target: modehint::HintTarget, simplified: bool) {
+        if !self.suppresses_d2d_popups() {
+            modehint::show_simplified(target, simplified);
+        }
+    }
+
+    fn present_cand(
+        &self,
+        mgr: Option<&ITfUIElementMgr>,
+        show: cand::Show,
+        on_action: Option<cand::ActionCb>,
+        retain: bool,
+    ) -> cand::PresentResult {
+        let d3d_fullscreen = is_d3d_fullscreen_process();
+        let uiless_thread = self.uiless_thread.get();
+        let suppress_passive = should_suppress_d2d_popups(uiless_thread, self.host_draws_ui.get(), d3d_fullscreen);
+        let suppress_fallback = should_suppress_d2d_cand_fallback(uiless_thread, d3d_fullscreen);
+        let res = cand::present_ui_with_options(mgr, show, on_action, retain, suppress_passive, suppress_fallback);
+        if let Some(decision) = res.ui_decision {
+            self.host_draws_ui.set(decision == uielem::Decision::HostDraws);
+        }
+        res
+    }
+
     fn apply_row_action(&self, action: RowAction<PopupShow>) {
         self.clear_layout_retry();
         let keypad_open = keypad::is_open();
@@ -4102,7 +4186,8 @@ impl TextService_Impl {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
-                let (visible, needs_retry, retained) = cand::present_ui_with_retain(mgr.as_ref(), show, Some(cb), retain);
+                let cand::PresentResult { visible, needs_retry, retained, .. } =
+                    self.present_cand(mgr.as_ref(), show, Some(cb), retain);
                 if needs_retry {
                     if let Some(retry_show) = retained {
                         if let Some((comp_key, ctx_key)) = comp_keys {
@@ -4141,13 +4226,17 @@ impl TextService_Impl {
             }
             ApplyEffect::Show(PopupShow::Hint(shown)) => {
                 self.kill_inertia_timer();
-                let passes = matches!(shown.hint, Hint::WordResult(_));
-                cand::show_hint(shown);
-                if passes {
-                    if let Ok(mut pr) = self.presentation.try_borrow_mut() {
-                        pr.hide_at(client::now_ms() + u64::from(modehint::AUTO_HIDE_MS));
+                if self.suppresses_d2d_popups() {
+                    cand::hide();
+                } else {
+                    let passes = matches!(shown.hint, Hint::WordResult(_));
+                    cand::show_hint(shown);
+                    if passes {
+                        if let Ok(mut pr) = self.presentation.try_borrow_mut() {
+                            pr.hide_at(client::now_ms() + u64::from(modehint::AUTO_HIDE_MS));
+                        }
+                        self.arm_inertia_timer(modehint::AUTO_HIDE_MS);
                     }
-                    self.arm_inertia_timer(modehint::AUTO_HIDE_MS);
                 }
             }
             ApplyEffect::RetainInert => {
@@ -4580,6 +4669,9 @@ impl TextService_Impl {
     }
 
     fn show_idle_mode_hint(&self, ctx: &ITfContext, ascii: bool) {
+        if self.suppresses_d2d_popups() {
+            return;
+        }
         let target = Rc::new(Cell::new(None));
         let (t2, ctx2) = (target.clone(), ctx.clone());
         let granted = doc::request(ctx, self.tid.get(), doc::SYNC_READ, move |ec| {
@@ -4588,7 +4680,7 @@ impl TextService_Impl {
         });
         if granted.is_ok() {
             if let Some(hint_target) = target.take() {
-                modehint::show(hint_target, ascii);
+                self.show_mode_hint(hint_target, ascii);
             }
         }
     }
@@ -4735,7 +4827,7 @@ impl TextService_Impl {
                     self.sync_langbar_icon(false);
                     if let Some(adopted_fw) = full_width_out_adopted(client::config(), o.config_gen, o.full_width) {
                         if let Some(hint_target) = target.take() {
-                            modehint::show_full_width(hint_target, adopted_fw);
+                            self.show_full_width_hint(hint_target, adopted_fw);
                         }
                     }
                 }
@@ -4867,7 +4959,7 @@ impl TextService_Impl {
                 self.sync_langbar_icon(true);
                 if let Some(adopted_fw) = full_width_out_adopted(client::config(), o.config_gen, o.full_width) {
                     if let Some(hint_target) = target.take() {
-                        modehint::show_full_width(hint_target, adopted_fw);
+                        self.show_full_width_hint(hint_target, adopted_fw);
                     }
                 }
             }
@@ -4901,7 +4993,7 @@ impl TextService_Impl {
                 && client::conn_gen() == saved_conn_gen
                 && full_width_out_adopted(client::config(), saved_cfg_gen, on) == Some(on)
             {
-                modehint::show_full_width(target, on);
+                self.show_full_width_hint(target, on);
             }
         }
     }
@@ -5057,7 +5149,7 @@ impl TextService_Impl {
                     self.sync_langbar_icon(true);
                     if should_show_simplified_popup(prev_simplified, cfg.simplified_output) {
                         if let Some(hint_target) = target.take() {
-                            modehint::show_simplified(hint_target, cfg.simplified_output);
+                            self.show_simplified_hint(hint_target, cfg.simplified_output);
                         }
                     }
                 }
@@ -5118,7 +5210,8 @@ impl TextService_Impl {
                     svc_obj.handle_cand_action(act);
                 });
                 let mgr = self.svc.ui_elem_mgr();
-                cand::present_ui_with_retain(mgr.as_ref(), show, Some(cb), true)
+                let res = self.svc.present_cand(mgr.as_ref(), show, Some(cb), true);
+                (res.visible, res.needs_retry, res.retained)
             }
             fn store_resumed_cand(&mut self, needs_retry: bool, retained: Option<cand::Show>) {
                 if needs_retry {
@@ -6071,7 +6164,7 @@ impl TextService_Impl {
                     cand::prewarm();
                 }
                 if let Some(hint_target) = finish_set_ascii(self.svc, true, o) {
-                    modehint::show(hint_target, new_on);
+                    self.svc.show_mode_hint(hint_target, new_on);
                 }
                 Ok(())
             }
@@ -6172,11 +6265,16 @@ impl TextService_Impl {
             timing::record(timing::EV_ACTIVATE_THREAD, os_tid, os_tid);
             if flags & TF_TMAE_SECUREMODE != 0 {
                 self.active.set(false);
+                self.uiless_thread.set(false);
+                self.host_draws_ui.set(false);
                 timing::diag(timing::EV_ACTIVATE_SECURE);
                 return Ok(());
             }
+            self.uiless_thread.set(flags & TF_TMAE_UIELEMENTENABLEDONLY != 0);
+            self.host_draws_ui.set(false);
             // No connection here: the first key opens it (docs/spec/windows-tip.md §5.4).
             if let Err(e) = self.advise(&mgr, tid) {
+                self.uiless_thread.set(false);
                 self.unadvise();
                 timing::diag(timing::EV_ACTIVATE_ADVISE_FAILED);
                 return Err(e);
@@ -6496,6 +6594,8 @@ impl TextService_Impl {
             *self.last_focus_dim.borrow_mut() = None;
             *self.thread_mgr.borrow_mut() = None;
             self.last_openclose.set(true);
+            self.uiless_thread.set(false);
+            self.host_draws_ui.set(false);
             self.active.set(false);
             Ok(())
         })
@@ -7266,7 +7366,7 @@ impl TextService_Impl {
                         timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
                     } else if ok.get() {
                         if let Some(target) = hint_target.take() {
-                            modehint::show(target, true);
+                            self.show_mode_hint(target, true);
                         }
                     }
                     return Ok(granted.is_ok() && ok.get());
@@ -7543,9 +7643,9 @@ impl TextService_Impl {
         }
         if granted.is_ok() {
             if let Some((target, fw)) = o.fw_hint {
-                modehint::show_full_width(target, fw);
+                self.show_full_width_hint(target, fw);
             } else if let Some(hint_target) = o.mode_hint {
-                modehint::show(hint_target, ascii_mode);
+                self.show_mode_hint(hint_target, ascii_mode);
             }
         }
         if o.fw_changed {
@@ -8685,6 +8785,28 @@ mod tests {
             assert_eq!(settings_launch_fallback_flags(false, err), None, "unpackaged must not retry on error {err}");
             assert_eq!(settings_launch_fallback_flags(true, err), None, "packaged must not retry on error {err}");
         }
+    }
+
+    #[test]
+    fn d2d_popup_suppression_policy_matches_uiless_and_fullscreen_matrix() {
+        for uiless_thread in [false, true] {
+            for host_draws_ui in [false, true] {
+                for d3d_fullscreen in [false, true] {
+                    assert_eq!(
+                        should_suppress_d2d_popups(uiless_thread, host_draws_ui, d3d_fullscreen),
+                        uiless_thread || host_draws_ui || d3d_fullscreen
+                    );
+                }
+            }
+            for d3d_fullscreen in [false, true] {
+                assert_eq!(
+                    should_suppress_d2d_cand_fallback(uiless_thread, d3d_fullscreen),
+                    uiless_thread || d3d_fullscreen
+                );
+            }
+        }
+        assert!(!should_suppress_d2d_popups(false, false, false));
+        assert!(!should_suppress_d2d_cand_fallback(false, false));
     }
 
     fn rule21_out() -> Out {
@@ -14658,6 +14780,143 @@ mod tests {
             keypad::destroy();
             keypad::clear_test_categories();
             cand::destroy();
+        }
+
+        #[test]
+        fn uiless_suppresses_d2d_popups_and_recovers_on_draw_d2d() {
+            use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl};
+
+            #[implement(ITfUIElementMgr)]
+            struct SwitchableUiMgr {
+                host_draws: Cell<bool>,
+                next_id: Cell<u32>,
+                update_calls: Cell<u32>,
+                end_calls: Cell<u32>,
+            }
+            impl ITfUIElementMgr_Impl for SwitchableUiMgr_Impl {
+                fn BeginUIElement(&self, _p: Ref<'_, ITfUIElement>, pbshow: *mut BOOL, pid: *mut u32) -> Result<()> {
+                    let id = self.next_id.get();
+                    self.next_id.set(id + 1);
+                    // SAFETY: valid test out pointers.
+                    unsafe {
+                        *pbshow = BOOL::from(!self.host_draws.get());
+                        *pid = id;
+                    }
+                    Ok(())
+                }
+                fn UpdateUIElement(&self, _id: u32) -> Result<()> {
+                    self.update_calls.set(self.update_calls.get() + 1);
+                    Ok(())
+                }
+                fn EndUIElement(&self, _id: u32) -> Result<()> {
+                    self.end_calls.set(self.end_calls.get() + 1);
+                    Ok(())
+                }
+                fn GetUIElement(&self, _id: u32) -> Result<ITfUIElement> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+                fn EnumUIElements(&self) -> Result<IEnumTfUIElements> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+            }
+
+            let _lock = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            cand::destroy();
+            modehint::destroy();
+
+            let rect = RECT { left: 100, top: 100, right: 160, bottom: 124 };
+            let make_cand = |selected: Option<usize>| cand::Show {
+                rect: Some(rect),
+                owner: HWND::default(),
+                doc_mgr: None,
+                items: vec![vec![0x4F60], vec![0x597D]],
+                selected,
+                mode: if selected.is_some() {
+                    crate::candlayout::Mode::VerticalCand
+                } else {
+                    crate::candlayout::Mode::HorizontalPred
+                },
+                columns: 0,
+                keys: 0,
+                candidate_first: 0,
+                candidate_total: 2,
+                key_scheme: 1,
+                candidate_size: 0,
+                show_settings: false,
+                t_out: 0,
+                needs_layout_retry: false,
+                anchor_span: None,
+            };
+
+            let mgr_obj = ComObject::new(SwitchableUiMgr {
+                host_draws: Cell::new(true),
+                next_id: Cell::new(1),
+                update_calls: Cell::new(0),
+                end_calls: Cell::new(0),
+            });
+            let mgr: ITfUIElementMgr = mgr_obj.to_interface();
+
+            // 1. Thread activated with TF_TMAE_UIELEMENTENABLEDONLY: suppresses modehint, show_hint,
+            //    passive prediction rows, and DrawD2D fallback, while still serving HostDraws via UIElement.
+            let svc = ComObject::new(TextService::new());
+            svc.uiless_thread.set(true);
+
+            let make_hint = || modehint::HintTarget { rect, owner: HWND::default() };
+            svc.show_mode_hint(make_hint(), false);
+            svc.show_full_width_hint(make_hint(), true);
+            svc.show_simplified_hint(make_hint(), true);
+            assert!(modehint::window_for_test().is_none(), "UILess thread must not create modehint window");
+
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Hint(cand::HintShow {
+                hint: Hint::EnglishBreak,
+                rect,
+                owner: HWND::default(),
+                t_out: 0,
+                candidate_size: 0,
+            }))));
+            assert!(cand::window_for_test().is_none(), "UILess thread must not create hint popup window");
+
+            let passive_res = svc.present_cand(Some(&mgr), make_cand(None), None, false);
+            assert!(!passive_res.visible);
+            assert!(cand::window_for_test().is_none(), "UILess thread must suppress passive prediction D2D popup");
+
+            let host_res = svc.present_cand(Some(&mgr), make_cand(Some(0)), None, false);
+            assert!(host_res.visible);
+            assert_eq!(host_res.ui_decision, Some(uielem::Decision::HostDraws));
+            assert!(svc.host_draws_ui.get());
+            assert_eq!(mgr_obj.update_calls.get(), 1, "initial UpdateUIElement fired for HostDraws");
+            assert!(cand::window_for_test().is_none(), "HostDraws must not create D2D popup window");
+            cand::hide();
+
+            // DrawD2D fallback under TF_TMAE_UIELEMENTENABLEDONLY is suppressed cleanly without leaking active UIElement.
+            mgr_obj.host_draws.set(false);
+            let fallback_res = svc.present_cand(Some(&mgr), make_cand(Some(0)), None, false);
+            assert!(!fallback_res.visible, "TF_TMAE_UIELEMENTENABLEDONLY suppresses DrawD2D fallback");
+            assert!(!uielem::has_active(), "suppressed DrawD2D fallback must end UIElement cleanly");
+            assert!(cand::window_for_test().is_none());
+
+            // 2. Regular thread (uiless_thread == false) where a UILess sink previously set host_draws_ui = true:
+            //    passive prediction & modehint stay suppressed while host_draws_ui == true, then a later
+            //    BeginUIElement returning bshow == TRUE (DrawD2D) clears host_draws_ui and restores normal D2D.
+            svc.uiless_thread.set(false);
+            mgr_obj.host_draws.set(true);
+            let host_res2 = svc.present_cand(Some(&mgr), make_cand(Some(0)), None, false);
+            assert!(host_res2.visible && svc.host_draws_ui.get());
+            svc.show_mode_hint(make_hint(), true);
+            assert!(modehint::window_for_test().is_none(), "active HostDraws session suppresses modehint popup");
+            let passive_res2 = svc.present_cand(Some(&mgr), make_cand(None), None, false);
+            assert!(!passive_res2.visible && cand::window_for_test().is_none(), "active HostDraws session suppresses passive D2D");
+
+            mgr_obj.host_draws.set(false);
+            let recovered_res = svc.present_cand(Some(&mgr), make_cand(Some(0)), None, false);
+            assert!(recovered_res.visible, "live ITfUIElementMgr returning bshow == TRUE restores D2D drawing");
+            assert!(!svc.host_draws_ui.get(), "DrawD2D decision clears host_draws_ui");
+            assert!(cand::is_shown());
+
+            svc.deactivate().unwrap();
+            assert!(!svc.uiless_thread.get() && !svc.host_draws_ui.get());
+            cand::destroy();
+            modehint::destroy();
         }
     }
 }

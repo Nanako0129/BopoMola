@@ -15,6 +15,10 @@
 //!   cannot double-borrow panic.
 //! - `BeginUIElement` pre-fills `bshow = TRUE` and `elem_id = TF_INVALID_UIELEMENTID`; any error or invalid ID
 //!   clears the cache immediately, falls back to the DLL D2D window, and never calls `Update`/`End` on an invalid ID.
+//! - When `BeginUIElement` returns `bshow == FALSE`, `update_or_begin` marks TIP UI hidden (`ui_shown = false`) and
+//!   immediately calls `UpdateUIElement(elem_id)` per Microsoft TSF UILess Mode Overview so UILess sinks / CUAS read
+//!   the initial candidate list. `ITfUIElement::Show` / `IsShown` tracks only TIP UI visibility (`ui_shown`) without
+//!   invalidating `ITfCandidateListUIElement` getters (`active`).
 //! - `schedule_hide_later` uses an HWND-independent UI thread timer (`SetTimer(None, ...)`) bound to a monotonic
 //!   generation counter so UILess mode (`bshow == FALSE`, no D2D `HWND`) always calls `EndUIElement` once outside
 //!   the edit session, while a newer `show`/`BeginUIElement`/`hide_now`/`destroy` invalidates any stale timer.
@@ -95,7 +99,11 @@ struct Cache {
     selected: Option<usize>,
     columns: u8,
     doc_mgr: Option<ITfDocumentMgr>,
-    shown: bool,
+    /// True while this UIElement holds live candidate data (cleared only by `clear_and_zero`).
+    /// Independent of `ui_shown` so `ITfUIElement::Show(FALSE)` never breaks candidate getters.
+    active: bool,
+    /// True when the TIP's own D2D candidate window is shown (`ITfUIElement::Show` / `IsShown`).
+    ui_shown: bool,
     updated_flags: u32,
 }
 
@@ -106,7 +114,8 @@ impl Cache {
             selected: None,
             columns: 0,
             doc_mgr: None,
-            shown: false,
+            active: false,
+            ui_shown: false,
             updated_flags: 0,
         }
     }
@@ -122,7 +131,8 @@ impl Cache {
         self.selected = None;
         self.columns = 0;
         self.doc_mgr = None;
-        self.shown = false;
+        self.active = false;
+        self.ui_shown = false;
         self.updated_flags = 0;
     }
 
@@ -133,32 +143,43 @@ impl Cache {
         selected: usize,
         columns: u8,
         doc_mgr: Option<ITfDocumentMgr>,
+        default_ui_shown: bool,
     ) -> u32 {
-        let mut flags = 0u32;
-        let old_dm_raw = self.doc_mgr.as_ref().map(|d| d.as_raw());
-        let new_dm_raw = doc_mgr.as_ref().map(|d| d.as_raw());
-        if old_dm_raw != new_dm_raw {
-            flags |= TF_CLUIE_DOCUMENTMGR;
-        }
-        if self.items.len() != items.len() {
-            flags |= TF_CLUIE_COUNT;
-        }
-        if self.selected != Some(selected) {
-            flags |= TF_CLUIE_SELECTION;
-        }
-        if self.items != items {
-            flags |= TF_CLUIE_STRING;
-        }
-        let old_pages = page_starts_for(self.items.len(), self.columns);
-        let new_pages = page_starts_for(items.len(), columns);
-        if old_pages != new_pages {
-            flags |= TF_CLUIE_PAGEINDEX;
-        }
-        let old_cur = self.selected.map(|s| if self.columns == 0 { 0 } else { s / 9 });
-        let new_cur = Some(if columns == 0 { 0 } else { selected / 9 });
-        if old_cur != new_cur {
-            flags |= TF_CLUIE_CURRENTPAGE;
-        }
+        let was_active = self.active;
+        let updated_flags = if !was_active {
+            ALL_CLUIE_FLAGS
+        } else {
+            let mut flags = 0u32;
+            let old_dm_raw = self.doc_mgr.as_ref().map(|d| d.as_raw());
+            let new_dm_raw = doc_mgr.as_ref().map(|d| d.as_raw());
+            if old_dm_raw != new_dm_raw {
+                flags |= TF_CLUIE_DOCUMENTMGR;
+            }
+            if self.items.len() != items.len() {
+                flags |= TF_CLUIE_COUNT;
+            }
+            if self.selected != Some(selected) {
+                flags |= TF_CLUIE_SELECTION;
+            }
+            if self.items != items {
+                flags |= TF_CLUIE_STRING;
+            }
+            let old_pages = page_starts_for(self.items.len(), self.columns);
+            let new_pages = page_starts_for(items.len(), columns);
+            if old_pages != new_pages {
+                flags |= TF_CLUIE_PAGEINDEX;
+            }
+            let old_cur = self.selected.map(|s| if self.columns == 0 { 0 } else { s / 9 });
+            let new_cur = Some(if columns == 0 { 0 } else { selected / 9 });
+            if old_cur != new_cur {
+                flags |= TF_CLUIE_CURRENTPAGE;
+            }
+            if flags == 0 {
+                TF_CLUIE_SELECTION
+            } else {
+                flags
+            }
+        };
 
         // Zero previous strings before replacing them (R2).
         for old in &mut self.items {
@@ -168,8 +189,11 @@ impl Cache {
         self.selected = Some(selected);
         self.columns = columns;
         self.doc_mgr = doc_mgr;
-        self.shown = true;
-        self.updated_flags = if flags == 0 { TF_CLUIE_SELECTION } else { flags };
+        self.active = true;
+        if !was_active {
+            self.ui_shown = default_ui_shown;
+        }
+        self.updated_flags = updated_flags;
         self.updated_flags
     }
 }
@@ -198,9 +222,16 @@ impl CandUIElement {
         cache.selected = Some(selected);
         cache.columns = columns;
         cache.doc_mgr = doc_mgr;
-        cache.shown = true;
+        cache.active = true;
+        cache.ui_shown = true;
         cache.updated_flags = ALL_CLUIE_FLAGS;
         Self { cache: RefCell::new(cache) }.into()
+    }
+
+    fn set_ui_shown(&self, ui_shown: bool) {
+        if let Ok(mut c) = self.cache.try_borrow_mut() {
+            c.ui_shown = ui_shown;
+        }
     }
 
     pub fn clear_cache(&self) {
@@ -231,7 +262,9 @@ impl ITfUIElement_Impl for CandUIElement_Impl {
                 let Ok(mut c) = self.cache.try_borrow_mut() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                c.shown = bshow.as_bool();
+                // Per Microsoft TSF UILess Mode Overview, `Show`/`IsShown` indicates whether the TIP's own
+                // UI is shown and is unrelated to UIElement availability (`c.active`).
+                c.ui_shown = bshow.as_bool();
                 Ok(())
             },
             || self.clear_cache(),
@@ -244,7 +277,7 @@ impl ITfUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                Ok(BOOL::from(c.shown))
+                Ok(BOOL::from(c.active && c.ui_shown))
             },
             || self.clear_cache(),
         )
@@ -270,7 +303,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown {
+                if !c.active {
                     return Err(Error::from_hresult(E_FAIL));
                 }
                 c.doc_mgr.clone().ok_or_else(|| Error::from_hresult(E_FAIL))
@@ -285,6 +318,9 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
+                if !c.active {
+                    return Ok(0);
+                }
                 Ok(c.items.len() as u32)
             },
             || self.clear_cache(),
@@ -297,7 +333,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown {
+                if !c.active {
                     return Err(Error::from_hresult(E_FAIL));
                 }
                 match c.selected {
@@ -316,7 +352,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                     return Err(Error::from_hresult(E_FAIL));
                 };
                 let idx = uindex as usize;
-                if !c.shown || idx >= c.items.len() {
+                if !c.active || idx >= c.items.len() {
                     return Err(Error::from_hresult(E_INVALIDARG));
                 }
                 alloc_bstr_units(&c.items[idx])
@@ -334,7 +370,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                let (starts, page_cnt) = if c.shown {
+                let (starts, page_cnt) = if c.active {
                     page_starts_for(c.items.len(), c.columns)
                 } else {
                     ([0u32; 5], 0)
@@ -369,7 +405,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown || c.items.is_empty() {
+                if !c.active || c.items.is_empty() {
                     return Err(Error::from_hresult(E_FAIL));
                 }
                 let Some(sel) = c.selected.filter(|&s| s < c.items.len()) else {
@@ -564,7 +600,7 @@ pub fn update_or_begin(
             let updated = elem
                 .cache
                 .try_borrow_mut()
-                .map(|mut c| c.update(items, selected, columns, doc_mgr))
+                .map(|mut c| c.update(items, selected, columns, doc_mgr, !host_hides_d2d))
                 .is_ok();
             if !updated {
                 end_active();
@@ -600,12 +636,23 @@ pub fn update_or_begin(
     }
 
     let host_hides_d2d = !bshow.as_bool();
+    if host_hides_d2d {
+        elem.set_ui_shown(false);
+    }
     let _ = ACTIVE.try_with(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(Active { mgr: mgr.clone(), elem, elem_id, host_hides_d2d });
         }
     });
     if host_hides_d2d {
+        // Microsoft TSF UILess Mode Overview: UILess hosts decide `pbShow` in `BeginUIElement` and start
+        // reading candidate contents on `UpdateUIElement`. Call `UpdateUIElement` immediately with zero
+        // `RefCell` borrows held; on failure, end and fall back to DrawD2D.
+        // SAFETY: zero `RefCell` borrows held; `elem_id` is a valid active UIElement ID.
+        if unsafe { mgr.UpdateUIElement(elem_id) }.is_err() {
+            end_active();
+            return Decision::DrawD2D;
+        }
         Decision::HostDraws
     } else {
         Decision::DrawD2D
@@ -685,12 +732,30 @@ mod tests {
             // SetPageIndex(null, u32::MAX) -> E_NOTIMPL without dereferencing null
             assert_eq!((vtbl.SetPageIndex)(raw, std::ptr::null(), u32::MAX), E_NOTIMPL);
 
+            // Microsoft TSF UILess contract: Show(FALSE) hides only the TIP's own UI (`IsShown() == FALSE`)
+            // and MUST NOT invalidate candidate getters (`GetCount`/`GetSelection`/`GetString`/`GetPageIndex`/`GetCurrentPage`).
+            ui.Show(false).unwrap();
+            assert!(!ui.IsShown().unwrap().as_bool());
+            assert_eq!(iface.GetCount().unwrap(), 27);
+            assert_eq!(iface.GetSelection().unwrap(), 10);
+            assert_eq!(iface.GetCurrentPage().unwrap(), 1);
+            assert_eq!(iface.GetString(0).unwrap().to_string(), "候選0");
+            cnt = 0;
+            assert_eq!((vtbl.GetPageIndex)(raw, buf.as_mut_ptr(), 4, &mut cnt), S_OK);
+            assert_eq!(cnt, 3);
+            assert_eq!(&buf[..3], &[0, 9, 18]);
+            ui.Show(true).unwrap();
+            assert!(ui.IsShown().unwrap().as_bool());
+
             // After clear_cache() (simulating hide/hide_later while caller retains COM ref):
             obj.clear_cache();
             assert_eq!(iface.GetCount().unwrap(), 0);
             assert_eq!(iface.GetString(0).unwrap_err().code(), E_INVALIDARG);
             assert_eq!(iface.GetSelection().unwrap_err().code(), E_FAIL);
             assert_eq!(iface.GetCurrentPage().unwrap_err().code(), E_FAIL);
+            assert!(!ui.IsShown().unwrap().as_bool());
+            // Even if a retained COM caller invokes Show(TRUE) after clear_cache(), IsShown stays FALSE.
+            ui.Show(true).unwrap();
             assert!(!ui.IsShown().unwrap().as_bool());
         }
     }
@@ -701,6 +766,7 @@ mod tests {
         LeaveBShowUnchanged,
         InvalidId,
         HostDrawsAndReenter,
+        HostDrawsFailInitialUpdate,
     }
 
     #[implement(ITfUIElementMgr)]
@@ -711,6 +777,7 @@ mod tests {
         update_calls: Cell<u32>,
         end_calls: RefCell<Vec<u32>>,
         reentered_count: Cell<u32>,
+        update_reentered_count: Cell<u32>,
         retained: RefCell<Option<ITfCandidateListUIElement>>,
     }
 
@@ -723,6 +790,7 @@ mod tests {
                 update_calls: Cell::new(0),
                 end_calls: RefCell::new(Vec::new()),
                 reentered_count: Cell::new(0),
+                update_reentered_count: Cell::new(0),
                 retained: RefCell::new(None),
             }
             .into()
@@ -769,6 +837,7 @@ mod tests {
                     let cand: ITfCandidateListUIElement = elem.cast()?;
                     // SAFETY: live COM object, exercising synchronous ITfUIElementSink re-entrancy.
                     unsafe {
+                        elem.Show(false)?;
                         let cnt = cand.GetCount()?;
                         assert!(cnt > 0);
                         let s0 = cand.GetString(0)?;
@@ -789,11 +858,43 @@ mod tests {
                     }
                     Ok(())
                 }
+                MockBehavior::HostDrawsFailInitialUpdate => {
+                    let id = self.next_id.get();
+                    self.next_id.set(id + 1);
+                    if let Ok(elem) = pelement.ok() {
+                        if let Ok(cand) = elem.cast::<ITfCandidateListUIElement>() {
+                            *self.retained.borrow_mut() = Some(cand);
+                        }
+                    }
+                    // SAFETY: valid test out pointers.
+                    unsafe {
+                        *pbshow = FALSE;
+                        *pdwuielementid = id;
+                    }
+                    Ok(())
+                }
             }
         }
 
         fn UpdateUIElement(&self, _dwuielementid: u32) -> Result<()> {
             self.update_calls.set(self.update_calls.get() + 1);
+            if matches!(self.behavior.get(), MockBehavior::HostDrawsFailInitialUpdate) {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            if matches!(self.behavior.get(), MockBehavior::HostDrawsAndReenter) {
+                if let Some(cand) = self.retained.borrow().as_ref() {
+                    // SAFETY: querying retained live UIElement synchronously inside UpdateUIElement (like CUAS).
+                    unsafe {
+                        assert_eq!(cand.IsShown()?, FALSE, "TIP UI is hidden under HostDraws");
+                        assert!(cand.GetCount()? > 0);
+                        assert!(!cand.GetString(0)?.is_empty());
+                        assert_ne!(cand.GetUpdatedFlags()?, 0);
+                        let _ = cand.GetSelection()?;
+                        let _ = cand.GetCurrentPage()?;
+                    }
+                    self.update_reentered_count.set(self.update_reentered_count.get() + 1);
+                }
+            }
             Ok(())
         }
 
@@ -827,8 +928,9 @@ mod tests {
     }
 
     /// W8-07 & Blocker #1 / §3.1: Mock `ITfUIElementMgr` tests for E_FAIL fallback, untouched `pbShow` fallback,
-    /// `TF_INVALID_UIELEMENTID` guard, synchronous re-entrancy with `pbShow == FALSE`, HWND-independent
-    /// `hide_later` calling `EndUIElement` once, and stale `hide_later` generation protection.
+    /// `TF_INVALID_UIELEMENTID` guard, synchronous re-entrancy with `pbShow == FALSE` (including immediate initial
+    /// `UpdateUIElement` and `Show(FALSE)` preserving getters), HWND-independent `hide_later` calling `EndUIElement`
+    /// once, stale `hide_later` generation protection, and initial `UpdateUIElement` failure fallback.
     #[test]
     fn mock_ui_element_mgr_fallback_reentrancy_and_hide_later_generation() {
         let items = vec![w("你好"), w("泥好")];
@@ -842,10 +944,11 @@ mod tests {
         end_active();
         assert!(m_fail.end_calls.borrow().is_empty());
 
-        // 2. Untouched pbShow (pre-filled TRUE) -> DrawD2D, EndUIElement called once on close.
+        // 2. Untouched pbShow (pre-filled TRUE) -> DrawD2D, no initial UpdateUIElement, EndUIElement called once on close.
         let m_untouched = MockMgr::new(MockBehavior::LeaveBShowUnchanged);
         let iface: ITfUIElementMgr = m_untouched.to_interface();
         assert_eq!(update_or_begin(Some(&iface), &items, 0, 0, None), Decision::DrawD2D);
+        assert_eq!(m_untouched.update_calls.get(), 0, "bshow == TRUE does not trigger spurious initial UpdateUIElement");
         assert!(has_active());
         end_active();
         assert_eq!(*m_untouched.end_calls.borrow(), vec![100]);
@@ -858,16 +961,19 @@ mod tests {
         end_active();
         assert!(m_inv.end_calls.borrow().is_empty());
 
-        // 4. pbShow == FALSE + synchronous re-entrancy + HWND-independent hide_later via SetTimer(None, ...).
+        // 4. pbShow == FALSE + synchronous re-entrancy + immediate initial UpdateUIElement + HWND-independent hide_later.
         let m_uiless = MockMgr::new(MockBehavior::HostDrawsAndReenter);
         let iface: ITfUIElementMgr = m_uiless.to_interface();
         assert_eq!(update_or_begin(Some(&iface), &items, 0, 0, None), Decision::HostDraws);
         assert_eq!(m_uiless.reentered_count.get(), 1, "synchronous sink re-entrancy succeeded without panic");
+        assert_eq!(m_uiless.update_calls.get(), 1, "BeginUIElement with pbShow == FALSE must immediately call UpdateUIElement");
+        assert_eq!(m_uiless.update_reentered_count.get(), 1, "initial UpdateUIElement served live candidates with IsShown() == FALSE");
         assert!(has_active());
 
-        // Update calls UpdateUIElement.
+        // Subsequent update calls UpdateUIElement again and preserves IsShown() == FALSE.
         assert_eq!(update_or_begin(Some(&iface), &items, 1, 0, None), Decision::HostDraws);
-        assert_eq!(m_uiless.update_calls.get(), 1);
+        assert_eq!(m_uiless.update_calls.get(), 2);
+        assert_eq!(m_uiless.update_reentered_count.get(), 2);
 
         // Simulate OnCompositionTerminated / PollSession::give_up in UILess mode (NO D2D HWND!):
         // clear_cache_now() zeroes cache synchronously BEFORE timer fires!
@@ -947,6 +1053,25 @@ mod tests {
                 assert_eq!(cand.IsShown().unwrap(), FALSE, "IsShown must be FALSE after failed show_inner");
                 assert_eq!(cand.GetCount().unwrap(), 0, "GetCount must be 0 after failed show_inner");
                 assert_eq!(cand.GetString(0).unwrap_err().code(), E_INVALIDARG, "GetString(0) must return E_INVALIDARG after failed show_inner");
+            }
+        }
+
+        // 7. Initial UpdateUIElement failure after BeginUIElement(pbShow == FALSE) must end UIElement,
+        // zero cache, and fall back cleanly to Decision::DrawD2D.
+        let m_upd_fail = MockMgr::new(MockBehavior::HostDrawsFailInitialUpdate);
+        let iface_upd_fail: ITfUIElementMgr = m_upd_fail.to_interface();
+        assert_eq!(update_or_begin(Some(&iface_upd_fail), &items, 0, 0, None), Decision::DrawD2D);
+        assert_eq!(m_upd_fail.update_calls.get(), 1);
+        assert_eq!(*m_upd_fail.end_calls.borrow(), vec![100], "failed initial UpdateUIElement must call EndUIElement once");
+        assert!(!has_active(), "failed initial UpdateUIElement must leave no active UIElement");
+        {
+            let retained = m_upd_fail.retained.borrow();
+            let cand = retained.as_ref().expect("retained COM ref");
+            // SAFETY: querying retained COM ref after failed initial UpdateUIElement.
+            unsafe {
+                assert_eq!(cand.IsShown().unwrap(), FALSE);
+                assert_eq!(cand.GetCount().unwrap(), 0);
+                assert_eq!(cand.GetString(0).unwrap_err().code(), E_INVALIDARG);
             }
         }
     }
