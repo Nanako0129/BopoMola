@@ -612,23 +612,32 @@ fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
     check(got.len() == 2 && is(&got, Rerank, b) == 1 && is(&got, Pred, b) == 1, "each kind once, for its owner; not for the replaced jobs");
     engine::release(b);
 
-    // Jobs whose owner left while they ran.
+    // Jobs whose owner left while they ran, in each way there is (`Reset` and a closed connection are the same call in the server).
     let c = owner(303);
-    start();
-    {
-        let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        type_sentence(c);
-        wait_for("both jobs are running", || probe::RUNNING.load(Ordering::SeqCst) > 0 && probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+    for (way, leave) in [
+        ("released", (|c, _| engine::release(c)) as fn(Owner, Owner)),
+        ("closed", |c, _| engine::drop_connection(c.conn)),
+        ("cleared", |c, _| drop(type_keys(c, "esc"))),
+        ("sent", |c, _| drop(type_keys(c, "enter"))),
+        ("another owner", |_, b| drop(type_keys(b, "s"))),
+    ] {
+        start();
+        {
+            let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            type_sentence(c);
+            wait_for("both jobs are running", || probe::RUNNING.load(Ordering::SeqCst) > 0 && probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+            leave(c, b);
+        }
+        idle();
+        pred_idle();
+        // The next kept job is heard after them, so by then theirs would have been.
+        type_sentence(b);
+        wait_for("the next sentence is heard", || is(&told(), Rerank, b) >= 1);
+        check(told().iter().all(|(_, o, _)| *o == b), &format!("nothing for the composition that was gone: {way}"));
+        engine::release(b);
         engine::release(c);
     }
-    idle();
-    pred_idle();
-    // The next kept job is heard after them, so by then theirs would have been.
-    type_sentence(b);
-    wait_for("the next sentence is heard", || is(&told(), Rerank, b) >= 1);
-    check(told().iter().all(|(_, o, _)| *o == b), "nothing for the owner that left");
-    engine::release(b);
     // Before `s` lets the next test in.
     drop((listening, restore));
     s.end(&[a, b, c]);

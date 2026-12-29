@@ -65,6 +65,10 @@ pub fn ensure() {
 }
 
 fn make() {
+    // `DllCanUnloadNow` must already say no when the first class, message or thread-local is touched.
+    debug_assert!(attempted());
+    #[cfg(test)]
+    test::TOUCHED.set(true);
     match MADE.get() {
         Made::Window(w) if ours(w) => return,
         Made::Failed(_) => return,
@@ -138,24 +142,28 @@ fn names() -> bool {
     }
     NAMES.call_once(|| {
         let name: Vec<u16> = IDS.doorbell.encode_utf16().chain([0]).collect();
-        // SAFETY: `name` ends with a zero and outlives both calls; the class is fully initialized.
-        unsafe {
-            let message = RegisterWindowMessageW(PCWSTR(name.as_ptr()));
-            if message == 0 {
-                return;
-            }
-            let class = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(wnd_proc),
-                hInstance: dll::module().into(),
-                lpszClassName: PCWSTR(name.as_ptr()),
-                ..Default::default()
-            };
-            MESSAGE.store(message, Ordering::Release);
-            CLASS.store(u32::from(RegisterClassExW(&class)), Ordering::Release);
-        }
+        // SAFETY: `name` ends with a zero.
+        let message = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
+        MESSAGE.store(message, Ordering::Release);
+        CLASS.store(class_for(message, &name), Ordering::Release);
     });
     CLASS.load(Ordering::Acquire) != 0
+}
+
+/// The atom of the class whose windows listen to `message`; 0 without a message, or when the class cannot be registered.
+fn class_for(message: u32, name: &[u16]) -> u32 {
+    if message == 0 {
+        return 0;
+    }
+    let class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: dll::module().into(),
+        lpszClassName: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `name` ends with a zero and outlives the call; the class is fully initialized.
+    u32::from(unsafe { RegisterClassExW(&class) })
 }
 
 /// Whether `w` is still the window this thread made. A handle is used again by the system, and a message that says it went can be forged, so neither the
@@ -177,6 +185,8 @@ pub fn destroy() {
     guard::run(
         (),
         || {
+            #[cfg(test)]
+            test::TOUCHED.set(true);
             COUNT.set(0);
             // Taken out first: `DestroyWindow` sends messages.
             if let Made::Window(w) = MADE.replace(Made::No) {
@@ -241,6 +251,8 @@ pub(crate) mod test {
     type Hook = RefCell<Option<Rc<dyn Fn()>>>;
     thread_local! {
         pub static FAILS: Cell<Fails> = const { Cell::new(Fails::Nothing) };
+        /// Whether `ensure` or `destroy` touched this thread's state.
+        pub static TOUCHED: Cell<bool> = const { Cell::new(false) };
         /// Run right before and right after `CreateWindowExW`, once, as an App's hook would.
         pub static BEFORE: Hook = const { RefCell::new(None) };
         pub static AFTER: Hook = const { RefCell::new(None) };
@@ -282,6 +294,13 @@ pub(crate) mod test {
             }
         }
         all
+    }
+
+    #[test]
+    fn doorbell_no_class_without_a_message() {
+        let name: Vec<u16> = "ShanjieBellTestClass".encode_utf16().chain([0]).collect();
+        assert_eq!(class_for(0, &name), 0);
+        assert_ne!(class_for(0xC123, &name), 0, "with one it is registered, and was not before");
     }
 
     /// Posts the bell's message to `w` and dispatches it alone: no timer runs here.

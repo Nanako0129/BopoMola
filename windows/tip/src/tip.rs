@@ -15726,6 +15726,42 @@ mod tests {
             assert_eq!(poll::frames(), 0);
         }
 
+        /// What is cleaned up after a panic ends the `UIElement`, a call into the App: it is inside the layer too.
+        #[test]
+        fn doorbell_the_cleanup_after_a_panic_is_inside_the_layer() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            type Entry = fn(&Waiting);
+            let entries: [(&str, Entry, (u32, bool, bool)); 3] = [
+                ("a sink", |w| drop(w.svc.guarded::<()>(|| panic!("in a sink"))), (1, false, false)),
+                ("a key", |w| drop(w.svc.guarded_key(|| panic!("in a key"))), (1, false, false)),
+                (
+                    "a click on a candidate",
+                    |w| {
+                        // The click tells the poller, which is in use: a panic outside the edit session.
+                        let _in_use = w.svc.poller.borrow();
+                        w.svc.handle_cand_action(cand::CandAction::Pick(0));
+                    },
+                    (1, false, true),
+                ),
+            ];
+            for (what, enter, want) in entries {
+                let w = Waiting::new();
+                let mgr = w.mgr();
+                let ui_gen = w.svc.presentation.borrow().generation();
+                w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show()))));
+                w.svc.flush_presentation();
+                assert!(uielem::has_active());
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let log = seen.clone();
+                *mgr.in_end.borrow_mut() = Some(Rc::new(move || log.borrow_mut().push((poll::frames(), poll::in_session(), poll::in_own_window()))));
+                enter(&w);
+                assert_eq!(*seen.borrow(), [want], "{what}");
+                assert_eq!(poll::frames(), 0, "{what}: counted down");
+                *mgr.in_end.borrow_mut() = None;
+                w.end();
+            }
+        }
+
         /// The composition is taken away first and its row last; an App that runs the poll timer in between must not get that row drawn.
         #[test]
         fn doorbell_row_of_an_ended_composition_is_not_drawn() {
@@ -15834,6 +15870,20 @@ mod tests {
             drop(session);
             w.svc.poll_tick();
             assert_eq!(bell_test::windows().len(), 1, "the tick makes it once it is out of its session");
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_window_is_not_made_by_an_instance_that_is_not_active() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            w.svc.active.set(false);
+            w.svc.poll_sync();
+            assert!(w.svc.poller.borrow().armed() && bell_test::windows().is_empty() && bell_test::window().is_none());
+            w.svc.active.set(true);
+            w.svc.poll_sync();
+            assert_eq!(bell_test::windows().len(), 1);
             w.end();
         }
 
@@ -16195,8 +16245,11 @@ mod tests {
             if std::env::var_os("SHANJIE_TEST_DOORBELL_SECOND").is_none() {
                 return;
             }
+            // The first window of the process: `make` checks that the DLL was already marked as staying.
+            assert!(!crate::bell::attempted());
             let w = Waiting::new();
             assert_eq!(bell_test::windows().len(), 1);
+            assert!(bell_test::TOUCHED.get());
             let of_first = bell_test::window().unwrap().0 as usize;
             std::thread::spawn(move || {
                 let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
@@ -16206,6 +16259,7 @@ mod tests {
                 svc.poll_sync();
                 svc.Deactivate().unwrap();
                 assert!(bell_test::window().is_none() && bell_test::windows().is_empty(), "no window on the thread in secure mode");
+                assert!(!bell_test::TOUCHED.get(), "nor any state of one, though the other thread has set the flag of the process");
                 // SAFETY: plain query.
                 assert!(unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(of_first as *mut _))) }.as_bool(), "the other thread's is left alone");
             })

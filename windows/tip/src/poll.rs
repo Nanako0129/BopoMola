@@ -1044,6 +1044,9 @@ mod tests {
         let old = p.generation();
         p.schedule(old, RowAction::Hide);
         assert!(p.has_due() && p.take_due().is_some() && !p.has_due());
+        // `invalidate` also drops the row; a row of an older generation that is still there is not due either.
+        let left: Presentation<u32> = Presentation { gen: 2, pending: Some((1, RowAction::Hide)), inertia_until_ms: None };
+        assert!(!left.has_due());
     }
 
     #[test]
