@@ -176,6 +176,8 @@ class DocFactsTests(unittest.TestCase):
         without = changed[HOW]
         changed[HOW] = re.sub(r"(<tr><td>新聞（.*)(<td class=\"num\">[\d.]+%（\d+）</td>)(</tr>)", r"\1\2\2\3", without)
         changed |= {rel: self.texts[rel].replace(f'"{old}"', f'"{new}"') for rel in (BENCH, KPI)}  # the results of the new version
+        changed["site/benchmark.html"] = self.texts["site/benchmark.html"].replace(f"善解 {old}", f"善解 {new}")
+        changed[SCRIPT] = changed.get(SCRIPT, self.texts[SCRIPT]).replace(f"善解 {old}", f"善解 {new}")
         self.assertEqual(self.check(changed), [])
         self.assertGreater(len(changed), 8)
         self.refused(self.check({**changed, HOW: without}), "the news half of the held-out table has no result of v99.8.7")
@@ -264,6 +266,55 @@ class DocFactsTests(unittest.TestCase):
         ):
             with self.subTest(new):
                 self.refused(self.replaced(SCRIPT, old, new), said)
+
+    def test_pk5_all_columns_and_site_assets(self) -> None:
+        # 5-column PK5 and 19-class matrix consistency (all columns, not just column 0).
+        base = self.texts[SCRIPT]
+        multi = base.replace(
+            'var PK=[["全部 19 類",4800,5700],["真實 4 類",1000,1200],["生成 15 類",3800,4500],["帶前文",4900,5700]],PKM=[150.5,72.5];',
+            'var PK=[["全部 19 類",4800,5700],["真實 4 類",1000,1200],["生成 15 類",3800,4500],["帶前文",4900,5700]],PKM=[150.5,72.5];\n'
+            'var PK5=[[4800,3800],[1000,800],[3800,3000],[4900,3900]];',
+        )
+        multi = re.sub(r'(\["[^"]+","300 句，(?:書面|聊天)",)(\d+)(\])', lambda m: f"{m[1]}{m[2]},200{m[3]}", multi)
+        self.assertEqual(self.check({SCRIPT: multi}), [])
+        self.refused(self.check({SCRIPT: multi.replace("[4800,3800]", "[4800,3801]")}), "PK5 column 1")
+        self.refused(self.check({SCRIPT: multi.replace('250,200]', '250,199]', 1)}), "PK5 column 1")
+        # Stale placeholder guard on site/proof.js.
+        self.refused(self.check({SCRIPT: base + '\n// 待填\n'}), "stale placeholder")
+        # Subpage site.css?v=N and OG consistency.
+        self.refused(
+            self.check({
+                "site/faq.html": self.texts["site/faq.html"] + '\n<link rel="stylesheet" href="/site.css?v=5">\n',
+                "site/guide.html": self.texts["site/guide.html"] + '\n<link rel="stylesheet" href="/site.css?v=6">\n',
+            }),
+            "site/site.css cache-bust versions differ",
+        )
+        self.refused(
+            self.check({
+                "site/faq.html": self.texts["site/faq.html"] + '\n<meta property="og:image" content="https://bopomola.dev/og.png?v=6">\n',
+                "site/guide.html": self.texts["site/guide.html"] + '\n<meta property="og:image" content="https://bopomola.dev/og.png?v=7">\n',
+            }),
+            "og:image versions differ",
+        )
+        self.refused(
+            self.check({
+                "site/faq.html": self.texts["site/faq.html"]
+                + '\n<meta property="og:image" content="https://bopomola.dev/og.png?v=7">\n'
+                + '<meta name="twitter:image" content="https://bopomola.dev/og.png?v=6">\n',
+            }),
+            "twitter:image",
+        )
+        self.refused(
+            self.check({
+                "site/faq.html": self.texts["site/faq.html"]
+                + '\n<meta property="og:image" content="https://bopomola.dev/og.png?v=7">\n'
+                + '<meta property="og:image:alt" content="alt A">\n',
+                "site/guide.html": self.texts["site/guide.html"]
+                + '\n<meta property="og:image" content="https://bopomola.dev/og.png?v=7">\n'
+                + '<meta property="og:image:alt" content="alt B">\n',
+            }),
+            "og:image:alt text differs",
+        )
 
     def test_the_speed_table(self) -> None:
         how = self.texts[HOW]

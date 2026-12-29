@@ -167,7 +167,7 @@ var PK5=[[5255,4861,5053,4272,3179],[1094,1005,1045,869,658],[4161,3856,4008,340
 var yi=0,log=false,src="own",failed=false,lock=0,pinned="",hov=null;
 add(P1,E("h3","","效率前沿：記憶體越省，整句越準"),E("p","sub","越靠左上代表同時省記憶體且整句正確率高。點選任意版本鎖定，或聚焦後以鍵盤左右鍵逐版查看。"));
 var bar=add(E("div","aa-bar"),
-  group("資料組",[{k:"own",t:"善解各版"},{k:"pk",t:"各家輸入法（補測中）",wait:true}],src,function(k){src=k;scat()}),
+  group("資料組",[{k:"own",t:"善解各版"},{k:"pk",t:"各家輸入法（記憶體補測中）",wait:true}],src,function(k){src=k;scat()}),
   group("縱軸",YS.map(function(y,i){return{k:i,t:y.t}}),0,function(k){yi=k;scat()}),
   group("橫軸",[{k:0,t:"線性"},{k:1,t:"對數"}],0,function(k){log=!!k;scat()}));
 var plot=E("div","aa-plot"),area=E("div"),tip=E("div","aa-tip"),read=E("p","aa-read");read.setAttribute("aria-live","polite");
@@ -178,7 +178,7 @@ function front(){ /* 沒有任何一點同時比它省又比它準，才在前�
 function near(i,xy){var o=V.map(function(_,j){return j}).filter(function(j){return j!==i});o.sort(function(a,b){var d=function(j){return Math.hypot(xy[j][0]-xy[i][0],xy[j][1]-xy[i][1])};return d(a)-d(b)});return o.slice(0,2)}
 function scat(){
   wipe(area);tip.classList.remove("on");trin.textContent=(src==="pk"?"善解目前的公開數字，打字中：":"圖上是 macOS 引擎重播的 RSS。這個重播直接從文字詞庫重建詞庫與索引，不使用 App 隨附的預編譯檔，所以記憶體比實際使用時高。實際打字時：")+TRI;
-  if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","各家輸入法的 5,700 句還在補測"),E("p","","善解 "+PKV+" 已經量完：不給前文 "+pct(PK[0][1],PK[0][2])+"，記憶體峰值 RSS "+PKM[0].toFixed(1)+" MiB、footprint "+PKM[1].toFixed(1)+" MiB。其餘 4 家在同一台機器補測，有數字才畫得出跨輸入法的前沿。"));
+  if(src==="pk"){var w=E("div","aa-wait");add(w,E("b","","其餘三家輸入法的同機記憶體還在補測"),E("p","","善解 "+PKV+"（不給前文 "+pct(PK[0][1],PK[0][2])+"，峰值 RSS "+PKM[0].toFixed(1)+" MiB、footprint "+PKM[1].toFixed(1)+" MiB）與 v1.3.2 均已量完。Project Key、蘋果注音與唯音的 5,700 句正確率已列於下方排行與矩陣，同機記憶體峰值補測完成後就能畫出跨輸入法的前沿。"));
     area.appendChild(w);read.textContent="各輸入法都量 RSS 與 phys_footprint；有好幾個程序的輸入法，把各程序的峰值加總。";return}
   if(!ALL.length){read.textContent=failed?MISSING:"正在讀取各版數字。";return}
   var y=YS[yi];V=ALL.filter(function(v){return v[y.m]!=null&&v[y.k]!=null});if(!V.length){read.textContent="這個設定沒有量。";return}lock=V.length-1;V.forEach(function(v,i){if(v[0]===pinned)lock=i});hov=null;
@@ -240,7 +240,7 @@ function board(){wipe(ul);var wait=typeof metric==="string"&&metric!=="mem"&&met
     ln.textContent=metric==="rss"?"單位 MiB，macOS 打字中整個程序的 RSS 峰值（"+MAC.v+" 實測），包含映射進來的詞庫與模型檔。速度優先約是記憶體優先的 "+(MEM[1][3]/MEM[0][3]).toFixed(1)+" 倍。"+REST:"單位 MiB，macOS 打字中 phys_footprint 峰值（"+MAC.v+" 實測）。footprint 不算映射進來的檔案，所以速度優先的數字較小；兩種模式實際佔用的差距要看 RSS，記憶體優先 "+MAC.a[0][0]+" MiB，速度優先 "+MAC.b[0][0]+" MiB。"+REST;return}
   if(wait){var qi=+metric.slice(1),z=PK[qi],names=["善解 "+PKV].concat(PKN),vals=PK5[qi],ord=names.map(function(_,i){return i}).sort(function(a,b){return(vals[b]-vals[a])*(desc?1:-1)});sb.disabled=false;
     ord.forEach(function(i){row(names[i],vals[i]/z[2]*100,pct(vals[i],z[2]),i===0?"a":i===2?"b":"",null)});
-    ln.textContent=z[0]+"共 "+z[2].toLocaleString("en-US")+" 句，"+(metric==="p3"?"帶前文。":"不給前文。")+"善解 v1.4.0 與 v1.3.2 為本機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出並以同套預設計分規則重算。這是公開測試集（非盲測）。";return}
+    ln.textContent=z[0]+"共 "+z[2].toLocaleString("en-US")+" 句，"+(metric==="p3"?"帶前文。":"不給前文。")+"善解 v1.4.0 與 v1.3.2 為本機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出並以同套預設計分規則重算。";return}
   var ls=IME.map(function(x,i){return i}).filter(function(i){return ok(IME[i])});
   ls.sort(function(a,b){return(IME[b][1][metric]-IME[a][1][metric])*(desc?1:-1)});
   ls.forEach(function(i){var x=IME[i];row(x[0],x[1][metric]/SETS[metric][1]*100,pct(x[1][metric],SETS[metric][1]),i===A?"a":i===Bx?"b":"",i)});
@@ -279,7 +279,7 @@ function matrix(){var M=MX[mk],t=E("table","mx n"+M.c.length),h=E("thead"),q=E("
       var txt=R.v&&R.v.map(function(x){return x==null?null:Array.isArray(x)?pct(x[0],x[1]):x.toFixed(1)+(R.low?"":"%")}),val=txt&&R.v.map(function(x){return Array.isArray(x)?x[0]/x[1]:x}),best=val&&(R.low?Math.min:Math.max).apply(0,val.filter(function(x){return x!=null}));var duo=val&&val.filter(function(x){return x!=null}).length>1;if(duo){n++;if(val.filter(function(x){return x===best}).length>1)tie++}
       M.c.forEach(function(_,i){var v=val?val[i]:null,w=duo&&v!=null&&v===best,c=E("td",(i?"":"mx-h")+(w?(i?" mx-o":" mx-w1"):""),v==null?"—":txt[i]);if(w){wins[i]++;c.appendChild(E("span","mx-sr","，這一列勝出"))}if(v==null)c.appendChild(E("span","mx-sr",mk==="pk"?"補測中":"沒有量"));tr.appendChild(c)});B.appendChild(tr)});t.appendChild(B)});mw.appendChild(t);mw.scrollLeft=0;hint();
   mn.textContent=n?"共 "+n+" 列，"+M.c.map(function(x,i){return wins[i]?sp(x)+"在 "+wins[i]+" 列勝出":""}).filter(Boolean).join("，")+(tie?"，其中 "+tie+" 列並列":"")+"。":"善解 "+PKV+" 的 25 列都量完了；其餘 4 家同機實打補測中，補完前不標勝出。";
-  wipe(mf);if(mk==="pk"){var lk=E("a","","「怎麼選字」頁");lk.href="/how#long-run";add(mf,document.createTextNode("Project Key 公開第三批 19 類各 300 句，採預設計分規則；除「帶前文」一列外皆不給前文。善解 v1.4.0 與 v1.3.2 為本機 macOS 26.6.2 虛擬機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 原廠辭典取自 Project Key 公開報告（d892935c）逐句輸出並以同規則重算（其三家同機記憶體補測中）。這是公開測試集（非盲測）。記憶體是單一程序連打 10,370 句的峰值，不可與 5 句量法相比。完整條件見"),lk,document.createTextNode("。"))}
+  wipe(mf);if(mk==="pk"){var lk=E("a","","「怎麼選字」頁");lk.href="/how#long-run";add(mf,document.createTextNode("Project Key 公開第三批 19 類各 300 句，採預設計分規則；除「帶前文」一列外皆不給前文。善解 v1.4.0 與 v1.3.2 為本機 macOS 26.6.2 虛擬機真 App 實打（fair-eval 63b25fed）；Project Key v0.21.5、蘋果注音 macOS 27 與唯音 5.2.3 原廠辭典取自 Project Key 公開報告（d892935c）逐句輸出並以同規則重算（兩邊機器與系統不同，其餘三家同機記憶體補測中）。記憶體是單一程序連打 10,370 句的峰值，不可與 5 句量法相比。完整條件見"),lk,document.createTextNode("。"))}
   else mf.textContent="不給前文，錯一字整句不算，數字和下方排行榜相同。唯音 5.2.3＋善解模型載入的是善解 v1.3.2 的會意模型。錯字回報收的是善解早期使用者回報的錯字，對善解有利。沒列出的 4 組沒有在任何一列勝出。"}
 add(P0,E("h3","","各類分數攤開看"),E("p","sub","每一列勝出的格子會上色：善解勝出是紅底，其他輸入法勝出是灰底。沒測的寫「—」。"),
   add(E("div","aa-bar"),group("資料",[{k:"own",t:"現行五份公開集（"+IME[0][0].slice(3)+"）"},{k:"pk",t:"Project Key 19 類（善解 "+PKV+"）"}],"own",function(k){mk=k;matrix()})),mn,mh,mw,mf);matrix();
@@ -300,7 +300,7 @@ host.appendChild(P3);tri();
 function dl(rows){var d=E("dl");rows.forEach(function(r){d.appendChild(E("dt","",r[0]));var v=E("dd");v.appendChild(document.createTextNode(r[1]));d.appendChild(v)});return d}
 var sr=E("div","aa-src");
 add(sr,add(E("div"),add(E("h4","","現行公開實測來源"),E("span","aa-tag","已公開實測")),dl([["散點圖","套件 v2，開發集 302 句與回報錯字 80 句（2026-10-13 至 12-28）"],["排行榜與對決","五份公開集合共 1,210 列（去重 815 題）；其他 10 組於 2026-12-06 至 12-26 虛擬機逐鍵實打"],["記憶體","macOS "+MAC.v+" 真 App（"+MAC.d+"）；Windows "+WIN.v+"（"+WIN.d+"）；Linux "+LNX.v+"（"+LNX.d+"）"],["受測版本","善解 v1.4.0（commit 2fbdabff）"],["公開出處","基準測試頁與「怎麼選字」頁"]])),
-  add(E("div"),add(E("h4","","Project Key 5,700 句"),E("span","aa-tag","已收錄 5 組")),dl([["善解實打","善解 "+PKV+"（2fbdabff）與 v1.3.2（cd5f349d），全新 macOS 26.6.2 虛擬機真 App 實打"],["對照來源","Project Key v0.21.5、蘋果注音 macOS 27、唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出，同規則重算"],["評測程式","Project Key fair-eval（63b25fed）預設計分規則"],["題目","公開第三批，19 類各 300 句；公開測試集（非盲測）"],["記憶體補測","善解 v1.4.0／v1.3.2 已有長跑峰值；其餘三家同機記憶體補測中"]])));
+  add(E("div"),add(E("h4","","Project Key 5,700 句"),E("span","aa-tag","已收錄 5 組")),dl([["善解實打","善解 "+PKV+"（2fbdabff）與 v1.3.2（cd5f349d），全新 macOS 26.6.2 虛擬機真 App 實打"],["對照來源","Project Key v0.21.5、蘋果注音 macOS 27、唯音 5.2.3 取自 Project Key 公開報告（d892935c）逐句輸出，同規則重算"],["評測程式","Project Key fair-eval（63b25fed）預設計分規則"],["題目","公開第三批，19 類各 300 句"],["記憶體補測","善解 v1.4.0／v1.3.2 已有長跑峰值；其餘三家同機記憶體補測中"]])));
 host.appendChild(sr);
 
 /* ── 條件說明 ── */

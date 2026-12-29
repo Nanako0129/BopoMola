@@ -256,6 +256,32 @@ class Facts:
         parts = [int(n) for n in re.findall(r'\["(?:真實 4 類|生成 15 類)",(\d+),(?:1200|4500)\]', script)]
         if len(classes) != 19 or parts != [sum(classes[:4]), sum(classes[4:])] or str(sum(classes)) != counts[0]:
             self.errors.append(f"{SCRIPT}: the 19 classes add up to {sum(classes[:4])} and {sum(classes[4:])}, PK has {parts}, {MEMORY} has {counts[0]}")
+        pk5_m = re.search(r"var PK5=(\[\[.*?\]\]);", script)
+        if pk5_m:
+            try:
+                pk5 = json.loads(pk5_m[1])
+            except ValueError as exc:
+                self.errors.append(f"{SCRIPT}: PK5 is not valid JSON ({exc})")
+                return
+            if len(pk5) != 4 or not pk5[0] or any(len(row) != len(pk5[0]) for row in pk5):
+                self.errors.append(f"{SCRIPT}: PK5 must have 4 rows of equal width")
+                return
+            ncols = len(pk5[0])
+            expected_col0 = [int(counts[0]), parts[0] if len(parts) == 2 else -1, parts[1] if len(parts) == 2 else -1, int(counts[1])]
+            if [row[0] for row in pk5] != expected_col0:
+                self.errors.append(f"{SCRIPT}: PK5 column 0 is {[row[0] for row in pk5]}, expected {expected_col0}")
+            class_rows = [[int(x) for x in m.split(",")] for m in re.findall(r'\["[^"]+","300 句，(?:書面|聊天)",([\d,]+)\]', script)]
+            if len(class_rows) != 19 or any(len(r) != ncols for r in class_rows):
+                self.errors.append(f"{SCRIPT}: MX.pk has {len(class_rows)} class rows, expected 19 rows of {ncols} columns")
+                return
+            for col in range(ncols):
+                real4 = sum(r[col] for r in class_rows[:4])
+                gen15 = sum(r[col] for r in class_rows[4:])
+                if (real4, gen15, real4 + gen15) != (pk5[1][col], pk5[2][col], pk5[0][col]):
+                    self.errors.append(
+                        f"{SCRIPT}: PK5 column {col} has total={pk5[0][col]} real4={pk5[1][col]} gen15={pk5[2][col]}, "
+                        f"but 19 classes sum to {real4 + gen15} ({real4} + {gen15})"
+                    )
 
     def check_speed(self) -> None:
         """The delay per key of both READMEs and the homepage: the p95 of the speed table of how.html; the replay and the rerank: the data of /benchmark."""
@@ -325,6 +351,8 @@ class Facts:
             return
         if sets != labels:
             self.errors.append(f"{SCRIPT}: SETS is {sets}, the charts of site/benchmark.html are {labels}")
+        if ranking and self.accuracy and ranking[0][0] != f"善解 {self.accuracy}":
+            self.errors.append(f"{SCRIPT}: IME[0] is {ranking[0][0]!r}, expected '善解 {self.accuracy}'")
         for name in sorted(charts.keys() | shown.keys()):
             if charts.get(name) != shown.get(name):
                 self.errors.append(f"{SCRIPT}: {name} has {shown.get(name)}, the charts of site/benchmark.html have {charts.get(name)}")
@@ -586,6 +614,41 @@ class Facts:
         if not entries or listed != entries:
             self.errors.append(f"{UPDATES}: the table of contents lists {', '.join(listed)}; the entries are {', '.join(entries) or 'missing'}")
 
+    def check_site_assets(self) -> None:
+        """All subpages share one site.css?v=N, all OG-bearing pages share one og.png?v=N and og:image:alt, and proof.js has no stale placeholders."""
+        html_files = sorted(p.relative_to(self.root).as_posix() for p in (self.root / "site").rglob("*.html"))
+        tpl = self.root / "scripts/paper-zh.template.html"
+        if tpl.is_file():
+            html_files.append("scripts/paper-zh.template.html")
+        css_vers: dict[str, list[str]] = {}
+        og_urls: dict[str, list[str]] = {}
+        og_alts: dict[str, list[str]] = {}
+        for rel in html_files:
+            text = self.read(rel)
+            for m in re.finditer(r'href="(/site\.css\?v=\d+)"', text):
+                css_vers.setdefault(m[1], []).append(rel)
+            og = re.search(r'<meta\s+property="og:image"\s+content="([^"]*og\.png\?v=\d+)"', text)
+            tw = re.search(r'<meta\s+name="twitter:image"\s+content="([^"]*og\.png\?v=\d+)"', text)
+            alt = re.search(r'<meta\s+property="og:image:alt"\s+content="([^"]+)"', text)
+            if og:
+                og_urls.setdefault(og[1], []).append(rel)
+                if tw and tw[1] != og[1]:
+                    self.errors.append(f"{rel}: twitter:image ({tw[1]}) differs from og:image ({og[1]})")
+                if alt:
+                    og_alts.setdefault(alt[1], []).append(rel)
+        if len(css_vers) > 1:
+            summary = ", ".join(f"{v} ({len(fs)} files)" for v, fs in sorted(css_vers.items()))
+            self.errors.append(f"site/site.css cache-bust versions differ across subpages: {summary}")
+        if len(og_urls) > 1:
+            summary = ", ".join(f"{v} ({len(fs)} files)" for v, fs in sorted(og_urls.items()))
+            self.errors.append(f"og:image versions differ across HTML files: {summary}")
+        if len(og_alts) > 1:
+            summary = ", ".join(f"{len(fs)} files" for _, fs in sorted(og_alts.items()))
+            self.errors.append(f"og:image:alt text differs across HTML files ({summary})")
+        script = self.read(SCRIPT)
+        for m in re.finditer(r"(?:v\d+\.\d+\.\d+\s*(?:發版後)?填入|待填)", script):
+            self.error(SCRIPT, m.start(), f"stale placeholder {m[0]!r} found in {SCRIPT} (checked by tools/check_doc_facts.py)")
+
     def check(self) -> list[str]:
         self.check_version()
         for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown"), (self.check_long_run, "the table of the long run"), (self.check_speed, "the speed table")):
@@ -602,6 +665,7 @@ class Facts:
             self.check_unlisted_memory()
         self.check_platforms()
         self.check_contents()
+        self.check_site_assets()
         return self.errors
 
 
