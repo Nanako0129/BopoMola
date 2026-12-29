@@ -268,6 +268,12 @@ fn a_bad_file_for_every_check() {
         assert_eq!(bad(&t, REC, |b| b[byte] ^= 1 << 7), Some(E::EntryScore), "a score for a word without an entry, byte {byte}");
     }
     let several = t.lm.word_id("打").unwrap() as usize;
+    // No other number stands for a score, whatever it compares equal to: not NaN, the infinities or a zero with a sign.
+    for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, f64::MIN_POSITIVE] {
+        for (section, at, what) in [(MULTI, 12 * at + 4, "a list"), (REC, 26 * id + 10, "a word with one entry"), (REC, 26 * several + 10, "a word with a list"), (REC, 10, "a word without an entry")] {
+            assert_eq!(bad(&t, section, |b| b[at..at + 8].copy_from_slice(&x.to_le_bytes())), Some(E::EntryScore), "{x} for the score of {what}");
+        }
+    }
     assert_eq!(bad(&t, REC, |b| put16(b, 26 * several + 10, 1)), Some(E::EntryScore), "a score where the list has them");
     for at in [4, 8, 18, 25] {
         assert_eq!(bad(&t, REC, |b| b[26 * id + at] ^= 1), Some(E::RecordSide), "byte {at}");

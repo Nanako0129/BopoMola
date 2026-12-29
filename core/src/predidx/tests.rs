@@ -286,7 +286,9 @@ fn container_hash_and_binding_cases() {
     assert_eq!(t.raw(|b| b[0] = b'X'), Some(E::Magic));
     assert_eq!(t.raw(|b| put32(b, 8, VERSION + 1)), Some(E::Version));
     // Files of the versions before are refused for their version whatever their length: the headers of 1 and 2 (296 and 328 bytes) are shorter than
-    // this version's, that of 3 (680) is longer.
+    // this version's, those of 3 and 4 (680 and 632) are longer.
+    assert_eq!(t.raw(|b| put32(b, 8, 4)), Some(E::Version), "version 4");
+    assert_eq!(t.raw(|b| { put32(b, 8, 4); b.truncate(632) }), Some(E::Version), "version 4, as short as its header");
     assert_eq!(t.raw(|b| put32(b, 8, 3)), Some(E::Version), "version 3");
     assert_eq!(t.raw(|b| { put32(b, 8, 3); b.resize(680, 0) }), Some(E::Version), "version 3, as short as its header");
     assert_eq!(t.raw(|b| { put32(b, 8, 2); b.truncate(328) }), Some(E::Version), "version 2, as short as its header");
