@@ -1,6 +1,6 @@
 ## dev302  lm-chat+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 302, 'top1': 272, 'oracle@64': 302, 'top1_sha256': 'be598bb8136d58c5128973e8e5d2f94ec7879e00c83c032c7d2bab00b053a25d'}
 ## typing76  lm-chat+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 76, 'top1': 71, 'oracle@64': 76, 'top1_sha256': '989e053dafd8dd251f02baee6d75c29364215b15ed8c66eb3fe067f0d78e4f40'}
-## user-reported  lm-chat+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 218, 'top1': 143, 'oracle@64': 217, 'top1_sha256': '659c21d56bdc7d39e48f6269ff88e8194f3fa3ed75a3c5adc85cafc2e3ae287e'}
+## user-reported  lm-chat+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 220, 'top1': 143, 'oracle@64': 219, 'top1_sha256': 'c9b5e129e95de2921b99167ceee566a7e8d8cb4fc3312f3fd7f4e531c6631c39'}
 ## dev302  lm-formal+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 302, 'top1': 272, 'oracle@64': 302, 'top1_sha256': 'be598bb8136d58c5128973e8e5d2f94ec7879e00c83c032c7d2bab00b053a25d'}
 ## typing76  lm-formal+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 76, 'top1': 71, 'oracle@64': 76, 'top1_sha256': '989e053dafd8dd251f02baee6d75c29364215b15ed8c66eb3fe067f0d78e4f40'}
-## user-reported  lm-formal+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 218, 'top1': 143, 'oracle@64': 217, 'top1_sha256': '659c21d56bdc7d39e48f6269ff88e8194f3fa3ed75a3c5adc85cafc2e3ae287e'}
+## user-reported  lm-formal+ctx+kn:35256dc8:θ1:β1+tri:f4407990  {'n': 220, 'top1': 143, 'oracle@64': 219, 'top1_sha256': 'c9b5e129e95de2921b99167ceee566a7e8d8cb4fc3312f3fd7f4e531c6631c39'}
