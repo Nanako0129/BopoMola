@@ -3601,8 +3601,16 @@ impl SetAsciiOuterPort for TextService_Impl {
 
 #[cfg(windows)]
 impl TextService_Impl {
+    /// The layer of a sink method (`poll::Frame`), `None` for an instance that never was activated or is in secure mode: such a one touches no thread-local
+    /// (docs/spec/windows-tip.md §3.13). Both flags are asked: `active` alone is false while a deactivation cleans up. It is made outside the panic guard, so
+    /// that what is cleaned up after a panic counts as inside; making and dropping it never panics.
+    fn sink_frame(&self) -> Option<poll::Frame> {
+        (self.active.get() || self.was_activated.get()).then(poll::Frame::enter)
+    }
+
     /// A COM method body: panics become a bare failure code, the host is told to reset and the composition object dropped (docs/spec/windows-tip.md §3.9).
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _frame = self.sink_frame();
         guard::com_run(f, || {
             // S5-SECURE F1: never touch TLS (`client::LINK`, `keypad`, `cand`, `uielem`, `modehint`, `tip` timers)
             // on unactivated / secure-mode instances, even if another thread already latched process-global `client::attempted()`.
@@ -3651,6 +3659,7 @@ impl TextService_Impl {
 
     /// A key method: on a panic or any error the answer is "not eaten", never an error code (the out parameter would stay unset).
     fn guarded_key(&self, f: impl FnOnce() -> Result<bool>) -> Result<BOOL> {
+        let _frame = self.sink_frame();
         let eaten = guard::run(false, || f().unwrap_or(false), || {
             // S5-SECURE F1: never touch TLS on unactivated / secure-mode instances.
             if !self.was_activated.get() {
@@ -4210,11 +4219,15 @@ impl TextService_Impl {
             self.apply_row_action(action);
             self.sync_layout_sink_for_comp();
         }
-        // Flush deferred taskbar sync, pending full-width hint, and queued host clears strictly outside `DoEditSession`.
-        self.flush_pending_langbar_sync();
+        // Flush deferred taskbar sync, pending full-width hint, and queued host clears strictly outside `DoEditSession`. An App that runs its message loop inside
+        // our session gets the present timer there; what waits then stays waiting for the end of the session, and no timer is set again for it.
+        if !poll::in_session() {
+            self.flush_pending_langbar_sync();
+        }
     }
 
     fn check_inertia(&self) {
+        let _frame = poll::Frame::enter();
         let check = match self.presentation.try_borrow_mut() {
             Ok(mut pr) => pr.inertia_check(client::now_ms()),
             Err(_) => return,
@@ -4287,6 +4300,7 @@ impl TextService_Impl {
     }
 
     fn apply_row_action(&self, action: RowAction<PopupShow>) {
+        let _frame = poll::Frame::enter();
         self.clear_layout_retry();
         let keypad_open = keypad::is_open();
         let is_suspended = self.is_suspended_cand();
@@ -4517,15 +4531,30 @@ impl TextService_Impl {
 
     /// The poll timer fired: when the poller says so, ask for an asynchronous edit session on the context the composition lives in; the poll and the write
     /// happen inside it (`poll_session`), now if the app grants it at once, else when it runs it.
+    ///
+    /// A row the tick brought is drawn here and not left to the present timer, when this tick is the only layer of ours on the stack. Inside another layer (an
+    /// App that runs its message loop in a call of ours) the outer one may be about to draw an older row over it, so there the timer draws it, afterwards.
     fn poll_tick(&self) {
+        let _frame = poll::Frame::enter();
         self.poll_tick_inner();
-        // Flush any deferred taskbar sync unconditionally on EVERY poll_tick exit path
-        // (`in_pending_key()`, `req == None`, and normal `poll_session`), strictly outside `DoEditSession`.
-        self.flush_pending_langbar_sync();
+        if poll::frames() == 1 && self.presentation.try_borrow().is_ok_and(|p| p.has_due()) {
+            // Before the drawing, which may set it again. With no row due it stays: it also carries the deferred taskbar sync.
+            self.kill_present_timer();
+            self.flush_timed(timing::EV_PRESENT_DIRECT);
+        }
+        // Flush any deferred taskbar sync on EVERY poll_tick exit path (`in_pending_key()`, `req == None`, and normal `poll_session`), strictly outside
+        // `DoEditSession`: a tick inside a session (see above) leaves it to the present timer.
+        if poll::in_session() {
+            self.note_langbar_sync_if_mismatched();
+        } else {
+            self.flush_pending_langbar_sync();
+        }
     }
 
     fn poll_tick_inner(&self) {
-        if self.poller.borrow().in_pending_key() {
+        // In use: this tick fires inside the very session that asks (`poll_session` holds the poller throughout). The next tick asks.
+        let Ok(in_pending_key) = self.poller.try_borrow().map(|p| p.in_pending_key()) else { return };
+        if in_pending_key {
             let peek = client::peek_pending_key();
             match peek {
                 PeekPending::None => {
@@ -4571,6 +4600,18 @@ impl TextService_Impl {
                     }
                     self.poll_sync();
                 }
+            }
+            return;
+        }
+        // A key is in flight and the poller does not know it: the key timed out and `OnKeyDown` has not come to `enter_pending_key` yet, or a key that timed out
+        // inside an outer layer had its wait ended by that layer's `key_answered`. A poll now would read that key's answer as its own and the connection would
+        // be given up. In an outer layer the key's own handling goes on after us; as the only layer nobody else will, so the wait for the answer starts here.
+        if client::has_pending_key() {
+            if poll::frames() == 1 {
+                if let Ok(mut p) = self.poller.try_borrow_mut() {
+                    p.enter_pending_key(client::now_ms());
+                }
+                self.poll_sync();
             }
             return;
         }
@@ -5327,6 +5368,9 @@ impl TextService_Impl {
     /// hides the floating keypad and either resumes a `CandSuspendState::Suspended(show)` snapshot (only when
     /// `allow_resume == true` and all focus/open/non-blocking/non-password preconditions pass) or drops/zeroes it
     /// and tears down any orphaned `comp.is_some() && sel_open` composition via `end_own_composition()`.
+    ///
+    /// It draws without `apply_row_action`, so without a `poll::Frame` of its own: every caller with `allow_resume` is inside a key or a click on the keypad,
+    /// which have one. A new such caller from anywhere else needs one too.
     fn close_keypad_and_maybe_resume_cand(&self, allow_resume: bool, ctx: Option<&ITfContext>) -> bool {
         struct RealCloseKeypadPort<'a> {
             svc: &'a TextService_Impl,
@@ -5817,6 +5861,7 @@ impl TextService_Impl {
     /// Mouse click callback from `keypad.rs` (`WIN-PUNCT-KEYPAD-1` §2.4, `[F7]`):
     /// guards against 100 ms focus-loss race, `client::blocked()`, password fields, and English mode.
     fn handle_keypad_action(&self, action: keypad::KeypadAction) {
+        let _frame = poll::Frame::own_window();
         guard::run(
             (),
             || {
@@ -6394,6 +6439,7 @@ impl TextService_Impl {
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
+        let _frame = poll::Frame::enter();
         if let Some(dim) = self.focused_dim() {
             // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
             let top_ctx = unsafe { dim.GetTop() }.ok();
@@ -7973,6 +8019,7 @@ impl TextService_Impl {
 
     /// Mouse click / wheel / footer button action from `cand.rs` (WIN-W2 §1.3, WIN-W8 §1.2, §1.3, W8-01, W8-02).
     fn handle_cand_action(&self, action: cand::CandAction) {
+        let _frame = poll::Frame::own_window();
         guard::run(
             (),
             || {
@@ -12283,6 +12330,26 @@ mod tests {
             }
         }
 
+        /// Runs inside a call of the text service into the App, as an App's own message loop would.
+        type Hook = RefCell<Option<Rc<dyn Fn()>>>;
+
+        fn run_hook(hook: &Hook) {
+            let f = hook.borrow().clone();
+            if let Some(f) = f {
+                f();
+            }
+        }
+
+        /// What `MockContext` does with an asynchronous write session.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum AsyncWriteMode {
+            Refused,
+            /// Runs it before `RequestEditSession` returns.
+            Now,
+            /// Keeps it for `run_next_queued_write`.
+            Queue,
+        }
+
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum AsyncReadMode {
             DefaultErr,
@@ -12315,6 +12382,10 @@ mod tests {
             takes_selection: Cell<bool>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            async_write_mode: Cell<AsyncWriteMode>,
+            queued_writes: RefCell<Vec<ITfEditSession>>,
+            /// Run at the end of every request for a write session, granted or refused, before `RequestEditSession` returns.
+            before_return: Hook,
             attr_prop: RefCell<Option<ITfProperty>>,
         }
 
@@ -12339,8 +12410,17 @@ mod tests {
                     takes_selection: Cell::new(false),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    async_write_mode: Cell::new(AsyncWriteMode::Refused),
+                    queued_writes: RefCell::new(Vec::new()),
+                    before_return: RefCell::new(None),
                     attr_prop: RefCell::new(None),
                 }
+            }
+
+            fn run_next_queued_write(&self) {
+                let es = self.queued_writes.borrow_mut().remove(0);
+                // SAFETY: live queued edit session in test.
+                unsafe { es.DoEditSession(1) }.unwrap();
             }
 
             fn run_next_queued_read(&self, ec: u32) -> bool {
@@ -12441,8 +12521,27 @@ mod tests {
                         let es = pes.ok()?;
                         // SAFETY: live edit session invoked synchronously in test.
                         unsafe { es.DoEditSession(ec)? };
+                        run_hook(&self.before_return);
                         return Ok(windows::Win32::Foundation::S_OK);
                     }
+                    run_hook(&self.before_return);
+                }
+                if dwflags == doc::ASYNC_WRITE {
+                    let granted = match self.async_write_mode.get() {
+                        AsyncWriteMode::Refused => Err(Error::from(E_NOTIMPL)),
+                        AsyncWriteMode::Now => {
+                            let es = pes.ok()?;
+                            // SAFETY: live edit session, run at once as TF_ES_ASYNCDONTCARE allows.
+                            unsafe { es.DoEditSession(1)? };
+                            Ok(windows::Win32::Foundation::S_OK)
+                        }
+                        AsyncWriteMode::Queue => {
+                            self.queued_writes.borrow_mut().push(pes.ok()?.clone());
+                            Ok(windows::Win32::Foundation::S_OK)
+                        }
+                    };
+                    run_hook(&self.before_return);
+                    return granted;
                 }
                 if dwflags == doc::SYNC_READ {
                     self.sync_read_requests.set(self.sync_read_requests.get() + 1);
@@ -13211,6 +13310,8 @@ mod tests {
         thread_local! {
             /// Every text a `MockRange` of this thread was given.
             static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            /// Run by every `SetText` of a `MockRange` of this thread, so inside an edit session.
+            static IN_SET_TEXT: Hook = const { RefCell::new(None) };
         }
 
         impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
@@ -13227,6 +13328,7 @@ mod tests {
                     let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) });
                     WRITTEN.with_borrow_mut(|w| w.push(text));
                 }
+                IN_SET_TEXT.with(run_hook);
                 Ok(())
             }
             fn GetFormattedText(&self, _ec: u32) -> Result<windows::Win32::System::Com::IDataObject> {
@@ -15154,6 +15256,467 @@ mod tests {
             cand::destroy();
         }
 
+        // ---- WIN-DOORBELL-1: the layers of our own code, drawing at once, nothing asked behind a key ----
+
+        /// A document whose top context is `top`.
+        #[implement(ITfDocumentMgr)]
+        struct TopDocMgr {
+            top: RefCell<Option<ITfContext>>,
+        }
+
+        impl ITfDocumentMgr_Impl for TopDocMgr_Impl {
+            fn CreateContext(&self, _tidowner: u32, _dwflags: u32, _punk: Ref<'_, IUnknown>, _ppic: OutRef<'_, ITfContext>, _pectextstore: *mut u32) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn Push(&self, _pic: Ref<'_, ITfContext>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn Pop(&self, _dwflags: u32) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetTop(&self) -> Result<ITfContext> {
+                self.top.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
+            }
+            fn GetBase(&self) -> Result<ITfContext> {
+                self.GetTop()
+            }
+            fn EnumContexts(&self) -> Result<IEnumTfContexts> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        /// A thread manager that is also the manager of the UI elements, of an App that draws the candidates itself. The hooks run inside our calls.
+        #[implement(ITfThreadMgr, ITfUIElementMgr)]
+        struct HookMgr {
+            focus: ITfDocumentMgr,
+            updates: Cell<u32>,
+            in_update: Hook,
+            in_end: Hook,
+        }
+
+        impl ITfThreadMgr_Impl for HookMgr_Impl {
+            fn Activate(&self) -> Result<u32> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn Deactivate(&self) -> Result<()> {
+                Ok(())
+            }
+            fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumDocumentMgrs(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfDocumentMgrs> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetFocus(&self) -> Result<ITfDocumentMgr> {
+                Ok(self.focus.clone())
+            }
+            fn SetFocus(&self, _pdimfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+                Ok(())
+            }
+            fn AssociateFocus(&self, _hwnd: HWND, _pdimnew: Ref<'_, ITfDocumentMgr>) -> Result<ITfDocumentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn IsThreadFocus(&self) -> Result<BOOL> {
+                Ok(TRUE)
+            }
+            fn GetFunctionProvider(&self, _clsid: *const GUID) -> Result<ITfFunctionProvider> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumFunctionProviders(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfFunctionProviders> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfUIElementMgr_Impl for HookMgr_Impl {
+            fn BeginUIElement(&self, _p: Ref<'_, windows::Win32::UI::TextServices::ITfUIElement>, pbshow: *mut BOOL, pid: *mut u32) -> Result<()> {
+                // SAFETY: valid test out pointers.
+                unsafe {
+                    *pbshow = FALSE;
+                    *pid = 1;
+                }
+                Ok(())
+            }
+            fn UpdateUIElement(&self, _id: u32) -> Result<()> {
+                self.updates.set(self.updates.get() + 1);
+                run_hook(&self.in_update);
+                Ok(())
+            }
+            fn EndUIElement(&self, _id: u32) -> Result<()> {
+                run_hook(&self.in_end);
+                Ok(())
+            }
+            fn GetUIElement(&self, _id: u32) -> Result<windows::Win32::UI::TextServices::ITfUIElement> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumUIElements(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfUIElements> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        /// A text service with a composition open that waits for a poll's answer; the App runs an asynchronous session at once.
+        struct Waiting {
+            svc: ComObject<TextService>,
+            ctx_obj: ComObject<MockContext>,
+            ctx: ITfContext,
+            host: crate::pipeio::Pipe,
+        }
+
+        impl Waiting {
+            fn new() -> Self {
+                Self::with_keys(0)
+            }
+            /// The same with `n` keys in flight that the poller knows nothing of.
+            fn with_keys(n: u64) -> Self {
+                TEST_KEYBOARD_ELSEWHERE.with(|k| k.set(false));
+                let (svc, ctx_obj, ctx, host) = waiting_service(n);
+                ctx_obj.takes_selection.set(true);
+                ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+                if n == 0 {
+                    svc.clear_pending_ctx();
+                }
+                svc.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                svc.poll_sync();
+                Self { svc, ctx_obj, ctx, host }
+            }
+            /// The host's answer to the first poll: a composition the rerank changed.
+            fn has_result(self) -> Self {
+                let out = Out { preedit: "你好".encode_utf16().collect(), cursor_utf16: 2, ..empty_out() };
+                let what = shanjie_win_proto::PollResult::Snapshot { snap: 1, out };
+                let polled = shanjie_win_proto::Polled { config_gen: 0, pending: false, pred_pending: false, what };
+                let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Polled(polled)).unwrap();
+                self.host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                self
+            }
+            fn mgr(&self) -> ComObject<HookMgr> {
+                let focus = ComObject::new(TopDocMgr { top: RefCell::new(Some(self.ctx.clone())) }).to_interface();
+                let mgr = ComObject::new(HookMgr { focus, updates: Cell::new(0), in_update: RefCell::new(None), in_end: RefCell::new(None) });
+                *self.svc.thread_mgr.borrow_mut() = Some(mgr.to_interface());
+                mgr
+            }
+            /// Whether a row waits to be drawn, and whether the present timer is set.
+            fn row(&self) -> (bool, bool) {
+                row(&self.svc)
+            }
+            /// How many polls the host was sent and has not read; anything else is an error.
+            fn polls(&self) -> usize {
+                let mut n = 0;
+                loop {
+                    match self.host.read_frame(Some(Instant::now() + Duration::from_millis(100))) {
+                        Ok(f) => assert!(matches!(shanjie_win_proto::decode_client(&f), Some((_, shanjie_win_proto::ClientMsg::Poll { .. }))), "only polls are sent here"),
+                        Err(client::ERR_TIMEOUT_CODE) => return n,
+                        Err(code) => panic!("the text service has left the connection: {code}"),
+                    }
+                    n += 1;
+                }
+            }
+            fn end(self) {
+                *self.ctx_obj.before_return.borrow_mut() = None;
+                IN_SET_TEXT.with(|h| *h.borrow_mut() = None);
+                self.svc.deactivate().unwrap();
+                cand::destroy();
+            }
+        }
+
+        fn row(svc: &ComObject<TextService>) -> (bool, bool) {
+            (svc.presentation.borrow().has_due(), svc.present_timer_armed.get())
+        }
+
+        /// Two candidates with the first selected, so that a `UIElement` is opened for them.
+        fn doorbell_show() -> cand::Show {
+            cand::Show {
+                rect: Some(RECT { left: 100, top: 100, right: 160, bottom: 124 }),
+                owner: HWND::default(),
+                doc_mgr: None,
+                items: vec![vec![0x4F60], vec![0x597D]],
+                selected: Some(0),
+                mode: crate::candlayout::Mode::VerticalCand,
+                columns: 0,
+                keys: 0,
+                candidate_first: 0,
+                candidate_total: 2,
+                key_scheme: 1,
+                candidate_size: 0,
+                show_settings: false,
+                t_out: 0,
+                needs_layout_retry: false,
+                anchor_span: None,
+            }
+        }
+
+        #[test]
+        fn doorbell_direct_draw_needs_exactly_one_frame() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            w.svc.poll_tick();
+            assert_eq!((w.row(), w.svc.last_preedit.borrow().1), ((false, false), 2), "written and drawn before the tick is over");
+            w.end();
+            // Inside another layer the row is left to the present timer, which runs after it.
+            for outer in [poll::Frame::enter, poll::Frame::session, poll::Frame::own_window] {
+                let w = Waiting::new().has_result();
+                let frame = outer();
+                w.svc.poll_tick();
+                assert_eq!((w.row(), w.svc.last_preedit.borrow().1), ((true, true), 2));
+                drop(frame);
+                pump_thread_timers_until(|| !w.row().0, 2_000);
+                assert!(!w.row().0, "drawn by the present timer");
+                w.end();
+            }
+        }
+
+        #[test]
+        fn doorbell_direct_draw_kills_the_present_timer() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            assert!(w.svc.arm_present_timer());
+            w.svc.poll_tick();
+            assert_eq!(w.row(), (false, false), "nothing is left for the timer");
+            w.end();
+            // Without a row it stays: it also carries what waits for the taskbar.
+            let w = Waiting::new();
+            assert!(w.svc.arm_present_timer());
+            w.svc.poll_tick();
+            assert_eq!(w.row(), (false, true));
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_late_answers_are_drawn_at_once() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            for nested in [false, true] {
+                let (svc, ctx_obj, _ctx, host) = waiting_service(1);
+                ctx_obj.takes_selection.set(true);
+                ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+                answers(&host, 1, empty_out());
+                let frame = nested.then(poll::Frame::enter);
+                svc.poll_tick();
+                assert_eq!((client::keys_in_flight(), row(&svc)), (0, (nested, nested)), "nested {nested}");
+                drop(frame);
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
+        }
+
+        /// The App runs the session after `RequestEditSession` has returned: the tick that asked for it is over.
+        #[test]
+        fn doorbell_late_session_leaves_the_row_to_the_timer() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            w.ctx_obj.async_write_mode.set(AsyncWriteMode::Queue);
+            w.svc.poll_tick();
+            assert_eq!(w.row(), (false, false));
+            w.ctx_obj.run_next_queued_write();
+            assert_eq!(w.row(), (true, true));
+            pump_thread_timers_until(|| !w.row().0, 2_000);
+            assert!(!w.row().0);
+            w.end();
+        }
+
+        /// An App that runs its message loop inside a session of ours still gets the late answers of the keys: only a ring is refused there.
+        #[test]
+        fn doorbell_nested_timer_tick_still_runs() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let (svc, ctx_obj, _ctx, host) = waiting_service(1);
+            ctx_obj.takes_selection.set(true);
+            ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+            answers(&host, 1, empty_out());
+            let frame = poll::Frame::session();
+            svc.poll_tick();
+            assert_eq!(waits(&svc), (0, false, false), "the late answer was taken");
+            drop(frame);
+            svc.deactivate().unwrap();
+            cand::destroy();
+        }
+
+        #[test]
+        fn doorbell_tick_inside_the_asking_session_returns_quietly() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (svc, log) = (w.svc.clone(), seen.clone());
+            IN_SET_TEXT.with(|h| {
+                *h.borrow_mut() = Some(Rc::new(move || {
+                    assert!(poll::in_session() && svc.poller.try_borrow().is_err(), "inside the session that asks");
+                    svc.langbar_sync_pending.set(true);
+                    svc.poll_tick();
+                    let after_tick = svc.langbar_sync_pending.get();
+                    svc.flush_presentation();
+                    log.borrow_mut().push((after_tick, svc.langbar_sync_pending.get()));
+                }));
+            });
+            w.svc.poll_tick();
+            assert_eq!(*seen.borrow(), [(true, true)], "neither timer touches the taskbar inside the session");
+            assert!(!w.svc.langbar_sync_pending.get(), "the tick outside does");
+            assert_eq!((w.row().0, w.polls(), w.svc.comp.borrow().is_some()), (false, 1, true));
+            w.end();
+        }
+
+        /// docs/spec/windows-tip.md §5.4: every place where our code goes on after a call that may run the App's message loop is one layer, and here the only one.
+        #[test]
+        fn doorbell_every_entry_counts() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            type Seen = Rc<RefCell<Vec<(u32, bool, bool)>>>;
+            let look = |seen: &Seen| -> Option<Rc<dyn Fn()>> {
+                let seen = seen.clone();
+                Some(Rc::new(move || seen.borrow_mut().push((poll::frames(), poll::in_session(), poll::in_own_window()))))
+            };
+            const PLAIN: (u32, bool, bool) = (1, false, false);
+            const SESSION: (u32, bool, bool) = (1, true, false);
+            const OWN_WINDOW: (u32, bool, bool) = (1, false, true);
+
+            // Those that ask for a write session, looked at before `RequestEditSession` returns.
+            type Entry = fn(&Waiting);
+            let asking: [(&str, Entry, (u32, bool, bool)); 6] = [
+                ("the poll timer", |w| w.svc.poll_tick(), PLAIN),
+                ("a key", |w| drop(w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap()), PLAIN),
+                (
+                    "the focus",
+                    |w| {
+                        let to: Option<ITfDocumentMgr> = Some(ComObject::new(MockDocMgr).to_interface());
+                        <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&w.svc, Ref::from(&to), Ref::from(&None)).unwrap();
+                    },
+                    PLAIN,
+                ),
+                ("the taskbar", |w| w.svc.toggle_ascii_from_langbar(), PLAIN),
+                ("a click on a candidate", |w| w.svc.handle_cand_action(cand::CandAction::Pick(0)), OWN_WINDOW),
+                (
+                    "a click on the keypad",
+                    |w| {
+                        *w.svc.comp.borrow_mut() = None;
+                        w.svc.handle_keypad_action(keypad::KeypadAction::Insert(keypad::SymbolUnits::new(vec![0x3002])));
+                    },
+                    OWN_WINDOW,
+                ),
+            ];
+            for (what, enter, want) in asking {
+                let w = Waiting::new();
+                let _mgr = w.mgr();
+                w.ctx_obj.async_write_mode.set(AsyncWriteMode::Refused);
+                let seen = Seen::default();
+                *w.ctx_obj.before_return.borrow_mut() = look(&seen);
+                enter(&w);
+                assert_eq!(seen.borrow().first(), Some(&want), "{what}");
+                assert_eq!(poll::frames(), 0, "{what}: counted down");
+                w.end();
+            }
+
+            // A session the App runs later is a layer by itself.
+            let w = Waiting::new().has_result();
+            w.ctx_obj.async_write_mode.set(AsyncWriteMode::Queue);
+            w.svc.poll_tick();
+            let seen = Seen::default();
+            IN_SET_TEXT.with(|h| *h.borrow_mut() = look(&seen));
+            w.ctx_obj.run_next_queued_write();
+            assert_eq!(*seen.borrow(), [SESSION], "an edit session");
+            w.end();
+
+            // Those that draw or hide, looked at inside the calls about the `UIElement`.
+            let w = Waiting::new();
+            let mgr = w.mgr();
+            let seen = Seen::default();
+            let draw = || {
+                let ui_gen = w.svc.presentation.borrow().generation();
+                assert!(w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show())))));
+                w.svc.flush_presentation();
+                assert!(uielem::has_active());
+            };
+            *mgr.in_update.borrow_mut() = look(&seen);
+            draw();
+            assert_eq!(*seen.borrow(), [PLAIN], "drawing a row");
+            *mgr.in_update.borrow_mut() = None;
+            *mgr.in_end.borrow_mut() = look(&seen);
+            seen.borrow_mut().clear();
+            w.svc.presentation.borrow_mut().hide_at(0);
+            w.svc.check_inertia();
+            assert_eq!(*seen.borrow(), [PLAIN], "the end of the inertia");
+            draw();
+            seen.borrow_mut().clear();
+            cand::hide_later();
+            pump_thread_timers_until(|| !seen.borrow().is_empty(), 2_000);
+            assert_eq!(*seen.borrow(), [PLAIN], "hiding later");
+            *mgr.in_end.borrow_mut() = None;
+            w.end();
+            assert_eq!(poll::frames(), 0);
+        }
+
+        /// The composition is taken away first and its row last; an App that runs the poll timer in between must not get that row drawn.
+        #[test]
+        fn doorbell_row_of_an_ended_composition_is_not_drawn() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            let mgr = w.mgr();
+            let ui_gen = w.svc.presentation.borrow().generation();
+            assert!(w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show())))));
+            let ticks = Rc::new(Cell::new(0));
+            let (svc, n) = (w.svc.clone(), ticks.clone());
+            *w.ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || {
+                assert!(svc.comp.borrow().is_none() && row(&svc).0, "between the two");
+                svc.poll_tick();
+                n.set(n.get() + 1);
+            }));
+            let to: Option<ITfDocumentMgr> = Some(ComObject::new(MockDocMgr).to_interface());
+            <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&w.svc, Ref::from(&to), Ref::from(&None)).unwrap();
+            assert_eq!((ticks.get(), mgr.updates.get(), w.row().0), (1, 0, false));
+            w.end();
+        }
+
+        /// The key timed out, and its own handler has not told the poller yet (it goes on after us) or never will (we are the only layer).
+        #[test]
+        fn doorbell_nothing_is_asked_behind_a_key_in_flight() {
+            let _timeouts = client::test_timeouts();
+            let w = Waiting::with_keys(1);
+            let frame = poll::Frame::enter();
+            w.svc.poll_tick();
+            assert_eq!((w.polls(), waits(&w.svc)), (0, (1, true, false)), "the outer layer goes on with it");
+            drop(frame);
+            w.svc.poll_tick();
+            assert_eq!((w.polls(), waits(&w.svc)), (0, (1, true, true)), "nobody else will: the wait for its answer starts");
+            // That answer is taken, and the connection is still good.
+            answers(&w.host, 1, empty_out());
+            w.svc.poll_tick();
+            assert_eq!((w.polls(), client::keys_in_flight()), (0, 0));
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_inactive_child() {
+            let Some(probe) = std::env::var_os("SHANJIE_TEST_DOORBELL_INACTIVE") else { return };
+            let svc = ComObject::new(TextService::new());
+            let call = || {
+                let _ = svc.guarded(|| Ok(()));
+                let _ = svc.guarded::<()>(|| panic!("in a sink"));
+                let _ = svc.guarded_key(|| Ok(false));
+                let _ = svc.guarded_key(|| panic!("in a key"));
+            };
+            call();
+            assert!(!poll::frames_touched(), "an instance that never was activated counts nothing");
+            if probe == "active" {
+                svc.active.set(true);
+            } else {
+                svc.was_activated.set(true);
+            }
+            call();
+            assert!(poll::frames_touched() && poll::frames() == 0, "either flag makes it count");
+        }
+
+        #[test]
+        fn doorbell_inactive_instance_counts_nothing() {
+            for probe in ["active", "was_activated"] {
+                let st = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tip::tests::win_tests::doorbell_inactive_child", "--nocapture"])
+                    .env("SHANJIE_TEST_DOORBELL_INACTIVE", probe)
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "{probe}: {st}");
+            }
+        }
+
         #[test]
         fn uiless_suppresses_d2d_popups_and_recovers_on_draw_d2d() {
             use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl};
@@ -15556,6 +16119,7 @@ mod tests {
                 assert!(svc.thread_mgr.borrow().is_none());
             }
             assert_all_seven_attempted_false("after ActivateEx(SECUREMODE) -> Deactivate -> Drop");
+            assert!(!poll::frames_touched(), "no layer is counted in secure mode");
             assert_eq!(crate::dll::DllCanUnloadNow(), S_OK, "DllCanUnloadNow must be S_OK after Secure Mode teardown");
         }
 

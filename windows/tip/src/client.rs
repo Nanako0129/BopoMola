@@ -2155,8 +2155,12 @@ fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
 
 /// One `Poll` and its `Polled` on any `ClientPort` (the Windows pipe, the Linux socket of LINUX-C5): the body of `poll` without
 /// the thread's connection slot. Its failures are noted (event 62) but never counted by the circuit breaker.
+///
+/// With a key in flight nothing is sent: that key's answer would come first and be taken for this one's. The host is `Running`, the caller asks again.
 pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, acked: u64) -> Asked {
-    debug_assert!(core.inflight.is_empty(), "nothing that wants an answer is asked behind a key in flight");
+    if !core.inflight.is_empty() {
+        return Asked::Running;
+    }
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
     // A poll's failures are noted (event 62) but never counted by the circuit breaker: that is for keys.
     let seq = match core.send(port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
@@ -4849,6 +4853,18 @@ mod pending_key_tests {
         assert!(got_d.shift_toggle && got_d.shift_side == 2);
         assert_eq!(port_d.connect_existing_calls, 1);
         assert!(!port_d.launched);
+    }
+
+    /// The key's answer comes first: a poll sent behind it would take that for its own, and the connection would be given up.
+    #[test]
+    fn doorbell_a_poll_behind_a_key_in_flight_is_not_sent() {
+        let mut p = MockPipe::new(1_000);
+        let mut core = ConnState::new();
+        let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };
+        assert!(core.inflight.push(InflightKey::new(1, 5_000, 0, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, &meta)));
+        let seq = core.seq;
+        assert!(matches!(poll_conn(&mut core, &mut p, 7, 0), Asked::Running), "ask again later");
+        assert!(p.written.is_empty() && p.now_ms == 1_000 && core.seq == seq && core.inflight.front().is_some_and(|k| k.seq == 1));
     }
 
     #[test]

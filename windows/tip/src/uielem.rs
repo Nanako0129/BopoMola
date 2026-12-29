@@ -514,6 +514,8 @@ pub fn schedule_hide_later(d2d_hide: fn()) {
 }
 
 unsafe extern "system" fn hide_later_timer_proc(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    // `EndUIElement` is a call into the App. Outside the guard, as every `poll::Frame`.
+    let _frame = crate::poll::Frame::enter();
     guard::run(
         (),
         || {
