@@ -4012,7 +4012,7 @@ impl TextService_Impl {
         // Zero `RefCell` borrows held across `RequestEditSession` (guards synchronous `TF_ES_ASYNCDONTCARE` re-entrancy).
         let asked = doc::request(&ctx, self.tid.get(), doc::ASYNC_READ, move |ec| {
             svc.layout_retry_session(ec, ui_gen, comp_key, ctx_key, req_id);
-            svc.asynchronous_session_over();
+            svc.leave_the_taskbar_to_the_timer();
             Ok(())
         });
         if asked.is_err() {
@@ -5287,9 +5287,9 @@ impl TextService_Impl {
         }
     }
 
-    /// The end of an edit session that may run with no layer of ours around it. The present timer may have fired inside it, where it leaves the taskbar alone
-    /// (`flush_presentation`); what waits gets the timer again.
-    fn asynchronous_session_over(&self) {
+    /// At the end of an edit session that may run with no layer of ours around it. The present timer may have fired inside it, where it leaves the taskbar
+    /// alone (`flush_presentation`); if anything waits for the taskbar, the timer is set again.
+    fn leave_the_taskbar_to_the_timer(&self) {
         if self.active.get() {
             self.note_langbar_sync_if_mismatched();
         }
@@ -6902,11 +6902,13 @@ impl TextService_Impl {
         process_focus_transfer(&mut WinFocusPort(self), release_ctx);
         if let Some(c) = open {
             let svc = self.to_object();
-            doc::end_composition_later(self.tid.get(), c, move || svc.asynchronous_session_over());
+            doc::end_composition_later(self.tid.get(), c, move || svc.leave_the_taskbar_to_the_timer());
         }
         self.cand_closed();
         self.poll_ended();
         self.unadvise_layout_sink();
+        // A session that ran at once is over, and `cand_closed` has just stopped the timer it left.
+        self.leave_the_taskbar_to_the_timer();
     }
 
     fn deactivate(&self) -> Result<()> {
