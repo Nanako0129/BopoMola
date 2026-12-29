@@ -181,7 +181,7 @@ fn words_of_the_user(path: impl Fn(&str) -> CString) {
     let cdir = CString::new(dir.to_str().unwrap()).unwrap();
     let (reading, word) = (CString::new("ㄩㄝˋ ㄒㄧㄣ").unwrap(), CString::new("閱心").unwrap());
     let mark = Mark::text("閱心");
-    for (layout, keys) in [(0, "m,4vup "), (2, "ytxn")] {
+    for (layout, keys) in [(0, "m,4vup "), (2, "ytxn"), (3, "yuexin")] {
         // SAFETY: the handle and the outputs are made, used and freed once, here, on this thread.
         unsafe {
             let mut e = std::ptr::null_mut();
@@ -194,8 +194,20 @@ fn words_of_the_user(path: impl Fn(&str) -> CString) {
                 for remove in [false, true] {
                     assert_eq!(shanjie_engine_user_word_add(e, reading.as_ptr(), word.as_ptr()), 0);
                     let listed = mark.find().len();
-                    let shown = keys.chars().map(|c| if c == ' ' { key(e, SPACE, '\0', 0) } else { key(e, CHAR, c, 0) }).last().unwrap();
-                    check(shown == "閱心" && listed > none && mark.find().len() > listed, || format!("premise: layout {layout}: it is listed and shown"));
+                    let mut last_out: *mut ShanjieOutput = std::ptr::null_mut();
+                    for c in keys.chars() {
+                        if !last_out.is_null() {
+                            shanjie_output_free(last_out);
+                        }
+                        last_out = std::ptr::null_mut();
+                        let (kind, ch) = if c == ' ' { (SPACE, '\0') } else { (CHAR, c) };
+                        assert_eq!(shanjie_engine_key(e, ShanjieKey { kind, ch: ch as u32, modifiers: 0 }, &mut last_out), 0);
+                    }
+                    let shown = CStr::from_ptr((*last_out).preedit).to_str().unwrap().to_string();
+                    let has_cand = (0..(*last_out).candidate_count as usize).any(|i| CStr::from_ptr(*(*last_out).candidates.add(i)).to_str().unwrap() == "閱心");
+                    shanjie_output_free(last_out);
+                    let visible = if layout == 3 { has_cand } else { shown == "閱心" };
+                    check(visible && listed > none && mark.find().len() > listed, || format!("premise: layout {layout}: it is listed and shown"));
                     drop(shown);
                     if remove {
                         assert_eq!(shanjie_engine_user_word_remove(e, reading.as_ptr(), word.as_ptr()), 0);

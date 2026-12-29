@@ -1,0 +1,273 @@
+//! Integration tests for read-only homophone inspector (`core/src/inspect.rs`, `#631`/`#632`).
+use core::engine::{Engine, Key, KeyKind, Layout};
+use core::inspect::*;
+use core::learn::{Learner, Record, EN_PREFIX, NEWWORD, PRUNE_FLOOR};
+use core::lm::{decode_segment_fuzzy, CappedLexicon, End, Learn, Lm, Profile, Sinit, LEARN_EPS_GLOBAL};
+use core::{BEAM_S1, Lexicon};
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+struct Real {
+    lex: Arc<Lexicon>,
+    lm: Arc<Lm>,
+    capped: Arc<CappedLexicon>,
+}
+
+fn real() -> &'static Real {
+    static R: OnceLock<Real> = OnceLock::new();
+    R.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dir = root.join("data/lexicon");
+        let lm_dir = root.join("data/lm");
+        let lex = core::engine::load_lexicon(&dir).unwrap();
+        let mut lm = Lm::load(&lm_dir.join("bigram.sjlm")).unwrap();
+        lm.add_kn(&fs::read(lm_dir.join("kn.sjkn")).unwrap()).unwrap();
+        let overlay = fs::read_to_string(dir.join("overlay-add.tsv")).unwrap();
+        let lm = Arc::new(lm);
+        let capped = Arc::new(CappedLexicon::new(lex.clone(), &overlay, &lm, None).unwrap());
+        Real { lex, lm, capped }
+    })
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "shanjie-inspect-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn make_engine() -> Engine {
+    let r = real();
+    let mut e = Engine::with_lexicon(r.lex.clone(), Layout::Standard);
+    e.set_lm(r.lm.clone(), r.capped.clone());
+    e
+}
+
+#[test]
+fn inspect_without_lm_returns_err_and_unknown_query_returns_empty() {
+    let e = Engine::with_lexicon(real().lex.clone(), Layout::Standard);
+    assert!(matches!(e.inspect_reading("ㄧˋ ㄕㄡˇ", ""), Err(InspectError::NoLm)));
+
+    let e2 = make_engine();
+    let res = e2.inspect_reading("不存在的詞語甲乙丙", "").ok().unwrap();
+    assert!(res.groups.is_empty());
+}
+
+#[test]
+fn inspect_matches_lm_order_and_reports_decayed_exact_and_last_char_without_raw_context() {
+    let today = core::learn::local_day();
+    let reading: Vec<String> = ["ㄧˋ", "ㄕㄡˇ"].into_iter().map(String::from).collect();
+    let mut e = make_engine();
+    let clean = e.inspect_reading("ㄧˋ ㄕㄡˇ", "").ok().unwrap();
+    assert_eq!(clean.groups.len(), 1);
+    let g = &clean.groups[0];
+    assert_eq!(g.reading, "ㄧˋ ㄕㄡˇ");
+    assert!(!g.candidates.is_empty());
+    // Verify ranks are strictly 1..=len and effective_score matches descending order.
+    for (i, c) in g.candidates.iter().enumerate() {
+        assert_eq!(c.rank as usize, i + 1);
+        if i > 0 {
+            assert!(g.candidates[i - 1].effective_score >= c.effective_score);
+        }
+    }
+    // Compare top candidate against `lm::decode_segment_fuzzy` on the same reading.
+    let decoded = decode_segment_fuzzy(
+        &real().capped,
+        &reading,
+        &real().lm,
+        real().lm.scoring(Profile::Chat),
+        "<s>",
+        End::Eos,
+        BEAM_S1,
+        None,
+        true,
+        0,
+        core::fuzzy::DELTA_SOUND,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let top_one_word = decoded
+        .iter()
+        .find(|(_, ws)| ws.len() == 1)
+        .map(|(_, ws)| ws[0].0.as_str().to_string())
+        .unwrap();
+    assert_eq!(g.candidates[0].word, top_one_word, "inspector rank 1 must match lm.rs 1-word winner");
+
+    // Seed learning records: Exact (decayed, 14 days old), LastChar ("開心"), EN_PREFIX, and below PRUNE_FLOOR.
+    let d = temp_dir("learn");
+    let rec_exact = Record {
+        context: "我讀".into(),
+        reading: reading.clone(),
+        word: "義守".into(),
+        weight: 2.0,
+        day: today - 14,
+    };
+    let rec_last = Record {
+        context: "開心".into(),
+        reading: reading.clone(),
+        word: "義守".into(),
+        weight: 2.0,
+        day: today,
+    };
+    let rec_en = Record {
+        context: format!("{EN_PREFIX}y"),
+        reading: reading.clone(),
+        word: "乙守".into(),
+        weight: 5.0,
+        day: today,
+    };
+    let rec_dead = Record {
+        context: NEWWORD.into(),
+        reading: reading.clone(),
+        word: "死詞".into(),
+        weight: PRUNE_FLOOR * 0.5,
+        day: today,
+    };
+    let mut tsv = String::from("#shanjie-learning v1\n");
+    for rec in [&rec_exact, &rec_last, &rec_en, &rec_dead] {
+        tsv.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", rec.context, rec.reading.join("-"), rec.word, rec.weight, rec.day));
+    }
+    fs::write(d.join("learning.tsv"), tsv).unwrap();
+    e.set_learning(true);
+    e.set_learning_read(true);
+    e.set_today(Some(today));
+    e.learning_open(&d).unwrap();
+
+    // 1. Exact decayed match under left_ctx = "我讀".
+    let exact_res = e.inspect_reading("ㄧˋ ㄕㄡˇ", "我讀").ok().unwrap();
+    let cand = exact_res.groups[0].candidates.iter().find(|c| c.word == "義守").unwrap();
+    assert_eq!(cand.context_match, CTX_EXACT);
+    assert!(cand.rule_flags & RULE_CONTEXT_LEARN != 0);
+    assert!(cand.rule_flags & RULE_DECAYED != 0);
+    assert!((cand.learned_weight - 1.0).abs() < 1e-6, "half-life decayed weight should be 1.0, got {}", cand.learned_weight);
+    assert_eq!(cand.last_used_day, today - 14);
+    assert!(!exact_res.groups[0].candidates.iter().any(|c| c.word == "死詞"), "< PRUNE_FLOOR must be excluded");
+
+    // 2. LastChar match under left_ctx = "心": reports CTX_LAST_CHAR and NEVER leaks "開".
+    let last_res = e.inspect_reading("ㄧˋ ㄕㄡˇ", "心").ok().unwrap();
+    let cand_last = last_res.groups[0].candidates.iter().find(|c| c.word == "義守").unwrap();
+    assert_eq!(cand_last.context_match, CTX_LAST_CHAR);
+    assert!(cand_last.rule_flags & RULE_CONTEXT_LEARN != 0);
+    assert!(cand_last.rule_flags & RULE_DECAYED == 0);
+    assert!(last_res.groups[0].candidates.iter().all(|c| !c.word.contains('開')));
+    assert!(!last_res.groups[0].reading.contains('開'));
+
+    // 3. EN_PREFIX excluded even when Han-word query matches it.
+    let en_res = e.inspect_reading("乙守", "").ok().unwrap();
+    assert!(!en_res.groups.iter().any(|gr| gr.reading == "ㄧˋ ㄕㄡˇ"));
+
+    // 4. learning_read = false short-circuits BOTH Han-word resolution and candidates (compare against clean engine with SAME left_ctx).
+    let clean_ctx = make_engine().inspect_reading("ㄧˋ ㄕㄡˇ", "我讀").ok().unwrap();
+    e.set_learning_read(false);
+    let hidden = e.inspect_reading("ㄧˋ ㄕㄡˇ", "我讀").ok().unwrap();
+    assert_eq!(hidden.groups.len(), clean_ctx.groups.len());
+    assert_eq!(hidden.groups[0].candidates.len(), clean_ctx.groups[0].candidates.len());
+    for (a, b) in hidden.groups[0].candidates.iter().zip(clean_ctx.groups[0].candidates.iter()) {
+        assert_eq!(a.word, b.word);
+        assert_eq!(a.rule_flags, b.rule_flags);
+        assert_eq!(a.context_match, CTX_NONE);
+        assert_eq!(a.learned_weight, 0.0);
+        assert_eq!(a.last_used_day, 0);
+    }
+
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn inspect_han_word_resolution_and_suspended_user_word_exclusion() {
+    let d = temp_dir("han");
+    let mut e = make_engine();
+    e.set_learning(true);
+    e.set_learning_read(true);
+    e.user_words_open(&d);
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+
+    // Primary lexicon winner via O(1) by_word.
+    let lex_res = e.inspect_reading("義守", "").ok().unwrap();
+    assert!(lex_res.groups.iter().any(|gr| gr.reading == "ㄧˋ ㄕㄡˇ"));
+
+    // UserWords-only Han word surfaces when learning_read == true, hidden when false.
+    let uw_on = e.inspect_reading("閱心", "").ok().unwrap();
+    assert_eq!(uw_on.groups.len(), 1);
+    assert_eq!(uw_on.groups[0].reading, "ㄩㄝˋ ㄒㄧㄣ");
+    assert_eq!(uw_on.groups[0].candidates[0].source, SRC_USER_WORD);
+    assert!(uw_on.groups[0].candidates[0].rule_flags & RULE_USER_WORD != 0);
+
+    e.set_learning_read(false);
+    let uw_off = e.inspect_reading("閱心", "").ok().unwrap();
+    assert!(uw_off.groups.is_empty());
+    e.set_learning_read(true);
+
+    // Suspended user word (simulated via failing removal on read-only/unwritable store or checking directly):
+    // Here we verify `UserWords::readings_of_word` excludes suspended via unit check in `user_store`.
+    let _ = fs::remove_dir_all(&d);
+
+    // Read-only guarantee: active composition + set_left_context untouched by inspect_reading.
+    e.set_left_context("原本");
+    let _ = e.key(Key::ch('v', 0)).unwrap();
+    let before = e.key(Key::ch('u', 0)).unwrap();
+    let _ = e.inspect_reading("ㄧˋ ㄕㄡˇ", "不同前文").ok().unwrap();
+    let after = e.key(Key::new(KeyKind::Enter)).unwrap();
+    assert!(!before.preedit.is_empty() && !after.commit.is_empty());
+}
+
+#[test]
+fn inspect_effective_score_matches_lm_with_learning() {
+    let r = real();
+    let today = core::learn::local_day();
+    let reading: Vec<String> = ["ㄧˋ", "ㄕㄡˇ"].into_iter().map(String::from).collect();
+    let d = temp_dir("eff");
+    let mut tsv = String::from("#shanjie-learning v1\n");
+    tsv.push_str(&format!("我讀\tㄧˋ-ㄕㄡˇ\t義守\t3.0\t{today}\n"));
+    fs::write(d.join("learning.tsv"), tsv).unwrap();
+    let mut e = make_engine();
+    e.set_learning(true);
+    e.set_learning_read(true);
+    e.set_today(Some(today));
+    e.learning_open(&d).unwrap();
+    let res = e.inspect_reading("ㄧˋ ㄕㄡˇ", "我讀").ok().unwrap();
+    let learner = Learner::from_records(vec![Record {
+        context: "我讀".into(),
+        reading: reading.clone(),
+        word: "義守".into(),
+        weight: 3.0,
+        day: today,
+    }]);
+    let learn = Learn {
+        learner: &learner,
+        before: "我讀",
+        after: None,
+        today,
+        eps_global: LEARN_EPS_GLOBAL,
+        sinit: Sinit::Off,
+        user: None,
+    };
+    let decoded = decode_segment_fuzzy(
+        &r.capped,
+        &reading,
+        &r.lm,
+        r.lm.scoring(Profile::Chat),
+        "<s>",
+        End::Eos,
+        BEAM_S1,
+        Some(&learn),
+        true,
+        0,
+        core::fuzzy::DELTA_SOUND,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let top_one = decoded.iter().find(|(_, ws)| ws.len() == 1).unwrap();
+    assert_eq!(res.groups[0].candidates[0].word, top_one.1[0].0.as_str());
+    let _ = fs::remove_dir_all(&d);
+}

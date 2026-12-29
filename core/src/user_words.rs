@@ -10,7 +10,7 @@
 
 use crate::flypy::{reading_matches_segs, strip_tone, FirstKeyBodies, FlySeg, TonelessIndex};
 use crate::learn::{is_han, newword_score, Learner, ACTIVE};
-use crate::pattern::toneless;
+use crate::pattern::{toneless, Unit, MAX_PATTERN_LEN};
 use crate::Lexicon;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +48,396 @@ pub const DECODE_PER_READING: usize = 32;
 /// Length of a word, in characters.
 pub const WORD_MIN: usize = 2;
 pub const WORD_MAX: usize = 8;
+
+/// Batch import format selectors (matches `SHANJIE_IMPORT_FORMAT_*` in `shanjie.h`).
+pub const IMPORT_FORMAT_AUTO: u32 = 0;
+pub const IMPORT_FORMAT_TSV: u32 = 1;
+pub const IMPORT_FORMAT_CSV: u32 = 2;
+
+/// Batch import column order selectors (matches `SHANJIE_IMPORT_COLS_*` in `shanjie.h`).
+pub const IMPORT_COLS_AUTO: u32 = 0;
+pub const IMPORT_COLS_READING_WORD: u32 = 1;
+pub const IMPORT_COLS_WORD_READING: u32 = 2;
+
+/// Maximum numeric error diagnostics returned by batch import.
+pub const IMPORT_MAX_ERRORS: usize = 64;
+/// Streaming parser raw byte caps (per field and per record, excluding line terminator).
+pub const IMPORT_MAX_FIELD_BYTES: usize = 256;
+pub const IMPORT_MAX_RECORD_BYTES: usize = 512;
+
+/// Numeric-only row rejection reason codes (matches `SHANJIE_IMPORT_ERR_*` in `shanjie.h`, R2: zero user text).
+pub const IMPORT_ERR_RECORD_TOO_LONG: u32 = 1;
+pub const IMPORT_ERR_MALFORMED_QUOTE: u32 = 2;
+pub const IMPORT_ERR_COLUMN_COUNT: u32 = 3;
+pub const IMPORT_ERR_INVALID_WORD: u32 = 4;
+pub const IMPORT_ERR_INVALID_READING: u32 = 5;
+
+/// One numeric-only batch import rejection diagnostic (R2: zero user text).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ImportError {
+    pub line_no: u32,
+    pub reason_code: u32,
+}
+
+/// Summary counts and bounded numeric diagnostics from a batch import preview or apply.
+/// R2: holds no user text, still no `Debug` by module rule.
+pub struct ImportSummary {
+    pub valid_new: u32,
+    pub duplicate: u32,
+    pub invalid: u32,
+    pub over_cap: u32,
+    pub applied: bool,
+    pub errors: Vec<ImportError>,
+}
+
+/// Parsed batch import result with materialized candidate entries capped at `MAX_WORDS`
+/// and wiped on `Drop`. No `Debug` (R2).
+pub struct ImportParsed {
+    pub summary: ImportSummary,
+    /// Valid new entries not present in `existing` at all (capped so `existing.len() + to_add.len() <= MAX_WORDS`).
+    pub to_add: Vec<(Vec<String>, String)>,
+    /// Valid entries matching a currently `suspended` entry in `existing` (serialized in-place, `net_new_lines == 0`).
+    pub reactivate: Vec<(Vec<String>, String)>,
+    /// Total valid new rows NOT present in `existing` (including those over `MAX_WORDS`).
+    pub net_new_lines: usize,
+}
+
+fn zero_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
+
+fn wipe_entry_vec(v: &mut Vec<(Vec<String>, String)>) {
+    for (r, w) in v.drain(..) {
+        for s in r {
+            let mut b = s.into_bytes();
+            zero_bytes(&mut b);
+        }
+        let mut b = w.into_bytes();
+        zero_bytes(&mut b);
+    }
+}
+
+fn wipe_string(s: String) {
+    let mut b = s.into_bytes();
+    zero_bytes(&mut b);
+}
+
+fn wipe_strings(v: Vec<String>) {
+    for s in v {
+        wipe_string(s);
+    }
+}
+
+fn trim_ascii_space(b: &[u8]) -> &[u8] {
+    let start = b.iter().position(|&x| x != b' ').unwrap_or(b.len());
+    let end = b.iter().rposition(|&x| x != b' ').map_or(start, |i| i + 1);
+    &b[start..end]
+}
+
+fn trim_ascii_space_str(s: &str) -> &str {
+    s.trim_matches(' ')
+}
+
+/// Parses a single line into raw fields separated by `delim`, enforcing `IMPORT_MAX_FIELD_BYTES`
+/// and single-line RFC-4180 quote rules (zero multi-line quotes, zero stray quotes, zero literal `\r`).
+fn parse_delimited_row(line: &[u8], delim: u8) -> Result<Vec<String>, u32> {
+    let mut fields: Vec<String> = Vec::with_capacity(2);
+    let mut i = 0usize;
+    let n = line.len();
+    loop {
+        let field_start = i;
+        // Skip leading ASCII spaces before deciding whether the field is quoted.
+        let mut j = i;
+        while j < n && line[j] == b' ' {
+            j += 1;
+        }
+        if j < n && line[j] == b'"' {
+            j += 1;
+            let mut buf: Vec<u8> = Vec::new();
+            let mut closed = false;
+            while j < n {
+                let b = line[j];
+                if b == b'\r' {
+                    zero_bytes(&mut buf);
+                    wipe_strings(fields);
+                    return Err(IMPORT_ERR_MALFORMED_QUOTE);
+                }
+                if b == b'"' {
+                    if j + 1 < n && line[j + 1] == b'"' {
+                        buf.push(b'"');
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    buf.push(b);
+                    j += 1;
+                }
+            }
+            if !closed {
+                zero_bytes(&mut buf);
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_MALFORMED_QUOTE);
+            }
+            while j < n && line[j] == b' ' {
+                j += 1;
+            }
+            if j < n && line[j] != delim {
+                zero_bytes(&mut buf);
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_MALFORMED_QUOTE);
+            }
+            let raw_len = j - field_start;
+            if raw_len > IMPORT_MAX_FIELD_BYTES {
+                zero_bytes(&mut buf);
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_RECORD_TOO_LONG);
+            }
+            let s = String::from_utf8(buf).map_err(|e| {
+                let mut b = e.into_bytes();
+                zero_bytes(&mut b);
+                IMPORT_ERR_INVALID_WORD
+            })?;
+            fields.push(s);
+            if j == n {
+                break;
+            }
+            i = j + 1;
+        } else {
+            while j < n && line[j] != delim {
+                if line[j] == b'"' || line[j] == b'\r' {
+                    wipe_strings(fields);
+                    return Err(IMPORT_ERR_MALFORMED_QUOTE);
+                }
+                j += 1;
+            }
+            let raw_slice = &line[field_start..j];
+            if raw_slice.len() > IMPORT_MAX_FIELD_BYTES {
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_RECORD_TOO_LONG);
+            }
+            let trimmed = trim_ascii_space(raw_slice);
+            let s = std::str::from_utf8(trimmed).map_err(|_| IMPORT_ERR_INVALID_WORD)?.to_string();
+            fields.push(s);
+            if j == n {
+                break;
+            }
+            i = j + 1;
+        }
+        if fields.len() > 2 {
+            wipe_strings(fields);
+            return Err(IMPORT_ERR_COLUMN_COUNT);
+        }
+    }
+    if fields.len() != 2 {
+        wipe_strings(fields);
+        return Err(IMPORT_ERR_COLUMN_COUNT);
+    }
+    Ok(fields)
+}
+
+fn match_header(f0: &str, f1: &str) -> Option<u32> {
+    let a = trim_ascii_space_str(f0);
+    let b = trim_ascii_space_str(f1);
+    if (a.eq_ignore_ascii_case("word") && b.eq_ignore_ascii_case("reading")) || (a == "詞" && b == "讀音") {
+        Some(IMPORT_COLS_WORD_READING)
+    } else if (a.eq_ignore_ascii_case("reading") && b.eq_ignore_ascii_case("word")) || (a == "讀音" && b == "詞") {
+        Some(IMPORT_COLS_READING_WORD)
+    } else {
+        None
+    }
+}
+
+fn validate_row(reading: &str, word: &str, known: &impl Fn(&str) -> bool) -> Result<(Vec<String>, String), u32> {
+    let n = word.chars().take(WORD_MAX + 1).count();
+    if !(WORD_MIN..=WORD_MAX).contains(&n) {
+        return Err(IMPORT_ERR_INVALID_WORD);
+    }
+    let normalized = match word.chars().map(stored_form).collect::<Option<String>>() {
+        Some(s) => s,
+        None => return Err(IMPORT_ERR_INVALID_WORD),
+    };
+    if reading.split(' ').take(n + 1).count() != n || !reading.split(' ').all(|s| is_syllable(s) && known(s)) {
+        wipe_string(normalized);
+        return Err(IMPORT_ERR_INVALID_READING);
+    }
+    Ok((reading.split(' ').map(String::from).collect(), normalized))
+}
+
+/// Streaming single-pass CSV/TSV batch import parser.
+///
+/// Validates every row exclusively through `stored_form` + `is_syllable` + `known` (matching `user_words::check`),
+/// deduplicates on post-`stored_form` `(reading, stored_word)` both in-batch and against active `existing` entries,
+/// classifies matches against `existing.suspended` for in-place re-activation (`net_new_lines` unchanged),
+/// caps materialized `to_add` at `MAX_WORDS - existing.len()`, and records at most `IMPORT_MAX_ERRORS` numeric diagnostics.
+pub fn parse_import_bytes(
+    bytes: &[u8],
+    format: u32,
+    col_order: u32,
+    existing: &UserWords,
+    known: impl Fn(&str) -> bool,
+) -> Result<ImportParsed, ()> {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if text.contains(&0) || std::str::from_utf8(text).is_err() {
+        return Err(());
+    }
+    let mut delim: Option<u8> = match format {
+        IMPORT_FORMAT_TSV => Some(b'\t'),
+        IMPORT_FORMAT_CSV => Some(b','),
+        IMPORT_FORMAT_AUTO => None,
+        _ => return Err(()),
+    };
+    let mut active_order = match col_order {
+        IMPORT_COLS_AUTO | IMPORT_COLS_READING_WORD | IMPORT_COLS_WORD_READING => col_order,
+        _ => return Err(()),
+    };
+    let available_cap = MAX_WORDS.saturating_sub(existing.len());
+    let mut valid_new: u32 = 0;
+    let mut duplicate: u32 = 0;
+    let mut invalid: u32 = 0;
+    let mut over_cap: u32 = 0;
+    let mut errors: Vec<ImportError> = Vec::new();
+    let mut to_add: Vec<(Vec<String>, String)> = Vec::new();
+    let mut reactivate: Vec<(Vec<String>, String)> = Vec::new();
+    let mut net_new_lines: usize = 0;
+    let mut batch_seen: HashSet<(Vec<String>, String)> = HashSet::new();
+    let mut header_checked = false;
+
+    let push_err = |errors: &mut Vec<ImportError>, invalid: &mut u32, line_no: usize, reason_code: u32| {
+        *invalid = invalid.saturating_add(1);
+        if errors.len() < IMPORT_MAX_ERRORS {
+            errors.push(ImportError { line_no: u32::try_from(line_no).unwrap_or(u32::MAX), reason_code });
+        }
+    };
+
+    for (idx, raw_line_full) in text.split(|&b| b == b'\n').enumerate() {
+        let line_no = idx + 1;
+        let line = without_cr(raw_line_full);
+        let leading_trimmed = {
+            let s = line.iter().position(|&b| b != b' ').unwrap_or(line.len());
+            &line[s..]
+        };
+        if leading_trimmed.is_empty() || leading_trimmed.starts_with(b"#") {
+            continue;
+        }
+        if line.len() > IMPORT_MAX_RECORD_BYTES {
+            push_err(&mut errors, &mut invalid, line_no, IMPORT_ERR_RECORD_TOO_LONG);
+            continue;
+        }
+        let d = *delim.get_or_insert_with(|| if line.contains(&b'\t') { b'\t' } else { b',' });
+        let fields = match parse_delimited_row(line, d) {
+            Ok(f) => f,
+            Err(code) => {
+                push_err(&mut errors, &mut invalid, line_no, code);
+                continue;
+            }
+        };
+        let mut it = fields.into_iter();
+        let f0 = it.next().unwrap();
+        let f1 = it.next().unwrap();
+        if !header_checked {
+            header_checked = true;
+            if let Some(detected) = match_header(&f0, &f1) {
+                if active_order == IMPORT_COLS_AUTO {
+                    active_order = detected;
+                }
+                wipe_string(f0);
+                wipe_string(f1);
+                continue;
+            }
+        }
+        let entry = match active_order {
+            IMPORT_COLS_READING_WORD => validate_row(&f0, &f1, &known),
+            IMPORT_COLS_WORD_READING => validate_row(&f1, &f0, &known),
+            IMPORT_COLS_AUTO => match validate_row(&f0, &f1, &known) {
+                Ok(e) => {
+                    active_order = IMPORT_COLS_READING_WORD;
+                    Ok(e)
+                }
+                Err(err_rw) => match validate_row(&f1, &f0, &known) {
+                    Ok(e) => {
+                        active_order = IMPORT_COLS_WORD_READING;
+                        Ok(e)
+                    }
+                    Err(err_wr) => {
+                        // Prefer INVALID_READING when one column looks like a valid word shape.
+                        if err_rw == IMPORT_ERR_INVALID_READING || err_wr == IMPORT_ERR_INVALID_READING {
+                            Err(IMPORT_ERR_INVALID_READING)
+                        } else {
+                            Err(IMPORT_ERR_INVALID_WORD)
+                        }
+                    }
+                },
+            },
+            _ => unreachable!(),
+        };
+        wipe_string(f0);
+        wipe_string(f1);
+        let (r, w) = match entry {
+            Ok(e) => e,
+            Err(code) => {
+                push_err(&mut errors, &mut invalid, line_no, code);
+                continue;
+            }
+        };
+        let key = (r, w);
+        if batch_seen.contains(&key) || existing.is_used(&key.0, &key.1) {
+            duplicate = duplicate.saturating_add(1);
+            for s in key.0 {
+                wipe_string(s);
+            }
+            wipe_string(key.1);
+            continue;
+        }
+        if existing.is_suspended(&key.0, &key.1) {
+            batch_seen.insert(key.clone());
+            valid_new = valid_new.saturating_add(1);
+            reactivate.push(key);
+            continue;
+        }
+        batch_seen.insert(key.clone());
+        valid_new = valid_new.saturating_add(1);
+        net_new_lines = net_new_lines.saturating_add(1);
+        if to_add.len() < available_cap {
+            to_add.push(key);
+        } else {
+            over_cap = over_cap.saturating_add(1);
+            for s in key.0 {
+                wipe_string(s);
+            }
+            wipe_string(key.1);
+        }
+    }
+    for (r, w) in batch_seen.drain() {
+        for s in r {
+            wipe_string(s);
+        }
+        wipe_string(w);
+    }
+    Ok(ImportParsed {
+        summary: ImportSummary {
+            valid_new,
+            duplicate,
+            invalid,
+            over_cap,
+            applied: false,
+            errors,
+        },
+        to_add,
+        reactivate,
+        net_new_lines,
+    })
+}
+
+impl Drop for ImportParsed {
+    fn drop(&mut self) {
+        wipe_entry_vec(&mut self.to_add);
+        wipe_entry_vec(&mut self.reactivate);
+    }
+}
 
 /// Why the bytes of a file are not a version 1 file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +562,123 @@ pub struct Typed<'a> {
     pub past: bool,
 }
 
+/// A word of the user that matches a Hanyu Pinyin pattern span (`units`).
+pub struct PatternTyped<'a> {
+    pub reading: &'a [String],
+    pub word: &'a str,
+    pub score: f64,
+    /// Past `DECODE_PER_READING` for this pattern span (only usable with an active context-learned record).
+    pub past: bool,
+    /// Sum of `Unit::AnyOf` penalties for `reading` against `units`.
+    pub pen: f64,
+}
+
+impl<'a> User<'a> {
+    /// The words of the user matching a Hanyu Pinyin pattern span `units`, enforcing `DECODE_PER_READING`
+    /// per pattern span (newest first + context-learned override, matching Double Pinyin `Toneless::pick_out`).
+    pub fn pattern_tried(&self, learner: &Learner, units: &[Unit], today: i64) -> Vec<PatternTyped<'a>> {
+        if units.is_empty() || units.len() > MAX_PATTERN_LEN || self.words.is_empty() {
+            return Vec::new();
+        }
+        let mut first_sets: Vec<Vec<char>> = Vec::with_capacity(units.len());
+        for u in units {
+            let mut cs: Vec<char> = match u {
+                Unit::Full(s) => s.chars().next().into_iter().collect(),
+                Unit::Abbr(set) => set.clone(),
+                Unit::AnyOf(members) => members.iter().filter_map(|(s, _)| s.chars().next()).collect(),
+            };
+            cs.sort_unstable();
+            cs.dedup();
+            if cs.is_empty() {
+                return Vec::new();
+            }
+            first_sets.push(cs);
+        }
+        // Enumerate matching first-symbol keys (matching `pattern::MAX_KEYS = 64` cap) and probe `by_first_pattern`.
+        let mut readings: Vec<(&'a [String], f64)> = Vec::new();
+        let mut seen_r: HashSet<usize> = HashSet::new();
+        let mut key_buf: Vec<char> = Vec::with_capacity(units.len());
+        let mut visited = 0usize;
+        fn walk_keys<'a>(
+            pos: usize,
+            sets: &[Vec<char>],
+            key: &mut Vec<char>,
+            visited: &mut usize,
+            words: &'a UserWords,
+            units: &[Unit],
+            seen_r: &mut HashSet<usize>,
+            out: &mut Vec<(&'a [String], f64)>,
+        ) {
+            if *visited >= crate::pattern::MAX_KEYS {
+                return;
+            }
+            if pos == sets.len() {
+                *visited += 1;
+                if let Some(indices) = words.by_first_pattern.get(key.as_slice()) {
+                    for &list_idx in indices {
+                        if !seen_r.insert(list_idx) {
+                            continue;
+                        }
+                        let r = words.list[list_idx].0.as_slice();
+                        if let Some(pen) = crate::pattern::reading_unit_penalty(r, units) {
+                            out.push((r, pen));
+                        }
+                    }
+                }
+                return;
+            }
+            for &c in &sets[pos] {
+                if *visited >= crate::pattern::MAX_KEYS {
+                    break;
+                }
+                key.push(c);
+                walk_keys(pos + 1, sets, key, visited, words, units, seen_r, out);
+                key.pop();
+            }
+        }
+        walk_keys(0, &first_sets, &mut key_buf, &mut visited, self.words, units, &mut seen_r, &mut readings);
+        if readings.is_empty() {
+            return Vec::new();
+        }
+        let words = self.words;
+        // Take newest `DECODE_PER_READING` active entries across all readings matching this pattern span.
+        let mut at: Vec<(usize, f64)> = readings
+            .iter()
+            .flat_map(|&(r, pen)| words.used(r).take(DECODE_PER_READING).map(move |i| (i, pen)))
+            .collect();
+        at.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        at.truncate(DECODE_PER_READING);
+        let full = at.len() == DECODE_PER_READING;
+        let entry = |i: usize| (words.list[i].0.as_slice(), words.list[i].1.as_str());
+        let make = |i: usize, pen: f64, past: bool| {
+            let (reading, word) = entry(i);
+            PatternTyped {
+                reading,
+                word,
+                score: self.score_of(learner, reading, word, today),
+                past: past && !active(learner, reading, word, today),
+                pen,
+            }
+        };
+        let mut out: Vec<PatternTyped<'a>> = at.iter().map(|&(i, pen)| make(i, pen, false)).collect();
+        if full && !learner.is_empty() {
+            let chosen: HashSet<usize> = at.iter().map(|&(i, _)| i).collect();
+            for &(r, pen) in &readings {
+                let learned = learner.words_of(r);
+                if !learned.is_empty() {
+                    out.extend(
+                        words
+                            .used(r)
+                            .filter(|i| !chosen.contains(i) && learned.binary_search(&entry(*i).1).is_ok())
+                            .map(|i| make(i, pen, true)),
+                    );
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The words of the user for Double Pinyin, which has no tones: found by the keys, for the decoder, the candidate window and its completions.
 #[derive(Clone, Copy)]
 pub struct Toneless<'a> {
@@ -269,6 +776,8 @@ pub struct UserWords {
     /// One position in `list` for each reading, by its first syllable without the tone, for keys that say no tone. Going through all words at every
     /// place of a text would cost more than the decode.
     first: HashMap<String, Vec<usize>>,
+    /// One position in `list` for each reading (len <= `MAX_PATTERN_LEN`), keyed by each syllable's first Bopomofo symbol (`Layout::Pinyin`).
+    by_first_pattern: HashMap<Vec<char>, Vec<usize>>,
     /// The lines that are not used (not allowed, or past `MAX_WORDS`), each with its newline. One block: a file of short lines has half a
     /// million of them.
     kept: Vec<u8>,
@@ -281,7 +790,17 @@ pub struct UserWords {
 
 impl Default for UserWords {
     fn default() -> Self {
-        UserWords { list: Vec::new(), at: HashMap::new(), first: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, suspended: HashSet::new(), gen: next_gen() }
+        UserWords {
+            list: Vec::new(),
+            at: HashMap::new(),
+            first: HashMap::new(),
+            by_first_pattern: HashMap::new(),
+            kept: Vec::new(),
+            kept_lines: 0,
+            max_len: 0,
+            suspended: HashSet::new(),
+            gen: next_gen(),
+        }
     }
 }
 
@@ -329,7 +848,13 @@ impl UserWords {
         self.max_len = self.max_len.max(reading.len());
         let at = self.at.entry(reading.clone()).or_default();
         if at.is_empty() {
-            self.first.entry(strip_tone(&reading[0]).to_string()).or_default().push(self.list.len());
+            let idx = self.list.len();
+            self.first.entry(strip_tone(&reading[0]).to_string()).or_default().push(idx);
+            if reading.len() <= MAX_PATTERN_LEN {
+                if let Some(firsts) = reading.iter().map(|s| s.chars().next().filter(|&c| crate::pattern::is_bopomofo(c))).collect::<Option<Vec<char>>>() {
+                    self.by_first_pattern.entry(firsts).or_default().push(idx);
+                }
+            }
         }
         at.push(self.list.len());
         self.list.push((reading, word));
@@ -355,6 +880,26 @@ impl UserWords {
     /// The file with this word added.
     pub fn with(&self, reading: &[String], word: &str) -> Vec<u8> {
         Self::file(self.entries().chain(std::iter::once((reading, word))), &self.kept)
+    }
+
+    /// The file with `added` appended after all existing entries (including any `suspended` entries, which stay in-place).
+    pub fn with_batch(&self, added: &[(Vec<String>, String)]) -> Vec<u8> {
+        Self::file(self.entries().chain(added.iter().map(|(r, w)| (r.as_slice(), w.as_str()))), &self.kept)
+    }
+
+    /// Active (non-suspended) readings registered for `word` (stored form normalized), newest first, deduplicated.
+    pub fn readings_of_word(&self, word: &str) -> Vec<&[String]> {
+        let target = as_stored(word);
+        let mut out: Vec<&[String]> = Vec::new();
+        for (r, w) in self.list.iter().rev() {
+            if w == &target && !self.suspended.contains(&(r.clone(), w.clone())) {
+                let rs = r.as_slice();
+                if !out.contains(&rs) {
+                    out.push(rs);
+                }
+            }
+        }
+        out
     }
 
     /// The file with this word removed.

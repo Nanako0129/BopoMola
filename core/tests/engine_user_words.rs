@@ -1295,3 +1295,72 @@ fn without_a_file_there_is_nothing() {
     assert_eq!(e.user_words_clear(), Err(Refused::Unavailable));
     assert_eq!(e.user_words_discard(p.version, true, true), Err(Refused::Unavailable));
 }
+
+#[test]
+fn import_privacy_gate_matrix_dry_run_and_dedupe() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let batch = "ㄩㄝˋ ㄒㄧㄣ\t\u{FA0C}心\nㄩㄝˋ ㄒㄧㄣ\t\u{5140}心\n";
+
+    // Full matrix: (learning, learning_read, paused, dry_run, composition_empty)
+    for learning in [false, true] {
+        for learning_read in [false, true] {
+            for paused in [false, true] {
+                for dry_run in [false, true] {
+                    for comp_empty in [false, true] {
+                        let sd = dir();
+                        let mut e = standard(&sd);
+                        e.set_learning(true);
+                        e.set_learning_read(true);
+                        if !comp_empty {
+                            if paused {
+                                // Type a key with learning off so `self.paused` becomes true inside the open composition.
+                                e.set_learning(false);
+                                type_syls(&mut e, "ㄩㄝˋ");
+                                e.set_learning(learning);
+                            } else {
+                                e.set_learning(learning);
+                                type_syls(&mut e, "ㄩㄝˋ");
+                            }
+                        } else {
+                            e.set_learning(learning);
+                        }
+                        e.set_learning_read(learning_read);
+                        let res = e.user_words_import(batch.as_bytes(), 1, 1, dry_run);
+                        let should_block = (!comp_empty && (!learning || paused)) || !learning_read;
+                        if should_block {
+                            assert_eq!(
+                                res.err(),
+                                Some(Refused::Gate),
+                                "learning={learning} read={learning_read} paused={paused} dry={dry_run} empty={comp_empty}"
+                            );
+                        } else {
+                            let sum = res.ok().expect("must succeed when privacy gate allows");
+                            assert_eq!(sum.valid_new, 1, "FA0C+5140 must dedupe to 1 new");
+                            assert_eq!(sum.duplicate, 1, "FA0C+5140 must report 1 duplicate");
+                            assert_eq!(sum.applied, !dry_run);
+                        }
+                        let _ = fs::remove_dir_all(&sd);
+                    }
+                }
+            }
+        }
+    }
+
+    // dry_run=1 when unavailable().is_some() (state == 2) returns Unavailable with zero disk I/O.
+    let bad = dir();
+    fs::create_dir(&bad).unwrap();
+    let newer = "#shanjie-userwords v2\n";
+    let tmp = bad.join(core::user_store::TMP);
+    fs::write(bad.join(FILE), newer).unwrap();
+    fs::write(&tmp, b"leftover").unwrap();
+    let mut e = engine_of(TINY, Layout::Standard);
+    e.set_learning(true);
+    e.set_learning_read(true);
+    assert_eq!(e.user_words_open(&bad), Some(Why::Newer));
+    assert_eq!(e.user_words_import(batch.as_bytes(), 1, 1, true).err(), Some(Refused::Unavailable));
+    assert_eq!(fs::read_to_string(bad.join(FILE)).unwrap(), newer);
+    assert!(tmp.exists(), "dry_run=1 must not remove leftover .tmp");
+    let _ = fs::remove_dir_all(&bad);
+    let _ = fs::remove_dir_all(&d);
+}

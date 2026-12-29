@@ -1128,6 +1128,128 @@ int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, Shanji
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
 
+// Batch import of userwords.tsv rows (docs/spec/user-words.md, docs/spec/c-abi.md, docs/spec/privacy.md §6.2).
+//   Settings manual single-word add routes through this same entry point (1-row TSV).
+//   dry_run == 1 previews against in-memory UserWords with zero disk I/O; dry_run == 0 commits atomically via UserStore::change.
+//   Privacy gate: returns SHANJIE_NO_CHANGE (5) on both dry_run == 1 and dry_run == 0 when
+//   (!composition_empty() && (!learning || paused)) || !learning_read.
+//   Errors are strictly numeric (line_no, reason_code), capped at 64 (R2: zero user text).
+//   Code 4 (internal error) does NOT reset the engine.
+#define SHANJIE_IMPORT_FORMAT_AUTO 0u
+#define SHANJIE_IMPORT_FORMAT_TSV  1u
+#define SHANJIE_IMPORT_FORMAT_CSV  2u
+
+#define SHANJIE_IMPORT_COLS_AUTO         0u
+#define SHANJIE_IMPORT_COLS_READING_WORD 1u
+#define SHANJIE_IMPORT_COLS_WORD_READING 2u
+
+#define SHANJIE_IMPORT_MAX_ERRORS 64u
+
+// Numeric-only row rejection reason codes (R2: zero user text).
+#define SHANJIE_IMPORT_ERR_RECORD_TOO_LONG 1u // raw record > 512 B or raw field > 256 B
+#define SHANJIE_IMPORT_ERR_MALFORMED_QUOTE 2u // unclosed quote, stray quote, or CR/LF inside quote
+#define SHANJIE_IMPORT_ERR_COLUMN_COUNT    3u // != 2 columns
+#define SHANJIE_IMPORT_ERR_INVALID_WORD    4u // not 2..=8 Han chars or forbidden control/BiDi/symbol
+#define SHANJIE_IMPORT_ERR_INVALID_READING 5u // syllable count != word len or unknown lexicon syllable
+
+typedef struct ShanjieUserWordsImportError {
+  uint32_t line_no;     // 1-based source line number
+  uint32_t reason_code; // SHANJIE_IMPORT_ERR_*
+} ShanjieUserWordsImportError;
+
+typedef struct ShanjieUserWordsImportResult {
+  uint32_t valid_new;   // unique valid rows not active in UserWords (includes re-activated suspended rows)
+  uint32_t duplicate;   // valid rows already active in UserWords or duplicated earlier in the same batch
+  uint32_t invalid;     // total rejected rows (may exceed error_count when > 64)
+  uint32_t over_cap;    // count of valid_new rows exceeding MAX_WORDS (5,000) capacity
+  uint32_t applied;     // 1 if dry_run == 0 wrote userwords.tsv; 0 on dry_run == 1 or no-op (valid_new == 0)
+  uint32_t error_count; // <= SHANJIE_IMPORT_MAX_ERRORS (64)
+  const ShanjieUserWordsImportError *errors; // NULL when error_count == 0
+} ShanjieUserWordsImportResult;
+
+int32_t shanjie_engine_user_words_import(
+  ShanjieEngine *engine,
+  const uint8_t *data,
+  size_t len,
+  uint32_t format,
+  uint32_t col_order,
+  uint32_t dry_run,
+  ShanjieUserWordsImportResult **out
+);
+void shanjie_user_words_import_free(ShanjieUserWordsImportResult *res);
+
+// Read-only homophone rank / score / rule / learning inspector (docs/spec/c-abi.md, docs/spec/privacy.md §6.2).
+//   Accepts bounded UTF-8 query (<= 128 B, Zhuyin reading or Han word) and optional left_ctx (<= 64 B, <= 2 Han chars).
+//   Han-word resolution uses O(1) Lexicon::by_word primary winner plus UserWords/Learner readings when learning_read == true.
+//   Secondary lexicon readings of polyphones are queried directly by Zhuyin.
+//   When learning_read == false, ALL Learner and UserWords lookups are short-circuited.
+//   Reports matched learning tier strictly as SHANJIE_CTX_* enum (0..=4), NEVER raw Record::context.
+//   Excludes EN_PREFIX, UserWords::suspended, and records below PRUNE_FLOOR.
+//   Strings live in one flat buffer wiped on shanjie_inspect_free; NULL is a no-op.
+//   Code 4 (internal error) does NOT reset the engine.
+#define SHANJIE_INSPECT_MAX_QUERY_BYTES 128u
+#define SHANJIE_INSPECT_MAX_LEFT_BYTES  64u
+#define SHANJIE_INSPECT_MAX_GROUPS      16u
+#define SHANJIE_INSPECT_MAX_CANDIDATES  512u
+
+// Candidate primary source layer.
+// Note: names-add.tsv / sandhi-add.tsv / colloquial lexicon rows map to OVERLAY (merged lexicon layer);
+// base lexicon rows map to BASE; enabled domain pack rows map to PACK.
+#define SHANJIE_SRC_BASE      0u
+#define SHANJIE_SRC_OVERLAY   1u
+#define SHANJIE_SRC_PACK      2u
+#define SHANJIE_SRC_USER_WORD 3u
+#define SHANJIE_SRC_NEW_WORD  4u
+
+// Matched learning context tier (R2: enum only, NEVER raw Record::context).
+#define SHANJIE_CTX_NONE      0u
+#define SHANJIE_CTX_EXACT     1u
+#define SHANJIE_CTX_LAST_CHAR 2u
+#define SHANJIE_CTX_GLOBAL    3u
+#define SHANJIE_CTX_NEW_WORD  4u
+
+// Active scoring / ranking rule bitflags.
+#define SHANJIE_RULE_BOOST         (1u << 0) // word-boost / pack-boost applied
+#define SHANJIE_RULE_DEMOTE        (1u << 1) // sensitive-word demote applied
+#define SHANJIE_RULE_VARIANT_ORDER (1u << 2) // variant-order adjustment applied
+#define SHANJIE_RULE_USER_WORD     (1u << 3) // entry is in userwords.tsv
+#define SHANJIE_RULE_CONTEXT_LEARN (1u << 4) // Exact or LastChar context learning applied
+#define SHANJIE_RULE_GLOBAL_LEARN  (1u << 5) // Global learning weight applied
+#define SHANJIE_RULE_DECAYED       (1u << 6) // stored Record weight > decayed weight at today (age > 0 days)
+
+typedef struct ShanjieInspectCandidate {
+  const char *word;        // NUL-terminated UTF-8 inside flat wiped buffer
+  uint32_t rank;           // 1-based rank within this reading group
+  uint32_t source;         // SHANJIE_SRC_*
+  uint32_t rule_flags;     // bitmask of SHANJIE_RULE_*
+  uint32_t context_match;  // SHANJIE_CTX_*
+  double base_score;       // lexicon / initial score before boost/demote/learning/user override
+  double effective_score;  // final ranking score matching lm.rs order
+  double learned_weight;   // decayed learning weight at today (0.0 when unlearned / user_word-only)
+  int64_t last_used_day;   // learning.tsv day number (0 when unlearned / user_word-only)
+} ShanjieInspectCandidate;
+
+typedef struct ShanjieInspectGroup {
+  const char *reading;     // NUL-terminated Zhuyin reading separated by single spaces
+  uint32_t candidate_count;
+  const ShanjieInspectCandidate *candidates; // NULL when candidate_count == 0
+} ShanjieInspectGroup;
+
+typedef struct ShanjieInspectResult {
+  uint32_t group_count;
+  const ShanjieInspectGroup *groups; // NULL when group_count == 0
+} ShanjieInspectResult;
+
+int32_t shanjie_engine_inspect_reading(
+  const ShanjieEngine *engine,
+  const uint8_t *query,
+  size_t query_len,
+  const uint8_t *left_ctx,
+  size_t left_len,
+  ShanjieInspectResult **out
+);
+void shanjie_inspect_free(ShanjieInspectResult *res);
+
 #ifdef __cplusplus
 }
 #endif

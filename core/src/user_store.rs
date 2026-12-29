@@ -12,7 +12,7 @@
 //! The caller holds the lock that keeps a second process out, as for the learning file. No path and no word leaves this module except as data.
 
 use crate::learn_store::StoreError;
-use crate::user_words::{check, Unreadable, UserWords, MAX_WORDS};
+use crate::user_words::{check, parse_import_bytes, ImportSummary, Unreadable, UserWords, MAX_BYTES, MAX_WORDS};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -226,6 +226,65 @@ impl UserStore {
             }
             s.write(s.words.with(&reading, &word), false)?;
             Ok(Added::New)
+        })
+    }
+
+    /// Atomically applies a CSV/TSV batch import via `UserStore::change`.
+    /// Fails closed with `Refused::Full` if `len() + net_new_lines > MAX_WORDS`, serialized bytes
+    /// exceed `MAX_BYTES`, or re-parsed `kept_lines()` differs from the current file.
+    /// Existing `suspended` entries matched by the batch are kept in-place (zero duplicate lines)
+    /// and un-suspended strictly after `Dir::replace()` succeeds.
+    /// Returns `(summary, reactivated_entries)` so the caller can clear matching `barred` entries.
+    pub fn import_words(
+        &mut self,
+        bytes: &[u8],
+        format: u32,
+        col_order: u32,
+        known: impl Fn(&str) -> bool,
+    ) -> Result<(ImportSummary, Vec<(Vec<String>, String)>), Refused> {
+        self.change(|s| {
+            s.refresh()?;
+            let mut parsed = parse_import_bytes(bytes, format, col_order, &s.words, &known).map_err(|()| Refused::Invalid)?;
+            if parsed.summary.valid_new == 0 {
+                let summary = ImportSummary {
+                    valid_new: 0,
+                    duplicate: parsed.summary.duplicate,
+                    invalid: parsed.summary.invalid,
+                    over_cap: parsed.summary.over_cap,
+                    applied: false,
+                    errors: std::mem::take(&mut parsed.summary.errors),
+                };
+                return Ok((summary, Vec::new()));
+            }
+            if s.words.len().saturating_add(parsed.net_new_lines) > MAX_WORDS {
+                return Err(Refused::Full.into());
+            }
+            let next_bytes = s.words.with_batch(&parsed.to_add);
+            if next_bytes.len() as u64 > MAX_BYTES {
+                return Err(Refused::Full.into());
+            }
+            let mut next_words = UserWords::parse(&next_bytes).map_err(|_| Refused::Full)?;
+            if next_words.kept_lines() != s.words.kept_lines() {
+                return Err(Refused::Full.into());
+            }
+            next_words.keep_suspended(&s.words);
+            let dir = s.dir.as_ref().ok_or(Refused::Unavailable)?;
+            s.seen = dir.replace(&next_bytes, false, s.seen)?;
+            // Strictly post-rename: un-suspend re-activated entries only after Dir::replace() succeeded.
+            let reactivated = std::mem::take(&mut parsed.reactivate);
+            for (r, w) in &reactivated {
+                next_words.suspend(r, w, false);
+            }
+            s.words = next_words;
+            let summary = ImportSummary {
+                valid_new: parsed.summary.valid_new,
+                duplicate: parsed.summary.duplicate,
+                invalid: parsed.summary.invalid,
+                over_cap: parsed.summary.over_cap,
+                applied: true,
+                errors: std::mem::take(&mut parsed.summary.errors),
+            };
+            Ok((summary, reactivated))
         })
     }
 
@@ -1022,6 +1081,88 @@ mod tests {
     fn the_directory_can_be_synced() {
         let dir = holding(START);
         assert!(UserStore::open(&dir).dir.unwrap().sync());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn import_fault_injection_is_all_or_nothing_and_preserves_suspended() {
+        // 1. Create / Write / Sync / Rename fault injection during import_words leaves disk & memory untouched.
+        for step in [Step::Create, Step::Write, Step::Sync, Step::Rename] {
+            let dir = holding(START);
+            let mut s = UserStore::open(&dir);
+            let before_disk = fs::read_to_string(dir.join(FILE)).unwrap();
+            let before_words = s.words().len();
+            // Also suspend an existing entry so we prove suspended stays set on Rename failure.
+            let susp = s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+            assert!(s.words().is_suspended(&susp.0, &susp.1));
+            arm(&[step], false);
+            let batch = "ㄩㄝˋ ㄒㄧㄣ\t閱心\nㄩㄝˋ ㄒㄧㄣ\t月心\n";
+            let res = s.import_words(batch.as_bytes(), 1, 1, |_| true);
+            disarm();
+            assert_eq!(res.err(), Some(Refused::Failed), "step={step:?}");
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before_disk, "step={step:?}");
+            assert_eq!(s.words().len(), before_words, "step={step:?}");
+            assert!(s.words().is_suspended(&susp.0, &susp.1), "suspended must stay on {step:?} failure");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        // 2. Concurrent edit (Refresh/Raced) triggers one retry and succeeds cleanly against fresh state.
+        let dir = holding(START);
+        let mut s = UserStore::open(&dir);
+        let ext = format!("{START}ㄩㄝˋ ㄒㄧㄣ\t外詞\n");
+        let file = dir.join(FILE);
+        meanwhile(Step::Rename, move || fs::write(file, ext).unwrap());
+        let batch = "ㄩㄝˋ ㄒㄧㄣ\t月心\n";
+        let (summary, _) = s.import_words(batch.as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(summary.applied && summary.valid_new == 1);
+        assert!(s.words().has(&reading(), "外詞") && s.words().has(&reading(), "月心"));
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // 3. Re-activating a suspended word keeps zero duplicate lines and unchanged kept_lines.
+        let dir = holding(START);
+        let mut s = UserStore::open(&dir);
+        let kept_before = s.words().kept_lines();
+        let len_before = s.words().len();
+        s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+        let batch = "ㄩㄝˋ ㄒㄧㄣ\t閱心\n";
+        let (summary, reactivated) = s.import_words(batch.as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(summary.applied && summary.valid_new == 1 && summary.duplicate == 0);
+        assert_eq!(reactivated.len(), 1);
+        assert!(!s.words().is_suspended(&reading(), "閱心"));
+        assert_eq!(s.words().len(), len_before);
+        assert_eq!(s.words().kept_lines(), kept_before);
+        let disk = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(disk.matches("ㄩㄝˋ ㄒㄧㄣ\t閱心").count(), 1);
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // 4. 4,999 active + 1 suspended + 1 new word -> fail closed Refused::Full with unchanged disk & kept_lines.
+        let mut full_text = String::from("#shanjie-userwords v1\n");
+        for i in 0..MAX_WORDS {
+            let c1 = char::from_u32(0x4E00 + (i / 100) as u32).unwrap();
+            let c2 = char::from_u32(0x4F00 + (i % 100) as u32).unwrap();
+            full_text.push_str(&format!("ㄩㄝˋ ㄒㄧㄣ\t{c1}{c2}\n"));
+        }
+        full_text.push_str("leftover_kept\n");
+        let dir = holding(&full_text);
+        let mut s = UserStore::open(&dir);
+        assert_eq!(s.words().len(), MAX_WORDS);
+        assert_eq!(s.words().kept_lines(), 1);
+        let first_word = format!("{}{}", char::from_u32(0x4E00).unwrap(), char::from_u32(0x4F00).unwrap());
+        s.suspend("ㄩㄝˋ ㄒㄧㄣ", &first_word).unwrap();
+        let res = s.import_words("ㄩㄝˋ ㄒㄧㄣ\t新詞\n".as_bytes(), 1, 1, |_| true);
+        assert_eq!(res.err(), Some(Refused::Full));
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), full_text);
+        assert_eq!(s.words().kept_lines(), 1);
+        assert!(s.words().is_suspended(&reading(), &first_word));
+        // Re-activating the suspended entry at capacity succeeds with zero net_new_lines.
+        let (sum2, react2) = s.import_words(format!("ㄩㄝˋ ㄒㄧㄣ\t{first_word}\n").as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(sum2.applied && sum2.valid_new == 1 && sum2.over_cap == 0 && react2.len() == 1);
+        assert_eq!(s.words().len(), MAX_WORDS);
+        assert_eq!(s.words().kept_lines(), 1);
+        drop(s);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -2333,6 +2333,349 @@ pub unsafe extern "C" fn shanjie_engine_user_words_clear(engine: *mut ShanjieEng
     })
 }
 
+/// Numeric-only row rejection diagnostic for `shanjie_engine_user_words_import` (R2: zero user text).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ShanjieUserWordsImportError {
+    pub line_no: u32,
+    pub reason_code: u32,
+}
+
+/// Summary counts and bounded numeric diagnostics returned by `shanjie_engine_user_words_import`.
+/// R2: no `Debug` derive.
+#[repr(C)]
+pub struct ShanjieUserWordsImportResult {
+    pub valid_new: u32,
+    pub duplicate: u32,
+    pub invalid: u32,
+    pub over_cap: u32,
+    pub applied: u32,
+    pub error_count: u32,
+    pub errors: *const ShanjieUserWordsImportError,
+}
+
+#[repr(C)]
+struct OwnedImportResult {
+    result: ShanjieUserWordsImportResult,
+    _errors: Vec<ShanjieUserWordsImportError>,
+}
+
+/// Batch import / preview of CSV or TSV `userwords.tsv` rows.
+/// Code 4 (caught panic) never calls `discard(engine)`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write;
+/// when `data` is non-NULL and `1 <= len <= MAX_BYTES`, `data` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_user_words_import(
+    engine: *mut ShanjieEngine,
+    data: *const u8,
+    len: usize,
+    format: u32,
+    col_order: u32,
+    dry_run: u32,
+    out: *mut *mut ShanjieUserWordsImportResult,
+) -> i32 {
+    guard(|| {
+        // 1. Always clear `*out` first when non-NULL.
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() || data.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // 2-3. Strict pre-slice bounds & enum checks before `from_raw_parts`.
+        if len == 0 || (len as u64) > crate::user_words::MAX_BYTES {
+            return SHANJIE_ERR_INVALID;
+        }
+        if format > 2 || col_order > 2 || dry_run > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // 4. Slice only after all pre-slice checks succeed.
+        // SAFETY: `data` non-NULL and `1 <= len <= MAX_BYTES` checked above.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let stripped = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        if stripped.contains(&0) || std::str::from_utf8(stripped).is_err() {
+            return SHANJIE_ERR_INVALID;
+        }
+        #[cfg(test)]
+        tests::inject_import(bytes);
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.user_words_import(bytes, format, col_order, dry_run == 1) {
+            Ok(summary) => {
+                let errors: Vec<ShanjieUserWordsImportError> = summary
+                    .errors
+                    .into_iter()
+                    .map(|err| ShanjieUserWordsImportError {
+                        line_no: err.line_no,
+                        reason_code: err.reason_code,
+                    })
+                    .collect();
+                let Ok(error_count) = u32::try_from(errors.len()) else {
+                    return SHANJIE_ERR_INTERNAL;
+                };
+                let result = ShanjieUserWordsImportResult {
+                    valid_new: summary.valid_new,
+                    duplicate: summary.duplicate,
+                    invalid: summary.invalid,
+                    over_cap: summary.over_cap,
+                    applied: u32::from(summary.applied),
+                    error_count,
+                    errors: if errors.is_empty() { ptr::null() } else { errors.as_ptr() },
+                };
+                let owned = Box::into_raw(Box::new(OwnedImportResult { result, _errors: errors })).cast();
+                // SAFETY: `out` checked non-NULL above.
+                unsafe { *out = owned };
+                SHANJIE_OK
+            }
+            Err(r) => refused(r),
+        }
+    })
+}
+
+/// Frees a `ShanjieUserWordsImportResult` returned by `shanjie_engine_user_words_import`.
+/// NULL is a no-op.
+///
+/// # Safety
+/// `res` is NULL or a pointer returned by `shanjie_engine_user_words_import` not yet freed.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_user_words_import_free(res: *mut ShanjieUserWordsImportResult) {
+    guard(|| {
+        if !res.is_null() {
+            // SAFETY: every result is a boxed `OwnedImportResult`, freed once.
+            drop(unsafe { Box::from_raw(res.cast::<OwnedImportResult>()) });
+        }
+        SHANJIE_OK
+    });
+}
+
+/// One candidate entry returned by `shanjie_engine_inspect_reading`. Holds candidate text pointer: no `Debug` (R2).
+#[repr(C)]
+pub struct ShanjieInspectCandidate {
+    pub word: *const c_char,
+    pub rank: u32,
+    pub source: u32,
+    pub rule_flags: u32,
+    pub context_match: u32,
+    pub base_score: f64,
+    pub effective_score: f64,
+    pub learned_weight: f64,
+    pub last_used_day: i64,
+}
+
+/// One reading group returned by `shanjie_engine_inspect_reading`. No `Debug` (R2).
+#[repr(C)]
+pub struct ShanjieInspectGroup {
+    pub reading: *const c_char,
+    pub candidate_count: u32,
+    pub candidates: *const ShanjieInspectCandidate,
+}
+
+/// Result returned by `shanjie_engine_inspect_reading`. No `Debug` (R2).
+#[repr(C)]
+pub struct ShanjieInspectResult {
+    pub group_count: u32,
+    pub groups: *const ShanjieInspectGroup,
+}
+
+#[repr(C)]
+struct OwnedInspectResult {
+    result: ShanjieInspectResult,
+    text: Vec<u8>,
+    _groups: Vec<ShanjieInspectGroup>,
+    _cands: Vec<Vec<ShanjieInspectCandidate>>,
+}
+
+impl Drop for OwnedInspectResult {
+    fn drop(&mut self) {
+        wipe_text(&mut self.text);
+    }
+}
+
+fn inspect_to_c(res: crate::inspect::InspectResult) -> Option<*mut ShanjieInspectResult> {
+    if res.groups.is_empty() {
+        let result = ShanjieInspectResult { group_count: 0, groups: ptr::null() };
+        return Some(Box::into_raw(Box::new(OwnedInspectResult {
+            result,
+            text: Vec::new(),
+            _groups: Vec::new(),
+            _cands: Vec::new(),
+        })).cast());
+    }
+    let total_bytes: usize = res
+        .groups
+        .iter()
+        .map(|g| g.reading.len() + 1 + g.candidates.iter().map(|c| c.word.len() + 1).sum::<usize>())
+        .sum();
+    let mut text = Vec::with_capacity(total_bytes);
+    let mut group_offsets: Vec<(usize, Vec<(usize, u32, u32, u32, u32, f64, f64, f64, i64)>)> = Vec::with_capacity(res.groups.len());
+    let mut ok = true;
+    for g in res.groups {
+        let r_bytes = g.reading.into_bytes();
+        let r_off = if ok && !r_bytes.contains(&0) {
+            let off = text.len();
+            text.extend_from_slice(&r_bytes);
+            text.push(0);
+            off
+        } else {
+            ok = false;
+            0
+        };
+        let mut r_mut = r_bytes;
+        wipe_text(&mut r_mut);
+
+        let mut c_meta = Vec::with_capacity(g.candidates.len());
+        for c in g.candidates {
+            let w_bytes = c.word.into_bytes();
+            if ok && !w_bytes.contains(&0) {
+                let off = text.len();
+                text.extend_from_slice(&w_bytes);
+                text.push(0);
+                c_meta.push((
+                    off,
+                    c.rank,
+                    c.source,
+                    c.rule_flags,
+                    c.context_match,
+                    c.base_score,
+                    c.effective_score,
+                    c.learned_weight,
+                    c.last_used_day,
+                ));
+            } else {
+                ok = false;
+            }
+            let mut w_mut = w_bytes;
+            wipe_text(&mut w_mut);
+        }
+        group_offsets.push((r_off, c_meta));
+    }
+    if !ok {
+        wipe_text(&mut text);
+        return None;
+    }
+    // SAFETY: every offset is inside `text`, which is not reallocated after this point and wiped on `Drop`.
+    let cstr_at = |off: usize| unsafe { text.as_ptr().add(off) }.cast::<c_char>();
+    let mut all_cands: Vec<Vec<ShanjieInspectCandidate>> = Vec::with_capacity(group_offsets.len());
+    let mut groups: Vec<ShanjieInspectGroup> = Vec::with_capacity(group_offsets.len());
+    for (r_off, c_meta) in group_offsets {
+        let cands: Vec<ShanjieInspectCandidate> = c_meta
+            .into_iter()
+            .map(|(off, rank, source, rule_flags, context_match, base_score, effective_score, learned_weight, last_used_day)| {
+                ShanjieInspectCandidate {
+                    word: cstr_at(off),
+                    rank,
+                    source,
+                    rule_flags,
+                    context_match,
+                    base_score,
+                    effective_score,
+                    learned_weight,
+                    last_used_day,
+                }
+            })
+            .collect();
+        let Ok(candidate_count) = u32::try_from(cands.len()) else {
+            wipe_text(&mut text);
+            return None;
+        };
+        let candidates = if cands.is_empty() { ptr::null() } else { cands.as_ptr() };
+        groups.push(ShanjieInspectGroup {
+            reading: cstr_at(r_off),
+            candidate_count,
+            candidates,
+        });
+        all_cands.push(cands);
+    }
+    let Ok(group_count) = u32::try_from(groups.len()) else {
+        wipe_text(&mut text);
+        return None;
+    };
+    let result = ShanjieInspectResult {
+        group_count,
+        groups: if groups.is_empty() { ptr::null() } else { groups.as_ptr() },
+    };
+    Some(Box::into_raw(Box::new(OwnedInspectResult {
+        result,
+        text,
+        _groups: groups,
+        _cands: all_cands,
+    })).cast())
+}
+
+/// Read-only homophone rank / score / rule / learning inspector.
+/// Code 4 (caught panic) never calls `discard(engine)`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write;
+/// when non-NULL and within bounds, `query` / `left_ctx` point to `query_len` / `left_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_inspect_reading(
+    engine: *const ShanjieEngine,
+    query: *const u8,
+    query_len: usize,
+    left_ctx: *const u8,
+    left_len: usize,
+    out: *mut *mut ShanjieInspectResult,
+) -> i32 {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() || query.is_null() || (left_len > 0 && left_ctx.is_null()) {
+            return SHANJIE_ERR_NULL;
+        }
+        if query_len == 0
+            || query_len > crate::inspect::INSPECT_MAX_QUERY_BYTES
+            || left_len > crate::inspect::INSPECT_MAX_LEFT_BYTES
+        {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: `query` non-NULL and `1 <= query_len <= 128` checked above.
+        let q_bytes = unsafe { std::slice::from_raw_parts(query, query_len) };
+        // SAFETY: `left_len == 0` uses empty slice; otherwise non-NULL and `<= 64` checked above.
+        let l_bytes = if left_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(left_ctx, left_len) }
+        };
+        if q_bytes.contains(&0) || l_bytes.contains(&0) {
+            return SHANJIE_ERR_INVALID;
+        }
+        let (Ok(q_str), Ok(l_str)) = (std::str::from_utf8(q_bytes), std::str::from_utf8(l_bytes)) else {
+            return SHANJIE_ERR_INVALID;
+        };
+        #[cfg(test)]
+        tests::inject_inspect(q_str);
+        // SAFETY: live handle, read-only shared reference (`&Engine`).
+        let e = unsafe { &(*engine).0 };
+        match e.inspect_reading(q_str, l_str) {
+            Ok(res) => match inspect_to_c(res) {
+                Some(p) => {
+                    // SAFETY: `out` checked non-NULL above.
+                    unsafe { *out = p };
+                    SHANJIE_OK
+                }
+                None => SHANJIE_ERR_INTERNAL,
+            },
+            Err(crate::inspect::InspectError::NoLm) => SHANJIE_ERR_LOAD,
+        }
+    })
+}
+
+/// Frees a `ShanjieInspectResult` returned by `shanjie_engine_inspect_reading`, wiping its flat string buffer first.
+/// NULL is a no-op.
+///
+/// # Safety
+/// `res` is NULL or a pointer returned by `shanjie_engine_inspect_reading` not yet freed.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_inspect_free(res: *mut ShanjieInspectResult) {
+    guard(|| {
+        if !res.is_null() {
+            // SAFETY: every result is a boxed `OwnedInspectResult`, freed once.
+            drop(unsafe { Box::from_raw(res.cast::<OwnedInspectResult>()) });
+        }
+        SHANJIE_OK
+    });
+}
+
 // S7c-2a (docs/spec/semantic-rerank.md §7): the small character model and the two-phase rerank. See
 // core/include/shanjie.h for the semantics, ownership and threading rules.
 
@@ -2917,6 +3260,24 @@ mod tests {
     pub(super) fn inject_trim() {
         if ARMED.with(|a| a.replace(false)) {
             let msg = format!("injected trim panic: {MARKER}");
+            PAYLOAD.with(|p| *p.borrow_mut() = msg.clone());
+            std::panic::panic_any(msg);
+        }
+    }
+
+    /// Injection point in `shanjie_engine_user_words_import`: when armed, panic once with the input bytes in the payload.
+    pub(super) fn inject_import(bytes: &[u8]) {
+        if ARMED.with(|a| a.replace(false)) {
+            let msg = format!("injected import panic: {}", String::from_utf8_lossy(bytes));
+            PAYLOAD.with(|p| *p.borrow_mut() = msg.clone());
+            std::panic::panic_any(msg);
+        }
+    }
+
+    /// Injection point in `shanjie_engine_inspect_reading`: when armed, panic once with the query in the payload.
+    pub(super) fn inject_inspect(query: &str) {
+        if ARMED.with(|a| a.replace(false)) {
+            let msg = format!("injected inspect panic: {query}");
             PAYLOAD.with(|p| *p.borrow_mut() = msg.clone());
             std::panic::panic_any(msg);
         }
@@ -6481,5 +6842,273 @@ mod tests {
         // SAFETY: `e` is freed exactly once at the end of the test.
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_words_import_ffi_boundary_and_validation() {
+        let (dir, _store, e) = user_words("import-boundary", None);
+        assert_eq!(open_user_words(e, &_store), SHANJIE_OK);
+        let sentinel = 1usize as *mut ShanjieUserWordsImportResult;
+        let mut out = sentinel;
+
+        // 1. NULL pointers -> 1, *out set to NULL.
+        let sample = b"\xe3\x84\x95\xe3\x84\x8e\xe3\x84\x8b\t\xe9\x96\xb1\xe5\xbf\x83";
+        // SAFETY: invalid pointers rejected before any dereference.
+        unsafe {
+            assert_eq!(shanjie_engine_user_words_import(ptr::null_mut(), sample.as_ptr(), sample.len(), 0, 0, 1, &mut out), SHANJIE_ERR_NULL);
+            assert!(out.is_null());
+            out = sentinel;
+            assert_eq!(shanjie_engine_user_words_import(e, ptr::null(), sample.len(), 0, 0, 1, &mut out), SHANJIE_ERR_NULL);
+            assert!(out.is_null());
+            assert_eq!(shanjie_engine_user_words_import(e, sample.as_ptr(), sample.len(), 0, 0, 1, ptr::null_mut()), SHANJIE_ERR_NULL);
+            // free(NULL) is a no-op.
+            shanjie_user_words_import_free(ptr::null_mut());
+        }
+
+        // 2. Out-of-bounds lengths & invalid enums -> 2, *out set to NULL before slicing.
+        for bad_len in [0usize, crate::user_words::MAX_BYTES as usize + 1, usize::MAX] {
+            out = sentinel;
+            // SAFETY: rejected before `from_raw_parts`.
+            let rc = unsafe { shanjie_engine_user_words_import(e, sample.as_ptr(), bad_len, 0, 0, 1, &mut out) };
+            assert_eq!(rc, SHANJIE_ERR_INVALID, "bad_len={bad_len}");
+            assert!(out.is_null());
+        }
+        for (fmt, col, dry) in [(3, 0, 0), (0, 3, 0), (0, 0, 2), (99, 0, 0)] {
+            out = sentinel;
+            let rc = unsafe { shanjie_engine_user_words_import(e, sample.as_ptr(), sample.len(), fmt, col, dry, &mut out) };
+            assert_eq!(rc, SHANJIE_ERR_INVALID);
+            assert!(out.is_null());
+        }
+
+        // 3. Invalid UTF-8 & embedded NUL -> 2, *out set to NULL.
+        for bad_bytes in [&[0xFFu8, 0xFE][..], b"ab\x00cd", b"\xEF\xBB\xBFab\x00cd"] {
+            out = sentinel;
+            let rc = unsafe { shanjie_engine_user_words_import(e, bad_bytes.as_ptr(), bad_bytes.len(), 0, 0, 1, &mut out) };
+            assert_eq!(rc, SHANJIE_ERR_INVALID);
+            assert!(out.is_null());
+        }
+
+        // 4. 1 MiB unclosed quote, multi-line quoted field, 500k short invalid lines -> bounded, error_count <= 64.
+        let mut big_quote = vec![b'"'];
+        big_quote.resize(crate::user_words::MAX_BYTES as usize, b'a');
+        out = ptr::null_mut();
+        let rc = unsafe { shanjie_engine_user_words_import(e, big_quote.as_ptr(), big_quote.len(), 2, 1, 1, &mut out) };
+        assert_eq!(rc, SHANJIE_OK);
+        unsafe {
+            assert_eq!((*out).valid_new, 0);
+            assert_eq!((*out).invalid, 1);
+            assert_eq!((*out).error_count, 1);
+            assert_eq!((*(*out).errors).reason_code, crate::user_words::IMPORT_ERR_RECORD_TOO_LONG);
+            shanjie_user_words_import_free(out);
+        }
+
+        let multiline = b"\"\xe3\x84\x95\xe3\x84\x8e\n\xe9\x96\xb1\xe5\xbf\x83\"\n";
+        out = ptr::null_mut();
+        let rc = unsafe { shanjie_engine_user_words_import(e, multiline.as_ptr(), multiline.len(), 2, 1, 1, &mut out) };
+        assert_eq!(rc, SHANJIE_OK);
+        unsafe {
+            assert_eq!((*out).invalid, 2);
+            assert_eq!((*out).error_count, 2);
+            assert_eq!((*(*out).errors).reason_code, crate::user_words::IMPORT_ERR_MALFORMED_QUOTE);
+            shanjie_user_words_import_free(out);
+        }
+
+        let many_invalid = "x\n".repeat(500_000);
+        out = ptr::null_mut();
+        let rc = unsafe { shanjie_engine_user_words_import(e, many_invalid.as_ptr(), many_invalid.len(), 2, 1, 1, &mut out) };
+        assert_eq!(rc, SHANJIE_OK);
+        unsafe {
+            assert_eq!((*out).invalid, 500_000);
+            assert_eq!((*out).error_count, crate::user_words::IMPORT_MAX_ERRORS as u32);
+            assert_eq!((*out).applied, 0);
+            shanjie_user_words_import_free(out);
+        }
+
+        // 5. Formula injection, BiDi, C0/C1/DEL, unmapped compatibility ideographs -> rejected with numeric reason_code.
+        let nasty = "=CMD|' /C calc'!A0,ㄆㄚ\n\u{202E}閱心,ㄆㄚ ㄆㄚ\n\u{F900}心,ㄆㄚ ㄆㄚ\n\u{0007}心,ㄆㄚ ㄆㄚ\n\u{007F}心,ㄆㄚ ㄆㄚ\n";
+        out = ptr::null_mut();
+        let rc = unsafe { shanjie_engine_user_words_import(e, nasty.as_ptr(), nasty.len(), 2, 2, 0, &mut out) };
+        assert_eq!(rc, SHANJIE_OK);
+        unsafe {
+            assert_eq!((*out).valid_new, 0);
+            assert_eq!((*out).invalid, 5);
+            assert_eq!((*out).applied, 0);
+            shanjie_user_words_import_free(out);
+        }
+
+        // 6. Auto-detection (header, headerless rw, headerless wr), FA0C/5140 dedupe, mixed valid+invalid.
+        let csv_hdr = "word,reading\n閱心,ㄩㄝˋ ㄒㄧㄣ\n\u{FA0C}心,ㄩㄝˋ ㄒㄧㄣ\n\u{5140}心,ㄩㄝˋ ㄒㄧㄣ\n=bad,bad\n";
+        let mut e2 = ptr::null_mut();
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lexicon");
+        let dc = CString::new(data_dir.to_str().unwrap()).unwrap();
+        let store_real = std::env::temp_dir().join(format!("shanjie-imp-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store_real);
+        let sc = CString::new(store_real.to_str().unwrap()).unwrap();
+        unsafe {
+            assert_eq!(shanjie_engine_new(dc.as_ptr(), 0, &mut e2), SHANJIE_OK);
+            assert_eq!(shanjie_engine_user_words_open(e2, sc.as_ptr()), SHANJIE_OK);
+            out = ptr::null_mut();
+            assert_eq!(shanjie_engine_user_words_import(e2, csv_hdr.as_ptr(), csv_hdr.len(), 0, 0, 1, &mut out), SHANJIE_OK);
+            assert_eq!((*out).valid_new, 2);
+            assert_eq!((*out).duplicate, 1);
+            assert_eq!((*out).invalid, 1);
+            assert_eq!((*out).applied, 0);
+            shanjie_user_words_import_free(out);
+            assert!(!store_real.join("userwords.tsv").exists(), "dry_run=1 must not create file");
+
+            out = ptr::null_mut();
+            assert_eq!(shanjie_engine_user_words_import(e2, csv_hdr.as_ptr(), csv_hdr.len(), 0, 0, 0, &mut out), SHANJIE_OK);
+            assert_eq!((*out).valid_new, 2);
+            assert_eq!((*out).duplicate, 1);
+            assert_eq!((*out).invalid, 1);
+            assert_eq!((*out).applied, 1);
+            shanjie_user_words_import_free(out);
+            let disk = std::fs::read_to_string(store_real.join("userwords.tsv")).unwrap();
+            assert!(disk.contains("閱心") && disk.contains("兀心") && !disk.contains("=bad"));
+            shanjie_engine_free(e2);
+        }
+        let _ = std::fs::remove_dir_all(&store_real);
+
+        // 7. Headerless reading,word & word,reading auto-detect.
+        let store2 = std::env::temp_dir().join(format!("shanjie-imp-auto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store2);
+        let sc2 = CString::new(store2.to_str().unwrap()).unwrap();
+        unsafe {
+            assert_eq!(shanjie_engine_new(dc.as_ptr(), 0, &mut e2), SHANJIE_OK);
+            assert_eq!(shanjie_engine_user_words_open(e2, sc2.as_ptr()), SHANJIE_OK);
+            let rw = "ㄩㄝˋ ㄒㄧㄣ,閱心\n";
+            out = ptr::null_mut();
+            assert_eq!(shanjie_engine_user_words_import(e2, rw.as_ptr(), rw.len(), 0, 0, 1, &mut out), SHANJIE_OK);
+            assert_eq!((*out).valid_new, 1);
+            shanjie_user_words_import_free(out);
+            let wr = "閱心,ㄩㄝˋ ㄒㄧㄣ\n";
+            out = ptr::null_mut();
+            assert_eq!(shanjie_engine_user_words_import(e2, wr.as_ptr(), wr.len(), 0, 0, 1, &mut out), SHANJIE_OK);
+            assert_eq!((*out).valid_new, 1);
+            shanjie_user_words_import_free(out);
+            shanjie_engine_free(e2);
+        }
+        let _ = std::fs::remove_dir_all(&store2);
+
+        unsafe { shanjie_engine_free(e) };
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&_store);
+    }
+
+    #[test]
+    fn child_import_and_inspect_r2_panic_preserves_composition() {
+        if !is_child("child_import_and_inspect_r2_panic_preserves_composition") {
+            return;
+        }
+        let (dir, _store, e) = user_words("r2-imp-insp", None);
+        // Start an active composition before panicking.
+        let mut o = ptr::null_mut();
+        unsafe {
+            assert_eq!(shanjie_engine_key(e, key(1, 'v'), &mut o), SHANJIE_OK);
+            shanjie_output_free(o);
+            o = ptr::null_mut();
+            assert_eq!(shanjie_engine_key(e, key(1, 'u'), &mut o), SHANJIE_OK);
+            shanjie_output_free(o);
+        }
+        let canary = "R2MARKER\tR2MARKER";
+        let mut imp_out = 1usize as *mut ShanjieUserWordsImportResult;
+        ARMED.with(|a| a.set(true));
+        let rc = unsafe { shanjie_engine_user_words_import(e, canary.as_ptr(), canary.len(), 0, 0, 1, &mut imp_out) };
+        assert_eq!(rc, SHANJIE_ERR_INTERNAL);
+        assert!(imp_out.is_null());
+
+        // Composition MUST NOT be discarded after code 4 from import.
+        let mut insp_out = 1usize as *mut ShanjieInspectResult;
+        ARMED.with(|a| a.set(true));
+        let rc2 = unsafe { shanjie_engine_inspect_reading(e, b"R2MARKER".as_ptr(), 8, ptr::null(), 0, &mut insp_out) };
+        assert_eq!(rc2, SHANJIE_ERR_INTERNAL);
+        assert!(insp_out.is_null());
+
+        // Verify composition is still intact (not discarded).
+        o = ptr::null_mut();
+        unsafe {
+            assert_eq!(shanjie_engine_reset(e, 0, &mut o), SHANJIE_OK);
+            let committed = CStr::from_ptr((*o).commit).to_str().unwrap().to_string();
+            assert!(!committed.is_empty(), "code 4 on import/inspect must not discard composition");
+            shanjie_output_free(o);
+            shanjie_engine_free(e);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&_store);
+    }
+
+    #[test]
+    fn import_and_inspect_r2_subprocess_silent() {
+        let (ok, out, err) = run_child("child_import_and_inspect_r2_panic_preserves_composition", false);
+        assert!(ok, "child failed: stdout={out} stderr={err}");
+        assert!(!out.contains("R2MARKER") && !err.contains("R2MARKER"), "R2 canary leaked: stdout={out} stderr={err}");
+        assert!(err.is_empty(), "stderr not silent: {err}");
+    }
+
+    #[test]
+    fn inspect_ffi_boundary_and_wipe() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lexicon");
+        let dc = CString::new(dir.to_str().unwrap()).unwrap();
+        let mut e = ptr::null_mut();
+        unsafe { assert_eq!(shanjie_engine_new(dc.as_ptr(), 0, &mut e), SHANJIE_OK) };
+        let sentinel = 1usize as *mut ShanjieInspectResult;
+        let mut out = sentinel;
+
+        // 1. NULL checks -> 1, *out == NULL, free(NULL) no-op.
+        let q = "ㄧˋ ㄕㄡˇ";
+        unsafe {
+            assert_eq!(shanjie_engine_inspect_reading(ptr::null(), q.as_ptr(), q.len(), ptr::null(), 0, &mut out), SHANJIE_ERR_NULL);
+            assert!(out.is_null());
+            out = sentinel;
+            assert_eq!(shanjie_engine_inspect_reading(e, ptr::null(), q.len(), ptr::null(), 0, &mut out), SHANJIE_ERR_NULL);
+            assert!(out.is_null());
+            out = sentinel;
+            assert_eq!(shanjie_engine_inspect_reading(e, q.as_ptr(), q.len(), ptr::null(), 3, &mut out), SHANJIE_ERR_NULL);
+            assert!(out.is_null());
+            assert_eq!(shanjie_engine_inspect_reading(e, q.as_ptr(), q.len(), ptr::null(), 0, ptr::null_mut()), SHANJIE_ERR_NULL);
+            shanjie_inspect_free(ptr::null_mut());
+        }
+
+        // 2. Oversized query_len/left_len/usize::MAX/invalid UTF-8/embedded NUL -> 2.
+        for (ql, ll) in [(0, 0), (129, 0), (usize::MAX, 0), (q.len(), 65), (q.len(), usize::MAX)] {
+            out = sentinel;
+            let rc = unsafe { shanjie_engine_inspect_reading(e, q.as_ptr(), ql, q.as_ptr(), ll, &mut out) };
+            assert_eq!(rc, SHANJIE_ERR_INVALID);
+            assert!(out.is_null());
+        }
+        for bad in [&[0xFFu8, 0xFE][..], b"a\x00b"] {
+            out = sentinel;
+            let rc = unsafe { shanjie_engine_inspect_reading(e, bad.as_ptr(), bad.len(), ptr::null(), 0, &mut out) };
+            assert_eq!(rc, SHANJIE_ERR_INVALID);
+            assert!(out.is_null());
+        }
+
+        // 3. No LM -> SHANJIE_ERR_LOAD (3).
+        out = sentinel;
+        unsafe {
+            assert_eq!(shanjie_engine_inspect_reading(e, q.as_ptr(), q.len(), ptr::null(), 0, &mut out), SHANJIE_ERR_LOAD);
+            assert!(out.is_null());
+        }
+
+        // 4. Load LM, query, verify memory wipe via FREED hook.
+        let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lm/bigram.sjlm");
+        let lmc = CString::new(lm_path.to_str().unwrap()).unwrap();
+        unsafe { assert_eq!(shanjie_engine_load_lm(e, lmc.as_ptr()), SHANJIE_OK) };
+
+        FREED.with_borrow_mut(Vec::clear);
+        out = ptr::null_mut();
+        unsafe {
+            assert_eq!(shanjie_engine_inspect_reading(e, q.as_ptr(), q.len(), ptr::null(), 0, &mut out), SHANJIE_OK);
+            assert!(!out.is_null());
+            assert_eq!((*out).group_count, 1);
+            assert!((*(*out).groups).candidate_count > 0);
+            shanjie_inspect_free(out);
+        }
+        FREED.with_borrow(|buf| {
+            assert!(!buf.is_empty(), "inspect flat buffer must be passed to wipe_text");
+            assert!(buf.iter().all(|&b| b == 0), "freed inspect buffer must be zeroed");
+        });
+
+        unsafe { shanjie_engine_free(e) };
     }
 }

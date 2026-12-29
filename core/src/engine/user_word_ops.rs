@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{as_stored, check, same_sound, User, UserWords, WORD_MIN};
+use crate::user_words::{as_stored, check, parse_import_bytes, same_sound, ImportSummary, User, UserWords, WORD_MIN};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -123,6 +123,10 @@ pub(super) fn placed_of<'a>(path: &'a [DecodedWord]) -> Vec<Placed<'a>> {
 
 pub(super) fn placed_of_toneless<'a>(path: &'a [crate::lm::DecodedTonelessWord<'_>]) -> Vec<Placed<'a>> {
     placed(path.iter().map(|(w, reading)| (w.0.as_str(), w.3, &reading[..])))
+}
+
+pub(super) fn placed_of_pattern<'a>(path: &'a [PatternWord]) -> Vec<Placed<'a>> {
+    placed(path.iter().map(|pw| (pw.word.as_str(), pw.syllables, pw.reading.as_slice())))
 }
 
 /// docs/spec/semantic-rerank.md §3.1: whether a path has every one of `own`, the words of the user on the first path, at the same place. The
@@ -313,6 +317,47 @@ impl Engine {
     /// Adds `word` read as `reading`, its syllables separated by one space. They must be syllables of the lexicon: it cannot be asked what was meant.
     pub fn user_word_add(&mut self, reading: &str, word: &str) -> Result<Added, Refused> {
         self.add_user_word(reading, word, false)
+    }
+
+    /// Previews (`dry_run = true`, zero disk I/O against in-memory `UserWords`) or atomically applies
+    /// (`dry_run = false`, via `UserStore::change`) a CSV/TSV batch import of `userwords.tsv` rows.
+    /// Fail-closed privacy gate (docs/spec/privacy.md §6.2): returns `Refused::Gate` when
+    /// `(!self.composition_empty() && (!self.learning || self.paused)) || !self.learning_read`.
+    pub fn user_words_import(&mut self, bytes: &[u8], format: u32, col_order: u32, dry_run: bool) -> Result<ImportSummary, Refused> {
+        if (!self.composition_empty() && (!self.learning || self.paused)) || !self.learning_read {
+            return Err(Refused::Gate);
+        }
+        if dry_run {
+            let store = self.user.as_ref().ok_or(Refused::Unavailable)?;
+            if store.unavailable().is_some() {
+                return Err(Refused::Unavailable);
+            }
+            let lex = &self.lex;
+            let mut parsed = parse_import_bytes(bytes, format, col_order, store.words(), |s| lex.has_syllable(s)).map_err(|()| Refused::Invalid)?;
+            let summary = ImportSummary {
+                valid_new: parsed.summary.valid_new,
+                duplicate: parsed.summary.duplicate,
+                invalid: parsed.summary.invalid,
+                over_cap: parsed.summary.over_cap,
+                applied: false,
+                errors: std::mem::take(&mut parsed.summary.errors),
+            };
+            return Ok(summary);
+        }
+        if self.user.is_none() {
+            return Err(Refused::Unavailable);
+        }
+        self.user_words_change();
+        let lex = &self.lex;
+        let (summary, reactivated) = self
+            .user
+            .as_mut()
+            .ok_or(Refused::Unavailable)?
+            .import_words(bytes, format, col_order, |s| lex.has_syllable(s))?;
+        for (r, w) in reactivated {
+            self.barred.retain(|f| !(f.reading == r && f.word == w));
+        }
+        Ok(summary)
     }
 
     /// `typed`: the reading is what the engine took from the keys, so also with a syllable that only a tolerance reads and the lexicon does not have

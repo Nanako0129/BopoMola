@@ -30,6 +30,7 @@ pub mod eval;
 pub mod ffi;
 pub mod flypy;
 pub mod fuzzy;
+pub mod inspect;
 pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
@@ -3265,6 +3266,10 @@ impl Lexicon {
     }
     pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
         self.core.word_index(w).ok().map(|i| i as u32)
+    }
+    /// Whether the entry at position `p` came from the base lexicon pool (as opposed to overlay, names, sandhi, colloquial, or pack layers).
+    pub(crate) fn is_base_entry(&self, p: usize) -> bool {
+        p < self.core.n_ents() && self.ent(p).off < self.core.base_pool
     }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {
