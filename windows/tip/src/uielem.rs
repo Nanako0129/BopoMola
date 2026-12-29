@@ -668,7 +668,13 @@ pub fn update_or_begin(
                     let active = g.active.take().expect("checked Some above");
                     Existing::Different { active, gen_after_take }
                 }
-                None => Existing::None,
+                None => {
+                    // Bump `g.gen` on entry even before `BeginUIElement` so a synchronous nested
+                    // `update_or_begin()` inside an outer `EndUIElement`/`BeginUIElement` still
+                    // advances `ACTIVE.gen` even if its own `BeginUIElement` subsequently fails.
+                    g.gen = g.gen.wrapping_add(1);
+                    Existing::None
+                }
             },
             Err(_) => Existing::None,
         })

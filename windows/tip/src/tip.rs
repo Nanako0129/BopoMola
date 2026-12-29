@@ -15047,6 +15047,126 @@ mod tests {
             assert!(!svc_kp.handle_keypad_hotkey_down(&kp_ctx, false).unwrap());
             assert!(keypad::window_for_test().is_none());
 
+            // 5. End-to-end teardown guard regression tests (`tip.rs:4231` SEC-SM-01 and `tip.rs:5293`
+            //    `RealCloseKeypadPort::has_comp_and_sel_open`): a mock `ITfThreadMgr + ITfUIElementMgr`
+            //    triggers a synchronous nested `uielem::update_or_begin()` on the exact same manager inside
+            //    `UpdateUIElement`, forcing `PresentResult { visible: false, stale: true }` while
+            //    `still_valid` remains `true`. Both teardown guards MUST preserve live modal/composition
+            //    state on `stale == true`, and MUST tear down on genuine non-stale failures (`stale == false`).
+            #[implement(ITfThreadMgr, ITfUIElementMgr)]
+            struct ReenterSameUiThreadMgr {
+                host_draws: Cell<bool>,
+                reenter: Cell<bool>,
+                next_id: Cell<u32>,
+            }
+            impl ITfThreadMgr_Impl for ReenterSameUiThreadMgr_Impl {
+                fn Activate(&self) -> Result<u32> { Err(Error::from(E_NOTIMPL)) }
+                fn Deactivate(&self) -> Result<()> { Ok(()) }
+                fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumDocumentMgrs(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfDocumentMgrs> { Err(Error::from(E_NOTIMPL)) }
+                fn GetFocus(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn SetFocus(&self, _pdimfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> { Ok(()) }
+                fn AssociateFocus(&self, _hwnd: HWND, _pdimnew: Ref<'_, ITfDocumentMgr>) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn IsThreadFocus(&self) -> Result<BOOL> { Ok(TRUE) }
+                fn GetFunctionProvider(&self, _clsid: *const GUID) -> Result<ITfFunctionProvider> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumFunctionProviders(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfFunctionProviders> { Err(Error::from(E_NOTIMPL)) }
+                fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> { Err(Error::from(E_NOTIMPL)) }
+            }
+            impl ITfUIElementMgr_Impl for ReenterSameUiThreadMgr_Impl {
+                fn BeginUIElement(
+                    &self,
+                    _pelement: Ref<'_, ITfUIElement>,
+                    pbshow: *mut BOOL,
+                    pdwuielementid: *mut u32,
+                ) -> Result<()> {
+                    let id = self.next_id.get();
+                    self.next_id.set(id + 1);
+                    // SAFETY: valid test out pointers.
+                    unsafe {
+                        *pbshow = BOOL::from(!self.host_draws.get());
+                        *pdwuielementid = id;
+                    }
+                    Ok(())
+                }
+                fn UpdateUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                    if self.reenter.replace(false) {
+                        let me: ITfUIElementMgr = self.to_interface();
+                        let inner_items = vec!["新版".encode_utf16().collect()];
+                        let d = uielem::update_or_begin(Some(&me), &inner_items, 0, 0, None);
+                        assert_eq!(d, uielem::Decision::HostDraws, "inner same-mgr update must succeed");
+                    }
+                    Ok(())
+                }
+                fn EndUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                    Ok(())
+                }
+                fn GetUIElement(&self, _dwuielementid: u32) -> Result<ITfUIElement> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+                fn EnumUIElements(&self) -> Result<IEnumTfUIElements> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+            }
+
+            TEST_KEYBOARD_ELSEWHERE.with(|c| c.set(false));
+            let s5_dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let s5_ctx: ITfContext = ComObject::new(MockContext::new(s5_dim)).to_interface();
+            let s5_tm_obj = ComObject::new(ReenterSameUiThreadMgr {
+                host_draws: Cell::new(true),
+                reenter: Cell::new(false),
+                next_id: Cell::new(1),
+            });
+            let s5_tm: ITfThreadMgr = s5_tm_obj.to_interface();
+            let svc_s5 = ComObject::new(TextService::new());
+            svc_s5.active.set(true);
+            *svc_s5.thread_mgr.borrow_mut() = Some(s5_tm);
+
+            // 5a. `apply_row_action` SEC-SM-01 stale guard (`comp.is_none() && sel_open`):
+            //     prime active UIElement on `s5_tm`, then trigger stale same-manager re-entrancy.
+            svc_s5.set_sel_state(true, Some(&s5_ctx));
+            svc_s5.page_keys_open.set(true);
+            svc_s5.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(make_cand(Some(0))))));
+            assert!(svc_s5.sel_open.get() && svc_s5.sel_ctx.borrow().is_some() && svc_s5.page_keys_open.get());
+            assert!(uielem::has_active());
+
+            s5_tm_obj.reenter.set(true);
+            svc_s5.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(make_cand(Some(0))))));
+            assert!(!s5_tm_obj.reenter.get(), "UpdateUIElement re-entrancy must have fired");
+            assert!(svc_s5.sel_open.get(), "stale S0 present_cand must NOT clear sel_open");
+            assert!(svc_s5.sel_ctx.borrow().is_some(), "stale S0 present_cand must NOT clear sel_ctx");
+            assert!(svc_s5.page_keys_open.get(), "stale S0 present_cand must NOT clear page_keys_open");
+            assert!(uielem::has_active(), "newer inner UIElement must remain active");
+
+            // 5b. `close_keypad_and_maybe_resume_cand` (`RealCloseKeypadPort::has_comp_and_sel_open`):
+            //     with live `comp` + `sel_open` + suspended candidate, stale re-entrancy skips `end_own_composition()`,
+            //     whereas a genuine non-stale presentation failure (`stale == false`, `rect == None`, `DrawD2D`) tears down.
+            let s5_range: ITfRange = ComObject::new(MockRange { ctx: s5_ctx.clone() }).to_interface();
+            let s5_comp: ITfComposition = ComObject::new(MockComposition { range: s5_range }).to_interface();
+            *svc_s5.comp.borrow_mut() = Some(Comp { composition: s5_comp, ctx: s5_ctx.clone() });
+            svc_s5.set_sel_state(true, Some(&s5_ctx));
+            svc_s5.set_cand_suspend(CandSuspendState::Suspended(make_cand(Some(0))));
+
+            s5_tm_obj.reenter.set(true);
+            svc_s5.close_keypad_and_maybe_resume_cand(true, Some(&s5_ctx));
+            assert!(!s5_tm_obj.reenter.get(), "UpdateUIElement re-entrancy must have fired during keypad resume");
+            assert!(svc_s5.comp.borrow().is_some(), "stale keypad resume must NOT call end_own_composition()");
+            assert!(svc_s5.sel_open.get(), "stale keypad resume must preserve sel_open");
+            assert!(uielem::has_active(), "newer inner UIElement must remain active after stale keypad resume");
+
+            // Negative control: genuine non-stale failure (`host_draws = false` + `rect = None` => `visible = false, stale = false`)
+            // MUST still trigger `end_own_composition()` and tear down `comp` + `sel_open`.
+            uielem::end_active();
+            s5_tm_obj.host_draws.set(false);
+            let mut no_rect = make_cand(Some(0));
+            no_rect.rect = None;
+            svc_s5.set_cand_suspend(CandSuspendState::Suspended(no_rect));
+            svc_s5.close_keypad_and_maybe_resume_cand(true, Some(&s5_ctx));
+            assert!(svc_s5.comp.borrow().is_none(), "genuine non-stale keypad resume failure must tear down comp");
+            assert!(!svc_s5.sel_open.get(), "genuine non-stale keypad resume failure must clear sel_open");
+
+            svc_s5.deactivate().unwrap();
+            uielem::end_active();
+            keypad::destroy();
             cand::destroy();
             modehint::destroy();
         }
