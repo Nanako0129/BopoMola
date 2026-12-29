@@ -201,7 +201,7 @@ pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *cons
 }
 
 /// Once a connection to the host existed, or any `needs_drop` TLS slot, thread timer, or window class was touched
-/// (`client`, `cand`, `keypad`, `uielem`, `modehint`, `langbar`, `tip`), the answer is always `S_FALSE`:
+/// (`client`, `cand`, `keypad`, `uielem`, `modehint`, `langbar`, `tip`, `bell`), the answer is always `S_FALSE`:
 /// a thread timer, thread-local destructors, or a window procedure of this DLL may still be in use (docs/spec/windows-tip.md §5.4, §3.15).
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {

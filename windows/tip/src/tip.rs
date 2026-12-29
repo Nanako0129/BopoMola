@@ -2332,22 +2332,22 @@ pub(crate) fn bell_rang() {
     }
 }
 
-/// Whether a key or a click is in this thread's queue.
+/// The keys and clicks in this thread's queue, for `poll::choice_waits`.
 #[cfg(windows)]
-fn input_waits() -> bool {
+fn queue_status() -> u32 {
     #[cfg(test)]
-    if let Some(waits) = TEST_INPUT_WAITS.get() {
-        return waits;
+    if let Some(status) = TEST_QUEUE_STATUS.get() {
+        return status;
     }
-    use windows::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QS_KEY, QS_MOUSEBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QUEUE_STATUS_FLAGS};
     // SAFETY: plain query.
-    poll::input_waits(unsafe { GetQueueStatus(QS_KEY | QS_MOUSEBUTTON) })
+    unsafe { GetQueueStatus(QUEUE_STATUS_FLAGS(poll::QS_CHOICE)) }
 }
 
 #[cfg(all(windows, test))]
 thread_local! {
-    /// The answer of `input_waits` in a test.
-    static TEST_INPUT_WAITS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The answer of `queue_status` in a test.
+    static TEST_QUEUE_STATUS: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// What one asynchronous edit session of the poll timer sees of TSF and the pipe (`poll::Port`).
@@ -4539,9 +4539,7 @@ impl TextService_Impl {
         // click on a window of ours, whose DPI awareness it would take over and give to every tick it brings; the next tick of the timer makes it then.
         if armed && self.active.get() && !poll::in_session() && !poll::in_own_window() {
             crate::bell::ensure();
-            if !self.active.get() {
-                crate::bell::destroy();
-            }
+            // The hook may have ended this wait, deactivated this instance (its window is gone then) or let another one wait.
             let Ok(now) = self.poller.try_borrow().map(|p| p.armed()) else { return };
             armed = now;
         }
@@ -4557,7 +4555,9 @@ impl TextService_Impl {
                 }
             } else if !armed {
                 self.poll_timer_armed.set(false);
-                if let Some((id, _svc)) = slot.take() {
+                // Another instance's timer is not ours to stop.
+                let own = slot.take_if(|(_, svc)| std::ptr::eq::<TextService_Impl>(&**svc, self));
+                if let Some((id, _svc)) = own {
                     // SAFETY: a timer this thread set.
                     unsafe {
                         let _ = KillTimer(None, id);
@@ -4567,12 +4567,22 @@ impl TextService_Impl {
         });
     }
 
+    /// Stops the timer and leaves the wait as it is: what a tick does then was asked for by something else.
+    #[cfg(test)]
+    fn kill_poll_timer_for_test(&self) {
+        if let Some((id, _)) = POLLING.with_borrow(Clone::clone) {
+            // SAFETY: a timer this thread set.
+            let _ = unsafe { KillTimer(None, id) };
+        }
+    }
+
     /// The doorbell rang (docs/spec/windows-tip.md §5.4): the timer's tick, now, if this thread waits for a poll's answer and nothing of ours is on the stack.
     /// Otherwise nothing: the timer asks at its next tick.
     fn bell_rang(&self) -> poll::Ring {
         // `armed` is also true while the answer of a key is waited for, and a key may be in flight before the poller knows (`poll_tick_inner`).
         let armed = self.poller.try_borrow().ok().map(|p| p.armed() && !p.in_pending_key() && !client::has_pending_key());
-        let ring = crate::bell::gate_ring(armed, poll::frames(), || self.sel_open.get() && input_waits(), Instant::now());
+        let choosing = || poll::choice_waits(self.sel_open.get(), cand::is_passive_shown, queue_status);
+        let ring = crate::bell::gate_ring(armed, poll::frames(), choosing, Instant::now());
         if ring == poll::Ring::Run {
             let t0 = timing::now_us();
             self.poll_tick();
@@ -4660,7 +4670,8 @@ impl TextService_Impl {
         // A key is in flight and the poller does not know it: the key timed out and `OnKeyDown` has not come to `enter_pending_key` yet, or a key that timed out
         // inside an outer layer had its wait ended by that layer's `key_answered`. A poll now would read that key's answer as its own and the connection would
         // be given up. In an outer layer the key's own handling goes on after us; as the only layer nobody else will, so the wait for the answer starts here.
-        if client::has_pending_key() {
+        // An instance that is not active any more has no key: that one is another instance's on this thread, and this one's wait ends in `tick`.
+        if self.active.get() && client::has_pending_key() {
             if poll::frames() == 1 {
                 if let Ok(mut p) = self.poller.try_borrow_mut() {
                     p.enter_pending_key(client::now_ms());
@@ -6955,10 +6966,11 @@ impl TextService_Impl {
         // Seam fix (a): unconditionally reset `active`, `secure_mode`, and `was_activated` even after a caught panic
         // in teardown so a thread transitioning normal -> deactivated -> secure mode preserves the zero-TLS invariant.
         self.active.set(false);
-        // After the work, not in it: a key that an App sends into one of its COM calls may make the window again, and a panic would leave it.
-        crate::bell::destroy();
         self.secure_mode.set(false);
         self.was_activated.set(false);
+        // After the work, not in it: a key that an App sends into one of its COM calls may make the window again, and a panic would leave it. Last of all, since
+        // an App's hook may activate this instance again inside it.
+        crate::bell::destroy();
         r
     }
 
@@ -15947,6 +15959,64 @@ mod tests {
             }
         }
 
+        /// The hook ends this instance and lets another one of the same thread wait: its window and its timer are not touched.
+        #[test]
+        fn doorbell_creation_with_another_instance_inside_leaves_that_one_alone() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for hook in [&bell_test::BEFORE, &bell_test::AFTER] {
+                let w = Waiting::new();
+                crate::bell::destroy();
+                let (old, new) = (w.svc.clone(), ComObject::new(TextService::new()));
+                let next = new.clone();
+                hook.set(Some(Rc::new(move || {
+                    old.deactivate().unwrap();
+                    next.active.set(true);
+                    next.was_activated.set(true);
+                    next.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                    next.poll_sync();
+                })));
+                w.svc.poll_sync();
+                assert_eq!((bell_test::windows().len(), bell_test::window().is_some()), (1, true));
+                assert!(new.poll_timer_armed.get() && !w.svc.poll_timer_armed.get());
+                let polls = POLLING.with_borrow(|slot| slot.as_ref().is_some_and(|(_, svc)| std::ptr::eq::<TextService_Impl>(&**svc, &*new)));
+                assert!(polls, "the timer is the new instance's");
+                new.deactivate().unwrap();
+                assert!(bell_test::windows().is_empty() && POLLING.with_borrow(Option::is_none));
+                w.end();
+            }
+        }
+
+        /// Sent and not posted, by another thread: it would run in the middle of a call of the App.
+        #[test]
+        fn doorbell_a_message_that_was_sent_runs_nothing() {
+            use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            w.svc.poll_sync();
+            let (to, message) = (bell_test::window().unwrap().0 as usize, bell_test::message());
+            // SAFETY: a window of the test's thread, which takes messages until this thread is done.
+            let sender = std::thread::spawn(move || unsafe { SendMessageW(HWND(to as *mut _), message, None, None) }.0);
+            // The poll timer runs meanwhile; stopped, so that only the message could ask.
+            w.svc.kill_poll_timer_for_test();
+            pump_thread_timers_until(|| sender.is_finished(), 5_000);
+            assert_eq!((sender.join().unwrap(), w.ctx_obj.async_write_requests.get()), (0, 0));
+            assert_eq!(rung(&w, 0), 1, "posted, it does");
+            w.end();
+        }
+
+        /// An instance that was deactivated while a key came in is still in `POLLING`; the key in flight on this thread belongs to the next one.
+        #[test]
+        fn doorbell_a_key_of_another_instance_is_not_waited_for() {
+            let _timeouts = client::test_timeouts();
+            let w = Waiting::with_keys(1);
+            w.svc.active.set(false);
+            w.svc.poll_tick();
+            assert_eq!((client::keys_in_flight(), w.svc.poller.borrow().in_pending_key(), w.polls()), (1, false, 0));
+            w.svc.active.set(true);
+            w.end();
+        }
+
         #[test]
         fn doorbell_without_a_message_makes_no_window() {
             no_window_when(bell_test::Fails::Message);
@@ -16027,12 +16097,33 @@ mod tests {
         #[test]
         fn doorbell_waits_while_a_choice_is_queued() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (open, queued, want) in [(true, true, poll::Ring::Busy), (true, false, poll::Ring::Run), (false, true, poll::Ring::Run)] {
+            const KEY: u32 = 0x0001_0000;
+            const CLICK: u32 = 0x0004_0000;
+            #[derive(Debug, PartialEq)]
+            enum Shown {
+                Nothing,
+                Passive,
+                Open,
+            }
+            for (shown, queued, want) in [
+                (Shown::Open, KEY, poll::Ring::Busy),
+                (Shown::Open, CLICK, poll::Ring::Busy),
+                (Shown::Open, 0, poll::Ring::Run),
+                (Shown::Passive, CLICK, poll::Ring::Busy),
+                (Shown::Passive, KEY, poll::Ring::Run),
+                (Shown::Nothing, CLICK, poll::Ring::Run),
+            ] {
                 let w = Waiting::new();
-                TEST_INPUT_WAITS.set(Some(queued));
-                w.svc.sel_open.set(open);
-                assert_eq!(w.svc.bell_rang(), want, "open {open}, queued {queued}");
-                TEST_INPUT_WAITS.set(None);
+                if shown == Shown::Passive {
+                    let mut row = doorbell_show();
+                    (row.selected, row.mode) = (None, crate::candlayout::Mode::HorizontalPred);
+                    w.svc.present_cand(None, row, None, false);
+                }
+                assert_eq!(cand::is_passive_shown(), shown == Shown::Passive);
+                w.svc.sel_open.set(shown == Shown::Open);
+                TEST_QUEUE_STATUS.set(Some(queued));
+                assert_eq!(w.svc.bell_rang(), want, "{shown:?}, queued {queued:#x}");
+                TEST_QUEUE_STATUS.set(None);
                 w.svc.sel_open.set(false);
                 w.end();
                 // The gate is the thread's: the next case is not too soon after this one.
@@ -16592,7 +16683,7 @@ mod tests {
         }
 
         /// S5-SECURE F1: child-process verified zero-TLS `ActivateEx(TF_TMAE_SECUREMODE)` -> `Deactivate()` -> `Drop`
-        /// leaving all 7 `attempted()` latches `false` and `DllCanUnloadNow() == S_OK`, paired with non-vacuity probes.
+        /// leaving all 8 `attempted()` latches `false` and `DllCanUnloadNow() == S_OK`, paired with non-vacuity probes.
         #[test]
         fn secure_mode_deactivate_leaves_all_attempted_false_and_unloadable() {
             let exe = std::env::current_exe().expect("current_exe");

@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDL
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassWord, GetWindowThreadProcessId, IsWindow, RegisterClassExW, RegisterWindowMessageW, GCW_ATOM,
-    HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
+    HWND_MESSAGE, InSendMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
 use crate::poll::{BellGate, Ring};
@@ -204,8 +204,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         || {
             let message = MESSAGE.load(Ordering::Acquire);
             if message != 0 && msg == message {
-                // The parameters are not looked at: anyone may have sent them.
-                crate::tip::bell_rang();
+                // The parameters are not looked at: anyone may have sent them. The host posts; a message sent from another thread comes in the middle of
+                // whatever call of the App lets it in, where no timer would.
+                // SAFETY: plain query.
+                if !unsafe { InSendMessage() }.as_bool() {
+                    crate::tip::bell_rang();
+                }
                 return LRESULT(0);
             }
             match msg {
@@ -254,6 +258,10 @@ pub(crate) mod test {
             Made::Window(w) => Some(w),
             _ => None,
         }
+    }
+
+    pub fn message() -> u32 {
+        MESSAGE.load(Ordering::Acquire)
     }
 
     pub fn remember(w: HWND) {

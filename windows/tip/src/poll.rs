@@ -362,12 +362,20 @@ pub fn frames_touched() -> bool {
     FRAMES_TOUCHED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Whether a key or a mouse button waits in the queue: `status` is what `GetQueueStatus` answered for those two kinds. The high word says what is there now, the
-/// low one only what came since it was last asked.
-pub fn input_waits(status: u32) -> bool {
-    const QS_KEY: u32 = 1;
-    const QS_MOUSEBUTTON: u32 = 4;
-    (status >> 16) & (QS_KEY | QS_MOUSEBUTTON) != 0
+/// The kinds of input `choice_waits` asks `GetQueueStatus` for: keys, and mouse buttons, touch and pen.
+pub const QS_CHOICE: u32 = QS_KEY | QS_POINT;
+const QS_KEY: u32 = 1;
+const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
+
+/// Whether something in the queue may choose from the row on the screen: a key or a click while the candidate window is open, a click on the passive
+/// prediction row (`clickable`; keys do not choose there). `status` is what `GetQueueStatus` answers for `QS_CHOICE`: its high word says what is there now, the low
+/// one only what came since it was last asked.
+pub fn choice_waits(open: bool, clickable: impl FnOnce() -> bool, status: impl FnOnce() -> u32) -> bool {
+    if !open && !clickable() {
+        return false;
+    }
+    let now = status() >> 16;
+    now & QS_POINT != 0 || (open && now & QS_KEY != 0)
 }
 
 /// What becomes of a ring. The numbers are the two columns of event 93.
@@ -1084,8 +1092,13 @@ mod tests {
 
     #[test]
     fn doorbell_queue_status_reads_the_high_word() {
-        assert!(input_waits(0x0001_0000) && input_waits(0x0004_0000) && input_waits(0x0005_0005));
-        assert!(!input_waits(0) && !input_waits(0x0000_0005) && !input_waits(0x0002_0000) && !input_waits(0x0018_0005));
+        let open = |status| choice_waits(true, || panic!("not asked"), || status);
+        assert!(open(0x0001_0000) && open(0x0004_0000) && open(0x0800_0000) && open(0x1000_0000));
+        assert!(!open(0) && !open(0x0000_1805) && !open(0x0002_0000) && !open(0x0018_1805));
+        // The passive row: a click chooses, a key does not.
+        let passive = |status| choice_waits(false, || true, || status);
+        assert!(passive(0x0004_0000) && passive(0x0801_0000) && !passive(0x0001_0000) && !passive(0x0000_1805));
+        assert!(!choice_waits(false, || false, || panic!("nothing to choose from: the queue is not looked at")));
     }
 
     #[test]
