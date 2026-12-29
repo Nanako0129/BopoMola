@@ -362,6 +362,14 @@ pub fn frames_touched() -> bool {
     FRAMES_TOUCHED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Whether a key or a mouse button waits in the queue: `status` is what `GetQueueStatus` answered for those two kinds. The high word says what is there now, the
+/// low one only what came since it was last asked.
+pub fn input_waits(status: u32) -> bool {
+    const QS_KEY: u32 = 1;
+    const QS_MOUSEBUTTON: u32 = 4;
+    (status >> 16) & (QS_KEY | QS_MOUSEBUTTON) != 0
+}
+
 /// What becomes of a ring. The numbers are the two columns of event 93.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ring {
@@ -1072,6 +1080,12 @@ mod tests {
         assert_eq!(g.ring(Some(true), 0, || false, t), Ring::TooSoon);
         assert_eq!(g.ring(Some(false), 0, never, t), Ring::NotArmed, "the rate is the last thing looked at");
         assert_eq!([Ring::Run, Ring::NotArmed, Ring::Busy, Ring::TooSoon].map(|r| r as u32), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn doorbell_queue_status_reads_the_high_word() {
+        assert!(input_waits(0x0001_0000) && input_waits(0x0004_0000) && input_waits(0x0005_0005));
+        assert!(!input_waits(0) && !input_waits(0x0000_0005) && !input_waits(0x0002_0000) && !input_waits(0x0018_0005));
     }
 
     #[test]

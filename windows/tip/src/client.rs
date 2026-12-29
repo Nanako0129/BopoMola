@@ -4857,7 +4857,7 @@ mod pending_key_tests {
 
     /// The key's answer comes first: a poll sent behind it would take that for its own, and the connection would be given up.
     #[test]
-    fn doorbell_a_poll_behind_a_key_in_flight_is_not_sent() {
+    fn doorbell_poll_conn_sends_nothing_behind_a_key_in_flight() {
         let mut p = MockPipe::new(1_000);
         let mut core = ConnState::new();
         let meta = PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 0 };

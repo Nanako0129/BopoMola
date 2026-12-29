@@ -2322,6 +2322,34 @@ unsafe extern "system" fn null_focus_timer(_hwnd: HWND, _msg: u32, id: usize, _t
     );
 }
 
+/// The doorbell's window of this thread got its message. No instance in `POLLING`: nobody waits for anything.
+#[cfg(windows)]
+pub(crate) fn bell_rang() {
+    mark_timer_tls_touched();
+    let svc = POLLING.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|(_, svc)| svc.clone()))).ok().flatten();
+    if let Some(svc) = svc {
+        svc.bell_rang();
+    }
+}
+
+/// Whether a key or a click is in this thread's queue.
+#[cfg(windows)]
+fn input_waits() -> bool {
+    #[cfg(test)]
+    if let Some(waits) = TEST_INPUT_WAITS.get() {
+        return waits;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QS_KEY, QS_MOUSEBUTTON};
+    // SAFETY: plain query.
+    poll::input_waits(unsafe { GetQueueStatus(QS_KEY | QS_MOUSEBUTTON) })
+}
+
+#[cfg(all(windows, test))]
+thread_local! {
+    /// The answer of `input_waits` in a test.
+    static TEST_INPUT_WAITS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
 /// What one asynchronous edit session of the poll timer sees of TSF and the pipe (`poll::Port`).
 #[cfg(windows)]
 struct PollSession<'a> {
@@ -4503,9 +4531,19 @@ impl TextService_Impl {
 
     /// Starts or stops this thread's poll timer to match the poller. Not from inside an edit session's poll (the poller is borrowed there): the next tick does it.
     fn poll_sync(&self) {
-        let Ok(armed) = self.poller.try_borrow().map(|p| p.armed()) else { return };
+        let Ok(mut armed) = self.poller.try_borrow().map(|p| p.armed()) else { return };
         if !armed && !self.poll_timer_armed.get() {
             return;
+        }
+        // The doorbell's window, before anything is borrowed: making it sends messages, and an App's hook may run inside. Not in an edit session, and not in a
+        // click on a window of ours, whose DPI awareness it would take over and give to every tick it brings; the next tick of the timer makes it then.
+        if armed && self.active.get() && !poll::in_session() && !poll::in_own_window() {
+            crate::bell::ensure();
+            if !self.active.get() {
+                crate::bell::destroy();
+            }
+            let Ok(now) = self.poller.try_borrow().map(|p| p.armed()) else { return };
+            armed = now;
         }
         mark_timer_tls_touched();
         let _ = POLLING.try_with(|cell| {
@@ -4527,6 +4565,22 @@ impl TextService_Impl {
                 }
             }
         });
+    }
+
+    /// The doorbell rang (docs/spec/windows-tip.md §5.4): the timer's tick, now, if this thread waits for a poll's answer and nothing of ours is on the stack.
+    /// Otherwise nothing: the timer asks at its next tick.
+    fn bell_rang(&self) -> poll::Ring {
+        // `armed` is also true while the answer of a key is waited for, and a key may be in flight before the poller knows (`poll_tick_inner`).
+        let armed = self.poller.try_borrow().ok().map(|p| p.armed() && !p.in_pending_key() && !client::has_pending_key());
+        let ring = crate::bell::gate_ring(armed, poll::frames(), || self.sel_open.get() && input_waits(), Instant::now());
+        if ring == poll::Ring::Run {
+            let t0 = timing::now_us();
+            self.poll_tick();
+            timing::record(timing::EV_BELL_TICK, t0, timing::now_us());
+        } else {
+            timing::diag_value(timing::EV_BELL_DROPPED, ring as u64);
+        }
+        ring
     }
 
     /// The poll timer fired: when the poller says so, ask for an asynchronous edit session on the context the composition lives in; the poll and the write
@@ -6901,6 +6955,8 @@ impl TextService_Impl {
         // Seam fix (a): unconditionally reset `active`, `secure_mode`, and `was_activated` even after a caught panic
         // in teardown so a thread transitioning normal -> deactivated -> secure mode preserves the zero-TLS invariant.
         self.active.set(false);
+        // After the work, not in it: a key that an App sends into one of its COM calls may make the window again, and a panic would leave it.
+        crate::bell::destroy();
         self.secure_mode.set(false);
         self.was_activated.set(false);
         r
@@ -12382,6 +12438,7 @@ mod tests {
             takes_selection: Cell<bool>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            async_write_requests: Cell<u32>,
             async_write_mode: Cell<AsyncWriteMode>,
             queued_writes: RefCell<Vec<ITfEditSession>>,
             /// Run at the end of every request for a write session, granted or refused, before `RequestEditSession` returns.
@@ -12410,6 +12467,7 @@ mod tests {
                     takes_selection: Cell::new(false),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    async_write_requests: Cell::new(0),
                     async_write_mode: Cell::new(AsyncWriteMode::Refused),
                     queued_writes: RefCell::new(Vec::new()),
                     before_return: RefCell::new(None),
@@ -12527,6 +12585,7 @@ mod tests {
                     run_hook(&self.before_return);
                 }
                 if dwflags == doc::ASYNC_WRITE {
+                    self.async_write_requests.set(self.async_write_requests.get() + 1);
                     let granted = match self.async_write_mode.get() {
                         AsyncWriteMode::Refused => Err(Error::from(E_NOTIMPL)),
                         AsyncWriteMode::Now => {
@@ -15666,22 +15725,395 @@ mod tests {
             w.end();
         }
 
-        /// The key timed out, and its own handler has not told the poller yet (it goes on after us) or never will (we are the only layer).
+        /// The key timed out and is in flight; its own handler goes on after this layer and has not told the poller yet.
         #[test]
-        fn doorbell_nothing_is_asked_behind_a_key_in_flight() {
+        fn doorbell_a_timer_tick_between_a_timeout_and_the_wait_requests_no_session() {
             let _timeouts = client::test_timeouts();
             let w = Waiting::with_keys(1);
             let frame = poll::Frame::enter();
             w.svc.poll_tick();
-            assert_eq!((w.polls(), waits(&w.svc)), (0, (1, true, false)), "the outer layer goes on with it");
+            assert_eq!((w.ctx_obj.async_write_requests.get(), waits(&w.svc)), (0, (1, true, false)), "the outer layer goes on with it");
             drop(frame);
+            w.end();
+        }
+
+        /// A key that an App sent while an outer key drew its row timed out, and the outer `key_answered` ended its wait: nobody else will start it again.
+        #[test]
+        fn doorbell_a_wait_cleared_by_an_outer_key_is_entered_again() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let w = Waiting::with_keys(1);
             w.svc.poll_tick();
-            assert_eq!((w.polls(), waits(&w.svc)), (0, (1, true, true)), "nobody else will: the wait for its answer starts");
-            // That answer is taken, and the connection is still good.
+            assert_eq!((w.ctx_obj.async_write_requests.get(), waits(&w.svc)), (0, (1, true, true)));
             answers(&w.host, 1, empty_out());
             w.svc.poll_tick();
-            assert_eq!((w.polls(), client::keys_in_flight()), (0, 0));
+            assert_eq!((w.polls(), client::keys_in_flight()), (0, 0), "its answer is taken, and the connection is still good");
             w.end();
+        }
+
+        // ---- the doorbell's window ----
+
+        use crate::bell::test as bell_test;
+
+        #[test]
+        fn doorbell_window_lives_from_the_first_wait_to_deactivate() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let idle = ComObject::new(TextService::new());
+            idle.active.set(true);
+            idle.was_activated.set(true);
+            idle.poll_sync();
+            assert!(bell_test::windows().is_empty(), "nothing is waited for");
+            idle.deactivate().unwrap();
+
+            // Made while the key's own handler is still on the stack.
+            let (svc, ctx_obj, _ctx, host) = waiting_service(0);
+            {
+                let _key = poll::Frame::enter();
+                svc.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                svc.poll_sync();
+                assert_eq!(bell_test::windows().len(), 1);
+            }
+            svc.poll_sync();
+            assert_eq!(bell_test::windows().as_slice(), bell_test::window().as_slice(), "one, and the one that is remembered");
+            // A key inside `Deactivate` waits again; the window it makes goes too.
+            let (again, seen) = (svc.clone(), Rc::new(Cell::new(0)));
+            let made = seen.clone();
+            *ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || {
+                crate::bell::destroy();
+                again.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                again.poll_sync();
+                made.set(bell_test::windows().len());
+            }));
+            svc.deactivate().unwrap();
+            assert_eq!((seen.get(), bell_test::windows().len(), bell_test::window()), (1, 0, None));
+            *ctx_obj.before_return.borrow_mut() = None;
+            drop(host);
+
+            // The work of `Deactivate` panics half-way.
+            let w = Waiting::new();
+            assert_eq!(bell_test::windows().len(), 1);
+            {
+                let _held = w.svc.shift_tap.borrow_mut();
+                assert!(w.svc.deactivate().is_err(), "the job could not borrow it");
+            }
+            assert!(bell_test::windows().is_empty() && !w.svc.active.get());
+            keypad::destroy();
+            cand::destroy();
+        }
+
+        #[test]
+        fn doorbell_window_is_not_made_inside_a_session() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            let session = poll::Frame::session();
+            w.svc.poll_sync();
+            assert!(bell_test::windows().is_empty());
+            drop(session);
+            w.svc.poll_tick();
+            assert_eq!(bell_test::windows().len(), 1, "the tick makes it once it is out of its session");
+            w.end();
+        }
+
+        /// The click runs in the DPI awareness of the candidate window; a window made there would keep it for every tick the doorbell brings.
+        #[test]
+        fn doorbell_window_is_not_made_from_a_click_on_our_own_window() {
+            use windows::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext};
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            let click = poll::Frame::own_window();
+            w.svc.poll_sync();
+            assert!(bell_test::windows().is_empty() && w.svc.poll_timer_armed.get());
+            drop(click);
+            w.svc.poll_tick();
+            let made = bell_test::window().expect("by the timer's next tick");
+            // SAFETY: a window of this thread.
+            assert!(unsafe { AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(made), GetThreadDpiAwarenessContext()) }.as_bool());
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_window_survives_close_and_is_remade_after_destroy() {
+            use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindow, SendMessageW, WM_CLOSE};
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            let first = bell_test::window().unwrap();
+            // SAFETY: a window of this thread.
+            unsafe { SendMessageW(first, WM_CLOSE, None, None) };
+            assert_eq!(bell_test::window(), Some(first));
+            // SAFETY: as above; the App destroys it.
+            unsafe { DestroyWindow(first) }.unwrap();
+            assert!(bell_test::window().is_none() && bell_test::windows().is_empty(), "forgotten at once");
+            w.svc.poll_sync();
+            let second = bell_test::window().expect("made again while something is waited for");
+            // SAFETY: as above.
+            unsafe { DestroyWindow(second) }.unwrap();
+            w.svc.deactivate().unwrap();
+            // SAFETY: plain query.
+            assert!(unsafe { !IsWindow(Some(second)).as_bool() } && bell_test::windows().is_empty());
+            cand::destroy();
+        }
+
+        #[test]
+        fn doorbell_forged_ncdestroy_makes_at_most_three_windows() {
+            use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SendMessageW, WM_NCDESTROY};
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            for _ in 0..6 {
+                if let Some(made) = bell_test::window() {
+                    // SAFETY: a window of this thread; the message is the forged one.
+                    unsafe { SendMessageW(made, WM_NCDESTROY, None, None) };
+                }
+                w.svc.poll_sync();
+            }
+            assert!(bell_test::windows().len() == 3 && bell_test::window().is_none());
+            assert!(w.svc.poll_timer_armed.get(), "the timer goes on");
+            for left in bell_test::windows() {
+                // SAFETY: a window of this thread.
+                let _ = unsafe { DestroyWindow(left) };
+            }
+            w.end();
+            let w = Waiting::new();
+            assert!(bell_test::window().is_some(), "the next activation starts anew");
+            w.end();
+        }
+
+        /// The system gave the number of our window to a window of the App.
+        #[test]
+        fn doorbell_a_reused_handle_is_not_ours() {
+            use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            let app = create_test_edit_hwnd(false);
+            bell_test::remember(app.0);
+            w.svc.poll_sync();
+            assert!(bell_test::window().is_some_and(|made| made != app.0), "a window of another class is not taken for ours");
+            crate::bell::destroy();
+            bell_test::remember(app.0);
+            w.end();
+            // SAFETY: plain query.
+            assert!(unsafe { IsWindow(Some(app.0)) }.as_bool(), "nor destroyed");
+        }
+
+        /// An App's hook runs inside `CreateWindowExW`.
+        #[test]
+        fn doorbell_window_creation_reentered_leaves_at_most_one() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for hook in [&bell_test::BEFORE, &bell_test::AFTER] {
+                // Another tick.
+                let w = Waiting::new();
+                crate::bell::destroy();
+                let svc = w.svc.clone();
+                hook.set(Some(Rc::new(move || svc.poll_sync())));
+                w.svc.poll_sync();
+                assert_eq!((bell_test::windows().len(), bell_test::window().is_some()), (1, true));
+                w.end();
+
+                // The text service is deactivated.
+                let w = Waiting::new();
+                crate::bell::destroy();
+                let svc = w.svc.clone();
+                hook.set(Some(Rc::new(move || svc.deactivate().unwrap())));
+                w.svc.poll_sync();
+                assert!(bell_test::windows().is_empty() && !w.svc.poll_timer_armed.get());
+                w.end();
+            }
+        }
+
+        /// The hook deactivates, activates again and lets a key wait: the window made inside stays, the outer one goes.
+        #[test]
+        fn doorbell_creation_with_a_restart_inside_leaves_one_window() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for hook in [&bell_test::BEFORE, &bell_test::AFTER] {
+                let w = Waiting::new();
+                crate::bell::destroy();
+                let (svc, inner) = (w.svc.clone(), Rc::new(Cell::new(None)));
+                let made = inner.clone();
+                hook.set(Some(Rc::new(move || {
+                    svc.deactivate().unwrap();
+                    svc.active.set(true);
+                    svc.was_activated.set(true);
+                    svc.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                    svc.poll_sync();
+                    made.set(bell_test::window());
+                })));
+                w.svc.poll_sync();
+                assert!(inner.get().is_some() && bell_test::window() == inner.get());
+                assert_eq!(bell_test::windows().as_slice(), inner.get().as_slice());
+                w.end();
+                assert!(bell_test::windows().is_empty());
+            }
+        }
+
+        #[test]
+        fn doorbell_without_a_message_makes_no_window() {
+            no_window_when(bell_test::Fails::Message);
+        }
+
+        #[test]
+        fn doorbell_no_window_without_the_pin() {
+            no_window_when(bell_test::Fails::Pin);
+        }
+
+        fn no_window_when(fails: bell_test::Fails) {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            bell_test::FAILS.set(fails);
+            let w = Waiting::new().has_result();
+            assert!(bell_test::windows().is_empty() && w.svc.poll_timer_armed.get());
+            w.svc.poll_tick();
+            assert_eq!(w.svc.last_preedit.borrow().1, 2, "the timer brings the result");
+            bell_test::FAILS.set(bell_test::Fails::Nothing);
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_a_failed_creation_is_not_tried_again_until_the_next_activation() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            bell_test::FAILS.set(bell_test::Fails::Pin);
+            let w = Waiting::new();
+            bell_test::FAILS.set(bell_test::Fails::Nothing);
+            w.svc.poll_sync();
+            assert!(bell_test::windows().is_empty());
+            w.end();
+            let w = Waiting::new();
+            assert_eq!(bell_test::windows().len(), 1);
+            w.end();
+        }
+
+        /// The message to this thread's window, as the host posts it. Whether a tick ran shows in the requests for a session.
+        fn rung(w: &Waiting, wparam: usize) -> u32 {
+            let before = w.ctx_obj.async_write_requests.get();
+            bell_test::ring(bell_test::window().unwrap(), wparam);
+            w.ctx_obj.async_write_requests.get() - before
+        }
+
+        #[test]
+        fn doorbell_message_runs_one_tick_only_when_free() {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NULL, WM_USER};
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            assert_eq!(rung(&w, 0), 1);
+            assert_eq!((w.row(), w.svc.last_preedit.borrow().1), ((false, false), 2), "asked, written and drawn in the one message");
+            assert!(w.svc.poller.borrow().armed() && w.svc.poll_timer_armed.get(), "the timer goes on as before");
+            assert_eq!(rung(&w, 0xDEAD), 1, "the parameters are not looked at");
+            assert_eq!(rung(&w, 0), 0, "a third within 10 ms");
+            w.end();
+
+            for frame in [poll::Frame::enter, poll::Frame::session, poll::Frame::own_window] {
+                let w = Waiting::new();
+                let _frame = frame();
+                assert_eq!(rung(&w, 0), 0, "in the middle of something of ours");
+                drop(_frame);
+                w.end();
+            }
+            let w = Waiting::new();
+            for other in [WM_NULL, WM_USER] {
+                // SAFETY: a window of this thread.
+                unsafe { SendMessageW(bell_test::window().unwrap(), other, None, None) };
+            }
+            assert_eq!(w.ctx_obj.async_write_requests.get(), 0, "another message");
+            {
+                let _held = w.svc.poller.borrow_mut();
+                assert_eq!(w.svc.bell_rang(), poll::Ring::Busy, "the poller is in use");
+            }
+            w.svc.poll_ended();
+            assert_eq!((w.svc.bell_rang(), rung(&w, 0)), (poll::Ring::NotArmed, 0), "nothing is waited for");
+            w.end();
+        }
+
+        /// With the candidate window open, a result may change the row a key in the queue is about to choose from.
+        #[test]
+        fn doorbell_waits_while_a_choice_is_queued() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (open, queued, want) in [(true, true, poll::Ring::Busy), (true, false, poll::Ring::Run), (false, true, poll::Ring::Run)] {
+                let w = Waiting::new();
+                TEST_INPUT_WAITS.set(Some(queued));
+                w.svc.sel_open.set(open);
+                assert_eq!(w.svc.bell_rang(), want, "open {open}, queued {queued}");
+                TEST_INPUT_WAITS.set(None);
+                w.svc.sel_open.set(false);
+                w.end();
+                // The gate is the thread's: the next case is not too soon after this one.
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
+
+        #[test]
+        fn doorbell_between_a_timeout_and_the_wait_asks_nothing() {
+            let _timeouts = client::test_timeouts();
+            let w = Waiting::with_keys(1);
+            assert!(!w.svc.poller.borrow().in_pending_key(), "the poller does not know of the key");
+            assert_eq!((w.svc.bell_rang(), rung(&w, 0)), (poll::Ring::NotArmed, 0));
+            w.svc.poller.borrow_mut().enter_pending_key(client::now_ms());
+            assert_eq!(w.svc.bell_rang(), poll::Ring::NotArmed);
+            w.end();
+        }
+
+        /// An App that runs its message loop inside `UpdateUIElement` or before `RequestEditSession` returns gets the bell there. The newer row must come after the
+        /// outer one, not under it.
+        #[test]
+        fn doorbell_never_draws_under_an_outer_draw() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().has_result();
+            let mgr = w.mgr();
+            let ui_gen = w.svc.presentation.borrow().generation();
+            assert!(w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show())))));
+            let rings = Rc::new(RefCell::new(Vec::new()));
+            let (svc, log) = (w.svc.clone(), rings.clone());
+            *mgr.in_update.borrow_mut() = Some(Rc::new(move || log.borrow_mut().push(svc.bell_rang())));
+            w.svc.flush_presentation();
+            assert_eq!(*rings.borrow(), [poll::Ring::Busy], "the present timer's drawing is a layer too");
+            assert_eq!((w.ctx_obj.async_write_requests.get(), w.svc.last_preedit.borrow().1), (0, 0));
+            *mgr.in_update.borrow_mut() = None;
+            // The result was not lost: the next tick brings it.
+            w.svc.poll_tick();
+            assert_eq!((w.svc.last_preedit.borrow().1, w.row().0), (2, false));
+            w.end();
+
+            let w = Waiting::new();
+            rings.borrow_mut().clear();
+            let (svc, log) = (w.svc.clone(), rings.clone());
+            *w.ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || log.borrow_mut().push(svc.bell_rang())));
+            w.svc.poll_tick();
+            assert_eq!(*rings.borrow(), [poll::Ring::Busy], "before `RequestEditSession` returns");
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_second_thread_child() {
+            if std::env::var_os("SHANJIE_TEST_DOORBELL_SECOND").is_none() {
+                return;
+            }
+            let w = Waiting::new();
+            assert_eq!(bell_test::windows().len(), 1);
+            let of_first = bell_test::window().unwrap().0 as usize;
+            std::thread::spawn(move || {
+                let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
+                let svc = ComObject::new(TextService::new());
+                svc.ActivateEx(Ref::from(&tm), 42, TF_TMAE_SECUREMODE).unwrap();
+                assert!(svc.secure_mode.get());
+                svc.poll_sync();
+                svc.Deactivate().unwrap();
+                assert!(bell_test::window().is_none() && bell_test::windows().is_empty(), "no window on the thread in secure mode");
+                // SAFETY: plain query.
+                assert!(unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(of_first as *mut _))) }.as_bool(), "the other thread's is left alone");
+            })
+            .join()
+            .unwrap();
+            assert_eq!(crate::dll::DllCanUnloadNow(), windows::Win32::Foundation::S_FALSE);
+            w.end();
+        }
+
+        #[test]
+        fn doorbell_second_thread_in_secure_mode_makes_nothing() {
+            let st = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tip::tests::win_tests::doorbell_second_thread_child", "--nocapture"])
+                .env("SHANJIE_TEST_DOORBELL_SECOND", "1")
+                .status()
+                .unwrap();
+            assert!(st.success(), "{st}");
         }
 
         #[test]
@@ -15696,6 +16128,7 @@ mod tests {
             };
             call();
             assert!(!poll::frames_touched(), "an instance that never was activated counts nothing");
+            assert!(!crate::bell::attempted() && crate::dll::DllCanUnloadNow() == windows::Win32::Foundation::S_FALSE, "only the live object keeps the DLL");
             if probe == "active" {
                 svc.active.set(true);
             } else {
@@ -16085,7 +16518,9 @@ mod tests {
 
         // ---- S5-SECURE (F1–F5 & Rev 3.1 seam fixes (a)–(d)) ----
 
-        fn assert_all_seven_attempted_false(stage: &str) {
+        fn assert_nothing_attempted(stage: &str) {
+            assert!(!crate::bell::attempted(), "{stage}: bell::attempted() must be false");
+            assert!(!poll::frames_touched(), "{stage}: no layer may be counted");
             assert!(!client::attempted(), "{stage}: client::attempted() must be false");
             assert!(!cand::attempted(), "{stage}: cand::attempted() must be false");
             assert!(!keypad::attempted(), "{stage}: keypad::attempted() must be false");
@@ -16101,7 +16536,7 @@ mod tests {
                 return;
             }
             use windows::Win32::Foundation::S_OK;
-            assert_all_seven_attempted_false("initial");
+            assert_nothing_attempted("initial");
             assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
             {
                 let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
@@ -16118,8 +16553,7 @@ mod tests {
                 assert_eq!(svc.tid.get(), 0);
                 assert!(svc.thread_mgr.borrow().is_none());
             }
-            assert_all_seven_attempted_false("after ActivateEx(SECUREMODE) -> Deactivate -> Drop");
-            assert!(!poll::frames_touched(), "no layer is counted in secure mode");
+            assert_nothing_attempted("after ActivateEx(SECUREMODE) -> Deactivate -> Drop");
             assert_eq!(crate::dll::DllCanUnloadNow(), S_OK, "DllCanUnloadNow must be S_OK after Secure Mode teardown");
         }
 
@@ -16129,7 +16563,7 @@ mod tests {
                 return;
             };
             use windows::Win32::Foundation::{S_FALSE, S_OK};
-            assert_all_seven_attempted_false("anti-vacuity initial");
+            assert_nothing_attempted("anti-vacuity initial");
             assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
             match probe.to_string_lossy().as_ref() {
                 "client" => {
@@ -16148,6 +16582,10 @@ mod tests {
                     uielem::end_active();
                     assert!(uielem::attempted(), "uielem::end_active must latch uielem::attempted()");
                 }
+                "bell" => {
+                    crate::bell::ensure();
+                    assert!(crate::bell::attempted(), "bell::ensure must latch bell::attempted()");
+                }
                 other => panic!("unknown anti-vacuity probe: {other}"),
             }
             assert_eq!(crate::dll::DllCanUnloadNow(), S_FALSE, "DllCanUnloadNow must flip to S_FALSE once any TLS latch flips");
@@ -16165,7 +16603,7 @@ mod tests {
                 .expect("spawn secure_mode_deactivate_child");
             assert!(st.success(), "secure_mode_deactivate_child failed with {st}");
 
-            for probe in ["client", "keypad", "cand", "uielem"] {
+            for probe in ["client", "keypad", "cand", "uielem", "bell"] {
                 let st = std::process::Command::new(&exe)
                     .args(["--exact", "tip::tests::win_tests::secure_mode_antivacuity_child", "--nocapture"])
                     .env("SHANJIE_TEST_SECURE_ANTIVAC", probe)
@@ -16181,7 +16619,7 @@ mod tests {
                 return;
             }
             use windows::Win32::Foundation::{E_FAIL, S_OK};
-            assert_all_seven_attempted_false("inactive_sinks initial");
+            assert_nothing_attempted("inactive_sinks initial");
             {
                 let tm: ITfThreadMgr = ComObject::new(MockClosedThreadMgr).to_interface();
                 let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
@@ -16218,7 +16656,7 @@ mod tests {
 
                 svc.Deactivate().unwrap();
             }
-            assert_all_seven_attempted_false("after all inactive sinks + caught panic + Deactivate");
+            assert_nothing_attempted("after all inactive sinks + caught panic + Deactivate");
             assert_eq!(crate::dll::DllCanUnloadNow(), S_OK);
         }
 

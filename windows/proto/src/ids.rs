@@ -5,7 +5,8 @@
 //! module builds and is tested on every platform.
 //!
 //! Not part of the identity: the install folder (each exe finds its neighbours from its own path) and the candidate window's class name (a
-//! class registered by a DLL is private to that module, so two DLLs in one process do not collide on it).
+//! class registered by a DLL is private to that module, so two DLLs in one process do not collide on it). The doorbell's name is: another process,
+//! the host, looks for the window by it.
 
 pub struct Ids {
     /// The text service's COM class (docs/spec/windows-tip.md §3.2).
@@ -26,6 +27,10 @@ pub struct Ids {
     pub settings_key: &'static str,
     /// The folder of the numbers-only timing files under `%LOCALAPPDATA%` (`timing` feature only, §5.8).
     pub timing_dir: &'static str,
+    /// The window class and the registered message of the doorbell (§5.4). Never changed: after an update, an App that is open still runs the old DLL, and
+    /// the two find each other by this name only. The message means "now is worth asking" and nothing else, so the name has no version. Class names are
+    /// compared without regard to case, so the two builds differ in more than that.
+    pub doorbell: &'static str,
 }
 
 /// The development build (the values before the installer existed).
@@ -39,6 +44,7 @@ pub const DEV: Ids = Ids {
     pipe_prefix: "shanjie-dev-",
     settings_key: r"Software\shanjie-dev",
     timing_dir: "shanjie-dev",
+    doorbell: "ShanjieDevDoorbell",
 };
 
 /// The release build (installed by the MSI).
@@ -52,6 +58,7 @@ pub const RELEASE: Ids = Ids {
     pipe_prefix: "shanjie-",
     settings_key: r"Software\Shanjie",
     timing_dir: "Shanjie",
+    doorbell: "ShanjieDoorbell",
 };
 
 /// The identity of this build.
@@ -92,6 +99,13 @@ mod tests {
         assert!(d.pipe_prefix != r.pipe_prefix, "pipe prefix");
         assert!(d.settings_key != r.settings_key, "settings key");
         assert!(d.timing_dir != r.timing_dir, "timing folder");
+        assert!(!d.doorbell.eq_ignore_ascii_case(r.doorbell), "doorbell");
+    }
+
+    /// Of both builds, whichever this one is: a DLL and a host of different versions meet by these names.
+    #[test]
+    fn doorbell_names_are_frozen() {
+        assert_eq!((DEV.doorbell, RELEASE.doorbell), ("ShanjieDevDoorbell", "ShanjieDoorbell"));
     }
 
     /// The values of this build are the literals of the identity table (release and development side by side), so a changed constant is a visible edit.
