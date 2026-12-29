@@ -2685,9 +2685,8 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
         }
     }
     let image = core::packimg::build_image(&dir, &packs, &lm).map_err(|e| format!("packimg: {e}"))?;
-    // The writer's message has the name the caller gave: the file's own stands for it.
-    let given = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: {}", e.replacen(&given, core::engine::PACKIMG_BIN_FILE, 1)))?;
+    // The writer's message has the name the caller gave; the kind at its end is all that is taken from it.
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: cannot write {}{}", core::engine::PACKIMG_BIN_FILE, e.rfind(" (").map_or("", |i| &e[i..])))?;
     eprintln!("packimg: wrote {} ({} bytes)", core::engine::PACKIMG_BIN_FILE, image.len());
     Ok(())
 }
