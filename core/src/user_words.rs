@@ -581,67 +581,135 @@ impl<'a> User<'a> {
         if units.is_empty() || units.len() > MAX_PATTERN_LEN || self.words.is_empty() {
             return Vec::new();
         }
-        let mut first_sets: Vec<Vec<char>> = Vec::with_capacity(units.len());
+        let n = units.len();
+        // Build per-position `(first_char, is_primary)` lists matching `crate::pattern::resolve_units`:
+        // exact / abbreviation / least-penalized symbols are primary so tolerant alternatives never crowd them out.
+        let mut first_sets: Vec<Vec<(char, bool)>> = Vec::with_capacity(n);
         for u in units {
-            let mut cs: Vec<char> = match u {
-                Unit::Full(s) => s.chars().next().into_iter().collect(),
-                Unit::Abbr(set) => set.clone(),
-                Unit::AnyOf(members) => members.iter().filter_map(|(s, _)| s.chars().next()).collect(),
+            let cs: Vec<(char, bool)> = match u {
+                Unit::Full(s) => s.chars().next().into_iter().map(|c| (c, true)).collect(),
+                Unit::Abbr(set) => {
+                    let mut v: Vec<(char, bool)> = Vec::with_capacity(set.len());
+                    for &c in set {
+                        if !v.iter().any(|&(x, _)| x == c) {
+                            v.push((c, true));
+                        }
+                    }
+                    v
+                }
+                Unit::AnyOf(members) => {
+                    let mut sym_pens: Vec<(char, f64)> = Vec::new();
+                    let mut base_pen = f64::INFINITY;
+                    for (s, pen) in members {
+                        let Some(c) = s.chars().next() else { continue };
+                        if *pen < base_pen {
+                            base_pen = *pen;
+                        }
+                        match sym_pens.iter_mut().find(|(sc, _)| *sc == c) {
+                            Some(sp) => sp.1 = sp.1.min(*pen),
+                            None => sym_pens.push((c, *pen)),
+                        }
+                    }
+                    sym_pens.into_iter().map(|(c, p)| (c, p <= base_pen)).collect()
+                }
             };
-            cs.sort_unstable();
-            cs.dedup();
             if cs.is_empty() {
                 return Vec::new();
             }
             first_sets.push(cs);
         }
-        // Enumerate matching first-symbol keys (matching `pattern::MAX_KEYS = 64` cap) and probe `by_first_pattern`.
+        // Two-pass primary-first enumeration matching `pattern::for_each_key_sym` (`MAX_KEYS = 64`):
+        // pass 1 visits all primary combinations; pass 2 fills remaining quota with tolerant combinations.
         let mut readings: Vec<(&'a [String], f64)> = Vec::new();
         let mut seen_r: HashSet<usize> = HashSet::new();
-        let mut key_buf: Vec<char> = Vec::with_capacity(units.len());
-        let mut visited = 0usize;
-        fn walk_keys<'a>(
-            pos: usize,
-            sets: &[Vec<char>],
-            key: &mut Vec<char>,
-            visited: &mut usize,
-            words: &'a UserWords,
-            units: &[Unit],
-            seen_r: &mut HashSet<usize>,
-            out: &mut Vec<(&'a [String], f64)>,
-        ) {
-            if *visited >= crate::pattern::MAX_KEYS {
-                return;
-            }
-            if pos == sets.len() {
-                *visited += 1;
-                if let Some(indices) = words.by_first_pattern.get(key.as_slice()) {
-                    for &list_idx in indices {
-                        if !seen_r.insert(list_idx) {
-                            continue;
-                        }
-                        let r = words.list[list_idx].0.as_slice();
-                        if let Some(pen) = crate::pattern::reading_unit_penalty(r, units) {
-                            out.push((r, pen));
-                        }
+        let words = self.words;
+        let mut probe_key = |ks: &[char]| {
+            if let Some(indices) = words.by_first_pattern.get(ks) {
+                for &list_idx in indices {
+                    if !seen_r.insert(list_idx) {
+                        continue;
+                    }
+                    let r = words.list[list_idx].0.as_slice();
+                    if let Some(pen) = crate::pattern::reading_unit_penalty(r, units) {
+                        readings.push((r, pen));
                     }
                 }
-                return;
             }
-            for &c in &sets[pos] {
-                if *visited >= crate::pattern::MAX_KEYS {
+        };
+        let mut visited = 0usize;
+        let mut prim_chars: Vec<Vec<char>> = Vec::with_capacity(n);
+        let mut any_secondary = false;
+        let mut all_have_prim = true;
+        for set in &first_sets {
+            let mut p = Vec::new();
+            for &(c, is_prim) in set {
+                if is_prim {
+                    p.push(c);
+                } else {
+                    any_secondary = true;
+                }
+            }
+            if p.is_empty() {
+                all_have_prim = false;
+            }
+            prim_chars.push(p);
+        }
+        let mut ks = ['\0'; MAX_PATTERN_LEN];
+        if all_have_prim {
+            let mut digit = [0usize; MAX_PATTERN_LEN];
+            'prim: loop {
+                for k in 0..n {
+                    ks[k] = prim_chars[k][digit[k]];
+                }
+                probe_key(&ks[..n]);
+                visited += 1;
+                if visited >= crate::pattern::MAX_KEYS {
                     break;
                 }
-                key.push(c);
-                walk_keys(pos + 1, sets, key, visited, words, units, seen_r, out);
-                key.pop();
+                let mut k = n;
+                loop {
+                    if k == 0 {
+                        break 'prim;
+                    }
+                    k -= 1;
+                    digit[k] += 1;
+                    if digit[k] < prim_chars[k].len() {
+                        break;
+                    }
+                    digit[k] = 0;
+                }
             }
         }
-        walk_keys(0, &first_sets, &mut key_buf, &mut visited, self.words, units, &mut seen_r, &mut readings);
+        if any_secondary && visited < crate::pattern::MAX_KEYS {
+            let mut digit = [0usize; MAX_PATTERN_LEN];
+            'all: loop {
+                if !(0..n).all(|k| first_sets[k][digit[k]].1) {
+                    for k in 0..n {
+                        ks[k] = first_sets[k][digit[k]].0;
+                    }
+                    probe_key(&ks[..n]);
+                    visited += 1;
+                    if visited >= crate::pattern::MAX_KEYS {
+                        break;
+                    }
+                }
+                let mut k = n;
+                loop {
+                    if k == 0 {
+                        break 'all;
+                    }
+                    k -= 1;
+                    digit[k] += 1;
+                    if digit[k] < first_sets[k].len() {
+                        break;
+                    }
+                    digit[k] = 0;
+                }
+            }
+        }
         if readings.is_empty() {
             return Vec::new();
         }
-        let words = self.words;
         // Take newest `DECODE_PER_READING` active entries across all readings matching this pattern span.
         let mut at: Vec<(usize, f64)> = readings
             .iter()

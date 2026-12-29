@@ -234,7 +234,7 @@ impl UserStore {
     /// exceed `MAX_BYTES`, or re-parsed `kept_lines()` differs from the current file.
     /// Existing `suspended` entries matched by the batch are kept in-place (zero duplicate lines)
     /// and un-suspended strictly after `Dir::replace()` succeeds.
-    /// Returns `(summary, reactivated_entries)` so the caller can clear matching `barred` entries.
+    /// Returns `(summary, imported_entries)` (newly added plus re-activated entries) so the caller can clear matching `barred` entries.
     pub fn import_words(
         &mut self,
         bytes: &[u8],
@@ -275,6 +275,8 @@ impl UserStore {
             for (r, w) in &reactivated {
                 next_words.suspend(r, w, false);
             }
+            let mut imported = std::mem::take(&mut parsed.to_add);
+            imported.extend(reactivated);
             s.words = next_words;
             let summary = ImportSummary {
                 valid_new: parsed.summary.valid_new,
@@ -284,7 +286,7 @@ impl UserStore {
                 applied: true,
                 errors: std::mem::take(&mut parsed.summary.errors),
             };
-            Ok((summary, reactivated))
+            Ok((summary, imported))
         })
     }
 

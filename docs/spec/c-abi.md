@@ -78,8 +78,8 @@
 | 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar 或不在 `KEYPAD` 允許集合（`'0'`–`'9'`、`.`、`+`、`'-'`、`'*'`、`'/'`、`'='`）、`kind`（`1..=16`）／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`insert_symbol` 符號超出長度（`1..=8` 純量值、`1..=16` UTF-16、`1..=32` UTF-8）或含控制字元／行段落分隔／雙向控制字元、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
 | 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有；自訂詞的檔寫不進去或刪不掉（`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`）；加詞或刪詞寫檔時一直被別的程式改；`user_word_remove` 做到一半的任何失敗，包括最後才發現檔案不能用 |
 | 4 | `SHANJIE_ERR_INTERNAL` | 內部錯誤：攔下的 panic、解碼錯誤，或輸出字串含 NUL |
-| 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply` 與 `shanjie_engine_user_word_add`（現在不能學，所以沒有加）會回 |
-| 6 | `SHANJIE_FULL` | 自訂詞已滿：5,000 個，或檔案會超過 1 MiB。只有 `user_word_add` 會回 |
+| 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply`、`shanjie_engine_user_word_add`（現在不能學，所以沒有加）與 `shanjie_engine_user_words_import`（`dry_run = 0/1` 於隱私閘門關閉時）會回 |
+| 6 | `SHANJIE_FULL` | 自訂詞已滿或拒絕寫入：超過 5,000 個、檔案會超過 1 MiB，或 `user_words_import`（`dry_run = 0`）重解析後的 `kept_lines()` 與原本檔案不同。只有 `user_word_add` 與 `user_words_import`（`dry_run = 0`）會回 |
 | 7 | `SHANJIE_UNAVAILABLE` | 自訂詞的檔沒有開，或現在不能用（原因看 `user_words_list`）。磁碟上的檔沒有動；這次要做的事也什麼都沒做，但 `user_words_open` 例外：它回 7 時，之前開好的清單已經換掉、不再使用。只有自訂詞的函式會回 |
 | 8 | `SHANJIE_STALE` | 清單在使用者看到之後變過（別的呼叫改的，或 `userwords.tsv` 被改過）。只看清單的版本：不保證 `.corrupt` 還是同一個檔；`userwords.tsv` 變成不能讀時回 7。只有 `user_words_discard` 會回 |
 

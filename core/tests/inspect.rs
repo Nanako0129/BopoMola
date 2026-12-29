@@ -227,11 +227,15 @@ fn inspect_han_word_resolution_and_suspended_user_word_exclusion() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let perms_orig = fs::metadata(&d).unwrap().permissions();
-        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
-        let rm_res = e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心");
-        // On non-root Unix, remove fails after suspending `"閱心"` in memory.
-        if rm_res.is_err() {
+        extern "C" {
+            fn geteuid() -> u32;
+        }
+        // SAFETY: reads the effective UID of this process with no side effects.
+        if unsafe { geteuid() } != 0 {
+            let perms_orig = fs::metadata(&d).unwrap().permissions();
+            fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
+            let rm_res = e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心");
+            assert!(rm_res.is_err(), "read-only store dir must make user_word_remove fail after suspending");
             assert_eq!(
                 e.user_words_page(0, 100).total,
                 1,
@@ -247,8 +251,8 @@ fn inspect_han_word_resolution_and_suspended_user_word_exclusion() {
                 !susp_rd.groups.iter().flat_map(|g| &g.candidates).any(|c| c.word == "閱心"),
                 "suspended user word must be excluded from reading inspect_reading"
             );
+            fs::set_permissions(&d, perms_orig).unwrap();
         }
-        fs::set_permissions(&d, perms_orig).unwrap();
     }
     let _ = fs::remove_dir_all(&d);
 
@@ -365,4 +369,57 @@ fn inspect_effective_score_matches_lm_with_learning() {
     let top_one = decoded.iter().find(|(_, ws)| ws.len() == 1).unwrap();
     assert_eq!(res.groups[0].candidates[0].word, top_one.1[0].0.as_str());
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn inspect_entry_source_global_flag_and_tie_order() {
+    let today = core::learn::local_day();
+    // 1. Global learning hit with default `eps_global == 0.0` must report `CTX_GLOBAL` and weight/day
+    //    without setting `RULE_GLOBAL_LEARN` (because `lp` was not raised).
+    let d_glob = temp_dir("global-zero-eps");
+    let tsv = format!("#shanjie-learning v1\n\tㄧˋ-ㄕㄡˇ\t義守\t3.0\t{today}\n");
+    fs::write(d_glob.join("learning.tsv"), tsv).unwrap();
+    let mut e_glob = make_engine();
+    e_glob.set_learning(true);
+    e_glob.set_learning_read(true);
+    e_glob.set_today(Some(today));
+    e_glob.learning_open(&d_glob).unwrap();
+    let g_res = e_glob.inspect_reading("ㄧˋ ㄕㄡˇ", "").ok().unwrap();
+    let c_glob = g_res.groups[0].candidates.iter().find(|c| c.word == "義守").expect("義守 present");
+    assert_eq!(c_glob.context_match, CTX_GLOBAL);
+    assert!(c_glob.learned_weight > 0.0);
+    assert_eq!(c_glob.last_used_day, today);
+    assert_eq!(
+        c_glob.rule_flags & RULE_GLOBAL_LEARN,
+        0,
+        "RULE_GLOBAL_LEARN must not be set when eps_global == 0.0 did not raise lp"
+    );
+    let _ = fs::remove_dir_all(&d_glob);
+
+    // 2. Exact effective_score tie must preserve lexicon source order (`甲甲` before `乙乙`, even though `"乙乙" < "甲甲"`).
+    let base = "ㄆㄚ-ㄆㄚ\t甲甲\t-1.0\nㄆㄚ-ㄆㄚ\t乙乙\t-1.0\n";
+    let lex_tie = Arc::new(Lexicon::parse(base).unwrap());
+    let lm = real().lm.clone();
+    let capped_tie = Arc::new(CappedLexicon::new(lex_tie.clone(), "", &lm, None).unwrap());
+    let mut e_tie = Engine::with_lexicon(lex_tie, Layout::Standard);
+    e_tie.set_lm(lm, capped_tie);
+    let tie_res = e_tie.inspect_reading("ㄆㄚ ㄆㄚ", "").ok().unwrap();
+    let tie_words: Vec<&str> = tie_res.groups[0].candidates.iter().map(|c| c.word.as_str()).collect();
+    assert_eq!(tie_words, ["甲甲", "乙乙"], "equal effective_score must preserve lexicon source order");
+
+    // 3. Same word with a base row on reading A and a pack row on reading B must report `SRC_BASE` on A and `SRC_PACK` on B.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let lex_dir = root.join("data/lexicon");
+    let lm_path = root.join("data/lm/bigram.sjlm");
+    let d_pack = temp_dir("pack-entry-source");
+    fs::write(d_pack.join("medical-add.tsv"), "ㄆㄚ-ㄆㄚ\t今天\t-1.0\tpack-oov\n").unwrap();
+    let mut e_pack = Engine::new_with_packs(&lex_dir, Layout::Standard, Some((&d_pack, core::engine::PACK_MEDICAL))).unwrap();
+    e_pack.load_lm(&lm_path).unwrap();
+    let res_base = e_pack.inspect_reading("ㄐㄧㄣ ㄊㄧㄢ", "").ok().unwrap();
+    let c_base = res_base.groups[0].candidates.iter().find(|c| c.word == "今天").expect("今天 on base reading");
+    assert_eq!(c_base.source, SRC_BASE, "base entry on reading A must report SRC_BASE even when word has a pack row on reading B");
+    let res_pack = e_pack.inspect_reading("ㄆㄚ ㄆㄚ", "").ok().unwrap();
+    let c_pack = res_pack.groups[0].candidates.iter().find(|c| c.word == "今天").expect("今天 on pack reading");
+    assert_eq!(c_pack.source, SRC_PACK, "pack entry on reading B must report SRC_PACK");
+    let _ = fs::remove_dir_all(&d_pack);
 }

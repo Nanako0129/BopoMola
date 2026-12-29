@@ -3273,6 +3273,12 @@ impl Lexicon {
     pub(crate) fn is_base_pool_off(&self, off: u32) -> bool {
         off < self.core.base_pool
     }
+    /// Whether a string pool offset `off` came from the attached layer's own pool (pack or `--extra-overlay` rows,
+    /// distinct from core base/overlay rows copied into a layer reading).
+    #[inline]
+    pub(crate) fn is_layer_pool_off(&self, off: u32) -> bool {
+        off >= self.core.pool_len() as u32
+    }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {
         self.lay().is_some_and(|l| l.word_place(word, |p| self.word(p)).is_some_and(|j| bit(&l.l.pack_bits, j)))

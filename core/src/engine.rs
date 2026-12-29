@@ -4742,6 +4742,9 @@ impl Engine {
         }
         self.learning_read = on;
         self.clear_decode_caches();
+        if self.layout == Layout::Pinyin && !self.pinyin.is_empty() {
+            self.pinyin_refresh_current();
+        }
         self.invalidate();
         self.pred_owed = false;
         self.pred_job = None;
@@ -7291,6 +7294,15 @@ impl Engine {
                 .map(|&(r, _)| st.capped.reading_best(r))
                 .reduce(f64::max)
         };
+        let mut user_best_by_reading: HashMap<&[String], f64> = HashMap::new();
+        for pt in &user_entries {
+            if !pt.past {
+                user_best_by_reading
+                    .entry(pt.reading)
+                    .and_modify(|cur| *cur = cur.max(pt.score))
+                    .or_insert(pt.score);
+            }
+        }
         let mut best: HashMap<String, (f64, Vec<String>)> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
         let mut consider = |r: usize, rpen: f64, learned_only: bool| {
@@ -7311,7 +7323,13 @@ impl Engine {
                 return;
             }
             let reading_best = st.capped.reading_best(r);
-            let boost_base = span_best_for(rpen).map_or(reading_best, |sb| sb.max(reading_best));
+            let user_best = user_best_by_reading.get(key.as_slice()).copied();
+            let boost_base = span_best_for(rpen)
+                .into_iter()
+                .chain(std::iter::once(reading_best))
+                .chain(user_best)
+                .reduce(f64::max)
+                .unwrap_or(reading_best);
             let range = base.range(r);
             let limit = if eps > 0.0 && !hits.is_empty() { range.len() } else { max };
             for p in range.take(limit) {
@@ -7362,6 +7380,7 @@ impl Engine {
             let boost_base = span_best_for(pt.pen)
                 .into_iter()
                 .chain(lex_best)
+                .chain(user_best_by_reading.get(pt.reading).copied())
                 .chain(std::iter::once(pt.score))
                 .reduce(f64::max)
                 .unwrap_or(pt.score);

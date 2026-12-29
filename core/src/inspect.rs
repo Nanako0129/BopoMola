@@ -172,16 +172,16 @@ impl Engine {
 
             // 1. Lexicon entries for this reading in `CappedLexicon`'s re-sorted order (matches `deltas_in`, `boost_now`, `OneSyllable`).
             for p in range.clone() {
-                let (word_buf, capped_score, is_base) = ctx.capped.cent_entry_info(p);
+                let (word_buf, capped_score, is_base, is_layer) = ctx.capped.cent_entry_info(p);
                 let word = word_buf.as_str();
                 if !seen_words.insert(word.to_string()) {
                     continue;
                 }
                 let raw_score = raw_scores.get(word).copied().unwrap_or(capped_score);
-                let source = if ctx.lex.is_pack_word(word) {
-                    SRC_PACK
-                } else if is_base {
+                let source = if is_base {
                     SRC_BASE
+                } else if is_layer && ctx.lex.is_pack_word(word) {
+                    SRC_PACK
                 } else {
                     SRC_OVERLAY
                 };
@@ -228,10 +228,6 @@ impl Engine {
                             Level::LastChar => CTX_LAST_CHAR,
                             Level::Global => CTX_GLOBAL,
                         };
-                        rule_flags |= match lv {
-                            Level::Global => RULE_GLOBAL_LEARN,
-                            Level::Exact | Level::LastChar => RULE_CONTEXT_LEARN,
-                        };
                         if sw > dw {
                             rule_flags |= RULE_DECAYED;
                         }
@@ -242,6 +238,10 @@ impl Engine {
                             if boosted > lp {
                                 lp = boosted;
                                 learned_boost = true;
+                                rule_flags |= match lv {
+                                    Level::Global => RULE_GLOBAL_LEARN,
+                                    Level::Exact | Level::LastChar => RULE_CONTEXT_LEARN,
+                                };
                             }
                         }
                     }
@@ -280,10 +280,6 @@ impl Engine {
                         Level::LastChar => CTX_LAST_CHAR,
                         Level::Global => CTX_GLOBAL,
                     };
-                    rule_flags |= match lv {
-                        Level::Global => RULE_GLOBAL_LEARN,
-                        Level::Exact | Level::LastChar => RULE_CONTEXT_LEARN,
-                    };
                     if sw > dw {
                         rule_flags |= RULE_DECAYED;
                     }
@@ -294,6 +290,10 @@ impl Engine {
                         if boosted > lp {
                             lp = boosted;
                             learned_boost = true;
+                            rule_flags |= match lv {
+                                Level::Global => RULE_GLOBAL_LEARN,
+                                Level::Exact | Level::LastChar => RULE_CONTEXT_LEARN,
+                            };
                         }
                     }
                 } else if let Some(&(_, dw, sw, day)) = nw_hits.iter().find(|h| h.0 == uw) {
@@ -346,7 +346,6 @@ impl Engine {
                 b.effective_score
                     .partial_cmp(&a.effective_score)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.word.cmp(&b.word))
             });
             cands.truncate(INSPECT_MAX_CANDIDATES);
             for (idx, c) in cands.iter_mut().enumerate() {

@@ -6845,7 +6845,10 @@ mod tests {
     }
 
     #[test]
-    fn user_words_import_ffi_boundary_and_validation() {
+    fn child_user_words_import_ffi_boundary_and_validation() {
+        if !is_child("child_user_words_import_ffi_boundary_and_validation") {
+            return;
+        }
         let (dir, _store, e) = user_words("import-boundary", None);
         assert_eq!(open_user_words(e, &_store), SHANJIE_OK);
         let sentinel = 1usize as *mut ShanjieUserWordsImportResult;
@@ -6996,6 +6999,13 @@ mod tests {
     }
 
     #[test]
+    fn user_words_import_ffi_boundary_and_validation() {
+        let (ok, out, err) = run_child("child_user_words_import_ffi_boundary_and_validation", false);
+        assert!(ok, "child failed: stdout={out} stderr={err}");
+        assert!(err.is_empty(), "stderr not silent: {err}");
+    }
+
+    #[test]
     fn child_import_and_inspect_r2_panic_preserves_composition() {
         if !is_child("child_import_and_inspect_r2_panic_preserves_composition") {
             return;
@@ -7046,7 +7056,10 @@ mod tests {
     }
 
     #[test]
-    fn inspect_ffi_boundary_and_wipe() {
+    fn child_inspect_ffi_boundary_and_wipe() {
+        if !is_child("child_inspect_ffi_boundary_and_wipe") {
+            return;
+        }
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lexicon");
         let dc = CString::new(dir.to_str().unwrap()).unwrap();
         let mut e = ptr::null_mut();
@@ -7110,5 +7123,12 @@ mod tests {
         });
 
         unsafe { shanjie_engine_free(e) };
+    }
+
+    #[test]
+    fn inspect_ffi_boundary_and_wipe() {
+        let (ok, out, err) = run_child("child_inspect_ffi_boundary_and_wipe", false);
+        assert!(ok, "child failed: stdout={out} stderr={err}");
+        assert!(err.is_empty(), "stderr not silent: {err}");
     }
 }

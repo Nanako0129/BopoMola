@@ -1484,11 +1484,20 @@ fn pinyin_user_words_cache_invalidation_and_privacy() {
     let warm_on = typ(&mut e, "yuexin");
     assert!(warm_on.candidates.iter().any(|c| c == "閱心"));
 
-    // Toggle learning_read off mid-session -> user word must vanish immediately (verified on same warm composition via `set_demote`).
+    // Toggle learning_read off mid-session WITHOUT calling `set_demote`:
+    // active Pinyin candidates must refresh immediately so Space / pick(0) cannot commit the hidden user word.
     e.set_learning_read(false);
-    let hidden = e.set_demote(true).unwrap();
-    assert!(!hidden.candidates.iter().any(|c| c == "閱心"), "learning_read=0 must hide user word mid-session");
-    // Re-type after reset to prove warm cache isn't leaking stale user words.
+    let space_hidden = special(&mut e, KeyKind::Space);
+    assert!(!space_hidden.commit.is_empty(), "Space after set_learning_read(false) must commit refreshed top candidate");
+    assert_ne!(space_hidden.commit, "閱心", "Space after set_learning_read(false) must not commit stale user word");
+
+    // Also verify pick(0) right after toggling learning_read(false) mid-composition (without set_demote).
+    e.set_learning_read(true);
+    let warm_on2 = typ(&mut e, "yuexin");
+    assert_eq!(warm_on2.candidates.first().map(String::as_str), Some("閱心"));
+    e.set_learning_read(false);
+    let pick_hidden = e.pick(0).unwrap().expect("pick(0) after set_learning_read(false) must return Output");
+    assert_ne!(pick_hidden.commit, "閱心", "pick(0) after set_learning_read(false) must not commit stale user word");
     let _ = special(&mut e, KeyKind::Esc);
     let off_out = typ(&mut e, "yuexin");
     assert!(!off_out.candidates.iter().any(|c| c == "閱心"), "learning_read=0 must hide user word");
@@ -1545,14 +1554,15 @@ fn pinyin_user_words_rerank_protect_and_learn_guard() {
     );
     let _ = special(&mut e, KeyKind::Esc);
 
-    // (i-b) Mid-sentence user word: unconditionally ranks in candidates[0] and TinyLM rerank never displaces it.
+    // (i-b) Mid-sentence user word: unconditionally ranks in candidates[0] and TinyLM rerank runs & never displaces it.
     let shown = typ(&mut e, "woyuexinhenhao");
     assert!(
         shown.candidates.first().is_some_and(|s| s.contains("閱心")),
         "expected user word in rerank_pool[0], got {:?}",
         shown.candidates
     );
-    if let Some(job) = e.take_rerank_job() {
+    if root().join("data/lm/tinylm.sjtl").exists() {
+        let job = e.take_rerank_job().expect("multi-path sentence with mid-sentence user word must emit RerankJob");
         let res = job.run();
         if let Ok(Some(after)) = e.apply_rerank(res) {
             assert!(
@@ -1568,7 +1578,7 @@ fn pinyin_user_words_rerank_protect_and_learn_guard() {
     e.user_words_clear().unwrap();
     e.user_word_add("ㄐㄧㄣ ㄊㄧㄢ", "今天").unwrap();
     let skips_before = e.guard_skips();
-    let sent = typ(&mut e, "jintiantianqihenhao");
+    let sent = typ(&mut e, "jintianyoushishiqing");
     assert!(sent.candidates.first().is_some_and(|s| s.contains("今天")));
     assert_eq!(
         e.guard_skips(),
@@ -1576,18 +1586,81 @@ fn pinyin_user_words_rerank_protect_and_learn_guard() {
         "untaught lexicon user word must not trip learn_guard"
     );
     if root().join("data/lm/tinylm.sjtl").exists() {
-        // When TinyLM is loaded, a sentence with multiple kept surrounding paths still produces a RerankJob
+        // When TinyLM is loaded, a sentence with >= 2 kept surrounding paths (non-confident-noop) must produce a RerankJob
         // (proving learn_guard did not suppress reranking) and rerank completes without displacing `"今天"`.
-        if let Some(job) = e.take_rerank_job() {
-            let res = job.run();
-            if let Ok(Some(after)) = e.apply_rerank(res) {
-                assert!(after.candidates[0].contains("今天"));
-            }
+        let job = e.take_rerank_job().expect("surrounding paths beside untaught lexicon user word must emit RerankJob");
+        let res = job.run();
+        if let Ok(Some(after)) = e.apply_rerank(res) {
+            assert!(after.candidates[0].contains("今天"));
         }
         assert_eq!(e.guard_skips(), skips_before, "guard_skips must stay 0 after rerank check");
     }
     let _ = special(&mut e, KeyKind::Esc);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinyin_user_words_picked_lexicon_beats_user_word_and_primary_first() {
+    let dir = temp_store("cr1-fixes");
+    let mut e = engine();
+    e.set_learning(true);
+    assert_eq!(e.user_words_open(&dir), None);
+
+    // 1. Same-reading 1x-picked lexicon word must beat an unlearned user word on that reading (`docs/spec/user-words.md:115`)
+    //    in `Engine::pattern_words_with_readings` (prefix candidates, NOT shadowed by `rerank_pool`), even when `reading_best = -10.0`
+    //    (where `-10.0 + LEARN_EPS * 0.5 = -5.0` would otherwise lose to `-1.5`).
+    //    Also verify per-reading scoping: another reading under the same toneless pattern (`ㄆㄚ ㄆㄚˋ`) with no user word is NOT inflated,
+    //    so its 1x-picked `-10.0` word stays at `-5.0` and remains below `"閱心"` (`-1.5`): strict order `"爬爬" < "閱心" < "怕怕"`.
+    let today = core::learn::local_day();
+    let learn_dir = temp_store("cr1-learn");
+    let synth_dir = temp_store("cr1-synth-user");
+    let synth_lex = std::sync::Arc::new(
+        core::Lexicon::parse("ㄆㄚ-ㄆㄚ\t爬爬\t-10.0\nㄆㄚ-ㄆㄚˋ\t怕怕\t-10.0\nㄏㄠˇ\t好\t-1.0\n").unwrap(),
+    );
+    let synth_lm = std::sync::Arc::new(core::lm::Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap());
+    let synth_capped = std::sync::Arc::new(core::lm::CappedLexicon::new(synth_lex.clone(), "", &synth_lm, None).unwrap());
+    let mut es = Engine::with_lexicon(synth_lex, Layout::Pinyin);
+    es.set_lm(synth_lm, synth_capped);
+    es.set_learning(true);
+    es.set_today(Some(today));
+    let tsv = format!(
+        "#shanjie-learning v1\n^>$\tㄆㄚ-ㄆㄚ\t爬爬\t1.0\t{today}\n^>$\tㄆㄚ-ㄆㄚˋ\t怕怕\t1.0\t{today}\n"
+    );
+    std::fs::write(learn_dir.join("learning.tsv"), tsv).unwrap();
+    es.learning_open(&learn_dir).unwrap();
+    assert_eq!(es.user_words_open(&synth_dir), None);
+    es.user_word_add("ㄆㄚ ㄆㄚ", "閱心").unwrap();
+    // 3-syllable input puts 3-char sentences (`*好`) in `rerank_pool`, so 2-char prefix words come strictly from `pattern_words_with_readings`.
+    let out_pick = typ(&mut es, "papahao");
+    let pos_same = out_pick.candidates.iter().position(|c| c == "爬爬").expect("爬爬 prefix present");
+    let pos_user = out_pick.candidates.iter().position(|c| c == "閱心").expect("閱心 prefix present");
+    let pos_other = out_pick.candidates.iter().position(|c| c == "怕怕").expect("怕怕 prefix present");
+    assert!(
+        pos_same < pos_user,
+        "1x-picked lexicon word (-10.0 base) on same reading must beat unlearned user word (-1.5) in pattern_words_with_readings: {:?}",
+        out_pick.candidates
+    );
+    assert!(
+        pos_user < pos_other,
+        "1x-picked lexicon word (-10.0 base) on a DIFFERENT reading without a user word must NOT be inflated above -1.5: {:?}",
+        out_pick.candidates
+    );
+    let _ = special(&mut es, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&synth_dir);
+
+    // 2. Primary-first key enumeration: 6-syllable exact reading `si'si'si'si'si'e` has >= 128 tolerant first-symbol keys
+    //    (`ㄕ` < `ㄙ`), yet exact 6-char OOV user word on `ㄙ ㄙ ㄙ ㄙ ㄙ ㄜ` must still be found.
+    e.user_words_clear().unwrap();
+    e.user_word_add("ㄙ ㄙ ㄙ ㄙ ㄙ ㄜ", "閱心閱心閱心").unwrap();
+    let out_six = typ(&mut e, "si'si'si'si'si'e");
+    assert!(
+        out_six.candidates.iter().any(|c| c == "閱心閱心閱心"),
+        "exact 6-syllable OOV user word must not be crowded out by tolerant keys: {:?}",
+        out_six.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&learn_dir);
 }
 
 #[test]

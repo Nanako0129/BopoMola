@@ -856,7 +856,7 @@ fn a_pick_that_is_not_learned_weakens_nothing() {
     let text = format!("{TINY}ㄏㄠˇ 好 -1.0\n");
     // Without a left context the key at the pick is another one than at the end.
     for (layout, keys, left) in [(Layout::Standard, "", ""), (Layout::Standard, "", "我們"), (Layout::Flypy, "xnvshk", "我們"), (Layout::Pinyin, "xinzhonghao", "我們")] {
-        for how in ["kept", "removed", "removed and added again"] {
+        for how in ["kept", "removed", "removed and added again", "removed and dry-run imported", "removed and imported again"] {
             let mut e = opened(&dir(), &text, layout);
             e.user_word_add(PAIR, "心中").unwrap();
             for word in ["新中", "心中"] {
@@ -871,13 +871,22 @@ fn a_pick_that_is_not_learned_weakens_nothing() {
                 if word == "心中" {
                     if how != "kept" { e.user_word_remove(PAIR, word).unwrap(); }
                     if how == "removed and added again" { e.user_word_add(PAIR, word).unwrap(); }
+                    if how == "removed and dry-run imported" {
+                        let sum = e.user_words_import("ㄒㄧㄣ ㄓㄨㄥ\t心中\n".as_bytes(), 1, 1, true).unwrap();
+                        assert!(!sum.applied && sum.valid_new == 1);
+                    }
+                    if how == "removed and imported again" {
+                        let sum = e.user_words_import("ㄒㄧㄣ ㄓㄨㄥ\t心中\n".as_bytes(), 1, 1, false).unwrap();
+                        assert!(sum.applied && sum.valid_new == 1);
+                    }
                 }
                 if keys.is_empty() && word == "心中" { type_syls(&mut e, "ㄏㄠˇ"); }
                 e.key(k(if keys.is_empty() { KeyKind::Enter } else { KeyKind::Space })).unwrap();
             }
+            let still_barred = matches!(how, "removed" | "removed and dry-run imported");
             let weights: Vec<f64> = e.learner().records().iter().filter(|r| r.word == "新中").map(|r| r.weight).collect();
-            assert!(!weights.is_empty() && weights.iter().all(|&w| w == if how == "removed" { 1.0 } else { 0.5 }), "{keys:?} {left:?} {how}: {weights:?}");
-            assert_eq!(e.learner().records().iter().any(|r| r.word == "心中"), how != "removed");
+            assert!(!weights.is_empty() && weights.iter().all(|&w| w == if still_barred { 1.0 } else { 0.5 }), "{keys:?} {left:?} {how}: {weights:?}");
+            assert_eq!(e.learner().records().iter().any(|r| r.word == "心中"), !still_barred);
         }
     }
 }
