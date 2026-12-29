@@ -444,11 +444,12 @@
   :root[data-theme="dark"] .mem-seg-sr { color: #15191B; }
   :root[data-theme="dark"] .mem-seg-sr { background: #A6B3B6; }
 
-  .mem-w-base { flex: 1.7 0 0%; }
-  .mem-w-lex { flex: 12.5 0 0%; }
-  .mem-w-bi { flex: 28.3 0 0%; }
-  .mem-w-tl { flex: 0.3 0 0%; }
-  .mem-w-priv { flex: 21.9 0 0%; }
+  .mem-runs td:first-child { min-width: 11em; }
+  .mem-w-base { flex: 1.5 0 0%; }
+  .mem-w-lex { flex: 1.0 0 0%; }
+  .mem-w-bi { flex: 1.3 0 0%; }
+  .mem-w-tl { flex: 0.4 0 0%; }
+  .mem-w-priv { flex: 12.3 0 0%; }
 
   .mem-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; color: var(--ink-secondary); }
   .mem-legend li { display: flex; align-items: baseline; gap: 6px; }

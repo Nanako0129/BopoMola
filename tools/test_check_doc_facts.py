@@ -87,11 +87,11 @@ class DocFactsTests(unittest.TestCase):
                     self.assertNotEqual(self.check({rel: other}), [])
                 checked[rel] = checked.get(rel, 0) + 1
         self.assertGreaterEqual(len(checked), 14, checked)
-        self.assertGreater(min(checked[README], checked[ENGLISH]), 40, "the sentences and the table")
-        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4, "a version for each platform; both settings of two platforms, and Linux with one")
+        self.assertGreater(min(checked[README], checked[ENGLISH]), 30, "the sentences and the tables")
+        self.assertEqual(checked[SCRIPT], 3 + 4 * 8 + 4 + 3, "a version for each platform; both settings of two platforms, and Linux with one; the delays")
 
     def test_what_how_html_repeats_of_its_own_tables(self) -> None:
-        for pattern in (r"私有提交量仍約 (\d+) MiB", r"聊天預設三輪 ([\d.]+)–", r"聊天預設三輪 [\d.]+–([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"M1 實機表則是 (v[\d.]+)", r"量測方法：取 (v[\d.]+)", r'">(\d+)%</div>'):
+        for pattern in (r"私有提交量仍約 (\d+) MiB", r"（合計 <strong>([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"(v[\d.]+) 預設<strong>記憶體優先", r"量測方法：(v[\d.]+)", r'">(\d+)%</div>'):
             m = re.search(pattern, self.texts[HOW])
             with self.subTest(pattern):
                 self.assertNotEqual(self.check({HOW: self.texts[HOW][: m.start(1)] + "v99" + self.texts[HOW][m.end(1) :]}), [])
@@ -197,7 +197,7 @@ class DocFactsTests(unittest.TestCase):
         """One stage of the breakdown measured a little higher, everywhere, and then forgotten in one file at a time."""
         body = self.texts[HOW][self.texts[HOW].index('<h3 id="memory">') :]
         table = re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%</td>', body)
-        total = float(re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1])
+        total = float(re.search(r"<strong>(\d+\.\d)</strong></td>", body[body.index("<h4>") :])[1])
         self.assertEqual(len(table), 5)
         in_how = [self.texts[HOW][slice(*s)] for s in set(self.clean.values[HOW])]
         tried = 0
@@ -218,32 +218,95 @@ class DocFactsTests(unittest.TestCase):
 
     def test_the_memory_tables_themselves(self) -> None:
         how = self.texts[HOW]
-        body = how[how.index('<h3 id="memory">') :]
+        body = how[how.index("<h4>核心引擎的組成</h4>") :]
         total = re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1]
         largest = max(re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%', body), key=lambda r: float(r[0]))
         everywhere = lambda old, new: {**self.with_values({old: new}), HOW: self.with_values({old: new}).get(HOW, how).replace(old, new)}  # noqa: E731
         self.refused(self.check(everywhere(total, f"{float(total) + 9:.1f}")), "do not add up")
         self.refused(self.check(everywhere(largest[1], f"{float(largest[1]) + 9:.1f}")), "which is not")
         self.refused(self.replaced(README, "\n| **合計** |", "\n| 又一列 | 無 | `0.0` | `0.0%` |\n| **合計** |"), "the memory breakdown has 7 rows")
-        self.refused(self.replaced(HOW, "這次量到 ", "這次量到 1"), "against")
-        self.refused(self.replaced(HOW, "合計 <strong>", "合計 <strong>1"), "the text has")
+        self.refused(self.replaced(HOW, "（合計 <strong>", "（合計 <strong>1"), "should be")
+        engine, shell, whole = re.findall(r'<td class="num">(?:<strong>)?(\d+\.\d)(?:</strong>)?</td><td', how[how.index('<h3 id="memory">') :])[:3]
+        for old in (shell, whole):
+            self.refused(self.check(self.with_values({old: f"{float(old) + 9:.1f}"}, (README, ENGLISH)) | {HOW: how.replace(f"{old}<", f"{float(old) + 9:.1f}<")}), "right after typing the engine and the shell are")
+        self.refused(self.replaced(README, f"| `{shell}` |", f"| `{float(shell) + 9:.1f}` |"), "README.md: the first table of the memory breakdown has")
+        near = f"{float(shell) + 0.1:.1f}"  # what rounding may leave
+        self.assertEqual(self.check(self.with_values({shell: near}, (README, ENGLISH)) | {HOW: how.replace(f'<td class="num">{shell}</td><td', f'<td class="num">{near}</td><td', 1)}), [])
+        more = f"{float(shell) + 0.2:.1f}"
+        self.refused(self.check(self.with_values({shell: more}, (README, ENGLISH)) | {HOW: how.replace(f'<td class="num">{shell}</td><td', f'<td class="num">{more}</td><td', 1)}), "right after typing the engine and the shell are")
+        for rel, cell in ((README, "| **核心引擎** | "), (ENGLISH, "| **Core engine** | ")):
+            title = re.search(r"^### .*\(?（?v[\d.]+[)）]\n", self.texts[rel][: self.texts[rel].index(cell)], re.M)
+            self.refused(self.replaced(rel, title[0], title[0] + "\n整個程序約 99.9 MiB。\n"), "nothing compares it with")
+            for more in ("187.8 MiB ", "187 MiB ", "v1.3.2 "):
+                self.refused(self.replaced(rel, cell, cell + more), f"{rel}: the first table of the memory breakdown has")
+            for wrong in (f"{shell}9", f"-{shell}"):
+                self.refused(self.replaced(rel, f"| `{shell}` |", f"| `{wrong}` |"), f"{rel}: the first table of the memory breakdown has")
+        self.refused(self.check(everywhere(engine, f"{float(engine) - 0.4:.1f}") | {HOW: how.replace(f'<td class="num">{engine}</td><td', f'<td class="num">{float(engine) - 0.4:.1f}</td><td', 1).replace(f'<td class="num">{shell}</td><td', f'<td class="num">{float(shell) + 0.4:.1f}</td><td', 1)}), "its stages add up to")
         last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
         self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
+
+    def test_the_long_run(self) -> None:
+        self.refused(self.replaced(HOW, "4,800（84.2%）", "4,810（84.2%）"), "not a count of 5,700 with its share")
+        errors = self.replaced(HOW, "72.5 MiB", "72.6 MiB")
+        self.refused(errors, "README.md:")
+        self.refused(errors, "README.en.md:")
+        self.refused(self.replaced(HOW, "150.5 MiB</td>", "150.5</td>"), "not two peaks in MiB")
+        self.refused(self.replaced(HOW, '<td class="num">150.5 MiB</td>', ""), "should begin with the version of its heading")
+        self.refused(self.replaced(HOW, "題庫（v1.3.1", "題庫（v1.3.0"), "should begin with the version of its heading")
+
+    def test_the_speed_table(self) -> None:
+        how = self.texts[HOW]
+        for old, new in (("0.02／0.98 ms", "0.02／0.97 ms"), ("1.95／7.88／15.08 ms", "1.95／7.89／15.08 ms"), ('id="speed">速度（v1.3.1', 'id="speed">速度（v1.3.0')):
+            with self.subTest(new):
+                changed = how.replace(old, new) if "速度" not in old else how.replace(old, new).replace("<tr><td>v1.3.1（預設：記憶體優先）</td><td class=\"num\">0.02", "<tr><td>v1.3.0（預設：記憶體優先）</td><td class=\"num\">0.02")
+                errors = self.check({HOW: changed})
+                self.refused(errors, "README.md:")
+                self.refused(errors, "README.en.md:")
+        self.refused(self.replaced(HOW, "1.95／7.88／15.08 ms", "1.95／7.88 ms"), "the first row of the speed table should be")
+        first = how.index("<tr>", how.index('<h3 id="speed">'))
+        self.refused(self.check({HOW: how[:first] + how[first:].replace("（預設：記憶體優先）", "（開「速度優先」）", 1)}), "the first row of the speed table should be")
+        self.refused(self.replaced(HOW, "0.02／0.43 ms", "0.02／0.44 ms"), "site/proof.js:")
+        for old, new in (('"p95_us": 1486.6', '"p95_us": 1586.6'), ('"rerank_p50_ms": 11.946', '"rerank_p50_ms": 12.946'), ('"rerank_p95_ms": 22.04', '"rerank_p95_ms": 23.04')):
+            self.refused(self.replaced(BENCH, old, new), "site/index.html:")
+        self.refused(self.replaced(BENCH, '"rerank_p50_ms"', '"rerank"'), "no speed of")
+        for old, new in (("0.02／0.98 ms", "0.02／-0.98 ms"), ("0.02／0.98 ms", "0.02／0.98 s"), ("1.95／7.88／15.08 ms", "1.95／7.88／15.08")):
+            self.refused(self.replaced(HOW, old, new), "the first row of the speed table should be")
+        self.refused(self.replaced(HOW, "0.02／0.43 ms", "0.02／-0.43 ms"), "the speed table should have one row for")
+        fast = re.search(r"（開「速度優先」）</td><td class=\"num\">[^<]*</td><td class=\"num\">([^<]*) ms</td>", how[first:])
+        self.refused(self.check({HOW: how[: first + fast.end(1)] + how[first + fast.end(1) + 3 :]}), "in the speed table, not p50／p95 and p50／p95／p99 in ms")
+        data = json.loads(self.texts[BENCH])
+        failed = {"version": self.clean.accuracy, "failed": True}  # and then measured again
+        self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": [failed, *data["suite_v2"]]}, ensure_ascii=False)}), [])
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": [*data["suite_v2"], failed]}, ensure_ascii=False)}), "no speed of")
 
     def test_tables_of_another_shape(self) -> None:
         how = self.texts[HOW]
         start = how.index("，Windows）</h3>")
         row = how.index("</tr>", how.index("<tbody>", start))
-        breakdown = how.index("<tbody>", how.index('<h3 id="memory">'))
+        breakdown = how.index("<tbody>", how.index("<h4>核心引擎的組成</h4>"))
         cell = re.compile(r"<td[^>]*>(\d+\.\d)</td>").search(how, breakdown)
         for text in (how[:row] + "<td>1.0</td>" + how[row:], how[: cell.start(1)] + "約 " + how[cell.start(1) :]):
             self.refused(self.check({HOW: text}), "has other columns or cells than tools/check_doc_facts.py reads")
+        self.refused(self.replaced(HOW, "<tr><td>介面與平台外殼</td>", "<tr><td>介面</td>"), "the first table of the memory breakdown should be")
 
     def test_platforms_measured_on_different_versions(self) -> None:
+        """Every platform names its own version: a table of a newer one is right as soon as the places that repeat it name it too."""
         heading = re.search(r"<h3>記憶體（(v[\d.]+)，[\d-]+，Windows）</h3>.*?</table>", self.texts[HOW], re.S)
-        errors = self.check({HOW: self.texts[HOW].replace(heading[0], heading[0].replace(heading[1], "v99.8.7"))})
-        self.refused(errors, "Windows is measured on v99.8.7")
-        self.assertLess(len(errors), 4, errors)
+        old, new = heading[1], "v99.8.7"
+        changed = {HOW: self.texts[HOW].replace(heading[0], heading[0].replace(old, new))}
+        self.refused(self.check(changed), f"should be 'Windows（{new} 實測）")
+        for rel, before, after in (
+            (README, f"Windows（{old} 實測）", f"Windows（{new} 實測）"),
+            (ENGLISH, f"On Windows ({old})", f"On Windows ({new})"),
+            (check_doc_facts.INSTALL, f"（{old} 實測）", f"（{new} 實測）"),
+            (INDEX, f"MiB（{old}）</span><span>Linux", f"MiB（{new}）</span><span>Linux"),
+            (INDEX, f"Windows 是 {old} MSI", f"Windows 是 {new} MSI"),
+            (SCRIPT, f'"n":"Windows","v":"{old}"', f'"n":"Windows","v":"{new}"'),
+        ):
+            text = changed.get(rel, self.texts[rel])
+            self.assertEqual(text.count(before), 1, f"{rel}: {before}")
+            changed[rel] = text.replace(before, after)
+        self.assertEqual(self.check(changed), [])
 
     def test_an_older_version_in_the_macos_table(self) -> None:
         """A row for an older version is no error; a second row for one setting of the current version is."""
@@ -287,6 +350,13 @@ class DocFactsTests(unittest.TestCase):
             with self.subTest(row):
                 suite = [data["suite_v2"][0], {"version": "v0.4.5", **row}, *data["suite_v2"][1:]]
                 self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), [])
+        first, before, last = data["suite_v2"]
+        skipped = {INDEX: self.texts[INDEX].replace(f"到 {before['version']} 剩 8 句", f"到 {first['version']} 剩 63 句")}
+        for row in ({"accuracy": {"user-reported/chat": {"failed": True}}}, {"failed": True}):  # the one before the newest: the page names the one before that
+            with self.subTest(before=row):
+                suite = [first, {"version": before["version"], **row}, last]
+                self.assertEqual(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False), **skipped}), [])
+        self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": [last]}, ensure_ascii=False)}), "not the data this check knows")
         suite = [*data["suite_v2"][:-1], {"version": data["suite_v2"][-1]["version"], "failed": True}]
         self.refused(self.check({BENCH: json.dumps({**data, "suite_v2": suite}, ensure_ascii=False)}), "site/data: ")
 
@@ -301,6 +371,7 @@ class DocFactsTests(unittest.TestCase):
     def test_the_results_on_the_homepage(self) -> None:
         for rel, old, new in (
             (BENCH, '"top1": 73', '"top1": 74'),
+            (BENCH, '"top1": 72', '"top1": 71'),
             (BENCH, '"top1": 17', '"top1": 18'),
             (KPI, '"picks_per100": 0.7', '"picks_per100": 0.71'),
             (KPI, '"top1": 131', '"top1": 132'),

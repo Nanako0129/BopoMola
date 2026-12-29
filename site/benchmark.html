@@ -29,7 +29,7 @@
 <script src="/theme.js?v=2"></script>
 <link rel="preload" href="/assets/fonts/shanjie-site-serif-bold.woff?v=1" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="/site.css?v=5">
-<link rel="stylesheet" href="/data.css?v=2">
+<link rel="stylesheet" href="/data.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "怎麼選字", "item": "https://bopomola.dev/how"}, {"@type": "ListItem", "position": 3, "name": "基準測試", "item": "https://bopomola.dev/benchmark"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/benchmark", "name": "基準測試：每一版的公開評測數字｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 <script src="/numbers.js" defer></script>
@@ -80,7 +80,7 @@
 <noscript><p class="note">這頁用 JavaScript 把 <a href="/data/bench.json">/data/bench.json</a> 畫成表格；瀏覽器關了 JavaScript 時，可以直接看那個檔。</p></noscript>
 
 <h2 id="v2">套件 v2（每一版用自己出貨的設定）</h2>
-<p>每一版用它出貨時的模型、詞包與前文設定量，聊天與書面兩種設定都量。評測工具沒有模擬 App 的這幾件事：本機的選字記憶（工具不學）；App 每按一鍵就在背景重排，工具每句只排一次；App 的前文來自輸入框，工具用評測集裡寫好的前文。所以這些數字和 App 裡的實際體驗不完全相同。私人集合與調參集的數字不放在網站上。</p>
+<p>每一版用它出貨時的模型、詞包與前文設定量，聊天與書面兩種設定都量。評測工具沒有模擬 App 的這幾件事：本機的選字記憶（工具不學）；App 每按一鍵就在背景重排，工具每句只排一次；App 的前文來自輸入框，工具用評測集裡寫好的前文。所以這些數字和 App 裡的實際體驗不完全相同。私人集合的數字不放在網站上；公開語料的調參集不列在這一頁，v1.4.0 起句數寫在<a href="/updates#v1.4.0">更新紀錄</a>。</p>
 
 <h3 id="v2-acc">準確率（top1，寬鬆對照）</h3>
 <p class="note">每格：第一名正確的比例、答對／句數，以及和前一版逐句比的「改對 / 改壞，McNemar 雙尾精確 p」。dev302 是挑戰集，只當參考；錯字回報與 fw 在調整時看過；沒被看過的只有保留集。</p>
@@ -95,7 +95,7 @@
 <div data-fill="v2-models"></div>
 
 <h3 id="v2-speed">速度與記憶體（舊量法：純解碼器重播）</h3>
-<p class="note">這張表是舊量法，只量解碼器本身，不含詞包、預測與語意校正；更貼近實際打字的新量法（按鍵到字出現、按鍵到畫面不再變，記憶體量真 App 的整個 RSS）正在重新量測各版本，量完會換掉這張表。用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（表內沿用舊欄標記為 MB，實際以 <code>ru_maxrss / 2^20</code> 計算，數值單位為 MiB，不含會意）；載入預設 4 詞包與會意、打完並重排之後的完整引擎記憶體，依載入階段的拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>（v1.3.1 預設記憶體優先，模型與詞庫檔不映射，合計 64.7 MiB；v1.3.0 同條件為 71.6 MiB；同一支量測程式量 v1.2.0 的單次快照是 262.0 MiB，其中 175.0 MiB 是唯讀 <code>mmap</code> 頁快取）。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
+<p class="note">這張表是舊量法，只量解碼器本身，不含詞包、預測與語意校正；更貼近實際打字的新量法（按鍵到字出現、按鍵到畫面不再變，記憶體量真 App）見<a href="/how#speed">怎麼選字 → 速度</a>。用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（表內沿用舊欄標記為 MB，實際以 <code>ru_maxrss / 2^20</code> 計算，數值單位為 MiB，不含會意）；載入預設 4 詞包與會意、打完並重排之後的完整引擎記憶體，依載入階段的拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>（v1.4.0 預設記憶體優先，模型與詞庫檔不映射，剛打完字合計 16.5 MiB；v1.3.2 同條件為 21.3 MiB）。這個重播直接從文字詞庫重建詞庫與索引，不使用 App 隨附的預編譯檔，所以記憶體比實際使用時高；實際用量請看真 App 的數字。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
 <div data-fill="v2-speed"></div>
 
 <h2 id="ime-acc">和其他注音輸入法比</h2>
@@ -288,7 +288,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-26">2026-12-26</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-29">2026-12-29</time></span>
     </div>
   </div>
 </footer>

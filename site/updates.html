@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>更新紀錄：每一版的變化與已知問題｜善解輸入法</title>
-<meta name="description" content="善解輸入法每一版對使用者的變化（v1.3.2、v1.3.1、v1.3.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="description" content="善解輸入法每一版對使用者的變化（v1.4.0、v1.3.2、v1.3.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.3.2、v1.3.1、v1.3.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.4.0、v1.3.2、v1.3.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bopomola.dev/updates">
 <meta property="og:site_name" content="善解輸入法">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」支援 macOS、Windows 與 Linux（注音、雙拼、漢語拼音）">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.3.2、v1.3.1、v1.3.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.4.0、v1.3.2、v1.3.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=5">
 <link rel="canonical" href="https://bopomola.dev/updates">
 <meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
@@ -78,6 +78,7 @@
       <li><a href="#unreleased">已合併、還沒發版</a></li>
       <li><a href="#known-issues">目前的已知問題</a></li>
       <li><a href="#releases">發佈的版本</a></li>
+      <li><a href="#v1.4.0">v1.4.0</a></li>
       <li><a href="#v1.3.2">v1.3.2</a></li>
       <li><a href="#v1.3.1">v1.3.1</a></li>
       <li><a href="#v1.3.0">v1.3.0</a></li>
@@ -98,18 +99,136 @@
 
 <h2 id="unreleased">已合併、還沒發版</h2>
 <p class="sub">已經進了主線，隨下一版出貨；現在的 App 還沒有。</p>
-<p class="note">目前沒有；剛發佈 <a href="#v1.3.2">v1.3.2</a>。</p>
+<p class="note">目前沒有；剛發佈 <a href="#v1.4.0">v1.4.0</a>。</p>
 
 <h2 id="known-issues">目前的已知問題</h2>
-<p class="sub">v1.3.2 仍有的問題；修好的會從這裡移到對應的版本。</p>
+<p class="sub">v1.4.0 仍有的問題；修好的會從這裡移到對應的版本。</p>
 <ul>
-<li>Windows ARM64 上，在 32 位元（x86）程式裡快速打字時偶爾會掉一個鍵（<a href="https://github.com/Nanako0129/BopoMola/issues/402">issue #402</a>），調查中。</li>
+<li>Windows ARM64 上，在 32 位元（x86）程式裡快速打字時偶爾會掉一個鍵（<a href="https://github.com/Nanako0129/BopoMola/issues/402">issue #402</a>）：v1.4.0 修正了背景程式停頓時的掉鍵，這個環境還在確認。在停頓當中切到另一個 App 繼續打字，後面那個 App 仍可能少字。</li>
+<li>Windows 在 Excel 的空儲存格用標點小鍵盤送出第一個符號時，小鍵盤會關閉；進入儲存格編輯後就能連續輸入。</li>
 <li>Google 文件裡，組字區空著或只有一個字時，「英／中」的提示（macOS）可能出現在視窗左上角（Chrome 157 還沒量過）；Chrome 156 以前，只有一個字時按 Tab、↓ 叫出的候選列也一樣。</li>
 <li>候選窗在 Orca（Electron 終端機）裡會跑位，還在收集紀錄。</li>
 </ul>
 <p class="note">遇到問題先看<a href="/faq">常見問題</a>。</p>
 
 <h2 id="releases">發佈的版本</h2>
+
+<article id="v1.4.0">
+  <h3>v1.4.0 <time datetime="2026-12-29">2026-12-29</time></h3>
+  <p>換上新一代的語言模型與詞庫；三平台都能在組字時圈選文字、按 Enter 加進自己的詞；選字鍵可以改用 A S D F G H J K L；Windows 組字區上限從 31 個單位放寬到 128 個，標點小鍵盤改成按鍵直打，也修正停頓時掉鍵與瀏覽器切換視窗時掉字；macOS 修正在 Numbers 按 <code>=</code> 後滑鼠點不動儲存格，換鍵盤排列也不必重建引擎；Linux 的 fcitx5 停頓時不再掉鍵，也換上善解圖示。</p>
+  <ul>
+    <li><strong>新一代語言模型與詞庫</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/642">#642</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/643">#643</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/646">#646</a>）：
+      <ul>
+        <li>五個模型全部換新：通語 SJ-LM-8-18M、辨類 SJ-WC-7-512C、承接 SJ-KN-3-650K、連文 SJ-CX-4-11M、會意 SJ-SR-11-31M。通語收的詞從 396,927 個增加到 650,467 個，兩兩搭配從 9,709,510 組增加到 18,000,000 組。</li>
+        <li>聊天與書面兩種設定的選字結果從這一版起相同，不必再依 App 切換。兩種設定共用同一組模型與參數，原本聊天專用的連文表與口語詞頻表「常談」退役，隨附的模型從七個檔減為五個。設定裡的「聊天／書面」先保留，原本的選擇不受影響。</li>
+        <li>內建詞庫重新整理，兩個字以上的詞從 523,747 個增加到 734,356 個：新增 251,468 個，拿掉 40,859 個，例如「的問題」「並沒有」這類詞組碎片。從 v1.3.2 的詞庫再移除 111 筆不當詞條，新加入的詞也用同一套準則檢查過。</li>
+      </ul>
+    </li>
+    <li><strong>動畫迷因台詞與英文小寫</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/651">#651</a>）：
+      <ul>
+        <li>「動畫迷因台詞」詞包從 110 句增加到 1,037 句，補進 MyGO!!!!!／Ave Mujica 繁中字幕的短句，例如「是這樣沒錯但不是這樣」。這個詞包預設關，在設定的「詞包」開啟。候選線索參考 <a href="https://github.com/miyago9267">@miyago9267</a> 維護的 <a href="https://github.com/miyago9267/mygo-searcher">miyago9267/mygo-searcher</a>（經作者同意），台詞都另外核對公開字幕或台灣配音，另收少數社群常用短語。</li>
+        <li>中英混打時，<code>http</code>、<code>https</code>、<code>ssh</code>、<code>docker</code>、<code>terraform</code>、<code>neovim</code>、<code>ollama</code> 打小寫就留小寫，不再自動改成大寫。</li>
+      </ul>
+    </li>
+    <li><strong>圈選加詞</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/611">#611</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/626">#626</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/630">#630</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/636">#636</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/496">#496</a>）：
+      <ul>
+        <li>組字時按住 Shift，用 ← → 或 Home、End 圈選 2 到 8 個字，再按 Enter 就加進自訂詞。文字留在組字區，旁邊會顯示「已加入自訂詞」。之後打同樣的音，這個詞會排在同長度候選的前面。</li>
+        <li>Windows 用微軟注音按鍵習慣時預設開，macOS 與 Linux 預設關，三平台都在設定的「圈選加詞」切換。</li>
+        <li>適用標準與倚天排列。雙拼要圈選加詞，先切到標準或倚天；加好的詞用雙拼也打得出來。漢語拼音排列不使用自訂詞。</li>
+        <li>設定新增「自訂詞」清單，可以搜尋、移除或全部清除。自訂詞存在本機的 <code>userwords.tsv</code>，最多 5,000 個，和選字記憶分開。</li>
+      </ul>
+    </li>
+    <li><strong>選字鍵與按鍵習慣</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/572">#572</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/612">#612</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/322">#322</a>、<a href="https://github.com/Nanako0129/BopoMola/issues/435">#435</a>、<a href="https://github.com/Nanako0129/BopoMola/issues/477">#477</a>）：
+      <ul>
+        <li>新增「選字鍵」設定：標準與倚天排列可以用 A S D F G H J K L 選字，數字鍵照樣能用。預設維持數字鍵。</li>
+        <li>新增「Shift＋字母開始的英文，首字母用小寫」（預設關）：按 Shift＋B 再打 ug 會出 <code>bug</code>；同一段還有別的大寫就不變，例如 <code>API</code>。</li>
+        <li>Windows 與 Linux 可以把四個按鍵從按鍵習慣拆開設定：Shift＋符號、Ctrl＋符號、反引號，以及組字中按 Shift＋字母。預設都是「跟隨按鍵習慣」。macOS 可以選反引號的三種作用。</li>
+      </ul>
+    </li>
+    <li><strong>組字區上限與送出的文字</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/633">#633</a>）：
+      <ul>
+        <li>微軟注音按鍵習慣的組字區從 31 個單位放寬到 128 個，和其他按鍵習慣相同。前面的字不會提早送出，打長句時還能回頭改選。</li>
+        <li>送出的文字和畫面上顯示的一致。以前打完英文或數字馬上按 Enter，送出前會重新選字，語意校正改好的字可能又變回去。</li>
+      </ul>
+    </li>
+    <li><strong>Windows</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/551">#551</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/573">#573</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/588">#588</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/594">#594</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/598">#598</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/607">#607</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/644">#644</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/402">#402</a>、<a href="https://github.com/Nanako0129/BopoMola/issues/552">#552</a>）：
+      <ul>
+        <li>停頓時不再掉鍵：背景程式短暫沒回應時，後面打的字母、數字、標點、空白鍵與 Backspace 會依序排隊，恢復後照順序補上（<a href="https://github.com/Nanako0129/BopoMola/pull/607">#607</a>）。</li>
+        <li>在 Edge、Chrome 等瀏覽器，組字時把游標移到前面再切換視窗或按 Ctrl+A，游標右邊的字不再消失（<a href="https://github.com/Nanako0129/BopoMola/pull/644">#644</a>）。記事本等程式切回來後，游標會落在這段字的後面。</li>
+        <li>標點符號小鍵盤（Ctrl+Alt+,）改成照實體鍵盤排，按哪個鍵就送出那格的符號；分類從 20 個併成 12 個，用 Tab 換分類、空白鍵換頁，圖釘可以連續輸入（<a href="https://github.com/Nanako0129/BopoMola/pull/598">#598</a>）。</li>
+        <li>從組字中間開候選窗時，反白會跟著移到正在改的字（<a href="https://github.com/Nanako0129/BopoMola/pull/573">#573</a>）。</li>
+        <li><strong>更新後，請重開原本就開著的程式，或登出再登入。</strong> 沒重開的程式還能打中文，但單按 Shift 切換中英、自動顯示的預測列、標點小鍵盤、圈選加詞與字母選字鍵，要重開後才能用。</li>
+        <li>沒有打字時，背景程式不再每 30 秒醒來一次（<a href="https://github.com/Nanako0129/BopoMola/pull/551">#551</a>）；安裝程式在安裝結束前鎖住解開的安裝檔（<a href="https://github.com/Nanako0129/BopoMola/pull/588">#588</a>）；單一程式不能再占滿輸入法的連線（<a href="https://github.com/Nanako0129/BopoMola/pull/594">#594</a>）。</li>
+      </ul>
+    </li>
+    <li><strong>macOS</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/574">#574</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/586">#586</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/589">#589</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/590">#590</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/625">#625</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/641">#641</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/648">#648</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/653">#653</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/295">#295</a>、<a href="https://github.com/Nanako0129/BopoMola/issues/652">#652</a>）：
+      <ul>
+        <li>在 Numbers 的儲存格按 <code>=</code> 開啟公式編輯後，滑鼠可以照常點選儲存格；以前要切到別的輸入法才點得動（<a href="https://github.com/Nanako0129/BopoMola/pull/653">#653</a>）。</li>
+        <li>切換鍵盤排列時沿用同一個引擎，不必重新載入詞庫與模型（<a href="https://github.com/Nanako0129/BopoMola/pull/586">#586</a>）。</li>
+        <li>開著「單按 Shift 切換中英」時，輸入選單會顯示這個 App 目前是中文還是英文；每一鍵也不再向 App 詢問一次名稱（<a href="https://github.com/Nanako0129/BopoMola/pull/574">#574</a>）。</li>
+        <li>「已加入自訂詞」與「英／中」提示的高度和候選列一致，文字對齊正在打的字（<a href="https://github.com/Nanako0129/BopoMola/pull/641">#641</a>）。</li>
+        <li>內建更新開始時，輸入法與更新程式會互相核對簽章，安裝前再核對一次輸入法（<a href="https://github.com/Nanako0129/BopoMola/pull/589">#589</a>）；量測用的按鍵計時紀錄不再編進正式版（<a href="https://github.com/Nanako0129/BopoMola/pull/590">#590</a>）；Mac 睡眠、關閉螢幕或切換使用者之前，會清掉為下一鍵保留的文字（<a href="https://github.com/Nanako0129/BopoMola/pull/625">#625</a>）。</li>
+        <li>記憶體吃緊、系統的備份服務沒有回應時，打字不再停住，也不會整句變成 <code>/6wu0</code> 這類原始按鍵（<a href="https://github.com/Nanako0129/BopoMola/pull/648">#648</a>）。</li>
+      </ul>
+    </li>
+    <li><strong>Linux</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/580">#580</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/581">#581</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/582">#582</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/583">#583</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/606">#606</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/615">#615</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/618">#618</a>，issue <a href="https://github.com/Nanako0129/BopoMola/issues/402">#402</a>）：
+      <ul>
+        <li>IBus 自己的面板、fcitx5 的系統匣，以及應用程式選單裡的「善解設定」都顯示善解的圖示；GNOME 頂列照舊顯示「中／英」（<a href="https://github.com/Nanako0129/BopoMola/pull/618">#618</a>）。<strong>從舊版更新後，請重開 fcitx5 或重新登入桌面</strong>，讓新的引擎與圖示生效。</li>
+        <li>fcitx5 在引擎停頓時不再掉鍵（<a href="https://github.com/Nanako0129/BopoMola/pull/615">#615</a>）。</li>
+        <li>預測列與語意校正算好就顯示，不再等計時器（<a href="https://github.com/Nanako0129/BopoMola/pull/580">#580</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/581">#581</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/583">#583</a>）。</li>
+        <li>在 fcitx5，密碼管理程式的名稱帶路徑或 <code>.desktop</code> 時也認得出來，按鍵直接交給它（<a href="https://github.com/Nanako0129/BopoMola/pull/582">#582</a>）。IBus 認不出 App，沒有這項判斷。</li>
+        <li>設定檔損壞時，打字照舊用原本的設定；從 fcitx5 的設定視窗、狀態列或 IBus 選單改一項，其他設定也會留著（<a href="https://github.com/Nanako0129/BopoMola/pull/606">#606</a>）。從「善解設定」改的話，其他設定會回到預設值，畫面上會說明。</li>
+      </ul>
+    </li>
+    <li><strong>設定、選字記憶與隱私</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/576">#576</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/579">#579</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/584">#584</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/592">#592</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/620">#620</a>）：
+      <ul>
+        <li>三平台的設定檔、登錄值或訊息損壞時，設定視窗照樣開得了（<a href="https://github.com/Nanako0129/BopoMola/pull/579">#579</a>）；換設定的當下正在打字，字不會掉（<a href="https://github.com/Nanako0129/BopoMola/pull/576">#576</a>）。</li>
+        <li>選字記憶一次要刪掉一半以上時，會先留一份備份（<a href="https://github.com/Nanako0129/BopoMola/pull/576">#576</a>）；很久沒用後第一次整理選字記憶，不再卡住輸入（<a href="https://github.com/Nanako0129/BopoMola/pull/592">#592</a>）。</li>
+        <li>關掉詞包後，不再把那個詞包裡打不出來的詞列為接續候選（<a href="https://github.com/Nanako0129/BopoMola/pull/584">#584</a>）。</li>
+        <li>除了選字記憶與自訂詞，組字結束後引擎不保留剛才打的內容；停在組字中約一分鐘到一分半鐘沒按鍵，為下一次預測保留的文字也會清掉（<a href="https://github.com/Nanako0129/BopoMola/pull/620">#620</a>）。保留的例外列在隱私規格。</li>
+      </ul>
+    </li>
+    <li><strong>效能與記憶體</strong>（<a href="https://github.com/Nanako0129/BopoMola/pull/549">#549</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/585">#585</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/587">#587</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/613">#613</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/623">#623</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/627">#627</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/628">#628</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/629">#629</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/634">#634</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/638">#638</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/640">#640</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/650">#650</a>）：
+      <ul>
+        <li>預設開啟的四個詞包改讀隨附的預建檔，不再於啟動時整份建在記憶體裡。在 Apple 晶片的 Mac 上，打字後與停手後的引擎都少用約 6 MiB（<a href="https://github.com/Nanako0129/BopoMola/pull/650">#650</a>）。</li>
+        <li>預測列改讀隨附的索引檔，不再於載入時另外建表（<a href="https://github.com/Nanako0129/BopoMola/pull/634">#634</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/640">#640</a>）；載入與切換詞包時少配置大量零碎記憶體（<a href="https://github.com/Nanako0129/BopoMola/pull/585">#585</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/613">#613</a>）；雙拼與漢語拼音每一鍵的工作量減少（<a href="https://github.com/Nanako0129/BopoMola/pull/623">#623</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/628">#628</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/629">#629</a>）。</li>
+        <li>用標準或倚天排列打有標點的長句時，語意校正會沿用前面沒有變動的那幾段分數，每一鍵要算的更少（<a href="https://github.com/Nanako0129/BopoMola/pull/638">#638</a>）。</li>
+        <li>Windows 與 Linux 用注音或雙拼連續打字時，語意校正會留用前幾鍵算過的部分，只計算新打的字，選字結果不變；游標前的文字不長時省得最多（<a href="https://github.com/Nanako0129/BopoMola/pull/549">#549</a>）。</li>
+        <li>macOS 打字中，輸入法程序的 <code>phys_footprint</code> 尖峰從 41.3／38.7 MiB 降到 31.4／25.0／28.1 MiB；停手 100 秒後從 27.5／27.4 MiB 降到 18.9／12.2／15.1 MiB（預設設定，真 App 打 5 句，每個數字是一趟）。</li>
+        <li>另外讓兩版各用一個輸入法程序連續打 10,370 句，各約 5.3 小時，macOS 的 <code>phys_footprint</code> 峰值從 71.2 MiB 降到 60.6 MiB。題目、打字量和虛擬機都和上一項不同，兩項的數字不能互相比。</li>
+        <li>Windows 背景程式打完字當下的私有提交量從 37 MiB 降到 23 MiB，停手 100 秒後從 22 MiB 降到 12 MiB。</li>
+        <li>Linux 引擎程序打字中的 RSS 從 42 MiB 降到 29 MiB，停手後從 29 MiB 降到 18 MiB。</li>
+        <li>在 Apple M6 上只算引擎，打標準注音時每鍵到組字更新的 p95 從 0.98 ms 降到 0.62 ms，到畫面不再變從 7.88 ms 降到 1.03 ms（開發集，聊天設定，預設的記憶體優先）。</li>
+        <li>輸入法啟動時，引擎載入詞庫與模型的時間變長：Apple M6 閒置時三輪的中位數從 883 ms 變成 1,335 ms。載入那一刻的記憶體高點三個平台也都變高，例如 Windows 背景程式的工作集從 107–110 MiB 升到 146 MiB；載完就放掉。</li>
+      </ul>
+    </li>
+    <li><strong>跨版本正確率比較</strong>（v1.3.2 → v1.4.0，出貨設定；開發集、打字測驗、探針句、錯字回報與功能字測試句的逐格數字見 <a href="/benchmark">基準測試</a>）：
+      <ul>
+        <li>大型集合進步，小型集合互有消長：四組各有數千句的調參集裡，三組變好、一組少對（不顯著）；幾十到三百句的集合有的多對、有的少對，除了新聞保留集和分類難題集聊天顯著變好，差距都不顯著。</li>
+        <li>顯著變好的：議事口語調參集（4,811 句）聊天 4,431 → 4,620（改對 252、改壞 63）、書面 4,383 → 4,620（297／60）；口語調參集（3,791 句）聊天 3,556 → 3,599（92／49，p 0.0004）、書面 3,572 → 3,599（78／51，p 0.022）；維基調參集（2,827 句）聊天 2,227 → 2,336（197／88）。</li>
+        <li>多對但不顯著的：維基調參集書面 2,329 → 2,336；開發集 dev302（302 句）聊天 289 → 294（8／3，p 0.23）、書面 291 → 294（8／5，p 0.58）；維基錯字集（155 句）聊天 129 → 132、書面 127 → 132；維基書面 KPI 集（2,181 句）1,706 → 1,719。</li>
+        <li>少對的（都不顯著）：錯字回報前 80 句聊天 73 → 69（4／8，p 0.39）、書面 75 → 69（3／9，p 0.15）；功能字測試句（186 句）聊天 178 → 174、書面 175 → 174；探針句（83 句）兩種設定都是 79 → 77；打字測驗（76 句）兩種設定都是 74 → 73；我們自己的聊天調參集（不公開）兩種設定也都少對。</li>
+        <li>較新的評測集：分類難題集聊天 188 → 205／293（p 0.036）、書面 211 → 213／345；四組長前文集聊天都顯著變好（2,558 → 2,599／2,968、752 → 791／976、2,578 → 2,636／2,971、769 → 815／975），書面也都多對（2,590 → 2,599、777 → 791、2,589 → 2,636、798 → 815，其中第三組顯著）；我們自己的聊天判讀集（不公開）少對，不顯著；口語讀音探針（148 句）141 → 139。</li>
+        <li>Project Key 公開的第三批評測題（5,700 句，開發時看過，不是盲測），用真 App 逐鍵打、不手動選字：不給前文 4,861 → 5,255，給前文 4,954 → 5,318，換注音打法 4,894 → 5,266。計分方式見 <a href="/how#long-run">怎麼選字</a>。</li>
+        <li>逐鍵重播，每打一百個字要手動選字的次數：開發集 302 句從 0.70 次降到 0.39 次；錯字回報前 80 句從 1.41 次升到 2.64 次。</li>
+        <li>到凍結為止收到的全部 218 句錯字回報：聊天 172 → 176（23／19，p 0.64），書面 176 → 176（21／21）。</li>
+        <li>保留集（發版前由獨立審查者量一次，各 150 句）：新聞 138 → 147 句（92.0% → 98.0%，改對 10 句、改壞 1 句，p 0.012）；口語 131 → 131 句（87.3%，改對 6 句、改壞 6 句，p 1.0）。</li>
+        <li>發版前的保留集不參與訓練，也不用來選模型、權重或門檻，每一版只在發版前量一次。</li>
+      </ul>
+    </li>
+    <li><strong>已知問題</strong>：
+      <ul>
+        <li>Windows ARM64 上的 32 位元程式快速連打時偶爾掉一個鍵的問題（<a href="https://github.com/Nanako0129/BopoMola/issues/402">#402</a>）：這一版修正了背景程式停頓時的掉鍵，這個環境還在確認。在停頓當中切到另一個 App 繼續打字，後面那個 App 仍可能少字。</li>
+        <li>在 Excel 的空儲存格用標點小鍵盤送出第一個符號時，小鍵盤會關閉；進入儲存格編輯後就能連續輸入。</li>
+      </ul>
+    </li>
+    <li><strong>更新後如果某個 App 打不出字</strong>：請把那個 App 完全結束（macOS 按 ⌘Q，Windows 關閉整個程式，Linux 重新登入桌面或執行 <code>ibus restart</code>）再打開。</li>
+  </ul>
+  <p>感謝本次參與貢獻的社群開發者：</p>
+  <ul>
+    <li><a href="https://github.com/tavricccc">tavricccc</a>：讓 Windows 與 Linux 的語意校正跨按鍵留用算過的部分，只計算新打的字（<a href="https://github.com/Nanako0129/BopoMola/pull/549">#549</a>）；讓 Windows 背景程式只在該回收記憶體時才醒來，閒置時不再定時喚醒（<a href="https://github.com/Nanako0129/BopoMola/pull/551">#551</a>）</li>
+  </ul>
+</article>
 
 <article id="v1.3.2">
   <h3>v1.3.2 <time datetime="2026-12-23">2026-12-23</time></h3>
@@ -407,6 +526,7 @@
       <li><a href="#unreleased" aria-current="location">已合併、還沒發版</a></li>
       <li><a href="#known-issues">目前的已知問題</a></li>
       <li><a href="#releases">發佈的版本</a></li>
+      <li><a href="#v1.4.0">v1.4.0（2026-12-29）</a></li>
       <li><a href="#v1.3.2">v1.3.2（2026-12-23）</a></li>
       <li><a href="#v1.3.1">v1.3.1（2026-12-21）</a></li>
       <li><a href="#v1.3.0">v1.3.0（2026-12-19）</a></li>
@@ -473,7 +593,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-23">2026-12-23</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-29">2026-12-29</time></span>
     </div>
   </div>
 </footer>

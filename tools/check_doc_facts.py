@@ -53,7 +53,6 @@ VERSION_PLACES = (
     ("site/engine.js", "安裝善解 {}。", 1),
     ("site/home.js", "安裝善解輸入法 {}）", 1),
     ("site/home.js", "安裝善解輸入法 {}。", 2),
-    ("site/home.js", "整句解碼（{}）", 1),
 )
 # The version that was recorded, or that the examples come from: any version is right, the current one too.
 RECORDED = (
@@ -201,45 +200,83 @@ class Facts:
 
     def check_app_memory(self) -> None:
         version, mac = self.measured("macOS 真 App")
-        others = {name: self.measured(name) for name in ("Windows", "Linux", "macOS 引擎、Apple M1 實機")}
+        others = {name: self.measured(name) for name in ("Windows", "Linux")}
         if not version or not all(v for v, _ in others.values()):
             return
         self.memory = version
-        if len({v for v, _ in others.values()}) != 1:
-            self.errors.append(
-                f"{MEMORY}: {', '.join(f'{name} is measured on {v}' for name, (v, _) in others.items())}, but the READMEs name one version for "
-                "all three: name each there, and change the patterns of tools/check_doc_facts.py with it"
-            )
-            return
         peak, peak_fp, idle, idle_fp = mac[version]
         low, high = (about([run]) for run in (min(idle_fp, key=float), max(idle_fp, key=float)))
-        (other, win), (_, linux), (_, engine) = others.values()
-        old = min(engine, key=lambda v: [int(n) for n in v[1:].split(".")])
-        win_now, win_private, _, win_idle = map(about, win[other])
-        lin_now, lin_idle = map(about, linux[other])
-        m1, m1_old = about(engine[other][0]), about(engine[old][0])
+        (win_version, win), (lin_version, linux) = others.values()
+        win_now, win_private, _, win_idle = map(about, win[win_version])
+        lin_now, lin_idle = map(about, linux[lin_version])
 
         self.place("README.md", "{} 在 macOS 打字中，輸入法程序的整個 RSS 尖峰約 `{} MiB`（活動監視器 `phys_footprint` 約 `{} MiB`）", version, about(peak), about(peak_fp))
         self.place("README.md", "停手 100 秒後 RSS 約 `{} MiB`（`phys_footprint` 約 `{}`–`{} MiB`", about(idle), low, high)
-        self.place("README.md", "其餘平台為 {} 實測：Windows 的背景程式打完字當下工作集約 `{} MiB`（私有提交約 `{} MiB`），停手後私有提交約 `{} MiB`", other, win_now, win_private, win_idle)
-        self.place("README.md", "Linux 的引擎程序打字中 RSS 中位數約 `{} MiB`、停手後約 `{} MiB`", lin_now, lin_idle)
-        self.place("README.md", "在 Apple M1 實機打字後 RSS 約 `{} MiB`（{} 約 `{} MiB`）", m1, old, m1_old)
+        self.place("README.md", "Windows（{} 實測）的背景程式打完字當下工作集約 `{} MiB`（私有提交約 `{} MiB`），停手後私有提交約 `{} MiB`", win_version, win_now, win_private, win_idle)
+        self.place("README.md", "Linux（{} 實測）的引擎程序打字中 RSS 中位數約 `{} MiB`、停手後約 `{} MiB`", lin_version, lin_now, lin_idle)
 
         self.place("README.en.md", "On {} the whole RSS of the real input-method process on macOS peaks at about **{} MiB** while typing (Activity Monitor `phys_footprint` about **{} MiB**)", version, about(peak), about(peak_fp))
         self.place("README.en.md", "and **{} MiB** RSS 100 seconds after typing stops (`phys_footprint` **{}–{} MiB**", about(idle), low, high)
-        self.place("README.en.md", "Other platforms reflect {} measurements: on Windows the background process has a working set of about **{} MiB** right after typing (about **{} MiB** private commit) and about **{} MiB** of private commit", other, win_now, win_private, win_idle)
-        self.place("README.en.md", "the engine process RSS has a median of about **{} MiB** while typing and **{} MiB** after it stops", lin_now, lin_idle)
-        self.place("README.en.md", "RSS on a real Apple M1 is about **{} MiB** right after typing ({}: about **{} MiB**)", m1, old, m1_old)
+        self.place("README.en.md", "On Windows ({}) the background process has a working set of about **{} MiB** right after typing (about **{} MiB** private commit) and about **{} MiB** of private commit", win_version, win_now, win_private, win_idle)
+        self.place("README.en.md", "On Linux ({}) the engine process RSS has a median of about **{} MiB** while typing and **{} MiB** after it stops", lin_version, lin_now, lin_idle)
         self.place(MEMORY, "私有提交量仍約 {} MiB", win_idle)
-        self.place(MEMORY, "M1 實機表則是 {} 只打", other)
         self.compared = True
-        self.place(INSTALL, "打完字當下工作集約 {} MiB（私有提交約 {} MiB），停手後私有提交約 {} MiB（{} 實測）", win_now, win_private, win_idle, other)
+        self.place(INSTALL, "打完字當下工作集約 {} MiB（私有提交約 {} MiB），停手後私有提交約 {} MiB（{} 實測）", win_now, win_private, win_idle, win_version)
 
-        for name, runs in (("macOS", mac[version]), ("Windows", win[other]), ("Linux", linux[other])):
-            self.place(INDEX, f"<span>{name} {{}} MiB（{{}}）</span>", runs[0][0], version if name == "macOS" else other)
+        for name, runs, of in (("macOS", mac[version], version), ("Windows", win[win_version], win_version), ("Linux", linux[lin_version], lin_version)):
+            self.place(INDEX, f"<span>{name} {{}} MiB（{{}}）</span>", runs[0][0], of)
         self.place(INDEX, "<b>平裝・記憶體優先</b><i>{}<br>MiB</i>", peak[0])
-        self.place(INDEX, "macOS 記憶體為 {} 真 App 打字中的尖峰，Windows 是 {} MSI 背景程式打完第 5 句的快照，Linux 是 {} 引擎打字中的中位數", version, other, other)
+        self.place(INDEX, "macOS 記憶體為 {} 真 App 打字中的尖峰，Windows 是 {} MSI 背景程式打完第 5 句的快照，Linux 是 {} 引擎打字中的中位數", version, win_version, lin_version)
         self.check_homepage_script()
+
+    def check_long_run(self) -> None:
+        """The run of 5,700 sentences: the share of each count, and the peak that both READMEs repeat."""
+        heading = self.first(MEMORY, rf'<h3 id="long-run">連續打 5,700 句題庫（({VERSION})，\d{{4}}-\d\d-\d\d，macOS 真 App）</h3>', "the table of the long run")
+        rows = self.table(heading) if heading else []
+        if not rows or rows[0][0] != heading[1] or any(len(r) != 6 for r in rows):
+            self.errors.append(f"{MEMORY}: the table of the long run should begin with the version of its heading and have 6 cells a row")
+            return
+        for name, *results, footprint, rss in rows:
+            for cell in results:
+                m = re.fullmatch(r"(\d,\d{3})（(\d+\.\d)%）", cell)
+                if not m or f"{int(m[1].replace(',', '')) / 57:.1f}" != m[2]:
+                    self.errors.append(f"{MEMORY}: {name} has {cell!r} in the table of the long run, not a count of 5,700 with its share")
+            if not all(re.fullmatch(r"\d+\.\d MiB", cell) for cell in (footprint, rss)):
+                self.errors.append(f"{MEMORY}: {name} has {footprint!r} and {rss!r} in the table of the long run, not two peaks in MiB")
+                return
+        peak = rows[0][4].removesuffix(" MiB")
+        self.place("README.md", "連續打約 5.3 小時時，`phys_footprint` 的峰值為 `{} MiB`（{}，", peak, heading[1])
+        self.place("README.en.md", "of continuous typing, under other conditions, `phys_footprint` peaks at **{} MiB** ({})", peak, heading[1])
+
+    def check_speed(self) -> None:
+        """The delay per key of both READMEs and the homepage: the p95 of the speed table of how.html; the replay and the rerank: the data of /benchmark."""
+        heading = self.first(MEMORY, rf'<h3 id="speed">速度（({VERSION})，\d{{4}}-\d\d-\d\d）</h3>', "the speed table")
+        rows = self.table(heading) if heading else []
+        row = next(iter(rows), [])
+        delays = lambda cell: cell.removesuffix(" ms").split("／") if re.fullmatch(r"\d+\.\d+(?:／\d+\.\d+)+ ms", cell) else []  # noqa: E731
+        for name, *delayed in rows:
+            if [len(delays(c)) for c in delayed] != [2, 3]:
+                self.errors.append(f"{MEMORY}: {name} has {delayed} in the speed table, not p50／p95 and p50／p95／p99 in ms")
+        cells = [delays(c) for c in row[1:]]
+        if [len(c) for c in cells] != [2, 3] or not re.match(re.escape(heading[1]) + r"（預設：記憶體優先", row[0]):
+            self.errors.append(f"{MEMORY}: the first row of the speed table should be the version of its heading, in its default mode, with p50／p95 and p50／p95／p99")
+            return
+        values = heading[1], cells[0][1], cells[1][1]
+        self.place("README.md", "每鍵到組字更新的 p95 為 `{} ms`、到畫面不再變為 `{} ms`（{}，", values[1], values[2], values[0])
+        self.place("README.en.md", "the p95 per key is **{} ms** until the composition updates and **{} ms** until the display stops changing ({},", values[1], values[2], values[0])
+        fast = [delays(r[1]) for r in rows if r[0].startswith(f"{heading[1]}（開「速度優先」")]
+        try:
+            replay = {r["version"]: r for r in json.loads(self.read("site/data/bench.json"))["suite_v2"]}[self.accuracy]["speed"]  # the last of a version measured again, as the homepage takes it
+            key, *rerank = f"{replay['p95_us'] / 1000:.2f}", f"{replay['rerank_p50_ms']:.1f}", f"{replay['rerank_p95_ms']:.1f}"
+        except (ValueError, KeyError, TypeError) as exc:
+            self.errors.append(f"site/data/bench.json: no speed of {self.accuracy} ({type(exc).__name__}: {exc})")
+            return
+        if len(fast) != 1 or len(fast[0]) != 2:
+            self.errors.append(f"{MEMORY}: the speed table should have one row for {heading[1]} with 開「速度優先」")
+            return
+        self.place(SCRIPT, 'var LATENCY={"macOSa":[{},{}],"macOSb":[{}]};', values[1], rerank[0], fast[0][1])
+        self.place(INDEX, "macOS 解碼器重播（{}，Apple M6，", self.accuracy)
+        self.place(INDEX, "每鍵 p95 {} ms。語意重排另外量，每句 p50 {} ms、p95 {} ms。", key, *rerank)
 
     def check_homepage_script(self) -> None:
         """MEMORY of the homepage's script, from which it computes every other figure: the rows of how.html, both settings, every run."""
@@ -291,16 +328,17 @@ class Facts:
             reported = {r["version"]: r.get("accuracy", {}).get("user-reported/chat") for r in suite}
             order = sorted(reported, key=lambda v: [int(n) for n in v[1:].split(".")])  # the data follows the names of its files, the page the versions
             first, last = order[0], order[-1]
-            wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, last)}  # the page names these two; a failed cell of another version is no matter
+            before = next(v for v in reversed(order[:-1]) if "top1" in (reported[v] or {}))
+            wrong = {v: str(reported[v]["n"] - reported[v]["top1"]) for v in (first, before, last)}  # the page names these three; a failed cell of another version is no matter
             picks = f"{newest['replay']['dev302']['off']['picks_per100']:.2f}"
             talk = newest["holdout_talk_chat"]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
             self.errors.append(f"site/data: not the data this check knows ({type(exc).__name__}: {exc})")
             return
         for rel, version in (("site/data/bench.json", last), ("site/data/kpi.json", newest["version"])):
             if version != self.accuracy:
                 self.errors.append(f"{rel}: the newest version is {version}, the accuracy tables of {MEMORY} are about {self.accuracy}")
-        self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，一路修到 {} 只剩 {} 句。", str(reported[last]["n"]), first, wrong[first], last, wrong[last])
+        self.place(INDEX, "使用者回報過的 {} 句真實錯字，從 {} 會錯 {} 句，到 {} 剩 {} 句，{} 是 {} 句。", str(reported[last]["n"]), first, wrong[first], before, wrong[before], last, wrong[last])
         self.place(INDEX, "<b>{} 次</b>", picks)
         self.place(INDEX, "保留集口語 {}%（{}／{} 句）", f"{talk['top1'] / talk['n'] * 100:.1f}", str(talk["top1"]), str(talk["n"]))
         table = re.search(r"<thead><tr><th>半邊</th>.*?(?=</tbody>|<h3)", self.read(MEMORY), re.S)
@@ -324,28 +362,31 @@ class Facts:
         if not heading:
             return
         self.breakdown = version = heading[1]
-        rows = self.table(heading)
+        whole = self.check_split(heading, version)
+        rows = self.table(re.compile(r'<h4>核心引擎的組成</h4>').search(self.read(MEMORY), heading.end()) or heading)
         if len(rows) != 6 or not rows[-1][0] == "合計" or not all(len(r) == 4 for r in rows):
             self.errors.append(f"{MEMORY}: the memory breakdown should be five stages and 合計, each with 4 cells")
             return
         total = rows[-1][2]
+        if whole and whole != total:
+            self.errors.append(f"{MEMORY}: 核心引擎 is {whole} MiB right after typing, its stages add up to {total}")
         if abs(sum(float(r[2]) for r in rows[:-1]) - float(total)) > 0.25:
             self.errors.append(f"{MEMORY}: the stages of the memory breakdown do not add up to {total}")
         for name, _, added, share in rows[:-1]:
             if abs(float(added) / float(total) * 100 - float(share.rstrip("%"))) > 0.2:
                 self.errors.append(f"{MEMORY}: {name} is {added} of {total} MiB, which is not {share}")
 
-        decimals = lambda cell: sorted(re.findall(r"\d+\.\d+(?:\.\d+)?", cell))  # noqa: E731  (versions too)
+        decimals = lambda cell: sorted(re.findall(r"\d+\.\d+(?:\.\d+)?|\d+(?=\s*Mi?B)", cell))  # noqa: E731  (versions too)
         for rel, title in (("README.md", f"### 記憶體組成（{version}）"), ("README.en.md", f"### Memory Breakdown ({version})")):
             text = self.read(rel)
             start = text.find(title + "\n")
+            start = text.find("#### ", start) if start >= 0 else start
             if start < 0:
                 self.errors.append(f"{rel}: no heading {title!r}")
                 continue
             table = re.compile(r"(?:^\|.*\n)+", re.M).search(text, start)
             copied = [[c.strip(" `*") for c in line.strip("|").split("|")] for line in table[0].splitlines()[2:]] if table else []
-            self.covered.setdefault(rel, []).append((start, table.end() if table else start + len(title)))
-            self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
+            self.covered.setdefault(rel, []).append(table.span() if table else (start, start + len(title)))
             if table:
                 self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
             if len(copied) != len(rows):
@@ -370,44 +411,48 @@ class Facts:
             self.place(MEMORY, f"{legend}：<strong>{{}} MiB</strong>（{{}}%）", added, share)
             self.place("site/data.css", ".mem-w-" + css + " { flex: {} 0", added)
 
-        # The figures in the text around the tables: the paragraph of how.html is the source.
-        text = self.first(
-            MEMORY,
-            rf"<p>({VERSION}) 預設<strong>記憶體優先.*?這次量到 ([\d.]+) 對 ([\d.]+) MiB.*?合計 <strong>([\d.]+) MiB</strong>；同條件下 ({VERSION}) 為 ([\d.]+) MiB"
-            rf".*?在 ({VERSION}) 時期.*?合計為 ([\d.]+) MiB，其中 ([\d.]+) MiB",
-            "the figures above the memory breakdown",
-        )
-        if not text:
-            return
+        # The figures in the text around the tables: how.html is the source.
         end = self.read(MEMORY).find("</p>", self.read(MEMORY).find('<p class="note">量測方法：', heading.end()))
         first = self.first(MEMORY, rf"<h3>記憶體（{VERSION}，", "the first memory table")
+        before = self.first(MEMORY, rf"（合計 <strong>[\d.]+ MiB</strong>；同條件下 ({VERSION}) 為 ([\d.]+) MiB）", "the engine of the version before")
         if first and end > first.start():  # the tables and the notes that explain them are the source; what they repeat is compared below
             self.covered.setdefault(MEMORY, []).append((first.start(), end))
-        named, rss, footprint, stated, before, was, oldest, resident, mapped = text.groups()
-        if (named, footprint, stated) != (version, total, total):
-            self.error(MEMORY, text.start(), f"the text has {named}, {footprint} and {stated} MiB, the table {version} and {total}")
-        runs = decimals(rows[-1][1])
-        if len(runs) == 4:
-            low, high, formal, bare = re.findall(r"\d+\.\d+", rows[-1][1])
-            self.place(MEMORY, "聊天預設三輪 {}–{} MiB，書面", low, high)
-            self.place(MEMORY, "MiB（中位 {} MiB），不載詞包", formal)
-            self.place(MEMORY, "MiB（中位 {} MiB）。", bare)
-        else:
-            self.errors.append(f"{MEMORY}: 合計 should give the range of the runs, the written setting and the one without packs, but has {', '.join(runs)}")
+        if not before:
+            return
+        self.place(MEMORY, "{} 預設<strong>記憶體優先", version)
         self.place(MEMORY, "下圖與下表是 {} 引擎", version)
-        self.place(MEMORY, "量測方法：取 {} App 內附的資料檔", version)
-        private = f"{float(resident) - float(mapped):.1f}"
+        self.place(MEMORY, "（合計 <strong>{} MiB</strong>；同條件下 {} 為 {} MiB）", total, *before.groups())
+        self.place(MEMORY, "量測方法：{} 的", version)
         self.place("README.md", "{} 預設「記憶體優先」", version)
-        self.place("README.md", "映射檔常駐是 `{} MiB`", "0")
-        self.place("README.md", "這次量到 `{}` 對 `{} MiB`", rss, total)
-        self.place("README.md", "以 {} App 內附的資料檔", version)
-        self.place("README.md", "同條件下 {} 為 `{} MiB`，同一支量測程式量 {} 的單次快照是 `{} MiB`，私有 `{}` 加映射檔 `{}`", before, was, oldest, resident, private, mapped)
+        self.place("README.md", "合計 `{} MiB`；同條件下 {} 為 `{} MiB`", total, *before.groups())
         self.place("README.en.md", "{} defaults to memory-first mode", version)
-        self.place("README.en.md", "the engine has `{} MiB` of mapped-file residency", "0")
-        self.place("README.en.md", "`{}` against `{} MiB` in this run", rss, total)
-        self.place("README.en.md", "shipped in the {} App", version)
-        self.place("README.en.md", "under the same setup {} is `{} MiB`, and the same probe's single snapshot of {} is `{} MiB` — `{}` private plus `{}` mapped files", before, was, oldest, resident, private, mapped)
-        self.place("site/benchmark.html", "（{} 預設記憶體優先，模型與詞庫檔不映射，合計 {} MiB；{} 同條件為 {} MiB；同一支量測程式量 {} 的單次快照是 {} MiB，其中 {} MiB", version, total, before, was, oldest, resident, mapped)
+        self.place("README.en.md", "`{} MiB` in total; under the same setup {} is `{} MiB`", total, *before.groups())
+        self.place("site/benchmark.html", "（{} 預設記憶體優先，模型與詞庫檔不映射，剛打完字合計 {} MiB；{} 同條件為 {} MiB）", version, total, *before.groups())
+
+    def check_split(self, heading: re.Match, version: str) -> str:
+        """The first table of the breakdown: the engine and the shell add up to the process, and both READMEs copy it. Returns the engine's figure right after typing."""
+        rows = self.table(heading)
+        if [r[0] for r in rows] != ["核心引擎", "介面與平台外殼", "整個輸入法程序"] or not all(len(r) == 4 and re.fullmatch(r"\d+\.\d", c) for r in rows for c in r[2:]):
+            self.errors.append(f"{MEMORY}: the first table of the memory breakdown should be 核心引擎, 介面與平台外殼 and 整個輸入法程序, each with 4 cells")
+            return ""
+        for column, when in ((2, "right after typing"), (3, "after a rest")):
+            engine, shell, whole = (float(r[column]) for r in rows)
+            if abs(engine + shell - whole) > 0.101:  # each is rounded to one decimal; the note under the tables allows 0.1
+                self.errors.append(f"{MEMORY}: {when} the engine and the shell are {engine} + {shell} MiB, the whole process {whole}")
+        for rel, title in (("README.md", f"### 記憶體組成（{version}）"), ("README.en.md", f"### Memory Breakdown ({version})")):
+            text = self.read(rel)
+            start = text.find(title + "\n")
+            table = re.compile(r"(?:^\|.*\n)+", re.M).search(text, start) if start >= 0 else None
+            if not table:
+                continue  # check_breakdown reports the heading
+            self.covered.setdefault(rel, []).extend([(start, start + len(title)), table.span()])  # not the text between them: nothing compares it
+            self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
+            self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
+            cells = [[cell.strip(" `*") for cell in line.strip("|").split("|")] for line in table[0].splitlines()[2:]]
+            copied = [[c for c in r[:2] if re.search(r"\d", c)] + r[2:] for r in cells]  # no figure belongs in the first two columns
+            if copied != [r[2:] for r in rows]:
+                self.errors.append(f"{rel}: the first table of the memory breakdown has {copied}, {MEMORY} has {[r[2:] for r in rows]}")
+        return rows[0][2]
 
     def check_wasm(self) -> None:
         """The try-out page is the source of what the engine in the browser takes; its scripts repeat the first figure."""
@@ -536,7 +581,7 @@ class Facts:
 
     def check(self) -> list[str]:
         self.check_version()
-        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown")):
+        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown"), (self.check_long_run, "the table of the long run"), (self.check_speed, "the speed table")):
             try:
                 tables()
             except (ValueError, IndexError) as exc:
