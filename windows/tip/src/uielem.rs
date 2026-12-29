@@ -547,14 +547,16 @@ fn still_matching(expected_gen: u64, expected_id: u32) -> bool {
 }
 
 /// Ends `ACTIVE` only if it still matches `(expected_gen, expected_id)` (never tearing down a newer
-/// replacement installed re-entrantly during a COM call). Returns `true` iff this call ended it.
+/// replacement installed re-entrantly during a COM call). Returns `true` iff this call ended it AND
+/// no synchronous re-entrancy occurred inside `EndUIElement`.
 fn end_if_matching(expected_gen: u64, expected_id: u32) -> bool {
     let taken = ACTIVE
         .try_with(|cell| {
             cell.try_borrow_mut().ok().and_then(|mut g| {
                 if g.gen == expected_gen && g.active.as_ref().is_some_and(|a| a.elem_id == expected_id) {
                     g.gen = g.gen.wrapping_add(1);
-                    g.active.take()
+                    let gen_after_take = g.gen;
+                    g.active.take().map(|active| (active, gen_after_take))
                 } else {
                     None
                 }
@@ -562,14 +564,14 @@ fn end_if_matching(expected_gen: u64, expected_id: u32) -> bool {
         })
         .ok()
         .flatten();
-    if let Some(active) = taken {
+    if let Some((active, gen_after_take)) = taken {
         bump_hide_gen_and_cancel();
         active.elem.clear_cache();
         // SAFETY: `ACTIVE` borrow is already dropped; `elem_id` was validated != `TF_INVALID_UIELEMENTID`.
         unsafe {
             let _ = active.mgr.EndUIElement(active.elem_id);
         }
-        true
+        active_gen() == gen_after_take && !has_active()
     } else {
         false
     }
@@ -639,21 +641,33 @@ pub fn update_or_begin(
     }
 
     // Check whether we already have an active UIElement on this same `ITfUIElementMgr`.
+    // For `Existing::Same`, bump `g.gen` immediately so a synchronous re-entrant `update_or_begin()`
+    // on the exact same `ITfUIElementMgr` advances the generation and marks any outer call `Decision::Stale`.
     enum Existing {
         Same { elem: ComObject<CandUIElement>, elem_id: u32, host_hides_d2d: bool, gen: u64 },
-        Different,
+        Different { active: Active, gen_after_take: u64 },
         None,
     }
     let existing = ACTIVE
-        .try_with(|cell| match cell.try_borrow() {
-            Ok(g) => match g.active.as_ref() {
-                Some(a) if a.mgr.as_raw() == mgr.as_raw() => Existing::Same {
-                    elem: a.elem.clone(),
-                    elem_id: a.elem_id,
-                    host_hides_d2d: a.host_hides_d2d,
-                    gen: g.gen,
-                },
-                Some(_) => Existing::Different,
+        .try_with(|cell| match cell.try_borrow_mut() {
+            Ok(mut g) => match g.active.as_ref() {
+                Some(a) if a.mgr.as_raw() == mgr.as_raw() => {
+                    g.gen = g.gen.wrapping_add(1);
+                    let my_gen = g.gen;
+                    let a = g.active.as_ref().expect("checked Some above");
+                    Existing::Same {
+                        elem: a.elem.clone(),
+                        elem_id: a.elem_id,
+                        host_hides_d2d: a.host_hides_d2d,
+                        gen: my_gen,
+                    }
+                }
+                Some(_) => {
+                    g.gen = g.gen.wrapping_add(1);
+                    let gen_after_take = g.gen;
+                    let active = g.active.take().expect("checked Some above");
+                    Existing::Different { active, gen_after_take }
+                }
                 None => Existing::None,
             },
             Err(_) => Existing::None,
@@ -683,8 +697,16 @@ pub fn update_or_begin(
             }
             return if host_hides_d2d { Decision::HostDraws } else { Decision::DrawD2D };
         }
-        Existing::Different => {
-            end_active();
+        Existing::Different { active, gen_after_take } => {
+            bump_hide_gen_and_cancel();
+            active.elem.clear_cache();
+            // SAFETY: `ACTIVE` borrow is dropped; `elem_id` was validated != `TF_INVALID_UIELEMENTID`.
+            unsafe {
+                let _ = active.mgr.EndUIElement(active.elem_id);
+            }
+            if active_gen() != gen_after_take || has_active() {
+                return Decision::Stale;
+            }
         }
         Existing::None => {}
     }
@@ -1340,5 +1362,116 @@ mod tests {
         }
         end_active();
         assert_eq!(*m_rep.end_calls.borrow(), vec![200]);
+
+        // 6. Same-ITfUIElementMgr nested `update_or_begin()` during UpdateUIElement (both Ok and Err):
+        //    Existing::Same MUST bump `ACTIVE.gen` so outer call returns `Decision::Stale` and never
+        //    tears down the live inner update on outer Err or overwrites D2D on outer Ok.
+        #[derive(Clone, Copy)]
+        enum SameMgrMode {
+            Normal,
+            NestedUpdateReturnOk,
+            NestedUpdateReturnErr,
+            ReenterEndDuringEnd,
+        }
+        #[implement(ITfUIElementMgr)]
+        struct SameMgr {
+            mode: Cell<SameMgrMode>,
+            host_draws: Cell<bool>,
+            self_iface: RefCell<Option<ITfUIElementMgr>>,
+            end_calls: RefCell<Vec<u32>>,
+        }
+        impl ITfUIElementMgr_Impl for SameMgr_Impl {
+            fn BeginUIElement(
+                &self,
+                _pelement: Ref<'_, ITfUIElement>,
+                pbshow: *mut BOOL,
+                pdwuielementid: *mut u32,
+            ) -> Result<()> {
+                // SAFETY: valid test out pointers.
+                unsafe {
+                    *pbshow = BOOL::from(!self.host_draws.get());
+                    *pdwuielementid = 300;
+                }
+                Ok(())
+            }
+            fn UpdateUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                match self.mode.get() {
+                    SameMgrMode::NestedUpdateReturnOk => {
+                        self.mode.set(SameMgrMode::Normal);
+                        let me = self.self_iface.borrow().clone().unwrap();
+                        let inner = vec![w("同Mgr新版")];
+                        let want = if self.host_draws.get() { Decision::HostDraws } else { Decision::DrawD2D };
+                        assert_eq!(update_or_begin(Some(&me), &inner, 0, 0, None), want);
+                        Ok(())
+                    }
+                    SameMgrMode::NestedUpdateReturnErr => {
+                        self.mode.set(SameMgrMode::Normal);
+                        let me = self.self_iface.borrow().clone().unwrap();
+                        let inner = vec![w("同Mgr保活")];
+                        assert_eq!(update_or_begin(Some(&me), &inner, 0, 0, None), Decision::HostDraws);
+                        Err(Error::from_hresult(E_FAIL))
+                    }
+                    SameMgrMode::ReenterEndDuringEnd => Err(Error::from_hresult(E_FAIL)),
+                    SameMgrMode::Normal => Ok(()),
+                }
+            }
+            fn EndUIElement(&self, dwuielementid: u32) -> Result<()> {
+                self.end_calls.borrow_mut().push(dwuielementid);
+                if matches!(self.mode.get(), SameMgrMode::ReenterEndDuringEnd) {
+                    self.mode.set(SameMgrMode::Normal);
+                    // Simulate synchronous re-entrant Deactivate / end_active() inside EndUIElement.
+                    end_active();
+                }
+                Ok(())
+            }
+            fn GetUIElement(&self, _dwuielementid: u32) -> Result<ITfUIElement> {
+                Err(Error::from_hresult(E_NOTIMPL))
+            }
+            fn EnumUIElements(&self) -> Result<IEnumTfUIElements> {
+                Err(Error::from_hresult(E_NOTIMPL))
+            }
+        }
+
+        // 6a. Same-mgr nested update during HostDraws initial UpdateUIElement returning Ok -> outer returns Stale.
+        let sm_obj = ComObject::new(SameMgr {
+            mode: Cell::new(SameMgrMode::NestedUpdateReturnOk),
+            host_draws: Cell::new(true),
+            self_iface: RefCell::new(None),
+            end_calls: RefCell::new(Vec::new()),
+        });
+        let sm_iface: ITfUIElementMgr = sm_obj.to_interface();
+        *sm_obj.self_iface.borrow_mut() = Some(sm_iface.clone());
+        assert_eq!(update_or_begin(Some(&sm_iface), &items, 0, 0, None), Decision::Stale);
+        assert!(has_active());
+        assert!(sm_obj.end_calls.borrow().is_empty());
+        unsafe {
+            assert_eq!(active_element_for_test().unwrap().GetString(0).unwrap().to_string(), "同Mgr新版");
+        }
+
+        // 6b. Same-mgr nested update during Existing::Same UpdateUIElement returning Err -> outer returns Stale, keeps live element.
+        sm_obj.mode.set(SameMgrMode::NestedUpdateReturnErr);
+        assert_eq!(update_or_begin(Some(&sm_iface), &items, 0, 0, None), Decision::Stale);
+        assert!(has_active(), "stale outer Err must NOT end the live same-mgr nested update");
+        assert!(sm_obj.end_calls.borrow().is_empty());
+        unsafe {
+            assert_eq!(active_element_for_test().unwrap().GetString(0).unwrap().to_string(), "同Mgr保活");
+        }
+
+        // 6c. Re-entrant end_active() inside EndUIElement triggered by failing UpdateUIElement -> returns Stale (not DrawD2D).
+        sm_obj.mode.set(SameMgrMode::ReenterEndDuringEnd);
+        assert_eq!(update_or_begin(Some(&sm_iface), &items, 0, 0, None), Decision::Stale);
+        assert!(!has_active());
+        assert_eq!(*sm_obj.end_calls.borrow(), vec![300]);
+
+        // 6d. Existing::Different re-entrant end_active() inside EndUIElement -> returns Stale without calling BeginUIElement on new mgr.
+        sm_obj.mode.set(SameMgrMode::Normal);
+        assert_eq!(update_or_begin(Some(&sm_iface), &items, 0, 0, None), Decision::HostDraws);
+        sm_obj.mode.set(SameMgrMode::ReenterEndDuringEnd);
+        let m_never = ReentrantMgr::new(ReenterMode::NormalHostDraws, None);
+        let iface_never: ITfUIElementMgr = m_never.to_interface();
+        assert_eq!(update_or_begin(Some(&iface_never), &items, 0, 0, None), Decision::Stale);
+        assert!(!has_active(), "re-entrancy in Existing::Different EndUIElement must abort before BeginUIElement");
+        assert_eq!(m_never.update_calls.get(), 0);
+        *sm_obj.self_iface.borrow_mut() = None;
     }
 }

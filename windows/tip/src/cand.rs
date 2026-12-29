@@ -1928,6 +1928,10 @@ pub struct PresentResult {
     /// UIElement decision when `v.selected.is_some()` and `mgr.is_some()`, used by `TextService` to track
     /// whether the host draws candidate UI (`Decision::HostDraws`) or expects TIP D2D (`Decision::DrawD2D`).
     pub ui_decision: Option<uielem::Decision>,
+    /// True iff `uielem::update_or_begin` returned `Decision::Stale` because a synchronous re-entrant host
+    /// callback already hid, cleared, or replaced the UIElement; callers must treat this call as a no-op
+    /// and skip failure teardown (`SEC-SM-01` / `end_own_composition`).
+    pub stale: bool,
 }
 
 /// Presents `v` through `ITfUIElementMgr` (when `selected.is_some()`) and/or the DLL's D2D popup,
@@ -1958,7 +1962,7 @@ pub fn present_ui_with_options(
             // Re-entrant host callback already hid, cleared, or replaced the UIElement; zero & drop `v`
             // without overwriting the newer thread UI state or updating `host_draws_ui`.
             drop(v);
-            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None };
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None, stale: true };
         }
         if mgr.is_some() {
             ui_decision = Some(decision);
@@ -1971,7 +1975,7 @@ pub fn present_ui_with_options(
                 drop(v);
                 None
             };
-            return PresentResult { visible: true, needs_retry: false, retained, ui_decision };
+            return PresentResult { visible: true, needs_retry: false, retained, ui_decision, stale: false };
         }
         suppress_cand_fallback_d2d
     } else {
@@ -1982,7 +1986,7 @@ pub fn present_ui_with_options(
         hide_d2d_only();
         uielem::end_active();
         drop(v);
-        return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision };
+        return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision, stale: false };
     }
     let drawn = show_with_action(&v, on_action);
     let needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none());
@@ -1992,7 +1996,7 @@ pub fn present_ui_with_options(
         drop(v);
         None
     };
-    PresentResult { visible: drawn, needs_retry, retained, ui_decision }
+    PresentResult { visible: drawn, needs_retry, retained, ui_decision, stale: false }
 }
 
 /// Presents `v` through `ITfUIElementMgr` / D2D without D2D suppression (used by tests).
