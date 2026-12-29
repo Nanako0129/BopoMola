@@ -1174,6 +1174,63 @@ fn screens(e: &mut Engine, left: &str, script: &str) -> (Vec<String>, String) {
     (pre, commit)
 }
 
+#[test]
+fn a_medial_typed_after_the_final_still_belongs_to_the_syllable() {
+    let mut e = app();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for order in ["2 j 0", "2 0 j"] {
+            for (tone, reading) in [("_", "ㄉㄨㄢ"), ("3", "ㄉㄨㄢˇ"), ("4", "ㄉㄨㄢˋ")] {
+                let (pre, sent) = screens(&mut e, "", &format!("{order} {tone}"));
+                assert_eq!(pre[2], "ㄉㄨㄢ", "{order} scheme={scheme}");
+                assert_eq!(e.syllables(), [reading], "{order} {tone} scheme={scheme}");
+                assert!(sent.is_empty());
+                if tone == "_" {
+                    assert_eq!(pre[3], "端");
+                }
+            }
+        }
+    }
+    for (keys, reading) in [("1 0 u _", "ㄅㄧㄢ"), ("2 0 u 3", "ㄉㄧㄢˇ"), ("5 0 j _", "ㄓㄨㄢ")] {
+        screens(&mut e, "", keys);
+        assert_eq!(e.syllables(), [reading], "{keys}");
+    }
+    let (pre, _) = screens(&mut e, "", "2 0 j BS j _");
+    assert_eq!(pre, ["ㄉ", "ㄉㄢ", "ㄉㄨㄢ", "ㄉㄢ", "ㄉㄨㄢ", "端"]);
+    screens(&mut e, "", "s u 3 c l 3 2 0 j _");
+    assert_eq!(e.syllables(), ["ㄋㄧˇ", "ㄏㄠˇ", "ㄉㄨㄢ"]);
+    e.set_prediction(true).unwrap();
+    e.reset(ResetMode::Discard);
+    let ordered = run(&mut e, "2 j 0 Down");
+    e.reset(ResetMode::Discard);
+    let reordered = run(&mut e, "2 0 j Down");
+    assert!(!ordered.candidates.is_empty());
+    assert_eq!(reordered.candidates, ordered.candidates);
+    assert_eq!(reordered.preedit, ordered.preedit);
+}
+
+#[test]
+fn reordered_medials_leave_real_numbers_and_explicit_modes_alone() {
+    let mut e = app();
+    for (left, keys, expected) in [
+        ("", "2 0 j i 3", "20我"), ("", "2 0 u 4", "20億"),
+        ("", "2 0 2 6 s u 0 6", "2026年"), ("", "9 2 u 0 3", "9點"),
+        ("", "2 0 0 j _", "200屋"), ("第", "2 0 j _", "20屋"),
+        ("", "0 2 j _", "0督"), ("", "0 j 2 _", "0督"), ("", "1 2 0 j _", "120屋"),
+        ("", "2 8 u 3", "28以"), ("", "2 0 j 0 4", "20萬"),
+    ] {
+        let (pre, _) = screens(&mut e, left, keys);
+        assert_eq!(pre.last().unwrap(), expected, "{left} {keys}");
+    }
+    e.set_english_raw_preedit(true).unwrap();
+    let (pre, _) = screens(&mut e, "", "2 0 j _");
+    assert_eq!(pre[2], "20j");
+    assert_eq!(pre[3], "端");
+    e.set_english_raw_preedit(false).unwrap();
+    e.set_english_reversal_guard(false).unwrap();
+    assert_eq!(screens(&mut e, "", "2 0 j _").0[3], "20屋");
+}
+
 /// A hurried syllable (two keys swapped) that starts on a digit-alphabet key reads as the syllable the person meant, every key's screen included.
 /// Pinned, not wished away: the three at the sentence start that stay numbers (the next test).
 #[test]

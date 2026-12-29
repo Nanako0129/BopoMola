@@ -70,15 +70,30 @@ impl Engine {
         // initial, so taking only the longest tail can swallow it or miss the split entirely.
         let mut best = None;
         let mut above = 3;
+        let mut ordered = true;
         let mut syl = TONE_MARKS[tone].to_string();
         for (at, ch) in keys.char_indices().rev().take(3) {
             let Some((col, sym)) = Layout::Standard.symbol_of(ch) else { break };
-            if col >= above || at < 2 {
+            if at < 2 {
                 break;
             }
+            ordered &= col < above;
             above = col;
-            syl.insert(0, sym);
             let (word, tail) = keys.split_at(at);
+            if ordered {
+                syl.insert(0, sym);
+            } else {
+                // A known word followed by an unfinished Zhuyin pair can
+                // take the late medial too. Leave visible English runs alone.
+                if in_run {
+                    break;
+                }
+                let &[a, b, c] = tail.as_bytes() else {
+                    continue;
+                };
+                let Some(base) = self.with_late_medial(a as char, b as char, c as char) else { break };
+                syl = base + TONE_MARKS[tone];
+            }
             if !word.bytes().all(|b| b.is_ascii_alphabetic()) || (tail.len() == 1 && (tone == 0 || ch.is_ascii_digit())) {
                 continue;
             }

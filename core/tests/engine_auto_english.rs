@@ -85,6 +85,8 @@ fn an_english_word_does_not_take_the_first_zhuyin_syllable_with_it() {
             ("h i s u 3", "hi", "ㄋㄧˇ"),
             ("h e l l o 1 0 _", "hello", "ㄅㄢ"),
             ("h e l l o 1 0 4", "hello", "ㄅㄢˋ"),
+            ("h e l l o 2 0 j _", "hello", "ㄉㄨㄢ"),
+            ("o k 2 0 j 4", "ok", "ㄉㄨㄢˋ"),
             ("t e s t j i 3", "test", "ㄨㄛˇ"),
             ("t e s t 5 k 4", "test", "ㄓㄜˋ"),
             ("t e s t 2 k 7", "test", "ㄉㄜ˙"),
@@ -115,6 +117,7 @@ fn word_boundaries_respect_explicit_english_and_whole_words() {
     for (keys, word) in [
         ("f e e l", "feel"), ("k e e p", "keep"), ("t e s t", "test"), ("m e e t i n g", "meeting"),
         ("S-w i n 1 0", "Win10"), ("S-w i n d o w s 8", "Windows8"), ("r u s t 8", "rust8"),
+        ("S-g i t S-h u b 2 0 j", "GitHub20j"),
         ("S-r u s t 3", "Rust3"), ("S-a 1 2 3", "A123"), ("S-g t a 6", "Gta6"),
     ] {
         e.reset(ResetMode::Discard);

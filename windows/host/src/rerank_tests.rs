@@ -1853,6 +1853,17 @@ fn w3_mixed_english_digits_and_run_utf16_forwarding() {
     engine::release(a);
     check(type_keys(a, "1 0 4").preedit == w("辦"), "the preview still takes a fourth tone");
     engine::release(a);
+
+    let swapped = type_keys(a, "2 0 j");
+    check(
+        swapped.preedit == w("ㄉㄨㄢ") && swapped.unfinished_span_utf16_start == 0
+            && swapped.unfinished_span_utf16_len == 3 && swapped.commit.is_empty(),
+        "a final typed before the medial stays in one unfinished syllable",
+    );
+    check(type_keys(a, "space").preedit == w("端"), "Space closes the reordered syllable");
+    engine::release(a);
+    check(type_keys(a, "2 0 j i 3").preedit == w("20我"), "more symbols can confirm a numeric prefix");
+    engine::release(a);
 }
 
 #[test]
