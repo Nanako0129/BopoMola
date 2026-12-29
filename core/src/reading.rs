@@ -367,9 +367,63 @@ pub struct ReadingDecode {
     /// Evaluation only (`with_table`, the CLI's `--reading-table`): replaces the whole of `logp` for the pairs of the lexicon; a pair the table lacks
     /// is 0. Keyed by (syllable id, character). `None` in the engine and in every shipping path.
     table: Option<HashMap<(u32, char), f64>>,
+    /// Whether the table came from `load-derived.sjld` (`from_parts`) and not from the text.
+    from_file: bool,
+}
+
+/// What a `ReadingDecode` of all three steps holds besides the exemptions, as lists: `floor_mc` and `mass` ascending by (syllable id, character), `norm` by
+/// syllable id. The form `load-derived.sjld` stores (docs/spec/load-derived-binary.md).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Parts {
+    pub floor_mc: Vec<(u32, char, f64)>,
+    pub no_count: Option<f64>,
+    pub mass: Vec<(u32, char, f64)>,
+    pub norm: Vec<(u32, f64)>,
 }
 
 impl ReadingDecode {
+    /// The table that has these parts, all three steps done; `with_exempt` gives it the exemptions, which the steps have read already.
+    pub fn from_parts(p: Parts) -> ReadingDecode {
+        let pairs = |v: Vec<(u32, char, f64)>| v.into_iter().map(|(syl, c, t)| ((syl, c), t)).collect();
+        ReadingDecode {
+            floor_mc: pairs(p.floor_mc),
+            no_count: p.no_count,
+            exempt: HashSet::new(),
+            exempt_sha8: String::new(),
+            mass: pairs(p.mass),
+            mass_built: true,
+            norm: p.norm.into_iter().collect(),
+            norm_built: true,
+            table: None,
+            from_file: true,
+        }
+    }
+
+    pub fn parts(&self) -> Parts {
+        let pairs = |m: &HashMap<(u32, char), f64>| {
+            let mut v: Vec<(u32, char, f64)> = m.iter().map(|(&(syl, c), &t)| (syl, c, t)).collect();
+            v.sort_unstable_by_key(|&(syl, c, _)| (syl, c));
+            v
+        };
+        let mut norm: Vec<(u32, f64)> = self.norm.iter().map(|(&syl, &k)| (syl, k)).collect();
+        norm.sort_unstable_by_key(|&(syl, _)| syl);
+        Parts { floor_mc: pairs(&self.floor_mc), no_count: self.no_count, mass: pairs(&self.mass), norm }
+    }
+
+    /// Whether the two tables answer alike: the same steps, exemptions and parts, every number bit for bit. Where they came from does not count.
+    pub fn same_bits(&self, o: &ReadingDecode) -> bool {
+        let bits = |p: Parts| {
+            let pairs = |v: Vec<(u32, char, f64)>| v.into_iter().map(|(syl, c, t)| (syl, c, t.to_bits())).collect::<Vec<_>>();
+            (pairs(p.floor_mc), p.no_count.map(f64::to_bits), pairs(p.mass), p.norm.into_iter().map(|(syl, k)| (syl, k.to_bits())).collect::<Vec<_>>())
+        };
+        self.table.is_none() && o.table.is_none() && self.exempt == o.exempt && self.tag() == o.tag() && bits(self.parts()) == bits(o.parts())
+    }
+
+    /// Where the table came from (docs/spec/load-derived-binary.md §5): `file` or `text`.
+    pub fn source(&self) -> &'static str {
+        if self.from_file { "file" } else { "text" }
+    }
+
     pub fn new(lex: &Lexicon, base_text: &str) -> ReadingDecode {
         Self::new_from_reader(lex, base_text.as_bytes()).expect("a byte slice is valid UTF-8 and reads without error")
     }
@@ -378,7 +432,7 @@ impl ReadingDecode {
     /// same table, bit for bit; an error of the reader (the file is not UTF-8, an I/O error) is returned, also when no character needs the rows.
     pub fn new_from_reader(lex: &Lexicon, base: impl BufRead) -> std::io::Result<ReadingDecode> {
         let (floor_mc, no_count) = build_floor_mc(lex, base)?;
-        Ok(ReadingDecode { floor_mc, no_count, exempt: HashSet::new(), exempt_sha8: String::new(), mass: HashMap::new(), mass_built: false, norm: HashMap::new(), norm_built: false, table: None })
+        Ok(ReadingDecode { floor_mc, no_count, exempt: HashSet::new(), exempt_sha8: String::new(), mass: HashMap::new(), mass_built: false, norm: HashMap::new(), norm_built: false, table: None, from_file: false })
     }
 
     /// Evaluation only: replaces the built-in t by `text`, one `character TAB reading TAB t` row per line (the format of `dump_table`), t being the value

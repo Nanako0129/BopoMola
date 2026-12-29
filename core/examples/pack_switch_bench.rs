@@ -79,7 +79,7 @@ static PACKIMG_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 /// docs/spec/models.md §2.4: `mmap` with a `bigram.sjli` beside the model).
 fn predidx_seen(e: &Engine) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| eprintln!("predidx: source={}\ncapped: source={}\npackimg: source={}\nlmidx: source={}", e.predidx_source(), e.capped_source(), e.packimg_source(), e.lmidx_source()));
+    ONCE.call_once(|| eprintln!("predidx: source={}\ncapped: source={}\npackimg: source={}\nreading: source={}\nword-boost: source={}\nlmidx: source={}", e.predidx_source(), e.capped_source(), e.packimg_source(), e.reading_source(), e.word_boost_source(), e.lmidx_source()));
     PACKIMG_SEEN.fetch_or(match e.packimg_source() { "mmap" => 1, "mixed" => 3, _ => 2 }, std::sync::atomic::Ordering::Relaxed);
     PREDIDX_SEEN.fetch_or(if e.predidx_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
     CAPPED_SEEN.fetch_or(if e.capped_source() == "mmap" { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);

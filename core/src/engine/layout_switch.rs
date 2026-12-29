@@ -55,7 +55,7 @@ engine_fields! {
         shift_punct backtick_key shift_letter space_behavior key_scheme vertical_expand punct_layout sym_menu symbol_menu_override letter_select full_width half_punct_mask abbr cand_len_cap scan_gate
         pred_async pred_model pred_catch_ups recur_on pool_recur_on learning learning_read newword subspans eps_global eps_sinit learner store user user_score
         marking_on write_failed must_rewrite faded keep_owed forgotten clear_owed last_full appended today learn_panic forget_panic tinylm colloquial
-        reading_decode word_boost word_boost_file word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english
+        reading_decode word_boost word_boost_file word_boost_source derived derived_error word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english
         english_raw_preedit english_overwrite english_key_order english_reversal_guard english_lower_first ascii auto_on auto_table auto_params fuzzy tone3 digit_table mixed mixed_bonus en_index en_complete
         digit_cache en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
         table_thread full_width_keys;

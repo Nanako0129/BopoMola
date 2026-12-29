@@ -34,11 +34,12 @@ fn from_files_in(data: &Path, pack_dir: &Path, mask: u32) -> Engine {
 }
 
 /// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
-/// prove nothing.
+/// prove nothing. The same for the reading table and the checks of the boost tables (`load-derived.sjld`).
 #[test]
 fn the_mapped_run_reads_the_packs_from_their_file() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
-        assert_eq!(from_files(&packs(), PACK_DEFAULT).packimg_source(), "mmap");
+        let e = from_files(&packs(), PACK_DEFAULT);
+        assert_eq!((e.packimg_source(), e.reading_source(), e.word_boost_source()), ("mmap", "file", "file"));
     }
 }
 

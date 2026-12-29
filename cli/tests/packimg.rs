@@ -26,7 +26,7 @@ fn links(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for f in std::fs::read_dir(from).unwrap() {
         let f = f.unwrap();
-        if !["sjlx", "sjpi", "sjpk"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
+        if !["sjlx", "sjpi", "sjpk", "sjld"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
             std::os::unix::fs::symlink(f.path(), to.join(f.file_name())).unwrap();
         }
     }

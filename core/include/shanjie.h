@@ -73,7 +73,7 @@
  *    shanjie_engine_new / _new_packs map it read-only instead of building the lexicon from bopomola-data.txt, overlay-add.tsv,
  *    sandhi-add.tsv and names-add.tsv; a file that fails a check, was built with other settings, or whose header records a size
  *    of one of those texts or variant-order.tsv that differs from the file in data_dir fails with 3 (never the texts instead).
- *    The texts must stay: their sizes are compared, and shanjie_engine_load_lm and the reading table read them. While anything still holds the mapping
+ *    The texts must stay: their sizes are compared, and shanjie_engine_load_lm reads them (the reading table and the word-boost checks too, without load-derived.sjld below). While anything still holds the mapping
  *    (the engine, or a handle that can outlive it: ShanjieShared, ShanjiePredJob, ShanjieRerankJob when it carries the colloquial
  *    term), it must not be truncated or rewritten in place; replace it as the data files above (rename on Unix, after release on
  *    Windows). No function or parameter changes.
@@ -83,12 +83,18 @@
  *    through `BlockFile` + the shared 4 KiB `BlockCache`. Any failed check, a binding that differs (lexicon-core.sjlx, the model,
  *    or the kn.sjkn or classes.sjc beside the model, there or not), or an always-on lexicon that was not mapped from lexicon-core.sjlx fails with 3 (never a build instead).
  *    The no-truncate/no-rewrite-in-place caller contract is the same as lexicon-core.sjlx above. No function or parameter changes.
+ *  - data_dir may hold load-derived.sjld (the reading table and the checks of the word-boost tables precompiled,
+ *    docs/spec/load-derived-binary.md): when it is not there, both are worked out from bopomola-data.txt as before; when it is there and
+ *    any check of it fails, or the always-on lexicon was not mapped from lexicon-core.sjlx, the engine is made and
+ *    shanjie_engine_load_lm fails with 3 (never the text instead). A boost table or a std-exempt.tsv other than the one it was made
+ *    with is no failure: that part is worked out from the text. It is read whole when the engine is made and closed. No function or
+ *    parameter changes.
  *  - data_dir must hold variant-order.tsv (docs/spec/decoder.md §2.3): `reading TAB less-typed spelling TAB more-typed spelling TAB source` rows that keep the
  *    less-typed spelling's lexicon score below the more-typed one's (the candidate window and the decoder both follow; in the window a less-typed spelling
  *    the user taught keeps its learned place). shanjie_engine_new / _new_packs read it into the lexicon: missing, unreadable, malformed, or a row naming a
  *    spelling the lexicon lacks under that reading fails with 3. shanjie_engine_load_lm reads it again: missing, unreadable or malformed fails with 3 (its
  *    rows were checked against the lexicon at creation). No switch or setting.
- *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with bopomola-data.txt, to build the
+ *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with bopomola-data.txt or load-derived.sjld, to make the
  *    reading table of the n-gram decoder (every single-character word's path score gains a term for a rare reading of that character;
  *    the rows of std-exempt.tsv, syllable TAB character, are readings that cost nothing). Missing, unreadable or malformed, the load fails with 3,
  *    never a silent decoder without the exemptions. The term has no switch or setting of its own.
@@ -1035,7 +1041,8 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 //   bopomola-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except bopomola-data.txt
 //   when the reading table cannot be reused and is built again (line by line), and bopomola-data.txt, overlay-add.tsv and names-add.tsv
 //   (line by line) when word-boost.tsv no longer holds the bytes the source engine read, to check its rows against them again (a pack's boost
-//   table is checked against bopomola-data.txt and overlay-add.tsv, line by line, at every call). The prediction index, the digit and word tables are built again for the layer. Every step must
+//   table is checked against bopomola-data.txt and overlay-add.tsv, line by line, at every call). None of these texts is read for a table, reading or
+//   boost, that the load-derived.sjld the source engine loaded has; this call does not open that file. The prediction index, the digit and word tables are built again for the layer. Every step must
 //   succeed: any failure returns non-zero with *out NULL and no engine (never one without a model). Codes as shanjie_engine_new_packs:
 //   1 shared or out NULL (or packs_dir NULL with a non-zero mask); 2 layout or packs out of range, or packs_dir not UTF-8; 3 a
 //   file cannot be read or parsed; 4 internal. The new engine is in the state new_packs plus the three load calls leave: default

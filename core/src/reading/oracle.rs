@@ -194,6 +194,6 @@ fn with_mass(mut me: ReadingDecode, lex: &Lexicon, base: impl BufRead) -> std::i
 /// The table of `engine::load_reading_decode`, built the old way from the text of `bopomola-data.txt` and of the exemption list.
 pub(super) fn built(lex: &Lexicon, base: &str, exempt: &str) -> ReadingDecode {
     let (floor_mc, no_count) = build_floor_mc(lex, base.as_bytes()).unwrap();
-    let rd = ReadingDecode { floor_mc, no_count, exempt: HashSet::new(), exempt_sha8: String::new(), mass: HashMap::new(), mass_built: false, norm: HashMap::new(), norm_built: false, table: None };
+    let rd = ReadingDecode { floor_mc, no_count, exempt: HashSet::new(), exempt_sha8: String::new(), mass: HashMap::new(), mass_built: false, norm: HashMap::new(), norm_built: false, table: None, from_file: false };
     with_mass(rd.with_exempt(exempt).unwrap(), lex, base.as_bytes()).unwrap().with_syllable_norm(lex)
 }

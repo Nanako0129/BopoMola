@@ -2683,6 +2683,64 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `shanjie-eval loadderived build --lexicon DIR --packs DIR --out FILE` (docs/spec/load-derived-binary.md §5): the reading table and the checks of the
+/// word-boost tables, made from the folder's `lexicon-core.sjlx` and text files, checked and written through a new file renamed over the output.
+/// `shanjie-eval loadderived check --lexicon DIR --packs DIR --lm FILE [--exact]`: whether engines made from these folders use the file and it says what the
+/// text says, with `--exact` bit for bit; prints a line for each set of packs.
+fn run_load_derived(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: shanjie-eval loadderived build --lexicon DIR --packs DIR --out FILE | shanjie-eval loadderived check --lexicon DIR --packs DIR --lm FILE [--exact]";
+    let mut it = args.iter();
+    let building = match it.next().map(String::as_str) {
+        Some("build") => true,
+        Some("check") => false,
+        _ => return Err(USAGE.into()),
+    };
+    let (mut out, mut dir, mut packs, mut lm, mut exact) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, false);
+    while let Some(a) = it.next() {
+        let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
+        match a.as_str() {
+            "--out" if building => out = Some(val()?),
+            "--lm" if !building => lm = Some(val()?),
+            "--exact" if !building => exact = true,
+            "--lexicon" => dir = Some(val()?),
+            "--packs" => packs = Some(val()?),
+            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+        }
+    }
+    let (dir, packs) = (dir.ok_or(USAGE)?, packs.ok_or(USAGE)?);
+    if !building {
+        for c in core::load_derived::check_folder(&dir, &packs, &lm.ok_or(USAGE)?, exact).map_err(|e| format!("loadderived: {e}"))? {
+            eprintln!("loadderived: packs={} reading=file word-boost=file pairs={} differing_bits={} max_diff={:e} keys=same", c.mask, c.pairs, c.differing, c.max_diff);
+        }
+        return Ok(());
+    }
+    let out = out.ok_or(USAGE)?;
+    // The output may be none of the files it is made from, by any name: a finished write would replace it.
+    if let Ok(o) = out.canonicalize() {
+        // A folder that cannot be listed stops the build: what is in it could be the output.
+        let mut inputs = Vec::new();
+        for d in [&dir, &packs] {
+            for e in std::fs::read_dir(d).map_err(|e| format!("loadderived: an input folder cannot be listed ({:?})", e.kind()))? {
+                inputs.push(e.map_err(|e| format!("loadderived: an input folder cannot be listed ({:?})", e.kind()))?.path());
+            }
+        }
+        // An older output is no input: known by its name, a broken one too, or under another name by its first bytes.
+        let output = |p: &Path| {
+            let mut head = [0; 8];
+            p.file_name().is_some_and(|n| n == core::engine::LOAD_DERIVED_BIN_FILE) || std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *core::load_derived::MAGIC)
+        };
+        if inputs.iter().any(|p| p.canonicalize().is_ok_and(|p| p == o) && !output(p)) {
+            return Err("loadderived: --out is one of the input files".into());
+        }
+    }
+    let image = core::load_derived::build_image(&dir, &packs).map_err(|e| format!("loadderived: {e}"))?;
+    // The writer's message has the name the caller gave: the file's own stands for it.
+    let given = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("loadderived: {}", e.replacen(&given, core::engine::LOAD_DERIVED_BIN_FILE, 1)))?;
+    eprintln!("loadderived: wrote {} ({} bytes)", core::engine::LOAD_DERIVED_BIN_FILE, image.len());
+    Ok(())
+}
+
 /// `shanjie-eval lmidx build --lm FILE --out FILE` (docs/spec/models.md §2.4): the word offsets and back-off weights of the model FILE,
 /// computed by the engine's parse of it (a `.sjli` already beside the model, stale or not, is never read), checked like a load, written to
 /// the output through a new file renamed over it, and the written file checked once more by a load of the model with it.
@@ -2755,6 +2813,9 @@ fn run() -> Result<(), String> {
     }
     if all.first().map(String::as_str) == Some("packimg") {
         return run_packimg(&all[1..]);
+    }
+    if all.first().map(String::as_str) == Some("loadderived") {
+        return run_load_derived(&all[1..]);
     }
     if all.iter().any(|a| a == "--pred-row-dump") {
         return run_pred_row_dump(&all);

@@ -12,6 +12,7 @@ use crate::predict::{
 };
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM, FUZZY_SOUND};
 use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool_among, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
+use crate::load_derived::{LoadDerived, LoadDerivedError};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
@@ -1980,6 +1981,8 @@ pub struct Shared {
     /// The table of `word-boost.tsv` alone, as the source engine checked it against the lexicon files (docs/spec/decoder.md §4.8): reused when the
     /// file still holds the bytes it was read from. The pack tables are not kept: each engine reads those of its own packs.
     word_boost: Option<Arc<WordBoost>>,
+    /// The checked `load-derived.sjld` of the source engine, if it had one: the new engine does not open the folder's, which an upgrade may have replaced.
+    derived: Option<Arc<LoadDerived>>,
 }
 
 impl Shared {
@@ -2434,6 +2437,12 @@ pub struct Engine {
     word_boost: Option<Arc<WordBoost>>,
     /// `word-boost.tsv`'s table alone, what `share` hands over: a new engine merges the pack tables of its own packs into it.
     word_boost_file: Option<Arc<WordBoost>>,
+    /// Where the checks of those tables came from (`boost_source`).
+    word_boost_source: &'static str,
+    /// The checked `load-derived.sjld` this engine reads, its own or its source's.
+    derived: Option<Arc<LoadDerived>>,
+    /// Why this engine's `load-derived.sjld` was refused, for its life: no `load_lm` clears it, so none goes on without the file unseen.
+    derived_error: Option<LoadDerivedError>,
     /// Evaluation only (`set_word_boost`, `shanjie-replay --no-word-boost` and `--word-boost V`; not in shanjie.h): whether the table applies
     /// (default on) and the value of one use of a row (default `lm::WORD_BOOST`).
     word_boost_on: bool,
@@ -3193,6 +3202,30 @@ pub fn set_predidx_bin(path: Option<PathBuf>) {
     *PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
+/// The reading table and the checks of the boost tables precompiled, in the data directory beside `LEXICON_BIN_FILE` (docs/spec/load-derived-binary.md):
+/// optional; without it both are worked out from the text. A file that fails a check fails `load_lm`.
+pub const LOAD_DERIVED_BIN_FILE: &str = crate::load_derived::FILE;
+
+/// Evaluation only (`shanjie-replay --load-derived-bin`): the `.sjld` every engine of this process that is built from the files reads instead of looking
+/// in the data directory; one that is not there is a refusal. `None`: the data directory decides again.
+static LOAD_DERIVED_BIN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Evaluation only: sets the file of `LOAD_DERIVED_BIN` (call it before an engine is made), like `set_lexicon_bin`.
+pub fn set_load_derived_bin(path: Option<PathBuf>) {
+    *LOAD_DERIVED_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+/// The `load-derived.sjld` of `data_dir` for the always-on lexicon of `lex`: `Ok(None)` only when there is no entry of that name (a dangling link is a
+/// file that fails to open).
+fn load_load_derived(lex: &Lexicon, data_dir: &Path) -> Result<Option<Arc<LoadDerived>>, LoadDerivedError> {
+    let forced = LOAD_DERIVED_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let path = forced.clone().unwrap_or_else(|| data_dir.join(LOAD_DERIVED_BIN_FILE));
+    if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    LoadDerived::open(&path, lex).map(|d| Some(Arc::new(d)))
+}
+
 /// The layer of the default packs precompiled, in the data directory beside the other two files (docs/spec/pack-layer-binary.md). Optional: an
 /// engine with other packs does not look at it, and one that refuses it builds the same layer from the packs' files.
 pub const PACKIMG_BIN_FILE: &str = crate::packimg::FILE;
@@ -3589,18 +3622,26 @@ const SCHOOL_LIST_TAG: &str = "school-list";
 /// over these files if engine creation needs the time back). `reuse`: a table already checked against the same data files (`Shared`); when the file's
 /// bytes are the ones it was read from, it is returned and no lexicon file is read.
 pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoost>>) -> Result<Option<Arc<WordBoost>>, LoadError> {
-    let path = data_dir.join(WORD_BOOST_FILE);
-    let text = match read_file(path.clone(), LoadSource::DataDir) {
-        Ok(t) => t,
-        Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
-        return Ok(Some(wb.clone()));
-    }
-    let bad = |detail: String| LoadError::Parse { source: LoadSource::DataDir, file: WORD_BOOST_FILE.into(), detail };
-    let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
-    check_word_boost_rows(data_dir, &path, LoadSource::DataDir, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
+    Ok(word_boost_tables(data_dir, None, names, reuse, None)?.pop().map(|t| t.table))
+}
+
+/// One word-boost table as `word_boost_tables` read it.
+pub(crate) struct BoostTable {
+    /// Its slot in `load-derived.sjld`.
+    pub(crate) slot: usize,
+    /// The SHA-256 of its bytes.
+    pub(crate) sha: [u8; 32],
+    pub(crate) table: Arc<WordBoost>,
+    /// `load-derived.sjld` says that every row of these bytes is in the lexicon's files: they were not read.
+    from_file: bool,
+}
+
+/// `load_word_boost` of the text `text`, whose rows need no look at the lexicon's files when `derived` has these bytes.
+fn boost_table(data_dir: &Path, path: &Path, source: LoadSource, slot: usize, rows: Vec<WordBoostRow>, text: &str, label: &str, derived: Option<&LoadDerived>) -> Result<BoostTable, LoadError> {
+    let sha = crate::eval::sha256(text.as_bytes());
+    let from_file = derived.is_some_and(|d| d.proves_boost(slot, &sha));
+    let table = if from_file { WordBoost::labeled(rows, text, label) } else { check_word_boost_rows(data_dir, path, source, rows, text, label)? };
+    Ok(BoostTable { slot, sha, table: Arc::new(table), from_file })
 }
 
 /// The rows of a word-boost table checked against the layers of `data_dir` (the rules of `load_word_boost`), as the table whose summary mark is `<label>:<sha8 of text>`.
@@ -3657,10 +3698,50 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows:
 /// `word-boost.tsv` table alone (what `Shared` keeps) and all the tables as one (what the decoder gets); the two are the same table without a pack table.
 /// Each pack table is checked against the lexicon files with a pass of its own (about 45 ms, as `load_word_boost`'s).
 pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: bool, reuse: Option<&Arc<WordBoost>>) -> Result<(Option<Arc<WordBoost>>, Option<Arc<WordBoost>>), LoadError> {
-    let file = load_word_boost(data_dir, names, reuse)?;
-    let Some((pdir, mask)) = packs else { return Ok((file.clone(), file)) };
-    let mut seen: HashSet<(Vec<String>, String)> = file.iter().flat_map(|wb| wb.rows().iter().cloned()).collect();
-    let mut tables: Vec<WordBoost> = Vec::new();
+    word_boost_tables(data_dir, packs, names, reuse, None).map(|t| merge_word_boosts(&t))
+}
+
+/// The two results of `load_word_boosts` from its tables.
+fn merge_word_boosts(tables: &[BoostTable]) -> (Option<Arc<WordBoost>>, Option<Arc<WordBoost>>) {
+    let file = tables.iter().find(|t| t.slot == crate::load_derived::WORD_BOOST_SLOT).map(|t| t.table.clone());
+    if tables.len() == usize::from(file.is_some()) {
+        return (file.clone(), file);
+    }
+    (file, Some(Arc::new(WordBoost::merged(tables.iter().map(|t| &*t.table)))))
+}
+
+/// Where the checks of `tables` came from (docs/spec/load-derived-binary.md §5): `file`, `text`, `mixed`, or `none` without a table.
+fn boost_source(tables: &[BoostTable]) -> &'static str {
+    match (tables.iter().any(|t| t.from_file), tables.iter().any(|t| !t.from_file)) {
+        (false, false) => "none",
+        (true, false) => "file",
+        (false, true) => "text",
+        (true, true) => "mixed",
+    }
+}
+
+/// The tables of `load_word_boosts` one by one, `word-boost.tsv` first. The rows of a table whose bytes `derived` has are not looked up again; every other
+/// check is made, and a table it does not have is checked as without it.
+pub(crate) fn word_boost_tables(data_dir: &Path, packs: Option<(&Path, u32)>, names: bool, reuse: Option<&Arc<WordBoost>>, derived: Option<&LoadDerived>) -> Result<Vec<BoostTable>, LoadError> {
+    let path = data_dir.join(WORD_BOOST_FILE);
+    let slot = crate::load_derived::WORD_BOOST_SLOT;
+    let mut tables: Vec<BoostTable> = Vec::new();
+    match read_file(path.clone(), LoadSource::DataDir) {
+        Ok(text) => {
+            let sha = crate::eval::sha256(text.as_bytes());
+            if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
+                tables.push(BoostTable { slot, sha, table: wb.clone(), from_file: derived.is_some_and(|d| d.proves_boost(slot, &sha)) });
+            } else {
+                let bad = |detail: String| LoadError::Parse { source: LoadSource::DataDir, file: WORD_BOOST_FILE.into(), detail };
+                let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
+                tables.push(boost_table(data_dir, &path, LoadSource::DataDir, slot, rows, &text, "wb", derived)?);
+            }
+        }
+        Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
+        Err(e) => return Err(e),
+    }
+    let Some((pdir, mask)) = packs else { return Ok(tables) };
+    let mut seen: HashSet<(Vec<String>, String)> = tables.iter().flat_map(|t| t.table.rows().iter().cloned()).collect();
     for (bit, add_file) in PACK_FILES {
         let (name, path) = (add_file.trim_end_matches("-add.tsv"), pdir.join(add_file.replace("-add.tsv", "-boost.tsv")));
         // Only a pack that is loaded: its bit in the mask and its `-add.tsv` present (a missing pack file contributes nothing, docs/spec/lexicon-and-packs.md §1.1).
@@ -3680,13 +3761,9 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if let Some(r) = rows.iter().find(|r| !seen.insert((r.syls.clone(), r.word.clone()))) {
             return Err(bad(format!("line {}: this word under this reading is in word-boost.tsv or an earlier pack table", r.line)));
         }
-        tables.push(check_word_boost_rows(data_dir, &path, LoadSource::PackDir, rows, &text, &format!("pb:{name}"))?);
+        tables.push(boost_table(data_dir, &path, LoadSource::PackDir, crate::load_derived::pack_slot(bit), rows, &text, &format!("pb:{name}"), derived)?);
     }
-    if tables.is_empty() {
-        return Ok((file.clone(), file));
-    }
-    let all = WordBoost::merged(file.iter().map(|wb| &**wb).chain(&tables));
-    Ok((file, Some(Arc::new(all))))
+    Ok(tables)
 }
 
 /// The overlay text the lexicon is parsed with: `overlay-add.tsv` then `sandhi-add.tsv`, with a line
@@ -3757,7 +3834,19 @@ impl Engine {
         // Optional (docs/spec/decoder.md §4.8): absent leaves the feature off; a file that is there and breaks a rule is a load failure (a
         // mistyped row must not quietly boost nothing). Read here only: `load_lm` gives the capped lexicon this table.
         // The pack tables (`<pack>-boost.tsv`) of this engine's packs are merged in, read at every build (`Shared` keeps `word-boost.tsv`'s table alone).
-        (e.word_boost_file, e.word_boost) = load_word_boosts(data_dir, packs, true, shared.and_then(|s| s.word_boost.as_ref())).map_err(|_| EngineError::LoadFailed)?;
+        // The precompiled checks and reading table (docs/spec/load-derived-binary.md §5): an engine built from shared parts has its source's and opens no file.
+        // A refused file gives this engine nothing: the boost tables are checked from the text here, and every `load_lm` fails.
+        match shared {
+            Some(s) => e.derived = s.derived.clone(),
+            None => match load_load_derived(&e.lex, data_dir) {
+                Ok(d) => e.derived = d,
+                Err(kind) => e.derived_error = Some(kind),
+            },
+        }
+        crate::lap!("load_derived");
+        let tables = word_boost_tables(data_dir, packs, true, shared.and_then(|s| s.word_boost.as_ref()), e.derived.as_deref()).map_err(|_| EngineError::LoadFailed)?;
+        e.word_boost_source = boost_source(&tables);
+        (e.word_boost_file, e.word_boost) = merge_word_boosts(&tables);
         crate::lap!("word_boost");
         // Optional (docs/spec/keys-and-composition.md §4.1.2): a missing, oversized or unusable file leaves the symbol menu of key scheme 2 empty and says nothing.
         e.sym_menu = SymbolMenu::load(&data_dir.join("chewing-symbols.dat")).map(Arc::new);
@@ -3811,6 +3900,29 @@ impl Engine {
     /// `--pred-row-dump` and `pack_switch_bench` print it as `capped: source=…`; the C ABI does not carry it.
     pub fn capped_source(&self) -> &'static str {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
+    }
+
+    /// The lexicon this engine decodes with, its packs' layer on it.
+    pub(crate) fn lexicon(&self) -> &Arc<Lexicon> {
+        &self.lex
+    }
+
+    /// Where this engine's reading table came from (docs/spec/load-derived-binary.md §5): `file` (`load-derived.sjld`) or `text` (worked out by `load_lm`);
+    /// `none` before any `load_lm`. A table shared with the source engine keeps its own. The tools print it as `reading: source=…`; the C ABI does not
+    /// carry it.
+    pub fn reading_source(&self) -> &'static str {
+        self.lm.as_ref().and_then(|st| st.capped.reading_table()).map_or("none", |rd| rd.source())
+    }
+
+    /// Where the checks of this engine's word-boost tables came from: `file` (every table is one `load-derived.sjld` has), `text`, `mixed`, or `none` without
+    /// a table. The tools print it as `word-boost: source=…`.
+    pub fn word_boost_source(&self) -> &'static str {
+        self.word_boost_source
+    }
+
+    /// Why `load-derived.sjld` was refused when this engine was built; every `load_lm` of it then fails. For the tools' messages, like `predidx_error`.
+    pub fn load_derived_error(&self) -> Option<LoadDerivedError> {
+        self.derived_error
     }
 
     /// How many entries of one-syllable readings have their reading term and model id ready (docs/spec/decoder.md §5); 0 before any `load_lm`, and when the system had no memory for them. The replay
@@ -3911,6 +4023,7 @@ impl Engine {
             en_table: self.en_table.clone(),
             auto_table: self.auto_table.clone(),
             word_boost: self.word_boost_file.clone(),
+            derived: self.derived.clone(),
         })
     }
 
@@ -4046,6 +4159,9 @@ impl Engine {
             reading_decode: true,
             word_boost: None,
             word_boost_file: None,
+            word_boost_source: "none",
+            derived: None,
+            derived_error: None,
             word_boost_on: true,
             word_boost_value: crate::lm::WORD_BOOST,
             rerank_level: RerankLevel::Standard,
@@ -5153,7 +5269,7 @@ impl Engine {
         self.lmidx_error = None;
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: a new model changes what the row queries and keeps the row; an owed row is computed first
         self.invalidate();
-        if self.data_dir.is_none() {
+        if self.data_dir.is_none() || self.derived_error.is_some() {
             return Err(EngineError::LoadFailed);
         }
         // The model is read first, then `install_lm` reads the small files; every failure is the same `LoadFailed` and the state is set at the end only.
@@ -5239,7 +5355,17 @@ impl Engine {
                 crate::reading::parse_exempt(&exempt).map_err(|_| EngineError::LoadFailed)?;
                 capped.with_reading(rd.clone())
             }
-            None => capped.with_reading(load_reading_decode(&self.lex, dir).map_err(|_| EngineError::LoadFailed)?),
+            None => {
+                // The file's table, when this engine has one and it is this lexicon's and this exemption list's; else worked out from the text.
+                let file = match self.derived.as_ref().filter(|_| self.lex.reading_table_is_the_cores()) {
+                    Some(d) => d.reading(&read_file(dir.join(READING_EXEMPT_FILE), LoadSource::DataDir).map_err(|_| EngineError::LoadFailed)?),
+                    None => None,
+                };
+                capped.with_reading(match file {
+                    Some(rd) => rd.map_err(|_| EngineError::LoadFailed)?,
+                    None => load_reading_decode(&self.lex, dir).map_err(|_| EngineError::LoadFailed)?,
+                })
+            }
         };
         crate::lap!("reading");
         capped.set_reading_active(self.reading_decode);
@@ -15129,12 +15255,14 @@ mod shared_fields {
     #[test]
     fn shared_holds_only_models_tables_and_the_data_folder() {
         fn fields(s: Shared) {
-            let Shared { data_dir, asset_mode, lex_core, capped_core, lm, tinylm, colloquial, reading, src_reading_is_core, digit_table, en_table, auto_table, word_boost } = s;
+            let Shared { data_dir, asset_mode, lex_core, capped_core, lm, tinylm, colloquial, reading, src_reading_is_core, digit_table, en_table, auto_table, word_boost, derived } = s;
             // The source engine's load mode: a setting, no user input.
             let _: AssetMode = asset_mode;
             let _: Option<Arc<AutoTable>> = auto_table;
             // The word-boost table: the rows of the data folder's word-boost.tsv and that file's hash, no user input.
             let _: Option<Arc<WordBoost>> = word_boost;
+            // The data folder's load-derived.sjld as it was checked: numbers of the lexicon and hashes of the folder's files, no user input.
+            let _: Option<Arc<LoadDerived>> = derived;
             // The always-on lexicon and its capped entries: built from the data folder's files, no user input.
             let _: (Arc<Lexicon>, Arc<crate::lm::CappedCore>) = (lex_core, capped_core);
             let _: (PathBuf, Arc<Lm>, Option<Arc<TinyLm>>, Option<Arc<ColloquialTable>>) = (data_dir, lm, tinylm, colloquial);

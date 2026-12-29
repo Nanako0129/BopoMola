@@ -35,6 +35,7 @@ pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
 pub mod lmidx;
+pub mod load_derived;
 pub mod mixed;
 mod mmap;
 mod one_syllable;
@@ -3066,6 +3067,10 @@ impl Lexicon {
     /// `digits.tsv` itself).
     pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
         self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
+    }
+    /// How many syllables the core numbers (the packs' own come after them).
+    pub(crate) fn core_syl_count(&self) -> usize {
+        self.core.syl_names.len()
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core was opened from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
