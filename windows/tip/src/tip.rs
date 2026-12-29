@@ -2875,7 +2875,8 @@ fn end_stale(ec: u32, ctx: &ITfContext, tid: u32, c: Comp) {
     if same_com_identity(&c.ctx, ctx) {
         let _ = doc::end_composition(ec, &c);
     } else {
-        doc::end_composition_later(tid, c);
+        // Asked for from inside a key's or a click's session, whose own end sees to the taskbar.
+        doc::end_composition_later(tid, c, || {});
     }
 }
 
@@ -4011,6 +4012,7 @@ impl TextService_Impl {
         // Zero `RefCell` borrows held across `RequestEditSession` (guards synchronous `TF_ES_ASYNCDONTCARE` re-entrancy).
         let asked = doc::request(&ctx, self.tid.get(), doc::ASYNC_READ, move |ec| {
             svc.layout_retry_session(ec, ui_gen, comp_key, ctx_key, req_id);
+            svc.asynchronous_session_over();
             Ok(())
         });
         if asked.is_err() {
@@ -5282,6 +5284,14 @@ impl TextService_Impl {
             )
         {
             self.sync_langbar_icon(false);
+        }
+    }
+
+    /// The end of an edit session that may run with no layer of ours around it. The present timer may have fired inside it, where it leaves the taskbar alone
+    /// (`flush_presentation`); what waits gets the timer again.
+    fn asynchronous_session_over(&self) {
+        if self.active.get() {
+            self.note_langbar_sync_if_mismatched();
         }
     }
 
@@ -6891,7 +6901,8 @@ impl TextService_Impl {
         drop(sel_ctx);
         process_focus_transfer(&mut WinFocusPort(self), release_ctx);
         if let Some(c) = open {
-            doc::end_composition_later(self.tid.get(), c);
+            let svc = self.to_object();
+            doc::end_composition_later(self.tid.get(), c, move || svc.asynchronous_session_over());
         }
         self.cand_closed();
         self.poll_ended();
@@ -13383,6 +13394,8 @@ mod tests {
             static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
             /// Run by every `SetText` of a `MockRange` of this thread, so inside an edit session.
             static IN_SET_TEXT: Hook = const { RefCell::new(None) };
+            /// The same for `EndComposition` of a `MockComposition`.
+            static IN_END_COMPOSITION: Hook = const { RefCell::new(None) };
         }
 
         impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
@@ -13497,6 +13510,7 @@ mod tests {
                 Ok(())
             }
             fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
+                IN_END_COMPOSITION.with(run_hook);
                 Ok(())
             }
         }
@@ -15634,6 +15648,35 @@ mod tests {
             assert!(!w.svc.langbar_sync_pending.get(), "the tick outside does");
             assert_eq!((w.row().0, w.polls(), w.svc.comp.borrow().is_some()), (false, 1, true));
             w.end();
+        }
+
+        /// The App runs its message loop inside the session that ends a composition, and the present timer fires there. Nothing else would bring the taskbar up
+        /// to date before the next key: the poll timer has stopped with the composition.
+        #[test]
+        fn doorbell_the_taskbar_is_not_forgotten_by_a_session_that_ends_a_composition() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for later in [false, true] {
+                let w = Waiting::new();
+                w.svc.kill_poll_timer_for_test();
+                w.ctx_obj.async_write_mode.set(if later { AsyncWriteMode::Queue } else { AsyncWriteMode::Now });
+                let fired = Rc::new(Cell::new(false));
+                let (svc, seen) = (w.svc.clone(), fired.clone());
+                IN_END_COMPOSITION.set(Some(Rc::new(move || {
+                    svc.langbar_sync_pending.set(true);
+                    assert!(svc.arm_present_timer());
+                    pump_thread_timers_until(|| !svc.present_timer_armed.get(), 2_000);
+                    seen.set(!svc.present_timer_armed.get() && svc.langbar_sync_pending.get());
+                })));
+                w.svc.end_own_composition();
+                if later {
+                    w.ctx_obj.run_next_queued_write();
+                }
+                IN_END_COMPOSITION.set(None);
+                assert!(fired.get(), "later {later}: the timer fired inside and left the taskbar alone");
+                pump_thread_timers_until(|| !w.svc.langbar_sync_pending.get(), 2_000);
+                assert!(!w.svc.langbar_sync_pending.get(), "later {later}: done after the session");
+                w.end();
+            }
         }
 
         /// docs/spec/windows-tip.md §5.4: every place where our code goes on after a call that may run the App's message loop is one layer, and here the only one.
