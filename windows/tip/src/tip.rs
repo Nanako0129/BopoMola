@@ -16208,6 +16208,11 @@ mod tests {
             w.svc.poller.borrow_mut().enter_pending_key(client::now_ms());
             assert_eq!(w.svc.bell_rang(), poll::Ring::NotArmed);
             w.end();
+            // The wait for a late answer with nothing in flight any more: the timer ends it, a ring does not poll.
+            let w = Waiting::new();
+            w.svc.poller.borrow_mut().enter_pending_key(client::now_ms());
+            assert_eq!((client::keys_in_flight(), w.svc.bell_rang()), (0, poll::Ring::NotArmed));
+            w.end();
         }
 
         /// An App that runs its message loop inside `UpdateUIElement` or before `RequestEditSession` returns gets the bell there. The newer row must come after the

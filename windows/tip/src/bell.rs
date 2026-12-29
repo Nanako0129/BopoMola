@@ -65,10 +65,13 @@ pub fn ensure() {
 }
 
 fn make() {
-    // `DllCanUnloadNow` must already say no when the first class, message or thread-local is touched.
-    debug_assert!(attempted());
+    // `DllCanUnloadNow` must already say no when the first class, message or thread-local is touched. In tests only, and in a release build of them too
+    // (what CI runs): a failure is a panic, which `ensure` turns into "no window".
     #[cfg(test)]
-    test::TOUCHED.set(true);
+    {
+        assert!(attempted());
+        test::TOUCHED.set(true);
+    }
     match MADE.get() {
         Made::Window(w) if ours(w) => return,
         Made::Failed(_) => return,
