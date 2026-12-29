@@ -1971,8 +1971,9 @@ pub struct Shared {
     tinylm: Option<Arc<TinyLm>>,
     colloquial: Option<Arc<ColloquialTable>>,
     reading: Option<Arc<crate::reading::ReadingDecode>>,
-    /// Whether the source engine's packs hold a one-syllable row (`Lexicon::layer_has_single`): its reading table then counts those rows.
-    src_pack_single: bool,
+    /// Whether the source engine's reading table is the table of the always-on lexicon alone (`Lexicon::reading_table_is_the_cores`): else it counts rows
+    /// of that engine's packs.
+    src_reading_is_core: bool,
     digit_table: Option<Arc<DigitTable>>,
     en_table: Option<Arc<EnglishTable>>,
     auto_table: Option<Arc<AutoTable>>,
@@ -3905,7 +3906,7 @@ impl Engine {
             tinylm: self.tinylm.clone(),
             colloquial: self.colloquial.as_ref().map(|c| c.table().clone()),
             reading: st.capped.reading_table().cloned(),
-            src_pack_single: self.lex.layer_has_single(),
+            src_reading_is_core: self.lex.reading_table_is_the_cores(),
             digit_table: self.digit_table.clone(),
             en_table: self.en_table.clone(),
             auto_table: self.auto_table.clone(),
@@ -5229,9 +5230,9 @@ impl Engine {
         crate::lap!("capped_layer");
         // The decoder's reading term (docs/spec/decoder.md §5): built from the merged lexicon and the data directory, always, so a missing
         // std-exempt.tsv fails here; `set_reading_decode(false)` only switches it off.
-        let reuse = shared.and_then(|s| s.reading.as_ref().filter(|_| !s.src_pack_single && !self.lex.layer_has_single()));
+        let reuse = shared.and_then(|s| s.reading.as_ref().filter(|_| s.src_reading_is_core && self.lex.reading_table_is_the_cores()));
         let capped = match reuse {
-            // Reusable (docs/spec/decoder.md §5): the table reads only one-syllable readings, which no enabled pack adds to. The exemption list is
+            // Reusable (docs/spec/decoder.md §5): neither engine's packs change anything the table reads. The exemption list is
             // still read and parsed, so a list gone bad fails the load as it does in `load_reading_decode`.
             Some(rd) => {
                 let exempt = read_file(dir.join(READING_EXEMPT_FILE), LoadSource::DataDir).map_err(|_| EngineError::LoadFailed)?;
@@ -15128,7 +15129,7 @@ mod shared_fields {
     #[test]
     fn shared_holds_only_models_tables_and_the_data_folder() {
         fn fields(s: Shared) {
-            let Shared { data_dir, asset_mode, lex_core, capped_core, lm, tinylm, colloquial, reading, src_pack_single, digit_table, en_table, auto_table, word_boost } = s;
+            let Shared { data_dir, asset_mode, lex_core, capped_core, lm, tinylm, colloquial, reading, src_reading_is_core, digit_table, en_table, auto_table, word_boost } = s;
             // The source engine's load mode: a setting, no user input.
             let _: AssetMode = asset_mode;
             let _: Option<Arc<AutoTable>> = auto_table;
@@ -15137,7 +15138,7 @@ mod shared_fields {
             // The always-on lexicon and its capped entries: built from the data folder's files, no user input.
             let _: (Arc<Lexicon>, Arc<crate::lm::CappedCore>) = (lex_core, capped_core);
             let _: (PathBuf, Arc<Lm>, Option<Arc<TinyLm>>, Option<Arc<ColloquialTable>>) = (data_dir, lm, tinylm, colloquial);
-            let _: (Option<Arc<crate::reading::ReadingDecode>>, bool, Option<Arc<DigitTable>>, Option<Arc<EnglishTable>>) = (reading, src_pack_single, digit_table, en_table);
+            let _: (Option<Arc<crate::reading::ReadingDecode>>, bool, Option<Arc<DigitTable>>, Option<Arc<EnglishTable>>) = (reading, src_reading_is_core, digit_table, en_table);
         }
         let _ = fields;
     }

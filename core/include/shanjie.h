@@ -1011,7 +1011,7 @@ int32_t shanjie_engine_pred_catch_ups(ShanjieEngine *engine, uint64_t *count);
 //   same no-rewrite-in-place rule as load_tinylm), the colloquial table (its .sjlm file is
 //   a BlockFile handle read through BlockCache, a kept mapping in speed-first mode), the digit table,
 //   the English follower table and the reading table when it can be reused (no enabled pack of
-//   either engine holds a one-syllable reading), the always-on lexicon (base, overlay, sandhi and names rows; no pack row; when
+//   either engine changes what it reads: no one-syllable reading, no one-character word of the always-on lexicon), the always-on lexicon (base, overlay, sandhi and names rows; no pack row; when
 //   loaded from lexicon-core.sjlx its bytes are a BlockFile handle read through BlockCache in memory-first mode, the file kept mapped in
 //   speed-first mode) and its
 //   capped entries with their part of the prediction index (predidx-core.sjpi, read as the n-gram files are) and of the legal tails, plus the data folder's path. No user input is in it (no left context, composition,
