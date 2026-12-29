@@ -69,20 +69,25 @@ Windows 版與 Mac 版共用同一套核心引擎、語言模型與詞包，在�
 
 ## 本機選字流程
 
-```mermaid
-flowchart LR
-    KEY["按鍵輸入
-組字與讀音"] --> DEC["N-gram 與詞庫
-即時整句解碼"]
-    DEC -->|"停頓或送出前"| SR["會意小模型
-看游標前文重排前 8 名"]
-    SR --> MEM[("改選記憶
-僅存本機沙盒")]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-flow-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-flow-light.png">
+    <img src="docs/images/architecture-flow-light.png" alt="善解輸入法本機選字流程：按鍵進入核心整句解碼、停頓時由會意小模型重排前 8 名，改選記憶與自訂詞僅存於本機沙盒" width="840">
+  </picture>
+</p>
 
 每一次按鍵都會依詞庫、詞頻搭配與讀音機率在本機重算整句候選；打完略作停頓或送出前，約 3,057 萬參數的小型字元模型「會意」（`SJ-SR-11-31M`）在背景讀取游標前最多 62 個字元，從既有的前 8 名候選中重排更通順的一句。你在候選窗改選的字只依前文記在本機沙盒資料夾，密碼欄與安全輸入時自動停讀前文與停學。
 
 ### 記憶體組成（v1.4.0）
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-breakdown-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/memory-breakdown-light.png">
+    <img src="docs/images/memory-breakdown-light.png" alt="善解輸入法記憶體組成圖：macOS 核心引擎與平台外殼於剛打完字與停手 100 秒後的分布，以及 Windows 與 Linux 實測記憶體" width="840">
+  </picture>
+</p>
 
 v1.4.0 預設「記憶體優先」：模型與詞庫檔用到哪一段才讀那一段，不整份留在記憶體裡。善解用的記憶體分成兩塊：**核心引擎**把注音變成字，三個平台共用同一份 Rust 程式；**介面與平台外殼**接收按鍵、畫候選窗，每個平台各寫一份。下表是 macOS 預設設定下，輸入法程序的 `phys_footprint`（活動監視器的「記憶體」欄）。
 
@@ -112,6 +117,18 @@ v1.4.0 預設「記憶體優先」：模型與詞庫檔用到哪一段才讀那�
 | 會意 | 載入會意小模型並套用設定（權重在推論時才讀） | `0.4` | `2.4%` |
 | 打字之後 | 打 5 句聊天句（含會意重排）之後多出來的記憶體 | `12.3` | `74.5%` |
 | **合計** | 剛打完字 | **`16.5`** | `100%` |
+
+### 效能實測比較
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/perf-aa-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/perf-aa-light.png">
+    <img src="docs/images/perf-aa-light.png" alt="善解輸入法效能與記憶體實測對照圖：含 5.3 小時連打 Project Key fair-eval 峰值記憶體與三條件選字表現、Apple M6 引擎延遲 p95" width="840">
+  </picture>
+</p>
+
+完整評測條件、各版本對照與載入時間變化見 https://bopomola.dev/benchmark 與 https://bopomola.dev/how#memory 。
 
 ---
 
@@ -341,6 +358,16 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 </a>
 
 Nanako0129/BopoMola 隨時間推移的 GitHub Star 成長趨勢。
+
+---
+
+## 運算資源致謝
+
+善解的語言模型訓練、多平台建置與自動化評測，特別感謝以下雲端服務提供免費雲端抵用金方案支持：
+
+- **Amazon Web Services（AWS）**
+- **Google Cloud**
+- **Nirvana Labs**
 
 ---
 
