@@ -4372,7 +4372,7 @@ impl Engine {
         let cands_ok = self.punct_popup.is_none()
             && match self.layout {
                 Layout::Flypy => self.flypy.en_run.is_empty() && self.cands.as_ref().is_none_or(|c| c.sel == 0 && c.first == 0 && !c.expanded),
-                Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
+                Layout::Pinyin => self.pinyin.sel == 0 && !self.pinyin.cand_expanded && self.pinyin.has_cands(),
                 _ => self.cands.is_none(),
             };
         if r.generation != self.generation || !cands_ok || self.pred_sel.is_some() {
@@ -16050,8 +16050,20 @@ mod core_size {
             .map(|pw| (pw.word.clone(), pw.lp, pw.delta, pw.syllables, false, false))
             .collect();
 
-        // Moved selection rejects apply_rerank cleanly.
+        // Expanded horizontal grid at sel == 0 rejects apply_rerank cleanly.
         e.key(Key::new(KeyKind::Down)).unwrap();
+        assert!(e.pinyin.cand_expanded && e.pinyin.sel == 0);
+        let expanded_res = RerankResult {
+            generation: gen,
+            choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],
+        };
+        assert!(e.apply_rerank(expanded_res).unwrap().is_none(), "expanded grid must reject apply_rerank");
+
+        // Collapse via Up at row 0, then verify moved selection (sel == 1) also rejects apply_rerank cleanly.
+        e.key(Key::new(KeyKind::Up)).unwrap();
+        assert!(!e.pinyin.cand_expanded && e.pinyin.sel == 0);
+        e.key(Key::new(KeyKind::Right)).unwrap();
+        assert!(!e.pinyin.cand_expanded && e.pinyin.sel == 1);
         let moved_res = RerankResult {
             generation: gen,
             choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],
@@ -16059,7 +16071,7 @@ mod core_size {
         assert!(e.apply_rerank(moved_res).unwrap().is_none(), "moved selection must reject apply_rerank");
 
         // Stale generation rejects apply_rerank cleanly.
-        e.key(Key::new(KeyKind::Up)).unwrap();
+        e.key(Key::new(KeyKind::Left)).unwrap();
         let stale_res = RerankResult {
             generation: gen.wrapping_sub(1),
             choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],

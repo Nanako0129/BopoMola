@@ -46,17 +46,18 @@
 | 按鍵 | 結果 |
 |---|---|
 | a–z、`'`（無修飾鍵，**優先於標點表**，各 `key_scheme` 與 `punct_layout` 皆同） | 加到字母尾端重算候選，最多 48 字元（`PINYIN_MAX_LETTERS`），超過吃掉；`'` 為音節分隔符，不接在開頭或另一個 `'` 後（即使 `punct_layout = 3` 或 `half_punct` 位元 26 開啟，組字中按 `'` 仍作音節分隔符，例如打 `xi'an` 解出「西安」） |
-| 1–9（無修飾鍵，優先於標點表） | 選目前這一頁的第 n 個（超出吃掉） |
-| `-`、`=`（無修飾鍵，優先於標點表，兩種 `key_scheme` 皆同） | 上一頁／下一頁，反白移到該頁第一個 |
+| 1–9（無修飾鍵，優先於標點表，含小鍵盤 `1`–`9`） | 選目前頁／展開 5×9 格中反白那一列（`row * 9 + d`）的第 n 個（超出吃掉） |
+| `-`、`=`（無修飾鍵，優先於標點表，兩種 `key_scheme` 皆同） | 收合時上一頁／下一頁（反白移到該頁第一個）；橫排 5×9 展開時上一格頁／下一格頁（每次 45 項，`cand_top` 增減 `5`、反白移到該格頁第一個） |
+| `]`、`[`（無修飾鍵，橫排組字且非 ASCII、有候選時，優先於標點表） | 橫排收合時按 `]` 展開為 5×9 格（`columns = 9`、`cand_top = sel / 9`），按 `[` 吃掉不送出標點；橫排展開時按 `]` 翻下一格頁（尾頁保持展開不動），按 `[` 收合回單列並保留反白。直排（`cand_vertical == true`）、空組字區與無候選時維持原本標點規則 |
 | `PageUp`、`PageDown`（無修飾鍵） | 僅在直排候選窗開著（`cand_vertical && !cands.is_empty()`）時翻頁（`handled` 1）；其餘直通（`handled` 0） |
 | 空白鍵（無修飾鍵） | 有候選時選反白候選（若位於頁首第 0 項，macOS／Windows 殼會先等待執行中的語意重排最多 `ENTER_RERANK_WAIT_MS`）；沒有候選時，若只剩已選字（無原始字母）則送出已選字，否則吃掉（`handled` 1，不直通，避免 Windows IMM32 吃字） |
 | Enter（無修飾鍵） | 送出已選字＋原始字母（`handled` 1） |
 | Shift+Enter | 核心吃掉並保留組字。macOS／Linux／Windows 開啟「Shift + Enter 只確認組字」（`shiftEnterCommitOnly`／`ShiftEnterCommitOnly`）時，殼／常駐程序改送無修飾鍵的 Enter（見 `keys-and-composition.md` §7.1） |
-| Backspace（無修飾鍵） | 刪最後一個字母並重算；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
+| Backspace（無修飾鍵） | 刪最後一個字母並重算（重算時收合 5×9 格）；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
 | Option+Backspace（按鍵習慣 0，候選窗未鎖存習慣 1） | 字母段有未解碼的尾端時先刪尾端，其餘情況依首選解碼的最後一個詞刪除對應字母。沒有解碼結果時移除最後一段未轉換字母。沒有字母時刪最後一個已選詞並修剪待學段落。刪空時結束組字，不送出 |
-| Esc | 丟掉整個組字，不送出 |
-| ←／↑、→／↓（無修飾鍵） | 反白往前／往後一個（可跨頁） |
-| 其餘標點鍵 | 單按 `` ` ``（`modifiers == 0`、非 ASCII 狀態）於 `key_scheme == 1` 或（`key_scheme == 0`／`2` 且 `half_punct` 位元 `21` 關閉）下開啟 `PunctPopup::Leader`（不清空進行中已選字／字母／中文候選，詳見下節）；`key_scheme == 0`／`2` 其餘鍵走 `flypy_punct`（含 `punct_layout = 3` 與 `half_punct_of`；規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 其餘鍵走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
+| Esc | 橫排 5×9 格展開時先收合回單列並保留組字與反白；再按一次（或收合／直排狀態）丟掉整個組字，不送出 |
+| ←／↑、→／↓（無修飾鍵） | 橫排收合時按 `↓` 展開為 5×9 格（`cand_top = sel / 9`），`↑`／`←`、`→` 往前／往後一個；橫排展開時 `←`／`→` 前後移動並捲動 `cand_top`，`↑` 於第 0 列收合回單列並保留反白、其餘往上移一列，`↓` 往下移一列（末列短列夾到最後一項、已在末列不動）。直排維持原本 `←`／`↑`、`→`／`↓` 逐項移動 |
+| 其餘標點鍵 | 單按 `` ` ``（`modifiers == 0`、非 ASCII 狀態）於 `key_scheme == 1` 或（`key_scheme == 0`／`2` 且 `half_punct` 位元 `21` 關閉）下開啟 `PunctPopup::Leader`（不清空進行中已選字／字母／中文候選，詳見下節；`` ` `` + `]` 於展開期間仍走標點前導）；`key_scheme == 0`／`2` 其餘鍵走 `flypy_punct`（含 `punct_layout = 3` 與 `half_punct_of`；規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 其餘鍵走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與直排單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
 | ASCII 狀態下的可印字元（`0x21..=0x7E`，無修飾鍵） | 送出已選字＋原始字母，再直通（`handled` 0） |
 | 其他不支援修飾鍵（Command／Control／Option／Caps Lock） | 直通，組字不變 |
 
@@ -69,10 +70,11 @@
 ## 4. 輸出、生命週期與非同步語意重排
 
 - `preedit`：已選字接原始字母；`cursor_utf16` 在尾端；`active_span_utf16_*` 為字母段（無字母時為整個組字區）；英文段欄位皆 0。
+- **橫排 5×9 候選格**：`pinyin_view`、`pinyin_click`（`Engine::pick`）與 `pinyin_page`（`Engine::page`）共用 `pinyin_window` 並維持 `first <= sel < first + visible_len` 不變式。收合或直排時 `columns = 0`、每頁最多 9 項；橫排展開時 `columns = 9`、`first = cand_top * 9`、每格頁最多 45 項（`GRID_ROWS * PAGE_SIZE`）；滑鼠點擊索引以 `visible_len` 為界（超出回 `None`）。直排（`cand_vertical == true`）永不展開（`cand_expanded` 維持 `false`）。
 - **未載入語言模型（純詞庫）**：`pattern_index()` 回傳 `None`，原始字母照常組字（無候選），`Space` 吃掉、`Enter` 送出原始字母。
 - **非同步語意重排（`rerank_take`／`rerank_apply`）**：
   - `pinyin_refresh` 先呼叫 `invalidate()` 並清空 `self.path`，只跑純 n-gram 解碼（按鍵路徑不阻塞於 TinyLM），保存前 `<= TOPK`（8）條不重複整句於 `PinyinState::rerank_pool`、設定 `self.path`；當 `jobs_on()` 成立、`rerank_pool.len() >= 2` 且未被 `learn_guard` 攔下（攔下時遞增 `guard_skips`）時，建立標準單段 `RerankJob`（前文由 `base + picked` 依 `model.left_len()`／`context_key` 計算）。
-  - `apply_rerank` 在 `Layout::Pinyin` 下於 `punct_popup.is_none() && sel == 0 && has_cands()`（未開反引號前導／標點窗且於頁首第 0 項）放行，檢查 `generation` 與 `holds` 後將中選句（包含索引 `4..8`）旋轉至 `rerank_pool[0]`，保留其 `SentenceData` 供後續選字記憶比對，並重建去重後的候選清單 `cands`。
+  - `apply_rerank` 在 `Layout::Pinyin` 下於 `punct_popup.is_none() && sel == 0 && !cand_expanded && has_cands()`（未開反引號前導／標點窗、未展開橫排 5×9 格且於頁首第 0 項）放行，檢查 `generation` 與 `holds` 後將中選句（包含索引 `4..8`）旋轉至 `rerank_pool[0]`，保留其 `SentenceData` 供後續選字記憶比對，並重建去重後的候選清單 `cands`。
 - **設定與生命週期保護**：
   - `Engine::composition_empty()` 包含 `self.pinyin.is_empty()` 與 `self.punct_popup.is_none()`，確保前導／標點候選期間保留 `left` 與 `paused`。
   - `Engine::plan_pred()` 對 `Layout::Pinyin` 直接提早返回（`take_pred_job()` 一律為 `None`），避免組字中開啟預測或長度上限時切片越界。

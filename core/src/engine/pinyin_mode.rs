@@ -5,7 +5,7 @@
 //! and `dispatch_flypy`-parity Mac / Windows MS punctuation rules.
 use super::{
     colloquial, last_chars, ms_ctrl_punct_of, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, PatternWord, PunctPopup,
-    RerankJob, ResetMode, Stretch, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE, SENTINEL, TOPK,
+    RerankJob, ResetMode, Stretch, GRID_ROWS, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE, SENTINEL, TOPK,
 };
 use super::user_word_ops::{Known, Lessons};
 use crate::learn::{context_key, record_key};
@@ -128,6 +128,10 @@ pub(super) struct PinyinState {
     cands: Vec<Cand>,
     /// Highlighted candidate in `cands` (0 when empty).
     pub(super) sel: usize,
+    /// Whether the horizontal candidate bar is expanded into the 5x9 grid (`!cand_vertical`).
+    pub(super) cand_expanded: bool,
+    /// First visible grid row while expanded in horizontal mode (`0`-based).
+    cand_top: usize,
     /// Latched candidate orientation when `cands` opened (empty -> non-empty); kept until `cands` closes.
     cand_vertical: bool,
     /// Latched key scheme (`key_scheme == 1`) when `cands` opened; kept through the window-closing key.
@@ -158,7 +162,7 @@ impl PinyinState {
     pub(super) fn holds_text(&self) -> bool {
         let PinyinState {
             picked, picked_word_starts, letters, rerank_pool, prefix_words, cands, base, base_full, pending, front, decode_cache, prefix_cache,
-            sel: _, cand_vertical: _, cand_ms: _,
+            sel: _, cand_expanded: _, cand_top: _, cand_vertical: _, cand_ms: _,
         } = self;
         !(picked.is_empty() && picked_word_starts.is_empty() && letters.is_empty() && rerank_pool.is_empty() && prefix_words.is_empty() && cands.is_empty())
             || !(base.is_empty() && base_full.is_empty() && pending.is_empty())
@@ -245,6 +249,11 @@ impl PinyinState {
         }
         if self.sel >= self.cands.len() {
             self.sel = 0;
+            self.cand_top = 0;
+        }
+        if self.cands.is_empty() || self.cand_vertical {
+            self.cand_expanded = false;
+            self.cand_top = 0;
         }
     }
 
@@ -257,6 +266,8 @@ impl PinyinState {
         self.prefix_words.clear();
         self.cands.clear();
         self.sel = 0;
+        self.cand_expanded = false;
+        self.cand_top = 0;
         self.cand_vertical = false;
         self.cand_ms = false;
         self.wipe_base();
@@ -347,10 +358,11 @@ impl Engine {
                 if st.cands.is_empty() {
                     (Vec::new(), None, 0, 0, 0, 0)
                 } else {
-                    let first = st.sel / PAGE_SIZE * PAGE_SIZE;
-                    let end = (first + PAGE_SIZE).min(st.cands.len());
+                    let (first, vis_len, columns) = pinyin_window(st);
+                    let end = first + vis_len;
+                    debug_assert!(first <= st.sel && st.sel < end);
                     let list = st.cands[first..end].iter().map(|c| c.text.clone()).collect();
-                    (list, Some(st.sel - first), 0, first as u32, st.cands.len() as u32, st.cand_vertical as u32)
+                    (list, Some(st.sel - first), columns, first as u32, st.cands.len() as u32, st.cand_vertical as u32)
                 }
             }
         };
@@ -395,6 +407,8 @@ impl Engine {
             st.prefix_words.clear();
             st.cands.clear();
             st.sel = 0;
+            st.cand_expanded = false;
+            st.cand_top = 0;
             st.cand_vertical = false;
             st.cand_ms = false;
         } else {
@@ -579,11 +593,34 @@ impl Engine {
                     return self.pinyin_pick(st, i).unwrap_or(eaten);
                 }
                 '-' => {
-                    st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
+                    if st.cand_expanded && !st.cand_vertical {
+                        st.cand_top = st.cand_top.saturating_sub(GRID_ROWS);
+                        st.sel = st.cand_top * PAGE_SIZE;
+                    } else {
+                        st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
+                    }
                     return eaten;
                 }
                 '=' => {
-                    pinyin_next_page(st);
+                    if st.cand_expanded && !st.cand_vertical {
+                        pinyin_next_grid_page(st);
+                    } else {
+                        pinyin_next_page(st);
+                    }
+                    return eaten;
+                }
+                '[' if !self.ascii && !st.cand_vertical && !st.cands.is_empty() => {
+                    st.cand_expanded = false;
+                    st.cand_top = 0;
+                    return eaten;
+                }
+                ']' if !self.ascii && !st.cand_vertical && !st.cands.is_empty() => {
+                    if st.cand_expanded {
+                        pinyin_next_grid_page(st);
+                    } else {
+                        st.cand_expanded = true;
+                        st.cand_top = st.sel / PAGE_SIZE;
+                    }
                     return eaten;
                 }
                 _ => {}
@@ -647,15 +684,55 @@ impl Engine {
                 eaten
             }
             KeyKind::Esc => {
-                self.pinyin_done(st);
+                if st.cand_expanded && !st.cand_vertical {
+                    st.cand_expanded = false;
+                    st.cand_top = 0;
+                } else {
+                    self.pinyin_done(st);
+                }
                 eaten
             }
-            KeyKind::Left | KeyKind::Up if m == 0 => {
+            KeyKind::Left if m == 0 => {
                 st.sel = st.sel.saturating_sub(1);
+                pinyin_scroll(st);
                 eaten
             }
-            KeyKind::Right | KeyKind::Down if m == 0 => {
+            KeyKind::Up if m == 0 => {
+                if st.cand_expanded && !st.cand_vertical {
+                    let row = st.sel / PAGE_SIZE;
+                    if row == 0 {
+                        st.cand_expanded = false;
+                        st.cand_top = 0;
+                    } else {
+                        st.sel -= PAGE_SIZE;
+                        pinyin_scroll(st);
+                    }
+                } else {
+                    st.sel = st.sel.saturating_sub(1);
+                }
+                eaten
+            }
+            KeyKind::Right if m == 0 => {
                 if st.sel + 1 < st.cands.len() {
+                    st.sel += 1;
+                }
+                pinyin_scroll(st);
+                eaten
+            }
+            KeyKind::Down if m == 0 => {
+                if !self.ascii && !st.cand_vertical && !st.cands.is_empty() {
+                    if st.cand_expanded {
+                        let len = st.cands.len();
+                        let (row, col, last_row) = (st.sel / PAGE_SIZE, st.sel % PAGE_SIZE, (len - 1) / PAGE_SIZE);
+                        if row < last_row {
+                            st.sel = ((row + 1) * PAGE_SIZE + col).min(len - 1);
+                            pinyin_scroll(st);
+                        }
+                    } else {
+                        st.cand_expanded = true;
+                        st.cand_top = st.sel / PAGE_SIZE;
+                    }
+                } else if st.sel + 1 < st.cands.len() {
                     st.sel += 1;
                 }
                 eaten
@@ -857,6 +934,8 @@ impl Engine {
         st.prefix_words.clear();
         st.cands.clear();
         st.sel = 0;
+        st.cand_expanded = false;
+        st.cand_top = 0;
         if st.letters.is_empty() {
             st.cand_vertical = false;
             st.cand_ms = false;
@@ -1020,24 +1099,31 @@ impl Engine {
         }
     }
 
-    /// `pick` in `Layout::Pinyin`: `index` is a position in the last output's `candidates` (the page of the highlighted one).
-    /// `None` when it is outside that page (state unchanged).
+    /// `pick` in `Layout::Pinyin`: `index` is a position in the last output's `candidates` (the visible page or 5x9 grid).
+    /// `None` when it is outside that window (state unchanged).
     pub(super) fn pinyin_click(&mut self, index: usize) -> Option<Output> {
-        let first = self.pinyin.sel / PAGE_SIZE * PAGE_SIZE;
-        if index >= PAGE_SIZE || first + index >= self.pinyin.cands.len() {
+        let (first, vis_len, _) = pinyin_window(&self.pinyin);
+        if index >= vis_len {
             return None;
         }
         Some(self.with_pinyin(|e, st| e.pinyin_pick(st, first + index).expect("checked above")))
     }
 
-    /// `page` in `Layout::Pinyin`: `delta` -1 or 1 moves to the previous or next page (the highlight to its first candidate);
+    /// `page` in `Layout::Pinyin`: `delta` -1 or 1 moves to the previous or next page / grid window (the highlight to its first candidate);
     /// not handled without candidates. Caller (`Engine::page`) already validated `delta == -1 || delta == 1`.
     pub(super) fn pinyin_page(&mut self, delta: i32) -> Output {
         self.with_pinyin(|_, st| {
             if st.cands.is_empty() {
                 return (false, String::new());
             }
-            if delta < 0 {
+            if st.cand_expanded && !st.cand_vertical {
+                if delta < 0 {
+                    st.cand_top = st.cand_top.saturating_sub(GRID_ROWS);
+                    st.sel = st.cand_top * PAGE_SIZE;
+                } else {
+                    pinyin_next_grid_page(st);
+                }
+            } else if delta < 0 {
                 st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
             } else {
                 pinyin_next_page(st);
@@ -1136,6 +1222,44 @@ impl Engine {
             e.pinyin_done(st);
             (true, text)
         })
+    }
+}
+
+/// Returns `(first, visible_len, columns)` for the active pinyin candidate window.
+/// Shared by `pinyin_view`, `pinyin_click`, and `pinyin_page` so `first <= st.sel < first + visible_len`.
+fn pinyin_window(st: &PinyinState) -> (usize, usize, u32) {
+    let len = st.cands.len();
+    if len == 0 {
+        return (0, 0, 0);
+    }
+    if st.cand_expanded && !st.cand_vertical {
+        let first = st.cand_top * PAGE_SIZE;
+        let vis_len = len.saturating_sub(first).min(GRID_ROWS * PAGE_SIZE);
+        (first, vis_len, PAGE_SIZE as u32)
+    } else {
+        let first = st.sel / PAGE_SIZE * PAGE_SIZE;
+        let vis_len = len.saturating_sub(first).min(PAGE_SIZE);
+        (first, vis_len, 0)
+    }
+}
+
+/// Keeps `st.sel`'s row inside the visible 5x9 horizontal grid window `[cand_top, cand_top + GRID_ROWS)`.
+fn pinyin_scroll(st: &mut PinyinState) {
+    if st.cand_expanded && !st.cand_vertical {
+        let row = st.sel / PAGE_SIZE;
+        if row < st.cand_top {
+            st.cand_top = row;
+        } else if row >= st.cand_top + GRID_ROWS {
+            st.cand_top = row + 1 - GRID_ROWS;
+        }
+    }
+}
+
+/// Advances the expanded horizontal 5x9 grid by one grid page (`GRID_ROWS * PAGE_SIZE`), if more items remain.
+fn pinyin_next_grid_page(st: &mut PinyinState) {
+    if (st.cand_top + GRID_ROWS) * PAGE_SIZE < st.cands.len() {
+        st.cand_top += GRID_ROWS;
+        st.sel = st.cand_top * PAGE_SIZE;
     }
 }
 
