@@ -1954,6 +1954,12 @@ pub fn present_ui_with_options(
     let mut ui_decision = None;
     let suppress_d2d = if let Some(sel) = v.selected {
         let decision = uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone());
+        if decision == uielem::Decision::Stale {
+            // Re-entrant host callback already hid, cleared, or replaced the UIElement; zero & drop `v`
+            // without overwriting the newer thread UI state or updating `host_draws_ui`.
+            drop(v);
+            return PresentResult { visible: false, needs_retry: false, retained: None, ui_decision: None };
+        }
         if mgr.is_some() {
             ui_decision = Some(decision);
         }

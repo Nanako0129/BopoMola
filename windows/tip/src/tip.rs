@@ -110,9 +110,9 @@ const _: () = {
 };
 
 /// Pure decision for suppressing TIP-owned `WS_EX_TOPMOST` D2D auxiliary popups (`modehint`,
-/// `cand::show_hint`, and passive prediction rows that bypass `ITfUIElementMgr`) when the host
-/// is in UILess mode (`TF_TMAE_UIELEMENTENABLEDONLY` or active `HostDraws` UIElement session) or
-/// running Direct3D exclusive fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`).
+/// `cand::show_hint`, floating `keypad`, and passive prediction rows that bypass `ITfUIElementMgr`)
+/// when the host is in UILess mode (`TF_TMAE_UIELEMENTENABLEDONLY` or active `HostDraws` UIElement
+/// session) or running Direct3D exclusive fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`).
 pub(crate) const fn should_suppress_d2d_popups(uiless_thread: bool, host_draws_ui: bool, d3d_fullscreen: bool) -> bool {
     uiless_thread || host_draws_ui || d3d_fullscreen
 }
@@ -4093,7 +4093,13 @@ impl TextService_Impl {
     }
 
     fn suppresses_d2d_popups(&self) -> bool {
-        should_suppress_d2d_popups(self.uiless_thread.get(), self.host_draws_ui.get(), is_d3d_fullscreen_process())
+        let uiless_thread = self.uiless_thread.get();
+        let host_draws_ui = self.host_draws_ui.get();
+        should_suppress_d2d_popups(
+            uiless_thread,
+            host_draws_ui,
+            !(uiless_thread || host_draws_ui) && is_d3d_fullscreen_process(),
+        )
     }
 
     fn show_mode_hint(&self, target: modehint::HintTarget, ascii: bool) {
@@ -4121,13 +4127,17 @@ impl TextService_Impl {
         on_action: Option<cand::ActionCb>,
         retain: bool,
     ) -> cand::PresentResult {
-        let d3d_fullscreen = is_d3d_fullscreen_process();
+        let was_active = self.active.get();
         let uiless_thread = self.uiless_thread.get();
+        let d3d_fullscreen = !uiless_thread && is_d3d_fullscreen_process();
         let suppress_passive = should_suppress_d2d_popups(uiless_thread, self.host_draws_ui.get(), d3d_fullscreen);
         let suppress_fallback = should_suppress_d2d_cand_fallback(uiless_thread, d3d_fullscreen);
         let res = cand::present_ui_with_options(mgr, show, on_action, retain, suppress_passive, suppress_fallback);
         if let Some(decision) = res.ui_decision {
-            self.host_draws_ui.set(decision == uielem::Decision::HostDraws);
+            // Never resurrect `host_draws_ui` if a synchronous re-entrant `Deactivate` cleared `active`.
+            if !was_active || self.active.get() {
+                self.host_draws_ui.set(decision == uielem::Decision::HostDraws);
+            }
         }
         res
     }
@@ -4185,6 +4195,7 @@ impl TextService_Impl {
                 let cb: cand::ActionCb = Rc::new(move |act| {
                     svc.handle_cand_action(act);
                 });
+                let was_active = self.active.get();
                 let mgr = self.ui_elem_mgr();
                 let cand::PresentResult { visible, needs_retry, retained, .. } =
                     self.present_cand(mgr.as_ref(), show, Some(cb), retain);
@@ -4205,7 +4216,16 @@ impl TextService_Impl {
                         }
                     }
                 } else if let Some(retained_show) = retained {
-                    self.set_cand_suspend(CandSuspendState::Active(retained_show));
+                    let still_valid = (!was_active || self.active.get())
+                        && self.presentation.borrow().generation() == ui_gen
+                        && comp_keys.as_ref().is_none_or(|(comp_key, ctx_key)| {
+                            self.comp.borrow().as_ref().is_some_and(|c| {
+                                com_identity_key(&c.composition) == *comp_key && com_identity_key(&c.ctx) == *ctx_key
+                            })
+                        });
+                    if still_valid {
+                        self.set_cand_suspend(CandSuspendState::Active(retained_show));
+                    }
                 }
                 // SEC-SM-01: if presenting an S0 symbol menu failed (non-UILess host with rect == None or D2D draw error),
                 // close local modal state immediately so no invisible key-eater can remain; only call `client::release`
@@ -5171,6 +5191,9 @@ impl TextService_Impl {
         struct RealCloseKeypadPort<'a> {
             svc: &'a TextService_Impl,
             ctx: Option<&'a ITfContext>,
+            before_active: bool,
+            before_gen: u64,
+            before_comp_keys: Option<(usize, usize)>,
         }
         impl CloseKeypadPort<cand::Show> for RealCloseKeypadPort<'_> {
             fn hide_keypad(&mut self) {
@@ -5205,6 +5228,14 @@ impl TextService_Impl {
                     })
             }
             fn present_cand_retained(&mut self, show: cand::Show) -> (bool, bool, Option<cand::Show>) {
+                self.before_active = self.svc.active.get();
+                self.before_gen = self.svc.presentation.borrow().generation();
+                self.before_comp_keys = self
+                    .svc
+                    .comp
+                    .borrow()
+                    .as_ref()
+                    .map(|c| (com_identity_key(&c.composition), com_identity_key(&c.ctx)));
                 let svc_obj = self.svc.to_object();
                 let cb: cand::ActionCb = Rc::new(move |act| {
                     svc_obj.handle_cand_action(act);
@@ -5214,15 +5245,10 @@ impl TextService_Impl {
                 (res.visible, res.needs_retry, res.retained)
             }
             fn store_resumed_cand(&mut self, needs_retry: bool, retained: Option<cand::Show>) {
+                let ui_gen = self.before_gen;
+                let comp_keys = self.before_comp_keys;
                 if needs_retry {
                     if let Some(retry_show) = retained {
-                        let comp_keys = self
-                            .svc
-                            .comp
-                            .borrow()
-                            .as_ref()
-                            .map(|c| (com_identity_key(&c.composition), com_identity_key(&c.ctx)));
-                        let ui_gen = self.svc.presentation.borrow().generation();
                         let shown_rect = retry_show.rect.map(|r| crate::candlayout::Rect {
                             left: r.left,
                             top: r.top,
@@ -5244,7 +5270,16 @@ impl TextService_Impl {
                         }
                     }
                 } else if let Some(retained_show) = retained {
-                    self.svc.set_cand_suspend(CandSuspendState::Active(retained_show));
+                    let still_valid = (!self.before_active || self.svc.active.get())
+                        && self.svc.presentation.borrow().generation() == ui_gen
+                        && comp_keys.as_ref().is_none_or(|(comp_key, ctx_key)| {
+                            self.svc.comp.borrow().as_ref().is_some_and(|c| {
+                                com_identity_key(&c.composition) == *comp_key && com_identity_key(&c.ctx) == *ctx_key
+                            })
+                        });
+                    if still_valid {
+                        self.svc.set_cand_suspend(CandSuspendState::Active(retained_show));
+                    }
                 }
             }
             fn has_comp_and_sel_open(&self) -> bool {
@@ -5254,7 +5289,13 @@ impl TextService_Impl {
                 self.svc.end_own_composition();
             }
         }
-        let mut port = RealCloseKeypadPort { svc: self, ctx };
+        let mut port = RealCloseKeypadPort {
+            svc: self,
+            ctx,
+            before_active: self.active.get(),
+            before_gen: self.presentation.borrow().generation(),
+            before_comp_keys: None,
+        };
         run_close_keypad_and_maybe_resume_cand(&mut port, allow_resume)
     }
 
@@ -5295,6 +5336,7 @@ impl TextService_Impl {
     fn is_keypad_hotkey_eligible(&self, ctx: &ITfContext, open: bool, has_pending: bool) -> bool {
         if !open
             || has_pending
+            || self.suppresses_d2d_popups()
             || self.is_ascii_mode(ctx)
             || !client::may_connect()
             || client::blocked()
@@ -14915,6 +14957,61 @@ mod tests {
 
             svc.deactivate().unwrap();
             assert!(!svc.uiless_thread.get() && !svc.host_draws_ui.get());
+
+            // 3. Re-entrant Deactivate inside UpdateUIElement must NOT resurrect `host_draws_ui` or retain `cand_suspend`.
+            #[implement(ITfUIElementMgr)]
+            struct DeactivatingUiMgr {
+                svc: ComObject<TextService>,
+            }
+            impl ITfUIElementMgr_Impl for DeactivatingUiMgr_Impl {
+                fn BeginUIElement(
+                    &self,
+                    _pelement: Ref<'_, ITfUIElement>,
+                    pbshow: *mut BOOL,
+                    pdwuielementid: *mut u32,
+                ) -> Result<()> {
+                    // SAFETY: valid test out pointers.
+                    unsafe {
+                        *pbshow = BOOL::from(false);
+                        *pdwuielementid = 77;
+                    }
+                    Ok(())
+                }
+                fn UpdateUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                    let _ = self.svc.deactivate();
+                    Ok(())
+                }
+                fn EndUIElement(&self, _dwuielementid: u32) -> Result<()> {
+                    Ok(())
+                }
+                fn GetUIElement(&self, _dwuielementid: u32) -> Result<ITfUIElement> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+                fn EnumUIElements(&self) -> Result<IEnumTfUIElements> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+            }
+
+            let svc_re = ComObject::new(TextService::new());
+            svc_re.active.set(true);
+            let deact_mgr: ITfUIElementMgr = ComObject::new(DeactivatingUiMgr { svc: svc_re.clone() }).to_interface();
+            let re_res = svc_re.present_cand(Some(&deact_mgr), make_cand(Some(0)), None, true);
+            assert!(!re_res.visible, "re-entrant Deactivate inside UpdateUIElement must not report visible");
+            assert!(re_res.retained.is_none(), "re-entrant Deactivate must not return retained Show");
+            assert!(re_res.ui_decision.is_none(), "re-entrant Deactivate must return ui_decision == None (Stale)");
+            assert!(!svc_re.active.get() && !svc_re.host_draws_ui.get(), "host_draws_ui must stay false after re-entrant Deactivate");
+            assert!(!svc_re.is_suspended_cand());
+
+            // 4. UILess / HostDraws popup suppression also gates `Ctrl+Alt+,` keypad opening.
+            let svc_kp = ComObject::new(TextService::new());
+            svc_kp.uiless_thread.set(true);
+            assert!(svc_kp.suppresses_d2d_popups());
+            assert!(keypad::window_for_test().is_none());
+            svc_kp.uiless_thread.set(false);
+            svc_kp.host_draws_ui.set(true);
+            assert!(svc_kp.suppresses_d2d_popups());
+            assert!(keypad::window_for_test().is_none());
+
             cand::destroy();
             modehint::destroy();
         }
