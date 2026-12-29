@@ -125,8 +125,6 @@
 檢傷	ㄐㄧㄢˇ ㄕㄤ	base	kept; already first
 健胃	ㄐㄧㄢˋ ㄨㄟˋ	base	kept; already first
 近視	ㄐㄧㄣˋ ㄕˋ	base	domain 400 vs 5; X=進士
-漿液	ㄐㄧㄤ ㄧˋ	base	domain 6 vs 2; X=江毅
-漿液	ㄐㄧㄤ ㄧㄝˋ	base	domain 6 vs 3; X=將夜
 荊芥	ㄐㄧㄥ ㄐㄧㄝˋ	base	kept; already first
 經期	ㄐㄧㄥ ㄑㄧˊ	base	domain 392 vs 60; X=驚奇
 局麻	ㄐㄩˊ ㄇㄚˊ	base	domain 50 vs 5; X=局嘛
@@ -145,7 +143,6 @@
 血胸	ㄒㄧㄝˇ ㄒㄩㄥ	base	kept; already first
 血脂	ㄒㄧㄝˇ ㄓ	base	kept; already first
 血證	ㄒㄧㄝˇ ㄓㄥˋ	base	wiki 42 vs 4; X=血証
-斜眼	ㄒㄧㄝˊ ㄧㄢˇ	base	domain 12 vs 0; X=邪眼
 休克	ㄒㄧㄡ ㄎㄜˋ	base	kept; already first
 腺瘤	ㄒㄧㄢˋ ㄌㄧㄡˊ	base	domain 147 vs 1; X=限流
 腺上皮	ㄒㄧㄢˋ ㄕㄤˋ ㄆㄧˊ	base	domain 7 vs 0; X=線上皮
@@ -204,7 +201,6 @@
 舒尼	ㄕㄨ ㄋㄧˊ	base	wiki 101 vs 18; X=書尼
 輸液	ㄕㄨ ㄧㄝˋ	base	domain 70 vs 28; X=書頁
 水飛	ㄕㄨㄟˇ ㄈㄟ	base	domain 103 vs 0; X=水妃
-水藥	ㄕㄨㄟˇ ㄧㄠˋ	base	domain 113 vs 0; X=水曜
 軟便	ㄖㄨㄢˇ ㄅㄧㄢˋ	base	kept; already first
 紫癜	ㄗˇ ㄉㄧㄢˋ	base	kept; already first
 縱膈	ㄗㄨㄥˋ ㄍㄜˊ	base	domain 33 vs 18; X=縱隔
@@ -258,7 +254,6 @@
 威林	ㄨㄟ ㄌㄧㄣˊ	base	domain 7 vs 2; X=威霖
 維骨力	ㄨㄟˊ ㄍㄨˇ ㄌㄧˋ	base	domain 134 vs 48; X=為鼓勵
 微整	ㄨㄟˊ ㄓㄥˇ	base	kept; already first
-衛康	ㄨㄟˋ ㄎㄤ	base	domain 10 vs 0; X=魏康
 腕骨	ㄨㄢˋ ㄍㄨˇ	base	domain 16 vs 3; X=萬股
 紋繡	ㄨㄣˊ ㄒㄧㄡˋ	base	domain 5 vs 0; X=文繡
 鬱病	ㄩˋ ㄅㄧㄥˋ	base	domain 8 vs 0; X=欲病
