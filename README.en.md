@@ -4,7 +4,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-en-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-en-light.png">
-    <img src="docs/images/banner-en-light.png" alt="BopoMola (善解輸入法) — open-source Bopomofo input method for macOS and Windows" width="840">
+    <img src="docs/images/banner-en-light.png" alt="BopoMola (善解輸入法) — open-source Bopomofo input method for macOS, Windows, and Linux" width="840">
   </picture>
 </p>
 
@@ -82,22 +82,13 @@ Each clip below was recorded unedited (BopoMola v0.9.1) inside a macOS virtual m
 
 ## How Local Decoding Works
 
-```mermaid
-flowchart LR
-  K["Keystrokes and cursor context
-(up to 64 chars on same line)"] --> D["Whole-sentence decoder
-(every keystroke)
-Bigram, trigram, word-class, KN models"]
-  D -->|"Top 64 paths"| M["Local selection memory
-(per-context corrections
-and 2-4 char learned words)"]
-  D -->|"Top 8 on pause"| R["Semantic reranker SJ-SR-11-31M
-(~30.57M params, up to 62-char context)
-Background pass, no unseen words"]
-  R --> C["Candidate and composition state
-(on-device only)"]
-  M --> C
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-flow-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/architecture-flow-light.png">
+    <img src="docs/images/architecture-flow-light.png" alt="BopoMola local decoding architecture: keystrokes enter whole-sentence decoding, pause triggers SJ-SR-11-31M semantic reranking of the top 8 candidates, and learning and user words stay in the local sandbox" width="840">
+  </picture>
+</p>
 
 1. **Whole-sentence decoding**: Every keystroke scores word sequences across the composition buffer using the lexicon, bigram (`SJ-LM-8-18M`), word-class (`SJ-WC-7-512C`), Kneser–Ney (`SJ-KN-3-650K`), and trigram (`SJ-CX-4-11M`) tables, alongside pronunciation priors and same-line context repetition (up to 64 characters before the cursor, 2 characters in terminals, none in password fields).
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-11-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
@@ -106,6 +97,14 @@ Background pass, no unseen words"]
 On v1.4.0 the whole RSS of the real input-method process on macOS peaks at about **91 MiB** while typing (Activity Monitor `phys_footprint` about **28 MiB**) and **78 MiB** RSS 100 seconds after typing stops (`phys_footprint` **12–19 MiB**; default memory-first mode, measured in a macOS VM on Apple silicon). In a separate run of about 5.3 hours of continuous typing, under other conditions, `phys_footprint` peaks at **60.6 MiB** (v1.4.0). On Windows (v1.4.0) the background process has a working set of about **20 MiB** right after typing (about **23 MiB** private commit) and about **12 MiB** of private commit after typing stops. On Linux (v1.4.0) the engine process RSS has a median of about **29 MiB** while typing and **18 MiB** after it stops (both measured in x64 VMs). `dev302` whole-sentence accuracy is **97.4%** (Chat) / **97.4%** (Formal). Counting the engine alone on an Apple M6, the p95 per key is **0.62 ms** until the composition updates and **1.03 ms** until the display stops changing (v1.4.0, `dev302`, Chat). Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
 ### Memory Breakdown (v1.4.0)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-breakdown-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/memory-breakdown-light.png">
+    <img src="docs/images/memory-breakdown-light.png" alt="BopoMola memory breakdown across the macOS core engine and platform shell right after typing and 100 s after typing stops, plus Windows and Linux memory figures" width="840">
+  </picture>
+</p>
 
 v1.4.0 defaults to memory-first mode: model and lexicon files are read a section at a time as needed instead of being kept in memory whole. BopoMola's memory falls into two parts. The **core engine** turns Bopomofo into text and is the same Rust code on all three platforms. The **UI and platform shell** receives keys and draws the candidate window, and is written separately for each platform. The table shows the `phys_footprint` (Activity Monitor's Memory column) of the input-method process on macOS with default settings.
 
@@ -135,6 +134,18 @@ The `phys_footprint` added at each loading stage: `16.5 MiB` in total; under the
 | TinyLM | Loading the small model and applying settings (weights are read during inference) | `0.4` | `2.4%` |
 | After typing | Added after typing five chat sentences, reranks included | `12.3` | `74.5%` |
 | **Total** | Right after typing | **`16.5`** | `100%` |
+
+### Performance & Efficiency Benchmarks
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/perf-aa-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/perf-aa-light.png">
+    <img src="docs/images/perf-aa-light.png" alt="BopoMola performance and memory benchmarks, including the 5.3-hour Project Key fair-eval peak memory and three-condition accuracy/CER run plus Apple M6 engine p95 latency" width="840">
+  </picture>
+</p>
+
+Full measurement conditions, version comparisons, and startup load trade-offs are documented at [bopomola.dev/benchmark](https://bopomola.dev/benchmark) and [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
 
 ---
 
@@ -374,6 +385,16 @@ vChewing can load [`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/rel
 </a>
 
 Star history growth over time for Nanako0129/BopoMola.
+
+---
+
+## Cloud Compute Acknowledgements
+
+Model training, evaluation runs, and cross-platform test builds benefited from free cloud credit programs provided by:
+
+- **Amazon Web Services (AWS)**
+- **Google Cloud**
+- **Nirvana Labs**
 
 ---
 
