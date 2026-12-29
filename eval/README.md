@@ -19,8 +19,9 @@
 | `dev/meme/embedded.txt` | 738 | 同 `words-all.txt`（讀音寫在 `tools/gen_meme_embedded.py`） | 把 `words-all.txt` 的每個詞接在三個固定開頭（他說、真的是、我覺得）之後、兩個固定結尾（了、吧）之前的句子（123 × 6）：確認詞包詞放進句子裡不會變錯。工具造的句子，只確認方向，不當出貨標準的證據。CC BY-SA 4.0。`--dev N` 不會讀到 |
 | `dev/beauty/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/beauty-readings.tsv`） | 美妝與保養詞包（`docs/spec/lexicon-and-packs.md` §8.4）的檢查集：從 `data/packs/beauty-add.tsv` 抽 60 個詞（固定種子 20261108），一列一詞、沒有前文。CC0，同 `beauty-add.tsv`。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/medical/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/medical-readings.tsv`） | 醫學與藥品詞包（`docs/spec/lexicon-and-packs.md` §10.3）的檢查集：詞包列的詞與加分表的（詞, 讀音）依四類比例抽 60 個（固定種子 20261207），一列一詞、沒有前文。授權同 `medical-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
-| `dev/medical/words-all.txt` | 1352 | 同 `words.txt` | 醫學詞包全部的列的詞（1,220），再接加分表的（詞, 讀音）（132 列），建置輸出的同名檔；會意關時（只看 n-gram 第一名），開著詞包聊天與書面第一名正確各至少 95%（書面不算加分表的詞），不開時對的列開了不能變錯 |
-| `dev/medical/examples.txt` | 5 | 同 `words.txt` | 醫學詞包的第一批指定詞（心超、心測、體檢、瘦瘦針、瘦瘦筆），聊天；心超在保守強度或會意關時第一名要對，其他四個在標準強度 |
+| `dev/medical/words-all.txt` | 1303 | 同 `words.txt` | 醫學詞包的列的詞（1,045，不含候選詞與讀音 `CHECK` 的詞），再接加分表的（詞, 讀音）（258 列），建置輸出的同名檔；會意關時（只看 n-gram 第一名），開著詞包聊天與書面第一名正確各至少 95%（書面不算加分表的詞），不開時對的列開了不能變錯 |
+| `dev/medical/reported.txt` | 9 | 讀音照辭典 | 醫學與藥品詞包的檢查集：回報過的一句（肛裂肛漏脫肛內痔外痔混合痔，13 字、沒有逗號）、同一句分成兩段、六個詞各自單獨打，格式 `\|詞\|讀音`、沒有前文；開著詞包時聊天與書面、會意關與三種強度都要 9/9。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
+| `dev/medical/examples.txt` | 5 | 同 `words.txt` | 醫學詞包的第一批指定詞（心超、心測、體檢、瘦瘦針、瘦瘦筆），聊天；心超在保守強度或會意關時第一名要對，其他四個在標準強度。v1.4.0 的模型把 `新鈔` 的分數拉得比加分還高，心超目前不成立，是已知的例外 |
 | `dev/legal/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/legal-readings.tsv`） | 法律與法規詞包（`docs/spec/lexicon-and-packs.md` §11）的檢查集：詞包列的詞與加分表的（詞, 讀音）依四類比例抽 60 個（固定種子 20261208），一列一詞、沒有前文。授權同 `legal-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
 | `dev/legal/words-all.txt` | 745 | 同 `words.txt` | 法律詞包全部的列的詞（671），再接加分表的（詞, 讀音）（74 列），建置輸出的同名檔；會意關時（只看 n-gram 第一名），開著詞包聊天與書面第一名正確各至少 95%（書面不算加分表的詞），不開時對的列開了不能變錯 |
 | `dev/legal/examples.txt` | 3 | 同 `words.txt` | 法律詞包的例子：照 `words.txt` 的順序，取前三個在出貨設定（聊天、標準強度）不開詞包時錯、開了對的詞；每個詞先一行註解寫不開與開時的第一名 |

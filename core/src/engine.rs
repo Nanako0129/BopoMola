@@ -42,7 +42,7 @@ pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WOR
 pub mod pred_probe;
 use stretch_scores::ScoreTray;
 use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent, Reread};
-use crate::tinylm::{manual_mask, Learning, RerankLevel, TinyLm, TOPK};
+use crate::tinylm::{manual_mask_at, Learning, RerankLevel, TinyLm, TOPK};
 use crate::{decode_beam, decode_beam_toneless, Builder, Lexicon, ManualSet, NoLearning, OverlayLayer, VariantOrder, BEAM_S1};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -147,10 +147,10 @@ fn sinit_swap_toneless<'a>(
 
 /// docs/spec/decoder.md §7 and docs/spec/semantic-rerank.md §3.1.1: what a job's stretch keeps of its pool `cands` (the decoder's order, after
 /// `sinit_swap`) with the n-gram scores `ng`: the manual mask with `cands[0]` (the decoder's first) as the base (`used`, the readings that path used, is
-/// asked for only when `manual` has words), each candidate's pool weight (`RecurGrams::pool_bonus`; all 0 without `recur`), and `lm::pool_order` of the
+/// asked for only when `manual` has words; `alone`: nothing but punctuation touches the stretch, `tinylm::manual_mask_at`), each candidate's pool weight (`RecurGrams::pool_bonus`; all 0 without `recur`), and `lm::pool_order` of the
 /// three (empty: not reordered).
-fn pool_lists(cands: &[&str], ng: &[f64], used: impl FnOnce() -> Vec<String>, manual: &ManualSet, recur: Option<&RecurGrams>, mixed: Option<&str>) -> (Vec<bool>, Vec<f64>, Vec<usize>) {
-    let mut masked = if manual.is_empty() { vec![false; cands.len()] } else { manual_mask(&used(), cands, manual) };
+fn pool_lists(cands: &[&str], ng: &[f64], used: impl FnOnce() -> Vec<String>, (manual, alone): (&ManualSet, bool), recur: Option<&RecurGrams>, mixed: Option<&str>) -> (Vec<bool>, Vec<f64>, Vec<usize>) {
+    let mut masked = if manual.is_empty() { vec![false; cands.len()] } else { manual_mask_at(&used(), cands, manual, alone) };
     // docs/spec/decoder.md §7: the Han part of a mixed word the decoder's first path took through the edge (it starts the stretch) is protected for this job
     // only, by the rule of `manual_mask`: a candidate that does not hold it there cannot be chosen.
     if let Some(han) = mixed {
@@ -159,6 +159,12 @@ fn pool_lists(cands: &[&str], ng: &[f64], used: impl FnOnce() -> Vec<String>, ma
     let bonus: Vec<f64> = cands.iter().map(|c| recur.map_or(0.0, |r| r.pool_bonus(c))).collect();
     let order = pool_order(ng, &bonus, &masked).map_or_else(Vec::new, |(o, _)| o);
     (masked, bonus, order)
+}
+
+/// docs/spec/decoder.md §7: whether the character beside a stretch makes it part of a sentence (a word picked in the window, a letter, a digit), as
+/// punctuation or nothing does not.
+fn touches(beside: Option<char>) -> bool {
+    beside.is_some_and(char::is_alphanumeric)
 }
 
 /// What the sentence-start single-character learning (SINIT, docs/spec/learning.md §7) did in the current decode, counted for the
@@ -2593,6 +2599,8 @@ pub struct Engine {
     /// The free stretches of the latest decode, as `refresh_lm` cut them: `[from, to)` in syllables (fixed words and an open English run
     /// bound them). One definition of a stretch for the rerank job and for `cap_refreeze`.
     free: Vec<(usize, usize)>,
+    /// The stretches of the latest decode whose first path is the word of a `whole` protect row, with `alone` at that decode (`resettle`).
+    held: Vec<(usize, usize, bool)>,
     /// Test hook (`decodes`): how many times `refresh` decoded the composition.
     decodes: u64,
     /// State of the Double Pinyin (`Layout::Flypy`) frontend.
@@ -4106,6 +4114,7 @@ impl Engine {
             forgot: Vec::new(),
             cap: None,
             free: Vec::new(),
+            held: Vec::new(),
             decodes: 0,
             flypy: FlypyState::default(),
             shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
@@ -4655,6 +4664,7 @@ impl Engine {
             self.run.shrink_to_fit();
             self.forgot.shrink_to_fit();
             self.free.shrink_to_fit();
+            self.held.shrink_to_fit();
             self.typed.shrink_to_fit();
         }
     }
@@ -6061,6 +6071,7 @@ impl Engine {
                 if self.cursor < self.syls.len() {
                     self.refresh()?;
                 }
+                self.resettle()?; // a settings call: `cap_after` does not run
             }
         }
         let mut o = self.view(true, String::new());
@@ -7654,7 +7665,8 @@ impl Engine {
     /// The part of `key()` and `pick()` after `dispatch`: `cap_freeze`, and when it froze, rebuild `o` from the new state (`view` with the
     /// key's `handled` and `commit`; the caller adds the prediction row).
     fn cap_after(&mut self, o: &mut Output) -> Result<(), EngineError> {
-        if self.cap_freeze()? {
+        let frozen = self.cap_freeze()?;
+        if self.resettle()? || frozen {
             let commit = std::mem::take(&mut o.commit);
             *o = self.view(o.handled, commit);
         }
@@ -8429,7 +8441,7 @@ impl Engine {
     /// What `f` finds out by changing the composition and decoding it, which is put back.
     fn trial<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let (syls, cursor, fixed, as_typed) = (self.syls.clone(), self.cursor, self.fixed.clone(), self.as_typed.clone());
-        let (display, path, free) = (self.display.clone(), self.path.clone(), self.free.clone());
+        let (display, path, free, held) = (self.display.clone(), self.path.clone(), self.free.clone(), self.held.clone());
         let (caches, lifted) = (std::mem::take(&mut self.zhuyin_caches), std::mem::take(&mut self.lift_caches));
         let spans = self.unigram_spans.clone();
         let (generation, job) = (self.generation, self.rerank_job.take());
@@ -8437,7 +8449,7 @@ impl Engine {
         let (cap, forgot) = (self.cap.take(), std::mem::take(&mut self.forgot));
         let found = f(self);
         (self.syls, self.cursor, self.fixed, self.as_typed) = (syls, cursor, fixed, as_typed);
-        (self.display, self.path, self.free) = (display, path, free);
+        (self.display, self.path, self.free, self.held) = (display, path, free, held);
         (self.zhuyin_caches, self.lift_caches, self.unigram_spans) = (caches, lifted, spans);
         (self.generation, self.rerank_job) = (generation, job);
         (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
@@ -8504,6 +8516,7 @@ impl Engine {
         self.cap = None;
         self.forgot.clear();
         self.free.clear();
+        self.held.clear();
         self.barred.clear();
         // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
         // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
@@ -8519,6 +8532,7 @@ impl Engine {
         release(&mut self.pred);
         release(&mut self.forgot);
         release(&mut self.free);
+        release(&mut self.held);
         release(&mut self.barred);
         release(&mut self.zhuyin_caches);
         release(&mut self.lift_caches);
@@ -8795,6 +8809,60 @@ impl Engine {
         (!self.run.is_empty()).then_some(self.cursor)
     }
 
+    /// docs/spec/decoder.md §7: whether the units `start..stop` stand alone in the composition as shown. What counts is the nearest character on each
+    /// side that is no space: of a fixed word or token, of free units, or of the English run or the digits still open at the cursor (an unfinished
+    /// syllable does not count). A word, a letter or a digit makes the units part of a sentence; punctuation or nothing does not.
+    fn alone(&self, start: usize, stop: usize) -> bool {
+        // What is open at the cursor, in the order shown; read in place, so no copy of what was typed is made (docs/spec/privacy.md §5.2).
+        let mut open = self.drun.iter().flat_map(|d| &d.buf[..d.m]).copied().chain(self.run.chars()).filter(|c| !c.is_whitespace());
+        let open = open.next().map(|c| (c, open.last().unwrap_or(c)));
+        let first = |s: &str| s.trim_start().chars().next();
+        let last = |s: &str| s.trim_end().chars().last();
+        let before = || {
+            let mut at = start;
+            loop {
+                if let Some((_, c)) = open.filter(|_| self.cursor == at) {
+                    return touches(Some(c));
+                }
+                match self.fixed.iter().find(|f| f.end == at) {
+                    _ if at == 0 => return false,
+                    None => return true, // free units
+                    Some(f) => match last(&f.word) {
+                        None => at = f.start,
+                        c => return touches(c),
+                    },
+                }
+            }
+        };
+        let behind = || {
+            let mut at = stop;
+            loop {
+                if let Some((c, _)) = open.filter(|_| self.cursor == at) {
+                    return touches(Some(c));
+                }
+                match self.fixed.iter().find(|f| f.start == at) {
+                    _ if at == self.syls.len() => return false,
+                    None => return true,
+                    Some(f) => match first(&f.word) {
+                        None => at = f.end,
+                        c => return touches(c),
+                    },
+                }
+            }
+        };
+        !before() && !behind()
+    }
+
+    /// docs/spec/decoder.md §7: the end of a call. A run or digits that opened, grew or went at the cursor need no decode of their own, but a word
+    /// of a `whole` protect row (`held`) may stand alone no longer, or again: then the composition is decoded with that. Returns whether it was.
+    fn resettle(&mut self) -> Result<bool, EngineError> {
+        let changed = self.held.iter().any(|&(a, b, was)| self.alone(a, b) != was);
+        if changed {
+            self.refresh()?;
+        }
+        Ok(changed)
+    }
+
     /// Recompute the display string: free segments decoded top-1, fixed words in between.
     fn refresh(&mut self) -> Result<(), EngineError> {
         if self.layout == Layout::Flypy {
@@ -8937,6 +9005,7 @@ impl Engine {
         let t3 = self.t3();
         let t3_on = self.tone3.then_some(());
         self.free.clear();
+        self.held.clear();
         // Byte offset in `out` after the last stretch put into the job: the text from there on is the next stretch's `gap`.
         let mut job_end = 0;
         // docs/spec/english-mixed.md §4.7: an open English run is a boundary like a token: `cut` is its place among the units, `cut_out` the byte
@@ -9076,7 +9145,11 @@ impl Engine {
                     let cands: Vec<&str> = texts.iter().map(String::as_str).collect();
                     let ng: Vec<f64> = top.iter().map(|(score, _)| *score).collect();
                     let used = || self.lex.path_readings_with_fuzzy(&self.syls[start..stop], best[0].1.iter().map(|w| (w.0.as_str(), w.3)), &t3[start..stop], fuzzy);
-                    let (masked, bonus, order) = pool_lists(&cands, &ng, used, &manual, pool_recur.then_some(&self.recur), taken.as_ref().map(|t| t.0.as_str()));
+                    let alone = self.alone(start, stop);
+                    if self.lex.manual().has_whole_word(cands[0].chars()) {
+                        self.held.push((start, stop, alone));
+                    }
+                    let (masked, bonus, order) = pool_lists(&cands, &ng, used, (&manual, alone), pool_recur.then_some(&self.recur), taken.as_ref().map(|t| t.0.as_str()));
                     let word_paths: Vec<Vec<&str>> = top.iter().map(|(_, ws)| ws.iter().map(|w| w.0.as_str()).collect()).collect();
                     let mut broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
                     let has_mixed_head: Vec<bool> = top.iter().map(|(_, ws)| ws.first().is_some_and(|w| w.6)).collect();
@@ -11272,11 +11345,13 @@ impl Engine {
                                 };
                                 let pool_recur = self.pool_recur_on && self.recur_on && !self.recur.is_empty();
                                 let taken = best[0].1.first().filter(|((_, _, _, _, _, _, mixed), _)| *mixed).map(|((w, ..), _)| w.as_str());
+                                // The Shuangpin composition: the confirmed words stand before the stretch, syllables left undecoded behind it.
+                                let alone = decoded_n == segs.len() && !touches(self.flypy.confirmed_text().trim_end().chars().last());
                                 let (masked, bonus, order) = pool_lists(
                                     &cands_ref,
                                     &ng,
                                     used,
-                                    &self.lex.manual,
+                                    (&self.lex.manual, alone),
                                     pool_recur.then_some(&self.recur),
                                     taken,
                                 );
@@ -15089,7 +15164,7 @@ mod pool_recur_tests {
     }
     #[allow(clippy::too_many_arguments)]
     fn stretch(texts: &[&str], ng: &[f64], b: &[f64], layer: SinitLayer, used: &[&str], manual: &ManualSet, g: Option<&RecurGrams>) -> Stretch {
-        let (masked, bonus, order) = pool_lists(texts, ng, || used.iter().map(|s| s.to_string()).collect(), manual, g, None);
+        let (masked, bonus, order) = pool_lists(texts, ng, || used.iter().map(|s| s.to_string()).collect(), (manual, true), g, None);
         Stretch {
             at: 0,
             paths: texts.iter().map(|t| vec![(t.to_string(), 0.0, 0.0, t.chars().count(), false, false)]).collect(),
@@ -15109,8 +15184,8 @@ mod pool_recur_tests {
     #[test]
     fn the_mixed_word_masks_for_its_job_only() {
         let (cands, ng, manual) = (["恤是", "敘事", "續恤", "恤事"], [0.0, -1.0, -2.0, -3.0], ManualSet::default());
-        assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, Some("恤")).0, [false, true, true, false]);
-        assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, None).0, [false; 4]);
+        assert_eq!(pool_lists(&cands, &ng, Vec::new, (&manual, true), None, Some("恤")).0, [false, true, true, false]);
+        assert_eq!(pool_lists(&cands, &ng, Vec::new, (&manual, true), None, None).0, [false; 4]);
     }
     fn job(s: Stretch, params: (f64, f64, f64)) -> RerankJob {
         let model = toy();
@@ -15327,7 +15402,7 @@ mod pool_recur_tests {
         let used = ["ㄨㄛˇ", "ㄇㄣ˙", "ㄋㄧˇ", "ㄏㄠˇ"];
         let manual = ManualSet::from_pairs([("我們", "ㄨㄛˇ-ㄇㄣ˙"), ("你好", "ㄋㄧˇ-ㄏㄠˇ")]);
         let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(manual_mask(&strs(&used), &[r, d], &manual), [false, true], "premise: with R as the base D is masked");
+        assert_eq!(crate::tinylm::manual_mask(&strs(&used), &[r, d], &manual), [false, true], "premise: with R as the base D is masked");
         let l = ll(&[d, r]);
         assert!(l[0] != l[1], "premise: the toy model tells D from R {l:?}");
         // R leads by 1 after its gain of 2; D's fused score beats it by 9 >= delta 0.5.
@@ -15394,7 +15469,7 @@ mod pool_recur_tests {
         let (ll_split, ll_cur) = (l[0].max(l[1]), l[0].min(l[1]));
         let ng = [-1.0, -2.0];
         let g = grams(cur_surf);
-        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, &none(), Some(&g), None);
+        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, (&none(), true), Some(&g), None);
         assert_eq!(order, vec![1, 0], "premise: {cur_surf} (paths[1]) leads after pool_order");
 
         let word_paths = vec![split_words.to_vec(), vec![cur_words]];

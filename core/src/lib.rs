@@ -1032,9 +1032,11 @@ fn key_hash(ids: &[u32]) -> usize {
 /// the small model's rerank must not take one out of the n-gram's first choice (`tinylm::manual_mask`). Built where the lexicon is loaded
 /// (`Lexicon::parse_with`, then `engine::load_lexicon_extra_mode` adds the protect rows), so the engine and the evaluation CLI share it.
 /// A row whose word does not have one character per syllable is not kept (the lexicon guarantees it for the shipped rows).
+/// `whole` holds the protect rows marked `whole` (docs/spec/decoder.md §7): protected only when the word is typed alone.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ManualSet {
     words: Vec<(Vec<char>, Vec<String>)>,
+    whole: Vec<(Vec<char>, Vec<String>)>,
 }
 
 impl ManualSet {
@@ -1045,23 +1047,37 @@ impl ManualSet {
         set
     }
 
-    fn push(&mut self, word: &str, reading: &str) {
+    fn pair(word: &str, reading: &str) -> Option<(Vec<char>, Vec<String>)> {
         let chars: Vec<char> = word.chars().collect();
         let syls: Vec<String> = reading.split('-').map(String::from).collect();
-        if chars.len() == syls.len() {
-            self.words.push((chars, syls));
-        }
+        (chars.len() == syls.len()).then_some((chars, syls))
     }
 
+    fn push(&mut self, word: &str, reading: &str) {
+        self.words.extend(Self::pair(word, reading));
+    }
+
+    /// No word of either kind.
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.words.is_empty() && self.whole.is_empty()
     }
 
+    /// How many words of both kinds.
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.words.len() + self.whole.len()
     }
 
-    /// The (word, syllables) pairs.
+    /// Whether `word` under `syls` is a row marked `whole`.
+    pub fn has_whole(&self, word: &[char], syls: &[String]) -> bool {
+        self.whole.iter().any(|(w, r)| w == word && r == syls)
+    }
+
+    /// Whether `word` is marked `whole` under any reading.
+    pub(crate) fn has_whole_word(&self, word: impl Iterator<Item = char> + Clone) -> bool {
+        self.whole.iter().any(|(w, _)| w.iter().copied().eq(word.clone()))
+    }
+
+    /// The (word, syllables) pairs protected wherever the first choice holds them (not the `whole` rows).
     pub fn iter(&self) -> impl Iterator<Item = (&[char], &[String])> {
         self.words.iter().map(|(w, r)| (w.as_slice(), r.as_slice()))
     }
@@ -2969,8 +2985,8 @@ impl Lexicon {
 
     /// The rerank-protect rows (`data/lexicon/rerank-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12) join the set `manual()` returns,
     /// so the rerank mask (`tinylm::manual_mask`) protects them like the manual words; no score and no entry changes, and a base word is
-    /// allowed. Rows are `word<TAB>reading<TAB>note` with the syllables space-separated; `#` lines and blank lines are skipped. A row that is
-    /// not three fields, not all Han characters, not one character per syllable, or whose (reading, word) is in no layer of this lexicon is
+    /// allowed. Rows are `word<TAB>reading<TAB>note` with the syllables space-separated, and an optional fourth field `whole` (protected only when
+    /// the word is typed alone, `tinylm::manual_mask_at`); `#` lines and blank lines are skipped. A row that is not these fields, not all Han characters, not one character per syllable, or whose (reading, word) is in no layer of this lexicon is
     /// an error naming the line: a mistyped protect word must not quietly protect nothing.
     pub fn with_protected(mut self, text: &str) -> Result<Lexicon, String> {
         let lv = self.startup_view();
@@ -2981,7 +2997,11 @@ impl Lexicon {
             }
             let n = i + 1;
             let f: Vec<&str> = l.split('\t').collect();
-            let [w, reading, _] = f[..] else { return Err(format!("line {n}: expected word<TAB>reading<TAB>note")) };
+            let (w, reading, whole) = match f[..] {
+                [w, reading, _] => (w, reading, false),
+                [w, reading, _, "whole"] => (w, reading, true),
+                _ => return Err(format!("line {n}: expected word<TAB>reading<TAB>note, or a fourth field `whole`")),
+            };
             let syls: Syls = reading.split(' ').filter(|s| !s.is_empty()).map(String::from).collect();
             if w.is_empty() || !w.chars().all(learn::is_han) {
                 return Err(format!("line {n}: the word is not all Han characters"));
@@ -2992,11 +3012,17 @@ impl Lexicon {
             if !lv.has(&syls, w) {
                 return Err(format!("line {n}: the lexicon has no entry for this word under this reading"));
             }
-            rows.push((w.to_string(), syls.join("-")));
+            rows.push((w.to_string(), syls.join("-"), whole));
         }
         drop(lv);
         let manual = Arc::make_mut(&mut self.manual);
-        rows.iter().for_each(|(w, r)| manual.push(w, r));
+        for (w, r, whole) in &rows {
+            if *whole {
+                manual.whole.extend(ManualSet::pair(w, r));
+            } else {
+                manual.push(w, r);
+            }
+        }
         Ok(self)
     }
 
