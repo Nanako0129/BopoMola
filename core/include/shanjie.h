@@ -487,8 +487,13 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   never reverts: the candidate list opened right after it adds its lower and upper case as its last two items, and choosing one
 //   swaps that one syllable for an English token. A syllable that completes as Chinese after some key replaced another in its column
 //   (set_english_overwrite 0: `s p e e c h` Space is ㄘㄣ) gets the same two items for every key typed (`speech`, `SPEECH`).
-//   Keys on the run: letters, and the Zhuyin keys that are not letters (1 2 5 8 9 0 , . ; / -), go on it; a tone key (3 4 6 7) splits it when
-//   the run ends in two or more symbols, in column order, that the tone makes a syllable the lexicon has (`o k j i 3` is the English
+//   Keys on the run: letters, the Zhuyin keys that are not letters (1 2 5 8 9 0 , . ; / -), and a plain `'` right behind a letter (when not in
+//   the ASCII or full-width state) go on it. Under settings where plain `'` types `、` (not in a verbatim/ASCII run): a trailing `'` becomes a
+//   `、` unit when the run ends (token and `、` reach the 128-unit cap together); Shift+letter, a non-letter Zhuyin key, a tone key, or a keypad
+//   key right behind a trailing `'` ends the run first (a tone key behind `、` that does not start a digit run stays ignored even if ending hit
+//   the cap); a tone key (3 4 6 7) also splits a 1-key tail right behind `'` (`API'g4` -> `API、是`); and Space splits a 2-to-3-key first-tone
+//   syllable in column order right behind `'` (`API'gj` Space -> `API、書`). Otherwise a tone key (3 4 6 7) splits the run when
+//   it ends in two or more symbols, in column order, that the tone makes a syllable the lexicon has (`o k j i 3` is the English
 //   `ok` and the syllable ㄨㄛˇ), else goes on it; Space ends it (the space is eaten) as one English token; Backspace takes one key; Esc
 //   on a run a revert opened, typed on or not, puts the Zhuyin replay of its characters in its place (the keys typed again as Zhuyin with
 //   English mixing off: completed syllables go in at the cursor, the rest is the unfinished syllable; `commit` holds what reaching the cap (128 units)

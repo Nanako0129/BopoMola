@@ -346,3 +346,40 @@ fn it_holds_where_nothing_learned_is_read() {
         }
     }
 }
+
+/// Interaction with trailing apostrophe `'` -> `、` (docs/spec/english-mixed.md §4.2, §4.4, §4.9):
+/// `finish_run_text` must apply `effective_english_writing` on end_run, tone split, pause split, reset, and Flypy.
+#[test]
+fn apostrophe_pause_respects_official_case_and_keep_lower() {
+    let setup = |mut e: Engine| {
+        // Key scheme 0 + punct layout 1 maps plain `'` to `、` on Standard (and scheme 0 on Flypy).
+        e.set_key_scheme(0).unwrap();
+        e.set_punct_layout(1).unwrap();
+        e
+    };
+    // Standard Zhuyin: end_run, tone split after `'`, Space pause_split, and Commit reset.
+    for (keys, want_on, want_kept) in [
+        ("Macos'\n", "macOS、", "Macos、"),
+        ("Macos'g4\n", "macOS、是", "Macos、是"),
+        ("Macos'gj \n", "macOS、書", "Macos、書"),
+    ] {
+        assert_eq!(press(&mut setup(engine(STANDARD)), keys).commit, want_on, "on {keys:?}");
+        assert_eq!(press(&mut setup(keeping(STANDARD, "macos")), keys).commit, want_kept, "kept {keys:?}");
+        assert_eq!(press(&mut setup(off(STANDARD)), keys).commit, want_kept, "off {keys:?}");
+    }
+    for (mut e, want, label) in [
+        (setup(engine(STANDARD)), "macOS、", "std reset on"),
+        (setup(keeping(STANDARD, "macos")), "Macos、", "std reset kept"),
+        (setup(off(STANDARD)), "Macos、", "std reset off"),
+        (setup(engine(DOUBLE)), "macOS、", "flypy reset on"),
+        (setup(keeping(DOUBLE, "macos")), "Macos、", "flypy reset kept"),
+        (setup(off(DOUBLE)), "Macos、", "flypy reset off"),
+    ] {
+        all(&mut e, "Macos'");
+        assert_eq!(e.reset(ResetMode::Commit).commit, want, "{label}");
+    }
+    // Flypy end_run with trailing `'`.
+    assert_eq!(press(&mut setup(engine(DOUBLE)), "Macos'\n").commit, "macOS、");
+    assert_eq!(press(&mut setup(keeping(DOUBLE, "macos")), "Macos'\n").commit, "Macos、");
+    assert_eq!(press(&mut setup(off(DOUBLE)), "Macos'\n").commit, "Macos、");
+}

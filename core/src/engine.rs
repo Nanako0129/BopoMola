@@ -1153,8 +1153,13 @@ fn run_as_shown(run: &str, at: Option<usize>) -> Cow<'_, str> {
     }
 }
 
+/// docs/spec/english-mixed.md §4.2: an open English run takes a plain `'` right behind a letter, while it has room.
+fn takes_apostrophe(run: &str) -> bool {
+    run.len() < ENGLISH_RUN_MAX && run.as_bytes().last().is_some_and(u8::is_ascii_alphabetic)
+}
+
 fn truncate_previous_ascii_word(run: &mut String) {
-    let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '\'';
     let word_end = run.trim_end_matches(separator).len();
     let start = run[..word_end].rfind(separator).map_or(0, |i| i + 1);
     run.truncate(start);
@@ -6580,7 +6585,10 @@ impl Engine {
             }
         }
         let syl: String = tail.iter().rev().map(|&(_, sym)| sym).chain(TONE_MARKS[tone].chars()).collect();
-        if tail.len() < 2 || self.lex.entries(std::slice::from_ref(&syl)).is_empty() {
+        // docs/spec/english-mixed.md §4.2: right after an apostrophe that types `、`, one key is a tail too (`API'g4`).
+        let convert = self.run_apostrophe_is_pause();
+        let after_pause = convert && tail.len() == 1 && chars.iter().rev().nth(1) == Some(&'\'');
+        if (tail.len() < 2 && !after_pause) || self.lex.entries(std::slice::from_ref(&syl)).is_empty() {
             let commit = self.run_push(c)?;
             return Ok(self.view(true, commit));
         }
@@ -6589,12 +6597,15 @@ impl Engine {
         head.truncate(chars.len() - tail.len()); // a run is ASCII
         // docs/spec/english-mixed.md §4.4, §5.3: the head is a token in its writing, as typed when the run keeps its text (`end_run`).
         let verbatim = std::mem::take(&mut self.run_ascii);
-        let writing = if verbatim { head.clone() } else { self.effective_english_writing(&head) };
+        let (base, writing, pause) = self.finish_run_text(&head, !verbatim, convert);
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
-        if !head.is_empty() {
-            self.put_english_inner(format!("{PUNCT_PREFIX}{head}"), writing, None, verbatim, true)?;
+        if !base.is_empty() {
+            self.put_english_inner(format!("{PUNCT_PREFIX}{base}"), writing, None, verbatim, true)?;
+        }
+        if pause {
+            self.put_pause(true)?;
         }
         self.pred_dirty = true;
         let commit = self.insert_token(syl, None, None)?.commit;
@@ -7070,13 +7081,91 @@ impl Engine {
     /// (docs/spec/english-mixed.md §3.3).
     fn end_run(&mut self) -> Result<String, EngineError> {
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
-        let word = self.take_run_shown();
+        let convert = self.run_apostrophe_is_pause();
+        let shown = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
         let verbatim = std::mem::take(&mut self.run_ascii);
-        let writing = if verbatim { word.clone() } else { self.effective_english_writing(&word) };
+        let (word, writing, pause) = self.finish_run_text(&shown, !verbatim, convert);
         self.revert_point = None;
-        let zh = if std::mem::take(&mut self.run_rev) { self.replay_chinese(&word) } else { None };
-        self.put_english(format!("{PUNCT_PREFIX}{word}"), writing, zh, verbatim)
+        let zh = if std::mem::take(&mut self.run_rev) { self.replay_chinese(word) } else { None };
+        // With a `、` behind it the token does not send by itself: at `MAX_SYLLABLES` the two go out together.
+        let commit = self.put_english_inner(format!("{PUNCT_PREFIX}{word}"), writing, zh, verbatim, pause)?;
+        if pause { self.put_pause(false) } else { Ok(commit) }
+    }
+
+    /// Whether a plain `'` types `、` with the settings as they are (docs/spec/keys-and-composition.md §8.1). The answer is read from the resolvers that type the
+    /// mark, never from a list of settings kept here.
+    fn plain_apostrophe_is_pause(&self) -> bool {
+        if self.ascii {
+            return false;
+        }
+        match self.layout {
+            Layout::Flypy => self.flypy_punct('\'', 0, self.key_scheme == 1, false).as_deref() == Some("、"),
+            Layout::Standard => {
+                !self.fw()
+                    && self.key_scheme != 1
+                    && self.half_punct_of('\'', 0, true).is_none()
+                    && self.punct_of(&PLAIN_PUNCT_2, &PLAIN_PUNCT_1, &PLAIN_PUNCT, '\'') == Some('、')
+            }
+            _ => false,
+        }
+    }
+
+    /// docs/spec/english-mixed.md §4.2: an apostrophe at the end of the open run (Zhuyin or Double Pinyin) is a `、` when the run ends. Not in a run that keeps its
+    /// text as typed.
+    fn run_apostrophe_is_pause(&self) -> bool {
+        let verbatim = if self.layout == Layout::Flypy { self.flypy.en_run_ascii } else { self.run_ascii };
+        !verbatim && self.plain_apostrophe_is_pause()
+    }
+
+    /// The one place that says what an English run holding `shown` ends as: its text without the apostrophe that is a `、` (the token's reading), the writing of that
+    /// text, and whether a `、` follows. `apply_writing`: the word table applies (docs/spec/english-mixed.md §4.4, §4.9); `convert_pause`: `run_apostrophe_is_pause`.
+    fn finish_run_text<'a>(&self, shown: &'a str, apply_writing: bool, convert_pause: bool) -> (&'a str, String, bool) {
+        let base = shown.strip_suffix('\'').filter(|_| convert_pause);
+        let text = base.unwrap_or(shown);
+        let writing = if apply_writing { self.effective_english_writing(text) } else { text.to_string() };
+        (text, writing, base.is_some())
+    }
+
+    /// The `、` an apostrophe at the end of a run becomes: the unit rule 2 makes for the key. `more` as in `insert_token_inner`.
+    fn put_pause(&mut self, more: bool) -> Result<String, EngineError> {
+        Ok(self.insert_token_inner(format!("{PUNCT_PREFIX}、"), Some("、".to_string()), None, false, false, more)?.commit)
+    }
+
+    /// docs/spec/english-mixed.md §4.2: Space on a run whose last apostrophe is a `、` with one first-tone syllable of two or three keys behind it, typed in column
+    /// order (`API'gj`): where the apostrophe is, and the syllable. One key (`don't`, `I'm`) is never one.
+    fn pause_split(&self) -> Option<(usize, String)> {
+        if !self.run_apostrophe_is_pause() {
+            return None;
+        }
+        let at = self.run.rfind('\'').filter(|&at| at > 0)?;
+        let keys = &self.run[at + 1..];
+        if !(2..=3).contains(&keys.len()) {
+            return None;
+        }
+        let mut syl = String::new();
+        let mut above = None;
+        for ch in keys.chars() {
+            let (col, sym) = Layout::Standard.symbol_of(ch).filter(|&(col, _)| above.is_none_or(|a| a < col))?;
+            above = Some(col);
+            syl.push(sym);
+        }
+        (!self.lex.entries(std::slice::from_ref(&syl)).is_empty()).then_some((at, syl))
+    }
+
+    /// The split `pause_split` found: the text before the apostrophe becomes an English token, then the `、` and the syllable; Space was its first tone.
+    fn run_pause_split(&mut self, at: usize, syl: String) -> Result<Output, EngineError> {
+        let shown = self.take_run_shown();
+        self.run_rev = false;
+        self.revert_point = None;
+        self.clear_pred();
+        self.split = true;
+        let (base, writing, _) = self.finish_run_text(&shown[..at], true, false);
+        self.put_english_inner(format!("{PUNCT_PREFIX}{base}"), writing, None, false, true)?;
+        self.put_pause(true)?;
+        self.pred_dirty = true;
+        let commit = self.insert_token(syl, None, None)?.commit;
+        Ok(self.view(true, commit))
     }
 
     /// A character on the run; the 33rd ends it and starts the next one. Returns what ending sent, if it sent anything.
@@ -7174,6 +7263,10 @@ impl Engine {
             && (m == 0 || m == MOD_SHIFT || (self.key_scheme == 1 && m == (MOD_SHIFT | MOD_CAPSLOCK)))
             && k.ch.is_ascii_alphabetic()
         {
+            // docs/spec/english-mixed.md §4.2: Shift+letter behind an apostrophe that types `、` starts the next word (`Mac、Windows`).
+            if m == MOD_SHIFT && self.run.ends_with('\'') && self.run_apostrophe_is_pause() {
+                return self.end_run_then(k);
+            }
             let c = if m == MOD_SHIFT { k.ch.to_ascii_uppercase() } else { k.ch.to_ascii_lowercase() };
             if self.fw() && self.key_scheme == 1 && self.ascii && m == MOD_SHIFT {
                 let sent = self.end_run()?;
@@ -7187,12 +7280,28 @@ impl Engine {
             return Ok(self.view(true, commit));
         }
         if k.kind == KeyKind::Char && m == 0 {
-            if Layout::Standard.symbol_of(k.ch).is_some() {
+            let (symbol, tone) = (Layout::Standard.symbol_of(k.ch).is_some(), Layout::Standard.tone_of(k.ch));
+            // docs/spec/english-mixed.md §4.2: so does a Zhuyin or tone key that is no letter.
+            if (symbol || tone.is_some()) && self.run.ends_with('\'') && self.run_apostrophe_is_pause() {
+                if tone.is_some() && !(self.digits_active() && self.digit_env().is_some()) {
+                    // Rule 16 ignores a tone key behind a finished unit (key_scheme != 1 is guaranteed here);
+                    // do not re-dispatch into rule 22a (`ˇ`) if ending the run hit MAX_SYLLABLES and emptied syls.
+                    let commit = self.end_run()?;
+                    return Ok(self.view(true, commit));
+                }
+                return self.end_run_then(k);
+            }
+            if symbol {
                 let commit = self.run_push(k.ch)?;
                 return Ok(self.view(true, commit));
             }
-            if let Some(tone) = Layout::Standard.tone_of(k.ch) {
+            if let Some(tone) = tone {
                 return self.run_tone(k.ch, tone);
+            }
+            // docs/spec/english-mixed.md §4.2: an apostrophe right behind a letter is part of the word (`don't`); what it is at the end of one, `finish_run_text` says.
+            if k.ch == '\'' && !self.ascii && !self.fw() && takes_apostrophe(&self.run) {
+                let commit = self.run_push('\'')?;
+                return Ok(self.view(true, commit));
             }
         }
         match k.kind {
@@ -7227,8 +7336,11 @@ impl Engine {
                 Ok(self.view(true, commit))
             }
             KeyKind::Space => {
-                // docs/spec/keys-and-composition.md §4.1.4: with the Space preference set, one press ends the run and types the space (or commits).
                 if m == 0 {
+                    if let Some((at, syl)) = self.pause_split() {
+                        return self.run_pause_split(at, syl);
+                    }
+                    // docs/spec/keys-and-composition.md §4.1.4: with the Space preference set, one press ends the run and types the space (or commits).
                     if let Some(r) = self.pref_space_after_run() {
                         return r;
                     }
@@ -7813,8 +7925,13 @@ impl Engine {
         let digits = if mode == ResetMode::Commit { self.digit_flush().unwrap_or_default().0 } else { String::new() };
         if mode == ResetMode::Commit && !self.run.is_empty() && !self.run_ascii {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
-            let typed = self.take_run_shown();
-            self.run = self.effective_english_writing(&typed);
+            let convert = self.run_apostrophe_is_pause();
+            let shown = self.take_run_shown();
+            let (_, mut text, pause) = self.finish_run_text(&shown, true, convert);
+            if pause {
+                text.push('、');
+            }
+            self.run = text;
         }
         self.restore_shown();
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
@@ -9786,11 +9903,11 @@ impl Engine {
     }
     fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let en_run = if !self.flypy.en_run.is_empty() {
-            if self.flypy.en_run_ascii {
-                self.flypy.en_run.clone()
-            } else {
-                self.effective_english_writing(&self.flypy.en_run_shown())
+            let (_, mut text, pause) = self.finish_run_text(&self.flypy.en_run_shown(), !self.flypy.en_run_ascii, self.run_apostrophe_is_pause());
+            if pause {
+                text.push('、');
             }
+            text
         } else {
             String::new()
         };
@@ -9890,13 +10007,17 @@ impl Engine {
 
     fn flypy_end_run(&mut self) {
         self.clear_pred();
-        let raw = self.flypy.take_en_run_shown();
+        let convert = self.run_apostrophe_is_pause();
+        let shown = self.flypy.take_en_run_shown();
         let verbatim = std::mem::take(&mut self.flypy.en_run_ascii);
-        if raw.is_empty() {
+        if shown.is_empty() {
             return;
         }
-        let word = if verbatim { raw.clone() } else { self.effective_english_writing(&raw) };
-        self.flypy.confirmed.push(FlypyConfirmed::english(word, raw, verbatim));
+        let (raw, word, pause) = self.finish_run_text(&shown, !verbatim, convert);
+        self.flypy.confirmed.push(FlypyConfirmed::english(word, raw.to_string(), verbatim));
+        if pause {
+            self.flypy.confirmed.push(FlypyConfirmed::ascii_symbol("、".to_string()));
+        }
     }
 
     fn flypy_run_push(&mut self, c: char) {
@@ -10092,11 +10213,32 @@ impl Engine {
         let is_keypad = k.kind == KeyKind::Keypad;
         if is_char && (m == 0 || m == MOD_SHIFT) && k.ch.is_ascii_alphabetic() {
             let c = if m == MOD_SHIFT { k.ch.to_ascii_uppercase() } else { k.ch.to_ascii_lowercase() };
-            self.flypy_run_push(c);
+            // docs/spec/english-mixed.md §4.2: Shift+letter behind an apostrophe that types `、` starts the next word (`Mac、Windows`).
+            if m == MOD_SHIFT && self.flypy.en_run.ends_with('\'') && self.run_apostrophe_is_pause() {
+                self.flypy_end_run();
+                self.flypy_run_push_first(c);
+            } else {
+                self.flypy_run_push(c);
+            }
+            self.pred_dirty = true;
+            return self.handled();
+        }
+        if is_char && m == 0 && k.ch == '\'' && !self.ascii && takes_apostrophe(&self.flypy.en_run) {
+            self.flypy_run_push('\'');
             self.pred_dirty = true;
             return self.handled();
         }
         if (is_char || is_keypad) && m == 0 && (k.ch.is_ascii_digit() || k.ch == '-') {
+            // Behind such an apostrophe the key sends all in one output, as a mark does: a key taken and then passed on is lost under IMM32 (docs/spec/windows-tip.md §5.4).
+            if self.flypy.en_run.ends_with('\'') && self.run_apostrophe_is_pause() {
+                let p = if is_keypad && self.fw() { full_ascii(k.ch) } else { k.ch };
+                self.flypy_end_run();
+                let mut commit = self.flypy.confirmed_text();
+                commit.push(p);
+                self.learn_flypy_commit();
+                self.clear_all();
+                return Ok(self.view(true, commit));
+            }
             self.flypy_run_push(k.ch);
             self.pred_dirty = true;
             return self.handled();
@@ -12487,7 +12629,9 @@ impl Engine {
             return Ok(self.view(true, p.to_string()));
         }
         if is_keypad && !self.run.is_empty() {
-            if matches!(k.ch, '0'..='9' | '.' | '/' | '-') && !self.fw() {
+            // docs/spec/english-mixed.md §4.2: behind an apostrophe that types `、` the key is a mark of its own (`API、1`).
+            let after_pause = self.run.ends_with('\'') && self.run_apostrophe_is_pause();
+            if matches!(k.ch, '0'..='9' | '.' | '/' | '-') && !self.fw() && !after_pause {
                 let full = self.run.len() == ENGLISH_RUN_MAX;
                 let commit = self.run_push(k.ch)?;
                 self.pred_dirty = true;
@@ -13330,6 +13474,9 @@ impl Engine {
         self.clear_pred();
         self.pred_dirty = false;
         if matches!(self.layout, Layout::Flypy | Layout::Pinyin) {
+            if !self.flypy.en_run.is_empty() {
+                self.flypy_end_run(); // an open English run ends as it does before any other mark
+            }
             return Ok(Some(self.commit_punct_popup_choice(sym)));
         }
         self.cap_snapshot();

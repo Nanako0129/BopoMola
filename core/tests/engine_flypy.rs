@@ -4053,3 +4053,146 @@ fn punct_popup_vertical_expand_and_latched_half_punct_regressions() {
         );
     }
 }
+
+// ---------- docs/spec/english-mixed.md §4.2: an apostrophe in an open English run ----------
+
+fn apos(scheme: u32, layout: u32) -> Engine {
+    let mut e = flypy();
+    e.set_english(true).unwrap();
+    e.set_key_scheme(scheme).unwrap().unwrap();
+    e.set_punct_layout(layout).unwrap().unwrap();
+    e
+}
+/// Types `s`, an upper-case letter with Shift.
+fn word(e: &mut Engine, s: &str) -> Output {
+    s.chars().map(|c| e.key(if c.is_ascii_uppercase() { shift(c) } else { plain(c) }).unwrap()).last().unwrap()
+}
+fn press(e: &mut Engine, kind: KeyKind) -> Output {
+    e.key(Key::new(kind)).unwrap()
+}
+/// The settings under which a plain `'` types `、`.
+const PAUSE: [(u32, u32); 5] = [(0, 1), (2, 1), (0, 3), (2, 3), (2, 2)];
+const HALF_APOSTROPHE: u32 = 1 << 26;
+
+/// The premise of the list: it is what the key types behind a decoded word.
+#[test]
+fn flypy_apostrophe_settings_are_as_the_key_types_them() {
+    for scheme in 0..3 {
+        for layout in 0..4 {
+            let mut e = apos(scheme, layout);
+            typ(&mut e, "ni");
+            let o = e.key(plain('\'')).unwrap();
+            assert_eq!(o.commit == "你、", PAUSE.contains(&(scheme, layout)), "({scheme}, {layout}): {}", o.commit);
+        }
+    }
+}
+
+#[test]
+fn flypy_a_contraction_is_one_word_under_every_setting() {
+    for scheme in 0..3 {
+        for layout in 0..4 {
+            for (half, full_width) in [(0, false), (HALF_APOSTROPHE, false), (0, true)] {
+                for text in ["Where's", "Don't", "I'm", "You're", "Rock'n'roll"] {
+                    let mut e = apos(scheme, layout);
+                    e.set_half_punct(half).unwrap().unwrap();
+                    e.set_full_width(full_width).unwrap();
+                    let at = format!("({scheme}, {layout}) half {half} full {full_width}");
+                    let o = word(&mut e, text);
+                    assert!(o.preedit == text && o.commit.is_empty(), "{at}: {} {}", o.preedit, o.commit);
+                    assert_eq!(press(&mut e, KeyKind::Enter).commit, text, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flypy_where_the_apostrophe_is_a_pause_it_still_lists_words() {
+    for (scheme, layout) in PAUSE {
+        let at = format!("({scheme}, {layout})");
+        let mut e = apos(scheme, layout);
+        assert_eq!(word(&mut e, "Mac'Windows").preedit, "Mac、Windows", "{at}");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "Mac、Windows", "{at}");
+        e.set_english_lower_first(true).unwrap();
+        word(&mut e, "Mac'Windows");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "mac、windows", "{at}");
+        e.set_english_lower_first(false).unwrap();
+
+        // Space ends the run; Space again, Enter or `reset` sends it.
+        word(&mut e, "API'");
+        let o = press(&mut e, KeyKind::Space);
+        assert!(o.preedit == "API、" && o.commit.is_empty(), "{at}: {} {}", o.preedit, o.commit);
+        assert_eq!(press(&mut e, KeyKind::Space).commit, "API、", "{at}");
+        word(&mut e, "API'");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "API、", "{at}");
+        for mode in [ResetMode::Commit, ResetMode::CommitFinished] {
+            word(&mut e, "API'");
+            assert_eq!(e.reset(mode).commit, "API、", "{at}");
+            word(&mut e, "Chatgpt'");
+            assert_eq!(e.reset(mode).commit, "ChatGPT、", "{at}");
+        }
+        // Enter sends the keys of a settled word: they are without the apostrophe, which is the mark.
+        word(&mut e, "Chatgpt'");
+        assert_eq!(press(&mut e, KeyKind::Space).preedit, "ChatGPT、", "{at}");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "Chatgpt、", "{at}");
+        word(&mut e, "Chatgpt'");
+        press(&mut e, KeyKind::Space);
+        assert_eq!(press(&mut e, KeyKind::Backspace).preedit, "ChatGPT", "{at}");
+        assert_eq!(press(&mut e, KeyKind::Backspace).preedit, "Chatgp", "{at}");
+        assert_eq!(word(&mut e, "t").preedit, "Chatgpt", "{at}");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "ChatGPT", "{at}");
+
+        // A digit or `-` sends all in this key's output, and the next one is the App's.
+        let o = word(&mut e, "API'1");
+        assert!(o.handled && o.commit == "API、1" && o.preedit.is_empty(), "{at}: {}", o.commit);
+        for _ in 0..2 {
+            let o = e.key(plain('0')).unwrap();
+            assert!(!o.handled && o.commit.is_empty(), "{at}");
+        }
+        let o = word(&mut e, "API'-");
+        assert!(o.handled && o.commit == "API、-" && o.preedit.is_empty(), "{at}: {}", o.commit);
+        word(&mut e, "API'");
+        let o = e.key(Key { kind: KeyKind::Keypad, ch: '1', modifiers: 0 }).unwrap();
+        assert!(o.handled && o.commit == "API、1" && o.preedit.is_empty(), "{at}: {}", o.commit);
+        word(&mut e, "API'");
+        let o = e.insert_symbol("！").unwrap().unwrap();
+        assert!(o.commit == "API、！" && o.preedit.is_empty(), "{at}: {}", o.commit);
+
+        // Half-width, the key types itself and stays.
+        e.set_half_punct(HALF_APOSTROPHE).unwrap().unwrap();
+        word(&mut e, "James'");
+        assert_eq!(press(&mut e, KeyKind::Enter).commit, "James'", "{at}: half");
+    }
+}
+
+#[test]
+fn flypy_where_the_apostrophe_is_no_pause_it_stays() {
+    for scheme in 0..3 {
+        for layout in (0..4).filter(|&l| !PAUSE.contains(&(scheme, l))) {
+            for text in ["O'Brien", "James'", "James'1"] {
+                let mut e = apos(scheme, layout);
+                assert_eq!(word(&mut e, text).preedit, text, "({scheme}, {layout})");
+                assert_eq!(press(&mut e, KeyKind::Enter).commit, text, "({scheme}, {layout})");
+                word(&mut e, text);
+                assert_eq!(e.reset(ResetMode::Commit).commit, text, "({scheme}, {layout})");
+            }
+        }
+    }
+}
+
+#[test]
+fn flypy_an_apostrophe_word_is_deleted_whole() {
+    let delete = Key { modifiers: MOD_OPTION, ..Key::new(KeyKind::Backspace) };
+    for layout in [0, 1] {
+        let mut e = apos(0, layout);
+        typ(&mut e, "ni");
+        word(&mut e, "Where's");
+        assert_eq!(e.key(delete).unwrap().preedit, "你");
+        // The room of a run, and what may stand before the apostrophe, are those of the Zhuyin layouts.
+        let mut e = apos(0, layout);
+        word(&mut e, &format!("A{}", "b".repeat(ENGLISH_RUN_MAX - 1)));
+        assert!(!e.key(plain('\'')).unwrap().commit.is_empty(), "no room: the key is the mark");
+        word(&mut e, "Win11");
+        assert!(!e.key(plain('\'')).unwrap().commit.is_empty(), "behind a digit: the key is the mark");
+    }
+}

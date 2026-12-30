@@ -88,6 +88,14 @@ impl Engine {
             return None;
         }
         if self.space_commits() {
+            // The run goes out as typed (no writing of the word table); only an apostrophe that is a `、` changes (docs/spec/english-mixed.md §4.2).
+            let convert = self.run_apostrophe_is_pause();
+            let shown = self.take_run_shown();
+            let (_, mut text, pause) = self.finish_run_text(&shown, false, convert);
+            if pause {
+                text.push('、');
+            }
+            self.run = text;
             let mut commit = self.take_commit();
             commit.push(self.pref_space());
             return Some(Ok(self.view(true, commit)));
