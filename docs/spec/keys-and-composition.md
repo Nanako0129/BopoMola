@@ -185,7 +185,7 @@
 | 15 | 組字區有字 | 空白鍵、↓ | 開啟候選（§6.1；開了「從游標右側選字」時改開規則 `15d` 的窗，見 §6.1）。這個鍵之前顯示著未進入的預測列時，清單先放預測列的項目，再接詞庫清單（`docs/spec/prediction.md`）。游標左邊緊接標點時開標點候選（§8.3）；緊接英文 token 時開寫法清單（`docs/spec/english-mixed.md`）。游標在尾端、前面是英文 token 加幾個音節，而且中英混合詞表有這個詞時，清單第一項是那個混合詞，這個窗不帶預測列的項目（`docs/spec/english-mixed.md` §5.7）。可列的音節長度為 0 時「已處理、忽略」 |
 | 16 | 組字區有字 | 聲調鍵（空白鍵以外）、↑ | 已處理，忽略 |
 | 16a | 沒有未完成音節、沒有開著的窗，游標緊接在英文 token 或空白單位後面（中英混打開著） | 空白鍵 | 取代規則 15：在游標處插入一個半形空白單位（`docs/spec/english-mixed.md`） |
-| 17 | 組字區有字 | ←→、Home、End | 游標在單位之間移動；已在邊界時不動 |
+| 17 | 組字區有字 | ←→、Home、End | 游標在單位之間移動；已在邊界時不動（macOS 殼可另行處理無修飾的向外方向鍵，見下方） |
 | 18 | 組字區有字 | Backspace、Delete | 刪掉游標左邊（Backspace）或右邊（Delete）的單位；游標在邊界時忽略。刪在多音節詞裡面時，那個詞的其他字逐字保留（§6.5）。中英混打開著、游標左邊緊接英文 token 時，Backspace 逐字母刪（`docs/spec/english-mixed.md`） |
 | 19 | 組字區有字 | Enter（無修飾鍵） | 送出組字區顯示的整句 |
 | 19a | 組字區有字 | Shift+Enter | 送出整句，然後直通這個鍵（`handled` 0，App 收到換行） |
@@ -242,6 +242,7 @@
 - 規則 3–8 的「其他鍵」是它們沒列到的所有鍵（含 Delete、Home、End、Tab、字元鍵；Enter 屬規則 6）。
 - 規則 13 把方向鍵也忽略：有未完成音節時游標不能移動。
 - 規則 16 的聲調鍵以外，空白鍵在有字時是規則 15。
+- macOS「一般 → 鍵盤」的「方向鍵可移出組字區」（偏好鍵 `compositionBoundaryNavigation`，預設關）為 macOS 殼的設定，不改 C ABI 或其他平台。只適用標準／倚天排列：已有完整組字、無未完成注音、英文段、候選選取、已進入的預測列或圈選時，若游標已在對應邊界，再單獨按無修飾 ←／→（不含按住產生的重複鍵）確認組字，然後交給 App 移動游標。被動顯示的預測列不影響；原本有圈選的那一下方向鍵仍照核心規則取消圈選及移動，下一次單獨按鍵才可能確認組字。左側須先取得有效的文件相對組字範圍及游標，確認後用不替換任何文字的空標記定位到原組字起點；若 App 無法提供範圍，保留原組字行為；若確認後未能定位，攔下該鍵，避免從右側錯誤移動。關閉後、其他排列／狀態或安全輸入下沿用核心規則。Home、End、Shift 與其他修飾方向鍵不變。
 - Shift＋←→ 等帶 Shift 的方向鍵、Home、End 與不帶時相同（規則 1 不擋 Shift）；開著圈選加詞時另見 §4.1.7。
 - 驗證：`core/tests/engine.rs` 的 `row1_passthrough_keys_leave_no_trace`、`row2_*`、`rows3_to_8_candidate_keys`、`grid_*`、`rows9_to_14_pending_syllable`、`rows16_to_20_composition_editing`、`row21_other_key_commits_then_passes_through`、`row22_empty_composition_passes_through`、`row22a_*`；直排在 `core/tests/engine_vertical.rs`（`page_down_never_moves_the_selection_backwards`、`page_keys_do_nothing_without_a_vertical_window` 等）。
 

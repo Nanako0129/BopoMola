@@ -345,6 +345,10 @@ struct SettingsPageForm: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .disabled(!model.spaceBehaviorEnabled)
+                    NotedToggle("方向鍵可移出組字區",
+                        note: "組字完成時，在最左或最右端再單按方向鍵，確認組字並把方向鍵交給 App。長按、候選選取與圈選時不觸發。部分 App 不支援往左移出。",
+                        isOn: Binding(get: { model.compositionBoundaryNavigation }, set: { model.setCompositionBoundaryNavigation($0) }))
+                        .disabled(model.layout == .flypy || model.layout == .pinyin)
                     NotedToggle("Shift + Enter 只確認組字", note: model.layout == .pinyin
                         ? "關閉時，按下會保留組字。開啟後，會把已選字和還沒轉換的拼音字母輸入到 App。組字區空白時，按鍵照常交給 App。"
                         : "關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。",

@@ -136,6 +136,7 @@ public final class SettingsModel: ObservableObject {
     public var legalPack: Bool { snapshot.bool(.legalPack) }
     public var astroPack: Bool { snapshot.bool(.astroPack) }
     public var acgmemePack: Bool { snapshot.bool(.acgmemePack) }
+    public var compositionBoundaryNavigation: Bool { snapshot.bools[BoolSetting.compositionBoundaryNavigation.rawValue] ?? false }
     public var shiftEnterCommitOnly: Bool { snapshot.bool(.shiftEnterCommitOnly) }
     public var shiftToggle: Bool { snapshot.bool(.shiftToggle) }
     public var shiftSide: ShiftSide { snapshot.shiftSide }
@@ -262,6 +263,7 @@ public final class SettingsModel: ObservableObject {
     public func setLegalPack(_ on: Bool) { set(.bool(.legalPack, on)) }
     public func setAstroPack(_ on: Bool) { set(.bool(.astroPack, on)) }
     public func setAcgmemePack(_ on: Bool) { set(.bool(.acgmemePack, on)) }
+    public func setCompositionBoundaryNavigation(_ on: Bool) { set(.bool(.compositionBoundaryNavigation, on)) }
     public func setShiftEnterCommitOnly(_ on: Bool) { set(.bool(.shiftEnterCommitOnly, on)) }
     public func setShiftToggle(_ on: Bool) { set(.bool(.shiftToggle, on)) }
     public func setShiftSide(_ side: ShiftSide) { set(.shiftSide(side)) }

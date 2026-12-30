@@ -19,6 +19,9 @@ public protocol TextClient: AnyObject {
     // S4 left context (docs/spec/learning.md §2). NSTextInputClient documents
     // markedRange as {NSNotFound, 0} without marked text; real clients also report {insertion, 0}.
     func selectedRange() -> NSRange
+    /// Move to a document-relative insertion point without replacing any text.
+    /// False if the client cannot confirm that it moved.
+    func moveCaret(to location: Int) -> Bool
     func markedRange() -> NSRange
     func attributedSubstring(from range: NSRange) -> NSAttributedString?
     /// docs/spec/macos-shell.md §8.3: the line rectangle of the composition (screen coordinates), `nil` if the
@@ -38,6 +41,7 @@ public protocol TextClient: AnyObject {
 extension TextClient {
     /// A client that cannot tell shows no hint.
     public func caretRect() -> NSRect? { nil }
+    public func moveCaret(to location: Int) -> Bool { false }
     /// A client that cannot tell gets the default level.
     public var windowLevel: Int? { nil }
 }
@@ -170,6 +174,8 @@ public protocol LayoutStore: AnyObject {
     var punctLayout: String? { get set }
     /// Consume Shift+Enter after a commit (§7.1). Absent means off.
     var shiftEnterCommitOnly: Bool? { get set }
+    /// Confirm composition and pass on a fresh outward arrow; absent means off.
+    var compositionBoundaryNavigation: Bool? { get set }
 }
 
 /// The in-memory LayoutStore.
@@ -178,6 +184,7 @@ public final class MemoryLayoutStore: LayoutStore {
     public var layout: String?
     public var punctLayout: String?
     public var shiftEnterCommitOnly: Bool?
+    public var compositionBoundaryNavigation: Bool?
     public init(_ layout: String? = nil, punctLayout: String? = nil) {
         self.layout = layout
         self.punctLayout = punctLayout
@@ -995,6 +1002,7 @@ public final class Shell {
     public private(set) var spaceBehavior = SpaceBehavior.original
     /// Shift + Enter 只確認組字 (docs/spec/keys-and-composition.md §7.1, default off).
     private(set) var shiftEnterCommitOnly = false
+    private(set) var compositionBoundaryNavigation = false
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit symbol mask kept even while `halfPunctOn` is off; unknown bits are masked off on load and write.
     public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
     var effectiveHalfPunctMask: UInt32 { halfPunctOn ? halfPunctMask : 0 }
@@ -1651,6 +1659,7 @@ public final class Shell {
         shiftTap.side = ShiftTap.Side(stored: shiftToggleStore.shiftSide)
         punctLayout = PunctLayout(stored: layoutStore.punctLayout)
         shiftEnterCommitOnly = layoutStore.shiftEnterCommitOnly ?? false
+        compositionBoundaryNavigation = layoutStore.compositionBoundaryNavigation ?? false
         self.halfPunctStore = halfPunctStore
         halfPunctOn = halfPunctStore.halfPunct ?? false
         ctrlPunctOn = halfPunctStore.ctrlPunct ?? false
@@ -1972,6 +1981,12 @@ public final class Shell {
     func setShiftEnterCommitOnly(_ on: Bool) {
         shiftEnterCommitOnly = on
         layoutStore.shiftEnterCommitOnly = on
+        changed()
+    }
+
+    func setCompositionBoundaryNavigation(_ on: Bool) {
+        compositionBoundaryNavigation = on
+        layoutStore.compositionBoundaryNavigation = on
         changed()
     }
 
@@ -3238,7 +3253,7 @@ public final class Session {
         if (shell.mode == .flypy || shell.mode == .pinyin) ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter || spaceCommits(key)) {
             shell.waitForRerank(session: self)
         }
-        return send(key)
+        return send(key, repeated: event.isARepeat)
     }
 
     /// docs/spec/keys-and-composition.md §9.2: with a composition open in the English state, a printable key is sent as the character the keyboard
@@ -3802,7 +3817,7 @@ public final class Session {
     }
 
     /// The single place a key reaches the core.
-    func send(_ key: ShanjieKey) -> Bool {
+    func send(_ key: ShanjieKey, repeated: Bool = false) -> Bool {
 #if SHANJIE_TIMING
         let timingKey = Timing.keyBegin()
         defer { Timing.keyEnd(timingKey) }
@@ -3833,6 +3848,7 @@ public final class Session {
                 if code != 0 { Log.shell.error("shanjie_engine_set_left_context failed, code \(code)") }
             }
         }
+        if !repeated, let handled = exitCompositionAtBoundary(key, engine: engine, seq: predSeq) { return handled }
         let commitOnly = key.kind == KeyMap.enter && key.modifiers == KeyMap.modifiers(.shift)
             && shell.composing && shell.shiftEnterCommitOnly
         // Hanyu Pinyin eats Shift+Enter without committing. Plain Enter commits its picked text and raw letters.
@@ -3856,6 +3872,70 @@ public final class Session {
             return handled
         case .failed(let c):
             return fail(c)
+        }
+    }
+
+    /// An unmodified arrow pointing out of a completed Zhuyin composition confirms
+    /// it first. Interior movement, unfinished syllables, open English runs and
+    /// candidate/word selections continue to use the normal core rules.
+    private func exitCompositionAtBoundary(_ key: ShanjieKey, engine: CoreEngine, seq: Int) -> Bool? {
+        let left = key.kind == KeyMap.left
+        guard shell.compositionBoundaryNavigation, shell.mode.layout <= 1,
+              key.modifiers == 0, left || key.kind == KeyMap.right,
+              shell.composing, shell.candidateSelected < 0, !shell.marking,
+              let marked = sentMarked, marked.runLength == 0,
+              engine.unfinishedSpan()?.length == 0,
+              left ? marked.cursor == 0 : marked.cursor == marked.text.utf16.count,
+              !shell.isSecureInput() else { return nil }
+
+        // Left needs a real document position: insertText commits at the end,
+        // regardless of the marked cursor. Never guess a replacement range.
+        let gen = shell.applyGeneration
+        let start: Int?
+        if left {
+            let range = client.markedRange()
+            guard shell.applyGeneration == gen, shell.owner === self else { return true }
+            guard range.location != NSNotFound, range.length == marked.text.utf16.count,
+                  range.location >= 0, range.location <= Int.max - range.length else { return nil }
+            let selection = client.selectedRange()
+            guard shell.applyGeneration == gen, shell.owner === self else { return true }
+            guard selection == NSRange(location: range.location, length: 0) else { return nil }
+            start = range.location
+        } else {
+            start = nil
+        }
+
+        let deactivates = deactivateCount
+        shell.waitForRerank(session: self)
+        guard shell.owner === self, deactivateCount == deactivates, shell.engine === engine else { return true }
+        switch engine.key(ShanjieKey(kind: KeyMap.enter, ch: 0, modifiers: 0)) {
+        case .failed(let code): return fail(code)
+        case .ok(let out):
+            let converted = shell.convertCommit(out.commit)
+            let committed = shell.spacingOn ? CJKSpacing.apply(previous: spacingPrev, text: converted) : converted
+            guard apply(out, seq: seq, input: true),
+                  shell.owner === self, deactivateCount == deactivates else { return true }
+            // If a client cannot relocate its caret after committing, consume
+            // this arrow rather than moving left from the *end* by mistake.
+            guard !out.commit.isEmpty, out.preedit.isEmpty else { return true }
+            if let start {
+                let appliedGen = shell.applyGeneration
+                // Don't send a document-relative replacement to a client that
+                // changed selection during commit, or still has marked text.
+                guard start <= Int.max - committed.utf16.count else { return true }
+                let after = client.selectedRange()
+                guard shell.owner === self, shell.applyGeneration == appliedGen,
+                      deactivateCount == deactivates,
+                      after == NSRange(location: start + committed.utf16.count, length: 0) else { return true }
+                let remaining = client.markedRange()
+                guard shell.owner === self, shell.applyGeneration == appliedGen,
+                      deactivateCount == deactivates, !shell.isSecureInput(),
+                      remaining.location == NSNotFound || remaining.length == 0 else { return true }
+                guard client.moveCaret(to: start), shell.owner === self,
+                      shell.applyGeneration == appliedGen, deactivateCount == deactivates else { return true }
+            }
+            spacingPrev = nil
+            return false
         }
     }
 
