@@ -1023,6 +1023,8 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_english_overwrite(1),
         shanjie_engine_set_english_raw_preedit(1),
         shanjie_engine_set_english_lower_first(1),
+        shanjie_engine_set_english_official_case(0),
+        shanjie_engine_set_english_keep_lower(b"github".as_ptr(), 6),
         shanjie_engine_set_fuzzy(1),
         shanjie_engine_set_tone3(1),
         shanjie_engine_set_english_key_order(1),

@@ -111,6 +111,13 @@
 - **批次匯入與單筆設定頁新增（`shanjie_engine_user_words_import`）**：隱私閘門為 fail-closed——當 `(!composition_empty() && (!learning || paused)) || !learning_read` 時，`dry_run = 1` 與 `dry_run = 0` 皆一律回 `SHANJIE_NO_CHANGE (5)` 且不觸碰 `UserWords`。`dry_run = 1` 零磁碟 I/O（要求 `unavailable().is_none()`）；錯誤回傳僅含純數值 `(line_no, reason_code)`（最多 64 筆），絕不含原始輸入文字；暫存解析清單與錯誤路徑皆清零；回 4 不重設組字。
 - **同音候選排名檢視（`shanjie_engine_inspect_reading`）**：唯讀（`*const ShanjieEngine`），不改動 `left`、`left_full`、`RecurGrams`、`PredCache`、`Learner`、`UserWords` 或組字狀態；`learning_read == false` 時對讀音解析與候選組裝全面短路 `UserWords` 與 `Learner`；僅輸出 `SHANJIE_CTX_*` 列舉（`0..=4`），絕不輸出原始 `Record::context`；排除 `EN_PREFIX`、`UserWords::suspended` 與低於 `PRUNE_FLOOR` 之紀錄；字串集中於單一扁平緩衝區並在 `shanjie_inspect_free` 時以 `wipe_text` 清零。
 
+### 6.3 保留照打寫法的英文字
+
+- 內容：使用者自己列的英文字（`docs/spec/english-mixed.md` §4.9），每個最多 32 個英文字母、最多 500 個。可能含公司、產品或人名，照自訂詞的等級保護。核心不寫檔；各平台的設定與存檔還沒接，所以目前沒有任何地方存它。
+- 核心只在引擎自己的記憶體留一份：不進 `ShanjieShared`、重排與預測列工作、學習檔與任何輸出。型別不實作 `Debug`；錯誤只有種類，不帶內容、行號或長度。
+- 換掉清單、讀到一半發現不合格、釋放引擎時，每個字的整塊記憶體先填 0 再釋放（`core/tests/keep_lower_freed.rs` 在釋放的當下檢查每一塊）。解析與產生檔案內容的函式交出去的字與位元組由呼叫端用 `wipe_words`、`wipe_bytes` 清零。
+- 「不使用學到的內容」（`set_learning_read(0)`）與隱私閘門（§5.1）不影響它：它是打字偏好，不是學到的東西，而且只會讓核心少換一種寫法，不會讓清單裡的字出現在畫面上。
+
 ## 7. 偏好設定中的 App 識別
 
 - 前景 App 的 bundle ID 預設不存檔、不傳給核心、不記日誌（診斷紀錄 §11 只在記憶體留清理過的 bundle ID，可關）。

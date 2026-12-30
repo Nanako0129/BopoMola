@@ -1790,6 +1790,84 @@ pub unsafe extern "C" fn shanjie_engine_set_english_lower_first(
     rc
 }
 
+/// docs/spec/english-mixed.md §4.9: whether an English word of the table takes its official writing. Default 1. Returns the snapshot. Invalid values
+/// leave state unchanged.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_official_case(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_official_case(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(e, o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/english-mixed.md §4.9: the English words that stay as typed, in place of the list before; `len` 0 is none, and then `utf8_words` is not
+/// looked at. Returns the snapshot. What is not a list (`english_case::parse_keep_lower_bulk`) changes nothing.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; with `1 <= len <= 16384`, `utf8_words` is NULL or valid for `len` bytes of reads; `out` is NULL or valid for one
+/// pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_keep_lower(
+    engine: *mut ShanjieEngine,
+    utf8_words: *const u8,
+    len: usize,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        let words: &[u8] = if len == 0 {
+            &[]
+        } else if utf8_words.is_null() {
+            return SHANJIE_ERR_NULL;
+        } else if len > crate::english_case::MAX_KEEP_LOWER_BYTES {
+            return SHANJIE_ERR_INVALID;
+        } else {
+            // SAFETY: non-NULL and valid for `len` bytes, 1 to 16384 of them, per the caller contract.
+            unsafe { std::slice::from_raw_parts(utf8_words, len) }
+        };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_keep_lower(words) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(e, o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// Read-only displayed unfinished-syllable range; no change to the output structure or engine state.
 ///
 /// # Safety

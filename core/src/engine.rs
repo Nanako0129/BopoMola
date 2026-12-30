@@ -15,6 +15,7 @@ use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segmen
 use crate::load_derived::{LoadDerived, LoadDerivedError};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
+use crate::english_case::{parse_keep_lower_bulk, KeepLowerSet};
 use crate::english_next::EnglishTable;
 use crate::mixed::MixedTable;
 use crate::symbols::SymbolMenu;
@@ -1731,6 +1732,9 @@ struct Fixed {
     /// docs/spec/keys-and-composition.md §4.1.7: the score (lp and delta) this word was shown with, or the word this character is of, when it is held beside an
     /// added word and the syllables as typed do not have it: there is no other for it. `None` for every other fixed word.
     shown_lp: Option<(f64, f64)>,
+    /// docs/spec/english-mixed.md §5.3: for an English token, its text is one the user chose and not the table's to change: typed in the ASCII state or
+    /// picked from a list of writings. `false` for every other fixed word.
+    en_verbatim: bool,
 }
 
 /// docs/spec/english-mixed.md §5.7: the mixed word behind one English token.
@@ -1746,7 +1750,7 @@ struct MixedMark {
 impl Fixed {
     /// A word the engine fixed on its own (docs/spec/keys-and-composition.md §6.3): not learned, not a user choice.
     fn frozen(start: usize, end: usize, word: String) -> Self {
-        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None }
+        Fixed { start, end, word, pre: None, key: None, pick_keys: Vec::new(), zh: None, frozen: true, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None, en_verbatim: false }
     }
 }
 
@@ -2100,6 +2104,17 @@ enum FlypyCandPromo {
     None,
     RawKeys,
     Mixed(String, usize),
+}
+
+/// What `flypy_english_match` says of some keys.
+#[derive(Clone, Copy, Default)]
+struct FlypyEnglishMatch {
+    /// 2 to `ENGLISH_RUN_MAX` lower-case letters.
+    valid: bool,
+    /// A word of the table of writings or of `english.tsv`: what the keys are taken for hangs on this and never on the setting (docs/spec/english-mixed.md §4.9).
+    known: bool,
+    /// The table's writing to show; `None` also when the setting leaves the word as typed.
+    writing: Option<&'static str>,
 }
 
 struct FlypyRunMixedRow {
@@ -2477,6 +2492,11 @@ pub struct Engine {
     english_raw_preedit: bool,
     /// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case.
     english_lower_first: bool,
+    /// docs/spec/english-mixed.md §4.9: an English word of the table takes its official writing (default on).
+    english_official_case: bool,
+    /// docs/spec/english-mixed.md §4.9: the words that stay as typed all the same. The user's own list (docs/spec/privacy.md §6.3): only here, never in what
+    /// engines share.
+    english_keep_lower: KeepLowerSet,
     /// docs/spec/english-mixed.md §2, §3.1: the keycap that put the symbol now in each column of the unfinished syllable, with its arrival rank
     /// (zhen-reapply: with the reversal guard on a key can go into a column before a filled one, so every English text reads the keys in
     /// the order typed, not the column order; a key that replaces a column's key is the newest). Recorded only where `shadow_on`, so it
@@ -2668,7 +2688,7 @@ impl Drop for Engine {
 }
 
 /// docs/spec/privacy.md §5.2: empties a text after overwriting its whole allocation, which stays with the string: also what Backspace took off its end.
-fn wipe(s: &mut String) {
+pub(crate) fn wipe(s: &mut String) {
     let mut b = std::mem::take(s).into_bytes();
     wipe_list(&mut b, 0);
     *s = String::from_utf8(b).unwrap_or_default();
@@ -4177,6 +4197,8 @@ impl Engine {
             english: false,
             english_raw_preedit: false,
             english_lower_first: false,
+            english_official_case: true,
+            english_keep_lower: KeepLowerSet::default(),
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
@@ -5885,6 +5907,61 @@ impl Engine {
         self.handled()
     }
 
+    /// docs/spec/english-mixed.md §4.9: whether an English word of the table takes its official writing (default on). Tokens that are there keep their
+    /// text; an open run, its row and Double Pinyin's unconfirmed keys follow at once. Returns the snapshot.
+    pub fn set_english_official_case(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.set_english_case(|e| std::mem::replace(&mut e.english_official_case, on) != on)
+    }
+
+    /// docs/spec/english-mixed.md §4.9: the words that stay as typed although the table has them (default none), as `parse_keep_lower_bulk` reads them; the
+    /// list before is overwritten. `None`: not a list, nothing changes. The rest as `set_english_official_case`.
+    pub fn set_english_keep_lower(&mut self, words: &[u8]) -> Result<Option<Output>, EngineError> {
+        let Ok(mut set) = parse_keep_lower_bulk(words) else { return Ok(None) };
+        self.set_english_case(|e| {
+            std::mem::swap(&mut e.english_keep_lower, &mut set);
+            e.english_keep_lower != set
+        })
+        .map(Some)
+    }
+
+    /// `change` sets one of the two and says whether it is another value now: if so, what shows a writing the setting gave is made again.
+    fn set_english_case(&mut self, change: impl FnOnce(&mut Self) -> bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        let whole = self.whole_item();
+        if !change(self) {
+            return self.handled();
+        }
+        if self.layout == Layout::Flypy {
+            if !self.flypy.raw_buf.is_empty() {
+                return self.refresh_flypy_preserving_selection();
+            }
+        } else {
+            // A window made with the other writing goes, as Esc closes it: `choose` looks these items up again.
+            self.close_english_row_window();
+            if self.whole_item() != whole {
+                self.cands = None;
+            }
+        }
+        if !(self.run.is_empty() && self.flypy.en_run.is_empty()) {
+            self.recompute_pred();
+        }
+        self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §4.4, §4.9: `english_writing` under the setting.
+    fn effective_english_writing(&self, typed: &str) -> String {
+        if self.keeps_as_typed(&typed.to_ascii_lowercase()) { typed.to_string() } else { english_writing(typed) }
+    }
+
+    /// The table's writing of the word `lower` under the setting. Only for what is shown: whether something is an English word is asked of the table itself.
+    fn effective_english_table_get(&self, lower: &str) -> Option<&'static str> {
+        if self.keeps_as_typed(lower) { None } else { english_table().get(lower).copied() }
+    }
+
+    fn keeps_as_typed(&self, lower: &str) -> bool {
+        !self.english_official_case || self.english_keep_lower.contains(lower)
+    }
+
     /// The open English run as shown (`run_as_shown`).
     fn run_shown(&self) -> Cow<'_, str> {
         run_as_shown(&self.run, self.run_lower)
@@ -6389,17 +6466,24 @@ impl Engine {
     }
 
     /// The one place an English token goes in at the cursor: the unfinished syllable and the shadow go. `zh`: the Chinese syllable a
-    /// revert remembers (docs/spec/english-mixed.md §3.2), the last item of the token's writings.
-    fn put_english(&mut self, reading: String, word: String, zh: Option<String>) -> Result<String, EngineError> {
-        self.put_english_inner(reading, word, zh, false)
+    /// revert remembers (docs/spec/english-mixed.md §3.2), the last item of the token's writings. `verbatim`: `Fixed::en_verbatim`.
+    fn put_english(&mut self, reading: String, word: String, zh: Option<String>, verbatim: bool) -> Result<String, EngineError> {
+        self.put_english_inner(reading, word, zh, verbatim, false)
     }
 
     /// `more`: the caller puts the syllables of the same word behind it at once, so the token does not send (as in `insert_token_inner`).
-    fn put_english_inner(&mut self, reading: String, word: String, zh: Option<String>, more: bool) -> Result<String, EngineError> {
+    fn put_english_inner(&mut self, reading: String, word: String, zh: Option<String>, verbatim: bool, more: bool) -> Result<String, EngineError> {
         self.space_english = true;
         self.clear_pend();
         self.pred_dirty = true;
-        Ok(self.insert_token_inner(reading, Some(word), zh, false, false, more)?.commit)
+        let commit = self.insert_token_inner(reading, Some(word), zh, false, false, more)?.commit;
+        if verbatim {
+            // Right before the cursor, unless the composition went out with it.
+            if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor && f.start + 1 == self.cursor) {
+                f.en_verbatim = true;
+            }
+        }
+        Ok(commit)
     }
 
     /// docs/spec/english-mixed.md §5.3: the English token at `at` goes and an English run opens there, holding its text without the last letter (a
@@ -6411,7 +6495,9 @@ impl Engine {
         // it again ends as the first time did (`ChatGPT` reopens as `Chatgp`, never `ChatGP`). Any other text is one the user chose
         // (picked from the list, or typed in the ASCII state): it reopens as it stands and the table leaves it alone when it ends.
         // docs/spec/english-mixed.md §5.7: so does the writing the mixed-word table put there.
-        let by_table = word == english_writing(typed) || self.fixed.iter().any(|f| f.start == at && f.own.is_some());
+        // §4.9: a token the setting left as typed, or one written before the setting changed, is no choice of the user's either. The first test stays for a
+        // chosen text (`en_verbatim`) that is the table's writing all the same: it reopens as any other.
+        let by_table = word == english_writing(typed) || self.fixed.iter().any(|f| f.start == at && (!f.en_verbatim || f.own.is_some()));
         let mut letters = if by_table { typed.to_string() } else { word.to_string() };
         letters.pop();
         self.open_run(letters);
@@ -6502,12 +6588,13 @@ impl Engine {
         let mut head = self.take_run_shown();
         head.truncate(chars.len() - tail.len()); // a run is ASCII
         // docs/spec/english-mixed.md §4.4, §5.3: the head is a token in its writing, as typed when the run keeps its text (`end_run`).
-        let writing = if std::mem::take(&mut self.run_ascii) { head.clone() } else { english_writing(&head) };
+        let verbatim = std::mem::take(&mut self.run_ascii);
+        let writing = if verbatim { head.clone() } else { self.effective_english_writing(&head) };
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
         if !head.is_empty() {
-            self.put_english_inner(format!("{PUNCT_PREFIX}{head}"), writing, None, true)?;
+            self.put_english_inner(format!("{PUNCT_PREFIX}{head}"), writing, None, verbatim, true)?;
         }
         self.pred_dirty = true;
         let commit = self.insert_token(syl, None, None)?.commit;
@@ -6546,8 +6633,8 @@ impl Engine {
         self.run_rev = false;
         self.revert_point = None;
         self.split = true;
-        let writing = english_writing(&u);
-        self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), writing, None, true)?;
+        let writing = self.effective_english_writing(&u);
+        self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), writing, None, false, true)?;
         let commit = self.insert_token(syl.clone(), None, None)?.commit;
         if word && self.cursor >= 2 {
             if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor - 1 && f.start + 1 == self.cursor - 1) {
@@ -6790,7 +6877,7 @@ impl Engine {
             words = hits
                 .into_iter()
                 .map(|(w, _)| {
-                    let word = match english_table().get(w) {
+                    let word = match self.effective_english_table_get(w) {
                         Some(official) => official.to_string(),
                         None if caps => w.to_ascii_uppercase(),
                         None => format!("{shown}{}", w.get(u.len()..).unwrap_or("")),
@@ -6895,6 +6982,7 @@ impl Engine {
                 from_digit_run: false,
                 piece: None,
                 shown_lp: None,
+                en_verbatim: false,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6908,7 +6996,7 @@ impl Engine {
         self.run_rev = false;
         self.revert_point = None;
         self.clear_pred();
-        let commit = self.put_english(format!("{PUNCT_PREFIX}{}", p.word), p.word, None)?;
+        let commit = self.put_english(format!("{PUNCT_PREFIX}{}", p.word), p.word, None, false)?;
         self.pred_dirty = false; // as after any row pick: no row until the next key
         Ok(self.view(true, commit))
     }
@@ -6947,6 +7035,7 @@ impl Engine {
                 from_digit_run: false,
                 piece: None,
                 shown_lp: None,
+                en_verbatim: false,
             });
             self.fixed.sort_by_key(|f| f.start);
             self.space_english = true;
@@ -6958,7 +7047,7 @@ impl Engine {
             self.run_rev = false;
             self.revert_point = None;
             self.clear_pred();
-            self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), u, None, true)?;
+            self.put_english_inner(format!("{PUNCT_PREFIX}{u}"), u, None, false, true)?;
         }
         let k = p.reading.len();
         for syl in p.reading {
@@ -6983,10 +7072,11 @@ impl Engine {
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
         let word = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
-        let writing = if std::mem::take(&mut self.run_ascii) { word.clone() } else { english_writing(&word) };
+        let verbatim = std::mem::take(&mut self.run_ascii);
+        let writing = if verbatim { word.clone() } else { self.effective_english_writing(&word) };
         self.revert_point = None;
         let zh = if std::mem::take(&mut self.run_rev) { self.replay_chinese(&word) } else { None };
-        self.put_english(format!("{PUNCT_PREFIX}{word}"), writing, zh)
+        self.put_english(format!("{PUNCT_PREFIX}{word}"), writing, zh, verbatim)
     }
 
     /// A character on the run; the 33rd ends it and starts the next one. Returns what ending sent, if it sent anything.
@@ -7723,7 +7813,8 @@ impl Engine {
         let digits = if mode == ResetMode::Commit { self.digit_flush().unwrap_or_default().0 } else { String::new() };
         if mode == ResetMode::Commit && !self.run.is_empty() && !self.run_ascii {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
-            self.run = english_writing(&self.take_run_shown());
+            let typed = self.take_run_shown();
+            self.run = self.effective_english_writing(&typed);
         }
         self.restore_shown();
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
@@ -8617,7 +8708,7 @@ impl Engine {
         self.fixed.extend(frozen);
         self.slips_held &= !self.syls.is_empty(); // as in `insert_token_inner`
         self.syls.splice(start..end, reading);
-        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None };
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None, en_verbatim: false };
         if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
             // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
             self.fixed.extend(word.chars().enumerate().map(|(i, c)| Fixed { piece: Some((i, m)), ..fix(start + i, start + i + 1, c.to_string(), None, None) }));
@@ -9698,7 +9789,7 @@ impl Engine {
             if self.flypy.en_run_ascii {
                 self.flypy.en_run.clone()
             } else {
-                english_writing(&self.flypy.en_run_shown())
+                self.effective_english_writing(&self.flypy.en_run_shown())
             }
         } else {
             String::new()
@@ -9804,7 +9895,7 @@ impl Engine {
         if raw.is_empty() {
             return;
         }
-        let word = if verbatim { raw.clone() } else { english_writing(&raw) };
+        let word = if verbatim { raw.clone() } else { self.effective_english_writing(&raw) };
         self.flypy.confirmed.push(FlypyConfirmed::english(word, raw, verbatim));
     }
 
@@ -9886,36 +9977,37 @@ impl Engine {
         }
         hits.sort_by(order);
         hits.into_iter()
-            .map(|(w, _)| english_table().get(w).map_or_else(|| w.to_string(), |o| (*o).to_string()))
+            .map(|(w, _)| self.effective_english_table_get(w).unwrap_or(w).to_string())
             .collect()
     }
 
-    /// Classifies a lowercase ASCII slice for Flypy raw-English matching: `(valid_bounds, official_writing, in_auto_table)`.
-    fn flypy_english_match(&self, s: &str) -> (bool, Option<&'static str>, bool) {
+    /// Classifies a lowercase ASCII slice for Flypy raw-English matching.
+    fn flypy_english_match(&self, s: &str) -> FlypyEnglishMatch {
         if !(2..=ENGLISH_RUN_MAX).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_lowercase()) {
-            return (false, None, false);
+            return FlypyEnglishMatch::default();
         }
-        let official = english_table().get(s).copied();
+        let in_table = english_table().contains_key(s);
         let in_auto = s.len() >= 3 && self.auto_table.as_ref().is_some_and(|t| t.has(s));
-        (true, official, in_auto)
+        FlypyEnglishMatch { valid: true, known: in_table || in_auto, writing: self.effective_english_table_get(s) }
     }
+
     fn flypy_raw_english_items(&mut self, segs: &[crate::flypy::FlySeg], decoded_n: usize) -> (bool, Vec<(String, bool)>) {
         if !self.english {
             return (false, Vec::new());
         }
         let raw = self.flypy.raw_buf.clone();
-        let (ok, official, in_auto) = self.flypy_english_match(&raw);
-        if !ok {
+        let en = self.flypy_english_match(&raw);
+        if !en.valid {
             return (false, Vec::new());
         }
         let has_raw = segs.iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. }));
-        if !(has_raw || official.is_some() || in_auto) {
+        if !(has_raw || en.known) {
             return (false, Vec::new());
         }
-        let promote = decoded_n == 0 || (has_raw && (official.is_some() || in_auto));
+        let promote = decoded_n == 0 || (has_raw && en.known);
         let mut items: Vec<(String, bool)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        if let Some(w) = official {
+        if let Some(w) = en.writing {
             seen.insert(w.to_string());
             items.push((w.to_string(), false));
         }
@@ -9947,8 +10039,7 @@ impl Engine {
             return (false, Vec::new());
         };
         let has_raw = segs.iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. }));
-        let (whole_ok, whole_off, whole_auto) = self.flypy_english_match(&self.flypy.raw_buf);
-        let whole_en_known = whole_ok && (whole_off.is_some() || whole_auto);
+        let whole_en_known = self.flypy_english_match(&self.flypy.raw_buf).known;
         let raw_len = self.flypy.raw_buf.len();
         let hits: Vec<(usize, usize, String)> = table
             .match_flypy_raw(&self.shuangpin_scheme, &self.flypy.raw_buf)
@@ -9974,23 +10065,21 @@ impl Engine {
         if !self.english || n == 0 || !segs.iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. })) {
             return None;
         }
-        let (whole_ok, whole_off, whole_auto) = self.flypy_english_match(&self.flypy.raw_buf);
         let whole_mixed = self.mixed.as_deref().is_some_and(|t| {
             t.match_flypy_raw(&self.shuangpin_scheme, &self.flypy.raw_buf)
                 .iter()
                 .any(|m| m.en_len >= 2 && m.key_len == self.flypy.raw_buf.len())
         });
-        if (whole_ok && (whole_off.is_some() || whole_auto)) || whole_mixed {
+        if self.flypy_english_match(&self.flypy.raw_buf).known || whole_mixed {
             return None;
         }
         for k in (1..=n).rev() {
             let Some(tail) = self.flypy.raw_buf.get(2 * k..) else { continue };
-            let (ok, official, in_auto) = self.flypy_english_match(tail);
             let tail_mixed = self
                 .mixed
                 .as_deref()
                 .is_some_and(|t| t.match_flypy_raw(&self.shuangpin_scheme, tail).iter().any(|m| m.en_len >= 2 && m.key_len == tail.len()));
-            if (ok && (official.is_some() || in_auto)) || tail_mixed {
+            if self.flypy_english_match(tail).known || tail_mixed {
                 return Some(k);
             }
         }
@@ -10703,7 +10792,8 @@ impl Engine {
                 if let Some(last) = self.flypy.confirmed.pop() {
                     if last.is_english {
                         if self.english || self.ascii {
-                            let by_table = !last.en_verbatim && (last.word == english_writing(&last.raw) || last.en_own.is_some());
+                            // docs/spec/english-mixed.md §4.9: as `reopen_token`, whatever the setting is now.
+                            let by_table = !last.en_verbatim;
                             let mut letters = if by_table { last.raw } else { last.word };
                             letters.pop();
                             self.flypy.en_run = letters;
@@ -11182,7 +11272,7 @@ impl Engine {
         let mut tail_meta: Vec<FlypyCandMeta> = Vec::new();
         if self.english && !promote_en && !promote_mixed && decoded_n >= 1 && has_raw {
             if let Some(tail) = self.flypy.raw_buf.get(2 * decoded_n..) {
-                let (tail_ok, tail_official, tail_in_auto) = self.flypy_english_match(tail);
+                let tail_en = self.flypy_english_match(tail);
                 let tail_mixed: Vec<String> = self
                     .mixed
                     .as_deref()
@@ -11194,7 +11284,7 @@ impl Engine {
                             .collect()
                     })
                     .unwrap_or_default();
-                if tail_ok || !tail_mixed.is_empty() {
+                if tail_en.valid || !tail_mixed.is_empty() {
                     let prefix_mixed = self.flypy.decoded.first().is_some_and(|d| d.is_mixed);
                     let key_len = self.flypy.raw_buf.len();
                     let mut seen_tail = HashSet::new();
@@ -11215,15 +11305,15 @@ impl Engine {
                             });
                         }
                     };
-                    if tail_official.is_some() || tail_in_auto || !tail_mixed.is_empty() {
+                    if tail_en.known || !tail_mixed.is_empty() {
                         trailing_en_matched = true;
                         for w in &tail_mixed {
                             push_combined(w, false, false);
                         }
-                        if let Some(w) = tail_official {
+                        if let Some(w) = tail_en.writing {
                             push_combined(w, true, false);
                         }
-                        if tail_official.is_some() || tail_in_auto {
+                        if tail_en.known {
                             push_combined(tail, true, true);
                         }
                     } else if self.predict_on && self.en_complete && segs[decoded_n..].iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. })) {
@@ -13607,7 +13697,7 @@ impl Engine {
         self.syls.insert(c, reading);
         self.as_typed.iter_mut().filter(|t| t.0 >= c).for_each(|t| t.0 += 1);
         if let Some(word) = fixed_word {
-            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, from_digit_run, piece: None, shown_lp: None });
+            self.fixed.push(Fixed { start: c, end: c + 1, word, pre: None, key: None, pick_keys: Vec::new(), zh, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct, from_digit_run, piece: None, shown_lp: None, en_verbatim: false });
             self.fixed.sort_by_key(|f| f.start);
         }
         self.cursor += 1;
@@ -14051,7 +14141,7 @@ impl Engine {
             return None;
         }
         let (keys, syl) = self.fixed.iter().find(|f| f.start == a - 2 && f.end == a - 1)?.whole.as_ref()?;
-        (self.syls[a - 1] == *syl).then(|| (english_writing(keys), 2))
+        (self.syls[a - 1] == *syl).then(|| (self.effective_english_writing(keys), 2))
     }
 
     /// Variant order (docs/spec/decoder.md §2.3): under one reading, a less-typed spelling that the window lists before its
@@ -14526,7 +14616,7 @@ impl Engine {
             let typed = self.as_typed.iter().find(|t| t.0 == i).map_or_else(|| self.syls[i].clone(), |t| t.1.clone());
             self.cursor = i;
             self.remove_syllable(i)?;
-            let commit = self.put_english(format!("{PUNCT_PREFIX}{word}"), word, None)?;
+            let commit = self.put_english(format!("{PUNCT_PREFIX}{word}"), word, None, true)?;
             if commit.is_empty() {
                 self.as_typed.push((i, typed));
             } else {
@@ -14565,7 +14655,7 @@ impl Engine {
                 self.remove_syllable(i)?;
             }
             self.cursor = start;
-            let commit = self.put_english(format!("{PUNCT_PREFIX}{keys}"), word, None)?;
+            let commit = self.put_english(format!("{PUNCT_PREFIX}{keys}"), word, None, false)?;
             if self.cursor > 0 {
                 if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor && f.start + 1 == self.cursor) {
                     f.mixed.dead = true;
@@ -14640,8 +14730,9 @@ impl Engine {
         };
         // docs/spec/english-mixed.md §3.3, §5.2: another writing of an English token keeps the syllable it remembers; the Chinese item (the
         // last one of a window that has `zh`) turns the token back into that syllable, fixed to the word.
-        let (mut zh, mut mixed) = (None, MixedMark::default());
+        let (mut zh, mut mixed, mut en_verbatim) = (None, MixedMark::default(), false);
         if end == start + 1 && english_of(&self.syls[start]).is_some() {
+            en_verbatim = true;
             zh = self.fixed.iter().find(|f| f.start == start).and_then(|f| f.zh.clone());
             // docs/spec/english-mixed.md §4.4, §5.7: a writing the user chose for the token stays, whichever it is (the one it had too) and whether or not
             // the table had written the token: no mixed word is a candidate behind this token again.
@@ -14649,6 +14740,7 @@ impl Engine {
             if let Some(syl) = c.zh.filter(|_| idx + 1 == c.list.len()) {
                 self.read_as(start, &[syl]);
                 zh = None;
+                en_verbatim = false; // no English token any more
             }
         }
         let from_half_punct = end == start + 1
@@ -14661,7 +14753,7 @@ impl Engine {
         for f in self.fixed.iter_mut().filter(|f| f.start >= end) {
             f.key = None;
         }
-        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, from_digit_run: false, piece: None, shown_lp: None });
+        self.fixed.push(Fixed { start, end, word, pre, key, pick_keys, zh, frozen: false, split_off: false, displaced_new, mixed, own: None, whole: None, from_half_punct, from_digit_run: false, piece: None, shown_lp: None, en_verbatim });
         self.fixed.sort_by_key(|f| f.start);
         self.refresh()?;
         if c.anchor_start.is_some() {
