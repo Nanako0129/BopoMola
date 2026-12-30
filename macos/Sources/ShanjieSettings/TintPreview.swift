@@ -21,7 +21,7 @@ private enum PreviewMetrics {
     static let fontSize: CGFloat = 13
     /// Five lines of 13 pt text (16 pt each) then fill the height, and the middle one lies right under the bar.
     static let lineSpacing: CGFloat = 5
-    /// A page margin: the first letters stay clear of the rounded corners.
+    /// A page margin on both sides: the text stays clear of the rounded corners. `MenuText.tintPreviewLines` fit between them.
     static let textInset: CGFloat = 10
     /// Over the page colour: soft in light and dark, still strong enough to tint the glass.
     static let colourOpacity = 0.6
@@ -77,23 +77,14 @@ private struct SampleBar: NSViewRepresentable {
 private struct BackdropView: View {
     let kind: PreviewBackdrop
 
-    /// Longer than the preview is wide: every line runs out of the frame, as in a document.
-    private static let lines = [
-        "週末想去山上走走，早上七點在車站集合，記得帶水和薄外套，中午回來吃飯。",
-        "The trail is about 6 km long and takes three hours at an easy pace, with a short climb.",
-        "下雨的話改去看展覽，票可以當天買，學生有半價，最後入場時間是下午四點半。",
-        "Bring a light jacket: it is usually five degrees colder at the top than in the city.",
-        "回程會經過老街，有人想買伴手禮的話可以停半小時，大約六點以前回到車站。",
-    ]
-
     var body: some View {
         Color(nsColor: .textBackgroundColor).overlay(alignment: .leading) {
             switch kind {
             case .text:
                 VStack(alignment: .leading, spacing: PreviewMetrics.lineSpacing) {
-                    ForEach(Self.lines, id: \.self) { Text(verbatim: $0).font(.system(size: PreviewMetrics.fontSize)).fixedSize() }
+                    ForEach(MenuText.tintPreviewLines, id: \.self) { Text(verbatim: $0).font(.system(size: PreviewMetrics.fontSize)).lineLimit(1) }
                 }
-                .padding(.leading, PreviewMetrics.textInset)
+                .padding(.horizontal, PreviewMetrics.textInset)
             case .colours:
                 ZStack {
                     // Fills the space, so the circles are placed from its centre.

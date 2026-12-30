@@ -187,6 +187,8 @@ final class InspectModelTests: XCTestCase {
         XCTAssertEqual(T.rules([]), [])
         XCTAssertEqual(T.truncated, "只列出排在前面的詞（最多 16 個讀音、共 512 個）。")
         XCTAssertEqual(T.score(-1.2345), "-1.23")
+        // The scores are mostly below zero, so the ⓘ says which way they go, with two that the rows could show.
+        XCTAssertTrue(T.info.contains("排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 \(T.score(-2)) 排在 \(T.score(-5)) 前面。"))
         // 2026-12-30, whatever the time zone here is.
         XCTAssertEqual(T.day(20_817), "2026/12/30")
         for none in [0, -1, 100_001, .max, .min] as [Int64] { XCTAssertNil(T.day(none)) }

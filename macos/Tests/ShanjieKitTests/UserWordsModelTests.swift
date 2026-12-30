@@ -235,18 +235,24 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertNil(some.words.placeholder, "not loading while the sheet goes away")
     }
 
-    /// docs/spec/user-words.md §6.3, the table of the empty list, with Return for Enter.
+    /// With marking on, as the table of the empty list in docs/spec/user-words.md §6.3 has it, with Return for Enter; the others are macOS's own
+    /// (docs/spec/macos-shell.md §9.3), as words are added right above this list.
     private static let howToAdd: [UserWordsModel.Marking: String] = [
         .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。",
-        .off: "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。",
-        .notInThisLayout: "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。",
+        .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「圈選加詞」後，組字時也能圈選加入。",
+        .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。",
     ]
 
     /// An empty list says how to add a word, as the settings are now; one with something to do about it does not.
     func testAnEmptyListSaysHowToAddAWord() throws {
-        let spec = try String(contentsOf: TestData.repo.appendingPathComponent("docs/spec/user-words.md"), encoding: .utf8)
-        for text in Self.howToAdd.values {
-            XCTAssertTrue(spec.contains("| \(text.replacingOccurrences(of: "Return", with: "Enter")) |"), text)
+        func spec(_ name: String) throws -> String { try String(contentsOf: TestData.repo.appendingPathComponent("docs/spec/\(name)"), encoding: .utf8) }
+        let (shared, own) = (try spec("user-words.md"), try spec("macos-shell.md"))
+        for (marking, text) in Self.howToAdd {
+            if marking == .on {
+                XCTAssertTrue(shared.contains("| \(text.replacingOccurrences(of: "Return", with: "Enter")) |"), text)
+            } else {
+                for line in text.split(separator: "\n") { XCTAssertTrue(own.contains("「\(line)」"), String(line)) }
+            }
         }
         let far = opened(list([])), broken = opened(list([], corrupt: true))
         for (layout, enabled) in [(InputMode.standard, true), (.flypy, false), (.eten, true), (.pinyin, false)] {
