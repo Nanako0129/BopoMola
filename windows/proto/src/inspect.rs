@@ -90,6 +90,9 @@ pub struct InspectReadingResult {
     pub code: u8,
     /// Whether what was learned, and the words the user added, were looked at.
     pub learning_read: bool,
+    /// Without `learning_read`: that is so only because the file of what was learned cannot be used. The words the user added were looked at all the same, if their
+    /// own file can be used. One byte says both on the wire (`learned_byte`).
+    pub learning_unavailable: bool,
     /// Whether the core had more than fits.
     pub truncated: bool,
     pub groups: Vec<InspectGroup>,
@@ -99,6 +102,20 @@ impl InspectReadingResult {
     /// An answer that says only why there is none.
     pub fn failed(code: u8, learning_read: bool) -> Self {
         Self { code, learning_read, ..Self::default() }
+    }
+
+    /// 0: nothing of the user was looked at; 1: all of it; 2: all but the file of what was learned.
+    pub(crate) fn learned_byte(&self) -> u8 {
+        match (self.learning_read, self.learning_unavailable) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 0,
+        }
+    }
+
+    /// `learning_read` and `learning_unavailable` of that byte.
+    pub(crate) fn learned_of(b: u8) -> Option<(bool, bool)> {
+        (b <= 2).then_some((b == 1, b == 2))
     }
 
     /// The bytes of its body on the wire.
@@ -196,7 +213,7 @@ mod tests {
     }
 
     fn answer(groups: Vec<InspectGroup>) -> InspectReadingResult {
-        InspectReadingResult { code: DONE, learning_read: true, truncated: false, groups }
+        InspectReadingResult { code: DONE, learning_read: true, learning_unavailable: false, truncated: false, groups }
     }
 
     fn taken(r: InspectReadingResult) -> bool {
@@ -364,5 +381,21 @@ mod tests {
         assert!(source_label(SRC_MAX + 1).is_none() && context_label(CTX_NONE).is_none() && context_label(CTX_MAX + 1).is_none());
         assert_eq!(RULE_LABELS.iter().fold(0, |m, (bit, _)| m | bit), RULES_MASK);
         assert_eq!(RULE_LABELS.iter().map(|(bit, _)| bit.count_ones()).sum::<u32>(), RULES_MASK.count_ones(), "once each");
+    }
+
+    /// One byte of the body for the two: the ones that were there before the third keep their meaning, and no other is taken.
+    #[test]
+    fn what_was_looked_at_is_one_byte() {
+        for (b, want) in [(0, Some((false, false))), (1, Some((true, false))), (2, Some((false, true))), (3, None), (0xFF, None)] {
+            let r = want.map(|(learning_read, learning_unavailable)| InspectReadingResult { learning_read, learning_unavailable, ..Default::default() });
+            let mut f = encode_server(1, &ServerMsg::InspectReadingResult(r.clone().unwrap_or_default())).unwrap();
+            assert!(r.is_none() || f[HEADER_LEN + 1] == b);
+            f[HEADER_LEN + 1] = b;
+            assert!(match (decode_server(&f), r) {
+                (Some((_, ServerMsg::InspectReadingResult(got))), Some(r)) => got == r,
+                (None, None) => true,
+                _ => false,
+            }, "{b}");
+        }
     }
 }

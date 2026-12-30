@@ -588,7 +588,7 @@ fn a_sandboxed_app_hides_the_words_only_while_it_composes() {
             check(a.import(dry_run, row) == ImportUserWordsResult::failed(IMPORT_NOT_NOW), "nothing is added while it composes");
         }
         let r = a.inspect("ㄩㄝˋ ㄒㄧㄣ");
-        check(r.code == inspect::DONE && !r.learning_read && found(&r, "閱心").is_none(), "nor is anything of the user shown, and the answer says so");
+        check(r.code == inspect::DONE && !r.learning_read && !r.learning_unavailable && found(&r, "閱心").is_none(), "nor is anything of the user shown, and the answer says so");
         check(!probe::learning_read() && probe::owner() == owner, "asking does not show it to the app either");
         // The composition goes on, and still without the word of the user.
         let t = b.keys("v u p space");
@@ -641,7 +641,34 @@ fn a_new_engine_starts_with_the_words_shown() {
     let mut a = Asker::new();
     check(a.import(true, "ㄩㄝˋ ㄒㄧㄣ\t閱心\n") == ImportUserWordsResult::failed(IMPORT_UNAVAILABLE), "no list to add to");
     let r = a.inspect("ㄧˋ");
-    check(r.code == inspect::DONE && !r.learning_read && r.groups.len() == 1 && !r.groups[0].candidates.is_empty(), "the lexicon alone, and the answer says so");
+    check(r.code == inspect::DONE && !r.learning_read && r.learning_unavailable && r.groups.len() == 1 && !r.groups[0].candidates.is_empty(), "the lexicon alone, and the answer says so");
+}
+
+/// The two files of the user are opened each on its own. Without that of what was learned the words the user added still rank, and the answer tells this from a
+/// moment where nothing of the user is looked at.
+#[test]
+fn the_words_rank_without_the_file_of_what_was_learned() {
+    let mut e = WithUserFiles::new("words-no-learning", |d| {
+        fs::write(d.join(FILE), file(&TWO[..1])).unwrap();
+        // A broken file is moved out of the way, which this keeps from working.
+        fs::write(d.join("learning.tsv"), "broken\n").unwrap();
+        fs::create_dir(d.join("learning.tsv.corrupt")).unwrap();
+    });
+    let mut a = Asker::new();
+    let r = a.inspect("ㄩㄝˋ ㄒㄧㄣ");
+    check((r.learning_read, r.learning_unavailable) == (false, true), "only the one file is missing");
+    check(found(&r, "閱心").is_some_and(|c| c.source == inspect::SRC_USER_WORD), "and the word of the user is ranked");
+    {
+        let mut app = App::open(WireVer::V21, Plan { token: Some(Token { app_container: true, integrity: 0x1000, ..DESKTOP }), ..Plan::default() });
+        app.keys("m");
+        let r = a.inspect("ㄩㄝˋ ㄒㄧㄣ");
+        check((r.learning_read, r.learning_unavailable) == (false, false) && found(&r, "閱心").is_none(), "nothing of the user while it is hidden");
+        app.keys("esc");
+    }
+    fs::remove_dir(e.dir.join("learning.tsv.corrupt")).unwrap();
+    e.swap();
+    let r = a.inspect("ㄩㄝˋ ㄒㄧㄣ");
+    check((r.learning_read, r.learning_unavailable) == (true, false) && found(&r, "閱心").is_some(), "both files again");
 }
 
 /// What the page shows of a reading is what the core says, in its order.
@@ -710,7 +737,7 @@ fn an_answer_that_is_too_long_is_cut_and_says_so() {
         set(&mut c[1]);
         check(message(&[(0, c)]) == InspectReadingResult::failed(inspect::FAILED, true), "nothing is shown");
     }
-    check(message(&[]) == InspectReadingResult { code: inspect::DONE, learning_read: true, truncated: false, groups: vec![] }, "nothing found");
+    check(message(&[]) == InspectReadingResult { code: inspect::DONE, learning_read: true, ..Default::default() }, "nothing found");
 }
 
 /// Files of words and questions about a reading are the settings app's alone. Nobody else is answered, changes anything, or has the host take in more than

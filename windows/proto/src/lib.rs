@@ -828,7 +828,7 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         }
         ServerMsg::InspectReadingResult(r) => {
             e.u8(r.code);
-            e.flag(r.learning_read);
+            e.u8(r.learned_byte());
             e.flag(r.truncated);
             // As for the words above: what the two counts cannot hold does not fit in MAX_LEN either.
             e.u16(r.groups.len() as u16);
@@ -1051,13 +1051,15 @@ impl<'a> Dec<'a> {
         r.known().then_some(r)
     }
     fn inspect_result(&mut self) -> Option<InspectReadingResult> {
-        let (code, learning_read, truncated) = (self.u8().filter(|&c| inspect::code_ok(c))?, self.flag()?, self.flag()?);
+        let code = self.u8().filter(|&c| inspect::code_ok(c))?;
+        let (learning_read, learning_unavailable) = InspectReadingResult::learned_of(self.u8()?)?;
+        let truncated = self.flag()?;
         let n = usize::from(self.u16()?);
         // Before anything is allocated for them; a failure has nothing else to say.
         if n > inspect::GROUPS_MAX || n > self.0.len() / inspect::GROUP_ROOM || (code != inspect::DONE && (n != 0 || truncated)) {
             return None;
         }
-        let mut r = Zeroed::new(InspectReadingResult { code, learning_read, truncated, groups: Vec::with_capacity(n) });
+        let mut r = Zeroed::new(InspectReadingResult { code, learning_read, learning_unavailable, truncated, groups: Vec::with_capacity(n) });
         let mut left = inspect::CANDS_MAX;
         for _ in 0..n {
             let reading = self.checked_text(inspect::READING_MAX_UTF16, inspect::reading_ok)?;
@@ -1664,6 +1666,7 @@ mod tests {
             ServerMsg::InspectReadingResult(InspectReadingResult {
                 code: 0,
                 learning_read: false,
+                learning_unavailable: true,
                 truncated: true,
                 groups: vec![InspectGroup {
                     reading: w("ㄧˋ"),

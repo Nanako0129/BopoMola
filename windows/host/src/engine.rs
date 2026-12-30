@@ -1339,6 +1339,12 @@ impl Drop for CoreImport {
 /// How the core ranks the words of a reading; it zeroes its strings when this goes.
 struct CoreInspect(*mut ShanjieInspectResult);
 
+/// `InspectReadingResult::learning_read` and `learning_unavailable`. The switch hides all that is the user's; the file of what was learned is one of two,
+/// and without it the core still ranks with the words the user added.
+fn learned_of(g: &Shared) -> (bool, bool) {
+    (g.learning_read && !g.learning_unavailable, g.learning_read && g.learning_unavailable)
+}
+
 impl CoreInspect {
     fn message(&self, learning_read: bool) -> Zeroed<InspectReadingResult> {
         // SAFETY: NULL or a result of the core, live until `drop`.
@@ -1366,7 +1372,13 @@ pub(crate) unsafe fn inspect_message(r: &ShanjieInspectResult, learning_read: bo
     let text = |s: *const std::os::raw::c_char| Zeroed::new(utf16_of(unsafe { CStr::from_ptr(s) }.to_str().unwrap_or_default()));
     let first = &all[..all.len().min(inspect::GROUPS_MAX)];
     let each = inspect::words_each(&first.iter().map(|g| words(g).len()).collect::<Vec<_>>());
-    let mut m = Zeroed::new(InspectReadingResult { code: inspect::DONE, learning_read, truncated: all.len() > first.len(), groups: Vec::with_capacity(first.len()) });
+    let mut m = Zeroed::new(InspectReadingResult {
+        code: inspect::DONE,
+        learning_read,
+        learning_unavailable: false,
+        truncated: all.len() > first.len(),
+        groups: Vec::with_capacity(first.len()),
+    });
     for g in first {
         let reading = text(g.reading);
         if !inspect::reading_ok(&reading) {
@@ -1438,20 +1450,22 @@ fn import_user_words(format: u8, col_order: u8, dry_run: bool, data: &[u8]) -> O
 /// The answer to `InspectReading`. While someone composes where what was learned may not be seen it is not looked at here either, and the answer says so.
 fn inspect_reading(query: &[u8], left_ctx: &[u8]) -> Option<Zeroed<InspectReadingResult>> {
     let mut p = ptr::null_mut();
-    let (rc, result, learning_read) = {
+    let (rc, result, (learning_read, learning_unavailable)) = {
         let mut g = lock_wait();
         let e = g.eng.as_ref()?.as_ptr();
         read_learned_when_idle(&mut g);
         // SAFETY: live engine under `SHARED`; both are live slices and `p` a valid out pointer.
         let rc = unsafe { core_ffi::shanjie_engine_inspect_reading(e, query.as_ptr(), query.len(), left_ctx.as_ptr(), left_ctx.len(), &mut p) };
-        (rc, CoreInspect(p), g.learning_read && !g.learning_unavailable)
+        (rc, CoreInspect(p), learned_of(&g))
     };
-    Some(match rc {
+    let mut answer = match rc {
         0 => result.message(learning_read),
         core_ffi::SHANJIE_ERR_INVALID => Zeroed::new(InspectReadingResult::failed(inspect::INVALID, learning_read)),
         core_ffi::SHANJIE_ERR_LOAD => Zeroed::new(InspectReadingResult::failed(inspect::NO_MODEL, learning_read)),
         _ => Zeroed::new(InspectReadingResult::failed(inspect::FAILED, learning_read)),
-    })
+    };
+    answer.learning_unavailable = learning_unavailable;
+    Some(answer)
 }
 
 /// The answer to a message about the words the user added (docs/spec/user-words.md §6.1) or how words are ranked, for a client the caller has let in. `None`

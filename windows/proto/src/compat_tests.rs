@@ -136,7 +136,7 @@ fn golden_inspect() -> InspectReadingResult { //21
         InspectGroup { reading: utf16("ㄧˋ ㄧˋ"), candidates: vec![word("意義", 1, 3, 0x48, 1), word("𠮷義", 0x0203_0405, 0, 0x37, 4)] }, //21
         InspectGroup { reading: utf16("ㄧˋ"), candidates: vec![] }, //21
     ]; //21
-    InspectReadingResult { code: 0, learning_read: true, truncated: true, groups } //21
+    InspectReadingResult { code: 0, learning_read: true, learning_unavailable: false, truncated: true, groups } //21
 } //21
 
 #[rustfmt::skip] //20
@@ -1427,7 +1427,10 @@ impl Rng {
                 .collect();
             groups.push(InspectGroup { reading: w("ㄓㄨㄤˋ"), candidates });
         }
-        InspectReadingResult { code: 0, learning_read: self.flag(), truncated: self.flag(), groups }
+        {
+            let (learning_read, learning_unavailable) = InspectReadingResult::learned_of(self.below(3) as u8).unwrap();
+            InspectReadingResult { code: 0, learning_read, learning_unavailable, truncated: self.flag(), groups }
+        }
     }
     /// Random bytes behind a plausible header, or `f` with one to four bits flipped, or `f` shorter or longer with its length put right.
     fn hostile(&mut self, f: &[u8], types: &[u16]) -> Vec<u8> {

@@ -266,8 +266,9 @@ mod imp {
     pub(crate) fn open_source(path: &[u16]) -> Result<OwnedHandle, ImportError> {
         let w = nul_terminated(path);
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        // Stage 1: metadata-only probe (no symlink followed, no SMB, no cloud hydration).
-        let probe = create(&w, FILE_READ_ATTRIBUTES.0, share, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, None).map_err(|_| ImportError::Unreadable)?;
+        // Stage 1: metadata-only probe (no symlink followed, no SMB, no cloud hydration). `FILE_FLAG_BACKUP_SEMANTICS`: a directory opens too, so that
+        // it is refused for what it is and not as a file that cannot be read.
+        let probe = create(&w, FILE_READ_ATTRIBUTES.0, share, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None).map_err(|_| ImportError::Unreadable)?;
         let t = tag_info(probe.0).ok_or(ImportError::Unreadable)?;
         if (t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
             return Err(ImportError::BadPath);
@@ -716,7 +717,7 @@ mod imp {
                 assert_eq!(f.import(&w), Err(ImportError::BadPath), "{bad}");
             }
             let dir: Vec<u16> = f.base.join("src").as_os_str().to_string_lossy().encode_utf16().collect();
-            assert!(f.import(&dir).is_err(), "a directory is refused");
+            assert_eq!(f.import(&dir), Err(ImportError::BadPath), "a directory is refused");
 
             let target = f.src("real.json", SHANJIE_JSON.as_bytes());
             let link = f.base.join("src").join("link.json");

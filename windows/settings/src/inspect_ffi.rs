@@ -119,14 +119,14 @@ unsafe fn finish(job: *mut SjInspectJob, f: fn(&Job) -> Reply) -> *mut SjInspect
 /// # Safety
 /// As `with`; `reply` is null or came from `sj_inspect_run` or `sj_inspect_give_up`, and is not used again.
 #[no_mangle]
-pub unsafe extern "C" fn sj_inspect_take(h: *mut SjInspect, reply: *mut SjInspectReply) {
+pub unsafe extern "C" fn sj_inspect_take(h: *mut SjInspect, reply: *mut SjInspectReply) -> i32 {
     if reply.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: caller contract. Freed here also when `h` is null.
     let reply = unsafe { Box::from_raw(reply) }.0;
     // SAFETY: caller contract.
-    unsafe { with(h, (), |s| s.model.take(reply)) }
+    unsafe { with(h, 0, |s| i32::from(s.model.take(reply))) }
 }
 
 /// # Safety
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn sj_inspect_take(h: *mut SjInspect, reply: *mut SjInspec
 #[no_mangle]
 pub unsafe extern "C" fn sj_inspect_reply_free(reply: *mut SjInspectReply) {
     // SAFETY: caller contract.
-    unsafe { sj_inspect_take(ptr::null_mut(), reply) }
+    unsafe { sj_inspect_take(ptr::null_mut(), reply) };
 }
 
 /// # Safety
@@ -183,7 +183,11 @@ pub unsafe extern "C" fn sj_inspect_text(h: *mut SjInspect, which: u32, group: u
                 TEXT_RANK => m.rank(g, r).map(Cow::from),
                 TEXT_SOURCE => m.source(g, r).map(Cow::from),
                 TEXT_BADGE => m.badge(g, r, i).map(Cow::from),
-                TEXT_DETAIL => m.detail(g, r),
+                TEXT_DETAIL => {
+                    let Some(text) = m.detail(g, r) else { return (ptr::null(), 0) };
+                    s.text = Zeroed::new(utf16_of(&text));
+                    return given(&s.text);
+                }
                 _ => None,
             };
             let Some(text) = text else { return (ptr::null(), 0) };
@@ -251,9 +255,9 @@ mod tests {
             let _w = Watch::new(&["閱心", "越新", "ㄩㄝˋ"]);
             let late = reply(ask());
             let r = reply(ask());
-            sj_inspect_take(h, late);
+            assert_eq!(sj_inspect_take(h, late), 0);
             assert_eq!(sj_inspect_groups(h), 0, "the answer to the earlier question");
-            sj_inspect_take(h, r);
+            assert_eq!(sj_inspect_take(h, r), 1);
             sj_inspect_clear(h);
             assert_eq!((sj_inspect_groups(h), text(h, TEXT_MESSAGE, 0, 0, 0)), (0, None));
             sj_inspect_reply_free(reply(ask()));

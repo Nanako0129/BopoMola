@@ -287,6 +287,9 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::Border uwEntryCard{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBox uwWord{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBox uwReading{nullptr};
+        // What was in the two boxes when 加入 was clicked last, until it is added.
+        winrt::hstring uwSentWord;
+        winrt::hstring uwSentReading;
         winrt::Microsoft::UI::Xaml::Controls::Button uwAddBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button uwImportBtn{nullptr};
 

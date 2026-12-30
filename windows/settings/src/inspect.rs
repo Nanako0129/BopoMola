@@ -9,7 +9,7 @@ use crate::user_words::{tidy, Host, Missing};
 use shanjie_win_proto::inspect::{context_label, source_label, InspectCandidate, InspectReadingResult, DONE, INVALID, LEFT_MAX, NO_MODEL, QUERY_MAX, RULE_LABELS};
 use shanjie_win_proto::wipe::{utf8_of, Zeroed};
 use shanjie_win_proto::{ClientMsg, ServerMsg};
-use std::borrow::Cow;
+use std::fmt::{self, Write};
 
 const ASKING: &str = "查詢中…";
 const TYPE_SOMETHING: &str = "請輸入詞或注音。";
@@ -21,6 +21,7 @@ const NOT_RUNNING: &str = "請先切換到善解輸入法，再回到這裡。";
 const NO_ANSWER: &str = "輸入法沒有回應，請再試一次。";
 const MAY_NOT: &str = "Windows 無法把這個程式排除在當機報告之外，所以不能查詢。";
 const HIDDEN: &str = "現在讀不到選字記憶與自訂詞，下面只有詞庫的排序。";
+const NO_LEARNING_FILE: &str = "選字記憶的檔案現在不能用，下面沒有算進存好的記憶；自訂詞讀得到時照樣算進來。";
 const CUT: &str = "結果太多，每個讀音只列出排在前面的。";
 
 /// One question; it may take seconds.
@@ -113,9 +114,10 @@ impl Inspector {
         self.job.take()
     }
 
-    pub(crate) fn take(&mut self, r: Reply) {
+    /// Whether it is the reply to the last question. Any other changes nothing, so what is shown can stay as it is.
+    pub(crate) fn take(&mut self, r: Reply) -> bool {
         if self.out.take_if(|n| *n == r.number).is_none() {
-            return;
+            return false;
         }
         self.page = match r.answer {
             Ok(a) => match a.code {
@@ -128,6 +130,7 @@ impl Inspector {
             Err(Missing::NotRunning) => Page::Said(NOT_RUNNING),
             Err(Missing::NoAnswer) => Page::Said(NO_ANSWER),
         };
+        true
     }
 
     // ---- what is shown ----
@@ -154,7 +157,8 @@ impl Inspector {
     /// What the user has to know about the words that are shown.
     pub(crate) fn notice(&self, i: usize) -> Option<&'static str> {
         let r = self.found()?;
-        [(!r.learning_read, HIDDEN), (r.truncated, CUT)].into_iter().filter(|(there, _)| *there).map(|(_, text)| text).nth(i)
+        let learned = if r.learning_unavailable { NO_LEARNING_FILE } else { HIDDEN };
+        [(!r.learning_read, learned), (r.truncated, CUT)].into_iter().filter(|(there, _)| *there).map(|(_, text)| text).nth(i)
     }
 
     pub(crate) fn groups(&self) -> usize {
@@ -193,16 +197,18 @@ impl Inspector {
     }
 
     /// The numbers behind it.
-    pub(crate) fn detail(&self, group: usize, row: usize) -> Option<Cow<'static, str>> {
+    pub(crate) fn detail(&self, group: usize, row: usize) -> Option<Zeroed<String>> {
         let c = self.row(group, row)?;
-        let mut text = Zeroed::new(format!("分數 {}　原始分數 {}", number(c.effective_score), number(c.base_score)));
+        // Written in place, with room for all of it: what a growing text leaves behind would not be zeroed. Writing to a `String` cannot fail.
+        let mut text = Zeroed::new(String::with_capacity(DETAIL_MAX));
+        let _ = write!(text, "分數 {}　原始分數 {}", Score(c.effective_score), Score(c.base_score));
         if c.learned_weight > 0.0 {
-            text.push_str(&format!("　記憶強度 {}", number(c.learned_weight)));
+            let _ = write!(text, "　記憶強度 {}", Score(c.learned_weight));
         }
         if let Some((y, m, d)) = date(c.last_used_day) {
-            text.push_str(&format!("　上次使用 {y}-{m:02}-{d:02}"));
+            let _ = write!(text, "　上次使用 {y}-{m:02}-{d:02}");
         }
-        Some(text.into_inner().into())
+        Some(text)
     }
 }
 
@@ -213,10 +219,16 @@ fn last_two(s: &[u16]) -> &[u16] {
     &s[at.unwrap_or(0)..]
 }
 
+/// The longest text of `detail`, in bytes: three numbers of up to 309 digits, and what stands around them.
+const DETAIL_MAX: usize = 1_100;
+
 /// Two places; never "-0.00".
-fn number(n: f64) -> String {
-    let s = format!("{n:.2}");
-    if s == "-0.00" { "0.00".into() } else { s }
+struct Score(f64);
+
+impl fmt::Display for Score {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.2}", if self.0.abs() < 0.005 { 0.0 } else { self.0 })
+    }
 }
 
 /// The calendar date of a day counted from 1970-01-01 (Howard Hinnant's `civil_from_days`); `None` for 0, which stands for no day, and past the year 9999.
@@ -286,7 +298,7 @@ pub(crate) mod tests {
             last_used_day: 20_817,
         };
         let second = InspectCandidate { word: utf16_of("越新"), rank: 2, source: 0, rule_flags: 0, context_match: 0, effective_score: -12.345, learned_weight: 0.0, last_used_day: 0, ..first.clone() };
-        InspectReadingResult { code: DONE, learning_read: true, truncated: false, groups: vec![InspectGroup { reading: utf16_of("ㄩㄝˋ ㄒㄧㄣ"), candidates: vec![first, second] }] }
+        InspectReadingResult { code: DONE, learning_read: true, learning_unavailable: false, truncated: false, groups: vec![InspectGroup { reading: utf16_of("ㄩㄝˋ ㄒㄧㄣ"), candidates: vec![first, second] }] }
     }
 
     pub(crate) fn host(answer: InspectReadingResult) -> Fixed {
@@ -317,8 +329,8 @@ pub(crate) mod tests {
         let badges = |row| (0..).map_while(|n| i.badge(0, row, n)).collect::<Vec<_>>();
         assert_eq!(badges(0), ["自訂詞", "照前文記得", "記憶已變淡", "前文相同"]);
         assert!(badges(1).is_empty());
-        assert_eq!(i.detail(0, 0).as_deref(), Some("分數 0.00　原始分數 -12.35　記憶強度 0.76　上次使用 2026-12-30"));
-        assert_eq!(i.detail(0, 1).as_deref(), Some("分數 -12.35　原始分數 -12.35"), "nothing was learned about it");
+        assert_eq!(i.detail(0, 0).as_deref().map(String::as_str), Some("分數 0.00　原始分數 -12.35　記憶強度 0.76　上次使用 2026-12-30"));
+        assert_eq!(i.detail(0, 1).as_deref().map(String::as_str), Some("分數 -12.35　原始分數 -12.35"), "nothing was learned about it");
         assert!(i.word(0, 2).is_none() && i.word(1, 0).is_none() && i.reading(1).is_none() && i.detail(9, 9).is_none() && i.badge(0, 9, 0).is_none());
     }
 
@@ -328,6 +340,9 @@ pub(crate) mod tests {
             let i = asked(&mut host(InspectReadingResult { learning_read, truncated, ..two_words() }), "閱心", "");
             assert_eq!((0..).map_while(|n| i.notice(n)).collect::<Vec<_>>(), want);
         }
+        // The words of the user still rank without the other file, and the text does not say otherwise.
+        let i = asked(&mut host(InspectReadingResult { learning_read: false, learning_unavailable: true, ..two_words() }), "閱心", "");
+        assert!(i.notice(0) == Some(NO_LEARNING_FILE) && i.notice(1).is_none() && i.source(0, 0) == Some("自訂詞"));
     }
 
     #[test]
@@ -371,12 +386,13 @@ pub(crate) mod tests {
         let first = i.take_job().unwrap().run(&mut f);
         i.ask(&utf16_of("二"), &[]);
         let second = i.take_job().unwrap();
-        i.take(first);
+        assert!(!i.take(first));
         assert!(i.is_asking() && i.groups() == 0, "an answer to an earlier question");
-        i.take(second.run(&mut f));
+        assert!(i.take(second.run(&mut f)));
         assert_eq!(i.groups(), 1);
+        assert!(!i.take(second.run(&mut f)) && i.groups() == 1, "nor does one that comes after the answer change it");
         i.clear();
-        i.take(second.run(&mut f));
+        assert!(!i.take(second.run(&mut f)));
         assert!(i.groups() == 0 && i.message().is_none(), "nor one that comes after the page was left");
         i.ask(&utf16_of("三"), &[]);
         let j = i.take_job().unwrap();
@@ -402,8 +418,13 @@ pub(crate) mod tests {
     #[test]
     fn numbers_have_two_places() {
         for (n, s) in [(0.0, "0.00"), (-0.0, "0.00"), (-0.004, "0.00"), (-0.006, "-0.01"), (1.005, "1.00"), (-12.5, "-12.50")] {
-            assert_eq!(number(n), s);
+            assert_eq!(Score(n).to_string(), s);
         }
+        let mut longest = two_words();
+        let c = &mut longest.groups[0].candidates[0];
+        (c.base_score, c.effective_score, c.learned_weight, c.last_used_day) = (f64::MIN, f64::MIN, f64::MAX, 2_932_896);
+        let text = asked(&mut host(longest), "閱心", "").detail(0, 0).unwrap();
+        assert!(text.len() > 900 && text.capacity() == DETAIL_MAX, "it never grew: {}", text.len());
         assert_eq!([&[][..], &utf16_of("a"), &utf16_of("ab"), &utf16_of("abc"), &utf16_of("a😀b"), &utf16_of("😀😀😀")].map(|s| String::from_utf16(last_two(s)).unwrap()), ["", "a", "ab", "bc", "😀b", "😀😀"]);
     }
 }

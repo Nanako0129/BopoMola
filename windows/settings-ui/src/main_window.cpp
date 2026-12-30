@@ -3386,13 +3386,21 @@ void MainWindow::UpdateUserWords() {
     m_ctrls.uwAddBtn.IsEnabled((state & SJ_USER_WORDS_CAN_ADD) != 0);
     m_ctrls.uwImportBtn.IsEnabled((state & SJ_USER_WORDS_CAN_ADD) != 0);
     if (sj_user_words_take_added(words)) {
-        // The next word is typed where this one was, unless the user has gone on to something else.
+        // The boxes stayed open while the answer was awaited: what was typed into them since is the next word, and stays.
+        const bool wordSent = m_ctrls.uwWord.Text() == m_ctrls.uwSentWord;
+        const bool readingSent = m_ctrls.uwReading.Text() == m_ctrls.uwSentReading;
         const bool there = m_ctrls.uwReading.FocusState() != mux::FocusState::Unfocused;
-        m_ctrls.uwWord.Text(L"");
-        m_ctrls.uwReading.Text(L"");
-        if (there) {
+        if (wordSent) {
+            m_ctrls.uwWord.Text(L"");
+        }
+        if (readingSent) {
+            m_ctrls.uwReading.Text(L"");
+        }
+        if (wordSent && readingSent && there) {
             m_ctrls.uwWord.Focus(mux::FocusState::Programmatic);
         }
+        m_ctrls.uwSentWord = {};
+        m_ctrls.uwSentReading = {};
     }
     SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
     SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
@@ -3697,6 +3705,8 @@ void MainWindow::AddUserWord() {
         word.size(),
         reinterpret_cast<uint16_t const*>(reading.c_str()),
         reading.size());
+    m_ctrls.uwSentWord = word;
+    m_ctrls.uwSentReading = reading;
     UpdateUserWords();
 }
 
@@ -3996,8 +4006,10 @@ void MainWindow::StartInspectJob() {
             dispatcher.TryEnqueue([weak, reply]() {
                 auto self = weak.lock();
                 if (self && self->m_inspect) {
-                    sj_inspect_take(self->m_inspect.get(), reply->Release());
-                    self->ShowInspect();
+                    // A late one changes nothing, and drawing the page again would fold the rows the user has unfolded.
+                    if (sj_inspect_take(self->m_inspect.get(), reply->Release())) {
+                        self->ShowInspect();
+                    }
                 }
             });
         }).detach();

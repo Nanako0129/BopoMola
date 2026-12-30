@@ -328,11 +328,12 @@ void sj_inspect_ask(SjInspect* h, const uint16_t* query, uint32_t query_len, con
 // The page is left: nothing of it is kept.
 void sj_inspect_clear(SjInspect* h);
 
-// As sj_user_words_take_job, _run, _give_up, _take and _reply_free.
+// As sj_user_words_take_job, _run, _give_up, _take and _reply_free. sj_inspect_take gives 1 when it was the reply to the last question; any other is
+// dropped, and what is shown stays as it is.
 SjInspectJob* sj_inspect_take_job(SjInspect* h);
 SjInspectReply* sj_inspect_run(SjInspectJob* job);
 SjInspectReply* sj_inspect_give_up(SjInspectJob* job);
-void sj_inspect_take(SjInspect* h, SjInspectReply* reply);
+int32_t sj_inspect_take(SjInspect* h, SjInspectReply* reply);
 void sj_inspect_reply_free(SjInspectReply* reply);
 
 // 1 while an answer is awaited.
