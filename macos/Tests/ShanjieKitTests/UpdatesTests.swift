@@ -454,21 +454,34 @@ final class UpdatesTests: XCTestCase {
         u.finished(.available, version: "1.4.2")
         XCTAssertEqual(posted, ["1.4.2"])
 
-        // 23 hours later, same version -> still suppressed.
-        u.tick(now: now.addingTimeInterval(23 * 3_600))
+        // 22 hours later, same version -> still suppressed.
+        u.tick(now: now.addingTimeInterval(22 * 3_600))
         XCTAssertEqual(c.probes, 3)
         u.finished(.available, version: "1.4.2")
         XCTAssertEqual(posted, ["1.4.2"])
 
-        // 23.5 hours later, a DIFFERENT newer version arrives -> notifies immediately!
-        u.tick(now: now.addingTimeInterval(23 * 3_600 + 3_600))
+        // 23 hours later (1h after the 22h check, still within the 24h cooldown), a DIFFERENT newer version arrives -> notifies immediately!
+        let t143 = now.addingTimeInterval(23 * 3_600)
+        u.tick(now: t143)
         XCTAssertEqual(c.probes, 4)
         u.finished(.available, version: "1.4.3")
         XCTAssertEqual(posted, ["1.4.2", "1.4.3"])
         XCTAssertEqual(store.lastNotifiedVersion, "1.4.3")
+        XCTAssertEqual(store.lastNotifiedAt, t143)
+
+        // Direct shouldNotify check confirms per-version suppression (different version within 1h notifies immediately).
+        XCTAssertTrue(Updates.shouldNotify(
+            enabled: true,
+            autoCheck: true,
+            background: true,
+            result: .available,
+            version: "1.4.3",
+            lastNotifiedVersion: "1.4.2",
+            lastNotifiedAt: now,
+            now: now.addingTimeInterval(3_600)
+        ))
 
         // 24 hours after 1.4.3 -> notifies again for 1.4.3.
-        let t143 = now.addingTimeInterval(24 * 3_600)
         u.tick(now: t143.addingTimeInterval(86_400))
         u.finished(.available, version: "1.4.3")
         XCTAssertEqual(posted, ["1.4.2", "1.4.3", "1.4.3"])
