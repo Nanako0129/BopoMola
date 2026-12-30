@@ -219,6 +219,30 @@ inline std::optional<winrt::hstring> InspectText(SjInspect* inspect, uint32_t wh
     return winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len));
 }
 
+// The reading that comes by itself on the page 自訂詞 (docs/spec/windows-tip.md §7), of the UI thread.
+struct ReadingFillDeleter {
+    void operator()(SjReadingFill* p) const noexcept { sj_reading_fill_free(p); }
+};
+using ReadingFillPtr = std::unique_ptr<SjReadingFill, ReadingFillDeleter>;
+
+// As UserWordsReply.
+class ReadingFillReply {
+public:
+    explicit ReadingFillReply(SjReadingFillReply* p) noexcept : m_ptr(p) {}
+    ~ReadingFillReply() { sj_reading_fill_reply_free(m_ptr); }
+    ReadingFillReply(ReadingFillReply const&) = delete;
+    ReadingFillReply& operator=(ReadingFillReply const&) = delete;
+    SjReadingFillReply* Release() noexcept { return std::exchange(m_ptr, nullptr); }
+
+private:
+    SjReadingFillReply* m_ptr;
+};
+
+struct ImePauseDeleter {
+    void operator()(SjImePause* p) const noexcept { sj_ime_pause_free(p); }
+};
+using ImePausePtr = std::unique_ptr<SjImePause, ImePauseDeleter>;
+
 inline UpdateState ParseUpdateObject(json::Value const& v) {
     UpdateState u;
     if (auto* p = v.Get("auto_check")) u.auto_check = p->AsBool(true);

@@ -37,7 +37,7 @@ unsafe fn with<T: Copy>(h: *mut SjInspect, none: T, f: impl FnOnce(&mut SjInspec
 
 /// # Safety
 /// `text` is null or has `len` units, for as long as the slice is used.
-unsafe fn units<'a>(text: *const u16, len: u32) -> &'a [u16] {
+pub(crate) unsafe fn units<'a>(text: *const u16, len: u32) -> &'a [u16] {
     // SAFETY: caller contract.
     if text.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(text, len as usize) } }
 }
@@ -76,6 +76,22 @@ pub unsafe extern "C" fn sj_inspect_clear(h: *mut SjInspect) {
             s.text = Zeroed::new(Vec::new());
         })
     }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_inspect_set_reading_keys(h: *mut SjInspect, on: i32) {
+    // SAFETY: caller contract.
+    unsafe { with(h, (), |s| s.model.set_reading_keys(on != 0)) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_inspect_reading_keys(h: *mut SjInspect) -> i32 {
+    // SAFETY: caller contract.
+    unsafe { with(h, 0, |s| i32::from(s.model.reading_keys())) }
 }
 
 /// # Safety
@@ -276,6 +292,8 @@ mod tests {
         unsafe {
             sj_inspect_ask(null, ptr::null(), 3, ptr::null(), 0);
             sj_inspect_clear(null);
+            sj_inspect_set_reading_keys(null, 1);
+            assert_eq!(sj_inspect_reading_keys(null), 0);
             sj_inspect_take(null, ptr::null_mut());
             assert!(sj_inspect_take_job(null).is_null() && sj_inspect_run(ptr::null_mut()).is_null() && sj_inspect_give_up(ptr::null_mut()).is_null());
             assert_eq!((sj_inspect_groups(null), sj_inspect_rows(null, 0), sj_inspect_is_asking(null)), (0, 0, 0));
@@ -283,6 +301,10 @@ mod tests {
             sj_inspect_free(null);
             set_may_list(true);
             let h = sj_inspect_new();
+            sj_inspect_set_reading_keys(h, 1);
+            assert_eq!(sj_inspect_reading_keys(h), 1);
+            sj_inspect_clear(h);
+            assert_eq!(sj_inspect_reading_keys(h), 0);
             sj_inspect_ask(h, ptr::null(), 0, ptr::null(), 0);
             assert!(sj_inspect_take_job(h).is_null() && text(h, TEXT_MESSAGE, 0, 0, 0).is_some());
             sj_inspect_ask(h, utf16_of("一").as_ptr(), 1, ptr::null(), 0);

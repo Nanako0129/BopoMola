@@ -118,6 +118,18 @@ private:
     void ShowInspectRows(winrt::Microsoft::UI::Xaml::Controls::StackPanel const& panel, uint32_t group, uint32_t from, uint32_t to);
     winrt::Microsoft::UI::Xaml::UIElement MakeInspectRow(uint32_t group, uint32_t row);
 
+    // The fields for readings: 注音 on page 6, and the question on page 7 with 注音鍵 on. What a key does, and which reading comes by itself, is decided in
+    // windows/settings/src/reading_fill.rs.
+    void TakeReadingKeys(winrt::Microsoft::UI::Xaml::Controls::TextBox const& box);
+    winrt::Microsoft::UI::Xaml::Controls::TextBox ReadingKeysBox();
+    void PauseIme();
+    void UpdateReadingKeys();
+    void ReadingKeyDown(
+        winrt::Microsoft::UI::Xaml::Controls::TextBox const& box, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
+    void SeeReadingFill();
+    void PutReadingFill();
+    void StartReadingFillJob();
+
     // Async dialogs & background tasks
     winrt::fire_and_forget RunClearLearningFlow();
     winrt::fire_and_forget RunDiagPreviewFlow();
@@ -147,6 +159,12 @@ private:
     InAppUpdateProgress m_inAppUpdate;
     UserWordsPtr m_userWords;
     InspectPtr m_inspect;
+    ReadingFillPtr m_readingFill;
+    ImePausePtr m_imePause;
+    // Runs while a word waits to be looked up for its reading.
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_readingFillTimer{nullptr};
+    // sj_reading_keys_layout, as of the last UpdateReadingKeys.
+    int32_t m_readingKeysLayout = -1;
     // Where the user wants to go from page 6 while it still waits for something: a page, or kCloseWindow.
     std::optional<int> m_leaveUserWordsTo;
     int m_activePage = -1;
@@ -290,11 +308,14 @@ private:
         // What was in the two boxes when 加入 was clicked last, until it is added.
         winrt::hstring uwSentWord;
         winrt::hstring uwSentReading;
+        // An input method is at work in uwWord.
+        bool uwComposing = false;
         winrt::Microsoft::UI::Xaml::Controls::Button uwAddBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button uwImportBtn{nullptr};
 
         // Page 7
         winrt::Microsoft::UI::Xaml::Controls::TextBox inQuery{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton inReadingKeys{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBox inLeft{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::ProgressBar inAsking{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock inMessage{nullptr};

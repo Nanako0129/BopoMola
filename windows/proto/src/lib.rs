@@ -22,6 +22,7 @@ mod freed;
 mod frozen;
 pub mod ids;
 pub mod inspect;
+pub mod reading_keys;
 pub mod settings;
 pub mod sha256;
 pub mod symbols;

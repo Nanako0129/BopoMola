@@ -67,16 +67,18 @@ pub(crate) struct Inspector {
     /// The question whose answer is awaited, and its job until the window has taken it.
     out: Option<u64>,
     job: Option<Job>,
+    /// 注音鍵 is on: the keys type a reading into the box of the question (`reading_fill::key`).
+    reading_keys: bool,
 }
 
 impl Inspector {
     pub(crate) fn new(may_list: bool) -> Inspector {
-        Inspector { may_list, page: Page::Empty, last_number: 0, out: None, job: None }
+        Inspector { may_list, page: Page::Empty, last_number: 0, out: None, job: None, reading_keys: false }
     }
 
     /// 查詢 was clicked, or Enter pressed. `left`: the text before, of which the last two characters count, as when typing.
     pub(crate) fn ask(&mut self, query: &[u16], left: &[u16]) {
-        self.clear();
+        self.forget();
         match self.question(query, left) {
             Ok(job) => {
                 self.out = Some(job.number);
@@ -104,8 +106,22 @@ impl Inspector {
         Ok(Job { number: self.last_number, query, left_ctx })
     }
 
-    /// The page is left: nothing of it is kept.
+    /// The page is left: nothing of it is kept, and 注音鍵 is off when it is opened again.
     pub(crate) fn clear(&mut self) {
+        self.forget();
+        self.reading_keys = false;
+    }
+
+    /// 注音鍵 was clicked.
+    pub(crate) fn set_reading_keys(&mut self, on: bool) {
+        self.reading_keys = on;
+    }
+
+    pub(crate) fn reading_keys(&self) -> bool {
+        self.reading_keys
+    }
+
+    fn forget(&mut self) {
         (self.page, self.out, self.job) = (Page::Empty, None, None);
     }
 
@@ -398,6 +414,22 @@ pub(crate) mod tests {
         let j = i.take_job().unwrap();
         i.take(j.unanswered());
         assert_eq!(i.message(), Some(NO_ANSWER));
+    }
+
+    #[test]
+    fn the_reading_keys_are_off_until_they_are_wanted_and_when_the_page_is_left() {
+        let mut f = host(two_words());
+        let mut i = Inspector::new(true);
+        assert!(!i.reading_keys());
+        i.set_reading_keys(true);
+        i.ask(&utf16_of("ㄇㄚ˙"), &[]);
+        let j = i.take_job().unwrap();
+        assert!(i.take(j.run(&mut f)) && i.reading_keys(), "one question after the other");
+        i.set_reading_keys(false);
+        assert!(!i.reading_keys() && i.groups() == 1, "what was found stays");
+        i.set_reading_keys(true);
+        i.clear();
+        assert!(!i.reading_keys());
     }
 
     #[test]

@@ -684,6 +684,12 @@ fn a_reading_is_answered_as_the_core_ranks_it() {
     // By a word: its readings.
     let r = a.inspect("行");
     check(r.code == inspect::DONE && !r.groups.is_empty() && found(&r, "行").is_some(), "a character");
+    // The first reading is the usual one: the settings app takes it for a word that is being added (windows/settings/src/reading_fill.rs).
+    for (word, reading) in [("銀行", "ㄧㄣˊ ㄏㄤˊ"), ("閱", "ㄩㄝˋ"), ("心", "ㄒㄧㄣ")] {
+        let r = a.inspect(word);
+        check(r.groups.first().is_some_and(|g| g.reading == w(reading)), word);
+    }
+    check(found(&a.inspect("ㄇㄚ˙"), "嗎").is_some(), "the light tone, with its mark last as it is typed");
     let r = a.inspect("ㄧˋ");
     let n: usize = r.groups.iter().map(|g| g.candidates.len()).sum();
     check(n > 50 && n <= inspect::CANDS_MAX && r.truncated == (n == inspect::CANDS_MAX), &format!("a syllable with many: {n}"));

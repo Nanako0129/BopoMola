@@ -325,8 +325,11 @@ void sj_inspect_free(SjInspect* h);
 
 // 查詢 was clicked. `query`: a word or a reading. `left`: the text before it, or nothing. An earlier question is given up.
 void sj_inspect_ask(SjInspect* h, const uint16_t* query, uint32_t query_len, const uint16_t* left, uint32_t left_len);
-// The page is left: nothing of it is kept.
+// The page is left: nothing of it is kept, and 注音鍵 is off again.
 void sj_inspect_clear(SjInspect* h);
+// 注音鍵, off at first: while it is on, the keys type a reading into the box of the question (sj_reading_key).
+void sj_inspect_set_reading_keys(SjInspect* h, int32_t on);
+int32_t sj_inspect_reading_keys(SjInspect* h);
 
 // As sj_user_words_take_job, _run, _give_up, _take and _reply_free. sj_inspect_take gives 1 when it was the reply to the last question; any other is
 // dropped, and what is shown stays as it is.
@@ -352,6 +355,49 @@ uint32_t sj_inspect_rows(SjInspect* h, uint32_t group);
 #define SJ_INSPECT_TEXT_DETAIL 7u   // the scores, how strong the memory is, and the day of the last use
 // As sj_user_words_text.
 const uint16_t* sj_inspect_text(SjInspect* h, uint32_t which, uint32_t group, uint32_t row, uint32_t index, uint32_t* len);
+
+// ---- fields for readings (docs/spec/windows-tip.md §7): 注音 on the page 自訂詞, and 查詢詞或注音 with 注音鍵 on ----
+
+// The keyboard layout as it is stored now, when its keys can type a reading without the input method (0 標準, 1 倚天); -1 for the others.
+int32_t sj_reading_keys_layout(void);
+#define SJ_READING_KEY_PASS (-1)
+// What the key `vk` does to such a field. `layout`: from sj_reading_keys_layout. `modified`: Shift, Ctrl, Alt or the Windows key is down. `before`: the
+// UTF-16 unit before the selection, 0 for none. SJ_READING_KEY_PASS: it goes its usual way. Otherwise it is taken, and the first 0 to 2 units of `typed`,
+// as many as are returned, replace the selection; with 0 nothing changes.
+int32_t sj_reading_key(int32_t layout, uint32_t vk, int32_t modified, uint16_t before, uint16_t typed[2]);
+
+// Keeps the input method out of the field that has the focus. Of the UI thread; a refusal by TSF is no error, the input method just stays.
+typedef struct SjImePause SjImePause;
+SjImePause* sj_ime_pause_new(void);
+// Freeing it releases it.
+void sj_ime_pause_free(SjImePause* h);
+// Call it when such a field has got the focus; again for the same field changes nothing, and the one before is released. 1: the input method is out.
+int32_t sj_ime_pause_hold(SjImePause* h);
+void sj_ime_pause_release(SjImePause* h);
+
+// The reading that comes by itself for the word in 詞, in every layout. As SjInspect: of the UI thread, never waits, takes NULL, keeps no text behind.
+typedef struct SjReadingFill SjReadingFill;
+typedef struct SjReadingFillJob SjReadingFillJob;
+typedef struct SjReadingFillReply SjReadingFillReply;
+SjReadingFill* sj_reading_fill_new(void);
+void sj_reading_fill_free(SjReadingFill* h);
+
+#define SJ_READING_FILL_PUT 1u   // sj_reading_fill_text goes into 注音 now
+#define SJ_READING_FILL_WAIT 2u  // take the job when nothing has changed for a moment; without it: do not, or not any more
+// What is in the two boxes, after any change of either, and before sj_reading_fill_take. `composing`: an input method is still at work in 詞.
+uint32_t sj_reading_fill_seen(
+    SjReadingFill* h, const uint16_t* word, uint32_t word_len, const uint16_t* reading, uint32_t reading_len, int32_t composing);
+// As sj_user_words_text; `*len` may be 0.
+const uint16_t* sj_reading_fill_text(SjReadingFill* h, uint32_t* len);
+// 注音 was cleared because its word was added, or the page is left.
+void sj_reading_fill_clear(SjReadingFill* h);
+
+// As sj_inspect_take_job, _run, _give_up, _take and _reply_free. sj_reading_fill_take gives 1 when sj_reading_fill_text goes into 注音 now.
+SjReadingFillJob* sj_reading_fill_take_job(SjReadingFill* h);
+SjReadingFillReply* sj_reading_fill_run(SjReadingFillJob* job);
+SjReadingFillReply* sj_reading_fill_give_up(SjReadingFillJob* job);
+int32_t sj_reading_fill_take(SjReadingFill* h, SjReadingFillReply* reply);
+void sj_reading_fill_reply_free(SjReadingFillReply* reply);
 
 #ifdef __cplusplus
 }

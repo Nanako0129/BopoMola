@@ -24,7 +24,7 @@ pub(crate) fn may_list() -> bool {
 }
 
 /// As they are stored now.
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     #[cfg(windows)]
     return crate::reg::read_settings();
     #[cfg(not(windows))]

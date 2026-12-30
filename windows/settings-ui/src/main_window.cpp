@@ -11,6 +11,7 @@ namespace mux = winrt::Microsoft::UI::Xaml;
 namespace muxa = winrt::Microsoft::UI::Xaml::Automation;
 namespace muxap = winrt::Microsoft::UI::Xaml::Automation::Peers;
 namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
+namespace muxcp = winrt::Microsoft::UI::Xaml::Controls::Primitives;
 namespace muxm = winrt::Microsoft::UI::Xaml::Media;
 namespace muxmi = winrt::Microsoft::UI::Xaml::Media::Imaging;
 namespace muxd = winrt::Microsoft::UI::Dispatching;
@@ -38,6 +39,10 @@ constexpr int kCloseWindow = -1;
 constexpr uint32_t kInspectRowsAtFirst = 30;
 // So that a word with many labels stays within the page.
 constexpr size_t kInspectLabelsInALine = 4;
+constexpr wchar_t const* kInspectHint = L"查詢詞或注音";
+constexpr wchar_t const* kInspectKeysHint = L"直接用注音鍵打注音";
+// How long 詞 has to stay the same before its reading is looked up, so that not every word on the way is asked about.
+constexpr std::chrono::milliseconds kReadingFillWait{180};
 
 // Closed preset table matching windows/proto/src/settings.rs UPDATE_CHECK_INTERVAL_PRESETS.
 constexpr std::array<uint32_t, 6> kUpdateIntervalPresets{3600u, 21600u, 86400u, 259200u, 604800u, 2592000u};
@@ -249,13 +254,19 @@ MainWindow::MainWindow(HINSTANCE hInstance)
       m_dispatcher(muxd::DispatcherQueue::GetForCurrentThread()),
       m_state(LoadInitialState()),
       m_userWords(sj_user_words_new()),
-      m_inspect(sj_inspect_new()) {}
+      m_inspect(sj_inspect_new()),
+      m_readingFill(sj_reading_fill_new()),
+      m_imePause(sj_ime_pause_new()) {}
 
 MainWindow::~MainWindow() {
     m_pendingInAppUpdate = false;
     if (m_updatePollTimer) {
         m_updatePollTimer.Stop();
         m_updatePollTimer = nullptr;
+    }
+    if (m_readingFillTimer) {
+        m_readingFillTimer.Stop();
+        m_readingFillTimer = nullptr;
     }
     if (m_updatingInApp) {
         sj_settings_cancel_in_app_update();
@@ -510,6 +521,7 @@ void MainWindow::Initialize() {
         if (args.WindowActivationState() != mux::WindowActivationState::Deactivated) {
             self->RefreshExternal();
             self->RefreshUserWords();
+            self->UpdateReadingKeys(); // the layout may have been changed in the menu of the input method
         }
     });
 
@@ -537,8 +549,14 @@ void MainWindow::Initialize() {
             RemoveWindowSubclass(self->m_hwnd, &MainWindow::SubclassProc, kMinSizeSubclassId);
             self->m_subclassed = false;
         }
+        if (self->m_readingFillTimer) {
+            self->m_readingFillTimer.Stop();
+            self->m_readingFillTimer = nullptr;
+        }
         self->m_userWords.reset();
         self->m_inspect.reset();
+        self->m_readingFill.reset();
+        self->m_imePause.reset();
         self->m_hwnd = nullptr;
     });
 
@@ -626,6 +644,15 @@ void MainWindow::SelectPage(int pageIndex) {
     const bool pageChanged = (m_activePage != pageIndex);
     if (pageChanged && m_activePage == kInspectPage) {
         sj_inspect_clear(m_inspect.get());
+    }
+    if (pageChanged && m_activePage == kUserWordsPage) {
+        sj_reading_fill_clear(m_readingFill.get());
+        if (m_readingFillTimer) {
+            m_readingFillTimer.Stop();
+        }
+    }
+    if (pageChanged) {
+        sj_ime_pause_release(m_imePause.get());
     }
     m_activePage = pageIndex;
     if (pageChanged) {
@@ -3160,6 +3187,24 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         };
         m_ctrls.uwWord = box(L"353", L"詞", L"詞");
         m_ctrls.uwReading = box(L"354", L"注音", L"注音，音節之間空一格");
+        TakeReadingKeys(m_ctrls.uwReading);
+        auto see = [weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->SeeReadingFill();
+            }
+        };
+        m_ctrls.uwWord.TextChanged(see);
+        m_ctrls.uwReading.TextChanged(see);
+        auto composing = [weak](bool on) {
+            auto self = weak.lock();
+            if (self && self->m_ctrls.uwComposing != on) {
+                self->m_ctrls.uwComposing = on;
+                self->SeeReadingFill();
+            }
+        };
+        m_ctrls.uwWord.TextCompositionStarted([composing](auto&&, auto&&) { composing(true); });
+        m_ctrls.uwWord.TextCompositionEnded([composing](auto&&, auto&&) { composing(false); });
+        m_ctrls.uwWord.LostFocus([composing](auto&&, auto&&) { composing(false); }); // whatever the input method has said
 
         muxc::Button addBtn;
         muxa::AutomationProperties::SetAutomationId(addBtn, L"355");
@@ -3185,12 +3230,34 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         });
         m_ctrls.uwImportBtn = importBtn;
 
+        muxc::TextBlock more;
+        more.Text(
+            L"打好詞之後，會自動帶出注音。字有別的讀音時，直接改注音就好，改過就不會再自動換掉。\n\n"
+            L"鍵盤排列是標準或倚天時，在注音欄直接按注音鍵就能打，不用切換輸入法。標了聲調再打下一個字，中間會自動空格；一聲請按空白鍵。");
+        more.FontFamily(FontText());
+        more.TextWrapping(mux::TextWrapping::Wrap);
+        more.MaxWidth(320.0);
+        muxc::Flyout flyout;
+        flyout.Content(more);
+        muxc::FontIcon icon;
+        icon.Glyph(L"\uE946");
+        icon.FontSize(14.0);
+        muxc::Button infoBtn;
+        muxa::AutomationProperties::SetAutomationId(infoBtn, L"371");
+        muxa::AutomationProperties::SetName(infoBtn, L"加入自訂詞的說明");
+        infoBtn.Content(icon);
+        infoBtn.Flyout(flyout);
+
         muxc::Grid line;
         line.ColumnSpacing(8.0);
         const mux::GridLength widths[] = {
-            {2.0, mux::GridUnitType::Star}, {3.0, mux::GridUnitType::Star}, {1.0, mux::GridUnitType::Auto}, {1.0, mux::GridUnitType::Auto}};
-        const mux::FrameworkElement parts[] = {m_ctrls.uwWord, m_ctrls.uwReading, addBtn, importBtn};
-        for (int i = 0; i < 4; ++i) {
+            {2.0, mux::GridUnitType::Star},
+            {3.0, mux::GridUnitType::Star},
+            {1.0, mux::GridUnitType::Auto},
+            {1.0, mux::GridUnitType::Auto},
+            {1.0, mux::GridUnitType::Auto}};
+        const mux::FrameworkElement parts[] = {m_ctrls.uwWord, m_ctrls.uwReading, addBtn, importBtn, infoBtn};
+        for (int i = 0; i < 5; ++i) {
             muxc::ColumnDefinition column;
             column.Width(widths[i]);
             line.ColumnDefinitions().Append(column);
@@ -3395,12 +3462,14 @@ void MainWindow::UpdateUserWords() {
         }
         if (readingSent) {
             m_ctrls.uwReading.Text(L"");
+            sj_reading_fill_clear(m_readingFill.get()); // whatever is in 詞 now is another word, also when its reading was typed over
         }
         if (wordSent && readingSent && there) {
             m_ctrls.uwWord.Focus(mux::FocusState::Programmatic);
         }
         m_ctrls.uwSentWord = {};
         m_ctrls.uwSentReading = {};
+        SeeReadingFill();
     }
     SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
     SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
@@ -3867,6 +3936,165 @@ void MainWindow::UpdateUserWordsImport() {
     m_import.rowsScroller.Visibility(rows.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
 }
 
+// Makes `box` one of the fields for readings; whether it is one now, ReadingKeysBox says.
+void MainWindow::TakeReadingKeys(muxc::TextBox const& box) {
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    box.GotFocus([weak](auto&&, auto&&) {
+        auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        self->UpdateReadingKeys();
+        // Again when everything the focus brings about is done, should TSF have come to the box only after this event.
+        self->m_dispatcher.TryEnqueue([weak]() {
+            if (auto s = weak.lock()) {
+                s->PauseIme();
+            }
+        });
+    });
+    box.LostFocus([weak](auto&&, auto&&) {
+        if (auto self = weak.lock()) {
+            sj_ime_pause_release(self->m_imePause.get());
+        }
+    });
+    box.PreviewKeyDown([weak](winrt::Windows::Foundation::IInspectable const& sender, mux::Input::KeyRoutedEventArgs const& e) {
+        if (auto self = weak.lock()) {
+            self->ReadingKeyDown(sender.as<muxc::TextBox>(), e);
+        }
+    });
+}
+
+// The field on this page whose keys type a reading, if there is one now.
+muxc::TextBox MainWindow::ReadingKeysBox() {
+    if (m_readingKeysLayout >= 0 && m_activePage == kUserWordsPage) {
+        return m_ctrls.uwReading;
+    }
+    if (m_readingKeysLayout >= 0 && m_activePage == kInspectPage && sj_inspect_reading_keys(m_inspect.get())) {
+        return m_ctrls.inQuery;
+    }
+    return nullptr;
+}
+
+// The input method is out of the way exactly while the keyboard is on that field.
+void MainWindow::PauseIme() {
+    auto box = ReadingKeysBox();
+    if (box && box.FocusState() != mux::FocusState::Unfocused) {
+        sj_ime_pause_hold(m_imePause.get());
+    } else {
+        sj_ime_pause_release(m_imePause.get());
+    }
+}
+
+void MainWindow::UpdateReadingKeys() {
+    m_readingKeysLayout = sj_reading_keys_layout();
+    if (m_ctrls.inReadingKeys) {
+        m_ctrls.inReadingKeys.Visibility(m_readingKeysLayout >= 0 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        m_ctrls.inQuery.PlaceholderText(ReadingKeysBox() ? kInspectKeysHint : kInspectHint);
+    }
+    PauseIme();
+}
+
+void MainWindow::ReadingKeyDown(muxc::TextBox const& box, mux::Input::KeyRoutedEventArgs const& e) {
+    if (box != ReadingKeysBox()) {
+        return;
+    }
+    PauseIme();
+    auto down = [](int vk) { return GetKeyState(vk) < 0; };
+    const bool modified = down(VK_SHIFT) || down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN);
+    const winrt::hstring text = box.Text();
+    const int32_t start = box.SelectionStart();
+    const bool inside = start > 0 && static_cast<uint32_t>(start) <= text.size();
+    uint16_t typed[2] = {};
+    const int32_t count = sj_reading_key(
+        m_readingKeysLayout,
+        static_cast<uint32_t>(e.Key()),
+        modified ? 1 : 0,
+        inside ? static_cast<uint16_t>(text[static_cast<uint32_t>(start) - 1]) : uint16_t{0},
+        typed);
+    if (count < 0) {
+        return;
+    }
+    e.Handled(true);
+    if (count > 0) {
+        // As typed text, not as a new Text(): Ctrl+Z takes it back.
+        box.SelectedText(winrt::hstring(reinterpret_cast<wchar_t const*>(typed), static_cast<uint32_t>(count)));
+        box.Select(start + count, 0);
+    }
+}
+
+// 詞 or 注音 has changed, by whomever.
+void MainWindow::SeeReadingFill() {
+    if (m_activePage != kUserWordsPage || !m_ctrls.uwWord || !m_ctrls.uwReading) {
+        return;
+    }
+    const winrt::hstring word = m_ctrls.uwWord.Text();
+    const winrt::hstring reading = m_ctrls.uwReading.Text();
+    const uint32_t what = sj_reading_fill_seen(
+        m_readingFill.get(),
+        reinterpret_cast<uint16_t const*>(word.c_str()),
+        word.size(),
+        reinterpret_cast<uint16_t const*>(reading.c_str()),
+        reading.size(),
+        m_ctrls.uwComposing ? 1 : 0);
+    if (what & SJ_READING_FILL_PUT) {
+        PutReadingFill();
+    }
+    if (m_readingFillTimer) {
+        m_readingFillTimer.Stop();
+    }
+    if (!(what & SJ_READING_FILL_WAIT)) {
+        return;
+    }
+    if (!m_readingFillTimer) {
+        m_readingFillTimer = m_dispatcher.CreateTimer();
+        m_readingFillTimer.Interval(kReadingFillWait);
+        m_readingFillTimer.IsRepeating(false);
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        m_readingFillTimer.Tick([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->StartReadingFillJob();
+            }
+        });
+    }
+    m_readingFillTimer.Start();
+}
+
+void MainWindow::PutReadingFill() {
+    uint32_t len = 0;
+    const uint16_t* p = sj_reading_fill_text(m_readingFill.get(), &len);
+    m_ctrls.uwReading.Text(p ? winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len)) : winrt::hstring{});
+    if (len != 0 && m_ctrls.uwReading.FocusState() != mux::FocusState::Unfocused) {
+        m_ctrls.uwReading.SelectAll(); // whoever is about to type a reading types over this one
+    }
+}
+
+// As StartUserWordsJob.
+void MainWindow::StartReadingFillJob() {
+    SjReadingFillJob* job = sj_reading_fill_take_job(m_readingFill.get());
+    if (!job) {
+        return;
+    }
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    auto dispatcher = m_dispatcher;
+    try {
+        std::thread([weak, dispatcher, job]() {
+            auto reply = std::make_shared<ReadingFillReply>(sj_reading_fill_run(job));
+            dispatcher.TryEnqueue([weak, reply]() {
+                auto self = weak.lock();
+                if (self && self->m_readingFill) {
+                    self->SeeReadingFill(); // a key that was typed just now may not have been told yet
+                    if (sj_reading_fill_take(self->m_readingFill.get(), reply->Release())) {
+                        self->PutReadingFill();
+                    }
+                }
+            });
+        }).detach();
+    } catch (std::system_error const&) {
+        // There is no thread for it: the same as no answer.
+        sj_reading_fill_reply_free(sj_reading_fill_give_up(job));
+    }
+}
+
 // docs/spec/windows-tip.md §7.
 mux::UIElement MainWindow::BuildPage7Inspect() {
     std::weak_ptr<MainWindow> weak = weak_from_this();
@@ -3896,7 +4124,8 @@ mux::UIElement MainWindow::BuildPage7Inspect() {
             });
             return tb;
         };
-        m_ctrls.inQuery = box(L"364", L"查詢詞或注音", L"查詢詞或注音");
+        m_ctrls.inQuery = box(L"364", L"查詢詞或注音", kInspectHint);
+        TakeReadingKeys(m_ctrls.inQuery);
         m_ctrls.inLeft = box(L"365", L"前文", L"前文一兩個字（可不填）");
 
         muxc::Button askBtn;
@@ -3916,7 +4145,8 @@ mux::UIElement MainWindow::BuildPage7Inspect() {
             L"原始分數：詞庫或自訂詞原來的分數，還沒加上其他規則。\n"
             L"分數：加上選字記憶與其他規則之後，實際用來排序的分數。\n"
             L"記憶強度：你選過這個詞留下的記憶，太久沒用會慢慢變淡。\n"
-            L"前文：填了的話，你在同樣前文後面選過的詞也會算進來。\n\n"
+            L"前文：填了的話，你在同樣前文後面選過的詞也會算進來。\n"
+            L"注音鍵：打開後，在查詢框按鍵就是直接打注音，可以指定要查哪個讀音。鍵盤排列是標準或倚天時才有。\n\n"
             L"這裡列的是單獨打這個讀音時的排序。打一整句時還要看前後的詞，結果可能不同。");
         more.FontFamily(FontText());
         more.TextWrapping(mux::TextWrapping::Wrap);
@@ -3932,11 +4162,46 @@ mux::UIElement MainWindow::BuildPage7Inspect() {
         infoBtn.Content(icon);
         infoBtn.Flyout(flyout);
 
+        muxcp::ToggleButton keysBtn;
+        muxa::AutomationProperties::SetAutomationId(keysBtn, L"370");
+        keysBtn.Content(winrt::box_value(L"注音鍵"));
+        keysBtn.FontFamily(FontText());
+        keysBtn.Margin({8.0, 0.0, 0.0, 0.0}); // goes with it when the layout has no such keys
+        muxc::ToolTipService::SetToolTip(keysBtn, winrt::box_value(kInspectKeysHint));
+        auto keys = [weak](bool on) {
+            auto self = weak.lock();
+            if (!self || !self->m_ctrls.inQuery) {
+                return;
+            }
+            sj_inspect_set_reading_keys(self->m_inspect.get(), on ? 1 : 0);
+            // Whoever clicks it goes on typing. An input method that was at work there has ended when the keyboard left.
+            self->m_ctrls.inQuery.Focus(mux::FocusState::Programmatic);
+            self->UpdateReadingKeys();
+        };
+        keysBtn.Checked([keys](auto&&, auto&&) { keys(true); });
+        keysBtn.Unchecked([keys](auto&&, auto&&) { keys(false); });
+        m_ctrls.inReadingKeys = keysBtn;
+
+        muxc::Grid question;
+        {
+            muxc::ColumnDefinition boxColumn;
+            boxColumn.Width({1.0, mux::GridUnitType::Star});
+            muxc::ColumnDefinition keysColumn;
+            keysColumn.Width({1.0, mux::GridUnitType::Auto});
+            question.ColumnDefinitions().Append(boxColumn);
+            question.ColumnDefinitions().Append(keysColumn);
+            muxc::Grid::SetColumn(m_ctrls.inQuery, 0);
+            muxc::Grid::SetColumn(keysBtn, 1);
+            question.Children().Append(m_ctrls.inQuery);
+            question.Children().Append(keysBtn);
+        }
+        UpdateReadingKeys();
+
         muxc::Grid line;
         line.ColumnSpacing(8.0);
         const mux::GridLength widths[] = {
             {3.0, mux::GridUnitType::Star}, {2.0, mux::GridUnitType::Star}, {1.0, mux::GridUnitType::Auto}, {1.0, mux::GridUnitType::Auto}};
-        const mux::FrameworkElement parts[] = {m_ctrls.inQuery, m_ctrls.inLeft, askBtn, infoBtn};
+        const mux::FrameworkElement parts[] = {question, m_ctrls.inLeft, askBtn, infoBtn};
         for (int i = 0; i < 4; ++i) {
             muxc::ColumnDefinition column;
             column.Width(widths[i]);
