@@ -799,7 +799,8 @@ fn one_engine_through_every_pair_equals_engines_built_from_the_files() {
 }
 
 /// The words of the user stay as they are through every pair: one whose removal did not get to the file stays out of use (a new engine would read it
-/// again), and Hanyu Pinyin reads none but keeps them.
+/// again). Without an LM loaded (`with_lexicon`), Hanyu Pinyin has no pattern index so it keeps them without showing candidates (with an LM, see
+/// `engine_user_words_decode::pinyin_is_unchanged` and `pinyin_compose::pinyin_user_words_*`).
 #[test]
 fn the_words_of_the_user_stay_through_a_switch() {
     use Layout::*;

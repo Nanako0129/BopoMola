@@ -30,6 +30,7 @@ pub mod eval;
 pub mod ffi;
 pub mod flypy;
 pub mod fuzzy;
+pub mod inspect;
 pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
@@ -807,6 +808,8 @@ struct LayerTables {
     /// score), `ROW_FORCED` (a row of the word of those packs is tagged `lm::PACK_OOV_TAG`; the tag means nothing on any other row, as in
     /// `CappedLexicon::with_packs`) and `ROW_PACK` (a row of the word is a pack row, as opposed to an `--extra-overlay` row).
     flags: Vec<u8>,
+    /// Sorted `(off, len)` keys of layer entries that came from non-pack rows (`--extra-overlay`), empty when no extra overlay is loaded.
+    extra_entries: Vec<(u32, u32)>,
 }
 
 /// Where a layer's large tables are.
@@ -2705,12 +2708,18 @@ impl<'a> LayerBuilder<'a> {
             };
             self.keys.push(id);
         }
-        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off: cw + t.words.len() as u32, len: w.len() as u32, score }));
-        self.row_flags.push(match kind {
+        let off = cw + t.words.len() as u32;
+        let len = w.len() as u32;
+        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off, len, score }));
+        let rf = match kind {
             OverlayLayer::PackOov => ROW_PACK | ROW_EXEMPT | if tag == lm::PACK_OOV_TAG { ROW_FORCED } else { 0 },
             OverlayLayer::PackOther => ROW_PACK,
-            _ => 0,
-        });
+            _ => {
+                t.extra_entries.push((off, len));
+                0
+            }
+        };
+        self.row_flags.push(rf);
         l.single |= self.keys.len() as u32 - key_off == 1;
         t.words.push_str(w);
         if tag == MANUAL_TAG {
@@ -2943,6 +2952,8 @@ impl<'a> LayerBuilder<'a> {
         l.over.shrink_to_fit();
         t.by_word.shrink_to_fit();
         t.flags.shrink_to_fit();
+        t.extra_entries.sort_unstable();
+        t.extra_entries.shrink_to_fit();
         l.hit.shrink_to_fit();
         l.syl_names.shrink_to_fit();
         l.syl_ids.shrink_to_fit();
@@ -3265,6 +3276,28 @@ impl Lexicon {
     }
     pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
         self.core.word_index(w).ok().map(|i| i as u32)
+    }
+    /// Whether a string pool offset `off` came from the base lexicon pool (as opposed to overlay, names, sandhi, colloquial, or pack layers).
+    /// Valid for both core entries and core entries copied into a pack layer (whose offsets remain `< core.base_pool`).
+    #[inline]
+    pub(crate) fn is_base_pool_off(&self, off: u32) -> bool {
+        off < self.core.base_pool
+    }
+    /// Whether a string pool entry `(off, len)` came from a pack row (`OverlayLayer::PackOov` / `OverlayLayer::PackOther`)
+    /// rather than a core entry or an `--extra-overlay` row.
+    #[inline]
+    pub(crate) fn is_pack_pool_entry(&self, off: u32, len: u32) -> bool {
+        if off < self.core.pool_len() as u32 {
+            return false;
+        }
+        match self.lay() {
+            None => false,
+            Some(l) => match l.big {
+                BigRef::Built(t) => t.extra_entries.binary_search(&(off, len)).is_err(),
+                // Precompiled `packs-default.sjpk` images contain pack rows only (no `--extra-overlay`).
+                BigRef::Bytes(_, _) | BigRef::File(_, _) => true,
+            },
+        }
     }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {

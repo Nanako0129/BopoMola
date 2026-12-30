@@ -1413,3 +1413,274 @@ fn horizontal_5x9_grid_expand_collapse_navigation_pick_and_page() {
     let lbv = ch(&mut e, '[');
     assert!(lbv.handled && lbv.commit == format!("{best_v2}「") && lbv.preedit.is_empty());
 }
+
+fn temp_store(tag: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "shanjie-pinyin-uw-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn pinyin_user_words_oov_and_prefix_with_empty_learner() {
+    let dir = temp_store("oov");
+    let mut e = engine();
+    e.set_learning(true);
+    assert_eq!(e.user_words_open(&dir), None);
+    // 2-char OOV word and 3-char OOV word whose toned reading is absent from Lexicon.
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    e.user_word_add("ㄆㄨˋ ㄆㄞˋ ㄒㄧㄣ", "瀑派心").unwrap();
+
+    let out2 = typ(&mut e, "woyuexinhenhao");
+    assert!(
+        out2.candidates.iter().any(|c| c.contains("閱心")),
+        "2-char OOV user word must surface in Pinyin sentences: {:?}",
+        out2.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+
+    let out_pref = typ(&mut e, "yuexin");
+    assert!(
+        out_pref.candidates.iter().any(|c| c == "閱心"),
+        "2-char OOV user word must surface in Pinyin prefix words: {:?}",
+        out_pref.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+
+    let out3 = typ(&mut e, "pupaixin");
+    assert_eq!(
+        out3.candidates.first().map(String::as_str),
+        Some("瀑派心"),
+        "3-char OOV user word (zero lexicon entries on toneless span) must decode as sentence top-1: {:?}",
+        out3.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+
+    // Mid-sentence OOV user word where `prefix_words` does not apply and `base_readings` is empty for `ㄆㄨ-ㄆㄞ-ㄒㄧㄣ`.
+    let out3_sent = typ(&mut e, "wopupaixinhenhao");
+    assert!(
+        out3_sent.candidates.first().is_some_and(|c| c.contains("瀑派心")),
+        "3-char OOV user word with empty base_readings must decode inside sentences: {:?}",
+        out3_sent.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinyin_user_words_cache_invalidation_and_privacy() {
+    let dir = temp_store("cache");
+    let mut e = engine();
+    e.set_learning(true);
+    assert_eq!(e.user_words_open(&dir), None);
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+
+    // Warm decode_cache and prefix_cache with user word visible.
+    let warm_on = typ(&mut e, "yuexin");
+    assert!(warm_on.candidates.iter().any(|c| c == "閱心"));
+
+    // Toggle learning_read off mid-session WITHOUT calling `set_demote`:
+    // active Pinyin candidates must refresh immediately so Space / pick(0) cannot commit the hidden user word.
+    e.set_learning_read(false);
+    let space_hidden = special(&mut e, KeyKind::Space);
+    assert!(!space_hidden.commit.is_empty(), "Space after set_learning_read(false) must commit refreshed top candidate");
+    assert_ne!(space_hidden.commit, "閱心", "Space after set_learning_read(false) must not commit stale user word");
+
+    // Also verify pick(0) right after toggling learning_read(false) mid-composition (without set_demote).
+    e.set_learning_read(true);
+    let warm_on2 = typ(&mut e, "yuexin");
+    assert_eq!(warm_on2.candidates.first().map(String::as_str), Some("閱心"));
+    e.set_learning_read(false);
+    let pick_hidden = e.pick(0).unwrap().expect("pick(0) after set_learning_read(false) must return Output");
+    assert_ne!(pick_hidden.commit, "閱心", "pick(0) after set_learning_read(false) must not commit stale user word");
+    let _ = special(&mut e, KeyKind::Esc);
+    let off_out = typ(&mut e, "yuexin");
+    assert!(!off_out.candidates.iter().any(|c| c == "閱心"), "learning_read=0 must hide user word");
+
+    // Toggle back to 1 -> reappears.
+    e.set_learning_read(true);
+    let _ = special(&mut e, KeyKind::Esc);
+    let on_again = typ(&mut e, "yuexin");
+    assert!(on_again.candidates.iter().any(|c| c == "閱心"), "learning_read=1 must restore user word");
+
+    // Remove / import / clear with warm caches match fresh uncached engine.
+    e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    let _ = special(&mut e, KeyKind::Esc);
+    let after_rm = typ(&mut e, "yuexin");
+    assert!(!after_rm.candidates.iter().any(|c| c == "閱心"));
+
+    let sum = e.user_words_import("ㄩㄝˋ ㄒㄧㄣ\t閱心\n".as_bytes(), 1, 1, false).unwrap();
+    assert!(sum.applied && sum.valid_new == 1);
+    let _ = special(&mut e, KeyKind::Esc);
+    let after_imp = typ(&mut e, "yuexin");
+    assert!(after_imp.candidates.iter().any(|c| c == "閱心"));
+
+    e.user_words_clear().unwrap();
+    let _ = special(&mut e, KeyKind::Esc);
+    let after_clr = typ(&mut e, "yuexin");
+    let mut fresh = engine();
+    let fresh_out = typ(&mut fresh, "yuexin");
+    assert_eq!(after_clr.candidates, fresh_out.candidates);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinyin_user_words_rerank_protect_and_learn_guard() {
+    let dir = temp_store("rerank");
+    let mut e = engine();
+    e.set_learning(true);
+    assert_eq!(e.user_words_open(&dir), None);
+    e.set_learn_guard(true);
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+
+    // (i-a) When the user word covers the whole span (`yuexin`), only 1 path keeps `"閱心"` (`< 2` kept paths):
+    // no RerankJob may be emitted even though multiple candidates exist.
+    let single_kept = typ(&mut e, "yuexin");
+    assert_eq!(
+        single_kept.candidates.first().map(String::as_str),
+        Some("閱心"),
+        "user word must rank first on full span: {:?}",
+        single_kept.candidates
+    );
+    assert!(single_kept.candidates.len() >= 2, "expected multiple candidates on yuexin");
+    assert!(
+        e.take_rerank_job().is_none(),
+        "must emit no RerankJob when fewer than 2 paths satisfy keeps(&own, ...)"
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+
+    // (i-b) Mid-sentence user word: unconditionally ranks in candidates[0] and TinyLM rerank runs & never displaces it.
+    let shown = typ(&mut e, "woyuexinhenhao");
+    assert!(
+        shown.candidates.first().is_some_and(|s| s.contains("閱心")),
+        "expected user word in rerank_pool[0], got {:?}",
+        shown.candidates
+    );
+    if root().join("data/lm/tinylm.sjtl").exists() {
+        let job = e.take_rerank_job().expect("multi-path sentence with mid-sentence user word must emit RerankJob");
+        let res = job.run();
+        if let Ok(Some(after)) = e.apply_rerank(res) {
+            assert!(
+                after.candidates[0].contains("閱心"),
+                "TinyLM rerank must never displace user word on rerank_pool[0]"
+            );
+        }
+    }
+    let _ = e.reset(ResetMode::Commit);
+
+    // (iii) Untaught lexicon user word in rerank_pool[0] must NOT trip learn_guard (guard_skips stays 0)
+    // and surrounding words remain eligible for reranking.
+    e.user_words_clear().unwrap();
+    e.user_word_add("ㄐㄧㄣ ㄊㄧㄢ", "今天").unwrap();
+    let skips_before = e.guard_skips();
+    let sent = typ(&mut e, "jintianyoushishiqing");
+    assert!(sent.candidates.first().is_some_and(|s| s.contains("今天")));
+    assert_eq!(
+        e.guard_skips(),
+        skips_before,
+        "untaught lexicon user word must not trip learn_guard"
+    );
+    if root().join("data/lm/tinylm.sjtl").exists() {
+        // When TinyLM is loaded, a sentence with >= 2 kept surrounding paths (non-confident-noop) must produce a RerankJob
+        // (proving learn_guard did not suppress reranking) and rerank completes without displacing `"今天"`.
+        let job = e.take_rerank_job().expect("surrounding paths beside untaught lexicon user word must emit RerankJob");
+        let res = job.run();
+        if let Ok(Some(after)) = e.apply_rerank(res) {
+            assert!(after.candidates[0].contains("今天"));
+        }
+        assert_eq!(e.guard_skips(), skips_before, "guard_skips must stay 0 after rerank check");
+    }
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinyin_user_words_picked_lexicon_beats_user_word_and_primary_first() {
+    let dir = temp_store("cr1-fixes");
+    let mut e = engine();
+    e.set_learning(true);
+    assert_eq!(e.user_words_open(&dir), None);
+
+    // 1. Same-reading 1x-picked lexicon word must beat an unlearned user word on that reading (`docs/spec/user-words.md:115`)
+    //    in `Engine::pattern_words_with_readings` (prefix candidates, NOT shadowed by `rerank_pool`), even when `reading_best = -10.0`
+    //    (where `-10.0 + LEARN_EPS * 0.5 = -5.0` would otherwise lose to `-1.5`).
+    //    Also verify per-reading scoping: another reading under the same toneless pattern (`ㄆㄚ ㄆㄚˋ`) with no user word is NOT inflated,
+    //    so its 1x-picked `-10.0` word stays at `-5.0` and remains below `"閱心"` (`-1.5`): strict order `"爬爬" < "閱心" < "怕怕"`.
+    let today = core::learn::local_day();
+    let learn_dir = temp_store("cr1-learn");
+    let synth_dir = temp_store("cr1-synth-user");
+    let synth_lex = std::sync::Arc::new(
+        core::Lexicon::parse("ㄆㄚ-ㄆㄚ\t爬爬\t-10.0\nㄆㄚ-ㄆㄚˋ\t怕怕\t-10.0\nㄏㄠˇ\t好\t-1.0\n").unwrap(),
+    );
+    let synth_lm = std::sync::Arc::new(core::lm::Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap());
+    let synth_capped = std::sync::Arc::new(core::lm::CappedLexicon::new(synth_lex.clone(), "", &synth_lm, None).unwrap());
+    let mut es = Engine::with_lexicon(synth_lex, Layout::Pinyin);
+    es.set_lm(synth_lm, synth_capped);
+    es.set_learning(true);
+    es.set_today(Some(today));
+    let tsv = format!(
+        "#shanjie-learning v1\n^>$\tㄆㄚ-ㄆㄚ\t爬爬\t1.0\t{today}\n^>$\tㄆㄚ-ㄆㄚˋ\t怕怕\t1.0\t{today}\n"
+    );
+    std::fs::write(learn_dir.join("learning.tsv"), tsv).unwrap();
+    es.learning_open(&learn_dir).unwrap();
+    assert_eq!(es.user_words_open(&synth_dir), None);
+    es.user_word_add("ㄆㄚ ㄆㄚ", "閱心").unwrap();
+    // 3-syllable input puts 3-char sentences (`*好`) in `rerank_pool`, so 2-char prefix words come strictly from `pattern_words_with_readings`.
+    let out_pick = typ(&mut es, "papahao");
+    let pos_same = out_pick.candidates.iter().position(|c| c == "爬爬").expect("爬爬 prefix present");
+    let pos_user = out_pick.candidates.iter().position(|c| c == "閱心").expect("閱心 prefix present");
+    let pos_other = out_pick.candidates.iter().position(|c| c == "怕怕").expect("怕怕 prefix present");
+    assert!(
+        pos_same < pos_user,
+        "1x-picked lexicon word (-10.0 base) on same reading must beat unlearned user word (-1.5) in pattern_words_with_readings: {:?}",
+        out_pick.candidates
+    );
+    assert!(
+        pos_user < pos_other,
+        "1x-picked lexicon word (-10.0 base) on a DIFFERENT reading without a user word must NOT be inflated above -1.5: {:?}",
+        out_pick.candidates
+    );
+    let _ = special(&mut es, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&synth_dir);
+
+    // 2. Primary-first key enumeration: 6-syllable exact reading `si'si'si'si'si'e` has >= 128 tolerant first-symbol keys
+    //    (`ㄕ` < `ㄙ`), yet exact 6-char OOV user word on `ㄙ ㄙ ㄙ ㄙ ㄙ ㄜ` must still be found.
+    e.user_words_clear().unwrap();
+    e.user_word_add("ㄙ ㄙ ㄙ ㄙ ㄙ ㄜ", "閱心閱心閱心").unwrap();
+    let out_six = typ(&mut e, "si'si'si'si'si'e");
+    assert!(
+        out_six.candidates.iter().any(|c| c == "閱心閱心閱心"),
+        "exact 6-syllable OOV user word must not be crowded out by tolerant keys: {:?}",
+        out_six.candidates
+    );
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&learn_dir);
+}
+
+#[test]
+fn pinyin_user_words_dos_cap_5000_shared_initial() {
+    let dir = temp_store("dos");
+    let mut e = engine();
+    assert_eq!(e.user_words_open(&dir), None);
+    let mut batch = String::new();
+    for i in 0..5_000 {
+        let c1 = char::from_u32(0x4E00 + (i / 100) as u32).unwrap();
+        let c2 = char::from_u32(0x4F00 + (i % 100) as u32).unwrap();
+        batch.push_str(&format!("ㄕㄚ ㄕㄨ\t{c1}{c2}\n"));
+    }
+    let sum = e.user_words_import(batch.as_bytes(), 1, 1, false).unwrap();
+    assert!(sum.applied && sum.valid_new == 5_000 && sum.over_cap == 0);
+    let t0 = std::time::Instant::now();
+    let out = typ(&mut e, "shshshsh");
+    let elapsed = t0.elapsed();
+    assert!(!out.candidates.is_empty());
+    assert!(elapsed.as_secs_f64() < 5.0, "5,000 shared-initial user words took too long: {elapsed:?}");
+    let _ = special(&mut e, KeyKind::Esc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
