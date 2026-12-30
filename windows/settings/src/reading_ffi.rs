@@ -2,13 +2,15 @@
 //! `shanjie_win_proto::reading_keys`. As in `user_words_ffi`, no text of the user goes into JSON or a C string.
 use crate::guard;
 use crate::inspect_ffi::units;
-use crate::reading_fill::{key, Fill, Job, Reply};
+use crate::reading_fill::{key, Fill, Job, Mods, Reply};
 use crate::user_words_ffi::{given, may_list, settings, with_host};
 use shanjie_win_proto::reading_keys::{offered, Press};
 use std::ptr;
 
 const NO_LAYOUT: i32 = -1;
 const KEY_PASS: i32 = -1;
+const MOD_SHIFT: u32 = 1;
+const MOD_OTHER: u32 = 2;
 
 const SEEN_PUT: u32 = 1;
 const SEEN_WAIT: u32 = 2;
@@ -25,12 +27,13 @@ pub extern "C" fn sj_reading_keys_layout() -> i32 {
 /// # Safety
 /// `typed` is null or has room for two units.
 #[no_mangle]
-pub unsafe extern "C" fn sj_reading_key(layout: i32, vk: u32, modified: i32, before: u16, typed: *mut u16) -> i32 {
+pub unsafe extern "C" fn sj_reading_key(layout: i32, vk: u32, mods: u32, before: u16, typed: *mut u16) -> i32 {
     let Ok(layout) = u8::try_from(layout) else { return KEY_PASS };
     if typed.is_null() {
         return KEY_PASS;
     }
-    match key(layout, vk, modified != 0, (before != 0).then_some(before)) {
+    let mods = Mods { shift: mods & MOD_SHIFT != 0, other: mods & MOD_OTHER != 0 };
+    match key(layout, vk, mods, (before != 0).then_some(before)) {
         Press::Pass => KEY_PASS,
         Press::Nothing => 0,
         Press::Insert { space, symbol } => {
@@ -186,8 +189,9 @@ mod tests {
             assert_eq!((sj_reading_key(1, 0x34, 0, 'ㄝ' as u16, t.as_mut_ptr()), t[0]), (1, 'ˋ' as u16));
             t = [9; 2];
             assert_eq!((sj_reading_key(0, 0x20, 0, 0, t.as_mut_ptr()), sj_reading_key(0, 0xDB, 0, 0, t.as_mut_ptr())), (0, 0), "taken, and nothing typed");
-            for (layout, vk, modified) in [(0, 0x56, 1), (0, 0x08, 0), (0, 0x0D, 0), (2, 0x56, 0), (3, 0x56, 0), (NO_LAYOUT, 0x56, 0), (256, 0x56, 0)] {
-                assert_eq!(sj_reading_key(layout, vk, modified, 0, t.as_mut_ptr()), KEY_PASS, "{layout} {vk:#x} {modified}");
+            assert_eq!((sj_reading_key(0, 0x56, MOD_SHIFT, 0, t.as_mut_ptr()), t), (0, [9; 2]), "the same");
+            for (layout, vk, mods) in [(0, 0x56, MOD_OTHER), (0, 0x56, MOD_SHIFT | MOD_OTHER), (2, 0x56, MOD_SHIFT), (0, 0x08, 0), (0, 0x0D, 0), (2, 0x56, 0), (3, 0x56, 0), (NO_LAYOUT, 0x56, 0), (256, 0x56, 0)] {
+                assert_eq!(sj_reading_key(layout, vk, mods, 0, t.as_mut_ptr()), KEY_PASS, "{layout} {vk:#x} {mods}");
             }
             assert_eq!((sj_reading_key(0, 0x56, 0, 0, ptr::null_mut()), t), (KEY_PASS, [9; 2]));
         }

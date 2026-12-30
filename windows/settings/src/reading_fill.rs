@@ -37,13 +37,22 @@ fn cap(vk: u32) -> Option<char> {
     }
 }
 
-/// What the key `vk` does to a field for readings. `modified`: Shift, Ctrl, Alt or the Windows key is down, so it is a shortcut or another character.
-/// `before`: the UTF-16 unit before the selection.
-pub(crate) fn key(layout: u8, vk: u32, modified: bool, before: Option<u16>) -> Press {
-    match cap(vk) {
-        // Half of a surrogate pair is no tone mark and no space, which is all that matters.
-        Some(c) if !modified => press(layout, c, before.map(|u| char::from_u32(u32::from(u)).unwrap_or(char::REPLACEMENT_CHARACTER))),
-        _ => Press::Pass,
+/// What is held down together with a key.
+#[derive(Clone, Copy)]
+pub(crate) struct Mods {
+    pub(crate) shift: bool,
+    /// Ctrl, Alt or the Windows key.
+    pub(crate) other: bool,
+}
+
+/// What the key `vk` does to a field for readings. With Ctrl, Alt or the Windows key it is a shortcut and goes its way. With Shift alone it is a capital letter
+/// or another mark, which no reading has in it either, and an input method would begin a word of English with it. `before`: the UTF-16 unit before the selection.
+pub(crate) fn key(layout: u8, vk: u32, mods: Mods, before: Option<u16>) -> Press {
+    let Some(c) = cap(vk).filter(|_| !mods.other) else { return Press::Pass };
+    // Half of a surrogate pair is no tone mark and no space, which is all that matters.
+    match press(layout, c, before.map(|u| char::from_u32(u32::from(u)).unwrap_or(char::REPLACEMENT_CHARACTER))) {
+        Press::Insert { .. } if mods.shift => Press::Nothing,
+        p => p,
     }
 }
 

@@ -9,6 +9,7 @@ use shanjie_win_proto::{decode_client, decode_server, encode_client, encode_serv
 
 const VK_0: u32 = 0x30;
 const VK_A: u32 = 0x41;
+const PLAIN: Mods = Mods { shift: false, other: false };
 
 /// The virtual key of a US key cap.
 fn vk(cap_of: char) -> u32 {
@@ -33,7 +34,7 @@ fn every_key_types_what_it_types_in_the_input_method() {
                 (None, None) => Press::Nothing,
                 _ => panic!("{c} does two things"),
             };
-            assert!(key(layout, vk(c), false, None) == want, "{c} in layout {layout}");
+            assert!(key(layout, vk(c), PLAIN, None) == want, "{c} in layout {layout}");
         }
         assert_eq!((symbols, tones), (37, 4));
     }
@@ -44,15 +45,17 @@ fn everything_but_the_plain_keys_goes_its_usual_way() {
     let ours = |v: u32| matches!(v, 0x20 | 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDE | 0xE2);
     for v in 0..=0x1FF {
         // Among them Backspace, Tab, Enter, Esc, End, Home, the arrows, Delete, the number pad, and what an input method has taken (0xE5).
-        assert_eq!(key(0, v, false, Some(0x02CB)) == Press::Pass, !ours(v), "virtual key {v:#x}");
+        assert_eq!(key(0, v, PLAIN, Some(0x02CB)) == Press::Pass, !ours(v), "virtual key {v:#x}");
         for layout in 0..=4 {
-            assert!(key(layout, v, true, None) == Press::Pass, "a shortcut or a capital letter, {v:#x}");
-            assert!(layout < 2 || key(layout, v, false, None) == Press::Pass, "a Pinyin layout, {v:#x}");
+            let with = |shift, other| key(layout, v, Mods { shift, other }, Some(0x3105));
+            assert!(with(false, true) == Press::Pass && with(true, true) == Press::Pass, "a shortcut, {v:#x}");
+            assert!(with(true, false) == if layout < 2 && ours(v) { Press::Nothing } else { Press::Pass }, "a capital letter or another mark, {v:#x}");
+            assert!(layout < 2 || with(false, false) == Press::Pass, "a Pinyin layout, {v:#x}");
         }
     }
-    assert!(key(0, VK_A, false, Some(0x02CB)) == Press::Insert { space: true, symbol: 'ㄇ' } && key(1, VK_0 + 1, false, None) == Press::Insert { space: false, symbol: '˙' });
+    assert!(key(0, VK_A, PLAIN, Some(0x02CB)) == Press::Insert { space: true, symbol: 'ㄇ' } && key(1, VK_0 + 1, PLAIN, None) == Press::Insert { space: false, symbol: '˙' });
     // What is before the caret may be half of a character.
-    assert!(key(0, 0x20, false, Some(0xDE00)) == Press::Insert { space: false, symbol: ' ' });
+    assert!(key(0, 0x20, PLAIN, Some(0xDE00)) == Press::Insert { space: false, symbol: ' ' });
 }
 
 /// A host that knows these words, each with its readings.

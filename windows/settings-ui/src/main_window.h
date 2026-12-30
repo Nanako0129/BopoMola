@@ -122,10 +122,10 @@ private:
     // windows/settings/src/reading_fill.rs.
     void TakeReadingKeys(winrt::Microsoft::UI::Xaml::Controls::TextBox const& box);
     winrt::Microsoft::UI::Xaml::Controls::TextBox ReadingKeysBox();
-    void PauseIme();
+    void HoldReadingKeys();
     void UpdateReadingKeys();
-    void ReadingKeyDown(
-        winrt::Microsoft::UI::Xaml::Controls::TextBox const& box, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
+    void TypeTakenKeys();
+    bool TypeReadingKey(winrt::Microsoft::UI::Xaml::Controls::TextBox const& box, uint32_t vk, uint32_t mods);
     void SeeReadingFill();
     void PutReadingFill();
     void StartReadingFillJob();
@@ -160,7 +160,9 @@ private:
     UserWordsPtr m_userWords;
     InspectPtr m_inspect;
     ReadingFillPtr m_readingFill;
-    ImePausePtr m_imePause;
+    KeyHookPtr m_keyHook;
+    // A run of TypeTakenKeys is on its way.
+    bool m_keysWaiting = false;
     // Runs while a word waits to be looked up for its reading.
     winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_readingFillTimer{nullptr};
     // sj_reading_keys_layout, as of the last UpdateReadingKeys.

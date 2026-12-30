@@ -256,7 +256,7 @@ MainWindow::MainWindow(HINSTANCE hInstance)
       m_userWords(sj_user_words_new()),
       m_inspect(sj_inspect_new()),
       m_readingFill(sj_reading_fill_new()),
-      m_imePause(sj_ime_pause_new()) {}
+      m_keyHook(sj_key_hook_new()) {}
 
 MainWindow::~MainWindow() {
     m_pendingInAppUpdate = false;
@@ -556,7 +556,7 @@ void MainWindow::Initialize() {
         self->m_userWords.reset();
         self->m_inspect.reset();
         self->m_readingFill.reset();
-        self->m_imePause.reset();
+        self->m_keyHook.reset();
         self->m_hwnd = nullptr;
     });
 
@@ -652,7 +652,7 @@ void MainWindow::SelectPage(int pageIndex) {
         }
     }
     if (pageChanged) {
-        sj_ime_pause_release(m_imePause.get());
+        sj_key_hook_release(m_keyHook.get());
     }
     m_activePage = pageIndex;
     if (pageChanged) {
@@ -3945,21 +3945,28 @@ void MainWindow::TakeReadingKeys(muxc::TextBox const& box) {
             return;
         }
         self->UpdateReadingKeys();
-        // Again when everything the focus brings about is done, should TSF have come to the box only after this event.
-        self->m_dispatcher.TryEnqueue([weak]() {
-            if (auto s = weak.lock()) {
-                s->PauseIme();
-            }
-        });
     });
     box.LostFocus([weak](auto&&, auto&&) {
         if (auto self = weak.lock()) {
-            sj_ime_pause_release(self->m_imePause.get());
+            self->HoldReadingKeys();
         }
     });
+    // Only the keys that were not taken come here: Backspace, the arrows, Ctrl+V. All of them do when there is no hook.
     box.PreviewKeyDown([weak](winrt::Windows::Foundation::IInspectable const& sender, mux::Input::KeyRoutedEventArgs const& e) {
-        if (auto self = weak.lock()) {
-            self->ReadingKeyDown(sender.as<muxc::TextBox>(), e);
+        auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        self->TypeTakenKeys(); // typed before this one
+        auto field = sender.as<muxc::TextBox>();
+        if (field != self->ReadingKeysBox()) {
+            return;
+        }
+        auto down = [](int vk) { return GetKeyState(vk) < 0; };
+        const uint32_t mods = (down(VK_SHIFT) ? SJ_READING_KEY_SHIFT : 0u) |
+            (down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN) ? SJ_READING_KEY_OTHER : 0u);
+        if (self->TypeReadingKey(field, static_cast<uint32_t>(e.Key()), mods)) {
+            e.Handled(true);
         }
     });
 }
@@ -3975,51 +3982,75 @@ muxc::TextBox MainWindow::ReadingKeysBox() {
     return nullptr;
 }
 
-// The input method is out of the way exactly while the keyboard is on that field.
-void MainWindow::PauseIme() {
+// The keys are taken exactly while the keyboard is on that field.
+void MainWindow::HoldReadingKeys() {
+    TypeTakenKeys();
     auto box = ReadingKeysBox();
-    if (box && box.FocusState() != mux::FocusState::Unfocused) {
-        sj_ime_pause_hold(m_imePause.get());
-    } else {
-        sj_ime_pause_release(m_imePause.get());
+    if (!box || box.FocusState() == mux::FocusState::Unfocused) {
+        sj_key_hook_release(m_keyHook.get());
+        return;
+    }
+    // `this` is there as long as m_keyHook is.
+    sj_key_hook_hold(
+        m_keyHook.get(),
+        m_readingKeysLayout,
+        [](void* context) {
+            auto* window = static_cast<MainWindow*>(context);
+            if (window->m_keysWaiting) {
+                return;
+            }
+            try {
+                std::weak_ptr<MainWindow> weak = window->weak_from_this();
+                window->m_keysWaiting = window->m_dispatcher.TryEnqueue(muxd::DispatcherQueuePriority::High, [weak]() {
+                    if (auto self = weak.lock()) {
+                        self->TypeTakenKeys();
+                    }
+                });
+            } catch (...) {
+                // Nothing may leave through the hook. The next key tries again.
+            }
+        },
+        this);
+}
+
+// Types what the hook has taken since the last time.
+void MainWindow::TypeTakenKeys() {
+    m_keysWaiting = false;
+    while (const uint32_t vk = sj_key_hook_next(m_keyHook.get())) {
+        if (auto box = ReadingKeysBox()) {
+            TypeReadingKey(box, vk, 0);
+        }
     }
 }
 
 void MainWindow::UpdateReadingKeys() {
+    TypeTakenKeys(); // they were typed in the layout that was
     m_readingKeysLayout = sj_reading_keys_layout();
     if (m_ctrls.inReadingKeys) {
         m_ctrls.inReadingKeys.Visibility(m_readingKeysLayout >= 0 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
         m_ctrls.inQuery.PlaceholderText(ReadingKeysBox() ? kInspectKeysHint : kInspectHint);
     }
-    PauseIme();
+    HoldReadingKeys();
 }
 
-void MainWindow::ReadingKeyDown(muxc::TextBox const& box, mux::Input::KeyRoutedEventArgs const& e) {
-    if (box != ReadingKeysBox()) {
-        return;
-    }
-    PauseIme();
-    auto down = [](int vk) { return GetKeyState(vk) < 0; };
-    const bool modified = down(VK_SHIFT) || down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN);
+// Whether the key was one of ours.
+bool MainWindow::TypeReadingKey(muxc::TextBox const& box, uint32_t vk, uint32_t mods) {
     const winrt::hstring text = box.Text();
     const int32_t start = box.SelectionStart();
     const bool inside = start > 0 && static_cast<uint32_t>(start) <= text.size();
     uint16_t typed[2] = {};
     const int32_t count = sj_reading_key(
         m_readingKeysLayout,
-        static_cast<uint32_t>(e.Key()),
-        modified ? 1 : 0,
+        vk,
+        mods,
         inside ? static_cast<uint16_t>(text[static_cast<uint32_t>(start) - 1]) : uint16_t{0},
         typed);
-    if (count < 0) {
-        return;
-    }
-    e.Handled(true);
     if (count > 0) {
         // As typed text, not as a new Text(): Ctrl+Z takes it back.
         box.SelectedText(winrt::hstring(reinterpret_cast<wchar_t const*>(typed), static_cast<uint32_t>(count)));
         box.Select(start + count, 0);
     }
+    return count >= 0;
 }
 
 // 詞 or 注音 has changed, by whomever.

@@ -361,19 +361,27 @@ const uint16_t* sj_inspect_text(SjInspect* h, uint32_t which, uint32_t group, ui
 // The keyboard layout as it is stored now, when its keys can type a reading without the input method (0 標準, 1 倚天); -1 for the others.
 int32_t sj_reading_keys_layout(void);
 #define SJ_READING_KEY_PASS (-1)
-// What the key `vk` does to such a field. `layout`: from sj_reading_keys_layout. `modified`: Shift, Ctrl, Alt or the Windows key is down. `before`: the
-// UTF-16 unit before the selection, 0 for none. SJ_READING_KEY_PASS: it goes its usual way. Otherwise it is taken, and the first 0 to 2 units of `typed`,
-// as many as are returned, replace the selection; with 0 nothing changes.
-int32_t sj_reading_key(int32_t layout, uint32_t vk, int32_t modified, uint16_t before, uint16_t typed[2]);
+#define SJ_READING_KEY_SHIFT 1u
+#define SJ_READING_KEY_OTHER 2u  // Ctrl, Alt or the Windows key
+// What the key `vk` does to such a field. `layout`: from sj_reading_keys_layout. `mods`: SJ_READING_KEY_* that are down with it. `before`: the UTF-16 unit
+// before the selection, 0 for none. SJ_READING_KEY_PASS: it goes its usual way. Otherwise it is taken, and the first 0 to 2 units of `typed`, as many as
+// are returned, replace the selection; with 0 nothing changes.
+int32_t sj_reading_key(int32_t layout, uint32_t vk, uint32_t mods, uint16_t before, uint16_t typed[2]);
 
-// Keeps the input method out of the field that has the focus. Of the UI thread; a refusal by TSF is no error, the input method just stays.
-typedef struct SjImePause SjImePause;
-SjImePause* sj_ime_pause_new(void);
+// Takes the keys of such a field before any input method gets them, with a WH_KEYBOARD hook of the UI thread: what sj_reading_key would not let pass comes
+// neither to an input method nor to the window. Of the UI thread, and one at a time.
+typedef struct SjKeyHook SjKeyHook;
+SjKeyHook* sj_key_hook_new(void);
 // Freeing it releases it.
-void sj_ime_pause_free(SjImePause* h);
-// Call it when such a field has got the focus; again for the same field changes nothing, and the one before is released. 1: the input method is out.
-int32_t sj_ime_pause_hold(SjImePause* h);
-void sj_ime_pause_release(SjImePause* h);
+void sj_key_hook_free(SjKeyHook* h);
+// Call it when such a field has the focus, and again when the layout may be another. `wake` is called with `context` on this thread, from within GetMessage,
+// each time there is a key for sj_key_hook_next: it only arranges for that, and does not touch the window. 0: there is no hook, and nothing is taken.
+int32_t sj_key_hook_hold(SjKeyHook* h, int32_t layout, void (*wake)(void* context), void* context);
+// The field was left. Keys that were not taken out with sj_key_hook_next are given up.
+void sj_key_hook_release(SjKeyHook* h);
+// The next key to type, as a virtual key without anything held down, for sj_reading_key; 0 when there is none. Call it before handling any key that did reach
+// the field, so that they act in the order in which they were typed.
+uint32_t sj_key_hook_next(SjKeyHook* h);
 
 // The reading that comes by itself for the word in 詞, in every layout. As SjInspect: of the UI thread, never waits, takes NULL, keeps no text behind.
 typedef struct SjReadingFill SjReadingFill;
