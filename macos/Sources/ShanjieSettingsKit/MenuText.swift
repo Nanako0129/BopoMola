@@ -190,7 +190,7 @@ public enum UserWordsText {
     public static let word = "詞"
     public static let reading = "注音，用空格隔開"
     public static let add = "加入"
-    public static let addInfo = "詞是 2 到 8 個中文字。注音每個字一個音節，中間空一格，聲調也要打，一聲不用標，輕聲標在後面，例如「ㄩㄝˋ ㄒㄧㄣ」「ㄋㄧˇ ㄇㄣ˙」。"
+    public static let addInfo = "詞是 2 到 8 個中文字，填好會自動帶出注音，讀音不對可以直接改。注音每個字一個音節，中間空一格，聲調也要打，一聲不用標，輕聲標在後面，例如「ㄩㄝˋ ㄒㄧㄣ」「ㄋㄧˇ ㄇㄣ˙」。\n\n標準與倚天排列時，在注音欄按鍵就是注音符號，不會變成字。聲調後面會自動空格，一聲請按空白鍵。"
     public static let addInvalid = "沒有加入。詞要是 2 到 8 個中文字，注音每個字一個音節，中間空一格。"
 
     // Adding those of a file.
@@ -281,9 +281,11 @@ public enum InspectText {
     public static let query = "注音或詞"
     public static let left = "前文（可不填）"
     public static let ask = "查詢"
+    /// The switch that makes the keys type Zhuyin into the first field.
+    public static let bopomofoKeys = "注音鍵"
     public static let asking = "查詢中…"
     public static let close = "完成"
-    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
+    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
 
     public static let invalid = "查不了。注音或詞要在 128 位元組以內，前文在 64 位元組以內。"
     public static let noAnswer = "輸入法沒有回應，請再試一次。"

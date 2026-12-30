@@ -386,6 +386,28 @@ final class UserWordsSettingsTests: XCTestCase {
         XCTAssertEqual(f.text(f.main), "broken\n")
     }
 
+    /// The readings the real core gives, in every layout: a compound's own (銀行), and one put together (閱心, 天天閱).
+    func testTheReadingOfAWordIsFilledIn() throws {
+        for layout in InputMode.allCases {
+            let shell = makeShell(try files().dir)
+            shell.selectLayout(layout)
+            var timers: [@MainActor () -> Void] = []
+            let model = SettingsModel(backend: LocalSettingsBackend(host: SettingsHost(shell: shell))) { _, block in timers.append(block) }
+            model.userWords.open()
+            for (word, reading) in [("銀行", "ㄧㄣˊ ㄏㄤˊ"), ("閱心", "ㄩㄝˋ ㄒㄧㄣ"), ("天天閱", "ㄊㄧㄢ ㄊㄧㄢ ㄩㄝˋ"), ("心\u{2A6D6}", "")] {
+                model.userWords.newWord = word
+                let due = timers
+                timers = []
+                for t in due { t() }
+                XCTAssertEqual(model.userWords.newReading, reading, "\(layout) \(word)")
+            }
+            model.userWords.newWord = "閱心"
+            for t in timers { t() }
+            model.userWords.add()
+            XCTAssertEqual(model.userWords.message, "已加入。", "\(layout)")
+        }
+    }
+
     /// The word is there for the decoder at once, also in Hanyu Pinyin.
     func testAnAddedWordIsTyped() throws {
         for (layout, keys) in [(InputMode.standard, "m,4vup "), (.pinyin, "yuexin")] {

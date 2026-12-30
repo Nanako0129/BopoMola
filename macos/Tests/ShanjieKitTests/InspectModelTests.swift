@@ -112,6 +112,72 @@ final class InspectModelTests: XCTestCase {
         }
     }
 
+    // MARK: 注音鍵
+
+    private func layout(_ far: Far, _ layout: InputMode) {
+        var s = SettingsSnapshot()
+        s.layout = layout
+        far.model.apply(.snapshot(s))
+    }
+
+    func testTheKeysAreZhuyinOnlyWhenAskedFor() {
+        for mode in [InputMode.standard, .eten] {
+            let far = Far()
+            layout(far, mode)
+            far.inspect.open()
+            XCTAssertFalse(far.inspect.bopomofoKeys, "a word needs the input method")
+            XCTAssertNil(far.inspect.bopomofoLayout(inQuery: true))
+            far.inspect.bopomofoKeys = true
+            XCTAssertEqual(far.inspect.bopomofoLayout(inQuery: true), mode)
+            XCTAssertNil(far.inspect.bopomofoLayout(inQuery: false), "not in the text before it")
+            for close in [{ $0.inspect.close() }, { $0.windowWillClose() }, { $0.apply(.showUserWords) }] as [(SettingsModel) -> Void] {
+                far.inspect.bopomofoKeys = true
+                close(far.model)
+                XCTAssertFalse(far.inspect.bopomofoKeys)
+                far.inspect.open()
+                XCTAssertNil(far.inspect.bopomofoLayout(inQuery: true))
+            }
+        }
+    }
+
+    func testDoublePinyinAndPinyinHaveNoZhuyinKeys() {
+        for mode in [InputMode.flypy, .pinyin] {
+            let far = Far()
+            layout(far, .standard)
+            far.inspect.open()
+            far.inspect.bopomofoKeys = true
+            layout(far, mode)
+            XCTAssertNil(far.inspect.bopomofoLayout, "no switch")
+            XCTAssertNil(far.inspect.bopomofoLayout(inQuery: true))
+            layout(far, .standard)
+            XCTAssertNil(far.inspect.bopomofoLayout(inQuery: true), "off again")
+        }
+    }
+
+    /// The space bar ends a syllable of the first tone.
+    func testTheSpacesAroundAQueryAreNotSent() {
+        XCTAssertEqual(asked(" ㄒㄧㄣ ").sent, [.inspectReading(id: 1, query: "ㄒㄧㄣ", left: "")])
+        let far = asked("  ")
+        XCTAssertEqual(far.sent, [])
+        XCTAssertEqual(far.inspect.message, "找不到這個讀音或詞。")
+    }
+
+    /// Both sheets ask `inspectReading`; a late answer to one is not the other's.
+    func testTheAnswerToALookupOfAReadingIsNotShown() {
+        let far = Far()
+        far.model.userWords.open()
+        far.model.userWords.newWord = "重要"
+        far.timePasses()
+        guard case .inspectReading(let old, "重要", "") = far.sent.last else { return XCTFail() }
+        far.model.userWords.close()
+        far.inspect.open()
+        far.inspect.query = "銀行"
+        far.inspect.ask()
+        far.model.apply(.inspectResult(id: old, some))
+        XCTAssertNil(far.inspect.result)
+        XCTAssertTrue(far.inspect.isAsking)
+    }
+
     func testTheTexts() {
         typealias T = InspectText
         XCTAssertEqual(InspectSource.allCases.map(T.source), ["詞庫", "補充詞", "詞包", "自訂詞", "學到的新詞"])

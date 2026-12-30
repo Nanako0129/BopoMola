@@ -171,11 +171,39 @@ public final class UserWordsModel: ObservableObject {
     public let focus = PassthroughSubject<Focus, Never>()
 
     /// The word to add, as typed.
-    @Published public var newWord = "" { didSet { if !newWord.utf8.elementsEqual(oldValue.utf8) { wordEdits += 1 } } }
-    @Published public var newReading = "" { didSet { if !newReading.utf8.elementsEqual(oldValue.utf8) { readingEdits += 1 } } }
+    @Published public var newWord = "" {
+        didSet {
+            guard !newWord.utf8.elementsEqual(oldValue.utf8) else { return }
+            wordEdits += 1
+            findReading()
+        }
+    }
+    @Published public var newReading = "" {
+        didSet {
+            guard !newReading.utf8.elementsEqual(oldValue.utf8) else { return }
+            readingEdits += 1
+            if !isFilling { readingEditedByUser = !newReading.isEmpty }
+        }
+    }
     /// Count the changes of the two, so that an answer clears only what was not typed since the word was sent. A text field also writes back what
     /// it already has; that is no change.
     private var wordEdits = 0, readingEdits = 0
+
+    /// How long the word stays as it is before its reading is looked up.
+    static let fillDelay: TimeInterval = 0.18
+    /// The reading is the user's own and no lookup touches it, until they empty the field or the word is added.
+    public private(set) var readingEditedByUser = false
+    private var isFilling = false
+    /// Counts the lookups: only what the last one finds is taken.
+    private var autoFillGeneration: UInt64 = 0
+    /// Whether the word is still being composed in the input method; the window knows.
+    public var isComposing: @MainActor () -> Bool = { false }
+    private let lookup: ReadingLookup
+    /// The layout whose keys type Zhuyin into the reading (`BopomofoInput`); `nil` in Double Pinyin and Hanyu Pinyin.
+    @Published public internal(set) var bopomofoLayout: InputMode?
+    /// The same while the keyboard is at `place`.
+    public func bopomofoLayout(at place: Focus?) -> InputMode? { place == .reading ? bopomofoLayout : nil }
+
     /// The input method's file panel is up, or it reads the file. This has no time limit: the user takes as long as they like.
     @Published public private(set) var isPicking = false
     /// What would come of the file, while the user looks at it.
@@ -190,7 +218,7 @@ public final class UserWordsModel: ObservableObject {
     public private(set) var answered: TimeInterval?
     private let after: After
     private var waiting: Waiting?
-    private var lastID = 0
+    private let ids: RequestIDs
     /// Counts the requests, so the timeout of an answered one does nothing.
     private var requests = 0
     /// The pages of the list being fetched, so far.
@@ -210,9 +238,11 @@ public final class UserWordsModel: ObservableObject {
     /// Words whose removal was given up with no list to tell what became of them. The next list tells.
     private var givenUp: [UserWord] = []
 
-    init(backend: SettingsBackend, after: @escaping After) {
+    init(backend: SettingsBackend, ids: RequestIDs, after: @escaping After) {
         self.backend = backend
+        self.ids = ids
         self.after = after
+        lookup = ReadingLookup(backend: backend, ids: ids)
     }
 
     // MARK: what the sheet shows
@@ -277,6 +307,8 @@ public final class UserWordsModel: ObservableObject {
         search = ""
         newWord = ""
         newReading = ""
+        autoFillGeneration += 1
+        lookup.cancel()
         waiting = nil
         pages = nil
         finish = nil
@@ -379,10 +411,44 @@ public final class UserWordsModel: ObservableObject {
             // What was not taken stays to be corrected, and so does what was typed while the answer was on its way.
             if text.isDone {
                 if wordEdits == sent.word { newWord = "" }
-                if readingEdits == sent.reading { newReading = "" }
+                if readingEdits == sent.reading {
+                    newReading = ""
+                    findReading()  // of the next word, if one was typed meanwhile
+                }
             }
             say(text.text, mustBeRead: !text.isDone)
         })
+    }
+
+    /// Fills in the reading of the word as it is now, a moment after the last change, unless the user has put in their own. What was filled in for the
+    /// word before goes at once: it could be added with this one. Nothing is said when there is none; the user types it then.
+    private func findReading() {
+        autoFillGeneration += 1
+        lookup.cancel()
+        guard !readingEditedByUser else { return }
+        fill("")
+        let word = newWord.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        // Only whether asking makes sense; whether it is a word is the core's to say.
+        guard isOpen, (2...8).contains(word.unicodeScalars.count), word.unicodeScalars.allSatisfy(\.properties.isIdeographic) else { return }
+        findReading(of: word, generation: autoFillGeneration)
+    }
+
+    private func findReading(of word: String, generation: UInt64) {
+        after(Self.fillDelay) { [weak self] in
+            guard let self, self.autoFillGeneration == generation, !self.readingEditedByUser else { return }
+            if self.isComposing() { return self.findReading(of: word, generation: generation) }
+            self.lookup.find(word) { [weak self] reading in
+                guard let self, let reading, self.autoFillGeneration == generation, !self.readingEditedByUser else { return }
+                self.fill(reading)
+            }
+        }
+    }
+
+    private func fill(_ reading: String) {
+        guard newReading != reading else { return }
+        isFilling = true
+        newReading = reading
+        isFilling = false
     }
 
     /// 匯入….
@@ -503,10 +569,10 @@ public final class UserWordsModel: ObservableObject {
         backend.send(command)  // last: in process, the answer comes before this returns
     }
 
-    private func nextID() -> Int {
-        lastID += 1
-        return lastID
-    }
+    private func nextID() -> Int { ids.next() }
+
+    /// An answer to `inspectReading`: here only the lookup of a reading asks that.
+    func apply(id: Int, _ r: InspectResult) { lookup.apply(id: id, r) }
 
     /// Sends a change. A list on its way is given up; another one comes after the change.
     private func change(_ command: (Int) -> SettingsCommand, then: @escaping (UserWordsCode?, UserWordsPage?) -> Void) {

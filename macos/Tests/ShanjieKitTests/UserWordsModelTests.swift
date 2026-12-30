@@ -34,6 +34,9 @@ final class UserWordsModelTests: XCTestCase {
             for t in due { t() }
         }
 
+        /// The number of the last `inspectReading`.
+        var lookupID: Int { sent.reversed().lazy.compactMap { if case .inspectReading(let id, _, _) = $0 { id } else { nil } }.first ?? 0 }
+
         var lastID: Int {
             switch sent.last {
             case .listUserWords(let id, _), .removeUserWord(let id, _, _), .discardUnreadable(let id, _, _), .clearUserWords(let id),
@@ -1369,6 +1372,201 @@ final class UserWordsModelTests: XCTestCase {
         far.words.newReading = "ㄩㄝˋ"
         far.words.close()
         XCTAssertEqual([far.words.newWord, far.words.newReading], ["", ""])
+    }
+
+    // MARK: the reading of a word
+
+    /// The answer to the last command, which has to be about `query`; `nil`: nothing is known of it.
+    private func read(_ far: Far, _ query: String, _ readings: [String]?, code: InspectCode = .done, file: StaticString = #filePath, line: UInt = #line) {
+        guard case .inspectReading(let id, query, "") = far.sent.last else { return XCTFail("\(String(describing: far.sent.last))", file: file, line: line) }
+        var r = InspectResult(code)
+        r.groups = (readings ?? []).map { InspectGroup(reading: $0, candidates: [InspectCandidate(word: query, rank: 1, source: .base, base: -1, effective: -1)]) }
+        far.model.apply(.inspectResult(id: id, r))
+    }
+
+    private func typed(_ word: String) -> Far {
+        let far = opened(list(abc))
+        far.words.newWord = word
+        return far
+    }
+
+    func testTheReadingOfAWholeWordIsFilledIn() {
+        let far = typed(" 銀行 ")
+        XCTAssertEqual(far.limits.last, 0.18)
+        XCTAssertEqual(far.new(), [], "a moment later")
+        far.timePasses()
+        // Of the readings of the word only one that has a syllable for each character.
+        read(far, "銀行", ["ㄧㄣˊ", "ㄧㄣˊ ㄏㄤˊ", "ㄧㄣˊ ㄒㄧㄥˊ"])
+        XCTAssertEqual(far.words.newReading, "ㄧㄣˊ ㄏㄤˊ")
+        XCTAssertFalse(far.words.readingEditedByUser)
+        XCTAssertTrue(far.words.canAdd)
+        XCTAssertEqual(far.new().count, 1)
+        far.words.add()
+        XCTAssertEqual(far.new(), [.addUserWord(id: 3, reading: "ㄧㄣˊ ㄏㄤˊ", word: "銀行")])
+        far.answer(result(new: 1, applied: true))
+        far.answer(list(abc))
+        XCTAssertEqual([far.words.newWord, far.words.newReading], ["", ""])
+    }
+
+    func testTheReadingOfAnUnknownWordIsThatOfItsCharacters() {
+        let far = typed("閱心")
+        far.timePasses()
+        read(far, "閱心", nil)
+        read(far, "閱", ["ㄩㄝˋ"])
+        XCTAssertEqual(far.words.newReading, "", "not half of it")
+        XCTAssertTrue(far.words.canImport, "nothing waits for it")
+        read(far, "心", ["ㄒㄧㄣ", "ㄒㄧㄣˋ"])
+        XCTAssertEqual(far.words.newReading, "ㄩㄝˋ ㄒㄧㄣ")
+        // A character that comes twice is asked about once.
+        let twice = typed("心閱心")
+        twice.timePasses()
+        read(twice, "心閱心", ["ㄒㄧㄣ"])
+        read(twice, "心", ["ㄒㄧㄣ"])
+        read(twice, "閱", ["ㄩㄝˋ"])
+        XCTAssertEqual(twice.words.newReading, "ㄒㄧㄣ ㄩㄝˋ ㄒㄧㄣ")
+        XCTAssertEqual(twice.new().count, 3)
+    }
+
+    /// Nothing is said, and the field stays for the user.
+    func testAReadingThatIsNotFoundIsLeftToTheUser() {
+        func check(_ answer: (Far) -> Void, asked: Int, line: UInt = #line) {
+            let far = typed("閱心")
+            far.timePasses()
+            answer(far)
+            XCTAssertEqual(far.words.newReading, "", line: line)
+            XCTAssertNil(far.words.message, line: line)
+            XCTAssertEqual(far.new().count, asked, line: line)
+            far.timePasses()
+            XCTAssertEqual(far.new(), [], line: line)
+        }
+        check({ [self] in read($0, "閱心", nil); read($0, "閱", nil) }, asked: 2)
+        check({ [self] in read($0, "閱心", nil); read($0, "閱", ["ㄩㄝˋ ㄒㄧㄣ"]) }, asked: 2)
+        for code in [InspectCode.invalid, .notLoaded, .internalError] {
+            check({ [self] in read($0, "閱心", nil, code: code) }, asked: 1)
+        }
+        check({ _ in }, asked: 1)  // no answer at all
+    }
+
+    func testOnlyAWordIsAskedAbout() {
+        for word in ["心", "  心  ", "word", "閱a", "閱心，", "ㄩㄝˋ", String(repeating: "心", count: 9), ""] {
+            let far = typed(word)
+            far.timePasses()
+            XCTAssertEqual(far.new(), [], word)
+        }
+        for word in ["閱心", String(repeating: "心", count: 8), "𠮷野", "〇一"] {
+            let far = typed(word)
+            far.timePasses()
+            XCTAssertEqual(far.new(), [.inspectReading(id: 2, query: word, left: "")], word)
+        }
+    }
+
+    /// Quick typing asks once, about what is there in the end; an answer about a word that is no longer there is not taken.
+    func testOnlyTheLastWordCounts() {
+        let far = typed("閱心")
+        far.words.newWord = "閱心人"
+        far.words.newWord = "閱心人"  // a text field writes back what it has
+        far.timePasses()
+        XCTAssertEqual(far.new(), [.inspectReading(id: 2, query: "閱心人", left: "")])
+        far.words.newWord = "銀行"
+        read(far, "閱心人", ["ㄩㄝˋ ㄒㄧㄣ ㄖㄣˊ"])
+        XCTAssertEqual(far.words.newReading, "")
+        let old = far.lookupID
+        far.timePasses()
+        far.model.apply(.inspectResult(id: old, answer("ㄩㄝˋ ㄒㄧㄣ")))
+        XCTAssertEqual(far.words.newReading, "", "of the word before, while this one is asked about")
+        read(far, "銀行", ["ㄧㄣˊ ㄏㄤˊ"])
+        XCTAssertEqual(far.words.newReading, "ㄧㄣˊ ㄏㄤˊ")
+        // It goes with its word at once: with the next one it would be a wrong reading.
+        far.words.newWord = "山水"
+        XCTAssertEqual(far.words.newReading, "")
+        far.timePasses()
+        read(far, "山水", ["ㄕㄢ ㄕㄨㄟˇ"])
+        far.words.newWord = ""
+        XCTAssertEqual(far.words.newReading, "")
+        // An answer that comes after the sheet closed, and after it opened again.
+        far.words.newWord = "銀行"
+        far.timePasses()
+        far.words.close()
+        far.words.open()
+        far.model.apply(.inspectResult(id: far.lookupID, answer("ㄧㄣˊ ㄏㄤˊ")))
+        XCTAssertEqual(far.words.newReading, "")
+    }
+
+    private func answer(_ reading: String) -> InspectResult {
+        var r = InspectResult(.done)
+        r.groups = [InspectGroup(reading: reading, candidates: [InspectCandidate(word: "銀行", rank: 1, source: .base, base: -1, effective: -1)])]
+        return r
+    }
+
+    func testTheUsersOwnReadingIsNotTouched() {
+        // Before the lookup, while it is out, and after it.
+        for step in 0...2 {
+            let far = typed("銀行")
+            if step == 0 { far.words.newReading = "ㄒ" }
+            far.timePasses()
+            if step == 1 { far.words.newReading = "ㄒ" }
+            if step > 0 { read(far, "銀行", ["ㄧㄣˊ ㄏㄤˊ"]) }
+            if step == 2 { far.words.newReading = "ㄒ" }
+            XCTAssertTrue(far.words.readingEditedByUser)
+            XCTAssertEqual(far.words.newReading, "ㄒ", "\(step)")
+            _ = far.new()
+            far.words.newWord = "山水"
+            far.timePasses()
+            XCTAssertEqual(far.words.newReading, "ㄒ", "\(step)")
+            XCTAssertEqual(far.new(), [], "\(step)")
+            // Emptied, it is filled in again with the next word.
+            far.words.newReading = ""
+            XCTAssertFalse(far.words.readingEditedByUser)
+            far.words.newWord = "銀行"
+            far.timePasses()
+            read(far, "銀行", ["ㄧㄣˊ ㄏㄤˊ"])
+            XCTAssertEqual(far.words.newReading, "ㄧㄣˊ ㄏㄤˊ", "\(step)")
+        }
+        // The field writes back what was filled in: that is no edit.
+        let far = typed("銀行")
+        far.timePasses()
+        read(far, "銀行", ["ㄧㄣˊ ㄏㄤˊ"])
+        far.words.newReading = "ㄧㄣˊ ㄏㄤˊ"
+        XCTAssertFalse(far.words.readingEditedByUser)
+    }
+
+    /// The word typed while the one before it is added gets its reading, and the user's reading of the one before is no longer in the way.
+    func testTheNextWordGetsItsReading() {
+        let far = adding()
+        XCTAssertTrue(far.words.readingEditedByUser)
+        far.words.newWord = "銀行"
+        far.answer(result(new: 1, applied: true))
+        far.answer(list(abc))
+        XCTAssertFalse(far.words.readingEditedByUser)
+        far.timePasses()
+        read(far, "銀行", ["ㄧㄣˊ ㄏㄤˊ"])
+        XCTAssertEqual([far.words.newWord, far.words.newReading], ["銀行", "ㄧㄣˊ ㄏㄤˊ"])
+    }
+
+    /// What the input method still composes may become other characters.
+    func testAWordIsNotAskedAboutWhileItIsComposed() {
+        let far = typed("越新")
+        var composing = true
+        far.words.isComposing = { composing }
+        far.timePasses()
+        far.timePasses()
+        XCTAssertEqual(far.new(), [])
+        composing = false
+        far.timePasses()
+        XCTAssertEqual(far.new(), [.inspectReading(id: 2, query: "越新", left: "")])
+    }
+
+    /// The keys are Zhuyin in the reading's field alone, and in the layouts that have them.
+    func testWhereTheKeysAreZhuyin() {
+        let far = opened(list(abc))
+        for layout in InputMode.allCases {
+            var s = SettingsSnapshot()
+            s.layout = layout
+            far.model.apply(.snapshot(s))
+            let own = layout == .standard || layout == .eten
+            XCTAssertEqual(far.words.bopomofoLayout(at: .reading), own ? layout : nil)
+            for place in [.word, .search, .row([1]), nil] as [UserWordsModel.Focus?] { XCTAssertNil(far.words.bopomofoLayout(at: place)) }
+        }
     }
 
     func testTheTextsOfTheImport() {

@@ -594,6 +594,32 @@ private struct UserWordsRow: View {
     }
 }
 
+/// The keys type Zhuyin into the field that has the keyboard, before the input method sees them (`BopomofoInput`), while `layout` is not `nil`.
+private struct BopomofoKeys: ViewModifier {
+    let layout: InputMode?
+    /// What the monitor reads: it is installed once, and `layout` is another value with every redraw.
+    private final class Now { var layout: InputMode?; var monitor: Any? }
+    @State private var now = Now()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                now.layout = layout
+                guard now.monitor == nil else { return }
+                now.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [now] event in
+                    // The field editor of the sheet itself: a sheet or a popover over it has its own.
+                    guard let layout = now.layout, let editor = event.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return event }
+                    return BopomofoInput.type(event, into: editor, layout: layout) ? nil : event
+                }
+            }
+            .onChange(of: layout) { _, new in now.layout = new }
+            .onDisappear {
+                now.monitor.map(NSEvent.removeMonitor)
+                now.monitor = nil
+            }
+    }
+}
+
 /// The list of the user's words. What each part shows, when a button works and what it does is `UserWordsModel`'s.
 private struct UserWordsSheet: View {
     /// The list's area, that of the diagnostics preview; not measured against a reference.
@@ -685,7 +711,9 @@ private struct UserWordsSheet: View {
                 if !words.holds(voiceOver) { voiceOver = target }
             }
         }
+        .modifier(BopomofoKeys(layout: words.bopomofoLayout(at: keyboard)))
         .onAppear {
+            words.isComposing = { (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true }
             announce(words.placeholder)
             // Not the fields above it, the first of which a sheet picks by itself (`defaultFocus` does not change that): Return is 完成 until a word is being typed.
             DispatchQueue.main.async { keyboard = .search }
@@ -774,12 +802,14 @@ private struct InspectSheet: View {
     /// Two characters and the placeholder.
     private static let leftWidth: CGFloat = 120
     @ObservedObject var inspect: InspectModel
+    @FocusState private var inQuery: Bool
 
     var body: some View {
         VStack(alignment: .leading) {
             Text(InspectText.title).font(.headline)
             HStack {
-                TextField(InspectText.query, text: $inspect.query)
+                TextField(inspect.bopomofoKeys ? UserWordsText.reading : InspectText.query, text: $inspect.query).focused($inQuery)
+                if inspect.bopomofoLayout != nil { Toggle(InspectText.bopomofoKeys, isOn: $inspect.bopomofoKeys).toggleStyle(.button) }
                 TextField(InspectText.left, text: $inspect.left).frame(width: Self.leftWidth)
                 Button(InspectText.ask) { inspect.ask() }
                     .keyboardShortcut(.defaultAction)
@@ -808,6 +838,8 @@ private struct InspectSheet: View {
         }
         .frame(width: Self.listSize.width)
         .padding()
+        .modifier(BopomofoKeys(layout: inspect.bopomofoLayout(inQuery: inQuery)))
+        .onChange(of: inspect.bopomofoKeys) { inQuery = true }
         .onChange(of: inspect.message) { _, text in if let text { AccessibilityNotification.Announcement(text).post() } }
     }
 

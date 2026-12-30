@@ -36,8 +36,9 @@ public final class SettingsModel: ObservableObject {
     /// `after` runs its block on the main thread that many seconds later (the tests: when they say so).
     public init(backend: SettingsBackend, after: @escaping UserWordsModel.After = UserWordsModel.later) {
         self.backend = backend
-        userWords = UserWordsModel(backend: backend, after: after)
-        inspect = InspectModel(backend: backend, after: after)
+        let ids = RequestIDs()
+        userWords = UserWordsModel(backend: backend, ids: ids, after: after)
+        inspect = InspectModel(backend: backend, ids: ids, after: after)
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
@@ -49,6 +50,9 @@ public final class SettingsModel: ObservableObject {
             if s != snapshot { snapshot = s }
             let marking: UserWordsModel.Marking = !userWordMarkingEnabled ? .notInThisLayout : userWordMarking ? .on : .off
             if marking != userWords.marking { userWords.marking = marking }
+            let keys = BopomofoInput.isOffered(in: s.layout) ? s.layout : nil
+            if keys != userWords.bopomofoLayout { userWords.bopomofoLayout = keys }
+            if keys != inspect.bopomofoLayout { inspect.bopomofoLayout = keys }
         case .status(let s):
             hasStatus = true
             if s != status { status = s }
@@ -58,7 +62,9 @@ public final class SettingsModel: ObservableObject {
         case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
         case .userWordsDone(let id, let code): userWords.apply(id: id, code)
         case .userWordsImportResult(let id, let result): userWords.apply(id: id, result)
-        case .inspectResult(let id, let result): inspect.apply(id: id, result)
+        case .inspectResult(let id, let result):
+            userWords.apply(id: id, result)
+            inspect.apply(id: id, result)
         case .show(let page): if let page { requestedPage = page }
         case .showUserWords:
             requestedPage = .memory
