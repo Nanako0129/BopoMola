@@ -47,14 +47,19 @@ struct EditSession {
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         // Outside the guard: what is cleaned up after a panic is still inside the session.
-        let _frame = crate::poll::Frame::session();
-        guard::com(|| {
+        let frame = crate::poll::Frame::session();
+        let done = guard::com(|| {
             let job = self.job.borrow_mut().take();
             match job {
                 Some(f) => f(ec),
                 None => Ok(()),
             }
-        })
+        });
+        drop(frame);
+        if !crate::poll::in_session() {
+            crate::tip::edit_session_over();
+        }
+        done
     }
 }
 
@@ -122,15 +127,10 @@ pub fn end_composition(ec: u32, c: &Comp) -> Result<()> {
     }
 }
 
-/// Ends `c` from outside an edit session (focus changes, `Deactivate`, a composition left behind by another owner). `after` runs at the end of that session,
-/// which may be long after this call.
-pub fn end_composition_later(tid: u32, c: Comp, after: impl FnOnce() + 'static) {
+/// Ends `c` from outside an edit session (focus changes, `Deactivate`, a composition left behind by another owner).
+pub fn end_composition_later(tid: u32, c: Comp) {
     let ctx = c.ctx.clone();
-    let _ = request(&ctx, tid, ASYNC_WRITE, move |ec| {
-        let ended = end_composition(ec, &c);
-        after();
-        ended
-    });
+    let _ = request(&ctx, tid, ASYNC_WRITE, move |ec| end_composition(ec, &c));
 }
 
 fn set_selection(ec: u32, ctx: &ITfContext, r: &ITfRange) -> Result<()> {
