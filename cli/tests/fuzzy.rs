@@ -125,19 +125,19 @@ fn fuzzy_delta_sound_is_validated() {
     assert!(lm("|知道|ㄗ ㄉㄠˋ\n", &["--fuzzy", "2", "--fuzzy-delta-sound", "2"]).status.success());
 }
 
-/// docs/spec/decoder.md §6.3: ㄋㄟ is a syllable only the one-symbol table has an alternative for. With the flags 0, 15, 16 and 31 (no bit 5) the
-/// decoder never reads that table: no path, the row counts wrong with an empty dump, as before bit 5 existed. With 32, 48 and 63 the row has candidates (非 is one), and the single
+/// docs/spec/decoder.md §6.3: ㄅㄧㄚˇ is a syllable only the one-symbol table has an alternative for. With the flags 0, 15, 16 and 31 (no bit 5) the
+/// decoder never reads that table: no path, the row counts wrong with an empty dump, as before bit 5 existed. With 32, 48 and 63 the row has candidates (表 is one), and the single
 /// syllable keeps the larger cap of one syllable alone (24 words, `fuzzy::ONE_SYM_SINGLE_TOTAL`, against 12 for a span of several).
 #[test]
 fn a_one_symbol_only_syllable_has_no_path_below_bit_5_and_a_capped_list_with_it() {
-    let rows = "|非|ㄋㄟ\n";
+    let rows = "|表|ㄅㄧㄚˇ\n";
     for flags in ["0", "15", "16", "31"] {
         let (s, c) = dump_of(rows, flags, &[]);
         assert!(c.is_empty() && s.contains("'top1': 0,"), "--fuzzy {flags}: {s} {c:?}");
     }
     for flags in ["32", "48", "63"] {
         let (_, c) = dump_of(rows, flags, &[]);
-        assert!(c.iter().any(|x| x.0 == "非"), "--fuzzy {flags}: {c:?}");
+        assert!(c.iter().any(|x| x.0 == "表"), "--fuzzy {flags}: {c:?}");
         assert_eq!(c.len(), core::fuzzy::ONE_SYM_SINGLE_TOTAL, "--fuzzy {flags}");
     }
     let (s, _) = dump_of("|我想去|ㄨㄛˇ ㄒㄧㄟˇ ㄑㄩˋ\n", "32", &[]);

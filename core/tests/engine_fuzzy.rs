@@ -191,7 +191,8 @@ fn adjacent_accepts_when_on_and_refuses_when_off() {
     let w = press(&mut on, KeyKind::Space);
     let list: Vec<String> = w.candidates.clone();
     assert!(!list.is_empty() && list.iter().all(|c| is_han(c)), "the window lists words of the alternative reading");
-    let from: Vec<String> = shared().lex.adjacent_alts(UNKNOWN).iter().map(|s| s.to_string()).collect();
+    let lex = &shared().lex;
+    let from: Vec<String> = lex.adjacent_alts(UNKNOWN).into_iter().chain(lex.vertical_alts(UNKNOWN)).map(String::from).collect();
     assert!(from.iter().any(|s| s == "ㄅㄧㄝ"), "ㄅㄧㄝ is one of the readings it may come from");
     let alt: Vec<String> = from.iter().flat_map(|s| shared().lex.entries(std::slice::from_ref(s))).map(|e| e.0.into_string()).collect();
     assert!(list.iter().all(|c| alt.iter().any(|a| a == c)), "every word is an entry of a reading the slip may have come from");
@@ -219,6 +220,10 @@ fn no_model_never_accepts() {
 /// can follow, and nothing errors (the switch decides only what is accepted).
 #[test]
 fn accepted_syllable_survives_turning_bit_4_off() {
+    /// Read through its own row only (ㄅㄧㄢ), so nothing of it goes with the bit.
+    const UNKNOWN: &str = "ㄅㄧㄞ";
+    let lex = &shared().lex;
+    assert!(!lex.adjacent_alts(UNKNOWN).is_empty() && lex.vertical_alts(UNKNOWN).is_empty(), "premise");
     let mut e = engine(Layout::Standard, FUZZY_ADJACENT, false);
     let shown = type_syls(&mut e, Layout::Standard, UNKNOWN).preedit;
     let o = e.set_fuzzy(0).expect("turning bit 4 off re-decodes without an internal error");
@@ -345,6 +350,199 @@ fn a_sound_pair_costs_its_delta_and_an_adjacent_slip_two() {
     let a = decode_from(&s.capped, &v, &s.lm, Profile::Chat, BEAM_S1, "<s>", true).unwrap();
     let b = n_best(s, &v, 0);
     assert!(a == b, "flags 0 is the plain decoder");
+}
+
+// ---------- the rows above and below (bit 4, docs/spec/decoder.md §6.2) ----------
+
+/// ㄋㄟ (keys s o): no key left or right of either makes a syllable of it, keys above and below do (ㄋㄢ, ㄈㄟ …). ㄇㄩ˙: nothing but the row above reads it (ㄇㄜ˙).
+const ABOVE: &str = "ㄋㄟ";
+const ONLY_ABOVE: &str = "ㄇㄩ˙";
+
+fn above_premises() {
+    let lex = &shared().lex;
+    for s in [ABOVE, ONLY_ABOVE] {
+        assert!(!lex.has_syllable(s) && lex.adjacent_alts(s).is_empty() && !lex.vertical_alts(s).is_empty(), "premise: {s} is read through the rows above and below, not its own");
+    }
+    assert!(!lex.one_sym_alts(ABOVE).is_empty() && lex.one_sym_alts(ONLY_ABOVE).is_empty(), "premise: bit 5 reads {ABOVE} only");
+}
+
+/// Bit 4 accepts a syllable that is one key above or below a syllable of the lexicon, shows a word of such a syllable and lists only those; the other bits
+/// that do not read a keyboard, the other layouts and an engine without a model take nothing through it.
+#[test]
+fn a_key_above_or_below_is_accepted_with_bit_4_on_the_standard_layout() {
+    above_premises();
+    let lex = &shared().lex;
+    for s in [ABOVE, ONLY_ABOVE] {
+        let mut e = engine(Layout::Standard, FUZZY_ADJACENT, false);
+        e.set_prediction(false).unwrap();
+        let o = type_syls(&mut e, Layout::Standard, s);
+        assert!(is_han(&o.preedit) && e.syllables() == [s], "{s}: {}", o.preedit);
+        let o = press(&mut e, KeyKind::Space);
+        let list = window_list(&mut e, o);
+        let alts = lex.vertical_alts(s);
+        assert!(!list.is_empty() && list.iter().all(|w| alts.iter().any(|a| lex.has(&[a.to_string()], w))), "{s}: {list:?}");
+        for (layout, flags) in [(Layout::Standard, 0), (Layout::Standard, 0b1111), (Layout::Eten, FUZZY_ADJACENT)] {
+            let mut e = engine(layout, flags, false);
+            type_syls(&mut e, layout, s);
+            assert!(e.syllables().is_empty(), "{s}: not with the flags {flags}, {}", lname(layout));
+        }
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+        e.set_fuzzy(FUZZY_ADJACENT).unwrap();
+        type_syls(&mut e, Layout::Standard, s);
+        assert!(e.syllables().is_empty(), "{s}: no model, nothing accepted");
+    }
+    let mut e = engine(Layout::Standard, FUZZY_ONE_SYM, false);
+    type_syls(&mut e, Layout::Standard, ONLY_ABOVE);
+    assert!(e.syllables().is_empty(), "bit 5 alone does not read the rows above and below");
+}
+
+/// Such a word scores `DELTA_ADJACENT_VERTICAL` below the same word under the lexicon's reading, also with bit 5 on, whose table has it too; a word of the
+/// same row keeps `DELTA_ADJACENT`; without bit 4 the decoder has no path through the syllable.
+#[test]
+fn a_key_above_or_below_costs_its_own_penalty() {
+    above_premises();
+    let s = shared();
+    let (alt, word) = (["ㄈㄟ"], s.lex.entries(&["ㄈㄟ".to_string()])[0].0.to_string());
+    assert!(s.lex.vertical_alts(ABOVE).contains(&alt[0]) && s.lex.one_sym_alts(ABOVE).contains(&alt[0]), "premise: both tables have it");
+    let exact = word_score(&alt, 0, &word);
+    for flags in [FUZZY_ADJACENT, FUZZY_ADJACENT | FUZZY_ONE_SYM, FUZZY_ALL] {
+        assert!((exact - word_score(&[ABOVE], flags, &word) - core::fuzzy::DELTA_ADJACENT_VERTICAL).abs() < 1e-9, "flags {flags}");
+        assert!((word_score(&["ㄅㄧㄝ"], 0, "憋") - word_score(&[UNKNOWN], flags, "憋") - core::fuzzy::DELTA_ADJACENT).abs() < 1e-9, "flags {flags}");
+    }
+    let v = [ABOVE.to_string()];
+    for flags in [0, 0b1111] {
+        assert!(decode_from_fuzzy_scored(&s.capped, &v, &s.lm, Profile::Chat, BEAM_S1, "<s>", true, flags, core::fuzzy::DELTA_SOUND, None, None).is_err(), "flags {flags}: no path");
+    }
+}
+
+/// docs/spec/english-mixed.md §3.4: what only the rows above and below would take is left to English when Space ends a word that typed over a column
+/// (`meeting` is ㄕㄩㄛ), with bit 5 beside it too. A word typed in column order is taken (`so`), so is the overwritten one when a tone key ends it or English mixing is
+/// off. What the same row takes is taken as ever (`line`).
+#[test]
+fn space_leaves_an_overwritten_word_that_only_the_rows_above_and_below_take_to_english() {
+    let lex = &shared().lex;
+    assert!(lex.adjacent_alts("ㄕㄩㄛ").is_empty() && !lex.vertical_alts("ㄕㄩㄛ").is_empty() && !lex.has_syllable("ㄕㄩㄛ"), "premise");
+    for flags in [FUZZY_ADJACENT, FUZZY_ADJACENT | FUZZY_ONE_SYM] {
+        let mut e = english_engine(flags);
+        let o = raw(&mut e, "meeting ");
+        assert!(o.preedit.starts_with("meeting"), "flags {flags}: {}", o.preedit);
+        for taken in ["so ", "line "] {
+            let mut e = english_engine(flags);
+            let o = raw(&mut e, taken);
+            assert!(is_han(&o.preedit), "flags {flags}: {taken}: {}", o.preedit);
+        }
+        let mut e = engine(Layout::Standard, flags, false);
+        let o = raw(&mut e, "meeting ");
+        assert!(is_han(&o.preedit) && e.syllables() == ["ㄕㄩㄛ"], "flags {flags}, English mixing off: {}", o.preedit);
+    }
+    // `7`, the light tone: ㄇ typed over ㄈ.
+    let mut e = english_engine(FUZZY_ADJACENT);
+    let o = raw(&mut e, "zam7");
+    assert!(is_han(&o.preedit) && e.syllables() == [ONLY_ABOVE], "a tone key takes it: {}", o.preedit);
+}
+
+/// Every lowercase word of the shipped English lists, typed with Space: what the rows above and below take beyond the same row is at most 40 words, all typed in
+/// column order. (The same row alone takes 2,838 of them.)
+#[test]
+fn the_rows_above_and_below_take_few_english_words() {
+    let lex = &shared().lex;
+    let mut words = std::collections::BTreeSet::new();
+    for f in ["data/english-extra.txt", "data/english-programming.txt", "data/lexicon/names-english.txt"] {
+        for l in std::fs::read_to_string(root().join(f)).unwrap().lines().filter(|l| !l.starts_with('#')) {
+            let w = l.split('\t').next().unwrap().trim().to_ascii_lowercase();
+            if (2..=12).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()) {
+                words.insert(w);
+            }
+        }
+    }
+    let (mut unknown, mut more) = (0, Vec::new());
+    let mut e = english_engine(FUZZY_ADJACENT);
+    for w in &words {
+        let (ow, syl) = columns_of(w);
+        if lex.has_syllable(&syl) {
+            continue;
+        }
+        unknown += 1;
+        if lex.adjacent_alts(&syl).is_empty() && !lex.vertical_alts(&syl).is_empty() {
+            raw(&mut e, &format!("{w} "));
+            let taken = e.syllables() == [syl.clone()];
+            e.reset(ResetMode::Discard);
+            assert!(!(taken && ow > 0), "{w}: typed over a column");
+            if taken {
+                more.push(w.as_str());
+            }
+        }
+    }
+    println!("words {}, unknown syllables {unknown}, taken through the rows above and below only: {} {more:?}", words.len(), more.len());
+    assert!(unknown > 4000 && !more.is_empty(), "premise: the lists were read");
+    assert!(more.len() <= 40, "{} more words become Chinese: {more:?}", more.len());
+}
+
+/// docs/spec/decoder.md §6.4: bit 4 turned off alone (bit 5 off) changes nothing of the composition: the text, the window and the syllables stay, whichever
+/// row reads them; a new slip is refused; and the next composition is one without bit 4.
+#[test]
+fn turning_bit_4_off_keeps_the_composition_as_it_is() {
+    above_premises();
+    let window = |e: &mut Engine| {
+        let o = press(e, KeyKind::Space);
+        let list = window_list(e, o);
+        press(e, KeyKind::Esc);
+        list
+    };
+    for (from, to) in [(16, 0), (17, 1), (31, 15)] {
+        // ㄋㄛˋ: 那 stands below the twelve words its own row gives (ㄋㄟˋ), so it is read through the row below (ㄋㄚˋ). ㄋㄟˊ ㄅㄧㄞ: two slips side by side, one of
+        // each kind; with either stored as its reading the other could make a word with it (南邊).
+        for typed in [&["ㄨㄛˇ", ABOVE, "ㄅㄧㄞ"][..], &[ONLY_ABOVE], &["ㄋㄛˋ"], &["ㄋㄟˊ", "ㄅㄧㄞ"], &[UNKNOWN, ABOVE]] {
+            let what = format!("{typed:?} {from} -> {to}");
+            let mut e = engine(Layout::Standard, from, false);
+            e.set_prediction(false).unwrap();
+            e.set_tone3(false).unwrap(); // ㄋㄟˊ is a slip here, not ㄋㄟˇ said before another third tone
+            let shown = type_syls_in(&mut e, Layout::Standard, typed).preedit;
+            assert!(is_han(&shown) && e.syllables() == typed, "{what}: premise: {shown}");
+            let list = window(&mut e);
+            switch(&mut e, to, &shown, &what);
+            assert_eq!(e.syllables(), typed, "{what}");
+            assert_eq!(window(&mut e), list, "{what}: the window");
+            switch(&mut e, from, &shown, &format!("{what} -> {from}"));
+            switch(&mut e, to, &shown, &format!("{what} -> {from} -> {to}"));
+            let n = e.syllables().len();
+            type_syls(&mut e, Layout::Standard, ABOVE);
+            assert_eq!(e.syllables().len(), n, "{what}: a new slip is refused");
+            press(&mut e, KeyKind::Esc);
+            finish(&mut e, Layout::Standard, &what);
+            type_syls(&mut e, Layout::Standard, ABOVE);
+            assert!(e.syllables().is_empty(), "{what}: the next composition refuses it too");
+        }
+    }
+}
+
+/// The same for every syllable only the rows above and below read, and for those both kinds of row read: typed alone, then bit 4 goes off.
+#[test]
+fn no_syllable_changes_its_word_when_bit_4_goes_off() {
+    let lex = &shared().lex;
+    let mut seen = 0;
+    let mut e = engine(Layout::Standard, 0, false);
+    e.set_prediction(false).unwrap();
+    e.set_tone3(false).unwrap();
+    for i in std::iter::once("").chain("ㄅ ㄆ ㄇ ㄈ ㄉ ㄊ ㄋ ㄌ ㄍ ㄎ ㄏ ㄐ ㄑ ㄒ ㄓ ㄔ ㄕ ㄖ ㄗ ㄘ ㄙ".split(' ')) {
+        for m in ["", "ㄧ", "ㄨ", "ㄩ"] {
+            for f in std::iter::once("").chain("ㄚ ㄛ ㄜ ㄝ ㄞ ㄟ ㄠ ㄡ ㄢ ㄣ ㄤ ㄥ ㄦ".split(' ')) {
+                for t in ["", "ˊ", "ˇ", "ˋ", "˙"] {
+                    let s = format!("{i}{m}{f}{t}");
+                    if s == t || lex.has_syllable(&s) || lex.vertical_alts(&s).is_empty() {
+                        continue;
+                    }
+                    e.set_fuzzy(FUZZY_ADJACENT).unwrap();
+                    let shown = type_syls(&mut e, Layout::Standard, &s).preedit;
+                    assert!(is_han(&shown), "{s}: accepted: {shown}");
+                    assert_eq!(e.set_fuzzy(0).unwrap().preedit, shown, "{s}");
+                    e.reset(ResetMode::Discard);
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen > 2000, "{seen} syllables");
 }
 
 // ---------- candidate window, choosing, learning ----------
@@ -602,27 +800,28 @@ fn a_tolerant_pick_halves_the_new_words_it_displaces_under_their_own_reading() {
 }
 
 /// The tolerance tables list every interned syllable, the packs' included, but the decoder reads an unknown syllable
-/// through the one-syllable entries of its alternatives. ㄧㄟˊ is in a pack word only (ㄧㄟˊ-ㄅㄚ) and has no entry of its own; ㄧㄛˊ,
-/// the slip of ㄧㄟˊ (ㄛ for its neighbour ㄟ), is a syllable only ㄧㄟˊ can have been typed as. Accepting ㄧㄛˊ left a composition no
-/// path covers (`Internal` at the key). An alternative with no one-syllable entry is no alternative: ㄧㄛˊ is refused like any unknown
+/// through the one-syllable entries of its alternatives. ㄅㄧㄞˇ is in a pack word only (ㄅㄧㄞˇ-ㄅㄚ) and has no entry of its own; ㄅㄧㄚˇ (ㄚ for its neighbour ㄞ in the
+/// row) and ㄅㄧㄛˇ (ㄛ, the row below) are syllables only ㄅㄧㄞˇ can have been typed as. Accepting one left a composition no
+/// path covers (`Internal` at the key). An alternative with no one-syllable entry is no alternative: both are refused like any unknown
 /// syllable.
 #[test]
 fn a_pack_only_syllable_without_a_single_entry_is_not_an_alternative() {
-    const PACK_ONLY: &str = "ㄧㄟˊ";
-    const SLIP: &str = "ㄧㄛˊ";
+    const PACK_ONLY: &str = "ㄅㄧㄞˇ";
     let dir = std::env::temp_dir().join(format!("shanjie-fuzzy-pack-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("acg-add.tsv"), format!("{PACK_ONLY}-ㄅㄚ\t甲乙\t-7.0\tacg\n")).unwrap();
     let (lex, _) = load_lexicon_packs(&root().join("data/lexicon"), Some((&dir, 1))).unwrap();
     assert!(lex.has_syllable(PACK_ONLY) && lex.entries(&[PACK_ONLY.to_string()]).is_empty(), "premise: a pack-only syllable with no one-syllable entry");
-    assert!(!lex.has_syllable(SLIP), "premise: the slip is no lexicon syllable");
-
-    let mut e = Engine::new_with_packs(&root().join("data/lexicon"), Layout::Standard, Some((&dir, 1))).unwrap();
-    e.load_lm(&lm_path()).unwrap();
-    e.set_fuzzy(FUZZY_ADJACENT).unwrap();
-    let o = type_syls(&mut e, Layout::Standard, SLIP);
-    assert!(e.syllables().is_empty() && !o.preedit.chars().any(|c| c as u32 >= 0x3400), "refused: no syllable, no decoded character, got {}", o.preedit);
+    for slip in ["ㄅㄧㄚˇ", "ㄅㄧㄛˇ"] {
+        assert!(!lex.has_syllable(slip), "premise: the slip is no lexicon syllable");
+        assert!(lex.adjacent_alts(slip).is_empty() && lex.vertical_alts(slip).is_empty(), "{slip}");
+        let mut e = Engine::new_with_packs(&root().join("data/lexicon"), Layout::Standard, Some((&dir, 1))).unwrap();
+        e.load_lm(&lm_path()).unwrap();
+        e.set_fuzzy(FUZZY_ADJACENT).unwrap();
+        let o = type_syls(&mut e, Layout::Standard, slip);
+        assert!(e.syllables().is_empty() && !o.preedit.chars().any(|c| c as u32 >= 0x3400), "{slip} refused: no syllable, no decoded character, got {}", o.preedit);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -632,8 +831,8 @@ const ONE: u32 = FUZZY_ONE_SYM;
 fn lname(l: Layout) -> &'static str {
     if l == Layout::Eten { "Eten" } else { "Standard" }
 }
-/// ㄋㄟ: only the one-symbol table has an alternative; ㄐㄝ: only the adjacent-key one; ㄒㄧㄟˇ (a slip of ㄒㄧㄤˇ, 想) and ㄅㄩ (`UNKNOWN`) are in both.
-const ONLY_ONE: &str = "ㄋㄟ";
+/// ㄅㄧㄚˇ: only the one-symbol table has an alternative; ㄐㄝ: only the same-row one; ㄒㄧㄟˇ (a slip of ㄒㄧㄤˇ, 想) and ㄅㄩ (`UNKNOWN`) are in both.
+const ONLY_ONE: &str = "ㄅㄧㄚˇ";
 const ONLY_ADJ: &str = "ㄐㄝ";
 const SLIP: &str = "ㄒㄧㄟˇ";
 
@@ -642,8 +841,8 @@ fn premises() {
     for s in [ONLY_ONE, ONLY_ADJ, SLIP, UNKNOWN] {
         assert!(!lex.has_syllable(s), "premise: {s} is no lexicon syllable");
     }
-    assert!(lex.adjacent_alts(ONLY_ONE).is_empty() && !lex.one_sym_alts(ONLY_ONE).is_empty(), "premise: {ONLY_ONE} is one-symbol only");
-    assert!(!lex.adjacent_alts(ONLY_ADJ).is_empty() && lex.one_sym_alts(ONLY_ADJ).is_empty(), "premise: {ONLY_ADJ} is adjacent only");
+    assert!(lex.adjacent_alts(ONLY_ONE).is_empty() && lex.vertical_alts(ONLY_ONE).is_empty() && !lex.one_sym_alts(ONLY_ONE).is_empty(), "premise: {ONLY_ONE} is one-symbol only");
+    assert!(!lex.adjacent_alts(ONLY_ADJ).is_empty() && lex.vertical_alts(ONLY_ADJ).is_empty() && lex.one_sym_alts(ONLY_ADJ).is_empty(), "premise: {ONLY_ADJ} is adjacent only");
     assert!(lex.one_sym_alts(SLIP).contains(&"ㄒㄧㄤˇ") && !lex.adjacent_alts(SLIP).is_empty(), "premise: {SLIP} is in both tables");
     assert!(!lex.one_sym_alts(UNKNOWN).contains(&"ㄅㄧㄝ") && lex.adjacent_alts(UNKNOWN).contains(&"ㄅㄧㄝ"), "premise: {UNKNOWN} is read as ㄅㄧㄝ (憋) by the adjacent table only");
 }
@@ -692,7 +891,7 @@ fn one_sym_needs_a_model() {
 }
 
 /// docs/spec/decoder.md §6.3: `shanjie-eval --fuzzy 0` and `--fuzzy 16` never read the one-symbol table (the decoder
-/// has no path through ㄋㄟ, which only that table knows), `--fuzzy 32` does; and the penalties: a word read through the one-symbol table is
+/// has no path through ㄅㄧㄚˇ, which only that table knows), `--fuzzy 32` does; and the penalties: a word read through the one-symbol table is
 /// `DELTA_ONE_SYM` (2.5) below the lexicon's reading, through the adjacent table `DELTA_ADJACENT` (2), with both bits on as with either alone.
 #[test]
 fn the_flags_choose_the_table_and_its_penalty() {
@@ -840,7 +1039,7 @@ fn turning_bit_5_on_alone_keeps_what_the_adjacent_table_read() {
 }
 
 /// docs/spec/decoder.md §6.4 (switching the flags mid-composition), standard and ETen: bit 5 turned off (32 -> 0, ETen 48 -> 16) stores what it read as the lexicon reading, so the text stays, the syllables only that table
-/// knew (ㄋㄟ) have a path, and the standard keyboard's neighbour table never shows through: no 憋 for ㄅㄩ, no 伈 for ㄒㄧㄟˇ in the window.
+/// knew (ㄅㄧㄚˇ) have a path, and the standard keyboard's neighbour table never shows through: no 憋 for ㄅㄩ, no 伈 for ㄒㄧㄟˇ in the window.
 #[test]
 fn turning_bit_5_off_keeps_the_text_and_never_leaks_the_adjacent_table() {
     premises();
@@ -867,11 +1066,11 @@ fn turning_bit_5_off_keeps_the_text_and_never_leaks_the_adjacent_table() {
         let list = window_list(&mut e, o);
         assert!(layout == Layout::Standard || !list.iter().any(|w| w == "憋"), "{what}: {list:?}");
     }
-    // ㄋㄟ, which only the one-symbol table knows, is stored too: turning bit 5 off must not leave a syllable no decoder path covers.
+    // ㄅㄧㄚˇ, which only the one-symbol table knows, is stored too: turning bit 5 off must not leave a syllable no decoder path covers.
     let (mut e, shown) = composed(Layout::Standard, 32, &[ONLY_ONE]);
-    switch(&mut e, 0, &shown, "ㄋㄟ 32 -> 0");
+    switch(&mut e, 0, &shown, "ㄅㄧㄚˇ 32 -> 0");
     assert!(shared().lex.has_syllable(&e.syllables()[0]));
-    finish(&mut e, Layout::Standard, "ㄋㄟ 32 -> 0");
+    finish(&mut e, Layout::Standard, "ㄅㄧㄚˇ 32 -> 0");
 }
 
 // ---- the learning guard (docs/spec/learning.md §4.5) ----
@@ -918,7 +1117,7 @@ fn mentions(rs: &[(String, Vec<String>, String)], x: &str) -> bool {
     rs.iter().any(|(c, r, _)| c.contains(x) || r.iter().any(|s| s == x))
 }
 
-/// docs/spec/learning.md §4.5: with bit 5 on, a syllable only bit 5 accepted (here ㄋㄟ and ㄒㄧㄟˇ, never picked from the window) is in no record: not in a new word's reading
+/// docs/spec/learning.md §4.5: with bit 5 on, a syllable only bit 5 accepted (here ㄅㄧㄚˇ and ㄒㄧㄟˇ, never picked from the window) is in no record: not in a new word's reading
 /// (neighbouring one-character re-picks), not in the sentence-start keys (`^>x`, the mid key, the fine key).
 #[test]
 fn a_syllable_only_bit_5_accepted_is_never_learned() {

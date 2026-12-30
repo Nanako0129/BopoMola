@@ -1335,6 +1335,59 @@ static int run_insert_symbol(const char *dir) {
   return 0;
 }
 
+static int run_s1s6_core(const char *dir, const char *lm, const char *store) {
+  static ShanjieUserWordsImportResult imp_dummy;
+  static ShanjieInspectResult insp_dummy;
+  ShanjieEngine *e = 0;
+  ShanjieUserWordsImportResult *imp = 0;
+  ShanjieInspectResult *insp = 0;
+  const char *tsv = "\xe3\x84\xa9\xe3\x84\x9d\xcb\x8b \xe3\x84\x92\xe3\x84\xa7\xe3\x84\xa3\t\xe9\x96\xb1\xe5\xbf\x83\n"; /* ㄩㄝˋ ㄒㄧㄣ\t閱心 */
+  size_t tsv_len = 0;
+  const char *q = "\xe3\x84\xa7\xcb\x8b \xe3\x84\x95\xe3\x84\xa1\xcb\x87"; /* ㄧˋ ㄕㄡˇ */
+  size_t q_len = 0;
+  while (tsv[tsv_len]) tsv_len++;
+  while (q[q_len]) q_len++;
+
+  shanjie_user_words_import_free(0);
+  shanjie_inspect_free(0);
+
+  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1802, shanjie_engine_load_lm(e, lm) == 0);
+
+  imp = &imp_dummy;
+  CHECK(1803, shanjie_engine_user_words_import(0, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_AUTO, SHANJIE_IMPORT_COLS_AUTO, 1u, &imp) == 1 && imp == 0);
+  imp = &imp_dummy;
+  CHECK(1804, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, 0u, SHANJIE_IMPORT_FORMAT_AUTO, SHANJIE_IMPORT_COLS_AUTO, 1u, &imp) == 2 && imp == 0);
+
+  if (store != 0) {
+    CHECK(1805, shanjie_engine_user_words_open(e, store) == 0);
+    imp = 0;
+    CHECK(1806, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_TSV, SHANJIE_IMPORT_COLS_READING_WORD, 1u, &imp) == 0 && imp != 0);
+    CHECK(1807, imp->valid_new == 1u && imp->applied == 0u && imp->error_count == 0u && imp->errors == 0);
+    shanjie_user_words_import_free(imp);
+
+    imp = 0;
+    CHECK(1808, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_TSV, SHANJIE_IMPORT_COLS_READING_WORD, 0u, &imp) == 0 && imp != 0);
+    CHECK(1809, imp->valid_new == 1u && imp->applied == 1u && imp->error_count == 0u && imp->errors == 0);
+    shanjie_user_words_import_free(imp);
+    CHECK(1815, shanjie_engine_user_words_clear(e) == 0);
+  }
+
+  insp = &insp_dummy;
+  CHECK(1810, shanjie_engine_inspect_reading(0, (const uint8_t *)q, q_len, 0, 0, &insp) == 1 && insp == 0);
+  insp = &insp_dummy;
+  CHECK(1811, shanjie_engine_inspect_reading(e, (const uint8_t *)q, SHANJIE_INSPECT_MAX_QUERY_BYTES + 1u, 0, 0, &insp) == 2 && insp == 0);
+
+  insp = 0;
+  CHECK(1812, shanjie_engine_inspect_reading(e, (const uint8_t *)q, q_len, 0, 0, &insp) == 0 && insp != 0);
+  CHECK(1813, insp->group_count == 1u && insp->groups != 0 && insp->groups[0].candidate_count > 0u && insp->groups[0].candidates != 0);
+  CHECK(1814, insp->groups[0].candidates[0].rank == 1u && insp->groups[0].candidates[0].context_match <= SHANJIE_CTX_NEW_WORD);
+  shanjie_inspect_free(insp);
+
+  shanjie_engine_free(e);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int rc;
   if (argc != 3 && argc != 4) return 2;
@@ -1360,6 +1413,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_trim_memory(argv[1], argv[2]);
   if (rc == 0) rc = run_insert_symbol(argv[1]);
   if (rc == 0) rc = run_user_words(argv[1], argv[2], argc == 4 ? argv[3] : 0);
+  if (rc == 0) rc = run_s1s6_core(argv[1], argv[2], argc == 4 ? argv[3] : 0);
   shanjie_engine_free(0);
   shanjie_output_free(0);
   if (rc != 0) {

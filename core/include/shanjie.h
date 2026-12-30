@@ -28,7 +28,8 @@
  * shanjie_engine_learning_status), shanjie_engine_set_rerank_threads, shanjie_engine_trim_memory, or the calls that leave the composition
  * whole when they fail: shanjie_engine_set_punctuation, shanjie_engine_set_left_context, shanjie_engine_set_learning,
  * shanjie_engine_set_learning_read, shanjie_engine_learning_open, shanjie_engine_learning_clear and the shanjie_engine_user_word* calls, which
- * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply and shanjie_engine_user_word_add only),
+ * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply, shanjie_engine_user_word_add and
+ * shanjie_engine_user_words_import only),
  * 6 SHANJIE_FULL, 7 SHANJIE_UNAVAILABLE and 8 SHANJIE_STALE (the shanjie_engine_user_word* calls only). shanjie_engine_load_lm failing leaves the
  * LM state as it was (no LM, or the previously loaded one).
  *
@@ -73,7 +74,9 @@
  *    shanjie_engine_new / _new_packs map it read-only instead of building the lexicon from bopomola-data.txt, overlay-add.tsv,
  *    sandhi-add.tsv and names-add.tsv; a file that fails a check, was built with other settings, or whose header records a size
  *    of one of those texts or variant-order.tsv that differs from the file in data_dir fails with 3 (never the texts instead).
- *    The texts must stay: their sizes are compared, and shanjie_engine_load_lm and the reading table read them. While anything still holds the mapping
+ *    The texts must stay: their sizes are compared; shanjie_engine_new / _new_packs check the word-boost tables against them, and
+ *    shanjie_engine_load_lm reads them, for the reading table too (load-derived.sjld below spares the checks and the table it covers).
+ *    While anything still holds the mapping
  *    (the engine, or a handle that can outlive it: ShanjieShared, ShanjiePredJob, ShanjieRerankJob when it carries the colloquial
  *    term), it must not be truncated or rewritten in place; replace it as the data files above (rename on Unix, after release on
  *    Windows). No function or parameter changes.
@@ -83,12 +86,18 @@
  *    through `BlockFile` + the shared 4 KiB `BlockCache`. Any failed check, a binding that differs (lexicon-core.sjlx, the model,
  *    or the kn.sjkn or classes.sjc beside the model, there or not), or an always-on lexicon that was not mapped from lexicon-core.sjlx fails with 3 (never a build instead).
  *    The no-truncate/no-rewrite-in-place caller contract is the same as lexicon-core.sjlx above. No function or parameter changes.
+ *  - data_dir may hold load-derived.sjld (the reading table and the checks of the word-boost tables precompiled,
+ *    docs/spec/load-derived-binary.md): when it is not there, both are worked out from bopomola-data.txt as before; when it is there and
+ *    any check of it fails, or the always-on lexicon was not mapped from lexicon-core.sjlx, the engine is made and
+ *    shanjie_engine_load_lm fails with 3 (never the text instead). A boost table or a std-exempt.tsv other than the one it was made
+ *    with is no failure: that part is worked out from the text. It is read whole when the engine is made and closed. No function or
+ *    parameter changes.
  *  - data_dir must hold variant-order.tsv (docs/spec/decoder.md §2.3): `reading TAB less-typed spelling TAB more-typed spelling TAB source` rows that keep the
  *    less-typed spelling's lexicon score below the more-typed one's (the candidate window and the decoder both follow; in the window a less-typed spelling
  *    the user taught keeps its learned place). shanjie_engine_new / _new_packs read it into the lexicon: missing, unreadable, malformed, or a row naming a
  *    spelling the lexicon lacks under that reading fails with 3. shanjie_engine_load_lm reads it again: missing, unreadable or malformed fails with 3 (its
  *    rows were checked against the lexicon at creation). No switch or setting.
- *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with bopomola-data.txt, to build the
+ *  - data_dir must also hold std-exempt.tsv (docs/spec/decoder.md §5): shanjie_engine_load_lm reads it, with bopomola-data.txt or load-derived.sjld, to make the
  *    reading table of the n-gram decoder (every single-character word's path score gains a term for a rare reading of that character;
  *    the rows of std-exempt.tsv, syllable TAB character, are readings that cost nothing). Missing, unreadable or malformed, the load fails with 3,
  *    never a silent decoder without the exemptions. The term has no switch or setting of its own.
@@ -469,7 +478,7 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   column (`o k` is `ok`; the switch set_english_overwrite), (b) a Zhuyin key in a column before one that is filled (`l s` is
 //   `ls`; only with set_english_key_order 1 and set_english_reversal_guard 0, so not by default), (c) Space or a tone key that completes a syllable the lexicon lacks (`c u p` Space is
 //   `cup`, `s 7` is `s7`; Space under set_english alone, a tone key under set_english_key_order), except when the adjacent-key rule
-//   of set_fuzzy (bit 4), its one-symbol rule (bit 5: a tone key always, Space only when no column of the syllable was overwritten, so `line` stays English) or sandhi (set_tone3: Xˊ without a one-syllable entry whose Xˇ has one, ㄨㄛˊ; X˙ without one whose Xˇ has one, right after a
+//   of set_fuzzy (bit 4; through the rows above and below Space is held as for bit 5), its one-symbol rule (bit 5: a tone key always, Space only when no column of the syllable was overwritten, so `line` stays English) or sandhi (set_tone3: Xˊ without a one-syllable entry whose Xˇ has one, ㄨㄛˊ; X˙ without one whose Xˇ has one, right after a
 //   second-tone syllable; or X˙ without one, after any syllable of the composition, when one of X, Xˊ, Xˇ, Xˋ has one: ㄌㄧˋ ㄏㄞ˙) accepts the syllable.
 //   Space also triggers (c) when the key record consists of two or more letters, overwrites leave only an initial,
 //   and the only lexicon entry is the initial itself. `bearer` Space keeps `bearer`, while `r` Space keeps ㄐ.
@@ -569,15 +578,17 @@ int32_t shanjie_engine_unfinished_span(const ShanjieEngine *engine, uint32_t *st
 //   snapshot shows it. A sound pair also reads a word through one syllable replaced by the other of the pair (a lower score); the
 //   rerank never chooses such a word: a stretch whose n-gram first has one is not reranked, the others offer the model only paths without one.
 //   Bit 4, with a loaded model and the standard layout (it does nothing with the ETen layout), makes a tone key accept a syllable the
-//   lexicon lacks when a key typed as a left or right neighbour in its keyboard row would give a syllable it has; the composition
-//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off. The
+//   lexicon lacks when a key typed as a left or right neighbour in its keyboard row, or as one it touches in the row above or below
+//   (scored a little lower; Space as for bit 5 below), would give a syllable it has; the composition
+//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off: with
+//   bit 5 off that composition is read as before to its end, and only new ones are refused; with bit 5 on see below. The
 //   candidate window lists such words after the exact ones; choosing one makes the span the word's lexicon reading. Bit 5, with a
 //   loaded model and either layout, makes a tone key (and Space, unless it closes a syllable some column of which was overwritten
 //   while typing, which stays English) accept a syllable the lexicon lacks when replacing one symbol of a lexicon syllable by another
 //   of its column (initial, medial or final; the tone kept) would show it: ㄒㄧㄟˇ is read as ㄒㄧㄤˇ, ㄒㄧㄚˇ ... With both bit 4 and bit 5
 //   the adjacent-key readings come first and rank above the one-symbol ones; the ETen layout reads bit 5 only, whatever bit 4 says.
-//   A syllable bit 5 is on for and the lexicon lacks is never written to the learning file, with 48 also one that bit 4 accepted. Turning bit 5 off, or on without bit 4, first stores every
-//   accepted syllable of the composition as the lexicon reading it shows as now, so the text stays. Call it after
+//   A syllable bit 5 is on for and the lexicon lacks is never written to the learning file, with 48 also one that bit 4 accepted. Turning bit 5 off, or on without bit 4, or bit 4 off while bit 5 is on, first stores every
+//   accepted syllable of the composition as the lexicon reading it shows as now, so the text stays but for a few syllables (decoder.md §6.4). Call it after
 //   every engine creation, like set_english.
 int32_t shanjie_engine_set_fuzzy(ShanjieEngine *engine, uint32_t flags, ShanjieOutput **out); // bits 0-5; returns a snapshot
 // third-tone and colloquial sandhi, one switch (docs/spec/decoder.md §6.6, §8.7, docs/spec/keys-and-composition.md §3.2): set_tone3 0 or 1 (2 otherwise, state unchanged),
@@ -1014,7 +1025,7 @@ int32_t shanjie_engine_pred_catch_ups(ShanjieEngine *engine, uint64_t *count);
 //   same no-rewrite-in-place rule as load_tinylm), the colloquial table (its .sjlm file is
 //   a BlockFile handle read through BlockCache, a kept mapping in speed-first mode), the digit table,
 //   the English follower table and the reading table when it can be reused (no enabled pack of
-//   either engine holds a one-syllable reading), the always-on lexicon (base, overlay, sandhi and names rows; no pack row; when
+//   either engine changes what it reads: no one-syllable reading, no one-character word of the always-on lexicon), the bytes of load-derived.sjld that it checked, when there is one, the always-on lexicon (base, overlay, sandhi and names rows; no pack row; when
 //   loaded from lexicon-core.sjlx its bytes are a BlockFile handle read through BlockCache in memory-first mode, the file kept mapped in
 //   speed-first mode) and its
 //   capped entries with their part of the prediction index (predidx-core.sjpi, read as the n-gram files are) and of the legal tails, plus the data folder's path. No user input is in it (no left context, composition,
@@ -1038,7 +1049,8 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 //   bopomola-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except bopomola-data.txt
 //   when the reading table cannot be reused and is built again (line by line), and bopomola-data.txt, overlay-add.tsv and names-add.tsv
 //   (line by line) when word-boost.tsv no longer holds the bytes the source engine read, to check its rows against them again (a pack's boost
-//   table is checked against bopomola-data.txt and overlay-add.tsv, line by line, at every call). The prediction index, the digit and word tables are built again for the layer. Every step must
+//   table is checked against bopomola-data.txt and overlay-add.tsv, line by line, at every call). None of these texts is read for a table, reading or
+//   boost, that the load-derived.sjld the source engine loaded has; this call does not open that file. The prediction index, the digit and word tables are built again for the layer. Every step must
 //   succeed: any failure returns non-zero with *out NULL and no engine (never one without a model). Codes as shanjie_engine_new_packs:
 //   1 shared or out NULL (or packs_dir NULL with a non-zero mask); 2 layout or packs out of range, or packs_dir not UTF-8; 3 a
 //   file cannot be read or parsed; 4 internal. The new engine is in the state new_packs plus the three load calls leave: default
@@ -1130,6 +1142,128 @@ int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, Shanji
 //   (docs/spec/prediction.md 3.3 step 8). One already past that applies in the order of the model; nothing of it is kept.
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
+
+// Batch import of userwords.tsv rows (docs/spec/user-words.md, docs/spec/c-abi.md, docs/spec/privacy.md §6.2).
+//   Settings manual single-word add routes through this same entry point (1-row TSV).
+//   dry_run == 1 previews against in-memory UserWords with zero disk I/O; dry_run == 0 commits atomically via UserStore::change.
+//   Privacy gate: returns SHANJIE_NO_CHANGE (5) on both dry_run == 1 and dry_run == 0 when
+//   (!composition_empty() && (!learning || paused)) || !learning_read.
+//   Errors are strictly numeric (line_no, reason_code), capped at 64 (R2: zero user text).
+//   Code 4 (internal error) does NOT reset the engine.
+#define SHANJIE_IMPORT_FORMAT_AUTO 0u
+#define SHANJIE_IMPORT_FORMAT_TSV  1u
+#define SHANJIE_IMPORT_FORMAT_CSV  2u
+
+#define SHANJIE_IMPORT_COLS_AUTO         0u
+#define SHANJIE_IMPORT_COLS_READING_WORD 1u
+#define SHANJIE_IMPORT_COLS_WORD_READING 2u
+
+#define SHANJIE_IMPORT_MAX_ERRORS 64u
+
+// Numeric-only row rejection reason codes (R2: zero user text).
+#define SHANJIE_IMPORT_ERR_RECORD_TOO_LONG 1u // raw record > 512 B or raw field > 256 B
+#define SHANJIE_IMPORT_ERR_MALFORMED_QUOTE 2u // unclosed quote, stray quote, or CR/LF inside quote
+#define SHANJIE_IMPORT_ERR_COLUMN_COUNT    3u // != 2 columns
+#define SHANJIE_IMPORT_ERR_INVALID_WORD    4u // not 2..=8 Han chars or forbidden control/BiDi/symbol
+#define SHANJIE_IMPORT_ERR_INVALID_READING 5u // syllable count != word len or unknown lexicon syllable
+
+typedef struct ShanjieUserWordsImportError {
+  uint32_t line_no;     // 1-based source line number
+  uint32_t reason_code; // SHANJIE_IMPORT_ERR_*
+} ShanjieUserWordsImportError;
+
+typedef struct ShanjieUserWordsImportResult {
+  uint32_t valid_new;   // unique valid rows not active in UserWords (includes re-activated suspended rows)
+  uint32_t duplicate;   // valid rows already active in UserWords or duplicated earlier in the same batch
+  uint32_t invalid;     // total rejected rows (may exceed error_count when > 64)
+  uint32_t over_cap;    // count of valid_new rows exceeding MAX_WORDS (5,000) capacity
+  uint32_t applied;     // 1 if dry_run == 0 wrote userwords.tsv; 0 on dry_run == 1 or no-op (valid_new == 0)
+  uint32_t error_count; // <= SHANJIE_IMPORT_MAX_ERRORS (64)
+  const ShanjieUserWordsImportError *errors; // NULL when error_count == 0
+} ShanjieUserWordsImportResult;
+
+int32_t shanjie_engine_user_words_import(
+  ShanjieEngine *engine,
+  const uint8_t *data,
+  size_t len,
+  uint32_t format,
+  uint32_t col_order,
+  uint32_t dry_run,
+  ShanjieUserWordsImportResult **out
+);
+void shanjie_user_words_import_free(ShanjieUserWordsImportResult *res);
+
+// Read-only homophone rank / score / rule / learning inspector (docs/spec/c-abi.md, docs/spec/privacy.md §6.2).
+//   Accepts bounded UTF-8 query (<= 128 B, Zhuyin reading or Han word) and optional left_ctx (<= 64 B, <= 2 Han chars).
+//   Han-word resolution uses O(1) Lexicon::by_word primary winner plus UserWords/Learner readings when learning_read == true.
+//   Secondary lexicon readings of polyphones are queried directly by Zhuyin.
+//   When learning_read == false, ALL Learner and UserWords lookups are short-circuited.
+//   Reports matched learning tier strictly as SHANJIE_CTX_* enum (0..=4), NEVER raw Record::context.
+//   Excludes EN_PREFIX, UserWords::suspended, and records below PRUNE_FLOOR.
+//   Strings live in one flat buffer wiped on shanjie_inspect_free; NULL is a no-op.
+//   Code 4 (internal error) does NOT reset the engine.
+#define SHANJIE_INSPECT_MAX_QUERY_BYTES 128u
+#define SHANJIE_INSPECT_MAX_LEFT_BYTES  64u
+#define SHANJIE_INSPECT_MAX_GROUPS      16u
+#define SHANJIE_INSPECT_MAX_CANDIDATES  512u
+
+// Candidate primary source layer.
+// Note: names-add.tsv / sandhi-add.tsv / colloquial lexicon rows map to OVERLAY (merged lexicon layer);
+// base lexicon rows map to BASE; enabled domain pack rows map to PACK.
+#define SHANJIE_SRC_BASE      0u
+#define SHANJIE_SRC_OVERLAY   1u
+#define SHANJIE_SRC_PACK      2u
+#define SHANJIE_SRC_USER_WORD 3u
+#define SHANJIE_SRC_NEW_WORD  4u
+
+// Matched learning context tier (R2: enum only, NEVER raw Record::context).
+#define SHANJIE_CTX_NONE      0u
+#define SHANJIE_CTX_EXACT     1u
+#define SHANJIE_CTX_LAST_CHAR 2u
+#define SHANJIE_CTX_GLOBAL    3u
+#define SHANJIE_CTX_NEW_WORD  4u
+
+// Active scoring / ranking rule bitflags.
+#define SHANJIE_RULE_BOOST         (1u << 0) // word-boost / pack-boost applied
+#define SHANJIE_RULE_DEMOTE        (1u << 1) // sensitive-word demote applied
+#define SHANJIE_RULE_VARIANT_ORDER (1u << 2) // variant-order adjustment applied
+#define SHANJIE_RULE_USER_WORD     (1u << 3) // entry is in userwords.tsv
+#define SHANJIE_RULE_CONTEXT_LEARN (1u << 4) // Exact or LastChar context learning applied
+#define SHANJIE_RULE_GLOBAL_LEARN  (1u << 5) // Global learning weight applied
+#define SHANJIE_RULE_DECAYED       (1u << 6) // stored Record weight > decayed weight at today (age > 0 days)
+
+typedef struct ShanjieInspectCandidate {
+  const char *word;        // NUL-terminated UTF-8 inside flat wiped buffer
+  uint32_t rank;           // 1-based rank within this reading group
+  uint32_t source;         // SHANJIE_SRC_*
+  uint32_t rule_flags;     // bitmask of SHANJIE_RULE_*
+  uint32_t context_match;  // SHANJIE_CTX_*
+  double base_score;       // lexicon / initial score before boost/demote/learning/user override
+  double effective_score;  // final ranking score matching lm.rs order
+  double learned_weight;   // decayed learning weight at today (0.0 when unlearned / user_word-only)
+  int64_t last_used_day;   // learning.tsv day number (0 when unlearned / user_word-only)
+} ShanjieInspectCandidate;
+
+typedef struct ShanjieInspectGroup {
+  const char *reading;     // NUL-terminated Zhuyin reading separated by single spaces
+  uint32_t candidate_count;
+  const ShanjieInspectCandidate *candidates; // NULL when candidate_count == 0
+} ShanjieInspectGroup;
+
+typedef struct ShanjieInspectResult {
+  uint32_t group_count;
+  const ShanjieInspectGroup *groups; // NULL when group_count == 0
+} ShanjieInspectResult;
+
+int32_t shanjie_engine_inspect_reading(
+  const ShanjieEngine *engine,
+  const uint8_t *query,
+  size_t query_len,
+  const uint8_t *left_ctx,
+  size_t left_len,
+  ShanjieInspectResult **out
+);
+void shanjie_inspect_free(ShanjieInspectResult *res);
 
 #ifdef __cplusplus
 }

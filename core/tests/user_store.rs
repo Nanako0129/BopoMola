@@ -951,3 +951,56 @@ fn a_suspended_word_is_only_listed() {
     add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
     assert!(!s.words().is_suspended(&r, "閱心"));
 }
+
+#[test]
+fn import_respects_unavailable_files_and_max_bytes() {
+    // 1. Newer version header -> Refused::Unavailable, target untouched.
+    let newer = b"#shanjie-userwords v99\n";
+    let (_p, dir) = holding(newer);
+    let mut s = UserStore::open(&dir);
+    assert_eq!(s.import_words("ㄩㄝˋ ㄒㄧㄣ\t閱心\n".as_bytes(), 1, 1, |_| true).err(), Some(Refused::Unavailable));
+    assert_eq!(fs::read(dir.join(FILE)).unwrap(), newer);
+
+    // 2. Symlink, hardlink, FIFO -> Refused::Unavailable, target untouched.
+    #[cfg(unix)]
+    {
+        let (p, dir) = temp();
+        fs::create_dir(&dir).unwrap();
+        let target = p.join("real");
+        let orig = format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n");
+        fs::write(&target, &orig).unwrap();
+        symlink(&target, dir.join(FILE)).unwrap();
+        let mut s = UserStore::open(&dir);
+        assert_eq!(s.import_words("ㄩㄝˋ ㄒㄧㄣ\t月心\n".as_bytes(), 1, 1, |_| true).err(), Some(Refused::Unavailable));
+        assert_eq!(fs::read_to_string(&target).unwrap(), orig);
+
+        let (p2, dir2) = temp();
+        fs::create_dir(&dir2).unwrap();
+        let target2 = p2.join("real2");
+        fs::write(&target2, &orig).unwrap();
+        fs::hard_link(&target2, dir2.join(FILE)).unwrap();
+        let mut s2 = UserStore::open(&dir2);
+        assert_eq!(s2.import_words("ㄩㄝˋ ㄒㄧㄣ\t月心\n".as_bytes(), 1, 1, |_| true).err(), Some(Refused::Unavailable));
+        assert_eq!(fs::read_to_string(&target2).unwrap(), orig);
+
+        let (_p3, dir3) = temp();
+        fs::create_dir(&dir3).unwrap();
+        assert!(std::process::Command::new("/usr/bin/mkfifo").arg(dir3.join(FILE)).status().unwrap().success());
+        let mut s3 = UserStore::open(&dir3);
+        assert_eq!(s3.import_words("ㄩㄝˋ ㄒㄧㄣ\t月心\n".as_bytes(), 1, 1, |_| true).err(), Some(Refused::Unavailable));
+    }
+
+    // 3. MAX_BYTES (incl. existing kept lines) -> fail-closed Refused::Full, zero spillover into kept.
+    let kept_len = (core::user_words::MAX_BYTES as usize) - HEADER.len() - 10;
+    let mut big = String::from(HEADER);
+    big.push('\n');
+    big.push_str(&"x".repeat(kept_len));
+    big.push('\n');
+    let (_p, dir) = holding(big.as_bytes());
+    let mut s = UserStore::open(&dir);
+    assert_eq!(s.words().kept_lines(), 1);
+    let res = s.import_words("ㄩㄝˋ ㄒㄧㄣ\t閱心\n".as_bytes(), 1, 1, |_| true);
+    assert_eq!(res.err(), Some(Refused::Full));
+    assert_eq!(s.words().kept_lines(), 1);
+    assert_eq!(fs::read(dir.join(FILE)).unwrap(), big.as_bytes());
+}

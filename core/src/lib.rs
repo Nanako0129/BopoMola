@@ -30,11 +30,13 @@ pub mod eval;
 pub mod ffi;
 pub mod flypy;
 pub mod fuzzy;
+pub mod inspect;
 pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
 pub mod lmidx;
+pub mod load_derived;
 pub mod mixed;
 mod mmap;
 mod one_syllable;
@@ -147,6 +149,8 @@ pub struct Lexicon {
     /// Fuzzy input tables (docs/spec/decoder.md §6.2), built once, at the first lookup that needs them (`tol`): a
     /// lexicon that is only ever read without fuzzy input never builds them.
     tol: OnceLock<fuzzy::Tolerance>,
+    /// The slips into the row above or below, apart from `tol`: built when bit 4 first meets an unknown syllable, or by `Engine::respell_unread` as its last resort (`vertical`).
+    vertical: OnceLock<fuzzy::Vertical>,
     /// Lazy scheme-independent toneless Bopomofo index for Double Pinyin (`flypy`), built once on first lookup, on whichever thread asks first.
     /// In a cell of its own so that an engine leaving Double Pinyin can give it up (`drop_toneless`, docs/spec/c-abi.md §4.2).
     toneless: Mutex<TonelessCell>,
@@ -807,6 +811,8 @@ struct LayerTables {
     /// score), `ROW_FORCED` (a row of the word of those packs is tagged `lm::PACK_OOV_TAG`; the tag means nothing on any other row, as in
     /// `CappedLexicon::with_packs`) and `ROW_PACK` (a row of the word is a pack row, as opposed to an `--extra-overlay` row).
     flags: Vec<u8>,
+    /// Sorted `(off, len)` keys of layer entries that came from non-pack rows (`--extra-overlay`), empty when no extra overlay is loaded.
+    extra_entries: Vec<(u32, u32)>,
 }
 
 /// Where a layer's large tables are.
@@ -2566,6 +2572,7 @@ impl Lexicon {
             core,
             layer: None,
             tol: OnceLock::new(),
+            vertical: OnceLock::new(),
             toneless: Mutex::default(),
             #[cfg(test)]
             table_builds: Default::default(),
@@ -2705,12 +2712,18 @@ impl<'a> LayerBuilder<'a> {
             };
             self.keys.push(id);
         }
-        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off: cw + t.words.len() as u32, len: w.len() as u32, score }));
-        self.row_flags.push(match kind {
+        let off = cw + t.words.len() as u32;
+        let len = w.len() as u32;
+        self.rows.push((key_off, self.keys.len() as u32 - key_off, Ent { off, len, score }));
+        let rf = match kind {
             OverlayLayer::PackOov => ROW_PACK | ROW_EXEMPT | if tag == lm::PACK_OOV_TAG { ROW_FORCED } else { 0 },
             OverlayLayer::PackOther => ROW_PACK,
-            _ => 0,
-        });
+            _ => {
+                t.extra_entries.push((off, len));
+                0
+            }
+        };
+        self.row_flags.push(rf);
         l.single |= self.keys.len() as u32 - key_off == 1;
         t.words.push_str(w);
         if tag == MANUAL_TAG {
@@ -2943,6 +2956,8 @@ impl<'a> LayerBuilder<'a> {
         l.over.shrink_to_fit();
         t.by_word.shrink_to_fit();
         t.flags.shrink_to_fit();
+        t.extra_entries.sort_unstable();
+        t.extra_entries.shrink_to_fit();
         l.hit.shrink_to_fit();
         l.syl_names.shrink_to_fit();
         l.syl_ids.shrink_to_fit();
@@ -2954,6 +2969,7 @@ impl<'a> LayerBuilder<'a> {
             layer: Some(l),
             manual: Arc::new(manual),
             tol: OnceLock::new(),
+            vertical: OnceLock::new(),
             toneless: Mutex::default(),
             #[cfg(test)]
             table_builds: Default::default(),
@@ -3044,6 +3060,14 @@ impl Lexicon {
     pub fn layer_has_single(&self) -> bool {
         self.layer.as_ref().is_some_and(|l| l.single)
     }
+    /// Whether the reading table (docs/spec/decoder.md §5) worked out from the core alone is the table of this lexicon. The table reads the rows of
+    /// one-syllable readings and, for a character it finds there, the character's best score under any reading. A row of the layer changes the first when
+    /// it reads one syllable, and the second when its word is one character that the core has too, however many syllables the row reads. A character only
+    /// the layer has is under no one-syllable reading, so the table never asks for it.
+    pub fn reading_table_is_the_cores(&self) -> bool {
+        let one_char = |w: &String| w.chars().nth(1).is_none();
+        self.layer.as_ref().is_none_or(|l| !l.single && !l.hit.keys().any(one_char))
+    }
     /// The core's entry at position `p` (`p < core_ents()`; file score, each reading best first), decoded from the image.
     #[cfg(test)]
     pub(crate) fn core_ent(&self, p: usize) -> Ent {
@@ -3058,6 +3082,10 @@ impl Lexicon {
     /// `digits.tsv` itself).
     pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
         self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
+    }
+    /// How many syllables the core numbers (the packs' own come after them).
+    pub(crate) fn core_syl_count(&self) -> usize {
+        self.core.syl_names.len()
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core was opened from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
@@ -3266,6 +3294,28 @@ impl Lexicon {
     pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
         self.core.word_index(w).ok().map(|i| i as u32)
     }
+    /// Whether a string pool offset `off` came from the base lexicon pool (as opposed to overlay, names, sandhi, colloquial, or pack layers).
+    /// Valid for both core entries and core entries copied into a pack layer (whose offsets remain `< core.base_pool`).
+    #[inline]
+    pub(crate) fn is_base_pool_off(&self, off: u32) -> bool {
+        off < self.core.base_pool
+    }
+    /// Whether a string pool entry `(off, len)` came from a pack row (`OverlayLayer::PackOov` / `OverlayLayer::PackOther`)
+    /// rather than a core entry or an `--extra-overlay` row.
+    #[inline]
+    pub(crate) fn is_pack_pool_entry(&self, off: u32, len: u32) -> bool {
+        if off < self.core.pool_len() as u32 {
+            return false;
+        }
+        match self.lay() {
+            None => false,
+            Some(l) => match l.big {
+                BigRef::Built(t) => t.extra_entries.binary_search(&(off, len)).is_err(),
+                // Precompiled `packs-default.sjpk` images contain pack rows only (no `--extra-overlay`).
+                BigRef::Bytes(_, _) | BigRef::File(_, _) => true,
+            },
+        }
+    }
     /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
     pub fn is_pack_word(&self, word: &str) -> bool {
         self.lay().is_some_and(|l| l.word_place(word, |p| self.word(p)).is_some_and(|j| bit(&l.l.pack_bits, j)))
@@ -3334,10 +3384,17 @@ impl Lexicon {
     /// include the packs', and a pack word may be the only place a syllable stands): the decoder reads an unknown syllable alone through
     /// its alternatives' one-syllable entries, so an alternative without one could leave a composition no path covers.
     fn tol(&self) -> &fuzzy::Tolerance {
-        self.tol.get_or_init(|| {
-            let single: HashSet<u32> = self.single_readings().into_iter().map(|(s, _)| s).collect();
-            fuzzy::Tolerance::build(self.syl_names(), &single)
-        })
+        self.tol.get_or_init(|| fuzzy::Tolerance::build(self.syl_names(), &self.single_ids()))
+    }
+
+    /// The table of slips into the row above or below, built on first use; its alternatives have a one-syllable entry, as `tol`'s.
+    fn vertical(&self) -> &fuzzy::Vertical {
+        self.vertical.get_or_init(|| fuzzy::Vertical::build(self.syl_names(), &self.single_ids(), self.tol()))
+    }
+
+    /// The ids of the syllables with a one-syllable entry.
+    fn single_ids(&self) -> HashSet<u32> {
+        self.single_readings().into_iter().map(|(s, _)| s).collect()
     }
 
     /// Whether `syl` is a syllable of some reading (an interned one; `ids` maps any other to `u32::MAX`).
@@ -3373,35 +3430,44 @@ impl Lexicon {
         self.tol().adjacent(shown).iter().map(|&i| self.syl_names()[i as usize].as_str()).collect()
     }
 
+    /// Adjacent key, the rows above and below: the lexicon syllables that show as the unknown `shown` when one key of them is typed as a neighbour in the row
+    /// above or below, without those `adjacent_alts` gives, sorted by name. Empty for a syllable the lexicon has.
+    pub fn vertical_alts(&self, shown: &str) -> Vec<&str> {
+        self.vertical().get(shown).iter().map(|&i| self.syl_names()[i as usize].as_str()).collect()
+    }
+
     /// One symbol (bit 5): the lexicon syllables that show as the unknown `shown` when one symbol of them is replaced by another of its column
     /// (docs/spec/decoder.md §6.2), sorted by name. Empty for a syllable the lexicon has.
     pub fn one_sym_alts(&self, shown: &str) -> Vec<&str> {
         self.tol().one_sym(shown).iter().map(|&i| self.syl_names()[i as usize].as_str()).collect()
     }
 
-    /// The lexicon syllables an unknown syllable `syl` is read through under `flags` (docs/spec/decoder.md §6.3): without bit 5 only
-    /// the adjacent-key table (the table of every flags value before bit 5 existed: never `one_sym`); bit 5 alone only the one-symbol table; both bits the
-    /// adjacent table first and, with `extra`, the one-symbol syllables the adjacent table does not hold (the second source, a larger penalty).
-    fn unknown_alts(&self, syl: &str, flags: u32, extra: bool) -> Vec<u32> {
-        let one = flags & fuzzy::FUZZY_ONE_SYM != 0;
-        let both = one && flags & fuzzy::FUZZY_ADJACENT != 0;
-        if extra {
-            let adj = self.tol().adjacent(syl);
-            return if both { self.tol().one_sym(syl).iter().copied().filter(|a| !adj.contains(a)).collect() } else { Vec::new() };
-        }
-        if one && !both { self.tol().one_sym(syl).to_vec() } else { self.tol().adjacent(syl).to_vec() }
+    /// The lexicon syllables an unknown syllable `syl` is read through in the `nth` source of `flags` (docs/spec/decoder.md §6.3, `fuzzy::Slip::layers`),
+    /// without those an earlier source gives. Empty past the last source.
+    fn unknown_alts(&self, syl: &str, flags: u32, nth: usize) -> Vec<u32> {
+        let table = |slip: fuzzy::Slip| match slip {
+            fuzzy::Slip::Row => self.tol().adjacent(syl),
+            fuzzy::Slip::Vertical => self.vertical().get(syl),
+            fuzzy::Slip::OneSym => self.tol().one_sym(syl),
+        };
+        let layers = fuzzy::Slip::layers(flags);
+        let Some(&slip) = layers.get(nth) else { return Vec::new() };
+        table(slip).iter().copied().filter(|a| !layers[..nth].iter().any(|&before| table(before).contains(a))).collect()
+    }
+
+    /// Whether some source of `flags` reads the unknown syllable `syl`.
+    pub(crate) fn reads_unknown(&self, syl: &str, flags: u32) -> bool {
+        (0..fuzzy::Slip::layers(flags).len()).any(|nth| !self.unknown_alts(syl, flags, nth).is_empty())
     }
 
     /// The readings (syllable ids) of the words a span may be tolerantly read as: exactly one syllable replaced. A span with an
-    /// unknown syllable (id `u32::MAX`) replaces that syllable by its adjacent alternatives (none when it has two or more
+    /// unknown syllable (id `u32::MAX`) replaces that syllable by its alternatives in the `nth` source (`unknown_alts`; none when it has two or more
     /// unknown ones); a span of known syllables replaces each syllable by its fuzzy-sound alternatives (`flags` bits 0-3).
     /// Order: position, then alternative name. The exact reading itself is never among them.
     ///
     /// `t3` is the span's slice of the sandhi position table (docs/spec/decoder.md §6.6; empty for none): an unknown syllable the table marks unaccepted (or an
     /// unaccepted tail) was accepted by the sandhi rule, not as a slip, so it has no adjacent reading here, whatever the adjacent bit says: it is read as Xˇ only.
-    ///
-    /// Bit 5 (docs/spec/decoder.md §6.4): see `unknown_alts`; `extra` asks for the second source of a span read through both bits.
-    pub(crate) fn tolerant_readings(&self, ids: &[u32], syls: &[String], flags: u32, t3: &[tone3::Pos], extra: bool) -> Vec<Vec<u32>> {
+    pub(crate) fn tolerant_readings(&self, ids: &[u32], syls: &[String], flags: u32, t3: &[tone3::Pos], nth: usize) -> Vec<Vec<u32>> {
         let mut out = Vec::new();
         let mut put = |j: usize, alts: &[u32]| {
             for &a in alts {
@@ -3413,8 +3479,8 @@ impl Lexicon {
         let unknown: Vec<usize> = (0..ids.len()).filter(|&j| ids[j] == u32::MAX).collect();
         match unknown[..] {
             [j] if t3.get(j).is_some_and(|p| p.unaccepted) => {}
-            [j] => put(j, &self.unknown_alts(&syls[j], flags, extra)),
-            [] if flags & fuzzy::FUZZY_SOUND != 0 && !extra => (0..ids.len()).for_each(|j| put(j, self.tol().sound(ids[j], flags))),
+            [j] => put(j, &self.unknown_alts(&syls[j], flags, nth)),
+            [] if flags & fuzzy::FUZZY_SOUND != 0 && nth == 0 => (0..ids.len()).for_each(|j| put(j, self.tol().sound(ids[j], flags))),
             _ => {}
         }
         out
@@ -3439,11 +3505,11 @@ impl Lexicon {
         if flags & fuzzy::FUZZY_SOUND == 0 && !ids.contains(&u32::MAX) {
             return (Vec::new(), Vec::new());
         }
-        self.pick(self.tolerant_readings(ids, syls, flags, t3, false), ids, per_reading, total, entry, &HashSet::new())
+        self.pick(self.tolerant_readings(ids, syls, flags, t3, 0), ids, per_reading, total, entry, &HashSet::new())
     }
 
-    /// The second source of a span with an unknown syllable under both bit 4 and bit 5: the words of the one-symbol readings that the adjacent-key
-    /// readings do not hold, without the words `taken` (those `tolerant_pick` found). Nothing under any other flags.
+    /// A later source (`nth` from 1, `fuzzy::Slip::layers`) of a span with an unknown syllable: the words of its readings the earlier sources do not hold,
+    /// without the words `taken` (those found through the earlier ones). Nothing past the last source.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tolerant_pick_extra<'a>(
         &self,
@@ -3451,15 +3517,16 @@ impl Lexicon {
         syls: &[String],
         flags: u32,
         t3: &[tone3::Pos],
+        nth: usize,
         per_reading: usize,
         total: usize,
         entry: impl Fn(usize) -> (WordBuf<'a>, f64),
         taken: &HashSet<WordBuf<'a>>,
     ) -> (Vec<(usize, Vec<u32>)>, Vec<(WordBuf<'a>, f64, usize, usize)>) {
-        if !ids.contains(&u32::MAX) || flags & fuzzy::FUZZY_ONE_SYM == 0 || flags & fuzzy::FUZZY_ADJACENT == 0 {
+        if !ids.contains(&u32::MAX) || nth >= fuzzy::Slip::layers(flags).len() {
             return (Vec::new(), Vec::new());
         }
-        self.pick(self.tolerant_readings(ids, syls, flags, t3, true), ids, per_reading, total, entry, taken)
+        self.pick(self.tolerant_readings(ids, syls, flags, t3, nth), ids, per_reading, total, entry, taken)
     }
 
     /// The sandhi source of a span (docs/spec/decoder.md §6.6): `tolerant_pick` over the readings `tone3::readings` gives for the span's slice `t3` of the
@@ -3561,11 +3628,13 @@ impl Lexicon {
         let entry = |p: usize| self.entry(p);
         let name = |r: &[u32]| r.iter().map(|&i| self.syl_names()[i as usize].clone()).collect::<Vec<String>>();
         let (readings, words) = self.tolerant_pick(&ids, key, flags, t3, usize::MAX, usize::MAX, entry);
-        // Both bit 4 and bit 5: the adjacent-key words are listed first, then the one-symbol words they do not hold (docs/spec/decoder.md §6.4).
-        let taken: HashSet<WordBuf<'_>> = words.iter().map(|w| w.0.clone()).collect();
-        let (extra_readings, extra_words) = self.tolerant_pick_extra(&ids, key, flags, t3, usize::MAX, usize::MAX, entry, &taken);
         let mut out: Vec<(WordBuf<'_>, Vec<String>)> = words.into_iter().map(|(w, _, _, a)| (w, name(&readings[a].1))).collect();
-        out.extend(extra_words.into_iter().map(|(w, _, _, a)| (w, name(&extra_readings[a].1))));
+        // The later sources of an unknown syllable, each listing what those before it do not hold (docs/spec/decoder.md §6.4).
+        for nth in 1..fuzzy::Slip::layers(flags).len() {
+            let taken: HashSet<WordBuf<'_>> = out.iter().map(|w| w.0.clone()).collect();
+            let (readings, words) = self.tolerant_pick_extra(&ids, key, flags, t3, nth, usize::MAX, usize::MAX, entry, &taken);
+            out.extend(words.into_iter().map(|(w, _, _, a)| (w, name(&readings[a].1))));
+        }
         let (readings, words) = self.tone3_pick(&ids, t3, usize::MAX, usize::MAX, entry);
         let taken: HashSet<WordBuf<'_>> = words.iter().map(|w| w.0.clone()).collect();
         // Then K's one-syllable words and the neutral source's, the order the decoder reads them in.
@@ -3591,7 +3660,7 @@ impl Lexicon {
     }
 
     /// `path_readings` with the flags the path was decoded under (docs/spec/decoder.md §7): bit 5 reads an unknown syllable through the
-    /// one-symbol table, bits 4 and 5 through both. The sound bits (0-3) are masked out, so they never reach the readings (and the manual-word mask).
+    /// one-symbol table, bit 4 through the same row and the rows above and below, both bits through all. The sound bits (0-3) are masked out, so they never reach the readings (and the manual-word mask).
     pub fn path_readings_with_fuzzy<'a>(&self, syls: &[String], words: impl IntoIterator<Item = (&'a str, usize)>, t3: &[tone3::Pos], flags: u32) -> Vec<String> {
         let flags = flags & (fuzzy::FUZZY_ADJACENT | fuzzy::FUZZY_ONE_SYM);
         let mut out: Vec<String> = Vec::with_capacity(syls.len());

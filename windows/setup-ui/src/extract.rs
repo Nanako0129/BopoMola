@@ -29,8 +29,8 @@
 #[cfg(windows)]
 use crate::progress::ERR_EXTRACT_TEMP_FAILED;
 use crate::progress::{ERR_EXTRACT_HASH_MISMATCH, ERR_EXTRACT_RESOURCE_MISSING};
-use crate::sha256::{self, Sha256};
 use crate::version::Version;
+use shanjie_win_proto::sha256::{self, Sha256};
 
 /// Embedded MSI resource type (`RT_RCDATA = 10`) and resource ID (`101`).
 pub const RT_RCDATA_ID: u16 = 10;

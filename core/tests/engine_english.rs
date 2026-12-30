@@ -1175,12 +1175,19 @@ fn missing_syllable_defers_to_adjacent_key_fuzzy() {
     let o = run(&mut e, "g o _");
     assert!(e.syllables() == ["ㄕㄟ"] && fields(&o) == (0, 0) && e.english_reverted().is_none(), "{:?}", e.syllables());
     assert!(!o.preedit.contains("go"), "{}", o.preedit);
-    // The example of the settings note (`MenuEntry.Text.englishDigitsNote`) is a word the adjacent-key rule cannot rescue: with bit 4 on,
-    // `s o` Space (ㄋㄟ, no one-key neighbour is a syllable) is still the English token `so`, where `go` and `cup` become Chinese.
+    // `s o` Space: ㄋㄟ, which only keys above and below read (ㄋㄢ, ㄈㄟ). Chinese with bit 4 on, as `go` and `cup`; English without.
     let mut e = lm_eng();
     e.set_fuzzy(16).unwrap();
     run(&mut e, "s o _");
+    assert!(e.syllables() == ["ㄋㄟ"] && e.english_reverted().is_none(), "{:?}", e.syllables());
+    let mut e = lm_eng();
+    run(&mut e, "s o _");
     assert!(e.syllables() == ["_punct_so"] && e.english_reverted() == Some(Revert::Missing), "{:?}", e.syllables());
+    // The example of the settings note (`MenuEntry.Text.englishDigitsNote`) is a word no neighbouring key rescues (ㄐㄟ): English with bit 4 on too.
+    let mut e = lm_eng();
+    e.set_fuzzy(16).unwrap();
+    run(&mut e, "o r _");
+    assert!(e.syllables() == ["_punct_or"] && e.english_reverted() == Some(Revert::Missing), "{:?}", e.syllables());
     let mut e = lm_eng();
     e.set_fuzzy(16).unwrap();
     run(&mut e, "c u p _");

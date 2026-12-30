@@ -4,7 +4,7 @@
 //! shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--learn off|on] [--rerank each|final]
 //!                [--learn-file FILE] [--learn-guard on|off] [--correct] [--colloquial FILE | --no-colloquial] [--no-reading-decode] [--rowstats FILE] [--keys FILE]
 //!                [--firsts FILE] [--packs LIST] [--rerank-level conservative|standard|aggressive] [--sinit-stretches FILE]
-//!                [--no-recur] [--no-pool-recur] [--no-tone3] [--no-word-boost | --word-boost V] [--key-times FILE] [--pred [--pred-async-now | --pred-async-drop]] [--lexicon-bin FILE [--predidx-bin FILE [--packimg-bin FILE]]] [--lmidx-bin FILE]
+//!                [--no-recur] [--no-pool-recur] [--no-tone3] [--no-word-boost | --word-boost V] [--key-times FILE] [--pred [--pred-async-now | --pred-async-drop]] [--lexicon-bin FILE [--predidx-bin FILE [--packimg-bin FILE]] [--load-derived-bin FILE]] [--lmidx-bin FILE]
 //!                [--asset-mode memory|speed]
 //!
 //! `--asset-mode memory|speed` (measurement only, default memory; docs/spec/c-abi.md §5.6) builds the engine in that load mode (`Engine::new_with_mode`):
@@ -23,6 +23,9 @@
 //! `--packimg-bin FILE` (measurement only, docs/spec/pack-layer-binary.md §6; needs the two above) reads the layer of the default packs from that `.sjpk`
 //! instead of building it from data/packs; other `--packs` and a file that fails a check end the run with the check's name. Every run prints
 //! `packimg: source=mmap`, `mixed` or `text` on stderr, after `capped:`.
+//! `--load-derived-bin FILE` (measurement only, docs/spec/load-derived-binary.md §5; needs `--lexicon-bin`) takes the reading table and the checks of the
+//! word-boost tables from that `.sjld` instead of working them out from data/lexicon; a file that fails a check ends the run with the check's name. Every
+//! run prints `reading: source=file` or `text`, then `word-boost: source=file`, `text`, `mixed` or `none` on stderr, after `packimg:`.
 //! `--lmidx-bin FILE` (measurement only, docs/spec/models.md §2.4) maps the n-gram model's word offsets and back-off weights from that `.sjli`
 //! instead of the file beside the model, if any; every element is checked against the model and a file that fails ends the run with the check's name.
 //!
@@ -122,6 +125,7 @@ fn run() -> Result<(), String> {
     let mut level = None::<RerankLevel>;
     let (mut lexicon_bin, mut predidx_bin, mut lmidx_bin, mut engauto_bin) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut packimg_bin = None::<PathBuf>;
+    let mut load_derived_bin = None::<PathBuf>;
     let mut asset_mode = core::engine::AssetMode::MemoryFirst;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -175,6 +179,7 @@ fn run() -> Result<(), String> {
             "--lexicon-bin" => lexicon_bin = Some(PathBuf::from(val()?)),
             "--predidx-bin" => predidx_bin = Some(PathBuf::from(val()?)),
             "--packimg-bin" => packimg_bin = Some(PathBuf::from(val()?)),
+            "--load-derived-bin" => load_derived_bin = Some(PathBuf::from(val()?)),
             "--lmidx-bin" => lmidx_bin = Some(PathBuf::from(val()?)),
             "--engauto-bin" => engauto_bin = Some(PathBuf::from(val()?)),
             "--asset-mode" => asset_mode = cli::replay::parse_asset_mode(&val()?)?,
@@ -309,6 +314,12 @@ fn run() -> Result<(), String> {
     if packimg_bin.as_deref().is_some_and(|p| !p.is_file()) {
         return Err("--packimg-bin: file not found".into());
     }
+    if load_derived_bin.is_some() && lexicon_bin.is_none() {
+        return Err("--load-derived-bin needs --lexicon-bin (the file is bound to the mapped lexicon)".into());
+    }
+    if load_derived_bin.as_deref().is_some_and(|p| !p.is_file()) {
+        return Err("--load-derived-bin: file not found".into());
+    }
     if lmidx_bin.as_deref().is_some_and(|p| !p.is_file()) {
         return Err("--lmidx-bin: file not found".into());
     }
@@ -318,6 +329,7 @@ fn run() -> Result<(), String> {
     core::engine::set_lexicon_bin(lexicon_bin.clone());
     core::engine::set_predidx_bin(predidx_bin);
     core::engine::set_packimg_bin(packimg_bin);
+    core::engine::set_load_derived_bin(load_derived_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     core::engine::set_engauto_bin(engauto_bin);
     // The engine's error carries no reason; on a failure the lexicon is loaded once more on its own to name it (`bad lexicon-core.sjlx (Hash)`,
@@ -334,6 +346,8 @@ fn run() -> Result<(), String> {
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
     eprintln!("packimg: source={}", e.packimg_source());
+    eprintln!("reading: source={}", e.reading_source());
+    eprintln!("word-boost: source={}", e.word_boost_source());
     eprintln!("one-syllable: entries={}", e.one_syllable_entries());
     eprintln!("digits: source={}", e.digits_source());
     eprintln!("english_auto: source={}", e.english_auto_source());

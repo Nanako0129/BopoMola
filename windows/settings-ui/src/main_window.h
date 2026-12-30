@@ -114,10 +114,16 @@ private:
     void SetBacktickKey(uint8_t choice);
     void KeepMarksReachable();
     void StartUpdateCheck();
+    void StartInAppUpdate();
+    void CancelInAppUpdate();
+    void PollInAppUpdateTick();
+    void HandleUpdateNowTrigger();
 
     HINSTANCE m_hInstance = nullptr;
     HWND m_hwnd = nullptr;
+    UINT m_updateNowMsg = 0;
     winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_updatePollTimer{nullptr};
     winrt::Microsoft::UI::Xaml::Window m_window{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid m_rootGrid{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::NavigationView m_navView{nullptr};
@@ -126,12 +132,16 @@ private:
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 
     AppState m_state;
+    InAppUpdateProgress m_inAppUpdate;
     UserWordsPtr m_userWords;
     // Where the user wants to go from page 6 while it still waits for something: a page, or kCloseWindow.
     std::optional<int> m_leaveUserWordsTo;
     int m_activePage = -1;
     bool m_syncing = false;
     bool m_checkingUpdate = false;
+    bool m_updatingInApp = false;
+    // Set when HandleUpdateNowTrigger() had to defer leaving kUserWordsPage until an in-flight user-words op finishes.
+    bool m_pendingInAppUpdate = false;
     bool m_dialogOpen = false;
     bool m_importingShuangpin = false;
     // Set when "恢復預設" could not delete every custom scheme file: keeps the reset button enabled for a retry.
@@ -217,9 +227,14 @@ private:
         // Page 5
         ToggleBinding autoCheckToggle{};
         ToggleBinding notifyToggle{};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox intervalCombo{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock updateStatus{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button checkNowBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button downloadBtn{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ProgressBar updateProgress{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Button updateCancelBtn{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::HyperlinkButton updateFallbackLink{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock updateInAppNote{nullptr};
 
         // Page 6
         winrt::Microsoft::UI::Xaml::Controls::StackPanel uwNotices{nullptr};

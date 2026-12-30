@@ -48,7 +48,7 @@ Get-FileHash .\bopomola-<版本>-x64-setup.exe -Algorithm SHA256
 
 ### 目前功能範圍
 
-Windows 版內附預編譯主詞庫、它的預測索引與預設詞包（`lexicon-core.sjlx`、`predidx-core.sjpi`、`packs-default.sjpk`）、語言與語意重排模型，以及九組選用詞包（動漫、經典台詞、資訊、迷因、美妝、醫學、法律、命理與占星、動畫迷因台詞；預設啟用動漫、資訊、迷因與美妝）；支援預設開啟的中英混打、中英自動空格（可於「善解輸入法設定」調整），以及縮寫展開、預測列與本機選字學習（可於設定查看狀態或清除；完整規格見 `docs/spec/windows-tip.md`）。
+Windows 版內附預編譯主詞庫、它的預測索引、預設詞包與讀音表（`lexicon-core.sjlx`、`predidx-core.sjpi`、`packs-default.sjpk`、`load-derived.sjld`）、語言與語意重排模型，以及九組選用詞包（動漫、經典台詞、資訊、迷因、美妝、醫學、法律、命理與占星、動畫迷因台詞；預設啟用動漫、資訊、迷因與美妝）；支援預設開啟的中英混打、中英自動空格（可於「善解輸入法設定」調整），以及縮寫展開、預測列與本機選字學習（可於設定查看狀態或清除；完整規格見 `docs/spec/windows-tip.md`）。
 
 ### 隱私
 

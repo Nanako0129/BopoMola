@@ -490,6 +490,70 @@ impl Learner {
         }
         self.find(NEWWORD, reading, word).map(|i| decayed(&self.records[i], today))
     }
+    /// Every new word of `reading` with decayed weight ≥ `PRUNE_FLOOR`, heaviest first: `(word, decayed_weight, stored_weight, last_used_day)`.
+    pub(crate) fn new_words_detailed(&self, reading: &[String], today: i64) -> Vec<(&str, f64, f64, i64)> {
+        if self.new_count == 0 {
+            return Vec::new();
+        }
+        let mut v: Vec<(&str, f64, f64, i64)> = self
+            .new_records(reading)
+            .filter_map(|r| {
+                let w = decayed(r, today);
+                (w >= PRUNE_FLOOR).then_some((r.word.as_str(), w, r.weight, r.day))
+            })
+            .collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        v
+    }
+    /// Distinct readings recorded for `word`, excluding `EN_PREFIX` and records decayed below `PRUNE_FLOOR`.
+    pub(crate) fn readings_of_word(&self, word: &str, today: i64) -> Vec<&[String]> {
+        let mut out: Vec<&[String]> = Vec::new();
+        for r in &self.records {
+            if r.word == word && !r.context.starts_with(EN_PREFIX) && decayed(r, today) >= PRUNE_FLOOR {
+                let rs = r.reading.as_slice();
+                if !out.contains(&rs) {
+                    out.push(rs);
+                }
+            }
+        }
+        out
+    }
+    /// Exact same lookup order and filtering as `lookup`, also returning each winner record's `(stored_weight, day)`.
+    pub(crate) fn lookup_detailed(&self, context: &str, reading: &[String], today: i64) -> (Level, Vec<(&str, f64, f64, i64)>) {
+        let Some(ix) = self.index.get(reading) else { return (Level::Global, Vec::new()) };
+        let last = context.chars().next_back().filter(|_| context != SENTINEL && context != GLOBAL && !context.starts_with(NEXT_PREFIX));
+        let levels: [(Level, &dyn Fn(&str) -> bool); 3] = [
+            (Level::Exact, &|c| c == context),
+            (Level::LastChar, &|c| last.is_some_and(|l| c != SENTINEL && c != GLOBAL && !c.starts_with(NEXT_PREFIX) && !c.starts_with(EN_PREFIX) && c.chars().next_back() == Some(l))),
+            (Level::Global, &|c| c == GLOBAL),
+        ];
+        for (lv, level) in levels {
+            let single_barred = lv == Level::LastChar;
+            let mut hits: Vec<(&str, f64, f64, i64)> = Vec::new();
+            for &i in ix {
+                let r = &self.records[i];
+                let w = decayed(r, today);
+                if w < ACTIVE || !level(&r.context) || (single_barred && is_single(&r.word)) {
+                    continue;
+                }
+                match hits.iter_mut().find(|h| h.0 == r.word) {
+                    Some(h) => {
+                        if w > h.1 {
+                            h.1 = w;
+                            h.2 = r.weight;
+                            h.3 = r.day;
+                        }
+                    }
+                    None => hits.push((r.word.as_str(), w, r.weight, r.day)),
+                }
+            }
+            if !hits.is_empty() {
+                hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(b.0)));
+                return (lv, hits);
+            }
+        }
+        (Level::Global, Vec::new())
+    }
     /// Day of the new word (reading, word)'s record; `None` without one.
     pub fn new_word_day(&self, reading: &[String], word: &str) -> Option<i64> {
         if self.new_count == 0 {

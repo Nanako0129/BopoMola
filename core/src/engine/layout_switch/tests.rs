@@ -799,7 +799,8 @@ fn one_engine_through_every_pair_equals_engines_built_from_the_files() {
 }
 
 /// The words of the user stay as they are through every pair: one whose removal did not get to the file stays out of use (a new engine would read it
-/// again), and Hanyu Pinyin reads none but keeps them.
+/// again). Without an LM loaded (`with_lexicon`), Hanyu Pinyin has no pattern index so it keeps them without showing candidates (with an LM, see
+/// `engine_user_words_decode::pinyin_is_unchanged` and `pinyin_compose::pinyin_user_words_*`).
 #[test]
 fn the_words_of_the_user_stay_through_a_switch() {
     use Layout::*;
@@ -1144,6 +1145,7 @@ const MADE: &[Made] = &[
     /* 32 a word of the user removed, then chosen where the lexicon has it */ made(BACK, &[(OWN_WORD, 1), ("prediction", 0)], "", "ej/ n ↓⊠", "ej/ n ↓2\n"),
     /* 33 something marked */ made(BACK, &[("user_word_marking", 1)], "", "su3cl3⇤", ""),
     /* 34 a pick that read a sound otherwise, then a word added by a mark */ made(BACK, &[(OWN_WORD, 1), ("user_word_marking", 1), ("fuzzy", 15), ("prediction", 0)], "", "vm,6n/ ↓4", "su3cl3⇤⇤\n\n"),
+    /* 35 adjacent-key slips turned off over a syllable only the rows above and below read */ made(BACK, &[("fuzzy", 16)], "", "so ⓕ", "su3"),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1165,7 +1167,7 @@ const NO_MODEL: &str = "no model";
 /// In place of a setting: the user has added 公私, which the lexicon has behind 公司.
 const OWN_WORD: &str = "own word";
 
-/// A key script: keycaps, capitals for Shift, a few signs for the function keys, and `ⓐ` for leaving the ASCII state.
+/// A key script: keycaps, capitals for Shift, a few signs for the function keys, `ⓐ` for leaving the ASCII state and `ⓕ` for turning fuzzy input off.
 fn script(keys: &str) -> Vec<Act> {
     let key = |c: char| match c {
         ' ' => Key::new(KeyKind::Space),
@@ -1180,7 +1182,13 @@ fn script(keys: &str) -> Vec<Act> {
         c if c.is_ascii_uppercase() => Key::ch(c.to_ascii_lowercase(), MOD_SHIFT),
         c => Key::ch(c, 0),
     };
-    keys.chars().map(|c| if c == 'ⓐ' { Act::Set(setting("ascii"), 0) } else { Act::Key(key(c)) }).collect()
+    keys.chars()
+        .map(|c| match c {
+            'ⓐ' => Act::Set(setting("ascii"), 0),
+            'ⓕ' => Act::Set(setting("fuzzy"), 0),
+            c => Act::Key(key(c)),
+        })
+        .collect()
 }
 
 /// One short life: typed in one layout, switched once or twice (then back where it was), typed on. `keep` keeps a field from being reset: its value is
@@ -1341,6 +1349,7 @@ pub(in crate::engine) const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("free", |e| !e.free.is_empty()),
     ("held", |e| !e.held.is_empty()),
     ("scores_stale", |e| e.scores_stale),
+    ("slips_held", |e| e.slips_held),
     ("flypy_cache", |e| !e.flypy_cache.is_empty()),
     ("barred", |e| !e.barred.is_empty()),
     ("tray", |e| e.tray.is_some()),
@@ -1368,6 +1377,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("path", Expect::Noticed(10021)),
     ("unigram_spans", Expect::Same(&[10006], "read only with a composition, and the first decode of one writes it again")),
     ("syls", Expect::Noticed(10005)),
+    ("slips_held", Expect::Same(&[10035], "the first syllable of the next composition clears it before anything reads it")),
     ("cursor", Expect::Noticed(10005)),
     ("pend", Expect::Noticed(10000)),
     ("pend_tone", Expect::Noticed(10000)),

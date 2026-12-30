@@ -19,7 +19,7 @@ in this script.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
       <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon, data\lm\bigram.sjlm, kn.sjkn and classes.sjc (each checked against
       its data\*.sha256 first) and <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5; SJLM0002 embeds its own index, so no bigram.sjli),
-      and from those and data\packs <dir>\bin\packs-default.sjpk (docs/spec/pack-layer-binary.md §6)
+      and from those and data\packs <dir>\bin\packs-default.sjpk (docs/spec/pack-layer-binary.md §6) and <dir>\bin\load-derived.sjld (docs/spec/load-derived-binary.md §5)
       (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
 
   build-msi.ps1 arm64x-tip -Out <file.dll> -Arm64Lib <lib> -Arm64EcLib <lib> -Res <res> -Arm64Def <def> -EcDef <def>
@@ -29,7 +29,7 @@ in this script.
   build-msi.ps1 msi -Bin <dir> [-WinuiPayload <dir>] -Out <file.msi> [-Arch x64|arm64] [-Variant A|T] [-Source <wxs>] [-SkipValidation]
       Prints and checks the WiX version (the runner's WiX 3, at least 3.14.1), writes the generated files (CC-BY-SA-4.0-attribution.txt
       and winui-payload.wxs; the two dialog bitmaps are windows/installer/assets/*.bmp, made by gen-msi-bitmaps.py, and the icons are WiX's own) into the work folder, and runs candle (-arch $Arch) and light
-      (zh-TW, -sice:ICE43 -sice:ICE57 for the per-machine Start Menu shortcut; plus -sice:ICE80 when -Arch arm64 because WiX 3.14
+      (zh-TW, -sice:ICE33 -sice:ICE43 -sice:ICE57 for the CToastActivator LocalServer32 registry row and per-machine Start Menu shortcut; plus -sice:ICE80 when -Arch arm64 because WiX 3.14
       darice.cub predates ARM64; every other ICE on, including ICE63). -WinuiPayload defaults to <Bin>\..\winui when that folder exists.
       The version is SHANJIE_VERSION and nothing else (MAJOR.MINOR.PATCH within the MSI limits 255.255.65535); without it the build fails.
       When -SkipValidation is not set, any ICE\d+ warning other than ICE61 fails the build. -Source and -SkipValidation (light -sval) are for the check's broken
@@ -419,8 +419,12 @@ if ($Stage -eq 'binaries') {
     # An engine that cannot use it builds the same layer from the pack files without a word, so check-msi.ps1 rebuilds it to compare and loads it.
     Copy-Item -LiteralPath (Join-Path $binDir 'predidx-core.sjpi') -Destination $predSrc -Force
     Invoke-Checked (Get-EvalCli $Repo) @('packimg', 'build', '--lexicon', $predSrc, '--packs', (Join-Path $Repo 'data\packs'), '--lm', $bigram, '--out', (Join-Path $binDir 'packs-default.sjpk'))
+    # The reading table of that lexicon and the checks of the word-boost tables (docs/spec/load-derived-binary.md §5). Without it every start of the host reads the 32 MB
+    # of bopomola-data.txt three times and nothing says so, so check-msi.ps1 rebuilds it to compare and loads it.
+    Invoke-Checked (Get-EvalCli $Repo) @('loadderived', 'build', '--lexicon', $predSrc, '--packs', (Join-Path $Repo 'data\packs'), '--out', (Join-Path $binDir 'load-derived.sjld'))
     Remove-Item -LiteralPath $predSrc -Recurse -Force
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'packs-default.sjpk')), 'packs-default.sjpk'
+    '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'load-derived.sjld')), 'load-derived.sjld'
     return
 }
 
@@ -491,7 +495,7 @@ if ($Stage -eq 'setup') {
 # ---- msi ----
 if (-not $Bin) { throw '-Bin is required for the msi stage' }
 $binDir = (Resolve-Path $Bin).Path
-$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'english-auto.sjea', 'predidx-core.sjpi', 'packs-default.sjpk')
+$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'english-auto.sjea', 'predidx-core.sjpi', 'packs-default.sjpk', 'load-derived.sjld')
 foreach ($f in $requiredBin) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $f) -PathType Leaf)) { throw "missing $f in $binDir" }
 }
@@ -685,11 +689,13 @@ $winuiObj = Join-Path $work 'winui-payload.wixobj'
 Invoke-Checked $candle (@('-nologo', '-arch', $Arch) + $ext + @("-dVariant=$Variant", "-dVersion=$version", "-dRepo=$Repo", "-dBin=$binDir", "-dGen=$gen", '-out', $wixobj, $Source))
 Invoke-Checked $candle (@('-nologo', '-arch', $Arch) + $ext + @('-out', $winuiObj, $winuiWxs))
 # WiX 3.14 darice.cub classifies ProgramMenuFolder as a per-user directory regardless of InstallScope="perMachine", so a per-machine
-# non-advertised Start Menu shortcut with zero HKCU registry rows triggers ICE43 and ICE57. Suppress only those two (never -sval on
-# shipping builds); check-msi.ps1 enforces the closed-world Directory/Component/Shortcut/Package/Property backstop.
+# non-advertised Start Menu shortcut with zero HKCU registry rows triggers ICE43 and ICE57; and CToastActivator registers its
+# HKLM\SOFTWARE\Classes\CLSID\{...}\LocalServer32 row via RegistryValue (not the advertised Class table), triggering ICE33.
+# Suppress only those three (never -sval on shipping builds); check-msi.ps1 enforces the closed-world Directory/Component/Shortcut/
+# ShortcutProperty/Registry/Package/Property backstop.
 # On -Arch arm64, WiX 3.14 darice.cub also triggers ICE80 because it predates ARM64 packages when checking 64-bit components and ProgramFiles64Folder;
 # suppress ICE80 only for arm64 (ICE63 and all other ICEs stay fatal), and check-msi.ps1 verifies MSI SummaryInformation PID_TEMPLATE, Win64="yes" and PE AA64 headers.
-$lightArgs = @('-nologo') + $ext + @('-cultures:zh-TW', '-sice:ICE43', '-sice:ICE57')
+$lightArgs = @('-nologo') + $ext + @('-cultures:zh-TW', '-sice:ICE33', '-sice:ICE43', '-sice:ICE57')
 if ($Arch -eq 'arm64') { $lightArgs += '-sice:ICE80' }
 if ($SkipValidation) { $lightArgs += '-sval' }
 $lightOut = & $light @($lightArgs + @('-out', $msi, $wixobj, $winuiObj)) 2>&1

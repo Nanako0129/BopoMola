@@ -7,6 +7,9 @@
 //!   same keyboard row (symbol keys of the standard layout only) and re-composing the keys through the composer's columns
 //!   (docs/spec/keys-and-composition.md §3.1: a key fills its own column, a second key of the same column replaces) shows some reading; the table maps
 //!   that shown reading to the lexicon syllables it may have come from.
+//! * the rows above and below (`Vertical`, bit 4 too): the same slip with a neighbour in the keyboard row above or below, keys being where an ANSI keyboard
+//!   has them (`key_neighbours`). A table of its own, built when bit 4 first meets an unknown syllable (or by `Engine::respell_unread`, as its last resort): only shown readings the lexicon lacks, without the
+//!   syllables the same-row table already gives.
 //! * one symbol (bit 5, docs/spec/decoder.md §6.2): replace one symbol of a lexicon syllable by any other symbol of the same column
 //!   (initial, medial or final; tone kept, no column added or dropped); a result that is no lexicon syllable maps to the syllables it may have come from.
 
@@ -24,13 +27,60 @@ pub const FUZZY_ALL: u32 = FUZZY_SOUND | FUZZY_ADJACENT | FUZZY_ONE_SYM;
 /// no small model and no Kneser-Ney, and let a tolerant common word cover the typed reading); the adjacent-key value is the research's.
 pub const DELTA_SOUND: f64 = 2.5;
 pub const DELTA_ADJACENT: f64 = 2.0;
+/// A slip into the row above or below: a wider net than the same row (up to four more keys), a tighter one than any symbol of the column.
+pub const DELTA_ADJACENT_VERTICAL: f64 = 2.25;
 /// One-symbol slips: as the sound pairs (a wider net than the adjacent keys, so no cheaper than them).
 pub const DELTA_ONE_SYM: f64 = 2.5;
 /// Words kept from the one-symbol readings of a one-syllable span (a multi-syllable span keeps `PER_KEY`): an unknown syllable alone has up to 25 readings.
 pub const ONE_SYM_SINGLE_TOTAL: usize = 24;
 
-/// Keyboard rows (docs/spec/decoder.md §6.2): a key's neighbours are the keys left and right in its row.
+/// Keyboard rows (docs/spec/decoder.md §6.2), the one place the core has the keyboard's shape: a key's neighbours are the keys left and right in its
+/// row, and those above and below it (`key_neighbours`).
 const ROWS: [&str; 4] = ["1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"];
+
+/// The keys next to `key`: (left and right in its row, those it touches in the rows above and below). Each row of an ANSI keyboard starts between a quarter
+/// and half a key further right than the one above it, so key `i` of a row touches keys `i` and `i + 1` of the row above and `i - 1` and `i` of the row below.
+pub(crate) fn key_neighbours(key: char) -> (Vec<char>, Vec<char>) {
+    let Some((r, i)) = ROWS.iter().enumerate().find_map(|(r, row)| row.find(key).map(|i| (r, i))) else { return (Vec::new(), Vec::new()) };
+    let at = |r: Option<usize>, i: Option<usize>| Some(*ROWS.get(r?)?.as_bytes().get(i?)? as char);
+    let (up, down, left) = (r.checked_sub(1), Some(r + 1), i.checked_sub(1));
+    let row = [at(Some(r), left), at(Some(r), Some(i + 1))];
+    let vertical = [at(up, Some(i)), at(up, Some(i + 1)), at(down, left), at(down, Some(i))];
+    (row.into_iter().flatten().collect(), vertical.into_iter().flatten().collect())
+}
+
+/// Where the readings of a syllable the lexicon lacks come from (docs/spec/decoder.md §6.3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Slip {
+    /// A key left or right of the one meant (bit 4).
+    Row,
+    /// A key above or below it (bit 4).
+    Vertical,
+    /// Any other symbol of the column (bit 5).
+    OneSym,
+}
+
+impl Slip {
+    /// The sources read under `flags`, in order; a later one gives only what the earlier ones do not. Without bits 4 and 5 the same-row table is still read:
+    /// the bits decide what is accepted when typed, and what was accepted before the switch went off has to keep its reading.
+    pub(crate) fn layers(flags: u32) -> &'static [Slip] {
+        match (flags & FUZZY_ADJACENT != 0, flags & FUZZY_ONE_SYM != 0) {
+            (false, false) => &[Slip::Row],
+            (false, true) => &[Slip::OneSym],
+            (true, false) => &[Slip::Row, Slip::Vertical],
+            (true, true) => &[Slip::Row, Slip::Vertical, Slip::OneSym],
+        }
+    }
+
+    /// Taken off the score of a word read through this source.
+    pub(crate) fn delta(self) -> f64 {
+        match self {
+            Slip::Row => DELTA_ADJACENT,
+            Slip::Vertical => DELTA_ADJACENT_VERTICAL,
+            Slip::OneSym => DELTA_ONE_SYM,
+        }
+    }
+}
 
 fn is_symbol(c: char) -> bool {
     Layout::Standard.key_of_symbol(c).is_some()
@@ -42,19 +92,37 @@ fn column(sym: char) -> usize {
     Layout::Standard.symbol_of(key).map_or(2, |x| x.0)
 }
 
-/// Symbol -> the symbols on the standard-layout keys left and right of its key (tone keys and non-symbol keys dropped).
-fn neighbours() -> HashMap<char, Vec<char>> {
+/// Symbol -> the symbols on the standard-layout keys next to its key (tone keys and non-symbol keys dropped): left and right, or above and below.
+fn neighbours(vertical: bool) -> HashMap<char, Vec<char>> {
     let sym = |k: char| Layout::Standard.symbol_of(k).map(|x| x.1);
-    let mut out = HashMap::new();
-    for row in ROWS {
-        let keys: Vec<char> = row.chars().collect();
-        for (i, &k) in keys.iter().enumerate() {
-            let Some(s) = sym(k) else { continue };
-            let near: Vec<char> = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| keys.get(j).and_then(|&c| sym(c))).collect();
-            out.insert(s, near);
+    let near = |k: char| if vertical { key_neighbours(k).1 } else { key_neighbours(k).0 };
+    ROWS.iter().flat_map(|r| r.chars()).filter_map(|k| Some((sym(k)?, near(k).into_iter().filter_map(sym).collect()))).collect()
+}
+
+/// Shown reading -> the syllables of `single` one symbol key of which, replaced by a neighbour in `near`, shows it.
+fn shown_by(names: &[String], single: &HashSet<u32>, near: &HashMap<char, Vec<char>>) -> BTreeMap<String, BTreeSet<u32>> {
+    let mut shown: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for (id, n) in names.iter().enumerate().filter(|(id, _)| single.contains(&(*id as u32))) {
+        let (keys, tone) = split(n);
+        for i in 0..keys.len() {
+            for &nb in near.get(&keys[i]).into_iter().flatten() {
+                let mut k = keys.clone();
+                k[i] = nb;
+                let s = compose(&k) + &tone;
+                if s != *n {
+                    shown.entry(s).or_default().insert(id as u32);
+                }
+            }
         }
     }
-    out
+    shown
+}
+
+/// The ids, sorted by name.
+fn by_name(names: &[String], ids: impl IntoIterator<Item = u32>) -> Box<[u32]> {
+    let mut v: Vec<u32> = ids.into_iter().collect();
+    v.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
+    v.into_boxed_slice()
 }
 
 /// Splits a syllable into its symbols and its tone marks (everything else, in order).
@@ -92,11 +160,6 @@ pub struct Tolerance {
 impl Tolerance {
     /// `single`: the ids of the syllables that have a one-syllable entry; only they are adjacent-key alternatives.
     pub(crate) fn build(names: &[String], single: &HashSet<u32>) -> Tolerance {
-        let by_name = |ids: BTreeSet<u32>| -> Box<[u32]> {
-            let mut v: Vec<u32> = ids.into_iter().collect();
-            v.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
-            v.into_boxed_slice()
-        };
         let mut sound = vec![HashMap::new()];
         for pairs in 1..=FUZZY_SOUND {
             let mut groups: HashMap<String, BTreeSet<u32>> = HashMap::new();
@@ -108,26 +171,12 @@ impl Tolerance {
                 for &id in &group {
                     let mut others = group.clone();
                     others.remove(&id);
-                    table.insert(id, by_name(others));
+                    table.insert(id, by_name(names, others));
                 }
             }
             sound.push(table);
         }
-        let near = neighbours();
-        let mut shown: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-        for (id, n) in names.iter().enumerate().filter(|(id, _)| single.contains(&(*id as u32))) {
-            let (keys, tone) = split(n);
-            for i in 0..keys.len() {
-                for &nb in near.get(&keys[i]).into_iter().flatten() {
-                    let mut k = keys.clone();
-                    k[i] = nb;
-                    let s = compose(&k) + &tone;
-                    if s != *n {
-                        shown.entry(s).or_default().insert(id as u32);
-                    }
-                }
-            }
-        }
+        let shown = shown_by(names, single, &neighbours(false));
         // One symbol replaced by any other of its column. A result the lexicon has is no unknown syllable and gets no entry.
         let all: HashSet<&str> = names.iter().map(String::as_str).collect();
         let symbols: Vec<char> = ROWS.iter().flat_map(|r| r.chars()).filter_map(|k| Layout::Standard.symbol_of(k).map(|x| x.1)).collect();
@@ -145,7 +194,7 @@ impl Tolerance {
                 }
             }
         }
-        Tolerance { sound, adjacent: shown.into_iter().map(|(s, ids)| (s, by_name(ids))).collect(), one_sym: one.into_iter().map(|(s, ids)| (s, by_name(ids))).collect() }
+        Tolerance { sound, adjacent: shown.into_iter().map(|(s, ids)| (s, by_name(names, ids))).collect(), one_sym: one.into_iter().map(|(s, ids)| (s, by_name(names, ids))).collect() }
     }
 
     /// Alternatives of syllable `id` with the pairs in `flags` (bits 0-3) enabled.
@@ -158,18 +207,38 @@ impl Tolerance {
         self.adjacent.get(shown).map_or(&[], |b| b)
     }
 
-    /// (entries, SHA-256) of the whole one-symbol table as `unknown<TAB>alt1,alt2,...` lines, the lines sorted by UTF-8 bytes (the alternatives are
-    /// already in name order). `digest_one_sym` in reference/proto/test_fuzzy_ref.py computes the same text; both tests assert the same constant.
-    #[cfg(test)]
-    fn one_sym_digest(&self, names: &[String]) -> (usize, String) {
-        let mut lines: Vec<String> = self.one_sym.iter().map(|(k, v)| format!("{k}\t{}\n", v.iter().map(|&i| names[i as usize].as_str()).collect::<Vec<_>>().join(","))).collect();
-        lines.sort();
-        (lines.len(), crate::eval::sha256_hex(lines.concat().as_bytes()))
-    }
-
     /// Lexicon syllables an unknown reading may have come from by one symbol replaced within its column.
     pub(crate) fn one_sym(&self, shown: &str) -> &[u32] {
         self.one_sym.get(shown).map_or(&[], |b| b)
+    }
+}
+
+/// The slips into the row above or below (bit 4). Apart from `Tolerance`, so that decoding without bit 4 never builds it.
+pub(crate) struct Vertical {
+    /// Unknown syllable -> the lexicon syllables it may have been typed from with a key above or below, those `Tolerance::adjacent` has left out, sorted by name.
+    table: HashMap<String, Box<[u32]>>,
+}
+
+impl Vertical {
+    /// `names` and `single` as in `Tolerance::build`; `tol` is the one built from them.
+    pub(crate) fn build(names: &[String], single: &HashSet<u32>, tol: &Tolerance) -> Vertical {
+        let all: HashSet<&str> = names.iter().map(String::as_str).collect();
+        let table = shown_by(names, single, &neighbours(true))
+            .into_iter()
+            .filter(|(s, _)| !all.contains(s.as_str()))
+            .map(|(s, ids)| {
+                let row = tol.adjacent(&s);
+                let ids = by_name(names, ids.into_iter().filter(|id| !row.contains(id)));
+                (s, ids)
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        Vertical { table }
+    }
+
+    /// Lexicon syllables an unknown reading may have been typed from with a key above or below.
+    pub(crate) fn get(&self, shown: &str) -> &[u32] {
+        self.table.get(shown).map_or(&[], |b| b)
     }
 }
 
@@ -237,7 +306,7 @@ mod tests {
         let name = |r: &[u32]| r.iter().map(|&i| l.syl_names()[i as usize].as_str()).collect::<Vec<_>>().join("-");
         let readings = |v: &[&str], flags: u32| {
             let syls = s(v);
-            l.tolerant_readings(&l.ids(&syls), &syls, flags, &[], false).iter().map(|r| name(r)).collect::<Vec<_>>()
+            l.tolerant_readings(&l.ids(&syls), &syls, flags, &[], 0).iter().map(|r| name(r)).collect::<Vec<_>>()
         };
         // ㄅㄩ is not a lexicon syllable (ㄅㄝ typed with ㄝ as its neighbour ㄩ); ㄗ beside it is legal and stays, even with every flag on.
         assert_eq!(readings(&["ㄅㄩ", "ㄗ"], FUZZY_ALL), ["ㄅㄝ-ㄗ"]);
@@ -266,49 +335,93 @@ mod tests {
         assert_eq!(packed.one_sym_alts("ㄆㄚ"), ["ㄉㄚ"]);
     }
 
-    /// The flags a decode reads under one table or the other (`Lexicon::tolerant_readings`): without bit 5 (0, 16, any sound bits) only the adjacent table, and
-    /// never the one-symbol one; bit 5 alone only the one-symbol one; both bits the adjacent one first and, as the second source, the one-symbol syllables it does not hold.
+    /// The sources a decode reads under the flags (`Lexicon::tolerant_readings`), in order: without bits 4 and 5 (0, any sound bits) only the same-row table; bit 4
+    /// the same row, then the rows above and below; bit 5 alone only the one-symbol table; both bits all three, each giving only what those before it do not.
     #[test]
     fn the_flags_choose_the_table_an_unknown_syllable_is_read_through() {
-        // ㄅㄩ: adjacent ㄅㄧㄝ (ㄝ typed as its neighbour ㄩ), one-symbol ㄅㄧ and ㄅㄨ.
+        // ㄅㄩ: same row ㄅㄧㄝ (ㄝ typed as its neighbour ㄩ), the row above ㄅㄨ (ㄨ is over ㄩ), one-symbol ㄅㄧ and ㄅㄨ.
         let l = lex(&["ㄅㄧㄝ", "ㄅㄧ", "ㄅㄨ", "ㄅㄚ"]);
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let name = |r: &[u32]| r.iter().map(|&i| l.syl_names()[i as usize].as_str()).collect::<Vec<_>>().join("-");
         let syls = s(&["ㄅㄩ"]);
-        let read = |flags: u32, extra: bool| l.tolerant_readings(&l.ids(&syls), &syls, flags, &[], extra).iter().map(|r| name(r)).collect::<Vec<_>>();
-        for flags in [0, FUZZY_ADJACENT, FUZZY_SOUND] {
-            assert_eq!(read(flags, false), ["ㄅㄧㄝ"], "flags {flags}: adjacent only, never one_sym");
-            assert!(read(flags, true).is_empty(), "flags {flags}: no second source");
+        let read = |flags: u32, nth: usize| l.tolerant_readings(&l.ids(&syls), &syls, flags, &[], nth).iter().map(|r| name(r)).collect::<Vec<_>>();
+        let sources = |flags: u32| (0..4).map(|nth| read(flags, nth)).take_while(|r| !r.is_empty()).collect::<Vec<_>>();
+        for flags in [0, FUZZY_SOUND] {
+            assert_eq!(sources(flags), [["ㄅㄧㄝ"]], "flags {flags}: the same row only");
         }
-        assert_eq!(read(FUZZY_ONE_SYM, false), ["ㄅㄧ", "ㄅㄨ"], "bit 5 alone: one_sym only");
-        assert!(read(FUZZY_ONE_SYM, true).is_empty());
-        assert_eq!(read(FUZZY_ONE_SYM | FUZZY_ADJACENT, false), ["ㄅㄧㄝ"], "both: adjacent first");
-        assert_eq!(read(FUZZY_ONE_SYM | FUZZY_ADJACENT, true), ["ㄅㄧ", "ㄅㄨ"], "both: then the one-symbol ones the adjacent table does not hold");
+        for flags in [FUZZY_ADJACENT, FUZZY_ADJACENT | FUZZY_SOUND] {
+            assert_eq!(sources(flags), [["ㄅㄧㄝ"], ["ㄅㄨ"]], "flags {flags}: the same row, then above and below; never one_sym");
+        }
+        assert_eq!(sources(FUZZY_ONE_SYM), [["ㄅㄧ", "ㄅㄨ"]], "bit 5 alone: one_sym only");
+        assert_eq!(sources(FUZZY_ALL), [["ㄅㄧㄝ"], ["ㄅㄨ"], ["ㄅㄧ"]], "both: the one-symbol ones that neither table before holds come last");
     }
 
-    /// With both bits a syllable both tables hold is read once, through the adjacent table; the second source has only the rest. ㄋㄚ is no lexicon
+    /// The keys an ANSI keyboard has next to a key are those whose centres lie at most 1.25 key widths away, with each row's first key where it is there.
+    #[test]
+    fn the_neighbours_are_the_keys_an_ansi_keyboard_puts_next_to_each_other() {
+        const LEFT: [f64; 4] = [1.0, 1.5, 1.75, 2.25];
+        let keys: Vec<(char, f64, i32)> = ROWS.iter().zip(LEFT).zip(0..).flat_map(|((row, x), r)| row.chars().zip(0..).map(move |(k, i)| (k, x + f64::from(i), r))).collect();
+        for &(k, x, r) in &keys {
+            let (row, vertical) = key_neighbours(k);
+            let near = |same: bool| keys.iter().filter(|&&(n, a, b)| n != k && (b == r) == same && (a - x).hypot(f64::from(b - r)) <= 1.25 + 1e-9).map(|x| x.0).collect::<BTreeSet<_>>();
+            assert_eq!(row.into_iter().collect::<BTreeSet<_>>(), near(true), "{k}: left and right");
+            assert_eq!(vertical.into_iter().collect::<BTreeSet<_>>(), near(false), "{k}: above and below");
+        }
+        assert_eq!(key_neighbours('?'), (vec![], vec![]), "no key of the four rows");
+        let near = neighbours(true);
+        assert_eq!(near[&'ㄧ'].iter().copied().collect::<BTreeSet<_>>(), BTreeSet::from(['ㄚ', 'ㄘ', 'ㄨ']));
+        assert!(near.iter().all(|(a, n)| n.iter().all(|b| near[b].contains(a))), "next to each other both ways");
+    }
+
+    /// The rows above and below have a table of their own: unknown readings only, without what the same-row table gives, and only syllables with a one-syllable
+    /// entry. The same examples as `test_vertical_holds_unknown_readings_the_row_table_does_not_explain` in reference/proto/test_fuzzy_ref.py.
+    #[test]
+    fn the_rows_above_and_below_have_a_table_of_their_own() {
+        let l = lex(&["ㄅㄧㄝ", "ㄅㄨ", "ㄋㄢ", "ㄈㄟ"]);
+        assert_eq!((l.adjacent_alts("ㄅㄩ"), l.vertical_alts("ㄅㄩ")), (vec!["ㄅㄧㄝ"], vec!["ㄅㄨ"]));
+        assert_eq!((l.adjacent_alts("ㄋㄟ"), l.vertical_alts("ㄋㄟ")), (vec![], vec!["ㄈㄟ", "ㄋㄢ"]));
+        assert!(l.vertical_alts("ㄅㄨ").is_empty(), "a syllable the lexicon has gets no entry");
+        let packed = Lexicon::parse("ㄈㄟ-ㄈㄟ 飛飛 -1.0\nㄋㄢ 南 -1.0\n").unwrap();
+        assert_eq!(packed.vertical_alts("ㄋㄟ"), ["ㄋㄢ"]);
+    }
+
+    /// With both bits a syllable both tables hold is read once, through the adjacent table; the one-symbol source has only the rest. ㄋㄚ is no lexicon
     /// syllable: ㄇㄚ typed with ㄇ as its neighbour ㄋ (adjacent, and one-symbol too), ㄅㄚ by another initial (one-symbol only).
     #[test]
     fn a_syllable_both_tables_hold_is_read_through_the_adjacent_one_only() {
         let l = lex(&["ㄇㄚ", "ㄅㄚ"]);
         let syls = vec!["ㄋㄚ".to_string()];
+        let read = |flags, nth| l.tolerant_readings(&l.ids(&syls), &syls, flags, &[], nth);
         let name = |r: Vec<Vec<u32>>| r.iter().map(|r| l.syl_names()[r[0] as usize].clone()).collect::<Vec<_>>();
         let both = FUZZY_ONE_SYM | FUZZY_ADJACENT;
-        assert_eq!(name(l.tolerant_readings(&l.ids(&syls), &syls, both, &[], false)), ["ㄇㄚ"]);
-        assert_eq!(name(l.tolerant_readings(&l.ids(&syls), &syls, both, &[], true)), ["ㄅㄚ"]);
-        assert_eq!(name(l.tolerant_readings(&l.ids(&syls), &syls, FUZZY_ONE_SYM, &[], false)), ["ㄅㄚ", "ㄇㄚ"], "bit 5 alone has both, by name");
+        assert_eq!(name(read(both, 0)), ["ㄇㄚ"]);
+        assert!(read(both, 1).is_empty(), "neither is above or below");
+        assert_eq!(name(read(both, 2)), ["ㄅㄚ"]);
+        assert_eq!(name(read(FUZZY_ONE_SYM, 0)), ["ㄅㄚ", "ㄇㄚ"], "bit 5 alone has both, by name");
     }
 
-    /// docs/spec/decoder.md §6.2: the one-symbol table of the shipped lexicon (base, overlay, sandhi and names rows, no packs), as a whole. The same
-    /// constant is asserted by `test_one_sym_table_of_the_shipped_lexicon_matches_the_rust_digest` in reference/proto/test_fuzzy_ref.py, which builds
-    /// the table with fuzzy_ref.py: that pair of tests is what keeps the two implementations equal row by row.
+    /// (entries, SHA-256) of a whole table as `shown<TAB>alt1,alt2,...` lines, the lines sorted by UTF-8 bytes (the alternatives are already in name order).
+    /// `digest` in reference/proto/test_fuzzy_ref.py computes the same text.
+    fn digest(table: &HashMap<String, Box<[u32]>>, names: &[String]) -> (usize, String) {
+        let mut lines: Vec<String> = table.iter().map(|(k, v)| format!("{k}\t{}\n", v.iter().map(|&i| names[i as usize].as_str()).collect::<Vec<_>>().join(","))).collect();
+        lines.sort();
+        (lines.len(), crate::eval::sha256_hex(lines.concat().as_bytes()))
+    }
+
+    /// docs/spec/decoder.md §6.2: the slip tables of the shipped lexicon (base, overlay, sandhi and names rows, no packs), each as a whole. The same
+    /// constants are asserted by `test_tables_of_the_shipped_lexicon_match_the_rust_digests` in reference/proto/test_fuzzy_ref.py, which builds
+    /// the tables with fuzzy_ref.py: that pair of tests is what keeps the two implementations equal row by row.
     #[test]
-    fn one_symbol_table_of_the_shipped_lexicon_has_the_pinned_digest() {
+    fn tables_of_the_shipped_lexicon_have_the_pinned_digests() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let lex = crate::engine::load_lexicon(&root.join("data/lexicon")).unwrap();
-        let (n, sha) = lex.tol().one_sym_digest(lex.syl_names());
-        assert_eq!((n, sha.as_str()), ONE_SYM_DIGEST);
+        for (what, table, want) in [("the same row", &lex.tol().adjacent, ROW_DIGEST), ("above and below", &lex.vertical().table, VERTICAL_DIGEST), ("one symbol", &lex.tol().one_sym, ONE_SYM_DIGEST)] {
+            let (n, sha) = digest(table, lex.syl_names());
+            assert_eq!((n, sha.as_str()), want, "{what}");
+        }
     }
 
+    const ROW_DIGEST: (usize, &str) = (2956, "da9d4053af237d52c05a7b09b2be328bee85556a9fe7ef441bf94d6cf2981c71");
+    const VERTICAL_DIGEST: (usize, &str) = (2274, "37b4018b96fb8a645f4821f36d9e056b8d9f99e7ffb2a41d86c03d0e3b8599d2");
     const ONE_SYM_DIGEST: (usize, &str) = (3225, "4b845a128b88f064ad5d30d4f123077b62666ff04db893dd635badabf22ec22b");
 }

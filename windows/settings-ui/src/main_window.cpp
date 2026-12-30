@@ -2,6 +2,7 @@
 #include "main_window.h"
 #include "../resource.h"
 
+#include <chrono>
 #include <shobjidl.h>
 
 namespace sj {
@@ -27,9 +28,22 @@ constexpr int kMinWidthDip = 720;
 constexpr int kMinHeightDip = 520;
 
 constexpr int kMemoryPage = 3;
+constexpr int kAboutPage = 5;
 // The page behind 管理… on kMemoryPage: not in the menu, which stays on 選字記憶.
 constexpr int kUserWordsPage = 6;
 constexpr int kCloseWindow = -1;
+
+// Closed preset table matching windows/proto/src/settings.rs UPDATE_CHECK_INTERVAL_PRESETS.
+constexpr std::array<uint32_t, 6> kUpdateIntervalPresets{3600u, 21600u, 86400u, 259200u, 604800u, 2592000u};
+
+int UpdateIntervalIndex(uint32_t secs) noexcept {
+    for (size_t i = 0; i < kUpdateIntervalPresets.size(); ++i) {
+        if (kUpdateIntervalPresets[i] == secs) {
+            return static_cast<int>(i);
+        }
+    }
+    return 2; // 86400 (daily default)
+}
 // Eight rows. Without a height of its own the list would be as high as all its rows, because the page scrolls, and build every one of them (up to 5,000).
 constexpr double kUserWordsListHeight = 320.0;
 // The children are the word, its reading, and the place of the button (FillUserWordsRow). The first column has room for the eight characters of a word.
@@ -186,6 +200,15 @@ MainWindow::MainWindow(HINSTANCE hInstance)
       m_userWords(sj_user_words_new()) {}
 
 MainWindow::~MainWindow() {
+    m_pendingInAppUpdate = false;
+    if (m_updatePollTimer) {
+        m_updatePollTimer.Stop();
+        m_updatePollTimer = nullptr;
+    }
+    if (m_updatingInApp) {
+        sj_settings_cancel_in_app_update();
+        m_updatingInApp = false;
+    }
     if (m_hwnd && m_subclassed) {
         RemoveWindowSubclass(m_hwnd, &MainWindow::SubclassProc, kMinSizeSubclassId);
         m_subclassed = false;
@@ -198,7 +221,19 @@ LRESULT CALLBACK MainWindow::SubclassProc(
     WPARAM wParam,
     LPARAM lParam,
     UINT_PTR uIdSubclass,
-    DWORD_PTR) {
+    DWORD_PTR dwRefData) {
+    auto* self = reinterpret_cast<MainWindow*>(dwRefData);
+    if (self && self->m_updateNowMsg != 0 && msg == self->m_updateNowMsg) {
+        if (self->m_dispatcher) {
+            auto weak = self->weak_from_this();
+            self->m_dispatcher.TryEnqueue([weak]() {
+                if (auto s = weak.lock()) {
+                    s->HandleUpdateNowTrigger();
+                }
+            });
+        }
+        return 0;
+    }
     if (msg == WM_GETMINMAXINFO) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
         const UINT dpi = GetDpiForWindow(hwnd);
@@ -258,7 +293,12 @@ void MainWindow::Initialize() {
             appWindow.Resize({MulDiv(kDefaultWidthDip, scale, 96), MulDiv(kDefaultHeightDip, scale, 96)});
         }
 
-        m_subclassed = SetWindowSubclass(m_hwnd, &MainWindow::SubclassProc, kMinSizeSubclassId, 0) != FALSE;
+        m_updateNowMsg = sj_settings_update_now_msg();
+        m_subclassed = SetWindowSubclass(
+            m_hwnd,
+            &MainWindow::SubclassProc,
+            kMinSizeSubclassId,
+            reinterpret_cast<DWORD_PTR>(this)) != FALSE;
     }
 
     m_rootGrid = muxc::Grid();
@@ -431,9 +471,22 @@ void MainWindow::Initialize() {
             args.Handled(true);
             return;
         }
+        self->m_pendingInAppUpdate = false;
+        // S8-SEC-13: cancel any active in-app download + short join so partial staged files are mark_deleted immediately.
+        if (self->m_updatePollTimer) {
+            self->m_updatePollTimer.Stop();
+            self->m_updatePollTimer = nullptr;
+        }
+        if (self->m_updatingInApp) {
+            sj_settings_cancel_in_app_update();
+            self->m_updatingInApp = false;
+        }
+        if (self->m_hwnd && self->m_subclassed) {
+            RemoveWindowSubclass(self->m_hwnd, &MainWindow::SubclassProc, kMinSizeSubclassId);
+            self->m_subclassed = false;
+        }
         self->m_userWords.reset();
         self->m_hwnd = nullptr;
-        self->m_subclassed = false;
     });
 
     m_rootGrid.ActualThemeChanged([weak](auto&&, auto&&) {
@@ -471,11 +524,15 @@ void MainWindow::Initialize() {
         })),
         true);
 
-    {
-        SyncGuard guard(m_syncing);
-        m_navView.SelectedItem(m_navItems[0]);
+    if (sj_settings_initial_action() == SJ_SETTINGS_ACTION_UPDATE_NOW) {
+        HandleUpdateNowTrigger();
+    } else {
+        {
+            SyncGuard guard(m_syncing);
+            m_navView.SelectedItem(m_navItems[0]);
+        }
+        SelectPage(0);
     }
-    SelectPage(0);
 }
 
 void MainWindow::Show() {
@@ -512,6 +569,7 @@ void MainWindow::SelectPage(int pageIndex) {
     if (pageIndex < 0 || pageIndex > kUserWordsPage) {
         return;
     }
+    m_pendingInAppUpdate = false;
     const bool pageChanged = (m_activePage != pageIndex);
     m_activePage = pageIndex;
     if (pageChanged) {
@@ -839,22 +897,86 @@ void MainWindow::UpdateDynamicControls() {
 
     // Page 5
     setToggleEnabled(m_ctrls.notifyToggle, u.auto_check);
+    if (m_ctrls.intervalCombo) {
+        const int wantIdx = UpdateIntervalIndex(u.check_interval_secs);
+        if (m_ctrls.intervalCombo.SelectedIndex() != wantIdx) {
+            SyncGuard guard(m_syncing);
+            m_ctrls.intervalCombo.SelectedIndex(wantIdx);
+        }
+        m_ctrls.intervalCombo.IsEnabled(u.auto_check);
+    }
     if (m_ctrls.checkNowBtn) {
-        m_ctrls.checkNowBtn.IsEnabled(!m_checkingUpdate);
+        m_ctrls.checkNowBtn.IsEnabled(!m_checkingUpdate && !m_updatingInApp);
     }
     if (m_ctrls.updateStatus) {
         m_ctrls.updateStatus.Text(FormatUpdateStatusText(u, m_checkingUpdate));
     }
+    const bool hasAvail = (u.status == "available" && u.has_available_version);
+    const bool showUpdateBtn = !m_checkingUpdate && !m_updatingInApp && hasAvail;
     if (m_ctrls.downloadBtn) {
-        const bool showDl = !m_checkingUpdate && u.status == "available" && u.has_available_version;
-        m_ctrls.downloadBtn.Visibility(showDl ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-        if (showDl) {
+        m_ctrls.downloadBtn.Visibility(showUpdateBtn ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        m_ctrls.downloadBtn.IsEnabled(showUpdateBtn);
+        if (showUpdateBtn) {
             m_ctrls.downloadBtn.Content(winrt::box_value(winrt::hstring(
-                L"前往下載 " +
+                L"立即更新 " +
                 std::to_wstring(u.avail_major) + L"." +
                 std::to_wstring(u.avail_minor) + L"." +
                 std::to_wstring(u.avail_patch))));
         }
+    }
+    if (m_ctrls.updateCancelBtn) {
+        m_ctrls.updateCancelBtn.Visibility(m_updatingInApp ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        m_ctrls.updateCancelBtn.IsEnabled(m_updatingInApp);
+    }
+    if (m_ctrls.updateProgress) {
+        if (m_updatingInApp) {
+            m_ctrls.updateProgress.Visibility(mux::Visibility::Visible);
+            if (m_inAppUpdate.phase == "downloading" && m_inAppUpdate.bytes_total > 0) {
+                m_ctrls.updateProgress.IsIndeterminate(false);
+                const double pct = std::clamp(
+                    (static_cast<double>(m_inAppUpdate.bytes_done) * 100.0) / static_cast<double>(m_inAppUpdate.bytes_total),
+                    0.0,
+                    100.0);
+                m_ctrls.updateProgress.Value(pct);
+            } else {
+                m_ctrls.updateProgress.IsIndeterminate(true);
+            }
+        } else {
+            m_ctrls.updateProgress.Visibility(mux::Visibility::Collapsed);
+        }
+    }
+    if (m_ctrls.updateInAppNote) {
+        winrt::hstring note;
+        if (m_updatingInApp) {
+            if (m_inAppUpdate.phase == "checking") {
+                note = L"正在驗證更新資訊…";
+            } else if (m_inAppUpdate.phase == "downloading") {
+                if (m_inAppUpdate.bytes_total > 0) {
+                    const uint64_t doneMb = m_inAppUpdate.bytes_done / (1024u * 1024u);
+                    const uint64_t totalMb = std::max<uint64_t>(1u, m_inAppUpdate.bytes_total / (1024u * 1024u));
+                    const uint64_t pct = std::min<uint64_t>(100u, (m_inAppUpdate.bytes_done * 100u) / m_inAppUpdate.bytes_total);
+                    note = winrt::hstring(
+                        L"正在下載安裝程式… " + std::to_wstring(pct) + L"%（" +
+                        std::to_wstring(doneMb) + L" / " + std::to_wstring(totalMb) + L" MB）");
+                } else {
+                    note = L"正在下載安裝程式…";
+                }
+            } else if (m_inAppUpdate.phase == "verifying") {
+                note = L"正在驗證檔案完整性與數位簽章…";
+            } else if (m_inAppUpdate.phase == "launching") {
+                note = L"正在啟動安裝程式…";
+            }
+        } else if (m_inAppUpdate.phase == "error" && !m_inAppUpdate.error_text.empty()) {
+            note = json::Utf8ToHstring(m_inAppUpdate.error_text);
+        } else if (m_inAppUpdate.phase == "cancelled") {
+            note = L"已取消更新。";
+        }
+        m_ctrls.updateInAppNote.Text(note);
+        m_ctrls.updateInAppNote.Visibility(note.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+    }
+    if (m_ctrls.updateFallbackLink) {
+        const bool showFallback = hasAvail || m_inAppUpdate.phase == "error" || m_inAppUpdate.phase == "cancelled";
+        m_ctrls.updateFallbackLink.Visibility(showFallback ? mux::Visibility::Visible : mux::Visibility::Collapsed);
     }
 }
 
@@ -2763,8 +2885,27 @@ mux::UIElement MainWindow::BuildPage5About() {
         rp.Children().Append(autoChk.toggle);
         root.Children().Append(MakeSettingCard(
             L"自動檢查更新",
-            L"定期檢查是否有新版本可供下載",
+            L"依下方檢查頻率在背景檢查是否有新版本",
             rp));
+    }
+    {
+        auto intervalCombo = MakeCombo(
+            707,
+            L"檢查頻率",
+            {L"每小時", L"每 6 小時", L"每天", L"每 3 天", L"每週", L"每月"},
+            UpdateIntervalIndex(u.check_interval_secs),
+            [&u](int idx) {
+                const size_t clamped = static_cast<size_t>(std::clamp(idx, 0, static_cast<int>(kUpdateIntervalPresets.size()) - 1));
+                const uint32_t secs = kUpdateIntervalPresets[clamped];
+                if (sj_settings_write_update_check_interval(secs)) {
+                    u.check_interval_secs = secs;
+                }
+            });
+        m_ctrls.intervalCombo = intervalCombo;
+        root.Children().Append(MakeSettingCard(
+            L"檢查頻率",
+            L"設定自動檢查更新的間隔（預設每天）",
+            intervalCombo));
     }
     {
         auto notifyChk = MakeToggle(703, L"有新版本時顯示系統通知", u.notify, [&u](bool on) {
@@ -2814,31 +2955,87 @@ mux::UIElement MainWindow::BuildPage5About() {
         });
         m_ctrls.checkNowBtn = checkBtn;
 
-        muxc::Button dlBtn;
-        muxa::AutomationProperties::SetAutomationId(dlBtn, L"706");
-        dlBtn.Content(winrt::box_value(L"前往下載"));
-        dlBtn.FontFamily(FontText());
-        TryApplyAccentButtonStyle(dlBtn);
-        dlBtn.Visibility(mux::Visibility::Collapsed);
-        dlBtn.Click([weak](auto&&, auto&&) {
+        muxc::Button updateBtn;
+        muxa::AutomationProperties::SetAutomationId(updateBtn, L"706");
+        updateBtn.Content(winrt::box_value(L"立即更新"));
+        updateBtn.FontFamily(FontText());
+        TryApplyAccentButtonStyle(updateBtn);
+        updateBtn.Visibility(mux::Visibility::Collapsed);
+        updateBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->StartInAppUpdate();
+            }
+        });
+        m_ctrls.downloadBtn = updateBtn;
+
+        muxc::Button cancelBtn;
+        muxa::AutomationProperties::SetAutomationId(cancelBtn, L"709");
+        cancelBtn.Content(winrt::box_value(L"取消"));
+        cancelBtn.FontFamily(FontText());
+        cancelBtn.Visibility(mux::Visibility::Collapsed);
+        cancelBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->CancelInAppUpdate();
+            }
+        });
+        m_ctrls.updateCancelBtn = cancelBtn;
+
+        btnRow.Children().Append(checkBtn);
+        btnRow.Children().Append(updateBtn);
+        btnRow.Children().Append(cancelBtn);
+        cardStack.Children().Append(btnRow);
+
+        muxc::ProgressBar progress;
+        muxa::AutomationProperties::SetAutomationId(progress, L"708");
+        muxa::AutomationProperties::SetName(progress, L"更新下載進度");
+        progress.Minimum(0.0);
+        progress.Maximum(100.0);
+        progress.IsIndeterminate(true);
+        progress.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.updateProgress = progress;
+        cardStack.Children().Append(progress);
+
+        muxc::TextBlock noteTb;
+        muxa::AutomationProperties::SetAutomationId(noteTb, L"711");
+        noteTb.FontFamily(FontText());
+        noteTb.FontSize(12.0);
+        noteTb.TextWrapping(mux::TextWrapping::Wrap);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { noteTb.Foreground(br); }
+        m_themedSubtitles.push_back(noteTb);
+        noteTb.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.updateInAppNote = noteTb;
+        cardStack.Children().Append(noteTb);
+
+        muxc::HyperlinkButton fallbackLink;
+        muxa::AutomationProperties::SetAutomationId(fallbackLink, L"710");
+        fallbackLink.Content(winrt::box_value(L"改用瀏覽器下載"));
+        fallbackLink.FontFamily(FontText());
+        fallbackLink.Padding({0.0, 2.0, 0.0, 2.0});
+        fallbackLink.Visibility(mux::Visibility::Collapsed);
+        fallbackLink.Click([weak](auto&&, auto&&) {
             auto self = weak.lock();
             if (!self) {
                 return;
             }
             auto const& upd = self->m_state.update;
-            if (upd.status == "available" && upd.has_available_version) {
+            if (upd.has_available_version) {
                 sj_settings_open_download_page(
                     reinterpret_cast<intptr_t>(self->m_hwnd),
                     upd.avail_major,
                     upd.avail_minor,
                     upd.avail_patch);
+            } else if (self->m_inAppUpdate.has_version) {
+                sj_settings_open_download_page(
+                    reinterpret_cast<intptr_t>(self->m_hwnd),
+                    self->m_inAppUpdate.ver_major,
+                    self->m_inAppUpdate.ver_minor,
+                    self->m_inAppUpdate.ver_patch);
+            } else {
+                sj_settings_open_website(reinterpret_cast<intptr_t>(self->m_hwnd));
             }
         });
-        m_ctrls.downloadBtn = dlBtn;
-
-        btnRow.Children().Append(checkBtn);
-        btnRow.Children().Append(dlBtn);
-        cardStack.Children().Append(btnRow);
+        m_ctrls.updateFallbackLink = fallbackLink;
+        cardStack.Children().Append(fallbackLink);
 
         root.Children().Append(MakeCard(cardStack));
     }
@@ -3068,7 +3265,9 @@ void MainWindow::UpdateUserWords() {
     if (!(state & SJ_USER_WORDS_OPEN)) {
         // What the user waited for has worked, and the page is left.
         const int to = m_leaveUserWordsTo.value_or(kMemoryPage);
+        const bool runInAppUpdate = m_pendingInAppUpdate && to == kAboutPage;
         m_leaveUserWordsTo.reset();
+        m_pendingInAppUpdate = false;
         if (to == kCloseWindow) {
             m_window.Close();
             return;
@@ -3078,10 +3277,14 @@ void MainWindow::UpdateUserWords() {
             m_navView.SelectedItem(m_navItems[static_cast<size_t>(to)]);
         }
         SelectPage(to);
+        if (runInAppUpdate && !m_updatingInApp) {
+            StartInAppUpdate();
+        }
         return;
     }
     if (state & SJ_USER_WORDS_CAN_CHANGE) {
         m_leaveUserWordsTo.reset(); // nothing is waited for any more, so something did not work: the page says what
+        m_pendingInAppUpdate = false;
     }
 
     UpdateUserWordsNotices();
@@ -3317,6 +3520,7 @@ void MainWindow::StartUserWordsJob() {
 // The user wants to leave the page 自訂詞 for `destination`. True: it is left, and the caller goes there. False: it still waits for a removal or a clearing,
 // and UpdateUserWords goes there when that has worked.
 bool MainWindow::LeaveUserWords(int destination) {
+    m_pendingInAppUpdate = false;
     const bool left = sj_user_words_leave(m_userWords.get()) != 0;
     if (left) {
         m_leaveUserWordsTo.reset();
@@ -3403,6 +3607,82 @@ void MainWindow::StartUpdateCheck() {
             self->UpdateDynamicControls();
         });
     }).detach();
+}
+
+void MainWindow::HandleUpdateNowTrigger() {
+    if (m_activePage == kUserWordsPage && !LeaveUserWords(kAboutPage)) {
+        m_pendingInAppUpdate = true;
+        return;
+    }
+    m_pendingInAppUpdate = false;
+    {
+        SyncGuard guard(m_syncing);
+        m_navView.SelectedItem(m_navItems[kAboutPage]);
+    }
+    SelectPage(kAboutPage);
+    if (!m_updatingInApp) {
+        StartInAppUpdate();
+    }
+}
+
+void MainWindow::StartInAppUpdate() {
+    if (m_updatingInApp || !m_dispatcher) {
+        return;
+    }
+    if (!sj_settings_start_in_app_update()) {
+        m_inAppUpdate = PollInAppUpdate();
+        UpdateDynamicControls();
+        return;
+    }
+    m_updatingInApp = true;
+    m_inAppUpdate = PollInAppUpdate();
+    UpdateDynamicControls();
+
+    if (!m_updatePollTimer) {
+        m_updatePollTimer = m_dispatcher.CreateTimer();
+        m_updatePollTimer.Interval(std::chrono::milliseconds(150));
+        m_updatePollTimer.IsRepeating(true);
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        m_updatePollTimer.Tick([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->PollInAppUpdateTick();
+            }
+        });
+    }
+    m_updatePollTimer.Start();
+}
+
+void MainWindow::CancelInAppUpdate() {
+    if (!m_updatingInApp) {
+        return;
+    }
+    sj_settings_cancel_in_app_update();
+    PollInAppUpdateTick();
+}
+
+void MainWindow::PollInAppUpdateTick() {
+    m_inAppUpdate = PollInAppUpdate();
+    const bool stillActive =
+        m_inAppUpdate.phase == "checking" ||
+        m_inAppUpdate.phase == "downloading" ||
+        m_inAppUpdate.phase == "verifying" ||
+        m_inAppUpdate.phase == "launching";
+
+    if (!stillActive) {
+        if (m_updatePollTimer) {
+            m_updatePollTimer.Stop();
+        }
+        m_updatingInApp = false;
+        if (m_inAppUpdate.phase == "launched") {
+            // S8-SEC-12: close Settings cleanly right after setup.exe launches so in-place upgrade
+            // triggers zero FilesInUse prompts for shanjie-settings.exe.
+            if (m_window) {
+                m_window.Close();
+            }
+            return;
+        }
+    }
+    UpdateDynamicControls();
 }
 
 } // namespace sj

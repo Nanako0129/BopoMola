@@ -49,7 +49,7 @@ fn arms() -> &'static Arms {
             std::fs::create_dir_all(d).unwrap();
             for f in std::fs::read_dir(root().join("data/lexicon")).unwrap() {
                 let f = f.unwrap();
-                if !["sjlx", "sjpi", "sjpk"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
+                if !["sjlx", "sjpi", "sjpk", "sjld"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
                     std::os::unix::fs::symlink(f.path(), d.join(f.file_name())).unwrap();
                 }
             }
