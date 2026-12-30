@@ -10,6 +10,14 @@ public protocol SettingsBackend: AnyObject {
     func send(_ command: SettingsCommand)
 }
 
+/// The settings window's columns (docs/spec/macos-shell.md §9.2).
+extension SettingsLayout {
+    /// A round number for the short labels of the sidebar, not measured against System Settings.
+    public static let sidebarWidth: CGFloat = 160
+    /// Fits the controls and their labels on one line each; not measured against any reference.
+    public static let formWidth: CGFloat = 480
+}
+
 /// The settings window's view model (docs/spec/macos-shell.md §9.3). Every value comes from the input method's snapshot; every
 /// control sends one command, which the input method applies through the same `Shell` setters and stores as its menu and then
 /// answers with a new snapshot, so the window and the menu never disagree. The SwiftUI form only binds to this.

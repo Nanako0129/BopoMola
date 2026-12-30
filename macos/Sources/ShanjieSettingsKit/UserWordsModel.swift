@@ -234,7 +234,7 @@ public final class UserWordsModel: ObservableObject {
     /// 完成 was pressed with something still to be sent or answered.
     private var closesWhenDone = false
     /// `message` says that something did not work: 完成 does not close over it unread.
-    private var mustBeRead = false
+    public private(set) var mustBeRead = false
     /// Words whose removal was given up with no list to tell what became of them. The next list tells.
     private var givenUp: [UserWord] = []
 
@@ -318,13 +318,13 @@ public final class UserWordsModel: ObservableObject {
     }
 
     private func say(_ text: String, mustBeRead: Bool = true) {
-        message = text
         self.mustBeRead = mustBeRead
+        message = text
     }
 
     private func unsay() {
-        message = nil
         mustBeRead = false
+        message = nil
     }
 
     public func remove(_ row: Row) {

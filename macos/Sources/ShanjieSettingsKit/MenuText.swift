@@ -56,7 +56,7 @@ public enum MenuText {
     public static let shuangpinReset = "恢復預設"
     /// The open panel's confirm button.
     public static let shuangpinImportPrompt = "匯入"
-    public static let shuangpinNote = "可匯入 vChewing、Fcitx5、Rime 的雙拼方案檔或善解自己的 JSON（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。"
+    public static let shuangpinNote = "可匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。"
     public static func shuangpinCustomFile(_ name: String) -> String { "自訂方案：\(name)" }
     /// One fixed message per failure (R2: no path, name, length or system error).
     public static func shuangpinError(_ f: ShuangpinImportFailure) -> String {
@@ -79,7 +79,7 @@ public enum MenuText {
     /// the start of a sentence with the macOS settings (length cap off), as the eval tool's `--abbr-mix-dump` of the public dev
     /// rows measured it (`--abbr A` for the first two, `--abbr C` for the third; ABBR-P CORE, public PR #126).
     public static let abbreviationExamples = ["ㄇ ㄊ → 明天", "ㄇ ㄅ ㄈ → 沒辦法", "ㄗㄨㄟ ㄐㄧㄣ → 最近"]
-    /// The placeholder of the try field under the examples (docs/spec/prediction.md §6): a text field of the settings window itself.
+    /// The label of the try field under the examples (docs/spec/prediction.md §6): a text field of the settings window itself.
     public static let abbreviationTry = "在這裡試打"
     public static let rerank = "語意校正"
     public static let acgPack = "動漫與遊戲詞"
@@ -102,6 +102,17 @@ public enum MenuText {
     /// The flag is on the folder, and both files are in it.
     public static let excludeBackup = "不要備份選字記憶與自訂詞"
     public static let unavailable = "選字記憶無法存檔"
+    /// The name of an ⓘ for VoiceOver: a page has several, so each says what it is about.
+    public static func infoLabel(_ topic: String) -> String { "\(topic)的說明" }
+    /// The page of text behind the sample bar of the tint preview (docs/spec/macos-shell.md §8.7). Every line ends inside the preview, so none
+    /// is cut through a character, and reaches past the bar in the middle on both sides.
+    public static let tintPreviewLines = [
+        "週末想去山上走走，早上七點在車站集合，記得帶水和外套。",
+        "The trail is about 6 km long and takes about three hours to walk.",
+        "下雨的話改去看展覽，票可以當天買，最後入場是下午四點半。",
+        "Bring a light jacket: it is much colder at the top than in the city.",
+        "回程會經過老街，想買伴手禮可以停半小時，大約六點回到車站。",
+    ]
 }
 
 /// The strings of 自訂詞 in the settings window (docs/spec/user-words.md; which one shows when is `UserWordsDisplay` and `UserWordsModel`).
@@ -130,12 +141,14 @@ public enum UserWordsText {
     public static func none(_ marking: UserWordsModel.Marking) -> String {
         switch marking {
         case .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。"
-        case .off: "還沒有自訂詞。要用圈選加入，請先打開「\(self.marking)」。"
-        case .notInThisLayout: "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"
+        case .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「\(self.marking)」後，組字時也能圈選加入。"
+        case .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。"
         }
     }
     public static let empty = "清單是空的。"
     public static let noMatch = "找不到符合的詞。"
+    /// What the ⓘ beside 清除自訂詞… is about: taking one word away, and what stays in the learned choices.
+    public static let removeTopic = "移除自訂詞"
     public static let removeInfo = "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。"
     public static let clear = "清除自訂詞…"
     public static let close = "完成"
@@ -190,6 +203,7 @@ public enum UserWordsText {
     public static let word = "詞"
     public static let reading = "注音，用空格隔開"
     public static let add = "加入"
+    public static let addTopic = "加入自訂詞"
     public static let addInfo = "詞是 2 到 8 個中文字，填好會自動帶出注音，讀音不對可以直接改。注音每個字一個音節，中間空一格，聲調也要打，一聲不用標，輕聲標在後面，例如「ㄩㄝˋ ㄒㄧㄣ」「ㄋㄧˇ ㄇㄣ˙」。\n\n標準與倚天排列時，在注音欄按鍵就是注音符號，不會變成字。聲調後面會自動空格，一聲請按空白鍵。"
     public static let addInvalid = "沒有加入。詞要是 2 到 8 個中文字，注音每個字一個音節，中間空一格。"
 
@@ -285,7 +299,7 @@ public enum InspectText {
     public static let bopomofoKeys = "注音鍵"
     public static let asking = "查詢中…"
     public static let close = "完成"
-    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
+    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 -2.00 排在 -5.00 前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
 
     public static let invalid = "查不了。注音或詞要在 128 位元組以內，前文在 64 位元組以內。"
     public static let noAnswer = "輸入法沒有回應，請再試一次。"
