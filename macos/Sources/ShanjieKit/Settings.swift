@@ -156,6 +156,7 @@ public final class SettingsHost {
         s.result = u.result
         s.available = u.available
         s.autoCheck = u.autoCheck
+        s.checkInterval = u.checkInterval
         s.notifyEnabled = u.notifyEnabled
         s.showsPermissionLine = u.showsPermissionLine
         return s
@@ -190,6 +191,7 @@ public final class SettingsHost {
         case .closeDiagPreview: preview = nil
         case .checkNow: shell.updates?.checkNow()
         case .setAutoCheck(let on): shell.updates?.setAutoCheck(on)
+        case .setUpdateCheckInterval(let interval): shell.updates?.setCheckInterval(interval)
         case .setNotify(let on): shell.updates?.setNotify(on)
         case .install:
             // Only while an update is on offer (§1.2): the check decided, not the window.

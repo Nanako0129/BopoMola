@@ -996,6 +996,12 @@ private struct AboutSections: View {
         }
         Section("更新") {
             NotedToggle("自動檢查更新", note: UpdateText.autoCheckNote, isOn: Binding(get: { updates.autoCheck }, set: { model.setAutoCheck($0) }))
+            Picker(UpdateText.checkIntervalTitle, selection: Binding(get: { updates.checkInterval }, set: { model.setUpdateCheckInterval($0) })) {
+                ForEach(UpdateCheckInterval.allCases, id: \.self) {
+                    Text(UpdateText.checkIntervalLabel($0)).tag($0)
+                }
+            }
+            .disabled(!updates.autoCheck)
             // docs/spec/install-and-update.md §3.8: off with 自動檢查更新 (no background check, so no notification).
             NotedToggle(UpdateText.notifyToggle, note: UpdateText.notifyNote, isOn: Binding(get: { updates.notifyEnabled }, set: { model.setNotify($0) }))
                 .disabled(!updates.autoCheck)

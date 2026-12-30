@@ -11,8 +11,14 @@ import UserNotifications
 @MainActor
 final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let log = Logger(subsystem: "com.nyanako.inputmethod.shanjie", category: "notify")
-    /// One identifier: each day's notification replaces the previous one, so Notification Center keeps a single entry.
+    /// One identifier: each notification replaces the previous one, so Notification Center keeps a single entry.
     nonisolated static let identifier = "update-available"
+    /// Category carrying the foreground 立即更新 and dismiss 稍後 action buttons.
+    nonisolated static let categoryIdentifier = "update-available"
+    /// Action identifier for 立即更新 (same update flow as clicking the notification body).
+    nonisolated static let updateNowActionIdentifier = "update-now"
+    /// Action identifier for 稍後 (no-op dismiss).
+    nonisolated static let laterActionIdentifier = "later"
 
     private let updates: Updates
     private let center = UNUserNotificationCenter.current()
@@ -23,7 +29,24 @@ final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
         self.updates = updates
         super.init()
         center.delegate = self
-        updates.notify = { [weak self] version in self?.post(version) }
+        let updateNow = UNNotificationAction(
+            identifier: Self.updateNowActionIdentifier,
+            title: UpdateText.notificationActionUpdateNow,
+            options: [.foreground]
+        )
+        let later = UNNotificationAction(
+            identifier: Self.laterActionIdentifier,
+            title: UpdateText.notificationActionLater,
+            options: []
+        )
+        let category = UNNotificationCategory(
+            identifier: Self.categoryIdentifier,
+            actions: [updateNow, later],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([category])
+        updates.notify = { [weak self] version, posted in self?.post(version, posted: posted) }
         updates.refreshPermission = { [weak self] in self?.refreshPermission() }
         updates.openNotificationSettings = { [weak self] in self?.openSettings() }
         updates.clearNotification = { [weak self] in
@@ -33,40 +56,49 @@ final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Not yet decided: ask, and post only if allowed. Allowed: post. Denied or anything else: nothing, not even a log of the
-    /// version (the input menu item stays).
-    private func post(_ version: String) {
+    /// version (the input menu item stays). `posted` runs only after Notification Center accepts the request (`S8-SEC-08`).
+    private func post(_ version: String, posted: @escaping @MainActor () -> Void) {
         center.getNotificationSettings { settings in
             let status = settings.authorizationStatus
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.post(version, status: status) }
+                MainActor.assumeIsolated { self.post(version, status: status, posted: posted) }
             }
         }
     }
 
-    private func post(_ version: String, status: UNAuthorizationStatus) {
+    private func post(_ version: String, status: UNAuthorizationStatus, posted: @escaping @MainActor () -> Void) {
         switch status {
         case .notDetermined:
             center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        if granted { self.add(version) }
+                        if granted { self.add(version, posted: posted) }
                         self.refreshPermission()
                     }
                 }
             }
         case .authorized, .provisional, .ephemeral:
-            add(version)
+            add(version, posted: posted)
         default:
             break
         }
     }
 
-    private func add(_ version: String) {
+    private func add(_ version: String, posted: @escaping @MainActor () -> Void) {
         let content = UNMutableNotificationContent()
         content.title = UpdateText.notificationTitle(version)
         content.body = UpdateText.notificationBody
+        content.sound = .default
+        content.categoryIdentifier = Self.categoryIdentifier
+        let log = Self.log
         center.add(UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil)) { error in
-            if error != nil { Self.log.error("posting the update notification failed") }
+            if error != nil {
+                log.error("posting the update notification failed")
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { posted() }
+                }
+            }
         }
     }
 
@@ -98,17 +130,19 @@ final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// The input method has no foreground; the banner shows as for any app.
+    /// The input method has no foreground; the banner, list entry and default alert sound present as for any app.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list])
+        completionHandler([.banner, .list, .sound])
     }
 
-    /// A click on the update notification: the same as the input menu item 有新版本 X，按此更新… (a silent check, then 善解更新).
+    /// A click on the update notification or its 立即更新 button: the same as the input menu item 有新版本 X，按此更新… (a silent
+    /// check, then 善解更新). Restricted strictly to default click and `update-now`; every other action (including 稍後) is ignored (`S8-SEC-09`).
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
+        let action = response.actionIdentifier
         let isUpdate = response.notification.request.identifier == Self.identifier
-            && response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            && (action == UNNotificationDefaultActionIdentifier || action == Self.updateNowActionIdentifier)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 if isUpdate { self.updates.install() }

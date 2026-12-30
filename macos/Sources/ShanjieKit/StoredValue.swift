@@ -7,6 +7,15 @@ public enum StoredValue {
     /// A boolean, or the number 0 or 1. A string is absent, `"YES"` and `"NO"` included.
     public static func bool(_ value: Any?) -> Bool? { value as? Bool }
 
+    /// A whole number (exact integer `NSNumber`). Rejects booleans (`CFBoolean`) and floating-point numbers (`Double`/`Float`).
+    public static func int(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber,
+              CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(n)
+        else { return nil }
+        return Int(exactly: n)
+    }
+
     /// A whole number in 0...`UInt32.max`.
     public static func uint32(_ value: Any?) -> UInt32? { (value as? Int).flatMap { UInt32(exactly: $0) } }
 

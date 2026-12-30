@@ -244,10 +244,12 @@ final class UpdatesTests: XCTestCase {
         let store = MemoryUpdateStore()
         let (u, c) = updates(store)
         var posted: [String] = []
-        u.notify = { posted.append($0) }
+        u.notify = { v, done in posted.append(v); done() }
         u.tick(now: now)
         u.finished(.available, version: "0.8.0")
         XCTAssertEqual(posted, ["0.8.0"])
+        XCTAssertEqual(store.lastNotifiedVersion, "0.8.0")
+        XCTAssertEqual(store.lastNotifiedAt, now)
         u.tick(now: now.addingTimeInterval(day / 2))
         XCTAssertEqual(c.probes, 1)
         XCTAssertEqual(posted, ["0.8.0"])
@@ -255,6 +257,7 @@ final class UpdatesTests: XCTestCase {
         XCTAssertEqual(c.probes, 2)
         u.finished(.available, version: "0.8.0")
         XCTAssertEqual(posted, ["0.8.0", "0.8.0"])
+        XCTAssertEqual(store.lastNotifiedAt, now.addingTimeInterval(day))
     }
 
     /// c: 立即檢查 and 更新到 X are pressed by someone looking at the page: no notification, also when a background check ran
@@ -262,7 +265,7 @@ final class UpdatesTests: XCTestCase {
     func testUserChecksDoNotNotify() {
         let (u, _) = updates()
         var posted: [String] = []
-        u.notify = { posted.append($0) }
+        u.notify = { v, done in posted.append(v); done() }
         u.tick(now: now)
         u.finished(.upToDate)
         u.checkNow(now: now.addingTimeInterval(60))
@@ -276,7 +279,7 @@ final class UpdatesTests: XCTestCase {
     func testSwitchesOffDoNotNotify() {
         let (u, c) = updates()
         var posted: [String] = []
-        u.notify = { posted.append($0) }
+        u.notify = { v, done in posted.append(v); done() }
         u.setNotify(false)
         u.tick(now: now)
         XCTAssertEqual(c.probes, 1)
@@ -284,7 +287,8 @@ final class UpdatesTests: XCTestCase {
         XCTAssertEqual(posted, [])
         u.setNotify(true)
         u.setAutoCheck(false)
-        XCTAssertFalse(Updates.shouldNotify(enabled: true, autoCheck: false, background: true, result: .available))
+        XCTAssertFalse(Updates.shouldNotify(enabled: true, autoCheck: false, background: true, result: .available,
+                                            version: "0.8.0", lastNotifiedVersion: nil, lastNotifiedAt: nil, now: now))
         u.tick(now: now.addingTimeInterval(day))
         XCTAssertEqual(c.probes, 1)
         XCTAssertEqual(posted, [])
@@ -294,7 +298,7 @@ final class UpdatesTests: XCTestCase {
     func testOtherResultsDoNotNotify() {
         let (u, _) = updates()
         var posted: [String] = []
-        u.notify = { posted.append($0) }
+        u.notify = { v, done in posted.append(v); done() }
         u.tick(now: now)
         u.finished(.upToDate)
         XCTAssertEqual(posted, [])
@@ -335,7 +339,7 @@ final class UpdatesTests: XCTestCase {
     func testInstallDuringARunningCheckIsKept() {
         let (u, c) = updates()
         var posted: [String] = []
-        u.notify = { posted.append($0) }
+        u.notify = { v, done in posted.append(v); done() }
         u.tick(now: now)
         XCTAssertTrue(u.checking)
         u.install(now: now.addingTimeInterval(5))
@@ -385,8 +389,251 @@ final class UpdatesTests: XCTestCase {
     func testNotificationText() {
         XCTAssertEqual(UpdateText.notificationTitle("0.8.0"), "善解有新版本 0.8.0")
         XCTAssertEqual(UpdateText.notificationBody, "按這裡更新；也可以從輸入選單更新。")
+        XCTAssertEqual(UpdateText.notificationActionUpdateNow, "立即更新")
+        XCTAssertEqual(UpdateText.notificationActionLater, "稍後")
+        XCTAssertEqual(UpdateText.checkIntervalTitle, "檢查頻率")
+        XCTAssertEqual(UpdateCheckInterval.allCases.map(UpdateText.checkIntervalLabel),
+                       ["每小時", "每 6 小時", "每天", "每 3 天", "每週", "每月"])
         XCTAssertEqual(UpdateText.permissionOff, "系統設定裡關閉了善解的通知")
         XCTAssertEqual(UpdateText.openNotificationSettings, "打開通知設定")
+    }
+
+    /// All 6 check interval presets enforce their exact boundaries in `shouldCheck` and `tick`, and unknown stored values fall back to daily (`86_400`).
+    func testAllSixCheckIntervalsAndUnknownFallback() {
+        for interval in UpdateCheckInterval.allCases {
+            let secs = interval.seconds
+            XCTAssertFalse(Updates.shouldCheck(enabled: true, interval: interval, lastCheck: now.addingTimeInterval(-secs + 1), now: now), "\(interval) before due")
+            XCTAssertTrue(Updates.shouldCheck(enabled: true, interval: interval, lastCheck: now.addingTimeInterval(-secs), now: now), "\(interval) exact due")
+            XCTAssertTrue(Updates.shouldCheck(enabled: true, interval: interval, lastCheck: now.addingTimeInterval(-secs - 1), now: now), "\(interval) past due")
+            XCTAssertTrue(Updates.shouldCheck(enabled: true, interval: interval, lastCheck: now.addingTimeInterval(60), now: now), "\(interval) future non-blocking")
+            XCTAssertFalse(Updates.shouldCheck(enabled: false, interval: interval, lastCheck: nil, now: now), "\(interval) disabled")
+
+            let store = MemoryUpdateStore()
+            let (u, c) = updates(store)
+            u.setCheckInterval(interval)
+            XCTAssertEqual(u.checkInterval, interval)
+            XCTAssertEqual(store.checkInterval, interval.rawValue)
+            XCTAssertEqual(Updates(store: store, version: "0.4.7").checkInterval, interval, "restored \(interval)")
+
+            u.tick(now: now)
+            XCTAssertEqual(c.probes, 1, "\(interval) initial")
+            u.finished(.upToDate)
+            u.tick(now: now.addingTimeInterval(secs - 60))
+            XCTAssertEqual(c.probes, 1, "\(interval) suppressed before interval")
+            u.tick(now: now.addingTimeInterval(secs))
+            XCTAssertEqual(c.probes, 2, "\(interval) runs at interval")
+        }
+
+        // Absent or out-of-range stored values fall back to .daily (86_400).
+        for bad in [nil, 0, -1, 999, 3_599, 3_601, 86_401, Int.max, Int.min] as [Int?] {
+            let store = MemoryUpdateStore()
+            store.checkInterval = bad
+            XCTAssertEqual(Updates(store: store, version: "0.4.7").checkInterval, .daily, "\(String(describing: bad))")
+        }
+    }
+
+    /// S8-SEC-08: hourly checks suppress duplicate notifications for the same version for 24h, notify immediately for a newer
+    /// version, never block on a future/non-finite timestamp, record only when actually posted, and clear on `.upToDate`.
+    func testAntiSpam24hFutureNonBlockingOnlyOnPostAndUpToDateReset() {
+        // 1. Hourly checks for the same version suppress within 24h, notify again at 24h.
+        let store = MemoryUpdateStore()
+        store.checkInterval = UpdateCheckInterval.hourly.rawValue
+        let (u, c) = updates(store)
+        var posted: [String] = []
+        u.notify = { v, done in posted.append(v); done() }
+
+        u.tick(now: now)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(posted, ["1.4.2"])
+        XCTAssertEqual(store.lastNotifiedVersion, "1.4.2")
+        XCTAssertEqual(store.lastNotifiedAt, now)
+
+        // 1 hour later, same version -> probe runs, notification suppressed.
+        u.tick(now: now.addingTimeInterval(3_600))
+        XCTAssertEqual(c.probes, 2)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(posted, ["1.4.2"])
+
+        // 23 hours later, same version -> still suppressed.
+        u.tick(now: now.addingTimeInterval(23 * 3_600))
+        XCTAssertEqual(c.probes, 3)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(posted, ["1.4.2"])
+
+        // 23.5 hours later, a DIFFERENT newer version arrives -> notifies immediately!
+        u.tick(now: now.addingTimeInterval(23 * 3_600 + 3_600))
+        XCTAssertEqual(c.probes, 4)
+        u.finished(.available, version: "1.4.3")
+        XCTAssertEqual(posted, ["1.4.2", "1.4.3"])
+        XCTAssertEqual(store.lastNotifiedVersion, "1.4.3")
+
+        // 24 hours after 1.4.3 -> notifies again for 1.4.3.
+        let t143 = now.addingTimeInterval(24 * 3_600)
+        u.tick(now: t143.addingTimeInterval(86_400))
+        u.finished(.available, version: "1.4.3")
+        XCTAssertEqual(posted, ["1.4.2", "1.4.3", "1.4.3"])
+
+        // 2. `.upToDate` clears lastNotifiedVersion/At so a subsequent `.available` for the same version within 24h notifies.
+        let tReset = t143.addingTimeInterval(86_400 + 3_600)
+        u.tick(now: tReset)
+        u.finished(.upToDate)
+        XCTAssertNil(u.lastNotifiedVersion)
+        XCTAssertNil(u.lastNotifiedAt)
+        XCTAssertNil(store.lastNotifiedVersion)
+        XCTAssertNil(store.lastNotifiedAt)
+
+        u.tick(now: tReset.addingTimeInterval(3_600))
+        u.finished(.available, version: "1.4.3")
+        XCTAssertEqual(posted, ["1.4.2", "1.4.3", "1.4.3", "1.4.3"])
+    }
+
+    /// S8-SEC-08: future or non-finite `lastNotifiedAt` timestamps and invalid `lastNotifiedVersion` never block notifications.
+    func testAntiSpamFutureAndDamagedTimestampsDoNotBlock() {
+        for badDate in [now.addingTimeInterval(3_600), .distantFuture,
+                        Date(timeIntervalSinceReferenceDate: .nan),
+                        Date(timeIntervalSinceReferenceDate: .infinity),
+                        Date(timeIntervalSinceReferenceDate: -.infinity)] {
+            XCTAssertTrue(Updates.shouldNotify(enabled: true, autoCheck: true, background: true, result: .available,
+                                               version: "1.4.2", lastNotifiedVersion: "1.4.2", lastNotifiedAt: badDate, now: now),
+                          "\(badDate)")
+        }
+        // Within [0, 86_400) for same version is suppressed; at 86_400 is allowed.
+        XCTAssertFalse(Updates.shouldNotify(enabled: true, autoCheck: true, background: true, result: .available,
+                                            version: "1.4.2", lastNotifiedVersion: "1.4.2", lastNotifiedAt: now, now: now))
+        XCTAssertFalse(Updates.shouldNotify(enabled: true, autoCheck: true, background: true, result: .available,
+                                            version: "1.4.2", lastNotifiedVersion: "1.4.2", lastNotifiedAt: now.addingTimeInterval(-86_399), now: now))
+        XCTAssertTrue(Updates.shouldNotify(enabled: true, autoCheck: true, background: true, result: .available,
+                                           version: "1.4.2", lastNotifiedVersion: "1.4.2", lastNotifiedAt: now.addingTimeInterval(-86_400), now: now))
+        // Malformed candidate version is rejected by shouldNotify.
+        XCTAssertFalse(Updates.shouldNotify(enabled: true, autoCheck: true, background: true, result: .available,
+                                            version: "bad\n", lastNotifiedVersion: nil, lastNotifiedAt: nil, now: now))
+
+        // Stored future timestamp does not block a live Updates instance.
+        let store = MemoryUpdateStore()
+        store.checkInterval = UpdateCheckInterval.hourly.rawValue
+        store.lastNotifiedVersion = "1.4.2"
+        store.lastNotifiedAt = now.addingTimeInterval(7_200)
+        let (u, _) = updates(store)
+        var posted: [String] = []
+        u.notify = { v, done in posted.append(v); done() }
+        u.tick(now: now)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(posted, ["1.4.2"])
+        XCTAssertEqual(store.lastNotifiedAt, now)
+
+        // Damaged stored lastNotifiedVersion or non-finite lastNotifiedAt is discarded on init.
+        for (v, d) in [("bad\n", now), ("1.4.2", Date(timeIntervalSinceReferenceDate: .nan)),
+                       ("1.4.2", Date(timeIntervalSinceReferenceDate: .infinity))] as [(String?, Date?)] {
+            let damaged = MemoryUpdateStore()
+            damaged.lastNotifiedVersion = v
+            damaged.lastNotifiedAt = d
+            let loaded = Updates(store: damaged, version: "0.4.7")
+            XCTAssertNil(loaded.lastNotifiedVersion)
+            XCTAssertNil(loaded.lastNotifiedAt)
+        }
+    }
+
+    /// S8-SEC-08: `lastNotifiedVersion`/`lastNotifiedAt` are recorded ONLY when the notification is actually posted.
+    func testLastNotifiedRecordedOnlyWhenActuallyPosted() {
+        let store = MemoryUpdateStore()
+        store.checkInterval = UpdateCheckInterval.hourly.rawValue
+        let (u, _) = updates(store)
+        var attempts = 0
+        var shouldSucceed = false
+        u.notify = { _, done in
+            attempts += 1
+            if shouldSucceed { done() }
+        }
+
+        // First attempt does NOT post (e.g., permission denied or UNUserNotificationCenter error).
+        u.tick(now: now)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNil(u.lastNotifiedVersion)
+        XCTAssertNil(u.lastNotifiedAt)
+        XCTAssertNil(store.lastNotifiedVersion)
+        XCTAssertNil(store.lastNotifiedAt)
+
+        // Next hourly check retries because nothing was actually posted.
+        shouldSucceed = true
+        let t2 = now.addingTimeInterval(3_600)
+        u.tick(now: t2)
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(u.lastNotifiedVersion, "1.4.2")
+        XCTAssertEqual(u.lastNotifiedAt, t2)
+        XCTAssertEqual(store.lastNotifiedVersion, "1.4.2")
+        XCTAssertEqual(store.lastNotifiedAt, t2)
+
+        // One hour later, now suppressed because the second attempt succeeded.
+        u.tick(now: t2.addingTimeInterval(3_600))
+        u.finished(.available, version: "1.4.2")
+        XCTAssertEqual(attempts, 2)
+    }
+
+    /// Async race guard: if `.upToDate` or a newer `.available` arrives before a delayed `posted` callback fires,
+    /// the stale `posted` callback must not write `lastNotifiedVersion` or `lastNotifiedAt`.
+    func testStalePostedCallbackAfterUpToDateOrNewerVersionIsIgnored() {
+        // Case 1: `.upToDate` completes before delayed `posted()` callback fires.
+        let store1 = MemoryUpdateStore()
+        store1.checkInterval = UpdateCheckInterval.hourly.rawValue
+        let (u1, _) = updates(store1)
+        var captured1: [@MainActor () -> Void] = []
+        u1.notify = { _, done in captured1.append(done) }
+
+        u1.tick(now: now)
+        u1.finished(.available, version: "1.4.2")
+        XCTAssertEqual(captured1.count, 1)
+        u1.checkNow(now: now.addingTimeInterval(60))
+        u1.finished(.upToDate)
+        XCTAssertNil(u1.available)
+        XCTAssertEqual(u1.result, .upToDate)
+
+        captured1[0]()
+        XCTAssertNil(u1.lastNotifiedVersion)
+        XCTAssertNil(u1.lastNotifiedAt)
+        XCTAssertNil(store1.lastNotifiedVersion)
+        XCTAssertNil(store1.lastNotifiedAt)
+
+        // Case 2: a newer `.available` ("1.4.3") supersedes "1.4.2" before the stale "1.4.2" `posted()` callback fires.
+        let store2 = MemoryUpdateStore()
+        store2.checkInterval = UpdateCheckInterval.hourly.rawValue
+        let (u2, _) = updates(store2)
+        var captured2: [@MainActor () -> Void] = []
+        u2.notify = { _, done in captured2.append(done) }
+
+        u2.tick(now: now)
+        u2.finished(.available, version: "1.4.2")
+        XCTAssertEqual(captured2.count, 1)
+        u2.checkNow(now: now.addingTimeInterval(60))
+        u2.finished(.available, version: "1.4.3")
+        XCTAssertEqual(u2.available, "1.4.3")
+
+        captured2[0]()
+        XCTAssertNil(u2.lastNotifiedVersion)
+        XCTAssertNil(u2.lastNotifiedAt)
+        XCTAssertNil(store2.lastNotifiedVersion)
+        XCTAssertNil(store2.lastNotifiedAt)
+    }
+
+    /// SettingsModel -> SettingsHost -> Updates round-trip for `checkInterval`.
+    func testSettingsModelSetsUpdateCheckInterval() throws {
+        let resources = try XCTUnwrap(TestData.resources())
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+                          learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(),
+                          abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(),
+                          glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(),
+                          rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(),
+                          appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+        let store = MemoryUpdateStore()
+        let (u, _) = updates(store)
+        shell.updates = u
+        let model = SettingsModel(shell: shell)
+        XCTAssertEqual(model.updates?.checkInterval, .daily)
+        model.setUpdateCheckInterval(.hourly)
+        XCTAssertEqual(u.checkInterval, .hourly)
+        XCTAssertEqual(store.checkInterval, 3_600)
+        XCTAssertEqual(model.localHost?.updatesState()?.checkInterval, .hourly)
     }
 
     /// A last check no clock can give (a damaged preference) must not hold the background check off for good.

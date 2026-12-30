@@ -366,6 +366,7 @@ public final class SettingsModel: ObservableObject {
 
     public func checkNow() { backend.send(.checkNow) }
     public func setAutoCheck(_ on: Bool) { backend.send(.setAutoCheck(on)) }
+    public func setUpdateCheckInterval(_ interval: UpdateCheckInterval) { backend.send(.setUpdateCheckInterval(interval)) }
     public func setNotify(_ on: Bool) { backend.send(.setNotify(on)) }
     public func installUpdate() { backend.send(.install) }
     public func openNotificationSettings() { backend.send(.openNotificationSettings) }
