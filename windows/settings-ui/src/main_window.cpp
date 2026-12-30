@@ -200,6 +200,7 @@ MainWindow::MainWindow(HINSTANCE hInstance)
       m_userWords(sj_user_words_new()) {}
 
 MainWindow::~MainWindow() {
+    m_pendingInAppUpdate = false;
     if (m_updatePollTimer) {
         m_updatePollTimer.Stop();
         m_updatePollTimer = nullptr;
@@ -470,6 +471,7 @@ void MainWindow::Initialize() {
             args.Handled(true);
             return;
         }
+        self->m_pendingInAppUpdate = false;
         // S8-SEC-13: cancel any active in-app download + short join so partial staged files are mark_deleted immediately.
         if (self->m_updatePollTimer) {
             self->m_updatePollTimer.Stop();
@@ -567,6 +569,7 @@ void MainWindow::SelectPage(int pageIndex) {
     if (pageIndex < 0 || pageIndex > kUserWordsPage) {
         return;
     }
+    m_pendingInAppUpdate = false;
     const bool pageChanged = (m_activePage != pageIndex);
     m_activePage = pageIndex;
     if (pageChanged) {
@@ -3262,7 +3265,9 @@ void MainWindow::UpdateUserWords() {
     if (!(state & SJ_USER_WORDS_OPEN)) {
         // What the user waited for has worked, and the page is left.
         const int to = m_leaveUserWordsTo.value_or(kMemoryPage);
+        const bool runInAppUpdate = m_pendingInAppUpdate && to == kAboutPage;
         m_leaveUserWordsTo.reset();
+        m_pendingInAppUpdate = false;
         if (to == kCloseWindow) {
             m_window.Close();
             return;
@@ -3272,10 +3277,14 @@ void MainWindow::UpdateUserWords() {
             m_navView.SelectedItem(m_navItems[static_cast<size_t>(to)]);
         }
         SelectPage(to);
+        if (runInAppUpdate && !m_updatingInApp) {
+            StartInAppUpdate();
+        }
         return;
     }
     if (state & SJ_USER_WORDS_CAN_CHANGE) {
         m_leaveUserWordsTo.reset(); // nothing is waited for any more, so something did not work: the page says what
+        m_pendingInAppUpdate = false;
     }
 
     UpdateUserWordsNotices();
@@ -3511,6 +3520,7 @@ void MainWindow::StartUserWordsJob() {
 // The user wants to leave the page 自訂詞 for `destination`. True: it is left, and the caller goes there. False: it still waits for a removal or a clearing,
 // and UpdateUserWords goes there when that has worked.
 bool MainWindow::LeaveUserWords(int destination) {
+    m_pendingInAppUpdate = false;
     const bool left = sj_user_words_leave(m_userWords.get()) != 0;
     if (left) {
         m_leaveUserWordsTo.reset();
@@ -3601,8 +3611,10 @@ void MainWindow::StartUpdateCheck() {
 
 void MainWindow::HandleUpdateNowTrigger() {
     if (m_activePage == kUserWordsPage && !LeaveUserWords(kAboutPage)) {
+        m_pendingInAppUpdate = true;
         return;
     }
+    m_pendingInAppUpdate = false;
     {
         SyncGuard guard(m_syncing);
         m_navView.SelectedItem(m_navItems[kAboutPage]);

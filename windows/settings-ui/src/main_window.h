@@ -140,6 +140,8 @@ private:
     bool m_syncing = false;
     bool m_checkingUpdate = false;
     bool m_updatingInApp = false;
+    // Set when HandleUpdateNowTrigger() had to defer leaving kUserWordsPage until an in-flight user-words op finishes.
+    bool m_pendingInAppUpdate = false;
     bool m_dialogOpen = false;
     bool m_importingShuangpin = false;
     // Set when "恢復預設" could not delete every custom scheme file: keeps the reset button enabled for a retry.

@@ -590,6 +590,34 @@ pub(crate) fn normalize_crlf(s: &str) -> String {
     out
 }
 
+/// Bounded readiness retry helper for single-instance `--update-now` HWND handoff (`S8-SEC-07`).
+/// Polls `try_deliver` until it confirms delivery (`true`) or `timeout` elapses (`false`), sleeping
+/// `interval` (clamped to remaining time) between failed attempts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn poll_with_deadline<F, S>(
+    timeout: std::time::Duration,
+    interval: std::time::Duration,
+    mut try_deliver: F,
+    mut sleep: S,
+) -> bool
+where
+    F: FnMut() -> bool,
+    S: FnMut(std::time::Duration),
+{
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if try_deliver() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let rem = deadline.saturating_duration_since(now);
+        sleep(interval.min(rem));
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -931,19 +959,35 @@ mod win {
         }
     }
 
+    const UPDATE_HANDOFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2_000);
+    const UPDATE_HANDOFF_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
     /// Brings an already-open verified settings window forward and posts the build-identity-scoped
     /// zero-payload `RegisterWindowMessageW` message to open About & trigger in-app update (`S8-SEC-07`).
-    pub(crate) fn activate_existing_gui_for_update() {
-        if let Some(hwnd) = find_existing_gui_window() {
-            bring_window_to_front(hwnd);
-            let msg = update_now_window_msg();
-            if msg != 0 {
-                // SAFETY: zero-payload registered message to verified same-exe HWND.
-                unsafe {
-                    let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
-                }
-            }
+    /// Polls up to 2,000 ms (50 ms interval) in case the first instance holds the GUI mutex but has not
+    /// yet created its `WinUIDesktopWin32WindowClass` HWND. Returns `true` ONLY when `PostMessageW`
+    /// succeeds against a verified same-executable HWND.
+    pub(crate) fn activate_existing_gui_for_update() -> bool {
+        let msg = update_now_window_msg();
+        if msg == 0 {
+            return false;
         }
+        poll_with_deadline(
+            UPDATE_HANDOFF_TIMEOUT,
+            UPDATE_HANDOFF_POLL_INTERVAL,
+            || {
+                let Some(hwnd) = find_existing_gui_window() else {
+                    return false;
+                };
+                // SAFETY: zero-payload registered message to verified same-exe HWND.
+                let posted = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) }.is_ok();
+                if posted {
+                    bring_window_to_front(hwnd);
+                }
+                posted
+            },
+            std::thread::sleep,
+        )
     }
 
     /// Spawns `<own exe> --update-now` via `CreateProcessW` with a clean user environment block,
@@ -1543,5 +1587,56 @@ mod tests {
             }
         }
         assert!(taken > 10_000 && refused > 10_000 && broken > 500, "{taken} taken, {refused} refused, {broken} not UTF-16");
+    }
+
+    #[test]
+    fn poll_with_deadline_retries_until_ready_and_fails_on_timeout() {
+        use std::time::Duration;
+
+        // Immediate success: 1 attempt, 0 sleeps.
+        let mut attempts = 0usize;
+        let mut sleeps = 0usize;
+        assert!(poll_with_deadline(
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                true
+            },
+            |_| sleeps += 1,
+        ));
+        assert_eq!(attempts, 1);
+        assert_eq!(sleeps, 0);
+
+        // Delayed readiness: succeeds on 3rd attempt after 2 sleeps.
+        let mut attempts = 0usize;
+        let mut sleeps = 0usize;
+        assert!(poll_with_deadline(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                attempts >= 3
+            },
+            |d| {
+                sleeps += 1;
+                std::thread::sleep(d);
+            },
+        ));
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, 2);
+
+        // Never ready: times out and returns false without falsely reporting delivery.
+        let mut attempts = 0usize;
+        assert!(!poll_with_deadline(
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                false
+            },
+            std::thread::sleep,
+        ));
+        assert!(attempts >= 2, "expected multiple readiness probes before timeout, got {attempts}");
     }
 }

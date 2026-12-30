@@ -426,16 +426,17 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
                     // SAFETY: reads Win32 last error immediately after `CreateMutexW`.
                     let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
                     if already {
-                        if is_update_now {
-                            activate_existing_gui_for_update();
+                        let rc = if is_update_now {
+                            if activate_existing_gui_for_update() { 0 } else { EXIT_SETUP }
                         } else {
                             activate_existing_gui_window();
-                        }
+                            0
+                        };
                         // SAFETY: duplicate handle from already-running instance.
                         unsafe {
                             let _ = CloseHandle(mutex);
                         }
-                        return 0;
+                        return rc;
                     }
                     // Keep the GUI single-instance mutex open until process exit.
                     GUI_MUTEX_HANDLE.store(mutex.0 as isize, Ordering::Release);

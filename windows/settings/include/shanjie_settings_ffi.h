@@ -18,9 +18,10 @@ extern "C" {
 // Runs panic-hook install, token self_check_ok, closed-world CLI parsing, DLL directory hardening,
 // and single-instance mutex/activation.
 // - Headless modes (--check-update, --open-update, --clear-learning, --toast-activated [-Embedding]) execute completely here and return 0.
-// - GUI modes (no args, --update-now): if an existing GUI instance is running, activates it (and posts the
-//   build-identity-scoped update-now message for --update-now) and returns 0; otherwise returns SJ_SETTINGS_LAUNCH_GUI (-1).
-// - Unknown CLI args -> 4; token self-check fail -> 2; DLL dir setup fail -> 3.
+// - GUI modes (no args, --update-now): if an existing GUI instance is running, activates it (for --update-now,
+//   polls up to 2,000 ms for the verified HWND and confirms PostMessageW of the build-identity-scoped update-now
+//   message, returning 0 on confirmed handoff or 3 on handoff timeout/failure); otherwise returns SJ_SETTINGS_LAUNCH_GUI (-1).
+// - Unknown CLI args -> 4; token self-check fail -> 2; DLL dir setup or --update-now handoff fail -> 3.
 int32_t sj_settings_preflight_and_headless(void);
 
 // Frees any heap-allocated UTF-8 string returned by sj_settings_*_json / out strings. Safe on NULL.

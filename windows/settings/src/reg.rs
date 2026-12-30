@@ -882,6 +882,9 @@ mod tests {
         // Non-preset writes are rejected before creating or mutating any key.
         assert_eq!(write_update_check_interval_under(t.hkcu.0, &sub, 123), Err(ERROR_ACCESS_DENIED.0));
         assert_eq!(write_update_check_interval_under(t.hkcu.0, &sub, 0), Err(ERROR_ACCESS_DENIED.0));
+        // Create volatile `Update` child under volatile `TestKey` so Windows does not reject
+        // `REG_OPTION_NON_VOLATILE` child creation with `ERROR_CHILD_MUST_BE_VOLATILE` (1021).
+        let _upd = t.sub("Update");
         // Valid preset persists and survives version change.
         assert!(write_update_check_interval_under(t.hkcu.0, &sub, 3_600).is_ok());
         assert_eq!(read_update_state_under(t.hkcu.0, &sub, "1.0.0").check_interval_secs, 3_600);
