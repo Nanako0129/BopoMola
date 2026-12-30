@@ -146,6 +146,12 @@ fn a_bad_file_for_every_check() {
     assert_eq!(t.raw(|b| put64(b, SEGS_AT + 8, u64::MAX - 15)), Some(E::Layout), "an end past 64 bits");
     assert_eq!(t.raw(|b| put64(b, SEGS_AT + 40, segs[2].1 as u64 + 16)), Some(E::Layout));
     assert_eq!(t.raw(|b| b.extend([0; 16])), Some(E::Layout), "bytes after the last section");
+    let odd = |b: &mut Vec<u8>| {
+        put64(b, SEGS_AT + 24, segs[1].1 as u64 + 8);
+        put64(b, SEGS_AT + 32, segs[2].0 as u64 + 8);
+        put64(b, SEGS_AT + 40, segs[2].1 as u64 - 8);
+    };
+    assert_eq!(t.raw(odd), Some(E::Layout), "sections that join up at no multiple of 16");
     let too_many = |i: usize, count: usize| {
         t.raw(|b| {
             b.truncate(HEADER_LEN);
@@ -304,6 +310,7 @@ fn only_rows_that_touch_one_character_words_change_the_reading_table() {
         ("ㄅㄚ-ㄅㄚ\t甲甲\t-5\tmedical\n", true, "a word of two characters"),
         ("ㄅㄚ-ㄅㄚ\t甲乙\t-1\tmedical\n", true, "a word of two characters that the core has"),
         ("ㄉㄚ\t甲\t-5\tmedical\n", false, "a one-syllable reading"),
+        ("ㄉㄚ\t己\t-5\tmedical\n", false, "a one-syllable reading of a character that only the layer has"),
         ("ㄅㄚ-ㄅㄚ\t甲\t0\tmedical\n", false, "a character of the core under a reading of two syllables"),
         ("ㄅㄚ-ㄅㄚ\t己\t0\tmedical\n", true, "a character that only the layer has"),
     ] {

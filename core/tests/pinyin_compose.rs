@@ -53,12 +53,13 @@ fn engine() -> Engine {
     e
 }
 
-/// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
-/// prove nothing.
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`, and their reading
+/// table and word-boost tables from `load-derived.sjld`: a run that built them would prove nothing.
 #[test]
-fn the_mapped_run_reads_the_packs_from_their_file() {
+fn the_mapped_run_reads_the_packs_and_the_derived_tables_from_their_files() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
-        assert_eq!(engine().packimg_source(), "mmap");
+        let e = engine();
+        assert_eq!((e.packimg_source(), e.reading_source(), e.word_boost_source()), ("mmap", "file", "file"));
     }
 }
 
