@@ -678,6 +678,49 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1049, shanjie_engine_set_english_lower_first(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  /* set_english_official_case and set_english_keep_lower (docs/spec/english-mixed.md §4.9): the codes, in the order they are checked. */
+  {
+    static uint8_t blank[16385];
+    const uint8_t *words = (const uint8_t *)"macOS, git";
+    const uint8_t *nowhere = (const uint8_t *)(uintptr_t)1;
+    size_t i;
+    for (i = 0; i < sizeof blank; i++) blank[i] = ' ';
+    o = &dummy;
+    CHECK(2700, shanjie_engine_set_english_official_case(0, 1, &o) == 1 && o == 0);
+    CHECK(2701, shanjie_engine_set_english_official_case(e, 1, 0) == 1);
+    o = &dummy;
+    CHECK(2702, shanjie_engine_set_english_official_case(e, 2, &o) == 2 && o == 0);
+    CHECK(2703, shanjie_engine_set_english_official_case(e, 0, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2704, shanjie_engine_set_english_official_case(e, 1, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = &dummy;
+    CHECK(2705, shanjie_engine_set_english_keep_lower(0, words, 10, &o) == 1 && o == 0);
+    CHECK(2706, shanjie_engine_set_english_keep_lower(e, words, 10, 0) == 1);
+    o = &dummy;
+    CHECK(2707, shanjie_engine_set_english_keep_lower(e, 0, 1, &o) == 1 && o == 0);
+    o = &dummy;
+    CHECK(2708, shanjie_engine_set_english_keep_lower(e, 0, (size_t)-1, &o) == 1 && o == 0);
+    o = &dummy;
+    CHECK(2709, shanjie_engine_set_english_keep_lower(e, blank, 16385, &o) == 2 && o == 0);
+    o = &dummy;
+    CHECK(2710, shanjie_engine_set_english_keep_lower(e, words, (size_t)-1, &o) == 2 && o == 0);
+    o = &dummy;
+    CHECK(2711, shanjie_engine_set_english_keep_lower(e, (const uint8_t *)"git # x", 7, &o) == 2 && o == 0);
+    o = 0;
+    CHECK(2712, shanjie_engine_set_english_keep_lower(e, blank, 16384, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2713, shanjie_engine_set_english_keep_lower(e, 0, 0, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2714, shanjie_engine_set_english_keep_lower(e, nowhere, 0, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2715, shanjie_engine_set_english_keep_lower(e, words, 10, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+    shanjie_output_free(o);
+  }
   {
     uint32_t start = 42, len = 42;
     CHECK(1060, shanjie_engine_unfinished_span(e, &start, &len) == 0 && start == 0 && len == 0);
@@ -697,6 +740,14 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1023, shanjie_engine_key(e, kind_key(2), &o) == 0 && o != 0 && str_eq(o->preedit, "ok") && o->candidate_count == 0 && o->english_run_utf16_len == 0);
   shanjie_output_free(o);
+  /* The list set above has `macos` and not `chatgpt`; with the switch off the table is not asked at all. */
+  CHECK(2716, enter_commits(e, "ok"));
+  CHECK(2717, type(e, "macos") && enter_commits(e, "macos"));
+  CHECK(2718, type(e, "chatgpt") && enter_commits(e, "ChatGPT"));
+  o = 0;
+  CHECK(2719, shanjie_engine_set_english_official_case(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  CHECK(2720, type(e, "chatgpt") && enter_commits(e, "chatgpt"));
   shanjie_engine_free(e);
   return 0;
 }

@@ -97,6 +97,7 @@
   - `shanjie_shuangpin_validate(const uint8_t *data, size_t len)`：無狀態自動偵測並驗證四種雙拼方案格式（vChewing Dualpin Config JSON、善解自有 JSON `shanjie.shuangpin.v1`、Fcitx5 `libime` INI、Rime `double_pinyin_*.schema.yaml` 受限子集＋Thompson NFA／PikeVM），無需引擎 handle、可於任何執行緒呼叫。`data == NULL` 先回 1；`len == 0`、`len > 65536`（早於 `slice::from_raw_parts` 檢查）或違反任一語法／衛生／不變量回 2；合法回 0；捕獲內部 panic 回 4（無引擎可重設）。
   - `shanjie_engine_set_shuangpin_scheme(engine, scheme_id, out)`：切換內建雙拼方案（`0` 微軟雙拼預設、`1` 國標雙拼 GB/T 34947-2017）。先 `clear_out(out)` 再檢 NULL（回 1）；`scheme_id > 1` 回 2 且原方案與組字不變、`*out = NULL`；成功時呼叫 `setting_changed()`＋`clear_all()`（清空組字、`flypy_cache` 並作廢 pending `RerankJob`／`PredJob`）、原子換上 `Arc<ShuangpinScheme>` 並回傳清空快照（只有目前為雙拼排列 `layout = 2` 或已有首鍵表時才立即重建 per-engine `FirstKeyBodies`（含 `';'` 第 27 鍵）；新建 `layout = 0` 等非雙拼引擎一樣回 0，並延後至首次雙拼查詢才建立首鍵表）；回 4 時必呼叫 `discard(engine)`。
   - `shanjie_engine_set_shuangpin_custom(engine, data, len, out)`：先 `clear_out(out)` 再檢 NULL（回 1）與 `len == 0 || len > 65536`（早於 `slice::from_raw_parts` 回 2）；驗證通過後同上原子切換、清空狀態與依同條件立即或延後重建 `FirstKeyBodies`；驗證失敗回 2 且原方案與組字不變、`*out = NULL`；回 4 時必呼叫 `discard(engine)`。核心絕不接受檔案路徑，也不保留任何外部中繼／標題字串（R2）。
+- **保留照打寫法的英文字**（`shanjie_engine_set_english_keep_lower(engine, utf8_words, len, out)`，`docs/spec/english-mixed.md` §4.9）：取代整份清單。檢查順序固定：`clear_out(out)` → `engine` 或 `out` 為 NULL 回 1 → `len == 0` 是空清單，不看 `utf8_words`（NULL 或任何值都可以）→ `utf8_words` 為 NULL 回 1 → `len > 16384` 回 2（早於 `slice::from_raw_parts`）→ 內容不是清單回 2。回 2 時原本的清單與組字不變。核心不留著傳進來的位元組；清單的字不進任何輸出、訊息與 `ShanjieShared`，換掉與釋放時先清零（`docs/spec/privacy.md` §6.3），呼叫端也要清掉自己的那一份。
 - **原地換排列**（`shanjie_engine_set_layout(engine, layout, out)`）：排列的值同 `new`。先 `clear_out(out)` 再檢 NULL（回 1）；`layout > 3` 回 2，狀態不變、`*out = NULL`。
   - 和現在的排列相同：回 0，什麼都不變（組字與前文也留著，等著的預測列工作照樣能跑小模型），`*out` 是現在的快照。
   - 不同：回 0，組字**丟棄**而不送出（要送出就先 `reset`），候選窗與預測列關掉，前文與會意模型替預測列留的字首清空（`docs/spec/privacy.md` §5.2），已經取走的重排與預測工作作廢（之後 `apply` 回 5），`*out` 是空的快照（`handled` 1、`commit` 空）。設定（含雙拼方案、英數與全形狀態）、模型、詞包、選字記憶、學習開關與自訂詞都留著，殼只要重送前文。之後的輸出和「用新排列建立、載入相同模型、送相同設定、開同樣的選字記憶檔與自訂詞檔」的引擎逐鍵相同（§9）。例外有兩個：還沒寫進檔案的自訂詞刪除（`docs/spec/user-words.md` §3.2），換排列的引擎照舊停用那個詞，重建的引擎會再讀到它；跌破修剪下限的選字記憶，重建的引擎載入時就刪掉，換排列的引擎留到下一次完整重寫，所以淡掉的新詞還會列在候選窗裡（`docs/spec/learning.md` §5.6）。
@@ -227,6 +228,8 @@
 | `set_english` | 0 |
 | `set_english_raw_preedit` | 0（未完成音節顯示原始按鍵；不改判定） |
 | `set_english_lower_first` | 0（1 是 Shift＋字母開英文段的那個字母用小寫，`docs/spec/english-mixed.md` §4.8） |
+| `set_english_official_case` | 1（表裡的英文字用正式寫法；0 照打的留著，`docs/spec/english-mixed.md` §4.9） |
+| `set_english_keep_lower` | 空清單（總開關是 1 時仍照打留著的字；`new_shared` 建的引擎也從空的開始） |
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |
@@ -278,6 +281,7 @@
   - 全部通過時 exit 0；任何一項不符時只印項目編號（不印任何字串內容）並 exit 1。
   - 新增欄位與介面驗證（`run_w8_core`，編號 1301–1342）：`active_span_utf16_start`／`active_span_utf16_len`、`shanjie_engine_set_vertical_expand` 與 `shanjie_engine_page`。
   - 自訂詞（`run_user_words`，編號 1901–1930，要給學習資料夾）：從 C 看到的結構欄位、加入、列出、刪除、丟棄、清除；有語言模型時打得出加入的詞。
+  - 英文正式寫法（`run_english`，編號 2700–2720）：`set_english_official_case` 與 `set_english_keep_lower` 的 NULL、無效值、長度界限（含 `(NULL, 0)`、`(任意指標, 0)`、`(NULL, 1)`、16,384／16,385 與 `SIZE_MAX`），以及設定之後送出的字。
   - 原地換排列（`run_set_layout`，編號 1801–1841）：每一個碼、相同排列保留組字，一個引擎換七次、每次用新排列打出「你好」，組字到一半換掉之後釋放。
   - 數字鍵盤 ABI 檢查（`run_keypad`，編號 1501–1512）：`kind = 17` 與無效 `KEYPAD` `ch`（`0`、`'a'`、`0xD800`、`0x110000`）皆回 `2` 且 `*out == NULL`；空組字 `KEYPAD` `'1'` 直通（`handled == 0`）；組字「你好」後按 `KEYPAD` `'1'` `'.'` `'5'` 留在組字底線內並在 Enter 時依序送出「你好1.5」。
   - 指令（repo 根目錄，`$T` 是暫存目錄；CI 在 macOS runner 上做同樣的事，另加 `--locked`，並先檢查擷取的連結參數不是空的，因為 macOS 的 `cc` 不帶這些旗標也能連結）：

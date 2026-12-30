@@ -563,6 +563,21 @@ int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t e
 //   opens no run are as with 0 (docs/spec/english-mixed.md §4.8). Returns a snapshot, the output before the call: a run already open keeps the
 //   setting it opened with. Call it after every engine creation, like set_english.
 int32_t shanjie_engine_set_english_lower_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// set_english_official_case 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, codes as set_english_overwrite. With 1 an English word of
+//   the core's table takes its official writing when typed in lower case or with only its first letter upper case: `chatgpt` is `ChatGPT`. With 0 it stays
+//   as typed, in what is shown, listed and sent, in the standard layout and in Double Pinyin. What the keys are taken for (English, a mixed word, Zhuyin)
+//   is the same either way, and so is the writing of a mixed word (docs/spec/english-mixed.md §4.9). Returns a snapshot (handled 1, commit ""). A token that
+//   is there keeps its text; an open run's row and Double Pinyin's unconfirmed keys follow at once, and an open window whose items would change closes.
+//   Call it after every engine creation, like set_english.
+int32_t shanjie_engine_set_english_official_case(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// set_english_keep_lower: the words that stay as typed although set_english_official_case is 1, in place of the list before; default none. utf8_words is len
+//   bytes, not NUL-terminated and not kept: words of 1 to 32 ASCII letters (upper case counts as lower case) apart by line ends, commas, semicolons, spaces
+//   or tabs, at most 500 different ones and 16384 bytes. len 0 is the empty list, and utf8_words may then be anything, NULL included. No comments and no
+//   header: this is not the text of the settings' file. Checked in this order: 1 when engine or out is NULL, 1 when utf8_words is NULL with len > 0, 2 when len
+//   is over 16384 or the text is anything else (the list stays as it was). Otherwise like set_english_official_case. The words are the user's own: they
+//   are in no message, no output and no ShanjieShared, and are overwritten when replaced or freed (docs/spec/privacy.md §6.3); the caller does the same with
+//   its copy. Call it after every engine creation: an engine made from a ShanjieShared starts without them.
+int32_t shanjie_engine_set_english_keep_lower(ShanjieEngine *engine, const uint8_t *utf8_words, size_t len, ShanjieOutput **out);
 // Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
 // raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
 // first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).

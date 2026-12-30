@@ -164,6 +164,8 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("english_key_order", 1, &[0], |e, v| drop(e.set_english_key_order(v == 1).unwrap())),
     ("english_reversal_guard", 1, &[0], |e, v| drop(e.set_english_reversal_guard(v == 1).unwrap())),
     ("english_lower_first", 0, &[1], |e, v| drop(e.set_english_lower_first(v == 1).unwrap())),
+    ("english_official_case", 1, &[0], |e, v| drop(e.set_english_official_case(v == 1).unwrap())),
+    ("english_keep_lower", 0, &[1, 2], |e, v| drop(e.set_english_keep_lower([&b""[..], b"github", b"chatgpt\nmacos"][v as usize]).unwrap().unwrap())),
     ("digit_reorder_zhuyin_first", 0, &[1], |e, v| drop(e.set_digit_reorder_zhuyin_first(v == 1).unwrap())),
     ("fuzzy", 0, &[0x0f, 0x10, 0x20, 0x3f], |e, v| drop(e.set_fuzzy(v).unwrap())),
     ("tone3", 1, &[0], |e, v| drop(e.set_tone3(v == 1).unwrap())),
@@ -862,11 +864,13 @@ fn set_fields(e: &Engine) -> Vec<(&'static str, String)> {
         profile demote rerank_on rerank_level predict_on cand_vertical candidate_forward ctrl_punct shift_punct backtick_key shift_letter
         symbol_menu_override letter_select key_scheme vertical_expand full_width_keys
         punct_layout full_width half_punct_mask abbr cand_len_cap english auto_on english_raw_preedit english_overwrite english_key_order
-        english_reversal_guard english_lower_first digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
+        english_reversal_guard english_lower_first english_official_case digit_reorder_zhuyin_first fuzzy tone3 space_behavior learning learning_read pred_async pred_model ascii
         marking_on
     };
     all.push(("shuangpin_scheme", format!("{:p}", Arc::as_ptr(&e.shuangpin_scheme))));
     all.push(("punct", format!("{:?}", e.punct)));
+    // No `Debug` (docs/spec/privacy.md §6.3).
+    all.push(("english_keep_lower", ["github", "chatgpt", "macos"].map(|w| u8::from(e.english_keep_lower.contains(w)).to_string()).concat()));
     all
 }
 

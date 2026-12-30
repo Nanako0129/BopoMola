@@ -15,6 +15,8 @@
 | 中英混打（總開關） | `set_english`（關） | `english`（開） | 中英混打（實驗） |
 | 未完成音節顯示原始按鍵（§17） | `set_english_raw_preedit`（關） | `englishRawPreedit`（關） | 未完成音節顯示原始按鍵 |
 | 首字母用小寫（§4.8） | `set_english_lower_first`（關） | `englishLowerFirst`（關） | Shift＋字母開始的英文，首字母用小寫 |
+| 自動套用英文正式寫法（§4.9） | `set_english_official_case`（開） | —（各平台的設定還沒接，用核心預設） | — |
+| 保留照打寫法的英文字（§4.9） | `set_english_keep_lower`（空） | —（同上） | — |
 | 重複打同一個位置算英文 | `set_english_overwrite`（開） | `englishOverwrite`（關） | 重複打同一個位置算英文 |
 | 依按鍵順序判斷英文 | `set_english_key_order`（開） | `englishKeyOrder`（開） | 依按鍵順序判斷英文 |
 | 快打時鍵序顛倒不當英文 | `set_english_reversal_guard`（開） | `englishReversalGuard`（開） | 快打時鍵序顛倒不當英文 |
@@ -146,9 +148,9 @@
 
 ### 4.4 結束成英文 token
 
-- 英文段變成 token 有兩條路：結束英文段（`end_run`：空白、標點、Enter、其他鍵、設定呼叫）與聲調鍵切分（§4.3，尾音節前面的字元）。兩者都用 `insert_token` 在游標處插入英文 token，讀音 `_punct_` 加照打的文字，固定詞是那串文字的**寫法**（`english_writing`）。
+- 英文段變成 token 有兩條路：結束英文段（`end_run`：空白、標點、Enter、其他鍵、設定呼叫）與聲調鍵切分（§4.3，尾音節前面的字元）。兩者都用 `insert_token` 在游標處插入英文 token，讀音 `_punct_` 加照打的文字，固定詞是那串文字的**寫法**（`english_writing`，經過 §4.9 的設定：`effective_english_writing`）。
 - **寫法**：照打的文字全小寫、或只有第一個字母大寫，而且它的小寫等於正式寫法表某一行的小寫時，寫法是那一行（`chatgpt`、`Chatgpt` → `ChatGPT`；`macos` → `macOS`）；其他情況就是照打的文字（`CHATGPT`、`cHatgpt` 是使用者自己按 Shift 打的，不蓋掉；表裡沒有的 `rust`、`Rust` 照舊）。讀音不變，所以解碼的段落、學習的鄰居鍵與英文後預測（以小寫查表）都不受寫法影響。
-- **正式寫法表**由兩份檔組成，都是 CC0、都編進核心（不經 C ABI、不打包成資源、沒有開關）：`data/english-extra.txt`（產品、品牌與縮寫；檔尾一段由 `tools/build_english.py lists --writings` 從品牌清單的來源產生，見 §16.5；只收確定官方寫法的，常用英文字（rust、swift、line）、聊天裡多半刻意打小寫的縮寫，以及常見以小寫輸入的網址協定與終端指令（`http`、`https`、`ssh`、`docker`、`terraform`、`neovim`、`ollama`）不收）與 `data/lexicon/names-english.txt`（名單層的英文寫法，`docs/spec/lexicon-and-packs.md` §3）。兩份格式相同：一行一個寫法，`[A-Za-z]{3,32}` 而且至少一個大寫字母，`#` 開頭的行與空行略過；小寫在同一份或兩份之間都不得重複。格式錯誤在測試就失敗。
+- **正式寫法表**由兩份檔組成，都是 CC0、都編進核心（表本身不經 C ABI、不打包成資源；要不要套用由 §4.9 的設定決定）：`data/english-extra.txt`（產品、品牌與縮寫；檔尾一段由 `tools/build_english.py lists --writings` 從品牌清單的來源產生，見 §16.5；只收確定官方寫法的，常用英文字（rust、swift、line）、聊天裡多半刻意打小寫的縮寫，以及常見以小寫輸入的網址協定與終端指令（`http`、`https`、`ssh`、`docker`、`terraform`、`neovim`、`ollama`）不收）與 `data/lexicon/names-english.txt`（名單層的英文寫法，`docs/spec/lexicon-and-packs.md` §3）。兩份格式相同：一行一個寫法，`[A-Za-z]{3,32}` 而且至少一個大寫字母，`#` 開頭的行與空行略過；小寫在同一份或兩份之間都不得重複。格式錯誤在測試就失敗。
 - **中英混合詞的例外**（唯一的規則）：英文 token 的寫法跟著目前畫面上的路徑走，會意重排換過之後的路徑也算。畫面的路徑在 token 後面用到混合詞時（解碼器經由 `docs/spec/decoder.md` §4.7 的邊解出漢字部分；或 token 後面的固定詞剛好蓋住某一列的讀音、顯示的就是那一列的漢字，例如在候選窗選了同一個字），token 顯示表的寫法欄的英文部分，使用者自己按 Shift 打的大小寫也照換（`BETA` 接 ㄅㄢˇ 是「Beta版」、`cp` 接 ㄓˊ 是「CP值」）；沒用到時顯示原本的文字（照打的寫法，或使用者選的寫法）。每次解碼與每次套用重排之後重新判斷：`c p ␣ 5 6` 是「CP值」，再打 ㄐㄧㄝ 時「直接」把兩個音節一起解走，畫面是「cp直接」（Backspace 刪掉 ㄐㄧㄝ 時「直」照 `docs/spec/keys-and-composition.md` §6.5 留成固定的單字，畫面是「cp直」；連 ㄓˊ 也刪掉再打一次才又是「CP值」）。讀音始終是照打的文字。從寫法清單替 token 選過寫法之後（選回原本那個寫法也算），這個 token 後面不再有混合詞的邊，寫法就是選的那一個。
 - **英數狀態下打的英文段不換**（英數狀態下用 Backspace 重開的英文段也算）：單按 Shift 的英數狀態（`set_ascii(1)`）下開的、接了字的，或打開英數時由未完成音節的鍵變成的英文段，不管由哪個鍵或呼叫結束（包括 `set_ascii(0)`，它先改狀態再結束英文段）都照打的留著，和組字區空著時字母直接交給 App 的結果一致。此規則僅停用英文段結束時的獨立正式寫法表替換；切回中文模式（`set_ascii(0)`）後若緊接混合詞讀音，組字區仍可依上條混合詞規則解出混合詞並隨路徑同步或還原英文前綴寫法（標準排列與小鶴雙拼皆同）。
 - **系統送出**：`reset` 模式 0（失焦、切換 App 時殼送出整個組字區）遇到開著的英文段，送出的那一段是它的寫法，和先按 Enter 相同；英數狀態下打的照打的送出。例外：段還沒變成 token，所以不看它後面的字是不是混合詞，游標在那個字前面時 Enter 送出表的寫法（`Keroro軍曹`），`reset` 送出畫面上的（`keroro軍曹`）。英文段開著時畫面上仍是照打的字。
@@ -194,6 +196,23 @@
 - **設定在開段時決定**：段開著時改設定，這一段不變，下一段起生效；回傳的快照等於呼叫前的輸出。
 - 已知差異：token 已經是小寫，用 Backspace 重開之後沒有大寫開頭，所以不能再由完成鍵拆成混合詞（關著時 `Kg` 重開後可以），預測列也不再列混合詞；雙拼重開後整列是空的（那一列要求大寫開頭）。
 
+### 4.9 要不要套用正式寫法（`set_english_official_case`、`set_english_keep_lower`）
+
+預設套用，保留清單是空的：每個輸出都和沒有這兩個設定時相同。
+
+- **總開關**（`set_english_official_case`）：關著時，寫法表（§4.4）裡的字照打的留著：`chatgpt` 是 `chatgpt`、`Macos` 是 `Macos`。
+- **保留清單**（`set_english_keep_lower`）：總開關開著時，清單裡的字照打的留著，其他字照舊套用。清單比的是小寫：放了 `macos`，`macos` 與 `Macos` 都不換，`chatgpt` 仍是 `ChatGPT`。清單只會讓核心少換一種寫法，本身的字不會出現在候選或輸出裡。
+- **管到的地方**：英文段結束、聲調鍵切分時前面的英文、完成鍵拆開後 ↓ 清單裡的那個英文字、`reset(Commit)`、英文補完，以及小鶴雙拼的英文段、未確認字母的英文項、漢字後面接英文的項目（`dcchatgpt` 是「掉chatgpt」）與補完。補完在不套用時接在畫面上的字母後面（⇧`chatg` 列 `Chatgpt`），和表裡沒有的字相同。
+- **不影響判定**：這串鍵算不算英文、是不是混合詞、小鶴雙拼要不要把後半段當英文，一律問寫法表本身，不看這兩個設定。所以換設定只換字母的大小寫；預設讀成中文的鍵（`dcmacos`）仍然是中文。
+- **不影響**：使用者自己按 Shift 打的寫法（`CHATGPT`、`cHatgpt`）、混合詞的寫法（`cp` 接 ㄓˊ 是「CP值」，§4.4）、英數狀態。漢語拼音排列沒有這條路。
+- **打到一半改設定**：已經成 token 的文字不變；開著的英文段的補完列、小鶴雙拼未確認字母的清單當場重算（清單裡選著的項目還在就留著）；帶著英文段預測列的候選窗，以及因此換了寫法的「還原成一個英文字」那一項（§4.3）所在的窗，照 Esc 關掉。值沒有變時這些都不動。
+- **Backspace 重開**（§5.3）看的是 token 的來歷，不看現在的設定：不是使用者自己選的寫法一律從照打的字刪起，所以在 `macOS` 之後關掉開關再刪一個字母是 `maco`，不會是 `macO`；補回 `s` 結束時照當時的設定寫。
+- **清單的格式**（`core/src/english_case.rs`，只有這一份解析）：每個字 `[A-Za-z]{1,32}`，轉成小寫、去掉重複，最多 500 個，整份最多 16,384 位元組。整份只能有可印字的 ASCII、定位字元與換行（`\n` 或 `\r\n`）；有任何一處不合就整份不收，不會只收一部分。
+  - **交給核心的文字**（`parse_keep_lower_bulk`、`format_keep_lower_bulk`）：用換行、逗號、分號、空白或定位字元隔開，沒有註解也沒有標頭。
+  - **存成檔案時**（`parse_keep_lower_file`、`format_keep_lower_file`）：第一行是 `#shanjie-english-keep-lower v1`，之後一行一個字，沒有註解；開頭可以有一個 BOM。清單是空的時候檔案只有標頭；0 位元組的檔算損壞。標頭是別的版本時回 `Newer`，其他不合的回 `Corrupt`，兩種都不該直接蓋掉。
+  - 兩個上限各自檢查：字很長時先碰到位元組上限（32 個字母的字，檔案最多放 495 個）。寫檔的一方寫出前先用 `parse_keep_lower_file` 讀一次自己產生的內容。
+- 隱私見 `docs/spec/privacy.md` §6.3。
+
 ## 5. 英文 token 與空白單位
 
 ### 5.1 定義
@@ -211,7 +230,7 @@
 
 ### 5.3 Backspace 逐字母刪除
 
-- 游標緊接在英文 token 後面（沒有未完成音節、沒有英文段、沒有窗）按 Backspace：拿掉那個 token 單位，在原位開英文段，內容是 token 目前的文字去掉最後一個字母；單一字母的 token 就整個拿掉、不開英文段。來源（回退、Shift 段、短詞項目）不論。例外：token 的文字是表換上的寫法（文字和讀音裡照打的字不同，而且正是照打的字的寫法）時，用照打的字去掉最後一個字母，`ChatGPT`（照打 `Chatgpt`）重開成 `Chatgp`，補回 `t` 再結束又是 `ChatGPT`。文字和「照打的文字的寫法」不同的 token 是使用者自己選的（從清單挑的其他寫法，或英數狀態下打、沒被換成表的寫法的表內字）：照目前的文字重開，這一段結束時也不換寫法，不論是英文段結束還是聲調鍵切分（挑回 `Chatgpt` 的 token 刪一個字母再補回來仍是 `Chatgpt`）。文字已經等於那個寫法的 token（表裡沒有的字，含英數狀態下打的）和一般英文段相同。重開的英文段「由回退開的」標記（§3.3）：token 帶中文項時為真（Esc 是注音重播、再結束時重算中文項），否則為假（Esc 整段拿掉）。空白單位與標點 token 仍一次刪掉整個單位。這條只在 `shadow_on` 成立時適用；中英混打關著時英文 token 一次刪掉。
+- 游標緊接在英文 token 後面（沒有未完成音節、沒有英文段、沒有窗）按 Backspace：拿掉那個 token 單位，在原位開英文段，內容是 token 目前的文字去掉最後一個字母；單一字母的 token 就整個拿掉、不開英文段。來源（回退、Shift 段、短詞項目）不論。例外：token 的文字是表換上的寫法（文字和讀音裡照打的字不同，而且正是照打的字的寫法）時，用照打的字去掉最後一個字母，`ChatGPT`（照打 `Chatgpt`）重開成 `Chatgp`，補回 `t` 再結束又是 `ChatGPT`。文字和「照打的文字的寫法」不同、而且不是 §4.9 的設定留下來的 token，是使用者自己選的（從清單挑的其他寫法，或英數狀態下打、沒被換成表的寫法的表內字；核心在 token 上記著 `en_verbatim`）：照目前的文字重開，這一段結束時也不換寫法，不論是英文段結束還是聲調鍵切分（挑回 `Chatgpt` 的 token 刪一個字母再補回來仍是 `Chatgpt`）。文字已經等於那個寫法的 token（表裡沒有的字，含英數狀態下打的）和一般英文段相同。重開的英文段「由回退開的」標記（§3.3）：token 帶中文項時為真（Esc 是注音重播、再結束時重算中文項），否則為假（Esc 整段拿掉）。空白單位與標點 token 仍一次刪掉整個單位。這條只在 `shadow_on` 成立時適用；中英混打關著時英文 token 一次刪掉。
 
 ### 5.4 空白鍵
 
@@ -452,6 +471,7 @@
 
 - `shanjie_engine_set_english`、`_set_english_overwrite`、`_set_english_key_order`、`_set_english_reversal_guard`、`_set_digit_reorder_zhuyin_first`、`_set_english_auto`（§16.7）：參數 `enabled` 為 0 或 1，其他值回 2 且狀態不變；engine 或 out 為 NULL 回 1；成功回 0 並回快照（`handled` 1，`commit` 空，唯一例外：`set_english(0)` 結束開著的英文段或數字緩衝時，若第 128 個單位使組字區整串送出，`commit` 為那串文字）。`set_english` 與 `set_digit_reorder_zhuyin_first` 預設 0，其餘四個預設 1。前四個每次建引擎後都要呼叫（殼在 `build()` 裡送）；`_set_english_auto` 殼不呼叫，用預設值（§16.7），`_set_digit_reorder_zhuyin_first` 的跨平台設定介面在下一片補齊前殼尚不呼叫（維持預設 0）。
 - `shanjie_engine_set_english_lower_first`（§4.8）：碼與快照同上，預設 0；殼在 `build()` 裡送。
+- `shanjie_engine_set_english_official_case`（§4.9）：碼與快照同上，預設 1。`shanjie_engine_set_english_keep_lower`（§4.9）：參數是位元組與長度，取代整份清單，預設是空的；檢查順序與碼見 `docs/spec/c-abi.md` §4.2。各平台的殼還沒呼叫這兩個函式。
 - 輸出結構末尾的 `english_run_utf16_start`、`english_run_utf16_len` 見 §4.6。
 - 沒有載入單字表的函式（早期的英文單字表已移除）。`set_left_context` 的前文用途見 §8。
 - 工具鉤子（`#[doc(hidden)]`，不進 C ABI）：`english_reverted() -> Option<Revert>`（`Revert::{Overwrite, Order, Missing, Auto}`，最近一次 `key()` 是否回退、哪一種；`Auto` 是 §16 的比較取了英文）、`english_split()`、`english_shadow()`（影子的鍵）、`english_record()`（按鍵紀錄）、`english_replay(keys)`（注音重播完成的音節與剩下的三欄）、`english_columns()`、`digits_shown()`／`digits_emitted()`／`digits_typed()`、`set_digits_trace`、`set_late_trace`／`take_late_trace`（待歸鍵的重判：引擎交給 `late_decision` 的輸入與結果）、`late_keys()`、`late_decision(…)`（`Scorer::late_decision` 在引擎的模型上直接呼叫）、`set_reorder_penalty(rho, rho_sym)`（量測用：只改這個引擎的 ρ，不改常數）、`set_digit_run_reorder(Option<f64>)`（量測用：只改這個引擎的 `RHO_RUN`；`None` 是照 `RHO` 扣、不復原）、`set_rho_comp(rho_comp)`（量測用：只改這個引擎的 `RHO_COMP`，不改常數；目前不改輸出，見 §7.3）、`set_digit_table`／`load_digits`、`set_english_next`／`load_english_next`。每次 `key()` 開頭清除 `reverted`／`split`。

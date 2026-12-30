@@ -25,6 +25,7 @@ pub mod colloquial;
 pub mod digits;
 pub mod engine;
 pub mod english_auto;
+pub mod english_case;
 pub mod english_next;
 pub mod eval;
 pub mod ffi;
