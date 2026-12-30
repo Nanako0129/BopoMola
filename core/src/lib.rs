@@ -36,6 +36,7 @@ pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
 pub mod lmidx;
+pub mod load_derived;
 pub mod mixed;
 mod mmap;
 mod one_syllable;
@@ -3055,6 +3056,14 @@ impl Lexicon {
     pub fn layer_has_single(&self) -> bool {
         self.layer.as_ref().is_some_and(|l| l.single)
     }
+    /// Whether the reading table (docs/spec/decoder.md §5) worked out from the core alone is the table of this lexicon. The table reads the rows of
+    /// one-syllable readings and, for a character it finds there, the character's best score under any reading. A row of the layer changes the first when
+    /// it reads one syllable, and the second when its word is one character that the core has too, however many syllables the row reads. A character only
+    /// the layer has is under no one-syllable reading, so the table never asks for it.
+    pub fn reading_table_is_the_cores(&self) -> bool {
+        let one_char = |w: &String| w.chars().nth(1).is_none();
+        self.layer.as_ref().is_none_or(|l| !l.single && !l.hit.keys().any(one_char))
+    }
     /// The core's entry at position `p` (`p < core_ents()`; file score, each reading best first), decoded from the image.
     #[cfg(test)]
     pub(crate) fn core_ent(&self, p: usize) -> Ent {
@@ -3069,6 +3078,10 @@ impl Lexicon {
     /// `digits.tsv` itself).
     pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
         self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
+    }
+    /// How many syllables the core numbers (the packs' own come after them).
+    pub(crate) fn core_syl_count(&self) -> usize {
+        self.core.syl_names.len()
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core was opened from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.

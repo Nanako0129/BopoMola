@@ -1117,8 +1117,9 @@ fn digits_engine_load_cost() {
     let tmp = std::env::temp_dir().join(format!("shanjie-digits-load-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     for f in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()) {
-        // Without the mapped files too (the mapped run's folder has them): a lexicon file built with digits.tsv is stale in a folder without it.
-        if f != "digits.tsv" && f != LEXICON_BIN_FILE && f != PREDIDX_BIN_FILE {
+        // Without the mapped files too (the mapped run's folder has them): a lexicon file built with digits.tsv is stale in a folder without it, and
+        // load-derived.sjld is refused by an engine whose lexicon came from the texts.
+        if f != "digits.tsv" && f != LEXICON_BIN_FILE && f != PREDIDX_BIN_FILE && f != LOAD_DERIVED_BIN_FILE {
             #[cfg(unix)]
             std::os::unix::fs::symlink(dir.join(&f), tmp.join(&f)).unwrap();
             #[cfg(windows)]

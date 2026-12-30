@@ -75,8 +75,13 @@ impl Drop for Toy {
 }
 
 fn write_dir(name: &str, base: &str) -> PathBuf {
+    write_dir_of(name, base, OVERLAY, VARIANTS)
+}
+
+/// A data folder of these texts with its `lexicon-core.sjlx`.
+pub(crate) fn write_dir_of(name: &str, base: &str, overlay: &str, variants: &str) -> PathBuf {
     let d = scratch(name);
-    for (f, t) in [("bopomola-data.txt", base), ("overlay-add.tsv", OVERLAY), ("sandhi-add.tsv", ""), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", VARIANTS), ("rerank-protect.tsv", ""), ("demote.tsv", "")] {
+    for (f, t) in [("bopomola-data.txt", base), ("overlay-add.tsv", overlay), ("sandhi-add.tsv", ""), ("names-add.tsv", "ㄉㄚ\t達\t-6\t0\n"), ("variant-order.tsv", variants), ("rerank-protect.tsv", ""), ("demote.tsv", "")] {
         std::fs::write(d.join(f), t).unwrap();
     }
     // `lexbin::build_image` with a fixed tool string: the lexicon file's hash, which the index binds to, then does not move with the crate's
@@ -92,7 +97,7 @@ fn write_dir(name: &str, base: &str) -> PathBuf {
     d
 }
 
-fn mapped_base(dir: &Path) -> Arc<Lexicon> {
+pub(crate) fn mapped_base(dir: &Path) -> Arc<Lexicon> {
     let core = crate::lexbin::open(&dir.join(crate::engine::LEXICON_BIN_FILE), dir, true, crate::tone3::neutral_delta(), true, crate::engine::AssetMode::MemoryFirst).unwrap();
     Arc::new(Lexicon::over(Arc::new(core)))
 }

@@ -2029,7 +2029,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $expectedBin = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'load-derived.sjld', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           $expectedPes = @('installer-ca.dll', 'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll') | Sort-Object
@@ -2484,7 +2484,7 @@ jobs:
             throw "error: staging file count mismatch (actual=$($actualSet.Count) expected=$($expectedMap.Count))"
           }
           $wantBinNames = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'load-derived.sjld', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           foreach ($arch in @('x64', 'arm64')) {
@@ -2752,7 +2752,8 @@ jobs:
               @{ MsiRel = 'data\lexicon\lexicon-core.sjlx'; StgKey = "$arch/bin/lexicon-core.sjlx" },
               @{ MsiRel = 'data\lexicon\english-auto.sjea'; StgKey = "$arch/bin/english-auto.sjea" },
               @{ MsiRel = 'data\lexicon\predidx-core.sjpi'; StgKey = "$arch/bin/predidx-core.sjpi" },
-              @{ MsiRel = 'data\lexicon\packs-default.sjpk'; StgKey = "$arch/bin/packs-default.sjpk" }
+              @{ MsiRel = 'data\lexicon\packs-default.sjpk'; StgKey = "$arch/bin/packs-default.sjpk" },
+              @{ MsiRel = 'data\lexicon\load-derived.sjld'; StgKey = "$arch/bin/load-derived.sjld" }
             )) {
               if (-not $extractedFiles.ContainsKey($dataPair.MsiRel)) {
                 throw "error: extracted $arch MSI missing data file $($dataPair.MsiRel)"

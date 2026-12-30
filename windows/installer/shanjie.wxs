@@ -78,6 +78,8 @@
       <Component Id="CLexPredidx" Directory="LexiconDir" Guid="*"><File Id="FLexPredidx" Source="$(var.Bin)\predidx-core.sjpi" KeyPath="yes" /></Component>
       <!-- docs/spec/pack-layer-binary.md §6: the layer of the packs that are on by default, bound to the two files above, those packs, demote.tsv and the model (build-msi.ps1 builds it into the binaries folder). -->
       <Component Id="CLexPackImg" Directory="LexiconDir" Guid="*"><File Id="FLexPackImg" Source="$(var.Bin)\packs-default.sjpk" KeyPath="yes" /></Component>
+      <!-- docs/spec/load-derived-binary.md §5: the reading table of that lexicon and the checks of the word-boost tables (build-msi.ps1 builds it into the binaries folder). -->
+      <Component Id="CLexLoadDerived" Directory="LexiconDir" Guid="*"><File Id="FLexLoadDerived" Source="$(var.Bin)\load-derived.sjld" KeyPath="yes" /></Component>
       <Component Id="CLexDemote" Directory="LexiconDir" Guid="*"><File Id="FLexDemote" Source="$(var.Repo)\data\lexicon\demote.tsv" KeyPath="yes" /></Component>
       <Component Id="CLexVariant" Directory="LexiconDir" Guid="*"><File Id="FLexVariant" Source="$(var.Repo)\data\lexicon\variant-order.tsv" KeyPath="yes" /></Component>
       <Component Id="CLexStdExempt" Directory="LexiconDir" Guid="*"><File Id="FLexStdExempt" Source="$(var.Repo)\data\lexicon\std-exempt.tsv" KeyPath="yes" /></Component>
