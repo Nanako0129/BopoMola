@@ -569,15 +569,15 @@ int32_t shanjie_engine_unfinished_span(const ShanjieEngine *engine, uint32_t *st
 //   Bit 4, with a loaded model and the standard layout (it does nothing with the ETen layout), makes a tone key accept a syllable the
 //   lexicon lacks when a key typed as a left or right neighbour in its keyboard row, or as one it touches in the row above or below
 //   (scored a little lower; Space as for bit 5 below), would give a syllable it has; the composition
-//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off: that
-//   composition is read as before to its end, and only new ones are refused. The
+//   then shows the word read through that syllable. A syllable already accepted keeps decoding when bit 4 is turned off: with
+//   bit 5 off that composition is read as before to its end, and only new ones are refused; with bit 5 on see below. The
 //   candidate window lists such words after the exact ones; choosing one makes the span the word's lexicon reading. Bit 5, with a
 //   loaded model and either layout, makes a tone key (and Space, unless it closes a syllable some column of which was overwritten
 //   while typing, which stays English) accept a syllable the lexicon lacks when replacing one symbol of a lexicon syllable by another
 //   of its column (initial, medial or final; the tone kept) would show it: ㄒㄧㄟˇ is read as ㄒㄧㄤˇ, ㄒㄧㄚˇ ... With both bit 4 and bit 5
 //   the adjacent-key readings come first and rank above the one-symbol ones; the ETen layout reads bit 5 only, whatever bit 4 says.
-//   A syllable bit 5 is on for and the lexicon lacks is never written to the learning file, with 48 also one that bit 4 accepted. Turning bit 5 off, or on without bit 4, first stores every
-//   accepted syllable of the composition as the lexicon reading it shows as now, so the text stays. Call it after
+//   A syllable bit 5 is on for and the lexicon lacks is never written to the learning file, with 48 also one that bit 4 accepted. Turning bit 5 off, or on without bit 4, or bit 4 off while bit 5 is on, first stores every
+//   accepted syllable of the composition as the lexicon reading it shows as now, so the text stays but for a few syllables (decoder.md §6.4). Call it after
 //   every engine creation, like set_english.
 int32_t shanjie_engine_set_fuzzy(ShanjieEngine *engine, uint32_t flags, ShanjieOutput **out); // bits 0-5; returns a snapshot
 // third-tone and colloquial sandhi, one switch (docs/spec/decoder.md §6.6, §8.7, docs/spec/keys-and-composition.md §3.2): set_tone3 0 or 1 (2 otherwise, state unchanged),

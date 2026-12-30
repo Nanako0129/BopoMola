@@ -148,7 +148,7 @@ pub struct Lexicon {
     /// Fuzzy input tables (docs/spec/decoder.md §6.2), built once, at the first lookup that needs them (`tol`): a
     /// lexicon that is only ever read without fuzzy input never builds them.
     tol: OnceLock<fuzzy::Tolerance>,
-    /// The slips into the row above or below, apart from `tol`: built when bit 4 first meets an unknown syllable (`vertical`).
+    /// The slips into the row above or below, apart from `tol`: built when bit 4 first meets an unknown syllable, or by `Engine::respell_unread` as its last resort (`vertical`).
     vertical: OnceLock<fuzzy::Vertical>,
     /// Lazy scheme-independent toneless Bopomofo index for Double Pinyin (`flypy`), built once on first lookup, on whichever thread asks first.
     /// In a cell of its own so that an engine leaving Double Pinyin can give it up (`drop_toneless`, docs/spec/c-abi.md §4.2).

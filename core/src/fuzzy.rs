@@ -8,7 +8,7 @@
 //!   (docs/spec/keys-and-composition.md §3.1: a key fills its own column, a second key of the same column replaces) shows some reading; the table maps
 //!   that shown reading to the lexicon syllables it may have come from.
 //! * the rows above and below (`Vertical`, bit 4 too): the same slip with a neighbour in the keyboard row above or below, keys being where an ANSI keyboard
-//!   has them (`key_neighbours`). A table of its own, built only when bit 4 meets an unknown syllable: only shown readings the lexicon lacks, without the
+//!   has them (`key_neighbours`). A table of its own, built when bit 4 first meets an unknown syllable (or by `Engine::respell_unread`, as its last resort): only shown readings the lexicon lacks, without the
 //!   syllables the same-row table already gives.
 //! * one symbol (bit 5, docs/spec/decoder.md §6.2): replace one symbol of a lexicon syllable by any other symbol of the same column
 //!   (initial, medial or final; tone kept, no column added or dropped); a result that is no lexicon syllable maps to the syllables it may have come from.
@@ -34,7 +34,7 @@ pub const DELTA_ONE_SYM: f64 = 2.5;
 /// Words kept from the one-symbol readings of a one-syllable span (a multi-syllable span keeps `PER_KEY`): an unknown syllable alone has up to 25 readings.
 pub const ONE_SYM_SINGLE_TOTAL: usize = 24;
 
-/// Keyboard rows (docs/spec/decoder.md §6.2), the one place the keyboard's shape is written down: a key's neighbours are the keys left and right in its
+/// Keyboard rows (docs/spec/decoder.md §6.2), the one place the core has the keyboard's shape: a key's neighbours are the keys left and right in its
 /// row, and those above and below it (`key_neighbours`).
 const ROWS: [&str; 4] = ["1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"];
 
@@ -213,7 +213,7 @@ impl Tolerance {
     }
 }
 
-/// The slips into the row above or below (bit 4). Apart from `Tolerance`, so that nothing without bit 4 builds it.
+/// The slips into the row above or below (bit 4). Apart from `Tolerance`, so that decoding without bit 4 never builds it.
 pub(crate) struct Vertical {
     /// Unknown syllable -> the lexicon syllables it may have been typed from with a key above or below, those `Tolerance::adjacent` has left out, sorted by name.
     table: HashMap<String, Box<[u32]>>,

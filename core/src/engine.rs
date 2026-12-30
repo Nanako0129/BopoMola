@@ -5817,7 +5817,7 @@ impl Engine {
     /// `finish_syllable` accepts a syllable the lexicon lacks; a syllable already accepted is decoded whatever the flags say, except that bit 5 changes
     /// which table reads it: when the flags change so that the table reading an accepted syllable changes (bit 5 turned off, or turned on without
     /// bit 4), every such syllable of the composition (not under a fixed word) is first stored as the lexicon reading it is shown as now, so the
-    /// composition keeps its text and a syllable only the old table knew never has no path. Bit 4 turned off with bit 5 off
+    /// composition keeps its text (but for a few syllables, docs/spec/decoder.md §6.4) and one only the old table knew never has no path. Bit 4 turned off with bit 5 off
     /// stores nothing: the composition is read as before to its end (`slips_held`), and new syllables are refused. Recomputes the composition and returns the
     /// snapshot, like `set_demote`; on a decode failure the engine resets itself. Bits above 5 are ignored here (the C ABI refuses them).
     pub fn set_fuzzy(&mut self, flags: u32) -> Result<Output, EngineError> {
