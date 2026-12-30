@@ -96,6 +96,25 @@ public final class SettingsModel: ObservableObject {
     public var englishLowerFirstEnabled: Bool { snapshot.englishLowerFirstEnabled }
     public static let englishLowerFirstTitle = "Shift＋字母開始的英文，首字母用小寫"
     public static let englishLowerFirstNote = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。"
+    /// 自動套用英文正式寫法 and 保留小寫清單 (docs/spec/english-mixed.md §4.9).
+    public var englishOfficialCase: Bool { snapshot.englishOfficialCase }
+    public var englishOfficialCaseEnabled: Bool { snapshot.englishOfficialCaseEnabled }
+    public static let englishOfficialCaseTitle = "自動套用英文正式寫法"
+    public static let englishOfficialCaseNote = "打 chatgpt、macos 這類字時，換成 ChatGPT、macOS。關掉就照你打的留著。"
+    /// In lower case, in order. R2: the user's own words.
+    public var englishKeepLower: [String] { snapshot.englishKeepLower }
+    public var englishKeepLowerEnabled: Bool { snapshot.englishKeepLowerEnabled }
+    public static let englishKeepLowerTitle = "保留小寫清單"
+    public static let englishKeepLowerNote = "清單裡的字照你打的留著，不換成正式寫法。例如加了 macos，打 macos 就不會變成 macOS。"
+    public static let englishKeepLowerPlaceholder = "英文字"
+    public static let englishKeepLowerAdd = "新增", englishKeepLowerClear = "全部清除", englishKeepLowerCancel = "取消"
+    public static let englishKeepLowerClearTitle = "要清除保留小寫清單嗎？"
+    public static let englishKeepLowerClearMessage = "清單裡的字會全部移除，之後打這些字會再換成正式寫法。"
+    public static let englishKeepLowerNotAWord = "請輸入 1 到 32 個英文字母，不能有空格、數字或符號。"
+    public static let englishKeepLowerRepeated = "清單裡已經有這個字。"
+    public static let englishKeepLowerFull = "清單已滿，請先移除一些字。"
+    /// Beside the closed list: how many, none of the words.
+    public var englishKeepLowerSummary: String { englishKeepLower.isEmpty ? "沒有字" : "\(englishKeepLower.count) 個字" }
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the
     /// one-symbol typos, as `shanjie_engine_set_fuzzy`.
     public var fuzzyFlags: UInt32 { snapshot.fuzzyFlags }
@@ -241,6 +260,19 @@ public final class SettingsModel: ObservableObject {
     public func setEnglish(_ on: Bool) { set(.bool(.english, on)) }
     public func setEnglishRawPreedit(_ on: Bool) { set(.bool(.englishRawPreedit, on)) }
     public func setEnglishLowerFirst(_ on: Bool) { set(.bool(.englishLowerFirst, on)) }
+    public func setEnglishOfficialCase(_ on: Bool) { set(.bool(.englishOfficialCase, on)) }
+    /// Sends the word typed in the window, or says in a fixed sentence (never the word) why not: the input method closes the connection on one
+    /// that is not a word, and leaves out one it has no room for without a word about it.
+    public func addEnglishKeepLower(_ typed: String) -> String? {
+        let word = typed.trimmingCharacters(in: .whitespaces)
+        guard EnglishKeepLower.isWord(word) else { return Self.englishKeepLowerNotAWord }
+        guard !englishKeepLower.contains(word.lowercased()) else { return Self.englishKeepLowerRepeated }
+        guard EnglishKeepLower.adding(word, to: englishKeepLower) != nil else { return Self.englishKeepLowerFull }
+        backend.send(.addEnglishKeepLower(word))
+        return nil
+    }
+    public func removeEnglishKeepLower(_ word: String) { backend.send(.removeEnglishKeepLower(word)) }
+    public func clearEnglishKeepLower() { backend.send(.clearEnglishKeepLower) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         guard SettingChange.fuzzyBits.contains(bit) else { return }

@@ -176,6 +176,32 @@ final class LogTests: XCTestCase {
         // s3e: no punctuation table at a marked path -> the fixed fallback line (the path never logged).
         _ = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(),
                   punctuationTable: broken.appendingPathComponent("punct.plist"), spacingStore: MemorySpacingStore())
+        // docs/spec/english-mixed.md §4.9, docs/spec/privacy.md §6.3: 保留小寫清單 with marked words: stored ones, one of them beside values that are not
+        // words, then added, refused, taken away and all cleared in the window, with one typed. The pipe further down carries one more.
+        let letters = String(nonce.lowercased().unicodeScalars.compactMap { s in
+            ("a"..."z").contains(s) ? Character(s) : ("0"..."9").contains(s) ? Character(UnicodeScalar(s.value - 0x30 + 0x67)!) : nil
+        }.prefix(20))
+        let keepStored = "kst" + letters, keepBad = "kbad" + letters, keepAdded = "kadd" + letters, keepPiped = "kpip" + letters
+        let keepStore = MemoryEnglishStore(keepLower: ["\(keepBad) 1", keepStored, 7, ["\(keepBad)": 1]] as [Any])
+        let keepShell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: keepStore, acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+        let keepModel = SettingsModel(shell: keepShell)
+        XCTAssertEqual(keepModel.englishKeepLower.count, 1, "the stored word was not read")
+        let keepClient = Controller(keepShell, bundle: bundleMarker)
+        keepClient.session.activate()
+        XCTAssertNil(keepModel.addEnglishKeepLower(keepAdded.uppercased()))
+        XCTAssertNotNil(keepModel.addEnglishKeepLower(keepAdded))
+        XCTAssertNotNil(keepModel.addEnglishKeepLower(keepBad + " 1"))
+        XCTAssertNil(try? SettingsCommand.decode(Data("{\"t\":\"addEnglishKeepLower\",\"word\":\"\(keepBad) 1\"}".utf8)))
+        keepClient.type("k", flags: .shift)
+        keepClient.type(String(keepAdded.dropFirst()))
+        keepClient.press(Keys.enter)
+        keepClient.session.perform(.toggleAcgPack)      // a new engine gets the list again
+        XCTAssertEqual(keepModel.englishKeepLower.count, 2, "the word was not added")
+        keepModel.setEnglishOfficialCase(false)
+        keepModel.removeEnglishKeepLower(keepStored)
+        XCTAssertEqual(keepModel.englishKeepLower.count, 1, "the word was not taken away")
+        keepModel.clearEnglishKeepLower()
+        XCTAssertTrue(keepModel.englishKeepLower.isEmpty && keepStore.englishKeepLower == nil, "the list was not cleared")
         // docs/spec/macos-shell.md §13.4: the diagnostic log with a marked bundle ID: activate, a Shift tap, a copy through a fake
         // pasteboard (never the real one).
         // The words the user added, for the settings window's commands below (docs/spec/user-words.md §5).
@@ -303,6 +329,14 @@ final class LogTests: XCTestCase {
         XCTAssertEqual(imports.map(\.applied), [true, false, false, false, true])
         XCTAssertEqual(imports.map { $0.errors.map(\.line) }, [[], [1], [2], [2], [2]])
         XCTAssertEqual(inspected.map { $0.groups.first?.candidates.first?.source }, [.userWord, nil])
+        feed(SettingsCommand.addEnglishKeepLower(keepPiped).encoded())
+        XCTAssertTrue(spin(timeout: 5) { diagShell.englishKeepLower == [keepPiped] }, "the word did not come through the pipe")
+        diagModel.openDiagPreview()
+        for word in [keepStored, keepBad, keepAdded, keepPiped] {
+            XCTAssertFalse((diagModel.diagPreview ?? word).lowercased().contains(word), "a word of the list reached the diagnostics")
+        }
+        feed(SettingsCommand.removeEnglishKeepLower(keepPiped).encoded())
+        XCTAssertTrue(spin(timeout: 5) { diagShell.englishKeepLower.isEmpty }, "the word was not taken away through the pipe")
         feed(Data("{\"t\":\"\(pipeMarker)\"}".utf8))
         XCTAssertTrue(spin(timeout: 5) { pipeClosed }, "the malformed line did not close the pipe")
         XCTAssertEqual(wordsOut.map { $0.words.map(\.word) }, [[userWord], []], "the user's word did not go out, or was not removed")
@@ -323,6 +357,7 @@ final class LogTests: XCTestCase {
             RerankRow.ngram, RerankRow.reranked, RerankRow.zhuyin, RerankRow.standardKeys, "回復你", "回覆你",
             schemeMarker, goodScheme, badScheme, missingScheme, "Xiaohe Double Pinyin", "小鹤双拼", DiskShuangpinFileStore.fileName,
             pipeMarker, userWord, "驫鱻", userReading, "ㄒㄧㄢ ㄅㄧㄥˋ",
+            keepStored, keepBad, keepAdded, keepAdded.uppercased(), "K" + keepAdded.dropFirst(), keepPiped,
         ]
         for marker in negatives {
             XCTAssertFalse(stdText.contains(marker), "a negative marker reached stdout or stderr")
@@ -375,6 +410,7 @@ final class LogTests: XCTestCase {
             .cancelUserWordsImport, .inspectReading(id: 5, query: "重要", left: "很"),
             .listUserWords(id: 6, offset: 0), .removeUserWord(id: 7, version: token, index: 0), .discardUnreadable(id: 8, version: token, what: .lines),
             .clearUserWords(id: 9), .removeAppProfile("com.example.app"),
+            .addEnglishKeepLower("macos"), .removeEnglishKeepLower("macos"), .clearEnglishKeepLower,
         ]
         for c in commands + commands { XCTAssertFalse(t.drops(c, now: 100)) }
         XCTAssertEqual(t.last, [:])
