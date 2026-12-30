@@ -111,12 +111,13 @@ pub fn last_chars(s: &str, n: usize) -> String {
 }
 
 /// docs/spec/english-mixed.md §4.4, §5.2 as docs/spec/english-mixed.md §2, §3.1 widens it: the English text of a token reading (`_punct_rust` -> `rust`, `_punct_gta6` -> `gta6`):
-/// the text after `PUNCT_PREFIX`, non-empty, every character in `[A-Za-z0-9,.;/-]`, and not a lone character of the digit alphabet (that is
-/// a digit-string token, `digit_of`). No punctuation mark, tone symbol or space unit is one.
+/// the text after `PUNCT_PREFIX`, non-empty, every character in `[A-Za-z0-9,.;/-]` or, in a text that has a letter, `'` (`don't`), and not a lone
+/// character of the digit alphabet (that is a digit-string token, `digit_of`). No punctuation mark (a lone `'` is one), tone symbol or space unit is one.
 pub fn english_of(reading: &str) -> Option<&str> {
     let w = reading.strip_prefix(PUNCT_PREFIX)?;
-    let text = !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b",.;/-".contains(&b));
-    (text && digit_of(reading).is_none()).then_some(w)
+    let text = !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b",.;/-'".contains(&b));
+    let word = !w.contains('\'') || w.bytes().any(|b| b.is_ascii_alphabetic());
+    (text && word && digit_of(reading).is_none()).then_some(w)
 }
 
 /// The key of a digit-string token (`_punct_2` -> `2`, also `.` `/` `-`; docs/spec/english-mixed.md §7.1): the text after `PUNCT_PREFIX`
@@ -911,6 +912,19 @@ fn over_cap<'a>(live: &'a mut [usize], cap: usize, w: &[f64]) -> &'a [usize] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// docs/spec/english-mixed.md §3.1: an apostrophe is part of an English text that has a letter, and of no other.
+    #[test]
+    fn an_apostrophe_is_english_only_beside_a_letter() {
+        for w in ["Where's", "don't", "James'", "rock'n'roll", "123"] {
+            assert_eq!(english_of(&format!("{PUNCT_PREFIX}{w}")), Some(w));
+        }
+        for w in ["'", "''", "1'", "3", "、", "don’t"] {
+            assert_eq!(english_of(&format!("{PUNCT_PREFIX}{w}")), None, "{w}");
+        }
+        assert_eq!(next_key(Some("_punct_Where's")), format!("{SENTINEL}>_punct_en"));
+        assert_ne!(next_key(Some("_punct_'")), format!("{SENTINEL}>_punct_en"));
+    }
 
     /// docs/spec/learning.md §4.3, §5.4: a record under an `EN_PREFIX` key is one teach of weight 1 and never a key of the global level: with it and one
     /// ordinary key there is no global record (two ordinary keys make one); no lookup from another context returns it, and pruning keeps it.
