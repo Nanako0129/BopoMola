@@ -2538,6 +2538,9 @@ pub struct Engine {
     depth: u32,
     /// Fuzzy input flags (`set_fuzzy`, default 0): bits 0-3 the sound pairs, bit 4 adjacent-key slips, bit 5 one-symbol slips; the decoder reads `effective_fuzzy`.
     fuzzy: u32,
+    /// Bit 4 went off, bit 5 being off too, over this composition: what it accepted is read as before until the composition ends (docs/spec/decoder.md §6.4).
+    /// Whether a new syllable is accepted goes by `fuzzy`.
+    slips_held: bool,
     /// Third-tone and colloquial sandhi (`set_tone3`, default on; docs/spec/decoder.md §6.6): the switch handed to `tone3::positions`, and whether the `colloq` rows are read.
     tone3: bool,
     /// docs/spec/english-mixed.md §4.1: the English run being typed (Shift+letter starts it): letters shown at the cursor, not yet a
@@ -4200,6 +4203,7 @@ impl Engine {
             eaten: false,
             depth: 0,
             fuzzy: 0,
+            slips_held: false,
             tone3: true,
             run: String::new(),
             run_ascii: false,
@@ -5940,7 +5944,8 @@ impl Engine {
     /// `finish_syllable` accepts a syllable the lexicon lacks; a syllable already accepted is decoded whatever the flags say, except that bit 5 changes
     /// which table reads it: when the flags change so that the table reading an accepted syllable changes (bit 5 turned off, or turned on without
     /// bit 4), every such syllable of the composition (not under a fixed word) is first stored as the lexicon reading it is shown as now, so the
-    /// composition keeps its text and a syllable only the old table knew never has no path. Recomputes the composition and returns the
+    /// composition keeps its text (but for a few syllables, docs/spec/decoder.md §6.4) and one only the old table knew never has no path. Bit 4 turned off with bit 5 off
+    /// stores nothing: the composition is read as before to its end (`slips_held`), and new syllables are refused. Recomputes the composition and returns the
     /// snapshot, like `set_demote`; on a decode failure the engine resets itself. Bits above 5 are ignored here (the C ABI refuses them).
     pub fn set_fuzzy(&mut self, flags: u32) -> Result<Output, EngineError> {
         self.setting_changed();
@@ -5952,6 +5957,8 @@ impl Engine {
         if (leaves || enters) && self.freeze_unknown_syllables(old_eff) {
             self.cands = None;
         }
+        // `old_eff` has the bit while it is held, so another change without bit 4 goes on holding it.
+        self.slips_held = !(leaves || enters) && old_eff & FUZZY_ADJACENT != 0 && new_eff & FUZZY_ADJACENT == 0;
         self.fuzzy = new;
         self.keep_typable();
         self.clear_pred();
@@ -5962,9 +5969,9 @@ impl Engine {
         self.handled()
     }
 
-    /// The flags the decoder, the window and the learning guard read (`effective_fuzzy_for`).
+    /// The flags the decoder, the window and the learning guard read (`effective_fuzzy_for`), with bit 4 while the composition holds it (`slips_held`).
     fn effective_fuzzy(&self) -> u32 {
-        effective_fuzzy_for(self.layout, self.fuzzy)
+        effective_fuzzy_for(self.layout, if self.slips_held { self.fuzzy | FUZZY_ADJACENT } else { self.fuzzy })
     }
 
     /// The learning guard's positions (docs/spec/learning.md §4.5): the syllables of the composition that stand there only because bit 5
@@ -5988,7 +5995,7 @@ impl Engine {
     fn keep_typable(&mut self) {
         use crate::tone3::{neutral_single, unaccepted};
         let (lex, sandhi) = (&self.lex, self.tone3 && self.lm.is_some());
-        let taken = |s: &str| lex.has_single(s) || (sandhi && (unaccepted(lex, s) || neutral_single(lex, s))) || self.adjacent_accepts(s) || self.one_sym_accepts(s, 1);
+        let taken = |s: &str| lex.has_single(s) || (sandhi && (unaccepted(lex, s) || neutral_single(lex, s))) || self.adjacent_accepts(s, 1) || self.one_sym_accepts(s, 1);
         let kept: Vec<(usize, String)> = self.as_typed.iter().filter(|t| t.1.starts_with(PUNCT_PREFIX) || taken(&t.1)).cloned().collect();
         self.as_typed = kept;
     }
@@ -8608,6 +8615,7 @@ impl Engine {
         let frozen = self.freeze_outside(start, end);
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
+        self.slips_held &= !self.syls.is_empty(); // as in `insert_token_inner`
         self.syls.splice(start..end, reading);
         let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false, from_digit_run: false, piece: None, shown_lp: None };
         if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
@@ -8679,6 +8687,7 @@ impl Engine {
         self.mark = None;
         self.clear_left();
         self.syls.clear();
+        self.slips_held = false;
         self.cursor = 0;
         self.clear_pend();
         self.fixed.clear();
@@ -9145,12 +9154,14 @@ impl Engine {
         let mut found = false;
         for (i, t3) in t3.iter().enumerate() {
             let s = &self.syls[i];
-            let read = |lex: &Lexicon| !lex.has_syllable(s) && [false, true].iter().any(|&extra| !lex.unknown_alts(s, flags, extra).is_empty());
-            if self.is_punct(i) || self.fixed.iter().any(|f| f.start <= i && i < f.end) || self.lex.has_single(s) || t3.unaccepted || read(&self.lex) {
+            let read = !self.lex.has_syllable(s) && self.lex.reads_unknown(s, flags);
+            if self.is_punct(i) || self.fixed.iter().any(|f| f.start <= i && i < f.end) || self.lex.has_single(s) || t3.unaccepted || read {
                 continue;
             }
             let third = crate::tone3::third(s).filter(|_| crate::tone3::unaccepted(&self.lex, s));
-            let near = || self.lex.adjacent_alts(s).first().or(self.lex.one_sym_alts(s).first()).map(|a| a.to_string());
+            // The rows above and below come last, and whatever the flags say: bit 5 may have taken over from bit 4 while a word held the syllable.
+            let first = |alts: Vec<&str>| alts.first().map(|a| a.to_string());
+            let near = || first(self.lex.adjacent_alts(s)).or_else(|| first(self.lex.one_sym_alts(s))).or_else(|| first(self.lex.vertical_alts(s)));
             if let Some(to) = third.or_else(|| self.best_tone(s)).or_else(near) {
                 self.syls[i] = to;
                 found = true;
@@ -13382,7 +13393,7 @@ impl Engine {
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
         let sandhi = if missing { self.tone3_accepts(&syl) } else { None };
         let known = !missing || sandhi.is_some();
-        if !known && !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone) {
+        if !known && !self.adjacent_accepts(&syl, tone) && !self.one_sym_accepts(&syl, tone) {
             // docs/spec/english-mixed.md §3.4: the adjacent-key rule above had its turn; what it did not take reverts (c).
             if let Some(o) = self.revert_missing(tone)? {
                 return Ok(o);
@@ -13532,15 +13543,22 @@ impl Engine {
 
     /// Fuzzy input, bit 4 (docs/spec/decoder.md §6.2): a syllable the lexicon lacks is accepted when it has a lexicon
     /// syllable it may have been mistyped from. Needs a language model (the bigram decoder reads the alternatives; `decode_beam`
-    /// does not) and the standard layout (the neighbour table is that layout's keyboard).
-    fn adjacent_accepts(&self, syl: &str) -> bool {
+    /// does not) and the standard layout (the neighbour table is that layout's keyboard). Through the rows above and below Space does not take what
+    /// `space_leaves_to_english` says, as with bit 5; the same-row neighbours take it as ever.
+    fn adjacent_accepts(&self, syl: &str, tone: usize) -> bool {
         // An accepted syllable always decodes: the adjacent-key table lists only syllables with a one-syllable entry (`Lexicon::tol`),
         // so a non-empty alternative list always has a reading the decoder can read the syllable alone through.
         self.fuzzy & FUZZY_ADJACENT != 0
             && self.lm.is_some()
             && self.layout == Layout::Standard
             && !self.lex.has_syllable(syl)
-            && !self.lex.adjacent_alts(syl).is_empty()
+            && (!self.lex.adjacent_alts(syl).is_empty() || (!self.space_leaves_to_english(tone) && !self.lex.vertical_alts(syl).is_empty()))
+    }
+
+    /// With English mixing on, a syllable finished by Space (`tone` 0) at least one of whose columns was overwritten while typing (`line`, `steam`, `wifi`,
+    /// `meeting`) is left to the English revert (`revert_missing`) by the wider slip rules.
+    fn space_leaves_to_english(&self, tone: usize) -> bool {
+        self.shadow_on() && tone == 0 && self.typed != self.shadow_text()
     }
 
     /// Fuzzy input, bit 5 (docs/spec/keys-and-composition.md §3.3): a syllable the lexicon lacks is accepted when one symbol of some lexicon syllable,
@@ -13552,7 +13570,7 @@ impl Engine {
             && self.lm.is_some()
             && !self.lex.has_syllable(syl)
             && !self.lex.one_sym_alts(syl).is_empty()
-            && !(self.shadow_on() && tone == 0 && self.typed != self.shadow_text())
+            && !self.space_leaves_to_english(tone)
     }
 
     /// Insert one token (a syllable, or punctuation with its fixed word) at the cursor, shift the
@@ -13585,6 +13603,7 @@ impl Engine {
             }
         });
         let excluded: Vec<usize> = pieces.iter().map(|&s| if s >= c { s + 1 } else { s }).collect();
+        self.slips_held &= !self.syls.is_empty(); // Backspace may have emptied the last composition
         self.syls.insert(c, reading);
         self.as_typed.iter_mut().filter(|t| t.0 >= c).for_each(|t| t.0 += 1);
         if let Some(word) = fixed_word {

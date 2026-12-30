@@ -17,19 +17,27 @@
 把那個詞的讀音照 build_sandhi.colloq_variant 改成口語讀音（由左到右、同一個起點取最長的詞、不重疊）；沒改到的列不進探針。
 探針檔不進 repo：`--colloq LIST --rows IN --out OUT` 寫到 repo 外，不覆寫已有的檔。
 
+鄰鍵誤觸探針（docs/spec/evaluation.md §1.1、docs/spec/decoder.md §6.2）：每列挑一個符號鍵，換成同一列左右（row）或上下排（vertical）的鄰鍵，
+換了以後那個音節不在出貨詞庫裡的位置才算（鄰鍵打錯只救這種）；全部可換的位置裡均勻抽一個，沒有的列、字數和音節數不同的列不進探針。種子加列的內容決定
+抽到哪個，和列的順序無關。探針檔不進 repo：`--slip row|vertical --seed N --rows IN --out OUT` 寫到 repo 外，不覆寫已有的檔。
+
 用法：python3 tools/build_probe.py [--check]   （--check 只重產並比對 commit 的那份）
       python3 tools/build_probe.py --tone3 ds|sd --rows IN --out OUT
       python3 tools/build_probe.py --colloq LIST --rows IN --out OUT
+      python3 tools/build_probe.py --slip row|vertical --seed N --rows IN --out OUT
 """
 import argparse
 import glob
 import os
+import random
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import build_sandhi as sd  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "reference", "proto"))
+import fuzzy_ref  # noqa: E402
 
 PUBLIC = os.path.join(ROOT, "eval", "probe", "s2r-probe.txt")
 
@@ -128,6 +136,23 @@ def colloq_flip(sent, syls, table):
     return out if out != list(syls) else None
 
 
+def slip_flip(syls, near, have, rng):
+    """回傳打錯一個鄰鍵的音節列（near：符號 → 鄰鍵的符號；have：詞庫的音節）；沒有一個位置會變成詞庫沒有的音節時回 None。"""
+    slips = []
+    for i, s in enumerate(syls):
+        keys = "".join(c for c in s if c in fuzzy_ref.SYMBOLS)
+        tone = "".join(c for c in s if c not in fuzzy_ref.SYMBOLS)
+        for j, c in enumerate(keys):
+            for nb in near.get(c, []):
+                shown = fuzzy_ref.compose(keys[:j] + nb + keys[j + 1:]) + tone
+                if s in have and shown not in have:
+                    slips.append((i, shown))
+    if not slips:
+        return None
+    i, shown = rng.choice(slips)
+    return syls[:i] + [shown] + syls[i + 1:]
+
+
 def probe_lines(rows):
     lines = []
     for sent, syls in rows:
@@ -142,27 +167,39 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--tone3", choices=("ds", "sd"), help="三聲變調探針：ds 雙單版、sd 單雙版（需要 --rows 與 --out）")
     ap.add_argument("--colloq", metavar="LIST", help="口語變調探針：詞表檔（tools/colloq-words.tsv 的格式；需要 --rows 與 --out）")
+    ap.add_argument("--slip", choices=("row", "vertical"), help="鄰鍵誤觸探針：row 同一列左右、vertical 上下排（需要 --seed、--rows 與 --out）")
+    ap.add_argument("--seed", type=int)
     ap.add_argument("--rows")
     ap.add_argument("--out")
     a = ap.parse_args()
-    if a.tone3 or a.colloq:
-        if a.tone3 and a.colloq:
-            sys.exit("error: --tone3 and --colloq are two probes")
+    if (a.seed is not None) != (a.slip is not None):
+        sys.exit("error: --slip and --seed go together")
+    if a.tone3 or a.colloq or a.slip:
+        if sum(map(bool, (a.tone3, a.colloq, a.slip))) > 1:
+            sys.exit("error: --tone3, --colloq and --slip are separate probes")
         if not a.rows or not a.out:
-            sys.exit("error: --tone3 and --colloq need --rows and --out")
+            sys.exit("error: --tone3, --colloq and --slip need --rows and --out")
         if os.path.exists(a.out):
             sys.exit("error: --out exists (not overwritten)")
         table = sd.colloq_table(a.colloq) if a.colloq else None
+        near = fuzzy_ref.VERTICAL if a.slip == "vertical" else fuzzy_ref.NEIGHBOURS
+        have = fuzzy_ref.shipped_lexicon_syllables()[0] if a.slip else set()
         lines = []
         for line in open(a.rows, encoding="utf-8"):
             p = line.rstrip("\n").split("|")
             if len(p) == 3:
-                new = colloq_flip(p[1], p[2].split(), table) if a.colloq else tone3_flip(p[1], p[2].split(), a.tone3)
+                syls = p[2].split()
+                if a.slip:
+                    # The seed text ends in a newline whether or not the row does (the last one of a file may not).
+                    rng = random.Random(f"{a.seed}|{a.slip}|" + line.rstrip("\n") + "\n")
+                    new = slip_flip(syls, near, have, rng) if len(p[1]) == len(syls) else None
+                else:
+                    new = colloq_flip(p[1], syls, table) if a.colloq else tone3_flip(p[1], syls, a.tone3)
                 if new is not None:
                     lines.append(f"{p[0]}|{p[1]}|{' '.join(new)}\n")
         with open(a.out, "x", encoding="utf-8") as f:
             f.write("".join(lines))
-        print("colloq probe rows:" if a.colloq else "tone3 probe rows:", len(lines))
+        print(("slip" if a.slip else "colloq" if a.colloq else "tone3") + " probe rows:", len(lines))
         return
     dev302, typing76 = public_sets()
     public = probe_lines(dev302) + probe_lines(typing76)
