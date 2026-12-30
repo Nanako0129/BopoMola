@@ -108,6 +108,11 @@ fn zero_bytes(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
+pub(crate) fn wipe_bytes(bytes: &mut Vec<u8>) {
+    zero_bytes(bytes);
+    bytes.clear();
+}
+
 pub(crate) fn wipe_entry_vec(v: &mut Vec<(Vec<String>, String)>) {
     for (r, w) in v.drain(..) {
         for s in r {
@@ -890,7 +895,6 @@ impl UserWords {
             return Err(Unreadable::Bad);
         }
         let mut out = UserWords::default();
-        let mut seen = HashSet::new();
         for line in lines {
             let entry = without_cr(line);
             if entry.is_empty() {
@@ -898,12 +902,22 @@ impl UserWords {
             }
             let entry = std::str::from_utf8(entry).ok().and_then(|l| l.split_once('\t')).and_then(|(r, w)| check(r, w, |_| true));
             match entry {
-                Some(e) if seen.contains(&e) => {}
+                Some(e) if out.has(&e.0, &e.1) => {
+                    for s in e.0 {
+                        wipe_string(s);
+                    }
+                    wipe_string(e.1);
+                }
                 Some(e) if out.list.len() < MAX_WORDS => {
-                    seen.insert(e.clone());
                     out.push(e);
                 }
-                _ => {
+                other => {
+                    if let Some((r, w)) = other {
+                        for s in r {
+                            wipe_string(s);
+                        }
+                        wipe_string(w);
+                    }
                     out.kept.extend_from_slice(line);
                     out.kept.push(b'\n');
                     out.kept_lines += 1;
@@ -915,25 +929,49 @@ impl UserWords {
 
     fn push(&mut self, (reading, word): (Vec<String>, String)) {
         self.max_len = self.max_len.max(reading.len());
-        let at = self.at.entry(reading.clone()).or_default();
-        if at.is_empty() {
-            let idx = self.list.len();
-            self.first.entry(strip_tone(&reading[0]).to_string()).or_default().push(idx);
+        let idx = self.list.len();
+        if let Some(at) = self.at.get_mut(&reading) {
+            at.push(idx);
+        } else {
+            let first_key = strip_tone(&reading[0]);
+            if let Some(v) = self.first.get_mut(first_key) {
+                v.push(idx);
+            } else {
+                self.first.insert(first_key.to_string(), vec![idx]);
+            }
             if reading.len() <= MAX_PATTERN_LEN {
-                if let Some(firsts) = reading.iter().map(|s| s.chars().next().filter(|&c| crate::pattern::is_bopomofo(c))).collect::<Option<Vec<char>>>() {
-                    self.by_first_pattern.entry(firsts).or_default().push(idx);
+                if let Some(mut firsts) = reading.iter().map(|s| s.chars().next().filter(|&c| crate::pattern::is_bopomofo(c))).collect::<Option<Vec<char>>>() {
+                    if let Some(v) = self.by_first_pattern.get_mut(&firsts) {
+                        v.push(idx);
+                        firsts.fill('\0');
+                        std::hint::black_box(&mut firsts);
+                        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+                    } else {
+                        self.by_first_pattern.insert(firsts, vec![idx]);
+                    }
                 }
             }
+            self.at.insert(reading.clone(), vec![idx]);
         }
-        at.push(self.list.len());
         self.list.push((reading, word));
     }
 
-    fn file<'a>(words: impl Iterator<Item = (&'a [String], &'a str)>, kept: &[u8]) -> Vec<u8> {
-        let mut out = Vec::from(HEADER);
+    fn file<'a>(words: impl Iterator<Item = (&'a [String], &'a str)> + Clone, kept: &[u8]) -> Vec<u8> {
+        let mut cap = HEADER.len() + 1 + kept.len();
+        for (reading, word) in words.clone() {
+            let r_bytes: usize = reading.iter().map(String::len).sum::<usize>() + reading.len().saturating_sub(1);
+            cap += r_bytes + 1 + word.len() + 1;
+        }
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(HEADER.as_bytes());
         out.push(b'\n');
         for (reading, word) in words {
-            out.extend_from_slice(reading.join(" ").as_bytes());
+            for (i, syl) in reading.iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                out.extend_from_slice(syl.as_bytes());
+            }
             out.push(b'\t');
             out.extend_from_slice(word.as_bytes());
             out.push(b'\n');
@@ -942,7 +980,7 @@ impl UserWords {
         out
     }
 
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&[String], &str)> {
+    fn entries(&self) -> impl DoubleEndedIterator<Item = (&[String], &str)> + Clone {
         self.list.iter().map(|(r, w)| (r.as_slice(), w.as_str()))
     }
 
@@ -1068,6 +1106,41 @@ impl UserWords {
     /// Different for every content this process has loaded or written.
     pub fn gen(&self) -> u64 {
         self.gen
+    }
+
+    /// Zeroes all user-supplied readings, words, and kept bytes held by this table before drop.
+    pub(crate) fn wipe(&mut self) {
+        wipe_entry_vec(&mut self.list);
+        for (r, mut idxs) in self.at.drain() {
+            for s in r {
+                wipe_string(s);
+            }
+            idxs.fill(0);
+            std::hint::black_box(&mut idxs);
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        }
+        for (k, mut idxs) in self.first.drain() {
+            wipe_string(k);
+            idxs.fill(0);
+            std::hint::black_box(&mut idxs);
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        }
+        for (mut k, mut idxs) in self.by_first_pattern.drain() {
+            k.fill('\0');
+            std::hint::black_box(&mut k);
+            idxs.fill(0);
+            std::hint::black_box(&mut idxs);
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        }
+        wipe_bytes(&mut self.kept);
+        for (r, w) in self.suspended.drain() {
+            for s in r {
+                wipe_string(s);
+            }
+            wipe_string(w);
+        }
+        self.kept_lines = 0;
+        self.max_len = 0;
     }
 }
 

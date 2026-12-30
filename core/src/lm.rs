@@ -5114,13 +5114,13 @@ impl CappedLexicon {
         (self.word_of(&e), e.score)
     }
 
-    /// Capped `(word, score, is_base_pool, is_layer_pool)` at entry position `p` in `CappedLexicon`'s re-sorted order.
+    /// Capped `(word, score, is_base_pool, is_pack_entry)` at entry position `p` in `CappedLexicon`'s re-sorted order.
     #[inline]
     pub(crate) fn cent_entry_info(&self, p: usize) -> (crate::WordBuf<'_>, f64, bool, bool) {
         let e = self.cent(p);
         let is_base = self.base.is_base_pool_off(e.off);
-        let is_layer = self.base.is_layer_pool_off(e.off);
-        (self.word_of(&e), e.score, is_base, is_layer)
+        let is_pack = self.base.is_pack_pool_entry(e.off, e.len);
+        (self.word_of(&e), e.score, is_base, is_pack)
     }
 
     /// `range`'s demotion deltas `(position, delta)` for read-only inspection.

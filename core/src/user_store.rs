@@ -242,6 +242,21 @@ impl UserStore {
         col_order: u32,
         known: impl Fn(&str) -> bool,
     ) -> Result<(ImportSummary, Vec<(Vec<String>, String)>), Refused> {
+        struct ZeroBytesGuard(Vec<u8>);
+        impl Drop for ZeroBytesGuard {
+            fn drop(&mut self) {
+                crate::user_words::wipe_bytes(&mut self.0);
+            }
+        }
+        struct ZeroWordsGuard(Option<UserWords>);
+        impl Drop for ZeroWordsGuard {
+            fn drop(&mut self) {
+                if let Some(mut w) = self.0.take() {
+                    w.wipe();
+                }
+            }
+        }
+
         self.change(|s| {
             s.refresh()?;
             let mut parsed = parse_import_bytes(bytes, format, col_order, &s.words, &known).map_err(|()| Refused::Invalid)?;
@@ -259,25 +274,27 @@ impl UserStore {
             if s.words.len().saturating_add(parsed.net_new_lines) > MAX_WORDS {
                 return Err(Refused::Full.into());
             }
-            let next_bytes = s.words.with_batch(&parsed.to_add);
-            if next_bytes.len() as u64 > MAX_BYTES {
+            let next_bytes = ZeroBytesGuard(s.words.with_batch(&parsed.to_add));
+            if next_bytes.0.len() as u64 > MAX_BYTES {
                 return Err(Refused::Full.into());
             }
-            let mut next_words = UserWords::parse(&next_bytes).map_err(|_| Refused::Full)?;
-            if next_words.kept_lines() != s.words.kept_lines() {
+            let mut next_words = ZeroWordsGuard(Some(UserWords::parse(&next_bytes.0).map_err(|_| Refused::Full)?));
+            let nw = next_words.0.as_mut().expect("next_words initialized");
+            if nw.kept_lines() != s.words.kept_lines() {
                 return Err(Refused::Full.into());
             }
-            next_words.keep_suspended(&s.words);
+            nw.keep_suspended(&s.words);
             let dir = s.dir.as_ref().ok_or(Refused::Unavailable)?;
-            s.seen = dir.replace(&next_bytes, false, s.seen)?;
-            // Strictly post-rename: un-suspend re-activated entries only after Dir::replace() succeeded.
+            s.seen = dir.replace(&next_bytes.0, false, s.seen)?;
+            // Strictly post-rename: un-suspend re-activated entries and commit `next_words` only after Dir::replace() succeeded.
+            let mut committed = next_words.0.take().expect("next_words committed");
             let reactivated = std::mem::take(&mut parsed.reactivate);
             for (r, w) in &reactivated {
-                next_words.suspend(r, w, false);
+                committed.suspend(r, w, false);
             }
             let mut imported = std::mem::take(&mut parsed.to_add);
             imported.extend(reactivated);
-            s.words = next_words;
+            s.words = committed;
             let summary = ImportSummary {
                 valid_new: parsed.summary.valid_new,
                 duplicate: parsed.summary.duplicate,

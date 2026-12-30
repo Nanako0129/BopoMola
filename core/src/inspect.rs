@@ -172,7 +172,7 @@ impl Engine {
 
             // 1. Lexicon entries for this reading in `CappedLexicon`'s re-sorted order (matches `deltas_in`, `boost_now`, `OneSyllable`).
             for p in range.clone() {
-                let (word_buf, capped_score, is_base, is_layer) = ctx.capped.cent_entry_info(p);
+                let (word_buf, capped_score, is_base, is_pack) = ctx.capped.cent_entry_info(p);
                 let word = word_buf.as_str();
                 if !seen_words.insert(word.to_string()) {
                     continue;
@@ -180,7 +180,7 @@ impl Engine {
                 let raw_score = raw_scores.get(word).copied().unwrap_or(capped_score);
                 let source = if is_base {
                     SRC_BASE
-                } else if is_layer && ctx.lex.is_pack_word(word) {
+                } else if is_pack {
                     SRC_PACK
                 } else {
                     SRC_OVERLAY

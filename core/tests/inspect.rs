@@ -422,4 +422,29 @@ fn inspect_entry_source_global_flag_and_tie_order() {
     let c_pack = res_pack.groups[0].candidates.iter().find(|c| c.word == "今天").expect("今天 on pack reading");
     assert_eq!(c_pack.source, SRC_PACK, "pack entry on reading B must report SRC_PACK");
     let _ = fs::remove_dir_all(&d_pack);
+
+    // 4. Same word with an `--extra-overlay` row on reading A and a pack row on reading B must report
+    //    `SRC_OVERLAY` on A and `SRC_PACK` on B (per-entry source, never collapsed by word-level pack flags).
+    let d_mix = temp_dir("pack-vs-extra-source");
+    let extra_file = d_mix.join("extra.tsv");
+    fs::write(d_mix.join("medical-add.tsv"), "ㄇㄚ-ㄇㄚ\t測詞\t-1.0\tpack-oov\n").unwrap();
+    fs::write(&extra_file, "ㄆㄚ-ㄆㄚ\t測詞\t-1.0\textra\n").unwrap();
+    let (lex_mix, extra_text) = core::engine::load_lexicon_extra_detailed(
+        &lex_dir,
+        Some((&d_mix, core::engine::PACK_MEDICAL)),
+        Some(&extra_file),
+        true,
+    )
+    .unwrap();
+    let lm_mix = real().lm.clone();
+    let capped_mix = Arc::new(CappedLexicon::new(lex_mix.clone(), &extra_text, &lm_mix, None).unwrap());
+    let mut e_mix = Engine::with_lexicon(lex_mix, Layout::Standard);
+    e_mix.set_lm(lm_mix, capped_mix);
+    let res_extra = e_mix.inspect_reading("ㄆㄚ ㄆㄚ", "").ok().unwrap();
+    let c_extra = res_extra.groups[0].candidates.iter().find(|c| c.word == "測詞").expect("測詞 on extra-overlay reading");
+    assert_eq!(c_extra.source, SRC_OVERLAY, "extra-overlay entry on reading A must report SRC_OVERLAY even when word has a pack row on reading B");
+    let res_mix_pack = e_mix.inspect_reading("ㄇㄚ ㄇㄚ", "").ok().unwrap();
+    let c_mix_pack = res_mix_pack.groups[0].candidates.iter().find(|c| c.word == "測詞").expect("測詞 on pack reading");
+    assert_eq!(c_mix_pack.source, SRC_PACK, "pack entry on reading B must report SRC_PACK");
+    let _ = fs::remove_dir_all(&d_mix);
 }

@@ -28,7 +28,8 @@
  * shanjie_engine_learning_status), shanjie_engine_set_rerank_threads, shanjie_engine_trim_memory, or the calls that leave the composition
  * whole when they fail: shanjie_engine_set_punctuation, shanjie_engine_set_left_context, shanjie_engine_set_learning,
  * shanjie_engine_set_learning_read, shanjie_engine_learning_open, shanjie_engine_learning_clear and the shanjie_engine_user_word* calls, which
- * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply and shanjie_engine_user_word_add only),
+ * may be called again), 5 SHANJIE_NO_CHANGE (shanjie_engine_rerank_apply, shanjie_engine_pred_apply, shanjie_engine_user_word_add and
+ * shanjie_engine_user_words_import only),
  * 6 SHANJIE_FULL, 7 SHANJIE_UNAVAILABLE and 8 SHANJIE_STALE (the shanjie_engine_user_word* calls only). shanjie_engine_load_lm failing leaves the
  * LM state as it was (no LM, or the previously loaded one).
  *
