@@ -125,6 +125,13 @@ class SlipFlip(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(a.startswith("前|大家好|") and a != row, a)
             self.assertEqual(run("b", "|無關|ㄨˊ ㄍㄨㄢ\n" + row, *args)[1].splitlines(True)[-1], a, "a row's slip does not depend on the rows before it")
+            self.assertEqual(run("e", "|字數不合|ㄉㄚˋ ㄐㄧㄚ\n" + row.rstrip("\n"), *args)[1], a, "a row of another length is left out; no newline at the end changes nothing")
+            typed = row.rstrip("\n").split("|")[2].split()
+            have = bp.fuzzy_ref.shipped_lexicon_syllables()[0]
+            may = {w: {" ".join(bp.slip_flip(typed, near, have, random.Random(n))) for n in range(500)} for w, near in (("row", bp.fuzzy_ref.NEIGHBOURS), ("vertical", bp.fuzzy_ref.VERTICAL))}
+            for way, other in (("row", "vertical"), ("vertical", "row")):
+                got = run("w" + way, row, "--slip", way, "--seed", "2")[1].rstrip("\n").split("|")[2]
+                self.assertIn(got, may[way] - may[other], f"--slip {way} reads its own table")
             self.assertNotEqual(run("a", row, *args)[0], 0, "not overwritten")
             self.assertNotEqual(run("c", row, "--slip", "row")[0], 0, "--seed is needed")
             self.assertNotEqual(run("d", row, *args, "--tone3", "ds")[0], 0, "two probes at once")

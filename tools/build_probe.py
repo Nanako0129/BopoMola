@@ -190,7 +190,9 @@ def main():
             if len(p) == 3:
                 syls = p[2].split()
                 if a.slip:
-                    new = slip_flip(syls, near, have, random.Random(f"{a.seed}|{a.slip}|{line}"))
+                    # The seed text ends in a newline whether or not the row does (the last one of a file may not).
+                    rng = random.Random(f"{a.seed}|{a.slip}|" + line.rstrip("\n") + "\n")
+                    new = slip_flip(syls, near, have, rng) if len(p[1]) == len(syls) else None
                 else:
                     new = colloq_flip(p[1], syls, table) if a.colloq else tone3_flip(p[1], syls, a.tone3)
                 if new is not None:
