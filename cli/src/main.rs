@@ -2715,7 +2715,7 @@ fn run_load_derived(args: &[String]) -> Result<(), String> {
             "--exact" if !building => exact = true,
             "--lexicon" => dir = Some(val()?),
             "--packs" => packs = Some(val()?),
-            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+            _ => return Err(format!("unknown argument; {USAGE}")),
         }
     }
     let (dir, packs) = (dir.ok_or(USAGE)?, packs.ok_or(USAGE)?);

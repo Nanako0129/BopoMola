@@ -74,7 +74,9 @@
  *    shanjie_engine_new / _new_packs map it read-only instead of building the lexicon from bopomola-data.txt, overlay-add.tsv,
  *    sandhi-add.tsv and names-add.tsv; a file that fails a check, was built with other settings, or whose header records a size
  *    of one of those texts or variant-order.tsv that differs from the file in data_dir fails with 3 (never the texts instead).
- *    The texts must stay: their sizes are compared, and shanjie_engine_load_lm reads them (the reading table and the word-boost checks too, without load-derived.sjld below). While anything still holds the mapping
+ *    The texts must stay: their sizes are compared; shanjie_engine_new / _new_packs check the word-boost tables against them, and
+ *    shanjie_engine_load_lm reads them, for the reading table too (load-derived.sjld below spares the checks and the table it covers).
+ *    While anything still holds the mapping
  *    (the engine, or a handle that can outlive it: ShanjieShared, ShanjiePredJob, ShanjieRerankJob when it carries the colloquial
  *    term), it must not be truncated or rewritten in place; replace it as the data files above (rename on Unix, after release on
  *    Windows). No function or parameter changes.

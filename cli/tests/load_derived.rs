@@ -36,6 +36,15 @@ fn put(path: &Path, bytes: &[u8]) {
 }
 
 #[test]
+fn an_unknown_argument_is_not_repeated() {
+    for which in ["build", "check"] {
+        let o = eval(&["loadderived", which, "/some/folder"]);
+        let said = text(&o.stderr) + &text(&o.stdout);
+        assert!(o.status.code() == Some(1) && said.contains("unknown argument; usage: ") && !said.contains("/some/folder"), "{which}: {said}");
+    }
+}
+
+#[test]
 #[cfg_attr(debug_assertions, ignore = "builds the shipped lexicon and index files: the release jobs and make test-rust run it")]
 fn build_and_check() {
     let tmp = std::env::temp_dir().join(format!("shanjie-cli-loadderived-{}", std::process::id()));
