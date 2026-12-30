@@ -8,7 +8,7 @@
 
 ## 1. 範圍
 
-- 標準、倚天與雙拼排列會用自訂詞。**漢語拼音排列不讀**。
+- 標準、倚天、雙拼與漢語拼音排列皆會使用自訂詞。漢語拼音排列支援詞庫外讀音（OOV）與每個模式區段最多 `DECODE_PER_READING = 32` 個詞（最新加入優先，當前前文改選過的不受限制）；**字長差異**：`userwords.tsv` 單詞上限為 `WORD_MAX = 8` 字，漢語拼音的 `PatternIndex` / 模式解碼上限為 `MAX_PATTERN_LEN = 6` 音節，7–8 字自訂詞仍可由標準／倚天／雙拼使用。
 - 沒有自訂詞時（沒開檔、沒有檔、檔是空的）按鍵的輸出和沒有這個功能時相同。
 - `set_learning_read(0)`（不使用學到的內容）時自訂詞也看不到。
 
@@ -129,7 +129,13 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 
 ### 4.5 語意校正
 
-校正不會改掉自訂詞，只改它旁邊的字；規則在 `docs/spec/semantic-rerank.md` §3.1 與 §3.4。
+校正不會改掉自訂詞，只改它旁邊的字；規則在 `docs/spec/semantic-rerank.md` §3.1 與 §3.4。漢語拼音排列同樣透過 `own_words`/`keeps` 過濾 `rerank_pool`（保留子集以 `rerank_pool_idx` 對應回完整清單；符合條件的路徑少於 2 條時不送出 `RerankJob`）；未經學習的詞庫自訂詞只影響 `prob_learned` 而不觸發 `learn_guard`（`Hyp::boosted` 僅反映實際學習加分）。
+
+### 4.6 批次匯入與設定頁單筆新增
+
+- C ABI `shanjie_engine_user_words_import(engine, data, len, format, col_order, dry_run, out)` 支援 UTF-8 CSV/TSV（自動偵測分隔符、標題列與欄位順序；單筆上限 512 B、單欄上限 256 B，禁止跨行引號；錯誤診斷僅含 `(line_no, reason_code)` 最多 64 筆）。
+- 設定頁手動單筆新增可透過同一入口（1 列 TSV）送入，與打字期圈選的 `user_word_add` 共用同一份 `user_words::check` 驗證與 `stored_form` 去重（例如 `\u{FA0C}心` 與 `\u{5140}心` 視為同一詞）。
+- `dry_run = 1` 只讀記憶體中 `UserWords`（零磁碟 I/O）；`dry_run = 0` 經 `UserStore::change` 原子寫入 `userwords.tsv` v1，並強制檢查 `len() + net_new_lines <= MAX_WORDS (5,000)`、`bytes.len() <= MAX_BYTES (1 MiB)` 與重解析後 `kept_lines()` 不變。已停用（`suspended`）詞彙若出現在匯入中，會原地重新啟用且不重複寫行，`suspended` 與 `barred` 僅在 `Dir::replace()` 成功後解除。
 
 ## 5. 殼
 

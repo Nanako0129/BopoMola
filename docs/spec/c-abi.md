@@ -78,8 +78,8 @@
 | 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar 或不在 `KEYPAD` 允許集合（`'0'`–`'9'`、`.`、`+`、`'-'`、`'*'`、`'/'`、`'='`）、`kind`（`1..=16`）／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`insert_symbol` 符號超出長度（`1..=8` 純量值、`1..=16` UTF-16、`1..=32` UTF-8）或含控制字元／行段落分隔／雙向控制字元、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
 | 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有；自訂詞的檔寫不進去或刪不掉（`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`）；加詞或刪詞寫檔時一直被別的程式改；`user_word_remove` 做到一半的任何失敗，包括最後才發現檔案不能用 |
 | 4 | `SHANJIE_ERR_INTERNAL` | 內部錯誤：攔下的 panic、解碼錯誤，或輸出字串含 NUL |
-| 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply` 與 `shanjie_engine_user_word_add`（現在不能學，所以沒有加）會回 |
-| 6 | `SHANJIE_FULL` | 自訂詞已滿：5,000 個，或檔案會超過 1 MiB。只有 `user_word_add` 會回 |
+| 5 | `SHANJIE_NO_CHANGE` | 沒有改變。只有 `shanjie_engine_rerank_apply`、`shanjie_engine_pred_apply`、`shanjie_engine_user_word_add`（現在不能學，所以沒有加）與 `shanjie_engine_user_words_import`（`dry_run = 0/1` 於隱私閘門關閉時）會回 |
+| 6 | `SHANJIE_FULL` | 自訂詞已滿或拒絕寫入：超過 5,000 個、檔案會超過 1 MiB，或 `user_words_import`（`dry_run = 0`）重解析後的 `kept_lines()` 與原本檔案不同。只有 `user_word_add` 與 `user_words_import`（`dry_run = 0`）會回 |
 | 7 | `SHANJIE_UNAVAILABLE` | 自訂詞的檔沒有開，或現在不能用（原因看 `user_words_list`）。磁碟上的檔沒有動；這次要做的事也什麼都沒做，但 `user_words_open` 例外：它回 7 時，之前開好的清單已經換掉、不再使用。只有自訂詞的函式會回 |
 | 8 | `SHANJIE_STALE` | 清單在使用者看到之後變過（別的呼叫改的，或 `userwords.tsv` 被改過）。只看清單的版本：不保證 `.corrupt` 還是同一個檔；`userwords.tsv` 變成不能讀時回 7。只有 `user_words_discard` 會回 |
 
@@ -103,7 +103,9 @@
   - 不讀檔，也不等新排列的查詢表（§5.2）。
   - 回 4 時照其他設定函式 `discard(engine)`，但這時是哪一種排列不保證：殼要重建引擎。
 - **回傳快照的設定函式**：碼 1、2、4（`set_profile` 另可回 3，表惰性載入目標設定連文表失敗，此時 `*out` 為 NULL、原設定與組字保留且不重設引擎），成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
-- **自訂詞的函式**（`user_words_open`、`user_words_list`、`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`，`docs/spec/user-words.md`）：只有碼，沒有快照，也不改目前的畫面；改變在下一個鍵才看得到。
+- **自訂詞的函式**（`user_words_open`、`user_words_list`、`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear`、`user_words_import`，`docs/spec/user-words.md`）：只有碼（`user_words_import` 另回傳 `*out` 計數與純數值錯誤），沒有快照，也不改目前的畫面；改變在下一個鍵才看得到。
+  - `shanjie_engine_user_words_import(engine, data, len, format, col_order, dry_run, out)`：先執行 `clear_out(out)`、NULL 檢查（1）、長度 `1..=1 MiB` 與列舉範圍檢查（2）、單一 BOM 去除與 UTF-8／無內嵌 `\0` 檢查（2），通過後才執行隱私閘門（`(!composition_empty() && (!learning || paused)) || !learning_read` 時對 `dry_run = 0/1` 皆回 5）。`dry_run = 1` 僅讀記憶體中 `UserWords`（零磁碟 I/O；`state != 1` 時回 7；永不回 6，以 `over_cap` 預覽）。`dry_run = 0` 經 `UserStore::change` 原子寫入；超過 `MAX_WORDS`、`MAX_BYTES` 或 `kept_lines()` 變動時回 6（全有或全無）；`valid_new == 0` 時不寫檔且 `applied = 0`；錯誤僅含 `(line_no, reason_code)` 最多 64 筆；回 4 不重設引擎。釋放用 `shanjie_user_words_import_free(NULL)`（no-op）。
+- **同音候選排名檢視**（`shanjie_engine_inspect_reading(engine, query, query_len, left_ctx, left_len, out)`，`const ShanjieEngine*` 唯讀）：先檢查指標（1）、長度（`query` `1..=128 B`、`left_ctx` `0..=64 B`）、UTF-8 與無內嵌 `\0`（2），未載入語言模型回 3。漢字查詢以 O(1) `Lexicon::by_word` 取主勝出讀音（多音字的次要詞庫讀音改以注音直接查詢），並在 `learning_read == true` 時補上 `UserWords`（不含 `suspended`）與 `Learner`（不含 `EN_PREFIX` 與 `< PRUNE_FLOOR`）讀音，上限 16 組、每組 512 筆。`learning_read == false` 時對 `UserWords` 與 `Learner` 全面短路。只回傳 `SHANJIE_CTX_*` 列舉（`0..=4`），絕不回傳原始 `Record::context`；字串打包於單一扁平緩衝區，由 `shanjie_inspect_free` 清零釋放（`NULL` 為 no-op）；回 4 不重設引擎。
   - 先檢查指標（1）與 UTF-8（2），再做事。`user_word_add` 的順序固定：現在能不能學（5）→ 檔案能不能用（7）→ 內容合不合格（2）→ 已經有了（0，檔案不動）→ 滿了（6）→ 寫檔（3）。5 在最前面，所以答案不會透露清單裡有什麼。
   - `user_words_list` 的詞只讀記憶體，磁碟只查 `userwords.tsv.corrupt` 在不在；任何狀態都回 0；`limit` 是 1–256，其他值回 2；`offset` 超過結尾時回 0 個。同一個 `version` 的幾頁屬於同一份清單。
   - 開檔時資料夾不能用的，`user_word_add`、`user_word_remove`、`user_words_discard`、`user_words_clear` 每次都先再開一次，按鍵與 `user_words_list` 不會（`docs/spec/user-words.md` §2.3）。只想重試時用 `version` 0、`what` 1 呼叫 `user_words_discard`：8 是可以用了，7 是還不能。
@@ -113,7 +115,7 @@
 ### 4.3 碼 4 之後
 
 - 解碼、載入、設定、重排工作與按鍵這一類呼叫回 4 時，引擎自動 `reset`（丟棄模式）：組字區、固定詞與前文清空，語言模型、設定與 ASCII 狀態保留，之後的輸出和新建、載入相同模型、使用相同設定的引擎相同。`set_profile` 回 4 時新的設定保留，只丟棄組字（設定是殼的意圖，組字才可能只改一半）。`set_layout` 回 4 也丟棄組字，但之後是哪一種排列不保證，要重建引擎（§4.2）。
-- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`share`、`full_width`、`unfinished_span`、`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`shanjie_engine_trim_memory`（只釋放可重建快取與推論暫存，絕不清除組字或呼叫 `discard`；呼叫之前規劃的預測列工作，若小模型還沒開始算它的最後一個起點，就不再跑，那一列維持沒有模型時的順序，項目不變，`docs/spec/prediction.md` §3.3 第 8 步；已經在算最後一個起點或算完的，照模型的順序套用，算的時候留下的前綴在歸還時就忘掉）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear` 與全部自訂詞的函式（沒有組字狀態在半路上）。其中 `set_left_context`、`learning_open`、`learning_clear` 會先補算欠著的預測列（`docs/spec/prediction.md` §12.4），補算讀檔失敗就回 4：這一次沒有做事（前文、學習記憶與檔案都是舊的），組字不變，欠著的那一列已經放棄，所以再呼叫一次就會做（`a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated`）。
+- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`share`、`full_width`、`unfinished_span`、`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`、`shanjie_engine_inspect_reading`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`shanjie_engine_trim_memory`（只釋放可重建快取與推論暫存，絕不清除組字或呼叫 `discard`；呼叫之前規劃的預測列工作，若小模型還沒開始算它的最後一個起點，就不再跑，那一列維持沒有模型時的順序，項目不變，`docs/spec/prediction.md` §3.3 第 8 步；已經在算最後一個起點或算完的，照模型的順序套用，算的時候留下的前綴在歸還時就忘掉）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear` 與全部自訂詞的函式（含 `shanjie_engine_user_words_import`，沒有組字狀態在半路上）。其中 `set_left_context`、`learning_open`、`learning_clear` 會先補算欠著的預測列（`docs/spec/prediction.md` §12.4），補算讀檔失敗就回 4：這一次沒有做事（前文、學習記憶與檔案都是舊的），組字不變，欠著的那一列已經放棄，所以再呼叫一次就會做（`a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated`）。
 - panic 一律變成碼 4，不會穿過 C 邊界。
 
 ## 5. 所有權與執行緒
@@ -121,7 +123,7 @@
 ### 5.1 輸出
 
 - 非 NULL 的 `ShanjieOutput*` 由呼叫端用 `shanjie_output_free` 釋放，恰好一次。輸出自己擁有字串與候選陣列的副本，有效期到釋放為止，不受之後的 `key`、`reset`、`set_*`、`load_lm`、`engine_free` 影響。
-- `shanjie_engine_free(NULL)`、`shanjie_output_free(NULL)`、`shanjie_rerank_free(NULL)`、`shanjie_pred_free(NULL)`、`shanjie_shared_free(NULL)`、`shanjie_user_words_free(NULL)` 什麼都不做。重複釋放、或釋放不是核心配置的指標，是未定義行為。
+- `shanjie_engine_free(NULL)`、`shanjie_output_free(NULL)`、`shanjie_rerank_free(NULL)`、`shanjie_pred_free(NULL)`、`shanjie_shared_free(NULL)`、`shanjie_user_words_free(NULL)`、`shanjie_user_words_import_free(NULL)`、`shanjie_inspect_free(NULL)` 什麼都不做。重複釋放、或釋放不是核心配置的指標，是未定義行為。
 - `shanjie_engine_user_words_list` 給的 `ShanjieUserWords*` 同樣由呼叫端用 `shanjie_user_words_free` 釋放，恰好一次；它是副本，釋放時先把字串清零。
 - 殼收到輸出後，在同一個呼叫裡複製成 Swift `String` 並立刻釋放，不保留輸出指標。
 

@@ -108,6 +108,8 @@
   - Windows 只給安裝資料夾裡、一般權限執行的設定程式，條件和診斷紀錄相同；其他程式、沙盒裡的、提升權限的都直接斷線。設定程式開視窗前先請 Windows 把自己排除在當機報告之外，做不到就不要清單，只顯示數量。清單用完補零後釋放；畫面元件（WinUI）自己留的字串不補零。
   - Linux 只給同一個帳號、不在沙盒裡、和引擎看得到同樣檔案（同一個掛載命名空間）的程式。這樣的程式本來就能直接讀這個檔；Linux 認不出它是不是設定程式。收到的位元組與設定程式自己的清單用完補零，GTK 元件裡的文字不補。它開視窗前讓系統不要替自己留核心檔（`docs/spec/linux.md` §10.1）。
   - Windows 與 Linux 的輸入法這一邊，那一頁、訊息與寫出的位元組用過就清零。
+- **批次匯入與單筆設定頁新增（`shanjie_engine_user_words_import`）**：隱私閘門為 fail-closed——當 `(!composition_empty() && (!learning || paused)) || !learning_read` 時，`dry_run = 1` 與 `dry_run = 0` 皆一律回 `SHANJIE_NO_CHANGE (5)` 且不觸碰 `UserWords`。`dry_run = 1` 零磁碟 I/O（要求 `unavailable().is_none()`）；錯誤回傳僅含純數值 `(line_no, reason_code)`（最多 64 筆），絕不含原始輸入文字；暫存解析清單與錯誤路徑皆清零；回 4 不重設組字。
+- **同音候選排名檢視（`shanjie_engine_inspect_reading`）**：唯讀（`*const ShanjieEngine`），不改動 `left`、`left_full`、`RecurGrams`、`PredCache`、`Learner`、`UserWords` 或組字狀態；`learning_read == false` 時對讀音解析與候選組裝全面短路 `UserWords` 與 `Learner`；僅輸出 `SHANJIE_CTX_*` 列舉（`0..=4`），絕不輸出原始 `Record::context`；排除 `EN_PREFIX`、`UserWords::suspended` 與低於 `PRUNE_FLOOR` 之紀錄；字串集中於單一扁平緩衝區並在 `shanjie_inspect_free` 時以 `wipe_text` 清零。
 
 ## 7. 偏好設定中的 App 識別
 

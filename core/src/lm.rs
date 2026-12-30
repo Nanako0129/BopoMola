@@ -5114,6 +5114,68 @@ impl CappedLexicon {
         (self.word_of(&e), e.score)
     }
 
+    /// Capped `(word, score, is_base_pool, is_pack_entry)` at entry position `p` in `CappedLexicon`'s re-sorted order.
+    #[inline]
+    pub(crate) fn cent_entry_info(&self, p: usize) -> (crate::WordBuf<'_>, f64, bool, bool) {
+        let e = self.cent(p);
+        let is_base = self.base.is_base_pool_off(e.off);
+        let is_pack = self.base.is_pack_pool_entry(e.off, e.len);
+        (self.word_of(&e), e.score, is_base, is_pack)
+    }
+
+    /// `range`'s demotion deltas `(position, delta)` for read-only inspection.
+    pub(crate) fn inspect_deltas_in(&self, range: &std::ops::Range<usize>) -> &[(usize, f64)] {
+        self.deltas_in(range)
+    }
+
+    /// Current word-boost table and value for read-only inspection.
+    pub(crate) fn inspect_boost_now(&self) -> Option<(&[usize], f64)> {
+        self.boost_now()
+    }
+
+    /// Reading term for a one-syllable lexicon entry `p` for read-only inspection.
+    pub(crate) fn inspect_term_at(&self, p: usize, syl: &str, word: &str) -> f64 {
+        let Some(rd) = self.reading.as_ref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed)) else {
+            return 0.0;
+        };
+        self.term_at(rd, p, syl, word)
+    }
+
+    /// Single-word decode term + EOS closing term matching `decode_segment_impl(..., End::Eos)`
+    /// (`start_word` context, `lam` weight, learned-boost exception).
+    pub(crate) fn inspect_word_term(
+        &self,
+        lm: &Lm,
+        cfg: Scoring,
+        start_word: &str,
+        p: Option<usize>,
+        word: &str,
+        lp: f64,
+        prob_boosted: bool,
+    ) -> f64 {
+        let start_id = self.model_id(lm, start_word);
+        let wid = self.model_id_at(lm, p, word);
+        let pb = pow10(lp);
+        let ctx = lm.ctx_of(start_id);
+        let mut memo = TriMemo::default();
+        let prob = if prob_boosted {
+            lm.prob_learned(ctx, wid, pb)
+        } else {
+            let start_prev = if start_word == "<s>" { start_id } else { None };
+            let tri = lm.tri_of(cfg, start_prev, start_id, &mut memo);
+            lm.prob_tri(cfg, tri, ctx, wid, pb)
+        };
+        let w_term = decode_word_term(cfg.lam, prob, lp);
+        let end_ctx = lm.ctx_of(wid);
+        let end_tri = if start_word != "<s>" {
+            None
+        } else {
+            lm.tri_of(cfg, start_id, wid, &mut memo)
+        };
+        let eos_term = decode_eos_term(cfg.lam, lm.prob_tri(cfg, end_tri, end_ctx, Some(1), lm.p_eos));
+        w_term + eos_term
+    }
+
     /// Demotion deltas of the entries at positions `range` (usually none): `(position, delta)`.
     fn deltas_in(&self, range: &std::ops::Range<usize>) -> &[(usize, f64)] {
         let deltas = if range.start < self.core.ents.len() { &self.core.deltas } else { &self.layer.deltas };
@@ -5289,14 +5351,20 @@ pub fn rerank_pool_among(best: &[Scored<'_>], topk: usize, may: impl Fn(usize) -
     (!pool.is_empty()).then_some(pool)
 }
 
+#[derive(Clone)]
+enum PatternReadingRef {
+    Lex(usize),
+    Owned(Vec<String>),
+}
+
 struct Hyp<'a> {
     score: f64,
     surface: String,
     words: Vec<DecodedWord<'a>>,
     /// Cached lexicon positions parallel to `words` when Zhuyin prefix DP caching is active (`None` if any word is a non-lexicon fresh new word).
     word_pos: Vec<Option<usize>>,
-    /// Pattern mode only: `Lexicon` reading index of each word in `words` (empty in non-pattern decode).
-    word_readings: Vec<usize>,
+    /// Pattern mode only: toned reading reference of each word in `words` (empty in non-pattern decode).
+    word_readings: Vec<PatternReadingRef>,
     /// The two history words (docs/spec/decoder.md §3.4): `prev` the one before `last`, `None` when unknown.
     prev: Option<u32>,
     last: Option<u32>,
@@ -5549,8 +5617,15 @@ struct Source {
     /// Pattern mode only: best lexicon score across matching readings with penalty <= this source's, so a learned word under
     /// a lower-scoring tone reading can outrank a higher-scoring tone reading of the same toneless span. `None` in zhuyin mode.
     span_best: Option<f64>,
-    /// Pattern mode only: reading index in `Lexicon` (`base.key_of(r)` gives its toned Bopomofo syllables). `None` in zhuyin mode.
+    /// Pattern mode only: reading index in `Lexicon` (`base.key_of(r)` gives its toned Bopomofo syllables). `None` in zhuyin mode
+    /// and for OOV user-word sources whose toned reading is absent from `Lexicon`.
     reading_idx: Option<usize>,
+    /// Pattern mode only: lexicon entries lifted by `userwords.tsv` as `(entry_pos, user_score, raised)`.
+    user_lifted: Vec<(usize, f64, bool)>,
+    /// Pattern mode only: OOV user words absent from `Lexicon` under this reading as `(word, user_score, past)`.
+    user_words: Vec<(String, f64, bool)>,
+    /// Pattern mode only: highest score among user words on this reading (raises `best` like Zhuyin line 6797).
+    user_best: Option<f64>,
 }
 
 impl CappedLexicon {
@@ -5564,7 +5639,7 @@ impl CappedLexicon {
     fn sources(&self, ids: &[u32], span: &[String], fuzzy: u32, delta_sound: f64, tone3: Option<(&[crate::tone3::Pos], f64)>) -> Vec<Source> {
         let base = &*self.base;
         let exact = base.find(ids);
-        let mut out = vec![Source { range: exact.map(|r| base.range(r)), colloq: false, pen: 0.0, names: None, sound: false, picked: Vec::new(), extra_picked: Vec::new(), span_best: None, reading_idx: None }];
+        let mut out = vec![Source { range: exact.map(|r| base.range(r)), colloq: false, pen: 0.0, names: None, sound: false, picked: Vec::new(), extra_picked: Vec::new(), span_best: None, reading_idx: None, user_lifted: Vec::new(), user_words: Vec::new(), user_best: None }];
         let entry = |p: usize| {
             let e = self.cent(p);
             (self.word_of(&e), e.score)
@@ -5574,7 +5649,7 @@ impl CappedLexicon {
                 let picked: Vec<usize> = words.iter().filter(|w| w.3 == a).map(|w| w.2).collect();
                 if !picked.is_empty() {
                     let names = k.iter().map(|&i| base.syl_names()[i as usize].clone()).collect();
-                    out.push(Source { range: Some(base.range(*r)), colloq: false, pen, names: Some(names), sound, picked, extra_picked: Vec::new(), span_best: None, reading_idx: None });
+                    out.push(Source { range: Some(base.range(*r)), colloq: false, pen, names: Some(names), sound, picked, extra_picked: Vec::new(), span_best: None, reading_idx: None, user_lifted: Vec::new(), user_words: Vec::new(), user_best: None });
                 }
             }
         };
@@ -5613,7 +5688,7 @@ impl CappedLexicon {
             put(readings, words, neutral, false);
             // The colloquial rows of the typed reading: with the switch on they are entries of it (their penalty is in the row's score).
             if let Some(range) = base.colloq_range(span) {
-                out.push(Source { range: Some(range), colloq: true, pen: 0.0, names: None, sound: false, picked: Vec::new(), extra_picked: Vec::new(), span_best: None, reading_idx: None });
+                out.push(Source { range: Some(range), colloq: true, pen: 0.0, names: None, sound: false, picked: Vec::new(), extra_picked: Vec::new(), span_best: None, reading_idx: None, user_lifted: Vec::new(), user_words: Vec::new(), user_best: None });
             }
         }
         out
@@ -5644,7 +5719,7 @@ impl CappedLexicon {
                 }
             }
         }
-        if base_readings.is_empty() && learned_extra.is_empty() {
+        if base_readings.is_empty() && learned_extra.is_empty() && learn.and_then(|l| l.user).is_none() {
             return Vec::new();
         }
         let boost = self.boost_now();
@@ -5790,7 +5865,7 @@ impl CappedLexicon {
             }
             extra
         };
-        let mut out = Vec::new();
+        let mut out: Vec<Source> = Vec::new();
         for (a, &(r, rpen)) in base_readings.iter().enumerate() {
             let picked: Vec<usize> = words.iter().filter(|w| w.2 == a).map(|w| w.1).collect();
             if picked.is_empty() && learner.is_none() {
@@ -5809,6 +5884,9 @@ impl CappedLexicon {
                     extra_picked,
                     span_best: span_best_for(rpen),
                     reading_idx: Some(r),
+                    user_lifted: Vec::new(),
+                    user_words: Vec::new(),
+                    user_best: None,
                 });
             }
         }
@@ -5826,7 +5904,87 @@ impl CappedLexicon {
                     extra_picked,
                     span_best: span_best_for(rpen),
                     reading_idx: Some(r),
+                    user_lifted: Vec::new(),
+                    user_words: Vec::new(),
+                    user_best: None,
                 });
+            }
+        }
+        // Attach user words (including OOV readings absent from `Lexicon`) with DECODE_PER_READING cap per pattern span.
+        if let Some((ln, user)) = learn.and_then(|ln| Some((ln, ln.user?))) {
+            let tried = user.pattern_tried(ln.learner, units, ln.today);
+            for pt in tried {
+                let best_lex_entry = |r: usize, word: &str| -> Option<(usize, f64)> {
+                    let mut best: Option<(usize, f64)> = None;
+                    for p in base.range(r) {
+                        let e = self.cent(p);
+                        if self.word_of(&e) == word && best.is_none_or(|(_, b)| e.score > b) {
+                            best = Some((p, e.score));
+                        }
+                    }
+                    best
+                };
+                if let Some(src) = out.iter_mut().find(|s| s.names.as_deref() == Some(pt.reading)) {
+                    if let Some(r) = src.reading_idx {
+                        if let Some((p, own)) = best_lex_entry(r, pt.word) {
+                            if pt.past {
+                                continue;
+                            }
+                            src.extra_picked.retain(|&ep| ep != p);
+                            if !src.picked.contains(&p) {
+                                src.picked.push(p);
+                            }
+                            if !src.user_lifted.iter().any(|&(lp, _, _)| lp == p) {
+                                src.user_lifted.push((p, pt.score, pt.score > own));
+                            }
+                            src.user_best = Some(src.user_best.map_or(pt.score, |b| b.max(pt.score)));
+                            continue;
+                        }
+                    }
+                    if !src.user_words.iter().any(|(w, _, _)| w == pt.word) {
+                        src.user_words.push((pt.word.to_string(), pt.score, pt.past));
+                    }
+                    src.user_best = Some(src.user_best.map_or(pt.score, |b| b.max(pt.score)));
+                } else {
+                    let ids = base.ids(pt.reading);
+                    let lex_r = base.find(&ids);
+                    if let Some(r) = lex_r {
+                        if let Some((p, own)) = best_lex_entry(r, pt.word) {
+                            if pt.past {
+                                continue;
+                            }
+                            out.push(Source {
+                                range: Some(base.range(r)),
+                                colloq: false,
+                                pen: pen + pt.pen,
+                                names: Some(pt.reading.to_vec()),
+                                sound: false,
+                                picked: vec![p],
+                                extra_picked: Vec::new(),
+                                span_best: span_best_for(pt.pen),
+                                reading_idx: Some(r),
+                                user_lifted: vec![(p, pt.score, pt.score > own)],
+                                user_words: Vec::new(),
+                                user_best: Some(pt.score),
+                            });
+                            continue;
+                        }
+                    }
+                    out.push(Source {
+                        range: lex_r.map(|r| base.range(r)),
+                        colloq: false,
+                        pen: pen + pt.pen,
+                        names: Some(pt.reading.to_vec()),
+                        sound: false,
+                        picked: Vec::new(),
+                        extra_picked: Vec::new(),
+                        span_best: span_best_for(pt.pen),
+                        reading_idx: lex_r,
+                        user_lifted: Vec::new(),
+                        user_words: vec![(pt.word.to_string(), pt.score, pt.past)],
+                        user_best: Some(pt.score),
+                    });
+                }
             }
         }
         out
@@ -6016,10 +6174,13 @@ pub(crate) fn decode_segment_pattern_flagged<'a>(
     let syl_names = base.syl_names();
     Ok(decode_segment_impl(lex, &[], lm, scoring, start, end, beam, learn, demote, 0, crate::fuzzy::DELTA_SOUND, None, None, None, Some((index, units)), None)?
         .into_iter()
-        .map(|(scored, boosted, r_idxs)| {
-            let readings = r_idxs
+        .map(|(scored, boosted, r_refs)| {
+            let readings = r_refs
                 .into_iter()
-                .map(|r| base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect())
+                .map(|r| match r {
+                    PatternReadingRef::Lex(idx) => base.key_of(idx).iter().map(|id| syl_names[id as usize].clone()).collect(),
+                    PatternReadingRef::Owned(v) => v,
+                })
                 .collect();
             (scored, boosted, readings)
         })
@@ -6037,6 +6198,8 @@ struct PatternCacheTag {
     boost_bits: Option<u64>,
     reading_active: bool,
     learn_present: bool,
+    learn_gen: u64,
+    user: (u64, u64),
     today: i64,
     eps_global_bits: u64,
     start: String,
@@ -6044,9 +6207,16 @@ struct PatternCacheTag {
     beam: usize,
 }
 
+#[derive(Clone)]
+enum CachedPatternWordRef {
+    Lex(usize),
+    Oov(String),
+}
+
 struct CachedPatternEntry {
-    pos: usize,
+    word: CachedPatternWordRef,
     extra: bool,
+    raised: bool,
     lp0: f64,
     wid: Option<u32>,
     pb0: f64,
@@ -6055,7 +6225,7 @@ struct CachedPatternEntry {
 }
 
 struct CachedPatternSource {
-    reading_idx: usize,
+    reading: PatternReadingRef,
     names: Option<Vec<String>>,
     best: f64,
     entries: Vec<CachedPatternEntry>,
@@ -6064,7 +6234,7 @@ struct CachedPatternSource {
 struct CachedPatternHyp {
     score: f64,
     surface: String,
-    words: Vec<(usize, f64, f64, usize, usize)>,
+    words: Vec<(CachedPatternWordRef, f64, f64, usize, PatternReadingRef)>,
     prev: Option<u32>,
     last: Option<u32>,
     boosted: bool,
@@ -6134,6 +6304,8 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
         boost_bits: boost.map(|(_, v)| v.to_bits()),
         reading_active,
         learn_present: learn.is_some(),
+        learn_gen: learn.map_or(0, |l| l.learner.gen()),
+        user: learn.and_then(|l| l.user).map_or((0, 0), |u| (u.words.gen(), u.score.to_bits())),
         today: learn.map_or(0, |l| l.today),
         eps_global_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
         start: start.to_string(),
@@ -6163,7 +6335,10 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
         lcp -= 1;
     }
 
-    let max_l = base.max_len.min(crate::pattern::MAX_PATTERN_LEN);
+    let max_l = learn
+        .and_then(|l| l.user)
+        .map_or(base.max_len, |u| base.max_len.max(u.words.max_len()))
+        .min(crate::pattern::MAX_PATTERN_LEN);
 
     enum CandSlot {
         One(usize),
@@ -6200,7 +6375,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
     struct WorkHyp<'a> {
         score: f64,
         surface: String,
-        words: Vec<(usize, crate::WordBuf<'a>, f64, f64, usize, usize)>,
+        words: Vec<(CachedPatternWordRef, crate::WordBuf<'a>, f64, f64, usize, PatternReadingRef)>,
         prev: Option<u32>,
         last: Option<u32>,
         ctx: Ctx,
@@ -6215,7 +6390,13 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                 let words = ch
                     .words
                     .iter()
-                    .map(|&(pos, lp, delta, len, r)| (pos, lex.cent_entry(pos).0, lp, delta, len, r))
+                    .map(|(wref, lp, delta, len, r)| {
+                        let wbuf = match wref {
+                            CachedPatternWordRef::Lex(pos) => lex.cent_entry(*pos).0,
+                            CachedPatternWordRef::Oov(s) => crate::WordBuf::from_str_owned(s),
+                        };
+                        (wref.clone(), wbuf, *lp, *delta, *len, r.clone())
+                    })
                     .collect();
                 WorkHyp {
                     score: ch.score,
@@ -6269,23 +6450,38 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                     let raw = lex.pattern_sources(index, &units[i - l..i], learn, demote);
                     let mut prepared = Vec::with_capacity(raw.len());
                     for src in raw {
-                        let Some(range) = src.range else { continue };
-                        let reading_idx = src.reading_idx.expect("pattern source carries reading_idx");
+                        let reading_ref = match src.reading_idx {
+                            Some(r) => PatternReadingRef::Lex(r),
+                            None => match src.names.as_ref() {
+                                Some(ns) => PatternReadingRef::Owned(ns.clone()),
+                                None => continue,
+                            },
+                        };
+                        let range = src.range.clone().unwrap_or(0..0);
                         let reading_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
                         let best = src.span_best.map_or(reading_best, |sb| sb.max(reading_best));
-                        let dl = if demote { lex.deltas_in(&range) } else { &[] };
+                        let best = match src.user_best {
+                            Some(u) if range.is_empty() => u,
+                            Some(u) => best.max(u),
+                            None => best,
+                        };
+                        let dl = if demote && !range.is_empty() { lex.deltas_in(&range) } else { &[] };
                         let span_names = src.names.as_deref().unwrap_or(&[]);
-                        let mut entries = Vec::with_capacity(src.picked.len() + src.extra_picked.len());
+                        let mut entries = Vec::with_capacity(src.picked.len() + src.extra_picked.len() + src.user_words.len());
                         for (p, extra) in src
                             .picked
                             .iter()
                             .map(|&p| (p, false))
                             .chain(src.extra_picked.iter().map(|&p| (p, true)))
                         {
-                            let (word, lp0) = lex.cent_entry(p);
+                            let (word, raw_lp0) = lex.cent_entry(p);
+                            let lift = src.user_lifted.iter().find(|&&(lp, _, _)| lp == p);
+                            let raised = lift.is_some_and(|&(_, _, r)| r);
+                            let lp0 = lift.filter(|&&(_, _, r)| r).map_or(raw_lp0, |&(_, s, _)| s);
                             let wid = lex.model_id_at(lm, Some(p), &word);
                             let pb0 = pow10(lp0);
-                            let mut delta = dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1) + src.pen;
+                            let demoted = dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1);
+                            let mut delta = if lift.is_some() { demoted.min(0.0) } else { demoted } + src.pen;
                             if let Some((pos, v)) = boost {
                                 if pos.binary_search(&p).is_ok() {
                                     delta -= v;
@@ -6295,14 +6491,38 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 (Some(rd), 1) if !span_names.is_empty() => lex.term_at(rd, p, &span_names[0], &word),
                                 _ => 0.0,
                             };
-                            entries.push(CachedPatternEntry { pos: p, extra, lp0, wid, pb0, delta, rd_term });
+                            entries.push(CachedPatternEntry {
+                                word: CachedPatternWordRef::Lex(p),
+                                extra,
+                                raised,
+                                lp0,
+                                wid,
+                                pb0,
+                                delta,
+                                rd_term,
+                            });
                         }
-                        prepared.push(CachedPatternSource {
-                            reading_idx,
-                            names: learn.and(src.names),
-                            best,
-                            entries,
-                        });
+                        for (uw, ulp, upast) in src.user_words {
+                            let wid = lex.model_id(lm, &uw);
+                            entries.push(CachedPatternEntry {
+                                word: CachedPatternWordRef::Oov(uw),
+                                extra: upast,
+                                raised: false,
+                                lp0: ulp,
+                                wid,
+                                pb0: pow10(ulp),
+                                delta: src.pen,
+                                rd_term: 0.0,
+                            });
+                        }
+                        if !entries.is_empty() {
+                            prepared.push(CachedPatternSource {
+                                reading: reading_ref,
+                                names: learn.and(src.names),
+                                best,
+                                entries,
+                            });
+                        }
                     }
                     cache.spans.insert(span_key.to_vec(), prepared);
                 }
@@ -6332,10 +6552,13 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                         hits_of = Vec::new();
                     }
                     for ent in &src.entries {
-                        let word = lex.cent_entry(ent.pos).0;
+                        let word = match &ent.word {
+                            CachedPatternWordRef::Lex(pos) => lex.cent_entry(*pos).0,
+                            CachedPatternWordRef::Oov(s) => crate::WordBuf::from_str_owned(s.as_str()),
+                        };
                         let (wid, lp0, pb0, delta, rd_term) = (ent.wid, ent.lp0, ent.pb0, ent.delta, ent.rd_term);
                         for (hi, h) in hyps[i - l].iter().enumerate() {
-                            let (mut lp, mut pb, mut was_boosted) = (lp0, pb0, false);
+                            let (mut lp, mut pb, mut learned_boost) = (lp0, pb0, false);
                             if let Some((ln, _)) = learned {
                                 let (lv, ws, sentence_start) = &hits[hits_of[hi]];
                                 let rule10 = *sentence_start && is_single(&word);
@@ -6352,16 +6575,19 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                         if boosted > lp {
                                             lp = boosted;
                                             pb = pow10(lp);
-                                            was_boosted = true;
+                                            learned_boost = true;
                                         }
                                     }
                                     _ if ent.extra => continue,
                                     _ => {}
                                 }
+                            } else if ent.extra {
+                                continue;
                             }
-                            let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
+                            let prob_boosted = ent.raised || learned_boost;
+                            let prob = if prob_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
                             let term = decode_word_term(lam, prob, lp);
-                            let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
+                            let sc = h.score + (term - delta) + if prob_boosted { 0.0 } else { rd_term };
                             if beam > 0 && sc < floor {
                                 continue;
                             }
@@ -6374,7 +6600,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 Some(q) if !(sc > cand[q].score) => {}
                                 found => {
                                     let mut words = h.words.clone();
-                                    words.push((ent.pos, word.clone(), lp, delta, l, src.reading_idx));
+                                    words.push((ent.word.clone(), word.clone(), lp, delta, l, src.reading.clone()));
                                     let surface = scratch.clone();
                                     let slot_idx = match found {
                                         Some(q) => q,
@@ -6397,7 +6623,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                         last: wid,
                                         ctx: lm.ctx_of(None),
                                         tri: None,
-                                        boosted: h.boosted || was_boosted,
+                                        boosted: h.boosted || learned_boost,
                                     };
                                     match found {
                                         Some(q) => cand[q] = nh,
@@ -6438,7 +6664,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                 .map(|h| CachedPatternHyp {
                     score: h.score,
                     surface: h.surface.clone(),
-                    words: h.words.iter().map(|(pos, _, lp, delta, len, r)| (*pos, *lp, *delta, *len, *r)).collect(),
+                    words: h.words.iter().map(|(wref, _, lp, delta, len, r)| (wref.clone(), *lp, *delta, *len, r.clone())).collect(),
                     prev: h.prev,
                     last: h.last,
                     boosted: h.boosted,
@@ -6451,13 +6677,13 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
     };
 
     let syl_names = base.syl_names();
-    let mut out: Vec<(f64, Vec<DecodedWord<'a>>, String, bool, Vec<usize>)> = last
+    let mut out: Vec<(f64, Vec<DecodedWord<'a>>, String, bool, Vec<PatternReadingRef>)> = last
         .into_iter()
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = decode_eos_term(lam, lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos));
             let mut ws: Vec<DecodedWord<'a>> = Vec::with_capacity(h.words.len());
-            let mut rs: Vec<usize> = Vec::with_capacity(h.words.len());
+            let mut rs: Vec<PatternReadingRef> = Vec::with_capacity(h.words.len());
             for (_, w, lp, delta, len, r) in h.words {
                 ws.push((w, lp, delta, len, false, None, false));
                 rs.push(r);
@@ -6476,7 +6702,10 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
             seen.insert(s).then(|| {
                 let readings = rs
                     .into_iter()
-                    .map(|r| base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect())
+                    .map(|r| match r {
+                        PatternReadingRef::Lex(idx) => base.key_of(idx).iter().map(|id| syl_names[id as usize].clone()).collect(),
+                        PatternReadingRef::Owned(v) => v,
+                    })
                     .collect();
                 ((sc, ws), boosted, readings)
             })
@@ -6502,15 +6731,16 @@ fn decode_segment_impl<'a>(
     mixed: Option<MixedEdges<'_, 'a>>,
     pattern: Option<(&crate::pattern::PatternIndex, &[crate::pattern::Unit])>,
     mut zhuyin_cache: Option<(&mut ZhuyinDecodeCache, u64)>,
-) -> Result<Vec<(Scored<'a>, bool, Vec<usize>)>, Error> {
+) -> Result<Vec<(Scored<'a>, bool, Vec<PatternReadingRef>)>, Error> {
     let recur = recur.filter(|r| !r.is_empty());
     let boost = lex.boost_now();
     let base = &*lex.base;
     // New words are 2..=NEWWORD_MAX syllables and their reading may be no lexicon reading at all.
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
     let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
-    let user = learn.and_then(|ln| Some((ln, ln.user?))).filter(|_| pattern.is_none());
+    let user = learn.and_then(|ln| Some((ln, ln.user?)));
     let max_l = user.map_or(max_l, |(_, u)| max_l.max(u.words.max_len()));
+    let user_zhuyin = user.filter(|_| pattern.is_none());
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -6730,7 +6960,7 @@ fn decode_segment_impl<'a>(
             // The words of the user under the typed reading: those the lexicon has are lifted there (`lifted`, with whether that raises them), the
             // others are tried after its entries (`added`, with the flag of `User::tried`).
             let (mut lifted, mut added, mut user_best) = (Vec::new(), Vec::new(), None::<f64>);
-            for (w, lp, past) in user.map_or_else(Vec::new, |(ln, u)| u.tried(ln.learner, &syls[i - l..i], ln.today)) {
+            for (w, lp, past) in user_zhuyin.map_or_else(Vec::new, |(ln, u)| u.tried(ln.learner, &syls[i - l..i], ln.today)) {
                 match lex.best_lp_with(&syls[i - l..i], w, tone3.is_some()) {
                     // Past the limit the lexicon's own rule finds it where it was picked.
                     Some(_) if past => continue,
@@ -6766,16 +6996,17 @@ fn decode_segment_impl<'a>(
                 let typed = src.names.is_none();
                 let added: &[(&'a str, f64, bool)] = if typed && !src.colloq { &added } else { &[] };
                 let lifted: &[(&'a str, f64, bool)] = if typed { &lifted } else { &[] };
-                if found.is_none() && fresh.is_empty() && added.is_empty() {
+                if found.is_none() && fresh.is_empty() && added.is_empty() && src.user_words.is_empty() {
                     continue;
                 }
-                let learned = learn.filter(|ln| (found.is_some() || !added.is_empty()) && ln.learner.has_reading(span));
+                let learned = learn.filter(|ln| (found.is_some() || !added.is_empty() || !src.user_words.is_empty()) && ln.learner.has_reading(span));
                 let range = found.clone().unwrap_or(0..0);
                 let reading_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
                 let best = src.span_best.map_or(reading_best, |sb| sb.max(reading_best));
                 // A pick in some context goes above every word of the reading, so also above those of the user: else one of theirs could never be
                 // picked away from.
-                let best = match user_best.filter(|_| typed) {
+                let eff_user_best = if typed { user_best } else { src.user_best };
+                let best = match eff_user_best {
                     Some(u) if range.is_empty() => u,
                     Some(u) => best.max(u),
                     None => best,
@@ -6854,16 +7085,26 @@ fn decode_segment_impl<'a>(
                 } else {
                     hits_of = Vec::new();
                 }
-                // Lexicon entries (`Some(position)`), then the words of the user it lacks, then the new words (`None`: no demotion; the new words
+                // Lexicon entries (`Some(position)`), then the words of the user it lacks (both Zhuyin `added` and pattern `src.user_words`), then the new words (`None`: no demotion; the new words
                 // have no learned boost either).
                 let items = entries.into_iter().map(|(p, extra)| (p, extra, lex.cent(p))).map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score, false));
-                let added = added.iter().map(|&(w, lp, past)| (None, past, crate::WordBuf::Borrowed(w), lp, true));
+                let added_zh = added.iter().map(|&(w, lp, past)| (None, past, crate::WordBuf::Borrowed(w), lp, true));
+                let added_pat = src.user_words.iter().map(|(w, lp, past)| (None, *past, crate::WordBuf::from_str_owned(w.as_str()), *lp, true));
                 let fresh = fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp, false));
-                for (p, extra, word, lp0, own) in items.chain(added).chain(fresh) {
+                let pat_reading_ref = if pattern.is_some() {
+                    src.reading_idx
+                        .map(PatternReadingRef::Lex)
+                        .or_else(|| src.names.as_ref().map(|ns| PatternReadingRef::Owned(ns.clone())))
+                } else {
+                    None
+                };
+                for (p, extra, word, lp0, own) in items.chain(added_zh).chain(added_pat).chain(fresh) {
                     // A row of a word of the user that the lexicon has: no demotion, and the score of the user's words when that is higher.
-                    let lift = if lifted.is_empty() || p.is_none() { None } else { lifted.iter().find(|x| word == x.0) };
-                    let raised = lift.is_some_and(|x| x.2);
-                    let lp0 = lift.filter(|x| x.2).map_or(lp0, |x| x.1);
+                    let lift_zh = if lifted.is_empty() || p.is_none() { None } else { lifted.iter().find(|x| word == x.0).map(|x| (x.1, x.2)) };
+                    let lift_pat = if src.user_lifted.is_empty() { None } else { p.and_then(|pos| src.user_lifted.iter().find(|x| x.0 == pos).map(|x| (x.1, x.2))) };
+                    let lift = lift_zh.or(lift_pat);
+                    let raised = lift.is_some_and(|x| x.1);
+                    let lp0 = lift.filter(|x| x.1).map_or(lp0, |x| x.0);
                     let (wid, pb0) = (lex.model_id_at(lm, p, &word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
@@ -6886,8 +7127,10 @@ fn decode_segment_impl<'a>(
                         _ => 0.0,
                     };
                     for (hi, h) in hyps[i - l].iter().enumerate() {
-                        // A raised row is scored as a learned one: `Engine::total_score` tells both by a score above the row's own.
-                        let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (lp0, pb0, raised, None);
+                        // A raised row uses `prob_learned` (like a learned row) so its lifted score survives Kneser-Ney substitution,
+                        // while `Hyp::boosted` tracks ONLY actual learned boosts (`learned_boost`) so untaught lexicon user words
+                        // never trip `learn_guard` (R2-P2-1).
+                        let (mut lp, mut pb, mut learned_boost, mut sinit_mark) = (lp0, pb0, false, None);
                         if let Some(ln) = learned.filter(|_| p.is_some() || own) {
                             let (lv, ws, sentence_start, fine) = &hits[hits_of[hi]];
                             // Rule 10 (SINIT): a single character under a sentence-start key, the coarse or the fine one.
@@ -6916,16 +7159,19 @@ fn decode_segment_impl<'a>(
                                     if boosted > lp {
                                         lp = boosted;
                                         pb = pow10(lp);
-                                        was_boosted = true;
+                                        learned_boost = true;
                                     }
                                 }
                                 _ if extra => continue,
                                 _ => {}
                             }
+                        } else if extra {
+                            continue;
                         }
+                        let prob_boosted = raised || learned_boost;
                         // docs/spec/decoder.md §3.3 (the learned-boost exception): a boosted entry skips the Kneser-Ney substitution (its boosted pb would be replaced
                         // by N'/sum(N') and the boost would shrink to the (1 - lam) * lp part); every other entry is scored as before.
-                        let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
+                        let prob = if prob_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
                         let term = decode_word_term(lam, prob, lp);
                         // A lifted word: what the lift added to its term, against the same word unlifted (lp0 and the probability from its pb), the
                         // only thing that separates the path's score from its `Sinit::Off` score.
@@ -6934,7 +7180,7 @@ fn decode_segment_impl<'a>(
                                 m.1 = term - decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
                             }
                         }
-                        // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`was_boosted` is set only by a learned boost):
+                        // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`prob_boosted` is set only by a learned/user boost):
                         // it is the same in the lifted and the unlifted score, so the marker's gain above is the whole difference.
                         // The recurrence gain rides in the delta as a negative part, like the tolerance penalty above (`Engine::total_score` and the rerank
                         // job read the delta), so the path score, `total_score` and the pool's n-gram scores all hold it. Pairs inside the word and
@@ -6944,7 +7190,7 @@ fn decode_segment_impl<'a>(
                             (Some(_), ..) => delta - RECUR_BETA * in_word as f64,
                             _ => delta,
                         };
-                        let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
+                        let sc = h.score + (term - delta) + if prob_boosted { 0.0 } else { rd_term };
                         if beam > 0 && !has_mixed_i && sc < floor {
                             continue;
                         }
@@ -6965,9 +7211,9 @@ fn decode_segment_impl<'a>(
                                 } else {
                                     Vec::new()
                                 };
-                                let word_readings = if let Some(r_idx) = src.reading_idx {
+                                let word_readings = if let Some(ref r_ref) = pat_reading_ref {
                                     let mut wr = h.word_readings.clone();
-                                    wr.push(r_idx);
+                                    wr.push(r_ref.clone());
                                     wr
                                 } else {
                                     Vec::new()
@@ -6986,7 +7232,7 @@ fn decode_segment_impl<'a>(
                                         q
                                     }
                                 };
-                                let nh = Hyp { score: sc, surface, words, word_pos, word_readings, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None, boosted: h.boosted || was_boosted };
+                                let nh = Hyp { score: sc, surface, words, word_pos, word_readings, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None, boosted: h.boosted || learned_boost };
                                 match found {
                                     Some(q) => cand[q] = nh,
                                     None => cand.push(nh),
@@ -7089,7 +7335,7 @@ fn decode_segment_impl<'a>(
         End::Next { word, lp, delta } => Some((lex.model_id(lm, word), pow10(lp), lp, delta)),
     };
     let has_mixed = mixed.is_some_and(|m| !m.0.is_empty());
-    let mut out: Vec<(f64, Vec<DecodedWord<'a>>, String, bool, Vec<usize>)> = last
+    let mut out: Vec<(f64, Vec<DecodedWord<'a>>, String, bool, Vec<PatternReadingRef>)> = last
         .into_iter()
         .map(|h| {
             // (b') a one-word segment from an unknown start closes without the table.

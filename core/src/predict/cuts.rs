@@ -98,8 +98,11 @@ impl Index {
         let Some(l) = &self.layer else { return };
         for s in o.sids.starting(&first).filter(|&s| layer[0][s] != 0) {
             for place in o.sid_at[s] as usize..o.sid_at[s + 1] as usize {
-                let (pos, fit) = (o.rx.get(place), layer[0][s] & layer[1][o.second.get(place) as usize]);
-                put(pos | IN_LAYER, &|| Hit(l.ents.get(pos as usize), true), fit, 0);
+                let fit = layer[0][s] & layer[1][o.second.get(place) as usize];
+                if fit != 0 {
+                    let pos = o.rx.get(place);
+                    put(pos | IN_LAYER, &|| Hit(l.ents.get(pos as usize), true), fit, 0);
+                }
             }
         }
     }

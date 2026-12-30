@@ -28,7 +28,7 @@ windows	1	core/engine_pool_recur
 windows	1	core/pack_layer
 windows	1	core/engine_mixed
 windows	1	core/engine_digits
-# debug 1 (~16 m) and 2 (~25 m) rebalanced for Step 29 v1.4.0 models (run 52174954478).
+# debug 1 and 2 balanced for Step 29 v1.4.0 models (run 52174954478) and debug binary disk footprint.
 debug	1	core/engine_auto_english
 debug	1	core/engine_pool_recur
 debug	1	core/engine_lm
@@ -36,3 +36,8 @@ debug	1	core/engine_learn
 debug	1	core/engine_share
 debug	1	core/engine_replay
 debug	1	core/pack_layer
+debug	1	core/inspect
+debug	1	core/mmap_rss
+debug	1	core/user_store
+debug	1	core/engine_user_words
+debug	1	core/pinyin_compose

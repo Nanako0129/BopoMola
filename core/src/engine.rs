@@ -4506,7 +4506,18 @@ impl Engine {
             return Ok(None);
         }
         let flypy_pick = self.flypy.rerank_readings.get(changes[0].pick).cloned();
-        let pinyin_pick = changes[0].pick;
+        let pinyin_pick = if self.layout == Layout::Pinyin {
+            if self.pinyin.rerank_pool_idx.is_empty() {
+                changes[0].pick
+            } else {
+                match self.pinyin.rerank_pool_idx.get(changes[0].pick) {
+                    Some(&idx) => idx,
+                    None => return Ok(None),
+                }
+            }
+        } else {
+            changes[0].pick
+        };
         // docs/spec/prediction.md §12.4: a row still owed is computed from the path as it is now, before the path changes, so the test below (is there a
         // row to recompute) answers as it does without `set_pred_async`.
         self.catch_up_pred();
@@ -4555,6 +4566,7 @@ impl Engine {
             return self.handled().map(Some);
         }
         if self.layout == Layout::Pinyin {
+            self.pinyin.rerank_pool_idx.clear();
             if pinyin_pick < self.pinyin.rerank_pool.len() {
                 self.pinyin.rerank_pool[..=pinyin_pick].rotate_right(1);
                 self.pinyin.rebuild_cands();
@@ -4847,6 +4859,9 @@ impl Engine {
         }
         self.learning_read = on;
         self.clear_decode_caches();
+        if self.layout == Layout::Pinyin && !self.pinyin.is_empty() {
+            self.pinyin_refresh_current();
+        }
         self.invalidate();
         self.pred_owed = false;
         self.pred_job = None;
@@ -7294,14 +7309,15 @@ impl Engine {
         let cfg = st.lm.scoring(self.profile);
         let prev = history(&self.left, &st.lm);
         let today = self.today();
-        let learn = (self.learning_read && !self.learner.is_empty()).then_some(Learn {
+        let user = self.read_user();
+        let learn = ((self.learning_read && !self.learner.is_empty()) || user.is_some()).then_some(Learn {
             learner: &self.learner,
             before: &self.left,
             after: None,
             today,
             eps_global: self.eps_global,
             sinit: Sinit::Off,
-            user: None,
+            user,
         });
         let best = match cache {
             Some(c) => crate::lm::decode_segment_pattern_cached(&st.capped, &index, units, &st.lm, cfg, prev, crate::BEAM, learn.as_ref(), self.demote, c),
@@ -7327,6 +7343,23 @@ impl Engine {
                 PatternPath { text, score, words, boosted }
             })
             .collect())
+    }
+
+    /// Read-only view of engine fields needed by `crate::inspect` without widening field visibility.
+    pub(crate) fn inspect_ctx(&self) -> Option<crate::inspect::InspectCtx<'_>> {
+        let st = self.lm.as_ref()?;
+        Some(crate::inspect::InspectCtx {
+            lex: &self.lex,
+            lm: &st.lm,
+            capped: &st.capped,
+            profile: self.profile,
+            demote: self.demote,
+            learning_read: self.learning_read,
+            learner: &self.learner,
+            eps_global: self.eps_global,
+            today: self.today(),
+            user: self.read_user(),
+        })
     }
 
     /// Whether the semantic-rerank learning guard is on.
@@ -7370,10 +7403,14 @@ impl Engine {
                 }
             }
         }
-        if base_readings.is_empty() && learned_extra.is_empty() {
+        let user = self.read_user();
+        let today = self.today();
+        let user_entries = user
+            .map(|u| u.pattern_tried(&self.learner, units, today))
+            .unwrap_or_default();
+        if base_readings.is_empty() && learned_extra.is_empty() && user_entries.is_empty() {
             return Vec::new();
         }
-        let today = self.today();
         let ctx_key = learner.map(|_| record_key(context_key(&self.left), None));
         let syl_names = base.syl_names();
         let span_best_for = |rpen: f64| -> Option<f64> {
@@ -7384,12 +7421,21 @@ impl Engine {
                 .map(|&(r, _)| st.capped.reading_best(r))
                 .reduce(f64::max)
         };
-        let mut best: HashMap<crate::WordBuf<'_>, (f64, usize)> = HashMap::new();
-        let mut order: Vec<crate::WordBuf<'_>> = Vec::new();
+        let mut user_best_by_reading: HashMap<&[String], f64> = HashMap::new();
+        for pt in &user_entries {
+            if !pt.past {
+                user_best_by_reading
+                    .entry(pt.reading)
+                    .and_modify(|cur| *cur = cur.max(pt.score))
+                    .or_insert(pt.score);
+            }
+        }
+        let mut best: HashMap<String, (f64, Vec<String>)> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
         let mut consider = |r: usize, rpen: f64, learned_only: bool| {
+            let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
             let (eps, hits) = match (learner, &ctx_key) {
                 (Some(l), Some(ck)) => {
-                    let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
                     if l.has_reading(&key) {
                         let (lv, ws) = l.lookup(ck, &key, today);
                         let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
@@ -7404,7 +7450,13 @@ impl Engine {
                 return;
             }
             let reading_best = st.capped.reading_best(r);
-            let boost_base = span_best_for(rpen).map_or(reading_best, |sb| sb.max(reading_best));
+            let user_best = user_best_by_reading.get(key.as_slice()).copied();
+            let boost_base = span_best_for(rpen)
+                .into_iter()
+                .chain(std::iter::once(reading_best))
+                .chain(user_best)
+                .reduce(f64::max)
+                .unwrap_or(reading_best);
             let range = base.range(r);
             let limit = if eps > 0.0 && !hits.is_empty() { range.len() } else { max };
             for p in range.take(limit) {
@@ -7421,12 +7473,13 @@ impl Engine {
                 match best.get_mut(w.as_str()) {
                     Some(b) => {
                         if sc > b.0 {
-                            *b = (sc, r);
+                            *b = (sc, key.clone());
                         }
                     }
                     None => {
-                        order.push(w.clone());
-                        best.insert(w, (sc, r));
+                        let ws = w.to_string();
+                        order.push(ws.clone());
+                        best.insert(ws, (sc, key.clone()));
                     }
                 }
             }
@@ -7437,21 +7490,55 @@ impl Engine {
         for &(r, rpen) in &learned_extra {
             consider(r, rpen, true);
         }
-        let mut out: Vec<(crate::WordBuf<'_>, f64, usize)> = order
+        for pt in user_entries {
+            let (eps, hits) = match (learner, &ctx_key) {
+                (Some(l), Some(ck)) if l.has_reading(pt.reading) => {
+                    let (lv, ws) = l.lookup(ck, pt.reading, today);
+                    let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
+                    (eps, ws)
+                }
+                _ => (0.0, Vec::new()),
+            };
+            let hit = if eps > 0.0 { hits.iter().find(|&&(hw, _)| hw == pt.word).map(|&(_, wt)| wt) } else { None };
+            if pt.past && hit.is_none() {
+                continue;
+            }
+            let lex_best = base.find(&base.ids(pt.reading)).map(|r| st.capped.reading_best(r));
+            let boost_base = span_best_for(pt.pen)
+                .into_iter()
+                .chain(lex_best)
+                .chain(user_best_by_reading.get(pt.reading).copied())
+                .chain(std::iter::once(pt.score))
+                .reduce(f64::max)
+                .unwrap_or(pt.score);
+            let lp = match hit {
+                Some(wt) => pt.score.max(boost_base + eps * (wt / (wt + 1.0))),
+                None => pt.score,
+            };
+            let sc = lp - pt.pen;
+            match best.get_mut(pt.word) {
+                Some(b) => {
+                    if sc > b.0 {
+                        *b = (sc, pt.reading.to_vec());
+                    }
+                }
+                None => {
+                    let ws = pt.word.to_string();
+                    order.push(ws.clone());
+                    best.insert(ws, (sc, pt.reading.to_vec()));
+                }
+            }
+        }
+        let mut out: Vec<(String, f64, Vec<String>)> = order
             .into_iter()
             .map(|w| {
-                let (sc, r) = best[w.as_str()];
+                let (sc, r) = best.remove(w.as_str()).unwrap();
                 (w, sc, r)
             })
             .collect();
         out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         out.truncate(max);
-        out.into_iter()
-            .map(|(w, sc, r)| {
-                let reading = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
-                (w.to_string(), sc, reading)
-            })
-            .collect()
+        out
     }
 
     /// Synchronous semantic rerank helper for `Frontend::decode` offline callers (interactive `Layout::Pinyin` uses async `RerankJob`).

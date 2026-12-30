@@ -7,7 +7,7 @@ use super::{
     colloquial, last_chars, ms_ctrl_punct_of, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, PatternWord, PunctPopup,
     RerankJob, ResetMode, Stretch, GRID_ROWS, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE, SENTINEL, TOPK,
 };
-use super::user_word_ops::{Known, Lessons};
+use super::user_word_ops::{keeps, placed_of_pattern, Known, Lessons};
 use crate::learn::{context_key, record_key};
 use crate::lm::{PatternDecodeCache, SinitLayer};
 use crate::pattern::{PatternIndex, UnitKey, MAX_PATTERN_LEN};
@@ -108,6 +108,9 @@ struct PrefixCacheTag {
     eps_global_bits: u64,
     learning_read: bool,
     learner_empty: bool,
+    learn_gen: u64,
+    user_gen: u64,
+    user_score_bits: u64,
 }
 
 /// The pinyin composition (`Layout::Pinyin`). Holds input text: no `Debug`.
@@ -122,6 +125,8 @@ pub(super) struct PinyinState {
     /// Up to `TOPK` (8) distinct non-empty whole-line sentences from the latest n-gram decode,
     /// retained so async `apply_rerank` can promote any index `< TOPK` while preserving its `SentenceData`.
     pub(super) rerank_pool: Vec<(String, SentenceData)>,
+    /// Index map from kept-subset positions sent in `RerankJob` back to indices in `rerank_pool` (`docs/spec/user-words.md` §4.5).
+    pub(super) rerank_pool_idx: Vec<usize>,
     /// Raw prefix words from the latest decode, retained so `apply_rerank` can rebuild deduped `cands`.
     prefix_words: Vec<PrefixWordReading>,
     /// Derived candidate list for `letters`: up to `PINYIN_SENTENCES` sentences from `rerank_pool`, then deduped `prefix_words`.
@@ -166,10 +171,10 @@ impl PinyinState {
     #[cfg(test)]
     pub(super) fn holds_text(&self) -> bool {
         let PinyinState {
-            picked, picked_word_starts, letters, rerank_pool, prefix_words, cands, base, base_full, pending, front, decode_cache, prefix_cache,
+            picked, picked_word_starts, letters, rerank_pool, rerank_pool_idx, prefix_words, cands, base, base_full, pending, front, decode_cache, prefix_cache,
             sel: _, cand_expanded: _, cand_top: _, cand_vertical: _, cand_ms: _,
         } = self;
-        !(picked.is_empty() && picked_word_starts.is_empty() && letters.is_empty() && rerank_pool.is_empty() && prefix_words.is_empty() && cands.is_empty())
+        !(picked.is_empty() && picked_word_starts.is_empty() && letters.is_empty() && rerank_pool.is_empty() && rerank_pool_idx.is_empty() && prefix_words.is_empty() && cands.is_empty())
             || !(base.is_empty() && base_full.is_empty() && pending.is_empty())
             || front.as_ref().is_some_and(|(_, f)| f.pieces() > 0)
             || decode_cache.held() > 0
@@ -268,6 +273,7 @@ impl PinyinState {
         self.letters.clear();
         self.picked_word_starts.clear();
         self.rerank_pool.clear();
+        self.rerank_pool_idx.clear();
         self.prefix_words.clear();
         self.cands.clear();
         self.sel = 0;
@@ -294,6 +300,7 @@ impl PinyinState {
         super::wipe(&mut self.letters);
         super::release(&mut self.picked_word_starts);
         super::release(&mut self.rerank_pool);
+        super::release(&mut self.rerank_pool_idx);
         super::release(&mut self.prefix_words);
         super::release(&mut self.cands);
         super::release(&mut self.pending);
@@ -409,6 +416,7 @@ impl Engine {
             self.invalidate();
             self.path.clear();
             st.rerank_pool.clear();
+            st.rerank_pool_idx.clear();
             st.prefix_words.clear();
             st.cands.clear();
             st.sel = 0;
@@ -934,6 +942,7 @@ impl Engine {
         self.invalidate();
         self.path.clear();
         st.rerank_pool.clear();
+        st.rerank_pool_idx.clear();
         st.prefix_words.clear();
         st.cands.clear();
         st.sel = 0;
@@ -990,6 +999,9 @@ impl Engine {
                 eps_global_bits: self.eps_global.to_bits(),
                 learning_read: self.learning_read,
                 learner_empty: self.learner.is_empty(),
+                learn_gen: self.learner.gen(),
+                user_gen: self.read_user().map_or(0, |u| u.words.gen()),
+                user_score_bits: self.read_user().map_or(0, |u| u.score.to_bits()),
             };
             let cached = st
                 .prefix_cache
@@ -1032,22 +1044,36 @@ impl Engine {
                 .collect();
         }
 
-        // Enqueue asynchronous TinyLM rerank job when enabled and pool has >= 2 candidates.
+        // Enqueue asynchronous TinyLM rerank job when enabled and >= 2 paths satisfy `keeps(&own, ...)`.
         if self.jobs_on() && st.rerank_pool.len() >= 2 {
+            let user = self.read_user();
+            let own = if user.is_some() {
+                self.own_words(placed_of_pattern(&st.rerank_pool[0].1.words), &[])
+            } else {
+                Vec::new()
+            };
+            let kept_idx: Vec<usize> = (0..st.rerank_pool.len())
+                .filter(|&i| keeps(&own, || placed_of_pattern(&st.rerank_pool[i].1.words)))
+                .collect();
+            if kept_idx.len() < 2 {
+                return;
+            }
             if self.learn_guard && top_boosted {
                 self.guard_skips += 1;
             } else if let Some(model) = self.tinylm.clone() {
-                let n = st.rerank_pool.len();
-                let paths: Vec<Vec<JobWord>> = st
-                    .rerank_pool
+                let n = kept_idx.len();
+                let paths: Vec<Vec<JobWord>> = kept_idx
                     .iter()
-                    .map(|(_, data)| {
-                        data.words
+                    .map(|&i| {
+                        st.rerank_pool[i]
+                            .1
+                            .words
                             .iter()
                             .map(|pw| (pw.word.clone(), pw.lp, pw.delta, pw.syllables, false, false))
                             .collect()
                     })
                     .collect();
+                let kept_scores: Vec<f64> = kept_idx.iter().map(|&i| pool_scores[i]).collect();
                 let raw_left = format!("{}{}", st.base_full, st.picked);
                 let job_left = match model.left_len() {
                     Some(l) => last_chars(&raw_left, l),
@@ -1058,10 +1084,9 @@ impl Engine {
                 };
                 let params = model.params(self.profile, self.rerank_level);
                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, &model));
-                let word_paths: Vec<Vec<&str>> = st
-                    .rerank_pool
+                let word_paths: Vec<Vec<&str>> = kept_idx
                     .iter()
-                    .map(|(_, data)| data.words.iter().map(|pw| pw.word.as_str()).collect())
+                    .map(|&i| st.rerank_pool[i].1.words.iter().map(|pw| pw.word.as_str()).collect())
                     .collect();
                 let broken_curated = self
                     .lm
@@ -1071,7 +1096,7 @@ impl Engine {
                 let stretches = vec![Stretch {
                     at: 0,
                     paths,
-                    ng: pool_scores,
+                    ng: kept_scores,
                     bonus: vec![0.0; n],
                     order: Vec::new(),
                     masked: vec![false; n],
@@ -1085,6 +1110,7 @@ impl Engine {
                 if super::stretch_is_confident_noop(&stretches[0], &model, params, colloquial.as_deref(), self.rerank_level) {
                     return;
                 }
+                st.rerank_pool_idx = kept_idx;
                 self.rerank_job = Some(RerankJob {
                     generation: self.generation,
                     pending: crate::tinylm::RerankPending::new(&model),
@@ -1283,5 +1309,71 @@ fn unfinished_tail_cut(tail: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn 
             .filter(|last| !is_syl(last))
             .and_then(|_| piece_byte_spans(tail, &pieces).last().map(|&(start, _)| start)),
         None => Some(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Choice, Layout, RerankResult};
+    use crate::Lexicon;
+
+    /// R2-P2-1 regression: when `rerank_pool[1]` is filtered out by `keeps(&own, ...)` and kept `rerank_pool[2]`
+    /// wins reranking (`changes[0].pick == 1`), `apply_rerank` must promote `rerank_pool[2]` into `rerank_pool[0]`,
+    /// `self.path`, and `st.cands[0]` while leaving excluded `rerank_pool[1]` NOT promoted.
+    #[test]
+    fn apply_rerank_skips_excluded_index_one_and_promotes_kept_index_two() {
+        let lex = Arc::new(Lexicon::parse("ㄧ 我 -1.0\n").unwrap());
+        let mut e = Engine::with_lexicon(lex, Layout::Pinyin);
+        let mk_data = |word: &str| SentenceData {
+            words: vec![PatternWord {
+                word: word.to_string(),
+                lp: -1.5,
+                delta: 0.0,
+                syllables: 2,
+                reading: vec!["ㄩㄝˋ".into(), "ㄒㄧㄣ".into()],
+            }],
+            byte_spans: vec![(0, 3), (3, 6)],
+        };
+        e.pinyin.rerank_pool = vec![
+            ("閱心甲".into(), mk_data("閱心甲")), // index 0 (kept)
+            ("他詞乙".into(), mk_data("他詞乙")), // index 1 (excluded by keeps)
+            ("閱心丙".into(), mk_data("閱心丙")), // index 2 (kept, rerank winner -> job pick 1)
+        ];
+        e.pinyin.rerank_pool_idx = vec![0, 2];
+        e.pinyin.rebuild_cands();
+        e.pinyin.sel = 0;
+        e.path = vec![PathWord {
+            word: "閱心甲".into(),
+            lp: -1.5,
+            sinit: false,
+            is_punct: false,
+            delta: 0.0,
+            syllables: 2,
+            mixed: false,
+        }];
+        let res = RerankResult {
+            generation: e.generation,
+            choices: vec![Choice {
+                at: 0,
+                expect: vec!["閱心甲".into()],
+                pick: 1, // index into kept subset [0, 2] -> raw pool index 2
+                words: vec![("閱心丙".into(), -1.5, 0.0, 2, false, false)],
+                key: String::new(),
+                overturned: false,
+                sinit_diag: None,
+            }],
+        };
+        let out = e.apply_rerank(res).unwrap().expect("rerank should apply");
+        assert_eq!(e.pinyin.rerank_pool[0].0, "閱心丙");
+        assert_eq!(e.path[0].word, "閱心丙");
+        assert_eq!(e.pinyin.cands[0].text, "閱心丙");
+        assert_eq!(out.candidates[0], "閱心丙");
+        assert_ne!(e.pinyin.rerank_pool[0].0, "他詞乙");
+        assert!(e.pinyin.rerank_pool_idx.is_empty());
+        assert!(!e.pinyin.rerank_pool.is_empty());
+        // Verify clear() releases rerank_pool_idx and leaves holds_text() == false.
+        e.pinyin.clear();
+        assert!(!e.pinyin.holds_text());
     }
 }
