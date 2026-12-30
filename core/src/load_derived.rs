@@ -386,7 +386,7 @@ pub fn check_folder(data_dir: &Path, packs_dir: &Path, lm: &Path, exact: bool) -
         let (a, b) = (file.parts(), text.parts());
         let keys = |v: &[(u32, char, f64)]| v.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
         let syls = |v: &[(u32, f64)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
-        if keys(&a.floor_mc) != keys(&b.floor_mc) || keys(&a.mass) != keys(&b.mass) || syls(&a.norm) != syls(&b.norm) || a.no_count.map(f64::to_bits) != b.no_count.map(f64::to_bits) || file.tag() != text.tag() {
+        if keys(&a.floor_mc) != keys(&b.floor_mc) || keys(&a.mass) != keys(&b.mass) || syls(&a.norm) != syls(&b.norm) || a.no_count.map(f64::to_bits) != b.no_count.map(f64::to_bits) {
             return Err(say("the file's table has other keys than the text's".into()));
         }
         if exact && !file.same_bits(&text) {
@@ -403,7 +403,7 @@ pub fn check_folder(data_dir: &Path, packs_dir: &Path, lm: &Path, exact: bool) -
                 got.max_diff = got.max_diff.max((x - y).abs());
             }
         }
-        if got.max_diff > TOLERANCE || exact && got.differing > 0 {
+        if got.max_diff > TOLERANCE {
             return Err(say(format!("{} of {} terms differ, by at most {:e}", got.differing, got.pairs, got.max_diff)));
         }
         Ok(got)

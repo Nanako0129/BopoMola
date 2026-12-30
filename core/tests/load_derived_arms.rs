@@ -87,6 +87,23 @@ fn sources(e: &Engine) -> (&'static str, &'static str) {
     (e.reading_source(), e.word_boost_source())
 }
 
+/// The content hash of an image worked out again after a change.
+fn rehash(b: &mut [u8]) {
+    const HASH: std::ops::Range<usize> = 1528..1560;
+    b[HASH].fill(0);
+    let hash = core::eval::sha256(b);
+    b[HASH].copy_from_slice(&hash);
+}
+
+/// The image `b` made to vouch for the boost table `new` in the place of `old`.
+fn vouching(mut b: Vec<u8>, old: &str, new: &str) -> Vec<u8> {
+    let was = core::eval::sha256(old.as_bytes());
+    let at = b.windows(32).position(|w| w == was).expect("the file has the table's hash");
+    b[at..at + 32].copy_from_slice(&core::eval::sha256(new.as_bytes()));
+    rehash(&mut b);
+    b
+}
+
 /// The keys of a few rows on a layout: what an engine answers to them, every key.
 fn rows(layout: Layout) -> &'static [&'static str] {
     match layout {
@@ -212,6 +229,56 @@ fn a_pack_that_changes_the_table_is_worked_out_from_the_text() {
     }
 }
 
+/// The packaging's check works the table out again: a file that every load takes, but that says something else than the text, is refused.
+#[test]
+fn the_packaging_check_compares_what_the_file_says() {
+    const NO_COUNT: usize = 88;
+    const SEGS: usize = 1480;
+    const FIRST: usize = 1560;
+    let d = folder("check");
+    let good = made().2.clone();
+    let value = |b: &[u8], at: usize| f64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let len = |b: &[u8], i: usize| u64::from_le_bytes(b[SEGS + i * 16 + 8..SEGS + i * 16 + 16].try_into().unwrap()) as usize;
+    let says = |change: &dyn Fn(&mut Vec<u8>), exact: bool| {
+        let mut b = good.clone();
+        change(&mut b);
+        rehash(&mut b);
+        std::fs::write(d.join(LOAD_DERIVED_BIN_FILE), &b).unwrap();
+        engine(&d, &packs(), 0);
+        core::load_derived::check_folder(&d, &packs(), &lm(), exact).err().unwrap_or_default()
+    };
+    assert_eq!((says(&|_| (), true), says(&|_| (), false)), (String::new(), String::new()));
+    let pairs = len(&good, 0) / 16;
+    let one_bit = |b: &mut Vec<u8>| {
+        let at = (0..pairs).map(|k| FIRST + k * 16 + 8).find(|&at| value(b, at) < -0.1).unwrap();
+        b[at] ^= 1;
+    };
+    assert!(says(&one_bit, true).contains("not the text's, bit for bit"), "one bit, on the machine that made the file");
+    assert_eq!(says(&one_bit, false), "", "one bit, on another platform");
+    let half = |b: &mut Vec<u8>| {
+        for at in (0..pairs).map(|k| FIRST + k * 16 + 8) {
+            let v = value(b, at) - 0.5;
+            b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    assert!(says(&half, false).contains("terms differ"), "values of another table");
+    let one_less = |b: &mut Vec<u8>| {
+        let end = FIRST + len(b, 0);
+        b.drain(end - 16..end);
+        for (at, by) in [(SEGS + 8, 16), (SEGS + 16, 16), (SEGS + 32, 16)] {
+            let v = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) - by;
+            b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    let no_count = |b: &mut Vec<u8>| {
+        let v = value(b, NO_COUNT) - 0.5;
+        b[NO_COUNT..NO_COUNT + 8].copy_from_slice(&v.to_le_bytes());
+    };
+    for (change, what) in [(&one_less as &dyn Fn(&mut Vec<u8>), "a pair less"), (&no_count, "another score for no count")] {
+        assert!(says(change, false).contains("other keys than the text's"), "{what}");
+    }
+}
+
 /// A file that fails a check: the engine is made, every `load_lm` of it fails with the same kind, and it still answers keys, as after any failed load.
 #[test]
 fn a_file_that_does_not_fit_fails_the_load() {
@@ -291,13 +358,26 @@ fn a_boost_table_that_changed_is_checked_from_the_text() {
         std::fs::write(p, text).unwrap();
     }
     assert_eq!(build(PACK_MEDICAL).unwrap().word_boost_source(), "file");
+    // A source engine that checked another word-boost.tsv from the text: the engines made from it reuse that table and say so.
+    std::fs::write(&word, format!("{}# a note\n", texts[0])).unwrap();
+    let source = engine(&d, &own, 0).share().unwrap();
+    let to = |mask: u32| Engine::new_shared(&source, Layout::Standard, Some((&own, mask))).unwrap_or_else(|_| panic!("mask {mask}")).word_boost_source();
+    assert_eq!((to(0), to(PACK_MEDICAL)), ("text", "mixed"));
+    std::fs::write(&word, &texts[0]).unwrap();
+    // The file spares the look-up of the rows and no other rule of a pack's table.
+    for (row, what) in [("醫大\tㄧ ㄉㄚˋ\tbase\tagain\n", "a row of word-boost.tsv"), ("龘龘\tㄅㄚ ㄅㄚ\tschool-list\tno\n", "a row of the names layer")] {
+        let bad = format!("{}{row}", texts[1]);
+        std::fs::write(&medical, &bad).unwrap();
+        std::fs::write(d.join(LOAD_DERIVED_BIN_FILE), vouching(made().2.clone(), &texts[1], &bad)).unwrap();
+        assert!(build(0).is_some_and(|e| e.load_derived_error().is_none()), "premise: the file is taken");
+        assert!(build(PACK_MEDICAL).is_none(), "{what}");
+    }
 }
 
 /// A file that vouches for a table with a row of no lexicon file (nobody's builder makes one): the engine takes the row and nothing panics. The row lifts
 /// a word that does not exist, so every answer is the one without it.
 #[test]
 fn a_boost_row_that_does_not_exist_only_changes_the_order() {
-    const HASH: std::ops::Range<usize> = 1528..1560;
     let d = folder("vouched");
     let want = typed(&mut engine(&d, &packs(), 0), Profile::Chat);
     let (word, path) = (d.join(WORD_BOOST_FILE), d.join(LOAD_DERIVED_BIN_FILE));
@@ -305,14 +385,7 @@ fn a_boost_row_that_does_not_exist_only_changes_the_order() {
     let bad = format!("{text}龘龘\tㄅㄚ ㄅㄚ\tbase\ta word of no file\n");
     std::fs::write(&word, &bad).unwrap();
     assert!(Engine::new_with_packs(&d, Layout::Standard, None).is_err(), "premise: without the file's word for it the row is refused");
-    let mut b = std::fs::read(&path).unwrap();
-    let old = core::eval::sha256(text.as_bytes());
-    let at = b.windows(32).position(|w| w == old).unwrap();
-    b[at..at + 32].copy_from_slice(&core::eval::sha256(bad.as_bytes()));
-    b[HASH].fill(0);
-    let hash = core::eval::sha256(&b);
-    b[HASH].copy_from_slice(&hash);
-    std::fs::write(&path, &b).unwrap();
+    std::fs::write(&path, vouching(std::fs::read(&path).unwrap(), &text, &bad)).unwrap();
     let mut e = engine(&d, &packs(), 0);
     assert_eq!(sources(&e), ("file", "file"));
     assert!(typed(&mut e, Profile::Chat) == want);

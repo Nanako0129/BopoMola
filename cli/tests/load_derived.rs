@@ -141,5 +141,20 @@ fn build_and_check() {
     put(&boost, &table);
     put(&sjld, &good[..good.len() - 1]);
     refused(check(), "bad load-derived.sjld (Layout)");
+    refused(eval(&["packimg", "check", "--lexicon", s(&lex), "--packs", s(&packs), "--lm", s(&lm)]), "bad load-derived.sjld (Layout)");
+
+    // The replay: the file by name, the same answers without it, and no run with a bad one or with none there.
+    let rows = tmp.join("rows.txt");
+    put(&rows, std::fs::read_to_string(root().join("eval/bench/suite-v1/typing76.txt")).unwrap().lines().take(4).map(|l| format!("{l}\n")).collect::<String>().as_bytes());
+    let replay = |file: Option<&Path>| {
+        let mut a = vec!["--rows", s(&rows), "--no-tinylm", "--lexicon-bin", s(&sjlx), "--predidx-bin", s(&sjpi)];
+        a.extend(file.iter().flat_map(|p| ["--load-derived-bin", s(p)]));
+        Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(a).output().unwrap()
+    };
+    let (with, without) = (replay(Some(&again)), replay(None));
+    assert!(text(&with.stderr).contains("reading: source=file") && text(&without.stderr).contains("reading: source=text"));
+    assert!(with.status.success() && !with.stdout.is_empty() && with.stdout == without.stdout);
+    refused(replay(Some(&sjld)), "bad load-derived.sjld (Layout)");
+    refused(replay(Some(&tmp.join("none.sjld"))), "file not found");
     let _ = std::fs::remove_dir_all(&tmp);
 }

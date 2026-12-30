@@ -313,6 +313,7 @@ fn only_rows_that_touch_one_character_words_change_the_reading_table() {
         ("ㄉㄚ\t己\t-5\tmedical\n", false, "a one-syllable reading of a character that only the layer has"),
         ("ㄅㄚ-ㄅㄚ\t甲\t0\tmedical\n", false, "a character of the core under a reading of two syllables"),
         ("ㄅㄚ-ㄅㄚ\t己\t0\tmedical\n", true, "a character that only the layer has"),
+        ("ㄅㄚ-ㄅㄚ\t甲乙\t-1\tmedical\nㄅㄚ-ㄅㄚ\t甲\t0\tmedical\n", false, "a character of the core beside a word that changes nothing"),
     ] {
         let lex = core.with_layer(rows).unwrap();
         assert_eq!(lex.reading_table_is_the_cores(), want, "{what}");

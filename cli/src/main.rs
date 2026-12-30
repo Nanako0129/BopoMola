@@ -2652,7 +2652,7 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
     if !building {
         let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, core::engine::PACK_DEFAULT))).map_err(|_| "packimg: the engine cannot be built from these folders")?;
         if e.load_lm(&lm).is_err() {
-            let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.packimg_error().map(|w| w.to_string()));
+            let why = e.load_derived_error().map(|w| w.to_string()).or_else(|| e.predidx_error().map(|w| w.to_string())).or_else(|| e.packimg_error().map(|w| w.to_string()));
             return Err(format!("packimg: load_lm failed{}", why.map_or(String::new(), |w| format!(": {w}"))));
         }
         if e.packimg_source() != "mmap" {

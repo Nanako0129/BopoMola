@@ -56,10 +56,10 @@ fn build_files(d: &Dirs, mask: u32) -> Engine {
     e
 }
 
-/// `load_lm`; a failure (a `predidx-core.sjpi` that fails a check is named) ends the process with status 1.
+/// `load_lm`; a failure (a precompiled file that fails a check is named) ends the process with status 1.
 fn load_lm(e: &mut Engine, d: &Dirs) {
     if e.load_lm(&d.lm.join("bigram.sjlm")).is_err() {
-        let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.lmidx_error().map(|w| w.to_string()));
+        let why = e.load_derived_error().map(|w| w.to_string()).or_else(|| e.predidx_error().map(|w| w.to_string())).or_else(|| e.lmidx_error().map(|w| w.to_string()));
         eprintln!("pack_switch_bench: load_lm failed{}", why.map_or(String::new(), |why| format!(": {why}")));
         std::process::exit(1);
     }
