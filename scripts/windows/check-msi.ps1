@@ -676,7 +676,8 @@ function Check-NetworkDlls([string]$Area, [string]$Label, [string[]]$Deps, [stri
         }
     }
     foreach ($dll in $seen) {
-        if ($AllowWinHttp -and $dll -eq 'winhttp.dll') { continue }
+        # S8-SEC-03: keep wintrust.dll globally in $forbiddenNetDlls; exempt ONLY ('winhttp.dll', 'wintrust.dll') on shanjie-settings.exe.
+        if ($AllowWinHttp -and ($dll -eq 'winhttp.dll' -or $dll -eq 'wintrust.dll')) { continue }
         if ($forbiddenNetDlls -contains $dll -or $dll -match '^api-ms-win-.*winhttp' -or $dll -match '^api-ms-win-net-') {
             Fail $Area "$Label imports forbidden network DLL $dll"
         }
@@ -1886,10 +1887,10 @@ foreach ($c in $allComponents) {
     if ((Attr $c 'KeyPath') -ceq 'yes') {
         Fail 'Component' "Component '$cid' must not set KeyPath='yes' on Component"
     }
-    if (@('CRun', 'CArp') -cnotcontains $cid) {
+    if (@('CRun', 'CArp', 'CToastActivator') -cnotcontains $cid) {
         $regNodes = @(Nodes './/w:RegistryValue|.//w:RegistryKey' $c)
         if ($regNodes.Count -gt 0) {
-            Fail 'Component' "Component '$cid' has $($regNodes.Count) registry element(s) (only CRun/CArp may)"
+            Fail 'Component' "Component '$cid' has $($regNodes.Count) registry element(s) (only CRun/CArp/CToastActivator may)"
         }
     }
     if ($cid -cne 'CSettings') {
@@ -1899,7 +1900,7 @@ foreach ($c in $allComponents) {
         }
     }
     $compFiles = @(Nodes 'w:File' $c)
-    if (@('CRun', 'CArp') -ccontains $cid) {
+    if (@('CRun', 'CArp', 'CToastActivator') -ccontains $cid) {
         if ($compFiles.Count -ne 0) {
             Fail 'Component' "$cid has $($compFiles.Count) File element(s), expected 0"
         }
@@ -1945,17 +1946,56 @@ if ($shortcuts.Count -ne 1) {
     if ($null -ne $adv -and $adv -cne 'no') { Fail 'Shortcut' "Advertise is '$adv', expected absent or 'no'" }
 }
 
+# Closed-world ShortcutProperty check (S8-SEC-07): allowlist ONLY the 2 exact properties on StartMenuSettings.
+$expectedScProps = [ordered]@{
+    'System.AppUserModel.ID'                  = 'com.nyanako.inputmethod.shanjie'
+    'System.AppUserModel.ToastActivatorCLSID' = '{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}'
+}
+$allScProps = @(Nodes '//w:ShortcutProperty')
+if ($allScProps.Count -ne 2) {
+    Fail 'Shortcut' "expected 2 ShortcutProperty elements, found $($allScProps.Count)"
+}
+$seenScProps = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($sp in $allScProps) {
+    if ($sp.ParentNode.LocalName -cne 'Shortcut' -or (Attr $sp.ParentNode 'Id') -cne 'StartMenuSettings') {
+        Fail 'Shortcut' "ShortcutProperty outside StartMenuSettings: $($sp.OuterXml)"
+        continue
+    }
+    foreach ($a in $sp.Attributes) {
+        if (@('Id', 'Key', 'Value') -cnotcontains $a.Name) {
+            Fail 'Shortcut' "unexpected attribute '$($a.Name)'='$($a.Value)' on ShortcutProperty"
+        }
+    }
+    $k = Attr $sp 'Key'
+    $v = Attr $sp 'Value'
+    if (-not $expectedScProps.Contains($k)) {
+        Fail 'Shortcut' "unexpected ShortcutProperty Key='$k' Value='$v'"
+        continue
+    }
+    if (-not $seenScProps.Add($k)) {
+        Fail 'Shortcut' "duplicate ShortcutProperty Key='$k'"
+        continue
+    }
+    if ($v -cne $expectedScProps[$k]) {
+        Fail 'Shortcut' "ShortcutProperty '$k' has Value='$v', expected '$($expectedScProps[$k])'"
+    }
+}
+foreach ($ek in $expectedScProps.Keys) {
+    if (-not $seenScProps.Contains($ek)) { Fail 'Shortcut' "missing expected ShortcutProperty '$ek'" }
+}
+
 # ---- no COM classes, file associations, self-registration, or other forbidden tables; no files or folders made or removed outside the install ----
 foreach ($t in 'Class', 'Extension', 'RemoveFile', 'RemoveFolder', 'CreateFolder',
                'CopyFile', 'IniFile', 'RemoveIniFile', 'Environment', 'ServiceInstall', 'ServiceControl',
-               'LockPermission', 'Permission', 'ShortcutProperty', 'Icon', 'ProgId', 'MIME', 'Verb',
+               'LockPermission', 'Permission', 'Icon', 'ProgId', 'MIME', 'Verb',
                'TypeLib', 'AppId', 'PublishComponent', 'ReserveCost', 'Registry') {
     $n = @(Nodes "//w:$t")
     if ($n.Count -gt 0) { Fail $t "$($n.Count) $t element(s): $($n[0].OuterXml)" }
 }
 
-# ---- registry: the Run value + the 8 64-bit ARP rows (WIN-W11 S4) ----
+# ---- registry: the Run value + the 8 64-bit ARP rows (WIN-W11 S4) + the 64-bit Toast COM LocalServer32 row (S8-SEC-07) ----
 $arpKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Shanjie'
+$toastClsidKey = 'SOFTWARE\Classes\CLSID\{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}\LocalServer32'
 $expectedReg = [ordered]@{
     "HKLM|Software\Microsoft\Windows\CurrentVersion\Run|Shanjie" = @{ Type = 'string'; Value = "`"[$installId]shanjie-host.exe`" --resident --logon" }
     "HKLM|$arpKey|DisplayName"                                   = @{ Type = 'string'; Value = '善解輸入法' }
@@ -1966,6 +2006,7 @@ $expectedReg = [ordered]@{
     "HKLM|$arpKey|QuietUninstallString"                          = @{ Type = 'string'; Value = "`"[$installId]shanjie-maintain.exe`" --uninstall --quiet" }
     "HKLM|$arpKey|NoRepair"                                      = @{ Type = 'integer'; Value = '0' }
     "HKLM|$arpKey|NoModify"                                      = @{ Type = 'integer'; Value = '0' }
+    "HKLM|$toastClsidKey|"                                       = @{ Type = 'string'; Value = "`"[$installId]shanjie-settings.exe`" --toast-activated" }
 }
 $seenReg = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $values = @(Nodes '//w:RegistryValue')
@@ -1998,6 +2039,14 @@ foreach ($v in $values) {
         while ($null -ne $comp -and $comp.LocalName -ne 'Component') { $comp = $comp.ParentNode }
         if ($null -eq $comp -or (Attr $comp 'Win64') -ceq 'no') {
             Fail 'Registry' "ARP row $name is not in a 64-bit Component"
+        }
+    }
+    if ($key -ceq $toastClsidKey) {
+        # Ensure Toast LocalServer32 row lives in 64-bit Component CToastActivator (`S8-SEC-07`).
+        $comp = $v.ParentNode
+        while ($null -ne $comp -and $comp.LocalName -ne 'Component') { $comp = $comp.ParentNode }
+        if ($null -eq $comp -or (Attr $comp 'Id') -cne 'CToastActivator' -or (Attr $comp 'Win64') -cne 'yes') {
+            Fail 'Registry' "Toast LocalServer32 row is not in 64-bit Component CToastActivator"
         }
     }
 }

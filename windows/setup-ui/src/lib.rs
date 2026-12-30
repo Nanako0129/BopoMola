@@ -9,7 +9,7 @@ pub mod guard;
 pub mod headings;
 pub mod msi;
 pub mod progress;
-pub mod sha256;
+pub use shanjie_win_proto::sha256;
 pub mod theme;
 pub mod title_font;
 pub mod version;

@@ -63,7 +63,7 @@
       <Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>
       <Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" /></Component>
       <Component Id="CHost" Directory="InstallDir" Guid="*"><File Id="FHost" Source="$(var.Bin)\shanjie-host.exe" KeyPath="yes" /></Component>
-      <Component Id="CSettings" Directory="InstallDir" Guid="*"><File Id="FSettings" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes"><Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" /></File></Component>
+      <Component Id="CSettings" Directory="InstallDir" Guid="*"><File Id="FSettings" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes"><Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no"><ShortcutProperty Key="System.AppUserModel.ID" Value="com.nyanako.inputmethod.shanjie" /><ShortcutProperty Key="System.AppUserModel.ToastActivatorCLSID" Value="{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}" /></Shortcut></File></Component>
       <Component Id="CMaintain" Directory="InstallDir" Guid="*"><File Id="FMaintain" Source="$(var.Bin)\shanjie-maintain.exe" KeyPath="yes" /></Component>
       <Component Id="CLicense" Directory="InstallDir" Guid="*"><File Id="FLicense" Source="$(var.Repo)\LICENSE" KeyPath="yes" /></Component>
       <Component Id="CModelsTsv" Directory="DataDir" Guid="*"><File Id="FModelsTsv" Source="$(var.Repo)\data\models.tsv" KeyPath="yes" /></Component>
@@ -165,6 +165,11 @@
           <RegistryValue Name="NoRepair" Type="integer" Value="0" />
           <RegistryValue Name="NoModify" Type="integer" Value="0" />
         </RegistryKey>
+      </Component>
+
+      <!-- 64-bit COM LocalServer32 registration for Windows Toast notification activation (S8-SEC-07). -->
+      <Component Id="CToastActivator" Directory="InstallDir" Guid="*" Win64="yes">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\CLSID\{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}\LocalServer32" Type="string" Value="&quot;[InstallDir]shanjie-settings.exe&quot; --toast-activated" KeyPath="yes" />
       </Component>
     </Feature>
 

@@ -80,6 +80,7 @@ check "true false false true true false false true" scripts/windows/build-msi.ps
 check "true false false true true false false true" scripts/windows/sign-windows.ps1
 check "true false false true true false false true" scripts/windows/test-sign-windows.ps1
 check "true false false true true false false true" windows/settings/check-feed-body.sh
+check "true false false true true false false true" windows/settings/src/updater.rs
 
 # Cross-surface union:
 check "true false true true true false false false" macos/Sources/ShanjieKit/Shell.swift windows/settings/src/lib.rs
