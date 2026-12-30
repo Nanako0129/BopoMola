@@ -2390,7 +2390,7 @@ fn last_two(list: &[String]) -> [&str; 2] {
 /// The user's report: with the App's switches a mistyped word reverts at Space (c) to every key typed, not to the keys left in the columns.
 #[test]
 fn the_english_of_a_revert_is_every_key_typed() {
-    for word in ["meeting", "trigger", "hello", "paper"] {
+    for word in ["meeting", "trigger", "hello", "paper", "bearer", "be", "sed"] {
         let mut e = app();
         let o = run(&mut e, &format!("{} _", spaced(word)));
         assert!(o.preedit == word && e.syllables() == [format!("_punct_{word}")], "{word}: {} {:?}", o.preedit, e.syllables());
@@ -2415,6 +2415,36 @@ fn the_english_of_a_revert_is_every_key_typed() {
     run(&mut e, "m e e t");
     e.set_ascii(true).unwrap();
     assert_eq!(run(&mut e, "1").preedit, "meet1");
+}
+
+/// #469: a lone initial can stand for itself. After overwrites, keep all the letters and offer the symbol on Down.
+#[test]
+fn space_after_overwritten_initials_keeps_the_word_and_offers_the_symbol() {
+    for scheme in [0, 1, 2] {
+        for raw in [false, true] {
+            let mut e = app();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_english_raw_preedit(raw).unwrap();
+            let o = run(&mut e, "b e a r e r _");
+            assert_eq!(o.preedit, "bearer", "scheme={scheme} raw={raw}");
+            assert!(o.commit.is_empty() && fields(&o) == (0, 0));
+            assert_eq!(run(&mut e, "s u 3 c l 3 Enter").commit, "bearer你好");
+        }
+    }
+    let mut e = app();
+    run(&mut e, "b e a r e r _ Down");
+    select_in_window(&mut e, "ㄐ");
+    assert_eq!(run(&mut e, "Enter").commit, "ㄐ");
+}
+
+#[test]
+fn space_keeps_a_single_initial_and_normal_zhuyin_readings() {
+    assert_eq!(run(&mut app(), "r _ Enter").commit, "ㄐ");
+    assert_eq!(run(&mut zhuyin(), "b e a r e r _ Enter").commit, "ㄐ");
+    // A number-row initial, a real Han reading (ㄕ), and a tone key each keep their own rule.
+    assert_eq!(run(&mut app(), "r 1 _ Enter").commit, "ㄅ");
+    assert_eq!(run(&mut app(), "e g _ Enter").commit, first_entry("ㄕ"));
+    assert_eq!(run(&mut app(), "e r 3").preedit, "er3");
 }
 
 /// docs/spec/english-mixed.md §6: a syllable some key of which replaced another, completed as Chinese, lists its keys in lower and upper case last.

@@ -143,9 +143,16 @@ fn what_is_no_decision_point() {
     run(&mut e, "Esc");
     run(&mut e, "c u p _");
     assert!(e.english_auto_point().is_none() && e.english_reverted() == Some(Revert::Missing));
+    // #469: a literal symbol alone is no Han reading to score. The word reverts even with the model loaded.
+    run(&mut e, "Esc b e a r e r _");
+    assert!(e.english_auto_point().is_none() && e.english_reverted() == Some(Revert::Missing));
+    assert_eq!(e.syllables(), ["_punct_bearer"]);
     // Esc on a run a revert opened brings the Zhuyin back: its closing key is not a decision point.
     let mut e = forced();
     e.set_english_overwrite(true).unwrap();
+    run(&mut e, "b e a r e r Esc _");
+    assert!(e.english_reverted().is_none() && e.syllables() == ["ㄐ"]);
+    run(&mut e, "Esc");
     run(&mut e, "s p e e c h Esc");
     assert!(e.english_columns().iter().flatten().collect::<String>() == "ㄘㄣ" && e.english_record() == "speech");
     run(&mut e, "_");

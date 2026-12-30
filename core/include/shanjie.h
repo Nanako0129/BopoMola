@@ -480,6 +480,9 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   `cup`, `s 7` is `s7`; Space under set_english alone, a tone key under set_english_key_order), except when the adjacent-key rule
 //   of set_fuzzy (bit 4; through the rows above and below Space is held as for bit 5), its one-symbol rule (bit 5: a tone key always, Space only when no column of the syllable was overwritten, so `line` stays English) or sandhi (set_tone3: Xˊ without a one-syllable entry whose Xˇ has one, ㄨㄛˊ; X˙ without one whose Xˇ has one, right after a
 //   second-tone syllable; or X˙ without one, after any syllable of the composition, when one of X, Xˊ, Xˇ, Xˋ has one: ㄌㄧˋ ㄏㄞ˙) accepts the syllable.
+//   Space also triggers (c) when the key record consists of two or more letters, overwrites leave only an initial,
+//   and the only lexicon entry is the initial itself. `bearer` Space keeps `bearer`, while `r` Space keeps ㄐ.
+//   This excludes Zhuyin restored with Esc and syllables rejoined from the digit layer.
 //   The digit row never reads such a syllable from digit keys: `5 0 6` stays 506 and `1 0 7` 107 whatever set_tone3 says. A word typed in column order whose one-tone syllable exists (`ai`, `ui`, `up`, `mp3` ...)
 //   never reverts: the candidate list opened right after it adds its lower and upper case as its last two items, and choosing one
 //   swaps that one syllable for an English token. A syllable that completes as Chinese after some key replaced another in its column
