@@ -1506,7 +1506,7 @@ pub enum Revert {
     Overwrite,
     /// (b) a key in a column before one that is filled.
     Order,
-    /// (c) a space or tone key that completes a syllable the lexicon lacks.
+    /// (c) a missing syllable, or Space after letters overwrite an initial with only a literal symbol entry.
     Missing,
     /// The closing key of a syllable the lexicon has, read as English by the comparison of docs/spec/english-mixed.md §16.
     Auto,
@@ -6307,7 +6307,7 @@ impl Engine {
         self.revert_to(kind, text, None)
     }
 
-    /// Rule 10 with trigger (c): the syllable the lexicon lacks (and no adjacent key rescued it) reverts. Space (`tone` 0) needs only
+    /// Rule 10 with trigger (c): a missing syllable or an overwritten literal initial reverts. Space (`tone` 0) needs only
     /// the mixing switch and ends the run at once, so one token comes out; a tone key needs the key-order switch and leaves the run open
     /// with the digit on it. `None`: not reverted, rule 10 ignores the key as it always did.
     fn revert_missing(&mut self, tone: usize) -> Result<Option<Output>, EngineError> {
@@ -13163,12 +13163,20 @@ impl Engine {
         let mut syl: String = self.pend.iter().flatten().collect();
         // tone index 1..=4 -> marks[1..=4]; space (0) -> unmarked tone 1
         syl.push_str(TONE_MARKS[tone]);
-        let missing = self.lex.entries(std::slice::from_ref(&syl)).is_empty();
+        let entries = self.lex.entries(std::slice::from_ref(&syl));
+        let missing = entries.is_empty();
+        // §3.2 (c), #469: r alone can write ㄐ, but after letters overwrite the one occupied column (bearer)
+        // the symbol itself is no Chinese reading to compare in §16. Keep it on the English token's list instead.
+        let overwritten_initial = auto && tone == 0 && self.shadow_on() && !self.pend_plain
+            && matches!(self.pend, [Some(_), None, None])
+            && self.typed.len() > 1 && self.typed.bytes().all(|b| b.is_ascii_alphabetic())
+            && matches!(entries.as_slice(), [(word, _)] if word.as_str() == syl);
+        drop(entries);
         // docs/spec/keys-and-composition.md §3.2 (2): an unaccepted syllable (or an unaccepted neutral tail right after a second tone) is accepted as typed
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
         let sandhi = if missing { self.tone3_accepts(&syl) } else { None };
         let known = !missing || sandhi.is_some();
-        if !known && !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone) {
+        if overwritten_initial || (!known && !self.adjacent_accepts(&syl) && !self.one_sym_accepts(&syl, tone)) {
             // docs/spec/english-mixed.md §3.4: the adjacent-key rule above had its turn; what it did not take reverts (c).
             if let Some(o) = self.revert_missing(tone)? {
                 return Ok(o);
