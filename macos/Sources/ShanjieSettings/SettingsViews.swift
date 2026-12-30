@@ -207,6 +207,65 @@ private struct InfoButton: View {
     }
 }
 
+/// 保留小寫清單 (docs/spec/english-mixed.md §4.9), closed until opened: a field to add a word, the words, and a button that takes them all away.
+private struct EnglishKeepLowerEditor: View {
+    @ObservedObject var model: SettingsModel
+    @State private var typed = ""
+    /// Why the word was not taken; until the text or the list changes.
+    @State private var problem: String?
+    @State private var asksToClear = false
+
+    var body: some View {
+        DisclosureGroup {
+            Text(SettingsModel.englishKeepLowerNote)
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField(SettingsModel.englishKeepLowerTitle, text: $typed, prompt: Text(SettingsModel.englishKeepLowerPlaceholder))
+                    .labelsHidden()
+                    // A grouped form draws a field without a border, so an empty one would not look like a field.
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(add)
+                Button(SettingsModel.englishKeepLowerAdd, action: add).disabled(typed.isEmpty)
+            }
+            .onChange(of: typed) { problem = nil }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            ForEach(model.englishKeepLower, id: \.self) { word in
+                HStack {
+                    Text(verbatim: word)
+                    Spacer()
+                    Button { model.removeEnglishKeepLower(word) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(verbatim: "移除 \(word)"))
+                }
+            }
+            if !model.englishKeepLower.isEmpty {
+                Button(SettingsModel.englishKeepLowerClear) { asksToClear = true }
+            }
+        } label: {
+            LabeledContent(SettingsModel.englishKeepLowerTitle, value: model.englishKeepLowerSummary)
+        }
+        // Taking a word away can make the reason untrue (已經有了, 清單已滿).
+        .onChange(of: model.englishKeepLower) { problem = nil }
+        .alert(SettingsModel.englishKeepLowerClearTitle, isPresented: $asksToClear) {
+            Button(SettingsModel.englishKeepLowerClear, role: .destructive) { model.clearEnglishKeepLower() }
+            // The default button, as in the other confirmations: Return must not delete.
+            Button(SettingsModel.englishKeepLowerCancel, role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: {
+            Text(SettingsModel.englishKeepLowerClearMessage)
+        }
+    }
+
+    private func add() {
+        guard !typed.isEmpty else { return }
+        if let why = model.addEnglishKeepLower(typed) {
+            problem = why
+            AccessibilityNotification.Announcement(why).post()
+        } else {
+            typed = ""
+        }
+    }
+}
+
 /// One page's controls, system controls only; each control writes through `SettingsModel`. The sections are the single
 /// form's (docs/spec/macos-shell.md §9.3), grouped by page.
 struct SettingsPageForm: View {
@@ -422,6 +481,11 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishRawPreeditEnabled)
                     NotedToggle(SettingsModel.englishLowerFirstTitle, note: SettingsModel.englishLowerFirstNote, isOn: Binding(get: { model.englishLowerFirst }, set: { model.setEnglishLowerFirst($0) }))
                         .disabled(!model.englishLowerFirstEnabled)
+                    // docs/spec/english-mixed.md §4.9: the switch, and one level down the words it leaves alone; greyed with it.
+                    NotedToggle(SettingsModel.englishOfficialCaseTitle, note: SettingsModel.englishOfficialCaseNote, isOn: Binding(get: { model.englishOfficialCase }, set: { model.setEnglishOfficialCase($0) }))
+                        .disabled(!model.englishOfficialCaseEnabled)
+                    EnglishKeepLowerEditor(model: model)
+                        .disabled(!model.englishKeepLowerEnabled)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
                         .disabled(!model.englishReversalGuardEnabled)

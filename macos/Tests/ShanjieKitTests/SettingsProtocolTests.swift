@@ -43,6 +43,7 @@ final class SettingsProtocolTests: XCTestCase {
             .setDiagLog(true), .diagPreview, .copyDiag(id: 7), .closeDiagPreview, .checkNow, .setAutoCheck(false), .setNotify(true),
             .install, .openNotificationSettings, .importShuangpin, .cancelShuangpinImport, .resetShuangpinScheme, .resetHalfPunctMask,
             .refreshExternal,
+            .addEnglishKeepLower("a"), .addEnglishKeepLower("macOS"), .removeEnglishKeepLower(String(repeating: "z", count: 32)), .clearEnglishKeepLower,
             .listUserWords(id: 1, offset: 0), .listUserWords(id: 1 << 53, offset: .max),
             .removeUserWord(id: 2, version: UserWordsVersion(.max), index: 0), .removeUserWord(id: 3, version: UserWordsVersion(0xAB), index: .max),
             .discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines), .discardUnreadable(id: 5, version: UserWordsVersion(1 << 63), what: .oldFile),
@@ -81,6 +82,9 @@ final class SettingsProtocolTests: XCTestCase {
         s.selectionKeys = .asdf
         s.selectionKeysEnabled = false
         s.userWordMarkingEnabled = false
+        s.englishOfficialCaseEnabled = true
+        s.englishKeepLower = ["git", "macos"]
+        s.englishKeepLowerEnabled = true
         var st = SettingsStatus()
         st.pausedSecure = true
         st.userWords = Self.fullPage.info
@@ -383,6 +387,20 @@ final class SettingsProtocolTests: XCTestCase {
         refuse(#"{"t":"set","k":"glassTint","v":1e999}"#)              // infinite
         refuse(#"{"t":"removeAppProfile","bundle":""}"#)
         refuse("{\"t\":\"removeAppProfile\",\"bundle\":\"" + String(repeating: "a", count: 256) + "\"}")
+        for t in ["addEnglishKeepLower", "removeEnglishKeepLower"] {
+            let long = String(repeating: "a", count: 33)
+            for word in ["", long, "mac os", " macos", "macos ", "mac,os", "mac1", "mac-os", "don't", "ｍａｃ", "é", "é", "\u{212A}", "麥", "macos\\n", "a\\u0000", "#a"] {
+                refuse("{\"t\":\"\(t)\",\"word\":\"\(word)\"}")
+            }
+            refuse("{\"t\":\"\(t)\"}")
+            refuse("{\"t\":\"\(t)\",\"word\":[\"macos\"]}")
+            refuse("{\"t\":\"\(t)\",\"word\":1}")
+            refuse("{\"t\":\"\(t)\",\"word\":null}")
+            refuse("{\"t\":\"\(t)\",\"word\":\"macos\",\"x\":1}")
+        }
+        refuse(#"{"t":"clearEnglishKeepLower","word":"macos"}"#)
+        refuse(#"{"t":"set","k":"englishKeepLower","v":["macos"]}"#)   // never the whole list
+        refuse(#"{"t":"set","k":"englishOfficialCase","v":1}"#)
         refuse(#"{"t":"copyDiag","id":"1"}"#)
         refuse(#"{"t":"setDiagLog","v":null}"#)
         refuse(#"{"t":"hello","proto":1}"#)
@@ -409,7 +427,8 @@ final class SettingsProtocolTests: XCTestCase {
         let r = Recorder()
         let m = SettingsModel(backend: r)
         m.selectLayout(.eten); m.setPrediction(true); m.setSpeedFirst(true); m.setAbbreviation(true); m.setSpacing(true); m.setSimplifiedOutput(true)
-        m.setBrowserFirstSyllable(true); m.setEnglish(true); m.setEnglishRawPreedit(true); m.setEnglishLowerFirst(true); m.setFuzzy(bit: 1, true); m.setTone3(true)
+        m.setBrowserFirstSyllable(true); m.setEnglish(true); m.setEnglishRawPreedit(true); m.setEnglishLowerFirst(true)
+        m.setEnglishOfficialCase(false); XCTAssertNil(m.addEnglishKeepLower("macos")); m.removeEnglishKeepLower("macos"); m.clearEnglishKeepLower(); m.setFuzzy(bit: 1, true); m.setTone3(true)
         m.setEnglishOverwrite(true); m.setEnglishKeyOrder(true); m.setEnglishReversalGuard(true); m.setDemote(true); m.setRerank(true)
         m.setRerankLevel(.aggressive); m.setAcgPack(true); m.setQuotePack(true); m.setItPack(true); m.setBeautyPack(true)
         m.setMemePack(true); m.setMedicalPack(true); m.setLegalPack(true); m.setAstroPack(true); m.setAcgmemePack(true)
@@ -466,6 +485,17 @@ final class SettingsProtocolTests: XCTestCase {
         XCTAssertEqual(sent, all, "missing: \(all.subtracting(sent)), extra: \(sent.subtracting(all))")
         XCTAssertTrue(r.sent.contains(.copyDiag(id: 9)), "複製 names the preview it showed")
         XCTAssertTrue(r.sent.contains(.closeDiagPreview))
+    }
+
+    /// The shape of the messages changed with 保留小寫清單; the caps did not.
+    func testTheVersionAndTheCaps() {
+        XCTAssertEqual(SettingsWire.protocolVersion, 4)
+        XCTAssertEqual(SettingsWire.maxLineToInputMethod, 4 * 1024)
+        XCTAssertEqual(SettingsWire.maxLineToSettings, 256 * 1024)
+        let longest = String(repeating: "W", count: EnglishKeepLower.maxWordLength)
+        for c in [SettingsCommand.addEnglishKeepLower(longest), .removeEnglishKeepLower(longest), .clearEnglishKeepLower] {
+            XCTAssertLessThan(c.encoded().count, 100)
+        }
     }
 
     func testLineSplitterKeepsItsCap() throws {

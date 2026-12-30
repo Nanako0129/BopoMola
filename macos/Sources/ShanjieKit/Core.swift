@@ -337,6 +337,36 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_lower_first(handle, on ? 1 : 0, &out), out)
     }
 
+    /// Whether an English word of the core's table takes its official writing (docs/spec/english-mixed.md §4.9; the core's default is on).
+    func setEnglishOfficialCase(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_official_case(handle, on ? 1 : 0, &out), out)
+    }
+
+    /// The words that stay as typed although that is on, in place of the list before (docs/spec/english-mixed.md §4.9): `words` as `EnglishKeepLower`
+    /// gives them. No words is (NULL, 0). The bytes handed over are zeroed afterwards (R2); Swift's own strings cannot be.
+    func setEnglishKeepLower(_ words: [String]) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        guard !words.isEmpty else { return Self.take(shanjie_engine_set_english_keep_lower(handle, nil, 0, &out), out) }
+        // Filled in place: no joined copy of the whole list that nobody zeroes.
+        var bytes = [UInt8](repeating: 0, count: words.reduce(words.count - 1) { $0 + $1.utf8.count })
+        return bytes.withUnsafeMutableBufferPointer { b in
+            defer { memset_s(b.baseAddress, b.count, 0, b.count) }
+            var at = 0
+            for (i, word) in words.enumerated() {
+                if i > 0 {
+                    b[at] = 0x0A
+                    at += 1
+                }
+                for c in word.utf8 {
+                    b[at] = c
+                    at += 1
+                }
+            }
+            return Self.take(shanjie_engine_set_english_keep_lower(handle, b.baseAddress, b.count, &out), out)
+        }
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {

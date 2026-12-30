@@ -214,12 +214,19 @@ final class UserWordMarkingShellTests: XCTestCase {
                 }
             }
             for command in SettingsProtocolTests.allCommands {
+                // A word to take away, so that these two change the list.
+                switch command {
+                case .removeEnglishKeepLower(let word): host.apply(.addEnglishKeepLower(word))
+                case .clearEnglishKeepLower: host.apply(.addEnglishKeepLower("macos"))
+                default: break
+                }
                 c.type(Self.hello)
                 r.mark(2)
                 XCTAssertEqual(r.thick, "你好", "premise: \(command)")
                 host.apply(command)
                 if checkTheMark(r, "\(command), vertical \(vertical)") { kept += 1 } else { gone += 1 }
                 if case .set(let change) = command { undo(change) }
+                host.apply(.clearEnglishKeepLower)
                 XCTAssertEqual(host.snapshot(), base, "premise: \(command) is undone")
             }
         }

@@ -113,10 +113,16 @@
 
 ### 6.3 保留照打寫法的英文字
 
-- 內容：使用者自己列的英文字（`docs/spec/english-mixed.md` §4.9），每個最多 32 個英文字母、最多 500 個。可能含公司、產品或人名，照自訂詞的等級保護。核心不寫檔；各平台的設定與存檔還沒接，所以目前沒有任何地方存它。
+- 內容：使用者自己列的英文字（`docs/spec/english-mixed.md` §4.9），每個最多 32 個英文字母、最多 500 個。可能含公司、產品或人名，照自訂詞的等級保護。核心不寫檔。macOS 存在輸入法自己的偏好設定（下面）；Windows 與 Linux 的設定與存檔還沒接，目前不存。
 - 核心只在引擎自己的記憶體留一份：不進 `ShanjieShared`、重排與預測列工作、學習檔與任何輸出。型別不實作 `Debug`；錯誤只有種類，不帶內容、行號或長度。
 - 換掉清單、讀到一半發現不合格、釋放引擎時，每個字的整塊記憶體先填 0 再釋放（`core/tests/keep_lower_freed.rs` 在釋放的當下檢查每一塊）。解析與產生檔案內容的函式交出去的字與位元組由呼叫端用 `wipe_words`、`wipe_bytes` 清零。
 - 「不使用學到的內容」（`set_learning_read(0)`）與隱私閘門（§5.1）不影響它：它是打字偏好，不是學到的東西，而且只會讓核心少換一種寫法，不會讓清單裡的字出現在畫面上。
+- **macOS**：
+  - 位置：輸入法自己的 `UserDefaults.standard`，鍵 `englishKeepLower`（字串陣列；清單空了就刪鍵）與 `englishOfficialCase`（總開關，不含任何字）。只存小寫的字，不存時間、次數或 App。
+  - 備份：和 `appProfiles`（§7）一樣是偏好設定，會進 Time Machine；「不要備份選字記憶與自訂詞」只管學習資料夾，不管它。「清除選字記憶…」與「清除自訂詞」也不碰它，要用設定裡的「全部清除」；已經進備份或快照的副本不受影響。
+  - 傳給設定程式：只給輸入法自己啟動的那一個，經匿名 pipe。清單在每一份快照裡，所以設定視窗開著時設定程式都留著它，不只在清單展開時；設定程式不寫檔。增減一次只送一個字。
+  - 記憶體：交給核心的位元組用完以 `memset_s` 清零。輸入法與設定程式裡的 Swift 字串、JSON 緩衝、偏好設定系統自己的快取和畫面元件裡的文字不補零（同 §6.2），當機報告會不會帶到這些文字沒有驗過。
+  - 不進任何日誌、錯誤訊息與診斷紀錄：呼叫核心失敗時只記函式名稱與碼；畫面上的提示是固定的句子。
 
 ## 7. 偏好設定中的 App 識別
 
@@ -138,7 +144,7 @@
 
 ## 10. 驗證
 
-- **日誌零外流**：`macos/Tests/ShanjieKitTests/LogTests.swift`（`testShellLogsNothingButStaticTextAndCodes`）以 `/usr/bin/log stream --level debug --style ndjson` 與 stdout／stderr 同步擷取，重播帶標記的組字、64 字前文、bundle ID、雙拼匯入路徑與各錯誤路徑，斷言無任何標記與 `<private>`，且正向對照看得到固定錯誤字串。
+- **日誌零外流**：`macos/Tests/ShanjieKitTests/LogTests.swift`（`testShellLogsNothingButStaticTextAndCodes`）以 `/usr/bin/log stream --level debug --style ndjson` 與 stdout／stderr 同步擷取，重播帶標記的組字、64 字前文、bundle ID、雙拼匯入路徑、保留小寫清單的字與各錯誤路徑，斷言無任何標記與 `<private>`，且正向對照看得到固定錯誤字串。
 - **前文與組字結束清除**：`core/tests/engine_recur.rs`、`core/tests/engine_pool_recur.rs`（字對集合只收雙漢字、至多 63 對、各清除點與回傳碼 4 後完整歸零且不跨引擎共用）；`core/tests/ended_composition.rs` 與 `a_reset_takes_every_field`（組字結束後逐欄清除與堆積掃描）；`core/src/tinylm.rs` 單元測試（清前文、設空前文、引擎與快取釋放時 `PredCache` 填 0 忘卻）。
 - **核心靜音與零路徑外流**：`core/src/ffi.rs` 靜音 panic hook 測試（含預設 hook 正向對照）與子行程測試（含 `truncated_block_file_r2_returns_internal_without_leak`）、`core/tests/mmap_rss.rs`（外部截斷 `tinylm.sjtl` 回碼 4 且不送出結果、stderr 為空不含路徑或內容）。
 - **共用 handle 的欄位與推論緩衝區**：`core/src/engine.rs` 的 `shared_holds_only_models_tables_and_the_data_folder` 逐欄列出 `ShanjieShared` 型別（`docs/spec/c-abi.md` §5.4），新增任何欄位都會編譯失敗並強制重審。共用模型的推論緩衝區可暫留 §5.2 所列的資料。`core/src/tinylm/rerank_tree.rs` 測試節點清零、清前文、舊工作重跑與記憶體回收。

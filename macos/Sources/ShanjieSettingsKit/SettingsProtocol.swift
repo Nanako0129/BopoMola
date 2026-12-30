@@ -8,7 +8,7 @@ import Foundation
 
 public enum SettingsWire {
     /// Bumped on any change of a message's shape; both programs compile it in, and `hello` carries it.
-    public static let protocolVersion = 3
+    public static let protocolVersion = 4
     /// The longest line the settings program may send (a command is a few dozen bytes; a word to add or a query a few hundred).
     public static let maxLineToInputMethod = 4 * 1024
     /// The longest line the input method may send: the diagnostics preview is at most 1000 log lines, a query's answer 512 candidates.
@@ -31,6 +31,8 @@ public enum SettingsPage: String, Codable, CaseIterable, Hashable, Sendable {
 /// The on/off settings (one `Shell` setter each).
 public enum BoolSetting: String, CaseIterable, Sendable {
     case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, englishLowerFirst, tone3
+    /// 自動套用英文正式寫法 (docs/spec/english-mixed.md §4.9).
+    case englishOfficialCase
     /// 速度優先 (docs/spec/c-abi.md §5.6): the load mode of the engines built from now on.
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
@@ -59,6 +61,49 @@ public enum SettingChange: Equatable, Sendable {
 
     public static let fuzzyBits = 0..<6
     public static let halfPunctBits = 0..<27
+}
+
+/// 保留小寫清單 (docs/spec/english-mixed.md §4.9): the English words that stay as typed although 自動套用英文正式寫法 is on. The rules both programs
+/// check by, the same as the core's (`core/src/english_case.rs`). R2: the user's own words, never logged.
+public enum EnglishKeepLower {
+    public static let maxWords = 500
+    public static let maxWordLength = 32
+    /// What the core takes at once, the line ends between the words included: 500 words of 32 letters are more than that.
+    public static let maxBytes = 16_384
+
+    /// 1 to 32 ASCII letters.
+    public static func isWord(_ s: String) -> Bool {
+        (1...maxWordLength).contains(s.utf8.count) && s.utf8.allSatisfy { (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) }
+    }
+
+    /// Whether the core takes a list of `count` words with `letters` letters in all.
+    static func fits(count: Int, letters: Int) -> Bool { count <= maxWords && letters + max(count - 1, 0) <= maxBytes }
+
+    /// `words` (a list as `parse` gives it) with `word`, in order; `nil` when it is not a word, is there already or there is no room.
+    public static func adding(_ word: String, to words: [String]) -> [String]? {
+        guard isWord(word) else { return nil }
+        let new = word.lowercased()
+        guard !words.contains(new), fits(count: words.count + 1, letters: words.reduce(new.utf8.count) { $0 + $1.utf8.count }) else { return nil }
+        return (words + [new]).sorted()
+    }
+
+    /// The stored value, read back raw: anything but an array is empty, and of an array only the first `maxWords` elements are looked at. An
+    /// element is kept when it is a word (its length is checked before any of it is copied), in lower case, once, while the core still takes
+    /// the list; any other is skipped without affecting the rest. In order.
+    public static func parse(_ raw: Any?) -> [String] {
+        guard let array = raw as? NSArray else { return [] }
+        var words = Set<String>(), letters = 0
+        for i in 0..<min(array.count, maxWords) {
+            guard let s = array[i] as? NSString, (1...maxWordLength).contains(s.length) else { continue }
+            let word = s as String
+            guard isWord(word) else { continue }
+            let lower = word.lowercased()
+            guard !words.contains(lower), fits(count: words.count + 1, letters: letters + lower.utf8.count) else { continue }
+            words.insert(lower)
+            letters += lower.utf8.count
+        }
+        return words.sorted()
+    }
 }
 
 /// Which list of the user's words a page belongs to (docs/spec/user-words.md): 64 random bits, more than a JSON number carries, so it goes
@@ -322,7 +367,8 @@ public struct InspectResult: Codable, Equatable, Sendable {
 }
 
 /// What the settings program asks the input method to do. None carries a URL or a path; `removeAppProfile` carries a bundle ID the input method
-/// only accepts when it is one of its own app profiles, and only `addUserWord` and `inspectReading` carry text the user typed (R2: never logged).
+/// only accepts when it is one of its own app profiles, and only `addUserWord`, `inspectReading`, `addEnglishKeepLower` and `removeEnglishKeepLower`
+/// carry text the user typed (R2: never logged).
 public enum SettingsCommand: Equatable, Sendable {
     case hello(protocolVersion: Int, build: String)
     case set(SettingChange)
@@ -342,6 +388,11 @@ public enum SettingsCommand: Equatable, Sendable {
     case cancelShuangpinImport
     case resetShuangpinScheme
     case resetHalfPunctMask
+    // 保留小寫清單, one word at a time: the whole list can be longer than a line to the input method. A snapshot follows when the list changed.
+    /// One word (`EnglishKeepLower.isWord`), in either case.
+    case addEnglishKeepLower(String)
+    case removeEnglishKeepLower(String)
+    case clearEnglishKeepLower
     case refreshExternal
     // The words the user added (docs/spec/macos-shell.md §9.4). `id` is the settings program's, from 1 up; the answer repeats it.
     case listUserWords(id: Int, offset: UInt32)
@@ -426,6 +477,9 @@ extension SettingsCommand {
         case .cancelShuangpinImport: o = ["t": "cancelShuangpinImport"]
         case .resetShuangpinScheme: o = ["t": "resetShuangpinScheme"]
         case .resetHalfPunctMask: o = ["t": "resetHalfPunctMask"]
+        case .addEnglishKeepLower(let w): o = ["t": "addEnglishKeepLower", "word": w]
+        case .removeEnglishKeepLower(let w): o = ["t": "removeEnglishKeepLower", "word": w]
+        case .clearEnglishKeepLower: o = ["t": "clearEnglishKeepLower"]
         case .refreshExternal: o = ["t": "refreshExternal"]
         case .listUserWords(let id, let offset): o = ["t": "listUserWords", "id": id, "offset": offset]
         case .removeUserWord(let id, let v, let i): o = ["t": "removeUserWord", "id": id, "version": v.text, "index": i]
@@ -523,6 +577,11 @@ extension SettingsCommand {
             let b = try string("bundle")
             guard !b.isEmpty, b.utf8.count <= SettingsCommand.maxBundleLength else { throw SettingsWireError.badField }
             return .removeAppProfile(b)
+        case "addEnglishKeepLower", "removeEnglishKeepLower":
+            try keys(["word"])
+            let word = try string("word")
+            guard EnglishKeepLower.isWord(word) else { throw SettingsWireError.badField }
+            return t == "addEnglishKeepLower" ? .addEnglishKeepLower(word) : .removeEnglishKeepLower(word)
         case "copyDiag": try keys(["id"]); return .copyDiag(id: try int("id"))
         case "listUserWords": try keys(["id", "offset"]); return .listUserWords(id: try requestID(), offset: try position("offset"))
         case "removeUserWord":
@@ -557,6 +616,7 @@ extension SettingsCommand {
                 "importShuangpin": .importShuangpin, "cancelShuangpinImport": .cancelShuangpinImport,
                 "resetShuangpinScheme": .resetShuangpinScheme, "resetHalfPunctMask": .resetHalfPunctMask,
                 "refreshExternal": .refreshExternal, "cancelUserWordsImport": .cancelUserWordsImport,
+                "clearEnglishKeepLower": .clearEnglishKeepLower,
             ]
             guard let c = bare[t] else { throw SettingsWireError.unknownKind }
             try keys([])
@@ -580,6 +640,10 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var englishEnabled = true
     public var englishRawPreeditEnabled = false
     public var englishLowerFirstEnabled = false
+    public var englishOfficialCaseEnabled = false
+    /// R2: the user's own words. Sorted, in lower case.
+    public var englishKeepLower: [String] = []
+    public var englishKeepLowerEnabled = false
     public var fuzzyFlags: UInt32 = 0
     public var fuzzySoundEnabled = true
     public var candidateForwardEnabled = true
@@ -619,6 +683,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public init() {}
 
     public func bool(_ k: BoolSetting) -> Bool { bools[k.rawValue] ?? false }
+    public var englishOfficialCase: Bool { bool(.englishOfficialCase) }
     public mutating func setBool(_ k: BoolSetting, _ v: Bool) { bools[k.rawValue] = v }
 }
 

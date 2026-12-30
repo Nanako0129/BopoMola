@@ -157,6 +157,20 @@ final class DefaultsEnglishStore: EnglishStore {
         get { UserDefaults.standard.object(forKey: "englishLowerFirst") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "englishLowerFirst") }
     }
+    /// 自動套用英文正式寫法 (docs/spec/english-mixed.md §4.9), key `englishOfficialCase`; absent means true.
+    var englishOfficialCase: Bool? {
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishOfficialCase")) }
+        set { UserDefaults.standard.set(newValue, forKey: "englishOfficialCase") }
+    }
+    /// 保留小寫清單, key `englishKeepLower`: an array of words, read back raw (`EnglishKeepLower.parse` filters it); no words removes the key.
+    var englishKeepLower: Any? { UserDefaults.standard.object(forKey: "englishKeepLower") }
+    func setEnglishKeepLower(_ words: [String]) {
+        if words.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "englishKeepLower")
+        } else {
+            UserDefaults.standard.set(words, forKey: "englishKeepLower")
+        }
+    }
     var english: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "english")) }
         set { UserDefaults.standard.set(newValue, forKey: "english") }

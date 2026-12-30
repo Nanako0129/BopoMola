@@ -79,7 +79,8 @@ public final class SettingsHost {
         let bools: [(BoolSetting, Bool)] = [
             (.prediction, shell.predictionOn), (.simplifiedOutput, shell.simplifiedOutputOn), (.speedFirst, shell.speedFirstOn),
             (.browserFirstSyllable, shell.browserFirstSyllableOn), (.abbreviation, shell.abbreviationOn),
-            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.englishLowerFirst, shell.englishLowerFirstOn), (.tone3, shell.tone3On),
+            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.englishLowerFirst, shell.englishLowerFirstOn),
+            (.englishOfficialCase, shell.englishOfficialCaseOn), (.tone3, shell.tone3On),
             (.englishOverwrite, shell.englishOverwriteOn), (.englishKeyOrder, shell.englishKeyOrderOn),
             (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
@@ -94,6 +95,9 @@ public final class SettingsHost {
         s.englishEnabled = shell.englishEnabled
         s.englishRawPreeditEnabled = shell.englishRawPreeditEnabled
         s.englishLowerFirstEnabled = shell.englishLowerFirstEnabled
+        s.englishOfficialCaseEnabled = shell.englishOfficialCaseEnabled
+        s.englishKeepLower = shell.englishKeepLower
+        s.englishKeepLowerEnabled = shell.englishKeepLowerEnabled
         s.fuzzyFlags = shell.fuzzyFlags
         s.fuzzySoundEnabled = shell.fuzzySoundEnabled
         s.candidateForwardEnabled = shell.candidateForwardEnabled
@@ -200,6 +204,9 @@ public final class SettingsHost {
             importError = shell.resetShuangpinScheme() ? nil : .save
             sendSnapshot()
         case .resetHalfPunctMask: shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask)
+        case .addEnglishKeepLower(let word): shell.addEnglishKeepLower(word)
+        case .removeEnglishKeepLower(let word): shell.removeEnglishKeepLower(word)
+        case .clearEnglishKeepLower: shell.clearEnglishKeepLower()
         case .refreshExternal:
             sendStatus()
             shell.readBackupExcluded()  // answered later: `onBackupExcluded`
@@ -340,6 +347,7 @@ public final class SettingsHost {
         case .english: shell.applyEnglish(on)
         case .englishRawPreedit: shell.applyEnglishRawPreedit(on)
         case .englishLowerFirst: shell.applyEnglishLowerFirst(on)
+        case .englishOfficialCase: shell.applyEnglishOfficialCase(on)
         case .tone3: shell.applyTone3(on)
         case .englishOverwrite: shell.applyEnglishOverwrite(on)
         case .englishKeyOrder: shell.applyEnglishKeyOrder(on)
@@ -414,7 +422,7 @@ public final class SettingsHost {
 
     /// The snapshot as one line can carry it: when it would be over the cap, only as many rows of the app list as fit, from the top. The
     /// choices themselves stay and work; removing a row brings up the next one. Without a snapshot the window would open with every setting
-    /// at its default. The cap takes about 5,600 apps.
+    /// at its default. The cap takes about 5,600 apps, a few hundred fewer beside a full 保留小寫清單, which always goes whole.
     static func fitted(_ s: SettingsSnapshot) -> SettingsSnapshot {
         func with(_ rows: Int) -> SettingsSnapshot {
             var short = s
@@ -487,7 +495,7 @@ public final class SettingsHost {
 }
 
 /// Which commands from the window are dropped when they come too fast, each kind on its own. Never one the window waits for an answer to: the
-/// commands about the user's words and `inspectReading`. Those carry text of the user, and none of it becomes a key here (R2).
+/// commands about the user's words and `inspectReading`. Those and the ones of 保留小寫清單 carry text of the user, and none of it becomes a key here (R2).
 public struct SettingsThrottle {
     /// `refreshExternal` reads secure input and the backup flag, `checkNow` goes to the network: repeats closer than this are dropped.
     static let debounce: TimeInterval = 1

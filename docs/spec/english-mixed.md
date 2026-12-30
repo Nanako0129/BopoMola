@@ -15,8 +15,8 @@
 | 中英混打（總開關） | `set_english`（關） | `english`（開） | 中英混打（實驗） |
 | 未完成音節顯示原始按鍵（§17） | `set_english_raw_preedit`（關） | `englishRawPreedit`（關） | 未完成音節顯示原始按鍵 |
 | 首字母用小寫（§4.8） | `set_english_lower_first`（關） | `englishLowerFirst`（關） | Shift＋字母開始的英文，首字母用小寫 |
-| 自動套用英文正式寫法（§4.9） | `set_english_official_case`（開） | —（各平台的設定還沒接，用核心預設） | — |
-| 保留照打寫法的英文字（§4.9） | `set_english_keep_lower`（空） | —（同上） | — |
+| 自動套用英文正式寫法（§4.9） | `set_english_official_case`（開） | macOS：`englishOfficialCase`（開）；Windows 與 Linux 還沒接，用核心預設 | macOS：自動套用英文正式寫法 |
+| 保留照打寫法的英文字（§4.9） | `set_english_keep_lower`（空） | macOS：`englishKeepLower`（空，字串陣列）；Windows 與 Linux 同上 | macOS：保留小寫清單（不是勾選，是一份清單） |
 | 重複打同一個位置算英文 | `set_english_overwrite`（開） | `englishOverwrite`（關） | 重複打同一個位置算英文 |
 | 依按鍵順序判斷英文 | `set_english_key_order`（開） | `englishKeyOrder`（開） | 依按鍵順序判斷英文 |
 | 快打時鍵序顛倒不當英文 | `set_english_reversal_guard`（開） | `englishReversalGuard`（開） | 快打時鍵序顛倒不當英文 |
@@ -457,11 +457,12 @@
 ## 11. 設定頁與選單
 
 - 選單「中英混打（實驗）」緊接在「即時預測」（以及顯示時的「可省略韻母」）之後、「語意校正」之前，預設打勾，倚天排列時反灰（勾選狀態仍顯示）。切換時有組字擁有者就顯示快照。選單不為其他英打選項加項目。
-- 設定頁「選字」區塊，由上而下：即時預測、瀏覽器第一字不顯示預測、（可省略韻母）、**中英混打（實驗）**（下方一行說明）、未完成音節顯示原始按鍵（§17）、**Shift＋字母開始的英文，首字母用小寫**（§4.8）、**快打時鍵序顛倒不當英文**、**依按鍵順序判斷英文**、**重複打同一個位置算英文**（各有一行說明）、**單按 Shift 切換中英**、**中英文之間自動加空格**、語意校正等。
-  - 反灰條件（反灰時存值仍然決定數字列的 A，§1.2）：中英混打跟隨排列（標準排列與小鶴雙拼可用，倚天與漢語拼音排列反灰）；「重複打同一個位置算英文」與「依按鍵順序判斷英文」在非標準排列或中英混打關著時反灰；「快打時鍵序顛倒不當英文」在「依按鍵順序判斷英文」反灰或關著時反灰（因為 (b) 需要後者開著）。「Shift＋字母開始的英文，首字母用小寫」在 Shift＋字母不會開英文段的地方反灰（中英混打關著、倚天、漢語拼音，或標準排列開著可省略韻母）；Linux 的設定程式不反灰英打的子選項。反灰時存值保留。「單按 Shift 切換中英」與「中英文之間自動加空格」永遠可操作。
+- 設定頁「選字」區塊，由上而下：即時預測、瀏覽器第一字不顯示預測、（可省略韻母）、**中英混打（實驗）**（下方一行說明）、未完成音節顯示原始按鍵（§17）、**Shift＋字母開始的英文，首字母用小寫**（§4.8）、**自動套用英文正式寫法**與**保留小寫清單**（§4.9；目前只有 macOS，Windows 與 Linux 的設定頁還沒有）、**快打時鍵序顛倒不當英文**、**依按鍵順序判斷英文**、**重複打同一個位置算英文**（各有一行說明）、**單按 Shift 切換中英**、**中英文之間自動加空格**、語意校正等。
+  - 反灰條件（反灰時存值仍然決定數字列的 A，§1.2）：中英混打跟隨排列（標準排列與小鶴雙拼可用，倚天與漢語拼音排列反灰）；「重複打同一個位置算英文」與「依按鍵順序判斷英文」在非標準排列或中英混打關著時反灰；「快打時鍵序顛倒不當英文」在「依按鍵順序判斷英文」反灰或關著時反灰（因為 (b) 需要後者開著）。「Shift＋字母開始的英文，首字母用小寫」在 Shift＋字母不會開英文段的地方反灰（中英混打關著、倚天、漢語拼音，或標準排列開著可省略韻母）；macOS 的「自動套用英文正式寫法」反灰條件相同，「保留小寫清單」在它反灰或關著時反灰；Linux 的設定程式不反灰英打的子選項。反灰時存值保留。「單按 Shift 切換中英」與「中英文之間自動加空格」永遠可操作。
   - 說明文字（`MenuEntry.Text`）：
     - 中英混打：「打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 or）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。」
     - Shift＋字母開始的英文，首字母用小寫（`SettingsModel.englishLowerFirstNote`）：「按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。」Windows 在標準排列、而且組字中按 Shift＋字母會插入大寫字母時（`ShiftLetter` 為 1，或按鍵習慣 1 且 `ShiftLetter` 為 0，`docs/spec/keys-and-composition.md` §4.1.5）另加：「組字區有字時按 Shift＋字母，目前是插入一個大寫字母，不受這個設定影響；「一般」頁的「組字中按 Shift＋字母」可以改成開始打英文。」Linux 一律另加：「組字區有字時按 Shift＋字母，如果是插入一個大寫字母（微軟注音按鍵習慣，或「組字中按 Shift＋字母」這樣選），就不受這個設定影響。」
+    - 自動套用英文正式寫法（macOS，`SettingsModel.englishOfficialCaseNote`）：「打 chatgpt、macos 這類字時，換成 ChatGPT、macOS。關掉就照你打的留著。」保留小寫清單的說明、欄位與提示見 `docs/spec/macos-shell.md` §9.3。
     - 快打時鍵序顛倒不當英文：「快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。」
     - 依按鍵順序判斷英文：「打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。」
     - 重複打同一個位置算英文：「ok、rust、gta6 這類字要靠它。開了之後，用重打同一個位置來改錯的注音也會變成英文（馬上按 Esc 變回注音）。」
@@ -472,7 +473,7 @@
 
 - `shanjie_engine_set_english`、`_set_english_overwrite`、`_set_english_key_order`、`_set_english_reversal_guard`、`_set_digit_reorder_zhuyin_first`、`_set_english_auto`（§16.7）：參數 `enabled` 為 0 或 1，其他值回 2 且狀態不變；engine 或 out 為 NULL 回 1；成功回 0 並回快照（`handled` 1，`commit` 空，唯一例外：`set_english(0)` 結束開著的英文段或數字緩衝時，若第 128 個單位使組字區整串送出，`commit` 為那串文字）。`set_english` 與 `set_digit_reorder_zhuyin_first` 預設 0，其餘四個預設 1。前四個每次建引擎後都要呼叫（殼在 `build()` 裡送）；`_set_english_auto` 殼不呼叫，用預設值（§16.7），`_set_digit_reorder_zhuyin_first` 的跨平台設定介面在下一片補齊前殼尚不呼叫（維持預設 0）。
 - `shanjie_engine_set_english_lower_first`（§4.8）：碼與快照同上，預設 0；殼在 `build()` 裡送。
-- `shanjie_engine_set_english_official_case`（§4.9）：碼與快照同上，預設 1。`shanjie_engine_set_english_keep_lower`（§4.9）：參數是位元組與長度，取代整份清單，預設是空的；檢查順序與碼見 `docs/spec/c-abi.md` §4.2。各平台的殼還沒呼叫這兩個函式。
+- `shanjie_engine_set_english_official_case`（§4.9）：碼與快照同上，預設 1。`shanjie_engine_set_english_keep_lower`（§4.9）：參數是位元組與長度，取代整份清單，預設是空的；檢查順序與碼見 `docs/spec/c-abi.md` §4.2。macOS 的殼每次建引擎後都送這兩個值，設定改了也立刻送（偏好鍵與儲存見 `docs/spec/macos-shell.md` §9.3）；Windows 與 Linux 的殼還沒呼叫，用核心預設。
 - 輸出結構末尾的 `english_run_utf16_start`、`english_run_utf16_len` 見 §4.6。
 - 沒有載入單字表的函式（早期的英文單字表已移除）。`set_left_context` 的前文用途見 §8。
 - 工具鉤子（`#[doc(hidden)]`，不進 C ABI）：`english_reverted() -> Option<Revert>`（`Revert::{Overwrite, Order, Missing, Auto}`，最近一次 `key()` 是否回退、哪一種；`Auto` 是 §16 的比較取了英文）、`english_split()`、`english_shadow()`（影子的鍵）、`english_record()`（按鍵紀錄）、`english_replay(keys)`（注音重播完成的音節與剩下的三欄）、`english_columns()`、`digits_shown()`／`digits_emitted()`／`digits_typed()`、`set_digits_trace`、`set_late_trace`／`take_late_trace`（待歸鍵的重判：引擎交給 `late_decision` 的輸入與結果）、`late_keys()`、`late_decision(…)`（`Scorer::late_decision` 在引擎的模型上直接呼叫）、`set_reorder_penalty(rho, rho_sym)`（量測用：只改這個引擎的 ρ，不改常數）、`set_digit_run_reorder(Option<f64>)`（量測用：只改這個引擎的 `RHO_RUN`；`None` 是照 `RHO` 扣、不復原）、`set_rho_comp(rho_comp)`（量測用：只改這個引擎的 `RHO_COMP`，不改常數；目前不改輸出，見 §7.3）、`set_digit_table`／`load_digits`、`set_english_next`／`load_english_next`。每次 `key()` 開頭清除 `reverted`／`split`。
