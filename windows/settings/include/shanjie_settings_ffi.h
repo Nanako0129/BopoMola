@@ -11,12 +11,16 @@ extern "C" {
 // Any non-negative return value (0, 2, 3, 4) is the process exit code to return immediately.
 #define SJ_SETTINGS_LAUNCH_GUI (-1)
 
+// Initial GUI launch actions returned by sj_settings_initial_action().
+#define SJ_SETTINGS_ACTION_NONE 0
+#define SJ_SETTINGS_ACTION_UPDATE_NOW 1
+
 // Runs panic-hook install, token self_check_ok, closed-world CLI parsing, DLL directory hardening,
 // and single-instance mutex/activation.
-// - Headless modes (--check-update, --open-update, --clear-learning) execute completely here and return 0.
-// - Existing GUI instance activation restores foreground window and returns 0.
+// - Headless modes (--check-update, --open-update, --clear-learning, --toast-activated [-Embedding]) execute completely here and return 0.
+// - GUI modes (no args, --update-now): if an existing GUI instance is running, activates it (and posts the
+//   build-identity-scoped update-now message for --update-now) and returns 0; otherwise returns SJ_SETTINGS_LAUNCH_GUI (-1).
 // - Unknown CLI args -> 4; token self-check fail -> 2; DLL dir setup fail -> 3.
-// - GUI mode ready -> returns SJ_SETTINGS_LAUNCH_GUI (-1).
 int32_t sj_settings_preflight_and_headless(void);
 
 // Frees any heap-allocated UTF-8 string returned by sj_settings_*_json / out strings. Safe on NULL.
@@ -56,6 +60,7 @@ const char* sj_settings_app_version(void);
 //   },
 //   "update": {
 //     "auto_check": bool, "notify": bool,
+//     "check_interval_secs": 3600|21600|86400|259200|604800|2592000,
 //     "status": "never"|"up_to_date"|"available"|"error",
 //     "available_version": [major, minor, patch] | null,
 //     "status_text": "..."
@@ -98,6 +103,35 @@ int32_t sj_settings_marks_reachable(uint32_t key_scheme, uint32_t layout, uint32
 // Writes UpdateAutoCheck (is_notify == 0) or UpdateNotify (is_notify != 0) under HKCU\...\Update.
 // Returns 1 on success, 0 on failure.
 int32_t sj_settings_write_update_flag(int32_t is_notify, int32_t enabled);
+
+// Writes UpdateCheckInterval (REG_DWORD) under HKCU\...\Update (anti-symlink).
+// Strictly rejects any value outside the 6 closed presets {3600, 21600, 86400, 259200, 604800, 2592000}.
+// Returns 1 on success, 0 on failure or rejected value.
+int32_t sj_settings_write_update_check_interval(uint32_t secs);
+
+// Starts the in-app signed update flow on a background worker thread (manifest verification ->
+// hardened per-hop WinHTTP download -> 3-layer pinned staging -> triple-gate SHA-256 + WinVerifyTrust +
+// leaf-cert SHA-256/EKU verification -> CreateProcessW launch).
+// Enforces unpackaged Medium self_check and release-ids && !timing (or update-test).
+// Returns 1 if started, 0 if refused or already active.
+int32_t sj_settings_start_in_app_update(void);
+
+// Polls the current in-app update state snapshot as UTF-8 JSON (caller frees with sj_settings_free_str):
+// {"phase":"idle"|"checking"|"downloading"|"verifying"|"launching"|"launched"|"cancelled"|"error",
+//  "bytes_done":u64,"bytes_total":u64,"version":[M,m,p]|null,"error_text":"..."|null}
+// Returns NULL on self_check failure.
+char* sj_settings_poll_in_app_update(void);
+
+// Signals cancellation of an in-progress in-app update and waits briefly so the worker deletes
+// any partial staged file via handle-based mark_delete. Returns 1 on success, 0 on self_check failure.
+int32_t sj_settings_cancel_in_app_update(void);
+
+// Consumes and returns the initial GUI launch action (SJ_SETTINGS_ACTION_NONE or SJ_SETTINGS_ACTION_UPDATE_NOW).
+int32_t sj_settings_initial_action(void);
+
+// Returns the build-identity-scoped RegisterWindowMessageW ID used to wake an already-open settings
+// window into the About page in-app update flow (zero payload), or 0 on error.
+uint32_t sj_settings_update_now_msg(void);
 
 // Validates, checks 256 cap, and writes HKCU\...\AppProfiles\<sanitized_name> = mode (0=chat, 1=formal).
 // Returns 1 on success (sets *out_sanitized_utf8 to sanitized name if non-NULL),

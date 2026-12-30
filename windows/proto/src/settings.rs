@@ -114,6 +114,27 @@ pub const VAL_UPDATE_LAST_CHECK: &str = "UpdateLastCheck";
 pub const VAL_UPDATE_STATUS: &str = "UpdateStatus";
 pub const VAL_UPDATE_AVAILABLE_VERSION: &str = "UpdateAvailableVersion";
 pub const VAL_UPDATE_CHECKED_BY_VERSION: &str = "UpdateCheckedByVersion";
+pub const VAL_UPDATE_CHECK_INTERVAL: &str = "UpdateCheckInterval";
+pub const VAL_UPDATE_LAST_NOTIFIED_VERSION: &str = "UpdateLastNotifiedVersion";
+pub const VAL_UPDATE_LAST_NOTIFIED_UNIX: &str = "UpdateLastNotifiedUnix";
+
+/// Default automatic update check interval in seconds (daily = 86,400 s).
+pub const UPDATE_CHECK_INTERVAL_DEFAULT_SECS: u32 = 86_400;
+/// Closed set of permitted automatic update check interval presets (hourly to monthly).
+pub const UPDATE_CHECK_INTERVAL_PRESETS: [u32; 6] = [3_600, 21_600, 86_400, 259_200, 604_800, 2_592_000];
+
+/// Returns `true` iff `secs` is one of the six closed update-check interval presets.
+pub const fn is_valid_update_check_interval(secs: u32) -> bool {
+    matches!(secs, 3_600 | 21_600 | 86_400 | 259_200 | 604_800 | 2_592_000)
+}
+
+/// Normalizes an optional stored `UpdateCheckInterval` DWORD to the closed preset set, falling back to daily (`86_400`).
+pub const fn normalize_update_check_interval(v: Option<u32>) -> u32 {
+    match v {
+        Some(secs) if is_valid_update_check_interval(secs) => secs,
+        _ => UPDATE_CHECK_INTERVAL_DEFAULT_SECS,
+    }
+}
 
 // ---- Constants & bitmasks ----
 
@@ -1513,5 +1534,20 @@ mod tests {
             }
         }
         assert!(apps > 10_000 && names > 10_000 && cut > 2_000, "{apps} apps, {names} names, {cut} of them cut");
+    }
+
+    #[test]
+    fn update_check_interval_accepts_only_closed_presets_and_falls_back_to_daily() {
+        assert_eq!(UPDATE_CHECK_INTERVAL_DEFAULT_SECS, 86_400);
+        assert_eq!(UPDATE_CHECK_INTERVAL_PRESETS, [3_600, 21_600, 86_400, 259_200, 604_800, 2_592_000]);
+        for secs in UPDATE_CHECK_INTERVAL_PRESETS {
+            assert!(is_valid_update_check_interval(secs), "preset {secs} must be valid");
+            assert_eq!(normalize_update_check_interval(Some(secs)), secs);
+        }
+        assert_eq!(normalize_update_check_interval(None), UPDATE_CHECK_INTERVAL_DEFAULT_SECS);
+        for bad in [0, 1, 60, 3_599, 3_601, 21_599, 86_399, 86_401, 2_592_001, u32::MAX] {
+            assert!(!is_valid_update_check_interval(bad), "non-preset {bad} must be rejected");
+            assert_eq!(normalize_update_check_interval(Some(bad)), UPDATE_CHECK_INTERVAL_DEFAULT_SECS);
+        }
     }
 }

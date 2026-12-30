@@ -1054,6 +1054,19 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertNotIn("-ProgramName", verify_lines[0])
         self.assertIn("$finalSignVerify.ToArray()", verify_lines[1])
         self.assertIn("-ProgramName $env:SHANJIE_PRODUCT_NAME", verify_lines[1])
+        # S8-SEC-05: Step V1 verifies both final setup.exe leaf signer cert SHA-256 against ALLOWED_SIGNER_CERT_SHA256.
+        self.assertIn("caa8a6027947ccb952aba01eca6f76a54e5fa50d316ff92251971954e2982172", v1_run)
+        self.assertIn("Get-AuthenticodeSignature", v1_run)
+        self.assertIn("GetCertHashString('SHA256')", v1_run)
+        self.assertIn("bopomola-$v-x64-setup.exe", v1_run)
+        self.assertIn("bopomola-$v-arm64-setup.exe", v1_run)
+        # S8-SEC-03: build-windows keeps wintrust.dll in $forbiddenNet with shanjie-settings.exe-only exemption.
+        bw_run = "\n".join(str(s.get("run", "")) for s in self.release["jobs"]["build-windows"]["steps"])
+        self.assertIn("'wintrust.dll'", bw_run)
+        self.assertIn(
+            "if ($name -ceq 'shanjie-settings.exe' -and ($d -eq 'winhttp.dll' -or $d -eq 'wintrust.dll')) { continue }",
+            bw_run,
+        )
 
         # ci.yml windows job must install pinned Microsoft JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
         win_steps = self.ci["jobs"]["windows"]["steps"]
@@ -1263,7 +1276,36 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 )
                 self.assertEqual(ver_res.returncode, 0, f"{name}: {ver_res.stderr!r}")
 
-            # (b) Verify-only extracted `Verify the signature with OpenSSL` step against V100 vector (updater.rs:1418-1422).
+            # (b) Verify-only extracted `Verify the signature with OpenSSL` step against 4-line M2 vector (updater.rs),
+            # and verify legacy 3-line V100 manifest is rejected now that sha256_arm64 is mandatory (S8-SEC-02).
+            m2_dir = pathlib.Path(tmp) / "m2"
+            (m2_dir / "feed-body").mkdir(parents=True)
+            (m2_dir / "windows-feed").mkdir(parents=True)
+            m2_body = (
+                "format=shanjie-windows-update-v1\n"
+                "version=2.0.1\n"
+                "sha256_x64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+                "sha256_arm64=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+            )
+            m2_sig = "zGb99d59jQqE94m5vq4Tnjmy8qfVHMlS/q4XOZFXiqoqlVFmqAbBFgFOokx6nK64B7L2Zm2yWt1krluRe8yuDA=="
+            m2_pub = "fjuYpRHh1M3tlF9pTaEL0DEyB6/BnkZ640Fw7W3o7qY="
+            (m2_dir / "feed-body" / "body.txt").write_text(m2_body, encoding="ascii")
+            m2_manifest = m2_body + f"ed25519={m2_sig}\n"
+            (m2_dir / "windows-feed" / "windows-update.txt").write_text(m2_manifest, encoding="ascii")
+            m2_out = m2_dir / "github_output.txt"
+            m2_out.write_text("", encoding="ascii")
+            base_env = {"PATH": os.environ["PATH"], "HOME": tmp}
+            res = run_bash(
+                verify_run,
+                {**base_env, "RUNNER_TEMP": str(m2_dir), "FEED_PUBLIC_KEY": m2_pub, "GITHUB_OUTPUT": str(m2_out)},
+            )
+            self.assertEqual(res.returncode, 0, f"M2 verify failed: {res.stderr}")
+            self.assertEqual(
+                m2_out.read_text(encoding="ascii").splitlines(),
+                [f"manifest-sha256={hashlib.sha256(m2_manifest.encode('ascii')).hexdigest()}"],
+            )
+
+            # Legacy 3-line V100 manifest must be rejected by the 5-line check.
             v100_dir = pathlib.Path(tmp) / "v100"
             (v100_dir / "feed-body").mkdir(parents=True)
             (v100_dir / "windows-feed").mkdir(parents=True)
@@ -1275,22 +1317,17 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             v100_sig = "d006sHAaabNvEsF82RslL7aHmCfd2zGHXwDq92gt4ur68vjYEFvH8hCmmZXJ8glcCtLDYQWQsy8S66WZtcx2CA=="
             v100_pub = "lsKol8Y+PWZ1qCmwEtNjy2FZfuibIbBRWmu6LCwXXfc="
             (v100_dir / "feed-body" / "body.txt").write_text(v100_body, encoding="ascii")
-            v100_manifest = v100_body + f"ed25519={v100_sig}\n"
-            (v100_dir / "windows-feed" / "windows-update.txt").write_text(v100_manifest, encoding="ascii")
+            (v100_dir / "windows-feed" / "windows-update.txt").write_text(v100_body + f"ed25519={v100_sig}\n", encoding="ascii")
             v100_out = v100_dir / "github_output.txt"
             v100_out.write_text("", encoding="ascii")
-            base_env = {"PATH": os.environ["PATH"], "HOME": tmp}
             res = run_bash(
                 verify_run,
                 {**base_env, "RUNNER_TEMP": str(v100_dir), "FEED_PUBLIC_KEY": v100_pub, "GITHUB_OUTPUT": str(v100_out)},
             )
-            self.assertEqual(res.returncode, 0, f"V100 verify failed: {res.stderr}")
-            self.assertEqual(
-                v100_out.read_text(encoding="ascii").splitlines(),
-                [f"manifest-sha256={hashlib.sha256(v100_manifest.encode('ascii')).hexdigest()}"],
-            )
+            self.assertNotEqual(res.returncode, 0, "legacy 3-line manifest must be rejected")
+            self.assertEqual(v100_out.read_text(encoding="ascii"), "")
 
-            # (c) End-to-end extracted `Sign the manifest` -> `Verify the signature with OpenSSL` with FEED_TEST_SEED (updater.rs:1049).
+            # (c) End-to-end extracted `Sign the manifest` -> `Verify the signature with OpenSSL` with FEED_TEST_SEED.
             feed_seed = b"shanjie-win-update-feed-test-key"
             feed_seed_b64 = base64.b64encode(feed_seed).decode("ascii")
             fd = os.memfd_create("ed25519-pub", os.MFD_CLOEXEC)
@@ -1310,6 +1347,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 "format=shanjie-windows-update-v1\n"
                 "version=0.0.0\n"
                 "sha256_x64=5115555dfdc9f6a5c4a81d16379d5481da2fa877e0d2bfbcfea74a26bb2c9241\n"
+                "sha256_arm64=6226666eed0a7b6d5b92e27480e6592eb3b088f1e3c0cd0fb85b37cc3d0352ab\n"
             )
 
             e2e_dir = pathlib.Path(tmp) / "e2e"
@@ -1364,8 +1402,8 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             )
 
             # (d) Negative tests through extracted workflow scripts.
-            # 1. Reject non-manifest bodies (0x72, 0xaf82).
-            for tag, raw_body in (("vec2", b"\x72"), ("vec3", b"\xaf\x82")):
+            # 1. Reject non-manifest bodies (0x72, 0xaf82, and legacy 3-line body missing sha256_arm64).
+            for tag, raw_body in (("vec2", b"\x72"), ("vec3", b"\xaf\x82"), ("missing-arm64", v100_body.encode("ascii"))):
                 neg_dir = pathlib.Path(tmp) / f"neg-body-{tag}"
                 (neg_dir / "feed-body").mkdir(parents=True)
                 (neg_dir / "feed-body" / "body.txt").write_bytes(raw_body)
@@ -1523,7 +1561,9 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 "args = sys.argv[1:]\n"
                 "if args[:1] == ['release'] and 'download' in args:\n"
                 "    out = args[args.index('-O') + 1]\n"
-                "    pathlib.Path(out).write_text(os.environ['FAKE_SETUP_SHA256'] + '  setup.exe\\n', encoding='ascii')\n"
+                "    pat = args[args.index('-p') + 1]\n"
+                "    sha = os.environ['FAKE_SETUP_ARM64_SHA256'] if 'arm64' in pat else os.environ['FAKE_SETUP_X64_SHA256']\n"
+                "    pathlib.Path(out).write_text(sha + '  ' + pat.removesuffix('.sha256') + '\\n', encoding='ascii')\n"
                 "    sys.exit(0)\n"
                 "if args[:1] == ['api']:\n"
                 "    if '-X' in args and args[args.index('-X') + 1] == 'PUT':\n"
@@ -1577,14 +1617,16 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 else:
                     self.assertEqual(payload["sha"], main_mode)
 
-            # 2. windows-update.txt with existing main SHA and absent main.
+            # 2. windows-update.txt (4-line body + ed25519 signature) with existing main SHA and absent main.
             win_dir = tmp_path / "windows-feed"
             win_dir.mkdir()
-            setup_sha = "a" * 64
+            setup_x64_sha = "a" * 64
+            setup_arm64_sha = "b" * 64
             manifest = (
                 "format=shanjie-windows-update-v1\n"
                 "version=1.3.3\n"
-                f"sha256_x64={setup_sha}\n"
+                f"sha256_x64={setup_x64_sha}\n"
+                f"sha256_arm64={setup_arm64_sha}\n"
                 "ed25519=AAAA\n"
             ).encode("ascii")
             (win_dir / "windows-update.txt").write_bytes(manifest)
@@ -1597,9 +1639,11 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                     "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
                     "GITHUB_REF_NAME": "v1.3.3",
                     "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                    "WIN_ARM64_SETUP": "bopomola-1.3.3-arm64-setup.exe",
                     "TAGGED": main_mode,
                     "FAKE_MAIN_MODE": main_mode,
-                    "FAKE_SETUP_SHA256": setup_sha,
+                    "FAKE_SETUP_X64_SHA256": setup_x64_sha,
+                    "FAKE_SETUP_ARM64_SHA256": setup_arm64_sha,
                     "CAPTURE_PATH": str(capture_path),
                 }
                 proc = subprocess.run(["bash", "-c", winfeed_run], env=env, capture_output=True, text=True)
@@ -1612,6 +1656,26 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                     self.assertNotIn("sha", payload)
                 else:
                     self.assertEqual(payload["sha"], main_mode)
+
+            # Negative: mismatched sha256_arm64 against Release asset must fail without PUT.
+            capture_path.unlink(missing_ok=True)
+            bad_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(tmp_path),
+                "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                "GITHUB_REF_NAME": "v1.3.3",
+                "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                "WIN_ARM64_SETUP": "bopomola-1.3.3-arm64-setup.exe",
+                "TAGGED": "absent",
+                "FAKE_MAIN_MODE": "absent",
+                "FAKE_SETUP_X64_SHA256": setup_x64_sha,
+                "FAKE_SETUP_ARM64_SHA256": "c" * 64,
+                "CAPTURE_PATH": str(capture_path),
+            }
+            proc = subprocess.run(["bash", "-c", winfeed_run], env=bad_env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0, "mismatched sha256_arm64 must fail publish")
+            self.assertFalse(capture_path.exists())
 
     # ---- Encoding / BOM / LF / ASCII hygiene ----
     def test_file_encoding_and_line_endings(self) -> None:

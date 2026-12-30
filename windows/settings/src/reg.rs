@@ -290,13 +290,16 @@ pub fn read_win_shift_hotkey_mode() -> &'static str {
 
 // ---- Update subkey (`HKCU\<IDS.settings_key>\Update`, anti-symlink, NEVER stores URLs, W9-02) ----
 
-pub const SUBKEY_UPDATE: &str = "Update";
-pub const VAL_UPDATE_AUTO_CHECK: &str = "UpdateAutoCheck";
-pub const VAL_UPDATE_NOTIFY: &str = "UpdateNotify";
-pub const VAL_UPDATE_LAST_CHECK: &str = "UpdateLastCheck";
-pub const VAL_UPDATE_STATUS: &str = "UpdateStatus";
-pub const VAL_UPDATE_AVAILABLE_VERSION: &str = "UpdateAvailableVersion";
-pub const VAL_UPDATE_CHECKED_BY_VERSION: &str = "UpdateCheckedByVersion";
+pub const SUBKEY_UPDATE: &str = settings::SUBKEY_UPDATE;
+pub const VAL_UPDATE_AUTO_CHECK: &str = settings::VAL_UPDATE_AUTO_CHECK;
+pub const VAL_UPDATE_NOTIFY: &str = settings::VAL_UPDATE_NOTIFY;
+pub const VAL_UPDATE_LAST_CHECK: &str = settings::VAL_UPDATE_LAST_CHECK;
+pub const VAL_UPDATE_STATUS: &str = settings::VAL_UPDATE_STATUS;
+pub const VAL_UPDATE_AVAILABLE_VERSION: &str = settings::VAL_UPDATE_AVAILABLE_VERSION;
+pub const VAL_UPDATE_CHECKED_BY_VERSION: &str = settings::VAL_UPDATE_CHECKED_BY_VERSION;
+pub const VAL_UPDATE_CHECK_INTERVAL: &str = settings::VAL_UPDATE_CHECK_INTERVAL;
+pub const VAL_UPDATE_LAST_NOTIFIED_VERSION: &str = settings::VAL_UPDATE_LAST_NOTIFIED_VERSION;
+pub const VAL_UPDATE_LAST_NOTIFIED_UNIX: &str = settings::VAL_UPDATE_LAST_NOTIFIED_UNIX;
 
 fn query_qword(key: HKEY, name: &str) -> (u32, u64) {
     let wname = wide_nul(name);
@@ -448,6 +451,8 @@ pub fn read_update_state_under(root: HKEY, subkey_path: &str, current_version_st
     if rc_notify == ERROR_SUCCESS.0 {
         st.notify = notify != 0;
     }
+    let (rc_interval, raw_interval) = query_dword(key.0, VAL_UPDATE_CHECK_INTERVAL);
+    st.check_interval_secs = settings::normalize_update_check_interval((rc_interval == ERROR_SUCCESS.0).then_some(raw_interval));
     let (rc_last, last) = query_qword(key.0, VAL_UPDATE_LAST_CHECK);
     if rc_last == ERROR_SUCCESS.0 {
         st.last_check_unix = last;
@@ -457,7 +462,14 @@ pub fn read_update_state_under(root: HKEY, subkey_path: &str, current_version_st
         // Stale check from another installed version: clear cached status/available version.
         st.status = UpdateStatus::Never;
         st.available_version = None;
+        st.last_notified_version = None;
+        st.last_notified_unix = 0;
         return st;
+    }
+    st.last_notified_version = query_sz_bounded(key.0, VAL_UPDATE_LAST_NOTIFIED_VERSION, 64).and_then(|s| parse_version(&s).ok());
+    let (rc_notified_at, notified_at) = query_qword(key.0, VAL_UPDATE_LAST_NOTIFIED_UNIX);
+    if rc_notified_at == ERROR_SUCCESS.0 {
+        st.last_notified_unix = notified_at;
     }
     let (rc_status, status_raw) = query_dword(key.0, VAL_UPDATE_STATUS);
     if rc_status == ERROR_SUCCESS.0 {
@@ -489,10 +501,50 @@ pub fn write_update_notify(on: bool) -> Result<(), u32> {
     write_dword_under(hkcu.0, &update_subkey_path(), VAL_UPDATE_NOTIFY, u32::from(on))
 }
 
-/// Persists update check results under `HKCU\<IDS.settings_key>\Update` (anti-symlink; strictly numeric version, NEVER a URL).
-pub fn write_update_result(last_check_unix: u64, status: UpdateStatus, available: Option<(u16, u16, u16)>) -> Result<(), u32> {
+/// Writes `UpdateCheckInterval` (`REG_DWORD`) under `HKCU\<IDS.settings_key>\Update` (anti-symlink; closed presets only).
+pub fn write_update_check_interval_under(root: HKEY, subkey_path: &str, secs: u32) -> Result<(), u32> {
+    if !settings::is_valid_update_check_interval(secs) {
+        return Err(ERROR_ACCESS_DENIED.0);
+    }
+    write_dword_under(root, subkey_path, VAL_UPDATE_CHECK_INTERVAL, secs)
+}
+
+pub fn write_update_check_interval(secs: u32) -> Result<(), u32> {
+    if !settings::is_valid_update_check_interval(secs) {
+        return Err(ERROR_ACCESS_DENIED.0);
+    }
     let hkcu = open_hkcu(KEY_READ | KEY_WRITE)?;
-    let key = create_or_open_path_nolink(hkcu.0, &update_subkey_path(), KEY_SET_VALUE)?;
+    write_update_check_interval_under(hkcu.0, &update_subkey_path(), secs)
+}
+
+/// Records the last actually-posted update notification version (`REG_SZ`, strict `M.m.p`) and timestamp (`REG_QWORD`).
+pub fn write_update_last_notified_under(root: HKEY, subkey_path: &str, ver: (u16, u16, u16), now_unix: u64) -> Result<(), u32> {
+    let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
+    let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
+    write_sz_key(key.0, VAL_UPDATE_LAST_NOTIFIED_VERSION, &ver_str)?;
+    write_qword_key(key.0, VAL_UPDATE_LAST_NOTIFIED_UNIX, now_unix)
+}
+
+pub fn write_update_last_notified(ver: (u16, u16, u16), now_unix: u64) -> Result<(), u32> {
+    let hkcu = open_hkcu(KEY_READ | KEY_WRITE)?;
+    write_update_last_notified_under(hkcu.0, &update_subkey_path(), ver, now_unix)
+}
+
+/// Clears `UpdateLastNotifiedVersion` and `UpdateLastNotifiedUnix` under `root\subkey_path` without following symlinks.
+pub fn clear_update_last_notified_under(root: HKEY, subkey_path: &str) -> Result<(), u32> {
+    let key = match open_path_nolink(root, subkey_path, KEY_SET_VALUE) {
+        Ok(k) => k,
+        Err(rc) if rc == ERROR_FILE_NOT_FOUND.0 || rc == ERROR_PATH_NOT_FOUND.0 => return Ok(()),
+        Err(rc) => return Err(rc),
+    };
+    delete_value_key(key.0, VAL_UPDATE_LAST_NOTIFIED_VERSION)?;
+    delete_value_key(key.0, VAL_UPDATE_LAST_NOTIFIED_UNIX)
+}
+
+/// Persists update check results under `HKCU\<IDS.settings_key>\Update` (anti-symlink; strictly numeric version, NEVER a URL).
+/// Clears `UpdateLastNotifiedVersion` / `UpdateLastNotifiedUnix` when `status == UpdateStatus::UpToDate` (`S8-SEC-08`).
+pub fn write_update_result_under(root: HKEY, subkey_path: &str, current_version_str: &str, last_check_unix: u64, status: UpdateStatus, available: Option<(u16, u16, u16)>) -> Result<(), u32> {
+    let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
     write_qword_key(key.0, VAL_UPDATE_LAST_CHECK, last_check_unix)?;
     write_dword_key(key.0, VAL_UPDATE_STATUS, status as u32)?;
     let avail_str = match available {
@@ -500,8 +552,16 @@ pub fn write_update_result(last_check_unix: u64, status: UpdateStatus, available
         None => String::new(),
     };
     write_sz_key(key.0, VAL_UPDATE_AVAILABLE_VERSION, &avail_str)?;
-    write_sz_key(key.0, VAL_UPDATE_CHECKED_BY_VERSION, shanjie_win_proto::APP_VERSION_STR)?;
+    write_sz_key(key.0, VAL_UPDATE_CHECKED_BY_VERSION, current_version_str)?;
+    if status == UpdateStatus::UpToDate {
+        let _ = clear_update_last_notified_under(root, subkey_path);
+    }
     Ok(())
+}
+
+pub fn write_update_result(last_check_unix: u64, status: UpdateStatus, available: Option<(u16, u16, u16)>) -> Result<(), u32> {
+    let hkcu = open_hkcu(KEY_READ | KEY_WRITE)?;
+    write_update_result_under(hkcu.0, &update_subkey_path(), shanjie_win_proto::APP_VERSION_STR, last_check_unix, status, available)
 }
 
 #[cfg(test)]
@@ -811,5 +871,41 @@ mod tests {
         let linked = read("Linked");
         delete_link(link);
         assert!(!linked, "a link");
+    }
+
+    #[test]
+    fn update_check_interval_and_last_notified_enforce_presets_anti_symlink_and_up_to_date_clear() {
+        let t = TestKey::new("interval");
+        let sub = format!(r"{}\Update", t.rel);
+        // Default interval when missing is daily (86_400).
+        assert_eq!(read_update_state_under(t.hkcu.0, &sub, "1.0.0").check_interval_secs, 86_400);
+        // Non-preset writes are rejected before creating or mutating any key.
+        assert_eq!(write_update_check_interval_under(t.hkcu.0, &sub, 123), Err(ERROR_ACCESS_DENIED.0));
+        assert_eq!(write_update_check_interval_under(t.hkcu.0, &sub, 0), Err(ERROR_ACCESS_DENIED.0));
+        // Valid preset persists and survives version change.
+        assert!(write_update_check_interval_under(t.hkcu.0, &sub, 3_600).is_ok());
+        assert_eq!(read_update_state_under(t.hkcu.0, &sub, "1.0.0").check_interval_secs, 3_600);
+        assert_eq!(read_update_state_under(t.hkcu.0, &sub, "2.0.0").check_interval_secs, 3_600);
+
+        // Record Available + last notified, verify read back, then UpToDate clears last_notified.
+        assert!(write_update_result_under(t.hkcu.0, &sub, "1.0.0", 1_700_000_000, UpdateStatus::Available, Some((1, 4, 1))).is_ok());
+        assert!(write_update_last_notified_under(t.hkcu.0, &sub, (1, 4, 1), 1_700_000_010).is_ok());
+        let st = read_update_state_under(t.hkcu.0, &sub, "1.0.0");
+        assert_eq!(st.last_notified_version, Some((1, 4, 1)));
+        assert_eq!(st.last_notified_unix, 1_700_000_010);
+
+        assert!(write_update_result_under(t.hkcu.0, &sub, "1.0.0", 1_700_000_100, UpdateStatus::UpToDate, None).is_ok());
+        let st2 = read_update_state_under(t.hkcu.0, &sub, "1.0.0");
+        assert_eq!(st2.status, UpdateStatus::UpToDate);
+        assert_eq!(st2.last_notified_version, None);
+        assert_eq!(st2.last_notified_unix, 0);
+
+        // Symlinked Update subkey rejects writes.
+        let link = t.link("LinkedUpd", &sub);
+        let link_sub = format!(r"{}\LinkedUpd", t.rel);
+        let res = write_update_check_interval_under(t.hkcu.0, &link_sub, 21_600);
+        delete_link(link);
+        assert_eq!(res, Err(ERROR_ACCESS_DENIED.0));
+        assert_eq!(read_update_state_under(t.hkcu.0, &sub, "1.0.0").check_interval_secs, 3_600);
     }
 }

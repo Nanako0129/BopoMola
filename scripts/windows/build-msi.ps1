@@ -29,7 +29,7 @@ in this script.
   build-msi.ps1 msi -Bin <dir> [-WinuiPayload <dir>] -Out <file.msi> [-Arch x64|arm64] [-Variant A|T] [-Source <wxs>] [-SkipValidation]
       Prints and checks the WiX version (the runner's WiX 3, at least 3.14.1), writes the generated files (CC-BY-SA-4.0-attribution.txt
       and winui-payload.wxs; the two dialog bitmaps are windows/installer/assets/*.bmp, made by gen-msi-bitmaps.py, and the icons are WiX's own) into the work folder, and runs candle (-arch $Arch) and light
-      (zh-TW, -sice:ICE43 -sice:ICE57 for the per-machine Start Menu shortcut; plus -sice:ICE80 when -Arch arm64 because WiX 3.14
+      (zh-TW, -sice:ICE33 -sice:ICE43 -sice:ICE57 for the CToastActivator LocalServer32 registry row and per-machine Start Menu shortcut; plus -sice:ICE80 when -Arch arm64 because WiX 3.14
       darice.cub predates ARM64; every other ICE on, including ICE63). -WinuiPayload defaults to <Bin>\..\winui when that folder exists.
       The version is SHANJIE_VERSION and nothing else (MAJOR.MINOR.PATCH within the MSI limits 255.255.65535); without it the build fails.
       When -SkipValidation is not set, any ICE\d+ warning other than ICE61 fails the build. -Source and -SkipValidation (light -sval) are for the check's broken
@@ -685,11 +685,13 @@ $winuiObj = Join-Path $work 'winui-payload.wixobj'
 Invoke-Checked $candle (@('-nologo', '-arch', $Arch) + $ext + @("-dVariant=$Variant", "-dVersion=$version", "-dRepo=$Repo", "-dBin=$binDir", "-dGen=$gen", '-out', $wixobj, $Source))
 Invoke-Checked $candle (@('-nologo', '-arch', $Arch) + $ext + @('-out', $winuiObj, $winuiWxs))
 # WiX 3.14 darice.cub classifies ProgramMenuFolder as a per-user directory regardless of InstallScope="perMachine", so a per-machine
-# non-advertised Start Menu shortcut with zero HKCU registry rows triggers ICE43 and ICE57. Suppress only those two (never -sval on
-# shipping builds); check-msi.ps1 enforces the closed-world Directory/Component/Shortcut/Package/Property backstop.
+# non-advertised Start Menu shortcut with zero HKCU registry rows triggers ICE43 and ICE57; and CToastActivator registers its
+# HKLM\SOFTWARE\Classes\CLSID\{...}\LocalServer32 row via RegistryValue (not the advertised Class table), triggering ICE33.
+# Suppress only those three (never -sval on shipping builds); check-msi.ps1 enforces the closed-world Directory/Component/Shortcut/
+# ShortcutProperty/Registry/Package/Property backstop.
 # On -Arch arm64, WiX 3.14 darice.cub also triggers ICE80 because it predates ARM64 packages when checking 64-bit components and ProgramFiles64Folder;
 # suppress ICE80 only for arm64 (ICE63 and all other ICEs stay fatal), and check-msi.ps1 verifies MSI SummaryInformation PID_TEMPLATE, Win64="yes" and PE AA64 headers.
-$lightArgs = @('-nologo') + $ext + @('-cultures:zh-TW', '-sice:ICE43', '-sice:ICE57')
+$lightArgs = @('-nologo') + $ext + @('-cultures:zh-TW', '-sice:ICE33', '-sice:ICE43', '-sice:ICE57')
 if ($Arch -eq 'arm64') { $lightArgs += '-sice:ICE80' }
 if ($SkipValidation) { $lightArgs += '-sval' }
 $lightOut = & $light @($lightArgs + @('-out', $msi, $wixobj, $winuiObj)) 2>&1

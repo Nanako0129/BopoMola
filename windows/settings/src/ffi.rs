@@ -7,16 +7,24 @@ use crate::guard;
 use crate::helpers;
 use crate::json::{JsonWriter, ObjWriter};
 use crate::models::ModelRow;
-use crate::updater::{UpdateState, UpdateStatus};
-use shanjie_win_proto::settings::{Settings, BACKTICK_KEY_MAX, CTRL_PUNCT_MODE_MAX, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ITEMS};
+use crate::updater::{InAppUpdateSnapshot, UpdateState, UpdateStatus};
+use shanjie_win_proto::settings::{is_valid_update_check_interval, Settings, BACKTICK_KEY_MAX, CTRL_PUNCT_MODE_MAX, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ITEMS};
 use shanjie_win_proto::ClientConfig;
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicI32, Ordering};
 
 const SJ_SETTINGS_LAUNCH_GUI: i32 = -1;
+const SJ_SETTINGS_ACTION_NONE: i32 = 0;
+#[cfg(windows)]
+const SJ_SETTINGS_ACTION_UPDATE_NOW: i32 = 1;
 const EXIT_SELF_CHECK: i32 = 2;
 const EXIT_SETUP: i32 = 3;
 const EXIT_ARGS: i32 = 4;
+
+#[cfg(windows)]
+static INITIAL_ACTION: AtomicI32 = AtomicI32::new(SJ_SETTINGS_ACTION_NONE);
 
 const VER_BYTES: &[u8] = shanjie_win_proto::APP_VERSION_STR.as_bytes();
 const VER_CSTR_BUF: [u8; VER_BYTES.len() + 1] = {
@@ -64,6 +72,7 @@ unsafe fn cstr_to_str<'a>(p: *const c_char) -> Option<&'a str> {
 fn write_update_fields(o: &mut ObjWriter<'_>, st: &UpdateState) {
     o.kv_bool("auto_check", st.auto_check);
     o.kv_bool("notify", st.notify);
+    o.kv_u32("check_interval_secs", st.check_interval_secs);
     let status_str = match st.status {
         UpdateStatus::Never => "never",
         UpdateStatus::UpToDate => "up_to_date",
@@ -80,6 +89,26 @@ fn write_update_fields(o: &mut ObjWriter<'_>, st: &UpdateState) {
         None => o.kv_null("available_version"),
     }
     o.kv_str("status_text", &helpers::update_status_text(st, false));
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_in_app_update_json(snap: &InAppUpdateSnapshot) -> String {
+    let mut j = JsonWriter::new();
+    j.obj(|o| {
+        o.kv_str("phase", snap.phase.as_str());
+        o.kv_u64("bytes_done", snap.bytes_done);
+        o.kv_u64("bytes_total", snap.bytes_total);
+        match snap.version {
+            Some((ma, mi, pa)) => o.kv_arr("version", |a| {
+                a.elem_u16(ma);
+                a.elem_u16(mi);
+                a.elem_u16(pa);
+            }),
+            None => o.kv_null("version"),
+        }
+        o.kv_opt_str("error_text", snap.error.map(|e| e.message()));
+    });
+    j.into_string()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -264,8 +293,8 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
         #[cfg(windows)]
         {
             use crate::helpers::{
-                activate_existing_gui_window, clear_learning_mutex_name, mutex_name, open_update_mutex_name, parse_cli_mode, run_clear_learning_dialog, self_check, updater_mutex_name,
-                CliMode,
+                activate_existing_gui_for_update, activate_existing_gui_window, clear_learning_mutex_name, mutex_name, open_update_mutex_name, parse_cli_mode, run_clear_learning_dialog,
+                self_check, toast_activator_mutex_name, updater_mutex_name, CliMode,
             };
             use crate::{token, updater};
             use windows::core::PCWSTR;
@@ -359,7 +388,29 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
                     }
                     0
                 }
-                CliMode::Gui => {
+                CliMode::ToastActivated => {
+                    // SAFETY: constant Win32 flag (`S8-SEC-07`).
+                    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+                        return EXIT_SETUP;
+                    }
+                    let mname: Vec<u16> = toast_activator_mutex_name(&sid, me.session).encode_utf16().chain([0]).collect();
+                    // SAFETY: NUL-terminated mutex name; closed before return.
+                    let Ok(mutex) = (unsafe { CreateMutexW(None, false, PCWSTR(mname.as_ptr())) }) else {
+                        return EXIT_SETUP;
+                    };
+                    // SAFETY: reads Win32 last error immediately after `CreateMutexW`.
+                    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+                    if !already {
+                        guard::run((), updater::run_toast_activated);
+                    }
+                    // SAFETY: handle created above.
+                    unsafe {
+                        let _ = CloseHandle(mutex);
+                    }
+                    0
+                }
+                CliMode::Gui | CliMode::UpdateNow => {
+                    let is_update_now = mode == CliMode::UpdateNow;
                     // Remove CWD from the DLL search order without calling SetDefaultDllDirectories(),
                     // which breaks WinUI 3 / MRM LOAD_WITH_ALTERED_SEARCH_PATH resource loads.
                     const EMPTY_WSTR: [u16; 1] = [0];
@@ -375,7 +426,11 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
                     // SAFETY: reads Win32 last error immediately after `CreateMutexW`.
                     let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
                     if already {
-                        activate_existing_gui_window();
+                        if is_update_now {
+                            activate_existing_gui_for_update();
+                        } else {
+                            activate_existing_gui_window();
+                        }
                         // SAFETY: duplicate handle from already-running instance.
                         unsafe {
                             let _ = CloseHandle(mutex);
@@ -383,7 +438,11 @@ pub extern "C" fn sj_settings_preflight_and_headless() -> i32 {
                         return 0;
                     }
                     // Keep the GUI single-instance mutex open until process exit.
-                    GUI_MUTEX_HANDLE.store(mutex.0 as isize, std::sync::atomic::Ordering::Release);
+                    GUI_MUTEX_HANDLE.store(mutex.0 as isize, Ordering::Release);
+                    INITIAL_ACTION.store(
+                        if is_update_now { SJ_SETTINGS_ACTION_UPDATE_NOW } else { SJ_SETTINGS_ACTION_NONE },
+                        Ordering::Release,
+                    );
                     // Before there is a window, so before any word of the user can be asked for.
                     crate::user_words_ffi::set_may_list(helpers::leave_out_of_crash_reports());
                     SJ_SETTINGS_LAUNCH_GUI
@@ -788,6 +847,113 @@ pub extern "C" fn sj_settings_check_update_now_json() -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn sj_settings_write_update_check_interval(secs: u32) -> i32 {
+    guard::run(0, || {
+        if !is_valid_update_check_interval(secs) {
+            return 0;
+        }
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return 0;
+            }
+            i32::from(crate::reg::write_update_check_interval(secs).is_ok())
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_start_in_app_update() -> i32 {
+    guard::run(0, || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return 0;
+            }
+            i32::from(crate::updater::start_in_app_update())
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_poll_in_app_update() -> *mut c_char {
+    guard::run(ptr::null_mut(), || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return ptr::null_mut();
+            }
+            let snap = crate::updater::poll_in_app_update();
+            into_c_str(build_in_app_update_json(&snap))
+        }
+        #[cfg(not(windows))]
+        {
+            ptr::null_mut()
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_cancel_in_app_update() -> i32 {
+    guard::run(0, || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return 0;
+            }
+            crate::updater::cancel_in_app_update();
+            1
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_initial_action() -> i32 {
+    guard::run(SJ_SETTINGS_ACTION_NONE, || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return SJ_SETTINGS_ACTION_NONE;
+            }
+            INITIAL_ACTION.swap(SJ_SETTINGS_ACTION_NONE, Ordering::AcqRel)
+        }
+        #[cfg(not(windows))]
+        {
+            SJ_SETTINGS_ACTION_NONE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_update_now_msg() -> u32 {
+    guard::run(0, || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return 0;
+            }
+            helpers::update_now_window_msg()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn sj_settings_open_download_page(hwnd: isize, major: u32, minor: u32, patch: u32) -> i32 {
     guard::run(0, || {
         let (Ok(ma), Ok(mi), Ok(pa)) = (u16::try_from(major), u16::try_from(minor), u16::try_from(patch)) else {
@@ -920,7 +1086,10 @@ mod tests {
         let upd = UpdateState {
             auto_check: true,
             notify: false,
+            check_interval_secs: 3_600,
             last_check_unix: 123,
+            last_notified_version: None,
+            last_notified_unix: 0,
             status: UpdateStatus::Available,
             available_version: Some((1, 2, 3)),
         };
@@ -971,7 +1140,23 @@ mod tests {
 
         assert_eq!(build_running_apps_json(&running), r#"["notepad.exe","wt.exe"]"#);
         let upd_json = build_update_json(&upd);
+        assert!(upd_json.contains(r#""check_interval_secs":3600"#));
         assert!(upd_json.contains(r#""status":"available","available_version":[1,2,3]"#));
+        let prog_json = build_in_app_update_json(&InAppUpdateSnapshot {
+            phase: crate::updater::InAppUpdatePhase::Downloading,
+            bytes_done: 1024,
+            bytes_total: 4096,
+            version: Some((1, 4, 1)),
+            error: None,
+        });
+        assert_eq!(
+            prog_json,
+            r#"{"phase":"downloading","bytes_done":1024,"bytes_total":4096,"version":[1,4,1],"error_text":null}"#
+        );
+        // Reject non-preset intervals on every platform (`S8-SEC-10`).
+        for bad in [0u32, 1, 59, 3599, 86399, u32::MAX] {
+            assert_eq!(sj_settings_write_update_check_interval(bad), 0, "non-preset {bad} rejected");
+        }
         assert_eq!(
             build_diag_preview_json(true, false, 9, "line1\r\nline\"2\""),
             r#"{"ok":true,"empty":false,"clear_gen":9,"text":"line1\r\nline\"2\""}"#
