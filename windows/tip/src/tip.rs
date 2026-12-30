@@ -5314,9 +5314,9 @@ impl TextService_Impl {
         }
     }
 
-    /// Whether anything waits for the taskbar: a sync of the icon, a hint for full-width text, a state to clear at the host. Then the present timer is set, or a
-    /// session is on the stack whose end sets it. Two things could break that, and both see to it themselves: the timer that fires inside a session
-    /// (`flush_presentation`, `edit_session_over`), and a row that is taken back (`invalidate_presentation`).
+    /// Whether anything waits for the taskbar: a sync of the icon, a hint for full-width text, a state to clear at the host. A key and a click see to it at
+    /// their end; for what an asynchronous session leaves waiting the present timer is set (`note_langbar_sync_if_mismatched`). Two things could lose that
+    /// timer, and both keep it: firing inside a session (`flush_presentation`, `edit_session_over`), and a row that is taken back (`invalidate_presentation`).
     fn taskbar_waits(&self) -> bool {
         self.langbar_sync_pending.get() || self.pending_fw_hint.try_borrow().ok().is_some_and(|s| s.is_some()) || client::has_pending_fw_clears()
     }
@@ -15678,12 +15678,21 @@ mod tests {
             w.end();
         }
 
+        thread_local! {
+            /// What was seen inside the sessions of a test: a failed assertion there is a panic, which the guard of the session keeps to itself.
+            static SEEN_INSIDE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn seen_inside(what: &'static str) {
+            SEEN_INSIDE.with_borrow_mut(|seen| seen.push(what));
+        }
+
         /// The App runs its message loop inside the session: the present timer fires there and leaves what waits for the taskbar alone.
         fn timer_inside_the_session(svc: &TextService_Impl) {
-            assert!(poll::in_session() && svc.taskbar_waits());
-            assert!(svc.arm_present_timer());
+            let before = poll::in_session() && svc.taskbar_waits() && svc.arm_present_timer();
             pump_thread_timers_until(|| !svc.present_timer_armed.get(), 2_000);
-            assert!(!svc.present_timer_armed.get() && svc.taskbar_waits());
+            let fired = !svc.present_timer_armed.get() && svc.taskbar_waits();
+            seen_inside(if before && fired { "fired, and it still waits" } else { "WRONG" });
         }
 
         fn taskbar_is_done_after(w: &Waiting, what: &str) {
@@ -15715,6 +15724,7 @@ mod tests {
             let w = waiting_for_the_taskbar();
             let svc = w.svc.clone();
             ask(&w, doc::SYNC_WRITE, Box::new(move || timer_inside_the_session(&svc)));
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits"]);
             taskbar_is_done_after(&w, "a session that runs at once");
             w.end();
 
@@ -15724,6 +15734,7 @@ mod tests {
             ask(&w, doc::ASYNC_WRITE, Box::new(move || timer_inside_the_session(&svc)));
             assert!(!w.svc.present_timer_armed.get());
             w.ctx_obj.run_next_queued_write();
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits"]);
             taskbar_is_done_after(&w, "a session that runs later");
             w.end();
 
@@ -15737,6 +15748,7 @@ mod tests {
                     panic!("in a session");
                 }),
             );
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits"]);
             taskbar_is_done_after(&w, "a session that panics");
             w.end();
 
@@ -15752,9 +15764,10 @@ mod tests {
                         timer_inside_the_session(&inner);
                         Ok(())
                     });
-                    assert!(!svc.present_timer_armed.get());
+                    seen_inside(if svc.present_timer_armed.get() { "set again too early" } else { "not set yet" });
                 }),
             );
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits", "not set yet"]);
             taskbar_is_done_after(&w, "a session in a session");
             w.end();
 
@@ -15768,6 +15781,7 @@ mod tests {
             IN_END_COMPOSITION.set(Some(Rc::new(move || timer_inside_the_session(&svc))));
             w.ctx_obj.run_next_queued_write();
             IN_END_COMPOSITION.set(None);
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits"]);
             taskbar_is_done_after(&w, "a stale composition");
             w.end();
 
@@ -15782,6 +15796,7 @@ mod tests {
                     svc.deactivate().unwrap();
                 }),
             );
+            assert_eq!(SEEN_INSIDE.take(), ["fired, and it still waits"]);
             assert!(!w.svc.present_timer_armed.get() && AFTER_SESSION.with_borrow(Option::is_none));
             w.end();
         }
