@@ -21,6 +21,7 @@ mod freed;
 #[cfg(test)]
 mod frozen;
 pub mod ids;
+pub mod inspect;
 pub mod settings;
 pub mod sha256;
 pub mod symbols;
@@ -46,7 +47,8 @@ impl AppVersion {
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 use compat::{decode_client_as, OldWire, WireVer};
-use user_words::{Status, UserWord, UserWords};
+use inspect::{InspectCandidate, InspectGroup, InspectReadingResult};
+use user_words::{ImportUserWordsResult, Status, UserWord, UserWords};
 use wipe::{Wipe, Zeroed};
 
 /// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
@@ -104,7 +106,12 @@ use wipe::{Wipe, Zeroed};
 /// (`0..=7`, offset 59) after that (#496; 58 -> 60 bytes). It also has the messages about the words the user added (#496): `T_LIST_USER_WORDS`,
 /// `T_REMOVE_USER_WORD`, `T_DISCARD_UNREADABLE` and `T_CLEAR_USER_WORDS`, answered by `T_USER_WORDS` or `T_USER_WORDS_DONE`. The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
 /// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
-pub const PROTO: u16 = 20;
+/// 21 (S1S6-UI-WIN; #496, #631, #632): adds two messages of the settings app and their answers: `T_IMPORT_USER_WORDS (0x14 / 20)`, answered by
+/// `T_IMPORT_USER_WORDS_RESULT (0x8D)`, and `T_INSPECT_READING (0x15 / 21)`, answered by `T_INSPECT_READING_RESULT (0x8E)`. `ClientConfig` (46 bytes),
+/// `Out` (60 bytes before its texts) and every other message stay as they are. An import is the one message that may be longer than `MAX_LEN`
+/// (`MAX_IMPORT_FRAME_LEN`, `read_frame_allowing_import`). The Windows host still speaks 20 to the DLLs of 1.4.0 (`compat::OLD_WIRES`); a host
+/// without that row (Linux) and a PROTO 20 host answer the other's `Hello` with `Refuse { 1 }`.
+pub const PROTO: u16 = 21;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -123,6 +130,8 @@ pub const APP_ID_MAX_UTF16: usize = 256;
 pub const DIAG_MAX_UTF16: usize = 16384;
 pub const HEADER_LEN: usize = 16;
 pub const MAX_LEN: usize = 64 * 1024;
+/// The longest `ImportUserWords`: a file of `user_words::IMPORT_MAX_BYTES`, the header and the fields beside it. No other message may pass `MAX_LEN`.
+pub const MAX_IMPORT_FRAME_LEN: usize = user_words::IMPORT_MAX_BYTES + 64;
 
 // Client to host.
 pub const T_HELLO: u16 = 1;
@@ -159,6 +168,11 @@ pub const T_LIST_USER_WORDS: u16 = 16;
 pub const T_REMOVE_USER_WORD: u16 = 17;
 pub const T_DISCARD_UNREADABLE: u16 = 18;
 pub const T_CLEAR_USER_WORDS: u16 = 19;
+/// Rows of a file, or one word the user typed, to look at or to add to the words of the user; for the settings app, as those before. Answered by
+/// `T_IMPORT_USER_WORDS_RESULT`.
+pub const T_IMPORT_USER_WORDS: u16 = 20;
+/// How the words of one reading are ranked, read-only; for the settings app. Answered by `T_INSPECT_READING_RESULT`.
+pub const T_INSPECT_READING: u16 = 21;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -174,6 +188,8 @@ pub const T_DIAG: u16 = 0x89;
 pub const T_CLEARED: u16 = 0x8A;
 pub const T_USER_WORDS: u16 = 0x8B;
 pub const T_USER_WORDS_DONE: u16 = 0x8C;
+pub const T_IMPORT_USER_WORDS_RESULT: u16 = 0x8D;
+pub const T_INSPECT_READING_RESULT: u16 = 0x8E;
 
 /// `Refuse` reasons; a later code is only another number.
 pub const REFUSE_PROTO: u32 = 1;
@@ -383,6 +399,12 @@ pub enum ClientMsg {
     DiscardUnreadable { version: u64, what: u8 },
     /// Deletes all words the user added and their files.
     ClearUserWords,
+    /// `data` is a file of words as the user has it, 1 to `user_words::IMPORT_MAX_BYTES` bytes that the core reads; `format` is one of
+    /// `user_words::IMPORT_FORMAT_*`, `col_order` one of `user_words::IMPORT_COLS_*`. With `dry_run` nothing is changed, and the answer says what would be.
+    ImportUserWords { format: u8, col_order: u8, dry_run: bool, data: Zeroed<Vec<u8>> },
+    /// `query` is a Zhuyin reading or a word, `left_ctx` the text before it (may be empty): UTF-8 without a NUL, at most `inspect::QUERY_MAX` and
+    /// `inspect::LEFT_MAX` bytes.
+    InspectReading { query: Vec<u8>, left_ctx: Vec<u8> },
 }
 
 /// The answer to a `Key` (or `Pick` / `SetAscii` / `Page` / `SetFullWidth`).
@@ -434,6 +456,8 @@ pub enum ServerMsg {
     UserWords(UserWords),
     /// What became of a removal, a discard or a clear: `user_words::DONE`, `FAILED`, `UNAVAILABLE` or `STALE`.
     UserWordsDone { code: u8 },
+    ImportUserWordsResult(ImportUserWordsResult),
+    InspectReadingResult(InspectReadingResult),
 }
 
 /// The answer to a `Poll`. `Idle` with `pending` false and `pred_pending` false is also the fixed answer to anyone who does not own the engine.
@@ -484,6 +508,11 @@ fn user_words_room(u: &UserWords) -> usize {
     21 + u.items.iter().map(|w| 1 + text_room(&w.reading) + text_room(&w.word)).sum::<usize>()
 }
 
+/// The bytes of an `ImportUserWordsResult` on the wire.
+fn import_result_room(r: &ImportUserWordsResult) -> usize {
+    20 + 8 * r.errors.len()
+}
+
 /// Enough for every body without text.
 const NO_TEXT: usize = 64;
 
@@ -510,6 +539,11 @@ impl Enc {
     }
     fn u64(&mut self, n: u64) {
         self.0.extend_from_slice(&n.to_le_bytes());
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        // As in `text`: a count that does not fit makes a message `finish` refuses.
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
     }
     fn text(&mut self, s: &[u16]) {
         // A count that does not fit makes the message longer than MAX_LEN, which `finish` refuses.
@@ -551,9 +585,12 @@ impl Enc {
         self.u8(c.ctrl_punct_mode);
     }
     /// `None` when the message would be longer than `MAX_LEN`.
-    fn finish(mut self) -> Option<Vec<u8>> {
+    fn finish(self) -> Option<Vec<u8>> {
+        self.finish_within(MAX_LEN)
+    }
+    fn finish_within(mut self, max: usize) -> Option<Vec<u8>> {
         let n = self.0.len();
-        if n > MAX_LEN {
+        if n > max {
             return None;
         }
         self.0[..4].copy_from_slice(&(n as u32).to_le_bytes());
@@ -582,12 +619,16 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::RemoveUserWord { .. } => T_REMOVE_USER_WORD,
         ClientMsg::DiscardUnreadable { .. } => T_DISCARD_UNREADABLE,
         ClientMsg::ClearUserWords => T_CLEAR_USER_WORDS,
+        ClientMsg::ImportUserWords { .. } => T_IMPORT_USER_WORDS,
+        ClientMsg::InspectReading { .. } => T_INSPECT_READING,
     };
     let room = match m {
         ClientMsg::Hello { app_id: text, .. }
         | ClientMsg::Key { left_context: text, .. }
         | ClientMsg::SetApp { app_id: text, .. }
         | ClientMsg::InsertSymbol { symbol_utf16: text, .. } => NO_TEXT + text_room(text),
+        ClientMsg::ImportUserWords { data, .. } => NO_TEXT + data.len(),
+        ClientMsg::InspectReading { query, left_ctx } => NO_TEXT + query.len() + left_ctx.len(),
         _ => NO_TEXT,
     };
     let mut e = Enc::new(PROTO, ty, seq, room);
@@ -654,6 +695,17 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*version);
             e.u8(*what);
         }
+        ClientMsg::ImportUserWords { format, col_order, dry_run, data } => {
+            e.u8(*format);
+            e.u8(*col_order);
+            e.flag(*dry_run);
+            e.bytes(data);
+            return e.finish_within(MAX_IMPORT_FRAME_LEN);
+        }
+        ClientMsg::InspectReading { query, left_ctx } => {
+            e.bytes(query);
+            e.bytes(left_ctx);
+        }
     }
     e.finish()
 }
@@ -703,12 +755,16 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         ServerMsg::Cleared { .. } => T_CLEARED,
         ServerMsg::UserWords(_) => T_USER_WORDS,
         ServerMsg::UserWordsDone { .. } => T_USER_WORDS_DONE,
+        ServerMsg::ImportUserWordsResult(_) => T_IMPORT_USER_WORDS_RESULT,
+        ServerMsg::InspectReadingResult(_) => T_INSPECT_READING_RESULT,
     };
     let room = match m {
         ServerMsg::Out(o) => out_room(o),
         ServerMsg::Polled(p) => polled_room(p),
         ServerMsg::Diag { text, .. } => NO_TEXT + text_room(text),
         ServerMsg::UserWords(u) => user_words_room(u),
+        ServerMsg::ImportUserWordsResult(r) => import_result_room(r),
+        ServerMsg::InspectReadingResult(r) => r.room(),
         _ => NO_TEXT,
     };
     let mut e = Enc::new(PROTO, ty, seq, room);
@@ -757,6 +813,41 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
             }
         }
         ServerMsg::UserWordsDone { code } => e.u8(*code),
+        ServerMsg::ImportUserWordsResult(r) => {
+            e.u8(r.code);
+            e.u32(r.valid_new);
+            e.u32(r.duplicate);
+            e.u32(r.invalid);
+            e.u32(r.over_cap);
+            e.flag(r.applied);
+            e.u16(r.errors.len() as u16);
+            for (line, reason) in &r.errors {
+                e.u32(*line);
+                e.u32(*reason);
+            }
+        }
+        ServerMsg::InspectReadingResult(r) => {
+            e.u8(r.code);
+            e.flag(r.learning_read);
+            e.flag(r.truncated);
+            // As for the words above: what the two counts cannot hold does not fit in MAX_LEN either.
+            e.u16(r.groups.len() as u16);
+            for g in &r.groups {
+                e.text(&g.reading);
+                e.u16(g.candidates.len() as u16);
+                for c in &g.candidates {
+                    e.text(&c.word);
+                    e.u32(c.rank);
+                    e.u8(c.source);
+                    e.u32(c.rule_flags);
+                    e.u8(c.context_match);
+                    e.u64(c.base_score.to_bits());
+                    e.u64(c.effective_score.to_bits());
+                    e.u64(c.learned_weight.to_bits());
+                    e.u64(c.last_used_day as u64);
+                }
+            }
+        }
     }
     e.finish()
 }
@@ -792,6 +883,18 @@ impl<'a> Dec<'a> {
     }
     fn u64(&mut self) -> Option<u64> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    /// A number, not one of the values that are none.
+    fn finite(&mut self) -> Option<f64> {
+        Some(f64::from_bits(self.u64()?)).filter(|n| n.is_finite())
+    }
+    /// Bytes behind their count, still in the message: refuses counts above `max` before anyone copies them.
+    fn bytes_bounded(&mut self, max: usize) -> Option<&'a [u8]> {
+        let n = self.u32()? as usize;
+        if n > max {
+            return None;
+        }
+        self.take(n)
     }
     /// A string may not run past what is left.
     fn text(&mut self) -> Option<Vec<u16>> {
@@ -929,6 +1032,64 @@ impl<'a> Dec<'a> {
         }
         Some(u.into_inner())
     }
+    fn import_result(&mut self) -> Option<ImportUserWordsResult> {
+        let mut r = ImportUserWordsResult {
+            code: self.u8()?,
+            valid_new: self.u32()?,
+            duplicate: self.u32()?,
+            invalid: self.u32()?,
+            over_cap: self.u32()?,
+            applied: self.flag()?,
+            errors: Vec::new(),
+        };
+        let n = usize::from(self.u16()?);
+        // Before anything is allocated for them.
+        if n > user_words::IMPORT_ERRORS_MAX || n > self.0.len() / 8 {
+            return None;
+        }
+        r.errors = (0..n).map(|_| Some((self.u32()?, self.u32()?))).collect::<Option<_>>()?;
+        r.known().then_some(r)
+    }
+    fn inspect_result(&mut self) -> Option<InspectReadingResult> {
+        let (code, learning_read, truncated) = (self.u8().filter(|&c| inspect::code_ok(c))?, self.flag()?, self.flag()?);
+        let n = usize::from(self.u16()?);
+        // Before anything is allocated for them; a failure has nothing else to say.
+        if n > inspect::GROUPS_MAX || n > self.0.len() / inspect::GROUP_ROOM || (code != inspect::DONE && (n != 0 || truncated)) {
+            return None;
+        }
+        let mut r = Zeroed::new(InspectReadingResult { code, learning_read, truncated, groups: Vec::with_capacity(n) });
+        let mut left = inspect::CANDS_MAX;
+        for _ in 0..n {
+            let reading = self.checked_text(inspect::READING_MAX_UTF16, inspect::reading_ok)?;
+            let n = usize::from(self.u16()?);
+            if n > left || n > self.0.len() / inspect::CAND_ROOM {
+                return None;
+            }
+            left -= n;
+            r.groups.push(InspectGroup { reading: reading.into_inner(), candidates: Vec::with_capacity(n) });
+            for _ in 0..n {
+                let c = self.inspect_candidate()?;
+                r.groups.last_mut()?.candidates.push(c);
+            }
+        }
+        Some(r.into_inner())
+    }
+    fn inspect_candidate(&mut self) -> Option<InspectCandidate> {
+        let word = self.checked_text(inspect::WORD_MAX_UTF16, inspect::word_ok)?;
+        let mut c = InspectCandidate {
+            word: Vec::new(),
+            rank: self.u32().filter(|&r| r != 0)?,
+            source: self.u8().filter(|&s| s <= inspect::SRC_MAX)?,
+            rule_flags: self.u32().filter(|&f| f & !inspect::RULES_MASK == 0)?,
+            context_match: self.u8().filter(|&c| c <= inspect::CTX_MAX)?,
+            base_score: self.finite()?,
+            effective_score: self.finite()?,
+            learned_weight: self.finite()?,
+            last_used_day: self.u64()? as i64,
+        };
+        c.word = word.into_inner();
+        Some(c)
+    }
     /// No bytes may be left over; a message that is not taken for them is zeroed.
     fn end<M: Wipe>(&self, seq: u64, m: M) -> Option<(u64, M)> {
         if self.0.is_empty() {
@@ -960,21 +1121,54 @@ pub fn frame_len(prefix: [u8; 4]) -> Option<usize> {
 /// Reads one whole message with `read`, which fills the buffer it is given or says why not and how many bytes it got. The announced length is checked
 /// before the rest is allocated; one out of bounds is the error `bad`. A failure says how many bytes of the message were taken (0: the stream still stands
 /// at a message boundary), and zeroes them.
-pub fn read_frame(bad: u32, mut read: impl FnMut(&mut [u8]) -> Result<(), (u32, usize)>) -> Result<Vec<u8>, (u32, usize)> {
-    let mut prefix = [0u8; 4];
-    read(&mut prefix)?;
-    let n = frame_len(prefix).ok_or((bad, 4))?;
+pub fn read_frame(bad: u32, read: impl FnMut(&mut [u8]) -> Result<(), (u32, usize)>) -> Result<Vec<u8>, (u32, usize)> {
+    read_frame_allowing_import(false, bad, read)
+}
+
+/// `read_frame` for the host. With `allow_import`, which only a client that may send one gets (docs/spec/windows-tip.md §5.5), a message that announces more
+/// than `MAX_LEN` is taken up to `MAX_IMPORT_FRAME_LEN` when its header says that it is an `ImportUserWords` of this protocol. The header is read, and
+/// nothing is allocated, before that is known: any other message that long costs its sender the connection after at most `HEADER_LEN` bytes.
+pub fn read_frame_allowing_import(allow_import: bool, bad: u32, mut read: impl FnMut(&mut [u8]) -> Result<(), (u32, usize)>) -> Result<Vec<u8>, (u32, usize)> {
+    let mut head = [0u8; HEADER_LEN];
+    read(&mut head[..4])?;
+    let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    let mut have = 4;
+    if frame_len([head[0], head[1], head[2], head[3]]).is_none() {
+        if !allow_import || !(MAX_LEN + 1..=MAX_IMPORT_FRAME_LEN).contains(&n) {
+            return Err((bad, have));
+        }
+        read(&mut head[have..]).map_err(|(code, got)| (code, have + got))?;
+        have = HEADER_LEN;
+        if !may_be_long(u16::from_le_bytes([head[4], head[5]]), u16::from_le_bytes([head[6], head[7]])) {
+            return Err((bad, have));
+        }
+    }
     let mut f = Zeroed::new(vec![0u8; n]);
-    f[..4].copy_from_slice(&prefix);
-    read(&mut f[4..]).map_err(|(code, got)| (code, 4 + got))?;
+    f[..have].copy_from_slice(&head[..have]);
+    read(&mut f[have..]).map_err(|(code, got)| (code, have + got))?;
     Ok(f.into_inner())
+}
+
+/// Whether a message to the host with this header may be longer than `MAX_LEN`.
+const fn may_be_long(proto: u16, ty: u16) -> bool {
+    proto == PROTO && ty == T_IMPORT_USER_WORDS
 }
 
 /// The header of one complete message; `len` must equal the number of bytes given.
 pub fn header(frame: &[u8]) -> Option<Header> {
+    header_within(frame, MAX_LEN)
+}
+
+/// `header` of a message to the host: the one that may be longer than `MAX_LEN` is.
+fn client_header(frame: &[u8]) -> Option<Header> {
+    let h = header_within(frame, MAX_IMPORT_FRAME_LEN)?;
+    (frame.len() <= MAX_LEN || may_be_long(h.proto, h.ty)).then_some(h)
+}
+
+fn header_within(frame: &[u8], max: usize) -> Option<Header> {
     let mut d = Dec(frame);
     let len = d.u32()? as usize;
-    if len != frame.len() || !(HEADER_LEN..=MAX_LEN).contains(&len) {
+    if len != frame.len() || !(HEADER_LEN..=max).contains(&len) {
         return None;
     }
     Some(Header { proto: d.u16()?, ty: d.u16()?, seq: d.u64()? })
@@ -991,7 +1185,7 @@ fn decode_hello(d: &mut Dec) -> Option<ClientMsg> {
 
 /// A message to the host: only the client types, only the current protocol version.
 pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
-    let h = header(frame)?;
+    let h = client_header(frame)?;
     if h.proto != PROTO {
         return None;
     }
@@ -1046,6 +1240,20 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             ClientMsg::DiscardUnreadable { version, what }
         }
         T_CLEAR_USER_WORDS => ClientMsg::ClearUserWords,
+        T_IMPORT_USER_WORDS => {
+            let format = d.u8().filter(|&f| f <= user_words::IMPORT_FORMAT_CSV)?;
+            let col_order = d.u8().filter(|&c| c <= user_words::IMPORT_COLS_WORD_READING)?;
+            let dry_run = d.flag()?;
+            let data = d.bytes_bounded(user_words::IMPORT_MAX_BYTES).filter(|b| !b.is_empty())?;
+            ClientMsg::ImportUserWords { format, col_order, dry_run, data: Zeroed::new(data.to_vec()) }
+        }
+        T_INSPECT_READING => {
+            let (query, left_ctx) = (d.bytes_bounded(inspect::QUERY_MAX)?, d.bytes_bounded(inspect::LEFT_MAX)?);
+            if !inspect::asked_ok(query, left_ctx) {
+                return None;
+            }
+            ClientMsg::InspectReading { query: query.to_vec(), left_ctx: left_ctx.to_vec() }
+        }
         _ => return None,
     };
     d.end(h.seq, m)
@@ -1094,6 +1302,8 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             use user_words::{DONE, FAILED, STALE, UNAVAILABLE};
             ServerMsg::UserWordsDone { code: d.u8().filter(|&c| matches!(c, DONE | FAILED | UNAVAILABLE | STALE))? }
         }
+        T_IMPORT_USER_WORDS_RESULT => ServerMsg::ImportUserWordsResult(d.import_result()?),
+        T_INSPECT_READING_RESULT => ServerMsg::InspectReadingResult(d.inspect_result()?),
         _ => return None,
     };
     d.end(h.seq, m)
@@ -1125,7 +1335,7 @@ impl HostSession {
     /// The protocol of the connection, which every answer to it must be written in (`compat::to_wire`). Before an accepted `Hello` it is this
     /// build's own, the one `Refuse { 1 }` carries.
     pub fn version(&self) -> WireVer {
-        self.ver.unwrap_or(WireVer::V20)
+        self.ver.unwrap_or(WireVer::V21)
     }
 
     /// Whether the version of the connection lets it write learned choices (`OldWire::learn_write`). It is one condition more, never a grant: this
@@ -1136,11 +1346,11 @@ impl HostSession {
     }
 
     pub fn accept(&mut self, frame: &[u8]) -> Accept {
-        let Some(h) = header(frame) else { return Accept::Drop };
+        let Some(h) = client_header(frame) else { return Accept::Drop };
         let ver = match self.ver {
             Some(ver) => ver,
             None if h.ty != T_HELLO => return Accept::Drop,
-            None if h.proto == PROTO => WireVer::V20,
+            None if h.proto == PROTO => WireVer::V21,
             None => match self.old.iter().find(|w| w.proto == h.proto) {
                 Some(w) => w.ver,
                 None => return Accept::VersionMismatch(h.seq),
@@ -1403,6 +1613,10 @@ mod tests {
             ClientMsg::DiscardUnreadable { version: 7, what: user_words::DISCARD_LINES },
             ClientMsg::DiscardUnreadable { version: 0, what: user_words::DISCARD_CORRUPT },
             ClientMsg::ClearUserWords,
+            ClientMsg::ImportUserWords { format: user_words::IMPORT_FORMAT_CSV, col_order: user_words::IMPORT_COLS_WORD_READING, dry_run: true, data: "意義,ㄧˋ ㄧˋ\n".as_bytes().to_vec().into() },
+            ClientMsg::ImportUserWords { format: 0, col_order: 0, dry_run: false, data: vec![0xFF].into() },
+            ClientMsg::InspectReading { query: "ㄧˋ".as_bytes().to_vec(), left_ctx: vec![] },
+            ClientMsg::InspectReading { query: "意義".as_bytes().to_vec(), left_ctx: "有".as_bytes().to_vec() },
         ]
     }
 
@@ -1444,6 +1658,28 @@ mod tests {
             }),
             ServerMsg::UserWordsDone { code: user_words::DONE },
             ServerMsg::UserWordsDone { code: user_words::STALE },
+            ServerMsg::ImportUserWordsResult(ImportUserWordsResult { code: 0, valid_new: 3, duplicate: 1, invalid: 70, over_cap: 2, applied: false, errors: vec![(1, 4), (9, 5)] }),
+            ServerMsg::ImportUserWordsResult(ImportUserWordsResult::failed(user_words::IMPORT_NOT_NOW)),
+            ServerMsg::InspectReadingResult(InspectReadingResult::failed(inspect::NO_MODEL, true)),
+            ServerMsg::InspectReadingResult(InspectReadingResult {
+                code: 0,
+                learning_read: false,
+                truncated: true,
+                groups: vec![InspectGroup {
+                    reading: w("ㄧˋ"),
+                    candidates: vec![InspectCandidate {
+                        word: w("意"),
+                        rank: 1,
+                        source: 0,
+                        rule_flags: 0,
+                        context_match: 0,
+                        base_score: -3.5,
+                        effective_score: -3.25,
+                        learned_weight: 0.0,
+                        last_used_day: 0,
+                    }],
+                }],
+            }),
         ]
     }
 
@@ -1525,16 +1761,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_20_version_and_refuse_and_pushed() {
-        assert!(PROTO == 20);
+    fn proto_21_version_and_refuse_and_pushed() {
+        assert!(PROTO == 21);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 20, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 21, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier (4..=19) and later (21) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 20 client reads their Refuse { 1 }.
-        for old_proto in (4u16..=19u16).chain([21u16]) {
+        // Earlier (4..=20) and later (22) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 21 client reads their Refuse { 1 }.
+        for old_proto in (4u16..=20u16).chain([22u16]) {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1794,7 +2030,7 @@ mod tests {
             let mut sz_cfg = base;
             sz_cfg.candidate_size = sz;
             let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-            assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
+            assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length since PROTO 20 is 46 bytes");
             assert_eq!(frame[HEADER_LEN + 40], sz, "candidate_size sits at body offset 40");
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
         }
@@ -1806,7 +2042,7 @@ mod tests {
                     c.space_behavior = sb;
                     c.simplified_output = so;
                     let frame = encode_server(1, &ServerMsg::Config(c)).unwrap();
-                    assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
+                    assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length since PROTO 20 is 46 bytes");
                     assert_eq!(frame[HEADER_LEN + 41], u8::from(cp), "ctrl_punct sits at body offset 41");
                     assert_eq!(frame[HEADER_LEN + 42], sb, "space_behavior sits at body offset 42");
                     assert_eq!(frame[HEADER_LEN + 43], u8::from(so), "simplified_output sits at body offset 43");
@@ -2065,8 +2301,8 @@ mod tests {
     }
 
     #[test]
-    fn proto_20_accepts_all_9_pack_bits_and_refuses_proto_19_hello() {
-        assert_eq!(PROTO, 20);
+    fn proto_21_accepts_all_9_pack_bits_and_refuses_proto_20_hello() {
+        assert_eq!(PROTO, 21);
         assert_eq!(LOADED_PACKS_MAX_MASK, 0x1FF);
         for mask in [0x100u32, 0x1FF] {
             let mut cfg = cfg();
@@ -2074,14 +2310,14 @@ mod tests {
             let wire = encode_server(9, &ServerMsg::Config(cfg)).unwrap();
             assert!(decode_server(&wire) == Some((9, ServerMsg::Config(cfg))));
         }
-        for p in [17u16, 18, 19, 21] {
+        for p in [17u16, 18, 19, 20, 22] {
             let mut hello = encode_client(1, &ClientMsg::Hello { build_hash: BUILD_HASH, pid: 1, tid: 2, app_id: w("a.exe") }).unwrap();
             hello[4..6].copy_from_slice(&p.to_le_bytes());
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(1)), "PROTO {p} Hello is refused");
         }
     }
 
-    /// PROTO 20 `ClientConfig` byte layout. `loaded_packs_mask` is a u32 LE at 29..33 (MEME9-S3), `shift_punct` and `ctrl_punct_mode` are the last two
+    /// `ClientConfig` byte layout since PROTO 20. `loaded_packs_mask` is a u32 LE at 29..33 (MEME9-S3), `shift_punct` and `ctrl_punct_mode` are the last two
     /// of exactly 46 bytes, and a 44-byte body (PROTO 17 to 19) or one of 41, 43, 45 or 47 bytes is refused for both `Config` and `Welcome`.
     #[test]
     fn proto_20_client_config_offsets_and_exact_length() {
@@ -2272,7 +2508,7 @@ mod tests {
     #[test]
     fn a_refuse_is_read_whatever_its_version_but_only_whole() {
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_LIMIT }).unwrap();
-        for p in [0u16, 18, 20, u16::MAX] {
+        for p in [0u16, 18, 20, 21, u16::MAX] {
             let mut g = f.clone();
             set_proto(&mut g, p);
             assert!(matches!(decode_server(&g), Some((7, ServerMsg::Refuse { reason: REFUSE_LIMIT }))), "PROTO {p}");
@@ -2350,10 +2586,10 @@ mod tests {
         };
         let mut s = HostSession::accepting(&compat::OLD_WIRES);
         assert!(matches!(s.accept(&hello(16)), Accept::VersionMismatch(5)));
-        assert!(s.version() == WireVer::V20);
+        assert!(s.version() == WireVer::V21);
         let mut s = HostSession::accepting(&compat::OLD_WIRES);
         assert!(matches!(s.accept(&hello(PROTO)), Accept::Drop));
-        assert!(s.version() == WireVer::V20);
+        assert!(s.version() == WireVer::V21);
     }
 
     /// However the bytes of a message arrive, the same message comes out; one that breaks off says how many bytes came.
@@ -2391,6 +2627,138 @@ mod tests {
             }
         }
         assert!(whole > 5_000 && cut_off > 5_000, "{whole} whole, {cut_off} cut off");
+    }
+
+    fn import(data: Vec<u8>) -> ClientMsg {
+        ClientMsg::ImportUserWords { format: 0, col_order: 0, dry_run: true, data: data.into() }
+    }
+
+    /// The reader the host uses, on a pipe that gives the bytes of `f`; and how many of them were read.
+    fn read_from(allow_import: bool, f: &[u8]) -> (Result<Vec<u8>, (u32, usize)>, usize) {
+        let mut at = 0;
+        let got = read_frame_allowing_import(allow_import, 13, |b| {
+            let n = b.len().min(f.len() - at);
+            b[..n].copy_from_slice(&f[at..at + n]);
+            at += n;
+            if n == b.len() {
+                Ok(())
+            } else {
+                Err((109, n))
+            }
+        });
+        (got, at)
+    }
+
+    /// A file of 1 MiB, the longest there is, goes through whole; one byte more is no message.
+    #[test]
+    fn the_longest_file_round_trips() {
+        let max = user_words::IMPORT_MAX_BYTES;
+        let m = import((0..max).map(|i| i as u8).collect());
+        let f = encode_client(5, &m).expect("the longest file fits");
+        assert!(f.len() == HEADER_LEN + 7 + max && f.len() <= MAX_IMPORT_FRAME_LEN);
+        let (got, read) = read_from(true, &f);
+        assert!(got.as_ref() == Ok(&f) && read == f.len());
+        assert!(decode_client(&f) == Some((5, m)));
+        let mut s = HostSession::default();
+        assert!(matches!(s.accept(&encode_client(1, &clients().remove(0)).unwrap()), Accept::Msg(..)));
+        assert!(matches!(s.accept(&f), Accept::Msg(5, ClientMsg::ImportUserWords { .. })));
+        assert!(matches!(HostSession::default().accept(&f), Accept::Drop), "never before the Hello");
+        // More bytes than a file may have, in a message that is not too long.
+        let longer = encode_client(5, &import(vec![b'a'; max + 1])).expect("within the length of a message");
+        assert!(decode_client(&longer).is_none());
+        assert!(encode_client(5, &import(vec![b'a'; max + 64])).is_none(), "nor is a longer one written");
+        assert!(decode_client(&encode_client(5, &import(vec![])).unwrap()).is_none(), "an empty file is no file");
+        // The header alone is as strict as before for everyone else.
+        assert!(header(&f).is_none() && decode_server(&f).is_none());
+    }
+
+    /// Over 64 KiB, only an import of this protocol from a client that may send one is read. Anything else ends after 16 bytes at most, and before
+    /// anything of that size is allocated.
+    #[test]
+    fn a_long_message_is_read_only_for_an_import_that_is_allowed() {
+        let long = encode_client(5, &import(vec![b'a'; MAX_LEN])).unwrap();
+        let with = |proto: u16, ty: u16, len: usize| {
+            let mut f = long.clone();
+            f[..4].copy_from_slice(&(len as u32).to_le_bytes());
+            f[4..6].copy_from_slice(&proto.to_le_bytes());
+            f[6..8].copy_from_slice(&ty.to_le_bytes());
+            f
+        };
+        let refused_after = |allow: bool, f: &[u8], bytes: usize, what: &str| {
+            let _w = freed::Watch::new(&["善解"]);
+            let (got, read) = read_from(allow, f);
+            let largest = freed::largest();
+            assert_eq!((got, read), (Err((13, bytes)), bytes), "{what}");
+            assert!(largest < 1024, "{what}: {largest} bytes asked for");
+        };
+        assert!(read_from(true, &long).0.is_ok_and(|f| f == long));
+        refused_after(false, &long, 4, "an import that is not allowed");
+        for proto in (0..=40).chain([u16::MAX]).filter(|p| *p != PROTO) {
+            refused_after(true, &with(proto, T_IMPORT_USER_WORDS, long.len()), HEADER_LEN, "an import of another protocol");
+        }
+        for ty in (0..=0x100).chain([u16::MAX]).filter(|t| *t != T_IMPORT_USER_WORDS) {
+            refused_after(true, &with(PROTO, ty, long.len()), HEADER_LEN, "another message");
+        }
+        for len in [MAX_IMPORT_FRAME_LEN + 1, u32::MAX as usize] {
+            refused_after(true, &with(PROTO, T_IMPORT_USER_WORDS, len), 4, "longer than any import");
+        }
+        for len in [0, HEADER_LEN - 1] {
+            refused_after(true, &with(PROTO, T_IMPORT_USER_WORDS, len), 4, "shorter than a header");
+        }
+        // To the byte: 64 KiB is any message, one more is an import.
+        for allow in [false, true] {
+            let f = with(PROTO, T_KEY, MAX_LEN);
+            assert!(read_from(allow, &f[..MAX_LEN]).0.is_ok_and(|got| got == f[..MAX_LEN]));
+        }
+        refused_after(true, &with(PROTO, T_KEY, MAX_LEN + 1), HEADER_LEN, "one byte past the length of any message");
+        // What gets past the reader some other way: the decoder has the same rule, for this version and for the old ones.
+        let mut key = with(PROTO, T_KEY, long.len());
+        assert!(decode_client(&key).is_none());
+        for w in &compat::OLD_WIRES {
+            set_proto(&mut key, w.proto);
+            assert!(decode_client_as(w.ver, &key).is_none() && decode_client_as(w.ver, &with(w.proto, T_IMPORT_USER_WORDS, long.len())).is_none());
+        }
+    }
+
+    /// An import that breaks off says how much of it came, wherever that was, and leaves nothing of it behind.
+    #[test]
+    fn an_import_that_breaks_off_is_zeroed() {
+        let f = encode_client(5, &import("善解,ㄕㄢˋ ㄐㄧㄝˇ\n".repeat(3_000).into_bytes())).unwrap();
+        assert!(f.len() > MAX_LEN);
+        let _w = freed::Watch::new(&["善解"]);
+        for cut in [0, 3, 4, 5, 15, 16, 17, 200, MAX_LEN, f.len() - 1] {
+            assert_eq!(read_from(true, &f[..cut]).0, Err((109, cut)));
+            assert_eq!(freed::seen(), 0, "cut after {cut}");
+        }
+    }
+
+    #[test]
+    fn the_fields_of_an_import_and_of_its_answer_are_checked() {
+        let f = encode_client(1, &import(b"a".to_vec())).unwrap();
+        for v in 0..=u8::MAX {
+            for (at, max) in [(0, user_words::IMPORT_FORMAT_CSV), (1, user_words::IMPORT_COLS_WORD_READING), (2, 1)] {
+                let mut g = f.clone();
+                g[HEADER_LEN + at] = v;
+                assert_eq!(decode_client(&g).is_some(), v <= max, "{v} at {at}");
+            }
+        }
+        let good = || ImportUserWordsResult { code: 0, valid_new: 5, duplicate: 1, invalid: 70, over_cap: 5, applied: false, errors: vec![(1, 1); user_words::IMPORT_ERRORS_MAX] };
+        let taken = |r: ImportUserWordsResult| {
+            let m = ServerMsg::ImportUserWordsResult(r);
+            decode_server(&encode_server(1, &m).unwrap()).is_some_and(|(_, got)| got == m)
+        };
+        assert!(taken(good()));
+        assert!(!taken(ImportUserWordsResult { errors: vec![(1, 1); user_words::IMPORT_ERRORS_MAX + 1], ..good() }), "65 rows");
+        assert!(!taken(ImportUserWordsResult { invalid: 63, ..good() }), "more rows than were refused");
+        assert!(!taken(ImportUserWordsResult { over_cap: 6, ..good() }), "more than there are");
+        for (line, reason, ok) in [(1, 5, true), (u32::MAX, 1, true), (0, 1, false), (1, 0, false), (1, 6, false), (1, u32::MAX, false)] {
+            assert_eq!(taken(ImportUserWordsResult { errors: vec![(line, reason)], ..good() }), ok, "line {line}, reason {reason}");
+        }
+        for code in 0..=u8::MAX {
+            assert_eq!(taken(ImportUserWordsResult::failed(code)), matches!(code, 0 | 2..=7), "code {code}");
+            assert_eq!(taken(ImportUserWordsResult { code, valid_new: 1, ..Default::default() }), code == 0, "a failure has no numbers: {code}");
+            assert_eq!(taken(ImportUserWordsResult { code, applied: true, ..Default::default() }), code == 0, "nor changed anything: {code}");
+        }
     }
 
     /// Whatever 16-bit units a symbol has: valid UTF-16 or refused, and never more than its limits.

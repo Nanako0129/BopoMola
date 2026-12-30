@@ -36,8 +36,9 @@ pub const SANDBOXED: u32 = 48;
 
 /// What a connection needs from the system around it.
 pub trait Port {
-    /// One whole message, waited for at most `within` (for ever without it). `None`: the connection is over.
-    fn read_frame(&mut self, within: Option<Duration>) -> Option<Vec<u8>>;
+    /// One whole message, waited for at most `within` (for ever without it). `None`: the connection is over. Only with `allow_import` may it be longer than
+    /// `proto::MAX_LEN`, and then only an `ImportUserWords` (`proto::read_frame_allowing_import`).
+    fn read_frame(&mut self, within: Option<Duration>, allow_import: bool) -> Option<Vec<u8>>;
     /// Writes one message; `false` ends the connection.
     fn write(&mut self, frame: &[u8]) -> bool;
     /// Gives the client a moment to read the last answer before the connection closes.
@@ -393,7 +394,7 @@ fn apply_post_key_full_width(
 }
 
 fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
-    let Some(first) = port.read_frame(Some(HELLO)).map(Zeroed::new) else { return };
+    let Some(first) = port.read_frame(Some(HELLO), false).map(Zeroed::new) else { return };
     let mut session = HostSession::accepting(old);
     let accepted = session.accept(&first);
     drop(first);
@@ -438,12 +439,15 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
     // The version's row in the list of old DLLs is one condition more, taken in here and nowhere else (§4.4).
     let may_learn_write = session.learn_write() && startup::may_learn_write(client.app_container, client.restricted, client.elevated, client.integrity);
     let may_learn_read = startup::may_learn_read(client.app_container, client.restricted, client.integrity);
+    // docs/spec/windows-tip.md §5.5: the settings app alone, as `GetDiag`, may send a file of words, the one message that may be long, and ask how a reading
+    // is ranked. Known before its first message is read: from anyone else nothing longer than `MAX_LEN` is.
+    let allow_import = startup::may_get_diag(client.app_container, client.restricted, client.elevated, client.integrity, port.is_settings_app(&client));
     // The full-width state is kept only for a DLL that is told of it: for an older one every key starts half-width (§4.3b).
     let full_width_allowed = || ver.knows_full_width() && engine::full_width_allowed();
     let mut full_width: HashSet<u64> = HashSet::new();
     let mut fw_cfg_gen: u64 = engine::config_gen();
     loop {
-        let Some(f) = port.read_frame(None).map(Zeroed::new) else { return };
+        let Some(f) = port.read_frame(None, allow_import).map(Zeroed::new) else { return };
         let t0 = timing::now_us();
         let Accept::Msg(seq, msg) = session.accept(&f) else { return };
         drop(f);
@@ -588,6 +592,16 @@ fn serve(port: &mut impl Port, conn: u64, old: &'static [OldWire]) {
                 // docs/spec/user-words.md §6.2: the settings app alone, as `GetDiag`; clearing too, where `ClearLearning` lets more in.
                 let image_ok = port.is_settings_app(&client);
                 if !startup::may_get_diag(client.app_container, client.restricted, client.elevated, client.integrity, image_ok) {
+                    return;
+                }
+                let Some(m) = engine::user_words(&msg) else { return };
+                if !send(port, ver, seq, &m) {
+                    return;
+                }
+            }
+            ClientMsg::ImportUserWords { .. } | ClientMsg::InspectReading { .. } => {
+                // Without a word to anyone else, like the messages above.
+                if !allow_import {
                     return;
                 }
                 let Some(m) = engine::user_words(&msg) else { return };

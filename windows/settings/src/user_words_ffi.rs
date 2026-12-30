@@ -19,6 +19,10 @@ pub(crate) fn set_may_list(yes: bool) {
     MAY_LIST.store(yes, Ordering::Release);
 }
 
+pub(crate) fn may_list() -> bool {
+    MAY_LIST.load(Ordering::Acquire)
+}
+
 /// As they are stored now.
 fn settings() -> Settings {
     #[cfg(windows)]
@@ -43,6 +47,12 @@ const STATE_LIST: u32 = 2;
 const STATE_CAN_CHANGE: u32 = 4;
 const STATE_CAN_CLEAR: u32 = 8;
 const STATE_LEAVING: u32 = 16;
+const STATE_CAN_ADD: u32 = 32;
+
+const IMPORT_OPEN: u32 = 1;
+const IMPORT_LOOKING: u32 = 2;
+const IMPORT_HAS_FILE: u32 = 4;
+const IMPORT_CAN_CONFIRM: u32 = 8;
 
 const ROW_CAN_REMOVE: u32 = 1;
 const ROW_UNFINISHED: u32 = 2;
@@ -57,6 +67,10 @@ const TEXT_READING: u32 = 6;
 const TEXT_CONFIRM_TITLE: u32 = 7;
 const TEXT_CONFIRM_BODY: u32 = 8;
 const TEXT_CONFIRM_BUTTON: u32 = 9;
+const TEXT_IMPORT_SUMMARY: u32 = 10;
+const TEXT_IMPORT_NOTE: u32 = 11;
+const TEXT_IMPORT_ROW: u32 = 12;
+const TEXT_IMPORT_MORE: u32 = 13;
 
 const BUTTONS: [Button; 5] = [Button::DiscardLines, Button::DiscardCorrupt, Button::DiscardOlder, Button::ReadFileAgain, Button::ListAgain];
 
@@ -77,7 +91,7 @@ pub extern "C" fn sj_user_words_new() -> *mut SjUserWords {
         let double_click = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
         #[cfg(not(windows))]
         let double_click = 500;
-        let model = Model::new(MAY_LIST.load(Ordering::Acquire), double_click);
+        let model = Model::new(may_list(), double_click);
         Box::into_raw(Box::new(SjUserWords { model, text: Zeroed::new(Vec::new()), edits: Vec::new() }))
     })
 }
@@ -197,6 +211,73 @@ pub unsafe extern "C" fn sj_user_words_answer(h: *mut SjUserWords, yes: i32) {
 }
 
 /// # Safety
+/// As `with`; `word` and `reading` are null or have as many units as is said.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_add(h: *mut SjUserWords, word: *const u16, word_len: u32, reading: *const u16, reading_len: u32) {
+    // SAFETY: caller contract.
+    let units = |p: *const u16, n: u32| if p.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } };
+    // SAFETY: caller contract.
+    unsafe { with(h, (), |s| s.model.add(units(word, word_len), units(reading, reading_len))) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_take_added(h: *mut SjUserWords) -> i32 {
+    // SAFETY: caller contract.
+    unsafe { with(h, 0, |s| i32::from(s.model.take_added())) }
+}
+
+/// # Safety
+/// As `with`; `path` is null or ends with a NUL.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_import_file(h: *mut SjUserWords, path: *const u16) -> i32 {
+    // SAFETY: caller contract.
+    let path = Zeroed::new(guard::run(None, || unsafe { crate::shuangpin_store::scan_path(path) }).unwrap_or_default());
+    // SAFETY: caller contract. No path, or one that is too long, is refused like any other that is not of a local file.
+    unsafe { with(h, 0, |s| i32::from(s.model.import_file(&path))) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_import_how(h: *mut SjUserWords, format: u32, col_order: u32) {
+    let (Ok(format), Ok(col_order)) = (u8::try_from(format), u8::try_from(col_order)) else { return };
+    // SAFETY: caller contract.
+    unsafe { with(h, (), |s| s.model.import_how(format, col_order)) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_import_confirm(h: *mut SjUserWords) -> i32 {
+    // SAFETY: caller contract.
+    unsafe { with(h, 0, |s| i32::from(s.model.import_confirm())) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_import_cancel(h: *mut SjUserWords) {
+    // SAFETY: caller contract.
+    unsafe { with(h, (), |s| s.model.import_cancel()) }
+}
+
+/// # Safety
+/// As `with`.
+#[no_mangle]
+pub unsafe extern "C" fn sj_user_words_import_state(h: *mut SjUserWords) -> u32 {
+    let bit = |yes: bool, b: u32| if yes { b } else { 0 };
+    // SAFETY: caller contract.
+    unsafe {
+        with(h, 0, |s| {
+            let i = s.model.import_state();
+            bit(i.open, IMPORT_OPEN) | bit(i.looking, IMPORT_LOOKING) | bit(i.has_file, IMPORT_HAS_FILE) | bit(i.can_confirm, IMPORT_CAN_CONFIRM)
+        })
+    }
+}
+
+/// # Safety
 /// As `with`.
 #[no_mangle]
 pub unsafe extern "C" fn sj_user_words_take_job(h: *mut SjUserWords) -> *mut SjUserWordsJob {
@@ -234,17 +315,37 @@ unsafe fn finish(job: *mut SjUserWordsJob, f: fn(&Job) -> Reply) -> *mut SjUserW
     Box::into_raw(Box::new(SjUserWordsReply(reply)))
 }
 
-#[cfg(windows)]
 fn run(job: &Job) -> Reply {
-    match crate::token::process_facts().filter(crate::helpers::self_check) {
-        Some(me) => job.run(&mut crate::pipe::Caller::new(&me)),
-        None => job.unanswered(),
-    }
+    with_host(|host| job.run(host)).unwrap_or_else(|| job.unanswered())
+}
+
+/// `f` with the input method, for one job. `None`: this program is not one that may ask it.
+#[cfg(windows)]
+pub(crate) fn with_host<T>(f: impl FnOnce(&mut crate::pipe::Caller) -> T) -> Option<T> {
+    let me = crate::token::process_facts().filter(crate::helpers::self_check)?;
+    Some(f(&mut crate::pipe::Caller::new(&me)))
+}
+
+/// There is none to ask.
+#[cfg(not(windows))]
+pub(crate) fn with_host<T>(_: impl FnOnce(&mut Nobody) -> T) -> Option<T> {
+    None
 }
 
 #[cfg(not(windows))]
-fn run(job: &Job) -> Reply {
-    job.unanswered()
+pub(crate) enum Nobody {}
+
+#[cfg(not(windows))]
+impl crate::user_words::Host for Nobody {
+    fn ask(&mut self, _: &shanjie_win_proto::ClientMsg) -> Result<Zeroed<shanjie_win_proto::ServerMsg>, crate::user_words::Missing> {
+        match *self {}
+    }
+    fn read_file(&mut self, _: &[u16]) -> Result<Zeroed<Vec<u8>>, crate::import_io::FileError> {
+        match *self {}
+    }
+    fn clear_files(&mut self) -> bool {
+        match *self {}
+    }
 }
 
 /// # Safety
@@ -278,6 +379,7 @@ pub unsafe extern "C" fn sj_user_words_state(h: *mut SjUserWords) -> u32 {
         with(h, 0, |s| {
             let m = &s.model;
             bit(m.is_open(), STATE_OPEN) | bit(m.has_list(), STATE_LIST) | bit(m.can_change(), STATE_CAN_CHANGE) | bit(m.can_clear(), STATE_CAN_CLEAR) | bit(m.is_leaving(), STATE_LEAVING)
+                | bit(m.can_add(), STATE_CAN_ADD)
         })
     }
 }
@@ -299,7 +401,11 @@ pub unsafe extern "C" fn sj_user_words_text(h: *mut SjUserWords, which: u32, of:
             let text: Option<Cow<'static, str>> = match which {
                 TEXT_SUMMARY => Some(m.summary()),
                 TEXT_PLACEHOLDER => m.placeholder(settings).map(Cow::from),
-                TEXT_MESSAGE => m.message().map(Cow::from),
+                TEXT_MESSAGE => m.message().map(|t| t.to_owned().into()),
+                TEXT_IMPORT_SUMMARY => m.import_summary(),
+                TEXT_IMPORT_NOTE => m.import_note(),
+                TEXT_IMPORT_ROW => usize::try_from(of).ok().and_then(|i| m.import_row(i)).map(Cow::from),
+                TEXT_IMPORT_MORE => m.import_more().map(Cow::from),
                 TEXT_NOTICE => notice().map(|n| n.text),
                 TEXT_NOTICE_BUTTON => notice().and_then(|n| n.button).map(|b| b.label().into()),
                 TEXT_CONFIRM_TITLE => m.confirm().map(|c| c.title()),
@@ -323,7 +429,7 @@ pub unsafe extern "C" fn sj_user_words_text(h: *mut SjUserWords, which: u32, of:
     p
 }
 
-fn given(s: &[u16]) -> (*const u16, u32) {
+pub(crate) fn given(s: &[u16]) -> (*const u16, u32) {
     (s.as_ptr(), s.len() as u32)
 }
 
@@ -461,7 +567,7 @@ mod tests {
 
             let w = Watch::new(&["閱心", "ㄩㄝˋ"]);
             serve(h, &mut host);
-            assert_eq!(sj_user_words_state(h), STATE_OPEN | STATE_LIST | STATE_CAN_CHANGE | STATE_CAN_CLEAR);
+            assert_eq!(sj_user_words_state(h), STATE_OPEN | STATE_LIST | STATE_CAN_CHANGE | STATE_CAN_CLEAR | STATE_CAN_ADD);
             assert_eq!((text(h, TEXT_PLACEHOLDER, 0), text(h, TEXT_MESSAGE, 0)), (None, None));
             assert_eq!((text(h, TEXT_NOTICE, 0).as_deref(), text(h, TEXT_NOTICE_BUTTON, 0).as_deref()), (Some("有 2 行沒有使用。"), Some("刪除這些行…")));
             assert_eq!((text(h, TEXT_NOTICE, 1), text(h, TEXT_NOTICE, u64::MAX), text(h, 10, 0)), (None, None, None));
@@ -522,6 +628,72 @@ mod tests {
         }
     }
 
+    /// A word that is typed in and a file, through the C ABI: the texts, the choices, and nothing left of either, also when the dialog or the window goes first.
+    #[test]
+    fn a_word_and_a_file_through_the_c_abi_leave_nothing_behind() {
+        use crate::user_words::tests::PATH;
+        set_may_list(true);
+        let mut host = Fake::new(&["一心"]);
+        host.file = Ok("ㄩㄝˋ ㄒㄧㄣ\t閱薪\n閱\n".repeat(200).into());
+        let path: Vec<u16> = PATH.encode_utf16().chain([0]).collect();
+        let (word, reading) = (utf16_of("閱心"), utf16_of("ㄩㄝˋ  ㄒㄧㄣ"));
+        // SAFETY: `h` is live until it is freed, and used by this thread only.
+        unsafe {
+            let h = sj_user_words_new();
+            sj_user_words_open(h);
+            serve(h, &mut host);
+            assert_ne!(sj_user_words_state(h) & STATE_CAN_ADD, 0);
+            let clean = |host: &mut Fake| {
+                // What the test's host has of it is its own.
+                let _p = freed::pause();
+                host.asked = Vec::new();
+            };
+            let _w = Watch::new(&["閱心", "閱薪", "ㄩㄝˋ", "詞.tsv"]);
+            sj_user_words_add(h, word.as_ptr(), 2, reading.as_ptr(), reading.len() as u32);
+            assert_eq!(sj_user_words_state(h) & (STATE_CAN_ADD | STATE_CAN_CHANGE), 0);
+            serve(h, &mut host);
+            clean(&mut host);
+            assert_eq!((text(h, TEXT_MESSAGE, 0).as_deref(), sj_user_words_take_added(h), sj_user_words_take_added(h)), (Some("已加入自訂詞。"), 1, 0));
+
+            assert_eq!((sj_user_words_import_state(h), text(h, TEXT_IMPORT_SUMMARY, 0)), (0, None));
+            assert_eq!((sj_user_words_import_file(h, path.as_ptr()), sj_user_words_import_state(h)), (1, IMPORT_OPEN | IMPORT_LOOKING));
+            serve(h, &mut host);
+            clean(&mut host);
+            assert_eq!(sj_user_words_import_state(h), IMPORT_OPEN | IMPORT_HAS_FILE | IMPORT_CAN_CONFIRM);
+            assert_eq!(text(h, TEXT_IMPORT_SUMMARY, 0).as_deref(), Some("新增 1　重複 199　無效 200　超出上限 0"));
+            assert_eq!((text(h, TEXT_IMPORT_ROW, 0).as_deref(), text(h, TEXT_IMPORT_ROW, 64), text(h, TEXT_IMPORT_ROW, u64::MAX)), (Some("第 2 行：要剛好有詞和注音兩欄"), None, None));
+            assert_eq!((text(h, TEXT_IMPORT_MORE, 0).as_deref(), text(h, TEXT_IMPORT_NOTE, 0)), (Some("另外還有 136 行也無效，沒有列出。"), None));
+            sj_user_words_import_how(h, 256, 0);
+            sj_user_words_import_how(h, 1, 1);
+            assert_ne!(sj_user_words_import_state(h) & IMPORT_LOOKING, 0);
+            // Closed while it is looked at: the job is the last that has the file.
+            let late = job(h);
+            sj_user_words_import_cancel(h);
+            assert_eq!(sj_user_words_import_state(h), 0);
+            sj_user_words_take(h, Box::into_raw(Box::new(SjUserWordsReply(late.run(&mut host)))));
+            drop(late);
+            clean(&mut host);
+            assert_eq!((sj_user_words_import_confirm(h), freed::seen()), (0, 0), "given up");
+
+            sj_user_words_import_file(h, path.as_ptr());
+            serve(h, &mut host);
+            assert_eq!((sj_user_words_import_confirm(h), sj_user_words_import_state(h)), (1, 0));
+            serve(h, &mut host);
+            clean(&mut host);
+            assert_eq!(text(h, TEXT_MESSAGE, 0).as_deref(), Some("已加入 1 個詞。"));
+            assert!(host.has_only(&["閱薪", "閱心", "一心"]));
+
+            // No path, and the window closed with a file open.
+            sj_user_words_import_file(h, ptr::null());
+            sj_user_words_import_cancel(h);
+            sj_user_words_import_file(h, path.as_ptr());
+            serve(h, &mut host);
+            sj_user_words_free(h);
+            clean(&mut host);
+            assert_eq!(freed::seen(), 0);
+        }
+    }
+
     /// Without the input method, away from Windows, or with a null pointer, nothing hangs and nothing is read.
     #[test]
     fn null_pointers_and_jobs_that_cannot_run() {
@@ -533,6 +705,10 @@ mod tests {
             sj_user_words_open(null);
             sj_user_words_foreground(null);
             sj_user_words_search(null, ptr::null(), 0);
+            sj_user_words_add(null, ptr::null(), 0, ptr::null(), 0);
+            sj_user_words_import_how(null, 0, 0);
+            sj_user_words_import_cancel(null);
+            assert_eq!((sj_user_words_import_file(null, ptr::null()), sj_user_words_import_confirm(null), sj_user_words_import_state(null), sj_user_words_take_added(null)), (0, 0, 0, 0));
             sj_user_words_take(null, ptr::null_mut());
             assert!(sj_user_words_take_job(null).is_null() && sj_user_words_run(ptr::null_mut()).is_null());
             assert!(sj_user_words_text(null, 0, 0, &mut n).is_null() && n == 0 && sj_user_words_text(null, 0, 0, ptr::null_mut()).is_null());

@@ -31,7 +31,13 @@ constexpr int kMemoryPage = 3;
 constexpr int kAboutPage = 5;
 // The page behind 管理… on kMemoryPage: not in the menu, which stays on 選字記憶.
 constexpr int kUserWordsPage = 6;
+// The page behind 詞彙排序查詢… on kMemoryPage, in the same way.
+constexpr int kInspectPage = 7;
 constexpr int kCloseWindow = -1;
+// How many words of a reading are shown at first. Some readings have hundreds, and a page builds all it has.
+constexpr uint32_t kInspectRowsAtFirst = 30;
+// So that a word with many labels stays within the page.
+constexpr size_t kInspectLabelsInALine = 4;
 
 // Closed preset table matching windows/proto/src/settings.rs UPDATE_CHECK_INTERVAL_PRESETS.
 constexpr std::array<uint32_t, 6> kUpdateIntervalPresets{3600u, 21600u, 86400u, 259200u, 604800u, 2592000u};
@@ -112,6 +118,51 @@ void SayText(muxc::TextBlock const& tb, winrt::hstring const& text) {
             peer.RaiseAutomationEvent(muxap::AutomationEvents::LiveRegionChanged);
         }
     }
+}
+
+// What a file dialog came to.
+enum class Picked { File, Cancelled, NoDialog, NoFile };
+
+struct CoTaskPath {
+    PWSTR p = nullptr;
+    CoTaskPath() = default;
+    ~CoTaskPath() { CoTaskMemFree(p); }
+    CoTaskPath(CoTaskPath const&) = delete;
+    CoTaskPath& operator=(CoTaskPath const&) = delete;
+};
+
+// Has the user pick one file. The window may be closed by the time it returns.
+Picked PickFile(HWND owner, wchar_t const* title, COMDLG_FILTERSPEC const* filters, UINT filterCount, CoTaskPath& path) {
+    winrt::com_ptr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put())))) {
+        return Picked::NoDialog;
+    }
+    FILEOPENDIALOGOPTIONS opts = 0;
+    if (FAILED(dlg->GetOptions(&opts))) {
+        return Picked::NoDialog;
+    }
+    // SEC-03: file-system items only, no shortcut resolution (a .lnk to a UNC path must never trigger SMB authentication).
+    if (FAILED(dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT |
+                               FOS_NODEREFERENCELINKS | FOS_NOCHANGEDIR))) {
+        return Picked::NoDialog;
+    }
+    dlg->SetFileTypes(filterCount, filters);
+    dlg->SetTitle(title);
+    const HRESULT shown = dlg->Show(owner);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        return Picked::Cancelled;
+    }
+    if (FAILED(shown)) {
+        return Picked::NoDialog;
+    }
+    winrt::com_ptr<IShellItem> item;
+    if (FAILED(dlg->GetResult(item.put())) || !item) {
+        return Picked::NoFile;
+    }
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path.p)) || !path.p) {
+        return Picked::NoFile;
+    }
+    return Picked::File;
 }
 
 muxm::ImageSource CreateIconBitmap(HINSTANCE hInst, int sizePx) {
@@ -197,7 +248,8 @@ MainWindow::MainWindow(HINSTANCE hInstance)
     : m_hInstance(hInstance),
       m_dispatcher(muxd::DispatcherQueue::GetForCurrentThread()),
       m_state(LoadInitialState()),
-      m_userWords(sj_user_words_new()) {}
+      m_userWords(sj_user_words_new()),
+      m_inspect(sj_inspect_new()) {}
 
 MainWindow::~MainWindow() {
     m_pendingInAppUpdate = false;
@@ -353,7 +405,7 @@ void MainWindow::Initialize() {
     m_navView.Language(L"zh-TW");
     m_navView.OpenPaneLength(220.0);
     m_navView.IsSettingsVisible(false);
-    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed); // SelectPage shows it on kUserWordsPage
+    m_navView.IsBackButtonVisible(muxc::NavigationViewBackButtonVisible::Collapsed); // SelectPage shows it on kUserWordsPage and kInspectPage
     m_navView.IsBackEnabled(true);
     m_navView.IsPaneToggleButtonVisible(false);
     m_navView.PaneDisplayMode(muxc::NavigationViewPaneDisplayMode::Left);
@@ -432,20 +484,20 @@ void MainWindow::Initialize() {
         }
     });
 
-    // Back from kUserWordsPage: the back button, and 選字記憶 in the menu, which is selected already and so changes no selection.
+    // Back from kUserWordsPage and kInspectPage: the back button, and 選字記憶 in the menu, which is selected already and so changes no selection.
     m_navView.BackRequested([weak](auto&&, auto&&) {
         auto self = weak.lock();
-        if (self && self->m_activePage == kUserWordsPage && self->LeaveUserWords(kMemoryPage)) {
+        if (self && (self->m_activePage == kInspectPage || (self->m_activePage == kUserWordsPage && self->LeaveUserWords(kMemoryPage)))) {
             self->SelectPage(kMemoryPage);
         }
     });
     m_navView.ItemInvoked([weak](auto&&, muxc::NavigationViewItemInvokedEventArgs const& args) {
         auto self = weak.lock();
-        if (!self || self->m_activePage != kUserWordsPage) {
+        if (!self || (self->m_activePage != kUserWordsPage && self->m_activePage != kInspectPage)) {
             return;
         }
         auto item = args.InvokedItemContainer();
-        if (item && item == self->m_navItems[kMemoryPage] && self->LeaveUserWords(kMemoryPage)) {
+        if (item && item == self->m_navItems[kMemoryPage] && (self->m_activePage == kInspectPage || self->LeaveUserWords(kMemoryPage))) {
             self->SelectPage(kMemoryPage);
         }
     });
@@ -486,6 +538,7 @@ void MainWindow::Initialize() {
             self->m_subclassed = false;
         }
         self->m_userWords.reset();
+        self->m_inspect.reset();
         self->m_hwnd = nullptr;
     });
 
@@ -566,15 +619,18 @@ void MainWindow::ApplyThemeBrushes() {
 }
 
 void MainWindow::SelectPage(int pageIndex) {
-    if (pageIndex < 0 || pageIndex > kUserWordsPage) {
+    if (pageIndex < 0 || pageIndex > kInspectPage) {
         return;
     }
     m_pendingInAppUpdate = false;
     const bool pageChanged = (m_activePage != pageIndex);
+    if (pageChanged && m_activePage == kInspectPage) {
+        sj_inspect_clear(m_inspect.get());
+    }
     m_activePage = pageIndex;
     if (pageChanged) {
         m_navView.IsBackButtonVisible(
-            pageIndex == kUserWordsPage ? muxc::NavigationViewBackButtonVisible::Visible : muxc::NavigationViewBackButtonVisible::Collapsed);
+            (pageIndex == kUserWordsPage || pageIndex == kInspectPage) ? muxc::NavigationViewBackButtonVisible::Visible : muxc::NavigationViewBackButtonVisible::Collapsed);
         BuildActivePage();
     }
     if (pageIndex == 1 || pageIndex == 3 || pageIndex == 4 || pageIndex == 5) {
@@ -605,6 +661,7 @@ void MainWindow::BuildActivePage() {
     case 4: page = BuildPage4Diagnostics(); break;
     case 5: page = BuildPage5About(); break;
     case kUserWordsPage: page = BuildPage6UserWords(); break;
+    case kInspectPage: page = BuildPage7Inspect(); break;
     default: break;
     }
     m_pageScroller.Content(page);
@@ -2473,6 +2530,21 @@ mux::UIElement MainWindow::BuildPage3Memory() {
         muxa::AutomationProperties::SetAutomationId(m_ctrls.userWordsSummary, L"341");
     }
 
+    // Card: 詞彙排序查詢
+    {
+        muxc::Button inspectBtn;
+        muxa::AutomationProperties::SetAutomationId(inspectBtn, L"363");
+        inspectBtn.Content(winrt::box_value(L"詞彙排序查詢…"));
+        inspectBtn.FontFamily(FontText());
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        inspectBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->SelectPage(kInspectPage);
+            }
+        });
+        root.Children().Append(MakeSettingCard(L"同音詞的排序", L"查一個詞或讀音有哪些同音詞、怎麼排，以及為什麼。只能看，不會改變任何東西。", inspectBtn));
+    }
+
     // Card: 清除選字記憶
     {
         muxc::Button clearBtn;
@@ -2533,49 +2605,18 @@ void MainWindow::ImportShuangpinFile() {
     } importing{m_importingShuangpin};
 
     // Only a cancelled picker returns silently; every other failure shows a fixed text (never a path or an HRESULT).
-    auto pickerFailed = [this] { ShowShuangpinError(L"無法匯入雙拼方案", L"無法開啟檔案選擇視窗。"); };
-    winrt::com_ptr<IFileOpenDialog> dlg;
-    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put())))) {
-        pickerFailed();
-        return;
-    }
-    FILEOPENDIALOGOPTIONS opts = 0;
-    if (FAILED(dlg->GetOptions(&opts))) {
-        pickerFailed();
-        return;
-    }
-    // SEC-03: file-system items only, no shortcut resolution (a .lnk to a UNC path must never trigger SMB authentication).
-    if (FAILED(dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT |
-                               FOS_NODEREFERENCELINKS | FOS_NOCHANGEDIR))) {
-        pickerFailed();
-        return;
-    }
     const COMDLG_FILTERSPEC filters[] = {
         {L"雙拼方案（*.json、*.ini、*.yaml、*.yml）", L"*.json;*.ini;*.yaml;*.yml"},
         {L"所有檔案", L"*.*"},
     };
-    dlg->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
-    dlg->SetTitle(L"匯入雙拼方案");
-    const HRESULT shown = dlg->Show(m_hwnd);
-    if (!m_hwnd || shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    CoTaskPath path;
+    const Picked picked = PickFile(m_hwnd, L"匯入雙拼方案", filters, static_cast<UINT>(std::size(filters)), path);
+    if (!m_hwnd || picked == Picked::Cancelled) {
         // The window closed while the picker was open, or the user cancelled.
         return;
     }
-    if (FAILED(shown)) {
-        pickerFailed();
-        return;
-    }
-    winrt::com_ptr<IShellItem> item;
-    if (FAILED(dlg->GetResult(item.put())) || !item) {
-        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
-        return;
-    }
-    struct CoTaskPath {
-        PWSTR p = nullptr;
-        ~CoTaskPath() { CoTaskMemFree(p); }
-    } path;
-    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path.p)) || !path.p) {
-        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
+    if (picked != Picked::File) {
+        ShowShuangpinError(L"無法匯入雙拼方案", picked == Picked::NoDialog ? L"無法開啟檔案選擇視窗。" : L"無法讀取這個檔案。");
         return;
     }
     char* nameRaw = nullptr;
@@ -3099,6 +3140,67 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
     m_ctrls.uwNotices = notices;
     root.Children().Append(notices);
 
+    // A word that is typed in, and a file of them.
+    {
+        auto box = [weak](wchar_t const* id, wchar_t const* name, wchar_t const* hint) {
+            muxc::TextBox tb;
+            muxa::AutomationProperties::SetAutomationId(tb, id);
+            muxa::AutomationProperties::SetName(tb, name);
+            tb.PlaceholderText(hint);
+            tb.FontFamily(FontText());
+            tb.VerticalAlignment(mux::VerticalAlignment::Center);
+            tb.KeyDown([weak](auto&&, mux::Input::KeyRoutedEventArgs const& e) {
+                auto self = weak.lock();
+                if (self && e.Key() == winrt::Windows::System::VirtualKey::Enter && !e.KeyStatus().WasKeyDown) {
+                    e.Handled(true);
+                    self->AddUserWord();
+                }
+            });
+            return tb;
+        };
+        m_ctrls.uwWord = box(L"353", L"詞", L"詞");
+        m_ctrls.uwReading = box(L"354", L"注音", L"注音，音節之間空一格");
+
+        muxc::Button addBtn;
+        muxa::AutomationProperties::SetAutomationId(addBtn, L"355");
+        addBtn.Content(winrt::box_value(L"加入"));
+        addBtn.FontFamily(FontText());
+        addBtn.IsEnabled(false);
+        addBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->AddUserWord();
+            }
+        });
+        m_ctrls.uwAddBtn = addBtn;
+
+        muxc::Button importBtn;
+        muxa::AutomationProperties::SetAutomationId(importBtn, L"356");
+        importBtn.Content(winrt::box_value(L"匯入…"));
+        importBtn.FontFamily(FontText());
+        importBtn.IsEnabled(false);
+        importBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->PickUserWordsFile();
+            }
+        });
+        m_ctrls.uwImportBtn = importBtn;
+
+        muxc::Grid line;
+        line.ColumnSpacing(8.0);
+        const mux::GridLength widths[] = {
+            {2.0, mux::GridUnitType::Star}, {3.0, mux::GridUnitType::Star}, {1.0, mux::GridUnitType::Auto}, {1.0, mux::GridUnitType::Auto}};
+        const mux::FrameworkElement parts[] = {m_ctrls.uwWord, m_ctrls.uwReading, addBtn, importBtn};
+        for (int i = 0; i < 4; ++i) {
+            muxc::ColumnDefinition column;
+            column.Width(widths[i]);
+            line.ColumnDefinitions().Append(column);
+            muxc::Grid::SetColumn(parts[i], i);
+            line.Children().Append(parts[i]);
+        }
+        m_ctrls.uwEntryCard = MakeCard(line);
+        root.Children().Append(m_ctrls.uwEntryCard);
+    }
+
     muxc::TextBox search;
     muxa::AutomationProperties::SetAutomationId(search, L"342");
     muxa::AutomationProperties::SetName(search, L"搜尋詞或注音");
@@ -3178,14 +3280,6 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
     }
 
     {
-        muxc::TextBlock note;
-        note.Text(L"漢語拼音排列還不能使用自訂詞。");
-        note.FontFamily(FontText());
-        note.FontSize(12.0);
-        note.VerticalAlignment(mux::VerticalAlignment::Center);
-        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { note.Foreground(br); }
-        m_themedSubtitles.push_back(note);
-
         muxc::TextBlock more;
         more.Text(L"移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。");
         more.FontFamily(FontText());
@@ -3203,22 +3297,11 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         infoBtn.Content(icon);
         infoBtn.Flyout(flyout);
 
-        muxc::StackPanel line;
-        line.Orientation(muxc::Orientation::Horizontal);
-        line.Spacing(8.0);
-        line.Margin({4.0, 4.0, 4.0, 0.0});
-        line.Children().Append(note);
-        line.Children().Append(infoBtn);
-        root.Children().Append(line);
-    }
-
-    {
         muxc::Button clearBtn;
         muxa::AutomationProperties::SetAutomationId(clearBtn, L"347");
         clearBtn.Content(winrt::box_value(L"清除自訂詞…"));
         clearBtn.FontFamily(FontText());
         clearBtn.IsEnabled(false);
-        clearBtn.Margin({0.0, 8.0, 0.0, 0.0});
         clearBtn.Click([weak](auto&&, auto&&) {
             if (auto self = weak.lock()) {
                 sj_user_words_clear(self->m_userWords.get());
@@ -3226,7 +3309,14 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
             }
         });
         m_ctrls.uwClearBtn = clearBtn;
-        root.Children().Append(clearBtn);
+
+        muxc::StackPanel line;
+        line.Orientation(muxc::Orientation::Horizontal);
+        line.Spacing(8.0);
+        line.Margin({0.0, 8.0, 0.0, 0.0});
+        line.Children().Append(clearBtn);
+        line.Children().Append(infoBtn);
+        root.Children().Append(line);
     }
 
     return root;
@@ -3251,6 +3341,7 @@ void MainWindow::UpdateUserWords() {
         return;
     }
     StartUserWordsJob();
+    UpdateUserWordsImport();
     if (m_activePage == kMemoryPage) {
         if (m_ctrls.userWordsSummary) {
             m_ctrls.userWordsSummary.Text(UserWordsText(words, SJ_USER_WORDS_TEXT_SUMMARY).value_or(winrt::hstring{}));
@@ -3291,6 +3382,18 @@ void MainWindow::UpdateUserWords() {
     const auto shown = (state & SJ_USER_WORDS_LIST) ? mux::Visibility::Visible : mux::Visibility::Collapsed;
     m_ctrls.uwSearch.Visibility(shown);
     m_ctrls.uwListCard.Visibility(shown);
+    m_ctrls.uwEntryCard.Visibility(shown);
+    m_ctrls.uwAddBtn.IsEnabled((state & SJ_USER_WORDS_CAN_ADD) != 0);
+    m_ctrls.uwImportBtn.IsEnabled((state & SJ_USER_WORDS_CAN_ADD) != 0);
+    if (sj_user_words_take_added(words)) {
+        // The next word is typed where this one was, unless the user has gone on to something else.
+        const bool there = m_ctrls.uwReading.FocusState() != mux::FocusState::Unfocused;
+        m_ctrls.uwWord.Text(L"");
+        m_ctrls.uwReading.Text(L"");
+        if (there) {
+            m_ctrls.uwWord.Focus(mux::FocusState::Programmatic);
+        }
+    }
     SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
     SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
     for (auto const& button : m_ctrls.uwNoticeButtons) {
@@ -3524,6 +3627,9 @@ bool MainWindow::LeaveUserWords(int destination) {
     const bool left = sj_user_words_leave(m_userWords.get()) != 0;
     if (left) {
         m_leaveUserWordsTo.reset();
+        if (destination != kCloseWindow) {
+            UpdateUserWordsImport(); // an update that was asked for elsewhere leaves the page under an open preview, which goes with it
+        }
     } else {
         m_leaveUserWordsTo = destination;
         m_ctrls.uwLeaving.Visibility(mux::Visibility::Visible);
@@ -3573,6 +3679,477 @@ winrt::fire_and_forget MainWindow::ConfirmUserWords() {
     self->m_dialogOpen = false;
     sj_user_words_answer(self->m_userWords.get(), res == muxc::ContentDialogResult::Primary ? 1 : 0);
     self->UpdateUserWords();
+}
+
+void MainWindow::AddUserWord() {
+    if (!(sj_user_words_state(m_userWords.get()) & SJ_USER_WORDS_CAN_ADD)) {
+        return;
+    }
+    if (m_ctrls.uwAddBtn.FocusState() != mux::FocusState::Unfocused) {
+        // It is about to be switched off, and the keyboard would go on to whatever comes next.
+        m_ctrls.uwWord.Focus(mux::FocusState::Programmatic);
+    }
+    const winrt::hstring word = m_ctrls.uwWord.Text();
+    const winrt::hstring reading = m_ctrls.uwReading.Text();
+    sj_user_words_add(
+        m_userWords.get(),
+        reinterpret_cast<uint16_t const*>(word.c_str()),
+        word.size(),
+        reinterpret_cast<uint16_t const*>(reading.c_str()),
+        reading.size());
+    UpdateUserWords();
+}
+
+void MainWindow::PickUserWordsFile() {
+    if (m_pickingUserWords || m_dialogOpen || !m_hwnd || !(sj_user_words_state(m_userWords.get()) & SJ_USER_WORDS_CAN_ADD)) {
+        return;
+    }
+    m_pickingUserWords = true;
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"詞表（*.tsv、*.csv、*.txt）", L"*.tsv;*.csv;*.txt"},
+        {L"所有檔案", L"*.*"},
+    };
+    CoTaskPath path;
+    const Picked picked = PickFile(m_hwnd, L"匯入自訂詞", filters, static_cast<UINT>(std::size(filters)), path);
+    m_pickingUserWords = false;
+    if (!m_hwnd || picked == Picked::Cancelled) {
+        // The window closed while the picker was open, or the user cancelled.
+        return;
+    }
+    if (picked != Picked::File) {
+        ShowShuangpinError(L"無法匯入自訂詞", picked == Picked::NoDialog ? L"無法開啟檔案選擇視窗。" : L"無法讀取這個檔案。");
+        return;
+    }
+    if (sj_user_words_import_file(m_userWords.get(), reinterpret_cast<uint16_t const*>(path.p))) {
+        PreviewUserWordsImport();
+        UpdateUserWords();
+    }
+}
+
+// Shows what adding the file would do. It is added only by the button of this dialog that says so.
+winrt::fire_and_forget MainWindow::PreviewUserWordsImport() {
+    if (m_dialogOpen || !m_rootGrid.XamlRoot()) {
+        sj_user_words_import_cancel(m_userWords.get());
+        co_return;
+    }
+    m_dialogOpen = true;
+    auto weak = weak_from_this();
+
+    auto how = [weak](int) {
+        auto self = weak.lock();
+        if (!self || !self->m_import.dialog) {
+            return;
+        }
+        // The choices are in the order of SJ_IMPORT_FORMAT_* and SJ_IMPORT_COLS_*.
+        sj_user_words_import_how(
+            self->m_userWords.get(),
+            static_cast<uint32_t>(self->m_import.format.SelectedIndex()),
+            static_cast<uint32_t>(self->m_import.columns.SelectedIndex()));
+        self->UpdateUserWords();
+    };
+    auto text = [](wchar_t const* id) {
+        muxc::TextBlock tb;
+        muxa::AutomationProperties::SetAutomationId(tb, id);
+        tb.FontFamily(FontText());
+        tb.FontSize(14.0);
+        tb.TextWrapping(mux::TextWrapping::Wrap);
+        tb.Visibility(mux::Visibility::Collapsed);
+        return tb;
+    };
+
+    ImportControls c;
+    c.format = MakeCombo(357, L"格式", {L"自動", L"TSV", L"CSV"}, 0, how);
+    c.format.Header(winrt::box_value(L"格式"));
+    c.columns = MakeCombo(358, L"欄位順序", {L"自動", L"讀音在前", L"詞在前"}, 0, how);
+    c.columns.Header(winrt::box_value(L"欄位順序"));
+    c.looking = muxc::ProgressBar();
+    muxa::AutomationProperties::SetAutomationId(c.looking, L"362");
+    muxa::AutomationProperties::SetName(c.looking, L"處理中");
+    c.looking.IsIndeterminate(true);
+    c.summary = text(L"359");
+    muxa::AutomationProperties::SetLiveSetting(c.summary, muxap::AutomationLiveSetting::Polite);
+    c.note = text(L"360");
+    muxa::AutomationProperties::SetLiveSetting(c.note, muxap::AutomationLiveSetting::Polite);
+    c.rows = text(L"361");
+    c.rows.FontSize(12.0);
+    c.rows.Visibility(mux::Visibility::Visible);
+    c.rowsScroller = muxc::ScrollViewer();
+    c.rowsScroller.MaxHeight(180.0);
+    c.rowsScroller.Content(c.rows);
+
+    muxc::StackPanel choices;
+    choices.Orientation(muxc::Orientation::Horizontal);
+    choices.Spacing(12.0);
+    choices.Children().Append(c.format);
+    choices.Children().Append(c.columns);
+
+    muxc::StackPanel body;
+    body.Spacing(12.0);
+    body.MinWidth(400.0);
+    body.Children().Append(choices);
+    body.Children().Append(c.looking);
+    body.Children().Append(c.summary);
+    body.Children().Append(c.note);
+    body.Children().Append(c.rowsScroller);
+
+    muxc::ContentDialog dlg;
+    dlg.XamlRoot(m_rootGrid.XamlRoot());
+    dlg.Language(L"zh-TW");
+    dlg.FontFamily(FontText());
+    dlg.Title(winrt::box_value(L"匯入自訂詞"));
+    dlg.Content(body);
+    dlg.PrimaryButtonText(L"確認匯入");
+    dlg.IsPrimaryButtonEnabled(false);
+    dlg.CloseButtonText(L"取消");
+    dlg.DefaultButton(muxc::ContentDialogButton::Primary);
+    c.dialog = dlg;
+    m_import = c;
+    UpdateUserWordsImport();
+
+    auto res = muxc::ContentDialogResult::None;
+    try {
+        res = co_await dlg.ShowAsync();
+    } catch (...) {
+        // Not shown, or closed with the window: not a yes.
+    }
+    auto self = weak.lock();
+    if (!self) {
+        co_return;
+    }
+    self->m_dialogOpen = false;
+    self->m_import = ImportControls{};
+    if (res != muxc::ContentDialogResult::Primary || !sj_user_words_import_confirm(self->m_userWords.get())) {
+        sj_user_words_import_cancel(self->m_userWords.get());
+    }
+    self->UpdateUserWords();
+}
+
+void MainWindow::UpdateUserWordsImport() {
+    if (!m_import.dialog) {
+        return;
+    }
+    SjUserWords* words = m_userWords.get();
+    const uint32_t state = sj_user_words_import_state(words);
+    if (!(state & SJ_IMPORT_OPEN)) {
+        m_import.dialog.Hide(); // the page is left
+        return;
+    }
+    m_import.format.IsEnabled((state & SJ_IMPORT_HAS_FILE) != 0);
+    m_import.columns.IsEnabled((state & SJ_IMPORT_HAS_FILE) != 0);
+    // Not collapsed: the texts below it would jump with every choice.
+    m_import.looking.Opacity((state & SJ_IMPORT_LOOKING) ? 1.0 : 0.0);
+    m_import.dialog.IsPrimaryButtonEnabled((state & SJ_IMPORT_CAN_CONFIRM) != 0);
+    SayText(m_import.summary, UserWordsText(words, SJ_USER_WORDS_TEXT_IMPORT_SUMMARY).value_or(winrt::hstring{}));
+    SayText(m_import.note, UserWordsText(words, SJ_USER_WORDS_TEXT_IMPORT_NOTE).value_or(winrt::hstring{}));
+    std::wstring rows;
+    for (uint64_t i = 0;; ++i) {
+        auto row = UserWordsText(words, SJ_USER_WORDS_TEXT_IMPORT_ROW, i);
+        if (!row) {
+            break;
+        }
+        rows += *row;
+        rows += L'\n';
+    }
+    if (auto more = UserWordsText(words, SJ_USER_WORDS_TEXT_IMPORT_MORE)) {
+        rows += *more;
+    }
+    m_import.rows.Text(rows);
+    m_import.rowsScroller.Visibility(rows.empty() ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+}
+
+// docs/spec/windows-tip.md §7.
+mux::UIElement MainWindow::BuildPage7Inspect() {
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+
+    muxc::StackPanel root;
+    root.Padding({32.0, 20.0, 32.0, 32.0});
+    root.Spacing(6.0);
+    root.MaxWidth(820.0);
+    root.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+
+    root.Children().Append(MakePageTitle(L"詞彙排序查詢"));
+
+    {
+        auto box = [weak](wchar_t const* id, wchar_t const* name, wchar_t const* hint) {
+            muxc::TextBox tb;
+            muxa::AutomationProperties::SetAutomationId(tb, id);
+            muxa::AutomationProperties::SetName(tb, name);
+            tb.PlaceholderText(hint);
+            tb.FontFamily(FontText());
+            tb.VerticalAlignment(mux::VerticalAlignment::Center);
+            tb.KeyDown([weak](auto&&, mux::Input::KeyRoutedEventArgs const& e) {
+                auto self = weak.lock();
+                if (self && e.Key() == winrt::Windows::System::VirtualKey::Enter && !e.KeyStatus().WasKeyDown) {
+                    e.Handled(true);
+                    self->AskInspect();
+                }
+            });
+            return tb;
+        };
+        m_ctrls.inQuery = box(L"364", L"查詢詞或注音", L"查詢詞或注音");
+        m_ctrls.inLeft = box(L"365", L"前文", L"前文一兩個字（可不填）");
+
+        muxc::Button askBtn;
+        muxa::AutomationProperties::SetAutomationId(askBtn, L"366");
+        askBtn.Content(winrt::box_value(L"查詢"));
+        askBtn.FontFamily(FontText());
+        TryApplyAccentButtonStyle(askBtn);
+        askBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->AskInspect();
+            }
+        });
+
+        muxc::TextBlock more;
+        more.Text(
+            L"同一個讀音的詞，分數高的排在前面（負數越接近 0 越高）。\n\n"
+            L"原始分數：詞庫或自訂詞原來的分數，還沒加上其他規則。\n"
+            L"分數：加上選字記憶與其他規則之後，實際用來排序的分數。\n"
+            L"記憶強度：你選過這個詞留下的記憶，太久沒用會慢慢變淡。\n"
+            L"前文：填了的話，你在同樣前文後面選過的詞也會算進來。\n\n"
+            L"這裡列的是單獨打這個讀音時的排序。打一整句時還要看前後的詞，結果可能不同。");
+        more.FontFamily(FontText());
+        more.TextWrapping(mux::TextWrapping::Wrap);
+        more.MaxWidth(360.0);
+        muxc::Flyout flyout;
+        flyout.Content(more);
+        muxc::FontIcon icon;
+        icon.Glyph(L"\uE946");
+        icon.FontSize(14.0);
+        muxc::Button infoBtn;
+        muxa::AutomationProperties::SetAutomationId(infoBtn, L"367");
+        muxa::AutomationProperties::SetName(infoBtn, L"說明");
+        infoBtn.Content(icon);
+        infoBtn.Flyout(flyout);
+
+        muxc::Grid line;
+        line.ColumnSpacing(8.0);
+        const mux::GridLength widths[] = {
+            {3.0, mux::GridUnitType::Star}, {2.0, mux::GridUnitType::Star}, {1.0, mux::GridUnitType::Auto}, {1.0, mux::GridUnitType::Auto}};
+        const mux::FrameworkElement parts[] = {m_ctrls.inQuery, m_ctrls.inLeft, askBtn, infoBtn};
+        for (int i = 0; i < 4; ++i) {
+            muxc::ColumnDefinition column;
+            column.Width(widths[i]);
+            line.ColumnDefinitions().Append(column);
+            muxc::Grid::SetColumn(parts[i], i);
+            line.Children().Append(parts[i]);
+        }
+        root.Children().Append(MakeCard(line));
+    }
+
+    {
+        muxc::ProgressBar asking;
+        muxa::AutomationProperties::SetAutomationId(asking, L"369");
+        muxa::AutomationProperties::SetName(asking, L"處理中");
+        asking.IsIndeterminate(true);
+        asking.Margin({4.0, 4.0, 4.0, 0.0});
+        asking.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.inAsking = asking;
+        root.Children().Append(asking);
+
+        muxc::TextBlock message;
+        muxa::AutomationProperties::SetAutomationId(message, L"368");
+        muxa::AutomationProperties::SetLiveSetting(message, muxap::AutomationLiveSetting::Polite);
+        message.FontFamily(FontText());
+        message.FontSize(14.0);
+        message.TextWrapping(mux::TextWrapping::Wrap);
+        message.Margin({4.0, 4.0, 4.0, 0.0});
+        message.Visibility(mux::Visibility::Collapsed);
+        m_ctrls.inMessage = message;
+        root.Children().Append(message);
+
+        muxc::StackPanel found;
+        found.Spacing(6.0);
+        m_ctrls.inFound = found;
+        root.Children().Append(found);
+    }
+
+    m_ctrls.inCards = m_cardPanels.size();
+    m_ctrls.inSubtitles = m_themedSubtitles.size();
+    return root;
+}
+
+void MainWindow::AskInspect() {
+    const winrt::hstring query = m_ctrls.inQuery.Text();
+    const winrt::hstring left = m_ctrls.inLeft.Text();
+    sj_inspect_ask(
+        m_inspect.get(),
+        reinterpret_cast<uint16_t const*>(query.c_str()),
+        query.size(),
+        reinterpret_cast<uint16_t const*>(left.c_str()),
+        left.size());
+    StartInspectJob();
+    ShowInspect();
+}
+
+// As StartUserWordsJob.
+void MainWindow::StartInspectJob() {
+    SjInspectJob* job = sj_inspect_take_job(m_inspect.get());
+    if (!job) {
+        return;
+    }
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    auto dispatcher = m_dispatcher;
+    try {
+        std::thread([weak, dispatcher, job]() {
+            auto reply = std::make_shared<InspectReply>(sj_inspect_run(job));
+            dispatcher.TryEnqueue([weak, reply]() {
+                auto self = weak.lock();
+                if (self && self->m_inspect) {
+                    sj_inspect_take(self->m_inspect.get(), reply->Release());
+                    self->ShowInspect();
+                }
+            });
+        }).detach();
+    } catch (std::system_error const&) {
+        // There is no thread for it: the same as no answer.
+        sj_inspect_take(m_inspect.get(), sj_inspect_give_up(job));
+    }
+}
+
+void MainWindow::ShowInspect() {
+    if (m_activePage != kInspectPage || !m_ctrls.inFound) {
+        return;
+    }
+    SjInspect* inspect = m_inspect.get();
+    m_ctrls.inAsking.Visibility(sj_inspect_is_asking(inspect) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    SayText(m_ctrls.inMessage, InspectText(inspect, SJ_INSPECT_TEXT_MESSAGE).value_or(winrt::hstring{}));
+
+    auto found = m_ctrls.inFound.Children();
+    found.Clear();
+    m_cardPanels.erase(m_cardPanels.begin() + static_cast<std::ptrdiff_t>(m_ctrls.inCards), m_cardPanels.end());
+    m_themedSubtitles.erase(m_themedSubtitles.begin() + static_cast<std::ptrdiff_t>(m_ctrls.inSubtitles), m_themedSubtitles.end());
+
+    for (uint32_t i = 0;; ++i) {
+        auto notice = InspectText(inspect, SJ_INSPECT_TEXT_NOTICE, 0, 0, i);
+        if (!notice) {
+            break;
+        }
+        muxc::InfoBar bar;
+        bar.Severity(muxc::InfoBarSeverity::Informational);
+        bar.IsClosable(false);
+        bar.FontFamily(FontText());
+        bar.Message(*notice);
+        bar.IsOpen(true);
+        found.Append(bar);
+    }
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    const uint32_t groups = sj_inspect_groups(inspect);
+    for (uint32_t group = 0; group < groups; ++group) {
+        muxc::TextBlock reading;
+        reading.Text(InspectText(inspect, SJ_INSPECT_TEXT_READING, group).value_or(winrt::hstring{}));
+        reading.FontFamily(FontText());
+        reading.FontSize(14.0);
+        reading.FontWeight(mut::FontWeights::SemiBold());
+        reading.Margin({4.0, 10.0, 4.0, 0.0});
+        muxa::AutomationProperties::SetHeadingLevel(reading, muxap::AutomationHeadingLevel::Level2);
+        found.Append(reading);
+
+        muxc::StackPanel panel;
+        panel.Spacing(10.0);
+        const uint32_t rows = sj_inspect_rows(inspect, group);
+        const uint32_t first = std::min(rows, kInspectRowsAtFirst);
+        ShowInspectRows(panel, group, 0, first);
+        if (first < rows) {
+            muxc::Button moreBtn;
+            moreBtn.Content(winrt::box_value(winrt::hstring(L"再列出 " + std::to_wstring(rows - first) + L" 個")));
+            moreBtn.FontFamily(FontText());
+            // The answer is still the one these rows are of: another one builds all of them anew, and this button goes.
+            moreBtn.Click([weak, panel = winrt::make_weak(panel), group, first, rows](auto&&, auto&&) {
+                auto self = weak.lock();
+                auto rest = panel.get();
+                if (self && rest) {
+                    rest.Children().RemoveAtEnd();
+                    self->ShowInspectRows(rest, group, first, rows);
+                }
+            });
+            panel.Children().Append(moreBtn);
+        }
+        found.Append(MakeCard(panel));
+    }
+}
+
+void MainWindow::ShowInspectRows(muxc::StackPanel const& panel, uint32_t group, uint32_t from, uint32_t to) {
+    for (uint32_t row = from; row < to; ++row) {
+        panel.Children().Append(MakeInspectRow(group, row));
+    }
+}
+
+mux::UIElement MainWindow::MakeInspectRow(uint32_t group, uint32_t row) {
+    SjInspect* inspect = m_inspect.get();
+    auto text = [&](uint32_t which) { return InspectText(inspect, which, group, row).value_or(winrt::hstring{}); };
+    auto secondary = [this](muxc::TextBlock const& tb) {
+        tb.FontFamily(FontText());
+        tb.FontSize(12.0);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { tb.Foreground(br); }
+        m_themedSubtitles.push_back(tb);
+    };
+
+    muxc::Grid grid;
+    grid.ColumnSpacing(12.0);
+    const std::pair<mux::GridLength, double> columns[] = {
+        {{1.0, mux::GridUnitType::Auto}, 28.0}, {{1.0, mux::GridUnitType::Auto}, 116.0}, {{1.0, mux::GridUnitType::Star}, 0.0}};
+    for (auto const& [width, least] : columns) {
+        muxc::ColumnDefinition column;
+        column.Width(width);
+        column.MinWidth(least);
+        grid.ColumnDefinitions().Append(column);
+    }
+
+    muxc::TextBlock rank;
+    rank.Text(text(SJ_INSPECT_TEXT_RANK));
+    secondary(rank);
+    rank.Margin({0.0, 3.0, 0.0, 0.0});
+    muxc::Grid::SetColumn(rank, 0);
+    grid.Children().Append(rank);
+
+    muxc::TextBlock word;
+    word.Text(text(SJ_INSPECT_TEXT_WORD));
+    word.FontFamily(FontText());
+    word.FontSize(14.0);
+    muxc::Grid::SetColumn(word, 1);
+    grid.Children().Append(word);
+
+    std::vector<winrt::hstring> labels{text(SJ_INSPECT_TEXT_SOURCE)};
+    for (uint32_t i = 0;; ++i) {
+        auto label = InspectText(inspect, SJ_INSPECT_TEXT_BADGE, group, row, i);
+        if (!label) {
+            break;
+        }
+        labels.push_back(*label);
+    }
+    muxc::StackPanel why;
+    why.Spacing(4.0);
+    for (size_t i = 0; i < labels.size(); i += kInspectLabelsInALine) {
+        muxc::StackPanel line;
+        line.Orientation(muxc::Orientation::Horizontal);
+        line.Spacing(6.0);
+        for (size_t k = i; k < std::min(labels.size(), i + kInspectLabelsInALine); ++k) {
+            muxc::TextBlock label;
+            label.Text(labels[k]);
+            label.FontFamily(FontText());
+            label.FontSize(12.0);
+            muxc::Border badge;
+            badge.Padding({6.0, 1.0, 6.0, 2.0});
+            badge.CornerRadius({4.0, 4.0, 4.0, 4.0});
+            badge.BorderThickness({1.0, 1.0, 1.0, 1.0});
+            if (auto bg = ThemeBrush(L"CardBackgroundFillColorDefaultBrush")) { badge.Background(bg); }
+            if (auto stroke = ThemeBrush(L"CardStrokeColorDefaultBrush")) { badge.BorderBrush(stroke); }
+            m_cardPanels.push_back(badge);
+            badge.Child(label);
+            line.Children().Append(badge);
+        }
+        why.Children().Append(line);
+    }
+    muxc::TextBlock detail;
+    detail.Text(text(SJ_INSPECT_TEXT_DETAIL));
+    detail.TextWrapping(mux::TextWrapping::Wrap);
+    secondary(detail);
+    why.Children().Append(detail);
+    muxc::Grid::SetColumn(why, 2);
+    grid.Children().Append(why);
+    return grid;
 }
 
 void MainWindow::StartUpdateCheck() {

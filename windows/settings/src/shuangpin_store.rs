@@ -135,7 +135,7 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::{import, installed_name, reset};
+pub(crate) use imp::{import, installed_name, open_source, read_bounded, reset};
 
 #[cfg(windows)]
 mod imp {
@@ -144,6 +144,7 @@ mod imp {
     use crate::pipeio;
     use crate::reg;
     use shanjie_win_proto::ids::IDS;
+    use shanjie_win_proto::wipe::Zeroed;
     use std::path::{Path, PathBuf};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
@@ -221,15 +222,15 @@ mod imp {
         p.starts_with(&prefix) && p[4] < 128 && (p[4] as u8).is_ascii_alphabetic() && p[5] == u16::from(b':') && p[6] == BACKSLASH
     }
 
-    /// Size `1..=65536`, then reads at most 65537 bytes: 0 bytes or more than 65536 refuses.
-    fn read_bounded(h: HANDLE) -> Result<Vec<u8>, ImportError> {
+    /// Size `1..=max`, then reads at most `max + 1` bytes: 0 bytes or more than `max` refuses. Zeroed: the words of the user are read with it too.
+    pub(crate) fn read_bounded(h: HANDLE, max: usize) -> Result<Zeroed<Vec<u8>>, ImportError> {
         let mut size = 0i64;
         // SAFETY: valid handle and out pointer.
         unsafe { GetFileSizeEx(h, &mut size) }.map_err(|_| ImportError::Unreadable)?;
-        if !(1..=MAX_BYTES as i64).contains(&size) {
+        if !(1..=max as i64).contains(&size) {
             return Err(ImportError::Size);
         }
-        let mut buf = vec![0u8; MAX_BYTES + 1];
+        let mut buf = Zeroed::new(vec![0u8; max + 1]);
         let mut total = 0usize;
         while total < buf.len() {
             let mut n = 0u32;
@@ -240,7 +241,7 @@ mod imp {
             }
             total += n as usize;
         }
-        if total == 0 || total > MAX_BYTES {
+        if total == 0 || total > max {
             return Err(ImportError::Size);
         }
         buf.truncate(total);
@@ -254,6 +255,15 @@ mod imp {
 
     /// SEC-03: reads the picked file (path already validated) through the two-stage reparse-aware open.
     fn read_source(path: &[u16]) -> Result<Vec<u8>, ImportError> {
+        let bytes = read_bounded(open_source(path)?.0, MAX_BYTES)?.into_inner();
+        if !validate_scheme(&bytes) {
+            return Err(ImportError::Invalid);
+        }
+        Ok(bytes)
+    }
+
+    /// SEC-03: opens a file the user picked (path already validated) for reading, in two stages.
+    pub(crate) fn open_source(path: &[u16]) -> Result<OwnedHandle, ImportError> {
         let w = nul_terminated(path);
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         // Stage 1: metadata-only probe (no symlink followed, no SMB, no cloud hydration).
@@ -282,11 +292,7 @@ mod imp {
         if !final_path_is_local_drive(h.0) {
             return Err(ImportError::BadPath);
         }
-        let bytes = read_bounded(h.0)?;
-        if !validate_scheme(&bytes) {
-            return Err(ImportError::Invalid);
-        }
-        Ok(bytes)
+        Ok(h)
     }
 
     fn dir_ok(h: &OwnedHandle, sids: Option<&CallerSids>) -> bool {
@@ -540,7 +546,7 @@ mod imp {
         if !file_ok(&h, &p.sids) {
             return None;
         }
-        let bytes = read_bounded(h.0).ok()?;
+        let bytes = read_bounded(h.0, MAX_BYTES).ok()?.into_inner();
         validate_scheme(&bytes).then_some(bytes)
     }
 
@@ -625,7 +631,7 @@ mod imp {
             assert_eq!(f.import(&src).expect("import").as_deref(), Some("微軟雙拼.json"));
             let w = wide_nul(&f.dat()).unwrap();
             let h = create(&w, GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, None).expect("host flags open the file");
-            assert_eq!(read_bounded(h.0).expect("read"), SHANJIE_JSON.as_bytes(), "byte-for-byte the imported file");
+            assert_eq!(read_bounded(h.0, MAX_BYTES).ok().expect("read").as_slice(), SHANJIE_JSON.as_bytes(), "byte-for-byte the imported file");
             drop(h);
             let s = f.reg_settings();
             assert_eq!((s.shuangpin_scheme, s.shuangpin_custom_gen), (2, 1));

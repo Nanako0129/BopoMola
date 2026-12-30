@@ -729,8 +729,10 @@ struct PipePort<'a> {
 }
 
 impl Port for PipePort<'_> {
-    fn read_frame(&mut self, within: Option<Duration>) -> Option<Vec<u8>> {
-        self.p.read_frame(within.and_then(soon)).ok()
+    fn read_frame(&mut self, within: Option<Duration>, allow_import: bool) -> Option<Vec<u8>> {
+        let deadline = within.and_then(soon);
+        // Any failure ends the connection, so how many bytes came before it does not matter here.
+        proto::read_frame_allowing_import(allow_import, pipeio::ERR_BAD_DATA, |buf| self.p.read_exact(buf, deadline).map_err(|code| (code, 0))).ok()
     }
 
     fn write(&mut self, frame: &[u8]) -> bool {

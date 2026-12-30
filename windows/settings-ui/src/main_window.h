@@ -40,6 +40,7 @@ private:
     winrt::Microsoft::UI::Xaml::UIElement BuildPage4Diagnostics();
     winrt::Microsoft::UI::Xaml::UIElement BuildPage5About();
     winrt::Microsoft::UI::Xaml::UIElement BuildPage6UserWords();
+    winrt::Microsoft::UI::Xaml::UIElement BuildPage7Inspect();
 
     // UI helpers
     winrt::Microsoft::UI::Xaml::Controls::TextBlock MakePageTitle(std::wstring_view text);
@@ -105,6 +106,17 @@ private:
     void StartUserWordsJob();
     bool LeaveUserWords(int destination);
     winrt::fire_and_forget ConfirmUserWords();
+    void AddUserWord();
+    void PickUserWordsFile();
+    winrt::fire_and_forget PreviewUserWordsImport();
+    void UpdateUserWordsImport();
+
+    // 詞彙排序查詢, page 7. What it shows is decided behind m_inspect (windows/settings/src/inspect.rs).
+    void AskInspect();
+    void StartInspectJob();
+    void ShowInspect();
+    void ShowInspectRows(winrt::Microsoft::UI::Xaml::Controls::StackPanel const& panel, uint32_t group, uint32_t from, uint32_t to);
+    winrt::Microsoft::UI::Xaml::UIElement MakeInspectRow(uint32_t group, uint32_t row);
 
     // Async dialogs & background tasks
     winrt::fire_and_forget RunClearLearningFlow();
@@ -134,6 +146,7 @@ private:
     AppState m_state;
     InAppUpdateProgress m_inAppUpdate;
     UserWordsPtr m_userWords;
+    InspectPtr m_inspect;
     // Where the user wants to go from page 6 while it still waits for something: a page, or kCloseWindow.
     std::optional<int> m_leaveUserWordsTo;
     int m_activePage = -1;
@@ -144,9 +157,22 @@ private:
     bool m_pendingInAppUpdate = false;
     bool m_dialogOpen = false;
     bool m_importingShuangpin = false;
+    bool m_pickingUserWords = false;
     // Set when "恢復預設" could not delete every custom scheme file: keeps the reset button enabled for a retry.
     bool m_shuangpinResetIncomplete = false;
     bool m_subclassed = false;
+
+    // The dialog of a file of words, while it is open.
+    struct ImportControls {
+        winrt::Microsoft::UI::Xaml::Controls::ContentDialog dialog{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox format{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox columns{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ProgressBar looking{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock summary{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock note{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ScrollViewer rowsScroller{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock rows{nullptr};
+    } m_import;
 
     // Theme-tracked elements for the currently built page
     std::vector<winrt::Microsoft::UI::Xaml::Controls::Border> m_cardPanels;
@@ -258,6 +284,21 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::ProgressBar uwLeaving{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock uwMessage{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button uwClearBtn{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Border uwEntryCard{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBox uwWord{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBox uwReading{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Button uwAddBtn{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Button uwImportBtn{nullptr};
+
+        // Page 7
+        winrt::Microsoft::UI::Xaml::Controls::TextBox inQuery{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBox inLeft{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ProgressBar inAsking{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock inMessage{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::StackPanel inFound{nullptr};
+        // How many of m_cardPanels and m_themedSubtitles are of the page itself; those after them are of inFound.
+        size_t inCards = 0;
+        size_t inSubtitles = 0;
     } m_ctrls;
 };
 

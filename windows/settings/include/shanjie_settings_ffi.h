@@ -226,6 +226,32 @@ void sj_user_words_clear(SjUserWords* h);
 // The answer to the confirmation. Nothing happens when there is none, or none any more.
 void sj_user_words_answer(SjUserWords* h, int32_t yes);
 
+// 加入 was clicked with these two in the boxes; what came of it is SJ_USER_WORDS_TEXT_MESSAGE.
+void sj_user_words_add(SjUserWords* h, const uint16_t* word, uint32_t word_len, const uint16_t* reading, uint32_t reading_len);
+// 1, once, after that word was added: the boxes can be cleared.
+int32_t sj_user_words_take_added(SjUserWords* h);
+
+// A file of words was picked, by its whole path (ends with a NUL). 1: it is going to be looked at, and its dialog can be shown. Nothing is added before
+// sj_user_words_import_confirm.
+int32_t sj_user_words_import_file(SjUserWords* h, const uint16_t* path);
+// How it is to be read was chosen; it is looked at again.
+#define SJ_IMPORT_FORMAT_AUTO 0u
+#define SJ_IMPORT_FORMAT_TSV 1u
+#define SJ_IMPORT_FORMAT_CSV 2u
+#define SJ_IMPORT_COLS_AUTO 0u
+#define SJ_IMPORT_COLS_READING_WORD 1u
+#define SJ_IMPORT_COLS_WORD_READING 2u
+void sj_user_words_import_how(SjUserWords* h, uint32_t format, uint32_t col_order);
+// 確認匯入 was clicked. 1: the words are going to be added, and the dialog is over.
+int32_t sj_user_words_import_confirm(SjUserWords* h);
+// The dialog was closed in any other way. What was read of the file is zeroed.
+void sj_user_words_import_cancel(SjUserWords* h);
+#define SJ_IMPORT_OPEN 1u         // there is a file, and its dialog is shown
+#define SJ_IMPORT_LOOKING 2u      // it is being looked at
+#define SJ_IMPORT_HAS_FILE 4u     // it could be read, so how can be chosen
+#define SJ_IMPORT_CAN_CONFIRM 8u  // it has new words, and there is room for them
+uint32_t sj_user_words_import_state(SjUserWords* h);
+
 // The job to run now, once; NULL when there is none.
 SjUserWordsJob* sj_user_words_take_job(SjUserWords* h);
 // Runs a job, which takes seconds at most, and frees it. Any thread.
@@ -242,6 +268,7 @@ void sj_user_words_reply_free(SjUserWordsReply* reply);
 #define SJ_USER_WORDS_CAN_CHANGE 4u  // the buttons of the notices can be clicked
 #define SJ_USER_WORDS_CAN_CLEAR 8u   // 清除自訂詞… can be clicked
 #define SJ_USER_WORDS_LEAVING 16u    // sj_user_words_leave gave 0, and what it waits for is not over
+#define SJ_USER_WORDS_CAN_ADD 32u    // 加入 and 匯入… can be clicked
 uint32_t sj_user_words_state(SjUserWords* h);
 
 #define SJ_USER_WORDS_TEXT_SUMMARY 0u        // beside the name on the page 選字記憶
@@ -254,6 +281,10 @@ uint32_t sj_user_words_state(SjUserWords* h);
 #define SJ_USER_WORDS_TEXT_CONFIRM_TITLE 7u  // NULL when nothing is to be confirmed
 #define SJ_USER_WORDS_TEXT_CONFIRM_BODY 8u
 #define SJ_USER_WORDS_TEXT_CONFIRM_BUTTON 9u
+#define SJ_USER_WORDS_TEXT_IMPORT_SUMMARY 10u  // the numbers of the file, or why there are none; NULL without a file
+#define SJ_USER_WORDS_TEXT_IMPORT_NOTE 11u     // why it cannot be added, when it could be read
+#define SJ_USER_WORDS_TEXT_IMPORT_ROW 12u      // `of`: the index of a row that is not taken; NULL after the last one that is named
+#define SJ_USER_WORDS_TEXT_IMPORT_MORE 13u     // that there are more of them
 // UTF-16, `*len` units and no NUL; NULL when there is no such text. Valid until the next call with `h`: copy it at once, and only into what is shown.
 const uint16_t* sj_user_words_text(SjUserWords* h, uint32_t which, uint64_t of, uint32_t* len);
 
@@ -279,6 +310,47 @@ const SjUserWordsEdit* sj_user_words_edits(SjUserWords* h, uint32_t* count);
 
 // Where the keyboard should go now that a removal took the button it was on, once: 0 nowhere, 1 to the button of `*row`, 2 to the search.
 uint32_t sj_user_words_take_focus(SjUserWords* h, uint64_t* row);
+
+// ---- 詞彙排序查詢 (docs/spec/windows-tip.md §7): how the words of a reading are ranked, and why ----
+//
+// Read-only. SjInspect belongs to the UI thread and never waits: as with SjUserWords, take the job after sj_inspect_ask, run it on another thread, and give
+// the reply back. All functions take NULL.
+typedef struct SjInspect SjInspect;
+typedef struct SjInspectJob SjInspectJob;
+typedef struct SjInspectReply SjInspectReply;
+
+// Freeing it zeroes every word in it.
+SjInspect* sj_inspect_new(void);
+void sj_inspect_free(SjInspect* h);
+
+// 查詢 was clicked. `query`: a word or a reading. `left`: the text before it, or nothing. An earlier question is given up.
+void sj_inspect_ask(SjInspect* h, const uint16_t* query, uint32_t query_len, const uint16_t* left, uint32_t left_len);
+// The page is left: nothing of it is kept.
+void sj_inspect_clear(SjInspect* h);
+
+// As sj_user_words_take_job, _run, _give_up, _take and _reply_free.
+SjInspectJob* sj_inspect_take_job(SjInspect* h);
+SjInspectReply* sj_inspect_run(SjInspectJob* job);
+SjInspectReply* sj_inspect_give_up(SjInspectJob* job);
+void sj_inspect_take(SjInspect* h, SjInspectReply* reply);
+void sj_inspect_reply_free(SjInspectReply* reply);
+
+// 1 while an answer is awaited.
+int32_t sj_inspect_is_asking(SjInspect* h);
+// The readings that were found, and the words of one of them, the first one ranked highest.
+uint32_t sj_inspect_groups(SjInspect* h);
+uint32_t sj_inspect_rows(SjInspect* h, uint32_t group);
+
+#define SJ_INSPECT_TEXT_MESSAGE 0u  // in place of the words
+#define SJ_INSPECT_TEXT_NOTICE 1u   // `index`: from the top; NULL after the last one
+#define SJ_INSPECT_TEXT_READING 2u  // `group`
+#define SJ_INSPECT_TEXT_RANK 3u     // `group`, `row`; so are the next ones
+#define SJ_INSPECT_TEXT_WORD 4u
+#define SJ_INSPECT_TEXT_SOURCE 5u
+#define SJ_INSPECT_TEXT_BADGE 6u    // `index`: a rule that had a part in the place; NULL after the last one
+#define SJ_INSPECT_TEXT_DETAIL 7u   // the scores, how strong the memory is, and the day of the last use
+// As sj_user_words_text.
+const uint16_t* sj_inspect_text(SjInspect* h, uint32_t which, uint32_t group, uint32_t row, uint32_t index, uint32_t* len);
 
 #ifdef __cplusplus
 }

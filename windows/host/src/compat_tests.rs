@@ -396,7 +396,7 @@ impl Conn {
 
     /// A DLL that speaks the current protocol and is of another build.
     fn of_another_build() -> Conn {
-        Conn { same_build: false, ..Conn::new(WireVer::V20) }
+        Conn { same_build: false, ..Conn::new(WireVer::V21) }
     }
 
     fn raw(self, k: Key) -> Out {
@@ -448,11 +448,11 @@ impl Conn {
     }
 }
 
-const OLD_VERS: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
+const OLD_VERS: [WireVer; 5] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20];
 type Features = (bool, u8, u8, bool, bool, bool);
-/// These settings as an old DLL needs them, whatever the user's are.
-fn for_old(ver: WireVer) -> Features {
-    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19), false, false)
+/// These settings as an old DLL needs them, whatever the user's are; but 1.4.0 knows the selection letters, `letters` as the user has them.
+fn for_old(ver: WireVer, letters: bool) -> Features {
+    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19 | WireVer::V20), letters && ver == WireVer::V20, false)
 }
 /// As the user set them: `user(menu, vertical)`.
 const MENU_HORIZONTAL: Features = (true, 0, 9, true, true, true);
@@ -467,34 +467,34 @@ fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
 fn the_six_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
-    let new = Conn::new(WireVer::V20);
+    let new = Conn::new(WireVer::V21);
     check(new.features() == MENU_HORIZONTAL, "a current connection has the user's settings");
     for ver in OLD_VERS {
         let old = Conn::new(ver);
-        check(old.features() == for_old(old.ver), "an old connection has what it can draw");
+        check(old.features() == for_old(old.ver, true), "an old connection has what it can draw");
         // Again and again, with a composition left open by the one before, or after it let go.
         old.keys("s u 3");
         check(new.features() == MENU_HORIZONTAL, "and leaves nothing behind for a current one");
         new.keys("s u 3 down");
-        check(old.features() == for_old(old.ver), "a takeover from an open window");
+        check(old.features() == for_old(old.ver, true), "a takeover from an open window");
         engine::release(old.me);
         check(new.features() == MENU_HORIZONTAL, "after a release");
-        check(old.features() == for_old(old.ver), "back to the old one");
+        check(old.features() == for_old(old.ver, true), "back to the old one");
         engine::drop_connection(old.me.conn);
         check(new.features() == MENU_HORIZONTAL, "after a dropped connection");
     }
     // The entry without a version (Linux, and Windows until the host passes one) is a current owner.
     let old = Conn::new(WireVer::V12);
     old.keys("s u 3");
-    let me = Conn::new(WireVer::V20).me;
+    let me = Conn::new(WireVer::V21).me;
     let auth = LearnAuth { write: false, read: true };
     let (Answer::Out(o), _) = engine::key_with_full_width(me, chr('`'), ClientPolicy::chat_desktop(), &[], auth, false) else { fail("the engine answers") };
     check(o.candidate_selected == 0 && o.preedit.is_empty(), "the symbol menu opens on the entry without a version");
     engine::release(me);
 }
 
-/// docs/spec/keys-and-composition.md §4.1.5: an old DLL takes the Ctrl marks of key scheme 1 and passes its Shift symbols on, whatever the user chose since.
-/// The core does the same for it, so no key is taken and then lost; a current connection has the user's choice.
+/// docs/spec/keys-and-composition.md §4.1.5: a DLL older than 1.4.0 takes the Ctrl marks of key scheme 1 and passes its Shift symbols on, whatever the user
+/// chose since. The core does the same for it, so no key is taken and then lost; a current connection, and one of 1.4.0, has the user's choice.
 #[test]
 fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
     let _s = session();
@@ -508,13 +508,14 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
     let marks = |c: &Conn| [one(c, "C+,"), one(c, "C+S+1"), one(c, "S+,")];
     let (yes, no) = (|s: &str| (true, s.to_string()), (false, String::new()));
     engine::apply_settings_in_place(&details);
-    let new = Conn::new(WireVer::V20);
+    let new = Conn::new(WireVer::V21);
     let users = [no.clone(), no.clone(), yes("，")];
     let schemes = [yes("，"), yes("！"), no.clone()];
     check(marks(&new) == users, "a current connection has the user's");
     for ver in OLD_VERS {
         let old = Conn::new(ver);
-        check(marks(&old) == schemes, "an old one has the key scheme's");
+        let chosen = if ver == WireVer::V20 { users.clone() } else { schemes.clone() };
+        check(marks(&old) == chosen, "an old one has the key scheme's, that of 1.4.0 the user's");
         check(marks(&new) == users, "and leaves nothing behind");
         // Chosen while the old connection owns the engine.
         old.keys("s u 3");
@@ -522,7 +523,7 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
         check(marks(&old) == schemes, "without the details");
         old.keys("s u 3");
         engine::apply_settings_in_place(&details);
-        check(marks(&old) == schemes, "and with them again");
+        check(marks(&old) == chosen, "and with them again");
         check(marks(&new) == users, "which the next current one gets");
         // Turned on under key scheme 0, the Ctrl marks reach an old owner as before.
         engine::apply_settings_in_place(&Settings { key_scheme: 0, ctrl_punct_mode: Some(1), ..user(false, true) });
@@ -542,7 +543,7 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
     let _s = session();
     let details = Settings { shift_punct: 1, ..user(true, false) };
     engine::apply_settings_in_place(&details);
-    let (other, new) = (Conn::of_another_build(), Conn::new(WireVer::V20));
+    let (other, new) = (Conn::of_another_build(), Conn::new(WireVer::V21));
     let marks = |c: &Conn| {
         ["C+,", "S+,"].map(|k| {
             c.clear();
@@ -589,7 +590,7 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
     engine::release(new.me);
 }
 
-/// docs/spec/keys-and-composition.md §4.1.6: an old DLL numbers its cells 1-9 whatever the core says, so `SelectionKeys` 1 changes nothing for it: each letter
+/// docs/spec/keys-and-composition.md §4.1.6: a DLL older than 1.4.0 numbers its cells 1-9 whatever the core says, so `SelectionKeys` 1 changes nothing for it: each letter
 /// does in an open window what it did, and no answer differs. The digits pick for both.
 #[test]
 fn the_selection_letters_pick_nothing_for_an_old_owner() {
@@ -609,14 +610,18 @@ fn the_selection_letters_pick_nothing_for_an_old_owner() {
     let picked = |(open, o): &(Out, Out), n: usize| o.candidate_selected < 0 && o.preedit == open.candidates[n];
     for key_scheme in [0, 1] {
         for vertical in [true, false] {
-            let new = Conn::new(WireVer::V20);
+            let new = Conn::new(WireVer::V21);
             for (n, letter) in "asdfghjkl".chars().enumerate() {
                 let digit = char::from(b'1' + n as u8);
                 set(key_scheme, vertical, 1);
                 let (by_letter, by_digit) = (run(&new, letter), run(&new, digit));
                 check(by_letter == by_digit && by_letter.0.candidate_keys == 1, "the letter is the digit for a current owner");
                 check(picked(&by_letter, n), "which picks its cell");
-                for ver in OLD_VERS {
+                let known = Conn::new(WireVer::V20);
+                let (by_letter, by_digit) = (run(&known, letter), run(&known, digit));
+                check(by_letter == by_digit && by_letter.0.candidate_keys == 1 && picked(&by_letter, n), "and for one of 1.4.0, which labels the cells so");
+                engine::release(known.me);
+                for ver in OLD_VERS.into_iter().filter(|v| *v != WireVer::V20) {
                     let old = Conn::new(ver);
                     set(key_scheme, vertical, 1);
                     let (on, digit_on) = (run(&old, letter), run(&old, digit));
@@ -661,7 +666,7 @@ fn a_dll_of_another_build_shows_every_window_the_keys_pick_from() {
         let s = Settings { key_scheme, layout, candidate_vertical, symbol_menu: true, selection_keys: 1, ..Settings::default() };
         let core = Direct::with_settings(&s);
         // SAFETY: a live engine of this thread.
-        check(unsafe { probe::owned_by(core.0, &s, OwnerDll { ver: WireVer::V20, same_build: false }) }, "the settings of a DLL of another build apply");
+        check(unsafe { probe::owned_by(core.0, &s, OwnerDll { ver: WireVer::V21, same_build: false }) }, "the settings of a DLL of another build apply");
         for _ in 0..1_500 {
             bits ^= bits << 13;
             bits ^= bits >> 7;
@@ -701,7 +706,7 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
     let _s = session();
     for ver in OLD_VERS {
         engine::apply_settings_in_place(&user(false, true));
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V21));
         // Both ways a setting is applied in place, in the middle of a composition of the old connection.
         for by_field in [false, true] {
             let set = |menu: bool, vertical: bool| {
@@ -720,11 +725,11 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
             check(!engine::client_config().candidate_vertical, "the config sent to clients is the user's");
             let w = old.keys("down");
             check(w.candidate_vertical == 1 && old.keys("tab").candidate_columns == 0, "the open composition stays vertical and does not expand");
-            check(old.features() == for_old(old.ver), "turning them on does not reach an old owner");
+            check(old.features() == for_old(old.ver, true), "turning them on does not reach an old owner, but for the letters of 1.4.0");
             check(new.features() == MENU_HORIZONTAL, "but does reach the next current one");
             old.keys("s u 3");
             set(false, true);
-            check(old.features() == for_old(old.ver), "turning them off changes nothing for an old owner");
+            check(old.features() == for_old(old.ver, false), "turning them off changes nothing else for an old owner");
             check(new.features() == VERTICAL, "and does for the next current one");
             // Another setting still reaches the old owner at once.
             old.keys("s u 3");
@@ -754,7 +759,7 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
     let shared = unsafe { engine::share(src.0) }.need("the tables are shared");
     let rebuilt = || engine::rebuild_from_shared(&shared, repo_root(), &cfg).need("a rebuilt engine");
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V21));
         // Parked behind a composition of the old connection, then promoted when it lets go.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -767,11 +772,11 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
         engine::release(old.me);
-        check(old.features() == for_old(old.ver), "an old connection finds its own in it");
+        check(old.features() == for_old(old.ver, true), "an old connection finds its own in it");
         // Installed at once while the old connection owns the engine with nothing composed: it has to take over again.
         engine::install_rebuilt(rebuilt(), &cfg);
         check(!probe::has_pending_eng() && probe::owner().is_none(), "the rebuilt engine is in and has no owner");
-        check(old.features() == for_old(old.ver), "the old connection takes over again");
+        check(old.features() == for_old(old.ver, true), "the old connection takes over again");
         // Parked while the old one composes, with other settings that change in place meanwhile.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -779,7 +784,7 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
         check(old.keys("down").candidate_vertical == 1, "still vertical");
         engine::release(old.me);
         check(new.features() == VERTICAL, "the promoted engine has the settings of now");
-        check(old.features() == for_old(old.ver), "and those of an old owner after it");
+        check(old.features() == for_old(old.ver, false), "and those of an old owner after it");
         // A rebuild that itself brings other settings, while the old one composes: they do not reach it.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -800,8 +805,8 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     let cfg = user(true, false);
     engine::apply_settings_in_place(&cfg);
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
-        for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V21));
+        for (to, from, want) in [(old, new, for_old(old.ver, true)), (new, old, MENU_HORIZONTAL)] {
             // The settings of the owner themselves.
             from.keys("s u 3");
             probe::FAIL_OWNER_SETTINGS.store(true, Ordering::SeqCst);
@@ -820,7 +825,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
             probe::FAIL_PROFILE.store(true, Ordering::SeqCst);
             let o = to.raw(chr('s'));
             check(!probe::FAIL_PROFILE.load(Ordering::SeqCst) && o.core_error && probe::owner().is_none(), "the profile switch fails");
-            check(from.features() == if from.ver.is_old() { for_old(from.ver) } else { MENU_HORIZONTAL }, "the other connection has its own settings");
+            check(from.features() == if from.ver.is_old() { for_old(from.ver, true) } else { MENU_HORIZONTAL }, "the other connection has its own settings");
             check(to.features() == want, "and so has this one");
             engine::update_in_place_field(|s| s.profile_mode = 0);
         }

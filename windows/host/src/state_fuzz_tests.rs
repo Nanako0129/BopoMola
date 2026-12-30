@@ -227,7 +227,7 @@ impl Trail {
     fn takes(&self, ver: WireVer, o: &Out) {
         self.need(proto::out_ok(o), "the answer passes the client's checks", Some(o));
         self.need(to_wire(ver, 1, &ServerMsg::Out(o.clone())).is_some(), "the answer can be sent", Some(o));
-        let letters = o.candidate_selected >= 0 && self.settings.selection_keys == 1 && self.settings.layout < 2 && !ver.is_old();
+        let letters = o.candidate_selected >= 0 && self.settings.selection_keys == 1 && self.settings.layout < 2 && ver.knows_v20_habits();
         self.need(o.candidate_keys == 0 || letters, "the letters are named only where they pick", Some(o));
         let between = |at: u32| o.preedit.get(at as usize).is_none_or(|u| !(0xDC00..0xE000).contains(u));
         let ends = [(o.cursor_utf16, 0), (o.english_run_utf16_start, o.english_run_utf16_len), (o.active_span_utf16_start, o.active_span_utf16_len), (o.unfinished_span_utf16_start, o.unfinished_span_utf16_len)];
@@ -243,7 +243,7 @@ fn every_answer_is_one_the_client_takes() {
     let (mut letters, mut old_client, mut other_layout) = (0u32, 0u32, 0u32);
     for seed in first..first + env("STATE_FUZZ_EPISODES", 16) {
         let mut r = Rng(seed);
-        let ver = r.of(&[WireVer::V20, WireVer::V20, WireVer::V20, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
+        let ver = r.of(&[WireVer::V21, WireVer::V21, WireVer::V21, WireVer::V20, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
         // On at the start, or the few episodes would hardly meet it with every kind of layout and client. `change` turns it off now and then.
         let settings = Settings { selection_keys: 1, ..any_settings(&mut r) };
         let mut t = Trail { seed, settings, steps: Vec::new() };
@@ -308,8 +308,8 @@ fn every_answer_is_one_the_client_takes() {
                 }
                 52 => {
                     t.steps.push("another connection".into());
-                    let o = key(WireVer::V20, other, chr('s'), &mut false);
-                    t.takes(WireVer::V20, &o);
+                    let o = key(WireVer::V21, other, chr('s'), &mut false);
+                    t.takes(WireVer::V21, &o);
                     engine::release(other);
                 }
                 _ => keys.push(any_key(&mut r)),
@@ -322,8 +322,8 @@ fn every_answer_is_one_the_client_takes() {
                 windows += u32::from(o.candidate_selected >= 0);
                 let on = t.settings.selection_keys == 1 && o.candidate_selected >= 0;
                 letters += u32::from(o.candidate_keys == 1);
-                old_client += u32::from(on && ver.is_old() && t.settings.layout < 2);
-                other_layout += u32::from(on && !ver.is_old() && t.settings.layout >= 2);
+                old_client += u32::from(on && !ver.knows_v20_habits() && t.settings.layout < 2);
+                other_layout += u32::from(on && ver.knows_v20_habits() && t.settings.layout >= 2);
                 commits += u32::from(!o.commit.is_empty());
                 english += u32::from(o.english_run_utf16_len > 0);
             }
@@ -424,7 +424,7 @@ fn no_text_is_lost_whatever_changes_in_between() {
                         if let PollResult::Snapshot { out, .. } = engine::poll(me, 0).what {
                             t.need(proto::snapshot_ok(&out) && got == want, "no snapshot while text is held back", Some(&out));
                         }
-                        let o = key(WireVer::V20, me, k, &mut wide);
+                        let o = key(WireVer::V21, me, k, &mut wide);
                         // The host strips Command and the like before the core sees them.
                         let c = core.key(Key { modifiers: crate::startup::sanitize_modifiers(k.modifiers), ..k });
                         got.extend(&o.commit);
@@ -458,7 +458,7 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
         host.use_settings(&on);
         let mut o = engine::empty_out(false);
         for k in filled(127).into_iter().chain("100".chars().map(chr)) {
-            o = key(WireVer::V20, me, k, &mut false);
+            o = key(WireVer::V21, me, k, &mut false);
         }
         engine::apply_settings_in_place(&off);
         o.preedit
@@ -476,21 +476,21 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
         let shown = full();
         check(matches!(engine::poll(me, 0).what, PollResult::Idle), "a poll has nothing to show meanwhile");
         let mut o = answer(|| ask(me));
-        t.takes(WireVer::V20, &o);
+        t.takes(WireVer::V21, &o);
         if !written {
             check(o.commit.is_empty(), "no text in an answer the client writes nothing from");
             check(matches!(engine::poll(me, 0).what, PollResult::Idle), "the text is still held");
-            o = key(WireVer::V20, me, kind(7), &mut false);
-            t.takes(WireVer::V20, &o);
+            o = key(WireVer::V21, me, kind(7), &mut false);
+            t.takes(WireVer::V21, &o);
         }
         check(o.commit.starts_with(&first(&shown)), what);
-        let again = key(WireVer::V20, me, kind(7), &mut false);
+        let again = key(WireVer::V21, me, kind(7), &mut false);
         check(again.commit.is_empty(), "sent once");
         engine::release(me);
     }
     full();
     engine::release(me);
-    let o = key(WireVer::V20, me, chr('s'), &mut false);
+    let o = key(WireVer::V21, me, chr('s'), &mut false);
     check(o.commit.is_empty(), "nothing left over for the next composition");
     engine::release(me);
 }
@@ -502,9 +502,9 @@ fn a_page_turn_that_did_something_carries_held_text_once() {
     let host = session();
     host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
     let me = owner((1 << 21) + 1);
-    key(WireVer::V20, me, chr('g'), &mut false);
-    key(WireVer::V20, me, chr('4'), &mut false);
-    let o = key(WireVer::V20, me, kind(DOWN), &mut false);
+    key(WireVer::V21, me, chr('g'), &mut false);
+    key(WireVer::V21, me, chr('4'), &mut false);
+    let o = key(WireVer::V21, me, kind(DOWN), &mut false);
     check(o.candidate_selected >= 0 && o.candidate_total > 9, "a window of more than a page");
     engine::probe::hold_text("前");
     let o = answer(|| engine::page_with_auth(me, 1, NO_LEARNING));
@@ -520,14 +520,14 @@ fn a_pick_carries_held_text_once() {
     let host = session();
     host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
     let me = owner((1 << 21) + 2);
-    key(WireVer::V20, me, chr('g'), &mut false);
-    key(WireVer::V20, me, chr('4'), &mut false);
-    let o = key(WireVer::V20, me, kind(DOWN), &mut false);
+    key(WireVer::V21, me, chr('g'), &mut false);
+    key(WireVer::V21, me, chr('4'), &mut false);
+    let o = key(WireVer::V21, me, kind(DOWN), &mut false);
     check(o.candidate_selected >= 0, "a window");
     engine::probe::hold_text("前");
     let o = answer(|| engine::pick_with_auth(me, 0, NO_LEARNING));
     check(o.commit.starts_with(&w("前")), "the pick carries it");
-    let o = key(WireVer::V20, me, chr('g'), &mut false);
+    let o = key(WireVer::V21, me, chr('g'), &mut false);
     check(!o.commit.starts_with(&w("前")), "sent once");
     engine::release(me);
 }
@@ -537,7 +537,7 @@ fn a_pick_carries_held_text_once() {
 #[test]
 fn a_long_double_pinyin_sentence_is_one_the_client_takes() {
     let host = session();
-    for (key_scheme, ver) in [(0, WireVer::V20), (1, WireVer::V20), (2, WireVer::V20), (0, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
+    for (key_scheme, ver) in [(0, WireVer::V21), (1, WireVer::V21), (2, WireVer::V21), (1, WireVer::V20), (0, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
         let s = Settings { key_scheme, layout: 2, rerank: false, prediction: false, ..Settings::default() };
         host.use_settings(&s);
         let me = owner((1 << 20) + u64::from(key_scheme));
