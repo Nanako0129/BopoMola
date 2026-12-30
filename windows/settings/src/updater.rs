@@ -2306,7 +2306,7 @@ mod win_impl {
                     Err(_) => break,
                 }
             }
-        }
+        };
     }
 
     // ---- Native Shell_NotifyIconW (NIF_INFO) fallback notification (W9-05) ----

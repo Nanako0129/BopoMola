@@ -10,11 +10,10 @@
 //!   >= 50-minute in-memory monotonic cooldown (`MONOTONIC_COOLDOWN_SECS = 3000` with `POLL_INTERVAL_SECS = 600`),
 //!   and never spawns a second child while the previous child process handle is still alive.
 
-use shanjie_win_proto::settings::{normalize_update_check_interval, UPDATE_CHECK_INTERVAL_DEFAULT_SECS};
+use shanjie_win_proto::settings::normalize_update_check_interval;
 
 pub const INITIAL_DELAY_SECS: u64 = 60;
 pub const POLL_INTERVAL_SECS: u64 = 600;
-pub const CHECK_INTERVAL_SECS: u64 = UPDATE_CHECK_INTERVAL_DEFAULT_SECS as u64;
 pub const MONOTONIC_COOLDOWN_SECS: u64 = 3000;
 
 /// Returns `true` only for shipping non-timing release builds with version `>= 0.1.0` (not `0.0.*`).
