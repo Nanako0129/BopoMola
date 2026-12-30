@@ -121,16 +121,18 @@ pub fn parse_keep_lower_bulk(bytes: &[u8]) -> Result<KeepLowerSet, KeepLowerErro
 /// through. The caller overwrites the list when it is done (`wipe_words`).
 pub fn parse_keep_lower_file(bytes: &[u8]) -> Result<Vec<String>, KeepLowerFileError> {
     let text = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    if bytes.len() > MAX_KEEP_LOWER_BYTES || !is_plain(text) {
-        return Err(KeepLowerFileError::Corrupt);
-    }
-    let mut lines = text.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
-    let header = lines.next().unwrap_or_default();
+    let (header, rest) = match text.iter().position(|&b| b == b'\n') {
+        Some(nl) => (text[..nl].strip_suffix(b"\r").unwrap_or(&text[..nl]), &text[nl + 1..]),
+        None => (text, &[][..]),
+    };
     if header != KEEP_LOWER_HEADER_V1.as_bytes() {
         return Err(if is_other_version(header) { KeepLowerFileError::Newer } else { KeepLowerFileError::Corrupt });
     }
+    if bytes.len() > MAX_KEEP_LOWER_BYTES || !is_plain(rest) {
+        return Err(KeepLowerFileError::Corrupt);
+    }
     let mut set = KeepLowerSet::default();
-    for line in lines.filter(|l| !l.is_empty()) {
+    for line in rest.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).filter(|l| !l.is_empty()) {
         if !is_token(line) || !set.add(line) {
             return Err(KeepLowerFileError::Corrupt);
         }
@@ -249,6 +251,14 @@ mod tests {
             let text = format!("#shanjie-english-keep-lower v{newer}\nwhat = \"ever\"\n");
             assert_eq!(parse_keep_lower_file(text.as_bytes()), Err(KeepLowerFileError::Newer), "{newer}");
         }
+        // Version recognition runs before v1 byte-limit and ASCII checks so future UTF-8 or larger files still classify as Newer.
+        assert_eq!(parse_keep_lower_file("#shanjie-english-keep-lower v2\n字\n".as_bytes()), Err(KeepLowerFileError::Newer));
+        assert_eq!(parse_keep_lower_file("#shanjie-english-keep-lower v2\r\n字\r\n".as_bytes()), Err(KeepLowerFileError::Newer));
+        assert_eq!(parse_keep_lower_file(&[BOM, "#shanjie-english-keep-lower v2\n字\n".as_bytes()].concat()), Err(KeepLowerFileError::Newer));
+        assert_eq!(parse_keep_lower_file(b"#shanjie-english-keep-lower v2\r"), Err(KeepLowerFileError::Corrupt));
+        let mut big_v2 = b"#shanjie-english-keep-lower v2\n".to_vec();
+        big_v2.resize(MAX_KEEP_LOWER_BYTES + 128, b'a');
+        assert_eq!(parse_keep_lower_file(&big_v2), Err(KeepLowerFileError::Newer));
         for b in NEVER {
             assert_eq!(parse_keep_lower_file(&[&file("git\n")[..], b, b"npm\n"].concat()), Err(KeepLowerFileError::Corrupt), "{b:?}");
         }
