@@ -2121,6 +2121,8 @@ pub struct TextService {
     presentation: RefCell<Presentation<PopupShow>>,
     /// When the row in `presentation` was queued (µs of the timing file; 0 in a build without it).
     row_queued_us: Cell<u64>,
+    /// The present timer fired inside an edit session and left the taskbar alone (`Layer`).
+    taskbar_skipped: Cell<bool>,
     /// The context of the keys in flight (the keys themselves are the connection's, `client::Inflight`), enabling async reap, new-comp creation, and
     /// focus `Release` when `comp` is `None`. Set with the first key, cleared once none is in flight (`settle_inflight`).
     pending_ctx: RefCell<Option<ITfContext>>,
@@ -2499,6 +2501,7 @@ impl TextService {
             poller: RefCell::new(Poller::default()),
             presentation: RefCell::new(Presentation::default()),
             row_queued_us: Cell::new(0),
+            taskbar_skipped: Cell::new(false),
             pending_ctx: RefCell::new(None),
             last_anchor: RefCell::new(CompAnchorCache::default()),
             layout_source: RefCell::new(None),
@@ -3628,13 +3631,36 @@ impl SetAsciiOuterPort for TextService_Impl {
     }
 }
 
+/// A layer of our own code that asks for edit sessions. When the outermost one ends, on whichever way out, what the present timer had to leave alone inside
+/// a session gets the timer again.
+#[cfg(windows)]
+struct Layer<'a> {
+    svc: &'a TextService_Impl,
+    frame: Option<poll::Frame>,
+}
+
+#[cfg(windows)]
+impl Drop for Layer<'_> {
+    fn drop(&mut self) {
+        drop(self.frame.take());
+        if poll::frames() == 0 && self.svc.taskbar_skipped.replace(false) {
+            guard::run((), || self.svc.leave_the_taskbar_to_the_timer(), || {});
+        }
+    }
+}
+
 #[cfg(windows)]
 impl TextService_Impl {
     /// The layer of a sink method (`poll::Frame`), `None` for an instance that never was activated or is in secure mode: such a one touches no thread-local
     /// (docs/spec/windows-tip.md §3.13). Both flags are asked: `active` alone is false while a deactivation cleans up. It is made outside the panic guard, so
     /// that what is cleaned up after a panic counts as inside; making and dropping it never panics.
-    fn sink_frame(&self) -> Option<poll::Frame> {
-        (self.active.get() || self.was_activated.get()).then(poll::Frame::enter)
+    fn sink_frame(&self) -> Option<Layer<'_>> {
+        (self.active.get() || self.was_activated.get()).then(|| self.layer(poll::Frame::enter()))
+    }
+
+    /// `frame` as a layer that asks for edit sessions and may be the outermost one.
+    fn layer(&self, frame: poll::Frame) -> Layer<'_> {
+        Layer { svc: self, frame: Some(frame) }
     }
 
     /// A COM method body: panics become a bare failure code, the host is told to reset and the composition object dropped (docs/spec/windows-tip.md §3.9).
@@ -4250,8 +4276,11 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
         }
         // Flush deferred taskbar sync, pending full-width hint, and queued host clears strictly outside `DoEditSession`. An App that runs its message loop inside
-        // our session gets the present timer there; what waits then stays waiting for the end of the session, and no timer is set again for it.
-        if !poll::in_session() {
+        // our session gets the present timer there; what waits then stays waiting for the end of the session or of the layer that asked for it (`Layer`). The
+        // timer is not set again here: it would fire every 10 ms for as long as the App stays in the session.
+        if poll::in_session() {
+            self.taskbar_skipped.set(true);
+        } else {
             self.flush_pending_langbar_sync();
         }
     }
@@ -5936,7 +5965,7 @@ impl TextService_Impl {
     /// Mouse click callback from `keypad.rs` (`WIN-PUNCT-KEYPAD-1` §2.4, `[F7]`):
     /// guards against 100 ms focus-loss race, `client::blocked()`, password fields, and English mode.
     fn handle_keypad_action(&self, action: keypad::KeypadAction) {
-        let _frame = poll::Frame::own_window();
+        let _layer = self.layer(poll::Frame::own_window());
         guard::run(
             (),
             || {
@@ -6514,7 +6543,7 @@ impl TextService_Impl {
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
-        let _frame = poll::Frame::enter();
+        let _layer = self.layer(poll::Frame::enter());
         if let Some(dim) = self.focused_dim() {
             // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
             let top_ctx = unsafe { dim.GetTop() }.ok();
@@ -6907,8 +6936,6 @@ impl TextService_Impl {
         self.cand_closed();
         self.poll_ended();
         self.unadvise_layout_sink();
-        // A session that ran at once is over, and `cand_closed` has just stopped the timer it left.
-        self.leave_the_taskbar_to_the_timer();
     }
 
     fn deactivate(&self) -> Result<()> {
@@ -8100,7 +8127,7 @@ impl TextService_Impl {
 
     /// Mouse click / wheel / footer button action from `cand.rs` (WIN-W2 §1.3, WIN-W8 §1.2, §1.3, W8-01, W8-02).
     fn handle_cand_action(&self, action: cand::CandAction) {
-        let _frame = poll::Frame::own_window();
+        let _layer = self.layer(poll::Frame::own_window());
         guard::run(
             (),
             || {
@@ -15652,8 +15679,23 @@ mod tests {
             w.end();
         }
 
-        /// The App runs its message loop inside the session that ends a composition, and the present timer fires there. Nothing else would bring the taskbar up
-        /// to date before the next key: the poll timer has stopped with the composition.
+        /// Something waits for the taskbar, and the App runs its message loop inside the session: the present timer fires there and leaves it alone.
+        fn timer_inside_the_session(svc: &TextService_Impl) {
+            assert!(poll::in_session());
+            svc.langbar_sync_pending.set(true);
+            assert!(svc.arm_present_timer());
+            pump_thread_timers_until(|| !svc.present_timer_armed.get(), 2_000);
+            assert!(!svc.present_timer_armed.get() && svc.langbar_sync_pending.get());
+        }
+
+        fn taskbar_is_done_after(w: &Waiting, what: &str) {
+            assert!(w.svc.langbar_sync_pending.get() && w.svc.present_timer_armed.get(), "{what}: the timer is set again");
+            pump_thread_timers_until(|| !w.svc.langbar_sync_pending.get(), 2_000);
+            assert!(!w.svc.langbar_sync_pending.get(), "{what}");
+        }
+
+        /// Nothing else would bring the taskbar up to date before the next key: the poll timer has stopped with the composition. When the session runs at once,
+        /// what comes after it in the same sink stops the present timer again.
         #[test]
         fn doorbell_the_taskbar_is_not_forgotten_by_a_session_that_ends_a_composition() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -15661,22 +15703,73 @@ mod tests {
                 let w = Waiting::new();
                 w.svc.kill_poll_timer_for_test();
                 w.ctx_obj.async_write_mode.set(if later { AsyncWriteMode::Queue } else { AsyncWriteMode::Now });
-                let fired = Rc::new(Cell::new(false));
-                let (svc, seen) = (w.svc.clone(), fired.clone());
+                let (svc, ran) = (w.svc.clone(), Rc::new(Cell::new(false)));
+                let done = ran.clone();
                 IN_END_COMPOSITION.set(Some(Rc::new(move || {
-                    svc.langbar_sync_pending.set(true);
-                    assert!(svc.arm_present_timer());
-                    pump_thread_timers_until(|| !svc.present_timer_armed.get(), 2_000);
-                    seen.set(!svc.present_timer_armed.get() && svc.langbar_sync_pending.get());
+                    timer_inside_the_session(&svc);
+                    done.set(true);
                 })));
-                w.svc.end_own_composition();
+                w.svc
+                    .guarded(|| {
+                        w.svc.end_own_composition();
+                        Ok(())
+                    })
+                    .unwrap();
                 if later {
                     w.ctx_obj.run_next_queued_write();
                 }
                 IN_END_COMPOSITION.set(None);
-                assert!(fired.get(), "later {later}: the timer fired inside and left the taskbar alone");
-                pump_thread_timers_until(|| !w.svc.langbar_sync_pending.get(), 2_000);
-                assert!(!w.svc.langbar_sync_pending.get(), "later {later}: done after the session");
+                assert!(ran.get());
+                taskbar_is_done_after(&w, if later { "a session that runs later" } else { "a session that runs at once" });
+                w.end();
+            }
+        }
+
+        /// A key or a click that returns early after its session, on whichever way: the end of the layer sees to the taskbar, and only the outermost one.
+        #[test]
+        fn doorbell_the_taskbar_is_not_forgotten_by_a_layer_that_returns_early() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            type Enter = fn(&TextService_Impl, &dyn Fn());
+            let layers: [(&str, Enter); 4] = [
+                ("a sink", |s, f| {
+                    let _ = s.guarded(|| {
+                        f();
+                        Ok(())
+                    });
+                }),
+                ("a key", |s, f| {
+                    let _ = s.guarded_key(|| {
+                        f();
+                        Ok(true)
+                    });
+                }),
+                ("a layer in a layer", |s, f| {
+                    let _ = s.guarded(|| {
+                        let _inner = s.layer(poll::Frame::enter());
+                        f();
+                        Ok(())
+                    });
+                }),
+                ("a click", |s, f| {
+                    let _layer = s.layer(poll::Frame::own_window());
+                    f();
+                }),
+            ];
+            for (what, enter) in layers {
+                let w = Waiting::new();
+                w.svc.poll_ended();
+                w.ctx_obj.sync_write_invoke.set(Some(1));
+                let session = || {
+                    let svc = w.svc.clone();
+                    doc::request(&w.ctx, 1, doc::SYNC_WRITE, move |_| {
+                        timer_inside_the_session(&svc);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(!w.svc.present_timer_armed.get(), "{what}: not before the layer ends");
+                };
+                enter(&w.svc, &session);
+                taskbar_is_done_after(&w, what);
                 w.end();
             }
         }
