@@ -50,6 +50,8 @@ struct Page {
     placeholder: gtk::Label,
     said: gtk::Label,
     clear: gtk::Button,
+    /// Keeps the clear button at the bottom, away from a notice, while there is no list to do so.
+    gap: gtk::Box,
 }
 
 /// The row for the first level. The window asks for the number of words when it comes to the front, and does not close before a change has its result.
@@ -199,6 +201,7 @@ impl Ui {
 
         p.search.set_visible(m.has_list());
         p.list.set_visible(m.has_list());
+        p.gap.set_visible(!m.has_list());
         p.placeholder.set_text(m.placeholder(&self.settings.borrow()).unwrap_or(""));
         p.said.set_text(m.said().unwrap_or(""));
         p.said.set_visible(m.said().is_some());
@@ -356,7 +359,7 @@ impl Ui {
         if pass { glib::Propagation::Proceed } else { glib::Propagation::Stop }
     }
 
-    /// The page: what needs doing, the search box, the list, what came of the last change, the notes and the button that clears everything.
+    /// The page: what needs doing, the search box, the list, what came of the last change, and below a line the button that clears everything, with the note.
     fn build(self: &Rc<Self>) -> (Page, gtk::Box) {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons = Rc::default();
@@ -385,14 +388,9 @@ impl Ui {
             });
         });
 
-        let notes = gtk::Box::new(gtk::Orientation::Horizontal, SPACING / 2);
-        let note = wrapped();
-        note.set_text(text::PINYIN_NOTE);
-        note.add_css_class("dim-label");
-        notes.append(&note);
-        notes.append(&info_button(text::REMOVE_NOTE).0);
         let clear = gtk::Button::with_label(text::CLEAR);
         clear.set_halign(gtk::Align::Start);
+        clear.set_hexpand(true);
         let me = self.clone();
         clear.connect_clicked(move |_| {
             let q = me.model.borrow().ask_clear();
@@ -401,6 +399,12 @@ impl Ui {
             }
         });
 
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
+        bottom.append(&clear);
+        bottom.append(&info_button("移除自訂詞", text::REMOVE_NOTE).0);
+        let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        gap.set_vexpand(true);
+
         let notices = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         let said = wrapped();
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
@@ -408,8 +412,9 @@ impl Ui {
         body.append(&search);
         body.append(&list);
         body.append(&said);
-        body.append(&notes);
-        body.append(&clear);
+        body.append(&gap);
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(&bottom);
         body.set_margin_top(SPACING);
         body.set_margin_bottom(SPACING);
         body.set_margin_start(SPACING);
@@ -430,7 +435,7 @@ impl Ui {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&header);
         root.append(&clamp);
-        (Page { back, waiting, notices, search, list, view, store, shown: Rc::default(), buttons, placeholder, said, clear }, root)
+        (Page { back, waiting, notices, search, list, view, store, shown: Rc::default(), buttons, placeholder, said, clear, gap }, root)
     }
 
     /// A row is built for its word and thrown away with it. GTK gives the widgets of a word that is gone to the next one, and a press that began on the

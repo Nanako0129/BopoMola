@@ -26,6 +26,11 @@ use std::rc::Rc;
 mod user_words;
 
 const APP_ID: &str = "dev.bopomola.Settings";
+/// Wide enough for the six pages in the title bar instead of below the page (measured: from about 900 on with libadwaita 1.5), and still inside a 1024 × 768
+/// desktop with a dock.
+const WINDOW_SIZE: (i32, i32) = (920, 640);
+/// Of the field to try typing in: a sentence, and the button that clears it.
+const TRY_WIDTH_CHARS: i32 = 28;
 /// Labels for `Layout` 0..=3 (index is the stored `Layout` ID; layout 2 is Shuangpin).
 const LAYOUT_LABELS: &[&str] = &["標準", "倚天", "雙拼", "漢語拼音"];
 /// Built-in Double Pinyin schemes (`0` Microsoft, `1` GB/T 34947-2017).
@@ -68,6 +73,8 @@ const MSG_DIAG_COPIED: &str = "已複製診斷紀錄。";
 const MSG_DIAG_CHANGED: &str = "診斷紀錄已變更，未複製。";
 const MSG_DIAG_VERIFY_FAIL: &str = "無法確認診斷紀錄狀態，未複製。";
 const MSG_DIAG_CLIPBOARD_FAIL: &str = "無法存取剪貼簿，未複製。";
+/// Note for `ProfileMode`: only the fcitx5 entry knows the app (docs/spec/linux.md §7.6, `linux/engine/src/chat_apps.rs`).
+const PROFILE_NOTE: &str = "「依 App 自動」在 fcitx5 下，常見的聊天 App（例如 Discord、Telegram、LINE）用聊天設定，其他 App 用書面設定。IBus 認不出 App，一律用書面設定。";
 /// Note for `CjkSpacing` (docs/spec/english-mixed.md §9, §11; docs/spec/linux.md §10.2).
 const CJK_SPACING_NOTE: &str = "在漢字和半形英文、數字之間自動加一個空格（俗稱「盤古之白」）。只改善解送出的文字；不讀取前文，終端機與隱私欄位不自動補空格（fcitx5 另自動排除常見程式碼編輯器）。";
 /// Note for `SimplifiedOutput` (docs/spec/linux.md §10.2).
@@ -89,6 +96,7 @@ const PUNCT_LAYOUT_LABELS: &[&str] = &["macOS 注音", "小麥注音", "新酷�
 /// The key-habit details (docs/spec/keys-and-composition.md §4.1.5; docs/spec/linux.md §10.2). Each list's item index is the stored value; 0 follows the habit,
 /// and the row's subtitle says what that is now.
 const FOLLOW_LABEL: &str = "跟隨按鍵習慣";
+const ALL_FOLLOW_LABEL: &str = "全部跟隨按鍵習慣";
 const SHIFT_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "全形"];
 const CTRL_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "開啟", "關閉"];
 const BACKTICK_LABELS: &[&str] = &[FOLLOW_LABEL, "輸入間隔號「·」", "下一個鍵打全形", "開啟特殊符號表"];
@@ -136,6 +144,8 @@ const CLI_VERSION: &str = match option_env!("BOPOMOLA_VERSION") {
     Some(v) => v,
     None => "0~dev",
 };
+const WEBSITE: &str = "https://bopomola.dev";
+const LICENSE: &str = "Apache-2.0";
 const CLI_USAGE: &str = "usage: bopomola-settings [--version]";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -225,6 +235,19 @@ fn all_follow_writes(key_scheme: u8) -> Vec<(&'static str, u32)> {
     v
 }
 
+/// How many of the four key-habit details do not follow the key habit. Those that have no effect now count too: their rows show the stored choice, and
+/// 全部跟隨按鍵習慣 resets them.
+fn details_set(s: &Settings) -> usize {
+    [s.shift_punct, s.ctrl_punct_choice(), s.backtick_choice(), s.shift_letter].into_iter().filter(|&choice| choice != 0).count()
+}
+
+fn details_subtitle(set: usize) -> String {
+    match set {
+        0 => ALL_FOLLOW_LABEL.into(),
+        n => format!("已自訂 {n} 項"),
+    }
+}
+
 /// What a switch stores. `UserWordMarking` has a value of its own for off: 0 follows the key habit, on Windows.
 fn switch_value(name: &str, on: bool) -> u32 {
     match on {
@@ -239,6 +262,10 @@ fn with_bit(mask: u32, bit: u32, on: bool) -> u32 {
     } else {
         mask & !(1 << bit)
     }
+}
+
+fn has_bit(mask: u32, bit: u32) -> bool {
+    mask >> bit & 1 == 1
 }
 
 /// `(name, code)` of each model row; rows without four fields are skipped.
@@ -297,6 +324,12 @@ fn candidate_forward_state(key_scheme: u8, layout: u8) -> (bool, Option<&'static
     }
 }
 
+/// What the switch of `CandidateForward` shows: the stored value, but on where the key habit always picks from the right of the cursor
+/// (`CANDIDATE_FORWARD_DISABLED_MS`). Only shown: the row is insensitive there and nothing is written.
+fn candidate_forward_shown(s: &Settings) -> bool {
+    s.candidate_forward || candidate_forward_state(s.key_scheme, s.layout).1 == Some(CANDIDATE_FORWARD_DISABLED_MS)
+}
+
 /// Converts a GTK `ComboRow` selection index to `u8`, rejecting `gtk::INVALID_LIST_POSITION` and values `> u8::MAX`.
 fn combo_selected_u8(selected: u32) -> Option<u8> {
     if selected == gtk::INVALID_LIST_POSITION {
@@ -343,14 +376,14 @@ fn backtick_state(key_scheme: u8, layout: u8) -> (bool, String) {
     (true, follows(BACKTICK_LABELS[item]))
 }
 
-/// ETen has no English run inside a composition, so there `開始打英文` is what following is.
+/// ETen has no English run inside a composition, so there `開始打英文` is what following is. One short line: the choice beside it is cut off when this
+/// needs the width, and the exceptions are in `SHIFT_LETTER_NOTE`.
 fn shift_letter_state(key_scheme: u8, layout: u8) -> (bool, String) {
     match (key_scheme, layout) {
         (_, 2..) => (false, DETAIL_DISABLED_LAYOUT.into()),
-        (1, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows(SHIFT_LETTER_LABELS[1]))),
         (1, _) => (true, follows(SHIFT_LETTER_LABELS[1])),
-        (_, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows("送出組字區的字，字母交給 App"))),
-        _ => (true, format!("{}（中英混打關著或可省略韻母開著時除外）", follows(SHIFT_LETTER_LABELS[2]))),
+        (_, 1) => (true, follows("先送出組字區的字")),
+        _ => (true, follows(SHIFT_LETTER_LABELS[2])),
     }
 }
 
@@ -705,19 +738,20 @@ impl Ctx {
         row
     }
 
-    /// `f` with the item the user chose in `row`; not while the page itself sets it.
+    /// `f` with the item the user chose in the detail `row`; not while the page itself sets it. Then the page is set again, for the row that counts the
+    /// details.
     fn on_choice(self: &Rc<Self>, row: &adw::ComboRow, f: impl Fn(&Rc<Self>, u32) + 'static) {
         let me = self.clone();
         row.connect_selected_notify(move |r| {
             let sel = r.selected();
             if !me.syncing.get() && sel != gtk::INVALID_LIST_POSITION {
                 f(&me, sel);
+                me.reload();
             }
         });
     }
 
-    /// One bit of a mask setting; the mask is re-read from the file at the click, so only this bit changes. With a refused file
-    /// there is no mask to change: nothing is written and the box goes back.
+    /// One bit of a mask setting, as a box to tick in a long list.
     fn bit(self: &Rc<Self>, title: &str, name: &'static str, bit: u32, get: fn(&LoadedSettings) -> u32) -> adw::ActionRow {
         let row = Self::row(title);
         let cb = gtk::CheckButton::new();
@@ -725,26 +759,45 @@ impl Ctx {
         row.add_prefix(&cb);
         row.set_activatable_widget(Some(&cb));
         let me = self.clone();
-        cb.connect_toggled(move |cb| {
-            if me.syncing.get() {
-                return;
-            }
-            match current() {
-                Some(s) => me.save(name, with_bit(get(&s), bit, cb.is_active())),
-                None => {
-                    me.win.add_toast(adw::Toast::new(sf::REFUSED_NOT_SAVED_MESSAGE));
-                    me.refusal_told.set(true);
-                    me.reload();
-                }
-            }
-        });
-        self.on_refresh(move |s| cb.set_active(get(s) >> bit & 1 == 1));
+        cb.connect_toggled(move |cb| me.save_bit(name, bit, get, cb.is_active()));
+        self.on_refresh(move |s| cb.set_active(has_bit(get(s), bit)));
         row
+    }
+
+    /// One bit of a mask setting, as a switch that looks like those of `switch`.
+    fn bit_switch(self: &Rc<Self>, group: &adw::PreferencesGroup, title: &str, name: &'static str, bit: u32, get: fn(&LoadedSettings) -> u32) -> adw::ActionRow {
+        let row = Self::row(title);
+        let sw = gtk::Switch::new();
+        sw.set_valign(gtk::Align::Center);
+        row.add_suffix(&sw);
+        row.set_activatable_widget(Some(&sw));
+        let me = self.clone();
+        sw.connect_active_notify(move |sw| me.save_bit(name, bit, get, sw.is_active()));
+        self.on_refresh(move |s| sw.set_active(has_bit(get(s), bit)));
+        group.add(&row);
+        row
+    }
+
+    /// The mask is re-read from the file at the click, so only this bit changes. With a refused file there is no mask to change: nothing is written and the
+    /// widget goes back.
+    fn save_bit(self: &Rc<Self>, name: &str, bit: u32, get: fn(&LoadedSettings) -> u32, on: bool) {
+        if self.syncing.get() {
+            return;
+        }
+        match current() {
+            Some(s) => self.save(name, with_bit(get(&s), bit, on)),
+            None => {
+                self.win.add_toast(adw::Toast::new(sf::REFUSED_NOT_SAVED_MESSAGE));
+                self.refusal_told.set(true);
+                self.reload();
+            }
+        }
     }
 }
 
-/// The second level (ⓘ): a flat button opening a popover with the note, and the label of the note.
-fn info_button(note: &str) -> (gtk::MenuButton, gtk::Label) {
+/// The second level (ⓘ): a flat button opening a popover with the note, and the label of the note. `title` is what the note is about, as markup like the
+/// title of a row; a screen reader and the tooltip say 「…的說明」. The name goes through a builder, as in `user_words::icon_button`.
+fn info_button(title: &str, note: &str) -> (gtk::MenuButton, gtk::Label) {
     let label = gtk::Label::new(Some(note));
     label.set_wrap(true);
     label.set_max_width_chars(40);
@@ -754,24 +807,28 @@ fn info_button(note: &str) -> (gtk::MenuButton, gtk::Label) {
     label.set_margin_end(6);
     let pop = gtk::Popover::new();
     pop.set_child(Some(&label));
-    let b = gtk::MenuButton::new();
-    b.set_icon_name("dialog-information-symbolic");
+    let b: gtk::MenuButton = gtk::Builder::from_string(&info_button_ui(title)).object("b").expect("the button of the text above");
     b.set_valign(gtk::Align::Center);
     b.add_css_class("flat");
     b.set_popover(Some(&pop));
-    // ponytail: a tooltip only (gtk4-rs gates `update_property` behind v4_10); what a screen reader announces is unverified.
-    b.set_tooltip_text(Some("說明"));
     (b, label)
 }
 
-/// `info_button` at the end of a row, returning its label for dynamic text updates.
+/// The markup of a title is also right as the text of this XML.
+fn info_button_ui(title: &str) -> String {
+    format!(
+        r#"<interface><object class="GtkMenuButton" id="b"><property name="icon-name">dialog-information-symbolic</property><property name="tooltip-text">{title}的說明</property><accessibility><property name="label">{title}的說明</property></accessibility></object></interface>"#
+    )
+}
+
+/// `info_button` at the end of a row that has its title, returning its label for dynamic text updates.
 fn info_label(row: &impl IsA<adw::ActionRow>, note: &str) -> gtk::Label {
-    let (b, label) = info_button(note);
+    let (b, label) = info_button(&row.upcast_ref::<adw::ActionRow>().title(), note);
     row.add_suffix(&b);
     label
 }
 
-/// The second level (ⓘ): a flat button opening a popover with a fixed note.
+/// `info_button` with a fixed note.
 fn info(row: &impl IsA<adw::ActionRow>, note: &str) {
     let _ = info_label(row, note);
 }
@@ -814,6 +871,7 @@ fn build(app: &adw::Application) {
     win.set_application(Some(app));
     win.set_title(Some("善解設定"));
     win.set_search_enabled(false);
+    win.set_default_size(WINDOW_SIZE.0, WINDOW_SIZE.1);
     let (base, extras) = sf::parse_all("");
     let cx = Rc::new(Ctx {
         win: win.clone(),
@@ -837,7 +895,7 @@ fn build(app: &adw::Application) {
     });
 
     // 一般
-    let p = page(&win, "一般", "preferences-system-symbolic");
+    let p = page(&win, "一般", "input-keyboard-symbolic");
     let g = group(&p, "鍵盤");
     let key_scheme_row = cx.combo(&g, "按鍵習慣", &["Mac", "微軟注音", "新酷音"], ws::VAL_KEY_SCHEME, |s| s.key_scheme);
     let layout_row = cx.combo(&g, "鍵盤排列", LAYOUT_LABELS, ws::VAL_LAYOUT, |s| s.layout);
@@ -1050,11 +1108,17 @@ fn build(app: &adw::Application) {
     let shift_letter_row = cx.detail(&g, "組字中按 Shift＋字母", SHIFT_LETTER_LABELS, SHIFT_LETTER_NOTE, |s| s.shift_letter, |s| shift_letter_state(s.key_scheme, s.layout));
     cx.on_choice(&shift_letter_row, |me, choice| me.save(ws::VAL_SHIFT_LETTER, choice));
     {
-        let row = Ctx::row("以上四項");
-        let b = gtk::Button::with_label("全部跟隨按鍵習慣");
+        let row = Ctx::row("自訂按鍵行為");
+        let b = gtk::Button::with_label(ALL_FOLLOW_LABEL);
         b.set_valign(gtk::Align::Center);
         row.add_suffix(&b);
         g.add(&row);
+        let btn = b.clone();
+        cx.on_refresh(move |s| {
+            let set = details_set(s);
+            row.set_subtitle(&esc(&details_subtitle(set)));
+            btn.set_sensitive(set > 0);
+        });
         let me = cx.clone();
         b.connect_clicked(move |_| {
             me.save_all(&all_follow_writes(to_change().key_scheme));
@@ -1138,13 +1202,12 @@ fn build(app: &adw::Application) {
     g.add(&exp);
     let g = group(&p, "聊天／書面");
     let r = cx.combo(&g, "切換方式", &["依 App 自動", "一律聊天", "一律書面"], ws::VAL_PROFILE_MODE, |s| s.profile_mode);
-    // Linux: no app identity (docs/spec/linux.md §5), so auto resolves to formal (windows/host/src/profile.rs).
-    info(&r, "Linux 版認不出是哪個 App，「依 App 自動」一律用書面設定。");
+    info(&r, PROFILE_NOTE);
 
     // 選字
-    let p = page(&win, "選字", "input-keyboard-symbolic");
+    let p = page(&win, "選字", "view-list-symbolic");
     let g = group(&p, "選字");
-    let cand_fwd_row = cx.switch(&g, "從游標右側選字", ws::VAL_CANDIDATE_FORWARD, |s| s.candidate_forward);
+    let cand_fwd_row = cx.switch(&g, "從游標右側選字", ws::VAL_CANDIDATE_FORWARD, |s| candidate_forward_shown(s));
     info(&cand_fwd_row, CANDIDATE_FORWARD_NOTE);
     {
         let r = cand_fwd_row.clone();
@@ -1241,7 +1304,15 @@ fn build(app: &adw::Application) {
     let try_entry = gtk::Entry::new();
     try_entry.set_placeholder_text(Some("在這裡試打"));
     try_entry.set_valign(gtk::Align::Center);
-    try_entry.set_width_chars(20);
+    try_entry.set_width_chars(TRY_WIDTH_CHARS);
+    try_entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some("edit-clear-symbolic"));
+    try_entry.set_icon_tooltip_text(gtk::EntryIconPosition::Secondary, Some("清除"));
+    try_entry.connect_icon_release(|e, icon| {
+        if icon == gtk::EntryIconPosition::Secondary {
+            e.set_text("");
+            e.grab_focus();
+        }
+    });
     try_row.add_suffix(&try_entry);
     try_row.set_activatable_widget(Some(&try_entry));
     g.add(&try_row);
@@ -1280,14 +1351,12 @@ fn build(app: &adw::Application) {
     cx.switch(&g, "動畫迷因台詞", ws::VAL_PACK_ACGMEME, |s| s.pack_acgmeme);
     let g = group(&p, "模糊輸入");
     for (bit, title) in ["ㄣ／ㄥ", "ㄓ／ㄗ", "ㄔ／ㄘ", "ㄕ／ㄙ"].into_iter().enumerate() {
-        g.add(&cx.bit(title, ws::VAL_FUZZY_FLAGS, bit as u32, |s| s.fuzzy_flags));
+        cx.bit_switch(&g, title, ws::VAL_FUZZY_FLAGS, bit as u32, |s| s.fuzzy_flags);
     }
-    let r = cx.bit("鄰鍵打錯", ws::VAL_FUZZY_FLAGS, 4, |s| s.fuzzy_flags);
+    let r = cx.bit_switch(&g, "鄰鍵打錯", ws::VAL_FUZZY_FLAGS, 4, |s| s.fuzzy_flags);
     info(&r, "鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右或上下排相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、so、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。");
-    g.add(&r);
-    let r = cx.bit("單一注音打錯", ws::VAL_FUZZY_FLAGS, 5, |s| s.fuzzy_flags);
+    let r = cx.bit_switch(&g, "單一注音打錯", ws::VAL_FUZZY_FLAGS, 5, |s| s.fuzzy_flags);
     info(&r, "單一注音打錯：打出詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜（標準與倚天排列皆適用）。單獨開著時，多鍵小寫英文（如 line、steam）維持英文，部分簡短小寫英文（如 go、cp、cpu）會收成中文；同時開啟「鄰鍵打錯」時由鄰鍵規則優先；要英文可按住 Shift 打，或關閉此項。");
-    g.add(&r);
     let r = cx.switch(&g, "變調與口語讀音", ws::VAL_TONE3_SANDHI, |s| s.tone3_sandhi);
     info(&r, "變調與口語讀音：照實際讀音打的變調（眨眼打 ㄓㄚˊ ㄧㄢˇ、小姐打 ㄒㄧㄠˊ ˙ㄐㄧㄝ）與口語讀音（厲害打 ㄌㄧˋ ˙ㄏㄞ、熱騰騰打 ㄖㄜˋ ㄊㄥ ㄊㄥ）也解得出來。");
 
@@ -1297,15 +1366,15 @@ fn build(app: &adw::Application) {
     cx.combo(&g, "候選窗方向", &["橫排", "直排"], ws::VAL_CANDIDATE_VERTICAL, |s| u8::from(s.candidate_vertical));
 
     // 選字記憶: read-only status probe (`status`) + online IPC / hardened offline clear (`clear`).
-    let p = page(&win, "選字記憶", "user-trash-symbolic");
+    let p = page(&win, "選字記憶", "document-open-recent-symbolic");
     let g = group(&p, "選字記憶");
     let status_row = Ctx::row("狀態");
     status_row.set_subtitle(&esc("檢查中…"));
     info(&status_row, LEARNING_STATUS_NOTE);
     g.add(&status_row);
     cx.status_row.replace(Some(status_row));
-    let r = Ctx::row("清除選字記憶…");
-    let b = gtk::Button::with_label("清除");
+    let r = Ctx::row("清除選字記憶");
+    let b = gtk::Button::with_label("清除…");
     b.set_valign(gtk::Align::Center);
     r.add_suffix(&b);
     {
@@ -1353,12 +1422,12 @@ fn build(app: &adw::Application) {
     g.add(&user_words::row(&cx));
 
     // 診斷: toggle + modal diagnostic preview and `clear_gen`-verified clipboard copy (`SEC-02`, `SEC-03`).
-    let p = page(&win, "診斷", "utilities-system-monitor-symbolic");
+    let p = page(&win, "診斷", "utilities-terminal-symbolic");
     let g = group(&p, "診斷");
     let (diag_row, diag_sw) = cx.switch_with_widget(&g, "記錄偶發問題的診斷資料", ws::VAL_DIAG_LOG, |s| s.diag_log);
     info(&diag_row, DIAG_LOG_NOTE);
-    let copy_row = Ctx::row("複製診斷紀錄…");
-    let copy_btn = gtk::Button::with_label("複製…");
+    let copy_row = Ctx::row("診斷紀錄");
+    let copy_btn = gtk::Button::with_label("預覽並複製…");
     copy_btn.set_valign(gtk::Align::Center);
     copy_row.add_suffix(&copy_btn);
     g.add(&copy_row);
@@ -1540,6 +1609,12 @@ fn build(app: &adw::Application) {
     let r = Ctx::row("版本");
     r.set_subtitle(&esc(option_env!("BOPOMOLA_VERSION").unwrap_or("開發版")));
     g.add(&r);
+    // Text only: this program starts no other one (docs/spec/linux.md §10.1).
+    for (title, text) in [("官網", WEBSITE), ("授權", LICENSE)] {
+        let r = Ctx::row(title);
+        r.set_subtitle(&esc(text));
+        g.add(&r);
+    }
     let g = group(&p, "模型");
     for (name, code) in models(MODELS_TSV) {
         let r = Ctx::row(name);
@@ -1571,6 +1646,7 @@ mod tests {
     fn bits_and_models() {
         assert_eq!(with_bit(0b100, 0, true), 0b101);
         assert_eq!(with_bit(0b101, 2, false), 0b001);
+        assert_eq!([0, 1, 2].map(|bit| has_bit(0b101, bit)), [true, false, true]);
         let m = models(MODELS_TSV);
         assert!(!m.is_empty() && m.iter().all(|(n, c)| !n.is_empty() && c.starts_with("SJ-")));
         assert_eq!(models("a\tb\n\nx\ty\tz\tw\n"), vec![("z", "w")]);
@@ -1709,6 +1785,44 @@ mod tests {
         }
     }
 
+    /// Under the Microsoft key habit the row says that picking is from the right of the cursor, so its switch is on; the stored value stays.
+    #[test]
+    fn the_candidate_forward_switch_agrees_with_its_subtitle() {
+        for stored in [false, true] {
+            for ks in 0..3u8 {
+                for ly in 0..4u8 {
+                    let s = sf::parse(&format!("KeyScheme={ks}\nLayout={ly}\nCandidateForward={}\n", u8::from(stored)));
+                    assert_eq!((s.key_scheme, s.layout, s.candidate_forward), (ks, ly, stored));
+                    assert_eq!(candidate_forward_shown(&s), stored || (ks == 1 && ly <= 1), "stored={stored} ks={ks} ly={ly}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_reset_row_counts_the_details_that_do_not_follow() {
+        for ks in 0..3u8 {
+            let base = format!("KeyScheme={ks}\n");
+            assert_eq!(details_set(&sf::parse(&base)), 0);
+            let one = [vec![(ws::VAL_SHIFT_PUNCT, 1)], Settings::ctrl_punct_writes(1).to_vec(), Settings::backtick_writes(1, ks).to_vec(), vec![(ws::VAL_SHIFT_LETTER, 1)]];
+            let mut text = base;
+            for (i, writes) in one.iter().enumerate() {
+                assert_eq!(details_set(&sf::parse(&sf::apply("", &[&[(ws::VAL_KEY_SCHEME, u32::from(ks))], &writes[..]].concat()))), 1, "ks={ks} detail {i}");
+                text = sf::apply(&text, writes);
+                assert_eq!(details_set(&sf::parse(&text)), i + 1, "ks={ks}");
+            }
+            assert_eq!(details_set(&sf::parse(&sf::apply(&text, &all_follow_writes(ks)))), 0);
+        }
+        assert_eq!([0, 1, 4].map(details_subtitle), ["全部跟隨按鍵習慣", "已自訂 1 項", "已自訂 4 項"]);
+    }
+
+    /// A row gives its title as markup; the XML of the button takes it as it is.
+    #[test]
+    fn a_help_button_is_named_after_its_row() {
+        let ui = info_button_ui(&esc("甲 & <乙>"));
+        assert_eq!(ui.matches(">甲 &amp; &lt;乙&gt;的說明</property>").count(), 2, "{ui}");
+    }
+
     #[test]
     fn selection_keys_sensitivity_matrix() {
         assert!(!SELECTION_KEYS_NOTE.is_empty() && !SELECTION_KEYS_DISABLED_LAYOUT.is_empty());
@@ -1760,9 +1874,8 @@ mod tests {
             assert_eq!(ctrl_punct_state(ks), (true, follow(ctrl)));
             assert_eq!(backtick_state(ks, 0), (true, follow(backtick)));
             assert_eq!(backtick_state(ks, 1), (true, follow(backtick)));
-            let except = if ks == 1 { "" } else { "（中英混打關著或可省略韻母開著時除外）" };
-            assert_eq!(shift_letter_state(ks, 0), (true, follow(letter) + except));
-            assert!(shift_letter_state(ks, 1).0 && shift_letter_state(ks, 1).1.ends_with("；倚天排列不能在組字中開始打英文"));
+            assert_eq!(shift_letter_state(ks, 0), (true, follow(letter)));
+            assert_eq!(shift_letter_state(ks, 1), (true, follow(if ks == 1 { letter } else { "先送出組字區的字" })));
             for ly in [0, 1] {
                 assert_eq!(shift_punct_state(ks, ly), if ks == 1 { (true, follow("半形")) } else { (false, SHIFT_PUNCT_DISABLED_SCHEME.to_owned()) });
             }
