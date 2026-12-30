@@ -171,8 +171,11 @@ public final class UserWordsModel: ObservableObject {
     public let focus = PassthroughSubject<Focus, Never>()
 
     /// The word to add, as typed.
-    @Published public var newWord = ""
-    @Published public var newReading = ""
+    @Published public var newWord = "" { didSet { if !newWord.utf8.elementsEqual(oldValue.utf8) { wordEdits += 1 } } }
+    @Published public var newReading = "" { didSet { if !newReading.utf8.elementsEqual(oldValue.utf8) { readingEdits += 1 } } }
+    /// Count the changes of the two, so that an answer clears only what was not typed since the word was sent. A text field also writes back what
+    /// it already has; that is no change.
+    private var wordEdits = 0, readingEdits = 0
     /// The input method's file panel is up, or it reads the file. This has no time limit: the user takes as long as they like.
     @Published public private(set) var isPicking = false
     /// What would come of the file, while the user looks at it.
@@ -231,7 +234,9 @@ public final class UserWordsModel: ObservableObject {
         return rows.isEmpty ? UserWordsText.noMatch : nil
     }
 
-    public func canRemove(_ row: Row) -> Bool { display?.canRemove == true && !removing.contains(where: row.word.isSame) }
+    public func canRemove(_ row: Row) -> Bool {
+        display?.canRemove == true && !isPicking && preview == nil && !removing.contains(where: row.word.isSame)
+    }
 
     /// Clearing and deleting wait for the removals. Not for the buttons of a sheet that is going away.
     public var canChange: Bool { isOpen && removing.isEmpty && !isChanging && !isPicking && preview == nil }
@@ -368,12 +373,13 @@ public final class UserWordsModel: ObservableObject {
         let spaces = CharacterSet(charactersIn: " ")
         let word = newWord.trimmingCharacters(in: spaces), reading = newReading.trimmingCharacters(in: spaces)
         guard SettingsCommand.acceptsWord(reading: reading, word: word) else { return say(UserWordsText.addInvalid) }
+        let sent = (word: wordEdits, reading: readingEdits)
         change({ .addUserWord(id: $0, reading: reading, word: word) }, thenAdded: { [self] result, _ in
             let text = UserWordsText.added(result)
-            // Typed again only when it was not taken.
+            // What was not taken stays to be corrected, and so does what was typed while the answer was on its way.
             if text.isDone {
-                newWord = ""
-                newReading = ""
+                if wordEdits == sent.word { newWord = "" }
+                if readingEdits == sent.reading { newReading = "" }
             }
             say(text.text, mustBeRead: !text.isDone)
         })

@@ -1142,6 +1142,36 @@ final class UserWordsModelTests: XCTestCase {
         check(nil, "不確定有沒有加入，請看清單。")
     }
 
+    /// The next word can be typed while the answer is on its way: only a field that is as it was sent is cleared.
+    func testWhatIsTypedWhileAWordIsAddedStays() {
+        let word = "戊己", reading = "ㄨˋ ㄐㄧˇ"
+        for (type, left) in [({ _ in }, ["", ""]), ({ $0.newWord = word }, [word, ""]), ({ $0.newReading = reading }, ["", reading]),
+                             ({ $0.newWord = word; $0.newReading = reading }, [word, reading]),
+                             ({ $0.newWord = $0.newWord; $0.newReading = $0.newReading }, ["", ""]),  // a text field writes back what it has
+                             ({ $0.newWord = ""; $0.newWord = "閱心" }, ["閱心", ""])] as [((UserWordsModel) -> Void, [String])] {
+            // Before the answer, and between it and the list after it.
+            for late in [false, true] {
+                let far = adding()
+                if !late { type(far.words) }
+                far.answer(result(new: 1, applied: true))
+                if late { type(far.words) }
+                far.answer(list([Self.word("閱心")] + abc, version: 2))
+                XCTAssertEqual([far.words.newWord, far.words.newReading], left, "late \(late)")
+                XCTAssertEqual(far.words.message, "已加入。")
+            }
+        }
+        // The next one counts from its own sending.
+        let far = adding()
+        far.words.newWord = word
+        far.words.newReading = reading
+        far.answer(result(new: 1, applied: true))
+        far.answer(list(abc))
+        far.words.add()
+        far.answer(result(new: 1, applied: true))
+        far.answer(list(abc))
+        XCTAssertEqual([far.words.newWord, far.words.newReading], ["", ""])
+    }
+
     /// A paste the connection does not carry: said here, and nothing is sent (the input method would close the connection, and the window with it).
     func testAPasteTheConnectionDoesNotCarryIsNotSent() {
         let ok = "ㄩㄝˋ ㄒㄧㄣ"
@@ -1203,6 +1233,26 @@ final class UserWordsModelTests: XCTestCase {
         XCTAssertFalse(far.words.isPicking)
         XCTAssertEqual(far.words.preview, r)
         XCTAssertTrue(far.words.canConfirmImport)
+    }
+
+    /// Like every other change, a removal waits until the file is chosen and looked at.
+    func testNoWordIsRemovedWhileAFileIsImported() {
+        let far = opened(list(abc)), row = far.words.rows[0]
+        XCTAssertTrue(far.words.canRemove(row), "premise")
+        far.words.pickImport()
+        _ = far.new()
+        for preview in [false, true] {
+            if preview { far.answer(result(new: 1, token: 7)) }
+            XCTAssertFalse(far.words.canRemove(row), "preview \(preview)")
+            far.words.remove(row)
+            XCTAssertEqual(far.words.removing, [])
+            XCTAssertEqual(far.new(), [])
+        }
+        far.words.cancelImport()
+        XCTAssertEqual(far.new(), [.cancelUserWordsImport])
+        XCTAssertTrue(far.words.canRemove(row))
+        far.words.remove(row)
+        XCTAssertEqual(far.new(), [.removeUserWord(id: 3, version: UserWordsVersion(1), index: 0)])
     }
 
     func testWhatIsSaidWhenThereIsNoPreview() {
