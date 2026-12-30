@@ -66,7 +66,7 @@
 | 17、18 | `idx_rd_to_lex`、`idx_ins` | 4 | 各讀音的詞庫編號、排在主詞庫第幾個讀音之前 | 檔 |
 | 19 | `idx_by_wix` | 8 | （詞編號、項目位置），遞增 | 檔 |
 | 20 | `rx` | 4 | 讀音順序的位置 → 項目位置 | 檔 |
-| 21 | `second` | 2 | 第二音節的編號加一 | 檔 |
+| 21 | `second` | 2 | 第二音節的編號加一 | RAM |
 | 22 | `ub` | 4 | 分數上界的代碼，聊天與書面各一 | 檔 |
 | 23、24 | `fc_off`、`fc_list` | 4、2 | 各前綴與音節底下有哪些第一個字 | RAM |
 | 25 | `touched` | 4 | 主詞庫的紀錄不能代答的詞（模型編號，遞增） | RAM |
@@ -105,7 +105,7 @@
 | `OrderLen`、`ReadingOrder`、`SecondSyllable`、`FirstChars`、`Touched` | 筆數；`rx` 是照讀音嚴格遞增的完整排列；其餘等於重算的結果 |
 | `SumUnits`、`SumOffsets`、`SumClass`、`SumValue` | 總和的形狀；全部是有限的數 |
 
-`ub`、總和、封頂分數、封頂的兩張位元表、`idx_ents` 的分數，以及詞包列的字串與分數，這些**值**只在建檔時比對，載入時靠內容雜湊與兩個建法版本。
+`ub`、總和、封頂分數、封頂的兩張位元表、`idx_ents` 的分數、詞包列的字串與分數，以及詞包列各自該有的旗標、有哪些詞包獨有的讀音，這些**值**只在建檔時比對，載入時靠內容雜湊與兩個建法版本。
 
 ## 5. 執行時
 
@@ -125,7 +125,7 @@
 
 ## 6. 工具
 
-- `shanjie-eval packimg build --lexicon DIR --packs DIR --lm FILE --out FILE`：`DIR` 要有 `lexicon-core.sjlx`（核對來源的 SHA-256）與 `predidx-core.sjpi`；預設詞包缺一個檔就失敗；詞包有 `manual` 列也失敗，檔裡沒有它的位置。用引擎自己的程式建出各張表，編碼，再讀回來逐欄位比對，分數與總和比位元，全部相同才寫檔（寫新檔再改名）。`--out` 是任何一個輸入檔就拒絕，模型旁邊的伴生檔也算。同樣的輸入建兩次，位元組相同。
+- `shanjie-eval packimg build --lexicon DIR --packs DIR --lm FILE --out FILE`：`DIR` 要有 `lexicon-core.sjlx`（核對來源的 SHA-256）與 `predidx-core.sjpi`；預設詞包缺一個檔就失敗；詞包有 `manual` 列也失敗，檔裡沒有它的位置。用引擎自己的程式建出各張表，編碼，再讀回來逐欄位比對，分數與總和比位元，全部相同才寫檔（寫新檔再改名）。`--out` 是任何一個輸入檔就拒絕，模型旁邊的伴生檔也算；輸出檔已經在、而某個輸入資料夾列不出來時也停止。訊息只有固定檔名與種類，不帶資料夾或 `--out` 的檔名。同樣的輸入建兩次，位元組相同。
 - `shanjie-eval packimg check --lexicon DIR --packs DIR --lm FILE`：照引擎正常的路載入預設詞包，`packimg_source()` 不是 `mmap` 就以狀態 1 結束並印出種類。引擎自己遇到壞檔會安靜地自建，所以各平台的打包都用它確認成品真的會用到這個檔。
 - `--packimg-bin FILE`（量測用；`shanjie-replay` 與 `shanjie-eval --pred-row-dump`，要和 `--lexicon-bin`、`--predidx-bin` 一起）：指定檔案。這時任何拒絕都是失敗，包括詞包不是預設四包。每次執行都在 stderr 印 `packimg: source=…`。
 - 訊息只有固定的檔名、列號與種類。
