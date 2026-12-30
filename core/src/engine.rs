@@ -7283,6 +7283,12 @@ impl Engine {
             let (symbol, tone) = (Layout::Standard.symbol_of(k.ch).is_some(), Layout::Standard.tone_of(k.ch));
             // docs/spec/english-mixed.md §4.2: so does a Zhuyin or tone key that is no letter.
             if (symbol || tone.is_some()) && self.run.ends_with('\'') && self.run_apostrophe_is_pause() {
+                if tone.is_some() && !(self.digits_active() && self.digit_env().is_some()) {
+                    // Rule 16 ignores a tone key behind a finished unit (key_scheme != 1 is guaranteed here);
+                    // do not re-dispatch into rule 22a (`ˇ`) if ending the run hit MAX_SYLLABLES and emptied syls.
+                    let commit = self.end_run()?;
+                    return Ok(self.view(true, commit));
+                }
                 return self.end_run_then(k);
             }
             if symbol {

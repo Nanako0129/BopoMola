@@ -3430,7 +3430,13 @@ fn deleting_and_cancelling_a_word_with_an_apostrophe() {
 /// The word, the `、` and the syllable go out in one piece where the composition is full.
 #[test]
 fn an_apostrophe_at_the_unit_limit() {
-    for (keys, tail) in [("S-a b ' _", "Ab、"), ("S-a b ' g 4", "Ab、是"), ("S-a b ' y 9 4", "Ab、在"), ("S-a b ' g j _", "Ab、書")] {
+    for (keys, tail) in [
+        ("S-a b ' _", "Ab、"),
+        ("S-a b ' g 4", "Ab、是"),
+        ("S-a b ' y 9 4", "Ab、在"),
+        ("S-a b ' g j _", "Ab、書"),
+        ("S-a S-p S-i ' 3", "API、"),
+    ] {
         let mut e = apos(0, 1);
         let marks = nearly_full(&mut e);
         let all = run_all(&mut e, keys);
