@@ -114,6 +114,9 @@ public struct UserWordsConfirmation: Equatable, Sendable {
 
 /// The sheet behind 自訂詞 (docs/spec/macos-shell.md §9.3): the list as the input method gave it, and the changes asked for.
 ///
+/// Adding a word and adding those of a file are changes like the others. Choosing the file and looking at what would come of it change nothing, so
+/// they have a request of their own beside the list's (`importing`); while one is out or a preview is up, no change can be asked for.
+///
 /// One request is out at a time, and only its answer is taken: a page of the list by its id and offset, the result of a change by its id. After
 /// every change, answered or not, the whole list is fetched again; nothing is worked out here from the list before. The words are held only
 /// while the sheet is open.
@@ -144,7 +147,7 @@ public final class UserWordsModel: ObservableObject {
     }
 
     /// `row`: the `id` of one.
-    public enum Focus: Hashable, Sendable { case row([UInt8]), search }
+    public enum Focus: Hashable, Sendable { case row([UInt8]), search, word, reading }
 
     /// Whether words can be added by marking them (docs/spec/keys-and-composition.md §4.1.7), as the last snapshot has it.
     public enum Marking: CaseIterable, Sendable { case on, off, notInThisLayout }
@@ -167,7 +170,18 @@ public final class UserWordsModel: ObservableObject {
     /// Where the keyboard goes after a removal took the button it was on.
     public let focus = PassthroughSubject<Focus, Never>()
 
-    private enum Waiting: Equatable { case page(id: Int, offset: UInt32), done(id: Int) }
+    /// The word to add, as typed.
+    @Published public var newWord = ""
+    @Published public var newReading = ""
+    /// The input method's file panel is up, or it reads the file. This has no time limit: the user takes as long as they like.
+    @Published public private(set) var isPicking = false
+    /// What would come of the file, while the user looks at it.
+    @Published public private(set) var preview: UserWordsImportResult?
+    /// How the file of the preview is read.
+    @Published public private(set) var format = UserWordsImportFormat.auto
+    @Published public private(set) var columns = UserWordsImportColumns.auto
+
+    private enum Waiting: Equatable { case page(id: Int, offset: UInt32), done(id: Int), added(id: Int) }
     private let backend: SettingsBackend
     /// When the last confirmation was answered, in the time of `NSEvent`: `isRepeatedPress`.
     public private(set) var answered: TimeInterval?
@@ -182,6 +196,10 @@ public final class UserWordsModel: ObservableObject {
     /// What the change under way does once the list after it is here: its code (`nil`: no answer came) and that list (`nil`: it did not come).
     private var finish: ((UserWordsCode?, UserWordsPage?) -> Void)?
     private var code: UserWordsCode?
+    /// The same of a change that adds words.
+    private var added: UserWordsImportResult?
+    /// The request for a file or a preview that is out.
+    private var importing: Int?
     /// 完成 was pressed with something still to be sent or answered.
     private var closesWhenDone = false
     /// `message` says that something did not work: 完成 does not close over it unread.
@@ -216,8 +234,16 @@ public final class UserWordsModel: ObservableObject {
     public func canRemove(_ row: Row) -> Bool { display?.canRemove == true && !removing.contains(where: row.word.isSame) }
 
     /// Clearing and deleting wait for the removals. Not for the buttons of a sheet that is going away.
-    public var canChange: Bool { isOpen && removing.isEmpty && !isChanging }
+    public var canChange: Bool { isOpen && removing.isEmpty && !isChanging && !isPicking && preview == nil }
     public var canClear: Bool { canChange && display?.canClear == true }
+    /// The core adds words under the same condition as it removes them.
+    public var canImport: Bool { canChange && display?.canRemove == true }
+    public var canAdd: Bool { canImport && !newWord.isEmpty && !newReading.isEmpty }
+    /// All of the file or nothing: not with more new words than there is room for.
+    public var canConfirmImport: Bool {
+        guard isOpen, removing.isEmpty, !isChanging, importing == nil, let preview else { return false }
+        return preview.token != nil && preview.validNew > 0 && preview.overCap == 0
+    }
 
     // MARK: what the user does
 
@@ -236,6 +262,7 @@ public final class UserWordsModel: ObservableObject {
 
     /// Everything about the list goes, and what is still on its way is not taken.
     public func close() {
+        cancelImport()
         isOpen = false
         list = nil
         unsay()
@@ -243,9 +270,12 @@ public final class UserWordsModel: ObservableObject {
         removing = []
         isChanging = false
         search = ""
+        newWord = ""
+        newReading = ""
         waiting = nil
         pages = nil
         finish = nil
+        added = nil
         closesWhenDone = false
         givenUp = []
     }
@@ -328,11 +358,78 @@ public final class UserWordsModel: ObservableObject {
         }
     }
 
+    // MARK: adding words
+
+    /// 加入. Whether it is a word is the core's to say; here only what the connection could not carry is refused (`acceptsWord`), or the input method
+    /// would close it over a paste, and the window with it.
+    public func add() {
+        guard canAdd else { return }
+        unsay()
+        let spaces = CharacterSet(charactersIn: " ")
+        let word = newWord.trimmingCharacters(in: spaces), reading = newReading.trimmingCharacters(in: spaces)
+        guard SettingsCommand.acceptsWord(reading: reading, word: word) else { return say(UserWordsText.addInvalid) }
+        change({ .addUserWord(id: $0, reading: reading, word: word) }, thenAdded: { [self] result, _ in
+            let text = UserWordsText.added(result)
+            // Typed again only when it was not taken.
+            if text.isDone {
+                newWord = ""
+                newReading = ""
+            }
+            say(text.text, mustBeRead: !text.isDone)
+        })
+    }
+
+    /// 匯入….
+    public func pickImport() {
+        guard canImport else { return }
+        unsay()
+        format = .auto
+        columns = .auto
+        isPicking = true
+        let id = nextID()
+        importing = id
+        backend.send(.pickUserWordsImport(id: id))
+    }
+
+    /// Reads the file of the preview another way.
+    public func readImport(format: UserWordsImportFormat, columns: UserWordsImportColumns) {
+        guard importing == nil, let token = preview?.token, (format, columns) != (self.format, self.columns) else { return }
+        self.format = format
+        self.columns = columns
+        let id = nextID()
+        importing = id
+        after(Self.replyTimeout) { [weak self] in
+            guard let self, self.importing == id else { return }
+            self.cancelImport()
+            self.say(UserWordsText.importNoAnswer)
+        }
+        backend.send(.previewUserWordsImport(id: id, token: token, format: format, columns: columns))
+    }
+
+    /// 確認匯入: the file as the preview has it.
+    public func confirmImport() {
+        guard canConfirmImport, let token = preview?.token else { return }
+        preview = nil  // the input method forgets the file with this, whatever comes of it
+        change({ .commitUserWordsImport(id: $0, token: token) }, thenAdded: { [self] result, _ in
+            let text = UserWordsText.imported(result)
+            say(text.text, mustBeRead: !text.isDone)
+        })
+    }
+
+    /// The file panel goes, and the file is forgotten. Nothing without either.
+    public func cancelImport() {
+        guard isPicking || preview != nil else { return }
+        isPicking = false
+        preview = nil
+        importing = nil
+        backend.send(.cancelUserWordsImport)
+    }
+
     /// Whether a focus that is at `place` stays there when a removal is over. The answer can take seconds: whoever has gone on to the button of another
     /// row, or types in the search, would press or type somewhere else. A row that is gone, or whose button is off, holds nothing.
     public func holds(_ place: Focus?) -> Bool {
         switch place {
-        case .search: true
+        case .search, .word, .reading: true
         case .row(let id): rows.contains { $0.id == id && canRemove($0) }
         case nil: false
         }
@@ -414,6 +511,16 @@ public final class UserWordsModel: ObservableObject {
         send(command(id), .done(id: id))
     }
 
+    /// The same for a change that adds words.
+    private func change(_ command: (Int) -> SettingsCommand, thenAdded: @escaping (UserWordsImportResult?, UserWordsPage?) -> Void) {
+        isChanging = true
+        added = nil
+        finish = { [self] _, list in thenAdded(added, list) }
+        pages = nil
+        let id = nextID()
+        send(command(id), .added(id: id))
+    }
+
     private func fetch(again: Bool = false) {
         tries = again ? tries + 1 : 1
         pages = nil
@@ -425,7 +532,7 @@ public final class UserWordsModel: ObservableObject {
     private func noAnswer() {
         switch waiting {
         case .page: fetched(nil)
-        case .done: changed(nil)
+        case .done, .added: changed(nil)
         case nil: break
         }
     }
@@ -475,6 +582,22 @@ public final class UserWordsModel: ObservableObject {
         if waiting == .done(id: id) { changed(code) }
     }
 
+    func apply(id: Int, _ result: UserWordsImportResult) {
+        if waiting == .added(id: id) {
+            added = result
+            return changed(nil)
+        }
+        guard importing == id else { return }
+        importing = nil
+        isPicking = false
+        if result.code == .done, result.token != nil {
+            preview = result
+        } else {
+            preview = nil
+            if result.code != .cancelled { say(UserWordsText.notImported(result.code)) }
+        }
+    }
+
     /// The input method's status, after every change and when the window or the sheet comes to the front.
     func apply(_ info: UserWordsInfo) {
         guard isOpen else {
@@ -482,7 +605,7 @@ public final class UserWordsModel: ObservableObject {
             return
         }
         switch waiting {
-        case .done: return  // the list is fetched after the answer in any case
+        case .done, .added: return  // the list is fetched after the answer in any case
         case .page: if pages == nil || pages?.info == info { return }  // the first page is as new as this, or newer
         case nil: if list?.info == info { return }
         }

@@ -149,6 +149,7 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .showUserWords:
             navigation.page = .memory
             model.closeDiagPreview()  // a window has one sheet at a time
+            model.inspect.close()
             show()
             // Once the page is there: the list is a sheet of it.
             DispatchQueue.main.async { [self] in MainActor.assumeIsolated { model.apply(e) } }
@@ -183,7 +184,7 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         // The only way out besides EOF and EPIPE (step 0: terminate-after-last-window ended the program before its window showed).
-        model.cancelShuangpinImport()
+        model.windowWillClose()
         DispatchQueue.main.async { exit(0) }
     }
 

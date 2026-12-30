@@ -844,7 +844,9 @@ final class SettingsTests: XCTestCase {
     /// More apps than a line can carry: the window gets the rows that fit, with every other setting as it is, and no choice is lost.
     func testTheWindowListsAsManyAppsAsTheLineCarriesAndNoChoiceIsLost() throws {
         let long = String(repeating: "\u{1}", count: SettingsCommand.maxBundleLength - 5)  // JSON writes six bytes for each
-        for (name, count, atLeast) in [("com.example.app", 5_000, 2_000), (long, 200, 70)] {
+        let cap = SettingsWire.maxLineToSettings
+        // A row is about 45 bytes, or 1,530 with the long name.
+        for (name, count, atLeast) in [("com.example.app", cap / 30, cap / 60), (long, cap / 1_000, cap / 1_800)] {
             let stored = Dictionary(uniqueKeysWithValues: (0..<count).map { (name + String(format: "%05d", $0), "chat") })
             let store = MemoryAppProfileStore(stored)
             let s = shell(apps: store)
@@ -888,7 +890,7 @@ final class SettingsTests: XCTestCase {
 
     func testDamagedUpdateRecordsFitTheLine() throws {
         let s = shell()
-        for available in [String(repeating: "9", count: 200_000), "1.4.0\n", "1.4.0\u{202E}"] {
+        for available in [String(repeating: "9", count: SettingsWire.maxLineToSettings + 1), "1.4.0\n", "1.4.0\u{202E}"] {
             let store = MemoryUpdateStore()
             store.status = ["by": "0.4.7", "result": "available", "available": available]
             store.lastCheck = Date(timeIntervalSinceReferenceDate: .nan)

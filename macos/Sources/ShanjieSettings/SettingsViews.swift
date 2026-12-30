@@ -523,6 +523,7 @@ struct SettingsPageForm: View {
                     if model.unavailable { Text(MenuText.unavailable).foregroundStyle(.secondary) }
                     Toggle(MenuText.excludeBackup, isOn: Binding(get: { model.backupExcluded }, set: { model.setBackupExcluded($0) }))
                     Button(MenuText.clear) { model.clear() }
+                    InspectRow(inspect: model.inspect)
                 }
                 Section {
                     UserWordsRow(model: model, words: model.userWords)
@@ -597,6 +598,10 @@ private struct UserWordsRow: View {
 private struct UserWordsSheet: View {
     /// The list's area, that of the diagnostics preview; not measured against a reference.
     private static let listSize = CGSize(width: 460, height: 320)
+    /// Eight characters of body text; the reading takes the rest.
+    private static let wordWidth: CGFloat = 120
+    /// Return adds the word while it is being typed, and is 完成 otherwise.
+    private var isAdding: Bool { keyboard == .word || keyboard == .reading }
     @ObservedObject var words: UserWordsModel
     @FocusState private var keyboard: UserWordsModel.Focus?
     @AccessibilityFocusState private var voiceOver: UserWordsModel.Focus?
@@ -613,10 +618,27 @@ private struct UserWordsSheet: View {
                     }
                 }
             }
-            TextField(UserWordsText.search, text: $words.search)
-                .textFieldStyle(.roundedBorder)
-                .focused($keyboard, equals: .search)
-                .accessibilityFocused($voiceOver, equals: .search)
+            HStack {
+                TextField(UserWordsText.word, text: $words.newWord)
+                    .frame(width: Self.wordWidth)
+                    .focused($keyboard, equals: .word)
+                    .accessibilityFocused($voiceOver, equals: .word)
+                TextField(UserWordsText.reading, text: $words.newReading)
+                    .focused($keyboard, equals: .reading)
+                    .accessibilityFocused($voiceOver, equals: .reading)
+                Button(UserWordsText.add) { words.add() }
+                    .disabled(!words.canAdd)
+                    .keyboardShortcut(isAdding ? .defaultAction : nil)
+                InfoButton(text: UserWordsText.addInfo)
+            }
+            .textFieldStyle(.roundedBorder)
+            HStack {
+                TextField(UserWordsText.search, text: $words.search)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($keyboard, equals: .search)
+                    .accessibilityFocused($voiceOver, equals: .search)
+                InfoButton(text: UserWordsText.removeInfo)
+            }
             List(words.rows) { row in
                 HStack {
                     Text(verbatim: row.word.word)
@@ -633,19 +655,21 @@ private struct UserWordsSheet: View {
             }
             .overlay { if let text = words.placeholder { Text(text).foregroundStyle(.secondary) } }
             .frame(height: Self.listSize.height)
-            HStack {
-                Text(UserWordsText.pinyinNote).font(.caption).foregroundStyle(.secondary)
-                InfoButton(text: UserWordsText.removeInfo)
-            }
             if let message = words.message { Text(message).fixedSize(horizontal: false, vertical: true) }
             HStack {
+                Button(UserWordsText.importFile) { words.pickImport() }.disabled(!words.canImport)
+                if words.isPicking {
+                    Text(UserWordsText.picking).foregroundStyle(.secondary)
+                    Button(UserWordsText.cancel) { words.cancelImport() }
+                }
                 Button(UserWordsText.clear) { words.clear() }.disabled(!words.canClear)
                 Spacer()
-                Button(UserWordsText.close) { words.done() }.keyboardShortcut(.defaultAction)
+                Button(UserWordsText.close) { words.done() }.keyboardShortcut(isAdding ? nil : .defaultAction)
             }
         }
         .frame(width: Self.listSize.width)
         .padding()
+        .sheet(isPresented: Binding(get: { words.preview != nil }, set: { if !$0 { words.cancelImport() } })) { ImportSheet(words: words) }
         .alert(words.confirmation?.title ?? "", isPresented: Binding(get: { words.confirmation != nil }, set: { if !$0 { words.cancelConfirmation() } }),
                presenting: words.confirmation) { asked in
             Button(asked.button, role: .destructive) { words.accept(asked) }
@@ -661,6 +685,8 @@ private struct UserWordsSheet: View {
                 if !words.holds(voiceOver) { voiceOver = target }
             }
         }
+        // Not the fields above it: Return is 完成 until a word is being typed.
+        .defaultFocus($keyboard, .search)
         .onAppear { announce(words.placeholder) }
         .onChange(of: words.placeholder) { _, text in announce(text) }
         .onChange(of: words.message) { _, text in announce(text) }
@@ -668,6 +694,159 @@ private struct UserWordsSheet: View {
 
     private func announce(_ text: String?) {
         if let text { AccessibilityNotification.Announcement(text).post() }
+    }
+}
+
+/// What would come of a file of words, over the list: how many, which rows not and why, and how the file is read.
+private struct ImportSheet: View {
+    /// Narrower than the list behind it, so that stays in sight; not measured against a reference.
+    private static let width: CGFloat = 400
+    private static let errorsHeight: CGFloat = 140
+    @ObservedObject var words: UserWordsModel
+
+    var body: some View {
+        let preview = words.preview ?? UserWordsImportResult(.done)  // still drawn while the sheet goes away
+        VStack(alignment: .leading) {
+            HStack {
+                Text(UserWordsText.importTitle).font(.headline)
+                InfoButton(text: UserWordsText.importInfo)
+            }
+            Picker(UserWordsText.importFormat, selection: Binding(get: { words.format }, set: { words.readImport(format: $0, columns: words.columns) })) {
+                ForEach(UserWordsImportFormat.allCases, id: \.self) { Text(UserWordsText.formatLabel($0)).tag($0) }
+            }
+            Picker(UserWordsText.importColumns, selection: Binding(get: { words.columns }, set: { words.readImport(format: words.format, columns: $0) })) {
+                ForEach(UserWordsImportColumns.allCases, id: \.self) { Text(UserWordsText.columnsLabel($0)).tag($0) }
+            }
+            HStack {
+                count(UserWordsText.countNew, preview.validNew)
+                count(UserWordsText.countDuplicate, preview.duplicate)
+                count(UserWordsText.countInvalid, preview.invalid)
+                count(UserWordsText.countOverCap, preview.overCap)
+            }
+            if let text = UserWordsText.importBlocked(preview) { Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if !preview.errors.isEmpty {
+                List {
+                    ForEach(Array(preview.errors.enumerated()), id: \.offset) { Text(verbatim: UserWordsText.rowError($1)).monospacedDigit() }
+                    let more = preview.invalid - UInt32(preview.errors.count)
+                    if more > 0 { Text(verbatim: UserWordsText.moreErrors(more)).foregroundStyle(.secondary) }
+                }
+                .frame(height: Self.errorsHeight)
+            }
+            HStack {
+                Spacer()
+                Button(UserWordsText.cancel, role: .cancel) { words.cancelImport() }.keyboardShortcut(.cancelAction)
+                Button(UserWordsText.confirmImport) { words.confirmImport() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!words.canConfirmImport)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: Self.width)
+        .padding()
+    }
+
+    private func count(_ name: String, _ n: UInt32) -> some View {
+        VStack {
+            Text(verbatim: "\(n)").font(.title3.monospacedDigit())
+            Text(name).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 詞彙排序查詢… on the 選字記憶 page (docs/spec/macos-shell.md §9.3).
+private struct InspectRow: View {
+    @ObservedObject var inspect: InspectModel
+
+    var body: some View {
+        Button(InspectText.open) { inspect.open() }
+            .sheet(isPresented: Binding(get: { inspect.isOpen }, set: { if !$0 { inspect.close() } })) { InspectSheet(inspect: inspect) }
+    }
+}
+
+/// The question on top, the candidates under it: a line each, the numbers one level down.
+private struct InspectSheet: View {
+    /// The size of the list of the user's words.
+    private static let listSize = CGSize(width: 460, height: 320)
+    /// Two characters and the placeholder.
+    private static let leftWidth: CGFloat = 120
+    @ObservedObject var inspect: InspectModel
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(InspectText.title).font(.headline)
+            HStack {
+                TextField(InspectText.query, text: $inspect.query)
+                TextField(InspectText.left, text: $inspect.left).frame(width: Self.leftWidth)
+                Button(InspectText.ask) { inspect.ask() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!inspect.canAsk)
+                InfoButton(text: InspectText.info)
+            }
+            .textFieldStyle(.roundedBorder)
+            List {
+                ForEach(Array((inspect.result?.groups ?? []).enumerated()), id: \.offset) { _, group in
+                    Section {
+                        ForEach(group.candidates, id: \.rank) { InspectCandidateRow(candidate: $0) }
+                    } header: {
+                        Text(verbatim: group.reading)
+                    }
+                }
+            }
+            // Another reading starts at its top with every row closed; the same one with other text before it stays as it is.
+            .id(inspect.result?.groups.map(\.reading) ?? [])
+            .overlay { if let text = note { Text(text).foregroundStyle(.secondary).padding() } }
+            .frame(height: Self.listSize.height)
+            if inspect.result?.truncated == true { Text(InspectText.truncated).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Spacer()
+                Button(InspectText.close) { inspect.close() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .frame(width: Self.listSize.width)
+        .padding()
+        .onChange(of: inspect.message) { _, text in if let text { AccessibilityNotification.Announcement(text).post() } }
+    }
+
+    private var note: String? { inspect.isAsking ? InspectText.asking : inspect.message }
+}
+
+private struct InspectCandidateRow: View {
+    /// Three digits, so the words stand in one column.
+    private static let rankWidth: CGFloat = 28
+    let candidate: InspectCandidate
+
+    var body: some View {
+        DisclosureGroup {
+            row(InspectText.base, InspectText.score(candidate.base))
+            if !candidate.rules.isEmpty { row(InspectText.rulesTitle, InspectText.rules(candidate.rules).joined(separator: "、")) }
+            row(InspectText.learnedFrom, InspectText.context(candidate.context))
+            if candidate.context != .none {
+                row(InspectText.learned, InspectText.score(candidate.learned))
+                if let day = InspectText.day(candidate.day) { row(InspectText.lastUsed, day) }
+            }
+        } label: {
+            HStack {
+                Text(verbatim: "\(candidate.rank)").monospacedDigit().foregroundStyle(.secondary).frame(width: Self.rankWidth, alignment: .trailing)
+                Text(verbatim: candidate.word)
+                badge(InspectText.source(candidate.source))
+                if candidate.context != .none { badge(InspectText.learnedFrom) }
+                Spacer()
+                Text(verbatim: InspectText.score(candidate.effective)).monospacedDigit()
+                    .accessibilityLabel(Text(verbatim: "\(InspectText.effective) \(InspectText.score(candidate.effective))"))
+            }
+        }
+    }
+
+    private func row(_ name: String, _ value: String) -> some View {
+        LabeledContent(name) { Text(verbatim: value).monospacedDigit() }.font(.caption)
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)  // as tight as the caption allows; not measured against a reference
+            .background(.quaternary, in: Capsule())
     }
 }
 

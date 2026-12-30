@@ -36,7 +36,8 @@ final class UserWordsModelTests: XCTestCase {
 
         var lastID: Int {
             switch sent.last {
-            case .listUserWords(let id, _), .removeUserWord(let id, _, _), .discardUnreadable(let id, _, _), .clearUserWords(let id): id
+            case .listUserWords(let id, _), .removeUserWord(let id, _, _), .discardUnreadable(let id, _, _), .clearUserWords(let id),
+                 .addUserWord(let id, _, _), .pickUserWordsImport(let id), .previewUserWordsImport(let id, _, _, _), .commitUserWordsImport(let id, _): id
             default: 0
             }
         }
@@ -62,6 +63,9 @@ final class UserWordsModelTests: XCTestCase {
             } while sent.count > asked && isList
         }
         private var isList: Bool { if case .listUserWords = sent.last { true } else { false } }
+
+        /// The answer to the last command that adds words.
+        func answer(_ r: UserWordsImportResult) { model.apply(.userWordsImportResult(id: lastID, r)) }
 
         func done(_ code: UserWordsCode) { model.apply(.userWordsDone(id: lastID, code: code)) }
 
@@ -116,9 +120,9 @@ final class UserWordsModelTests: XCTestCase {
 
     func testTheFixedTexts() {
         typealias T = UserWordsText
-        XCTAssertEqual([T.title, T.manage, T.loading, T.search, T.remove("閱心"), T.unfinished, T.empty, T.noMatch, T.pinyinNote, T.clear, T.close],
+        XCTAssertEqual([T.title, T.manage, T.loading, T.search, T.remove("閱心"), T.unfinished, T.empty, T.noMatch, T.clear, T.close],
                        ["自訂詞", "管理…", "讀取中…", "搜尋詞或注音", "移除 閱心", "還沒移除完，請再按一次移除", "清單是空的。", "找不到符合的詞。",
-                        "漢語拼音排列還不能使用自訂詞。", "清除自訂詞…", "完成"])
+                        "清除自訂詞…", "完成"])
         XCTAssertEqual(T.removeInfo, "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。")
         XCTAssertEqual([T.marking, T.markingNote, T.markingGreyed],
                        ["圈選加詞", "組字時按住 Shift 用 ← → 圈選 2 到 8 個字，再按 Return 加進自訂詞。適用標準與倚天排列。", "雙拼與漢語拼音不使用此設定。"])
@@ -1064,5 +1068,266 @@ final class UserWordsModelTests: XCTestCase {
         far.words.clear()
         XCTAssertNil(far.words.confirmation)
         XCTAssertEqual(far.new(), [])
+    }
+
+    // MARK: adding one word
+
+    private func result(new: UInt32 = 0, duplicate: UInt32 = 0, invalid: UInt32 = 0, overCap: UInt32 = 0, applied: Bool = false, token: UInt64? = nil,
+                        errors: [UserWordsImportError] = []) -> UserWordsImportResult {
+        var r = UserWordsImportResult(.done)
+        r.validNew = new
+        r.duplicate = duplicate
+        r.invalid = invalid
+        r.overCap = overCap
+        r.applied = applied
+        r.token = token.map { UserWordsImportToken($0) }
+        r.errors = errors
+        return r
+    }
+
+    /// A sheet where 加入 was pressed.
+    private func adding(_ word: String = "閱心", _ reading: String = "ㄩㄝˋ ㄒㄧㄣ") -> Far {
+        let far = opened(list(abc))
+        far.words.newWord = word
+        far.words.newReading = reading
+        far.words.add()
+        return far
+    }
+
+    func testAWordIsAddedAndTheListFetchedAgain() {
+        let far = adding(" 閱心 ", "ㄩㄝˋ ㄒㄧㄣ ")
+        XCTAssertEqual(far.new(), [.addUserWord(id: 2, reading: "ㄩㄝˋ ㄒㄧㄣ", word: "閱心")], "without the spaces around")
+        XCTAssertFalse(far.words.canAdd || far.words.canImport || far.words.canClear, "one change at a time")
+        far.words.add()
+        XCTAssertEqual(far.new(), [])
+        far.answer(result(new: 1, applied: true))
+        XCTAssertEqual(far.new(), [.listUserWords(id: 3, offset: 0)])
+        XCTAssertNil(far.words.message, "not before the list is here")
+        let now = list([Self.word("閱心")] + abc, version: 2)
+        far.answer(now)
+        XCTAssertEqual(far.words.list, now)
+        XCTAssertEqual(far.words.message, "已加入。")
+        XCTAssertEqual([far.words.newWord, far.words.newReading], ["", ""])
+        XCTAssertFalse(far.words.canAdd, "nothing typed")
+        XCTAssertTrue(far.words.canImport)
+    }
+
+    /// Every answer: what is said, and whether what was typed stays to be corrected.
+    func testWhatIsSaidAboutAWord() {
+        func check(_ r: UserWordsImportResult?, _ text: String, kept: Bool = true, line: UInt = #line) {
+            let far = adding()
+            if let r { far.answer(r) } else { far.timePasses() }
+            far.answer(list(abc))
+            XCTAssertEqual(far.words.message, text, line: line)
+            XCTAssertEqual(far.words.newWord, kept ? "閱心" : "", line: line)
+            XCTAssertFalse(far.words.isChanging, line: line)
+            // 完成 after it closes at once either way: nothing is out.
+            far.words.done()
+            XCTAssertFalse(far.words.isOpen, line: line)
+        }
+        let rules = "沒有加入。詞要是 2 到 8 個中文字，注音每個字一個音節，中間空一格。"
+        check(result(new: 1, applied: true), "已加入。", kept: false)
+        check(result(duplicate: 1), "這個詞已經在清單裡。", kept: false)
+        check(result(), rules)  // a row like a comment or a heading: the core counts nothing
+        for (reason, text) in [(.tooLong, "太長"), (.quotes, "引號不成對"), (.columns, "不是兩欄"), (.word, "詞不是 2 到 8 個中文字"),
+                               (.reading, "注音不對，或和字數不同")] as [(UserWordsImportReason, String)] {
+            check(result(invalid: 1, errors: [UserWordsImportError(line: 1, reason: reason)]), "沒有加入：\(text)。")
+        }
+        check(UserWordsImportResult(.invalid), rules)
+        check(UserWordsImportResult(.failed), "沒有加入，寫檔失敗。請再試一次。")
+        check(UserWordsImportResult(.internalError), "沒有加入，發生內部錯誤。")
+        check(UserWordsImportResult(.notNow), "現在不能加入自訂詞。請先把正在打的字送出，再試一次。")
+        check(UserWordsImportResult(.full), "沒有加入，放不下了。自訂詞最多 5,000 個，檔案最多 1 MiB。")
+        check(UserWordsImportResult(.unavailable), "沒有加入，自訂詞的檔案現在不能用。")
+        check(nil, "不確定有沒有加入，請看清單。")
+    }
+
+    /// A paste the connection does not carry: said here, and nothing is sent (the input method would close the connection, and the window with it).
+    func testAPasteTheConnectionDoesNotCarryIsNotSent() {
+        let ok = "ㄩㄝˋ ㄒㄧㄣ"
+        for (word, reading) in [("閱\t心", ok), ("閱\n心", ok), ("閱\r心", ok), ("閱心\r\n", ok), ("閱\u{0}心", ok), (String(repeating: "心", count: 22), ok),
+                                ("閱心", "ㄩㄝˋ\tㄒㄧㄣ"), ("閱心", "ㄩㄝˋ\nㄒㄧㄣ"), ("閱心", ok + "\r\n"), ("閱心", "\u{0}"), ("閱心", String(repeating: "ㄩ", count: 43)),
+                                ("  ", ok), ("閱心", " ")] {
+            let far = adding(word, reading)
+            XCTAssertEqual(far.new(), [])
+            XCTAssertEqual(far.words.message, "沒有加入。詞要是 2 到 8 個中文字，注音每個字一個音節，中間空一格。")
+            XCTAssertEqual(far.words.newWord, word, "left to be corrected")
+            XCTAssertTrue(far.words.canAdd)
+        }
+        // The longest that is carried.
+        XCTAssertEqual(adding(String(repeating: "a", count: 64), String(repeating: "a", count: 128)).new().count, 1)
+    }
+
+    func testNothingIsAddedToAListThatCannotBeUsed() {
+        for l in [list([], state: .closed), list(abc, state: .unavailable, reason: .io)] {
+            let far = opened(l)
+            far.words.newWord = "閱心"
+            far.words.newReading = "ㄩㄝˋ ㄒㄧㄣ"
+            XCTAssertFalse(far.words.canAdd || far.words.canImport)
+            far.words.add()
+            far.words.pickImport()
+            XCTAssertEqual(far.new(), [])
+        }
+    }
+
+    // MARK: adding those of a file
+
+    /// A sheet that shows a preview with the token 7.
+    private func previewing(_ r: UserWordsImportResult) -> Far {
+        let far = opened(list(abc))
+        far.words.pickImport()
+        far.answer(r)
+        XCTAssertEqual(far.words.preview, r, "premise")
+        _ = far.new()
+        return far
+    }
+
+    /// The user may take minutes in the file panel: no time runs out, and the list stays current behind it.
+    func testChoosingAFileHasNoTimeLimit() {
+        let far = opened(list(abc)), timers = far.limits.count
+        far.words.pickImport()
+        XCTAssertEqual(far.new(), [.pickUserWordsImport(id: 2)])
+        XCTAssertEqual(far.limits.count, timers, "no timer")
+        far.timePasses()
+        XCTAssertTrue(far.words.isPicking)
+        XCTAssertNil(far.words.message)
+        XCTAssertFalse(far.words.canChange || far.words.canImport)
+        far.words.pickImport()
+        XCTAssertEqual(far.new(), [])
+        far.status(info(3, version: 2))
+        XCTAssertEqual(far.new(), [.listUserWords(id: 3, offset: 0)])
+        far.answer(list(Array(abc.dropLast()), version: 2))
+        XCTAssertTrue(far.words.isPicking)
+        let r = result(new: 2, duplicate: 1, invalid: 1, token: 7, errors: [UserWordsImportError(line: 3, reason: .reading)])
+        far.model.apply(.userWordsImportResult(id: 2, r))
+        XCTAssertFalse(far.words.isPicking)
+        XCTAssertEqual(far.words.preview, r)
+        XCTAssertTrue(far.words.canConfirmImport)
+    }
+
+    func testWhatIsSaidWhenThereIsNoPreview() {
+        for (code, text) in [(.cancelled, nil), (.busy, "已經有一個檔案在選或在讀，請先完成那一個。"), (.tooLarge, "沒有匯入。檔案超過 1 MiB。"),
+                             (.unreadableFile, "讀不了這個檔案。請選原本的檔案，不要選替身或連結，也不能是空的。"), (.invalid, "沒有匯入。檔案要是 UTF-8 的 CSV 或 TSV。"),
+                             (.stale, "這個檔案已經放掉了，請重新選一次。"), (.failed, "沒有加入，寫檔失敗。請再試一次。"), (.internalError, "沒有加入，發生內部錯誤。"),
+                             (.notNow, "現在不能加入自訂詞。請先把正在打的字送出，再試一次。"), (.full, "沒有加入，放不下了。自訂詞最多 5,000 個，檔案最多 1 MiB。"),
+                             (.unavailable, "沒有加入，自訂詞的檔案現在不能用。")] as [(UserWordsImportCode, String?)] {
+            let far = opened(list(abc))
+            far.words.pickImport()
+            far.answer(UserWordsImportResult(code))
+            XCTAssertEqual(far.words.message, text)
+            XCTAssertFalse(far.words.isPicking)
+            XCTAssertNil(far.words.preview)
+            XCTAssertTrue(far.words.canImport, "it can be tried again")
+            XCTAssertEqual(far.new().count, 1, "the list is not fetched for it")
+        }
+    }
+
+    func testAPreviewIsReadAnotherWayAndThenAdded() {
+        let far = previewing(result(invalid: 3, token: 7))
+        XCTAssertFalse(far.words.canConfirmImport, "nothing new")
+        XCTAssertEqual(UserWordsText.importBlocked(far.words.preview!), "沒有可以新增的詞。")
+        far.words.readImport(format: .auto, columns: .auto)
+        XCTAssertEqual(far.new(), [], "the same way")
+        far.words.readImport(format: .csv, columns: .wordFirst)
+        XCTAssertEqual(far.new(), [.previewUserWordsImport(id: 3, token: UserWordsImportToken(7), format: .csv, columns: .wordFirst)])
+        XCTAssertNotNil(far.words.preview, "the old one is still there")
+        far.words.confirmImport()
+        far.words.readImport(format: .tsv, columns: .auto)
+        XCTAssertEqual(far.new(), [], "not before the answer")
+        far.model.apply(.userWordsImportResult(id: 2, result(new: 9, token: 6)))
+        XCTAssertEqual(far.words.preview?.token, UserWordsImportToken(7), "an answer to a request before")
+        far.answer(result(new: 3, token: 8))
+        far.timePasses()
+        XCTAssertNil(far.words.message)
+        far.words.confirmImport()
+        XCTAssertEqual(far.new(), [.commitUserWordsImport(id: 4, token: UserWordsImportToken(8))])
+        XCTAssertNil(far.words.preview)
+        far.words.cancelImport()
+        XCTAssertEqual(far.new(), [], "it is on its way")
+        far.answer(result(new: 3, applied: true))
+        far.answer(list(many(3) + abc, version: 2))
+        XCTAssertEqual(far.words.message, "已匯入 3 個詞。")
+        XCTAssertEqual(far.words.rows.count, 7)
+        // The next file starts from the beginning.
+        far.words.pickImport()
+        XCTAssertEqual([far.words.format.rawValue, far.words.columns.rawValue], [0, 0])
+    }
+
+    func testAPreviewWithTooManyWordsCannotBeAdded() {
+        let far = previewing(result(new: 10, overCap: 1, token: 7))
+        XCTAssertFalse(far.words.canConfirmImport)
+        far.words.confirmImport()
+        XCTAssertEqual(far.new(), [])
+        XCTAssertEqual(UserWordsText.importBlocked(far.words.preview!), "放不下全部的詞，最多 5,000 個。請先移除一些，或把檔案分小。")
+        XCTAssertNil(UserWordsText.importBlocked(result(new: 1)))
+    }
+
+    func testWhatIsSaidAfterAnImport() {
+        func check(_ r: UserWordsImportResult?, _ text: String, line: UInt = #line) {
+            let far = previewing(result(new: 2, token: 7))
+            far.words.confirmImport()
+            if let r { far.answer(r) } else { far.timePasses() }
+            XCTAssertEqual(far.new().count, 2, "the list is fetched whatever came of it", line: line)
+            far.answer(list(abc))
+            XCTAssertEqual(far.words.message, text, line: line)
+            XCTAssertTrue(far.words.canImport, line: line)
+        }
+        check(result(new: 2, applied: true), "已匯入 2 個詞。")
+        check(result(duplicate: 2), "沒有可以新增的詞。")
+        check(UserWordsImportResult(.stale), "這個檔案已經放掉了，請重新選一次。")
+        check(UserWordsImportResult(.full), "沒有加入，放不下了。自訂詞最多 5,000 個，檔案最多 1 MiB。")
+        check(nil, "不確定有沒有匯入，請看清單。")
+    }
+
+    /// Cancelled by its button, with the sheet, or by a preview that does not come: the input method is told, once, and a late answer is not taken.
+    func testAFileIsGivenUp() {
+        let r = result(new: 1, token: 7)
+        let picking = opened(list(abc))
+        picking.words.cancelImport()
+        XCTAssertEqual(picking.new(), [], "there is none")
+        picking.words.pickImport()
+        picking.words.cancelImport()
+        picking.words.cancelImport()
+        XCTAssertEqual(picking.new(), [.pickUserWordsImport(id: 2), .cancelUserWordsImport])
+        picking.model.apply(.userWordsImportResult(id: 2, r))
+        XCTAssertNil(picking.words.preview)
+        XCTAssertTrue(picking.words.canImport)
+
+        for close in [{ $0.close() }, { $0.done() }] as [(UserWordsModel) -> Void] {
+            for far in [previewing(r), { let f = opened(list(abc)); f.words.pickImport(); _ = f.new(); return f }()] {
+                close(far.words)
+                XCTAssertFalse(far.words.isOpen)
+                XCTAssertEqual(far.new(), [.cancelUserWordsImport])
+                XCTAssertNil(far.words.preview)
+                XCTAssertFalse(far.words.isPicking)
+            }
+        }
+
+        let late = previewing(r)
+        late.words.readImport(format: .tsv, columns: .auto)
+        late.timePasses()
+        XCTAssertEqual(late.new().last, .cancelUserWordsImport)
+        XCTAssertNil(late.words.preview)
+        XCTAssertEqual(late.words.message, "輸入法沒有回應，沒有匯入。請再試一次。")
+        late.model.apply(.userWordsImportResult(id: 3, r))
+        XCTAssertNil(late.words.preview)
+    }
+
+    func testWhatWasTypedGoesWithTheSheet() {
+        let far = opened(list(abc))
+        far.words.newWord = "閱心"
+        far.words.newReading = "ㄩㄝˋ"
+        far.words.close()
+        XCTAssertEqual([far.words.newWord, far.words.newReading], ["", ""])
+    }
+
+    func testTheTextsOfTheImport() {
+        typealias T = UserWordsText
+        XCTAssertEqual([T.importFile, T.picking, T.importTitle, T.confirmImport, T.add], ["匯入…", "選擇檔案中…", "匯入自訂詞", "確認匯入", "加入"])
+        XCTAssertEqual(UserWordsImportFormat.allCases.map(T.formatLabel), ["自動", "TSV", "CSV"])
+        XCTAssertEqual(UserWordsImportColumns.allCases.map(T.columnsLabel), ["自動", "讀音在前", "詞在前"])
+        XCTAssertEqual([T.countNew, T.countDuplicate, T.countInvalid, T.countOverCap], ["新增", "重複", "無效", "超出上限"])
+        XCTAssertEqual(T.rowError(UserWordsImportError(line: 12, reason: .columns)), "第 12 行：不是兩欄")
+        XCTAssertEqual(T.moreErrors(3), "還有 3 行沒有列出。")
     }
 }

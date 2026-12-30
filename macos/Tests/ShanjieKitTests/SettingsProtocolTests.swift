@@ -47,7 +47,15 @@ final class SettingsProtocolTests: XCTestCase {
             .removeUserWord(id: 2, version: UserWordsVersion(.max), index: 0), .removeUserWord(id: 3, version: UserWordsVersion(0xAB), index: .max),
             .discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines), .discardUnreadable(id: 5, version: UserWordsVersion(1 << 63), what: .oldFile),
             .clearUserWords(id: 6),
+            .addUserWord(id: 7, reading: "ㄩㄝˋ ㄒㄧㄣ", word: "閱心"),
+            .addUserWord(id: 1 << 53, reading: String(repeating: "\u{1}", count: 128), word: String(repeating: "\u{1}", count: 64)),  // JSON writes six bytes for each
+            .pickUserWordsImport(id: 8), .commitUserWordsImport(id: 9, token: UserWordsImportToken(.max)), .cancelUserWordsImport,
+            .inspectReading(id: 10, query: "ㄓㄨㄥˋ ㄧㄠˋ", left: ""),
+            .inspectReading(id: 1 << 53, query: String(repeating: "\u{1}", count: 128), left: String(repeating: "\u{1}", count: 64)),
         ]
+        for f in UserWordsImportFormat.allCases {
+            c += UserWordsImportColumns.allCases.map { .previewUserWordsImport(id: 11, token: UserWordsImportToken(0xAB), format: f, columns: $0) }
+        }
         c += allChanges.map { .set($0) }
         return c
     }
@@ -84,7 +92,10 @@ final class SettingsProtocolTests: XCTestCase {
             .hello(protocolVersion: 1, build: "x"), .snapshot(s), .status(st), .updates(u), .updates(nil),
             .show(.candidates), .show(nil), .showUserWords, .close, .diagPreview(id: 3, text: "一行\n兩行"),
             .userWords(id: 1, offset: 0, page: UserWordsPage()), .userWords(id: 1 << 53, offset: .max, page: Self.fullPage),
+            .userWordsImportResult(id: 8, Self.fullImport), .inspectResult(id: 9, Self.fullInspect()),
         ] + UserWordsCode.allCases.map { .userWordsDone(id: 7, code: $0) } + SettingsPage.allCases.map { .show($0) }
+            + UserWordsImportCode.allCases.map { .userWordsImportResult(id: 7, UserWordsImportResult($0)) }
+            + InspectCode.allCases.map { .inspectResult(id: 7, InspectResult($0)) }
         for e in events {
             let line = try XCTUnwrap(e.encoded())
             XCTAssertFalse(line.contains(0x0A), "a newline inside \(e)")
@@ -111,6 +122,147 @@ final class SettingsProtocolTests: XCTestCase {
         XCTAssertGreaterThan(line.count, 256 * (8 * 4 + 8 * 12 + 7), "premise: the text of the words is all there")
         XCTAssertLessThan(line.count, 45_000)
         XCTAssertLessThan(line.count, SettingsWire.maxLineToSettings)
+    }
+
+    /// A preview with every number at its largest and as many rows named as there can be.
+    static var fullImport: UserWordsImportResult {
+        var r = UserWordsImportResult(.done)
+        r.token = UserWordsImportToken(.max)
+        r.validNew = .max
+        r.duplicate = .max
+        r.invalid = .max
+        r.overCap = .max
+        r.errors = (0..<SettingsWire.maxImportErrors).map { UserWordsImportError(line: .max, reason: UserWordsImportReason.allCases[$0 % 5]) }
+        return r
+    }
+
+    /// As many candidates as one answer can have, in as many readings: every number as long as JSON writes it, words and readings as long as the
+    /// user's own can be, or of `word`.
+    static func fullInspect(word: String = String(repeating: "\u{20BB7}", count: 8)) -> InspectResult {
+        let each = SettingsWire.maxInspectTotalCandidates / SettingsWire.maxInspectGroups
+        let reading = Array(repeating: "ㄓㄨㄤˋ", count: 8).joined(separator: " ")
+        var r = InspectResult(.done)
+        r.truncated = true
+        r.groups = (0..<SettingsWire.maxInspectGroups).map { _ in
+            InspectGroup(reading: reading, candidates: (0..<each).map { _ in
+                InspectCandidate(word: word, rank: .max, source: .newWord, rules: .known, context: .newWord, base: -1.2345678901234567e-300,
+                                 effective: -1.2345678901234567e-300, learned: -1.2345678901234567e-300, day: .min)
+            })
+        }
+        return r
+    }
+
+    func testAFullInspectResultFitsTheLine() throws {
+        XCTAssertEqual(SettingsWire.maxLineToSettings, 256 * 1024)
+        let full = Self.fullInspect()
+        XCTAssertEqual(full.groups.reduce(0) { $0 + $1.candidates.count }, 512)
+        XCTAssertTrue(full.isValid, "premise")
+        let line = try XCTUnwrap(SettingsEvent.inspectResult(id: 1 << 53, full).encoded())
+        XCTAssertGreaterThan(line.count, 512 * (8 * 4 + 3 * 20) * 2, "premise: the numbers and the text are all there")
+        XCTAssertLessThanOrEqual(line.count, SettingsWire.maxLineToSettings)
+        XCTAssertEqual(try SettingsEvent.decode(line), .inspectResult(id: 1 << 53, full))
+    }
+
+    func testAFullImportPreviewFitsTheLine() throws {
+        let line = try XCTUnwrap(SettingsEvent.userWordsImportResult(id: 1 << 53, Self.fullImport).encoded())
+        XCTAssertLessThan(line.count, 4_000)
+    }
+
+    /// The settings program ends on these, so the input method never sends one (`SettingsHost.fitted`).
+    func testAnswersOutOfRangeAreRefused() throws {
+        func refuse(_ r: InspectResult, _ what: String, line: UInt = #line) throws {
+            XCTAssertFalse(r.isValid, what, line: line)
+            guard let bytes = SettingsEvent.inspectResult(id: 1, r).encoded() else { return }  // not finite
+            XCTAssertThrowsError(try SettingsEvent.decode(bytes), what, line: line)
+        }
+        let one = InspectCandidate(word: "重要", rank: 1, source: .base, base: -2, effective: -3)
+        func result(_ change: (inout InspectCandidate) -> Void) -> InspectResult {
+            var c = one
+            change(&c)
+            var r = InspectResult(.done)
+            r.groups = [InspectGroup(reading: "ㄓㄨㄥˋ ㄧㄠˋ", candidates: [c])]
+            return r
+        }
+        XCTAssertTrue(result { _ in }.isValid, "premise")
+        for x in [Double.nan, .infinity, -.infinity] {
+            try refuse(result { $0.base = x }, "base \(x)")
+            try refuse(result { $0.effective = x }, "effective \(x)")
+            try refuse(result { $0.learned = x }, "learned \(x)")
+        }
+        try refuse(result { $0.rank = 0 }, "rank 0")
+        try refuse(result { $0.rules = InspectRules(rawValue: 1 << 7) }, "a rule that is not known")
+        for bad in ["", "重\u{0}要", "重\n要", "重\u{7F}", String(repeating: "重", count: 171)] { try refuse(result { $0.word = bad }, "word") }
+        var many = Self.fullInspect(word: "重")
+        many.groups[0].candidates.append(one)
+        try refuse(many, "513 candidates")
+        many = InspectResult(.done)
+        many.groups = Array(repeating: InspectGroup(reading: "ㄓㄨㄥˋ", candidates: [one]), count: 17)
+        try refuse(many, "17 readings")
+        for code in InspectCode.allCases where code != .done {
+            var r = result { _ in }
+            r.code = code
+            try refuse(r, "candidates with code \(code)")
+        }
+
+        func refuse(_ change: (inout UserWordsImportResult) -> Void, _ what: String, line: UInt = #line) throws {
+            var r = Self.fullImport
+            change(&r)
+            XCTAssertThrowsError(try SettingsEvent.decode(XCTUnwrap(SettingsEvent.userWordsImportResult(id: 1, r).encoded())), what, line: line)
+        }
+        try refuse({ $0.errors.append($0.errors[0]) }, "65 rows")
+        try refuse({ $0.errors[3].line = 0 }, "row 0")
+        try refuse({ $0.invalid = 63 }, "fewer rows than are named")
+        try refuse({ $0.validNew = 1 }, "more over the limit than there are")
+        try refuse({ $0.applied = true }, "added, and still to be added")
+        for code in UserWordsImportCode.allCases where code != .done { try refuse({ $0.code = code }, "numbers with code \(code)") }
+
+        // Values no Swift type holds.
+        let import1 = String(decoding: try XCTUnwrap(SettingsEvent.userWordsImportResult(id: 1, Self.fullImport).encoded()), as: UTF8.self)
+        let inspect1 = String(decoding: try XCTUnwrap(SettingsEvent.inspectResult(id: 1, result { _ in }).encoded()), as: UTF8.self)
+        for (json, a, b) in [
+            (import1, #""code":0"#, #""code":1"#), (import1, #""code":0"#, #""code":8"#), (import1, #""reason":5"#, #""reason":6"#),
+            (import1, #""ffffffffffffffff""#, #""FFFFFFFFFFFFFFFF""#), (import1, #""applied":false"#, #""applied":false,"path":"x""#),
+            (inspect1, #""code":0"#, #""code":1"#), (inspect1, #""source":0"#, #""source":5"#), (inspect1, #""context":0"#, #""context":5"#),
+            (inspect1, #""truncated":false"#, #""truncated":false,"x":1"#), (inspect1, #""day":0"#, #""day":0.5"#), (inspect1, #""rank":1"#, #""rank":-1"#),
+        ] {
+            let changed = json.replacingOccurrences(of: a, with: b)
+            XCTAssertNotEqual(changed, json, "premise: \(a)")
+            XCTAssertThrowsError(try SettingsEvent.decode(Data(changed.utf8)), b)
+        }
+    }
+
+    func testTheDecoderRefusesOtherCommandsThatAddOrAsk() throws {
+        func line(_ o: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+        func refuse(_ o: [String: Any], at: UInt = #line) { XCTAssertThrowsError(try SettingsCommand.decode(line(o)), "\(o)", line: at) }
+        let good: [[String: Any]] = [
+            ["t": "addUserWord", "id": 1, "reading": "ㄩㄝˋ ㄒㄧㄣ", "word": "閱心"], ["t": "pickUserWordsImport", "id": 1],
+            ["t": "previewUserWordsImport", "id": 1, "token": "00000000000000ab", "format": 0, "columns": 0],
+            ["t": "commitUserWordsImport", "id": 1, "token": "00000000000000ab"], ["t": "cancelUserWordsImport"],
+            ["t": "inspectReading", "id": 1, "query": "重要", "left": ""],
+        ]
+        for g in good {
+            XCTAssertNoThrow(try SettingsCommand.decode(line(g)), "\(g)")
+            refuse(g.merging(["path": "/tmp/x"]) { $1 })
+            for k in g.keys where k != "t" {
+                refuse(g.filter { $0.key != k })
+                refuse(g.merging([k: NSNull()]) { $1 })
+                refuse(g.merging([k: true]) { $1 })
+            }
+            if g["id"] != nil { for id in [0, -1, (1 << 53) + 1] { refuse(g.merging(["id": id]) { $1 }) } }
+        }
+        for bad in ["", "a\tb", "a\rb", "a\nb", "a\r\nb", "a\u{0}b"] {
+            refuse(good[0].merging(["reading": bad]) { $1 })
+            refuse(good[0].merging(["word": bad]) { $1 })
+        }
+        refuse(good[0].merging(["reading": String(repeating: "a", count: 129)]) { $1 })
+        refuse(good[0].merging(["word": String(repeating: "a", count: 65)]) { $1 })
+        for bad in [-1, 3, 255] {
+            refuse(good[2].merging(["format": bad]) { $1 })
+            refuse(good[2].merging(["columns": bad]) { $1 })
+        }
+        for bad in ["", "ab", "00000000000000AB"] { for g in good[2...3] { refuse(g.merging(["token": bad]) { $1 }) } }
+        for bad in ["", "a\u{0}", String(repeating: "a", count: 129)] { refuse(good[5].merging(["query": bad]) { $1 }) }
+        for bad in ["\u{0}", String(repeating: "a", count: 65)] { refuse(good[5].merging(["left": bad]) { $1 }) }
     }
 
     /// Two spellings of one character are equal as strings and are not the same word.
@@ -278,6 +430,16 @@ final class SettingsProtocolTests: XCTestCase {
         m.apply(.userWordsDone(id: 2, code: .changed)); m.apply(.userWords(id: 3, offset: 0, page: page)); m.userWords.remove(m.userWords.rows[0])
         m.apply(.userWordsDone(id: 4, code: .done)); m.apply(.userWords(id: 5, offset: 0, page: page)); m.userWords.clear()
         m.userWords.accept(m.userWords.confirmation!)
+        m.apply(.userWordsDone(id: 6, code: .done)); m.apply(.userWords(id: 7, offset: 0, page: page))
+        m.userWords.newWord = "閱心"; m.userWords.newReading = "ㄩㄝˋ ㄒㄧㄣ"; m.userWords.add()
+        m.apply(.userWordsImportResult(id: 8, UserWordsImportResult(.failed))); m.apply(.userWords(id: 9, offset: 0, page: page))
+        var preview = UserWordsImportResult(.done)
+        preview.validNew = 1
+        preview.token = UserWordsImportToken(1)
+        m.userWords.pickImport(); m.apply(.userWordsImportResult(id: 10, preview)); m.userWords.readImport(format: .csv, columns: .auto)
+        m.apply(.userWordsImportResult(id: 11, preview)); m.userWords.confirmImport()
+        m.inspect.open(); m.inspect.query = "重要"; m.inspect.ask()
+        m.windowWillClose()
 
         func kind(_ c: SettingsCommand) -> String {
             if case .set(let s) = c {
@@ -415,6 +577,8 @@ final class SettingsProtocolTests: XCTestCase {
             case .set(.halfPunctBit(let bit, _)): XCTAssertTrue(SettingChange.halfPunctBits.contains(bit), at)
             case .set(.glassTint(let v)): XCTAssertTrue(v.isFinite && (0...1).contains(v), at)
             case .removeAppProfile(let b): XCTAssertTrue((1...SettingsCommand.maxBundleLength).contains(b.utf8.count), at)
+            case .addUserWord(_, let reading, let word): XCTAssertTrue(SettingsCommand.acceptsWord(reading: reading, word: word), at)
+            case .inspectReading(_, let query, let left): XCTAssertTrue(SettingsCommand.acceptsQuery(query, left: left), at)
             default: break
             }
         }
