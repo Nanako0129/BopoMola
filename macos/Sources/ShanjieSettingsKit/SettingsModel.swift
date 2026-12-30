@@ -30,11 +30,15 @@ public final class SettingsModel: ObservableObject {
     @Published public var requestedPage: SettingsPage?
     /// The sheet behind 自訂詞.
     public let userWords: UserWordsModel
+    /// The sheet behind 詞彙排序查詢….
+    public let inspect: InspectModel
 
     /// `after` runs its block on the main thread that many seconds later (the tests: when they say so).
     public init(backend: SettingsBackend, after: @escaping UserWordsModel.After = UserWordsModel.later) {
         self.backend = backend
-        userWords = UserWordsModel(backend: backend, after: after)
+        let ids = RequestIDs()
+        userWords = UserWordsModel(backend: backend, ids: ids, after: after)
+        inspect = InspectModel(backend: backend, ids: ids, after: after)
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
@@ -46,6 +50,9 @@ public final class SettingsModel: ObservableObject {
             if s != snapshot { snapshot = s }
             let marking: UserWordsModel.Marking = !userWordMarkingEnabled ? .notInThisLayout : userWordMarking ? .on : .off
             if marking != userWords.marking { userWords.marking = marking }
+            let keys = BopomofoInput.isOffered(in: s.layout) ? s.layout : nil
+            if keys != userWords.bopomofoLayout { userWords.bopomofoLayout = keys }
+            if keys != inspect.bopomofoLayout { inspect.bopomofoLayout = keys }
         case .status(let s):
             hasStatus = true
             if s != status { status = s }
@@ -54,9 +61,14 @@ public final class SettingsModel: ObservableObject {
         case .diagPreview(let id, let text): diagPreviewID = id; diagPreview = text
         case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
         case .userWordsDone(let id, let code): userWords.apply(id: id, code)
+        case .userWordsImportResult(let id, let result): userWords.apply(id: id, result)
+        case .inspectResult(let id, let result):
+            userWords.apply(id: id, result)
+            inspect.apply(id: id, result)
         case .show(let page): if let page { requestedPage = page }
         case .showUserWords:
             requestedPage = .memory
+            inspect.close()  // a window has one sheet at a time
             userWords.open()
         case .hello, .close: break
         }
@@ -291,6 +303,12 @@ public final class SettingsModel: ObservableObject {
     /// 匯入自訂方案…: the input method opens the file panel (the user-selected-file permission is its own) and reads the file.
     public func importShuangpin() { backend.send(.importShuangpin) }
     public func cancelShuangpinImport() { backend.send(.cancelShuangpinImport) }
+    /// The window is closing: neither file panel stays up, and no file or answer is kept.
+    public func windowWillClose() {
+        cancelShuangpinImport()
+        backend.send(.cancelUserWordsImport)
+        inspect.close()
+    }
     /// 恢復預設.
     public func resetShuangpinScheme() { backend.send(.resetShuangpinScheme) }
     public func setBackupExcluded(_ on: Bool) { backend.send(.setBackupExcluded(on)) }

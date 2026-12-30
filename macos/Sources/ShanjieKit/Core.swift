@@ -403,6 +403,52 @@ final class CoreEngine {
 
     func userWordsClear() -> Int32 { shanjie_engine_user_words_clear(handle) }
 
+    /// `shanjie_engine_user_words_import`: numbers only come back. A code 4 resets nothing in the core, so nothing is reset here either.
+    func userWordsImport(_ data: UserWordsImportBuffer, format: UserWordsImportFormat, columns: UserWordsImportColumns, dryRun: Bool) -> UserWordsImportResult {
+        var out: UnsafeMutablePointer<ShanjieUserWordsImportResult>?
+        let code = data.withBytes {
+            shanjie_engine_user_words_import(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, UInt32(format.rawValue), UInt32(columns.rawValue),
+                                             dryRun ? 1 : 0, &out)
+        }
+        defer { shanjie_user_words_import_free(out) }  // NULL on a non-zero code, and freeing NULL is a no-op
+        guard code == 0 else { return UserWordsImportResult(UserWordsImportCode(core: code)) }
+        guard let o = out?.pointee else { return UserWordsImportResult(.internalError) }
+        var r = UserWordsImportResult(.done)
+        r.validNew = o.valid_new
+        r.duplicate = o.duplicate
+        r.invalid = o.invalid
+        r.overCap = o.over_cap
+        r.applied = o.applied != 0
+        for e in UnsafeBufferPointer(start: o.errors, count: Int(o.error_count)) {
+            guard let reason = UserWordsImportReason(rawValue: Int(e.reason_code)) else { return UserWordsImportResult(.internalError) }
+            r.errors.append(UserWordsImportError(line: e.line_no, reason: reason))
+        }
+        return r
+    }
+
+    /// `shanjie_engine_inspect_reading`: changes nothing. Everything the core gives, which can be more than one event carries (`SettingsHost.fitted`).
+    func inspectReading(_ query: String, left: String) -> InspectResult {
+        var out: UnsafeMutablePointer<ShanjieInspectResult>?
+        let q = Array(query.utf8), l = Array(left.utf8)
+        let code = shanjie_engine_inspect_reading(handle, q, q.count, l, l.count, &out)
+        defer { shanjie_inspect_free(out) }
+        guard code == 0 else { return InspectResult(InspectCode(core: code)) }
+        guard let o = out?.pointee else { return InspectResult(.internalError) }
+        var r = InspectResult(.done)
+        for g in UnsafeBufferPointer(start: o.groups, count: Int(o.group_count)) {
+            var group = InspectGroup(reading: String(cString: g.reading), candidates: [])
+            for c in UnsafeBufferPointer(start: g.candidates, count: Int(g.candidate_count)) {
+                guard let source = InspectSource(rawValue: Int(c.source)), let context = InspectContext(rawValue: Int(c.context_match))
+                else { return InspectResult(.internalError) }
+                group.candidates.append(InspectCandidate(word: String(cString: c.word), rank: c.rank, source: source, rules: InspectRules(rawValue: c.rule_flags),
+                                                         context: context, base: c.base_score, effective: c.effective_score,
+                                                         learned: c.learned_weight, day: c.last_used_day))
+            }
+            r.groups.append(group)
+        }
+        return r
+    }
+
     /// bit0: a full rewrite of the learning file failed and no full rewrite or clear has succeeded
     /// since (docs/spec/learning.md §10; a failed append that falls back to a successful rewrite does not set it).
     /// `nil` on a non-zero code.

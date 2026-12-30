@@ -1,5 +1,6 @@
 import AppKit
 import CShanjie
+import ShanjieSettingsKit
 
 /// macOS key events to `ShanjieKey` (docs/spec/macos-shell.md §3). Only the physical key
 /// (`keyCode`) and `modifierFlags` are read, never `event.characters`, so the active keyboard
@@ -29,14 +30,7 @@ enum KeyMap {
     ]
 
     /// The ANSI physical layout: virtual key code to the unshifted ASCII keycap.
-    static let ansi: [UInt16: Character] = [
-        0: "a", 11: "b", 8: "c", 2: "d", 14: "e", 3: "f", 5: "g", 4: "h", 34: "i", 38: "j",
-        40: "k", 37: "l", 46: "m", 45: "n", 31: "o", 35: "p", 12: "q", 15: "r", 1: "s", 17: "t",
-        32: "u", 9: "v", 13: "w", 7: "x", 16: "y", 6: "z",
-        29: "0", 18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9",
-        50: "`", 27: "-", 24: "=", 33: "[", 30: "]", 42: "\\", 41: ";", 39: "'", 43: ",", 47: ".",
-        44: "/",
-    ]
+    static let ansi = KeyCaps.ansi
 
     /// Right-hand numeric keypad character keys (`kVK_ANSI_Keypad*`, NUMPAD-1). Keypad Enter (76) stays in `specials`.
     static let keypadChars: [UInt16: Character] = [
