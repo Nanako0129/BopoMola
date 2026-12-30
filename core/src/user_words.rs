@@ -102,7 +102,7 @@ pub struct ImportParsed {
     pub net_new_lines: usize,
 }
 
-fn zero_bytes(bytes: &mut [u8]) {
+pub(crate) fn zero_bytes(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(&mut *bytes);
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
@@ -135,6 +135,38 @@ fn wipe_strings(v: Vec<String>) {
     }
 }
 
+fn wipe_entry((r, w): (Vec<String>, String)) {
+    wipe_strings(r);
+    wipe_string(w);
+}
+
+fn normalize_word(word: &str) -> Option<String> {
+    let mut out = String::with_capacity(word.len());
+    for c in word.chars() {
+        match stored_form(c) {
+            Some(sc) => out.push(sc),
+            None => {
+                wipe_string(out);
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn append_kept(kept: &mut Vec<u8>, line: &[u8]) {
+    let need = kept.len() + line.len() + 1;
+    if need > kept.capacity() {
+        let new_cap = need.max(kept.capacity().saturating_mul(2)).max(64);
+        let mut next = Vec::with_capacity(new_cap);
+        next.extend_from_slice(kept);
+        wipe_bytes(kept);
+        *kept = next;
+    }
+    kept.extend_from_slice(line);
+    kept.push(b'\n');
+}
+
 fn trim_ascii_space(b: &[u8]) -> &[u8] {
     let start = b.iter().position(|&x| x != b' ').unwrap_or(b.len());
     let end = b.iter().rposition(|&x| x != b' ').map_or(start, |i| i + 1);
@@ -160,7 +192,7 @@ fn parse_delimited_row(line: &[u8], delim: u8) -> Result<Vec<String>, u32> {
         }
         if j < n && line[j] == b'"' {
             j += 1;
-            let mut buf: Vec<u8> = Vec::new();
+            let mut buf: Vec<u8> = Vec::with_capacity(n - j);
             let mut closed = false;
             while j < n {
                 let b = line[j];
@@ -202,11 +234,20 @@ fn parse_delimited_row(line: &[u8], delim: u8) -> Result<Vec<String>, u32> {
                 wipe_strings(fields);
                 return Err(IMPORT_ERR_RECORD_TOO_LONG);
             }
-            let s = String::from_utf8(buf).map_err(|e| {
-                let mut b = e.into_bytes();
-                zero_bytes(&mut b);
-                IMPORT_ERR_INVALID_WORD
-            })?;
+            let s = match String::from_utf8(buf) {
+                Ok(s) => s,
+                Err(e) => {
+                    let mut b = e.into_bytes();
+                    zero_bytes(&mut b);
+                    wipe_strings(fields);
+                    return Err(IMPORT_ERR_INVALID_WORD);
+                }
+            };
+            if fields.len() == 2 {
+                wipe_string(s);
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_COLUMN_COUNT);
+            }
             fields.push(s);
             if j == n {
                 break;
@@ -226,16 +267,21 @@ fn parse_delimited_row(line: &[u8], delim: u8) -> Result<Vec<String>, u32> {
                 return Err(IMPORT_ERR_RECORD_TOO_LONG);
             }
             let trimmed = trim_ascii_space(raw_slice);
-            let s = std::str::from_utf8(trimmed).map_err(|_| IMPORT_ERR_INVALID_WORD)?.to_string();
+            let Ok(utf8) = std::str::from_utf8(trimmed) else {
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_INVALID_WORD);
+            };
+            let s = utf8.to_string();
+            if fields.len() == 2 {
+                wipe_string(s);
+                wipe_strings(fields);
+                return Err(IMPORT_ERR_COLUMN_COUNT);
+            }
             fields.push(s);
             if j == n {
                 break;
             }
             i = j + 1;
-        }
-        if fields.len() > 2 {
-            wipe_strings(fields);
-            return Err(IMPORT_ERR_COLUMN_COUNT);
         }
     }
     if fields.len() != 2 {
@@ -262,15 +308,16 @@ fn validate_row(reading: &str, word: &str, known: &impl Fn(&str) -> bool) -> Res
     if !(WORD_MIN..=WORD_MAX).contains(&n) {
         return Err(IMPORT_ERR_INVALID_WORD);
     }
-    let normalized = match word.chars().map(stored_form).collect::<Option<String>>() {
-        Some(s) => s,
-        None => return Err(IMPORT_ERR_INVALID_WORD),
-    };
+    let normalized = normalize_word(word).ok_or(IMPORT_ERR_INVALID_WORD)?;
     if reading.split(' ').take(n + 1).count() != n || !reading.split(' ').all(|s| is_syllable(s) && known(s)) {
         wipe_string(normalized);
         return Err(IMPORT_ERR_INVALID_READING);
     }
-    Ok((reading.split(' ').map(String::from).collect(), normalized))
+    let mut syls = Vec::with_capacity(n);
+    for s in reading.split(' ') {
+        syls.push(String::from(s));
+    }
+    Ok((syls, normalized))
 }
 
 /// Streaming single-pass CSV/TSV batch import parser.
@@ -507,8 +554,12 @@ pub fn check(reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Option<
     if !reading.split(' ').all(|s| is_syllable(s) && known(s)) {
         return None;
     }
-    let word = word.chars().map(stored_form).collect::<Option<String>>()?;
-    Some((reading.split(' ').map(String::from).collect(), word))
+    let word = normalize_word(word)?;
+    let mut syls = Vec::with_capacity(n);
+    for s in reading.split(' ') {
+        syls.push(String::from(s));
+    }
+    Some((syls, word))
 }
 
 /// The words as a decode reads them.
@@ -918,8 +969,7 @@ impl UserWords {
                         }
                         wipe_string(w);
                     }
-                    out.kept.extend_from_slice(line);
-                    out.kept.push(b'\n');
+                    append_kept(&mut out.kept, line);
                     out.kept_lines += 1;
                 }
             }
@@ -940,7 +990,17 @@ impl UserWords {
                 self.first.insert(first_key.to_string(), vec![idx]);
             }
             if reading.len() <= MAX_PATTERN_LEN {
-                if let Some(mut firsts) = reading.iter().map(|s| s.chars().next().filter(|&c| crate::pattern::is_bopomofo(c))).collect::<Option<Vec<char>>>() {
+                let mut firsts = Vec::with_capacity(reading.len());
+                let mut all_bopo = true;
+                for s in &reading {
+                    if let Some(c) = s.chars().next().filter(|&c| crate::pattern::is_bopomofo(c)) {
+                        firsts.push(c);
+                    } else {
+                        all_bopo = false;
+                        break;
+                    }
+                }
+                if all_bopo {
                     if let Some(v) = self.by_first_pattern.get_mut(&firsts) {
                         v.push(idx);
                         firsts.fill('\0');
@@ -949,6 +1009,10 @@ impl UserWords {
                     } else {
                         self.by_first_pattern.insert(firsts, vec![idx]);
                     }
+                } else {
+                    firsts.fill('\0');
+                    std::hint::black_box(&mut firsts);
+                    std::sync::atomic::compiler_fence(Ordering::SeqCst);
                 }
             }
             self.at.insert(reading.clone(), vec![idx]);
@@ -999,7 +1063,7 @@ impl UserWords {
         let target = as_stored(word);
         let mut out: Vec<&[String]> = Vec::new();
         for (r, w) in self.list.iter().rev() {
-            if w == &target && !self.suspended.contains(&(r.clone(), w.clone())) {
+            if w == &target && !self.suspended.iter().any(|(sr, sw)| sr == r && sw == w) {
                 let rs = r.as_slice();
                 if !out.contains(&rs) {
                     out.push(rs);
@@ -1074,7 +1138,22 @@ impl UserWords {
     /// Takes a word of the list out of use, or with `false` back into it.
     pub fn suspend(&mut self, reading: &[String], word: &str, on: bool) {
         let Some(e) = self.entry(reading, word).cloned() else { return };
-        let changed = if on { self.suspended.insert(e) } else { self.suspended.remove(&e) };
+        let changed = if on {
+            if self.suspended.contains(&e) {
+                wipe_entry(e);
+                false
+            } else {
+                self.suspended.insert(e);
+                true
+            }
+        } else if let Some(removed) = self.suspended.take(&e) {
+            wipe_entry(removed);
+            wipe_entry(e);
+            true
+        } else {
+            wipe_entry(e);
+            false
+        };
         if changed {
             self.gen = next_gen();
         }
@@ -1144,6 +1223,12 @@ impl UserWords {
     }
 }
 
+impl Drop for UserWords {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,5 +1253,70 @@ mod tests {
         let c = UserWords::parse(HEADER.as_bytes()).ok().unwrap();
         assert!(a.gen() != b.gen() && b.gen() != c.gen() && a.gen() != c.gen());
         assert!(a.gen() > 1 << 20, "starts at a random value, not at a small count");
+    }
+
+    #[test]
+    fn normalize_word_and_quoted_field_and_kept_growth() {
+        assert_eq!(normalize_word("甲乙丙丁").as_deref(), Some("甲乙丙丁"));
+        assert_eq!(normalize_word("\u{FA0C}\u{FA0D}").as_deref(), Some("\u{5140}\u{55C0}"));
+        assert!(normalize_word("甲乙丙a").is_none());
+
+        // Quoted field > 128 bytes with escaped quotes parses in a single pre-sized buffer.
+        let mut long_field = String::from("\"");
+        for _ in 0..32 {
+            long_field.push_str("甲\"\"");
+        }
+        long_field.push_str("\",ㄐㄧㄚˇ ㄧˇ");
+        let parsed = parse_delimited_row(long_field.as_bytes(), b',').unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].len(), 32 * 4);
+        assert_eq!(parsed[1], "ㄐㄧㄚˇ ㄧˇ");
+
+        // Invalid UTF-8 in the second column rejects cleanly (both quoted and unquoted).
+        assert_eq!(parse_delimited_row(b"\"abc\",\"\xFF\"", b','), Err(IMPORT_ERR_INVALID_WORD));
+        assert_eq!(parse_delimited_row(b"abc,\xFF", b','), Err(IMPORT_ERR_INVALID_WORD));
+        // Third column rejects with COLUMN_COUNT without growing fields past cap 2.
+        assert_eq!(parse_delimited_row(b"a,b,c", b','), Err(IMPORT_ERR_COLUMN_COUNT));
+
+        // Kept buffer grows across multiple unreadable lines and wipes cleanly.
+        let mut raw = format!("{HEADER}\n").into_bytes();
+        let mut expected_kept = Vec::new();
+        for i in 0..16 {
+            let line = format!("unreadable-line-{i:02}-{}", "x".repeat(24));
+            raw.extend_from_slice(line.as_bytes());
+            raw.push(b'\n');
+            expected_kept.extend_from_slice(line.as_bytes());
+            expected_kept.push(b'\n');
+        }
+        let mut uw = UserWords::parse(&raw).ok().unwrap();
+        assert_eq!(uw.kept_lines(), 16);
+        assert_eq!(uw.kept, expected_kept);
+        uw.wipe();
+        assert_eq!(uw.kept_lines(), 0);
+        assert!(uw.kept.is_empty());
+
+        // 5- and 6-syllable readings populate `by_first_pattern` without reallocating `firsts`,
+        // and suspend/unsuspend toggles wipe temporary and removed entries cleanly.
+        let six_raw = format!("{HEADER}\nㄐㄧㄚˇ ㄧˇ ㄅㄧㄥˇ ㄉㄧㄥ ㄨˋ ㄐㄧˇ\t甲乙丙丁戊己\n");
+        let mut uw6 = UserWords::parse(six_raw.as_bytes()).ok().unwrap();
+        let six_r: Vec<String> = ["ㄐㄧㄚˇ", "ㄧˇ", "ㄅㄧㄥˇ", "ㄉㄧㄥ", "ㄨˋ", "ㄐㄧˇ"].into_iter().map(String::from).collect();
+        assert!(uw6.is_used(&six_r, "甲乙丙丁戊己"));
+        let g0 = uw6.gen();
+        uw6.suspend(&six_r, "甲乙丙丁戊己", true);
+        let g1 = uw6.gen();
+        assert_ne!(g0, g1);
+        assert!(uw6.is_suspended(&six_r, "甲乙丙丁戊己"));
+        assert!(uw6.readings_of_word("甲乙丙丁戊己").is_empty());
+        // Duplicate suspend is a no-op and does not advance gen.
+        uw6.suspend(&six_r, "甲乙丙丁戊己", true);
+        assert_eq!(uw6.gen(), g1);
+        // Unsuspend reactivates cleanly; duplicate unsuspend is a no-op.
+        uw6.suspend(&six_r, "甲乙丙丁戊己", false);
+        let g2 = uw6.gen();
+        assert_ne!(g1, g2);
+        assert!(uw6.is_used(&six_r, "甲乙丙丁戊己"));
+        assert_eq!(uw6.readings_of_word("甲乙丙丁戊己").len(), 1);
+        uw6.suspend(&six_r, "甲乙丙丁戊己", false);
+        assert_eq!(uw6.gen(), g2);
     }
 }
