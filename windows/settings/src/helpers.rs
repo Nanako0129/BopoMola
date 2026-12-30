@@ -49,7 +49,24 @@ pub fn open_update_mutex_name(user_sid: &str, session: u32) -> String {
     format!(r"Local\{}open-update-{user_sid}-{session}", IDS.pipe_prefix)
 }
 
-/// Closed-world CLI dispatch mode (WIN-W12 S4, S5): rejects any unknown or extra argument.
+/// Independent single-instance mutex name for `--toast-activated` COM activator (`S8-SEC-07`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn toast_activator_mutex_name(user_sid: &str, session: u32) -> String {
+    format!(r"Local\{}toast-activator-{user_sid}-{session}", IDS.pipe_prefix)
+}
+
+/// Build-identity-scoped Win32 registered message name used to wake an already-open settings GUI
+/// into the About page in-app update flow with zero message payload (`S8-SEC-07`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const fn update_now_window_msg_name() -> &'static str {
+    if cfg!(feature = "release-ids") {
+        "Shanjie.UpdateNow.v1"
+    } else {
+        "ShanjieDev.UpdateNow.v1"
+    }
+}
+
+/// Closed-world CLI dispatch mode (WIN-W12 S4, S5, S8-SEC-07): rejects any unknown or extra argument.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CliMode {
@@ -57,9 +74,11 @@ pub enum CliMode {
     CheckUpdate,
     ClearLearning,
     OpenUpdate,
+    ToastActivated,
+    UpdateNow,
 }
 
-/// Parses CLI arguments (without argv[0]) strictly against the closed allowlist (WIN-W12 S4, S5).
+/// Parses CLI arguments (without argv[0]) strictly against the closed allowlist (WIN-W12 S4, S5, S8-SEC-07).
 /// Any unknown or extra argument returns `None` and exits non-zero with zero side effect.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_cli_mode(args: &[String]) -> Option<CliMode> {
@@ -68,6 +87,9 @@ pub fn parse_cli_mode(args: &[String]) -> Option<CliMode> {
         [a] if a == "--check-update" => Some(CliMode::CheckUpdate),
         [a] if a == "--clear-learning" => Some(CliMode::ClearLearning),
         [a] if a == "--open-update" => Some(CliMode::OpenUpdate),
+        [a] if a == "--update-now" => Some(CliMode::UpdateNow),
+        [a] if a == "--toast-activated" => Some(CliMode::ToastActivated),
+        [a, b] if a == "--toast-activated" && b == "-Embedding" => Some(CliMode::ToastActivated),
         _ => None,
     }
 }
@@ -568,6 +590,34 @@ pub(crate) fn normalize_crlf(s: &str) -> String {
     out
 }
 
+/// Bounded readiness retry helper for single-instance `--update-now` HWND handoff (`S8-SEC-07`).
+/// Polls `try_deliver` until it confirms delivery (`true`) or `timeout` elapses (`false`), sleeping
+/// `interval` (clamped to remaining time) between failed attempts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn poll_with_deadline<F, S>(
+    timeout: std::time::Duration,
+    interval: std::time::Duration,
+    mut try_deliver: F,
+    mut sleep: S,
+) -> bool
+where
+    F: FnMut() -> bool,
+    S: FnMut(std::time::Duration),
+{
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if try_deliver() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let rem = deadline.saturating_duration_since(now);
+        sleep(interval.min(rem));
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -579,23 +629,26 @@ mod win {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::PathBuf;
     use windows::core::{w, BOOL, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, WPARAM};
     use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE};
-    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
     use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
     use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateProcessW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
     };
     use windows::Win32::UI::Controls::{
         InitCommonControlsEx, TaskDialog, TaskDialogIndirect, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_OK_BUTTON,
         TDF_ALLOW_DIALOG_CANCELLATION,
     };
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::{FOLDERID_System, KF_FLAG_NO_PACKAGE_REDIRECTION, SHGetKnownFolderPath, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadImageW, SetForegroundWindow, ShowWindow, HICON, IDCANCEL, IDYES, IMAGE_ICON,
-        LR_DEFAULTCOLOR, LR_SHARED, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_METRICS_INDEX,
+        EnumWindows, FindWindowExW, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, ShowWindow,
+        HICON, IDCANCEL, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_METRICS_INDEX,
     };
 
     pub(crate) fn self_check(f: &token::Facts) -> bool {
@@ -800,10 +853,44 @@ mod win {
         }
     }
 
+    /// Returns the System32 folder path (`FOLDERID_System`, no package redirection) for clean child-process CWD.
+    pub(crate) fn system32_dir_wide() -> Option<Vec<u16>> {
+        // SAFETY: valid KNOWNFOLDERID; returned CoTaskMem buffer freed below.
+        let raw: PWSTR = unsafe { SHGetKnownFolderPath(&FOLDERID_System, KF_FLAG_NO_PACKAGE_REDIRECTION, None) }.ok()?;
+        if raw.0.is_null() {
+            return None;
+        }
+        // SAFETY: NUL-terminated UTF-16 string allocated by `SHGetKnownFolderPath`.
+        let out = unsafe {
+            let mut len = 0usize;
+            while len < 32_768 && *raw.0.add(len) != 0 {
+                len += 1;
+            }
+            let v = (len > 0 && len < 32_768).then(|| {
+                let mut buf = std::slice::from_raw_parts(raw.0, len).to_vec();
+                buf.push(0);
+                buf
+            });
+            CoTaskMemFree(Some(raw.0.cast()));
+            v
+        };
+        out
+    }
+
+    /// Returns the build-identity-scoped registered Win32 window message for waking an existing GUI into `--update-now`.
+    pub(crate) fn update_now_window_msg() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| {
+            let w: Vec<u16> = update_now_window_msg_name().encode_utf16().chain([0]).collect();
+            // SAFETY: NUL-terminated static message name.
+            unsafe { RegisterWindowMessageW(PCWSTR(w.as_ptr())) }
+        })
+    }
+
     /// Finds an existing WinUI 3 settings window (`WinUIDesktopWin32WindowClass` with matching title
-    /// and verified executable path) and restores/foregrounds it.
-    pub(crate) fn activate_existing_gui_window() {
-        let Some(self_exe) = exe_path() else { return };
+    /// and verified executable path).
+    fn find_existing_gui_window() -> Option<HWND> {
+        let self_exe = exe_path()?;
         let self_exe_w: Vec<u16> = self_exe.as_os_str().encode_wide().collect();
         // SAFETY: plain PID query.
         let own_pid = unsafe { GetCurrentProcessId() };
@@ -846,18 +933,121 @@ mod win {
                 let _ = CloseHandle(proc_h);
             }
             if same_exe {
-                // SAFETY: brings existing verified settings window forward.
-                unsafe {
-                    if IsIconic(hwnd).as_bool() {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                    } else {
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                    }
-                    let _ = SetForegroundWindow(hwnd);
-                }
-                break;
+                return Some(hwnd);
             }
         }
+        None
+    }
+
+    fn bring_window_to_front(hwnd: HWND) {
+        // SAFETY: brings existing verified settings window forward.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Finds an existing WinUI 3 settings window (`WinUIDesktopWin32WindowClass` with matching title
+    /// and verified executable path) and restores/foregrounds it.
+    pub(crate) fn activate_existing_gui_window() {
+        if let Some(hwnd) = find_existing_gui_window() {
+            bring_window_to_front(hwnd);
+        }
+    }
+
+    const UPDATE_HANDOFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2_000);
+    const UPDATE_HANDOFF_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Brings an already-open verified settings window forward and posts the build-identity-scoped
+    /// zero-payload `RegisterWindowMessageW` message to open About & trigger in-app update (`S8-SEC-07`).
+    /// Polls up to 2,000 ms (50 ms interval) in case the first instance holds the GUI mutex but has not
+    /// yet created its `WinUIDesktopWin32WindowClass` HWND. Returns `true` ONLY when `PostMessageW`
+    /// succeeds against a verified same-executable HWND.
+    pub(crate) fn activate_existing_gui_for_update() -> bool {
+        let msg = update_now_window_msg();
+        if msg == 0 {
+            return false;
+        }
+        poll_with_deadline(
+            UPDATE_HANDOFF_TIMEOUT,
+            UPDATE_HANDOFF_POLL_INTERVAL,
+            || {
+                let Some(hwnd) = find_existing_gui_window() else {
+                    return false;
+                };
+                // SAFETY: zero-payload registered message to verified same-exe HWND.
+                let posted = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) }.is_ok();
+                if posted {
+                    bring_window_to_front(hwnd);
+                }
+                posted
+            },
+            std::thread::sleep,
+        )
+    }
+
+    /// Spawns `<own exe> --update-now` via `CreateProcessW` with a clean user environment block,
+    /// `bInheritHandles = false`, and System32 working directory (`S8-SEC-07`).
+    pub(crate) fn spawn_self_update_now() -> bool {
+        let Some(exe) = exe_path() else { return false };
+        let Some(sys32_w) = system32_dir_wide() else { return false };
+        let app_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+        let mut cmd_w: Vec<u16> = format!("\"{}\" --update-now", exe.display()).encode_utf16().chain([0]).collect();
+
+        let mut htok = HANDLE::default();
+        // SAFETY: current process pseudo-handle; closed right after `CreateEnvironmentBlock`.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut htok) }.is_err() {
+            return false;
+        }
+        let mut env_block: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `htok` has TOKEN_QUERY | TOKEN_DUPLICATE; `bInherit = false`; freed below.
+        let env_ok = unsafe { CreateEnvironmentBlock(&mut env_block, Some(htok), false) };
+        // SAFETY: opened above.
+        unsafe {
+            let _ = CloseHandle(htok);
+        }
+        if env_ok.is_err() || env_block.is_null() {
+            return false;
+        }
+
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        // SAFETY: pinned own executable path, writable NUL-terminated literal command line, `bInheritHandles = false`,
+        // clean user environment block (freed immediately below), System32 CWD.
+        let started = unsafe {
+            CreateProcessW(
+                PCWSTR(app_w.as_ptr()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT,
+                Some(env_block),
+                PCWSTR(sys32_w.as_ptr()),
+                &si,
+                &mut pi,
+            )
+            .is_ok()
+        };
+        // SAFETY: allocated by `CreateEnvironmentBlock` above.
+        unsafe {
+            let _ = DestroyEnvironmentBlock(env_block);
+        }
+        if started {
+            // SAFETY: handles created by `CreateProcessW`.
+            unsafe {
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+            }
+        }
+        started
     }
 
     pub(crate) fn open_website(hwnd: Option<HWND>) -> bool {
@@ -869,7 +1059,8 @@ mod win {
 
 #[cfg(windows)]
 pub(crate) use win::{
-    activate_existing_gui_window, enumerate_same_user_running_apps, leave_out_of_crash_reports, load_shared_app_icon, open_website, read_acg_data_date, run_clear_learning_dialog, self_check, set_immersive_dark_mode,
+    activate_existing_gui_for_update, activate_existing_gui_window, enumerate_same_user_running_apps, leave_out_of_crash_reports, load_shared_app_icon, open_website, read_acg_data_date,
+    run_clear_learning_dialog, self_check, set_immersive_dark_mode, spawn_self_update_now, system32_dir_wide, update_now_window_msg,
 };
 
 #[cfg(test)]
@@ -896,29 +1087,45 @@ mod tests {
         let m_upd = updater_mutex_name("S-1-5-21-1-2-3-1001", 2);
         let m_clr = clear_learning_mutex_name("S-1-5-21-1-2-3-1001", 2);
         let m_opn = open_update_mutex_name("S-1-5-21-1-2-3-1001", 2);
+        let m_tst = toast_activator_mutex_name("S-1-5-21-1-2-3-1001", 2);
         assert_eq!(m_gui, format!(r"Local\{prefix}settings-S-1-5-21-1-2-3-1001-2"));
         assert_eq!(m_upd, format!(r"Local\{prefix}updater-S-1-5-21-1-2-3-1001-2"));
         assert_eq!(m_clr, format!(r"Local\{prefix}clear-learning-S-1-5-21-1-2-3-1001-2"));
         assert_eq!(m_opn, format!(r"Local\{prefix}open-update-S-1-5-21-1-2-3-1001-2"));
-        let all = [&m_gui, &m_upd, &m_clr, &m_opn];
+        assert_eq!(m_tst, format!(r"Local\{prefix}toast-activator-S-1-5-21-1-2-3-1001-2"));
+        let all = [&m_gui, &m_upd, &m_clr, &m_opn, &m_tst];
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
-                assert_ne!(all[i], all[j], "all 4 single-instance mutexes must be distinct");
+                assert_ne!(all[i], all[j], "all 5 single-instance mutexes must be distinct");
             }
         }
+        assert_eq!(
+            update_now_window_msg_name(),
+            if cfg!(feature = "release-ids") { "Shanjie.UpdateNow.v1" } else { "ShanjieDev.UpdateNow.v1" }
+        );
     }
 
     #[test]
-    fn cli_mode_allowlist_accepts_only_four_modes_and_rejects_extra_or_unknown() {
+    fn cli_mode_allowlist_accepts_only_closed_modes_and_rejects_extra_or_unknown() {
         assert_eq!(parse_cli_mode(&[]), Some(CliMode::Gui));
         assert_eq!(parse_cli_mode(&["--check-update".to_owned()]), Some(CliMode::CheckUpdate));
         assert_eq!(parse_cli_mode(&["--clear-learning".to_owned()]), Some(CliMode::ClearLearning));
         assert_eq!(parse_cli_mode(&["--open-update".to_owned()]), Some(CliMode::OpenUpdate));
+        assert_eq!(parse_cli_mode(&["--update-now".to_owned()]), Some(CliMode::UpdateNow));
+        assert_eq!(parse_cli_mode(&["--toast-activated".to_owned()]), Some(CliMode::ToastActivated));
+        assert_eq!(
+            parse_cli_mode(&["--toast-activated".to_owned(), "-Embedding".to_owned()]),
+            Some(CliMode::ToastActivated)
+        );
 
         for bad in [
             vec!["--check-update".to_owned(), "--extra".to_owned()],
             vec!["--clear-learning".to_owned(), "--yes".to_owned()],
             vec!["--open-update".to_owned(), "https://evil.example".to_owned()],
+            vec!["--update-now".to_owned(), "--extra".to_owned()],
+            vec!["--toast-activated".to_owned(), "-embedding".to_owned()],
+            vec!["--toast-activated".to_owned(), "-Embedding".to_owned(), "--extra".to_owned()],
+            vec!["-Embedding".to_owned()],
             vec!["--other".to_owned()],
             vec!["--CLEAR-LEARNING".to_owned()],
             vec!["".to_owned()],
@@ -1380,5 +1587,56 @@ mod tests {
             }
         }
         assert!(taken > 10_000 && refused > 10_000 && broken > 500, "{taken} taken, {refused} refused, {broken} not UTF-16");
+    }
+
+    #[test]
+    fn poll_with_deadline_retries_until_ready_and_fails_on_timeout() {
+        use std::time::Duration;
+
+        // Immediate success: 1 attempt, 0 sleeps.
+        let mut attempts = 0usize;
+        let mut sleeps = 0usize;
+        assert!(poll_with_deadline(
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                true
+            },
+            |_| sleeps += 1,
+        ));
+        assert_eq!(attempts, 1);
+        assert_eq!(sleeps, 0);
+
+        // Delayed readiness: succeeds on 3rd attempt after 2 sleeps.
+        let mut attempts = 0usize;
+        let mut sleeps = 0usize;
+        assert!(poll_with_deadline(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                attempts >= 3
+            },
+            |d| {
+                sleeps += 1;
+                std::thread::sleep(d);
+            },
+        ));
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, 2);
+
+        // Never ready: times out and returns false without falsely reporting delivery.
+        let mut attempts = 0usize;
+        assert!(!poll_with_deadline(
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                false
+            },
+            std::thread::sleep,
+        ));
+        assert!(attempts >= 2, "expected multiple readiness probes before timeout, got {attempts}");
     }
 }

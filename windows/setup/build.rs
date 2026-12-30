@@ -4,7 +4,7 @@
 // `EMBEDDED_MSI_SHA256` (WIN-W11 S1, S2, S8, S9).
 #[path = "../proto/src/winres.rs"]
 mod winres;
-#[path = "../setup-ui/src/sha256.rs"]
+#[path = "../proto/src/sha256.rs"]
 mod sha256;
 #[path = "src/res_embed.rs"]
 mod res_embed;
@@ -34,7 +34,7 @@ fn main() {
     println!("cargo:rerun-if-changed=shanjie-setup.manifest");
     println!("cargo:rerun-if-changed=../proto/src/winres.rs");
     println!("cargo:rerun-if-changed=../assets/shanjie.ico");
-    println!("cargo:rerun-if-changed=../setup-ui/src/sha256.rs");
+    println!("cargo:rerun-if-changed=../proto/src/sha256.rs");
     println!("cargo:rerun-if-changed=src/res_embed.rs");
 
     let (ver_str, ver_tuple) = winres::env_version();

@@ -48,8 +48,8 @@ permissions: {}
 # `verify-live-publish` run with zero secrets and no `environment`.
 # `publish` depends on `[build, sign, sign-windows, sign-windows-feed, verify-windows-feed]` so the GitHub
 # release atomically attaches both macOS signed zips and the signed Windows installers (x64 and ARM64, MSI +
-# self-made setup.exe each, docs/spec/windows-tip.md §8), and windows-update.txt names exactly the signed x64
-# setup.exe published (its manifest carries sha256_x64 only; the client's sha256_arm64 is optional and not filled yet).
+# self-made setup.exe each, docs/spec/windows-tip.md §8), and windows-update.txt names both the signed x64
+# and signed ARM64 setup.exe published (4-line body: format, version, sha256_x64, sha256_arm64; 5 lines signed).
 # The login keychain of any machine is never involved.
 #
 # Trust model (docs/spec/install-and-update.md §1.3): with
@@ -758,8 +758,8 @@ jobs:
   # the Sparkle key: the Windows client (windows/settings/src/updater.rs) verifies it with the same public key, kept apart from
   # the macOS feed by its first line `format=shanjie-windows-update-v1`. Runs no repository code: no checkout, no scripts/, no
   # cargo, and no network downloads; the artifact's setup.exe is only hashed, never executed or signed, and no string from any
-  # artifact reaches the body. The body is three lines built from literals, the checked version and the hash this job computes;
-  # the 32-byte Ed25519 seed is popped from the step env before spawning OpenSSL 3, wrapped as RFC 8410 PKCS#8 DER inside an
+  # artifact reaches the body. The body is four lines built from literals, the checked version and the two setup.exe hashes
+  # this job computes (x64 + ARM64); the 32-byte Ed25519 seed is popped from the step env before spawning OpenSSL 3, wrapped as RFC 8410 PKCS#8 DER inside an
   # anonymous RAM-only memfd (zeroed and closed in `finally`), and never written to disk or passed in argv. Tags sign
   # vX.Y.Z's manifest for `publish`; a dry run signs the literal version 0.0.0 and keeps it as an artifact only
   # (docs/spec/install-and-update.md §7.6).
@@ -803,25 +803,28 @@ jobs:
           path: ${{ runner.temp }}/windows-release
 
       # No secret in scope. The version: build's output, equal to the tag without its v and to sign-windows's (a dry run:
-      # the literal 0.0.0). sha256_x64: computed here from the setup.exe, which must also match its .sha256 byte for byte.
-      # feed_body is the only code that writes the body; windows/settings/check-feed-body.sh (run by verify-windows-feed)
-      # extracts it from this file by its two marker lines and feeds it hostile values.
+      # the literal 0.0.0). sha256_x64 and sha256_arm64: computed here from the x64 and ARM64 setup.exe files, each of which
+      # must also match its .sha256 byte for byte. feed_body is the only code that writes the body;
+      # windows/settings/check-feed-body.sh (run by verify-windows-feed) extracts it from this file by its two marker lines
+      # and feeds it hostile values.
       - name: Build the manifest body
         run: |
           set -euo pipefail
           umask 077
           fail() { echo "error: $*" >&2; exit 1; }
           # feed_body:begin
-          # feed_body <version> <sha256_x64> <out>: writes exactly `format=shanjie-windows-update-v1`, `version=<version>`,
-          # `sha256_x64=<sha256_x64>`, each ending in LF, or fails and leaves no <out>.
+          # feed_body <version> <sha256_x64> <sha256_arm64> <out>: writes exactly `format=shanjie-windows-update-v1`,
+          # `version=<version>`, `sha256_x64=<sha256_x64>`, `sha256_arm64=<sha256_arm64>`, each ending in LF, or fails
+          # and leaves no <out>.
           feed_body() {
-            local v="$1" sha="$2" out="$3"
+            local v="$1" sha_x64="$2" sha_arm64="$3" out="$4"
             rm -f -- "$out" "$out.tmp"
             [[ "$v" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] || { echo "error: the version is not M.m.p" >&2; return 1; }
-            [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "error: sha256_x64 is not 64 lowercase hex digits" >&2; return 1; }
-            printf 'format=shanjie-windows-update-v1\nversion=%s\nsha256_x64=%s\n' "$v" "$sha" > "$out.tmp" || { rm -f -- "$out.tmp"; return 1; }
-            python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"format=shanjie-windows-update-v1\nversion=\d+\.\d+\.\d+\nsha256_x64=[0-9a-f]{64}\n", open(sys.argv[1], "rb").read()) is None)' "$out.tmp" \
-              || { rm -f -- "$out.tmp"; echo "error: the manifest body is not exactly the three lines" >&2; return 1; }
+            [[ "$sha_x64" =~ ^[0-9a-f]{64}$ ]] || { echo "error: sha256_x64 is not 64 lowercase hex digits" >&2; return 1; }
+            [[ "$sha_arm64" =~ ^[0-9a-f]{64}$ ]] || { echo "error: sha256_arm64 is not 64 lowercase hex digits" >&2; return 1; }
+            printf 'format=shanjie-windows-update-v1\nversion=%s\nsha256_x64=%s\nsha256_arm64=%s\n' "$v" "$sha_x64" "$sha_arm64" > "$out.tmp" || { rm -f -- "$out.tmp"; return 1; }
+            python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"format=shanjie-windows-update-v1\nversion=(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\nsha256_x64=[0-9a-f]{64}\nsha256_arm64=[0-9a-f]{64}\n", open(sys.argv[1], "rb").read()) is None)' "$out.tmp" \
+              || { rm -f -- "$out.tmp"; echo "error: the manifest body is not exactly the four lines" >&2; return 1; }
             mv -- "$out.tmp" "$out"
           }
           # feed_body:end
@@ -848,16 +851,20 @@ jobs:
           GOT_SUMS=$(cat "$W/$WIN_ARM64_SETUP.sha256" "$W/$WIN_ARM64_MSI.sha256" "$W/$WIN_X64_SETUP.sha256" "$W/$WIN_X64_MSI.sha256" | shasum -a 256 | cut -d ' ' -f 1)
           [ "$GOT_SUMS" = "$WIN_SUMS_SHA256" ] || fail "windows-release checksums digest ($GOT_SUMS) does not match sign-windows ($WIN_SUMS_SHA256)"
           (cd "$W" && shasum -a 256 -c "$WIN_X64_SETUP.sha256")
-          SHA=$(shasum -a 256 "$W/$WIN_X64_SETUP" | cut -d ' ' -f 1)
-          printf '%s  %s\n' "$SHA" "$WIN_X64_SETUP" | cmp -s - "$W/$WIN_X64_SETUP.sha256" \
+          (cd "$W" && shasum -a 256 -c "$WIN_ARM64_SETUP.sha256")
+          SHA_X64=$(shasum -a 256 "$W/$WIN_X64_SETUP" | cut -d ' ' -f 1)
+          printf '%s  %s\n' "$SHA_X64" "$WIN_X64_SETUP" | cmp -s - "$W/$WIN_X64_SETUP.sha256" \
             || fail "$WIN_X64_SETUP does not match its .sha256"
+          SHA_ARM64=$(shasum -a 256 "$W/$WIN_ARM64_SETUP" | cut -d ' ' -f 1)
+          printf '%s  %s\n' "$SHA_ARM64" "$WIN_ARM64_SETUP" | cmp -s - "$W/$WIN_ARM64_SETUP.sha256" \
+            || fail "$WIN_ARM64_SETUP does not match its .sha256"
           mkdir "$RUNNER_TEMP/feed-body"
-          feed_body "$VERSION" "$SHA" "$RUNNER_TEMP/feed-body/body.txt"
+          feed_body "$VERSION" "$SHA_X64" "$SHA_ARM64" "$RUNNER_TEMP/feed-body/body.txt"
 
       # The only step with the key, in a fresh mktemp -d folder: a single isolated python3 -I pops SPARKLE_PRIVATE_KEY from
       # os.environ before spawning OpenSSL 3, wraps the 32-byte Ed25519 seed as RFC 8410 PKCS#8 DER inside an anonymous
       # RAM-only memfd (zeroed and closed in finally; never written to disk, /dev/shm, or argv), checks the derived public
-      # key against FEED_PUBLIC_KEY, re-checks the exact three-line manifest body, and signs it via `openssl pkeyutl -sign -rawin`.
+      # key against FEED_PUBLIC_KEY, re-checks the exact four-line manifest body, and signs it via `openssl pkeyutl -sign -rawin`.
       - name: Sign the manifest
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
@@ -876,7 +883,7 @@ jobs:
           PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
           SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
           BODY_RE = re.compile(
-              rb"format=shanjie-windows-update-v1\nversion=\d+\.\d+\.\d+\nsha256_x64=[0-9a-f]{64}\n"
+              rb"format=shanjie-windows-update-v1\nversion=(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\nsha256_x64=[0-9a-f]{64}\nsha256_arm64=[0-9a-f]{64}\n"
           )
           SIG_RE = re.compile(r"^[A-Za-z0-9+/]{86}==$")
 
@@ -914,7 +921,7 @@ jobs:
           with open(body_src, "rb") as f:
               body = f.read()
           if BODY_RE.fullmatch(body) is None:
-              fail("the manifest body is not exactly the three lines")
+              fail("the manifest body is not exactly the four lines")
 
           with open("body.txt", "wb") as f:
               f.write(body)
@@ -985,7 +992,7 @@ jobs:
               f.write(body + b"ed25519=" + sig_b64.encode("ascii") + b"\n")
           PY
 
-      # No secret in scope: OpenSSL 3 checks the manifest's signature over its first three lines with the public key, the
+      # No secret in scope: OpenSSL 3 checks the manifest's signature over its first four lines with the public key, the
       # way the client will (the client's own pure-Rust verifier runs in verify-windows-feed).
       - name: Verify the signature with OpenSSL
         id: verify
@@ -995,8 +1002,8 @@ jobs:
           fail() { echo "error: $*" >&2; exit 1; }
           M="$RUNNER_TEMP/windows-feed/windows-update.txt"
           V=$(mktemp -d "$RUNNER_TEMP/verify-feed.XXXXXX")
-          [ "$(wc -l < "$M")" -eq 4 ] || fail "windows-update.txt is not four lines"
-          head -n 3 "$M" > "$V/body.txt"
+          [ "$(wc -l < "$M")" -eq 5 ] || fail "windows-update.txt is not five lines"
+          head -n 4 "$M" > "$V/body.txt"
           cmp -s "$V/body.txt" "$RUNNER_TEMP/feed-body/body.txt" || fail "windows-update.txt does not start with the built body"
           SIG=$(tail -n 1 "$M")
           [[ "$SIG" =~ ^ed25519=[A-Za-z0-9+/]{86}==$ ]] || fail "the last line is not ed25519=<signature>"
@@ -1036,9 +1043,9 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 7 || 1 }}
 
   # The client's own check of what sign-windows-feed signed (WIN-UPDFEED §1.3). No secrets, no Environment, read-only token:
-  # windows/settings's parse_and_verify_manifest with PROD_PUBKEY_B64 (an ignored test run on its own), the version and
-  # sha256_x64 against this run's build output and setup.exe, and the body snippet of sign-windows-feed against hostile
-  # values. `publish` depends on it.
+  # windows/settings's parse_and_verify_manifest with PROD_PUBKEY_B64 (an ignored test run on its own), the version,
+  # sha256_x64, and sha256_arm64 against this run's build output and both setup.exe installers, and the body snippet of
+  # sign-windows-feed against hostile values. `publish` depends on it.
   verify-windows-feed:
     needs: [build, sign-windows, sign-windows-feed]
     runs-on: ubuntu-24.04
@@ -1104,17 +1111,18 @@ jobs:
           GOT_SUMS=$(cat "$W/$WIN_ARM64_SETUP.sha256" "$W/$WIN_ARM64_MSI.sha256" "$W/$WIN_X64_SETUP.sha256" "$W/$WIN_X64_MSI.sha256" | shasum -a 256 | cut -d ' ' -f 1)
           [ "$GOT_SUMS" = "$WIN_SUMS_SHA256" ] || fail "windows-release checksums digest ($GOT_SUMS) does not match sign-windows ($WIN_SUMS_SHA256)"
           (cd "$W" && shasum -a 256 -c "$WIN_X64_SETUP.sha256")
-          SETUP="$W/$WIN_X64_SETUP"
-          SHA=$(sha256sum "$SETUP" | cut -d ' ' -f 1)
+          (cd "$W" && shasum -a 256 -c "$WIN_ARM64_SETUP.sha256")
+          SHA_X64=$(sha256sum "$W/$WIN_X64_SETUP" | cut -d ' ' -f 1)
+          SHA_ARM64=$(sha256sum "$W/$WIN_ARM64_SETUP" | cut -d ' ' -f 1)
           LOG="$RUNNER_TEMP/verify-feed.log"
           rc=0
-          SHANJIE_FEED_MANIFEST="$F" SHANJIE_FEED_VERSION="$VERSION" SHANJIE_FEED_SHA256_X64="$SHA" \
+          SHANJIE_FEED_MANIFEST="$F" SHANJIE_FEED_VERSION="$VERSION" SHANJIE_FEED_SHA256_X64="$SHA_X64" SHANJIE_FEED_SHA256_ARM64="$SHA_ARM64" \
             cargo test --release --locked -p shanjie-settings --lib -- \
             --ignored --exact updater::tests::release_feed_manifest_verifies_with_the_production_key > "$LOG" 2>&1 || rc=$?
           cat "$LOG"
           [ "$rc" -eq 0 ] || fail "the client refused windows-update.txt (exit $rc)"
           grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$LOG" || fail "the client check did not run exactly once"
-          echo "windows-update.txt verifies with the client's parser: version $VERSION, sha256_x64 $SHA"
+          echo "windows-update.txt verifies with the client's parser: version $VERSION, sha256_x64 $SHA_X64, sha256_arm64 $SHA_ARM64"
 
   # The only job that writes externally: the GitHub release (33 assets = 12 macOS/Windows + 21 Linux),
   # appcast.xml on main, windows-update.txt on main, Homebrew cask, Cloudflare R2 pkg.bopomola.dev, and AUR
@@ -1325,7 +1333,7 @@ jobs:
       # The same check for windows-update.txt (WIN-UPDFEED §1.4), also before anything is published: main's file must be the
       # tagged commit's (both absent counts as equal) or already this release's (a rerun). And the manifest itself: the
       # artifact folder holds exactly windows-update.txt, its SHA-256 is the one sign-windows-feed reported, its version
-      # is this release's, and its sha256_x64 is the setup.exe this job uploads.
+      # is this release's, and its sha256_x64 and sha256_arm64 match both setup.exe files this job uploads.
       - name: Require main's windows-update.txt to match the tagged commit
         id: winfeed
         env:
@@ -1340,10 +1348,14 @@ jobs:
           [ -f "$F" ] && [ ! -L "$F" ] || fail "windows-update.txt is not a regular file"
           [ "$(sha256sum "$F" | cut -d ' ' -f 1)" = "$FEED_SHA256" ] || fail "windows-update.txt is not the file sign-windows-feed signed"
           [ "$(sed -n 2p "$F")" = "version=$VERSION" ] || fail "windows-update.txt is not for version $VERSION"
-          SETUP="$RUNNER_TEMP/windows-release/$WIN_X64_SETUP"
-          [ -f "$SETUP" ] && [ ! -L "$SETUP" ] || fail "$WIN_X64_SETUP is not a regular file"
-          [ "$(sed -n 3p "$F")" = "sha256_x64=$(sha256sum "$SETUP" | cut -d ' ' -f 1)" ] \
+          SETUP_X64="$RUNNER_TEMP/windows-release/$WIN_X64_SETUP"
+          [ -f "$SETUP_X64" ] && [ ! -L "$SETUP_X64" ] || fail "$WIN_X64_SETUP is not a regular file"
+          [ "$(sed -n 3p "$F")" = "sha256_x64=$(sha256sum "$SETUP_X64" | cut -d ' ' -f 1)" ] \
             || fail "windows-update.txt's sha256_x64 is not the $WIN_X64_SETUP this release uploads"
+          SETUP_ARM64="$RUNNER_TEMP/windows-release/$WIN_ARM64_SETUP"
+          [ -f "$SETUP_ARM64" ] && [ ! -L "$SETUP_ARM64" ] || fail "$WIN_ARM64_SETUP is not a regular file"
+          [ "$(sed -n 4p "$F")" = "sha256_arm64=$(sha256sum "$SETUP_ARM64" | cut -d ' ' -f 1)" ] \
+            || fail "windows-update.txt's sha256_arm64 is not the $WIN_ARM64_SETUP this release uploads"
           # blob <ref>: the Git blob SHA of windows-update.txt at <ref>, `absent` when there is none.
           blob() {
             local out rc=0
@@ -1583,9 +1595,9 @@ jobs:
 
       # After the release and the appcast (WIN-UPDFEED §1.4): windows-update.txt, the only path written, through the
       # contents API with main's blob SHA (a change in between makes GitHub refuse with 409, never overwrite). Its
-      # sha256_x64 must equal the setup.exe .sha256 now on the Release (just uploaded, or already there on a rerun).
-      # Already on main (a rerun): nothing to do. Not newer than main's manifest: not written (a fix on an older line
-      # must not move installed copies back), with a warning.
+      # sha256_x64 and sha256_arm64 must equal the x64 and ARM64 setup.exe .sha256 assets now on the Release (just uploaded,
+      # or already there on a rerun). Already on main (a rerun): nothing to do. Not newer than main's manifest: not written
+      # (a fix on an older line must not move installed copies back), with a warning.
       - name: Publish windows-update.txt to main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1595,11 +1607,15 @@ jobs:
           fail() { echo "error: $*" >&2; exit 1; }
           F="$RUNNER_TEMP/windows-feed/windows-update.txt"
           NEW=$(git hash-object "$F")
-          P="$RUNNER_TEMP/published-setup.sha256"
-          rm -f "$P"
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$WIN_X64_SETUP.sha256" -O "$P"
-          [ "$(sed -n 3p "$F")" = "sha256_x64=$(cut -d ' ' -f 1 "$P")" ] \
+          P_X64="$RUNNER_TEMP/published-setup-x64.sha256"
+          P_ARM64="$RUNNER_TEMP/published-setup-arm64.sha256"
+          rm -f "$P_X64" "$P_ARM64"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$WIN_X64_SETUP.sha256" -O "$P_X64"
+          [ "$(sed -n 3p "$F")" = "sha256_x64=$(cut -d ' ' -f 1 "$P_X64")" ] \
             || fail "windows-update.txt's sha256_x64 is not the $WIN_X64_SETUP.sha256 on release $GITHUB_REF_NAME"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$WIN_ARM64_SETUP.sha256" -O "$P_ARM64"
+          [ "$(sed -n 4p "$F")" = "sha256_arm64=$(cut -d ' ' -f 1 "$P_ARM64")" ] \
+            || fail "windows-update.txt's sha256_arm64 is not the $WIN_ARM64_SETUP.sha256 on release $GITHUB_REF_NAME"
           rc=0
           out=$(gh api "repos/$GITHUB_REPOSITORY/contents/windows-update.txt?ref=main" -q .sha 2>&1) || rc=$?
           if [ "$rc" -eq 0 ]; then MAIN="$out"
@@ -2013,7 +2029,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $expectedBin = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'load-derived.sjld', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           $expectedPes = @('installer-ca.dll', 'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll') | Sort-Object
@@ -2102,7 +2118,7 @@ jobs:
               }
               if ($dlls.Count -eq 0) { throw "${label}: no import list read" }
               foreach ($d in $dlls) {
-                if ($name -ceq 'shanjie-settings.exe' -and $d -eq 'winhttp.dll') { continue }
+                if ($name -ceq 'shanjie-settings.exe' -and ($d -eq 'winhttp.dll' -or $d -eq 'wintrust.dll')) { continue }
                 if ($forbiddenNet -contains $d -or $d -match '^api-ms-win-.*winhttp' -or $d -match '^api-ms-win-net-') {
                   throw "$label imports forbidden network DLL $d"
                 }
@@ -2468,7 +2484,7 @@ jobs:
             throw "error: staging file count mismatch (actual=$($actualSet.Count) expected=$($expectedMap.Count))"
           }
           $wantBinNames = @(
-            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'packs-default.sjpk', 'predidx-core.sjpi',
+            'english-auto.sjea', 'installer-ca.dll', 'lexicon-core.sjlx', 'load-derived.sjld', 'packs-default.sjpk', 'predidx-core.sjpi',
             'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll'
           ) | Sort-Object
           foreach ($arch in @('x64', 'arm64')) {
@@ -2736,7 +2752,8 @@ jobs:
               @{ MsiRel = 'data\lexicon\lexicon-core.sjlx'; StgKey = "$arch/bin/lexicon-core.sjlx" },
               @{ MsiRel = 'data\lexicon\english-auto.sjea'; StgKey = "$arch/bin/english-auto.sjea" },
               @{ MsiRel = 'data\lexicon\predidx-core.sjpi'; StgKey = "$arch/bin/predidx-core.sjpi" },
-              @{ MsiRel = 'data\lexicon\packs-default.sjpk'; StgKey = "$arch/bin/packs-default.sjpk" }
+              @{ MsiRel = 'data\lexicon\packs-default.sjpk'; StgKey = "$arch/bin/packs-default.sjpk" },
+              @{ MsiRel = 'data\lexicon\load-derived.sjld'; StgKey = "$arch/bin/load-derived.sjld" }
             )) {
               if (-not $extractedFiles.ContainsKey($dataPair.MsiRel)) {
                 throw "error: extracted $arch MSI missing data file $($dataPair.MsiRel)"
@@ -2818,6 +2835,25 @@ jobs:
           $global:LASTEXITCODE = 0
           ./scripts/windows/sign-windows.ps1 -Mode VerifyFiles -ProgramName $env:SHANJIE_PRODUCT_NAME -Files $finalSignVerify.ToArray()
           if ($LASTEXITCODE -ne 0) { throw "sign-windows.ps1 -Mode VerifyFiles (final release) exited with $LASTEXITCODE" }
+
+          # S8-SEC-05: Verify both final setup.exe installers are signed by a leaf certificate pinned in
+          # windows/settings/src/updater.rs (ALLOWED_SIGNER_CERT_SHA256) so an unplanned cert rotation cannot ship an
+          # installer the in-app updater would refuse.
+          $allowedSignerSha256 = @(
+            '3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95'
+          )
+          foreach ($setupName in @("bopomola-$v-x64-setup.exe", "bopomola-$v-arm64-setup.exe")) {
+            $setupPath = Join-Path $releaseDir $setupName
+            $sig = Get-AuthenticodeSignature -LiteralPath $setupPath
+            if ($null -eq $sig -or $sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or $null -eq $sig.SignerCertificate) {
+              throw "error: Authenticode signature invalid or missing signer certificate for '$setupName'"
+            }
+            $certSha = $sig.SignerCertificate.GetCertHashString('SHA256').ToLowerInvariant()
+            if ($allowedSignerSha256 -cnotcontains $certSha) {
+              throw "error: '$setupName' leaf signer cert SHA-256 '$certSha' is not in ALLOWED_SIGNER_CERT_SHA256; update windows/settings/src/updater.rs and release.yml before releasing"
+            }
+            Write-Host "Pinned leaf signer cert SHA-256 OK for ${setupName}: $certSha"
+          }
 
           # Compute sums-sha256 over the fixed-order concatenation of the 4 .sha256 files.
           $sumOrder = @(

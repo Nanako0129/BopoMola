@@ -233,7 +233,7 @@ fn words_of_a_pack_in_its_file(root: &Path) {
     std::fs::create_dir_all(&dir).unwrap();
     for f in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
         let f = f.unwrap();
-        if !["sjlx", "sjpi", "sjpk"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
+        if !["sjlx", "sjpi", "sjpk", "sjld"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
             std::os::unix::fs::symlink(f.path(), dir.join(f.file_name())).unwrap();
         }
     }

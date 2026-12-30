@@ -21,6 +21,8 @@ data/lexicon/lexicon-core.sjlx
 data/lexicon/predidx-core.sjpi
 # docs/spec/pack-layer-binary.md §1: built from the two files above, the packs and the model, never tracked.
 data/lexicon/packs-default.sjpk
+# The reading table and the word-boost checks (docs/spec/load-derived-binary.md): built for a package, never kept here.
+data/lexicon/load-derived.sjld
 
 # C++/WinRT WinUI 3 settings UI build outputs (windows/settings-ui).
 windows/settings-ui/bin/
