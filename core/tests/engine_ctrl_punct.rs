@@ -212,11 +212,13 @@ fn an_english_run_a_digit_run_and_the_ascii_state_pass_the_keys_on() {
         let o = k(&mut app, key);
         assert!(!o.handled && o.commit.is_empty() && o.preedit == "A", "run: {ch} mod {m}");
 
-        app.reset(ResetMode::Discard);
-        k(&mut app, Key::ch('1', 0));
-        assert_eq!(k(&mut app, Key::ch('0', 0)).preedit, "10");
-        let o = k(&mut app, key);
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "10", "digit run: {ch} mod {m}");
+        for (digits, shown) in [("10", "ㄅㄢ"), ("100", "100")] {
+            app.reset(ResetMode::Discard);
+            let out = digits.chars().map(|d| k(&mut app, Key::ch(d, 0))).last().unwrap();
+            assert_eq!(out.preedit, shown);
+            let o = k(&mut app, key);
+            assert!(!o.handled && o.commit.is_empty() && o.preedit == shown, "digit run: {ch} mod {m}");
+        }
 
         app.reset(ResetMode::Discard);
         app.set_ascii(true).unwrap();

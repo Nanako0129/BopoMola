@@ -387,8 +387,14 @@ fn row31_a_syllable_that_is_only_a_letter_word_is_not_a_syllable() {
 }
 
 #[test]
-fn row33_a_key_that_cannot_follow_ends_the_digits() {
+fn row33_a_late_medial_extends_the_preview_only_with_the_guard() {
     let mut e = eng();
+    let preview = run(&mut e, &script("r33"));
+    assert_eq!(preview.preedit, "ㄉㄧㄢ");
+    assert!(syls(&e).is_empty(), "no digit tokens before the tone");
+    assert_eq!(run(&mut e, "3").preedit, "點");
+    e.reset(ResetMode::Discard);
+    e.set_english_reversal_guard(false).unwrap();
     let o = run(&mut e, &script("r33"));
     assert_eq!(syls(&e), toks(&["_punct_2", "_punct_0"]));
     assert_eq!(o.preedit, "20ㄧ", "the unfinished syllable is ㄧ behind the two tokens");
@@ -880,6 +886,54 @@ fn review_p3_3_the_learning_key_of_an_item_after_buffered_digits() {
     assert!(buffered.iter().all(|c| !c.starts_with("下午")), "the word before the digits is not the key: {buffered:?}");
 }
 
+/// A provisional digit score must not turn ㄅ into "10" while the user is still typing ㄅㄢ.
+#[test]
+fn a_complete_digit_row_reading_stays_phonetic_until_the_next_key() {
+    let mut e = eng();
+    e.set_prediction(true).unwrap();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for prefix in ["", "S-o S-k _", "s u 3 c l 3"] {
+            e.reset(ResetMode::Discard);
+            let before = if prefix.is_empty() { String::new() } else { run(&mut e, prefix).preedit };
+            let o = run(&mut e, "1 0");
+            assert_eq!(o.preedit, format!("{before}ㄅㄢ"), "scheme={scheme}");
+            assert_eq!(e.pending_units(), ["ㄅㄢ"]);
+            assert_eq!(e.unfinished_span(), (before.encode_utf16().count() as u32, 2));
+            assert!(o.commit.is_empty() && o.english_run_utf16_len == 0);
+            assert_eq!(e.digits_shown(), 0);
+            assert_eq!(run(&mut e, "BS").preedit, format!("{before}ㄅ"));
+            assert_eq!(run(&mut e, "0 _").preedit, format!("{before}班"));
+        }
+    }
+    for (keys, reading) in [("1 0 3", "ㄅㄢˇ"), ("1 0 4", "ㄅㄢˋ")] {
+        e.reset(ResetMode::Discard);
+        run(&mut e, keys);
+        assert_eq!(e.syllables(), [reading]);
+    }
+    e.reset(ResetMode::Discard);
+    assert_eq!(run(&mut e, "1 0 0 BS").preedit, "ㄅㄢ");
+}
+
+#[test]
+fn phonetic_preview_does_not_consume_numbers_or_force_a_tone() {
+    let mut e = eng();
+    for (keys, number) in [("1 0", "10"), ("1 0 0", "100"), ("1 0 . 5", "10.5"), ("1 0 / 2", "10/2"), ("2 0 2 6", "2026"), ("1 0 2 4", "1024")] {
+        assert_eq!(run(&mut e, &format!("{keys} Enter")).commit, number);
+    }
+    e.set_left_context("第");
+    assert_eq!(run(&mut e, "1 0").preedit, "10");
+    assert_eq!(run(&mut e, "Enter").commit, "10");
+    e.set_left_context("");
+    e.set_english_raw_preedit(true).unwrap();
+    assert_eq!(run(&mut e, "1 0").preedit, "10");
+    assert_eq!(run(&mut e, "_").preedit, "班");
+    e.reset(ResetMode::Discard);
+    e.set_english_raw_preedit(false).unwrap();
+    e.set_ascii(true).unwrap();
+    assert_eq!(run(&mut e, "1 0 Enter").commit, "10");
+}
+
 /// ↑ is not in docs/spec/english-mixed.md §7.4's list of boundary keys; behind an unfinished syllable it changes nothing today, so it changes nothing in a run.
 #[test]
 fn review_p4_1_up_does_nothing_in_a_run() {
@@ -1126,6 +1180,73 @@ fn screens(e: &mut Engine, left: &str, script: &str) -> (Vec<String>, String) {
     (pre, commit)
 }
 
+#[test]
+fn a_medial_typed_after_the_final_still_belongs_to_the_syllable() {
+    let mut e = app();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for (keys, prefix, full, expected) in [
+            ("2 . u _", "ㄉㄡ", "ㄉㄧㄡ", "丟"),
+            ("1 / u _", "ㄅㄥ", "ㄅㄧㄥ", "冰"),
+            ("2 / j _", "ㄉㄥ", "ㄉㄨㄥ", "東"),
+            ("5 0 j _", "ㄓㄢ", "ㄓㄨㄢ", "專"),
+        ] {
+            let (pre, sent) = screens(&mut e, "", keys);
+            assert_eq!(&pre[1..], &[prefix, full, expected], "{keys} scheme={scheme}");
+            assert!(sent.is_empty());
+        }
+        for order in ["2 j 0", "2 0 j"] {
+            for (tone, reading) in [("_", "ㄉㄨㄢ"), ("3", "ㄉㄨㄢˇ"), ("4", "ㄉㄨㄢˋ")] {
+                let (pre, sent) = screens(&mut e, "", &format!("{order} {tone}"));
+                assert_eq!(pre[2], "ㄉㄨㄢ", "{order} scheme={scheme}");
+                assert_eq!(e.syllables(), [reading], "{order} {tone} scheme={scheme}");
+                assert!(sent.is_empty());
+                if tone == "_" {
+                    assert_eq!(pre[3], "端");
+                }
+            }
+        }
+    }
+    for (keys, reading) in [("1 0 u _", "ㄅㄧㄢ"), ("2 0 u 3", "ㄉㄧㄢˇ"), ("5 0 j _", "ㄓㄨㄢ")] {
+        screens(&mut e, "", keys);
+        assert_eq!(e.syllables(), [reading], "{keys}");
+    }
+    let (pre, _) = screens(&mut e, "", "2 0 j BS j _");
+    assert_eq!(pre, ["ㄉ", "ㄉㄢ", "ㄉㄨㄢ", "ㄉㄢ", "ㄉㄨㄢ", "端"]);
+    screens(&mut e, "", "s u 3 c l 3 2 0 j _");
+    assert_eq!(e.syllables(), ["ㄋㄧˇ", "ㄏㄠˇ", "ㄉㄨㄢ"]);
+    e.set_prediction(true).unwrap();
+    e.reset(ResetMode::Discard);
+    let ordered = run(&mut e, "2 j 0 Down");
+    e.reset(ResetMode::Discard);
+    let reordered = run(&mut e, "2 0 j Down");
+    assert!(!ordered.candidates.is_empty());
+    assert_eq!(reordered.candidates, ordered.candidates);
+    assert_eq!(reordered.preedit, ordered.preedit);
+}
+
+#[test]
+fn reordered_medials_leave_real_numbers_and_explicit_modes_alone() {
+    let mut e = app();
+    for (left, keys, expected) in [
+        ("", "2 0 j i 3", "20我"), ("", "2 0 u 4", "20億"),
+        ("", "2 0 2 6 s u 0 6", "2026年"), ("", "9 2 u 0 3", "9點"),
+        ("", "2 0 0 j _", "200屋"), ("第", "2 0 j _", "20屋"),
+        ("", "0 2 j _", "0督"), ("", "0 j 2 _", "0督"), ("", "1 2 0 j _", "120屋"),
+        ("", "2 8 u 3", "28以"), ("", "2 0 j 0 4", "20萬"),
+    ] {
+        let (pre, _) = screens(&mut e, left, keys);
+        assert_eq!(pre.last().unwrap(), expected, "{left} {keys}");
+    }
+    e.set_english_raw_preedit(true).unwrap();
+    let (pre, _) = screens(&mut e, "", "2 0 j _");
+    assert_eq!(pre[2], "20j");
+    assert_eq!(pre[3], "端");
+    e.set_english_raw_preedit(false).unwrap();
+    e.set_english_reversal_guard(false).unwrap();
+    assert_eq!(screens(&mut e, "", "2 0 j _").0[3], "20屋");
+}
+
 /// A hurried syllable (two keys swapped) that starts on a digit-alphabet key reads as the syllable the person meant, every key's screen included.
 /// Pinned, not wished away: the three at the sentence start that stay numbers (the next test).
 #[test]
@@ -1136,7 +1257,7 @@ fn hurried_syllables_are_read_as_typed_in_order() {
         ("我", ". u 3", vec!["ㄡ", ".ㄧ", "有"], "ㄧㄡˇ"),
         ("", ". w 6", vec![".", ".ㄊ", "頭"], "ㄊㄡˊ"),
         ("", "8 w _", vec!["8", "8ㄊ", "他"], "ㄊㄚ"),
-        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "5/ㄨ", "中"], "ㄓㄨㄥ"),
+        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "ㄓㄨㄥ", "中"], "ㄓㄨㄥ"),
         ("", "/ 5 4", vec!["/", "/5", "正"], "ㄓㄥˋ"),
         ("", "8 q 6", vec!["8", "8ㄆ", "爬"], "ㄆㄚˊ"),
         ("", "2 i j 6", vec!["ㄉ", "2ㄛ", "2ㄨㄛ", "奪"], "ㄉㄨㄛˊ"),
@@ -1360,12 +1481,7 @@ fn the_cursor_in_the_middle() {
 /// docs/spec/english-mixed.md §13.1 again with the App's engine: no reversed key order of any lexicon syllable opens an English run or leaves an English
 /// token, and the numbers that the scores still choose stay under the bound the constants give (410 at `RHO` 7, `RHO_SYM` 4: measured 372, plus 10% rounded up).
 /// The sibling of `every_reversed_key_order_of_every_syllable_is_never_english` in `engine_english.rs`, which has no digit layer.
-///
-/// docs/spec/english-mixed.md §16: a reversed order is a decision point, and with an English table in the data folder the comparison may read one as the
-/// English word its keys spell (`l s` Space as `ls`): that is the comparison's choice (`Revert::Auto`), counted and printed here, not a trigger of the
-/// guard's. Without a table there is no comparison and the count must be 0.
-const AUTO_REVERSED_MAX: usize = 74;
-
+/// A pure reversal uses each column once and must not become English at confirmation.
 #[test]
 fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
@@ -1394,8 +1510,17 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
             let script = p.iter().map(|&i| keys[i].as_str()).chain([tone.as_str()]).collect::<Vec<_>>().join(" ");
             e.reset(ResetMode::Discard);
             let (mut reverted, mut compared) = (false, false);
-            for t in script.split_whitespace() {
-                send(&mut e, t);
+            // Any two symbols already displayed as Zhuyin must stay together
+            // when the third column arrives, regardless of the physical keys.
+            let mut phonetic_pair = false;
+            for (i, t) in script.split_whitespace().enumerate() {
+                let out = send(&mut e, t);
+                if i == 1 && keys.len() == 3 {
+                    phonetic_pair = out.preedit.chars().count() == 2 && out.preedit.chars().all(|c| ('ㄅ'..='ㄩ').contains(&c));
+                } else if i == 2 && phonetic_pair {
+                    assert_eq!(out.preedit, syl.chars().take(3).collect::<String>(), "{script}");
+                    assert!(out.commit.is_empty(), "{script}");
+                }
                 compared |= e.english_reverted() == Some(Revert::Auto);
                 reverted |= e.english_reverted().is_some_and(|r| r != Revert::Auto);
             }
@@ -1411,20 +1536,97 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
         }
     }
     println!("typed {typed} reversed orders; {} English, {digits} not the syllable (digits), {auto} English by the comparison", english.len());
-    assert!(auto == 0 || root().join("data/lexicon/english.tsv").exists(), "{auto} comparisons without a table");
-    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... and again with the 200,000-word table 380500fa... (still 55) at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
-    // with the per-syllable reading normalisation (+rn); the first cell (theta 3, kappa 1, kappa_dup 0) gave 26 there. The reading term's floor_mc
-    // deduction losing its cap made it 56 (`o s 3` and `o s 4`, the reversed `ㄋㄟˇ` and `ㄋㄟˋ`, read as `os`); the comparison reading floor values
-    // clipped at AUTO_FLOOR_CAP (OS-REV-1) brought it back to 54, the same 54 orders. More means the table or the constants now read more
-    // reversed orders as English: look at the new ones, then re-pin.
-    assert!(auto <= AUTO_REVERSED_MAX, "{auto} reversed orders read as English by the comparison, pinned at most {AUTO_REVERSED_MAX}");
+    assert_eq!(auto, 0, "pure reversals must not turn into English");
     assert!(typed > 3000, "only {typed} reversed orders");
     assert!(english.is_empty(), "{} English, first {:?}", english.len(), &english[..english.len().min(8)]);
     assert!(digits <= 410, "{digits} reversed orders stay numbers: the constants lost ground");
 }
 
+#[test]
+fn a_slash_in_a_date_stays_numeric_across_buffer_flushes() {
+    let mut e = app();
+    for date in ["2026/12/30", "2026/1/4", "2024/05/31", "2024/02/29", "12/30", "01/05", "2026-12-30", "2026.12.30"] {
+        let script = date.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+        let (pre, sent) = screens(&mut e, "", &format!("{script} Enter"));
+        assert_eq!(pre[date.len() - 1], date);
+        assert_eq!(sent, date);
+        let (_, sent) = screens(&mut e, "", &format!("{script} BS {} Enter", date.chars().last().unwrap()));
+        assert_eq!(sent, date);
+    }
+    assert_eq!(screens(&mut e, "", "2 / 3 Enter").1, "等");
+    assert_eq!(screens(&mut e, "", "5 / j _ Enter").1, "中");
+}
+
+/// Compare the visible syllable with the confirmed reading across the lexicon.
+/// A prefix that was already shown as a number belongs to the numeric scorer.
+#[test]
+fn confirming_a_visible_reading_preserves_every_column_in_chinese_contexts() {
+    let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
+    let mut e = app();
+    e.set_prediction(false).unwrap();
+    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).filter(|s| lex.has_single(s)).collect();
+    let (mut tested, mut checked) = (0, 0);
+    for syl in seen {
+        let mut keys = Vec::new();
+        let mut tone = "_".to_string();
+        let mut base = String::new();
+        for c in syl.chars() {
+            if let Some(t) = Layout::Standard.key_of_tone(c) {
+                tone = t.to_string();
+            } else if let Some(k) = Layout::Standard.key_of_symbol(c) {
+                keys.push(k.to_string());
+                base.push(c);
+            } else {
+                keys.clear();
+                break;
+            }
+        }
+        let orders: &[&[usize]] = match keys.len() {
+            1 => &[&[0]],
+            2 => &[&[0, 1], &[1, 0]],
+            3 => &[&[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]],
+            _ => continue,
+        };
+        for &order in orders {
+            for left in ["", "選", "我", "今天", "第", "有"] {
+                e.reset(ResetMode::Discard);
+                e.set_left_context(left);
+                tested += 1;
+                let mut preview = String::new();
+                for &i in order {
+                    preview = send(&mut e, &keys[i]).preedit;
+                }
+                let out = send(&mut e, &tone);
+                assert_ne!(e.english_reverted(), Some(Revert::Auto), "{left} {keys:?} {order:?} {syl}");
+                if preview != base {
+                    // Only the numeric layer may split the original keys.
+                    assert!(preview.chars().any(|c| c.is_ascii() && !c.is_ascii_alphabetic()), "{left} {keys:?} {order:?} {preview}");
+                    assert!(keys.iter().any(|k| !k.as_bytes()[0].is_ascii_alphabetic()));
+                } else {
+                    // Numeric runs can keep growing on a tone digit (e.g.
+                    // 2.6); a literal separator can also close at Space.
+                    if keys.iter().all(|k| !k.as_bytes()[0].is_ascii_alphabetic()) && out.preedit.is_ascii() {
+                        continue;
+                    }
+                    checked += 1;
+                    // Two numeric keys followed by ㄧˋ can still denote an amount.
+                    let amount = order.len() == 3 && order[..2].iter().all(|&i| keys[i].as_bytes()[0].is_ascii_digit())
+                        && keys[order[2]] == "u" && tone == "4";
+                    if amount && out.preedit == format!("{}{}億", keys[order[0]], keys[order[1]]) {
+                        continue;
+                    }
+                    assert_eq!(e.syllables(), [syl], "{left} {keys:?} {order:?}");
+                    assert!(out.commit.is_empty());
+                }
+            }
+        }
+    }
+    println!("{tested} inputs, {checked} visible readings");
+    assert!(tested > 29000 && checked * 4 > tested * 3);
+}
+
 /// OS-REV-1 (docs/spec/english-mixed.md §16.3): the reversed ㄋㄟˇ and ㄋㄟˋ stay Zhuyin with the shipped table (the comparison reads the floor
-/// value of 那／哪 clipped at AUTO_FLOOR_CAP), while `l s` Space is still the English `ls` and the keys in order are untouched.
+/// value of 那／哪 clipped at AUTO_FLOOR_CAP), as does `l s` Space. The keys in order are untouched.
 #[test]
 fn the_reversed_nei_stays_zhuyin() {
     let mut e = app();
@@ -1434,7 +1636,7 @@ fn the_reversed_nei_stays_zhuyin() {
         assert!(e.english_reverted().is_none(), "{script}: {:?}", e.english_reverted());
     }
     let last = shots(&mut e, "", "l s _").pop().unwrap();
-    assert_eq!(e.english_reverted(), Some(Revert::Auto), "l s: {last}");
+    assert!(e.english_reverted().is_none() && e.syllables() == ["ㄋㄠ"], "l s: {last}");
 }
 
 /// The tool hook `set_reorder_penalty`: not called, or called with the constants, every key is the same.
@@ -1530,6 +1732,7 @@ fn reorder_scores_match_the_python_golden() {
 fn late_inputs_in_the_engine_are_the_golden_rows() {
     let late = golden_late();
     let mut seen = 0;
+    let mut early = 0;
     let mut e = app();
     e.set_late_trace(true);
     for (n, r) in late.iter().enumerate() {
@@ -1537,11 +1740,28 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         e.reset(ResetMode::Discard);
         e.take_late_trace();
         e.set_left_context(left);
-        for t in script.split_whitespace() {
-            send(&mut e, &t.replace('␣', "_"));
-        }
+        let steps = run_all(&mut e, &script.replace('␣', "_"));
         let ev = e.take_late_trace();
         let at = format!("late row {n} (script {script})");
+        if let Some((pair, full, reading)) = match script.as_str() {
+            "5 0 j 3" => Some(("ㄓㄢ", "ㄓㄨㄢ", "ㄓㄨㄢˇ")),
+            "5 / j ␣" => Some(("ㄓㄥ", "ㄓㄨㄥ", "ㄓㄨㄥ")),
+            _ => None,
+        } {
+            // The same merge now happens before the tone, so there is no
+            // digit token to reclaim at 3. Still check the scorer's golden row.
+            assert_eq!(steps[1].preedit, pair);
+            assert_eq!(steps[2].preedit, full);
+            assert_eq!(e.syllables(), [reading]);
+            assert!(ev.is_empty(), "{at}: already joined before the tone");
+            let got = e.late_decision(&r.ctx, &r.before, &r.keys, &r.pend, r.closing, r.rho, r.rho_sym).unwrap();
+            assert_eq!((got.0, got.1), (r.take, r.merge), "{at}: take, merge");
+            if cfg!(target_vendor = "apple") {
+                assert!(late_is_golden(got.2, r.s_z) && late_is_golden(got.3, r.s_d), "{at}: scores");
+            }
+            early += 1;
+            continue;
+        }
         assert_eq!(ev.len(), 1, "{at}: one rejoin test");
         let ev = &ev[0];
         assert_eq!((ev.ctx.as_str(), ev.before.as_str(), ev.keys.as_str(), ev.pend.as_str(), ev.closing), (r.ctx.as_str(), r.before.as_str(), r.keys.as_str(), r.pend.as_str(), r.closing), "{at}: inputs");
@@ -1552,7 +1772,8 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         }
         seen += 1;
     }
-    assert!(seen >= 17, "{seen} rows with a script");
+    assert_eq!(early, 2);
+    assert_eq!(seen + early, late.iter().filter(|r| r.script.is_some() && r.left.is_some()).count());
 }
 
 // ---------- the scores follow the model, the packs and the profile ----------

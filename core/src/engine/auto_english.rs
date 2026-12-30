@@ -24,6 +24,121 @@ pub struct AutoEvent {
 }
 
 impl Engine {
+    /// A known English word followed directly by one *ordered* Zhuyin syllable.
+    /// Under the app's default overwrite setting both can still be in `typed`, even
+    /// when their last three columns happen to make a different, legal syllable.
+    /// A Shift or revert run has the same ambiguity. Never guess inside explicit ASCII.
+    pub(super) fn word_tail(&self, tone: usize) -> Option<(String, String)> {
+        if !self.auto_on || !self.shadow_on() || self.lm.is_none() || self.ascii || self.run_ascii
+            || self.pend_plain || self.late_in.is_some() || self.cursor != self.syls.len()
+        {
+            return None;
+        }
+        let table = self.auto_table.as_ref()?;
+        let in_run = !self.run.is_empty();
+        let keys = if in_run { &self.run } else { &self.typed };
+        // A regular syllable, even with its keys out of order, needs no replacements.
+        // The capped record may have dropped keys; a double tap is often a correction.
+        if keys.len() < 3 || !keys.is_ascii() {
+            return None;
+        }
+        if !in_run {
+            let columns = self.shadow_key.iter().flatten().count();
+            // One replacement in an otherwise ordered syllable is a normal correction:
+            // e.g. t r u , 6 replaces ㄔ with ㄐ. Do not steal "tr" from ㄐㄧㄝˊ.
+            if keys.len() == ENGLISH_RECORD_MAX || keys.len() <= columns || (keys.len() == columns + 1 && !self.pend_rev)
+                || (keys.len() == 3 && self.pend_dup > 0)
+            {
+                return None;
+            }
+        }
+        let lower = keys.to_ascii_lowercase();
+        let known = |w: &str| english_table().contains_key(w) || table.has(w);
+        // Protect a complete word at Space and a complete model name including its last digit.
+        let mut whole = lower.clone();
+        whole.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
+        if known(&whole) {
+            return None;
+        }
+        // A number on a word does not borrow the word's last letter (Windows8, rust8).
+        // Only recover the word before an all-digit first tone if the engine would
+        // otherwise finish a Chinese syllable and discard the letters (hello10).
+        let stem = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+        let numbered = tone == 0 && stem.len() < lower.len() && known(stem);
+        let whole_lp = if tone > 0 && known(&lower) { Some(table.lp_word(&lower)) } else { None };
+        // Check every possible boundary. The last letter of the word may also be a valid
+        // initial, so taking only the longest tail can swallow it or miss the split entirely.
+        let mut best = None;
+        let mut above = 3;
+        let mut ordered = true;
+        let mut syl = TONE_MARKS[tone].to_string();
+        for (at, ch) in keys.char_indices().rev().take(3) {
+            let Some((col, sym)) = Layout::Standard.symbol_of(ch) else { break };
+            if at < 2 {
+                break;
+            }
+            ordered &= col < above;
+            above = col;
+            let (word, tail) = keys.split_at(at);
+            if ordered {
+                syl.insert(0, sym);
+            } else {
+                // A known word followed by an unfinished Zhuyin pair can
+                // take the late medial too. Leave visible English runs alone.
+                if in_run {
+                    break;
+                }
+                let &[a, b, c] = tail.as_bytes() else {
+                    continue;
+                };
+                let Some(base) = self.with_late_medial(a as char, b as char, c as char) else { break };
+                syl = base + TONE_MARKS[tone];
+            }
+            if !word.bytes().all(|b| b.is_ascii_alphabetic()) || (tail.len() == 1 && (tone == 0 || ch.is_ascii_digit())) {
+                continue;
+            }
+            let head = &lower[..at];
+            if !known(head) || !self.lex.has_single(&syl) {
+                continue;
+            }
+            // All 26² pairs and many accidental triples occur in the shipped table.
+            // Require all caps or a common abbreviation for a short head. A single
+            // symbol is particularly weak evidence: W + su3 must not become Ws + u3.
+            let freq = table.lp_word(head);
+            let min_lp = match (at, tail.len()) {
+                (2, 1) => -3.0,
+                (2, _) => -4.0,
+                (3, _) => -5.0,
+                _ => f64::NEG_INFINITY,
+            };
+            if freq < min_lp && !word.bytes().all(|b| b.is_ascii_uppercase()) {
+                continue;
+            }
+            if numbered {
+                // A common head (ok + w8) can itself have a rare extension (okw).
+                if at == stem.len() {
+                    if in_run || !self.lex.has_single(&self.pending()) {
+                        continue;
+                    }
+                } else if freq <= table.lp_word(stem) + 2.0 {
+                    continue;
+                }
+            }
+            // Prefer the more frequent head, with a penalty for borrowing a third letter
+            // from a comparable word (Unity + ji, not Unit + yji). Scores are log10.
+            let score = freq - tail.len().max(2) as f64;
+            if whole_lp.is_some_and(|lp| score <= lp) {
+                continue;
+            }
+            if best.as_ref().is_none_or(|&(_, _, prev)| score > prev) {
+                best = Some((at, syl.clone(), score));
+            }
+        }
+        let (at, syl, _) = best?;
+        let head = if in_run { self.run_shown()[..at].to_string() } else { keys[..at].to_string() };
+        Some((head, syl))
+    }
+
     /// docs/spec/english-mixed.md §16.7: the core switch of the comparison (default on). Off, every key is the key of the engine without it.
     /// Returns the snapshot.
     pub fn set_english_auto(&mut self, on: bool) -> Result<Output, EngineError> {

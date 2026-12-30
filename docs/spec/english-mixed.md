@@ -144,6 +144,16 @@
   - 例（表裡有 `k ㄕㄨ`、`t ㄗˋ`、`ok ㄅㄥ`）：Shift+K `g j ␣` 是 token `K` 加 ㄕㄨ，畫面「K書」（沒有這一列時是 token `Kgj`）；Shift+T `y 4` 是「T字」（單一符號也切）；Shift+O Shift+K `1 / ␣` 是「OK繃」；Shift+K `e k e ␣`（同欄取代，重播是 ㄍㄜ）在有 `k ㄍㄜ` 的表裡會切。
   - 不成立就照原本的規則：`Kevin ␣`、`OK ␣`、`Windows ␣` 的組字區與送出文字不變。撞到表的英文字照 §5.7 的建表檢查列在 §14。
 
+#### 4.3.1 英文單字直接接注音
+
+標準排列開啟中英混打、英文自動判斷且載入語言模型與英文表時，游標在組字區尾端，空白或聲調鍵也會檢查「英文單字＋一個音節」。例如連打 `hello` `su3` `cl3` 得到「hello你好」，`ok` `w8` 空白得到「ok他」，`ok` `g4` 得到「ok是」。這裡的空白是「他」的一聲鍵。
+
+- 來源可以是英文段，也可以是有同欄覆寫的按鍵紀錄。略過英數狀態、Esc 還原的音節、待歸鍵及可能截短的紀錄。正常注音、只有顛倒順序或只覆寫一次而其他鍵仍依序輸入的注音不從紀錄切開。例如 `t r u , 6` 先把 ㄔ 改成 ㄐ，最後得到 ㄐㄧㄝˊ。
+- 從右往左試一到三個符號，依聲、介、韻順序，含本次聲調後有單字詞條。若正在組注音且開啟「快打時鍵序顛倒不當英文」，也接受 §7.4 的介音晚到，例如 `hello20j` 接空白會得到「hello端」。已顯示成英文段的 `GitHub20j` 不套用這個例外。只有一個符號時須有聲調鍵且該符號不是數字鍵。前面至少兩個英文字母，須在正式寫法表或英文表裡。完整按鍵（含聲調數字）本身是已知單字時略過這條規則。
+- 用英文表的常用程度選邊界。非全大寫的兩字母前綴，`lp_word` 須至少為 −4（單符號尾音節為 −3），三字母前綴至少為 −5。比較時從 `lp_word` 減去尾音節的符號數，至少減 2，同分保留較長的英文。若拿掉聲調數字後整段是已知英文，切分的分數還要比整段高。這讓 `Unityji3` 保留 `Unity`，不把 `y` 借給後面的音節。
+- 空白前的數字若接在已知英文後面，保留英文段中的型號（如 `Windows8`）。要把數字前的字母也當注音，英文前綴須比整個字母串常見超過 100 倍。純數字尾音節只在覆寫紀錄的欄位本身能成字時救回英文，例如 `hello10` 空白原會只留下「班」。
+- 和 §4.3 同時成立時優先保留「A錢」等混合詞。只有混合詞的注音部分超過三鍵、重播一定會覆寫，才優先選較長的英文，例如「Google點」。按本節切開後，↓ 可選回含聲調數字的原始整串。音節還沒完成時，若按鍵紀錄至少四鍵且有上述切法，Backspace 退最後一鍵並重播剩餘紀錄，保留英文前綴。
+
 ### 4.4 結束成英文 token
 
 - 英文段變成 token 有兩條路：結束英文段（`end_run`：空白、標點、Enter、其他鍵、設定呼叫）與聲調鍵切分（§4.3，尾音節前面的字元）。兩者都用 `insert_token` 在游標處插入英文 token，讀音 `_punct_` 加照打的文字，固定詞是那串文字的**寫法**（`english_writing`）。
@@ -334,6 +344,10 @@
 | 任何 | 數字鍵盤、預測列與候選窗的 1–9、Shift＋數字的標點（排列 0 是 Shift+1、9、0；標點排列 1 另有 Shift+2～8；啟用 `half_punct_mask` 時另依遮罩納入勾選的 Shift+數字） | 不變 |
 | 任何 | Option＋數字（含再加 Shift） | 照按鍵規則表第 1o 條：數字串開著（緩衝有鍵，或剛吐完 token、串還開著）時吃掉、什麼都不改；沒有數字串、沒有未完成音節時插入全形字元（１、！…），那是標點單位，不是數字串 token，不開串 |
 
+- **日期**：尚在同一數字串裡的四位年搭配一至兩位的月、日（如 `2026/12/30`、`2026/1/4`），或兩位月搭配一至兩位日（如 `12/30`），把斜線視為日期分隔符號。從整串判斷，含已經移出緩衝區的數字。月限 1 到 12，日限 1 到 31，允許未完成的日與前導零。沒有年份且月只有一位時仍照原有評分，例如 `2 / 3` 可打「等」。若月份在斜線前已經確認為中文字（例如句首的 `03` 是「俺」），不自動回頭改字。
+- **介音晚到**（A，只在保護開著時）：標準排列的 `2 j 0` 是 ㄉㄨㄢ。若 `2 0` 已顯示 ㄉㄢ，再按 `j` 就補上 ㄨ，顯示完整的 ㄉㄨㄢ。空白完成「端」，`3` 和 `4` 仍能指定聲調。↓ 沿用正常音節的選字清單。顯示原始按鍵時保留打字順序，Backspace 也刪最後實際按下的鍵。
+  - 只看組字中的聲母和韻母是否缺介音，且補入後詞庫有對應讀音。按鍵也可以是標點，例如 `2 . u` 是 ㄉㄧㄡ、`1 / u` 是 ㄅㄧㄥ、`5 / j` 是 ㄓㄨㄥ。已經顯示數字（例如 `02`、`120` 或「第」後的 `20`）或正在復原其他音節時，沿用原判斷。
+  - 再打一個注音符號或該聲調沒有對應讀音時，回到原本的數字切分，例如 `2 0 j i 3` 是「20我」、`2 0 j 0 4` 是「20萬」。保留數量讀法，`2 0 u 4` 仍是「20億」。
 - **待歸鍵**（A，只在保護開著時）：
   - **記下**：串被不在字母表的注音鍵結束，緩衝裡顯示成數字的鍵吐成 token 時，從最靠近游標的鍵往前取至多 2 個，條件是每個鍵在標準排列有欄位、欄位互不相同、也不在尾段（緩衝剩下的鍵加這個鍵）已佔的欄位。取不到就不記。記 `keys`（打的順序）、`before`（同一串在它們之前的數字，含已吐出與同次吐出的）、`ctx`（串的前文）。只活到下一個鍵。
   - **保留或作廢**（按鍵規則表第 9 條把鍵放進欄位之前）：下一個注音鍵若落在某個待歸鍵的欄位，那個鍵和它之前的待歸鍵移到 `before`（確定是數字，例如 `8 s u 0 6`：`0` 佔了 `8` 的欄，所以是「8年」）；剩下的繼續保留。例外（快打同音節重複數字鍵，#382）：`before` 為空且只有單一待歸鍵、下一個注音鍵與該待歸鍵**完全同一個鍵帽**（例如連打「哈」時滑出 `[8] c 8 ␣`）時，暫標為重複候選並保留（若之後同一欄又被不同鍵帽蓋掉則照常作廢）。第 1 條（帶 Option、Command、Caps Lock，或帶 Control 而不是 Ctrl+\）與第 5q 條（Page Down、Page Up）的鍵直通、不改任何狀態，記錄原樣保留；第 1o 條吃掉的鍵（Option 加主鍵區的鍵；待歸鍵在時一定有未完成音節，所以一定是吃掉）已處理、同樣不改任何狀態，記錄也原樣保留；其他任何鍵（Backspace、Esc、標點、英文字母、Shift 組合、方向鍵、Home、End、Delete、Tab 等，包含「已處理、不動作」的）都讓記錄消失。
@@ -357,7 +371,10 @@
 - 學習：數字串 token 的固定詞不學；`learn::next_key` 把它正規化成 `^>_punct_num`。語意校正、trigram、重排：token 切開 stretch，同英文 token。
 - 英文段開著時數字層不介入：`P4`、`A123456789`、`iPhone15` 是一個英文 token。
 
-### 7.5 顯示、↓／Enter 照畫面
+### 7.5 顯示與 ↓／Enter
+
+- **兩鍵注音預覽**。尚未吐出數字、緩衝恰好是兩個數字鍵且還沒按聲調時，若全數字勝出，但兩鍵合讀也是有分數的合法注音、前文的數字機率低於 0.5，組字區與預測列先用注音。句首打 `1 0` 顯示「ㄅㄢ」，空白完成「班」，接 `4` 完成「辦」。繼續打 `0` 顯示「100」，Backspace 回到「ㄅㄢ」。在「第」後仍顯示「10」，開啟 §17 的原始按鍵也仍顯示「10」。
+- 預覽期間仍保留原本的切分。下一鍵重新評分時沿用原本的數字個數，Enter 或 ↓ 也採用原切分。例如句首 `1 0` 後 Enter 送出「10」，↓ 仍可選數字的後續詞。Ctrl 加標點仍直通，不會清掉輸入。其餘情形照下列規則。
 
 - Enter、Shift＋Enter、↓ 在緩衝非空時照畫面上被選中的切分結束這一串：前 m 個鍵（畫面顯示成數字的）吐成數字 token，尾段 t 個鍵（顯示成注音的）留成一般的未完成音節，然後照原規則處理這個鍵（↓：有未完成音節時開預測 ↓ 清單；Enter：送出組字區顯示的整串；Shift＋Enter：送出後把 Enter 直通）。t＝0 時與邊界相同。
 - 因此句首單獨打 `2` 再 Enter，畫面是「ㄉ」，送出「ㄉ」；要數字就再打一個鍵讓畫面變成數字，或用預測列／↓ 清單的數字項。`2 0 2 6 ⏎` 這類畫面已顯示成數字的照舊送出數字。
@@ -466,7 +483,7 @@
 - `core/tests/engine_mixed.rs`（真實詞庫與模型、測試用小表）：§5.7 的每一條——`revert_token_then_syllable_lists_the_mixed_word`、`shift_token_then_syllables`、`pick_makes_one_token`、`pick_then_more_syllables_decode_alone`、`pick_is_not_learned`、`edit_after_pick`、`down_and_space_after_pick`、`forget_on_mixed_item_does_nothing`、`forgetting_a_new_word_leaves_the_mixed_item`、`middle_cursor_no_table_and_no_match_are_today`、`bad_table_is_not_loaded`、`mixed_item_sits_before_the_short_items`、`the_mixed_word_is_first_with_a_prediction_row_showing`、`key_scheme_1_keeps_the_mixed_word_first`、`the_table_comes_with_the_data_folder`、`the_learning_context_after_the_mixed_word`；`every_check_set_word_is_listed` 用出貨的表逐列打檢查集 `eval/dev/mixed-words/words.txt`（英文第一個字母按 Shift），每一列都要在清單裡，檢查集與表逐列相同。
 - `core/tests/engine_mixed.rs` 的字母詞部分（合成的表，不讀出貨列的次數）：收尾鍵切分 `shift_letter_and_a_reading_split_at_space`、`shift_letter_and_a_reading_split_at_a_tone_key`、`a_one_symbol_syllable_splits_with_a_row`、`two_letters_and_a_reading`、`only_a_shift_run_at_the_end_splits`、`english_words_are_untouched`、`without_a_hit_every_key_is_as_without_the_table`；進解碼器 `the_mixed_word_competes_in_the_decoder`（T恤＋ㄕˋ、K書＋ㄕˋ、T字＋ㄎㄨˋ，加分換成很小的值時輸給一般的詞，長短兩列）、`the_edge_does_not_look_at_the_cursor`（「K是」在 K 後面插入 ㄕㄨ 是「K書是」）、`the_tokens_writing_follows_the_path`、`another_word_stays`、`a_chosen_writing_stops_the_edge`（`cp` 選成 `Cp` 再打 ㄓˊ）、`a_chosen_writing_takes_the_mixed_word_away`（「T恤」的 T 選成 `t`）、`backspace_goes_unit_by_unit`、`the_automatic_word_is_not_learned`、`the_digit_layer_closes_the_syllable_too`（App 的建法，`5 6` 經過數字列）；App 的建法（出貨模型、會意與常談、App 預設詞包）：`every_shipped_row_alone_is_its_writing_in_the_six_settings`（六種設定下每一列單獨打完都是寫法欄；沒有英文在前面時同樣的讀音和沒有表的引擎相同、而且會意確實換掉其中一些）、`the_scan_rows_split_no_more_than_measured`（§14 兩支掃描的固定子集 `eval/dev/mixed-words/follow.tsv`，錯的組數不得多於量到的）、`syllables_behind_a_mixed_word_on_the_apps_engine`；重排遮罩 `core/src/engine.rs` 的 `the_mixed_word_masks_for_its_job_only`；預測列與學習見 `docs/spec/prediction.md` §10；建表檢查 `the_table_check_finds_a_word_that_replays_into_a_row`、`the_words_that_run_into_shipped_rows_are_the_documented_ones`；被切開的英文字 `the_word_a_split_took_apart_is_listed`。`every_check_set_word_is_listed` 另外斷言出貨的表每一列兩種打法（token 再接讀音；整段 Shift 大寫直接接讀音）畫面都是寫法欄。前文結尾是英文：`core/tests/engine_rerank.rs` 的 `english_before_the_composition_takes_the_mixed_word`（宣告 L 的小模型；下一個音節照解碼、語意校正關、中英混打關、沒有模型、被截斷的開頭各一種）。
 - `core/tests/engine_digits.rs`：`row01`–`row47`（每一列對應一個按鍵序列的預期，句首語境下的評分列斷言最後的 `syls` 與 golden 記的每鍵顯示，不是手寫的直覺）、`a12_*`（↓／Enter 照畫面）、`review_p2_*`／`p3_*`／`p4_*`（128 單位送出不帶舊尾段、Enter 送出剩餘緩衝、⌘⌫ 後保留數字項、點預測列清 `last_digits`、設定函式清 `last_digits`、↑ 不吐 token）。`row49_scores_match_the_python_golden` 與 `predict_digits_matches_the_python_golden_bit_for_bit` 把每鍵的切分與分數（解析成 f64 比位元；打完的音節的總和取自預測索引，容許 1e-9，`is_golden`）、預測列與 `reference/proto/digits_score.py` 產生的 `eval/golden/digits-score.txt`、`digits-pred.txt` 比對；golden 在 macOS 產生，Linux 的 libm 末位不同，這兩個測試只在 macOS 的 CI 跑（Linux／WSL 跳過）。`goldens_name_the_files_they_were_made_with` 核對 golden 檔頭記的表、模型與詞庫雜湊。
-- `core/tests/engine_digits.rs` 的第二部分（用 App 的建法：`Engine::new` ＋ `load_lm`，英打開關是 App 的預設，所以和上面的 `row*` 分開）：`hurried_syllables_are_read_as_typed_in_order`（`. u 3` 句首與接在「我」後、`. w 6`、`8 w ␣`、`5 / j ␣`、`/ 5 4`、`8 q 6`、`2 i j 6`、`q 6 8`，每鍵的畫面都斷言）、`hurried_syllables_that_stay_numbers_at_the_sentence_start`（句首 `9 y 4`、`2 0 u 4`、`0 1 4` 仍是數字，§14）、`a_number_before_chinese_stays_a_number`（`8 s u 0 6`、`8 e k 7`、`9 2 u 0 3`、`2 0 2 6 s u 0 6`、`8 g 4`、`9 h 4`、`3 . 5`、`9 5 5 k 6`、`1 9 8 4 ⏎`、`. . .`、`- -`、`1 / 2`）、`the_rejoin_does_not_depend_on_the_key_order_switch`、`with_the_guard_off_every_key_is_the_baselines`（fixture `core/tests/fixtures/reversal-guard-off.tsv`：基準 `98385de9` 的每鍵輸出，保護關著時兩種「依按鍵順序」設定、保護開著而它關著的 `q 6 8`、以及 T 不該轉的五串）、`a_key_that_is_passed_on_keeps_the_late_tokens`（第 1、5q 條的直通鍵）、`any_other_key_makes_the_late_tokens_final`（Backspace、←→、Esc、標點、Shift＋1、Shift＋A、`reset(Commit)` 七條，每鍵的畫面與單位）、`two_late_keys_and_the_next_key_hits_one_column`（`1 . u s ␣`）、`the_128th_unit_is_sent_and_not_taken_back`（127 個單位之後不併回、126 個併回）、`the_cursor_in_the_middle`、`every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on`（詞庫每個音節的每種顛倒鍵序，3,457 種：英文＝0，仍是數字的種數 ≤ 410；實測 372）、`the_penalty_hook_with_the_constants_changes_nothing`、`reorder_scores_match_the_python_golden`（`eval/golden/digits-reorder.txt` 的 `decide` 列與 `late_decision` 列，Python 的位元）、`late_inputs_in_the_engine_are_the_golden_rows`（引擎在收尾鍵交給 `late_decision` 的輸入逐欄等於 golden 帶 `script=` 的列）；A5、B1 與 ↓ 承接前文（§7.3、§7.7）——`issue_349_exact_replay_default_and_zhuyin_first`、`a5_compound_continuation_and_negative_guards`、`a5_alt_down_round_trips`（句首 `0 1 4` 是「辦」、`12點` 後是「半」、`老` 後 `0 1 3` 是「闆」，保護關時不給該音節的詞）、`b1_exhaustive_digit_row_reversals_and_partial_split_lock`、`b1_d_ge_1_guard_and_mutation_killers`。golden 檔頭的雜湊由 `digits_goldens_were_made_from_the_current_inputs` 核對（三個檔）。
+- `core/tests/engine_digits.rs` 的第二部分（用 App 的建法：`Engine::new` ＋ `load_lm`，英打開關是 App 的預設，所以和上面的 `row*` 分開）：`hurried_syllables_are_read_as_typed_in_order`（`. u 3` 句首與接在「我」後、`. w 6`、`8 w ␣`、`5 / j ␣`、`/ 5 4`、`8 q 6`、`2 i j 6`、`q 6 8`，每鍵的畫面都斷言）、`hurried_syllables_that_stay_numbers_at_the_sentence_start`（句首 `9 y 4`、`2 0 u 4`、`0 1 4` 仍是數字，§14）、`a_number_before_chinese_stays_a_number`（`8 s u 0 6`、`8 e k 7`、`9 2 u 0 3`、`2 0 2 6 s u 0 6`、`8 g 4`、`9 h 4`、`3 . 5`、`9 5 5 k 6`、`1 9 8 4 ⏎`、`. . .`、`- -`、`1 / 2`）、`the_rejoin_does_not_depend_on_the_key_order_switch`、`with_the_guard_off_every_key_is_the_baselines`（fixture `core/tests/fixtures/reversal-guard-off.tsv`：基準 `98385de9` 的每鍵輸出，保護關著時兩種「依按鍵順序」設定、保護開著而它關著的 `q 6 8`、以及 T 不該轉的五串）、`a_key_that_is_passed_on_keeps_the_late_tokens`（第 1、5q 條的直通鍵）、`any_other_key_makes_the_late_tokens_final`（Backspace、←→、Esc、標點、Shift＋1、Shift＋A、`reset(Commit)` 七條，每鍵的畫面與單位）、`two_late_keys_and_the_next_key_hits_one_column`（`1 . u s ␣`）、`the_128th_unit_is_sent_and_not_taken_back`（127 個單位之後不併回、126 個併回）、`the_cursor_in_the_middle`、`every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on`（詞庫每個音節的每種顛倒鍵序，3,457 種：英文＝0，仍是數字的種數 ≤ 410；實測 372）、`the_penalty_hook_with_the_constants_changes_nothing`、`reorder_scores_match_the_python_golden`（`eval/golden/digits-reorder.txt` 的 `decide` 列與 `late_decision` 列，Python 的位元）、`late_inputs_in_the_engine_are_the_golden_rows`（對照 golden 帶 `script=` 的列。`5 0 j 3` 和 `5 / j ␣` 在第三鍵就組好 ㄓㄨㄢ、ㄓㄨㄥ，另驗證原評分。其餘各列在收尾鍵交給 `late_decision` 的輸入逐欄相符）；A5、B1 與 ↓ 承接前文（§7.3、§7.7）——`issue_349_exact_replay_default_and_zhuyin_first`、`a5_compound_continuation_and_negative_guards`、`a5_alt_down_round_trips`（句首 `0 1 4` 是「辦」、`12點` 後是「半」、`老` 後 `0 1 3` 是「闆」，保護關時不給該音節的詞）、`b1_exhaustive_digit_row_reversals_and_partial_split_lock`、`b1_d_ge_1_guard_and_mutation_killers`。golden 檔頭的雜湊由 `digits_goldens_were_made_from_the_current_inputs` 核對（三個檔）。
 - `core/tests/engine_digits.rs` 的「復原」部分：`a_hurried_digit_row_syllable_and_the_numbers_beside_it`（兩種設定）、`the_digits_behind_a_reread_syllable_turn_it_back`（五處時點，畫面與沒有這條規則的引擎相同，之後的鍵也相同）、`what_does_not_turn_a_reread_syllable_back`、`the_scores_after_a_turn_back_are_those_of_the_number`、`a_turn_back_in_the_middle_of_a_composition`（游標在中間、右邊是選過的字、學習紀錄）、`a_turn_back_leaves_the_words_around_it`（和前後的字成過詞）、`a_turn_back_never_reaches_the_unit_cap`（三種按鍵習慣）、`a_turn_back_brings_no_dropped_learn_back`（暫停學習、清除）、`zhuyin_first_turns_back_too`、`the_run_reorder_hook`。
 - `core/src/digits.rs` 的單元測試 `lpz_tests`（出貨詞庫、模型與數字表）：`lp_z_split_equals_the_sum_word_by_word`（拆法的 `lp_z` 對 `lp_z_whole`，差 ≤ 1e-9；聊天、書面兩個設定檔，無詞包層、四個預設詞包與全部詞包三種層；數字語境與一般語境；慢前綴 ㄧ ㄅ ㄉ、每個單符號前綴、其他前綴的抽樣、固定種子的 2,000 組（前文，前綴）、沒有前文列、前文沒有 Q 列、前文沒有類別）、`a_finished_syllable_is_the_sum_of_its_words`（每個打完的音節同樣比）、`the_sentence_start_table_gives_the_bits_of_the_walk`、`a_prefix_without_words_is_minus_infinity`、`what_the_tables_keep_resident_is_under_8_mib`（前綴表與查詢結構逐項算位元組、加總 ≤ 8 MiB）。Python 的 `test_digits.py`：`lp_z_split` 的寫明順序（逐位元）與 `lp_z_whole`（≤ 1e-9）。
 - `core/tests/engine_digits_off.rs`：總開關關著、或開著而沒有數字表時，`digits-off.txt`／`digits-off-en.txt` 兩個 fixture 逐欄與沒有數字功能的引擎相同（fixture 是功能加入前的程式產生的輸出，不是和自己比）。
@@ -506,9 +523,9 @@
 
 - 輸入法選單與設定於標準注音排列與小鶴雙拼皆可開啟中英混打（小鶴雙拼僅啟用組字內英文段、混打詞與原鍵英文候選，注音專用子開關仍僅限標準排列）；倚天排列與標準排列下可省略韻母開著時注音英打規則不生效。
 - 回退 (c) 在聲調鍵的代價量不到（§13.3），只靠實機回饋；空白鍵的 (c) 做出來的是完成的 token，Esc 不能變回注音（Esc 清掉整個組字區），要用 Backspace 修。
-- 英文後面接一聲的字（`ok他`）要多按一下空白結束英文段（空白不切分，因為 `feel`、`real`、`keep` 等字的最後兩鍵剛好是詞庫裡的一聲音節）；後面接二、三、四聲且尾音節至少兩個符號時，聲調鍵會切分（`ok我`、`ok吧`、`rust編譯`）。單一符號的尾音節不切，所以 `ok是`（`okg4`）要先按空白。
+- 英文直接接注音有歧義。§4.3.1 能辨認「ok他」、「ok是」等常見組合，保留 `feel`、`real`、`keep` 等整字。未收錄的名稱、少見縮寫或型號仍可能要先用空白結束英文段。
 - 鄰鍵打錯開著時，`go`、`cup`、`cp` 會被收成中文，不會變英文（§3.4）；單一注音打錯單獨開著時，被收成中文的是沒有覆寫過、又落在詞庫外音節的簡短小寫英文（`go`、`cp`、`cpu`），多鍵覆寫過的（`line`、`steam`）維持英文。
-- 短詞清單只涵蓋一聲音節在詞庫裡的字；只能靠逆序打出的字（`ls`、`mv`）在「快打時鍵序顛倒不當英文」開著（預設）時要用 Shift 打。
+- 短詞清單只涵蓋一聲音節在詞庫裡的字；逆序的鍵（如 `ls`、`mv`）可用 Shift 打英文，或在自動判斷生效時用 ↓ 選回原始按鍵。
 - 中英文空格：
   - 在 Mac 上切換中英文用 Caps Lock 時善解不在作用中，之後在其他輸入法打的英文前面不會有空白；反過來由開頭規則處理。
   - 核心直通給 App 的鍵（數字鍵盤的數字、總開關關著時的 Shift＋字母）由 App 自己插入，善解不在它們前面補空白（組字中按數字鍵盤的 3：「下午」先送出，再由 App 插入 `3`，結果是「下午3 點」）。
@@ -516,7 +533,7 @@
   - 開頭判斷靠 App 回報的游標前文字；回報不可靠的 App（部分瀏覽器與程式編輯器）可能多一個或少一個開頭空白。
 - 模式提示（§11）在 Google 文件等游標位置回報不準的 App 可能落在視窗左上角；英數狀態下在終端機翻頁，每次停 30 秒以上再按鍵都會閃一次「英」。時鐘依 `clock_gettime(CLOCK_MONOTONIC)` 的文件行為會計入睡眠時間，沒有在實機睡眠後量過。
 - 顛倒的音節鍵序（§7.3、§7.4、§4.2）：
-  - 句首純數字鍵開頭的顛倒在預設（B1 關）仍可能留成數字：`9 y 4` 是 `9自`、`2 0 u 4` 是 `20意`、`0 1 4` 是 `014`（句首的語境偏數字，ρ＝7 救不回來，實測 `9 y 4` 的併回邊際是 −0.245（log10，正才併回）；調低 ρ 救它們，數字被吃掉的例子會快速增加）；組字區裡 `12點` 後接 `0 1 4` 預設也維持數字（A5 只在 `set_digit_reorder_zhuyin_first` 開時作用，§7.3，所以能不能構成詞庫複合詞預設不影響分數；`老` 後 `0 1 3` 是「老闆」，是因為 `RHO_RUN`；`車` 後 `0 5 4` 仍是 `車054`。`電話` 後 `81434567`、`高鐵` 後 `0134`、`路` 後 `814` 號仍是數字）；按 ↓ 可選讀音項（§7.7），讀音項承接前文（`12點` 後 `0 1 4` 的讀音項是「半」）。開啟 `set_digit_reorder_zhuyin_first` 後 `d == 0` 直接解成中文，組字區裡的 `12點` 後接 `0 1 4` 得 `12點半`；`12點` 只在前文（`set_left_context`）時則得 `辦`（複合詞 `半` 需要組字區裡的音節單位）。複合詞續接的重新設計追蹤於 GitHub issue #387。
+  - 句首純數字鍵開頭的顛倒在預設（B1 關）仍可能留成數字：`9 y 4` 是 `9自`、`2 0 u 4` 是 `20億`、`0 1 4` 是 `014`（句首的語境偏數字，ρ＝7 救不回來，實測 `9 y 4` 的併回邊際是 −0.245（log10，正才併回）；調低 ρ 救它們，數字被吃掉的例子會快速增加）；組字區裡 `12點` 後接 `0 1 4` 預設也維持數字（A5 只在 `set_digit_reorder_zhuyin_first` 開時作用，§7.3，所以能不能構成詞庫複合詞預設不影響分數；`老` 後 `0 1 3` 是「老闆」，是因為 `RHO_RUN`；`車` 後 `0 5 4` 仍是 `車054`。`電話` 後 `81434567`、`高鐵` 後 `0134`、`路` 後 `814` 號仍是數字）；按 ↓ 可選讀音項（§7.7），讀音項承接前文（`12點` 後 `0 1 4` 的讀音項是「半」）。開啟 `set_digit_reorder_zhuyin_first` 後 `d == 0` 直接解成中文，組字區裡的 `12點` 後接 `0 1 4` 得 `12點半`；`12點` 只在前文（`set_left_context`）時則得 `辦`（複合詞 `半` 需要組字區裡的音節單位）。複合詞續接的重新設計追蹤於 GitHub issue #387。
   - 單獨三碼、剛好能倒讀成音節的真數字（25 種，例如 `電話` 後的 `8 1 7`、`賣` 後的 `8 2 4`），常會先變成漢字，前文是 `電話` 這類常接號碼的詞也會；後面沒有別的數字就沒有復原的依據，留不留成數字只看前文（`路` 後的 `8 2 6` 會留著）。↓ 清單最後一項是原本的數字（§7.7）。
   - 復原只看緊接的一段：後面的數字自己先解成另一個漢字時（`8 1 7 5 4` 是「吧至」），前面的不會變回數字。復原之前按的鍵是照漢字的前文評分的，復原後不重評，所以後面的結果可能和一開始就是數字時不同（`我們走` 後 `8 1 7 8 1 u 3` 是 `81781以`，不是 `8178比`）。後面的數字還沒確定就按 Enter、↓ 或失去焦點，照畫面送出。
   - 數字緊接沒有韻母的音節（N0億、8時、0度）有一小部分被讀成注音；合成數字集（57,140 例）量到改壞 93 例（約 0.16%）、修好 85 例。
@@ -628,9 +645,12 @@
 
 ### 16.1 判斷點
 
+先試 §4.3.1 的單字與尾音節切分。已切開時不再把英文和注音一起送進下列比較。
+
 - **判斷點**：未完成音節用空白或聲調鍵（`3 4 6 7`）完成，照現行規則會成為中文（三欄加聲調在詞庫裡，而且那個音節至少有一個含漢字的詞條；三聲變調收下的未收音節與未收輕聲尾當成詞庫裡的音節，含漢字的判斷與下面的注音分數都用它的 Xˇ；口語讀音的輕聲音節用 X、Xˊ、Xˇ、Xˋ 裡單字詞條分數最高的那個（同分取前面的），`docs/spec/decoder.md` §6.6），並且這個音節有下列**結構異常**之一：
   - **覆寫**：按鍵紀錄的鍵數多於影子的鍵數（至少一個鍵被同欄的鍵蓋掉）；
   - **鍵序顛倒**：打的過程至少一次「顛倒保護收下」：一個注音鍵落在空的欄位、那一欄之後的欄位已經有鍵，而且「依按鍵順序判斷英文」與「快打時鍵序顛倒不當英文」都開著（後者關著時這是回退 (b)；前者關著時 (b) 不存在，也就沒有這種判斷點）。蓋掉已經有鍵的欄位不算顛倒。
+- **合法音節優先**：只有順序顛倒、沒有覆寫時，每一鍵都填入不同欄位。若能確認為合法音節，空白與聲調鍵直接採用欄位順序組好的讀音，保留判斷點計數 `(0, 0, 1)`，不再用英文機率推翻注音。例如「選」後的 `l 5 ␣` 和 `5 l ␣` 都是「招」。有覆寫時才進入下方的英文比較。明確英數模式、英文段及 §7 的數字判斷仍由各自的規則處理。
 - 計數：**n_ow**＝按鍵紀錄的鍵數減影子的鍵數；**n_dup**＝被蓋掉的鍵當中，蓋它的鍵和它是同一個鍵帽的個數；**n_rev**＝發生過顛倒保護收下為 1，否則 0。
 - 例（標準排列，App 的開關）：
 
@@ -727,7 +747,7 @@
 
 ### 16.9 測試
 
-- `core/tests/engine_auto_english.rs`（App 的建法加合成小表）：`the_worked_examples_and_their_counts`（§16.1 四個例子的計數；核心開關關著時是中文音節；沒有模型的引擎也回報同樣的判斷點；「依按鍵順序判斷英文」關著時 `l s` 不是判斷點）、`what_is_no_decision_point`、`the_scores_are_the_formula`（引擎做的比較逐位元等於表、模型的和與讀音項代進公式；讀音解碼關著時 t＝0）、`core/tests/engine_digits.rs` 的 `the_reversed_nei_stays_zhuyin`（出貨的表上 `o s 3`、`o s 4` 是「餒」「內」，`l s` 空白照舊是 `ls`）、`core/src/reading.rs` 的單元測試 `the_comparison_reads_floor_values_clipped_before_the_norm`（夾在音節歸零之前、非底分讀音兩者相同）、`space_makes_the_token_and_esc_right_after_brings_the_syllable_back`（token 與中文項；Esc 後是音節 s、游標在後、↓ 最後兩項；組字區中間；不改狀態的鍵保留標記、其他鍵與設定函式清掉後 Esc 清空組字區）、`a_tone_key_opens_the_run`（英文段、Esc 是注音重播、空白成 token 帶中文項、聲調提前照常）、`the_switch_off_and_no_table_are_the_engine_before`（每鍵輸出相同）、`the_table_comes_with_the_data_folder`（資料夾的表、壞表不載入、`new_shared`）、`the_data_folder_decides_what_ships`、`scores_match_the_python_golden_bit_for_bit`（只在 Apple 平台：macOS 與 iOS 模擬器）。`core/src/english_auto.rs` 的單元測試：字串規則、`P(e | E)` 三種情形、壞表、平手取注音。
+- `core/tests/engine_auto_english.rs`（App 的建法加合成小表）：`the_worked_examples_and_their_counts`（§16.1 四個例子的計數；核心開關關著時是中文音節；沒有模型的引擎也回報同樣的判斷點；「依按鍵順序判斷英文」關著時 `l s` 不是判斷點）、`what_is_no_decision_point`、`the_scores_are_the_formula`（引擎做的比較逐位元等於表、模型的和與讀音項代進公式；讀音解碼關著時 t＝0）、`core/tests/engine_digits.rs` 的 `the_reversed_nei_stays_zhuyin`（`o s 3`、`o s 4` 是「餒」「內」，`l s` 空白保留 ㄋㄠ）、`core/src/reading.rs` 的單元測試 `the_comparison_reads_floor_values_clipped_before_the_norm`（夾在音節歸零之前、非底分讀音兩者相同）、`space_makes_the_token_and_esc_right_after_brings_the_syllable_back`（token 與中文項；Esc 後是音節 s、游標在後、↓ 最後兩項；組字區中間；不改狀態的鍵保留標記、其他鍵與設定函式清掉後 Esc 清空組字區）、`a_tone_key_opens_the_run`（英文段、Esc 是注音重播、空白成 token 帶中文項、聲調提前照常）、`the_switch_off_and_no_table_are_the_engine_before`（每鍵輸出相同）、`the_table_comes_with_the_data_folder`（資料夾的表、壞表不載入、`new_shared`）、`the_data_folder_decides_what_ships`、`scores_match_the_python_golden_bit_for_bit`（只在 Apple 平台：macOS 與 iOS 模擬器）。`core/src/english_auto.rs` 的單元測試：字串規則、`P(e | E)` 三種情形、壞表、平手取注音。
 - `cli/tests/english_sim.rs`：`auto_english_columns`（固定種子，強迫格 θ＝−100 時 `auto_english` > 0、`--auto-english off` 為 0 而判斷點數相同、每個英文都被復原、帶常數的旗標與不帶逐位元組相同、壞旗標被拒絕）、`keys_probe_auto_english`、`the_main_mode_takes_the_options_and_changes_nothing`。
 - `core/src/ffi.rs` 與 `core/tests/c/abi_smoke.c`：`set_english_auto` 的回傳碼。
 - `make test-python`：`tools/test_build_english.py`（token 規則與排除、推文帳號、文件頻次、手算的列、桶的切分與三份輸出沒有交集、大小門檻與 `A`、排序與重現、補字（計數 1、合併與去重、Ngram 排序與截斷、通用排除清單、6,000,000 位元組上限、兩份清單的每個字都是 `E` 列且筆數不低於下限）、探針的抽樣與判斷點類別、英文第一名率、可行集合與平手規則）、`reference/proto/test_english_score.py`（常數與核心相同、公式手算、壞表、golden 檔就是腳本的輸出）。
@@ -735,11 +755,11 @@
 ### 16.10 限制
 
 - 照順序打、完全是正常注音的短字（`ai`、`up`、`no`、`so`）沒有結構異常，不是判斷點，照舊留在 ↓ 清單。
-- 只在完成鍵決定一次，打字中途的顯示不變；含數字的英文在聲調鍵上只比最後一個音節的鍵（多音節不重播）；不做英文與中文的聯合切分、不看右側前文、不學使用者自己的英文。
+- 只在完成鍵決定一次。§4.3.1 僅檢查一個英文前綴和一個音節。含數字的英文在聲調鍵上只比最後一個音節的鍵，多音節不重播，不看右側前文，也不學使用者自己的英文。
 - 不在表裡的 e 要全是字母而且至少 5 個才有分數；更短的、含數字的照舊中文。
 - 按鍵紀錄最多 31 個鍵（§2）：同一個音節打了更多鍵時，e 只有前 31 個鍵。
 - 鄰鍵打錯開著時，詞庫沒有的音節先被鄰鍵收下（§3.4），不經過這條規則；單一注音打錯收下的音節同理（§3.4）。
-- 鍵序顛倒是判斷點，所以有英文表時，顛倒的鍵序剛好拼成表裡的英文字、而且比較取英文的音節會變成英文（例如 ㄋㄠ 打成 `l s ␣`）。這是這條規則要的結果（`ls` 不用按 Shift），代價由 §16.8 的 `--swap` 負例量；`every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on` 把這種情形另外計數並印出（沒有表時必須是 0），其餘的顛倒鍵序照舊不得是英文。
+- 短縮寫也可能剛好拼成合法音節。例如 `l s ␣` 確認 ㄋㄠ，需要 `ls` 時可在自動判斷生效時按 ↓ 選回，或直接切換英數模式。測試 `confirming_a_visible_reading_preserves_every_column_in_chinese_contexts` 逐一重播詞庫中可單獨輸入的讀音和鍵序，涵蓋句首與五種中文前文。可見數字、日期、金額與小數仍可能按 §7 解讀為數字。
 
 ## 17. 未完成音節顯示原始按鍵
 

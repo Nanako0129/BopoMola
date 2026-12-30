@@ -8,7 +8,7 @@
 //! `DRun::buf` and in the preedit until they are flushed to tokens.
 
 use super::*;
-use crate::digits::{is_alphabet, is_digit_run_syllable, CompCtx, Decision, DigitSums, Legal, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS};
+use crate::digits::{is_alphabet, is_digit_run_syllable, CompCtx, Decision, DigitSums, Legal, Scorer, COMP_MAX_PD, MAX_BUF, MAX_COMP_PREFIX_CHARS};
 use crate::predict::run::AfterDigits;
 use crate::predict::DigitWords;
 
@@ -18,10 +18,17 @@ pub(super) struct DRun {
     pub ctx: String,
     /// Keys already tokens in the composition (they are digits).
     pub emitted: Vec<char>,
-    /// Keys not yet tokens, at most `MAX_BUF`.
+    /// Keys not yet tokens, at most `MAX_BUF`. A rejoined reading also holds its
+    /// medial in typing order, so raw preedit and Backspace keep the actual keys.
     pub buf: Vec<char>,
     /// How many of the buffered keys show as digits (the rest are the tail).
     pub m: usize,
+    /// The model's choice before a provisional Zhuyin preview. Keep it for the next
+    /// comparison and for explicit numeric actions (Enter or Down on e.g. 10).
+    scored_m: usize,
+    /// Number of digits to restore if a fourth symbol disproves the reading.
+    /// A rejoined buffer never goes through the digit-only scorer.
+    rejoined: Option<usize>,
 }
 
 /// The digit tokens a run just made, right before the cursor, that the syllable typed behind them may take back at its closing key
@@ -126,6 +133,19 @@ impl DigitEnv {
     pub fn scorer(&self) -> Scorer<'_> {
         Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, starts: Some(self.st.capped.start_totals(&self.st.lm)), cfg: self.st.lm.scoring(self.profile), scratch: Default::default() }
     }
+
+    /// A complete initial + final can lose to the probability of a *longer* number until
+    /// Space supplies the tone. Keep it phonetic in the preedit and prediction row unless
+    /// numbers predominate here (e.g. 第). The next key still scores the original buffer.
+    fn preview_digits(&self, run: &DRun, dec: &Decision) -> usize {
+        if run.scored_m == 2 && run.emitted.is_empty() && run.buf.len() == 2 && run.buf.iter().all(char::is_ascii_digit)
+            && dec.splits.iter().any(|s| s.m == 0 && s.t == 2 && s.score.is_finite())
+            && self.table.p_d_given(&run.ctx) < COMP_MAX_PD
+        {
+            return 0;
+        }
+        run.scored_m
+    }
 }
 
 fn token_reading(k: char) -> String {
@@ -133,9 +153,10 @@ fn token_reading(k: char) -> String {
 }
 
 impl Engine {
-    /// True when the open digit run is visually in S1 (unfinished Zhuyin tail only, no emitted or buffered digits shown).
+    /// S1 shortcuts can discard an unfinished reading. A provisional preview must
+    /// keep a number's shortcut handling, so Ctrl+punctuation cannot erase it.
     pub(super) fn drun_is_s1(&self) -> bool {
-        self.drun.as_ref().is_some_and(|r| r.emitted.is_empty() && r.m == 0 && self.pend.iter().any(Option::is_some))
+        self.drun.as_ref().is_some_and(|r| r.emitted.is_empty() && r.scored_m == 0 && self.pend.iter().any(Option::is_some))
     }
 
     /// docs/spec/english-mixed.md §1.2: the shared English-mixing switch, no abbreviation composer, the standard layout, and the two things the
@@ -371,19 +392,50 @@ impl Engine {
         dec.pick.map_or((n, 0), |i| (dec.splits[i].m, dec.splits[i].t))
     }
 
+    /// A slash inside an explicit date is not ㄥ. Check the full run,
+    /// including keys that have already left the four-key buffer. A lone
+    /// digit before the slash is ambiguous (2 / 3 is 等), so leave it alone.
+    fn numeric_pick(run: &DRun, dec: &Decision) -> (usize, usize) {
+        let pick = Self::picked(dec, run.buf.len());
+        let len = run.emitted.len() + run.buf.len();
+        if pick.1 == 0 || !(3..=10).contains(&len) || !run.buf.contains(&'/') {
+            return pick;
+        }
+        let keys: String = run.emitted.iter().chain(&run.buf).collect();
+        let mut parts = keys.split('/');
+        let first = parts.next().unwrap_or_default();
+        let month = match first.len() {
+            4 if first.bytes().all(|b| b.is_ascii_digit()) => parts.next().unwrap_or_default(),
+            2 => first,
+            _ => return pick,
+        };
+        let Some(day) = parts.next() else { return pick };
+        let field = |s: &str, max: u8| s.len() <= 2 && s.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
+        if parts.next().is_none() && field(month, 12) && (day.is_empty() || day == "0" || field(day, 31)) {
+            (run.buf.len(), 0)
+        } else {
+            pick
+        }
+    }
+
     /// The buffered keys become tokens and the run ends (a setting that ends English mixing, `reset(Commit)`, a boundary key). Returns what a
     /// unit that reaches `MAX_SYLLABLES` sent and whether there was a run.
     pub(super) fn digit_flush(&mut self) -> Result<(String, bool), EngineError> {
         self.digit_end(false)
     }
 
-    /// `digit_flush`, or (`by_screen`, docs/spec/english-mixed.md §7.5) the run ends as the screen shows it: the first `m` keys become tokens and the tail
-    /// stays the unfinished syllable (`pend`); with no tail that is the same as flushing everything.
+    /// `digit_flush`, or (`by_screen`, docs/spec/english-mixed.md §7.5) keep the scored tail as an
+    /// unfinished syllable. A provisional preview still allows Down/Enter to take the number.
     pub(super) fn digit_end(&mut self, by_screen: bool) -> Result<(String, bool), EngineError> {
         self.last_digits = None; // docs/spec/english-mixed.md §7.7: the other reading of a syllable that closed goes with a setting that ends the feature
         self.reread = None;
         let Some(run) = self.drun.take() else { return Ok((String::new(), false)) };
-        let m = if by_screen { run.m.min(run.buf.len()) } else { run.buf.len() };
+        if run.rejoined.is_some() {
+            // The complete reading is already in pend. Leave it there for Down,
+            // Enter and changes of settings, just like an in-order syllable.
+            return Ok((String::new(), true));
+        }
+        let m = if by_screen { run.scored_m.min(run.buf.len()) } else { run.buf.len() };
         let commit = self.emit_tokens(&run.buf[..m])?;
         self.d_shown = run.emitted.len() + m;
         self.set_pend_from(&run.buf[m..]);
@@ -433,7 +485,7 @@ impl Engine {
         self.pred_dirty = true;
         if Layout::Standard.key_tone_mark(c).is_some() {
             // A tone key cannot be a tail alone: a digit token that opens the run (replaces rule 22a and rule 16's eating).
-            let mut run = DRun { ctx, emitted: Vec::new(), buf: Vec::new(), m: 0 };
+            let mut run = DRun { ctx, emitted: Vec::new(), buf: Vec::new(), m: 0, scored_m: 0, rejoined: None };
             self.reread_into(&mut run, &[c])?;
             let commit = self.emit_tokens(&[c])?;
             run.emitted.push(c);
@@ -441,10 +493,11 @@ impl Engine {
             self.drun = Some(run);
             return Ok(Some(self.view(true, commit)));
         }
-        let mut run = DRun { ctx, emitted: Vec::new(), buf: vec![c], m: 0 };
+        let mut run = DRun { ctx, emitted: Vec::new(), buf: vec![c], m: 0, scored_m: 0, rejoined: None };
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, true, env.reorder, None, false);
         self.trace(&run, 0, &dec);
-        run.m = Self::picked(&dec, 1).0;
+        run.scored_m = Self::picked(&dec, 1).0;
+        run.m = run.scored_m;
         self.set_pend_from(&run.buf[run.m..]);
         self.d_shown = run.m;
         self.drun = Some(run);
@@ -469,6 +522,13 @@ impl Engine {
     /// Hook 1 of `dispatch`: every key while a run is open (docs/spec/english-mixed.md §7.4).
     fn digit_run_key_body(&mut self, k: Key) -> Result<Output, EngineError> {
         let c = (k.kind == KeyKind::Char && k.modifiers == 0).then_some(k.ch);
+        // Up, Esc and boundary keys (in particular Down, which rebuilds the
+        // prediction row) keep the same path as any other unfinished reading.
+        if matches!(k.kind, KeyKind::Backspace | KeyKind::Space) || c.is_some() {
+            if let Some(n) = self.drun.as_ref().and_then(|r| r.rejoined) {
+                return self.rejoined_key(k, n);
+            }
+        }
         match (k.kind, c) {
             (KeyKind::Char, Some(c)) if is_alphabet(c) => self.drun_alphabet(c),
             (KeyKind::Space, _) => self.drun_space(k),
@@ -491,10 +551,51 @@ impl Engine {
         }
     }
 
+    /// Standard layout, e.g. 2 0 j = ㄉ ㄢ ㄨ. Only fill a missing medial,
+    /// never reorder an arbitrary run of digits or replace an occupied column.
+    pub(super) fn with_late_medial(&self, a: char, b: char, c: char) -> Option<String> {
+        if !self.english_reversal_guard {
+            return None;
+        }
+        let (0, initial) = Layout::Standard.symbol_of(a)? else { return None };
+        let (2, final_) = Layout::Standard.symbol_of(b)? else { return None };
+        let (1, medial) = Layout::Standard.symbol_of(c)? else { return None };
+        Some([initial, medial, final_].into_iter().collect())
+    }
+
+    fn rejoined_key(&mut self, k: Key, split: usize) -> Result<Output, EngineError> {
+        let Some(mut run) = self.drun.take() else { return self.handled() };
+        if k.kind == KeyKind::Backspace {
+            run.rejoined = None;
+            self.drun = Some(run);
+            return self.drun_backspace(k);
+        }
+        // Only keep the new reading if it takes this tone. A further symbol
+        // can disprove the boundary (20 j i 3 = 20我), as can an absent tone.
+        // Preserve the established digit + ㄧˋ (億) interpretation of 20 u 4.
+        let tone = if k.kind == KeyKind::Space { Some(0) } else { Layout::Standard.tone_of(k.ch) };
+        if let Some(t) = tone {
+            let reading = self.pending() + TONE_MARKS[t];
+            let amount = split == 2 && run.buf[..split].iter().all(char::is_ascii_digit) && run.buf[2] == 'u' && TONE_MARKS[t] == "ˋ";
+            if !amount && (self.lex.has_single(&reading) || self.tone3_accepts(&reading).is_some()) {
+                return self.dispatch(k);
+            }
+        }
+        let (digits, tail) = run.buf.split_at(split);
+        let commit = self.emit_tokens(digits)?;
+        self.d_shown = split;
+        self.set_pend_from(tail);
+        self.note_late(&run, digits, tail);
+        self.late_in = self.late.take();
+        let mut out = self.dispatch(k)?;
+        out.commit.insert_str(0, &commit);
+        Ok(out)
+    }
+
     /// A key of the alphabet: it joins the buffer (the oldest key leaves it as a token when there are five) and the splits are scored again.
     fn drun_alphabet(&mut self, c: char) -> Result<Output, EngineError> {
         let (Some(env), Some(mut run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
-        let mut prev_d = run.emitted.len() + run.m;
+        let mut prev_d = run.emitted.len() + run.scored_m;
         run.buf.push(c);
         let mut flushed = Vec::new();
         while run.buf.len() > MAX_BUF {
@@ -519,7 +620,7 @@ impl Engine {
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, flushed.len(), &dec);
-        let (m, t) = Self::picked(&dec, run.buf.len());
+        let (m, t) = Self::numeric_pick(&run, &dec);
         if tone && t > 0 {
             // The tail is a complete syllable: the run ends, the syllable is made as rule 10 makes it.
             let tone_no = Layout::Standard.tone_of(c).unwrap_or(0);
@@ -537,9 +638,10 @@ impl Engine {
             let certain = run.buf.clone(); // no split has a tone key inside its tail, so these keys are digits for good
             self.reread_into(&mut run, &certain)?;
         }
-        run.m = m;
-        self.set_pend_from(&run.buf[m..]);
-        self.d_shown = run.emitted.len() + m;
+        run.scored_m = m;
+        run.m = if tone { m } else { env.preview_digits(&run, &dec) };
+        self.set_pend_from(&run.buf[run.m..]);
+        self.d_shown = run.emitted.len() + run.m;
         self.drun = Some(run);
         self.reread_keep();
         self.pred_dirty = true;
@@ -563,7 +665,7 @@ impl Engine {
 
     fn drun_space(&mut self, k: Key) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
-        let prev_d = run.emitted.len() + run.m;
+        let prev_d = run.emitted.len() + run.scored_m;
         let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
         let comp_match = (zhuyin_first_d0 && run.emitted.is_empty()).then(|| self.comp_prefix_match()).flatten();
         let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
@@ -577,7 +679,7 @@ impl Engine {
         });
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, comp.as_ref(), zhuyin_first_d0);
         self.trace(&run, 0, &dec);
-        let (m, t) = Self::picked(&dec, run.buf.len());
+        let (m, t) = Self::numeric_pick(&run, &dec);
         if t > 0 {
             let tail = run.buf[m..].to_vec();
             return self.drun_finish(run, m, &tail, 0, String::new());
@@ -600,10 +702,26 @@ impl Engine {
     /// opens a syllable of its own (rule 14).
     fn drun_tail_key(&mut self, c: char) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
-        let prev_d = run.emitted.len() + run.m;
+        let prev_d = run.emitted.len() + run.scored_m;
         let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(c), Some(prev_d), false, true, env.reorder, None, false);
         self.trace(&run, 0, &dec);
         self.pred_dirty = true;
+        // Only extend a pair already shown as Zhuyin. If even one digit
+        // was visible (02, 第20, 120), keep the original numeric decision.
+        if run.m == 0 && run.emitted.is_empty() && run.buf.len() == 2 && self.reread_in.is_none() {
+            if let Some(base) = self.with_late_medial(run.buf[0], run.buf[1], c) {
+                if TONE_MARKS.iter().any(|mark| self.lex.has_single(&format!("{base}{mark}"))) {
+                    let mut run = run;
+                    run.rejoined = Some(Self::picked(&dec, 2).0);
+                    run.scored_m = 0;
+                    run.buf.push(c);
+                    self.set_pend_from(&run.buf);
+                    self.drun = Some(run);
+                    self.d_shown = 0;
+                    return self.handled();
+                }
+            }
+        }
         let Some(pick) = dec.pick else {
             let commit = self.emit_tokens(&run.buf)?;
             self.d_shown = run.emitted.len() + run.buf.len();
@@ -818,13 +936,15 @@ impl Engine {
         }
         run.buf.pop();
         if run.buf.is_empty() {
+            run.scored_m = 0;
             run.m = 0;
             self.clear_pend();
         } else {
             // Only the display is scored again: no tail may close a syllable (that is a key's job).
             let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None, None, false);
             self.trace(&run, 0, &dec);
-            run.m = Self::picked(&dec, run.buf.len()).0;
+            run.scored_m = Self::numeric_pick(&run, &dec).0;
+            run.m = env.preview_digits(&run, &dec);
             self.set_pend_from(&run.buf[run.m..]);
         }
         self.d_shown = run.emitted.len() + run.m;
