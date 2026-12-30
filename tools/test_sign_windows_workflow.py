@@ -37,6 +37,252 @@ PINNED_RUST = "dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067"
 FULL_SHA_USES_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
+def strip_rust_comments(src: str) -> str:
+    """Strip Rust `//` line comments and nested `/* ... */` block comments outside strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        # Raw string literal: r"..." or r#"..."# (preceded by non-identifier char).
+        if ch == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                hashes = j - (i + 1)
+                end_marker = '"' + ("#" * hashes)
+                end_idx = src.find(end_marker, j + 1)
+                if end_idx == -1:
+                    raise ValueError("unterminated Rust raw string literal")
+                out.append(src[i : end_idx + len(end_marker)])
+                i = end_idx + len(end_marker)
+                continue
+        # Normal string literal.
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated Rust string literal")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Line comment.
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        # Block comment (supports Rust nesting).
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth != 0:
+                raise ValueError("unterminated Rust block comment")
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_rust_allowed_signer_pins(src: str) -> list[str]:
+    """Extract lowercase 64-hex SHA-256 digests from `pub const ALLOWED_SIGNER_CERT_SHA256`."""
+    clean = strip_rust_comments(src)
+    matches = list(
+        re.finditer(
+            r"\bpub\s+const\s+ALLOWED_SIGNER_CERT_SHA256\s*:\s*&\s*\[\s*\[\s*u8\s*;\s*32\s*\]\s*\]\s*=\s*&\s*\[",
+            clean,
+        )
+    )
+    if len(matches) != 1:
+        raise ValueError(f"expected 1 ALLOWED_SIGNER_CERT_SHA256 definition, found {len(matches)}")
+    open_idx = matches[0].end() - 1
+    depth = 0
+    close_idx = -1
+    for idx in range(open_idx, len(clean)):
+        if clean[idx] == "[":
+            depth += 1
+        elif clean[idx] == "]":
+            depth -= 1
+            if depth == 0:
+                close_idx = idx
+                break
+    if close_idx == -1:
+        raise ValueError("unterminated ALLOWED_SIGNER_CERT_SHA256 slice")
+    tail = clean[close_idx + 1 :].lstrip()
+    if not tail.startswith(";"):
+        raise ValueError("expected ';' after ALLOWED_SIGNER_CERT_SHA256 slice")
+
+    slice_body = clean[open_idx + 1 : close_idx]
+    entry_re = re.compile(r"\[([^\[\]]+)\]")
+    entries = list(entry_re.finditer(slice_body))
+    if not entries:
+        raise ValueError("ALLOWED_SIGNER_CERT_SHA256 must contain at least one cert entry")
+    leftover = entry_re.sub("", slice_body)
+    if re.fullmatch(r"[\s,]*", leftover) is None:
+        raise ValueError(f"unexpected unparsed tokens in ALLOWED_SIGNER_CERT_SHA256: {leftover.strip()!r}")
+
+    pins: list[str] = []
+    for idx, entry_m in enumerate(entries):
+        raw_items = entry_m.group(1).split(",")
+        # Allow a single optional trailing comma, but reject empty middle slots like `0x01,,0x02`.
+        while raw_items and not raw_items[-1].strip():
+            raw_items.pop()
+        tokens = [tok.strip() for tok in raw_items]
+        if len(tokens) != 32:
+            raise ValueError(f"ALLOWED_SIGNER_CERT_SHA256[{idx}] must have 32 bytes, got {len(tokens)}")
+        buf = bytearray()
+        for tok in tokens:
+            if re.fullmatch(r"0x[0-9a-fA-F]{2}", tok) is None:
+                raise ValueError(f"unexpected byte literal {tok!r} in ALLOWED_SIGNER_CERT_SHA256[{idx}]")
+            buf.append(int(tok, 16))
+        pins.append(buf.hex())
+    if len(pins) != len(set(pins)):
+        raise ValueError("duplicate digests in ALLOWED_SIGNER_CERT_SHA256")
+    return pins
+
+
+def strip_powershell_comments(src: str) -> str:
+    """Strip PowerShell `<# ... #>` block comments and `# ...` line comments outside quoted strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        # Single-quoted string ('' escapes a literal single quote).
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "'":
+                    if j + 1 < n and src[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated PowerShell single-quoted string")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Double-quoted string (` escapes the next char).
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if src[j] == "`":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated PowerShell double-quoted string")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Block comment `<# ... #>`.
+        if ch == "<" and i + 1 < n and src[i + 1] == "#":
+            end_idx = src.find("#>", i + 2)
+            if end_idx == -1:
+                raise ValueError("unterminated PowerShell block comment")
+            out.append(" ")
+            i = end_idx + 2
+            continue
+        # Line comment `# ...`.
+        if ch == "#":
+            i += 1
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_powershell_allowed_signer_pins(src: str) -> list[str]:
+    """Extract lowercase 64-hex SHA-256 digests from `$allowedSignerSha256 = @(...)`."""
+    clean = strip_powershell_comments(src)
+    assigns = re.findall(r"(?i)\$allowedSignerSha256\s*(?:\+?=)", clean)
+    if len(assigns) != 1:
+        raise ValueError(f"expected exactly 1 assignment to $allowedSignerSha256, found {len(assigns)}")
+    if re.search(r"(?i)\$allowedSignerSha256\s*\.\s*Add", clean):
+        raise ValueError("unexpected mutation method on $allowedSignerSha256")
+    m = re.search(r"(?i)\$allowedSignerSha256\s*=\s*@\(", clean)
+    if m is None:
+        raise ValueError("$allowedSignerSha256 = @(...) not found")
+    # Walk to matching closing ')' outside quotes.
+    i = m.end()
+    n = len(clean)
+    depth = 1
+    close_idx = -1
+    while i < n:
+        ch = clean[i]
+        if ch == "'":
+            i += 1
+            while i < n:
+                if clean[i] == "'":
+                    if i + 1 < n and clean[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if clean[i] == "`":
+                    i += 2
+                    continue
+                if clean[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close_idx = i
+                break
+        i += 1
+    if close_idx == -1:
+        raise ValueError("unterminated $allowedSignerSha256 = @(...)")
+
+    inner = clean[m.end() : close_idx]
+    tokens = [tok.strip() for tok in re.split(r"[\s,]+", inner) if tok.strip()]
+    if not tokens:
+        raise ValueError("$allowedSignerSha256 must contain at least one digest")
+    pins: list[str] = []
+    for tok in tokens:
+        tm = re.fullmatch(r"['\"]([0-9a-f]{64})['\"]", tok)
+        if tm is None:
+            raise ValueError(f"invalid SHA-256 entry {tok!r} in $allowedSignerSha256")
+        pins.append(tm.group(1))
+    if len(pins) != len(set(pins)):
+        raise ValueError("duplicate digests in $allowedSignerSha256")
+    return pins
+
+
 def load_yaml(path: pathlib.Path) -> dict:
     try:
         import yaml  # type: ignore
@@ -1135,46 +1381,10 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertNotIn("WIN_SIGN_STOREPASS", self.launcher_java)
 
     def test_allowed_signer_cert_sha256_parity_between_updater_rs_and_release_yml(self) -> None:
-        # Parse ALLOWED_SIGNER_CERT_SHA256 byte arrays from windows/settings/src/updater.rs.
-        updater_src = UPDATER_RS_PATH.read_text(encoding="utf-8")
-        rust_m = re.search(
-            r"pub\s+const\s+ALLOWED_SIGNER_CERT_SHA256\s*:\s*&\s*\[\s*\[u8;\s*32\]\s*\]\s*=\s*&\s*\[(.*?)\]\s*;",
-            updater_src,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(rust_m, "ALLOWED_SIGNER_CERT_SHA256 not found in windows/settings/src/updater.rs")
-        assert rust_m is not None
-        rust_body = re.sub(r"//[^\n]*", "", rust_m.group(1))
-        rust_entries = re.findall(r"\[([^\[\]]+)\]", rust_body)
-        self.assertGreaterEqual(len(rust_entries), 1, "ALLOWED_SIGNER_CERT_SHA256 must contain at least one cert")
-        rust_pins: list[str] = []
-        for idx, entry in enumerate(rust_entries):
-            tokens = [tok.strip() for tok in entry.split(",") if tok.strip()]
-            self.assertEqual(len(tokens), 32, f"ALLOWED_SIGNER_CERT_SHA256[{idx}] must have 32 bytes, got {len(tokens)}")
-            raw = bytearray()
-            for tok in tokens:
-                self.assertRegex(tok, r"^0x[0-9a-fA-F]{2}$", f"unexpected byte literal {tok!r} in updater.rs")
-                raw.append(int(tok, 16))
-            rust_pins.append(raw.hex())
-        self.assertEqual(len(rust_pins), len(set(rust_pins)), "duplicate digests in updater.rs ALLOWED_SIGNER_CERT_SHA256")
-
-        # Parse $allowedSignerSha256 array from sign-windows Step V1 in .github/workflows/release.yml.
+        rust_pins = extract_rust_allowed_signer_pins(UPDATER_RS_PATH.read_text(encoding="utf-8"))
         sw_steps = self.release["jobs"]["sign-windows"]["steps"]
         v1 = next(s for s in sw_steps if s.get("id") == "verify-and-stage")
-        v1_run = str(v1.get("run", ""))
-        ps_m = re.search(r"\$allowedSignerSha256\s*=\s*@\((.*?)\)", v1_run, re.DOTALL)
-        self.assertIsNotNone(ps_m, "$allowedSignerSha256 not found in release.yml sign-windows Step V1")
-        assert ps_m is not None
-        ps_body = re.sub(r"#[^\n]*", "", ps_m.group(1))
-        ps_tokens = [tok.strip() for tok in re.split(r"[\s,]+", ps_body) if tok.strip()]
-        self.assertGreaterEqual(len(ps_tokens), 1, "$allowedSignerSha256 must contain at least one digest")
-        release_pins: list[str] = []
-        for tok in ps_tokens:
-            m = re.fullmatch(r"['\"]([0-9a-f]{64})['\"]", tok)
-            self.assertIsNotNone(m, f"invalid SHA-256 entry {tok!r} in release.yml $allowedSignerSha256")
-            assert m is not None
-            release_pins.append(m.group(1))
-        self.assertEqual(len(release_pins), len(set(release_pins)), "duplicate digests in release.yml $allowedSignerSha256")
+        release_pins = extract_powershell_allowed_signer_pins(str(v1.get("run", "")))
 
         # Single-source parity: exact set and order equality between updater.rs and release.yml.
         self.assertEqual(
@@ -1186,6 +1396,60 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95",
             rust_pins,
         )
+
+    def test_allowed_signer_cert_sha256_extractors_handle_comments_and_reject_tampering(self) -> None:
+        p1 = "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95"
+        p2 = "11" * 32
+        rust_bytes_1 = ", ".join(f"0x{b:02x}" for b in bytes.fromhex(p1))
+        rust_bytes_2 = ", ".join(f"0x{b:02x}" for b in bytes.fromhex(p2))
+
+        # PowerShell: `# comment (v1.4.0)` before/after entries and `<# block (comment) #>` never truncate `@(...)`.
+        ps_with_comments = (
+            "$allowedSignerSha256 = @(\n"
+            "  # active cert (v1.4.0)\n"
+            f"  '{p1}', # current leaf (valid 2026-2027)\n"
+            "  <# planned rotation (v1.5.0) #>\n"
+            f"  '{p2}' # next leaf (pending)\n"
+            ")\n"
+        )
+        self.assertEqual(extract_powershell_allowed_signer_pins(ps_with_comments), [p1, p2])
+
+        # PowerShell: `$allowedSignerSha256 += '...'` or a second assignment must be rejected.
+        ps_append = f"$allowedSignerSha256 = @(\n  '{p1}'\n)\n$allowedSignerSha256 += '{p2}'\n"
+        with self.assertRaises(ValueError):
+            extract_powershell_allowed_signer_pins(ps_append)
+        ps_reassign = f"$allowedSignerSha256 = @('{p1}')\n$allowedSignerSha256 = @('{p2}')\n"
+        with self.assertRaises(ValueError):
+            extract_powershell_allowed_signer_pins(ps_reassign)
+
+        # Rust: `// ... ];` line comment and `/* [PIN2], */` block comment are stripped before parsing.
+        rust_with_comments = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            "    // active cert (note: ]; in comment must not end slice)\n"
+            f"    [{rust_bytes_1}],\n"
+            f"    /* commented out cert: [{rust_bytes_2}], */\n"
+            "];\n"
+        )
+        self.assertEqual(extract_rust_allowed_signer_pins(rust_with_comments), [p1])
+
+        # Rust: two valid entries parse in exact order.
+        rust_two = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            f"    [{rust_bytes_1}],\n"
+            f"    [{rust_bytes_2}],\n"
+            "];\n"
+        )
+        self.assertEqual(extract_rust_allowed_signer_pins(rust_two), [p1, p2])
+
+        # Rust: bare const identifier outside `[...]` must be rejected (no silent ignore).
+        rust_bare_ident = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            f"    [{rust_bytes_1}],\n"
+            "    SECOND_CERT,\n"
+            "];\n"
+        )
+        with self.assertRaises(ValueError):
+            extract_rust_allowed_signer_pins(rust_bare_ident)
 
     # ---- REL-WINFEED-UBUNTU-1: sign-windows-feed on ubuntu-24.04 with OpenSSL 3 + memfd ----
     def test_sign_windows_feed_ubuntu_structure_and_isolation(self) -> None:
