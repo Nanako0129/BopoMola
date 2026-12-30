@@ -51,10 +51,10 @@ pub const EXPECTED_FORMAT_LINE: &str = "format=shanjie-windows-update-v1";
 /// Subject: `C=TW, L=New Taipei City, O=Open Source Developer, CN=Open Source Developer Tsung-Han Tsai`
 /// Issuer:  `C=PL, O=Asseco Data Systems S.A., CN=Certum Code Signing 2021 CA`
 /// EKU:     Code Signing (`1.3.6.1.5.5.7.3.3`)
-/// SHA-256: `caa8a6027947ccb952aba01eca6f76a54e5fa50d316ff92251971954e2982172`
+/// SHA-256: `3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95`
 pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[[
-    0xca, 0xa8, 0xa6, 0x02, 0x79, 0x47, 0xcc, 0xb9, 0x52, 0xab, 0xa0, 0x1e, 0xca, 0x6f, 0x76, 0xa5,
-    0x4e, 0x5f, 0xa5, 0x0d, 0x31, 0x6f, 0xf9, 0x22, 0x51, 0x97, 0x19, 0x54, 0xe2, 0x98, 0x21, 0x72,
+    0x3b, 0x52, 0xbb, 0x5b, 0xc1, 0x64, 0x30, 0x76, 0xf8, 0xe7, 0xea, 0x4f, 0xe2, 0xdb, 0x3a, 0x5b,
+    0x0a, 0xeb, 0x43, 0xeb, 0xb0, 0x28, 0xfd, 0xb5, 0x90, 0xde, 0xcf, 0x2f, 0x96, 0x26, 0xbb, 0x95,
 ]];
 
 /// WinHTTP TLS 1.2 and TLS 1.3 protocol flag constants (duplicated for portable unit tests).
@@ -3373,7 +3373,7 @@ mod tests {
         assert_eq!(ALLOWED_SIGNER_CERT_SHA256.len(), 1);
         assert_eq!(
             sha256::to_hex(&ALLOWED_SIGNER_CERT_SHA256[0]),
-            "caa8a6027947ccb952aba01eca6f76a54e5fa50d316ff92251971954e2982172"
+            "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95"
         );
         assert!(!is_allowed_signer_cert_der(b""));
         assert!(!is_allowed_signer_cert_der(b"untrusted-cert-der"));

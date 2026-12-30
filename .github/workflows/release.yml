@@ -2839,7 +2839,7 @@ jobs:
           # windows/settings/src/updater.rs (ALLOWED_SIGNER_CERT_SHA256) so an unplanned cert rotation cannot ship an
           # installer the in-app updater would refuse.
           $allowedSignerSha256 = @(
-            'caa8a6027947ccb952aba01eca6f76a54e5fa50d316ff92251971954e2982172'
+            '3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95'
           )
           foreach ($setupName in @("bopomola-$v-x64-setup.exe", "bopomola-$v-arm64-setup.exe")) {
             $setupPath = Join-Path $releaseDir $setupName

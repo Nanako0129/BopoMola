@@ -23,6 +23,7 @@ CI_YML_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SIGN_PS1_PATH = REPO_ROOT / "scripts" / "windows" / "sign-windows.ps1"
 TEST_SIGN_PS1_PATH = REPO_ROOT / "scripts" / "windows" / "test-sign-windows.ps1"
 LAUNCHER_JAVA_PATH = REPO_ROOT / "scripts" / "windows" / "JsignNameLauncher.java"
+UPDATER_RS_PATH = REPO_ROOT / "windows" / "settings" / "src" / "updater.rs"
 CI_CHANGES_PATH = REPO_ROOT / "scripts" / "ci-changes.sh"
 MAKEFILE_PATH = REPO_ROOT / "Makefile"
 
@@ -1055,7 +1056,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIn("$finalSignVerify.ToArray()", verify_lines[1])
         self.assertIn("-ProgramName $env:SHANJIE_PRODUCT_NAME", verify_lines[1])
         # S8-SEC-05: Step V1 verifies both final setup.exe leaf signer cert SHA-256 against ALLOWED_SIGNER_CERT_SHA256.
-        self.assertIn("caa8a6027947ccb952aba01eca6f76a54e5fa50d316ff92251971954e2982172", v1_run)
+        self.assertIn("3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95", v1_run)
         self.assertIn("Get-AuthenticodeSignature", v1_run)
         self.assertIn("GetCertHashString('SHA256')", v1_run)
         self.assertIn("bopomola-$v-x64-setup.exe", v1_run)
@@ -1132,6 +1133,59 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         ):
             self.assertIn(token, self.launcher_java, f"JsignNameLauncher.java missing required invariant {token!r}")
         self.assertNotIn("WIN_SIGN_STOREPASS", self.launcher_java)
+
+    def test_allowed_signer_cert_sha256_parity_between_updater_rs_and_release_yml(self) -> None:
+        # Parse ALLOWED_SIGNER_CERT_SHA256 byte arrays from windows/settings/src/updater.rs.
+        updater_src = UPDATER_RS_PATH.read_text(encoding="utf-8")
+        rust_m = re.search(
+            r"pub\s+const\s+ALLOWED_SIGNER_CERT_SHA256\s*:\s*&\s*\[\s*\[u8;\s*32\]\s*\]\s*=\s*&\s*\[(.*?)\]\s*;",
+            updater_src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(rust_m, "ALLOWED_SIGNER_CERT_SHA256 not found in windows/settings/src/updater.rs")
+        assert rust_m is not None
+        rust_body = re.sub(r"//[^\n]*", "", rust_m.group(1))
+        rust_entries = re.findall(r"\[([^\[\]]+)\]", rust_body)
+        self.assertGreaterEqual(len(rust_entries), 1, "ALLOWED_SIGNER_CERT_SHA256 must contain at least one cert")
+        rust_pins: list[str] = []
+        for idx, entry in enumerate(rust_entries):
+            tokens = [tok.strip() for tok in entry.split(",") if tok.strip()]
+            self.assertEqual(len(tokens), 32, f"ALLOWED_SIGNER_CERT_SHA256[{idx}] must have 32 bytes, got {len(tokens)}")
+            raw = bytearray()
+            for tok in tokens:
+                self.assertRegex(tok, r"^0x[0-9a-fA-F]{2}$", f"unexpected byte literal {tok!r} in updater.rs")
+                raw.append(int(tok, 16))
+            rust_pins.append(raw.hex())
+        self.assertEqual(len(rust_pins), len(set(rust_pins)), "duplicate digests in updater.rs ALLOWED_SIGNER_CERT_SHA256")
+
+        # Parse $allowedSignerSha256 array from sign-windows Step V1 in .github/workflows/release.yml.
+        sw_steps = self.release["jobs"]["sign-windows"]["steps"]
+        v1 = next(s for s in sw_steps if s.get("id") == "verify-and-stage")
+        v1_run = str(v1.get("run", ""))
+        ps_m = re.search(r"\$allowedSignerSha256\s*=\s*@\((.*?)\)", v1_run, re.DOTALL)
+        self.assertIsNotNone(ps_m, "$allowedSignerSha256 not found in release.yml sign-windows Step V1")
+        assert ps_m is not None
+        ps_body = re.sub(r"#[^\n]*", "", ps_m.group(1))
+        ps_tokens = [tok.strip() for tok in re.split(r"[\s,]+", ps_body) if tok.strip()]
+        self.assertGreaterEqual(len(ps_tokens), 1, "$allowedSignerSha256 must contain at least one digest")
+        release_pins: list[str] = []
+        for tok in ps_tokens:
+            m = re.fullmatch(r"['\"]([0-9a-f]{64})['\"]", tok)
+            self.assertIsNotNone(m, f"invalid SHA-256 entry {tok!r} in release.yml $allowedSignerSha256")
+            assert m is not None
+            release_pins.append(m.group(1))
+        self.assertEqual(len(release_pins), len(set(release_pins)), "duplicate digests in release.yml $allowedSignerSha256")
+
+        # Single-source parity: exact set and order equality between updater.rs and release.yml.
+        self.assertEqual(
+            release_pins,
+            rust_pins,
+            "release.yml $allowedSignerSha256 must match windows/settings/src/updater.rs ALLOWED_SIGNER_CERT_SHA256 exactly",
+        )
+        self.assertIn(
+            "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95",
+            rust_pins,
+        )
 
     # ---- REL-WINFEED-UBUNTU-1: sign-windows-feed on ubuntu-24.04 with OpenSSL 3 + memfd ----
     def test_sign_windows_feed_ubuntu_structure_and_isolation(self) -> None:
