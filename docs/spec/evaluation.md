@@ -22,7 +22,7 @@
 | `tools/kpi.py` | 每版 KPI 表 |
 | `tools/build_probe.py --tone3 ds\|sd` | 三聲變調探針（`docs/spec/decoder.md` §6.6）：把一份列檔的讀音照實際讀音改寫，以標點切成的子句為單位。雙單版（`ds`）：連續上聲的每一段，除了最後一個都改成陽平；上聲接本調上聲的輕聲時前字改陽平（輕聲字當那一段的最後一個）。單雙版（`sd`）：三個以上的段第一個保留上聲、其餘照雙單版。沒有改到任何位置的列不寫；探針檔寫在 repo 外（`--out` 已存在就拒寫），repo 只放建置程式（`tools/test_build_probe.py`） |
 | `tools/build_probe.py --colloq LIST` | 口語變調探針（`docs/spec/decoder.md` §6.6、§8.7）：評測列的句子含詞表裡的詞時，把那個詞的讀音改成口語讀音（指定位置改輕聲或陰平；由左到右、同一個起點取最長的詞、不重疊），沒改到的列不寫。詞表是 `eval/probe/colloq-probe-words.tsv`（`tools/colloq_words.py` 產生，97 個詞：《重編國語辭典修訂本》變體欄的疊字陰平化與改讀輕聲的詞、《修訂本》主讀音與《國語辭典簡編本》同一位置都標輕聲的詞、名詞「不是」三個詞；授權見 `LICENSES/data.md`）。探針只含詞表裡的詞，量不到輕聲來源多涵蓋的詞（知道、漂亮）。探針檔寫在 repo 外（`--out` 已存在就拒寫） |
-| `tools/build_probe.py --slip row\|vertical --seed N` | 鄰鍵誤觸探針（`docs/spec/decoder.md` §6.2）：每列隨機挑一個符號鍵，換成同一列左右（`row`）或上下排（`vertical`）的鄰鍵，只算換了以後詞庫沒有那個音節的位置；沒有這種位置的列不寫。抽到哪個由種子與那一列的內容決定，和列的順序無關。`shanjie-eval --fuzzy` 直接解碼探針的讀音，量不到收不收（收下的規則由 `core/tests/engine_fuzzy.rs` 驗）。探針檔寫在 repo 外（`--out` 已存在就拒寫） |
+| `tools/build_probe.py --slip row\|vertical --seed N` | 鄰鍵誤觸探針（`docs/spec/decoder.md` §6.2）：每列隨機挑一個符號鍵，換成同一列左右（`row`）或上下排（`vertical`）的鄰鍵，只算換了以後詞庫沒有那個音節的位置；沒有這種位置、或字數和音節數不同的列不寫。抽到哪個由種子與那一列的內容決定，和列的順序無關。`shanjie-eval --fuzzy` 直接解碼探針的讀音，量不到收不收（收下的規則由 `core/tests/engine_fuzzy.rs` 驗）。探針檔寫在 repo 外（`--out` 已存在就拒寫） |
 | `tools/reading_norm_probe.py`、`eval/dev/reading-norm/` | 讀音項音節歸零（`docs/spec/decoder.md` §5）的句中檢查集 `context.txt` 的產生器（`--check` 核對已提交的檔，`make test-python` 會跑）與手寫的目標列 `target.txt`；說明在 `eval/README.md` |
 | `eval/`（見 `eval/README.md`） | 評測列檔、凍結的套件集合、保留集、基準與 KPI 的結果 JSON |
 

@@ -129,9 +129,12 @@ class SlipFlip(unittest.TestCase):
             typed = row.rstrip("\n").split("|")[2].split()
             have = bp.fuzzy_ref.shipped_lexicon_syllables()[0]
             may = {w: {" ".join(bp.slip_flip(typed, near, have, random.Random(n))) for n in range(500)} for w, near in (("row", bp.fuzzy_ref.NEIGHBOURS), ("vertical", bp.fuzzy_ref.VERTICAL))}
+            many = "".join(f"{n}{row}" for n in range(30))  # the same readings after 30 different left texts
             for way, other in (("row", "vertical"), ("vertical", "row")):
-                got = run("w" + way, row, "--slip", way, "--seed", "2")[1].rstrip("\n").split("|")[2]
-                self.assertIn(got, may[way] - may[other], f"--slip {way} reads its own table")
+                got = {l.split("|")[2] for l in run("w" + way, many, "--slip", way, "--seed", "1")[1].splitlines()}
+                self.assertLessEqual(got, may[way], f"--slip {way} reads its own table")
+                self.assertTrue(got - may[other], "some slip is one the other direction cannot make")
+                self.assertGreater(len(got), 1, "the content of a row takes part in the draw")
             self.assertNotEqual(run("a", row, *args)[0], 0, "not overwritten")
             self.assertNotEqual(run("c", row, "--slip", "row")[0], 0, "--seed is needed")
             self.assertNotEqual(run("d", row, *args, "--tone3", "ds")[0], 0, "two probes at once")

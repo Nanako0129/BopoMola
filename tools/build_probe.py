@@ -18,8 +18,8 @@
 探針檔不進 repo：`--colloq LIST --rows IN --out OUT` 寫到 repo 外，不覆寫已有的檔。
 
 鄰鍵誤觸探針（docs/spec/evaluation.md §1.1、docs/spec/decoder.md §6.2）：每列挑一個符號鍵，換成同一列左右（row）或上下排（vertical）的鄰鍵，
-換了以後那個音節不在出貨詞庫裡的位置才算（鄰鍵打錯只救這種）；全部可換的位置裡均勻抽一個，沒有的列不進探針。種子加列的內容決定抽到哪個，
-和列的順序無關。探針檔不進 repo：`--slip row|vertical --seed N --rows IN --out OUT` 寫到 repo 外，不覆寫已有的檔。
+換了以後那個音節不在出貨詞庫裡的位置才算（鄰鍵打錯只救這種）；全部可換的位置裡均勻抽一個，沒有的列、字數和音節數不同的列不進探針。種子加列的內容決定
+抽到哪個，和列的順序無關。探針檔不進 repo：`--slip row|vertical --seed N --rows IN --out OUT` 寫到 repo 外，不覆寫已有的檔。
 
 用法：python3 tools/build_probe.py [--check]   （--check 只重產並比對 commit 的那份）
       python3 tools/build_probe.py --tone3 ds|sd --rows IN --out OUT
