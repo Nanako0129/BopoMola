@@ -263,6 +263,9 @@ final class SettingsLauncher {
         if use == .userWords { panel.allowedContentTypes = ["tsv", "csv", "txt"].compactMap { UTType(filenameExtension: $0) } }
         panel.prompt = MenuText.shuangpinImportPrompt
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        // As the window's: it takes the keyboard whatever app is in front. The system refuses `activate()` below when the user's last click was in another
+        // program, and the panel then came up without the keys: the first click only woke it, and Return still went to the window.
+        panel.styleMask.insert(.nonactivatingPanel)
         importPanel = (panel, use)
         if use == .shuangpin { host.setImportPanelOpen(true) }
         // That snapshot may have met the child gone (EPIPE): the cleanup then already took the panel; open nothing.
@@ -284,6 +287,7 @@ final class SettingsLauncher {
                 }
             }
         }
+        panel.makeKeyAndOrderFront(nil)
         return true
     }
 

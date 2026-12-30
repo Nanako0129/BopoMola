@@ -685,9 +685,11 @@ private struct UserWordsSheet: View {
                 if !words.holds(voiceOver) { voiceOver = target }
             }
         }
-        // Not the fields above it: Return is 完成 until a word is being typed.
-        .defaultFocus($keyboard, .search)
-        .onAppear { announce(words.placeholder) }
+        .onAppear {
+            announce(words.placeholder)
+            // Not the fields above it, the first of which a sheet picks by itself (`defaultFocus` does not change that): Return is 完成 until a word is being typed.
+            DispatchQueue.main.async { keyboard = .search }
+        }
         .onChange(of: words.placeholder) { _, text in announce(text) }
         .onChange(of: words.message) { _, text in announce(text) }
     }
