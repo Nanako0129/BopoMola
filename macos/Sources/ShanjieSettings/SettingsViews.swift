@@ -211,7 +211,7 @@ private struct InfoButton: View {
 private struct EnglishKeepLowerEditor: View {
     @ObservedObject var model: SettingsModel
     @State private var typed = ""
-    /// Why the word was not taken; until the text changes.
+    /// Why the word was not taken; until the text or the list changes.
     @State private var problem: String?
     @State private var asksToClear = false
 
@@ -222,6 +222,8 @@ private struct EnglishKeepLowerEditor: View {
             HStack {
                 TextField(SettingsModel.englishKeepLowerTitle, text: $typed, prompt: Text(SettingsModel.englishKeepLowerPlaceholder))
                     .labelsHidden()
+                    // A grouped form draws a field without a border, so an empty one would not look like a field.
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit(add)
                 Button(SettingsModel.englishKeepLowerAdd, action: add).disabled(typed.isEmpty)
             }
@@ -242,6 +244,8 @@ private struct EnglishKeepLowerEditor: View {
         } label: {
             LabeledContent(SettingsModel.englishKeepLowerTitle, value: model.englishKeepLowerSummary)
         }
+        // Taking a word away can make the reason untrue (已經有了, 清單已滿).
+        .onChange(of: model.englishKeepLower) { problem = nil }
         .alert(SettingsModel.englishKeepLowerClearTitle, isPresented: $asksToClear) {
             Button(SettingsModel.englishKeepLowerClear, role: .destructive) { model.clearEnglishKeepLower() }
             // The default button, as in the other confirmations: Return must not delete.
