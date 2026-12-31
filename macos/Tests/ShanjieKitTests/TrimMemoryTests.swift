@@ -172,7 +172,7 @@ final class TrimMemoryTests: XCTestCase {
         var cachesClearedBeforeCallback = false
         shell.onTrimMemory = {
             onTrimCalls += 1
-            cachesClearedBeforeCallback = (shell.lineCache == nil && shell.levelCache == nil && shell.hintAnchor == nil)
+            cachesClearedBeforeCallback = (shell.lineCache == nil && shell.lineAsks == nil && shell.levelCache == nil && shell.hintAnchor == nil)
         }
 
         let c = Controller(shell)
@@ -189,6 +189,7 @@ final class TrimMemoryTests: XCTestCase {
 
         // Seed idle caches to confirm `trimMemory()` clears them before invoking `onTrimMemory`.
         shell.lineCache = (preedit: "你好", cursor: 2, rect: .zero)
+        shell.lineAsks = (preedit: "你好", index: 2, count: 1, rect: .zero)
         shell.levelCache = 10
         shell.hintAnchor = (start: 0, rect: .zero)
 
