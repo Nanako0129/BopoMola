@@ -244,9 +244,11 @@ pub(crate) fn hello(fd: RawFd, deadline: Instant) -> Result<HelloReply, IpcError
     }
 }
 
-/// Encodes, sends `msg` with `seq`, reads the reply within `deadline`, and verifies the returned `seq`. A reply with words in it is the caller's to zero.
+/// Encodes, sends `msg` with `seq`, reads the reply within `deadline`, and verifies the returned `seq`. Both the encoded request frame
+/// (up to `MAX_IMPORT_FRAME_LEN` solely for `T_IMPORT_USER_WORDS`) and the raw reply frame are wrapped in `Zeroed` so sensitive text
+/// is wiped on drop/error. A reply with words in it is the caller's to zero.
 pub(crate) fn send_and_recv(fd: RawFd, seq: u64, msg: &ClientMsg, deadline: Instant) -> Result<ServerMsg, IpcError> {
-    let encoded = proto::encode_client(seq, msg).ok_or(IpcError::Protocol)?;
+    let encoded = Zeroed::new(proto::encode_client(seq, msg).ok_or(IpcError::Protocol)?);
     if !send_all_by(fd, &encoded, deadline) {
         return Err(IpcError::Protocol);
     }
@@ -491,5 +493,41 @@ mod tests {
         let took = t0.elapsed();
         // poll counts whole milliseconds, so it may end just before the deadline.
         assert!(took >= Duration::from_millis(99) && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn large_import_request_is_sent_and_wiped() {
+        use crate::freed::{self, Watch};
+        use shanjie_win_proto::user_words::ImportUserWordsResult;
+        let mark = "閱心";
+        // > 64 KiB payload to prove send_and_recv handles MAX_IMPORT_FRAME_LEN and wipes the encoded frame.
+        let line = format!("ㄩㄝˋ ㄒㄧㄣ\t{mark}\n");
+        let payload = Zeroed::new(line.repeat(4_000).into_bytes());
+        assert!(payload.len() > proto::MAX_LEN && payload.len() < proto::user_words::IMPORT_MAX_BYTES);
+        let msg = Zeroed::new(ClientMsg::ImportUserWords { format: 1, col_order: 1, dry_run: true, data: payload });
+
+        let (mut server, client) = UnixStream::pair().unwrap();
+        let want_res = ImportUserWordsResult { code: 0, valid_new: 1, duplicate: 3999, invalid: 0, over_cap: 0, applied: false, errors: vec![] };
+        let reply_bytes = proto::encode_server(2, &ServerMsg::ImportUserWordsResult(want_res.clone())).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut head = [0u8; proto::HEADER_LEN];
+            server.read_exact(&mut head).unwrap();
+            let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            assert!(n > proto::MAX_LEN && n <= proto::MAX_IMPORT_FRAME_LEN);
+            let mut rest = Zeroed::new(vec![0u8; n - proto::HEADER_LEN]);
+            server.read_exact(&mut rest).unwrap();
+            server.write_all(&reply_bytes).unwrap();
+        });
+        let _w = Watch::new(&[mark]);
+        let got = send_and_recv(client.as_raw_fd(), 2, &msg, Instant::now() + Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        assert!(got == ServerMsg::ImportUserWordsResult(want_res));
+        // Also verify wipe on send/recv error (closed peer).
+        let (closed_peer, client2) = UnixStream::pair().unwrap();
+        drop(closed_peer);
+        let ask = Zeroed::new(ClientMsg::InspectReading { query: mark.as_bytes().to_vec(), left_ctx: Vec::new() });
+        assert_eq!(send_and_recv(client2.as_raw_fd(), 2, &ask, Instant::now() + Duration::from_secs(1)).err(), Some(IpcError::Protocol));
+        drop((msg, ask));
+        assert_eq!(freed::seen(), 0);
     }
 }

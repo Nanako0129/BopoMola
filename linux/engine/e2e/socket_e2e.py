@@ -39,8 +39,11 @@ with open(os.path.join(ROOT, "windows", "proto", "src", "lib.rs"), encoding="utf
 T_HELLO, T_KEY, T_RELEASE, T_RESET, T_POLL, T_GET_CONFIG, T_PICK, T_SET_ASCII = 1, 2, 3, 4, 5, 6, 7, 8
 T_GET_DIAG, T_CLEAR_LEARNING, T_PAGE, T_MENU_ACTION, T_SET_APP, T_SET_FULL_WIDTH = 9, 10, 11, 12, 13, 14
 T_LIST_USER_WORDS, T_REMOVE_USER_WORD, T_DISCARD_UNREADABLE, T_CLEAR_USER_WORDS = 16, 17, 18, 19
+T_IMPORT_USER_WORDS, T_INSPECT_READING = 20, 21
 T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_CONFIG, T_DIAG, T_CLEARED = 0x81, 0x82, 0x83, 0x84, 0x85, 0x88, 0x89, 0x8A
-T_USER_WORDS, T_USER_WORDS_DONE = 0x8B, 0x8C
+T_USER_WORDS, T_USER_WORDS_DONE, T_IMPORT_USER_WORDS_RESULT, T_INSPECT_READING_RESULT = 0x8B, 0x8C, 0x8D, 0x8E
+MAX_LEN = 64 * 1024
+MAX_IMPORT_FRAME_LEN = 1_048_576 + 64
 
 # Standard layout keycaps of the zhuyin symbols; first tone is the space key (kind 2).
 ZHUYIN = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
@@ -459,7 +462,7 @@ def malformed(e):
 
 def old_protocols(e):
     """The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end."""
-    for old in (12, 17, 18, 19):
+    for old in (12, 17, 18, 19, 20):
         s = e.connect()
         s.settimeout(5)
         s.sendall(frame(T_HELLO, 3, struct.pack("<QII", 0, os.getpid(), 0) + text(""), proto=old))
@@ -738,6 +741,40 @@ def list_words(seq, offset=0, limit=256):
     return frame(T_LIST_USER_WORDS, seq, struct.pack("<IH", offset, limit))
 
 
+def import_words(seq, data, fmt=0, cols=0, dry_run=True):
+    return frame(T_IMPORT_USER_WORDS, seq, struct.pack("<BBBI", fmt, cols, 1 if dry_run else 0, len(data)) + data)
+
+
+def parse_import_result(b):
+    """(code, valid_new, duplicate, invalid, over_cap, applied, [(line, reason)]) of ImportUserWordsResult."""
+    code, valid_new, duplicate, invalid, over_cap, applied, n = struct.unpack_from("<BIIIIBH", b, 0)
+    errs = [struct.unpack_from("<II", b, 20 + 8 * i) for i in range(n)]
+    return code, valid_new, duplicate, invalid, over_cap, applied, errs
+
+
+def inspect_reading(seq, query, left=""):
+    q, l = query.encode("utf-8"), left.encode("utf-8")
+    return frame(T_INSPECT_READING, seq, struct.pack("<I", len(q)) + q + struct.pack("<I", len(l)) + l)
+
+
+def parse_inspect_result(b):
+    """(code, learned_byte, truncated, [(reading, [(word, rank, source, rules, ctx, base, eff, weight, day)])])."""
+    code, learned, truncated, n_groups = struct.unpack_from("<BBBH", b, 0)
+    groups, i = [], 5
+    for _ in range(n_groups):
+        reading, i = utext(b, i)
+        (n_cands,) = struct.unpack_from("<H", b, i)
+        i += 2
+        cands = []
+        for _ in range(n_cands):
+            word, i = utext(b, i)
+            rank, source, rules, ctx, base, eff, weight, day = struct.unpack_from("<IBIBdddq", b, i)
+            i += 42
+            cands.append((word, rank, source, rules, ctx, base, eff, weight, day))
+        groups.append((reading, cands))
+    return code, learned, truncated, groups
+
+
 def parse_words(b):
     """(version, (state, reason, total, unreadable, has_corrupt), [(unfinished, reading, word)]) of a UserWords body."""
     version, state, reason, total, unreadable, corrupt, n = struct.unpack_from("<QBBIIBH", b, 0)
@@ -817,19 +854,21 @@ def user_words_checks():
             ty, seq, body = ask(m)
             check(f"ListUserWords with {what} gives the state and no word", ty == T_USER_WORDS and parse_words(body) == (version, state, []), hex(ty))
 
-        four = [list_words(3), frame(T_REMOVE_USER_WORD, 3, struct.pack("<QI", version, 0)),
-                frame(T_DISCARD_UNREADABLE, 3, struct.pack("<QB", version, 1)), frame(T_CLEAR_USER_WORDS, 3)]
+        six = [list_words(3), frame(T_REMOVE_USER_WORD, 3, struct.pack("<QI", version, 0)),
+               frame(T_DISCARD_UNREADABLE, 3, struct.pack("<QB", version, 1)), frame(T_CLEAR_USER_WORDS, 3),
+               import_words(3, "ㄩㄝˋ ㄒㄧㄣ\t閱新\n".encode("utf-8"), 1, 1, True),
+               inspect_reading(3, "ㄩㄝˋ ㄒㄧㄣ")]
         before = on_disk()
-        got, why = words_probe([], False, e.sock, four[:1])
+        got, why = words_probe([], False, e.sock, six[:1])
         check("control: another program of this account gets the list", got == ["0x81 0x85 0x8b"], repr((got, why)))
         other = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", pwd.getpwuid(os.getuid()).pw_name]
         if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
             skip("a peer with mounts of its own", "no passwordless sudo to make a mount namespace")
         else:
-            got, why = words_probe(other, False, e.sock, four)
-            check("a peer with mounts of its own types, and is closed at each of the four messages", got == ["0x81 0x85 closed"] * 4, repr((got, why)))
-        got, why = words_probe([], True, e.sock, four)
-        check("so is a peer whose mount namespace cannot be read", got == ["0x81 0x85 closed"] * 4, repr((got, why)))
+            got, why = words_probe(other, False, e.sock, six)
+            check("a peer with mounts of its own types, and is closed at each of the six user-words/inspect messages", got == ["0x81 0x85 closed"] * 6, repr((got, why)))
+        got, why = words_probe([], True, e.sock, six)
+        check("so is a peer whose mount namespace cannot be read", got == ["0x81 0x85 closed"] * 6, repr((got, why)))
         ty, _, body = ask(list_words(4))
         check("neither changes the list or a file", ty == T_USER_WORDS and parse_words(body) == (version, state, items) and on_disk() == before)
         s2 = e.session()
@@ -837,14 +876,103 @@ def user_words_checks():
         check("ListUserWords with a limit of 257 is dropped", closed_without_answer(s2))
         s2.close()
 
+        # > 64 KiB frame cap enforcement: non-import and > MAX_IMPORT_FRAME_LEN are dropped; > 64 KiB ImportUserWords succeeds for same-mount peer.
+        for label, raw_head in [
+            ("post-Hello T_KEY > 64 KiB", struct.pack("<IHHQ", MAX_LEN + 1, PROTO, T_KEY, 2)),
+            ("post-Hello T_IMPORT_USER_WORDS > MAX_IMPORT_FRAME_LEN", struct.pack("<IHHQ", MAX_IMPORT_FRAME_LEN + 1, PROTO, T_IMPORT_USER_WORDS, 2)),
+        ]:
+            sc = e.session()
+            sc.sendall(raw_head)
+            check(f"{label} is dropped before allocating", closed_without_answer(sc))
+            sc.close()
+        big_tsv = ("ㄩㄝˋ ㄒㄧㄣ\t閱心\n" * 3500).encode("utf-8")
+        assert len(big_tsv) > MAX_LEN
+        ty_big, seq_big, body_big = ask(import_words(10, big_tsv, 1, 1, True))
+        big_res = parse_import_result(body_big) if ty_big == T_IMPORT_USER_WORDS_RESULT else None
+        check("post-Hello > 64 KiB ImportUserWords dry-run succeeds for same-mount peer",
+              ty_big == T_IMPORT_USER_WORDS_RESULT and seq_big == 10 and big_res == (0, 0, 3500, 0, 0, 0, []), repr((hex(ty_big), seq_big, big_res)))
+
+        # Non-shares_mounts peer sending > 64 KiB ImportUserWords header is dropped without allocating.
+        big_hdr_probe = struct.pack("<IHHQ", MAX_LEN + 128, PROTO, T_IMPORT_USER_WORDS, 3)
+        got_big, why_big = words_probe([], True, e.sock, [big_hdr_probe])
+        check("non-shares_mounts peer sending > 64 KiB ImportUserWords header is closed", got_big == ["0x81 0x85 closed"], repr((got_big, why_big)))
+
+        # Manual single-word add (1-row TSV, dry_run=False).
+        ty_add, seq_add, body_add = ask(import_words(11, "ㄩㄝˋ ㄒㄧㄣ\t閱新".encode("utf-8"), 1, 1, False))
+        add_res = parse_import_result(body_add) if ty_add == T_IMPORT_USER_WORDS_RESULT else None
+        ty_l, _, body_l = ask(list_words(12))
+        _, _, items_after_add = parse_words(body_l) if ty_l == T_USER_WORDS else (0, None, [])
+        check("manual single-word add applies and updates ListUserWords",
+              ty_add == T_IMPORT_USER_WORDS_RESULT and seq_add == 11 and add_res == (0, 1, 0, 0, 0, 1, [])
+              and (0, "ㄩㄝˋ ㄒㄧㄣ", "閱新") in items_after_add, repr((add_res, items_after_add)))
+
+        # CSV dry-run + atomic commit.
+        csv_data = "word,reading\n閱明,ㄩㄝˋ ㄇㄧㄥˊ\n閱新,ㄩㄝˋ ㄒㄧㄣ\n壞詞,bad\n".encode("utf-8")
+        disk_before_dry = on_disk()
+        ty_dry, seq_dry, body_dry = ask(import_words(13, csv_data, 0, 0, True))
+        dry_res = parse_import_result(body_dry) if ty_dry == T_IMPORT_USER_WORDS_RESULT else None
+        check("CSV dry-run reports counts and row error without mutating userwords.tsv",
+              ty_dry == T_IMPORT_USER_WORDS_RESULT and seq_dry == 13
+              and dry_res == (0, 1, 1, 1, 0, 0, [(4, 5)]) and on_disk() == disk_before_dry, repr(dry_res))
+        ty_com, seq_com, body_com = ask(import_words(14, csv_data, 0, 0, False))
+        com_res = parse_import_result(body_com) if ty_com == T_IMPORT_USER_WORDS_RESULT else None
+        ty_l2, _, body_l2 = ask(list_words(15))
+        _, _, items_after_com = parse_words(body_l2) if ty_l2 == T_USER_WORDS else (0, None, [])
+        check("CSV atomic commit adds valid new row",
+              ty_com == T_IMPORT_USER_WORDS_RESULT and seq_com == 14
+              and com_res == (0, 1, 1, 1, 0, 1, [(4, 5)]) and (0, "ㄩㄝˋ ㄇㄧㄥˊ", "閱明") in items_after_com,
+              repr((com_res, items_after_com)))
+
+        # Privacy gate 5 (IMPORT_NOT_NOW) while composing with learn=False; Linux serve.rs keeps LearnAuth.read=True
+        # so InspectReading returns code=0 with learned_byte=1 on the lock holder.
+        sp = e.session()
+        sp.sendall(key(2, 99, KIND_CHAR, ord("h"), learn=False))
+        read_msg(sp)
+        ty_priv, _, body_priv = ask(import_words(16, "ㄩㄝˋ ㄒㄧㄣ\t閱星".encode("utf-8"), 1, 1, True))
+        priv_res = parse_import_result(body_priv) if ty_priv == T_IMPORT_USER_WORDS_RESULT else None
+        ty_ip, _, body_ip = ask(inspect_reading(17, "ㄩㄝˋ ㄒㄧㄣ"))
+        ip_res = parse_inspect_result(body_ip) if ty_ip == T_INSPECT_READING_RESULT else None
+        sp.sendall(frame(T_RELEASE, 3, struct.pack("<Q", 99)))
+        sp.close()
+        time.sleep(0.05)
+        check("privacy gate returns IMPORT_NOT_NOW (5) and InspectReading keeps learned_byte=1 during learn=False composition",
+              priv_res == (5, 0, 0, 0, 0, 0, []) and ip_res is not None and ip_res[0] == 0 and ip_res[1] == 1,
+              repr((priv_res, ip_res[:3] if ip_res else None)))
+
+        # Homophone inspector after private composition released: returns user word with source=3 and learning_read=1.
+        ty_ins, seq_ins, body_ins = ask(inspect_reading(18, "ㄩㄝˋ ㄒㄧㄣ", "前"))
+        ins_res = parse_inspect_result(body_ins) if ty_ins == T_INSPECT_READING_RESULT else None
+        found_user_word = bool(ins_res and ins_res[0] == 0 and ins_res[1] == 1 and any(
+            c[0] == "閱新" and c[2] == 3 and c[1] >= 1 for _, cands in ins_res[3] for c in cands
+        ))
+        check("InspectReading returns ranked candidates including added user word with source=3",
+              ty_ins == T_INSPECT_READING_RESULT and seq_ins == 18 and found_user_word,
+              repr(ins_res[:3] if ins_res else hex(ty_ins)))
+
+        # Restore initial 2-word + junk file state before existing Remove/Discard/Clear checks.
+        change(T_CLEAR_USER_WORDS, b"")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(head + one + two + junk)
+        change(T_DISCARD_UNREADABLE, struct.pack("<QB", 0, 1))
+        ty, _, body = ask(list_words(19))
+        version, state, items = parse_words(body)
+        before = on_disk()
+
         # An engine without the lock of the folder has not opened the file.
         mem = Engine("mem-words", home)
         sm = mem.wait_ready()
         if sm:
-            got = [ask(m, sm) for m in four]
+            got = [ask(m, sm) for m in six[:4]]
             check("an engine that does not hold the files has no list, and says so to every change",
                   parse_words(got[0][2]) == (0, (0, 0, 0, 0, 0), []) and [(g[0], g[2]) for g in got[1:]] == [(T_USER_WORDS_DONE, b"\x07")] * 3 and on_disk() == before,
                   repr([(hex(g[0]), g[1]) for g in got]))
+            ty_mi, _, body_mi = ask(six[4], sm)
+            mem_imp = parse_import_result(body_mi) if ty_mi == T_IMPORT_USER_WORDS_RESULT else None
+            ty_mq, _, body_mq = ask(six[5], sm)
+            mem_ins = parse_inspect_result(body_mq) if ty_mq == T_INSPECT_READING_RESULT else None
+            check("memory-only engine returns IMPORT_UNAVAILABLE (7) and InspectReading learned_byte=2 (learning_unavailable)",
+                  mem_imp == (7, 0, 0, 0, 0, 0, []) and mem_ins is not None and mem_ins[0] == 0 and mem_ins[1] == 2,
+                  repr((mem_imp, mem_ins[:3] if mem_ins else None)))
             sm.close()
         else:
             check("memory-only engine becomes ready within 90 s", False)

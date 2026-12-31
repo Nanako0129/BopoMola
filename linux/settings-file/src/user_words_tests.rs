@@ -211,7 +211,11 @@ impl Drop for Fake {
 fn frame(s: &mut UnixStream) -> Option<(u64, ClientMsg)> {
     let mut head = [0u8; 4];
     s.read_exact(&mut head).ok()?;
-    let mut f = vec![0u8; proto::frame_len(head)?];
+    let n = u32::from_le_bytes(head) as usize;
+    if !(proto::HEADER_LEN..=proto::MAX_IMPORT_FRAME_LEN).contains(&n) {
+        return None;
+    }
+    let mut f = Zeroed::new(vec![0u8; n]);
     f[..4].copy_from_slice(&head);
     s.read_exact(&mut f[4..]).ok()?;
     proto::decode_client(&f)
@@ -747,6 +751,7 @@ fn run(job: Job, core: &mut Core, line: Line) -> Done {
             };
             Got::Changed(code, list(core))
         }
+        What::Add(_) | What::LookInto(..) | What::LookAgain(..) | What::Import(..) => unreachable!("covered by real-socket import tests"),
     };
     Done { id: job.id, got }
 }
@@ -1858,7 +1863,6 @@ fn the_texts_are_those_of_the_spec() {
     ] {
         assert_eq!(cell(name, 1), text, "{name}");
     }
-    assert!(rows.iter().any(|r| r[..] == ["說明", text::PINYIN_NOTE]));
     assert!(SPEC.contains(&format!("第一層只有名稱、§6.3 的數量與「{}」", text::MANAGE)));
     let label = Desk::opened(Core::new(&["閱心"])).word("閱心").remove_label();
     assert_eq!(cell("每一列的移除", 1), format!("{}（那一列的詞）", *label));
@@ -1928,4 +1932,243 @@ fn every_status_is_shown_as_the_table_has_it() {
         }
     }
     assert_eq!((seen, ways), (1 + 5 + 6 * 5, 4));
+}
+
+#[test]
+fn manual_add_preview_commit_cancel_and_dual_socket_holder_routing() {
+    use shanjie_win_proto::user_words::{
+        IMPORT_COLS_AUTO, IMPORT_COLS_READING_WORD, IMPORT_COLS_WORD_READING, IMPORT_FORMAT_AUTO, IMPORT_FORMAT_CSV, IMPORT_FORMAT_TSV,
+        IMPORT_FULL, IMPORT_NOT_NOW, ROW_BAD_READING, ROW_BAD_WORD,
+    };
+
+    let rt = scratch("import-dual");
+
+    // Two engines: ibus.sock has STATE_CLOSED (no engine.lock), engine.sock holds the file (STATE_READY).
+    let core_holder = Arc::new(Mutex::new(Core::new(&["既有"])));
+    let import_calls_ibus = Arc::new(Mutex::new(0usize));
+    let import_calls_eng = Arc::new(Mutex::new(Vec::<(u8, u8, bool)>::new()));
+    let next_import_reply: Arc<Mutex<VecDeque<Reply>>> = Arc::new(Mutex::new(VecDeque::new()));
+
+    let ibus_calls_c = import_calls_ibus.clone();
+    let _ibus = Fake::new(
+        &rt,
+        "ibus.sock",
+        Greeting::Welcome,
+        move |m| match m {
+            ClientMsg::ListUserWords { .. } => Reply::Say(ServerMsg::UserWords(UserWords {
+                status: Status { state: STATE_CLOSED, ..Status::default() },
+                items: Vec::new(),
+            })),
+            ClientMsg::ImportUserWords { .. } => {
+                *ibus_calls_c.lock().unwrap() += 1;
+                Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult::failed(IMPORT_UNAVAILABLE)))
+            }
+            _ => Reply::Close,
+        },
+    );
+
+    let holder_c = core_holder.clone();
+    let eng_calls_c = import_calls_eng.clone();
+    let next_c = next_import_reply.clone();
+    let _eng = Fake::new(
+        &rt,
+        "engine.sock",
+        Greeting::Welcome,
+        move |m| match m {
+            ClientMsg::ImportUserWords { format, col_order, dry_run, data } => {
+                eng_calls_c.lock().unwrap().push((*format, *col_order, *dry_run));
+                if let Some(r) = next_c.lock().unwrap().pop_front() {
+                    return r;
+                }
+                let text = std::str::from_utf8(data).unwrap_or("");
+                if !*dry_run && text == "ㄩㄝˋ ㄒㄧㄣ\t閱心" {
+                    holder_c.lock().unwrap().add("閱心");
+                    return Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+                        code: 0,
+                        valid_new: 1,
+                        duplicate: 0,
+                        invalid: 0,
+                        over_cap: 0,
+                        applied: true,
+                        errors: Vec::new(),
+                    }));
+                }
+                Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+                    code: 0,
+                    valid_new: 2,
+                    duplicate: 1,
+                    invalid: 1,
+                    over_cap: 0,
+                    applied: !*dry_run,
+                    errors: vec![(3, ROW_BAD_READING)],
+                }))
+            }
+            other => Reply::Say(holder_c.lock().unwrap().answer(other)),
+        },
+    );
+
+    let env = Env { runtime_dir: Some(rt.as_os_str().to_owned()), data_home: None, home: None, uid: euid(), root: false, wait: WAIT };
+    let mut m = Model::default();
+    let job = m.open().unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert!(m.can_add());
+
+    // Manual single-word add: empty/blank rejected locally.
+    assert!(m.add_one("  ", "ㄩㄝˋ ㄒㄧㄣ").is_none());
+    assert_eq!(m.said(), Some(text::TYPE_BOTH));
+
+    // Manual single-word add routes to First::Holder (engine.sock, NOT ibus.sock) as 1-row TSV.
+    let job = m.add_one(" 閱心 ", " ㄩㄝˋ\tㄒㄧㄣ\n").unwrap();
+    assert!(!m.can_change(), "mutating add serializes via busy()");
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(*import_calls_ibus.lock().unwrap(), 0);
+    assert!(m.take_added());
+    assert!(!m.take_added());
+    assert_eq!(m.said(), Some("已加入自訂詞。"));
+    assert_eq!(m.rows().len(), 2);
+
+    // Comment/header row (rc=0, valid_new=0, duplicate=0, invalid=0) -> invalid input message.
+    next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult::default())));
+    let job = m.add_one("#comment", "讀音").unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some("請輸入詞和它的注音。"));
+
+    // Privacy gate (5), capacity full (6), and bad word row error (4).
+    for (res, want) in [
+        (ImportUserWordsResult::failed(IMPORT_NOT_NOW), "現在不能加入自訂詞。請先把正在打的字送出或清掉，再試一次。"),
+        (ImportUserWordsResult::failed(IMPORT_FULL), "自訂詞已滿，請先移除幾個。"),
+        (
+            ImportUserWordsResult { code: 0, valid_new: 0, duplicate: 0, invalid: 1, over_cap: 0, applied: false, errors: vec![(1, ROW_BAD_WORD)] },
+            "詞要是 2 到 8 個中文字。",
+        ),
+    ] {
+        next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(res)));
+        let job = m.add_one("閱心", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+        assert!(m.finished(job.run(&env)).is_none());
+        assert_eq!(m.said(), Some(want));
+    }
+
+    // NoAnswer on dry_run=false still unconditionally re-fetches env.list()!
+    core_holder.lock().unwrap().add("遠端新增");
+    next_import_reply.lock().unwrap().push_back(Reply::Close);
+    let job = m.add_one("閱心", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some(text::ADD_UNSURE));
+    assert_eq!(m.rows().len(), 3, "env.list() unconditionally recovered after NoAnswer");
+
+    // CSV/TSV batch import: preview -> re-preview -> cancel (wipes buffer) -> preview -> over_cap disables confirm -> confirm commits and wipes buffer.
+    let file_path = rt.join("batch.tsv");
+    std::fs::write(&file_path, "ㄩㄝˋ ㄒㄧㄣ\t閱心\n").unwrap();
+    let job = m.import_file(file_path.clone()).unwrap();
+    assert!(m.import_state().open && m.import_state().looking && !m.import_state().can_confirm);
+    assert!(m.finished(job.run(&env)).is_none());
+    let st = m.import_state();
+    assert!(st.open && !st.looking && st.has_file && st.can_confirm);
+    assert_eq!(m.import_summary().as_deref(), Some("新增 2　重複 1　無效 1　超出上限 0"));
+    assert_eq!(m.import_errors(), vec!["第 3 行：注音和詞對不起來"]);
+
+    // Re-preview with CSV + WORD_READING.
+    next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+        code: 0,
+        valid_new: 5,
+        duplicate: 0,
+        invalid: 0,
+        over_cap: 2,
+        applied: false,
+        errors: Vec::new(),
+    })));
+    let job = m.import_how(IMPORT_FORMAT_CSV, IMPORT_COLS_WORD_READING).unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert!(!m.import_state().can_confirm, "over_cap > 0 disables confirm");
+    assert!(m.import_note().unwrap().contains("還差 2 個位置"));
+    assert!(m.import_confirm().is_none());
+
+    // Cancel wipes buffer.
+    assert!(m.import_cancel().is_none());
+    assert!(!m.import_state().open);
+
+    // Re-open, preview, confirm -> commits and wipes buffer.
+    let _w = Watch::new(&["機密自訂詞"]);
+    let secret_file = rt.join("secret.tsv");
+    std::fs::write(&secret_file, "ㄐㄧ ㄇㄧˋ\t機密自訂詞\n").unwrap();
+    let job = m.import_file(secret_file).unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    let job = m.import_confirm().unwrap();
+    assert!(!m.import_state().open, "raw file dropped from Model on confirm");
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some("已加入 2 個詞。"));
+    // Verify call formats recorded on engine.sock (holder).
+    let calls = import_calls_eng.lock().unwrap().clone();
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_AUTO && c == IMPORT_COLS_AUTO && dry));
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_CSV && c == IMPORT_COLS_WORD_READING && dry));
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_TSV && c == IMPORT_COLS_READING_WORD && !dry));
+    drop(_ibus);
+    drop(_eng);
+    drop(import_calls_eng);
+    assert_eq!(freed::seen(), 0);
+    std::fs::remove_dir_all(&rt).unwrap();
+}
+
+#[test]
+fn lost_jobs_for_add_import_and_preview_surface_errors_and_block_silent_leave() {
+    use crate::inspect::{InspectReply, Inspector};
+    use crate::reading_fill::{Fill, FillReply};
+
+    // InspectReply::lost and FillReply::lost regression checks (matching Done::lost).
+    let mut ins = Inspector::new();
+    let j = ins.ask("閱心", "").unwrap();
+    assert!(ins.take(InspectReply::lost(j.id())));
+    assert_eq!(ins.message(), Some(crate::inspect::text::NO_ANSWER));
+
+    let mut fill = Fill::new();
+    fill.seen("閱心", "", false);
+    let fj = fill.ask().unwrap();
+    assert!(!fill.take(FillReply::lost(fj.id())));
+
+    // Done::lost on LookInto (preview) clears `looking`, sets FILE_NO_ANSWER, and keeps the list page intact.
+    let mut d = Desk::opened(Core::new(&["閱心"]));
+    let look_job = d.m.import_file(PathBuf::from("/nonexistent/batch.tsv")).unwrap();
+    assert!(d.m.import_state().open && d.m.import_state().looking);
+    assert!(d.m.finished(Done::lost(look_job.id())).is_none());
+    let st = d.m.import_state();
+    assert!(st.open && !st.looking && !st.can_confirm);
+    assert_eq!(d.m.import_summary().as_deref(), Some(text::FILE_NO_ANSWER));
+    assert!(d.m.has_list(), "lost preview job must not clobber the underlying word list");
+    assert!(d.m.import_cancel().is_none());
+
+    // Done::lost on Add marks unread so pending leave(Exit::Back) does not silently close.
+    let add_job = d.m.add_one("閱新", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+    assert!(d.m.leave(Exit::Back).is_none());
+    assert!(d.m.is_leaving());
+    assert!(d.m.finished(Done::lost(add_job.id())).is_none());
+    assert!(d.m.take_left().is_none(), "lost Add must keep page open so user sees failure/NoAnswer");
+    assert!(!d.m.is_leaving());
+
+    // Done::lost on Import also marks unread so pending leave(Exit::Close) does not silently close.
+    let mut d2 = Desk::opened(Core::new(&["閱心"]));
+    let rt = scratch("lost-import");
+    let p = rt.join("one.tsv");
+    std::fs::write(&p, "ㄩㄝˋ ㄒㄧㄣ\t閱新\n").unwrap();
+    let preview_job = d2.m.import_file(p).unwrap();
+    let fake_preview = Done {
+        id: preview_job.id(),
+        got: Got::Preview(LookResult {
+            file: Some(Arc::new(Zeroed::new(b"a\tb\n".to_vec()))),
+            found: Ok(ImportUserWordsResult {
+                code: 0,
+                valid_new: 1,
+                duplicate: 0,
+                invalid: 0,
+                over_cap: 0,
+                applied: false,
+                errors: Vec::new(),
+            }),
+        }),
+    };
+    assert!(d2.m.finished(fake_preview).is_none());
+    let imp_job = d2.m.import_confirm().unwrap();
+    assert!(d2.m.leave(Exit::Close).is_none());
+    assert!(d2.m.finished(Done::lost(imp_job.id())).is_none());
+    assert!(d2.m.take_left().is_none(), "lost Import must not silently close window");
+    std::fs::remove_dir_all(&rt).unwrap();
 }

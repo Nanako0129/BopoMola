@@ -553,14 +553,14 @@ fn ctrl_send(s: &mut UnixStream, seq: u64, m: &ServerMsg) -> bool {
 }
 
 /// One control connection on `ibus.sock`: fixed `accepted + 2s` deadline, accepts only `Hello` (`Welcome` or `NotReady`)
-/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`) or message about the words the user
-/// added (docs/spec/user-words.md §6), then immediately closes. Everything else drops silently.
+/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`), user-words message,
+/// or `InspectReading` (docs/spec/user-words.md §6, docs/spec/linux.md §7.3), then immediately closes. Everything else drops silently.
 fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if s.set_write_timeout(Some(socket::WRITE)).is_err() {
         return;
     }
     let deadline = accepted + CTRL_DEADLINE;
-    let Ok(first) = socket::read_frame(&mut s, Some(deadline), Some(deadline)) else { return };
+    let Ok(first) = socket::read_frame(&mut s, Some(deadline), Some(deadline)).map(Zeroed::new) else { return };
     let mut session = HostSession::default();
     let seq = match session.accept(&first) {
         Accept::Msg(seq, ClientMsg::Hello { .. }) => seq,
@@ -577,7 +577,7 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if !ctrl_send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: engine::client_config() }) {
         return;
     }
-    let Ok(second) = socket::read_frame(&mut s, Some(deadline), Some(deadline)) else { return };
+    let Ok(second) = socket::read_frame_after_hello(&mut s, Some(deadline), Some(deadline)) else { return };
     match session.accept(&second) {
         Accept::Msg(seq, ClientMsg::ClearLearning) => {
             let _ = ctrl_send(&mut s, seq, &ServerMsg::Cleared { ok: engine::clear_learning() });
@@ -588,10 +588,18 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
         }
         Accept::Msg(
             seq,
-            m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
-        ) if socket::shares_mounts(s.as_raw_fd()) => {
-            if let Some(a) = engine::user_words(&m) {
-                let _ = ctrl_send(&mut s, seq, &a);
+            m @ (ClientMsg::ListUserWords { .. }
+                | ClientMsg::RemoveUserWord { .. }
+                | ClientMsg::DiscardUnreadable { .. }
+                | ClientMsg::ClearUserWords
+                | ClientMsg::ImportUserWords { .. }
+                | ClientMsg::InspectReading { .. }),
+        ) => {
+            let m = Zeroed::new(m);
+            if socket::shares_mounts(s.as_raw_fd()) {
+                if let Some(a) = engine::user_words(&m) {
+                    let _ = ctrl_send(&mut s, seq, &a);
+                }
             }
         }
         _ => {}

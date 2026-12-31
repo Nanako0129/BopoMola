@@ -1,17 +1,25 @@
-//! The widgets of 自訂詞 (docs/spec/linux.md §10.2, docs/spec/user-words.md §6): the row on the 選字記憶 page and the page behind it. What they say, which
-//! button works and what a press does is `sf::user_words::Model`'s; here it is only shown (`Ui::show`) and passed on.
+//! The widgets of 自訂詞 (docs/spec/linux.md §10.2, docs/spec/user-words.md §6, `spec-bopomofo-field-input.md`):
+//! the row on the 選字記憶 page and the subpage behind it, including manual single-word add (with debounced
+//! reading auto-fill and direct Bopomofo physical-key capture on Standard/Eten), CSV/TSV batch import with
+//! preview modal (`gtk::FileChooserNative` + `gtk::Window`), search, list, removal, and clear.
 //!
-//! The words are in GTK's labels while the page is there, and GTK does not zero them when it goes.
+//! Uses ONLY GTK 4.6 (`v4_6`) and libadwaita 1.1 (`v1_1`) APIs. All dynamic text placed in `adw::ActionRow`
+//! titles/subtitles is Pango-escaped via [`esc`].
+//! The words are in GTK's labels while the page is open, and GTK does not zero them when it goes.
 
-use super::{deletion_dialog, esc, info_button, Ctx};
+use super::{deletion_dialog, esc, info_button, reading_keys, Ctx};
 use adw::prelude::*;
+use bopomola_settings_file::reading_fill::{self, Fill, FillReply};
 use bopomola_settings_file::user_words::{
     self as words, text, Buttons, Click, Done, DoubleClick, Env, Exit, Focus, Job, Keyboard, Model, On, Pressed, Presses, Question, Subpage, Word,
 };
 use gtk::{gdk, gio, glib};
+use shanjie_win_proto::reading_keys::offered;
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::Button;
-use std::cell::RefCell;
+use shanjie_win_proto::wipe::Zeroed;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -23,8 +31,13 @@ struct Ui {
     win: adw::PreferencesWindow,
     model: RefCell<Model>,
     presses: RefCell<Presses>,
-    /// Those of the other pages, for what an empty list says.
+    /// Those of the other pages, for what an empty list says and for direct Bopomofo layout checks.
     settings: RefCell<Settings>,
+    /// Debounced auto-fill reading state machine for `詞` -> `注音`.
+    fill: RefCell<Fill>,
+    fill_timer: RefCell<Option<glib::SourceId>>,
+    fill_syncing: Cell<bool>,
+    word_composing: Cell<bool>,
     /// On the first level.
     row: adw::ActionRow,
     page: RefCell<Option<Page>>,
@@ -32,6 +45,11 @@ struct Ui {
     /// Kept until it is answered.
     #[allow(deprecated)]
     dialog: RefCell<Option<gtk::MessageDialog>>,
+    /// Strong reference to `FileChooserNative` until its response signal fires.
+    #[allow(deprecated)]
+    chooser: RefCell<Option<gtk::FileChooserNative>>,
+    /// Active CSV/TSV batch import preview modal window.
+    import_dlg: RefCell<Option<ImportDialog>>,
 }
 
 /// The widgets of the second level that change. There are none while it is not shown.
@@ -40,6 +58,10 @@ struct Page {
     back: gtk::Button,
     waiting: gtk::Spinner,
     notices: gtk::Box,
+    add_box: gtk::Box,
+    word: gtk::Entry,
+    reading: gtk::Entry,
+    add_btn: gtk::Button,
     search: gtk::SearchEntry,
     list: gtk::Overlay,
     view: gtk::ListView,
@@ -49,9 +71,26 @@ struct Page {
     buttons: Rc<RefCell<Buttons<gtk::Button>>>,
     placeholder: gtk::Label,
     said: gtk::Label,
+    import_btn: gtk::Button,
     clear: gtk::Button,
     /// Keeps the clear button at the bottom, away from a notice, while there is no list to do so.
     gap: gtk::Box,
+}
+
+/// Widgets of the modal CSV/TSV import preview window (GTK 4.6 / libadwaita 1.1).
+#[derive(Clone)]
+struct ImportDialog {
+    win: gtk::Window,
+    format: gtk::DropDown,
+    col_order: gtk::DropDown,
+    syncing: Rc<Cell<bool>>,
+    spinner: gtk::Spinner,
+    summary: gtk::Label,
+    note: gtk::Label,
+    errors_scroller: gtk::ScrolledWindow,
+    errors_list: gtk::ListBox,
+    more: gtk::Label,
+    confirm: gtk::Button,
 }
 
 /// The row for the first level. The window asks for the number of words when it comes to the front, and does not close before a change has its result.
@@ -76,10 +115,16 @@ fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
         model: RefCell::default(),
         presses: RefCell::default(),
         settings: RefCell::default(),
+        fill: RefCell::new(Fill::new()),
+        fill_timer: RefCell::new(None),
+        fill_syncing: Cell::new(false),
+        word_composing: Cell::new(false),
         row,
         page: RefCell::default(),
         subpage: RefCell::default(),
         dialog: RefCell::default(),
+        chooser: RefCell::default(),
+        import_dlg: RefCell::default(),
     });
     let me = ui.clone();
     manage.connect_clicked(move |_| me.open());
@@ -87,7 +132,7 @@ fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
     win.connect_is_active_notify(move |w| {
         if w.is_active() {
             me.go(Model::activated);
-        } else if me.dialog.borrow().is_none() {
+        } else if me.dialog.borrow().is_none() && me.import_dlg.borrow().is_none() {
             me.presses.borrow_mut().keyboard_left();
         }
     });
@@ -112,6 +157,7 @@ fn icon_button(icon: &str, name: &str) -> gtk::Button {
 
 fn wrapped() -> gtk::Label {
     let l = gtk::Label::new(None);
+    l.set_use_markup(false);
     l.set_wrap(true);
     l.set_xalign(0.0);
     l
@@ -152,22 +198,64 @@ impl Ui {
         });
     }
 
+    fn cancel_fill_timer(&self) {
+        let id = self.fill_timer.borrow_mut().take();
+        if let Some(id) = id {
+            id.remove();
+        }
+    }
+
+    fn reset_fill(&self) {
+        self.cancel_fill_timer();
+        self.fill.borrow_mut().clear();
+        self.word_composing.set(false);
+    }
+
+    fn close_import_overlays(&self) {
+        let dlg = self.import_dlg.borrow_mut().take();
+        if let Some(dlg) = dlg {
+            dlg.win.close();
+        }
+        #[allow(deprecated)]
+        let ch = self.chooser.borrow_mut().take();
+        if let Some(ch) = ch {
+            #[allow(deprecated)]
+            ch.destroy();
+        }
+    }
+
     fn show(self: &Rc<Self>) {
         let left = self.model.borrow_mut().take_left();
         let summary = self.model.borrow().summary();
         self.row.set_subtitle(&esc(&summary));
         match left {
             Some(Exit::Back) => {
+                self.reset_fill();
+                self.close_import_overlays();
                 self.page.replace(None);
                 self.subpage.borrow_mut().close();
                 self.win.close_subpage();
             }
-            Some(Exit::Close) => self.win.close(),
+            Some(Exit::Close) => {
+                self.reset_fill();
+                self.close_import_overlays();
+                self.win.close();
+            }
             None => {}
         }
+        self.show_import_dialog();
         let Some(p) = self.page.borrow().clone() else { return };
         // Before the row it is in goes.
         let keyboard = self.keyboard(&p);
+        let added = self.model.borrow_mut().take_added();
+        if added {
+            self.reset_fill();
+            self.fill_syncing.set(true);
+            p.word.set_text("");
+            p.reading.set_text("");
+            self.fill_syncing.set(false);
+            p.word.grab_focus();
+        }
         self.show_page(&p);
         let focus = self.model.borrow_mut().take_focus(&keyboard);
         if let Some(f) = focus {
@@ -199,9 +287,17 @@ impl Ui {
         }
         p.notices.set_visible(p.notices.first_child().is_some());
 
-        p.search.set_visible(m.has_list());
-        p.list.set_visible(m.has_list());
-        p.gap.set_visible(!m.has_list());
+        let has_list = m.has_list();
+        let can_add = m.can_add();
+        p.add_box.set_visible(has_list);
+        p.word.set_sensitive(can_add);
+        p.reading.set_sensitive(can_add);
+        p.add_btn.set_sensitive(can_add);
+        p.import_btn.set_sensitive(can_add);
+
+        p.search.set_visible(has_list);
+        p.list.set_visible(has_list);
+        p.gap.set_visible(!has_list);
         p.placeholder.set_text(m.placeholder(&self.settings.borrow()).unwrap_or(""));
         p.said.set_text(m.said().unwrap_or(""));
         p.said.set_visible(m.said().is_some());
@@ -227,6 +323,316 @@ impl Ui {
         for (w, b) in buttons {
             b.set_sensitive(m.can_remove(&w));
         }
+    }
+
+    fn show_import_dialog(&self) {
+        let Some(dlg) = self.import_dlg.borrow().clone() else { return };
+        let m = self.model.borrow();
+        let st = m.import_state();
+        if !st.open {
+            drop(m);
+            self.import_dlg.borrow_mut().take();
+            dlg.win.close();
+            return;
+        }
+        dlg.syncing.set(true);
+        dlg.format.set_selected(u32::from(st.format));
+        dlg.col_order.set_selected(u32::from(st.col_order));
+        dlg.syncing.set(false);
+        dlg.format.set_sensitive(st.has_file && !st.looking);
+        dlg.col_order.set_sensitive(st.has_file && !st.looking);
+        dlg.spinner.set_spinning(st.looking);
+        dlg.spinner.set_visible(st.looking);
+        dlg.confirm.set_sensitive(st.can_confirm);
+
+        let summary = m.import_summary().unwrap_or_default();
+        dlg.summary.set_text(&summary);
+
+        if let Some(note) = m.import_note() {
+            dlg.note.set_text(&note);
+            dlg.note.set_visible(true);
+        } else {
+            dlg.note.set_text("");
+            dlg.note.set_visible(false);
+        }
+
+        while let Some(child) = dlg.errors_list.first_child() {
+            dlg.errors_list.remove(&child);
+        }
+        let errs = m.import_errors();
+        for line in &errs {
+            let row = adw::ActionRow::new();
+            row.set_title(&esc(line));
+            dlg.errors_list.append(&row);
+        }
+        dlg.errors_scroller.set_visible(!errs.is_empty());
+
+        if let Some(more) = m.import_more() {
+            dlg.more.set_text(&more);
+            dlg.more.set_visible(true);
+        } else {
+            dlg.more.set_text("");
+            dlg.more.set_visible(false);
+        }
+    }
+
+    fn on_add_fields_changed(self: &Rc<Self>) {
+        if self.fill_syncing.get() {
+            return;
+        }
+        let Some(p) = self.page.borrow().clone() else { return };
+        let word = p.word.text();
+        let reading = p.reading.text();
+        let action = self.fill.borrow_mut().seen(&word, &reading, self.word_composing.get());
+        if action.put {
+            let next = Zeroed::new(self.fill.borrow().reading().to_owned());
+            self.fill_syncing.set(true);
+            p.reading.set_text(&next);
+            self.fill_syncing.set(false);
+        }
+        self.cancel_fill_timer();
+        if action.wait {
+            let me = self.clone();
+            let id = glib::timeout_add_local_once(reading_fill::DEBOUNCE, move || {
+                me.fill_timer.borrow_mut().take();
+                me.start_fill_lookup();
+            });
+            self.fill_timer.borrow_mut().replace(id);
+        }
+    }
+
+    fn start_fill_lookup(self: &Rc<Self>) {
+        let Some(job) = self.fill.borrow_mut().ask() else { return };
+        let id = job.id();
+        let me = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let reply = gio::spawn_blocking(move || job.run(&Env::of_process()))
+                .await
+                .unwrap_or_else(|_| FillReply::lost(id));
+            let applied = me.fill.borrow_mut().take(reply);
+            if applied {
+                let page = me.page.borrow().clone();
+                if let Some(p) = page {
+                    let next = Zeroed::new(me.fill.borrow().reading().to_owned());
+                    me.fill_syncing.set(true);
+                    p.reading.set_text(&next);
+                    me.fill_syncing.set(false);
+                }
+            }
+        });
+    }
+
+    fn add_one(self: &Rc<Self>) {
+        let Some(p) = self.page.borrow().clone() else { return };
+        let word = p.word.text();
+        let reading = p.reading.text();
+        self.go(|m| m.add_one(&word, &reading));
+    }
+
+    fn pick_import_file(self: &Rc<Self>) {
+        if !self.model.borrow().can_add() || self.chooser.borrow().is_some() || self.import_dlg.borrow().is_some() {
+            return;
+        }
+        #[allow(deprecated)]
+        let chooser = gtk::FileChooserNative::new(
+            Some(text::IMPORT_CHOOSER_TITLE),
+            Some(&self.win),
+            gtk::FileChooserAction::Open,
+            Some(text::IMPORT_BTN),
+            Some(text::CANCEL),
+        );
+        chooser.set_modal(true);
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("CSV／TSV（*.csv, *.tsv, *.txt）"));
+        for pat in ["*.csv", "*.tsv", "*.txt"] {
+            filter.add_pattern(pat);
+        }
+        #[allow(deprecated)]
+        chooser.add_filter(&filter);
+        let all_filter = gtk::FileFilter::new();
+        all_filter.set_name(Some("所有檔案"));
+        all_filter.add_pattern("*");
+        #[allow(deprecated)]
+        chooser.add_filter(&all_filter);
+        self.chooser.replace(Some(chooser.clone()));
+        let me = self.clone();
+        chooser.connect_response(move |dlg, resp| {
+            // Security invariant: ONLY read `gio::File::path()`, NEVER `gio::File::read()`.
+            #[allow(deprecated)]
+            let picked = if resp == gtk::ResponseType::Accept {
+                dlg.file().and_then(|f| f.path())
+            } else {
+                None
+            };
+            me.chooser.replace(None);
+            #[allow(deprecated)]
+            dlg.destroy();
+            if resp != gtk::ResponseType::Accept {
+                return;
+            }
+            let Some(path) = picked else {
+                me.win.add_toast(adw::Toast::new("無法讀取這個檔案。"));
+                return;
+            };
+            me.open_import_preview(path);
+        });
+        chooser.show();
+    }
+
+    fn open_import_preview(self: &Rc<Self>, path: PathBuf) {
+        let win = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(true)
+            .destroy_with_parent(true)
+            .title(text::IMPORT_TITLE)
+            .default_width(500)
+            .default_height(420)
+            .build();
+        self.watch(&win, true);
+        self.presses.borrow_mut().asked();
+
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
+        vbox.set_margin_top(SPACING);
+        vbox.set_margin_bottom(SPACING);
+        vbox.set_margin_start(SPACING);
+        vbox.set_margin_end(SPACING);
+
+        let options = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
+        let fmt_lbl = gtk::Label::new(Some(text::IMPORT_FORMAT_LABEL));
+        let format = gtk::DropDown::from_strings(text::IMPORT_FORMAT_LABELS);
+        let cols_lbl = gtk::Label::new(Some(text::IMPORT_COLS_LABEL));
+        let col_order = gtk::DropDown::from_strings(text::IMPORT_COLS_LABELS);
+        options.append(&fmt_lbl);
+        options.append(&format);
+        options.append(&cols_lbl);
+        options.append(&col_order);
+        vbox.append(&options);
+
+        let summary_row = gtk::Box::new(gtk::Orientation::Horizontal, SPACING / 2);
+        let spinner = gtk::Spinner::new();
+        let summary = wrapped();
+        summary.set_hexpand(true);
+        summary_row.append(&spinner);
+        summary_row.append(&summary);
+        vbox.append(&summary_row);
+
+        let note = wrapped();
+        note.add_css_class("dim-label");
+        note.set_visible(false);
+        vbox.append(&note);
+
+        let errors_list = gtk::ListBox::new();
+        errors_list.add_css_class("boxed-list");
+        errors_list.set_selection_mode(gtk::SelectionMode::None);
+        let errors_scroller = gtk::ScrolledWindow::new();
+        errors_scroller.set_vexpand(true);
+        errors_scroller.set_hexpand(true);
+        errors_scroller.set_child(Some(&errors_list));
+        errors_scroller.set_visible(false);
+        vbox.append(&errors_scroller);
+
+        let more = wrapped();
+        more.add_css_class("dim-label");
+        more.set_visible(false);
+        vbox.append(&more);
+
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.set_halign(gtk::Align::End);
+        let cancel_btn = gtk::Button::with_label(text::CANCEL);
+        let confirm = gtk::Button::with_label(text::IMPORT_CONFIRM);
+        confirm.add_css_class("suggested-action");
+        confirm.set_sensitive(false);
+        actions.append(&cancel_btn);
+        actions.append(&confirm);
+        vbox.append(&actions);
+        win.set_child(Some(&vbox));
+
+        let syncing = Rc::new(Cell::new(false));
+        let dlg = ImportDialog {
+            win: win.clone(),
+            format: format.clone(),
+            col_order: col_order.clone(),
+            syncing: syncing.clone(),
+            spinner,
+            summary,
+            note,
+            errors_scroller,
+            errors_list,
+            more,
+            confirm: confirm.clone(),
+        };
+
+        let key_ctl = gtk::EventControllerKey::new();
+        {
+            let win_esc = win.clone();
+            key_ctl.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    win_esc.close();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        win.add_controller(key_ctl);
+
+        {
+            let me = self.clone();
+            let sync = syncing.clone();
+            let fmt_dd = format.clone();
+            let col_dd = col_order.clone();
+            format.connect_selected_notify(move |_| {
+                if sync.get() {
+                    return;
+                }
+                let f = u8::try_from(fmt_dd.selected()).unwrap_or(0);
+                let c = u8::try_from(col_dd.selected()).unwrap_or(0);
+                me.go(|m| m.import_how(f, c));
+            });
+        }
+        {
+            let me = self.clone();
+            let sync = syncing;
+            let fmt_dd = format;
+            let col_dd = col_order;
+            col_dd.connect_selected_notify(move |_| {
+                if sync.get() {
+                    return;
+                }
+                let f = u8::try_from(fmt_dd.selected()).unwrap_or(0);
+                let c = u8::try_from(col_dd.selected()).unwrap_or(0);
+                me.go(|m| m.import_how(f, c));
+            });
+        }
+        {
+            let win_cancel = win.clone();
+            cancel_btn.connect_clicked(move |_| win_cancel.close());
+        }
+        {
+            let me = self.clone();
+            let win_ok = win.clone();
+            confirm.connect_clicked(move |_| {
+                me.presses.borrow_mut().answered(Instant::now());
+                me.import_dlg.borrow_mut().take();
+                me.go(Model::import_confirm);
+                win_ok.close();
+            });
+        }
+        {
+            let me = self.clone();
+            win.connect_close_request(move |_| {
+                me.presses.borrow_mut().answered(Instant::now());
+                let had_dlg = me.import_dlg.borrow_mut().take().is_some();
+                if had_dlg {
+                    me.go(Model::import_cancel);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        self.import_dlg.replace(Some(dlg));
+        self.go(|m| m.import_file(path));
+        win.present();
     }
 
     fn keyboard(&self, p: &Page) -> Keyboard {
@@ -310,6 +716,8 @@ impl Ui {
             m.take_left()
         };
         if left.is_some() {
+            self.reset_fill();
+            self.close_import_overlays();
             return glib::Propagation::Proceed;
         }
         self.show();
@@ -359,7 +767,7 @@ impl Ui {
         if pass { glib::Propagation::Proceed } else { glib::Propagation::Stop }
     }
 
-    /// The page: what needs doing, the search box, the list, what came of the last change, and below a line the button that clears everything, with the note.
+    /// The page: notices, manual add bar (詞 + 注音 + 加入 + ⓘ), search box, list, result text, and below a separator the bottom actions (匯入… + 清除自訂詞… + ⓘ).
     fn build(self: &Rc<Self>) -> (Page, gtk::Box) {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons = Rc::default();
@@ -378,6 +786,58 @@ impl Ui {
         list.set_child(Some(&scroller));
         list.add_overlay(&placeholder);
 
+        let word = gtk::Entry::new();
+        word.set_placeholder_text(Some(text::WORD_PLACEHOLDER));
+        word.set_hexpand(true);
+        let reading = gtk::Entry::new();
+        reading.set_placeholder_text(Some(text::READING_PLACEHOLDER));
+        reading.set_hexpand(true);
+        let add_btn = gtk::Button::with_label(text::ADD_BTN);
+        add_btn.add_css_class("suggested-action");
+        add_btn.set_valign(gtk::Align::Center);
+        let add_box = gtk::Box::new(gtk::Orientation::Horizontal, SPACING / 2);
+        add_box.append(&word);
+        add_box.append(&reading);
+        add_box.append(&add_btn);
+        add_box.append(&info_button("加入自訂詞", text::ADD_NOTE).0);
+
+        {
+            let me = self.clone();
+            reading_keys::attach_direct_bopomofo(&reading, move || {
+                let layout = me.settings.borrow().layout;
+                offered(layout).then_some(layout)
+            });
+        }
+        if let Some(delegate) = word.delegate().and_then(|d| d.downcast::<gtk::Text>().ok()) {
+            let me = self.clone();
+            delegate.connect_preedit_changed(move |_, preedit| {
+                let composing = !preedit.is_empty();
+                if me.word_composing.replace(composing) != composing {
+                    me.on_add_fields_changed();
+                }
+            });
+        }
+        {
+            let me = self.clone();
+            word.connect_changed(move |_| me.on_add_fields_changed());
+        }
+        {
+            let me = self.clone();
+            reading.connect_changed(move |_| me.on_add_fields_changed());
+        }
+        {
+            let me = self.clone();
+            add_btn.connect_clicked(move |_| me.add_one());
+        }
+        {
+            let me = self.clone();
+            word.connect_activate(move |_| me.add_one());
+        }
+        {
+            let me = self.clone();
+            reading.connect_activate(move |_| me.add_one());
+        }
+
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some(text::SEARCH));
         let me = self.clone();
@@ -388,7 +848,14 @@ impl Ui {
             });
         });
 
+        let import_btn = gtk::Button::with_label(text::IMPORT_BTN);
+        import_btn.set_valign(gtk::Align::Center);
+        {
+            let me = self.clone();
+            import_btn.connect_clicked(move |_| me.pick_import_file());
+        }
         let clear = gtk::Button::with_label(text::CLEAR);
+        clear.set_valign(gtk::Align::Center);
         clear.set_halign(gtk::Align::Start);
         clear.set_hexpand(true);
         let me = self.clone();
@@ -399,7 +866,8 @@ impl Ui {
             }
         });
 
-        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, SPACING / 2);
+        bottom.append(&import_btn);
         bottom.append(&clear);
         bottom.append(&info_button("移除自訂詞", text::REMOVE_NOTE).0);
         let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -409,6 +877,7 @@ impl Ui {
         let said = wrapped();
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         body.append(&notices);
+        body.append(&add_box);
         body.append(&search);
         body.append(&list);
         body.append(&said);
@@ -435,7 +904,29 @@ impl Ui {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&header);
         root.append(&clamp);
-        (Page { back, waiting, notices, search, list, view, store, shown: Rc::default(), buttons, placeholder, said, clear, gap }, root)
+        (
+            Page {
+                back,
+                waiting,
+                notices,
+                add_box,
+                word,
+                reading,
+                add_btn,
+                search,
+                list,
+                view,
+                store,
+                shown: Rc::default(),
+                buttons,
+                placeholder,
+                said,
+                import_btn,
+                clear,
+                gap,
+            },
+            root,
+        )
     }
 
     /// A row is built for its word and thrown away with it. GTK gives the widgets of a word that is gone to the next one, and a press that began on the

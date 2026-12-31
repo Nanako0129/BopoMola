@@ -17,7 +17,13 @@ pub mod clear;
 #[cfg(unix)]
 pub mod diag;
 #[cfg(unix)]
+pub mod import_io;
+#[cfg(unix)]
+pub mod inspect;
+#[cfg(unix)]
 pub(crate) mod ipc;
+#[cfg(unix)]
+pub mod reading_fill;
 #[cfg(unix)]
 pub mod shuangpin;
 #[cfg(unix)]

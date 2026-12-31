@@ -23,6 +23,8 @@ use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
 
+mod inspect;
+mod reading_keys;
 mod user_words;
 
 const APP_ID: &str = "dev.bopomola.Settings";
@@ -1420,6 +1422,8 @@ fn build(app: &adw::Application) {
     g.add(&r);
     // 自訂詞: how many there are, and the list behind the button (docs/spec/user-words.md §6).
     g.add(&user_words::row(&cx));
+    // 詞彙排序查詢: read-only homophone ranking inspector (docs/spec/linux.md §10.2).
+    g.add(&inspect::row(&cx));
 
     // 診斷: toggle + modal diagnostic preview and `clear_gen`-verified clipboard copy (`SEC-02`, `SEC-03`).
     let p = page(&win, "診斷", "utilities-terminal-symbolic");
