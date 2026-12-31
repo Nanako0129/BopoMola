@@ -74,6 +74,25 @@ fn replay_now() -> Instant {
     READY_AT.get().copied().unwrap_or_else(Instant::now)
 }
 
+fn notready_ttl() -> Duration {
+    #[cfg(feature = "dev")]
+    {
+        static TTL: OnceLock<Duration> = OnceLock::new();
+        *TTL.get_or_init(|| {
+            std::env::var("BOPOMOLA_TEST_BUF_TTL_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&ms| ms > 0)
+                .map(|ms| Duration::from_millis(ms.min(60_000)))
+                .unwrap_or(notready_buf::BUF_TTL)
+        })
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        notready_buf::BUF_TTL
+    }
+}
+
 fn drain_pending_replays(pending: Vec<(ObjectServer, OwnedObjectPath)>, ready_at: Instant) {
     for (server, path) in pending {
         zbus::block_on(async {
@@ -765,7 +784,7 @@ impl Factory {
             timer_on: false,
             acked: 0,
             destroyed: false,
-            notready_buf: NotReadyBuf::new(),
+            notready_buf: NotReadyBuf::with_ttl(notready_ttl()),
         };
         server.at(&path, engine).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
