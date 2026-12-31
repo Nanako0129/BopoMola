@@ -12,7 +12,7 @@
 //! The caller holds the lock that keeps a second process out, as for the learning file. No path and no word leaves this module except as data.
 
 use crate::learn_store::StoreError;
-use crate::user_words::{check, Unreadable, UserWords, MAX_WORDS};
+use crate::user_words::{check, parse_import_bytes, ImportSummary, Unreadable, UserWords, MAX_BYTES, MAX_WORDS};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -107,6 +107,54 @@ pub struct UserStore {
     /// The file `words` is the content of, `None` when there is none.
     seen: Option<FileId>,
     why: Option<Why>,
+}
+
+struct WipedBytes(Vec<u8>);
+
+impl WipedBytes {
+    fn with_capacity(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+
+    fn extend_wiped(&mut self, src: &[u8]) {
+        let need = self.0.len() + src.len();
+        if need > self.0.capacity() {
+            let new_cap = need.max(self.0.capacity().saturating_mul(2)).max(64);
+            let mut next = Vec::with_capacity(new_cap);
+            next.extend_from_slice(&self.0);
+            crate::user_words::wipe_bytes(&mut self.0);
+            self.0 = next;
+        }
+        self.0.extend_from_slice(src);
+    }
+}
+
+impl std::ops::Deref for WipedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for WipedBytes {
+    fn drop(&mut self) {
+        crate::user_words::wipe_bytes(&mut self.0);
+    }
+}
+
+struct WipedChunk([u8; 8192]);
+
+impl WipedChunk {
+    fn new() -> Self {
+        Self([0u8; 8192])
+    }
+}
+
+impl Drop for WipedChunk {
+    fn drop(&mut self) {
+        crate::user_words::zero_bytes(&mut self.0);
+    }
 }
 
 impl UserStore {
@@ -229,6 +277,75 @@ impl UserStore {
         })
     }
 
+    /// Atomically applies a CSV/TSV batch import via `UserStore::change`.
+    /// Fails closed with `Refused::Full` if `len() + net_new_lines > MAX_WORDS`, serialized bytes
+    /// exceed `MAX_BYTES`, or re-parsed `kept_lines()` differs from the current file.
+    /// Existing `suspended` entries matched by the batch are kept in-place (zero duplicate lines)
+    /// and un-suspended strictly after `Dir::replace()` succeeds.
+    /// Returns `(summary, imported_entries)` (newly added plus re-activated entries) so the caller can clear matching `barred` entries.
+    pub fn import_words(
+        &mut self,
+        bytes: &[u8],
+        format: u32,
+        col_order: u32,
+        known: impl Fn(&str) -> bool,
+    ) -> Result<(ImportSummary, Vec<(Vec<String>, String)>), Refused> {
+        struct ZeroBytesGuard(Vec<u8>);
+        impl Drop for ZeroBytesGuard {
+            fn drop(&mut self) {
+                crate::user_words::wipe_bytes(&mut self.0);
+            }
+        }
+
+        self.change(|s| {
+            s.refresh()?;
+            let mut parsed = parse_import_bytes(bytes, format, col_order, &s.words, &known).map_err(|()| Refused::Invalid)?;
+            if parsed.summary.valid_new == 0 {
+                let summary = ImportSummary {
+                    valid_new: 0,
+                    duplicate: parsed.summary.duplicate,
+                    invalid: parsed.summary.invalid,
+                    over_cap: parsed.summary.over_cap,
+                    applied: false,
+                    errors: std::mem::take(&mut parsed.summary.errors),
+                };
+                return Ok((summary, Vec::new()));
+            }
+            if s.words.len().saturating_add(parsed.net_new_lines) > MAX_WORDS {
+                return Err(Refused::Full.into());
+            }
+            let next_bytes = ZeroBytesGuard(s.words.with_batch(&parsed.to_add));
+            if next_bytes.0.len() as u64 > MAX_BYTES {
+                return Err(Refused::Full.into());
+            }
+            let mut next_words = UserWords::parse(&next_bytes.0).map_err(|_| Refused::Full)?;
+            if next_words.kept_lines() != s.words.kept_lines() {
+                return Err(Refused::Full.into());
+            }
+            next_words.keep_suspended(&s.words);
+            let dir = s.dir.as_ref().ok_or(Refused::Unavailable)?;
+            s.seen = dir.replace(&next_bytes.0, false, s.seen)?;
+            // Strictly post-rename: un-suspend re-activated entries and commit `next_words` only after Dir::replace() succeeded.
+            // `UserWords::drop` automatically wipes the superseded `s.words` (and `next_words` on any error path).
+            let reactivated = std::mem::take(&mut parsed.reactivate);
+            for (r, w) in &reactivated {
+                next_words.suspend(r, w, false);
+            }
+            let mut imported = std::mem::take(&mut parsed.to_add);
+            imported.extend(reactivated);
+            s.words = next_words;
+            let summary = ImportSummary {
+                valid_new: parsed.summary.valid_new,
+                duplicate: parsed.summary.duplicate,
+                invalid: parsed.summary.invalid,
+                over_cap: parsed.summary.over_cap,
+                applied: true,
+                errors: std::mem::take(&mut parsed.summary.errors),
+            };
+            Ok((summary, imported))
+        })
+    }
+
     /// The first half of a removal: the word is out of use from here on, and stays in the list and in the file until `remove`. Returns its
     /// entry; no error when there is no such word.
     pub fn suspend(&mut self, reading: &str, word: &str) -> Result<(Vec<String>, String), Refused> {
@@ -348,7 +465,7 @@ mod unix {
     }
 
     pub struct Found {
-        pub bytes: Vec<u8>,
+        pub bytes: super::WipedBytes,
         pub id: FileId,
         file: File,
     }
@@ -360,10 +477,23 @@ mod unix {
         unsafe { geteuid() }
     }
 
+    fn read_wiped(f: &mut File, cap: usize, hint: usize) -> Result<super::WipedBytes, Why> {
+        let mut bytes = super::WipedBytes::with_capacity(hint.min(cap));
+        let mut chunk = super::WipedChunk::new();
+        while bytes.len() < cap {
+            let want = (cap - bytes.len()).min(chunk.0.len());
+            match f.read(&mut chunk.0[..want]) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_wiped(&chunk.0[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Why::Io),
+            }
+        }
+        Ok(bytes)
+    }
+
     fn reads_back(f: &mut File, bytes: &[u8]) -> bool {
-        let mut back = Vec::new();
-        let read = f.seek(SeekFrom::Start(0)).and_then(|_| f.take(MAX_BYTES + 1).read_to_end(&mut back));
-        read.is_ok() && back == bytes
+        f.seek(SeekFrom::Start(0)).is_ok() && read_wiped(f, (MAX_BYTES + 1) as usize, bytes.len()).is_ok_and(|back| &*back == bytes)
     }
 
     impl Dir {
@@ -396,9 +526,10 @@ mod unix {
 
         /// At most one byte more than a file may have, which is enough to see that it has too many.
         pub fn read(&self) -> Result<Option<Found>, Why> {
-            let Some((file, id)) = self.file()? else { return Ok(None) };
-            let mut bytes = Vec::new();
-            (&file).take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|_| Why::Io)?;
+            let Some((mut file, id)) = self.file()? else { return Ok(None) };
+            let cap = (MAX_BYTES + 1) as usize;
+            let hint = usize::try_from(id.len.min(MAX_BYTES + 1)).unwrap_or(cap);
+            let bytes = read_wiped(&mut file, cap, hint)?;
             Ok(Some(Found { bytes, id, file }))
         }
 
@@ -496,18 +627,18 @@ mod unix {
 mod win {
     use super::{refusal, Stop, Why, CORRUPT, FILE, TMP};
     use crate::learn_store::win::{
-        create_private, delete_file_safe, discard, file_info, is_handle_owned_by_us, open_dir, open_handle_raw, read_capped, rename_by_handle,
-        set_aside, write_all_handle, OwnedHandle, TokenIdentity,
+        create_private, delete_file_safe, discard, file_info, is_handle_owned_by_us, open_dir, open_handle_raw, rename_by_handle, set_aside,
+        write_all_handle, OwnedHandle, TokenIdentity,
     };
     use crate::learn_store::StoreError;
     use crate::user_words::MAX_BYTES;
     use std::path::{Path, PathBuf};
     use std::ptr;
-    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE};
     use windows_sys::Win32::Storage::FileSystem::{
-        FlushFileBuffers, GetFileType, SetFilePointerEx, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_BEGIN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+        FlushFileBuffers, GetFileType, ReadFile, SetFilePointerEx, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BEGIN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
     };
 
     /// Tells a file from the one that stood at the same name before, and from itself before an edit.
@@ -529,7 +660,7 @@ mod win {
     }
 
     pub struct Found {
-        pub bytes: Vec<u8>,
+        pub bytes: super::WipedBytes,
         pub id: FileId,
         file: OwnedHandle,
         info: BY_HANDLE_FILE_INFORMATION,
@@ -541,10 +672,28 @@ mod win {
         _pin: OwnedHandle,
     }
 
+    fn read_wiped(h: HANDLE, cap: usize, hint: usize) -> Result<super::WipedBytes, StoreError> {
+        let mut out = super::WipedBytes::with_capacity(hint.min(cap));
+        let mut chunk = super::WipedChunk::new();
+        while out.len() < cap {
+            let want = (cap - out.len()).min(chunk.0.len()) as u32;
+            let mut got: u32 = 0;
+            // SAFETY: `h` has `FILE_READ_DATA`; `chunk.0` is writable for `want` bytes.
+            if unsafe { ReadFile(h, chunk.0.as_mut_ptr(), want, &mut got, ptr::null_mut()) } == 0 {
+                return Err(StoreError::Io);
+            }
+            if got == 0 {
+                break;
+            }
+            out.extend_wiped(&chunk.0[..got as usize]);
+        }
+        Ok(out)
+    }
+
     fn reads_back(h: &OwnedHandle, bytes: &[u8]) -> bool {
         // SAFETY: `h` is an open file handle; a null result pointer is allowed.
         let at_start = unsafe { SetFilePointerEx(h.raw(), 0, ptr::null_mut(), FILE_BEGIN) } != 0;
-        at_start && read_capped(h.raw(), MAX_BYTES + 1).is_ok_and(|b| b == bytes)
+        at_start && read_wiped(h.raw(), (MAX_BYTES + 1) as usize, bytes.len()).is_ok_and(|b| &*b == bytes)
     }
 
     impl Dir {
@@ -587,7 +736,10 @@ mod win {
         /// At most one byte more than a file may have, which is enough to see that it has too many.
         pub fn read(&self) -> Result<Option<Found>, Why> {
             let Some((file, info)) = self.file()? else { return Ok(None) };
-            let bytes = read_capped(file.raw(), MAX_BYTES + 1).map_err(|_| Why::Io)?;
+            let cap = (MAX_BYTES + 1) as usize;
+            let file_len = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+            let hint = usize::try_from(file_len.min(MAX_BYTES + 1)).unwrap_or(cap);
+            let bytes = read_wiped(file.raw(), cap, hint).map_err(|_| Why::Io)?;
             Ok(Some(Found { bytes, id: FileId::of(&info), file, info }))
         }
 
@@ -1022,6 +1174,88 @@ mod tests {
     fn the_directory_can_be_synced() {
         let dir = holding(START);
         assert!(UserStore::open(&dir).dir.unwrap().sync());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn import_fault_injection_is_all_or_nothing_and_preserves_suspended() {
+        // 1. Create / Write / Sync / Rename fault injection during import_words leaves disk & memory untouched.
+        for step in [Step::Create, Step::Write, Step::Sync, Step::Rename] {
+            let dir = holding(START);
+            let mut s = UserStore::open(&dir);
+            let before_disk = fs::read_to_string(dir.join(FILE)).unwrap();
+            let before_words = s.words().len();
+            // Also suspend an existing entry so we prove suspended stays set on Rename failure.
+            let susp = s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+            assert!(s.words().is_suspended(&susp.0, &susp.1));
+            arm(&[step], false);
+            let batch = "ㄩㄝˋ ㄒㄧㄣ\t閱心\nㄩㄝˋ ㄒㄧㄣ\t月心\n";
+            let res = s.import_words(batch.as_bytes(), 1, 1, |_| true);
+            disarm();
+            assert_eq!(res.err(), Some(Refused::Failed), "step={step:?}");
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before_disk, "step={step:?}");
+            assert_eq!(s.words().len(), before_words, "step={step:?}");
+            assert!(s.words().is_suspended(&susp.0, &susp.1), "suspended must stay on {step:?} failure");
+            drop(s);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        // 2. Concurrent edit (Refresh/Raced) triggers one retry and succeeds cleanly against fresh state.
+        let dir = holding(START);
+        let mut s = UserStore::open(&dir);
+        let ext = format!("{START}ㄩㄝˋ ㄒㄧㄣ\t外詞\n");
+        let file = dir.join(FILE);
+        meanwhile(Step::Rename, move || fs::write(file, ext).unwrap());
+        let batch = "ㄩㄝˋ ㄒㄧㄣ\t月心\n";
+        let (summary, _) = s.import_words(batch.as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(summary.applied && summary.valid_new == 1);
+        assert!(s.words().has(&reading(), "外詞") && s.words().has(&reading(), "月心"));
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // 3. Re-activating a suspended word keeps zero duplicate lines and unchanged kept_lines.
+        let dir = holding(START);
+        let mut s = UserStore::open(&dir);
+        let kept_before = s.words().kept_lines();
+        let len_before = s.words().len();
+        s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+        let batch = "ㄩㄝˋ ㄒㄧㄣ\t閱心\n";
+        let (summary, reactivated) = s.import_words(batch.as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(summary.applied && summary.valid_new == 1 && summary.duplicate == 0);
+        assert_eq!(reactivated.len(), 1);
+        assert!(!s.words().is_suspended(&reading(), "閱心"));
+        assert_eq!(s.words().len(), len_before);
+        assert_eq!(s.words().kept_lines(), kept_before);
+        let disk = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(disk.matches("ㄩㄝˋ ㄒㄧㄣ\t閱心").count(), 1);
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // 4. 4,999 active + 1 suspended + 1 new word -> fail closed Refused::Full with unchanged disk & kept_lines.
+        let mut full_text = String::from("#shanjie-userwords v1\n");
+        for i in 0..MAX_WORDS {
+            let c1 = char::from_u32(0x4E00 + (i / 100) as u32).unwrap();
+            let c2 = char::from_u32(0x4F00 + (i % 100) as u32).unwrap();
+            full_text.push_str(&format!("ㄩㄝˋ ㄒㄧㄣ\t{c1}{c2}\n"));
+        }
+        full_text.push_str("leftover_kept\n");
+        let dir = holding(&full_text);
+        let mut s = UserStore::open(&dir);
+        assert_eq!(s.words().len(), MAX_WORDS);
+        assert_eq!(s.words().kept_lines(), 1);
+        let first_word = format!("{}{}", char::from_u32(0x4E00).unwrap(), char::from_u32(0x4F00).unwrap());
+        s.suspend("ㄩㄝˋ ㄒㄧㄣ", &first_word).unwrap();
+        let res = s.import_words("ㄩㄝˋ ㄒㄧㄣ\t新詞\n".as_bytes(), 1, 1, |_| true);
+        assert_eq!(res.err(), Some(Refused::Full));
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), full_text);
+        assert_eq!(s.words().kept_lines(), 1);
+        assert!(s.words().is_suspended(&reading(), &first_word));
+        // Re-activating the suspended entry at capacity succeeds with zero net_new_lines.
+        let (sum2, react2) = s.import_words(format!("ㄩㄝˋ ㄒㄧㄣ\t{first_word}\n").as_bytes(), 1, 1, |_| true).unwrap();
+        assert!(sum2.applied && sum2.valid_new == 1 && sum2.over_cap == 0 && react2.len() == 1);
+        assert_eq!(s.words().len(), MAX_WORDS);
+        assert_eq!(s.words().kept_lines(), 1);
+        drop(s);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

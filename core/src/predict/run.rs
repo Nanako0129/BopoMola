@@ -584,7 +584,8 @@ impl LayerOrder {
         Ok(LayerOrder {
             sids,
             rx: U32s::Mapped { image: pack.image.clone(), off, n },
-            second: Table::section(pack, f::SECOND),
+            // On the heap: an abbreviation looks at it for every entry under its first unit.
+            second: s.u16s(f::SECOND).collect(),
             ub_most: block_most(&ub),
             ub: Table::section(pack, f::UB),
             sid_at: sid_at.into(),

@@ -570,7 +570,12 @@ class PublishStepTests(unittest.TestCase):
             (self.state / "main").unlink(missing_ok=True)
             if sha:
                 (self.state / "main").write_text(sha)
-            proc = self.run_step(self.steps[step], TAGGED=sha or "absent", WIN_X64_SETUP="setup.exe")
+            proc = self.run_step(
+                self.steps[step],
+                TAGGED=sha or "absent",
+                WIN_X64_SETUP="setup.exe",
+                WIN_ARM64_SETUP="setup-arm64.exe",
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             put = self.sent("put.json")
             self.assertEqual((put["path"], put["branch"], put.get("sha")), (f"repos/owner/repo/contents/{served}", "main", sha))
@@ -594,10 +599,14 @@ class PublishStepTests(unittest.TestCase):
         self.publish_file("Publish the appcast to main", self.signed / "appcast.xml", "appcast.xml", LARGE)
 
     def test_the_windows_update_manifest(self) -> None:
-        setup = "a" * 64
+        setup_x64 = "a" * 64
+        setup_arm64 = "b" * 64
         (self.state / "release").mkdir()
-        (self.state / "release" / "setup.exe.sha256").write_text(f"{setup}  setup.exe\n")
-        manifest = f"format=shanjie-windows-update-v1\nversion={VERSION}\nsha256_x64={setup}\n".encode() + LARGE
+        (self.state / "release" / "setup.exe.sha256").write_text(f"{setup_x64}  setup.exe\n")
+        (self.state / "release" / "setup-arm64.exe.sha256").write_text(f"{setup_arm64}  setup-arm64.exe\n")
+        manifest = (
+            f"format=shanjie-windows-update-v1\nversion={VERSION}\nsha256_x64={setup_x64}\nsha256_arm64={setup_arm64}\n"
+        ).encode() + LARGE
         path = self.runner / "windows-feed" / "windows-update.txt"
         self.publish_file("Publish windows-update.txt to main", path, "windows-update.txt", manifest)
 

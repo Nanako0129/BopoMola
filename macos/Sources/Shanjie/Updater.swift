@@ -12,7 +12,7 @@ import UpdateHost
 /// - Sparkle's own scheduler is off: `SUEnableAutomaticChecks` is false in Info.plist, but Sparkle reads this domain's user
 ///   defaults first, so the scheduler keys are removed before `start()` and before every probe, and the delegate refuses any
 ///   check but the probe (`updater(_:mayPerform:)`). A timer here calls `Updates.tick`, which
-///   runs `checkForUpdateInformation` (no window) at most once a day and only with 自動檢查更新 on: a window popping up while
+///   runs `checkForUpdateInformation` (no window) according to the configured interval and only with 自動檢查更新 on: a window popping up while
 ///   the user types would take the focus.
 /// - Only the information-only check runs here, and the framework has no XPC services (`SUEnableInstallerLauncherService`
 ///   false), no Autoupdate and no Updater.app. The feed is pinned to Info.plist and the skipped versions are cleared before
@@ -28,10 +28,10 @@ import UpdateHost
 @MainActor
 final class Updater: NSObject, SPUUpdaterDelegate {
     private static let log = Logger(subsystem: "com.nyanako.inputmethod.shanjie", category: "update")
-    /// The first background tick comes a minute after launch, so the check never competes with the engine's start; then hourly.
-    /// The hour only bounds how late a due check runs (the daily rule is `Updates.shouldCheck`); neither value was measured.
+    /// The first background tick comes a minute after launch, so the check never competes with the engine's start; then every
+    /// 10 minutes so an hourly interval triggers promptly without busy polling (the interval rule is `Updates.shouldCheck`).
     private static let firstTick: TimeInterval = 60
-    private static let tickEvery: TimeInterval = 60 * 60
+    private static let tickEvery: TimeInterval = 10 * 60
 
     private let updates: Updates
     private var controller: SPUStandardUpdaterController?

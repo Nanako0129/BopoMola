@@ -51,8 +51,7 @@ final class SettingsNavigation: ObservableObject {
 }
 
 struct SettingsForm: View {
-    /// The sidebar column; a round number for the short labels, not measured against System Settings (first device round).
-    static let sidebarWidth: CGFloat = 160
+    static let sidebarWidth = SettingsLayout.sidebarWidth
     static var width: CGFloat { sidebarWidth + SettingsPageForm.formWidth }
     @ObservedObject var model: SettingsModel
     let appLabels: AppLabels
@@ -181,9 +180,17 @@ private struct NotedToggle: View {
             if let note { Text(verbatim: note).font(.caption).foregroundStyle(.secondary) }
         }
         .accessibilityLabel(Text(verbatim: title))
-        .accessibilityHint(Text(verbatim: note ?? ""))
-        // Hints can be turned off in VoiceOver; as custom content the caption can still be read on request.
-        .accessibilityCustomContent(AccessibilityCustomContentKey(Text(verbatim: "說明"), id: "note"), note.map { Text(verbatim: $0) })
+        .accessibilityNote(note)
+    }
+}
+
+private extension View {
+    /// The grey text that explains a control, for VoiceOver on the control itself. A `Picker`'s stands in a row of its own under it, so it is
+    /// not read with the picker otherwise.
+    func accessibilityNote(_ note: String?) -> some View {
+        accessibilityHint(Text(verbatim: note ?? ""))
+            // Hints can be turned off in VoiceOver; as custom content the caption can still be read on request.
+            .accessibilityCustomContent(AccessibilityCustomContentKey(Text(verbatim: "說明"), id: "note"), note.map { Text(verbatim: $0) })
     }
 }
 
@@ -191,13 +198,15 @@ private struct NotedToggle: View {
 private struct InfoButton: View {
     /// About 24 CJK characters of body text a line; not measured against any reference.
     private static let width: CGFloat = 300
+    /// What it explains; only VoiceOver reads it (`MenuText.infoLabel`).
+    let topic: String
     let text: String
     @State private var shown = false
 
     var body: some View {
         Button { shown = true } label: { Image(systemName: "info.circle") }
             .buttonStyle(.borderless)
-            .accessibilityLabel("說明")
+            .accessibilityLabel(Text(verbatim: MenuText.infoLabel(topic)))
             .popover(isPresented: $shown, arrowEdge: .trailing) {
                 Text(text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -207,11 +216,69 @@ private struct InfoButton: View {
     }
 }
 
+/// 保留小寫清單 (docs/spec/english-mixed.md §4.9), closed until opened: a field to add a word, the words, and a button that takes them all away.
+private struct EnglishKeepLowerEditor: View {
+    @ObservedObject var model: SettingsModel
+    @State private var typed = ""
+    /// Why the word was not taken; until the text or the list changes.
+    @State private var problem: String?
+    @State private var asksToClear = false
+
+    var body: some View {
+        DisclosureGroup {
+            Text(SettingsModel.englishKeepLowerNote)
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField(SettingsModel.englishKeepLowerTitle, text: $typed, prompt: Text(SettingsModel.englishKeepLowerPlaceholder))
+                    .labelsHidden()
+                    // A grouped form draws a field without a border, so an empty one would not look like a field.
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(add)
+                Button(SettingsModel.englishKeepLowerAdd, action: add).disabled(typed.isEmpty)
+            }
+            .onChange(of: typed) { problem = nil }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            ForEach(model.englishKeepLower, id: \.self) { word in
+                HStack {
+                    Text(verbatim: word)
+                    Spacer()
+                    Button { model.removeEnglishKeepLower(word) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(verbatim: "移除 \(word)"))
+                }
+            }
+            if !model.englishKeepLower.isEmpty {
+                Button(SettingsModel.englishKeepLowerClear) { asksToClear = true }
+            }
+        } label: {
+            LabeledContent(SettingsModel.englishKeepLowerTitle, value: model.englishKeepLowerSummary)
+        }
+        // Taking a word away can make the reason untrue (已經有了, 清單已滿).
+        .onChange(of: model.englishKeepLower) { problem = nil }
+        .alert(SettingsModel.englishKeepLowerClearTitle, isPresented: $asksToClear) {
+            Button(SettingsModel.englishKeepLowerClear, role: .destructive) { model.clearEnglishKeepLower() }
+            // The default button, as in the other confirmations: Return must not delete.
+            Button(SettingsModel.englishKeepLowerCancel, role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: {
+            Text(SettingsModel.englishKeepLowerClearMessage)
+        }
+    }
+
+    private func add() {
+        guard !typed.isEmpty else { return }
+        if let why = model.addEnglishKeepLower(typed) {
+            problem = why
+            AccessibilityNotification.Announcement(why).post()
+        } else {
+            typed = ""
+        }
+    }
+}
+
 /// One page's controls, system controls only; each control writes through `SettingsModel`. The sections are the single
 /// form's (docs/spec/macos-shell.md §9.3), grouped by page.
 struct SettingsPageForm: View {
-    /// Chosen to fit the controls and their labels on one line each; not measured against any reference.
-    static let formWidth: CGFloat = 420
+    static let formWidth = SettingsLayout.formWidth
     /// Icon-to-slider gap, Syrtis's value (TokenBar GlassTintControl.swift `HStack(spacing: 8)`); not measured.
     private static let tintIconSpacing: CGFloat = 8
     /// The app icons in the 個別設定的 App list: one line of body text; not measured against any reference.
@@ -220,6 +287,7 @@ struct SettingsPageForm: View {
     /// added to the popover per machine once measured; until then it says what the switch does, not that it is faster or smaller.
     static let speedFirstTitle = "速度優先"
     static let speedFirstInfo = "開啟後，詞庫與模型檔在輸入法執行期間留在記憶體裡；關閉時用到才讀取。切換後輸入法會重新載入。"
+    private static let profileModeNote = "依 App 自動：聊天 App（Discord、LINE、訊息等）用聊天設定，其他 App 用書面設定。"
     /// The four pair checkboxes, in the order of the bits of `shanjie_engine_set_fuzzy` (docs/spec/decoder.md §6.2).
     private static let fuzzyPairs = ["ㄣ／ㄥ", "ㄓ／ㄗ", "ㄔ／ㄘ", "ㄕ／ㄙ"]
     /// Chosen by eye to arrange the 27 symbol checkboxes in two columns inside `formWidth`; not measured against any reference.
@@ -259,6 +327,7 @@ struct SettingsPageForm: View {
                                 Text(MenuText.shuangpinCustom).tag(ShuangpinScheme.custom)
                             }
                         }
+                        .accessibilityNote(([model.shuangpinCustomName.map(MenuText.shuangpinCustomFile)].compactMap { $0 } + [MenuText.shuangpinNote]).joined(separator: "\n"))
                         .disabled(model.shuangpinImportBusy)
                         if let name = model.shuangpinCustomName {
                             Text(verbatim: MenuText.shuangpinCustomFile(name))
@@ -283,6 +352,7 @@ struct SettingsPageForm: View {
                             Text(MenuText.punctLayoutPinyin).tag(PunctLayout.pinyin)
                         }
                     }
+                    .accessibilityNote(model.punctLayoutPreservedNote)
                     if let note = model.punctLayoutPreservedNote {
                         Text(note)
                             .font(.caption).foregroundStyle(.secondary)
@@ -332,6 +402,7 @@ struct SettingsPageForm: View {
                         Picker(SettingsModel.backtickKeyTitle, selection: Binding(get: { model.backtickKey }, set: { model.setBacktickKey($0) })) {
                             ForEach(BacktickKey.allCases, id: \.self) { Text(SettingsModel.backtickKeyLabel($0)).tag($0) }
                         }
+                        .accessibilityNote(SettingsModel.backtickKeyNote)
                         Text(SettingsModel.backtickKeyNote)
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -341,6 +412,7 @@ struct SettingsPageForm: View {
                         Picker(SettingsModel.spaceBehaviorTitle, selection: Binding(get: { model.spaceBehavior }, set: { model.setSpaceBehavior($0) })) {
                             ForEach(SpaceBehavior.allCases, id: \.self) { Text(SettingsModel.spaceBehaviorLabel($0)).tag($0) }
                         }
+                        .accessibilityNote(SettingsModel.spaceBehaviorNote)
                         Text(SettingsModel.spaceBehaviorNote)
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -356,7 +428,8 @@ struct SettingsPageForm: View {
                         Text("一律聊天").tag(ProfileMode.chat)
                         Text("一律書面").tag(ProfileMode.formal)
                     }
-                    Text("依 App 自動：聊天 App（Discord、LINE、訊息等）用聊天設定，其他 App 用書面設定。")
+                    .accessibilityNote(Self.profileModeNote)
+                    Text(Self.profileModeNote)
                         .font(.caption).foregroundStyle(.secondary)
                     Text("個別設定的 App")
                     if model.appProfiles.isEmpty {
@@ -383,7 +456,7 @@ struct SettingsPageForm: View {
                 Section {
                     HStack {
                         Toggle(Self.speedFirstTitle, isOn: Binding(get: { model.speedFirst }, set: { model.setSpeedFirst($0) }))
-                        InfoButton(text: Self.speedFirstInfo)
+                        InfoButton(topic: Self.speedFirstTitle, text: Self.speedFirstInfo)
                     }
                 }
             case .candidates:
@@ -396,6 +469,7 @@ struct SettingsPageForm: View {
                         Picker(SettingsModel.selectionKeysTitle, selection: Binding(get: { model.selectionKeys }, set: { model.setSelectionKeys($0) })) {
                             ForEach(SelectionKeys.allCases, id: \.self) { Text(SettingsModel.selectionKeysLabel($0)).tag($0) }
                         }
+                        .accessibilityNote(SettingsModel.selectionKeysNote)
                         Text(SettingsModel.selectionKeysNote)
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -412,7 +486,8 @@ struct SettingsPageForm: View {
                                     isOn: Binding(get: { model.abbreviation }, set: { model.setAbbreviation($0) }))
                             .disabled(!model.abbreviationEnabled)
                         // A plain system text field the input method composes into: typing here is typing with 善解 itself.
-                        TextField(MenuText.abbreviationTry, text: $tryText)
+                        // A grouped form draws a field without a border, so an empty one would not look like a field.
+                        TextField(MenuText.abbreviationTry, text: $tryText).textFieldStyle(.roundedBorder)
                     }
                     // Same place as in the menu (after 即時預測 and 可省略韻母 when shown); greyed (setting kept) when the layout is Eten or Pinyin, like the menu item (docs/spec/english-mixed.md §1.1, §11).
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.
@@ -422,6 +497,11 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishRawPreeditEnabled)
                     NotedToggle(SettingsModel.englishLowerFirstTitle, note: SettingsModel.englishLowerFirstNote, isOn: Binding(get: { model.englishLowerFirst }, set: { model.setEnglishLowerFirst($0) }))
                         .disabled(!model.englishLowerFirstEnabled)
+                    // docs/spec/english-mixed.md §4.9: the switch, and one level down the words it leaves alone; greyed with it.
+                    NotedToggle(SettingsModel.englishOfficialCaseTitle, note: SettingsModel.englishOfficialCaseNote, isOn: Binding(get: { model.englishOfficialCase }, set: { model.setEnglishOfficialCase($0) }))
+                        .disabled(!model.englishOfficialCaseEnabled)
+                    EnglishKeepLowerEditor(model: model)
+                        .disabled(!model.englishKeepLowerEnabled)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
                         .disabled(!model.englishReversalGuardEnabled)
@@ -487,7 +567,7 @@ struct SettingsPageForm: View {
                     Toggle(SettingsModel.tone3Title, isOn: Binding(get: { model.tone3 }, set: { model.setTone3($0) }))
                     Text(SettingsModel.oneSymNote)
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、cp、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。" + SettingsModel.tone3Note)
+                    Text("鄰鍵打錯：打出詞庫沒有的讀音時，改用鍵盤上左右或上下排相鄰的鍵來猜；只適用標準鍵盤排列。開著時 go、so、cup 這類字會被收成中文，不會變英文；要英文就按住 Shift 打，或把這個關掉。" + SettingsModel.tone3Note)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             case .appearance:
@@ -523,6 +603,7 @@ struct SettingsPageForm: View {
                     if model.unavailable { Text(MenuText.unavailable).foregroundStyle(.secondary) }
                     Toggle(MenuText.excludeBackup, isOn: Binding(get: { model.backupExcluded }, set: { model.setBackupExcluded($0) }))
                     Button(MenuText.clear) { model.clear() }
+                    InspectRow(inspect: model.inspect)
                 }
                 Section {
                     UserWordsRow(model: model, words: model.userWords)
@@ -531,7 +612,7 @@ struct SettingsPageForm: View {
                         NotedToggle(UserWordsText.marking, note: model.userWordMarkingEnabled ? nil : UserWordsText.markingGreyed,
                                     isOn: Binding(get: { model.userWordMarking }, set: { model.setUserWordMarking($0) }))
                             .disabled(!model.userWordMarkingEnabled)
-                        InfoButton(text: UserWordsText.markingNote)
+                        InfoButton(topic: UserWordsText.marking, text: UserWordsText.markingNote)
                     }
                 }
             case .diagnostics:
@@ -593,10 +674,40 @@ private struct UserWordsRow: View {
     }
 }
 
+/// The keys type Zhuyin into the field that has the keyboard, before the input method sees them (`BopomofoInput`), while `layout` is not `nil`.
+private struct BopomofoKeys: ViewModifier {
+    let layout: InputMode?
+    /// What the monitor reads: it is installed once, and `layout` is another value with every redraw.
+    private final class Now { var layout: InputMode?; var monitor: Any? }
+    @State private var now = Now()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                now.layout = layout
+                guard now.monitor == nil else { return }
+                now.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [now] event in
+                    // The field editor of the sheet itself: a sheet or a popover over it has its own.
+                    guard let layout = now.layout, let editor = event.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return event }
+                    return BopomofoInput.type(event, into: editor, layout: layout) ? nil : event
+                }
+            }
+            .onChange(of: layout) { _, new in now.layout = new }
+            .onDisappear {
+                now.monitor.map(NSEvent.removeMonitor)
+                now.monitor = nil
+            }
+    }
+}
+
 /// The list of the user's words. What each part shows, when a button works and what it does is `UserWordsModel`'s.
 private struct UserWordsSheet: View {
     /// The list's area, that of the diagnostics preview; not measured against a reference.
     private static let listSize = CGSize(width: 460, height: 320)
+    /// Eight characters of body text; the reading takes the rest.
+    private static let wordWidth: CGFloat = 120
+    /// Return adds the word while it is being typed, and is 完成 otherwise.
+    private var isAdding: Bool { keyboard == .word || keyboard == .reading }
     @ObservedObject var words: UserWordsModel
     @FocusState private var keyboard: UserWordsModel.Focus?
     @AccessibilityFocusState private var voiceOver: UserWordsModel.Focus?
@@ -612,6 +723,24 @@ private struct UserWordsSheet: View {
                         Button(button.title) { words.press(button) }.disabled(!words.canChange)
                     }
                 }
+            }
+            HStack {
+                TextField(UserWordsText.word, text: $words.newWord)
+                    .frame(width: Self.wordWidth)
+                    .focused($keyboard, equals: .word)
+                    .accessibilityFocused($voiceOver, equals: .word)
+                TextField(UserWordsText.reading, text: $words.newReading)
+                    .focused($keyboard, equals: .reading)
+                    .accessibilityFocused($voiceOver, equals: .reading)
+                Button(UserWordsText.add) { words.add() }
+                    .disabled(!words.canAdd)
+                    .keyboardShortcut(isAdding ? .defaultAction : nil)
+                InfoButton(topic: UserWordsText.addTopic, text: UserWordsText.addInfo)
+            }
+            .textFieldStyle(.roundedBorder)
+            // Right under the fields, where a word that was not taken is put right.
+            if let message = words.message {
+                Text(message).foregroundStyle(words.mustBeRead ? .red : .primary).fixedSize(horizontal: false, vertical: true)
             }
             TextField(UserWordsText.search, text: $words.search)
                 .textFieldStyle(.roundedBorder)
@@ -631,21 +760,23 @@ private struct UserWordsSheet: View {
                         .disabled(!words.canRemove(row))
                 }
             }
-            .overlay { if let text = words.placeholder { Text(text).foregroundStyle(.secondary) } }
+            .overlay { if let text = words.placeholder { Text(text).multilineTextAlignment(.center).foregroundStyle(.secondary).padding() } }
             .frame(height: Self.listSize.height)
             HStack {
-                Text(UserWordsText.pinyinNote).font(.caption).foregroundStyle(.secondary)
-                InfoButton(text: UserWordsText.removeInfo)
-            }
-            if let message = words.message { Text(message).fixedSize(horizontal: false, vertical: true) }
-            HStack {
+                Button(UserWordsText.importFile) { words.pickImport() }.disabled(!words.canImport)
+                if words.isPicking {
+                    Text(UserWordsText.picking).foregroundStyle(.secondary)
+                    Button(UserWordsText.cancel) { words.cancelImport() }
+                }
                 Button(UserWordsText.clear) { words.clear() }.disabled(!words.canClear)
+                InfoButton(topic: UserWordsText.removeTopic, text: UserWordsText.removeInfo)
                 Spacer()
-                Button(UserWordsText.close) { words.done() }.keyboardShortcut(.defaultAction)
+                Button(UserWordsText.close) { words.done() }.keyboardShortcut(isAdding ? nil : .defaultAction)
             }
         }
         .frame(width: Self.listSize.width)
         .padding()
+        .sheet(isPresented: Binding(get: { words.preview != nil }, set: { if !$0 { words.cancelImport() } })) { ImportSheet(words: words) }
         .alert(words.confirmation?.title ?? "", isPresented: Binding(get: { words.confirmation != nil }, set: { if !$0 { words.cancelConfirmation() } }),
                presenting: words.confirmation) { asked in
             Button(asked.button, role: .destructive) { words.accept(asked) }
@@ -661,13 +792,187 @@ private struct UserWordsSheet: View {
                 if !words.holds(voiceOver) { voiceOver = target }
             }
         }
-        .onAppear { announce(words.placeholder) }
+        .modifier(BopomofoKeys(layout: words.bopomofoLayout(at: keyboard)))
+        .onAppear {
+            words.isComposing = { (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true }
+            announce(words.placeholder)
+            // Not the fields above it, the first of which a sheet picks by itself (`defaultFocus` does not change that): Return is 完成 until a word is being typed.
+            DispatchQueue.main.async { keyboard = .search }
+        }
         .onChange(of: words.placeholder) { _, text in announce(text) }
         .onChange(of: words.message) { _, text in announce(text) }
     }
 
     private func announce(_ text: String?) {
         if let text { AccessibilityNotification.Announcement(text).post() }
+    }
+}
+
+/// What would come of a file of words, over the list: how many, which rows not and why, and how the file is read.
+private struct ImportSheet: View {
+    /// Narrower than the list behind it, so that stays in sight; not measured against a reference.
+    private static let width: CGFloat = 400
+    private static let errorsHeight: CGFloat = 140
+    @ObservedObject var words: UserWordsModel
+    private enum Answer { case cancel, confirm }
+    @FocusState private var keyboard: Answer?
+
+    var body: some View {
+        let preview = words.preview ?? UserWordsImportResult(.done)  // still drawn while the sheet goes away
+        VStack(alignment: .leading) {
+            HStack {
+                Text(UserWordsText.importTitle).font(.headline)
+                InfoButton(topic: UserWordsText.importTitle, text: UserWordsText.importInfo)
+            }
+            Picker(UserWordsText.importFormat, selection: Binding(get: { words.format }, set: { words.readImport(format: $0, columns: words.columns) })) {
+                ForEach(UserWordsImportFormat.allCases, id: \.self) { Text(UserWordsText.formatLabel($0)).tag($0) }
+            }
+            Picker(UserWordsText.importColumns, selection: Binding(get: { words.columns }, set: { words.readImport(format: words.format, columns: $0) })) {
+                ForEach(UserWordsImportColumns.allCases, id: \.self) { Text(UserWordsText.columnsLabel($0)).tag($0) }
+            }
+            HStack {
+                count(UserWordsText.countNew, preview.validNew)
+                count(UserWordsText.countDuplicate, preview.duplicate)
+                count(UserWordsText.countInvalid, preview.invalid)
+                count(UserWordsText.countOverCap, preview.overCap)
+            }
+            if let text = UserWordsText.importBlocked(preview) { Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if !preview.errors.isEmpty {
+                List {
+                    ForEach(Array(preview.errors.enumerated()), id: \.offset) { Text(verbatim: UserWordsText.rowError($1)).monospacedDigit() }
+                    let more = preview.invalid - UInt32(preview.errors.count)
+                    if more > 0 { Text(verbatim: UserWordsText.moreErrors(more)).foregroundStyle(.secondary) }
+                }
+                .frame(height: Self.errorsHeight)
+            }
+            HStack {
+                Spacer()
+                Button(UserWordsText.cancel, role: .cancel) { words.cancelImport() }
+                    .keyboardShortcut(.cancelAction)
+                    .focused($keyboard, equals: .cancel)
+                Button(UserWordsText.confirmImport) { words.confirmImport() }
+                    .keyboardShortcut(.defaultAction)
+                    .focused($keyboard, equals: .confirm)
+                    .disabled(!words.canConfirmImport)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: Self.width)
+        .padding()
+        // Not the ⓘ, which a sheet picks by itself as the first control.
+        .onAppear { DispatchQueue.main.async { keyboard = words.canConfirmImport ? .confirm : .cancel } }
+    }
+
+    private func count(_ name: String, _ n: UInt32) -> some View {
+        VStack {
+            Text(verbatim: "\(n)").font(.title3.monospacedDigit())
+            Text(name).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 詞彙排序查詢… on the 選字記憶 page (docs/spec/macos-shell.md §9.3).
+private struct InspectRow: View {
+    @ObservedObject var inspect: InspectModel
+
+    var body: some View {
+        Button(InspectText.open) { inspect.open() }
+            .sheet(isPresented: Binding(get: { inspect.isOpen }, set: { if !$0 { inspect.close() } })) { InspectSheet(inspect: inspect) }
+    }
+}
+
+/// The question on top, the candidates under it: a line each, the numbers one level down.
+private struct InspectSheet: View {
+    /// The size of the list of the user's words.
+    private static let listSize = CGSize(width: 460, height: 320)
+    /// Two characters and the placeholder.
+    private static let leftWidth: CGFloat = 120
+    @ObservedObject var inspect: InspectModel
+    @FocusState private var inQuery: Bool
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(InspectText.title).font(.headline)
+            HStack {
+                TextField(inspect.bopomofoKeys ? UserWordsText.reading : InspectText.query, text: $inspect.query).focused($inQuery)
+                if inspect.bopomofoLayout != nil {
+                    // Native checkbox: .toggleStyle(.button) ignores .tint(.secondary) in an active macOS key window
+                    // and fills bright accent blue beside the default 查詢 CTA.
+                    Toggle(InspectText.bopomofoKeys, isOn: $inspect.bopomofoKeys).toggleStyle(.checkbox)
+                }
+                TextField(InspectText.left, text: $inspect.left).frame(width: Self.leftWidth)
+                Button(InspectText.ask) { inspect.ask() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!inspect.canAsk)
+                InfoButton(topic: InspectText.title, text: InspectText.info)
+            }
+            .textFieldStyle(.roundedBorder)
+            List {
+                ForEach(Array((inspect.result?.groups ?? []).enumerated()), id: \.offset) { _, group in
+                    Section {
+                        ForEach(group.candidates, id: \.rank) { InspectCandidateRow(candidate: $0) }
+                    } header: {
+                        Text(verbatim: group.reading)
+                    }
+                }
+            }
+            // Another reading starts at its top with every row closed; the same one with other text before it stays as it is.
+            .id(inspect.result?.groups.map(\.reading) ?? [])
+            .overlay { if let text = note { Text(text).foregroundStyle(.secondary).padding() } }
+            .frame(height: Self.listSize.height)
+            if inspect.result?.truncated == true { Text(InspectText.truncated).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Spacer()
+                Button(InspectText.close) { inspect.close() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .frame(width: Self.listSize.width)
+        .padding()
+        .modifier(BopomofoKeys(layout: inspect.bopomofoLayout(inQuery: inQuery)))
+        .onChange(of: inspect.bopomofoKeys) { inQuery = true }
+        .onChange(of: inspect.message) { _, text in if let text { AccessibilityNotification.Announcement(text).post() } }
+    }
+
+    private var note: String? { inspect.isAsking ? InspectText.asking : inspect.message }
+}
+
+private struct InspectCandidateRow: View {
+    /// Three digits, so the words stand in one column.
+    private static let rankWidth: CGFloat = 28
+    let candidate: InspectCandidate
+
+    var body: some View {
+        DisclosureGroup {
+            row(InspectText.base, InspectText.score(candidate.base))
+            if !candidate.rules.isEmpty { row(InspectText.rulesTitle, InspectText.rules(candidate.rules).joined(separator: "、")) }
+            row(InspectText.learnedFrom, InspectText.context(candidate.context))
+            if candidate.context != .none {
+                row(InspectText.learned, InspectText.score(candidate.learned))
+                if let day = InspectText.day(candidate.day) { row(InspectText.lastUsed, day) }
+            }
+        } label: {
+            HStack {
+                Text(verbatim: "\(candidate.rank)").monospacedDigit().foregroundStyle(.secondary).frame(width: Self.rankWidth, alignment: .trailing)
+                Text(verbatim: candidate.word)
+                badge(InspectText.source(candidate.source))
+                if candidate.context != .none { badge(InspectText.learnedFrom) }
+                Spacer()
+                Text(verbatim: InspectText.score(candidate.effective)).monospacedDigit()
+                    .accessibilityLabel(Text(verbatim: "\(InspectText.effective) \(InspectText.score(candidate.effective))"))
+            }
+        }
+    }
+
+    private func row(_ name: String, _ value: String) -> some View {
+        LabeledContent(name) { Text(verbatim: value).monospacedDigit() }.font(.caption)
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)  // as tight as the caption allows; not measured against a reference
+            .background(.quaternary, in: Capsule())
     }
 }
 
@@ -691,6 +996,12 @@ private struct AboutSections: View {
         }
         Section("更新") {
             NotedToggle("自動檢查更新", note: UpdateText.autoCheckNote, isOn: Binding(get: { updates.autoCheck }, set: { model.setAutoCheck($0) }))
+            Picker(UpdateText.checkIntervalTitle, selection: Binding(get: { updates.checkInterval }, set: { model.setUpdateCheckInterval($0) })) {
+                ForEach(UpdateCheckInterval.allCases, id: \.self) {
+                    Text(UpdateText.checkIntervalLabel($0)).tag($0)
+                }
+            }
+            .disabled(!updates.autoCheck)
             // docs/spec/install-and-update.md §3.8: off with 自動檢查更新 (no background check, so no notification).
             NotedToggle(UpdateText.notifyToggle, note: UpdateText.notifyNote, isOn: Binding(get: { updates.notifyEnabled }, set: { model.setNotify($0) }))
                 .disabled(!updates.autoCheck)

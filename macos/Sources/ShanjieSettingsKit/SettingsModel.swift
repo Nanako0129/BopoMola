@@ -10,6 +10,14 @@ public protocol SettingsBackend: AnyObject {
     func send(_ command: SettingsCommand)
 }
 
+/// The settings window's columns (docs/spec/macos-shell.md §9.2).
+extension SettingsLayout {
+    /// A round number for the short labels of the sidebar, not measured against System Settings.
+    public static let sidebarWidth: CGFloat = 160
+    /// Fits the controls and their labels on one line each; not measured against any reference.
+    public static let formWidth: CGFloat = 480
+}
+
 /// The settings window's view model (docs/spec/macos-shell.md §9.3). Every value comes from the input method's snapshot; every
 /// control sends one command, which the input method applies through the same `Shell` setters and stores as its menu and then
 /// answers with a new snapshot, so the window and the menu never disagree. The SwiftUI form only binds to this.
@@ -30,11 +38,15 @@ public final class SettingsModel: ObservableObject {
     @Published public var requestedPage: SettingsPage?
     /// The sheet behind 自訂詞.
     public let userWords: UserWordsModel
+    /// The sheet behind 詞彙排序查詢….
+    public let inspect: InspectModel
 
     /// `after` runs its block on the main thread that many seconds later (the tests: when they say so).
     public init(backend: SettingsBackend, after: @escaping UserWordsModel.After = UserWordsModel.later) {
         self.backend = backend
-        userWords = UserWordsModel(backend: backend, after: after)
+        let ids = RequestIDs()
+        userWords = UserWordsModel(backend: backend, ids: ids, after: after)
+        inspect = InspectModel(backend: backend, ids: ids, after: after)
         backend.onEvent = { [weak self] e in self?.apply(e) }
     }
 
@@ -46,6 +58,9 @@ public final class SettingsModel: ObservableObject {
             if s != snapshot { snapshot = s }
             let marking: UserWordsModel.Marking = !userWordMarkingEnabled ? .notInThisLayout : userWordMarking ? .on : .off
             if marking != userWords.marking { userWords.marking = marking }
+            let keys = BopomofoInput.isOffered(in: s.layout) ? s.layout : nil
+            if keys != userWords.bopomofoLayout { userWords.bopomofoLayout = keys }
+            if keys != inspect.bopomofoLayout { inspect.bopomofoLayout = keys }
         case .status(let s):
             hasStatus = true
             if s != status { status = s }
@@ -54,9 +69,14 @@ public final class SettingsModel: ObservableObject {
         case .diagPreview(let id, let text): diagPreviewID = id; diagPreview = text
         case .userWords(let id, let offset, let page): userWords.apply(id: id, offset: offset, page)
         case .userWordsDone(let id, let code): userWords.apply(id: id, code)
+        case .userWordsImportResult(let id, let result): userWords.apply(id: id, result)
+        case .inspectResult(let id, let result):
+            userWords.apply(id: id, result)
+            inspect.apply(id: id, result)
         case .show(let page): if let page { requestedPage = page }
         case .showUserWords:
             requestedPage = .memory
+            inspect.close()  // a window has one sheet at a time
             userWords.open()
         case .hello, .close: break
         }
@@ -84,6 +104,25 @@ public final class SettingsModel: ObservableObject {
     public var englishLowerFirstEnabled: Bool { snapshot.englishLowerFirstEnabled }
     public static let englishLowerFirstTitle = "Shift＋字母開始的英文，首字母用小寫"
     public static let englishLowerFirstNote = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。"
+    /// 自動套用英文正式寫法 and 保留小寫清單 (docs/spec/english-mixed.md §4.9).
+    public var englishOfficialCase: Bool { snapshot.englishOfficialCase }
+    public var englishOfficialCaseEnabled: Bool { snapshot.englishOfficialCaseEnabled }
+    public static let englishOfficialCaseTitle = "自動套用英文正式寫法"
+    public static let englishOfficialCaseNote = "打 chatgpt、macos 這類字時，換成 ChatGPT、macOS。關掉就照你打的留著。"
+    /// In lower case, in order. R2: the user's own words.
+    public var englishKeepLower: [String] { snapshot.englishKeepLower }
+    public var englishKeepLowerEnabled: Bool { snapshot.englishKeepLowerEnabled }
+    public static let englishKeepLowerTitle = "保留小寫清單"
+    public static let englishKeepLowerNote = "清單裡的字照你打的留著，不換成正式寫法。例如加了 macos，打 macos 就不會變成 macOS。"
+    public static let englishKeepLowerPlaceholder = "英文字"
+    public static let englishKeepLowerAdd = "新增", englishKeepLowerClear = "全部清除", englishKeepLowerCancel = "取消"
+    public static let englishKeepLowerClearTitle = "要清除保留小寫清單嗎？"
+    public static let englishKeepLowerClearMessage = "清單裡的字會全部移除，之後打這些字會再換成正式寫法。"
+    public static let englishKeepLowerNotAWord = "請輸入 1 到 32 個英文字母，不能有空格、數字或符號。"
+    public static let englishKeepLowerRepeated = "清單裡已經有這個字。"
+    public static let englishKeepLowerFull = "清單已滿，請先移除一些字。"
+    /// Beside the closed list: how many, none of the words.
+    public var englishKeepLowerSummary: String { englishKeepLower.isEmpty ? "沒有字" : "\(englishKeepLower.count) 個字" }
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the
     /// one-symbol typos, as `shanjie_engine_set_fuzzy`.
     public var fuzzyFlags: UInt32 { snapshot.fuzzyFlags }
@@ -229,6 +268,19 @@ public final class SettingsModel: ObservableObject {
     public func setEnglish(_ on: Bool) { set(.bool(.english, on)) }
     public func setEnglishRawPreedit(_ on: Bool) { set(.bool(.englishRawPreedit, on)) }
     public func setEnglishLowerFirst(_ on: Bool) { set(.bool(.englishLowerFirst, on)) }
+    public func setEnglishOfficialCase(_ on: Bool) { set(.bool(.englishOfficialCase, on)) }
+    /// Sends the word typed in the window, or says in a fixed sentence (never the word) why not: the input method closes the connection on one
+    /// that is not a word, and leaves out one it has no room for without a word about it.
+    public func addEnglishKeepLower(_ typed: String) -> String? {
+        let word = typed.trimmingCharacters(in: .whitespaces)
+        guard EnglishKeepLower.isWord(word) else { return Self.englishKeepLowerNotAWord }
+        guard !englishKeepLower.contains(word.lowercased()) else { return Self.englishKeepLowerRepeated }
+        guard EnglishKeepLower.adding(word, to: englishKeepLower) != nil else { return Self.englishKeepLowerFull }
+        backend.send(.addEnglishKeepLower(word))
+        return nil
+    }
+    public func removeEnglishKeepLower(_ word: String) { backend.send(.removeEnglishKeepLower(word)) }
+    public func clearEnglishKeepLower() { backend.send(.clearEnglishKeepLower) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         guard SettingChange.fuzzyBits.contains(bit) else { return }
@@ -291,6 +343,12 @@ public final class SettingsModel: ObservableObject {
     /// 匯入自訂方案…: the input method opens the file panel (the user-selected-file permission is its own) and reads the file.
     public func importShuangpin() { backend.send(.importShuangpin) }
     public func cancelShuangpinImport() { backend.send(.cancelShuangpinImport) }
+    /// The window is closing: neither file panel stays up, and no file or answer is kept.
+    public func windowWillClose() {
+        cancelShuangpinImport()
+        backend.send(.cancelUserWordsImport)
+        inspect.close()
+    }
     /// 恢復預設.
     public func resetShuangpinScheme() { backend.send(.resetShuangpinScheme) }
     public func setBackupExcluded(_ on: Bool) { backend.send(.setBackupExcluded(on)) }
@@ -308,6 +366,7 @@ public final class SettingsModel: ObservableObject {
 
     public func checkNow() { backend.send(.checkNow) }
     public func setAutoCheck(_ on: Bool) { backend.send(.setAutoCheck(on)) }
+    public func setUpdateCheckInterval(_ interval: UpdateCheckInterval) { backend.send(.setUpdateCheckInterval(interval)) }
     public func setNotify(_ on: Bool) { backend.send(.setNotify(on)) }
     public func installUpdate() { backend.send(.install) }
     public func openNotificationSettings() { backend.send(.openNotificationSettings) }

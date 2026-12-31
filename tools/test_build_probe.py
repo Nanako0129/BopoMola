@@ -1,6 +1,7 @@
 """Unit tests for the third-tone sandhi flip and the colloquial flip of tools/build_probe.py (docs/spec/evaluation.md §1.1).
 Run: python3 -W ignore -m unittest tools/test_build_probe.py"""
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,49 @@ class ColloqFlip(unittest.TestCase):
             self.assertEqual(open(out, encoding="utf-8").read(), "前|好厲害|ㄏㄠˇ ㄌㄧˋ ㄏㄞ˙\n")
             self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
             self.assertNotEqual(subprocess.run(cmd[:2] + ["--tone3", "ds"] + cmd[2:], capture_output=True).returncode, 0, "two probes at once")
+
+
+class SlipFlip(unittest.TestCase):
+    """docs/spec/evaluation.md §1.1: one symbol key of a row becomes a neighbour of the asked direction, only where the lexicon then lacks the syllable."""
+    HAVE = {"ㄋㄢ", "ㄋㄠ", "ㄉㄠˋ"}
+
+    def every(self, reading, near):
+        return {" ".join(bp.slip_flip(reading.split(), near, self.HAVE, random.Random(n))) for n in range(200)}
+
+    def test_only_unknown_results_of_the_asked_direction(self):
+        near = {"ㄋ": ["ㄌ", "ㄇ"], "ㄢ": ["ㄠ", "ㄟ"]}
+        self.assertEqual(self.every("ㄋㄢ ㄉㄠˋ", near), {"ㄌㄢ ㄉㄠˋ", "ㄇㄢ ㄉㄠˋ", "ㄋㄟ ㄉㄠˋ"}, "ㄋㄠ is a syllable; every other slip comes up")
+
+    def test_rows_without_a_slip_are_none(self):
+        self.assertIsNone(bp.slip_flip(["ㄋㄢ"], {"ㄢ": ["ㄠ"]}, self.HAVE, random.Random(0)))
+        self.assertIsNone(bp.slip_flip(["，", "ㄅㄚ"], {"ㄚ": ["ㄛ"]}, self.HAVE, random.Random(0)), "punctuation, and a syllable the lexicon lacks already")
+
+    def test_cli_is_repeatable_by_row_and_refuses_to_overwrite(self):
+        row = "前|大家好|ㄉㄚˋ ㄐㄧㄚ ㄏㄠˇ\n"
+        with tempfile.TemporaryDirectory() as d:
+            def run(name, text, *more):
+                rows, out = os.path.join(d, name + ".rows"), os.path.join(d, name)
+                open(rows, "w", encoding="utf-8").write(text)
+                cmd = [sys.executable, os.path.join(HERE, "build_probe.py"), *more, "--rows", rows, "--out", out]
+                return subprocess.run(cmd, capture_output=True).returncode, open(out, encoding="utf-8").read() if os.path.exists(out) else None
+            args = ("--slip", "vertical", "--seed", "1")
+            code, a = run("a", row, *args)
+            self.assertEqual(code, 0)
+            self.assertTrue(a.startswith("前|大家好|") and a != row, a)
+            self.assertEqual(run("b", "|無關|ㄨˊ ㄍㄨㄢ\n" + row, *args)[1].splitlines(True)[-1], a, "a row's slip does not depend on the rows before it")
+            self.assertEqual(run("e", "|字數不合|ㄉㄚˋ ㄐㄧㄚ\n" + row.rstrip("\n"), *args)[1], a, "a row of another length is left out; no newline at the end changes nothing")
+            typed = row.rstrip("\n").split("|")[2].split()
+            have = bp.fuzzy_ref.shipped_lexicon_syllables()[0]
+            may = {w: {" ".join(bp.slip_flip(typed, near, have, random.Random(n))) for n in range(500)} for w, near in (("row", bp.fuzzy_ref.NEIGHBOURS), ("vertical", bp.fuzzy_ref.VERTICAL))}
+            many = "".join(f"{n}{row}" for n in range(30))  # the same readings after 30 different left texts
+            for way, other in (("row", "vertical"), ("vertical", "row")):
+                got = {l.split("|")[2] for l in run("w" + way, many, "--slip", way, "--seed", "1")[1].splitlines()}
+                self.assertLessEqual(got, may[way], f"--slip {way} reads its own table")
+                self.assertTrue(got - may[other], "some slip is one the other direction cannot make")
+                self.assertGreater(len(got), 1, "the content of a row takes part in the draw")
+            self.assertNotEqual(run("a", row, *args)[0], 0, "not overwritten")
+            self.assertNotEqual(run("c", row, "--slip", "row")[0], 0, "--seed is needed")
+            self.assertNotEqual(run("d", row, *args, "--tone3", "ds")[0], 0, "two probes at once")
 
 
 if __name__ == "__main__":

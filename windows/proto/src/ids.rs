@@ -19,6 +19,10 @@ pub struct Ids {
     pub display_attr_active: u128,
     /// The `ITfCandidateListUIElement` GUID for UILess mode.
     pub ui_element_cand: u128,
+    /// The COM `LocalServer32` CLSID for Windows Toast notification activation (`INotificationActivationCallback`).
+    pub toast_activator_clsid: u128,
+    /// The Application User Model ID (AUMID) attached to the Start Menu shortcut and Windows Toast notifications.
+    pub aumid: &'static str,
     /// The profile's name in the language bar and in the COM class key.
     pub profile_name: &'static str,
     /// The start of the pipe name, up to the user SID: `\\.\pipe\<prefix><user SID>-<session id>` (§5.2).
@@ -40,6 +44,8 @@ pub const DEV: Ids = Ids {
     display_attr: 0xe9fa2737_f8d5_4568_892c_d0331c7309a7,
     display_attr_active: 0x7a4c91e2_3b6f_4d8a_9c12_5e8f1a2b4c6d,
     ui_element_cand: 0x2f8e4a19_6c3b_4e75_a81d_9b0c3d5e7f12,
+    toast_activator_clsid: 0x4c9e2a71_8b34_4d6e_9f12_7a83c5e10b4d,
+    aumid: "com.nyanako.inputmethod.shanjie.dev",
     profile_name: "善解輸入法（開發版）",
     pipe_prefix: "shanjie-dev-",
     settings_key: r"Software\shanjie-dev",
@@ -54,6 +60,8 @@ pub const RELEASE: Ids = Ids {
     display_attr: 0xe3fcadab_c242_4981_afd3_a75259ad9881,
     display_attr_active: 0x5b1d8e43_9a2c_4f61_b34e_7c2a9d4e6f80,
     ui_element_cand: 0x9e3a7c51_1d84_4b92_8f56_3a1c6e8b2d49,
+    toast_activator_clsid: 0x8f2d6b14_3c79_4a85_b621_9d4e7f0c2a83,
+    aumid: "com.nyanako.inputmethod.shanjie",
     profile_name: "善解輸入法",
     pipe_prefix: "shanjie-",
     settings_key: r"Software\Shanjie",
@@ -75,26 +83,30 @@ mod tests {
     #[test]
     fn the_two_identities_share_nothing() {
         let (d, r) = (&DEV, &RELEASE);
-        // All 10 GUIDs across DEV and RELEASE (clsid, profile, display_attr, display_attr_active, ui_element_cand) must be pairwise disjoint (W8-06).
+        // All 12 GUIDs across DEV and RELEASE (clsid, profile, display_attr, display_attr_active, ui_element_cand,
+        // toast_activator_clsid) must be non-zero and pairwise disjoint (W8-06, S8-SEC-07).
         let guids = [
             d.clsid,
             d.profile,
             d.display_attr,
             d.display_attr_active,
             d.ui_element_cand,
+            d.toast_activator_clsid,
             r.clsid,
             r.profile,
             r.display_attr,
             r.display_attr_active,
             r.ui_element_cand,
+            r.toast_activator_clsid,
         ];
-        assert_eq!(guids.len(), 10);
+        assert_eq!(guids.len(), 12);
         for i in 0..guids.len() {
             assert_ne!(guids[i], 0, "GUID {i} must be non-zero");
             for j in (i + 1)..guids.len() {
                 assert_ne!(guids[i], guids[j], "GUIDs at {i} and {j} must be distinct");
             }
         }
+        assert!(d.aumid != r.aumid, "aumid");
         assert!(d.profile_name != r.profile_name, "profile name");
         assert!(d.pipe_prefix != r.pipe_prefix, "pipe prefix");
         assert!(d.settings_key != r.settings_key, "settings key");
@@ -112,11 +124,25 @@ mod tests {
     #[test]
     fn this_build_has_the_documented_literals() {
         if cfg!(feature = "release-ids") {
-            assert!(IDS.pipe_prefix == "shanjie-" && IDS.settings_key == r"Software\Shanjie" && IDS.profile_name == "善解輸入法" && IDS.timing_dir == "Shanjie");
+            assert!(
+                IDS.pipe_prefix == "shanjie-"
+                    && IDS.settings_key == r"Software\Shanjie"
+                    && IDS.profile_name == "善解輸入法"
+                    && IDS.timing_dir == "Shanjie"
+                    && IDS.aumid == "com.nyanako.inputmethod.shanjie"
+            );
             assert_eq!(IDS.clsid, RELEASE.clsid);
+            assert_eq!(IDS.toast_activator_clsid, 0x8f2d6b14_3c79_4a85_b621_9d4e7f0c2a83);
         } else {
-            assert!(IDS.pipe_prefix == "shanjie-dev-" && IDS.settings_key == r"Software\shanjie-dev" && IDS.profile_name == "善解輸入法（開發版）" && IDS.timing_dir == "shanjie-dev");
+            assert!(
+                IDS.pipe_prefix == "shanjie-dev-"
+                    && IDS.settings_key == r"Software\shanjie-dev"
+                    && IDS.profile_name == "善解輸入法（開發版）"
+                    && IDS.timing_dir == "shanjie-dev"
+                    && IDS.aumid == "com.nyanako.inputmethod.shanjie.dev"
+            );
             assert_eq!(IDS.clsid, 0x3e71b7b0_e549_4c6e_b73b_36ddce57fb30, "the development CLSID never changes");
+            assert_eq!(IDS.toast_activator_clsid, 0x4c9e2a71_8b34_4d6e_9f12_7a83c5e10b4d);
         }
     }
 }

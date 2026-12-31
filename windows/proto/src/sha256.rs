@@ -1,8 +1,7 @@
 //! Streaming pure-Rust SHA-256 (FIPS 180-4) with zero external crate dependencies.
 //!
-//! Used by both `windows/setup/build.rs` (via `#[path = "../setup-ui/src/sha256.rs"]`)
-//! to compute `EMBEDDED_MSI_SHA256` at compile time, and `windows/setup-ui/src/extract.rs`
-//! (S2) to stream-hash the embedded MSI while extracting it to disk.
+//! Single source of truth shared by `windows/setup/build.rs` (via `#[path = "../proto/src/sha256.rs"]`),
+//! `windows/setup-ui/src/extract.rs`, and `windows/settings/src/updater.rs` (`S8-SEC-13`).
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -118,7 +117,7 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     hasher.finalize()
 }
 
-/// Formats 32 bytes as lowercase 64-character hex.
+/// Formats bytes as lowercase hex.
 #[allow(dead_code)]
 pub fn to_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

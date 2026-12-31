@@ -80,7 +80,7 @@ final class SettingsTests: XCTestCase {
                           acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
         XCTAssertTrue(SettingsModel(shell: shell).english, "nothing saved is on")
         XCTAssertFalse(rig().model.english, "a saved off stays off")
-        XCTAssertEqual(MenuEntry.Text.englishDigitsNote, "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 so）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。")
+        XCTAssertEqual(MenuEntry.Text.englishDigitsNote, "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 or）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。")
     }
 
     /// docs/spec/english-mixed.md §1.1, §11 / 5.3: the window's 中英混打（實驗） goes through the same setter and store as the menu item, the two stay in
@@ -844,7 +844,9 @@ final class SettingsTests: XCTestCase {
     /// More apps than a line can carry: the window gets the rows that fit, with every other setting as it is, and no choice is lost.
     func testTheWindowListsAsManyAppsAsTheLineCarriesAndNoChoiceIsLost() throws {
         let long = String(repeating: "\u{1}", count: SettingsCommand.maxBundleLength - 5)  // JSON writes six bytes for each
-        for (name, count, atLeast) in [("com.example.app", 5_000, 2_000), (long, 200, 70)] {
+        let cap = SettingsWire.maxLineToSettings
+        // A row is about 45 bytes, or 1,530 with the long name.
+        for (name, count, atLeast) in [("com.example.app", cap / 30, cap / 60), (long, cap / 1_000, cap / 1_800)] {
             let stored = Dictionary(uniqueKeysWithValues: (0..<count).map { (name + String(format: "%05d", $0), "chat") })
             let store = MemoryAppProfileStore(stored)
             let s = shell(apps: store)
@@ -888,7 +890,7 @@ final class SettingsTests: XCTestCase {
 
     func testDamagedUpdateRecordsFitTheLine() throws {
         let s = shell()
-        for available in [String(repeating: "9", count: 200_000), "1.4.0\n", "1.4.0\u{202E}"] {
+        for available in [String(repeating: "9", count: SettingsWire.maxLineToSettings + 1), "1.4.0\n", "1.4.0\u{202E}"] {
             let store = MemoryUpdateStore()
             store.status = ["by": "0.4.7", "result": "available", "available": available]
             store.lastCheck = Date(timeIntervalSinceReferenceDate: .nan)

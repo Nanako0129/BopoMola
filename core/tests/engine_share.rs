@@ -34,11 +34,12 @@ fn from_files_in(data: &Path, pack_dir: &Path, mask: u32) -> Engine {
 }
 
 /// With `SHANJIE_TEST_ROOT` (the mapped run) the default packs' layer of this file's engines is read from `packs-default.sjpk`: a run that built it would
-/// prove nothing.
+/// prove nothing. The same for the reading table and the checks of the boost tables (`load-derived.sjld`).
 #[test]
 fn the_mapped_run_reads_the_packs_from_their_file() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_some() {
-        assert_eq!(from_files(&packs(), PACK_DEFAULT).packimg_source(), "mmap");
+        let e = from_files(&packs(), PACK_DEFAULT);
+        assert_eq!((e.packimg_source(), e.reading_source(), e.word_boost_source()), ("mmap", "file", "file"));
     }
 }
 
@@ -390,7 +391,31 @@ fn a_pack_with_a_one_syllable_reading_rebuilds_the_reading_table() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The reading table is reused only when neither side's packs hold a one-syllable row: the shipping packs have none.
+/// A pack row may give one character a reading of two syllables. It is no one-syllable row, but it raises the character's best score, which the table
+/// reads for every reading of the character: the table is built again, and equals the one built from the files.
+#[test]
+fn a_pack_row_that_raises_a_characters_best_score_rebuilds_the_reading_table() {
+    let dir = std::env::temp_dir().join(format!("shanjie-share-test-{}-best", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 坏 has three readings of one score, so the mass rule sets it (tests/fixtures/reading-mass-pins.tsv); 0 is above every score of the lexicon.
+    std::fs::write(dir.join("acg-add.tsv"), "ㄏㄨㄞˋ-ㄏㄨㄞˋ\t坏\t0\tacg\nㄉㄧㄥˋ-ㄩㄢˊ-ㄊㄤˊ\t訂源堂\t-7.04116568\tacg\n").unwrap();
+    let (without, with) = (lexicon_of(&dir, 0), lexicon_of(&dir, 1));
+    assert!(!with.layer_has_single() && with.layer_shared_words() == 1, "premise: the row reads two syllables and its word is one of the core's");
+    let (t0, t1) = (load_reading_decode(&without, &data()).unwrap(), load_reading_decode(&with, &data()).unwrap());
+    assert!(t0.dump_table(&with) != t1.dump_table(&with), "premise: the row changes the reading table");
+    for (a, b) in [(0u32, 1u32), (1, 0), (1, 1)] {
+        let src = from_files(&dir, a);
+        let shared = share_to(&src, &dir, b);
+        assert!(shared.part_ptrs().reading != src.part_ptrs().reading, "{a}->{b}: the reading table is built again");
+        let (lex, built) = if b == 0 { (&without, &t0) } else { (&with, &t1) };
+        let of = shared.share().unwrap();
+        assert!(of.reading_table().unwrap().dump_table(lex) == built.dump_table(lex), "{a}->{b}: not the table of the files");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reading table is reused only when neither side's packs change what it reads: the shipping packs have no one-syllable row and no one-character word.
 #[test]
 fn the_shipping_packs_have_no_one_syllable_row() {
     for (_, f) in PACK_FILES {
@@ -400,6 +425,7 @@ fn the_shipping_packs_have_no_one_syllable_row() {
         }
         let text = std::fs::read_to_string(packs().join(f)).unwrap();
         assert!(text.lines().all(|l| l.split('\t').next().unwrap().contains('-')), "{f} has a one-syllable row: reading tables are then built again at every switch");
+        assert!(text.lines().all(|l| l.split('\t').nth(1).unwrap().chars().count() > 1), "{f} has a one-character word: reading tables are then built again at every switch");
     }
 }
 

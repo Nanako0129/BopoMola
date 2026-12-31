@@ -21,6 +21,7 @@ SLOW_US, SLOW_TIMES = 1000, 2     # a slow key: head at least 1 ms and at least 
 SETTINGS = {"plain": [], "pred": ["--pred"]}
 SOURCES = ["lexicon", "predidx", "capped", "lmidx", "digits"]
 PACKIMG = "core/src/packimg.rs"     # a tree that has it builds and reads packs-default.sjpk (docs/spec/pack-layer-binary.md)
+LOAD_DERIVED = "core/src/load_derived.rs"  # a tree that has it builds and reads load-derived.sjld (docs/spec/load-derived-binary.md)
 T_BUILD, T_RUN = 600, 900     # seconds per command
 
 
@@ -101,12 +102,15 @@ def report(cells, p99_ratio, slow_keys, rounds):
     return "\n".join(out) + "\n", bad
 
 
-def check_sources(err, packimg=False):
+def check_sources(err, packimg=False, derived=False):
     """Every bundled file that has a precompiled form must have been read from it (including SJLM0002's embedded lmidx)."""
     lines = err.splitlines()
     for s in SOURCES + ["packimg"] * packimg:
         if "%s: source=mmap" % s not in lines:
             raise Broken("%s was not read from its precompiled file: %s" % (s, [l for l in lines if l.startswith(s + ":")]))
+    for s in ["reading", "word-boost"] * derived:
+        if "%s: source=file" % s not in lines:
+            raise Broken("%s was not read from load-derived.sjld: %s" % (s, [l for l in lines if l.startswith(s + ":")]))
 
 
 def run(name, cmd, cwd, out, secs):
@@ -138,7 +142,7 @@ def precompiled(tree, arm, work, out):
     os.makedirs(lex)
     src = os.path.join(tree, "data/lexicon")
     for f in os.listdir(src):
-        if not f.endswith((".sjlx", ".sjpi", ".sjea", ".sjpk")):
+        if not f.endswith((".sjlx", ".sjpi", ".sjea", ".sjpk", ".sjld")):
             os.symlink(os.path.join(src, f), os.path.join(lex, f))
     sjlx, sjpi = (os.path.join(lex, f) for f in ("lexicon-core.sjlx", "predidx-core.sjpi"))
     run(arm + "-lexbin", [tool, "lexbin", "build", "--lexicon", lex, "--out", sjlx], tree, out, T_BUILD)
@@ -152,6 +156,10 @@ def precompiled(tree, arm, work, out):
         sjpk = os.path.join(lex, "packs-default.sjpk")
         run(arm + "-packimg", [tool, "packimg", "build", "--lexicon", lex, "--packs", os.path.join(tree, "data/packs"), "--lm", lm, "--out", sjpk], tree, out, T_BUILD)
         flags += ["--packimg-bin", sjpk]
+    if os.path.exists(os.path.join(tree, LOAD_DERIVED)):
+        sjld = os.path.join(lex, "load-derived.sjld")
+        run(arm + "-loadderived", [tool, "loadderived", "build", "--lexicon", lex, "--packs", os.path.join(tree, "data/packs"), "--out", sjld], tree, out, T_BUILD)
+        flags += ["--load-derived-bin", sjld]
     return flags
 
 
@@ -169,7 +177,7 @@ def measure(trees, sets, rounds, out):
                         times = os.path.join(out, name + ".times")
                         err = run(name, [os.path.join(trees[arm], "target/release/shanjie-replay"), "--rows", rows, "--profile", "chat", "--rerank", "final",
                                          *extra, *pre[arm], "--key-times", times], trees[arm], out, T_RUN)
-                        check_sources(err, "--packimg-bin" in pre[arm])
+                        check_sources(err, "--packimg-bin" in pre[arm], "--load-derived-bin" in pre[arm])
                         with open(times) as f:
                             got[arm].append(parse_times(f.read()))
                 cells["%s, %s" % (s, setting)] = compare(least(got["base"]), least(got["head"]))
@@ -212,6 +220,10 @@ def self_test():
     assert broken(check_sources, ok.replace("digits: source=mmap", "digits: source=text")) and broken(check_sources, "")
     check_sources(ok + "packimg: source=mmap\n", True)
     assert broken(check_sources, ok, True) and broken(check_sources, ok + "packimg: source=mixed\n", True)
+    both = ok + "reading: source=file\nword-boost: source=file\n"
+    check_sources(both, False, True)
+    assert broken(check_sources, ok, False, True) and broken(check_sources, both.replace("reading: source=file", "reading: source=text"), False, True)
+    assert broken(check_sources, both.replace("word-boost: source=file", "word-boost: source=mixed"), False, True)
     with tempfile.TemporaryDirectory() as d:
         assert run("ok", [sys.executable, "-c", "import sys; sys.stderr.write('e')"], d, d, 60) == "e"
         assert broken(run, "bad", [sys.executable, "-c", "raise SystemExit(1)"], d, d, 60)

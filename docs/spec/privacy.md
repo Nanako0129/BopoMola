@@ -108,6 +108,21 @@
   - Windows 只給安裝資料夾裡、一般權限執行的設定程式，條件和診斷紀錄相同；其他程式、沙盒裡的、提升權限的都直接斷線。設定程式開視窗前先請 Windows 把自己排除在當機報告之外，做不到就不要清單，只顯示數量。清單用完補零後釋放；畫面元件（WinUI）自己留的字串不補零。
   - Linux 只給同一個帳號、不在沙盒裡、和引擎看得到同樣檔案（同一個掛載命名空間）的程式。這樣的程式本來就能直接讀這個檔；Linux 認不出它是不是設定程式。收到的位元組與設定程式自己的清單用完補零，GTK 元件裡的文字不補。它開視窗前讓系統不要替自己留核心檔（`docs/spec/linux.md` §10.1）。
   - Windows 與 Linux 的輸入法這一邊，那一頁、訊息與寫出的位元組用過就清零。
+- **批次匯入與單筆設定頁新增（`shanjie_engine_user_words_import`）**：隱私閘門為 fail-closed——當 `(!composition_empty() && (!learning || paused)) || !learning_read` 時，`dry_run = 1` 與 `dry_run = 0` 皆一律回 `SHANJIE_NO_CHANGE (5)` 且不觸碰 `UserWords`。`dry_run = 1` 零磁碟 I/O（要求 `unavailable().is_none()`）；錯誤回傳僅含純數值 `(line_no, reason_code)`（最多 64 筆），絕不含原始輸入文字；暫存解析清單與錯誤路徑皆清零；回 4 不重設組字。
+- **同音候選排名檢視（`shanjie_engine_inspect_reading`）**：唯讀（`*const ShanjieEngine`），不改動 `left`、`left_full`、`RecurGrams`、`PredCache`、`Learner`、`UserWords` 或組字狀態；`learning_read == false` 時對讀音解析與候選組裝全面短路 `UserWords` 與 `Learner`；僅輸出 `SHANJIE_CTX_*` 列舉（`0..=4`），絕不輸出原始 `Record::context`；排除 `EN_PREFIX`、`UserWords::suspended` 與低於 `PRUNE_FLOOR` 之紀錄；字串集中於單一扁平緩衝區並在 `shanjie_inspect_free` 時以 `wipe_text` 清零。
+
+### 6.3 保留照打寫法的英文字
+
+- 內容：使用者自己列的英文字（`docs/spec/english-mixed.md` §4.9），每個最多 32 個英文字母、最多 500 個。可能含公司、產品或人名，照自訂詞的等級保護。核心不寫檔。macOS 存在輸入法自己的偏好設定（下面）；Windows 與 Linux 的設定與存檔還沒接，目前不存。
+- 核心只在引擎自己的記憶體留一份：不進 `ShanjieShared`、重排與預測列工作、學習檔與任何輸出。型別不實作 `Debug`；錯誤只有種類，不帶內容、行號或長度。
+- 換掉清單、讀到一半發現不合格、釋放引擎時，每個字的整塊記憶體先填 0 再釋放（`core/tests/keep_lower_freed.rs` 在釋放的當下檢查每一塊）。解析與產生檔案內容的函式交出去的字與位元組由呼叫端用 `wipe_words`、`wipe_bytes` 清零。
+- 「不使用學到的內容」（`set_learning_read(0)`）與隱私閘門（§5.1）不影響它：它是打字偏好，不是學到的東西，而且只會讓核心少換一種寫法，不會讓清單裡的字出現在畫面上。
+- **macOS**：
+  - 位置：輸入法自己的 `UserDefaults.standard`，鍵 `englishKeepLower`（字串陣列；清單空了就刪鍵）與 `englishOfficialCase`（總開關，不含任何字）。只存小寫的字，不存時間、次數或 App。
+  - 備份：和 `appProfiles`（§7）一樣是偏好設定，會進 Time Machine；「不要備份選字記憶與自訂詞」只管學習資料夾，不管它。「清除選字記憶…」與「清除自訂詞」也不碰它，要用設定裡的「全部清除」；已經進備份或快照的副本不受影響。
+  - 傳給設定程式：只給輸入法自己啟動的那一個，經匿名 pipe。清單在每一份快照裡，所以設定視窗開著時設定程式都留著它，不只在清單展開時；設定程式不寫檔。增減一次只送一個字。
+  - 記憶體：交給核心的位元組用完以 `memset_s` 清零。輸入法與設定程式裡的 Swift 字串、JSON 緩衝、偏好設定系統自己的快取和畫面元件裡的文字不補零（同 §6.2），當機報告會不會帶到這些文字沒有驗過。
+  - 不進任何日誌、錯誤訊息與診斷紀錄：呼叫核心失敗時只記函式名稱與碼；畫面上的提示是固定的句子。
 
 ## 7. 偏好設定中的 App 識別
 
@@ -117,7 +132,7 @@
 
 ## 8. 連網與更新
 
-- 輸入法程序唯一的網路連線是 Sparkle 更新探測（機制見 `docs/spec/install-and-update.md`）：「自動檢查更新」開著時背景每天最多探測一次，只取版本資訊、不送任何使用者內容，`SUEnableSystemProfiling = false`，`SUFeedURL` 釘死於 Info.plist 並要求簽章（`SURequireSignedFeed`），更新只在使用者按下後才安裝；本機開發組建不啟動更新服務。
+- 輸入法程序唯一的網路連線是 Sparkle 更新探測（機制見 `docs/spec/install-and-update.md`）：「自動檢查更新」開著時背景依設定的檢查頻率探測（預設每天一次，可於設定調整為每小時至每月一次），只取版本資訊、不送任何使用者內容，`SUEnableSystemProfiling = false`，`SUFeedURL` 釘死於 Info.plist 並要求簽章（`SURequireSignedFeed`），更新只在使用者按下後才安裝；本機開發組建不啟動更新服務。
 - 更新連線使用 Sparkle 預設 session（非 ephemeral）；檢查失敗只記靜態字串，不記版本、網址或錯誤內容。
 - 沒有逐鍵或逐句連線，也沒有雲端功能。若將來加入任何會送出使用者內容的功能，必須滿足：預設關、開啟前顯示送出範例與服務商現行資料保留條款、只在使用者明確觸發時送出（不逐鍵送）、只接受本機候選索引回傳（不接受自由文字）、金鑰存鑰匙圈且不進網址與日誌、硬逾時 2 秒失敗退回本機、終端機與密碼管理器預設不送，並重新通過安全審查。
 
@@ -129,7 +144,7 @@
 
 ## 10. 驗證
 
-- **日誌零外流**：`macos/Tests/ShanjieKitTests/LogTests.swift`（`testShellLogsNothingButStaticTextAndCodes`）以 `/usr/bin/log stream --level debug --style ndjson` 與 stdout／stderr 同步擷取，重播帶標記的組字、64 字前文、bundle ID、雙拼匯入路徑與各錯誤路徑，斷言無任何標記與 `<private>`，且正向對照看得到固定錯誤字串。
+- **日誌零外流**：`macos/Tests/ShanjieKitTests/LogTests.swift`（`testShellLogsNothingButStaticTextAndCodes`）以 `/usr/bin/log stream --level debug --style ndjson` 與 stdout／stderr 同步擷取，重播帶標記的組字、64 字前文、bundle ID、雙拼匯入路徑、保留小寫清單的字與各錯誤路徑，斷言無任何標記與 `<private>`，且正向對照看得到固定錯誤字串。
 - **前文與組字結束清除**：`core/tests/engine_recur.rs`、`core/tests/engine_pool_recur.rs`（字對集合只收雙漢字、至多 63 對、各清除點與回傳碼 4 後完整歸零且不跨引擎共用）；`core/tests/ended_composition.rs` 與 `a_reset_takes_every_field`（組字結束後逐欄清除與堆積掃描）；`core/src/tinylm.rs` 單元測試（清前文、設空前文、引擎與快取釋放時 `PredCache` 填 0 忘卻）。
 - **核心靜音與零路徑外流**：`core/src/ffi.rs` 靜音 panic hook 測試（含預設 hook 正向對照）與子行程測試（含 `truncated_block_file_r2_returns_internal_without_leak`）、`core/tests/mmap_rss.rs`（外部截斷 `tinylm.sjtl` 回碼 4 且不送出結果、stderr 為空不含路徑或內容）。
 - **共用 handle 的欄位與推論緩衝區**：`core/src/engine.rs` 的 `shared_holds_only_models_tables_and_the_data_folder` 逐欄列出 `ShanjieShared` 型別（`docs/spec/c-abi.md` §5.4），新增任何欄位都會編譯失敗並強制重審。共用模型的推論緩衝區可暫留 §5.2 所列的資料。`core/src/tinylm/rerank_tree.rs` 測試節點清零、清前文、舊工作重跑與記憶體回收。

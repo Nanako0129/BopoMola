@@ -738,6 +738,9 @@ data_tree() {
   # tree as it is installed and fails unless the engine uses all of the file.
   target/release/shanjie-eval packimg build --lexicon "$s/data/lexicon" --packs "$s/data/packs" --lm data/lm/bigram.sjlm --out "$s/data/lexicon/packs-default.sjpk"
   target/release/shanjie-eval packimg check --lexicon "$s/data/lexicon" --packs "$s/data/packs" --lm "$s/data/lm/bigram.sjlm" || fail "an engine does not use packs-default.sjpk"
+  # The reading table and the checks of the word-boost tables (docs/spec/load-derived-binary.md §5), then loaded and worked out again from the tree's texts.
+  target/release/shanjie-eval loadderived build --lexicon "$s/data/lexicon" --packs "$s/data/packs" --out "$s/data/lexicon/load-derived.sjld"
+  target/release/shanjie-eval loadderived check --exact --lexicon "$s/data/lexicon" --packs "$s/data/packs" --lm "$s/data/lm/bigram.sjlm" || fail "an engine does not use load-derived.sjld, or it is not what the texts give"
   # OpenCC Traditional->Simplified tables (verified offline against data/opencc/SHA256SUMS; SEC-06).
   local opencc_f opencc_expected opencc_list
   for opencc_f in TSCharacters.txt TSPhrases.txt; do
@@ -897,6 +900,7 @@ expected() {
       echo "$d/lexicon/english-auto.sjea"
       echo "$d/lexicon/predidx-core.sjpi"
       echo "$d/lexicon/packs-default.sjpk"
+      echo "$d/lexicon/load-derived.sjld"
       echo "$d/opencc/TSCharacters.txt"
       echo "$d/opencc/TSPhrases.txt"
       echo "$l/OpenCC-Apache-2.0.txt"

@@ -303,7 +303,7 @@
   }
 
   /* ---------------------------------------------------------
-   * 評測比較圖（12 組淺深資料色＋置中 940px 舞台）
+   * 評測比較圖（6 組淺深資料色＋置中 940px 舞台）
    * --------------------------------------------------------- */
   .cmp-wrap {
     max-width: 940px;
@@ -333,13 +333,6 @@
   .c-ap { fill: #484D96; background: #484D96; }
   .c-zg { fill: #815187; background: #815187; }
   .c-go { fill: #32705E; background: #32705E; }
-  .c-vc { fill: #845309; background: #845309; }
-  .c-vd { fill: #4D5F74; background: #4D5F74; }
-  /* 唯音 5.2.3 的四組同一色相，由淺到深 */
-  .c-v3 { fill: #8A9130; background: #8A9130; }
-  .c-v3d { fill: #6A7120; background: #6A7120; }
-  .c-v3m { fill: #4C5215; background: #4C5215; }
-  .c-v3b { fill: #2F330B; background: #2F330B; }
   .c-mb { fill: #924259; background: #924259; }
 
   @media (prefers-color-scheme: dark) {
@@ -348,12 +341,6 @@
     :root:not([data-theme="light"]) .c-ap { fill: #ABA8F0; background: #ABA8F0; }
     :root:not([data-theme="light"]) .c-zg { fill: #C998D6; background: #C998D6; }
     :root:not([data-theme="light"]) .c-go { fill: #8DBBA7; background: #8DBBA7; }
-    :root:not([data-theme="light"]) .c-vc { fill: #F2C074; background: #F2C074; }
-    :root:not([data-theme="light"]) .c-vd { fill: #B3C0CC; background: #B3C0CC; }
-    :root:not([data-theme="light"]) .c-v3 { fill: #7F8A2E; background: #7F8A2E; }
-    :root:not([data-theme="light"]) .c-v3d { fill: #A3AE45; background: #A3AE45; }
-    :root:not([data-theme="light"]) .c-v3m { fill: #C6D06A; background: #C6D06A; }
-    :root:not([data-theme="light"]) .c-v3b { fill: #E8EEAE; background: #E8EEAE; }
     :root:not([data-theme="light"]) .c-mb { fill: #E6A9B6; background: #E6A9B6; }
   }
 
@@ -362,12 +349,6 @@
   :root[data-theme="dark"] .c-ap { fill: #ABA8F0; background: #ABA8F0; }
   :root[data-theme="dark"] .c-zg { fill: #C998D6; background: #C998D6; }
   :root[data-theme="dark"] .c-go { fill: #8DBBA7; background: #8DBBA7; }
-  :root[data-theme="dark"] .c-vc { fill: #F2C074; background: #F2C074; }
-  :root[data-theme="dark"] .c-vd { fill: #B3C0CC; background: #B3C0CC; }
-  :root[data-theme="dark"] .c-v3 { fill: #7F8A2E; background: #7F8A2E; }
-  :root[data-theme="dark"] .c-v3d { fill: #A3AE45; background: #A3AE45; }
-  :root[data-theme="dark"] .c-v3m { fill: #C6D06A; background: #C6D06A; }
-  :root[data-theme="dark"] .c-v3b { fill: #E8EEAE; background: #E8EEAE; }
   :root[data-theme="dark"] .c-mb { fill: #E6A9B6; background: #E6A9B6; }
 
   /* 圖例：編號順序＋色塊形狀差異（不單靠色相辨識） */
@@ -409,9 +390,6 @@
 
   .cmp-legend .sw.c-sjn { border-radius: 999px; }
   .cmp-legend .sw.c-ap { transform: rotate(45deg) scale(0.84); }
-  .cmp-legend .sw.c-vd,
-  .cmp-legend .sw.c-v3d,
-  .cmp-legend .sw.c-v3b { border-radius: 999px; box-shadow: inset 0 0 0 2px var(--canvas); }
 
   /* ---------------------------------------------------------
    * 記憶體組成比例圖（how.html）

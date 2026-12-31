@@ -1175,12 +1175,19 @@ fn missing_syllable_defers_to_adjacent_key_fuzzy() {
     let o = run(&mut e, "g o _");
     assert!(e.syllables() == ["ㄕㄟ"] && fields(&o) == (0, 0) && e.english_reverted().is_none(), "{:?}", e.syllables());
     assert!(!o.preedit.contains("go"), "{}", o.preedit);
-    // The example of the settings note (`MenuEntry.Text.englishDigitsNote`) is a word the adjacent-key rule cannot rescue: with bit 4 on,
-    // `s o` Space (ㄋㄟ, no one-key neighbour is a syllable) is still the English token `so`, where `go` and `cup` become Chinese.
+    // `s o` Space: ㄋㄟ, which only keys above and below read (ㄋㄢ, ㄈㄟ). Chinese with bit 4 on, as `go` and `cup`; English without.
     let mut e = lm_eng();
     e.set_fuzzy(16).unwrap();
     run(&mut e, "s o _");
+    assert!(e.syllables() == ["ㄋㄟ"] && e.english_reverted().is_none(), "{:?}", e.syllables());
+    let mut e = lm_eng();
+    run(&mut e, "s o _");
     assert!(e.syllables() == ["_punct_so"] && e.english_reverted() == Some(Revert::Missing), "{:?}", e.syllables());
+    // The example of the settings note (`MenuEntry.Text.englishDigitsNote`) is a word no neighbouring key rescues (ㄐㄟ): English with bit 4 on too.
+    let mut e = lm_eng();
+    e.set_fuzzy(16).unwrap();
+    run(&mut e, "o r _");
+    assert!(e.syllables() == ["_punct_or"] && e.english_reverted() == Some(Revert::Missing), "{:?}", e.syllables());
     let mut e = lm_eng();
     e.set_fuzzy(16).unwrap();
     run(&mut e, "c u p _");
@@ -2383,7 +2390,7 @@ fn last_two(list: &[String]) -> [&str; 2] {
 /// The user's report: with the App's switches a mistyped word reverts at Space (c) to every key typed, not to the keys left in the columns.
 #[test]
 fn the_english_of_a_revert_is_every_key_typed() {
-    for word in ["meeting", "trigger", "hello", "paper"] {
+    for word in ["meeting", "trigger", "hello", "paper", "bearer", "be", "sed"] {
         let mut e = app();
         let o = run(&mut e, &format!("{} _", spaced(word)));
         assert!(o.preedit == word && e.syllables() == [format!("_punct_{word}")], "{word}: {} {:?}", o.preedit, e.syllables());
@@ -2408,6 +2415,36 @@ fn the_english_of_a_revert_is_every_key_typed() {
     run(&mut e, "m e e t");
     e.set_ascii(true).unwrap();
     assert_eq!(run(&mut e, "1").preedit, "meet1");
+}
+
+/// #469: a lone initial can stand for itself. After overwrites, keep all the letters and offer the symbol on Down.
+#[test]
+fn space_after_overwritten_initials_keeps_the_word_and_offers_the_symbol() {
+    for scheme in [0, 1, 2] {
+        for raw in [false, true] {
+            let mut e = app();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_english_raw_preedit(raw).unwrap();
+            let o = run(&mut e, "b e a r e r _");
+            assert_eq!(o.preedit, "bearer", "scheme={scheme} raw={raw}");
+            assert!(o.commit.is_empty() && fields(&o) == (0, 0));
+            assert_eq!(run(&mut e, "s u 3 c l 3 Enter").commit, "bearer你好");
+        }
+    }
+    let mut e = app();
+    run(&mut e, "b e a r e r _ Down");
+    select_in_window(&mut e, "ㄐ");
+    assert_eq!(run(&mut e, "Enter").commit, "ㄐ");
+}
+
+#[test]
+fn space_keeps_a_single_initial_and_normal_zhuyin_readings() {
+    assert_eq!(run(&mut app(), "r _ Enter").commit, "ㄐ");
+    assert_eq!(run(&mut zhuyin(), "b e a r e r _ Enter").commit, "ㄐ");
+    // A number-row initial, a real Han reading (ㄕ), and a tone key each keep their own rule.
+    assert_eq!(run(&mut app(), "r 1 _ Enter").commit, "ㄅ");
+    assert_eq!(run(&mut app(), "e g _ Enter").commit, first_entry("ㄕ"));
+    assert_eq!(run(&mut app(), "e r 3").preedit, "er3");
 }
 
 /// docs/spec/english-mixed.md §6: a syllable some key of which replaced another, completed as Chinese, lists its keys in lower and upper case last.
@@ -3115,4 +3152,330 @@ fn reverted_run_down_keeps_completions_writings_and_zh() {
     }
     assert_eq!(at_zh.candidates[at_zh.selected.unwrap()], zh_word);
     assert!(run(&mut e5, "Cmd-BS") == at_zh);
+}
+
+// ---------- docs/spec/english-mixed.md §4.2: an apostrophe in an open English run ----------
+
+/// `eng` with a key scheme and a punctuation layout.
+fn apos(scheme: u32, layout: u32) -> Engine {
+    let mut e = eng();
+    e.set_key_scheme(scheme).unwrap().unwrap();
+    e.set_punct_layout(layout).unwrap().unwrap();
+    e
+}
+/// The settings under which a plain `'` types `、`.
+const PAUSE: [(u32, u32); 4] = [(0, 1), (2, 1), (2, 2), (2, 3)];
+/// The bit of `set_half_punct` that makes a plain `'` half-width.
+const HALF_APOSTROPHE: u32 = 1 << 26;
+/// The settings under which it types something else, with the half-width mask.
+const OTHER: [(u32, u32, u32); 11] = [
+    (0, 0, 0), (0, 2, 0), (0, 3, 0), (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (2, 0, 0), (0, 1, HALF_APOSTROPHE), (2, 2, HALF_APOSTROPHE), (2, 3, HALF_APOSTROPHE),
+];
+fn apos_other((scheme, layout, mask): (u32, u32, u32)) -> Engine {
+    let mut e = apos(scheme, layout);
+    e.set_half_punct(mask).unwrap().unwrap();
+    e
+}
+/// Everything the script sends, in order.
+fn sent(e: &mut Engine, script: &str) -> String {
+    run_all(e, script).into_iter().map(|o| o.commit).collect()
+}
+fn numpad(e: &mut Engine, ch: char) -> Output {
+    e.key(Key { kind: KeyKind::Keypad, ch, modifiers: 0 }).unwrap()
+}
+const OPTION_BACKSPACE: Key = Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_OPTION };
+
+/// The premise of the two lists: with nothing open the key types what they say, so they cannot drift from the punctuation tables.
+#[test]
+fn apostrophe_settings_are_as_the_key_types_them() {
+    let all: Vec<_> = PAUSE.iter().map(|&(s, l)| (s, l, 0)).chain(OTHER).collect();
+    for scheme in 0..3 {
+        for layout in 0..4 {
+            assert!(all.contains(&(scheme, layout, 0)), "({scheme}, {layout}) is in neither list");
+        }
+    }
+    for at in all {
+        let mut e = apos_other(at);
+        let o = run(&mut e, "j i 3 '");
+        let pause = at.2 == 0 && PAUSE.contains(&(at.0, at.1));
+        assert_eq!(o.preedit == "我、", pause, "{at:?}: {}", o.preedit);
+    }
+}
+
+#[test]
+fn a_contraction_is_one_word_under_every_setting() {
+    for scheme in 0..3 {
+        for layout in 0..4 {
+            for fuzzy in [0, core::fuzzy::FUZZY_ADJACENT | core::fuzzy::FUZZY_ONE_SYM] {
+                for space in 0..3 {
+                    let at = format!("({scheme}, {layout}) fuzzy {fuzzy} space {space}");
+                    let mut e = apos(scheme, layout);
+                    e.set_fuzzy(fuzzy).unwrap();
+                    e.set_space_behavior(space).unwrap().unwrap();
+                    let gap = if space == 0 { "_ _" } else { "_" };
+                    assert_eq!(sent(&mut e, &format!("S-w h e r e ' s {gap} S-w a l l y Enter")), "Where's Wally", "{at}");
+                    for (keys, word) in [
+                        ("d o n ' t", "don't"),
+                        ("S-i ' m", "I'm"),
+                        ("S-i t ' s", "It's"),
+                        ("S-c a n ' t", "Can't"),
+                        ("S-y o u ' r e", "You're"),
+                        ("S-w e ' l l", "We'll"),
+                        ("S-t h e y ' v e", "They've"),
+                        ("S-r o c k ' n ' r o l l", "Rock'n'roll"),
+                        ("S-a p p l e ' s", "Apple's"),
+                    ] {
+                        assert_eq!(run(&mut e, keys).preedit, word, "{at}: open");
+                        let o = run(&mut e, "Enter");
+                        assert!(o.commit == word && o.preedit.is_empty(), "{at}: {}", o.commit);
+                        run(&mut e, keys);
+                        assert_eq!(sent(&mut e, "_ Enter"), if space == 0 { word.to_string() } else { format!("{word} ") }, "{at}: Space");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_word_with_an_apostrophe_is_one_token() {
+    let mut e = apos(0, 1);
+    run(&mut e, "j i 3 S-w h e r e ' s");
+    let o = run(&mut e, "_");
+    assert!(o.preedit == "我Where's" && e.syllables() == ["ㄨㄛˇ", "_punct_Where's"], "{} {:?}", o.preedit, e.syllables());
+    assert_eq!(run(&mut e, "Down").candidates, ["Where's", "where's", "WHERE'S"]);
+    // Backspace reopens it a letter shorter, and takes the apostrophe as it takes a letter.
+    assert_eq!(run(&mut e, "Esc BS").preedit, "我Where'");
+    assert_eq!(run(&mut e, "BS").preedit, "我Where");
+    assert_eq!(run(&mut e, "' s Enter").commit, "我Where's");
+}
+
+/// A run that keeps its text (§5.3: Backspace on a token whose writing the user chose) keeps the apostrophe too, whatever the key types elsewhere.
+#[test]
+fn a_run_that_keeps_its_text_keeps_the_apostrophe() {
+    for (scheme, layout) in PAUSE {
+        for end in ["Enter", "_ Enter", ""] {
+            let mut e = apos(scheme, layout);
+            run(&mut e, "S-w h e r e ' s _ Down");
+            select_in_window(&mut e, "WHERE'S");
+            assert_eq!(run(&mut e, "BS").preedit, "WHERE'", "({scheme}, {layout}): premise");
+            let text = if end.is_empty() { e.reset(ResetMode::Commit).commit } else { sent(&mut e, end) };
+            assert_eq!(text, "WHERE'", "({scheme}, {layout}) {end}");
+        }
+    }
+}
+
+#[test]
+fn where_the_apostrophe_is_no_pause_it_stays() {
+    for at in OTHER {
+        for (keys, word) in [("S-o ' S-b r i e n", "O'Brien"), ("S-d ' S-a n g e l o", "D'Angelo"), ("S-j a m e s '", "James'"), ("S-d o g s '", "Dogs'")] {
+            let mut e = apos_other(at);
+            assert_eq!(run(&mut e, &format!("{keys} Enter")).commit, word, "{at:?}");
+            run(&mut e, keys);
+            assert_eq!(e.reset(ResetMode::Commit).commit, word, "{at:?}: reset");
+            run(&mut e, &format!("{keys} _"));
+            assert_eq!(e.syllables(), [format!("_punct_{word}")], "{at:?}: Space");
+        }
+        let mut e = apos_other(at);
+        e.set_space_behavior(1).unwrap().unwrap();
+        assert_eq!(run(&mut e, "S-j a m e s ' _").commit, "James' ", "{at:?}: commit mode");
+    }
+}
+
+/// Where a plain `'` types `、` it still does after an English word, whatever comes next.
+#[test]
+fn where_the_apostrophe_is_a_pause_it_still_lists_words() {
+    for (scheme, layout) in PAUSE {
+        for space in 0..3 {
+            let fresh = || {
+                let mut e = apos(scheme, layout);
+                e.set_space_behavior(space).unwrap().unwrap();
+                e
+            };
+            let at = format!("({scheme}, {layout}) space {space}");
+            for (keys, text) in [
+                ("S-m a c ' S-w i n d o w s", "Mac、Windows"),
+                ("S-a S-p S-i ' y 9 4", "API、在"),
+                ("S-a S-p S-i ' g 4", "API、是"),
+                ("S-a S-p S-i ' g j _", "API、書"),
+                ("S-a S-p S-i ' r u 8 _", "API、家"),
+                ("S-a S-p S-i ' e p _", "API、跟"),
+                ("S-a S-p S-i ' 1 8 _", "API、吧"),
+                ("S-a S-p S-i ' 5 _", "API、之"),
+                ("S-a S-p S-i ' 1 0 0", "API、100"),
+                ("S-a S-p S-i ' 3", "API、"), // a tone key behind a finished unit does nothing, here as behind any mark
+                ("S-a S-p S-i '", "API、"),
+                ("S-w i n 1 1 ' S-m a c o s", "Win11、macOS"),
+                ("S-a S-p S-i ' '", "API、、"),
+            ] {
+                let mut e = fresh();
+                assert_eq!(sent(&mut e, &format!("{keys} Enter")), text, "{at}: {keys}");
+                let mut e = fresh();
+                let before = sent(&mut e, keys);
+                assert_eq!(before + &e.reset(ResetMode::Commit).commit, text, "{at}: {keys}, reset");
+            }
+            let mut e = fresh();
+            run(&mut e, "S-a S-p S-i '");
+            assert_eq!(numpad(&mut e, '1').preedit, "API、1", "{at}");
+            assert_eq!(e.syllables(), ["_punct_API", "_punct_、", "_punct_1"], "{at}");
+            // Down opens the list of the mark, as it does behind any other.
+            let mut e = fresh();
+            let o = run(&mut e, "S-a S-p S-i ' Down");
+            assert!(o.preedit == "API、" && o.candidates.first().map(String::as_str) == Some("、"), "{at}: {} {:?}", o.preedit, o.candidates);
+            assert_eq!(e.syllables(), ["_punct_API", "_punct_、"], "{at}");
+            // The run opened in the ASCII state keeps its text.
+            let mut e = fresh();
+            e.set_ascii(true).unwrap();
+            run(&mut e, "S-a S-p S-i '");
+            assert_eq!(e.syllables(), ["_punct_API", "_punct_'"], "{at}");
+        }
+        let mut e = apos(scheme, layout);
+        e.set_space_behavior(1).unwrap().unwrap();
+        assert_eq!(run(&mut e, "S-c h a t g p t _").commit, "Chatgpt ", "commit mode sends the word as typed");
+        assert_eq!(run(&mut e, "S-c h a t g p t ' _").commit, "Chatgpt、 ");
+        assert_eq!(run(&mut e, "S-a S-p S-i ' _").commit, "API、 ");
+        e.set_space_behavior(2).unwrap().unwrap();
+        assert_eq!(run(&mut e, "S-a S-p S-i ' _").preedit, "API、 ");
+    }
+}
+
+/// The symbol keys of a digit and the apostrophe itself are no letters: the run ends there, as it always did.
+#[test]
+fn only_a_letter_takes_an_apostrophe() {
+    for at in PAUSE.iter().map(|&(s, l)| (s, l, 0)).chain(OTHER) {
+        for keys in ["S-w i n 1 1", "S-a -", "S-a '"] {
+            let mut e = apos_other(at);
+            run(&mut e, keys);
+            let o = run(&mut e, "'");
+            assert_eq!(fields(&o), (0, 0), "{at:?} {keys}: {}", o.preedit);
+        }
+    }
+}
+
+/// The three splits end a run that a revert opened, so the next run of the composition is no such run: Esc takes it off and gives no Zhuyin.
+#[test]
+fn a_split_leaves_nothing_of_the_revert() {
+    for split in ["g j _", "g 4", "y 9 4"] {
+        let mut e = apos(0, 1);
+        assert!(e.set_mixed_words("k\tㄕㄨ\tK書\t1\n"));
+        run(&mut e, "d o n '");
+        let o = run(&mut e, split);
+        assert!(e.english_split() && fields(&o) == (0, 0) && o.preedit.starts_with("don、") && e.syllables().len() == 3, "{split}: {} {:?}", o.preedit, e.syllables());
+        let shown = o.preedit;
+        // The next run is one that Shift opened: its upper-case letters and the closing key split it (§4.3), which a reverted run never does.
+        run(&mut e, "S-k g j _");
+        assert!(e.english_split() && e.syllables()[3..] == ["_punct_K", "ㄕㄨ"], "{split}: {:?}", e.syllables());
+        assert_eq!(run(&mut e, "BS BS").preedit, shown, "{split}");
+        let o = run(&mut e, "S-r u p");
+        assert_eq!(o.preedit, format!("{shown}Rup"));
+        let o = run(&mut e, "Esc");
+        assert!(o.preedit == shown && e.english_record().is_empty(), "{split}: {}", o.preedit);
+        // Down on the token: no Chinese item is left to it by the revert.
+        let o = run(&mut e, "Home Right Down");
+        assert_eq!(o.candidates, ["don", "Don", "DON"], "{split}");
+    }
+}
+
+#[test]
+fn an_apostrophe_at_the_run_limit_ends_the_run() {
+    let letters = |n: usize| format!("S-a {}", "b ".repeat(n - 1));
+    let word = |n: usize| format!("A{}", "b".repeat(n - 1));
+    for (scheme, layout) in [(0, 0), (0, 1)] {
+        let mut e = apos(scheme, layout);
+        run(&mut e, &letters(ENGLISH_RUN_MAX - 1));
+        let o = run(&mut e, "'");
+        assert_eq!(fields(&o), (0, ENGLISH_RUN_MAX as u32), "the 32nd character");
+        let mut e = apos(scheme, layout);
+        run(&mut e, &letters(ENGLISH_RUN_MAX));
+        let o = run(&mut e, "'");
+        assert!(fields(&o) == (0, 0) && e.syllables()[0] == format!("_punct_{}", word(ENGLISH_RUN_MAX)), "{:?}", e.syllables());
+        assert_eq!(o.preedit, format!("{}{}", word(ENGLISH_RUN_MAX), if layout == 1 { '、' } else { '‘' }));
+    }
+}
+
+#[test]
+fn an_apostrophe_and_the_lower_first_letter() {
+    for (scheme, layout) in [(0, 0), (0, 1)] {
+        let mut e = apos(scheme, layout);
+        e.set_english_lower_first(true).unwrap();
+        assert_eq!(run(&mut e, "S-w h e r e ' s Enter").commit, "where's");
+    }
+    let mut e = apos(0, 0);
+    e.set_english_lower_first(true).unwrap();
+    assert_eq!(run(&mut e, "S-o ' S-b r i e n Enter").commit, "O'Brien");
+    let mut e = apos(0, 1);
+    e.set_english_lower_first(true).unwrap();
+    assert_eq!(run(&mut e, "S-m a c ' S-w i n d o w s Enter").commit, "mac、windows");
+    assert_eq!(run(&mut e, "S-m a c ' g j _ Enter").commit, "mac、書");
+}
+
+#[test]
+fn deleting_and_cancelling_a_word_with_an_apostrophe() {
+    for (scheme, layout) in [(0, 0), (0, 1)] {
+        let mut e = apos(scheme, layout);
+        run(&mut e, "j i 3 S-w h e r e ' s");
+        assert_eq!(e.key(OPTION_BACKSPACE).unwrap().preedit, "我", "the whole word");
+        run(&mut e, "S-w h e r e ' s _");
+        assert_eq!(e.key(OPTION_BACKSPACE).unwrap().preedit, "我", "the token");
+        run(&mut e, "S-a / d o n ' t");
+        assert_eq!(e.key(OPTION_BACKSPACE).unwrap().preedit, "我A/");
+        // Esc: `'` is no Zhuyin key, so there is nothing to give back.
+        let mut e = apos(scheme, layout);
+        assert_eq!(run(&mut e, "d o n ' t").preedit, "don't");
+        let o = run(&mut e, "Esc");
+        assert!(o.preedit.is_empty() && e.english_record().is_empty() && is_empty(&mut e), "{}", o.preedit);
+    }
+}
+
+/// The word, the `、` and the syllable go out in one piece where the composition is full.
+#[test]
+fn an_apostrophe_at_the_unit_limit() {
+    for (keys, tail) in [
+        ("S-a b ' _", "Ab、"),
+        ("S-a b ' g 4", "Ab、是"),
+        ("S-a b ' y 9 4", "Ab、在"),
+        ("S-a b ' g j _", "Ab、書"),
+        ("S-a S-p S-i ' 3", "API、"),
+    ] {
+        let mut e = apos(0, 1);
+        let marks = nearly_full(&mut e);
+        let all = run_all(&mut e, keys);
+        let (last, before) = all.split_last().unwrap();
+        assert!(before.iter().all(|o| o.commit.is_empty()), "{keys}");
+        assert!(last.commit == format!("{marks}{tail}") && last.preedit.is_empty(), "{keys}: {}", last.commit);
+        assert!(is_empty(&mut e));
+    }
+}
+
+/// The row of an open run is for letters only, and comes back with them.
+#[test]
+fn an_apostrophe_takes_the_row_of_the_run_away() {
+    for (scheme, layout) in [(0, 0), (0, 1)] {
+        let mut e = lm_eng();
+        e.set_key_scheme(scheme).unwrap();
+        e.set_punct_layout(layout).unwrap();
+        assert!(!run(&mut e, "S-w i n").candidates.is_empty(), "premise: the word has a row");
+        assert!(run(&mut e, "'").candidates.is_empty());
+        assert!(run(&mut e, "s").candidates.is_empty());
+        assert!(!run(&mut e, "BS BS").candidates.is_empty());
+    }
+}
+
+/// docs/spec/user-words.md: a mark that holds an English word is no word to add, with an apostrophe in it or not.
+#[test]
+fn a_word_with_an_apostrophe_is_not_marked_as_a_user_word() {
+    let mut e = lm_eng();
+    e.set_punct_layout(1).unwrap();
+    let dir = tmp_dir("apostrophe-mark");
+    e.learning_open(&dir).unwrap();
+    assert_eq!(e.user_words_open(&dir), None);
+    e.set_user_word_marking(true);
+    run(&mut e, "j i 3 S-w h e r e ' s _");
+    let left = Key { kind: KeyKind::Left, ch: '\0', modifiers: MOD_SHIFT };
+    e.key(left).unwrap();
+    assert!(e.key(left).unwrap().user_word_marking, "premise: something is marked");
+    let o = run(&mut e, "Enter");
+    assert!(o.user_word_result == Some(MarkedWord::Invalid) && o.preedit == "我Where's", "{:?} {}", o.user_word_result, o.preedit);
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
 }

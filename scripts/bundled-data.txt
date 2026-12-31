@@ -7,7 +7,7 @@
 # Lines starting with # and empty lines are skipped.
 #
 # The always-on lexicon. names-add.tsv: the always-on common proper nouns (docs/spec/lexicon-and-packs.md §1.1, §3); the core fails to start without
-# it. lexicon-core.sjlx, predidx-core.sjpi and packs-default.sjpk are built from these files by the evaluation CLI at package time
+# it. lexicon-core.sjlx, predidx-core.sjpi, packs-default.sjpk and load-derived.sjld are built from these files by the evaluation CLI at package time
 # (docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5, docs/spec/pack-layer-binary.md §6), so they are not listed.
 lexicon	data/lexicon/bopomola-data.txt
 lexicon	data/lexicon/overlay-add.tsv

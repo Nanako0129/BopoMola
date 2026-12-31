@@ -23,6 +23,7 @@ CI_YML_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SIGN_PS1_PATH = REPO_ROOT / "scripts" / "windows" / "sign-windows.ps1"
 TEST_SIGN_PS1_PATH = REPO_ROOT / "scripts" / "windows" / "test-sign-windows.ps1"
 LAUNCHER_JAVA_PATH = REPO_ROOT / "scripts" / "windows" / "JsignNameLauncher.java"
+UPDATER_RS_PATH = REPO_ROOT / "windows" / "settings" / "src" / "updater.rs"
 CI_CHANGES_PATH = REPO_ROOT / "scripts" / "ci-changes.sh"
 MAKEFILE_PATH = REPO_ROOT / "Makefile"
 
@@ -34,6 +35,252 @@ PINNED_UPLOAD = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0
 PINNED_DOWNLOAD = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
 PINNED_RUST = "dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067"
 FULL_SHA_USES_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+def strip_rust_comments(src: str) -> str:
+    """Strip Rust `//` line comments and nested `/* ... */` block comments outside strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        # Raw string literal: r"..." or r#"..."# (preceded by non-identifier char).
+        if ch == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                hashes = j - (i + 1)
+                end_marker = '"' + ("#" * hashes)
+                end_idx = src.find(end_marker, j + 1)
+                if end_idx == -1:
+                    raise ValueError("unterminated Rust raw string literal")
+                out.append(src[i : end_idx + len(end_marker)])
+                i = end_idx + len(end_marker)
+                continue
+        # Normal string literal.
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated Rust string literal")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Line comment.
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        # Block comment (supports Rust nesting).
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth != 0:
+                raise ValueError("unterminated Rust block comment")
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_rust_allowed_signer_pins(src: str) -> list[str]:
+    """Extract lowercase 64-hex SHA-256 digests from `pub const ALLOWED_SIGNER_CERT_SHA256`."""
+    clean = strip_rust_comments(src)
+    matches = list(
+        re.finditer(
+            r"\bpub\s+const\s+ALLOWED_SIGNER_CERT_SHA256\s*:\s*&\s*\[\s*\[\s*u8\s*;\s*32\s*\]\s*\]\s*=\s*&\s*\[",
+            clean,
+        )
+    )
+    if len(matches) != 1:
+        raise ValueError(f"expected 1 ALLOWED_SIGNER_CERT_SHA256 definition, found {len(matches)}")
+    open_idx = matches[0].end() - 1
+    depth = 0
+    close_idx = -1
+    for idx in range(open_idx, len(clean)):
+        if clean[idx] == "[":
+            depth += 1
+        elif clean[idx] == "]":
+            depth -= 1
+            if depth == 0:
+                close_idx = idx
+                break
+    if close_idx == -1:
+        raise ValueError("unterminated ALLOWED_SIGNER_CERT_SHA256 slice")
+    tail = clean[close_idx + 1 :].lstrip()
+    if not tail.startswith(";"):
+        raise ValueError("expected ';' after ALLOWED_SIGNER_CERT_SHA256 slice")
+
+    slice_body = clean[open_idx + 1 : close_idx]
+    entry_re = re.compile(r"\[([^\[\]]+)\]")
+    entries = list(entry_re.finditer(slice_body))
+    if not entries:
+        raise ValueError("ALLOWED_SIGNER_CERT_SHA256 must contain at least one cert entry")
+    leftover = entry_re.sub("", slice_body)
+    if re.fullmatch(r"[\s,]*", leftover) is None:
+        raise ValueError(f"unexpected unparsed tokens in ALLOWED_SIGNER_CERT_SHA256: {leftover.strip()!r}")
+
+    pins: list[str] = []
+    for idx, entry_m in enumerate(entries):
+        raw_items = entry_m.group(1).split(",")
+        # Allow a single optional trailing comma, but reject empty middle slots like `0x01,,0x02`.
+        while raw_items and not raw_items[-1].strip():
+            raw_items.pop()
+        tokens = [tok.strip() for tok in raw_items]
+        if len(tokens) != 32:
+            raise ValueError(f"ALLOWED_SIGNER_CERT_SHA256[{idx}] must have 32 bytes, got {len(tokens)}")
+        buf = bytearray()
+        for tok in tokens:
+            if re.fullmatch(r"0x[0-9a-fA-F]{2}", tok) is None:
+                raise ValueError(f"unexpected byte literal {tok!r} in ALLOWED_SIGNER_CERT_SHA256[{idx}]")
+            buf.append(int(tok, 16))
+        pins.append(buf.hex())
+    if len(pins) != len(set(pins)):
+        raise ValueError("duplicate digests in ALLOWED_SIGNER_CERT_SHA256")
+    return pins
+
+
+def strip_powershell_comments(src: str) -> str:
+    """Strip PowerShell `<# ... #>` block comments and `# ...` line comments outside quoted strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        # Single-quoted string ('' escapes a literal single quote).
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "'":
+                    if j + 1 < n and src[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated PowerShell single-quoted string")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Double-quoted string (` escapes the next char).
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if src[j] == "`":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated PowerShell double-quoted string")
+            out.append(src[i:j])
+            i = j
+            continue
+        # Block comment `<# ... #>`.
+        if ch == "<" and i + 1 < n and src[i + 1] == "#":
+            end_idx = src.find("#>", i + 2)
+            if end_idx == -1:
+                raise ValueError("unterminated PowerShell block comment")
+            out.append(" ")
+            i = end_idx + 2
+            continue
+        # Line comment `# ...`.
+        if ch == "#":
+            i += 1
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_powershell_allowed_signer_pins(src: str) -> list[str]:
+    """Extract lowercase 64-hex SHA-256 digests from `$allowedSignerSha256 = @(...)`."""
+    clean = strip_powershell_comments(src)
+    assigns = re.findall(r"(?i)\$allowedSignerSha256\s*(?:\+?=)", clean)
+    if len(assigns) != 1:
+        raise ValueError(f"expected exactly 1 assignment to $allowedSignerSha256, found {len(assigns)}")
+    if re.search(r"(?i)\$allowedSignerSha256\s*\.\s*Add", clean):
+        raise ValueError("unexpected mutation method on $allowedSignerSha256")
+    m = re.search(r"(?i)\$allowedSignerSha256\s*=\s*@\(", clean)
+    if m is None:
+        raise ValueError("$allowedSignerSha256 = @(...) not found")
+    # Walk to matching closing ')' outside quotes.
+    i = m.end()
+    n = len(clean)
+    depth = 1
+    close_idx = -1
+    while i < n:
+        ch = clean[i]
+        if ch == "'":
+            i += 1
+            while i < n:
+                if clean[i] == "'":
+                    if i + 1 < n and clean[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if clean[i] == "`":
+                    i += 2
+                    continue
+                if clean[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close_idx = i
+                break
+        i += 1
+    if close_idx == -1:
+        raise ValueError("unterminated $allowedSignerSha256 = @(...)")
+
+    inner = clean[m.end() : close_idx]
+    tokens = [tok.strip() for tok in re.split(r"[\s,]+", inner) if tok.strip()]
+    if not tokens:
+        raise ValueError("$allowedSignerSha256 must contain at least one digest")
+    pins: list[str] = []
+    for tok in tokens:
+        tm = re.fullmatch(r"['\"]([0-9a-f]{64})['\"]", tok)
+        if tm is None:
+            raise ValueError(f"invalid SHA-256 entry {tok!r} in $allowedSignerSha256")
+        pins.append(tm.group(1))
+    if len(pins) != len(set(pins)):
+        raise ValueError("duplicate digests in $allowedSignerSha256")
+    return pins
 
 
 def load_yaml(path: pathlib.Path) -> dict:
@@ -1054,6 +1301,19 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertNotIn("-ProgramName", verify_lines[0])
         self.assertIn("$finalSignVerify.ToArray()", verify_lines[1])
         self.assertIn("-ProgramName $env:SHANJIE_PRODUCT_NAME", verify_lines[1])
+        # S8-SEC-05: Step V1 verifies both final setup.exe leaf signer cert SHA-256 against ALLOWED_SIGNER_CERT_SHA256.
+        self.assertIn("3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95", v1_run)
+        self.assertIn("Get-AuthenticodeSignature", v1_run)
+        self.assertIn("GetCertHashString('SHA256')", v1_run)
+        self.assertIn("bopomola-$v-x64-setup.exe", v1_run)
+        self.assertIn("bopomola-$v-arm64-setup.exe", v1_run)
+        # S8-SEC-03: build-windows keeps wintrust.dll in $forbiddenNet with shanjie-settings.exe-only exemption.
+        bw_run = "\n".join(str(s.get("run", "")) for s in self.release["jobs"]["build-windows"]["steps"])
+        self.assertIn("'wintrust.dll'", bw_run)
+        self.assertIn(
+            "if ($name -ceq 'shanjie-settings.exe' -and ($d -eq 'winhttp.dll' -or $d -eq 'wintrust.dll')) { continue }",
+            bw_run,
+        )
 
         # ci.yml windows job must install pinned Microsoft JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
         win_steps = self.ci["jobs"]["windows"]["steps"]
@@ -1119,6 +1379,77 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         ):
             self.assertIn(token, self.launcher_java, f"JsignNameLauncher.java missing required invariant {token!r}")
         self.assertNotIn("WIN_SIGN_STOREPASS", self.launcher_java)
+
+    def test_allowed_signer_cert_sha256_parity_between_updater_rs_and_release_yml(self) -> None:
+        rust_pins = extract_rust_allowed_signer_pins(UPDATER_RS_PATH.read_text(encoding="utf-8"))
+        sw_steps = self.release["jobs"]["sign-windows"]["steps"]
+        v1 = next(s for s in sw_steps if s.get("id") == "verify-and-stage")
+        release_pins = extract_powershell_allowed_signer_pins(str(v1.get("run", "")))
+
+        # Single-source parity: exact set and order equality between updater.rs and release.yml.
+        self.assertEqual(
+            release_pins,
+            rust_pins,
+            "release.yml $allowedSignerSha256 must match windows/settings/src/updater.rs ALLOWED_SIGNER_CERT_SHA256 exactly",
+        )
+        self.assertIn(
+            "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95",
+            rust_pins,
+        )
+
+    def test_allowed_signer_cert_sha256_extractors_handle_comments_and_reject_tampering(self) -> None:
+        p1 = "3b52bb5bc1643076f8e7ea4fe2db3a5b0aeb43ebb028fdb590decf2f9626bb95"
+        p2 = "11" * 32
+        rust_bytes_1 = ", ".join(f"0x{b:02x}" for b in bytes.fromhex(p1))
+        rust_bytes_2 = ", ".join(f"0x{b:02x}" for b in bytes.fromhex(p2))
+
+        # PowerShell: `# comment (v1.4.0)` before/after entries and `<# block (comment) #>` never truncate `@(...)`.
+        ps_with_comments = (
+            "$allowedSignerSha256 = @(\n"
+            "  # active cert (v1.4.0)\n"
+            f"  '{p1}', # current leaf (valid 2026-2027)\n"
+            "  <# planned rotation (v1.5.0) #>\n"
+            f"  '{p2}' # next leaf (pending)\n"
+            ")\n"
+        )
+        self.assertEqual(extract_powershell_allowed_signer_pins(ps_with_comments), [p1, p2])
+
+        # PowerShell: `$allowedSignerSha256 += '...'` or a second assignment must be rejected.
+        ps_append = f"$allowedSignerSha256 = @(\n  '{p1}'\n)\n$allowedSignerSha256 += '{p2}'\n"
+        with self.assertRaises(ValueError):
+            extract_powershell_allowed_signer_pins(ps_append)
+        ps_reassign = f"$allowedSignerSha256 = @('{p1}')\n$allowedSignerSha256 = @('{p2}')\n"
+        with self.assertRaises(ValueError):
+            extract_powershell_allowed_signer_pins(ps_reassign)
+
+        # Rust: `// ... ];` line comment and `/* [PIN2], */` block comment are stripped before parsing.
+        rust_with_comments = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            "    // active cert (note: ]; in comment must not end slice)\n"
+            f"    [{rust_bytes_1}],\n"
+            f"    /* commented out cert: [{rust_bytes_2}], */\n"
+            "];\n"
+        )
+        self.assertEqual(extract_rust_allowed_signer_pins(rust_with_comments), [p1])
+
+        # Rust: two valid entries parse in exact order.
+        rust_two = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            f"    [{rust_bytes_1}],\n"
+            f"    [{rust_bytes_2}],\n"
+            "];\n"
+        )
+        self.assertEqual(extract_rust_allowed_signer_pins(rust_two), [p1, p2])
+
+        # Rust: bare const identifier outside `[...]` must be rejected (no silent ignore).
+        rust_bare_ident = (
+            "pub const ALLOWED_SIGNER_CERT_SHA256: &[[u8; 32]] = &[\n"
+            f"    [{rust_bytes_1}],\n"
+            "    SECOND_CERT,\n"
+            "];\n"
+        )
+        with self.assertRaises(ValueError):
+            extract_rust_allowed_signer_pins(rust_bare_ident)
 
     # ---- REL-WINFEED-UBUNTU-1: sign-windows-feed on ubuntu-24.04 with OpenSSL 3 + memfd ----
     def test_sign_windows_feed_ubuntu_structure_and_isolation(self) -> None:
@@ -1263,7 +1594,36 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 )
                 self.assertEqual(ver_res.returncode, 0, f"{name}: {ver_res.stderr!r}")
 
-            # (b) Verify-only extracted `Verify the signature with OpenSSL` step against V100 vector (updater.rs:1418-1422).
+            # (b) Verify-only extracted `Verify the signature with OpenSSL` step against 4-line M2 vector (updater.rs),
+            # and verify legacy 3-line V100 manifest is rejected now that sha256_arm64 is mandatory (S8-SEC-02).
+            m2_dir = pathlib.Path(tmp) / "m2"
+            (m2_dir / "feed-body").mkdir(parents=True)
+            (m2_dir / "windows-feed").mkdir(parents=True)
+            m2_body = (
+                "format=shanjie-windows-update-v1\n"
+                "version=2.0.1\n"
+                "sha256_x64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+                "sha256_arm64=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+            )
+            m2_sig = "zGb99d59jQqE94m5vq4Tnjmy8qfVHMlS/q4XOZFXiqoqlVFmqAbBFgFOokx6nK64B7L2Zm2yWt1krluRe8yuDA=="
+            m2_pub = "fjuYpRHh1M3tlF9pTaEL0DEyB6/BnkZ640Fw7W3o7qY="
+            (m2_dir / "feed-body" / "body.txt").write_text(m2_body, encoding="ascii")
+            m2_manifest = m2_body + f"ed25519={m2_sig}\n"
+            (m2_dir / "windows-feed" / "windows-update.txt").write_text(m2_manifest, encoding="ascii")
+            m2_out = m2_dir / "github_output.txt"
+            m2_out.write_text("", encoding="ascii")
+            base_env = {"PATH": os.environ["PATH"], "HOME": tmp}
+            res = run_bash(
+                verify_run,
+                {**base_env, "RUNNER_TEMP": str(m2_dir), "FEED_PUBLIC_KEY": m2_pub, "GITHUB_OUTPUT": str(m2_out)},
+            )
+            self.assertEqual(res.returncode, 0, f"M2 verify failed: {res.stderr}")
+            self.assertEqual(
+                m2_out.read_text(encoding="ascii").splitlines(),
+                [f"manifest-sha256={hashlib.sha256(m2_manifest.encode('ascii')).hexdigest()}"],
+            )
+
+            # Legacy 3-line V100 manifest must be rejected by the 5-line check.
             v100_dir = pathlib.Path(tmp) / "v100"
             (v100_dir / "feed-body").mkdir(parents=True)
             (v100_dir / "windows-feed").mkdir(parents=True)
@@ -1275,22 +1635,17 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             v100_sig = "d006sHAaabNvEsF82RslL7aHmCfd2zGHXwDq92gt4ur68vjYEFvH8hCmmZXJ8glcCtLDYQWQsy8S66WZtcx2CA=="
             v100_pub = "lsKol8Y+PWZ1qCmwEtNjy2FZfuibIbBRWmu6LCwXXfc="
             (v100_dir / "feed-body" / "body.txt").write_text(v100_body, encoding="ascii")
-            v100_manifest = v100_body + f"ed25519={v100_sig}\n"
-            (v100_dir / "windows-feed" / "windows-update.txt").write_text(v100_manifest, encoding="ascii")
+            (v100_dir / "windows-feed" / "windows-update.txt").write_text(v100_body + f"ed25519={v100_sig}\n", encoding="ascii")
             v100_out = v100_dir / "github_output.txt"
             v100_out.write_text("", encoding="ascii")
-            base_env = {"PATH": os.environ["PATH"], "HOME": tmp}
             res = run_bash(
                 verify_run,
                 {**base_env, "RUNNER_TEMP": str(v100_dir), "FEED_PUBLIC_KEY": v100_pub, "GITHUB_OUTPUT": str(v100_out)},
             )
-            self.assertEqual(res.returncode, 0, f"V100 verify failed: {res.stderr}")
-            self.assertEqual(
-                v100_out.read_text(encoding="ascii").splitlines(),
-                [f"manifest-sha256={hashlib.sha256(v100_manifest.encode('ascii')).hexdigest()}"],
-            )
+            self.assertNotEqual(res.returncode, 0, "legacy 3-line manifest must be rejected")
+            self.assertEqual(v100_out.read_text(encoding="ascii"), "")
 
-            # (c) End-to-end extracted `Sign the manifest` -> `Verify the signature with OpenSSL` with FEED_TEST_SEED (updater.rs:1049).
+            # (c) End-to-end extracted `Sign the manifest` -> `Verify the signature with OpenSSL` with FEED_TEST_SEED.
             feed_seed = b"shanjie-win-update-feed-test-key"
             feed_seed_b64 = base64.b64encode(feed_seed).decode("ascii")
             fd = os.memfd_create("ed25519-pub", os.MFD_CLOEXEC)
@@ -1310,6 +1665,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 "format=shanjie-windows-update-v1\n"
                 "version=0.0.0\n"
                 "sha256_x64=5115555dfdc9f6a5c4a81d16379d5481da2fa877e0d2bfbcfea74a26bb2c9241\n"
+                "sha256_arm64=6226666eed0a7b6d5b92e27480e6592eb3b088f1e3c0cd0fb85b37cc3d0352ab\n"
             )
 
             e2e_dir = pathlib.Path(tmp) / "e2e"
@@ -1364,8 +1720,8 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             )
 
             # (d) Negative tests through extracted workflow scripts.
-            # 1. Reject non-manifest bodies (0x72, 0xaf82).
-            for tag, raw_body in (("vec2", b"\x72"), ("vec3", b"\xaf\x82")):
+            # 1. Reject non-manifest bodies (0x72, 0xaf82, and legacy 3-line body missing sha256_arm64).
+            for tag, raw_body in (("vec2", b"\x72"), ("vec3", b"\xaf\x82"), ("missing-arm64", v100_body.encode("ascii"))):
                 neg_dir = pathlib.Path(tmp) / f"neg-body-{tag}"
                 (neg_dir / "feed-body").mkdir(parents=True)
                 (neg_dir / "feed-body" / "body.txt").write_bytes(raw_body)
@@ -1523,7 +1879,9 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 "args = sys.argv[1:]\n"
                 "if args[:1] == ['release'] and 'download' in args:\n"
                 "    out = args[args.index('-O') + 1]\n"
-                "    pathlib.Path(out).write_text(os.environ['FAKE_SETUP_SHA256'] + '  setup.exe\\n', encoding='ascii')\n"
+                "    pat = args[args.index('-p') + 1]\n"
+                "    sha = os.environ['FAKE_SETUP_ARM64_SHA256'] if 'arm64' in pat else os.environ['FAKE_SETUP_X64_SHA256']\n"
+                "    pathlib.Path(out).write_text(sha + '  ' + pat.removesuffix('.sha256') + '\\n', encoding='ascii')\n"
                 "    sys.exit(0)\n"
                 "if args[:1] == ['api']:\n"
                 "    if '-X' in args and args[args.index('-X') + 1] == 'PUT':\n"
@@ -1577,14 +1935,16 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 else:
                     self.assertEqual(payload["sha"], main_mode)
 
-            # 2. windows-update.txt with existing main SHA and absent main.
+            # 2. windows-update.txt (4-line body + ed25519 signature) with existing main SHA and absent main.
             win_dir = tmp_path / "windows-feed"
             win_dir.mkdir()
-            setup_sha = "a" * 64
+            setup_x64_sha = "a" * 64
+            setup_arm64_sha = "b" * 64
             manifest = (
                 "format=shanjie-windows-update-v1\n"
                 "version=1.3.3\n"
-                f"sha256_x64={setup_sha}\n"
+                f"sha256_x64={setup_x64_sha}\n"
+                f"sha256_arm64={setup_arm64_sha}\n"
                 "ed25519=AAAA\n"
             ).encode("ascii")
             (win_dir / "windows-update.txt").write_bytes(manifest)
@@ -1597,9 +1957,11 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                     "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
                     "GITHUB_REF_NAME": "v1.3.3",
                     "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                    "WIN_ARM64_SETUP": "bopomola-1.3.3-arm64-setup.exe",
                     "TAGGED": main_mode,
                     "FAKE_MAIN_MODE": main_mode,
-                    "FAKE_SETUP_SHA256": setup_sha,
+                    "FAKE_SETUP_X64_SHA256": setup_x64_sha,
+                    "FAKE_SETUP_ARM64_SHA256": setup_arm64_sha,
                     "CAPTURE_PATH": str(capture_path),
                 }
                 proc = subprocess.run(["bash", "-c", winfeed_run], env=env, capture_output=True, text=True)
@@ -1612,6 +1974,26 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                     self.assertNotIn("sha", payload)
                 else:
                     self.assertEqual(payload["sha"], main_mode)
+
+            # Negative: mismatched sha256_arm64 against Release asset must fail without PUT.
+            capture_path.unlink(missing_ok=True)
+            bad_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(tmp_path),
+                "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                "GITHUB_REF_NAME": "v1.3.3",
+                "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                "WIN_ARM64_SETUP": "bopomola-1.3.3-arm64-setup.exe",
+                "TAGGED": "absent",
+                "FAKE_MAIN_MODE": "absent",
+                "FAKE_SETUP_X64_SHA256": setup_x64_sha,
+                "FAKE_SETUP_ARM64_SHA256": "c" * 64,
+                "CAPTURE_PATH": str(capture_path),
+            }
+            proc = subprocess.run(["bash", "-c", winfeed_run], env=bad_env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0, "mismatched sha256_arm64 must fail publish")
+            self.assertFalse(capture_path.exists())
 
     # ---- Encoding / BOM / LF / ASCII hygiene ----
     def test_file_encoding_and_line_endings(self) -> None:

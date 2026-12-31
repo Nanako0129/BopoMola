@@ -202,6 +202,11 @@ fn the_file_reads_like_the_layer_built_from_the_packs() {
             assert_same_answers(&built, read, built.base(), &format!("{name} {mode:?}"));
             assert!(built.legal() == read.legal(), "{name} {mode:?}: legal");
             assert_eq!(queries(&built, &t.toy.lm), queries(read, &t.toy.lm), "{name} {mode:?}");
+            // Of the reading order only the positions stay in the file: the second syllables, looked at for every entry an abbreviation passes, are on the heap.
+            let order = |c: &CappedLexicon| c.predict_index(&t.toy.lm).order_bytes()[1][0];
+            let positions = le64(&t.image, SEGS_AT + RX * 16 + 8) as usize;
+            assert!(positions > 0 && order(read).0 == "layer order", "{name}: premise");
+            assert_eq!(order(&built).1 - order(read).1, positions, "{name} {mode:?}: a table of the reading order is on the other side");
         }
     }
 }

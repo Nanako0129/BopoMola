@@ -8,5 +8,6 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_UPDATE_TEST").is_some() {
         println!("cargo:rerun-if-env-changed=SHANJIE_TEST_UPDATE_URL");
         println!("cargo:rerun-if-env-changed=SHANJIE_TEST_UPDATE_PUBKEY");
+        println!("cargo:rerun-if-env-changed=SHANJIE_TEST_UPDATE_ALLOW_UNSIGNED");
     }
 }

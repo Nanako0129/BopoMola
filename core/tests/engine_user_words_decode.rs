@@ -1450,19 +1450,25 @@ fn without_a_model_user_words_are_candidates() {
     assert_eq!(type_syls(&mut e, "ㄓㄨㄥ").preedit, "閱心中");
 }
 
-/// Hanyu Pinyin does not read them, in this version.
+/// Hanyu Pinyin reads user words and respects `set_learning_read(false)`.
 #[test]
 fn pinyin_is_unchanged() {
-    let run = |add: bool| {
+    let run = |add: bool, read: bool| {
         let d = dir();
         let mut e = open(Engine::with_lexicon(real().lex.clone(), Layout::Pinyin), &d);
         e.set_lm(real().lm.clone(), real().capped.clone());
         if add {
             e.user_word_add(R, W).unwrap();
         }
+        e.set_learning_read(read);
         "woyuexinhenhao".chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).collect::<Vec<_>>()
     };
-    assert!(run(false) == run(true));
+    let plain = run(false, true);
+    let with_user = run(true, true);
+    let hidden = run(true, false);
+    assert!(with_user != plain, "Pinyin must surface user words when learning_read is on");
+    assert!(with_user.last().unwrap().candidates.iter().any(|c| c.contains(W)), "expected {W} in Pinyin candidates");
+    assert!(hidden == plain, "Pinyin must hide user words when learning_read is off");
 }
 
 /// A new word the engine learned is hidden by the main rows of the lexicon only, with words of the user or without: a colloquial row of the same

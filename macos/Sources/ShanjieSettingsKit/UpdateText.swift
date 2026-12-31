@@ -11,10 +11,23 @@ public enum UpdateText {
     /// The system notification (docs/spec/install-and-update.md §3.8).
     public static func notificationTitle(_ v: String) -> String { "善解有新版本 \(v)" }
     public static let notificationBody = "按這裡更新；也可以從輸入選單更新。"
+    public static let notificationActionUpdateNow = "立即更新"
+    public static let notificationActionLater = "稍後"
     /// The 關於 page.
-    public static let autoCheckNote = "開著時每天最多連線一次，到 GitHub 讀取有沒有新版本；有新版本時，關於頁與輸入選單會顯示，按下才更新。"
+    public static let autoCheckNote = "開著時依下方檢查頻率到 GitHub 讀取有沒有新版本；有新版本時，關於頁與輸入選單會顯示，按下才更新。"
+    public static let checkIntervalTitle = "檢查頻率"
+    public static func checkIntervalLabel(_ interval: UpdateCheckInterval) -> String {
+        switch interval {
+        case .hourly: "每小時"
+        case .sixHours: "每 6 小時"
+        case .daily: "每天"
+        case .threeDays: "每 3 天"
+        case .weekly: "每週"
+        case .monthly: "每月"
+        }
+    }
     public static let notifyToggle = "有新版本時通知我"
-    public static let notifyNote = "每天提醒一次，直到更新。第一次會由系統詢問是否允許通知。"
+    public static let notifyNote = "同一版本每天最多提醒一次，直到更新。第一次會由系統詢問是否允許通知。"
     public static let permissionOff = "系統設定裡關閉了善解的通知"
     public static let openNotificationSettings = "打開通知設定"
 
