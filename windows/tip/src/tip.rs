@@ -15845,6 +15845,26 @@ mod tests {
             w.end();
         }
 
+        /// The App runs its message loop inside `UpdateUIElement` and a newer row is queued there: the timer that is set for it must outlive this tick.
+        #[test]
+        fn doorbell_a_row_queued_while_a_tick_draws_keeps_its_timer() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new().still_running();
+            let mgr = w.mgr();
+            let ui_gen = w.svc.presentation.borrow().generation();
+            assert!(w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show())))));
+            let (svc, again) = (w.svc.clone(), Cell::new(true));
+            *mgr.in_update.borrow_mut() = Some(Rc::new(move || {
+                if again.replace(false) {
+                    svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show()))));
+                }
+            }));
+            w.svc.poll_tick();
+            assert_eq!((mgr.updates.get(), w.row()), (1, (true, true)), "one is drawn, the newer one is due and has its timer");
+            *mgr.in_update.borrow_mut() = None;
+            w.end();
+        }
+
         #[test]
         fn doorbell_late_answers_are_drawn_at_once() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -15896,6 +15916,8 @@ mod tests {
 
         fn drawn_by_the_timer(w: &Waiting) {
             assert_eq!(w.row(), (true, true), "left to the timer");
+            // The next tick of the poll timer would draw the row too, and hide that the present timer is gone.
+            w.svc.kill_poll_timer_for_test();
             pump_thread_timers_until(|| !w.row().0, 2_000);
             assert!(!w.row().0, "which draws it");
         }
@@ -16697,6 +16719,31 @@ mod tests {
             assert!(unsafe { IsWindow(Some(app.0)) }.as_bool(), "nor destroyed");
         }
 
+        /// The number is now that of a doorbell window of another thread of the App: the right class, and still not ours.
+        #[test]
+        fn doorbell_a_window_of_another_thread_is_not_ours() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let w = Waiting::new();
+            crate::bell::destroy();
+            let (tell, told) = std::sync::mpsc::channel();
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let other = std::thread::spawn(move || {
+                crate::bell::ensure();
+                tell.send(bell_test::window().map(|w| w.0 as usize)).unwrap();
+                let _ = wait.recv();
+                crate::bell::destroy();
+            });
+            let theirs = HWND(told.recv().unwrap().expect("the other thread has a window") as *mut _);
+            bell_test::remember(theirs);
+            w.svc.poll_sync();
+            let made = bell_test::window();
+            drop(done);
+            other.join().unwrap();
+            assert!(made.is_some_and(|made| made != theirs), "this thread makes its own");
+            assert_eq!(bell_test::windows().as_slice(), made.as_slice());
+            w.end();
+        }
+
         /// An App's hook runs inside `CreateWindowExW`.
         #[test]
         fn doorbell_window_creation_reentered_leaves_at_most_one() {
@@ -16744,6 +16791,32 @@ mod tests {
                 assert_eq!(bell_test::windows().as_slice(), inner.get().as_slice());
                 w.end();
                 assert!(bell_test::windows().is_empty());
+            }
+        }
+
+        /// As above, but the window of the new activation cannot be made: the outer creation must not take that failure for its own mark.
+        #[test]
+        fn doorbell_creation_with_a_failed_restart_inside_leaves_no_window() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for hook in [&bell_test::BEFORE, &bell_test::AFTER] {
+                let w = Waiting::new();
+                crate::bell::destroy();
+                let (svc, ran) = (w.svc.clone(), Rc::new(Cell::new(false)));
+                let inside = ran.clone();
+                hook.set(Some(Rc::new(move || {
+                    svc.deactivate().unwrap();
+                    svc.active.set(true);
+                    svc.was_activated.set(true);
+                    svc.poller.borrow_mut().key_answered(true, false, client::now_ms(), 1, |_, _, _| {});
+                    bell_test::FAILS.set(bell_test::Fails::Pin);
+                    svc.poll_sync();
+                    bell_test::FAILS.set(bell_test::Fails::Nothing);
+                    inside.set(svc.poll_timer_armed.get());
+                })));
+                w.svc.poll_sync();
+                assert!(ran.get(), "the new activation waits, with the timer alone");
+                assert_eq!((bell_test::windows().len(), bell_test::window()), (0, None));
+                w.end();
             }
         }
 
