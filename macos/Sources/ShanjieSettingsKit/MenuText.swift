@@ -104,6 +104,10 @@ public enum MenuText {
     public static let unavailable = "選字記憶無法存檔"
     /// The name of an ⓘ for VoiceOver: a page has several, so each says what it is about.
     public static func infoLabel(_ topic: String) -> String { "\(topic)的說明" }
+    /// VoiceOver label for an app-profile remove button; appends the bundle ID when another listed app shares the same display name.
+    public static func removeAppProfileLabel(name: String, bundle: String, duplicateName: Bool) -> String {
+        duplicateName && name != bundle ? "移除 \(name)（\(bundle)）" : "移除 \(name)"
+    }
     /// The page of text behind the sample bar of the tint preview (docs/spec/macos-shell.md §8.7). Every line ends inside the preview, so none
     /// is cut through a character, and reaches past the bar in the middle on both sides.
     public static let tintPreviewLines = [

@@ -436,7 +436,9 @@ struct SettingsPageForm: View {
                         Text("在 App 裡打開善解選單，勾選「\(MenuText.appChat)」，就會列在這裡。")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        ForEach(appLabels.sorted(model.appProfiles), id: \.row.bundle) { item in
+                        let items = appLabels.sorted(model.appProfiles)
+                        let duplicateNames = Set(Dictionary(grouping: items, by: \.label.name).filter { $0.value.count > 1 }.keys)
+                        ForEach(items, id: \.row.bundle) { item in
                             HStack {
                                 Image(nsImage: item.label.icon).resizable().frame(width: Self.appIconSize, height: Self.appIconSize)
                                     .accessibilityHidden(true)
@@ -447,7 +449,11 @@ struct SettingsPageForm: View {
                                     .foregroundStyle(model.profileMode == .auto ? .secondary : .tertiary)
                                 Button { model.removeAppProfile(item.row.bundle) } label: { Image(systemName: "minus.circle") }
                                     .buttonStyle(.borderless)
-                                    .accessibilityLabel("移除 \(item.label.name)")
+                                    .accessibilityLabel(Text(verbatim: MenuText.removeAppProfileLabel(
+                                        name: item.label.name,
+                                        bundle: item.row.bundle,
+                                        duplicateName: duplicateNames.contains(item.label.name)
+                                    )))
                             }
                         }
                     }
