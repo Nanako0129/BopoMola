@@ -5,6 +5,7 @@ use crate::guard;
 use crate::layout_retry::{effective_preedit_plan, DocEditPlan};
 use crate::leftctx;
 use crate::privacy_gate;
+use crate::timing::session_site;
 use crate::tip::ApplyError;
 use shanjie_win_proto::Out;
 use std::borrow::Cow;
@@ -62,6 +63,145 @@ pub fn request(ctx: &ITfContext, tid: u32, flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     // SAFETY: `es` is a live COM object.
     let session_hr = unsafe { ctx.RequestEditSession(tid, &es, flags) }?;
     session_hr.ok()
+}
+
+/// `request` from one of the numbered places (`timing::session_site`). A build without `timing` has no use for the number: this is `request`.
+#[cfg(not(feature = "timing"))]
+#[inline(always)]
+pub fn request_at(_site: u64, ctx: &ITfContext, tid: u32, flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS, job: impl FnOnce(u32) -> Result<()> + 'static) -> Result<()> {
+    request(ctx, tid, flags, job)
+}
+
+/// `request` from one of the numbered places (`timing::session_site`), with events 110-112 (docs/spec/windows-tip.md §5.8). What it returns,
+/// what the job does and when it runs are those of `request`.
+#[cfg(feature = "timing")]
+pub fn request_at(site: u64, ctx: &ITfContext, tid: u32, flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS, job: impl FnOnce(u32) -> Result<()> + 'static) -> Result<()> {
+    let asked = trace::Asked::new(site);
+    let in_job = asked.clone();
+    let r = request(ctx, tid, flags, move |ec| {
+        let run = trace::Run::start(in_job);
+        let r = job(ec);
+        run.end(&r);
+        r
+    });
+    asked.returned(&r);
+    r
+}
+
+/// What `request_at` and the entry points of the text service write down in a build with `timing`; nothing of it decides anything.
+#[cfg(feature = "timing")]
+pub mod trace {
+    use crate::timing::{self, session_failure, session_origin, SessionTally};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use windows::Win32::Foundation::E_FAIL;
+    use windows_core::Result;
+
+    static TALLY: SessionTally = SessionTally::new();
+
+    thread_local! {
+        /// `session_origin` of the entry point that is running on this UI thread.
+        static ORIGIN: Cell<u64> = const { Cell::new(session_origin::OTHER) };
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The lines of this thread, for the tests: the test process has no timing file.
+        pub static LINES: std::cell::RefCell<Vec<(u32, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub fn emit(event: u32, a: u64, b: u64) {
+        #[cfg(test)]
+        LINES.with(|l| l.borrow_mut().push((event, a, b)));
+        timing::record(event, a, b);
+    }
+
+    /// Says what this text service was called for, until it is dropped. Calls nest (a key can move the focus): the innermost one counts.
+    #[must_use]
+    pub struct Origin(u64);
+
+    pub fn from(origin: u64) -> Origin {
+        Origin(ORIGIN.replace(origin))
+    }
+
+    impl Drop for Origin {
+        fn drop(&mut self) {
+            ORIGIN.set(self.0);
+        }
+    }
+
+    pub fn in_key() -> bool {
+        matches!(ORIGIN.get(), session_origin::KEY_DOWN | session_origin::TEST_KEY_DOWN | session_origin::KEY_UP)
+    }
+
+    /// One request, held by the asker and by the job.
+    pub struct Asked {
+        site: u64,
+        origin: u64,
+        at_us: u64,
+        ran: Cell<bool>,
+        returned: Cell<bool>,
+    }
+
+    impl Asked {
+        pub fn new(site: u64) -> Rc<Self> {
+            Rc::new(Self { site, origin: ORIGIN.get(), at_us: timing::now_us(), ran: Cell::new(false), returned: Cell::new(false) })
+        }
+
+        fn failed(&self, how: u64, hr: u32) {
+            emit(timing::EV_SESSION_FAILED, timing::pack_session_failed(self.site, self.origin, how), u64::from(hr));
+        }
+
+        pub fn returned(&self, r: &Result<()>) {
+            self.returned.set(true);
+            let how = timing::session_failed_how(self.ran.get(), r.is_ok());
+            if let (Some(how), Err(e)) = (how, r) {
+                self.failed(how, e.code().0 as u32);
+            }
+            if let Some((a, b)) = TALLY.asked(self.site, how.is_some()) {
+                emit(timing::EV_SESSION_TALLY, a, b);
+            }
+        }
+    }
+
+    /// The job, from its first statement on. A job that runs after the request returned says so, and has to report its own failure.
+    pub struct Run {
+        asked: Rc<Asked>,
+        late: bool,
+        /// A job that never gets to `end` panicked: `guard` makes that `E_FAIL`.
+        failure: Option<u32>,
+    }
+
+    impl Run {
+        pub fn start(asked: Rc<Asked>) -> Self {
+            asked.ran.set(true);
+            let late = asked.returned.get();
+            if late {
+                emit(timing::EV_SESSION_LATE, asked.at_us, timing::now_us());
+            }
+            Self { asked, late, failure: Some(E_FAIL.0 as u32) }
+        }
+
+        pub fn end(mut self, r: &Result<()>) {
+            self.failure = r.as_ref().err().map(|e| e.code().0 as u32);
+        }
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            if let (true, Some(hr)) = (self.late, self.failure) {
+                TALLY.failed_late(self.asked.site);
+                self.asked.failed(session_failure::JOB_FAILED, hr);
+            }
+        }
+    }
+
+    /// Event 111 of every site that has asked for a session.
+    pub fn flush_tally() {
+        for (a, b) in TALLY.lines() {
+            emit(timing::EV_SESSION_TALLY, a, b);
+        }
+    }
 }
 
 /// docs/spec/windows-tip.md §3.8: the underline attribute goes before `EndComposition`, on every path that ends a composition.
@@ -123,7 +263,7 @@ pub fn end_composition(ec: u32, c: &Comp) -> Result<()> {
 /// Ends `c` from outside an edit session (focus changes, `Deactivate`, a composition left behind by another owner).
 pub fn end_composition_later(tid: u32, c: Comp) {
     let ctx = c.ctx.clone();
-    let _ = request(&ctx, tid, ASYNC_WRITE, move |ec| end_composition(ec, &c));
+    let _ = request_at(session_site::END_COMPOSITION_LATER, &ctx, tid, ASYNC_WRITE, move |ec| end_composition(ec, &c));
 }
 
 fn set_selection(ec: u32, ctx: &ITfContext, r: &ITfRange) -> Result<()> {

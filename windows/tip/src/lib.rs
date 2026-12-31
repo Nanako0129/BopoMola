@@ -29,6 +29,8 @@ mod dll;
 mod display;
 #[cfg(windows)]
 mod doc;
+#[cfg(all(windows, feature = "timing"))]
+mod edit_probe;
 #[cfg(windows)]
 mod guard;
 #[cfg(windows)]
