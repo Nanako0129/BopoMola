@@ -497,7 +497,7 @@ elif args[:2] == ["release", "view"]:
 elif args[:2] == ["release", "download"]:
     pathlib.Path(value("-O")).write_bytes((release / value("-p")).read_bytes())
 elif args[:2] == ["release", "list"]:
-    print("v1.3.2\\nvchewing-dict-2\\nv1.3.1")
+    print("v1.3.2\\nvdata-2\\nv1.3.1")
 elif args[:2] == ["release", "create"]:
     notes = pathlib.Path(value("--notes-file")).read_text()
     (state / "create.json").write_text(json.dumps({{"args": args, "notes": notes}}))

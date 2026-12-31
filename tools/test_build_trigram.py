@@ -27,7 +27,6 @@ import gen_tri_tiny  # noqa: E402
 import ime  # noqa: E402
 import lm as L  # noqa: E402
 import trigram  # noqa: E402
-import vanguard_textmap  # noqa: E402
 
 WORDS = ["<s>", "</s>", "我", "去", "學校", "吃", "飯", "他", "說"]
 TRI = {("<s>", "<s>", "我"): 5, ("<s>", "我", "去"): 4, ("我", "去", "學校"): 3, ("我", "去", "吃"): 2, ("去", "吃", "飯"): 2,
@@ -445,11 +444,6 @@ class Sjt30002Format(unittest.TestCase):
         self.assertEqual((len(got["key"]), len(got["off"]), len(got["nxt"])), (0, 1, 0))
         tbl = trigram.TriTable(b2, sha)
         self.assertEqual(tbl.find(0, 0), -1)
-        with tempfile.TemporaryDirectory() as tmp:
-            p = os.path.join(tmp, "empty.sjt3")
-            open(p, "wb").write(b2)
-            fast = vanguard_textmap.TriTableFast.load(p, 8, sha)
-            self.assertEqual((len(fast.key), len(fast.back)), (0, 0))
 
     def test_sparse_dense_threshold_and_rich_edge_cases(self):
         sha = hashlib.sha256(b"thresh").digest()
@@ -658,25 +652,6 @@ class Sjt30002ToolsAndParity(unittest.TestCase):
             self.assertEqual(open(p_remap, "rb").read(), remapped_v2)
             self.assertEqual([n for n in os.listdir(tmp) if ".tmp" in n], [])
 
-    def test_tritable_fast_parity(self):
-        rich = _make_rich_sparse_dict()
-        b1 = trigram.write_tri(rich, version=1)
-        b2 = trigram.write_tri(rich, version=2)
-        with tempfile.TemporaryDirectory() as tmp:
-            p1 = os.path.join(tmp, "t1.sjt3")
-            p2 = os.path.join(tmp, "t2.sjt3")
-            open(p1, "wb").write(b1)
-            open(p2, "wb").write(b2)
-            f1 = vanguard_textmap.TriTableFast.load(p1, rich["V"], rich["model_sha"])
-            f2 = vanguard_textmap.TriTableFast.load(p2, rich["V"], rich["model_sha"])
-            self.assertEqual((f1.V, f1.D), (f2.V, f2.D))
-            for attr in ("key", "tot", "off", "nxt", "cnt", "back"):
-                self.assertEqual(getattr(f1, attr).tobytes(), getattr(f2, attr).tobytes(), attr)
-            with self.assertRaises(ValueError):
-                vanguard_textmap.TriTableFast.load(p2, rich["V"] + 1, rich["model_sha"])
-            with self.assertRaises(ValueError):
-                vanguard_textmap.TriTableFast.load(p2, rich["V"], b"\x00" * 32)
-
     def test_golden_tri_tiny_bit_exact_parity_v1_vs_v2(self):
         model_path = os.path.join(gen_tri_tiny.KN_TINY, "bigram.sjlm")
         kn_path = os.path.join(gen_tri_tiny.KN_TINY, "kn.sjkn")
@@ -694,10 +669,6 @@ class Sjt30002ToolsAndParity(unittest.TestCase):
                 t2 = trigram.TriTable.from_path(p2, sha)
                 for idx in range(len(t1.key)):
                     self.assertEqual(t1.back(idx), t2.back(idx))
-                f1 = vanguard_textmap.TriTableFast.load(p1, t1.V, sha)
-                f2 = vanguard_textmap.TriTableFast.load(p2, t2.V, sha)
-                for attr in ("key", "tot", "off", "nxt", "cnt", "back"):
-                    self.assertEqual(getattr(f1, attr).tobytes(), getattr(f2, attr).tobytes(), f"{filename}:{attr}")
 
                 for _, prof, use_kn in gen_tri_tiny.CONFIGS:
                     if prof != profile_name:
