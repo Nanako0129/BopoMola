@@ -7,6 +7,9 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
   - each of the 19 everyday full-width marks commits through its path;
   - Password: every key passes through; Password mid-composition clears it without committing;
   - Sensitive: types and picks without touching learning.tsv;
+  - switching to another input method commits what is on screen once, an unfinished syllable included; a field that becomes a
+    password field gets nothing; leaving the field commits once;
+  - a composition whose engine is gone and what the next key commits come as one commit;
   - the engine killed before a key: the key passes through, fcitx5 lives, typing comes back;
   - LINUX-WAKE-1: the median time from a key to its candidate row is under 20 ms, also after a reconnection (the poll timer alone
     needs at least 30); with the engine gone fcitx5 does not spin on the dead doorbell; reconnections leave no descriptor open;
@@ -255,6 +258,13 @@ def get_fcitx_config(uri):
 def set_fcitx_config(uri, mapping):
     body = GLib.Variant("a{sv}", {k: GLib.Variant("s", v) for k, v in mapping.items()})
     call(CTRL_PATH, CTRL_IFACE, "SetConfig", GLib.Variant("(sv)", (uri, body)))
+
+
+def switch_im(name):
+    """Switches the context focused last to `name`; the input method it has then."""
+    call(CTRL_PATH, CTRL_IFACE, "SetCurrentIM", GLib.Variant("(s)", (name,)))
+    pump(0.2)
+    return call(CTRL_PATH, CTRL_IFACE, "CurrentInputMethod", reply="(s)").unpack()[0]
 
 
 def parse_conf(path):
@@ -1380,6 +1390,100 @@ def marking_checks(c):
     clean()
 
 
+def settled(c, keys):
+    """Types `keys` into an empty composition and waits for the rerank, which may still change the text; what is on screen then."""
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    c.type(keys)
+    pump(0.8)
+    return c.preedit
+
+
+def switch_input_method_checks(c):
+    """docs/spec/linux.md §7.2, §7.5: what is on screen is committed once when the user switches to another input method, and never when the
+    field becomes a password field, which fcitx5 reports as a switch too."""
+    # SetCurrentIM is for the context focused last.
+    c.focus_out()
+    c.focus_in()
+
+    shown = settled(c, "hk4")
+    im = switch_im("keyboard-us")
+    check("switched away: what was on screen is committed once",
+          im == "keyboard-us" and len(shown) == 1 and c.commits == [shown] and c.preedit == "", repr((im, shown, c.commits, c.preedit)))
+    c.focus_out()
+    check("switched away, then FocusOut: it is not committed again", c.commits == [shown], repr((shown, c.commits)))
+    c.focus_in()
+    im = switch_im("bopomola")
+    check("switched back: nothing is on screen and nothing is committed", im == "bopomola" and c.preedit == "" and c.commits == [shown],
+          repr((im, c.preedit, c.commits)))
+    c.commits.clear()
+    c.type("g4")
+    c.press("Return")
+    got = "".join(c.commits)
+    check("switched back: what is typed does not follow the old composition", len(got) == 1, repr(got))
+
+    shown = settled(c, "hk4g")
+    im = switch_im("keyboard-us")
+    check("switched away with an unfinished syllable: it is committed with the rest",
+          im == "keyboard-us" and len(shown) == 2 and shown[1] == "ㄕ" and c.commits == [shown] and c.preedit == "", repr((im, shown, c.commits, c.preedit)))
+    switch_im("bopomola")
+
+    c.caps(CAP_SENSITIVE)
+    shown = settled(c, "hk4")
+    im = switch_im("keyboard-us")
+    check("switched away in a Sensitive field: it is committed once",
+          im == "keyboard-us" and len(shown) == 1 and c.commits == [shown] and c.preedit == "", repr((im, shown, c.commits, c.preedit)))
+    switch_im("bopomola")
+    c.caps(0)
+
+    # fcitx5 deactivates the input method while the context still has its old flags: a check of those alone would send the text into the field.
+    shown = settled(c, "hk4")
+    c.caps(CAP_PASSWORD)
+    in_password = (list(c.commits), c.preedit)
+    c.caps(0)
+    check("the field becomes a password field: nothing is committed, then or after it", shown != "" and in_password == ([], "") and c.commits == [],
+          repr((shown, in_password, c.commits)))
+
+    # fcitx5 commits it, not the addon.
+    shown = settled(c, "hk4")
+    c.focus_out()
+    pump(0.2)
+    check("FocusOut commits what was on screen once", shown != "" and c.commits == [shown], repr((shown, c.commits)))
+    c.focus_in()
+    c.press("Escape")
+    c.commits.clear()
+
+
+def ended_with_commit_checks(c):
+    """docs/spec/linux.md §7.2: the composition of `c` was in an engine that is gone, and another context has connected to the next one. The next key of
+    `c` ends the old composition and commits something itself: the app gets one commit. Hanyu Pinyin, where a mark is committed at once."""
+    old = snapshot(SETTINGS_CONF)[0].decode()
+    c.focus_in()
+    write_settings_conf("KeyScheme=2\nPrediction=0\nRerank=0\nLayout=3\n")
+    deadline = time.time() + 15.0
+    while settled(c, "ni") != "ni" and time.time() < deadline:
+        pump(0.35)
+    check("ended composition: ni is on screen", c.preedit == "ni" and c.commits == [], repr((c.preedit, c.commits)))
+    killed = kill_engines()
+    other = Client("kate")
+    ready = other.wait_ready(30)
+    check("ended composition: another context has a new engine and nothing is committed yet", bool(killed) and ready and c.commits == [],
+          repr((killed, ready, c.commits)))
+    handled, _ = c.press(",")
+    check("ended composition: it and the mark of the next key come as one commit", handled and c.commits == ["ni，"] and c.preedit == "",
+          repr((handled, c.commits, c.preedit)))
+    other.focus_out()
+    write_settings_conf(old)
+    deadline = time.time() + 15.0
+    while settled(c, "hk4g4") != "測試" and time.time() < deadline:
+        pump(0.35)
+    check("ended composition: the settings are back", c.preedit == "測試", repr(c.preedit))
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+
+
 def symbol_menu_checks(c):
     """SYMBOL-MENU-1 §4(4): verify default KeyScheme=2 S0 symbol menu over socket (` + 3 + 1 + Return, Esc, Ctrl+0),
     SymbolMenu=0 regression (`, Ctrl+0, Ctrl+1), KeyScheme=0 + SymbolMenu=1/0 hot-reload, and clean restore."""
@@ -1763,6 +1867,7 @@ def main():
         check(f"{event} mid-composition drops the core's composition", had and len(got) == 1, repr((had, got)))
     c.press("Escape")
     c.commits.clear()
+    switch_input_method_checks(c)
 
     full_width_checks(panel, c)
     cjk_spacing_checks(c)
@@ -1818,6 +1923,7 @@ def main():
     c.press("Escape")
     check("engine resumed: typing comes back (after the 10 s breaker)", c.wait_ready(30))
     typed_while_stopped_checks(c)
+    ended_with_commit_checks(c)
 
     # An engine that gives no doorbell (an older one, or one that could not attach it): the row comes at the poll timer. Under 20 ms there would
     # have been a doorbell; at sd-event's default accuracy of 250 ms the median is above 100.
