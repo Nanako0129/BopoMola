@@ -148,6 +148,16 @@ final class ClientAdapter: TextClient {
 
     func markedRange() -> NSRange { client?.markedRange() ?? NSRange(location: NSNotFound, length: 0) }
 
+    func moveCaret(to location: Int) -> Bool {
+        guard let client else { return false }
+        // An empty marked string replacing an empty document range moves the
+        // selection in NSTextView. Clients that ignore explicit replacement
+        // ranges must not receive an arrow from the wrong position.
+        client.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                             replacementRange: NSRange(location: location, length: 0))
+        return client.selectedRange() == NSRange(location: location, length: 0)
+    }
+
     func attributedSubstring(from range: NSRange) -> NSAttributedString? {
         client?.attributedSubstring(from: range)
     }

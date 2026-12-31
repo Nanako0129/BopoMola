@@ -532,6 +532,8 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 驗證（`SettingsTests`）：每個控制項改的是和選單同一個 store 與 setter（`testPredictionFromTheWindowReachesStoreAndMenu`、`testAbbreviationFromTheWindowReachesStoreAndMenuAndFollowsPrediction`、`testEnglishFromTheWindowReachesStoreAndMenu`、`testEnglishIsGreyedInTheEtenLayout`、英文三個選項的案例、`testRerankFromTheWindowReachesMenuAndFollowsDemote`、`testDemoteFromTheWindowReachesStoreAndMenu`、`testLayoutPickerCallsSelectLayout`、詞包案例、`testBackupSwitchAndClear`）、`testStatusRows`、`testExternalStateIsReadOnRequest`；選單改了 model 跟著變。自訂詞：`UserWordsModelTests`（輸入法那一端由測試扮演：文字與狀態表逐字比對、分頁、版本變動、交錯或晚到的頁與結果、逾時、回到前景、排隊與放棄的移除、列的識別、連點與按住、確認視窗的版本、「完成」等什麼、每一種結果的文字；帶出注音的整詞、逐字、使用者改過、過期與沒有回應）、`UserWordsSettingsTests`（真的核心與暫存資料夾：每個指令、舊版本不動檔案、每個顯示出來的按鈕都有用；加一個詞後標準與漢語拼音都打得出來；四種排列帶出的注音；檔案的預覽、換讀法、確認、過期的 token、超出上限；取消與斷線時面板關閉、讀到一半與留著的內容都清零；同時只有一個面板；FIFO、連結、資料夾、0 與 1 MiB＋1 位元組拒收）、`InspectModelTests`（問句與每一種回應的文字、關掉就清空、平均分配與放進一行、超出範圍的回應、真的核心的答案、「注音鍵」的開關）、`BopomofoInputTests`（兩種排列的 41 鍵對規格的表也對真的核心，自動空格、從中間改、復原、放行與收下的鍵）。畫面本身（在設定程式的 target，沒有測試）只能實機看。
 
+「一般 → 鍵盤」另有「方向鍵可移出組字區」（`compositionBoundaryNavigation` Bool，未存值預設關、改了下一鍵生效），標準／倚天排列啟用，雙拼／漢語拼音反灰並保留值。行為與 App 不支援時的處理見 `docs/spec/keys-and-composition.md` §4.1 規則 17。
+
 ### 9.4 輸入法與設定程式之間的協定
 
 - **傳輸**：兩條匿名 pipe，設定程式的 fd 0 是輸入法送來的事件、fd 1 是它送出的指令。每行一個 JSON 物件（UTF-8，以 `\n` 結尾）。行長上限：設定程式→輸入法 4 KiB（指令只有幾十位元組），輸入法→設定程式 256 KiB（診斷預覽最多 1000 行；自訂詞一頁 256 筆，最大約 44 KB；詞彙排序查詢最多 512 個候選，詞與讀音都是自訂詞能有的最長時約 119 KB）；超過就當協定錯誤（`LineSplitter`）。輸入法送出前先檢查：編不成 JSON（數字不是有限值）或超過行長上限的事件不送、連線不斷、記一行固定文字（`SettingsPipe.send`）。快照不會因為個別 App 設定太多而送不出去：超過上限時只帶放得下的前幾列（`SettingsHost.fitted`，一般約 5,600 列；保留小寫清單一律整份帶著，滿的時候約 17 KB，App 少約 400 列），視窗照常開；沒列出的設定照常生效，移除一列後會補上下一列。

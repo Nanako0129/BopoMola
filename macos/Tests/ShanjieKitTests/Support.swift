@@ -259,6 +259,12 @@ final class FakeClient: TextClient {
     /// Overrides for the left-context tests: no insertion point, or marked text left over.
     var selectedOverride: NSRange?
     var markedOverride: NSRange?
+    var caretMoves: [Int] = []
+    var acceptsCaretMove = true
+    func moveCaret(to location: Int) -> Bool {
+        caretMoves.append(location)
+        return acceptsCaretMove
+    }
     /// docs/spec/semantic-rerank.md §5.1: an app that answers attributedSubstring with this, whatever range was asked for.
     var replyOverride: String?
     /// s3b2: the line rectangle this client reports.

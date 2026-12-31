@@ -85,7 +85,7 @@ public final class SettingsHost {
             (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
             (.memePack, shell.memePackOn), (.medicalPack, shell.medicalPackOn), (.legalPack, shell.legalPackOn),
-            (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
+            (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly), (.compositionBoundaryNavigation, shell.compositionBoundaryNavigation),
             (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn),
             (.spacing, shell.spacingOn), (.candidateVertical, shell.candidateVertical), (.candidateForward, shell.candidateForward),
             (.userWordMarking, shell.userWordMarkingOn),
@@ -365,6 +365,7 @@ public final class SettingsHost {
         case .legalPack: shell.setLegalPack(on)
         case .astroPack: shell.setAstroPack(on)
         case .acgmemePack: shell.setAcgmemePack(on)
+        case .compositionBoundaryNavigation: shell.setCompositionBoundaryNavigation(on)
         case .shiftEnterCommitOnly: shell.setShiftEnterCommitOnly(on)
         case .shiftToggle: shell.applyShiftToggle(on)
         case .halfPunct: shell.applyHalfPunct(on)

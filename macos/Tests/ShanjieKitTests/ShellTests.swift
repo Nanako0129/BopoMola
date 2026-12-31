@@ -55,6 +55,138 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(c.client.text, "你好ㄅ你ㄇ")
     }
 
+    func testCompositionBoundaryNavigationRightAndPreference() {
+        let store = MemoryLayoutStore()
+        let shell = makeShell(store: store, english: MemoryEnglishStore(false))
+        let model = SettingsModel(shell: shell)
+        let c = Controller(shell)
+        let right = UInt16(kVK_RightArrow)
+        c.session.activate()
+        XCTAssertFalse(model.compositionBoundaryNavigation)
+        XCTAssertNil(store.compositionBoundaryNavigation)
+        XCTAssertFalse(c.press(right), "empty composition passes through")
+        c.type("su3cl3")
+        XCTAssertTrue(c.press(right), "off preserves the old boundary")
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertEqual(c.client.marked, "你好")
+        model.setCompositionBoundaryNavigation(true)
+        XCTAssertEqual(store.compositionBoundaryNavigation, true)
+        XCTAssertTrue(SettingsModel(shell: makeShell(store: store)).compositionBoundaryNavigation)
+        XCTAssertFalse(c.press(right), "outward arrow commits and passes on")
+        XCTAssertEqual(c.client.text, "你好")
+        XCTAssertEqual(c.client.marked, "")
+        XCTAssertFalse(c.panel.visible)
+        model.setCompositionBoundaryNavigation(false)
+        XCTAssertEqual(store.compositionBoundaryNavigation, false)
+        c.type("su3cl3")
+        XCTAssertTrue(c.press(right), "off preserves the old boundary")
+        XCTAssertEqual(c.client.text, "你好")
+        XCTAssertEqual(c.client.marked, "你好")
+        XCTAssertFalse(SettingsModel(shell: makeShell(store: store)).compositionBoundaryNavigation)
+    }
+
+    func testCompositionBoundaryNavigationLeftPreservesWholeText() {
+        let shell = makeShell(english: MemoryEnglishStore(false))
+        SettingsModel(shell: shell).setCompositionBoundaryNavigation(true)
+        let c = Controller(shell)
+        let left = UInt16(kVK_LeftArrow)
+        c.client.before = "甲😀"
+        c.session.activate()
+        c.type("su3cl3")
+        XCTAssertTrue(c.press(left))
+        XCTAssertTrue(c.press(left))
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertEqual(c.client.marked, "你好")
+        // The fake normally reports the end of the document, even when marked.
+        c.client.selectedOverride = NSRange(location: 3, length: 0)
+        c.client.onInsertText = { [weak client = c.client] _ in client?.selectedOverride = nil }
+        XCTAssertFalse(c.press(left))
+        XCTAssertEqual(c.client.text, "你好")
+        XCTAssertEqual(c.client.marked, "")
+        XCTAssertEqual(c.client.caretMoves, [3], "UTF-16 start, not the end of the commit")
+        XCTAssertFalse(c.panel.visible)
+    }
+
+    func testCompositionBoundaryNavigationLeftUnsupportedClient() {
+        for hasRange in [false, true] {
+            let shell = makeShell(english: MemoryEnglishStore(false))
+            SettingsModel(shell: shell).setCompositionBoundaryNavigation(true)
+            let c = Controller(shell)
+            c.session.activate()
+            c.type("su3cl3")
+            XCTAssertTrue(c.press(UInt16(kVK_Home)))
+            c.client.selectedOverride = NSRange(location: 0, length: 0)
+            c.client.acceptsCaretMove = false
+            c.client.onInsertText = { [weak client = c.client] _ in client?.selectedOverride = nil }
+            if !hasRange { c.client.markedOverride = NSRange(location: NSNotFound, length: 0) }
+            XCTAssertTrue(c.press(UInt16(kVK_LeftArrow)))
+            XCTAssertEqual(c.client.text, hasRange ? "你好" : "")
+            XCTAssertEqual(c.client.marked, hasRange ? "" : "你好")
+            XCTAssertEqual(c.client.caretMoves, hasRange ? [0] : [])
+        }
+    }
+
+    func testCompositionBoundaryNavigationDoesNotStealOtherKeys() {
+        let shell = makeShell(english: MemoryEnglishStore(false))
+        SettingsModel(shell: shell).setCompositionBoundaryNavigation(true)
+        let c = Controller(shell)
+        let right = UInt16(kVK_RightArrow)
+        c.session.activate()
+        c.type("su3cl3")
+        XCTAssertTrue(c.press(UInt16(kVK_Home)))
+        XCTAssertTrue(c.press(right))
+        XCTAssertTrue(c.press(right))
+        XCTAssertTrue(c.press(right, flags: .shift))
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertTrue(c.press(UInt16(kVK_DownArrow)))
+        XCTAssertTrue(c.press(right), "candidate navigation still wins")
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertTrue(c.press(Keys.esc))
+        c.type("1")
+        XCTAssertTrue(c.press(right), "unfinished syllable does not commit")
+        XCTAssertEqual(c.client.text, "")
+    }
+
+    func testCompositionBoundaryNavigationIgnoresHeldArrowAndMarking() {
+        let shell = makeShell(english: MemoryEnglishStore(false))
+        let model = SettingsModel(shell: shell)
+        model.setCompositionBoundaryNavigation(true)
+        model.setUserWordMarking(true)
+        let c = Controller(shell)
+        let right = UInt16(kVK_RightArrow)
+        c.session.activate()
+        c.type("su3cl3")
+        XCTAssertTrue(c.session.handle(Keys.event(right, repeated: true)))
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertEqual(c.client.marked, "你好")
+        XCTAssertTrue(c.press(UInt16(kVK_Home)))
+        XCTAssertTrue(c.press(right, flags: .shift))
+        XCTAssertTrue(c.press(right, flags: .shift))
+        XCTAssertTrue(c.press(right, flags: .shift))
+        XCTAssertTrue(shell.marking)
+        XCTAssertTrue(c.press(right), "first bare arrow only leaves selection")
+        XCTAssertFalse(shell.marking)
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertEqual(c.client.marked, "你好")
+        XCTAssertFalse(c.press(right), "next fresh outward arrow commits")
+        XCTAssertEqual(c.client.text, "你好")
+    }
+
+    func testCompositionBoundaryNavigationKeepsFocusedPrediction() {
+        let shell = makeShell(english: MemoryEnglishStore(false))
+        SettingsModel(shell: shell).setCompositionBoundaryNavigation(true)
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3")
+        XCTAssertTrue(c.panel.visible)
+        XCTAssertEqual(c.panel.selected, -1)
+        XCTAssertTrue(c.press(UInt16(kVK_Tab)))
+        XCTAssertGreaterThanOrEqual(c.panel.selected, 0)
+        XCTAssertTrue(c.press(UInt16(kVK_RightArrow)))
+        XCTAssertEqual(c.client.text, "")
+        XCTAssertFalse(c.client.marked.isEmpty)
+    }
+
     func testShiftEnterCommitOnlyConsumesTheKeyWhenTextIsCommitted() throws {
         let store = MemoryLayoutStore()
         let shell = makeShell(store: store, english: MemoryEnglishStore(false))

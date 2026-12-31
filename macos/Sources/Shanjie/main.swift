@@ -35,6 +35,11 @@ func install() -> Int32 {
 /// (docs/spec/macos-shell.md §7). Only the running input method creates this; tests use MemoryLayoutStore.
 @MainActor
 final class DefaultsLayoutStore: LayoutStore {
+    var compositionBoundaryNavigation: Bool? {
+        get { StoredValue.bool(UserDefaults.standard.object(forKey: "compositionBoundaryNavigation")) }
+        set { UserDefaults.standard.set(newValue, forKey: "compositionBoundaryNavigation") }
+    }
+
     var shiftEnterCommitOnly: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "shiftEnterCommitOnly")) }
         set { UserDefaults.standard.set(newValue, forKey: "shiftEnterCommitOnly") }
