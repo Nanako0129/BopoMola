@@ -369,8 +369,8 @@ pub const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
 /// Whether something in the queue was meant for the screen as it is, so that no row may change before it is handled. A click, always: which window gets it is
 /// decided when it is taken from the queue, so a row that goes, changes or appears under the pointer before that would take or lose a click that was not meant for it.
 /// A key only while the candidate window is open (`open`): it chooses there. A posted message is handled before the input that was there
-/// first, a timer after it, so only what a posted message starts has to ask. `status` is `GetQueueStatus` for the kinds it is given: its high word says what is
-/// there now. It also counts what it was asked for as seen, so the keys are not asked for when they do not matter.
+/// first, a timer after it, so what a posted message starts has to ask. `status` is `GetQueueStatus` for the kinds it is given: its high word says what is
+/// there now. The tick asks again before it draws: its own answer took time, and input may have come meanwhile. It also counts what it was asked for as seen, so the keys are not asked for when they do not matter.
 pub fn choice_waits(open: bool, status: impl FnOnce(u32) -> u32) -> bool {
     let kinds = if open { QS_KEY | QS_POINT } else { QS_POINT };
     (status(kinds) >> 16) & kinds != 0

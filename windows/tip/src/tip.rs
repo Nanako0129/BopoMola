@@ -2401,6 +2401,8 @@ fn late_row() -> Option<ComObject<TextService>> {
 /// at the next tick of the present timer. Otherwise nothing happens, the timer stays, and nothing is written down: whoever may post could post without end.
 #[cfg(windows)]
 pub(crate) fn draw_rang() {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     if !attempted() || poll::frames() != 0 {
         return;
     }
@@ -4751,7 +4753,9 @@ impl TextService_Impl {
     fn poll_tick(&self) {
         let _frame = poll::Frame::enter();
         self.poll_tick_inner();
-        if poll::frames() == 1 && self.presentation.try_borrow().is_ok_and(|p| p.has_due()) {
+        // What was clicked or typed while the tick waited for its answer was meant for the old row: the present timer, which comes after all input, draws then.
+        let draws = poll::frames() == 1 && self.presentation.try_borrow().is_ok_and(|p| p.has_due());
+        if draws && !poll::choice_waits(self.sel_open.get(), queue_status) {
             // Before the drawing, which may set it again. With no row due it stays: it also carries the deferred taskbar sync.
             self.kill_present_timer();
             self.flush_timed(timing::EV_PRESENT_DIRECT);
@@ -15863,6 +15867,37 @@ mod tests {
             assert_eq!((mgr.updates.get(), w.row()), (1, (true, true)), "one is drawn, the newer one is due and has its timer");
             *mgr.in_update.borrow_mut() = None;
             w.end();
+        }
+
+        /// The click comes while the tick waits for its answer: it was meant for the row that is on the screen, whether a ring or the timer brought the tick.
+        #[test]
+        fn doorbell_a_tick_draws_nothing_over_input_that_came_meanwhile() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            const KEY: u32 = 0x0001_0000;
+            const CLICK: u32 = 0x0004_0000;
+            for (rings, open, queued, drawn) in [(true, false, CLICK, false), (false, false, CLICK, false), (false, true, KEY, false), (false, false, KEY, true)] {
+                let what = format!("rung {rings}, open {open}, queued {queued:#x}");
+                let w = Waiting::new().has_result();
+                TEST_QUEUE_STATUS.set(Some(0));
+                let svc = w.svc.clone();
+                *w.ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || {
+                    svc.sel_open.set(open);
+                    TEST_QUEUE_STATUS.set(Some(queued));
+                }));
+                if rings {
+                    bell_test::ring(bell_test::window().unwrap(), 0);
+                } else {
+                    w.svc.poll_tick();
+                }
+                assert_eq!((w.svc.last_preedit.borrow().1, w.row()), (2, (!drawn, !drawn)), "{what}");
+                *w.ctx_obj.before_return.borrow_mut() = None;
+                w.svc.sel_open.set(false);
+                TEST_QUEUE_STATUS.set(None);
+                if !drawn {
+                    drawn_by_the_timer(&w);
+                }
+                w.end();
+            }
         }
 
         #[test]
