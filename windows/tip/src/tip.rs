@@ -4256,7 +4256,7 @@ impl TextService_Impl {
         self.arm_present_timer()
     }
 
-    /// `flush_presentation`, with the time from queueing the row to having it drawn as event `event` (98: by the tick that got it, 99: by the present timer).
+    /// `flush_presentation`, with the time from queueing the row to having it drawn as event `event` (98: by a tick, 99: by the present timer).
     fn flush_timed(&self, event: u32) {
         let due = self.presentation.try_borrow().is_ok_and(|p| p.has_due());
         let queued = self.row_queued_us.get();

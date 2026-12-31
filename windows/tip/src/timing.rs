@@ -105,8 +105,8 @@ pub const EV_TRIM_LOW_MEM_DEFERRED: u32 = 85;
 /// The doorbell (docs/spec/windows-tip.md §5.4, §5.8). Written by the host: 86, 87 a prediction job, a rerank job is done and its result kept (start = end);
 /// 88 looking for the client's window and posting to it (start, end); 89 numbers, not times: windows found + posted * 2^16 + looked at * 2^32, then the last
 /// error code or 0; 90, 91 a poll arrived that got a result, that got none (start = end).
-/// Written by the DLL: 92 one tick that a ring ran (start, end); 93 a ring that was dropped, both columns `poll::Ring` (2 to 4); 98 a row drawn at once by the
-/// tick that got it, 99 a row drawn by the present timer (start = the row was queued, end = it was drawn).
+/// Written by the DLL: 92 one tick that a ring ran (start, end); 93 a ring that was dropped, both columns `poll::Ring` (2 to 4); 98 a row drawn by a
+/// tick of the timer or a ring (the one that got it, or a later one when the App ran the session late), 99 a row drawn by the present timer (start = the row was queued, end = it was drawn).
 pub const EV_PRED_DONE: u32 = 86;
 pub const EV_RERANK_DONE: u32 = 87;
 pub const EV_BELL_LOOK: u32 = 88;
