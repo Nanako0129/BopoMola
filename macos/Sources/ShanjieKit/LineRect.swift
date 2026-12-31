@@ -13,10 +13,10 @@ public enum LineRect {
     public static func usable(_ rect: NSRect, screens: [NSRect]) -> NSRect? {
         // `size.width`, not `width`, which hides a negative one (the height too).
         guard [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height].allSatisfy(\.isFinite),
+              !rect.isInfinite,  // `NSRect.infinite`, which is made of finite numbers
               rect.origin != .zero,  // what a client without an answer leaves untouched
               rect.size.width >= 0, rect.size.height >= 1 else { return nil }
-        // `NSRect.infinite` is made of finite numbers; only its origin, far from every screen, gives it away. The bounds are closed, unlike
-        // `NSRect.contains`: a caret at the right edge has x == maxX.
+        // The bounds are closed, unlike `NSRect.contains`: a caret at the right edge has x == maxX.
         guard screens.isEmpty || screens.contains(where: { screen in
             let near = screen.insetBy(dx: -screenTolerance, dy: -screenTolerance)
             return (near.minX...near.maxX).contains(rect.origin.x) && (near.minY...near.maxY).contains(rect.origin.y)

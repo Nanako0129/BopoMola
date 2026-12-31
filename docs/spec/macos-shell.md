@@ -121,7 +121,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 1
     - 清不到的：還沒送出的字、它的前文與解碼快取（組字結束才丟）；正在跑或排隊的工作自己帶的文字與計算用緩衝區；清過之後到睡著之前又按的鍵、又到的重排結果留下的（等醒來後上一條的計時器清）；已經換到磁碟的頁。
     - 鎖定螢幕沒有公開的通知，不另外聽：在虛擬機試過，系統會先讓輸入法離開輸入框，組字隨之結束。睡眠與切換使用者沒有在實機驗證。
     - 驗證：`PauseObserverTests`。
-  - `Shell.trimMemory()` 呼叫 `engine.trimMemory()`、在 `!composing` 時清空 `lineCache`／`levelCache`／`hintAnchor`、在 `!simplifiedOutputOn` 時將三態 OpenCC 轉換器 `SimplifiedConverterState` 由 `.loaded` 釋放回 `.unloaded`（缺檔或損毀的 `.failed` 維持單次失敗，不重試讀檔也不洗 log），最後呼叫 `onTrimMemory?()`（`main.swift` 的 `runServer()` 接線至 `CandidatePanelAdapter`、`ShiftHintAdapter`、`EnglishNoticeAdapter` 的 `trimIfHidden()`，由 `ShanjieKit/PanelTrimState.swift` 的 `BorderlessPanelTrimGuard` 與 `TitledNoticeTrimState` 把關：未顯示的 `0×0` 與已縮成 `1×1` 的視窗不動、顯示或動畫中的視窗不動、惰性建立的 `.titled` 說明窗在首次 `show()` 前不實體化、`hide()`／`trimIfHidden()` 具冪等性且 `windowWillClose` 期間不重入；設定視窗仍在獨立的設定程式裡，關窗時那個程式結束，記憶體隨它釋放，見 §9）。驗證：`TrimMemoryTests`（含 `HeldTimers` 60 秒觸發、重打取消、背景工作中略過、OpenCC 釋放／重載／單次失敗、`BorderlessPanelTrimGuard`、`TitledNoticeTrimState`）。
+  - `Shell.trimMemory()` 呼叫 `engine.trimMemory()`、在 `!composing` 時清空 `lineCache`／`lineAsks`／`levelCache`／`hintAnchor`、在 `!simplifiedOutputOn` 時將三態 OpenCC 轉換器 `SimplifiedConverterState` 由 `.loaded` 釋放回 `.unloaded`（缺檔或損毀的 `.failed` 維持單次失敗，不重試讀檔也不洗 log），最後呼叫 `onTrimMemory?()`（`main.swift` 的 `runServer()` 接線至 `CandidatePanelAdapter`、`ShiftHintAdapter`、`EnglishNoticeAdapter` 的 `trimIfHidden()`，由 `ShanjieKit/PanelTrimState.swift` 的 `BorderlessPanelTrimGuard` 與 `TitledNoticeTrimState` 把關：未顯示的 `0×0` 與已縮成 `1×1` 的視窗不動、顯示或動畫中的視窗不動、惰性建立的 `.titled` 說明窗在首次 `show()` 前不實體化、`hide()`／`trimIfHidden()` 具冪等性且 `windowWillClose` 期間不重入；設定視窗仍在獨立的設定程式裡，關窗時那個程式結束，記憶體隨它釋放，見 §9）。驗證：`TrimMemoryTests`（含 `HeldTimers` 60 秒觸發、重打取消、背景工作中略過、OpenCC 釋放／重載／單次失敗、`BorderlessPanelTrimGuard`、`TitledNoticeTrimState`）。
 
 ### 2.2 組字擁有者
 
@@ -343,10 +343,10 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 **哪些行矩形能用**（`LineRect.usable(_:screens:)`，純函式）：不能用的當成 client 沒有回答。四個條件都要成立：
 
-- 原點與寬高都是有限數。NaN 或無限大的座標會讓 AppKit 在設定視窗位置時丟例外；`NSRect.null` 也在這裡擋掉。
+- 原點與寬高都是有限數。NaN 或無限大的座標會讓 AppKit 在設定視窗位置時丟例外；`NSRect.null` 也在這裡擋掉。`NSRect.infinite` 的四個值都是有限數，另外用 `isInfinite` 擋。
 - 原點不是 (0, 0)：client 沒有答案時，傳進去的矩形原封不動。只有 x 或只有 y 是 0 可以用。
 - 高度至少 1 pt、寬度不是負的。寬度 0 是正常的插入點。
-- 原點在某個螢幕的 frame 往外 64 pt 之內（含邊界，所以右緣的游標可以用；另一個螢幕的負座標也可以）。`NSRect.infinite` 的四個值都是有限數，靠這一條擋掉。沒有任何螢幕時不看這一條。
+- 原點在某個螢幕的 frame 往外 64 pt 之內（含邊界，所以右緣的游標可以用；另一個螢幕的負座標也可以）。沒有任何螢幕時不看這一條。
 
 **問哪些索引**（`LineRect.indexes(cursor:length:)`）：游標前一個字、再往前兩個字，最後是索引 0（組字區開頭），重複的不問，所以最多 4 個（`LineRect.maxIndexes`）；問到能用的就停。每問一個索引都是一次同步 IPC，不能隨組字長度增加。
 
@@ -356,7 +356,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 期間有新的輸出（例如選字移動）就作廢排好的補問，次數沒滿時由新的輸出當場問。拿到答案之後，選字移動不再問；次數用完後也不再問。
 - 補問觸發時、以及同步 IPC 回來之後，各核對一次：`applyGeneration` 沒變、自己還是擁有者、那份沒有答案的紀錄還在（候選窗隱藏時會清掉）。有一項不符就放棄。
 - 補問到的位置只用 `CandidatePanel.move(lineRect:)` 移動面板，不重新呼叫 `showCandidates`，因為後者會提早結束預測列的等待（§14.3）。展開或收合的動畫進行中時，直接結束在新位置。
-- 英文段與圈選的提示（`Shell.hintAnchor`）用同一套規則。`docs/spec/english-mixed.md` §4.6「每個英文段只向輸入 App 問一次行位置」指的是問到答案之後；還沒有答案時，下一個字母會再問。
+- 英文段與圈選的提示（`Shell.hintAnchor`）用同一套規則；問到之後，起點不變就一直沿用（`docs/spec/english-mixed.md` §4.6）。
 - 沒有組字的符號選單用 `caretRect()`，不補問。
 
 64 pt、4 個索引、3 次與 50 毫秒都是推估，沒有量測依據；哪些 App 真的會晚一點才答得出來也沒有量過。

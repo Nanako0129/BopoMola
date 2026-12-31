@@ -62,6 +62,7 @@ final class LineRectTests: XCTestCase {
         XCTAssertNotNil(LineRect.usable(caret(9000, 9000), screens: []))
         XCTAssertNil(LineRect.usable(caret(.nan, 400), screens: []))
         XCTAssertNil(LineRect.usable(.null, screens: []))
+        XCTAssertNil(LineRect.usable(.infinite, screens: []))
     }
 
     func testIndexes() {
