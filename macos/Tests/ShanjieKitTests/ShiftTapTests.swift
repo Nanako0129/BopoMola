@@ -173,6 +173,143 @@ final class ShiftTapTests: XCTestCase {
         XCTAssertTrue(tap(&t, right, down: false, at: 5.1))
     }
 
+    // MARK: repeated and injected events (docs/spec/keys-and-composition.md §9.1)
+
+    /// One left Shift (or other key) event; `down`: the left Shift bit.
+    private func event(_ t: inout ShiftTap, _ key: UInt16, down: Bool, at: TimeInterval, others: Bool = false, caps: Bool = false) -> ShiftTap.Outcome? {
+        t.event(keyCode: key, leftDown: down, rightDown: false, others: others, capsLock: caps, now: at, processedAt: at, mouseAgo: noMouse)
+    }
+
+    /// A `flagsChanged` with key code 0 that only repeats the flags is not another modifier; with one in the flags it still is.
+    func testAFlagsEventWithKeyCodeZeroDoesNotSpoilATap() {
+        var t = ShiftTap()
+        XCTAssertNil(event(&t, left, down: true, at: 1.0))
+        XCTAssertNil(event(&t, 0, down: true, at: 1.02))
+        XCTAssertEqual(event(&t, left, down: false, at: 1.1), .toggled)
+        _ = event(&t, left, down: true, at: 2.0)
+        _ = event(&t, 0, down: true, at: 2.02, others: true)
+        _ = event(&t, 0, down: true, at: 2.04)
+        XCTAssertEqual(event(&t, left, down: false, at: 2.1), .modifierBetween, "Control, Option, Command or Fn in the flags")
+    }
+
+    /// The `keyDown` of key code 0 is the A key: `ShiftTap.keyDown` takes no key code, so an ignored flags event does not hide it.
+    func testTheAKeyStillSpoilsATapAfterAKeyCodeZeroFlagsEvent() {
+        var t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        _ = event(&t, 0, down: true, at: 1.02)
+        t.keyDown(shiftHeld: true)
+        XCTAssertNil(event(&t, left, down: false, at: 1.1))
+    }
+
+    func testARepeatedPressKeepsWhatRuledTheTapOut() {
+        for gap in [0.2, 3.0] {  // within SHIFT_TAP_MAX of the first press, and past it
+            var t = ShiftTap()
+            _ = event(&t, left, down: true, at: 1.0)
+            t.keyDown(shiftHeld: true)
+            _ = event(&t, left, down: true, at: 1.0 + gap)
+            XCTAssertNil(event(&t, left, down: false, at: 1.1 + gap), "Shift+letter, \(gap) s")
+            XCTAssertEqual(outcome(&t, left, at: 10), .toggled, "only that press")
+
+            t = ShiftTap()
+            _ = event(&t, left, down: true, at: 1.0)
+            _ = event(&t, command, down: true, at: 1.05, others: true)
+            _ = event(&t, command, down: true, at: 1.1)
+            _ = event(&t, left, down: true, at: 1.0 + gap)
+            XCTAssertEqual(event(&t, left, down: false, at: 1.1 + gap), .modifierBetween, "\(gap) s")
+
+            t = ShiftTap()
+            _ = event(&t, left, down: true, at: 1.0, caps: true)
+            _ = event(&t, left, down: true, at: 1.0 + gap)
+            XCTAssertEqual(event(&t, left, down: false, at: 1.1 + gap), .capsLockAtPress, "\(gap) s")
+        }
+    }
+
+    /// Within SHIFT_TAP_MAX the first press's time stays, and so does the other side's bit seen then.
+    func testARepeatedPressKeepsTheFirstPressTime() {
+        var t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        _ = event(&t, left, down: true, at: 1.4)
+        XCTAssertEqual(event(&t, left, down: false, at: 1.7), .tooLong, "held 0.7 s")
+        _ = event(&t, left, down: true, at: 2.0)
+        _ = event(&t, left, down: true, at: 2.2)
+        XCTAssertEqual(event(&t, left, down: false, at: 2.4), .toggled, "held 0.4 s")
+        XCTAssertFalse(tap(&t, left, down: true, at: 3.0))
+        XCTAssertFalse(tap(&t, left, down: true, at: 3.1, alsoHeld: true))
+        XCTAssertFalse(tap(&t, left, down: false, at: 3.2, alsoHeld: true), "the other side changed since the first press")
+    }
+
+    /// The release of Shift+letter was lost, then a key without Shift: Shift is up, so the next press is a new one.
+    func testAKeyWithoutShiftEndsAPressWhoseReleaseWasLost() {
+        var t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        t.keyDown(shiftHeld: true)
+        t.keyDown(shiftHeld: false)
+        XCTAssertEqual(outcome(&t, left, at: 1.3), .toggled)
+    }
+
+    func testTheSamePairDeliveredAgainSwitchesOnce() {
+        for key in [left, right] {
+            var t = ShiftTap()
+            XCTAssertEqual(outcome(&t, key, at: 1.0), .toggled)
+            XCTAssertNil(outcome(&t, key, at: 1.0), "the same two times")
+            XCTAssertNil(outcome(&t, key, at: 1.0), "and once more")
+            XCTAssertEqual(outcome(&t, key, at: 1.3), .toggled, "a second tap")
+        }
+        // Again while the other Shift is down: ignored too, and that press is still a tap.
+        var t = ShiftTap()
+        XCTAssertEqual(outcome(&t, left, at: 1.0), .toggled)
+        XCTAssertFalse(tap(&t, right, down: true, at: 1.2))
+        XCTAssertNil(outcome(&t, left, at: 1.0, alsoHeld: true))
+        XCTAssertTrue(tap(&t, right, down: false, at: 1.3))
+        // A capital's pair again, without its letter, is no tap either.
+        t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        t.keyDown(shiftHeld: true)
+        XCTAssertNil(event(&t, left, down: false, at: 1.1))
+        XCTAssertNil(outcome(&t, left, at: 1.0))
+    }
+
+    /// A press event repeated before the release: every one of its times is known when the events come again, not only the first.
+    func testARepeatedPressDeliveredAgainSwitchesOnce() {
+        let first: [(down: Bool, at: TimeInterval)] = [(true, 1.0), (true, 1.2), (false, 1.3)]
+        for again in [first, Array(first.dropFirst())] {  // all of it; the last press and the release
+            var t = ShiftTap()
+            XCTAssertEqual(first.map { event(&t, left, down: $0.down, at: $0.at) }, [nil, nil, .toggled])
+            for e in again { XCTAssertNil(event(&t, left, down: e.down, at: e.at), "\(again.count) events again, \(e)") }
+            XCTAssertEqual(outcome(&t, left, at: 1.4), .toggled, "a new tap")
+        }
+        // The repeated press past SHIFT_TAP_MAX of the first one: the clock restarts, the first press's time is still known.
+        let late: [(down: Bool, at: TimeInterval)] = [(true, 1.0), (true, 1.6), (false, 1.7)]
+        for letter in [false, true] {  // Shift+letter: no tap, and none when the events come again without the letter
+            var t = ShiftTap()
+            _ = event(&t, left, down: true, at: 1.0)
+            if letter { t.keyDown(shiftHeld: true) }
+            _ = event(&t, left, down: true, at: 1.6)
+            XCTAssertEqual(event(&t, left, down: false, at: 1.7), letter ? nil : .toggled)
+            for e in late { XCTAssertNil(event(&t, left, down: e.down, at: e.at), "letter \(letter), \(e)") }
+            XCTAssertEqual(outcome(&t, left, at: 1.8), .toggled, "a new tap")
+        }
+        // The time held still counts from the first press.
+        var t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        _ = event(&t, left, down: true, at: 1.2)
+        XCTAssertEqual(event(&t, left, down: false, at: 1.6), .tooLong)
+    }
+
+    /// Events made by a program can carry the time 0: two of those taps are two taps.
+    func testPairsWithoutATimeAreNotTakenForTheSamePair() {
+        var t = ShiftTap()
+        for _ in 1...2 {
+            _ = event(&t, left, down: true, at: 0)
+            XCTAssertEqual(event(&t, left, down: false, at: 0), .toggled)
+        }
+        t = ShiftTap()
+        for _ in 1...2 {
+            _ = event(&t, left, down: true, at: 0)
+            XCTAssertEqual(event(&t, left, down: false, at: 0.1), .toggled, "only the press has no time")
+        }
+    }
+
     /// docs/spec/macos-shell.md §13.1, docs/spec/privacy.md §11 (f): every sequence of up to 7 of {left down, left up, right down, right up,
     /// a key} (the key's Shift flag from the bits then). (1) Each Shift release's outcome is `nil` or the outcome of the same release with
     /// every key removed: a key can only hide a record, never change one. (2) After a clean release (the event before it is its own key's
