@@ -15766,6 +15766,8 @@ mod tests {
                 Open,
                 Keypad,
             }
+            let symbols = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat")).unwrap();
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&symbols).unwrap().to_keypad_categories()));
             for (shown, open, queued, drawn) in [
                 (Shown::Open, true, KEY, false),
                 (Shown::Open, true, CLICK, false),
@@ -15799,6 +15801,7 @@ mod tests {
                 keypad::hide();
                 w.end();
             }
+            keypad::set_test_categories(None);
         }
 
         /// A message sent from another thread arrives in the middle of whatever call of the App lets it in.
