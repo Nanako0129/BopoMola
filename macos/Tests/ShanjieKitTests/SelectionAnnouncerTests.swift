@@ -30,6 +30,7 @@ final class SelectionAnnouncerTests: XCTestCase {
         XCTAssertEqual(said(["，", "、"], notes: ["全形逗號", nil], selected: 0), "1 ， 全形逗號")
         XCTAssertEqual(said(["，", "、"], notes: ["全形逗號", nil], selected: 1), "2 、")
         XCTAssertEqual(said(["，"], notes: [""], selected: 0), "1 ，", "an empty name is no name")
+        XCTAssertEqual(said(["，"], notes: [" \n\t"], selected: 0), "1 ，", "nor is one of spaces only")
         XCTAssertEqual(said(["，"], notes: [], selected: 0), "1 ，")
     }
 
@@ -245,6 +246,30 @@ final class SelectionAnnouncerTests: XCTestCase {
             XCTAssertEqual(again.reused[2], false)
             XCTAssertEqual(again.cells.map { $0.isAccessibilityElement() }, [false, false, false], "reused and new cells")
         }
+    }
+
+    /// The bar's expand mark is decoration in every state of the bar. An image view answers for its cell as well, and a lookup by
+    /// position reaches both without going through the window's children. The window is never ordered in.
+    func testTheExpandMarkIsNotInTheAccessibilityTree() throws {
+        let size = NSSize(width: 200, height: 32)
+        let window = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: true)
+        let row = GridView(frame: NSRect(origin: .zero, size: size))
+        window.contentView = row
+        let views = BarMark().views(barSize: size)
+        XCTAssertEqual(views.count, 2, "the separator and the chevron")
+        XCTAssertTrue(views.contains { $0 is NSImageView })
+        for view in views {
+            row.addSubview(view)
+            XCTAssertFalse(view.isAccessibilityElement(), "\(type(of: view))")
+            XCTAssertTrue((view.accessibilityChildren() ?? []).isEmpty, "\(type(of: view))")
+            let cell = (view as? NSControl)?.cell
+            if view is NSControl { XCTAssertEqual(try XCTUnwrap(cell).isAccessibilityElement(), false) }
+            let middle = window.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+            let hit = window.accessibilityHitTest(middle) as AnyObject?
+            XCTAssertFalse(hit === view || (cell != nil && hit === cell), "\(type(of: view)) is found by position")
+        }
+        XCTAssertTrue((NSAccessibility.unignoredChildren(from: views)).isEmpty)
     }
 
     func testCellsAreAccessibleUnlessToldOtherwise() {

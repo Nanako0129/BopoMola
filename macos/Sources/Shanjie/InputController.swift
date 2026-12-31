@@ -671,7 +671,10 @@ final class CandidatePanelAdapter: CandidatePanel {
                 : []
             leaving.forEach { $0.removeFromSuperview() }
             update.removed.forEach { if !staying.contains($0) { $0.removeFromSuperview() } }
-            staying.forEach { $0.ignoresMouse = true }
+            staying.forEach {
+                $0.ignoresMouse = true
+                $0.setAccessibilityElement(false)
+            }
             leaving = staying
             for (i, cell) in newCells.enumerated() {
                 cell.setFrameOrigin(starts[i])

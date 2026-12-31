@@ -35,10 +35,11 @@ public struct SelectionAnnouncer {
             return nil
         }
         let note = notes.indices.contains(selected) ? notes[selected] : nil
+        let named = note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         // The label the cell draws: in the grid it counts from the start of the row (`CandidateCells.update`).
         let slot = columns > 0 ? selected % columns : selected
         let next = Announcement(index: first + selected, key: CellMetrics.label(slot, keys: keys), candidate: candidates[selected],
-                                note: note?.isEmpty == true ? nil : note)
+                                note: named ? note : nil)
         return next == last ? nil : next
     }
 
