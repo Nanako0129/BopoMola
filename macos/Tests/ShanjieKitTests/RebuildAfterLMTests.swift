@@ -8,11 +8,16 @@ import XCTest
 /// through its free function), so no address is used twice while a test compares them.
 final class BuildLog: @unchecked Sendable {
     let counter: EngineCounter
+    private let freesAtOnce: Bool
     private let lock = NSLock()
     private var loads: [(engine: OpaquePointer, code: Int32?, live: Int)] = []
     private var frees: [(engine: OpaquePointer, live: Int)] = []
 
-    init(counter: EngineCounter = EngineCounter()) { self.counter = counter }
+    /// `freesAtOnce`: the engines go when they are freed, as in the app, and are not recorded. For the benchmark, whose time has to include it.
+    init(counter: EngineCounter = EngineCounter(), freesAtOnce: Bool = false) {
+        self.counter = counter
+        self.freesAtOnce = freesAtOnce
+    }
 
     deinit { Set(frees.map(\.engine)).forEach { shanjie_engine_free($0) } }
 
@@ -26,7 +31,8 @@ final class BuildLog: @unchecked Sendable {
     var liveAfterFree: [Int] { lock.withLock { frees.map(\.live) } }
 
     var free: @Sendable (OpaquePointer) -> Void {
-        { [self] e in lock.withLock { frees.append((e, counter.live)) } }
+        if freesAtOnce { return { shanjie_engine_free($0) } }
+        return { [self] e in lock.withLock { frees.append((e, counter.live)) } }
     }
 
     /// The first calls return `answers` without asking the core, every later one is the core's. `before` runs inside the first call, ahead of its answer.
