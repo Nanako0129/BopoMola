@@ -130,6 +130,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `Session.claim()`（`handle`、`activate`、選單切換前呼叫）：已是擁有者就什麼都不做；組字區有字且擁有者不是自己時，擁有者還在就 `finish(mode: 0)` 把組字送回**它自己的** client，否則丟棄（`discardOrphan`）；若 `finish` 期間的同步 IPC 已讓第三個 controller 接手擁有權，`claim()` 不覆寫新擁有者並返回 `false`，呼叫端隨即中止；否則擁有者改成自己。**擁有者一改變就依新擁有者的 client 重新 `set_profile`**（§5）。
 - `activate()` 的順序固定：`claim()`、讀 bundle ID 並套用聊天／書面、同步 ASCII 狀態（`docs/spec/english-mixed.md`）。
 - **每個按鍵不重讀 bundle ID**（同步 IPC，#295）：`activate` 與換擁有者時讀一次，讀到非空的 ID 就由這個 `Session` 記住，之後的按鍵（`send`、英數狀態的自動加空格）直接用，到 `deactivate` 為止；`deactivate` 之後第一個要用到它的地方（按鍵、套用聊天／書面）再讀一次。讀到 nil 或空字串不記住，下一個按鍵再讀，在那之前學習照樣暫停（`docs/spec/learning.md` §3.1）；讀到過之後，同一次啟用裡 client 又答不出來時，按鍵沿用讀到過的那個 ID，直到本段後面說的現讀使它作廢。依據是 `IMKServer.h`：一個 controller 只收得到同一個輸入 session 的訊息；「所以它的 App 不會中途換掉」是由此推論，沒有量過。安全輸入不在此列，仍是每個按鍵都查。`finish()`（失焦等外部要求的送出與重設，以及組字中按到不由核心處理的鍵，例如 F5；Enter 送出不經過它）、點選候選、單按 Shift、開選單、`toggleAppChat` 與設定視窗重套聊天／書面照舊各讀一次；前四種現讀到的和按鍵用的不同時（包括讀到 nil），記住的 ID 就作廢，下一個用得到它的按鍵再讀，所以選單說的「學習已暫停」就是下一個按鍵的狀態。驗證：`BrowserFirstSyllableTests.testNoBundleReadPerKeyAfterActivate`、`ShiftToggleSessionTests` 的 `testEnglishKeysDoNotReadTheBundleID` 與 `testATapThatReadsAnotherAppMakesTheNextKeyAsk`、`LearningTests` 的 `testTheFirstKeyReadsTheBundleIDOnceAndTheNextNotAtAll`、`testAnUnknownAppIsAskedAgainOnEveryKeyUntilItAnswers`、`testTheBundleIDIsReadAgainAfterActivateAndDeactivate`、`testANilReadWithinOneActivationKeepsTheKnownApp`、`testAnOwnerChangeUsesTheNewClientsApp`、`testRegainingOwnershipReadsTheBundleIDAgain`、`testTheMenuAndTheNextKeyAgreeOnThePause`、`testAPickAndACommitReadTheBundleIDThemselves`。
+- **`menu()` 照舊每次現讀 bundle ID**，選單的「學習已暫停」才不會過時，但「每個按鍵不重讀」因此只對按鍵處理本身成立：打字時系統自己也會呼叫 `menu()`，不必打開選單。2026-12-31 在 macOS 26.6.2 的虛擬機實測（合成按鍵，macOS 27 沒測）：組字中的按鍵，TextEdit 每鍵 1 次、Safari 的網頁輸入框每鍵 2 次；沒有組字時的方向鍵（直通給 App）與單按 Shift 都是 0 次；切換一次焦點 2 次。呼叫由系統經 XPC 排到主執行緒，在按鍵處理之後才執行，所以不拖慢這個按鍵；整個 `menu()` 的耗時中位 0.1 毫秒、p95 0.2 毫秒、最大 1.1 毫秒（159 次），沒有拆出 bundle ID 那次 IPC 佔多少。
 - `deactivate()`／`commitComposition()`：**只有呼叫者就是擁有者**才動作；不是擁有者時不碰共用的組字與候選窗（但若該 session 仍留有先前送出而未清掉的 `sentMarked`，會只清掉自己 client 的組字，不影響目前擁有者）。擁有者的 `deactivate` 把組字用 `reset(0)` 送回 client；安全輸入（`IsSecureEventInputEnabled()`，以閉包注入 `Shell`，測試用假閉包）生效時改 `reset(1)` 丟棄，免得把組字送進剛取得焦點的密碼欄；若送出或清除期間沒有被同步重入搶走擁有權，最後才隱藏候選窗。安全輸入只在 `deactivate` 檢查；它是全系統旗標，任何 App 開著時其他的送出都檢查，會讓打到一半的字悄悄消失。
 - `isolated deinit`：此時弱參照已讀成 nil，若 `shell.owner == nil` 且 `composing`，就 `discardOrphan()`（`reset(1)`、隱藏候選窗）。
 - 回傳碼非 0：記碼（只記碼）、`reset(1)` 讓核心也丟棄（核心只在碼 4 時自己丟棄）、清掉 client 的組字、隱藏候選窗、`composing = false`、回傳 `false`。
@@ -139,7 +140,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 `ShanjieInputController`（`@objc(ShanjieInputController)`）每個 client 一個，持有一個 `Session`；`ClientAdapter` 把 `TextClient` 協定接到 `IMKTextInput`。
 
 - `recognizedEvents` 回 `keyDown` 與 `flagsChanged`（後者給單按 Shift 切換中英，`Session.handle` 對它永遠回 `false`，App 看到的 Shift 和沒有輸入法時一樣）。
-- `ClientAdapter.lineRect(cursor:)`：取組字區內的位置（不是整份文件的位置）；從游標前一個字開始，client 回的矩形原點是 (0, 0) 就往前找，都沒有就回 `nil`；沒有組字時回 `nil`。`caretRect()`：沒有組字時用索引 0。
+- `ClientAdapter.lineRect(cursor:)`：取組字區內的位置（不是整份文件的位置）；從游標前一個字開始往前找第一個能用的矩形，最多問 4 個索引，都沒有就回 `nil`（`LineRect`，§8.3）；沒有組字時回 `nil`。`caretRect()`：沒有組字時用索引 0，同樣要能用才回。
 - `ClientAdapter.appearance`：候選窗跟著被輸入的 view 的淺色或深色。IMK 沒有公開呼叫；client 物件有私有的 `viewEffectiveAppearance`、`windowEffectiveAppearance`（型別編碼 `@16@0:8`）。只在方法還是這個形狀時才用，形狀不同或沒有就退回系統外觀。client 是轉發用的 tracer，要從 `type(of:)` 讀方法，不能用 `object_getClass`。
 - 滑鼠點選候選見 §8.1。選單見 §7。
 
@@ -169,7 +170,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 1. `commit` 非空：先將 `sentMarked` 清為 `nil`（`insertText` 會取代 client 的 marked text），開啟「簡體中文輸出」時先轉換，再依「中英文之間自動加空格」設定套用 `CJKSpacing.apply`，最後以 `insertText` 送出（`replacementRange: NSRange(location: NSNotFound, length: 0)`）。英文狀態、組字區空時的補空白與 Option 字元也走同一個送出函式。這兩條路徑只送 ASCII 字元與空格，轉換表沒有這些鍵，所以補空白與轉換的順序對結果相同（`docs/spec/english-mixed.md` §9「英數狀態」）。
 2. `preedit` 非空：`setMarkedText`，整段單線底線，中英混打的英文段與圈選的那一段（`user_word_marking` 為 1 時的 `active_span_utf16_*`）改粗底線（範圍夾在文字長度內，核心給錯範圍也不會丟例外）；選取範圍 `NSRange(location: cursor_utf16, length: 0)`。`preedit` 變成空而原本有組字時，用空字串清掉。組字字串、游標、英文段與圈選的起點與長度都和這個 session 上一次送出的相同、而且這次沒有 `commit` 時，不重送 `setMarkedText`（例如 Tab 進入或移動預測列）：Chromium 先把輸入法吃下的鍵交給網頁（keyCode 229、`key` 保留原鍵），再套用這次的組字；網頁在 Tab 上移走焦點時（對話框的焦點陷阱），遲到的組字會讓欄位拿回焦點、多出一份文字。用空字串清掉組字時一併忘記上一次送出的值，所以之後打出相同的組字照樣會送；有 `commit` 時一定重送，因為 `insertText` 已經換掉 client 的 marked text。
 3. `handled = 0` 且 `commit` 為空是純直通（核心狀態沒變）：殼完全不碰 client，App 看到的和沒按過一樣。`handled = 0` 但有 `commit`：先套用再回傳 `false` 讓 App 處理這個鍵。例外是開啟「Shift + Enter 只確認組字」後，單獨以 Shift 修飾的 Enter 有送出文字時，殼改回傳 `true`（見 `keys-and-composition.md` §7.1）。
-4. 候選：`candidates` 為空且沒有提示（英文段或圈選），或被「瀏覽器第一個字不顯示預測」隱藏（`docs/spec/prediction.md`）時，隱藏候選窗並清掉游標行快取；否則取游標所在行矩形（同一個 `preedit` 與游標的重複輸出重用上一次的答案，因為問 client 是同步 IPC）交給候選窗。英文段開著時，候選窗的位置改以那一段的起點為準，並顯示一行提示（`docs/spec/english-mixed.md`）；圈選中也一樣，提示是「Return：加入自訂詞」。
+4. 候選：`candidates` 為空且沒有提示（英文段或圈選），或被「瀏覽器第一個字不顯示預測」隱藏（`docs/spec/prediction.md`）時，隱藏候選窗並清掉游標行快取；否則取游標所在行矩形（同一個 `preedit` 與游標的重複輸出重用上一次的答案，因為問 client 是同步 IPC；答案是 `nil` 時會再問，次數有上限，見 §8.3）交給候選窗。英文段開著時，候選窗的位置改以那一段的起點為準，並顯示一行提示（`docs/spec/english-mixed.md`）；圈選中也一樣，提示是「Return：加入自訂詞」。
 5. 最後取出核心留下的語意校正工作交給執行器（`docs/spec/semantic-rerank.md`）。
 
 **圈選加詞**（`docs/spec/keys-and-composition.md` §4.1.7；設定關著時沒有這一段的任何動作）：
@@ -311,7 +312,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - **層級**：`PanelLevel.above(client:)`＝`max(popUpMenu + 1, client 視窗層級 + 1)`，上限 `maximumWindow`。client 層級來自 `IMKTextInput.windowLevel()`（`TextClient.windowLevel`），答不出來就用 `popUpMenu + 1`（McBopomofo 的值）。這樣把搜尋框放在 `.screenSaver`（1000）之類高層級的啟動器、浮動視窗，不會蓋住候選窗；`IMKCandidates` 與 macSKK 也是放在 client 層級 + 1。這個值是同步 IPC，面板開著時只問一次（`Shell.levelCache`，跟 `lineCache` 一起在面板隱藏時清掉；另一個 session 取得擁有權時也清掉，留著的預測列不會把上一個 client 的層級帶過去）；每次 `show` 都帶上，面板只在值變了才寫 `window.level`（寫入會重排視窗順序，玻璃光暈會閃）。英/中提示（keys-and-composition.md §9.4）用同一個算法，每次顯示各問一次。
 - 深淺色跟著 client 的外觀（§2.3），沒有就跟系統；強調色用 `NSColor.controlAccentColor`。
 - `CandidatePanel.show(candidates, notes, selected, columns, first, total, vertical, keys, lineRect, appearance, glassTint, level)`：`notes[i]` 是候選旁的小字名稱（目前只有標點有）；`columns` 為 0 是收合的一列、大於 0 是展開網格的欄數；`first`、`total` 是 `candidates[0]` 在整份清單的位置與清單長度（捲動指示用）；`vertical` 是核心輸出的 `candidate_vertical`（0 橫排、1 直排候選窗、2 直排預測列）；`keys` 是核心輸出的 `candidate_keys`（0 編號畫 1–9、1 畫 A S D F G H J K L）；`glassTint` 每次顯示都套用，0 也套用；`level` 是上一項算出的層級。面板只畫被告知的東西，不讀任何設定。
-- 輸出到面板的流程：`Session.apply` → `Shell.showCandidates`（記下 `shownVertical`、`candidateSelected`，名稱由標點名稱表查，只有完整等於一個標點才有名稱）→ `panel.show`。`hide()` 時一併結束進行中的動畫並清空內容。
+- 輸出到面板的流程：`Session.apply` → `Shell.showCandidates`（記下 `shownVertical`、`candidateSelected`，名稱由標點名稱表查，只有完整等於一個標點才有名稱）→ `panel.show`。`hide()` 時一併結束進行中的動畫並清空內容。晚到的行矩形走 `panel.move(lineRect:)`，只改位置（§8.3）。
 - **滑鼠點選**：格子回報它在最後一次輸出裡的位置 `i` → `Shell` 的 `panel.onSelect` → `Session.candidateSelected(at:)`：只在這個 session 是擁有者、引擎存在、畫面上不是提示（英文段或圈選）時動作；先取樣選字記憶的閘門（和按鍵一樣），再呼叫 `shanjie_engine_pick(i)`，核心走和 Enter、數字鍵同一個 `choose()`（學習與固定詞的語意完全相同）並檢查範圍；回傳碼 2（候選沒開或超出）只記碼、不改狀態，其他非 0 走 §2.2 的失敗路徑。預測列也能點（不論有沒有進入）。點選不得直接 `insertText`。
 - 不變的行為：候選窗不收按鍵；擁有者、`deactivate`、安全輸入的規則照 §2.2。
 
@@ -340,6 +341,26 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ### 8.3 位置
 
+**哪些行矩形能用**（`LineRect.usable(_:screens:)`，純函式）：不能用的當成 client 沒有回答。四個條件都要成立：
+
+- 原點與寬高都是有限數。NaN 或無限大的座標會讓 AppKit 在設定視窗位置時丟例外；`NSRect.null` 也在這裡擋掉。
+- 原點不是 (0, 0)：client 沒有答案時，傳進去的矩形原封不動。只有 x 或只有 y 是 0 可以用。
+- 高度至少 1 pt、寬度不是負的。寬度 0 是正常的插入點。
+- 原點在某個螢幕的 frame 往外 64 pt 之內（含邊界，所以右緣的游標可以用；另一個螢幕的負座標也可以）。`NSRect.infinite` 的四個值都是有限數，靠這一條擋掉。沒有任何螢幕時不看這一條。
+
+**問哪些索引**（`LineRect.indexes(cursor:length:)`）：游標前一個字、再往前兩個字，最後是索引 0（組字區開頭），重複的不問，所以最多 4 個（`LineRect.maxIndexes`）；問到能用的就停。每問一個索引都是一次同步 IPC，不能隨組字長度增加。
+
+**沒有答案時再問**：有些 client 可能在處理按鍵的當下還沒排好版。拿到 `nil` 時照樣先顯示（位置見下面的 `nil` 規則），再補問：
+
+- 同一個組字、同一個位置（候選窗是游標，提示是英文段或圈選的起點）總共最多問 3 次（`Shell.lineAsks`、`Shell.lineAsksMax`）：輸出當下一次，這個事件處理完一次，再 50 毫秒後一次。組字或位置改變才重新算次數。
+- 期間有新的輸出（例如選字移動）就作廢排好的補問，次數沒滿時由新的輸出當場問。拿到答案之後，選字移動不再問；次數用完後也不再問。
+- 補問觸發時、以及同步 IPC 回來之後，各核對一次：`applyGeneration` 沒變、自己還是擁有者、那份沒有答案的紀錄還在（候選窗隱藏時會清掉）。有一項不符就放棄。
+- 補問到的位置只用 `CandidatePanel.move(lineRect:)` 移動面板，不重新呼叫 `showCandidates`，因為後者會提早結束預測列的等待（§14.3）。展開或收合的動畫進行中時，直接結束在新位置。
+- 英文段與圈選的提示（`Shell.hintAnchor`）用同一套規則。`docs/spec/english-mixed.md` §4.6「每個英文段只向輸入 App 問一次行位置」指的是問到答案之後；還沒有答案時，下一個字母會再問。
+- 沒有組字的符號選單用 `caretRect()`，不補問。
+
+64 pt、4 個索引、3 次與 50 毫秒都是推估，沒有量測依據；哪些 App 真的會晚一點才答得出來也沒有量過。
+
 `PanelPlacement.topLeft(line:last:size:sideHeight:alignOffset:screens:main:)` 是純函式（座標為 AppKit 的左下原點）：
 
 - 左上角放在行矩形下方 `gap` = 6 pt（和蘋果同比例對照：我們的列在同一個組字行下比蘋果高 2 pt，6 才對齊；上方放置用同一個值，蘋果在那裡的值沒量）；水平往左偏 `alignOffset`，讓第一個候選字和組字區的字左緣對齊（橫排 `alignOffset` = `barInset` + 第一格的 `candidateMinX`；直排 = `sideInset` + 第一格的 `candidateMinX`）。
@@ -348,7 +369,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 行矩形是 `nil`：用上一次收到的行矩形，依這一次的面板大小重算（記的是行位置、不是面板左上角，因為左上角隨面板大小而變）；記住的行矩形原點不在任何螢幕的 frame 裡（螢幕拔掉了）時這次不用它（記住的值保留）；兩者都沒有時放在主螢幕 `visibleFrame` 的左下角，不記住。
 - 第一個候選是多字詞（例如游標在句尾時的「你好」）時，對齊的是游標前一個字，所以詞的第一個字落在組字區最後一個字底下。
 
-驗證：`PanelPlacementTests`（`testBelowTheLineAlignedToTheText`、`testNoRoomBelowGoesAbove`、`testRightEdgeMovesLeft`、`testLeftEdgeSticks`、`testUsesTheScreenThatHoldsTheLine`、`testNoLineUsesTheLastLine`、`testLastLineOnNoScreenIsDropped`、`testNoLineAndNoLastGoesBottomLeftOfMain`）。
+驗證：`PanelPlacementTests`（`testBelowTheLineAlignedToTheText`、`testNoRoomBelowGoesAbove`、`testRightEdgeMovesLeft`、`testLeftEdgeSticks`、`testUsesTheScreenThatHoldsTheLine`、`testNoLineUsesTheLastLine`、`testLastLineOnNoScreenIsDropped`、`testNoLineAndNoLastGoesBottomLeftOfMain`）、`LineRectTests`（矩形案例表、索引與次數上限）、`LineAskTests`（補問、作廢與提示）。`CandidatePanelAdapter.move` 在真視窗上的效果只能實機看。
 
 ### 8.4 展開成網格
 
