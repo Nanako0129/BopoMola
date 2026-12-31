@@ -73,7 +73,8 @@ fn hold_release_and_drop_succeed_off_windows() {
     assert_eq!(n.get(), 0);
 }
 
-/// Real Windows `ITfThreadMgr` test: verifies focus redirect to a disabled+empty context, re-assert callback when another document steals focus,
+/// Real Windows `ITfThreadMgr` test: verifies focus redirect to a disabled context (`GUID_COMPARTMENT_KEYBOARD_DISABLED = 1`,
+/// best-effort `GUID_COMPARTMENT_EMPTYCONTEXT`), re-assert callback when another document steals focus,
 /// and restoring the saved document on release/free without touching documents that already took focus.
 #[cfg(windows)]
 #[test]
@@ -218,8 +219,9 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
             let _ = doc_c.Pop(TF_POPF_ALL);
             drop(doc_c);
             // Replacing prev_doc when caller released doc_c must not re-enter RefCell borrow.
+            // (`Pop(TF_POPF_ALL)` may already have triggered `OnUninitDocumentMgr(doc_c)` and cleared `prev_doc_key` to 0.)
             mgr.SetFocus(&doc_b).expect("doc_b replaces doc_c");
-            if !has_thread_focus && sink_state.borrow().prev_doc_key == doc_c_key {
+            if !has_thread_focus && sink_state.borrow().prev_doc_key != key(&doc_b) {
                 sink.OnSetFocus(&doc_b, None).expect("sink OnSetFocus doc_b replaces doc_c");
             }
             assert_ne!(sink_state.borrow().prev_doc_key, doc_c_key);
