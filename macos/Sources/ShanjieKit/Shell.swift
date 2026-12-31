@@ -2692,6 +2692,7 @@ public final class Shell {
             case .packsFailed(let code, let kept): Log.shell.error("shanjie_engine_new_packs failed, code \(code); built with packs mask \(kept)")
             case .noPackBuildFailedToo(let code): Log.shell.error("shanjie_engine_new_packs failed, code \(code); the build without packs failed too")
             case .newFailed(let code): Log.shell.error("shanjie_engine_new failed, code \(code)")
+            case .rebuiltAfterLM(let code): Log.shell.error("shanjie_engine_load_lm failed, code \(code); building the engine again")
             case .loadLMFailed(let code): Log.shell.error("shanjie_engine_load_lm failed, code \(code)")
             case .loadTinyFailed(let code): Log.shell.error("shanjie_engine_load_tinylm failed, code \(code); no rerank")
             case .loadColloquialFailed(let code): Log.shell.error("shanjie_engine_load_colloquial failed, code \(code); rerank without the colloquial term")

@@ -56,6 +56,8 @@ enum PackBuildNote: Sendable, Equatable {
     case packsFailed(code: Int32, keptMask: UInt32)
     case noPackBuildFailedToo(code: Int32)
     case newFailed(code: Int32)
+    /// The first `load_lm` failed with this code and the engine was built again (docs/spec/macos-shell.md §2.1).
+    case rebuiltAfterLM(code: Int32)
     case loadLMFailed(code: Int32)
     case loadTinyFailed(code: Int32)
     case loadColloquialFailed(code: Int32)
@@ -78,6 +80,7 @@ struct PackBuildOps: Sendable {
         let code = dir.map { shanjie_engine_new_shared(shared, layout, $0, packs, &out) } ?? shanjie_engine_new_shared(shared, layout, nil, packs, &out)
         return (out, code)
     }
+    var loadLM: @Sendable (OpaquePointer, String) -> Int32 = { shanjie_engine_load_lm($0, $1) }
 }
 
 /// Everything a build reads: values and paths, never a `Shell` or an engine (docs/spec/macos-shell.md §2.1).
@@ -141,13 +144,19 @@ public final class PackBuildResult: @unchecked Sendable {
 enum PackBuild {
     /// One build, on whatever thread calls it: the engine for `plan.mask`, with the retries of docs/spec/lexicon-and-packs.md §4.3 when the combined build fails,
     /// from the files (`new_packs`, then `load_lm`, `load_tinylm`, `load_colloquial`) or, with `plan.shared`, with `shanjie_engine_new_shared` for every attempt (that call
-    /// is all or nothing, so an engine it returns has all three loaded). The shared parts are released here, after the last attempt.
+    /// is all or nothing, so an engine it returns has all three loaded). The shared parts are released here, after the last attempt. From the files, an engine
+    /// with packs whose `load_lm` fails is freed and built once more (docs/spec/macos-shell.md §2.1).
     static func run(_ plan: PackBuildPlan) -> PackBuildResult {
         defer { plan.shared?.release() }
         let mask = plan.mask
         // A missing pack file contributes nothing (the core builds without it), so only bits whose file is there count as loaded.
-        let present = plan.packs.reduce(UInt32(0)) { FileManager.default.fileExists(atPath: plan.packsDir + "/" + $1.file) ? $0 | $1.bit : $0 }
+        func packsThere() -> UInt32 {
+            plan.packs.reduce(UInt32(0)) { FileManager.default.fileExists(atPath: plan.packsDir + "/" + $1.file) ? $0 | $1.bit : $0 }
+        }
+        let present = packsThere()
         var built = mask & present
+        // The mask the engine kept was made with: after a dropped pack it is not the one asked for.
+        var madeWith = mask
         var attempts = 0
         var notes: [PackBuildNote] = []
         func make(packsDir: String?, packs: UInt32) -> (OpaquePointer?, Int32) {
@@ -200,6 +209,7 @@ enum PackBuild {
                     let (dropped, _) = make(packsDir: plan.packsDir, packs: mask & ~bit)
                     if let dropped {
                         made = dropped
+                        madeWith = mask & ~bit
                         built = mask & ~bit & present
                         kept = mask & ~bit
                         break
@@ -211,7 +221,7 @@ enum PackBuild {
                 notes.append(.noPackBuildFailedToo(code: code))
             }
         }
-        guard let e = made else {
+        guard var e = made else {
             notes.append(.newFailed(code: code))
             return result(nil, loaded: 0, allLoaded: false, tiny: false)
         }
@@ -221,7 +231,29 @@ enum PackBuild {
         }
         var allLoaded = false
         var tinyLoaded = false
-        let lm = shanjie_engine_load_lm(e, plan.modelPath)
+        var lm = plan.ops.loadLM(e, plan.modelPath)
+        if lm != 0 && built != 0 && FileManager.default.fileExists(atPath: plan.modelPath) {
+            // One of the failures behind this code is that the packs' layer file changed after the engine was made, and then the layer this engine types with
+            // cannot be trusted either (docs/spec/pack-layer-binary.md §5). The code does not say which failure it was, so any of them builds the engine again,
+            // once: the new engine checks the file from the start and makes the layer itself when it does not hold. The first engine is freed before the next is
+            // made (a switch keeps one engine and the one being built). A pack file may have gone in between, so the files are looked at again.
+            notes.append(.rebuiltAfterLM(code: lm))
+            plan.engineFree(e)
+            built = madeWith & packsThere()
+            (made, code) = make(packsDir: plan.packsDir, packs: madeWith)
+            if made == nil {
+                let packCode = code
+                built = 0
+                (made, code) = make(packsDir: nil, packs: 0)
+                notes.append(made != nil ? .packsFailed(code: packCode, keptMask: 0) : .noPackBuildFailedToo(code: code))
+            }
+            guard let again = made else {
+                notes.append(.newFailed(code: code))
+                return result(nil, loaded: 0, allLoaded: false, tiny: false)
+            }
+            e = again
+            lm = plan.ops.loadLM(e, plan.modelPath)
+        }
         if lm != 0 { notes.append(.loadLMFailed(code: lm)) }
         // docs/spec/semantic-rerank.md §8.2, §8.3: after load_lm (which drops a small model). Missing or failed: the n-gram alone, no rerank.
         if lm == 0 {

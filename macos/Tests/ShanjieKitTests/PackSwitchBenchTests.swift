@@ -10,6 +10,7 @@ import XCTest
 /// limits, so it runs only with
 ///   `make rust && SHANJIE_BENCH=1 swift test -c release --package-path macos --filter testBenchmarkPackSwitch`
 /// and prints three lines starting `pack-switch bench:` (min, median and max in milliseconds, and the load at the start and at the end of the ten switches).
+/// `testBenchmarkFileBuild` times the first build, from the files, and is one sample of one process: run it once per process and take the median outside.
 @MainActor
 final class PackSwitchBenchTests: XCTestCase {
     /// The limits: the call that switches (the old rebuild took 1,186–2,324 ms) and the swap on the main thread (the old engine's release alone was measured at 4.5–18.2 ms).
@@ -86,5 +87,41 @@ final class PackSwitchBenchTests: XCTestCase {
         line("switch_to_swap", toSwap)
         XCTAssertLessThanOrEqual(calls.max()!, Self.callLimitMs, "the switching call")
         XCTAssertLessThanOrEqual(swaps.max()!, Self.swapLimitMs, "the swap on the main thread")
+    }
+
+    /// The process's physical footprint, the number the memory page of Activity Monitor shows (bytes).
+    private func physFootprint() throws -> UInt64 {
+        var info = rusage_info_v4()
+        let code = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        XCTAssertEqual(code, 0, "proc_pid_rusage")
+        return info.ri_phys_footprint
+    }
+
+    /// The first build: from making the `Shell` to its engine being there, and the footprint read right after. Memory first, the default packs, no learning file. It
+    /// has no limit of its own and prints one line starting `file-build bench:`; the comparison of two versions sets the limit.
+    ///   `make rust && SHANJIE_BENCH=1 swift test -c release --package-path macos --filter testBenchmarkFileBuild`
+    func testBenchmarkFileBuild() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHANJIE_BENCH"] == "1", "set SHANJIE_BENCH=1 to run")
+        let resources = try Self.resourcesWithRealPacks()   // before the clock starts: it may have to build the precompiled files
+        var l = [Double](repeating: 0, count: 1)
+        getloadavg(&l, 1)
+        let start = ContinuousClock.now
+        let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil,
+                          dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(),
+                          englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(true), quotePackStore: MemoryQuotePackStore(),
+                          glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(),
+                          rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(),
+                          packBuilder: QueuePackBuilder(), spacingStore: MemorySpacingStore(), assetModeStore: MemoryAssetModeStore("memory"))
+        let took = ContinuousClock.now - start
+        let footprint = try physFootprint()
+        XCTAssertEqual(shell.engine?.assetMode, 0, "memory first")
+        XCTAssertEqual(shell.packMask, UInt32(SHANJIE_PACK_DEFAULT))
+        XCTAssertEqual(shell.loadedPackMask, UInt32(SHANJIE_PACK_DEFAULT))
+        XCTAssertTrue(shell.rerankAvailable, "the model and the small model are loaded")
+        XCTAssertEqual(shell.engineBuilds, 1)
+        print(String(format: "file-build bench: shell_to_engine_ms=%.3f phys_footprint_bytes=%llu load=%.2f",
+                     Double(took.components.seconds) * 1000 + Double(took.components.attoseconds) / 1e15, footprint, l[0]))
     }
 }
