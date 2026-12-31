@@ -24,6 +24,7 @@ use bopomola_engine::cjk_spacing::{self, LastCharKind};
 use bopomola_engine::done::{self, Done};
 use bopomola_engine::marking::{Marks, When};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
+use bopomola_engine::ordered_props::serve_ordered;
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
 use bopomola_engine::shift_keys::{Seen, ShiftKeys};
@@ -786,7 +787,8 @@ impl Factory {
             destroyed: false,
             notready_buf: NotReadyBuf::with_ttl(notready_ttl()),
         };
-        server.at(&path, engine).await?;
+        // Never `server.at`: with `spawn = false` on `Engine`, zbus's own `Properties` would let keys pass a `ContentType` write.
+        serve_ordered(server, &path, engine).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         let ms = u64::try_from(since_joined().as_millis()).unwrap_or(u64::MAX);
         t::note_first_created_ms(&CREATED_MS, ms);
@@ -794,12 +796,12 @@ impl Factory {
     }
 }
 
-/// `org.freedesktop.IBus.Service`: ibus-daemon calls `Destroy` when the input context goes away.
+/// `org.freedesktop.IBus.Service`: ibus-daemon calls `Destroy` when the input context goes away. In turn with the calls to `Engine`.
 struct Service {
     owner: Owner,
 }
 
-#[interface(name = "org.freedesktop.IBus.Service")]
+#[interface(name = "org.freedesktop.IBus.Service", spawn = false)]
 impl Service {
     async fn destroy(&self, #[zbus(object_server)] server: &ObjectServer, #[zbus(header)] hdr: zbus::message::Header<'_>) {
         let _busy = Busy::enter();
@@ -1420,7 +1422,10 @@ impl Engine {
     }
 }
 
-#[interface(name = "org.freedesktop.IBus.Engine")]
+// `spawn = false`: calls run one after another in the order they arrive, inside zbus's dispatch loop, and property writes with them, but only
+// because `serve_ordered` serves the object; the two go together (docs/spec/linux.md §2). A call that waits holds up the calls to every
+// object, so nothing here may call the bus and wait for its answer.
+#[interface(name = "org.freedesktop.IBus.Engine", spawn = false)]
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
         let _busy = Busy::enter();

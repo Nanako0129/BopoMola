@@ -35,3 +35,7 @@ bopomola-settings-file = { path = "../settings-file" }
 shanjie_core = { package = "core", path = "../../core" }
 zbus = "5"
 libc = "0.2"
+
+# Point-to-point connections, for the tests of ordered_props.rs only.
+[target.'cfg(unix)'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
