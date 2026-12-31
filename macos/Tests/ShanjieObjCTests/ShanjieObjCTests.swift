@@ -62,7 +62,13 @@ final class ShanjieObjCTests: XCTestCase {
         XCTAssertNil(SJControllerClient(controller(nil)))
         XCTAssertEqual(SJBundleIdentifier(c), "com.example.app")
         XCTAssertEqual(SJSelectedRange(c), NSRange(location: 3, length: 2))
-        XCTAssertEqual(SJMarkedRange(c), NSRange(location: 7, length: 4))
+        var marked = NSRange()
+        XCTAssertTrue(SJMarkedRange(c, &marked))
+        XCTAssertEqual(marked, NSRange(location: 7, length: 4))
+        c.marked = Self.notFound
+        XCTAssertTrue(SJMarkedRange(c, &marked), "nothing marked is an answer, not a failure")
+        XCTAssertEqual(marked, Self.notFound)
+        XCTAssertTrue(SJMarkedRange(c, nil))
         XCTAssertEqual(SJAttributedSubstring(c, NSRange(location: 1, length: 2))?.string, "前文")
         XCTAssertEqual(c.range, NSRange(location: 1, length: 2))
         var level: CGWindowLevel = 0
@@ -110,6 +116,7 @@ final class ShanjieObjCTests: XCTestCase {
             let raising = controller(c, raising: name)
             var level: CGWindowLevel = 7
             var raised = ObjCBool(false)
+            var marked = NSRange(location: 7, length: 4)
             let text = NSAttributedString(string: "字")
             let rows: [(String, () -> Bool)] = [
                 ("SJControllerClient", { SJControllerClient(raising) == nil }),
@@ -117,7 +124,7 @@ final class ShanjieObjCTests: XCTestCase {
                 ("SJInsertText", { !SJInsertText(c, "字", Self.notFound) }),
                 ("SJSetMarkedText", { !SJSetMarkedText(c, text, NSRange(location: 1, length: 0), Self.notFound) }),
                 ("SJSelectedRange", { SJSelectedRange(c) == Self.notFound }),
-                ("SJMarkedRange", { SJMarkedRange(c) == Self.notFound }),
+                ("SJMarkedRange", { !SJMarkedRange(c, &marked) && marked == Self.notFound }),
                 ("SJAttributedSubstring", { SJAttributedSubstring(c, NSRange(location: 0, length: 1)) == nil }),
                 ("SJLineHeightRect", { SJLineHeightRect(c, 0, &raised) == Self.untouched && raised.boolValue }),
                 ("SJWindowLevel", { !SJWindowLevel(c, &level) && level == 7 }),
@@ -130,7 +137,8 @@ final class ShanjieObjCTests: XCTestCase {
                 XCTAssertEqual(Self.raised, [Raise(name: name.rawValue, call: call)])
                 XCTAssertEqual(c.calls.count - before, call == "SJControllerClient" ? 0 : 1, "\(call) reached the client")
             }
-            // The two optional results may be left out.
+            // The optional results may be left out.
+            XCTAssertFalse(SJMarkedRange(c, nil))
             XCTAssertFalse(SJWindowLevel(c, nil))
             XCTAssertEqual(SJLineHeightRect(c, 0, nil), Self.untouched)
         }
@@ -215,7 +223,7 @@ final class ShanjieObjCTests: XCTestCase {
                 _ = SJInsertText(c, "字", Self.notFound)
                 _ = SJSetMarkedText(c, text, Self.notFound, Self.notFound)
                 _ = SJSelectedRange(c)
-                _ = SJMarkedRange(c)
+                _ = SJMarkedRange(c, nil)
                 _ = SJAttributedSubstring(c, NSRange(location: 0, length: 1))
                 _ = SJLineHeightRect(c, 0, nil)
                 _ = SJWindowLevel(c, nil)

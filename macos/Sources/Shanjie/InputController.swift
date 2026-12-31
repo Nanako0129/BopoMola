@@ -149,7 +149,11 @@ final class ClientAdapter: TextClient {
     // so no read follows.
     func selectedRange() -> NSRange { client.map { SJSelectedRange($0) } ?? NSRange(location: NSNotFound, length: 0) }
 
-    func markedRange() -> NSRange { client.map { SJMarkedRange($0) } ?? NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange? {
+        guard let client else { return nil }
+        var range = NSRange(location: NSNotFound, length: 0)
+        return SJMarkedRange(client, &range) ? range : nil
+    }
 
     func attributedSubstring(from range: NSRange) -> NSAttributedString? {
         client.flatMap { SJAttributedSubstring($0, range) }
@@ -159,8 +163,8 @@ final class ClientAdapter: TextClient {
     /// the cursor back, and which answers can be used.
     func lineRect(cursor: Int) -> NSRect? {
         guard let client else { return nil }
-        let marked = SJMarkedRange(client)
-        guard marked.location != NSNotFound, marked.length > 0 else { return nil }
+        var marked = NSRange(location: NSNotFound, length: 0)
+        guard SJMarkedRange(client, &marked), marked.location != NSNotFound, marked.length > 0 else { return nil }
         return LineRect.first(cursor: cursor, length: marked.length, screens: NSScreen.screens.map(\.frame)) { Self.lineRect(of: client, at: $0) }
     }
 

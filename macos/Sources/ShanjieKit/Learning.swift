@@ -290,13 +290,16 @@ extension Session {
     /// "No marked text" is an empty marked range at any location: on 2026-10-06 VS Code, Chrome,
     /// Finder's search field and others reported {insertion, 0} rather than NSTextInputClient's
     /// {NSNotFound, 0}, and one reported {NSNotFound, NSNotFound} (numbers-only log on device).
+    /// A marked range that could not be read (`nil`) is not "no marked text": nothing is read then.
     ///
     /// Returns what goes to the core (docs/spec/semantic-rerank.md §5.1: `LeftContext.raw`, or `LeftContext.han` for a terminal app; `bundle` is
     /// this client's bundle ID as the gate read it, no second IPC) and, from the same read, the raw last character for cjk-spacing
     /// (docs/spec/english-mixed.md §9). Only in memory: never stored or logged. Changes no state.
     func leftContext(bundle: String?) -> (text: String?, last: Character?) {
-        let selected = client.selectedRange(), marked = client.markedRange()
-        guard selected.location != NSNotFound, marked.location == NSNotFound || marked.length == 0 else { return (nil, nil) }
+        let selected = client.selectedRange()
+        guard selected.location != NSNotFound,
+              let marked = client.markedRange(),
+              marked.location == NSNotFound || marked.length == 0 else { return (nil, nil) }
         let range = LeftContext.range(insertion: selected.location)
         guard range.length > 0, let reply = client.attributedSubstring(from: range)?.string else { return (nil, nil) }
         let (text, clamped) = LeftContext.clamp(reply)

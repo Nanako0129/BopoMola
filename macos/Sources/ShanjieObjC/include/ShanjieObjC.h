@@ -36,8 +36,9 @@ FOUNDATION_EXPORT BOOL SJSetMarkedText(SJClient client, NSAttributedString *text
 /// `{NSNotFound, 0}` on an exception.
 FOUNDATION_EXPORT NSRange SJSelectedRange(SJClient client);
 
-/// `{NSNotFound, 0}` on an exception.
-FOUNDATION_EXPORT NSRange SJMarkedRange(SJClient client);
+/// `NO` on an exception, with `*range` set to `{NSNotFound, 0}`. A client without marked text gives the same range and `YES`: only the result
+/// tells "nothing is marked" from "not known".
+FOUNDATION_EXPORT BOOL SJMarkedRange(SJClient client, NSRange *_Nullable range);
 
 /// `nil` on an exception.
 FOUNDATION_EXPORT NSAttributedString *_Nullable SJAttributedSubstring(SJClient client, NSRange range);

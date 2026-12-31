@@ -66,12 +66,15 @@ NSRange SJSelectedRange(SJClient client) {
     }
 }
 
-NSRange SJMarkedRange(SJClient client) {
+BOOL SJMarkedRange(SJClient client, NSRange *range) {
     @try {
-        return [client markedRange];
+        NSRange answer = [client markedRange];
+        if (range) *range = answer;
+        return YES;
     } @catch (NSException *e) {
         report(e, __func__);
-        return NSMakeRange(NSNotFound, 0);
+        if (range) *range = NSMakeRange(NSNotFound, 0);
+        return NO;
     }
 }
 

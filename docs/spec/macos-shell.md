@@ -154,12 +154,14 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | `SJControllerClient` | `nil`（等於沒有 client） |
 | `SJBundleIdentifier`、`SJAttributedSubstring`、`SJPerformObject` | `nil` |
 | `SJInsertText`、`SJSetMarkedText` | `NO` |
-| `SJSelectedRange`、`SJMarkedRange` | `{NSNotFound, 0}` |
+| `SJSelectedRange` | `{NSNotFound, 0}` |
+| `SJMarkedRange` | `NO`，`range` 設為 `{NSNotFound, 0}`（`TextClient.markedRange()` 回 `nil`） |
 | `SJLineHeightRect` | (0, 0, 16, 16)，和 client 沒有回答時相同，不管 client 丟例外前寫了什麼；`raised` 設為 `YES` |
 | `SJWindowLevel` | `NO`，`level` 不變（`ClientAdapter.windowLevel` 回 `nil`） |
 
 - **不提供「在 `@try` 裡執行一段 Swift closure」的函式**：例外穿過 closure 的 Swift 堆疊時不會執行 `defer`，也不會釋放它持有的物件。要呼叫新的 client 方法，就在 `ShanjieObjC` 加一個函式。
 - **`insertText` 只送一次**：丟例外時不知道 App 是不是已經收下文字，重送可能變成兩份，所以不重送；App 沒收下的話，那段文字就沒了。殼對 `NO` 不做任何事，`setMarkedText` 也一樣。
+- **`markedRange` 失敗不等於沒有 marked text**：沒有 marked text 的 client 也會回 `{NSNotFound, 0}`，所以失敗另外用 `NO`／`nil` 表示。讀前文時（`Session.leftContext`）遇到 `nil` 就當成沒有前文，不再呼叫 `attributedSubstring`（`docs/spec/learning.md` §2.2）；`ClientAdapter.lineRect` 遇到失敗照樣回 `nil`。
 - **行矩形**：丟例外的索引當成沒有回答，`LineRect` 接著問下一個（§8.3），因為 client 可能只對超出範圍的那個索引丟例外，前一個字仍答得出來。次數上限不變，最多 4 個。
 - `SJPerformObject` 只給 `ClientAdapter.appearance` 用：呼叫前照樣先核對方法的型別編碼（§2.3），它自己不檢查。核對時的 `responds(to:)` 仍由 Swift 直接問 client，不在這 10 個函式裡。
 - 編譯加 `-fobjc-arc-exceptions`：ARC 預設不釋放例外穿過的 `@try` 區塊裡持有的物件。

@@ -259,6 +259,8 @@ final class FakeClient: TextClient {
     /// Overrides for the left-context tests: no insertion point, or marked text left over.
     var selectedOverride: NSRange?
     var markedOverride: NSRange?
+    /// `markedRange()` gives no answer, as when the client raises (docs/spec/macos-shell.md §2.4).
+    var markedFails = false
     /// docs/spec/semantic-rerank.md §5.1: an app that answers attributedSubstring with this, whatever range was asked for.
     var replyOverride: String?
     /// s3b2: the line rectangle this client reports.
@@ -298,8 +300,9 @@ final class FakeClient: TextClient {
     }
 
     /// NSTextInputClient: {NSNotFound, 0} without marked text.
-    func markedRange() -> NSRange {
+    func markedRange() -> NSRange? {
         reads += 1
+        if markedFails { return nil }
         if let markedOverride { return markedOverride }
         let m = (marked as NSString).length
         return m == 0 ? NSRange(location: NSNotFound, length: 0) : NSRange(location: document.length - m, length: m)
