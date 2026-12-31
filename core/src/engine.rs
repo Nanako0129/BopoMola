@@ -9176,8 +9176,17 @@ impl Engine {
                 let drun_utf16: u32 = r.buf[..r.m].iter().map(|ch| ch.len_utf16() as u32).sum();
                 (cursor_utf16.saturating_sub(drun_utf16), drun_utf16)
             } else if !self.syls.is_empty() {
-                // 6. Decoded segment from `path` (LM) or `unigram_spans` (no LM)
-                let target = if self.cursor == 0 { 0 } else { (self.cursor - 1).min(self.syls.len() - 1) };
+                // 6. Decoded segment from `path` (LM) or `unigram_spans` (no LM).
+                // Forward-selection modes (`key_scheme == 1` or `candidate_forward`) highlight the word at
+                // `min(cursor, len - 1)` (matching `ms_down_anchor`), so pre-selection highlight aligns with
+                // the upcoming candidate target instead of jumping across the cursor on `Down` (issue #552).
+                let target = if self.key_scheme == 1 || self.candidate_forward {
+                    self.cursor.min(self.syls.len() - 1)
+                } else if self.cursor == 0 {
+                    0
+                } else {
+                    (self.cursor - 1).min(self.syls.len() - 1)
+                };
                 self.decoded_span_at(target).map_or((0, 0), |(s, e)| span_utf16(s, e))
             } else {
                 (0, 0)
