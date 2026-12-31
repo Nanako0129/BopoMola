@@ -594,8 +594,7 @@ impl Ui {
             let me = self.clone();
             let sync = syncing;
             let fmt_dd = format;
-            let col_dd = col_order;
-            col_dd.connect_selected_notify(move |_| {
+            col_order.connect_selected_notify(move |col_dd| {
                 if sync.get() {
                     return;
                 }
