@@ -1502,25 +1502,25 @@ fn mac_scheme0_punct_matrix_unchanged() {
 }
 
 #[test]
-fn rule_1m_passes_through_during_run_drun_and_ascii() {
+fn rule_1m_ends_a_run_and_a_drun_and_passes_through_in_ascii() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut app = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
     app.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
     app.set_key_scheme(1).unwrap();
     app.set_english(true).unwrap();
 
-    let keys: Vec<Key> = [',', '.', ';', '\'', '[', ']']
+    let keys: Vec<(Key, char)> = [(',', '，'), ('.', '。'), (';', '；'), ('\'', '、'), ('[', '【'), (']', '】')]
         .into_iter()
-        .map(ctl)
-        .chain(['1', '/', ';', '[', ']'].into_iter().map(|c| Key::ch(c, MOD_CONTROL | MOD_SHIFT)))
+        .map(|(c, mark)| (ctl(c), mark))
+        .chain([('1', '！'), ('/', '？'), (';', '：'), ('[', '｛'), (']', '｝')].into_iter().map(|(c, mark)| (Key::ch(c, MOD_CONTROL | MOD_SHIFT), mark)))
         .collect();
-    for key in keys {
+    for (key, mark) in keys {
         // 1. Open English run (`Shift+a` -> `run` non-empty).
         app.reset(ResetMode::Discard);
         let run_out = k(&mut app, sh('a'));
         assert_eq!(run_out.preedit, "A");
         let o = k(&mut app, key);
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "A", "run active: {:?} mod {} passes through", key.ch, key.modifiers);
+        assert!(o.handled && o.commit.is_empty() && o.preedit == format!("A{mark}") && o.english_run_utf16_len == 0, "run active: {:?} mod {} ends it", key.ch, key.modifiers);
 
         // 2. Open digit run (`1` + `0` -> `drun` active with `"10"`).
         app.reset(ResetMode::Discard);
@@ -1528,7 +1528,7 @@ fn rule_1m_passes_through_during_run_drun_and_ascii() {
         let drun_out = k(&mut app, Key::ch('0', 0));
         assert_eq!(drun_out.preedit, "10");
         let o = k(&mut app, key);
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "10", "drun active: {:?} mod {} passes through", key.ch, key.modifiers);
+        assert!(o.handled && o.commit.is_empty() && o.preedit == format!("10{mark}"), "drun active: {:?} mod {} ends it", key.ch, key.modifiers);
 
         // 3. ASCII state (`set_ascii(true)`).
         app.reset(ResetMode::Discard);
@@ -2049,7 +2049,7 @@ fn rule3_ms_s1_shift_letter_with_english_on_drops_s1_including_digit_layer() {
     assert!(o.handled && o.commit.is_empty() && o.preedit == "A" && o.english_run_utf16_len == 1);
 
     // 6. Digit-key S1 (`1` = ㄅ, `2` = ㄉ) + Ctrl+, / Ctrl+. and Shift+, / Shift+. (empty and non-empty syls),
-    //    vs multi-char buffered digits (`123`) + Ctrl+, / Ctrl+. (still passes through via Rule 1).
+    //    vs multi-char buffered digits (`123`) + Ctrl+, / Ctrl+. (the digits stay and the mark goes in behind them).
     for (digit_key, zh_char) in [('1', "ㄅ"), ('2', "ㄉ")] {
         for (punct_ch, full) in [(',', '，'), ('.', '。')] {
             let mut e = make(1);
@@ -2076,11 +2076,11 @@ fn rule3_ms_s1_shift_letter_with_english_on_drops_s1_including_digit_layer() {
             assert!(o.handled && o.commit.is_empty() && o.preedit == format!("{base}{half}"), "digit {digit_key} non-empty + rule 2m {half}");
         }
     }
-    for punct_ch in [',', '.'] {
+    for (punct_ch, full) in [(',', '，'), ('.', '。')] {
         let mut e = make(1);
         assert_eq!(typ(&mut e, "123").preedit, "123");
         let o = k(&mut e, ctl(punct_ch));
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "123", "123 + Ctrl+{punct_ch} passes through");
+        assert!(o.handled && o.commit.is_empty() && o.preedit == format!("123{full}"), "123 + Ctrl+{punct_ch}");
     }
 }
 

@@ -1315,6 +1315,98 @@ fn ctrl_punct_does_in_flypy_what_key_scheme_1_does() {
     assert!(o.handled && o.commit == "、", "Ctrl+\\ stays key scheme 0's");
 }
 
+/// docs/spec/english-mixed.md §4.2: an open English run ends and goes out with the mark, in one commit, behind a Chinese word too. Passed on as before: another
+/// Ctrl key, the setting off, and the ASCII state.
+#[test]
+fn ctrl_punct_ends_an_open_english_run_in_flypy() {
+    let marks = [
+        (',', MOD_CONTROL, '，'),
+        ('.', MOD_CONTROL, '。'),
+        (';', MOD_CONTROL, '；'),
+        ('\'', MOD_CONTROL, '、'),
+        ('[', MOD_CONTROL, '【'),
+        (']', MOD_CONTROL, '】'),
+        ('1', MOD_CONTROL | MOD_SHIFT, '！'),
+        ('/', MOD_CONTROL | MOD_SHIFT, '？'),
+        (';', MOD_CONTROL | MOD_SHIFT, '：'),
+        ('[', MOD_CONTROL | MOD_SHIFT, '｛'),
+        (']', MOD_CONTROL | MOD_SHIFT, '｝'),
+    ];
+    for scheme in 0..3 {
+        let mut e = flypy();
+        e.set_english(true).unwrap();
+        assert!(e.set_key_scheme(scheme).unwrap().is_some());
+        for (ch, m, mark) in marks {
+            for (chinese, shown) in [("", ""), ("nihk", "你好")] {
+                let what = format!("scheme {scheme}, {ch} mod {m} after {chinese:?}");
+                let open = |e: &mut Engine, mode: u32| {
+                    e.reset(ResetMode::Discard);
+                    assert!(e.set_ctrl_punct_mode(mode).unwrap().is_some());
+                    if !chinese.is_empty() {
+                        typ(e, chinese);
+                    }
+                    e.key(shift('H')).unwrap();
+                    let o = typ(e, "ello");
+                    assert!(o.preedit == format!("{shown}Hello") && o.english_run_utf16_len == 5, "premise: {what}");
+                    o
+                };
+                open(&mut e, 1);
+                let o = e.key(Key::ch(ch, m)).unwrap();
+                assert!(o.handled && o.preedit.is_empty() && o.english_run_utf16_len == 0, "{what}");
+                assert_eq!(o.commit, format!("{shown}Hello{mark}"), "{what}");
+                let after = e.key(Key::new(KeyKind::Enter)).unwrap();
+                assert!(!after.handled && after.commit.is_empty(), "{what}: nothing is left to send");
+
+                let before = open(&mut e, 2);
+                let off = e.key(Key::ch(ch, m)).unwrap();
+                assert!(!off.handled && off == Output { handled: false, ..before }, "{what}: off");
+                let before = open(&mut e, 1);
+                let other = e.key(Key::ch('a', MOD_CONTROL)).unwrap();
+                assert!(!other.handled && other == Output { handled: false, ..before }, "{what}: Ctrl+a");
+                open(&mut e, 1);
+                let before = e.set_ascii(true).unwrap();
+                let ascii = e.key(Key::ch(ch, m)).unwrap();
+                assert!(!ascii.handled && ascii == Output { handled: false, ..before }, "{what}: the ASCII state");
+                e.set_ascii(false).unwrap();
+            }
+        }
+    }
+}
+
+/// What a run in the sentence does to the learning records does not depend on the mark that sends it: Ctrl+, as the plain comma, and `Hello，` alone learns nothing.
+#[test]
+fn ctrl_punct_behind_an_english_run_learns_as_the_plain_comma_in_flypy() {
+    let sent = |keys: &str, pick: Option<&str>, comma: Key| {
+        let mut e = flypy();
+        e.set_english(true).unwrap();
+        e.set_ctrl_punct(true).unwrap();
+        e.set_learning(true);
+        e.set_today(Some(100));
+        if !keys.is_empty() {
+            let o = typ(&mut e, keys);
+            if let Some(word) = pick {
+                let at = o.candidates.iter().position(|w| w == word).expect("the word is listed");
+                e.pick(at).unwrap().unwrap();
+            }
+        }
+        e.key(shift('H')).unwrap();
+        typ(&mut e, "ello");
+        let o = e.key(comma).unwrap();
+        assert!(o.handled && o.preedit.is_empty());
+        (o.commit, e)
+    };
+    let (text, e) = sent("", None, Key::ch(',', MOD_CONTROL));
+    assert_eq!(text, "Hello，");
+    assert!(e.learner().is_empty(), "an English word alone is not learned");
+
+    let (text, with_ctrl) = sent("bjks", Some("板"), Key::ch(',', MOD_CONTROL));
+    let (plain_text, with_plain) = sent("bjks", Some("板"), plain(','));
+    assert_eq!(text, "板空Hello，");
+    assert_eq!(text, plain_text);
+    assert!(!with_plain.learner().is_empty(), "premise: the re-pick is learned");
+    assert!(with_ctrl.learner().records() == with_plain.learner().records(), "the same records");
+}
+
 /// The ASCII state passes rule 1m's keys on in Flypy as in the other layouts, under key scheme 1 and with `set_ctrl_punct` alike.
 #[test]
 fn ctrl_punct_keys_pass_on_in_the_ascii_state_in_flypy() {

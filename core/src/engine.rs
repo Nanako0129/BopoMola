@@ -10664,9 +10664,13 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
-        // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if self.ctrl_punct_on(ms) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
+        // Not in the ASCII state, as in `dispatch_key` and pinyin mode: the keys pass on. An open English run ends first and is sent with the rest
+        // (docs/spec/english-mixed.md §4.2), as the other marks do in `dispatch_flypy_run`.
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
+                if !self.flypy.en_run.is_empty() {
+                    self.flypy_end_run();
+                }
                 if self.flypy.is_empty() {
                     self.clear_left();
                     return Ok(self.view(true, p.to_string()));
@@ -12378,12 +12382,19 @@ impl Engine {
         // `Ctrl+<symbol>` keys and 5 measured `Ctrl+Shift+<symbol>` keys put a full-width mark into the composition,
         // an exception to rule 1 (any unfinished syllable goes, including `drun_is_s1()`, and an open window closes);
         // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
-        // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
+        // An open English run or digit-showing `drun` ends first and the key is handled again on what is left, as for every other mark
+        // (docs/spec/english-mixed.md §4.2, §7.4). In the ASCII state the keys pass on as rule 1 says.
         // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
-        if self.ctrl_punct_on(ms) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
+                self.clear_pred(); // first: this rule comes before the entered row's own keys, so the row may still be entered
+                if !self.run.is_empty() {
+                    return self.end_run_then(k);
+                }
+                if self.drun.is_some() && !self.drun_is_s1() {
+                    return self.drun_boundary(k);
+                }
                 self.drun = None;
-                self.clear_pred();
                 return self.insert_punct(p);
             }
         }

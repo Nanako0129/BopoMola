@@ -3398,6 +3398,13 @@ fn ctrl_punct_and_space_behavior_hot_reload_and_pending_eng() {
     let dun = key(a, parse_keys("C+\\")[0]);
     check(dun.handled && dun.preedit == w("、"), "ctrl_punct=true preserves Ctrl+\\ -> 、");
     let _ = key(a, kind(ESC));
+    // An open English run ends and the mark goes in behind it: the key is taken, so the TIP that claimed it has something to show.
+    let run = type_keys(a, "S+h e l l o");
+    check(run.preedit == w("Hello") && run.english_run_utf16_len == 5, "Shift+H opens an English run");
+    let after_run = key(a, parse_keys("C+,")[0]);
+    check(after_run.handled && after_run.preedit == w("Hello，") && after_run.commit.is_empty() && after_run.english_run_utf16_len == 0, "ctrl_punct=true: Ctrl+, ends the English run and inserts ，");
+    let _ = key(a, kind(ESC));
+    let _ = key(a, kind(ESC));
 
     let gen2 = engine::apply_settings_in_place(&base);
     check(gen2 > gen1 && probe::eng_gen() == eng_gen0 && !engine::client_config().ctrl_punct, "ctrl_punct=false hot-reloads in place");

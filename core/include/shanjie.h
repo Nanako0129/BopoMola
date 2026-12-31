@@ -293,7 +293,7 @@ int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t ena
 // ctrl-punct (docs/spec/keys-and-composition.md §4.1.1, §4.1.5): set_ctrl_punct 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
 //   rule 1m's 11 keys (Ctrl+, . ; ' [ ] and Ctrl+Shift+1 / ; [ ]) put their full-width mark in as under key_scheme 1, in every layout, with
-//   the same conditions (none with an English run, a digit-showing run or the ASCII state); Ctrl+\ stays key_scheme 0's rule 2.
+//   the same conditions (not in the ASCII state; an open English run or digit-showing run ends first, then the mark); Ctrl+\ stays key_scheme 0's rule 2.
 //   key_scheme 1 has them with 0 and 1 alike. With 2 no key_scheme takes the 11 keys: they pass on to the app (rule 1). Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
 int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
 // The key-habit details (docs/spec/keys-and-composition.md §4.1.5): one key of a key_scheme set apart from it. Default 0, which follows key_scheme; codes
