@@ -446,6 +446,8 @@ pub(crate) struct Model {
     added: bool,
     /// What came of the last change.
     message: Option<Cow<'static, str>>,
+    /// Whether `message` reports an error or validation failure (for semantic UI styling; distinct from `unread`).
+    message_is_error: bool,
     /// The last change did not work, or nobody knows: the page is not left over it unread.
     unread: bool,
     /// The user wants to leave the page, but something is still to be sent or answered.
@@ -484,6 +486,7 @@ impl Model {
             importing: None,
             added: false,
             message: None,
+            message_is_error: false,
             unread: false,
             leaving: false,
             recheck: false,
@@ -535,6 +538,11 @@ impl Model {
 
     pub(crate) fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// Whether the current message reports an error or validation failure (for semantic UI styling).
+    pub(crate) fn message_is_error(&self) -> bool {
+        self.message.is_some() && self.message_is_error
     }
 
     /// Whether a word can be typed in, or a file picked.
@@ -802,7 +810,10 @@ impl Model {
         self.unsay();
         match row_of(word, reading) {
             Ok(row) => self.start(Ask::Add(row), Then::Add),
-            Err(why) => self.tell(why),
+            Err(why) => {
+                self.tell(why);
+                self.message_is_error = true;
+            }
         }
     }
 
@@ -1094,16 +1105,19 @@ impl Model {
     /// Says that something did not work.
     fn say(&mut self, text: impl Into<Cow<'static, str>>) {
         self.message = Some(text.into());
+        self.message_is_error = true;
         self.unread = true;
     }
 
     /// Says what is no reason to stay on the page.
     fn tell(&mut self, text: impl Into<Cow<'static, str>>) {
         self.message = Some(text.into());
+        self.message_is_error = false;
     }
 
     fn unsay(&mut self) {
         self.message = None;
+        self.message_is_error = false;
         self.unread = false;
     }
 }

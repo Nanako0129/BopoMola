@@ -517,11 +517,11 @@ fn removals_are_sent_one_at_a_time_and_each_removes_its_word() {
     assert!(m.take_focus() == Some(Focus::Row(row_of(&m, "二二"))), "the one before, when there is none after");
     remove(&mut m, "二二");
     serve(&mut m, &mut f);
-    assert!(m.take_focus() == Some(Focus::Search) && said(&m) == Some("還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"));
+    assert!(m.take_focus() == Some(Focus::Search) && said(&m) == Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Enter 加入。"));
     // It says how to add a word with the settings of the moment.
     let with = |layout, user_word_marking| m.placeholder(|| Settings { layout, user_word_marking, ..Settings::default() });
-    assert_eq!(with(0, 2), Some("還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"));
-    assert_eq!(with(2, 1), Some("還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"));
+    assert_eq!(with(0, 2), Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；打開「圈選加詞」後，組字時也能圈選加入。"));
+    assert_eq!(with(2, 1), Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"));
 }
 
 #[test]

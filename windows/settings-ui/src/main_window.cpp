@@ -639,6 +639,11 @@ void MainWindow::ApplyThemeBrushes() {
             tb.Foreground(secFg);
         }
     }
+    if (m_ctrls.uwMessage) {
+        if (auto br = ThemeBrush(m_ctrls.uwMessageIsError ? L"SystemFillColorCriticalBrush" : L"TextFillColorSecondaryBrush")) {
+            m_ctrls.uwMessage.Foreground(br);
+        }
+    }
     UpdateDynamicControls();
 }
 
@@ -895,6 +900,18 @@ void MainWindow::UpdateDynamicControls() {
     // Page 1
     const bool zhuyinLayout = (s.layout == 0 || s.layout == 1);
     const bool candFwdEnabled = !msScheme && zhuyinLayout;
+    if (m_ctrls.candidateForwardToggle.toggle) {
+        // Under Microsoft Zhuyin + Zhuyin layout, Down arrow always selects forward from cursor right;
+        // display the disabled switch as On without mutating the stored preference.
+        const bool visualOn = (msScheme && zhuyinLayout) ? true : s.candidate_forward;
+        SyncGuard guard(m_syncing);
+        if (m_ctrls.candidateForwardToggle.toggle.IsOn() != visualOn) {
+            m_ctrls.candidateForwardToggle.toggle.IsOn(visualOn);
+        }
+        if (m_ctrls.candidateForwardToggle.stateLabel) {
+            m_ctrls.candidateForwardToggle.stateLabel.Text(visualOn ? L"開啟" : L"關閉");
+        }
+    }
     setToggleEnabled(m_ctrls.candidateForwardToggle, candFwdEnabled);
     if (m_ctrls.candidateForwardSubtitle) {
         if (!zhuyinLayout) {
@@ -1166,7 +1183,7 @@ MainWindow::ToggleBinding MainWindow::MakeToggle(
     uint32_t automationId,
     std::wstring_view accessibleName,
     bool isOn,
-    std::function<void(bool)> onChanged) {
+    std::function<bool(bool)> onChanged) {
     ToggleBinding binding;
     binding.stateLabel = muxc::TextBlock();
     binding.stateLabel.Text(isOn ? L"開啟" : L"關閉");
@@ -1195,11 +1212,41 @@ MainWindow::ToggleBinding MainWindow::MakeToggle(
         if (!self || self->m_syncing) {
             return;
         }
-        cb(on);
+        if (!cb(on)) {
+            {
+                SyncGuard guard(self->m_syncing);
+                ts.IsOn(!on);
+                stateLbl.Text(!on ? L"開啟" : L"關閉");
+            }
+            self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            return;
+        }
         self->UpdateDynamicControls();
     });
 
     return binding;
+}
+
+MainWindow::ToggleBinding MainWindow::MakeCheckedBoolToggle(
+    uint32_t automationId,
+    std::wstring_view accessibleName,
+    bool& field,
+    char const* regValueName,
+    std::function<void(bool)> onAfterWrite) {
+    return MakeToggle(
+        automationId,
+        accessibleName,
+        field,
+        [&field, regValueName, after = std::move(onAfterWrite)](bool on) -> bool {
+            if (!sj_settings_write_dword(regValueName, on ? 1u : 0u)) {
+                return false;
+            }
+            field = on;
+            if (after) {
+                after(on);
+            }
+            return true;
+        });
 }
 
 muxc::Border MainWindow::MakeBoolToggleCard(
@@ -1210,17 +1257,12 @@ muxc::Border MainWindow::MakeBoolToggleCard(
     char const* regValueName,
     ToggleBinding* outBinding,
     std::function<void(bool)> onAfterWrite) {
-    auto binding = MakeToggle(
+    auto binding = MakeCheckedBoolToggle(
         automationId,
         title,
         field,
-        [&field, regValueName, after = std::move(onAfterWrite)](bool on) {
-            field = on;
-            sj_settings_write_dword(regValueName, on ? 1u : 0u);
-            if (after) {
-                after(on);
-            }
-        });
+        regValueName,
+        std::move(onAfterWrite));
 
     muxc::StackPanel rightPanel;
     rightPanel.Orientation(muxc::Orientation::Horizontal);
@@ -1270,6 +1312,50 @@ muxc::ComboBox MainWindow::MakeCombo(
     return cb;
 }
 
+muxc::ComboBox MainWindow::MakeCheckedCombo(
+    uint32_t automationId,
+    std::wstring_view accessibleName,
+    std::vector<std::wstring_view> const& items,
+    int selectedIndex,
+    std::function<std::optional<int>(int)> onTryChange) {
+    muxc::ComboBox cb;
+    muxa::AutomationProperties::SetAutomationId(cb, winrt::to_hstring(automationId));
+    muxa::AutomationProperties::SetName(cb, accessibleName);
+    cb.FontFamily(FontText());
+    cb.MinWidth(160.0);
+    for (auto item : items) {
+        cb.Items().Append(winrt::box_value(item));
+    }
+    if (selectedIndex >= 0 && selectedIndex < static_cast<int>(items.size())) {
+        cb.SelectedIndex(selectedIndex);
+    }
+
+    std::weak_ptr<MainWindow> weak = weak_from_this();
+    cb.SelectionChanged([weak, handler = std::move(onTryChange)](
+                            winrt::Windows::Foundation::IInspectable const& sender,
+                            muxc::SelectionChangedEventArgs const&) {
+        auto self = weak.lock();
+        if (!self || self->m_syncing) {
+            return;
+        }
+        auto combo = sender.as<muxc::ComboBox>();
+        const int idx = combo.SelectedIndex();
+        if (idx < 0) {
+            return;
+        }
+        if (auto rollbackIdx = handler(idx)) {
+            {
+                SyncGuard guard(self->m_syncing);
+                combo.SelectedIndex(*rollbackIdx);
+            }
+            self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            return;
+        }
+        self->UpdateDynamicControls();
+    });
+    return cb;
+}
+
 muxc::CheckBox MainWindow::MakeBitCheckBox(
     uint32_t automationId,
     std::wstring_view label,
@@ -1285,18 +1371,23 @@ muxc::CheckBox MainWindow::MakeBitCheckBox(
     chk.IsChecked(((maskField >> bitIndex) & 1u) != 0u);
 
     std::weak_ptr<MainWindow> weak = weak_from_this();
-    auto handleToggle = [weak, &maskField, bitIndex, regValueName, after = std::move(onAfterWrite)](bool checked) {
+    auto chkWeak = winrt::make_weak(chk);
+    auto handleToggle = [weak, chkWeak, &maskField, bitIndex, regValueName, after = std::move(onAfterWrite)](bool checked) {
         auto self = weak.lock();
         if (!self || self->m_syncing) {
             return;
         }
         const uint32_t bit = 1u << bitIndex;
-        if (checked) {
-            maskField |= bit;
-        } else {
-            maskField &= ~bit;
+        const uint32_t nextMask = checked ? (maskField | bit) : (maskField & ~bit);
+        if (!sj_settings_write_dword(regValueName, nextMask)) {
+            if (auto c = chkWeak.get()) {
+                SyncGuard guard(self->m_syncing);
+                c.IsChecked(((maskField >> bitIndex) & 1u) != 0u);
+            }
+            self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+            return;
         }
-        sj_settings_write_dword(regValueName, maskField);
+        maskField = nextMask;
         if (after) {
             after();
         }
@@ -1362,18 +1453,26 @@ mux::UIElement MainWindow::BuildPage0General() {
     root.Children().Append(MakeSettingCard(
         L"按鍵習慣",
         L"選擇注音與功能鍵的操作方式",
-        MakeCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [this, &s](int idx) {
-            s.key_scheme = static_cast<uint8_t>(std::clamp(idx, 0, 1));
-            sj_settings_write_dword("KeyScheme", s.key_scheme);
+        MakeCheckedCombo(201, L"按鍵習慣", {L"Mac", L"微軟注音"}, s.key_scheme, [this, &s](int idx) -> std::optional<int> {
+            const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (!sj_settings_write_dword("KeyScheme", next)) {
+                return static_cast<int>(s.key_scheme);
+            }
+            s.key_scheme = next;
             KeepMarksReachable();
+            return std::nullopt;
         })));
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
         L"選擇注音、雙拼或拼音對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [this, &s](int idx) {
-            s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 3));
-            sj_settings_write_dword("Layout", s.layout);
+        MakeCheckedCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [this, &s](int idx) -> std::optional<int> {
+            const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 3));
+            if (!sj_settings_write_dword("Layout", next)) {
+                return static_cast<int>(s.layout);
+            }
+            s.layout = next;
             KeepMarksReachable();
+            return std::nullopt;
         })));
     {
         // SHUANGPIN-SCHEME-2: the Double Pinyin scheme card, shown only while the layout is 雙拼 (UpdateDynamicControls).
@@ -1464,7 +1563,7 @@ mux::UIElement MainWindow::BuildPage0General() {
         muxc::TextBlock spSubtitle{nullptr};
         auto spCard = MakeSettingCard(
             L"雙拼方案",
-            L"支援匯入善解 JSON、唯音 JSON、fcitx5 INI 與 Rime YAML（上限 64 KiB）",
+            L"支援匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（上限 64 KiB）",
             rightStack,
             &spSubtitle);
         if (spSubtitle) {
@@ -1483,19 +1582,17 @@ mux::UIElement MainWindow::BuildPage0General() {
         const int initialIdx = (pinyinLayout && s.punct_layout == 3)
             ? 2
             : (s.punct_layout == 1 ? 1 : 0);
-        auto punctCombo = MakeCombo(203, L"標點排列", initialItems, initialIdx, [&s](int idx) {
+        auto punctCombo = MakeCheckedCombo(203, L"標點排列", initialItems, initialIdx, [&s](int idx) -> std::optional<int> {
             if (s.key_scheme == 1 && (s.shift_punct == 0 || s.layout > 1)) {
-                return;
+                return std::nullopt;
             }
             const bool isPinyin = (s.layout == 2 || s.layout == 3);
-            if (isPinyin && idx == 2) {
-                s.punct_layout = 3;
-            } else if (idx == 1) {
-                s.punct_layout = 1;
-            } else {
-                s.punct_layout = 0;
+            const uint8_t next = (isPinyin && idx == 2) ? 3u : (idx == 1 ? 1u : 0u);
+            if (!sj_settings_write_dword("PunctLayout", next)) {
+                return (isPinyin && s.punct_layout == 3) ? 2 : (s.punct_layout == 1 ? 1 : 0);
             }
-            sj_settings_write_dword("PunctLayout", s.punct_layout);
+            s.punct_layout = next;
+            return std::nullopt;
         });
         m_ctrls.punctLayoutCombo = punctCombo;
         m_ctrls.punctLayoutComboMode = -1;
@@ -1573,18 +1670,21 @@ mux::UIElement MainWindow::BuildPage0General() {
         root.Children().Append(MakeSettingCard(L"以上四項", L"一次改回跟隨按鍵習慣", followBtn));
     }
     {
-        auto spaceBehCombo = MakeCombo(
+        auto spaceBehCombo = MakeCheckedCombo(
             248,
             L"空白鍵",
             {L"選字（原有規則）", L"句尾送出並加空格", L"插入空格"},
             s.space_behavior <= 2 ? static_cast<int>(s.space_behavior) : 0,
-            [this](int idx) {
+            [this](int idx) -> std::optional<int> {
                 if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
-                    return;
+                    return std::nullopt;
                 }
-                const int clamped = std::clamp(idx, 0, 2);
-                m_state.settings.space_behavior = static_cast<uint8_t>(clamped);
-                sj_settings_write_dword("SpaceBehavior", static_cast<uint32_t>(clamped));
+                const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+                if (!sj_settings_write_dword("SpaceBehavior", next)) {
+                    return m_state.settings.space_behavior <= 2 ? static_cast<int>(m_state.settings.space_behavior) : 0;
+                }
+                m_state.settings.space_behavior = next;
+                return std::nullopt;
             });
         m_ctrls.spaceBehaviorCombo = spaceBehCombo;
 
@@ -1595,14 +1695,11 @@ mux::UIElement MainWindow::BuildPage0General() {
             &m_ctrls.spaceBehaviorSubtitle));
     }
     {
-        auto shiftEnterBinding = MakeToggle(
+        auto shiftEnterBinding = MakeCheckedBoolToggle(
             249,
             L"Shift + Enter 只確認組字",
             s.shift_enter_commit_only,
-            [&s](bool on) {
-                s.shift_enter_commit_only = on;
-                sj_settings_write_dword("ShiftEnterCommitOnly", on ? 1u : 0u);
-            });
+            "ShiftEnterCommitOnly");
         m_ctrls.shiftEnterCommitOnlyToggle = shiftEnterBinding;
 
         muxc::StackPanel rightPanel;
@@ -1633,10 +1730,7 @@ mux::UIElement MainWindow::BuildPage0General() {
     // Section: 半形符號
     root.Children().Append(MakeSectionHeader(L"半形符號"));
     {
-        auto hpToggle = MakeToggle(204, L"部分符號使用半形", s.half_punct, [&s](bool on) {
-            s.half_punct = on;
-            sj_settings_write_dword("HalfPunct", on ? 1u : 0u);
-        });
+        auto hpToggle = MakeCheckedBoolToggle(204, L"部分符號使用半形", s.half_punct, "HalfPunct");
         m_ctrls.halfPunctToggle = hpToggle;
 
         muxc::Button resetBtn;
@@ -1650,8 +1744,11 @@ mux::UIElement MainWindow::BuildPage0General() {
                 return;
             }
             const uint32_t defMask = self->m_state.settings.half_punct_default_mask;
+            if (!sj_settings_write_dword("HalfPunctMask", defMask)) {
+                self->ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
+                return;
+            }
             self->m_state.settings.half_punct_mask = defMask;
-            sj_settings_write_dword("HalfPunctMask", defMask);
             {
                 SyncGuard guard(self->m_syncing);
                 for (auto const& [bit, chk] : self->m_ctrls.halfPunctChecks) {
@@ -1675,73 +1772,90 @@ mux::UIElement MainWindow::BuildPage0General() {
             rightStack));
     }
 
-    // 3 subgroup cards (2-column grid each)
-    constexpr std::array<std::wstring_view, 3> kGroupTitles{{
-        L"程式與指令",
-        L"括號與引號",
-        L"中文句讀鍵位",
-    }};
-    for (uint8_t grp = 0; grp < 3; ++grp) {
-        muxc::StackPanel grpStack;
-        grpStack.Spacing(8.0);
+    // 3 subgroup cards (2-column grid each), collapsed by default inside an Expander
+    {
+        muxc::StackPanel allGroupsStack;
+        allGroupsStack.Spacing(8.0);
+        allGroupsStack.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
 
-        muxc::TextBlock grpHeader;
-        grpHeader.Text(kGroupTitles[grp]);
-        grpHeader.FontFamily(FontText());
-        grpHeader.FontSize(13.0);
-        grpHeader.FontWeight(mut::FontWeights::SemiBold());
-        grpStack.Children().Append(grpHeader);
+        constexpr std::array<std::wstring_view, 3> kGroupTitles{{
+            L"程式與指令",
+            L"括號與引號",
+            L"中文句讀鍵位",
+        }};
+        for (uint8_t grp = 0; grp < 3; ++grp) {
+            muxc::StackPanel grpStack;
+            grpStack.Spacing(8.0);
 
-        muxc::Grid grid;
-        muxc::ColumnDefinition col0;
-        col0.Width(mux::GridLength{1.0, mux::GridUnitType::Star});
-        muxc::ColumnDefinition col1;
-        col1.Width(mux::GridLength{1.0, mux::GridUnitType::Star});
-        grid.ColumnDefinitions().Append(col0);
-        grid.ColumnDefinitions().Append(col1);
+            muxc::TextBlock grpHeader;
+            grpHeader.Text(kGroupTitles[grp]);
+            grpHeader.FontFamily(FontText());
+            grpHeader.FontSize(13.0);
+            grpHeader.FontWeight(mut::FontWeights::SemiBold());
+            grpStack.Children().Append(grpHeader);
 
-        int localIdx = 0;
-        for (size_t i = 0; i < m_state.half_punct_items.size(); ++i) {
-            auto const& item = m_state.half_punct_items[i];
-            if (item.group != grp) {
-                continue;
+            muxc::Grid grid;
+            muxc::ColumnDefinition col0;
+            col0.Width(mux::GridLength{1.0, mux::GridUnitType::Star});
+            muxc::ColumnDefinition col1;
+            col1.Width(mux::GridLength{1.0, mux::GridUnitType::Star});
+            grid.ColumnDefinitions().Append(col0);
+            grid.ColumnDefinitions().Append(col1);
+
+            int localIdx = 0;
+            for (size_t i = 0; i < m_state.half_punct_items.size(); ++i) {
+                auto const& item = m_state.half_punct_items[i];
+                if (item.group != grp) {
+                    continue;
+                }
+                const int row = localIdx / 2;
+                const int col = localIdx % 2;
+                if (col == 0) {
+                    muxc::RowDefinition rd;
+                    rd.Height(mux::GridLength{1.0, mux::GridUnitType::Auto});
+                    grid.RowDefinitions().Append(rd);
+                }
+                auto chk = MakeBitCheckBox(
+                    static_cast<uint32_t>(220 + i),
+                    json::Utf8ToWide(item.label),
+                    s.half_punct_mask,
+                    item.bit,
+                    "HalfPunctMask");
+                chk.Margin({0.0, 2.0, 8.0, 2.0});
+                muxc::Grid::SetRow(chk, row);
+                muxc::Grid::SetColumn(chk, col);
+                grid.Children().Append(chk);
+                m_ctrls.halfPunctChecks.emplace_back(item.bit, chk);
+                ++localIdx;
             }
-            const int row = localIdx / 2;
-            const int col = localIdx % 2;
-            if (col == 0) {
-                muxc::RowDefinition rd;
-                rd.Height(mux::GridLength{1.0, mux::GridUnitType::Auto});
-                grid.RowDefinitions().Append(rd);
+            grpStack.Children().Append(grid);
+
+            if (grp == 2) {
+                muxc::TextBlock etenNote;
+                muxa::AutomationProperties::SetAutomationId(etenNote, L"209");
+                etenNote.Text(L"倚天排列下 '、= 為注音鍵，維持注音。");
+                etenNote.FontFamily(FontText());
+                etenNote.FontSize(12.0);
+                etenNote.TextWrapping(mux::TextWrapping::Wrap);
+                if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { etenNote.Foreground(br); }
+                m_themedSubtitles.push_back(etenNote);
+                m_ctrls.etenNote = etenNote;
+                grpStack.Children().Append(etenNote);
             }
-            auto chk = MakeBitCheckBox(
-                static_cast<uint32_t>(220 + i),
-                json::Utf8ToWide(item.label),
-                s.half_punct_mask,
-                item.bit,
-                "HalfPunctMask");
-            chk.Margin({0.0, 2.0, 8.0, 2.0});
-            muxc::Grid::SetRow(chk, row);
-            muxc::Grid::SetColumn(chk, col);
-            grid.Children().Append(chk);
-            m_ctrls.halfPunctChecks.emplace_back(item.bit, chk);
-            ++localIdx;
-        }
-        grpStack.Children().Append(grid);
 
-        if (grp == 2) {
-            muxc::TextBlock etenNote;
-            muxa::AutomationProperties::SetAutomationId(etenNote, L"209");
-            etenNote.Text(L"倚天排列下 '、= 為注音鍵，維持注音。");
-            etenNote.FontFamily(FontText());
-            etenNote.FontSize(12.0);
-            etenNote.TextWrapping(mux::TextWrapping::Wrap);
-            if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { etenNote.Foreground(br); }
-            m_themedSubtitles.push_back(etenNote);
-            m_ctrls.etenNote = etenNote;
-            grpStack.Children().Append(etenNote);
+            allGroupsStack.Children().Append(MakeCard(grpStack));
         }
 
-        root.Children().Append(MakeCard(grpStack));
+        muxc::Expander hpExpander;
+        muxa::AutomationProperties::SetAutomationId(hpExpander, L"255");
+        muxa::AutomationProperties::SetName(hpExpander, L"自訂半形符號清單");
+        hpExpander.Header(winrt::box_value(L"自訂各按鍵的半形符號（27 項）"));
+        hpExpander.FontFamily(FontText());
+        hpExpander.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+        hpExpander.HorizontalContentAlignment(mux::HorizontalAlignment::Stretch);
+        hpExpander.IsExpanded(false);
+        hpExpander.Content(allGroupsStack);
+        root.Children().Append(hpExpander);
     }
 
     // Section: 聊天／書面
@@ -1749,9 +1863,13 @@ mux::UIElement MainWindow::BuildPage0General() {
     root.Children().Append(MakeSettingCard(
         L"切換方式",
         L"選擇依目前應用程式自動切換或固定使用單一語言風格",
-        MakeCombo(206, L"切換方式", {L"依 App 自動", L"一律聊天", L"一律書面"}, s.profile_mode, [&s](int idx) {
-            s.profile_mode = static_cast<uint8_t>(std::clamp(idx, 0, 2));
-            sj_settings_write_dword("ProfileMode", s.profile_mode);
+        MakeCheckedCombo(206, L"切換方式", {L"依 App 自動", L"一律聊天", L"一律書面"}, s.profile_mode, [&s](int idx) -> std::optional<int> {
+            const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (!sj_settings_write_dword("ProfileMode", next)) {
+                return static_cast<int>(s.profile_mode);
+            }
+            s.profile_mode = next;
+            return std::nullopt;
         })));
 
     // Card: 個別設定的 App
@@ -2074,14 +2192,11 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
     // Section: 智慧輸入與預測
     root.Children().Append(MakeSectionHeader(L"智慧輸入與預測"));
     {
-        auto candFwdBinding = MakeToggle(
+        auto candFwdBinding = MakeCheckedBoolToggle(
             329,
             L"從游標右側選字",
             s.candidate_forward,
-            [&s](bool on) {
-                s.candidate_forward = on;
-                sj_settings_write_dword("CandidateForward", on ? 1u : 0u);
-            });
+            "CandidateForward");
         m_ctrls.candidateForwardToggle = candFwdBinding;
 
         muxc::StackPanel rightPanel;
@@ -2128,7 +2243,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "Prediction"));
     root.Children().Append(MakeBoolToggleCard(
         L"在瀏覽器裡，第一個字不顯示預測",
-        L"減少在網址列與搜尋框輸入單字時的干擾",
+        L"在 Chrome、Edge、Firefox 等瀏覽器裡，第一個字不顯示預測列（避免部分版本把預測列擺到視窗左上角）；開啟「可省略韻母」時不作用。",
         302,
         s.browser_first_syllable,
         "BrowserFirstSyllable",
@@ -2136,14 +2251,11 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
 
     // Card: 可省略韻母 + divider + examples + try box (327)
     {
-        auto abbrevBinding = MakeToggle(
+        auto abbrevBinding = MakeCheckedBoolToggle(
             303,
             L"可省略韻母",
             s.abbreviation,
-            [&s](bool on) {
-                s.abbreviation = on;
-                sj_settings_write_dword("Abbreviation", on ? 1u : 0u);
-            });
+            "Abbreviation");
         m_ctrls.abbrevToggle = abbrevBinding;
 
         muxc::StackPanel cardStack;
@@ -2224,14 +2336,11 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "English",
         &m_ctrls.englishToggle));
     {
-        auto rawPreeditBinding = MakeToggle(
+        auto rawPreeditBinding = MakeCheckedBoolToggle(
             330,
             L"未完成音節顯示原始按鍵",
             s.english_raw_preedit,
-            [&s](bool on) {
-                s.english_raw_preedit = on;
-                sj_settings_write_dword("EnglishRawPreedit", on ? 1u : 0u);
-            });
+            "EnglishRawPreedit");
         m_ctrls.engRawPreeditToggle = rawPreeditBinding;
 
         muxc::StackPanel rightPanel;
@@ -2247,14 +2356,11 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             &m_ctrls.engRawPreeditSubtitle));
     }
     {
-        auto lowerFirstBinding = MakeToggle(
+        auto lowerFirstBinding = MakeCheckedBoolToggle(
             337,
             L"Shift＋字母開始的英文，首字母用小寫",
             s.english_lower_first,
-            [&s](bool on) {
-                s.english_lower_first = on;
-                sj_settings_write_dword("EnglishLowerFirst", on ? 1u : 0u);
-            });
+            "EnglishLowerFirst");
         m_ctrls.engLowerFirstToggle = lowerFirstBinding;
 
         muxc::StackPanel rightPanel;
@@ -2270,19 +2376,19 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             &m_ctrls.engLowerFirstSubtitle));
     }
     root.Children().Append(MakeBoolToggleCard(
-        L"快打時鍵序顛倒不當英文",
-        L"避免快速連打注音時因按鍵重疊誤判為英文",
-        305,
-        s.english_reversal_guard,
-        "EnglishReversalGuard",
-        &m_ctrls.engRevGuardToggle));
-    root.Children().Append(MakeBoolToggleCard(
         L"依按鍵順序判斷英文",
         L"依實際鍵盤順序辨識英文拼字",
         306,
         s.english_key_order,
         "EnglishKeyOrder",
         &m_ctrls.engKeyOrderToggle));
+    root.Children().Append(MakeBoolToggleCard(
+        L"快打時鍵序顛倒不當英文",
+        L"避免快速連打注音時因按鍵重疊誤判為英文",
+        305,
+        s.english_reversal_guard,
+        "EnglishReversalGuard",
+        &m_ctrls.engRevGuardToggle));
     root.Children().Append(MakeBoolToggleCard(
         L"重複打同一個位置算英文",
         L"在同一組聲韻位置重複按鍵時視為英文輸入",
@@ -2302,14 +2408,18 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         m_ctrls.shiftToggle = shiftBinding.toggle;
     }
     {
-        auto shiftSideCombo = MakeCombo(
+        auto shiftSideCombo = MakeCheckedCombo(
             309,
             L"Shift 鍵位置",
             {L"兩側皆可", L"右 Shift", L"左 Shift"},
             s.shift_side,
-            [&s](int idx) {
-                s.shift_side = static_cast<uint8_t>(std::clamp(idx, 0, 2));
-                sj_settings_write_dword("ShiftSide", s.shift_side);
+            [&s](int idx) -> std::optional<int> {
+                const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+                if (!sj_settings_write_dword("ShiftSide", next)) {
+                    return static_cast<int>(s.shift_side);
+                }
+                s.shift_side = next;
+                return std::nullopt;
             });
         m_ctrls.shiftSide = shiftSideCombo;
         root.Children().Append(MakeSettingCard(
@@ -2373,14 +2483,18 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "Rerank",
         &m_ctrls.rerankToggle));
     {
-        auto combo = MakeCombo(
+        auto combo = MakeCheckedCombo(
             313,
             L"語意校正強度",
             {L"保守", L"標準", L"積極"},
             s.rerank_level,
-            [&s](int idx) {
-                s.rerank_level = static_cast<uint8_t>(std::clamp(idx, 0, 2));
-                sj_settings_write_dword("RerankLevel", s.rerank_level);
+            [&s](int idx) -> std::optional<int> {
+                const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+                if (!sj_settings_write_dword("RerankLevel", next)) {
+                    return static_cast<int>(s.rerank_level);
+                }
+                s.rerank_level = next;
+                return std::nullopt;
             });
         m_ctrls.rerankLevelCombo = combo;
         root.Children().Append(MakeSettingCard(
@@ -2396,10 +2510,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         if (m_state.acg_date && !m_state.acg_date->empty()) {
             acgSub = L"資料更新至 " + json::Utf8ToWide(*m_state.acg_date) + L"（維基百科）";
         }
-        auto acgBinding = MakeToggle(314, L"動漫與遊戲詞", s.pack_acg, [&s](bool on) {
-            s.pack_acg = on;
-            sj_settings_write_dword("PackAcg", on ? 1u : 0u);
-        });
+        auto acgBinding = MakeCheckedBoolToggle(314, L"動漫與遊戲詞", s.pack_acg, "PackAcg");
         muxc::StackPanel rightStack;
         rightStack.Orientation(muxc::Orientation::Horizontal);
         rightStack.Spacing(12.0);
@@ -2413,8 +2524,8 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
     }
     root.Children().Append(MakeBoolToggleCard(L"經典台詞", L"收錄常見影劇、動漫與網路名言句型", 315, s.pack_quotes, "PackQuotes"));
     root.Children().Append(MakeBoolToggleCard(L"資訊與 AI 詞", L"收錄程式開發、雲端與人工智慧專有名詞", 316, s.pack_it, "PackIt"));
-    root.Children().Append(MakeBoolToggleCard(L"迷因與實況用語", L"收錄網路社群與實況常見用語", 317, s.pack_meme, "PackMeme"));
     root.Children().Append(MakeBoolToggleCard(L"美妝與保養詞", L"收錄彩妝、保養品與成分常見詞彙", 318, s.pack_beauty, "PackBeauty"));
+    root.Children().Append(MakeBoolToggleCard(L"迷因與實況用語", L"收錄網路社群與實況常見用語", 317, s.pack_meme, "PackMeme"));
     root.Children().Append(MakeBoolToggleCard(L"醫學與藥品詞", L"收錄常見疾病、醫療術語與藥品名稱", 331, s.pack_medical, "PackMedical"));
     root.Children().Append(MakeBoolToggleCard(L"法律與法規詞", L"收錄臺灣現行法規名稱與常見法律用語", 332, s.pack_legal, "PackLegal"));
     root.Children().Append(MakeBoolToggleCard(L"命理與占星詞", L"收錄紫微斗數、八字、易經、西洋占星與塔羅常用詞", 333, s.pack_astro, "PackAstro"));
@@ -2491,23 +2602,38 @@ mux::UIElement MainWindow::BuildPage2Appearance() {
     root.Children().Append(MakeSettingCard(
         L"候選窗方向",
         L"設定候選字詞列表的排列方向",
-        MakeCombo(401, L"候選窗方向", {L"橫排", L"直排"}, s.candidate_vertical ? 1 : 0, [&s](int idx) {
-            s.candidate_vertical = (idx == 1);
-            sj_settings_write_dword("CandidateVertical", s.candidate_vertical ? 1u : 0u);
+        MakeCheckedCombo(401, L"候選窗方向", {L"橫排", L"直排"}, s.candidate_vertical ? 1 : 0, [&s](int idx) -> std::optional<int> {
+            const bool next = (idx == 1);
+            if (!sj_settings_write_dword("CandidateVertical", next ? 1u : 0u)) {
+                return s.candidate_vertical ? 1 : 0;
+            }
+            s.candidate_vertical = next;
+            return std::nullopt;
         })));
 
     root.Children().Append(MakeSettingCard(
         L"候選窗字體大小",
         L"調整候選字詞列表與預測列的文字及版面大小",
-        MakeCombo(402, L"候選窗字體大小", {L"標準", L"偏大", L"特大"}, s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0, [&s](int idx) {
-            s.candidate_size = static_cast<uint8_t>(std::clamp(idx, 0, 2));
-            sj_settings_write_dword("CandidateSize", s.candidate_size);
+        MakeCheckedCombo(402, L"候選窗字體大小", {L"標準", L"偏大", L"特大"}, s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0, [&s](int idx) -> std::optional<int> {
+            const auto next = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            if (!sj_settings_write_dword("CandidateSize", next)) {
+                return s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0;
+            }
+            s.candidate_size = next;
+            return std::nullopt;
         })));
 
-    root.Children().Append(MakeSettingCard(
-        L"系統主題",
-        L"Windows 版候選窗採純色淺／深主題，自動跟隨系統外觀。",
-        nullptr));
+    {
+        muxc::TextBlock themeNote;
+        themeNote.Text(L"Windows 版候選窗採純色淺／深主題，自動跟隨系統外觀。");
+        themeNote.FontFamily(FontText());
+        themeNote.FontSize(12.0);
+        themeNote.TextWrapping(mux::TextWrapping::Wrap);
+        themeNote.Margin({4.0, 8.0, 4.0, 0.0});
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { themeNote.Foreground(br); }
+        m_themedSubtitles.push_back(themeNote);
+        root.Children().Append(themeNote);
+    }
 
     return root;
 }
@@ -2947,9 +3073,12 @@ mux::UIElement MainWindow::BuildPage5About() {
     // Section: 更新
     root.Children().Append(MakeSectionHeader(L"更新"));
     {
-        auto autoChk = MakeToggle(702, L"自動檢查更新", u.auto_check, [&u](bool on) {
+        auto autoChk = MakeToggle(702, L"自動檢查更新", u.auto_check, [&u](bool on) -> bool {
+            if (!sj_settings_write_update_flag(0, on ? 1 : 0)) {
+                return false;
+            }
             u.auto_check = on;
-            sj_settings_write_update_flag(0, on ? 1 : 0);
+            return true;
         });
         m_ctrls.autoCheckToggle = autoChk;
         muxc::StackPanel rp;
@@ -2963,17 +3092,19 @@ mux::UIElement MainWindow::BuildPage5About() {
             rp));
     }
     {
-        auto intervalCombo = MakeCombo(
+        auto intervalCombo = MakeCheckedCombo(
             707,
             L"檢查頻率",
             {L"每小時", L"每 6 小時", L"每天", L"每 3 天", L"每週", L"每月"},
             UpdateIntervalIndex(u.check_interval_secs),
-            [&u](int idx) {
+            [&u](int idx) -> std::optional<int> {
                 const size_t clamped = static_cast<size_t>(std::clamp(idx, 0, static_cast<int>(kUpdateIntervalPresets.size()) - 1));
                 const uint32_t secs = kUpdateIntervalPresets[clamped];
-                if (sj_settings_write_update_check_interval(secs)) {
-                    u.check_interval_secs = secs;
+                if (!sj_settings_write_update_check_interval(secs)) {
+                    return UpdateIntervalIndex(u.check_interval_secs);
                 }
+                u.check_interval_secs = secs;
+                return std::nullopt;
             });
         m_ctrls.intervalCombo = intervalCombo;
         root.Children().Append(MakeSettingCard(
@@ -2982,9 +3113,12 @@ mux::UIElement MainWindow::BuildPage5About() {
             intervalCombo));
     }
     {
-        auto notifyChk = MakeToggle(703, L"有新版本時顯示系統通知", u.notify, [&u](bool on) {
+        auto notifyChk = MakeToggle(703, L"有新版本時顯示系統通知", u.notify, [&u](bool on) -> bool {
+            if (!sj_settings_write_update_flag(1, on ? 1 : 0)) {
+                return false;
+            }
             u.notify = on;
-            sj_settings_write_update_flag(1, on ? 1 : 0);
+            return true;
         });
         m_ctrls.notifyToggle = notifyChk;
         muxc::StackPanel rp;
@@ -3114,14 +3248,13 @@ mux::UIElement MainWindow::BuildPage5About() {
         root.Children().Append(MakeCard(cardStack));
     }
 
-    // Section: 語言模型（data\models.tsv）
-    root.Children().Append(MakeSectionHeader(L"語言模型（data\\models.tsv）"));
+    // Section: 語言模型（預設收合，展開檢視細項）
     {
         muxc::StackPanel modelsStack;
         modelsStack.Spacing(4.0);
         if (m_state.models.empty()) {
             muxc::TextBlock emptyTb;
-            emptyTb.Text(L"未找到 data\\models.tsv。");
+            emptyTb.Text(L"未找到已安裝的語言模型資訊。");
             emptyTb.FontFamily(FontText());
             emptyTb.FontSize(12.0);
             if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { emptyTb.Foreground(br); }
@@ -3142,14 +3275,29 @@ mux::UIElement MainWindow::BuildPage5About() {
                 modelsStack.Children().Append(rowTb);
             }
         }
-        root.Children().Append(MakeCard(modelsStack));
+        muxc::Expander modelsExpander;
+        modelsExpander.Header(winrt::box_value(L"語言模型資訊"));
+        modelsExpander.FontFamily(FontText());
+        modelsExpander.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+        modelsExpander.HorizontalContentAlignment(mux::HorizontalAlignment::Stretch);
+        modelsExpander.Margin({0.0, 12.0, 0.0, 0.0});
+        modelsExpander.IsExpanded(false);
+        modelsExpander.Content(modelsStack);
+        root.Children().Append(modelsExpander);
     }
 
-    // Bottom card: 開放原始碼授權
-    root.Children().Append(MakeSettingCard(
-        L"開放原始碼授權",
-        L"程式以 Apache-2.0 授權釋出；詞庫與模型的授權與出處位於安裝資料夾的 LICENSES。",
-        nullptr));
+    // Bottom informational note: 開放原始碼授權
+    {
+        muxc::TextBlock licNote;
+        licNote.Text(L"開放原始碼授權：程式以 Apache-2.0 授權釋出；詞庫與模型的授權與出處位於安裝資料夾的 LICENSES。");
+        licNote.FontFamily(FontText());
+        licNote.FontSize(12.0);
+        licNote.TextWrapping(mux::TextWrapping::Wrap);
+        licNote.Margin({4.0, 10.0, 4.0, 0.0});
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { licNote.Foreground(br); }
+        m_themedSubtitles.push_back(licNote);
+        root.Children().Append(licNote);
+    }
 
     return root;
 }
@@ -3274,6 +3422,21 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         root.Children().Append(m_ctrls.uwEntryCard);
     }
 
+    // What came of the last change (directly below entry row so format/add errors appear next to the inputs).
+    {
+        muxc::TextBlock message;
+        muxa::AutomationProperties::SetAutomationId(message, L"345");
+        muxa::AutomationProperties::SetLiveSetting(message, muxap::AutomationLiveSetting::Polite);
+        message.FontFamily(FontText());
+        message.FontSize(13.0);
+        message.TextWrapping(mux::TextWrapping::Wrap);
+        message.Margin({4.0, 2.0, 4.0, 2.0});
+        message.Visibility(mux::Visibility::Collapsed);
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { message.Foreground(br); }
+        m_ctrls.uwMessage = message;
+        root.Children().Append(message);
+    }
+
     muxc::TextBox search;
     muxa::AutomationProperties::SetAutomationId(search, L"342");
     muxa::AutomationProperties::SetName(search, L"搜尋詞或注音");
@@ -3338,20 +3501,6 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         root.Children().Append(leaving);
     }
 
-    // What came of the last change.
-    {
-        muxc::TextBlock message;
-        muxa::AutomationProperties::SetAutomationId(message, L"345");
-        muxa::AutomationProperties::SetLiveSetting(message, muxap::AutomationLiveSetting::Polite);
-        message.FontFamily(FontText());
-        message.FontSize(14.0);
-        message.TextWrapping(mux::TextWrapping::Wrap);
-        message.Margin({4.0, 4.0, 4.0, 0.0});
-        message.Visibility(mux::Visibility::Collapsed);
-        m_ctrls.uwMessage = message;
-        root.Children().Append(message);
-    }
-
     {
         muxc::TextBlock more;
         more.Text(L"移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。");
@@ -3366,7 +3515,7 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         icon.FontSize(14.0);
         muxc::Button infoBtn;
         muxa::AutomationProperties::SetAutomationId(infoBtn, L"346");
-        muxa::AutomationProperties::SetName(infoBtn, L"說明");
+        muxa::AutomationProperties::SetName(infoBtn, L"移除與清除自訂詞的說明");
         infoBtn.Content(icon);
         infoBtn.Flyout(flyout);
 
@@ -3478,6 +3627,10 @@ void MainWindow::UpdateUserWords() {
         SeeReadingFill();
     }
     SayText(m_ctrls.uwPlaceholder, UserWordsText(words, SJ_USER_WORDS_TEXT_PLACEHOLDER).value_or(winrt::hstring{}));
+    m_ctrls.uwMessageIsError = (state & SJ_USER_WORDS_MESSAGE_ERROR) != 0;
+    if (auto br = ThemeBrush(m_ctrls.uwMessageIsError ? L"SystemFillColorCriticalBrush" : L"TextFillColorSecondaryBrush")) {
+        m_ctrls.uwMessage.Foreground(br);
+    }
     SayText(m_ctrls.uwMessage, UserWordsText(words, SJ_USER_WORDS_TEXT_MESSAGE).value_or(winrt::hstring{}));
     for (auto const& button : m_ctrls.uwNoticeButtons) {
         button.IsEnabled((state & SJ_USER_WORDS_CAN_CHANGE) != 0);
@@ -4187,7 +4340,7 @@ mux::UIElement MainWindow::BuildPage7Inspect() {
         icon.FontSize(14.0);
         muxc::Button infoBtn;
         muxa::AutomationProperties::SetAutomationId(infoBtn, L"367");
-        muxa::AutomationProperties::SetName(infoBtn, L"說明");
+        muxa::AutomationProperties::SetName(infoBtn, L"詞彙排序分數的說明");
         infoBtn.Content(icon);
         infoBtn.Flyout(flyout);
 
@@ -4342,6 +4495,16 @@ void MainWindow::ShowInspect() {
 
     std::weak_ptr<MainWindow> weak = weak_from_this();
     const uint32_t groups = sj_inspect_groups(inspect);
+    if (groups > 0) {
+        muxc::TextBlock scoreHint;
+        scoreHint.Text(L"同一讀音中，分數越接近 0 排越前。");
+        scoreHint.FontFamily(FontText());
+        scoreHint.FontSize(12.0);
+        scoreHint.Margin({4.0, 4.0, 4.0, 0.0});
+        if (auto br = ThemeBrush(L"TextFillColorSecondaryBrush")) { scoreHint.Foreground(br); }
+        m_themedSubtitles.push_back(scoreHint);
+        found.Append(scoreHint);
+    }
     for (uint32_t group = 0; group < groups; ++group) {
         muxc::TextBlock reading;
         reading.Text(InspectText(inspect, SJ_INSPECT_TEXT_READING, group).value_or(winrt::hstring{}));

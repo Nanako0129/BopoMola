@@ -63,7 +63,13 @@ private:
         uint32_t automationId,
         std::wstring_view accessibleName,
         bool isOn,
-        std::function<void(bool)> onChanged);
+        std::function<bool(bool)> onChanged);
+    ToggleBinding MakeCheckedBoolToggle(
+        uint32_t automationId,
+        std::wstring_view accessibleName,
+        bool& field,
+        char const* regValueName,
+        std::function<void(bool)> onAfterWrite = nullptr);
     winrt::Microsoft::UI::Xaml::Controls::Border MakeBoolToggleCard(
         std::wstring_view title,
         std::wstring_view subtitle,
@@ -78,6 +84,12 @@ private:
         std::vector<std::wstring_view> const& items,
         int selectedIndex,
         std::function<void(int)> onChanged);
+    winrt::Microsoft::UI::Xaml::Controls::ComboBox MakeCheckedCombo(
+        uint32_t automationId,
+        std::wstring_view accessibleName,
+        std::vector<std::wstring_view> const& items,
+        int selectedIndex,
+        std::function<std::optional<int>(int)> onTryChange);
     winrt::Microsoft::UI::Xaml::Controls::CheckBox MakeBitCheckBox(
         uint32_t automationId,
         std::wstring_view label,
@@ -304,6 +316,7 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::Primitives::SelectorItem uwPressed{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::ProgressBar uwLeaving{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock uwMessage{nullptr};
+        bool uwMessageIsError = false;
         winrt::Microsoft::UI::Xaml::Controls::Button uwClearBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Border uwEntryCard{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::TextBox uwWord{nullptr};
