@@ -307,6 +307,11 @@ impl Ui {
         p.placeholder.set_text(m.placeholder(&self.settings.borrow()).unwrap_or(""));
         p.said.set_text(m.said().unwrap_or(""));
         p.said.set_visible(m.said().is_some());
+        if m.said_is_error() {
+            p.said.add_css_class("error");
+        } else {
+            p.said.remove_css_class("error");
+        }
         p.clear.set_sensitive(m.can_clear());
         p.back.set_sensitive(!m.is_leaving());
         p.waiting.set_spinning(m.is_leaving());
@@ -781,7 +786,7 @@ impl Ui {
         if pass { glib::Propagation::Proceed } else { glib::Propagation::Stop }
     }
 
-    /// The page: notices, manual add bar (詞 + 注音 + 加入 + ⓘ), search box, list, result text, and below a separator the bottom actions (匯入… + 清除自訂詞… + ⓘ).
+    /// The page: notices, manual add bar (詞 + 注音 + 加入 + ⓘ), result text, search box, list, and below a separator the bottom actions (匯入… + 清除自訂詞… + ⓘ).
     fn build(self: &Rc<Self>) -> (Page, gtk::Box) {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let buttons = Rc::default();
@@ -892,9 +897,9 @@ impl Ui {
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         body.append(&notices);
         body.append(&add_box);
+        body.append(&said);
         body.append(&search);
         body.append(&list);
-        body.append(&said);
         body.append(&gap);
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         body.append(&bottom);
