@@ -1707,7 +1707,11 @@ def ibus_ctrl_socket_steps(c):
         proto = int(re.search(r"pub const PROTO: u16 = (\d+);", f.read()).group(1))
 
     T_HELLO, T_KEY, T_GET_CONFIG, T_GET_DIAG, T_CLEAR_LEARNING = 1, 2, 6, 9, 10
+    T_IMPORT_USER_WORDS, T_INSPECT_READING = 20, 21
     T_WELCOME, T_NOT_READY, T_DIAG, T_CLEARED = 0x81, 0x83, 0x89, 0x8A
+    T_IMPORT_USER_WORDS_RESULT, T_INSPECT_READING_RESULT = 0x8D, 0x8E
+    MAX_LEN = 64 * 1024
+    MAX_IMPORT_FRAME_LEN = 1_048_576 + 64
 
     def frame(ty, seq, body=b""):
         return struct.pack("<IHHQ", 16 + len(body), proto, ty, seq) + body
@@ -1749,7 +1753,7 @@ def ibus_ctrl_socket_steps(c):
           repr((os.path.exists(ctrl_sock), oct(mode(ctrl_sock)) if os.path.exists(ctrl_sock) else None)))
 
     # The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end.
-    for old in (12, 17, 18):
+    for old in (12, 17, 18, 19, 20):
         s = connect_ctrl(ctrl_sock)
         try:
             f = hello(3)
@@ -1840,6 +1844,18 @@ def ibus_ctrl_socket_steps(c):
         f.write("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n")
     again, ask, clear = frame(18, 2, struct.pack("<QB", 0, 1)), frame(16, 2, struct.pack("<IH", 0, 256)), frame(19, 2)
 
+    def import_msg(data, fmt=0, cols=0, dry_run=True):
+        return frame(T_IMPORT_USER_WORDS, 2, struct.pack("<BBBI", fmt, cols, 1 if dry_run else 0, len(data)) + data)
+
+    def inspect_msg(query, left=""):
+        q, l = query.encode("utf-8"), left.encode("utf-8")
+        return frame(T_INSPECT_READING, 2, struct.pack("<I", len(q)) + q + struct.pack("<I", len(l)) + l)
+
+    def parse_import_res(b):
+        code, vn, dup, inv, over, app, n = struct.unpack_from("<BIIIIBH", b, 0)
+        errs = [struct.unpack_from("<II", b, 20 + 8 * i) for i in range(n)]
+        return code, vn, dup, inv, over, app, errs
+
     def one_message(m):
         s = connect_ctrl(ctrl_sock)
         try:
@@ -1859,6 +1875,68 @@ def ibus_ctrl_socket_steps(c):
     word = b"".join(struct.pack("<I", len(t)) + t.encode("utf-16-le") for t in ("ㄩㄝˋ ㄒㄧㄣ", "閱心"))
     check("ibus.sock ListUserWords returns the words and closes",
           got[0] == 0x8B and got[1][8:] == struct.pack("<BBIIBH", 1, 0, 1, 0, 0, 1) + b"\0" + word and got[2] is True, repr((got[0], len(got[1]))))
+
+    # > 64 KiB cap enforcement on ibus.sock: non-import and > MAX_IMPORT_FRAME_LEN closed; > 64 KiB ImportUserWords succeeds.
+    for label, raw_head in [
+        ("ibus.sock T_KEY > 64 KiB", struct.pack("<IHHQ", MAX_LEN + 1, proto, T_KEY, 2)),
+        ("ibus.sock T_IMPORT_USER_WORDS > MAX_IMPORT_FRAME_LEN", struct.pack("<IHHQ", MAX_IMPORT_FRAME_LEN + 1, proto, T_IMPORT_USER_WORDS, 2)),
+    ]:
+        s = connect_ctrl(ctrl_sock)
+        try:
+            s.sendall(hello())
+            read_msg(s)
+            s.sendall(raw_head)
+            check(f"{label} is dropped", closed_without_answer(s, 1.0))
+        finally:
+            s.close()
+    big_tsv = ("ㄩㄝˋ ㄒㄧㄣ\t閱心\n" * 3500).encode("utf-8")
+    got_big = one_message(import_msg(big_tsv, 1, 1, True))
+    check("ibus.sock > 64 KiB ImportUserWords dry-run succeeds and closes",
+          isinstance(got_big, tuple) and got_big[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_big[1]) == (0, 0, 3500, 0, 0, 0, []) and got_big[2] is True, repr(got_big))
+
+    # Manual add + CSV dry-run + atomic commit on ibus.sock.
+    got_add = one_message(import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱新".encode("utf-8"), 1, 1, False))
+    check("ibus.sock manual single-word add applies and closes",
+          isinstance(got_add, tuple) and got_add[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_add[1]) == (0, 1, 0, 0, 0, 1, []) and got_add[2] is True, repr(got_add))
+    csv_bytes = "word,reading\n閱明,ㄩㄝˋ ㄇㄧㄥˊ\n壞詞,bad\n".encode("utf-8")
+    before_dry = open(path, "rb").read()
+    got_dry = one_message(import_msg(csv_bytes, 0, 0, True))
+    check("ibus.sock CSV dry-run reports counts without mutating file",
+          isinstance(got_dry, tuple) and got_dry[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_dry[1]) == (0, 1, 0, 1, 0, 0, [(3, 5)]) and got_dry[2] is True
+          and open(path, "rb").read() == before_dry, repr(got_dry))
+    got_com = one_message(import_msg(csv_bytes, 0, 0, False))
+    check("ibus.sock CSV atomic commit applies and closes",
+          isinstance(got_com, tuple) and got_com[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_com[1]) == (0, 1, 0, 1, 0, 1, [(3, 5)]) and got_com[2] is True, repr(got_com))
+
+    # Privacy gate 5 (IMPORT_NOT_NOW) during HINT_PRIVATE composition on IBus; privacy::Gate::sample returns
+    # (write=False, read=True) for Level::PrivateOnly, so InspectReading keeps code=0, learned_byte=1.
+    c.content(0, int(IBus.InputHints.PRIVATE))
+    c.press("h")
+    got_priv = one_message(import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱星".encode("utf-8"), 1, 1, True))
+    got_ins_priv = one_message(inspect_msg("ㄩㄝˋ ㄒㄧㄣ"))
+    c.press("Escape")
+    c.content(0, 0)
+    c.commits.clear()
+    check("ibus.sock privacy gate returns IMPORT_NOT_NOW (5) and InspectReading keeps learned_byte=1 under HINT_PRIVATE",
+          isinstance(got_priv, tuple) and got_priv[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_priv[1]) == (5, 0, 0, 0, 0, 0, [])
+          and isinstance(got_ins_priv, tuple) and got_ins_priv[0] == T_INSPECT_READING_RESULT
+          and got_ins_priv[1][:2] == b"\x00\x01", repr((got_priv, got_ins_priv)))
+
+    # Homophone inspector on ibus.sock after leaving private field: code=0, learning_read=1, includes added user word.
+    got_ins = one_message(inspect_msg("ㄩㄝˋ ㄒㄧㄣ", "前"))
+    ins_ok = False
+    if isinstance(got_ins, tuple) and got_ins[0] == T_INSPECT_READING_RESULT and got_ins[2] is True:
+        b = got_ins[1]
+        code_i, learned_i, _trunc_i, n_g = struct.unpack_from("<BBBH", b, 0)
+        ins_ok = code_i == 0 and learned_i == 1 and n_g >= 1 and "閱新".encode("utf-16-le") in b
+    check("ibus.sock InspectReading returns ranked candidates with learning_read=1 and closes", ins_ok,
+          repr((got_ins[0], got_ins[1][:5], got_ins[2]) if isinstance(got_ins, tuple) else got_ins))
+
     probe = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.settimeout(3)\ns.connect(sys.argv[1])\ns.sendall(bytes.fromhex(sys.argv[2]))\n"
              "a=s.recv(4096)\ns.sendall(bytes.fromhex(sys.argv[3]))\n"
              "try:\n b=s.recv(16)\nexcept ConnectionResetError:\n b=b''\nprint(hex(a[6]), hex(b[6]) if b else 'closed')\n")
@@ -1866,7 +1944,13 @@ def ibus_ctrl_socket_steps(c):
     if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
         print("SKIP ibus.sock and a peer with mounts of its own (no passwordless sudo to make a mount namespace)", flush=True)
     else:
-        for prefix, m, want in [([], ask, "0x81 0x8b"), (other, ask, "0x81 closed"), (other, clear, "0x81 closed")]:
+        for prefix, m, want in [
+            ([], ask, "0x81 0x8b"),
+            (other, ask, "0x81 closed"),
+            (other, clear, "0x81 closed"),
+            (other, import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱星".encode("utf-8"), 1, 1, True), "0x81 closed"),
+            (other, inspect_msg("ㄩㄝˋ ㄒㄧㄣ"), "0x81 closed"),
+        ]:
             r = subprocess.run(prefix + [sys.executable, "-c", probe, ctrl_sock, hello().hex(), m.hex()], capture_output=True, text=True, timeout=30)
             check(f"ibus.sock and a peer {'with mounts of its own' if prefix else 'of the same mounts'}: {want}", r.stdout.strip() == want and os.path.exists(path),
                   repr((r.stdout.strip(), r.stderr.strip()[-200:])))

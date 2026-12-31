@@ -5,6 +5,7 @@
 //! Linux's (`--socket` exists on other Unix systems only in a development build). R2: nothing here prints a path, a frame or
 //! a peer's pid.
 
+use shanjie_win_proto::wipe::Zeroed;
 use std::ffi::{CString, OsStr};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -563,20 +564,53 @@ fn read_now(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
 /// One frame of a connection (§2.1 item 5): its first byte by `first_by` (`None`: a connection may idle forever), then the whole
 /// frame within [`FRAME`] of that byte and by `all_by`. `all_by` is the limit of a peer that is not let in yet and holds whatever has arrived; [`FRAME`]
 /// alone is about a peer that stops in the middle, so a frame that is there is read however late this process gets to it. The length is checked (`frame_len`) before anything is allocated.
+/// Strictly capped at `MAX_LEN` (64 KiB); partial reads are zeroed on error.
 pub fn read_frame(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Vec<u8>> {
-    read_frame_within(s, first_by, all_by, FRAME)
+    read_frame_within(s, first_by, all_by, FRAME, None).map(Zeroed::into_inner)
 }
 
-fn read_frame_within(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>, frame: Duration) -> io::Result<Vec<u8>> {
-    let mut head = [0u8; 4];
+/// Post-`Hello` header-first frame reader: permits `len` in `(MAX_LEN + 1)..=MAX_IMPORT_FRAME_LEN` ONLY when
+/// `proto == PROTO && ty == T_IMPORT_USER_WORDS && shares_mounts(fd)` BEFORE allocating `> MAX_LEN`, and returns
+/// `Zeroed<Vec<u8>>` (zeroing partial reads on error and wiping on drop).
+pub fn read_frame_after_hello(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Zeroed<Vec<u8>>> {
+    let fd = s.as_raw_fd();
+    let allow = || shares_mounts(fd);
+    read_frame_within(s, first_by, all_by, FRAME, Some(&allow))
+}
+
+fn read_frame_within(
+    s: &mut UnixStream,
+    first_by: Option<Instant>,
+    all_by: Option<Instant>,
+    frame: Duration,
+    allow_import: Option<&dyn Fn() -> bool>,
+) -> io::Result<Zeroed<Vec<u8>>> {
+    let mut head = [0u8; shanjie_win_proto::HEADER_LEN];
     read_exact_by(s, &mut head[..1], first_by, false)?;
     let by = Instant::now() + frame;
     let (by, there) = all_by.map_or((by, true), |a| (a.min(by), false));
-    read_exact_by(s, &mut head[1..], Some(by), there)?;
-    let n = shanjie_win_proto::frame_len(head).ok_or(io::ErrorKind::InvalidData)?;
-    let mut f = vec![0u8; n];
-    f[..4].copy_from_slice(&head);
-    read_exact_by(s, &mut f[4..], Some(by), there)?;
+    read_exact_by(s, &mut head[1..4], Some(by), there)?;
+    let prefix = [head[0], head[1], head[2], head[3]];
+    let n = u32::from_le_bytes(prefix) as usize;
+    let mut have = 4;
+    if shanjie_win_proto::frame_len(prefix).is_none() {
+        let Some(may_import) = allow_import else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if !(shanjie_win_proto::MAX_LEN + 1..=shanjie_win_proto::MAX_IMPORT_FRAME_LEN).contains(&n) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        read_exact_by(s, &mut head[4..shanjie_win_proto::HEADER_LEN], Some(by), there)?;
+        have = shanjie_win_proto::HEADER_LEN;
+        let proto = u16::from_le_bytes([head[4], head[5]]);
+        let ty = u16::from_le_bytes([head[6], head[7]]);
+        if proto != shanjie_win_proto::PROTO || ty != shanjie_win_proto::T_IMPORT_USER_WORDS || !may_import() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    let mut f = Zeroed::new(vec![0u8; n]);
+    f[..have].copy_from_slice(&head[..have]);
+    read_exact_by(s, &mut f[have..], Some(by), there)?;
     Ok(f)
 }
 
@@ -732,10 +766,81 @@ mod tests {
         let (mut a, mut b) = UnixStream::pair().unwrap();
         a.write_all(&f).unwrap();
         a.write_all(&f).unwrap();
-        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f);
-        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap(), f, "and the next one starts where it ended");
+        assert_eq!(*read_frame_within(&mut b, None, None, Duration::ZERO, None).unwrap(), f);
+        assert_eq!(*read_frame_within(&mut b, None, None, Duration::ZERO, None).unwrap(), f, "and the next one starts where it ended");
         a.write_all(&f[..40]).unwrap();
-        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(read_frame_within(&mut b, None, None, Duration::ZERO, None).err().unwrap().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn post_hello_import_frame_cap_and_header_gate() {
+        use shanjie_win_proto::{
+            encode_client, ClientMsg, HEADER_LEN, MAX_IMPORT_FRAME_LEN, MAX_LEN, PROTO, T_IMPORT_USER_WORDS, T_KEY,
+        };
+        let header_of = |len: usize, proto: u16, ty: u16| -> [u8; HEADER_LEN] {
+            let mut h = [0u8; HEADER_LEN];
+            h[..4].copy_from_slice(&(len as u32).to_le_bytes());
+            h[4..6].copy_from_slice(&proto.to_le_bytes());
+            h[6..8].copy_from_slice(&ty.to_le_bytes());
+            h[8..16].copy_from_slice(&2u64.to_le_bytes());
+            h
+        };
+        let yes = || true;
+        let no = || false;
+
+        // Pre-Hello (`read_frame`) strictly rejects > 64 KiB even for a valid ImportUserWords header.
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&header_of(MAX_LEN + 1, PROTO, T_IMPORT_USER_WORDS)).unwrap();
+        assert_eq!(read_frame(&mut b, None, None).unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        // Post-Hello rejects > 64 KiB when shares_mounts returns false, BEFORE reading body or allocating.
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&header_of(MAX_LEN + 1, PROTO, T_IMPORT_USER_WORDS)).unwrap();
+        assert_eq!(
+            read_frame_within(&mut b, None, None, FRAME, Some(&no)).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Post-Hello rejects > 64 KiB for non-import type or wrong proto even when shares_mounts is true.
+        for (proto, ty) in [(PROTO, T_KEY), (PROTO - 1, T_IMPORT_USER_WORDS)] {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            a.write_all(&header_of(MAX_LEN + 1, proto, ty)).unwrap();
+            assert_eq!(
+                read_frame_within(&mut b, None, None, FRAME, Some(&yes)).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+
+        // Post-Hello rejects > MAX_IMPORT_FRAME_LEN immediately after 4 bytes.
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&((MAX_IMPORT_FRAME_LEN + 1) as u32).to_le_bytes()).unwrap();
+        assert_eq!(
+            read_frame_within(&mut b, None, None, FRAME, Some(&yes)).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Post-Hello accepts a valid > 64 KiB ImportUserWords frame when shares_mounts is true.
+        let payload = vec![b'a'; MAX_LEN + 128];
+        let msg = ClientMsg::ImportUserWords {
+            format: 1,
+            col_order: 1,
+            dry_run: true,
+            data: Zeroed::new(payload),
+        };
+        let encoded = Zeroed::new(encode_client(7, &msg).unwrap());
+        assert!(encoded.len() > MAX_LEN && encoded.len() <= MAX_IMPORT_FRAME_LEN);
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        let bytes = encoded.to_vec();
+        let writer = std::thread::spawn(move || a.write_all(&bytes).unwrap());
+        let got = read_frame_after_hello(&mut b, None, None).unwrap();
+        writer.join().unwrap();
+        assert!(*got == *encoded);
+
+        // Truncated > 64 KiB import frame fails cleanly (Zeroed wipes partial bytes on drop).
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&encoded[..1024]).unwrap();
+        drop(a);
+        assert!(read_frame_after_hello(&mut b, None, None).is_err());
     }
 
     /// A client that sends byte by byte is cut off at the deadline as before.
