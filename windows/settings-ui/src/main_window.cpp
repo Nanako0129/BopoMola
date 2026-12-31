@@ -3474,6 +3474,9 @@ mux::UIElement MainWindow::BuildPage6UserWords() {
         muxa::AutomationProperties::SetLiveSetting(placeholder, muxap::AutomationLiveSetting::Polite);
         placeholder.FontFamily(FontText());
         placeholder.FontSize(14.0);
+        placeholder.TextWrapping(mux::TextWrapping::Wrap);
+        placeholder.TextAlignment(mux::TextAlignment::Center);
+        placeholder.Margin({16.0, 0.0, 16.0, 0.0});
         placeholder.HorizontalAlignment(mux::HorizontalAlignment::Center);
         placeholder.VerticalAlignment(mux::VerticalAlignment::Center);
         placeholder.Visibility(mux::Visibility::Collapsed);
@@ -4497,7 +4500,7 @@ void MainWindow::ShowInspect() {
     const uint32_t groups = sj_inspect_groups(inspect);
     if (groups > 0) {
         muxc::TextBlock scoreHint;
-        scoreHint.Text(L"同一讀音中，分數越接近 0 排越前。");
+        scoreHint.Text(L"同一讀音中，分數越高排越前（負數越接近 0 越高）。");
         scoreHint.FontFamily(FontText());
         scoreHint.FontSize(12.0);
         scoreHint.Margin({4.0, 4.0, 4.0, 0.0});

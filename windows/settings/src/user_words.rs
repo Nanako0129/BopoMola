@@ -810,10 +810,7 @@ impl Model {
         self.unsay();
         match row_of(word, reading) {
             Ok(row) => self.start(Ask::Add(row), Then::Add),
-            Err(why) => {
-                self.tell(why);
-                self.message_is_error = true;
-            }
+            Err(why) => self.tell_error(why),
         }
     }
 
@@ -984,7 +981,7 @@ impl Model {
             },
             Then::ReadFileAgain => {
                 if status.is_some() && !ready {
-                    self.tell(STILL_UNAVAILABLE);
+                    self.tell_error(STILL_UNAVAILABLE);
                 }
             }
             Then::Clear => match code {
@@ -1113,6 +1110,12 @@ impl Model {
     fn tell(&mut self, text: impl Into<Cow<'static, str>>) {
         self.message = Some(text.into());
         self.message_is_error = false;
+    }
+
+    /// Says an error or validation failure that still does not block leaving the page.
+    fn tell_error(&mut self, text: impl Into<Cow<'static, str>>) {
+        self.message = Some(text.into());
+        self.message_is_error = true;
     }
 
     fn unsay(&mut self) {
