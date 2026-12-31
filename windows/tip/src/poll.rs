@@ -368,7 +368,7 @@ pub const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
 
 /// Whether something in the queue was meant for the screen as it is, so that no row may change before it is handled. A click, always: which window gets it is
 /// decided when it is taken from the queue, so a row that goes, changes or appears under the pointer before that would take or lose a click that was not meant for it.
-/// A key only while the candidate window is open (`open`): it chooses there, and nowhere else. A posted message is handled before the input that was there
+/// A key only while the candidate window is open (`open`): it chooses there. A posted message is handled before the input that was there
 /// first, a timer after it, so only what a posted message starts has to ask. `status` is `GetQueueStatus` for the kinds it is given: its high word says what is
 /// there now. It also counts what it was asked for as seen, so the keys are not asked for when they do not matter.
 pub fn choice_waits(open: bool, status: impl FnOnce(u32) -> u32) -> bool {
@@ -401,8 +401,8 @@ impl BellGate {
     }
 
     /// Whether a ring at `now` runs a tick. `armed`: whether the thread waits for an answer to a poll, `None` when its `Poller` is in use further out. `frames`:
-    /// the layers of our own code the ring arrived in. `choosing`: whether the candidate window is open with a key or a click still in the queue; the posted
-    /// message comes before them, and the user would choose from a row they have not seen. It is asked last but for the rate, since the answer marks the
+    /// the layers of our own code the ring arrived in. `choosing`: whether a click, or with the candidate window open a key, is still in the queue (`choice_waits`); the
+    /// posted message comes before it, and the user would choose from a row they have not seen. It is asked last but for the rate, since the answer marks the
     /// queue's input as seen. A dropped ring costs nothing but time (the timer asks 30 ms later at most) and does not count as one that ran.
     pub fn ring(&mut self, armed: Option<bool>, frames: u32, choosing: impl FnOnce() -> bool, now: Instant) -> Ring {
         match armed {

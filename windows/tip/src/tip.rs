@@ -4292,7 +4292,7 @@ impl TextService_Impl {
         self.arm_present_timer()
     }
 
-    /// `flush_presentation`, with the time from queueing the row to having it drawn as event `event` (98: by a tick, 99: by the present timer).
+    /// `flush_presentation`, with the time from queueing the row to having it drawn as event `event` (98: by a tick or by our own message, 99: by the present timer).
     fn flush_timed(&self, event: u32) {
         let due = self.presentation.try_borrow().is_ok_and(|p| p.has_due());
         let queued = self.row_queued_us.get();
@@ -15778,6 +15778,7 @@ mod tests {
                 (Shown::Passive, false, KEY, true),
                 (Shown::Nothing, false, CLICK, false),
                 (Shown::Keypad, false, CLICK, false),
+                (Shown::Keypad, false, 0, true),
             ] {
                 let what = format!("{shown:?}, open {open}, queued {queued:#x}");
                 let w = late_waiting();
@@ -16706,7 +16707,10 @@ mod tests {
                 Nothing,
                 Passive,
                 Open,
+                Keypad,
             }
+            let symbols = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat")).unwrap();
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&symbols).unwrap().to_keypad_categories()));
             for (shown, queued, want) in [
                 (Shown::Open, KEY, poll::Ring::Busy),
                 (Shown::Open, CLICK, poll::Ring::Busy),
@@ -16715,6 +16719,8 @@ mod tests {
                 (Shown::Passive, KEY, poll::Ring::Run),
                 (Shown::Nothing, CLICK, poll::Ring::Busy),
                 (Shown::Nothing, KEY, poll::Ring::Run),
+                (Shown::Keypad, CLICK, poll::Ring::Busy),
+                (Shown::Keypad, 0, poll::Ring::Run),
             ] {
                 let w = Waiting::new();
                 if shown == Shown::Passive {
@@ -16722,16 +16728,21 @@ mod tests {
                     (row.selected, row.mode) = (None, crate::candlayout::Mode::HorizontalPred);
                     w.svc.present_cand(None, row, None, false);
                 }
+                if shown == Shown::Keypad {
+                    assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+                }
                 assert_eq!(cand::is_passive_shown(), shown == Shown::Passive);
                 w.svc.sel_open.set(shown == Shown::Open);
                 TEST_QUEUE_STATUS.set(Some(queued));
                 assert_eq!(w.svc.bell_rang(), want, "{shown:?}, queued {queued:#x}");
                 TEST_QUEUE_STATUS.set(None);
                 w.svc.sel_open.set(false);
+                keypad::hide();
                 w.end();
                 // The gate is the thread's: the next case is not too soon after this one.
                 std::thread::sleep(Duration::from_millis(12));
             }
+            keypad::set_test_categories(None);
         }
 
         #[test]

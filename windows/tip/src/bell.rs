@@ -5,8 +5,8 @@
 //! poll itself. The timer goes on as before, so a window that cannot be made costs only the time until its next tick.
 //!
 //! The window has a second message, which this thread posts to itself: "a row is due", when an App ran an edit session late and only the present timer is left
-//! to draw what it brought (`tip::draw_rang`). It asks the host nothing, so it does not go through the gate; whoever forges it gets a row that is due drawn a
-//! little earlier, or nothing. It is a registered one too: a loop of the App that looks at a message's number but not at its window takes no private one of ours for its own.
+//! to draw what it brought (`tip::draw_rang`). It does what the present timer would do at its next tick, so it does not go through the gate; whoever forges it gets
+//! that a little earlier, or nothing. It is a registered one too: a loop of the App that looks at a message's number but not at its window takes no private one of ours for its own.
 //!
 //! An App's hook may run inside `CreateWindowExW` and `DestroyWindow`: nothing is borrowed around them, and the state is `Copy` values in `Cell`s without a
 //! destructor (a thread that ends without `Deactivate` leaves the window to the system).
@@ -229,7 +229,7 @@ pub fn post_draw() {
 }
 
 /// Whether the message being handled was sent from another thread, in whichever way: it comes in the middle of whatever call of the App lets it in, where no
-/// timer and no posted message would.
+/// timer and no posted message would. An App that runs its message loop while it handles such a message has our posted ones turned away too; the timers make up for it.
 fn from_another_thread() -> bool {
     // SAFETY: plain query.
     let sent = unsafe { InSendMessageEx(None) } != ISMEX_NOSEND;
