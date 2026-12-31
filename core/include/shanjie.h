@@ -156,8 +156,8 @@ typedef struct {
   uint32_t candidate_vertical; // 0 = horizontal, or no candidates; 1 = vertical candidate window (candidate_columns is 0 when collapsed, 3 when 3-column expanded; up to 9 or 27 items from candidate_first; fixed when the window opened); 2 = vertical prediction row, entered or not (follows the current setting on every output; candidate_columns 0, first 0). Appended last.
   uint32_t english_run_utf16_start; // UTF-16 offset in preedit where the open English run starts (docs/spec/english-mixed.md §4.6); 0 when no run is open. Appended last.
   uint32_t english_run_utf16_len;   // UTF-16 length of the open English run in preedit; 0 when no run is open. Appended last.
-  uint32_t active_span_utf16_start; // UTF-16 offset in preedit of the active word/span (docs/spec/windows-tip.md §3.10, §4.4); 0 when preedit is empty. Appended last.
-  uint32_t active_span_utf16_len;   // UTF-16 length of the active word/span in preedit; 0 when preedit is empty. Appended last.
+  uint32_t active_span_utf16_start; // UTF-16 offset in preedit of the active word/span (docs/spec/keys-and-composition.md §4.3, §6.1; docs/spec/windows-tip.md §3.10, §4.4); when closed with decoded syllables, aligns to min(cursor, len - 1) under key_scheme 1 or candidate_forward (keeping the last decoded word at sentence end) and cursor == 0 ? 0 : min(cursor - 1, len - 1) otherwise; 0 when preedit is empty. Appended last.
+  uint32_t active_span_utf16_len;   // UTF-16 length of the active word/span in preedit (same closed-state target rule as active_span_utf16_start); 0 when preedit is empty. Appended last.
   uint32_t candidate_keys;          // labels of the numbered cells (docs/spec/keys-and-composition.md §4.1.6): 0 the digits 1-9, also when no cell is numbered; 1 a s d f g h j k l. Appended last.
   uint32_t user_word_marking;       // 1 while a part of the composition is marked (docs/spec/keys-and-composition.md §4.1.7); active_span_utf16_* is that part then, and no window is open. Appended last.
   uint32_t user_word_result;        // SHANJIE_WORD_*: what Enter did with the marked word, in the output of that key alone; 0 in every other. Appended last.
@@ -284,8 +284,11 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0 (and 2, which keeps scheme 0's rules),
 //   Space and Down on a composition with no unfinished syllable open the window over rule 15d's range (rightward from the cursor; the
 //   last unit when the cursor is at the end) with the item shown over its span first, and a pick moves the cursor to the end of its span,
-//   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
-//   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
+//   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. When no window is open,
+//   closed-state active_span_utf16_* also aligns to the decoded word at min(cursor, len - 1) (matching key_scheme 1, keeping the last
+//   decoded word at sentence end), so toggling while closed immediately updates active_span_utf16_* in the returned snapshot; a window
+//   already open keeps the range and active_span it opened with, so its snapshot equals the output before the call. Call it after every
+//   engine creation, like set_candidate_vertical.
 int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // ctrl-punct (docs/spec/keys-and-composition.md §4.1.1, §4.1.5): set_ctrl_punct 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
