@@ -48,6 +48,7 @@ const STATE_CAN_CHANGE: u32 = 4;
 const STATE_CAN_CLEAR: u32 = 8;
 const STATE_LEAVING: u32 = 16;
 const STATE_CAN_ADD: u32 = 32;
+const STATE_MESSAGE_ERROR: u32 = 64;
 
 const IMPORT_OPEN: u32 = 1;
 const IMPORT_LOOKING: u32 = 2;
@@ -379,7 +380,7 @@ pub unsafe extern "C" fn sj_user_words_state(h: *mut SjUserWords) -> u32 {
         with(h, 0, |s| {
             let m = &s.model;
             bit(m.is_open(), STATE_OPEN) | bit(m.has_list(), STATE_LIST) | bit(m.can_change(), STATE_CAN_CHANGE) | bit(m.can_clear(), STATE_CAN_CLEAR) | bit(m.is_leaving(), STATE_LEAVING)
-                | bit(m.can_add(), STATE_CAN_ADD)
+                | bit(m.can_add(), STATE_CAN_ADD) | bit(m.message_is_error(), STATE_MESSAGE_ERROR)
         })
     }
 }
@@ -681,7 +682,13 @@ mod tests {
             serve(h, &mut host);
             clean(&mut host);
             assert_eq!(text(h, TEXT_MESSAGE, 0).as_deref(), Some("已加入 1 個詞。"));
+            assert_eq!(sj_user_words_state(h) & STATE_MESSAGE_ERROR, 0, "success message is not an error");
             assert!(host.has_only(&["閱薪", "閱心", "一心"]));
+
+            // Invalid add sets STATE_MESSAGE_ERROR so the UI can style the error message semantically.
+            let empty: [u16; 0] = [];
+            sj_user_words_add(h, empty.as_ptr(), 0, empty.as_ptr(), 0);
+            assert_ne!(sj_user_words_state(h) & STATE_MESSAGE_ERROR, 0, "error message sets STATE_MESSAGE_ERROR");
 
             // No path, and the window closed with a file open.
             sj_user_words_import_file(h, ptr::null());

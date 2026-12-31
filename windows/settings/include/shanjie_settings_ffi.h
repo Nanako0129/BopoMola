@@ -175,7 +175,7 @@ int32_t sj_settings_open_download_page(intptr_t hwnd, uint32_t major, uint32_t m
 // Opens https://bopomola.dev/ in the default browser. Returns 1 on success, 0 on failure.
 int32_t sj_settings_open_website(intptr_t hwnd);
 
-// SHUANGPIN-SCHEME-2: imports a custom Double Pinyin scheme (Shanjie JSON, vChewing JSON, fcitx5 INI or Rime YAML, at most 64 KiB)
+// SHUANGPIN-SCHEME-2: imports a custom Double Pinyin scheme (JSON, INI, or YAML, at most 64 KiB)
 // from a local drive path (NUL-terminated UTF-16). Out-pointers are cleared first. Returns 1 on success and sets *out_name_utf8 to the
 // sanitized basename (possibly empty); returns 0 on failure and sets *out_err_utf8 to a fixed zh-TW message (never a path or file
 // content). The stored scheme becomes active (ShuangpinScheme = 2). Caller frees non-NULL out strings with sj_settings_free_str.
@@ -267,8 +267,9 @@ void sj_user_words_reply_free(SjUserWordsReply* reply);
 #define SJ_USER_WORDS_LIST 2u        // it has a list and a search, or will have them
 #define SJ_USER_WORDS_CAN_CHANGE 4u  // the buttons of the notices can be clicked
 #define SJ_USER_WORDS_CAN_CLEAR 8u   // 清除自訂詞… can be clicked
-#define SJ_USER_WORDS_LEAVING 16u    // sj_user_words_leave gave 0, and what it waits for is not over
-#define SJ_USER_WORDS_CAN_ADD 32u    // 加入 and 匯入… can be clicked
+#define SJ_USER_WORDS_LEAVING 16u        // sj_user_words_leave gave 0, and what it waits for is not over
+#define SJ_USER_WORDS_CAN_ADD 32u        // 加入 and 匯入… can be clicked
+#define SJ_USER_WORDS_MESSAGE_ERROR 64u  // SJ_USER_WORDS_TEXT_MESSAGE reports an error or uncertain outcome
 uint32_t sj_user_words_state(SjUserWords* h);
 
 #define SJ_USER_WORDS_TEXT_SUMMARY 0u        // beside the name on the page 選字記憶

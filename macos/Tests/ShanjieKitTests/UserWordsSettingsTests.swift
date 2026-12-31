@@ -203,7 +203,7 @@ final class UserWordsSettingsTests: XCTestCase {
         XCTAssertEqual(words.message, "已清除自訂詞。")
         XCTAssertEqual(words.placeholder, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「圈選加詞」後，組字時也能圈選加入。")
         held.setUserWordMarking(true)
-        XCTAssertEqual(words.placeholder, "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。")
+        XCTAssertEqual(words.placeholder, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Return 加入。")
         held.selectLayout(.pinyin)
         XCTAssertEqual(words.placeholder, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。")
         XCTAssertEqual(held.userWordsSummary, "0 個")

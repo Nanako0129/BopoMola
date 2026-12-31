@@ -277,10 +277,10 @@ pub const NO_WORDS: &str = "還沒有自訂詞。";
 /// `NO_WORDS`, and how to add one with the settings as they are.
 pub fn no_words_yet(s: &crate::settings::Settings) -> &'static str {
     match s.layout {
-        0 | 1 if s.user_word_marking_on() => "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。",
-        0 | 1 => "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。",
+        0 | 1 if s.user_word_marking_on() => "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Enter 加入。",
+        0 | 1 => "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；打開「圈選加詞」後，組字時也能圈選加入。",
         // Their composition has no cursor.
-        _ => "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。",
+        _ => "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。",
     }
 }
 

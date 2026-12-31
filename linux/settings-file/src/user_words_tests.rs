@@ -2055,10 +2055,10 @@ fn every_status_is_shown_as_the_table_has_it() {
                 assert!(d.m.view() == Some(v.clone()) && d.m.summary() == v.summary && d.m.rows().len() == n);
                 // An empty list says how to add a word with the settings of the moment.
                 for (layout, user_word_marking, add) in [
-                    (0, 1, "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"),
-                    (1, 2, "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"),
-                    (2, 1, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
-                    (3, 2, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
+                    (0, 1, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Enter 加入。"),
+                    (1, 2, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；打開「圈選加詞」後，組字時也能圈選加入。"),
+                    (2, 1, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"),
+                    (3, 2, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"),
                 ] {
                     let want = v.empty.filter(|_| n == 0).map(|t| if t == "還沒有自訂詞。" { add } else { t });
                     assert_eq!(d.m.placeholder(&Settings { layout, user_word_marking, ..Settings::default() }), want);
