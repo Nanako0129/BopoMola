@@ -203,13 +203,19 @@ mod tests {
         fn call<B: zbus::export::serde::Serialize + DynamicType>(&self, method: &str, body: &B) -> zbus::Result<Message> {
             self.client.call_method(None::<&str>, &self.path, Some(PROPERTIES), method, body)
         }
-        /// What ran, once `n` calls did.
+        /// What ran, once `n` calls did. Fails if progress stalls for 10 s or total runtime exceeds 120 s,
+        /// so a slow CI runner making steady progress does not flake while a real deadlock still fails fast.
         fn ran(&self, n: usize) -> Vec<Ran> {
-            let end = Instant::now() + Duration::from_secs(20);
-            while self.log.lock().unwrap().len() < n {
-                assert!(Instant::now() < end, "only {} of {n} calls ran", self.log.lock().unwrap().len());
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let start = Instant::now();
+            wait_for_progress(
+                n,
+                Duration::from_secs(10),
+                Duration::from_secs(120),
+                || start.elapsed(),
+                || std::thread::sleep(Duration::from_millis(1)),
+                || self.log.lock().unwrap().len(),
+            )
+            .unwrap_or_else(|msg| panic!("{msg}"));
             self.log.lock().unwrap().clone()
         }
         /// One round of a visit to a password field, sent without waiting for any answer.
@@ -223,6 +229,84 @@ mod tests {
             self.key(4);
             self.ran(6)
         }
+    }
+
+    fn wait_for_progress(
+        target: usize,
+        stall_limit: Duration,
+        total_limit: Duration,
+        mut elapsed: impl FnMut() -> Duration,
+        mut pause: impl FnMut(),
+        mut count: impl FnMut() -> usize,
+    ) -> Result<(), String> {
+        let mut last_progress = elapsed();
+        let mut seen = count();
+        while seen < target {
+            let now = elapsed();
+            let stalled = now.saturating_sub(last_progress);
+            if stalled >= stall_limit {
+                return Err(format!(
+                    "stalled at {seen} of {target} calls for {:.1}s (total {:.1}s)",
+                    stalled.as_secs_f64(),
+                    now.as_secs_f64(),
+                ));
+            }
+            if now >= total_limit {
+                return Err(format!("only {seen} of {target} calls ran in {:.1}s", now.as_secs_f64()));
+            }
+            pause();
+            let next = count();
+            if next > seen {
+                seen = next;
+                last_progress = elapsed();
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wait_for_progress_allows_slow_progress_and_catches_stalls_and_cap() {
+        use std::cell::Cell;
+
+        // Steady progress: 1 call every 5 s beats a 10 s stall limit even when total (25 s) exceeds 10 s.
+        let clock = Cell::new(Duration::ZERO);
+        wait_for_progress(
+            5,
+            Duration::from_secs(10),
+            Duration::from_secs(120),
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_secs(5)),
+            || (clock.get().as_secs() / 5) as usize,
+        )
+        .unwrap();
+
+        // Stalled: stops advancing after 1 call -> fails at stall_limit rather than waiting for total_limit.
+        let clock = Cell::new(Duration::ZERO);
+        let err = wait_for_progress(
+            5,
+            Duration::from_secs(10),
+            Duration::from_secs(120),
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_secs(1)),
+            || 1,
+        )
+        .unwrap_err();
+        assert!(err.contains("stalled at 1 of 5"), "{err}");
+        assert_eq!(clock.get(), Duration::from_secs(10));
+
+        // Total cap: keeps advancing every 5 s (never stalls) but exceeds total_limit before reaching target.
+        let clock = Cell::new(Duration::ZERO);
+        let err = wait_for_progress(
+            100,
+            Duration::from_secs(10),
+            Duration::from_secs(120),
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_secs(5)),
+            || (clock.get().as_secs() / 5) as usize,
+        )
+        .unwrap_err();
+        assert!(err.contains("only 24 of 100 calls ran"), "{err}");
+        assert_eq!(clock.get(), Duration::from_secs(120));
     }
 
     const IN_ORDER: [Ran; 6] =
