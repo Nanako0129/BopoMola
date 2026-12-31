@@ -57,6 +57,7 @@ final class SettingsProtocolTests: XCTestCase {
         for f in UserWordsImportFormat.allCases {
             c += UserWordsImportColumns.allCases.map { .previewUserWordsImport(id: 11, token: UserWordsImportToken(0xAB), format: f, columns: $0) }
         }
+        c += UpdateCheckInterval.allCases.map { .setUpdateCheckInterval($0) }
         c += allChanges.map { .set($0) }
         return c
     }
@@ -92,6 +93,7 @@ final class SettingsProtocolTests: XCTestCase {
         u.lastCheck = Date(timeIntervalSince1970: 1_797_000_000)
         u.result = .available
         u.available = "1.3.0"
+        u.checkInterval = .hourly
         let events: [SettingsEvent] = [
             .hello(protocolVersion: 1, build: "x"), .snapshot(s), .status(st), .updates(u), .updates(nil),
             .show(.candidates), .show(nil), .showUserWords, .close, .diagPreview(id: 3, text: "一行\n兩行"),
@@ -403,6 +405,11 @@ final class SettingsProtocolTests: XCTestCase {
         refuse(#"{"t":"set","k":"englishOfficialCase","v":1}"#)
         refuse(#"{"t":"copyDiag","id":"1"}"#)
         refuse(#"{"t":"setDiagLog","v":null}"#)
+        for bad in ["0", "-1", "999", "3599", "3601", "86401", "3600.0", "3600.5", "true", "false", "\"3600\"", "null", "18446744073709551615"] {
+            refuse("{\"t\":\"setUpdateCheckInterval\",\"v\":\(bad)}")
+        }
+        refuse(#"{"t":"setUpdateCheckInterval"}"#)
+        refuse(#"{"t":"setUpdateCheckInterval","v":3600,"extra":1}"#)
         refuse(#"{"t":"hello","proto":1}"#)
         refuse("{\"t\":\"hello\",\"proto\":1,\"build\":\"" + String(repeating: "b", count: 129) + "\"}")
         // Overlong: one byte over the cap, though otherwise valid.
@@ -439,7 +446,7 @@ final class SettingsProtocolTests: XCTestCase {
         m.setUserWordMarking(true)
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
         m.apply(.diagPreview(id: 9, text: "x")); m.copyDiagPreview(); m.openDiagPreview(); m.apply(.diagPreview(id: 10, text: "y"))
-        m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()
+        m.closeDiagPreview(); m.checkNow(); m.setAutoCheck(true); m.setUpdateCheckInterval(.hourly); m.setNotify(true); m.installUpdate(); m.openNotificationSettings()
         var page = UserWordsPage()
         page.info.state = .unavailable
         m.userWords.open(); m.apply(.userWords(id: 1, offset: 0, page: page)); m.userWords.press(.retry)
@@ -487,9 +494,64 @@ final class SettingsProtocolTests: XCTestCase {
         XCTAssertTrue(r.sent.contains(.closeDiagPreview))
     }
 
-    /// The shape of the messages changed with 保留小寫清單; the caps did not.
+    /// S8-SEC-09: `setUpdateCheckInterval` strictly accepts only the 6 closed presets and throws `SettingsWireError.badField` on anything else.
+    func testUpdateCheckIntervalWireValidation() throws {
+        XCTAssertEqual(UpdateCheckInterval.allCases.map(\.rawValue), [3_600, 21_600, 86_400, 259_200, 604_800, 2_592_000])
+        XCTAssertEqual(UpdateCheckInterval.default, .daily)
+        for interval in UpdateCheckInterval.allCases {
+            let line = SettingsCommand.setUpdateCheckInterval(interval).encoded()
+            XCTAssertEqual(try SettingsCommand.decode(line), .setUpdateCheckInterval(interval))
+            var u = UpdatesState()
+            u.checkInterval = interval
+            let eventLine = try XCTUnwrap(SettingsEvent.updates(u).encoded())
+            XCTAssertEqual(try SettingsEvent.decode(eventLine), .updates(u))
+        }
+        for bad in ["0", "-1", "999", "3600.0", "3600.5", "true", "false", "\"3600\"", "null"] {
+            XCTAssertThrowsError(try SettingsCommand.decode(Data("{\"t\":\"setUpdateCheckInterval\",\"v\":\(bad)}".utf8)), bad) {
+                XCTAssertEqual($0 as? SettingsWireError, .badField, bad)
+            }
+        }
+        // Events carrying invalid checkInterval, missing required fields, or extra keys throw `SettingsWireError.badField`.
+        var u = UpdatesState()
+        u.checkInterval = .daily
+        u.lastCheck = Date(timeIntervalSince1970: 1_797_000_000.25)
+        u.result = .available
+        u.available = "1.4.2"
+        let validEvent = String(decoding: try XCTUnwrap(SettingsEvent.updates(u).encoded()), as: UTF8.self)
+        XCTAssertEqual(try SettingsEvent.decode(Data(validEvent.utf8)), .updates(u))
+        XCTAssertEqual(try SettingsEvent.decode(XCTUnwrap(SettingsEvent.updates(nil).encoded())), .updates(nil))
+        for bad in ["0", "-1", "999", "3600.0", "3600.5", "true", "false", "\"3600\"", "null"] {
+            let tampered = validEvent.replacingOccurrences(of: #""checkInterval":86400"#, with: "\"checkInterval\":\(bad)")
+            XCTAssertNotEqual(tampered, validEvent)
+            XCTAssertThrowsError(try SettingsEvent.decode(Data(tampered.utf8)), bad) {
+                XCTAssertEqual($0 as? SettingsWireError, .badField, bad)
+            }
+        }
+        let badUpdatesEvents: [(String, String)] = [
+            ("missing checkInterval", validEvent.replacingOccurrences(of: #""checkInterval":86400,"#, with: "")),
+            ("missing autoCheck", validEvent.replacingOccurrences(of: #""autoCheck":true,"#, with: "")),
+            ("extra top-level key with updates", validEvent.replacingOccurrences(of: #""t":"updates""#, with: #""t":"updates","extra":1"#)),
+            ("extra top-level key with nil updates", #"{"t":"updates","extra":1}"#),
+            ("explicit null updates", #"{"t":"updates","updates":null}"#),
+            ("extra nested key", validEvent.replacingOccurrences(of: #""checkInterval":86400"#, with: #""checkInterval":86400,"extra":1"#)),
+            ("boolean lastCheck", validEvent.replacingOccurrences(of: #""lastCheck":1797000000.25"#, with: #""lastCheck":true"#)),
+            ("null lastCheck", validEvent.replacingOccurrences(of: #""lastCheck":1797000000.25"#, with: #""lastCheck":null"#)),
+            ("numeric autoCheck", validEvent.replacingOccurrences(of: #""autoCheck":true"#, with: #""autoCheck":1"#)),
+        ]
+        for (label, json) in badUpdatesEvents {
+            XCTAssertThrowsError(try SettingsEvent.decode(Data(json.utf8)), label) {
+                XCTAssertEqual($0 as? SettingsWireError, .badField, label)
+            }
+        }
+        // Invalid JSON syntax still throws `.notJSON`.
+        XCTAssertThrowsError(try SettingsEvent.decode(Data(#"{"t":"updates""#.utf8))) {
+            XCTAssertEqual($0 as? SettingsWireError, .notJSON)
+        }
+    }
+
+    /// The shape of the messages changed with configurable update check intervals; the caps did not.
     func testTheVersionAndTheCaps() {
-        XCTAssertEqual(SettingsWire.protocolVersion, 4)
+        XCTAssertEqual(SettingsWire.protocolVersion, 5)
         XCTAssertEqual(SettingsWire.maxLineToInputMethod, 4 * 1024)
         XCTAssertEqual(SettingsWire.maxLineToSettings, 256 * 1024)
         let longest = String(repeating: "W", count: EnglishKeepLower.maxWordLength)

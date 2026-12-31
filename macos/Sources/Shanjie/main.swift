@@ -483,13 +483,24 @@ final class DefaultsShuangpinStore: ShuangpinStore {
 }
 
 /// The update settings and the last check (docs/spec/install-and-update.md §2.2, §3.3, §3.7, §3.8, §7.2–§7.4): keys `updateAutoCheck` (Bool, absent
-/// means on), `updateLastCheck` (Date), `updateStatus` (a dictionary of strings, see `UpdateStore`) and `updateNotify` (Bool, absent
-/// means on) in the same domain.
+/// means on), `updateCheckInterval` (Int seconds, closed presets, absent or unknown means daily), `updateLastCheck` (Date),
+/// `updateStatus` (a dictionary of strings, see `UpdateStore`), `updateNotify` (Bool, absent means on),
+/// `updateLastNotifiedVersion` (String) and `updateLastNotifiedAt` (Date) in the same domain.
 @MainActor
 final class DefaultsUpdateStore: UpdateStore {
     var autoCheck: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "updateAutoCheck")) }
         set { UserDefaults.standard.set(newValue, forKey: "updateAutoCheck") }
+    }
+    var checkInterval: Int? {
+        get { StoredValue.int(UserDefaults.standard.object(forKey: "updateCheckInterval")) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: "updateCheckInterval")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "updateCheckInterval")
+            }
+        }
     }
     var lastCheck: Date? {
         get { UserDefaults.standard.object(forKey: "updateLastCheck") as? Date }
@@ -502,6 +513,26 @@ final class DefaultsUpdateStore: UpdateStore {
     var notify: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "updateNotify")) }
         set { UserDefaults.standard.set(newValue, forKey: "updateNotify") }
+    }
+    var lastNotifiedVersion: String? {
+        get { UserDefaults.standard.object(forKey: "updateLastNotifiedVersion") as? String }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: "updateLastNotifiedVersion")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "updateLastNotifiedVersion")
+            }
+        }
+    }
+    var lastNotifiedAt: Date? {
+        get { UserDefaults.standard.object(forKey: "updateLastNotifiedAt") as? Date }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: "updateLastNotifiedAt")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "updateLastNotifiedAt")
+            }
+        }
     }
 }
 

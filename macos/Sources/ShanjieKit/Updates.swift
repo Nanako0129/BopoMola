@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import ShanjieSettingsKit
 
 /// The result of the last update check (docs/spec/install-and-update.md §3.4–§3.6), shown on the 關於 page.
 
@@ -19,6 +20,8 @@ public enum NotifyPermission: Equatable, Sendable {
 public protocol UpdateStore: AnyObject {
     /// 自動檢查更新, key `updateAutoCheck`; absent means on.
     var autoCheck: Bool? { get set }
+    /// 檢查頻率 (seconds), key `updateCheckInterval`; absent or unknown means `.daily` (`86_400`).
+    var checkInterval: Int? { get set }
     /// When the last check started, key `updateLastCheck`.
     var lastCheck: Date? { get set }
     /// The last result, key `updateStatus`: `by` (the version that checked), `result` (an `UpdateResult`), `available` (the
@@ -26,14 +29,21 @@ public protocol UpdateStore: AnyObject {
     var status: [String: String]? { get set }
     /// 有新版本時通知我, key `updateNotify`; absent means on (docs/spec/install-and-update.md §3.8).
     var notify: Bool? { get set }
+    /// Last version for which a system notification was actually posted, key `updateLastNotifiedVersion`.
+    var lastNotifiedVersion: String? { get set }
+    /// When the last system notification was actually posted, key `updateLastNotifiedAt`.
+    var lastNotifiedAt: Date? { get set }
 }
 
 @MainActor
 public final class MemoryUpdateStore: UpdateStore {
     public var autoCheck: Bool?
+    public var checkInterval: Int?
     public var notify: Bool?
     public var lastCheck: Date?
     public var status: [String: String]?
+    public var lastNotifiedVersion: String?
+    public var lastNotifiedAt: Date?
     public init() {}
 }
 
@@ -54,8 +64,10 @@ public enum ProbeStart: Sendable {
 /// reach them without Sparkle or the network.
 @MainActor
 public final class Updates: ObservableObject {
-    /// At most one background check a day (docs/spec/install-and-update.md §3.4–§3.6).
-    public nonisolated static let interval: TimeInterval = 24 * 60 * 60
+    /// Default background check interval: daily (docs/spec/install-and-update.md §3.4–§3.6).
+    public nonisolated static let interval: TimeInterval = UpdateCheckInterval.default.seconds
+    /// Per-version notification anti-spam cooldown: 24 hours (`S8-SEC-08`).
+    public nonisolated static let notifyCooldown: TimeInterval = 24 * 60 * 60
 
     /// The Info.plist key scripts/build-app.sh writes: `release` for the release workflow's build, `test` for an update test
     /// build, `local` for every other build. Only `release` and `test` start the updater, so a copy built and installed
@@ -74,14 +86,19 @@ public final class Updates: ObservableObject {
         return version
     }
 
-    /// The background check's decision: only with 自動檢查更新 on, and only when no check started in the last day. A last check
-    /// in the future (the clock was set back) does not hold checks off until the clock catches up. Written as "not within the last day" so
-    /// that a time that is not a number, which compares false with everything, checks too instead of never.
-    public nonisolated static func shouldCheck(enabled: Bool, lastCheck: Date?, now: Date) -> Bool {
+    /// The background check's decision: only with 自動檢查更新 on, and only when no check started within `interval`. A last check
+    /// in the future (the clock was set back) does not hold checks off until the clock catches up. Written as "not within the
+    /// interval" so that a time that is not a number, which compares false with everything, checks too instead of never.
+    public nonisolated static func shouldCheck(
+        enabled: Bool,
+        interval: UpdateCheckInterval = .default,
+        lastCheck: Date?,
+        now: Date
+    ) -> Bool {
         guard enabled else { return false }
         guard let lastCheck else { return true }
         let elapsed = now.timeIntervalSince(lastCheck)
-        return !(elapsed >= 0 && elapsed < interval)
+        return !(elapsed >= 0 && elapsed < interval.seconds)
     }
 
     /// Whether a stored newer version can be one: 1 to 32 ASCII letters, digits, `.`, `-` and `+`, starting with a digit. Releases are
@@ -94,11 +111,27 @@ public final class Updates: ObservableObject {
         }
     }
 
-    /// Whether a finished check posts the system notification (docs/spec/install-and-update.md §3.8): both switches on, the check
-    /// was the background one (立即檢查 and 更新到 X are pressed by someone looking at the page), and it found a newer version.
-    /// The background check runs at most once a day, so this is at most one notification a day until the user updates.
-    public nonisolated static func shouldNotify(enabled: Bool, autoCheck: Bool, background: Bool, result: UpdateResult?) -> Bool {
-        enabled && autoCheck && background && result == .available
+    /// Whether a finished check posts the system notification (docs/spec/install-and-update.md §3.8, `S8-SEC-08`): both switches
+    /// on, the check was the background one (立即檢查 and 更新到 X are pressed by someone looking at the page), it found a valid
+    /// newer version, and we have not already notified for the same version within the past 24 hours. A future or non-finite
+    /// `lastNotifiedAt` timestamp never blocks notifications.
+    public nonisolated static func shouldNotify(
+        enabled: Bool,
+        autoCheck: Bool,
+        background: Bool,
+        result: UpdateResult?,
+        version: String,
+        lastNotifiedVersion: String?,
+        lastNotifiedAt: Date?,
+        now: Date
+    ) -> Bool {
+        guard enabled, autoCheck, background, result == .available, isVersion(version) else { return false }
+        guard let lastNotifiedVersion, lastNotifiedVersion == version,
+              let lastNotifiedAt, lastNotifiedAt.timeIntervalSinceReferenceDate.isFinite,
+              now.timeIntervalSinceReferenceDate.isFinite
+        else { return true }
+        let elapsed = now.timeIntervalSince(lastNotifiedAt)
+        return !(elapsed >= 0 && elapsed < notifyCooldown)
     }
 
     /// The 關於 page's notification line: only when a notification would be posted but the system has them off.
@@ -108,6 +141,7 @@ public final class Updates: ObservableObject {
 
     public let version: String
     @Published public private(set) var autoCheck: Bool
+    @Published public private(set) var checkInterval: UpdateCheckInterval
     @Published public private(set) var lastCheck: Date?
     @Published public private(set) var result: UpdateResult?
     /// The newer version Sparkle found, `nil` when none is known. The 更新到 X button and the menu item exist only while set.
@@ -118,6 +152,9 @@ public final class Updates: ObservableObject {
     @Published public private(set) var notifyEnabled: Bool
     /// The system's permission as `UpdateNotifier` last read it.
     @Published public var notifyPermission: NotifyPermission = .notDetermined
+    /// Last version and timestamp for which a system notification was actually posted (`S8-SEC-08`).
+    public private(set) var lastNotifiedVersion: String?
+    public private(set) var lastNotifiedAt: Date?
 
     /// Starts Sparkle's information-only check (no window).
     public var probe: () -> ProbeStart = { .unavailable }
@@ -129,7 +166,8 @@ public final class Updates: ObservableObject {
     /// A second open while it runs only activates it (LaunchServices).
     public var launchHelper: () -> Void = {}
     /// Posts the system notification for this newer version (`UpdateNotifier`, which asks for permission the first time).
-    public var notify: (String) -> Void = { _ in }
+    /// `posted` is invoked ONLY when the notification is actually handed off to Notification Center without error (`S8-SEC-08`).
+    public var notify: (_ version: String, _ posted: @escaping @MainActor () -> Void) -> Void = { _, _ in }
     /// Reads the system's notification permission again into `notifyPermission` (the 關於 page calls it each time it shows).
     public var refreshPermission: () -> Void = {}
     /// Removes the update notification left in Notification Center (a check found this version up to date).
@@ -142,14 +180,23 @@ public final class Updates: ObservableObject {
     private var installAfterCheck = false
     /// The running check is the background one (`tick`), not 立即檢查 or 更新到 X; read and cleared by `finished`.
     private var backgroundCheck = false
+    /// The timestamp recorded when the running check started; used by `finished` when callers omit an explicit `now`.
+    private var checkStartedAt: Date?
 
     public init(store: UpdateStore, version: String) {
         self.store = store
         self.version = version
         autoCheck = store.autoCheck ?? true
+        checkInterval = UpdateCheckInterval(stored: store.checkInterval)
         notifyEnabled = store.notify ?? true
         // A damaged preference: a time that is not finite is no time (JSON cannot carry it to the window either).
         lastCheck = store.lastCheck.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil }
+        // S8-SEC-09: validate both stored version and finite timestamp; damaged values are treated as absent.
+        if let v = store.lastNotifiedVersion, Self.isVersion(v),
+           let at = store.lastNotifiedAt, at.timeIntervalSinceReferenceDate.isFinite {
+            lastNotifiedVersion = v
+            lastNotifiedAt = at
+        }
         // A result recorded by another version (the user updated, or installed another way) says nothing about this one.
         if let s = store.status, s["by"] == version, let r = s["result"].flatMap(UpdateResult.init(rawValue:)) {
             available = s["available"].flatMap { Self.isVersion($0) ? $0 : nil }
@@ -171,6 +218,11 @@ public final class Updates: ObservableObject {
         store.autoCheck = on
     }
 
+    public func setCheckInterval(_ interval: UpdateCheckInterval) {
+        checkInterval = interval
+        store.checkInterval = interval.rawValue
+    }
+
     public func setNotify(_ on: Bool) {
         notifyEnabled = on
         store.notify = on
@@ -183,7 +235,7 @@ public final class Updates: ObservableObject {
 
     /// The background check, called by the app's timer: checks only when `shouldCheck` says so; never records a failure.
     public func tick(now: Date = Date()) {
-        guard Self.shouldCheck(enabled: autoCheck, lastCheck: lastCheck, now: now) else { return }
+        guard Self.shouldCheck(enabled: autoCheck, interval: checkInterval, lastCheck: lastCheck, now: now) else { return }
         _ = begin(now, background: true)
     }
 
@@ -207,50 +259,103 @@ public final class Updates: ObservableObject {
         }
     }
 
-    /// The start time is recorded only when a check really started, and counts for the daily limit whatever its result.
+    /// The start time is recorded only when a check really started, and counts for the interval limit whatever its result.
     private func begin(_ now: Date, background: Bool = false) -> ProbeStart {
         guard !checking else { return .busy }
         let s = probe()
         if s == .started {
             checking = true
             backgroundCheck = background
-            lastCheck = now
-            store.lastCheck = now
+            let finiteNow = now.timeIntervalSinceReferenceDate.isFinite ? now : nil
+            checkStartedAt = finiteNow
+            if let finiteNow {
+                lastCheck = finiteNow
+                store.lastCheck = finiteNow
+            }
         }
         return s
     }
 
     private func failNow(_ now: Date) {
-        lastCheck = now
-        store.lastCheck = now
-        finished(.failed)
+        if now.timeIntervalSinceReferenceDate.isFinite {
+            lastCheck = now
+            store.lastCheck = now
+        }
+        finished(.failed, now: now)
     }
 
     /// A check ended. A version already known stays known when a check fails or when a finished cycle reports a newer version
     /// without saying which; `nil` only ends the check.
-    public func finished(_ r: UpdateResult?, version newer: String? = nil) {
+    public func finished(_ r: UpdateResult?, version newer: String? = nil, now: Date? = nil) {
         checking = false
         let wantsInstall = installAfterCheck
         installAfterCheck = false
         let background = backgroundCheck
         backgroundCheck = false
+        let startedAt = checkStartedAt
+        checkStartedAt = nil
         guard let r else { return }
-        result = r
+        let at: Date
+        if let now, now.timeIntervalSinceReferenceDate.isFinite {
+            at = now
+        } else if let startedAt {
+            at = startedAt
+        } else {
+            at = Date()
+        }
         switch r {
-        case .available: if let newer { available = newer }
+        case .available:
+            if let newer, Self.isVersion(newer) { available = newer }
+            if available == nil {
+                result = nil
+                store.status = nil
+                return
+            }
+            result = .available
         case .upToDate:
+            result = .upToDate
             available = nil
+            clearLastNotified()
             clearNotification()   // a notification left from before the update would open nothing when clicked
-        case .failed: break
+        case .failed:
+            result = .failed
         }
         var s = ["by": version, "result": r.rawValue]
         if let available { s["available"] = available }
         store.status = s
         if wantsInstall, r == .available, available != nil { openHelper() }
         // A click during this background check already opened 善解更新: no second notification replacing the one just clicked.
-        if !wantsInstall, let available, Self.shouldNotify(enabled: notifyEnabled, autoCheck: autoCheck, background: background, result: r) {
-            notify(available)
+        if !wantsInstall, let available,
+           Self.shouldNotify(
+               enabled: notifyEnabled,
+               autoCheck: autoCheck,
+               background: background,
+               result: r,
+               version: available,
+               lastNotifiedVersion: lastNotifiedVersion,
+               lastNotifiedAt: lastNotifiedAt,
+               now: at
+           ) {
+            notify(available) { [weak self] in
+                self?.recordNotified(version: available, at: at)
+            }
         }
+    }
+
+    private func recordNotified(version: String, at: Date) {
+        guard Self.isVersion(version), at.timeIntervalSinceReferenceDate.isFinite else { return }
+        guard result != .upToDate, available == version else { return }
+        lastNotifiedVersion = version
+        lastNotifiedAt = at
+        store.lastNotifiedVersion = version
+        store.lastNotifiedAt = at
+    }
+
+    private func clearLastNotified() {
+        lastNotifiedVersion = nil
+        lastNotifiedAt = nil
+        store.lastNotifiedVersion = nil
+        store.lastNotifiedAt = nil
     }
 
     /// 更新到 X once a silent check confirmed a newer version, or a press while a Sparkle session runs: the settings window

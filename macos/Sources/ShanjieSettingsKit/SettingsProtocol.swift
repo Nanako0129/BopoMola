@@ -8,7 +8,7 @@ import Foundation
 
 public enum SettingsWire {
     /// Bumped on any change of a message's shape; both programs compile it in, and `hello` carries it.
-    public static let protocolVersion = 4
+    public static let protocolVersion = 5
     /// The longest line the settings program may send (a command is a few dozen bytes; a word to add or a query a few hundred).
     public static let maxLineToInputMethod = 4 * 1024
     /// The longest line the input method may send: the diagnostics preview is at most 1000 log lines, a query's answer 512 candidates.
@@ -20,6 +20,27 @@ public enum SettingsWire {
     public static let maxInspectTotalCandidates = 512
     /// The most rows named in one `userWordsImportResult`, the most the core names (`SHANJIE_IMPORT_MAX_ERRORS`).
     public static let maxImportErrors = 64
+}
+
+/// The closed set of automatic update check intervals in seconds (hourly to monthly; default daily).
+/// Single source of truth shared across `ShanjieSettingsKit`, `ShanjieKit`, `Shanjie`, and `ShanjieSettings`.
+public enum UpdateCheckInterval: Int, Codable, CaseIterable, Sendable, Equatable {
+    case hourly = 3_600
+    case sixHours = 21_600
+    case daily = 86_400
+    case threeDays = 259_200
+    case weekly = 604_800
+    case monthly = 2_592_000
+
+    public static let `default`: Self = .daily
+
+    /// Normalizes an optional stored preference; absent or non-preset values fall back to `.daily` (`86_400`).
+    public init(stored: Int?) {
+        self = stored.flatMap(Self.init(rawValue:)) ?? .default
+    }
+
+    /// Interval duration in seconds for `Date` comparisons.
+    public var seconds: TimeInterval { TimeInterval(rawValue) }
 }
 
 /// The sidebar pages of the settings window (docs/spec/macos-shell.md §9.2), in sidebar order; `show(page)` names one.
@@ -381,6 +402,7 @@ public enum SettingsCommand: Equatable, Sendable {
     case closeDiagPreview
     case checkNow
     case setAutoCheck(Bool)
+    case setUpdateCheckInterval(UpdateCheckInterval)
     case setNotify(Bool)
     case install
     case openNotificationSettings
@@ -470,6 +492,7 @@ extension SettingsCommand {
         case .closeDiagPreview: o = ["t": "closeDiagPreview"]
         case .checkNow: o = ["t": "checkNow"]
         case .setAutoCheck(let v): o = ["t": "setAutoCheck", "v": v]
+        case .setUpdateCheckInterval(let v): o = ["t": "setUpdateCheckInterval", "v": v.rawValue]
         case .setNotify(let v): o = ["t": "setNotify", "v": v]
         case .install: o = ["t": "install"]
         case .openNotificationSettings: o = ["t": "openNotificationSettings"]
@@ -510,8 +533,9 @@ extension SettingsCommand {
             return n.boolValue
         }
         func int(_ k: String) throws -> Int {
-            guard let n = o[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), CFNumberIsFloatType(n) == false else { throw SettingsWireError.badField }
-            return n.intValue
+            guard let n = o[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), CFNumberIsFloatType(n) == false,
+                  let v = Int(exactly: n) else { throw SettingsWireError.badField }
+            return v
         }
         func string(_ k: String) throws -> String {
             guard let s = o[k] as? String else { throw SettingsWireError.badField }
@@ -571,6 +595,10 @@ extension SettingsCommand {
         case "setBackupExcluded": try keys(["v"]); return .setBackupExcluded(try bool("v"))
         case "setDiagLog": try keys(["v"]); return .setDiagLog(try bool("v"))
         case "setAutoCheck": try keys(["v"]); return .setAutoCheck(try bool("v"))
+        case "setUpdateCheckInterval":
+            try keys(["v"])
+            guard let interval = UpdateCheckInterval(rawValue: try int("v")) else { throw SettingsWireError.badField }
+            return .setUpdateCheckInterval(interval)
         case "setNotify": try keys(["v"]); return .setNotify(try bool("v"))
         case "removeAppProfile":
             try keys(["bundle"])
@@ -706,6 +734,7 @@ public struct UpdatesState: Codable, Equatable, Sendable {
     public var result: UpdateResult?
     public var available: String?
     public var autoCheck = true
+    public var checkInterval = UpdateCheckInterval.default
     public var notifyEnabled = true
     public var showsPermissionLine = false
     public init() {}
@@ -778,6 +807,13 @@ extension SettingsEvent {
     /// does not decode ends the program rather than being guessed at.
     public static func decode(_ line: Data) throws -> SettingsEvent {
         guard line.count <= SettingsWire.maxLineToSettings else { throw SettingsWireError.tooLong }
+        guard let any = try? JSONSerialization.jsonObject(with: line),
+              let obj = any as? [String: Any],
+              let kind = obj["t"] as? String
+        else { throw SettingsWireError.notJSON }
+        if kind == "updates" {
+            return try decodeUpdates(obj)
+        }
         let d = JSONDecoder()
         d.dateDecodingStrategy = .secondsSince1970
         guard let w = try? d.decode(Wire.self, from: line) else { throw SettingsWireError.notJSON }
@@ -791,7 +827,6 @@ extension SettingsEvent {
         case "status":
             guard let s = w.status else { throw SettingsWireError.badField }
             return .status(s)
-        case "updates": return .updates(w.updates)
         case "show": return .show(w.page)
         case "showUserWords": return .showUserWords
         case "close": return .close
@@ -813,6 +848,55 @@ extension SettingsEvent {
             return try exactly(.inspectResult(id: id, r), line)
         default: throw SettingsWireError.unknownKind
         }
+    }
+
+    /// Strict decoding for `updates` events (`S8-SEC-09`): rejects extra top-level or nested keys, missing required fields,
+    /// non-preset `checkInterval` values, booleans, floats (including `3600.0`), strings, or nulls with `SettingsWireError.badField`.
+    private static func decodeUpdates(_ o: [String: Any]) throws -> SettingsEvent {
+        let topKeys = Set(o.keys)
+        if topKeys == ["t"] { return .updates(nil) }
+        guard topKeys == ["t", "updates"], let u = o["updates"] as? [String: Any] else { throw SettingsWireError.badField }
+
+        let requiredKeys: Set<String> = ["autoCheck", "checkInterval", "checking", "notifyEnabled", "showsPermissionLine"]
+        let allowedKeys: Set<String> = requiredKeys.union(["available", "lastCheck", "result"])
+        let actualKeys = Set(u.keys)
+        guard actualKeys.isSubset(of: allowedKeys), requiredKeys.isSubset(of: actualKeys) else { throw SettingsWireError.badField }
+
+        func strictBool(_ k: String) throws -> Bool {
+            guard let n = u[k] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw SettingsWireError.badField }
+            return n.boolValue
+        }
+
+        var state = UpdatesState()
+        state.checking = try strictBool("checking")
+        state.autoCheck = try strictBool("autoCheck")
+        state.notifyEnabled = try strictBool("notifyEnabled")
+        state.showsPermissionLine = try strictBool("showsPermissionLine")
+
+        guard let intervalNum = u["checkInterval"] as? NSNumber,
+              CFGetTypeID(intervalNum) != CFBooleanGetTypeID(),
+              CFNumberIsFloatType(intervalNum) == false,
+              let rawInterval = Int(exactly: intervalNum),
+              let interval = UpdateCheckInterval(rawValue: rawInterval)
+        else { throw SettingsWireError.badField }
+        state.checkInterval = interval
+
+        if let rawLastCheck = u["lastCheck"] {
+            guard let n = rawLastCheck as? NSNumber,
+                  CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  n.doubleValue.isFinite
+            else { throw SettingsWireError.badField }
+            state.lastCheck = Date(timeIntervalSince1970: n.doubleValue)
+        }
+        if let rawResult = u["result"] {
+            guard let s = rawResult as? String, let r = UpdateResult(rawValue: s) else { throw SettingsWireError.badField }
+            state.result = r
+        }
+        if let rawAvailable = u["available"] {
+            guard let s = rawAvailable as? String else { throw SettingsWireError.badField }
+            state.available = s
+        }
+        return .updates(state)
     }
 
     /// `e` when `line` is what this build writes for it; `JSONDecoder` alone passes over keys it does not know.

@@ -132,7 +132,7 @@
 
 ## 8. 連網與更新
 
-- 輸入法程序唯一的網路連線是 Sparkle 更新探測（機制見 `docs/spec/install-and-update.md`）：「自動檢查更新」開著時背景每天最多探測一次，只取版本資訊、不送任何使用者內容，`SUEnableSystemProfiling = false`，`SUFeedURL` 釘死於 Info.plist 並要求簽章（`SURequireSignedFeed`），更新只在使用者按下後才安裝；本機開發組建不啟動更新服務。
+- 輸入法程序唯一的網路連線是 Sparkle 更新探測（機制見 `docs/spec/install-and-update.md`）：「自動檢查更新」開著時背景依設定的檢查頻率探測（預設每天一次，可於設定調整為每小時至每月一次），只取版本資訊、不送任何使用者內容，`SUEnableSystemProfiling = false`，`SUFeedURL` 釘死於 Info.plist 並要求簽章（`SURequireSignedFeed`），更新只在使用者按下後才安裝；本機開發組建不啟動更新服務。
 - 更新連線使用 Sparkle 預設 session（非 ephemeral）；檢查失敗只記靜態字串，不記版本、網址或錯誤內容。
 - 沒有逐鍵或逐句連線，也沒有雲端功能。若將來加入任何會送出使用者內容的功能，必須滿足：預設關、開啟前顯示送出範例與服務商現行資料保留條款、只在使用者明確觸發時送出（不逐鍵送）、只接受本機候選索引回傳（不接受自由文字）、金鑰存鑰匙圈且不進網址與日誌、硬逾時 2 秒失敗退回本機、終端機與密碼管理器預設不送，並重新通過安全審查。
 
