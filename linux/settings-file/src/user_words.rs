@@ -690,6 +690,9 @@ pub struct Model {
     /// Words whose removal was given up with no list to tell what became of them. The next list tells.
     given_up: Vec<Word>,
     said: Option<Cow<'static, str>>,
+    /// True when `said` is a validation or operational error (rendered in the error style),
+    /// kept separate from `unread` so validation / `STILL_UNAVAILABLE` errors do not block leaving.
+    said_is_error: bool,
     /// Something did not work, and the page has not been left alone since.
     unread: bool,
     /// Set once after manual `add_one` succeeded so the UI clears `詞` + `注音`.
@@ -757,6 +760,11 @@ impl Model {
     /// What came of the last change.
     pub fn said(&self) -> Option<&str> {
         self.said.as_deref()
+    }
+
+    /// True when `said()` is an error message that should be rendered in the error style.
+    pub fn said_is_error(&self) -> bool {
+        self.said_is_error
     }
 
     /// The user wants to go and something is still to be done first.
@@ -991,7 +999,7 @@ impl Model {
                 self.start(What::Add(row))
             }
             Err(why) => {
-                self.say(why);
+                self.say_error(why);
                 None
             }
         }
@@ -1047,16 +1055,24 @@ impl Model {
 
     fn say(&mut self, what: impl Into<Cow<'static, str>>) {
         self.said = Some(what.into());
+        self.said_is_error = false;
+    }
+
+    /// `say` for a local validation or status error styled as an error without blocking leaving.
+    fn say_error(&mut self, what: impl Into<Cow<'static, str>>) {
+        self.said = Some(what.into());
+        self.said_is_error = true;
     }
 
     /// `say` for what did not work: the page is not left before the user could read it.
     fn fail(&mut self, what: impl Into<Cow<'static, str>>) {
-        self.say(what);
+        self.say_error(what);
         self.unread = true;
     }
 
     fn unsay(&mut self) {
         self.said = None;
+        self.said_is_error = false;
         self.unread = false;
     }
 
@@ -1213,7 +1229,7 @@ impl Model {
             },
             Step::ReadAgain => {
                 if list && !ready && matches!(code, Some(UNAVAILABLE | FAILED)) {
-                    self.say(text::STILL_UNAVAILABLE);
+                    self.say_error(text::STILL_UNAVAILABLE);
                 }
             }
             Step::Add | Step::Import => self.add_unsure(),

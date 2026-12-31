@@ -187,6 +187,13 @@ impl Ui {
             p.results.remove(&child);
         }
         let groups = ins.groups();
+        if groups > 0 {
+            let hint = wrapped_label();
+            hint.set_text(text::SCORE_HINT);
+            hint.add_css_class("caption");
+            hint.add_css_class("dim-label");
+            p.results.append(&hint);
+        }
         for g in 0..groups {
             if let Some(reading) = ins.reading(g) {
                 let heading = gtk::Label::new(None);

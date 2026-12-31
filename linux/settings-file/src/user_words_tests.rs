@@ -2319,3 +2319,57 @@ fn lost_jobs_for_add_import_and_preview_surface_errors_and_block_silent_leave() 
     assert!(d2.m.take_left().is_none(), "lost Import must not silently close window");
     std::fs::remove_dir_all(&rt).unwrap();
 }
+
+#[test]
+fn said_is_error_distinguishes_errors_from_success_and_preserves_leave() {
+    let mut d = Desk::opened(Core::new(&["甲甲"]));
+    assert!(!d.m.said_is_error());
+
+    // Local validation failure marks `said_is_error` without setting `unread` (leaving stays immediate).
+    assert!(d.m.add_one("  ", "ㄐㄧㄚˇ").is_none());
+    assert_eq!(d.m.said(), Some(text::TYPE_BOTH));
+    assert!(d.m.said_is_error());
+    assert!(!d.m.unread, "validation error must not set unread");
+
+    assert!(d.m.add_one(&"a".repeat(TYPED_MAX_BYTES + 1), "ㄐㄧㄚˇ").is_none());
+    assert_eq!(d.m.said(), Some(text::TYPED_TOO_LONG));
+    assert!(d.m.said_is_error());
+    assert!(!d.m.unread);
+
+    // Operational failure (`fail`) sets both `said_is_error` and `unread`.
+    d.core.codes.push_back(FAILED);
+    d.remove("甲甲");
+    d.settle();
+    assert_eq!(d.m.said(), Some(text::REMOVE_FAILED));
+    assert!(d.m.said_is_error());
+    assert!(d.m.unread);
+
+    // Success (`say`) clears `said_is_error`.
+    let q = d.m.ask_clear().unwrap();
+    d.accept(&q);
+    d.settle();
+    assert_eq!(d.m.said(), Some(text::CLEARED));
+    assert!(!d.m.said_is_error());
+    assert!(!d.m.unread);
+
+    // `ReadFileAgain` returning `STILL_UNAVAILABLE` sets `said_is_error` without blocking an in-flight `leave`.
+    let mut unavail = Core::new(&[]);
+    unavail.status = Status { state: STATE_UNAVAILABLE, reason: REASON_IO, ..unavail.status };
+    let mut d2 = Desk::opened(unavail.clone());
+    assert!(d2.press(Button::ReadFileAgain).is_none());
+    d2.core.codes.push_back(UNAVAILABLE);
+    d2.settle();
+    assert_eq!(d2.m.said(), Some(text::STILL_UNAVAILABLE));
+    assert!(d2.m.said_is_error());
+    assert!(!d2.m.unread, "STILL_UNAVAILABLE must not set unread");
+
+    // In-flight `leave(Exit::Back)` before `ReadFileAgain` finishes still completes cleanly.
+    let mut d3 = Desk::opened(unavail);
+    assert!(d3.press(Button::ReadFileAgain).is_none());
+    d3.leave(Exit::Back);
+    assert!(d3.m.is_leaving());
+    d3.core.codes.push_back(UNAVAILABLE);
+    d3.settle();
+    assert_eq!(d3.m.take_left(), Some(Exit::Back), "in-flight leave must not be blocked by STILL_UNAVAILABLE");
+    assert!(!d3.m.said_is_error(), "leaving resets model state");
+}
