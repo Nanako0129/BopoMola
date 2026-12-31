@@ -4,6 +4,10 @@
 //! The message says nothing but "now is worth asking", and whoever may post to the App may forge it: everything else is decided by `poll::BellGate` and the
 //! poll itself. The timer goes on as before, so a window that cannot be made costs only the time until its next tick.
 //!
+//! The window has a second message, which this thread posts to itself: "a row is due", when an App ran an edit session late and only the present timer is left
+//! to draw what it brought (`tip::draw_rang`). It asks the host nothing, so it does not go through the gate; whoever forges it gets a row that is due drawn a
+//! little earlier, or nothing. It is a registered one too: a loop of the App that looks at a message's number but not at its window takes no private one of ours for its own.
+//!
 //! An App's hook may run inside `CreateWindowExW` and `DestroyWindow`: nothing is borrowed around them, and the state is `Copy` values in `Cell`s without a
 //! destructor (a thread that ends without `Deactivate` leaves the window to the system).
 
@@ -19,7 +23,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDL
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassWord, GetWindowThreadProcessId, IsWindow, RegisterClassExW, RegisterWindowMessageW, GCW_ATOM,
-    HWND_MESSAGE, InSendMessageEx, ISMEX_NOSEND, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
+    HWND_MESSAGE, InSendMessageEx, ISMEX_NOSEND, PostMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
 use crate::poll::{BellGate, Ring};
@@ -33,6 +37,8 @@ static ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static NAMES: Once = Once::new();
 /// The registered message and the class's atom; 0 while there is none. 0 is also `WM_NULL`, so it is never compared with.
 static MESSAGE: AtomicU32 = AtomicU32::new(0);
+/// The registered message for a row that is due; 0 while there is none, and then none is ever posted: the present timer draws.
+static ROW: AtomicU32 = AtomicU32::new(0);
 static CLASS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,6 +154,9 @@ fn names() -> bool {
         // SAFETY: `name` ends with a zero.
         let message = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
         MESSAGE.store(message, Ordering::Release);
+        let row: Vec<u16> = IDS.doorbell.encode_utf16().chain("Row".encode_utf16()).chain([0]).collect();
+        // SAFETY: `row` ends with a zero.
+        ROW.store(unsafe { RegisterWindowMessageW(PCWSTR(row.as_ptr())) }, Ordering::Release);
         CLASS.store(class_for(message, &name), Ordering::Release);
     });
     CLASS.load(Ordering::Acquire) != 0
@@ -203,6 +212,22 @@ pub fn destroy() {
     );
 }
 
+/// Tells this thread's window, if it has one, that a row is due. It makes none, and a failure is no matter: the present timer is set.
+pub fn post_draw() {
+    if !attempted() {
+        return;
+    }
+    #[cfg(test)]
+    test::TOUCHED.set(true);
+    let message = ROW.load(Ordering::Acquire);
+    if let (true, Made::Window(w)) = (message != 0, MADE.get()) {
+        if ours(w) {
+            // SAFETY: this thread's window; nothing is in the message.
+            let _ = unsafe { PostMessageW(Some(w), message, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
 /// Whether the message being handled was sent from another thread, in whichever way: it comes in the middle of whatever call of the App lets it in, where no
 /// timer and no posted message would.
 fn from_another_thread() -> bool {
@@ -233,6 +258,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return LRESULT(0);
             }
+            let row = ROW.load(Ordering::Acquire);
+            if row != 0 && msg == row {
+                if !from_another_thread() {
+                    crate::tip::draw_rang();
+                }
+                return LRESULT(0);
+            }
             match msg {
                 // An App that closes every window of its thread does not mean this one.
                 WM_CLOSE => return LRESULT(0),
@@ -251,7 +283,7 @@ pub(crate) mod test {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
-    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, FindWindowExW, PeekMessageW, PostMessageW, MSG, PM_REMOVE};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, FindWindowExW, PeekMessageW, MSG, PM_REMOVE};
 
     #[derive(Clone, Copy, PartialEq)]
     pub enum Fails {
@@ -262,7 +294,7 @@ pub(crate) mod test {
     type Hook = RefCell<Option<Rc<dyn Fn()>>>;
     thread_local! {
         pub static FAILS: Cell<Fails> = const { Cell::new(Fails::Nothing) };
-        /// Whether `ensure` or `destroy` touched this thread's state.
+        /// Whether `ensure`, `destroy` or `post_draw` touched this thread's state.
         pub static TOUCHED: Cell<bool> = const { Cell::new(false) };
         /// How many messages were turned away because another thread had sent them.
         pub static REFUSED: Cell<u32> = const { Cell::new(0) };
@@ -287,6 +319,11 @@ pub(crate) mod test {
 
     pub fn message() -> u32 {
         MESSAGE.load(Ordering::Acquire)
+    }
+
+    /// The message for a row that is due.
+    pub fn row_message() -> u32 {
+        ROW.load(Ordering::Acquire)
     }
 
     pub fn remember(w: HWND) {
