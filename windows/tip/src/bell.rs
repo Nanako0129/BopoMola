@@ -333,17 +333,23 @@ pub(crate) mod test {
     /// Every window of the doorbell's class that this thread has, remembered or not.
     pub fn windows() -> Vec<HWND> {
         let name: Vec<u16> = IDS.doorbell.encode_utf16().chain([0]).collect();
-        let (mut all, mut after) = (Vec::new(), None);
-        // SAFETY: `name` ends with a zero; plain queries.
-        unsafe {
-            while let Ok(w) = FindWindowExW(Some(HWND_MESSAGE), after, PCWSTR(name.as_ptr()), PCWSTR::null()) {
-                if GetWindowThreadProcessId(w, None) == GetCurrentThreadId() {
-                    all.push(w);
+        for _ in 0..1_000 {
+            let (mut all, mut after) = (Vec::new(), None);
+            // SAFETY: `name` ends with a zero; plain queries.
+            unsafe {
+                while let Ok(w) = FindWindowExW(Some(HWND_MESSAGE), after, PCWSTR(name.as_ptr()), PCWSTR::null()) {
+                    if GetWindowThreadProcessId(w, None) == GetCurrentThreadId() {
+                        all.push(w);
+                    }
+                    after = Some(w);
                 }
-                after = Some(w);
+                // The walk goes on from the last window. One of another test's thread may be gone by now, and then it ended early.
+                if after.is_none_or(|w| IsWindow(Some(w)).as_bool()) {
+                    return all;
+                }
             }
         }
-        all
+        panic!("the windows of other threads come and go all the time")
     }
 
     #[test]
