@@ -84,14 +84,14 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
         CLSID_TF_ThreadMgr, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfThreadMgr, ITfThreadMgrEx,
         GUID_COMPARTMENT_KEYBOARD_DISABLED, TF_POPF_ALL, TF_TMAE_NOACTIVATETIP,
     };
-    use windows_core::{IUnknown, Interface, GUID};
+    use windows_core::{BOOL, IUnknown, Interface, GUID};
 
     // `guard::run` installs a silent panic hook for R2; print the active step on panic so CI failures identify their cause.
-    struct StepTrace(&'static str);
+    struct StepTrace(&'static str, bool);
     impl Drop for StepTrace {
         fn drop(&mut self) {
             if std::thread::panicking() {
-                eprintln!("redirects_focus_to_disabled_doc_and_restores_previous failed at step: {}", self.0);
+                eprintln!("redirects_focus_to_disabled_doc_and_restores_previous failed at step: {} (has_thread_focus={})", self.0, self.1);
             }
         }
     }
@@ -135,9 +135,11 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
                 }
                 Err(e) => panic!("thread manager: {e:?}"),
             };
-            let mut step = StepTrace("activate");
+            let mut step = StepTrace("activate", false);
             let mut id = 0u32;
             mgr.cast::<ITfThreadMgrEx>().unwrap().ActivateEx(&mut id, TF_TMAE_NOACTIVATETIP).expect("activate");
+            let has_thread_focus = mgr.IsThreadFocus().is_ok_and(BOOL::as_bool);
+            step.1 = has_thread_focus;
             step.0 = "create_fields";
             let ((doc_a, a), (doc_b, b)) = (field(&mgr, id), field(&mgr, id));
             // Separate activation balanced by `ActiveMgr::drop` inside `sj_ime_pause_free`.
@@ -146,6 +148,7 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
             mgr.cast::<ITfThreadMgrEx>().unwrap().ActivateEx(&mut pause_id, TF_TMAE_NOACTIVATETIP).expect("activate pause");
             step.0 = "from_mgr";
             let tsf_mgr = tsf::Tsf::from_mgr(mgr.clone(), pause_id).expect("private disabled doc");
+            let sink = tsf_mgr.sink.clone();
             let h = Box::into_raw(Box::new(SjImePause { tsf: Some(tsf_mgr) }));
             let n = Cell::new(0);
 
@@ -166,8 +169,14 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
             assert_eq!(n.get(), 0);
 
             // Another document steals focus: sink fires wake callback once.
+            // On headless test threads without foreground window focus (`IsThreadFocus() == FALSE`), TSF updates
+            // `GetFocus()` without dispatching `ITfThreadMgrEventSink::OnSetFocus`; drive the advised sink directly there.
             step.0 = "steal_focus_b";
             mgr.SetFocus(&doc_b).expect("steal focus b");
+            assert_eq!(key(&mgr.GetFocus().unwrap()), key(&doc_b));
+            if !has_thread_focus && n.get() == 0 {
+                sink.OnSetFocus(&doc_b, None).expect("sink OnSetFocus doc_b");
+            }
             assert_eq!(n.get(), 1, "wake notified on external SetFocus");
 
             // Re-assert redirects back to our private doc and remembers doc_b to restore.
@@ -210,6 +219,9 @@ fn redirects_focus_to_disabled_doc_and_restores_previous() {
             drop(doc_c);
             // Replacing prev_doc when caller released doc_c must not re-enter RefCell borrow.
             mgr.SetFocus(&doc_b).expect("doc_b replaces doc_c");
+            if !has_thread_focus && sink_state.borrow().prev_doc_key == doc_c_key {
+                sink.OnSetFocus(&doc_b, None).expect("sink OnSetFocus doc_b replaces doc_c");
+            }
             assert_ne!(sink_state.borrow().prev_doc_key, doc_c_key);
             assert_eq!(sink_state.borrow().prev_doc_key, key(&doc_b));
             // OnUninitDocumentMgr clears a matching prev_doc cleanly.
