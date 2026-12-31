@@ -1,7 +1,7 @@
-//! GTK 4.6 direct Bopomofo physical-key capture for reading fields (`spec-bopomofo-field-input.md`).
+//! GTK 4.6 direct Bopomofo physical-key capture for reading fields (docs/spec/linux.md §10.2).
 //!
 //! Attaches a `gtk::EventControllerKey` with `PropagationPhase::Capture` to a `gtk::Entry` so mapped
-//! physical ANSI keycodes (Standard / Eten layouts only; inactive on Flypy / Hanyu Pinyin) are translated
+//! physical ANSI keycodes (Standard / Eten layouts only; inactive on Shuangpin / Hanyu Pinyin) are translated
 //! and inserted BEFORE `GtkIMContext` (IBus / fcitx5) ever sees them.
 //!
 //! R2: never logs keystrokes or text; temporary UTF-8 insertion buffer is wiped on stack before return.

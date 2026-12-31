@@ -16,7 +16,7 @@ use std::fmt::{self, Write};
 
 pub mod text {
     pub const TITLE: &str = "詞彙排序查詢";
-    pub const ROW_TITLE: &str = "詞彙排序查詢…";
+    pub const ROW_TITLE: &str = "詞彙排序查詢";
     pub const OPEN_BTN: &str = "查詢…";
     pub const QUERY_PLACEHOLDER: &str = "查詢詞或注音";
     pub const QUERY_PLACEHOLDER_BOPOMOFO: &str = "直接以注音鍵輸入讀音（空白鍵一聲）";

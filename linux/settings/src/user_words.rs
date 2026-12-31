@@ -1,4 +1,4 @@
-//! The widgets of 自訂詞 (docs/spec/linux.md §10.2, docs/spec/user-words.md §6, `spec-bopomofo-field-input.md`):
+//! The widgets of 自訂詞 (docs/spec/linux.md §10.2, docs/spec/user-words.md §6):
 //! the row on the 選字記憶 page and the subpage behind it, including manual single-word add (with debounced
 //! reading auto-fill and direct Bopomofo physical-key capture on Standard/Eten), CSV/TSV batch import with
 //! preview modal (`gtk::FileChooserNative` + `gtk::Window`), search, list, removal, and clear.
@@ -480,6 +480,9 @@ impl Ui {
     }
 
     fn open_import_preview(self: &Rc<Self>, path: PathBuf) {
+        if !self.model.borrow().can_add() {
+            return;
+        }
         let win = gtk::Window::builder()
             .transient_for(&self.win)
             .modal(true)
@@ -631,7 +634,9 @@ impl Ui {
 
         self.import_dlg.replace(Some(dlg));
         self.go(|m| m.import_file(path));
-        win.present();
+        if self.import_dlg.borrow().is_some() {
+            win.present();
+        }
     }
 
     fn keyboard(&self, p: &Page) -> Keyboard {

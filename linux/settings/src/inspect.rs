@@ -1,5 +1,5 @@
-//! GTK 4.6 / libadwaita 1.1 read-only homophone ranking inspector subpage (`詞彙排序查詢…`,
-//! docs/spec/linux.md §10.2, `spec-bopomofo-field-input.md`).
+//! GTK 4.6 / libadwaita 1.1 read-only homophone ranking inspector subpage (`詞彙排序查詢`,
+//! docs/spec/linux.md §10.2).
 //!
 //! Strictly read-only: backed by `bopomola_settings_file::inspect::Inspector` (`ClientMsg::InspectReading`).
 //! All dynamic text placed in `adw::ActionRow` titles/subtitles is Pango-escaped via [`esc`].

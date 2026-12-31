@@ -1,8 +1,8 @@
 //! Direct Bopomofo physical-key mapping and debounced reading auto-fill for `bopomola-settings`
-//! (`spec-bopomofo-field-input.md`, docs/spec/linux.md §10.2).
+//! (docs/spec/linux.md §10.2).
 //!
 //! - [`reading_key`] maps Linux XKB hardware keycodes (`evdev + 8`) to US ANSI keycaps and delegates to the
-//!   shared pure `shanjie_win_proto::reading_keys::press` (Standard/Eten only; inactive on Flypy/Pinyin).
+//!   shared pure `shanjie_win_proto::reading_keys::press` (Standard/Eten only; inactive on Shuangpin/Pinyin).
 //! - [`Fill`] tracks `readingEditedByUser` (`by_user`), debounces changes to `詞` (`DEBOUNCE_MS = 180`),
 //!   queries read-only `InspectReading` (whole-word first, then deduplicated per-character fallback),
 //!   discards stale generations, and fails silently when the engine is unreachable.
@@ -138,9 +138,10 @@ fn lookup_reading(word: &str, mut ask: impl FnMut(&str) -> Option<Zeroed<Inspect
     for ch in word.chars() {
         if !found.iter().any(|(known, _)| *known == ch) {
             let s = ch.encode_utf8(&mut ch_buf);
-            let res = ask(s)?;
+            let res = ask(s);
             ch_buf.fill(0);
             std::hint::black_box(&ch_buf);
+            let res = res?;
             let r = first_reading(&res, 1)?;
             found.push((ch, r));
         }
