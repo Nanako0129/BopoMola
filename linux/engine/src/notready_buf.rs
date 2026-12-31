@@ -113,15 +113,23 @@ pub struct NotReadyBuf {
     len: usize,
     first_at: Option<Instant>,
     abandoned: bool,
+    ttl: Duration,
 }
 
 impl NotReadyBuf {
     pub const fn new() -> Self {
+        Self::with_ttl(BUF_TTL)
+    }
+
+    /// Creates a buffer with an explicit TTL (production callers always use [`BUF_TTL`];
+    /// dev-only CI E2E harnesses may raise it via `BOPOMOLA_TEST_BUF_TTL_MS`).
+    pub const fn with_ttl(ttl: Duration) -> Self {
         Self {
             keys: [ZERO_KEY; BUF_MAX_KEYS],
             len: 0,
             first_at: None,
             abandoned: false,
+            ttl,
         }
     }
 
@@ -173,7 +181,7 @@ impl NotReadyBuf {
             return PushOutcome::Abandoned;
         }
         if let Some(t0) = self.first_at {
-            if now.saturating_duration_since(t0) > BUF_TTL {
+            if now.saturating_duration_since(t0) > self.ttl {
                 self.abandon();
                 return PushOutcome::OverflowOrExpired;
             }
@@ -201,7 +209,7 @@ impl NotReadyBuf {
             return None;
         }
         if let Some(t0) = self.first_at {
-            if now.saturating_duration_since(t0) > BUF_TTL {
+            if now.saturating_duration_since(t0) > self.ttl {
                 self.abandon();
                 return None;
             }
@@ -457,6 +465,39 @@ mod tests {
         let mut buf = NotReadyBuf::new();
         assert_eq!(buf.push(k, t0), PushOutcome::Buffered);
         assert!(buf.take_for_replay(t0 + Duration::from_millis(5001)).is_none());
+        assert!(buf.is_empty());
+        assert!(buf.is_abandoned());
+        assert!(all_zero(buf.raw_slots()));
+    }
+
+    #[test]
+    fn custom_ttl_boundary_on_push_and_take_for_replay() {
+        let t0 = Instant::now();
+        let k = key_h();
+        let ttl = Duration::from_secs(15);
+
+        // Valid past prod BUF_TTL (5 s) up to custom 15 s boundary.
+        let mut buf = NotReadyBuf::with_ttl(ttl);
+        assert_eq!(buf.push(k, t0), PushOutcome::Buffered);
+        assert_eq!(buf.push(k, t0 + Duration::from_millis(15_000)), PushOutcome::Buffered);
+        let batch = buf.take_for_replay(t0 + Duration::from_millis(15_000)).expect("valid at 15000 ms");
+        assert_eq!(batch.as_slice().len(), 2);
+        assert!(buf.is_empty());
+        assert!(!buf.is_abandoned());
+        drop(batch);
+
+        // Expired at 15001 ms on push -> abandon().
+        let mut buf = NotReadyBuf::with_ttl(ttl);
+        assert_eq!(buf.push(k, t0), PushOutcome::Buffered);
+        assert_eq!(buf.push(k, t0 + Duration::from_millis(15_001)), PushOutcome::OverflowOrExpired);
+        assert!(buf.is_empty());
+        assert!(buf.is_abandoned());
+        assert!(all_zero(buf.raw_slots()));
+
+        // Expired at 15001 ms on take_for_replay -> abandon() + None.
+        let mut buf = NotReadyBuf::with_ttl(ttl);
+        assert_eq!(buf.push(k, t0), PushOutcome::Buffered);
+        assert!(buf.take_for_replay(t0 + Duration::from_millis(15_001)).is_none());
         assert!(buf.is_empty());
         assert!(buf.is_abandoned());
         assert!(all_zero(buf.raw_slots()));
