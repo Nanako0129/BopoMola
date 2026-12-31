@@ -269,6 +269,33 @@ final class ShiftTapTests: XCTestCase {
         XCTAssertNil(outcome(&t, left, at: 1.0))
     }
 
+    /// A press event repeated before the release: every one of its times is known when the events come again, not only the first.
+    func testARepeatedPressDeliveredAgainSwitchesOnce() {
+        let first: [(down: Bool, at: TimeInterval)] = [(true, 1.0), (true, 1.2), (false, 1.3)]
+        for again in [first, Array(first.dropFirst())] {  // all of it; the last press and the release
+            var t = ShiftTap()
+            XCTAssertEqual(first.map { event(&t, left, down: $0.down, at: $0.at) }, [nil, nil, .toggled])
+            for e in again { XCTAssertNil(event(&t, left, down: e.down, at: e.at), "\(again.count) events again, \(e)") }
+            XCTAssertEqual(outcome(&t, left, at: 1.4), .toggled, "a new tap")
+        }
+        // The repeated press past SHIFT_TAP_MAX of the first one: the clock restarts, the first press's time is still known.
+        let late: [(down: Bool, at: TimeInterval)] = [(true, 1.0), (true, 1.6), (false, 1.7)]
+        for letter in [false, true] {  // Shift+letter: no tap, and none when the events come again without the letter
+            var t = ShiftTap()
+            _ = event(&t, left, down: true, at: 1.0)
+            if letter { t.keyDown(shiftHeld: true) }
+            _ = event(&t, left, down: true, at: 1.6)
+            XCTAssertEqual(event(&t, left, down: false, at: 1.7), letter ? nil : .toggled)
+            for e in late { XCTAssertNil(event(&t, left, down: e.down, at: e.at), "letter \(letter), \(e)") }
+            XCTAssertEqual(outcome(&t, left, at: 1.8), .toggled, "a new tap")
+        }
+        // The time held still counts from the first press.
+        var t = ShiftTap()
+        _ = event(&t, left, down: true, at: 1.0)
+        _ = event(&t, left, down: true, at: 1.2)
+        XCTAssertEqual(event(&t, left, down: false, at: 1.6), .tooLong)
+    }
+
     /// Events made by a program can carry the time 0: two of those taps are two taps.
     func testPairsWithoutATimeAreNotTakenForTheSamePair() {
         var t = ShiftTap()

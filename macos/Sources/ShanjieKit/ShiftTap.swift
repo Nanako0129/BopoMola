@@ -39,6 +39,9 @@ public struct ShiftTap {
         /// The Shift key now down, the time it went down, and whether the other Shift's bit was set then.
         let key: UInt16
         var at: TimeInterval
+        /// The times of every press event since the last release, also those past the limit that moved `at`: any of them delivered again is
+        /// known (`lastPair`).
+        var downTimes: Set<TimeInterval>
         var otherDown: Bool
         /// The first reason the press can no longer be a tap; `nil` while it still can.
         var spoiled: Outcome?
@@ -53,8 +56,9 @@ public struct ShiftTap {
 
     private var press: Press?
 
-    /// The latest press and its release, by the events' own times: the same pair delivered again is not a second tap.
-    private var lastPair: (key: UInt16, downAt: TimeInterval, upAt: TimeInterval)?
+    /// The latest press (with its repeated press events) and its release, by the events' own times: the same events delivered again are not
+    /// a second tap.
+    private var lastPair: (key: UInt16, downTimes: Set<TimeInterval>, upAt: TimeInterval)?
 
     /// docs/spec/macos-shell.md §13.1: a key went down while a Shift was (or may have been) held, since both Shift keys were last up or
     /// the last clean press and release. While set, a release that is not a tap is not recorded (`nil`): with the two Shift keys
@@ -101,14 +105,17 @@ public struct ShiftTap {
         let otherDown = !down.subtracting([keyCode]).isEmpty
         // The last pair delivered again. `now > 0`: an event made by a program can carry no time, and two of those taps are two taps. A press
         // of this key that is open was not ignored, so its release is not either.
-        if now > 0, press?.key != keyCode, let l = lastPair, l.key == keyCode, now == (down.contains(keyCode) ? l.downAt : l.upAt) { return nil }
+        if now > 0, press?.key != keyCode, let l = lastPair, l.key == keyCode,
+           down.contains(keyCode) ? l.downTimes.contains(now) : now == l.upAt { return nil }
         if down.contains(keyCode) {
-            var new = Press(key: keyCode, at: now, otherDown: otherDown, spoiled: others ? .modifierAtPress : capsLock ? .capsLockAtPress : nil)
+            var new = Press(key: keyCode, at: now, downTimes: [now], otherDown: otherDown,
+                            spoiled: others ? .modifierAtPress : capsLock ? .capsLockAtPress : nil)
             if let p = press, p.key == keyCode, !p.releaseMissed {
                 // Down again with no release seen: a repeated event, or a release that was lost. What already ruled the tap out stays. The
                 // first press's time stays only within the limit, so that a lost release does not make the next tap too long.
                 new.spoiled = p.spoiled ?? new.spoiled
                 new.interrupted = p.interrupted
+                new.downTimes = p.downTimes.union([now])
                 if now - p.at <= Self.SHIFT_TAP_MAX { (new.at, new.otherDown) = (p.at, p.otherDown) }
             }
             press = new
@@ -116,7 +123,7 @@ public struct ShiftTap {
         }
         // Read before the defer clears the press; the reset takes effect from the next release, this one is judged with the flag as it was.
         let clean = press.map { $0.key == keyCode && !$0.keySincePress } ?? false
-        if let p = press, p.key == keyCode { lastPair = (keyCode, p.at, now) }
+        if let p = press, p.key == keyCode { lastPair = (keyCode, p.downTimes, now) }
         defer {
             press = nil
             if down.isEmpty || clean { typedSinceAllUp = false }
