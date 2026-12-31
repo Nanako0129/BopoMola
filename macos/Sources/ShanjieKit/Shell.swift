@@ -1545,10 +1545,11 @@ public final class Shell {
     /// synchronous IPC on the key path, so a pure selection move (same preedit and cursor) reuses it; a `nil` answer only once
     /// `lineAsks` is used up. Cleared whenever the panel hides: commit, reset, owner change.
     var lineCache: (preedit: String, cursor: Int, rect: NSRect?)?
-    /// docs/spec/macos-shell.md §8.3: how often the client was asked for the line at this preedit and index (the cursor, or the hint's start). A
-    /// client that has not laid the text out yet answers `nil`; it is asked again, by the next output or by `lineSchedule`, up to `lineAsksMax`
-    /// in all, so one that never answers costs a fixed number. Cleared with `lineCache`.
-    var lineAsks: (preedit: String, index: Int, count: Int)?
+    /// docs/spec/macos-shell.md §8.3: how often the client was asked for the line at this preedit and index (the cursor, or the hint's start), and
+    /// its last answer. The candidate window and the hint share it, as the question is the same. A client that has not laid the text out yet
+    /// answers `nil`; it is asked again, by the next output or by `lineSchedule`, up to `lineAsksMax` in all, so one that never answers costs
+    /// a fixed number. Cleared with `lineCache`.
+    var lineAsks: (preedit: String, index: Int, count: Int, rect: NSRect?)?
     /// The wait before the second and the third ask: right after the current event, then a little later. A guess, not measured.
     static let lineAskMS = [0, 50]
     static let lineAsksMax = lineAskMS.count + 1
@@ -1559,8 +1560,13 @@ public final class Shell {
     func lineAskCount(preedit: String, index: Int) -> Int {
         lineAsks.flatMap { $0.preedit == preedit && $0.index == index ? $0.count : nil } ?? 0
     }
-    func countLineAsk(preedit: String, index: Int) {
-        lineAsks = (preedit, index, lineAskCount(preedit: preedit, index: index) + 1)
+    func countLineAsk(preedit: String, index: Int, rect: NSRect?) {
+        lineAsks = (preedit, index, lineAskCount(preedit: preedit, index: index) + 1, rect)
+    }
+    /// Whether the client is not to be asked at this preedit and index any more: `lineAsks` has its answer, or is used up and has `nil`.
+    func lineSettled(preedit: String, index: Int) -> Bool {
+        let asked = lineAskCount(preedit: preedit, index: index)
+        return asked >= Shell.lineAsksMax || (asked > 0 && lineAsks?.rect != nil)
     }
     /// The panel level for the owner's client (`PanelLevel.above(client:)`), asked once while the panel stays up for the same
     /// reason as `lineCache`; cleared with it when the panel hides, and when another session claims ownership.
@@ -4073,57 +4079,52 @@ public final class Session {
             if let (text, start) = hint {
                 // Anchored at the start of the run or of the marked part, answered once per start (the cursor moves a letter per key; the start does not).
                 let rect: NSRect?
-                let cached: Bool
-                if let a = shell.hintAnchor, a.start == start,
-                   a.rect != nil || shell.lineAskCount(preedit: o.preedit, index: start) >= Shell.lineAsksMax {
-                    rect = a.rect
-                    cached = true
+                var asked = false
+                if let a = shell.hintAnchor, a.start == start, let r = a.rect {
+                    rect = r
+                } else if shell.lineSettled(preedit: o.preedit, index: start) {
+                    rect = shell.lineAsks?.rect
                 } else {
                     rect = client.lineRect(cursor: start)
-                    cached = false
+                    asked = true
                 }
                 let appearance = client.appearance
                 let level = panelLevel()
                 guard shell.applyGeneration == gen, shell.owner === self else { return false }
                 shell.levelCache = level
-                if !cached {
-                    shell.hintAnchor = (start, rect)
-                    shell.countLineAsk(preedit: o.preedit, index: start)
-                }
+                shell.hintAnchor = (start, rect)
+                if asked { shell.countLineAsk(preedit: o.preedit, index: start, rect: rect) }
                 shell.showHint(text, lineRect: rect, appearance: appearance, level: level)
-                if !cached, rect == nil { askLineLater(gen: gen, preedit: o.preedit, index: start, hint: true) }
+                if asked, rect == nil { askLineLater(gen: gen, preedit: o.preedit, index: start, hint: true) }
             } else {
                 shell.hintAnchor = nil
                 let rect: NSRect?
-                let cacheLine: Bool
+                var asked = false
                 if o.preedit.isEmpty {
                     // S0 candidate popup (two-level symbol menu with empty marked text): lineRect(cursor:) returns nil
                     // when markedRange().length == 0, so query caretRect() and never reuse a stale preedit lineCache.
                     shell.lineCache = nil
                     shell.lineAsks = nil
                     rect = client.caretRect()
-                    cacheLine = false
-                } else if let c = shell.lineCache, c.preedit == o.preedit, c.cursor == cursor,
-                          c.rect != nil || shell.lineAskCount(preedit: o.preedit, index: cursor) >= Shell.lineAsksMax {
-                    rect = c.rect
-                    cacheLine = false
+                } else if let c = shell.lineCache, c.preedit == o.preedit, c.cursor == cursor, let r = c.rect {
+                    rect = r
+                } else if shell.lineSettled(preedit: o.preedit, index: cursor) {
+                    rect = shell.lineAsks?.rect
                 } else {
                     rect = client.lineRect(cursor: cursor)
-                    cacheLine = true
+                    asked = true
                 }
                 let appearance = client.appearance
                 let level = panelLevel()
                 guard shell.applyGeneration == gen, shell.owner === self else { return false }
                 shell.levelCache = level
-                if cacheLine {
-                    shell.lineCache = (o.preedit, cursor, rect)
-                    shell.countLineAsk(preedit: o.preedit, index: cursor)
-                }
+                if !o.preedit.isEmpty { shell.lineCache = (o.preedit, cursor, rect) }
+                if asked { shell.countLineAsk(preedit: o.preedit, index: cursor, rect: rect) }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
                                      vertical: o.vertical, keys: o.candidateKeys, lineRect: rect, appearance: appearance,
                                      level: level)
                 if shell.rowShown { shell.predLog.row(seq, drawn: true) }
-                if cacheLine, rect == nil { askLineLater(gen: gen, preedit: o.preedit, index: cursor, hint: false) }
+                if asked, rect == nil { askLineLater(gen: gen, preedit: o.preedit, index: cursor, hint: false) }
             }
         }
         if took == .took { shell.beginPredWait(seq: seq) }
@@ -4146,7 +4147,7 @@ public final class Session {
             let rect = self.client.lineRect(cursor: index)
             // A synchronous IPC: the client may have called back in meanwhile.
             guard self.lacksLine(gen: gen, hint: hint) else { return }
-            self.shell.countLineAsk(preedit: preedit, index: index)
+            self.shell.countLineAsk(preedit: preedit, index: index, rect: rect)
             guard let rect else { return self.askLineLater(gen: gen, preedit: preedit, index: index, hint: hint) }
             if hint { self.shell.hintAnchor?.rect = rect } else { self.shell.lineCache?.rect = rect }
             self.shell.panel.move(lineRect: rect)

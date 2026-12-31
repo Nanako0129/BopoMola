@@ -189,7 +189,7 @@ final class TrimMemoryTests: XCTestCase {
 
         // Seed idle caches to confirm `trimMemory()` clears them before invoking `onTrimMemory`.
         shell.lineCache = (preedit: "你好", cursor: 2, rect: .zero)
-        shell.lineAsks = (preedit: "你好", index: 2, count: 1)
+        shell.lineAsks = (preedit: "你好", index: 2, count: 1, rect: .zero)
         shell.levelCache = 10
         shell.hintAnchor = (start: 0, rect: .zero)
 

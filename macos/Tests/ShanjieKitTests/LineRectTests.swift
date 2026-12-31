@@ -405,6 +405,84 @@ final class LineAskTests: XCTestCase {
         XCTAssertEqual(delays, [])
     }
 
+    // MARK: between the candidate window and the hint
+
+    /// A client without a line, asked `lineAsksMax` times for the hint of a mark that starts at the cursor (Shift+← over the last of two characters);
+    /// `answer`: what it says the last time. Returns how often it had been asked before the mark.
+    private func markedToTheEnd(_ c: Controller, answer: NSRect?) -> Int {
+        c.session.activate()
+        c.type("su3cl3")
+        c.client.line = nil
+        let before = c.client.lineAsks
+        XCTAssertTrue(c.press(123, flags: .shift))
+        XCTAssertEqual(c.panel.hint, Shell.markingHint)
+        timers.fireAll()
+        c.client.line = answer
+        timers.fireAll()
+        XCTAssertEqual(c.client.lineAsks, before + Shell.lineAsksMax)
+        XCTAssertEqual(c.client.lineCursor, 1)
+        XCTAssertEqual(delays, [])
+        return before
+    }
+
+    /// ↓ takes the mark away and opens the window over the same text at the same place.
+    private func openWindow(_ c: Controller) {
+        XCTAssertTrue(c.press(125))
+        XCTAssertNil(c.panel.hint)
+        XCTAssertFalse(c.panel.items.isEmpty)
+        XCTAssertEqual(c.client.marked, "你好")
+        XCTAssertEqual(c.session.shell.composingCursor, 1)
+    }
+
+    func testTheWindowAfterAHintSharesItsCount() {
+        let c = Controller(makeShell())
+        let before = markedToTheEnd(c, answer: nil)
+        c.client.line = there
+        openWindow(c)
+        XCTAssertEqual(c.client.lineAsks, before + Shell.lineAsksMax, "no fourth ask")
+        XCTAssertNil(c.panel.lineRect)
+        XCTAssertEqual(delays, [])
+        c.press(125)
+        XCTAssertEqual(c.client.lineAsks, before + Shell.lineAsksMax)
+    }
+
+    /// The answer to the last ask counts, not only that the asks are used up.
+    func testTheWindowAfterAHintGetsItsLateAnswer() {
+        let c = Controller(makeShell())
+        let before = markedToTheEnd(c, answer: there)
+        XCTAssertEqual(c.panel.moves, [there])
+        c.client.line = nil
+        openWindow(c)
+        XCTAssertEqual(c.client.lineAsks, before + Shell.lineAsksMax)
+        XCTAssertEqual(c.panel.lineRect, there)
+        XCTAssertEqual(delays, [])
+        c.press(125)
+        XCTAssertEqual(c.client.lineAsks, before + Shell.lineAsksMax)
+        XCTAssertEqual(c.panel.lineRect, there)
+    }
+
+    /// The other way round. A mark cannot begin while the window is open and closing it clears the count, so no key is known to lead from candidates
+    /// to a hint at the same place: the state is set here.
+    func testTheHintSharesTheCountAndTheAnswerOfTheCandidates() {
+        for answer in [nil, there] {
+            let c = Controller(makeShell()), shell = c.session.shell
+            c.session.activate()
+            c.type("su3cl3")
+            c.press(123)  // the cursor between the two characters, where the mark will start
+            c.client.line = answer == nil ? there : nil
+            shell.lineCache = ("你好", 1, answer)
+            shell.lineAsks = ("你好", 1, Shell.lineAsksMax, answer)
+            let asked = c.client.lineAsks
+            XCTAssertTrue(c.press(124, flags: .shift))
+            XCTAssertEqual(c.panel.hint, Shell.markingHint)
+            XCTAssertEqual(c.client.marked, "你好")
+            XCTAssertEqual(shell.hintAnchor?.start, 1, "premise: the same place")
+            XCTAssertEqual(c.client.lineAsks, asked, "no fourth ask")
+            XCTAssertEqual(c.panel.lineRect, answer)
+            XCTAssertEqual(delays, [])
+        }
+    }
+
     // MARK: the app's schedule
 
     func testTheAppsOwnScheduleMovesThePanel() async throws {
