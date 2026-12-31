@@ -38,6 +38,7 @@ use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::settings as ws;
 use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, Key, Out, PollResult, ServerMsg};
+use std::borrow::Cow;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -780,8 +781,10 @@ impl Factory {
             round: Round::default(),
             last_preedit: None,
             marks: Marks::default(),
-            hint_shown: "",
+            hint_shown: Cow::Borrowed(""),
             table_shown: false,
+            shown: t::Shown::default(),
+            row_note: None,
             passive_shown: false,
             hold_until: None,
             pending: false,
@@ -867,10 +870,14 @@ struct Engine {
     last_preedit: Option<(Vec<u16>, u32, u32, u32, bool)>,
     /// The hint while a word is marked and added, and the Enter that is held after it.
     marks: Marks,
-    /// The hint that is on screen as the auxiliary text; empty: none.
-    hint_shown: &'static str,
+    /// What is on screen as the auxiliary text, the hint of `marks` or `row_note`; empty: none. R2: fixed texts and numbers, never what was typed.
+    hint_shown: Cow<'static, str>,
     /// A lookup table is on screen; only then is a `HideLookupTable` sent after a key.
     table_shown: bool,
+    /// Which of the core's candidates that table has: a click counts from the first one of them.
+    shown: t::Shown,
+    /// Which row of an expanded window that table is.
+    row_note: Option<String>,
     /// What is on screen is the passive prediction row (a candidate-less `Out` with `pred_pending` keeps it, up to `INERTIA`).
     passive_shown: bool,
     hold_until: Option<Instant>,
@@ -960,8 +967,8 @@ impl Engine {
     }
 
     /// Takes in one answer of the core, each in its turn: the state that the next key of the same call reads. Sends nothing (`flush`), so what
-    /// says what is on screen (`last_preedit`, `table_shown`, `passive_shown`, `hold_until`, `hint_shown`) does not change here. Returns
-    /// `(spacing_on, blocked)` as sampled for this answer.
+    /// says what is on screen (`last_preedit`, `table_shown`, `shown`, `row_note`, `passive_shown`, `hold_until`, `hint_shown`) does not change here.
+    /// Returns `(spacing_on, blocked)` as sampled for this answer.
     fn absorb(&mut self, o: Out) -> (bool, bool) {
         self.marks.answer(&o);
         // Before `composition_ended`: the last text of a private composition is still a private one.
@@ -999,8 +1006,11 @@ impl Engine {
                 self.last_preedit = Some(shown);
             }
             if !o.candidates.is_empty() {
-                let _ = Engine::update_lookup_table(em, t::table_of(&o), true).await;
+                let (table, shown) = t::table_of(&o);
+                let _ = Engine::update_lookup_table(em, table, true).await;
                 self.table_shown = true;
+                self.shown = shown;
+                self.row_note = t::row_note(&o, shown);
                 self.passive_shown = !self.window_open;
                 self.hold_until = None;
             } else if o.pred_pending && self.passive_shown {
@@ -1014,20 +1024,22 @@ impl Engine {
         self.ensure_timer();
     }
 
-    /// Sends the hint of `marks` when it is not the one on screen.
+    /// Sends the hint of `marks`, or else the note of the row that is on screen, when it is not what the auxiliary text says.
     async fn show_hint(&mut self, em: &SignalEmitter<'_>) {
-        let hint = self.marks.hint();
+        let hint = t::aux_text(self.marks.hint(), self.row_note.as_deref());
         if hint == self.hint_shown {
             return;
         }
+        let _ = if hint.is_empty() { Engine::hide_auxiliary_text(em).await } else { Engine::update_auxiliary_text(em, t::text(&hint, false), true).await };
         self.hint_shown = hint;
-        let _ = if hint.is_empty() { Engine::hide_auxiliary_text(em).await } else { Engine::update_auxiliary_text(em, t::text(hint, false), true).await };
     }
 
     /// Hide the table if one is shown and forget the passive row.
     async fn hide_table(&mut self, em: &SignalEmitter<'_>) {
         self.passive_shown = false;
         self.hold_until = None;
+        self.shown = t::Shown::default();
+        self.row_note = None;
         if self.table_shown {
             self.table_shown = false;
             let _ = Engine::hide_lookup_table(em).await;
@@ -1055,6 +1067,8 @@ impl Engine {
         self.passive_shown = false;
         self.hold_until = None;
         self.table_shown = false;
+        self.shown = t::Shown::default();
+        self.row_note = None;
         // Unconditional: the daemon may hold a table this object lost track of.
         let _ = Engine::hide_lookup_table(em).await;
         self.marks.left();
@@ -1480,6 +1494,9 @@ impl Engine {
         if !t::takes_clicks(self.hold_until) {
             return;
         }
+        let Some(index) = t::clicked(index, self.shown) else {
+            return;
+        };
         let auth = self.auth();
         let a = engine::pick_with_auth(self.owner, index, auth);
         // Not a key: no first=key line; only NotReady and Busy are counted.
