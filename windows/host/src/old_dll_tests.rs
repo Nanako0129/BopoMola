@@ -332,7 +332,7 @@ fn another_app_in_between_costs_no_text() {
         let mut app = OldApp::new(r, Plan::default());
         app.keys(&YOU);
         check(app.comp == Some(w("你")), "a composition");
-        let mut new = App::new(WireVer::V20);
+        let mut new = App::new(WireVer::V21);
         check(new.keys("s u 3").preedit == w("你"), "a new app types");
         app.keys(&GOOD);
         check((app.text.clone(), app.comp.clone()) == (w("你"), Some(w("好"))), "both syllables are there");
@@ -426,6 +426,44 @@ fn a_core_error_leaves_the_document_alone() {
         app.keys(&[VK_ENTER]);
         check(app.document() == w("前你") && app.dials == 1, "the next key types");
     }
+}
+
+/// 1.4.0 has the key habits of the user in its `Config` and takes its keys by them, so the core does the same for it. In front of a newer host the frozen
+/// decoder reads them as they are set, and no key it takes is lost, nor one it passes on kept.
+#[test]
+fn the_dll_of_1_4_0_keeps_the_key_habits_of_the_user() {
+    use crate::frozen::v20;
+    let habits = Settings { key_scheme: 1, ctrl_punct_mode: Some(2), shift_punct: 1, selection_keys: 1, ..plain() };
+    let _s = session(&habits);
+    let mut a = App::new(WireVer::V20);
+    let config = |f: Vec<u8>| match v20::decode_server(&f) {
+        Some((_, v20::ServerMsg::Config(c))) => (c.key_scheme, c.ctrl_punct_mode, c.shift_punct),
+        _ => fail("a Config 1.4.0 reads"),
+    };
+    check(config(a.call_frame(&ClientMsg::GetConfig).need("a Config")) == (1, 2, 1), "the habits are in its Config");
+    let out = |a: &mut App, keys: &str| {
+        let frames = parse_keys(keys).into_iter().map(|key| a.call_frame(&ClientMsg::Key { ctx: 1, key, allow_learning: false, left_context: vec![] }).need("an answer"));
+        match v20::decode_server(&frames.last().need("a key")) {
+            Some((_, v20::ServerMsg::Out(o))) => {
+                check(v20::out_ok(&o), "1.4.0 takes the answer");
+                o
+            }
+            _ => fail("an Out 1.4.0 reads"),
+        }
+    };
+    let o = out(&mut a, "C+,");
+    check(!o.handled && o.preedit.is_empty(), "the Ctrl marks are off: the app gets the key, as the DLL lets it");
+    check(out(&mut a, "S+,").preedit == w("，"), "the Shift marks are on");
+    out(&mut a, "esc esc");
+    let open = out(&mut a, "u 4 down");
+    check(open.candidate_keys == 1 && open.candidate_selected == 0, "the window is labelled with the letters");
+    let picked = out(&mut a, "s");
+    check(picked.candidate_selected < 0 && picked.preedit == open.candidates[1], "and the second one picks the second cell");
+    out(&mut a, "esc esc");
+    // Nothing is marked for it: with a host of another build it would not say that Enter adds a word.
+    out(&mut a, "s u 3 c l 3");
+    check(!out(&mut a, "S+left").user_word_marking, "no mark");
+    out(&mut a, "esc esc");
 }
 
 /// What this replaces, and what taking the list out brings back (§6.4): a refused version is refused for good, and the app gets letters.

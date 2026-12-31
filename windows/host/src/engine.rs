@@ -26,10 +26,14 @@ use crate::timing;
 use crate::core_watch as core_ffi;
 #[cfg(not(test))]
 use shanjie_core::ffi as core_ffi;
-use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared, ShanjieUserWord, ShanjieUserWords};
+use shanjie_core::ffi::{
+    ShanjieEngine, ShanjieInspectGroup, ShanjieInspectResult, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared, ShanjieUserWord, ShanjieUserWords,
+    ShanjieUserWordsImportResult,
+};
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::{self, Settings};
-use shanjie_win_proto::user_words::{self, UserWord, UserWords};
+use shanjie_win_proto::inspect::{self, InspectCandidate, InspectGroup, InspectReadingResult};
+use shanjie_win_proto::user_words::{self, ImportUserWordsResult, UserWord, UserWords};
 use shanjie_win_proto::wipe::{utf16_of, utf8_of, Zeroed};
 use shanjie_win_proto::{ClientConfig, ClientMsg, Key, Out, PollResult, Polled, ServerMsg, CAND_MAX_UTF16, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 /// Full 9-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL | SHANJIE_PACK_ASTRO | SHANJIE_PACK_ACGMEME`).
@@ -331,6 +335,9 @@ pub struct Shared {
     /// True when `host.lock` was not acquired or `shanjie_engine_learning_open` failed on the engine in use (bit0 of `learning_status_flags`).
     /// What is wrong with the words the user added is the engine's to say (`shanjie_engine_user_words_list`).
     learning_unavailable: bool,
+    /// Whether `eng` reads what was learned and the words the user added (`shanjie_engine_set_learning_read`): what the last call set, `true` on a new engine.
+    /// A key of an app that may not see them turns it off, and nothing but the next key or an idle moment (`read_learned_when_idle`) turns it on again.
+    learning_read: bool,
     /// Whether the active owner's composition permits learning writes on subsequent mouse `pick` calls.
     /// Set to `auth.write` in `key_with_context_and_auth`; cleared unconditionally on `own(...)`, engine install/swap,
     /// composition end, `release`, `drop_connection`, and core errors.
@@ -398,6 +405,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     client_config: DEFAULT_CLIENT_CONFIG,
     learning_dir: None,
     learning_unavailable: true,
+    learning_read: true,
     ctx_allow_learning: false,
     left_known_empty: false,
 });
@@ -1300,8 +1308,168 @@ impl Drop for CorePage {
     }
 }
 
-/// The answer to a message about the words the user added (docs/spec/user-words.md §6.1), for a client the caller has let in. `None` ends the
-/// connection: another message, or no page from the core. `SHARED` is held only for the core; the message is made after it.
+/// The numbers of the core about a file of words.
+struct CoreImport(*mut ShanjieUserWordsImportResult);
+
+impl CoreImport {
+    fn message(&self) -> ImportUserWordsResult {
+        // SAFETY: NULL or a result of the core, live until `drop`.
+        let Some(r) = (unsafe { self.0.as_ref() }) else { return ImportUserWordsResult::failed(user_words::IMPORT_INTERNAL) };
+        // SAFETY: `error_count` rows of a live result.
+        let rows = if r.errors.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(r.errors, r.error_count as usize) } };
+        ImportUserWordsResult {
+            code: user_words::IMPORT_DONE,
+            valid_new: r.valid_new,
+            duplicate: r.duplicate,
+            invalid: r.invalid,
+            over_cap: r.over_cap,
+            applied: r.applied != 0,
+            errors: rows.iter().take(user_words::IMPORT_ERRORS_MAX).map(|e| (e.line_no, e.reason_code)).collect(),
+        }
+    }
+}
+
+impl Drop for CoreImport {
+    fn drop(&mut self) {
+        // SAFETY: NULL or a result of the core, freed once; any thread may do that.
+        unsafe { core_ffi::shanjie_user_words_import_free(self.0) };
+    }
+}
+
+/// How the core ranks the words of a reading; it zeroes its strings when this goes.
+struct CoreInspect(*mut ShanjieInspectResult);
+
+/// `InspectReadingResult::learning_read` and `learning_unavailable`. The switch hides all that is the user's; the file of what was learned is one of two,
+/// and without it the core still ranks with the words the user added.
+fn learned_of(g: &Shared) -> (bool, bool) {
+    (g.learning_read && !g.learning_unavailable, g.learning_read && g.learning_unavailable)
+}
+
+impl CoreInspect {
+    fn message(&self, learning_read: bool) -> Zeroed<InspectReadingResult> {
+        // SAFETY: NULL or a result of the core, live until `drop`.
+        match unsafe { self.0.as_ref() } {
+            // SAFETY: as above.
+            Some(r) => unsafe { inspect_message(r, learning_read) },
+            None => Zeroed::new(InspectReadingResult::failed(inspect::FAILED, learning_read)),
+        }
+    }
+}
+
+/// The first readings of `r`, each with the same number of words at most, so that all of it fits in one message. What the message cannot hold, or its reader
+/// would not take, is left out and said to be (`truncated`). A number that is none is a failure of the whole.
+///
+/// # Safety
+/// `r` is as the core gives it: `group_count` groups of `candidate_count` words (NULL for none), with NUL-terminated texts, all of them live.
+pub(crate) unsafe fn inspect_message(r: &ShanjieInspectResult, learning_read: bool) -> Zeroed<InspectReadingResult> {
+    // SAFETY: caller contract.
+    let all = if r.groups.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(r.groups, r.group_count as usize) } };
+    let words = |g: &ShanjieInspectGroup| {
+        // SAFETY: caller contract.
+        if g.candidates.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(g.candidates, g.candidate_count as usize) } }
+    };
+    // SAFETY: caller contract. The text is borrowed, so the one copy is that of the message.
+    let text = |s: *const std::os::raw::c_char| Zeroed::new(utf16_of(unsafe { CStr::from_ptr(s) }.to_str().unwrap_or_default()));
+    let first = &all[..all.len().min(inspect::GROUPS_MAX)];
+    let each = inspect::words_each(&first.iter().map(|g| words(g).len()).collect::<Vec<_>>());
+    let mut m = Zeroed::new(InspectReadingResult {
+        code: inspect::DONE,
+        learning_read,
+        learning_unavailable: false,
+        truncated: all.len() > first.len(),
+        groups: Vec::with_capacity(first.len()),
+    });
+    for g in first {
+        let reading = text(g.reading);
+        if !inspect::reading_ok(&reading) {
+            m.truncated = true;
+            continue;
+        }
+        let (all, kept) = (words(g), words(g).len().min(each));
+        m.truncated |= kept < all.len();
+        let mut candidates = Zeroed::new(Vec::with_capacity(kept));
+        for c in &all[..kept] {
+            if ![c.base_score, c.effective_score, c.learned_weight].iter().all(|n| n.is_finite()) {
+                return Zeroed::new(InspectReadingResult::failed(inspect::FAILED, learning_read));
+            }
+            let word = text(c.word);
+            let source = u8::try_from(c.source).ok().filter(|s| *s <= inspect::SRC_MAX);
+            let context_match = u8::try_from(c.context_match).ok().filter(|m| *m <= inspect::CTX_MAX);
+            let (Some(source), Some(context_match), true) = (source, context_match, inspect::word_ok(&word) && c.rank != 0) else {
+                m.truncated = true;
+                continue;
+            };
+            candidates.push(InspectCandidate {
+                word: word.into_inner(),
+                rank: c.rank,
+                source,
+                rule_flags: c.rule_flags & inspect::RULES_MASK,
+                context_match,
+                base_score: c.base_score,
+                effective_score: c.effective_score,
+                learned_weight: c.learned_weight,
+                last_used_day: c.last_used_day,
+            });
+        }
+        m.groups.push(InspectGroup { reading: reading.into_inner(), candidates: candidates.into_inner() });
+    }
+    m
+}
+
+impl Drop for CoreInspect {
+    fn drop(&mut self) {
+        // SAFETY: NULL or a result of the core, freed once; any thread may do that.
+        unsafe { core_ffi::shanjie_inspect_free(self.0) };
+    }
+}
+
+/// The answer to `ImportUserWords`. While someone composes where nothing may be learned the core refuses it (`IMPORT_NOT_NOW`), a preview too.
+fn import_user_words(format: u8, col_order: u8, dry_run: bool, data: &[u8]) -> Option<ImportUserWordsResult> {
+    let mut p = ptr::null_mut();
+    let (rc, result) = {
+        let mut g = lock_wait();
+        let e = g.eng.as_ref()?.as_ptr();
+        read_learned_when_idle(&mut g);
+        // SAFETY: live engine under `SHARED`; `data` is a live slice and `p` a valid out pointer.
+        let rc = unsafe {
+            core_ffi::shanjie_engine_user_words_import(e, data.as_ptr(), data.len(), u32::from(format), u32::from(col_order), u32::from(dry_run), &mut p)
+        };
+        (rc, CoreImport(p))
+    };
+    Some(match rc {
+        0 => result.message(),
+        core_ffi::SHANJIE_ERR_INVALID => ImportUserWordsResult::failed(user_words::IMPORT_INVALID),
+        core_ffi::SHANJIE_ERR_LOAD => ImportUserWordsResult::failed(user_words::IMPORT_FAILED),
+        core_ffi::SHANJIE_NO_CHANGE => ImportUserWordsResult::failed(user_words::IMPORT_NOT_NOW),
+        core_ffi::SHANJIE_FULL => ImportUserWordsResult::failed(user_words::IMPORT_FULL),
+        core_ffi::SHANJIE_UNAVAILABLE => ImportUserWordsResult::failed(user_words::IMPORT_UNAVAILABLE),
+        _ => ImportUserWordsResult::failed(user_words::IMPORT_INTERNAL),
+    })
+}
+
+/// The answer to `InspectReading`. While someone composes where what was learned may not be seen it is not looked at here either, and the answer says so.
+fn inspect_reading(query: &[u8], left_ctx: &[u8]) -> Option<Zeroed<InspectReadingResult>> {
+    let mut p = ptr::null_mut();
+    let (rc, result, (learning_read, learning_unavailable)) = {
+        let mut g = lock_wait();
+        let e = g.eng.as_ref()?.as_ptr();
+        read_learned_when_idle(&mut g);
+        // SAFETY: live engine under `SHARED`; both are live slices and `p` a valid out pointer.
+        let rc = unsafe { core_ffi::shanjie_engine_inspect_reading(e, query.as_ptr(), query.len(), left_ctx.as_ptr(), left_ctx.len(), &mut p) };
+        (rc, CoreInspect(p), learned_of(&g))
+    };
+    let mut answer = match rc {
+        0 => result.message(learning_read),
+        core_ffi::SHANJIE_ERR_INVALID => Zeroed::new(InspectReadingResult::failed(inspect::INVALID, learning_read)),
+        core_ffi::SHANJIE_ERR_LOAD => Zeroed::new(InspectReadingResult::failed(inspect::NO_MODEL, learning_read)),
+        _ => Zeroed::new(InspectReadingResult::failed(inspect::FAILED, learning_read)),
+    };
+    answer.learning_unavailable = learning_unavailable;
+    Some(answer)
+}
+
+/// The answer to a message about the words the user added (docs/spec/user-words.md §6.1) or how words are ranked, for a client the caller has let in. `None`
+/// ends the connection: another message, or no page from the core. `SHARED` is held only for the core; the message is made after it.
 pub fn user_words(m: &ClientMsg) -> Option<Zeroed<ServerMsg>> {
     let done = |rc: i32| ServerMsg::UserWordsDone {
         code: match rc {
@@ -1328,6 +1496,8 @@ pub fn user_words(m: &ClientMsg) -> Option<Zeroed<ServerMsg>> {
         ClientMsg::DiscardUnreadable { version, what } => done(change_user_words(|e| unsafe { core_ffi::shanjie_engine_user_words_discard(e, version, u32::from(what)) })?),
         // SAFETY: as above.
         ClientMsg::ClearUserWords => done(change_user_words(|e| unsafe { core_ffi::shanjie_engine_user_words_clear(e) })?),
+        ClientMsg::ImportUserWords { format, col_order, dry_run, ref data } => ServerMsg::ImportUserWordsResult(import_user_words(format, col_order, dry_run, data)?),
+        ClientMsg::InspectReading { ref query, ref left_ctx } => ServerMsg::InspectReadingResult(inspect_reading(query, left_ctx)?.into_inner()),
         _ => return None,
     };
     Some(Zeroed::new(answer))
@@ -1449,6 +1619,7 @@ pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, user_di
         g.config_gen = g.config_gen.wrapping_add(1).max(1);
         g.learning_unavailable = !user_dir.as_ref().is_some_and(|d| d.learning_open);
         g.learning_dir = user_dir.map(|d| d.path);
+        g.learning_read = true; // the core starts with it
         g.eng_gen = g.eng_gen.wrapping_add(1);
         let old = g.eng.replace(eng_box);
         let flags = compute_learning_status_flags(&g);
@@ -1593,7 +1764,7 @@ pub struct OwnerDll {
 
 impl OwnerDll {
     /// A DLL that came with this host.
-    pub const CURRENT: OwnerDll = OwnerDll { ver: WireVer::V20, same_build: true };
+    pub const CURRENT: OwnerDll = OwnerDll { ver: WireVer::V21, same_build: true };
 
     /// Whether it draws in its degraded mode (`sanitize_mismatched_out`): every DLL does in front of a host of another build, one that speaks this
     /// protocol included. An old protocol is another build whatever its hash says.
@@ -1616,19 +1787,20 @@ struct CoreSettings<'a> {
 }
 
 /// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). A DLL of another build
-/// (`OwnerDll::degraded`) draws every candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the
-/// answer, from 1.3.2 on it takes it and drops the window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as
-/// the user set them, a digit or Enter would send a candidate it does not show. Nothing is marked for one either (`user_word_marking`): it does not say
-/// that Enter adds a word now, and would send the composition with the Enter that repeats while the key is held down. The other four go by the protocol: a DLL that speaks this one knows
-/// them, whatever its build. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
-/// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). An old DLL also decides by the key scheme alone which Ctrl
-/// and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off (`CtrlPunctMode` 2) it would take one the core passes on, and the app
-/// would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a composition only. Both follow the key scheme for it, as in its own
-/// version. It numbers the cells 1-9 whatever the answer says, so the letters of `SelectionKeys` 1 pick nothing for it and go on typing (`selection_keys`);
-/// a DLL of another build that speaks this protocol draws the letters (`Out.candidate_keys`). Everything else, the prediction row included, stays the
-/// user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
+/// (`OwnerDll::degraded`) draws every candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the answer,
+/// from 1.3.2 on it takes it and drops the window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as the user
+/// set them, a digit or Enter would send a candidate it does not show. Nothing is marked for one either (`user_word_marking`): it does not say that Enter
+/// adds a word now, and would send the composition with the Enter that repeats while the key is held down. The other four go by the protocol, whatever the
+/// build: three of them by whether it has the fields of 1.4.0 (`WireVer::knows_v20_habits`). 1.3.0 and older do not know the full-width state either:
+/// `Shift+Space` would change nothing they can show and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). A DLL
+/// older than 1.4.0 also decides by the key scheme alone which Ctrl and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off
+/// (`CtrlPunctMode` 2) it would take one the core passes on, and the app would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a
+/// composition only. Both follow the key scheme for it, as in its own version. It numbers the cells 1-9 whatever the answer says, so the letters of
+/// `SelectionKeys` 1 pick nothing for it and go on typing (`selection_keys`); that of 1.4.0, and one of another build that speaks this protocol, draws the
+/// letters (`Out.candidate_keys`). Everything else, the prediction row included, stays the user's. Without an owner, and for a current one, all of it is
+/// the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
 fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
-    let (owner_old, degraded) = (owner.ver.is_old(), owner.degraded());
+    let (by_scheme, degraded) = (!owner.ver.knows_v20_habits(), owner.degraded());
     CoreSettings {
         user,
         symbol_menu: user.symbol_menu_on() && !degraded,
@@ -1636,11 +1808,11 @@ fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
         candidate_vertical: user.candidate_vertical || degraded,
         full_width_keys: owner.ver.knows_full_width(),
         ctrl_punct: match user.ctrl_punct_choice() {
-            2 if owner_old => 0,
+            2 if by_scheme => 0,
             c => c,
         },
-        shift_punct: if owner_old { 0 } else { user.shift_punct },
-        selection_keys: if owner_old { 0 } else { user.selection_keys },
+        shift_punct: if by_scheme { 0 } else { user.shift_punct },
+        selection_keys: if by_scheme { 0 } else { user.selection_keys },
         user_word_marking: user.user_word_marking_on() && !degraded,
     }
 }
@@ -2171,6 +2343,7 @@ fn swap_engine_locked(g: &mut Shared, new_eng: EngineBox) -> Option<EngineBox> {
     unsafe {
         let _ = core_ffi::shanjie_engine_set_learning(new_eng.as_ptr(), 0);
     }
+    g.learning_read = true; // the core starts with it
     g.eng_gen = g.eng_gen.wrapping_add(1);
     g.eng.replace(new_eng)
 }
@@ -2846,8 +3019,32 @@ impl Shared {
     }
 }
 
+/// Whether the core reads what was learned from here on, and `Shared::learning_read` with it: the only place that sets either. When the core refuses, nobody
+/// may take it for on.
+///
+/// # Safety
+/// `e` is `g.eng`'s live handle under `SHARED`.
+unsafe fn set_learning_read(g: &mut Shared, e: *mut ShanjieEngine, on: bool) {
+    // SAFETY: caller contract.
+    let rc = unsafe { core_ffi::shanjie_engine_set_learning_read(e, u32::from(on)) };
+    g.learning_read = on && rc == 0;
+}
+
+/// Turns the reading of what was learned on again after an app that may not see it has typed. Never while a composition is open: it could be that app's,
+/// and its candidates would then show what was learned.
+fn read_learned_when_idle(g: &mut Shared) {
+    if g.composing || g.learning_read {
+        return;
+    }
+    if let Some(e) = g.eng.as_ref().map(EngineBox::as_ptr) {
+        // SAFETY: live engine under `SHARED`.
+        unsafe { set_learning_read(g, e, true) };
+    }
+}
+
 /// Changes the owner under `SHARED`. Unconditionally clears `ctx_allow_learning` and, whenever clearing the
-/// owner (`None`), resets core `self.ascii` to `0` and `set_learning(0)` fail-closed (W3 / W4 F4).
+/// owner (`None`), resets core `self.ascii` to `0` and `set_learning(0)` fail-closed (W3 / W4 F4), and lets the core
+/// read what was learned again (`read_learned_when_idle`); every key sets that anew.
 /// A new owner comes with its DLL; its caller applies `apply_owner_settings_raw` next.
 fn own(g: &mut Shared, owner: Option<(Owner, OwnerDll)>) {
     g.owner_dll = owner.map_or(OwnerDll::CURRENT, |(_, dll)| dll);
@@ -2869,6 +3066,7 @@ fn own(g: &mut Shared, owner: Option<(Owner, OwnerDll)>) {
                 let _ = core_ffi::shanjie_engine_set_learning(eng.as_ptr(), 0);
             }
         }
+        read_learned_when_idle(g);
     }
     drop(rr().discard());
     RR_CHANGED.notify_all();
@@ -3360,7 +3558,7 @@ fn key_inner(
     g.ctx_allow_learning = auth.write;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
-        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        set_learning_read(&mut g, e, auth.read);
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(auth.write));
     }
 
@@ -3484,7 +3682,7 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
-        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        set_learning_read(&mut g, e, auth.read);
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
     }
     let mut o_ptr: *mut ShanjieOutput = ptr::null_mut();
@@ -3572,7 +3770,7 @@ pub fn pick_with_auth(me: Owner, index: u32, auth: LearnAuth) -> Answer {
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
-        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        set_learning_read(&mut g, e, auth.read);
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
     }
     let mut o_ptr: *mut ShanjieOutput = ptr::null_mut();
@@ -3677,7 +3875,7 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
-        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        set_learning_read(&mut g, e, auth.read);
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
     }
     let mut o_ptr: *mut ShanjieOutput = ptr::null_mut();
@@ -3765,7 +3963,7 @@ pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
-        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        set_learning_read(&mut g, e, auth.read);
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
     }
     // Taskbar left-click `OnClick` toggles Chinese/English freely via `T_SET_ASCII` (WIN-W12 §1.1).
@@ -4392,6 +4590,11 @@ pub mod probe {
     pub fn learning_status_flags() -> u8 {
         compute_learning_status_flags(&lock_wait())
     }
+    /// Whether the engine in use reads what was learned.
+    pub fn learning_read() -> bool {
+        lock_wait().learning_read
+    }
+
     pub fn ctx_allow_learning() -> bool {
         lock_wait().ctx_allow_learning
     }

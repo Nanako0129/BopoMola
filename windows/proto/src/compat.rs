@@ -17,7 +17,7 @@ use crate::{
     T_RESET, T_SET_ASCII, T_SET_FULL_WIDTH, T_WELCOME, NO_TEXT,
 };
 
-/// The protocol of one connection. Every version has a name of its own, the newest included: when `PROTO` moves on, `V20` stays what it is
+/// The protocol of one connection. Every version has a name of its own, the newest included: when `PROTO` moves on, `V21` stays what it is
 /// and gets its own frozen codec here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WireVer {
@@ -29,8 +29,10 @@ pub enum WireVer {
     V18,
     /// 1.3.2.
     V19,
-    /// This build: the codec of `lib.rs`.
+    /// 1.4.0.
     V20,
+    /// This build: the codec of `lib.rs`.
+    V21,
 }
 
 impl WireVer {
@@ -42,27 +44,34 @@ impl WireVer {
             Self::V18 => 18,
             Self::V19 => 19,
             Self::V20 => 20,
+            Self::V21 => 21,
         }
     }
 
     /// Whether the DLL at the other end is older than this host. It then runs in its degraded mode (`build_hash` differs), which draws less than
     /// the core can offer (§4.3.1).
     pub const fn is_old(self) -> bool {
-        !matches!(self, Self::V20)
+        !matches!(self, Self::V21)
     }
 
     /// Whether its `Out` says if the document is in full-width mode. The older DLLs never see that state, so the host does not keep it for them (§4.3b).
     pub const fn knows_full_width(self) -> bool {
-        matches!(self, Self::V18 | Self::V19 | Self::V20)
+        matches!(self, Self::V18 | Self::V19 | Self::V20 | Self::V21)
     }
 
-    /// The message types an old DLL may send. What is not listed is refused: `GetDiag`, `ClearLearning` and the four about the words the user added belong
-    /// to the settings app, `SetApp` to Linux, and later types did not exist.
+    /// Whether its `ClientConfig` has `shift_punct` and `ctrl_punct_mode` and its `Out` says which keys pick the cells (`candidate_keys`). It then takes and
+    /// labels the keys as the user set them, so the core may too; the older DLLs go by the key scheme and number the cells 1-9 whatever is set (§4.3.1).
+    pub const fn knows_v20_habits(self) -> bool {
+        matches!(self, Self::V20 | Self::V21)
+    }
+
+    /// The message types an old DLL may send. What is not listed is refused: `GetDiag`, `ClearLearning` and those about the words the user added belong
+    /// to the settings app, which is always of the host's own version, `SetApp` to Linux, and later types did not exist.
     const fn may_send(self, ty: u16) -> bool {
         match ty {
             T_HELLO | T_KEY | T_RELEASE | T_RESET | T_POLL | T_GET_CONFIG | T_PICK | T_SET_ASCII | T_PAGE | T_MENU_ACTION => true,
-            T_SET_FULL_WIDTH => matches!(self, Self::V18 | Self::V19),
-            T_INSERT_SYMBOL => matches!(self, Self::V19),
+            T_SET_FULL_WIDTH => matches!(self, Self::V18 | Self::V19 | Self::V20),
+            T_INSERT_SYMBOL => matches!(self, Self::V19 | Self::V20),
             _ => false,
         }
     }
@@ -71,7 +80,7 @@ impl WireVer {
     const fn menu_action_max(self) -> u8 {
         match self {
             Self::V12 => 12,
-            Self::V17 | Self::V18 | Self::V19 | Self::V20 => 13,
+            Self::V17 | Self::V18 | Self::V19 | Self::V20 | Self::V21 => 13,
         }
     }
 
@@ -79,7 +88,7 @@ impl WireVer {
     const fn packs_mask(self) -> u32 {
         match self {
             Self::V12 => 0x7F,
-            Self::V17 | Self::V18 | Self::V19 | Self::V20 => 0x1FF,
+            Self::V17 | Self::V18 | Self::V19 | Self::V20 | Self::V21 => 0x1FF,
         }
     }
 }
@@ -99,7 +108,7 @@ pub struct OldWire {
 
 /// The old protocols the Windows host speaks (§4.5). A PR that raises `PROTO` freezes the version before it as a named `WireVer` with its own codec,
 /// and decides which rows stay.
-pub const OLD_WIRES: [OldWire; 4] = [
+pub const OLD_WIRES: [OldWire; 5] = [
     OldWire {
         ver: WireVer::V12,
         proto: 12,
@@ -128,9 +137,16 @@ pub const OLD_WIRES: [OldWire; 4] = [
         learn_write: true,
         retire_when: "upgrading straight from 1.3.2 is no longer supported",
     },
+    OldWire {
+        ver: WireVer::V20,
+        proto: 20,
+        releases: "1.4.0",
+        learn_write: true,
+        retire_when: "upgrading straight from 1.4.0 is no longer supported",
+    },
 ];
 
-/// The limits of `lib.rs` and `settings.rs` in 1.2.0 to 1.3.2. All of those releases have the same values; where they differ, `WireVer` says so.
+/// The limits of `lib.rs` and `settings.rs` in 1.2.0 to 1.4.0. All of those releases have the same values; where they differ, `WireVer` says so.
 mod old {
     pub const MAX_LEN: usize = 64 * 1024;
     pub const APP_ID_MAX_UTF16: usize = 256;
@@ -143,6 +159,11 @@ mod old {
     /// Of 1.3.2, the first with `InsertSymbol`.
     pub const SYMBOL_MAX_UTF16: usize = 16;
     pub const SYMBOL_MAX_SCALARS: usize = 8;
+    /// Of 1.4.0, the first with these fields.
+    pub const SHIFT_PUNCT_MAX: u8 = 1;
+    pub const CTRL_PUNCT_MODE_MAX: u8 = 2;
+    pub const SELECTION_KEYS_MAX: u8 = 1;
+    pub const USER_WORD_RESULT_MAX: u8 = 7;
 }
 
 const fn stricter(a: usize, b: usize) -> usize {
@@ -153,17 +174,17 @@ const fn stricter(a: usize, b: usize) -> usize {
     }
 }
 
-/// `text_ok` of 1.2.0 to 1.3.2.
+/// `text_ok` of 1.2.0 to 1.4.0.
 fn old_text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control()))
 }
 
-/// `line_text_ok` of 1.2.0 to 1.3.2.
+/// `line_text_ok` of 1.2.0 to 1.4.0.
 fn old_line_text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')))
 }
 
-/// `cand_ok` of 1.2.0 to 1.3.2.
+/// `cand_ok` of 1.2.0 to 1.4.0.
 fn old_cand_ok(c: &[u16]) -> bool {
     !c.is_empty()
         && c.len() <= old::CAND_MAX_UTF16
@@ -172,14 +193,15 @@ fn old_cand_ok(c: &[u16]) -> bool {
             .all(|c| c.is_ok_and(|c| !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')))
 }
 
-/// `symbol_utf16_ok` of 1.3.2: a text as in `old_cand_ok`, of at most 16 units and 8 characters. (Its 32 bytes of UTF-8 are no limit of
+/// `symbol_utf16_ok` of 1.3.2 and 1.4.0: a text as in `old_cand_ok`, of at most 16 units and 8 characters. (Its 32 bytes of UTF-8 are no limit of
 /// their own: 8 characters take no more.)
 fn old_symbol_ok(s: &[u16]) -> bool {
     s.len() <= old::SYMBOL_MAX_UTF16 && old_cand_ok(s) && char::decode_utf16(s.iter().copied()).count() <= old::SYMBOL_MAX_SCALARS
 }
 
-/// `out_ok` of 1.2.0 to 1.3.2. Up to 1.3.1 an open candidate window needs a composition; 1.3.2 takes one without (its symbol menu). It then shows
-/// nothing of it while the host is of another build (`sanitize_mismatched_out`), so the core of an old owner does not make one (§4.3.1).
+/// `out_ok` of 1.2.0 to 1.4.0. Up to 1.3.1 an open candidate window needs a composition; from 1.3.2 on one without is taken (the symbol menu). The DLL then
+/// shows nothing of it while the host is of another build (`sanitize_mismatched_out`), so the core of an old owner does not make one (§4.3.1). 1.4.0 also
+/// checks the three fields it added.
 fn old_out_ok(ver: WireVer, o: &Out) -> bool {
     let pre_len = o.preedit.len() as u64;
     let span_ok = |start: u32, len: u32| u64::from(start) + u64::from(len) <= pre_len;
@@ -196,11 +218,15 @@ fn old_out_ok(ver: WireVer, o: &Out) -> bool {
     {
         return false;
     }
+    let marking_ok = !o.user_word_marking || (o.user_word_result == 0 && o.active_span_utf16_len != 0 && o.candidate_selected == -1);
+    if ver == WireVer::V20 && (o.candidate_keys > old::SELECTION_KEYS_MAX || o.user_word_result > old::USER_WORD_RESULT_MAX || !marking_ok) {
+        return false;
+    }
     let n = o.candidates.len();
     if n == 0 {
         return o.candidate_selected == -1 && o.candidate_first == 0 && o.candidate_total == 0 && o.candidate_columns == 0;
     }
-    if !o.candidates.iter().all(|c| old_cand_ok(c)) || (o.preedit.is_empty() && ver != WireVer::V19) {
+    if !o.candidates.iter().all(|c| old_cand_ok(c)) || (o.preedit.is_empty() && !matches!(ver, WireVer::V19 | WireVer::V20)) {
         return false;
     }
     if o.candidate_selected == -1 {
@@ -209,7 +235,7 @@ fn old_out_ok(ver: WireVer, o: &Out) -> bool {
     usize::try_from(o.candidate_selected).is_ok_and(|sel| sel < n) && u64::from(o.candidate_first) + n as u64 <= u64::from(o.candidate_total)
 }
 
-/// `snapshot_ok` of 1.2.0 to 1.3.2.
+/// `snapshot_ok` of 1.2.0 to 1.4.0.
 fn old_snapshot_ok(ver: WireVer, o: &Out) -> bool {
     old_out_ok(ver, o)
         && o.ran
@@ -217,6 +243,7 @@ fn old_snapshot_ok(ver: WireVer, o: &Out) -> bool {
         && !o.took_over
         && o.commit.is_empty()
         && !o.preedit.is_empty()
+        && (ver != WireVer::V20 || o.user_word_result == 0)
         && (o.candidate_selected == -1 || (o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0))
 }
 
@@ -236,7 +263,7 @@ fn clamp_config(ver: WireVer, mut c: ClientConfig) -> ClientConfig {
 fn old_config_ok(ver: WireVer, c: &ClientConfig) -> bool {
     let punct_ok = match ver {
         WireVer::V12 => c.punct_layout <= 1,
-        WireVer::V17 | WireVer::V18 | WireVer::V19 | WireVer::V20 => matches!(c.punct_layout, 0 | 1 | 3),
+        WireVer::V17 | WireVer::V18 | WireVer::V19 | WireVer::V20 | WireVer::V21 => matches!(c.punct_layout, 0 | 1 | 3),
     };
     punct_ok
         && c.key_scheme <= 1
@@ -250,9 +277,10 @@ fn old_config_ok(ver: WireVer, c: &ClientConfig) -> bool {
         && c.app_chat_state <= 2
         && c.candidate_size <= old::CANDIDATE_SIZE_MAX
         && (ver == WireVer::V12 || c.space_behavior <= old::SPACE_BEHAVIOR_MAX)
+        && (ver != WireVer::V20 || (c.shift_punct <= old::SHIFT_PUNCT_MAX && c.ctrl_punct_mode <= old::CTRL_PUNCT_MODE_MAX))
 }
 
-/// `ClientConfig`: 38 bytes in 1.2.x, 44 in 1.3.0 to 1.3.2. `shift_punct` and `ctrl_punct_mode` are of no old version.
+/// `ClientConfig`: 38 bytes in 1.2.x, 44 in 1.3.0 to 1.3.2, 46 in 1.4.0 (`shift_punct` and `ctrl_punct_mode`).
 fn enc_old_config(e: &mut Enc, ver: WireVer, c: &ClientConfig) {
     e.u64(c.config_gen);
     e.u8(c.key_scheme);
@@ -288,9 +316,14 @@ fn enc_old_config(e: &mut Enc, ver: WireVer, c: &ClientConfig) {
         e.u8(c.space_behavior);
         e.flag(c.simplified_output);
     }
+    if ver == WireVer::V20 {
+        e.u8(c.shift_punct);
+        e.u8(c.ctrl_punct_mode);
+    }
 }
 
-/// `Out`: a fixed part of 56 bytes up to 1.3.0 and 57 in 1.3.1 and 1.3.2 (`full_width`), then the texts.
+/// `Out`: a fixed part of 56 bytes up to 1.3.0, 57 in 1.3.1 and 1.3.2 (`full_width`) and 60 in 1.4.0 (the keys that pick, and the marked word), then the
+/// texts.
 fn enc_old_out(e: &mut Enc, ver: WireVer, o: &Out) {
     e.u64(o.config_gen);
     e.flag(o.ran);
@@ -314,6 +347,11 @@ fn enc_old_out(e: &mut Enc, ver: WireVer, o: &Out) {
     e.u32(o.active_span_utf16_len);
     e.u32(o.unfinished_span_utf16_start);
     e.u32(o.unfinished_span_utf16_len);
+    if ver == WireVer::V20 {
+        e.u8(o.candidate_keys);
+        e.flag(o.user_word_marking);
+        e.u8(o.user_word_result);
+    }
     e.text(&o.commit);
     e.text(&o.preedit);
     e.u32(o.candidates.len() as u32);
@@ -383,7 +421,12 @@ pub fn to_wire(ver: WireVer, seq: u64, msg: &ServerMsg) -> Option<Vec<u8>> {
             e
         }
         // Answers to messages an old DLL may not send.
-        ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } | ServerMsg::UserWords(_) | ServerMsg::UserWordsDone { .. } => return None,
+        ServerMsg::Diag { .. }
+        | ServerMsg::Cleared { .. }
+        | ServerMsg::UserWords(_)
+        | ServerMsg::UserWordsDone { .. }
+        | ServerMsg::ImportUserWordsResult(_)
+        | ServerMsg::InspectReadingResult(_) => return None,
     };
     let f = Zeroed::new(e.finish()?);
     (f.len() <= old::MAX_LEN).then(|| f.into_inner())

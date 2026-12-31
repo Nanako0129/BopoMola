@@ -7,6 +7,7 @@
 //! R2: `DiagSnapshot` carries diagnostic text and intentionally does not derive `Debug`.
 
 use crate::clear_offline;
+use crate::import_io::{self, FileError};
 use crate::pipeio::Pipe;
 use crate::token::{self, Facts};
 use crate::user_words::{Host, Missing};
@@ -253,6 +254,8 @@ pub struct Caller<'a> {
 
 /// No further question of a job is asked after this: a window that waits for it to close is not held up by a host that answers slowly, page after page.
 const JOB_TIME: Duration = Duration::from_secs(10);
+/// How long a file of words may take: up to 1 MiB goes over, every row is looked at, and the list is written to the disk.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl<'a> Caller<'a> {
     pub fn new(me: &'a Facts) -> Self {
@@ -274,9 +277,9 @@ impl Host for Caller<'_> {
             },
         };
         let seq = seq + 1;
-        let deadline = Some(Instant::now() + TIMEOUT);
+        let deadline = Some(Instant::now() + if matches!(m, ClientMsg::ImportUserWords { .. }) { IMPORT_TIMEOUT } else { TIMEOUT });
         let answer = || {
-            pipe.write_all(&proto::encode_client(seq, m)?, deadline).ok()?;
+            pipe.write_all(&Zeroed::new(proto::encode_client(seq, m)?), deadline).ok()?;
             let frame = Zeroed::new(pipe.read_frame(deadline).ok()?);
             let (s, r) = proto::decode_server(&frame)?;
             let r = Zeroed::new(r);
@@ -285,6 +288,13 @@ impl Host for Caller<'_> {
         let r = answer().ok_or(Missing::NoAnswer)?;
         self.pipe = Some((pipe, seq));
         Ok(r)
+    }
+
+    fn read_file(&mut self, path: &[u16]) -> Result<Zeroed<Vec<u8>>, FileError> {
+        let read = import_io::read(path);
+        // A file that has to come from the cloud first may take long, and is not the host's doing.
+        self.until = Instant::now() + JOB_TIME;
+        read
     }
 
     fn clear_files(&mut self) -> bool {

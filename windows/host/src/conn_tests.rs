@@ -4,25 +4,26 @@ use crate::conn::{self, Client, Door, Port, Who};
 use crate::core_watch::{self, Call};
 use crate::engine::{self, probe, Owner};
 use crate::freed::{self, Watch};
-use crate::frozen::{v12, v17, v18, v19};
+use crate::frozen::{v12, v17, v18, v19, v20};
 use crate::profile::AppIdentity;
 use crate::startup::MEDIUM_RID;
 use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, w, Need, DOWN, ENTER, ESC, ONE_AT_A_TIME};
 use crate::{diag, startup};
 use shanjie_win_proto::compat::{OldWire, WireVer, OLD_WIRES};
 use shanjie_win_proto::settings::{self, Settings};
-use shanjie_win_proto::user_words::UserWords;
+use shanjie_win_proto::inspect::InspectReadingResult;
+use shanjie_win_proto::user_words::{ImportUserWordsResult, UserWords};
 use shanjie_win_proto::wipe::Zeroed;
 use shanjie_win_proto::{self as proto, ClientMsg, Key, MenuAction, PROTO};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const OLD: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
-pub const ALL: [WireVer; 5] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20];
+pub const OLD: [WireVer; 5] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20];
+pub const ALL: [WireVer; 6] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20, WireVer::V21];
 
 // ---- the world around a connection ----
 
@@ -89,9 +90,9 @@ impl Near {
 }
 
 impl Port for Near {
-    fn read_frame(&mut self, within: Option<Duration>) -> Option<Vec<u8>> {
+    fn read_frame(&mut self, within: Option<Duration>, allow_import: bool) -> Option<Vec<u8>> {
         let (rx, (left, at)) = (&self.rx, &mut self.left);
-        proto::read_frame(1, |b| {
+        proto::read_frame_allowing_import(allow_import, 1, |b| {
             for i in 0..b.len() {
                 while *at == left.len() {
                     // Bytes of a message come one chunk at a time, as the client wrote them.
@@ -185,6 +186,8 @@ pub enum Got {
     Cleared(bool),
     UserWords(UserWords),
     UserWordsDone(u8),
+    Import(ImportUserWordsResult),
+    Inspect(InspectReadingResult),
 }
 
 macro_rules! reader {
@@ -230,12 +233,16 @@ reader!(read_v12, v12, |_o| None);
 reader!(read_v17, v17, |_o| None);
 reader!(read_v18, v18, |o| Some(o.full_width));
 reader!(read_v19, v19, |o| Some(o.full_width));
+// The answers of 1.4.0 that only its settings app asks for: a DLL gets none.
+reader!(read_v20, v20, |o| Some(o.full_width), v20::ServerMsg::UserWords(_) | v20::ServerMsg::UserWordsDone { .. } => return None);
 reader!(
-    read_v20,
+    read_v21,
     shanjie_win_proto,
     |o| Some(o.full_width),
     proto::ServerMsg::UserWords(u) => Got::UserWords(u),
-    proto::ServerMsg::UserWordsDone { code } => Got::UserWordsDone(code)
+    proto::ServerMsg::UserWordsDone { code } => Got::UserWordsDone(code),
+    proto::ServerMsg::ImportUserWordsResult(r) => Got::Import(r),
+    proto::ServerMsg::InspectReadingResult(r) => Got::Inspect(r)
 );
 
 pub fn proto_of(frame: &[u8]) -> u16 {
@@ -251,6 +258,8 @@ pub struct App {
     rx: Receiver<Vec<u8>>,
     host: Option<JoinHandle<usize>>,
     pub did: Arc<Mutex<Did>>,
+    /// The largest block the host asked for, once the connection is over.
+    pub largest: Arc<AtomicUsize>,
 }
 
 impl App {
@@ -261,6 +270,8 @@ impl App {
         let ((tx, near_rx), (near_tx, rx)) = (channel(), channel());
         let did = Arc::new(Mutex::new(Did::default()));
         let theirs = did.clone();
+        let largest = Arc::new(AtomicUsize::new(0));
+        let most = largest.clone();
         let host = std::thread::spawn(move || {
             let old = plan.old;
             let marks = plan.marks;
@@ -268,11 +279,12 @@ impl App {
             let _w = (!marks.is_empty()).then(|| Watch::new(marks));
             conn::run_accepting(&mut port, conn, old);
             let seen = if marks.is_empty() { 0 } else { freed::seen() };
+            most.store(freed::largest(), Ordering::SeqCst);
             // The client is told of the end only now, with everything of the connection cleaned up.
             drop(port);
             seen
         });
-        App { ver, conn, seq: 0, tx: Some(tx), rx, host: Some(host), did }
+        App { ver, conn, seq: 0, tx: Some(tx), rx, host: Some(host), did, largest }
     }
 
     /// A welcomed connection.
@@ -330,6 +342,7 @@ impl App {
             WireVer::V18 => read_v18,
             WireVer::V19 => read_v19,
             WireVer::V20 => read_v20,
+            WireVer::V21 => read_v21,
         };
         let (seq, got) = read(f).need("an answer the DLL can read");
         check(seq == self.seq, "the answer carries the number of the question");
@@ -515,8 +528,8 @@ fn every_answer_carries_the_protocol_of_the_connection() {
 #[test]
 fn an_unknown_protocol_is_refused_as_before() {
     let _s = session(&plain());
-    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19, 20].contains(p)) {
-        let mut a = App::dial(WireVer::V20, Plan::default());
+    for p in (0u16..=30).chain([u16::MAX]).filter(|p| ![12, 17, 18, 19, 20, 21].contains(p)) {
+        let mut a = App::dial(WireVer::V21, Plan::default());
         let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("notepad.exe") });
         f[4..6].copy_from_slice(&p.to_le_bytes());
         a.raw(f);
@@ -587,7 +600,7 @@ struct Rights {
     /// Only the current version may ask.
     diag: bool,
     clear: bool,
-    /// Which of the four messages about the words the user added are answered.
+    /// Which of the messages about the words the user added, and how words are ranked, are answered (`of_the_settings_app`).
     words: Vec<bool>,
 }
 
@@ -598,6 +611,14 @@ pub const ABOUT_WORDS: [ClientMsg; 4] = [
     ClientMsg::DiscardUnreadable { version: 0, what: 1 },
     ClientMsg::ClearUserWords,
 ];
+
+/// `ABOUT_WORDS`, a look at a file and a question about a reading: what the settings app alone may send. None of them does anything without a list.
+pub fn of_the_settings_app() -> Vec<ClientMsg> {
+    let mut all = Vec::from(ABOUT_WORDS);
+    all.push(ClientMsg::ImportUserWords { format: 0, col_order: 0, dry_run: true, data: "ㄧˋ ㄧˋ\t意義\n".as_bytes().to_vec().into() });
+    all.push(ClientMsg::InspectReading { query: "ㄧˋ".as_bytes().to_vec(), left_ctx: vec![] });
+    all
+}
 
 fn learning_calls(a: &mut App, allow_learning: bool, left_context: &str) -> Vec<Call> {
     core_watch::learning();
@@ -633,7 +654,7 @@ fn rights(ver: WireVer, token: Token) -> Rights {
     let app_profile = a.did().profiles == 1;
     let diag = App::open(ver, plan.clone()).call(&ClientMsg::GetDiag) == Some(Got::Diag);
     let clear = matches!(App::open(ver, plan.clone()).call(&ClientMsg::ClearLearning), Some(Got::Cleared(_)));
-    let words = ABOUT_WORDS.iter().map(|m| App::open(ver, plan.clone()).call(m).is_some()).collect();
+    let words = of_the_settings_app().iter().map(|m| App::open(ver, plan.clone()).call(m).is_some()).collect();
     let one = Plan { pid: Some(77), ..plan };
     let mut held = Vec::new();
     loop {
@@ -652,7 +673,7 @@ fn rights(ver: WireVer, token: Token) -> Rights {
 fn an_old_protocol_gives_no_right_the_current_one_does_not() {
     let _s = session(&plain());
     for token in TOKENS {
-        let current = rights(WireVer::V20, token);
+        let current = rights(WireVer::V21, token);
         let calls = |write, read| ["key", "page", "pick", "ascii"].map(|what| Call { what, write, read }).to_vec();
         let (app_container, restricted, elevated, integrity) = (token.app_container, token.restricted, token.elevated, token.integrity);
         let write = startup::may_learn_write(app_container, restricted, elevated, integrity);
@@ -663,11 +684,11 @@ fn an_old_protocol_gives_no_right_the_current_one_does_not() {
         check(current.menu.is_some() == startup::may_menu_action(app_container, restricted, integrity), &format!("{token:?}: the menu"));
         check(current.app_profile == startup::may_toggle_app_chat(app_container, restricted, elevated, integrity), &format!("{token:?}: the app's profile"));
         check(current.diag == (token == DESKTOP) && current.clear == startup::may_clear_learning(app_container, restricted, integrity), &format!("{token:?}: diag, clear"));
-        check(current.words == [token == DESKTOP; 4], &format!("{token:?}: the words the user added: {:?}", current.words));
+        check(current.words == [token == DESKTOP; 6], &format!("{token:?}: the words the user added: {:?}", current.words));
         check(current.connections == 4, &format!("{token:?}: the limit"));
         for ver in OLD {
             let old = rights(ver, token);
-            check(!old.diag && !old.clear && old.words == [false; 4], &format!("{ver:?} {token:?}: never the diagnostics, the clearing nor the words"));
+            check(!old.diag && !old.clear && old.words == [false; 6], &format!("{ver:?} {token:?}: never the diagnostics, the clearing nor the words"));
             let same = Rights { diag: current.diag, clear: current.clear, words: current.words.clone(), ..old };
             check(same == current, &format!("{ver:?} {token:?}: {same:?}, now {current:?}"));
         }
@@ -694,13 +715,13 @@ fn message(ver: WireVer, ty: u16, body: &[u8]) -> Vec<u8> {
 #[test]
 fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
     let _s = session(&plain());
-    let mut new = App::new(WireVer::V20);
+    let mut new = App::new(WireVer::V21);
     check(new.keys("s u 3").preedit == w("你"), "somebody else's composition");
     core_watch::learning();
     let ctx = 1u64.to_le_bytes();
     for ver in OLD {
         let takes: &[u16] = match ver {
-            WireVer::V19 => &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15],
+            WireVer::V19 | WireVer::V20 => &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15],
             WireVer::V18 => &[2, 3, 4, 5, 6, 7, 8, 11, 12, 14],
             _ => &[2, 3, 4, 5, 6, 7, 8, 11, 12],
         };
@@ -712,7 +733,7 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
             ClientMsg::SetFullWidth { ctx: 1, on: true },
             ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: true },
         ];
-        for m in real.iter().chain(&ABOUT_WORDS) {
+        for m in real.iter().chain(&of_the_settings_app()) {
             let mut f = proto::encode_client(77, m).need("a message");
             f[4..6].copy_from_slice(&ver.proto().to_le_bytes());
             let ty = u16::from_le_bytes([f[6], f[7]]);
@@ -762,11 +783,12 @@ fn what_an_old_version_does_not_take_ends_the_connection_and_does_nothing() {
 
 // ---- S5 ----
 
-static NO_WRITE: [OldWire; 4] = [
+static NO_WRITE: [OldWire; 5] = [
     OldWire { learn_write: false, ..OLD_WIRES[0] },
     OldWire { learn_write: false, ..OLD_WIRES[1] },
     OldWire { learn_write: false, ..OLD_WIRES[2] },
     OldWire { learn_write: false, ..OLD_WIRES[3] },
+    OldWire { learn_write: false, ..OLD_WIRES[4] },
 ];
 
 /// With its switch off, no message of an old connection writes a learned choice; reading, and the current version, are as before.
@@ -779,7 +801,7 @@ fn the_learning_switch_of_a_version_stops_every_message_that_writes() {
             let want = ["key", "page", "pick", "ascii"].map(|what| Call { what, write, read: true });
             check(learning_calls(&mut a, true, "") == want, &format!("{ver:?}, learning {write}"));
             let mut doors = vec!["key", "page", "pick", "set_ascii"];
-            if matches!(ver, WireVer::V19 | WireVer::V20) {
+            if matches!(ver, WireVer::V19 | WireVer::V20 | WireVer::V21) {
                 a.keys("esc esc esc s u 3");
                 check(a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("，"), allow_learning: true }).preedit == w("你，"), "a symbol of the keypad");
                 doors.push("insert_symbol");
@@ -858,14 +880,14 @@ fn say_everything(a: &mut App) {
     a.out(&ClientMsg::Page { ctx: 1, delta: 1 });
     a.out(&ClientMsg::Page { ctx: 1, delta: -1 });
     a.out(&ClientMsg::Pick { ctx: 1, index: 0, allow_learning: false });
-    if matches!(a.ver, WireVer::V19 | WireVer::V20) {
+    if matches!(a.ver, WireVer::V19 | WireVer::V20 | WireVer::V21) {
         a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
         // Letters take fewer bytes than an estimate of the length from UTF-8 allows for: a buffer that is not sized first grows with the text in it.
         let m = ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("abcdefgh"), allow_learning: false };
         check(a.out(&m).preedit == w("測試——abcdefgh"), "a composition with letters");
         a.keys("bksp bksp");
     }
-    if matches!(a.ver, WireVer::V18 | WireVer::V19 | WireVer::V20) {
+    if matches!(a.ver, WireVer::V18 | WireVer::V19 | WireVer::V20 | WireVer::V21) {
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: true });
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: false });
     }
@@ -894,7 +916,7 @@ fn a_connection_that_succeeds_leaves_no_text_behind() {
         check(seen == 0, &format!("{ver:?}: {seen} freed blocks with text"));
     }
     // The watch does see what is thrown away as it is.
-    let mut a = App::dial(WireVer::V20, Plan { leaks: true, ..watched() });
+    let mut a = App::dial(WireVer::V21, Plan { leaks: true, ..watched() });
     say_everything(&mut a);
     check(a.close() > 0, "the watch works");
 }
@@ -931,7 +953,7 @@ fn a_message_that_does_not_decode_leaves_no_text_behind() {
     let _s = texts_session();
     for ver in ALL {
         let mut cases = vec![ClientMsg::Key { ctx: 1, key: chr('h'), allow_learning: false, left_context: w("前文甲乙") }];
-        if matches!(ver, WireVer::V19 | WireVer::V20) {
+        if matches!(ver, WireVer::V19 | WireVer::V20 | WireVer::V21) {
             cases.push(ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
         }
         for m in cases {
@@ -1152,7 +1174,7 @@ fn the_full_width_state_is_kept_only_for_a_dll_that_shows_it() {
     let _s = session(&plain());
     let shift_space = Key { modifiers: 1, ..kind(2) };
     for ver in ALL {
-        let shows = matches!(ver, WireVer::V18 | WireVer::V19 | WireVer::V20);
+        let shows = matches!(ver, WireVer::V18 | WireVer::V19 | WireVer::V20 | WireVer::V21);
         let mut a = App::new(ver);
         let on = a.press(shift_space);
         let next = a.press(kind(2));
@@ -1207,7 +1229,7 @@ fn an_answer_an_old_dll_cannot_take_ends_its_connection() {
 fn the_build_in_the_hello_decides_whether_the_symbol_menu_opens() {
     let _s = session(&Settings { symbol_menu: true, ..plain() });
     for (build_hash, menu) in [(proto::BUILD_HASH, true), (proto::BUILD_HASH ^ 1, false), (proto::BUILD_HASH, true)] {
-        let mut a = App::dial(WireVer::V20, Plan::default());
+        let mut a = App::dial(WireVer::V21, Plan::default());
         let welcome = a.call(&ClientMsg::Hello { build_hash, pid: 1, tid: 2, app_id: w("notepad.exe") });
         check(matches!(welcome, Some(Got::Welcome(h)) if h == proto::BUILD_HASH), "another build is welcome");
         for _ in 0..2 {
@@ -1227,7 +1249,7 @@ fn the_build_in_the_hello_decides_whether_the_symbol_menu_opens() {
 #[test]
 fn the_end_of_an_old_connection_leaves_the_others_alone() {
     let _s = session(&plain());
-    let mut new = App::new(WireVer::V20);
+    let mut new = App::new(WireVer::V21);
     check(new.keys("s u 3").preedit == w("你"), "a composition");
     // No old `Welcome` can name a fifth layout.
     probe::set_test_layout_abbr(4, false);
@@ -1249,7 +1271,7 @@ fn a_config_an_old_dll_cannot_take_ends_its_connection() {
     let _s = session(&plain());
     for ver in OLD {
         let mut a = App::new(ver);
-        let mut new = App::new(WireVer::V20);
+        let mut new = App::new(WireVer::V21);
         check(new.keys("s u 3").preedit == w("你"), "a composition");
         probe::set_test_layout_abbr(4, false);
         check(a.call(&ClientMsg::GetConfig).is_none(), "ended");
