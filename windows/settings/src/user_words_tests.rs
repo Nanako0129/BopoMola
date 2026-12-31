@@ -517,11 +517,11 @@ fn removals_are_sent_one_at_a_time_and_each_removes_its_word() {
     assert!(m.take_focus() == Some(Focus::Row(row_of(&m, "二二"))), "the one before, when there is none after");
     remove(&mut m, "二二");
     serve(&mut m, &mut f);
-    assert!(m.take_focus() == Some(Focus::Search) && said(&m) == Some("還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"));
+    assert!(m.take_focus() == Some(Focus::Search) && said(&m) == Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Enter 加入。"));
     // It says how to add a word with the settings of the moment.
     let with = |layout, user_word_marking| m.placeholder(|| Settings { layout, user_word_marking, ..Settings::default() });
-    assert_eq!(with(0, 2), Some("還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"));
-    assert_eq!(with(2, 1), Some("還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"));
+    assert_eq!(with(0, 2), Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；打開「圈選加詞」後，組字時也能圈選加入。"));
+    assert_eq!(with(2, 1), Some("還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"));
 }
 
 #[test]
@@ -1734,4 +1734,45 @@ fn any_order_of_events() {
         assert!(f.words.iter().all(|w| !owed.contains(&w.word)), "a removal that was dropped without a word");
     }
     assert!(removals > 5_000 && told > 1_000 && left > 200, "{removals} {told} {left}");
+}
+
+#[test]
+fn message_is_error_tracks_say_validation_tell_and_unsay_without_blocking_leave() {
+    let mut f = Fake::new(&["一心"]);
+    let mut m = opened(&mut f);
+    assert!(!m.message_is_error());
+
+    // Validation error in add() sets message_is_error without setting unread.
+    m.add(&[], &[]);
+    assert_eq!(m.message(), Some(TYPE_BOTH));
+    assert!(m.message_is_error());
+    assert!(!m.unread, "validation error must not set unread");
+    assert!(m.leave());
+
+    // ReadFileAgain retry failure (STILL_UNAVAILABLE) sets message_is_error without setting unread.
+    let mut f_unavail = Fake::new(&[]);
+    f_unavail.status = Status { state: 2, reason: 6, ..Status::default() };
+    let mut m_unavail = opened(&mut f_unavail);
+    m_unavail.press(Button::ReadFileAgain);
+    serve(&mut m_unavail, &mut f_unavail);
+    assert_eq!(m_unavail.message(), Some(STILL_UNAVAILABLE));
+    assert!(m_unavail.message_is_error());
+    assert!(!m_unavail.unread, "retry-unavailable error must not set unread");
+
+    // In-flight leave() during ReadFileAgain still closes on STILL_UNAVAILABLE (would stay open if say() were used).
+    m_unavail.press(Button::ReadFileAgain);
+    assert!(!m_unavail.leave(), "leave waits while ReadFileAgain is in flight");
+    serve(&mut m_unavail, &mut f_unavail);
+    assert!(!m_unavail.is_open(), "STILL_UNAVAILABLE must not block an in-flight leave()");
+
+    // Re-open, trigger an operation failure via say(), verify message_is_error is true, then clear on tell() and unsay().
+    m = opened(&mut f);
+    m.say(REMOVE_FAILED);
+    assert!(m.message_is_error());
+    m.tell(CLEARED);
+    assert!(!m.message_is_error());
+    m.say(REMOVE_FAILED);
+    assert!(m.message_is_error());
+    m.unsay();
+    assert!(!m.message_is_error());
 }

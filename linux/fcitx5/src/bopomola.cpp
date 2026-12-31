@@ -240,6 +240,9 @@ public:
             return;
         }
         if (auto *st = ic->propertyFor(&factory_)) {
+            if (keepsText(event, ic)) {
+                commitShownAndClear(ic);
+            }
             drop(ic, st);
         }
         if (fullWidthAction_) {
@@ -460,6 +463,18 @@ private:
         return bopomola_ascii(ic.propertyFor(&factory_)->ctx) ? "英" : "中";
     }
 
+    // Whether the text on screen stays when this input method is deactivated: the user switched to another one. Not on focus out: fcitx5
+    // (or the app, with ClientUnfocusCommit) has already committed it. Not when the field turns into a password field: that arrives as a
+    // switch as well, before the new flags are set, so capabilityFlags() still has the old ones and only the reason tells.
+    static bool keepsText(const fcitx::InputContextEvent &event, const fcitx::InputContext *ic) {
+        if (event.type() != fcitx::EventType::InputContextSwitchInputMethod) {
+            return false;
+        }
+        const auto &switched = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+        return switched.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged &&
+               !ic->capabilityFlags().test(fcitx::CapabilityFlag::Password);
+    }
+
     // deactivate, reset, focus out: the engine drops the composition (Release, 40 ms) and the panel is cleared.
     void drop(fcitx::InputContext *ic, BopomolaState *st) {
         uint32_t flags = bopomola_release(client_.get(), st->ctx);
@@ -473,11 +488,18 @@ private:
         }
     }
 
-    void commitShownAndClear(fcitx::InputContext *ic) {
+    // Takes the composition on screen out of the panel. The caller commits it and updates the screen.
+    std::string takeShown(fcitx::InputContext *ic) {
         auto &panel = ic->inputPanel();
-        // The engine's state for this composition is gone: the text it showed stays, as on Windows.
         std::string shown =
             (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit) ? panel.clientPreedit() : panel.preedit()).toString();
+        panel.reset();
+        return shown;
+    }
+
+    // The engine's state for this composition is gone, or about to be: the text it showed stays, as on Windows.
+    void commitShownAndClear(fcitx::InputContext *ic) {
+        std::string shown = takeShown(ic);
         clearPanel(ic);
         if (!shown.empty()) {
             ic->commitString(shown);
@@ -491,13 +513,19 @@ private:
     }
 
     void apply(fcitx::InputContext *ic, BopomolaState *st, uint32_t flags, const BopomolaOut *out) {
+        std::string ended;
         if (flags & BOPOMOLA_END) {
-            commitShownAndClear(ic);
+            if (out) {
+                // One commit with what `out` brings: an app may keep only the last of two in one round.
+                ended = takeShown(ic);
+            } else {
+                commitShownAndClear(ic);
+            }
         } else if (flags & BOPOMOLA_CLEAR) {
             clearPanel(ic);
         }
         if (out) {
-            show(ic, out);
+            show(ic, out, std::move(ended));
         }
         syncHint(ic, st);
         if (flags & BOPOMOLA_POLL) {
@@ -536,8 +564,9 @@ private:
         }
     }
 
-    void show(fcitx::InputContext *ic, const BopomolaOut *out) {
-        std::string commit = lent(bopomola_out_commit, out);
+    // `ended`: the text of a composition that ended just before `out`, committed in front of what `out` commits.
+    void show(fcitx::InputContext *ic, const BopomolaOut *out, std::string ended) {
+        std::string commit = std::move(ended) + lent(bopomola_out_commit, out);
         if (!commit.empty()) {
             ic->commitString(commit);
         }

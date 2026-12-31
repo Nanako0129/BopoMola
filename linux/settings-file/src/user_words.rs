@@ -8,12 +8,16 @@
 //! R2: the words are text of the user. What holds them has no `Debug` and is zeroed when it goes away, and nothing here prints.
 
 use crate::clear::clear_user_words_offline;
+use crate::import_io;
+use crate::inspect::InspectMiss;
 use crate::ipc::{self, HelloReply, SocketIdentity, SOCKETS, SOCKET_DEADLINE};
 use crate::running_as_root;
+use shanjie_win_proto::inspect::InspectReadingResult;
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::{
-    no_words_yet, Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, NO_WORDS, PAGE_MAX, REASON_NEWER, STALE, STATE_CLOSED,
-    STATE_READY, UNAVAILABLE,
+    added_one, import_failure, no_words_yet, row_reason, Button, ImportUserWordsResult, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES,
+    DONE, FAILED, IMPORT_COLS_AUTO, IMPORT_COLS_READING_WORD, IMPORT_COLS_WORD_READING, IMPORT_DONE, IMPORT_FORMAT_AUTO, IMPORT_FORMAT_CSV,
+    IMPORT_FORMAT_TSV, IMPORT_UNAVAILABLE, NO_WORDS, PAGE_MAX, REASON_NEWER, STALE, STATE_CLOSED, STATE_READY, UNAVAILABLE,
 };
 use shanjie_win_proto::wipe::{utf16_of, Zeroed};
 use shanjie_win_proto::{ClientMsg, ServerMsg};
@@ -21,10 +25,12 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The texts of docs/spec/user-words.md §6.4 (those of §6.3 are in `shanjie_win_proto::user_words`).
+/// The texts of docs/spec/user-words.md §6.4 and manual add / batch import UI (those of §6.3 are in `shanjie_win_proto::user_words`).
 pub mod text {
     pub const TITLE: &str = "自訂詞";
     pub const MANAGE: &str = "管理…";
@@ -32,9 +38,30 @@ pub mod text {
     pub const SEARCH: &str = "搜尋詞或注音";
     pub const UNFINISHED: &str = "還沒移除完，請再按一次移除";
     pub const NO_MATCH: &str = "找不到符合的詞。";
-    pub const PINYIN_NOTE: &str = "漢語拼音排列還不能使用自訂詞。";
     pub const REMOVE_NOTE: &str = "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。";
     pub const CLEAR: &str = "清除自訂詞…";
+
+    pub const WORD_PLACEHOLDER: &str = "詞（2–8 個中文字）";
+    pub const READING_PLACEHOLDER: &str = "注音（空格分開，標聲調）";
+    pub const ADD_BTN: &str = "加入";
+    pub const ADD_NOTE: &str = "輸入 2 到 8 個中文字後會自動填入注音；標準與倚天排列下，在注音欄可直接用注音鍵盤輸入讀音（空白鍵一聲）而不經過選字。";
+    pub const IMPORT_BTN: &str = "匯入…";
+    pub const IMPORT_TITLE: &str = "匯入自訂詞";
+    pub const IMPORT_CHOOSER_TITLE: &str = "選擇自訂詞檔案（CSV 或 TSV）";
+    pub const IMPORT_FORMAT_LABEL: &str = "格式";
+    pub const IMPORT_COLS_LABEL: &str = "欄位順序";
+    pub const IMPORT_FORMAT_LABELS: &[&str] = &["自動", "TSV", "CSV"];
+    pub const IMPORT_COLS_LABELS: &[&str] = &["自動", "讀音在前", "詞在前"];
+    pub const IMPORT_CONFIRM: &str = "確認匯入";
+    pub const CANCEL: &str = "取消";
+
+    pub(super) const TYPE_BOTH: &str = "請輸入詞和它的注音。";
+    pub(super) const TYPED_TOO_LONG: &str = "詞或注音太長。";
+    pub(super) const ADD_UNSURE: &str = "不確定有沒有加入，已重新讀取清單。";
+    pub(super) const NOTHING_NEW: &str = "沒有新的詞可以加入。";
+    pub(super) const NO_WORDS_IN_FILE: &str = "檔案裡沒有詞。";
+    pub(super) const FILE_NO_ANSWER: &str = "輸入法沒有回應，請再試一次。";
+    pub(super) const FILE_NOT_RUNNING: &str = "請先切換到善解輸入法，再回到這裡。";
 
     pub(super) const CLEAR_TITLE: &str = "要清除自訂詞嗎？";
     pub(super) const CLEAR_BODY: &str = "會刪除這個帳號的全部自訂詞，無法復原。選字記憶會留著。";
@@ -207,6 +234,67 @@ impl Env {
             }
         }
     }
+
+    /// Routes `ImportUserWords` (dry-run preview, single-word add, or batch commit) to the `First::Holder` engine
+    /// using 1-message-per-connection `SocketIdentity` verification.
+    fn import(&self, format: u8, col_order: u8, dry_run: bool, data: &[u8]) -> Result<ImportUserWordsResult, Miss> {
+        match self.first(0) {
+            First::Holder(engine, _) => {
+                let msg = Zeroed::new(ClientMsg::ImportUserWords {
+                    format,
+                    col_order,
+                    dry_run,
+                    data: Zeroed::new(data.to_vec()),
+                });
+                match self.ask(engine.idx, Some(engine.id), &msg) {
+                    Ok((_, mut a)) => match &mut *a {
+                        ServerMsg::ImportUserWordsResult(r) => Ok(std::mem::take(r)),
+                        _ => Err(Miss::NoAnswer),
+                    },
+                    Err(e) => Err(e),
+                }
+            }
+            First::Closed(_) => Ok(ImportUserWordsResult::failed(IMPORT_UNAVAILABLE)),
+            First::NotRunning => Err(Miss::Gone),
+            First::NoAnswer => Err(Miss::NoAnswer),
+        }
+    }
+
+    /// Probes `SOCKETS` (`ibus.sock`, `engine.sock`) via `ListUserWords(0, 0)` preferring the
+    /// `engine.lock` holder (`status.state != STATE_CLOSED`, which stays non-closed even when the
+    /// learning file failed to open while user words opened independently), falling back to the
+    /// first reachable engine only if none holds the lock, and failing closed on `Miss::Unsafe`.
+    pub(crate) fn inspect(&self, query: &[u8], left_ctx: &[u8]) -> Result<Zeroed<InspectReadingResult>, InspectMiss> {
+        if self.root {
+            return Err(InspectMiss::NoAnswer);
+        }
+        let mut holder: Option<Engine> = None;
+        let mut fallback: Option<Engine> = None;
+        let mut missed = false;
+        for idx in 0..SOCKETS.len() {
+            match self.page(idx, None, 0, 0) {
+                Ok((engine, w)) if w.status.state != STATE_CLOSED => holder = holder.or(Some(engine)),
+                Ok((engine, _)) => fallback = fallback.or(Some(engine)),
+                Err(Miss::Unsafe) => return Err(InspectMiss::NoAnswer),
+                Err(Miss::Gone) => {}
+                Err(Miss::NotAsked | Miss::NoAnswer) => missed = true,
+            }
+        }
+        let Some(engine) = holder.or(fallback) else {
+            return Err(if missed { InspectMiss::NoAnswer } else { InspectMiss::NotRunning });
+        };
+        let msg = Zeroed::new(ClientMsg::InspectReading {
+            query: query.to_vec(),
+            left_ctx: left_ctx.to_vec(),
+        });
+        match self.ask(engine.idx, Some(engine.id), &msg) {
+            Ok((_, mut a)) => match &mut *a {
+                ServerMsg::InspectReadingResult(r) => Ok(Zeroed::new(std::mem::take(r))),
+                _ => Err(InspectMiss::NoAnswer),
+            },
+            Err(_) => Err(InspectMiss::NoAnswer),
+        }
+    }
 }
 
 fn done_code(a: &ServerMsg) -> Option<u8> {
@@ -259,6 +347,37 @@ enum Change {
     Clear,
 }
 
+/// Shared raw import bytes held only while the preview dialog or commit job is active; zeroed when the last handle drops.
+type ImportFile = Arc<Zeroed<Vec<u8>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct How {
+    format: u8,
+    col_order: u8,
+}
+
+/// Snapshot of the CSV/TSV batch import preview dialog for the GTK UI.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImportState {
+    pub open: bool,
+    pub looking: bool,
+    pub has_file: bool,
+    pub can_confirm: bool,
+    pub format: u8,
+    pub col_order: u8,
+}
+
+struct Importing {
+    file: Option<ImportFile>,
+    how: How,
+    found: Option<Result<ImportUserWordsResult, &'static str>>,
+}
+
+struct LookResult {
+    file: Option<ImportFile>,
+    found: Result<ImportUserWordsResult, &'static str>,
+}
+
 /// Something to ask the engines: `run` blocks for up to some seconds.
 pub struct Job {
     id: u64,
@@ -273,6 +392,14 @@ enum What {
     List,
     /// The change, then the list.
     Change(Change),
+    /// Single-word manual add (1-row TSV, `dry_run = false`), then unconditionally `env.list()`.
+    Add(Zeroed<Vec<u8>>),
+    /// Read picked file via hardened non-blocking reader, then dry-run preview (`dry_run = true`).
+    LookInto(PathBuf, How),
+    /// Re-run dry-run preview (`dry_run = true`) on an already-loaded file with new format/column options.
+    LookAgain(ImportFile, How),
+    /// Atomic batch commit (`dry_run = false`), then unconditionally `env.list()`.
+    Import(ImportFile, How),
 }
 
 /// What came of a `Job`, for `Model::finished`.
@@ -286,6 +413,18 @@ enum Got {
     Same,
     List(Answer),
     Changed(Option<u8>, Answer),
+    Added(Option<ImportUserWordsResult>, Answer),
+    Imported(Option<ImportUserWordsResult>, Answer),
+    Preview(LookResult),
+}
+
+fn run_preview(env: &Env, file: ImportFile, how: How) -> LookResult {
+    let found = match env.import(how.format, how.col_order, true, &file) {
+        Ok(r) => import_failure(r.code).map_or(Ok(r), Err),
+        Err(Miss::Gone) => Err(text::FILE_NOT_RUNNING),
+        Err(_) => Err(text::FILE_NO_ANSWER),
+    };
+    LookResult { file: Some(file), found }
 }
 
 impl Job {
@@ -312,6 +451,21 @@ impl Job {
             What::Change(c) => {
                 let code = env.change(c);
                 Got::Changed(code, env.list())
+            }
+            What::Add(row) => {
+                let res = env.import(IMPORT_FORMAT_TSV, IMPORT_COLS_READING_WORD, false, &row).ok();
+                drop(row);
+                Got::Added(res, env.list())
+            }
+            What::LookInto(path, how) => match import_io::read_with_root(&path, env.root) {
+                Ok(buf) => Got::Preview(run_preview(env, Arc::new(buf), how)),
+                Err(e) => Got::Preview(LookResult { file: None, found: Err(e.message()) }),
+            },
+            What::LookAgain(file, how) => Got::Preview(run_preview(env, file, how)),
+            What::Import(file, how) => {
+                let res = env.import(how.format, how.col_order, false, &file).ok();
+                drop(file);
+                Got::Imported(res, env.list())
             }
         };
         Done { id: self.id, got }
@@ -508,6 +662,8 @@ enum Step {
     Discard { older: bool },
     ReadAgain,
     Clear,
+    Add,
+    Import,
 }
 
 /// Both levels of the page. Every method that can lead to a question to the engines gives back a `Job` to run.
@@ -522,6 +678,8 @@ pub struct Model {
     query: Option<Zeroed<Vec<u16>>>,
     /// The job whose answer is taken; the answers of others are not.
     out: Option<u64>,
+    /// True when `out` is a dry-run preview (`LookInto` / `LookAgain`).
+    looking: bool,
     last: u64,
     /// The window came to the front while a job was out: look once more.
     again: bool,
@@ -531,9 +689,16 @@ pub struct Model {
     removing: VecDeque<Word>,
     /// Words whose removal was given up with no list to tell what became of them. The next list tells.
     given_up: Vec<Word>,
-    said: Option<&'static str>,
+    said: Option<Cow<'static, str>>,
+    /// True when `said` is a validation or operational error (rendered in the error style),
+    /// kept separate from `unread` so validation / `STILL_UNAVAILABLE` errors do not block leaving.
+    said_is_error: bool,
     /// Something did not work, and the page has not been left alone since.
     unread: bool,
+    /// Set once after manual `add_one` succeeded so the UI clears `詞` + `注音`.
+    added: bool,
+    /// Active CSV/TSV batch import preview state (zeroed on confirm, cancel, or leave).
+    importing: Option<Importing>,
     /// The user wants to go, and something that was asked for is not done yet.
     leaving: Option<Exit>,
     left: Option<Exit>,
@@ -593,8 +758,13 @@ impl Model {
     }
 
     /// What came of the last change.
-    pub fn said(&self) -> Option<&'static str> {
-        self.said
+    pub fn said(&self) -> Option<&str> {
+        self.said.as_deref()
+    }
+
+    /// True when `said()` is an error message that should be rendered in the error style.
+    pub fn said_is_error(&self) -> bool {
+        self.said_is_error
     }
 
     /// The user wants to go and something is still to be done first.
@@ -603,7 +773,7 @@ impl Model {
     }
 
     pub fn can_remove(&self, w: &Word) -> bool {
-        self.leaving.is_none() && self.usable() && !self.removing.contains(w)
+        self.leaving.is_none() && self.importing.is_none() && self.usable() && !self.removing.contains(w)
     }
 
     fn usable(&self) -> bool {
@@ -612,7 +782,12 @@ impl Model {
 
     /// Clearing and deleting wait for the removals, and so not while the page is only there for what was asked for.
     pub fn can_change(&self) -> bool {
-        self.open && !self.busy()
+        self.open && self.importing.is_none() && !self.busy()
+    }
+
+    /// Manual single-word add and CSV/TSV file picker require a ready file and no mutation/preview in flight.
+    pub fn can_add(&self) -> bool {
+        self.can_change() && self.usable()
     }
 
     pub fn can_clear(&self) -> bool {
@@ -624,11 +799,66 @@ impl Model {
         self.step.is_some() || !self.removing.is_empty()
     }
 
+    /// Returns true once after manual `add_one` succeeded so the UI clears `詞` + `注音`.
+    pub fn take_added(&mut self) -> bool {
+        std::mem::take(&mut self.added)
+    }
+
+    pub fn import_state(&self) -> ImportState {
+        let Some(i) = &self.importing else { return ImportState::default() };
+        ImportState {
+            open: true,
+            looking: i.found.is_none(),
+            has_file: i.file.is_some(),
+            can_confirm: self.open && !self.busy() && self.usable() && matches!(&i.found, Some(Ok(r)) if r.can_apply()),
+            format: i.how.format,
+            col_order: i.how.col_order,
+        }
+    }
+
+    pub fn import_summary(&self) -> Option<Cow<'static, str>> {
+        Some(match &self.importing.as_ref()?.found {
+            None => text::LOADING.into(),
+            Some(Err(why)) => (*why).into(),
+            Some(Ok(r)) => format!("新增 {}　重複 {}　無效 {}　超出上限 {}", r.valid_new, r.duplicate, r.invalid, r.over_cap).into(),
+        })
+    }
+
+    fn import_found(&self) -> Option<&ImportUserWordsResult> {
+        self.importing.as_ref()?.found.as_ref()?.as_ref().ok()
+    }
+
+    pub fn import_note(&self) -> Option<Cow<'static, str>> {
+        let r = self.import_found()?;
+        if r.over_cap != 0 {
+            Some(format!("自訂詞最多 5,000 個，還差 {} 個位置，所以不會加入任何一個。請先移除幾個，或把檔案分小一點。", r.over_cap).into())
+        } else if r.is_empty() {
+            Some(text::NO_WORDS_IN_FILE.into())
+        } else if r.valid_new == 0 {
+            Some(text::NOTHING_NEW.into())
+        } else {
+            None
+        }
+    }
+
+    /// Numeric `(第 N 行：原因)` error lines for the preview dialog (never carries file text).
+    pub fn import_errors(&self) -> Vec<String> {
+        self.import_found()
+            .map(|r| r.errors.iter().map(|(line, reason)| format!("第 {line} 行：{}", row_reason(*reason))).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn import_more(&self) -> Option<String> {
+        let r = self.import_found()?;
+        let more = (r.invalid as usize).checked_sub(r.errors.len()).filter(|&n| n != 0)?;
+        Some(format!("另外還有 {more} 行也無效，沒有列出。"))
+    }
+
     // What the user does.
 
     /// The window came to the front, or the program starts: the words may have changed elsewhere.
     pub fn activated(&mut self) -> Option<Job> {
-        if self.out.is_some() {
+        if self.out.is_some() || self.importing.is_some() {
             self.again = true;
             return None;
         }
@@ -757,18 +987,92 @@ impl Model {
         self.change(c, step)
     }
 
-    fn say(&mut self, what: &'static str) {
-        self.said = Some(what);
+    /// Manual single-word add: encodes 1-row TSV (`reading\tword`) and routes via `ImportUserWords(dry_run = false)`.
+    pub fn add_one(&mut self, word: &str, reading: &str) -> Option<Job> {
+        if !self.can_add() {
+            return None;
+        }
+        self.unsay();
+        match row_of(word, reading) {
+            Ok(row) => {
+                self.step = Some(Step::Add);
+                self.start(What::Add(row))
+            }
+            Err(why) => {
+                self.say_error(why);
+                None
+            }
+        }
+    }
+
+    /// Opens the CSV/TSV batch import preview for `path` (default `format = AUTO`, `col_order = AUTO`).
+    pub fn import_file(&mut self, path: PathBuf) -> Option<Job> {
+        if !self.can_add() {
+            return None;
+        }
+        self.unsay();
+        let how = How { format: IMPORT_FORMAT_AUTO, col_order: IMPORT_COLS_AUTO };
+        self.importing = Some(Importing { file: None, how, found: None });
+        self.start_preview(What::LookInto(path, how))
+    }
+
+    /// Re-runs dry-run preview with new format/column order on the already-loaded file buffer.
+    pub fn import_how(&mut self, format: u8, col_order: u8) -> Option<Job> {
+        let how = How { format, col_order };
+        let known = format <= IMPORT_FORMAT_CSV && col_order <= IMPORT_COLS_WORD_READING;
+        let i = self.importing.as_mut().filter(|i| known && i.how != how)?;
+        let file = i.file.clone()?;
+        i.how = how;
+        i.found = None;
+        self.start_preview(What::LookAgain(file, how))
+    }
+
+    /// Confirms the previewed CSV/TSV batch import (`dry_run = false`), dropping the raw buffer from `Model` immediately.
+    pub fn import_confirm(&mut self) -> Option<Job> {
+        if !self.import_state().can_confirm {
+            return None;
+        }
+        let Importing { file: Some(file), how, .. } = self.importing.take()? else {
+            return None;
+        };
+        self.step = Some(Step::Import);
+        self.start(What::Import(file, how))
+    }
+
+    /// Cancels/closes the CSV/TSV preview dialog and zeroes the raw file buffer immediately.
+    pub fn import_cancel(&mut self) -> Option<Job> {
+        self.importing = None;
+        if self.looking {
+            self.out = None;
+            self.looking = false;
+        }
+        if std::mem::take(&mut self.again) {
+            self.activated()
+        } else {
+            None
+        }
+    }
+
+    fn say(&mut self, what: impl Into<Cow<'static, str>>) {
+        self.said = Some(what.into());
+        self.said_is_error = false;
+    }
+
+    /// `say` for a local validation or status error styled as an error without blocking leaving.
+    fn say_error(&mut self, what: impl Into<Cow<'static, str>>) {
+        self.said = Some(what.into());
+        self.said_is_error = true;
     }
 
     /// `say` for what did not work: the page is not left before the user could read it.
-    fn fail(&mut self, what: &'static str) {
-        self.say(what);
+    fn fail(&mut self, what: impl Into<Cow<'static, str>>) {
+        self.say_error(what);
         self.unread = true;
     }
 
     fn unsay(&mut self) {
         self.said = None;
+        self.said_is_error = false;
         self.unread = false;
     }
 
@@ -777,6 +1081,17 @@ impl Model {
     fn start(&mut self, what: What) -> Option<Job> {
         self.last += 1;
         self.out = Some(self.last);
+        self.looking = false;
+        Some(Job { id: self.last, what })
+    }
+
+    fn start_preview(&mut self, what: What) -> Option<Job> {
+        if self.out.is_some() && !self.looking {
+            self.again = true;
+        }
+        self.last += 1;
+        self.out = Some(self.last);
+        self.looking = true;
         Some(Job { id: self.last, what })
     }
 
@@ -792,23 +1107,72 @@ impl Model {
             return None;
         }
         self.out = None;
+        let was_looking = std::mem::take(&mut self.looking);
         let step = self.step.take();
-        let code = match d.got {
-            Got::Same => None,
-            Got::Count(seen) => {
-                self.seen = Some(seen);
-                None
-            }
-            Got::List(a) => {
-                self.take(a);
-                None
+        match d.got {
+            Got::Same => {}
+            Got::Count(seen) => self.seen = Some(seen),
+            Got::List(a) => self.take(a),
+            // A lost preview job (`Done::lost`) must surface an error in the preview dialog and clear `looking`
+            // without overwriting the underlying word list page.
+            Got::Changed(None, Answer::NoAnswer) if was_looking && step.is_none() => {
+                if let Some(i) = &mut self.importing {
+                    i.found = Some(Err(text::FILE_NO_ANSWER));
+                }
             }
             Got::Changed(code, a) => {
                 self.take(a);
-                code
+                if let Some(s) = step {
+                    if let Some(next) = self.stepped(s, code) {
+                        return Some(next);
+                    }
+                }
             }
-        };
-        step.and_then(|s| self.stepped(s, code)).or_else(|| self.advance()).or_else(|| if std::mem::take(&mut self.again) { self.activated() } else { None })
+            Got::Added(res, a) => {
+                self.take(a);
+                self.added_word(res);
+            }
+            Got::Imported(res, a) => {
+                self.take(a);
+                self.added_file(res);
+            }
+            Got::Preview(look) => {
+                if let Some(i) = &mut self.importing {
+                    i.file = look.file.or(i.file.take());
+                    i.found = Some(look.found);
+                }
+            }
+        }
+        self.advance().or_else(|| if std::mem::take(&mut self.again) { self.activated() } else { None })
+    }
+
+    fn added_word(&mut self, r: Option<ImportUserWordsResult>) {
+        match r {
+            Some(r) if r.applied => {
+                self.added = true;
+                self.say(added_one(&r));
+            }
+            Some(r) if r.duplicate != 0 => self.say(added_one(&r)),
+            Some(r) => self.fail(added_one(&r)),
+            None => self.add_unsure(),
+        }
+    }
+
+    fn added_file(&mut self, r: Option<ImportUserWordsResult>) {
+        match r {
+            Some(r) if r.applied => self.say(format!("已加入 {} 個詞。", r.valid_new)),
+            Some(r) if r.code == IMPORT_DONE => self.say(text::NOTHING_NEW),
+            Some(r) => self.fail(import_failure(r.code).unwrap_or("")),
+            None => self.add_unsure(),
+        }
+    }
+
+    fn add_unsure(&mut self) {
+        if self.list().is_some() {
+            self.fail(text::ADD_UNSURE);
+        } else {
+            self.unread = true;
+        }
     }
 
     fn take(&mut self, a: Answer) {
@@ -865,9 +1229,10 @@ impl Model {
             },
             Step::ReadAgain => {
                 if list && !ready && matches!(code, Some(UNAVAILABLE | FAILED)) {
-                    self.say(text::STILL_UNAVAILABLE);
+                    self.say_error(text::STILL_UNAVAILABLE);
                 }
             }
+            Step::Add | Step::Import => self.add_unsure(),
         }
         None
     }
@@ -1089,6 +1454,91 @@ impl Subpage {
         self.leaving = false;
         std::mem::take(&mut self.wanted)
     }
+}
+
+/// Shared subpage transition guard across all subpages hosted by one `AdwPreferencesWindow`.
+/// Ensures neither subpage calls `present_subpage` while another subpage is open or still sliding out,
+/// and remembers the most recently requested subpage to open once the leaving page detaches.
+pub struct SubpageSlot<K: Copy + Eq> {
+    active: Option<K>,
+    leaving: Option<K>,
+    wanted: Option<K>,
+}
+
+impl<K: Copy + Eq> Default for SubpageSlot<K> {
+    fn default() -> Self {
+        Self { active: None, leaving: None, wanted: None }
+    }
+}
+
+impl<K: Copy + Eq> SubpageSlot<K> {
+    /// Returns `true` iff `kind` may be presented right now. While a previous subpage is sliding out,
+    /// records `kind` as the deferred target to open on `left()`.
+    pub fn open(&mut self, kind: K) -> bool {
+        if self.leaving.is_some() {
+            self.wanted = Some(kind);
+            return false;
+        }
+        if self.active.is_some() {
+            return false;
+        }
+        self.active = Some(kind);
+        true
+    }
+
+    /// Marks `kind` as closing / sliding out.
+    pub fn close(&mut self, kind: K) {
+        if self.active == Some(kind) {
+            self.active = None;
+            self.leaving = Some(kind);
+        }
+    }
+
+    /// Called when `kind`'s root detaches from the window (`root == None`).
+    /// Returns the deferred subpage to open (if any) once the closing transition completes.
+    pub fn left(&mut self, kind: K) -> Option<K> {
+        if self.leaving == Some(kind) {
+            self.leaving = None;
+            return self.wanted.take();
+        }
+        if self.active == Some(kind) {
+            self.active = None;
+        }
+        None
+    }
+}
+
+/// More than any single manually typed word or reading, in bytes.
+const TYPED_MAX_BYTES: usize = 512;
+
+/// Trims whitespace/control chars at ends and collapses internal runs to a single ASCII space,
+/// preventing embedded `\t`, `\r`, `\n`, or `\0` from injecting extra TSV rows or columns.
+pub(crate) fn tidy_str(s: &str) -> Zeroed<String> {
+    let mut out = Zeroed::new(String::with_capacity(s.len()));
+    for part in s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Encodes manually typed `(word, reading)` into a single-row TSV (`reading\tword`) inside a `Zeroed<Vec<u8>>`.
+fn row_of(word: &str, reading: &str) -> Result<Zeroed<Vec<u8>>, &'static str> {
+    if word.len() > TYPED_MAX_BYTES || reading.len() > TYPED_MAX_BYTES {
+        return Err(text::TYPED_TOO_LONG);
+    }
+    let word = tidy_str(word);
+    let reading = tidy_str(reading);
+    if word.is_empty() || reading.is_empty() {
+        return Err(text::TYPE_BOTH);
+    }
+    let mut row = Zeroed::new(Vec::with_capacity(reading.len() + 1 + word.len()));
+    row.extend_from_slice(reading.as_bytes());
+    row.push(b'\t');
+    row.extend_from_slice(word.as_bytes());
+    Ok(row)
 }
 
 #[cfg(test)]

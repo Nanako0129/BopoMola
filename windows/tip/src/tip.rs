@@ -39,6 +39,8 @@ use crate::poll::RowAction;
 use crate::shift_tap::{self, IdleModeHintTracker, ShiftTap};
 use crate::timing;
 #[cfg(windows)]
+use crate::timing::session_site;
+#[cfg(windows)]
 use crate::token;
 #[cfg(windows)]
 use crate::uielem;
@@ -91,6 +93,8 @@ use windows::Win32::UI::TextServices::{
     ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfUIElementMgr, TfLayoutCode, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
     GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE, TF_TMAE_UIELEMENTENABLEDONLY,
 };
+#[cfg(all(windows, feature = "timing"))]
+use windows::Win32::UI::TextServices::TF_SD_READONLY;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow, KillTimer, SetTimer, USER_TIMER_MINIMUM};
 #[cfg(windows)]
@@ -1193,8 +1197,9 @@ pub(crate) fn decide_test_key_down(
     if preserves_last_char_kind(vk, mods) {
         return TestKeyDecision::PassKeepKind;
     }
-    // WIN-CAPS-SHIFT-1 §2.2: Caps Lock on in scheme 1 Chinese mode without Ctrl clears `caps`
-    // (except `Caps+Shift+letter`, which always preserves `caps` for `may_eat`/core routing).
+    // WIN-CAPS-SHIFT-1 §2.2 & issue #677: Caps Lock on in scheme 1 Chinese mode clears `caps` for
+    // non-Ctrl keys (except `Caps+Shift+letter`, which preserves `caps` for `may_eat`/core routing)
+    // and for the 11 MS Ctrl/Ctrl+Shift punctuation VKs (without Alt/Win).
     // Caps on with no live connection, or a cached connection that may be stale (`key_scheme == 0` when the host restarted as 1):
     // decide as scheme 1 while idle and connect first; `eat_after_ready` then settles the key under the live scheme,
     // so neither a cold thread nor a stale scheme-0 slot passes Caps keys through when the live host is scheme 1.
@@ -2151,6 +2156,12 @@ pub struct TextService {
     inertia_timer_armed: Cell<bool>,
     layout_unadvise_timer_armed: Cell<bool>,
     null_focus_armed: Cell<bool>,
+    /// Event 114: the numbers of the documents this instance saw focused.
+    #[cfg(feature = "timing")]
+    focus_docs: RefCell<timing::DocNumbers>,
+    /// Event 116: the measuring sink, on the same context as the layout sink and no longer than that one.
+    #[cfg(feature = "timing")]
+    edit_probe: RefCell<Option<crate::edit_probe::Attached>>,
     #[cfg(test)]
     drop_flag: RefCell<Option<Rc<Cell<bool>>>>,
 }
@@ -2182,6 +2193,8 @@ thread_local! {
 /// gone is killed.
 #[cfg(windows)]
 unsafe extern "system" fn poll_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     guard::run(
         (),
         || {
@@ -2201,6 +2214,8 @@ unsafe extern "system" fn poll_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u
 
 #[cfg(windows)]
 unsafe extern "system" fn present_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     guard::run(
         (),
         || {
@@ -2232,6 +2247,8 @@ unsafe extern "system" fn present_timer(_hwnd: HWND, _msg: u32, id: usize, _time
 
 #[cfg(windows)]
 unsafe extern "system" fn inertia_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     guard::run(
         (),
         || {
@@ -2263,6 +2280,8 @@ unsafe extern "system" fn inertia_timer(_hwnd: HWND, _msg: u32, id: usize, _time
 
 #[cfg(windows)]
 unsafe extern "system" fn layout_unadvise_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     guard::run(
         (),
         || {
@@ -2294,6 +2313,8 @@ unsafe extern "system" fn layout_unadvise_timer(_hwnd: HWND, _msg: u32, id: usiz
 
 #[cfg(windows)]
 unsafe extern "system" fn null_focus_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     guard::run(
         (),
         || {
@@ -2348,6 +2369,8 @@ pub(crate) fn edit_session_over() {
 /// The doorbell's window of this thread got its message. No instance in `POLLING`: nobody waits for anything.
 #[cfg(windows)]
 pub(crate) fn bell_rang() {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
     mark_timer_tls_touched();
     let svc = POLLING.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|(_, svc)| svc.clone()))).ok().flatten();
     if let Some(svc) = svc {
@@ -2574,6 +2597,10 @@ impl TextService {
             inertia_timer_armed: Cell::new(false),
             layout_unadvise_timer_armed: Cell::new(false),
             null_focus_armed: Cell::new(false),
+            #[cfg(feature = "timing")]
+            focus_docs: RefCell::new(timing::DocNumbers::default()),
+            #[cfg(feature = "timing")]
+            edit_probe: RefCell::new(None),
             #[cfg(test)]
             drop_flag: RefCell::new(None),
         }
@@ -3896,6 +3923,37 @@ impl TextService_Impl {
         });
     }
 
+    /// Event 114, as `OnSetFocus` comes in: the time, and what it finds.
+    #[cfg(feature = "timing")]
+    fn see_focus_move(&self, to: Option<&ITfDocumentMgr>, prev: Option<&ITfDocumentMgr>) -> (u64, timing::FocusMove) {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let t = timing::now_us();
+        let last = self.last_focus_dim.borrow().clone();
+        let number = |d: Option<&ITfDocumentMgr>| {
+            d.map_or(0, |d| {
+                let key = com_identity_key(d);
+                self.focus_docs.borrow_mut().number(key, &NEXT)
+            })
+        };
+        // SAFETY: live interfaces; no `RefCell` borrow is held.
+        let top = to.and_then(|d| unsafe { d.GetTop() }.ok());
+        let seen = timing::FocusMove {
+            now: number(to),
+            prev: number(prev),
+            last: number(last.as_ref()),
+            usable: top.as_ref().is_some_and(context_usable),
+            // SAFETY: as above.
+            read_only: top.as_ref().is_some_and(|c| unsafe { c.GetStatus() }.is_ok_and(|s| s.dwDynamicFlags & TF_SD_READONLY != 0)),
+            has_top: top.is_some(),
+            same_top: top.as_ref().is_some_and(|c| self.active_comp_matches_ctx(c)),
+            composing: self.comp.borrow().is_some(),
+            in_flight: client::has_pending_key(),
+            waiting: self.null_focus_since_ms.get().is_some(),
+            kept: false,
+        };
+        (t, seen)
+    }
+
     /// Returns `true` iff any live composition or `pending_ctx` belongs to `ctx`.
     fn active_comp_matches_ctx(&self, ctx: &ITfContext) -> bool {
         if let Some(c) = self.comp.borrow().as_ref() {
@@ -3952,7 +4010,27 @@ impl TextService_Impl {
         }
     }
 
+    /// Event 116. Out of the cell first: taking the sink off may call back.
+    #[cfg(feature = "timing")]
+    fn detach_edit_probe(&self) {
+        let probe = self.edit_probe.borrow_mut().take();
+        drop(probe);
+    }
+
+    /// Event 116, once the layout sink is on `c`'s context. A context that refuses the probe is not asked again while that sink stays.
+    #[cfg(feature = "timing")]
+    fn attach_edit_probe(&self, c: &Comp) {
+        let mut probe = crate::edit_probe::Attached::attach(&c.ctx, self.tid.get(), &c.composition);
+        // `AdviseSink` may have called back: the layout sink says which context still counts.
+        if self.layout_ctx_key.get() == Some(com_identity_key(&c.ctx)) {
+            std::mem::swap(&mut *self.edit_probe.borrow_mut(), &mut probe);
+        }
+        drop(probe);
+    }
+
     fn unadvise_layout_sink(&self) {
+        #[cfg(feature = "timing")]
+        self.detach_edit_probe();
         self.kill_layout_unadvise_timer();
         self.layout_destroy_pending.set(false);
         let src = self.layout_source.borrow_mut().take();
@@ -3981,6 +4059,11 @@ impl TextService_Impl {
             && self.layout_source.borrow().is_some()
             && self.layout_cookie.get().is_some()
         {
+            #[cfg(feature = "timing")]
+            {
+                let last = self.edit_probe.borrow().as_ref().and_then(|probe| probe.follow(&c.composition));
+                drop(last);
+            }
             return;
         }
         self.unadvise_layout_sink();
@@ -4015,6 +4098,8 @@ impl TextService_Impl {
         self.layout_cookie.set(Some(cookie));
         self.layout_ctx_key.set(Some(want_ctx_key));
         self.layout_doc_mgr_key.set(doc_mgr_key);
+        #[cfg(feature = "timing")]
+        self.attach_edit_probe(&c);
     }
 
     fn on_layout_change(&self, pic: Ref<'_, ITfContext>, lcode: TfLayoutCode, _pview: Ref<'_, ITfContextView>) -> Result<()> {
@@ -4555,7 +4640,7 @@ impl TextService_Impl {
         let sink: ITfCompositionSink = self.to_interface();
         let svc = self.to_object();
         let ctx2 = ctx.clone();
-        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+        let granted = doc::request_at(session_site::GIVE_UP_INFLIGHT, ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             how(&mut RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, false));
             Ok(())
@@ -4717,7 +4802,7 @@ impl TextService_Impl {
                     if let Some(req) = req {
                         let svc = self.to_object();
                         let ctx2 = ctx.clone();
-                        let asked = doc::request(&ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
+                        let asked = doc::request_at(session_site::POLL_INFLIGHT, &ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
                             svc.pending_key_session(ec, req, &ctx2);
                             Ok(())
                         });
@@ -4757,7 +4842,7 @@ impl TextService_Impl {
         if let (Some(req), Some(c)) = (req, comp) {
             let expected_ui_gen = self.presentation.borrow().generation();
             let svc = self.to_object();
-            let asked = doc::request(&c.ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
+            let asked = doc::request_at(session_site::POLL, &c.ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
                 svc.poll_session(ec, req, expected_ui_gen);
                 Ok(())
             });
@@ -5183,7 +5268,7 @@ impl TextService_Impl {
                 let ok = Rc::new(Cell::new(false));
                 let blocked = Rc::new(Cell::new(!pre_gate_ok));
                 let (ok2, b2) = (ok.clone(), blocked.clone());
-                let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+                let granted = doc::request_at(session_site::IDLE_ENGLISH_FULL_WIDTH, ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
                     let mut kind = svc.last_char_kind.get();
                     match doc::insert_idle_english_fw_char(ec, &ctx2, emit_full, half_ch, &mut kind) {
@@ -5234,6 +5319,8 @@ impl TextService_Impl {
     /// Guarded by `has_pending_key`, `context_usable`, `privacy_blocked`, `classify_context_edit != Password`,
     /// and fail-closed `SYNC_READ` `privacy_gate::sample_context` before any pipe IPC.
     pub(crate) fn toggle_full_width_from_langbar(&self) {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::LANGBAR);
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
@@ -5826,7 +5913,7 @@ impl TextService_Impl {
         let outcome = Rc::new(Cell::new(Outcome::default()));
         let esc_res = Rc::new(Cell::new(Scenario2EscOutcome::CoreErrorKeep));
         let (o2, r2, ctx2) = (outcome.clone(), esc_res.clone(), ctx.clone());
-        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+        let granted = doc::request_at(session_site::KEYPAD_DISMISSES_CAND, ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
                 if !same_com_identity(&c.ctx, &ctx2) {
@@ -6002,6 +6089,8 @@ impl TextService_Impl {
     /// guards against 100 ms focus-loss race, `client::blocked()`, password fields, and English mode.
     fn handle_keypad_action(&self, action: keypad::KeypadAction) {
         let _frame = poll::Frame::own_window();
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::MOUSE);
         guard::run(
             (),
             || {
@@ -6077,7 +6166,7 @@ impl TextService_Impl {
                 let spacing_on = self.cjk_spacing_active();
                 let outcome = Rc::new(Cell::new(Outcome::default()));
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
-                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                let granted = doc::request_at(session_site::KEYPAD_REAPS_INFLIGHT, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
                     let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
                     match process_pending_timer_reap(&mut port) {
@@ -6159,7 +6248,7 @@ impl TextService_Impl {
             let units_owned = keypad::SymbolUnits::new(units.to_vec());
             let privacy_blocked = Rc::new(Cell::new(false));
             let pb2 = privacy_blocked.clone();
-            let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let granted = doc::request_at(session_site::KEYPAD_SYMBOL_IDLE, ctx, tid, doc::SYNC_WRITE, move |ec| {
                 let svc = svc.get();
                 // SAFETY: `ec` is the active write edit session for `ctx2`.
                 let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, None) };
@@ -6194,7 +6283,7 @@ impl TextService_Impl {
         let units_owned = keypad::SymbolUnits::new(units.to_vec());
         let outcome = Rc::new(Cell::new(Outcome::default()));
         let (o2, ctx2) = (outcome.clone(), ctx.clone());
-        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+        let granted = doc::request_at(session_site::KEYPAD_SYMBOL_COMPOSING, ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             let same_ctx = svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2));
             if !same_ctx {
@@ -6540,7 +6629,7 @@ impl TextService_Impl {
                 let spacing_on = self.svc.cjk_spacing_active();
                 let outcome = Rc::new(Cell::new(Outcome::default()));
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
-                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                let granted = doc::request_at(session_site::SET_ASCII, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
                     let reply = client::set_ascii(me, new_on);
                     let t_out = timing::now_us();
@@ -6576,6 +6665,8 @@ impl TextService_Impl {
     /// Toggles Chinese/English for the focused document across Win32/MSIX/Elevated/AppContainer apps,
     /// including disabled/empty contexts (e.g. Excel Ready mode) and no-focus start screens (e.g. Word).
     pub(crate) fn toggle_ascii_from_langbar(&self) {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::LANGBAR);
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
@@ -7036,6 +7127,11 @@ impl TextService_Impl {
             self.active.set(false);
             self.secure_mode.set(false);
             self.was_activated.set(false);
+            #[cfg(feature = "timing")]
+            {
+                self.focus_docs.borrow_mut().clear();
+                doc::trace::flush_tally();
+            }
             Ok(())
         });
         // Seam fix (a): unconditionally reset `active`, `secure_mode`, and `was_activated` even after a caught panic
@@ -7315,7 +7411,7 @@ impl TextService_Impl {
         let tid = self.tid.get();
         let svc = self.to_object();
         let ctx2 = ctx.clone();
-        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+        let granted = doc::request_at(session_site::CTRL_A_IN_TEST, ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             let mut port = RealCtrlATeardownPort { svc, ec, ctx: &ctx2, tid, me, open: None };
             let _ = process_ctrl_a_session(&mut port, has_pending);
@@ -7504,7 +7600,7 @@ impl TextService_Impl {
                             let svc = self.to_object();
                             let spacing_on = self.cjk_spacing_active();
                             let ctx2 = ctx.clone();
-                            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                            let granted = doc::request_at(session_site::KEYPAD_ESC_INFLIGHT, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                                 let svc = svc.get();
                                 let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
                                 let _ = process_pending_escape(&mut port);
@@ -7626,7 +7722,7 @@ impl TextService_Impl {
             let svc = self.to_object();
             let spacing_on = self.cjk_spacing_active();
             let ctx2 = ctx.clone();
-            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let granted = doc::request_at(session_site::ESC_INFLIGHT, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                 let svc = svc.get();
                 let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
                 let _ = process_pending_escape(&mut port);
@@ -7656,7 +7752,7 @@ impl TextService_Impl {
             let tid = self.tid.get();
             let svc = self.to_object();
             let ctx2 = ctx.clone();
-            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let granted = doc::request_at(session_site::CTRL_A, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                 let svc = svc.get();
                 let mut port = RealCtrlATeardownPort { svc, ec, ctx: &ctx2, tid, me, open: None };
                 let _ = process_ctrl_a_session(&mut port, has_pending);
@@ -7680,7 +7776,7 @@ impl TextService_Impl {
             let is_repeat = shift_tap::is_repeat_lparam(lparam.0);
             let outcome = Rc::new(Cell::new(Outcome::default()));
             let (o2, ctx2) = (outcome.clone(), ctx.clone());
-            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let granted = doc::request_at(session_site::KEY_BEHIND_INFLIGHT, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                 let svc = svc.get();
                 let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
                 port.is_repeat = is_repeat;
@@ -7816,7 +7912,7 @@ impl TextService_Impl {
                     let ok2 = ok.clone();
                     let hint_target = Rc::new(Cell::new(None));
                     let ht2 = hint_target.clone();
-                    let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                    let granted = doc::request_at(session_site::ENGLISH_SPACING, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                         let svc = svc.get();
                         let mut kind = svc.last_char_kind.get();
                         let r = doc::insert_spaced_ascii(ec, &ctx2, ch, &mut kind);
@@ -7883,7 +7979,7 @@ impl TextService_Impl {
         let outcome = Rc::new(Cell::new(Outcome::default()));
         let (o2, ctx2) = (outcome.clone(), ctx.clone());
         // Step 2: everything happens inside the edit session. If the app refuses the synchronous request nothing is sent to the host.
-        let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+        let granted = doc::request_at(session_site::KEY_DOWN, &ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
                 if c.ctx.as_raw() != ctx2.as_raw() {
@@ -8163,6 +8259,8 @@ impl TextService_Impl {
     /// Mouse click / wheel / footer button action from `cand.rs` (WIN-W2 §1.3, WIN-W8 §1.2, §1.3, W8-01, W8-02).
     fn handle_cand_action(&self, action: cand::CandAction) {
         let _frame = poll::Frame::own_window();
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::MOUSE);
         guard::run(
             (),
             || {
@@ -8202,7 +8300,7 @@ impl TextService_Impl {
                             let spacing_on = self.cjk_spacing_active();
                             let outcome = Rc::new(Cell::new(Outcome::default()));
                             let (o2, ctx2) = (outcome.clone(), ctx.clone());
-                            let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                            let granted = doc::request_at(session_site::CAND_REAPS_INFLIGHT, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                                 let svc = svc.get();
                                 let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
                                 match process_pending_timer_reap(&mut port) {
@@ -8297,7 +8395,7 @@ impl TextService_Impl {
                 let spacing_on = self.cjk_spacing_active();
                 let outcome = Rc::new(Cell::new(Outcome::default()));
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
-                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                let granted = doc::request_at(session_site::CAND_ACTION, &ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
                     let has_comp = svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2));
                     let has_s0_sel = !has_comp
@@ -8546,6 +8644,13 @@ impl TextService_Impl {
                 }
             };
             if let Some(c) = open {
+                #[cfg(feature = "timing")]
+                {
+                    let t = timing::now_us();
+                    // SAFETY: a live composition inside the write session `ecwrite`.
+                    let empty = unsafe { done.GetRange().and_then(|r| r.IsEmpty(ecwrite)) }.is_ok_and(|b| b.as_bool());
+                    doc::trace::emit(timing::EV_COMP_TERMINATED, t, timing::pack_comp_terminated(empty, self.null_focus_since_ms.get().is_some()));
+                }
                 self.clear_null_focus_defer();
                 let (shown, cursor, _) = std::mem::take(&mut *self.last_preedit.borrow_mut());
                 self.clear_anchor_cache();
@@ -8616,18 +8721,28 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         })
     }
     fn OnTestKeyDown(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::TEST_KEY_DOWN);
         self.guarded_key(|| self.test_key_down(pic, wparam, lparam))
     }
     fn OnTestKeyUp(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::KEY_UP);
         self.guarded_key(|| self.test_key_up(pic, wparam, lparam))
     }
     fn OnKeyDown(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::KEY_DOWN);
         self.guarded_key(|| self.key_down(pic, wparam, lparam))
     }
     fn OnKeyUp(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::KEY_UP);
         self.guarded_key(|| self.key_up(pic, wparam, lparam))
     }
     fn OnPreservedKey(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<BOOL> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::KEY_DOWN);
         self.guarded_key(|| self.preserved_key(pic, rguid))
     }
 }
@@ -8646,6 +8761,8 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
     /// The document manager goes away: it leaves `seen_dims`, `ascii_dims`, and `last_focus_dim` (a new one may later get the same address).
     fn OnUninitDocumentMgr(&self, pdim: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::FOCUS);
         self.guarded(|| {
             // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
             if !self.active.get() {
@@ -8657,6 +8774,11 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             let mut matches_last_focus = false;
             let mut matches_focused_dim = false;
             if let Ok(d) = pdim.ok() {
+                #[cfg(feature = "timing")]
+                {
+                    let key = com_identity_key(d);
+                    self.focus_docs.borrow_mut().retire(key);
+                }
                 matches_layout_doc_mgr = self.layout_doc_mgr_key.get() == Some(com_identity_key(d));
                 matches_focused_dim = self.focused_dim().is_some_and(|cur| same_com_identity(&cur, d));
                 self.seen_dims.borrow_mut().retain(|x| !same_com_identity(x, d));
@@ -8712,11 +8834,15 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     /// defers composition teardown behind `NULL_FOCUS_TIMER` (`NULL_FOCUS_GRACE_MS`) and preserves
     /// the live composition if focus returns to the exact same document and top context in time.
     fn OnSetFocus(&self, pdimfocus: Ref<'_, ITfDocumentMgr>, pdimprevfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::FOCUS);
         self.guarded(|| {
             // S5-SECURE F5: zero-TLS / zero-Win32 fast-exit when inactive.
             if !self.active.get() {
                 return Ok(());
             }
+            #[cfg(feature = "timing")]
+            let (moved_at, moved) = self.see_focus_move(pdimfocus.as_ref(), pdimprevfocus.as_ref());
             self.shift_tap.borrow_mut().interrupt();
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
@@ -8742,6 +8868,8 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
                 let same_top_ctx = unsafe { d.GetTop() }.ok().is_some_and(|top| self.active_comp_matches_ctx(&top));
                 let preserve = decide_null_focus_return(was_deferred, switched_doc, same_top_ctx) == NullFocusReturnAction::PreserveComp;
+                #[cfg(feature = "timing")]
+                doc::trace::emit(timing::EV_FOCUS_MOVE, moved_at, timing::FocusMove { kept: preserve, ..moved }.pack());
                 if !preserve {
                     modehint::hide();
                     self.end_own_composition();
@@ -8769,8 +8897,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 let has_pending_ctx = self.pending_ctx.borrow().is_some();
                 if should_defer_null_focus(has_comp, has_pending_ctx) && self.arm_null_focus_timer(NULL_FOCUS_GRACE_MS) {
                     self.null_focus_since_ms.set(Some(client::now_ms()));
+                    #[cfg(feature = "timing")]
+                    doc::trace::emit(timing::EV_FOCUS_MOVE, moved_at, timing::FocusMove { kept: true, ..moved }.pack());
                     return Ok(());
                 }
+                #[cfg(feature = "timing")]
+                doc::trace::emit(timing::EV_FOCUS_MOVE, moved_at, moved.pack());
                 self.clear_null_focus_defer();
                 modehint::hide();
                 self.end_own_composition();
@@ -8789,6 +8921,8 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         Ok(())
     }
     fn OnPopContext(&self, pic: Ref<'_, ITfContext>) -> Result<()> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::FOCUS);
         self.guarded(|| {
             // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
             if !self.active.get() {
@@ -8850,6 +8984,8 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
 #[cfg(windows)]
 impl ITfThreadFocusSink_Impl for TextService_Impl {
     fn OnSetThreadFocus(&self) -> Result<()> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::FOCUS);
         self.guarded(|| {
             // S5-SECURE F5: zero-TLS / zero-Win32 fast-exit when inactive.
             if !self.active.get() {
@@ -8887,6 +9023,8 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
     }
     /// The focus went to another thread (another window of the same process included).
     fn OnKillThreadFocus(&self) -> Result<()> {
+        #[cfg(feature = "timing")]
+        let _from = doc::trace::from(timing::session_origin::FOCUS);
         self.guarded(|| {
             // S5-SECURE F5 / Seam fix (d): zero-TLS / zero-Win32 fast-exit when inactive.
             if !self.active.get() {
@@ -8907,6 +9045,8 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             modehint::hide();
             self.end_own_composition();
             self.sync_openclose_if_idle_ascii();
+            #[cfg(feature = "timing")]
+            doc::trace::flush_tally();
             Ok(())
         })
     }
@@ -11110,10 +11250,21 @@ mod tests {
         assert!(d(0x41, Mods { shift: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::PassUpdateKind);
         // In scheme 0 with a live connection, an idle Ctrl+Caps key still passes through.
         assert!(d(0x41, Mods { ctrl: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::PassUpdateKind);
-        // English mode: passes through.
+        // English mode: passes through (including Ctrl+, with Caps on).
         assert!(decide_test_key_down(0x41, Mods { shift: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
-        // Ctrl+Caps+, stays refused.
-        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(decide_test_key_down(0xBC, Mods { ctrl: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        // Issue #677: Ctrl+Caps+, and Ctrl+Shift+Caps+1 route to MS Ctrl punctuation under scheme 1 Chinese mode
+        // (both live, cold-start, and composing), while respecting `ctrl_punct_mode == 2` and keeping Ctrl+C /
+        // Ctrl+Shift+, untouched.
+        let ms_no_cp = Some(ClientConfig { key_scheme: 1, ctrl_punct_mode: 2, ..ClientConfig::default() });
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0x31, Mods { ctrl: true, shift: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::Eat);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, None, None) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_no_cp, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(d(0x43, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(d(0xBC, Mods { ctrl: true, shift: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
     }
 
     #[test]
@@ -11124,6 +11275,21 @@ mod tests {
         // Zhuyin key with Caps on: eaten under scheme 1 (Caps cleared), refused under scheme 0 (rule 1), whatever scheme decided first.
         assert!(eat_after_ready(0x41, caps, &s1, false, false, false));
         assert!(!eat_after_ready(0x41, caps, &s0, false, false, false));
+        // Issue #677: Ctrl+Caps+, and Ctrl+Shift+Caps+1 eaten under scheme 1 Chinese mode (unless ctrl_punct_mode == 2),
+        // refused under scheme 0 or English mode; Ctrl+Caps+C always refused.
+        let s1_off = ClientConfig { ctrl_punct_mode: 2, ..s1 };
+        let s0_on = ClientConfig { ctrl_punct_mode: 1, ..s0 };
+        for (vk, m) in [
+            (0xBCu32, Mods { ctrl: true, ..caps }),
+            (0x31, Mods { ctrl: true, shift: true, ..caps }),
+        ] {
+            assert!(eat_after_ready(vk, m, &s1, false, false, false), "s1 eats vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s1_off, false, false, false), "s1 off refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s1, true, false, false), "English mode refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s0, false, false, false), "s0 refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s0_on, false, false, false), "s0 ctrl_punct_mode=1 Caps refuses vk {vk:#x}");
+        }
+        assert!(!eat_after_ready(0x43, Mods { ctrl: true, ..caps }, &s1, false, false, false));
         // Shift+A (A1): refused under scheme 1 with english on or off, and under scheme 0.
         assert!(!eat_after_ready(0x41, Mods { shift: true, ..caps }, &s1, false, false, false));
         assert!(!eat_after_ready(0x41, Mods { shift: true, ..caps }, &ClientConfig { english: false, ..s1 }, false, false, false));
@@ -11155,10 +11321,17 @@ mod tests {
         assert!(f(0x41, caps, true, false, Some(s0)));
         // Live scheme 1 already routes correctly.
         assert!(!f(0x41, caps, true, false, Some(s1)));
-        // Keys the core never takes do not wake the host: F1, idle Space, Shift+letter.
+        // Keys the core never takes do not wake the host: F1, idle Space, Shift+letter, non-punct Ctrl+C.
         assert!(!f(0x70, caps, true, false, None));
         assert!(!f(0x20, caps, true, false, None));
         assert!(!f(0x41, Mods { shift: true, ..caps }, true, false, None));
+        assert!(!f(0x43, Mods { ctrl: true, ..caps }, true, false, None));
+        // Issue #677: MS Ctrl / Ctrl+Shift punctuation keys connect first on cold thread / stale scheme 0.
+        assert!(f(0xBC, Mods { ctrl: true, ..caps }, true, false, None));
+        assert!(f(0x31, Mods { ctrl: true, shift: true, ..caps }, true, false, None));
+        assert!(f(0xBC, Mods { ctrl: true, ..caps }, true, false, Some(s0)));
+        assert!(!f(0xBC, Mods { ctrl: true, ..caps }, true, false, Some(s1)));
+        assert!(!f(0xBC, Mods { ctrl: true, ..caps }, true, true, None));
         // Caps off, English mode, or not idle: no connect here.
         assert!(!f(0x41, Mods::default(), true, false, None));
         assert!(!f(0x41, caps, true, true, None));
@@ -12531,6 +12704,14 @@ mod tests {
             /// Run at the end of every request for a write session, granted or refused, before `RequestEditSession` returns.
             before_return: Hook,
             attr_prop: RefCell<Option<ITfProperty>>,
+            /// `takes_edit_sink`: `AdviseSink` takes the probe of event 116 as well (not counted in `advise_count`).
+            #[cfg(feature = "timing")]
+            takes_edit_sink: Cell<bool>,
+            #[cfg(feature = "timing")]
+            edit_sink: RefCell<Option<(u32, windows::Win32::UI::TextServices::ITfTextEditSink)>>,
+            /// What `InWriteSession` says; `None`: it fails.
+            #[cfg(feature = "timing")]
+            in_write: Cell<Option<bool>>,
         }
 
         impl MockContext {
@@ -12559,6 +12740,12 @@ mod tests {
                     queued_writes: RefCell::new(Vec::new()),
                     before_return: RefCell::new(None),
                     attr_prop: RefCell::new(None),
+                    #[cfg(feature = "timing")]
+                    takes_edit_sink: Cell::new(false),
+                    #[cfg(feature = "timing")]
+                    edit_sink: RefCell::new(None),
+                    #[cfg(feature = "timing")]
+                    in_write: Cell::new(None),
                 }
             }
 
@@ -12603,6 +12790,13 @@ mod tests {
                 if riid.is_null() {
                     return Err(Error::from(E_INVALIDARG));
                 }
+                #[cfg(feature = "timing")]
+                // SAFETY: as below.
+                if self.takes_edit_sink.get() && unsafe { *riid } == windows::Win32::UI::TextServices::ITfTextEditSink::IID {
+                    let cookie = self.next_cookie.replace(self.next_cookie.get() + 1);
+                    *self.edit_sink.borrow_mut() = Some((cookie, punk.ok()?.cast()?));
+                    return Ok(cookie);
+                }
                 // SAFETY: caller passes valid GUID pointer in test.
                 if unsafe { *riid } != ITfTextLayoutSink::IID {
                     return Err(Error::from(E_NOINTERFACE));
@@ -12616,6 +12810,12 @@ mod tests {
             }
 
             fn UnadviseSink(&self, dwcookie: u32) -> Result<()> {
+                #[cfg(feature = "timing")]
+                if self.edit_sink.borrow().as_ref().is_some_and(|(c, _)| *c == dwcookie) {
+                    let gone = self.edit_sink.borrow_mut().take();
+                    drop(gone);
+                    return Ok(());
+                }
                 let mut sinks = self.sinks.borrow_mut();
                 if let Some(pos) = sinks.iter().position(|(c, _)| *c == dwcookie) {
                     sinks.remove(pos);
@@ -12713,6 +12913,10 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn InWriteSession(&self, _tid: u32) -> Result<BOOL> {
+                #[cfg(feature = "timing")]
+                if let Some(own) = self.in_write.get() {
+                    return Ok(own.into());
+                }
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetSelection(&self, _ec: u32, _ulindex: u32, ulcount: u32, pselection: *mut TF_SELECTION, pcfetched: *mut u32) -> Result<()> {
@@ -17668,6 +17872,188 @@ mod tests {
             })
             .join()
             .expect("Thread B join");
+        }
+
+        /// Events 110-112 and 114-116 (docs/spec/windows-tip.md §5.8). The test process has no timing file: `doc::trace::LINES` has the lines.
+        #[cfg(feature = "timing")]
+        mod timing_events {
+            use super::*;
+            use crate::timing::{session_failure, session_origin, session_site};
+            use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
+
+            /// The lines of `event` since the last call; the others are dropped.
+            fn lines(event: u32) -> Vec<(u64, u64)> {
+                doc::trace::LINES.with(|l| l.take()).into_iter().filter(|(e, ..)| *e == event).map(|(_, a, b)| (a, b)).collect()
+            }
+
+            fn hr(e: HRESULT) -> u64 {
+                u64::from(e.0 as u32)
+            }
+
+            fn context() -> (ComObject<MockContext>, ITfContext) {
+                let obj = ComObject::new(MockContext::new(ComObject::new(MockDocMgr).to_interface()));
+                let ctx = obj.to_interface();
+                (obj, ctx)
+            }
+
+            fn composition(ctx: &ITfContext) -> Comp {
+                let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+                Comp { composition: ComObject::new(MockComposition { range }).to_interface(), ctx: ctx.clone() }
+            }
+
+            #[test]
+            fn a_refusal_and_a_job_that_failed_are_told_apart() {
+                let (obj, ctx) = context();
+                let ask = |r: fn() -> Result<()>| doc::request_at(session_site::KEY_DOWN, &ctx, 1, doc::SYNC_WRITE, move |_| r());
+                let failed = |how| timing::pack_session_failed(session_site::KEY_DOWN, session_origin::KEY_DOWN, how);
+                let _from = doc::trace::from(session_origin::KEY_DOWN);
+                let _ = lines(0);
+
+                assert!(ask(|| Ok(())).is_err(), "the stand-in runs nothing");
+                assert_eq!(lines(timing::EV_SESSION_FAILED), [(failed(session_failure::NOT_RUN), hr(E_NOTIMPL))]);
+
+                obj.sync_write_invoke.set(Some(7));
+                assert!(ask(|| Ok(())).is_ok());
+                assert_eq!(lines(timing::EV_SESSION_FAILED), []);
+                assert_eq!(ask(|| Err(Error::from(E_OUTOFMEMORY))).unwrap_err().code(), E_OUTOFMEMORY);
+                assert_eq!(lines(timing::EV_SESSION_FAILED), [(failed(session_failure::JOB_FAILED), hr(E_OUTOFMEMORY))]);
+                assert_eq!(ask(|| panic!("a job")).unwrap_err().code(), E_FAIL);
+                assert_eq!(lines(timing::EV_SESSION_FAILED), [(failed(session_failure::JOB_FAILED), hr(E_FAIL))]);
+            }
+
+            #[test]
+            fn a_queued_session_says_when_it_ran_and_reports_its_own_failure() {
+                let (obj, ctx) = context();
+                obj.async_read_mode.set(AsyncReadMode::Queue);
+                let _ = lines(0);
+                {
+                    let _from = doc::trace::from(session_origin::TIMER);
+                    for r in [Ok(()), Err(Error::from(E_OUTOFMEMORY))] {
+                        doc::request_at(session_site::POLL, &ctx, 1, doc::ASYNC_READ, move |_| r).unwrap();
+                    }
+                }
+                assert!(doc::trace::LINES.with(|l| l.take()).iter().all(|(e, ..)| *e == timing::EV_SESSION_TALLY), "queued: nothing to say yet");
+
+                assert!(obj.run_next_queued_read(7));
+                let ran = doc::trace::LINES.with(|l| l.take());
+                assert!(matches!(ran[..], [(timing::EV_SESSION_LATE, asked, started)] if asked <= started), "{ran:?}");
+                assert!(obj.run_next_queued_read(7));
+                // The origin is the one it was asked from.
+                let failed = timing::pack_session_failed(session_site::POLL, session_origin::TIMER, session_failure::JOB_FAILED);
+                assert_eq!(lines(timing::EV_SESSION_FAILED), [(failed, hr(E_OUTOFMEMORY))]);
+
+                // One that the app runs at once is not late.
+                obj.async_read_mode.set(AsyncReadMode::SyncInvoke(7));
+                doc::request_at(session_site::POLL, &ctx, 1, doc::ASYNC_READ, |_| Ok(())).unwrap();
+                assert_eq!(lines(timing::EV_SESSION_LATE), []);
+            }
+
+            #[test]
+            fn a_focus_move_names_documents_by_number_and_says_what_became_of_the_composition() {
+                const NUMBER: u64 = 0xFF;
+                let rig = ModeRig::new();
+                let _ = lines(0);
+                let a = rig.focused_doc();
+                let first = lines(timing::EV_FOCUS_MOVE);
+                assert_eq!(first.len(), 1);
+                let number = first[0].1;
+                assert!(number != 0 && number <= NUMBER, "no other document, no top context, no composition: {number:x}");
+
+                let (_obj, ctx) = context();
+                *rig.svc.comp.borrow_mut() = Some(composition(&ctx));
+                let flags = |b: u32| 1u64 << b;
+                rig.set_focus(None, Some(&a));
+                assert_eq!(lines(timing::EV_FOCUS_MOVE).iter().map(|l| l.1).collect::<Vec<_>>(), [number << 8 | number << 16 | flags(27) | flags(30)], "the wait starts");
+                // The stand-in document has no top context: the composition is not known to be there, and ends.
+                rig.set_focus(Some(&a), None);
+                assert_eq!(lines(timing::EV_FOCUS_MOVE).iter().map(|l| l.1).collect::<Vec<_>>(), [number | number << 16 | flags(27) | flags(29)], "back, not kept");
+                assert!(rig.svc.comp.borrow().is_none());
+
+                rig.svc.OnUninitDocumentMgr(Ref::from(&Some(a.clone()))).unwrap();
+                rig.set_focus(Some(&a), None);
+                let again = lines(timing::EV_FOCUS_MOVE)[0].1;
+                assert!(again != 0 && again != number && again <= NUMBER, "the same address after the document went away is another document");
+            }
+
+            #[test]
+            fn only_the_end_of_our_own_composition_is_written_down() {
+                let (_obj, ctx) = context();
+                let svc = ComObject::new(TextService::new());
+                svc.active.set(true);
+                svc.was_activated.set(true);
+                let (ours, other) = (composition(&ctx), composition(&ctx));
+                *svc.comp.borrow_mut() = Some(ours.clone());
+                svc.null_focus_since_ms.set(Some(1));
+                let _ = lines(0);
+                svc.composition_terminated(7, Ref::from(&Some(other.composition))).unwrap();
+                assert_eq!(lines(timing::EV_COMP_TERMINATED), []);
+                svc.composition_terminated(7, Ref::from(&Some(ours.composition))).unwrap();
+                assert_eq!(lines(timing::EV_COMP_TERMINATED).iter().map(|l| l.1).collect::<Vec<_>>(), [2], "text left, waiting for the focus");
+                svc.deactivate().unwrap();
+            }
+
+            #[test]
+            fn the_edit_probe_comes_and_goes_with_the_layout_sink_and_keeps_nothing_alive() {
+                let (obj, ctx) = context();
+                let svc = ComObject::new(TextService::new());
+                let dropped = Rc::new(Cell::new(false));
+                *svc.drop_flag.borrow_mut() = Some(dropped.clone());
+                svc.active.set(true);
+                svc.was_activated.set(true);
+                let edit = |from: u64| {
+                    let sink = obj.edit_sink.borrow().as_ref().map(|(_, s)| s.clone()).expect("the probe is on");
+                    let _from = doc::trace::from(from);
+                    // SAFETY: a live sink and context; no record.
+                    unsafe { sink.OnEndEdit(&ctx, 7, None) }.unwrap();
+                };
+                let compose = |c: Comp| {
+                    *svc.comp.borrow_mut() = Some(c);
+                    svc.sync_layout_sink_for_comp();
+                };
+
+                // A context that refuses the probe keeps the layout sink.
+                compose(composition(&ctx));
+                assert!(obj.edit_sink.borrow().is_none() && svc.edit_probe.borrow().is_none());
+                assert_eq!(obj.advise_count.get(), 1);
+                svc.end_own_composition();
+
+                obj.takes_edit_sink.set(true);
+                compose(composition(&ctx));
+                let _ = lines(0);
+                obj.in_write.set(Some(true));
+                edit(session_origin::KEY_DOWN);
+                obj.in_write.set(None);
+                edit(session_origin::KEY_DOWN);
+                assert_eq!(lines(timing::EV_END_EDIT), [], "our own, and what cannot be asked, are only counted");
+
+                obj.in_write.set(Some(false));
+                edit(session_origin::KEY_DOWN);
+                edit(session_origin::OTHER);
+                let time = !(0xFFFFu64 << 8);
+                assert_eq!(lines(timing::EV_END_EDIT).iter().map(|l| l.1 & time).collect::<Vec<_>>(), [0b10_1000, 0b00_1000], "with a composition; the first inside a key");
+
+                // The next composition of the same context has the same probe.
+                let cookie = obj.edit_sink.borrow().as_ref().map(|(c, _)| *c);
+                compose(composition(&ctx));
+                assert_eq!(obj.edit_sink.borrow().as_ref().map(|(c, _)| *c), cookie);
+
+                svc.end_own_composition();
+                assert!(obj.edit_sink.borrow().is_none() && svc.edit_probe.borrow().is_none());
+                assert_eq!(lines(timing::EV_END_EDIT).iter().map(|l| l.1 & time).collect::<Vec<_>>(), [1 | 2 << 24], "two of our own, written when the probe goes");
+
+                // Ended inside a session: off with the layout sink, from its timer.
+                let c = composition(&ctx);
+                compose(c.clone());
+                svc.composition_terminated(7, Ref::from(&Some(c.composition))).unwrap();
+                pump_thread_timers_until(|| obj.edit_sink.borrow().is_none(), 1000);
+                assert!(obj.edit_sink.borrow().is_none());
+
+                compose(composition(&ctx));
+                svc.deactivate().unwrap();
+                assert!(obj.edit_sink.borrow().is_none() && obj.sinks.borrow().is_empty());
+                drop(svc);
+                assert!(dropped.get(), "the probe holds no text service");
+            }
         }
     }
 }

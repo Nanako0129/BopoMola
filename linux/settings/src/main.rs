@@ -23,6 +23,8 @@ use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
 
+mod inspect;
+mod reading_keys;
 mod user_words;
 
 const APP_ID: &str = "dev.bopomola.Settings";
@@ -528,8 +530,50 @@ struct Ctx {
     diag_dialog: RefCell<Option<gtk::Window>>,
     /// Top status row on the `選字記憶` page updated asynchronously by `refresh_learning_status`.
     status_row: RefCell<Option<adw::ActionRow>>,
+    /// Shared subpage transition guard coordinating `自訂詞` and `詞彙排序查詢` on `win`.
+    subpages: Rc<Subpages>,
     refresh: RefCell<Vec<Refresh>>,
     monitor: RefCell<Option<gio::FileMonitor>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubpageKind {
+    UserWords,
+    Inspect,
+}
+
+#[derive(Default)]
+pub(crate) struct Subpages {
+    slot: RefCell<sf::user_words::SubpageSlot<SubpageKind>>,
+    openers: RefCell<Vec<(SubpageKind, Rc<dyn Fn()>)>>,
+}
+
+impl Subpages {
+    pub(crate) fn register(&self, kind: SubpageKind, open: impl Fn() + 'static) {
+        self.openers.borrow_mut().push((kind, Rc::new(open)));
+    }
+
+    pub(crate) fn try_open(&self, kind: SubpageKind) -> bool {
+        self.slot.borrow_mut().open(kind)
+    }
+
+    pub(crate) fn close(&self, kind: SubpageKind) {
+        self.slot.borrow_mut().close(kind);
+    }
+
+    pub(crate) fn left(self: &Rc<Self>, kind: SubpageKind) {
+        if let Some(next) = self.slot.borrow_mut().left(kind) {
+            let me = self.clone();
+            glib::idle_add_local_once(move || me.dispatch(next));
+        }
+    }
+
+    fn dispatch(&self, kind: SubpageKind) {
+        let opener = self.openers.borrow().iter().find(|(k, _)| *k == kind).map(|(_, f)| f.clone());
+        if let Some(f) = opener {
+            f();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -890,6 +934,7 @@ fn build(app: &adw::Application) {
         clear_dialog: RefCell::new(None),
         diag_dialog: RefCell::new(None),
         status_row: RefCell::new(None),
+        subpages: Rc::default(),
         refresh: RefCell::new(Vec::new()),
         monitor: RefCell::new(None),
     });
@@ -1322,10 +1367,10 @@ fn build(app: &adw::Application) {
     info(&r, ENGLISH_RAW_PREEDIT_NOTE);
     let r = cx.switch(&g, "Shift＋字母開始的英文，首字母用小寫", ws::VAL_ENGLISH_LOWER_FIRST, |s| s.english_lower_first);
     info(&r, ENGLISH_LOWER_FIRST_NOTE);
-    let r = cx.switch(&g, "快打時鍵序顛倒不當英文", ws::VAL_ENGLISH_REVERSAL_GUARD, |s| s.english_reversal_guard);
-    info(&r, "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。");
     let r = cx.switch(&g, "依按鍵順序判斷英文", ws::VAL_ENGLISH_KEY_ORDER, |s| s.english_key_order);
     info(&r, "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。");
+    let r = cx.switch(&g, "快打時鍵序顛倒不當英文", ws::VAL_ENGLISH_REVERSAL_GUARD, |s| s.english_reversal_guard);
+    info(&r, "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。");
     let r = cx.switch(&g, "重複打同一個位置算英文", ws::VAL_ENGLISH_OVERWRITE, |s| s.english_overwrite);
     info(&r, "ok、rust、gta6 這類字要靠它。開了之後，用重打同一個位置來改錯的注音也會變成英文（馬上按 Esc 變回注音）。");
     let r = cx.switch(&g, "單按 Shift 切換中英", ws::VAL_SHIFT_TOGGLE, |s| s.shift_toggle);
@@ -1420,6 +1465,8 @@ fn build(app: &adw::Application) {
     g.add(&r);
     // 自訂詞: how many there are, and the list behind the button (docs/spec/user-words.md §6).
     g.add(&user_words::row(&cx));
+    // 詞彙排序查詢: read-only homophone ranking inspector (docs/spec/linux.md §10.2).
+    g.add(&inspect::row(&cx));
 
     // 診斷: toggle + modal diagnostic preview and `clear_gen`-verified clipboard copy (`SEC-02`, `SEC-03`).
     let p = page(&win, "診斷", "utilities-terminal-symbolic");

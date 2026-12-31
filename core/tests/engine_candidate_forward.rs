@@ -167,7 +167,20 @@ fn an_open_window_keeps_the_range_it_opened_with() {
         let picked = kk(&mut e, KeyKind::Enter);
         let mut want = eng(None, Some(on), false);
         opened(&mut want, 2, KeyKind::Space);
-        assert!(picked == kk(&mut want, KeyKind::Enter), "the pick follows the range the window opened with");
+        let want_picked = kk(&mut want, KeyKind::Enter);
+        assert!(
+            picked.handled == want_picked.handled
+                && picked.commit == want_picked.commit
+                && picked.preedit == want_picked.preedit
+                && picked.cursor_utf16 == want_picked.cursor_utf16
+                && picked.candidates == want_picked.candidates
+                && picked.selected == want_picked.selected,
+            "the pick follows the range the window opened with (on={on})",
+        );
+        // Once the window closes, `active_span` reflects the new `candidate_forward` setting:
+        // - `on = false` -> cursor stayed at 2 (`他很|喜歡`), now `!on = true` highlights `喜歡` (2, 2);
+        // - `on = true` -> cursor moved to 4 (`他很喜歡|`), now `!on = false` highlights `喜歡` (2, 2).
+        assert!((picked.active_span_utf16_start, picked.active_span_utf16_len) == (2, 2));
     }
 }
 
@@ -182,4 +195,67 @@ fn key_scheme_1_ignores_it() {
             b.reset(ResetMode::Discard);
         }
     }
+}
+
+#[test]
+fn closed_active_span_aligns_with_forward_selection_target() {
+    // `他很喜歡` decodes as two 2-char words: `他很` [0..2) and `喜歡` [2..4).
+    // Expected closed-state `active_span` by `back` (left presses from end, so cursor = 4 - back):
+    // - forward (`scheme 1`, or `candidate_forward = true` under scheme 0/2):
+    //   cursor 0 (`|他很喜歡`) -> (0, 2), cursor 1 (`他|很喜歡`) -> (0, 2),
+    //   cursor 2 (`他很|喜歡`) -> (2, 2), cursor 3 (`他很喜|歡`) -> (2, 2),
+    //   cursor 4 (`他很喜歡|`) -> (2, 2).
+    // - backward (`scheme 0/2`, `candidate_forward = false`):
+    //   cursor 0 -> (0, 2), cursor 1 -> (0, 2), cursor 2 -> (0, 2), cursor 3 -> (2, 2), cursor 4 -> (2, 2).
+    let forward_want = [(0, (2, 2)), (1, (2, 2)), (2, (2, 2)), (3, (0, 2)), (4, (0, 2))];
+    let backward_want = [(0, (2, 2)), (1, (2, 2)), (2, (0, 2)), (3, (0, 2)), (4, (0, 2))];
+
+    for (scheme, forward, want) in [
+        (Some(1), None, forward_want),
+        (None, Some(true), forward_want),
+        (Some(2), Some(true), forward_want),
+        (None, Some(false), backward_want),
+        (Some(2), Some(false), backward_want),
+    ] {
+        for (back, expected) in want {
+            let mut e = eng(scheme, forward, false);
+            let mut o = typ(&mut e, SENTENCE);
+            for _ in 0..back {
+                o = kk(&mut e, KeyKind::Left);
+            }
+            assert!(
+                o.selected.is_none() && (o.active_span_utf16_start, o.active_span_utf16_len) == expected,
+                "scheme={scheme:?} forward={forward:?} back={back}: got ({}, {}), want {expected:?}",
+                o.active_span_utf16_start,
+                o.active_span_utf16_len,
+            );
+        }
+    }
+
+    // Punctuation boundary under forward selection: `他很，喜歡` -> `[他很](0..2) [，](2..3) [喜歡](3..5)`.
+    let mut e = eng(None, Some(true), false);
+    typ(&mut e, "w8 cp3");
+    k(&mut e, Key::ch(',', MOD_SHIFT));
+    typ(&mut e, "vu3cj0 ");
+    // cursor 5 (`他很，喜歡|`) -> `喜歡` (3, 2)
+    // cursor 3 (`他很，|喜歡`) -> `喜歡` (3, 2)
+    // cursor 2 (`他很|，喜歡`) -> `，` (2, 1)
+    // cursor 1 (`他|很，喜歡`) -> `他很` (0, 2)
+    let mut cur = kk(&mut e, KeyKind::Left); // cursor 4
+    assert!((cur.active_span_utf16_start, cur.active_span_utf16_len) == (3, 2));
+    cur = kk(&mut e, KeyKind::Left); // cursor 3 (`他很，|喜歡`)
+    assert!((cur.active_span_utf16_start, cur.active_span_utf16_len) == (3, 2));
+    cur = kk(&mut e, KeyKind::Left); // cursor 2 (`他很|，喜歡`)
+    assert!((cur.active_span_utf16_start, cur.active_span_utf16_len) == (2, 1));
+    cur = kk(&mut e, KeyKind::Left); // cursor 1 (`他|很，喜歡`)
+    assert!((cur.active_span_utf16_start, cur.active_span_utf16_len) == (0, 2));
+
+    // Toggling `set_candidate_forward` while closed updates `active_span` immediately in the snapshot.
+    let mut t = eng(None, Some(false), false);
+    typ(&mut t, SENTENCE);
+    lefts(&mut t, 2); // `他很|喜歡`
+    let snap_on = t.set_candidate_forward(true).unwrap();
+    assert!((snap_on.active_span_utf16_start, snap_on.active_span_utf16_len) == (2, 2));
+    let snap_off = t.set_candidate_forward(false).unwrap();
+    assert!((snap_off.active_span_utf16_start, snap_off.active_span_utf16_len) == (0, 2));
 }

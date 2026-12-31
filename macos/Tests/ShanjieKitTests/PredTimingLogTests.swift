@@ -2,8 +2,10 @@ import Foundation
 import XCTest
 @testable import ShanjieKit
 
+#if DEBUG || SHANJIE_TIMING
 /// docs/spec/macos-shell.md §14.4, §14.5: what the timing log of the prediction row must not write, and how it opens its file. The tests are built with `DEBUG`,
-/// which has the log; that a shipped build has none is checked on the executable by scripts/build-app.sh.
+/// which has the log. A release build of the tests, for the benchmarks, has none and leaves these out; that a shipped build has none is checked on the
+/// executable by scripts/build-app.sh.
 @MainActor
 final class PredTimingLogTests: XCTestCase {
     private var dir: URL!
@@ -234,3 +236,4 @@ final class PredTimingLogTests: XCTestCase {
         XCTAssertNotNil(PredTimingLog.ownPreference(key, application: kCFPreferencesAnyApplication), "premise: \(key) is there")
     }
 }
+#endif

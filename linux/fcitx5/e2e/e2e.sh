@@ -23,7 +23,8 @@ chmod 700 "$T/run"
 cp "$SO" "$T/addons/libbopomola.so"
 cp "$ROOT/linux/fcitx5/data/bopomola-addon.conf" "$T/data/fcitx5/addon/bopomola.conf"
 cp "$ROOT/linux/fcitx5/data/bopomola-im.conf" "$T/data/fcitx5/inputmethod/bopomola.conf"
-# One group whose only (and so inactive-state) input method is this addon's: every new input context types with it.
+# One group whose first (and so inactive-state) input method is this addon's: every new input context types with it. The second one is there
+# to be switched to.
 cat >| "$T/config/fcitx5/profile" <<'PROFILE'
 [Groups/0]
 Name=Default
@@ -32,6 +33,10 @@ DefaultIM=bopomola
 
 [Groups/0/Items/0]
 Name=bopomola
+Layout=
+
+[Groups/0/Items/1]
+Name=keyboard-us
 Layout=
 
 [GroupOrder]

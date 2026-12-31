@@ -211,7 +211,11 @@ impl Drop for Fake {
 fn frame(s: &mut UnixStream) -> Option<(u64, ClientMsg)> {
     let mut head = [0u8; 4];
     s.read_exact(&mut head).ok()?;
-    let mut f = vec![0u8; proto::frame_len(head)?];
+    let n = u32::from_le_bytes(head) as usize;
+    if !(proto::HEADER_LEN..=proto::MAX_IMPORT_FRAME_LEN).contains(&n) {
+        return None;
+    }
+    let mut f = Zeroed::new(vec![0u8; n]);
     f[..4].copy_from_slice(&head);
     s.read_exact(&mut f[4..]).ok()?;
     proto::decode_client(&f)
@@ -747,6 +751,7 @@ fn run(job: Job, core: &mut Core, line: Line) -> Done {
             };
             Got::Changed(code, list(core))
         }
+        What::Add(_) | What::LookInto(..) | What::LookAgain(..) | What::Import(..) => unreachable!("covered by real-socket import tests"),
     };
     Done { id: job.id, got }
 }
@@ -1815,6 +1820,153 @@ fn the_page_is_opened_again_when_the_old_one_is_off_the_window() {
     assert!(!s.left());
 }
 
+#[test]
+fn subpage_slot_defers_cross_subpage_open_until_old_page_leaves() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Kind {
+        UserWords,
+        Inspect,
+    }
+    let mut slot = SubpageSlot::<Kind>::default();
+    assert!(slot.open(Kind::UserWords));
+    // Cannot open another subpage while UserWords is active.
+    assert!(!slot.open(Kind::Inspect));
+    // UserWords starts sliding out; clicking Inspect defers it rather than presenting immediately.
+    slot.close(Kind::UserWords);
+    assert!(!slot.open(Kind::Inspect));
+    // Spurious `left` for the non-leaving kind changes nothing.
+    assert_eq!(slot.left(Kind::Inspect), None);
+    // When UserWords finishes leaving, Inspect is returned as the deferred target.
+    assert_eq!(slot.left(Kind::UserWords), Some(Kind::Inspect));
+    assert!(slot.open(Kind::Inspect));
+    // Reverse direction: Inspect closes, UserWords requested during slide-out opens after Inspect leaves.
+    slot.close(Kind::Inspect);
+    assert!(!slot.open(Kind::UserWords));
+    assert_eq!(slot.left(Kind::Inspect), Some(Kind::UserWords));
+    assert!(slot.open(Kind::UserWords));
+    // Same-page rapid re-open and latest-click-wins while leaving.
+    slot.close(Kind::UserWords);
+    assert!(!slot.open(Kind::UserWords));
+    assert!(!slot.open(Kind::Inspect));
+    assert_eq!(slot.left(Kind::UserWords), Some(Kind::Inspect));
+    // Direct window close without `close()` clears active without returning a deferred open.
+    assert!(slot.open(Kind::Inspect));
+    assert_eq!(slot.left(Kind::Inspect), None);
+    assert!(slot.open(Kind::UserWords));
+}
+
+#[test]
+fn inspect_prefers_user_words_holder_even_when_learning_unavailable() {
+    use shanjie_win_proto::inspect::{InspectCandidate, InspectGroup, InspectReadingResult, CTX_NONE, DONE, SRC_BASE};
+
+    fn spawn_inspect_mock(path: PathBuf, user_words_state: u8, tag: &'static str) -> (Arc<AtomicBool>, JoinHandle<()>) {
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let Some((seq, msg)) = read_client_msg(&mut s) else { continue };
+                        let mut cfg = ClientConfig::default();
+                        // Both sockets report learning unavailable (e.g., lock holder failed learning_open).
+                        cfg.learning_status_flags = proto::LEARNING_STATUS_UNAVAILABLE;
+                        if matches!(msg, ClientMsg::Hello { .. }) {
+                            write_server_msg(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: cfg });
+                        } else {
+                            continue;
+                        }
+                        let Some((seq2, msg2)) = read_client_msg(&mut s) else { continue };
+                        let reply = match msg2 {
+                            ClientMsg::ListUserWords { .. } => ServerMsg::UserWords(UserWords {
+                                status: Status { state: user_words_state, ..Status::default() },
+                                items: Vec::new(),
+                            }),
+                            ClientMsg::InspectReading { .. } => ServerMsg::InspectReadingResult(InspectReadingResult {
+                                code: DONE,
+                                learning_read: true,
+                                learning_unavailable: true,
+                                truncated: false,
+                                groups: vec![InspectGroup {
+                                    reading: w(tag),
+                                    candidates: vec![InspectCandidate {
+                                        word: w(tag),
+                                        rank: 1,
+                                        source: SRC_BASE,
+                                        rule_flags: 0,
+                                        context_match: CTX_NONE,
+                                        base_score: -1.0,
+                                        effective_score: -1.0,
+                                        learned_weight: 0.0,
+                                        last_used_day: 0,
+                                    }],
+                                }],
+                            }),
+                            _ => continue,
+                        };
+                        write_server_msg(&mut s, seq2, &reply);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (stop, handle)
+    }
+
+    fn read_client_msg(s: &mut UnixStream) -> Option<(u64, ClientMsg)> {
+        let mut len_b = [0u8; 4];
+        s.read_exact(&mut len_b).ok()?;
+        let len = u32::from_le_bytes(len_b) as usize;
+        let mut buf = vec![0u8; len];
+        buf[..4].copy_from_slice(&len_b);
+        s.read_exact(&mut buf[4..]).ok()?;
+        proto::decode_client(&buf)
+    }
+
+    fn write_server_msg(s: &mut UnixStream, seq: u64, m: &ServerMsg) {
+        let f = proto::encode_server(seq, m).unwrap();
+        let _ = s.write_all(&f);
+    }
+
+    // 1. ibus.sock (index 0) is STATE_CLOSED; engine.sock (index 1) holds user words (STATE_READY),
+    //    even though BOTH report LEARNING_STATUS_UNAVAILABLE. `inspect` must choose engine.sock.
+    let dir = scratch("inspect-holder");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_dir = dir.join("bopomola");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (s0, h0) = spawn_inspect_mock(sock_dir.join("ibus.sock"), STATE_CLOSED, "from-ibus");
+    let (s1, h1) = spawn_inspect_mock(sock_dir.join("engine.sock"), STATE_READY, "from-holder");
+    let env = Env::new(Some(dir.as_os_str()), None, None, euid());
+    let res = env.inspect("測試".as_bytes(), b"").expect("inspect succeeds");
+    assert_eq!(res.groups[0].reading, w("from-holder"));
+    s0.store(true, Ordering::Relaxed);
+    s1.store(true, Ordering::Relaxed);
+    let _ = h0.join();
+    let _ = h1.join();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. When NO socket holds the lock (only STATE_CLOSED reachable), fallback still answers.
+    let dir2 = scratch("inspect-fallback");
+    std::fs::set_permissions(&dir2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_dir2 = dir2.join("bopomola");
+    std::fs::create_dir_all(&sock_dir2).unwrap();
+    std::fs::set_permissions(&sock_dir2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (s2, h2) = spawn_inspect_mock(sock_dir2.join("ibus.sock"), STATE_CLOSED, "from-fallback");
+    let env2 = Env::new(Some(dir2.as_os_str()), None, None, euid());
+    let res2 = env2.inspect("測試".as_bytes(), b"").expect("fallback succeeds");
+    assert_eq!(res2.groups[0].reading, w("from-fallback"));
+    s2.store(true, Ordering::Relaxed);
+    let _ = h2.join();
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
 // ---- the texts ----
 
 const SPEC: &str = include_str!("../../../docs/spec/user-words.md");
@@ -1858,7 +2010,6 @@ fn the_texts_are_those_of_the_spec() {
     ] {
         assert_eq!(cell(name, 1), text, "{name}");
     }
-    assert!(rows.iter().any(|r| r[..] == ["說明", text::PINYIN_NOTE]));
     assert!(SPEC.contains(&format!("第一層只有名稱、§6.3 的數量與「{}」", text::MANAGE)));
     let label = Desk::opened(Core::new(&["閱心"])).word("閱心").remove_label();
     assert_eq!(cell("每一列的移除", 1), format!("{}（那一列的詞）", *label));
@@ -1904,10 +2055,10 @@ fn every_status_is_shown_as_the_table_has_it() {
                 assert!(d.m.view() == Some(v.clone()) && d.m.summary() == v.summary && d.m.rows().len() == n);
                 // An empty list says how to add a word with the settings of the moment.
                 for (layout, user_word_marking, add) in [
-                    (0, 1, "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Enter 加入。"),
-                    (1, 2, "還沒有自訂詞。要用圈選加入，請先打開「圈選加詞」。"),
-                    (2, 1, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
-                    (3, 2, "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"),
+                    (0, 1, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Enter 加入。"),
+                    (1, 2, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；打開「圈選加詞」後，組字時也能圈選加入。"),
+                    (2, 1, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"),
+                    (3, 2, "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案（雙拼與漢語拼音不能圈選加詞）。"),
                 ] {
                     let want = v.empty.filter(|_| n == 0).map(|t| if t == "還沒有自訂詞。" { add } else { t });
                     assert_eq!(d.m.placeholder(&Settings { layout, user_word_marking, ..Settings::default() }), want);
@@ -1928,4 +2079,297 @@ fn every_status_is_shown_as_the_table_has_it() {
         }
     }
     assert_eq!((seen, ways), (1 + 5 + 6 * 5, 4));
+}
+
+#[test]
+fn manual_add_preview_commit_cancel_and_dual_socket_holder_routing() {
+    use shanjie_win_proto::user_words::{
+        IMPORT_COLS_AUTO, IMPORT_COLS_READING_WORD, IMPORT_COLS_WORD_READING, IMPORT_FORMAT_AUTO, IMPORT_FORMAT_CSV, IMPORT_FORMAT_TSV,
+        IMPORT_FULL, IMPORT_NOT_NOW, ROW_BAD_READING, ROW_BAD_WORD,
+    };
+
+    let rt = scratch("import-dual");
+
+    // Two engines: ibus.sock has STATE_CLOSED (no engine.lock), engine.sock holds the file (STATE_READY).
+    let core_holder = Arc::new(Mutex::new(Core::new(&["既有"])));
+    let import_calls_ibus = Arc::new(Mutex::new(0usize));
+    let import_calls_eng = Arc::new(Mutex::new(Vec::<(u8, u8, bool)>::new()));
+    let next_import_reply: Arc<Mutex<VecDeque<Reply>>> = Arc::new(Mutex::new(VecDeque::new()));
+
+    let ibus_calls_c = import_calls_ibus.clone();
+    let _ibus = Fake::new(
+        &rt,
+        "ibus.sock",
+        Greeting::Welcome,
+        move |m| match m {
+            ClientMsg::ListUserWords { .. } => Reply::Say(ServerMsg::UserWords(UserWords {
+                status: Status { state: STATE_CLOSED, ..Status::default() },
+                items: Vec::new(),
+            })),
+            ClientMsg::ImportUserWords { .. } => {
+                *ibus_calls_c.lock().unwrap() += 1;
+                Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult::failed(IMPORT_UNAVAILABLE)))
+            }
+            _ => Reply::Close,
+        },
+    );
+
+    let holder_c = core_holder.clone();
+    let eng_calls_c = import_calls_eng.clone();
+    let next_c = next_import_reply.clone();
+    let _eng = Fake::new(
+        &rt,
+        "engine.sock",
+        Greeting::Welcome,
+        move |m| match m {
+            ClientMsg::ImportUserWords { format, col_order, dry_run, data } => {
+                eng_calls_c.lock().unwrap().push((*format, *col_order, *dry_run));
+                if let Some(r) = next_c.lock().unwrap().pop_front() {
+                    return r;
+                }
+                let text = std::str::from_utf8(data).unwrap_or("");
+                if !*dry_run && text == "ㄩㄝˋ ㄒㄧㄣ\t閱心" {
+                    holder_c.lock().unwrap().add("閱心");
+                    return Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+                        code: 0,
+                        valid_new: 1,
+                        duplicate: 0,
+                        invalid: 0,
+                        over_cap: 0,
+                        applied: true,
+                        errors: Vec::new(),
+                    }));
+                }
+                Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+                    code: 0,
+                    valid_new: 2,
+                    duplicate: 1,
+                    invalid: 1,
+                    over_cap: 0,
+                    applied: !*dry_run,
+                    errors: vec![(3, ROW_BAD_READING)],
+                }))
+            }
+            other => Reply::Say(holder_c.lock().unwrap().answer(other)),
+        },
+    );
+
+    let env = Env { runtime_dir: Some(rt.as_os_str().to_owned()), data_home: None, home: None, uid: euid(), root: false, wait: WAIT };
+    let mut m = Model::default();
+    let job = m.open().unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert!(m.can_add());
+
+    // Manual single-word add: empty/blank rejected locally.
+    assert!(m.add_one("  ", "ㄩㄝˋ ㄒㄧㄣ").is_none());
+    assert_eq!(m.said(), Some(text::TYPE_BOTH));
+
+    // Manual single-word add routes to First::Holder (engine.sock, NOT ibus.sock) as 1-row TSV.
+    let job = m.add_one(" 閱心 ", " ㄩㄝˋ\tㄒㄧㄣ\n").unwrap();
+    assert!(!m.can_change(), "mutating add serializes via busy()");
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(*import_calls_ibus.lock().unwrap(), 0);
+    assert!(m.take_added());
+    assert!(!m.take_added());
+    assert_eq!(m.said(), Some("已加入自訂詞。"));
+    assert_eq!(m.rows().len(), 2);
+
+    // Comment/header row (rc=0, valid_new=0, duplicate=0, invalid=0) -> invalid input message.
+    next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult::default())));
+    let job = m.add_one("#comment", "讀音").unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some("請輸入詞和它的注音。"));
+
+    // Privacy gate (5), capacity full (6), and bad word row error (4).
+    for (res, want) in [
+        (ImportUserWordsResult::failed(IMPORT_NOT_NOW), "現在不能加入自訂詞。請先把正在打的字送出或清掉，再試一次。"),
+        (ImportUserWordsResult::failed(IMPORT_FULL), "自訂詞已滿，請先移除幾個。"),
+        (
+            ImportUserWordsResult { code: 0, valid_new: 0, duplicate: 0, invalid: 1, over_cap: 0, applied: false, errors: vec![(1, ROW_BAD_WORD)] },
+            "詞要是 2 到 8 個中文字。",
+        ),
+    ] {
+        next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(res)));
+        let job = m.add_one("閱心", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+        assert!(m.finished(job.run(&env)).is_none());
+        assert_eq!(m.said(), Some(want));
+    }
+
+    // NoAnswer on dry_run=false still unconditionally re-fetches env.list()!
+    core_holder.lock().unwrap().add("遠端新增");
+    next_import_reply.lock().unwrap().push_back(Reply::Close);
+    let job = m.add_one("閱心", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some(text::ADD_UNSURE));
+    assert_eq!(m.rows().len(), 3, "env.list() unconditionally recovered after NoAnswer");
+
+    // CSV/TSV batch import: preview -> re-preview -> cancel (wipes buffer) -> preview -> over_cap disables confirm -> confirm commits and wipes buffer.
+    let file_path = rt.join("batch.tsv");
+    std::fs::write(&file_path, "ㄩㄝˋ ㄒㄧㄣ\t閱心\n").unwrap();
+    let job = m.import_file(file_path.clone()).unwrap();
+    assert!(m.import_state().open && m.import_state().looking && !m.import_state().can_confirm);
+    assert!(m.finished(job.run(&env)).is_none());
+    let st = m.import_state();
+    assert!(st.open && !st.looking && st.has_file && st.can_confirm);
+    assert_eq!(m.import_summary().as_deref(), Some("新增 2　重複 1　無效 1　超出上限 0"));
+    assert_eq!(m.import_errors(), vec!["第 3 行：注音和詞對不起來"]);
+
+    // Re-preview with CSV + WORD_READING.
+    next_import_reply.lock().unwrap().push_back(Reply::Say(ServerMsg::ImportUserWordsResult(ImportUserWordsResult {
+        code: 0,
+        valid_new: 5,
+        duplicate: 0,
+        invalid: 0,
+        over_cap: 2,
+        applied: false,
+        errors: Vec::new(),
+    })));
+    let job = m.import_how(IMPORT_FORMAT_CSV, IMPORT_COLS_WORD_READING).unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    assert!(!m.import_state().can_confirm, "over_cap > 0 disables confirm");
+    assert!(m.import_note().unwrap().contains("還差 2 個位置"));
+    assert!(m.import_confirm().is_none());
+
+    // Cancel wipes buffer.
+    assert!(m.import_cancel().is_none());
+    assert!(!m.import_state().open);
+
+    // Re-open, preview, confirm -> commits and wipes buffer.
+    let _w = Watch::new(&["機密自訂詞"]);
+    let secret_file = rt.join("secret.tsv");
+    std::fs::write(&secret_file, "ㄐㄧ ㄇㄧˋ\t機密自訂詞\n").unwrap();
+    let job = m.import_file(secret_file).unwrap();
+    assert!(m.finished(job.run(&env)).is_none());
+    let job = m.import_confirm().unwrap();
+    assert!(!m.import_state().open, "raw file dropped from Model on confirm");
+    assert!(m.finished(job.run(&env)).is_none());
+    assert_eq!(m.said(), Some("已加入 2 個詞。"));
+    // Verify call formats recorded on engine.sock (holder).
+    let calls = import_calls_eng.lock().unwrap().clone();
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_AUTO && c == IMPORT_COLS_AUTO && dry));
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_CSV && c == IMPORT_COLS_WORD_READING && dry));
+    assert!(calls.iter().any(|&(f, c, dry)| f == IMPORT_FORMAT_TSV && c == IMPORT_COLS_READING_WORD && !dry));
+    drop(_ibus);
+    drop(_eng);
+    drop(import_calls_eng);
+    assert_eq!(freed::seen(), 0);
+    std::fs::remove_dir_all(&rt).unwrap();
+}
+
+#[test]
+fn lost_jobs_for_add_import_and_preview_surface_errors_and_block_silent_leave() {
+    use crate::inspect::{InspectReply, Inspector};
+    use crate::reading_fill::{Fill, FillReply};
+
+    // InspectReply::lost and FillReply::lost regression checks (matching Done::lost).
+    let mut ins = Inspector::new();
+    let j = ins.ask("閱心", "").unwrap();
+    assert!(ins.take(InspectReply::lost(j.id())));
+    assert_eq!(ins.message(), Some(crate::inspect::text::NO_ANSWER));
+
+    let mut fill = Fill::new();
+    fill.seen("閱心", "", false);
+    let fj = fill.ask().unwrap();
+    assert!(!fill.take(FillReply::lost(fj.id())));
+
+    // Done::lost on LookInto (preview) clears `looking`, sets FILE_NO_ANSWER, and keeps the list page intact.
+    let mut d = Desk::opened(Core::new(&["閱心"]));
+    let look_job = d.m.import_file(PathBuf::from("/nonexistent/batch.tsv")).unwrap();
+    assert!(d.m.import_state().open && d.m.import_state().looking);
+    assert!(d.m.finished(Done::lost(look_job.id())).is_none());
+    let st = d.m.import_state();
+    assert!(st.open && !st.looking && !st.can_confirm);
+    assert_eq!(d.m.import_summary().as_deref(), Some(text::FILE_NO_ANSWER));
+    assert!(d.m.has_list(), "lost preview job must not clobber the underlying word list");
+    assert!(d.m.import_cancel().is_none());
+
+    // Done::lost on Add marks unread so pending leave(Exit::Back) does not silently close.
+    let add_job = d.m.add_one("閱新", "ㄩㄝˋ ㄒㄧㄣ").unwrap();
+    assert!(d.m.leave(Exit::Back).is_none());
+    assert!(d.m.is_leaving());
+    assert!(d.m.finished(Done::lost(add_job.id())).is_none());
+    assert!(d.m.take_left().is_none(), "lost Add must keep page open so user sees failure/NoAnswer");
+    assert!(!d.m.is_leaving());
+
+    // Done::lost on Import also marks unread so pending leave(Exit::Close) does not silently close.
+    let mut d2 = Desk::opened(Core::new(&["閱心"]));
+    let rt = scratch("lost-import");
+    let p = rt.join("one.tsv");
+    std::fs::write(&p, "ㄩㄝˋ ㄒㄧㄣ\t閱新\n").unwrap();
+    let preview_job = d2.m.import_file(p).unwrap();
+    let fake_preview = Done {
+        id: preview_job.id(),
+        got: Got::Preview(LookResult {
+            file: Some(Arc::new(Zeroed::new(b"a\tb\n".to_vec()))),
+            found: Ok(ImportUserWordsResult {
+                code: 0,
+                valid_new: 1,
+                duplicate: 0,
+                invalid: 0,
+                over_cap: 0,
+                applied: false,
+                errors: Vec::new(),
+            }),
+        }),
+    };
+    assert!(d2.m.finished(fake_preview).is_none());
+    let imp_job = d2.m.import_confirm().unwrap();
+    assert!(d2.m.leave(Exit::Close).is_none());
+    assert!(d2.m.finished(Done::lost(imp_job.id())).is_none());
+    assert!(d2.m.take_left().is_none(), "lost Import must not silently close window");
+    std::fs::remove_dir_all(&rt).unwrap();
+}
+
+#[test]
+fn said_is_error_distinguishes_errors_from_success_and_preserves_leave() {
+    let mut d = Desk::opened(Core::new(&["甲甲"]));
+    assert!(!d.m.said_is_error());
+
+    // Local validation failure marks `said_is_error` without setting `unread` (leaving stays immediate).
+    assert!(d.m.add_one("  ", "ㄐㄧㄚˇ").is_none());
+    assert_eq!(d.m.said(), Some(text::TYPE_BOTH));
+    assert!(d.m.said_is_error());
+    assert!(!d.m.unread, "validation error must not set unread");
+
+    assert!(d.m.add_one(&"a".repeat(TYPED_MAX_BYTES + 1), "ㄐㄧㄚˇ").is_none());
+    assert_eq!(d.m.said(), Some(text::TYPED_TOO_LONG));
+    assert!(d.m.said_is_error());
+    assert!(!d.m.unread);
+
+    // Operational failure (`fail`) sets both `said_is_error` and `unread`.
+    d.core.codes.push_back(FAILED);
+    d.remove("甲甲");
+    d.settle();
+    assert_eq!(d.m.said(), Some(text::REMOVE_FAILED));
+    assert!(d.m.said_is_error());
+    assert!(d.m.unread);
+
+    // Success (`say`) clears `said_is_error`.
+    let q = d.m.ask_clear().unwrap();
+    d.accept(&q);
+    d.settle();
+    assert_eq!(d.m.said(), Some(text::CLEARED));
+    assert!(!d.m.said_is_error());
+    assert!(!d.m.unread);
+
+    // `ReadFileAgain` returning `STILL_UNAVAILABLE` sets `said_is_error` without blocking an in-flight `leave`.
+    let mut unavail = Core::new(&[]);
+    unavail.status = Status { state: STATE_UNAVAILABLE, reason: REASON_IO, ..unavail.status };
+    let mut d2 = Desk::opened(unavail.clone());
+    assert!(d2.press(Button::ReadFileAgain).is_none());
+    d2.core.codes.push_back(UNAVAILABLE);
+    d2.settle();
+    assert_eq!(d2.m.said(), Some(text::STILL_UNAVAILABLE));
+    assert!(d2.m.said_is_error());
+    assert!(!d2.m.unread, "STILL_UNAVAILABLE must not set unread");
+
+    // In-flight `leave(Exit::Back)` before `ReadFileAgain` finishes still completes cleanly.
+    let mut d3 = Desk::opened(unavail);
+    assert!(d3.press(Button::ReadFileAgain).is_none());
+    d3.leave(Exit::Back);
+    assert!(d3.m.is_leaving());
+    d3.core.codes.push_back(UNAVAILABLE);
+    d3.settle();
+    assert_eq!(d3.m.take_left(), Some(Exit::Back), "in-flight leave must not be blocked by STILL_UNAVAILABLE");
+    assert!(!d3.m.said_is_error(), "leaving resets model state");
 }

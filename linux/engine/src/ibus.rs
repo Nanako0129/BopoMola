@@ -24,6 +24,7 @@ use bopomola_engine::cjk_spacing::{self, LastCharKind};
 use bopomola_engine::done::{self, Done};
 use bopomola_engine::marking::{Marks, When};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
+use bopomola_engine::ordered_props::serve_ordered;
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
 use bopomola_engine::shift_keys::{Seen, ShiftKeys};
@@ -72,6 +73,25 @@ static READY_AT: OnceLock<Instant> = OnceLock::new();
 
 fn replay_now() -> Instant {
     READY_AT.get().copied().unwrap_or_else(Instant::now)
+}
+
+fn notready_ttl() -> Duration {
+    #[cfg(feature = "dev")]
+    {
+        static TTL: OnceLock<Duration> = OnceLock::new();
+        *TTL.get_or_init(|| {
+            std::env::var("BOPOMOLA_TEST_BUF_TTL_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&ms| ms > 0)
+                .map(|ms| Duration::from_millis(ms.min(60_000)))
+                .unwrap_or(notready_buf::BUF_TTL)
+        })
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        notready_buf::BUF_TTL
+    }
 }
 
 fn drain_pending_replays(pending: Vec<(ObjectServer, OwnedObjectPath)>, ready_at: Instant) {
@@ -553,14 +573,14 @@ fn ctrl_send(s: &mut UnixStream, seq: u64, m: &ServerMsg) -> bool {
 }
 
 /// One control connection on `ibus.sock`: fixed `accepted + 2s` deadline, accepts only `Hello` (`Welcome` or `NotReady`)
-/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`) or message about the words the user
-/// added (docs/spec/user-words.md §6), then immediately closes. Everything else drops silently.
+/// followed by a single `ClearLearning` (`Cleared { ok }`), `GetDiag` (`Diag { clear_gen, empty, text }`), user-words message,
+/// or `InspectReading` (docs/spec/user-words.md §6, docs/spec/linux.md §7.3), then immediately closes. Everything else drops silently.
 fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if s.set_write_timeout(Some(socket::WRITE)).is_err() {
         return;
     }
     let deadline = accepted + CTRL_DEADLINE;
-    let Ok(first) = socket::read_frame(&mut s, Some(deadline), Some(deadline)) else { return };
+    let Ok(first) = socket::read_frame(&mut s, Some(deadline), Some(deadline)).map(Zeroed::new) else { return };
     let mut session = HostSession::default();
     let seq = match session.accept(&first) {
         Accept::Msg(seq, ClientMsg::Hello { .. }) => seq,
@@ -577,7 +597,7 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
     if !ctrl_send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: engine::client_config() }) {
         return;
     }
-    let Ok(second) = socket::read_frame(&mut s, Some(deadline), Some(deadline)) else { return };
+    let Ok(second) = socket::read_frame_after_hello(&mut s, Some(deadline), Some(deadline)) else { return };
     match session.accept(&second) {
         Accept::Msg(seq, ClientMsg::ClearLearning) => {
             let _ = ctrl_send(&mut s, seq, &ServerMsg::Cleared { ok: engine::clear_learning() });
@@ -588,10 +608,18 @@ fn ctrl_serve(mut s: UnixStream, accepted: Instant) {
         }
         Accept::Msg(
             seq,
-            m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
-        ) if socket::shares_mounts(s.as_raw_fd()) => {
-            if let Some(a) = engine::user_words(&m) {
-                let _ = ctrl_send(&mut s, seq, &a);
+            m @ (ClientMsg::ListUserWords { .. }
+                | ClientMsg::RemoveUserWord { .. }
+                | ClientMsg::DiscardUnreadable { .. }
+                | ClientMsg::ClearUserWords
+                | ClientMsg::ImportUserWords { .. }
+                | ClientMsg::InspectReading { .. }),
+        ) => {
+            let m = Zeroed::new(m);
+            if socket::shares_mounts(s.as_raw_fd()) {
+                if let Some(a) = engine::user_words(&m) {
+                    let _ = ctrl_send(&mut s, seq, &a);
+                }
             }
         }
         _ => {}
@@ -757,9 +785,10 @@ impl Factory {
             timer_on: false,
             acked: 0,
             destroyed: false,
-            notready_buf: NotReadyBuf::new(),
+            notready_buf: NotReadyBuf::with_ttl(notready_ttl()),
         };
-        server.at(&path, engine).await?;
+        // Never `server.at`: with `spawn = false` on `Engine`, zbus's own `Properties` would let keys pass a `ContentType` write.
+        serve_ordered(server, &path, engine).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         let ms = u64::try_from(since_joined().as_millis()).unwrap_or(u64::MAX);
         t::note_first_created_ms(&CREATED_MS, ms);
@@ -767,12 +796,12 @@ impl Factory {
     }
 }
 
-/// `org.freedesktop.IBus.Service`: ibus-daemon calls `Destroy` when the input context goes away.
+/// `org.freedesktop.IBus.Service`: ibus-daemon calls `Destroy` when the input context goes away. In turn with the calls to `Engine`.
 struct Service {
     owner: Owner,
 }
 
-#[interface(name = "org.freedesktop.IBus.Service")]
+#[interface(name = "org.freedesktop.IBus.Service", spawn = false)]
 impl Service {
     async fn destroy(&self, #[zbus(object_server)] server: &ObjectServer, #[zbus(header)] hdr: zbus::message::Header<'_>) {
         let _busy = Busy::enter();
@@ -1393,7 +1422,10 @@ impl Engine {
     }
 }
 
-#[interface(name = "org.freedesktop.IBus.Engine")]
+// `spawn = false`: calls run one after another in the order they arrive, inside zbus's dispatch loop, and property writes with them, but only
+// because `serve_ordered` serves the object; the two go together (docs/spec/linux.md §2). A call that waits holds up the calls to every
+// object, so nothing here may call the bus and wait for its answer.
+#[interface(name = "org.freedesktop.IBus.Engine", spawn = false)]
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
         let _busy = Busy::enter();

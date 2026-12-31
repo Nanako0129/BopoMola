@@ -7,6 +7,9 @@
 // Each program uses its own events of the one list, and a build without the feature records nothing.
 #![allow(dead_code)]
 
+#[cfg(any(test, feature = "timing"))]
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 pub const EV_ACTIVATE: u32 = 1;
 /// The model load: written by the host only since the resident host (§5; the DLL loads nothing).
 pub const EV_LOAD: u32 = 2;
@@ -117,6 +120,243 @@ pub const EV_BELL_TICK: u32 = 92;
 pub const EV_BELL_DROPPED: u32 = 93;
 pub const EV_PRESENT_DIRECT: u32 = 98;
 pub const EV_PRESENT_TIMER: u32 = 99;
+/// 110-112, 114-116 (docs/spec/windows-tip.md §5.8), written by the DLL only: what the app did with our edit sessions, the focus and the
+/// composition. Packed numbers, never a key, a text, a pointer or a process name. 113 is kept free for the outcome of a deferred write.
+///
+/// 110: an edit session of `session_site` failed: `pack_session_failed`, then the `HRESULT`.
+pub const EV_SESSION_FAILED: u32 = 110;
+/// 111: the denominator of 110: `pack_session_tally`, then the failures so far. Counted per process; a reader takes the largest line of a site.
+pub const EV_SESSION_TALLY: u32 = 111;
+/// 112: a session that ran after its request had returned: when it was asked for and when it started, µs.
+pub const EV_SESSION_LATE: u32 = 112;
+/// 114: `ITfThreadMgrEventSink::OnSetFocus`: the time (µs), then `FocusMove::pack`.
+pub const EV_FOCUS_MOVE: u32 = 114;
+/// 115: the app ended the composition of this text service: the time (µs), then `pack_comp_terminated`.
+pub const EV_COMP_TERMINATED: u32 = 115;
+/// 116: `ITfTextEditSink::OnEndEdit` on the context of the composition: the time (µs), then `EndEdit::pack`.
+pub const EV_END_EDIT: u32 = 116;
+
+/// Where an edit session was asked for (bits 0-7 of the first column of 110 and 111). 1-16: the synchronous write sessions.
+pub mod session_site {
+    pub const GIVE_UP_INFLIGHT: u64 = 1;
+    pub const IDLE_ENGLISH_FULL_WIDTH: u64 = 2;
+    pub const KEYPAD_DISMISSES_CAND: u64 = 3;
+    pub const KEYPAD_REAPS_INFLIGHT: u64 = 4;
+    pub const KEYPAD_SYMBOL_IDLE: u64 = 5;
+    pub const KEYPAD_SYMBOL_COMPOSING: u64 = 6;
+    pub const SET_ASCII: u64 = 7;
+    pub const CTRL_A_IN_TEST: u64 = 8;
+    pub const KEYPAD_ESC_INFLIGHT: u64 = 9;
+    pub const ESC_INFLIGHT: u64 = 10;
+    pub const CTRL_A: u64 = 11;
+    pub const KEY_BEHIND_INFLIGHT: u64 = 12;
+    pub const ENGLISH_SPACING: u64 = 13;
+    pub const KEY_DOWN: u64 = 14;
+    pub const CAND_REAPS_INFLIGHT: u64 = 15;
+    pub const CAND_ACTION: u64 = 16;
+    /// `doc::end_composition_later`, asynchronous.
+    pub const END_COMPOSITION_LATER: u64 = 17;
+    /// The poll timer's two asynchronous writes: the answer to a key in flight, and the rerank or prediction.
+    pub const POLL_INFLIGHT: u64 = 18;
+    pub const POLL: u64 = 19;
+    /// One more than the largest site.
+    pub const END: usize = 20;
+}
+
+/// What this text service was called for when it asked (bits 8-11 of the first column of 110).
+pub mod session_origin {
+    /// None of the below, e.g. `Deactivate` and the keyboard compartment's `OnChange`.
+    pub const OTHER: u64 = 0;
+    /// `OnKeyDown`, and `OnPreservedKey`, which stands in for it.
+    pub const KEY_DOWN: u64 = 1;
+    pub const TEST_KEY_DOWN: u64 = 2;
+    /// `OnKeyUp` and `OnTestKeyUp`.
+    pub const KEY_UP: u64 = 3;
+    pub const MOUSE: u64 = 4;
+    /// A timer, or the doorbell, which only makes the poll timer's tick come sooner.
+    pub const TIMER: u64 = 5;
+    pub const FOCUS: u64 = 6;
+    pub const LANGBAR: u64 = 7;
+}
+
+/// How a session failed (bits 12-15 of the first column of 110).
+pub mod session_failure {
+    /// The app did not run it: nothing was written, nothing was sent to the host.
+    pub const NOT_RUN: u64 = 1;
+    /// It ran and failed: the document may have changed.
+    pub const JOB_FAILED: u64 = 2;
+}
+
+/// Tells a refusal from a session that ran and failed, which the `HRESULT` alone does not. `ran` is set by the job itself, first thing in
+/// `DoEditSession`; `ok`: the request came back without an error (granted, or queued).
+pub const fn session_failed_how(ran: bool, ok: bool) -> Option<u64> {
+    match (ran, ok) {
+        (_, true) => None,
+        (false, false) => Some(session_failure::NOT_RUN),
+        (true, false) => Some(session_failure::JOB_FAILED),
+    }
+}
+
+pub const fn pack_session_failed(site: u64, origin: u64, failure: u64) -> u64 {
+    (site & 0xFF) | ((origin & 0xF) << 8) | ((failure & 0xF) << 12)
+}
+
+/// Bits 0-7 the site, bits 8-39 how many sessions it has asked for.
+pub const fn pack_session_tally(site: u64, asked: u32) -> u64 {
+    (site & 0xFF) | ((asked as u64) << 8)
+}
+
+/// Requests and failures of every site. A line per request would cost every key one more flush, so each site has its line after every
+/// `EVERY` requests, and `lines` gives all of them when the thread loses the focus or the service is deactivated.
+#[cfg(any(test, feature = "timing"))]
+pub struct SessionTally {
+    asked: [AtomicU32; session_site::END],
+    failed: [AtomicU32; session_site::END],
+}
+
+#[cfg(any(test, feature = "timing"))]
+impl SessionTally {
+    pub const EVERY: u32 = 32;
+
+    pub const fn new() -> Self {
+        Self { asked: [const { AtomicU32::new(0) }; session_site::END], failed: [const { AtomicU32::new(0) }; session_site::END] }
+    }
+
+    fn line(&self, site: usize) -> (u64, u64) {
+        (pack_session_tally(site as u64, self.asked[site].load(Relaxed)), u64::from(self.failed[site].load(Relaxed)))
+    }
+
+    /// A request came back; the two columns of 111 when the site's line is due.
+    pub fn asked(&self, site: u64, failed: bool) -> Option<(u64, u64)> {
+        let site = usize::try_from(site).ok().filter(|s| *s < session_site::END)?;
+        if failed {
+            self.failed[site].fetch_add(1, Relaxed);
+        }
+        let n = self.asked[site].fetch_add(1, Relaxed).wrapping_add(1);
+        (n % Self::EVERY == 0).then(|| self.line(site))
+    }
+
+    /// A session that was queued, and counted as asked for then, ran and failed.
+    pub fn failed_late(&self, site: u64) {
+        if let Some(n) = usize::try_from(site).ok().and_then(|s| self.failed.get(s)) {
+            n.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        (0..session_site::END).filter(|s| self.asked[*s].load(Relaxed) != 0).map(|s| self.line(s))
+    }
+}
+
+/// Names documents by the order they were first seen in, 1 to 255 and then round again; 0 is no document. The key (a COM identity) stays
+/// in here: it never reaches the file, and it is forgotten when the document goes away, because its address may be used again.
+#[cfg(any(test, feature = "timing"))]
+#[derive(Default)]
+pub struct DocNumbers {
+    live: Vec<(usize, u8)>,
+}
+
+#[cfg(any(test, feature = "timing"))]
+impl DocNumbers {
+    /// `next` is one counter for the whole process, whose threads share one file. A number that is still in use here is skipped.
+    pub fn number(&mut self, key: usize, next: &AtomicU32) -> u8 {
+        if let Some((_, n)) = self.live.iter().find(|(k, _)| *k == key) {
+            return *n;
+        }
+        let mut n = 0;
+        for _ in 0..u8::MAX {
+            n = (next.fetch_add(1, Relaxed) % u32::from(u8::MAX)) as u8 + 1;
+            if self.live.iter().all(|(_, used)| *used != n) {
+                break;
+            }
+        }
+        self.live.push((key, n));
+        n
+    }
+
+    pub fn retire(&mut self, key: usize) {
+        self.live.retain(|(k, _)| *k != key);
+    }
+
+    pub fn clear(&mut self) {
+        self.live.clear();
+    }
+}
+
+/// The second column of 114. Everything but `kept` is as the call came in, before anything was done about it.
+#[derive(Clone, Copy, Default)]
+pub struct FocusMove {
+    /// `DocNumbers` of the document that has the focus now, of the one TSF says had it, and of the last one this instance saw focused.
+    pub now: u8,
+    pub prev: u8,
+    pub last: u8,
+    /// Of the document's top context: the keyboard is not disabled there and it is not empty; it is read-only; there is one; it is the
+    /// context of the composition or of the keys in flight.
+    pub usable: bool,
+    pub read_only: bool,
+    pub has_top: bool,
+    pub same_top: bool,
+    pub composing: bool,
+    pub in_flight: bool,
+    /// The composition was already waiting for the focus to come back from no document.
+    pub waiting: bool,
+    /// The composition goes on: the focus came back in time or, with no document focused, the wait for it starts.
+    pub kept: bool,
+}
+
+impl FocusMove {
+    pub const fn pack(self) -> u64 {
+        self.now as u64
+            | (self.prev as u64) << 8
+            | (self.last as u64) << 16
+            | (self.usable as u64) << 24
+            | (self.read_only as u64) << 25
+            | (self.has_top as u64) << 26
+            | (self.composing as u64) << 27
+            | (self.in_flight as u64) << 28
+            | (self.waiting as u64) << 29
+            | (self.kept as u64) << 30
+            | (self.same_top as u64) << 31
+    }
+}
+
+/// The second column of 115: bit 0 nothing is left in the composition's range, bit 1 it was waiting for the focus to come back.
+pub const fn pack_comp_terminated(empty: bool, waiting: bool) -> u64 {
+    empty as u64 | (waiting as u64) << 1
+}
+
+/// The second column of 116. An edit of someone else's has its own line. Our own are only counted: one line with `own` when the sink is
+/// taken off, where `us` is the time of all of them, `own_count` how many there were, and the other bits are 0.
+#[derive(Clone, Copy, Default)]
+pub struct EndEdit {
+    pub own: bool,
+    pub selection_changed: bool,
+    pub text_changed: bool,
+    pub composing: bool,
+    /// The composition is there and nothing is left in its range.
+    pub comp_empty: bool,
+    /// It came while a key method of ours was running.
+    pub in_key: bool,
+    pub us: u64,
+    pub own_count: u32,
+}
+
+impl EndEdit {
+    /// Bits 0-5 the flags, 8-23 `us`, 24-39 `own_count`; a number that does not fit gives the largest that does.
+    pub const fn pack(self) -> u64 {
+        const MAX: u64 = 0xFFFF;
+        let us = if self.us > MAX { MAX } else { self.us };
+        let own_count = if self.own_count as u64 > MAX { MAX } else { self.own_count as u64 };
+        self.own as u64
+            | (self.selection_changed as u64) << 1
+            | (self.text_changed as u64) << 2
+            | (self.composing as u64) << 3
+            | (self.comp_empty as u64) << 4
+            | (self.in_key as u64) << 5
+            | us << 8
+            | own_count << 24
+    }
+}
 
 /// Numeric `col1` tags for event 81 (`EV_PENDING_KEY`).
 pub mod pending_key_ev {
@@ -396,7 +636,7 @@ mod tests {
         assert!(l == "3\t12\t4000000000000\n");
         assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         assert!(l.matches('\t').count() == 2 && l.matches('\n').count() == 1 && l.ends_with('\n'));
-        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED] {
+        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED, EV_SESSION_FAILED, EV_SESSION_TALLY, EV_SESSION_LATE, EV_FOCUS_MOVE, EV_COMP_TERMINATED, EV_END_EDIT] {
             let l = format_line(ev, 0, u64::MAX);
             assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         }
@@ -495,5 +735,111 @@ mod tests {
         }
         let reap_line = format_line(EV_DOC_APPLY_FAILED, doc_apply_site::PENDING_REAP, 0x8000_4005);
         assert!(reap_line.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
+    }
+
+    fn assert_line(event: u32, a: u64, b: u64) {
+        let l = format_line(event, a, b);
+        assert_eq!(l, format!("{event}\t{a}\t{b}\n"));
+        assert!(l.bytes().all(|c| c.is_ascii_digit() || c == b'\t' || c == b'\n'));
+    }
+
+    #[test]
+    fn session_focus_and_edit_events_have_their_own_codes() {
+        // 113 is kept for the outcome of a deferred write.
+        assert_eq!([EV_SESSION_FAILED, EV_SESSION_TALLY, EV_SESSION_LATE, EV_FOCUS_MOVE, EV_COMP_TERMINATED, EV_END_EDIT], [110, 111, 112, 114, 115, 116]);
+        assert_eq!(EV_KEY_SESSION_REFUSED, 45, "the older event stays as it is");
+    }
+
+    #[test]
+    fn a_session_that_ran_and_failed_is_not_a_refusal() {
+        assert_eq!(session_failed_how(false, false), Some(session_failure::NOT_RUN));
+        assert_eq!(session_failed_how(true, false), Some(session_failure::JOB_FAILED));
+        assert_eq!(session_failed_how(true, true), None);
+        assert_eq!(session_failed_how(false, true), None, "queued");
+        // TF_E_SYNCHRONOUS for a click on a candidate.
+        let c1 = pack_session_failed(session_site::CAND_ACTION, session_origin::MOUSE, session_failure::NOT_RUN);
+        assert_eq!((c1 & 0xFF, c1 >> 8 & 0xF, c1 >> 12), (16, 4, 1));
+        assert_line(EV_SESSION_FAILED, c1, 0x8004_0208);
+        assert_eq!(pack_session_failed(19, 7, 2), 19 | 7 << 8 | 2 << 12);
+    }
+
+    #[test]
+    fn the_tally_has_a_line_every_32_requests_and_all_sites_at_the_end() {
+        let t = SessionTally::new();
+        assert_eq!(t.lines().count(), 0, "nothing asked for, nothing to say");
+        for i in 1..=64u32 {
+            let line = t.asked(session_site::KEY_DOWN, i == 5);
+            assert_eq!(line, (i % 32 == 0).then_some((14 | u64::from(i) << 8, 1)), "{i}");
+        }
+        assert_eq!(t.asked(session_site::POLL, false), None);
+        t.failed_late(session_site::POLL);
+        assert_eq!(t.lines().collect::<Vec<_>>(), [(14 | 64 << 8, 1), (19 | 1 << 8, 1)]);
+        // The failure of the 32nd request is in the line it brings.
+        let t = SessionTally::new();
+        let last = (1..=32).filter_map(|i| t.asked(1, i == 32)).last();
+        assert_eq!(last, Some((1 | 32 << 8, 1)));
+        // A number that is no site counts nowhere.
+        assert_eq!(t.asked(session_site::END as u64, true), None);
+        t.failed_late(u64::MAX);
+        assert_eq!(t.lines().count(), 1);
+        assert_eq!(pack_session_tally(1, u32::MAX) >> 8, u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn documents_are_numbered_as_they_come_and_a_reused_address_is_a_new_document() {
+        let next = AtomicU32::new(0);
+        let mut d = DocNumbers::default();
+        assert_eq!((d.number(0xA0, &next), d.number(0xB0, &next), d.number(0xA0, &next)), (1, 2, 1));
+        d.retire(0xA0);
+        assert_eq!(d.number(0xA0, &next), 3);
+        // Another thread of the process has numbers of its own.
+        assert_eq!(DocNumbers::default().number(0xC0, &next), 4);
+        // Round again: never 0, and not the number of a document that is still here.
+        for i in 5..=255u32 {
+            assert_eq!(u32::from(d.number(0x1000, &next)), i);
+            d.retire(0x1000);
+        }
+        assert_eq!(d.number(0x1000, &next), 1);
+        assert_eq!(d.number(0x2000, &next), 4, "2 and 3 are in use");
+        d.clear();
+        // More documents than numbers: it ends, with some number.
+        for k in 0..300 {
+            assert_ne!(d.number(k, &next), 0);
+        }
+    }
+
+    #[test]
+    fn focus_and_edit_columns_keep_every_field_apart() {
+        let m = FocusMove { now: 3, prev: 2, last: 1, ..Default::default() };
+        assert_eq!(m.pack(), 0x01_02_03);
+        for (bit, m) in [
+            (24, FocusMove { usable: true, ..Default::default() }),
+            (25, FocusMove { read_only: true, ..Default::default() }),
+            (26, FocusMove { has_top: true, ..Default::default() }),
+            (27, FocusMove { composing: true, ..Default::default() }),
+            (28, FocusMove { in_flight: true, ..Default::default() }),
+            (29, FocusMove { waiting: true, ..Default::default() }),
+            (30, FocusMove { kept: true, ..Default::default() }),
+            (31, FocusMove { same_top: true, ..Default::default() }),
+        ] {
+            assert_eq!(m.pack(), 1 << bit);
+            assert_line(EV_FOCUS_MOVE, 1_000, m.pack());
+        }
+        assert_eq!([(false, false), (true, false), (false, true), (true, true)].map(|(e, w)| pack_comp_terminated(e, w)), [0, 1, 2, 3]);
+        for (bit, e) in [
+            (0, EndEdit { own: true, ..Default::default() }),
+            (1, EndEdit { selection_changed: true, ..Default::default() }),
+            (2, EndEdit { text_changed: true, ..Default::default() }),
+            (3, EndEdit { composing: true, ..Default::default() }),
+            (4, EndEdit { comp_empty: true, ..Default::default() }),
+            (5, EndEdit { in_key: true, ..Default::default() }),
+            (8, EndEdit { us: 1, ..Default::default() }),
+            (24, EndEdit { own_count: 1, ..Default::default() }),
+        ] {
+            assert_eq!(e.pack(), 1 << bit);
+            assert_line(EV_END_EDIT, 1_000, e.pack());
+        }
+        let full = EndEdit { us: 1 << 40, own_count: u32::MAX, ..Default::default() }.pack();
+        assert_eq!((full >> 8 & 0xFFFF, full >> 24), (0xFFFF, 0xFFFF), "too large a number does not reach the next field");
     }
 }

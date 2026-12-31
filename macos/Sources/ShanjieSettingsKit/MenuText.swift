@@ -104,6 +104,10 @@ public enum MenuText {
     public static let unavailable = "選字記憶無法存檔"
     /// The name of an ⓘ for VoiceOver: a page has several, so each says what it is about.
     public static func infoLabel(_ topic: String) -> String { "\(topic)的說明" }
+    /// VoiceOver label for an app-profile remove button; appends the bundle ID when another listed app shares the same display name.
+    public static func removeAppProfileLabel(name: String, bundle: String, duplicateName: Bool) -> String {
+        duplicateName && name != bundle ? "移除 \(name)（\(bundle)）" : "移除 \(name)"
+    }
     /// The page of text behind the sample bar of the tint preview (docs/spec/macos-shell.md §8.7). Every line ends inside the preview, so none
     /// is cut through a character, and reaches past the bar in the middle on both sides.
     public static let tintPreviewLines = [
@@ -140,7 +144,7 @@ public enum UserWordsText {
     /// With how to add one after it.
     public static func none(_ marking: UserWordsModel.Marking) -> String {
         switch marking {
-        case .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。"
+        case .on: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Return 加入。"
         case .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「\(self.marking)」後，組字時也能圈選加入。"
         case .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。"
         }
@@ -299,7 +303,8 @@ public enum InspectText {
     public static let bopomofoKeys = "注音鍵"
     public static let asking = "查詢中…"
     public static let close = "完成"
-    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 -2.00 排在 -5.00 前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
+    public static let scoreHint = "同一讀音中，分數越高排越前（負數越接近 0 越高）。"
+    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 -2.00 排在 -5.00 前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。記憶強度會隨時間變小，大約兩週減半。"
 
     public static let invalid = "查不了。注音或詞要在 128 位元組以內，前文在 64 位元組以內。"
     public static let noAnswer = "輸入法沒有回應，請再試一次。"
@@ -317,15 +322,15 @@ public enum InspectText {
     public static func source(_ s: InspectSource) -> String {
         switch s {
         case .base: "詞庫"
-        case .overlay: "補充詞"
+        case .overlay: "補充詞庫"
         case .pack: "詞包"
         case .userWord: "自訂詞"
         case .newWord: "學到的新詞"
         }
     }
-    /// In the order of `InspectRules.each`.
+    /// In the order of `InspectRules.each` (aligned with Windows and Linux).
     public static func rules(_ r: InspectRules) -> [String] {
-        zip(InspectRules.each, ["提前", "敏感詞後移", "異體字後移", "自訂詞", "依前文學習", "學習", "已隨時間變小"]).filter { r.contains($0.0) }.map(\.1)
+        zip(InspectRules.each, ["自訂詞", "照前文記得", "選過就記得", "記憶已變淡", "常用詞加分", "敏感詞排後面", "異體字排後面"]).filter { r.contains($0.0) }.map(\.1)
     }
     public static func context(_ c: InspectContext) -> String {
         switch c {
@@ -333,14 +338,14 @@ public enum InspectText {
         case .exact: "前文相同"
         case .lastChar: "前一個字相同"
         case .global: "不分前文"
-        case .newWord: "學到的新詞"
+        case .newWord: "新詞記錄"
         }
     }
 
     public static let effective = "排序分數"
     public static let base = "原始分數"
     public static let learnedFrom = "選字記憶"
-    public static let learned = "學習權重"
+    public static let learned = "記憶強度"
     public static let lastUsed = "上次使用"
     public static let rulesTitle = "調整"
 

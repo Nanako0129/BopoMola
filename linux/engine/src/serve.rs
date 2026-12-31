@@ -139,7 +139,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
         return;
     }
     let hello_by = accepted + socket::HELLO;
-    let Ok(first) = socket::read_frame(&mut s, Some(hello_by), Some(hello_by)) else { return };
+    let Ok(first) = socket::read_frame(&mut s, Some(hello_by), Some(hello_by)).map(Zeroed::new) else { return };
     let mut session = HostSession::default();
     // Hello.app_id is ignored: one addon connection serves every app, each context names its own with SetApp.
     let (seq, dll) = match session.accept(&first) {
@@ -170,7 +170,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
     let mut composing_ctx: Option<u64> = None;
     loop {
         // No deadline between frames (a connection may idle), but a frame once begun must be in within a second.
-        let Ok(f) = socket::read_frame(&mut s, None, None) else { return };
+        let Ok(f) = socket::read_frame_after_hello(&mut s, None, None) else { return };
         let (seq, m) = match session.accept(&f) {
             Accept::Msg(seq, ClientMsg::Key { ctx, key, allow_learning, mut left_context }) => {
                 // §2.1 item 7: a non-empty left context is never used, and zeroed.
@@ -298,8 +298,14 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
             Accept::Msg(seq, ClientMsg::ClearLearning) => (seq, ServerMsg::Cleared { ok: engine::clear_learning() }),
             Accept::Msg(
                 seq,
-                m @ (ClientMsg::ListUserWords { .. } | ClientMsg::RemoveUserWord { .. } | ClientMsg::DiscardUnreadable { .. } | ClientMsg::ClearUserWords),
+                m @ (ClientMsg::ListUserWords { .. }
+                    | ClientMsg::RemoveUserWord { .. }
+                    | ClientMsg::DiscardUnreadable { .. }
+                    | ClientMsg::ClearUserWords
+                    | ClientMsg::ImportUserWords { .. }
+                    | ClientMsg::InspectReading { .. }),
             ) => {
+                let m = Zeroed::new(m);
                 // docs/spec/user-words.md §6.2: a program that has the user's files anyway.
                 if !socket::shares_mounts(s.as_raw_fd()) {
                     return;

@@ -21,6 +21,21 @@ final class SettingsTextTests: XCTestCase {
                        ["加入自訂詞的說明", "移除自訂詞的說明", "匯入自訂詞的說明", "圈選加詞的說明", "詞彙排序查詢的說明"])
     }
 
+    func testRemoveAppProfileLabelDisambiguatesDuplicateNames() {
+        XCTAssertEqual(
+            MenuText.removeAppProfileLabel(name: "Safari", bundle: "com.apple.Safari", duplicateName: false),
+            "移除 Safari"
+        )
+        XCTAssertEqual(
+            MenuText.removeAppProfileLabel(name: "Terminal", bundle: "com.apple.Terminal", duplicateName: true),
+            "移除 Terminal（com.apple.Terminal）"
+        )
+        XCTAssertEqual(
+            MenuText.removeAppProfileLabel(name: "com.example.missing", bundle: "com.example.missing", duplicateName: true),
+            "移除 com.example.missing"
+        )
+    }
+
     /// Drawn widths: a line wider than the preview's text area would end in an ellipsis, one that ends under the bar would leave it nothing to cover.
     func testThePreviewLinesFitAndReachPastTheBar() {
         /// The grouped form's own margins, 20 pt outside its card and 10 pt inside, measured on a rendering; then `PreviewMetrics.textInset`.

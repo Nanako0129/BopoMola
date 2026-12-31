@@ -1707,7 +1707,11 @@ def ibus_ctrl_socket_steps(c):
         proto = int(re.search(r"pub const PROTO: u16 = (\d+);", f.read()).group(1))
 
     T_HELLO, T_KEY, T_GET_CONFIG, T_GET_DIAG, T_CLEAR_LEARNING = 1, 2, 6, 9, 10
+    T_IMPORT_USER_WORDS, T_INSPECT_READING = 20, 21
     T_WELCOME, T_NOT_READY, T_DIAG, T_CLEARED = 0x81, 0x83, 0x89, 0x8A
+    T_IMPORT_USER_WORDS_RESULT, T_INSPECT_READING_RESULT = 0x8D, 0x8E
+    MAX_LEN = 64 * 1024
+    MAX_IMPORT_FRAME_LEN = 1_048_576 + 64
 
     def frame(ty, seq, body=b""):
         return struct.pack("<IHHQ", 16 + len(body), proto, ty, seq) + body
@@ -1749,7 +1753,7 @@ def ibus_ctrl_socket_steps(c):
           repr((os.path.exists(ctrl_sock), oct(mode(ctrl_sock)) if os.path.exists(ctrl_sock) else None)))
 
     # The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end.
-    for old in (12, 17, 18):
+    for old in (12, 17, 18, 19, 20):
         s = connect_ctrl(ctrl_sock)
         try:
             f = hello(3)
@@ -1840,6 +1844,18 @@ def ibus_ctrl_socket_steps(c):
         f.write("#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n")
     again, ask, clear = frame(18, 2, struct.pack("<QB", 0, 1)), frame(16, 2, struct.pack("<IH", 0, 256)), frame(19, 2)
 
+    def import_msg(data, fmt=0, cols=0, dry_run=True):
+        return frame(T_IMPORT_USER_WORDS, 2, struct.pack("<BBBI", fmt, cols, 1 if dry_run else 0, len(data)) + data)
+
+    def inspect_msg(query, left=""):
+        q, l = query.encode("utf-8"), left.encode("utf-8")
+        return frame(T_INSPECT_READING, 2, struct.pack("<I", len(q)) + q + struct.pack("<I", len(l)) + l)
+
+    def parse_import_res(b):
+        code, vn, dup, inv, over, app, n = struct.unpack_from("<BIIIIBH", b, 0)
+        errs = [struct.unpack_from("<II", b, 20 + 8 * i) for i in range(n)]
+        return code, vn, dup, inv, over, app, errs
+
     def one_message(m):
         s = connect_ctrl(ctrl_sock)
         try:
@@ -1859,6 +1875,68 @@ def ibus_ctrl_socket_steps(c):
     word = b"".join(struct.pack("<I", len(t)) + t.encode("utf-16-le") for t in ("ㄩㄝˋ ㄒㄧㄣ", "閱心"))
     check("ibus.sock ListUserWords returns the words and closes",
           got[0] == 0x8B and got[1][8:] == struct.pack("<BBIIBH", 1, 0, 1, 0, 0, 1) + b"\0" + word and got[2] is True, repr((got[0], len(got[1]))))
+
+    # > 64 KiB cap enforcement on ibus.sock: non-import and > MAX_IMPORT_FRAME_LEN closed; > 64 KiB ImportUserWords succeeds.
+    for label, raw_head in [
+        ("ibus.sock T_KEY > 64 KiB", struct.pack("<IHHQ", MAX_LEN + 1, proto, T_KEY, 2)),
+        ("ibus.sock T_IMPORT_USER_WORDS > MAX_IMPORT_FRAME_LEN", struct.pack("<IHHQ", MAX_IMPORT_FRAME_LEN + 1, proto, T_IMPORT_USER_WORDS, 2)),
+    ]:
+        s = connect_ctrl(ctrl_sock)
+        try:
+            s.sendall(hello())
+            read_msg(s)
+            s.sendall(raw_head)
+            check(f"{label} is dropped", closed_without_answer(s, 1.0))
+        finally:
+            s.close()
+    big_tsv = ("ㄩㄝˋ ㄒㄧㄣ\t閱心\n" * 3500).encode("utf-8")
+    got_big = one_message(import_msg(big_tsv, 1, 1, True))
+    check("ibus.sock > 64 KiB ImportUserWords dry-run succeeds and closes",
+          isinstance(got_big, tuple) and got_big[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_big[1]) == (0, 0, 3500, 0, 0, 0, []) and got_big[2] is True, repr(got_big))
+
+    # Manual add + CSV dry-run + atomic commit on ibus.sock.
+    got_add = one_message(import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱新".encode("utf-8"), 1, 1, False))
+    check("ibus.sock manual single-word add applies and closes",
+          isinstance(got_add, tuple) and got_add[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_add[1]) == (0, 1, 0, 0, 0, 1, []) and got_add[2] is True, repr(got_add))
+    csv_bytes = "word,reading\n閱明,ㄩㄝˋ ㄇㄧㄥˊ\n壞詞,bad\n".encode("utf-8")
+    before_dry = open(path, "rb").read()
+    got_dry = one_message(import_msg(csv_bytes, 0, 0, True))
+    check("ibus.sock CSV dry-run reports counts without mutating file",
+          isinstance(got_dry, tuple) and got_dry[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_dry[1]) == (0, 1, 0, 1, 0, 0, [(3, 5)]) and got_dry[2] is True
+          and open(path, "rb").read() == before_dry, repr(got_dry))
+    got_com = one_message(import_msg(csv_bytes, 0, 0, False))
+    check("ibus.sock CSV atomic commit applies and closes",
+          isinstance(got_com, tuple) and got_com[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_com[1]) == (0, 1, 0, 1, 0, 1, [(3, 5)]) and got_com[2] is True, repr(got_com))
+
+    # Privacy gate 5 (IMPORT_NOT_NOW) during HINT_PRIVATE composition on IBus; privacy::Gate::sample returns
+    # (write=False, read=True) for Level::PrivateOnly, so InspectReading keeps code=0, learned_byte=1.
+    c.content(0, int(IBus.InputHints.PRIVATE))
+    c.press("h")
+    got_priv = one_message(import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱星".encode("utf-8"), 1, 1, True))
+    got_ins_priv = one_message(inspect_msg("ㄩㄝˋ ㄒㄧㄣ"))
+    c.press("Escape")
+    c.content(0, 0)
+    c.commits.clear()
+    check("ibus.sock privacy gate returns IMPORT_NOT_NOW (5) and InspectReading keeps learned_byte=1 under HINT_PRIVATE",
+          isinstance(got_priv, tuple) and got_priv[0] == T_IMPORT_USER_WORDS_RESULT
+          and parse_import_res(got_priv[1]) == (5, 0, 0, 0, 0, 0, [])
+          and isinstance(got_ins_priv, tuple) and got_ins_priv[0] == T_INSPECT_READING_RESULT
+          and got_ins_priv[1][:2] == b"\x00\x01", repr((got_priv, got_ins_priv)))
+
+    # Homophone inspector on ibus.sock after leaving private field: code=0, learning_read=1, includes added user word.
+    got_ins = one_message(inspect_msg("ㄩㄝˋ ㄒㄧㄣ", "前"))
+    ins_ok = False
+    if isinstance(got_ins, tuple) and got_ins[0] == T_INSPECT_READING_RESULT and got_ins[2] is True:
+        b = got_ins[1]
+        code_i, learned_i, _trunc_i, n_g = struct.unpack_from("<BBBH", b, 0)
+        ins_ok = code_i == 0 and learned_i == 1 and n_g >= 1 and "閱新".encode("utf-16-le") in b
+    check("ibus.sock InspectReading returns ranked candidates with learning_read=1 and closes", ins_ok,
+          repr((got_ins[0], got_ins[1][:5], got_ins[2]) if isinstance(got_ins, tuple) else got_ins))
+
     probe = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.settimeout(3)\ns.connect(sys.argv[1])\ns.sendall(bytes.fromhex(sys.argv[2]))\n"
              "a=s.recv(4096)\ns.sendall(bytes.fromhex(sys.argv[3]))\n"
              "try:\n b=s.recv(16)\nexcept ConnectionResetError:\n b=b''\nprint(hex(a[6]), hex(b[6]) if b else 'closed')\n")
@@ -1866,7 +1944,13 @@ def ibus_ctrl_socket_steps(c):
     if not shutil.which("sudo") or subprocess.run(other + ["true"], capture_output=True).returncode != 0:
         print("SKIP ibus.sock and a peer with mounts of its own (no passwordless sudo to make a mount namespace)", flush=True)
     else:
-        for prefix, m, want in [([], ask, "0x81 0x8b"), (other, ask, "0x81 closed"), (other, clear, "0x81 closed")]:
+        for prefix, m, want in [
+            ([], ask, "0x81 0x8b"),
+            (other, ask, "0x81 closed"),
+            (other, clear, "0x81 closed"),
+            (other, import_msg("ㄩㄝˋ ㄒㄧㄣ\t閱星".encode("utf-8"), 1, 1, True), "0x81 closed"),
+            (other, inspect_msg("ㄩㄝˋ ㄒㄧㄣ"), "0x81 closed"),
+        ]:
             r = subprocess.run(prefix + [sys.executable, "-c", probe, ctrl_sock, hello().hex(), m.hex()], capture_output=True, text=True, timeout=30)
             check(f"ibus.sock and a peer {'with mounts of its own' if prefix else 'of the same mounts'}: {want}", r.stdout.strip() == want and os.path.exists(path),
                   repr((r.stdout.strip(), r.stderr.strip()[-200:])))
@@ -2126,13 +2210,18 @@ def _stderr_has_typed_text(path):
     return any(tok in data for tok in ("測".encode(), "試".encode(), "你".encode(), "電".encode()))
 
 
-# NotReady delays: the engine drops a buffered sequence older than BUF_TTL (5 s, notready_buf.rs) when the models become ready, so
-# the gap is (delay + model load) - (first buffered key), both counted from the worker's bus join. On the CI runner the load after
-# the delay takes about 3.1 s (a 2000 ms delay gave ready ms=5088 and 5133 in the two failed delayed-SIGKILL runs). Each delay
-# below keeps that gap at most 3.5 s, 1.5 s inside the TTL.
-def _note_ttl_gap(name, t_first, t_done):
+# Production BUF_TTL is 5 s (notready_buf.rs, SEC-09; covered at exact 5000/5001 ms boundaries in unit tests).
+# On noisy GitHub Actions runners, real model loading after BOPOMOLA_TEST_LOAD_DELAY_MS can approach or exceed 5 s
+# (observed ready ms=5097..5926 with 300/1000 ms delays), which would expire buffered sequences before replay.
+# The dev-only BOPOMOLA_TEST_BUF_TTL_MS override keeps E2E replay tests deterministic without weakening production BUF_TTL.
+NOTREADY_TEST_TTL_MS = "15000"
+
+
+def _note_ttl_gap(name, t_first, t_done, ttl_ms=None):
     """Prints, not asserts, the first-buffered-key-to-commit time: an upper bound of the TTL gap (it adds replay and polling)."""
-    print(f"INFO {name}: first buffered key to commit {t_done - t_first:.2f} s (TTL 5 s)", flush=True)
+    if ttl_ms is None:
+        ttl_ms = int(os.environ.get("BOPOMOLA_TEST_BUF_TTL_MS", "5000"))
+    print(f"INFO {name}: first buffered key to commit {t_done - t_first:.2f} s (TTL {ttl_ms / 1000.0:g} s; prod 5 s)", flush=True)
 
 
 def notready_replay_client():
@@ -2145,7 +2234,7 @@ def notready_replay_client():
     handled_seq = []
     preedit_seq = []
     commits_during = []
-    # The first key comes >= 0.1 s after the bus join: gap <= 0.3 + 3.1 - 0.1 s.
+    # The first key comes >= 0.1 s after the bus join; dev-only BOPOMOLA_TEST_BUF_TTL_MS=15000 absorbs slow CI runner loads.
     t_first = time.monotonic()
     for k in list(HK4G4) + ["Return"]:
         handled_seq.append(c.press(k))
@@ -2154,7 +2243,7 @@ def notready_replay_client():
     buffered_ok = handled_seq == [True] * 6 and all(p == "" for p in preedit_seq) and all(cm == [] for cm in commits_during)
     check("NotReady buffering: hk4g4 + Return all return handled=True with empty preedit and zero premature commits",
           buffered_ok, repr((handled_seq, preedit_seq, commits_during)))
-    replayed = wait_for(lambda: c.commits == ["測試"], 15)
+    replayed = wait_for(lambda: c.commits == ["測試"], 20)
     _note_ttl_gap("NotReady async replay", t_first, time.monotonic())
     check("NotReady async replay: 測試 commits once models finish loading", replayed, repr(c.commits))
     return 0 if failures == 0 else 1
@@ -2209,8 +2298,7 @@ def notready_sigkill_client():
     if len(new) != 1:
         return 1
     # Do NOT call wait_ready(): poll 'h' until reselect attaches the new engine while !engine::ready().
-    # 'h' is buffered within about 0.1 s of the new worker's bus join (a 2000 ms delay gave ready ms=5088 and 5133 in the two
-    # failed runs, so the gap passed 5 s): with a 300 ms delay the gap is <= 0.3 + 3.1 s.
+    # Dev-only BOPOMOLA_TEST_BUF_TTL_MS=15000 keeps this deterministic even when runner load exceeds 5 s.
     deadline = time.time() + 5
     h_handled = False
     t_first = None
@@ -2228,7 +2316,7 @@ def notready_sigkill_client():
     ret_handled = c.press("Return")
     check("delayed SIGKILL: remaining k4g4 + Return handled",
           rest_handled == [True] * 4 and ret_handled is True, repr((rest_handled, ret_handled)))
-    replayed = wait_for(lambda: c.commits == ["測試"] and bool(_ready_ms_from_stderr(stderr_path, restarted=1)), 15)
+    replayed = wait_for(lambda: c.commits == ["測試"] and bool(_ready_ms_from_stderr(stderr_path, restarted=1)), 20)
     _note_ttl_gap("delayed SIGKILL", t_first, time.monotonic())
     elapsed_s = time.monotonic() - t_kill
     ready_ms = _ready_ms_from_stderr(stderr_path, restarted=1)
@@ -2265,7 +2353,7 @@ def notready_buf_steps():
             time.sleep(0.05)
         return os.path.exists(path)
 
-    # 1. NotReady buffering & async replay (BOPOMOLA_TEST_LOAD_DELAY_MS=300; delays: see _note_ttl_gap).
+    # 1. NotReady buffering & async replay (BOPOMOLA_TEST_LOAD_DELAY_MS=300; dev-only TTL override).
     run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr1")
     d_env = dict(
         os.environ,
@@ -2274,6 +2362,7 @@ def notready_buf_steps():
         XDG_DATA_HOME=data_d,
         XDG_CONFIG_HOME=cfg_d,
         BOPOMOLA_TEST_LOAD_DELAY_MS="300",
+        BOPOMOLA_TEST_BUF_TTL_MS=NOTREADY_TEST_TTL_MS,
     )
     daemon = None
     try:
@@ -2372,6 +2461,7 @@ def notready_buf_steps():
         XDG_DATA_HOME=data_d,
         XDG_CONFIG_HOME=cfg_d,
         BOPOMOLA_TEST_LOAD_DELAY_MS="1000",
+        BOPOMOLA_TEST_BUF_TTL_MS=NOTREADY_TEST_TTL_MS,
     )
     daemon = worker = conn = None
     try:
@@ -2415,9 +2505,6 @@ def notready_buf_steps():
             dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "FocusIn")
             dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "Enable")
 
-        # The first buffered key comes >= 0.8 s after the bus join: gap <= 1.0 + 3.1 - 0.8 s (see _note_ttl_gap).
-        time.sleep(0.8)
-
         # Buffer hk4 on objects 0..5, then apply each distinct invalidation trigger independently.
         buf_ok = []
         for p in paths[:6]:
@@ -2441,8 +2528,8 @@ def notready_buf_steps():
         t_first = time.monotonic()
         ctrl_handled = [dbus_press(conn, paths[6], k) for k in list(HK4G4) + ["Return"]]
 
-        ctrl_committed = wait_for(lambda: commits_by_path.get(paths[6]) == ["測試"], 15)
-        _note_ttl_gap("NotReady invalidation control", t_first, time.monotonic())
+        ctrl_committed = wait_for(lambda: commits_by_path.get(paths[6]) == ["測試"], 20)
+        _note_ttl_gap("NotReady invalidation control", t_first, time.monotonic(), int(NOTREADY_TEST_TTL_MS))
         elapsed_s = time.monotonic() - t_spawn
         pump(0.5)
         leaked = {i: sig_log.get(paths[i], []) for i in range(6) if sig_log.get(paths[i])}
@@ -2488,6 +2575,7 @@ def notready_buf_steps():
         XDG_DATA_HOME=data_d,
         XDG_CONFIG_HOME=cfg_d,
         BOPOMOLA_TEST_LOAD_DELAY_MS="1000",
+        BOPOMOLA_TEST_BUF_TTL_MS=NOTREADY_TEST_TTL_MS,
     )
     daemon = worker = conn = None
     try:
@@ -2535,9 +2623,6 @@ def notready_buf_steps():
             ).unpack()[0]
             paths.append(p)
 
-        # The first buffered key comes >= 0.8 s after the bus join: gap <= 1.0 + 3.1 - 0.8 s (see _note_ttl_gap).
-        time.sleep(0.8)
-
         t_first = time.monotonic()
         handled_matrix = []
         for p in paths:
@@ -2549,8 +2634,8 @@ def notready_buf_steps():
             destroyed_paths.add(p)
 
         surviving = paths[4:16]
-        all_replayed = wait_for(lambda: all(commits_by_path.get(p) == ["測試"] for p in surviving), 15)
-        _note_ttl_gap("direct D-Bus sequential drain", t_first, time.monotonic())
+        all_replayed = wait_for(lambda: all(commits_by_path.get(p) == ["測試"] for p in surviving), 20)
+        _note_ttl_gap("direct D-Bus sequential drain", t_first, time.monotonic(), int(NOTREADY_TEST_TTL_MS))
         elapsed_s = time.monotonic() - t_spawn
         pump(0.5)
 
@@ -2590,6 +2675,7 @@ def notready_buf_steps():
         XDG_DATA_HOME=data_d,
         XDG_CONFIG_HOME=cfg_d,
         BOPOMOLA_TEST_LOAD_DELAY_MS="300",
+        BOPOMOLA_TEST_BUF_TTL_MS=NOTREADY_TEST_TTL_MS,
         NR_STDERR=err,
     )
     daemon = None
