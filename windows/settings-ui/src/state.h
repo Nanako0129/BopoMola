@@ -238,10 +238,10 @@ private:
     SjReadingFillReply* m_ptr;
 };
 
-struct KeyHookDeleter {
-    void operator()(SjKeyHook* p) const noexcept { sj_key_hook_free(p); }
+struct ImePauseDeleter {
+    void operator()(SjImePause* p) const noexcept { sj_ime_pause_free(p); }
 };
-using KeyHookPtr = std::unique_ptr<SjKeyHook, KeyHookDeleter>;
+using ImePausePtr = std::unique_ptr<SjImePause, ImePauseDeleter>;
 
 inline UpdateState ParseUpdateObject(json::Value const& v) {
     UpdateState u;

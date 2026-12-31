@@ -256,7 +256,7 @@ MainWindow::MainWindow(HINSTANCE hInstance)
       m_userWords(sj_user_words_new()),
       m_inspect(sj_inspect_new()),
       m_readingFill(sj_reading_fill_new()),
-      m_keyHook(sj_key_hook_new()) {}
+      m_imePause(sj_ime_pause_new()) {}
 
 MainWindow::~MainWindow() {
     m_pendingInAppUpdate = false;
@@ -519,9 +519,13 @@ void MainWindow::Initialize() {
             return;
         }
         if (args.WindowActivationState() != mux::WindowActivationState::Deactivated) {
+            self->m_windowActive = true;
             self->RefreshExternal();
             self->RefreshUserWords();
             self->UpdateReadingKeys(); // the layout may have been changed in the menu of the input method
+        } else {
+            self->m_windowActive = false;
+            self->HoldReadingKeys();
         }
     });
 
@@ -553,10 +557,12 @@ void MainWindow::Initialize() {
             self->m_readingFillTimer.Stop();
             self->m_readingFillTimer = nullptr;
         }
+        self->m_windowActive = false;
+        self->m_pauseReassertWaiting = false;
         self->m_userWords.reset();
         self->m_inspect.reset();
         self->m_readingFill.reset();
-        self->m_keyHook.reset();
+        self->m_imePause.reset();
         self->m_hwnd = nullptr;
     });
 
@@ -652,7 +658,7 @@ void MainWindow::SelectPage(int pageIndex) {
         }
     }
     if (pageChanged) {
-        sj_key_hook_release(m_keyHook.get());
+        sj_ime_pause_release(m_imePause.get());
     }
     m_activePage = pageIndex;
     if (pageChanged) {
@@ -3945,19 +3951,20 @@ void MainWindow::TakeReadingKeys(muxc::TextBox const& box) {
             return;
         }
         self->UpdateReadingKeys();
+        // Catch WinUI 3 / TextInputFramework calling ITfThreadMgr::SetFocus right after GotFocus.
+        self->ScheduleHoldReadingKeys();
     });
     box.LostFocus([weak](auto&&, auto&&) {
         if (auto self = weak.lock()) {
             self->HoldReadingKeys();
         }
     });
-    // Only the keys that were not taken come here: Backspace, the arrows, Ctrl+V. All of them do when there is no hook.
+    // With TSF focused on the disabled document manager, every key arrives here before any input method composes it.
     box.PreviewKeyDown([weak](winrt::Windows::Foundation::IInspectable const& sender, mux::Input::KeyRoutedEventArgs const& e) {
         auto self = weak.lock();
         if (!self) {
             return;
         }
-        self->TypeTakenKeys(); // typed before this one
         auto field = sender.as<muxc::TextBox>();
         if (field != self->ReadingKeysBox()) {
             return;
@@ -3982,49 +3989,40 @@ muxc::TextBox MainWindow::ReadingKeysBox() {
     return nullptr;
 }
 
-// The keys are taken exactly while the keyboard is on that field.
+// Redirects TSF focus to the disabled document manager while the window is active and the keyboard is on that field.
 void MainWindow::HoldReadingKeys() {
-    TypeTakenKeys();
     auto box = ReadingKeysBox();
-    if (!box || box.FocusState() == mux::FocusState::Unfocused) {
-        sj_key_hook_release(m_keyHook.get());
+    if (!m_windowActive || !box || box.FocusState() == mux::FocusState::Unfocused) {
+        sj_ime_pause_release(m_imePause.get());
         return;
     }
-    // `this` is there as long as m_keyHook is.
-    sj_key_hook_hold(
-        m_keyHook.get(),
-        m_readingKeysLayout,
+    // `this` stays alive as long as m_imePause is.
+    sj_ime_pause_hold(
+        m_imePause.get(),
         [](void* context) {
-            auto* window = static_cast<MainWindow*>(context);
-            if (window->m_keysWaiting) {
-                return;
-            }
-            try {
-                std::weak_ptr<MainWindow> weak = window->weak_from_this();
-                window->m_keysWaiting = window->m_dispatcher.TryEnqueue(muxd::DispatcherQueuePriority::High, [weak]() {
-                    if (auto self = weak.lock()) {
-                        self->TypeTakenKeys();
-                    }
-                });
-            } catch (...) {
-                // Nothing may leave through the hook. The next key tries again.
-            }
+            static_cast<MainWindow*>(context)->ScheduleHoldReadingKeys();
         },
         this);
 }
 
-// Types what the hook has taken since the last time.
-void MainWindow::TypeTakenKeys() {
-    m_keysWaiting = false;
-    while (const uint32_t vk = sj_key_hook_next(m_keyHook.get())) {
-        if (auto box = ReadingKeysBox()) {
-            TypeReadingKey(box, vk, 0);
-        }
+void MainWindow::ScheduleHoldReadingKeys() {
+    if (m_pauseReassertWaiting || !m_dispatcher) {
+        return;
+    }
+    try {
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+        m_pauseReassertWaiting = m_dispatcher.TryEnqueue(muxd::DispatcherQueuePriority::High, [weak]() {
+            if (auto self = weak.lock()) {
+                self->m_pauseReassertWaiting = false;
+                self->HoldReadingKeys();
+            }
+        });
+    } catch (...) {
+        // Nothing may leave through a COM callback.
     }
 }
 
 void MainWindow::UpdateReadingKeys() {
-    TypeTakenKeys(); // they were typed in the layout that was
     m_readingKeysLayout = sj_reading_keys_layout();
     if (m_ctrls.inReadingKeys) {
         m_ctrls.inReadingKeys.Visibility(m_readingKeysLayout >= 0 ? mux::Visibility::Visible : mux::Visibility::Collapsed);

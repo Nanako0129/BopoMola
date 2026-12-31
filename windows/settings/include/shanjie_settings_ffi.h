@@ -368,20 +368,18 @@ int32_t sj_reading_keys_layout(void);
 // are returned, replace the selection; with 0 nothing changes.
 int32_t sj_reading_key(int32_t layout, uint32_t vk, uint32_t mods, uint16_t before, uint16_t typed[2]);
 
-// Takes the keys of such a field before any input method gets them, with a WH_KEYBOARD hook of the UI thread: what sj_reading_key would not let pass comes
-// neither to an input method nor to the window. Of the UI thread, and one at a time.
-typedef struct SjKeyHook SjKeyHook;
-SjKeyHook* sj_key_hook_new(void);
-// Freeing it releases it.
-void sj_key_hook_free(SjKeyHook* h);
-// Call it when such a field has the focus, and again when the layout may be another. `wake` is called with `context` on this thread, from within GetMessage,
-// each time there is a key for sj_key_hook_next: it only arranges for that, and does not touch the window. 0: there is no hook, and nothing is taken.
-int32_t sj_key_hook_hold(SjKeyHook* h, int32_t layout, void (*wake)(void* context), void* context);
-// The field was left. Keys that were not taken out with sj_key_hook_next are given up.
-void sj_key_hook_release(SjKeyHook* h);
-// The next key to type, as a virtual key without anything held down, for sj_reading_key; 0 when there is none. Call it before handling any key that did reach
-// the field, so that they act in the order in which they were typed.
-uint32_t sj_key_hook_next(SjKeyHook* h);
+// Keeps TSF input methods out of such a field while it has the focus by redirecting TSF thread focus to a private document manager whose context sets
+// GUID_COMPARTMENT_KEYBOARD_DISABLED and GUID_COMPARTMENT_EMPTYCONTEXT, without changing the user's open/close state or using a password/PIN InputScope.
+// Re-asserts go through `wake` instead of calling ITfThreadMgr::SetFocus inside ITfThreadMgrEventSink::OnSetFocus. Of the UI thread; all functions take NULL.
+typedef struct SjImePause SjImePause;
+SjImePause* sj_ime_pause_new(void);
+// Restores the previous TSF document manager (if ours still has focus) and releases TSF resources.
+void sj_ime_pause_free(SjImePause* h);
+// Call when such a field has the focus. `wake` is called with `context` on this thread if another TSF document manager takes focus while held; it only
+// schedules a re-check (and sj_ime_pause_hold if the field is still focused). 1 when held on our disabled document, 0 otherwise.
+int32_t sj_ime_pause_hold(SjImePause* h, void (*wake)(void* context), void* context);
+// The field was left. Restores the previous TSF document manager only if ours still has focus.
+void sj_ime_pause_release(SjImePause* h);
 
 // The reading that comes by itself for the word in 詞, in every layout. As SjInspect: of the UI thread, never waits, takes NULL, keeps no text behind.
 typedef struct SjReadingFill SjReadingFill;

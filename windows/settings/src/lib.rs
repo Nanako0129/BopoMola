@@ -23,14 +23,14 @@ mod ed25519;
 mod ffi;
 mod helpers;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod ime_pause;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod import_io;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod inspect;
 mod inspect_ffi;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod json;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod key_hook;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod models;
 #[cfg(windows)]
@@ -53,8 +53,8 @@ mod user_words_ffi;
 mod freed;
 
 pub use ffi::*;
+pub use ime_pause::*;
 pub use inspect_ffi::*;
-pub use key_hook::*;
 pub use reading_ffi::*;
 pub use user_words_ffi::*;
 pub use helpers::{clear_learning_mutex_name, mutex_name, open_update_mutex_name, parse_cli_mode, self_check_ok, updater_mutex_name, CliMode, MEDIUM_RID};
