@@ -48,7 +48,7 @@ pub struct KeyMods {
 
 /// Pure Linux key decision for a direct-Bopomofo reading field (`注音` entry, or inspector query entry with `注音鍵` ON).
 /// - Shortcuts (`mods.other`) and non-character keys (`xkb_cap == None`, including arrows, Backspace, Delete, Enter, Tab, Esc, numpad) always `Pass`.
-/// - On Flypy (`2`) and Hanyu Pinyin (`3`), always `Pass` (never hijacks keys).
+/// - On Shuangpin (`2`) and Hanyu Pinyin (`3`), always `Pass` (never hijacks keys).
 /// - On Standard (`0`) and Eten (`1`), unshifted 41-key symbols/tones + Space follow `reading_keys::press`; unmapped ASCII keys and Shift+character keys return `Nothing` so IME never composes stray text.
 pub fn reading_key(layout: u8, keycode: u32, mods: KeyMods, before: Option<char>) -> Press {
     if mods.other {
@@ -349,7 +349,7 @@ mod tests {
             assert!(reading_key(0, kc, shift, None) == Press::Pass, "shift+evdev {evdev}");
         }
 
-        // Flypy (2) and Pinyin (3) never intercept any key.
+        // Shuangpin (2) and Pinyin (3) never intercept any key.
         for layout in [2u8, 3] {
             for k in "m,4vup [".chars() {
                 assert!(reading_key(layout, xkb_of_char(k), plain, Some('ˋ')) == Press::Pass);

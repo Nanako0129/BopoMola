@@ -41,7 +41,7 @@ struct Page {
     results: gtk::Box,
 }
 
-/// First-level row on the `選字記憶` page (`詞彙排序查詢…`).
+/// First-level row on the `選字記憶` page (`詞彙排序查詢`).
 pub fn row(cx: &Ctx) -> adw::ActionRow {
     let ui = pages(&cx.win);
     let me = ui.clone();
