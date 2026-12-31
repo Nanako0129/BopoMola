@@ -600,22 +600,52 @@ fn k18_down_opens_with_the_shown_item_first() {
     assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (1, 1));
 }
 
-/// Issue #552: with the caret inside the composition, the closed state marks the word left of it and the window lists the one right of it.
-/// The keystroke that opens the window changes nothing but `active_span`, so a shell must not take equal text and caret for "nothing to draw".
+/// Issue #552: under key scheme 1 (forward selection), the closed state already highlights the decoded word at
+/// `min(cursor, len - 1)` so moving the caret between words aligns pre-selection highlight with the right-hand
+/// candidate target. At the end of a multi-character word, opening the window still changes nothing but
+/// `active_span` (from the whole word to its last unit), so a shell must not take equal text and caret for
+/// "nothing to draw".
 #[test]
 fn opening_the_window_moves_the_active_span_to_what_the_window_lists() {
+    // Between two single-character words (`ji3|su3`): closed active_span already aligns with the right-hand unit.
     let mut e = eng(3, Some(1));
     typ(&mut e, "ji3su3");
     let closed = kk(&mut e, KeyKind::Left);
     assert_eq!((closed.cursor_utf16, closed.selected), (1, None));
-    assert_eq!((closed.active_span_utf16_start, closed.active_span_utf16_len), (0, 1));
+    assert_eq!((closed.active_span_utf16_start, closed.active_span_utf16_len), (1, 1));
     let open = kk(&mut e, KeyKind::Down);
     assert_eq!(open.candidates, list_of(&lex(3)), "the window lists the unit right of the caret");
     assert_eq!((open.active_span_utf16_start, open.active_span_utf16_len), (1, 1));
     assert!(open.preedit == closed.preedit && open.cursor_utf16 == closed.cursor_utf16);
     let back = kk(&mut e, KeyKind::Esc);
-    assert_eq!((back.active_span_utf16_start, back.active_span_utf16_len), (0, 1));
+    assert_eq!((back.active_span_utf16_start, back.active_span_utf16_len), (1, 1));
     assert!(back.preedit == closed.preedit && back.cursor_utf16 == closed.cursor_utf16);
+
+    // Between two multi-character words (`他很|喜歡`): closed active_span highlights `喜歡` (2, 2), matching Down.
+    let mut w = eng_win_fix_e(1);
+    typ(&mut w, "w8 cp3vu3cj0 ");
+    presses(&mut w, 2, KeyKind::Left);
+    let mid_closed = kk(&mut w, KeyKind::Right); // cursor 3 (`他很喜|歡`), then Left back to cursor 2 (`他很|喜歡`)
+    assert_eq!((mid_closed.cursor_utf16, mid_closed.active_span_utf16_start, mid_closed.active_span_utf16_len), (3, 2, 2));
+    let mid_closed = kk(&mut w, KeyKind::Left);
+    assert_eq!((mid_closed.cursor_utf16, mid_closed.selected), (2, None));
+    assert_eq!((mid_closed.active_span_utf16_start, mid_closed.active_span_utf16_len), (2, 2));
+    let mid_open = kk(&mut w, KeyKind::Down);
+    assert_eq!((mid_open.active_span_utf16_start, mid_open.active_span_utf16_len), (2, 2));
+    let mid_back = kk(&mut w, KeyKind::Esc);
+    assert_eq!((mid_back.active_span_utf16_start, mid_back.active_span_utf16_len), (2, 2));
+
+    // At sentence end (`他很喜歡|`): closed highlights the decoded word `喜歡` (2, 2), while Down narrows to
+    // the last character `歡` (3, 1) with equal preedit and cursor_utf16, and Esc restores (2, 2).
+    let end_closed = kk(&mut w, KeyKind::End);
+    assert_eq!((end_closed.cursor_utf16, end_closed.selected), (4, None));
+    assert_eq!((end_closed.active_span_utf16_start, end_closed.active_span_utf16_len), (2, 2));
+    let end_open = kk(&mut w, KeyKind::Down);
+    assert_eq!((end_open.active_span_utf16_start, end_open.active_span_utf16_len), (3, 1));
+    assert!(end_open.preedit == end_closed.preedit && end_open.cursor_utf16 == end_closed.cursor_utf16);
+    let end_back = kk(&mut w, KeyKind::Esc);
+    assert_eq!((end_back.active_span_utf16_start, end_back.active_span_utf16_len), (2, 2));
+    assert!(end_back.preedit == end_closed.preedit && end_back.cursor_utf16 == end_closed.cursor_utf16);
 }
 
 #[test]

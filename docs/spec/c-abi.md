@@ -61,7 +61,7 @@
 - `candidate_columns`：0 = 收合的一列或直排；展開時橫排網格為 9、直排三欄展開為 3。`candidate_first`、`candidate_total`：`candidates[0]` 在整份清單的位置與清單長度；沒開候選時為 0。
 - `candidate_vertical`：0 橫排或沒有候選；1 直排候選窗；2 直排預測列。
 - `english_run_utf16_start`、`english_run_utf16_len`：英文段開著時，段在 `preedit` 裡的起點與長度（UTF-16 單位）；沒有英文段時兩個都是 0。
-- `active_span_utf16_start`、`active_span_utf16_len`：組字區目前作用詞段在 `preedit` 裡的起點與長度（UTF-16 單位）；組字區為空時兩個都是 0。
+- `active_span_utf16_start`、`active_span_utf16_len`：組字區目前作用詞段在 `preedit` 裡的起點與長度（UTF-16 單位；組字區為空時兩個都是 0；未開窗且已解碼時，在 `key_scheme == 1` 或 `candidate_forward == 1` 下對齊 `min(cursor, N − 1)` 所在已解碼詞段，句尾保留末字所在詞段，其餘對齊 `cursor == 0 ? 0 : min(cursor − 1, N − 1)`，詳見 `docs/spec/keys-and-composition.md` §4.3、§6.1）。
 - `candidate_keys`：有編號的格子用哪一組鍵選，給殼畫編號用：0 是數字 1–9（沒有編號的格子時也是 0），1 是 `a s d f g h j k l`（`docs/spec/keys-and-composition.md` §4.1.6）。
 - `user_word_marking`：組字區有一段圈選時是 1，這時 `active_span_utf16_*` 就是那一段，而且沒有開著的窗；否則 0（`docs/spec/keys-and-composition.md` §4.1.7）。
 - `user_word_result`：圈選中按 Enter 的那一次輸出帶結果 1–7（`SHANJIE_WORD_*`，意思見 `docs/spec/keys-and-composition.md` §4.1.7），其他輸出都是 0。帶結果的輸出 `user_word_marking` 一定是 0。
