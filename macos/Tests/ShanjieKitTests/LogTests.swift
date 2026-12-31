@@ -176,6 +176,32 @@ final class LogTests: XCTestCase {
         // s3e: no punctuation table at a marked path -> the fixed fallback line (the path never logged).
         _ = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(),
                   punctuationTable: broken.appendingPathComponent("punct.plist"), spacingStore: MemorySpacingStore())
+        // docs/spec/english-mixed.md §4.9, docs/spec/privacy.md §6.3: 保留小寫清單 with marked words: stored ones, one of them beside values that are not
+        // words, then added, refused, taken away and all cleared in the window, with one typed. The pipe further down carries one more.
+        let letters = String(nonce.lowercased().unicodeScalars.compactMap { s in
+            ("a"..."z").contains(s) ? Character(s) : ("0"..."9").contains(s) ? Character(UnicodeScalar(s.value - 0x30 + 0x67)!) : nil
+        }.prefix(20))
+        let keepStored = "kst" + letters, keepBad = "kbad" + letters, keepAdded = "kadd" + letters, keepPiped = "kpip" + letters
+        let keepStore = MemoryEnglishStore(keepLower: ["\(keepBad) 1", keepStored, 7, ["\(keepBad)": 1]] as [Any])
+        let keepShell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: keepStore, acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+        let keepModel = SettingsModel(shell: keepShell)
+        XCTAssertEqual(keepModel.englishKeepLower.count, 1, "the stored word was not read")
+        let keepClient = Controller(keepShell, bundle: bundleMarker)
+        keepClient.session.activate()
+        XCTAssertNil(keepModel.addEnglishKeepLower(keepAdded.uppercased()))
+        XCTAssertNotNil(keepModel.addEnglishKeepLower(keepAdded))
+        XCTAssertNotNil(keepModel.addEnglishKeepLower(keepBad + " 1"))
+        XCTAssertNil(try? SettingsCommand.decode(Data("{\"t\":\"addEnglishKeepLower\",\"word\":\"\(keepBad) 1\"}".utf8)))
+        keepClient.type("k", flags: .shift)
+        keepClient.type(String(keepAdded.dropFirst()))
+        keepClient.press(Keys.enter)
+        keepClient.session.perform(.toggleAcgPack)      // a new engine gets the list again
+        XCTAssertEqual(keepModel.englishKeepLower.count, 2, "the word was not added")
+        keepModel.setEnglishOfficialCase(false)
+        keepModel.removeEnglishKeepLower(keepStored)
+        XCTAssertEqual(keepModel.englishKeepLower.count, 1, "the word was not taken away")
+        keepModel.clearEnglishKeepLower()
+        XCTAssertTrue(keepModel.englishKeepLower.isEmpty && keepStore.englishKeepLower == nil, "the list was not cleared")
         // docs/spec/macos-shell.md §13.4: the diagnostic log with a marked bundle ID: activate, a Shift tap, a copy through a fake
         // pasteboard (never the real one).
         // The words the user added, for the settings window's commands below (docs/spec/user-words.md §5).
@@ -245,9 +271,15 @@ final class LogTests: XCTestCase {
         pipeEnd.reaped = true  // getpid() is never signalled
         pipeEnd.onHello = { v, b in v == SettingsWire.protocolVersion && b == "dev" }
         pipeEnd.onCommands = { $0.forEach(host.apply) }
-        var wordsOut: [UserWordsPage] = []
+        // A marked file of words: one row to add, one that is not a word.
+        let importFile = learning.appendingPathComponent("import-\(pathMarker).csv")
+        try? Data("\(userReading),\(userWord)\n\(pipeMarker),\(userWord)\n".utf8).write(to: importFile)
+        host.onUserWordsImportRequest = { host.readUserWordsImport(from: importFile); return true }
+        var wordsOut: [UserWordsPage] = [], imports: [UserWordsImportResult] = [], inspected: [InspectResult] = []
         host.onEvent = {
             if case .userWords(_, _, let page) = $0 { wordsOut.append(page) }
+            if case .userWordsImportResult(_, let r) = $0 { imports.append(r) }
+            if case .inspectResult(_, let r) = $0 { inspected.append(r) }
             pipeEnd.send($0)
         }
         let wordsVersion = diagShell.userWordsInfo.version
@@ -265,19 +297,47 @@ final class LogTests: XCTestCase {
         // An event too long for the line is left out with one fixed line in the log, and nothing of the event.
         pipeEnd.onHandshake = {
             host.sendAll()
-            pipeEnd.send(.diagPreview(id: 1, text: String(repeating: pipeMarker, count: 5_000)))
+            pipeEnd.send(.diagPreview(id: 1, text: String(repeating: pipeMarker, count: SettingsWire.maxLineToSettings / pipeMarker.utf8.count + 1)))
         }
         for line in [SettingsCommand.hello(protocolVersion: SettingsWire.protocolVersion, build: "dev").encoded(),
                      SettingsCommand.removeAppProfile(bundleMarker).encoded(), SettingsCommand.diagPreview.encoded(),
                      SettingsCommand.listUserWords(id: 1, offset: 0).encoded(), SettingsCommand.removeUserWord(id: 2, version: wordsVersion, index: 0).encoded(),
                      SettingsCommand.listUserWords(id: 3, offset: 0).encoded(), SettingsCommand.discardUnreadable(id: 4, version: UserWordsVersion(0), what: .lines).encoded(),
-                     SettingsCommand.clearUserWords(id: 5).encoded(),
-                     Data("{\"t\":\"\(pipeMarker)\"}".utf8)] {
+                     SettingsCommand.clearUserWords(id: 5).encoded()] {
+            feed(line)
+            _ = spin(timeout: 0.2)
+        }
+        func feed(_ line: Data) {
             var l = line
             l.append(0x0A)
             _ = l.withUnsafeBytes { write(fromChild[1], $0.baseAddress, $0.count) }
-            _ = spin(timeout: 0.2)
         }
+        // The same word added, asked about, taken away, and added again from the file; then a query that is nothing but a marker.
+        feed(SettingsCommand.addUserWord(id: 6, reading: userReading, word: userWord).encoded())
+        feed(SettingsCommand.addUserWord(id: 7, reading: pipeMarker, word: userWord).encoded())
+        feed(SettingsCommand.inspectReading(id: 8, query: userWord, left: "驫").encoded())
+        feed(SettingsCommand.inspectReading(id: 9, query: pipeMarker, left: pipeMarker).encoded())
+        feed(SettingsCommand.clearUserWords(id: 10).encoded())
+        feed(SettingsCommand.pickUserWordsImport(id: 11).encoded())
+        XCTAssertTrue(spin(timeout: 5) { imports.count == 3 }, "the file was not read")
+        let preview = imports.last?.token ?? UserWordsImportToken(0)
+        feed(SettingsCommand.previewUserWordsImport(id: 12, token: preview, format: .csv, columns: .readingFirst).encoded())
+        XCTAssertTrue(spin(timeout: 5) { imports.count == 4 }, "no second preview")
+        feed(SettingsCommand.commitUserWordsImport(id: 13, token: imports.last?.token ?? UserWordsImportToken(0)).encoded())
+        XCTAssertTrue(spin(timeout: 5) { imports.count == 5 }, "nothing was added")
+        feed(SettingsCommand.cancelUserWordsImport.encoded())
+        XCTAssertEqual(imports.map(\.applied), [true, false, false, false, true])
+        XCTAssertEqual(imports.map { $0.errors.map(\.line) }, [[], [1], [2], [2], [2]])
+        XCTAssertEqual(inspected.map { $0.groups.first?.candidates.first?.source }, [.userWord, nil])
+        feed(SettingsCommand.addEnglishKeepLower(keepPiped).encoded())
+        XCTAssertTrue(spin(timeout: 5) { diagShell.englishKeepLower == [keepPiped] }, "the word did not come through the pipe")
+        diagModel.openDiagPreview()
+        for word in [keepStored, keepBad, keepAdded, keepPiped] {
+            XCTAssertFalse((diagModel.diagPreview ?? word).lowercased().contains(word), "a word of the list reached the diagnostics")
+        }
+        feed(SettingsCommand.removeEnglishKeepLower(keepPiped).encoded())
+        XCTAssertTrue(spin(timeout: 5) { diagShell.englishKeepLower.isEmpty }, "the word was not taken away through the pipe")
+        feed(Data("{\"t\":\"\(pipeMarker)\"}".utf8))
         XCTAssertTrue(spin(timeout: 5) { pipeClosed }, "the malformed line did not close the pipe")
         XCTAssertEqual(wordsOut.map { $0.words.map(\.word) }, [[userWord], []], "the user's word did not go out, or was not removed")
         Darwin.close(fromChild[1])
@@ -297,6 +357,7 @@ final class LogTests: XCTestCase {
             RerankRow.ngram, RerankRow.reranked, RerankRow.zhuyin, RerankRow.standardKeys, "回復你", "回覆你",
             schemeMarker, goodScheme, badScheme, missingScheme, "Xiaohe Double Pinyin", "小鹤双拼", DiskShuangpinFileStore.fileName,
             pipeMarker, userWord, "驫鱻", userReading, "ㄒㄧㄢ ㄅㄧㄥˋ",
+            keepStored, keepBad, keepAdded, keepAdded.uppercased(), "K" + keepAdded.dropFirst(), keepPiped,
         ]
         for marker in negatives {
             XCTAssertFalse(stdText.contains(marker), "a negative marker reached stdout or stderr")
@@ -337,6 +398,31 @@ final class LogTests: XCTestCase {
         for event in diagEvents {
             XCTAssertFalse(shellLines.contains { $0.text.contains(event) }, "a diagnostic log line reached the shell's log")
         }
+    }
+
+    /// The commands with text of the user, and those the window waits for: never dropped, however fast they come, and none leaves a key behind.
+    func testCommandsWithTextAreNeitherDroppedNorKept() {
+        var t = SettingsThrottle()
+        let token = UserWordsImportToken(1)
+        let commands: [SettingsCommand] = [
+            .addUserWord(id: 1, reading: "ㄩㄝˋ ㄒㄧㄣ", word: "閱心"), .pickUserWordsImport(id: 2),
+            .previewUserWordsImport(id: 3, token: token, format: .auto, columns: .auto), .commitUserWordsImport(id: 4, token: token),
+            .cancelUserWordsImport, .inspectReading(id: 5, query: "重要", left: "很"),
+            .listUserWords(id: 6, offset: 0), .removeUserWord(id: 7, version: token, index: 0), .discardUnreadable(id: 8, version: token, what: .lines),
+            .clearUserWords(id: 9), .removeAppProfile("com.example.app"),
+            .addEnglishKeepLower("macos"), .removeEnglishKeepLower("macos"), .clearEnglishKeepLower,
+        ]
+        for c in commands + commands { XCTAssertFalse(t.drops(c, now: 100)) }
+        XCTAssertEqual(t.last, [:])
+        // The others as before: 1 second for these two, half of one for the rest, each kind on its own.
+        for (c, interval) in [(.refreshExternal, 1), (.checkNow, 1), (.set(.shuangpinScheme(.gb)), 0.5), (.diagPreview, 0.5), (.install, 0.5),
+                              (.openNotificationSettings, 0.5), (.clearLearning, 0.5), (.importShuangpin, 0.5), (.resetShuangpinScheme, 0.5)] as [(SettingsCommand, TimeInterval)] {
+            XCTAssertFalse(t.drops(c, now: 100), "\(c)")
+            XCTAssertTrue(t.drops(c, now: 100 + interval - 0.01), "\(c)")
+            XCTAssertFalse(t.drops(c, now: 100 + interval), "\(c)")
+        }
+        XCTAssertFalse(t.drops(.set(.bool(.tone3, true)), now: 100))
+        XCTAssertEqual(t.last.count, 9)
     }
 
     func testNonAdminDenialDetectionOnlyMatchesExplicitMustBeAdmin() {

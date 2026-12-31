@@ -87,12 +87,24 @@ struct SettingsData {
 struct UpdateState {
     bool auto_check = true;
     bool notify = true;
+    uint32_t check_interval_secs = 86400;
     std::string status = "never";
     bool has_available_version = false;
     uint32_t avail_major = 0;
     uint32_t avail_minor = 0;
     uint32_t avail_patch = 0;
     std::string status_text;
+};
+
+struct InAppUpdateProgress {
+    std::string phase = "idle";
+    uint64_t bytes_done = 0;
+    uint64_t bytes_total = 0;
+    bool has_version = false;
+    uint32_t ver_major = 0;
+    uint32_t ver_minor = 0;
+    uint32_t ver_patch = 0;
+    std::string error_text;
 };
 
 struct HostState {
@@ -178,10 +190,64 @@ inline std::optional<winrt::hstring> UserWordsText(SjUserWords* words, uint32_t 
     return winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len));
 }
 
+// What 詞彙排序查詢 asked and found (docs/spec/windows-tip.md §7), of the UI thread.
+struct InspectDeleter {
+    void operator()(SjInspect* p) const noexcept { sj_inspect_free(p); }
+};
+using InspectPtr = std::unique_ptr<SjInspect, InspectDeleter>;
+
+// As UserWordsReply.
+class InspectReply {
+public:
+    explicit InspectReply(SjInspectReply* p) noexcept : m_ptr(p) {}
+    ~InspectReply() { sj_inspect_reply_free(m_ptr); }
+    InspectReply(InspectReply const&) = delete;
+    InspectReply& operator=(InspectReply const&) = delete;
+    SjInspectReply* Release() noexcept { return std::exchange(m_ptr, nullptr); }
+
+private:
+    SjInspectReply* m_ptr;
+};
+
+// One of SJ_INSPECT_TEXT_*, for a control to show.
+inline std::optional<winrt::hstring> InspectText(SjInspect* inspect, uint32_t which, uint32_t group = 0, uint32_t row = 0, uint32_t index = 0) {
+    uint32_t len = 0;
+    const uint16_t* p = sj_inspect_text(inspect, which, group, row, index, &len);
+    if (!p) {
+        return std::nullopt;
+    }
+    return winrt::hstring(std::wstring_view(reinterpret_cast<wchar_t const*>(p), len));
+}
+
+// The reading that comes by itself on the page 自訂詞 (docs/spec/windows-tip.md §7), of the UI thread.
+struct ReadingFillDeleter {
+    void operator()(SjReadingFill* p) const noexcept { sj_reading_fill_free(p); }
+};
+using ReadingFillPtr = std::unique_ptr<SjReadingFill, ReadingFillDeleter>;
+
+// As UserWordsReply.
+class ReadingFillReply {
+public:
+    explicit ReadingFillReply(SjReadingFillReply* p) noexcept : m_ptr(p) {}
+    ~ReadingFillReply() { sj_reading_fill_reply_free(m_ptr); }
+    ReadingFillReply(ReadingFillReply const&) = delete;
+    ReadingFillReply& operator=(ReadingFillReply const&) = delete;
+    SjReadingFillReply* Release() noexcept { return std::exchange(m_ptr, nullptr); }
+
+private:
+    SjReadingFillReply* m_ptr;
+};
+
+struct ImePauseDeleter {
+    void operator()(SjImePause* p) const noexcept { sj_ime_pause_free(p); }
+};
+using ImePausePtr = std::unique_ptr<SjImePause, ImePauseDeleter>;
+
 inline UpdateState ParseUpdateObject(json::Value const& v) {
     UpdateState u;
     if (auto* p = v.Get("auto_check")) u.auto_check = p->AsBool(true);
     if (auto* p = v.Get("notify")) u.notify = p->AsBool(true);
+    if (auto* p = v.Get("check_interval_secs")) u.check_interval_secs = p->AsUInt32(86400);
     if (auto* p = v.Get("status")) u.status = p->AsString();
     if (auto* p = v.Get("status_text")) u.status_text = p->AsString();
     if (auto* p = v.Get("available_version"); p && p->IsArray() && p->AsArray().size() >= 3) {
@@ -192,6 +258,29 @@ inline UpdateState ParseUpdateObject(json::Value const& v) {
         u.avail_patch = arr[2].AsUInt32();
     }
     return u;
+}
+
+inline InAppUpdateProgress PollInAppUpdate() {
+    InAppUpdateProgress out;
+    FfiString raw(sj_settings_poll_in_app_update());
+    json::Value root;
+    if (!raw.ptr || !json::Parse(raw.View(), root) || !root.IsObject()) {
+        return out;
+    }
+    if (auto* p = root.Get("phase")) out.phase = p->AsString();
+    if (auto* p = root.Get("bytes_done")) out.bytes_done = p->AsUInt64(0);
+    if (auto* p = root.Get("bytes_total")) out.bytes_total = p->AsUInt64(0);
+    if (auto* p = root.Get("version"); p && p->IsArray() && p->AsArray().size() >= 3) {
+        auto const& arr = p->AsArray();
+        out.has_version = true;
+        out.ver_major = arr[0].AsUInt32();
+        out.ver_minor = arr[1].AsUInt32();
+        out.ver_patch = arr[2].AsUInt32();
+    }
+    if (auto* p = root.Get("error_text"); p && p->IsString()) {
+        out.error_text = p->AsString();
+    }
+    return out;
 }
 
 inline HostState ParseHostObject(json::Value const& v) {

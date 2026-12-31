@@ -1,4 +1,4 @@
-//! Background daily update-check scheduler for `shanjie-host.exe` (WIN-W9 §1.5, W9-04).
+//! Background update-check scheduler for `shanjie-host.exe` (WIN-W9 §1.5, W9-04, S8-SEC-08).
 //!
 //! Security invariants:
 //! - `shanjie-host.exe` NEVER imports any network DLL; it only launches `<install_dir>\shanjie-settings.exe --check-update`.
@@ -6,28 +6,31 @@
 //!   (excludes dev builds, `0.0.0`, timing builds, and CI test MSIs `0.0.<run>`).
 //! - Launches child with `bInheritHandles = false`, literal `--check-update`, clean user environment via
 //!   `CreateEnvironmentBlock(hToken, false)`, and `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT`.
-//! - Enforces anti-symlink HKCU read, 24-hour interval, >= 1-hour in-memory monotonic cooldown, and
-//!   never spawns a second child while the previous child process handle is still alive.
+//! - Enforces anti-symlink HKCU read, configurable hourly-to-monthly preset interval (default 24h),
+//!   >= 50-minute in-memory monotonic cooldown (`MONOTONIC_COOLDOWN_SECS = 3000` with `POLL_INTERVAL_SECS = 600`),
+//!   and never spawns a second child while the previous child process handle is still alive.
+
+use shanjie_win_proto::settings::normalize_update_check_interval;
 
 pub const INITIAL_DELAY_SECS: u64 = 60;
-pub const POLL_INTERVAL_SECS: u64 = 3600;
-pub const CHECK_INTERVAL_SECS: u64 = 86_400;
-pub const MONOTONIC_COOLDOWN_SECS: u64 = 3600;
+pub const POLL_INTERVAL_SECS: u64 = 600;
+pub const MONOTONIC_COOLDOWN_SECS: u64 = 3000;
 
 /// Returns `true` only for shipping non-timing release builds with version `>= 0.1.0` (not `0.0.*`).
 pub const fn scheduling_enabled(release_ids: bool, timing: bool, ver: (u16, u16, u16)) -> bool {
     release_ids && !timing && !(ver.0 == 0 && ver.1 == 0)
 }
 
-/// Pure 24-hour scheduling predicate.
-pub const fn should_check(auto_check: bool, last_check_unix: u64, now_unix: u64) -> bool {
+/// Pure configurable-interval scheduling predicate (normalizes `interval_secs` to the closed preset set).
+pub const fn should_check(auto_check: bool, interval_secs: u32, last_check_unix: u64, now_unix: u64) -> bool {
     if !auto_check {
         return false;
     }
     if last_check_unix == 0 {
         return true;
     }
-    now_unix.saturating_sub(last_check_unix) >= CHECK_INTERVAL_SECS
+    let effective = normalize_update_check_interval(Some(interval_secs)) as u64;
+    now_unix.saturating_sub(last_check_unix) >= effective
 }
 
 #[cfg(windows)]
@@ -36,7 +39,9 @@ mod win_impl {
     use crate::guard;
     use crate::settings_reg;
     use shanjie_win_proto::ids::IDS;
-    use shanjie_win_proto::settings::{update_auto_check, SUBKEY_UPDATE, VAL_UPDATE_AUTO_CHECK};
+    use shanjie_win_proto::settings::{
+        normalize_update_check_interval, update_auto_check, SUBKEY_UPDATE, UPDATE_CHECK_INTERVAL_DEFAULT_SECS, VAL_UPDATE_AUTO_CHECK, VAL_UPDATE_CHECK_INTERVAL,
+    };
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
@@ -59,22 +64,24 @@ mod win_impl {
         (rc == ERROR_SUCCESS && ty == REG_QWORD && cb == 8).then_some(data)
     }
 
-    /// Reads `(auto_check, last_check_unix)` from `HKCU\<IDS.settings_key>\Update` without following symlinks; what cannot be read is off
-    /// (`update_auto_check`).
-    fn read_schedule_state() -> (bool, u64) {
+    /// Reads `(auto_check, interval_secs, last_check_unix)` from `HKCU\<IDS.settings_key>\Update` without following symlinks;
+    /// what cannot be read is off (`update_auto_check`), and an absent/invalid interval defaults to daily (`86_400`).
+    fn read_schedule_state() -> (bool, u32, u64) {
         match settings_reg::open_hkcu(KEY_READ) {
             Ok(hkcu) => read_schedule_state_under(hkcu.0, &format!(r"{}\{SUBKEY_UPDATE}", IDS.settings_key)),
-            Err(_) => (false, 0),
+            Err(_) => (false, UPDATE_CHECK_INTERVAL_DEFAULT_SECS, 0),
         }
     }
 
-    fn read_schedule_state_under(root: HKEY, subkey_path: &str) -> (bool, u64) {
+    fn read_schedule_state_under(root: HKEY, subkey_path: &str) -> (bool, u32, u64) {
         let key = match settings_reg::open_path_nolink(root, subkey_path, KEY_READ) {
             Ok(k) => k,
-            Err(rc) => return (update_auto_check(rc, 0), 0),
+            Err(rc) => return (update_auto_check(rc, 0), UPDATE_CHECK_INTERVAL_DEFAULT_SECS, 0),
         };
         let (rc, auto) = settings_reg::query_dword(key.0, VAL_UPDATE_AUTO_CHECK);
-        (update_auto_check(rc, auto), query_qword(key.0, w!("UpdateLastCheck")).unwrap_or(0))
+        let (rc_iv, raw_iv) = settings_reg::query_dword(key.0, VAL_UPDATE_CHECK_INTERVAL);
+        let interval = normalize_update_check_interval((rc_iv == ERROR_SUCCESS.0).then_some(raw_iv));
+        (update_auto_check(rc, auto), interval, query_qword(key.0, w!("UpdateLastCheck")).unwrap_or(0))
     }
 
     fn now_unix() -> u64 {
@@ -165,8 +172,8 @@ mod win_impl {
                     }
                     let cooled_down = last_launch.map_or(true, |t| t.elapsed() >= Duration::from_secs(MONOTONIC_COOLDOWN_SECS));
                     if child.is_none() && cooled_down {
-                        let (auto_check, last_check) = read_schedule_state();
-                        if should_check(auto_check, last_check, now_unix()) {
+                        let (auto_check, interval_secs, last_check) = read_schedule_state();
+                        if should_check(auto_check, interval_secs, last_check, now_unix()) {
                             if let Some(h) = spawn_check_update_child(&install_dir) {
                                 child = Some(h);
                                 last_launch = Some(Instant::now());
@@ -196,7 +203,7 @@ mod win_impl {
             let hkcu = settings_reg::open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
             let rel = format!(r"Software\shanjie-host-sched-{}", std::process::id());
             let link_rel = format!("{rel}-link");
-            assert_eq!(read_schedule_state_under(hkcu.0, &rel), (true, 0), "no key");
+            assert_eq!(read_schedule_state_under(hkcu.0, &rel), (true, 86_400, 0), "no key");
 
             let create = |rel: &str, options: REG_OPEN_CREATE_OPTIONS| {
                 let w = wide(rel);
@@ -211,10 +218,15 @@ mod win_impl {
             };
             let key = create(&rel, REG_OPTION_VOLATILE);
             let read = || read_schedule_state_under(hkcu.0, &rel);
-            assert_eq!(read(), (true, 0), "no value");
+            assert_eq!(read(), (true, 86_400, 0), "no value");
             set(&key, w!("UpdateLastCheck"), REG_QWORD, &1_700_000_000u64.to_le_bytes());
             set(&key, w!("UpdateAutoCheck"), REG_DWORD, &1u32.to_le_bytes());
-            assert_eq!(read(), (true, 1_700_000_000));
+            set(&key, w!("UpdateCheckInterval"), REG_DWORD, &3_600u32.to_le_bytes());
+            assert_eq!(read(), (true, 3_600, 1_700_000_000));
+            // Non-preset DWORD falls back to daily (86_400).
+            set(&key, w!("UpdateCheckInterval"), REG_DWORD, &42u32.to_le_bytes());
+            assert_eq!(read(), (true, 86_400, 1_700_000_000));
+            set(&key, w!("UpdateCheckInterval"), REG_DWORD, &3_600u32.to_le_bytes());
 
             let sid = crate::token::sid_string(&crate::token::process_facts().expect("own token").user).expect("user sid");
             let target: Vec<u8> = format!(r"\Registry\User\{sid}\{rel}").encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -232,9 +244,9 @@ mod win_impl {
             let rel_w = wide(&rel);
             // SAFETY: deletes only this test's key.
             assert_eq!(unsafe { RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr())) }, ERROR_SUCCESS);
-            assert_eq!(linked, (false, 0), "a link");
-            assert_eq!(text, (false, 1_700_000_000), "a switch that is text");
-            assert_eq!(short, (false, 0), "a time of another type");
+            assert_eq!(linked, (false, 86_400, 0), "a link");
+            assert_eq!(text, (false, 3_600, 1_700_000_000), "a switch that is text");
+            assert_eq!(short, (false, 3_600, 0), "a time of another type");
         }
     }
 }
@@ -257,12 +269,20 @@ mod tests {
     }
 
     #[test]
-    fn should_check_enforces_24h_interval_and_auto_check_flag() {
-        assert!(!should_check(false, 0, 1_700_000_000));
-        assert!(should_check(true, 0, 1_700_000_000));
-        assert!(!should_check(true, 1_700_000_000, 1_700_086_399));
-        assert!(should_check(true, 1_700_000_000, 1_700_086_400));
+    fn should_check_enforces_configurable_presets_cooldown_and_auto_check_flag() {
+        assert_eq!(POLL_INTERVAL_SECS, 600);
+        assert_eq!(MONOTONIC_COOLDOWN_SECS, 3000);
+        assert!(!should_check(false, 3_600, 0, 1_700_000_000));
+        assert!(should_check(true, 3_600, 0, 1_700_000_000));
+        for preset in shanjie_win_proto::settings::UPDATE_CHECK_INTERVAL_PRESETS {
+            let p = preset as u64;
+            assert!(!should_check(true, preset, 1_700_000_000, 1_700_000_000 + p - 1), "preset {preset} - 1");
+            assert!(should_check(true, preset, 1_700_000_000, 1_700_000_000 + p), "preset {preset}");
+        }
+        // Unknown / tampered non-preset interval falls back to daily (86_400).
+        assert!(!should_check(true, 1, 1_700_000_000, 1_700_086_399));
+        assert!(should_check(true, 1, 1_700_000_000, 1_700_086_400));
         // Backward clock jump does not spam checks.
-        assert!(!should_check(true, 1_700_086_400, 1_700_000_000));
+        assert!(!should_check(true, 3_600, 1_700_086_400, 1_700_000_000));
     }
 }

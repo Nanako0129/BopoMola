@@ -359,11 +359,14 @@ final class SettingsPipeTests: XCTestCase {
     func testAnEventThatDoesNotFitTheLineIsLeftOut() throws {
         let e = try make(stall: 5)
         var long = SettingsSnapshot()
-        long.appProfiles = (0..<5_000).map { AppProfileRow(bundle: String(format: "com.example.app%05d", $0), chat: true) }
+        long.appProfiles = (0..<SettingsWire.maxLineToSettings / 30).map { AppProfileRow(bundle: String(format: "com.example.app%05d", $0), chat: true) }
         var longUpdate = UpdatesState()
-        longUpdate.available = String(repeating: "9", count: 200_000)
+        longUpdate.available = String(repeating: "9", count: SettingsWire.maxLineToSettings + 1)
         var noNumber = UpdatesState()
         noNumber.lastCheck = Date(timeIntervalSinceReferenceDate: .nan)
+        for tooLong in [SettingsEvent.snapshot(long), .updates(longUpdate)] {
+            XCTAssertGreaterThan(try XCTUnwrap(tooLong.encoded()).count, SettingsWire.maxLineToSettings, "premise")
+        }
         let good = SettingsEvent.status(SettingsStatus())
         for event in [.snapshot(long), .updates(longUpdate), .updates(noNumber), good, .close] as [SettingsEvent] {
             e.pipe.send(event)

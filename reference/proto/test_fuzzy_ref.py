@@ -40,7 +40,9 @@ class Constants(unittest.TestCase):
         self.assertEqual(int(re.search(r"pub const FUZZY_ONE_SYM: u32 = 1 << (\d+);", src).group(1)), F.FUZZY_ONE_SYM.bit_length() - 1)
         self.assertIn("pub const FUZZY_ALL: u32 = FUZZY_SOUND | FUZZY_ADJACENT | FUZZY_ONE_SYM;", src)
         self.assertEqual(F.FUZZY_ALL, 0b11_1111)
-        self.assertEqual(float(re.search(r"pub const DELTA_ONE_SYM: f64 = ([0-9.]+);", src).group(1)), F.DELTA_ONE_SYM)
+        for name in ("DELTA_ADJACENT", "DELTA_ADJACENT_VERTICAL", "DELTA_ONE_SYM"):
+            self.assertEqual(float(re.search(r"pub const %s: f64 = ([0-9.]+);" % name, src).group(1)), getattr(F, name), name)
+        self.assertTrue(F.DELTA_ADJACENT <= F.DELTA_ADJACENT_VERTICAL <= F.DELTA_ONE_SYM, "the wider the net, the dearer")
         self.assertEqual(int(re.search(r"pub const ONE_SYM_SINGLE_TOTAL: usize = (\d+);", src).group(1)), 24)
 
     def test_neighbours_table(self):
@@ -58,6 +60,20 @@ class Constants(unittest.TestCase):
         self.assertEqual(F.NEIGHBOURS["ㄉ"], ["ㄅ"], "the tone key 3 is dropped")
         self.assertEqual(F.NEIGHBOURS["ㄊ"], ["ㄆ", "ㄍ"])
         self.assertEqual(F.NEIGHBOURS["ㄦ"], ["ㄢ"])
+
+    def test_neighbours_are_the_keys_an_ansi_keyboard_puts_next_to_each_other(self):
+        """`the_neighbours_are_the_keys_an_ansi_keyboard_puts_next_to_each_other` in core/src/fuzzy.rs: centres at most 1.25 keys apart, in every row."""
+        left = [1.0, 1.5, 1.75, 2.25]  # where the first key of each row of ROWS starts, in key widths
+        at = {k: (left[r] + i, r) for r, row in enumerate(F.ROWS) for i, k in enumerate(row)}
+        for k, (x, y) in at.items():
+            row, vertical = F.key_neighbours(k)
+            near = {n for n, (a, b) in at.items() if n != k and ((a - x) ** 2 + (b - y) ** 2) ** 0.5 <= 1.25 + 1e-9}
+            self.assertEqual(set(row) | set(vertical), near, k)
+            self.assertTrue(all(at[n][1] == y for n in row) and all(abs(at[n][1] - y) == 1 for n in vertical), k)
+        for a, near in F.VERTICAL.items():
+            self.assertTrue(all(a in F.VERTICAL[b] for b in near), a)
+        self.assertEqual(set(F.VERTICAL["ㄧ"]), {"ㄚ", "ㄘ", "ㄨ"})
+        self.assertEqual(len(F.VERTICAL), 37)
 
     def test_compose_columns(self):
         self.assertEqual(F.compose("ㄇㄥ"), "ㄇㄥ")
@@ -102,6 +118,15 @@ class Tables(unittest.TestCase):
         self.assertEqual(t.adjacent("ㄉㄚ"), ["ㄅㄚ"])
         self.assertEqual(t.adjacent("ㄅㄚ"), [])
 
+    def test_vertical_holds_unknown_readings_the_row_table_does_not_explain(self):
+        """The examples of `the_rows_above_and_below_have_a_table_of_their_own` in core/src/fuzzy.rs."""
+        syls = ["ㄅㄧㄝ", "ㄅㄨ", "ㄋㄢ", "ㄈㄟ"]
+        t = F.Tolerance(syls, syls)
+        self.assertEqual((t.adjacent("ㄅㄩ"), t.vertical("ㄅㄩ")), (["ㄅㄧㄝ"], ["ㄅㄨ"]))
+        self.assertEqual((t.adjacent("ㄋㄟ"), t.vertical("ㄋㄟ")), ([], ["ㄈㄟ", "ㄋㄢ"]))
+        self.assertEqual(t.vertical("ㄅㄨ"), [], "a syllable the lexicon has gets no entry")
+        self.assertEqual(F.Tolerance(syls, ["ㄋㄢ"]).vertical("ㄋㄟ"), ["ㄋㄢ"], "only syllables with a one-syllable entry are alternatives")
+
     def test_one_sym_replaces_a_symbol_within_its_column(self):
         """The examples of `one_symbol_replaces_within_the_column` in core/src/fuzzy.rs."""
         syls = ["ㄒㄧㄚˇ", "ㄒㄧㄤˇ", "ㄒㄧㄝˇ", "ㄒㄧㄠˇ", "ㄒㄧㄡˇ", "ㄒㄧㄢˇ", "ㄒㄧㄣˇ", "ㄒㄧㄥˇ", "ㄅㄧ", "ㄅㄨ", "ㄅㄚ", "ㄉㄚ"]
@@ -114,51 +139,26 @@ class Tables(unittest.TestCase):
         t = F.Tolerance(["ㄅㄚ", "ㄉㄚ"], ["ㄅㄚ"])
         self.assertEqual(t.one_sym("ㄆㄚ"), ["ㄅㄚ"], "only syllables with a one-syllable entry are alternatives")
 
-def shipped_lexicon_syllables():
-    """(all syllables, syllables with a one-syllable entry) of the lexicon `load_lexicon` builds from data/lexicon (base, overlay, sandhi and names rows,
-    no packs), read with the row filters of `Lexicon::parse_with` in core/src/lib.rs."""
-    allsyl, single = set(), set()
 
-    def add(reading):
-        syls = reading.split("-")
-        allsyl.update(syls)
-        if len(syls) == 1:
-            single.add(syls[0])
-
-    d = os.path.join(ROOT, "data", "lexicon")
-    with open(os.path.join(d, "bopomola-data.txt"), encoding="utf-8") as f:
-        for line in f:
-            if line[:1] in ("#", "_"):
-                continue
-            t = line.split()
-            if len(t) == 3 and len(t[1]) == len(t[0].split("-")):
-                add(t[0])
-    for name in ("overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv"):
-        with open(os.path.join(d, name), encoding="utf-8") as f:
-            for line in f.read().splitlines():
-                row = line.split("\t")
-                if row[3] != "colloq":  # colloquial rows (tone3::COLLOQ_TAG) are kept apart and intern no syllable of the lexicon
-                    add(row[0])
-    return allsyl, single
-
-
-def digest_one_sym(t):
-    """(entries, SHA-256) of `unknown<TAB>alt1,alt2,...` lines sorted by UTF-8 bytes: the text `one_sym_digest` in core/src/fuzzy.rs hashes."""
-    lines = sorted(f"{k}\t{','.join(v)}\n".encode("utf-8") for k, v in t.one_sym_table.items())
+def digest(table):
+    """(entries, SHA-256) of `shown<TAB>alt1,alt2,...` lines sorted by UTF-8 bytes: the text `digest` in core/src/fuzzy.rs hashes."""
+    lines = sorted(f"{k}\t{','.join(v)}\n".encode("utf-8") for k, v in table.items())
     return len(lines), hashlib.sha256(b"".join(lines)).hexdigest()
 
 
 class ShippedLexicon(unittest.TestCase):
-    def test_one_sym_table_of_the_shipped_lexicon_matches_the_rust_digest(self):
-        """`one_symbol_table_of_the_shipped_lexicon_has_the_pinned_digest` in core/src/fuzzy.rs asserts the same constant (docs/spec/decoder.md §6.2)."""
-        allsyl, single = shipped_lexicon_syllables()
-        self.assertEqual(digest_one_sym(F.Tolerance(allsyl, single)), rust_one_sym_digest())
+    def test_tables_of_the_shipped_lexicon_match_the_rust_digests(self):
+        """`tables_of_the_shipped_lexicon_have_the_pinned_digests` in core/src/fuzzy.rs asserts the same constants (docs/spec/decoder.md §6.2)."""
+        t = F.Tolerance(*F.shipped_lexicon_syllables())
+        self.assertEqual(digest(t.adjacent_table), rust_digest("ROW_DIGEST"))
+        self.assertEqual(digest(t.vertical_table), rust_digest("VERTICAL_DIGEST"))
+        self.assertEqual(digest(t.one_sym_table), rust_digest("ONE_SYM_DIGEST"))
 
 
-def rust_one_sym_digest():
+def rust_digest(name):
     """The constant the Rust test pins, read from core/src/fuzzy.rs, so updating only one side's constant fails one of the two tests."""
-    m = re.search(r'const ONE_SYM_DIGEST: \(usize, &str\) = \((\d+), "([0-9a-f]{64})"\)', rust("fuzzy.rs"))
-    assert m, "no `const ONE_SYM_DIGEST: (usize, &str)` in core/src/fuzzy.rs: update this test"
+    m = re.search(r'const %s: \(usize, &str\) = \((\d+), "([0-9a-f]{64})"\)' % name, rust("fuzzy.rs"))
+    assert m, f"no `const {name}: (usize, &str)` in core/src/fuzzy.rs: update this test"
     return int(m.group(1)), m.group(2)
 
 

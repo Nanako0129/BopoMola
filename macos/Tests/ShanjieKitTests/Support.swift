@@ -5,8 +5,8 @@ import XCTest
 @testable import ShanjieSettingsKit
 
 /// The repository's data, laid out like the app's Resources (docs/spec/macos-shell.md §11):
-/// a temporary directory of symlinks to data/lexicon/*, lexicon-core.sjlx, predidx-core.sjpi and packs-default.sjpk (built from data/lexicon, data/packs and data/lm/bigram.sjlm by
-/// target/release/shanjie-eval, `lexiconBin`, `predidxBin`, `packimgBin`),
+/// a temporary directory of symlinks to data/lexicon/*, lexicon-core.sjlx, predidx-core.sjpi, packs-default.sjpk and load-derived.sjld (built from data/lexicon, data/packs and data/lm/bigram.sjlm by
+/// target/release/shanjie-eval, `lexiconBin`, `predidxBin`, `packimgBin`, `loadDerivedBin`),
 /// data/lm/bigram.sjlm, classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl and colloquial.sjlm. Missing files fail
 /// the test with instructions; nothing is skipped for a missing file (the one opt-in benchmark, CandidateCellTests.testBenchmark, is skipped without SHANJIE_BENCH=1).
 enum TestData {
@@ -25,6 +25,8 @@ enum TestData {
         (predidxBinName, ""),
         // docs/spec/pack-layer-binary.md §6: the default packs' layer, for the tests that give the engine the repository's packs; one with rows of its own builds the layer from them
         (packimgBinName, ""),
+        // docs/spec/load-derived-binary.md §5: the reading table and the checks of the word-boost tables, optional for the core; built for the tests (`loadDerivedBin`)
+        (loadDerivedBinName, ""),
         ("demote.tsv", "data/lexicon/demote.tsv"),
         ("variant-order.tsv", "data/lexicon/variant-order.tsv"),  // docs/spec/decoder.md §2.3: required by the core like demote.tsv (engine creation and load_lm fail with 3 without it)
         ("std-exempt.tsv", "data/lexicon/std-exempt.tsv"),  // reading-decode-2: load_lm reads it (the decoder's reading term); missing, the load fails
@@ -49,11 +51,12 @@ enum TestData {
     static let predidxBinName = "predidx-core.sjpi"
     static let packimgBinName = "packs-default.sjpk"
     static let engautoBinName = "english-auto.sjea"
-    private static let builtNames: Set<String> = [lexiconBinName, predidxBinName, packimgBinName, engautoBinName]
+    static let loadDerivedBinName = "load-derived.sjld"
+    private static let builtNames: Set<String> = [lexiconBinName, predidxBinName, packimgBinName, engautoBinName, loadDerivedBinName]
 
-    /// The four files built from the repository's texts and model by the evaluation CLI (when missing or older than their inputs), as scripts/build-app.sh builds the
-    /// app's (`shanjie-eval lexbin build`, `engauto build`, `predidx build` on that lexicon and data/lm/bigram.sjlm, then `packimg build` on both and data/packs; SJLM0002 embeds its own index so no bigram.sjli).
-    private static let built: (lexicon: URL, predidx: URL, packimg: URL, engauto: URL)? = {
+    /// The five files built from the repository's texts and model by the evaluation CLI (when missing or older than their inputs), as scripts/build-app.sh builds the
+    /// app's (`shanjie-eval lexbin build`, `engauto build`, `predidx build` on that lexicon and data/lm/bigram.sjlm, then `packimg build` on both and data/packs, and `loadderived build` on the lexicon and data/packs; SJLM0002 embeds its own index so no bigram.sjli).
+    private static let built: (lexicon: URL, predidx: URL, packimg: URL, engauto: URL, loadDerived: URL)? = {
         let fm = FileManager.default
         let cli = repo.appendingPathComponent("target/release/shanjie-eval")
         let dir = repo.appendingPathComponent("target/swift-tests/lexicon", isDirectory: true)
@@ -77,6 +80,7 @@ enum TestData {
         let pred = dir.appendingPathComponent(predidxBinName)
         let packimg = dir.appendingPathComponent(packimgBinName)
         let engauto = dir.appendingPathComponent(engautoBinName)
+        let loadDerived = dir.appendingPathComponent(loadDerivedBinName)
         let packs = repo.appendingPathComponent("data/packs", isDirectory: true)
         let model = repo.appendingPathComponent("data/lm/bigram.sjlm").path
         // `predidx build` reads the model's two side files from the model's folder and binds the index to them.
@@ -89,14 +93,17 @@ enum TestData {
         }
         let texts = names.filter { !builtNames.contains($0) }.map { src.appendingPathComponent($0).path }
         let packTexts = ["acg", "it", "meme", "beauty"].map { packs.appendingPathComponent($0 + "-add.tsv").path }
+        let boostTexts = ((try? fm.contentsOfDirectory(atPath: packs.path)) ?? []).filter { $0.hasSuffix(".tsv") }.map { packs.appendingPathComponent($0).path }
         let engTsv = src.appendingPathComponent("english.tsv").path
         guard fresh(lex, texts) || run(["lexbin", "build", "--lexicon", src.path, "--out", lex.path]),
               fresh(engauto, [engTsv]) || run(["engauto", "build", "--lexicon", src.path, "--out", engauto.path]),
               fresh(pred, texts + [lex.path, model] + sides) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
               fresh(packimg, texts + packTexts + [lex.path, pred.path, model] + sides)
-                || run(["packimg", "build", "--lexicon", dir.path, "--packs", packs.path, "--lm", model, "--out", packimg.path])
+                || run(["packimg", "build", "--lexicon", dir.path, "--packs", packs.path, "--lm", model, "--out", packimg.path]),
+              fresh(loadDerived, texts + boostTexts + [lex.path])
+                || run(["loadderived", "build", "--lexicon", dir.path, "--packs", packs.path, "--out", loadDerived.path])
         else { return nil }
-        return (lex, pred, packimg, engauto)
+        return (lex, pred, packimg, engauto, loadDerived)
     }()
     static func mtime(_ p: String) -> Date? {
         let resolved = URL(fileURLWithPath: p).resolvingSymlinksInPath().path
@@ -106,7 +113,8 @@ enum TestData {
     static var predidxBin: URL? { built?.predidx }
     static var packimgBin: URL? { built?.packimg }
     static var engautoBin: URL? { built?.engauto }
-    static let lexiconBinProblem = "target/release/shanjie-eval is missing or could not build lexicon-core.sjlx, english-auto.sjea, predidx-core.sjpi or packs-default.sjpk (the last two need data/lm/bigram.sjlm): run `cargo build --release --locked -p cli --bin shanjie-eval`"
+    static var loadDerivedBin: URL? { built?.loadDerived }
+    static let lexiconBinProblem = "target/release/shanjie-eval is missing or could not build lexicon-core.sjlx, english-auto.sjea, predidx-core.sjpi, packs-default.sjpk or load-derived.sjld (the index and the packs need data/lm/bigram.sjlm): run `cargo build --release --locked -p cli --bin shanjie-eval`"
 
     static let itPackRow = "ㄧㄥˊ-ㄇㄨˋ-ㄅㄠˇ-ㄏㄨˋ-ㄑㄧˋ\t螢幕保護器\t-3.17843815\tit\n"
     /// The beauty pack's one row, a made-up word the base lexicon cannot spell (core/tests/engine_pack.rs `BEAUTY_PACK`: first candidate only with the pack, both profiles).
@@ -197,6 +205,7 @@ enum TestData {
             case predidxBinName: .some(predidxBin)
             case packimgBinName: .some(packimgBin)
             case engautoBinName: .some(engautoBin)
+            case loadDerivedBinName: .some(loadDerivedBin)
             default: .none
             }
             if let binOpt = builtBin {

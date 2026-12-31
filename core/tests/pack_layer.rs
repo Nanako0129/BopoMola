@@ -173,6 +173,13 @@ fn the_colloquial_syllable_numbers_and_the_layers_never_meet() {
         assert_eq!(one.sound_alts(syl, 0b1111), layered.sound_alts(syl, 0b1111), "sound alternatives of {syl}");
         assert_eq!(one.adjacent_alts(syl), layered.adjacent_alts(syl), "adjacent alternatives of {syl}");
     }
+    // The syllables no reading has: every initial with every final.
+    let mut read = 0;
+    for syl in "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ".chars().flat_map(|i| "ㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ".chars().map(move |f| format!("{i}{f}"))) {
+        assert_eq!(one.vertical_alts(&syl), layered.vertical_alts(&syl), "alternatives of {syl} above and below");
+        read += usize::from(!one.vertical_alts(&syl).is_empty());
+    }
+    assert!(read > 0, "premise: the table is not empty");
 }
 
 /// docs/spec/decoder.md §2.5: the third-tone rows are capped like any other word, on the layered path too. A colloquial word the model never saw is scored

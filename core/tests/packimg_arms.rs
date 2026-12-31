@@ -25,17 +25,31 @@ struct Arms {
     text: PathBuf,
 }
 
+/// Removes the folders of `arms` when the process ends: a static is never dropped, and no test knows that it is the last.
+extern "C" fn remove_arms() {
+    let _ = std::fs::remove_dir_all(arms_folder());
+}
+
+fn arms_folder() -> PathBuf {
+    std::env::temp_dir().join(format!("shanjie-packimg-arms-{}", std::process::id()))
+}
+
 fn arms() -> &'static Arms {
     static A: OnceLock<Arms> = OnceLock::new();
     A.get_or_init(|| {
-        let base = std::env::temp_dir().join(format!("shanjie-packimg-arms-{}", std::process::id()));
+        extern "C" {
+            fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
+        }
+        // SAFETY: C's `atexit` with a function of the type it wants; the function unwinds nowhere (its one call returns its error, which is dropped).
+        unsafe { atexit(remove_arms) };
+        let base = arms_folder();
         let _ = std::fs::remove_dir_all(&base);
         let (image, text) = (base.join("image"), base.join("text"));
         for d in [&image, &text] {
             std::fs::create_dir_all(d).unwrap();
             for f in std::fs::read_dir(root().join("data/lexicon")).unwrap() {
                 let f = f.unwrap();
-                if !["sjlx", "sjpi", "sjpk"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
+                if !["sjlx", "sjpi", "sjpk", "sjld"].iter().any(|x| f.path().extension().is_some_and(|e| e == *x)) {
                     std::os::unix::fs::symlink(f.path(), d.join(f.file_name())).unwrap();
                 }
             }

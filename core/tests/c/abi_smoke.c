@@ -678,6 +678,49 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1049, shanjie_engine_set_english_lower_first(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  /* set_english_official_case and set_english_keep_lower (docs/spec/english-mixed.md §4.9): the codes, in the order they are checked. */
+  {
+    static uint8_t blank[16385];
+    const uint8_t *words = (const uint8_t *)"macOS, git";
+    const uint8_t *nowhere = (const uint8_t *)(uintptr_t)1;
+    size_t i;
+    for (i = 0; i < sizeof blank; i++) blank[i] = ' ';
+    o = &dummy;
+    CHECK(2700, shanjie_engine_set_english_official_case(0, 1, &o) == 1 && o == 0);
+    CHECK(2701, shanjie_engine_set_english_official_case(e, 1, 0) == 1);
+    o = &dummy;
+    CHECK(2702, shanjie_engine_set_english_official_case(e, 2, &o) == 2 && o == 0);
+    CHECK(2703, shanjie_engine_set_english_official_case(e, 0, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2704, shanjie_engine_set_english_official_case(e, 1, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = &dummy;
+    CHECK(2705, shanjie_engine_set_english_keep_lower(0, words, 10, &o) == 1 && o == 0);
+    CHECK(2706, shanjie_engine_set_english_keep_lower(e, words, 10, 0) == 1);
+    o = &dummy;
+    CHECK(2707, shanjie_engine_set_english_keep_lower(e, 0, 1, &o) == 1 && o == 0);
+    o = &dummy;
+    CHECK(2708, shanjie_engine_set_english_keep_lower(e, 0, (size_t)-1, &o) == 1 && o == 0);
+    o = &dummy;
+    CHECK(2709, shanjie_engine_set_english_keep_lower(e, blank, 16385, &o) == 2 && o == 0);
+    o = &dummy;
+    CHECK(2710, shanjie_engine_set_english_keep_lower(e, words, (size_t)-1, &o) == 2 && o == 0);
+    o = &dummy;
+    CHECK(2711, shanjie_engine_set_english_keep_lower(e, (const uint8_t *)"git # x", 7, &o) == 2 && o == 0);
+    o = 0;
+    CHECK(2712, shanjie_engine_set_english_keep_lower(e, blank, 16384, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2713, shanjie_engine_set_english_keep_lower(e, 0, 0, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2714, shanjie_engine_set_english_keep_lower(e, nowhere, 0, &o) == 0 && o != 0);
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(2715, shanjie_engine_set_english_keep_lower(e, words, 10, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+    shanjie_output_free(o);
+  }
   {
     uint32_t start = 42, len = 42;
     CHECK(1060, shanjie_engine_unfinished_span(e, &start, &len) == 0 && start == 0 && len == 0);
@@ -697,6 +740,14 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1023, shanjie_engine_key(e, kind_key(2), &o) == 0 && o != 0 && str_eq(o->preedit, "ok") && o->candidate_count == 0 && o->english_run_utf16_len == 0);
   shanjie_output_free(o);
+  /* The list set above has `macos` and not `chatgpt`; with the switch off the table is not asked at all. */
+  CHECK(2716, enter_commits(e, "ok"));
+  CHECK(2717, type(e, "macos") && enter_commits(e, "macos"));
+  CHECK(2718, type(e, "chatgpt") && enter_commits(e, "ChatGPT"));
+  o = 0;
+  CHECK(2719, shanjie_engine_set_english_official_case(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  CHECK(2720, type(e, "chatgpt") && enter_commits(e, "chatgpt"));
   shanjie_engine_free(e);
   return 0;
 }
@@ -1335,6 +1386,59 @@ static int run_insert_symbol(const char *dir) {
   return 0;
 }
 
+static int run_s1s6_core(const char *dir, const char *lm, const char *store) {
+  static ShanjieUserWordsImportResult imp_dummy;
+  static ShanjieInspectResult insp_dummy;
+  ShanjieEngine *e = 0;
+  ShanjieUserWordsImportResult *imp = 0;
+  ShanjieInspectResult *insp = 0;
+  const char *tsv = "\xe3\x84\xa9\xe3\x84\x9d\xcb\x8b \xe3\x84\x92\xe3\x84\xa7\xe3\x84\xa3\t\xe9\x96\xb1\xe5\xbf\x83\n"; /* ㄩㄝˋ ㄒㄧㄣ\t閱心 */
+  size_t tsv_len = 0;
+  const char *q = "\xe3\x84\xa7\xcb\x8b \xe3\x84\x95\xe3\x84\xa1\xcb\x87"; /* ㄧˋ ㄕㄡˇ */
+  size_t q_len = 0;
+  while (tsv[tsv_len]) tsv_len++;
+  while (q[q_len]) q_len++;
+
+  shanjie_user_words_import_free(0);
+  shanjie_inspect_free(0);
+
+  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1802, shanjie_engine_load_lm(e, lm) == 0);
+
+  imp = &imp_dummy;
+  CHECK(1803, shanjie_engine_user_words_import(0, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_AUTO, SHANJIE_IMPORT_COLS_AUTO, 1u, &imp) == 1 && imp == 0);
+  imp = &imp_dummy;
+  CHECK(1804, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, 0u, SHANJIE_IMPORT_FORMAT_AUTO, SHANJIE_IMPORT_COLS_AUTO, 1u, &imp) == 2 && imp == 0);
+
+  if (store != 0) {
+    CHECK(1805, shanjie_engine_user_words_open(e, store) == 0);
+    imp = 0;
+    CHECK(1806, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_TSV, SHANJIE_IMPORT_COLS_READING_WORD, 1u, &imp) == 0 && imp != 0);
+    CHECK(1807, imp->valid_new == 1u && imp->applied == 0u && imp->error_count == 0u && imp->errors == 0);
+    shanjie_user_words_import_free(imp);
+
+    imp = 0;
+    CHECK(1808, shanjie_engine_user_words_import(e, (const uint8_t *)tsv, tsv_len, SHANJIE_IMPORT_FORMAT_TSV, SHANJIE_IMPORT_COLS_READING_WORD, 0u, &imp) == 0 && imp != 0);
+    CHECK(1809, imp->valid_new == 1u && imp->applied == 1u && imp->error_count == 0u && imp->errors == 0);
+    shanjie_user_words_import_free(imp);
+    CHECK(1815, shanjie_engine_user_words_clear(e) == 0);
+  }
+
+  insp = &insp_dummy;
+  CHECK(1810, shanjie_engine_inspect_reading(0, (const uint8_t *)q, q_len, 0, 0, &insp) == 1 && insp == 0);
+  insp = &insp_dummy;
+  CHECK(1811, shanjie_engine_inspect_reading(e, (const uint8_t *)q, SHANJIE_INSPECT_MAX_QUERY_BYTES + 1u, 0, 0, &insp) == 2 && insp == 0);
+
+  insp = 0;
+  CHECK(1812, shanjie_engine_inspect_reading(e, (const uint8_t *)q, q_len, 0, 0, &insp) == 0 && insp != 0);
+  CHECK(1813, insp->group_count == 1u && insp->groups != 0 && insp->groups[0].candidate_count > 0u && insp->groups[0].candidates != 0);
+  CHECK(1814, insp->groups[0].candidates[0].rank == 1u && insp->groups[0].candidates[0].context_match <= SHANJIE_CTX_NEW_WORD);
+  shanjie_inspect_free(insp);
+
+  shanjie_engine_free(e);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int rc;
   if (argc != 3 && argc != 4) return 2;
@@ -1360,6 +1464,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_trim_memory(argv[1], argv[2]);
   if (rc == 0) rc = run_insert_symbol(argv[1]);
   if (rc == 0) rc = run_user_words(argv[1], argv[2], argc == 4 ? argv[3] : 0);
+  if (rc == 0) rc = run_s1s6_core(argv[1], argv[2], argc == 4 ? argv[3] : 0);
   shanjie_engine_free(0);
   shanjie_output_free(0);
   if (rc != 0) {

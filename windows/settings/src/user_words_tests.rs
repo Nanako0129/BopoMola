@@ -3,7 +3,10 @@
 use super::*;
 use crate::freed;
 use crate::test_rng::Rng;
-use shanjie_win_proto::user_words::{UserWord, REASON_BROKEN_TWICE, REASON_IO, REASON_OWNER, STALE, STATE_CLOSED, STATE_UNAVAILABLE};
+use shanjie_win_proto::user_words::{
+    UserWord, IMPORT_FULL, IMPORT_INVALID, IMPORT_UNAVAILABLE, REASON_BROKEN_TWICE, REASON_IO, REASON_OWNER, ROW_BAD_WORD,
+    ROW_COLUMNS, STALE, STATE_CLOSED, STATE_UNAVAILABLE,
+};
 use shanjie_win_proto::wipe::utf16_of;
 use shanjie_win_proto::{decode_client, encode_client};
 
@@ -44,9 +47,15 @@ pub(crate) struct Fake {
     added: u32,
     /// Every word that was removed because of a message.
     removed: Vec<Vec<u16>>,
+    /// What is at the path the user picks.
+    pub(crate) file: Result<Vec<u8>, FileError>,
+    /// The most words there may be.
+    room: usize,
 }
 
 const READING: &str = "ㄩㄝˋ ㄒㄧㄣ";
+/// Where the user's file is.
+pub(crate) const PATH: &str = r"C:\詞.tsv";
 
 fn word(w: &str) -> UserWord {
     UserWord { unfinished: false, reading: utf16_of(READING), word: utf16_of(w) }
@@ -63,6 +72,8 @@ impl Fake {
             offline: (true, 0),
             added: 0,
             removed: Vec::new(),
+            file: Err(FileError::Unreadable),
+            room: 5_000,
         }
     }
 
@@ -81,6 +92,50 @@ impl Fake {
     fn drop_word(&mut self, i: usize) {
         self.words.remove(i);
         self.version += 1;
+    }
+
+    /// As the core reads a file, as far as these tests need it: a tab or a comma between the columns, a word of two characters or more, no other rule.
+    fn import(&mut self, format: u8, col_order: u8, dry_run: bool, data: &[u8]) -> ImportUserWordsResult {
+        let _p = freed::pause();
+        if self.status.state != STATE_READY {
+            return ImportUserWordsResult::failed(IMPORT_UNAVAILABLE);
+        }
+        let Ok(text) = std::str::from_utf8(data) else { return ImportUserWordsResult::failed(IMPORT_INVALID) };
+        let mut r = ImportUserWordsResult::default();
+        let mut new = Vec::new();
+        for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty() && !l.starts_with('#')) {
+            let by = if format == IMPORT_FORMAT_CSV || (format == IMPORT_FORMAT_AUTO && !line.contains('\t')) { ',' } else { '\t' };
+            let bad = match line.split_once(by) {
+                None => Some(ROW_COLUMNS),
+                Some((a, b)) => {
+                    let (reading, w) = if col_order == IMPORT_COLS_WORD_READING { (b, a) } else { (a, b) };
+                    let w = UserWord { unfinished: false, reading: utf16_of(reading), word: utf16_of(w) };
+                    if w.word.len() < 2 || w.word[0] < 0x4E00 {
+                        Some(ROW_BAD_WORD)
+                    } else {
+                        if self.words.contains(&w) || new.contains(&w) { r.duplicate += 1 } else { new.push(w) }
+                        None
+                    }
+                }
+            };
+            if let Some(reason) = bad {
+                r.invalid += 1;
+                if r.errors.len() < 64 {
+                    r.errors.push((i as u32 + 1, reason));
+                }
+            }
+        }
+        r.valid_new = new.len() as u32;
+        r.over_cap = (self.words.len() + new.len()).saturating_sub(self.room) as u32;
+        if !dry_run && r.over_cap != 0 {
+            return ImportUserWordsResult::failed(IMPORT_FULL);
+        }
+        if !dry_run && !new.is_empty() {
+            r.applied = true;
+            self.version += 1;
+            new.into_iter().for_each(|w| self.words.insert(0, w));
+        }
+        r
     }
 
     fn done(&mut self, m: &ClientMsg) -> u8 {
@@ -135,7 +190,7 @@ impl Fake {
 impl Host for Fake {
     fn ask(&mut self, m: &ClientMsg) -> Result<Zeroed<ServerMsg>, Missing> {
         // As it arrives, so it has to be well-formed.
-        self.asked.push(decode_client(&encode_client(1, m).unwrap()).expect("a message that the host takes").1);
+        self.asked.push(decode_client(&Zeroed::new(encode_client(1, m).unwrap())).expect("a message that the host takes").1);
         let fault = self.faults.pop_front().unwrap_or(No);
         match fault {
             NotRunning => return Err(Missing::NotRunning),
@@ -151,6 +206,10 @@ impl Host for Fake {
                 let items: Vec<UserWord> = self.words.iter().skip(offset as usize).take(usize::from(limit)).cloned().collect();
                 ServerMsg::UserWords(UserWords { status: status_of(self), items })
             }
+            ClientMsg::ImportUserWords { format, col_order, dry_run, ref data } => ServerMsg::ImportUserWordsResult(match fault {
+                Code(code) => ImportUserWordsResult::failed(code),
+                _ => self.import(format, col_order, dry_run, data),
+            }),
             _ => match fault {
                 Code(code) => {
                     // The core stops part way and marks the word (`a_removal_that_stops_part_way_is_finished_by_the_next` of the host).
@@ -166,6 +225,11 @@ impl Host for Fake {
         };
         let r = Zeroed::new(r);
         if fault == Lost { Err(Missing::NoAnswer) } else { Ok(r) }
+    }
+
+    fn read_file(&mut self, path: &[u16]) -> Result<Zeroed<Vec<u8>>, FileError> {
+        assert!(PATH.encode_utf16().eq(path.iter().copied()), "the file that was picked");
+        self.file.clone().map(Zeroed::new)
     }
 
     fn clear_files(&mut self) -> bool {
@@ -331,6 +395,9 @@ fn a_list_that_does_not_add_up_is_no_list() {
             self.asked += 1;
             let status = Status { version: 1, state: STATE_READY, total: self.total, ..Status::default() };
             Ok(Zeroed::new(ServerMsg::UserWords(UserWords { status, items: vec![word("閱心"); self.items] })))
+        }
+        fn read_file(&mut self, _: &[u16]) -> Result<Zeroed<Vec<u8>>, FileError> {
+            unreachable!()
         }
         fn clear_files(&mut self) -> bool {
             false
@@ -1160,6 +1227,288 @@ fn the_second_click_on_the_button_of_a_dialog_removes_nothing() {
     }
 }
 
+// ---- words that are added here (docs/spec/windows-tip.md §7) ----
+
+const WINDOWS_SPEC: &str = include_str!("../../../docs/spec/windows-tip.md");
+
+fn add(m: &mut Model, word: &str, reading: &str) {
+    m.add(&utf16_of(word), &utf16_of(reading));
+}
+
+fn pick(m: &mut Model) -> bool {
+    m.import_file(&utf16_of(PATH))
+}
+
+/// (format, order, dry run, the bytes) of the files that were sent.
+fn files(f: &Fake) -> Vec<(u8, u8, bool, String)> {
+    let one = |m: &ClientMsg| match m {
+        ClientMsg::ImportUserWords { format, col_order, dry_run, data } => Some((*format, *col_order, *dry_run, String::from_utf8_lossy(data).into_owned())),
+        _ => None,
+    };
+    f.asked.iter().filter_map(one).collect()
+}
+
+/// The texts of this part, and those the core's numbers stand for, are written down in the spec.
+#[test]
+fn the_texts_about_adding_are_in_the_spec() {
+    use shanjie_win_proto::user_words::{IMPORT_FAILED, IMPORT_INTERNAL, IMPORT_NOT_NOW, ROW_BAD_QUOTE, ROW_BAD_READING, ROW_TOO_LONG};
+    let mut texts = vec![TYPE_BOTH, TYPED_TOO_LONG, ADD_UNSURE, NOTHING_NEW, NO_WORDS_IN_FILE, FILE_NO_ANSWER, FILE_NOT_RUNNING];
+    texts.extend([FileError::BadPath, FileError::Unreadable, FileError::Size].map(FileError::message));
+    texts.extend([IMPORT_INVALID, IMPORT_FAILED, IMPORT_INTERNAL, IMPORT_NOT_NOW, IMPORT_FULL, IMPORT_UNAVAILABLE].map(|c| import_failure(c).unwrap()));
+    texts.extend([ROW_TOO_LONG, ROW_BAD_QUOTE, ROW_COLUMNS, ROW_BAD_WORD, ROW_BAD_READING].map(row_reason));
+    let one = |r: ImportUserWordsResult| added_one(&r);
+    texts.push(one(ImportUserWordsResult { valid_new: 1, applied: true, ..Default::default() }));
+    texts.push(one(ImportUserWordsResult { duplicate: 1, ..Default::default() }));
+    texts.extend([ROW_BAD_WORD, ROW_BAD_READING].map(|r| one(ImportUserWordsResult { invalid: 1, errors: vec![(1, r)], ..Default::default() })));
+    for t in texts {
+        assert!(WINDOWS_SPEC.contains(t), "{t}");
+    }
+}
+
+#[test]
+fn a_typed_word_is_one_row_of_a_file() {
+    let mut f = Fake::new(&["一一"]);
+    let mut m = opened(&mut f);
+    assert!(m.can_add() && !m.take_added());
+    add(&mut m, " 閱心\n", "\tㄩㄝˋ\u{3000}  ㄒㄧㄣ ");
+    assert!(!m.can_add() && !m.can_change() && f.asked.iter().all(|a| !matches!(a, ClientMsg::ImportUserWords { .. })));
+    add(&mut m, "二二", "ㄦˋ ㄦˋ");
+    serve(&mut m, &mut f);
+    assert_eq!(files(&f), [(IMPORT_FORMAT_TSV, IMPORT_COLS_READING_WORD, false, "ㄩㄝˋ ㄒㄧㄣ\t閱心".to_owned())], "tidied, once, and the click in between is none");
+    assert!(on_page(&m) == ["閱心", "一一"] && m.message() == Some("已加入自訂詞。") && m.take_added() && !m.take_added() && m.can_add());
+    add(&mut m, "閱心", READING);
+    serve(&mut m, &mut f);
+    assert!(m.message() == Some("已經是自訂詞。") && !m.take_added() && !m.unread);
+
+    // What would not be a row of two is not sent, and what was said before is gone.
+    let n = f.asked.len();
+    let long = "字".repeat(257);
+    for (word, reading, text) in [("", READING, TYPE_BOTH), ("閱心", " \u{3000}", TYPE_BOTH), (&long, READING, TYPED_TOO_LONG), ("閱心", &long, TYPED_TOO_LONG)] {
+        add(&mut m, word, reading);
+        assert!(m.message() == Some(text) && m.can_add() && m.take_job().is_none());
+    }
+    m.add(&[0xD800, 0x4E00], &utf16_of(READING));
+    assert!(m.message() == Some(TYPE_BOTH) && m.take_job().is_none() && f.asked.len() == n && m.leave(), "nothing to stay for");
+}
+
+/// A comment, or the names of the columns, is a row the core passes over: nothing is new, nothing is wrong. It is no word all the same.
+#[test]
+fn a_typed_word_that_is_none_is_said() {
+    let zero = ImportUserWordsResult::default();
+    assert!(zero.is_empty() && added_one(&zero) == TYPE_BOTH);
+    let mut f = Fake::new(&["一一"]);
+    let mut m = opened(&mut f);
+    add(&mut m, "閱心", "# ㄩㄝˋ ㄒㄧㄣ");
+    serve(&mut m, &mut f);
+    assert!(m.message() == Some(TYPE_BOTH) && !m.take_added() && f.has_only(&["一一"]));
+    add(&mut m, "x", READING);
+    serve(&mut m, &mut f);
+    assert_eq!(m.message(), Some("詞要是 2 到 8 個中文字。"));
+    f.room = 1;
+    add(&mut m, "閱心", READING);
+    serve(&mut m, &mut f);
+    assert_eq!(m.message(), import_failure(IMPORT_FULL));
+}
+
+#[test]
+fn a_word_that_was_not_added_keeps_the_page() {
+    for (faults, text) in [
+        (&[Code(5)][..], import_failure(5)),
+        (&[Code(3)], import_failure(3)),
+        (&[Code(4)], import_failure(4)),
+        (&[Code(7)], import_failure(7)),
+        (&[NoAnswer], Some(ADD_UNSURE)),
+        (&[NotReady], Some(ADD_UNSURE)),
+        (&[NotRunning], Some(ADD_UNSURE)),
+        (&[NoAnswer, NoAnswer], None),
+    ] {
+        let mut f = Fake::new(&["一一"]);
+        let mut m = opened(&mut f);
+        f.faults = faults.iter().copied().collect();
+        add(&mut m, "閱心", READING);
+        assert!(!m.leave());
+        serve(&mut m, &mut f);
+        assert!(m.is_open() && m.message() == text && !m.take_added() && f.has_only(&["一一"]), "{text:?}");
+    }
+    // It was done, and the answer is lost: the list shows it.
+    let mut f = Fake::new(&["一一"]);
+    let mut m = opened(&mut f);
+    f.faults = [Lost].into();
+    add(&mut m, "閱心", READING);
+    serve(&mut m, &mut f);
+    assert!(m.message() == Some(ADD_UNSURE) && on_page(&m) == ["閱心", "一一"]);
+    add(&mut m, "閱薪", READING);
+    assert!(!m.leave());
+    serve(&mut m, &mut f);
+    assert!(!m.is_open() && f.has_only(&["閱薪", "閱心", "一一"]), "left as soon as it is added");
+}
+
+#[test]
+fn a_file_is_looked_at_chosen_how_to_read_and_added() {
+    let mut f = Fake::new(&["一一"]);
+    f.file = Ok("ㄩㄝˋ ㄒㄧㄣ\t閱心\n閱心,ㄩㄝˋ ㄒㄧㄣ\n沒有\n".into());
+    let mut m = opened(&mut f);
+    assert!(m.import_state() == ImportState::default() && m.import_summary().is_none() && !m.import_confirm());
+    assert!(pick(&mut m) && !pick(&mut m) && !m.can_add());
+    assert_eq!((m.import_state(), m.import_summary().as_deref()), (ImportState { open: true, looking: true, ..Default::default() }, Some(LOADING)));
+    m.import_how(IMPORT_FORMAT_CSV, 0);
+    assert!(!m.import_confirm(), "not before it was looked at");
+    serve(&mut m, &mut f);
+    assert_eq!(m.import_state(), ImportState { open: true, looking: false, has_file: true, can_confirm: true });
+    assert_eq!(m.import_summary().as_deref(), Some("新增 1　重複 0　無效 2　超出上限 0"));
+    assert_eq!((m.import_row(0).as_deref(), m.import_row(1).as_deref(), m.import_row(2)), (Some("第 2 行：詞要是 2 到 8 個中文字"), Some("第 3 行：要剛好有詞和注音兩欄"), None));
+    assert!(m.import_note().is_none() && m.import_more().is_none() && f.has_only(&["一一"]) && f.version == 100, "nothing is changed by looking");
+
+    m.import_how(IMPORT_FORMAT_AUTO, IMPORT_COLS_AUTO);
+    m.import_how(9, 0);
+    m.import_how(0, 3);
+    assert!(m.take_job().is_none(), "as it is, or no such choice");
+    m.import_how(IMPORT_FORMAT_CSV, IMPORT_COLS_WORD_READING);
+    assert!(m.import_state().looking && !m.import_confirm());
+    f.file = Err(FileError::Unreadable); // it is not read again
+    serve(&mut m, &mut f);
+    assert_eq!(m.import_summary().as_deref(), Some("新增 1　重複 0　無效 2　超出上限 0"));
+    assert!(m.import_confirm() && !m.import_confirm() && m.import_state() == ImportState::default() && !m.can_change());
+    serve(&mut m, &mut f);
+    assert!(m.message() == Some("已加入 1 個詞。") && on_page(&m) == ["閱心", "一一"] && m.can_add());
+    let sent: Vec<_> = files(&f).into_iter().map(|(format, order, dry, _)| (format, order, dry)).collect();
+    assert_eq!(sent, [(0, 0, true), (IMPORT_FORMAT_CSV, IMPORT_COLS_WORD_READING, true), (IMPORT_FORMAT_CSV, IMPORT_COLS_WORD_READING, false)]);
+}
+
+#[test]
+fn a_file_that_cannot_be_added_says_why() {
+    let looked = |f: &mut Fake| {
+        let mut m = opened(f);
+        assert!(pick(&mut m));
+        serve(&mut m, f);
+        m
+    };
+    let not = |m: &mut Model| !m.import_state().can_confirm && !m.import_confirm() && m.import_state().open;
+    for e in [FileError::BadPath, FileError::Unreadable, FileError::Size] {
+        let mut f = Fake::new(&[]);
+        f.file = Err(e);
+        let mut m = looked(&mut f);
+        assert!(m.import_summary().as_deref() == Some(e.message()) && !m.import_state().has_file && not(&mut m) && files(&f).is_empty(), "{e:?}");
+        m.import_how(1, 1);
+        assert!(m.take_job().is_none(), "there is nothing to look at again");
+    }
+    for (fault, text) in [(NotRunning, FILE_NOT_RUNNING), (NoAnswer, FILE_NO_ANSWER), (NotReady, FILE_NO_ANSWER), (Code(5), import_failure(5).unwrap()), (Code(2), import_failure(2).unwrap())] {
+        let mut f = Fake::new(&[]);
+        f.file = Ok("a\t一一".into());
+        f.faults = [No, fault].into();
+        let mut m = looked(&mut f);
+        assert!(m.import_summary().as_deref() == Some(text) && m.import_state().has_file && not(&mut m));
+        // It can be looked at again.
+        m.import_how(1, 1);
+        serve(&mut m, &mut f);
+        assert!(m.import_state().can_confirm);
+    }
+    let mut f = Fake::new(&["一一"]);
+    f.room = 2;
+    f.file = Ok("a\t二二\na\t三三\na\t四四".into());
+    let mut m = looked(&mut f);
+    assert!(not(&mut m) && m.import_note().is_some_and(|t| t.contains("還差 2 個位置")) && m.import_summary().as_deref() == Some("新增 3　重複 0　無效 0　超出上限 2"));
+    for (file, text) in [("# x\n\n", NO_WORDS_IN_FILE), ("ㄩㄝˋ ㄒㄧㄣ\t一一", NOTHING_NEW), ("x", NOTHING_NEW)] {
+        f.file = Ok(file.into());
+        let mut m = looked(&mut f);
+        assert!(not(&mut m) && m.import_note().as_deref() == Some(text), "{file}");
+    }
+    // More rows than are named.
+    f.file = Ok("x\n".repeat(70).into());
+    let m = looked(&mut f);
+    assert!(m.import_row(63).is_some() && m.import_row(64).is_none() && m.import_more().as_deref() == Some("另外還有 6 行也無效，沒有列出。"));
+}
+
+/// The dialog closed at any moment: nothing is added, nothing of the file is kept, and the list goes on as it was.
+#[test]
+fn a_file_that_is_given_up_changes_nothing() {
+    let mut f = Fake::new(&["一一"]);
+    f.file = Ok("a\t二二".into());
+    for steps in 0..3 {
+        let mut m = opened(&mut f);
+        f.version += 1;
+        pick(&mut m);
+        let late = (steps == 1).then(|| m.take_job().unwrap().run(&mut f));
+        if steps == 2 {
+            serve(&mut m, &mut f);
+            assert!(m.import_state().can_confirm);
+        }
+        m.import_cancel();
+        assert!(m.import_state() == ImportState::default() && m.importing.is_none() && m.can_add());
+        if let Some(r) = late {
+            m.take(r);
+            assert!(m.import_state() == ImportState::default(), "a late answer");
+        }
+        serve(&mut m, &mut f);
+        assert!(f.has_only(&["一一"]) && m.message().is_none() && m.can_add() && m.leave());
+    }
+    assert!(files(&f).iter().all(|(_, _, dry, _)| *dry));
+}
+
+/// The window comes to the front when the file dialog closes, and asks for the list; a look at the file and that question do not lose each other.
+#[test]
+fn a_look_and_the_list_do_not_lose_each_other() {
+    let mut f = Fake::new(&["一一"]);
+    f.file = Ok("a\t二二".into());
+    // The look comes while the list is asked for.
+    let mut m = opened(&mut f);
+    f.change();
+    m.foreground();
+    pick(&mut m);
+    serve(&mut m, &mut f);
+    assert!(m.import_state().can_confirm && on_page(&m).len() == 2, "both are here");
+    // The list is asked for while the file is looked at.
+    let j = m.take_job();
+    assert!(j.is_none());
+    m.import_how(1, 0);
+    f.change();
+    m.foreground();
+    serve(&mut m, &mut f);
+    assert!(m.import_state().can_confirm && on_page(&m).len() == 3);
+    // The choice is made while the list is asked for again.
+    f.change();
+    m.foreground();
+    m.import_how(1, 1);
+    serve(&mut m, &mut f);
+    assert!(m.import_state().can_confirm && on_page(&m).len() == 4 && m.import_confirm());
+    serve(&mut m, &mut f);
+    assert_eq!(on_page(&m).len(), 5);
+    // The page is left with the dialog open: a look is nothing to wait for.
+    pick(&mut m);
+    assert!(m.leave() && m.importing.is_none());
+}
+
+/// Where Windows could not be told to leave this program out of its crash reports, and while the file cannot be used, nothing is typed in or picked.
+#[test]
+fn nothing_is_added_where_words_may_not_be_or_the_file_cannot_be_used() {
+    let refuses = |m: &mut Model, f: &mut Fake| {
+        assert!(!m.can_add() && !pick(m));
+        add(m, "閱心", READING);
+        assert!(m.take_job().is_none() && m.message().is_none() && files(f).is_empty());
+    };
+    let mut f = Fake::new(&["一一"]);
+    f.file = Ok("a\t二二".into());
+    let mut m = Model::new(false, 500);
+    m.open();
+    serve(&mut m, &mut f);
+    refuses(&mut m, &mut f);
+    // Not even by a job that is there all the same.
+    for ask in [Ask::Add(Zeroed::new(b"a\tb".to_vec())), Ask::LookInto(Zeroed::new(utf16_of(PATH)), How { format: 0, col_order: 0 })] {
+        let n = f.asked.len();
+        let r = Job { number: 1, ask, may_list: false }.run(&mut f);
+        assert!(r.added.is_none() && r.look.is_none() && f.asked.len() == n);
+    }
+    let mut m = Model::new(true, 500);
+    refuses(&mut m, &mut f);
+    m.open();
+    drop(m.take_job()); // the list is not here yet
+    refuses(&mut m, &mut f);
+    let mut f = Fake::new(&["一一"]);
+    f.status = Status { state: STATE_UNAVAILABLE, reason: REASON_IO, ..Status::default() };
+    let mut m = opened(&mut f);
+    refuses(&mut m, &mut f);
+}
+
 // ---- leaving ----
 
 /// No answer will come: only a panic leaves the page like this, and the window must still close.
@@ -1318,6 +1667,16 @@ fn any_order_of_events() {
                     }
                 }
                 13 => m.foreground(),
+                14 if rng.below(3) == 0 => match rng.below(6) {
+                    0 | 1 => m.add(&utf16_of(rng.pick(&["加一", "加二", "", "x"])), &utf16_of("ㄐㄧㄚ")),
+                    2 => {
+                        f.file = rng.pick(&[Err(FileError::Size), Ok("a\t加三\nx".into()), Ok("a\t加四".into())]).clone();
+                        pick(&mut m);
+                    }
+                    3 => m.import_how(rng.below(3) as u8, 1),
+                    4 => m.import_cancel(),
+                    _ => _ = m.import_confirm(),
+                },
                 14 => match rng.below(6) {
                     0 => m.search(&utf16_of(if rng.below(2) == 0 { "心" } else { "一" })),
                     1 => m.search(&[]),

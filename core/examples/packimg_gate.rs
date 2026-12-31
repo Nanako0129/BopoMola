@@ -273,7 +273,7 @@ fn measure(mode: &str, arm: &str, d: &Dirs, name: Option<&str>) {
             let mut e = with_models(engine(d, arm, c.layout, PACK_DEFAULT), d);
             setup(&mut e, c);
             let sentences = sentences(c, 12);
-            let mut f = format!("packimg={}", e.packimg_source());
+            let mut f = format!("packimg={} reading={} word_boost={}", e.packimg_source(), e.reading_source(), e.word_boost_source());
             let mut point = |name: &str| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 if let Some(h) = live_heap() {

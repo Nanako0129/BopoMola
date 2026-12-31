@@ -211,8 +211,20 @@ pub const PACK_MENU_ORDER: [(u32, &str); 9] = [
 
 /// Builds the exact ordered native TSF right-click menu entries from `ClientConfig` and `MenuInputs` (WIN-W12 §1.2).
 pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
-    let mut items = Vec::with_capacity(20);
+    let mut items = Vec::with_capacity(22);
     let act = inp.may_menu_action;
+
+    // 0. Prominent top update item + separator when a newer release is available (release-ids && !timing && update_avail > APP_VERSION).
+    if inp.release_ids && !inp.timing && cfg.update_avail != (0, 0, 0) && cfg.update_avail > inp.app_version {
+        let (ma, mi, pa) = cfg.update_avail;
+        items.push(MenuEntry::Item {
+            id: MenuCmd::OpenUpdatePage.id(),
+            label: format!("有新版本 {ma}.{mi}.{pa}，按此更新…"),
+            checked: false,
+            enabled: act,
+        });
+        items.push(MenuEntry::Separator);
+    }
 
     // 1. Learning paused status (static literals only, never carries app name).
     match inp.learning_pause {
@@ -356,17 +368,6 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
             label: "這個 App 用聊天設定".to_owned(),
             checked,
             enabled: act && cfg.profile_mode == 0,
-        });
-    }
-
-    // 11. 有新版本 <M>.<m>.<p>，按此更新… (release-ids && !timing && update_avail > APP_VERSION)
-    if inp.release_ids && !inp.timing && cfg.update_avail != (0, 0, 0) && cfg.update_avail > inp.app_version {
-        let (ma, mi, pa) = cfg.update_avail;
-        items.push(MenuEntry::Item {
-            id: MenuCmd::OpenUpdatePage.id(),
-            label: format!("有新版本 {ma}.{mi}.{pa}，按此更新…"),
-            checked: false,
-            enabled: act,
         });
     }
 
@@ -2014,6 +2015,8 @@ mod tests {
         assert_eq!(
             labels,
             vec![
+                "有新版本 1.2.3，按此更新…",
+                "---",
                 "學習已暫停（安全輸入）",
                 "標準鍵盤",
                 "倚天鍵盤",
@@ -2039,7 +2042,6 @@ mod tests {
                 "動畫迷因台詞",
                 "---",
                 "這個 App 用聊天設定",
-                "有新版本 1.2.3，按此更新…",
                 "善解輸入法設定…",
                 "清除選字記憶…",
                 "選字記憶無法存檔",
@@ -2187,17 +2189,23 @@ mod tests {
             }
         }
 
-        // S5: Item 11 hidden on dev (`!release_ids`), `timing`, or `update_avail <= app_version`.
+        // S5: Top update item hidden (with no leading separator) on dev (`!release_ids`), `timing`, or `update_avail <= app_version`.
         let mut c_upd = base_cfg();
         c_upd.update_avail = (2, 0, 0);
         let mut dev_inp = default_inputs();
         dev_inp.release_ids = false;
-        assert!(!build_menu_spec(&c_upd, dev_inp).iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        let dev_entries = build_menu_spec(&c_upd, dev_inp);
+        assert!(!dev_entries.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        assert!(!matches!(dev_entries.first(), Some(MenuEntry::Separator)), "no leading separator when update hidden");
         let mut tim_inp = default_inputs();
         tim_inp.timing = true;
-        assert!(!build_menu_spec(&c_upd, tim_inp).iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        let tim_entries = build_menu_spec(&c_upd, tim_inp);
+        assert!(!tim_entries.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        assert!(!matches!(tim_entries.first(), Some(MenuEntry::Separator)));
         c_upd.update_avail = (1, 0, 0);
-        assert!(!build_menu_spec(&c_upd, default_inputs()).iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        let same_entries = build_menu_spec(&c_upd, default_inputs());
+        assert!(!same_entries.iter().any(|e| matches!(e, MenuEntry::Item { label, .. } if label.starts_with("有新版本"))));
+        assert!(!matches!(same_entries.first(), Some(MenuEntry::Separator)));
     }
 
     #[test]

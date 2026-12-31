@@ -306,7 +306,7 @@ fn held(e: &Engine) -> Vec<&'static str> {
 /// The other fields a layout switch resets: the tables of the layout, positions, counts and versions, and marks without content.
 const NO_TEXT: &[&str] = &[
     "layout", "shuangpin_fkb", "pattern_index", "cursor", "generation", "pred_gen", "pred_live", "pred_owed", "recur_gen", "guard_skips", "fuzzy_skips", "sinit",
-    "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh", "scores_stale",
+    "noop", "eaten", "slips_held", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh", "scores_stale",
 ];
 
 #[test]
@@ -868,6 +868,43 @@ fn settings_between_the_left_text_and_the_first_key_do_not_take_it() {
     assert!((kept, seen) == first(false), "the same count and texts without the settings");
 }
 
+/// docs/spec/decoder.md §6.4: what bit 4 accepted is read as before only until the composition ends. A reset ends it at once; after Backspace has
+/// emptied the composition, the first unit of the next one does, typed or taken from the prediction row.
+#[test]
+fn slips_held_for_one_composition_do_not_reach_the_next() {
+    let _one = alone();
+    let held = || {
+        let mut e = app();
+        e.set_fuzzy(FUZZY_ADJACENT).unwrap();
+        typed(&mut e, &["ㄋㄟ"]);
+        e.set_fuzzy(0).unwrap();
+        assert!(e.syls == ["ㄋㄟ"] && e.slips_held, "premise: a slip, held");
+        e
+    };
+    let mut e = held();
+    e.reset(ResetMode::Discard);
+    assert!(!e.slips_held, "a reset");
+
+    let emptied = || {
+        let mut e = held();
+        press(&mut e, &[k(KeyKind::Backspace)]);
+        assert!(e.composition_empty(), "premise: Backspace emptied it");
+        e
+    };
+    let mut e = emptied();
+    typed(&mut e, &["ㄋㄧˇ"]);
+    assert!(e.syls == ["ㄋㄧˇ"] && !e.slips_held, "a syllable typed next");
+
+    let mut e = emptied();
+    e.set_left_context("我想");
+    press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
+    let r = row_job(&mut e).run();
+    let o = e.apply_pred_job(r).unwrap().expect("the row");
+    let i = o.candidates.iter().position(|w| w == "明天").expect("premise: the word is in the row");
+    e.pick(i).unwrap().unwrap();
+    assert!(e.syls.len() == 2 && !e.slips_held, "a word of the row taken next");
+}
+
 /// A symbol window opened on an empty composition still reads the left text at the pick, as before.
 #[test]
 fn a_window_on_an_empty_composition_keeps_the_left_text() {
@@ -986,6 +1023,8 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_english_overwrite(1),
         shanjie_engine_set_english_raw_preedit(1),
         shanjie_engine_set_english_lower_first(1),
+        shanjie_engine_set_english_official_case(0),
+        shanjie_engine_set_english_keep_lower(b"github".as_ptr(), 6),
         shanjie_engine_set_fuzzy(1),
         shanjie_engine_set_tone3(1),
         shanjie_engine_set_english_key_order(1),

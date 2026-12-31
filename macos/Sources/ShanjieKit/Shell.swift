@@ -279,6 +279,12 @@ public protocol EnglishStore: AnyObject {
     var englishRawPreedit: Bool? { get set }
     /// Whether the letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8); `nil` means never chosen, which is false.
     var englishLowerFirst: Bool? { get set }
+    /// Whether an English word of the core's table takes its official writing (docs/spec/english-mixed.md §4.9); `nil` means never chosen, which is true.
+    var englishOfficialCase: Bool? { get set }
+    /// The words that stay as typed all the same: read back raw, exactly as stored, and filtered by `EnglishKeepLower.parse`; written as a whole, an
+    /// empty list removing the value. R2: the user's own words.
+    var englishKeepLower: Any? { get }
+    func setEnglishKeepLower(_ words: [String])
     /// The choice under it (docs/spec/english-mixed.md §11): a key typed over the symbol already in its column is English
     /// (`ok`, `rust`, `gta6`). `nil` means never chosen, which is false (docs/spec/english-mixed.md §10.1; true earlier).
     var englishOverwrite: Bool? { get set }
@@ -290,23 +296,29 @@ public protocol EnglishStore: AnyObject {
     var englishReversalGuard: Bool? { get set }
 }
 
-/// The in-memory EnglishStore.
+/// The in-memory EnglishStore. `englishKeepLower` is whatever the test put there, so a malformed value can be tried.
 @MainActor
 public final class MemoryEnglishStore: EnglishStore {
     public var english: Bool?
     public var englishRawPreedit: Bool?
     public var englishLowerFirst: Bool?
+    public var englishOfficialCase: Bool?
+    public private(set) var englishKeepLower: Any?
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
-    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil, lowerFirst: Bool? = nil) {
+    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil, lowerFirst: Bool? = nil,
+                officialCase: Bool? = nil, keepLower: Any? = nil) {
         self.english = english
         self.englishRawPreedit = rawPreedit
         self.englishLowerFirst = lowerFirst
+        self.englishOfficialCase = officialCase
+        self.englishKeepLower = keepLower
         self.englishOverwrite = overwrite
         self.englishKeyOrder = keyOrder
         self.englishReversalGuard = reversalGuard
     }
+    public func setEnglishKeepLower(_ words: [String]) { englishKeepLower = words.isEmpty ? nil : words }
 }
 
 /// Where the 模糊輸入 flags are kept (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key
@@ -888,6 +900,10 @@ public final class Shell {
     private(set) var englishOn = false
     private(set) var englishRawPreeditOn = false
     private(set) var englishLowerFirstOn = false
+    /// docs/spec/english-mixed.md §4.9 (default true: `UserDefaults` key `englishOfficialCase`, absent is true); sent to every engine `setUp` gets.
+    private(set) var englishOfficialCaseOn = true
+    /// In lower case, in order (`UserDefaults` key `englishKeepLower`, absent is none); sent to every engine `setUp` gets. R2: never logged.
+    private(set) var englishKeepLower: [String] = []
     /// docs/spec/english-mixed.md §11: whether a key typed over the symbol already in its column is English (default false since
     /// docs/spec/english-mixed.md §10.1: `UserDefaults` key `englishOverwrite`, absent is false); sent to every
     /// engine `build()` makes. Only matters while `englishOn`.
@@ -1386,6 +1402,10 @@ public final class Shell {
     var englishRawPreeditEnabled: Bool { mode == .standard && englishOn && !abbreviationOn }
     /// docs/spec/english-mixed.md §4.8: wherever Shift+letter opens an English run (Flypy ignores the abbreviation switch).
     var englishLowerFirstEnabled: Bool { englishOn && (mode == .flypy || (mode == .standard && !abbreviationOn)) }
+    /// docs/spec/english-mixed.md §4.9: wherever the composition has English runs, the same places.
+    var englishOfficialCaseEnabled: Bool { englishLowerFirstEnabled }
+    /// The list only says what the switch above it leaves alone.
+    var englishKeepLowerEnabled: Bool { englishOfficialCaseEnabled && englishOfficialCaseOn }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
     var fuzzySoundEnabled: Bool { mode != .pinyin }
     /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
@@ -1690,6 +1710,8 @@ public final class Shell {
         self.englishStore = englishStore
         englishRawPreeditOn = englishStore.englishRawPreedit ?? false
         englishLowerFirstOn = englishStore.englishLowerFirst ?? false
+        englishOfficialCaseOn = englishStore.englishOfficialCase ?? true
+        englishKeepLower = EnglishKeepLower.parse(englishStore.englishKeepLower)
         englishOn = englishStore.english ?? true // docs/spec/english-mixed.md §1.1, §11: on unless the person turned it off (a saved value wins)
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
@@ -1838,6 +1860,28 @@ public final class Shell {
 
     func applyEnglishLowerFirst(_ on: Bool) {
         if let o = owner { o.applyEnglishLowerFirst(on) } else { dropOnFailure(setEnglishLowerFirst(on)) }
+    }
+
+    func applyEnglishOfficialCase(_ on: Bool) {
+        if let o = owner { o.applyEnglishOfficialCase(on) } else { dropOnFailure(setEnglishOfficialCase(on)) }
+    }
+
+    /// One word more, one less, or none left (docs/spec/english-mixed.md §4.9). A word that is there already, has no room or is not there changes
+    /// nothing, and nothing is stored or sent.
+    func addEnglishKeepLower(_ word: String) {
+        if let words = EnglishKeepLower.adding(word, to: englishKeepLower) { applyEnglishKeepLower(words) }
+    }
+
+    func removeEnglishKeepLower(_ word: String) {
+        let gone = word.lowercased()
+        applyEnglishKeepLower(englishKeepLower.filter { $0 != gone })
+    }
+
+    func clearEnglishKeepLower() { applyEnglishKeepLower([]) }
+
+    private func applyEnglishKeepLower(_ words: [String]) {
+        guard words != englishKeepLower else { return }
+        if let o = owner { o.applyEnglishKeepLower(words) } else { dropOnFailure(setEnglishKeepLower(words)) }
     }
 
     func applyEnglish(_ on: Bool) {
@@ -2098,6 +2142,22 @@ public final class Shell {
         englishStore.englishLowerFirst = on
         defer { changed() }
         return engine?.setEnglishLowerFirst(on)
+    }
+
+    /// Stored, and sent to the engine; the snapshot is for the caller to show (an open run's row and Double Pinyin's unconfirmed keys follow at once).
+    func setEnglishOfficialCase(_ on: Bool) -> CoreResult? {
+        englishOfficialCaseOn = on
+        englishStore.englishOfficialCase = on
+        defer { changed() }
+        return engine?.setEnglishOfficialCase(on)
+    }
+
+    /// The same for the whole list, as `EnglishKeepLower` gives it.
+    func setEnglishKeepLower(_ words: [String]) -> CoreResult? {
+        englishKeepLower = words
+        englishStore.setEnglishKeepLower(words)
+        defer { changed() }
+        return engine?.setEnglishKeepLower(words)
     }
 
     /// The menu's choice (docs/spec/english-mixed.md §1.1, §11): stored, and sent to the engine; the snapshot is for the caller to show (turning
@@ -2687,6 +2747,13 @@ public final class Shell {
         }
         if case .failed(let c) = e.setEnglishLowerFirst(englishLowerFirstOn) {
             Log.shell.error("shanjie_engine_set_english_lower_first failed, code \(c)")
+        }
+        // And both of docs/spec/english-mixed.md §4.9, every time: an engine starts with the official writings on and without the user's words.
+        if case .failed(let c) = e.setEnglishOfficialCase(englishOfficialCaseOn) {
+            Log.shell.error("shanjie_engine_set_english_official_case failed, code \(c)")
+        }
+        if case .failed(let c) = e.setEnglishKeepLower(englishKeepLower) {
+            Log.shell.error("shanjie_engine_set_english_keep_lower failed, code \(c)")
         }
         // And the overwrite choice (docs/spec/english-mixed.md §11), every time for the same reason.
         if case .failed(let c) = e.setEnglishOverwrite(englishOverwriteOn) {
@@ -3528,6 +3595,22 @@ public final class Session {
 
     func applyEnglishLowerFirst(_ on: Bool) {
         switch shell.setEnglishLowerFirst(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    func applyEnglishOfficialCase(_ on: Bool) {
+        switch shell.setEnglishOfficialCase(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    func applyEnglishKeepLower(_ words: [String]) {
+        switch shell.setEnglishKeepLower(words) {
         case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break

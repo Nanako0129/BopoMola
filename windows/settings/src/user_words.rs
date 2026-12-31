@@ -1,5 +1,6 @@
 //! 自訂詞 in the settings window (docs/spec/user-words.md §6): the count on the page 選字記憶, and the page behind 管理… with the list, the removals that wait
-//! their turn, what is asked first, and what is said afterwards. The window only draws it.
+//! their turn, the word that is typed in, the file that is looked at before it is added (docs/spec/windows-tip.md §7), what is asked first, and what is said
+//! afterwards. The window only draws it.
 //!
 //! `Model` belongs to the thread of the window and never waits. What it needs from the input method is a `Job`: the window takes it, runs it on a thread of
 //! its own and brings the `Reply` back. Jobs have numbers, and only the reply to the last one is taken. A job that changes something ends by reading the
@@ -7,14 +8,18 @@
 //!
 //! R2: no `Debug` here, and every buffer with a word in it is zeroed when it goes.
 
+use crate::import_io::FileError;
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::user_words::{
-    no_words_yet, Button, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED, NO_WORDS, PAGE_MAX, REASON_NEWER, STATE_READY, UNAVAILABLE,
+    added_one, import_failure, no_words_yet, row_reason, Button, ImportUserWordsResult, Seen, Status, UserWords, View, DISCARD_CORRUPT, DISCARD_LINES, DONE, FAILED,
+    IMPORT_COLS_AUTO, IMPORT_COLS_READING_WORD, IMPORT_COLS_WORD_READING, IMPORT_DONE, IMPORT_FORMAT_AUTO, IMPORT_FORMAT_CSV, IMPORT_FORMAT_TSV, NO_WORDS, PAGE_MAX,
+    REASON_NEWER, STATE_READY, UNAVAILABLE,
 };
-use shanjie_win_proto::wipe::Zeroed;
+use shanjie_win_proto::wipe::{utf8_of, Zeroed};
 use shanjie_win_proto::{ClientMsg, ServerMsg};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ---- what the window says besides `View` (docs/spec/user-words.md §6.4) ----
@@ -35,6 +40,16 @@ const DELETE_CHANGED: &str = "清單剛剛變了，已重新讀取，請再確�
 const DELETE_UNSURE: &str = "不確定有沒有刪掉，已重新讀取清單。";
 const STILL_UNAVAILABLE: &str = "還是不能用。";
 
+// ---- and about words that are added here (docs/spec/windows-tip.md §7) ----
+
+const TYPE_BOTH: &str = "請輸入詞和它的注音。";
+const TYPED_TOO_LONG: &str = "詞或注音太長。";
+const ADD_UNSURE: &str = "不確定有沒有加入，已重新讀取清單。";
+const NOTHING_NEW: &str = "沒有新的詞可以加入。";
+const NO_WORDS_IN_FILE: &str = "檔案裡沒有詞。";
+const FILE_NO_ANSWER: &str = "輸入法沒有回應，請再試一次。";
+const FILE_NOT_RUNNING: &str = "請先切換到善解輸入法，再回到這裡。";
+
 // ---- asking the input method, away from the window's thread ----
 
 /// Why there is no answer.
@@ -48,6 +63,8 @@ pub(crate) enum Missing {
 /// The input method, for one job.
 pub(crate) trait Host {
     fn ask(&mut self, m: &ClientMsg) -> Result<Zeroed<ServerMsg>, Missing>;
+    /// The file the user picked; the input method has nothing to do with it.
+    fn read_file(&mut self, path: &[u16]) -> Result<Zeroed<Vec<u8>>, FileError>;
     /// Deletes the files of the words without it. Only for when it is not running.
     fn clear_files(&mut self) -> bool;
 }
@@ -90,7 +107,9 @@ fn list(host: &mut impl Host) -> Answer {
     Err(Missing::NoAnswer)
 }
 
-#[derive(Clone, Copy)]
+/// What a file has in it. Shared by the page and the job that looks at it: zeroed when the last of them lets go of it.
+type File = Arc<Zeroed<Vec<u8>>>;
+
 enum Ask {
     /// How many there are and how the file is, without any word.
     Status,
@@ -98,6 +117,20 @@ enum Ask {
     Remove { version: u64, index: u32 },
     Discard { version: u64, what: u8 },
     Clear,
+    /// Adds the one word of this row.
+    Add(Zeroed<Vec<u8>>),
+    /// What adding the file at this path would do.
+    LookInto(Zeroed<Vec<u16>>, How),
+    /// The same for one that was read already.
+    LookAgain(File, How),
+    Import(File, How),
+}
+
+/// How a file is read: `ImportUserWords::format` and `col_order`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct How {
+    format: u8,
+    col_order: u8,
 }
 
 /// Something to ask for; it may take seconds.
@@ -112,16 +145,67 @@ pub(crate) struct Reply {
     number: u64,
     /// Of a change; `None`: there was no answer, and nobody knows whether it was made.
     code: Option<u8>,
+    /// Of words that were to be added; `None` as for `code`.
+    added: Option<ImportUserWordsResult>,
+    /// Of a look at a file.
+    look: Option<Look>,
     list: Answer,
+}
+
+/// What a look at a file came to.
+struct Look {
+    file: Option<File>,
+    found: Result<ImportUserWordsResult, &'static str>,
+}
+
+fn import(host: &mut impl Host, file: &[u8], how: How, dry_run: bool) -> Result<ImportUserWordsResult, Missing> {
+    let m = ClientMsg::ImportUserWords { format: how.format, col_order: how.col_order, dry_run, data: Zeroed::new(file.to_vec()) };
+    match &mut *host.ask(&m)? {
+        ServerMsg::ImportUserWordsResult(r) => Ok(std::mem::take(r)),
+        _ => Err(Missing::NoAnswer),
+    }
+}
+
+fn look(host: &mut impl Host, file: File, how: How) -> Look {
+    let found = match import(host, &file, how, true) {
+        Ok(r) => import_failure(r.code).map_or(Ok(r), Err),
+        Err(Missing::NotRunning) => Err(FILE_NOT_RUNNING),
+        Err(Missing::NoAnswer) => Err(FILE_NO_ANSWER),
+    };
+    Look { file: Some(file), found }
 }
 
 impl Job {
     pub(crate) fn run(&self, host: &mut impl Host) -> Reply {
+        let none = self.unanswered();
+        // Not in a program whose memory can end up in a crash report. The page offers none of them there (`Model::can_add`).
+        if !self.may_list && matches!(self.ask, Ask::Add(_) | Ask::LookInto(..) | Ask::LookAgain(..) | Ask::Import(..)) {
+            return none;
+        }
+        match &self.ask {
+            Ask::LookInto(path, how) => {
+                let look = match host.read_file(path) {
+                    Ok(file) => look(host, Arc::new(file), *how),
+                    Err(e) => Look { file: None, found: Err(e.message()) },
+                };
+                return Reply { look: Some(look), ..none };
+            }
+            Ask::LookAgain(file, how) => return Reply { look: Some(look(host, file.clone(), *how)), ..none },
+            Ask::Add(row) => {
+                let added = import(host, row, How { format: IMPORT_FORMAT_TSV, col_order: IMPORT_COLS_READING_WORD }, false).ok();
+                return Reply { added, list: list(host), ..none };
+            }
+            Ask::Import(file, how) => {
+                let added = import(host, file, *how, false).ok();
+                return Reply { added, list: list(host), ..none };
+            }
+            _ => {}
+        }
         let change = match self.ask {
-            Ask::Status | Ask::List => None,
             Ask::Remove { version, index } => Some(ClientMsg::RemoveUserWord { version, index }),
             Ask::Discard { version, what } => Some(ClientMsg::DiscardUnreadable { version, what }),
             Ask::Clear => Some(ClientMsg::ClearUserWords),
+            _ => None,
         };
         let code = change.and_then(|m| match host.ask(&m) {
             Ok(r) => match *r {
@@ -133,12 +217,12 @@ impl Job {
         });
         // No word may come into a program whose memory can end up in a crash report.
         let words = self.may_list && !matches!(self.ask, Ask::Status);
-        Reply { number: self.number, code, list: if words { list(host) } else { page(host, 0, 0) } }
+        Reply { code, list: if words { list(host) } else { page(host, 0, 0) }, ..none }
     }
 
     /// The reply of a job that could not be run.
     pub(crate) fn unanswered(&self) -> Reply {
-        Reply { number: self.number, code: None, list: Err(Missing::NoAnswer) }
+        Reply { number: self.number, code: None, added: None, look: None, list: Err(Missing::NoAnswer) }
     }
 }
 
@@ -177,6 +261,30 @@ enum Then {
     Delete(Asked),
     ReadFileAgain,
     Clear,
+    /// The word that was typed in.
+    Add,
+    /// What is in the file; nothing has changed.
+    Look,
+    Import,
+}
+
+/// A file that is looked at before it is added.
+struct Importing {
+    /// `None` until it is read, or when it cannot be.
+    file: Option<File>,
+    how: How,
+    /// `None` while it is looked at.
+    found: Option<Result<ImportUserWordsResult, &'static str>>,
+}
+
+/// The dialog over the page while there is a file.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) struct ImportState {
+    pub open: bool,
+    pub looking: bool,
+    /// How it is read can be chosen.
+    pub has_file: bool,
+    pub can_confirm: bool,
 }
 
 struct Out {
@@ -332,8 +440,12 @@ pub(crate) struct Model {
     confirm: Option<Confirm>,
     /// When the last one was answered. Its dialog lies over the list, and the presses on it are not told.
     answered: Option<Instant>,
+    /// The file the user picked, until it is added or not.
+    importing: Option<Importing>,
+    /// The word that was typed in is in the list, and the window has not cleared its two boxes yet.
+    added: bool,
     /// What came of the last change.
-    message: Option<&'static str>,
+    message: Option<Cow<'static, str>>,
     /// The last change did not work, or nobody knows: the page is not left over it unread.
     unread: bool,
     /// The user wants to leave the page, but something is still to be sent or answered.
@@ -369,6 +481,8 @@ impl Model {
             presses: Presses { double_us: u64::from(double_click) * 1000, last: None, now: None, ended: None },
             confirm: None,
             answered: None,
+            importing: None,
+            added: false,
             message: None,
             unread: false,
             leaving: false,
@@ -419,8 +533,59 @@ impl Model {
         }
     }
 
-    pub(crate) fn message(&self) -> Option<&'static str> {
-        self.message
+    pub(crate) fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Whether a word can be typed in, or a file picked.
+    pub(crate) fn can_add(&self) -> bool {
+        self.may_list && self.importing.is_none() && self.can_change() && self.file_is_ready()
+    }
+
+    pub(crate) fn import_state(&self) -> ImportState {
+        let Some(i) = &self.importing else { return ImportState::default() };
+        ImportState {
+            open: true,
+            looking: i.found.is_none(),
+            has_file: i.file.is_some(),
+            can_confirm: self.can_change() && self.file_is_ready() && matches!(&i.found, Some(Ok(r)) if r.can_apply()),
+        }
+    }
+
+    /// The numbers of the file, or why there are none.
+    pub(crate) fn import_summary(&self) -> Option<Cow<'static, str>> {
+        Some(match &self.importing.as_ref()?.found {
+            None => LOADING.into(),
+            Some(Err(why)) => (*why).into(),
+            Some(Ok(r)) => format!("新增 {}　重複 {}　無效 {}　超出上限 {}", r.valid_new, r.duplicate, r.invalid, r.over_cap).into(),
+        })
+    }
+
+    /// Why a file that could be read cannot be added.
+    pub(crate) fn import_note(&self) -> Option<Cow<'static, str>> {
+        let r = self.found()?;
+        match () {
+            () if r.over_cap != 0 => Some(format!("自訂詞最多 5,000 個，還差 {} 個位置，所以不會加入任何一個。請先移除幾個，或把檔案分小一點。", r.over_cap).into()),
+            () if r.is_empty() => Some(NO_WORDS_IN_FILE.into()),
+            () if r.valid_new == 0 => Some(NOTHING_NEW.into()),
+            () => None,
+        }
+    }
+
+    /// A row that is not taken: its number and why, never what it says.
+    pub(crate) fn import_row(&self, i: usize) -> Option<String> {
+        self.found()?.errors.get(i).map(|(line, reason)| format!("第 {line} 行：{}", row_reason(*reason)))
+    }
+
+    /// That there are more of them than are named.
+    pub(crate) fn import_more(&self) -> Option<String> {
+        let r = self.found()?;
+        let more = (r.invalid as usize).checked_sub(r.errors.len()).filter(|n| *n != 0)?;
+        Some(format!("另外還有 {more} 行也無效，沒有列出。"))
+    }
+
+    fn found(&self) -> Option<&ImportUserWordsResult> {
+        self.importing.as_ref()?.found.as_ref()?.as_ref().ok()
     }
 
     pub(crate) fn confirm(&self) -> Option<&Confirm> {
@@ -453,7 +618,7 @@ impl Model {
     }
 
     fn is_changing(&self) -> bool {
-        self.out.as_ref().is_some_and(|o| !matches!(o.then, Then::Count | Then::Check | Then::List))
+        self.out.as_ref().is_some_and(|o| !matches!(o.then, Then::Count | Then::Check | Then::List | Then::Look))
     }
 
     /// The steps from the rows the window has to those it should have; it makes all of them.
@@ -629,7 +794,71 @@ impl Model {
         }
     }
 
+    /// 加入 was clicked, or Enter pressed, with these two in the boxes. The core says whether they are a word; only what would not be one row is looked at here.
+    pub(crate) fn add(&mut self, word: &[u16], reading: &[u16]) {
+        if !self.can_add() {
+            return;
+        }
+        self.unsay();
+        match row_of(word, reading) {
+            Ok(row) => self.start(Ask::Add(row), Then::Add),
+            Err(why) => self.tell(why),
+        }
+    }
+
+    /// Whether the window should clear the two boxes now: once, after their word was added.
+    pub(crate) fn take_added(&mut self) -> bool {
+        std::mem::take(&mut self.added)
+    }
+
+    /// A file was picked. Whether it is going to be looked at.
+    pub(crate) fn import_file(&mut self, path: &[u16]) -> bool {
+        if !self.can_add() {
+            return false;
+        }
+        self.unsay();
+        let how = How { format: IMPORT_FORMAT_AUTO, col_order: IMPORT_COLS_AUTO };
+        self.importing = Some(Importing { file: None, how, found: None });
+        self.start_look(Ask::LookInto(Zeroed::new(path.to_vec()), how));
+        true
+    }
+
+    /// How the file is to be read was chosen: it is looked at again.
+    pub(crate) fn import_how(&mut self, format: u8, col_order: u8) {
+        let how = How { format, col_order };
+        let known = format <= IMPORT_FORMAT_CSV && col_order <= IMPORT_COLS_WORD_READING;
+        let Some(i) = self.importing.as_mut().filter(|i| known && i.how != how) else { return };
+        let Some(file) = i.file.clone() else { return };
+        (i.how, i.found) = (how, None);
+        self.start_look(Ask::LookAgain(file, how));
+    }
+
+    /// 確認匯入. Whether it is going to be added; the dialog is over then, and the page keeps nothing of the file.
+    pub(crate) fn import_confirm(&mut self) -> bool {
+        if !self.import_state().can_confirm {
+            return false;
+        }
+        let Some(Importing { file: Some(file), how, .. }) = self.importing.take() else { return false };
+        self.start(Ask::Import(file, how), Then::Import);
+        true
+    }
+
+    /// The dialog was closed. A job that is looking at the file still has it until it is over, which takes seconds at most.
+    pub(crate) fn import_cancel(&mut self) {
+        self.importing = None;
+        if self.out.take_if(|o| matches!(o.then, Then::Look)).is_some() {
+            self.job = None;
+            self.advance();
+        }
+    }
+
     // ---- jobs ----
+
+    /// A look changes nothing, so no list comes with it: one that was being read is asked for again afterwards.
+    fn start_look(&mut self, ask: Ask) {
+        self.recheck |= self.out.as_ref().is_some_and(|o| !matches!(o.then, Then::Look));
+        self.start(ask, Then::Look);
+    }
 
     /// Whatever only read something is given up for it.
     fn start(&mut self, ask: Ask, then: Then) {
@@ -653,6 +882,22 @@ impl Model {
                 Err(_) => self.fetched(r.list),
             },
             Then::List => self.fetched(r.list),
+            Then::Look => {
+                if let Some(i) = &mut self.importing {
+                    let look = r.look.unwrap_or(Look { file: None, found: Err(FILE_NO_ANSWER) });
+                    // One that was read is kept, whatever became of a later look.
+                    i.file = look.file.or(i.file.take());
+                    i.found = Some(look.found);
+                }
+            }
+            Then::Add => {
+                self.fetched(r.list);
+                self.added_word(r.added);
+            }
+            Then::Import => {
+                self.fetched(r.list);
+                self.added_file(r.added);
+            }
             change => {
                 self.fetched(r.list);
                 self.changed(change, r.code);
@@ -714,7 +959,7 @@ impl Model {
         let status = self.status();
         let ready = status.is_some_and(|s| s.state == STATE_READY);
         match what {
-            Then::Count | Then::Check | Then::List => {}
+            Then::Count | Then::Check | Then::List | Then::Look | Then::Add | Then::Import => {}
             Then::Remove { again } => self.removed(again, code),
             Then::Delete(asked) => match code {
                 // The later broken file took the name of the older one: said, or it looks as if nothing was deleted. Only if the words can be used now.
@@ -738,6 +983,36 @@ impl Model {
                 None if status.is_some_and(|s| ready && s.total == 0 && s.unreadable == 0 && !s.has_corrupt) => self.tell(CLEARED),
                 None => self.say(CLEAR_UNSURE),
             },
+        }
+    }
+
+    fn added_word(&mut self, r: Option<ImportUserWordsResult>) {
+        match r {
+            Some(r) if r.applied => {
+                self.added = true;
+                self.tell(added_one(&r));
+            }
+            Some(r) if r.duplicate != 0 => self.tell(added_one(&r)),
+            Some(r) => self.say(added_one(&r)),
+            None => self.unsure(),
+        }
+    }
+
+    fn added_file(&mut self, r: Option<ImportUserWordsResult>) {
+        match r {
+            Some(r) if r.applied => self.tell(format!("已加入 {} 個詞。", r.valid_new)),
+            Some(r) if r.code == IMPORT_DONE => self.tell(NOTHING_NEW),
+            Some(r) => self.say(import_failure(r.code).unwrap_or_default()),
+            None => self.unsure(),
+        }
+    }
+
+    /// Nobody knows whether the words were added. Without a list the page says that instead.
+    fn unsure(&mut self) {
+        if self.status().is_some() {
+            self.say(ADD_UNSURE);
+        } else {
+            self.unread = true;
         }
     }
 
@@ -817,20 +1092,53 @@ impl Model {
     }
 
     /// Says that something did not work.
-    fn say(&mut self, text: &'static str) {
-        self.message = Some(text);
+    fn say(&mut self, text: impl Into<Cow<'static, str>>) {
+        self.message = Some(text.into());
         self.unread = true;
     }
 
     /// Says what is no reason to stay on the page.
-    fn tell(&mut self, text: &'static str) {
-        self.message = Some(text);
+    fn tell(&mut self, text: impl Into<Cow<'static, str>>) {
+        self.message = Some(text.into());
     }
 
     fn unsay(&mut self) {
         self.message = None;
         self.unread = false;
     }
+}
+
+/// More than any word or its reading, in UTF-16 units.
+const TYPED_MAX: usize = 256;
+
+/// `s` without space at its ends, and with one space for any other: a line break or a tab in it would make another row, or another column, of it.
+pub(crate) fn tidy(s: &[u16]) -> Zeroed<Vec<u16>> {
+    let blank = |u: &u16| char::from_u32(u32::from(*u)).is_some_and(|c| c.is_whitespace() || c.is_control());
+    let mut out = Zeroed::new(Vec::with_capacity(s.len()));
+    for part in s.split(blank).filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push(u16::from(b' '));
+        }
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// What was typed in as the one row of a file: the reading, a tab, the word.
+fn row_of(word: &[u16], reading: &[u16]) -> Result<Zeroed<Vec<u8>>, &'static str> {
+    if word.len() > TYPED_MAX || reading.len() > TYPED_MAX {
+        return Err(TYPED_TOO_LONG);
+    }
+    let (word, reading) = (tidy(word), tidy(reading));
+    let (Some(word), Some(reading)) = (utf8_of(&word), utf8_of(&reading)) else { return Err(TYPE_BOTH) };
+    if word.is_empty() || reading.is_empty() {
+        return Err(TYPE_BOTH);
+    }
+    let mut row = Zeroed::new(Vec::with_capacity(reading.len() + 1 + word.len()));
+    row.extend_from_slice(&reading);
+    row.push(b'\t');
+    row.extend_from_slice(&word);
+    Ok(row)
 }
 
 fn missing(why: Missing) -> Seen {

@@ -96,7 +96,7 @@ fn plain(c: char) -> bool {
 }
 
 /// The number of characters of `s`, `None` when one of them is not `plain` or `s` is not UTF-16.
-fn plain_chars(s: &[u16]) -> Option<usize> {
+pub(crate) fn plain_chars(s: &[u16]) -> Option<usize> {
     char::decode_utf16(s.iter().copied()).try_fold(0, |n, c| c.is_ok_and(plain).then_some(n + 1))
 }
 
@@ -106,6 +106,135 @@ pub(crate) fn reading_ok(s: &[u16]) -> bool {
 
 pub(crate) fn word_ok(s: &[u16]) -> bool {
     plain_chars(s).is_some_and(|n| (WORD_MIN..=WORD_MAX).contains(&n))
+}
+
+// ---- adding words from the settings app (docs/spec/windows-tip.md §7) ----
+
+/// The most bytes of `ImportUserWords::data`: the longest file the core reads.
+pub const IMPORT_MAX_BYTES: usize = 1_048_576;
+
+/// `ImportUserWords::format` (`SHANJIE_IMPORT_FORMAT_*` of core/include/shanjie.h).
+pub const IMPORT_FORMAT_AUTO: u8 = 0;
+pub const IMPORT_FORMAT_TSV: u8 = 1;
+pub const IMPORT_FORMAT_CSV: u8 = 2;
+
+/// `ImportUserWords::col_order` (`SHANJIE_IMPORT_COLS_*`).
+pub const IMPORT_COLS_AUTO: u8 = 0;
+pub const IMPORT_COLS_READING_WORD: u8 = 1;
+pub const IMPORT_COLS_WORD_READING: u8 = 2;
+
+/// `ImportUserWordsResult::code`, the numbers of the core (docs/spec/c-abi.md §4.1).
+pub const IMPORT_DONE: u8 = 0;
+/// Not UTF-8, or with a NUL.
+pub const IMPORT_INVALID: u8 = 2;
+/// The file could not be written.
+pub const IMPORT_FAILED: u8 = 3;
+/// Also for every code of the core that is not here.
+pub const IMPORT_INTERNAL: u8 = 4;
+/// Nothing may be learned now: someone is typing where it may not.
+pub const IMPORT_NOT_NOW: u8 = 5;
+pub const IMPORT_FULL: u8 = 6;
+pub const IMPORT_UNAVAILABLE: u8 = 7;
+
+/// Why a row is not taken (`SHANJIE_IMPORT_ERR_*`).
+pub const ROW_TOO_LONG: u32 = 1;
+pub const ROW_BAD_QUOTE: u32 = 2;
+pub const ROW_COLUMNS: u32 = 3;
+pub const ROW_BAD_WORD: u32 = 4;
+pub const ROW_BAD_READING: u32 = 5;
+
+/// The most rows an answer names.
+pub const IMPORT_ERRORS_MAX: usize = 64;
+
+/// The answer to `ImportUserWords`: numbers only, never what a row says. Without `IMPORT_DONE` everything else is 0.
+#[derive(Clone, PartialEq, Default)]
+pub struct ImportUserWordsResult {
+    pub code: u8,
+    /// Words that are not in the list yet.
+    pub valid_new: u32,
+    pub duplicate: u32,
+    pub invalid: u32,
+    /// How many of `valid_new` the list has no room for.
+    pub over_cap: u32,
+    /// Whether the list was changed.
+    pub applied: bool,
+    /// The first rows that are not taken: the number of the line, and `ROW_*`.
+    pub errors: Vec<(u32, u32)>,
+}
+
+impl ImportUserWordsResult {
+    /// An answer that says only why there is none.
+    pub fn failed(code: u8) -> Self {
+        Self { code, ..Self::default() }
+    }
+
+    /// Whether every number is one the core can give.
+    pub(crate) fn known(&self) -> bool {
+        match self.code {
+            IMPORT_DONE => {
+                self.over_cap <= self.valid_new
+                    && self.errors.len() <= self.invalid as usize
+                    && self.errors.iter().all(|&(line, reason)| line != 0 && (ROW_TOO_LONG..=ROW_BAD_READING).contains(&reason))
+            }
+            IMPORT_INVALID | IMPORT_FAILED | IMPORT_INTERNAL | IMPORT_NOT_NOW | IMPORT_FULL | IMPORT_UNAVAILABLE => *self == Self::failed(self.code),
+            _ => false,
+        }
+    }
+
+    /// Whether there was nothing in it: only empty lines, comments and a header.
+    pub fn is_empty(&self) -> bool {
+        self.code == IMPORT_DONE && self.valid_new == 0 && self.duplicate == 0 && self.invalid == 0
+    }
+
+    /// Whether the rows that are taken can be added now. All of them or none: the core does not cut a file short.
+    pub fn can_apply(&self) -> bool {
+        self.code == IMPORT_DONE && self.valid_new != 0 && self.over_cap == 0
+    }
+}
+
+/// Why nothing was added; `None` for `IMPORT_DONE`, whose numbers say what happened.
+pub const fn import_failure(code: u8) -> Option<&'static str> {
+    Some(match code {
+        IMPORT_DONE => return None,
+        IMPORT_INVALID => "讀不懂這個檔案。請存成 UTF-8 編碼的 CSV 或 TSV 檔。",
+        IMPORT_FAILED => "沒有存好，請檢查磁碟空間與資料夾權限，再試一次。",
+        IMPORT_NOT_NOW => "現在不能加入自訂詞。請先把正在打的字送出或清掉，再試一次。",
+        IMPORT_FULL => "自訂詞已滿，請先移除幾個。",
+        IMPORT_UNAVAILABLE => "自訂詞現在無法使用。",
+        _ => "沒有加入，請再試一次。",
+    })
+}
+
+/// Why one row is not taken.
+pub const fn row_reason(reason: u32) -> &'static str {
+    match reason {
+        ROW_TOO_LONG => "這一行太長",
+        ROW_BAD_QUOTE => "引號不成對",
+        ROW_COLUMNS => "要剛好有詞和注音兩欄",
+        ROW_BAD_WORD => "詞要是 2 到 8 個中文字",
+        ROW_BAD_READING => "注音和詞對不起來",
+        _ => "讀不懂這一行",
+    }
+}
+
+/// What is said after one word the user typed was sent as a row of its own.
+pub fn added_one(r: &ImportUserWordsResult) -> &'static str {
+    match r.code {
+        IMPORT_DONE => {}
+        // Not a file: it is what was typed that the core does not read.
+        IMPORT_INVALID => return "請輸入詞和它的注音。",
+        code => return import_failure(code).unwrap_or(""),
+    }
+    match r.errors.first() {
+        _ if r.over_cap != 0 => "自訂詞已滿，請先移除幾個。",
+        _ if r.applied => "已加入自訂詞。",
+        _ if r.duplicate != 0 => "已經是自訂詞。",
+        Some(&(_, ROW_BAD_WORD)) => "詞要是 2 到 8 個中文字。",
+        Some(&(_, ROW_BAD_READING)) => "注音要和詞的每個字對上，每個音節用空格分開，並標上聲調。",
+        Some(&(_, ROW_TOO_LONG)) => "詞或注音太長。",
+        // A row of no words: a comment, or the name of a column.
+        _ => "請輸入詞和它的注音。",
+    }
 }
 
 // ---- marking a word in the composition (docs/spec/keys-and-composition.md §4.1.7) ----

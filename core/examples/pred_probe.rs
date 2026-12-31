@@ -365,6 +365,8 @@ fn build(profile: Profile, learn: bool, pred_on: bool, pa: Pa) -> R<Probe> {
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
     eprintln!("packimg: source={}", e.packimg_source());
+    eprintln!("reading: source={}", e.reading_source());
+    eprintln!("word-boost: source={}", e.word_boost_source());
     eprintln!("digits: source={}", e.digits_source());
     eprintln!("lmidx: source={}", e.lmidx_source());
     // What the App's `Shell.setUp` sends beyond what the replay's builder sets: the English mixing on, its three switches at their defaults.

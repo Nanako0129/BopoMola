@@ -1956,6 +1956,58 @@ fn a_syllable_that_nothing_reads_any_more_gets_a_reading() {
     }
 }
 
+/// Bit 4 goes off over a word that holds a slip: the text and the sounds that were typed stay, whether the slip's own row reads it (ㄅㄧㄞ) or only the row
+/// above (ㄇㄩ˙), and whether the word was added by the user or learned. When a word over the latter goes, the composition keeps a path, also with bit 5 on by then.
+#[test]
+fn a_word_over_a_slip_keeps_it_when_bit_4_goes_off() {
+    const MORE: &str = "ㄅㄧㄢ 邊 -3.0\nㄇㄜ˙ 麼 -3.0\n";
+    for (typed_, text) in [("ㄅㄧㄞ", "邊心"), ("ㄇㄩ˙", "麼心")] {
+        for learned in [false, true] {
+            for (from, to) in [(FUZZY_ADJACENT, 0), (FUZZY_ADJACENT | FUZZY_ONE_SYM, FUZZY_ONE_SYM)] {
+                let what = format!("{typed_}, learned {learned}, {from} -> {to}");
+                let d = dir();
+                let reading = format!("{typed_} ㄒㄧㄣ");
+                if learned {
+                    fs::create_dir_all(&d).unwrap();
+                    let rows = format!("{}\n#\t{}\t{text}\t5\t{DAY}\n", core::learn_store::HEADER, reading.replace(' ', "-"));
+                    fs::write(d.join(LEARNING), &rows).unwrap();
+                    fs::write(d.join(core::learn_store::PREV), &rows).unwrap();
+                }
+                let lex = Arc::new(Lexicon::parse(&format!("{LEX}{MORE}")).unwrap());
+                let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+                let mut e = Engine::with_lexicon(lex, Layout::Standard);
+                e.set_lm(no_model(), capped);
+                e.set_prediction(false).unwrap();
+                open(&mut e, &d);
+                e.set_user_word_marking(true);
+                e.set_fuzzy(from).unwrap();
+                assert_eq!(typed(&mut e, "", &format!("ㄊㄚ {reading}")).preedit, format!("他{text}"), "{what}: premise");
+                if !learned {
+                    assert_eq!(marked(&mark(&mut e, 2)).as_deref(), Some(text), "{what}: premise");
+                    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added), "{what}: premise");
+                }
+                let before = e.syllables().to_vec();
+                assert_eq!(before[1], typed_, "{what}: premise");
+                assert_eq!(e.set_fuzzy(to).unwrap().preedit, format!("他{text}"), "{what}: the text");
+                if to == 0 {
+                    assert_eq!(e.syllables(), before, "{what}: the sounds typed");
+                }
+                if !learned {
+                    e.user_word_remove(&reading, text).unwrap();
+                }
+                e.key(k(End)).unwrap();
+                press(&mut e, &[k(Backspace)]);
+                let o = press(&mut e, &keys_of(Layout::Standard, "ㄋㄧˇ"));
+                assert!(o.preedit.starts_with('他') && o.preedit.ends_with('你') && o.preedit.chars().count() == 3, "{what}: the composition goes on: {}", o.preedit);
+                if to == FUZZY_ONE_SYM && typed_ == "ㄇㄩ˙" {
+                    assert_eq!(e.syllables()[1], "ㄇㄜ˙", "{what}: nothing reads it any more, so it is what the row above makes of it");
+                }
+                let _ = fs::remove_dir_all(&d);
+            }
+        }
+    }
+}
+
 /// The lexicon has one number for every syllable that it lacks. The words of the user are told apart by the syllables themselves: in the text (with what
 /// the decoder keeps from the key before), in the window, in what is learned and forgotten, in both files and in Double Pinyin, also where no syllable of
 /// that sound is in the lexicon in any tone.

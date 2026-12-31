@@ -2,23 +2,19 @@ import AppKit
 import Darwin
 import OSLog
 import ShanjieKit
+import UniformTypeIdentifiers
 
 /// 善解設定… (docs/spec/macos-shell.md §9.1, SETTINGS-PROC-1): the window runs in `Contents/Helpers/善解設定.app`, started here with
 /// `posix_spawn` (only fds 0 and 1 handed over, fd 2 to /dev/null, no environment, every other fd closed), so the input method never
 /// loads SwiftUI. One child at a time; a second 善解設定… brings the open window forward. The child's commands reach `SettingsHost`;
-/// the 雙拼 import's file panel is opened here, where the user-selected-file permission is. Nothing here blocks the main thread; the
-/// only log lines are two fixed texts (§1.1, §1.2): the program ended abnormally, or it sent something undecodable.
+/// the file panels of the 雙拼 import and of 匯入… of 自訂詞 are opened here, where the user-selected-file permission is. Nothing here blocks
+/// the main thread; the only log lines are two fixed texts (§1.1, §1.2): the program ended abnormally, or it sent something undecodable.
 @MainActor
 final class SettingsLauncher {
     /// After `close()`'s `close` event, SIGTERM when the child has not ended (provisional, SETTINGS-PROC-1 step 0 item 11 not measured).
     static let closeGrace: TimeInterval = 1
     /// Then SIGKILL.
     static let killGrace: TimeInterval = 2
-    /// `refreshExternal` reads secure input and the backup flag, `checkNow` goes to the network: repeats closer than this are dropped.
-    static let debounce: TimeInterval = 1
-    /// Commands that do synchronous work on the main thread (read and check a scheme file, export the diagnostics, open the update
-    /// helper, System Settings or a dialog): repeats closer than this are dropped. A person clicks far slower.
-    static let heavyInterval: TimeInterval = 0.5
     /// After the connection closes, how long a child that has not ended gets before SIGKILL (a stopped or stuck child would
     /// otherwise keep the one slot, and 善解設定… would do nothing). A child showing the handshake's 請重新開啟輸入法 gets longer.
     static let mismatchGrace: TimeInterval = 60
@@ -39,9 +35,10 @@ final class SettingsLauncher {
     private var exitSource: DispatchSourceProcess?
     /// What a window that is not up yet shows first.
     private var pending = SettingsEvent.show(nil)
-    private var importPanel: NSOpenPanel?
-    /// Throttle times are `systemUptime` (monotonic): setting the clock back must not stall commands.
-    private var last: [String: TimeInterval] = [:]
+    /// The one file panel that can be up, and what it is for.
+    private var importPanel: (panel: NSOpenPanel, use: PanelUse)?
+    private enum PanelUse { case shuangpin, userWords }
+    private var throttle = SettingsThrottle()
     /// `close(then:)` continuations, run once the child is reaped or the grace ran out, whichever comes first.
     private var afterClose: [@MainActor () -> Void] = []
     /// The app that was in front when the import panel activated this process; activated again when the panel goes.
@@ -56,7 +53,9 @@ final class SettingsLauncher {
         host.displayName = localized ?? plain ?? "善解"
         buildID = (Bundle.main.object(forInfoDictionaryKey: "ShanjieBuildID") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "dev"
         host.onEvent = { [weak self] e in self?.pipe?.send(e) }
-        host.onImportRequest = { [weak self] in self?.openImportPanel() }
+        host.onImportRequest = { [weak self] in _ = self?.openImportPanel(.shuangpin) }
+        host.onUserWordsImportRequest = { [weak self] in self?.openImportPanel(.userWords) ?? false }
+        host.onUserWordsImportCancel = { [weak self] in if self?.importPanel?.use == .userWords { self?.closeImportPanel() } }
     }
 
     /// `what`: one of the events that bring the window forward.
@@ -77,6 +76,7 @@ final class SettingsLauncher {
         guard child != 0 else { return then() }
         afterClose.append(then)
         closeImportPanel()
+        host.cancelUserWordsImport()
         // Before the handshake the window is not up yet and `close` would be dropped (only `hello` goes out), so a late `hello`
         // would still bring it up: end the child instead.
         if pipe?.handshakeDone == false { pipe?.close() } else { pipe?.send(.close) }
@@ -203,7 +203,7 @@ final class SettingsLauncher {
         if pipe?.rejected == true { Self.log.error("the settings program sent a value that does not decode") }
         closeImportPanel()
         host.disconnected()
-        last = [:]
+        throttle = SettingsThrottle()
         // The pipe sent SIGTERM (or, after a mismatched hello, left the child its line): a child still here after the grace is
         // killed, so the one slot frees. The reap clears `child`, which ends this.
         let pid = child
@@ -239,75 +239,64 @@ final class SettingsLauncher {
     private func take(_ commands: [SettingsCommand]) {
         for c in commands {
             guard pipe?.isOpen == true else { return }
-            switch c {
-            case .refreshExternal, .checkNow:
-                if throttled(c, Self.debounce) { continue }
-                host.apply(c)
-            case .set(.shuangpinScheme), .diagPreview, .install, .openNotificationSettings, .clearLearning, .importShuangpin,
-                 .resetShuangpinScheme:
-                if throttled(c, Self.heavyInterval) { continue }
-                host.apply(c)
-            // Not dropped here, however close together: the window waits for the answer to each command about the user's words
-            // (`listUserWords`, `removeUserWord`, `discardUnreadable`, `clearUserWords`), and sends the next one only after it.
-            default: host.apply(c)
-            }
+            if !throttle.drops(c) { host.apply(c) }
         }
     }
 
-    /// True when the same kind of command came less than `interval` ago (then it is dropped); records the time otherwise.
-    private func throttled(_ c: SettingsCommand, _ interval: TimeInterval) -> Bool {
-        let key: String
-        switch c {
-        case .set: key = "shuangpinScheme"
-        default: key = "\(c)"
-        }
-        let now = ProcessInfo.processInfo.systemUptime
-        if let t = last[key], now - t < interval { return true }
-        last[key] = now
-        return false
-    }
-
-    // MARK: 匯入自訂方案…
+    // MARK: 匯入自訂方案…, and 匯入… of 自訂詞
 
     /// The input method's own panel (SETTINGS-PROC-1 §1.3): not a sheet (the window is another process's), one level above the window,
-    /// non-modal so other apps keep working; while it is up the window's controls are locked through the snapshot's `importBusy`.
-    private func openImportPanel() {
+    /// non-modal so other apps keep working; while it is up the window's controls are locked, for the 雙拼 import through the snapshot's
+    /// `importBusy`. False when it did not open.
+    private func openImportPanel(_ use: PanelUse) -> Bool {
         // Not from a drained command: the child that asked has ended, and activating this process for a panel nobody will see
         // could leave the foreground app behind.
-        guard importPanel == nil, let p = pipe, p.isOpen, !p.draining else { return }
+        guard importPanel == nil, let p = pipe, p.isOpen, !p.draining else { return false }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.canCreateDirectories = false
         panel.treatsFilePackagesAsDirectories = false
-        panel.resolvesAliases = true
+        // Of words only the very file that was chosen is read (docs/spec/macos-shell.md §9.3).
+        panel.resolvesAliases = use == .shuangpin
+        if use == .userWords { panel.allowedContentTypes = ["tsv", "csv", "txt"].compactMap { UTType(filenameExtension: $0) } }
         panel.prompt = MenuText.shuangpinImportPrompt
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
-        importPanel = panel
-        host.setImportPanelOpen(true)
+        // As the window's: it takes the keyboard whatever app is in front. The system refuses `activate()` below when the user's last click was in another
+        // program, and the panel then came up without the keys: the first click only woke it, and Return still went to the window.
+        panel.styleMask.insert(.nonactivatingPanel)
+        importPanel = (panel, use)
+        if use == .shuangpin { host.setImportPanelOpen(true) }
         // That snapshot may have met the child gone (EPIPE): the cleanup then already took the panel; open nothing.
-        guard importPanel === panel, pipe?.isOpen == true else { return }
+        guard importPanel?.panel === panel, pipe?.isOpen == true else { return false }
         if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current { previous = front }
         NSApp.activate()
         panel.begin { [weak self] response in
             MainActor.assumeIsolated {
-                guard let self, self.importPanel === panel else { return }
+                guard let self, self.importPanel?.panel === panel else { return }
                 self.importPanel = nil
-                self.host.setImportPanelOpen(false)
+                if use == .shuangpin { self.host.setImportPanelOpen(false) }
                 self.restorePrevious()
                 // Nothing of a closed connection is applied, and the snapshot above may have closed it.
-                guard response == .OK, let url = panel.url, self.pipe?.isOpen == true else { return }
-                self.host.importShuangpinCustom(from: url)
+                guard self.pipe?.isOpen == true else { return }
+                let url = response == .OK ? panel.url : nil
+                switch use {
+                case .shuangpin: if let url { self.host.importShuangpinCustom(from: url) }
+                case .userWords: if let url { self.host.readUserWordsImport(from: url) } else { self.host.userWordsPanelCancelled() }
+                }
             }
         }
+        panel.makeKeyAndOrderFront(nil)
+        return true
     }
 
+    /// Whoever asked for the panel hears nothing of it: the connection or the import is given up.
     private func closeImportPanel() {
-        guard let panel = importPanel else { return }
+        guard let (panel, use) = importPanel else { return }
         importPanel = nil
         panel.cancel(nil)
-        host.setImportPanelOpen(false)
+        if use == .shuangpin { host.setImportPanelOpen(false) }
         restorePrevious()
     }
 

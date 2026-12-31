@@ -5,8 +5,8 @@ import XCTest
 /// docs/spec/macos-shell.md §9.1: the settings window's right column is opaque from the title bar down, the sidebar stays glass.
 @MainActor
 final class SettingsBackdropTests: XCTestCase {
-    private let sidebar: CGFloat = 160
-    private let size = NSSize(width: 580, height: 620)
+    private let sidebar = SettingsLayout.sidebarWidth
+    private let size = NSSize(width: SettingsLayout.sidebarWidth + SettingsLayout.formWidth, height: SettingsLayout.preferredHeight)
 
     private func laidOut(_ appearance: NSAppearance.Name) -> SettingsBackdrop {
         let v = SettingsBackdrop(sidebarWidth: sidebar)

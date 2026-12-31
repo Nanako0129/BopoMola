@@ -3,6 +3,7 @@
 //! `Zeroed<T>` overwrites its value on every way out of a scope: the end of it, an early return, a panic that unwinds. The messages themselves
 //! (`Out`, `ClientMsg`) have no `Drop`, because the clients move fields out of them; the host wraps them instead.
 
+use crate::inspect::{InspectCandidate, InspectReadingResult};
 use crate::user_words::UserWords;
 use crate::{ClientMsg, Out, PollResult, Polled, ServerMsg};
 use std::ops::{Deref, DerefMut};
@@ -70,13 +71,39 @@ impl Wipe for UserWords {
     }
 }
 
+impl Wipe for InspectReadingResult {
+    fn wipe(&mut self) {
+        for g in &mut self.groups {
+            g.reading.wipe();
+            g.candidates.wipe();
+        }
+    }
+}
+
+impl Wipe for Vec<InspectCandidate> {
+    fn wipe(&mut self) {
+        self.iter_mut().for_each(Wipe::wipe);
+    }
+}
+
+/// The numbers too: they say how often and when the user picked the word.
+impl Wipe for InspectCandidate {
+    fn wipe(&mut self) {
+        self.word.wipe();
+        (self.rank, self.source, self.rule_flags, self.context_match) = (0, 0, 0, 0);
+        (self.base_score, self.effective_score, self.learned_weight, self.last_used_day) = (0.0, 0.0, 0.0, 0);
+        std::hint::black_box(self);
+    }
+}
+
 impl Wipe for ServerMsg {
     fn wipe(&mut self) {
         match self {
             Self::Out(o) => o.wipe(),
             Self::Polled(p) => p.wipe(),
             Self::UserWords(u) => u.wipe(),
-            // The diagnostic export holds no typed text (R2).
+            Self::InspectReadingResult(r) => r.wipe(),
+            // The diagnostic export holds no typed text (R2), and an import answers with numbers.
             Self::Welcome { .. }
             | Self::Refuse { .. }
             | Self::NotReady
@@ -84,7 +111,8 @@ impl Wipe for ServerMsg {
             | Self::Config(_)
             | Self::Diag { .. }
             | Self::Cleared { .. }
-            | Self::UserWordsDone { .. } => {}
+            | Self::UserWordsDone { .. }
+            | Self::ImportUserWordsResult(_) => {}
         }
     }
 }
@@ -95,6 +123,11 @@ impl Wipe for ClientMsg {
             Self::Hello { app_id, .. } | Self::SetApp { app_id, .. } => app_id.wipe(),
             Self::Key { left_context, .. } => left_context.wipe(),
             Self::InsertSymbol { symbol_utf16, .. } => symbol_utf16.wipe(),
+            Self::ImportUserWords { data, .. } => data.wipe(),
+            Self::InspectReading { query, left_ctx } => {
+                query.wipe();
+                left_ctx.wipe();
+            }
             Self::Release { .. }
             | Self::Reset { .. }
             | Self::Poll { .. }
@@ -275,13 +308,14 @@ mod tests {
         drop(Zeroed::new(ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 0, modifiers: 0 }, allow_learning: true, left_context: mark() }));
         drop(Zeroed::new(ClientMsg::SetApp { ctx: 1, app_id: mark() }));
         drop(Zeroed::new(ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: mark(), allow_learning: true }));
+        drop(Zeroed::new(ClientMsg::InspectReading { query: MARK.as_bytes().to_vec(), left_ctx: MARK.as_bytes().to_vec() }));
         assert_eq!(freed::seen(), 0);
     }
 
     #[test]
     fn encoding_leaves_no_text_behind() {
         let _w = Watch::new(&[MARK]);
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20, WireVer::V21] {
             for m in [ServerMsg::Out(out()), ServerMsg::Out(Out { commit: mark(), ..out() }), polled(out())] {
                 let m = Zeroed::new(m);
                 let f = Zeroed::new(to_wire(ver, 1, &m).unwrap());
@@ -298,7 +332,7 @@ mod tests {
         }
         // No old version has it.
         let m = Zeroed::new(words());
-        drop(Zeroed::new(to_wire(WireVer::V20, 1, &m).unwrap()));
+        drop(Zeroed::new(to_wire(WireVer::V21, 1, &m).unwrap()));
         drop(m);
         assert_eq!(freed::seen(), 0, "the words of the user");
         let key = Zeroed::new(ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 0, modifiers: 0 }, allow_learning: true, left_context: MARK.encode_utf16().cycle().take(200).collect() });
@@ -326,14 +360,14 @@ mod tests {
         let symbol = |text: Vec<u16>| ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: text, allow_learning: true };
         let app = |text: Vec<u16>| ClientMsg::SetApp { ctx: 1, app_id: text };
         let control = || utf16_of("善解\n善解");
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20, WireVer::V21] {
             let mut bad = vec![
                 ("a context with a control character", frame(ver, key(control()), |_| {})),
                 ("a context and a byte too many", frame(ver, key(mark()), |b| b.push(0))),
                 ("an app with a control character", frame(ver, hello(control()), |_| {})),
                 ("an app and a byte too many", frame(ver, hello(mark()), |b| b.push(0))),
             ];
-            if matches!(ver, WireVer::V19 | WireVer::V20) {
+            if matches!(ver, WireVer::V19 | WireVer::V20 | WireVer::V21) {
                 bad.push(("a symbol with a control character", frame(ver, symbol(control()), |_| {})));
                 bad.push(("a symbol with a flag of 2", frame(ver, symbol(mark()), |b| *b.last_mut().unwrap() = 2)));
                 bad.push(("a symbol and a byte too many", frame(ver, symbol(mark()), |b| b.push(0))));
@@ -341,6 +375,12 @@ mod tests {
             if !ver.is_old() {
                 bad.push(("the app of a context with a control character", frame(ver, app(control()), |_| {})));
                 bad.push(("the app of a context and a byte too many", frame(ver, app(mark()), |b| b.push(0))));
+                let file = || ClientMsg::ImportUserWords { format: 0, col_order: 0, dry_run: true, data: MARK.repeat(30_000).into_bytes().into() };
+                bad.push(("a file and a byte too many", frame(ver, file(), |b| b.push(0))));
+                bad.push(("a file with a flag of 2", frame(ver, file(), |b| b[crate::HEADER_LEN + 2] = 2)));
+                let ask = |left: &[u8]| ClientMsg::InspectReading { query: MARK.as_bytes().to_vec(), left_ctx: left.to_vec() };
+                bad.push(("a question and a byte too many", frame(ver, ask(MARK.as_bytes()), |b| b.push(0))));
+                bad.push(("a question after a NUL", frame(ver, ask(b"\0"), |_| {})));
             }
             let _w = Watch::new(&[MARK]);
             for (what, f) in &bad {
@@ -359,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_message_cut_off_part_way_is_zeroed() {
-        let whole = frame(WireVer::V20, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
+        let whole = frame(WireVer::V21, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
         let _w = Watch::new(&[MARK]);
         for cut in [0, 3, 4, 20, whole.len() - 4, whole.len()] {
             // A pipe that gives `cut` bytes and then breaks.

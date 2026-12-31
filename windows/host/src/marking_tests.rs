@@ -43,7 +43,7 @@ fn stored(dir: &Path) -> Option<Vec<String>> {
 
 /// A DLL that speaks this protocol and came with another host.
 fn of_another_build() -> App {
-    let mut a = App::dial(WireVer::V20, Plan::default());
+    let mut a = App::dial(WireVer::V21, Plan::default());
     check(a.call(&ClientMsg::Hello { build_hash: BUILD_HASH ^ 1, pid: 1, tid: 2, app_id: w("notepad.exe") }).is_some(), "it is welcomed");
     a
 }
@@ -52,7 +52,7 @@ fn of_another_build() -> App {
 #[test]
 fn enter_on_a_mark_adds_the_word_and_sends_nothing() {
     let e = WithUserFiles::new("marking-adds", |_| {});
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     let mut added = RESULT_ADDED;
     for shift_enter_commit_only in [false, true] {
         engine::apply_settings_in_place(&Settings { shift_enter_commit_only, ..settings(1, 0) });
@@ -79,7 +79,7 @@ fn enter_on_a_mark_adds_the_word_and_sends_nothing() {
 fn a_mark_that_is_no_word_or_may_not_be_learned_adds_nothing() {
     let e = WithUserFiles::new("marking-refused", |_| {});
     engine::apply_settings_in_place(&settings(1, 0));
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     typed(&mut a, WORD);
     check(typed(&mut a, "S+left").user_word_marking, "one character is marked");
     check(typed(&mut a, "enter").user_word_result == RESULT_INVALID, "which is no word");
@@ -92,7 +92,7 @@ fn a_mark_that_is_no_word_or_may_not_be_learned_adds_nothing() {
     typed(&mut a, "esc esc");
     drop(a);
     for token in [Token { app_container: true, ..DESKTOP }, Token { integrity: 0x1000, ..DESKTOP }] {
-        let mut a = App::open(WireVer::V20, Plan { token: Some(token), ..Plan::default() });
+        let mut a = App::open(WireVer::V21, Plan { token: Some(token), ..Plan::default() });
         typed(&mut a, WORD);
         check(typed(&mut a, "S+home").user_word_marking, "the word can be marked");
         check(typed(&mut a, "enter").user_word_result == RESULT_NOT_HERE, "and is not added");
@@ -105,7 +105,7 @@ fn a_mark_that_is_no_word_or_may_not_be_learned_adds_nothing() {
 #[test]
 fn the_setting_reaches_an_open_connection() {
     let e = WithUserFiles::new("marking-setting", |_| {});
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     // (key scheme, stored choice, whether it is on)
     for (key_scheme, choice, on) in [(1, 0, true), (1, 2, false), (0, 0, false), (0, 1, true), (1, 1, true), (0, 2, false), (1, 0, true)] {
         engine::apply_settings_in_place(&settings(key_scheme, choice));
@@ -160,7 +160,7 @@ fn a_mark_on_the_screen_is_never_sent_whatever_setting_changes() {
     let e = WithUserFiles::new("marking-every-setting", |_| {});
     let (from, changes) = every_change(&[("UserWordMarking", 1), ("HalfPunct", 1), ("Rerank", 0), ("Prediction", 0)]);
     engine::apply_settings_in_place(&from);
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     let (mut lost, mut kept) = (0, 0);
     for (what, to) in &changes {
         let rebuilds = engine::affects_rebuild(&from, to);
@@ -204,7 +204,7 @@ fn a_mark_on_the_screen_is_never_sent_whatever_setting_changes() {
 fn a_mark_on_the_screen_is_never_sent_whatever_else_happens() {
     let e = WithUserFiles::new("marking-everything-else", |_| {});
     engine::apply_settings_in_place(&settings(1, 0));
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     let auth = LearnAuth { write: true, read: true };
     let marked = |a: &mut App| {
         typed(a, WORD);
@@ -255,7 +255,7 @@ fn a_mark_on_the_screen_is_never_sent_whatever_else_happens() {
 
     // Another client has no mark on its screen.
     marked(&mut a);
-    let mut b = App::new(WireVer::V20);
+    let mut b = App::new(WireVer::V21);
     let o = typed(&mut b, "enter");
     check(!o.handled && o.user_word_result == 0, "the first Enter of another client");
 
@@ -317,7 +317,7 @@ fn a_dll_that_came_with_another_host_marks_nothing() {
     check(stored(&e.dir).is_none(), "nothing was added");
     // The same keys mark for a DLL of this host.
     engine::apply_settings_in_place(&settings(1, 1));
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     typed(&mut a, WORD);
     check(typed(&mut a, "S+left").user_word_marking, "which the setting is for");
 }
@@ -327,7 +327,7 @@ fn a_dll_that_came_with_another_host_marks_nothing() {
 fn enter_on_a_mark_does_not_wait_for_the_rerank() {
     let _e = WithUserFiles::new("marking-rerank", |_| {});
     engine::apply_settings_in_place(&Settings { rerank: true, ..settings(1, 0) });
-    let mut a = App::new(WireVer::V20);
+    let mut a = App::new(WireVer::V21);
     // 執行這個城市 -> 程式: a sentence that leaves a job (`rerank_tests`).
     const SENTENCE: &str = "5 6 v u / 6 5 k 4 e k 7 t / 6 g 4";
     let gate = probe::GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

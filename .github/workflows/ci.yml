@@ -1142,15 +1142,21 @@ jobs:
             @{ Name = 'register-ignores-failure'; Area = 'FAIL [CustomAction Register]'; Marker = 'Return is ignore'
                Find = '/s &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="check" />'; With = '/s &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />' },
             @{ Name = 'missing-settings'; Areas = @('FAIL [Files]', 'FAIL [Shortcut]'); Marker = 'missing shanjie-settings.exe'
-               Find = '<Component Id="CSettings" Directory="InstallDir" Guid="*"><File Id="FSettings" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes"><Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" /></File></Component>'; With = '' },
+               Find = '<Component Id="CSettings" Directory="InstallDir" Guid="*"><File Id="FSettings" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes"><Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no"><ShortcutProperty Key="System.AppUserModel.ID" Value="com.nyanako.inputmethod.shanjie" /><ShortcutProperty Key="System.AppUserModel.ToastActivatorCLSID" Value="{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}" /></Shortcut></File></Component>'; With = '' },
             @{ Name = 'missing-shortcut'; Area = 'FAIL [Shortcut]'; Marker = 'expected 1 Shortcut'
-               Find = '<Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" />'; With = '' },
+               Find = '<Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no"><ShortcutProperty Key="System.AppUserModel.ID" Value="com.nyanako.inputmethod.shanjie" /><ShortcutProperty Key="System.AppUserModel.ToastActivatorCLSID" Value="{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}" /></Shortcut>'; With = '' },
             @{ Name = 'shortcut-arguments'; Area = 'FAIL [Shortcut]'; Marker = "unexpected attribute 'Arguments'"
-               Find = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" />'
-               With = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" Arguments="--bad" />' },
+               Find = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no">'
+               With = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" Arguments="--bad">' },
             @{ Name = 'shortcut-advertised'; Area = 'FAIL [Shortcut]'; Marker = "Advertise is 'yes'"
-               Find = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" />'
-               With = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="yes" />' },
+               Find = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no">'
+               With = 'Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="yes">' },
+            @{ Name = 'shortcut-extra-property'; Area = 'FAIL [Shortcut]'; Marker = 'expected 2 ShortcutProperty'
+               Find = '<ShortcutProperty Key="System.AppUserModel.ToastActivatorCLSID" Value="{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}" /></Shortcut>'
+               With = '<ShortcutProperty Key="System.AppUserModel.ToastActivatorCLSID" Value="{8F2D6B14-3C79-4A85-B621-9D4E7F0C2A83}" /><ShortcutProperty Key="System.Evil.Prop" Value="1" /></Shortcut>' },
+            @{ Name = 'toast-activator-tampered'; Area = 'FAIL [Registry]'; Marker = 'row mismatch'
+               Find = 'Value="&quot;[InstallDir]shanjie-settings.exe&quot; --toast-activated" KeyPath="yes" />'
+               With = 'Value="&quot;[InstallDir]shanjie-settings.exe&quot; --evil" KeyPath="yes" />' },
             @{ Name = 'program-menu-override'; Area = 'FAIL [Directory]'; Marker = "Directory 'ProgramMenuFolder' has Name 'Shanjie'"
                Find = '<Directory Id="ProgramMenuFolder" />'; With = '<Directory Id="ProgramMenuFolder" Name="Shanjie" />' },
             @{ Name = 'missing-allusers'; Areas = @('FAIL [Property]', 'FAIL [Package]'); Marker = 'ALLUSERS'
@@ -2024,7 +2030,7 @@ jobs:
         run: scripts/fetch-models.sh
 
       # `make rust`: the static library macos/Package.swift links. The evaluation CLI too: the Swift tests' Resources carry lexicon-core.sjlx,
-      # predidx-core.sjpi and packs-default.sjpk, which it builds from data/lexicon, data/packs and, for the last two, data/lm/bigram.sjlm (the Fetch step above
+      # predidx-core.sjpi, packs-default.sjpk and load-derived.sjld, which it builds from data/lexicon, data/packs and, for the index and the packs, data/lm/bigram.sjlm (the Fetch step above
       # has checked it against data/bigram.sjlm.sha256; macos/Tests/ShanjieKitTests/Support.swift, docs/spec/lexicon-binary.md §7,
       # docs/spec/prediction-index-binary.md §5, docs/spec/pack-layer-binary.md §6).
       - name: Core static library
@@ -2040,7 +2046,7 @@ jobs:
         run: |
           set -euo pipefail
           set -x
-          cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image packimg::tests::the_fixed_input_builds_the_pinned_image
+          cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image packimg::tests::the_fixed_input_builds_the_pinned_image load_derived::tests::the_fixed_input_builds_the_pinned_image
           cargo test --release --locked -p core --test mmap_rss --test asset_mode_maps --test learn_store
           cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden late_inputs_in_the_engine_are_the_golden_rows
           cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden

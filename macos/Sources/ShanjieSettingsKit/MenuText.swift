@@ -14,7 +14,7 @@ public enum MenuText {
     public static let browserFirstSyllableNote = "給 Chrome 156 以前（或同代的 Edge、Brave 等 Chromium 瀏覽器）的 Google 文件用：那些版本會把第一個字的預測列擺到視窗左上角。打開後，在這些瀏覽器裡第一個字一律不顯示預測列。Chrome 157 起不需要。"
     public static let english = "中英混打（實驗）"
     /// The line under that toggle in the settings window (docs/spec/english-mixed.md §1.1, §11).
-    public static let englishDigitsNote = "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 so）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。"
+    public static let englishDigitsNote = "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 or）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。"
     /// The reversal-guard toggle and the line under it (docs/spec/english-mixed.md §1.1, §3.2).
     public static let englishReversalGuard = "快打時鍵序顛倒不當英文"
     public static let englishReversalGuardNote = "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。"
@@ -56,7 +56,7 @@ public enum MenuText {
     public static let shuangpinReset = "恢復預設"
     /// The open panel's confirm button.
     public static let shuangpinImportPrompt = "匯入"
-    public static let shuangpinNote = "可匯入 vChewing、Fcitx5、Rime 的雙拼方案檔或善解自己的 JSON（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。"
+    public static let shuangpinNote = "可匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。"
     public static func shuangpinCustomFile(_ name: String) -> String { "自訂方案：\(name)" }
     /// One fixed message per failure (R2: no path, name, length or system error).
     public static func shuangpinError(_ f: ShuangpinImportFailure) -> String {
@@ -79,7 +79,7 @@ public enum MenuText {
     /// the start of a sentence with the macOS settings (length cap off), as the eval tool's `--abbr-mix-dump` of the public dev
     /// rows measured it (`--abbr A` for the first two, `--abbr C` for the third; ABBR-P CORE, public PR #126).
     public static let abbreviationExamples = ["ㄇ ㄊ → 明天", "ㄇ ㄅ ㄈ → 沒辦法", "ㄗㄨㄟ ㄐㄧㄣ → 最近"]
-    /// The placeholder of the try field under the examples (docs/spec/prediction.md §6): a text field of the settings window itself.
+    /// The label of the try field under the examples (docs/spec/prediction.md §6): a text field of the settings window itself.
     public static let abbreviationTry = "在這裡試打"
     public static let rerank = "語意校正"
     public static let acgPack = "動漫與遊戲詞"
@@ -102,10 +102,21 @@ public enum MenuText {
     /// The flag is on the folder, and both files are in it.
     public static let excludeBackup = "不要備份選字記憶與自訂詞"
     public static let unavailable = "選字記憶無法存檔"
+    /// The name of an ⓘ for VoiceOver: a page has several, so each says what it is about.
+    public static func infoLabel(_ topic: String) -> String { "\(topic)的說明" }
+    /// The page of text behind the sample bar of the tint preview (docs/spec/macos-shell.md §8.7). Every line ends inside the preview, so none
+    /// is cut through a character, and reaches past the bar in the middle on both sides.
+    public static let tintPreviewLines = [
+        "週末想去山上走走，早上七點在車站集合，記得帶水和外套。",
+        "The trail is about 6 km long and takes about three hours to walk.",
+        "下雨的話改去看展覽，票可以當天買，最後入場是下午四點半。",
+        "Bring a light jacket: it is much colder at the top than in the city.",
+        "回程會經過老街，想買伴手禮可以停半小時，大約六點回到車站。",
+    ]
 }
 
 /// The strings of 自訂詞 in the settings window (docs/spec/user-words.md; which one shows when is `UserWordsDisplay` and `UserWordsModel`).
-/// None has a word or a reading in it but `remove`, which only VoiceOver reads.
+/// None has a word or a reading in it but `remove`, which only VoiceOver reads. The numbers in them are of rows and words.
 public enum UserWordsText {
     public static let title = "自訂詞"
     public static let manage = "管理…"
@@ -130,13 +141,14 @@ public enum UserWordsText {
     public static func none(_ marking: UserWordsModel.Marking) -> String {
         switch marking {
         case .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。"
-        case .off: "還沒有自訂詞。要用圈選加入，請先打開「\(self.marking)」。"
-        case .notInThisLayout: "還沒有自訂詞。雙拼與漢語拼音不能圈選加詞。"
+        case .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「\(self.marking)」後，組字時也能圈選加入。"
+        case .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。"
         }
     }
     public static let empty = "清單是空的。"
     public static let noMatch = "找不到符合的詞。"
-    public static let pinyinNote = "漢語拼音排列還不能使用自訂詞。"
+    /// What the ⓘ beside 清除自訂詞… is about: taking one word away, and what stays in the learned choices.
+    public static let removeTopic = "移除自訂詞"
     public static let removeInfo = "移除一個詞，也會忘掉選字記憶裡學到的這個詞。選字記憶還記著你改選的字前面一兩個字，那裡可能留著它；要全部清掉，請再清除選字記憶。"
     public static let clear = "清除自訂詞…"
     public static let close = "完成"
@@ -186,4 +198,159 @@ public enum UserWordsText {
     public static let deleteChanged = "清單剛剛變了，已重新讀取，請再確認一次。"
     public static let deleteUnsure = "不確定有沒有刪掉，已重新讀取清單。"
     public static let stillUnavailable = "還是不能用。"
+
+    // Adding one word.
+    public static let word = "詞"
+    public static let reading = "注音，用空格隔開"
+    public static let add = "加入"
+    public static let addTopic = "加入自訂詞"
+    public static let addInfo = "詞是 2 到 8 個中文字，填好會自動帶出注音，讀音不對可以直接改。注音每個字一個音節，中間空一格，聲調也要打，一聲不用標，輕聲標在後面，例如「ㄩㄝˋ ㄒㄧㄣ」「ㄋㄧˇ ㄇㄣ˙」。\n\n標準與倚天排列時，在注音欄按鍵就是注音符號，不會變成字。聲調後面會自動空格，一聲請按空白鍵。"
+    public static let addInvalid = "沒有加入。詞要是 2 到 8 個中文字，注音每個字一個音節，中間空一格。"
+
+    // Adding those of a file.
+    public static let importFile = "匯入…"
+    public static let picking = "選擇檔案中…"
+    public static let importTitle = "匯入自訂詞"
+    public static let importInfo = "可以匯入 UTF-8 的 CSV 或 TSV 檔，每行一個詞和它的注音，1 MiB 以內。以 # 開頭的行、空行與標題列會略過。"
+    public static let importFormat = "分隔方式"
+    public static func formatLabel(_ f: UserWordsImportFormat) -> String {
+        switch f {
+        case .auto: "自動"
+        case .tsv: "TSV"
+        case .csv: "CSV"
+        }
+    }
+    public static let importColumns = "欄位順序"
+    public static func columnsLabel(_ c: UserWordsImportColumns) -> String {
+        switch c {
+        case .auto: "自動"
+        case .readingFirst: "讀音在前"
+        case .wordFirst: "詞在前"
+        }
+    }
+    public static let countNew = "新增"
+    public static let countDuplicate = "重複"
+    public static let countInvalid = "無效"
+    public static let countOverCap = "超出上限"
+    public static let confirmImport = "確認匯入"
+    /// Why 確認匯入 cannot be pressed.
+    public static func importBlocked(_ r: UserWordsImportResult) -> String? {
+        r.overCap > 0 ? "放不下全部的詞，最多 5,000 個。請先移除一些，或把檔案分小。" : r.validNew == 0 ? "沒有可以新增的詞。" : nil
+    }
+    public static func rowError(_ e: UserWordsImportError) -> String { "第 \(e.line) 行：\(reason(e.reason))" }
+    public static func reason(_ r: UserWordsImportReason) -> String {
+        switch r {
+        case .tooLong: "太長"
+        case .quotes: "引號不成對"
+        case .columns: "不是兩欄"
+        case .word: "詞不是 2 到 8 個中文字"
+        case .reading: "注音不對，或和字數不同"
+        }
+    }
+    /// After the rows that are listed, when there are more.
+    public static func moreErrors(_ n: UInt32) -> String { "還有 \(n) 行沒有列出。" }
+
+    // What came of it. `isDone`: the words are in the list.
+    public typealias Outcome = (text: String, isDone: Bool)
+    /// `nil`: no answer came.
+    public static func added(_ r: UserWordsImportResult?) -> Outcome {
+        guard let r else { return ("不確定有沒有加入，請看清單。", false) }
+        guard r.code == .done else { return (r.code == .invalid ? addInvalid : notAdded(r.code), false) }
+        if r.applied { return ("已加入。", true) }
+        if r.duplicate > 0 { return ("這個詞已經在清單裡。", true) }
+        // The core passes over a row that looks like a comment or a heading, and counts nothing.
+        return (r.errors.first.map { "沒有加入：\(reason($0.reason))。" } ?? addInvalid, false)
+    }
+    public static func imported(_ r: UserWordsImportResult?) -> Outcome {
+        guard let r else { return ("不確定有沒有匯入，請看清單。", false) }
+        guard r.code == .done else { return (notImported(r.code), false) }
+        return r.applied ? ("已匯入 \(r.validNew) 個詞。", true) : ("沒有可以新增的詞。", false)
+    }
+    public static let importNoAnswer = "輸入法沒有回應，沒有匯入。請再試一次。"
+    public static func notImported(_ c: UserWordsImportCode) -> String {
+        switch c {
+        case .invalid: "沒有匯入。檔案要是 UTF-8 的 CSV 或 TSV。"
+        case .busy: "已經有一個檔案在選或在讀，請先完成那一個。"
+        case .tooLarge: "沒有匯入。檔案超過 1 MiB。"
+        case .unreadableFile: "讀不了這個檔案。請選原本的檔案，不要選替身或連結，也不能是空的。"
+        case .stale: "這個檔案已經放掉了，請重新選一次。"
+        default: notAdded(c)
+        }
+    }
+    private static func notAdded(_ c: UserWordsImportCode) -> String {
+        switch c {
+        case .failed: "沒有加入，寫檔失敗。請再試一次。"
+        case .notNow: "現在不能加入自訂詞。請先把正在打的字送出，再試一次。"
+        case .full: "沒有加入，放不下了。自訂詞最多 5,000 個，檔案最多 1 MiB。"
+        case .unavailable: "沒有加入，自訂詞的檔案現在不能用。"
+        default: "沒有加入，發生內部錯誤。"
+        }
+    }
+}
+
+/// The strings of 詞彙排序查詢 in the settings window (docs/spec/macos-shell.md §9.3). None has a word or a reading in it.
+public enum InspectText {
+    public static let open = "詞彙排序查詢…"
+    public static let title = "詞彙排序查詢"
+    public static let query = "注音或詞"
+    public static let left = "前文（可不填）"
+    public static let ask = "查詢"
+    /// The switch that makes the keys type Zhuyin into the first field.
+    public static let bopomofoKeys = "注音鍵"
+    public static let asking = "查詢中…"
+    public static let close = "完成"
+    public static let info = "列出同一個讀音的詞現在怎麼排，只供查看，不會改動任何設定。注音的音節之間空一格；填詞會列出它的讀音，多音字的其他讀音請直接填注音。標準與倚天排列時，打開「注音鍵」，按鍵就是注音符號，不會變成字；要打詞請關掉。前文填游標前的一兩個字，選字記憶會看它。\n\n排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 -2.00 排在 -5.00 前面。原始分數是詞庫給的，加上前文、詞的調整與選字記憶才是排序分數。學習權重會隨時間變小，大約兩週減半。"
+
+    public static let invalid = "查不了。注音或詞要在 128 位元組以內，前文在 64 位元組以內。"
+    public static let noAnswer = "輸入法沒有回應，請再試一次。"
+    public static func nothing(_ c: InspectCode) -> String {
+        switch c {
+        case .done: "找不到這個讀音或詞。"
+        case .invalid: invalid
+        case .notLoaded: "詞庫還沒載入，請稍後再試。"
+        case .internalError: "查詢時發生內部錯誤。"
+        }
+    }
+    /// True also when the core stopped at its own limit, which is the same.
+    public static let truncated = "只列出排在前面的詞（最多 \(SettingsWire.maxInspectGroups) 個讀音、共 \(SettingsWire.maxInspectTotalCandidates) 個）。"
+
+    public static func source(_ s: InspectSource) -> String {
+        switch s {
+        case .base: "詞庫"
+        case .overlay: "補充詞"
+        case .pack: "詞包"
+        case .userWord: "自訂詞"
+        case .newWord: "學到的新詞"
+        }
+    }
+    /// In the order of `InspectRules.each`.
+    public static func rules(_ r: InspectRules) -> [String] {
+        zip(InspectRules.each, ["提前", "敏感詞後移", "異體字後移", "自訂詞", "依前文學習", "學習", "已隨時間變小"]).filter { r.contains($0.0) }.map(\.1)
+    }
+    public static func context(_ c: InspectContext) -> String {
+        switch c {
+        case .none: "沒有"
+        case .exact: "前文相同"
+        case .lastChar: "前一個字相同"
+        case .global: "不分前文"
+        case .newWord: "學到的新詞"
+        }
+    }
+
+    public static let effective = "排序分數"
+    public static let base = "原始分數"
+    public static let learnedFrom = "選字記憶"
+    public static let learned = "學習權重"
+    public static let lastUsed = "上次使用"
+    public static let rulesTitle = "調整"
+
+    public static func score(_ v: Double) -> String { String(format: "%.2f", v) }
+    /// The day the core counts, which is one of the local calendar, so no time zone moves it. `nil` when nothing was learned, or for a day no
+    /// calendar shows sensibly (a damaged file).
+    public static func day(_ d: Int64) -> String? {
+        guard (1...100_000).contains(d) else { return nil }
+        var f = Date.FormatStyle(date: .numeric, time: .omitted, locale: Locale(identifier: "zh_TW"))
+        f.timeZone = .gmt
+        return Date(timeIntervalSince1970: Double(d) * 86_400).formatted(f)
+    }
 }
