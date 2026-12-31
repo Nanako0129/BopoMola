@@ -143,14 +143,14 @@ final class RebuildAfterLMTests: XCTestCase {
         XCTAssertEqual(typed(engine), PackSwitchTests.withPack)
     }
 
-    // 2. two failures: the second engine without a model, as after one failure of an engine that is not built again. The third answer is the core's, so that a build
-    // that goes on trying ends.
+    // 2. two failures, with another code than the changed file's (any failure counts): the second engine without a model, as after one failure of an engine that is
+    // not built again. The third answer is the core's, so that a build that goes on trying ends.
     func testASecondFailureKeepsTheEngineWithoutAModel() throws {
         let log = BuildLog()
-        let result = log.build(try resources(), mask: Self.packs, answers: [3, 3])
-        XCTAssertEqual(result.notes, [.rebuiltAfterLM(code: 3), .loadLMFailed(code: 3)])
+        let result = log.build(try resources(), mask: Self.packs, answers: [4, 4])
+        XCTAssertEqual(result.notes, [.rebuiltAfterLM(code: 4), .loadLMFailed(code: 4)])
         XCTAssertEqual(result.attempts, 2)
-        XCTAssertEqual(log.codes, [3, 3])
+        XCTAssertEqual(log.codes, [4, 4])
         XCTAssertFalse(result.allLoaded || result.tinyLoaded)
         XCTAssertEqual(result.loadedMask, Self.packs)
         XCTAssertEqual(log.freed, Array(log.engines.prefix(1)))
@@ -313,6 +313,7 @@ final class RebuildAfterLMTests: XCTestCase {
         XCTAssertEqual(shell.engineCounter.live, 1)
         // The build made two engines and only the first is freed, so the one that is left is the second.
         XCTAssertEqual(log.engines.count, 2)
+        XCTAssertNotEqual(log.engines[0], log.engines[1], "the model was loaded into the second engine, not into the freed one again")
         XCTAssertEqual(log.freed, Array(log.engines.prefix(1)))
         XCTAssertEqual(shell.loadedPackMask, Self.withoutIT)
         let engine = try XCTUnwrap(shell.engine)
