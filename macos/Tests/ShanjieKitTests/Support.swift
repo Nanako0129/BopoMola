@@ -271,7 +271,14 @@ final class FakeClient: TextClient {
     private(set) var levelReads = 0
     var windowLevel: Int? { levelReads += 1; return level }
 
-    func lineRect(cursor: Int) -> NSRect? { lineCursor = cursor; lineAsks += 1; return line }
+    /// Fired inside `lineRect`: a client that calls back into IMK before its answer returns.
+    var onLineRect: (() -> Void)?
+    func lineRect(cursor: Int) -> NSRect? {
+        lineCursor = cursor
+        lineAsks += 1
+        onLineRect?()
+        return line
+    }
     /// docs/spec/keys-and-composition.md §9.4: the insertion point's rectangle when nothing is marked.
     var caret: NSRect? = NSRect(x: 300, y: 400, width: 2, height: 18)
     private(set) var caretAsks = 0
@@ -372,9 +379,18 @@ final class FakePanel: CandidatePanel {
 
     func setGlassTint(_ glassTint: Double) { retints.append(glassTint) }
 
+    /// The rectangles `move` was called with, and how many times something was shown, a hint included.
+    private(set) var moves: [NSRect] = []
+    private(set) var shows = 0
+    func move(lineRect: NSRect) {
+        moves.append(lineRect)
+        if visible { self.lineRect = lineRect }
+    }
+
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         hint = nil
+        shows += 1
         self.level = level
         glassTints.append(glassTint)
         self.lineRect = lineRect

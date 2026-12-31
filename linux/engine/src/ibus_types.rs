@@ -5,6 +5,7 @@
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
 use shanjie_win_proto::Out;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use zbus::zvariant::{Structure, StructureBuilder, Value};
 
@@ -32,6 +33,9 @@ pub const PROP_STATE_CHECKED: u32 = 1;
 pub const PASSIVE_FIRST_LABEL: &str = "\u{21e5}";
 /// The label of a cell that no key picks. Not an empty text: GNOME Shell draws a label of its own for one (1-9, 0, a-f).
 pub const NO_LABEL: &str = " ";
+/// The cells of one row of the candidates (one column of an expanded vertical window), and the most cells one table has. GNOME Shell draws 16 at most: a
+/// cursor on a later one makes its candidate window throw at every update from then on, until the Shell is restarted.
+pub const ROW: usize = 9;
 /// `IBusOrientation`.
 pub const ORIENTATION_HORIZONTAL: i32 = 0;
 pub const ORIENTATION_VERTICAL: i32 = 1;
@@ -166,7 +170,7 @@ pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool, marking:
     variant(text_struct(&s, attrs))
 }
 
-/// An `IBusLookupTable` variant holding exactly one page of `candidates`. With a `cursor` it is a candidate window (or the entered
+/// An `IBusLookupTable` variant holding all of `candidates` as one page (`table_of` hands it one row). With a `cursor` it is a candidate window (or the entered
 /// prediction row): the cursor is shown on that item, and the row it is in has the keys that pick there as its labels, nine cells to a row
 /// (a column of an expanded vertical window; docs/spec/keys-and-composition.md §4.1, §4.3): 1-9 or the letters, as `Out.candidate_keys`
 /// says (§4.1.6). Without one it is the passive prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others
@@ -196,11 +200,54 @@ pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool, 
     variant(t)
 }
 
-/// The table of an answer that has candidates.
-pub fn table_of(o: &Out) -> Value<'static> {
-    let cands: Vec<String> = o.candidates.iter().map(|c| utf16(c)).collect();
+/// The cells of `Out.candidates` that are in the table on screen. The default, no cells: no table is.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Shown {
+    pub start: usize,
+    pub len: usize,
+}
+
+/// Which of `n` candidates go into the table: the row that the selection is in, the first one without a selection (the passive prediction row, which is
+/// never longer than one).
+pub fn shown_row(n: usize, selected: i32) -> Shown {
+    let start = usize::try_from(selected).map_or(0, |s| s.min(n.saturating_sub(1)) / ROW * ROW);
+    Shown { start, len: ROW.min(n - start) }
+}
+
+/// The place in `Out.candidates`, which is what the core picks by, of the cell of the table that was clicked. `None`: the table has no such cell, or none is
+/// on screen.
+pub fn clicked(index: u32, shown: Shown) -> Option<u32> {
+    let i = usize::try_from(index).ok().filter(|i| *i < shown.len)?;
+    u32::try_from(shown.start.checked_add(i)?).ok()
+}
+
+/// Which row of the whole list an expanded window shows, as the auxiliary text says it: the other rows are not on screen. `None` when it is not expanded, or
+/// when there is no other row. R2: two numbers in a fixed text.
+pub fn row_note(o: &Out, shown: Shown) -> Option<String> {
+    let total = o.candidate_total as usize;
+    if o.candidate_columns == 0 || total <= ROW {
+        return None;
+    }
+    let row = (o.candidate_first as usize + shown.start) / ROW + 1;
+    let unit = if o.candidate_vertical == 0 { "排" } else { "欄" };
+    Some(format!("第 {row}／{} {unit}", total.div_ceil(ROW)))
+}
+
+/// The auxiliary text: the hint about a marked word before the note of the row; empty: none.
+pub fn aux_text(hint: &'static str, note: Option<&str>) -> Cow<'static, str> {
+    match note {
+        Some(n) if hint.is_empty() => Cow::Owned(n.to_string()),
+        _ => Cow::Borrowed(hint),
+    }
+}
+
+/// The table of an answer that has candidates, and which of them are in it.
+pub fn table_of(o: &Out) -> (Value<'static>, Shown) {
+    let shown = shown_row(o.candidates.len(), o.candidate_selected);
+    let cands: Vec<String> = o.candidates[shown.start..shown.start + shown.len].iter().map(|c| utf16(c)).collect();
     // A candidate window or the entered prediction row has a cursor; the passive prediction row (`candidate_selected < 0`) has none.
-    lookup_table(&cands, u32::try_from(o.candidate_selected).ok(), o.candidate_vertical != 0, o.candidate_keys)
+    let cursor = usize::try_from(o.candidate_selected).ok().map(|s| (s - shown.start).min(shown.len.saturating_sub(1)) as u32);
+    (lookup_table(&cands, cursor, o.candidate_vertical != 0, o.candidate_keys), shown)
 }
 
 /// The `InputMode` property: symbol and label are the current mode (docs/spec/linux.md §2.4). Without a symbol GNOME's top bar has
@@ -667,7 +714,7 @@ mod tests {
                 user_word_result: 0,
                 candidates: ["後", "候", "厚"].iter().map(|s| s.encode_utf16().collect()).collect(),
             };
-            let f = fields(&table_of(&o)).to_vec();
+            let f = fields(&table_of(&o).0).to_vec();
             let cursor = f[4].downcast_ref::<bool>().unwrap().then(|| f[3].downcast_ref::<u32>().unwrap());
             (texts(&f[7]).concat(), cursor, f[6].downcast_ref::<i32>().unwrap(), texts(&f[8]).concat())
         };
@@ -677,6 +724,128 @@ mod tests {
                 assert_eq!(table(-1, vertical, keys), ("後候厚".into(), None, orientation, "\u{21e5}  ".into()), "keys {keys} vertical {vertical}");
             }
         }
+    }
+
+    /// An answer with `n` candidates, "0" to "n-1", from place `first` of a list of `total`.
+    fn window(n: usize, selected: i32, first: u32, total: u32, columns: u8, vertical: u8) -> Out {
+        Out {
+            config_gen: 1,
+            ran: true,
+            core_error: false,
+            took_over: false,
+            handled: true,
+            pending: false,
+            pred_pending: false,
+            full_width: false,
+            commit: vec![],
+            preedit: vec![],
+            cursor_utf16: 0,
+            candidate_selected: selected,
+            candidate_first: first,
+            candidate_total: total,
+            candidate_vertical: vertical,
+            candidate_columns: columns,
+            english_run_utf16_start: 0,
+            english_run_utf16_len: 0,
+            active_span_utf16_start: 0,
+            active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
+            user_word_marking: false,
+            user_word_result: 0,
+            candidates: (0..n).map(|i| i.to_string().encode_utf16().collect()).collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_row_of_the_cursor_is_sent() {
+        for (selected, start) in [(0, 0), (8, 0), (9, 9), (44, 36)] {
+            assert_eq!(shown_row(45, selected), Shown { start, len: 9 }, "{selected} selected");
+            let (table, shown) = table_of(&window(45, selected, 0, 45, 9, 0));
+            assert_eq!(shown, Shown { start, len: 9 });
+            let f = fields(&table).to_vec();
+            assert_eq!(texts(&f[7]), (start..start + 9).map(|i| i.to_string()).collect::<Vec<_>>());
+            assert_eq!(texts(&f[8]).concat(), "123456789");
+            assert_eq!(f[3].downcast_ref::<u32>().ok(), Some(selected as u32 - start as u32));
+        }
+    }
+
+    #[test]
+    fn a_short_last_row_is_sent_as_it_is() {
+        assert_eq!(shown_row(20, 19), Shown { start: 18, len: 2 });
+        let f = fields(&table_of(&window(20, 19, 0, 20, 9, 0)).0).to_vec();
+        assert_eq!((texts(&f[7]), texts(&f[8])), (vec!["18".to_string(), "19".into()], vec!["1".to_string(), "2".into()]));
+        assert_eq!((f[2].downcast_ref::<u32>().ok(), f[3].downcast_ref::<u32>().ok()), (Some(2), Some(1)), "page size, cursor");
+    }
+
+    #[test]
+    fn one_row_and_the_passive_row_are_untouched() {
+        for n in 0..=ROW {
+            for selected in -1..n as i32 {
+                assert_eq!(shown_row(n, selected), Shown { start: 0, len: n }, "{n} cells, {selected} selected");
+            }
+        }
+    }
+
+    /// GNOME Shell has 16 cells, and a cursor past them breaks its candidate window for good.
+    #[test]
+    fn no_table_has_more_cells_than_gnome_draws() {
+        for n in 0..=45usize {
+            for selected in -1..n as i32 {
+                let (table, shown) = table_of(&window(n, selected, 0, n as u32, 9, 0));
+                let f = fields(&table).to_vec();
+                let (cands, labels, what) = (texts(&f[7]), texts(&f[8]), format!("{n} cells, {selected} selected"));
+                assert!(cands.len() <= 9 && cands.len() == shown.len && labels.len() == shown.len, "{what}");
+                assert_eq!(f[2].downcast_ref::<u32>().ok(), Some(shown.len.max(1) as u32), "{what}: one page");
+                assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(selected >= 0), "{what}");
+                if selected >= 0 {
+                    let cursor = f[3].downcast_ref::<u32>().unwrap();
+                    assert_eq!(cands.get(cursor as usize), Some(&selected.to_string()), "{what}: the cursor is on the selection");
+                    assert_eq!(clicked(cursor, shown), Some(selected as u32), "{what}: a click there picks it");
+                    assert!(!labels.contains(&NO_LABEL.to_string()), "{what}: every cell has its key");
+                }
+            }
+        }
+        // Not from the core: a selection past the end, and a passive row that is too long.
+        assert_eq!(table_of(&window(20, 99, 0, 20, 9, 0)).1, Shown { start: 18, len: 2 });
+        assert_eq!(fields(&table_of(&window(20, 99, 0, 20, 9, 0)).0)[3].downcast_ref::<u32>().ok(), Some(1));
+        assert_eq!([shown_row(18, 18), shown_row(18, i32::MAX)], [Shown { start: 9, len: 9 }; 2]);
+        assert_eq!(shown_row(20, -1), Shown { start: 0, len: 9 });
+    }
+
+    #[test]
+    fn a_click_past_the_row_picks_nothing() {
+        let row = Shown { start: 9, len: 9 };
+        assert_eq!([0, 3, 8, 9, u32::MAX].map(|i| clicked(i, row)), [Some(9), Some(12), Some(17), None, None]);
+        assert_eq!([0, 1, 2].map(|i| clicked(i, Shown { start: 18, len: 2 })), [Some(18), Some(19), None]);
+        // No table on screen.
+        assert_eq!(clicked(0, Shown::default()), None);
+    }
+
+    #[test]
+    fn the_note_counts_the_whole_list() {
+        let note = |o: &Out| row_note(o, table_of(o).1);
+        // `n` cells from place `first` of `total`, `selected` among them.
+        let grid = |n, first, selected, total| note(&window(n, selected, first, total, 9, 0));
+        assert_eq!(grid(41, 9, 9, 50).as_deref(), Some("第 3／6 排"));
+        assert_eq!(grid(45, 0, 0, 54).as_deref(), Some("第 1／6 排"));
+        assert_eq!(grid(45, 9, 44, 55).as_deref(), Some("第 6／7 排"));
+        assert_eq!(note(&window(27, 9, 27, 60, 3, 1)).as_deref(), Some("第 5／7 欄"));
+        // Not expanded: horizontal, vertical, the entered and the passive prediction row.
+        for (selected, vertical) in [(0, 0), (8, 1), (0, 2), (-1, 0), (-1, 2)] {
+            assert_eq!(note(&window(9, selected, 9, 50, 0, vertical)), None);
+        }
+        // Expanded, but there is no other row.
+        assert_eq!((grid(9, 0, 0, 9), grid(10, 0, 0, 10).as_deref()), (None, Some("第 1／2 排")));
+    }
+
+    #[test]
+    fn the_hint_of_a_marked_word_goes_before_the_note() {
+        assert_eq!(aux_text("加入", Some("第 1／2 排")), "加入");
+        assert_eq!(aux_text("加入", None), "加入");
+        assert_eq!(aux_text("", Some("第 1／2 排")), "第 1／2 排");
+        assert_eq!(aux_text("", None), "");
     }
 
     #[test]

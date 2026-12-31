@@ -30,7 +30,6 @@
   <a href="#features">Features</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#open-source-projects-that-benefit-from-bopomola">Beneficiaries</a> ·
-  <a href="#for-vchewing-users">vChewing</a> ·
   <a href="#documentation-licensing--contributing">Docs &amp; Licensing</a> ·
   <a href="#star-history">Star History</a> ·
   <a href="#sponsor">Sponsor</a>
@@ -349,14 +348,9 @@ BopoMola's lexicon, models, and published specifications are open for other Bopo
 | Project | Description |
 |---|---|
 | [FeatherKey (輕羽注音)](https://github.com/tavricccc/featherkey) | Windows Bopomofo IME built on BopoMola's input core, lexicon, and models; please report issues in that repository |
-| [vChewing (唯音輸入法)](https://github.com/vChewing/vChewing-macOS) | Does not bundle BopoMola data, but can load a BopoMola dictionary built specifically in vChewing's own dictionary build format (see the next section). |
 | [Project Key](https://github.com/KoukeNeko/Project-Key) | Open-source Bopomofo IME whose models, lexicon, and code are trained and written independently of BopoMola; its neural reranker architecture and sizes, binary header naming, Traditional/Simplified guard test sentences, and other designs draw on BopoMola's published specifications. Technical comparison (Chinese): [bopomola.dev/project-key](https://bopomola.dev/project-key) |
 | [pinyin-ime-tw](https://github.com/alstonhsiao/pinyin-ime-tw) | Community reference fork (archived): prototype adding Traditional Hanyu Pinyin and Simplified output mode on top of BopoMola; since v1.2.0 ships built-in Traditional Hanyu Pinyin, the author has archived the fork and directs users to official BopoMola releases |
 | [ChiaKey](https://github.com/chiakich/ChiaKey) | Open-source Bopomofo IME with an independently built engine, lexicon, and statistical model; collaborated with BopoMola on corpus methodology and evaluation practices for v2.0 |
-
-## For vChewing Users
-
-vChewing can load [`vchewing-dict-2`](https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2), a dictionary exported from BopoMola's lexicon and models using vChewing's 5.1.0 third-party build specification (its Traditional column preserves BopoMola's own orthography without `ChtOrthographySpec.md` adjustments; see the Release notes). It supports both Traditional and Simplified modes and is meant for vChewing 5.1.2 to 5.1.4 (5.1.3 recommended; 5.1.1 is only recommended on Apple Silicon Macs, and the earlier Traditional-only `vchewing-dict-1` has been retired). With anything newer, we suggest vChewing 5.2.3 or later with its built-in dictionary. Background on the collaboration and loading instructions are documented in [issue #143](https://github.com/Nanako0129/BopoMola/issues/143).
 
 ---
 

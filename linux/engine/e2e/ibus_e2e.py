@@ -66,7 +66,7 @@ for plain, first, shifted in ROWS:
 KEYS["\\"] = (43, ord("\\"), ord("|"))
 SPECIAL = {
     "Return": (28, 0xFF0D), "KP_Enter": (96, 0xFF8D), "Down": (108, 0xFF54), "Escape": (1, 0xFF1B),
-    "space": (57, 0x20), "Tab": (15, 0xFF09), "Page_Down": (109, 0xFF56),
+    "space": (57, 0x20), "Tab": (15, 0xFF09), "Page_Down": (109, 0xFF56), "Right": (106, 0xFF53),
 }
 SHIFT_KEYS = {"L": (42, 0xFFE1), "R": (54, 0xFFE2)}
 TAB_GLYPH = "\u21e5"
@@ -102,6 +102,7 @@ class Client:
         self.commits = []
         self.table = []
         self.orientation = None
+        self.cursor = None
         self.preedit = ""
         # LINUX-C2: every lookup-table signal in arrival order, ("table", visible, candidates, labels, cursor_visible) or ("hide",);
         # the preedit texts; the InputMode signals seen on the bus; the attribute types seen on a visible preedit (1 underline, 4 hint).
@@ -154,6 +155,7 @@ class Client:
         self.events.append(("table", bool(visible), cands, labels, bool(t.is_cursor_visible())))
         self.table[:] = cands if visible else []
         self.orientation = t.get_orientation()
+        self.cursor = t.get_cursor_pos()
 
     def _set_preedit(self, s):
         self.preedit = s
@@ -739,7 +741,7 @@ def row_wake_steps(c):
 def cjk_spacing_steps(c):
     """LINUX-PARITY-2: verify CjkSpacing=1 hot-reload, mixed-English & English-mode spacing,
     SEC-3 (Return release, >20 ms tick wait, ShiftToggle=0 bare Shift_L+'A'), Space no double-space,
-    PURPOSE_TERMINAL and HINT_PRIVATE suppression, PrivateOnly -> Normal no-leak, and CjkSpacing=0 restore."""
+    PURPOSE_TERMINAL and HINT_PRIVATE suppression, PrivateOnly -> Normal no-leak, rule 21 in one CommitText, and CjkSpacing=0 restore."""
 
     def mixed_commit():
         c.commits.clear()
@@ -873,6 +875,26 @@ def cjk_spacing_steps(c):
           priv_mixed == "測試GPT" and handled_priv_a is False and commit_priv_a == [] and after_priv == ["測試"],
           repr((priv_mixed, handled_priv_a, commit_priv_a, after_priv)))
 
+    # Rule 21 (docs/spec/linux.md §4): with English=0, Shift+A sends the composition and is not the core's, so the entry puts " A" behind it.
+    # One key, one CommitText: under text-input-v3 a second one may replace the first.
+    def rule_21():
+        for _ in range(3):
+            c.press("Escape")
+        c.commits.clear()
+        c.type(HK4G4)
+        handled = c.press("a", shift=True)
+        got = list(c.commits)
+        c.commits.clear()
+        return handled, got
+
+    write_settings("CjkSpacing=1\nEnglish=0\n")
+    t0 = time.time()
+    res_21 = rule_21()
+    while time.time() - t0 < 6 and res_21 != (True, ["測試 A"]):
+        pump(0.25)
+        res_21 = rule_21()
+    check("CjkSpacing: rule 21 sends the composition and ' A' in exactly one CommitText", res_21 == (True, ["測試 A"]), repr(res_21))
+
     # Restore CjkSpacing=0.
     write_settings("CjkSpacing=0\n")
     t0 = time.time()
@@ -987,36 +1009,92 @@ def space_and_ctrl_punct_steps(c):
     c.commits.clear()
 
 
-def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
-    """The expanded grid (docs/spec/linux.md §4) with the selection on its second row: that row has the labels and no other cell has one,
-    and `key` sends the candidate its label stands on."""
+def expanded_labels_steps(c, digits="123456789", key="2", settings="", vertical=False):
+    """An expanded window (docs/spec/linux.md §4) with the selection on its second row, or in the second of the three columns of a vertical one: the table is
+    that row alone, all of it labelled, the auxiliary text says which row it is, `key` sends the candidate its label stands on, and a click picks the
+    cell that is clicked in the whole window, or nothing past the row."""
+    name, unit = ("expanded columns", "欄") if vertical else ("expanded grid", "排")
+    # Only the key habit 1 opens three columns.
+    conf = ("KeyScheme=1\nCandidateVertical=1\n" if vertical else "CandidateVertical=0\n") + settings
+    iface = "org.freedesktop.IBus.Engine"
+    conn = c.bus.get_connection()
+    # The engine object that sent the last table: a click has no path through IBus.InputContext, so it is sent to the object itself.
+    sender = []
+    sub = conn.signal_subscribe(None, iface, "UpdateLookupTable", None, None, Gio.DBusSignalFlags.NONE,
+                                lambda _c, _s, path, *_: sender.append(path))
+
+    def click(index):
+        conn.call_sync("org.freedesktop.IBus.Bopomola", sender[-1], iface, "CandidateClicked", GLib.Variant("(uuu)", (index, 1, 0)),
+                       None, Gio.DBusCallFlags.NONE, 2000, None)
+        pump(0.3)
+
+    def note(row):
+        """The number of rows that the auxiliary text gives with `row`; 0 when it says something else."""
+        m = re.fullmatch(rf"第 {row}／(\d+) {unit}", c.aux[-1]) if c.aux else None
+        return int(m[1]) if m else 0
+
     def expand():
         for _ in range(4):
             c.press("Escape")
         c.commits.clear()
+        c.aux.clear()
         c.type("u4")
         c.press("Down")
-        c.press("Down")
+        c.press("Tab" if vertical else "Down")
         return c.visible_row()
 
-    write_settings("CandidateVertical=0\n" + settings)
+    def second_row():
+        """The first row and the second one, each as it was on screen alone."""
+        one = expand()
+        c.press("Right" if vertical else "Down")
+        two = c.visible_row()
+        return (one[2] if one else []), (two[2] if two else []), (two[3] if two else [])
+
+    write_settings(conf)
     t0 = time.time()
     row = expand()
-    while time.time() - t0 < 6 and not (row and len(row[2]) > 9 and row[3][0] == digits[0]):
+    # A changed key habit rebuilds the engine.
+    while time.time() - t0 < (15 if vertical else 6) and not (row and note(1) and row[3][0] == digits[0]):
         pump(0.25)
         row = expand()
-    c.press("Down")
-    row = c.visible_row()
-    cands, labels = (row[2], row[3]) if row else ([], [])
-    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [" "] * 9 + list(digits) + [" "] * (len(cands) - 18), repr(labels))
+    first, cands, labels = second_row()
+    check(f"{name}: the table is the second row alone, labelled {digits}",
+          len(first) == len(cands) == 9 and first != cands and labels == list(digits) and c.cursor < 9 and c.orientation == int(vertical),
+          repr((first, cands, labels, c.cursor, c.orientation)))
+    rows = note(2)
+    check(f"{name}: the auxiliary text counts the rows of the whole list, once for each row",
+          rows >= 2 and c.aux == [f"第 1／{rows} {unit}", f"第 2／{rows} {unit}"], repr(c.aux))
     c.press(key)
+    check(f"{name}: the auxiliary text goes with the window", c.aux[-1:] == [""], repr(c.aux))
     c.press("Return")
-    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    check(f"{name}: {key} sends the candidate it labels", len(cands) == 9 and c.commits == [cands[1]], repr((c.commits, cands)))
+
+    first, cands, _ = second_row()
+    n_ev, n_aux, before = len(c.events), len(c.aux), c.preedit
+    full = len(first) == len(cands) == 9 and bool(sender)
+    if full:
+        click(9)
+    row = c.visible_row()
+    check(f"{name}: a click past the row picks nothing",
+          full and row is not None and row[2] == cands and (len(c.events), len(c.aux), c.preedit, c.commits) == (n_ev, n_aux, before, []),
+          repr((c.events[n_ev:], c.aux[n_aux:], before, c.preedit, c.commits)))
+    if full:
+        click(2)
+    c.press("Return")
+    check(f"{name}: a click on the third cell picks the third of the second row",
+          full and first[2] != cands[2] and c.commits == [cands[2]], repr((c.commits, first, cands)))
+    conn.signal_unsubscribe(sub)
+
     write_settings(settings)
     t0 = time.time()
-    while time.time() - t0 < 6 and c.orientation != 1:
-        pump(0.25)
-        expand()
+    if vertical:
+        # Back to key habit 2, which is a rebuild too: [ then Down lists libchewing's row again.
+        while time.time() - t0 < 15 and bracket_list(c)[4:5] != ["【"]:
+            pump(0.5)
+    else:
+        while time.time() - t0 < 6 and c.orientation != 1:
+            pump(0.25)
+            expand()
     for _ in range(4):
         c.press("Escape")
     c.commits.clear()
@@ -2463,7 +2541,7 @@ def notready_buf_steps():
         )
 
     # 3. NotReady invalidation (SEC-05): FocusOut / Enable / SetContentType / Ctrl+c / Ctrl+Alt+G / bare Alt_L
-    # tested independently on 6 separate engine objects + 1 positive control object.
+    # tested independently on 6 separate engine objects + 1 positive control object; an 8th gets two compositions in one replay.
     run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr3")
     w_env = dict(
         os.environ,
@@ -2505,7 +2583,7 @@ def notready_buf_steps():
             conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, on_sig_inv)
 
         paths = []
-        for _ in range(7):
+        for _ in range(8):
             p = conn.call_sync(
                 "org.freedesktop.IBus.Bopomola", "/org/freedesktop/IBus/Factory",
                 "org.freedesktop.IBus.Factory", "CreateEngine",
@@ -2538,10 +2616,13 @@ def notready_buf_steps():
         # Positive control (object 6): hk4g4 + Return without invalidation.
         t_first = time.monotonic()
         ctrl_handled = [dbus_press(conn, paths[6], k) for k in list(HK4G4) + ["Return"]]
+        # Two Enters in one replay (object 7).
+        twice_handled = [dbus_press(conn, paths[7], k) for k in (list(HK4G4) + ["Return"]) * 2]
 
         ctrl_committed = wait_for(lambda: commits_by_path.get(paths[6]) == ["測試"], 20)
         _note_ttl_gap("NotReady invalidation control", t_first, time.monotonic(), int(NOTREADY_TEST_TTL_MS))
         elapsed_s = time.monotonic() - t_spawn
+        wait_for(lambda: commits_by_path.get(paths[7]), 5)
         pump(0.5)
         leaked = {i: sig_log.get(paths[i], []) for i in range(6) if sig_log.get(paths[i])}
         ready_ms = _ready_ms_from_stderr(err, restarted=0)
@@ -2551,6 +2632,10 @@ def notready_buf_steps():
               and ctrl_handled == [True] * 6 and ctrl_committed and not leaked
               and bool(ready_ms) and elapsed_s >= 1.0 and not _stderr_has_typed_text(err),
               repr((joined, buf_ok, inv_ctrl_c, inv_ctrl_alt_g, inv_alt_l, ctrl_handled, ctrl_committed, leaked, ready_ms, round(elapsed_s, 3))))
+
+        # docs/spec/linux.md §4: one replay, one CommitText; under text-input-v3 a second one may replace the first.
+        check("NotReady replay of hk4g4 Return hk4g4 Return: exactly one CommitText with both texts",
+              twice_handled == [True] * 12 and commits_by_path.get(paths[7]) == ["測試測試"], repr((twice_handled, commits_by_path.get(paths[7]))))
 
         # The models are loaded now: each event ends the composition in the core (docs/spec/privacy.md §5.2), so what is typed next does not follow it.
         p = paths[6]
@@ -3024,6 +3109,7 @@ def main():
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
     expanded_labels_steps(c)
+    expanded_labels_steps(c, vertical=True)
     selection_keys_steps(c)
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)

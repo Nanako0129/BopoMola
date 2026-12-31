@@ -229,7 +229,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 3.4 連文（`SJT30001` 與 `SJT30002`）
 
-`tools/build_trigram.py` 寫（改綁、轉換與測試用），`core/src/trigram.rs`、`reference/proto/trigram.py` 與 `tools/vanguard_textmap.py` 同時支援兩種格式，依前 8 bytes magic 分派；兩者皆不複製進陣列，全部欄位就地以小端序讀取，數學與浮點打分逐位元相同：
+`tools/build_trigram.py` 寫（改綁、轉換與測試用），`core/src/trigram.rs` 與 `reference/proto/trigram.py` 同時支援兩種格式，依前 8 bytes magic 分派；兩者皆不複製進陣列，全部欄位就地以小端序讀取，數學與浮點打分逐位元相同：
 
 - **`SJT30001`（第 1 版，既有格式）**：
 

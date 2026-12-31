@@ -152,32 +152,30 @@ final class ClientAdapter: TextClient {
         client?.attributedSubstring(from: range)
     }
 
-    /// docs/spec/macos-shell.md §8.3, as McBopomofo does (InputMethodController.swift:910): the index is within
-    /// the marked text, starting at the character before the cursor, back until the client reports
-    /// a rectangle other than the (0, 0) origin it leaves untouched when it has none.
+    /// docs/spec/macos-shell.md §8.3: the index is within the marked text. `LineRect` says which indexes are asked, from the character before
+    /// the cursor back, and which answers can be used.
     func lineRect(cursor: Int) -> NSRect? {
         guard let client else { return nil }
         let marked = client.markedRange()
         guard marked.location != NSNotFound, marked.length > 0 else { return nil }
+        return LineRect.first(cursor: cursor, length: marked.length, screens: NSScreen.screens.map(\.frame)) { Self.lineRect(of: client, at: $0) }
+    }
+
+    /// The client's answer for one index, unchecked. The (0, 0) origin is what a client without an answer leaves untouched.
+    private static func lineRect(of client: any IMKTextInput, at index: Int) -> NSRect {
         var rect = NSRect(x: 0, y: 0, width: 16, height: 16)
-        var index = min(max(cursor - 1, 0), marked.length - 1)
-        while rect.origin.x == 0, rect.origin.y == 0, index >= 0 {
-            _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
-            index -= 1
-        }
-        return rect.origin == .zero ? nil : rect
+        _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
+        return rect
     }
 
     /// docs/spec/macos-shell.md §8.1: the level of the client's window; `IMKCandidates` and macSKK place their windows one above it.
     var windowLevel: Int? { client.map { Int($0.windowLevel()) } }
 
     /// docs/spec/keys-and-composition.md §9.4: with nothing marked, most clients give the insertion point's rectangle for index 0 (not measured; the
-    /// device check decides). The zero origin they leave untouched when they have none is "no rectangle".
+    /// device check decides). An answer that cannot be used (`LineRect.usable`) is "no rectangle".
     func caretRect() -> NSRect? {
         guard let client else { return nil }
-        var rect = NSRect(x: 0, y: 0, width: 16, height: 16)
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-        return rect.origin == .zero ? nil : rect
+        return LineRect.usable(Self.lineRect(of: client, at: 0), screens: NSScreen.screens.map(\.frame))
     }
 
     /// docs/spec/macos-shell.md §2.3, §8.1: Apple Zhuyin's panel follows the light or dark appearance of the view being
@@ -303,6 +301,9 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// The last line rectangle the client gave. A shown panel's corner is worked out from it again for each panel's size
     /// (`PanelPlacement.topLeft`); the corner itself is not remembered, as it depends on the size of the panel it was made for.
     private var lastLine: NSRect?
+    /// What the panel on screen was placed with, so that `move` can work its corner out again for another line. `separators`: the vertical
+    /// window's, whose thickness depends on the screen.
+    private var placed: (size: NSSize, alignOffset: CGFloat, sideHeight: CGFloat?, separators: (rows: Int, selected: Int, rowWidth: CGFloat)?)?
     /// The last shown output, to animate the collapsed -> expanded change from where the bar's cells
     /// were, and to update only the selection when nothing else changed.
     private var shownColumns = 0
@@ -448,6 +449,7 @@ final class CandidatePanelAdapter: CandidatePanel {
         // Cells and separators are laid out together even when there is no screen to put the panel on (a device pixel of the
         // screen it goes to; 1x without one).
         updateSeparators(rows: cells.count, selected: selected, rowWidth: rowWidth, scale: placement?.scale ?? 1)
+        placed = (size, alignOffset, VerticalLayout.sideHeight(kind: kind), (cells.count, selected, rowWidth))
         guard let origin = placement?.origin else { return }
         // No animation: a vertical window never expands or collapses, and a widening is rare (a wider name scrolls in). One
         // setFrame with the final rect anchored at its top-left, so a change of height (the prediction row) is not made in two
@@ -520,6 +522,16 @@ final class CandidatePanelAdapter: CandidatePanel {
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical, keys: keys,
                lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
+    }
+
+    /// docs/spec/macos-shell.md §8.3: the client gave its line only after the panel was shown. Only the position changes, not the content.
+    func move(lineRect: NSRect) {
+        guard window.isVisible, let placed,
+              let to = place(lineRect: lineRect, size: placed.size, alignOffset: placed.alignOffset, sideHeight: placed.sideHeight) else { return }
+        if let s = placed.separators { updateSeparators(rows: s.rows, selected: s.selected, rowWidth: s.rowWidth, scale: to.scale) }
+        shownFrame = NSRect(x: to.origin.x, y: to.origin.y - placed.size.height, width: placed.size.width, height: placed.size.height)
+        // A running expand or collapse goes to a frame at the old place: end it at the new one.
+        if animating { settle(frame: shownFrame) } else { window.setFrameTopLeftPoint(to.origin) }
     }
 
     private func render(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
@@ -654,6 +666,7 @@ final class CandidatePanelAdapter: CandidatePanel {
         }
 
         let alignOffset = Metrics.barInset + (newCells.first?.candidateMinX ?? 0)
+        placed = (size, alignOffset, nil, nil)
         guard let origin = place(lineRect: lineRect, size: size, alignOffset: alignOffset)?.origin else { return }
         let frame = NSRect(x: origin.x, y: origin.y - size.height, width: size.width, height: size.height)
         // Only the selection moved while an expand or collapse runs (autorepeat on the arrow keys):

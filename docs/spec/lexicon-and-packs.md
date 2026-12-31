@@ -82,7 +82,7 @@
 解碼用的詞庫是 `CappedLexicon`（`core/src/lm.rs`），與載入的詞庫共用字串，只改分數並重排：
 
 - 字串出現在封頂文字第 2 欄的詞（疊加層、名單層、詞包的詞，不論那個詞是新增的還是和基底同詞），在它所有的讀音下分數取 `min(分數, log10(次數 / N))`；通語沒看過的（次數 0）扣 `UNSEEN_OVERLAY_PENALTY`（1.0）。
-- 例外：第 4 欄是 `refill` 或 `refill-pred` 的列（§2.15 補讀音）不讓它的詞成為疊加層詞。這種列只替一個字或詞補一個讀音（詞庫原本沒有的字是 `refill-pred` 新字列，§2.15），所以那個字詞原有讀音的分數不被封頂，這一列本身也不封頂（`lm::is_refill`；逐行串流的 `CapMask::feed_line_view` 與文字路徑的 `capping_words`、詞包層從文字建的 `CappedLexicon::layered_from_text` 是同一條規則，Python 的 `ime.capping_words` 與 `tools/vanguard_textmap.py` 相同）。兩種列都不設封頂位元，也不清掉別的列設的位元：同一個詞若另有別的標籤的列，照那一列封頂；防拆詞的判定（名單層與 `slang`）照常。兩種標籤的差別只在注音預測列：`refill` 的（詞, 讀音）不進預測列，`refill-pred` 照常（`docs/spec/prediction.md` §2.6）。這兩個標籤只用在 `overlay-add.tsv` 與 `names-add.tsv`，詞包與 `--extra-overlay` 的列不用。改這條規則要把 `predidx::DERIVE_VERSION` 加一（`docs/spec/prediction-index-binary.md`），版本 3 起照這條。
+- 例外：第 4 欄是 `refill` 或 `refill-pred` 的列（§2.15 補讀音）不讓它的詞成為疊加層詞。這種列只替一個字或詞補一個讀音（詞庫原本沒有的字是 `refill-pred` 新字列，§2.15），所以那個字詞原有讀音的分數不被封頂，這一列本身也不封頂（`lm::is_refill`；逐行串流的 `CapMask::feed_line_view` 與文字路徑的 `capping_words`、詞包層從文字建的 `CappedLexicon::layered_from_text` 是同一條規則，Python 的 `ime.capping_words` 相同）。兩種列都不設封頂位元，也不清掉別的列設的位元：同一個詞若另有別的標籤的列，照那一列封頂；防拆詞的判定（名單層與 `slang`）照常。兩種標籤的差別只在注音預測列：`refill` 的（詞, 讀音）不進預測列，`refill-pred` 照常（`docs/spec/prediction.md` §2.6）。這兩個標籤只用在 `overlay-add.tsv` 與 `names-add.tsv`，詞包與 `--extra-overlay` 的列不用。改這條規則要把 `predidx::DERIVE_VERSION` 加一（`docs/spec/prediction-index-binary.md`），版本 3 起照這條。
 - 唯一的例外是動漫詞包（`PACK_OOV`）：標籤 `acg-oov` 的列（強制詞）不封頂、不扣罰分，解碼時當成通語不認得的詞；標籤 `acg`、通語沒看過的詞保留詞包給的分數（不扣 1.0）；其餘 `acg` 的詞照一般疊加層封頂。經典台詞與資訊詞包沒有例外：看過的詞封頂在語料頻率，沒看過的扣 1.0。例外只看層記著的旗標（`ROW_EXEMPT`：該詞有動漫詞包的列；`ROW_FORCED`：其中有標籤 `acg-oov` 的列），所以其他詞包不會被當成例外；層的每一列的詞都是疊加層詞（`ROW_PACK`：詞包的列，與 `--extra-overlay` 的列區分，後者不算常談的 k）。
 - 封頂也分兩部分：主詞庫的封頂結果（`lm::CappedCore`，連同它的疊加層詞位元 `overlay_bits`，供層裡複製來的條目判斷）每個模型算一次、引擎之間共用，疊加層詞來自 `overlay-add.tsv` 與 `names-add.tsv`（`engine::stream_capping_word_bits` 逐行讀成主詞庫 `by_word` 上的位元，文字不留；資料夾裡有 `predidx-core.sjpi` 時整份封頂結果改從該檔經 `TempMapped` 驗證後由 `BlockFile`＋`BlockCache` 隨需讀取，不以這兩個檔重算封頂（但仍串流讀取以建防拆詞遮罩），`docs/spec/prediction-index-binary.md` §5）；層的讀音照同一段程式另外封頂（`CappedLexicon::layered`），層記得每一列的詞是不是動漫詞包的、是不是強制詞（`Lexicon::with_layer_parts`），引擎不留詞包文字。評測 CLI 與測試把文字交給 `CappedLexicon::with_packs`／`with_packs_ceil`，結果相同。
 - 第三聲常談列（`colloq`）屬於主詞庫，封頂照一般規則（它們的詞在主詞庫的封頂裡封頂，`CappedCore` 的讀音範圍加上常談範圍）。評測用的 `--unseen-ceiling K`（`with_packs_ceil(Some(K))`）在主詞庫部分與層部分都照套（`ceil_bits`），帶詞包時的結果和整份文字建的相同。
@@ -320,7 +320,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 | `names-collisions.tsv` | 同音衝突的處置（人工維護的輸入，建置只讀不改） |
 | `names-kept-c.tsv` | 讓名單詞排第一的已出貨名字清單（22 個既出貨 `names` 詞，免於類型 `(c)` 自動剔除；建置輸入，不隨 App 內附，CC BY-SA 4.0，見 §3.4） |
 | `names-creators.tsv`、`names-stores.tsv` | 創作者（226 詞）與店家、企業、軟體名字（492 詞）的來源檔（§3.5） |
-| `names-schools.tsv` | 學校名稱與學校縮寫的來源檔（1 詞；§3.5；標籤 `school-list`） |
+| `names-schools.tsv` | 學校名稱與學校縮寫的來源檔（目前 0 詞；§3.5；標籤 `school-list`） |
 | `names-english.txt` | 名單層的英文寫法：一行一個寫法（`[A-Za-z]{3,32}`、至少一個大寫字母，`#` 開頭的行與空行略過），和 `data/english-extra.txt` 合成一張正式寫法表，小寫不得重複。編進核心，不由 `tools/build_names.py` 產生、不隨資料夾載入、不受 `--no-names` 影響 |
 
 - 引擎一律載入 `names-add.tsv`（缺檔是載入失敗）；評測 CLI 的 `--no-names` 才把它拿掉，這時指定詞加分表（`word-boost.tsv`，§2.13）層為 `school-list` 的列略過、層為 `base` 的列照常。名單層的詞照 §1.4 封頂；名單層的分數已含 `NAMES_BONUS`，載入端不另外加。
@@ -362,7 +362,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 ### 3.5 創作者、店家、軟體與學校名字（`--append-creators`，檔尾追加）
 
-- 來源檔 `names-creators.tsv`（實況主、YouTuber、VTuber、節目與頻道名、戲劇與電影作品名與角色、歌曲、新聞與運動人物，含台灣以外中文圈的名人，226 詞；標籤 `creator`）與 `names-stores.tsv`（店家、餐廳、飯店、企業、軟體，492 詞，含前批跨 6 個月熱詞檢出併入之 `凱渥`、`威京集團`，以及使用者投稿（issue #194）的 `圖奇`、`健保快易通`、`莫德納`、`隱適美`、`星巴`；標籤 `store`）與 `names-schools.tsv`（學校名稱與學校縮寫，1 詞；標籤 `school-list`）：欄位為詞、讀音（音節以空白分隔）、備註，可選的第四欄加分；`#` 開頭與空行略過；CRLF 照 LF 讀。
+- 來源檔 `names-creators.tsv`（實況主、YouTuber、VTuber、節目與頻道名、戲劇與電影作品名與角色、歌曲、新聞與運動人物，含台灣以外中文圈的名人，226 詞；標籤 `creator`）與 `names-stores.tsv`（店家、餐廳、飯店、企業、軟體，492 詞，含前批跨 6 個月熱詞檢出併入之 `凱渥`、`威京集團`，以及使用者投稿（issue #194）的 `圖奇`、`健保快易通`、`莫德納`、`隱適美`、`星巴`；標籤 `store`）與 `names-schools.tsv`（學校名稱與學校縮寫，目前 0 詞；標籤 `school-list`）：欄位為詞、讀音（音節以空白分隔）、備註，可選的第四欄加分；`#` 開頭與空行略過；CRLF 照 LF 讀。
 - 追加模式不重建既有名單：`names-add.tsv`／`names-sources.tsv` 去掉 `creator`、`store`、`school-list` 列後逐位元組保留，檔尾依序接 creator、store、school-list 的列（`names` → `creator` → `store` → `school-list`）；重跑換掉的是這三種標籤的列；三個來源檔都不存在或沒有資料列時什麼都不碰；`names.json` 的 `sources` 分別計三種標籤，拿掉 `school-list` 鍵後和沒有 `school-list` 列時相同。完整重建（不帶 `--append-creators`、`--out` 是詞庫資料夾）也會接著追加。追加不連網、不讀快取。
 - 每列要：詞是 2–10 個漢字、字數在分數表裡、不在 `taken`（基底、`overlay-add.tsv`、`sandhi-add.tsv`、名單其他列、全部 5 個詞包詞檔、前面的列）；讀音音節數等於字數，每個音節都屬於該字的合法讀音集合（`base_char_readings(base)` 基底單字讀音 ∪ 基底多字詞中實際出現的 `(字, 音節)` ∪ `overlay-add.tsv` 非 `colloq` 單字列；缺 `overlay-add.tsv` 時視為空集合；輕聲音節允許該字同音節的任何聲調）；同一個（詞, 讀音）重複中止。同一個詞可以有不同讀音的好幾列（只限同標籤）；店家不能用 creator 已有的詞、`school-list` 不能用 creator 或 store 已有的詞（換讀音也不行）。不符就中止並指出路徑與行號。
 - 被擋掉（印到 stderr、不中止）：詞已在迷因詞包；讀音等於 `names` 既有列的讀音；店家的讀音等於 creator 列的讀音；`school-list` 的讀音等於 creator 或 store 列的讀音。經 §3.2 主流程對 `creator`/`store` 字串與讀音鍵預先讓位保護後，目前的 `creator` 226 詞（230 列）與 `store` 492 詞（503 列）追加時零筆被擋（完整重建時的零筆被擋是在 166／231 筆那一批量的）。
