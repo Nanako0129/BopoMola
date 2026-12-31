@@ -309,8 +309,8 @@ public struct InspectRules: OptionSet, Codable, Equatable, Sendable {
     public static let boost = Self(rawValue: 1 << 0), demote = Self(rawValue: 1 << 1), variantOrder = Self(rawValue: 1 << 2)
     public static let userWord = Self(rawValue: 1 << 3), contextLearn = Self(rawValue: 1 << 4), globalLearn = Self(rawValue: 1 << 5)
     public static let decayed = Self(rawValue: 1 << 6)
-    /// In the order of their bits.
-    public static let each: [Self] = [boost, demote, variantOrder, userWord, contextLearn, globalLearn, decayed]
+    /// In the order shown to the user (aligned with Windows and Linux).
+    public static let each: [Self] = [userWord, contextLearn, globalLearn, decayed, boost, demote, variantOrder]
     static let known = Self(each)
 }
 

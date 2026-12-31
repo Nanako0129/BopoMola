@@ -180,15 +180,18 @@ final class InspectModelTests: XCTestCase {
 
     func testTheTexts() {
         typealias T = InspectText
-        XCTAssertEqual(InspectSource.allCases.map(T.source), ["詞庫", "補充詞", "詞包", "自訂詞", "學到的新詞"])
-        XCTAssertEqual(InspectContext.allCases.map(T.context), ["沒有", "前文相同", "前一個字相同", "不分前文", "學到的新詞"])
-        XCTAssertEqual(InspectRules.each.map(T.rules), [["提前"], ["敏感詞後移"], ["異體字後移"], ["自訂詞"], ["依前文學習"], ["學習"], ["已隨時間變小"]])
-        XCTAssertEqual(T.rules([.decayed, .boost]), ["提前", "已隨時間變小"])
+        XCTAssertEqual(InspectSource.allCases.map(T.source), ["詞庫", "補充詞庫", "詞包", "自訂詞", "學到的新詞"])
+        XCTAssertEqual(InspectContext.allCases.map(T.context), ["沒有", "前文相同", "前一個字相同", "不分前文", "新詞記錄"])
+        XCTAssertEqual(InspectRules.each.map(T.rules), [["自訂詞"], ["照前文記得"], ["選過就記得"], ["記憶已變淡"], ["常用詞加分"], ["敏感詞排後面"], ["異體字排後面"]])
+        XCTAssertEqual(T.rules([.decayed, .boost]), ["記憶已變淡", "常用詞加分"])
         XCTAssertEqual(T.rules([]), [])
+        XCTAssertEqual(T.learned, "記憶強度")
+        XCTAssertEqual(T.scoreHint, "同一讀音中，分數越高排越前（負數越接近 0 越高）。")
         XCTAssertEqual(T.truncated, "只列出排在前面的詞（最多 16 個讀音、共 512 個）。")
         XCTAssertEqual(T.score(-1.2345), "-1.23")
         // The scores are mostly below zero, so the ⓘ says which way they go, with two that the rows could show.
         XCTAssertTrue(T.info.contains("排序分數越大排越前面；分數通常是負的，越接近 0 越前面，例如 \(T.score(-2)) 排在 \(T.score(-5)) 前面。"))
+        XCTAssertTrue(T.info.contains("記憶強度會隨時間變小"))
         // 2026-12-30, whatever the time zone here is.
         XCTAssertEqual(T.day(20_817), "2026/12/30")
         for none in [0, -1, 100_001, .max, .min] as [Int64] { XCTAssertNil(T.day(none)) }
