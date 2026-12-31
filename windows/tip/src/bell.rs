@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDL
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassWord, GetWindowThreadProcessId, IsWindow, RegisterClassExW, RegisterWindowMessageW, GCW_ATOM,
-    HWND_MESSAGE, InSendMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
+    HWND_MESSAGE, InSendMessageEx, ISMEX_NOSEND, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
 use crate::poll::{BellGate, Ring};
@@ -203,6 +203,16 @@ pub fn destroy() {
     );
 }
 
+/// Whether the message being handled was sent from another thread, in whichever way: it comes in the middle of whatever call of the App lets it in, where no
+/// timer and no posted message would.
+fn from_another_thread() -> bool {
+    // SAFETY: plain query.
+    let sent = unsafe { InSendMessageEx(None) } != ISMEX_NOSEND;
+    #[cfg(test)]
+    test::REFUSED.set(test::REFUSED.get() + u32::from(sent));
+    sent
+}
+
 /// `BellGate::ring` with this thread's gate.
 pub fn gate_ring(armed: Option<bool>, frames: u32, choosing: impl FnOnce() -> bool, now: Instant) -> Ring {
     let mut gate = GATE.get();
@@ -217,10 +227,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         || {
             let message = MESSAGE.load(Ordering::Acquire);
             if message != 0 && msg == message {
-                // The parameters are not looked at: anyone may have sent them. The host posts; a message sent from another thread comes in the middle of
-                // whatever call of the App lets it in, where no timer would.
-                // SAFETY: plain query.
-                if !unsafe { InSendMessage() }.as_bool() {
+                // The parameters are not looked at: anyone may have sent them. The host posts.
+                if !from_another_thread() {
                     crate::tip::bell_rang();
                 }
                 return LRESULT(0);
@@ -256,6 +264,8 @@ pub(crate) mod test {
         pub static FAILS: Cell<Fails> = const { Cell::new(Fails::Nothing) };
         /// Whether `ensure` or `destroy` touched this thread's state.
         pub static TOUCHED: Cell<bool> = const { Cell::new(false) };
+        /// How many messages were turned away because another thread had sent them.
+        pub static REFUSED: Cell<u32> = const { Cell::new(0) };
         /// Run right before and right after `CreateWindowExW`, once, as an App's hook would.
         pub static BEFORE: Hook = const { RefCell::new(None) };
         pub static AFTER: Hook = const { RefCell::new(None) };

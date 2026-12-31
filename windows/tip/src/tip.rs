@@ -2354,16 +2354,16 @@ pub(crate) fn bell_rang() {
     }
 }
 
-/// The keys and clicks in this thread's queue, for `poll::choice_waits`.
+/// The input of these kinds (`QS_*`) in this thread's queue, for `poll::choice_waits`.
 #[cfg(windows)]
-fn queue_status() -> u32 {
+fn queue_status(kinds: u32) -> u32 {
     #[cfg(test)]
     if let Some(status) = TEST_QUEUE_STATUS.get() {
         return status;
     }
     use windows::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QUEUE_STATUS_FLAGS};
     // SAFETY: plain query.
-    unsafe { GetQueueStatus(QUEUE_STATUS_FLAGS(poll::QS_CHOICE)) }
+    unsafe { GetQueueStatus(QUEUE_STATUS_FLAGS(kinds)) }
 }
 
 #[cfg(all(windows, test))]
@@ -4610,7 +4610,7 @@ impl TextService_Impl {
     fn bell_rang(&self) -> poll::Ring {
         // `armed` is also true while the answer of a key is waited for, and a key may be in flight before the poller knows (`poll_tick_inner`).
         let armed = self.poller.try_borrow().ok().map(|p| p.armed() && !p.in_pending_key() && !client::has_pending_key());
-        let choosing = || poll::choice_waits(self.sel_open.get(), cand::is_passive_shown, queue_status);
+        let choosing = || poll::choice_waits(self.sel_open.get(), queue_status);
         let ring = crate::bell::gate_ring(armed, poll::frames(), choosing, Instant::now());
         if ring == poll::Ring::Run {
             let t0 = timing::now_us();
@@ -16373,7 +16373,7 @@ mod tests {
             assert_eq!(std::thread::spawn(ring).join().unwrap(), poll::Ring::Run);
         }
 
-        /// With the candidate window open, a result may change the row a key in the queue is about to choose from.
+        /// A result may change the row a key or a click in the queue is about to choose from, or put one where the click is about to go.
         #[test]
         fn doorbell_waits_while_a_choice_is_queued() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -16391,7 +16391,8 @@ mod tests {
                 (Shown::Open, 0, poll::Ring::Run),
                 (Shown::Passive, CLICK, poll::Ring::Busy),
                 (Shown::Passive, KEY, poll::Ring::Run),
-                (Shown::Nothing, CLICK, poll::Ring::Run),
+                (Shown::Nothing, CLICK, poll::Ring::Busy),
+                (Shown::Nothing, KEY, poll::Ring::Run),
             ] {
                 let w = Waiting::new();
                 if shown == Shown::Passive {

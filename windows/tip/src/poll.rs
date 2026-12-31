@@ -363,19 +363,17 @@ pub fn frames_touched() -> bool {
 }
 
 /// The kinds of input `choice_waits` asks `GetQueueStatus` for: keys, and mouse buttons, touch and pen.
-pub const QS_CHOICE: u32 = QS_KEY | QS_POINT;
-const QS_KEY: u32 = 1;
-const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
+pub const QS_KEY: u32 = 1;
+pub const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
 
-/// Whether something in the queue may choose from the row on the screen: a key or a click while the candidate window is open, a click on the passive
-/// prediction row (`clickable`; keys do not choose there). `status` is what `GetQueueStatus` answers for `QS_CHOICE`: its high word says what is there now, the low
-/// one only what came since it was last asked.
-pub fn choice_waits(open: bool, clickable: impl FnOnce() -> bool, status: impl FnOnce() -> u32) -> bool {
-    if !open && !clickable() {
-        return false;
-    }
-    let now = status() >> 16;
-    now & QS_POINT != 0 || (open && now & QS_KEY != 0)
+/// Whether something in the queue was meant for the screen as it is, so that no row may change before it is handled. A click, always: which window gets it is
+/// decided when it is taken from the queue, so a row that goes, changes or appears under the pointer before that would take or lose a click that was not meant for it.
+/// A key only while the candidate window is open (`open`): it chooses there, and nowhere else. A posted message is handled before the input that was there
+/// first, a timer after it, so only what a posted message starts has to ask. `status` is `GetQueueStatus` for the kinds it is given: its high word says what is
+/// there now. It also counts what it was asked for as seen, so the keys are not asked for when they do not matter.
+pub fn choice_waits(open: bool, status: impl FnOnce(u32) -> u32) -> bool {
+    let kinds = if open { QS_KEY | QS_POINT } else { QS_POINT };
+    (status(kinds) >> 16) & kinds != 0
 }
 
 /// What becomes of a ring. The numbers are the two columns of event 93.
@@ -1095,13 +1093,22 @@ mod tests {
 
     #[test]
     fn doorbell_queue_status_reads_the_high_word() {
-        let open = |status| choice_waits(true, || panic!("not asked"), || status);
+        let open = |status| {
+            choice_waits(true, |kinds| {
+                assert_eq!(kinds, 0x1805);
+                status
+            })
+        };
         assert!(open(0x0001_0000) && open(0x0004_0000) && open(0x0800_0000) && open(0x1000_0000));
         assert!(!open(0) && !open(0x0000_1805) && !open(0x0002_0000) && !open(0x0018_1805));
-        // The passive row: a click chooses, a key does not.
-        let passive = |status| choice_waits(false, || true, || status);
-        assert!(passive(0x0004_0000) && passive(0x0801_0000) && !passive(0x0001_0000) && !passive(0x0000_1805));
-        assert!(!choice_waits(false, || false, || panic!("nothing to choose from: the queue is not looked at")));
+        // No candidate window is open: a click still matters, whatever is on the screen; a key does not and is not asked for.
+        let closed = |status| {
+            choice_waits(false, |kinds| {
+                assert_eq!(kinds, 0x1804);
+                status
+            })
+        };
+        assert!(closed(0x0004_0000) && closed(0x0801_0000) && !closed(0x0001_0000) && !closed(0x0000_1805));
     }
 
     #[test]
