@@ -852,7 +852,7 @@ impl Engine {
     /// Any other key ends the run: the buffer becomes tokens (a tail without a tone is not a word, so its keys are digits), the row is
     /// recomputed for them (a window opened by this key lists it), and the key is handled as it would be. Down, Enter and Shift+Enter
     /// (docs/spec/english-mixed.md §7.5) end it as the screen shows it instead: the tail that shows as Zhuyin stays an unfinished syllable.
-    fn drun_boundary(&mut self, k: Key) -> Result<Output, EngineError> {
+    pub(super) fn drun_boundary(&mut self, k: Key) -> Result<Output, EngineError> {
         let by_screen = matches!(k.kind, KeyKind::Down | KeyKind::Enter)
             || (k.kind == KeyKind::Char && self.drun_is_s1() && self.s1_key_by_screen(k));
         let certain = (!by_screen).then(|| self.drun.as_ref().map(|r| r.buf.clone())).flatten().unwrap_or_default();

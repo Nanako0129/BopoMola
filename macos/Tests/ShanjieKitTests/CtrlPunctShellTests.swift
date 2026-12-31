@@ -13,10 +13,10 @@ final class CtrlPunctShellTests: XCTestCase {
         resources = try XCTUnwrap(TestData.resources())
     }
 
-    private func makeShell(_ store: MemoryHalfPunctStore) -> Shell {
+    private func makeShell(_ store: MemoryHalfPunctStore, english: MemoryEnglishStore = MemoryEnglishStore()) -> Shell {
         Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
               learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(),
-              abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(), acgPackStore: MemoryAcgPackStore(),
+              abbreviationStore: MemoryAbbreviationStore(), englishStore: english, acgPackStore: MemoryAcgPackStore(),
               quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(),
               candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(),
               profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(),
@@ -66,6 +66,21 @@ final class CtrlPunctShellTests: XCTestCase {
         XCTAssertEqual(c.client.marked, "？、")
         XCTAssertFalse(c.press(Keys.code(for: "a"), flags: .control), "other Ctrl keys still reach the app")
         XCTAssertEqual(c.client.marked, "？、")
+    }
+
+    /// An open English run ends and the mark goes in behind it (issue 687): passed on, the key let the app write its own comma over the marked text, and the
+    /// next key brought the run back.
+    func testAnOpenEnglishRunEndsAndTheMarkGoesIn() {
+        let c = Controller(makeShell(MemoryHalfPunctStore(ctrlPunct: true), english: MemoryEnglishStore(overwrite: true)))
+        c.session.activate()
+        c.type("hello")
+        XCTAssertEqual(c.client.marked, "hello", "premise: the letters are an English run")
+        XCTAssertTrue(c.press(Keys.code(for: ","), flags: .control), "the app does not get the key")
+        XCTAssertEqual(c.client.marked, "hello，")
+        c.type("w")
+        XCTAssertTrue(c.client.marked.hasPrefix("hello，"), "the next key goes on behind the mark: \(c.client.marked)")
+        XCTAssertFalse(c.client.marked.contains("hellow"))
+        XCTAssertEqual(c.client.text, "", "nothing was sent")
     }
 
     func testEveryEngineBuildReceivesIt() {

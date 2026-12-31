@@ -960,6 +960,17 @@ def space_and_ctrl_punct_steps(c):
     check("CtrlPunct=1: Ctrl+Shift+; + Return commits ：", res_colon == (True, "：", "："), repr(res_colon))
     res_excl = ctrl_punct_probe("1", shift=True)
     check("CtrlPunct=1: Ctrl+Shift+1 + Return commits ！", res_excl == (True, "！", "！"), repr(res_excl))
+    # An open English run ends and the mark goes in behind it (docs/spec/keys-and-composition.md §4.1.1, rule 1m).
+    c.press("h", shift=True)
+    c.type("ello")
+    pre_run = c.preedit
+    handled_run = c.press(",", ctrl=True)
+    pre_mark = c.preedit
+    c.press("Return")
+    res_run = (pre_run, handled_run, pre_mark, "".join(c.commits))
+    c.commits.clear()
+    check("CtrlPunct=1: Ctrl+, behind the open English run Hello + Return commits Hello，",
+          res_run == ("Hello", True, "Hello，", "Hello，"), repr(res_run))
 
     # CtrlPunct=0 + SpaceBehavior=1 hot-reload: Ctrl+, passes through; hk4g4 + Space commits "測試 " with no candidate window.
     write_settings("CtrlPunct=0\nSpaceBehavior=1\n")
