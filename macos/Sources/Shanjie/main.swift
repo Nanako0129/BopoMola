@@ -3,6 +3,8 @@ import Carbon
 import InputMethodKit
 import ShanjieInstall
 import ShanjieKit
+import ShanjieObjC
+import os
 
 // docs/spec/install-and-update.md, docs/spec/macos-shell.md §2.2, §6. Arguments: none (run as the input method), exactly
 // `install`, or exactly `--selftest`. Anything else exits non-zero before touching anything.
@@ -536,6 +538,18 @@ final class DefaultsUpdateStore: UpdateStore {
     }
 }
 
+/// docs/spec/macos-shell.md §2.4, §6.1: one line for each exception a client call raised, with the call's name (a literal in ShanjieObjC) and
+/// the exception's name. Both are public, or the log would show neither. ShanjieObjC passes nothing else of the exception.
+enum ClientExceptionLog {
+    private static let log = Logger(subsystem: "com.nyanako.inputmethod.shanjie", category: "shell")
+
+    static func start() {
+        SJSetRaiseHandler { name, call in
+            ClientExceptionLog.log.error("client call raised: \(String(cString: call), privacy: .public) \(name.rawValue, privacy: .public)")
+        }
+    }
+}
+
 @MainActor
 func runServer() -> Never {
     guard let bundleID = Bundle.main.bundleIdentifier,
@@ -547,6 +561,7 @@ func runServer() -> Never {
     }
     resetEnglishDefaults(bundleID: bundleID)
     let app = NSApplication.shared
+    ClientExceptionLog.start()  // before the server, which brings the first client
     guard let server = IMKServer(name: connection, bundleIdentifier: bundleID) else {
         say("shanjie: cannot create the input method server")
         exit(1)
