@@ -33,8 +33,9 @@
 ## 3. 日誌
 
 - **白名單**：輸入法的 Swift 程式只能用 `os.Logger`，訊息只能是靜態字串與 C ABI 回傳碼。不得內插任何其他值（keyCode、字元、游標位置、數量、路徑、bundle ID、組字、候選、送出內容都不行）；不得用 `.public`，也不得用 hash 遮罩；不得用 `print`、`NSLog`、`debugPrint`、`dump`。
-- 日誌的 `Logger` 只有外殼 `Log.shell`（`shell`）、設定啟動器（`settings`，僅固定字串，`docs/spec/macos-shell.md` §6.1）、更新（`update`）、安裝程式與 `善解更新`；設定程式本身不寫日誌。
-- 例外兩處：
+- 日誌的 `Logger` 只有外殼 `Log.shell`（`shell`）、`main.swift` 的 `ClientExceptionLog`（同樣是 `shell`，只記下面第一項例外）、設定啟動器（`settings`，僅固定字串，`docs/spec/macos-shell.md` §6.1）、更新（`update`）、安裝程式與 `善解更新`；設定程式本身不寫日誌。
+- 例外三處：
+  - client 呼叫丟出 Objective-C 例外時，輸入法以 `.public` 記函式名稱（編譯期字串）與例外名稱，不讀例外的 `reason`、`userInfo` 與 `description`（`docs/spec/macos-shell.md` §2.4、§6.1）；
   - `善解更新` 的 `exitQuietly` 以 `.public` 記一個編譯期 `StaticString`，不可能帶使用者內容；
   - Sparkle 自身的 `SULog` 會寫路徑、網址與更新錯誤到磁碟，不含任何輸入內容。
 - 學習檔與自訂詞讀寫模組（`core/src/learn_store.rs`、`core/src/user_store.rs`）不記日誌：路徑與紀錄只以資料形式離開模組。

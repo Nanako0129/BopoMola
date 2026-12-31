@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import InputMethodKit
 import ShanjieKit
+import ShanjieObjC
 
 /// Created once in main.swift after the IMK server; every controller shares it.
 @MainActor
@@ -121,55 +122,66 @@ final class ShanjieInputController: IMKInputController {
     @objc func installUpdate(_ sender: Any?) { perform(.installUpdate) }
 }
 
-/// The controller's current IMKTextInput client.
+/// The controller's current IMKTextInput client. `IMKInputController.client()` and the `IMKTextInput` methods are called through ShanjieObjC,
+/// which catches the Objective-C exceptions they can raise (docs/spec/macos-shell.md §2.4); do not call them directly.
 @MainActor
 final class ClientAdapter: TextClient {
     private weak var controller: IMKInputController?
 
     init(controller: IMKInputController) { self.controller = controller }
 
-    private var client: (any IMKTextInput & NSObjectProtocol)? { controller?.client() }
+    private var client: SJClient? { controller.flatMap { SJControllerClient($0) } }
 
-    var bundleIdentifier: String? { client?.bundleIdentifier() }
+    var bundleIdentifier: String? { client.flatMap { SJBundleIdentifier($0) } }
 
+    /// Sent once, whatever comes back: after an exception the client may already have the text, and sending it again could double it.
     func insertText(_ text: String, replacementRange: NSRange) {
-        client?.insertText(text, replacementRange: replacementRange)
+        guard let client else { return }
+        _ = SJInsertText(client, text, replacementRange)
     }
 
     func setMarkedText(_ text: NSAttributedString, selectionRange: NSRange) {
-        client?.setMarkedText(
-            text, selectionRange: selectionRange,
-            replacementRange: NSRange(location: NSNotFound, length: 0))
+        guard let client else { return }
+        _ = SJSetMarkedText(client, text, selectionRange, NSRange(location: NSNotFound, length: 0))
     }
 
     // S4 left context (docs/spec/learning.md §2). No client: no insertion point,
     // so no read follows.
-    func selectedRange() -> NSRange { client?.selectedRange() ?? NSRange(location: NSNotFound, length: 0) }
+    func selectedRange() -> NSRange { client.map { SJSelectedRange($0) } ?? NSRange(location: NSNotFound, length: 0) }
 
-    func markedRange() -> NSRange { client?.markedRange() ?? NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange? {
+        guard let client else { return nil }
+        var range = NSRange(location: NSNotFound, length: 0)
+        return SJMarkedRange(client, &range) ? range : nil
+    }
 
     func attributedSubstring(from range: NSRange) -> NSAttributedString? {
-        client?.attributedSubstring(from: range)
+        client.flatMap { SJAttributedSubstring($0, range) }
     }
 
     /// docs/spec/macos-shell.md §8.3: the index is within the marked text. `LineRect` says which indexes are asked, from the character before
     /// the cursor back, and which answers can be used.
     func lineRect(cursor: Int) -> NSRect? {
         guard let client else { return nil }
-        let marked = client.markedRange()
-        guard marked.location != NSNotFound, marked.length > 0 else { return nil }
+        var marked = NSRange(location: NSNotFound, length: 0)
+        guard SJMarkedRange(client, &marked), marked.location != NSNotFound, marked.length > 0 else { return nil }
         return LineRect.first(cursor: cursor, length: marked.length, screens: NSScreen.screens.map(\.frame)) { Self.lineRect(of: client, at: $0) }
     }
 
-    /// The client's answer for one index, unchecked. The (0, 0) origin is what a client without an answer leaves untouched.
-    private static func lineRect(of client: any IMKTextInput, at index: Int) -> NSRect {
-        var rect = NSRect(x: 0, y: 0, width: 16, height: 16)
-        _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
-        return rect
+    /// The client's answer for one index, unchecked. The (0, 0) origin is what a client without an answer leaves untouched, and what an
+    /// exception gives: `LineRect` refuses it and asks the next index, because a client that raises for one index (out of its range, say)
+    /// can still answer for an earlier one.
+    private static func lineRect(of client: SJClient, at index: Int) -> NSRect {
+        guard index >= 0 else { return .zero }  // `LineRect` never asks one; UInt would trap
+        return SJLineHeightRect(client, UInt(index), nil)
     }
 
     /// docs/spec/macos-shell.md §8.1: the level of the client's window; `IMKCandidates` and macSKK place their windows one above it.
-    var windowLevel: Int? { client.map { Int($0.windowLevel()) } }
+    var windowLevel: Int? {
+        guard let client else { return nil }
+        var level: CGWindowLevel = 0
+        return SJWindowLevel(client, &level) ? Int(level) : nil
+    }
 
     /// docs/spec/keys-and-composition.md §9.4: with nothing marked, most clients give the insertion point's rectangle for index 0 (not measured; the
     /// device check decides). An answer that cannot be used (`LineRect.usable`) is "no rectangle".
@@ -187,14 +199,14 @@ final class ClientAdapter: TextClient {
     /// object_getClass: the client is a forwarding tracer (IMKTracingTextInput, measured 2026-10-08)
     /// whose own class has neither method, while `-class` reports the wrapper it forwards to.
     var appearance: NSAppearance? {
-        guard let client = controller?.client() as? NSObject else { return nil }
+        guard let client = client as? NSObject else { return nil }
         let cls: AnyClass = type(of: client)
         for name in ["viewEffectiveAppearance", "windowEffectiveAppearance"] {
             let sel = NSSelectorFromString(name)
             guard let m = class_getInstanceMethod(cls, sel),
                   String(cString: method_getTypeEncoding(m)!).hasPrefix("@16@0:8"),
                   client.responds(to: sel) else { continue }
-            if let a = client.perform(sel)?.takeUnretainedValue() as? NSAppearance { return a }
+            if let a = SJPerformObject(client, sel) as? NSAppearance { return a }
         }
         return nil
     }

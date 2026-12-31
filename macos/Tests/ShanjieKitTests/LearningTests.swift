@@ -35,7 +35,7 @@ final class LearningTests: XCTestCase {
         ]
         for (before, expected) in cases {
             c.client.before = before
-            XCTAssertEqual(c.client.markedRange().location, NSNotFound, "no marked text: {NSNotFound, 0}")
+            XCTAssertEqual(c.client.markedRange()?.location, NSNotFound, "no marked text: {NSNotFound, 0}")
             XCTAssertEqual(LeftContext.han(before, truncated: false), expected, "case \(cases.firstIndex { $0.0 == before }!)")
         }
     }
@@ -301,6 +301,23 @@ final class LearningTests: XCTestCase {
         c.client.markedOverride = NSRange(location: 3, length: 1)
         XCTAssertNil(c.readLeft().text)
         XCTAssertEqual(c.client.requested, [], "nothing read in either case")
+    }
+
+    /// A marked range that could not be read may hide marked text: the text before the caret is not asked for, and the key still composes.
+    func testAMarkedRangeThatFailsMeansNoContext() {
+        let c = Controller(makeShell())
+        c.client.before = "今天"
+        c.client.markedFails = true
+        let left = c.readLeft()
+        XCTAssertNil(left.text)
+        XCTAssertNil(left.last)
+        c.session.activate()
+        c.type("su3")
+        XCTAssertFalse(c.client.marked.isEmpty, "the key composes")
+        XCTAssertEqual(c.client.requested, [], "attributedSubstring was never called")
+        c.press(Keys.esc)
+        c.client.markedFails = false
+        XCTAssertEqual(c.readLeft().text, "今天", "the same client, once it answers")
     }
 
     /// Clients measured on device (2026-10-06) report no marked text as an empty range at the

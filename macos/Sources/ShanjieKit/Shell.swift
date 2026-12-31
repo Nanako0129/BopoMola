@@ -19,7 +19,9 @@ public protocol TextClient: AnyObject {
     // S4 left context (docs/spec/learning.md §2). NSTextInputClient documents
     // markedRange as {NSNotFound, 0} without marked text; real clients also report {insertion, 0}.
     func selectedRange() -> NSRange
-    func markedRange() -> NSRange
+    /// `nil`: the client could not be asked, so whether it holds marked text is not known. An answer with the location `NSNotFound` or the
+    /// length 0 means it holds none.
+    func markedRange() -> NSRange?
     func attributedSubstring(from range: NSRange) -> NSAttributedString?
     /// docs/spec/macos-shell.md §8.3: the line rectangle of the composition (screen coordinates), `nil` if the
     /// client reports none.

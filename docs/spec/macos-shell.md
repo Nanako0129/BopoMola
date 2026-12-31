@@ -17,10 +17,11 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 1
 | `ShanjieKit` | library | 按鍵翻譯、輸出套用、組字擁有者、設定判斷、候選資料、候選窗的純函式與格子、設定視窗的輸入法端（`SettingsHost`、`SettingsPipe`、`UserWordsImporter`）、自測。透過 `TextClient`、`CandidatePanel` 等協定和 IMK、AppKit 視窗隔開；測試一律經由真正的 C 核心，不注入假引擎 |
 | `ShanjieSettings` | executable | 設定程式，打包成 `Contents/Helpers/善解設定.app`（§9.1）：設定視窗的 SwiftUI 畫面與它的 `NSPanel`，只依賴 `ShanjieSettingsKit`（不連核心、不連 Sparkle）。Swift 5 語言模式 |
 | `Shanjie` | executable | `IMKInputController` 子類別、`main.swift`、`NSPanel` 候選窗、設定程式的啟動器（`SettingsLauncher`）、UserDefaults 版的各個 store、Sparkle 的接線；不載入 SwiftUI（英文預設值說明窗也是 AppKit）。Swift 5 語言模式（IMK 標頭沒有 actor 標註，`IMKInputController` 的 override 不能是 main actor isolated，每個回呼用 `MainActor.assumeIsolated` 在執行期檢查主執行緒） |
+| `ShanjieObjC` | library（Objective-C） | `ClientAdapter` 對 IMK controller 與 client 的呼叫，各自包在 `@try` 裡（§2.4）。會帶進 InputMethodKit，所以只有 `Shanjie` 與測試連它，`ShanjieKit`、設定程式、安裝程式、啟用小指令與更新程式都不連 |
 | `ShanjieInstall` | library | 輸入來源的註冊（連結 Carbon），給 `shanjie install` 與安裝程式共用；`ShanjieKit` 不碰 TIS |
 | `ShanjieEnable` | executable | 啟用小指令，打包成 `Contents/Helpers/善解輸入法`，只依賴 `ShanjieInstall`（`docs/spec/install-and-update.md` §6.3） |
 | `ShanjieInstaller`、`UpdateHost`、`ShanjieUpdater` | executable／library | 安裝程式與獨立更新程式，見 `docs/spec/install-and-update.md` |
-| `ShanjieKitTests`、`ShanjieInstallTests`、`UpdateHostTests` | test | XCTest |
+| `ShanjieKitTests`、`ShanjieInstallTests`、`UpdateHostTests`、`ShanjieObjCTests` | test | XCTest。`ShanjieObjCFixtures`（`Tests/` 底下的 Objective-C library）是會丟例外的假 client，只給 `ShanjieObjCTests` 用 |
 
 - 連結核心：`Package.swift` 以 `#filePath` 算出 repo 根目錄，把 `target/release/libcore.a` 的完整路徑交給連結器，不用 `-lcore` 加搜尋路徑，所以搜尋路徑上別的 `libcore` 不可能被誤連。另連結 Accelerate（核心的小模型宣告了它的符號，Rust 的 `#[link(kind = "framework")]` 不會跟著靜態庫走）。
 - `ShanjieKit` 與測試用 Swift 6 嚴格模式，型別標 `@MainActor`；引擎 handle 的呼叫都在主執行緒。例外只有詞包切換的背景建置（§2.1）：建置佇列上呼叫 `shanjie_engine_new_shared`、`shanjie_shared_free`，從檔案建的那一串（`shanjie_engine_new`（遮罩 0）、`new_packs`、`load_lm`、`load_tinylm`、`load_colloquial`），退讓探測引擎與 `load_lm` 失敗後要重建的那個引擎（§2.1）的 `shanjie_engine_free`，以及建置器佇列釋放用不到的引擎（`PackBuilder.dispose`，§2.1）的 `shanjie_engine_free`；建好要用的引擎整個交回主執行緒，之後只有主執行緒碰它（`docs/spec/c-abi.md` §5.2、§5.4）。
@@ -144,6 +145,30 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `ClientAdapter.appearance`：候選窗跟著被輸入的 view 的淺色或深色。IMK 沒有公開呼叫；client 物件有私有的 `viewEffectiveAppearance`、`windowEffectiveAppearance`（型別編碼 `@16@0:8`）。只在方法還是這個形狀時才用，形狀不同或沒有就退回系統外觀。client 是轉發用的 tracer，要從 `type(of:)` 讀方法，不能用 `object_getClass`。
 - 滑鼠點選候選見 §8.1。選單見 §7。
 
+### 2.4 client 呼叫丟出的例外
+
+對 controller 與 client 的呼叫是 IPC，可能丟出 Objective-C 例外（`NSRangeException`、`NSInvalidArgumentException`、`NSPortTimeoutException` 等）。Swift 接不住，例外會直接穿過 Swift 的堆疊，讓輸入法當掉或狀態錯亂。所以 `ClientAdapter` 不直接呼叫 `IMKInputController.client()` 與 `IMKTextInput` 的方法，一律經過 `ShanjieObjC` 的 10 個函式，每個函式只送一個訊息，`@try` 和那個訊息在同一個 Objective-C 函式裡，中間沒有 Swift。
+
+| 函式 | 丟例外時回傳 |
+|---|---|
+| `SJControllerClient` | `nil`（等於沒有 client） |
+| `SJBundleIdentifier`、`SJAttributedSubstring`、`SJPerformObject` | `nil` |
+| `SJInsertText`、`SJSetMarkedText` | `NO` |
+| `SJSelectedRange` | `{NSNotFound, 0}` |
+| `SJMarkedRange` | `NO`，`range` 設為 `{NSNotFound, 0}`（`TextClient.markedRange()` 回 `nil`） |
+| `SJLineHeightRect` | (0, 0, 16, 16)，和 client 沒有回答時相同，不管 client 丟例外前寫了什麼；`raised` 設為 `YES` |
+| `SJWindowLevel` | `NO`，`level` 不變（`ClientAdapter.windowLevel` 回 `nil`） |
+
+- **不提供「在 `@try` 裡執行一段 Swift closure」的函式**：例外穿過 closure 的 Swift 堆疊時不會執行 `defer`，也不會釋放它持有的物件。要呼叫新的 client 方法，就在 `ShanjieObjC` 加一個函式。
+- **`insertText` 只送一次**：丟例外時不知道 App 是不是已經收下文字，重送可能變成兩份，所以不重送；App 沒收下的話，那段文字就沒了。殼對 `NO` 不做任何事，`setMarkedText` 也一樣。
+- **`markedRange` 失敗不等於沒有 marked text**：沒有 marked text 的 client 也會回 `{NSNotFound, 0}`，所以失敗另外用 `NO`／`nil` 表示。讀前文時（`Session.leftContext`）遇到 `nil` 就當成沒有前文，不再呼叫 `attributedSubstring`（`docs/spec/learning.md` §2.2）；`ClientAdapter.lineRect` 遇到失敗照樣回 `nil`。
+- **行矩形**：丟例外的索引當成沒有回答，`LineRect` 接著問下一個（§8.3），因為 client 可能只對超出範圍的那個索引丟例外，前一個字仍答得出來。次數上限不變，最多 4 個。
+- `SJPerformObject` 只給 `ClientAdapter.appearance` 用：呼叫前照樣先核對方法的型別編碼（§2.3），它自己不檢查。核對時的 `responds(to:)` 仍由 Swift 直接問 client，不在這 10 個函式裡。
+- 編譯加 `-fobjc-arc-exceptions`：ARC 預設不釋放例外穿過的 `@try` 區塊裡持有的物件。
+- 每接到一個例外記一行日誌，只有例外名稱與函式名稱（§6.1）。`main.swift` 在建 `IMKServer` 之前用 `SJSetRaiseHandler` 接上。
+
+驗證：`ShanjieObjCTests`（10 個函式各有正常與三種例外；`insertText` 只呼叫一次；回報的只有兩個名稱，`reason` 與 `userInfo` 連讀都不讀；例外之後物件都有釋放；索引 3 丟例外時用索引 2 的矩形）。`ClientAdapter` 在執行檔目標裡，沒有測試直接呼叫它；真的 App 丟例外時的樣子沒有在實機看過。
+
 ## 3. 按鍵翻譯
 
 `KeyMap`（`ShanjieKit/KeyMap.swift`）只讀實體鍵碼（`keyCode`）與 `modifierFlags`，不讀 `event.characters`，所以鍵盤配置與死鍵不會改變核心收到的東西。
@@ -234,6 +259,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 6.1 日誌規則（R2）
 
 - 日誌只用 `os.Logger`（subsystem `com.nyanako.inputmethod.shanjie`，category `shell`），訊息**只能是靜態字串與 C ABI 回傳碼**；不得內插任何其他值（含 keyCode、`ch`、游標位置、數量、路徑、bundle ID、組字、候選、送出內容）；不得用 `.public`，也不得用雜湊遮罩。不用 `print`、`NSLog`、`debugPrint`、`dump`。實際只用 `.error`（失敗碼）、`.notice`（標點表不可用；載入模式的 `ASSET-MODE` 行，八種組合各是一個靜態字串，§2.1）與 `.debug`（「input mode switched」）。回傳碼用預設隱私內插（整數預設公開）。
+- 例外一處：client 呼叫丟出例外時（§2.4），`main.swift` 的 `ClientExceptionLog` 以 `.error` 記一行 `client call raised: <函式名稱> <例外名稱>`，兩個值都用 `.public`。函式名稱是 `ShanjieObjC` 裡的編譯期字串。例外的 `reason`、`userInfo` 與 `description` 可能帶著文字、路徑或 bundle ID，`ShanjieObjC` 不讀也不傳出來。
 - 當機報告：`fatalError`、`precondition` 不內插任何值；禁用 `try!`；裝著輸入文字的型別不是 `Error`，也不實作 `CustomStringConvertible`／`CustomDebugStringConvertible`。
 - 命令列模式的錯誤訊息用 `StaticString` 加數字寫到 stderr，型別上就不能內插輸入。候選窗、設定視窗（設定程式整個程序）與兩個程序之間的 pipe 都不記任何日誌；輸入法只在設定程式異常結束、或送來解不開的內容時各記一行固定文字（§9.4）。
 - 系統框架在輸入法程序裡自己記的 Debug 訊息（例如 LaunchServices 的前景 App 通知）不在這條規則內；規則管的是善解自己的 subsystem 與程式。

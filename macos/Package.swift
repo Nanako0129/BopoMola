@@ -9,6 +9,10 @@ import PackageDescription
 let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path
 let libcore = repoRoot + "/target/release/libcore.a"
 
+// What a @try block holds is released when an exception leaves it (docs/spec/macos-shell.md §2.4); off by default in Objective-C. One
+// constant for ShanjieObjC and its test fixtures, so that taking the flag out fails `ShanjieObjCTests`.
+let arcExceptions: [CSetting] = [.unsafeFlags(["-fobjc-arc-exceptions"])]
+
 let package = Package(
     name: "Shanjie",
     platforms: [.macOS("14.0")],
@@ -39,10 +43,17 @@ let package = Package(
             dependencies: ["UpdateHost"],
             linkerSettings: [.linkedFramework("Carbon")]
         ),
+        // The messages to the IMK controller and its text client, each in its own @try (docs/spec/macos-shell.md §2.4). Only the input
+        // method links it: it brings InputMethodKit.
+        .target(
+            name: "ShanjieObjC",
+            cSettings: arcExceptions,
+            linkerSettings: [.linkedFramework("InputMethodKit"), .linkedFramework("AppKit")]
+        ),
         .executableTarget(
             name: "Shanjie",
             // Sparkle only here: ShanjieKit and the tests stay free of it (the update decisions they test live in ShanjieKit).
-            dependencies: ["ShanjieKit", "ShanjieInstall", "UpdateHost", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["ShanjieKit", "ShanjieObjC", "ShanjieInstall", "UpdateHost", .product(name: "Sparkle", package: "Sparkle")],
             // The IMK glue only: IMKInputController's overrides cannot be main-actor isolated in
             // the Swift 6 mode, so the main-thread requirement is checked at run time instead
             // (MainActor.assumeIsolated). ShanjieKit and the tests stay in the Swift 6 mode.
@@ -84,5 +95,8 @@ let package = Package(
         .testTarget(name: "UpdateHostTests", dependencies: ["UpdateHost"]),
         .testTarget(name: "ShanjieKitTests", dependencies: ["ShanjieKit", "ShanjieSettingsKit"]),
         .testTarget(name: "ShanjieInstallTests", dependencies: ["ShanjieInstall"]),
+        // Clients that raise, for ShanjieObjCTests only: Swift can neither raise nor catch an Objective-C exception.
+        .target(name: "ShanjieObjCFixtures", path: "Tests/ShanjieObjCFixtures", cSettings: arcExceptions),
+        .testTarget(name: "ShanjieObjCTests", dependencies: ["ShanjieObjC", "ShanjieObjCFixtures", "ShanjieKit"]),
     ]
 )
