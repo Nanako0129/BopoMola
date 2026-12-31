@@ -35,6 +35,9 @@ public final class BarMark {
         let config = NSImage.SymbolConfiguration(pointSize: Metrics.chevronPointSize, weight: .medium)
         chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config).map { NSImageView(image: $0) }
         chevron?.contentTintColor = .tertiaryLabelColor  // h-3: secondary and semibold were brighter than a-3
+        // Decoration, so not for VoiceOver (docs/spec/macos-shell.md §8.8). The image view's cell is an element of its own.
+        chevron?.setAccessibilityElement(false)
+        chevron?.cell?.setAccessibilityElement(false)
     }
 
     /// The mark's views, placed for a bar of `barSize`: the same objects every time.

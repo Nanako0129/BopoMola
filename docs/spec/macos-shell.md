@@ -131,7 +131,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `Session.claim()`（`handle`、`activate`、選單切換前呼叫）：已是擁有者就什麼都不做；組字區有字且擁有者不是自己時，擁有者還在就 `finish(mode: 0)` 把組字送回**它自己的** client，否則丟棄（`discardOrphan`）；若 `finish` 期間的同步 IPC 已讓第三個 controller 接手擁有權，`claim()` 不覆寫新擁有者並返回 `false`，呼叫端隨即中止；否則擁有者改成自己。**擁有者一改變就依新擁有者的 client 重新 `set_profile`**（§5）。
 - `activate()` 的順序固定：`claim()`、讀 bundle ID 並套用聊天／書面、同步 ASCII 狀態（`docs/spec/english-mixed.md`）。
 - **每個按鍵不重讀 bundle ID**（同步 IPC，#295）：`activate` 與換擁有者時讀一次，讀到非空的 ID 就由這個 `Session` 記住，之後的按鍵（`send`、英數狀態的自動加空格）直接用，到 `deactivate` 為止；`deactivate` 之後第一個要用到它的地方（按鍵、套用聊天／書面）再讀一次。讀到 nil 或空字串不記住，下一個按鍵再讀，在那之前學習照樣暫停（`docs/spec/learning.md` §3.1）；讀到過之後，同一次啟用裡 client 又答不出來時，按鍵沿用讀到過的那個 ID，直到本段後面說的現讀使它作廢。依據是 `IMKServer.h`：一個 controller 只收得到同一個輸入 session 的訊息；「所以它的 App 不會中途換掉」是由此推論，沒有量過。安全輸入不在此列，仍是每個按鍵都查。`finish()`（失焦等外部要求的送出與重設，以及組字中按到不由核心處理的鍵，例如 F5；Enter 送出不經過它）、點選候選、單按 Shift、開選單、`toggleAppChat` 與設定視窗重套聊天／書面照舊各讀一次；前四種現讀到的和按鍵用的不同時（包括讀到 nil），記住的 ID 就作廢，下一個用得到它的按鍵再讀，所以選單說的「學習已暫停」就是下一個按鍵的狀態。驗證：`BrowserFirstSyllableTests.testNoBundleReadPerKeyAfterActivate`、`ShiftToggleSessionTests` 的 `testEnglishKeysDoNotReadTheBundleID` 與 `testATapThatReadsAnotherAppMakesTheNextKeyAsk`、`LearningTests` 的 `testTheFirstKeyReadsTheBundleIDOnceAndTheNextNotAtAll`、`testAnUnknownAppIsAskedAgainOnEveryKeyUntilItAnswers`、`testTheBundleIDIsReadAgainAfterActivateAndDeactivate`、`testANilReadWithinOneActivationKeepsTheKnownApp`、`testAnOwnerChangeUsesTheNewClientsApp`、`testRegainingOwnershipReadsTheBundleIDAgain`、`testTheMenuAndTheNextKeyAgreeOnThePause`、`testAPickAndACommitReadTheBundleIDThemselves`。
-- **`menu()` 照舊每次現讀 bundle ID**，選單的「學習已暫停」才不會過時，但「每個按鍵不重讀」因此只對按鍵處理本身成立：打字時系統自己也會呼叫 `menu()`，不必打開選單。2026-12-31 在 macOS 26.6.2 的虛擬機實測（合成按鍵，macOS 27 沒測）：組字中的按鍵，TextEdit 每鍵 1 次、Safari 的網頁輸入框每鍵 2 次；沒有組字時的方向鍵（直通給 App）與單按 Shift 都是 0 次；切換一次焦點 2 次。呼叫由系統經 XPC 排到主執行緒，在按鍵處理之後才執行，所以不拖慢這個按鍵；整個 `menu()` 的耗時中位 0.1 毫秒、p95 0.2 毫秒、最大 1.1 毫秒（159 次），沒有拆出 bundle ID 那次 IPC 佔多少。
+- **`menu()` 照舊每次現讀 bundle ID**，選單的「學習已暫停」才不會過時，但「每個按鍵不重讀」因此只對按鍵處理本身成立：打字時系統自己也會呼叫 `menu()`（進入點是 `-[_IMKServerLegacy menusDictionaryWithClientAsync:reply:]`），不必打開選單。2026-12-31 在 macOS 26.6.2 的虛擬機實測（合成按鍵，macOS 27 沒測）：組字中的按鍵，TextEdit 每鍵 1 次、Safari 的網頁輸入框每鍵 2 次；沒有組字時的方向鍵（直通給 App）與單按 Shift 都是 0 次；切換一次焦點 2 次。呼叫由系統經 XPC 排到主執行緒，在按鍵處理之後才執行，所以不拖慢這個按鍵；整個 `menu()` 的耗時中位 0.1 毫秒、p95 0.2 毫秒、最大 1.1 毫秒（159 次），沒有拆出 bundle ID 那次 IPC 佔多少。
 - `deactivate()`／`commitComposition()`：**只有呼叫者就是擁有者**才動作；不是擁有者時不碰共用的組字與候選窗（但若該 session 仍留有先前送出而未清掉的 `sentMarked`，會只清掉自己 client 的組字，不影響目前擁有者）。擁有者的 `deactivate` 把組字用 `reset(0)` 送回 client；安全輸入（`IsSecureEventInputEnabled()`，以閉包注入 `Shell`，測試用假閉包）生效時改 `reset(1)` 丟棄，免得把組字送進剛取得焦點的密碼欄；若送出或清除期間沒有被同步重入搶走擁有權，最後才隱藏候選窗。安全輸入只在 `deactivate` 檢查；它是全系統旗標，任何 App 開著時其他的送出都檢查，會讓打到一半的字悄悄消失。
 - `isolated deinit`：此時弱參照已讀成 nil，若 `shell.owner == nil` 且 `composing`，就 `discardOrphan()`（`reset(1)`、隱藏候選窗）。
 - 回傳碼非 0：記碼（只記碼）、`reset(1)` 讓核心也丟棄（核心只在碼 4 時自己丟棄）、清掉 client 的組字、隱藏候選窗、`composing = false`、回傳 `false`。
@@ -362,7 +362,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 - 格子（`CandidateCell`，`ShanjieKit/CandidateCells.swift`）一格一個 view，號碼、候選、名稱用 `NSAttributedString` 量寬並在 `draw(_:)` 自己畫；沒有名稱的格子不留名稱的空間。量出的寬度向上進位到裝置像素，用**所有螢幕中最高的**縮放倍率（AppKit 的文字欄位也是這樣進位）。
 - 數字顯示：橫排的格子全部顯示號碼 1–9；網格只在選取所在那一排顯示（其他排保留號碼的空間但不畫，所以上下對齊）；預測列未進入時沒有選取，第一格的號碼位置畫 Tab 鍵符號 `⇥`（U+21E5），表示 Tab 進入預測列，進入後它變成選那一格的鍵（「1」或「A」）。橫排第一格的號碼至少留「1」與 `⇥` 兩者較寬的空間，所以進入與離開預測列時第一格不變寬。編號照核心輸出的 `candidate_keys`（`docs/spec/keys-and-composition.md` §4.1.6）畫 1–9 或大寫的 A S D F G H J K L（`CellMetrics.label`；小寫的 g、j 有下伸，9 pt 時不好認），下文的「號碼」包含這兩組；未進入的預測列一律是 0。橫排每一格的寬度照自己的號碼，所以編號是數字時，進入與離開預測列時候選字都不會移動；編號是字母時，進入後字母和原本留給數字的寬度不同，整列重新排一次，右邊的格子會移動幾 pt（九格時最多 3 pt，2x 螢幕，由量到的字寬算出）。
-- 無障礙：每格是 `button` 角色，label 是候選本身、有名稱時加上名稱，選取的格子設為已選取。VoiceOver 實際念得對不對沒有量過。
+- 無障礙：每格是 `button` 角色，label 是候選本身、有名稱時加上名稱，選取的格子設為已選取。選取的候選由報讀念出來；未進入的預測列與提示不在無障礙樹裡（§8.8）。
 - 英文段提示（一行小字「空白：英文斷開」）與圈選中的提示（「Return：加入自訂詞」）用同一個面板、預測列的方向（橫排 0、直排 2），沒有號碼的空間、沒有展開記號、沒有反白；點它不選任何東西。見 `docs/spec/english-mixed.md` 與 `docs/spec/keys-and-composition.md` §4.1.7。
 
 ### 8.3 位置
@@ -492,6 +492,20 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 預覽：設定視窗滑桿下方有一列範例候選列（「1 善　2 解　3 輸入法」，第一個被選取），是 `SampleCandidateBar`（一個 `NSView`，唯一的子 view 是 `makeGlass()` 的玻璃：macOS 26 以前玻璃不能當父類別），用和真的候選窗相同的 `CandidateCells`、`Metrics` 的列高與間距與圓角、`GlassTint.Applier`；差別是沒有展開記號。外觀跟著它自己的 effective appearance；玻璃深淺本身的視覺要實機看。範例列後面墊一塊可切換的背景（`TintPreview`，`macos/Sources/ShanjieSettings/TintPreview.swift`），下方的分段控制選「文字」（預設）、「色塊」或「格線」：設定頁的底是不透明的單色，直接放在上面看不出透光與深淺。背景全用系統顏色畫、跟著深淺色，是裝飾，VoiceOver 不讀；分段控制的標籤是「預覽背景」。選了哪個只留在畫面上，不是設定，不存也不送給輸入法，離開這一頁就回到「文字」。「文字」是五行例句（`MenuText.tintPreviewLines`），左右各留 10 pt，每一行都在預覽裡結束，不會有字被邊緣切開，又長到兩側都超出範例列（`SettingsTextTests` 量畫出來的寬度）。macOS 26 以前的替代玻璃（`FallbackGlass`）在候選窗取樣視窗後面的畫面（`.behindWindow`），範例列要看的是視窗裡的背景，所以改用 `.withinWindow`。
 
 驗證：`SettingsTests`（`testGlassTintDefaultsToZeroAndIsHandedToEveryShow`、`testTintConversion`、`testIsDarkFollowsTheAppearance`、`testSliderReachesAVisiblePanelAtOnce`、`testApplierSetsClearsAndSkipsUnchanged`、`testGlassTintIsCachedFromTheStoreAtStart`）。
+
+### 8.8 VoiceOver
+
+面板不搶焦點，VoiceOver 不會跟著反白走，所以選取的候選由輸入法用系統的報讀通知念出來（`NSAccessibility.Notification.announcementRequested`，優先順序高）。要不要念、念什麼由 `SelectionAnnouncer` 決定，等待與取消由 `SelectionAnnouncements` 做（都在 `ShanjieKit/SelectionAnnouncer.swift`）；`CandidatePanelAdapter` 只接上系統的狀態與發送。
+
+- **念什麼**：「編號 候選」，有名稱時再加名稱，中間都是一個空格，例如「1 你」「A 你」「1 ， 全形逗號」。編號就是那一格畫的（`CellMetrics.label`），網格從那一排的開頭算起：第二排第二格念「2」，不是「11」。
+- **等 150 毫秒才念**（`SelectionAnnouncer.delay`）：在 macOS 虛擬機實測，按鍵當下就發的報讀，約 50 毫秒後會被 VoiceOver 自己對游標位置的報讀蓋掉；晚 80 至 150 毫秒發，會排在它後面，不被蓋掉。
+- **不念**：VoiceOver 沒開、安全輸入開著、畫面上是提示、預測列還沒進入（沒有選取）、選取的位置超出清單，或面板開著的期間已經念過同一個（在整份清單的位置、編號、候選、名稱都相同）。`CandidatePanelAdapter` 的 `isSecureInput` 沒有接上時一律當成安全輸入開著，所以不念；App 由 `main.swift` 接上 `IsSecureEventInputEnabled()`。
+- **取消**：等待中有新的輸出或提示、面板隱藏，就取消；同一個候選在等待中重畫，從重畫那時起重新等 150 毫秒，不會因此漏念。時間到時再查一次：不是最新的一次（每次顯示與隱藏都加一的編號）、面板已不在畫面上、VoiceOver 關了或安全輸入開了，都不念。
+- **重新開始**：面板隱藏，或輸出屬於上面不念的情形（重複除外），就忘掉念過的那一個；再打開候選窗或再進入預測列時，同一個候選會再念一次。
+- **未進入的預測列與提示不在無障礙樹裡**：同一次實測中，預測列一出現，VoiceOver 的游標就跳進面板念「應用程式，年，按鈕」，打斷打字，而當時完全沒有發報讀。所以 `render` 在視窗出現之前就把 `PanelWindow.accessible` 關掉（視窗不是無障礙元素、沒有子元素），格子也都不是無障礙元素（`CandidateCells.update` 的 `accessible`，新的與沿用的格子都設）；只關視窗不夠，依螢幕位置查詢時問的是 view。候選窗打開或進入預測列後恢復。展開記號（分隔線與 `chevron.down`）只是裝飾，任何時候都不在無障礙樹裡；網格收合時留在原位等著被切掉的格子也先移出。`accessible` 預設為開，設定視窗的範例候選列（§8.7）不變。英/中提示是另一個面板，不在此列。
+- **隱私**：念的文字只交給 macOS 的輔助使用，不進日誌；安全輸入開著時不念（`docs/spec/privacy.md` §1）。
+
+驗證：`SelectionAnnouncerTests`（念的文字與格子畫的編號相同、各種不念的情形、快速移動只念最後一個、取消太晚的計時器也不念、等待中重畫不漏念、隱藏後再開會再念、等待中安全輸入打開或 VoiceOver 關掉、格子進出無障礙樹、展開記號不在無障礙樹裡、範例候選列不變）。面板視窗本身的開關與實際念出來的效果要在實機或虛擬機開著 VoiceOver 看，這一版還沒有看過。
 
 ## 9. 設定視窗
 
