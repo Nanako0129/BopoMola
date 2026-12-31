@@ -369,7 +369,7 @@ int32_t sj_reading_keys_layout(void);
 int32_t sj_reading_key(int32_t layout, uint32_t vk, uint32_t mods, uint16_t before, uint16_t typed[2]);
 
 // Keeps TSF input methods out of such a field while it has the focus by redirecting TSF thread focus to a private document manager whose context sets
-// GUID_COMPARTMENT_KEYBOARD_DISABLED and GUID_COMPARTMENT_EMPTYCONTEXT, without changing the user's open/close state or using a password/PIN InputScope.
+// GUID_COMPARTMENT_KEYBOARD_DISABLED (and best-effort GUID_COMPARTMENT_EMPTYCONTEXT), without changing the user's open/close state or using a password/PIN InputScope.
 // Re-asserts go through `wake` instead of calling ITfThreadMgr::SetFocus inside ITfThreadMgrEventSink::OnSetFocus. Of the UI thread; all functions take NULL.
 typedef struct SjImePause SjImePause;
 SjImePause* sj_ime_pause_new(void);

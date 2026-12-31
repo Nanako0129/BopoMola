@@ -1,8 +1,8 @@
 //! Keeps TSF input methods out of a reading field while it has the focus (docs/spec/windows-tip.md §7).
 //!
 //! On WinUI 3 (`InputSiteWindowClass`), keys are delivered to TSF bypassing classic `GetMessage` `WH_KEYBOARD` hooks, and mutating WinUI 3's own internal
-//! `ITfContext` compartments did not stop composition. Instead, this module creates a private `ITfDocumentMgr` whose `ITfContext` sets both
-//! `GUID_COMPARTMENT_KEYBOARD_DISABLED = 1` and `GUID_COMPARTMENT_EMPTYCONTEXT = 1`, and redirects TSF thread focus to it with `ITfThreadMgr::SetFocus`.
+//! `ITfContext` compartments did not stop composition. Instead, this module creates a private `ITfDocumentMgr` whose `ITfContext` sets
+//! `GUID_COMPARTMENT_KEYBOARD_DISABLED = 1` (and best-effort `GUID_COMPARTMENT_EMPTYCONTEXT = 1`), and redirects TSF thread focus to it with `ITfThreadMgr::SetFocus`.
 //! Every TSF input method (including 善解's `context_usable` in `windows/tip/src/tip.rs`) passes keys through immediately before full-width conversion, spacing,
 //! or mode hints, without changing `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` or using a password/PIN `InputScope`.
 //!
@@ -244,11 +244,12 @@ mod tsf {
                 disabled_doc.0.Push(&ctx).ok()?;
                 ctx
             };
-            if !set_i32_compartment(&ctx, &GUID_COMPARTMENT_KEYBOARD_DISABLED, client_id, 1)
-                || !set_i32_compartment(&ctx, &GUID_COMPARTMENT_EMPTYCONTEXT, client_id, 1)
-            {
+            if !set_i32_compartment(&ctx, &GUID_COMPARTMENT_KEYBOARD_DISABLED, client_id, 1) {
                 return None;
             }
+            // Best-effort: TSF may treat `GUID_COMPARTMENT_EMPTYCONTEXT` as read-only for contexts created without a text store,
+            // and `KEYBOARD_DISABLED` alone already makes 善解 (`context_usable`) and standard TSF IMEs pass through.
+            let _ = set_i32_compartment(&ctx, &GUID_COMPARTMENT_EMPTYCONTEXT, client_id, 1);
             // Best-effort belt-and-suspenders on the document manager itself; ignored if unsupported.
             let _ = set_i32_compartment(&disabled_doc.0, &GUID_COMPARTMENT_KEYBOARD_DISABLED, client_id, 1);
 
