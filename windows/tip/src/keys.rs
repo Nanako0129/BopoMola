@@ -218,6 +218,17 @@ const MS_CTRL_PUNCT: [char; 6] = [',', '.', ';', '\'', '[', ']'];
 const MS_CTRL_SHIFT_PUNCT: [char; 5] = ['1', '/', ';', '[', ']'];
 const MS_PLAIN_PUNCT: [char; 5] = ['[', ']', '\\', '\'', '='];
 
+/// Virtual keys corresponding to `MS_CTRL_PUNCT` (`!shift`) and `MS_CTRL_SHIFT_PUNCT` (`shift`) under US physical mapping.
+const fn is_ms_ctrl_punct_vk(vk: u32, shift: bool) -> bool {
+    if shift {
+        // 1, /, ;, [, ] -> `！`, `？`, `：`, `｛`, `｝`
+        matches!(vk, 0x31 | 0xBF | 0xBA | 0xDB | 0xDD)
+    } else {
+        // ,, ., ;, ', [, ] -> `，`, `。`, `；`, `、`, `【`, `】`
+        matches!(vk, 0xBC | 0xBE | 0xBA | 0xDE | 0xDB | 0xDD)
+    }
+}
+
 /// Bit positions in `ClientConfig.half_punct_mask` for `MOD_SHIFT` character keys (bits 0..=20 in `shanjie.h` / `core/src/engine.rs`).
 const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
     ('`', 0),
@@ -501,17 +512,22 @@ pub fn passthrough_ascii(vk: u32, m: Mods) -> Option<char> {
     None
 }
 
-/// Caps Lock on, key scheme 1 (the Windows default), Chinese mode (`!effective_ascii`), without Ctrl: clears `caps` so
-/// plain Zhuyin keys compose and un-claimed keys (such as `Shift+` symbols and `Space`) pass through to Windows as with
-/// Caps off. Every other case (scheme 0/2 or `None`, English mode, or Ctrl) returns `raw` untouched so `may_eat` keeps
-/// refusing `MOD_CAPS` (rule 1).
+/// Caps Lock on, key scheme 1 (the Windows default), Chinese mode (`!effective_ascii`):
+/// - without Ctrl (except `Shift+` letter): clears `caps` so plain Zhuyin keys compose and un-claimed keys
+///   (such as `Shift+` symbols and `Space`) pass through to Windows as with Caps off;
+/// - with Ctrl (without Alt/Win) on the 11 Microsoft Bopomofo Ctrl/Ctrl+Shift punctuation VKs (`is_ms_ctrl_punct_vk`):
+///   clears `caps` so `Ctrl+,`, `Ctrl+.`, `Ctrl+Shift+1`, etc. output full-width Chinese punctuation as on Win11
+///   Microsoft Bopomofo (issue #677), while still obeying `ctrl_punct_mode` downstream in `may_eat` and core.
+/// Every other case (scheme 0/2 or `None`, English mode, or non-punctuation Ctrl shortcuts such as `Ctrl+C/V/A/Z`)
+/// returns `raw` untouched so `may_eat` keeps refusing `MOD_CAPS` (rule 1).
 /// `Shift+` a letter (`vk` 0x41..=0x5A) ALWAYS keeps `caps = true` (both idle and composing, across all layouts):
 /// - idle: `may_eat` returns `false`, so rule 1 passes it through and Windows types the lowercase letter;
 /// - composing under `scheme == 1 && layout <= 1`: `may_eat` returns `true` and core rule 2n / full-width Shift+letter emits lowercase;
 /// - composing under `scheme == 1 && layout ∈ {2, 3}` (or `scheme == 0`): `may_eat` returns `false` (`PassKeepKind`).
 pub fn route_caps(vk: u32, raw: Mods, scheme: Option<u8>, effective_ascii: bool, _idle: bool) -> Mods {
     let shift_letter = raw.shift && (0x41..=0x5A).contains(&vk);
-    if raw.caps && scheme == Some(1) && !effective_ascii && !raw.ctrl && !shift_letter {
+    let ctrl_punct = raw.ctrl && !raw.alt && !raw.win && is_ms_ctrl_punct_vk(vk, raw.shift);
+    if raw.caps && scheme == Some(1) && !effective_ascii && ((!raw.ctrl && !shift_letter) || ctrl_punct) {
         Mods { caps: false, ..raw }
     } else {
         raw
@@ -1266,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn route_caps_clears_caps_only_in_scheme_1_chinese_mode_without_ctrl() {
+    fn route_caps_clears_caps_in_scheme_1_chinese_mode_except_non_punct_ctrl() {
         let caps = Mods { caps: true, ..plain() };
         let caps_shift = Mods { shift: true, ..caps };
         let cleared = |m: Mods| Mods { caps: false, ..m };
@@ -1282,19 +1298,92 @@ mod tests {
         ] {
             assert!(route_caps(vk, m, Some(1), false, true) == cleared(m), "vk {vk:#x}");
         }
-        // Scheme 0, scheme 2, no config yet, English mode, Ctrl: untouched (rule 1 keeps refusing `MOD_CAPS`).
-        for (scheme, ascii, m) in [
-            (Some(0), false, caps_shift),
-            (Some(2), false, caps_shift),
-            (None, false, caps_shift),
-            (Some(1), true, caps_shift),
-            (Some(1), false, Mods { ctrl: true, ..caps_shift }),
-            (Some(1), false, Mods { ctrl: true, ..caps }),
+        // Scheme 0, scheme 2, no config yet, English mode, non-punct Ctrl: untouched (rule 1 keeps refusing `MOD_CAPS`).
+        for (vk, scheme, ascii, m) in [
+            (0xBCu32, Some(0), false, caps_shift),
+            (0xBC, Some(2), false, caps_shift),
+            (0xBC, None, false, caps_shift),
+            (0xBC, Some(1), true, caps_shift),
+            (0xBC, Some(1), false, Mods { ctrl: true, ..caps_shift }), // Ctrl+Shift+, is not in MS_CTRL_SHIFT_PUNCT
+            (0x43, Some(1), false, Mods { ctrl: true, ..caps }),       // Ctrl+C must stay untouched
+            (0xBC, Some(1), true, Mods { ctrl: true, ..caps }),        // English mode Ctrl+, stays untouched
+            (0xBC, Some(0), false, Mods { ctrl: true, ..caps }),       // Scheme 0 Ctrl+, stays untouched
         ] {
-            assert!(route_caps(0xBC, m, scheme, ascii, true) == m, "scheme {scheme:?} ascii {ascii}");
+            assert!(route_caps(vk, m, scheme, ascii, true) == m, "vk {vk:#x} scheme {scheme:?} ascii {ascii}");
         }
         // Caps off: untouched whatever the scheme.
         assert!(route_caps(0x41, Mods { shift: true, ..plain() }, Some(1), false, true) == Mods { shift: true, ..plain() });
+    }
+
+    #[test]
+    fn caps_ctrl_punct_routes_only_ms_punct_keys_in_scheme_1_chinese_mode() {
+        let caps_ctrl = Mods { ctrl: true, caps: true, ..plain() };
+        let caps_ctrl_shift = Mods { ctrl: true, shift: true, caps: true, ..plain() };
+
+        // Exhaustive parity between `is_ms_ctrl_punct_vk` and `MS_CTRL_PUNCT` / `MS_CTRL_SHIFT_PUNCT` via `map_key`.
+        for shift in [false, true] {
+            let m = Mods { ctrl: true, shift, ..plain() };
+            for vk in 0u32..=255 {
+                let want = map_key(vk, m, false).is_some_and(|k| {
+                    k.kind == KIND_CHAR
+                        && char::from_u32(k.ch).is_some_and(|c| {
+                            if shift { MS_CTRL_SHIFT_PUNCT.contains(&c) } else { MS_CTRL_PUNCT.contains(&c) }
+                        })
+                });
+                assert_eq!(is_ms_ctrl_punct_vk(vk, shift), want, "vk {vk:#x} shift {shift}");
+            }
+        }
+
+        let ctrl_vks = [0xBCu32, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD];
+        let ctrl_shift_vks = [0x31u32, 0xBF, 0xBA, 0xDB, 0xDD];
+        for layout in [0u8, 1, 2, 3] {
+            let s1_default = ClientConfig { key_scheme: 1, layout, ctrl_punct_mode: 0, ..ClientConfig::default() };
+            let s1_on = ClientConfig { key_scheme: 1, layout, ctrl_punct_mode: 1, ..ClientConfig::default() };
+            let s1_off = ClientConfig { key_scheme: 1, layout, ctrl_punct_mode: 2, ..ClientConfig::default() };
+            let s0_on = ClientConfig { key_scheme: 0, layout, ctrl_punct_mode: 1, ..ClientConfig::default() };
+            for (vks, raw) in [(&ctrl_vks[..], caps_ctrl), (&ctrl_shift_vks[..], caps_ctrl_shift)] {
+                for &vk in vks {
+                    for idle in [true, false] {
+                        let routed = route_caps(vk, raw, Some(1), false, idle);
+                        assert!(routed == Mods { caps: false, ..raw }, "s1 layout {layout} vk {vk:#x} idle {idle}");
+                        let k = map_key(vk, routed, false).expect("mapped");
+                        assert!(may_eat(&s1_default, !idle, false, false, k), "s1 default eats vk {vk:#x}");
+                        assert!(may_eat(&s1_on, !idle, false, false, k), "s1 on eats vk {vk:#x}");
+                        if idle {
+                            assert!(!may_eat(&s1_off, false, false, false, k), "s1 ctrl_punct_mode=2 refuses idle vk {vk:#x}");
+                        }
+                    }
+                    // English mode, scheme 0/2/None, and Ctrl+Alt / Ctrl+Win keep `caps = true`.
+                    assert!(route_caps(vk, raw, Some(1), true, true) == raw, "English mode keeps caps vk {vk:#x}");
+                    for scheme in [Some(0u8), Some(2), None] {
+                        assert!(route_caps(vk, raw, scheme, false, true) == raw, "scheme {scheme:?} keeps caps vk {vk:#x}");
+                    }
+                    assert!(route_caps(vk, Mods { alt: true, ..raw }, Some(1), false, true).caps, "Ctrl+Alt keeps caps vk {vk:#x}");
+                    assert!(route_caps(vk, Mods { win: true, ..raw }, Some(1), false, true).caps, "Ctrl+Win keeps caps vk {vk:#x}");
+                    let s0_routed = route_caps(vk, raw, Some(0), false, true);
+                    assert!(!may_eat(&s0_on, false, false, false, key(vk, s0_routed)), "scheme 0 Caps refuses vk {vk:#x}");
+                }
+            }
+        }
+
+        // Non-punctuation Ctrl / Ctrl+Shift shortcuts keep `caps = true` and pass through.
+        let s1 = ClientConfig { key_scheme: 1, ..ClientConfig::default() };
+        for (vk, raw) in [
+            (0x41u32, caps_ctrl), // Ctrl+A
+            (0x43, caps_ctrl),    // Ctrl+C
+            (0x56, caps_ctrl),    // Ctrl+V
+            (0x58, caps_ctrl),    // Ctrl+X
+            (0x5A, caps_ctrl),    // Ctrl+Z
+            (0xDC, caps_ctrl),    // Ctrl+\
+            (0x31, caps_ctrl),    // Ctrl+1 (only Ctrl+Shift+1 is MS punct)
+            (0xBF, caps_ctrl),    // Ctrl+/ (only Ctrl+Shift+/ is MS punct)
+            (0xBC, caps_ctrl_shift), // Ctrl+Shift+,
+            (0xBE, caps_ctrl_shift), // Ctrl+Shift+.
+            (0xDE, caps_ctrl_shift), // Ctrl+Shift+'
+        ] {
+            assert!(route_caps(vk, raw, Some(1), false, true) == raw, "non-punct vk {vk:#x} shift {}", raw.shift);
+            assert!(!may_eat(&s1, false, false, false, key(vk, raw)), "non-punct refused vk {vk:#x}");
+        }
     }
 
     #[test]

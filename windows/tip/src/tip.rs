@@ -1193,8 +1193,9 @@ pub(crate) fn decide_test_key_down(
     if preserves_last_char_kind(vk, mods) {
         return TestKeyDecision::PassKeepKind;
     }
-    // WIN-CAPS-SHIFT-1 §2.2: Caps Lock on in scheme 1 Chinese mode without Ctrl clears `caps`
-    // (except `Caps+Shift+letter`, which always preserves `caps` for `may_eat`/core routing).
+    // WIN-CAPS-SHIFT-1 §2.2 & issue #677: Caps Lock on in scheme 1 Chinese mode clears `caps` for
+    // non-Ctrl keys (except `Caps+Shift+letter`, which preserves `caps` for `may_eat`/core routing)
+    // and for the 11 MS Ctrl/Ctrl+Shift punctuation VKs (without Alt/Win).
     // Caps on with no live connection, or a cached connection that may be stale (`key_scheme == 0` when the host restarted as 1):
     // decide as scheme 1 while idle and connect first; `eat_after_ready` then settles the key under the live scheme,
     // so neither a cold thread nor a stale scheme-0 slot passes Caps keys through when the live host is scheme 1.
@@ -10906,10 +10907,21 @@ mod tests {
         assert!(d(0x41, Mods { shift: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::PassUpdateKind);
         // In scheme 0 with a live connection, an idle Ctrl+Caps key still passes through.
         assert!(d(0x41, Mods { ctrl: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::PassUpdateKind);
-        // English mode: passes through.
+        // English mode: passes through (including Ctrl+, with Caps on).
         assert!(decide_test_key_down(0x41, Mods { shift: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
-        // Ctrl+Caps+, stays refused.
-        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(decide_test_key_down(0xBC, Mods { ctrl: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        // Issue #677: Ctrl+Caps+, and Ctrl+Shift+Caps+1 route to MS Ctrl punctuation under scheme 1 Chinese mode
+        // (both live, cold-start, and composing), while respecting `ctrl_punct_mode == 2` and keeping Ctrl+C /
+        // Ctrl+Shift+, untouched.
+        let ms_no_cp = Some(ClientConfig { key_scheme: 1, ctrl_punct_mode: 2, ..ClientConfig::default() });
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0x31, Mods { ctrl: true, shift: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::Eat);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, None, None) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::NeedReadyCheck);
+        assert!(d(0xBC, Mods { ctrl: true, ..caps }, false, false, false, ms_no_cp, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(d(0x43, Mods { ctrl: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(d(0xBC, Mods { ctrl: true, shift: true, ..caps }, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
     }
 
     #[test]
@@ -10920,6 +10932,21 @@ mod tests {
         // Zhuyin key with Caps on: eaten under scheme 1 (Caps cleared), refused under scheme 0 (rule 1), whatever scheme decided first.
         assert!(eat_after_ready(0x41, caps, &s1, false, false, false));
         assert!(!eat_after_ready(0x41, caps, &s0, false, false, false));
+        // Issue #677: Ctrl+Caps+, and Ctrl+Shift+Caps+1 eaten under scheme 1 Chinese mode (unless ctrl_punct_mode == 2),
+        // refused under scheme 0 or English mode; Ctrl+Caps+C always refused.
+        let s1_off = ClientConfig { ctrl_punct_mode: 2, ..s1 };
+        let s0_on = ClientConfig { ctrl_punct_mode: 1, ..s0 };
+        for (vk, m) in [
+            (0xBCu32, Mods { ctrl: true, ..caps }),
+            (0x31, Mods { ctrl: true, shift: true, ..caps }),
+        ] {
+            assert!(eat_after_ready(vk, m, &s1, false, false, false), "s1 eats vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s1_off, false, false, false), "s1 off refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s1, true, false, false), "English mode refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s0, false, false, false), "s0 refuses vk {vk:#x}");
+            assert!(!eat_after_ready(vk, m, &s0_on, false, false, false), "s0 ctrl_punct_mode=1 Caps refuses vk {vk:#x}");
+        }
+        assert!(!eat_after_ready(0x43, Mods { ctrl: true, ..caps }, &s1, false, false, false));
         // Shift+A (A1): refused under scheme 1 with english on or off, and under scheme 0.
         assert!(!eat_after_ready(0x41, Mods { shift: true, ..caps }, &s1, false, false, false));
         assert!(!eat_after_ready(0x41, Mods { shift: true, ..caps }, &ClientConfig { english: false, ..s1 }, false, false, false));
@@ -10951,10 +10978,17 @@ mod tests {
         assert!(f(0x41, caps, true, false, Some(s0)));
         // Live scheme 1 already routes correctly.
         assert!(!f(0x41, caps, true, false, Some(s1)));
-        // Keys the core never takes do not wake the host: F1, idle Space, Shift+letter.
+        // Keys the core never takes do not wake the host: F1, idle Space, Shift+letter, non-punct Ctrl+C.
         assert!(!f(0x70, caps, true, false, None));
         assert!(!f(0x20, caps, true, false, None));
         assert!(!f(0x41, Mods { shift: true, ..caps }, true, false, None));
+        assert!(!f(0x43, Mods { ctrl: true, ..caps }, true, false, None));
+        // Issue #677: MS Ctrl / Ctrl+Shift punctuation keys connect first on cold thread / stale scheme 0.
+        assert!(f(0xBC, Mods { ctrl: true, ..caps }, true, false, None));
+        assert!(f(0x31, Mods { ctrl: true, shift: true, ..caps }, true, false, None));
+        assert!(f(0xBC, Mods { ctrl: true, ..caps }, true, false, Some(s0)));
+        assert!(!f(0xBC, Mods { ctrl: true, ..caps }, true, false, Some(s1)));
+        assert!(!f(0xBC, Mods { ctrl: true, ..caps }, true, true, None));
         // Caps off, English mode, or not idle: no connect here.
         assert!(!f(0x41, Mods::default(), true, false, None));
         assert!(!f(0x41, caps, true, true, None));
