@@ -27,6 +27,7 @@ use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutc
 use bopomola_engine::ordered_props::serve_ordered;
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
+use bopomola_engine::round::Round;
 use bopomola_engine::shift_keys::{Seen, ShiftKeys};
 use bopomola_engine::shift_tap::side_allowed;
 use bopomola_engine::watchdog::{self, Busy};
@@ -101,6 +102,7 @@ fn drain_pending_replays(pending: Vec<(ObjectServer, OwnedObjectPath)>, ready_at
             let mut g = r.get_mut().await;
             let _busy = Busy::enter();
             g.replay_notready(r.signal_emitter(), ready_at).await;
+            g.flush(r.signal_emitter()).await;
         });
     }
 }
@@ -775,6 +777,7 @@ impl Factory {
             simplified_hotkey_held: false,
             shift: ShiftKeys::default(),
             last_char_kind: LastCharKind::Unknown,
+            round: Round::default(),
             last_preedit: None,
             marks: Marks::default(),
             hint_shown: "",
@@ -843,7 +846,7 @@ struct Engine {
     /// Chinese/English, one per input context, Chinese at `Enable` (docs/spec/keys-and-composition.md §9.2). The truth lives here: the core
     /// drops its ASCII state when the composition ends.
     english: bool,
-    /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since (kept by `apply`, so
+    /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since (kept by `absorb`, so
     /// the timer's snapshots and a switch's answer count too; cleared by `clear_view`). The privacy gate and the English path read it.
     composing: bool,
     /// The full-width state of this input context (LINUX-C8, WIN-S1-FW-CAPSHIFT-1): `engine::key_with_full_width` hands it to the core with each key and reads it back (`Shift+Space` toggles it).
@@ -858,6 +861,8 @@ struct Engine {
     shift: ShiftKeys,
     /// Memory-only previous-character category for `CjkSpacing` (R2: zero characters stored).
     last_char_kind: LastCharKind,
+    /// What the running call will send: `absorb` and rule 21 put it in, `flush` sends it at the call's exit. Empty whenever a call begins.
+    round: Round,
     /// The last preedit sent (text, cursor, active span, whether that is marked): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
     last_preedit: Option<(Vec<u16>, u32, u32, u32, bool)>,
     /// The hint while a word is marked and added, and the Enter that is held after it.
@@ -894,7 +899,8 @@ impl Engine {
         replay_unregister(&self.path);
     }
 
-    /// Replays buffered `NotReady` keys FIFO once `engine::ready()` is true, bounded by `REPLAY_BUDGET` (`SEC-02`, `SEC-06`).
+    /// Replays buffered `NotReady` keys FIFO once `engine::ready()` is true, bounded by `REPLAY_BUDGET` (`SEC-02`, `SEC-06`). The answers go into
+    /// `round`, whatever ends the loop: the caller sends them with `flush`.
     async fn replay_notready(&mut self, em: &SignalEmitter<'_>, now: Instant) {
         if self.destroyed || !engine::ready() || self.gate.passthrough() || self.english {
             self.clear_notready();
@@ -907,20 +913,18 @@ impl Engine {
         const REPLAY_BUDGET: Duration = Duration::from_secs(3);
         const BUSY_BACKOFF: Duration = Duration::from_millis(5);
         let started = Instant::now();
+        let full_width_before = self.full_width;
         'keys: for k in batch.as_slice() {
             loop {
                 if self.destroyed || !engine::ready() || self.gate.passthrough() || self.english || started.elapsed() >= REPLAY_BUDGET {
                     break 'keys;
                 }
-                let Some((a, toggled)) = self.send_key(|| Some(*k)) else {
+                let Some((a, _)) = self.send_key(|| Some(*k)) else {
                     break 'keys;
                 };
                 match a {
                     Answer::Out(o) => {
-                        let _ = self.apply(em, &o).await;
-                        if toggled {
-                            self.update_full_width(em).await;
-                        }
+                        let _ = self.absorb(o);
                         break;
                     }
                     Answer::Busy => {
@@ -943,10 +947,11 @@ impl Engine {
                 }
             }
         }
-        if !self.destroyed {
-            self.ensure_timer();
+        if self.full_width != full_width_before {
+            self.update_full_width(em).await;
         }
     }
+
     /// Samples `(spacing_on, blocked)` for `CjkSpacing` before `gate.composition_ended()`.
     fn cjk_spacing_state(&self) -> (bool, bool) {
         let spacing_on = engine::ready() && engine::client_config().cjk_spacing;
@@ -954,31 +959,13 @@ impl Engine {
         (spacing_on, blocked)
     }
 
-    async fn apply(&mut self, em: &SignalEmitter<'_>, o: &Out) -> (bool, bool) {
-        self.marks.answer(o);
+    /// Takes in one answer of the core, each in its turn: the state that the next key of the same call reads. Sends nothing (`flush`), so what
+    /// says what is on screen (`last_preedit`, `table_shown`, `passive_shown`, `hold_until`, `hint_shown`) does not change here. Returns
+    /// `(spacing_on, blocked)` as sampled for this answer.
+    fn absorb(&mut self, o: Out) -> (bool, bool) {
+        self.marks.answer(&o);
+        // Before `composition_ended`: the last text of a private composition is still a private one.
         let (spacing_on, blocked_before_end) = self.cjk_spacing_state();
-        if o.core_error || !spacing_on || blocked_before_end {
-            self.last_char_kind = LastCharKind::Unknown;
-            if !o.commit.is_empty() {
-                let _ = Engine::commit_text(em, t::text(&t::utf16(&o.commit), false)).await;
-            }
-        } else if !o.commit.is_empty() {
-            let commit = cjk_spacing::apply_commit_str(&t::utf16(&o.commit), true, false, &mut self.last_char_kind);
-            let _ = Engine::commit_text(em, t::text(&commit, false)).await;
-        }
-        // Else (`o.commit.is_empty() && spacing_on && !blocked_before_end && !o.core_error`):
-        // preserve `self.last_char_kind` so `tick()` snapshots and empty `toggle()` do not wipe `Han`.
-        let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len, o.user_word_marking);
-        if !o.commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
-            if o.preedit.is_empty() {
-                let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
-            } else {
-                let cursor = t::cursor_chars(&o.preedit, o.cursor_utf16);
-                let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint(), o.user_word_marking);
-                let _ = Engine::update_preedit_text(em, text, cursor, true, t::PREEDIT_COMMIT).await;
-            }
-            self.last_preedit = Some(shown);
-        }
         self.composing = !o.preedit.is_empty();
         if o.preedit.is_empty() {
             // The core's answer says nothing is composed (committed, cancelled, a switch with nothing composed, a snapshot): the next one starts clean.
@@ -987,19 +974,44 @@ impl Engine {
         self.pending = o.pending || o.pred_pending;
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
         self.window_vertical = o.candidate_vertical != 0;
-        if !o.candidates.is_empty() {
-            let _ = Engine::update_lookup_table(em, t::table_of(o), true).await;
-            self.table_shown = true;
-            self.passive_shown = !self.window_open;
-            self.hold_until = None;
-        } else if o.pred_pending && self.passive_shown {
-            // The row is being replaced: keep what is shown, but only for `INERTIA`.
-            self.hold_until = Some(Instant::now() + INERTIA);
-        } else {
-            self.hide_table(em).await;
+        self.round.absorb(o, spacing_on, blocked_before_end, &mut self.last_char_kind);
+        (spacing_on, blocked_before_end)
+    }
+
+    /// Sends what the call gathered in `round`: at most one `CommitText`, then the last screen. Once, at the exit of every D-Bus call that may
+    /// bring an answer, of a tick and of a replay in the background, before the call is answered (docs/spec/linux.md §4). With an empty round only
+    /// the hint is looked at: a result goes with the next key, whether or not the core was asked.
+    async fn flush(&mut self, em: &SignalEmitter<'_>) {
+        let (commit, last) = self.round.take();
+        if !commit.is_empty() {
+            let _ = Engine::commit_text(em, t::text(&commit, false)).await;
+        }
+        if let Some(o) = last {
+            let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len, o.user_word_marking);
+            if !commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
+                if o.preedit.is_empty() {
+                    let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
+                } else {
+                    let cursor = t::cursor_chars(&o.preedit, o.cursor_utf16);
+                    let text = t::preedit_text(&o.preedit, (o.active_span_utf16_start, o.active_span_utf16_len), type_hint(), o.user_word_marking);
+                    let _ = Engine::update_preedit_text(em, text, cursor, true, t::PREEDIT_COMMIT).await;
+                }
+                self.last_preedit = Some(shown);
+            }
+            if !o.candidates.is_empty() {
+                let _ = Engine::update_lookup_table(em, t::table_of(&o), true).await;
+                self.table_shown = true;
+                self.passive_shown = !self.window_open;
+                self.hold_until = None;
+            } else if o.pred_pending && self.passive_shown {
+                // The row is being replaced: keep what is shown, but only for `INERTIA`.
+                self.hold_until = Some(Instant::now() + INERTIA);
+            } else {
+                self.hide_table(em).await;
+            }
         }
         self.show_hint(em).await;
-        (spacing_on, blocked_before_end)
+        self.ensure_timer();
     }
 
     /// Sends the hint of `marks` when it is not the one on screen.
@@ -1031,6 +1043,7 @@ impl Engine {
     /// Focus left, `Reset` or `Disable`: nothing of the composition stays on screen or in the entry. The shown preedit is left to
     /// IBus (`PREEDIT_COMMIT` on focus out).
     async fn clear_view(&mut self, em: &SignalEmitter<'_>) {
+        debug_assert!(self.round.is_empty(), "text gathered in this call would go out after the view is cleared");
         self.clear_notready();
         self.window_open = false;
         self.composing = false;
@@ -1130,12 +1143,13 @@ impl Engine {
         }
     }
 
-    async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
+    /// Takes in whatever the core said; whether the key was the input method's.
+    fn answer(&mut self, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
-                let _ = self.apply(em, &o).await;
-                self.ensure_timer();
-                o.handled
+                let handled = o.handled;
+                let _ = self.absorb(o);
+                handled
             }
             // Not loaded yet, or the engine lock is busy: the key goes to the app.
             Answer::NotReady | Answer::Busy => {
@@ -1146,7 +1160,7 @@ impl Engine {
     }
 
     /// Chinese <-> English: flip the flag, tell the core (also with nothing composed, so it drops a prediction row and its ASCII state),
-    /// apply what it returns, and tell the daemon (docs/spec/linux.md §2.4). Not the owner: the core only answers `took_over` and is
+    /// take in what it returns, and tell the daemon (docs/spec/linux.md §2.4). Not the owner: the core only answers `took_over` and is
     /// untouched. The core call takes its `LearnAuth` from the gate now, like a key; at `PasswordOrPin` nothing runs at all.
     async fn toggle(&mut self, em: &SignalEmitter<'_>) {
         self.clear_notready();
@@ -1165,7 +1179,7 @@ impl Engine {
                     crate::diag::record_ascii(if self.english { "ascii_on" } else { "ascii_off" });
                 }
                 if !o.took_over {
-                    let _ = self.apply(em, &o).await;
+                    let _ = self.absorb(o);
                 } else if self.gate.blocks_cjk_spacing() || cjk_spacing::is_terminal_purpose(self.content_type.0) {
                     self.last_char_kind = LastCharKind::Unknown;
                 }
@@ -1177,7 +1191,6 @@ impl Engine {
         if !self.composing {
             self.gate.composition_ended();
         }
-        self.ensure_timer();
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
     }
 
@@ -1203,7 +1216,8 @@ impl Engine {
         if let PollResult::Snapshot { snap, out } = p.what {
             self.acked = snap;
             if !out.took_over {
-                let _ = self.apply(em, &out).await;
+                let _ = self.absorb(out);
+                self.flush(em).await;
             }
         }
         if self.hold_until.is_some_and(|t| Instant::now() >= t) {
@@ -1239,7 +1253,8 @@ impl Engine {
         }
     }
 
-    /// A key past the gate and the Enter that is held on a mark. Whether it is the input method's.
+    /// A key past the gate and the Enter that is held on a mark. Whether it is the input method's. Every way out leaves the text and the screen in
+    /// `round` for the caller's `flush`.
     async fn key_event(&mut self, keyval: u32, keycode: u32, state: u32, em: &SignalEmitter<'_>) -> bool {
         self.sync_engine_properties(em).await;
         if engine::ready() {
@@ -1341,7 +1356,7 @@ impl Engine {
                 self.last_char_kind = LastCharKind::Unknown;
                 return false;
             };
-            let handled = self.answer(em, a).await;
+            let handled = self.answer(a);
             if toggled {
                 self.update_full_width(em).await;
             }
@@ -1364,8 +1379,7 @@ impl Engine {
             }
             if self.last_char_kind == LastCharKind::Han {
                 if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
-                    let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                    let _ = Engine::commit_text(em, t::text(&text, false)).await;
+                    self.round.push(&Zeroed::new(cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind)));
                     return true;
                 }
             }
@@ -1384,22 +1398,18 @@ impl Engine {
         };
         let handled = match a {
             Answer::Out(o) => {
-                let (spacing_on, blocked_before_end) = self.apply(em, &o).await;
-                self.ensure_timer();
-                if o.handled {
+                let (handled, core_error) = (o.handled, o.core_error);
+                let still_open = !o.preedit.is_empty() || o.candidate_selected >= 0;
+                let (spacing_on, blocked_before_end) = self.absorb(o);
+                if handled {
                     true
-                } else if !spacing_on
-                    || blocked_before_end
-                    || o.core_error
-                    || !o.preedit.is_empty()
-                    || o.candidate_selected >= 0
-                {
+                } else if !spacing_on || blocked_before_end || core_error || still_open {
                     self.last_char_kind = LastCharKind::Unknown;
                     false
                 } else if self.last_char_kind == LastCharKind::Han {
                     if let Some(ch) = cjk_spacing::strict_ascii_alnum(keyval, state) {
-                        let text = cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind);
-                        let _ = Engine::commit_text(em, t::text(&text, false)).await;
+                        // Rule 21: in the same `CommitText` as the composition the key sent.
+                        self.round.push(&Zeroed::new(cjk_spacing::spaced_ascii_str(ch, false, &mut self.last_char_kind)));
                         true
                     } else {
                         self.last_char_kind = cjk_spacing::passthrough_next_kind(keyval, state);
@@ -1454,8 +1464,7 @@ impl Engine {
             // An app that waits for the answer sends nothing before it: what this took is not time the key was up.
             self.marks.release(keyval, at());
         }
-        // The core was not asked, or had nothing new: a result goes with the next key all the same.
-        self.show_hint(&em).await;
+        self.flush(&em).await;
         handled
     }
 
@@ -1479,7 +1488,8 @@ impl Engine {
             Answer::Out(_) => Answered::Handled,
         };
         rl::lock(&DIAG).answered(noted, since_joined());
-        let _ = self.answer(&em, a).await;
+        let _ = self.answer(a);
+        self.flush(&em).await;
     }
 
     async fn focus_in(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -1549,8 +1559,9 @@ impl Engine {
         let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
         let open = self.window_open;
         if let Some((a, _)) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
-            let _ = self.answer(&em, a).await;
+            let _ = self.answer(a);
         }
+        self.flush(&em).await;
     }
     async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
@@ -1560,8 +1571,9 @@ impl Engine {
         let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
         let open = self.window_open;
         if let Some((a, _)) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
-            let _ = self.answer(&em, a).await;
+            let _ = self.answer(a);
         }
+        self.flush(&em).await;
     }
     /// A click on `InputMode` (toggle Chinese/English), `FullWidth` (key scheme 2 only), or `SimplifiedOutput` (non-blocking reloader persistence).
     async fn property_activate(&mut self, name: &str, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -1585,7 +1597,7 @@ impl Engine {
                     let (a, ()) = bopomola_engine::keys::retry_busy(KEY_BUSY_BUDGET, KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
                         (engine::set_full_width(owner, fw, true), ())
                     });
-                    let _ = self.answer(&em, a).await;
+                    let _ = self.answer(a);
                 }
                 self.update_full_width(&em).await;
             }
@@ -1601,6 +1613,7 @@ impl Engine {
             }
             None => {}
         }
+        self.flush(&em).await;
     }
     async fn property_show(&mut self, _name: &str) {}
     async fn property_hide(&mut self, _name: &str) {}
