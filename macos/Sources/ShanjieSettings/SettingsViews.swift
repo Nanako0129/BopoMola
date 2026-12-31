@@ -447,7 +447,7 @@ struct SettingsPageForm: View {
                                     .foregroundStyle(model.profileMode == .auto ? .secondary : .tertiary)
                                 Button { model.removeAppProfile(item.row.bundle) } label: { Image(systemName: "minus.circle") }
                                     .buttonStyle(.borderless)
-                                    .accessibilityLabel("移除")
+                                    .accessibilityLabel("移除 \(item.label.name)")
                             }
                         }
                     }
@@ -502,13 +502,13 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishOfficialCaseEnabled)
                     EnglishKeepLowerEditor(model: model)
                         .disabled(!model.englishKeepLowerEnabled)
-                    // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
-                    NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
-                        .disabled(!model.englishReversalGuardEnabled)
-                    // docs/spec/english-mixed.md §11 with docs/spec/english-mixed.md §11: under the toggle, with a line of what it costs; greyed on the
-                    // toggle's condition and while the toggle is off.
+                    // docs/spec/english-mixed.md §11: under the toggle, with a line of what it costs; greyed on the
+                    // toggle's condition and while the toggle is off. Placed before reversal-guard, which depends on it.
                     NotedToggle(MenuText.englishKeyOrder, note: MenuText.englishKeyOrderNote, isOn: Binding(get: { model.englishKeyOrder }, set: { model.setEnglishKeyOrder($0) }))
                         .disabled(!model.englishKeyOrderEnabled)
+                    // docs/spec/english-mixed.md §1.1, §3.2: right under key-order; greyed unless key-order is enabled and on, since (b) needs it on.
+                    NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
+                        .disabled(!model.englishReversalGuardEnabled)
                     NotedToggle(MenuText.englishOverwrite, note: MenuText.englishOverwriteNote, isOn: Binding(get: { model.englishOverwrite }, set: { model.setEnglishOverwrite($0) }))
                         .disabled(!model.englishOverwriteEnabled)
                     // docs/spec/keys-and-composition.md §9.1: always enabled (it works with the English mixing off too).
@@ -909,6 +909,9 @@ private struct InspectSheet: View {
                 InfoButton(topic: InspectText.title, text: InspectText.info)
             }
             .textFieldStyle(.roundedBorder)
+            if !(inspect.result?.groups.isEmpty ?? true) {
+                Text(InspectText.scoreHint).font(.caption).foregroundStyle(.secondary)
+            }
             List {
                 ForEach(Array((inspect.result?.groups ?? []).enumerated()), id: \.offset) { _, group in
                     Section {

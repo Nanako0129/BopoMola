@@ -23,6 +23,8 @@ private enum PreviewMetrics {
     static let lineSpacing: CGFloat = 5
     /// A page margin on both sides: the text stays clear of the rounded corners. `MenuText.tintPreviewLines` fit between them.
     static let textInset: CGFloat = 10
+    /// Trailing fade start near the right margin so wider/bold system glyphs soften instead of hard-clipping mid-character.
+    static let textFadeStart: CGFloat = 0.96
     /// Over the page colour: soft in light and dark, still strong enough to tint the glass.
     static let colourOpacity = 0.6
     /// Two circles whose edges run under the bar: a hard edge shows the glass's blur, which a gradient alone does not.
@@ -85,6 +87,18 @@ private struct BackdropView: View {
                     ForEach(MenuText.tintPreviewLines, id: \.self) { Text(verbatim: $0).font(.system(size: PreviewMetrics.fontSize)).lineLimit(1) }
                 }
                 .padding(.horizontal, PreviewMetrics.textInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: PreviewMetrics.textFadeStart),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
             case .colours:
                 ZStack {
                     // Fills the space, so the circles are placed from its centre.
