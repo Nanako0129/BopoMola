@@ -739,7 +739,7 @@ def row_wake_steps(c):
 def cjk_spacing_steps(c):
     """LINUX-PARITY-2: verify CjkSpacing=1 hot-reload, mixed-English & English-mode spacing,
     SEC-3 (Return release, >20 ms tick wait, ShiftToggle=0 bare Shift_L+'A'), Space no double-space,
-    PURPOSE_TERMINAL and HINT_PRIVATE suppression, PrivateOnly -> Normal no-leak, and CjkSpacing=0 restore."""
+    PURPOSE_TERMINAL and HINT_PRIVATE suppression, PrivateOnly -> Normal no-leak, rule 21 in one CommitText, and CjkSpacing=0 restore."""
 
     def mixed_commit():
         c.commits.clear()
@@ -872,6 +872,26 @@ def cjk_spacing_steps(c):
     check("CjkSpacing: HINT_PRIVATE suppresses spacing and PrivateOnly -> Normal has no leak",
           priv_mixed == "測試GPT" and handled_priv_a is False and commit_priv_a == [] and after_priv == ["測試"],
           repr((priv_mixed, handled_priv_a, commit_priv_a, after_priv)))
+
+    # Rule 21 (docs/spec/linux.md §4): with English=0, Shift+A sends the composition and is not the core's, so the entry puts " A" behind it.
+    # One key, one CommitText: under text-input-v3 a second one may replace the first.
+    def rule_21():
+        for _ in range(3):
+            c.press("Escape")
+        c.commits.clear()
+        c.type(HK4G4)
+        handled = c.press("a", shift=True)
+        got = list(c.commits)
+        c.commits.clear()
+        return handled, got
+
+    write_settings("CjkSpacing=1\nEnglish=0\n")
+    t0 = time.time()
+    res_21 = rule_21()
+    while time.time() - t0 < 6 and res_21 != (True, ["測試 A"]):
+        pump(0.25)
+        res_21 = rule_21()
+    check("CjkSpacing: rule 21 sends the composition and ' A' in exactly one CommitText", res_21 == (True, ["測試 A"]), repr(res_21))
 
     # Restore CjkSpacing=0.
     write_settings("CjkSpacing=0\n")
@@ -2452,7 +2472,7 @@ def notready_buf_steps():
         )
 
     # 3. NotReady invalidation (SEC-05): FocusOut / Enable / SetContentType / Ctrl+c / Ctrl+Alt+G / bare Alt_L
-    # tested independently on 6 separate engine objects + 1 positive control object.
+    # tested independently on 6 separate engine objects + 1 positive control object; an 8th gets two compositions in one replay.
     run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr3")
     w_env = dict(
         os.environ,
@@ -2494,7 +2514,7 @@ def notready_buf_steps():
             conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, on_sig_inv)
 
         paths = []
-        for _ in range(7):
+        for _ in range(8):
             p = conn.call_sync(
                 "org.freedesktop.IBus.Bopomola", "/org/freedesktop/IBus/Factory",
                 "org.freedesktop.IBus.Factory", "CreateEngine",
@@ -2527,10 +2547,13 @@ def notready_buf_steps():
         # Positive control (object 6): hk4g4 + Return without invalidation.
         t_first = time.monotonic()
         ctrl_handled = [dbus_press(conn, paths[6], k) for k in list(HK4G4) + ["Return"]]
+        # Two Enters in one replay (object 7).
+        twice_handled = [dbus_press(conn, paths[7], k) for k in (list(HK4G4) + ["Return"]) * 2]
 
         ctrl_committed = wait_for(lambda: commits_by_path.get(paths[6]) == ["測試"], 20)
         _note_ttl_gap("NotReady invalidation control", t_first, time.monotonic(), int(NOTREADY_TEST_TTL_MS))
         elapsed_s = time.monotonic() - t_spawn
+        wait_for(lambda: commits_by_path.get(paths[7]), 5)
         pump(0.5)
         leaked = {i: sig_log.get(paths[i], []) for i in range(6) if sig_log.get(paths[i])}
         ready_ms = _ready_ms_from_stderr(err, restarted=0)
@@ -2540,6 +2563,10 @@ def notready_buf_steps():
               and ctrl_handled == [True] * 6 and ctrl_committed and not leaked
               and bool(ready_ms) and elapsed_s >= 1.0 and not _stderr_has_typed_text(err),
               repr((joined, buf_ok, inv_ctrl_c, inv_ctrl_alt_g, inv_alt_l, ctrl_handled, ctrl_committed, leaked, ready_ms, round(elapsed_s, 3))))
+
+        # docs/spec/linux.md §4: one replay, one CommitText; under text-input-v3 a second one may replace the first.
+        check("NotReady replay of hk4g4 Return hk4g4 Return: exactly one CommitText with both texts",
+              twice_handled == [True] * 12 and commits_by_path.get(paths[7]) == ["測試測試"], repr((twice_handled, commits_by_path.get(paths[7]))))
 
         # The models are loaded now: each event ends the composition in the core (docs/spec/privacy.md §5.2), so what is typed next does not follow it.
         p = paths[6]
