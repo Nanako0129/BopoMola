@@ -238,7 +238,7 @@ final class UserWordsModelTests: XCTestCase {
     /// With marking on, as the table of the empty list in docs/spec/user-words.md §6.3 has it, with Return for Enter; the others are macOS's own
     /// (docs/spec/macos-shell.md §9.3), as words are added right above this list.
     private static let howToAdd: [UserWordsModel.Marking: String] = [
-        .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。",
+        .on: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Return 加入。",
         .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「圈選加詞」後，組字時也能圈選加入。",
         .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。",
     ]

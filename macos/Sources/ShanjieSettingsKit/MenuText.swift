@@ -140,7 +140,7 @@ public enum UserWordsText {
     /// With how to add one after it.
     public static func none(_ marking: UserWordsModel.Marking) -> String {
         switch marking {
-        case .on: "還沒有自訂詞。組字時按住 Shift 用 ← → 圈選，再按 Return 加入。"
+        case .on: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案；組字時也能按住 Shift 用 ← → 圈選，再按 Return 加入。"
         case .off: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。\n打開「\(self.marking)」後，組字時也能圈選加入。"
         case .notInThisLayout: "還沒有自訂詞。請在上面輸入詞和注音，或匯入檔案。"
         }

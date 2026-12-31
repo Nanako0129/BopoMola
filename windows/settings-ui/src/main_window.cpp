@@ -1587,7 +1587,7 @@ mux::UIElement MainWindow::BuildPage0General() {
                 return std::nullopt;
             }
             const bool isPinyin = (s.layout == 2 || s.layout == 3);
-            const uint8_t next = (isPinyin && idx == 2) ? 3u : (idx == 1 ? 1u : 0u);
+            const uint8_t next = static_cast<uint8_t>((isPinyin && idx == 2) ? 3 : (idx == 1 ? 1 : 0));
             if (!sj_settings_write_dword("PunctLayout", next)) {
                 return (isPinyin && s.punct_layout == 3) ? 2 : (s.punct_layout == 1 ? 1 : 0);
             }

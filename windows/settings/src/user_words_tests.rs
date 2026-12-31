@@ -1735,3 +1735,27 @@ fn any_order_of_events() {
     }
     assert!(removals > 5_000 && told > 1_000 && left > 200, "{removals} {told} {left}");
 }
+
+#[test]
+fn message_is_error_tracks_say_validation_tell_and_unsay_without_blocking_leave() {
+    let mut f = Fake::new(&["一心"]);
+    let mut m = opened(&mut f);
+    assert!(!m.message_is_error());
+
+    // Validation error in add() sets message_is_error without setting unread (so leave() still succeeds).
+    m.add(&[], &[]);
+    assert_eq!(m.message(), Some(TYPE_BOTH));
+    assert!(m.message_is_error());
+    assert!(m.leave(), "validation error must not block leaving the page");
+
+    // Re-open, trigger an operation failure via say(), verify message_is_error is true, then clear on tell() and unsay().
+    m = opened(&mut f);
+    m.say(REMOVE_FAILED);
+    assert!(m.message_is_error());
+    m.tell(CLEARED);
+    assert!(!m.message_is_error());
+    m.say(REMOVE_FAILED);
+    assert!(m.message_is_error());
+    m.unsay();
+    assert!(!m.message_is_error());
+}
