@@ -216,6 +216,11 @@ final class ClientAdapter: TextClient {
 final class PanelWindow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    /// docs/spec/macos-shell.md §8.8: false takes the window and what is in it out of the accessibility tree. The candidate panel's cells
+    /// are switched off as well (`CandidateCells.update`): a lookup by screen position asks the views, not the window's children.
+    var accessible = true
+    override func isAccessibilityElement() -> Bool { accessible && super.isAccessibilityElement() }
+    override func accessibilityChildren() -> [Any]? { accessible ? super.accessibilityChildren() : [] }
 }
 
 /// Collapsed frame for hidden borderless panels so backing buffers shrink without inflating never-shown `0×0` windows.
@@ -355,10 +360,20 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// Grid cells that stay in place while the grid collapses (cv.mov: the lower rows are cut off by the
     /// shrinking window rather than vanishing); removed when the collapse ends or is replaced.
     private var leaving: [CandidateCell] = []
+    /// VoiceOver hears the selected candidate from here (docs/spec/macos-shell.md §8.8).
+    private let announcements: SelectionAnnouncements
 
-    init() {
-        window = PanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                             backing: .buffered, defer: true)
+    /// `isSecureInput`: IsSecureEventInputEnabled in the app. Without it nothing is ever announced.
+    init(isSecureInput: @escaping () -> Bool = { true }) {
+        let window = PanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: true)
+        self.window = window
+        announcements = SelectionAnnouncements(
+            isVoiceOverEnabled: { NSWorkspace.shared.isVoiceOverEnabled }, isSecureInput: isSecureInput, isVisible: { window.isVisible },
+            post: { text in
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            })
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -420,7 +435,7 @@ final class CandidatePanelAdapter: CandidatePanel {
     private func showVertical(_ candidates: [String], notes: [String?], selected: Int, first: Int, total: Int,
                               kind: Int, keys: Int, lineRect: NSRect?, numbered: Bool = true) {
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: 0, renumber: true,
-                                    numbered: numbered, keys: keys)
+                                    numbered: numbered, keys: keys, accessible: window.accessible)
         let cells = update.cells
         // The size comes from the cells that exist now (reused ones keep their measured width), so nothing is measured twice.
         let plan = VerticalLayout.plan(previous: shownPlan, kind: kind, count: candidates.count, total: total,
@@ -528,12 +543,14 @@ final class CandidatePanelAdapter: CandidatePanel {
     func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, keys: 0, lineRect: lineRect,
                appearance: appearance, glassTint: glassTint, level: level, hint: true)
+        announcements.shown(candidates: [text], notes: [nil], selected: -1, columns: 0, first: 0, keys: 0, hint: true)
     }
 
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, keys: Int,
               lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical, keys: keys,
                lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
+        announcements.shown(candidates: candidates, notes: notes, selected: selected, columns: columns, first: first, keys: keys, hint: false)
     }
 
     /// docs/spec/macos-shell.md §8.3: the client gave its line only after the panel was shown. Only the position changes, not the content.
@@ -550,6 +567,8 @@ final class CandidatePanelAdapter: CandidatePanel {
                         keys: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
         let hintChanged = hintShown != hint
         hintShown = hint
+        // Before the window is ordered in: VoiceOver went into the prediction row's window as soon as it appeared, in the middle of typing.
+        window.accessible = SelectionAnnouncer.isActive(selected: selected, hint: hint)
         // Setting the level re-sorts the window among the others, so only a change is written (the glass glow flickers on a reorder).
         if window.level.rawValue != level { window.level = NSWindow.Level(rawValue: level) }
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
@@ -577,7 +596,7 @@ final class CandidatePanelAdapter: CandidatePanel {
         let targets: [NSPoint]
         let oldCells = cellSet.cells
         let update = cellSet.update(candidates: candidates, notes: notes, selected: selected, first: first, columns: columns,
-                                    numbered: !hint, keys: keys)
+                                    numbered: !hint, keys: keys, accessible: window.accessible)
         let newCells = update.cells
         // Only the selection moved: keep the cells, change which one is selected and which
         // row shows numbers. The glass's content view is never replaced either way.
@@ -733,6 +752,7 @@ final class CandidatePanelAdapter: CandidatePanel {
     }
 
     func hide() {
+        announcements.hidden()
         // A running expand animation would keep moving the window after it is ordered out and show it
         // at its animated frame next time; end it first.
         if animating { settle(frame: shownFrame) }
@@ -745,6 +765,7 @@ final class CandidatePanelAdapter: CandidatePanel {
 
     func trimIfHidden() {
         guard !window.isVisible && !animating else { return }
+        announcements.hidden()
         resetContent()
         shownPlan = nil
         hintShown = false

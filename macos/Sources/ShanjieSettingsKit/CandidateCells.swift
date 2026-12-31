@@ -31,8 +31,9 @@ public enum CellMetrics {
     /// docs/spec/keys-and-composition.md §4.1.6: the labels when the core's `candidate_keys` is 1. Upper case, as on the key caps; a lower-case
     /// g or j is hard to read at 9 pt.
     static let letterLabels = ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
-    /// The label of the numbered cell `slot` (0 is the first) for the core's `candidate_keys`.
-    static func label(_ slot: Int, keys: Int) -> String {
+    /// The label of the numbered cell `slot` (0 is the first) for the core's `candidate_keys`; also what VoiceOver is told
+    /// (`SelectionAnnouncer` in ShanjieKit).
+    public static func label(_ slot: Int, keys: Int) -> String {
         keys == 1 && letterLabels.indices.contains(slot) ? letterLabels[slot] : String(slot + 1)
     }
 }
@@ -212,8 +213,9 @@ public final class CandidateCells {
     /// `numbered` false (the English-run hint, docs/spec/english-mixed.md §4.6): the cells have no number at all, so no room is kept
     /// for one either (an empty number text, and no fixed slot).
     /// `keys`: the core's `candidate_keys`, which labels the numbered cells (`CellMetrics.label`).
+    /// `accessible` false keeps every cell, new or reused, out of the accessibility tree (docs/spec/macos-shell.md §8.8).
     public func update(candidates: [String], notes: [String?], selected: Int, first newFirst: Int, columns newColumns: Int,
-                       renumber: Bool = false, numbered: Bool = true, keys: Int = 0) -> Update {
+                       renumber: Bool = false, numbered: Bool = true, keys: Int = 0, accessible: Bool = true) -> Update {
         let grid = newColumns > 0
         let selectedRow = grid ? selected / newColumns : 0
         // Candidate at global index g sat at old position g - first.
@@ -252,6 +254,7 @@ public final class CandidateCells {
                 reused.append(false)
             }
         }
+        for cell in next where cell.isAccessibilityElement() != accessible { cell.setAccessibilityElement(accessible) }
         let removed = cells.filter { !kept.contains(ObjectIdentifier($0)) }
         cells = next
         columns = newColumns

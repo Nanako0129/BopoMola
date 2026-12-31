@@ -570,7 +570,7 @@ func runServer() -> Never {
     Timing.start()
 #endif
     // docs/spec/macos-shell.md §2.2: the engine is built after the IMK server exists.
-    let panel = CandidatePanelAdapter()
+    let panel = CandidatePanelAdapter(isSecureInput: { IsSecureEventInputEnabled() })
     let shiftHint = ShiftHintAdapter()
     let englishNotice = EnglishNoticeAdapter()
     let backupFlag = QueueBackupFlag()
