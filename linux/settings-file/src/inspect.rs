@@ -394,15 +394,32 @@ mod tests {
         }
     }
 
-    fn spawn_inspect_mock(listener: UnixListener, flags: u8, word: &'static str, expect_query: bool) -> std::thread::JoinHandle<usize> {
+    fn spawn_inspect_mock(
+        listener: UnixListener,
+        flags: u8,
+        user_words_state: u8,
+        word: &'static str,
+        expect_query: bool,
+    ) -> std::thread::JoinHandle<usize> {
+        use shanjie_win_proto::user_words::{Status, UserWords};
         std::thread::spawn(move || {
             let mut queries = 0usize;
-            // Connection 1: probe Hello -> Welcome
+            // Connection 1: probe Hello -> Welcome, then ListUserWords(0, 0) -> UserWords(status).
             let (mut s, _) = listener.accept().unwrap();
             let (seq, m) = read_wire(&mut s).unwrap();
             assert!(matches!(m, ClientMsg::Hello { .. }));
             let cfg = ClientConfig { learning_status_flags: flags, ..ClientConfig::default() };
             send_wire(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: cfg });
+            let (seq_p, m_p) = read_wire(&mut s).unwrap();
+            assert!(matches!(m_p, ClientMsg::ListUserWords { offset: 0, limit: 0 }));
+            send_wire(
+                &mut s,
+                seq_p,
+                &ServerMsg::UserWords(UserWords {
+                    status: Status { state: user_words_state, ..Status::default() },
+                    items: Vec::new(),
+                }),
+            );
             drop(s);
             if expect_query {
                 let (mut s, _) = listener.accept().unwrap();
@@ -422,15 +439,16 @@ mod tests {
 
     #[test]
     fn dual_socket_prefers_lock_holder_and_falls_back_when_none_holds_lock() {
+        use shanjie_win_proto::user_words::{STATE_CLOSED, STATE_READY};
         // SAFETY: no preconditions.
         let uid = unsafe { libc::geteuid() };
 
-        // Case 1: ibus.sock is memory-only (UNAVAILABLE), engine.sock holds lock -> prefers engine.sock.
+        // Case 1: ibus.sock is STATE_CLOSED (no lock), engine.sock holds lock (STATE_READY) -> prefers engine.sock.
         let rt1 = scratch("holder");
         let l_ibus = bind_sock(&rt1, "ibus.sock");
         let l_eng = bind_sock(&rt1, "engine.sock");
-        let t_ibus = spawn_inspect_mock(l_ibus, LEARNING_STATUS_UNAVAILABLE, "舊詞", false);
-        let t_eng = spawn_inspect_mock(l_eng, 0, "閱心", true);
+        let t_ibus = spawn_inspect_mock(l_ibus, LEARNING_STATUS_UNAVAILABLE, STATE_CLOSED, "舊詞", false);
+        let t_eng = spawn_inspect_mock(l_eng, 0, STATE_READY, "閱心", true);
         let env = Env::new(Some(rt1.as_os_str()), None, None, uid);
         let mut ins = Inspector::new();
         let job = ins.ask("ㄩㄝˋ ㄒㄧㄣ", "前文測試").unwrap();
@@ -446,10 +464,10 @@ mod tests {
         assert_eq!(&*ins.detail(0, 0).unwrap(), "分數 -1.10　原始分數 -5.25　記憶強度 0.75　上次使用 2026-12-30");
         std::fs::remove_dir_all(&rt1).unwrap();
 
-        // Case 2: only ibus.sock runs and is memory-only -> falls back to it and surfaces learning_unavailable notice.
+        // Case 2: only ibus.sock runs and is memory-only (STATE_CLOSED) -> falls back to it and surfaces learning_unavailable notice.
         let rt2 = scratch("fallback");
         let l_ibus = bind_sock(&rt2, "ibus.sock");
-        let t_ibus = spawn_inspect_mock(l_ibus, LEARNING_STATUS_UNAVAILABLE, "閱心", true);
+        let t_ibus = spawn_inspect_mock(l_ibus, LEARNING_STATUS_UNAVAILABLE, STATE_CLOSED, "閱心", true);
         let env2 = Env::new(Some(rt2.as_os_str()), None, None, uid);
         let job2 = ins.ask("閱心", "").unwrap();
         assert!(ins.take(job2.run(&env2)));
@@ -460,7 +478,7 @@ mod tests {
         // Case 3: ibus.sock healthy, engine.sock is an unsafe symlink -> fail closed!
         let rt3 = scratch("unsafe");
         let l_ibus = bind_sock(&rt3, "ibus.sock");
-        let t_ibus = spawn_inspect_mock(l_ibus, 0, "閱心", false);
+        let t_ibus = spawn_inspect_mock(l_ibus, 0, STATE_READY, "閱心", false);
         std::os::unix::fs::symlink("/nonexistent", rt3.join("bopomola").join("engine.sock")).unwrap();
         let env3 = Env::new(Some(rt3.as_os_str()), None, None, uid);
         let job3 = ins.ask("閱心", "").unwrap();

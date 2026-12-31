@@ -260,42 +260,34 @@ impl Env {
         }
     }
 
-    /// Probes `SOCKETS` (`ibus.sock`, `engine.sock`) preferring the `engine.lock` holder
-    /// (`Welcome.config.learning_status_flags & LEARNING_STATUS_UNAVAILABLE == 0`), falling back to
-    /// another ready engine only if none holds the lock, and failing closed on `IpcError::UnsafeRuntime`.
+    /// Probes `SOCKETS` (`ibus.sock`, `engine.sock`) via `ListUserWords(0, 0)` preferring the
+    /// `engine.lock` holder (`status.state != STATE_CLOSED`, which stays non-closed even when the
+    /// learning file failed to open while user words opened independently), falling back to the
+    /// first reachable engine only if none holds the lock, and failing closed on `Miss::Unsafe`.
     pub(crate) fn inspect(&self, query: &[u8], left_ctx: &[u8]) -> Result<Zeroed<InspectReadingResult>, InspectMiss> {
         if self.root {
             return Err(InspectMiss::NoAnswer);
         }
-        let mut holder: Option<(usize, SocketIdentity)> = None;
-        let mut fallback: Option<(usize, SocketIdentity)> = None;
+        let mut holder: Option<Engine> = None;
+        let mut fallback: Option<Engine> = None;
         let mut missed = false;
         for idx in 0..SOCKETS.len() {
-            match ipc::connect_socket(self.runtime_dir.as_deref(), self.uid, self.wait, idx) {
-                Err(ipc::IpcError::UnsafeRuntime) => return Err(InspectMiss::NoAnswer),
-                Err(ipc::IpcError::Protocol) => missed = true,
-                Ok(None) => {}
-                Ok(Some(live)) => match ipc::hello(live.fd.as_raw_fd(), live.deadline) {
-                    Ok(HelloReply::Welcome(cfg)) => {
-                        if cfg.learning_status_flags & shanjie_win_proto::LEARNING_STATUS_UNAVAILABLE == 0 {
-                            holder = holder.or(Some((idx, live.ident)));
-                        } else {
-                            fallback = fallback.or(Some((idx, live.ident)));
-                        }
-                    }
-                    Ok(HelloReply::NotReady) | Err(ipc::IpcError::Protocol) => missed = true,
-                    Err(ipc::IpcError::UnsafeRuntime) => return Err(InspectMiss::NoAnswer),
-                },
+            match self.page(idx, None, 0, 0) {
+                Ok((engine, w)) if w.status.state != STATE_CLOSED => holder = holder.or(Some(engine)),
+                Ok((engine, _)) => fallback = fallback.or(Some(engine)),
+                Err(Miss::Unsafe) => return Err(InspectMiss::NoAnswer),
+                Err(Miss::Gone) => {}
+                Err(Miss::NotAsked | Miss::NoAnswer) => missed = true,
             }
         }
-        let Some((idx, ident)) = holder.or(fallback) else {
+        let Some(engine) = holder.or(fallback) else {
             return Err(if missed { InspectMiss::NoAnswer } else { InspectMiss::NotRunning });
         };
         let msg = Zeroed::new(ClientMsg::InspectReading {
             query: query.to_vec(),
             left_ctx: left_ctx.to_vec(),
         });
-        match self.ask(idx, Some(ident), &msg) {
+        match self.ask(engine.idx, Some(engine.id), &msg) {
             Ok((_, mut a)) => match &mut *a {
                 ServerMsg::InspectReadingResult(r) => Ok(Zeroed::new(std::mem::take(r))),
                 _ => Err(InspectMiss::NoAnswer),
@@ -1445,6 +1437,58 @@ impl Subpage {
     pub fn left(&mut self) -> bool {
         self.leaving = false;
         std::mem::take(&mut self.wanted)
+    }
+}
+
+/// Shared subpage transition guard across all subpages hosted by one `AdwPreferencesWindow`.
+/// Ensures neither subpage calls `present_subpage` while another subpage is open or still sliding out,
+/// and remembers the most recently requested subpage to open once the leaving page detaches.
+pub struct SubpageSlot<K: Copy + Eq> {
+    active: Option<K>,
+    leaving: Option<K>,
+    wanted: Option<K>,
+}
+
+impl<K: Copy + Eq> Default for SubpageSlot<K> {
+    fn default() -> Self {
+        Self { active: None, leaving: None, wanted: None }
+    }
+}
+
+impl<K: Copy + Eq> SubpageSlot<K> {
+    /// Returns `true` iff `kind` may be presented right now. While a previous subpage is sliding out,
+    /// records `kind` as the deferred target to open on `left()`.
+    pub fn open(&mut self, kind: K) -> bool {
+        if self.leaving.is_some() {
+            self.wanted = Some(kind);
+            return false;
+        }
+        if self.active.is_some() {
+            return false;
+        }
+        self.active = Some(kind);
+        true
+    }
+
+    /// Marks `kind` as closing / sliding out.
+    pub fn close(&mut self, kind: K) {
+        if self.active == Some(kind) {
+            self.active = None;
+            self.leaving = Some(kind);
+        }
+    }
+
+    /// Called when `kind`'s root detaches from the window (`root == None`).
+    /// Returns the deferred subpage to open (if any) once the closing transition completes.
+    pub fn left(&mut self, kind: K) -> Option<K> {
+        if self.leaving == Some(kind) {
+            self.leaving = None;
+            return self.wanted.take();
+        }
+        if self.active == Some(kind) {
+            self.active = None;
+        }
+        None
     }
 }
 

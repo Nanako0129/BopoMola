@@ -530,8 +530,50 @@ struct Ctx {
     diag_dialog: RefCell<Option<gtk::Window>>,
     /// Top status row on the `選字記憶` page updated asynchronously by `refresh_learning_status`.
     status_row: RefCell<Option<adw::ActionRow>>,
+    /// Shared subpage transition guard coordinating `自訂詞` and `詞彙排序查詢` on `win`.
+    subpages: Rc<Subpages>,
     refresh: RefCell<Vec<Refresh>>,
     monitor: RefCell<Option<gio::FileMonitor>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubpageKind {
+    UserWords,
+    Inspect,
+}
+
+#[derive(Default)]
+pub(crate) struct Subpages {
+    slot: RefCell<sf::user_words::SubpageSlot<SubpageKind>>,
+    openers: RefCell<Vec<(SubpageKind, Rc<dyn Fn()>)>>,
+}
+
+impl Subpages {
+    pub(crate) fn register(&self, kind: SubpageKind, open: impl Fn() + 'static) {
+        self.openers.borrow_mut().push((kind, Rc::new(open)));
+    }
+
+    pub(crate) fn try_open(&self, kind: SubpageKind) -> bool {
+        self.slot.borrow_mut().open(kind)
+    }
+
+    pub(crate) fn close(&self, kind: SubpageKind) {
+        self.slot.borrow_mut().close(kind);
+    }
+
+    pub(crate) fn left(self: &Rc<Self>, kind: SubpageKind) {
+        if let Some(next) = self.slot.borrow_mut().left(kind) {
+            let me = self.clone();
+            glib::idle_add_local_once(move || me.dispatch(next));
+        }
+    }
+
+    fn dispatch(&self, kind: SubpageKind) {
+        let opener = self.openers.borrow().iter().find(|(k, _)| *k == kind).map(|(_, f)| f.clone());
+        if let Some(f) = opener {
+            f();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -892,6 +934,7 @@ fn build(app: &adw::Application) {
         clear_dialog: RefCell::new(None),
         diag_dialog: RefCell::new(None),
         status_row: RefCell::new(None),
+        subpages: Rc::default(),
         refresh: RefCell::new(Vec::new()),
         monitor: RefCell::new(None),
     });

@@ -1820,6 +1820,153 @@ fn the_page_is_opened_again_when_the_old_one_is_off_the_window() {
     assert!(!s.left());
 }
 
+#[test]
+fn subpage_slot_defers_cross_subpage_open_until_old_page_leaves() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Kind {
+        UserWords,
+        Inspect,
+    }
+    let mut slot = SubpageSlot::<Kind>::default();
+    assert!(slot.open(Kind::UserWords));
+    // Cannot open another subpage while UserWords is active.
+    assert!(!slot.open(Kind::Inspect));
+    // UserWords starts sliding out; clicking Inspect defers it rather than presenting immediately.
+    slot.close(Kind::UserWords);
+    assert!(!slot.open(Kind::Inspect));
+    // Spurious `left` for the non-leaving kind changes nothing.
+    assert_eq!(slot.left(Kind::Inspect), None);
+    // When UserWords finishes leaving, Inspect is returned as the deferred target.
+    assert_eq!(slot.left(Kind::UserWords), Some(Kind::Inspect));
+    assert!(slot.open(Kind::Inspect));
+    // Reverse direction: Inspect closes, UserWords requested during slide-out opens after Inspect leaves.
+    slot.close(Kind::Inspect);
+    assert!(!slot.open(Kind::UserWords));
+    assert_eq!(slot.left(Kind::Inspect), Some(Kind::UserWords));
+    assert!(slot.open(Kind::UserWords));
+    // Same-page rapid re-open and latest-click-wins while leaving.
+    slot.close(Kind::UserWords);
+    assert!(!slot.open(Kind::UserWords));
+    assert!(!slot.open(Kind::Inspect));
+    assert_eq!(slot.left(Kind::UserWords), Some(Kind::Inspect));
+    // Direct window close without `close()` clears active without returning a deferred open.
+    assert!(slot.open(Kind::Inspect));
+    assert_eq!(slot.left(Kind::Inspect), None);
+    assert!(slot.open(Kind::UserWords));
+}
+
+#[test]
+fn inspect_prefers_user_words_holder_even_when_learning_unavailable() {
+    use shanjie_win_proto::inspect::{InspectCandidate, InspectGroup, InspectReadingResult, CTX_NONE, DONE, SRC_BASE};
+
+    fn spawn_inspect_mock(path: PathBuf, user_words_state: u8, tag: &'static str) -> (Arc<AtomicBool>, JoinHandle<()>) {
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let Some((seq, msg)) = read_client_msg(&mut s) else { continue };
+                        let mut cfg = ClientConfig::default();
+                        // Both sockets report learning unavailable (e.g., lock holder failed learning_open).
+                        cfg.learning_status_flags = proto::LEARNING_STATUS_UNAVAILABLE;
+                        if matches!(msg, ClientMsg::Hello { .. }) {
+                            write_server_msg(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: cfg });
+                        } else {
+                            continue;
+                        }
+                        let Some((seq2, msg2)) = read_client_msg(&mut s) else { continue };
+                        let reply = match msg2 {
+                            ClientMsg::ListUserWords { .. } => ServerMsg::UserWords(UserWords {
+                                status: Status { state: user_words_state, ..Status::default() },
+                                items: Vec::new(),
+                            }),
+                            ClientMsg::InspectReading { .. } => ServerMsg::InspectReadingResult(InspectReadingResult {
+                                code: DONE,
+                                learning_read: true,
+                                learning_unavailable: true,
+                                truncated: false,
+                                groups: vec![InspectGroup {
+                                    reading: w(tag),
+                                    candidates: vec![InspectCandidate {
+                                        word: w(tag),
+                                        rank: 1,
+                                        source: SRC_BASE,
+                                        rule_flags: 0,
+                                        context_match: CTX_NONE,
+                                        base_score: -1.0,
+                                        effective_score: -1.0,
+                                        learned_weight: 0.0,
+                                        last_used_day: 0,
+                                    }],
+                                }],
+                            }),
+                            _ => continue,
+                        };
+                        write_server_msg(&mut s, seq2, &reply);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (stop, handle)
+    }
+
+    fn read_client_msg(s: &mut UnixStream) -> Option<(u64, ClientMsg)> {
+        let mut len_b = [0u8; 4];
+        s.read_exact(&mut len_b).ok()?;
+        let len = u32::from_le_bytes(len_b) as usize;
+        let mut buf = vec![0u8; len];
+        buf[..4].copy_from_slice(&len_b);
+        s.read_exact(&mut buf[4..]).ok()?;
+        proto::decode_client(&buf)
+    }
+
+    fn write_server_msg(s: &mut UnixStream, seq: u64, m: &ServerMsg) {
+        let f = proto::encode_server(seq, m).unwrap();
+        let _ = s.write_all(&f);
+    }
+
+    // 1. ibus.sock (index 0) is STATE_CLOSED; engine.sock (index 1) holds user words (STATE_READY),
+    //    even though BOTH report LEARNING_STATUS_UNAVAILABLE. `inspect` must choose engine.sock.
+    let dir = scratch("inspect-holder");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_dir = dir.join("bopomola");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (s0, h0) = spawn_inspect_mock(sock_dir.join("ibus.sock"), STATE_CLOSED, "from-ibus");
+    let (s1, h1) = spawn_inspect_mock(sock_dir.join("engine.sock"), STATE_READY, "from-holder");
+    let env = Env::new(Some(dir.as_os_str()), None, None, euid());
+    let res = env.inspect("測試".as_bytes(), b"").expect("inspect succeeds");
+    assert_eq!(res.groups[0].reading, w("from-holder"));
+    s0.store(true, Ordering::Relaxed);
+    s1.store(true, Ordering::Relaxed);
+    let _ = h0.join();
+    let _ = h1.join();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. When NO socket holds the lock (only STATE_CLOSED reachable), fallback still answers.
+    let dir2 = scratch("inspect-fallback");
+    std::fs::set_permissions(&dir2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_dir2 = dir2.join("bopomola");
+    std::fs::create_dir_all(&sock_dir2).unwrap();
+    std::fs::set_permissions(&sock_dir2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (s2, h2) = spawn_inspect_mock(sock_dir2.join("ibus.sock"), STATE_CLOSED, "from-fallback");
+    let env2 = Env::new(Some(dir2.as_os_str()), None, None, euid());
+    let res2 = env2.inspect("測試".as_bytes(), b"").expect("fallback succeeds");
+    assert_eq!(res2.groups[0].reading, w("from-fallback"));
+    s2.store(true, Ordering::Relaxed);
+    let _ = h2.join();
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
 // ---- the texts ----
 
 const SPEC: &str = include_str!("../../../docs/spec/user-words.md");

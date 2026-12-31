@@ -16,20 +16,30 @@ use shanjie_win_proto::reading_keys::Press;
 pub fn attach_direct_bopomofo(entry: &gtk::Entry, active: impl Fn() -> Option<u8> + 'static) {
     let ctl = gtk::EventControllerKey::new();
     ctl.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let target = entry.clone();
-    ctl.connect_key_pressed(move |_, _keyval, keycode, state| {
+    let target = entry.downgrade();
+    ctl.connect_key_pressed(move |ctl, _keyval, keycode, state| {
+        let Some(target) = target.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let Some(layout) = active() else {
             return glib::Propagation::Proceed;
         };
+        // AltGr / ISO_Level3_Shift (and higher XKB shift levels) does not set ALT_MASK on GTK 4 / Wayland;
+        // check `GdkKeyEvent::level() >= 2` (available since GTK 4.0) so AltGr chords pass through untouched.
+        let altgr = ctl
+            .current_event()
+            .and_then(|ev| ev.downcast::<gdk::KeyEvent>().ok())
+            .is_some_and(|ke| ke.level() >= 2);
         let mods = KeyMods {
             shift: state.contains(gdk::ModifierType::SHIFT_MASK),
-            other: state.intersects(
-                gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::ALT_MASK
-                    | gdk::ModifierType::SUPER_MASK
-                    | gdk::ModifierType::HYPER_MASK
-                    | gdk::ModifierType::META_MASK,
-            ),
+            other: altgr
+                || state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK
+                        | gdk::ModifierType::HYPER_MASK
+                        | gdk::ModifierType::META_MASK,
+                ),
         };
         let current = target.text();
         let start = match target.selection_bounds() {

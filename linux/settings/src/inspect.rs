@@ -5,10 +5,10 @@
 //! All dynamic text placed in `adw::ActionRow` titles/subtitles is Pango-escaped via [`esc`].
 //! Uses ONLY GTK 4.6 (`v4_6`) and libadwaita 1.1 (`v1_1`) APIs.
 
-use super::{esc, info_button, reading_keys, Ctx};
+use super::{esc, info_button, reading_keys, Ctx, SubpageKind, Subpages};
 use adw::prelude::*;
 use bopomola_settings_file::inspect::{text, InspectJob, InspectReply, Inspector};
-use bopomola_settings_file::user_words::{Env, Subpage};
+use bopomola_settings_file::user_words::Env;
 use gtk::{gio, glib};
 use shanjie_win_proto::reading_keys::offered;
 use shanjie_win_proto::settings::Settings;
@@ -25,7 +25,7 @@ struct Ui {
     settings: RefCell<Settings>,
     row: adw::ActionRow,
     page: RefCell<Option<Page>>,
-    subpage: RefCell<Subpage>,
+    subpages: Rc<Subpages>,
 }
 
 #[derive(Clone)]
@@ -43,7 +43,7 @@ struct Page {
 
 /// First-level row on the `選字記憶` page (`詞彙排序查詢`).
 pub fn row(cx: &Ctx) -> adw::ActionRow {
-    let ui = pages(&cx.win);
+    let ui = pages(&cx.win, &cx.subpages);
     let me = ui.clone();
     cx.on_refresh(move |s| {
         me.settings.replace(s.base.clone());
@@ -52,7 +52,7 @@ pub fn row(cx: &Ctx) -> adw::ActionRow {
     ui.row.clone()
 }
 
-fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
+fn pages(win: &adw::PreferencesWindow, subpages: &Rc<Subpages>) -> Rc<Ui> {
     let row = Ctx::row(text::ROW_TITLE);
     let open_btn = gtk::Button::with_label(text::OPEN_BTN);
     open_btn.set_valign(gtk::Align::Center);
@@ -63,7 +63,13 @@ fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
         settings: RefCell::default(),
         row,
         page: RefCell::default(),
-        subpage: RefCell::default(),
+        subpages: subpages.clone(),
+    });
+    let weak = Rc::downgrade(&ui);
+    subpages.register(SubpageKind::Inspect, move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.open();
+        }
     });
     let me = ui.clone();
     open_btn.connect_clicked(move |_| me.open());
@@ -90,15 +96,14 @@ fn wrapped_label() -> gtk::Label {
 
 impl Ui {
     fn open(self: &Rc<Self>) {
-        if self.page.borrow().is_some() || !self.subpage.borrow_mut().open() {
+        if self.page.borrow().is_some() || !self.subpages.try_open(SubpageKind::Inspect) {
             return;
         }
         let (page, root) = self.build();
-        let me = self.clone();
+        let subpages = self.subpages.clone();
         root.connect_root_notify(move |r| {
-            if r.root().is_none() && me.subpage.borrow_mut().left() {
-                let me = me.clone();
-                glib::idle_add_local_once(move || me.open());
+            if r.root().is_none() {
+                subpages.left(SubpageKind::Inspect);
             }
         });
         self.page.replace(Some(page.clone()));
@@ -111,7 +116,7 @@ impl Ui {
     fn close(self: &Rc<Self>) {
         self.inspector.borrow_mut().clear();
         self.page.replace(None);
-        self.subpage.borrow_mut().close();
+        self.subpages.close(SubpageKind::Inspect);
         self.win.close_subpage();
     }
 

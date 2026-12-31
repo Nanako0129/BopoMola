@@ -7,11 +7,11 @@
 //! titles/subtitles is Pango-escaped via [`esc`].
 //! The words are in GTK's labels while the page is open, and GTK does not zero them when it goes.
 
-use super::{deletion_dialog, esc, info_button, reading_keys, Ctx};
+use super::{deletion_dialog, esc, info_button, reading_keys, Ctx, SubpageKind, Subpages};
 use adw::prelude::*;
 use bopomola_settings_file::reading_fill::{self, Fill, FillReply};
 use bopomola_settings_file::user_words::{
-    self as words, text, Buttons, Click, Done, DoubleClick, Env, Exit, Focus, Job, Keyboard, Model, On, Pressed, Presses, Question, Subpage, Word,
+    self as words, text, Buttons, Click, Done, DoubleClick, Env, Exit, Focus, Job, Keyboard, Model, On, Pressed, Presses, Question, Word,
 };
 use gtk::{gdk, gio, glib};
 use shanjie_win_proto::reading_keys::offered;
@@ -41,7 +41,7 @@ struct Ui {
     /// On the first level.
     row: adw::ActionRow,
     page: RefCell<Option<Page>>,
-    subpage: RefCell<Subpage>,
+    subpages: Rc<Subpages>,
     /// Kept until it is answered.
     #[allow(deprecated)]
     dialog: RefCell<Option<gtk::MessageDialog>>,
@@ -95,7 +95,7 @@ struct ImportDialog {
 
 /// The row for the first level. The window asks for the number of words when it comes to the front, and does not close before a change has its result.
 pub fn row(cx: &Ctx) -> adw::ActionRow {
-    let ui = pages(&cx.win);
+    let ui = pages(&cx.win, &cx.subpages);
     let me = ui.clone();
     cx.on_refresh(move |s| {
         me.settings.replace(s.base.clone());
@@ -105,7 +105,7 @@ pub fn row(cx: &Ctx) -> adw::ActionRow {
 }
 
 /// The window keeps both pages.
-fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
+fn pages(win: &adw::PreferencesWindow, subpages: &Rc<Subpages>) -> Rc<Ui> {
     let row = Ctx::row(text::TITLE);
     let manage = gtk::Button::with_label(text::MANAGE);
     manage.set_valign(gtk::Align::Center);
@@ -121,10 +121,16 @@ fn pages(win: &adw::PreferencesWindow) -> Rc<Ui> {
         word_composing: Cell::new(false),
         row,
         page: RefCell::default(),
-        subpage: RefCell::default(),
+        subpages: subpages.clone(),
         dialog: RefCell::default(),
         chooser: RefCell::default(),
         import_dlg: RefCell::default(),
+    });
+    let weak = Rc::downgrade(&ui);
+    subpages.register(SubpageKind::UserWords, move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.open();
+        }
     });
     let me = ui.clone();
     manage.connect_clicked(move |_| me.open());
@@ -233,7 +239,7 @@ impl Ui {
                 self.reset_fill();
                 self.close_import_overlays();
                 self.page.replace(None);
-                self.subpage.borrow_mut().close();
+                self.subpages.close(SubpageKind::UserWords);
                 self.win.close_subpage();
             }
             Some(Exit::Close) => {
@@ -582,12 +588,14 @@ impl Ui {
         {
             let me = self.clone();
             let sync = syncing.clone();
-            let fmt_dd = format.clone();
-            let col_dd = col_order.clone();
-            format.connect_selected_notify(move |_| {
+            let col_weak = col_order.downgrade();
+            format.connect_selected_notify(move |fmt_dd| {
                 if sync.get() {
                     return;
                 }
+                let Some(col_dd) = col_weak.upgrade() else {
+                    return;
+                };
                 let f = u8::try_from(fmt_dd.selected()).unwrap_or(0);
                 let c = u8::try_from(col_dd.selected()).unwrap_or(0);
                 me.go(|m| m.import_how(f, c));
@@ -596,11 +604,14 @@ impl Ui {
         {
             let me = self.clone();
             let sync = syncing;
-            let fmt_dd = format;
+            let fmt_weak = format.downgrade();
             col_order.connect_selected_notify(move |col_dd| {
                 if sync.get() {
                     return;
                 }
+                let Some(fmt_dd) = fmt_weak.upgrade() else {
+                    return;
+                };
                 let f = u8::try_from(fmt_dd.selected()).unwrap_or(0);
                 let c = u8::try_from(col_dd.selected()).unwrap_or(0);
                 me.go(|m| m.import_how(f, c));
@@ -666,16 +677,15 @@ impl Ui {
     }
 
     fn open(self: &Rc<Self>) {
-        if self.page.borrow().is_some() || !self.subpage.borrow_mut().open() {
+        if self.page.borrow().is_some() || !self.subpages.try_open(SubpageKind::UserWords) {
             return;
         }
         let (page, root) = self.build();
-        let me = self.clone();
+        let subpages = self.subpages.clone();
         root.connect_root_notify(move |r| {
-            if r.root().is_none() && me.subpage.borrow_mut().left() {
-                // Not here: libadwaita is in the middle of taking the page off.
-                let me = me.clone();
-                glib::idle_add_local_once(move || me.open());
+            if r.root().is_none() {
+                // Not here: libadwaita is in the middle of taking the page off; `left` schedules any deferred open on idle.
+                subpages.left(SubpageKind::UserWords);
             }
         });
         self.page.replace(Some(page.clone()));
@@ -992,7 +1002,7 @@ mod tests {
     fn the_page_opens_again_while_the_old_one_slides_out() {
         adw::init().expect("a display");
         let win = adw::PreferencesWindow::new();
-        let ui = pages(&win);
+        let ui = pages(&win, &Rc::default());
         let (page, group) = (adw::PreferencesPage::new(), adw::PreferencesGroup::new());
         group.add(&ui.row);
         page.add(&group);
