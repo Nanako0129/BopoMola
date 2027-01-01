@@ -5058,6 +5058,236 @@ pub(crate) mod tests {
         check(taken > 0, "some keys are the core's");
     }
 
+    /// docs/spec/windows-tip.md §3.6, rule 1 of docs/spec/keys-and-composition.md §4.1: with something composed, `OnTestKeyDown` claims a key with Ctrl exactly
+    /// when the core takes it. Claimed and then let go, an IMM32 app loses it; let go though the core wants it, a mark is missing. In all layouts and both
+    /// key schemes, for every choice of the Ctrl marks, in Chinese and in English inside the composition, half and full width. The chords that the text
+    /// service settles the composition for (`keys::edit_chord`) are all among those the core lets go, and the core does not touch its text on them.
+    #[test]
+    fn ctrl_chords_with_something_composed_match_the_core() {
+        use crate::compat_matrix::presses;
+        use crate::keys::{edit_chord, map_key, may_eat_in_mode, Mods};
+        use crate::testkit::{chr, kind, Direct, DOWN};
+
+        let presses: Vec<_> = presses().into_iter().filter(|p| p.ctrl).collect();
+        let on = |layout: u8| {
+            let (mut taken, mut passed, mut settled) = (0, 0, 0);
+            // An unfinished syllable, a composition and its window.
+            let (syllable, composed) = match layout {
+                0 => ("s", "su3"),
+                1 => ("n", "ne3"),
+                _ => ("n", "ni"),
+            };
+            for key_scheme in 0u8..=1 {
+                for ctrl_punct_mode in 0..=2 {
+                    let s = Settings { key_scheme, layout, ctrl_punct_mode: Some(ctrl_punct_mode), rerank: false, prediction: false, ..Settings::default() };
+                    let core = Direct::with_settings(&s);
+                    let cfg = s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
+                    for (state, typed, open, ascii) in [("syllable", syllable, false, false), ("composition", composed, false, false), ("window", composed, true, false), ("English", composed, false, true)] {
+                        // The host sends the composition where the core keeps no English in it.
+                        if ascii && !cfg.ascii_on() {
+                            continue;
+                        }
+                        // Only the Microsoft habit has the full-width state, on the Zhuyin layouts.
+                        for full_width in [false, true].into_iter().take(if key_scheme == 1 && layout <= 1 { 2 } else { 1 }) {
+                            // With Caps Lock every chord passes on, whatever else is set: once is enough.
+                            for p in presses.iter().filter(|p| !p.caps || (state == "composition" && ctrl_punct_mode == 0)) {
+                                let mods = Mods { shift: p.shift, ctrl: true, caps: p.caps, ..Mods::default() };
+                                let Some(k) = map_key(p.vk, mods, open) else { continue };
+                                core.reset();
+                                // SAFETY: a live engine of this test.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(core.0, 0, o)) }, "Chinese");
+                                // SAFETY: as above.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_full_width(core.0, u32::from(full_width), o)) }, "the full-width state is set");
+                                let mut before = Vec::new();
+                                for c in typed.chars() {
+                                    before = core.key(chr(c)).preedit;
+                                }
+                                if open {
+                                    check(core.key(kind(DOWN)).selected >= 0, "the window opens");
+                                }
+                                if ascii {
+                                    // SAFETY: as above.
+                                    check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(core.0, 1, o)) }, "English");
+                                    before = core.key(chr('x')).preedit;
+                                }
+                                check(!before.is_empty(), "something is composed");
+                                let o = core.key(k);
+                                let takes = o.handled || !o.commit.is_empty();
+                                let what = || {
+                                    format!(
+                                        "layout {layout} scheme {key_scheme} cp {ctrl_punct_mode} fw {full_width} {state} vk {:#x} shift {} caps {}",
+                                        p.vk, p.shift, p.caps
+                                    )
+                                };
+                                check(may_eat_in_mode(&cfg, true, open, full_width, ascii, k) == takes, &format!("{}: the core takes it: {takes}", what()));
+                                if !takes {
+                                    check(o.preedit == before, &format!("{}: let go, and the text is as it was", what()));
+                                }
+                                if edit_chord(p.vk, mods).is_some() {
+                                    settled += 1;
+                                    check(!takes, &format!("{}: settled by the text service, so no key of the core's", what()));
+                                }
+                                taken += usize::from(takes);
+                                passed += usize::from(!takes);
+                            }
+                        }
+                    }
+                }
+            }
+            [taken, passed, settled]
+        };
+        let sums = std::thread::scope(|t| {
+            let layouts: Vec<_> = (0u8..=3).map(|layout| t.spawn(move || (layout, on(layout)))).collect();
+            layouts.into_iter().map(|h| h.join().unwrap_or_else(|_| exit(1))).collect::<Vec<_>>()
+        });
+        for (layout, [taken, passed, settled]) in sums {
+            println!("layout {layout}: {taken} taken, {passed} let go, {settled} of them settled first");
+            check(taken > 50 && passed > 1_000 && settled > 50, "both sides came up");
+        }
+    }
+
+    /// The settings change the key scheme while a candidate window is open (`apply_settings_in_place`): the core keeps the window to the scheme it was opened
+    /// under, so `Ctrl+,` still is a mark there, or still is none, and the text service has to say the same in `OnTestKeyDown` (`keys::window_scheme`). In all
+    /// layouts, both ways, upright and flat windows, for every choice of the Ctrl marks, and after more keys in the same window. What the core takes is always
+    /// claimed; what it lets go is let go where the answers tell which scheme it goes by (`keys::may_eat_under_window`).
+    #[test]
+    fn ctrl_chords_follow_the_scheme_the_window_was_opened_under() {
+        use crate::keys::{map_key, may_eat_in_mode, may_eat_under_window, window_scheme, Mods, WindowScheme};
+        use crate::testkit::{chr, kind, Direct, Snap, DOWN, ESC};
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum When {
+            /// With the window open.
+            Open,
+            /// Before the key that opens it, whose answer came while the settings at hand were the old ones still.
+            Unseen,
+            /// With the window open, and back again after the keys that follow.
+            Twice,
+        }
+        let out = |s: &Snap, config_gen: u64| Out { config_gen, candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
+        // , . ; ' [ ] \ b, and with Shift 1 / ; \
+        let chords = [0xBC, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD, 0xDC, 0x42].map(|vk| (vk, false)).into_iter().chain([0x31, 0xBF, 0xBA, 0xDC].map(|vk| (vk, true)));
+        let on = |layout: u8, typed: &str| {
+            // How often the scheme of now would have said something else than the core, either way; and claimed for nothing.
+            let (mut more, mut less, mut for_nothing) = (0, 0, 0);
+            for (from, vertical) in [(0u8, false), (0, true), (1, false), (1, true)] {
+                let to = 1 - from;
+                for (ctrl_punct_mode, when) in [(0, When::Open), (1, When::Open), (2, When::Open), (0, When::Unseen), (0, When::Twice)] {
+                    let s = Settings { key_scheme: from, layout, candidate_vertical: vertical, ctrl_punct_mode: Some(ctrl_punct_mode), rerank: false, prediction: false, ..Settings::default() };
+                    let core = Direct::with_settings(&s);
+                    let cfg = |key_scheme, config_gen| Settings { key_scheme, ..s.clone() }.to_client_config(config_gen, 0, LEARNING_STATUS_UNAVAILABLE);
+                    let (first, second, third) = (cfg(from, 1), cfg(to, 2), cfg(from, 3));
+                    // The window as it is, after it was moved in, after typing on (in the pinyin layouts it stays open then), and after it closed.
+                    for then in [&[][..], &[kind(DOWN)], &[kind(DOWN), kind(DOWN)], &[chr('n'), chr('i')], &[kind(ESC)]] {
+                        for (vk, shift) in chords.clone() {
+                            core.reset();
+                            let scheme = |n: u8| {
+                                // SAFETY: a live engine of this test.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_key_scheme(core.0, u32::from(n), o)) }, "the scheme is set");
+                            };
+                            scheme(from);
+                            let mut latched = None;
+                            for k in typed.chars().map(chr) {
+                                latched = window_scheme(latched, &out(&core.key(k), 1), Some(first));
+                            }
+                            if when == When::Unseen {
+                                scheme(to);
+                            }
+                            let mut last = core.key(kind(DOWN));
+                            latched = window_scheme(latched, &out(&last, if when == When::Unseen { 2 } else { 1 }), Some(first));
+                            let opened = if when == When::Unseen { WindowScheme::Unknown } else { WindowScheme::Known { scheme: from, config_gen: 1 } };
+                            check(last.selected >= 0 && latched == Some(opened), "the window is open");
+                            scheme(to);
+                            for k in then {
+                                last = core.key(*k);
+                                latched = window_scheme(latched, &out(&last, 2), Some(second));
+                            }
+                            let mut now = second;
+                            if when == When::Twice {
+                                scheme(from);
+                                now = third;
+                            }
+                            if last.preedit.is_empty() {
+                                continue;
+                            }
+                            let window = last.selected >= 0;
+                            let Some(k) = map_key(vk, Mods { shift, ctrl: true, ..Mods::default() }, false) else { continue };
+                            let o = core.key(k);
+                            let takes = o.handled || !o.commit.is_empty();
+                            let what = format!("layout {layout} scheme {from} to {to} {when:?} vertical {vertical} cp {ctrl_punct_mode} then {} vk {vk:#x} shift {shift}", then.len());
+                            let eat = may_eat_under_window(&now, latched, window && last.vertical == 1, true, window, false, false, k);
+                            let told = !window || (vertical && layout <= 1 && when != When::Unseen);
+                            check(eat == takes || (eat && !told), &format!("{what}: the core takes it: {takes}"));
+                            for_nothing += usize::from(eat && !takes);
+                            let plain = may_eat_in_mode(&now, true, window, false, false, k);
+                            more += usize::from(takes && !plain);
+                            less += usize::from(!takes && plain);
+                        }
+                    }
+                }
+            }
+            [more, less, for_nothing]
+        };
+        let sums = std::thread::scope(|t| {
+            let on = &on;
+            let layouts: Vec<_> = [(0u8, "su3cl3"), (1, "ne3hz3"), (2, "nihk"), (3, "nihao")].map(|(layout, typed)| t.spawn(move || (layout, on(layout, typed)))).into_iter().collect();
+            layouts.into_iter().map(|h| h.join().unwrap_or_else(|_| exit(1))).collect::<Vec<_>>()
+        });
+        for (layout, [more, less, for_nothing]) in sums {
+            println!("layout {layout}: taken where the scheme of now lets go {more}, let go where it takes {less}, claimed for nothing {for_nothing}");
+            check(more > 50 && less > 50, "the window's scheme mattered both ways");
+        }
+    }
+
+    /// Caps+Shift+letter, which key scheme 1 takes in the Zhuyin layouts, when the scheme changes under an open window. In the symbol menu with nothing composed the
+    /// core goes by the settings of now, and so does `may_eat_under_window`, exactly. In a candidate window it goes by the window's; a menu opened inside a
+    /// composition looks the same, so there the key is claimed if either takes it. The Ctrl keys of the menu are all claimed, as the core takes them.
+    #[test]
+    fn caps_shift_letters_follow_the_scheme_of_now_in_the_symbol_menu() {
+        use crate::keys::{map_key, may_eat_under_window, window_scheme, Mods};
+        use crate::testkit::{chr, kind, Direct, Snap, DOWN};
+
+        let out = |s: &Snap, config_gen: u64| Out { config_gen, candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
+        let caps_shift_b = map_key(0x42, Mods { caps: true, shift: true, ..Mods::default() }, false).need("a key");
+        let ctrl_comma = map_key(0xBC, Mods { ctrl: true, ..Mods::default() }, false).need("a key");
+        for layout in [0u8, 1] {
+            for (from, vertical) in [(0u8, false), (0, true), (1, false), (1, true)] {
+                let to = 1 - from;
+                let s = Settings { key_scheme: from, layout, candidate_vertical: vertical, symbol_menu: true, rerank: false, prediction: false, ..Settings::default() };
+                let core = Direct::with_settings(&s);
+                let cfg = |key_scheme, config_gen| Settings { key_scheme, ..s.clone() }.to_client_config(config_gen, 0, LEARNING_STATUS_UNAVAILABLE);
+                let composed = if layout == 0 { "su3" } else { "ne3" };
+                for menu in [true, false] {
+                    for k in [caps_shift_b, ctrl_comma] {
+                        let what = format!("layout {layout} scheme {from} to {to} vertical {vertical} menu {menu} modifiers {}", k.modifiers);
+                        let scheme = |n: u8| {
+                            // SAFETY: a live engine of this test.
+                            check(unsafe { snap(|o| core_ffi::shanjie_engine_set_key_scheme(core.0, u32::from(n), o)) }, "the scheme is set");
+                        };
+                        core.reset();
+                        scheme(from);
+                        let opened = if menu {
+                            core.key(chr('`'))
+                        } else {
+                            composed.chars().for_each(|c| drop(core.key(chr(c))));
+                            core.key(kind(DOWN))
+                        };
+                        check(opened.selected >= 0 && opened.preedit.is_empty() == menu, &format!("{what}: it is open"));
+                        let latched = window_scheme(None, &out(&opened, 1), Some(cfg(from, 1)));
+                        scheme(to);
+                        let eat = may_eat_under_window(&cfg(to, 2), latched, opened.vertical == 1, !menu, true, false, false, k);
+                        let o = core.key(k);
+                        let takes = o.handled || !o.commit.is_empty();
+                        check(eat == takes || (eat && !menu), &format!("{what}: the core takes it: {takes}"));
+                        if k == caps_shift_b {
+                            check(takes == (if menu { to } else { from } == 1), &format!("{what}: the core goes by the menu's settings of now, or the window's scheme"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};

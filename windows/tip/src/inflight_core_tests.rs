@@ -7,11 +7,14 @@
 //! with the text; the typist waits first.
 //!
 //! In its own file and only in this crate: the Linux client shares `client.rs` and must not need the core.
-use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
+use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PeekPending, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
 use crate::keys::{self, Key, KeypadNavKey, Mods};
 use crate::poll::RowAction;
-use crate::tip::{eat_repeat, keypad_key, process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
-use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout};
+use crate::tip::{
+    decide_test_key_down, eat_repeat, keypad_key, process_failed_wait, process_next_key_during_pending, process_pending_timer_reap, settle_before_app_key, switch_comp_mode, ApplyError, ModeSwitch, NextKeyOutcome, PendingKeySessionPort,
+    SettleFirst, TestKeyDecision, TimerReapOutcome, TypedAhead,
+};
+use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout, ResetMode};
 use shanjie_core::lm::{CappedLexicon, Lm};
 use shanjie_core::Lexicon;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
@@ -63,6 +66,10 @@ struct Host {
     /// English mixing is switched before these keys, as a settings change does it: what that sends goes out in front of the key's own text.
     switches: Vec<u32>,
     english: bool,
+    /// It hangs (`Some(false)`) or its end of the pipe is closed (`Some(true)`): no answer comes any more, and no new connection.
+    gone: Option<bool>,
+    /// The settings as the host has them. The text service asks for them when an answer carries another number than its own.
+    config: ClientConfig,
 }
 
 impl Host {
@@ -75,7 +82,24 @@ impl Host {
         }
         let key = CoreKey { kind: KeyKind::from_code(k.kind).unwrap(), ch: char::from_u32(k.ch).unwrap(), modifiers: k.modifiers };
         let o = self.engine.key(key).unwrap();
-        Self::out(held, o)
+        self.answer(held, o)
+    }
+
+    /// What the host makes of a core answer: where the syllable lies, and English ends with the composition.
+    fn answer(&mut self, held: String, o: shanjie_core::engine::Output) -> Out {
+        let mut out = Self::out(held, o);
+        out.config_gen = self.config.config_gen;
+        (out.unfinished_span_utf16_start, out.unfinished_span_utf16_len) = self.engine.unfinished_span();
+        if out.preedit.is_empty() && out.candidate_selected < 0 {
+            self.engine.set_ascii(false).unwrap();
+        }
+        out
+    }
+
+    /// As `engine::set_ascii_with_auth`.
+    fn set_ascii(&mut self, on: bool, ascii_on: bool) -> Out {
+        let o = if on && !ascii_on { self.engine.reset(ResetMode::CommitFinished) } else { self.engine.set_ascii(on).unwrap() };
+        self.answer(String::new(), o)
     }
 
     fn out(held: String, o: shanjie_core::engine::Output) -> Out {
@@ -120,7 +144,14 @@ impl ClientPort for Host {
     }
     fn write_frame(&mut self, frame: &[u8], _deadline_ms: u64) -> Result<(), u32> {
         let (seq, m) = proto::decode_client(frame).unwrap();
-        let ClientMsg::Key { key, .. } = m else { panic!("only keys are sent here") };
+        let key = match m {
+            ClientMsg::Key { key, .. } => key,
+            ClientMsg::GetConfig => {
+                self.answers.push_back((self.free_at.max(self.now), proto::encode_server(seq, &ServerMsg::Config(self.config)).unwrap()));
+                return Ok(());
+            }
+            _ => panic!("only keys are sent here"),
+        };
         let out = self.key(key);
         // Never so long that a key runs out of its 5 s.
         let delay = match &mut self.pauses {
@@ -149,6 +180,8 @@ impl ClientPort for Host {
     }
     fn peek_pipe(&mut self) -> Result<PeekFrameStatus, u32> {
         Ok(match self.answers.front() {
+            _ if self.gone == Some(true) => PeekFrameStatus::Broken,
+            _ if self.gone.is_some() => PeekFrameStatus::Waiting,
             Some((at, f)) if *at <= self.now => PeekFrameStatus::Ready(f.len()),
             _ => PeekFrameStatus::Waiting,
         })
@@ -161,7 +194,7 @@ impl ClientPort for Host {
     fn diag_value(&mut self, _event: u32, _value: u64) {}
     fn on_timeouts_reset(&mut self) {}
     fn on_failed(&mut self, code: u32) {
-        panic!("the connection failed: {code}");
+        assert!(self.gone.is_some(), "the connection failed: {code}");
     }
     fn on_refused(&mut self, _m: &ServerMsg) {
         panic!("a key was refused");
@@ -198,6 +231,19 @@ struct App {
     eat_repeats_of: Option<u32>,
     /// The symbol keypad is open.
     keypad: bool,
+    /// The user is in English, and the host takes the composition's keys so.
+    ascii: bool,
+    comp_ascii: bool,
+    /// The app refuses the edit sessions that are asked for outside a key, and what that leaves to do (`Comp::close_due`).
+    refuses: bool,
+    close_due: bool,
+    /// The core keeps English inside a composition on this layout.
+    ascii_on: bool,
+    /// Where the unfinished syllable lies in `preedit`.
+    unfinished: (u32, u32),
+    ahead: TypedAhead,
+    /// As `TextService::window_scheme`.
+    window_scheme: Option<keys::WindowScheme>,
     seen: Seen,
 }
 
@@ -256,8 +302,8 @@ impl App {
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
-        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, seen: Seen::default() }
+        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true, gone: None, config: ClientConfig::default() };
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, refuses: false, close_due: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), window_scheme: None, seen: Seen::default() }
     }
 
     /// With marking on, and the user's words in `dir`.
@@ -276,6 +322,9 @@ impl App {
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
         (self.window, self.page_keys) = (a.sel_open, a.page_keys_open);
+        if !self.window {
+            self.window_scheme = None;
+        }
         // The window takes its place.
         self.keypad &= !self.window;
     }
@@ -308,6 +357,50 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    /// `Ctrl+Space`, as `TextService::switch_composing_doc` does it.
+    fn ctrl_space(&mut self) {
+        self.ascii = !self.ascii;
+        if self.refuses {
+            // A composition with nothing in flight.
+            if self.ascii {
+                self.close_due |= self.window || self.unfinished.1 > 0;
+                (self.window, self.page_keys, self.window_scheme) = (false, false, None);
+            }
+        } else if self.link.inflight.is_empty() {
+            self.reconcile();
+        } else {
+            self.ahead.push_switch(self.ascii);
+        }
+    }
+
+    /// As `TextService::reconcile_comp_mode`.
+    fn reconcile(&mut self) {
+        match switch_comp_mode(self, self.ascii) {
+            ModeSwitch::Same => {}
+            ModeSwitch::Done(a) => self.shown(&a),
+            ModeSwitch::Pending(a) => {
+                if let Some(a) = a {
+                    self.shown(&a);
+                }
+            }
+            ModeSwitch::Ended(_) => panic!("the host was there"),
+        }
+    }
+
+    /// A key that gives text, in whatever mode; as `OnTestKeyDown` and `OnKeyDown` do it.
+    fn type_key(&mut self, vk: u32, mods: Mods, behind: &mut u32) -> bool {
+        if self.link.inflight.is_empty() {
+            self.reconcile();
+            if self.ascii && !self.has_comp() && !self.window && self.link.inflight.is_empty() {
+                if let Some(c) = keys::passthrough_ascii(vk, mods) {
+                    self.sent.push(vec![c as u16]);
+                }
+                return true;
+            }
+        }
+        self.press(vk, mods, behind)
     }
 
     /// One key; false: it was eaten without being sent. `behind`: how many keys went behind others.
@@ -350,7 +443,7 @@ impl App {
         self.window_seen = self.window;
         self.letters_seen = self.window && self.link.letters_pick;
         self.mark_seen = self.link.marked;
-        match process_next_key_during_pending(self, vk, mods, false, t0) {
+        match process_next_key_during_pending(self, vk, mods, self.ascii, t0) {
             NextKeyOutcome::Applied { applied, .. } => {
                 self.shown(&applied);
                 if !applied.eaten {
@@ -385,11 +478,29 @@ impl App {
         true
     }
 
+    /// As `TextService::poll_tick_inner`: an answer that is there is taken in a session, and a wait that failed is given up first and then ended.
     fn timer(&mut self) {
-        match process_pending_timer_reap(self) {
+        let outcome = match client::peek_pending_key_conn(&self.link, &mut self.host) {
+            PeekPending::None | PeekPending::Waiting => return,
+            PeekPending::Ready => process_pending_timer_reap(self),
+            peek @ (PeekPending::Expired | PeekPending::Broken) => {
+                assert!(client::fail_pending_key_conn(&mut self.link, &mut self.host, peek));
+                process_failed_wait(self)
+            }
+        };
+        match outcome {
             TimerReapOutcome::Applied(a) => self.shown(&a),
             TimerReapOutcome::StillPending | TimerReapOutcome::NoPending => {}
+            TimerReapOutcome::Failed if self.host.gone.is_some() => (self.window, self.page_keys) = (false, false),
             TimerReapOutcome::Failed | TimerReapOutcome::ApplyFailed => panic!("the keys in flight were given up"),
+        }
+    }
+
+    /// The timer, and `wait` before each tick, until nothing is in flight.
+    fn settle_with(&mut self, wait: fn(&mut Self)) {
+        while !self.link.inflight.is_empty() {
+            wait(self);
+            self.timer();
         }
     }
 
@@ -399,10 +510,45 @@ impl App {
             self.host.now = self.host.now.max(self.host.free_at);
             self.timer();
         }
+        assert!(self.ahead.is_empty(), "what was typed ahead is typed once nothing is in flight");
     }
 }
 
 impl PendingKeySessionPort<()> for App {
+    fn comp_ascii(&self) -> bool {
+        self.has_comp() && self.comp_ascii
+    }
+    fn set_comp_ascii(&mut self, ascii: bool) {
+        self.comp_ascii = ascii && self.has_comp();
+        self.close_due &= !ascii;
+    }
+    fn close_due(&self) -> bool {
+        self.has_comp() && self.close_due
+    }
+    fn ascii_wanted(&self) -> bool {
+        self.ascii
+    }
+    fn send_set_ascii(&mut self, ascii: bool) -> Reply {
+        assert!(self.link.inflight.is_empty());
+        let out = self.host.set_ascii(ascii, self.ascii_on);
+        self.link.letters_pick = false;
+        self.link.marked = out.user_word_marking;
+        Reply::Out(out)
+    }
+    fn unfinished_len(&self) -> u32 {
+        self.unfinished.1
+    }
+    fn end_comp_without_unfinished(&mut self) {
+        let (start, len) = (self.unfinished.0 as usize, self.unfinished.1 as usize);
+        self.preedit.drain(start..start + len);
+        if !self.preedit.is_empty() {
+            self.sent.push(std::mem::take(&mut self.preedit));
+        }
+        (self.window, self.page_keys, self.unfinished) = (false, false, (0, 0));
+    }
+    fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R {
+        f(&mut self.ahead)
+    }
     fn set_pending_ctx(&mut self) {}
     fn clear_pending_ctx(&mut self) {}
     fn field_refuses_text(&mut self) -> bool {
@@ -436,19 +582,31 @@ impl PendingKeySessionPort<()> for App {
     }
     fn reset_last_char_kind(&mut self) {}
     fn end_stale_comp(&mut self) {
-        panic!("a composition was given up");
+        assert!(self.host.gone.is_some(), "a composition was given up");
+        if !self.preedit.is_empty() {
+            self.sent.push(std::mem::take(&mut self.preedit));
+        }
+        (self.unfinished, self.comp_ascii) = ((0, 0), false);
     }
     fn end_comp_on_apply_err(&mut self) {
         panic!("the document refuses nothing here");
     }
     fn release_host(&mut self) {
-        panic!("the host is never told to let go here");
+        if self.host.gone.is_some() {
+            return;
+        }
+        assert!(self.preedit.is_empty() && self.link.inflight.is_empty(), "only where nothing is composed or on its way any more");
+        self.host.engine.reset(ResetMode::Discard);
+        self.host.engine.set_ascii(false).unwrap();
     }
     fn doc_apply(&mut self, out: &Out) -> Result<(), ApplyError> {
         if !out.commit.is_empty() {
             self.sent.push(out.commit.clone());
         }
         self.preedit = out.preedit.clone();
+        self.unfinished = (out.unfinished_span_utf16_start, out.unfinished_span_utf16_len);
+        self.comp_ascii &= !self.preedit.is_empty();
+        self.close_due &= !self.preedit.is_empty();
         if out.candidate_selected >= 0 {
             self.window_seen = true;
             self.letters_seen |= out.candidate_keys == 1;
@@ -467,8 +625,16 @@ impl PendingKeySessionPort<()> for App {
         self.sent.push(vec![ch as u16]);
         true
     }
+    fn full_width(&self) -> bool {
+        false
+    }
+    fn insert_idle_full_width(&mut self, _full: char, _half: char) -> bool {
+        unreachable!()
+    }
     fn note_unhandled_passthrough(&mut self, _vk: u32, _mods: Mods) {}
-    fn update_last_preedit(&mut self, _out: &Out) {}
+    fn update_last_preedit(&mut self, out: &Out) {
+        self.window_scheme = keys::window_scheme(self.window_scheme, out, Some(self.link.config));
+    }
     fn capture_ui_action(&mut self, out: &Out, _t_out: u64) -> RowAction<()> {
         crate::poll::row_action_for(out, Some(()))
     }
@@ -497,7 +663,7 @@ impl PendingKeySessionPort<()> for App {
         self.pinyin
     }
     fn ascii_on_cfg(&self) -> bool {
-        true
+        self.ascii_on
     }
     fn key_scheme(&self) -> Option<u8> {
         self.key_scheme
@@ -512,6 +678,9 @@ impl PendingKeySessionPort<()> for App {
         unreachable!()
     }
     fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, _left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
+        if self.host.gone.is_some() {
+            return Reply::Pass;
+        }
         match client::key_attempt_conn(&mut self.link, &mut self.host, 1, k, composing, allow_learning, &[], meta, true) {
             (KeyAttempt::Done(r), false) => r,
             _ => panic!("the connection was given up"),
@@ -621,6 +790,349 @@ fn a_pause_changes_no_text_in_hanyu_pinyin() {
     // With the model a run takes half a second.
     let (runs, windows) = if model().is_some() { (15, 20) } else { (150, 0) };
     on(Layout::Pinyin, 4_000, runs, windows, false);
+}
+
+impl App {
+    /// The document: what went in, and what is composed behind it.
+    fn text(&self) -> String {
+        self.sent.iter().chain([&self.preedit]).map(|t| String::from_utf16(t).unwrap()).collect()
+    }
+
+    /// The keys of `line`, the way a typist at a host that answers at once or not at all till `settle` would give them: `^` is Ctrl+Space, `$` Enter, `v` Down,
+    /// capitals are Shift and the letter.
+    fn line(&mut self, line: &str) {
+        for c in line.chars() {
+            let (vk, shift) = match c {
+                '^' => {
+                    self.ctrl_space();
+                    continue;
+                }
+                '$' => (ENTER, false),
+                '~' => (DOWN, false),
+                ' ' => (0x20, false),
+                ',' => (0xBC, false),
+                '-' => (0xBD, false),
+                '/' => (0xBF, false),
+                ';' => (0xBA, false),
+                _ => (c.to_ascii_uppercase() as u32, c.is_ascii_uppercase()),
+            };
+            assert!(self.type_key(vk, Mods { shift, ..Mods::default() }, &mut 0), "{line}: {c} was eaten");
+        }
+    }
+
+    /// The next answer, and it alone, takes `ms`.
+    fn stall(&mut self, ms: u64) {
+        self.host.free_at = self.host.now + ms;
+    }
+}
+
+/// Issue #693 and the maintainers' measurements of 2027-01-01 (Edge and Notepad, Microsoft Bopomofo beside ours), on the real core: the text that is composed
+/// stays composed, the letters go into it, and an unfinished syllable is dropped.
+#[test]
+fn ctrl_space_goes_on_in_the_same_composition() {
+    let app = || App::new(Layout::Standard, false, Vec::new(), None);
+    // 我感覺
+    let text = "ji3e03rm,6";
+    let mut a = app();
+    a.line(text);
+    let before = a.text();
+    assert_eq!(before.chars().count(), 3);
+    a.line("^OK");
+    assert_eq!((a.text(), a.sent.len()), (format!("{before}OK"), 0), "nothing was sent yet");
+    a.line("^xk7");
+    assert_eq!((a.text(), a.sent.len()), (format!("{before}OK了"), 0));
+    a.line("$");
+    assert_eq!((a.sent.len(), a.has_comp()), (1, false), "one Enter sends all of it");
+
+    // Only ㄋ: it goes, the composition ends, and the letters are the app's.
+    let mut a = app();
+    a.line("s^");
+    assert!(!a.has_comp());
+    a.line("OK");
+    assert_eq!(a.text(), "OK");
+    // 我ㄋ: 我 stays composed.
+    let mut a = app();
+    a.line("ji3s^");
+    assert_eq!((a.text().as_str(), a.sent.len()), ("我", 0));
+    a.line("OK$");
+    assert_eq!((a.text().as_str(), a.sent.len()), ("我OK", 1));
+    // With the candidate window open it closes, and with the row behind an unfinished syllable too.
+    for open in ["ji3~", "ji3e03rm,6~", "ji3e"] {
+        let mut a = app();
+        a.line(open);
+        a.line("^");
+        assert!(!a.window && a.has_comp() && a.comp_ascii, "{open}");
+        a.line("OK");
+        assert!(a.text().ends_with("OK") && !a.window && a.sent.is_empty(), "{open}: {}", a.text());
+    }
+}
+
+/// Ctrl+Space to English and back while the app refuses the edit sessions: the window is hidden, and the host heard of neither. The digit typed next must not
+/// pick from that window. It all comes out as if both had gone through at once, in every layout, also when the host pauses just then.
+#[test]
+fn a_digit_does_not_pick_from_a_window_hidden_by_a_refused_switch() {
+    let lines = [
+        (Layout::Standard, "ji3~", "1"),
+        (Layout::Standard, "ji3e03~", "2u/3"),
+        (Layout::Standard, "ji3s", "u3"),
+        (Layout::Standard, "ji3", "1"),
+        (Layout::Eten, "x-3~", "1"),
+        (Layout::Flypy, "nihk", "1"),
+        (Layout::Flypy, "nih", "k1"),
+        (Layout::Pinyin, "nihao", "1"),
+    ];
+    for (layout, before, after) in lines {
+        if layout == Layout::Pinyin && model().is_none() {
+            continue;
+        }
+        let run = |refuses: bool, pause: bool| {
+            let mut a = App::new(layout, false, Vec::new(), None);
+            a.line(before);
+            let shown = a.window;
+            if before.ends_with('~') {
+                assert!(shown, "{before}: the window is open");
+            }
+            a.refuses = refuses;
+            a.line("^");
+            assert!(!a.window, "{before}");
+            a.line("^");
+            // The app grants the session of the next key.
+            a.refuses = false;
+            if pause {
+                a.stall(1_500);
+            }
+            for c in after.chars() {
+                // In the pinyin layouts a digit is not sent behind others; the typist sees that nothing happened and presses it again.
+                if a.pinyin {
+                    a.settle();
+                }
+                a.line(&c.to_string());
+            }
+            a.settle();
+            assert!(!a.close_due, "{before}");
+            (a.text(), a.sent.clone(), a.window, a.host.engine.key(CoreKey { kind: KeyKind::Enter, ch: '\0', modifiers: 0 }).unwrap().commit)
+        };
+        let want = run(false, false);
+        for pause in [false, true] {
+            assert_eq!(run(true, pause), want, "{before}^^{after}, pause {pause}");
+        }
+        if before == "ji3~" {
+            assert_eq!(want.0, "我ㄅ", "a tone-less ㄅ, and no candidate");
+        }
+    }
+}
+
+/// The same with an unfinished syllable, and the host is slow to answer the Esc that drops it. What is typed meanwhile comes after the switch there and back:
+/// behind the Esc alone, the second Esc of that switch would take the new syllable for the old one.
+#[test]
+fn what_is_typed_behind_a_slow_esc_survives_the_switch_it_belongs_to() {
+    for (after, want) in [("1", "我ㄅ"), ("su3", "我你"), ("1u3", "我比")] {
+        for (refuses, pause) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+            a.line("ji3s");
+            a.refuses = refuses;
+            a.line("^^");
+            a.refuses = false;
+            assert_eq!(a.close_due, refuses);
+            if pause {
+                a.stall(1_500);
+            }
+            a.line(after);
+            a.settle();
+            assert!(!a.close_due && !a.comp_ascii && a.sent.is_empty());
+            assert_eq!(a.text(), want, "ji3s^^{after}, refuses {refuses}, pause {pause}");
+        }
+    }
+}
+
+/// On the layouts where the core keeps no English inside a composition, the switch sends it, as a lone Shift does.
+#[test]
+fn ctrl_space_sends_the_composition_where_english_cannot_join_it() {
+    let mut a = App::new(Layout::Eten, false, Vec::new(), None);
+    a.line("x-3"); // 倚天
+    let before = a.text();
+    assert!(a.has_comp() && !before.is_empty());
+    a.line("^");
+    assert!(!a.has_comp());
+    a.line("OK");
+    assert_eq!(a.text(), format!("{before}OK"));
+}
+
+/// The measured pause (1.5 s): Enter, Ctrl+Space, OK while the host does not answer. Nothing is lost and nothing changes places.
+#[test]
+fn a_pause_keeps_the_order_over_ctrl_space() {
+    for keys in ["ji3e03rm,6$^OK", "ji3e03rm,6$^OK^xk7", "ji3e03rm,6^OK^xk7$", "ji3e03rm,6~^OK$", "ji3e^OK$", "s^OK", "ji3$^O K^^^xk7$"] {
+        let mut plain = App::new(Layout::Standard, false, Vec::new(), None);
+        plain.line(keys);
+        // The pause begins with each of the keys in turn.
+        let n = keys.chars().count();
+        for at in 0..n {
+            let mut paused = App::new(Layout::Standard, false, Vec::new(), None);
+            paused.line(&keys.chars().take(at).collect::<String>());
+            paused.stall(1_500);
+            for c in keys.chars().skip(at) {
+                let c = c.to_string();
+                // Enter and Down have to see the answers; the typist sees that nothing happened and presses them again.
+                if (c == "$" || c == "~") && !paused.link.inflight.is_empty() {
+                    paused.settle();
+                }
+                paused.line(&c);
+                paused.host.now += 30;
+            }
+            paused.settle();
+            assert_eq!((paused.text(), paused.has_comp()), (plain.text(), plain.has_comp()), "{keys}, the pause from key {at} on");
+        }
+    }
+}
+
+/// The pause never ends: the host hangs until the keys are out of their time, or it is gone. The timer alone, with no key after it, leaves what was composed
+/// as text with the English behind it, and keeps nothing. Zhuyin typed since is lost with the host.
+#[test]
+fn a_host_that_never_answers_loses_no_english() {
+    // 我感覺; in the last line the tone of 覺 is the key that is not answered, so what is on the screen is what stays.
+    for (before, behind, want) in [
+        ("ji3e03rm,6", "$^OK", "我感覺OK"),
+        ("ji3e03rm,6", "$", "我感覺"),
+        ("ji3e03rm,6", "$^", "我感覺"),
+        ("ji3e03rm,6", "$^OK^ji3", "我感覺OK"),
+        ("ji3e03rm,6", "$^OK^ji3^go", "我感覺OKgo"),
+        ("ji3e03rm,", "6^OK", "我敢ㄐㄩㄝOK"),
+    ] {
+        for broken in [false, true] {
+            let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+            a.line(before);
+            a.stall(60_000);
+            a.line(behind);
+            a.timer();
+            assert!(!a.link.inflight.is_empty() && a.has_comp(), "{behind}: the time is not up");
+            a.host.gone = Some(broken);
+            a.host.now += if broken { 30 } else { client::PENDING_KEY_TIMEOUT_MS };
+            a.timer();
+            assert!(a.link.inflight.is_empty() && a.ahead.is_empty() && !a.has_comp() && !a.window, "{behind}, broken {broken}");
+            assert_eq!(a.text(), want, "{behind}, broken {broken}");
+        }
+    }
+}
+
+/// The key habit changes while the host pauses, and ↓ opens a window under the new one. A key that was typed behind the ↓ is still in flight when that answer
+/// comes, so the settings at hand are the old ones. `Ctrl+,` and `Ctrl+\` are the core's all the same where the core takes them.
+#[test]
+fn a_window_opened_in_a_pause_goes_by_settings_not_seen_yet() {
+    for (from, to, vk, ch) in [(0u8, 1u8, 0xBC, ','), (1, 0, 0xDC, '\\')] {
+        let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+        a.host.engine.set_candidate_vertical(true).unwrap();
+        let change = |a: &mut App, key_scheme: u8| {
+            a.host.engine.set_key_scheme(u32::from(key_scheme)).unwrap();
+            a.host.config = ClientConfig { config_gen: a.host.config.config_gen + 1, key_scheme, ..ClientConfig::default() };
+        };
+        change(&mut a, from);
+        // ㄋㄧㄣˊ has fewer than nine words, so a 9 in its window does nothing and leaves it open.
+        a.line("sup6");
+        assert_eq!((a.link.config.key_scheme, a.link.config.config_gen), (from, 1), "seen with the first answer");
+        a.stall(1_500);
+        change(&mut a, to);
+        a.line("~9");
+        assert_eq!((a.link.inflight.len(), a.window), (2, false));
+        // The first answer alone.
+        a.host.answers[1].0 += 300;
+        a.host.now = a.host.answers[0].0;
+        a.timer();
+        assert_eq!((a.link.inflight.len(), a.window, a.link.config.config_gen), (1, true, 1), "the settings were not asked for");
+        a.settle_with(|a| a.host.now += 300);
+        assert!(a.window && (a.link.config.key_scheme, a.link.config.config_gen) == (to, 2), "now they were");
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        let decision = decide_test_key_down(vk, ctrl, true, a.window, a.page_keys, false, false, false, false, Some(a.link.config), Some(to), a.window_scheme);
+        let taken = a.host.key(Key { kind: 1, ch: ch as u32, modifiers: 2 });
+        assert!(taken.handled, "{from} to {to}: the core takes Ctrl+{ch}");
+        assert!(decision == TestKeyDecision::Eat, "{from} to {to}: and so it is claimed");
+    }
+}
+
+/// Backspace during the pause takes back the letter typed last, and does not reach what was typed before the switch.
+#[test]
+fn backspace_in_a_pause_takes_back_a_letter() {
+    let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+    a.line("ji3");
+    a.stall(1_500);
+    a.line("$^OKK");
+    assert!(a.type_key(BACKSPACE, Mods::default(), &mut 0));
+    a.settle();
+    assert_eq!(a.text(), "我OK");
+}
+
+/// Ctrl+C, Ctrl+X and Ctrl+V: the text goes in without the unfinished syllable, what was typed ahead too, and nothing goes to the app before the answers.
+#[test]
+fn the_clipboard_chords_find_nothing_composed() {
+    let app = || App::new(Layout::Standard, false, Vec::new(), None);
+    for (keys, want) in [("ji3", "我"), ("ji3s", "我"), ("s", ""), ("ji3~", "我"), ("ji3^OK", "我OK")] {
+        let mut a = app();
+        a.line(keys);
+        assert!(matches!(settle_before_app_key(&mut a, true), SettleFirst::Settled), "{keys}");
+        assert!(!a.has_comp() && !a.window, "{keys}");
+        assert_eq!(a.text(), want, "{keys}");
+    }
+    let mut a = app();
+    a.line("ji3");
+    a.stall(1_500);
+    a.line("$^OK");
+    assert!(matches!(settle_before_app_key(&mut a, false), SettleFirst::StillPending(_)), "no answer yet: the app does not get the key");
+    assert_eq!(a.text(), "我");
+    a.host.now += 1_500;
+    assert!(matches!(settle_before_app_key(&mut a, false), SettleFirst::Settled));
+    assert_eq!(a.text(), "我OK");
+}
+
+/// Random typing with Ctrl+Space in between, at a host that pauses and at one that does not.
+fn same_text_with_switches(layout: Layout, seed: u64, n: u32) -> u32 {
+    let mut r = Rng(seed);
+    let mut plain = App::new(layout, false, Vec::new(), None);
+    let mut typed = Vec::new();
+    for _ in 0..n {
+        let key = if r.below(9) == 0 {
+            None
+        } else if !plain.ascii && plain.has_comp() && r.below(12) == 0 {
+            Some((if r.below(3) == 0 { DOWN } else { ENTER }, Mods::default()))
+        } else {
+            // A Backspace is the app's with nothing composed, and a pause does not know that yet; `backspace_in_a_pause_takes_back_a_letter` has it.
+            Some(some_key(&mut r, false))
+        };
+        match key {
+            None => plain.ctrl_space(),
+            Some((vk, mods)) => assert!(plain.type_key(vk, mods, &mut 0)),
+        }
+        typed.push(key);
+        plain.host.now += 100;
+    }
+    let mut paused = App::new(layout, false, Vec::new(), Some(Rng(!seed)));
+    let mut ahead = 0;
+    for key in &typed {
+        match key {
+            None => paused.ctrl_space(),
+            Some((vk, mods)) => {
+                while !paused.type_key(*vk, *mods, &mut 0) {
+                    paused.settle();
+                }
+            }
+        }
+        ahead += u32::from(!paused.ahead.is_empty());
+        paused.host.now += 10 + r.below(150);
+        if r.below(3) == 0 {
+            paused.timer();
+        }
+    }
+    paused.settle();
+    let shown = typed.iter().map(|k| k.map(|(vk, m)| (vk, m.shift))).collect::<Vec<_>>();
+    assert_eq!((paused.text(), String::from_utf16(&paused.preedit).unwrap()), (plain.text(), String::from_utf16(&plain.preedit).unwrap()), "seed {seed}, keys {shown:x?}");
+    ahead
+}
+
+#[test]
+fn a_pause_changes_no_text_when_the_mode_is_switched() {
+    for (layout, first) in [(Layout::Standard, 5_000), (Layout::Eten, 6_000), (Layout::Flypy, 7_000)] {
+        let ahead: u32 = (first..first + 150).map(|seed| same_text_with_switches(layout, seed, 60)).sum();
+        println!("from seed {first}: keys were waiting {ahead} times");
+        assert!(ahead > 150, "from seed {first}: the pauses fall on the switches, {ahead}");
+    }
 }
 
 /// Folders of one run, gone with it.
