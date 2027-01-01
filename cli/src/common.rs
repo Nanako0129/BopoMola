@@ -9,6 +9,11 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
+/// The command line without the program's name. `std::env::args` panics on an argument that is not UTF-8 and prints it; this says so and prints nothing of it.
+pub fn args() -> Result<Vec<String>, String> {
+    std::env::args_os().skip(1).map(|a| a.into_string().map_err(|_| "an argument is not valid UTF-8".to_string())).collect()
+}
+
 /// Formats a pathless [`core::engine::LoadError`] with the CLI directory/file context so user-facing CLI errors name the exact path on disk
 /// according to [`core::engine::LoadSource`] (never guessing by basename).
 pub fn fmt_load_error(

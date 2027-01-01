@@ -1,4 +1,4 @@
-use cli::common::{dev_rows, dev_rows_raw, fmt_load_error, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
+use cli::common::{args, dev_rows, dev_rows_raw, fmt_load_error, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
 use core::colloquial::{self, Colloquial};
 use core::engine::{AssetMode, Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_mode, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
 use core::eval::*;
@@ -2573,6 +2573,38 @@ fn run_abbr(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// An error if `out` is a file in one of `folders`, the folders a build reads from, or the model `lm` or a file beside it (a load of the model reads its
+/// side files there), by its name or a symbolic link: a finished write is renamed over it. What lies in folders inside them is not looked at. An older output is no input: known by its name `own`, a
+/// broken one too, or under another name by its first bytes `magic`; the model is always one. A folder that cannot be listed stops the build: what is
+/// in it could be the output. `cmd` begins the message, which names no path.
+fn refuse_input(cmd: &str, out: &Path, folders: &[&Path], lm: Option<&Path>, own: &str, magic: &[u8; 8]) -> Result<(), String> {
+    if out.file_name().is_none() {
+        return Err(format!("{cmd}: --out has no file name"));
+    }
+    let Ok(o) = out.canonicalize() else { return Ok(()) };
+    let unlisted = |e: std::io::Error| format!("{cmd}: an input folder cannot be listed ({:?})", e.kind());
+    let older = |p: &Path| {
+        let mut head = [0; 8];
+        // Only a regular file is opened: opening a pipe nobody writes to waits for ever.
+        p.file_name().is_some_and(|n| n == own) || p.is_file() && fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *magic)
+    };
+    let same = |p: &Path| p.canonicalize().is_ok_and(|p| p == o);
+    let input = || Err(format!("{cmd}: --out is one of the input files"));
+    if lm.is_some_and(same) {
+        return input();
+    }
+    let beside = lm.map(|f| f.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")));
+    for d in folders.iter().copied().chain(beside) {
+        for e in fs::read_dir(d).map_err(unlisted)? {
+            let p = e.map_err(unlisted)?.path();
+            if same(&p) && !older(&p) {
+                return input();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `shanjie-eval lexbin build --out FILE [--lexicon DIR]` (docs/spec/lexicon-binary.md §7): the always-on lexicon of DIR (default data/lexicon)
 /// built from its text by the engine's code, checked like a load, and written to FILE through a new file renamed over it.
 fn run_lexbin(args: &[String]) -> Result<(), String> {
@@ -2591,6 +2623,7 @@ fn run_lexbin(args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or(USAGE)?;
+    refuse_input("lexbin", &out, &[&dir], None, core::engine::LEXICON_BIN_FILE, core::lexbin::MAGIC)?;
     let image = core::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lexbin: wrote {} ({} bytes)", out.display(), image.len());
@@ -2617,6 +2650,7 @@ fn run_predidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, dir, lm) = (out.ok_or(USAGE)?, dir.ok_or(USAGE)?, lm.ok_or(USAGE)?);
+    refuse_input("predidx", &out, &[&dir], Some(&lm), core::engine::PREDIDX_BIN_FILE, core::predidx::MAGIC)?;
     let image = core::predidx::build_image(&dir, &lm).map_err(|e| format!("{} ({}): {e}", dir.display(), lm.display()))?;
     core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("predidx: wrote {} ({} bytes)", out.display(), image.len());
@@ -2662,31 +2696,7 @@ fn run_packimg(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let out = out.ok_or(USAGE)?;
-    if out.file_name().is_none() {
-        return Err("packimg: --out has no file name".into());
-    }
-    // The output may be none of the files it is made from, by any name: a finished write would replace it.
-    if let Ok(o) = out.canonicalize() {
-        // The model's folder too: a load of the model reads its side files (kn.sjkn, classes.sjc, trigram*.sjt3) beside it.
-        let beside = lm.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        // A folder that cannot be listed stops the build: what is in it could be the output.
-        let mut inputs = Vec::new();
-        for d in [dir.as_path(), &packs, beside] {
-            let unlisted = |e: std::io::Error| format!("packimg: an input folder cannot be listed ({:?})", e.kind());
-            for e in std::fs::read_dir(d).map_err(unlisted)? {
-                inputs.push(e.map_err(unlisted)?.path());
-            }
-        }
-        // An older output is no input, in whichever of the folders it is: known by its name, a broken one too, or under another name by its first bytes.
-        let output = |p: &Path| {
-            let mut head = [0; 8];
-            p.file_name().is_some_and(|n| n == core::engine::PACKIMG_BIN_FILE) || std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *core::packimg::MAGIC)
-        };
-        let same = |p: &Path| p.canonicalize().is_ok_and(|p| p == o);
-        if same(&lm) || inputs.iter().any(|p| same(p) && !output(p)) {
-            return Err("packimg: --out is one of the input files".into());
-        }
-    }
+    refuse_input("packimg", &out, &[&dir, &packs], Some(&lm), core::engine::PACKIMG_BIN_FILE, core::packimg::MAGIC)?;
     let image = core::packimg::build_image(&dir, &packs, &lm).map_err(|e| format!("packimg: {e}"))?;
     // The writer's message has the name the caller gave; the kind at its end is all that is taken from it.
     core::lexbin::write_atomic(&out, &image).map_err(|e| format!("packimg: cannot write {}{}", core::engine::PACKIMG_BIN_FILE, e.rfind(" (").map_or("", |i| &e[i..])))?;
@@ -2726,27 +2736,7 @@ fn run_load_derived(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let out = out.ok_or(USAGE)?;
-    if out.file_name().is_none() {
-        return Err("loadderived: --out has no file name".into());
-    }
-    // The output may be none of the files it is made from, by any name: a finished write would replace it.
-    if let Ok(o) = out.canonicalize() {
-        // A folder that cannot be listed stops the build: what is in it could be the output.
-        let mut inputs = Vec::new();
-        for d in [&dir, &packs] {
-            for e in std::fs::read_dir(d).map_err(|e| format!("loadderived: an input folder cannot be listed ({:?})", e.kind()))? {
-                inputs.push(e.map_err(|e| format!("loadderived: an input folder cannot be listed ({:?})", e.kind()))?.path());
-            }
-        }
-        // An older output is no input: known by its name, a broken one too, or under another name by its first bytes.
-        let output = |p: &Path| {
-            let mut head = [0; 8];
-            p.file_name().is_some_and(|n| n == core::engine::LOAD_DERIVED_BIN_FILE) || std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *core::load_derived::MAGIC)
-        };
-        if inputs.iter().any(|p| p.canonicalize().is_ok_and(|p| p == o) && !output(p)) {
-            return Err("loadderived: --out is one of the input files".into());
-        }
-    }
+    refuse_input("loadderived", &out, &[&dir, &packs], None, core::engine::LOAD_DERIVED_BIN_FILE, core::load_derived::MAGIC)?;
     let image = core::load_derived::build_image(&dir, &packs).map_err(|e| format!("loadderived: {e}"))?;
     // The writer's message has the name the caller gave; the kind at its end is all that is taken from it.
     core::lexbin::write_atomic(&out, &image).map_err(|e| format!("loadderived: cannot write {}{}", core::engine::LOAD_DERIVED_BIN_FILE, e.rfind(" (").map_or("", |i| &e[i..])))?;
@@ -2773,10 +2763,8 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, lm) = (out.ok_or(USAGE)?, lm.ok_or(USAGE)?);
-    // The rename would put the index in the model's place. Same path or a link to it, compared after resolving both.
-    if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
-        return Err("--out is the model file; give the index its own path".into());
-    }
+    let own = lm.with_extension("sjli");
+    refuse_input("lmidx", &out, &[], Some(&lm), own.file_name().and_then(|n| n.to_str()).unwrap_or(""), core::lmidx::MAGIC)?;
     let image = core::lmidx::build_image(&lm).map_err(|e| format!("{}: {e}", lm.display()))?;
     core::lexbin::write_atomic_checked(&out, &image, |p| core::lmidx::check_file(&lm, p))
         .map_err(|e| format!("{}: {e}", out.display()))?;
@@ -2802,10 +2790,7 @@ fn run_engauto(args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or(USAGE)?;
-    let src = dir.join("english.tsv");
-    if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&src).is_ok_and(|s| s == o)) {
-        return Err("--out is english.tsv; give the binary image its own path".into());
-    }
+    refuse_input("engauto", &out, &[&dir], None, core::engine::ENGAUTO_BIN_FILE, core::english_auto::MAGIC)?;
     let image = core::english_auto::build_image(&dir)?;
     core::lexbin::write_atomic_checked(&out, &image, |tmp| {
         core::english_auto::open(tmp, &dir, true, AssetMode::MemoryFirst)
@@ -2817,7 +2802,7 @@ fn run_engauto(args: &[String]) -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let all: Vec<String> = std::env::args().skip(1).collect();
+    let all = args()?;
     if all.first().map(String::as_str) == Some("engauto") {
         return run_engauto(&all[1..]);
     }
@@ -2873,8 +2858,7 @@ fn run() -> Result<(), String> {
     if all.iter().any(|a| a == "--lm") {
         return run_lm(&all, &len);
     }
-    let mut args = std::env::args().skip(1);
-    if let (Some(a), Some(f), None) = (args.next(), args.next(), args.next()) {
+    if let [a, f] = &all[..] {
         if a == "--lenient-dump" {
             // S2v parity check: one lenient(line) per input line, nothing else.
             let text = fs::read_to_string(f).map_err(|e| format!("cannot read file ({:?})", e.kind()))?;
@@ -2887,7 +2871,7 @@ fn run() -> Result<(), String> {
     // S-bench 7.1: `--rows <file>` / `--dump <file>` switch the unigram path to row mode (see run_unigram_rows).
     let (mut rows_file, mut dump_file) = (None::<String>, None::<String>);
     let mut rest = Vec::new();
-    let mut it = std::env::args().skip(1);
+    let mut it = all.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--rows" => rows_file = Some(it.next().ok_or("missing option value")?),
