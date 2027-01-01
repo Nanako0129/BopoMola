@@ -7,11 +7,11 @@
 //! with the text; the typist waits first.
 //!
 //! In its own file and only in this crate: the Linux client shares `client.rs` and must not need the core.
-use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
+use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PeekPending, PendingKeyMeta, Pipelined, ReapResult, Reply, ERR_TIMEOUT_CODE};
 use crate::keys::{self, Key, KeypadNavKey, Mods};
 use crate::poll::RowAction;
 use crate::tip::{
-    eat_repeat, keypad_key, process_next_key_during_pending, process_pending_timer_reap, settle_before_app_key, switch_comp_mode, ApplyError, ModeSwitch, NextKeyOutcome, PendingKeySessionPort,
+    eat_repeat, keypad_key, process_failed_wait, process_next_key_during_pending, process_pending_timer_reap, settle_before_app_key, switch_comp_mode, ApplyError, ModeSwitch, NextKeyOutcome, PendingKeySessionPort,
     SettleFirst, TimerReapOutcome, TypedAhead,
 };
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout, ResetMode};
@@ -66,6 +66,8 @@ struct Host {
     /// English mixing is switched before these keys, as a settings change does it: what that sends goes out in front of the key's own text.
     switches: Vec<u32>,
     english: bool,
+    /// It hangs (`Some(false)`) or its end of the pipe is closed (`Some(true)`): no answer comes any more, and no new connection.
+    gone: Option<bool>,
 }
 
 impl Host {
@@ -168,6 +170,8 @@ impl ClientPort for Host {
     }
     fn peek_pipe(&mut self) -> Result<PeekFrameStatus, u32> {
         Ok(match self.answers.front() {
+            _ if self.gone == Some(true) => PeekFrameStatus::Broken,
+            _ if self.gone.is_some() => PeekFrameStatus::Waiting,
             Some((at, f)) if *at <= self.now => PeekFrameStatus::Ready(f.len()),
             _ => PeekFrameStatus::Waiting,
         })
@@ -180,7 +184,7 @@ impl ClientPort for Host {
     fn diag_value(&mut self, _event: u32, _value: u64) {}
     fn on_timeouts_reset(&mut self) {}
     fn on_failed(&mut self, code: u32) {
-        panic!("the connection failed: {code}");
+        assert!(self.gone.is_some(), "the connection failed: {code}");
     }
     fn on_refused(&mut self, _m: &ServerMsg) {
         panic!("a key was refused");
@@ -283,7 +287,7 @@ impl App {
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
-        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
+        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true, gone: None };
         Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), seen: Seen::default() }
     }
 
@@ -450,10 +454,20 @@ impl App {
         true
     }
 
+    /// As `TextService::poll_tick_inner`: an answer that is there is taken in a session, and a wait that failed is given up first and then ended.
     fn timer(&mut self) {
-        match process_pending_timer_reap(self) {
+        let outcome = match client::peek_pending_key_conn(&self.link, &mut self.host) {
+            PeekPending::None | PeekPending::Waiting => return,
+            PeekPending::Ready => process_pending_timer_reap(self),
+            peek @ (PeekPending::Expired | PeekPending::Broken) => {
+                assert!(client::fail_pending_key_conn(&mut self.link, &mut self.host, peek));
+                process_failed_wait(self)
+            }
+        };
+        match outcome {
             TimerReapOutcome::Applied(a) => self.shown(&a),
             TimerReapOutcome::StillPending | TimerReapOutcome::NoPending => {}
+            TimerReapOutcome::Failed if self.host.gone.is_some() => (self.window, self.page_keys) = (false, false),
             TimerReapOutcome::Failed | TimerReapOutcome::ApplyFailed => panic!("the keys in flight were given up"),
         }
     }
@@ -532,12 +546,19 @@ impl PendingKeySessionPort<()> for App {
     }
     fn reset_last_char_kind(&mut self) {}
     fn end_stale_comp(&mut self) {
-        panic!("a composition was given up");
+        assert!(self.host.gone.is_some(), "a composition was given up");
+        if !self.preedit.is_empty() {
+            self.sent.push(std::mem::take(&mut self.preedit));
+        }
+        (self.unfinished, self.comp_ascii) = ((0, 0), false);
     }
     fn end_comp_on_apply_err(&mut self) {
         panic!("the document refuses nothing here");
     }
     fn release_host(&mut self) {
+        if self.host.gone.is_some() {
+            return;
+        }
         assert!(self.preedit.is_empty() && self.link.inflight.is_empty(), "only where nothing is composed or on its way any more");
         self.host.engine.reset(ResetMode::Discard);
         self.host.engine.set_ascii(false).unwrap();
@@ -612,6 +633,9 @@ impl PendingKeySessionPort<()> for App {
         unreachable!()
     }
     fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, _left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
+        if self.host.gone.is_some() {
+            return Reply::Pass;
+        }
         match client::key_attempt_conn(&mut self.link, &mut self.host, 1, k, composing, allow_learning, &[], meta, true) {
             (KeyAttempt::Done(r), false) => r,
             _ => panic!("the connection was given up"),
@@ -834,6 +858,35 @@ fn a_pause_keeps_the_order_over_ctrl_space() {
             }
             paused.settle();
             assert_eq!((paused.text(), paused.has_comp()), (plain.text(), plain.has_comp()), "{keys}, the pause from key {at} on");
+        }
+    }
+}
+
+/// The pause never ends: the host hangs until the keys are out of their time, or it is gone. The timer alone, with no key after it, leaves what was composed
+/// as text with the English behind it, and keeps nothing. Zhuyin typed since is lost with the host.
+#[test]
+fn a_host_that_never_answers_loses_no_english() {
+    // 我感覺; in the last line the tone of 覺 is the key that is not answered, so what is on the screen is what stays.
+    for (before, behind, want) in [
+        ("ji3e03rm,6", "$^OK", "我感覺OK"),
+        ("ji3e03rm,6", "$", "我感覺"),
+        ("ji3e03rm,6", "$^", "我感覺"),
+        ("ji3e03rm,6", "$^OK^ji3", "我感覺OK"),
+        ("ji3e03rm,6", "$^OK^ji3^go", "我感覺OKgo"),
+        ("ji3e03rm,", "6^OK", "我敢ㄐㄩㄝOK"),
+    ] {
+        for broken in [false, true] {
+            let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+            a.line(before);
+            a.stall(60_000);
+            a.line(behind);
+            a.timer();
+            assert!(!a.link.inflight.is_empty() && a.has_comp(), "{behind}: the time is not up");
+            a.host.gone = Some(broken);
+            a.host.now += if broken { 30 } else { client::PENDING_KEY_TIMEOUT_MS };
+            a.timer();
+            assert!(a.link.inflight.is_empty() && a.ahead.is_empty() && !a.has_comp() && !a.window, "{behind}, broken {broken}");
+            assert_eq!(a.text(), want, "{behind}, broken {broken}");
         }
     }
 }

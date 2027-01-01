@@ -87,6 +87,14 @@ pub const VK_OEM_COMMA: u32 = 0xBC;
 const KIND_PAGE_UP: u32 = 14;
 const KIND_PAGE_DOWN: u32 = 15;
 
+/// A `Ctrl` chord that must not overtake the keys in flight (docs/spec/windows-tip.md §3.6): on every key with a function of its own, also those `map_key` has
+/// no name for, whatever Caps Lock says. Not the modifiers themselves, not `Ctrl+Alt` (AltGr), not the system's `Ctrl+Space`.
+pub fn waits_as_ctrl_chord(vk: u32, mods: Mods) -> bool {
+    // Clear, Page Up and Page Down, Insert, the menu key, the numeric keypad, F1 to F24, and the two OEM keys of other keyboards.
+    let unnamed = matches!(vk, 0x0C | 0x21 | 0x22 | 0x2D | 0x5D | 0x60..=0x6F | 0x70..=0x87 | 0xDF | 0xE2);
+    mods.ctrl && !mods.alt && !mods.win && !is_ctrl_space(vk, mods) && (unnamed || map_key(vk, mods, false).is_some())
+}
+
 /// True iff `(vk, mods)` is the unified Windows/Linux `Ctrl+Alt+G` shortcut for toggling
 /// Simplified Chinese output (`Shift` and `Win` must be clear; `Caps Lock` is ignored).
 pub const fn is_simplified_hotkey(vk: u32, mods: Mods) -> bool {

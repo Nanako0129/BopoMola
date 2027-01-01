@@ -641,6 +641,19 @@ pub(crate) fn end_after_failure<S, P: PendingKeySessionPort<S>>(port: &mut P) {
     port.clear_pending_ctx();
 }
 
+/// The timer found that the host is gone or out of time, and the keys in flight are given up already (`client::fail_pending_key`): the composition ends, and
+/// what was typed ahead goes in behind it, as where `reap_inflight` finds the same (`process_pending_timer_reap`).
+pub(crate) fn process_failed_wait<S, P: PendingKeySessionPort<S>>(port: &mut P) -> TimerReapOutcome<S> {
+    end_after_failure(port);
+    finish_timer_reap(port, ReapState::Failed, None)
+}
+
+/// The keys in flight are given up because from now on every key is the app's: the text on the screen stays, and nothing that was typed ahead is kept.
+pub(crate) fn give_up_for_passthrough<S, P: PendingKeySessionPort<S>>(port: &mut P) {
+    end_after_failure(port);
+    port.with_ahead(TypedAhead::clear);
+}
+
 /// Takes the answers of the keys in flight in the order they were sent and applies each before the next (docs/spec/windows-tip.md §5.4), until the
 /// queue is empty, an answer has not come by `wait_until_ms` (`None`: does not wait), or something fails. Returns the last one applied: the screen
 /// shows that one, whatever came after it.
@@ -883,6 +896,11 @@ pub(crate) fn settle_before_app_key<S, P: PendingKeySessionPort<S>>(port: &mut P
 
 pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P) -> TimerReapOutcome<S> {
     let (state, last) = reap_inflight(port, None);
+    finish_timer_reap(port, state, last)
+}
+
+/// What the end of a wait leaves to do outside a key: what was typed ahead is typed, and the composition gets into the mode of its document.
+fn finish_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P, state: ReapState, last: Option<KeyApplied<S>>) -> TimerReapOutcome<S> {
     let wanted = port.ascii_wanted();
     let waiting = !port.with_ahead(|q| q.is_empty()) || (port.has_comp() && port.comp_ascii() != wanted);
     if waiting && !matches!(state, ReapState::StillPending | ReapState::Voided) {
@@ -1090,7 +1108,8 @@ fn send_after_answers<S, P: PendingKeySessionPort<S>>(
     let Some(raw_k2) = keys::map_key(vk, mods, page_keys_after) else {
         return match outcome_n {
             Some(mut a) => {
-                a.eaten = true;
+                // A `Ctrl` chord that only waited for the answers (`Ctrl+F5`, `Ctrl+Insert`) is the app's now.
+                a.eaten = !keys::waits_as_ctrl_chord(vk, raw_mods);
                 NextKeyOutcome::Applied { applied: a, emit_ev_key: false }
             }
             None => NextKeyOutcome::Passthrough,
@@ -1570,6 +1589,10 @@ pub(crate) fn decide_test_key_down(
     if preserves_last_char_kind(vk, mods) {
         return TestKeyDecision::PassKeepKind;
     }
+    // A `Ctrl` chord that the core lets go waits behind the keys in flight all the same, Caps Lock or not: `OnKeyDown` passes it on after them.
+    if has_pending_key && keys::waits_as_ctrl_chord(vk, mods) {
+        return TestKeyDecision::Eat;
+    }
     // WIN-CAPS-SHIFT-1 §2.2 & issue #677: Caps Lock on in scheme 1 Chinese mode clears `caps` for
     // non-Ctrl keys (except `Caps+Shift+letter`, which preserves `caps` for `may_eat`/core routing)
     // and for the 11 MS Ctrl/Ctrl+Shift punctuation VKs (without Alt/Win).
@@ -1595,10 +1618,7 @@ pub(crate) fn decide_test_key_down(
             key_scheme: scheme.unwrap_or(1),
             ..ClientConfig::default()
         });
-        // A `Ctrl` chord that the core lets go waits behind the keys in flight all the same: `OnKeyDown` passes it on after them. Not the system's
-        // keyboard switch, which is no business of the app's.
-        (has_pending_key && mods.ctrl && k.modifiers & keys::MOD_CAPS == 0 && k.kind != keys::KIND_KEYPAD && !keys::is_ctrl_space(vk, mods))
-            || may_eat_in_mode(&comp_cfg, has_comp || has_pending_key, window, full_width, ascii_mode, k)
+        may_eat_in_mode(&comp_cfg, has_comp || has_pending_key, window, full_width, ascii_mode, k)
     } else {
         match live_cfg {
             Some(cfg) if route_as_s1 => may_eat(&ClientConfig { key_scheme: 1, ..cfg }, false, false, full_width, k),
@@ -5136,6 +5156,41 @@ impl TextService_Impl {
         self.sync_openclose_if_idle_ascii();
     }
 
+    /// The timer found the keys in flight out of their time, or the connection broken, and `client::fail_pending_key` gave them up (`process_failed_wait`). An
+    /// app that refuses the session keeps the text that is on the screen, and what was typed ahead is lost: nothing of it stays in memory to wait for the app.
+    fn end_failed_wait(&self, ctx: &ITfContext) {
+        let (me, tid, atoms) = (ctx_id(ctx), self.tid.get(), self.atoms());
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let outcome = Rc::new(Cell::new(None));
+        let (o2, ctx2) = (outcome.clone(), ctx.clone());
+        let granted = doc::request_at(session_site::GIVE_UP_INFLIGHT, ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let mut port = RealPendingKeyPort::new(svc.get(), ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+            o2.set(Some(process_failed_wait(&mut port)));
+            Ok(())
+        });
+        match outcome.take().filter(|_| granted.is_ok()) {
+            Some(o) => {
+                self.finish_pending_key_reap(o, Some(ctx));
+                // Unless a key typed ahead found the host again.
+                if self.comp.borrow().is_none() && !self.sel_open.get() && !client::has_pending_key() {
+                    self.cand_closed();
+                    self.poll_ended();
+                }
+                self.sync_layout_sink_for_comp();
+            }
+            None => {
+                self.end_own_composition();
+                self.last_char_kind.set(LastCharKind::Unknown);
+                self.sync_openclose_if_idle_ascii();
+            }
+        }
+        if !client::has_pending_key() {
+            self.clear_typed_ahead();
+        }
+    }
+
     /// Both key entries, before anything lets a key through: `OnTestKeyDown` too, because most apps do not call `OnKeyDown` for a key it lets go.
     fn check_inflight_field(&self, ctx: &ITfContext, usable: bool, password: bool) {
         if !client::has_pending_key() {
@@ -5150,11 +5205,12 @@ impl TextService_Impl {
     /// The service is off or every key passes through (`client::blocked`): text of the keys in flight must not come after the key that is let go now.
     fn drop_inflight_for_passthrough(&self, ctx: Option<&ITfContext>) {
         if !client::has_pending_key() {
+            self.clear_typed_ahead();
             return;
         }
         let own = self.pending_ctx.borrow().clone();
         match ctx.filter(|c| own.as_ref().is_some_and(|o| same_com_identity(o, c))) {
-            Some(ctx) => self.give_up_inflight(ctx, |p| end_after_failure(p)),
+            Some(ctx) => self.give_up_inflight(ctx, |p| give_up_for_passthrough(p)),
             None => self.end_own_composition(),
         }
     }
@@ -5262,12 +5318,12 @@ impl TextService_Impl {
                     }
                 }
                 PeekPending::Waiting => {}
-                // Nothing to write: given up now, not when the app grants a session, so that no key stays in memory past its time.
+                // No answer to write: given up now, not when the app grants a session, so that no key stays in memory past its time.
                 PeekPending::Expired | PeekPending::Broken => {
                     client::fail_pending_key(peek);
                     let ctx = self.pending_ctx.borrow().clone();
                     match ctx {
-                        Some(ctx) => self.give_up_inflight(&ctx, |p| end_after_failure(p)),
+                        Some(ctx) => self.end_failed_wait(&ctx),
                         None => self.end_own_composition(),
                     }
                 }
@@ -7774,6 +7830,7 @@ impl TextService_Impl {
             *self.thread_mgr.borrow_mut() = None;
             self.tid.set(0);
             self.last_openclose.set(true);
+            self.reopen_due.set(false);
             self.uiless_thread.set(false);
             self.host_draws_ui.set(false);
             self.active.set(false);
@@ -10991,6 +11048,33 @@ mod tests {
         port.connection_fails = true;
         assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(KeyApplied { sel_open: false, action: RowAction::Hide, .. })));
         assert_eq!((port.end_stale_calls, port.inserted_ascii.as_slice()), (1, ['o', 'k'].as_slice()));
+        // The timer finds it out before any session, and gives the keys in flight up itself (`poll_tick_inner`).
+        let mut port = letters_in_flight(1);
+        for vk in [0x4F, 0x4B] {
+            let _ = english_key(&mut port, vk);
+        }
+        port.in_flight.clear();
+        assert!(matches!(process_failed_wait(&mut port), TimerReapOutcome::Applied(KeyApplied { sel_open: false, action: RowAction::Hide, .. })));
+        assert_eq!((port.end_stale_calls, port.inserted_ascii.as_slice(), port.ahead.is_empty()), (1, ['o', 'k'].as_slice(), true));
+        // Nothing typed ahead: the composition ends, and that is all.
+        let mut port = letters_in_flight(1);
+        port.in_flight.clear();
+        assert!(matches!(process_failed_wait(&mut port), TimerReapOutcome::Failed) && port.end_stale_calls == 1 && port.inserted_ascii.is_empty());
+        // Nor in a field that takes no text any more.
+        let mut port = letters_in_flight(1);
+        let _ = english_key(&mut port, 0x4F);
+        port.in_flight.clear();
+        port.refuses_text = true;
+        assert!(matches!(process_failed_wait(&mut port), TimerReapOutcome::Failed) && port.inserted_ascii.is_empty() && port.ahead.is_empty());
+        // Every key is the app's from now on: none of it is typed, and none of it is kept.
+        for refuses in [false, true] {
+            let mut port = letters_in_flight(1);
+            let _ = english_key(&mut port, 0x4F);
+            port.refuses_text = refuses;
+            assert!(!port.ahead.is_empty());
+            give_up_for_passthrough(&mut port);
+            assert!(port.ahead.is_empty() && port.inserted_ascii.is_empty() && !port.has_comp, "refuses {refuses}");
+        }
         // The same with the next key at hand.
         let mut port = letters_in_flight(1);
         let _ = english_key(&mut port, 0x4F);
@@ -11007,6 +11091,26 @@ mod tests {
         let mut port = letters_in_flight(1);
         let _ = english_key(&mut port, 0x4F);
         assert!(process_pending_escape(&mut port) && port.ahead.is_empty());
+    }
+
+    /// A chord that the core has no name for waits for the answers like `Ctrl+S` does, and is the app's afterwards: not eaten, whatever the answers left.
+    #[test]
+    fn a_ctrl_chord_waits_for_the_answers_and_is_then_the_apps() {
+        for caps in [false, true] {
+            let m = Mods { ctrl: true, caps, ..Mods::default() };
+            for (vk, ascii) in [0x2D, 0x21, 0x22, 0x74].into_iter().flat_map(|vk| [(vk, false), (vk, true)]) {
+                for left in ["他", ""] {
+                    let mut port = letters_in_flight(1);
+                    port.answers.push_back((port.now_ms + 100, out_with(left, "", -1, 0, vec![])));
+                    let r = process_next_key_during_pending(&mut port, vk, m, ascii, 9_000);
+                    assert!(matches!(r, NextKeyOutcome::Applied { applied: KeyApplied { eaten: false, .. }, .. }), "vk {vk:#x} caps {caps} ascii {ascii} {left:?}");
+                    assert!(port.in_flight.is_empty() && port.sent_keys.is_empty() && port.applied.len() == 1);
+                }
+                // No answer in time: it is eaten, so it does not come before them.
+                let mut port = letters_in_flight(1);
+                assert!(matches!(process_next_key_during_pending(&mut port, vk, m, ascii, 9_000), NextKeyOutcome::KeepStillPending(None)));
+            }
+        }
     }
 
     /// `switch_comp_mode`: every way the host can answer, and what is left on the screen and in the document.
@@ -11992,6 +12096,26 @@ mod tests {
                     assert!(decide(vk, m, true, false, false, ascii) == TestKeyDecision::PassKeepKind, "scheme {scheme} ascii {ascii} vk {vk:#x}");
                     assert!(decide(vk, m, true, true, false, ascii) == TestKeyDecision::PassKeepKind, "scheme {scheme} ascii {ascii} vk {vk:#x}, window");
                     assert!(decide(vk, m, true, false, true, ascii) == TestKeyDecision::Eat, "scheme {scheme} ascii {ascii} vk {vk:#x}, in flight");
+                }
+                // Caps Lock makes them no less the app's, nor do the keys the core has no name for: all of them behind the keys in flight, none of them else.
+                let caps = Mods { caps: true, ..ctrl };
+                let unnamed = [0x2D, 0x21, 0x22, 0x74, 0x70, 0x87, 0x60, 0x6B, 0x0C];
+                for (vk, m) in [0x53, 0x42, 0x0D].map(|vk| (vk, caps)).into_iter().chain(unnamed.into_iter().flat_map(|vk| [(vk, ctrl), (vk, caps), (vk, Mods { shift: true, ..ctrl })])) {
+                    for comp in [false, true] {
+                        for window in [false, true] {
+                            assert!(decide(vk, m, comp, window, true, ascii) == TestKeyDecision::Eat, "scheme {scheme} ascii {ascii} vk {vk:#x}, in flight");
+                        }
+                    }
+                    assert!(decide(vk, m, true, false, false, ascii) == TestKeyDecision::PassKeepKind, "scheme {scheme} ascii {ascii} vk {vk:#x}");
+                }
+                // The modifiers themselves, AltGr (Ctrl+Alt), Win and the plain key do not wait.
+                for vk in [0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0x90, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5] {
+                    for shift in [false, true] {
+                        assert!(decide(vk, Mods { shift, ..ctrl }, true, false, true, ascii) != TestKeyDecision::Eat, "vk {vk:#x}");
+                    }
+                }
+                for m in [Mods { alt: true, ..ctrl }, Mods { win: true, ..ctrl }, Mods::default()] {
+                    assert!(decide(0x74, m, true, false, true, ascii) != TestKeyDecision::Eat);
                 }
                 // The system's own switch is never claimed.
                 for (comp, pending) in [(false, false), (true, false), (true, true), (false, true)] {
@@ -14673,7 +14797,15 @@ mod tests {
             assert!(rig.svc.sync_observed_openclose() && rig.open.get() == 1 && !rig.svc.reopen_due.get(), "at the next chance");
             assert!(rig.is_chinese(&a));
 
+            // Nothing of it outlives the instance's activation.
+            rig.svc.reopen_due.set(true);
+            rig.svc.deactivate().unwrap();
+            assert!(!rig.svc.reopen_due.get());
+
             // Two presses with nothing between them: English again.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let (_ctx_obj, _ctx) = composing_in(&rig, &a, false);
             rig.svc.add_ascii_dim(&a);
             rig.external_write(false);
             rig.external_write(true);
@@ -15456,6 +15588,70 @@ mod tests {
                     svc.deactivate().unwrap();
                 }
             }
+        }
+
+        /// A `waiting_service` with `OK` typed ahead in English, in an app whose document takes text.
+        fn waiting_with_ok(granted: bool) -> (ComObject<TextService>, ComObject<MockContext>, ITfContext, crate::pipeio::Pipe) {
+            let (svc, ctx_obj, ctx, host) = waiting_service(1);
+            ctx_obj.sync_write_invoke.set(granted.then_some(1));
+            *ctx_obj.inserted.borrow_mut() = Some(Vec::new());
+            *ctx_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx.clone() }).to_interface());
+            for vk in [0x4F, 0x4B] {
+                assert!(svc.typed_ahead.borrow_mut().push(vk, Mods { shift: true, ..Mods::default() }, true, 1));
+            }
+            (svc, ctx_obj, ctx, host)
+        }
+
+        /// The tick of the timer itself, with a host that is out of time or gone: the composition ends with its text, `OK` goes in behind it, and nothing typed
+        /// ahead is kept for a later key. An app that refuses the session loses `OK`, but it does not stay in memory either.
+        #[test]
+        fn the_timer_types_what_was_typed_ahead_when_the_host_is_gone() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let plain = create_test_edit_hwnd(false);
+            for broken in [true, false] {
+                for granted in [true, false] {
+                    let _timeouts = client::test_timeouts();
+                    let (svc, ctx_obj, _ctx, host) = waiting_with_ok(granted);
+                    *ctx_obj.view.borrow_mut() = Some(ComObject::new(MockContextView::new(plain.0, None)).to_interface());
+                    svc.poll_tick_inner();
+                    assert!(waits(&svc) == (1, true, true) && !svc.typed_ahead.borrow().is_empty(), "nothing has come yet");
+                    WRITTEN.with_borrow_mut(Vec::clear);
+                    if broken {
+                        drop(host);
+                    } else {
+                        client::test_expire_keys();
+                    }
+                    svc.poll_tick_inner();
+                    let what = format!("broken {broken}, granted {granted}");
+                    let ok: Vec<u16> = if granted { "OK".encode_utf16().collect() } else { Vec::new() };
+                    assert_eq!(*ctx_obj.inserted.borrow(), Some(ok), "{what}");
+                    assert!(svc.typed_ahead.borrow().is_empty(), "{what}: at once, without another key");
+                    assert!(svc.comp.borrow().is_none() && WRITTEN.with_borrow(Vec::is_empty), "{what}: what was composed is left as it is");
+                    assert_eq!(waits(&svc), (0, false, false), "{what}");
+                    assert!(!svc.sel_open.get());
+                    svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
+        /// Every key passes through from now on: nothing typed ahead is typed or kept, whichever way the keys in flight are dropped, or if there are none.
+        #[test]
+        fn what_was_typed_ahead_is_wiped_when_every_key_passes_through() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (granted, with_ctx, in_flight) in [(true, true, true), (false, true, true), (true, false, true), (true, true, false)] {
+                let _timeouts = client::test_timeouts();
+                let (svc, ctx_obj, ctx, _host) = waiting_with_ok(granted);
+                if !in_flight {
+                    client::escape_pending_key();
+                }
+                svc.drop_inflight_for_passthrough(with_ctx.then_some(&ctx));
+                let what = format!("granted {granted}, context {with_ctx}, in flight {in_flight}");
+                assert!(svc.typed_ahead.borrow().is_empty(), "{what}");
+                assert_eq!(*ctx_obj.inserted.borrow(), Some(Vec::new()), "{what}");
+                svc.deactivate().unwrap();
+            }
+            cand::destroy();
         }
 
         /// A key that comes to another context finds the keys in flight of the one before, already in `OnTestKeyDown`.
