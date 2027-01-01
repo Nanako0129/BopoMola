@@ -271,6 +271,28 @@ fn the_ascii_state() {
     assert!(o.preedit.is_empty());
 }
 
+/// `Ctrl+\` passes on in the ASCII state with the composition left as it is, like the other Ctrl keys; in Chinese mode key schemes 0 and 2 send the `、`.
+#[test]
+fn ctrl_backslash_passes_on_in_the_ascii_state() {
+    for scheme in 0..3 {
+        for typed in ["", "ni"] {
+            let mut e = engine();
+            e.set_key_scheme(scheme).unwrap().unwrap();
+            if !typed.is_empty() {
+                typ(&mut e, typed);
+            }
+            let before = e.set_ascii(true).unwrap();
+            for key in [Key::ch('\\', MOD_CONTROL), Key::ch(',', MOD_CONTROL)] {
+                let o = e.key(key).unwrap();
+                assert!(!o.handled && o == Output { handled: false, ..before.clone() } && o.preedit == typed, "scheme {scheme}, {typed:?}, {}", key.ch);
+            }
+            e.set_ascii(false).unwrap();
+            let o = e.key(Key::ch('\\', MOD_CONTROL)).unwrap();
+            assert!(o.handled == (scheme != 1) && o.commit.ends_with('、') == (scheme != 1), "scheme {scheme}, {typed:?}, Chinese mode");
+        }
+    }
+}
+
 #[test]
 fn async_rerank_job_no_pred_and_reset() {
     let mut e = engine();
