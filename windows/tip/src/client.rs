@@ -537,7 +537,8 @@ pub(crate) enum ReapResult {
 pub enum Reply {
     /// The host's answer (checked: seq, caret, the candidate window's fields, no control characters; `proto::out_ok`).
     Out(Out),
-    /// Key timed out with 0 bytes read; connection stays open in `PendingKey` recovery mode.
+    /// Keys are in flight and the connection stays open in `PendingKey` recovery mode: this key, which timed out with 0 bytes read, or one that came
+    /// in before this one (or this click) could be sent, which then does nothing (`Step::Behind`).
     Pending,
     /// No answer to use: pass the key through (or, with a composition open, end it; §5.6). The connection is closed.
     Pass,
@@ -1121,8 +1122,12 @@ impl ConnState {
     }
 
     fn call_msg_with(&mut self, port: &mut impl ClientPort, m: ClientMsg, update_composing: bool) -> Result<(Out, bool), Step> {
-        debug_assert!(self.inflight.is_empty(), "nothing that wants an answer is asked behind a key in flight");
         let m = ZeroClientMsg(m);
+        // The caller looked before it asked the App for a session, and a key came in and timed out on the way there. The next answer is that key's.
+        if !self.inflight.is_empty() {
+            port.record_timing(timing::EV_PENDING_KEY, pending_key_ev::STILL_PENDING_EAT, 0);
+            return Err(Step::Behind);
+        }
         let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
         let t0 = port.now_us();
         let mut attempt: u32 = 0;
@@ -1177,13 +1182,15 @@ pub(crate) fn set_full_width_if_connected_conn(core: &mut ConnState, port: &mut 
     if !core.flush_fw_clears(port) {
         return false;
     }
-    matches!(set_full_width_conn(core, port, ctx, on), Ok((_, true)))
+    matches!(set_full_width_conn(core, port, ctx, on), Ok((_, true)) | Err(Step::Behind))
 }
 
 /// How a key exchange ended without an `Out`.
 pub(crate) enum Step {
     /// The host did not get the key (§5.4: reconnect once, send once more).
     Write(u32),
+    /// Not sent: a key is in flight, and the next answer on the pipe is its. The connection and the key in flight are as they were.
+    Behind,
     /// Sent; the answer failed or was malformed: never sent again (the host may have acted on it).
     Read { code: u32, read: usize, seq: u64, started_us: u64 },
     Answer(ServerMsg),
@@ -1551,6 +1558,8 @@ pub(crate) fn key_attempt_conn(
     let msg = ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() };
     match core.call_msg(port, msg) {
         Ok((o, keep)) => (KeyAttempt::Done(Reply::Out(o)), !keep),
+        // Eaten and not sent: behind the key in flight it would reach the host after one that was typed later.
+        Err(Step::Behind) => (KeyAttempt::Done(Reply::Pending), false),
         Err(Step::Write(e)) => {
             port.on_failed(e);
             let done = composing || again;
@@ -1613,8 +1622,10 @@ pub(crate) fn insert_symbol_conn(
         },
     ) {
         Ok((o, keep)) => (Reply::Out(o), !keep),
+        Err(Step::Behind) => (Reply::Pending, false),
         Err(step) => {
             match step {
+                Step::Behind => {}
                 Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
                 Step::Answer(m) => port.on_refused(&m),
             }
@@ -1666,9 +1677,11 @@ pub fn pick(ctx: u64, index: u32) -> Reply {
                 }
                 Reply::Out(o)
             }
+            Err(Step::Behind) => Reply::Pending,
             Err(step) => {
                 *slot = None;
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => failed(e),
                     Step::Answer(m) => refused(&m),
                 }
@@ -1697,9 +1710,11 @@ pub fn page(ctx: u64, delta: i8) -> Reply {
                 }
                 Reply::Out(o)
             }
+            Err(Step::Behind) => Reply::Pending,
             Err(step) => {
                 *slot = None;
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => failed(e),
                     Step::Answer(m) => refused(&m),
                 }
@@ -1905,9 +1920,11 @@ pub fn set_ascii(ctx: u64, on: bool) -> Reply {
                 }
                 Reply::Out(o)
             }
+            Err(Step::Behind) => Reply::Pending,
             Err(step) => {
                 *slot = None;
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => failed(e),
                     Step::Answer(m) => refused(&m),
                 }
@@ -1950,9 +1967,11 @@ pub fn set_full_width(ctx: u64, on: bool) -> Reply {
                 }
                 Reply::Out(o)
             }
+            Err(Step::Behind) => Reply::Pending,
             Err(step) => {
                 *slot = None;
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => failed(e),
                     Step::Answer(m) => refused(&m),
                 }
@@ -4512,6 +4531,34 @@ mod pending_key_tests {
         let mut tap = MockShiftTapConfigPort::new(true, ClientConfig::default());
         assert!(config_for_shift_tap_conn(&mut slot, &mut tap).is_some());
         assert_eq!((p.written.len(), slot.unwrap().inflight.len()), (5, 5));
+    }
+
+    /// The App ran its message loop while a session was asked for, and a key came in there and timed out: what was to be sent in that session is not.
+    #[test]
+    fn what_comes_behind_a_key_in_flight_unseen_is_not_sent_and_breaks_nothing() {
+        let (mut p, mut slot) = MockPipe::in_flight(3);
+        assert!(p.send_key(&mut slot, 7, key_of(4), true) == Reply::Pending);
+        assert!(p.send_key(&mut slot, 9, key_of(4), false) == Reply::Pending, "nor one of another field");
+        let core = slot.as_mut().unwrap();
+        for m in [
+            ClientMsg::Pick { ctx: 7, index: 0, allow_learning: true },
+            ClientMsg::Page { ctx: 7, delta: 1 },
+            ClientMsg::SetAscii { ctx: 7, on: true, allow_learning: true },
+        ] {
+            assert!(matches!(core.call_msg(&mut p, m), Err(Step::Behind)));
+        }
+        assert!(matches!(set_full_width_conn(core, &mut p, 7, true), Err(Step::Behind)));
+        assert!(set_full_width_if_connected_conn(core, &mut p, 7, true), "the connection stays");
+        assert!(insert_symbol_conn(core, &mut p, 7, &[0x3001], true, true) == (Reply::Pending, false));
+        assert!(core.unread == 3 * KEY_BYTES && core.composing && core.late.is_empty());
+        assert_eq!((p.written.len(), core.inflight_seqs().len(), p.timeouts), (3, 3, 0));
+        // Every key in flight still gets its own answer, and the next key goes out.
+        p.reads.extend((1..=4).map(|i| MockRead::Frame(answer(i, 0, &i.to_string()))));
+        for i in 1..=3 {
+            let ReapResult::Out(o, m) = p.reap(&mut slot, None) else { panic!("key {i}") };
+            assert!(o == out_pre(&i.to_string(), false) && m == meta(if i == 1 { key_of(1).ch } else { i }));
+        }
+        assert!(p.send_key(&mut slot, 7, key_of(5), true) == Reply::Out(out_pre("4", false)));
     }
 
     #[test]

@@ -1590,6 +1590,7 @@ impl Client {
                         continue;
                     }
                     match step {
+                        Step::Behind => {}
                         Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
                         Step::Answer(m) => port.on_refused(&m),
                     }
@@ -1935,6 +1936,7 @@ impl Client {
             }
             Err(step) => {
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
                     Step::Answer(m) => port.on_refused(&m),
                 }
@@ -2180,6 +2182,7 @@ impl Client {
             }
             Err(step) => {
                 match step {
+                    Step::Behind => {}
                     Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
                     Step::Answer(m) => port.on_refused(&m),
                 }
