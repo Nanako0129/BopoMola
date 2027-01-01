@@ -5,6 +5,7 @@
 pub const KIND_CHAR: u32 = 1;
 pub const KIND_SPACE: u32 = 2;
 pub const KIND_BACKSPACE: u32 = 4;
+pub const KIND_ESC: u32 = 6;
 pub const KIND_KEYPAD: u32 = 16;
 
 pub const MOD_SHIFT: u32 = 1;
@@ -32,7 +33,7 @@ const SPECIAL: [(u32, u32); 12] = [
     (0x0D, 3),  // VK_RETURN
     (0x08, KIND_BACKSPACE), // VK_BACK
     (0x2E, 5),  // VK_DELETE
-    (0x1B, 6),  // VK_ESCAPE
+    (0x1B, KIND_ESC), // VK_ESCAPE
     (0x25, 7),  // VK_LEFT
     (0x27, 8),  // VK_RIGHT
     (0x26, 9),  // VK_UP
@@ -170,6 +171,36 @@ pub const fn is_ctrl_a(vk: u32, mods: Mods) -> bool {
     vk == 0x41 && mods.ctrl && !mods.shift && !mods.alt && !mods.win
 }
 
+/// A `Ctrl` chord that `OnTestKeyDown` settles the composition for instead of sending it to the core (docs/spec/windows-tip.md §3.6, §3.8).
+/// The core lets every one of them through (rule 1), and an app that acts on one while our composition is still open puts the result in the wrong place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditChord {
+    /// `Ctrl+A`.
+    SelectAll,
+    /// `Ctrl+C`, `Ctrl+X`, `Ctrl+V`: the text goes in first, then the app gets the key.
+    Clipboard,
+    /// `Ctrl+Z`: the composition is cleared and the app does not get the key, as Microsoft Bopomofo does it.
+    Undo,
+}
+
+/// The `EditChord` of `(vk, mods)`: `Shift`, `Alt` and `Win` must be clear, `Caps Lock` is ignored.
+pub const fn edit_chord(vk: u32, mods: Mods) -> Option<EditChord> {
+    if !mods.ctrl || mods.shift || mods.alt || mods.win {
+        return None;
+    }
+    match vk {
+        0x41 => Some(EditChord::SelectAll),
+        0x43 | 0x56 | 0x58 => Some(EditChord::Clipboard),
+        0x5A => Some(EditChord::Undo),
+        _ => None,
+    }
+}
+
+/// True iff `(vk, mods)` is the system's `Ctrl+Space` keyboard switch (`Shift`, `Alt` and `Win` clear).
+pub const fn is_ctrl_space(vk: u32, mods: Mods) -> bool {
+    vk == 0x20 && mods.ctrl && !mods.shift && !mods.alt && !mods.win
+}
+
 /// True iff `vk` is a bare `Ctrl` or `Alt` virtual key (`VK_CONTROL`, `VK_LCONTROL`, `VK_RCONTROL`,
 /// `VK_MENU`, `VK_LMENU`, `VK_RMENU`).
 pub const fn is_ctrl_or_alt_vk(vk: u32) -> bool {
@@ -255,19 +286,40 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 ];
 
 /// Mode-aware wrapper over [`may_eat`] for `OnTestKeyDown`: in ASCII composing mode (`ascii_mode == true`),
-/// the core never enables `ms_caps_shift_letter`, so any key carrying `MOD_CAPS` passes through under Rule 1.
+/// the core never enables `ms_caps_shift_letter`, so any key carrying `MOD_CAPS` passes through under Rule 1, and the `Ctrl` marks (rule 1m) are off.
 pub fn may_eat_in_mode(cfg: &ClientConfig, composing: bool, window: bool, full_width: bool, ascii_mode: bool, k: Key) -> bool {
     if ascii_mode && k.modifiers & MOD_CAPS != 0 {
         return false;
     }
+    if ascii_mode && composing && k.kind != KIND_KEYPAD && k.modifiers & MOD_CONTROL != 0 {
+        return ctrl_key_eaten(cfg, true, k);
+    }
     may_eat(cfg, composing, window, full_width, k)
+}
+
+/// Which keys with `MOD_CONTROL` (without `MOD_CAPS`, not of the numeric keypad) the core takes: its exceptions to rule 1. They follow the settings,
+/// and apart from them every such key is the app's, composing or not. The symbol menu is not looked at here (`may_eat`).
+fn ctrl_key_eaten(cfg: &ClientConfig, ascii_mode: bool, k: Key) -> bool {
+    let (KIND_CHAR, Some(ch)) = (k.kind, char::from_u32(k.ch)) else {
+        return false;
+    };
+    let ms = cfg.key_scheme == 1;
+    let marks = !ascii_mode && (cfg.ctrl_punct_mode == 1 || (ms && cfg.ctrl_punct_mode == 0));
+    match k.modifiers {
+        MOD_CONTROL => (!ms && ch == '\\') || (marks && MS_CTRL_PUNCT.contains(&ch)),
+        m if m == (MOD_CONTROL | MOD_SHIFT) => marks && MS_CTRL_SHIFT_PUNCT.contains(&ch),
+        _ => false,
+    }
 }
 
 /// `OnTestKeyDown` does not advance the engine, so it can only say "may eat" (Chinese mode, `ascii_mode == false`;
 /// call [`may_eat_in_mode`] when `ascii_mode` may be true). Any key with `MOD_CAPS` is refused EXCEPT
 /// `key_scheme == 1 && layout <= 1 && (composing || window) && Caps+Shift+letter` (which routes to core rule 2n / full-width
 /// Shift+letter to emit lower-case); any `KIND_KEYPAD` key with `MOD_CONTROL` is ALWAYS refused. Otherwise, with a composition
-/// or a candidate window open every mapped key may be eaten, whatever the config.
+/// or a candidate window open every mapped key without `MOD_CONTROL` may be eaten, whatever the config; one with `MOD_CONTROL` only when the core takes it
+/// (`ctrl_key_eaten`), because an IMM32 host loses a key that is claimed here and let go in `OnKeyDown`. A window without a composition is the symbol menu,
+/// which takes them all. The same menu opened inside a composition cannot be told from a candidate window here: there such a key goes to the app, and
+/// the menu stays.
 /// Without one, exactly the keys the core handles with an empty composition under `(cfg, full_width)`:
 /// - `Shift+Space`: eaten iff `cfg.key_scheme == 1 && cfg.layout <= 1` (toggles full-width);
 /// - plain `Space`: eaten iff `cfg.key_scheme == 1 && cfg.layout <= 1 && full_width` (commits U+3000);
@@ -297,7 +349,10 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
         return false;
     }
     if composing || window {
-        return true;
+        return k.modifiers & MOD_CONTROL == 0 || !composing || ctrl_key_eaten(cfg, false, k);
+    }
+    if k.modifiers & MOD_CONTROL != 0 {
+        return ctrl_key_eaten(cfg, false, k);
     }
     if k.kind == KIND_SPACE {
         return match k.modifiers {
@@ -316,7 +371,6 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
     let eten = cfg.layout == 1;
     let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
     let shift_en_run_on = cfg.english && cfg.ascii_on();
-    let ctrl_marks = cfg.ctrl_punct_mode == 1 || (ms && cfg.ctrl_punct_mode == 0);
     match k.modifiers {
         0 => {
             if flypy_or_pinyin {
@@ -351,10 +405,6 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, full_width: bo
             }
             SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch))
         }
-        MOD_CONTROL => {
-            (!ms && ch == '\\') || (ctrl_marks && MS_CTRL_PUNCT.contains(&ch))
-        }
-        m if m == (MOD_CONTROL | MOD_SHIFT) => ctrl_marks && MS_CTRL_SHIFT_PUNCT.contains(&ch),
         _ => false,
     }
 }
@@ -524,7 +574,13 @@ pub fn passthrough_ascii(vk: u32, m: Mods) -> Option<char> {
 /// - idle: `may_eat` returns `false`, so rule 1 passes it through and Windows types the lowercase letter;
 /// - composing under `scheme == 1 && layout <= 1`: `may_eat` returns `true` and core rule 2n / full-width Shift+letter emits lowercase;
 /// - composing under `scheme == 1 && layout ∈ {2, 3}` (or `scheme == 0`): `may_eat` returns `false` (`PassKeepKind`).
-pub fn route_caps(vk: u32, raw: Mods, scheme: Option<u8>, effective_ascii: bool, _idle: bool) -> Mods {
+///
+/// English mode with a composition open (`effective_ascii && !idle`), every scheme: the letter that Caps Lock makes goes into the composition like any other,
+/// so Caps is turned into the Shift state of that letter and cleared. Left to the app it would be typed in front of the text that is still composed.
+pub fn route_caps(vk: u32, raw: Mods, scheme: Option<u8>, effective_ascii: bool, idle: bool) -> Mods {
+    if raw.caps && effective_ascii && !idle && !raw.ctrl && !raw.alt && !raw.win {
+        return Mods { caps: false, shift: raw.shift ^ (0x41..=0x5A).contains(&vk), ..raw };
+    }
     let shift_letter = raw.shift && (0x41..=0x5A).contains(&vk);
     let ctrl_punct = raw.ctrl && !raw.alt && !raw.win && is_ms_ctrl_punct_vk(vk, raw.shift);
     if raw.caps && scheme == Some(1) && !effective_ascii && ((!raw.ctrl && !shift_letter) || ctrl_punct) {
@@ -723,7 +779,53 @@ mod tests {
         for vk in [0x41, 0x31, 0x20, 0x0D, 0x08, 0x2E, 0x1B, 0x25, 0x27, 0x26, 0x28, 0x24, 0x23, 0x09, 0xBC] {
             assert!(may_eat(&c0, true, false, false, key(vk, plain())), "vk {vk:#x}");
         }
-        assert!(may_eat(&c0, true, false, false, key(0x41, Mods { ctrl: true, ..plain() })));
+        // Ctrl chords are the app's here too, as the core has it (rule 1), but for its own marks. (`ctrl_chords_with_something_composed_match_the_core` in the host has them all.)
+        for (composing, window) in [(true, false), (true, true)] {
+            for vk in [0x41, 0x56, 0x5A, 0x31, 0x0D, 0x08, 0x25, 0x20] {
+                assert!(!may_eat(&c0, composing, window, false, key(vk, Mods { ctrl: true, ..plain() })), "Ctrl+vk {vk:#x}");
+            }
+            assert!(may_eat(&c0, composing, window, false, key(0xDC, Mods { ctrl: true, ..plain() })), "Ctrl+\\");
+        }
+        assert!(may_eat(&c0, false, true, false, key(0x41, Mods { ctrl: true, ..plain() })), "the symbol menu takes them");
+    }
+
+    #[test]
+    fn edit_chords_are_ctrl_alone() {
+        let ctrl = Mods { ctrl: true, ..plain() };
+        for caps in [false, true] {
+            let m = Mods { caps, ..ctrl };
+            assert_eq!(edit_chord(0x41, m), Some(EditChord::SelectAll));
+            for vk in [0x43, 0x56, 0x58] {
+                assert_eq!(edit_chord(vk, m), Some(EditChord::Clipboard), "vk {vk:#x}");
+            }
+            assert_eq!(edit_chord(0x5A, m), Some(EditChord::Undo));
+            assert_eq!(edit_chord(0x59, m), None);
+        }
+        for vk in [0x41, 0x43, 0x56, 0x58, 0x5A] {
+            for m in [plain(), Mods { shift: true, ..ctrl }, Mods { alt: true, ..ctrl }, Mods { win: true, ..ctrl }] {
+                assert_eq!(edit_chord(vk, m), None, "vk {vk:#x}");
+            }
+        }
+        assert!(is_ctrl_space(0x20, ctrl) && !is_ctrl_space(0x20, Mods { shift: true, ..ctrl }) && !is_ctrl_space(0x20, plain()));
+    }
+
+    /// English inside a composition: what Caps Lock makes of a key goes into the text, and only what has Ctrl, Alt or Win is left alone.
+    #[test]
+    fn caps_lock_types_into_an_english_composition() {
+        for scheme in [None, Some(0), Some(1), Some(2)] {
+            for shift in [false, true] {
+                let raw = Mods { caps: true, shift, ..plain() };
+                for vk in (0x41..=0x5A).chain(0x30..=0x39).chain([0x20, 0xBC, 0xBF, 0x0D, 0x08]) {
+                    let m = route_caps(vk, raw, scheme, true, false);
+                    assert!(!m.caps, "vk {vk:#x}");
+                    assert_eq!(passthrough_ascii(vk, m), passthrough_ascii(vk, raw), "vk {vk:#x} shift {shift}: the character the app would type");
+                }
+                for held in [Mods { ctrl: true, ..raw }, Mods { alt: true, ..raw }, Mods { win: true, ..raw }] {
+                    assert!(route_caps(0x41, held, scheme, true, false) == held);
+                }
+                assert!(route_caps(0x41, raw, scheme, true, true) == raw, "idle: the app types it");
+            }
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::guard;
 use crate::guids::{CLSID_SHANJIE, DISPLAY_ATTR_ACTIVE, DISPLAY_ATTR_COMPOSING, LANGID_ZH_TW, PROFILE_SHANJIE};
 #[cfg(windows)]
 use crate::keypad;
-use crate::keys::{self, map_key, may_eat, may_eat_either, may_eat_in_mode, Key, KeypadNavKey, Mods};
+use crate::keys::{self, map_key, may_eat, may_eat_either, may_eat_in_mode, EditChord, Key, KeypadNavKey, Mods};
 #[cfg(windows)]
 use crate::langbar::{self, LangBarButton, LearningPause};
 #[cfg(windows)]
@@ -347,7 +347,119 @@ pub(crate) struct KeyApplied<S> {
     pub t_out: u64,
 }
 
+/// The most keys that are kept until the answers in front of them have come (`TypedAhead`), as many as may be in flight.
+const TYPED_AHEAD_MAX: usize = client::INFLIGHT_MAX;
+
+/// A key that was typed while earlier ones were in flight and cannot be sent behind them, because what it means hangs on them: after a switch to or from
+/// English the host has to be told of the switch first. `vk` 0: no key, the switch itself. Neither `Debug` nor `Clone`, and zeroed when it leaves (R2).
+#[derive(Default)]
+struct AheadKey {
+    vk: u32,
+    mods: u32,
+    /// It was typed in English mode.
+    ascii: bool,
+    t_start_us: u64,
+}
+
+impl AheadKey {
+    fn wipe(&mut self) {
+        // SAFETY: aligned mutable references to own fields; the volatile writes and the fence keep the compiler from dropping them (R2).
+        unsafe {
+            std::ptr::write_volatile(&mut self.vk, 0);
+            std::ptr::write_volatile(&mut self.mods, 0);
+            std::ptr::write_volatile(&mut self.ascii, false);
+            std::ptr::write_volatile(&mut self.t_start_us, 0);
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+    }
+}
+
+impl Drop for AheadKey {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// The keys typed ahead, in the order they were typed (docs/spec/windows-tip.md §5.4). They are ours: each was eaten when it was pressed, and is typed by
+/// `type_ahead` once the answers in front are in. There are some only while a key is in flight; whatever gives those up drops these too.
+pub(crate) struct TypedAhead {
+    /// Never grows past the capacity it is made with, so no copy of a key stays behind in freed memory.
+    keys: std::collections::VecDeque<AheadKey>,
+}
+
+impl Default for TypedAhead {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypedAhead {
+    pub(crate) const fn new() -> Self {
+        Self { keys: std::collections::VecDeque::new() }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// `false`, and nothing kept, when it is full.
+    fn push(&mut self, vk: u32, mods: Mods, ascii: bool, t_start_us: u64) -> bool {
+        if self.keys.len() == TYPED_AHEAD_MAX {
+            return false;
+        }
+        if self.keys.capacity() < TYPED_AHEAD_MAX {
+            self.keys.reserve_exact(TYPED_AHEAD_MAX - self.keys.len());
+        }
+        self.keys.push_back(AheadKey { vk, mods: mods_to_bits(mods), ascii, t_start_us });
+        true
+    }
+
+    /// The mode was switched here. When it is full the switch is only seen once the next key is typed, or all are.
+    pub(crate) fn push_switch(&mut self, ascii: bool) {
+        let _ = self.push(0, Mods::default(), ascii, 0);
+    }
+
+    /// The mode the first key was typed in.
+    fn front_ascii(&self) -> Option<bool> {
+        self.keys.front().map(|k| k.ascii)
+    }
+
+    fn pop(&mut self) -> Option<AheadKey> {
+        // Copied out, and the place it lay in zeroed.
+        let taken = self.keys.front_mut().map(std::mem::take)?;
+        drop(self.keys.pop_front());
+        Some(taken)
+    }
+
+    /// A Backspace right behind a letter typed in English takes that letter back. `false`: the last key is none, and the Backspace is for the answers.
+    fn take_back_letter(&mut self) -> bool {
+        let letter = self.keys.back().is_some_and(|k| k.ascii && k.vk != 0);
+        if let Some(k) = self.keys.back_mut().filter(|_| letter) {
+            k.wipe();
+            drop(self.keys.pop_back());
+        }
+        letter
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.keys.iter_mut().for_each(AheadKey::wipe);
+        self.keys.clear();
+    }
+}
+
 pub(crate) trait PendingKeySessionPort<S> {
+    /// Whether the host takes the keys of the open composition as English. `false` without one: every composition starts in Chinese.
+    fn comp_ascii(&self) -> bool;
+    fn set_comp_ascii(&mut self, ascii: bool);
+    /// The mode the field is in by now, whatever the host was last told.
+    fn ascii_wanted(&self) -> bool;
+    /// `T_SET_ASCII`. Only with nothing in flight.
+    fn send_set_ascii(&mut self, ascii: bool) -> Reply;
+    /// How much of what is composed is an unfinished Zhuyin syllable, in UTF-16 units.
+    fn unfinished_len(&self) -> u32;
+    /// Ends the composition with its text left in place, but for the unfinished syllable.
+    fn end_comp_without_unfinished(&mut self);
+    fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R;
     /// Keys are in flight for this session's context from now on.
     fn set_pending_ctx(&mut self);
     fn clear_pending_ctx(&mut self);
@@ -509,6 +621,7 @@ pub(crate) enum ReapState {
 /// Gives up the keys in flight because their field takes no text any more: their answers are dropped, the host lets go, and what is composed is
 /// cleared, not left behind as text.
 pub(crate) fn void_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P) {
+    port.with_ahead(TypedAhead::clear);
     port.release_host();
     if port.has_comp() {
         let _ = port.doc_apply_empty_escape();
@@ -589,8 +702,207 @@ pub(crate) enum TimerReapOutcome<S> {
     NoPending,
 }
 
+/// An answer that leaves no window on the screen.
+fn nothing_shown<S>(t_out: u64) -> KeyApplied<S> {
+    KeyApplied {
+        ran: true,
+        eaten: true,
+        page_keys_open: false,
+        sel_open: false,
+        action: RowAction::Hide,
+        pending: false,
+        pred_pending: false,
+        released_host: false,
+        t_out,
+    }
+}
+
+pub(crate) enum ModeSwitch<S> {
+    /// There is no composition, or it is in that mode already.
+    Same,
+    /// The host switched, and its answer is in the document. The composition may have ended with it.
+    Done(KeyApplied<S>),
+    /// The unfinished syllable is being taken back and the answer to that has not come: to be asked again when it has.
+    Pending(Option<KeyApplied<S>>),
+    /// The host is out of reach: the composition ended with its text left in place.
+    Ended(KeyApplied<S>),
+}
+
+/// Brings the open composition into the mode the user switched to, as `Ctrl+Space` does it in Microsoft Bopomofo (docs/spec/windows-tip.md §3.14): the
+/// composition stays, a window or a row closes, and to English an unfinished Zhuyin syllable is dropped. (`T_SET_ASCII` alone would make its keys
+/// English letters, which is what a lone Shift does here.) Where the core has no English inside a composition (ETen, Hanyu Pinyin, omitted finals) the host
+/// sends the composition and that ends it.
+pub(crate) fn switch_comp_mode<S, P: PendingKeySessionPort<S>>(port: &mut P, ascii: bool) -> ModeSwitch<S> {
+    if !port.has_comp() || port.comp_ascii() == ascii {
+        return ModeSwitch::Same;
+    }
+    let meta = |vk: u32, t_start_us: u64| PendingKeyMeta { vk, mods: 0, composing_before: true, is_shift_space: false, t_start_us };
+    let mut last = None;
+    if ascii && port.ascii_on_cfg() {
+        // Esc takes back just the syllable, but leaves a prediction row that was entered first.
+        for _ in 0..3 {
+            if port.unfinished_len() == 0 {
+                break;
+            }
+            let t0 = port.now_us();
+            let allow_learning = port.sample_allow_learning();
+            match port.send_key(Key { kind: keys::KIND_ESC, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new(), &meta(0x1B, t0)) {
+                Reply::Out(out) => {
+                    let t_out = port.now_us();
+                    match apply_key_out_port(port, meta(0x1B, t0), &out, t_out, timing::doc_apply_site::SET_ASCII) {
+                        Ok(a) => last = Some(a),
+                        Err(_) => return ModeSwitch::Ended(nothing_shown(t_out)),
+                    }
+                }
+                Reply::Pending => {
+                    port.set_pending_ctx();
+                    return ModeSwitch::Pending(last);
+                }
+                Reply::Pass => return end_unswitched(port),
+            }
+        }
+        if let (false, Some(a)) = (port.has_comp(), last) {
+            return ModeSwitch::Done(a);
+        }
+    }
+    let reply = port.send_set_ascii(ascii);
+    let t_out = port.now_us();
+    match reply {
+        Reply::Out(mut out) if !out.core_error => {
+            // It answers no key, so nothing is left to the app.
+            out.handled = true;
+            match apply_key_out_port(port, meta(0, t_out), &out, t_out, timing::doc_apply_site::SET_ASCII) {
+                Ok(a) => {
+                    port.set_comp_ascii(ascii);
+                    ModeSwitch::Done(a)
+                }
+                Err(_) => ModeSwitch::Ended(nothing_shown(t_out)),
+            }
+        }
+        _ => end_unswitched(port),
+    }
+}
+
+/// The host cannot be told of the switch. In the wrong mode the composition is of no use: what is typed next would come out as the other kind.
+fn end_unswitched<S, P: PendingKeySessionPort<S>>(port: &mut P) -> ModeSwitch<S> {
+    port.end_comp_without_unfinished();
+    port.release_host();
+    port.reset_last_char_kind();
+    ModeSwitch::Ended(nothing_shown(port.now_us()))
+}
+
+enum Ahead<S> {
+    /// All of them are typed, or given up. With the last answer applied.
+    Typed(Option<KeyApplied<S>>),
+    /// One of them went into flight: the rest waits on.
+    Pending(Option<KeyApplied<S>>),
+}
+
+/// Types the keys typed ahead, with nothing in flight any more: each in the mode it was typed in, in order. `last`: the last answer applied.
+fn type_ahead<S, P: PendingKeySessionPort<S>>(port: &mut P, mut last: Option<KeyApplied<S>>) -> Ahead<S> {
+    if port.with_ahead(|q| q.is_empty()) {
+        return Ahead::Typed(last);
+    }
+    if port.field_refuses_text() {
+        void_inflight(port);
+        return Ahead::Typed(Some(nothing_shown(port.now_us())));
+    }
+    // Without the host what is typed in Chinese is lost, as any key then is. English needs no host.
+    let mut lost = false;
+    while let Some(ascii) = port.with_ahead(|q| q.front_ascii()) {
+        match switch_comp_mode(port, ascii) {
+            ModeSwitch::Same => {}
+            ModeSwitch::Done(a) => last = Some(a),
+            ModeSwitch::Ended(a) => (last, lost) = (Some(a), true),
+            ModeSwitch::Pending(a) => return Ahead::Pending(a.or(last)),
+        }
+        // None when the app took the focus away while it was written to: everything was given up there and then.
+        let Some(k) = port.with_ahead(TypedAhead::pop) else { break };
+        if k.vk == 0 || (lost && !k.ascii) {
+            continue;
+        }
+        let plain = k.ascii && !port.has_comp();
+        match send_after_answers(port, k.vk, bits_to_mods(k.mods), k.ascii, k.t_start_us, last.take()) {
+            NextKeyOutcome::Applied { applied, .. } => last = Some(applied),
+            NextKeyOutcome::EnteredPendingWithUi(a) => return Ahead::Pending(Some(a)),
+            NextKeyOutcome::EnteredPendingKeepUi => return Ahead::Pending(None),
+            NextKeyOutcome::Aborted { .. } if !plain => (last, lost) = (Some(nothing_shown(port.now_us())), true),
+            NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough | NextKeyOutcome::Pipelined(_) | NextKeyOutcome::KeepStillPending(_) => {}
+        }
+    }
+    Ahead::Typed(last)
+}
+
+/// Keeps a key until the answers in front of it are in. `false`: it is none that can be typed later. Only what ends up as text is: an Enter or an arrow may
+/// turn out to be the app's, and the app can only be given it now.
+fn type_later<S, P: PendingKeySessionPort<S>>(port: &mut P, vk: u32, raw_mods: Mods, ascii_mode: bool, t0_us: u64) -> bool {
+    if raw_mods.ctrl || raw_mods.alt || raw_mods.win {
+        return false;
+    }
+    if vk == 0x08 {
+        return !raw_mods.shift && port.with_ahead(TypedAhead::take_back_letter);
+    }
+    let text = if ascii_mode {
+        // Shift+Space may switch the width.
+        keys::passthrough_ascii(vk, raw_mods).is_some() && !(vk == 0x20 && raw_mods.shift)
+    } else {
+        // What Caps Lock or Shift+Space make of a key hangs on the answers.
+        !raw_mods.caps && keys::map_key(vk, raw_mods, false).is_some_and(|k| k.kind == keys::KIND_CHAR || (k.kind == keys::KIND_SPACE && k.modifiers == 0))
+    };
+    text && port.with_ahead(|q| q.push(vk, raw_mods, ascii_mode, t0_us))
+}
+
+pub(crate) enum SettleFirst<S> {
+    /// Nothing is composed any more: the app can have the key.
+    Settled,
+    /// The answers in front have not come: the key is not let go.
+    StillPending(Option<KeyApplied<S>>),
+}
+
+/// Before the app gets `Ctrl+C`, `Ctrl+X` or `Ctrl+V` (docs/spec/windows-tip.md §3.8): what is in flight is waited for (`wait`: `REPLY_MS` at the most), what
+/// was typed ahead is typed, and the composition ends with its text in place but for an unfinished syllable, as in Microsoft Bopomofo.
+pub(crate) fn settle_before_app_key<S, P: PendingKeySessionPort<S>>(port: &mut P, wait: bool) -> SettleFirst<S> {
+    if port.keys_in_flight() > 0 {
+        let until_ms = wait.then(|| port.now_ms().saturating_add(client::REPLY_MS));
+        let (state, last) = reap_inflight(port, until_ms);
+        match state {
+            ReapState::StillPending => return SettleFirst::StillPending(last),
+            ReapState::Voided => return SettleFirst::Settled,
+            ReapState::Drained | ReapState::Failed | ReapState::ApplyFailed | ReapState::Released => {}
+        }
+        if let Ahead::Pending(a) = type_ahead(port, last) {
+            return SettleFirst::StillPending(a);
+        }
+    }
+    port.end_comp_without_unfinished();
+    port.release_host();
+    port.reset_last_char_kind();
+    port.clear_pending_ctx();
+    SettleFirst::Settled
+}
+
 pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P) -> TimerReapOutcome<S> {
-    match reap_inflight(port, None) {
+    let (state, last) = reap_inflight(port, None);
+    let wanted = port.ascii_wanted();
+    let waiting = !port.with_ahead(|q| q.is_empty()) || (port.has_comp() && port.comp_ascii() != wanted);
+    if waiting && !matches!(state, ReapState::StillPending | ReapState::Voided) {
+        let last = if matches!(state, ReapState::Failed | ReapState::ApplyFailed) { Some(nothing_shown(port.now_us())) } else { last };
+        let (last, pending) = match type_ahead(port, last) {
+            Ahead::Pending(a) => (a, true),
+            // The mode may have been switched with no key typed since.
+            Ahead::Typed(last) => match switch_comp_mode(port, wanted) {
+                ModeSwitch::Same => (last, false),
+                ModeSwitch::Done(a) | ModeSwitch::Ended(a) => (Some(a), false),
+                ModeSwitch::Pending(a) => (a.or(last), true),
+            },
+        };
+        return match last {
+            Some(applied) => TimerReapOutcome::Applied(applied),
+            None if pending => TimerReapOutcome::StillPending,
+            None => TimerReapOutcome::NoPending,
+        };
+    }
+    match (state, last) {
         (ReapState::Failed | ReapState::Voided, _) => TimerReapOutcome::Failed,
         (ReapState::ApplyFailed, _) => TimerReapOutcome::ApplyFailed,
         (_, Some(applied)) => TimerReapOutcome::Applied(applied),
@@ -600,6 +912,7 @@ pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &
 }
 
 pub(crate) fn process_pending_escape<S, P: PendingKeySessionPort<S>>(port: &mut P) -> bool {
+    port.with_ahead(TypedAhead::clear);
     port.escape_pending_key();
     port.clear_pending_ctx();
     let ok = port.doc_apply_empty_escape();
@@ -636,6 +949,9 @@ fn pipe_key(k: Key) -> PipeKey {
 /// 2. with nothing left in flight K+1 goes the ordinary way (`send_after_answers`);
 /// 3. a key that may be sent unseen (`may_pipeline`) is sent behind the others and eaten, without waiting;
 /// 4. any other waits for the answers in front of it, `REPLY_MS` for all of them together, and is eaten when they do not come.
+///
+/// In English mode, or once the mode was switched since the keys in flight were sent, 3 does not apply: what gives text is kept and typed after the
+/// answers (`TypedAhead`), without waiting, and everything else waits as in 4.
 pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     port: &mut P,
     vk: u32,
@@ -644,7 +960,15 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     t0_us: u64,
 ) -> NextKeyOutcome<S> {
     let (mut state, mut last) = reap_inflight(port, None);
-    if state == ReapState::StillPending {
+    if state == ReapState::StillPending && (ascii_mode || port.comp_ascii() || port.with_ahead(|q| !q.is_empty())) {
+        if type_later(port, vk, raw_mods, ascii_mode, t0_us) {
+            return NextKeyOutcome::Pipelined(last);
+        }
+        let until_ms = port.now_ms().saturating_add(client::REPLY_MS);
+        let (waited_state, waited) = reap_inflight(port, Some(until_ms));
+        state = waited_state;
+        last = waited.or(last);
+    } else if state == ReapState::StillPending {
         // The window on the screen, not one that a key in flight (Space, the backtick, Down) may have opened meanwhile: a digit behind such a key does what
         // it does when typed as fast without a pause, and on the Zhuyin layouts the digits are symbols and tones that must not be lost.
         // `asdfghjkl` are held the same way by a window that is picked from with letters.
@@ -678,6 +1002,25 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         state = waited_state;
         last = waited.or(last);
     }
+    let typed_ahead = port.with_ahead(|q| !q.is_empty());
+    if matches!(state, ReapState::Failed | ReapState::ApplyFailed) && (typed_ahead || (ascii_mode && keys::passthrough_ascii(vk, raw_mods).is_some() && !port.field_refuses_text())) {
+        // The composition is gone, with its text in place. English goes on behind it.
+        last = Some(nothing_shown(port.now_us()));
+        state = ReapState::Drained;
+    }
+    if typed_ahead && matches!(state, ReapState::Drained | ReapState::Released) {
+        match type_ahead(port, last) {
+            Ahead::Typed(a) => (last, state) = (a, ReapState::Drained),
+            Ahead::Pending(a) => return behind_typed_ahead(port, vk, raw_mods, ascii_mode, t0_us, a),
+        }
+    }
+    if state == ReapState::Drained {
+        match switch_comp_mode(port, ascii_mode) {
+            ModeSwitch::Same => {}
+            ModeSwitch::Done(a) | ModeSwitch::Ended(a) => last = Some(a),
+            ModeSwitch::Pending(a) => return behind_typed_ahead(port, vk, raw_mods, ascii_mode, t0_us, a.or(last)),
+        }
+    }
     match state {
         ReapState::Drained => match last {
             // The Enter in front of it added a word and is still held down: this one must not send the text.
@@ -697,6 +1040,15 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
             None => NextKeyOutcome::Aborted { eaten: true },
         },
         ReapState::Failed | ReapState::ApplyFailed | ReapState::Voided => NextKeyOutcome::Aborted { eaten: true },
+    }
+}
+
+/// K+1 when one of the keys typed before it has just gone into flight.
+fn behind_typed_ahead<S, P: PendingKeySessionPort<S>>(port: &mut P, vk: u32, raw_mods: Mods, ascii_mode: bool, t0_us: u64, last: Option<KeyApplied<S>>) -> NextKeyOutcome<S> {
+    if type_later(port, vk, raw_mods, ascii_mode, t0_us) {
+        NextKeyOutcome::Pipelined(last)
+    } else {
+        NextKeyOutcome::KeepStillPending(last)
     }
 }
 
@@ -910,9 +1262,22 @@ pub(crate) enum OpenCloseAction {
     /// `1 -> 0` while idle (no active composition / pending key, thread focused): add `focused_dim()` to `ascii_dims`
     /// if already seen, show `「英」` hint, and sync taskbar icon to English.
     SyncEnglishIdle,
-    /// While composing, `PendingKey` is in flight, or this thread is unfocused: never call `SYNC_WRITE`
-    /// or mutate `ascii_dims` inside `OnChange`; only sync the taskbar icon.
+    /// While composing or with a `PendingKey` in flight (thread focused): the composition stays and goes on in the other mode, as in Microsoft Bopomofo and
+    /// as a lone Shift does it. `ascii`: the mode from now on. The host is told at once, or after the answers in flight (`switch_comp_mode`).
+    SwitchComposing { ascii: bool },
+    /// This thread is unfocused, or nothing changed: only sync the taskbar icon.
     SyncIconOnly,
+}
+
+/// What the document was in before the change, for `decide_openclose_change`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenCloseBefore {
+    /// `OPENCLOSE` had the same value.
+    pub same: bool,
+    /// The document is in `ascii_dims`. With the keyboard open that is a lone Shift inside a composition, which leaves `OPENCLOSE` as it is.
+    pub doc_ascii: bool,
+    /// The document is in Chinese although `OPENCLOSE` reads closed (`TextService::reopen_due`).
+    pub reopen_due: bool,
 }
 
 pub(crate) fn decide_openclose_change(
@@ -920,9 +1285,16 @@ pub(crate) fn decide_openclose_change(
     composing: bool,
     has_pending_key: bool,
     thread_unfocused: bool,
+    before: OpenCloseBefore,
 ) -> OpenCloseAction {
-    if composing || has_pending_key || thread_unfocused {
+    if thread_unfocused {
         OpenCloseAction::SyncIconOnly
+    } else if composing || has_pending_key {
+        if before.same {
+            return OpenCloseAction::SyncIconOnly;
+        }
+        // One press switches, also where `OPENCLOSE` did not say what mode the document was in.
+        OpenCloseAction::SwitchComposing { ascii: if open { before.reopen_due } else { !before.doc_ascii } }
     } else if open {
         OpenCloseAction::SyncChineseIdle
     } else {
@@ -1023,7 +1395,7 @@ fn ascii_on_last_config() -> bool {
 
 /// Pure gate for `CjkSpacing` while `OPENCLOSE == 0`: only idle state (no active composition,
 /// no open candidate/prediction selection, no in-flight `PendingKey`) may eat a strict ASCII
-/// alnum after Han; while composing or pending, `!open` always passes through.
+/// alnum after Han; while composing or pending the keys go the way of composed ones (`closed_keyboard_is_idle`).
 pub(crate) fn closed_openclose_allows_cjk_spacing(
     has_comp: bool,
     sel_open: bool,
@@ -1155,23 +1527,19 @@ pub(crate) enum TestKeyDecision {
     /// hosts (`Win+R` `Edit`, `Notepad++` `Scintilla`) commit the composition cleanly but still
     /// absorb that `Ctrl+A` via `VK_PROCESSKEY` when CUAS ends composition during key processing.
     SettleCtrlAPass,
+    /// `Ctrl+C`, `Ctrl+X` or `Ctrl+V` with something composed or in flight, a window open or not: settle the composition in `OnTestKeyDown` and return
+    /// `pfEaten = FALSE`, so that the app acts on a document where nothing is composed any more.
+    SettleClipboardPass,
     NeedReadyCheck,
     PassKeepKind,
     PassUpdateKind,
 }
 
-/// Pure guard for `!open` (`GUID_COMPARTMENT_KEYBOARD_OPENCLOSE == 0`) in both `OnTestKeyDown` and `OnKeyDown`:
-/// when `OPENCLOSE` closed while a composition, candidate window, or `PendingKey` remained active
-/// (`OpenCloseAction::SyncIconOnly`), `Ctrl+A` MUST still reach the active `Ctrl+A` teardown path
-/// instead of exiting early with `EV_KD_CLOSED` / `EV_TEST_CLOSED`.
-pub(crate) fn closed_openclose_allows_active_ctrl_a(
-    has_comp: bool,
-    sel_open: bool,
-    has_pending_key: bool,
-    vk: u32,
-    mods: Mods,
-) -> bool {
-    (has_comp || sel_open || has_pending_key) && keys::is_ctrl_a(vk, mods)
+/// Pure gate for the passthrough rules of a closed keyboard (`OPENCLOSE == 0`) in both `OnTestKeyDown` and `OnKeyDown`: only with nothing composed, no
+/// window open and nothing in flight. Otherwise a key that went to the app would be typed in front of the text that is still composed (issue #693), so it
+/// takes the ordinary way in English mode: into the composition, or behind the answers that are still to come.
+pub(crate) fn closed_keyboard_is_idle(has_comp: bool, sel_open: bool, has_pending_key: bool) -> bool {
+    !has_comp && !sel_open && !has_pending_key
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1191,8 +1559,13 @@ pub(crate) fn decide_test_key_down(
     if has_pending_key && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl {
         return TestKeyDecision::Eat;
     }
-    if (has_comp || window || has_pending_key) && keys::is_ctrl_a(vk, mods) {
-        return if window { TestKeyDecision::Eat } else { TestKeyDecision::SettleCtrlAPass };
+    if has_comp || window || has_pending_key {
+        match keys::edit_chord(vk, mods) {
+            Some(EditChord::SelectAll) if !window => return TestKeyDecision::SettleCtrlAPass,
+            Some(EditChord::SelectAll | EditChord::Undo) => return TestKeyDecision::Eat,
+            Some(EditChord::Clipboard) => return TestKeyDecision::SettleClipboardPass,
+            None => {}
+        }
     }
     if preserves_last_char_kind(vk, mods) {
         return TestKeyDecision::PassKeepKind;
@@ -1222,7 +1595,10 @@ pub(crate) fn decide_test_key_down(
             key_scheme: scheme.unwrap_or(1),
             ..ClientConfig::default()
         });
-        may_eat_in_mode(&comp_cfg, true, window, full_width, ascii_mode, k)
+        // A `Ctrl` chord that the core lets go waits behind the keys in flight all the same: `OnKeyDown` passes it on after them. Not the system's
+        // keyboard switch, which is no business of the app's.
+        (has_pending_key && mods.ctrl && k.modifiers & keys::MOD_CAPS == 0 && k.kind != keys::KIND_KEYPAD && !keys::is_ctrl_space(vk, mods))
+            || may_eat_in_mode(&comp_cfg, has_comp || has_pending_key, window, full_width, ascii_mode, k)
     } else {
         match live_cfg {
             Some(cfg) if route_as_s1 => may_eat(&ClientConfig { key_scheme: 1, ..cfg }, false, false, full_width, k),
@@ -2067,6 +2443,11 @@ pub struct TextService {
     /// Last `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` state observed or written by this instance
     /// (belt-and-suspenders reconciliation if an external `Ctrl+Space` transition arrives before `OnChange`).
     last_openclose: Cell<bool>,
+    /// The document is in Chinese but `OPENCLOSE` reads closed: `Ctrl+Space` closed it over a composition that a lone Shift had switched to English (which
+    /// leaves `OPENCLOSE` open), and it cannot be written inside `OnChange`. Opened again at the next chance (`reopen_if_due`).
+    reopen_due: Cell<bool>,
+    /// `OnChange` of `OPENCLOSE` is running: no write to it may be tried.
+    in_openclose_change: Cell<bool>,
     /// `TfGuidAtom` of the composition's dashed underline attribute (`DISPLAY_ATTR_COMPOSING`).
     atom: Cell<u32>,
     /// `TfGuidAtom` of the active word/span or English-run highlight attribute (`DISPLAY_ATTR_ACTIVE`).
@@ -2075,6 +2456,10 @@ pub struct TextService {
     comp: CompSlot,
     /// Last applied `(preedit, cursor_utf16, highlight_span)` for distinguishing rerank/resegmentation changes from passive prediction updates.
     last_preedit: RefCell<(Vec<u16>, u32, Option<(u32, u32)>)>,
+    /// Where the unfinished Zhuyin syllable lies in `last_preedit`, in UTF-16 units: (start, length). Read through `unfinished_span`.
+    last_unfinished: Cell<(u32, u32)>,
+    /// What was typed while keys are in flight and has to wait for their answers.
+    typed_ahead: RefCell<TypedAhead>,
     /// `candidate_vertical == 1 && candidate_selected >= 0`: ONLY flag passed to `keys::map_key` for `VK_PRIOR`/`VK_NEXT`.
     page_keys_open: Cell<bool>,
     /// `candidate_selected >= 0`: passed to `poller.tick` and `may_eat` (covers candidate window and entered prediction row).
@@ -2477,6 +2862,7 @@ impl poll::Port for PollSession<'_> {
         match doc::apply_snapshot(self.ec, &c, self.svc.atoms(), out) {
             Ok(hl_applied) => {
                 *self.svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, if hl_applied { hl } else { None });
+                self.svc.last_unfinished.set((out.unfinished_span_utf16_start, out.unfinished_span_utf16_len));
                 self.svc.clear_layout_retry();
                 WriteOutcome::Changed
             }
@@ -2558,10 +2944,14 @@ impl TextService {
             openclose_cookie: Cell::new(None),
             reconciling_openclose: Cell::new(false),
             last_openclose: Cell::new(true),
+            reopen_due: Cell::new(false),
+            in_openclose_change: Cell::new(false),
             atom: Cell::new(0),
             atom_active: Cell::new(0),
             comp: RefCell::new(None),
             last_preedit: RefCell::new((Vec::new(), 0, None)),
+            last_unfinished: Cell::new((0, 0)),
+            typed_ahead: RefCell::new(TypedAhead::new()),
             page_keys_open: Cell::new(false),
             sel_open: Cell::new(false),
             sel_ctx: RefCell::new(None),
@@ -2683,6 +3073,20 @@ impl TextService {
         } else {
             let hl = if hl_applied { doc::highlight_span(out) } else { None };
             *self.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, hl);
+            self.last_unfinished.set((out.unfinished_span_utf16_start, out.unfinished_span_utf16_len));
+        }
+    }
+
+    /// The unfinished Zhuyin syllable of the text on the screen, if there is one.
+    fn unfinished_span(&self) -> Option<std::ops::Range<usize>> {
+        let (start, len) = self.last_unfinished.get();
+        let (start, end) = (start as usize, start as usize + len as usize);
+        (len > 0 && end <= self.last_preedit.borrow().0.len()).then_some(start..end)
+    }
+
+    fn clear_typed_ahead(&self) {
+        if let Ok(mut q) = self.typed_ahead.try_borrow_mut() {
+            q.clear();
         }
     }
 
@@ -2827,6 +3231,11 @@ impl TextService {
         self.is_ascii_dim(&dim)
     }
 
+    /// The mode a key typed in `ctx` is in.
+    fn effective_ascii(&self, ctx: &ITfContext) -> bool {
+        !self.keyboard_open() || self.is_ascii_mode(ctx)
+    }
+
     /// Synchronizes `full_width_ctxs` against `(client::conn_gen(), client::config())`, dropping any
     /// cleared COM entries strictly outside the `RefCell` borrow (`SEC-02`, `SEC-05`).
     fn sync_full_width_generations(&self) -> bool {
@@ -2910,8 +3319,13 @@ impl TextService {
         had
     }
 
-    /// Whether this thread's keyboard is open (default: yes when the compartment is empty).
+    /// Whether this thread's keyboard is open, for everything that asks what mode the document is in.
     fn keyboard_open(&self) -> bool {
+        self.reopen_due.get() || self.openclose_reads_open()
+    }
+
+    /// What `OPENCLOSE` reads (default: open when the compartment is empty).
+    fn openclose_reads_open(&self) -> bool {
         self.thread_mgr.borrow().as_ref().and_then(|m| m.cast::<ITfCompartmentMgr>().ok()).and_then(|cm| flag(&cm, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)).unwrap_or(true)
     }
 }
@@ -3180,8 +3594,57 @@ impl<'a> RealPendingKeyPort<'a> {
     }
 }
 
+/// How `settle_clipboard_chord` ended.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipboardSettled {
+    /// The app can have the key.
+    Yes,
+    /// The answers in front of it have not come.
+    StillPending,
+    /// The app refused the edit session.
+    Refused,
+}
+
 #[cfg(windows)]
 impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
+    fn comp_ascii(&self) -> bool {
+        self.svc.comp.borrow().as_ref().is_some_and(|c| c.ascii.get())
+    }
+    fn set_comp_ascii(&mut self, ascii: bool) {
+        if let Some(c) = self.svc.comp.borrow().as_ref() {
+            c.ascii.set(ascii);
+        }
+    }
+    fn ascii_wanted(&self) -> bool {
+        self.svc.effective_ascii(self.ctx)
+    }
+    fn send_set_ascii(&mut self, ascii: bool) -> Reply {
+        client::set_ascii(self.me, ascii)
+    }
+    fn unfinished_len(&self) -> u32 {
+        self.svc.unfinished_span().map_or(0, |s| s.len() as u32)
+    }
+    fn end_comp_without_unfinished(&mut self) {
+        let here = self.svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, self.ctx));
+        let Some(unfinished) = self.svc.unfinished_span().filter(|_| here) else {
+            return self.end_stale_comp();
+        };
+        let mut out = empty_out();
+        out.commit = self.svc.last_preedit.borrow().0.clone();
+        out.commit.drain(unfinished);
+        let mut kind = self.svc.last_char_kind.get();
+        let done = self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, &out, false, &mut kind);
+        out.wipe();
+        if done.is_err() {
+            self.end_comp_on_apply_err();
+        }
+        *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_layout_retry();
+    }
+    fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R {
+        f(&mut self.svc.typed_ahead.borrow_mut())
+    }
     fn set_pending_ctx(&mut self) {
         self.svc.set_pending_ctx(self.ctx);
     }
@@ -3421,6 +3884,7 @@ struct WinFocusPort<'a>(&'a TextService);
 impl FocusTransferPort for WinFocusPort<'_> {
     fn clear_pending_ctx(&mut self) {
         self.0.clear_pending_ctx();
+        self.0.clear_typed_ahead();
     }
     fn transfer_pending_to_late(&mut self) {
         client::transfer_pending_to_late();
@@ -3461,6 +3925,7 @@ impl CtrlASessionPort for RealCtrlATeardownPort<'_> {
         self.svc.clear_layout_retry();
         self.svc.last_char_kind.set(LastCharKind::Unknown);
         self.svc.clear_pending_ctx();
+        self.svc.clear_typed_ahead();
         let has_open = open.is_some();
         self.open = open;
         (has_open, release_ctx)
@@ -3522,6 +3987,8 @@ trait SetAsciiSessionPort {
     fn capture_modehint(&mut self) -> Option<modehint::HintTarget>;
     fn has_comp(&self) -> bool;
     fn on_apply_err(&mut self);
+    /// The host takes the keys of the open composition in this mode now.
+    fn note_mode(&mut self, ascii: bool);
 }
 
 #[cfg(windows)]
@@ -3545,6 +4012,7 @@ fn process_set_ascii_reply<P: SetAsciiSessionPort>(port: &mut P, reply: Reply, t
         port.on_apply_err();
         return Outcome { ran: true, t_out, ..Default::default() };
     }
+    port.note_mode(ascii_on);
     let page_keys_open = keys::page_keys_open(&out);
     let sel_open = out.candidate_selected >= 0;
     let action = if !out.candidates.is_empty() {
@@ -3656,6 +4124,11 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
         client::release(self.me);
     }
+    fn note_mode(&mut self, ascii: bool) {
+        if let Some(c) = self.svc.comp.borrow().as_ref() {
+            c.ascii.set(ascii);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -3735,6 +4208,7 @@ impl TextService_Impl {
             client::reset_after_panic();
             self.clear_null_focus_defer();
             self.clear_pending_ctx();
+            self.clear_typed_ahead();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
             self.clear_anchor_cache();
@@ -3782,6 +4256,7 @@ impl TextService_Impl {
             }
             self.clear_null_focus_defer();
             self.clear_pending_ctx();
+            self.clear_typed_ahead();
             client::reset_after_panic();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
@@ -3988,7 +4463,7 @@ impl TextService_Impl {
         if key_restores_doc_openclose(returning, self.unattributed_close.get(), composing, client::has_pending_key()) {
             if let Some(d) = self.doc_mgr_for(ctx) {
                 // The restore would write this open back to closed, and the read-back after it could no longer tell it apart.
-                if open_awaits_read_back(self.keyboard_open(), self.last_openclose.get()) {
+                if open_awaits_read_back(self.openclose_reads_open(), self.last_openclose.get()) {
                     self.last_openclose.set(true);
                     self.unattributed_close.set(false);
                     let _ = self.remove_ascii_dim(&d);
@@ -4620,6 +5095,7 @@ impl TextService_Impl {
     fn settle_inflight(&self, answered: Option<(bool, bool, u64)>) {
         if !client::has_pending_key() {
             self.clear_pending_ctx();
+            self.clear_typed_ahead();
             if let Ok(mut p) = self.poller.try_borrow_mut() {
                 match answered {
                     Some((pending, pred_pending, t_out)) => p.key_answered(pending, pred_pending, client::now_ms(), t_out, timing::record),
@@ -4629,6 +5105,8 @@ impl TextService_Impl {
             }
         } else if let Ok(mut p) = self.poller.try_borrow_mut() {
             p.ask_again();
+            // A key typed ahead may have gone into flight just now, with its own time to be answered in.
+            p.extend_pending_key(client::now_ms());
         }
         self.poll_sync();
     }
@@ -6900,6 +7378,7 @@ impl TextService_Impl {
         if wrote_ok {
             self.last_openclose.set(open);
             self.unattributed_close.set(false);
+            self.reopen_due.set(false);
         }
         was_closed
     }
@@ -6907,8 +7386,10 @@ impl TextService_Impl {
     /// Reads `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and reconciles `ascii_dims` + taskbar icon
     /// if the compartment changed externally (e.g. `Ctrl+Space`) without a prior `OnChange` call.
     /// A close goes through `take_external_close`, under the same guard as in `OnChange`.
+    /// With something composed or in flight it is the same switch as in `OnChange` (`switch_composing_doc`).
     fn sync_observed_openclose(&self) -> bool {
-        let open = self.keyboard_open();
+        self.reopen_if_due();
+        let open = self.openclose_reads_open();
         let prev = self.last_openclose.replace(open);
         // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally whenever `!open`, even if `comp.is_some()` or `open == prev`.
         if !open {
@@ -6927,14 +7408,180 @@ impl TextService_Impl {
                 let _ = self.take_external_close(self.thread_unfocused.get() || keyboard_elsewhere_now());
             }
             self.sync_langbar_icon(false);
+        } else if open != prev {
+            let thread_unfocused = self.thread_unfocused.get() || keyboard_elsewhere_now();
+            let before = self.before_openclose_change(false);
+            if let OpenCloseAction::SwitchComposing { ascii } = decide_openclose_change(open, true, false, thread_unfocused, before) {
+                self.reopen_due.set(false);
+                self.switch_composing_doc(open, ascii);
+                self.reopen_if_due();
+            }
         }
-        open
+        self.keyboard_open()
+    }
+
+    fn before_openclose_change(&self, same: bool) -> OpenCloseBefore {
+        OpenCloseBefore {
+            same,
+            doc_ascii: self.focused_dim().is_some_and(|d| self.is_ascii_dim(&d)),
+            reopen_due: self.reopen_due.get(),
+        }
+    }
+
+    /// Opens `OPENCLOSE` again for a document that is in Chinese (`reopen_due`). Not inside `OnChange`, where the system refuses the write.
+    fn reopen_if_due(&self) {
+        if !self.reopen_due.get() || self.in_openclose_change.get() {
+            return;
+        }
+        if let Some(mgr) = self.thread_mgr.borrow().clone() {
+            // A failed write leaves it for the next chance.
+            let _ = self.set_open_val(&mgr, self.tid.get(), true);
+        }
+    }
+
+    /// The system's `Ctrl+Space` changed `OPENCLOSE` with something composed or in flight (`OpenCloseAction::SwitchComposing`): files the mode `ascii` for the
+    /// document and brings the composition into it. With keys in flight that waits for their answers (`type_ahead`, `process_pending_timer_reap`).
+    fn switch_composing_doc(&self, open: bool, ascii: bool) {
+        if ascii && !open {
+            // No document may have taken it (`unattributed_close`): the closed keyboard says English all the same.
+            let _ = self.take_external_close(false);
+        } else if let Some(d) = self.focused_dim() {
+            if ascii {
+                self.add_ascii_dim(&d);
+            } else {
+                let _ = self.remove_ascii_dim(&d);
+                self.reopen_due.set(!open);
+            }
+        }
+        self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
+        if client::has_pending_key() {
+            self.typed_ahead.borrow_mut().push_switch(ascii);
+            if ascii {
+                // The window belongs to what is being left. An answer on its way may bring it back, and then the switch closes it.
+                self.cand_closed();
+            }
+        } else if poll::frames() > 1 || !self.reconcile_comp_mode(None) {
+            // Inside another call of ours, or the app refused: the window goes now, the text follows when the app lets us, at the latest before the next key.
+            if ascii {
+                self.cand_closed();
+            }
+            self.reconcile_comp_mode_later();
+        }
+        self.sync_langbar_icon(false);
+    }
+
+    /// Brings the open composition into the mode its document is in, when the host was not told of that yet (`switch_comp_mode`). `key_ctx`: only a
+    /// composition in the context of the key at hand. `false`: the app refused the edit session, and the composition is still in the other mode.
+    fn reconcile_comp_mode(&self, key_ctx: Option<&ITfContext>) -> bool {
+        if client::has_pending_key() || client::blocked() {
+            return true;
+        }
+        let Some((ctx, now)) = self.comp.borrow().as_ref().map(|c| (c.ctx.clone(), c.ascii.get())) else { return true };
+        if key_ctx.is_some_and(|k| !same_com_identity(k, &ctx)) {
+            return true;
+        }
+        let ascii = self.effective_ascii(&ctx);
+        if now == ascii {
+            return true;
+        }
+        self.poller.borrow_mut().key();
+        self.invalidate_presentation();
+        let (me, tid, atoms) = (ctx_id(&ctx), self.tid.get(), self.atoms());
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let done = Rc::new(Cell::new(None));
+        let (d2, ctx2) = (done.clone(), ctx.clone());
+        let granted = doc::request_at(session_site::MODE_SWITCH, &ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let svc = svc.get();
+            let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+            let switched = switch_comp_mode(&mut port, ascii);
+            let comp = svc.comp.borrow().clone();
+            d2.set(Some((switched, modehint::capture_from_context(ec, &ctx2, comp.as_ref().map(|c| &c.composition)))));
+            Ok(())
+        });
+        if let Err(e) = &granted {
+            timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
+            return false;
+        }
+        let Some((switched, hint)) = done.take() else { return false };
+        let (applied, in_flight) = match switched {
+            ModeSwitch::Same => (None, false),
+            ModeSwitch::Done(a) | ModeSwitch::Ended(a) => (Some(a), false),
+            ModeSwitch::Pending(a) => (a, true),
+        };
+        if let Some(a) = applied {
+            self.page_keys_open.set(a.page_keys_open);
+            self.set_sel_state(a.sel_open, Some(&ctx));
+            self.apply_row_action(a.action);
+            if !in_flight {
+                let comp_open = self.comp.borrow().is_some();
+                self.poller.borrow_mut().key_answered(a.pending && comp_open, a.pred_pending && comp_open, client::now_ms(), a.t_out, timing::record);
+            }
+        }
+        if in_flight {
+            if ascii {
+                self.cand_closed();
+            }
+            self.poller.borrow_mut().enter_pending_key(client::now_ms());
+        }
+        self.poll_sync();
+        self.sync_layout_sink_for_comp();
+        self.sync_openclose_if_idle_ascii();
+        if let Some(target) = hint {
+            self.show_mode_hint(target, ascii);
+        }
+        true
+    }
+
+    /// `reconcile_comp_mode` in a session the app may run when it likes. Everything is asked again there: a key may have been faster.
+    fn reconcile_comp_mode_later(&self) {
+        let Some(ctx) = self.comp.borrow().as_ref().map(|c| c.ctx.clone()) else { return };
+        let (me, tid, atoms) = (ctx_id(&ctx), self.tid.get(), self.atoms());
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let ctx2 = ctx.clone();
+        let _ = doc::request_at(session_site::MODE_SWITCH_LATER, &ctx, tid, doc::ASYNC_WRITE, move |ec| {
+            let here = svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2));
+            if !here || !svc.active.get() || client::has_pending_key() || client::blocked() {
+                return Ok(());
+            }
+            let ascii = svc.effective_ascii(&ctx2);
+            let mut port = RealPendingKeyPort::new(svc.get(), ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+            match switch_comp_mode(&mut port, ascii) {
+                ModeSwitch::Same => {}
+                ModeSwitch::Done(a) | ModeSwitch::Ended(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
+                ModeSwitch::Pending(_) => {
+                    if let Ok(mut p) = svc.poller.try_borrow_mut() {
+                        p.enter_pending_key(client::now_ms());
+                    }
+                    svc.poll_sync();
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// Both key entries, before a key is looked at: what the last switch of the mode left to do. What was typed ahead lives only as long as the keys in flight.
+    fn settle_mode_for_key(&self, ctx: &ITfContext) -> bool {
+        if client::has_pending_key() {
+            return true;
+        }
+        self.clear_typed_ahead();
+        self.reconcile_comp_mode(Some(ctx))
     }
 
     /// After a composition finishes, if the focused document is still in `ascii_dims` (user toggled
     /// English mid-composition and then committed), close `OPENCLOSE` so `OC` stays in lockstep
-    /// with `ascii_dims` while idle.
+    /// with `ascii_dims` while idle. The other way round it is opened (`reopen_if_due`).
     fn sync_openclose_if_idle_ascii(&self) {
+        if self.active.get() {
+            self.reopen_if_due();
+        }
+        if self.in_openclose_change.get() {
+            return;
+        }
         if !self.active.get() || self.comp.borrow().is_some() || client::has_pending_key() {
             return;
         }
@@ -6969,9 +7616,10 @@ impl TextService_Impl {
             }
         } else if sync_existing_doc {
             let want_open = !self.is_ascii_dim(&d);
-            if self.keyboard_open() != want_open {
+            if self.openclose_reads_open() != want_open {
                 let _ = self.set_open_val(&m, self.tid.get(), want_open);
             } else {
+                self.reopen_due.set(false);
                 self.last_openclose.set(want_open);
                 self.unattributed_close.set(false);
             }
@@ -7264,6 +7912,8 @@ impl TextService_Impl {
         if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
             self.simplified_hotkey_held.set(None);
         }
+        // Refused here, `OnKeyDown` tries again: a key with something composed is claimed in either mode.
+        let _ = self.settle_mode_for_key(ctx);
         let has_pending = client::has_pending_key();
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 1): closed keypad IMM32 `Ctrl+Alt+,` eligibility gate.
         if !keypad::is_open() && keys::is_keypad_hotkey(vk, mods) {
@@ -7285,27 +7935,15 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
         }
-        if !open {
-            let has_comp = self.comp.borrow().is_some();
-            let sel_open = self.sel_open.get();
-            if closed_openclose_allows_active_ctrl_a(has_comp, sel_open, has_pending, vk, mods) {
-                if sel_open {
+        if !open && closed_keyboard_is_idle(self.comp.borrow().is_some(), self.sel_open.get(), has_pending) {
+            if let Some(eat) = self.test_key_down_idle_english_fw(ctx, vk, mods) {
+                if eat {
                     // SAFETY: no preconditions.
                     timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
-                    return Ok(true);
+                } else if !preserves_last_char_kind(vk, mods) {
+                    self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
                 }
-                return self.settle_ctrl_a_in_test_key_down(ctx, has_pending);
-            }
-            if !has_comp && !sel_open && !has_pending {
-                if let Some(eat) = self.test_key_down_idle_english_fw(ctx, vk, mods) {
-                    if eat {
-                        // SAFETY: no preconditions.
-                        timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
-                    } else if !preserves_last_char_kind(vk, mods) {
-                        self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
-                    }
-                    return Ok(eat);
-                }
+                return Ok(eat);
             }
             if closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
@@ -7327,7 +7965,7 @@ impl TextService_Impl {
             return Ok(false);
         }
         let has_comp = self.comp.borrow().is_some();
-        let ascii_mode = self.is_ascii_mode(ctx);
+        let ascii_mode = !open || self.is_ascii_mode(ctx);
         let cjk_spacing_han = self.cjk_spacing_active() && self.last_char_kind.get() == LastCharKind::Han;
         let live_cfg = if has_pending { client::last_config() } else { client::config() };
         let scheme = last_key_scheme();
@@ -7366,6 +8004,14 @@ impl TextService_Impl {
                 Ok(true)
             }
             TestKeyDecision::SettleCtrlAPass => self.settle_ctrl_a_in_test_key_down(ctx, has_pending),
+            TestKeyDecision::SettleClipboardPass => {
+                let pass = self.settle_clipboard_chord(ctx, session_site::CLIPBOARD_IN_TEST, true) == ClipboardSettled::Yes;
+                if !pass {
+                    // SAFETY: no preconditions.
+                    timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
+                }
+                Ok(!pass)
+            }
             TestKeyDecision::NeedReadyCheck => {
                 // §5.4, §5.6: a key that would only pass through must be refused here, not let go in OnKeyDown (an IMM32 host loses it).
                 if !client::ready() {
@@ -7429,6 +8075,64 @@ impl TextService_Impl {
         self.poller.borrow_mut().key();
         self.invalidate_presentation();
         Ok(finish_ctrl_a(&mut RealCtrlAOuterPort(self), has_pending, false, None))
+    }
+
+    /// `Ctrl+C`, `Ctrl+X` and `Ctrl+V` with something composed or in flight (`settle_before_app_key`): in `OnTestKeyDown`, before the app gets the key, and
+    /// in `OnKeyDown` where that was refused or not called. IMM32 hosts may still lose the key to the composition that ends, as with `Ctrl+A`.
+    fn settle_clipboard_chord(&self, ctx: &ITfContext, site: u64, wait: bool) -> ClipboardSettled {
+        let (me, tid, atoms) = (ctx_id(ctx), self.tid.get(), self.atoms());
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let done = Rc::new(Cell::new(None));
+        let (d2, ctx2) = (done.clone(), ctx.clone());
+        let granted = doc::request_at(site, ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let mut port = RealPendingKeyPort::new(svc.get(), ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+            d2.set(Some(settle_before_app_key(&mut port, wait)));
+            Ok(())
+        });
+        if let Err(e) = &granted {
+            timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
+            return ClipboardSettled::Refused;
+        }
+        match done.take() {
+            Some(SettleFirst::StillPending(last)) => {
+                self.apply_inflight_ui(still_pending_outcome(last, false), ctx);
+                self.settle_inflight(None);
+                ClipboardSettled::StillPending
+            }
+            _ => {
+                self.cand_closed();
+                self.poll_ended();
+                self.sync_layout_sink_for_comp();
+                self.sync_openclose_if_idle_ascii();
+                ClipboardSettled::Yes
+            }
+        }
+    }
+
+    /// `Ctrl+Z` with something composed or in flight: all of it is cleared, and the app does not get the key (Microsoft Bopomofo, measured in Edge and
+    /// Notepad). An undo of the app's under an open composition mixes the two up. Its auto-repeat is eaten too: it would undo what was there before.
+    fn clear_on_undo_chord(&self, ctx: &ITfContext, vk: u32) {
+        self.eat_repeats_of.set(Some(vk));
+        let (me, tid, atoms) = (ctx_id(ctx), self.tid.get(), self.atoms());
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let ctx2 = ctx.clone();
+        let granted = doc::request_at(session_site::UNDO, ctx, tid, doc::SYNC_WRITE, move |ec| {
+            void_inflight(&mut RealPendingKeyPort::new(svc.get(), ec, &ctx2, tid, me, atoms, &sink, false));
+            Ok(())
+        });
+        if let Err(e) = &granted {
+            timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
+            self.end_own_composition();
+        } else {
+            self.cand_closed();
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+        }
+        self.last_char_kind.set(LastCharKind::Unknown);
+        self.sync_openclose_if_idle_ascii();
     }
 
     /// Handles a Shift key-up (from either `OnTestKeyUp` or `OnKeyUp`).
@@ -7668,6 +8372,11 @@ impl TextService_Impl {
         if !client::has_pending_key() && keys::is_simplified_hotkey(vk, mods) {
             return self.handle_simplified_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
         }
+        if !self.settle_mode_for_key(&ctx) {
+            // The composition cannot be brought into the mode the key is typed in: it ends, so that the key at least comes behind it.
+            self.end_own_composition();
+            self.sync_openclose_if_idle_ascii();
+        }
         // Every normal key: an edit session the poll timer asked for before it must not ask or write after it,
         // and any deferred poll presentation is invalidated. Not while keys are in flight: the session asked for takes their answers, and what
         // it queued for the screen stands until a newer answer is applied (`apply_inflight_ui`).
@@ -7675,28 +8384,21 @@ impl TextService_Impl {
             self.poller.borrow_mut().key();
             self.invalidate_presentation();
         }
-        if !open {
-            let has_comp = self.comp.borrow().is_some();
-            let sel_open = self.sel_open.get();
-            let has_pending = client::has_pending_key();
-            if !has_comp && !sel_open && !has_pending {
-                if let Some(eat) = self.key_down_idle_english_fw(&ctx, vk, mods) {
-                    if !eat && !preserves_last_char_kind(vk, mods) {
-                        self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
-                    }
-                    return Ok(eat);
+        if !open && closed_keyboard_is_idle(self.comp.borrow().is_some(), self.sel_open.get(), client::has_pending_key()) {
+            if let Some(eat) = self.key_down_idle_english_fw(&ctx, vk, mods) {
+                if !eat && !preserves_last_char_kind(vk, mods) {
+                    self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
                 }
+                return Ok(eat);
             }
-            if !closed_openclose_allows_active_ctrl_a(has_comp, sel_open, has_pending, vk, mods)
-                && !closed_openclose_allows_cjk_spacing(
-                    has_comp,
-                    sel_open,
-                    has_pending,
-                    self.cjk_spacing_active(),
-                    self.last_char_kind.get() == LastCharKind::Han,
-                    cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
-                )
-            {
+            if !closed_openclose_allows_cjk_spacing(
+                false,
+                false,
+                false,
+                self.cjk_spacing_active(),
+                self.last_char_kind.get() == LastCharKind::Han,
+                cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
+            ) {
                 if !preserves_last_char_kind(vk, mods) {
                     self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
                 }
@@ -7764,6 +8466,32 @@ impl TextService_Impl {
             });
             let refused_hr = granted.as_ref().err().map(|e| e.code().0 as u32 as u64);
             return Ok(finish_ctrl_a(&mut RealCtrlAOuterPort(self), has_pending, sel_open, refused_hr));
+        }
+        // The system's own switch, in a host that calls this without `OnTestKeyDown`: it must not wait for the answers in front.
+        if has_pending && keys::is_ctrl_space(vk, raw_mods) {
+            return Ok(false);
+        }
+        if has_comp || sel_open || has_pending {
+            match keys::edit_chord(vk, raw_mods) {
+                Some(EditChord::Clipboard) => {
+                    return Ok(match self.settle_clipboard_chord(&ctx, session_site::CLIPBOARD, false) {
+                        ClipboardSettled::Yes => false,
+                        // Eaten, as every key that has to see the answers in front of it.
+                        ClipboardSettled::StillPending => true,
+                        ClipboardSettled::Refused => {
+                            self.end_own_composition();
+                            self.last_char_kind.set(LastCharKind::Unknown);
+                            self.sync_openclose_if_idle_ascii();
+                            false
+                        }
+                    });
+                }
+                Some(EditChord::Undo) => {
+                    self.clear_on_undo_chord(&ctx, vk);
+                    return Ok(true);
+                }
+                Some(EditChord::SelectAll) | None => {}
+            }
         }
         if client::has_pending_key() {
             if keys::is_typing_key(vk, mods) {
@@ -8609,6 +9337,7 @@ impl TextService_Impl {
             || {
                 self.clear_null_focus_defer();
                 self.clear_pending_ctx();
+                self.clear_typed_ahead();
                 client::reset_after_panic();
                 drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
                 let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
@@ -9071,10 +9800,21 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             if !self.active.get() || self.reconciling_openclose.get() {
                 return Ok(());
             }
-            let open = self.keyboard_open();
-            self.last_openclose.set(open);
+            struct InChange<'a>(&'a Cell<bool>);
+            impl Drop for InChange<'_> {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+            self.in_openclose_change.set(true);
+            let _in_change = InChange(&self.in_openclose_change);
+            let open = self.openclose_reads_open();
+            let before = self.before_openclose_change(self.last_openclose.replace(open) == open);
+            if !before.same {
+                self.reopen_due.set(false);
+            }
             // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally on OPENCLOSE=0 BEFORE checking `composing`
-            // so a Suspended Flypy/Pinyin composition tears down cleanly instead of falling into SyncIconOnly.
+            // so a Suspended Flypy/Pinyin composition tears down cleanly instead of going on in English.
             if !open {
                 self.close_keypad_and_maybe_resume_cand(false, None);
             }
@@ -9090,7 +9830,8 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             }
             // `OnKillThreadFocus` is about 100 ms late: the foreground queue says where the keyboard is right now.
             let thread_unfocused = self.thread_unfocused.get() || keyboard_elsewhere_now();
-            match decide_openclose_change(open, composing, has_pending_key, thread_unfocused) {
+            match decide_openclose_change(open, composing, has_pending_key, thread_unfocused, before) {
+                OpenCloseAction::SwitchComposing { ascii } => self.switch_composing_doc(open, ascii),
                 OpenCloseAction::SyncChineseIdle => {
                     if let Some(d) = self.focused_dim() {
                         let _ = self.remove_ascii_dim(&d);
@@ -9665,6 +10406,17 @@ mod tests {
         unhandled_passthroughs: Vec<u32>,
         empty_escape_applied: bool,
         suppress_capture: bool,
+        comp_ascii: bool,
+        ascii_wanted: bool,
+        set_ascii_calls: Vec<bool>,
+        set_ascii_reply: Reply,
+        /// The unfinished syllable is the last so many units of `preedit`.
+        unfinished: u32,
+        /// What the document kept of a composition that `end_comp_without_unfinished` ended.
+        left_text: Vec<Vec<u16>>,
+        ahead: TypedAhead,
+        /// Answers to `send_key`, before `send_reply`.
+        key_replies: VecDeque<Reply>,
     }
 
     impl MockTipPort {
@@ -9715,6 +10467,14 @@ mod tests {
                 unhandled_passthroughs: Vec::new(),
                 empty_escape_applied: false,
                 suppress_capture: false,
+                comp_ascii: false,
+                ascii_wanted: false,
+                set_ascii_calls: Vec::new(),
+                set_ascii_reply: Reply::Pass,
+                unfinished: 0,
+                left_text: Vec::new(),
+                ahead: TypedAhead::new(),
+                key_replies: VecDeque::new(),
             }
         }
 
@@ -9733,6 +10493,34 @@ mod tests {
     }
 
     impl PendingKeySessionPort<TestShow> for MockTipPort {
+        fn comp_ascii(&self) -> bool {
+            self.has_comp && self.comp_ascii
+        }
+        fn set_comp_ascii(&mut self, ascii: bool) {
+            self.comp_ascii = ascii && self.has_comp;
+        }
+        fn ascii_wanted(&self) -> bool {
+            self.ascii_wanted
+        }
+        fn send_set_ascii(&mut self, ascii: bool) -> Reply {
+            assert!(self.in_flight.is_empty() && self.has_comp, "only for a composition, with nothing in flight");
+            self.set_ascii_calls.push(ascii);
+            self.set_ascii_reply.clone()
+        }
+        fn unfinished_len(&self) -> u32 {
+            self.unfinished
+        }
+        fn end_comp_without_unfinished(&mut self) {
+            if self.has_comp {
+                let keep = self.preedit.len() - self.unfinished as usize;
+                self.left_text.push(self.preedit[..keep].to_vec());
+            }
+            (self.has_comp, self.unfinished) = (false, 0);
+            self.preedit.clear();
+        }
+        fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R {
+            f(&mut self.ahead)
+        }
         fn set_pending_ctx(&mut self) {
             self.has_pending_ctx = true;
         }
@@ -9789,6 +10577,8 @@ mod tests {
                 return Err(e);
             }
             self.has_comp = !out.preedit.is_empty();
+            self.comp_ascii &= self.has_comp;
+            self.unfinished = out.unfinished_span_utf16_len;
             self.preedit = out.preedit.clone();
             self.applied.push(out.preedit.clone());
             if std::mem::take(&mut self.timer_meanwhile) {
@@ -9887,10 +10677,11 @@ mod tests {
         fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>, meta: &PendingKeyMeta) -> Reply {
             assert!(self.in_flight.is_empty(), "nothing goes the ordinary way with keys in flight");
             self.sent_keys.push((k, composing, allow_learning, left_context));
-            if self.send_reply == Reply::Pending {
+            let reply = self.key_replies.pop_front().unwrap_or_else(|| self.send_reply.clone());
+            if reply == Reply::Pending {
                 self.in_flight.push_back(copy_of(meta));
             }
-            self.send_reply.clone()
+            reply
         }
         fn sample_pipeline(&mut self) -> (bool, bool) {
             self.sampled_after.push(self.applied.len());
@@ -10166,6 +10957,127 @@ mod tests {
         }
     }
 
+    fn english_key(port: &mut MockTipPort, vk: u32) -> NextKeyOutcome<TestShow> {
+        process_next_key_during_pending(port, vk, Mods::default(), true, 9_000)
+    }
+
+    /// English behind an Enter whose answer is late: nothing waits, nothing is sent, and it is typed after the answer.
+    #[test]
+    fn english_typed_in_a_pause_comes_after_the_answer() {
+        let mut port = letters_in_flight(1);
+        let t0 = port.now_ms;
+        for vk in [0x4F, 0x4B, 0x20] {
+            assert!(matches!(english_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "vk {vk:#x} is eaten and kept");
+        }
+        assert!(matches!(english_key(&mut port, 0x08), NextKeyOutcome::Pipelined(None)), "a Backspace takes the last one back");
+        assert_eq!((port.now_ms, port.ahead.keys.len()), (t0, 2));
+        assert!(port.inserted_ascii.is_empty() && port.sent_keys.is_empty() && port.pipelined.is_empty());
+        // The Enter has to see what is in front of it. It waits and is eaten, and nothing overtakes anything.
+        assert!(matches!(english_key(&mut port, 0x0D), NextKeyOutcome::KeepStillPending(None)));
+        assert!(port.inserted_ascii.is_empty());
+        port.ascii_wanted = true;
+        port.answer(out_with("", "他", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+        assert_eq!((port.inserted_ascii.as_slice(), port.ahead.is_empty()), (['o', 'k'].as_slice(), true));
+    }
+
+    /// The host never answers: what is composed stays as text, and the English typed since goes in behind it.
+    #[test]
+    fn english_typed_in_a_pause_outlives_the_host() {
+        let mut port = letters_in_flight(1);
+        for vk in [0x4F, 0x4B] {
+            let _ = english_key(&mut port, vk);
+        }
+        port.connection_fails = true;
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(KeyApplied { sel_open: false, action: RowAction::Hide, .. })));
+        assert_eq!((port.end_stale_calls, port.inserted_ascii.as_slice()), (1, ['o', 'k'].as_slice()));
+        // The same with the next key at hand.
+        let mut port = letters_in_flight(1);
+        let _ = english_key(&mut port, 0x4F);
+        port.connection_fails = true;
+        assert!(matches!(english_key(&mut port, 0x4B), NextKeyOutcome::Applied { applied: KeyApplied { eaten: true, .. }, .. }));
+        assert_eq!(port.inserted_ascii, ['o', 'k']);
+        // A field that takes no text any more gets none of it.
+        let mut port = letters_in_flight(1);
+        let _ = english_key(&mut port, 0x4F);
+        (port.connection_fails, port.refuses_text) = (true, true);
+        assert!(matches!(english_key(&mut port, 0x4B), NextKeyOutcome::Aborted { eaten: true }));
+        assert!(port.inserted_ascii.is_empty() && port.ahead.is_empty());
+        // Esc gives up the lot.
+        let mut port = letters_in_flight(1);
+        let _ = english_key(&mut port, 0x4F);
+        assert!(process_pending_escape(&mut port) && port.ahead.is_empty());
+    }
+
+    /// `switch_comp_mode`: every way the host can answer, and what is left on the screen and in the document.
+    #[test]
+    fn a_switch_of_the_mode_ends_in_that_mode_or_without_a_composition() {
+        let composing = |unfinished: u32| {
+            let mut port = letters_in_flight(1);
+            port.in_flight.clear();
+            (port.preedit, port.unfinished) = ("他ㄋ".encode_utf16().collect(), unfinished);
+            port.set_ascii_reply = Reply::Out(out_with("他", "", -1, 0, vec![]));
+            port
+        };
+        // Nothing to do: no composition, or in that mode already.
+        let mut port = composing(0);
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Same));
+        port.has_comp = false;
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Same) && port.set_ascii_calls.is_empty());
+        // The syllable goes first, with Esc.
+        let mut port = composing(1);
+        port.key_replies.push_back(Reply::Out(out_with("他", "", -1, 0, vec![])));
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Done(_)) && port.comp_ascii && port.has_comp);
+        assert!(port.sent_keys.len() == 1 && port.sent_keys[0].0.kind == keys::KIND_ESC && port.set_ascii_calls == [true]);
+        // It was all there was: no composition is left to switch.
+        let mut port = composing(1);
+        port.key_replies.push_back(Reply::Out(out_with("", "", -1, 0, vec![])));
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Done(_)) && !port.has_comp && port.set_ascii_calls.is_empty());
+        // The answer to the Esc is late: asked again when it has come.
+        let mut port = composing(1);
+        port.key_replies.push_back(Reply::Pending);
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Pending(None)) && port.has_pending_ctx && !port.comp_ascii);
+        port.ascii_wanted = true;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)) && port.comp_ascii && port.set_ascii_calls == [true]);
+        // Back to Chinese drops nothing.
+        let mut port = composing(0);
+        port.comp_ascii = true;
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Done(_)) && !port.comp_ascii && port.sent_keys.is_empty());
+        // No host, or one that refuses: what is composed stays as text without the syllable, and nothing stays open.
+        let mut refused = out_with("", "", -1, 0, vec![]);
+        refused.core_error = true;
+        for reply in [Reply::Pass, Reply::Out(refused)] {
+            let mut port = composing(1);
+            port.ascii_on_cfg = false;
+            port.set_ascii_reply = reply;
+            assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Ended(KeyApplied { sel_open: false, action: RowAction::Hide, .. })));
+            assert!(!port.has_comp && port.release_calls == 1);
+            assert_eq!(port.left_text, ["他".encode_utf16().collect::<Vec<u16>>()]);
+        }
+    }
+
+    #[test]
+    fn what_is_typed_ahead_is_bounded_and_wiped() {
+        let mut q = TypedAhead::new();
+        for i in 0..TYPED_AHEAD_MAX as u32 {
+            assert!(q.push(0x41 + i % 26, Mods { shift: true, ..Mods::default() }, true, 5));
+        }
+        let room = q.keys.capacity();
+        assert!(!q.push(0x41, Mods::default(), true, 5), "full: the key waits like any other");
+        assert_eq!(q.keys.capacity(), room, "it never moves");
+        let k = q.pop().unwrap();
+        assert!((k.vk, k.mods, k.ascii, k.t_start_us) == (0x41, 1, true, 5));
+        let mut k = std::mem::ManuallyDrop::new(k);
+        // SAFETY: dropped once, in place; the fields are plain data and stay readable.
+        unsafe { std::mem::ManuallyDrop::drop(&mut k) };
+        assert!((k.vk, k.mods, k.ascii, k.t_start_us) == (0, 0, false, 0));
+        q.push_switch(false);
+        assert!(!q.take_back_letter(), "a switch is no letter");
+        q.clear();
+        assert!(q.is_empty() && q.pop().is_none());
+    }
+
     #[test]
     fn a_full_queue_makes_the_next_key_wait_and_never_closes_anything() {
         let mut port = letters_in_flight(client::INFLIGHT_MAX as u32);
@@ -10182,8 +11094,8 @@ mod tests {
             port.live_sel_open = window;
             port.private = private;
             let r = process_next_key_during_pending(&mut port, vk, mods, ascii, 9_000);
-            assert_eq!(matches!(r, NextKeyOutcome::Pipelined(_)), port.pipelined.len() == 1);
-            assert!(port.sent_keys.is_empty());
+            assert_eq!(matches!(r, NextKeyOutcome::Pipelined(_)), port.pipelined.len() == 1 || !port.ahead.is_empty());
+            assert!(port.sent_keys.is_empty() && (ascii || port.ahead.is_empty()), "kept here only in English");
             port.pipelined.len() == 1
         };
         let letter = |vk: u32| (0x41..=0x5A).contains(&vk);
@@ -10433,17 +11345,31 @@ mod tests {
 
     #[test]
     fn openclose_change_decision_covers_bidirectional_ctrl_space_rules() {
+        let chinese = OpenCloseBefore::default();
+        let english = OpenCloseBefore { doc_ascii: true, ..chinese };
         // 0 -> 1 while idle and focused: clear ascii_dims, show 「中」, sync icon (no re-entrant SetValue).
-        assert_eq!(decide_openclose_change(true, false, false, false), OpenCloseAction::SyncChineseIdle);
+        assert_eq!(decide_openclose_change(true, false, false, false, english), OpenCloseAction::SyncChineseIdle);
         // 1 -> 0 while idle and focused: add ascii_dims (if seen), show 「英」, sync icon (no re-entrant SetValue).
-        assert_eq!(decide_openclose_change(false, false, false, false), OpenCloseAction::SyncEnglishIdle);
-        // While composing, PendingKey, or thread unfocused: never SYNC_WRITE or touch ascii_dims in OnChange; sync icon only.
-        assert_eq!(decide_openclose_change(false, true, false, false), OpenCloseAction::SyncIconOnly);
-        assert_eq!(decide_openclose_change(false, false, true, false), OpenCloseAction::SyncIconOnly);
-        assert_eq!(decide_openclose_change(true, true, false, false), OpenCloseAction::SyncIconOnly);
-        assert_eq!(decide_openclose_change(true, false, true, false), OpenCloseAction::SyncIconOnly);
-        assert_eq!(decide_openclose_change(false, false, false, true), OpenCloseAction::SyncIconOnly);
-        assert_eq!(decide_openclose_change(true, false, false, true), OpenCloseAction::SyncIconOnly);
+        assert_eq!(decide_openclose_change(false, false, false, false, chinese), OpenCloseAction::SyncEnglishIdle);
+        for (composing, pending) in [(true, false), (false, true), (true, true)] {
+            let decide = |open, before| decide_openclose_change(open, composing, pending, false, before);
+            // Issue #693: the composition goes on in the other mode, with an answer on its way too.
+            assert_eq!(decide(false, chinese), OpenCloseAction::SwitchComposing { ascii: true });
+            assert_eq!(decide(true, english), OpenCloseAction::SwitchComposing { ascii: false });
+            // A lone Shift switched this composition to English and left OPENCLOSE open: the close means back to Chinese, in one press ...
+            assert_eq!(decide(false, english), OpenCloseAction::SwitchComposing { ascii: false });
+            // ... and the next press, before anything could open it again, means English.
+            assert_eq!(decide(true, OpenCloseBefore { reopen_due: true, ..chinese }), OpenCloseAction::SwitchComposing { ascii: true });
+            // The same value written again is no press.
+            for before in [chinese, english] {
+                assert_eq!(decide(false, OpenCloseBefore { same: true, ..before }), OpenCloseAction::SyncIconOnly);
+                assert_eq!(decide(true, OpenCloseBefore { same: true, ..before }), OpenCloseAction::SyncIconOnly);
+            }
+        }
+        // The thread is unfocused: nobody pressed it here.
+        for (open, composing, pending) in [(false, false, false), (true, false, false), (false, true, false), (true, false, true)] {
+            assert_eq!(decide_openclose_change(open, composing, pending, true, chinese), OpenCloseAction::SyncIconOnly);
+        }
 
         // External English recording requires BOTH dim already seen AND thread focused.
         assert!(should_record_external_english(true, false));
@@ -10579,7 +11505,7 @@ mod tests {
     fn closed_openclose_cjk_spacing_and_focus_doc_switch_gates() {
         // Idle + CjkSpacing + Han + strict alnum -> allowed even when OPENCLOSE == 0.
         assert!(closed_openclose_allows_cjk_spacing(false, false, false, true, true, true));
-        // Composing, open candidate selection, or PendingKey -> MUST pass through when OPENCLOSE == 0.
+        // Composing, open candidate selection, or PendingKey -> never the spacing of idle English.
         assert!(!closed_openclose_allows_cjk_spacing(true, false, false, true, true, true));
         assert!(!closed_openclose_allows_cjk_spacing(false, true, false, true, true, true));
         assert!(!closed_openclose_allows_cjk_spacing(false, false, true, true, true, true));
@@ -11024,20 +11950,76 @@ mod tests {
                 decide_test_key_down(0x41, win_ctrl_a, true, false, false, false, false, false, false, cfg, Some(scheme))
                     == TestKeyDecision::PassKeepKind
             );
+            // The core lets Ctrl+Shift+A go (rule 1), and so does the test: claimed here, an IMM32 host would lose it.
             assert!(
                 decide_test_key_down(0x41, ctrl_shift_a, true, false, false, false, false, false, false, cfg, Some(scheme))
-                    == TestKeyDecision::Eat
+                    == TestKeyDecision::PassKeepKind
             );
         }
 
-        // `!open` symmetry gate: allows active composing/S3/pending Ctrl+A (including Caps+Ctrl+A) through to teardown;
-        // refuses idle Ctrl+A or non-Ctrl+A keys.
-        assert!(!closed_openclose_allows_active_ctrl_a(false, false, false, 0x41, ctrl_a));
-        assert!(closed_openclose_allows_active_ctrl_a(true, false, false, 0x41, ctrl_a));
-        assert!(closed_openclose_allows_active_ctrl_a(false, true, false, 0x41, caps_ctrl_a));
-        assert!(closed_openclose_allows_active_ctrl_a(false, false, true, 0x41, ctrl_a));
-        assert!(!closed_openclose_allows_active_ctrl_a(true, true, true, 0x41, ctrl_shift_a));
-        assert!(!closed_openclose_allows_active_ctrl_a(true, true, true, 0x42, ctrl_a));
+        // A closed keyboard passes keys on by itself only with nothing going on; Ctrl+A and every other key take the ordinary way otherwise.
+        assert!(closed_keyboard_is_idle(false, false, false));
+        for (comp, sel, pending) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+            assert!(!closed_keyboard_is_idle(comp, sel, pending));
+        }
+    }
+
+    /// Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+Z with something composed, a window open or a key in flight, and the other chords, in every mode.
+    #[test]
+    fn ctrl_chords_settle_first_or_go_to_the_app() {
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        for scheme in [0u8, 1] {
+            let cfg = Some(ClientConfig { key_scheme: scheme, ..ClientConfig::default() });
+            let decide = |vk, m, comp, window, pending, ascii| decide_test_key_down(vk, m, comp, window, false, pending, ascii, false, false, cfg, Some(scheme));
+            for caps in [false, true] {
+                let m = Mods { caps, ..ctrl };
+                for ascii in [false, true] {
+                    for vk in [0x43, 0x56, 0x58, 0x5A] {
+                        assert!(decide(vk, m, false, false, false, ascii) == TestKeyDecision::PassUpdateKind, "idle: the app's own");
+                    }
+                    for (comp, window, pending) in [(true, false, false), (true, true, false), (false, true, false), (true, false, true), (false, false, true)] {
+                        let what = format!("scheme {scheme} caps {caps} ascii {ascii} comp {comp} window {window} pending {pending}");
+                        for vk in [0x43, 0x56, 0x58] {
+                            assert!(decide(vk, m, comp, window, pending, ascii) == TestKeyDecision::SettleClipboardPass, "{what}: vk {vk:#x}");
+                        }
+                        assert!(decide(0x5A, m, comp, window, pending, ascii) == TestKeyDecision::Eat, "{what}: Ctrl+Z is never the app's");
+                    }
+                }
+            }
+            for ascii in [false, true] {
+                // Chords nobody here acts on: the app's, but behind the keys in flight.
+                for (vk, m) in [(0x42, ctrl), (0x53, ctrl), (0x0D, ctrl), (0x08, ctrl), (0x25, ctrl), (0x56, Mods { shift: true, ..ctrl }), (0x5A, Mods { shift: true, ..ctrl })] {
+                    assert!(decide(vk, m, true, false, false, ascii) == TestKeyDecision::PassKeepKind, "scheme {scheme} ascii {ascii} vk {vk:#x}");
+                    assert!(decide(vk, m, true, true, false, ascii) == TestKeyDecision::PassKeepKind, "scheme {scheme} ascii {ascii} vk {vk:#x}, window");
+                    assert!(decide(vk, m, true, false, true, ascii) == TestKeyDecision::Eat, "scheme {scheme} ascii {ascii} vk {vk:#x}, in flight");
+                }
+                // The system's own switch is never claimed.
+                for (comp, pending) in [(false, false), (true, false), (true, true), (false, true)] {
+                    assert!(!matches!(decide(0x20, ctrl, comp, false, pending, ascii), TestKeyDecision::Eat | TestKeyDecision::SettleClipboardPass), "Ctrl+Space");
+                }
+            }
+        }
+    }
+
+    /// Issue #693 and the pause: in English with something composed or in flight, no key that gives text goes to the app, Caps Lock or not.
+    #[test]
+    fn english_keys_never_pass_an_open_composition() {
+        for scheme in [0u8, 1] {
+            let cfg = Some(ClientConfig { key_scheme: scheme, ..ClientConfig::default() });
+            for caps in [false, true] {
+                for shift in [false, true] {
+                    let m = Mods { caps, shift, ..Mods::default() };
+                    for (comp, pending) in [(true, false), (true, true), (false, true)] {
+                        for vk in (0x30..=0x39).chain(0x41..=0x5A).chain([0x20, 0xBA, 0xBC, 0xBE, 0xBF, 0xC0, 0xDE]) {
+                            assert!(
+                                decide_test_key_down(vk, m, comp, false, false, pending, true, false, false, cfg, Some(scheme)) == TestKeyDecision::Eat,
+                                "scheme {scheme} caps {caps} shift {shift} comp {comp} pending {pending} vk {vk:#x}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -12006,9 +12988,9 @@ mod tests {
         assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l1, Some(1)) == TestKeyDecision::Eat);
         assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l2, Some(1)) == TestKeyDecision::PassKeepKind);
         assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l3, Some(1)) == TestKeyDecision::PassKeepKind);
-        // ASCII composing mode under scheme 1 Zhuyin must still pass Caps+Shift+letter through (Rule 1).
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l0, Some(1)) == TestKeyDecision::PassKeepKind);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l1, Some(1)) == TestKeyDecision::PassKeepKind);
+        // English inside a composition: Caps+Shift+letter is a letter of it (issue #693), not one that the app types in front of it.
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l0, Some(1)) == TestKeyDecision::Eat);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l1, Some(1)) == TestKeyDecision::Eat);
 
         // 2. P1-4: process_next_key_during_pending & passthrough_commit_char emit lowercase 'a' for Caps+Shift+a.
         let mut p_k1 = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
@@ -12452,6 +13434,7 @@ mod tests {
         }
 
         impl SetAsciiSessionPort for MockPort {
+            fn note_mode(&mut self, _ascii: bool) {}
             fn end_stale_comp(&mut self) {
                 self.end_stale_called = true;
                 self.has_comp = false;
@@ -13593,6 +14576,134 @@ mod tests {
             assert!(rig.svc.is_ascii_dim(&a), "focused and seen: recorded as before");
         }
 
+        /// A composition in `dim`, which has the focus, in an app that grants (`Some`) or refuses write sessions.
+        fn composing_in(rig: &ModeRig, dim: &ITfDocumentMgr, granted: bool) -> (ComObject<MockContext>, ITfContext) {
+            let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
+            ctx_obj.sync_write_invoke.set(granted.then_some(1));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+            *rig.svc.comp.borrow_mut() = Some(Comp::new(composition, ctx.clone()));
+            rig.svc.sel_open.set(true);
+            (ctx_obj, ctx)
+        }
+
+        /// Issue #693: Ctrl+Space with something composed. The window goes at once, the document is in English, and where neither the app nor the host goes
+        /// along the composition is not left open for the next letter to be typed in front of it.
+        #[test]
+        fn ctrl_space_over_a_composition_switches_it_and_leaves_no_window() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The breaker is the whole process's: no other test may open it meanwhile.
+            let _timeouts = client::test_timeouts();
+            for granted in [true, false] {
+                let rig = ModeRig::new();
+                let a = rig.focused_doc();
+                let (ctx_obj, ctx) = composing_in(&rig, &a, granted);
+
+                rig.external_write(false);
+                assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.keyboard_open(), "granted {granted}: English");
+                assert!(!rig.svc.sel_open.get() && !rig.svc.page_keys_open.get(), "granted {granted}: no window");
+                assert!(ctx_obj.sync_write_requests.get() >= 1);
+                // There is no host here, so a granted session ends the composition; a refused one asks again, later.
+                assert_eq!(rig.svc.comp.borrow().is_none(), granted);
+                assert_eq!(ctx_obj.async_write_requests.get(), u32::from(!granted));
+
+                let letter = |vk: usize| rig.svc.OnTestKeyDown(Ref::from(&Some(ctx.clone())), WPARAM(vk), LPARAM(0)).unwrap();
+                if granted {
+                    assert_eq!(letter(0x4F), FALSE, "nothing composed: the app types it");
+                } else {
+                    assert_eq!(letter(0x4F), TRUE, "still composed: not the app's");
+                    // The app refuses `OnKeyDown` too: the composition is given up before the letter goes.
+                    assert_eq!(rig.svc.OnKeyDown(Ref::from(&Some(ctx.clone())), WPARAM(0x4F), LPARAM(0)).unwrap(), FALSE);
+                    assert!(rig.svc.comp.borrow().is_none());
+                }
+                assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.keyboard_open(), "and the icon still says so");
+            }
+            cand::destroy();
+        }
+
+        /// The same with a key in flight: nothing is asked of the app or the host, the switch waits for the answer, and letters are kept from the app.
+        #[test]
+        fn ctrl_space_behind_a_key_in_flight_waits_for_its_answer() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The breaker is the whole process's: no other test may open it meanwhile.
+            let _timeouts = client::test_timeouts();
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let (ctx_obj, ctx) = composing_in(&rig, &a, true);
+            let _host = client::test_link_with_keys(ctx_id(&ctx), 1);
+            rig.svc.set_pending_ctx(&ctx);
+            rig.svc.poller.borrow_mut().enter_pending_key(client::now_ms());
+
+            rig.external_write(false);
+            assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.sel_open.get());
+            assert!(rig.svc.comp.borrow().is_some() && ctx_obj.sync_write_requests.get() == 0);
+            assert!(!rig.svc.typed_ahead.borrow().is_empty());
+
+            let key = Some(ctx.clone());
+            assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&key), WPARAM(0x4F), LPARAM(0)).unwrap(), TRUE);
+            let t0 = Instant::now();
+            assert_eq!(rig.svc.OnKeyDown(Ref::from(&key), WPARAM(0x4F), LPARAM(0)).unwrap(), TRUE);
+            assert!(t0.elapsed() < Duration::from_millis(client::REPLY_MS), "kept, not waited for");
+            assert_eq!(client::keys_in_flight(), 1, "and not sent");
+
+            // Whatever gives the key in flight up takes the letter with it.
+            rig.svc.end_own_composition();
+            assert!(rig.svc.typed_ahead.borrow().is_empty());
+            client::close();
+            cand::destroy();
+        }
+
+        /// A lone Shift leaves OPENCLOSE open while it switches a composition to English. Ctrl+Space then closes it, which means Chinese here, and OPENCLOSE is
+        /// opened again, but not from inside `OnChange`.
+        #[test]
+        fn ctrl_space_after_a_lone_shift_goes_back_in_one_press() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The breaker is the whole process's: no other test may open it meanwhile.
+            let _timeouts = client::test_timeouts();
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let (_ctx_obj, _ctx) = composing_in(&rig, &a, false);
+            rig.svc.comp.borrow().as_ref().unwrap().ascii.set(true);
+            rig.svc.add_ascii_dim(&a);
+
+            rig.external_write(false);
+            assert!(rig.is_chinese(&a) && !rig.svc.current_ascii_mode(), "one press");
+            assert!(rig.open.get() == 0 && rig.svc.reopen_due.get(), "not written inside OnChange");
+            assert!(rig.svc.sync_observed_openclose() && rig.open.get() == 1 && !rig.svc.reopen_due.get(), "at the next chance");
+            assert!(rig.is_chinese(&a));
+
+            // Two presses with nothing between them: English again.
+            rig.svc.add_ascii_dim(&a);
+            rig.external_write(false);
+            rig.external_write(true);
+            assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.reopen_due.get());
+            cand::destroy();
+        }
+
+        /// Ctrl+Z clears what is composed and is never the app's; its auto-repeat neither. Ctrl+V finds nothing composed and is the app's.
+        #[test]
+        fn undo_and_paste_over_a_composition() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The breaker is the whole process's: no other test may open it meanwhile.
+            let _timeouts = client::test_timeouts();
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let (_ctx_obj, ctx) = composing_in(&rig, &a, true);
+            rig.svc.clear_on_undo_chord(&ctx, 0x5A);
+            assert!(rig.svc.comp.borrow().is_none() && !rig.svc.sel_open.get());
+            const REPEAT: isize = 1 << 30;
+            assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&Some(ctx.clone())), WPARAM(0x5A), LPARAM(REPEAT)).unwrap(), TRUE);
+
+            for (granted, want) in [(true, ClipboardSettled::Yes), (false, ClipboardSettled::Refused)] {
+                let (_ctx_obj, ctx) = composing_in(&rig, &a, granted);
+                assert!(rig.svc.settle_clipboard_chord(&ctx, session_site::CLIPBOARD_IN_TEST, true) == want);
+                assert_eq!(rig.svc.comp.borrow().is_none() && !rig.svc.sel_open.get(), granted);
+            }
+            rig.svc.end_own_composition();
+            cand::destroy();
+        }
+
         struct LastConfigGuard(Option<ClientConfig>);
         impl Drop for LastConfigGuard {
             fn drop(&mut self) {
@@ -13806,7 +14917,7 @@ mod tests {
             let open = || {
                 let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
                 let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
-                *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
+                *svc.comp.borrow_mut() = Some(Comp::new(composition, ctx.clone()));
             };
             let apply = |o: &Out| {
                 let mut kind = LastCharKind::Unknown;
@@ -13837,7 +14948,7 @@ mod tests {
             svc.was_activated.set(true);
             let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
             let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
-            *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
+            *svc.comp.borrow_mut() = Some(Comp::new(composition, ctx.clone()));
             let host = client::test_link_with_keys(ctx_id(&ctx), n);
             svc.set_pending_ctx(&ctx);
             svc.poller.borrow_mut().enter_pending_key(client::now_ms());
@@ -14526,7 +15637,7 @@ mod tests {
             let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
             let composition: ITfComposition = LogComposition { range, log: log.clone() }.into();
             let svc = ComObject::new(TextService::new());
-            *svc.comp.borrow_mut() = Some(doc::Comp { composition, ctx: ctx.clone() });
+            *svc.comp.borrow_mut() = Some(doc::Comp::new(composition, ctx.clone()));
             let sink: ITfCompositionSink = svc.to_interface();
             let atoms = doc::Atoms { composing: 1, active: 2 };
             let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
@@ -14766,7 +15877,7 @@ mod tests {
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
             svc.was_activated.set(true);
-            *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+            *svc.comp.borrow_mut() = Some(Comp::new(comp.clone(), ctx.clone()));
             svc.last_anchor.borrow_mut().record(comp_key, ctx_key, cached_rect, normal_edit.0 .0 as usize);
             let show = cand::capture(1, &ctx, Some(&comp), &out, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut())
                 .expect("fallback from CompAnchorCache succeeds on non-password context");
@@ -14821,7 +15932,7 @@ mod tests {
             };
 
             let arm_retry = |svc: &ComObject<TextService>, ctx: &ITfContext, comp: &ITfComposition| {
-                *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+                *svc.comp.borrow_mut() = Some(Comp::new(comp.clone(), ctx.clone()));
                 let show = cand::capture(1, ctx, Some(comp), &out, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("Fallback C");
                 assert!(show.needs_layout_retry && show.rect.is_none());
                 svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show))));
@@ -15007,7 +16118,7 @@ mod tests {
             let svc = ComObject::new(TextService::new());
             svc.active.set(true);
             svc.was_activated.set(true);
-            *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+            *svc.comp.borrow_mut() = Some(Comp::new(comp.clone(), ctx.clone()));
 
             let mut out_a = cand_out();
             out_a.candidates = vec!["舊".encode_utf16().collect()];
@@ -15581,10 +16692,7 @@ mod tests {
             svc.set_sel_state(true, Some(&ctx_a));
             let range_a: ITfRange = ComObject::new(MockRange { ctx: ctx_a.clone() }).to_interface();
             let comp_a: ITfComposition = ComObject::new(MockComposition { range: range_a }).to_interface();
-            *svc.comp.borrow_mut() = Some(Comp {
-                composition: comp_a,
-                ctx: ctx_a.clone(),
-            });
+            *svc.comp.borrow_mut() = Some(Comp::new(comp_a, ctx_a.clone()));
             svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E06)));
             assert!(
                 !svc.close_keypad_and_maybe_resume_cand(true, Some(&ctx_b)),
@@ -15597,10 +16705,7 @@ mod tests {
             svc.set_sel_state(true, Some(&ctx_a));
             let range_a2: ITfRange = ComObject::new(MockRange { ctx: ctx_a.clone() }).to_interface();
             let comp_a2: ITfComposition = ComObject::new(MockComposition { range: range_a2 }).to_interface();
-            *svc.comp.borrow_mut() = Some(Comp {
-                composition: comp_a2,
-                ctx: ctx_a.clone(),
-            });
+            *svc.comp.borrow_mut() = Some(Comp::new(comp_a2, ctx_a.clone()));
             svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E07)));
             svc.handle_keypad_action(keypad::KeypadAction::Aborted);
             assert!(!svc.is_suspended_cand(), "KeypadAction::Aborted must clear cand_suspend (Invariant 3)");
@@ -17501,7 +18606,7 @@ mod tests {
             //     whereas a genuine non-stale presentation failure (`stale == false`, `rect == None`, `DrawD2D`) tears down.
             let s5_range: ITfRange = ComObject::new(MockRange { ctx: s5_ctx.clone() }).to_interface();
             let s5_comp: ITfComposition = ComObject::new(MockComposition { range: s5_range }).to_interface();
-            *svc_s5.comp.borrow_mut() = Some(Comp { composition: s5_comp, ctx: s5_ctx.clone() });
+            *svc_s5.comp.borrow_mut() = Some(Comp::new(s5_comp, s5_ctx.clone()));
             svc_s5.set_sel_state(true, Some(&s5_ctx));
             svc_s5.set_cand_suspend(CandSuspendState::Suspended(make_cand(Some(0))));
 
@@ -17799,7 +18904,7 @@ mod tests {
             svc_c.seen_dims.borrow_mut().push(dim.clone());
             let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
             let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
-            *svc_c.comp.borrow_mut() = Some(Comp { composition: comp, ctx: ctx.clone() });
+            *svc_c.comp.borrow_mut() = Some(Comp::new(comp, ctx.clone()));
             svc_c.sync_layout_sink_for_comp();
             assert_eq!(ctx_obj.advise_count.get(), 1, "layout sink advised before blocked re-activation");
 
@@ -18006,7 +19111,7 @@ mod tests {
 
             fn composition(ctx: &ITfContext) -> Comp {
                 let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
-                Comp { composition: ComObject::new(MockComposition { range }).to_interface(), ctx: ctx.clone() }
+                Comp::new(ComObject::new(MockComposition { range }).to_interface(), ctx.clone())
             }
 
             #[test]

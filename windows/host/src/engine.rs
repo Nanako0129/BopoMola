@@ -5058,6 +5058,94 @@ pub(crate) mod tests {
         check(taken > 0, "some keys are the core's");
     }
 
+    /// docs/spec/windows-tip.md §3.6, rule 1 of docs/spec/keys-and-composition.md §4.1: with something composed, `OnTestKeyDown` claims a key with Ctrl exactly
+    /// when the core takes it. Claimed and then let go, an IMM32 app loses it; let go though the core wants it, a mark is missing. In all layouts and both
+    /// key schemes, for every choice of the Ctrl marks, in Chinese and in English inside the composition, half and full width. The chords that the text
+    /// service settles the composition for (`keys::edit_chord`) are all among those the core lets go, and the core does not touch its text on them.
+    #[test]
+    fn ctrl_chords_with_something_composed_match_the_core() {
+        use crate::compat_matrix::presses;
+        use crate::keys::{edit_chord, map_key, may_eat_in_mode, Mods};
+        use crate::testkit::{chr, kind, Direct, DOWN};
+
+        let presses: Vec<_> = presses().into_iter().filter(|p| p.ctrl).collect();
+        let on = |layout: u8| {
+            let (mut taken, mut passed, mut settled) = (0, 0, 0);
+            // An unfinished syllable, a composition and its window.
+            let (syllable, composed) = match layout {
+                0 => ("s", "su3"),
+                1 => ("n", "ne3"),
+                _ => ("n", "ni"),
+            };
+            for key_scheme in 0u8..=1 {
+                for ctrl_punct_mode in 0..=2 {
+                    let s = Settings { key_scheme, layout, ctrl_punct_mode: Some(ctrl_punct_mode), rerank: false, prediction: false, ..Settings::default() };
+                    let core = Direct::with_settings(&s);
+                    let cfg = s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
+                    for (state, typed, open, ascii) in [("syllable", syllable, false, false), ("composition", composed, false, false), ("window", composed, true, false), ("English", composed, false, true)] {
+                        // The host sends the composition where the core keeps no English in it.
+                        if ascii && !cfg.ascii_on() {
+                            continue;
+                        }
+                        // Only the Microsoft habit has the full-width state, on the Zhuyin layouts.
+                        for full_width in [false, true].into_iter().take(if key_scheme == 1 && layout <= 1 { 2 } else { 1 }) {
+                            // With Caps Lock every chord passes on, whatever else is set: once is enough.
+                            for p in presses.iter().filter(|p| !p.caps || (state == "composition" && ctrl_punct_mode == 0)) {
+                                let mods = Mods { shift: p.shift, ctrl: true, caps: p.caps, ..Mods::default() };
+                                let Some(k) = map_key(p.vk, mods, open) else { continue };
+                                core.reset();
+                                // SAFETY: a live engine of this test.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(core.0, 0, o)) }, "Chinese");
+                                // SAFETY: as above.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_full_width(core.0, u32::from(full_width), o)) }, "the full-width state is set");
+                                let mut before = Vec::new();
+                                for c in typed.chars() {
+                                    before = core.key(chr(c)).preedit;
+                                }
+                                if open {
+                                    check(core.key(kind(DOWN)).selected >= 0, "the window opens");
+                                }
+                                if ascii {
+                                    // SAFETY: as above.
+                                    check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(core.0, 1, o)) }, "English");
+                                    before = core.key(chr('x')).preedit;
+                                }
+                                check(!before.is_empty(), "something is composed");
+                                let o = core.key(k);
+                                let takes = o.handled || !o.commit.is_empty();
+                                let what = || {
+                                    format!(
+                                        "layout {layout} scheme {key_scheme} cp {ctrl_punct_mode} fw {full_width} {state} vk {:#x} shift {} caps {}",
+                                        p.vk, p.shift, p.caps
+                                    )
+                                };
+                                check(may_eat_in_mode(&cfg, true, open, full_width, ascii, k) == takes, &format!("{}: the core takes it: {takes}", what()));
+                                if !takes {
+                                    check(o.preedit == before, &format!("{}: let go, and the text is as it was", what()));
+                                }
+                                if edit_chord(p.vk, mods).is_some() {
+                                    settled += 1;
+                                    check(!takes, &format!("{}: settled by the text service, so no key of the core's", what()));
+                                }
+                                taken += usize::from(takes);
+                                passed += usize::from(!takes);
+                            }
+                        }
+                    }
+                }
+            }
+            [taken, passed, settled]
+        };
+        let sums = std::thread::scope(|t| {
+            let layouts: Vec<_> = (0u8..=3).map(|layout| t.spawn(move || (layout, on(layout)))).collect();
+            layouts.into_iter().map(|h| h.join().unwrap_or_else(|_| exit(1))).collect::<Vec<_>>()
+        });
+        for (layout, [taken, passed, settled]) in sums {
+            println!("layout {layout}: {taken} taken, {passed} let go, {settled} of them settled first");
+            check(taken > 50 && passed > 1_000 && settled > 50, "both sides came up");
+        }
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};

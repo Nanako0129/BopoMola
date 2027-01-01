@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::ptr;
+use std::rc::Rc;
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfRange, GUID_PROP_ATTRIBUTE,
     INSERT_TEXT_AT_SELECTION_FLAGS, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
@@ -25,6 +26,15 @@ use windows_core::{implement, Interface, Result};
 pub struct Comp {
     pub composition: ITfComposition,
     pub ctx: ITfContext,
+    /// The host takes its keys as English (`T_SET_ASCII`). Kept here, shared by the clones, because that state of the host ends with the composition.
+    pub ascii: Rc<Cell<bool>>,
+}
+
+impl Comp {
+    /// A composition just started: in Chinese.
+    pub fn new(composition: ITfComposition, ctx: ITfContext) -> Self {
+        Self { composition, ctx, ascii: Rc::default() }
+    }
 }
 
 pub type CompSlot = RefCell<Option<Comp>>;
@@ -312,7 +322,7 @@ fn start_composition(ec: u32, ctx: &ITfContext, sink: &ITfCompositionSink) -> Re
         let at = ins.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
         let cc: ITfContextComposition = ctx.cast()?;
         let composition = cc.StartComposition(ec, &at, sink)?;
-        Ok(Comp { composition, ctx: ctx.clone() })
+        Ok(Comp::new(composition, ctx.clone()))
     }
 }
 
@@ -607,6 +617,8 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
 /// The steps of `apply`; `wrote` is set at every change of the document's text that went through.
 #[allow(clippy::too_many_arguments)]
 fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind, wrote: &Cell<bool>) -> Result<bool> {
+    // Text may go out in front while the rest stays composed (the length limit): what is composed next is still the same composition to the host.
+    let ascii = slot.borrow().as_ref().is_some_and(|c| c.ascii.get());
     if !out.commit.is_empty() {
         let open = slot.borrow_mut().take();
         let same_ctx_open = open.as_ref().is_some_and(|c| crate::tip::same_com_identity(&c.ctx, ctx));
@@ -678,6 +690,7 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
                     }
                 }
                 let fresh = start_composition(ec, ctx, sink)?;
+                fresh.ascii.set(ascii);
                 *slot.borrow_mut() = Some(fresh.clone());
                 // SAFETY: freshly started composition on `ctx` inside edit session `ec`.
                 let range = unsafe { fresh.composition.GetRange()? };

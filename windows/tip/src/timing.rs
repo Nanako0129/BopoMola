@@ -159,8 +159,17 @@ pub mod session_site {
     /// The poll timer's two asynchronous writes: the answer to a key in flight, and the rerank or prediction.
     pub const POLL_INFLIGHT: u64 = 18;
     pub const POLL: u64 = 19;
+    /// The open composition goes on in the other mode, or is brought into it before a key (`reconcile_comp_mode`).
+    pub const MODE_SWITCH: u64 = 20;
+    /// The same, asynchronous, where the app refused 20.
+    pub const MODE_SWITCH_LATER: u64 = 21;
+    /// `Ctrl+C`, `Ctrl+X` and `Ctrl+V` in `OnTestKeyDown`, and in `OnKeyDown`.
+    pub const CLIPBOARD_IN_TEST: u64 = 22;
+    pub const CLIPBOARD: u64 = 23;
+    /// `Ctrl+Z`.
+    pub const UNDO: u64 = 24;
     /// One more than the largest site.
-    pub const END: usize = 20;
+    pub const END: usize = 25;
 }
 
 /// What this text service was called for when it asked (bits 8-11 of the first column of 110).
