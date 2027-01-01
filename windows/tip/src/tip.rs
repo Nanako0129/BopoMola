@@ -463,6 +463,11 @@ pub(crate) trait PendingKeySessionPort<S> {
     /// Ends the composition with its text left in place, but for the unfinished syllable.
     fn end_comp_without_unfinished(&mut self);
     fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R;
+    /// The keys in flight were typed in another context: the focus moved, and one was typed there, before the app granted this session. Their answers are
+    /// not for this field (`reap_pending_key` then says that they have not come).
+    fn inflight_elsewhere(&self) -> bool {
+        false
+    }
     /// Keys are in flight for this session's context from now on.
     fn set_pending_ctx(&mut self);
     fn clear_pending_ctx(&mut self);
@@ -767,6 +772,8 @@ pub(crate) fn switch_comp_mode<S, P: PendingKeySessionPort<S>>(port: &mut P, asc
             // It may have ended, and then there is nothing to switch back.
             ModeSwitch::Done(there) => match switch_comp_mode(port, false) {
                 ModeSwitch::Same => ModeSwitch::Done(there),
+                // A key came in while the first answer was written: what that left on the screen is shown all the same.
+                ModeSwitch::Pending(a) => ModeSwitch::Pending(a.or(Some(there))),
                 back => back,
             },
             other => other,
@@ -797,8 +804,10 @@ pub(crate) fn switch_comp_mode<S, P: PendingKeySessionPort<S>>(port: &mut P, asc
                 Reply::Pass => return end_unswitched(port),
             }
         }
-        if let (false, Some(a)) = (port.has_comp(), last) {
-            return ModeSwitch::Done(a);
+        if !port.has_comp() {
+            if let Some(a) = last {
+                return ModeSwitch::Done(a);
+            }
         }
     }
     let reply = port.send_set_ascii(ascii);
@@ -814,6 +823,10 @@ pub(crate) fn switch_comp_mode<S, P: PendingKeySessionPort<S>>(port: &mut P, asc
                 }
                 Err(_) => ModeSwitch::Ended(nothing_shown(t_out)),
             }
+        }
+        Reply::Pending => {
+            port.set_pending_ctx();
+            ModeSwitch::Pending(last)
         }
         _ => end_unswitched(port),
     }
@@ -1006,6 +1019,9 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     ascii_mode: bool,
     t0_us: u64,
 ) -> NextKeyOutcome<S> {
+    if port.inflight_elsewhere() {
+        return NextKeyOutcome::KeepStillPending(None);
+    }
     let (mut state, mut last) = reap_inflight(port, None);
     if state == ReapState::StillPending && (ascii_mode || port.comp_ascii() || port.close_due() || port.with_ahead(|q| !q.is_empty())) {
         if type_later(port, vk, raw_mods, ascii_mode, t0_us) {
@@ -2058,6 +2074,8 @@ pub(crate) enum InsertSymbolReplyOutcome {
     CoreErrorKeep { pending: bool, pred_pending: bool },
     /// `apply_doc Err`: ended composition + released host, must clear `cand_suspend`.
     ApplyFailed,
+    /// `Reply::Pending`: not sent, a key is in flight (docs/spec/windows-tip.md §5.4). Everything stays.
+    NotSent,
 }
 
 pub(crate) fn process_insert_symbol_reply(
@@ -2067,7 +2085,8 @@ pub(crate) fn process_insert_symbol_reply(
 ) -> InsertSymbolReplyOutcome {
     let out = match reply {
         Reply::Out(o) => o,
-        Reply::Pass | Reply::Pending => {
+        Reply::Pending => return InsertSymbolReplyOutcome::NotSent,
+        Reply::Pass => {
             port.end_stale_comp();
             return InsertSymbolReplyOutcome::PassCleaned;
         }
@@ -3056,7 +3075,12 @@ impl TextService {
         }
     }
 
+    /// The late answers belong to `ctx`. Not when the keys in flight were typed in another one: one of them came in before the session at hand was granted,
+    /// and has set its own.
     fn set_pending_ctx(&self, ctx: &ITfContext) {
+        if client::inflight_owner_ctx().is_some_and(|owner| owner != ctx_id(ctx)) {
+            return;
+        }
         let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.replace(ctx.clone()));
     }
 
@@ -3892,7 +3916,13 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn eats_repeat(&mut self, vk: u32) -> bool {
         self.svc.eats_repeat(vk, self.is_repeat, false)
     }
+    fn inflight_elsewhere(&self) -> bool {
+        client::inflight_owner_ctx().is_some_and(|owner| owner != self.me)
+    }
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult {
+        if self.inflight_elsewhere() {
+            return ReapResult::StillPending;
+        }
         client::reap_pending_key(wait_until_ms)
     }
     fn escape_pending_key(&mut self) {
@@ -4102,7 +4132,9 @@ trait SetAsciiSessionPort {
 fn process_set_ascii_reply<P: SetAsciiSessionPort>(port: &mut P, reply: Reply, t_out: u64, ascii_on: bool) -> Outcome {
     let out = match reply {
         Reply::Out(o) => o,
-        Reply::Pass | Reply::Pending => {
+        // Not sent: a key is in flight, and the composition is its.
+        Reply::Pending => return Outcome { still_pending: true, ..Default::default() },
+        Reply::Pass => {
             port.end_stale_comp();
             port.reset_last_char_kind();
             return Outcome { pass: true, ..Default::default() };
@@ -7006,7 +7038,7 @@ impl TextService_Impl {
                 last_hl_applied: true,
             };
             match process_insert_symbol_reply(&mut port, reply, t_out) {
-                InsertSymbolReplyOutcome::Applied { .. } => {}
+                InsertSymbolReplyOutcome::Applied { .. } | InsertSymbolReplyOutcome::NotSent => {}
                 InsertSymbolReplyOutcome::PassCleaned => {
                     o2.set(Outcome { pass: true, clear_suspend: true, ..Default::default() });
                 }
@@ -7256,6 +7288,12 @@ impl TextService_Impl {
                     return Err(());
                 }
                 let o = outcome.take();
+                // Not sent behind a key that came in. That key was typed after the toggle, and has as a rule brought the composition into the new mode
+                // itself (`settle_mode_for_key`). If not, or if it was typed in another field, the mode stays what it was, as when a key was in flight before.
+                if o.still_pending {
+                    let there = self.svc.comp.borrow().as_ref().is_some_and(|c| c.ascii.get() == new_on && same_com_identity(&c.ctx, &ctx));
+                    return if there { Ok(()) } else { Err(()) };
+                }
                 if o.ran {
                     cand::prewarm();
                 }
@@ -7705,11 +7743,15 @@ impl TextService_Impl {
             match switch_comp_mode(&mut port, ascii) {
                 ModeSwitch::Same => {}
                 ModeSwitch::Done(a) | ModeSwitch::Ended(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
-                ModeSwitch::Pending(_) => {
+                ModeSwitch::Pending(a) => {
                     if let Ok(mut p) = svc.poller.try_borrow_mut() {
                         p.enter_pending_key(client::now_ms());
                     }
-                    svc.poll_sync();
+                    // What an answer before it left on the screen is shown all the same.
+                    match a {
+                        Some(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
+                        None => svc.poll_sync(),
+                    }
                 }
             }
             Ok(())
@@ -9254,6 +9296,10 @@ impl TextService_Impl {
                         CandPendingAction::Proceed => {}
                     }
                 }
+                // The row that was clicked is not the host's any more: the newer one waits to be drawn, and the same place in it may be another word.
+                if matches!(action, cand::CandAction::Pick(_)) && self.presentation.borrow().has_due() {
+                    return;
+                }
                 if let cand::CandAction::Expand { vertical: true } = action {
                     // Strict §1.2 safety guard: NEVER send Tab to expand vertical window under key_scheme != 1.
                     if client::config().is_none_or(|c| c.key_scheme != 1) {
@@ -9274,6 +9320,7 @@ impl TextService_Impl {
                     self.sync_layout_sink_for_comp();
                     return;
                 };
+                let row = self.presentation.borrow().stamp();
                 let me = ctx_id(&ctx);
                 let tid = self.tid.get();
                 let atoms = self.atoms();
@@ -9290,6 +9337,10 @@ impl TextService_Impl {
                         && svc.sel_open.get()
                         && svc.sel_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &ctx2));
                     if !has_comp && !has_s0_sel {
+                        return Ok(());
+                    }
+                    // Before the App granted this session it delivered a key, or a poll brought a newer row, drawn by now or not: the click was on the old one.
+                    if matches!(action, cand::CandAction::Pick(_)) && svc.presentation.borrow().stamp() != row {
                         return Ok(());
                     }
                     let comp_range = if has_comp {
@@ -10518,6 +10569,8 @@ mod tests {
         full_width: bool,
         /// The field gets no full-width text (`insert_idle_full_width`).
         half_only: bool,
+        /// The keys in flight are another field's.
+        elsewhere: bool,
         has_pending_ctx: bool,
         refuses_text: bool,
         /// The field stops taking text once this many answers were applied.
@@ -10571,6 +10624,8 @@ mod tests {
         ascii_wanted: bool,
         set_ascii_calls: Vec<bool>,
         set_ascii_reply: Reply,
+        /// Before `set_ascii_reply`, one each.
+        set_ascii_first: VecDeque<Reply>,
         /// The unfinished syllable is the last so many units of `preedit`.
         unfinished: u32,
         /// What the document kept of a composition that `end_comp_without_unfinished` ended.
@@ -10589,6 +10644,7 @@ mod tests {
                 fails_after: None,
                 full_width: false,
                 half_only: false,
+                elsewhere: false,
                 has_pending_ctx: true,
                 refuses_text: false,
                 refuses_after: None,
@@ -10636,6 +10692,7 @@ mod tests {
                 ascii_wanted: false,
                 set_ascii_calls: Vec::new(),
                 set_ascii_reply: Reply::Pass,
+                set_ascii_first: VecDeque::new(),
                 unfinished: 0,
                 left_text: Vec::new(),
                 ahead: TypedAhead::new(),
@@ -10674,7 +10731,7 @@ mod tests {
         fn send_set_ascii(&mut self, ascii: bool) -> Reply {
             assert!(self.in_flight.is_empty() && self.has_comp, "only for a composition, with nothing in flight");
             self.set_ascii_calls.push(ascii);
-            self.set_ascii_reply.clone()
+            self.set_ascii_first.pop_front().unwrap_or_else(|| self.set_ascii_reply.clone())
         }
         fn unfinished_len(&self) -> u32 {
             self.unfinished
@@ -10695,6 +10752,9 @@ mod tests {
         }
         fn clear_pending_ctx(&mut self) {
             self.has_pending_ctx = false;
+        }
+        fn inflight_elsewhere(&self) -> bool {
+            self.elsewhere
         }
         fn field_refuses_text(&mut self) -> bool {
             self.refuses_text || self.refuses_after.is_some_and(|n| self.applied.len() >= n)
@@ -11275,6 +11335,19 @@ mod tests {
         }
     }
 
+    /// Neither a Chinese nor an English key, nor the switch of the mode, touches the keys that are in flight for another field, and none is kept for later:
+    /// it would be typed there.
+    #[test]
+    fn a_key_does_nothing_while_the_keys_in_flight_are_another_fields() {
+        for ascii in [false, true] {
+            let mut port = letters_in_flight(1);
+            port.elsewhere = true;
+            port.answer(out_with("他", "", -1, 0, vec![]));
+            assert!(matches!(process_next_key_during_pending(&mut port, 0x4A, Mods::default(), ascii, 9_000), NextKeyOutcome::KeepStillPending(None)));
+            assert!(port.in_flight.len() == 1 && port.applied.is_empty() && port.ahead.is_empty() && port.pipelined.is_empty() && port.sent_keys.is_empty());
+        }
+    }
+
     /// A chord that the core has no name for waits for the answers like `Ctrl+S` does, and is the app's afterwards: not eaten, whatever the answers left.
     #[test]
     fn a_ctrl_chord_waits_for_the_answers_and_is_then_the_apps() {
@@ -11326,6 +11399,15 @@ mod tests {
         port.ascii_wanted = true;
         port.answer(out_with("他", "", -1, 0, vec![]));
         assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)) && port.comp_ascii && port.set_ascii_calls == [true]);
+        // A key came in before the host could be told: the same.
+        let mut port = composing(0);
+        port.has_pending_ctx = false;
+        let told = std::mem::replace(&mut port.set_ascii_reply, Reply::Pending);
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Pending(None)) && port.has_pending_ctx && port.has_comp && !port.comp_ascii);
+        (port.ascii_wanted, port.set_ascii_reply) = (true, told);
+        port.in_flight = letters_in_flight(1).in_flight;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)) && port.comp_ascii && port.set_ascii_calls == [true, true]);
         // Back to Chinese drops nothing.
         let mut port = composing(0);
         port.comp_ascii = true;
@@ -11344,6 +11426,14 @@ mod tests {
         port.answer(out_with("他", "", -1, 0, vec![]));
         assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
         assert!(port.set_ascii_calls == [true, false] && !port.close_due && !port.comp_ascii && port.sent_keys.len() == 1);
+        // The host hears of the English, and a key comes in before it hears of the Chinese: what the first answer left is shown, and the timer goes on.
+        let mut port = composing(0);
+        (port.close_due, port.set_ascii_first) = (true, VecDeque::from([port.set_ascii_reply.clone(), Reply::Pending]));
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Pending(Some(_))) && port.has_pending_ctx && port.comp_ascii && !port.close_due);
+        port.in_flight = letters_in_flight(1).in_flight;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+        assert!(port.set_ascii_calls == [true, false, false] && !port.comp_ascii && port.has_comp);
         // English after all: told once.
         let mut port = composing(0);
         port.close_due = true;
@@ -13718,6 +13808,8 @@ mod tests {
             fn on_applied(&mut self, _o: &Out, _t: u64) { self.applied_count += 1; }
         }
         let mut mi = MockIns { stale_ended: false, apply_err: false, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(process_insert_symbol_reply(&mut mi, Reply::Pending, 10), InsertSymbolReplyOutcome::NotSent);
+        assert!(!mi.stale_ended && !mi.apply_err_cleaned && mi.applied_count == 0, "not sent: nothing is touched");
         assert_eq!(process_insert_symbol_reply(&mut mi, Reply::Pass, 10), InsertSymbolReplyOutcome::PassCleaned);
         assert!(mi.stale_ended);
 
@@ -14047,6 +14139,8 @@ mod tests {
             async_write_requests: Cell<u32>,
             async_write_mode: Cell<AsyncWriteMode>,
             queued_writes: RefCell<Vec<ITfEditSession>>,
+            /// Run at the start of every request for a synchronous write session, before it is granted.
+            before_grant: Hook,
             /// Run at the end of every request for a write session, granted or refused, before `RequestEditSession` returns.
             before_return: Hook,
             attr_prop: RefCell<Option<ITfProperty>>,
@@ -14084,6 +14178,7 @@ mod tests {
                     async_write_requests: Cell::new(0),
                     async_write_mode: Cell::new(AsyncWriteMode::Refused),
                     queued_writes: RefCell::new(Vec::new()),
+                    before_grant: RefCell::new(None),
                     before_return: RefCell::new(None),
                     attr_prop: RefCell::new(None),
                     #[cfg(feature = "timing")]
@@ -14208,6 +14303,7 @@ mod tests {
             fn RequestEditSession(&self, _tid: u32, pes: Ref<'_, ITfEditSession>, dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> {
                 if dwflags == doc::SYNC_WRITE {
                     self.sync_write_requests.set(self.sync_write_requests.get() + 1);
+                    run_hook(&self.before_grant);
                     if let Some(ec) = self.sync_write_invoke.get() {
                         let es = pes.ok()?;
                         // SAFETY: live edit session invoked synchronously in test.
@@ -17373,7 +17469,14 @@ mod tests {
                 self
             }
             fn mgr(&self) -> ComObject<HookMgr> {
-                let focus = ComObject::new(TopDocMgr { top: RefCell::new(Some(self.ctx.clone())) }).to_interface();
+                self.mgr_with(ComObject::new(TopDocMgr { top: RefCell::new(Some(self.ctx.clone())) }).to_interface())
+            }
+            /// The document of the context itself has the focus.
+            fn own_mgr(&self) -> ComObject<HookMgr> {
+                // SAFETY: a live mock.
+                self.mgr_with(unsafe { self.ctx.GetDocumentMgr() }.unwrap())
+            }
+            fn mgr_with(&self, focus: ITfDocumentMgr) -> ComObject<HookMgr> {
                 let mgr = ComObject::new(HookMgr { focus, updates: Cell::new(0), in_update: RefCell::new(None), in_end: RefCell::new(None) });
                 *self.svc.thread_mgr.borrow_mut() = Some(mgr.to_interface());
                 mgr
@@ -17394,7 +17497,30 @@ mod tests {
                     n += 1;
                 }
             }
+            /// What the host was sent and has not read, without the polls.
+            fn sent(&self) -> Vec<&'static str> {
+                use shanjie_win_proto::ClientMsg;
+                let mut all = Vec::new();
+                loop {
+                    let f = match self.host.read_frame(Some(Instant::now() + Duration::from_millis(100))) {
+                        Ok(f) => f,
+                        Err(client::ERR_TIMEOUT_CODE) => return all,
+                        Err(code) => panic!("the text service has left the connection: {code}"),
+                    };
+                    match shanjie_win_proto::decode_client(&f) {
+                        Some((_, ClientMsg::Poll { .. })) => {}
+                        Some((_, ClientMsg::Key { .. })) => all.push("key"),
+                        Some((_, ClientMsg::Pick { .. })) => all.push("pick"),
+                        Some((_, ClientMsg::Page { .. })) => all.push("page"),
+                        Some((_, ClientMsg::SetAscii { .. })) => all.push("mode"),
+                        Some((_, ClientMsg::InsertSymbol { .. })) => all.push("symbol"),
+                        Some((_, ClientMsg::GetConfig)) => all.push("settings"),
+                        _ => all.push("something else"),
+                    }
+                }
+            }
             fn end(self) {
+                *self.ctx_obj.before_grant.borrow_mut() = None;
                 *self.ctx_obj.before_return.borrow_mut() = None;
                 IN_SET_TEXT.with(|h| *h.borrow_mut() = None);
                 self.svc.deactivate().unwrap();
@@ -18055,7 +18181,7 @@ mod tests {
             type Entry = fn(&Waiting);
             let asking: [(&str, Entry, (u32, bool, bool)); 6] = [
                 ("the poll timer", |w| w.svc.poll_tick(), PLAIN),
-                ("a key", |w| drop(w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap()), PLAIN),
+                ("a key", |w| _ = w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap(), PLAIN),
                 (
                     "the focus",
                     |w| {
@@ -18206,6 +18332,168 @@ mod tests {
             answers(&w.host, 1, empty_out());
             w.svc.poll_tick();
             assert_eq!((w.polls(), client::keys_in_flight()), (0, 0), "its answer is taken, and the connection is still good");
+            w.end();
+        }
+
+        /// docs/spec/windows-tip.md §5.4: an App that runs its message loop before it grants a session of ours delivers a key there. When that key times out,
+        /// nothing is sent behind it and it keeps its connection and its composition; when it is answered, only a click on the row it changed is dropped.
+        /// Typed after the mode was switched, it takes the composition into the new mode itself, and the switch counts.
+        #[test]
+        fn a_key_that_comes_in_before_a_session_is_granted_keeps_its_composition() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            type Act = fn(&Waiting);
+            let acts: [(&'static str, Act); 4] = [
+                ("pick", |w| w.svc.handle_cand_action(cand::CandAction::Pick(0))),
+                ("page", |w| w.svc.handle_cand_action(cand::CandAction::Page(1))),
+                ("mode", |w| w.svc.toggle_ascii_from_langbar()),
+                ("symbol", |w| _ = w.svc.insert_keypad_symbol(&w.ctx, &[0x3002])),
+            ];
+            for (what, act) in acts {
+                for key in ["no key", "answered", "late"] {
+                    let w = Waiting::new();
+                    let _mgr = w.own_mgr();
+                    w.ctx_obj.sync_write_invoke.set(Some(1));
+                    let keyed = Rc::new(Cell::new(key == "no key"));
+                    let (svc, ctx, once) = (w.svc.clone(), Some(w.ctx.clone()), keyed.clone());
+                    *w.ctx_obj.before_grant.borrow_mut() = Some(Rc::new(move || {
+                        if !once.replace(true) {
+                            assert!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap().as_bool(), "the key is eaten");
+                        }
+                    }));
+                    let want: &[&str] = match (key, what) {
+                        ("no key", _) => &[what],
+                        ("answered", "pick") => &["key"],
+                        ("answered", "mode") => &["mode", "key", "mode"],
+                        ("answered", _) => &["key", what],
+                        (_, "mode") => &["mode", "key"],
+                        _ => &["key"],
+                    };
+                    let late = want.len() as u64;
+                    (1..late + u64::from(key != "late")).for_each(|seq| answers(&w.host, seq, empty_out()));
+                    act(&w);
+                    assert!(keyed.get(), "{what}, {key}");
+                    assert_eq!(w.sent(), want, "{what}, {key}");
+                    assert!(w.svc.comp.borrow().is_some(), "{what}, {key}: the composition stays");
+                    assert_eq!(w.svc.effective_ascii(&w.ctx), what == "mode", "{what}, {key}");
+                    assert_eq!(w.svc.comp.borrow().as_ref().map(|c| c.ascii.get()), Some(what == "mode"), "{what}, {key}: the mode is the host's");
+                    assert_eq!(waits(&w.svc), if key == "late" { (1, true, true) } else { (0, false, false) }, "{what}, {key}");
+                    if key == "late" {
+                        answers(&w.host, late, empty_out());
+                        w.svc.poll_tick();
+                        assert_eq!((waits(&w.svc), w.svc.last_preedit.borrow().1), ((0, false, false), 2), "{what}: the key's own answer is written");
+                        assert!(w.svc.comp.borrow().is_some(), "{what}");
+                    }
+                    w.end();
+                }
+            }
+        }
+
+        /// A newer row waits to be drawn: a click still means the old one, whose words may be elsewhere in the newer one.
+        #[test]
+        fn a_click_on_a_row_that_is_about_to_change_picks_nothing() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let w = Waiting::new();
+            let _mgr = w.mgr();
+            w.ctx_obj.sync_write_invoke.set(Some(1));
+            let ui_gen = w.svc.presentation.borrow().generation();
+            assert!(w.svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(doorbell_show())))));
+            w.svc.handle_cand_action(cand::CandAction::Pick(0));
+            assert_eq!((w.sent().len(), w.row()), (0, (true, true)), "nothing is sent, and the newer row is still drawn");
+            w.svc.flush_presentation();
+            answers(&w.host, 1, empty_out());
+            w.svc.handle_cand_action(cand::CandAction::Pick(0));
+            assert_eq!(w.sent(), ["pick"], "the row on the screen is the host's");
+            w.end();
+        }
+
+        /// As above, but it is the poll timer that the App runs before it grants the session, and perhaps the present timer after it.
+        #[test]
+        fn a_click_on_a_row_that_a_poll_replaces_before_the_grant_picks_nothing() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            for drawn in [false, true] {
+                let w = Waiting::new().has_result();
+                let _mgr = w.mgr();
+                w.ctx_obj.sync_write_invoke.set(Some(1));
+                let (svc, polled) = (w.svc.clone(), Rc::new(Cell::new(false)));
+                let once = polled.clone();
+                *w.ctx_obj.before_grant.borrow_mut() = Some(Rc::new(move || {
+                    if !once.replace(true) {
+                        svc.poll_tick();
+                        assert!(row(&svc).0, "a newer row waits to be drawn");
+                        if drawn {
+                            svc.flush_presentation();
+                            assert!(!row(&svc).0);
+                        }
+                    }
+                }));
+                w.svc.handle_cand_action(cand::CandAction::Pick(0));
+                assert!(polled.get() && w.sent().is_empty(), "drawn {drawn}: the click was on the old row");
+                w.end();
+            }
+        }
+
+        /// The focus moves before a session is granted, and a key typed in the other field times out. Its answer goes there, not into the field whose key was given up.
+        #[test]
+        fn a_key_of_another_field_in_flight_keeps_its_own_field() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            let w = Waiting::new();
+            let _mgr = w.mgr();
+            *w.svc.comp.borrow_mut() = None;
+            w.ctx_obj.sync_write_invoke.set(Some(1));
+            let dim_b: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let b_obj = ComObject::new(MockContext::new(dim_b.clone()));
+            b_obj.sync_write_invoke.set(Some(1));
+            let b: ITfContext = b_obj.to_interface();
+            let (svc, other, to, once) = (w.svc.clone(), Some(b.clone()), Some(dim_b), Cell::new(false));
+            *w.ctx_obj.before_grant.borrow_mut() = Some(Rc::new(move || {
+                if !once.replace(true) {
+                    <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&svc, Ref::from(&to), Ref::from(&None)).unwrap();
+                    assert!(svc.OnKeyDown(Ref::from(&other), WPARAM(0x41), LPARAM(0)).unwrap().as_bool());
+                }
+            }));
+            _ = w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x42), LPARAM(0)).unwrap();
+            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["settings", "key"], 1), "the other field asks for the settings, and the only key is its own");
+            let of_b = |w: &Waiting| w.svc.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &b));
+            assert!(of_b(&w), "its answer belongs to the other field");
+            // A session of the first field that comes still later finds the answer there, and leaves it.
+            answers(&w.host, 2, empty_out());
+            let (before, sink) = (w.svc.last_preedit.borrow().clone(), w.svc.to_interface());
+            {
+                let mut port = RealPendingKeyPort::new(&w.svc, 1, &w.ctx, 1, ctx_id(&w.ctx), w.svc.atoms(), &sink, false);
+                let r = process_next_key_during_pending(&mut port, 0x43, Mods::default(), false, 1);
+                assert!(matches!(r, NextKeyOutcome::KeepStillPending(None)));
+                assert!(matches!(settle_before_app_key(&mut port, true), SettleFirst::StillPending(None)));
+            }
+            assert!(of_b(&w) && client::keys_in_flight() == 1 && *w.svc.last_preedit.borrow() == before && w.sent().is_empty());
+            w.end();
+        }
+
+        /// The app refused `Ctrl+Space`, and in the session it grants later the second Esc is answered late: the wait for that starts there, as no key does it.
+        #[test]
+        fn a_late_second_esc_of_a_switch_made_later_is_waited_for() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            let w = Waiting::new();
+            let _mgr = w.own_mgr();
+            w.svc.poller.borrow_mut().key_answered(false, false, client::now_ms(), 1, |_, _, _| {});
+            w.svc.poll_sync();
+            // SAFETY: a live mock.
+            let dim = unsafe { w.ctx.GetDocumentMgr() }.unwrap();
+            w.svc.add_ascii_dim(&dim);
+            *w.svc.last_preedit.borrow_mut() = ("你ㄋ".encode_utf16().collect(), 2, None);
+            w.svc.last_unfinished.set((1, 1));
+            answers(&w.host, 1, Out { unfinished_span_utf16_start: 1, unfinished_span_utf16_len: 1, ..empty_out() });
+            w.svc.reconcile_comp_mode_later();
+            assert_eq!(w.sent(), ["key", "key"]);
+            assert_eq!(waits(&w.svc), (1, true, true), "the second Esc is in flight");
+            assert!(w.svc.poll_timer_armed.get(), "and the timer runs that takes its answer");
             w.end();
         }
 

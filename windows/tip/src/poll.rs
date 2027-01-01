@@ -169,6 +169,8 @@ pub enum ApplyEffect<S> {
 /// Generation-guarded UI presentation queue + 100 ms inertia state machine (pure, cross-platform).
 pub struct Presentation<S> {
     gen: u64,
+    /// How many rows were queued so far (`stamp`).
+    queued: u64,
     pending: Option<(u64, RowAction<S>)>,
     /// When the row that was kept, or a hint that passes (`hide_at`), goes away.
     inertia_until_ms: Option<u64>,
@@ -176,7 +178,7 @@ pub struct Presentation<S> {
 
 impl<S> Default for Presentation<S> {
     fn default() -> Self {
-        Self { gen: 0, pending: None, inertia_until_ms: None }
+        Self { gen: 0, queued: 0, pending: None, inertia_until_ms: None }
     }
 }
 
@@ -194,6 +196,11 @@ pub enum InertiaCheck {
 impl<S> Presentation<S> {
     pub fn generation(&self) -> u64 {
         self.gen
+    }
+
+    /// Changes with the generation and with every row that is queued, also one that was drawn since.
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.gen, self.queued)
     }
 
     /// Advances the generation and drops any queued deferred poll presentation.
@@ -221,6 +228,7 @@ impl<S> Presentation<S> {
             return false;
         }
         self.pending = Some((expected_gen, action));
+        self.queued = self.queued.wrapping_add(1);
         true
     }
 
@@ -1037,14 +1045,19 @@ mod tests {
     fn doorbell_has_due_needs_the_current_generation() {
         let mut p: Presentation<u32> = Presentation::default();
         assert!(!p.has_due());
+        let was = p.stamp();
         assert!(p.schedule(p.generation(), RowAction::Replace(Some(1))) && p.has_due() && p.has_due(), "asking takes nothing");
+        let queued = p.stamp();
+        assert!(!p.schedule(p.generation() + 1, RowAction::Hide) && p.stamp() == queued && queued != was, "a row that was queued counts");
         p.invalidate();
         assert!(!p.has_due() && p.take_due().is_none());
         let old = p.generation();
         p.schedule(old, RowAction::Hide);
+        let queued = p.stamp();
         assert!(p.has_due() && p.take_due().is_some() && !p.has_due());
+        assert!(p.stamp() == queued && queued != was, "and still does when it was drawn");
         // `invalidate` also drops the row; a row of an older generation that is still there is not due either.
-        let left: Presentation<u32> = Presentation { gen: 2, pending: Some((1, RowAction::Hide)), inertia_until_ms: None };
+        let left: Presentation<u32> = Presentation { gen: 2, queued: 1, pending: Some((1, RowAction::Hide)), inertia_until_ms: None };
         assert!(!left.has_due());
     }
 
