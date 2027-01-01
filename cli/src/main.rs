@@ -2585,7 +2585,8 @@ fn refuse_input(cmd: &str, out: &Path, folders: &[&Path], lm: Option<&Path>, own
     let unlisted = |e: std::io::Error| format!("{cmd}: an input folder cannot be listed ({:?})", e.kind());
     let older = |p: &Path| {
         let mut head = [0; 8];
-        p.file_name().is_some_and(|n| n == own) || fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *magic)
+        // Only a regular file is opened: opening a pipe nobody writes to waits for ever.
+        p.file_name().is_some_and(|n| n == own) || p.is_file() && fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok_and(|()| head == *magic)
     };
     let same = |p: &Path| p.canonicalize().is_ok_and(|p| p == o);
     let input = || Err(format!("{cmd}: --out is one of the input files"));

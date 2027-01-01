@@ -5,7 +5,8 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const INPUT: &str = "--out is one of the input files";
 
@@ -43,7 +44,7 @@ const BUILDS: [(&str, &[&str], &str, &[u8; 8]); 6] = [
     ("loadderived", &["lexicon", "packs"], "load-derived.sjld", b"SJLD0001"),
 ];
 
-fn build(d: &Dirs, cmd: &str, reads: &[&str], out: &Path) -> Output {
+fn command(d: &Dirs, cmd: &str, reads: &[&str], out: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_shanjie-eval"));
     c.args([cmd, "build", "--out"]).arg(out);
     for r in reads {
@@ -53,7 +54,11 @@ fn build(d: &Dirs, cmd: &str, reads: &[&str], out: &Path) -> Output {
             _ => c.arg("--lm").arg(d.lm.join("bigram.sjlm")),
         };
     }
-    c.output().unwrap()
+    c
+}
+
+fn build(d: &Dirs, cmd: &str, reads: &[&str], out: &Path) -> Output {
+    command(d, cmd, reads, out).output().unwrap()
 }
 
 fn said(o: &Output) -> String {
@@ -129,6 +134,32 @@ fn a_folder_that_cannot_be_listed_stops_the_build() {
                 // The model itself is known without the folder.
                 assert!(o.status.code() == Some(1) && (said.contains("an input folder cannot be listed") || f.ends_with("bigram.sjlm") && said.contains(INPUT)), "{cmd}, {r}: {said}");
             }
+        }
+    }
+    std::fs::remove_dir_all(&d.top).unwrap();
+}
+
+/// A pipe nobody writes to, in a folder a build reads: the build says so at once and does not wait for its first bytes.
+#[test]
+fn a_pipe_in_an_input_folder_is_refused_without_reading_it() {
+    let d = dirs("pipe");
+    for (cmd, reads, _, _) in BUILDS {
+        for r in reads {
+            let pipe = d.top.join(r).join("pipe");
+            assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success(), "mkfifo");
+            let mut child = command(&d, cmd, reads, &pipe).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let end = Instant::now() + Duration::from_secs(60);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > end {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{cmd}, {r}: it waits for the pipe");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let o = child.wait_with_output().unwrap();
+            assert!(o.status.code() == Some(1) && said(&o).contains(INPUT), "{cmd}, {r}: {}", said(&o));
+            std::fs::remove_file(&pipe).unwrap();
         }
     }
     std::fs::remove_dir_all(&d.top).unwrap();

@@ -37,6 +37,7 @@
   - `--limit N`（`--rows` 時）：只取前 N 列。
 - 三個入口擇一，同時給或都不給是錯誤。
 - 錯誤訊息不帶列的內容：只有檔案路徑、行號、欄數或長度。
+- 兩個執行檔的參數都要是合法的 UTF-8；有一個不是就印 `error: an argument is not valid UTF-8`、結束碼 1，不印那個參數的內容（`cli::common::args`；測試：`cli/tests/out_clobber.rs`）。
 
 ### 1.3 寬鬆對照（lenient）
 
