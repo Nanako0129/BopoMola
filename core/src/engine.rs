@@ -6240,8 +6240,8 @@ impl Engine {
 
     /// docs/spec/keys-and-composition.md §9.3: the ASCII state of the shell's per-app Shift toggle. `on` ends what the composition has open, in
     /// order: the window or the row (closed, nothing chosen), the digit run (flushed as `set_english(false)` does), the unfinished
-    /// syllable (with English mixing on its shadow keys open the English run, as Shift+letter does; with it off the syllable is dropped,
-    /// as Esc drops it). Without a syllable the run opens with the first
+    /// syllable (with English mixing on its shadow keys open the English run, as Shift+letter does; with it off, and under key scheme 1, the
+    /// syllable is dropped, as Esc drops it). Without a syllable the run opens with the first
     /// character. `off` ends an open run as a token (no space) and the usual rules return. An empty composition only records the
     /// state. Returns the snapshot (`commit` is what a unit that reaches `MAX_SYLLABLES` sent).
     pub fn set_ascii(&mut self, on: bool) -> Result<Output, EngineError> {
@@ -6298,11 +6298,17 @@ impl Engine {
         }
         self.cands = None;
         self.clear_pred();
+        // Key scheme 1 drops the unfinished syllable, as Microsoft's lone Shift does and rule 2n for Shift+letter (docs/spec/keys-and-composition.md §9.3):
+        // digit-row keys that show only one (`drun_is_s1`) too, so their run goes here, before it would make them digits.
+        let ms = self.key_scheme == 1;
+        if ms && self.drun_is_s1() {
+            self.drun = None;
+        }
         let (commit, _) = self.digit_flush()?;
         self.cap = None; // a settings call: no key takes it
         if self.pend.iter().any(Option::is_some) {
             // English mixing off: there is no key record, and the unfinished syllable is dropped (docs/spec/keys-and-composition.md §9.3 step 3).
-            let mixing = self.shadow_on();
+            let mixing = self.shadow_on() && !ms;
             let keep = std::mem::take(&mut self.typed);
             self.clear_pend();
             if mixing {
@@ -10689,9 +10695,18 @@ impl Engine {
             }
         }
 
-        // Rule 1o: Option / Option+Shift full-width characters outside the ASCII state.
+        // Rule 1o: Option / Option+Shift full-width characters outside the ASCII state. An open English run ends first and is sent with the rest, as in rule 1m;
+        // with its prediction row entered, and with anything else composed, the key is eaten.
         if !self.ascii && is_char && m & !MOD_SHIFT == MOD_OPTION {
             if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
+                if !self.flypy.en_run.is_empty() && self.cands.is_none() && self.pred_sel.is_none() {
+                    self.flypy_end_run();
+                    let mut commit = self.shown().0;
+                    commit.push(p);
+                    self.learn_flypy_commit();
+                    self.clear_all();
+                    return Ok(self.view(true, commit));
+                }
                 if !self.flypy.is_empty() {
                     self.eaten = true;
                     return self.handled();
@@ -12407,17 +12422,25 @@ impl Engine {
         }
         // 1o (docs/spec/keys-and-composition.md §4.1, step 3, before rule 1): Option, or Option+Shift, with a key of the main block, outside the ASCII state. Apple's
         // Zhuyin (measured 2026-11-20): the full-width character goes into the composition as rule 2 puts a mark in; behind an unfinished syllable the key does
-        // nothing. Here it is also eaten with a window open, the prediction row entered, or an English run or digit run open (not measured). Eaten: handled, and
-        // every later output is what it would be without the key (`eaten`, `mark_noop`; the row, the Up run and all else are left as rule 1 leaves them).
+        // nothing. Here it is also eaten with a window open or the prediction row entered (not measured). Eaten: handled, and every later output is what it
+        // would be without the key (`eaten`, `mark_noop`; the row, the Up run and all else are left as rule 1 leaves them).
+        // An open English run or digit run ends first and the key is handled again on what is left, as for rule 1m and every other mark
+        // (docs/spec/english-mixed.md §4.2, §7.4); digit keys that show an unfinished syllable, alone or behind digits, are in `pend`, so the key is eaten.
         if !self.ascii && is_char && m & !MOD_SHIFT == MOD_OPTION {
             if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
-                if self.pend.iter().any(Option::is_some) || !self.pend_prev.is_empty() || self.backtick_leader || self.cands.is_some() || self.pred_sel.is_some() || !self.run.is_empty() || self.drun.is_some() {
+                if self.pend.iter().any(Option::is_some) || !self.pend_prev.is_empty() || self.backtick_leader || self.cands.is_some() || self.pred_sel.is_some() {
                     self.eaten = true;
                     self.mark_noop();
                     return self.handled();
                 }
                 self.up_run = None;
                 self.clear_pred(); // as rule 2: the row goes, `insert_token` says when it is computed again
+                if !self.run.is_empty() {
+                    return self.end_run_then(k);
+                }
+                if self.drun.is_some() {
+                    return self.drun_boundary(k);
+                }
                 return self.insert_punct(p);
             }
         }

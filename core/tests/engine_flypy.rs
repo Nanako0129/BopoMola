@@ -1373,6 +1373,77 @@ fn ctrl_punct_ends_an_open_english_run_in_flypy() {
     }
 }
 
+/// Rule 1o (docs/spec/keys-and-composition.md §2.3, §4.1): behind an open English run Option's full-width character ends the run and goes out with the sentence, as
+/// every other mark does. Still eaten: unfinished keys, a confirmed word, and the run's row entered. Passed on in the ASCII state.
+#[test]
+fn option_ends_an_open_english_run_in_flypy() {
+    let cells = [(';', 0, '；'), (';', MOD_SHIFT, '：'), (',', 0, '，'), (',', MOD_SHIFT, '《'), ('1', 0, '１'), ('1', MOD_SHIFT, '！'), ('a', 0, 'ａ'), ('a', MOD_SHIFT, 'Ａ')];
+    for scheme in 0..3 {
+        let mut e = flypy();
+        e.set_english(true).unwrap();
+        assert!(e.set_key_scheme(scheme).unwrap().is_some());
+        for (ch, m, mark) in cells {
+            let key = Key::ch(ch, MOD_OPTION | m);
+            for (chinese, shown) in [("", ""), ("nihk", "你好")] {
+                let what = format!("scheme {scheme}, Option+{ch} mod {m} after {chinese:?}");
+                let open = |e: &mut Engine| {
+                    e.reset(ResetMode::Discard);
+                    e.set_ascii(false).unwrap();
+                    if !chinese.is_empty() {
+                        typ(e, chinese);
+                    }
+                    e.key(shift('H')).unwrap();
+                    let o = typ(e, "ello");
+                    assert!(o.preedit == format!("{shown}Hello") && o.english_run_utf16_len == 5, "premise: {what}");
+                    o
+                };
+                open(&mut e);
+                let o = e.key(key).unwrap();
+                assert!(o.handled && o.preedit.is_empty() && o.english_run_utf16_len == 0, "{what}");
+                assert_eq!(o.commit, format!("{shown}Hello{mark}"), "{what}");
+                let after = e.key(Key::new(KeyKind::Enter)).unwrap();
+                assert!(!after.handled && after.commit.is_empty(), "{what}: nothing is left to send");
+
+                if !open(&mut e).candidates.is_empty() {
+                    let before = e.key(Key::new(KeyKind::Tab)).unwrap();
+                    assert!(before.selected.is_some(), "premise, the row is entered: {what}");
+                    assert!(e.key(key).unwrap() == before, "{what}: the row entered");
+                }
+                open(&mut e);
+                let before = e.key(Key::new(KeyKind::Space)).unwrap();
+                assert!(before.preedit == format!("{shown}Hello") && before.english_run_utf16_len == 0, "premise, a confirmed word: {what}");
+                let o = e.key(key).unwrap();
+                assert!(o.handled && o.commit.is_empty() && o.preedit == before.preedit, "{what}: a confirmed word");
+                open(&mut e);
+                let before = e.set_ascii(true).unwrap();
+                let ascii = e.key(key).unwrap();
+                assert!(!ascii.handled && ascii == Output { handled: false, ..before }, "{what}: the ASCII state");
+                e.set_ascii(false).unwrap();
+            }
+            for unfinished in ["n", "nihk", "nih"] {
+                e.reset(ResetMode::Discard);
+                let before = typ(&mut e, unfinished);
+                let o = e.key(key).unwrap();
+                assert!(o.handled && o.commit.is_empty() && o.preedit == before.preedit, "scheme {scheme}, Option+{ch} mod {m} after {unfinished}");
+            }
+        }
+    }
+}
+
+/// `set_ascii(true)` in Flypy moves the unfinished keys into the English run under every key scheme (docs/spec/keys-and-composition.md §9.3): only the Zhuyin
+/// layouts drop the unfinished syllable under key scheme 1.
+#[test]
+fn a_lone_shift_keeps_the_unfinished_keys_in_flypy_under_every_key_scheme() {
+    for scheme in 0..3 {
+        let mut e = flypy();
+        e.set_english(true).unwrap();
+        assert!(e.set_key_scheme(scheme).unwrap().is_some());
+        typ(&mut e, "nih");
+        assert_eq!(e.set_ascii(true).unwrap().preedit, "你h", "scheme {scheme}");
+        assert_eq!(typ(&mut e, "i").preedit, "你hi", "scheme {scheme}");
+    }
+}
+
 /// What a run in the sentence does to the learning records does not depend on the mark that sends it: Ctrl+, as the plain comma, and `Hello，` alone learns nothing.
 #[test]
 fn ctrl_punct_behind_an_english_run_learns_as_the_plain_comma_in_flypy() {

@@ -2940,6 +2940,158 @@ fn ascii_behind_ni(scheme: u32, english: bool) -> Engine {
     e
 }
 
+/// docs/spec/keys-and-composition.md §9.3: a lone Shift (`set_ascii(true)`) drops the unfinished syllable under key scheme 1, as the Microsoft keys do and as
+/// rule 2n does for Shift+letter, English mixing on or off. Under key schemes 0 and 2 its keys open the English run with mixing on.
+#[test]
+fn a_lone_shift_drops_the_unfinished_syllable_under_key_scheme_1() {
+    let lex = Arc::new(Lexicon::parse("ㄨㄛˇ 我 -1.0\nㄋㄧˇ 你 -1.0\n").unwrap());
+    for scheme in 0..3 {
+        for english in [false, true] {
+            for raw in [false, true] {
+                // (keys before, what they show, the unfinished keys)
+                for (pre, shown) in [("", ""), ("ji3", "我")] {
+                    for keys in ["s", "su"] {
+                        let what = format!("scheme {scheme}, mixing {english}, raw keys shown {raw}, {shown} {keys}");
+                        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+                        e.set_key_scheme(scheme).unwrap().unwrap();
+                        e.set_english(english).unwrap();
+                        e.set_english_raw_preedit(raw).unwrap();
+                        typ(&mut e, &format!("{pre}{keys}"));
+                        let kept = if english && scheme != 1 { keys } else { "" };
+                        let o = e.set_ascii(true).unwrap();
+                        assert!(o.handled && o.commit.is_empty(), "{what}");
+                        assert_eq!((o.preedit, o.english_run_utf16_len as usize), (format!("{shown}{kept}"), kept.len()), "{what}: the snapshot");
+                        assert_eq!(e.english_record(), "", "{what}: no key record stays behind");
+                        assert_eq!(typ(&mut e, "hi").preedit, format!("{shown}{kept}hi"), "{what}");
+                        let o = kk(&mut e, KeyKind::Enter);
+                        assert!(o.preedit.is_empty(), "{what}");
+                        assert_eq!(o.commit, format!("{shown}{kept}hi"), "{what}");
+                    }
+                }
+            }
+        }
+    }
+    // In front of a unit: the syllable goes, the cursor and the units stay, and back in Chinese the next syllable goes in there.
+    for (scheme, kept) in [(0, "s"), (1, ""), (2, "s")] {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+        e.set_key_scheme(scheme).unwrap().unwrap();
+        e.set_english(true).unwrap();
+        typ(&mut e, "ji3ji3");
+        kk(&mut e, KeyKind::Left);
+        typ(&mut e, "s");
+        let o = e.set_ascii(true).unwrap();
+        assert_eq!((o.preedit, o.cursor_utf16), (format!("我{kept}我"), 1 + kept.len() as u32), "scheme {scheme}");
+        assert_eq!(typ(&mut e, "hi").preedit, format!("我{kept}hi我"), "scheme {scheme}");
+        assert_eq!(e.set_ascii(false).unwrap().preedit, format!("我{kept}hi我"), "scheme {scheme}");
+        assert_eq!(typ(&mut e, "su3").preedit, format!("我{kept}hi你我"), "scheme {scheme}");
+    }
+    // Shift+letter set to open an English run (`set_shift_letter`, §4.1.5) is that key's own setting: the lone Shift drops the syllable all the same.
+    for letter in 0..3 {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+        e.set_key_scheme(1).unwrap().unwrap();
+        e.set_english(true).unwrap();
+        assert!(e.set_shift_letter(letter).unwrap().is_some());
+        typ(&mut e, "ji3s");
+        assert_eq!(e.set_ascii(true).unwrap().preedit, "我", "set_shift_letter {letter}");
+    }
+    // An English run that is open already is no unfinished syllable: it goes on.
+    let mut e = Engine::with_lexicon(lex, Layout::Standard);
+    e.set_key_scheme(1).unwrap().unwrap();
+    e.set_english(true).unwrap();
+    assert_eq!(k(&mut e, sh('h')).preedit, "H", "premise");
+    assert_eq!(e.set_ascii(true).unwrap().preedit, "H");
+    assert_eq!(typ(&mut e, "i").preedit, "Hi");
+}
+
+/// What the lone Shift dropped leaves nothing behind: back in Chinese, every key gives the output it gives when the syllable was never typed (the App's engine,
+/// prediction row on).
+#[test]
+fn a_syllable_a_lone_shift_dropped_leaves_nothing_behind() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let app = || {
+        let mut e = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+        e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        e.set_english(true).unwrap();
+        e.set_prediction(true).unwrap();
+        e.set_key_scheme(1).unwrap().unwrap();
+        e
+    };
+    let (mut with, mut without) = (app(), app());
+    let nexts: Vec<Vec<Key>> = vec![
+        vec![kn(KeyKind::Up), kn(KeyKind::Tab)],
+        vec![kn(KeyKind::Tab), kn(KeyKind::Down)],
+        vec![kn(KeyKind::Down), kn(KeyKind::Enter)],
+        vec![kn(KeyKind::Left), kn(KeyKind::Right)],
+        vec![ctl('a'), kn(KeyKind::Backspace)],
+        t("3"),
+        t("10 "),
+        t("su3"),
+    ];
+    let mut compared = 0;
+    for pre in ["", "su3", "su3cl3", "100"] {
+        for dropped in ["s", "su", "1", "20", "a8"] {
+            for next in &nexts {
+                for back in [true, false] {
+                    for e in [&mut with, &mut without] {
+                        e.reset(ResetMode::Discard);
+                        e.set_ascii(false).unwrap();
+                        if !pre.is_empty() {
+                            typ(e, pre);
+                        }
+                    }
+                    // Digit-row keys may show digits here (100, then 1): those are no unfinished syllable.
+                    if typ(&mut with, dropped).preedit.ends_with(|c: char| c.is_ascii_digit()) {
+                        continue;
+                    }
+                    for e in [&mut with, &mut without] {
+                        e.set_ascii(true).unwrap();
+                        if back {
+                            e.set_ascii(false).unwrap();
+                        }
+                    }
+                    for (i, &key) in next.iter().enumerate() {
+                        assert!(k(&mut with, key) == k(&mut without, key), "{pre:?} + {dropped:?}, back {back}: key {i} ({:?})", key.kind as u32);
+                    }
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 200, "{compared} compared");
+}
+
+/// The same with the digit layer on (the App's engine): digit-row keys that show only an unfinished syllable go under key scheme 1, as for rule 2n; digits stay,
+/// and a tail behind digits is digits (docs/spec/english-mixed.md §7.4). Under key schemes 0 and 2 the keys are digits.
+#[test]
+fn a_lone_shift_drops_digit_row_keys_that_show_zhuyin_under_key_scheme_1() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut e = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+    e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+    e.set_english(true).unwrap();
+    for (keys, shows, ms, others) in [
+        ("1", "ㄅ", "", "1"),
+        ("20", "ㄉㄢ", "", "20"),
+        ("su31", "你ㄅ", "你", "你1"),
+        ("su310", "你ㄅㄢ", "你", "你10"),
+        ("10", "10", "10", "10"),
+        ("2026", "2026", "2026", "2026"),
+        ("12345", "1234ㄓ", "12345", "12345"),
+    ] {
+        for scheme in 0..3 {
+            e.reset(ResetMode::Discard);
+            e.set_ascii(false).unwrap();
+            e.set_key_scheme(scheme).unwrap().unwrap();
+            assert_eq!(typ(&mut e, keys).preedit, shows, "premise: scheme {scheme}, {keys}");
+            let want = if scheme == 1 { ms } else { others };
+            let o = e.set_ascii(true).unwrap();
+            assert!(o.handled && o.commit.is_empty() && e.digits_typed().is_none(), "scheme {scheme}, {keys}");
+            assert_eq!(o.preedit, want, "scheme {scheme}, {keys}");
+            typ(&mut e, "hi");
+            assert_eq!(kk(&mut e, KeyKind::Enter).commit, format!("{want}hi"), "scheme {scheme}, {keys}");
+        }
+    }
+}
+
 /// docs/spec/keys-and-composition.md §9.3: Space with a run open types a space unit, with Shift still held too.
 #[test]
 fn shift_space_in_the_ascii_state_types_the_space() {
