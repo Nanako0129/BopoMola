@@ -1881,6 +1881,37 @@ fn w3_mixed_english_digits_and_run_utf16_forwarding() {
     engine::release(a);
 }
 
+/// docs/spec/keys-and-composition.md §9.3: under key scheme 1, the default here, a lone Shift drops the unfinished syllable with English mixing on, as the
+/// Microsoft keys do. With nothing else composed the composition ends, so the letters after it are the app's; behind a character they go on in the composition.
+#[test]
+fn a_lone_shift_under_key_scheme_1_drops_the_unfinished_syllable() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+    let settings = shanjie_win_proto::settings::Settings { key_scheme: 1, english: true, ..Default::default() };
+    engine::apply_settings_in_place(&settings);
+    let a = owner(305);
+    let toggle = |on| match engine::set_ascii(a, on) {
+        Answer::Out(o) => o,
+        _ => fail("expected Out for the owner's set_ascii"),
+    };
+
+    check(key(a, parse_keys("s")[0]).preedit == w("ㄋ"), "premise: an unfinished syllable");
+    let o = toggle(true);
+    check(o.handled && !o.core_error && o.preedit.is_empty() && o.commit.is_empty() && o.english_run_utf16_len == 0, "ㄋ goes and nothing is sent");
+
+    let _ = type_keys(a, "s u 3 s");
+    let o = toggle(true);
+    check(o.handled && !o.core_error && o.preedit == w("你") && o.commit.is_empty(), "behind 你 only ㄋ goes");
+    for ch in ['h', 'i'] {
+        let _ = key(a, Key { kind: 1, ch: u32::from(ch), modifiers: 0 });
+    }
+    check(key(a, kind(ENTER)).commit == w("你hi"), "the letters go on behind 你");
+    engine::release(a);
+    restore_test_baseline();
+}
+
 #[test]
 fn w3_set_ascii_isolation_and_lifecycle() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);

@@ -209,9 +209,11 @@ int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput 
 //   CONTROL+\ (key_scheme 0 and 2, outside the ASCII state), passes through (handled = 0, commit empty) and changes no state at all (rule 1). Exceptions: (a) rule 1o, outside the
 //   ASCII state (set_ascii 0): a CHAR key with OPTION, or OPTION+SHIFT, and none of COMMAND, CONTROL, CAPSLOCK, whose ch is one of
 //   ` 1-0 - = [ ] \ ; ' , . / or a-z (the unshifted US keycap; SHIFT is the modifier bit). With no unfinished syllable, no open
-//   candidate window, the prediction row not entered and no English run or digit run open, the key's full-width character (the table
+//   candidate window or backtick leader and the prediction row not entered, the key's full-width character (the table
 //   of §8.1: OPTION+; is U+FF1B, OPTION+SHIFT+; is U+FF1A, a letter is the full-width letter) goes into the composition as a
-//   punctuation unit, as rule 2 puts one in (handled = 1, commit empty). In every other state the key is eaten: handled = 1, commit
+//   punctuation unit, as rule 2 puts one in (handled = 1, commit empty). An open English run or digit run ends first, as for CONTROL's
+//   marks (rule 1m), and the character goes in behind it; commit is non-empty only when the run's end reaches the composition cap. With
+//   Flypy an open English run ends and is sent together with the character. In every other state the key is eaten: handled = 1, commit
 //   empty, the other output fields are those of the output before, and no state changes (any number of such keys in a key sequence
 //   leave every later output as it would be without them). (b) Under key_scheme 1 on Zhuyin layouts (layout <= 1), while composing
 //   (or with a candidate window or backtick leader open) in Chinese mode, SHIFT+CAPSLOCK+letter bypasses rule 1 so rule 2n / full-width
@@ -680,7 +682,8 @@ int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled,
 //   composition cap, 128 units); 1 when engine or out is NULL. With 1, in order: an open candidate window or prediction row closes
 //   without choosing; the digit run ends as the digit layer's boundary rule does; with set_english 1 the unfinished syllable's key record (every key in the order typed)
 //   opens the English run, as Shift+letter does (`c` stays `c`), and with set_english 0 the unfinished syllable is dropped, as ESC drops it (there is
-//   no key record); with no syllable the run opens with the first character. The state is available with the standard layout and the abbreviation
+//   no key record); under key_scheme 1 it is dropped with set_english 1 too, as the Microsoft keys do and as rule 2n does, a digit run that shows only
+//   an unfinished syllable included (Zhuyin layouts; Flypy is the same under every key_scheme); with no syllable the run opens with the first character. The state is available with the standard layout and the abbreviation
 //   composer off, or with Flypy (layout = 2, regardless of abbreviation or set_english; with Flypy it confirms decoded
 //   Chinese prefix and moves trailing raw keys into the verbatim ASCII run when set_english is 1 or drops them when 0,
 //   keeps verbatim casing and half-width symbols, and ends any open run as a token on 0). With standard layout and
@@ -693,8 +696,8 @@ int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled,
 //   characters a run, `1` is a character, never a pick); any other character settles the open run as a token (no space) and goes in
 //   as its own half-width punctuation unit. Every other key keeps its rule (Space with an open run settles it as a token and types a
 //   half-width space unit, and with no open run and the cursor right after a token unit types a space unit, so `Hi there` and `Hi! there`
-//   both work; Shift+Space in a composition is that Space too, but under key_scheme 1 and 2 with no run open it is the full-width toggle, and it
-//   never asks set_space_behavior; Down opens the writings list, Enter sends, Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
+//   both work; Shift+Space in a composition is that Space too, and never asks set_space_behavior. Only in the Zhuyin layouts (layout <= 1) with no run
+//   open is it the full-width toggle instead: under key_scheme 2, and under key_scheme 1 while set_full_width_keys is on (with it off Shift+Space types the space); Down opens the writings list, Enter sends, Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
 //   composition only records the state. The state survives reset and commit. The shell calls it on activate, owner change and toggle.
 int32_t shanjie_engine_set_ascii(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // s3e (docs/spec/keys-and-composition.md §8.3): punctuation alternatives, UTF-8 lines
