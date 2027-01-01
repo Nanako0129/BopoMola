@@ -463,6 +463,11 @@ pub(crate) trait PendingKeySessionPort<S> {
     /// Ends the composition with its text left in place, but for the unfinished syllable.
     fn end_comp_without_unfinished(&mut self);
     fn with_ahead<R>(&mut self, f: impl FnOnce(&mut TypedAhead) -> R) -> R;
+    /// The keys in flight were typed in another context: the focus moved, and one was typed there, before the app granted this session. Their answers are
+    /// not for this field (`reap_pending_key` then says that they have not come).
+    fn inflight_elsewhere(&self) -> bool {
+        false
+    }
     /// Keys are in flight for this session's context from now on.
     fn set_pending_ctx(&mut self);
     fn clear_pending_ctx(&mut self);
@@ -1014,6 +1019,9 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     ascii_mode: bool,
     t0_us: u64,
 ) -> NextKeyOutcome<S> {
+    if port.inflight_elsewhere() {
+        return NextKeyOutcome::KeepStillPending(None);
+    }
     let (mut state, mut last) = reap_inflight(port, None);
     if state == ReapState::StillPending && (ascii_mode || port.comp_ascii() || port.close_due() || port.with_ahead(|q| !q.is_empty())) {
         if type_later(port, vk, raw_mods, ascii_mode, t0_us) {
@@ -3908,7 +3916,13 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn eats_repeat(&mut self, vk: u32) -> bool {
         self.svc.eats_repeat(vk, self.is_repeat, false)
     }
+    fn inflight_elsewhere(&self) -> bool {
+        client::inflight_owner_ctx().is_some_and(|owner| owner != self.me)
+    }
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult {
+        if self.inflight_elsewhere() {
+            return ReapResult::StillPending;
+        }
         client::reap_pending_key(wait_until_ms)
     }
     fn escape_pending_key(&mut self) {
@@ -7275,9 +7289,9 @@ impl TextService_Impl {
                 }
                 let o = outcome.take();
                 // Not sent behind a key that came in. That key was typed after the toggle, and has as a rule brought the composition into the new mode
-                // itself (`settle_mode_for_key`). If not, the mode stays what it was, as when a key was in flight before.
+                // itself (`settle_mode_for_key`). If not, or if it was typed in another field, the mode stays what it was, as when a key was in flight before.
                 if o.still_pending {
-                    let there = self.svc.comp.borrow().as_ref().is_none_or(|c| c.ascii.get() == new_on);
+                    let there = self.svc.comp.borrow().as_ref().is_some_and(|c| c.ascii.get() == new_on && same_com_identity(&c.ctx, &ctx));
                     return if there { Ok(()) } else { Err(()) };
                 }
                 if o.ran {
@@ -7729,12 +7743,15 @@ impl TextService_Impl {
             match switch_comp_mode(&mut port, ascii) {
                 ModeSwitch::Same => {}
                 ModeSwitch::Done(a) | ModeSwitch::Ended(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
-                ModeSwitch::Pending(Some(a)) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
-                ModeSwitch::Pending(None) => {
+                ModeSwitch::Pending(a) => {
                     if let Ok(mut p) = svc.poller.try_borrow_mut() {
                         p.enter_pending_key(client::now_ms());
                     }
-                    svc.poll_sync();
+                    // What an answer before it left on the screen is shown all the same.
+                    match a {
+                        Some(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
+                        None => svc.poll_sync(),
+                    }
                 }
             }
             Ok(())
@@ -10552,6 +10569,8 @@ mod tests {
         full_width: bool,
         /// The field gets no full-width text (`insert_idle_full_width`).
         half_only: bool,
+        /// The keys in flight are another field's.
+        elsewhere: bool,
         has_pending_ctx: bool,
         refuses_text: bool,
         /// The field stops taking text once this many answers were applied.
@@ -10625,6 +10644,7 @@ mod tests {
                 fails_after: None,
                 full_width: false,
                 half_only: false,
+                elsewhere: false,
                 has_pending_ctx: true,
                 refuses_text: false,
                 refuses_after: None,
@@ -10732,6 +10752,9 @@ mod tests {
         }
         fn clear_pending_ctx(&mut self) {
             self.has_pending_ctx = false;
+        }
+        fn inflight_elsewhere(&self) -> bool {
+            self.elsewhere
         }
         fn field_refuses_text(&mut self) -> bool {
             self.refuses_text || self.refuses_after.is_some_and(|n| self.applied.len() >= n)
@@ -11309,6 +11332,19 @@ mod tests {
             assert_eq!((port.applied.len(), port.end_stale_calls), (1, 1));
             assert_eq!(port.inserted_ascii, ['o', 'k'], "window on the screen before: {live_open}");
             assert!(port.sent_keys.is_empty() && port.ahead.is_empty() && !port.has_comp);
+        }
+    }
+
+    /// Neither a Chinese nor an English key, nor the switch of the mode, touches the keys that are in flight for another field, and none is kept for later:
+    /// it would be typed there.
+    #[test]
+    fn a_key_does_nothing_while_the_keys_in_flight_are_another_fields() {
+        for ascii in [false, true] {
+            let mut port = letters_in_flight(1);
+            port.elsewhere = true;
+            port.answer(out_with("他", "", -1, 0, vec![]));
+            assert!(matches!(process_next_key_during_pending(&mut port, 0x4A, Mods::default(), ascii, 9_000), NextKeyOutcome::KeepStillPending(None)));
+            assert!(port.in_flight.len() == 1 && port.applied.is_empty() && port.ahead.is_empty() && port.pipelined.is_empty() && port.sent_keys.is_empty());
         }
     }
 
@@ -17478,7 +17514,7 @@ mod tests {
                         Some((_, ClientMsg::Page { .. })) => all.push("page"),
                         Some((_, ClientMsg::SetAscii { .. })) => all.push("mode"),
                         Some((_, ClientMsg::InsertSymbol { .. })) => all.push("symbol"),
-                        Some((_, ClientMsg::Release { .. })) => all.push("release"),
+                        Some((_, ClientMsg::GetConfig)) => all.push("settings"),
                         _ => all.push("something else"),
                     }
                 }
@@ -18422,8 +18458,42 @@ mod tests {
                 }
             }));
             _ = w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x42), LPARAM(0)).unwrap();
-            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["release", "key"], 1), "the field is left, and the only key is that of the other one");
-            assert!(w.svc.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &b)), "its answer belongs to the other field");
+            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["settings", "key"], 1), "the other field asks for the settings, and the only key is its own");
+            let of_b = |w: &Waiting| w.svc.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &b));
+            assert!(of_b(&w), "its answer belongs to the other field");
+            // A session of the first field that comes still later finds the answer there, and leaves it.
+            answers(&w.host, 2, empty_out());
+            let (before, sink) = (w.svc.last_preedit.borrow().clone(), w.svc.to_interface());
+            {
+                let mut port = RealPendingKeyPort::new(&w.svc, 1, &w.ctx, 1, ctx_id(&w.ctx), w.svc.atoms(), &sink, false);
+                let r = process_next_key_during_pending(&mut port, 0x43, Mods::default(), false, 1);
+                assert!(matches!(r, NextKeyOutcome::KeepStillPending(None)));
+                assert!(matches!(settle_before_app_key(&mut port, true), SettleFirst::StillPending(None)));
+            }
+            assert!(of_b(&w) && client::keys_in_flight() == 1 && *w.svc.last_preedit.borrow() == before && w.sent().is_empty());
+            w.end();
+        }
+
+        /// The app refused `Ctrl+Space`, and in the session it grants later the second Esc is answered late: the wait for that starts there, as no key does it.
+        #[test]
+        fn a_late_second_esc_of_a_switch_made_later_is_waited_for() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            let w = Waiting::new();
+            let _mgr = w.own_mgr();
+            w.svc.poller.borrow_mut().key_answered(false, false, client::now_ms(), 1, |_, _, _| {});
+            w.svc.poll_sync();
+            // SAFETY: a live mock.
+            let dim = unsafe { w.ctx.GetDocumentMgr() }.unwrap();
+            w.svc.add_ascii_dim(&dim);
+            *w.svc.last_preedit.borrow_mut() = ("你ㄋ".encode_utf16().collect(), 2, None);
+            w.svc.last_unfinished.set((1, 1));
+            answers(&w.host, 1, Out { unfinished_span_utf16_start: 1, unfinished_span_utf16_len: 1, ..empty_out() });
+            w.svc.reconcile_comp_mode_later();
+            assert_eq!(w.sent(), ["key", "key"]);
+            assert_eq!(waits(&w.svc), (1, true, true), "the second Esc is in flight");
+            assert!(w.svc.poll_timer_armed.get(), "and the timer runs that takes its answer");
             w.end();
         }
 
