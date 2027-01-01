@@ -1063,10 +1063,28 @@ fn a_panic_leaves_no_text_behind() {
             }
             check(a.is_over(), "the connection ends");
             check(probe::owner().is_none(), "and the engine is free");
+            check(crate::bell::target_of(a.me().conn).is_none(), "and nothing is rung for it");
             check(a.close() == 0, &format!("{ver:?}: panic at answer {n}"));
         }
         check(App::new(ver).keys("s u 3").preedit == w("你"), "the host still answers");
     }
+}
+
+/// The process is the system's answer about the pipe, not the `pid` of the `Hello` (1 here); only the thread is the client's word.
+#[test]
+fn a_connection_can_be_rung_from_its_hello_to_its_end() {
+    let _s = session(&plain());
+    for ver in ALL {
+        let mut a = App::open(ver, Plan { pid: Some(4_321), ..Plan::default() });
+        a.keys("s");
+        let conn = a.me().conn;
+        check(crate::bell::target_of(conn) == Some(crate::bell::Target { pid: 4_321, tid: 2 }), "the thread that said Hello");
+        a.close();
+        check(crate::bell::target_of(conn).is_none(), "forgotten with the connection");
+    }
+    let mut refused = App::dial(WireVer::V20, Plan { token: None, ..Plan::default() });
+    refused.hello();
+    check(crate::bell::target_of(refused.me().conn).is_none(), "a refused client is not noted");
 }
 
 // ---- §4.3a: the menu of an old DLL ----

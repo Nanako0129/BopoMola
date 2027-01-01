@@ -512,11 +512,8 @@ fn told() -> Vec<(engine::JobKind, Owner, bool)> {
     TOLD.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// LINUX-WAKE-1: the sink hears of each finished job that is kept, once, with its kind and owner, after the locks are released, and never
-/// of a job replaced while it ran. The sink looks for the result from another thread: were the job's lock still held, that look would not
-/// come back in time and count as "not there", instead of hanging this process.
-#[test]
-fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
+/// Sets the process's one sink, which writes to `TOLD` until the value goes.
+fn listen() -> impl Drop {
     use engine::JobKind::{Pred, Rerank};
     struct StopListening;
     impl Drop for StopListening {
@@ -524,15 +521,7 @@ fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
             LISTENING.store(false, Ordering::SeqCst);
         }
     }
-    let s = session();
-    let restore = RestoreBaseline;
-    let mut cfg = Settings::default();
-    cfg.key_scheme = 0;
-    cfg.rerank = true;
-    cfg.prediction = true;
-    engine::apply_settings_in_place(&cfg);
     LISTENING.store(true, Ordering::SeqCst);
-    let listening = StopListening;
     engine::set_job_done_sink(|kind, me| {
         if !LISTENING.load(Ordering::SeqCst) {
             return;
@@ -545,6 +534,51 @@ fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
         .unwrap_or(false);
         TOLD.lock().unwrap_or_else(PoisonError::into_inner).push((kind, me, there));
     });
+    StopListening
+}
+
+/// A finished job that is told to the sink starts nothing anew: neither the 60 s until an open composition is cleared nor the time until the memory is trimmed.
+#[test]
+fn the_ring_is_neither_an_input_nor_an_activity() {
+    let s = session();
+    let restore = RestoreBaseline;
+    let mut cfg = Settings::default();
+    cfg.key_scheme = 0;
+    cfg.rerank = true;
+    cfg.prediction = true;
+    engine::apply_settings_in_place(&cfg);
+    let listening = listen();
+    idle();
+    pred_idle();
+    TOLD.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let a = owner(304);
+    let before = {
+        let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        check(type_sentence(a).pending, "the sentence leaves a rerank job");
+        (engine::activity_seq(), probe::input_seq())
+    };
+    wait_for("the sink hears of both", || told().len() >= 2);
+    check((engine::activity_seq(), probe::input_seq()) == before, "the jobs were done, kept and told of, and nothing counted it");
+    engine::release(a);
+    drop((listening, restore));
+    s.end(&[a]);
+}
+
+/// LINUX-WAKE-1: the sink hears of each finished job that is kept, once, with its kind and owner, after the locks are released, and never
+/// of a job replaced while it ran. The sink looks for the result from another thread: were the job's lock still held, that look would not
+/// come back in time and count as "not there", instead of hanging this process.
+#[test]
+fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
+    use engine::JobKind::{Pred, Rerank};
+    let s = session();
+    let restore = RestoreBaseline;
+    let mut cfg = Settings::default();
+    cfg.key_scheme = 0;
+    cfg.rerank = true;
+    cfg.prediction = true;
+    engine::apply_settings_in_place(&cfg);
+    let listening = listen();
     let start = || {
         idle();
         pred_idle();
@@ -578,23 +612,32 @@ fn the_sink_hears_of_every_kept_job_with_its_owner_and_of_no_other() {
     check(got.len() == 2 && is(&got, Rerank, b) == 1 && is(&got, Pred, b) == 1, "each kind once, for its owner; not for the replaced jobs");
     engine::release(b);
 
-    // Jobs whose owner left while they ran.
+    // Jobs whose owner left while they ran, in each way there is (`Reset` and a closed connection are the same call in the server).
     let c = owner(303);
-    start();
-    {
-        let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        type_sentence(c);
-        wait_for("both jobs are running", || probe::RUNNING.load(Ordering::SeqCst) > 0 && probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+    for (way, leave) in [
+        ("released", (|c, _| engine::release(c)) as fn(Owner, Owner)),
+        ("closed", |c, _| engine::drop_connection(c.conn)),
+        ("cleared", |c, _| drop(type_keys(c, "esc"))),
+        ("sent", |c, _| drop(type_keys(c, "enter"))),
+        ("another owner", |_, b| drop(type_keys(b, "s"))),
+    ] {
+        start();
+        {
+            let _rr = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let _pred = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            type_sentence(c);
+            wait_for("both jobs are running", || probe::RUNNING.load(Ordering::SeqCst) > 0 && probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+            leave(c, b);
+        }
+        idle();
+        pred_idle();
+        // The next kept job is heard after them, so by then theirs would have been.
+        type_sentence(b);
+        wait_for("the next sentence is heard", || is(&told(), Rerank, b) >= 1);
+        check(told().iter().all(|(_, o, _)| *o == b), &format!("nothing for the composition that was gone: {way}"));
+        engine::release(b);
         engine::release(c);
     }
-    idle();
-    pred_idle();
-    // The next kept job is heard after them, so by then theirs would have been.
-    type_sentence(b);
-    wait_for("the next sentence is heard", || is(&told(), Rerank, b) >= 1);
-    check(told().iter().all(|(_, o, _)| *o == b), "nothing for the owner that left");
-    engine::release(b);
     // Before `s` lets the next test in.
     drop((listening, restore));
     s.end(&[a, b, c]);

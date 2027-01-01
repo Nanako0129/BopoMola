@@ -11,6 +11,8 @@
 //! - `Late`: the answers of polls that timed out before a byte arrived are dropped when they turn up, by their seq.
 use crate::timing::{poll_result, EV_KEY_PENDING, EV_POLL, EV_RERANK_SHOWN};
 use shanjie_win_proto::{self as proto, ClientConfig, Out};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 /// How often the timer fires while it is armed.
 pub const TICK_MS: u32 = 30;
@@ -222,6 +224,11 @@ impl<S> Presentation<S> {
         true
     }
 
+    /// Whether `take_due` would give a row: one is queued and its generation is still current.
+    pub fn has_due(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.0 == self.gen)
+    }
+
     /// Takes the queued deferred presentation on the UI timer tick iff its generation is still current.
     pub fn take_due(&mut self) -> Option<RowAction<S>> {
         let (g, action) = self.pending.take()?;
@@ -270,6 +277,151 @@ impl<S> Presentation<S> {
         self.inertia_check(now_ms) == InertiaCheck::Expired
     }
 }
+
+thread_local! {
+    // `Cell<u32>` with a constant start: no destructor, so a thread that ends leaves nothing to run in this module (docs/spec/windows-tip.md §3.13).
+    static OWN: Cell<u32> = const { Cell::new(0) };
+    static SESSION: Cell<u32> = const { Cell::new(0) };
+    static WINDOW: Cell<u32> = const { Cell::new(0) };
+}
+const _: () = assert!(!std::mem::needs_drop::<Cell<u32>>());
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Plain,
+    Session,
+    OwnWindow,
+}
+
+/// One layer of this text service's own code on the thread's stack, counted while the value lives (docs/spec/windows-tip.md §5.4). An App may run its message
+/// loop inside any call we make to it, so our timer or a ring can arrive while an outer layer is half done: what may then be done depends on these counts. It
+/// is made outside the panic guards, so nothing here panics, and it counts down during a panic too.
+pub struct Frame {
+    kind: FrameKind,
+}
+
+impl Frame {
+    /// A sink, a timer, a drawn row.
+    pub fn enter() -> Frame {
+        Frame::of(FrameKind::Plain)
+    }
+    /// An edit session.
+    pub fn session() -> Frame {
+        Frame::of(FrameKind::Session)
+    }
+    /// A click on a window of ours: the thread may have another DPI awareness than its own meanwhile.
+    pub fn own_window() -> Frame {
+        Frame::of(FrameKind::OwnWindow)
+    }
+
+    fn of(kind: FrameKind) -> Frame {
+        #[cfg(test)]
+        FRAMES_TOUCHED.store(true, std::sync::atomic::Ordering::SeqCst);
+        Frame::add(kind, true);
+        Frame { kind }
+    }
+
+    fn add(kind: FrameKind, up: bool) {
+        let step = |c: &Cell<u32>| c.set(if up { c.get().saturating_add(1) } else { c.get().saturating_sub(1) });
+        let _ = OWN.try_with(step);
+        match kind {
+            FrameKind::Plain => {}
+            FrameKind::Session => drop(SESSION.try_with(step)),
+            FrameKind::OwnWindow => drop(WINDOW.try_with(step)),
+        }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        Frame::add(self.kind, false);
+    }
+}
+
+/// How many layers of our own code the thread is in. When the count cannot be read it is as high as can be: no ring is taken and no row drawn at once.
+pub fn frames() -> u32 {
+    OWN.try_with(Cell::get).unwrap_or(u32::MAX)
+}
+
+/// Whether one of them is an edit session.
+pub fn in_session() -> bool {
+    SESSION.try_with(Cell::get).map_or(true, |n| n > 0)
+}
+
+/// Whether one of them is a click on a window of ours.
+pub fn in_own_window() -> bool {
+    WINDOW.try_with(Cell::get).map_or(true, |n| n > 0)
+}
+
+#[cfg(test)]
+static FRAMES_TOUCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tests of the secure mode, in a process of their own: whether any `Frame` was made in it.
+#[cfg(test)]
+pub fn frames_touched() -> bool {
+    FRAMES_TOUCHED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The kinds of input `choice_waits` asks `GetQueueStatus` for: keys, and mouse buttons, touch and pen.
+pub const QS_KEY: u32 = 1;
+pub const QS_POINT: u32 = 0x4 | 0x800 | 0x1000;
+
+/// Whether something in the queue was meant for the screen as it is, so that no row may change before it is handled. A click, always: which window gets it is
+/// decided when it is taken from the queue, so a row that goes, changes or appears under the pointer before that would take or lose a click that was not meant for it.
+/// A key only while the candidate window is open (`open`): it chooses there. A posted message is handled before the input that was there
+/// first, a timer after it, so what a posted message starts has to ask. `status` is `GetQueueStatus` for the kinds it is given: its high word says what is
+/// there now. It also counts what it was asked for as seen, so the keys are not asked for when they do not matter.
+/// A tick asks again right before it draws: its answer took time, and input may have come meanwhile.
+pub fn choice_waits(open: bool, status: impl FnOnce(u32) -> u32) -> bool {
+    let kinds = if open { QS_KEY | QS_POINT } else { QS_POINT };
+    (status(kinds) >> 16) & kinds != 0
+}
+
+/// What becomes of a ring. The numbers are the two columns of event 93.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ring {
+    Run = 0,
+    NotArmed = 2,
+    Busy = 3,
+    TooSoon = 4,
+}
+
+/// The shortest time in which three ticks may be run by rings: whoever posts the message without end gets no more than two ticks in it.
+pub const RING_SPAN: Duration = Duration::from_millis(10);
+
+/// When a thread's last two rings ran. It has a clock of its own: `timing::now_us` stands still in a build without the feature.
+#[derive(Clone, Copy, Default)]
+pub struct BellGate {
+    last: Option<Instant>,
+    before: Option<Instant>,
+}
+
+impl BellGate {
+    pub const fn new() -> BellGate {
+        BellGate { last: None, before: None }
+    }
+
+    /// Whether a ring at `now` runs a tick. `armed`: whether the thread waits for an answer to a poll, `None` when its `Poller` is in use further out. `frames`:
+    /// the layers of our own code the ring arrived in. `choosing`: whether a click, or with the candidate window open a key, is still in the queue (`choice_waits`); the
+    /// posted message comes before it, and the user would choose from a row they have not seen. It is asked last but for the rate, since the answer marks the
+    /// queue's input as seen. A dropped ring costs nothing but time (the timer asks 30 ms later at most) and does not count as one that ran.
+    pub fn ring(&mut self, armed: Option<bool>, frames: u32, choosing: impl FnOnce() -> bool, now: Instant) -> Ring {
+        match armed {
+            None => return Ring::Busy,
+            Some(false) => return Ring::NotArmed,
+            Some(true) => {}
+        }
+        if frames != 0 || choosing() {
+            return Ring::Busy;
+        }
+        if self.before.is_some_and(|t| now.saturating_duration_since(t) < RING_SPAN) {
+            return Ring::TooSoon;
+        }
+        (self.before, self.last) = (self.last, Some(now));
+        Ring::Run
+    }
+}
+const _: () = assert!(!std::mem::needs_drop::<Cell<BellGate>>());
 
 /// The world as one asynchronous edit session sees it.
 pub trait Port {
@@ -806,6 +958,197 @@ mod tests {
         fn asks(&self) -> usize {
             self.w.asks.len()
         }
+    }
+
+    impl Sim {
+        /// What `tip.rs` asks before it lets a ring through.
+        fn waits(&self) -> bool {
+            self.p.armed() && !self.p.in_pending_key()
+        }
+        /// A ring: the timer's tick, now. No time passes and the timer goes on as it was.
+        fn ring(&mut self) {
+            let comp = self.w.comp();
+            if let Some(req) = self.waits().then(|| self.p.tick(self.now_ms, comp, false)).flatten() {
+                self.p.session(req, &mut self.w);
+            }
+        }
+    }
+
+    #[test]
+    fn doorbell_tick_is_an_early_timer_tick() {
+        let start = || {
+            let mut s = Sim::default();
+            s.key("我在", "我再");
+            s.now_ms += 7;
+            s.job_done();
+            s
+        };
+        let (mut rung, mut timed) = (start(), start());
+        rung.ring();
+        assert!(rung.w.text() == Some(&w("我再")[..]) && rung.now_ms == 7, "the ring's tick brings the result at once");
+        timed.run(u64::from(TICK_MS));
+        assert!(rung.w.writes == timed.w.writes && rung.w.asks == timed.w.asks && rung.p.armed() && timed.p.armed(), "the same tick, earlier");
+        // The timer goes on: its next tick confirms the snapshot and stops, as without a ring.
+        rung.run(u64::from(TICK_MS));
+        timed.run(u64::from(TICK_MS));
+        assert!(rung.w.asks == [0, 1] && timed.w.asks == [0, 1] && !rung.p.armed() && !timed.p.armed());
+        // A ring for nothing (the job still runs) asks once and leaves the wait as it was.
+        let mut s = Sim::default();
+        s.key("我在", "我再");
+        s.ring();
+        assert!(s.asks() == 1 && s.w.writes.is_empty() && s.p.armed());
+        s.job_done();
+        s.run(u64::from(TICK_MS));
+        assert!(s.w.text() == Some(&w("我再")[..]));
+    }
+
+    #[test]
+    fn doorbell_is_not_armed_while_keys_are_in_flight() {
+        let mut s = Sim::default();
+        assert!(!s.waits(), "nothing was typed");
+        s.key("我在", "我再");
+        assert!(s.waits());
+        s.p.enter_pending_key(s.now_ms);
+        assert!(s.p.armed() && !s.waits(), "the timer runs, for the late answer");
+        s.p.extend_pending_key(s.now_ms + 1);
+        assert!(!s.waits());
+        s.p.ask_again();
+        assert!(!s.waits());
+        s.job_done();
+        s.ring();
+        assert!(s.asks() == 0, "no poll goes out behind a key in flight");
+        s.answered(true);
+        assert!(s.waits(), "the late answer came");
+        s.answered(false);
+        assert!(!s.waits());
+    }
+
+    #[test]
+    fn doorbell_after_600_ms_asks_nothing_and_stops() {
+        let mut s = Sim::default();
+        s.key("我在", "我再");
+        s.now_ms += WINDOW_MS;
+        s.job_done();
+        s.ring();
+        assert!(s.asks() == 0 && !s.p.armed() && s.w.writes.is_empty());
+    }
+
+    #[test]
+    fn doorbell_has_due_needs_the_current_generation() {
+        let mut p: Presentation<u32> = Presentation::default();
+        assert!(!p.has_due());
+        assert!(p.schedule(p.generation(), RowAction::Replace(Some(1))) && p.has_due() && p.has_due(), "asking takes nothing");
+        p.invalidate();
+        assert!(!p.has_due() && p.take_due().is_none());
+        let old = p.generation();
+        p.schedule(old, RowAction::Hide);
+        assert!(p.has_due() && p.take_due().is_some() && !p.has_due());
+        // `invalidate` also drops the row; a row of an older generation that is still there is not due either.
+        let left: Presentation<u32> = Presentation { gen: 2, pending: Some((1, RowAction::Hide)), inertia_until_ms: None };
+        assert!(!left.has_due());
+    }
+
+    #[test]
+    fn doorbell_frames_nest_survive_a_panic_and_have_no_destructor() {
+        let now = || (frames(), in_session(), in_own_window());
+        assert_eq!(now(), (0, false, false));
+        {
+            let _a = Frame::enter();
+            assert_eq!(now(), (1, false, false));
+            let _b = Frame::session();
+            assert_eq!(now(), (2, true, false));
+            let c = Frame::own_window();
+            assert_eq!(now(), (3, true, true));
+            drop(c);
+            assert_eq!(now(), (2, true, false));
+        }
+        assert_eq!(now(), (0, false, false));
+        let r = std::panic::catch_unwind(|| {
+            let (_a, _b, _c) = (Frame::enter(), Frame::session(), Frame::own_window());
+            panic!("inside three layers");
+        });
+        assert!(r.is_err() && now() == (0, false, false), "counted down on the way out");
+        // One count too few (nobody makes one) stays at none instead of going round.
+        drop(Frame { kind: FrameKind::Session });
+        assert_eq!(now(), (0, false, false));
+        std::thread::spawn(|| assert_eq!(frames(), 0)).join().unwrap();
+        assert!(frames_touched());
+    }
+
+    #[test]
+    fn doorbell_gate_checks_armed_then_frames_then_rate() {
+        let t = Instant::now();
+        let never = || -> bool { panic!("asked before its turn") };
+        let mut g = BellGate::new();
+        assert_eq!(g.ring(None, 0, never, t), Ring::Busy, "the poller is in use further out");
+        assert_eq!(g.ring(Some(false), 1, never, t), Ring::NotArmed);
+        assert_eq!(g.ring(Some(true), 1, never, t), Ring::Busy);
+        assert_eq!(g.ring(Some(true), u32::MAX, never, t), Ring::Busy);
+        assert_eq!(g.ring(Some(true), 0, || true, t), Ring::Busy, "a key that chooses waits in the queue");
+        assert_eq!(g.ring(Some(true), 0, || false, t), Ring::Run);
+        assert_eq!(g.ring(Some(true), 0, || false, t), Ring::Run, "a prediction right behind a rerank");
+        assert_eq!(g.ring(Some(true), 0, || false, t), Ring::TooSoon);
+        assert_eq!(g.ring(Some(false), 0, never, t), Ring::NotArmed, "the rate is the last thing looked at");
+        assert_eq!([Ring::Run, Ring::NotArmed, Ring::Busy, Ring::TooSoon].map(|r| r as u32), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn doorbell_queue_status_reads_the_high_word() {
+        let open = |status| {
+            choice_waits(true, |kinds| {
+                assert_eq!(kinds, 0x1805);
+                status
+            })
+        };
+        assert!(open(0x0001_0000) && open(0x0004_0000) && open(0x0800_0000) && open(0x1000_0000));
+        assert!(!open(0) && !open(0x0000_1805) && !open(0x0002_0000) && !open(0x0018_1805));
+        // No candidate window is open: a click still matters, whatever is on the screen; a key does not and is not asked for.
+        let closed = |status| {
+            choice_waits(false, |kinds| {
+                assert_eq!(kinds, 0x1804);
+                status
+            })
+        };
+        assert!(closed(0x0004_0000) && closed(0x0801_0000) && !closed(0x0001_0000) && !closed(0x0000_1805));
+    }
+
+    #[test]
+    fn doorbell_gate_ignores_refused_rings() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let mut g = BellGate::new();
+        assert_eq!(g.ring(Some(true), 0, || false, t), Ring::Run);
+        for i in 0..50 {
+            assert_ne!(g.ring([None, Some(false), Some(true)][i % 3], 1, || false, t), Ring::Run);
+        }
+        assert_eq!(g.ring(Some(true), 0, || false, t + ms(1)), Ring::Run, "the refused ones took no place");
+        assert_eq!(g.ring(Some(true), 0, || false, t + ms(9)), Ring::TooSoon);
+        assert_eq!(g.ring(Some(true), 0, || false, t + ms(10)), Ring::Run, "10 ms after the last but one");
+    }
+
+    #[test]
+    fn doorbell_gate_never_runs_three_ticks_in_10_ms() {
+        let t = Instant::now();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..200 {
+            let (mut g, mut at, mut ran) = (BellGate::new(), Duration::ZERO, Vec::new());
+            for _ in 0..400 {
+                at += Duration::from_micros(next() % if round % 2 == 0 { 3_000 } else { 400 });
+                if g.ring(Some(true), 0, || false, t + at) == Ring::Run {
+                    ran.push(at);
+                }
+            }
+            assert!(ran.len() > 2 && ran.windows(3).all(|r| r[2] - r[0] >= RING_SPAN), "round {round}");
+        }
+        // Someone who rings every millisecond keeps nobody waiting.
+        let mut g = BellGate::new();
+        let ran: Vec<u64> = (0..1_000).filter(|&ms| g.ring(Some(true), 0, || false, t + Duration::from_millis(ms)) == Ring::Run).collect();
+        assert!(ran.windows(2).all(|r| r[1] - r[0] <= 10), "{ran:?}");
     }
 
     #[test]

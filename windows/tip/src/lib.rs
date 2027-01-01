@@ -26,6 +26,8 @@ mod client;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dll;
 #[cfg(windows)]
+mod bell;
+#[cfg(windows)]
 mod display;
 #[cfg(windows)]
 mod doc;

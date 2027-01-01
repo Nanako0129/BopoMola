@@ -2510,11 +2510,11 @@ pub enum JobKind {
 static JOB_DONE: OnceLock<fn(JobKind, Owner)> = OnceLock::new();
 
 /// Has `f` called each time a background job finished and its result is kept for its owner, so an entry can ask (`poll`) at once
-/// instead of at its next timer tick. The first call wins; with none set (the Windows host) nothing is called.
+/// instead of at its next timer tick. The first call wins; with none set nothing is called.
 ///
 /// `f` runs on the job's thread with none of `SHARED`, `RR` and `PRED` held. It must not block, panic or take those locks. The owner
 /// may have changed by the time it runs: it means "worth asking now", not "there is a result".
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_job_done_sink(f: fn(JobKind, Owner)) {
     let _ = JOB_DONE.set(f);
 }
@@ -4274,6 +4274,11 @@ pub fn drop_connection(conn: u64) {
 #[cfg(test)]
 pub mod probe {
     use super::*;
+
+    /// Moves with every input (the 60 s until an open composition is cleared start anew).
+    pub fn input_seq() -> u64 {
+        INPUT_SEQ.load(Ordering::SeqCst)
+    }
 
     pub static TAKES: AtomicU64 = AtomicU64::new(0);
     pub static RERANK_TAKE_CALLS: AtomicU64 = AtomicU64::new(0);

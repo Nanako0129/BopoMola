@@ -47,13 +47,20 @@ struct EditSession {
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        guard::com(|| {
+        // Outside the guard: what is cleaned up after a panic is still inside the session.
+        let frame = crate::poll::Frame::session();
+        let done = guard::com(|| {
             let job = self.job.borrow_mut().take();
             match job {
                 Some(f) => f(ec),
                 None => Ok(()),
             }
-        })
+        });
+        drop(frame);
+        if !crate::poll::in_session() {
+            crate::tip::edit_session_over();
+        }
+        done
     }
 }
 
