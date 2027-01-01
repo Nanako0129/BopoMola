@@ -152,7 +152,7 @@
         <li><strong>候選列更快出現</strong>：背景算好後立刻通知輸入法畫出來，不再等計時器。在 Windows 11 虛擬機上，改動前後各量一趟，從按下鍵到看見候選列的中位數，記事本從 46.6 ms 降到 4.9 ms，Word 從 47.9 ms 降到 5.0 ms；p95 分別從 62.1 ms 降到 8.3 ms、63.1 ms 降到 9.2 ms。Windows 10 沒有量（<a href="https://github.com/Nanako0129/BopoMola/pull/665">#665</a>）。</li>
         <li>繁體中文底下只有善解一個輸入法時，經過 UAC 提示後不會再跳到日文、英文等其他語言（<a href="https://github.com/Nanako0129/BopoMola/pull/661">#661</a>）。善解在 UAC 這類安全畫面上不處理任何按鍵。</li>
         <li>組字中按 <code>Ctrl+空白鍵</code> 切到英文，組字區會留著，英文接在後面；切回中文繼續打，順序也不會亂。候選窗會跟著關閉，不再卡在畫面上（<a href="https://github.com/Nanako0129/BopoMola/pull/710">#710</a>）。倚天、漢語拼音，或開著「可省略韻母」時，會先送出已經打好的字。</li>
-        <li>背景程式停頓時，切到英文後打的字、Enter 與 Ctrl 組合鍵會照順序補上；同一刻又送來別的按鍵時，也不再弄丟組字區的字（<a href="https://github.com/Nanako0129/BopoMola/pull/710">#710</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/712">#712</a>）。</li>
+        <li>背景程式停頓時，切到英文後打的字會照順序補上；Enter 與 Ctrl 組合鍵會先等前面的字，最多等 0.5 秒，等不到就不會生效，要再按一次；同一刻又送來別的按鍵時，也不再弄丟組字區的字（<a href="https://github.com/Nanako0129/BopoMola/pull/710">#710</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/712">#712</a>）。</li>
         <li>組字中按 <code>Ctrl+C</code>、<code>Ctrl+X</code>、<code>Ctrl+V</code>，會先把組字區的字留在文件裡，再交給程式處理；按 <code>Ctrl+Z</code> 會清掉組字區，和微軟注音相同（<a href="https://github.com/Nanako0129/BopoMola/pull/710">#710</a>）。</li>
         <li>開著 Caps Lock 打中文時，<code>Ctrl+,</code>、<code>Ctrl+.</code> 等標點快捷鍵照樣打出全形標點，不再觸發程式自己的快捷鍵（<a href="https://github.com/Nanako0129/BopoMola/pull/686">#686</a>）。</li>
         <li>微軟注音按鍵習慣，或開著「從游標右側選字」時，還沒打開候選窗，反白就會停在游標右邊、等一下要選的那個詞；macOS 與 Linux 開著「從游標右側選字」時也一樣（<a href="https://github.com/Nanako0129/BopoMola/pull/688">#688</a>）。</li>
@@ -168,7 +168,7 @@
         <li>「檢查頻率」可以選每小時到每月，預設每天；更新通知有「立即更新」與「稍後」兩個按鈕（<a href="https://github.com/Nanako0129/BopoMola/pull/681">#681</a>）。</li>
         <li>App 一開始回報的文字位置不能用時，候選窗會稍後再問一次並移到正確的位置（<a href="https://github.com/Nanako0129/BopoMola/pull/698">#698</a>）。</li>
         <li>App 在回應輸入法時發生例外，不會再讓善解跟著結束（<a href="https://github.com/Nanako0129/BopoMola/pull/704">#704</a>）。</li>
-        <li>單按 Shift 切換中英時，鍵盤工具重複送出的 Shift 不會再多切一次（<a href="https://github.com/Nanako0129/BopoMola/pull/697">#697</a>）。</li>
+        <li>單按 Shift 切換中英時，系統重複送出的相同 Shift 事件不會再多切一次（<a href="https://github.com/Nanako0129/BopoMola/pull/697">#697</a>）。</li>
         <li>設定視窗加寬，預覽文字不再被裁掉；VoiceOver 會唸出說明按鈕的名稱與選單的說明（<a href="https://github.com/Nanako0129/BopoMola/pull/679">#679</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/692">#692</a>）。</li>
       </ul>
     </li>
