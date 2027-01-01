@@ -15337,22 +15337,28 @@ mod tests {
                 let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
                 *svc.comp.borrow_mut() = Some(Comp::new(composition, ctx.clone()));
             };
-            let apply = |o: &Out| {
+            let apply = |atoms: doc::Atoms, o: &Out| {
                 let mut kind = LastCharKind::Unknown;
-                svc.apply_doc(1, &ctx, &sink, doc::Atoms::default(), o, false, &mut kind)
+                svc.apply_doc(1, &ctx, &sink, atoms, o, false, &mut kind)
             };
+            let underlined = doc::Atoms { composing: 1, active: 0 };
 
             open();
-            assert_eq!(apply(&out("", "ㄗ")), Ok(false), "the underline was refused, to be tried again");
+            assert_eq!(apply(underlined, &out("", "ㄗ")), Ok(false), "the underline was refused, to be tried again");
             assert!(svc.comp.borrow().is_some(), "the composition goes on");
-            assert_eq!(apply(&out("字", "")), Ok(true), "a commit with the caret refused");
+            assert_eq!(
+                apply(doc::Atoms::default(), &out("", "ㄗㄨ")),
+                Ok(true),
+                "without any atom, the refused property is not asked for"
+            );
+            assert_eq!(apply(underlined, &out("字", "")), Ok(true), "a commit with the caret refused");
             assert!(svc.comp.borrow().is_none());
 
             open();
-            let e = apply(&out("字", "ㄗ")).expect_err("no new composition can start");
+            let e = apply(underlined, &out("字", "ㄗ")).expect_err("no new composition can start");
             assert!(e.wrote, "the commit before it is in the document");
             *svc.comp.borrow_mut() = None;
-            let e = apply(&out("", "ㄗ")).expect_err("no composition can start");
+            let e = apply(underlined, &out("", "ㄗ")).expect_err("no composition can start");
             assert!(!e.wrote, "nothing written: the key may go to the app");
         }
 
