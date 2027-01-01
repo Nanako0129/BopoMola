@@ -68,7 +68,7 @@
 //! file) replaces `WORD_BOOST` and the mark becomes `+wb:<sha8>:bV` off the default.
 //! Third-tone and colloquial sandhi (docs/spec/decoder.md §6.6) are on, as in the App, and the tag ends `+t3c` after the reading marks; `--no-tone3` (evaluation only,
 //! `Engine::set_tone3(false)`) turns it off and leaves the mark out.
-use cli::common::{dev_rows, format_rowstats, load_lenient, read_rows, root};
+use cli::common::{args, dev_rows, format_rowstats, load_lenient, read_rows, root};
 use cli::replay::{build_engine_mode, format_key_times, format_keys, format_sinit_stretches, replay_row, sinit_line, summary_line, Cfg, PredAsync, Rerank, RowIn};
 use core::engine::{PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES};
 use core::eval::sha256_hex;
@@ -127,7 +127,7 @@ fn run() -> Result<(), String> {
     let mut packimg_bin = None::<PathBuf>;
     let mut load_derived_bin = None::<PathBuf>;
     let mut asset_mode = core::engine::AssetMode::MemoryFirst;
-    let mut it = std::env::args().skip(1);
+    let mut it = args()?.into_iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or_else(|| "missing option value".to_string());
         match a.as_str() {
