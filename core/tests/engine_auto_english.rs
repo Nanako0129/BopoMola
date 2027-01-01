@@ -3,7 +3,7 @@
 //! (the tests build their engines on a temporary data folder with the tiny table, not on data/lexicon, which ships english.tsv:
 //! `the_data_folder_decides_what_ships` checks that one).
 
-use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert, ENGLISH_RECORD_MAX};
 use core::english_auto::{lp_z, takes_english, AutoTable, Params, KAPPA, KAPPA_DUP, KAPPA_REV, THETA};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,34 @@ fn list(e: &mut Engine) -> Vec<String> {
 fn first_entry(e: &Engine, syl: &str) -> String {
     let _ = e;
     core::engine::load_lexicon(&root().join("data/lexicon")).unwrap().entries(&[syl.to_string()]).first().unwrap().0.to_string()
+}
+
+/// §3.2 (c): the number row can overwrite an initial in a word, or itself be overwritten.
+#[test]
+fn space_keeps_a_known_alphanumeric_word_over_a_literal_initial() {
+    let mut e = plain();
+    let full = "s".repeat(ENGLISH_RECORD_MAX - 1) + "1";
+    let table = AutoTable::parse(&format!("T\t10\nN\t4\nE\tf\t1\nE\tf1\t1\nE\tb2b\t1\nE\t{full}\t1\n")).unwrap();
+    e.set_auto_table(Some(table.into()));
+    for (keys, word, symbol) in [("f 1 _", "f1", "ㄅ"), ("b 2 b _", "b2b", "ㄖ")] {
+        assert_eq!(run(&mut e, keys).preedit, word);
+        assert_eq!(e.english_reverted(), Some(Revert::Missing));
+        assert!(e.english_auto_point().is_none() && e.english_auto_event().is_none());
+        assert_eq!(list(&mut e).last().unwrap(), symbol);
+        assert_eq!(run(&mut e, "Esc Enter").commit, word);
+    }
+    // The 32nd key changes the initial without changing the record. Don't match just the first 31 keys.
+    for (suffix, want) in [("_ Enter", full.as_str()), ("r _ Enter", "ㄐ")] {
+        for c in full.chars() {
+            e.key(Key::ch(c, 0)).unwrap();
+        }
+        assert_eq!(run(&mut e, suffix).commit, want);
+    }
+    // A single key, an unlisted extension and a disabled comparison all keep the original symbol.
+    assert_eq!(run(&mut e, "f _ Enter").commit, "ㄑ");
+    assert_eq!(run(&mut e, "f 1 1 _ Enter").commit, "ㄅ");
+    e.set_english_auto(false).unwrap();
+    assert_eq!(run(&mut e, "f 1 _ Enter").commit, "ㄅ");
 }
 
 /// The four worked examples (§16.1): the counts, that each is a decision point, and that with the core switch off the keys are the Chinese

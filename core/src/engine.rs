@@ -6549,6 +6549,20 @@ impl Engine {
         self.revert_to(kind, text, None)
     }
 
+    /// §3.2 (c): number-row overwrites of a literal initial need an exact E row. Such rows start with a
+    /// letter, so neither a digit run nor a digit-first syllable can match.
+    fn known_alphanumeric_initials(&self) -> bool {
+        if !self.auto_on || self.lm.is_none() {
+            return false;
+        }
+        // With only the initial column occupied, its zero-based rank keeps advancing after the record fills.
+        // Don't look up a truncated prefix. Backspace can shorten the record without renumbering the shadow.
+        if self.typed.len() == ENGLISH_RECORD_MAX && self.shadow_key[0].is_some_and(|(_, rank)| usize::from(rank) >= ENGLISH_RECORD_MAX) {
+            return false;
+        }
+        self.auto_table.as_ref().is_some_and(|t| t.has(&self.typed))
+    }
+
     /// Rule 10 with trigger (c): a missing syllable or an overwritten literal initial reverts. Space (`tone` 0) needs only
     /// the mixing switch and ends the run at once, so one token comes out; a tone key needs the key-order switch and leaves the run open
     /// with the digit on it. `None`: not reverted, rule 10 ignores the key as it always did.
@@ -13649,12 +13663,13 @@ impl Engine {
         syl.push_str(TONE_MARKS[tone]);
         let entries = self.lex.entries(std::slice::from_ref(&syl));
         let missing = entries.is_empty();
-        // §3.2 (c), #469: r alone can write ㄐ, but after letters overwrite the one occupied column (bearer)
-        // the symbol itself is no Chinese reading to compare in §16. Keep it on the English token's list instead.
+        // §3.2 (c), #469: a literal initial has no Han reading to score in §16. Keep it on the token's list.
+        // Letters alone (bearer) need no table. With digits (f1, b2b), check the whole record.
         let overwritten_initial = auto && tone == 0 && self.shadow_on() && !self.pend_plain
             && matches!(self.pend, [Some(_), None, None])
-            && self.typed.len() > 1 && self.typed.bytes().all(|b| b.is_ascii_alphabetic())
-            && matches!(entries.as_slice(), [(word, _)] if word.as_str() == syl);
+            && self.typed.len() > 1
+            && matches!(entries.as_slice(), [(word, _)] if word.as_str() == syl)
+            && (self.typed.bytes().all(|b| b.is_ascii_alphabetic()) || self.known_alphanumeric_initials());
         drop(entries);
         // docs/spec/keys-and-composition.md §3.2 (2): an unaccepted syllable (or an unaccepted neutral tail right after a second tone) is accepted as typed
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
