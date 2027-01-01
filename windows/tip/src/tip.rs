@@ -17478,6 +17478,7 @@ mod tests {
                         Some((_, ClientMsg::Page { .. })) => all.push("page"),
                         Some((_, ClientMsg::SetAscii { .. })) => all.push("mode"),
                         Some((_, ClientMsg::InsertSymbol { .. })) => all.push("symbol"),
+                        Some((_, ClientMsg::Release { .. })) => all.push("release"),
                         _ => all.push("something else"),
                     }
                 }
@@ -18421,7 +18422,7 @@ mod tests {
                 }
             }));
             _ = w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x42), LPARAM(0)).unwrap();
-            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["key"], 1), "only the key of the other field");
+            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["release", "key"], 1), "the field is left, and the only key is that of the other one");
             assert!(w.svc.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &b)), "its answer belongs to the other field");
             w.end();
         }
