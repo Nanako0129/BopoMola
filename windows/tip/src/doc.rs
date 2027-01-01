@@ -1,5 +1,6 @@
 //! Everything that touches the TSF document (docs/spec/windows-tip.md §3.7): edit sessions, the composition range, the underline
 //! attribute, the selection. The functions take the edit cookie `ec` of a session that is already running.
+pub use crate::atoms::Atoms;
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::guard;
 use crate::layout_retry::{effective_preedit_plan, DocEditPlan};
@@ -28,8 +29,8 @@ pub struct Comp {
     pub ctx: ITfContext,
     /// The host takes its keys as English (`T_SET_ASCII`). Kept here, shared by the clones, because that state of the host ends with the composition.
     pub ascii: Rc<Cell<bool>>,
-    /// The user switched to English with a window or an unfinished syllable there, and the host could not be told yet: nothing of it is on the screen any more, but
-    /// the host still has it open (`switch_comp_mode`). Shared and ending like `ascii`.
+    /// The user switched to English with a window or an unfinished syllable there, and the host could not be told yet: the window is hidden (the
+    /// syllable is text and stays until the app lets us write), but the host still has all of it open (`switch_comp_mode`). Shared and ending like `ascii`.
     pub close_due: Rc<Cell<bool>>,
 }
 
@@ -347,15 +348,6 @@ fn ending(ec: u32, c: &Comp, f: impl FnOnce() -> Result<()>) -> Result<()> {
     r
 }
 
-/// The two `TfGuidAtom`s registered for our composition display attributes (WIN-W8 §1.5).
-#[derive(Clone, Copy, Default)]
-pub struct Atoms {
-    /// Dashed underline (`DISPLAY_ATTR_COMPOSING`) applied to the entire composition.
-    pub composing: u32,
-    /// Solid underline + system highlight (`DISPLAY_ATTR_ACTIVE`) applied to the active word/span or open English run.
-    pub active: u32,
-}
-
 /// Computes the valid UTF-16 `(start, len)` subrange to highlight with `DISPLAY_ATTR_ACTIVE`, if any.
 /// Prefers an open English run (`english_run_utf16_*`) when present, else `active_span_utf16_*`.
 pub(crate) fn highlight_span(out: &Out) -> Option<(u32, u32)> {
@@ -397,23 +389,21 @@ pub(crate) unsafe fn sub_range(ec: u32, range: &ITfRange, start: u32, len: u32) 
 /// Returns `Ok(true)` if the requested active highlight was applied (or none was needed), and `Ok(false)`
 /// if `DISPLAY_ATTR_ACTIVE` was requested (`atoms.active != 0`) but sub-range slicing or `SetValue` failed,
 /// so callers keep attributes retriable on subsequent updates.
+/// An attribute without an atom is left out (`Atoms::writes`); without either, the property is not touched and there is nothing to retry.
 ///
 /// # Safety
 /// `ec` is the running edit cookie; `ctx` and `range` are live TSF interfaces.
 unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms, out: &Out) -> Result<bool> {
+    let Some(writes) = atoms.writes(highlight_span(out)) else { return Ok(true) };
     // SAFETY: caller contract; `TfGuidAtom` is passed as `VT_I4`.
     unsafe {
         let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-        prop.SetValue(ec, range, &VARIANT::from(atoms.composing as i32))?;
-        if let Some((start, len)) = highlight_span(out) {
-            if atoms.active != 0 {
-                return match sub_range(ec, range, start, len) {
-                    Some(sub) => Ok(prop.SetValue(ec, &sub, &VARIANT::from(atoms.active as i32)).is_ok()),
-                    None => Ok(false),
-                };
-            }
+        match writes.whole {
+            Some(underline) => prop.SetValue(ec, range, &VARIANT::from(underline))?,
+            None => prop.Clear(ec, range)?,
         }
-        Ok(true)
+        let Some((value, (start, len))) = writes.highlight else { return Ok(true) };
+        Ok(sub_range(ec, range, start, len).is_some_and(|sub| prop.SetValue(ec, &sub, &VARIANT::from(value)).is_ok()))
     }
 }
 
@@ -723,7 +713,7 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
                 if plan.set_attrs {
                     // An error is a refusal before anything was written; `Ok(false)` left the underline without the highlight.
                     let written = apply_attrs(ec, ctx, &range, atoms, out);
-                    attrs_written = written.is_ok();
+                    attrs_written = written.is_ok() && atoms != Atoms::default();
                     hl_applied = written.unwrap_or(false);
                 }
                 if plan.set_caret {

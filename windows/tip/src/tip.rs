@@ -8,6 +8,8 @@
 #[cfg(windows)]
 use crate::appinfo;
 #[cfg(windows)]
+use crate::atoms;
+#[cfg(windows)]
 use crate::cand;
 use crate::cand::Hint;
 use crate::cjk_spacing;
@@ -67,8 +69,6 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED,
 #[cfg(windows)]
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 #[cfg(windows)]
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-#[cfg(windows)]
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 #[cfg(windows)]
 use windows::Win32::System::StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME};
@@ -86,7 +86,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 #[cfg(windows)]
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
+    IEnumTfDisplayAttributeInfo, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
     ITfCompositionSink_Impl, ITfContext, ITfContextView, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfFnConfigure, ITfFnConfigure_Impl,
     ITfFunction, ITfFunctionProvider, ITfFunctionProvider_Impl, ITfFunction_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
     ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
@@ -750,7 +750,7 @@ pub(crate) enum ModeSwitch<S> {
 
 /// Brings the open composition into the mode the user switched to, as `Ctrl+Space` does it in Microsoft Bopomofo (docs/spec/windows-tip.md §3.14): the
 /// composition stays, a window or a row closes, and to English an unfinished Zhuyin syllable is dropped. (`T_SET_ASCII` alone would make its keys
-/// English letters, which is what a lone Shift does here.) Where the core has no English inside a composition (ETen, Hanyu Pinyin, omitted finals) the host
+/// English letters under key scheme 0 with English mixing on, which is what a lone Shift does there.) Where the core has no English inside a composition (ETen, Hanyu Pinyin, omitted finals) the host
 /// sends the composition and that ends it.
 ///
 /// Back in Chinese before the host heard of the English in between (`close_due`), it is told of both, as if each had gone through when it was pressed. A
@@ -2502,9 +2502,9 @@ pub struct TextService {
     reopen_due: Cell<bool>,
     /// `OnChange` of `OPENCLOSE` is running: no write to it may be tried.
     in_openclose_change: Cell<bool>,
-    /// `TfGuidAtom` of the composition's dashed underline attribute (`DISPLAY_ATTR_COMPOSING`).
+    /// `TfGuidAtom` of the composition's dashed underline attribute (`DISPLAY_ATTR_COMPOSING`); 0 when it could not be registered (`atoms::register`).
     atom: Cell<u32>,
-    /// `TfGuidAtom` of the active word/span or English-run highlight attribute (`DISPLAY_ATTR_ACTIVE`).
+    /// `TfGuidAtom` of the active word/span or English-run highlight attribute (`DISPLAY_ATTR_ACTIVE`); 0 likewise.
     atom_active: Cell<u32>,
     /// The composition this instance opened (each instance ends its own, docs/spec/windows-tip.md §3.8).
     comp: CompSlot,
@@ -7453,9 +7453,10 @@ impl TextService_Impl {
             self.mgr_cookie.set(Some(src.AdviseSink(&ITfThreadMgrEventSink::IID, &a)?));
             let b: IUnknown = self.to_interface::<ITfThreadFocusSink>().cast()?;
             self.focus_cookie.set(Some(src.AdviseSink(&ITfThreadFocusSink::IID, &b)?));
-            let cats: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
-            self.atom.set(cats.RegisterGUID(&DISPLAY_ATTR_COMPOSING)?);
-            self.atom_active.set(cats.RegisterGUID(&DISPLAY_ATTR_ACTIVE)?);
+            // Without an atom its attribute is not drawn; that is no reason to fail the activation.
+            let registered = atoms::register();
+            self.atom.set(registered.composing);
+            self.atom_active.set(registered.active);
             // The keyboard is "open"; while this compartment reads closed, the key sinks pass keys through.
             Self::set_open(mgr, tid);
             self.last_openclose.set(true);
@@ -16073,7 +16074,7 @@ mod tests {
             }
         }
 
-        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`). It takes as many
+        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`), "clear" and "end" (`ITfComposition::ShiftEnd`). It takes as many
         /// attributes as the counter says and refuses the ones after them.
         #[implement(ITfProperty)]
         struct LogProperty(Rc<RefCell<Vec<&'static str>>>, Rc<Cell<usize>>);
@@ -16107,6 +16108,7 @@ mod tests {
                 Ok(())
             }
             fn Clear(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<()> {
+                self.0.borrow_mut().push("clear");
                 Ok(())
             }
         }
@@ -16149,12 +16151,12 @@ mod tests {
             let svc = ComObject::new(TextService::new());
             *svc.comp.borrow_mut() = Some(doc::Comp::new(composition, ctx.clone()));
             let sink: ITfCompositionSink = svc.to_interface();
-            let atoms = doc::Atoms { composing: 1, active: 2 };
+            let atoms = Cell::new(doc::Atoms { composing: 1, active: 2 });
             let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
             ctx_obj.takes_selection.set(true);
             let key = |out: &Out| {
                 log.borrow_mut().clear();
-                let applied = svc.apply_doc(1, &ctx, &sink, atoms, out, false, &mut LastCharKind::Unknown).expect("apply");
+                let applied = svc.apply_doc(1, &ctx, &sink, atoms.get(), out, false, &mut LastCharKind::Unknown).expect("apply");
                 svc.record_last_preedit(out, applied);
                 log.borrow().clone()
             };
@@ -16176,6 +16178,17 @@ mod tests {
             // The caret is to move too and the app refuses it: no selection change tells the app.
             ctx_obj.takes_selection.set(false);
             assert_eq!(key(&Out { cursor_utf16: 2, ..span(0) }), ["attr", "attr", "end"], "the caret refused");
+            // Attributes that could not be registered (`atoms::register`): 0 is never written, and the app is not told of a write that was none.
+            ctx_obj.takes_selection.set(true);
+            atoms.set(doc::Atoms { composing: 0, active: 2 });
+            assert_eq!(key(&span(1)), ["clear", "attr"], "no underline: the old highlight goes, the new one comes");
+            assert_eq!(key(&span(0)), ["clear", "attr", "end"], "and is announced when it moves alone");
+            atoms.set(doc::Atoms { composing: 1, active: 0 });
+            assert_eq!(key(&span(1)), ["attr", "end"], "no highlight");
+            atoms.set(doc::Atoms::default());
+            assert_eq!(key(&span(0)), [""; 0], "neither");
+            assert_eq!(key(&Out { preedit: "我者".encode_utf16().collect(), ..span(1) }), [""; 0], "neither, and the text changes");
+            assert!(svc.comp.borrow().is_some(), "the composition goes on");
         }
 
         #[implement(ITfContextView)]
