@@ -206,7 +206,7 @@ int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput 
 //   key on (handled = 0, commit non-empty; rules 12b, 19a), so the app gets its line break. COMMAND, OPTION and
 //   CONTROL+ENTER pass through unchanged (rule 1).
 // OPTION (docs/spec/keys-and-composition.md §4.1 rules 1 and 1o, §8.1): a key with OPTION, COMMAND or CAPSLOCK, or with CONTROL other than
-//   CONTROL+\, passes through (handled = 0, commit empty) and changes no state at all (rule 1). Exceptions: (a) rule 1o, outside the
+//   CONTROL+\ (key_scheme 0 and 2, outside the ASCII state), passes through (handled = 0, commit empty) and changes no state at all (rule 1). Exceptions: (a) rule 1o, outside the
 //   ASCII state (set_ascii 0): a CHAR key with OPTION, or OPTION+SHIFT, and none of COMMAND, CONTROL, CAPSLOCK, whose ch is one of
 //   ` 1-0 - = [ ] \ ; ' , . / or a-z (the unshifted US keycap; SHIFT is the modifier bit). With no unfinished syllable, no open
 //   candidate window, the prediction row not entered and no English run or digit run open, the key's full-width character (the table
@@ -293,7 +293,8 @@ int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t ena
 // ctrl-punct (docs/spec/keys-and-composition.md §4.1.1, §4.1.5): set_ctrl_punct 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
 //   rule 1m's 11 keys (Ctrl+, . ; ' [ ] and Ctrl+Shift+1 / ; [ ]) put their full-width mark in as under key_scheme 1, in every layout, with
-//   the same conditions (not in the ASCII state; an open English run or digit-showing run ends first, then the mark); Ctrl+\ stays key_scheme 0's rule 2.
+//   the same conditions (not in the ASCII state; an open English run or digit-showing run ends first, then the mark); Ctrl+\ stays key_scheme 0's rule 2
+//   (outside the ASCII state; in it, it passes on like the 11 keys).
 //   key_scheme 1 has them with 0 and 1 alike. With 2 no key_scheme takes the 11 keys: they pass on to the app (rule 1). Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
 int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
 // The key-habit details (docs/spec/keys-and-composition.md §4.1.5): one key of a key_scheme set apart from it. Default 0, which follows key_scheme; codes
@@ -369,7 +370,7 @@ int32_t shanjie_engine_set_space_behavior(ShanjieEngine *engine, uint32_t behavi
 //   when `set_punctuation` has not been called), while rule 2m half-width ASCII units still list only the typed character itself (no half-to-full expansion). A vertical candidate window that opens under 1 moves by whole pages
 //   (candidate_first is always a multiple of 9): Up/Down wrap around the whole list, Space and Page Down turn to the next page (selecting its first
 //   row; after the last page, the first), Page Up the previous (before the first page, the last), End goes to the last row, Shift+Enter closes the window
-//   and keeps the composition, and Backspace, Tab, Left, Right, Home, Delete, Zhuyin keys, Shift+letter and all rule 2m symbol keys are
+//   and keeps the composition, and Backspace, Tab, Left, Right, Home, Delete, Zhuyin keys, Shift+letter (set_english 0 or 1 alike) and all rule 2m symbol keys are
 //   eaten with the window left open. Under scheme 1:
 //   (a) the composition cap is the same 128 units as under the other schemes; (b) a tone key (3 4 6 7) on
 //   a single pending syllable that is missing from the lexicon (and not accepted by fuzzy/sandhi/revert) keeps the unconverted tone mark on the
@@ -537,7 +538,8 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //     table put there reopens from the text as typed, `ChatGPT` as `Chatgp`; any other text reopens as it stands and keeps its casing
 //     when that run ends). Space
 //     units and punctuation tokens still go whole.
-//   - Shift+letter starts a run too (the unfinished syllable's key record, then the shifted letter); the output
+//   - Shift+letter starts a run too (the unfinished syllable's key record, then the shifted letter; an open window closes, but one that opened
+//     under key_scheme 1, vertical, eats the key and stays); the output
 //     fields mark the run in preedit (0 and 0 otherwise). Without set_english the Shift rules (docs/spec/keys-and-composition.md §4.1 rules 13, 21, 22) are unchanged.
 //   - With the cursor right after an English token or a space unit, no unfinished syllable and no window open, Space inserts
 //     a half-width space as one unit (like a punctuation mark): the first Space after a run ends it, the second types a space.
@@ -691,7 +693,8 @@ int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled,
 //   characters a run, `1` is a character, never a pick); any other character settles the open run as a token (no space) and goes in
 //   as its own half-width punctuation unit. Every other key keeps its rule (Space with an open run settles it as a token and types a
 //   half-width space unit, and with no open run and the cursor right after a token unit types a space unit, so `Hi there` and `Hi! there`
-//   both work; Down opens the writings list, Enter sends, Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
+//   both work; Shift+Space in a composition is that Space too, but under key_scheme 1 and 2 with no run open it is the full-width toggle, and it
+//   never asks set_space_behavior; Down opens the writings list, Enter sends, Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
 //   composition only records the state. The state survives reset and commit. The shell calls it on activate, owner change and toggle.
 int32_t shanjie_engine_set_ascii(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // s3e (docs/spec/keys-and-composition.md §8.3): punctuation alternatives, UTF-8 lines

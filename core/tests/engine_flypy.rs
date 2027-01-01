@@ -1425,6 +1425,53 @@ fn ctrl_punct_keys_pass_on_in_the_ascii_state_in_flypy() {
     }
 }
 
+/// `Ctrl+\` too: in the ASCII state it passes on and the composition stays; in Chinese mode key schemes 0 and 2 send it with the `、`.
+#[test]
+fn ctrl_backslash_passes_on_in_the_ascii_state_in_flypy() {
+    let ctrl_bs = Key::ch('\\', MOD_CONTROL);
+    for scheme in 0..3 {
+        for typed in ["", "HELLO", "HI!"] {
+            let mut e = flypy();
+            e.set_key_scheme(scheme).unwrap().unwrap();
+            assert_eq!(typ(&mut e, "nihk").preedit, "你好");
+            e.set_ascii(true).unwrap();
+            if !typed.is_empty() {
+                typ(&mut e, typed);
+            }
+            let before = e.set_ascii(true).unwrap();
+            let o = e.key(ctrl_bs).unwrap();
+            assert!(!o.handled && o == Output { handled: false, ..before }, "scheme {scheme}, {typed:?}");
+            assert_eq!(o.preedit, format!("你好{typed}"), "scheme {scheme}");
+        }
+        let mut e = flypy();
+        e.set_key_scheme(scheme).unwrap().unwrap();
+        e.set_ascii(true).unwrap();
+        let o = e.key(ctrl_bs).unwrap();
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "scheme {scheme}, empty");
+        e.set_ascii(false).unwrap();
+        typ(&mut e, "nihk");
+        let o = e.key(ctrl_bs).unwrap();
+        assert_eq!((o.handled, o.commit.as_str()), if scheme == 1 { (false, "") } else { (true, "你好、") }, "scheme {scheme}, Chinese mode");
+    }
+}
+
+/// docs/spec/keys-and-composition.md §9.3: Shift+Space is the Space of the ASCII state here too.
+#[test]
+fn shift_space_in_the_ascii_state_types_the_space_in_flypy() {
+    let shift_space = Key { kind: KeyKind::Space, ch: '\0', modifiers: MOD_SHIFT };
+    for scheme in 0..3 {
+        let mut e = flypy();
+        e.set_key_scheme(scheme).unwrap().unwrap();
+        typ(&mut e, "nihk");
+        e.set_ascii(true).unwrap();
+        typ(&mut e, "HELLO");
+        let o = e.key(shift_space).unwrap();
+        assert!(o.handled && o.commit.is_empty() && o.preedit == "你好HELLO ", "scheme {scheme}");
+        assert_eq!(typ(&mut e, "WORLD").preedit, "你好HELLO WORLD", "scheme {scheme}");
+        assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "你好HELLO WORLD", "scheme {scheme}");
+    }
+}
+
 // ============================================================================
 // SHUANGPIN-SCHEME-1: Built-in completeness, `;` routing, 4-format equivalence,
 // full security matrix, DoS caps, Shared/async isolation, and 10k+ fuzz tests.
