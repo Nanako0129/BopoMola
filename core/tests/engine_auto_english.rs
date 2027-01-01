@@ -3,7 +3,7 @@
 //! (the tests build their engines on a temporary data folder with the tiny table, not on data/lexicon, which ships english.tsv:
 //! `the_data_folder_decides_what_ships` checks that one).
 
-use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert, ENGLISH_RECORD_MAX};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert, ENGLISH_RECORD_MAX, MOD_CONTROL, MOD_OPTION};
 use core::english_auto::{lp_z, takes_english, AutoTable, Params, KAPPA, KAPPA_DUP, KAPPA_REV, THETA};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,51 @@ fn list(e: &mut Engine) -> Vec<String> {
 fn first_entry(e: &Engine, syl: &str) -> String {
     let _ = e;
     core::engine::load_lexicon(&root().join("data/lexicon")).unwrap().entries(&[syl.to_string()]).first().unwrap().0.to_string()
+}
+
+/// §3.2 and keys-and-composition §4.1: rules 1 and 1o leave the whole spelling available on Down.
+#[test]
+fn unchanged_keys_preserve_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    run(&mut e, "m p 3 f s _");
+    let expected = list(&mut e);
+    assert!(expected.iter().any(|w| w == "mp3fs"));
+    run(&mut e, "Esc Enter");
+    for (before, key, handled, after) in [
+        ("m p 3", Key::ch('c', MOD_CONTROL), false, "f s _"),
+        ("m p 3 f", Key::ch('c', MOD_OPTION), true, "s _"),
+        ("m p 3", Key::new(KeyKind::Right), true, "f s _"),
+    ] {
+        let previous = run(&mut e, before);
+        let o = e.key(key).unwrap();
+        assert_eq!(o.handled, handled);
+        assert!(o.commit.is_empty() && o.preedit == previous.preedit);
+        run(&mut e, after);
+        assert_eq!(list(&mut e), expected, "after {before}, modifiers={}", key.modifiers);
+        run(&mut e, "Esc Enter");
+    }
+}
+
+/// A real click finishes the pending input. An out-of-range click leaves it alone.
+#[test]
+fn a_prediction_pick_interrupts_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t2\nE\trfs\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    e.set_prediction(true).unwrap();
+    let row = run(&mut e, "r");
+    let index = row.candidates.iter().position(|w| w.chars().count() == 1).expect("a one-syllable prediction");
+    let picked = e.pick(index).unwrap().unwrap();
+    assert_eq!(picked.preedit, row.candidates[index]);
+    run(&mut e, "f s _");
+    let choices = list(&mut e);
+    assert!(choices.iter().any(|w| w == "fs") && !choices.iter().any(|w| w == "rfs"), "{choices:?}");
+    assert_eq!(run(&mut e, "Esc Enter").commit, picked.preedit + "fs");
+
+    let row = run(&mut e, "m p 3");
+    assert!(e.pick(row.candidates.len()).unwrap().is_none());
+    run(&mut e, "f s _");
+    assert!(list(&mut e).iter().any(|w| w == "mp3fs"));
 }
 
 /// §3.2 (c): the number row can overwrite an initial in a word, or itself be overwritten.

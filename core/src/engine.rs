@@ -8077,20 +8077,21 @@ impl Engine {
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || self.eaten || !o.handled)) {
             self.reread = self.reread.take().or(reread);
         }
-        // docs/spec/english-mixed.md §6: a key that changes nothing (a key passed on, or an arm that calls `nothing`) leaves the short word's
-        // mark where it was. The one place; a new arm that does nothing calls `nothing` and needs no other line.
+        // docs/spec/english-mixed.md §3.2, §6: a key passed on untouched or marked as a no-op
+        // (including an Option key eaten by rule 1o) preserves both the spelling and the short-word mark.
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || !o.handled)) {
             self.last_short = self.last_short.take().or(short);
             self.last_auto = self.last_auto.take().or(auto);
             self.pred_chain = chain_before;
-        }
-        self.mixed_sweep();
-        if let Ok(o) = &r {
-            if o.handled && o.commit.is_empty() {
+        } else if let Ok(o) = &r {
+            if o.commit.is_empty() {
                 self.track_split_word(k, start);
             } else {
                 self.split_keys.clear();
             }
+        }
+        self.mixed_sweep();
+        if let Ok(o) = &r {
             self.close_call(!o.commit.is_empty());
         }
         match &mut r {
@@ -13654,6 +13655,7 @@ impl Engine {
             }
             self.last_digits = None; // docs/spec/english-mixed.md §7.7: the next state-changing key clears the other reading of the syllable that closed
             self.reread = None;
+            self.split_keys.clear();
             self.last_short = None;
             self.last_auto = None;
             self.pred_dirty = false;
