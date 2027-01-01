@@ -845,8 +845,7 @@ impl ConnState {
         (composing && self.marked) || (0..i.len).any(|n| i.keys[(i.head + n) % INFLIGHT_MAX].flags & FLAG_BEGINS_MARK != 0)
     }
 
-    /// The context whose keys are in flight (the Linux client; the Windows text service keeps the context itself).
-    #[cfg_attr(windows, allow(dead_code))]
+    /// The context whose keys are in flight.
     pub(crate) fn inflight_owner_ctx(&self) -> Option<u64> {
         self.inflight.front().map(|k| k.ctx)
     }
@@ -1864,6 +1863,12 @@ pub(crate) fn front_key() -> Option<u32> {
 #[cfg(windows)]
 pub(crate) fn keys_in_flight() -> usize {
     try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.inflight.len())).unwrap_or(0)).unwrap_or(0)
+}
+
+/// `ConnState::inflight_owner_ctx` of this thread's connection.
+#[cfg(windows)]
+pub(crate) fn inflight_owner_ctx() -> Option<u64> {
+    try_with_link(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight_owner_ctx()))).ok().flatten()
 }
 
 /// `ConnState::letters_pick` of this thread's connection.

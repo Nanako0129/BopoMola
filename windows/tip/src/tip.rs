@@ -3067,7 +3067,12 @@ impl TextService {
         }
     }
 
+    /// The late answers belong to `ctx`. Not when the keys in flight were typed in another one: one of them came in before the session at hand was granted,
+    /// and has set its own.
     fn set_pending_ctx(&self, ctx: &ITfContext) {
+        if client::inflight_owner_ctx().is_some_and(|owner| owner != ctx_id(ctx)) {
+            return;
+        }
         let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.replace(ctx.clone()));
     }
 
@@ -7269,9 +7274,11 @@ impl TextService_Impl {
                     return Err(());
                 }
                 let o = outcome.take();
-                // As when a key was in flight before the toggle: the mode stays what it was.
+                // Not sent behind a key that came in. That key was typed after the toggle, and has as a rule brought the composition into the new mode
+                // itself (`settle_mode_for_key`). If not, the mode stays what it was, as when a key was in flight before.
                 if o.still_pending {
-                    return Err(());
+                    let there = self.svc.comp.borrow().as_ref().is_none_or(|c| c.ascii.get() == new_on);
+                    return if there { Ok(()) } else { Err(()) };
                 }
                 if o.ran {
                     cand::prewarm();
@@ -7722,7 +7729,8 @@ impl TextService_Impl {
             match switch_comp_mode(&mut port, ascii) {
                 ModeSwitch::Same => {}
                 ModeSwitch::Done(a) | ModeSwitch::Ended(a) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
-                ModeSwitch::Pending(_) => {
+                ModeSwitch::Pending(Some(a)) => svc.finish_pending_key_reap(TimerReapOutcome::Applied(a), Some(&ctx2)),
+                ModeSwitch::Pending(None) => {
                     if let Ok(mut p) = svc.poller.try_borrow_mut() {
                         p.enter_pending_key(client::now_ms());
                     }
@@ -9295,7 +9303,7 @@ impl TextService_Impl {
                     self.sync_layout_sink_for_comp();
                     return;
                 };
-                let ui_gen = self.presentation.borrow().generation();
+                let row = self.presentation.borrow().stamp();
                 let me = ctx_id(&ctx);
                 let tid = self.tid.get();
                 let atoms = self.atoms();
@@ -9314,8 +9322,8 @@ impl TextService_Impl {
                     if !has_comp && !has_s0_sel {
                         return Ok(());
                     }
-                    // A key that the App delivered before it granted this session has changed the row, or will.
-                    if matches!(action, cand::CandAction::Pick(_)) && svc.presentation.borrow().generation() != ui_gen {
+                    // Before the App granted this session it delivered a key, or a poll brought a newer row, drawn by now or not: the click was on the old one.
+                    if matches!(action, cand::CandAction::Pick(_)) && svc.presentation.borrow().stamp() != row {
                         return Ok(());
                     }
                     let comp_range = if has_comp {
@@ -11357,6 +11365,7 @@ mod tests {
         assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)) && port.comp_ascii && port.set_ascii_calls == [true]);
         // A key came in before the host could be told: the same.
         let mut port = composing(0);
+        port.has_pending_ctx = false;
         let told = std::mem::replace(&mut port.set_ascii_reply, Reply::Pending);
         assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Pending(None)) && port.has_pending_ctx && port.has_comp && !port.comp_ascii);
         (port.ascii_wanted, port.set_ascii_reply) = (true, told);
@@ -17424,7 +17433,14 @@ mod tests {
                 self
             }
             fn mgr(&self) -> ComObject<HookMgr> {
-                let focus = ComObject::new(TopDocMgr { top: RefCell::new(Some(self.ctx.clone())) }).to_interface();
+                self.mgr_with(ComObject::new(TopDocMgr { top: RefCell::new(Some(self.ctx.clone())) }).to_interface())
+            }
+            /// The document of the context itself has the focus.
+            fn own_mgr(&self) -> ComObject<HookMgr> {
+                // SAFETY: a live mock.
+                self.mgr_with(unsafe { self.ctx.GetDocumentMgr() }.unwrap())
+            }
+            fn mgr_with(&self, focus: ITfDocumentMgr) -> ComObject<HookMgr> {
                 let mgr = ComObject::new(HookMgr { focus, updates: Cell::new(0), in_update: RefCell::new(None), in_end: RefCell::new(None) });
                 *self.svc.thread_mgr.borrow_mut() = Some(mgr.to_interface());
                 mgr
@@ -18284,6 +18300,7 @@ mod tests {
 
         /// docs/spec/windows-tip.md §5.4: an App that runs its message loop before it grants a session of ours delivers a key there. When that key times out,
         /// nothing is sent behind it and it keeps its connection and its composition; when it is answered, only a click on the row it changed is dropped.
+        /// Typed after the mode was switched, it takes the composition into the new mode itself, and the switch counts.
         #[test]
         fn a_key_that_comes_in_before_a_session_is_granted_keeps_its_composition() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -18299,7 +18316,7 @@ mod tests {
             for (what, act) in acts {
                 for key in ["no key", "answered", "late"] {
                     let w = Waiting::new();
-                    let _mgr = w.mgr();
+                    let _mgr = w.own_mgr();
                     w.ctx_obj.sync_write_invoke.set(Some(1));
                     let keyed = Rc::new(Cell::new(key == "no key"));
                     let (svc, ctx, once) = (w.svc.clone(), Some(w.ctx.clone()), keyed.clone());
@@ -18308,26 +18325,25 @@ mod tests {
                             assert!(svc.OnKeyDown(Ref::from(&ctx), WPARAM(0x41), LPARAM(0)).unwrap().as_bool(), "the key is eaten");
                         }
                     }));
-                    let answered = match key {
-                        "no key" => 1,
-                        "answered" if what == "pick" => 1,
-                        "answered" => 2,
-                        _ => 0,
-                    };
-                    (1..=answered).for_each(|seq| answers(&w.host, seq, empty_out()));
-                    act(&w);
-                    assert!(keyed.get(), "{what}, {key}");
-                    let want: &[&str] = match key {
-                        "no key" => &[what],
-                        "answered" if what != "pick" => &["key", what],
+                    let want: &[&str] = match (key, what) {
+                        ("no key", _) => &[what],
+                        ("answered", "pick") => &["key"],
+                        ("answered", "mode") => &["mode", "key", "mode"],
+                        ("answered", _) => &["key", what],
+                        (_, "mode") => &["mode", "key"],
                         _ => &["key"],
                     };
+                    let late = want.len() as u64;
+                    (1..late + u64::from(key != "late")).for_each(|seq| answers(&w.host, seq, empty_out()));
+                    act(&w);
+                    assert!(keyed.get(), "{what}, {key}");
                     assert_eq!(w.sent(), want, "{what}, {key}");
                     assert!(w.svc.comp.borrow().is_some(), "{what}, {key}: the composition stays");
-                    assert_eq!(w.svc.effective_ascii(&w.ctx), what == "mode" && key != "late", "{what}, {key}: the mode is the host's");
+                    assert_eq!(w.svc.effective_ascii(&w.ctx), what == "mode", "{what}, {key}");
+                    assert_eq!(w.svc.comp.borrow().as_ref().map(|c| c.ascii.get()), Some(what == "mode"), "{what}, {key}: the mode is the host's");
                     assert_eq!(waits(&w.svc), if key == "late" { (1, true, true) } else { (0, false, false) }, "{what}, {key}");
                     if key == "late" {
-                        answers(&w.host, 1, empty_out());
+                        answers(&w.host, late, empty_out());
                         w.svc.poll_tick();
                         assert_eq!((waits(&w.svc), w.svc.last_preedit.borrow().1), ((0, false, false), 2), "{what}: the key's own answer is written");
                         assert!(w.svc.comp.borrow().is_some(), "{what}");
@@ -18353,6 +18369,60 @@ mod tests {
             answers(&w.host, 1, empty_out());
             w.svc.handle_cand_action(cand::CandAction::Pick(0));
             assert_eq!(w.sent(), ["pick"], "the row on the screen is the host's");
+            w.end();
+        }
+
+        /// As above, but it is the poll timer that the App runs before it grants the session, and perhaps the present timer after it.
+        #[test]
+        fn a_click_on_a_row_that_a_poll_replaces_before_the_grant_picks_nothing() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            for drawn in [false, true] {
+                let w = Waiting::new().has_result();
+                let _mgr = w.mgr();
+                w.ctx_obj.sync_write_invoke.set(Some(1));
+                let (svc, polled) = (w.svc.clone(), Rc::new(Cell::new(false)));
+                let once = polled.clone();
+                *w.ctx_obj.before_grant.borrow_mut() = Some(Rc::new(move || {
+                    if !once.replace(true) {
+                        svc.poll_tick();
+                        assert!(row(&svc).0, "a newer row waits to be drawn");
+                        if drawn {
+                            svc.flush_presentation();
+                            assert!(!row(&svc).0);
+                        }
+                    }
+                }));
+                w.svc.handle_cand_action(cand::CandAction::Pick(0));
+                assert!(polled.get() && w.sent().is_empty(), "drawn {drawn}: the click was on the old row");
+                w.end();
+            }
+        }
+
+        /// The focus moves before a session is granted, and a key typed in the other field times out. Its answer goes there, not into the field whose key was given up.
+        #[test]
+        fn a_key_of_another_field_in_flight_keeps_its_own_field() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _timeouts = client::test_timeouts();
+            let _sends = client::test_send_keys();
+            let w = Waiting::new();
+            let _mgr = w.mgr();
+            *w.svc.comp.borrow_mut() = None;
+            w.ctx_obj.sync_write_invoke.set(Some(1));
+            let dim_b: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let b_obj = ComObject::new(MockContext::new(dim_b.clone()));
+            b_obj.sync_write_invoke.set(Some(1));
+            let b: ITfContext = b_obj.to_interface();
+            let (svc, other, to, once) = (w.svc.clone(), Some(b.clone()), Some(dim_b), Cell::new(false));
+            *w.ctx_obj.before_grant.borrow_mut() = Some(Rc::new(move || {
+                if !once.replace(true) {
+                    <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&svc, Ref::from(&to), Ref::from(&None)).unwrap();
+                    assert!(svc.OnKeyDown(Ref::from(&other), WPARAM(0x41), LPARAM(0)).unwrap().as_bool());
+                }
+            }));
+            _ = w.svc.OnKeyDown(Ref::from(&Some(w.ctx.clone())), WPARAM(0x42), LPARAM(0)).unwrap();
+            assert_eq!((w.sent(), client::keys_in_flight()), (vec!["key"], 1), "only the key of the other field");
+            assert!(w.svc.pending_ctx.borrow().as_ref().is_some_and(|c| same_com_identity(c, &b)), "its answer belongs to the other field");
             w.end();
         }
 
