@@ -11,8 +11,8 @@ use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, Pe
 use crate::keys::{self, Key, KeypadNavKey, Mods};
 use crate::poll::RowAction;
 use crate::tip::{
-    eat_repeat, keypad_key, process_failed_wait, process_next_key_during_pending, process_pending_timer_reap, settle_before_app_key, switch_comp_mode, ApplyError, ModeSwitch, NextKeyOutcome, PendingKeySessionPort,
-    SettleFirst, TimerReapOutcome, TypedAhead,
+    decide_test_key_down, eat_repeat, keypad_key, process_failed_wait, process_next_key_during_pending, process_pending_timer_reap, settle_before_app_key, switch_comp_mode, ApplyError, ModeSwitch, NextKeyOutcome, PendingKeySessionPort,
+    SettleFirst, TestKeyDecision, TimerReapOutcome, TypedAhead,
 };
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout, ResetMode};
 use shanjie_core::lm::{CappedLexicon, Lm};
@@ -68,6 +68,8 @@ struct Host {
     english: bool,
     /// It hangs (`Some(false)`) or its end of the pipe is closed (`Some(true)`): no answer comes any more, and no new connection.
     gone: Option<bool>,
+    /// The settings as the host has them. The text service asks for them when an answer carries another number than its own.
+    config: ClientConfig,
 }
 
 impl Host {
@@ -86,6 +88,7 @@ impl Host {
     /// What the host makes of a core answer: where the syllable lies, and English ends with the composition.
     fn answer(&mut self, held: String, o: shanjie_core::engine::Output) -> Out {
         let mut out = Self::out(held, o);
+        out.config_gen = self.config.config_gen;
         (out.unfinished_span_utf16_start, out.unfinished_span_utf16_len) = self.engine.unfinished_span();
         if out.preedit.is_empty() && out.candidate_selected < 0 {
             self.engine.set_ascii(false).unwrap();
@@ -141,7 +144,14 @@ impl ClientPort for Host {
     }
     fn write_frame(&mut self, frame: &[u8], _deadline_ms: u64) -> Result<(), u32> {
         let (seq, m) = proto::decode_client(frame).unwrap();
-        let ClientMsg::Key { key, .. } = m else { panic!("only keys are sent here") };
+        let key = match m {
+            ClientMsg::Key { key, .. } => key,
+            ClientMsg::GetConfig => {
+                self.answers.push_back((self.free_at.max(self.now), proto::encode_server(seq, &ServerMsg::Config(self.config)).unwrap()));
+                return Ok(());
+            }
+            _ => panic!("only keys are sent here"),
+        };
         let out = self.key(key);
         // Never so long that a key runs out of its 5 s.
         let delay = match &mut self.pauses {
@@ -229,6 +239,8 @@ struct App {
     /// Where the unfinished syllable lies in `preedit`.
     unfinished: (u32, u32),
     ahead: TypedAhead,
+    /// As `TextService::window_scheme`.
+    window_scheme: Option<keys::WindowScheme>,
     seen: Seen,
 }
 
@@ -287,8 +299,8 @@ impl App {
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
-        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true, gone: None };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), seen: Seen::default() }
+        let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true, gone: None, config: ClientConfig::default() };
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), window_scheme: None, seen: Seen::default() }
     }
 
     /// With marking on, and the user's words in `dir`.
@@ -307,6 +319,9 @@ impl App {
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
         (self.window, self.page_keys) = (a.sel_open, a.page_keys_open);
+        if !self.window {
+            self.window_scheme = None;
+        }
         // The window takes its place.
         self.keypad &= !self.window;
     }
@@ -472,6 +487,14 @@ impl App {
         }
     }
 
+    /// The timer, and `wait` before each tick, until nothing is in flight.
+    fn settle_with(&mut self, wait: fn(&mut Self)) {
+        while !self.link.inflight.is_empty() {
+            wait(self);
+            self.timer();
+        }
+    }
+
     /// Everything on its way arrives.
     fn settle(&mut self) {
         while !self.link.inflight.is_empty() {
@@ -595,7 +618,9 @@ impl PendingKeySessionPort<()> for App {
         unreachable!()
     }
     fn note_unhandled_passthrough(&mut self, _vk: u32, _mods: Mods) {}
-    fn update_last_preedit(&mut self, _out: &Out) {}
+    fn update_last_preedit(&mut self, out: &Out) {
+        self.window_scheme = keys::window_scheme(self.window_scheme, out, Some(self.link.config));
+    }
     fn capture_ui_action(&mut self, out: &Out, _t_out: u64) -> RowAction<()> {
         crate::poll::row_action_for(out, Some(()))
     }
@@ -894,6 +919,40 @@ fn a_host_that_never_answers_loses_no_english() {
             assert!(a.link.inflight.is_empty() && a.ahead.is_empty() && !a.has_comp() && !a.window, "{behind}, broken {broken}");
             assert_eq!(a.text(), want, "{behind}, broken {broken}");
         }
+    }
+}
+
+/// The key habit changes while the host pauses, and ↓ opens a window under the new one. A key that was typed behind the ↓ is still in flight when that answer
+/// comes, so the settings at hand are the old ones. `Ctrl+,` and `Ctrl+\` are the core's all the same where the core takes them.
+#[test]
+fn a_window_opened_in_a_pause_goes_by_settings_not_seen_yet() {
+    for (from, to, vk, ch) in [(0u8, 1u8, 0xBC, ','), (1, 0, 0xDC, '\\')] {
+        let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+        a.host.engine.set_candidate_vertical(true).unwrap();
+        let change = |a: &mut App, key_scheme: u8| {
+            a.host.engine.set_key_scheme(u32::from(key_scheme)).unwrap();
+            a.host.config = ClientConfig { config_gen: a.host.config.config_gen + 1, key_scheme, ..ClientConfig::default() };
+        };
+        change(&mut a, from);
+        // ㄋㄧㄣˊ has fewer than nine words, so a 9 in its window does nothing and leaves it open.
+        a.line("sup6");
+        assert_eq!((a.link.config.key_scheme, a.link.config.config_gen), (from, 1), "seen with the first answer");
+        a.stall(1_500);
+        change(&mut a, to);
+        a.line("~9");
+        assert_eq!((a.link.inflight.len(), a.window), (2, false));
+        // The first answer alone.
+        a.host.answers[1].0 += 300;
+        a.host.now = a.host.answers[0].0;
+        a.timer();
+        assert_eq!((a.link.inflight.len(), a.window, a.link.config.config_gen), (1, true, 1), "the settings were not asked for");
+        a.settle_with(|a| a.host.now += 300);
+        assert!(a.window && (a.link.config.key_scheme, a.link.config.config_gen) == (to, 2), "now they were");
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        let decision = decide_test_key_down(vk, ctrl, true, a.window, a.page_keys, false, false, false, false, Some(a.link.config), Some(to), a.window_scheme);
+        let taken = a.host.key(Key { kind: 1, ch: ch as u32, modifiers: 2 });
+        assert!(taken.handled, "{from} to {to}: the core takes Ctrl+{ch}");
+        assert!(decision == TestKeyDecision::Eat, "{from} to {to}: and so it is claimed");
     }
 }
 

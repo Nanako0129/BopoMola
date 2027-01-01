@@ -1586,7 +1586,7 @@ pub(crate) fn decide_test_key_down(
     full_width: bool,
     live_cfg: Option<ClientConfig>,
     scheme: Option<u8>,
-    window_scheme: Option<u8>,
+    window_scheme: Option<keys::WindowScheme>,
 ) -> TestKeyDecision {
     if has_pending_key && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl {
         return TestKeyDecision::Eat;
@@ -2492,8 +2492,8 @@ pub struct TextService {
     last_preedit: RefCell<(Vec<u16>, u32, Option<(u32, u32)>)>,
     /// Where the unfinished Zhuyin syllable lies in `last_preedit`, in UTF-16 units: (start, length). Read through `unfinished_span`.
     last_unfinished: Cell<(u32, u32)>,
-    /// The key scheme that the candidate window on the screen was opened under (`keys::window_scheme`). None without one.
-    window_scheme: Cell<Option<u8>>,
+    /// The key scheme that the candidate window on the screen was opened under, as far as it is known (`keys::window_scheme`). None without one.
+    window_scheme: Cell<Option<keys::WindowScheme>>,
     /// What was typed while keys are in flight and has to wait for their answers.
     typed_ahead: RefCell<TypedAhead>,
     /// `candidate_vertical == 1 && candidate_selected >= 0`: ONLY flag passed to `keys::map_key` for `VK_PRIOR`/`VK_NEXT`.
@@ -3111,7 +3111,7 @@ impl TextService {
     /// Every answer and every snapshot that is applied, one by one: the settings may have changed between two of them.
     fn note_window(&self, out: &Out) {
         if !out.core_error {
-            self.window_scheme.set(keys::window_scheme(self.window_scheme.get(), out, last_key_scheme()));
+            self.window_scheme.set(keys::window_scheme(self.window_scheme.get(), out, client::last_config()));
         }
     }
 
@@ -12258,32 +12258,37 @@ mod tests {
     }
 
     /// The settings change from the Microsoft habit to the other one, or back, while a candidate window is open. The core goes on with the window's, and so does
-    /// the decision: `Ctrl+,` is a mark exactly where it was one before. Where an answer does not tell for sure which of the two the core goes by, both count.
+    /// the decision: `Ctrl+,` is a mark exactly where it was one before. Where it is not known which of the two the core goes by, both count.
     #[test]
     fn ctrl_marks_go_by_the_scheme_of_the_open_window() {
-        let ctrl = Mods { ctrl: true, ..Mods::default() };
-        let decide = |vk, window, upright, layout, now: u8, opened| {
-            let cfg = ClientConfig { key_scheme: now, layout, ctrl_punct_mode: 0, ..ClientConfig::default() };
-            decide_test_key_down(vk, ctrl, true, window, upright, false, false, false, false, Some(cfg), Some(now), opened) == TestKeyDecision::Eat
-        };
+        use keys::WindowScheme::{Known, Unknown};
         const COMMA: u32 = 0xBC;
         const BACKSLASH: u32 = 0xDC;
-        for layout in [0, 1] {
-            assert!(decide(COMMA, true, true, layout, 0, Some(1)) && !decide(BACKSLASH, true, true, layout, 0, Some(1)));
-            assert!(!decide(COMMA, true, true, layout, 1, Some(0)) && decide(BACKSLASH, true, true, layout, 1, Some(0)));
-        }
-        // The same habit, or no window: as the settings say.
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        // The settings of now are number 2. What becomes of `Ctrl+,` and `Ctrl+\`.
+        let decide = |window, upright, layout, now: u8, opened| {
+            let cfg = ClientConfig { config_gen: 2, key_scheme: now, layout, ctrl_punct_mode: 0, ..ClientConfig::default() };
+            [COMMA, BACKSLASH].map(|vk| decide_test_key_down(vk, ctrl, true, window, upright, false, false, false, false, Some(cfg), Some(now), opened) == TestKeyDecision::Eat)
+        };
+        let of = |scheme: u8| [scheme == 1, scheme == 0];
         for now in [0, 1] {
-            for (window, opened) in [(true, Some(now)), (true, None), (false, None), (false, Some(1 - now))] {
-                assert_eq!((decide(COMMA, window, window, 0, now, opened), decide(BACKSLASH, window, window, 0, now, opened)), (now == 1, now == 0));
+            let before = Some(Known { scheme: 1 - now, config_gen: 1 });
+            for layout in 0..=3 {
+                for upright in [false, true] {
+                    let exact = upright && layout <= 1;
+                    assert_eq!(decide(true, upright, layout, now, before), if exact { of(1 - now) } else { [true, true] }, "layout {layout} upright {upright}");
+                    // Opened under the same scheme, but the settings changed since, perhaps twice.
+                    let twice = Some(Known { scheme: now, config_gen: 1 });
+                    assert_eq!(decide(true, upright, layout, now, twice), if exact { of(now) } else { [true, true] }, "layout {layout} upright {upright}");
+                    assert_eq!(decide(true, upright, layout, now, Some(Unknown)), [true, true]);
+                    // The same settings, or no window: as they say.
+                    assert_eq!(decide(true, upright, layout, now, Some(Known { scheme: now, config_gen: 2 })), of(now));
+                    assert_eq!(decide(true, upright, layout, now, None), of(now));
+                    assert_eq!(decide(false, false, layout, now, before), of(now));
+                }
             }
-        }
-        // A flat window, which may be the prediction row, and the pinyin layouts, whose window is made anew as one types.
-        for (upright, layout) in [(false, 0), (false, 1), (true, 2), (true, 3)] {
-            for now in [0, 1] {
-                assert!(decide(COMMA, true, upright, layout, now, Some(1 - now)) && decide(BACKSLASH, true, upright, layout, now, Some(1 - now)));
-                assert!(!decide(0x42, true, upright, layout, now, Some(1 - now)), "Ctrl+B is nobody's");
-            }
+            let cfg = ClientConfig { config_gen: 2, key_scheme: now, ..ClientConfig::default() };
+            assert!(decide_test_key_down(0x42, ctrl, true, true, true, false, false, false, false, Some(cfg), Some(now), Some(Unknown)) == TestKeyDecision::PassKeepKind, "Ctrl+B is nobody's");
         }
     }
 
@@ -15753,25 +15758,30 @@ mod tests {
         }
 
         /// The settings change while a candidate window is open: the core goes on with the key habit that the window was opened with, and so does
-        /// `OnTestKeyDown` until it closes.
+        /// `OnTestKeyDown` until it closes. An answer that is newer than the settings at hand does not say which habit that is.
         #[test]
         fn the_window_keeps_the_scheme_it_was_opened_under() {
+            use keys::WindowScheme::{Known, Unknown};
             let _guard = LastConfigGuard(client::last_config());
-            let under = |key_scheme| client::set_test_last_config(Some(ClientConfig { key_scheme, ..ClientConfig::default() }));
+            let under = |key_scheme, config_gen| client::set_test_last_config(Some(ClientConfig { key_scheme, config_gen, ..ClientConfig::default() }));
             let svc = ComObject::new(TextService::new());
-            let out = |selected: i32, vertical: u8| Out { candidate_selected: selected, candidate_vertical: vertical, candidates: vec!["我".encode_utf16().collect()], candidate_total: 1, preedit: "我".encode_utf16().collect(), ..empty_out() };
-            under(1);
-            svc.record_last_preedit(&out(0, 1), true);
-            assert_eq!(svc.window_scheme.get(), Some(1));
-            under(0);
-            svc.record_last_preedit(&out(0, 1), true);
-            assert_eq!(svc.window_scheme.get(), Some(1), "still the same window");
+            let out = |config_gen: u64, selected: i32| Out { config_gen, candidate_selected: selected, candidate_vertical: 1, candidates: vec!["我".encode_utf16().collect()], candidate_total: 1, preedit: "我".encode_utf16().collect(), ..empty_out() };
+            under(1, 5);
+            svc.record_last_preedit(&out(5, 0), true);
+            assert_eq!(svc.window_scheme.get(), Some(Known { scheme: 1, config_gen: 5 }));
+            under(0, 6);
+            svc.record_last_preedit(&out(6, 0), true);
+            assert_eq!(svc.window_scheme.get(), Some(Known { scheme: 1, config_gen: 5 }), "still the same window");
             svc.note_window(&Out { core_error: true, ..empty_out() });
-            assert_eq!(svc.window_scheme.get(), Some(1), "an answer that did nothing");
-            svc.record_last_preedit(&out(-1, 0), true);
+            assert!(svc.window_scheme.get().is_some(), "an answer that did nothing");
+            svc.record_last_preedit(&out(6, -1), true);
             assert_eq!(svc.window_scheme.get(), None, "closed by an answer");
-            svc.record_last_preedit(&out(0, 1), true);
-            assert_eq!(svc.window_scheme.get(), Some(0), "the next one is opened under what holds then");
+            // The settings changed again, and with keys in flight they were not asked for yet.
+            svc.record_last_preedit(&out(7, 0), true);
+            assert_eq!(svc.window_scheme.get(), Some(Unknown));
+            under(1, 7);
+            svc.record_last_preedit(&out(7, 0), true);
+            assert_eq!(svc.window_scheme.get(), Some(Unknown), "until it closes");
             svc.set_sel_state(false, None);
             assert_eq!(svc.window_scheme.get(), None, "closed from here");
         }

@@ -5149,29 +5149,37 @@ pub(crate) mod tests {
     /// The settings change the key scheme while a candidate window is open (`apply_settings_in_place`): the core keeps the window to the scheme it was opened
     /// under, so `Ctrl+,` still is a mark there, or still is none, and the text service has to say the same in `OnTestKeyDown` (`keys::window_scheme`). In all
     /// layouts, both ways, upright and flat windows, for every choice of the Ctrl marks, and after more keys in the same window. What the core takes is always
-    /// claimed; what it lets go is let go where an answer tells which scheme it goes by (`keys::may_eat_under_window`).
+    /// claimed; what it lets go is let go where the answers tell which scheme it goes by (`keys::may_eat_under_window`).
     #[test]
     fn ctrl_chords_follow_the_scheme_the_window_was_opened_under() {
-        use crate::keys::{map_key, may_eat_in_mode, may_eat_under_window, window_scheme, Mods};
+        use crate::keys::{map_key, may_eat_in_mode, may_eat_under_window, window_scheme, Mods, WindowScheme};
         use crate::testkit::{chr, kind, Direct, Snap, DOWN, ESC};
 
-        let out = |s: &Snap| Out { candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
-        // , . ; ' [ ] \ 1 / b
-        let vks = [0xBC, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD, 0xDC, 0x31, 0xBF, 0x42];
-        // How often the scheme of now would have said something else than the window's, either way.
-        let (mut more, mut less) = (0, 0);
-        // Claimed and let go: where an answer does not tell.
-        let mut for_nothing = 0;
-        for (layout, typed) in [(0u8, "su3cl3"), (1, "ne3hz3"), (2, "nihk"), (3, "nihao")] {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum When {
+            /// With the window open.
+            Open,
+            /// Before the key that opens it, whose answer came while the settings at hand were the old ones still.
+            Unseen,
+            /// With the window open, and back again after the keys that follow.
+            Twice,
+        }
+        let out = |s: &Snap, config_gen: u64| Out { config_gen, candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
+        // , . ; ' [ ] \ b, and with Shift 1 / ; \
+        let chords = [0xBC, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD, 0xDC, 0x42].map(|vk| (vk, false)).into_iter().chain([0x31, 0xBF, 0xBA, 0xDC].map(|vk| (vk, true)));
+        let on = |layout: u8, typed: &str| {
+            // How often the scheme of now would have said something else than the core, either way; and claimed for nothing.
+            let (mut more, mut less, mut for_nothing) = (0, 0, 0);
             for (from, vertical) in [(0u8, false), (0, true), (1, false), (1, true)] {
                 let to = 1 - from;
-                for ctrl_punct_mode in 0..=2 {
+                for (ctrl_punct_mode, when) in [(0, When::Open), (1, When::Open), (2, When::Open), (0, When::Unseen), (0, When::Twice)] {
                     let s = Settings { key_scheme: from, layout, candidate_vertical: vertical, ctrl_punct_mode: Some(ctrl_punct_mode), rerank: false, prediction: false, ..Settings::default() };
                     let core = Direct::with_settings(&s);
-                    let cfg = Settings { key_scheme: to, ..s }.to_client_config(2, 0, LEARNING_STATUS_UNAVAILABLE);
+                    let cfg = |key_scheme, config_gen| Settings { key_scheme, ..s.clone() }.to_client_config(config_gen, 0, LEARNING_STATUS_UNAVAILABLE);
+                    let (first, second, third) = (cfg(from, 1), cfg(to, 2), cfg(from, 3));
                     // The window as it is, after it was moved in, after typing on (in the pinyin layouts it stays open then), and after it closed.
                     for then in [&[][..], &[kind(DOWN)], &[kind(DOWN), kind(DOWN)], &[chr('n'), chr('i')], &[kind(ESC)]] {
-                        for (vk, shift) in vks.into_iter().flat_map(|vk| [(vk, false), (vk, true)]) {
+                        for (vk, shift) in chords.clone() {
                             core.reset();
                             let scheme = |n: u8| {
                                 // SAFETY: a live engine of this test.
@@ -5179,39 +5187,56 @@ pub(crate) mod tests {
                             };
                             scheme(from);
                             let mut latched = None;
-                            let mut last = None;
-                            for k in typed.chars().map(chr).chain([kind(DOWN)]) {
-                                let o = core.key(k);
-                                latched = window_scheme(latched, &out(&o), Some(from));
-                                last = Some(o);
+                            for k in typed.chars().map(chr) {
+                                latched = window_scheme(latched, &out(&core.key(k), 1), Some(first));
                             }
-                            check(last.as_ref().is_some_and(|o| o.selected >= 0) && latched == Some(from), "the window is open");
+                            if when == When::Unseen {
+                                scheme(to);
+                            }
+                            let mut last = core.key(kind(DOWN));
+                            latched = window_scheme(latched, &out(&last, if when == When::Unseen { 2 } else { 1 }), Some(first));
+                            let opened = if when == When::Unseen { WindowScheme::Unknown } else { WindowScheme::Known { scheme: from, config_gen: 1 } };
+                            check(last.selected >= 0 && latched == Some(opened), "the window is open");
                             scheme(to);
                             for k in then {
-                                let o = core.key(*k);
-                                latched = window_scheme(latched, &out(&o), Some(to));
-                                last = Some(o);
+                                last = core.key(*k);
+                                latched = window_scheme(latched, &out(&last, 2), Some(second));
                             }
-                            let Some(before) = last.filter(|o| !o.preedit.is_empty()) else { continue };
-                            let window = before.selected >= 0;
+                            let mut now = second;
+                            if when == When::Twice {
+                                scheme(from);
+                                now = third;
+                            }
+                            if last.preedit.is_empty() {
+                                continue;
+                            }
+                            let window = last.selected >= 0;
                             let Some(k) = map_key(vk, Mods { shift, ctrl: true, ..Mods::default() }, false) else { continue };
                             let o = core.key(k);
                             let takes = o.handled || !o.commit.is_empty();
-                            let what = format!("layout {layout} scheme {from} to {to} vertical {vertical} cp {ctrl_punct_mode} then {} vk {vk:#x} shift {shift}", then.len());
-                            let eat = may_eat_under_window(&cfg, latched, window && before.vertical == 1, true, window, false, false, k);
-                            let told = !window || (vertical && layout <= 1);
+                            let what = format!("layout {layout} scheme {from} to {to} {when:?} vertical {vertical} cp {ctrl_punct_mode} then {} vk {vk:#x} shift {shift}", then.len());
+                            let eat = may_eat_under_window(&now, latched, window && last.vertical == 1, true, window, false, false, k);
+                            let told = !window || (vertical && layout <= 1 && when != When::Unseen);
                             check(eat == takes || (eat && !told), &format!("{what}: the core takes it: {takes}"));
                             for_nothing += usize::from(eat && !takes);
-                            let now = may_eat_in_mode(&cfg, true, window, false, false, k);
-                            more += usize::from(takes && !now);
-                            less += usize::from(!takes && now);
+                            let plain = may_eat_in_mode(&now, true, window, false, false, k);
+                            more += usize::from(takes && !plain);
+                            less += usize::from(!takes && plain);
                         }
                     }
                 }
             }
+            [more, less, for_nothing]
+        };
+        let sums = std::thread::scope(|t| {
+            let on = &on;
+            let layouts: Vec<_> = [(0u8, "su3cl3"), (1, "ne3hz3"), (2, "nihk"), (3, "nihao")].map(|(layout, typed)| t.spawn(move || (layout, on(layout, typed)))).into_iter().collect();
+            layouts.into_iter().map(|h| h.join().unwrap_or_else(|_| exit(1))).collect::<Vec<_>>()
+        });
+        for (layout, [more, less, for_nothing]) in sums {
+            println!("layout {layout}: taken where the scheme of now lets go {more}, let go where it takes {less}, claimed for nothing {for_nothing}");
+            check(more > 50 && less > 50, "the window's scheme mattered both ways");
         }
-        println!("taken where the scheme of now lets go: {more}, let go where it takes: {less}, claimed for nothing: {for_nothing}");
-        check(more > 100 && less > 100, "the window's scheme mattered both ways");
     }
 
     #[test]
