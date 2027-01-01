@@ -1,7 +1,8 @@
 //! Rule 1o (docs/spec/keys-and-composition.md §4.1, §8.1): Option and Option+Shift with a key of the main block. Every cell of the table measured on Apple's
-//! Zhuyin goes into the composition as rule 2 puts a mark in; behind an unfinished syllable, with a window open, the prediction row entered, or an English run or
-//! digit run open the key is eaten: handled, and every output after it is the one the same keys give without it. The ASCII state and every other modifier
-//! combination stay rule 1. The engine is the App's (`Engine::new`, the model, English mixing on), so the row, the digit layer and the English run are all there.
+//! Zhuyin goes into the composition as rule 2 puts a mark in, and an open English run or digit run ends first; behind an unfinished syllable, with a window open
+//! or the prediction row entered the key is eaten: handled, and every output after it is the one the same keys give without it. The ASCII state and every other
+//! modifier combination stay rule 1. The engine is the App's (`Engine::new`, the model, English mixing on), so the row, the digit layer and the English run are
+//! all there. Flypy is in engine_flypy.rs.
 use core::engine::*;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,10 @@ fn app() -> Engine {
 fn lines(e: &mut Engine, script: &str) -> Vec<String> {
     e.reset(ResetMode::Discard);
     script.split_whitespace().map(|t| line(&send(e, t))).collect()
+}
+/// The script's keys on what is there; the last output.
+fn type_all(e: &mut Engine, script: &str) -> Output {
+    script.split_whitespace().map(|t| send(e, t)).last().unwrap()
 }
 /// A line without its first field (`handled`).
 fn rest(l: &str) -> &str {
@@ -217,16 +222,128 @@ fn with_a_window_open_or_the_row_entered_the_key_is_eaten() {
     eaten(&mut e, "s Tab", "Tab 1 Enter", row);
 }
 
+/// docs/spec/english-mixed.md §4.2, §7.4: an open English run and a digit run that shows digits end first, then the character goes in behind them, for every
+/// cell, under every key scheme: at the start, behind a unit and in front of one.
 #[test]
-fn in_an_english_run_or_a_digit_run_the_key_is_eaten() {
+fn an_english_run_and_a_digit_run_end_and_the_cell_goes_in() {
     let mut e = app();
-    eaten(&mut e, "S-A b", "c _ Enter", |_, o| o.english_run_utf16_len == 2);
-    eaten(&mut e, "s u 3 S-A", "i Enter", |_, o| o.english_run_utf16_len == 1);
-    // Digits buffered (shown as digits or as a tail), and right behind digit tokens with the run still open (a tone key alone is a token at once).
-    eaten(&mut e, "2 0", "2 6 Enter", |e, _| e.digits_typed().is_some());
-    eaten(&mut e, "2 0 2 6", "s u 0 6 Enter", |e, _| e.digits_typed().is_some());
-    eaten(&mut e, "3", "4 Down Esc Enter", |e, o| e.digits_typed().is_some() && o.preedit == "3");
-    eaten(&mut e, "8", "4 Down", |e, _| e.digits_typed().is_some());
+    for scheme in 0..3 {
+        assert!(e.set_key_scheme(scheme).unwrap().is_some());
+        for (typed, shows) in [("S-H e l l o", "Hello"), ("h S-E", "hE"), ("1 0 0", "100"), ("3", "3"), ("2 0 2 6", "2026")] {
+            for place in ["alone", "behind", "between"] {
+                // Key scheme 1 takes Shift+letter inside a composition as a letter unit: no run there to end.
+                if scheme == 1 && typed.contains("S-") && (place != "alone" || !typed.starts_with("S-")) {
+                    continue;
+                }
+                for (key, shift, mark) in cells() {
+                    let tok = format!("{}{key}", if shift { "OS-" } else { "O-" });
+                    let what = format!("scheme {scheme}, {typed} {place}, {tok}");
+                    e.reset(ResetMode::Discard);
+                    let (mut left, mut right) = (String::new(), String::new());
+                    if place != "alone" {
+                        left = type_all(&mut e, "s u 3").preedit;
+                    }
+                    if place == "between" {
+                        let all = type_all(&mut e, "j i 3 Left").preedit;
+                        left = all.chars().take(1).collect();
+                        right = all.chars().skip(1).collect();
+                    }
+                    let before = type_all(&mut e, typed);
+                    assert_eq!(before.preedit, format!("{left}{shows}{right}"), "premise: {what}");
+                    assert!((before.english_run_utf16_len > 0) != e.digits_typed().is_some(), "premise, one run is open: {what}");
+                    let o = send(&mut e, &tok);
+                    assert!(o.handled && o.commit.is_empty() && o.english_run_utf16_len == 0 && e.digits_typed().is_none(), "{what}");
+                    assert_eq!(o.preedit, format!("{left}{shows}{mark}{right}"), "{what}");
+                    assert_eq!(o.cursor_utf16, before.cursor_utf16 + 1, "{what}: the cursor is behind the character");
+                }
+                // The run is a unit now: the next letters are not part of it, and Enter sends everything once.
+                let next = type_all(&mut e, "s u 3");
+                assert!(next.commit.is_empty() && next.preedit.contains(&format!("{shows}Ｚ")), "scheme {scheme}, {typed} {place}: {}", next.preedit);
+                let sent = send(&mut e, "Enter");
+                assert!(sent.commit == next.preedit && sent.preedit.is_empty(), "scheme {scheme}, {typed} {place}");
+            }
+        }
+    }
+}
+
+/// Behind a run the cells rule 2 has a key for give that key's output, field by field, with the next syllable too, prediction row on and off.
+#[test]
+fn in_a_run_the_cell_is_rule_2s_key() {
+    let (mut a, mut b) = (app(), app());
+    let (mut same, mut rows) = (0, 0);
+    for prediction in [false, true] {
+        for e in [&mut a, &mut b] {
+            e.set_prediction(prediction).unwrap();
+        }
+        for (k, shift, want) in cells() {
+            let Some(r2) = rule2(want) else { continue };
+            let tok = format!("{}{k}", if shift { "OS-" } else { "O-" });
+            // A plain `'` behind a letter goes on the run (`don't`), so it is no twin there.
+            for typed in ["S-H e l", "s u 3 S-H e l", "1 0", "1 2 3", "s u 3 1 0 0", "3"] {
+                if r2 == "'" && typed.contains("S-") {
+                    continue;
+                }
+                for e in [&mut a, &mut b] {
+                    e.reset(ResetMode::Discard);
+                    rows += usize::from(!type_all(e, typed).candidates.is_empty());
+                }
+                let what = format!("{typed}, {tok} against {r2}, prediction {prediction}");
+                assert_eq!(line(&send(&mut a, &tok)), line(&send(&mut b, r2)), "{what}");
+                assert_eq!(line(&type_all(&mut a, "s u 3")), line(&type_all(&mut b, "s u 3")), "{what}: the next syllable");
+                same += 1;
+            }
+        }
+    }
+    assert!(same > 150 && rows > 0, "{same} compared, {rows} with a passive row");
+}
+
+/// docs/spec/keys-and-composition.md §5.2: the run ends into one unit (digits: one each, sent together) and the character is another, so either can reach the
+/// limit. What is sent and what stays make the text once.
+#[test]
+fn at_the_unit_limit_a_run_and_the_cell_are_not_lost_or_sent_twice() {
+    let mut e = app();
+    for (typed, units, befores) in [("S-H e l l o", 1, [125, 126, 127]), ("1 2 3", 3, [123, 124, 126])] {
+        for before in befores {
+            e.reset(ResetMode::Discard);
+            for _ in 0..before {
+                assert!(send(&mut e, "S-,").commit.is_empty(), "the units before are not sent");
+            }
+            let (mut sent, mut shown) = (String::new(), String::new());
+            for t in typed.split_whitespace() {
+                let o = send(&mut e, t);
+                sent.push_str(&o.commit);
+                shown = o.preedit;
+            }
+            let all = format!("{sent}{shown}；");
+            let o = send(&mut e, "O-;");
+            assert!(o.handled, "{typed} behind {before}");
+            assert_eq!(format!("{sent}{}{}", o.commit, o.preedit), all, "{typed} behind {before}");
+            // Under the limit nothing is sent; at it the character goes out with the rest; a run that reaches it goes out first and the character opens the next
+            // composition.
+            let stays = match (before + units + 1).cmp(&MAX_SYLLABLES) {
+                std::cmp::Ordering::Less => all.as_str(),
+                std::cmp::Ordering::Equal => "",
+                std::cmp::Ordering::Greater => "；",
+            };
+            assert_eq!(o.preedit, stays, "{typed} behind {before}");
+        }
+    }
+}
+
+/// With a run open the key is still eaten where something else blocks it: the run's own prediction row entered, or digit keys that show an unfinished syllable,
+/// alone (ㄅ, ㄉㄢ) or behind digits (1234ㄓ). So it is behind the backtick leader, which a run has ended for.
+#[test]
+fn a_run_with_the_row_entered_or_an_unfinished_syllable_eats_the_key() {
+    let mut e = app();
+    let syllable = |e: &Engine, o: &Output| e.digits_typed().is_some() && e.english_columns().iter().any(Option::is_some) && o.preedit.ends_with(['ㄅ', 'ㄢ', 'ㄓ']);
+    eaten(&mut e, "1", "0 0 Enter", syllable);
+    eaten(&mut e, "2 0", "2 6 Enter", syllable);
+    eaten(&mut e, "s u 3 1 0", "0 Enter", syllable);
+    eaten(&mut e, "1 2 3 4 5", "Enter", |e, o| syllable(e, o) && o.preedit == "1234ㄓ");
+    eaten(&mut e, "S-H e l Tab", "Right Enter Enter", |_, o| o.selected == Some(0) && o.english_run_utf16_len == 3);
+    eaten(&mut e, "1 0 0 Tab", "Right Enter Enter", |e, o| o.selected == Some(0) && o.preedit == "100" && e.digits_typed().is_some());
+    assert!(e.set_backtick_key(2).unwrap().is_some());
+    eaten(&mut e, "S-H e l `", "Esc s u 3 Enter", |_, o| o.preedit == "Hel`" && o.english_run_utf16_len == 0);
 }
 
 /// The ASCII state: rule 1o does not apply, the key is passed on as rule 1 says (nothing composed, and with an English run open).

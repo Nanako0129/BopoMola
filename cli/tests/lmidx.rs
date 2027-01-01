@@ -99,7 +99,7 @@ fn the_build_is_reproducible_and_never_reads_the_file_beside_the_model() {
     // --out naming the model itself (a copy, so a missing guard cannot touch the fixture): refused before anything is written.
     let copy = d.join("copy.sjlm");
     std::fs::copy(lm_v1(), &copy).unwrap();
-    refused("--out is the model", &build(&copy, &copy), "--out is the model file");
+    refused("--out is the model", &build(&copy, &copy), "lmidx: --out is one of the input files");
     assert!(std::fs::read(&copy).unwrap() == std::fs::read(lm_v1()).unwrap(), "the model is left as it was");
     std::fs::remove_dir_all(&d).unwrap();
 }
